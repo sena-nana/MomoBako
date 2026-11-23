@@ -153,3 +153,55 @@ fn views_never_use_the_coalescing_dispatch() {
         "改用 dispatch_program_all：{offenders:?}"
     );
 }
+
+#[test]
+fn browse_select_and_playlist_remove_queue_effects_only_with_active_repository() {
+    let mut bare = ShellViewModel::default();
+    bare.reduce(ShellMessage::SelectFile {
+        path: "pics/a.png".into(),
+        asset_id: Some("asset-1".into()),
+    });
+    bare.reduce(ShellMessage::OpenDirectory("docs".into()));
+    bare.reduce(ShellMessage::RemovePlaylistItem {
+        playlist_id: "pl-1".into(),
+        item_id: "item-1".into(),
+    });
+    assert!(bare.inspect.take_effects().is_empty());
+    assert!(bare.files.take_effects().is_empty());
+    assert!(bare.player.take_effects().is_empty());
+
+    let mut model = ShellViewModel::default();
+    model.repository_id = Some("repo-1".into());
+    model.reduce(ShellMessage::SelectFile {
+        path: "pics/a.png".into(),
+        asset_id: Some("asset-1".into()),
+    });
+    assert!(matches!(
+        model.inspect.take_effects().as_slice(),
+        [super::InspectEffect::LoadAsset { repo_id, asset_id }]
+            if repo_id == "repo-1" && asset_id == "asset-1"
+    ));
+
+    model.reduce(ShellMessage::OpenDirectory("docs".into()));
+    assert!(matches!(
+        model.files.take_effects().as_slice(),
+        [super::FilesEffect::Browse {
+            repo_id,
+            path,
+            trash: false,
+            offset: 0,
+            limit: 200,
+            append: false,
+        }] if repo_id == "repo-1" && path == "docs"
+    ));
+
+    model.reduce(ShellMessage::RemovePlaylistItem {
+        playlist_id: "pl-1".into(),
+        item_id: "item-1".into(),
+    });
+    assert!(matches!(
+        model.player.take_effects().as_slice(),
+        [super::player::PlayerEffect::RemoveItem(req)]
+            if req.repo_id == "repo-1" && req.playlist_id == "pl-1" && req.playlist_item_id == "item-1"
+    ));
+}

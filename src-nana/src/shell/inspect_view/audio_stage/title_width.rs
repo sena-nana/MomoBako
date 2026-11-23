@@ -12,6 +12,7 @@ use nana_ui_core::LayoutStyle;
 /// 已经算出的唱片直径，拿来当标题宽度。
 ///
 /// 没有直径、非有限或 ≤ 0 时返回 `None` 并记日志，不编成 220 或 380。
+#[cfg(test)]
 pub(super) fn title_width(diameter: Option<f32>) -> Option<f32> {
     match diameter {
         Some(px) if px.is_finite() && px > 0.0 => Some(px),

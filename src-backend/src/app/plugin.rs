@@ -1,8 +1,8 @@
-//! Plugin and cache orchestration.
+//! Plugin orchestration.
 
 use crate::services::repository::{
-    ApiDesignSnapshot, CacheSnapshot, PlaylistPlayerContribution, PluginCallRequest,
-    PluginCallResult, PluginConfigDeleteRequest, PluginConfigSetRequest, PluginConfigSnapshot,
+    ApiDesignSnapshot, PlaylistPlayerContribution, PluginCallRequest, PluginCallResult,
+    PluginConfigDeleteRequest, PluginConfigSetRequest, PluginConfigSnapshot,
     PluginDataDirectoryResponse, PluginEnabledRequest, PluginHookExecutionListRequest,
     PluginHookExecutionListResponse, PluginInstallRequest, PluginManifest, PluginMutationResponse,
 };
@@ -101,12 +101,6 @@ impl PluginService {
             .write(move |state| state.install_plugin_from_archive(request))?;
         self.runtime.reload_mutsuki_plugins()?;
         Ok(response)
-    }
-
-    /// 资源库的缓存占用：缩略图和 `.momo/cache` 下的各子缓存。
-    pub fn get_cache_snapshot(&self, repo_id: String) -> Result<CacheSnapshot, String> {
-        self.runtime
-            .read(move |state| state.get_cache_snapshot(&repo_id))
     }
 
     pub fn get_api_design_snapshot(&self) -> Result<ApiDesignSnapshot, String> {

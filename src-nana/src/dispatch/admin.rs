@@ -76,8 +76,11 @@ fn dispatch_one(
         AdminEffect::RequestSaveDialog { .. } => app.shell.input.queue_save_dialog(),
         AdminEffect::LoadSettingsBundle => {
             load_bundle(app, context);
-            load_cache(app, context);
+            if let Some(repo_id) = app.shell.workspace.active_repo_id.clone() {
+                load_cache(app, context, repo_id);
+            }
         }
+        AdminEffect::LoadCache { repo_id } => load_cache(app, context, repo_id),
         AdminEffect::LoadLogs => load_logs(app, context),
         AdminEffect::ClearLogs => clear_logs(app, context),
         AdminEffect::LoadAppSettings => load_app_settings(app, context),
@@ -540,21 +543,22 @@ fn load_bundle(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellM
     );
 }
 
-/// 读当前资源库的缓存占用，结果回 `CacheLoaded`。没有打开的资源库时不读，卡片写「未加载」。
-fn load_cache(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellMessage>) {
-    let Some(repo_id) = app.shell.workspace.active_repo_id.clone() else {
-        return;
-    };
+/// 读指定资源库的缓存占用，结果回 `CacheLoaded`。
+fn load_cache(
+    app: &MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    repo_id: String,
+) {
     spawn_service(
         app.services.as_ref(),
         context,
         "缓存占用",
         |error| admin(AdminMessage::CacheLoaded(Err(error))),
         |services| {
-            let plugin = services.plugin.clone();
+            let query = services.repository_query.clone();
             move || {
                 admin(AdminMessage::CacheLoaded(
-                    plugin.get_cache_snapshot(repo_id),
+                    query.get_cache_snapshot(repo_id),
                 ))
             }
         },

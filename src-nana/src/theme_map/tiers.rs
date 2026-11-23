@@ -502,8 +502,11 @@ impl Elevated {
 impl Painter for Elevated {
     fn paint(&self, cx: &mut PaintContext<'_>) {
         let [width, height] = cx.size();
-        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-            eprintln!("Nana 落影没有可画的盒子：{width} x {height}");
+        if !width.is_finite() || !height.is_finite() {
+            eprintln!("Nana 落影尺寸非有限值：{width} x {height}");
+            return;
+        }
+        if width <= 0.0 || height <= 0.0 {
             return;
         }
         let radius = self.radius.map_or(0.0, |tier| cx.radius(tier));

@@ -10,7 +10,7 @@ use super::ShellViewModel;
 use super::inspect::InspectState;
 use super::workspace::{LibraryCategory, MainRegion, StartupStatus, WorkspacePanel};
 use crate::backend::services::repository::{
-    PlaybackSessionState, PlaylistDetail, PlaylistItemsByPathsAddRequest,
+    PlaybackSessionState, PlaylistDetail, PlaylistItemRemoveRequest, PlaylistItemsByPathsAddRequest,
     PlaylistItemsOrderRequest, PlaylistMembershipRequest, PlaylistMembershipSnapshot,
     PlaylistPlayerContribution, PlaylistSummary,
 };
@@ -178,6 +178,7 @@ pub enum PlayerEffect {
     },
     SetMembership(PlaylistMembershipRequest),
     AddByPaths(PlaylistItemsByPathsAddRequest),
+    RemoveItem(PlaylistItemRemoveRequest),
     Reorder(PlaylistItemsOrderRequest),
     RestoreDetail {
         repo_id: String,
@@ -307,6 +308,10 @@ impl Default for PlayerState {
 impl PlayerState {
     pub fn take_effects(&mut self) -> Vec<PlayerEffect> {
         std::mem::take(&mut self.effects)
+    }
+
+    pub(super) fn push_effect(&mut self, effect: PlayerEffect) {
+        self.effects.push(effect);
     }
 
     /// 记下一次没有就近显示的失败，排着等状态区取走。

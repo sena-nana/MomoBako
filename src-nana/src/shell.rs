@@ -592,7 +592,7 @@ impl ShellViewModel {
                 self.files
                     .note_virtual_thumbnail_page(&repo_id, &path, trash, offset, result);
             }
-            ShellMessage::SelectFile { path, .. } => {
+            ShellMessage::SelectFile { path, asset_id } => {
                 self.page = ShellPage::SelectedFile;
                 self.player.disarm_preview_audio();
                 self.inspect.begin_selection(&path);
@@ -603,14 +603,28 @@ impl ShellViewModel {
                 self.selected_path = Some(path);
                 self.preview_token = None;
                 self.preview_pixels = None;
+                if let (Some(repo_id), Some(asset_id)) = (self.repository_id.clone(), asset_id) {
+                    self.inspect
+                        .push_effect(InspectEffect::LoadAsset { repo_id, asset_id });
+                }
             }
-            ShellMessage::OpenDirectory(_) => {
+            ShellMessage::OpenDirectory(path) => {
                 self.page = ShellPage::FileList;
                 self.player.disarm_preview_audio();
                 self.selected_path = None;
                 self.preview_token = None;
                 self.preview_pixels = None;
                 self.inspect.clear();
+                if let Some(repo_id) = self.repository_id.clone() {
+                    self.files.push_effect(FilesEffect::Browse {
+                        repo_id,
+                        path,
+                        trash: false,
+                        offset: 0,
+                        limit: 200,
+                        append: false,
+                    });
+                }
             }
             ShellMessage::AssetDetailLoaded(Ok(detail)) => {
                 self.page = ShellPage::SelectedFile;
@@ -725,8 +739,21 @@ impl ShellViewModel {
                     format!("播放集操作失败：{error}"),
                 );
             }
+            ShellMessage::RemovePlaylistItem {
+                playlist_id,
+                item_id,
+            } => {
+                if let Some(repo_id) = self.repository_id.clone() {
+                    self.player.push_effect(player::PlayerEffect::RemoveItem(
+                        crate::backend::services::repository::PlaylistItemRemoveRequest {
+                            repo_id,
+                            playlist_id,
+                            playlist_item_id: item_id,
+                        },
+                    ));
+                }
+            }
             ShellMessage::OpenSettings
-            | ShellMessage::RemovePlaylistItem { .. }
             | ShellMessage::PluginConfigLoaded(_)
             | ShellMessage::LogsLoaded(_)
             | ShellMessage::ClearLogs

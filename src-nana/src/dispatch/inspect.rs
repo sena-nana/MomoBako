@@ -1,4 +1,4 @@
-//! 把预览、元数据和搜索副作用交给已有的仓库查询与交互 ViewModel。
+//! 把预览、元数据和搜索副作用交给已有的仓库查询与交互应用服务。
 //!
 //! 图片解码失败写回错误态。文本超过上限不截断冒充成功。搜索结果按代次丢弃。任务都经 `task_guard` 派发：服务没
 //! 起来、任务排不进去或解码时 panic 都按失败写回，预览不会停在读取中。
@@ -112,7 +112,7 @@ pub(crate) fn effects(
     }
 }
 
-/// 图片预览要用的两次服务调用。产品里是仓库查询 ViewModel，测试里换成带后端真实媒体类型的替身。
+/// 图片预览要用的两次服务调用。产品里是仓库查询应用服务，测试里换成带后端真实媒体类型的替身。
 pub(crate) trait ImagePreviewSource {
     /// 准备预览源：后端按扩展名给出媒体类型和令牌，顺带写访问记录。
     fn prepare(&self, request: FileReadRequest) -> Result<FilePreviewSourceResponse, String>;
@@ -451,7 +451,7 @@ fn dispatch_asset(
     spawn_service(
         app.services.as_ref(),
         context,
-        "打开搜索结果",
+        "文件元数据",
         failed,
         |services| {
             let query = services.repository_query.clone();

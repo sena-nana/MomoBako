@@ -12,8 +12,7 @@ use std::path::Path;
 
 use nana_ui::runtime::{NodeKind, NodeStyle};
 use nana_ui_core::{
-    ControlSize, LayoutStyle, LengthSpec, LineHeightSpec, SemanticColorRole as Role, ShapeRole,
-    SquareSize, ThemeExpr,
+    ControlSize, LayoutStyle, LengthSpec, LineHeightSpec, SquareSize, ThemeExpr,
 };
 
 use crate::shell::view_harness::ShellHarness;
@@ -154,8 +153,6 @@ struct NanaDefault {
     node: &'static str,
     fields: &'static [&'static str],
     values: &'static [f32],
-    shape: Option<ShapeRole>,
-    border: Option<Role>,
     unkeyed: bool,
     #[allow(dead_code)]
     source: &'static str,
@@ -172,21 +169,9 @@ impl NanaDefault {
             node,
             fields,
             values,
-            shape: None,
-            border: None,
             unkeyed: false,
             source,
         }
-    }
-
-    const fn shape(mut self, shape: ShapeRole) -> Self {
-        self.shape = Some(shape);
-        self
-    }
-
-    const fn border(mut self, role: Role) -> Self {
-        self.border = Some(role);
-        self
     }
 
     /// 只收没有装配路径的节点：NanaUI 在组件里自己搭的，壳层没给它们起键。
@@ -195,13 +180,11 @@ impl NanaDefault {
         self
     }
 
-    fn covers(&self, node: &Node<'_>, style: &NodeStyle, field: &Field) -> bool {
+    fn covers(&self, node: &Node<'_>, _style: &NodeStyle, field: &Field) -> bool {
         (node.kind == self.node || node.tag == self.node)
             && (!self.unkeyed || node.path.is_empty())
             && self.fields.contains(&field.name)
             && self.values.contains(&field.value)
-            && self.shape.is_none_or(|shape| style.shape == Some(shape))
-            && self.border.is_none_or(|role| style.border == Some(role))
     }
 }
 

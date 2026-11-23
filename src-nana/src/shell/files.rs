@@ -669,6 +669,10 @@ impl FilesState {
         std::mem::take(&mut self.effects)
     }
 
+    pub(super) fn push_effect(&mut self, effect: FilesEffect) {
+        self.effects.push(effect);
+    }
+
     /// 取走这次采用的文件夹树。没有则侧栏保持原样。
     pub(in crate::shell) fn take_adopted_tree(&mut self) -> Option<(String, Vec<FileTreeNode>)> {
         self.adopted_tree.take()

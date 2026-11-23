@@ -97,6 +97,7 @@ fn pin(
 /// 算法：每条先拿最小像素；剩余 = 容器 − 两条最小像素 − 间距；
 /// 剩余为正时按 `fr / (fr 之和)` 加到最小像素上，否则停在最小像素。
 /// 算出来比容器还宽时收到容器里，不留一条比这一段还宽的格子。
+#[cfg(test)]
 pub(super) fn track_sizes(container: f32, gap: f32, wide: bool) -> Option<(f32, f32)> {
     let (first, second) = if wide {
         (WIDE_STAGE, WIDE_INFO)
@@ -117,6 +118,7 @@ pub(super) fn track_sizes(container: f32, gap: f32, wide: bool) -> Option<(f32, 
 }
 
 /// 一条的像素。`fr` 无效时记日志并返回 `None`。
+#[cfg(test)]
 fn size_of(container: f32, gap: f32, track: Track, other: Track) -> Option<f32> {
     let share = share_of(track, other)?;
     let offset = track.min_px - share * (track.min_px + other.min_px + gap);

@@ -269,7 +269,13 @@ fn reduce_admin(model: &mut ShellViewModel, message: AdminMessage) {
             eprintln!("Nana 插件钩子记录读取失败：{error}");
             model.admin.load_error = error;
         }
-        AdminMessage::CacheLoaded(Ok(snapshot)) => model.admin.cache = Some(snapshot),
+        AdminMessage::CacheLoaded(Ok(snapshot)) => {
+            if model.workspace.active_repo_id.as_deref() == Some(snapshot.repo_id.as_str()) {
+                model.admin.cache = Some(snapshot);
+            } else {
+                eprintln!("Nana 忽略过期仓库的缓存快照：{}", snapshot.repo_id);
+            }
+        }
         AdminMessage::CacheLoaded(Err(error)) => eprintln!("Nana 缓存快照读取失败：{error}"),
         AdminMessage::ApiDesignLoaded(Ok(snapshot)) => model.admin.api_design = Some(snapshot),
         AdminMessage::ApiDesignLoaded(Err(error)) => {

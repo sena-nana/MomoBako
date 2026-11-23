@@ -429,6 +429,10 @@ impl InspectState {
         std::mem::take(&mut self.effects)
     }
 
+    pub(super) fn push_effect(&mut self, effect: InspectEffect) {
+        self.effects.push(effect);
+    }
+
     /// 在保存元数据。
     pub(super) fn saving(&self) -> bool {
         self.saving

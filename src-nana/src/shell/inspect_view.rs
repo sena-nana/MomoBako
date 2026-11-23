@@ -1,5 +1,5 @@
-//! 文件预览页。预览页的外框在 `inspect_preview_frame`，预览框里的内容在 `inspect_preview_body`，
-//! 音频舞台在 `inspect_audio_stage`，PDF 页纸在 `inspect_preview_page`；元数据编辑在
+//! 文件预览页。预览页的外框在 `frame`，预览框里的内容在 `body`，
+//! 音频舞台在 `audio_stage`，PDF 页纸在 `page`；元数据编辑在
 //! `inspect_metadata_view`，搜索结果和筛选在 `inspect_search_view`（搜索路由见 `route_search.rs`）。
 //! 播放、暂停、跳转和音量只在底部播放条上，预览页里不另放一套传输控件。
 //!

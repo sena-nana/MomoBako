@@ -1,7 +1,7 @@
 //! Read-heavy repository orchestration for snapshots, search, metadata, and file preview.
 
 use crate::services::repository::{
-    AssetDetail, FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest,
+    AssetDetail, CacheSnapshot, FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest,
     MetadataUpdateResponse, RepositorySnapshot, RepositorySummary, SearchRequest, SearchResponse,
 };
 use crate::services::runtime::RepositoryRuntime;
@@ -56,5 +56,11 @@ impl RepositoryQueryService {
     ) -> Result<FilePreviewSourceResponse, String> {
         self.runtime
             .write(move |state| state.prepare_preview_file_source(request))
+    }
+
+    /// 资源库的缓存占用：缩略图和 `.momo/cache` 下的各子缓存。
+    pub fn get_cache_snapshot(&self, repo_id: String) -> Result<CacheSnapshot, String> {
+        self.runtime
+            .read(move |state| state.get_cache_snapshot(&repo_id))
     }
 }

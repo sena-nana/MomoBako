@@ -1,4 +1,4 @@
-//! Repository service DTOs shared by the services, the ViewModels and the Nana host.
+//! Repository service DTOs shared by the services, the application services and the Nana host.
 
 use super::*;
 

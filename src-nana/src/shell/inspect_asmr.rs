@@ -25,6 +25,7 @@ use serde_json::Value;
 
 use super::files::{EnsuredThumbnail, FileContext, FileRow, FilesMessage};
 use super::files_view::style as files_style;
+#[cfg(test)]
 use super::inspect::support::display_value;
 use super::inspect_library::{asmr_enabled, matches_asmr};
 use super::{ShellMessage, ShellViewModel};
@@ -128,6 +129,7 @@ fn current_row(model: &ShellViewModel) -> Option<&FileRow> {
 /// 草稿在换文件时就清空，叠上来的只会是这个文件自己的。
 /// 详情卡的作品信息、自定义行、补全候选不走这里。作品队列也不走这里，它认列表或播放集条目。
 /// 已加入条目的标题重算、加入时的快照和播放列表卡片也不走这里。
+#[cfg(test)]
 fn current_metadata(model: &ShellViewModel) -> Cow<'_, BTreeMap<String, Value>> {
     let row = current_row(model).map(|row| &row.metadata);
     if model.inspect.current_asset_id().is_none() {
@@ -151,6 +153,7 @@ fn current_metadata(model: &ShellViewModel) -> Cow<'_, BTreeMap<String, Value>> 
 /// 当前文件的元数据画成文字：数组连成「甲，乙」，空值不收。
 /// 作品信息仍用这份草稿合并。已加入条目的标题重算、作品队列、加入时的快照和播放列表卡片不读这里。
 /// 补全候选另读详情卡叠层。
+#[cfg(test)]
 pub(super) fn display_custom(model: &ShellViewModel) -> BTreeMap<String, String> {
     current_metadata(model)
         .iter()

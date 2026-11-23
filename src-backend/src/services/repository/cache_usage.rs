@@ -17,19 +17,19 @@ fn cache_label(name: &str) -> String {
     }
 }
 
-/// 读当前资源库的缓存占用。
+/// 读当前资源库的缓存占用（纯只读，不创建目录或迁移旧元数据）。
 pub(super) fn get_cache_snapshot(
     state: &RepositoryState,
     repo_id: &str,
 ) -> Result<CacheSnapshot, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let storage = ensure_repository_storage_paths(
+    let storage = resolve_repository_storage_paths(
         &state.root,
         &repo.summary.repo_id,
         Path::new(&repo.summary.path),
         &repo.backend_record.plugin_id,
-    )?;
+    );
     let mut entries = vec![measure(
         "thumbnails",
         "缩略图",
@@ -38,22 +38,35 @@ pub(super) fn get_cache_snapshot(
     let cache_dir = storage.metadata_dir.join("cache");
     let mut subdirs = Vec::new();
     let mut loose = Usage::default();
-    if let Ok(read) = fs::read_dir(&cache_dir) {
-        for entry in read {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    log_unreadable(&cache_dir, &error.to_string());
-                    continue;
+    match fs::read_dir(&cache_dir) {
+        Ok(read) => {
+            for entry in read {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        log_unreadable(&cache_dir, &error.to_string());
+                        continue;
+                    }
+                };
+                let path = entry.path();
+                let file_type = match entry.file_type() {
+                    Ok(file_type) => file_type,
+                    Err(error) => {
+                        log_unreadable(&path, &error.to_string());
+                        continue;
+                    }
+                };
+                if file_type.is_symlink() {
+                    log_symlink_skipped(&path);
+                } else if file_type.is_dir() {
+                    subdirs.push(path);
+                } else if file_type.is_file() {
+                    loose.add_file(&path);
                 }
-            };
-            let path = entry.path();
-            if path.is_dir() {
-                subdirs.push(path);
-            } else {
-                loose.add_file(&path);
             }
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => log_unreadable(&cache_dir, &error.to_string()),
     }
     subdirs.sort();
     for path in subdirs {
@@ -86,7 +99,7 @@ struct Usage {
 
 impl Usage {
     fn add_file(&mut self, path: &Path) {
-        match fs::metadata(path) {
+        match fs::symlink_metadata(path) {
             Ok(metadata) => {
                 self.files += 1;
                 self.bytes += metadata.len();
@@ -107,11 +120,27 @@ impl Usage {
                 return;
             }
         };
-        for entry in read.flatten() {
+        for entry in read {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    log_unreadable(dir, &error.to_string());
+                    continue;
+                }
+            };
             let path = entry.path();
-            if path.is_dir() {
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(error) => {
+                    log_unreadable(&path, &error.to_string());
+                    continue;
+                }
+            };
+            if file_type.is_symlink() {
+                log_symlink_skipped(&path);
+            } else if file_type.is_dir() {
                 self.walk(&path);
-            } else {
+            } else if file_type.is_file() {
                 self.add_file(&path);
             }
         }
@@ -145,5 +174,15 @@ fn log_unreadable(path: &Path, error: &str) {
         "cacheUsageUnreadable",
         "缓存目录项读不了，跳过。",
         serde_json::json!({ "path": path.to_string_lossy(), "error": error })
+    );
+}
+
+fn log_symlink_skipped(path: &Path) {
+    crate::app_log!(
+        "warn",
+        "repository.cache",
+        "cacheUsageSymlinkSkipped",
+        "跳过缓存目录中的符号链接，不跟随统计。",
+        serde_json::json!({ "path": path.to_string_lossy() })
     );
 }

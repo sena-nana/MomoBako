@@ -192,6 +192,7 @@ pub(super) fn present_avi(raw: &[u8], path: &str) -> Result<ArchiveEntryPreview,
 ///
 /// 已经挂着宿主纹理记号（`video:`）时，记号和像素跟着换到不晚于这个时刻的已解帧，真窗口重新上传。
 /// 没有记号时只改播放头：不把未注册的记号挂回去，离屏继续画解码像素。没有这条视频时只记日志。
+#[cfg(test)]
 pub(in super::super) fn place_video(
     model: &mut super::super::super::super::ShellViewModel,
     time_ms: u64,

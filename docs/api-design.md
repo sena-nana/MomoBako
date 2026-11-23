@@ -573,6 +573,6 @@
 ## Cache API
 
 - `GET /repositories/{repoId}/cache`
-  - Service: `PluginService::get_cache_snapshot(repo_id)`; implementation `src-backend/src/services/repository/cache_usage.rs`
+  - Service: `RepositoryQueryService::get_cache_snapshot(repo_id)`; implementation `src-backend/src/services/repository/cache_usage.rs`
   - Returns `{ repoId, entries }`; each entry is `{ kind, label, path, files, bytes, modifiedAt }`, measured on disk: `thumbnails` is the repository thumbnail cache, `cache/<name>` is one subdirectory of `.momo/cache` (Office preview PDFs, 网易云 playback cache, download staging, …), and `cache` collects loose files directly under `.momo/cache`
   - There are no in-memory metadata or query caches to report

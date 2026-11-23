@@ -8,7 +8,7 @@
 use nana_ui::RuntimeProgramContext;
 
 use crate::MomoBakoApplication;
-use crate::backend::services::repository::FileReadRequest;
+use crate::backend::services::repository::{FileReadRequest, PlaylistItemRemoveRequest};
 use crate::dispatch::playback_source::{Requester, prepare_and_read};
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::inspect_lyrics::LyricHint;
@@ -34,6 +34,7 @@ pub(crate) fn effects(
             }
             PlayerEffect::SetMembership(request) => dispatch_set_membership(app, context, request),
             PlayerEffect::AddByPaths(request) => dispatch_add_paths(app, context, request),
+            PlayerEffect::RemoveItem(request) => dispatch_remove_item(app, context, request),
             PlayerEffect::Reorder(request) => dispatch_reorder(app, context, request),
             PlayerEffect::RestoreDetail {
                 repo_id,
@@ -258,6 +259,24 @@ fn dispatch_load_item(
                     prep,
                 })
             }
+        },
+    );
+}
+
+fn dispatch_remove_item(
+    app: &MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    request: PlaylistItemRemoveRequest,
+) {
+    let failed = |error| player(PlayerMessage::ItemsChanged(Err(error)));
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "播放列表项目移除",
+        failed,
+        |services| {
+            let interaction = services.repository_interaction.clone();
+            move || player(PlayerMessage::ItemsChanged(interaction.remove_playlist_item(request)))
         },
     );
 }

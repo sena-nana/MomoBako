@@ -263,6 +263,25 @@ pub(in super::super) fn repository_state_storage_dir(
     repository_state_storage_root(service_root).join(repo_id)
 }
 
+/// 只读解析资源库元数据目录与数据库路径，不触发迁移或建目录。
+pub(in super::super) fn resolve_repository_storage_paths(
+    service_root: &Path,
+    repo_id: &str,
+    repo_root: &Path,
+    backend_plugin_id: &str,
+) -> RepositoryStoragePaths {
+    let metadata_dir =
+        if backend_uses_repository_root_metadata(service_root, repo_root, backend_plugin_id) {
+            repository_meta_dir(repo_root)
+        } else {
+            repository_state_storage_dir(service_root, repo_id).join(REPO_META_DIR)
+        };
+    RepositoryStoragePaths {
+        database_path: metadata_dir.join(REPO_DB_FILE_NAME),
+        metadata_dir,
+    }
+}
+
 pub(in super::super) fn ensure_repository_storage_paths(
     service_root: &Path,
     repo_id: &str,

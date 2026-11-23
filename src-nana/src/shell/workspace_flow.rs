@@ -321,6 +321,7 @@ impl ShellViewModel {
         self.library.clear();
         self.inspect.clear();
         self.inspect.reset_search();
+        self.admin.cache = None;
         self.player.disarm_preview_audio();
         self.selected_path = None;
         self.preview_token = None;
@@ -338,6 +339,12 @@ impl ShellViewModel {
             self.sidebar.bind_repository(None, false);
         } else {
             self.bind_sidebar_repository();
+        }
+        if matches!(self.page, ShellPage::Settings | ShellPage::SettingsError)
+            && let Some(repo_id) = self.workspace.active_repo_id.clone()
+        {
+            self.admin
+                .push_effect(super::admin::AdminEffect::LoadCache { repo_id });
         }
     }
 

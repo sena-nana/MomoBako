@@ -7,6 +7,7 @@
 //! 测试 `every_task_goes_through_the_guard` 扫描源码，保证没有派发点绕过这里直接排任务。
 
 use std::any::Any;
+#[cfg(any(test, feature = "acceptance"))]
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -75,10 +76,12 @@ pub(crate) fn spawn_service<S, P, W, F>(
 }
 
 /// 只为把失败原因从 [`spawn_service`] 带出来。消息种类不参与展示。
+#[cfg(any(test, feature = "acceptance"))]
 struct ReasonHost {
     reason: RefCell<Option<String>>,
 }
 
+#[cfg(any(test, feature = "acceptance"))]
 impl TaskHost for ReasonHost {
     fn submit(&self, _task: Task<ShellMessage>) -> Result<(), String> {
         Err("服务未启动时不应排任务".into())
@@ -95,6 +98,7 @@ impl TaskHost for ReasonHost {
 /// 领域服务没起来时，派发当场交给失败回调的原因。
 ///
 /// 和 [`spawn_service`] 在没有服务时调用 `failed` 的那一句相同。调用方原样显示，不另写原因。
+#[cfg(any(test, feature = "acceptance"))]
 pub(crate) fn failure_when_services_missing(what: &str) -> Option<String> {
     let host = ReasonHost {
         reason: RefCell::new(None),

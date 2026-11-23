@@ -6,7 +6,8 @@ use super::task_guard::spawn_service;
 use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::{RepositoryRelocate, RepositorySync};
 use crate::backend::services::repository::{
-    RepositoryDeleteMode, RepositoryDeleteRequest, RepositoryRelocateRequest, SyncRequest,
+    FileBrowserRequest, RepositoryDeleteMode, RepositoryDeleteRequest, RepositoryRelocateRequest,
+    SyncRequest,
 };
 use crate::shell::player::PlayerMessage;
 use crate::shell::workspace_refresh::SilentMessage;
@@ -112,7 +113,7 @@ pub(crate) fn effects(
                 );
             }
             WorkspaceEffect::LoadFirstScreen { repo_id } => {
-                super::app::dispatch_first_screen(app, context, repo_id)
+                dispatch_first_screen(app, context, repo_id)
             }
             WorkspaceEffect::RelocateRepository { repo_id, path } => {
                 let failed = |error| ShellMessage::MissingRelocateFinished(Err(error));
@@ -166,6 +167,33 @@ pub(crate) fn effects(
             }
         }
     }
+}
+
+/// 启动和换仓库的第 4 步：读根目录首屏。服务没起来、任务排不进去或 panic 时按失败写回，启动不会停在第 4 步。
+fn dispatch_first_screen(
+    app: &MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    repo_id: String,
+) {
+    let request = FileBrowserRequest {
+        repo_id,
+        directory_path: None,
+        include_tree: Some(false),
+        special_location: None,
+        offset: Some(0),
+        limit: Some(200),
+    };
+    let failed = |error| ShellMessage::FileBrowserLoaded(Err(error));
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "首屏目录",
+        failed,
+        |services| {
+            let browser = services.file_browser.clone();
+            move || ShellMessage::FileBrowserLoaded(browser.get_file_browser(request))
+        },
+    );
 }
 
 /// 后台读取仓库列表。失败（含服务没起来、任务排不进去和 panic，`dispatch/task_guard.rs`）交回静默归约，不增加列表代次。

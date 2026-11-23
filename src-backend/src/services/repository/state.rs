@@ -15,7 +15,7 @@ pub struct RepositoryStructureRefreshRequest {
     pub paths: BTreeSet<String>,
 }
 
-/// Shared repository runtime state used by ViewModels, runtime services, and repository feature modules.
+/// Shared repository runtime state used by application services, runtime services, and repository feature modules.
 pub struct RepositoryState {
     pub(super) root: PathBuf,
     pub(super) registry_path: PathBuf,

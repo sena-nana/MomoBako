@@ -281,7 +281,6 @@ impl ApplicationState for MomoBakoApplication {
                 ..RuntimeProgramUpdate::default()
             };
         }
-        dispatch::before_reduce(self, &message, context);
         self.shell.reduce(message);
         dispatch::after_reduce(self, context);
         if self.shell.asmr.take_playlist_dirty() {

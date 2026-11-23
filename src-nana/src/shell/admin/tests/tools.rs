@@ -617,3 +617,48 @@ fn cache_card_shows_the_active_repository_usage() {
     assert_eq!(human_bytes(512), "512 B");
     assert_eq!(human_bytes(3 * 1024 * 1024 * 1024), "3.0 GB");
 }
+
+#[test]
+fn cache_card_reloads_when_switching_repositories_on_settings_page() {
+    let mut model = ShellViewModel::default();
+    model.page = crate::shell::ShellPage::Settings;
+    model.workspace.startup.status = crate::shell::StartupStatus::Ready;
+    model.workspace.repositories = ["repo-a", "repo-b"]
+        .into_iter()
+        .map(|id| crate::shell::WorkspaceRepository {
+            repo_id: id.into(),
+            name: id.into(),
+            path: format!("C:/{id}"),
+            status: "ready".into(),
+            backend_plugin_id: "filesystem".into(),
+            capabilities: vec!["write".into()],
+            cache_required: false,
+            cache_status: String::new(),
+            cache_path: None,
+            login_expired: false,
+            logged_out: false,
+        })
+        .collect();
+    model.workspace.active_repo_id = Some("repo-a".into());
+    send(&mut model, AdminMessage::CacheLoaded(Ok(cache("repo-a"))));
+    let _ = model.admin.take_effects();
+
+    model.reduce(ShellMessage::SelectWorkspaceRepository("repo-b".into()));
+    assert!(
+        model.admin.take_effects().iter().any(|effect| matches!(
+            effect,
+            AdminEffect::LoadCache { repo_id } if repo_id == "repo-b"
+        )),
+        "停在设置页切换仓库时应重拉新仓库缓存"
+    );
+
+    // 迟到的旧仓库结果不能覆盖当前仓库的缓存快照。
+    send(&mut model, AdminMessage::CacheLoaded(Ok(cache("repo-a"))));
+    assert_eq!(model.admin.cache, None);
+
+    send(&mut model, AdminMessage::CacheLoaded(Ok(cache("repo-b"))));
+    assert_eq!(
+        model.admin.cache.as_ref().map(|c| c.repo_id.as_str()),
+        Some("repo-b")
+    );
+}

@@ -317,6 +317,10 @@ pub struct ToolPageEntry {
 #[derive(Clone, Debug)]
 pub enum AdminEffect {
     LoadSettingsBundle,
+    /// 读指定资源库的缓存占用。
+    LoadCache {
+        repo_id: String,
+    },
     /// 读最近 200 条系统日志。每次切到日志面板都读。
     LoadLogs,
     /// 清空系统日志的持久化文件，结果回 [`AdminMessage::LogsCleared`]。

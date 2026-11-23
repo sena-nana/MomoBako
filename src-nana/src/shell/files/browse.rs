@@ -41,6 +41,7 @@ pub(super) struct BrowsePending {
 
 impl FilesState {
     /// 当前在途读取请求的目录；宿主响应必须携带该路径，即使 ViewModel 尚未切换当前目录。
+    #[cfg(test)]
     pub(in crate::shell) fn pending_path(&self) -> Option<&str> {
         self.pending.as_ref().map(|pending| pending.path.as_str())
     }

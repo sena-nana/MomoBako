@@ -317,6 +317,7 @@ fn accept_entry(state: &mut InspectState, preview: ArchiveEntryPreview) {
 }
 
 /// 只取出已经列出的那一条。文本、图片、PDF、Office、模型、能在内存里解开的音频、未压缩 AVI 和嵌套 zip、cbz、7z 都用这一条的真实字节。
+#[cfg(test)]
 pub(super) fn preview_entry(bytes: &[u8], path: &str) -> Result<ArchiveEntryPreview, String> {
     preview_chain(bytes, &[], path)
 }
