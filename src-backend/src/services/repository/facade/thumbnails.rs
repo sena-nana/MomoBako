@@ -1,6 +1,7 @@
 //! 仓库状态的缩略图生成入口。
 
 use super::*;
+use crate::services::repository::progress::overlay_asset_progress;
 
 impl RepositoryState {
     pub fn ensure_thumbnail(&self, request: ThumbnailRequest) -> Result<ThumbnailResponse, String> {
@@ -215,7 +216,9 @@ impl RepositoryState {
         }
         sync_thumbnail_palette_metadata(&connection, &asset_id, thumbnail_path.as_deref())
             .map_err(db_error)?;
-        let metadata = load_metadata_map(&connection, &asset_id).map_err(db_error)?;
+        // 界面会拿这份元数据整行替换，要和列表一样叠上进度。
+        let mut metadata = load_metadata_map(&connection, &asset_id).map_err(db_error)?;
+        overlay_asset_progress(&connection, &asset_id, &mut metadata).map_err(db_error)?;
 
         Ok(ThumbnailResponse {
             repo_id: request.repo_id,

@@ -66,7 +66,7 @@ fn upgrade(state: &RepositoryState, repo_id: &str) {
     drop(open(state, repo_id));
 }
 
-/// 用户自己选的状态不被进度盖住，升级前选的和升级后改的一样；跟着播放走的状态照旧换成现在的。
+/// 用户自己选的状态和播放比，后发生的算数：选了以后不被以前的进度盖住，也不进「继续」；又播放了就换回来。
 #[test]
 fn chosen_status_is_not_covered_by_progress() {
     let (state, root, repo_id, ids) = library(
@@ -80,10 +80,21 @@ fn chosen_status_is_not_covered_by_progress() {
                 "after.wav",
                 json!({"listeningStatus": "listening", "listeningProgress": 30}),
             ),
+            // 没记收听时间，素材又在选状态以后改过：旧数据里的进度仍然算在选状态之前。
+            (
+                "edited.wav",
+                json!({"listeningStatus": "postponed", "listeningProgress": 20}),
+            ),
             ("empty.wav", json!({"listeningStatus": ""})),
             ("reset.wav", json!({"listeningStatus": "unlistened"})),
         ],
     );
+    open(&state, &repo_id)
+        .execute(
+            "UPDATE assets SET updated_at = '2999-01-01T00:00:00Z' WHERE asset_id = ?1",
+            [&ids["edited.wav"]],
+        )
+        .expect("later edit");
     upgrade(&state, &repo_id);
     // 位置搬过来了，但不进「继续」。
     let (metadata, progress) = detail(&state, &repo_id, &ids["before.wav"]);
@@ -91,16 +102,19 @@ fn chosen_status_is_not_covered_by_progress() {
     assert_eq!(progress.and_then(|item| item.position_ms), Some(400));
     assert_eq!(continues(&state, &repo_id), ["after.wav"]);
 
-    upsert_metadata_value(
-        &open(&state, &repo_id),
-        &ids["after.wav"],
-        "listeningStatus",
-        &json!("postponed"),
-    )
-    .expect("status");
+    let postpone = |path: &str| {
+        upsert_metadata_value(
+            &open(&state, &repo_id),
+            &ids[path],
+            "listeningStatus",
+            &json!("postponed"),
+        )
+        .expect("status");
+    };
     for path in ["after.wav", "empty.wav", "reset.wav"] {
         record(&state, &repo_id, &ids[path], 60.0);
     }
+    postpone("after.wav");
     let statuses = ["before.wav", "after.wav", "empty.wav", "reset.wav"]
         .map(|path| listed(&state, &repo_id, path)["listeningStatus"].clone());
     assert_eq!(
@@ -114,6 +128,152 @@ fn chosen_status_is_not_covered_by_progress() {
     let mut waiting = continues(&state, &repo_id);
     waiting.sort();
     assert_eq!(waiting, ["empty.wav", "reset.wav"]);
+
+    // 又播放了：回到「继续」，列表、详情和分面都不再说「稍后再听」；再选一次又算数。
+    let shown = |path: &str| {
+        let status = listed(&state, &repo_id, path)["listeningStatus"].clone();
+        let (metadata, _) = detail(&state, &repo_id, &ids[path]);
+        assert_eq!(metadata["listeningStatus"], status);
+        status
+    };
+    let postponed = || {
+        state
+            .browse_scope(ScopeEntriesRequest {
+                scope: scope(&repo_id, "", &[("listeningStatus", "postponed")]),
+                ..ScopeEntriesRequest::default()
+            })
+            .expect("postponed")
+            .total_entries
+    };
+    assert_eq!(postponed(), 3);
+    record(&state, &repo_id, &ids["before.wav"], 50.0);
+    assert_eq!(continues(&state, &repo_id)[0], "before.wav");
+    assert_eq!((shown("before.wav"), postponed()), (json!("listening"), 2));
+    postpone("before.wav");
+    assert_eq!((shown("before.wav"), postponed()), (json!("postponed"), 3));
+    assert!(!continues(&state, &repo_id).contains(&"before.wav".to_string()));
+
+    // 标为已完成也是后做的算数。
+    state
+        .mark_progress(ProgressMarkRequest {
+            repo_id: repo_id.clone(),
+            asset_ids: vec![ids["before.wav"].clone()],
+            action: "finished".into(),
+        })
+        .expect("finish");
+    assert_eq!(shown("before.wav"), json!("listened"));
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 选了「稍后再听」又播放以后，改别的字段再撤销，不能让旧状态又冒出来。
+#[test]
+fn undoing_other_fields_does_not_bring_the_chosen_status_back() {
+    let (state, root, repo_id, ids) = library(
+        "undo-chosen-status",
+        &[("a.wav", json!({"listeningStatus": "postponed"}))],
+    );
+    let asset_id = &ids["a.wav"];
+    record(&state, &repo_id, asset_id, 50.0);
+    state
+        .update_asset_metadata(MetadataUpdateRequest {
+            repo_id: repo_id.clone(),
+            asset_id: asset_id.clone(),
+            expected_version: 1,
+            metadata: BTreeMap::from([("rating".to_string(), json!(3))]),
+            source: None,
+        })
+        .expect("rating");
+    let undone = state
+        .undo_last_revision(RevisionActionRequest {
+            repo_id: repo_id.clone(),
+            asset_id: asset_id.clone(),
+        })
+        .expect("undo");
+    let status = undone
+        .asset
+        .metadata
+        .iter()
+        .find(|entry| entry.key == "listeningStatus")
+        .map(|entry| entry.value.clone());
+    assert_eq!(status, Some(json!("listening")));
+    assert_eq!(continues(&state, &repo_id), ["a.wav"]);
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 有进度时通过元数据接口写 `listened` 这类状态：存下来，但显示的还是进度；要改用 `mark_progress`。
+#[test]
+fn playback_status_written_as_metadata_is_stored_but_not_shown() {
+    let (state, root, repo_id, ids) = library("write-status", &[("a.wav", json!({}))]);
+    let asset_id = &ids["a.wav"];
+    record(&state, &repo_id, asset_id, 50.0);
+    let updated = state
+        .update_asset_metadata(MetadataUpdateRequest {
+            repo_id: repo_id.clone(),
+            asset_id: asset_id.clone(),
+            expected_version: 1,
+            metadata: BTreeMap::from([("listeningStatus".to_string(), json!("listened"))]),
+            source: None,
+        })
+        .expect("status");
+    let entry = updated
+        .asset
+        .metadata
+        .iter()
+        .find(|entry| entry.key == "listeningStatus")
+        .expect("entry");
+    assert_eq!(entry.value, json!("listening"));
+    let stored: String = open(&state, &repo_id)
+        .query_row(
+            "SELECT value_json FROM metadata WHERE key = 'listeningStatus'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("stored");
+    assert_eq!(stored, "\"listened\"");
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 刷新缩略图交回的元数据和列表里的一样，界面整行替换以后旧进度不会回来。
+#[test]
+fn thumbnail_response_carries_current_progress() {
+    let (state, root, repo_id, ids) = library(
+        "thumbnail-progress",
+        &[
+            (
+                "a.wav",
+                json!({"listeningStatus": "listening", "listeningProgress": 40, "trackPositionMs": 400}),
+            ),
+            (
+                "b.wav",
+                json!({"listeningStatus": "listening", "listeningProgress": 40, "trackPositionMs": 400}),
+            ),
+        ],
+    );
+    record(&state, &repo_id, &ids["a.wav"], 60.0);
+    state
+        .mark_progress(ProgressMarkRequest {
+            repo_id: repo_id.clone(),
+            asset_ids: vec![ids["b.wav"].clone()],
+            action: "restart".into(),
+        })
+        .expect("restart");
+    for path in ["a.wav", "b.wav"] {
+        let metadata = state
+            .ensure_thumbnail(ThumbnailRequest {
+                repo_id: repo_id.clone(),
+                path: path.to_string(),
+                // 几个动作最后都走同一段返回代码；清除自定义缩略图不用解码文件。
+                action: Some("clear".into()),
+                source_path: None,
+                source_url: None,
+                image_bytes: None,
+                media_type: None,
+            })
+            .expect("thumbnail")
+            .metadata
+            .expect("metadata");
+        assert_eq!(metadata, listed(&state, &repo_id, path), "{path}");
+    }
     fs::remove_dir_all(root).expect("cleanup");
 }
 
