@@ -168,132 +168,34 @@ impl RepositoryState {
         &self,
         request: RevisionActionRequest,
     ) -> Result<RevisionActionResponse, String> {
-        self.ensure_initialized()?;
-        let repo = self.load_repository_record(&request.repo_id)?;
-        let mut connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
-        let tx = connection.transaction().map_err(db_error)?;
-
-        let revision = load_undo_revision(&tx, &request.repo_id, &request.asset_id)
-            .map_err(db_error)?
-            .ok_or_else(|| format!("no previous revision found for asset: {}", request.asset_id))?;
-        let previous_revision = load_previous_revision(&tx, &revision).map_err(db_error)?;
-        let previous_metadata =
-            load_metadata_map_from_transaction(&tx, &request.asset_id).map_err(db_error)?;
-        apply_revision_state(
-            &tx,
-            &request.repo_id,
-            &request.asset_id,
-            &revision.before,
-            "revision.undo",
-            "undo",
-        )
-        .map_err(db_error)?;
-        save_revision_cursor(
-            &tx,
-            &request.repo_id,
-            &request.asset_id,
-            previous_revision
-                .as_ref()
-                .map(|revision| revision.revision_id.as_str()),
-            Some(&revision.revision_id),
-        )
-        .map_err(db_error)?;
-        let current_metadata =
-            load_metadata_map_from_transaction(&tx, &request.asset_id).map_err(db_error)?;
-        if let Some((path, shared_asset_id)) =
-            load_source_asset_writeback_target(&tx, &request.repo_id, &request.asset_id)
-                .map_err(db_error)?
-        {
-            write_backend_asset_metadata(
-                &self.root,
-                &repo,
-                Path::new(&repo.summary.path),
-                &path,
-                shared_asset_id.as_deref(),
-                &current_metadata,
-                &previous_metadata,
-                "undo",
-            )?;
-        }
-        tx.commit().map_err(db_error)?;
-
-        let asset = self.load_asset_detail(&request.repo_id, &request.asset_id)?;
-        Ok(RevisionActionResponse {
-            outcome: "success".to_string(),
-            asset,
-        })
+        revision::undo_last_revision(self, request)
     }
 
     pub fn redo_last_revision(
         &self,
         request: RevisionActionRequest,
     ) -> Result<RevisionActionResponse, String> {
-        self.ensure_initialized()?;
-        let repo = self.load_repository_record(&request.repo_id)?;
-        let mut connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
-        let tx = connection.transaction().map_err(db_error)?;
+        revision::redo_last_revision(self, request)
+    }
 
-        let cursor =
-            load_revision_cursor(&tx, &request.repo_id, &request.asset_id).map_err(db_error)?;
-        let revision_id = cursor
-            .and_then(|cursor| cursor.redo_revision_id)
-            .ok_or_else(|| format!("no redo revision found for asset: {}", request.asset_id))?;
-        let revision = load_revision_by_id(&tx, &revision_id)
-            .map_err(db_error)?
-            .ok_or_else(|| format!("no redo revision found for asset: {}", request.asset_id))?;
-        let previous_metadata =
-            load_metadata_map_from_transaction(&tx, &request.asset_id).map_err(db_error)?;
-        apply_revision_state(
-            &tx,
-            &request.repo_id,
-            &request.asset_id,
-            &revision.after,
-            "revision.redo",
-            "redo",
-        )
-        .map_err(db_error)?;
-        let next_revision = load_next_revision(&tx, &revision).map_err(db_error)?;
-        save_revision_cursor(
-            &tx,
-            &request.repo_id,
-            &request.asset_id,
-            Some(&revision.revision_id),
-            next_revision
-                .as_ref()
-                .map(|revision| revision.revision_id.as_str()),
-        )
-        .map_err(db_error)?;
-        let current_metadata =
-            load_metadata_map_from_transaction(&tx, &request.asset_id).map_err(db_error)?;
-        if let Some((path, shared_asset_id)) =
-            load_source_asset_writeback_target(&tx, &request.repo_id, &request.asset_id)
-                .map_err(db_error)?
-        {
-            write_backend_asset_metadata(
-                &self.root,
-                &repo,
-                Path::new(&repo.summary.path),
-                &path,
-                shared_asset_id.as_deref(),
-                &current_metadata,
-                &previous_metadata,
-                "redo",
-            )?;
-        }
-        tx.commit().map_err(db_error)?;
+    pub fn restore_revision(
+        &self,
+        request: RevisionRestoreRequest,
+    ) -> Result<RevisionActionResponse, String> {
+        revision::restore_revision(self, request)
+    }
 
-        let asset = self.load_asset_detail(&request.repo_id, &request.asset_id)?;
-        Ok(RevisionActionResponse {
-            outcome: "success".to_string(),
-            asset,
-        })
+    pub fn update_metadata_batch(
+        &self,
+        request: MetadataBatchRequest,
+    ) -> Result<MetadataBatchResponse, String> {
+        revision::update_metadata_batch(self, request)
+    }
+
+    pub fn undo_metadata_batch(
+        &self,
+        request: MetadataBatchUndoRequest,
+    ) -> Result<MetadataBatchResponse, String> {
+        revision::undo_metadata_batch(self, request)
     }
 }

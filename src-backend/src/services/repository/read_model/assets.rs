@@ -2,6 +2,7 @@
 
 use super::*;
 
+/// 最近的 30 条修订，新的在前，给详情的修改历史用。
 pub(in super::super) fn load_revision_entries(
     connection: &Connection,
     asset_id: &str,
@@ -11,25 +12,12 @@ pub(in super::super) fn load_revision_entries(
         SELECT revision_id, asset_id, timestamp, operation, before_json, after_json, source
         FROM revisions
         WHERE asset_id = ?1
-        ORDER BY timestamp DESC
-        LIMIT 12
+        ORDER BY timestamp DESC, rowid DESC
+        LIMIT 30
         "#,
     )?;
 
-    let rows = stmt.query_map([asset_id], |row| {
-        let before_json: Option<String> = row.get(4)?;
-        let after_json: Option<String> = row.get(5)?;
-        Ok(RevisionEntry {
-            revision_id: row.get(0)?,
-            asset_id: row.get(1)?,
-            timestamp: row.get(2)?,
-            operation: row.get(3)?,
-            before: parse_json_column_optional(before_json)?,
-            after: parse_json_column_optional(after_json)?,
-            source: row.get(6)?,
-        })
-    })?;
-
+    let rows = stmt.query_map([asset_id], revision_from_row)?;
     rows.collect::<Result<Vec<_>, _>>()
 }
 
@@ -97,29 +85,7 @@ pub(in super::super) fn load_asset_detail_from_transaction(
     })?;
     let metadata = normalize_metadata_entries(metadata_rows.collect::<Result<Vec<_>, _>>()?);
 
-    let mut revision_stmt = tx.prepare(
-        r#"
-        SELECT revision_id, asset_id, timestamp, operation, before_json, after_json, source
-        FROM revisions
-        WHERE asset_id = ?1
-        ORDER BY timestamp DESC
-        LIMIT 12
-        "#,
-    )?;
-    let revision_rows = revision_stmt.query_map([asset_id], |row| {
-        let before_json: Option<String> = row.get(4)?;
-        let after_json: Option<String> = row.get(5)?;
-        Ok(RevisionEntry {
-            revision_id: row.get(0)?,
-            asset_id: row.get(1)?,
-            timestamp: row.get(2)?,
-            operation: row.get(3)?,
-            before: parse_json_column_optional(before_json)?,
-            after: parse_json_column_optional(after_json)?,
-            source: row.get(6)?,
-        })
-    })?;
-    let revisions = revision_rows.collect::<Result<Vec<_>, _>>()?;
+    let revisions = load_revision_entries(tx, asset_id)?;
     let (can_undo, can_redo) = load_revision_availability(tx, repo_id, asset_id)?;
 
     Ok(AssetDetail {

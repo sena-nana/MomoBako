@@ -351,9 +351,7 @@ pub(super) fn update_asset_metadata(
         &repo.summary.path,
         &repo.backend_record,
     )?;
-    let tx = connection.transaction().map_err(db_error)?;
-
-    let current_version: i64 = tx
+    let current_version: i64 = connection
         .query_row(
             "SELECT version FROM assets WHERE repo_id = ?1 AND asset_id = ?2",
             params![request.repo_id, request.asset_id],
@@ -364,8 +362,9 @@ pub(super) fn update_asset_metadata(
         .ok_or_else(|| format!("asset not found: {}", request.asset_id))?;
 
     if current_version != request.expected_version {
-        let asset = load_asset_detail_from_transaction(&tx, &request.repo_id, &request.asset_id)
-            .map_err(db_error)?;
+        let asset =
+            load_asset_detail_from_connection(&connection, &request.repo_id, &request.asset_id)
+                .map_err(db_error)?;
         return Ok(MetadataUpdateResponse {
             outcome: "conflict".to_string(),
             asset,
@@ -373,34 +372,23 @@ pub(super) fn update_asset_metadata(
     }
 
     let source = request.source.unwrap_or_else(|| "desktop".to_string());
-    let previous_metadata =
-        load_metadata_map_from_transaction(&tx, &request.asset_id).map_err(db_error)?;
-    update_metadata_for_asset_in_transaction(
-        &tx,
-        &request.repo_id,
+    revision::change_metadata(
+        state,
+        &repo,
+        &mut connection,
         &request.asset_id,
-        &request.metadata,
         &source,
-    )
-    .map_err(db_error)?;
-    let current_metadata =
-        load_metadata_map_from_transaction(&tx, &request.asset_id).map_err(db_error)?;
-    if let Some((path, shared_asset_id)) =
-        load_source_asset_writeback_target(&tx, &request.repo_id, &request.asset_id)
-            .map_err(db_error)?
-    {
-        write_backend_asset_metadata(
-            &state.root,
-            &repo,
-            Path::new(&repo.summary.path),
-            &path,
-            shared_asset_id.as_deref(),
-            &current_metadata,
-            &previous_metadata,
-            &source,
-        )?;
-    }
-    tx.commit().map_err(db_error)?;
+        |tx| {
+            update_metadata_for_asset_in_transaction(
+                tx,
+                &request.repo_id,
+                &request.asset_id,
+                &request.metadata,
+                &source,
+            )
+            .map_err(db_error)
+        },
+    )?;
     let asset = state.load_asset_detail(&request.repo_id, &request.asset_id)?;
 
     Ok(MetadataUpdateResponse {

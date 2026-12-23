@@ -318,9 +318,23 @@
 - `POST /repositories/{repoId}/assets/{assetId}:redo`
   - Reapply the pending snapshot from the asset's revision cursor, then move the redo cursor to the next undone revision of the same branch, so N undos can be followed by N redos.
   - A new metadata edit clears the redo cursor; when no redo snapshot exists, return an error and leave metadata unchanged.
+  - Assets in one alias group (Eagle multi-folder aliases) share one history: an undo or redo on any member moves every member's cursor to the same step. A member that joined after the edit has no matching revision; its cursor is cleared, so it reports `canUndo = false`.
   - Undo/redo audit rows are append-only and do not become the active history node, preventing redo from replaying an undo row.
+- `POST /repositories/{repoId}/assets/{assetId}:restore`
+  - Request body: `{ revisionId }`, one of the asset's `revisions` (the latest 30, newest first).
+  - Sets the metadata to that revision's `after` snapshot and records a `metadata.restored` revision. It is a normal edit: it can be undone, and it clears the redo cursor.
+  - A revision of another asset is rejected.
 
 ## Metadata API
+
+- `POST /repositories/{repoId}/assets:batchMetadata`
+  - Request body: `{ assetIds[], rating?, addTags[], removeTags[], source? }`. At least one change is required; `rating` is 0–5.
+  - Tags are merged with the asset's current tags inside the write transaction (case-insensitive, legacy tag groups are flattened), so no `expectedVersion` is needed. A tag in both lists is kept.
+  - Every asset is its own transaction and revision: one failure does not roll back the others, and every asset can be undone separately.
+  - Response: `{ repoId, updated[{ assetId, revisionId }], unchangedAssetIds[], failures[{ assetId, error }] }`. Assets that already match write no revision.
+- `POST /repositories/{repoId}/assets:undoBatchMetadata`
+  - Request body: `{ changes[{ assetId, revisionId }] }`, the `updated` list of an earlier batch. Same response.
+  - Undoes only assets whose next undo step is still that revision; assets edited since then are left alone and listed in `failures`.
 
 - `PATCH /repositories/{repoId}/assets/{assetId}/metadata`
   - Request body includes `expectedVersion`

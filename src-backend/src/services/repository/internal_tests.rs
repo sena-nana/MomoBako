@@ -12,6 +12,7 @@ mod metadata;
 mod netease_playlists;
 mod plugins;
 mod registry_storage;
+mod revision;
 mod search;
 mod sync;
 mod thumbnails;

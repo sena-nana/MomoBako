@@ -179,7 +179,7 @@ pub(super) struct RevisionCursor {
     pub(super) redo_revision_id: Option<String>,
 }
 
-fn revision_from_row(row: &rusqlite::Row<'_>) -> Result<RevisionEntry, rusqlite::Error> {
+pub(super) fn revision_from_row(row: &rusqlite::Row<'_>) -> Result<RevisionEntry, rusqlite::Error> {
     let before_json: Option<String> = row.get(4)?;
     let after_json: Option<String> = row.get(5)?;
     Ok(RevisionEntry {
@@ -242,6 +242,28 @@ pub(super) fn load_revision_by_id(
         FROM revisions WHERE revision_id = ?1
         "#,
             [revision_id],
+            revision_from_row,
+        )
+        .optional()
+}
+
+/// 素材在某个时间、某种操作的修订。多归属组一次修改给每个成员写的修订时间和操作相同，用来互相对应。
+pub(super) fn load_revision_at(
+    connection: &Connection,
+    asset_id: &str,
+    timestamp: &str,
+    operation: &str,
+) -> Result<Option<RevisionEntry>, rusqlite::Error> {
+    connection
+        .query_row(
+            r#"
+        SELECT revision_id, asset_id, timestamp, operation, before_json, after_json, source
+        FROM revisions
+        WHERE asset_id = ?1 AND timestamp = ?2 AND operation = ?3
+        ORDER BY revision_id DESC
+        LIMIT 1
+        "#,
+            [asset_id, timestamp, operation],
             revision_from_row,
         )
         .optional()

@@ -48,6 +48,7 @@ mod query;
 mod read_model;
 mod records;
 mod registry_store;
+mod revision;
 mod schema;
 mod search_engine;
 mod smart_folder;
