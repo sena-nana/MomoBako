@@ -24,6 +24,7 @@ export default defineConfig({
           { text: "样式标准", link: "/design/style-standard" },
           { text: "行为和外观约定", link: "/nana-behavior" },
           { text: "整体检查", link: "/project-review" },
+          { text: "接下来的方案", link: "/next-plan" },
         ],
       },
     ],

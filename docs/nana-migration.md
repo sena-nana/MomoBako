@@ -5,7 +5,7 @@
 ## 入口和运行
 
 - 原生入口是 crate `momobako-nana`：`src-nana/src/main.rs` 调 `momobako_nana::run()`（`src-nana/src/lib.rs`）。
-- NanaUI 固定在提交 `bf35e6e64924533a292938258dafbd42966d18a3`。`src-nana/Cargo.toml` 的 `nana-ui`、`nana-ui-core`、`nana-ui-platform` 和开发依赖 `nana-ui-devtools` 都按这个 `rev` 从 Git 取。仓库里没有 NanaUI 副本，根 `Cargo.toml` 也没有 `[patch]`。
+- NanaUI 固定在提交 `c15d67cd2653d506248f2b6ea527a2d25a75ee0f`。`src-nana/Cargo.toml` 的 `nana-ui`、`nana-ui-core`、`nana-ui-platform` 和开发依赖 `nana-ui-devtools` 都按这个 `rev` 从 Git 取。仓库里没有 NanaUI 副本，根 `Cargo.toml` 也没有 `[patch]`。
 
 在仓库根目录运行：
 
@@ -90,7 +90,7 @@ cargo run -p momobako-nana                   # 原生窗口
 - **托盘**：Windows 是通知区图标，macOS 是菜单栏图标，其它平台没有托盘、最小化到托盘按失败报出；点击和菜单没有在真窗口里验收。
 - **出声**：暂停后继续、播放中改音量的出声位置和音量，测试只核对游标交给声卡的起点帧和音量（测试构建不开声卡）；多声道下混、24 位和浮点 WAV 在真声卡上的效果没有验收。媒体基础的音轨读取和截断说明有测试走真实的源读取器（WAV、AVI 当容器），m4a、mp4 这些真实容器没有验收；本机没有 Ogg 的字节流处理程序时 Opus 解不开。
 - **UIA/AccessKit**：`hosted` 带 AccessKit 平台适配器；测试只读 NanaUI 自己的无障碍树，读屏器看到的结果没有验收。
-- **发布包**：发布流程（`.github/workflows/release.yml`）改用 NanaUI 的 `nana-packager` 打 `momobako-nana`，不再调用 tauri-action：dist 配置编主程序，打安装版布局和便携版两个 zip，各自 `validate`，便携版再跑 `validate --run --tamper-suite`，发到草稿 Release。本地用 `yarn nana:build`、`yarn nana:package`，见 [Nana 发布包](./nana-packaging.md)。没有安装程序（NanaUI 还没有安装包后端）和代码签名；没在干净的 Windows 上验收：没装 VC++ 运行库时能不能启动、解压到只读目录（例如 `Program Files`）以后数据是不是都落在用户目录。CI（`ci.yml`）分开跑 `yarn test:backend`、`yarn verify`、插件 build/package、`yarn nana:build` 和 `yarn nana:package --dry-run`；不跑 Nana 单测，也不执行完整发布打包。
+- **发布包**：发布流程（`.github/workflows/release.yml`）改用 NanaUI 的 `nana-packager` 打 `momobako-nana`，不再调用 tauri-action：dist 配置编主程序，打安装版布局和便携版两个 zip，各自 `validate`，便携版再跑 `validate --run --tamper-suite`，发到草稿 Release。本地用 `yarn nana:build`、`yarn nana:package`，见 [Nana 发布包](./nana-packaging.md)。没有安装程序（NanaUI 还没有安装包后端）和代码签名；没在干净的 Windows 上验收：没装 VC++ 运行库时能不能启动、解压到只读目录（例如 `Program Files`）以后数据是不是都落在用户目录。CI（`ci.yml`）分开跑 `yarn test:backend`、`yarn verify`、插件 build/package、`yarn nana:build` 和 `yarn nana:package --dry-run`，另有一个 Linux 任务跑桌面端单测；不执行完整发布打包。
 - **全局快捷键**：没有实现。删掉的 Vue 和 Tauri 端（提交 `1948ed9` 的 `src/`、`src-tauri/src`）也没有注册全局快捷键，宿主请求里不留占位变体。
 - **插件不带界面**：插件前端（设置页、工具页、预览、播放器的 Vue 组件）已经删掉，插件只剩后端形态，见 [API 设计](./api-design.md) 的 Plugin API。插件设置只画清单 `contributes.settings.fields` 声明的字段；工具页来自清单的 `contributes.toolPages`，三个内置页面画原生页面，宿主没有的工具页只画页头和「MomoBako 没有这个工具页：插件只能打开内置的工具页，不能自带页面。」（`src-nana/src/shell/admin/tools.rs`）；预览由内置视图按扩展名绘制（`native_preview::builtin_view`），认不出的扩展名照 Vue 没有预览插件时一样只画缩略图或类型图标；只有播放器贡献、扩展名又不是音视频或图片的条目写「暂不支持播放 {扩展名} 文件」（`src-nana/src/shell/player/clip.rs`）。
 - **NanaUI 版本**：11 月 20 日的 main。从 10 月的版本升上来时，按 NanaUI 的新语义改过三处：绝对定位按最近的定位祖先和它的内边距盒算（NanaUI #200），所以盖在行和卡片上的点击层、角标、浮层的容器都写明 `position: relative`；无障碍树的 `bounds` 改成相对父节点，测试找点击位置用 `project_accessibility_in_viewport`；主区外框以借用（`WorkspaceRegionSlot::borrowed`）放进工作区，侧栏折叠时挪出来，写回自己的样式。
