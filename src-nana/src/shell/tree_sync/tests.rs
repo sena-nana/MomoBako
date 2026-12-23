@@ -536,6 +536,7 @@ fn sync_progress_ranks_after_failures_and_busy() {
     let failed = StatusLine::Failure("定位失败：拒绝访问。".into());
     assert_eq!(StatusLine::project(&model), failed, "失败排在忙碌前面");
     let detail = AssetDetail {
+        asset_kind: None,
         summary: asset("cover.png"),
         metadata: Vec::new(),
         revisions: Vec::new(),

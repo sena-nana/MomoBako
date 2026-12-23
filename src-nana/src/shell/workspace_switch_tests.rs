@@ -930,6 +930,7 @@ fn file_with_comment(path: &str, asset_id: &str, comment: &str) -> FileBrowserEn
 
 fn detail_with_comment(path: &str, asset_id: &str, comment: &str, version: i64) -> AssetDetail {
     AssetDetail {
+        asset_kind: None,
         summary: asset_of(asset_id, path, version),
         metadata: vec![MetadataEntry {
             key: "comment".into(),

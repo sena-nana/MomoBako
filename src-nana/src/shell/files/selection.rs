@@ -391,13 +391,12 @@ impl FilesState {
     ///
     /// 查询期间列表已经换成「正在读取目录」，选择留到这一份结果对上再清；
     /// 用户已经离开智能文件夹面板时不清，免得把目录里的选择一起抹掉。
+    /// 「只在右侧看」的记号留着：右侧还是那个文件，清掉就会自己跳进预览。
     pub(in crate::shell) fn drop_smart_selection(&mut self) {
         let previous = self.primary.clone();
         self.selected.clear();
         self.primary = None;
         self.anchor = None;
-        self.select_only = None;
-        self.click_load = None;
         self.clear_rename_if_needed(previous);
     }
 

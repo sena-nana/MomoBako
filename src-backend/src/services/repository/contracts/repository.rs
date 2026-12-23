@@ -234,6 +234,8 @@ pub struct RevisionEntry {
 #[serde(rename_all = "camelCase")]
 pub struct AssetDetail {
     pub summary: AssetSummary,
+    /// 主类型，规则和文件列表里的 `assetKind` 一样。
+    pub asset_kind: Option<String>,
     pub metadata: Vec<MetadataEntry>,
     pub revisions: Vec<RevisionEntry>,
     /// 现在撤销能找到快照。
@@ -258,8 +260,13 @@ pub struct AssetGroup {
     pub position: usize,
     /// 连续编号的组用的量词，例如「集」。
     pub unit: Option<String>,
-    /// 最小和最大编号之间缺的号，最多 100 个。
+    /// 最小和最大编号之间缺的号，按整个资源库算，最多 [`Self::MAX_MISSING`] 个。
     pub missing: Vec<i64>,
+}
+
+impl AssetGroup {
+    /// `missing` 最多列出几个缺号。
+    pub const MAX_MISSING: usize = 100;
 }
 
 #[derive(Debug, Serialize, Clone)]

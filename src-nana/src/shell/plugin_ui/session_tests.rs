@@ -191,6 +191,12 @@ fn a_preview_fetches_for_its_asset_and_drops_what_comes_late() {
     assert_eq!(data(&model), json!({ "line": "一" }));
     assert!(calls(&mut model).is_empty(), "没变就不重取");
 
+    for key in crate::shell::listening_progress::PROGRESS_KEYS {
+        model.files.rows[0].metadata.insert(key.into(), json!(7));
+        model.reduce(ShellMessage::PluginUi(PluginUiMessage::Refresh(0)));
+        assert!(calls(&mut model).is_empty(), "存播放进度不重取：{key}");
+    }
+
     // 内容变了：保留旧内容，重新取。
     model.files.rows[0]
         .metadata

@@ -66,6 +66,8 @@ pub(super) fn settle(model: &mut ShellViewModel) {
         .as_ref()
         .and_then(|kind| chosen(model, kind))
         .map(|source| (source.key(), source.ui().grid.clone()));
+    // 还没有视图的类型不记：以后插件带来了视图，仍按没选过处理。
+    let kind = kind.filter(|kind| !model.admin.plugin_uis.views(kind).is_empty());
     let ctx = FileContext::from_model(model);
     model.files.use_view(&ctx, kind, view);
 }

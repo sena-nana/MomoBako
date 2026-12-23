@@ -339,6 +339,7 @@ fn asset_detail(
     metadata: Vec<MetadataEntry>,
 ) -> AssetDetail {
     AssetDetail {
+        asset_kind: None,
         summary: AssetSummary {
             added_to_library_at: None,
             asset_id: asset_id.into(),

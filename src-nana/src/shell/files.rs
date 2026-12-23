@@ -64,7 +64,7 @@ pub(crate) use menu_branch::MenuBranch;
 pub use navigate::{MoveStep, NavigationKey};
 pub(super) use operation::{FileOperation, ReadProgress};
 pub use reduce::FilesLayer;
-pub(super) use reduce::{note_detail, note_saved, reduce};
+pub(super) use reduce::{leave_preview, note_detail, note_saved, reduce};
 pub use rename_batch::{RenameMessage, RenameOutcome};
 pub use sort::{FileSort, SortField};
 

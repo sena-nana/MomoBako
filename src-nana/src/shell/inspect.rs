@@ -344,6 +344,8 @@ pub struct InspectState {
     pub(super) target_path: Option<String>,
     pub(super) generation: u64,
     asset_id: Option<String>,
+    /// 正在看的素材的主类型，来自素材详情，不靠文件列表里有没有它。
+    asset_kind: Option<String>,
     repo_id: Option<String>,
     expected_version: i64,
     virtual_asset: bool,
@@ -410,6 +412,7 @@ impl Default for InspectState {
             target_path: None,
             generation: 0,
             asset_id: None,
+            asset_kind: None,
             repo_id: None,
             expected_version: 0,
             virtual_asset: false,
@@ -491,6 +494,11 @@ impl InspectState {
         self.target_path.as_deref()
     }
 
+    /// 正在看的素材的主类型。
+    pub(crate) fn current_asset_kind(&self) -> Option<&str> {
+        self.asset_kind.as_deref()
+    }
+
     /// 正在看的素材所在的仓库（素材详情读回时记下的）。
     pub(crate) fn current_repo_id(&self) -> Option<&str> {
         self.repo_id.as_deref()
@@ -550,6 +558,7 @@ impl InspectState {
         self.lyrics_pending = false;
         bridge::clear_deck(self);
         self.asset_id = None;
+        self.asset_kind = None;
         self.virtual_asset = false;
         self.local_absolute_path = None;
         self.media_retry = false;
@@ -569,6 +578,7 @@ impl InspectState {
         self.media_retry = false;
         self.error.clear();
         self.asset_id = None;
+        self.asset_kind = None;
         self.virtual_asset = false;
         self.local_absolute_path = None;
         self.palette.clear();

@@ -40,15 +40,21 @@ pub(in super::super) fn load_asset_detail_from_connection(
     connection: &Connection,
     repo_id: &str,
     asset_id: &str,
+    kinds: &AssetKinds,
 ) -> Result<AssetDetail, rusqlite::Error> {
     let summary = load_asset_summary(connection, repo_id, asset_id)?
         .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows)?;
+    let asset_kind = kinds.resolve(
+        &summary.extension,
+        &load_metadata_map(connection, asset_id)?,
+    );
     let metadata = normalize_metadata_entries(load_metadata_entries(connection, asset_id)?);
     let revisions = load_revision_entries(connection, asset_id)?;
     let (can_undo, can_redo) = load_revision_availability(connection, repo_id, asset_id)?;
 
     Ok(AssetDetail {
         summary,
+        asset_kind,
         metadata,
         revisions,
         can_undo,

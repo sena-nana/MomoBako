@@ -597,6 +597,9 @@ pub(in super::super) fn load_file_browser(
                 .attach_directory_groups(&connection, &request.repo_id, &current_path, &mut entries)
                 .map_err(db_error)?;
         }
+        kinds
+            .attach_library_gaps(&connection, &request.repo_id, &mut entries)
+            .map_err(db_error)?;
     }
 
     Ok(FileBrowserSnapshot {

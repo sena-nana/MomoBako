@@ -72,6 +72,7 @@ fn detail(path: &str) -> AssetDetail {
         .map(|(_, extension)| extension.to_string())
         .unwrap_or_default();
     AssetDetail {
+        asset_kind: None,
         summary: AssetSummary {
             added_to_library_at: None,
             asset_id: format!("asset:{path}"),

@@ -4,6 +4,8 @@
 //! 每换一次条件换一个编号，先发出的查询后到时就对不上。
 
 use super::super::ShellViewModel;
+use super::super::files::{FileContext, leave_preview};
+use super::super::files_view::previewing;
 use super::super::inspect::search::SearchRequestDraft;
 use super::super::workspace::{WorkspacePanel, WorkspaceState};
 use super::{SidebarEffect, SidebarState};
@@ -27,7 +29,7 @@ impl SidebarState {
             .filter(|view| Some(view.id.as_str()) == active)
     }
 
-    /// 用这些条件看网格。条件没变、而且网格就在眼前时不重查。
+    /// 用这些条件看网格。条件没变、网格就在眼前、上次也没查失败时不重查。
     pub(crate) fn show_filter(
         &mut self,
         workspace: &mut WorkspaceState,
@@ -38,6 +40,7 @@ impl SidebarState {
             return;
         };
         let shown = workspace.panel == WorkspacePanel::SmartFolder
+            && self.smart_error.is_empty()
             && self
                 .filter_view()
                 .is_some_and(|view| view.request == request);
@@ -75,11 +78,14 @@ impl SidebarState {
 }
 
 /// 筛选变了以后该看哪里：条件里有类型时看文件网格，没有类型但还有别的条件时看搜索结果，
-/// 从网格里清掉了最后一个条件就回到文件面板。
+/// 从网格里清掉了最后一个条件就回到文件面板。开着的预览会盖住结果，先收起来。
 pub(in crate::shell) fn reveal(model: &mut ShellViewModel) {
     let request = model
         .inspect
         .search_request(model.workspace.active_repo_id.as_deref());
+    if previewing(model) {
+        leave_preview(model);
+    }
     if !request.asset_kinds.is_empty() && model.workspace.active_repo_id.is_some() {
         model.sidebar.show_filter(&mut model.workspace, request);
         return;
@@ -93,9 +99,12 @@ pub(in crate::shell) fn reveal(model: &mut ShellViewModel) {
         model.sidebar.smart_loading = false;
         model.files.set_virtual_rows(Vec::new());
     }
-    model.workspace.panel = if filtering && !request.has_criteria() {
-        WorkspacePanel::Files
-    } else {
-        WorkspacePanel::Search
-    };
+    if !filtering || request.has_criteria() {
+        model.workspace.panel = WorkspacePanel::Search;
+        return;
+    }
+    model.workspace.panel = WorkspacePanel::Files;
+    // 看网格的时候换过排序或目录变过，当时都没有重读目录。
+    let context = FileContext::from_model(model);
+    model.files.reload_silent(&context);
 }

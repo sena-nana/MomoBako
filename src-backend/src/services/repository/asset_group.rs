@@ -8,9 +8,6 @@ use std::collections::BTreeSet;
 
 use super::*;
 
-/// 一个组最多列出几个缺号。
-const MAX_MISSING: usize = 100;
-
 /// `contributes.libraryKind.group`。除 `label` 和 `unit` 外都是元数据字段名。
 #[derive(Debug, Deserialize)]
 pub(super) struct GroupRule {
@@ -89,7 +86,7 @@ pub(super) trait Groupable {
     fn group_path(&self) -> &str;
     fn group_kind(&self) -> Option<&str>;
     fn group_metadata(&self) -> &BTreeMap<String, serde_json::Value>;
-    fn set_group(&mut self, group: Option<AssetGroup>);
+    fn group_mut(&mut self) -> &mut Option<AssetGroup>;
 }
 
 macro_rules! groupable {
@@ -104,8 +101,8 @@ macro_rules! groupable {
             fn group_metadata(&self) -> &BTreeMap<String, serde_json::Value> {
                 &self.metadata
             }
-            fn set_group(&mut self, group: Option<AssetGroup>) {
-                self.asset_group = group;
+            fn group_mut(&mut self) -> &mut Option<AssetGroup> {
+                &mut self.asset_group
             }
         }
     };
@@ -165,7 +162,7 @@ impl AssetKinds {
         let mut groups = number_members(members);
         for item in items {
             let group = groups.remove(item.group_path());
-            item.set_group(group);
+            *item.group_mut() = group;
         }
     }
 
@@ -180,14 +177,61 @@ impl AssetKinds {
         directory: &str,
         entries: &mut [FileBrowserEntry],
     ) -> Result<(), rusqlite::Error> {
+        let wanted = self.group_values(entries.iter());
+        let members = self.load_members(connection, repo_id, Some(directory), &wanted)?;
+        let mut groups = number_members(members);
+        for entry in entries {
+            entry.asset_group = groups.remove(&entry.path);
+        }
+        Ok(())
+    }
+
+    /// 给已经成组的条目写上缺号，按整个资源库里的同组成员算。
+    ///
+    /// 列表可能只有一组里的一部分：按标签、格式收窄了，或者同一季分在几个目录。
+    /// 只看列表会把没列出来的说成缺。组没有声明连续编号时不查库。
+    pub(super) fn attach_library_gaps<T: Groupable>(
+        &self,
+        connection: &Connection,
+        repo_id: &str,
+        items: &mut [T],
+    ) -> Result<(), rusqlite::Error> {
+        let numbered = items.iter_mut().filter_map(|item| {
+            let numbered = item.group_mut().as_ref()?.unit.is_some();
+            numbered.then_some(&*item)
+        });
+        let wanted = self.group_values(numbered);
+        let members = self.load_members(connection, repo_id, None, &wanted)?;
+        let mut by_key: HashMap<String, Vec<Seed>> = HashMap::new();
+        for (_, seed) in members {
+            by_key.entry(seed.key.clone()).or_default().push(seed);
+        }
+        let gaps = by_key
+            .into_iter()
+            .map(|(key, seeds)| (key, missing_numbers(&seeds)))
+            .collect::<HashMap<_, _>>();
+        for group in items
+            .iter_mut()
+            .filter_map(|item| item.group_mut().as_mut())
+        {
+            group.missing = gaps.get(&group.key).cloned().unwrap_or_default();
+        }
+        Ok(())
+    }
+
+    /// 这些条目的首个分组字段出现过哪些值，按字段名收集。
+    fn group_values<'a, T: Groupable + 'a>(
+        &self,
+        items: impl Iterator<Item = &'a T>,
+    ) -> BTreeMap<&str, HashSet<String>> {
         let mut wanted: BTreeMap<&str, HashSet<String>> = BTreeMap::new();
-        for entry in entries.iter() {
+        for item in items {
             let kind = self
                 .kinds
                 .iter()
-                .find(|item| Some(&item.id) == entry.asset_kind.as_ref());
+                .find(|kind| Some(kind.id.as_str()) == item.group_kind());
             if let Some(rule) = kind.and_then(|kind| kind.group.as_ref()) {
-                if let Some(text) = entry.metadata.get(&rule.by[0]).and_then(text_of) {
+                if let Some(text) = item.group_metadata().get(&rule.by[0]).and_then(text_of) {
                     wanted
                         .entry(rule.by[0].as_str())
                         .or_default()
@@ -195,13 +239,24 @@ impl AssetKinds {
                 }
             }
         }
+        wanted
+    }
+
+    /// 从库里读出首个分组字段是这些值的组员。`directory` 为空时找整个资源库。
+    fn load_members(
+        &self,
+        connection: &Connection,
+        repo_id: &str,
+        directory: Option<&str>,
+        wanted: &BTreeMap<&str, HashSet<String>>,
+    ) -> Result<Vec<Member>, rusqlite::Error> {
         if wanted.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let mut candidates: BTreeMap<String, (String, String)> = BTreeMap::new();
-        for (field, values) in &wanted {
+        for (field, values) in wanted {
             for (asset_id, path, extension, value) in
-                load_directory_field_values(connection, repo_id, directory, field)?
+                load_field_values(connection, repo_id, directory, field)?
             {
                 if text_of(&value).is_some_and(|text| values.contains(&text.to_lowercase())) {
                     candidates.insert(asset_id, (path, extension));
@@ -211,19 +266,14 @@ impl AssetKinds {
         let ids = candidates.keys().cloned().collect::<Vec<_>>();
         let metadata_by_asset = load_metadata_maps_for_assets(connection, &ids)?;
         let empty = BTreeMap::new();
-        let members = candidates
+        Ok(candidates
             .into_iter()
             .filter_map(|(asset_id, (path, extension))| {
                 let metadata = metadata_by_asset.get(&asset_id).unwrap_or(&empty);
                 let kind = self.resolve(&extension, metadata);
                 Some((path, self.seed(kind.as_deref(), metadata)?))
             })
-            .collect();
-        let mut groups = number_members(members);
-        for entry in entries {
-            entry.asset_group = groups.remove(&entry.path);
-        }
-        Ok(())
+            .collect())
     }
 }
 
@@ -239,7 +289,6 @@ fn number_members(members: Vec<Member>) -> HashMap<String, AssetGroup> {
             compare_order(&left.order, &right.order).then_with(|| left_path.cmp(right_path))
         });
         let count = members.len();
-        let missing = missing_numbers(&members);
         for (index, (path, seed)) in members.into_iter().enumerate() {
             groups.insert(
                 path,
@@ -251,7 +300,7 @@ fn number_members(members: Vec<Member>) -> HashMap<String, AssetGroup> {
                     count,
                     position: index + 1,
                     unit: seed.unit,
-                    missing: missing.clone(),
+                    missing: Vec::new(),
                 },
             );
         }
@@ -260,10 +309,10 @@ fn number_members(members: Vec<Member>) -> HashMap<String, AssetGroup> {
 }
 
 /// 连续编号的组在最小和最大编号之间缺哪些号。有成员没有整数编号时不下结论。
-fn missing_numbers(members: &[Member]) -> Vec<i64> {
+fn missing_numbers(members: &[Seed]) -> Vec<i64> {
     let numbers = members
         .iter()
-        .map(|(_, seed)| match seed.order.first() {
+        .map(|seed| match seed.order.first() {
             Some(Some(OrderValue::Number(number)))
                 if seed.unit.is_some() && number.fract() == 0.0 && number.abs() < 1e9 =>
             {
@@ -277,7 +326,7 @@ fn missing_numbers(members: &[Member]) -> Vec<i64> {
     };
     let mut missing = Vec::new();
     for (left, right) in numbers.iter().zip(numbers.iter().skip(1)) {
-        let room = MAX_MISSING - missing.len();
+        let room = AssetGroup::MAX_MISSING - missing.len();
         missing.extend((left + 1..*right).take(room));
     }
     missing
@@ -307,18 +356,17 @@ fn text_of(value: &serde_json::Value) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// 目录直属文件里某个元数据字段的值：素材编号、路径、扩展名、值。
-fn load_directory_field_values(
+/// 某个元数据字段的值：素材编号、路径、扩展名、值。给了目录时只看它直属的文件。
+fn load_field_values(
     connection: &Connection,
     repo_id: &str,
-    directory: &str,
+    directory: Option<&str>,
     field: &str,
 ) -> Result<Vec<(String, String, String, serde_json::Value)>, rusqlite::Error> {
-    let prefix = if directory.is_empty() {
-        String::new()
-    } else {
-        format!("{directory}/")
-    };
+    let prefix = directory.map(|directory| match directory {
+        "" => String::new(),
+        directory => format!("{directory}/"),
+    });
     let mut stmt = connection.prepare(
         r#"
         SELECT a.asset_id, a.path, a.extension, m.value_json
@@ -326,8 +374,10 @@ fn load_directory_field_values(
         JOIN metadata m ON m.asset_id = a.asset_id AND m.key = ?3
         WHERE a.repo_id = ?1
           AND a.status != 'deleted'
-          AND substr(a.path, 1, length(?2)) = ?2
-          AND instr(substr(a.path, length(?2) + 1), '/') = 0
+          AND (?2 IS NULL OR (
+              substr(a.path, 1, length(?2)) = ?2
+              AND instr(substr(a.path, length(?2) + 1), '/') = 0
+          ))
         "#,
     )?;
     let rows = stmt.query_map(params![repo_id, prefix, field], |row| {
@@ -364,8 +414,8 @@ mod tests {
         fn group_metadata(&self) -> &BTreeMap<String, serde_json::Value> {
             &self.metadata
         }
-        fn set_group(&mut self, group: Option<AssetGroup>) {
-            self.group = group;
+        fn group_mut(&mut self) -> &mut Option<AssetGroup> {
+            &mut self.group
         }
     }
 
@@ -422,16 +472,16 @@ mod tests {
                 "label": "系列", "by": ["title"], "title": "title",
                 "order": ["episodeNumber"], "unit": unit
             } });
-            let mut items = numbers
+            let kinds = AssetKinds::declared_by([("anime", &kind)].into_iter());
+            let seeds = numbers
                 .iter()
-                .enumerate()
-                .map(|(at, number)| {
+                .map(|number| {
                     let metadata = json!({ "title": "A", "episodeNumber": number });
-                    item(&format!("{at}.mkv"), "anime", metadata)
+                    let metadata = serde_json::from_value(metadata).unwrap();
+                    kinds.seed(Some("anime"), &metadata).expect("成组")
                 })
                 .collect::<Vec<_>>();
-            AssetKinds::declared_by([("anime", &kind)].into_iter()).attach_groups(&mut items);
-            items[0].group.clone().expect("成组").missing
+            missing_numbers(&seeds)
         };
         assert_eq!(
             missing(Some("集"), &[json!(6), json!(3), json!("4")]),

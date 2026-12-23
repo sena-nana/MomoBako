@@ -18,6 +18,7 @@ impl InspectState {
         self.target_path = Some(detail.summary.path.clone());
         self.repo_id = Some(detail.summary.repo_id.clone());
         self.asset_id = Some(detail.summary.asset_id.clone());
+        self.asset_kind = detail.asset_kind.clone();
         self.expected_version = detail.summary.version;
         self.history.note(detail);
         self.virtual_asset = detail.summary.is_virtual;

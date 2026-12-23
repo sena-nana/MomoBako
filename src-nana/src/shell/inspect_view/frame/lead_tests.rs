@@ -45,6 +45,7 @@ fn entry(path: &str, metadata: BTreeMap<String, Value>) -> FileBrowserEntry {
 
 fn detail(path: &str, comment: &str, link: &str) -> AssetDetail {
     AssetDetail {
+        asset_kind: None,
         summary: AssetSummary {
             added_to_library_at: None,
             asset_id: "asset".into(),

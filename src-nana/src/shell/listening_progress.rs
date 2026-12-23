@@ -15,6 +15,15 @@ use super::ShellViewModel;
 use super::player::ClockStep;
 use super::player::PlayerState;
 
+/// 播放时会写的元数据字段。它们隔几秒就变一次，不算素材内容变了。
+pub(crate) const PROGRESS_KEYS: [&str; 5] = [
+    "listeningProgress",
+    "listeningStatus",
+    "lastListenedAt",
+    "trackDurationMs",
+    "trackPositionMs",
+];
+
 /// 上一笔非「时长就绪」写入的节流记号。键是「仓库 + 路径」。
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Gate {
@@ -146,7 +155,7 @@ fn write_progress(
     }
     let tracked = super::inspect_library::asmr_enabled(&model.admin.plugins)
         && is_asmr_audio(model.inspect.draft_custom())
-        || kind_tracked(model, &clip.path);
+        || kind_tracked(model);
     let existing_duration = model.inspect.draft_custom().get("trackDurationMs").cloned();
     if !tracked {
         return false;
@@ -212,14 +221,10 @@ fn unix_now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// 这条的类型在清单里要求记播放进度，例如番剧和视频。
-fn kind_tracked(model: &ShellViewModel, path: &str) -> bool {
-    let ctx = super::files::FileContext::from_model(model);
-    let rows = model.files.listed_rows(&ctx);
-    rows.into_iter()
-        .find(|row| row.path == path)
-        .and_then(|row| row.asset_kind.as_deref())
-        .is_some_and(|kind| super::kind_view::tracks_progress(&model.admin.plugins, kind))
+/// 正在看的素材的类型在清单里要求记播放进度，例如番剧和视频。
+fn kind_tracked(model: &ShellViewModel) -> bool {
+    let kind = model.inspect.current_asset_kind();
+    kind.is_some_and(|kind| super::kind_view::tracks_progress(&model.admin.plugins, kind))
 }
 
 /// 是不是 ASMR 音频（只看元数据）。种类由调用方确认是文件。
@@ -278,7 +283,7 @@ fn same_number(value: &Value, duration: u64) -> bool {
         || value.as_f64() == Some(duration as f64)
 }
 
-/// 播放推进、暂停或结束要写的五个字段。进度到 95% 或状态是结束，算听完。
+/// 播放推进、暂停或结束要写的字段，就是 [`PROGRESS_KEYS`]。进度到 95% 或状态是结束，算听完。
 fn progress_patch(
     moment: Moment,
     current_ms: u64,
@@ -340,6 +345,11 @@ mod tests {
             "1970-01-01T00:00:01.500Z"
         );
         let ended = progress_patch(Moment::Ended, 118_000, 120_000, 0);
+        assert!(
+            ended
+                .keys()
+                .all(|key| super::PROGRESS_KEYS.contains(&key.as_str()))
+        );
         assert_eq!(ended.get("listeningProgress"), Some(&json!(100)));
         assert_eq!(ended.get("listeningStatus"), Some(&json!("listened")));
         assert_eq!(ended.get("trackPositionMs"), Some(&json!(120_000)));
@@ -504,6 +514,8 @@ mod tests {
             if let Some(duration) = take_save(&mut model) {
                 ack(&mut model, &duration);
             }
+            // 从播放集打开、还没读到这一页时，列表里没有它。
+            model.files.rows.clear();
             model.reduce(ShellMessage::Player(
                 crate::shell::player::PlayerMessage::SetPlaying(true),
             ));
@@ -533,7 +545,11 @@ mod tests {
             path: PATH.into(),
             asset_id: Some(asset_id()),
         });
-        model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail(metadata, 1))));
+        let opened = AssetDetail {
+            asset_kind: kind.map(str::to_string),
+            ..detail(metadata, 1)
+        };
+        model.reduce(ShellMessage::AssetDetailLoaded(Ok(opened)));
         let (path, generation) = model
             .inspect
             .take_effects()
@@ -592,6 +608,7 @@ mod tests {
 
     fn detail(metadata: &BTreeMap<String, Value>, version: i64) -> AssetDetail {
         AssetDetail {
+            asset_kind: None,
             summary: AssetSummary {
                 added_to_library_at: None,
                 asset_id: asset_id(),

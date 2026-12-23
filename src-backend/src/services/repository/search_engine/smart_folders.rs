@@ -602,6 +602,7 @@ pub(in super::super) fn query_smart_folder_entries(
         });
     }
     kinds.attach_groups(&mut results);
+    kinds.attach_library_gaps(connection, &repo.repo_id, &mut results)?;
     sort_file_browser_entries(&mut results, filter.sort.as_ref());
     if let Some(limit) = filter.limit.filter(|value| *value > 0) {
         results.truncate(limit);

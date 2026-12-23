@@ -25,6 +25,7 @@ fn scene(name: &str) -> ShellViewModel {
 /// 在线单曲的素材详情：虚拟条目，本地没有文件。
 fn online_detail(row: &FileRow) -> AssetDetail {
     AssetDetail {
+        asset_kind: None,
         summary: AssetSummary {
             added_to_library_at: None,
             asset_id: row.asset_id.clone().unwrap_or_default(),

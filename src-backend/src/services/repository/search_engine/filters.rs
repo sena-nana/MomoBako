@@ -49,6 +49,7 @@ pub(in super::super) fn search_repository_assets(
     }
 
     kinds.attach_groups(&mut results);
+    kinds.attach_library_gaps(connection, &repo.repo_id, &mut results)?;
     sort_search_hits(&mut results, request.sort.as_ref());
     if let Some(limit) = request.limit.filter(|value| *value > 0) {
         results.truncate(limit);

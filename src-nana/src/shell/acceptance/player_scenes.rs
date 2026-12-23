@@ -378,6 +378,7 @@ fn preview_detail(path: &str, size_bytes: i64) -> AssetDetail {
         .map(|(_, ext)| ext.to_ascii_lowercase())
         .unwrap_or_default();
     AssetDetail {
+        asset_kind: None,
         summary: AssetSummary {
             added_to_library_at: None,
             asset_id: path.replace('/', "-"),

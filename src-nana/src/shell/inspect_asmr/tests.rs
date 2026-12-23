@@ -85,6 +85,7 @@ pub(super) fn row(path: &str, metadata: &Meta) -> FileRow {
 pub(super) fn detail(path: &str, metadata: &Meta, version: i64) -> AssetDetail {
     let filename = path.rsplit('/').next().unwrap_or(path).to_string();
     AssetDetail {
+        asset_kind: None,
         summary: AssetSummary {
             added_to_library_at: None,
             asset_id: asset_id(path),

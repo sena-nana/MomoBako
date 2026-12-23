@@ -78,7 +78,8 @@ pub(super) fn load_asset_detail(
         &repo.summary.path,
         &repo.backend_record,
     )?;
-    load_asset_detail_from_connection(&connection, repo_id, asset_id).map_err(db_error)
+    load_asset_detail_from_connection(&connection, repo_id, asset_id, &AssetKinds::load(state))
+        .map_err(db_error)
 }
 
 pub(super) fn read_file(
@@ -370,9 +371,13 @@ pub(super) fn update_asset_metadata(
         .ok_or_else(|| format!("asset not found: {}", request.asset_id))?;
 
     if current_version != request.expected_version {
-        let asset =
-            load_asset_detail_from_connection(&connection, &request.repo_id, &request.asset_id)
-                .map_err(db_error)?;
+        let asset = load_asset_detail_from_connection(
+            &connection,
+            &request.repo_id,
+            &request.asset_id,
+            &AssetKinds::load(state),
+        )
+        .map_err(db_error)?;
         return Ok(MetadataUpdateResponse {
             outcome: "conflict".to_string(),
             asset,

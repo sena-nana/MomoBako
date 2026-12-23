@@ -350,14 +350,8 @@ pub(in crate::shell) fn reduce(
                 GapMessage::OpenFolderCreate(parent),
             )));
         }
-        // 返回只清掉预览路径。有声音的继续放，只有画面的停在当前位置。
         FilesMessage::ExitPreview => {
-            let target = model.inspect.target_path.clone();
-            model.files.close_preview(target.as_deref());
-            // 播放条打开的预览只选了这一个文件，回到列表时补齐它那一组。
-            let context = FileContext::from_model(model);
-            model.files.complete_groups(&context);
-            model.player.disarm_preview_audio();
+            leave_preview(model);
             return None;
         }
         _ => {}
@@ -508,4 +502,14 @@ fn queue_live_import(
     // 只有文件导入工具页点的这一下，成功后才在这一页写完成提示。
     super::super::admin::arm_tool_file_import(model, folder);
     true
+}
+
+/// 离开预览页回到列表。只清掉预览路径：有声音的继续放，只有画面的停在当前位置。
+pub(in crate::shell) fn leave_preview(model: &mut ShellViewModel) {
+    let target = model.inspect.target_path.clone();
+    model.files.close_preview(target.as_deref());
+    // 播放条打开的预览只选了这一个文件，回到列表时补齐它那一组。
+    let context = FileContext::from_model(model);
+    model.files.complete_groups(&context);
+    model.player.disarm_preview_audio();
 }

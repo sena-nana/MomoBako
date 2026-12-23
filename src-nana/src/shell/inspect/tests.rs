@@ -30,6 +30,7 @@ fn asset(
 ) -> AssetDetail {
     let filename = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
     AssetDetail {
+        asset_kind: None,
         summary: AssetSummary {
             added_to_library_at: None,
             asset_id: "asset".into(),

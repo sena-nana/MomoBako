@@ -3,7 +3,9 @@
 use serde_json::json;
 
 use super::*;
-use crate::backend::services::repository::{AssetGroup, SmartFolderFilter};
+use crate::backend::services::repository::{
+    AssetDetail, AssetGroup, AssetSummary, SmartFolderFilter,
+};
 use crate::shell::files::VirtualQuery;
 use crate::shell::inspect::search::FilterList;
 use crate::shell::plugin_ui::tests::bundled;
@@ -242,4 +244,112 @@ fn a_watched_group_counts_its_episodes() {
     )));
     harness.flush();
     assert!(harness.find("系列 · 已看 1 / 2 集").is_some());
+}
+
+/// 文件页里选中一个文件，详情已经读回；`open` 时进了预览。
+fn selected(open: bool) -> ShellViewModel {
+    let mut model = model();
+    let row = model.files.rows.iter().find(|row| row.kind == "file");
+    let row = row.expect("文件").clone();
+    let path = row.path.clone();
+    model.reduce(ShellMessage::Files(if open {
+        FilesMessage::OpenRow(path.clone())
+    } else {
+        FilesMessage::ActivateRow(path.clone())
+    }));
+    let detail = AssetDetail {
+        asset_kind: row.asset_kind.clone(),
+        summary: AssetSummary {
+            asset_id: row.asset_id.clone().unwrap_or_default(),
+            repo_id: REPO.into(),
+            path,
+            filename: row.name.clone(),
+            extension: row.extension.clone().unwrap_or_default(),
+            size_bytes: 1,
+            size_label: "1 B".into(),
+            status: "ready".into(),
+            modified_at: String::new(),
+            last_accessed_at: None,
+            added_to_library_at: None,
+            version: 1,
+            tags: Vec::new(),
+            thumbnail_path: None,
+            hardlink_group_id: None,
+            hardlink_state: None,
+            is_virtual: false,
+            provider_id: None,
+            provider_item_id: None,
+            source_payload: None,
+            local_absolute_path: None,
+        },
+        metadata: Vec::new(),
+        revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
+    };
+    model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail)));
+    assert_eq!(crate::shell::files_view::previewing(&model), open);
+    model
+}
+
+#[test]
+fn filtering_never_leaves_a_preview_over_the_grid() {
+    for open in [false, true] {
+        let mut model = selected(open);
+        model.reduce(toggle_kind("anime"));
+        let previewing = crate::shell::files_view::previewing;
+        assert!(
+            !previewing(&model),
+            "筛选以后先看结果，原来开着预览：{open}"
+        );
+        let id = queried(&mut model).expect("要查网格");
+        let rows = episodes(&model);
+        model.reduce(answer(id, rows, only_anime()));
+        assert!(!previewing(&model), "结果回来不能自己跳进预览：{open}");
+    }
+}
+
+#[test]
+fn leaving_the_filter_reads_the_directory_again() {
+    let mut model = model();
+    model.reduce(toggle_kind("anime"));
+    model.files.take_effects();
+    model.reduce(toggle_kind("anime"));
+    let effects = model.files.take_effects();
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, crate::shell::FilesEffect::Browse { .. })),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_failed_query_is_not_shown_as_an_empty_one() {
+    let mut harness = filtered();
+    let model = &mut harness.model;
+    let id = model.sidebar.active_smart_folder_id.clone().expect("网格");
+    model.reduce(ShellMessage::Sidebar(
+        SidebarMessage::SidebarSmartFolderQueried {
+            repo_id: REPO.into(),
+            smart_folder_id: id,
+            result: Err("磁盘忙".into()),
+        },
+    ));
+    let (_, query) = active(model).expect("视图还在");
+    assert_eq!(query, None, "没查到不能说成没有");
+    assert_eq!(filter_subline(model), "");
+    queried(model);
+    crate::shell::sidebar::reveal(model);
+    assert!(queried(model).is_some(), "同样的条件可以再查一次");
+}
+
+#[test]
+fn a_kind_without_views_remembers_no_choice() {
+    let mut model = model();
+    model.reduce(toggle_kind("video"));
+    model.reduce(ShellMessage::Files(FilesMessage::SetDisplayMode(
+        DisplayMode::Masonry,
+    )));
+    assert_eq!(model.files.chosen_view("video"), None);
 }

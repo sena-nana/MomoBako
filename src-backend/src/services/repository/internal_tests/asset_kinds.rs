@@ -246,3 +246,88 @@ fn album_count_covers_the_whole_directory_when_paged() {
     drop(connection);
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
+
+/// 缺号按整个资源库算：列表收窄了、同一季分在两个目录，都不会把没列出来的说成缺。
+#[test]
+fn gaps_are_counted_over_the_whole_library() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("asset-group-gaps");
+    fs::create_dir_all(repo_root.join("Rest")).expect("directory should be created");
+    let files = ["1.mkv", "2.mp4", "3.mkv", "6.mkv", "Rest/4.mkv"];
+    for name in files {
+        fs::write(repo_root.join(name), name).expect("file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    install_library_kind_plugin(
+        &state,
+        "user.kind-anime",
+        serde_json::json!({
+            "id": "anime",
+            "match": [{ "extensions": ["mkv", "mp4"] }],
+            "group": {
+                "label": "系列", "by": ["title"], "title": "title",
+                "order": ["episodeNumber"], "unit": "集"
+            }
+        }),
+    );
+    let repo = state
+        .load_repository_record(&repo_id)
+        .expect("repository record should load");
+    let connection = state
+        .open_repository_connection(
+            &repo.summary.repo_id,
+            &repo.summary.path,
+            &repo.backend_record,
+        )
+        .expect("repository connection should open");
+    for path in files {
+        let number = &path[path.len() - 5..path.len() - 4];
+        set_metadata(&connection, &repo_id, path, "title", "\"A\"");
+        set_metadata(&connection, &repo_id, path, "episodeNumber", number);
+    }
+    let gaps = |entries: Vec<FileBrowserEntry>| {
+        let group = entries.iter().find_map(|entry| entry.asset_group.clone());
+        let group = group.expect("episodes should be grouped");
+        (group.count, group.missing)
+    };
+    let filter = SmartFolderFilter {
+        formats: Some(vec!["mkv".to_string()]),
+        ..SmartFolderFilter::default()
+    };
+    let narrowed = state
+        .query_entries(&repo_id, filter)
+        .expect("filter should query");
+    assert_eq!(
+        gaps(narrowed.results),
+        (4, vec![5]),
+        "总数按列表，缺号按全库"
+    );
+
+    let directory = |limit| {
+        state
+            .load_file_browser(FileBrowserRequest {
+                repo_id: repo_id.clone(),
+                directory_path: None,
+                include_tree: Some(false),
+                special_location: None,
+                offset: None,
+                limit,
+                sort: None,
+            })
+            .expect("browser should load")
+            .entries
+    };
+    assert_eq!(gaps(directory(None)), (4, vec![5]));
+    assert_eq!(gaps(directory(Some(2))), (4, vec![5]), "分页也一样");
+
+    let asset_id = directory(None)
+        .into_iter()
+        .find_map(|entry| entry.asset_id)
+        .expect("file should have an asset");
+    let detail = state
+        .load_asset_detail(&repo_id, &asset_id)
+        .expect("detail should load");
+    assert_eq!(detail.asset_kind.as_deref(), Some("anime"));
+
+    drop(connection);
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}

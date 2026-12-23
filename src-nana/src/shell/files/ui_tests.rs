@@ -475,6 +475,7 @@ fn only_the_detail_a_single_click_asked_for_stays_out_of_the_preview() {
 /// 只有摘要的素材详情，模拟搜索结果读回来的应答。
 fn bare_detail(path: &str) -> AssetDetail {
     AssetDetail {
+        asset_kind: None,
         summary: AssetSummary {
             added_to_library_at: None,
             asset_id: path.replace('/', "-"),

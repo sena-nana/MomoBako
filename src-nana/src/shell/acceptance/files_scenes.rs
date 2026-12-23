@@ -588,6 +588,7 @@ pub(super) fn asset_detail(row: &FileRow) -> AssetDetail {
         .parse::<i64>()
         .unwrap_or(0);
     AssetDetail {
+        asset_kind: None,
         summary: AssetSummary {
             added_to_library_at: None,
             asset_id: row.asset_id.clone().unwrap_or_default(),

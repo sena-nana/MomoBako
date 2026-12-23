@@ -22,6 +22,7 @@ use crate::backend::services::repository::{
     PluginUiEvent,
 };
 use crate::shell::files::{FileContext, FileRow, FilesMessage};
+use crate::shell::listening_progress::PROGRESS_KEYS;
 use crate::shell::view_part_primary::RouteKey;
 use crate::shell::{InspectMessage, ShellMessage, ShellViewModel, admin, kind_view};
 
@@ -541,7 +542,7 @@ fn previewed(model: &ShellViewModel) -> Option<(&FileRow, Arc<LoadedUi>)> {
 fn content(metadata: &BTreeMap<String, Value>) -> Vec<(&String, &Value)> {
     metadata
         .iter()
-        .filter(|(key, _)| key.as_str() != "listeningProgress")
+        .filter(|(key, _)| !PROGRESS_KEYS.contains(&key.as_str()))
         .collect()
 }
 

@@ -313,7 +313,7 @@
     - `providerItemId`
     - `sourcePayload`
     - `localAbsolutePath`
-  - `assetKind` is the asset's primary kind, such as `image`, `audio` or `anime`. It is present on file browser entries, smart folder results and search hits; it is null for folders and for files no enabled kind claims.
+  - `assetKind` is the asset's primary kind, such as `image`, `audio` or `anime`. It is present on file browser entries, smart folder results, search hits and asset details; it is null for folders and for files no enabled kind claims.
     - It is computed on every read from the enabled `library-kind` plugins and never stored, so enabling a plugin or editing metadata takes effect on the next read without a migration.
     - Order: metadata `libraryKind` when it names an enabled kind; then the matching rule with the most filled-in `fields`; then a rule that only lists `extensions`; ties go to the earlier plugin. Users change an asset's kind by writing metadata `libraryKind`, and clear it by writing null.
     - A plugin may write `libraryKind` for files that belong to a work but are not its media, such as the cover and booklet in an ASMR work folder. They then count as that kind and join the work's group; the user can still restate the kind of a single file.
@@ -321,11 +321,11 @@
     - Assets of different kinds are listed together. The kind is an attribute to filter by, not a separate section of the repository.
   - `thumbnailSize` on file browser entries and smart folder results is the thumbnail picture's `[width, height]`, or null when unknown. Clients use it to lay out tiles before decoding. It is null when metadata already has `width` and `height`.
   - Asset summaries carry `addedToLibraryAt`, the time the asset was collected, or null.
-  - `assetGroup` is the group of assets the file belongs to, such as an album or a season, or null. It has `{ key, label, title, subtitle, count, position, unit, missing }` and appears wherever `assetKind` does.
+  - `assetGroup` is the group of assets the file belongs to, such as an album or a season, or null. It has `{ key, label, title, subtitle, count, position, unit, missing }` and appears on file browser entries, smart folder results and search hits.
     - Every member stays a normal asset with its own path, metadata and history. The host folds members with the same `key` into one tile in grid layouts; selecting the tile selects its members, so moving, tagging and undo work on the files.
     - Declared by `contributes.libraryKind.group`: `{ label, by[], title, subtitle?, order[], unit? }`, all but `label` and `unit` naming metadata fields. Assets of that kind belong together when all `by` fields are equal after trimming and ignoring case; an asset without the first `by` field is in no group.
     - Scope is the list being read: the direct files of a directory, a smart folder's results, or a search's results. `count` and `position` cover the whole scope even when the page or `limit` returns fewer entries. A group with a single member is not reported.
-    - `unit` is the counting word of a numbered group, such as `集`. Declaring it says that the first `order` field numbers the members without gaps; `missing` then lists the whole numbers absent between the smallest and the largest one, at most 100. It is empty when `unit` is not declared or any member has no whole number there.
+    - `unit` is the counting word of a numbered group, such as `集`. Declaring it says that the first `order` field numbers the members without gaps; `missing` then lists the whole numbers absent between the smallest and the largest one, at most 100. Unlike `count` and `position` it covers the whole repository (deleted assets excluded), so narrowing the list or splitting a season over two directories does not report the other members as missing. It is empty when `unit` is not declared or any member has no whole number there.
     - `position` starts at 1 and follows `order` (numbers compare as numbers, including `3/12`; missing values last), then path. `title` falls back to the first `by` value. `key` is opaque and stable while the kind and `by` values stay the same.
   - Virtual entries are indexed, searchable, and playlist-compatible even when there is no real source file under the repository root.
   - `aliasPaths` lists additional repository-relative locations for Eagle multi-folder aliases; every alias remains a normal asset row and may be linked by hardlink or fallback copy.

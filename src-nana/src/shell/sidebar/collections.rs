@@ -71,6 +71,8 @@ impl SidebarState {
             Err(error) => {
                 eprintln!("Nana 查询智能文件夹失败：{error}");
                 self.smart_error = error;
+                // 行跟着清空，留着旧摘要会把没查到说成没有。
+                self.smart_result = None;
             }
         }
         true

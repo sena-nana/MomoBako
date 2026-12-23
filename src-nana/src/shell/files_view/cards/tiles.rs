@@ -70,6 +70,9 @@ impl GroupFace {
                 let numbers = missing.iter().map(i64::to_string).collect::<Vec<_>>();
                 format!("缺第 {} {unit}", numbers.join("、"))
             }
+            (missing, Some(unit)) if missing.len() >= AssetGroup::MAX_MISSING => {
+                format!("缺 {} {unit}以上", missing.len())
+            }
             (missing, Some(unit)) => format!("缺 {} {unit}", missing.len()),
         };
         let subtitle = [Some(group.label.as_str()), group.subtitle.as_deref()]
