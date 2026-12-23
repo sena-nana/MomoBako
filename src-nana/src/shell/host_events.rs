@@ -110,6 +110,7 @@ fn refresh_structure(model: &mut ShellViewModel, repo_id: &str, reason: &str) {
 mod tests {
     use super::*;
     use crate::backend::services::repository::{SystemLogLocation, SystemLogSource};
+    use crate::shell::ShellMessage;
     use crate::shell::{LibraryCategory, ShellViewModel, StartupStatus, WorkspaceRepository};
 
     fn record(

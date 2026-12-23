@@ -106,6 +106,7 @@ mod tests {
     use crate::backend::services::repository::{
         AssetSummary, RepositoryBackendSummary, RepositoryOverview, RepositoryShortcut,
     };
+    use crate::shell::ShellMessage;
     use crate::shell::{
         MainRegion, ShellPage, StartupStatus, WorkspaceEffect, WorkspaceRepository,
     };
