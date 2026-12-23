@@ -35,7 +35,6 @@ impl FilesState {
         self.selected = paths;
         self.primary = primary;
         self.anchor = anchor;
-        self.complete_groups();
     }
 
     /// 单击一行：按选择方式改选择，记下详情跟去的那一项是单击只选中。
@@ -332,11 +331,11 @@ impl FilesState {
                 }
             }
             SelectionMode::Range => {
-                let ordered = Self::screen_order(ctx, &rows);
-                self.range_selection(&ordered, path);
+                let cards = self.screen_cards(ctx);
+                self.range_selection(&cards, path);
             }
         }
-        self.complete_groups();
+        self.complete_groups(ctx);
         self.clear_rename_if_needed(previous_primary);
     }
 
@@ -368,52 +367,23 @@ impl FilesState {
         }
     }
 
-    /// 范围选择用的顺序，和卡片画出来的顺序一样。
+    /// 选中锚点那张卡片到 `path` 那张之间的全部卡片。没有锚点时退回替换，避免从列表头意外拉出一段。
     ///
-    /// 普通目录和回收站：文件夹保持
-    /// 原来的先后，整组排在文件前面。快照把两种穿插着给时，画面已经先画文件夹，Shift 也按这个顺序拉。
-    /// 分类视图和智能文件夹不拆成两组，仍按列表本身的顺序。
-    fn screen_order(ctx: &FileContext, rows: &[FileRow]) -> Vec<FileRow> {
-        if ctx.is_virtual() {
-            return rows.to_vec();
-        }
-        let mut directories = Vec::new();
-        let mut files = Vec::new();
-        for row in rows {
-            if row.kind == "directory" {
-                directories.push(row.clone());
-            } else {
-                files.push(row.clone());
-            }
-        }
-        directories.extend(files);
-        directories
-    }
-
-    /// 没有锚点时范围选择退回替换，避免从列表头意外拉出一段。
-    ///
-    /// `rows` 必须已经是画面顺序（[`Self::select_visible`] 里的 [`screen_order`]）。
-    pub(in crate::shell) fn range_selection(&mut self, rows: &[FileRow], path: &str) {
-        let Some(anchor) = self.anchor.clone() else {
+    /// `cards` 是画面顺序的卡片（[`Self::screen_cards`]）。
+    fn range_selection(&mut self, cards: &[Vec<String>], path: &str) {
+        let place = |path: &str| {
+            cards
+                .iter()
+                .position(|card| card.iter().any(|member| member == path))
+        };
+        let Some(anchor) = self.anchor.as_deref().and_then(place) else {
             self.replace_selection(path);
             return;
         };
-        let Some(anchor_index) = rows.iter().position(|row| row.path == anchor) else {
-            self.replace_selection(path);
+        let Some(index) = place(path) else {
             return;
         };
-        let Some(index) = rows.iter().position(|row| row.path == path) else {
-            return;
-        };
-        let (start, end) = if anchor_index <= index {
-            (anchor_index, index)
-        } else {
-            (index, anchor_index)
-        };
-        self.selected = rows[start..=end]
-            .iter()
-            .map(|row| row.path.clone())
-            .collect();
+        self.selected = cards[anchor.min(index)..=anchor.max(index)].concat();
         self.primary = Some(path.to_string());
     }
 

@@ -184,6 +184,7 @@ impl Window {
 
 fn entry(path: &str) -> FileBrowserEntry {
     FileBrowserEntry {
+        thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
         path: path.into(),

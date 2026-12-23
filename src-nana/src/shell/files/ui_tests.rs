@@ -19,6 +19,7 @@ use super::{
 
 fn row(path: &str, kind: &str, extension: Option<&str>) -> FileRow {
     FileRow::from_entry(&FileBrowserEntry {
+        thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
         path: path.into(),
@@ -475,6 +476,7 @@ fn only_the_detail_a_single_click_asked_for_stays_out_of_the_preview() {
 fn bare_detail(path: &str) -> AssetDetail {
     AssetDetail {
         summary: AssetSummary {
+            added_to_library_at: None,
             asset_id: path.replace('/', "-"),
             repo_id: "acceptance-repo".into(),
             path: path.into(),

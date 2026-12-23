@@ -112,6 +112,8 @@ pub enum ShellMessage {
         result: Result<RepositorySnapshot, String>,
     },
     FileBrowserLoaded(Result<FileBrowserSnapshot, String>),
+    /// 继续加载的下一页。列表已经不等下一页时丢掉，不当成新的首页换掉整份列表。
+    FilePageLoaded(Result<FileBrowserSnapshot, String>),
     /// 来源目录下一页读回来了，只用来生成缩略图，不替换文件列表。
     VirtualThumbnailPage {
         repo_id: String,

@@ -91,6 +91,7 @@ fn queries(model: &mut ShellViewModel) -> Vec<String> {
 /// 查询结果里的一个文件。
 fn hit(index: usize) -> FileRow {
     FileRow::from_entry(&FileBrowserEntry {
+        thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
         path: format!("hits/hit-{index}.png"),

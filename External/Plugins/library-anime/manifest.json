@@ -59,6 +59,7 @@
   "contributes": {
     "libraryKind": {
       "id": "anime",
+      "label": "番剧",
       "match": [
         { "extensions": ["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg"], "fields": ["bangumiId", "fansubGroup"] }
       ],

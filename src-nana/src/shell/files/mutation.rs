@@ -13,8 +13,8 @@ use crate::backend::services::repository::FileBrowserSnapshot;
 
 use super::super::repo_operation::OperationPatch;
 use super::{
-    FileContext, FileDialog, FileOperation, FileRow, FileSort, FilesEffect, FilesState,
-    ProtocolFolderTree, ReadProgress, normalize_path, parent_path,
+    FileContext, FileDialog, FileOperation, FileRow, FilesEffect, FilesState, ProtocolFolderTree,
+    ReadProgress, normalize_path, parent_path,
 };
 
 impl FilesState {
@@ -618,13 +618,12 @@ impl FilesState {
         self.has_more = !ctx.is_virtual() && self.rows.len() < snapshot.total_entries;
         self.error.clear();
         self.finish_loading();
-        // 变更快照是默认顺序的，选着别的排序时再按它重读一遍。
-        if self.can_sort(ctx) && self.sort != FileSort::default() {
-            self.reload_sorted(ctx);
-        }
+        self.shown_sort = snapshot.sort.clone();
+        self.restore_order(ctx);
         if let Some(name) = rename_name.as_deref() {
             let listed = self.rows.clone();
             if self.adopt_renamed(&listed, name) {
+                self.complete_groups(ctx);
                 self.finish_dialog_success();
                 return;
             }
@@ -636,12 +635,14 @@ impl FilesState {
                 self.selected = vec![path.clone()];
                 self.primary = Some(path.clone());
                 self.anchor = Some(path);
+                self.complete_groups(ctx);
                 self.finish_dialog_success();
                 return;
             }
         }
         let rows = self.rows.clone();
         self.prune_against(&rows);
+        self.complete_groups(ctx);
         self.finish_dialog_success();
     }
 

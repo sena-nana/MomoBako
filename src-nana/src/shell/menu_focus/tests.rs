@@ -138,14 +138,14 @@ fn the_repository_popover_keeps_keyboard_focus_through_its_pages() {
     );
 }
 
-/// 「导入」是 NanaUI 的 `ActionMenu`：Enter 打开，方向键在条目间走、首尾相接，Escape 收起后焦点回到「导入」。
+/// 「添加」是 NanaUI 的 `ActionMenu`：Enter 打开，方向键在条目间走、首尾相接，Escape 收起后焦点回到「添加」。
 #[test]
 fn enter_on_import_opens_the_native_menu_and_arrows_walk_it() {
     let mut harness = ShellHarness::mount(scene("live-files-plain"));
-    assert_eq!(press_on(&mut harness, "导入", "Enter"), ["import-opened"]);
-    assert!(harness.model.files.import_open, "Enter 打开导入菜单");
+    assert_eq!(press_on(&mut harness, "添加", "Enter"), ["import-opened"]);
+    assert!(harness.model.files.import_open, "Enter 打开添加菜单");
     press(&mut harness, "ArrowDown");
-    assert_eq!(focused(&harness).as_deref(), Some("从文件夹导入"));
+    assert_eq!(focused(&harness).as_deref(), Some("新建文件"));
     press(&mut harness, "ArrowUp");
     assert_eq!(
         focused(&harness).as_deref(),
@@ -156,7 +156,7 @@ fn enter_on_import_opens_the_native_menu_and_arrows_walk_it() {
     assert!(!harness.model.files.import_open);
     assert_eq!(
         focused(&harness).as_deref(),
-        Some("导入"),
+        Some("添加"),
         "收起的菜单里不留焦点"
     );
 }

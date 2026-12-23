@@ -82,6 +82,9 @@ pub struct AssetSummary {
     pub status: String,
     pub modified_at: String,
     pub last_accessed_at: Option<String>,
+    /// 收集进资源库的时间，元数据 `addedToLibraryAt`。
+    #[serde(default)]
+    pub added_to_library_at: Option<String>,
     pub version: i64,
     pub tags: Vec<String>,
     pub thumbnail_path: Option<String>,

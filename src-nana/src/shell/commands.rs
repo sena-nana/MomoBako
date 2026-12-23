@@ -237,10 +237,11 @@ impl Command {
             Self::CreateFolder => {
                 (browsing && files.can_create(&ctx)).then(|| file(FilesMessage::CreateFolderHere))
             }
-            Self::OpenSelected => match files.selected_paths() {
-                [path] if browsing && !ctx.trash => Some(file(FilesMessage::OpenRow(path.clone()))),
-                _ => None,
-            },
+            // 折成一张卡片的组打开主选中的那个成员，和双击卡片一样。
+            Self::OpenSelected => (browsing && !ctx.trash)
+                .then(|| files.single_card(&ctx))
+                .flatten()
+                .map(|path| file(FilesMessage::OpenRow(path))),
             Self::Rename => dialog(files.can_rename(&ctx), FileDialog::Rename),
             Self::CopyTo => dialog(files.can_transfer(&ctx), FileDialog::Copy),
             Self::Delete => {

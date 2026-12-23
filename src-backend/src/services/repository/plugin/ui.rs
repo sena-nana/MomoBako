@@ -11,6 +11,8 @@ const UI_ASSET_ROLE: &str = "ui-asset";
 const MAX_TEMPLATE_BYTES: u64 = 256 * 1024;
 const MAX_ASSET_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ASSETS_BYTES: u64 = 16 * 1024 * 1024;
+/// 一个插件全部模板的总大小。
+const MAX_TEMPLATES_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ITEMS: usize = 32;
 const ASSET_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "svg"];
 
@@ -102,6 +104,7 @@ pub(super) fn validate_plugin_ui<R: Read + std::io::Seek>(
     manifest: &PluginManifest,
 ) -> Result<(), String> {
     let mut assets_bytes = 0;
+    let mut template_bytes = 0;
     for artifact in &envelope.artifacts {
         let limit = match artifact.role.as_str() {
             UI_TEMPLATE_ROLE => MAX_TEMPLATE_BYTES,
@@ -118,6 +121,9 @@ pub(super) fn validate_plugin_ui<R: Read + std::io::Seek>(
                 artifact.path
             ));
         }
+        if artifact.role == UI_TEMPLATE_ROLE {
+            template_bytes += size;
+        }
         if artifact.role == UI_ASSET_ROLE {
             assets_bytes += size;
             let extension = artifact.path.rsplit('.').next().unwrap_or_default();
@@ -129,6 +135,12 @@ pub(super) fn validate_plugin_ui<R: Read + std::io::Seek>(
     if assets_bytes > MAX_ASSETS_BYTES {
         return Err(format!(
             "plugin UI assets are too large: {assets_bytes} bytes, limit {MAX_ASSETS_BYTES}"
+        ));
+    }
+    // 模板会一起读进内存，没有入口引用的也算。
+    if template_bytes > MAX_TEMPLATES_BYTES {
+        return Err(format!(
+            "plugin UI templates are too large: {template_bytes} bytes, limit {MAX_TEMPLATES_BYTES}"
         ));
     }
     let Some(version) = manifest.contributes.pointer("/ui/version") else {

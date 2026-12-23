@@ -316,6 +316,7 @@ fn root_listing(model: &ShellViewModel, entries: Vec<FileBrowserEntry>) -> Shell
 /// 根目录下的一个文件条目。
 fn file_entry(name: &str) -> FileBrowserEntry {
     FileBrowserEntry {
+        thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
         path: name.into(),

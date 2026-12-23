@@ -136,6 +136,15 @@ fn protected_tip(entry: &FileBrowserEntry) -> String {
 
 impl FileRow {
     pub fn from_entry(entry: &FileBrowserEntry) -> Self {
+        let stated = (
+            metadata_u32(&entry.metadata, "width"),
+            metadata_u32(&entry.metadata, "height"),
+        );
+        let (pixel_width, pixel_height) = if stated.0 > 0 && stated.1 > 0 {
+            stated
+        } else {
+            entry.thumbnail_size.unwrap_or(stated)
+        };
         Self {
             path: entry.path.clone(),
             name: entry.name.clone(),
@@ -148,8 +157,8 @@ impl FileRow {
             thumbnail_path: entry.thumbnail_path.clone(),
             hardlink_state: entry.hardlink_state.clone(),
             extension: entry.extension.clone(),
-            pixel_width: metadata_u32(&entry.metadata, "width"),
-            pixel_height: metadata_u32(&entry.metadata, "height"),
+            pixel_width,
+            pixel_height,
             texture_ready: false,
             palette: super::palette::from_metadata_map(&entry.metadata),
             size_label: entry.size_label.clone().unwrap_or_default(),
@@ -172,6 +181,7 @@ impl FileRow {
             (!extension.is_empty()).then(|| extension.to_ascii_lowercase())
         };
         Self::from_entry(&FileBrowserEntry {
+            thumbnail_size: None,
             asset_kind: None,
             asset_group: None,
             path: asset.path.clone(),
@@ -190,7 +200,12 @@ impl FileRow {
             tags: asset.tags.clone(),
             alias_paths: vec![asset.path.clone()],
             folder_metadata: None,
-            metadata: std::collections::BTreeMap::new(),
+            // 段落布局按它分段；摘要里没有别的元数据。
+            metadata: asset
+                .added_to_library_at
+                .iter()
+                .map(|at| ("addedToLibraryAt".to_string(), at.clone().into()))
+                .collect(),
             is_virtual: asset.is_virtual,
             provider_id: asset.provider_id.clone(),
             provider_item_id: asset.provider_item_id.clone(),
@@ -658,6 +673,8 @@ pub struct FilesState {
     /// 已经画出来的目录（路径，是否回收站）。侧栏点文件夹会先改 `current_path`，
     /// 静默重读认的是这一份。`None` 表示还没有目录快照，第一次读取要显示「正在读取目录」。
     shown_directory: Option<(String, bool)>,
+    /// 列着的目录读回来时用的排序，见 [`FilesState::restore_order`]。
+    pub(super) shown_sort: Option<crate::backend::services::repository::SearchSort>,
     pub(super) total_entries: usize,
     pub(super) has_more: bool,
     /// 这一段滚动已经为底部哨兵发过续读。列表长出新行，或滚离哨兵以后清掉。

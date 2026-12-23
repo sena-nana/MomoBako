@@ -144,6 +144,42 @@ fn selected_values_stay_in_the_options_so_they_can_be_removed() {
 }
 
 #[test]
+fn kinds_follow_the_library_and_keep_a_selected_one() {
+    let mut model = shell();
+    let plugin = |id: &str, extension: &str, enabled: bool| {
+        serde_json::from_value(serde_json::json!({
+            "pluginId": format!("test.{id}"), "name": id, "version": "1", "kind": "library-kind",
+            "enabled": enabled, "contributes": { "libraryKind": {
+                "id": id, "label": format!("类型{id}"), "match": [{ "extensions": [extension] }],
+            }},
+        }))
+        .expect("清单")
+    };
+    model.admin.plugins = vec![
+        plugin("b", "mp3", true),
+        plugin("a", "png", true),
+        plugin("c", "zip", true),
+        plugin("d", "png", false),
+    ];
+    model.inspect.results = vec![
+        hit("clip.PNG", &[], meta(&[])),
+        hit("song.mp3", &[], meta(&[])),
+    ];
+    model.inspect.filters.asset_kinds = vec!["d".into()];
+    let labels: Vec<_> = filter_options(&model)
+        .kinds
+        .into_iter()
+        .map(|kind| kind.label)
+        .collect();
+    assert_eq!(
+        labels,
+        ["类型b", "类型a", "d"],
+        "没出现的类型不列，选中的留着"
+    );
+    assert_eq!(model.inspect.active_filter_count(), 1);
+}
+
+#[test]
 fn swatches_take_hex_then_known_names_then_the_accent() {
     assert_eq!(
         swatch_color("#3FA796"),

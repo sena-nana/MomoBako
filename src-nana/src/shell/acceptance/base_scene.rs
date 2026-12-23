@@ -342,6 +342,7 @@ pub(super) fn tagged_file(
     metadata: BTreeMap<String, Value>,
 ) -> FileBrowserEntry {
     FileBrowserEntry {
+        thumbnail_size: None,
         tags: tags.iter().map(|tag| tag.to_string()).collect(),
         metadata,
         ..file(path, size_bytes)
@@ -358,6 +359,7 @@ fn entry(path: &str, kind: &str, size_bytes: Option<i64>) -> FileBrowserEntry {
         None
     };
     FileBrowserEntry {
+        thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
         path: path.into(),
@@ -397,6 +399,7 @@ fn tree_node(path: &str, children: Vec<FileTreeNode>) -> FileTreeNode {
 /// 仓库摘要里的一条素材。
 fn asset(entry: &FileBrowserEntry) -> AssetSummary {
     AssetSummary {
+        added_to_library_at: None,
         asset_id: entry.asset_id.clone().unwrap_or_default(),
         repo_id: REPO_ID.into(),
         path: entry.path.clone(),

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use nana_ui::runtime::view::fields;
-use nana_ui::runtime::view::{AnyView, FieldWrite, IntoView, StorePath, widget};
+use nana_ui::runtime::view::{AnyView, FieldWrite, IntoView, StorePath, untrack, widget};
 use nana_ui::runtime::{
     AlignSpec, IconGlyph, JustifySpec, LengthSpec, NodeStyle, RadiusTier, SemanticColorRole,
     SemanticPaint, Stack, Text,
@@ -236,22 +236,30 @@ fn picture(cell: &CardCell, item: CardItem, current: &CardView, named: bool) -> 
         RadiusTier::Md,
         &cell.key,
     );
-    let badge = current.face.group.as_ref().map(|group| {
+    // 成员可能后读到，数目也会变，跟着卡片仓走。
+    let badge = move || {
+        item.try_with(|card| card.face.group.as_ref().map(|group| group.badge.clone()))
+            .flatten()
+            .unwrap_or_default()
+    };
+    let badge = {
         widget(pinned(
             crate::theme_map::tiers::pad_xy(Stack::row(0.0), SpacingStep::Sm, SpacingStep::Xxs)
                 .radius(RadiusTier::Full)
                 .surface(SemanticColorRole::Surface),
             if named { Pin::TopEnd } else { Pin::BottomEnd },
         ))
+        .visible(move || !badge().is_empty())
         .children((widget(line(
-            group.badge.clone(),
+            untrack(badge),
             12.0,
             TextWeight::Medium,
             SemanticColorRole::Text,
-        )),))
+        ))
+        .prop::<String, fields::text::value>(badge),))
         .key(view_key("file-badge", &cell.key))
         .into_any()
-    });
+    };
     let name = (named && geometry.preview_height >= NAMED_HEIGHT).then(|| {
         widget(pinned(
             crate::theme_map::tiers::pad_xy(Stack::row(0.0), SpacingStep::Md, SpacingStep::Sm),

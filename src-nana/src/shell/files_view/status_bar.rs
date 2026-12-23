@@ -287,7 +287,7 @@ fn pair(
 }
 
 /// 图标按钮的无障碍名和悬停提示，两处写同一句。
-struct NamedIcon;
+pub(super) struct NamedIcon;
 
 impl FieldWrite<IconButton, String> for NamedIcon {
     const FIELD: &'static str = "IconButton.label";

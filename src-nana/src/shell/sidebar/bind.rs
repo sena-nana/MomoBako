@@ -42,6 +42,9 @@ impl ShellViewModel {
         {
             self.leave_settings_page();
             self.sync_category_rows();
+            let context = crate::shell::files::FileContext::from_model(self);
+            self.files.restore_order(&context);
+            self.files.complete_groups(&context);
         }
     }
 

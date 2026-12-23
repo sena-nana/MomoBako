@@ -379,6 +379,7 @@ fn preview_detail(path: &str, size_bytes: i64) -> AssetDetail {
         .unwrap_or_default();
     AssetDetail {
         summary: AssetSummary {
+            added_to_library_at: None,
             asset_id: path.replace('/', "-"),
             repo_id: REPO_ID.into(),
             path: path.into(),

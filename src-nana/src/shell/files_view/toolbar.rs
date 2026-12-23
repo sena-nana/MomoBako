@@ -1,7 +1,7 @@
-//! 文件卡片头部的工具条：排序、展示方式、新建、导入，以及最近使用和回收站自己的动作。
+//! 标题栏右边的文件工具条：排序、布局、缩略图大小、详情、添加，以及最近使用和回收站自己的动作。
 //!
-//! 排序、布局、新建和导入都是 NanaUI 的 `ActionMenu`，挂在触发器下方、右边对齐，键盘和焦点由框架负责。
-//! 导入菜单的开合记在 ViewModel 里（提交了导入就收起，Eagle 的复制和剪切在里面展开），另外几个
+//! 排序、布局和添加都是 NanaUI 的 `ActionMenu`，挂在触发器下方、右边对齐，键盘和焦点由框架负责。
+//! 「添加」菜单的开合记在 ViewModel 里（提交了导入就收起，Eagle 的复制和剪切在里面展开），另外几个
 //! 选一项就收起，开合不进 ViewModel。选中条目以后的动作在列表底部的状态条（`status_bar.rs`）。
 //!
 //! 常驻：只建一次。各按钮能不能点按字段绑定；只在某种面板出现的工具用 `.visible`（不占布局）。
@@ -25,22 +25,25 @@ use super::super::files::{
 };
 use super::super::library_fields::library_fields;
 use super::super::sidebar::SidebarMessage;
+use super::super::title_bar;
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
+use super::file_message;
+use super::status_bar::NamedIcon;
 use super::style::{self, ButtonLook};
-use super::{estimated_list_width, file_message};
-use crate::theme_map::tiers;
 use nana_ui_core::{ControlSize, Icon, SpacingStep, TextWeight};
 
-/// 列表宽到多少，菜单触发器才写字。
-const LABELLED_WIDTH: f32 = 500.0;
+/// 工具条有多宽，各工具才写字。
+const LABELLED_ROOM: f32 = 408.0;
+/// 工具条有多宽，才放得下大小滑杆。
+const SLIDER_ROOM: f32 = 250.0;
 
 /// 工具条上按面板出现的工具和它们能不能点。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Tools {
     /// 最近使用分类里的「清空记录」。`None` 表示这一页不显示。
     clear_recent: Option<ClearRecent>,
-    /// 目录视图的「新建」和「导入」。
+    /// 目录视图的「添加」菜单。
     create: Option<CreateTools>,
     /// 回收站的还原所有项目和清空回收站，值是能不能点。
     trash: Option<bool>,
@@ -60,7 +63,6 @@ struct ClearRecent {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct CreateTools {
     mutating: bool,
-    can_create: bool,
     can_import: bool,
     import_open: bool,
     eagle_open: bool,
@@ -71,7 +73,7 @@ impl Tools {
         self.create.unwrap_or_default()
     }
 
-    /// 导入菜单开着：展开了而且能导入。
+    /// 「添加」菜单开着：展开了而且能添加。
     fn menu_open(&self) -> bool {
         self.create
             .is_some_and(|create| create.import_open && create.can_import)
@@ -87,8 +89,10 @@ pub(super) struct ToolbarSignals {
     mode: Signal<DisplayMode>,
     scale: Signal<f64>,
     detail: Signal<bool>,
-    /// 列表窄：菜单触发器只留图标，收起大小滑杆，工具条和面包屑仍排成一行。
+    /// 标题栏右边放不下字：各工具只留图标。
     compact: Signal<bool>,
+    /// 连大小滑杆也放不下。
+    narrow: Signal<bool>,
 }
 
 impl ToolbarSignals {
@@ -101,7 +105,8 @@ impl ToolbarSignals {
             mode: signal(model.files.display_mode),
             scale: signal(scale(model)),
             detail: signal(!model.files.detail_hidden),
-            compact: signal(compact(model)),
+            compact: signal(room(model) < LABELLED_ROOM),
+            narrow: signal(room(model) < SLIDER_ROOM),
         }
     }
 
@@ -113,7 +118,8 @@ impl ToolbarSignals {
         self.mode.try_set_if_changed(model.files.display_mode);
         self.scale.try_set_if_changed(scale(model));
         self.detail.try_set_if_changed(!model.files.detail_hidden);
-        self.compact.try_set_if_changed(compact(model));
+        self.compact.try_set_if_changed(room(model) < LABELLED_ROOM);
+        self.narrow.try_set_if_changed(room(model) < SLIDER_ROOM);
     }
 }
 
@@ -121,13 +127,9 @@ fn scale(model: &ShellViewModel) -> f64 {
     f64::from(model.files.thumbnail_scale.get())
 }
 
-/// 列表窄到写着字的工具条和面包屑排不进一行。
-fn compact(model: &ShellViewModel) -> bool {
-    model
-        .files
-        .list_width
-        .unwrap_or_else(|| estimated_list_width(model))
-        < LABELLED_WIDTH
+/// 标题栏里搜索组和窗口按钮之间留给工具条的宽度。搜索组在窗口正中。
+fn room(model: &ShellViewModel) -> f32 {
+    (model.viewport_width - title_bar::CENTER_WIDTH) / 2.0 - title_bar::CONTROLS_WIDTH
 }
 
 /// 排序菜单列哪些字段：每个目录都有的几个，再加这个目录认出的资源库类型声明的。
@@ -158,7 +160,6 @@ fn tools(model: &ShellViewModel, ctx: &FileContext) -> Tools {
     });
     let create = (!ctx.trash && !ctx.is_virtual()).then(|| CreateTools {
         mutating: files.mutating,
-        can_create: files.can_create(ctx),
         can_import: files.can_import(ctx),
         import_open: files.import_open,
         eagle_open: files.eagle_open,
@@ -174,32 +175,9 @@ fn tools(model: &ShellViewModel, ctx: &FileContext) -> Tools {
     }
 }
 
-/// 工具条：右对齐，窄到一行放不下时自己换行。只在某种面板出现的工具藏着时不占位。
+/// 工具条：右对齐，只占一行。只在某种面板出现的工具藏着时不占位。
 pub(super) fn toolbar(signals: ToolbarSignals) -> AnyView {
     let tools = signals.tools;
-    let shown = move |pick: fn(&Tools) -> bool| move || tools.with(pick);
-    // 有访问记录才能点；请求在途时改成「清空中...」并禁用，图标仍是垃圾桶。
-    let clear_label = move || {
-        if tools.with(|tools| tools.clear_recent.is_some_and(|item| item.clearing)) {
-            "清空中...".to_string()
-        } else {
-            "清空记录".to_string()
-        }
-    };
-    let clear = widget(style::styled_button(
-        clear_label(),
-        Some(TRASH),
-        ButtonLook::TOOLBAR,
-    ))
-    .visible(shown(|tools| tools.clear_recent.is_some()))
-    .prop::<bool, fields::button::disabled>(move || {
-        tools.with(|tools| !tools.clear_recent.is_some_and(|item| item.enabled))
-    })
-    .prop::<String, fields::button::label>(clear_label)
-    .key("file-clear-recent")
-    .on_cx(|_, _: &Activate, cx| {
-        cx.dispatch_program_all(ShellMessage::Sidebar(SidebarMessage::ClearRecent))
-    });
     let trash_look = ButtonLook {
         foreground: SemanticColorRole::Danger,
         ..ButtonLook::TOOLBAR
@@ -208,10 +186,7 @@ pub(super) fn toolbar(signals: ToolbarSignals) -> AnyView {
         sort_menu(signals),
         layout_menu(signals),
         scale_slider(signals),
-        detail_toggle(signals.detail),
-        clear,
-        create_menu(tools, signals.compact),
-        import_anchor(tools, signals.compact),
+        clear_button(tools, signals.compact),
         tool_button(
             "还原所有项目",
             ROTATE,
@@ -220,6 +195,7 @@ pub(super) fn toolbar(signals: ToolbarSignals) -> AnyView {
             tools,
             |tools| tools.trash,
             FilesMessage::RestoreAll,
+            signals.compact,
         ),
         tool_button(
             "清空回收站",
@@ -229,18 +205,18 @@ pub(super) fn toolbar(signals: ToolbarSignals) -> AnyView {
             tools,
             |tools| tools.trash,
             FilesMessage::EmptyTrash,
+            signals.compact,
         ),
+        detail_toggle(signals.detail),
+        add_menu(tools, signals.compact),
     );
-    // NanaUI 的工具栏：读屏把这一排念成一组。父级卡片已经有底，不画工具栏自己的表面，
-    // 排法照原来的折行行。行里有菜单，方向键留给它们，不做方向键焦点组。
+    // NanaUI 的工具栏：读屏把这一排念成一组。不画工具栏自己的表面，
+    // 行里有菜单，方向键留给它们，不做方向键焦点组。
     let row = style::row(SpacingStep::Sm)
-        .wrap(true)
         .justify(JustifySpec::End)
         .align(AlignSpec::Center)
         .grow(0.0)
-        .shrink(1.0)
-        .min_width(LengthSpec::Px(0.0))
-        .with_layout(|layout| tiers::row_gap(layout, SpacingStep::Sm));
+        .shrink(0.0);
     widget(
         Toolbar::new()
             .chrome(false)
@@ -252,24 +228,78 @@ pub(super) fn toolbar(signals: ToolbarSignals) -> AnyView {
     .into_any()
 }
 
+/// 「清空记录」：有访问记录才能点；请求在途时写成「清空中...」并禁用。
+fn clear_button(tools: Signal<Tools>, compact: Signal<bool>) -> AnyView {
+    let clearing = move || tools.with(|tools| tools.clear_recent.is_some_and(|item| item.clearing));
+    action(
+        move || {
+            if clearing() {
+                "清空中..."
+            } else {
+                "清空记录"
+            }
+        },
+        TRASH,
+        "file-clear-recent",
+        ButtonLook::TOOLBAR,
+        compact,
+        move || tools.with(|tools| tools.clear_recent.map(|item| item.enabled)),
+        || ShellMessage::Sidebar(SidebarMessage::ClearRecent),
+    )
+}
+
 /// 只在某种面板出现的工具按钮：`state` 为 `None` 时藏着，否则是能不能点。
+#[allow(clippy::too_many_arguments)]
 fn tool_button(
     label: &'static str,
-    icon: nana_ui_core::Icon,
+    icon: Icon,
     key: &'static str,
     look: ButtonLook,
     tools: Signal<Tools>,
     state: fn(&Tools) -> Option<bool>,
     message: FilesMessage,
+    compact: Signal<bool>,
 ) -> AnyView {
-    widget(style::styled_button(label, Some(icon), look))
-        .visible(move || tools.with(|tools| state(tools).is_some()))
-        .prop::<bool, fields::button::disabled>(move || {
-            tools.with(|tools| !state(tools).unwrap_or(false))
-        })
+    action(
+        move || label,
+        icon,
+        key,
+        look,
+        compact,
+        move || tools.with(state),
+        move || file_message(message.clone()),
+    )
+}
+
+/// 写着字的按钮，放不下时换成只有图标、带悬停提示的按钮。
+fn action(
+    label: impl Fn() -> &'static str + Send + Copy + 'static,
+    icon: Icon,
+    key: &'static str,
+    look: ButtonLook,
+    compact: Signal<bool>,
+    state: impl Fn() -> Option<bool> + Send + Copy + 'static,
+    message: impl Fn() -> ShellMessage + Send + Clone + 'static,
+) -> AnyView {
+    let disabled = move || !state().unwrap_or(false);
+    let compacted = message.clone();
+    let full = widget(style::styled_button(untrack(label), Some(icon), look))
+        .visible(move || state().is_some() && !compact.get())
+        .prop::<bool, fields::button::disabled>(disabled)
+        .prop::<String, fields::button::label>(move || label().to_string())
         .key(key)
-        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(file_message(message.clone())))
-        .into_any()
+        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(message()));
+    let mut glyph = IconButton::new(icon, untrack(label))
+        .size(ControlSize::Small)
+        .with_tooltip(untrack(label));
+    glyph.style.foreground = Some(look.foreground);
+    let small = widget(glyph)
+        .visible(move || state().is_some() && compact.get())
+        .prop::<bool, fields::icon_button::disabled>(disabled)
+        .prop::<String, NamedIcon>(move || label().to_string())
+        .key(format!("{key}-icon"))
+        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(compacted()));
+    (full, small).into_any()
 }
 
 /// 排序菜单：触发器写着现在的字段，图标是方向；菜单上半是字段、下半是方向，现在用的打勾。
@@ -423,7 +453,7 @@ fn layout_menu(signals: ToolbarSignals) -> AnyView {
         .into_any()
 }
 
-/// 缩略图大小滑杆。列表模式没有大小可调，列表窄时收起，用 Ctrl+= 和 Ctrl+-。
+/// 缩略图大小滑杆。列表模式没有大小可调，窗口窄时收起，用 Ctrl+= 和 Ctrl+-。
 fn scale_slider(signals: ToolbarSignals) -> AnyView {
     let scale = signals.scale;
     let mut range = RangeField::new(
@@ -454,7 +484,7 @@ fn scale_slider(signals: ToolbarSignals) -> AnyView {
             .grow(0.0)
             .shrink(0.0),
     )
-    .visible(move || !signals.compact.get() && signals.mode.with(|mode| !mode.is_list()))
+    .visible(move || !signals.narrow.get() && signals.mode.with(|mode| !mode.is_list()))
     .children((slider,))
     .into_any()
 }
@@ -487,21 +517,25 @@ fn detail_toggle(shown: Signal<bool>) -> AnyView {
     .into_any()
 }
 
-/// 「新建」菜单：文件和文件夹，都在当前目录里建，名字在对话框里写。
-fn create_menu(tools: Signal<Tools>, compact: Signal<bool>) -> AnyView {
+/// 「添加」和它的菜单：上半是新建，下半是导入。NanaUI `ActionMenu`，挂在触发器下方、右边对齐，开合、点外面
+/// 和 Escape 收起、方向键在条目间走、关上后焦点回到触发器都由框架负责；框架开合时发 [`PopoverToggled`]，
+/// 这里换成 `ImportMenuToggled` 写回 ViewModel，ViewModel 关掉菜单（提交了导入、变更开始）时再经 `open`
+/// 写回菜单。「从 Eagle 导入」点了不收起菜单，只展开下面的复制导入和剪切导入。
+fn add_menu(tools: Signal<Tools>, compact: Signal<bool>) -> AnyView {
     let mut menu = ActionMenu::new()
-        .trigger("新建")
+        .trigger("添加")
         .bare_trigger(true)
-        .width(160.0)
+        .width(184.0)
         .trigger_style(trigger_style());
     menu.popover.alignment = PopoverAlignment::End;
     let menu = widget(menu)
-        .prop::<bool, MenuDisabled>(move || tools.with(|tools| !tools.create().can_create))
+        .prop::<bool, fields::action_menu::open>(move || tools.with(Tools::menu_open))
+        .prop::<bool, MenuDisabled>(move || tools.with(|tools| !tools.create().can_import))
         .trigger(trigger_content(
-            "file-create-trigger",
+            "file-add-trigger",
             compact,
             || PLUS,
-            || "新建".to_string(),
+            || "添加".to_string(),
         ))
         .children((
             menu_item(
@@ -516,36 +550,7 @@ fn create_menu(tools: Signal<Tools>, compact: Signal<bool>) -> AnyView {
                 tools,
                 FilesMessage::CreateFolderHere,
             ),
-        ))
-        .key("file-create");
-    widget(Stack::row(0.0).grow(0.0).shrink(0.0))
-        .visible(move || tools.with(|tools| tools.create.is_some()))
-        .children((menu,))
-        .key("file-create-anchor")
-        .into_any()
-}
-
-/// 「导入」和它的菜单：NanaUI `ActionMenu`。菜单挂在触发器下方、右边对齐，开合、点外面和 Escape 收起、
-/// 方向键在条目间走、关上后焦点回到触发器都由框架负责；框架开合时发 [`PopoverToggled`]，这里换成
-/// `ImportMenuToggled` 写回 ViewModel，ViewModel 关掉菜单（提交了导入、变更开始）时再经 `open` 写回菜单。
-/// 「从 Eagle 导入」点了不收起菜单，只展开下面的复制导入和剪切导入。
-fn import_anchor(tools: Signal<Tools>, compact: Signal<bool>) -> AnyView {
-    let mut menu = ActionMenu::new()
-        .trigger("导入")
-        .bare_trigger(true)
-        .width(184.0)
-        .trigger_style(trigger_style());
-    menu.popover.alignment = PopoverAlignment::End;
-    let menu = widget(menu)
-        .prop::<bool, fields::action_menu::open>(move || tools.with(Tools::menu_open))
-        .prop::<bool, MenuDisabled>(move || tools.with(|tools| !tools.create().can_import))
-        .trigger(trigger_content(
-            "file-import-trigger",
-            compact,
-            || FOLDER_OPEN,
-            || "导入".to_string(),
-        ))
-        .children((
+            widget(Divider::horizontal()),
             menu_item(
                 ActionMenuItem::new("从文件夹导入"),
                 "file-import-folder",
@@ -567,18 +572,18 @@ fn import_anchor(tools: Signal<Tools>, compact: Signal<bool>) -> AnyView {
             eagle_item(tools, "复制导入", "file-import-eagle-copy", "copy"),
             eagle_item(tools, "剪切导入", "file-import-eagle-move", "move"),
         ))
-        .key("file-import")
+        .key("file-add")
         .on_cx(|_, toggled: &PopoverToggled, cx| {
             cx.dispatch_program_all(file_message(FilesMessage::ImportMenuToggled(toggled.open)))
         });
     widget(Stack::row(0.0).grow(0.0).shrink(0.0))
         .visible(move || tools.with(|tools| tools.create.is_some()))
         .children((menu,))
-        .key("file-import-anchor")
+        .key("file-add-anchor")
         .into_any()
 }
 
-/// 菜单触发器上画的内容：图标加文字，和工具条上别的按钮同一个样子。列表窄时不画文字，读屏名不变。
+/// 菜单触发器上画的内容：图标加文字，和工具条上别的按钮同一个样子。放不下时不画文字，读屏名不变。
 fn trigger_content(
     key: &'static str,
     compact: Signal<bool>,

@@ -586,6 +586,7 @@ pub(in super::super) fn load_file_browser(
     };
     let mut entries = attach_browser_entry_metadata(&connection, &request.repo_id, raw_entries)
         .map_err(db_error)?;
+    attach_thumbnail_sizes(&mut entries);
     let kinds = AssetKinds::load(state);
     kinds.attach(&mut entries);
     if special_location.is_none() {

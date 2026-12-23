@@ -38,6 +38,7 @@
   "contributes": {
     "libraryKind": {
       "id": "project",
+      "label": "工程",
       "match": [
         { "extensions": ["sln", "csproj", "vcxproj", "xcodeproj", "uproject", "unitypackage", "code-workspace"] }
       ],

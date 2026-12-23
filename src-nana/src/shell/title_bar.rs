@@ -1,7 +1,7 @@
 //! 全壳共用的 Nana 标题栏。
 //!
-//! 结构：左侧折叠侧栏按钮，中间是全局搜索、
-//! 筛选开关和命令面板按钮。搜索框 `--bg-subtle` 底、无描边、占位文字居中，悬停或聚焦换 `--bg-hover`；
+//! 结构：左侧折叠侧栏按钮和文件页的位置，中间是全局搜索、筛选开关和命令面板按钮，右边是文件页的工具条
+//! （后两者见 `files_view/header.rs`，不在文件列表时藏着）。搜索框 `--bg-subtle` 底、无描边、占位文字居中，悬停或聚焦换 `--bg-hover`；
 //! 筛选开关 28×28，筛选栏打开或有筛选条件时 `--accent-soft` 底、强调色，并在右上角显示条件数。
 //! 窗口按钮用 `AppTitleBar` 自带的自定义控件：指针点击由 Nana 宿主执行（关闭经 `close_requested`
 //! 走关闭确认），键盘和读屏的激活由这里接到同一套窗口动作。
@@ -23,14 +23,21 @@ use nana_ui::runtime::{
 use nana_ui::{ControlSize, Icon};
 
 use super::commands::CommandMessage;
+use super::files_view::{self, HeaderSignals};
 use super::hot::{FilterLook, TitleSignals};
 use super::sidebar_view::parts;
 use super::workspace::WorkspacePanel;
 use super::{InspectMessage, ShellMessage};
 use nana_ui_core::TextWeight;
 
-/// 搜索框宽度：搜索组 392px，扣掉筛选开关 28px、间距 4px。
-const SEARCH_WIDTH: f32 = 360.0;
+/// 搜索框宽度。
+const SEARCH_WIDTH: f32 = 280.0;
+/// 中间一组的宽度：搜索框、筛选和命令面板两个按钮，各隔 4px。
+pub(super) const CENTER_WIDTH: f32 = 348.0;
+/// 右边三个窗口按钮占的宽度。
+pub(super) const CONTROLS_WIDTH: f32 = 138.0;
+/// 左边侧栏开关占的宽度，后面的位置据此和主区左边对齐。
+pub(super) const TOGGLE_ROOM: f32 = 24.0;
 /// 侧栏开关和筛选开关的边长：和搜索框一样高的小号控件档（默认 28 见方）。
 const CONTROL_EDGE: Square = Square::Tier(SquareSize::Control(ControlSize::Small));
 
@@ -42,21 +49,31 @@ pub(super) fn title_bar(
     signals: TitleSignals,
     query: Signal<String>,
     initial_query: &str,
+    files: HeaderSignals,
 ) -> impl IntoView + use<> {
     widget(
         AppTitleBar::new("MomoBako")
             .show_window_controls(true)
             .native_controls(false)
-            .center_width(460.0),
+            .center_width(CENTER_WIDTH),
     )
     .leading(
-        widget(chrome_button(LAYOUT_SIDEBAR_LEFT_COLLAPSE, "折叠侧边栏"))
-            .prop::<bool, SidebarToggleField>(signals.collapsed)
-            .key("sidebar-toggle")
-            .on_cx(|_, _: &Activate, cx| {
-                cx.dispatch_program_all(ShellMessage::ToggleSidebar);
-            }),
+        widget(
+            Stack::fill_row(0.0)
+                .align(AlignSpec::Center)
+                .min_width(LengthSpec::Px(0.0)),
+        )
+        .children((
+            widget(chrome_button(LAYOUT_SIDEBAR_LEFT_COLLAPSE, "折叠侧边栏"))
+                .prop::<bool, SidebarToggleField>(signals.collapsed)
+                .key("sidebar-toggle")
+                .on_cx(|_, _: &Activate, cx| {
+                    cx.dispatch_program_all(ShellMessage::ToggleSidebar);
+                }),
+            files_view::location(files),
+        )),
     )
+    .trailing(files_view::tools(files))
     .center(
         widget(
             Stack::row(0.0)

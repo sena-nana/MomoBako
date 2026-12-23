@@ -250,6 +250,7 @@ fn media_detail(path: &str) -> AssetDetail {
         .unwrap_or_default();
     AssetDetail {
         summary: AssetSummary {
+            added_to_library_at: None,
             asset_id: path.replace('/', "-"),
             repo_id: "acceptance-repo".into(),
             path: path.into(),

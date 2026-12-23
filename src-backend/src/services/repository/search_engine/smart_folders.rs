@@ -569,6 +569,7 @@ pub(in super::super) fn query_smart_folder_entries(
         }
         let asset_record = asset_map.get(&asset.path);
         results.push(FileBrowserEntry {
+            thumbnail_size: None,
             path: asset.path.clone(),
             name: asset.filename.clone(),
             kind: "file".to_string(),
@@ -605,5 +606,6 @@ pub(in super::super) fn query_smart_folder_entries(
     if let Some(limit) = filter.limit.filter(|value| *value > 0) {
         results.truncate(limit);
     }
+    attach_thumbnail_sizes(&mut results);
     Ok(results)
 }

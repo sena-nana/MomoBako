@@ -288,6 +288,8 @@ fn begin_drag(
             Some(path.to_string()),
         );
         // 成组素材折成一张卡片时，整组一起拖。
+        let context = crate::shell::files::FileContext::from_model(model);
+        model.files.complete_groups(&context);
         model.files.selected_paths().to_vec()
     };
     model.input.dragged_paths = drag_paths.clone();
@@ -695,6 +697,8 @@ fn box_select(model: &mut ShellViewModel, paths: &[String], append: bool) {
         model
             .files
             .set_drag_selection(next, primary.clone(), primary);
+        let context = crate::shell::files::FileContext::from_model(model);
+        model.files.complete_groups(&context);
         return;
     }
     if paths.is_empty() {
@@ -705,6 +709,8 @@ fn box_select(model: &mut ShellViewModel, paths: &[String], append: bool) {
     model
         .files
         .set_drag_selection(paths.to_vec(), primary.clone(), primary);
+    let context = crate::shell::files::FileContext::from_model(model);
+    model.files.complete_groups(&context);
 }
 
 /// 记一次访问，再交给系统程序打开。两件事并行：访问记录在任务里写，回来再改

@@ -73,6 +73,7 @@ fn detail(path: &str) -> AssetDetail {
         .unwrap_or_default();
     AssetDetail {
         summary: AssetSummary {
+            added_to_library_at: None,
             asset_id: format!("asset:{path}"),
             repo_id: REPO_ID.into(),
             path: path.into(),

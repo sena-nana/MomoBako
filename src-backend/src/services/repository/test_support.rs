@@ -378,7 +378,7 @@ pub(crate) fn serve_test_http_body(body: impl AsRef<[u8]> + Send + 'static) -> S
 }
 
 #[cfg(test)]
-fn unique_temp_dir(label: &str) -> PathBuf {
+pub(crate) fn unique_temp_dir(label: &str) -> PathBuf {
     let unique = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .expect("system time should be after unix epoch")

@@ -136,6 +136,7 @@ mod tests {
 
     fn asset() -> AssetSummary {
         AssetSummary {
+            added_to_library_at: None,
             asset_id: "a".into(),
             repo_id: "repo".into(),
             path: "a.png".into(),

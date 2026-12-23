@@ -40,6 +40,7 @@
   "contributes": {
     "libraryKind": {
       "id": "font",
+      "label": "字体",
       "match": [
         { "extensions": ["ttf", "otf", "ttc", "woff", "woff2"] }
       ],

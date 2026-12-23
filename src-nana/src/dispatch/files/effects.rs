@@ -238,7 +238,12 @@ pub(super) fn dispatch_browse(
         limit: Some(limit),
         sort: app.shell.browse_sort(),
     };
-    let failed = |error| ShellMessage::FileBrowserLoaded(Err(error));
+    let loaded = if offset > 0 {
+        ShellMessage::FilePageLoaded
+    } else {
+        ShellMessage::FileBrowserLoaded
+    };
+    let failed = move |error| loaded(Err(error));
     spawn_service(
         app.services.as_ref(),
         context,
@@ -246,7 +251,7 @@ pub(super) fn dispatch_browse(
         failed,
         |services| {
             let browser = services.file_browser.clone();
-            move || ShellMessage::FileBrowserLoaded(browser.get_file_browser(request))
+            move || loaded(browser.get_file_browser(request))
         },
     );
 }

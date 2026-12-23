@@ -15,6 +15,7 @@ use super::head_view;
 
 fn entry(path: &str, metadata: BTreeMap<String, Value>) -> FileBrowserEntry {
     FileBrowserEntry {
+        thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
         path: path.into(),
@@ -45,6 +46,7 @@ fn entry(path: &str, metadata: BTreeMap<String, Value>) -> FileBrowserEntry {
 fn detail(path: &str, comment: &str, link: &str) -> AssetDetail {
     AssetDetail {
         summary: AssetSummary {
+            added_to_library_at: None,
             asset_id: "asset".into(),
             repo_id: "repo".into(),
             path: path.into(),

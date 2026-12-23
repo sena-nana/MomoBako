@@ -1,22 +1,25 @@
-//! 文件卡片头部：左边是位置，右边是工具条（`toolbar.rs`），放得下时只占一行。
+//! 标题栏里属于文件页的两块：左边是位置，右边是工具条（`toolbar.rs`）。不在文件列表时都藏起来。
 //!
-//! 位置是面包屑药丸；分类视图和智能文件夹只有一枚标题，后面跟一句说明。两边一行放不下时工具条整条
-//! 换到下一行，不把面包屑挤断。
+//! 位置是面包屑；分类视图和智能文件夹只有一枚标题，后面跟一句说明。放不下时上级目录先截断，
+//! 现在这一级最后截断。
 //!
-//! 常驻：头部只建一次。说明和各工具按字段绑定；面包屑是带键的 `each`，每一级按「路径 + 文字」认。
+//! 常驻：两块跟着标题栏只建一次。说明和各工具按字段绑定；面包屑是带键的 `each`，每一级按「路径 + 文字」认。
 
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, css, each, signal, widget};
-use nana_ui::runtime::{Activate, AlignSpec, JustifySpec, LengthSpec, SemanticColorRole, Stack};
+use nana_ui::runtime::{Activate, AlignSpec, LengthSpec, NodeStyle, SemanticColorRole, Stack};
 
 use super::super::ShellViewModel;
 use super::super::files::{FileContext, FilesMessage};
+use super::super::title_bar::TOGGLE_ROOM;
+use super::super::view_part_primary::RouteKey;
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
+use super::bind::StyleField;
 use super::file_message;
-use super::style::{self, ButtonLook, Height};
+use super::style::{self, ButtonLook, Height, Inset};
 use super::toolbar::{self, ToolbarSignals};
-use crate::theme_map::tiers::{self, Edge};
-use nana_ui_core::{ControlSize, SpacingStep, TextWeight};
+use crate::theme_map::tiers;
+use nana_ui_core::{ControlSize, SpacingStep};
 
 /// 一枚面包屑：文字、组装键，以及点了去哪个目录（分类视图的标题点不了）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -24,34 +27,57 @@ struct Crumb {
     label: String,
     key: String,
     target: Option<String>,
+    /// 现在就在这一级。
+    current: bool,
 }
 
 /// 头部的常驻信号。
 #[derive(Clone, Copy)]
-pub(super) struct HeaderSignals {
+pub(in crate::shell) struct HeaderSignals {
     /// 分类视图和智能文件夹的说明，空时不占位。
     subline: Signal<String>,
     crumbs: Signal<Vec<Crumb>>,
     toolbar: ToolbarSignals,
+    /// 主区正显示文件列表。
+    shown: Signal<bool>,
+    /// 位置前面空出的宽度：和主区左边对齐，窄时让出来。
+    indent: Signal<f32>,
 }
 
 impl HeaderSignals {
     /// 在常驻作用域里建信号，初值是这一刻的投影。
-    pub(super) fn new(model: &ShellViewModel) -> Self {
+    pub(in crate::shell) fn new(model: &ShellViewModel) -> Self {
         let ctx = FileContext::from_model(model);
         Self {
             subline: signal(subline(model, &ctx)),
             crumbs: signal(crumbs(model, &ctx)),
             toolbar: ToolbarSignals::new(model, &ctx),
+            shown: signal(shown(model)),
+            indent: signal(indent(model)),
         }
     }
 
     /// 写入投影，只写变了的。
-    pub(super) fn write(&self, model: &ShellViewModel) {
+    pub(in crate::shell) fn write(&self, model: &ShellViewModel) {
         let ctx = FileContext::from_model(model);
         self.subline.try_set_if_changed(subline(model, &ctx));
         self.crumbs.try_set_if_changed(crumbs(model, &ctx));
         self.toolbar.write(model, &ctx);
+        self.shown.try_set_if_changed(shown(model));
+        self.indent.try_set_if_changed(indent(model));
+    }
+}
+
+fn shown(model: &ShellViewModel) -> bool {
+    RouteKey::of(model) == RouteKey::Files && !super::previewing(model)
+}
+
+/// 侧栏展开时，侧栏开关右边到主区内容左边的距离。
+fn indent(model: &ShellViewModel) -> f32 {
+    if model.workspace.sidebar_collapsed {
+        0.0
+    } else {
+        (model.workspace.sidebar_width - TOGGLE_ROOM).max(0.0)
     }
 }
 
@@ -70,6 +96,7 @@ fn crumbs(model: &ShellViewModel, ctx: &FileContext) -> Vec<Crumb> {
             label: virtual_title(model),
             key: "file-crumb-root".into(),
             target: None,
+            current: true,
         }];
     }
     let root = if ctx.trash { "回收站" } else { "根目录" };
@@ -77,6 +104,7 @@ fn crumbs(model: &ShellViewModel, ctx: &FileContext) -> Vec<Crumb> {
         label: root.into(),
         key: "file-crumb-root".into(),
         target: Some(String::new()),
+        current: false,
     }];
     let mut cursor = String::new();
     for segment in model
@@ -95,69 +123,85 @@ fn crumbs(model: &ShellViewModel, ctx: &FileContext) -> Vec<Crumb> {
             label: segment.to_string(),
             key,
             target: Some(cursor.clone()),
+            current: false,
         });
+    }
+    if let Some(last) = crumbs.last_mut() {
+        last.current = true;
     }
     crumbs
 }
 
-/// 头部：左边位置、右边工具条，下边一条发丝线。左右留 `PageTight`，上下留 `Lg`。
-pub(super) fn header(signals: HeaderSignals) -> AnyView {
-    let row = Stack::bar(0.0)
-        .gap_theme(SpacingStep::Lg)
-        .align(AlignSpec::Center)
-        .justify(JustifySpec::SpaceBetween)
-        .with_layout(|layout| {
-            tiers::padding(layout, &Edge::X, SpacingStep::PageTight);
-            tiers::padding(layout, &Edge::Y, SpacingStep::Lg);
-            tiers::row_gap(layout, SpacingStep::Md);
-        })
-        .wrap(true);
-    widget(style::bottom_rule(row))
-        .children((location(signals), toolbar::toolbar(signals.toolbar)))
-        .key("file-browser-header")
+/// 工具条，放在标题栏右边。
+pub(in crate::shell) fn tools(signals: HeaderSignals) -> AnyView {
+    widget(Stack::row(0.0).align(AlignSpec::Center))
+        .visible(signals.shown)
+        .children((toolbar::toolbar(signals.toolbar),))
+        .key("file-tools")
         .into_any()
 }
 
-/// 面包屑和分类视图的说明，排在一行里。
-fn location(signals: HeaderSignals) -> AnyView {
+/// 面包屑和分类视图的说明，排在一行里，放在标题栏左边。
+pub(in crate::shell) fn location(signals: HeaderSignals) -> AnyView {
     let subline = signals.subline;
     let breadcrumbs = each(signals.crumbs, Crumb::clone, crumb)
-        .horizontal(tiers::space_px(SpacingStep::Xs))
-        .css(css! { flex-wrap: wrap; gap: theme(space-xs); })
+        .horizontal(tiers::space_px(SpacingStep::Xxs))
+        .css(css! { flex-shrink: 1; min-width: 0; align-items: center; gap: theme(space-xxs); })
         .key("file-breadcrumbs");
+    // 先让出空出的宽度，再截断面包屑。
+    let indent = signals.indent;
+    let spacer = widget(spacer(indent.get_untracked()))
+        .prop::<NodeStyle, StyleField>(move || spacer(indent.get()).node_style());
     widget(
-        style::row(SpacingStep::Lg)
+        style::row(SpacingStep::Md)
             .align(AlignSpec::Center)
             .grow(1.0)
             .shrink(1.0)
             .min_width(LengthSpec::Px(0.0)),
     )
+    .visible(signals.shown)
     .children((
+        spacer,
         breadcrumbs,
-        widget(style::text(
-            subline.get_untracked(),
-            12.0,
-            TextWeight::Regular,
-            SemanticColorRole::Muted,
-            18.6,
-        ))
-        .prop::<String, HiddenWhenEmpty<fields::text::value>>(move || subline.get())
-        .key("file-location-subline"),
+        widget(style::small_muted(subline.get_untracked()).truncating())
+            .prop::<String, HiddenWhenEmpty<fields::text::value>>(move || subline.get())
+            .key("file-location-subline"),
     ))
     .key("file-location")
     .into_any()
 }
 
-/// 面包屑项：小号控件高、左右取控件内边距档、白底、弱化色 14px/500，单行不折。
+/// 面包屑前面的空位，和主区左边对齐。
+fn spacer(width: f32) -> Stack {
+    Stack::row(0.0)
+        .width(LengthSpec::Px(width))
+        .min_width(LengthSpec::Px(0.0))
+        .grow(0.0)
+        .shrink(1_000_000.0)
+}
+
+/// 面包屑项：小号控件高，上级目录弱化色，现在这一级是正文色，单行截断。
 fn crumb(crumb: Crumb) -> AnyView {
     let look = ButtonLook {
         height: Height::Control(ControlSize::Small),
-        background: Some(SemanticColorRole::Background),
-        hover: Some(SemanticColorRole::Hover),
-        foreground: SemanticColorRole::Muted,
+        padding_x: Inset::Step(SpacingStep::Md),
+        foreground: if crumb.current {
+            SemanticColorRole::Text
+        } else {
+            SemanticColorRole::Muted
+        },
         ..ButtonLook::TOOLBAR
     };
-    let button = style::styled_button(crumb.label, None, look).disabled(crumb.target.is_none());
+    let mut button = style::styled_button(crumb.label, None, look).disabled(crumb.target.is_none());
+    if crumb.target.is_none() {
+        // 分类标题点不了，但不是停用的样子。
+        button.style.interaction.disabled.foreground = Some(SemanticColorRole::Text);
+    }
+    {
+        let layout = std::sync::Arc::make_mut(&mut button.style.layout);
+        layout.flex_shrink = Some(if crumb.current { 1.0 } else { 8.0 });
+        layout.min_width = Some(LengthSpec::Px(if crumb.current { 48.0 } else { 24.0 }));
+    }
     let mut node = widget(button).key(crumb.key);
     if let Some(target) = crumb.target {
         node = node.on_cx(move |_, _: &Activate, cx| {

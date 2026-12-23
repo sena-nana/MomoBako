@@ -213,6 +213,7 @@ fn asset(path: &str, extension: &str) -> AssetDetail {
     let filename = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
     AssetDetail {
         summary: AssetSummary {
+            added_to_library_at: None,
             asset_id: "asset".into(),
             repo_id: "repo".into(),
             path: path.into(),

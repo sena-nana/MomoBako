@@ -126,7 +126,7 @@ impl FilesState {
         let before = self.order();
         self.display_mode = mode;
         self.effects.push(FilesEffect::PersistDisplayMode);
-        self.complete_groups();
+        self.complete_groups(ctx);
         if self.order() != before && self.can_reorder(ctx) {
             self.reload_sorted(ctx);
         }
@@ -154,6 +154,19 @@ impl FilesState {
     /// 这个视图的顺序由请求决定，现在能重读。
     fn can_reorder(&self, ctx: &FileContext) -> bool {
         ctx.sortable && ctx.repo_id.is_some() && !ctx.missing && !ctx.is_virtual() && !self.mutating
+    }
+
+    /// 列着的目录不是按现在的排序读的就重读：变更快照总是默认顺序，在分类视图里换过布局后
+    /// 回到目录也会对不上。正在读时不动，读回来的那份自然是新的。
+    pub(in crate::shell) fn restore_order(&mut self, ctx: &FileContext) {
+        if self.can_reorder(ctx)
+            && self.pending.is_none()
+            && self.trash == ctx.trash
+            && self.shown_directory.is_some()
+            && self.shown_sort != self.order().request()
+        {
+            self.reload_sorted(ctx);
+        }
     }
 
     /// 按现在的排序重读。还在读别的目录时改读那个目录，不把用户拉回来；读到一半的下一页作废。

@@ -34,6 +34,7 @@ pub(crate) fn build_search_request(
             .has_active_filters()
             .then(|| active_repo.map(str::to_string))
             .flatten(),
+        asset_kinds: normalize_values(&filters.asset_kinds),
         exclude_query: nonempty(&filters.exclude_query),
         tags: normalize_values(&filters.tags),
         formats: normalize_values(&filters.formats),
@@ -64,6 +65,7 @@ pub(crate) fn toggle_filter(filters: &mut SearchFilters, key: FilterList, value:
         return;
     }
     let list = match key {
+        FilterList::Kinds => &mut filters.asset_kinds,
         FilterList::Tags => &mut filters.tags,
         FilterList::Formats => &mut filters.formats,
         FilterList::Colors => &mut filters.colors,
@@ -210,7 +212,8 @@ impl SearchFilters {
     /// 列表条件按条数计，文本条件非空计一条。
     /// 排除关键词、排除路径、排除数值和排除日期不计数。
     pub fn active_count(&self) -> usize {
-        self.tags.len()
+        self.asset_kinds.len()
+            + self.tags.len()
             + self.formats.len()
             + self.colors.len()
             + self.shapes.len()
@@ -230,6 +233,7 @@ impl SearchRequestDraft {
     /// 没有任何条件时不发请求。
     pub fn has_criteria(&self) -> bool {
         !self.query.trim().is_empty()
+            || !self.asset_kinds.is_empty()
             || !self.tags.is_empty()
             || !self.formats.is_empty()
             || !self.metadata_filters.is_empty()

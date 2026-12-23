@@ -124,6 +124,11 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
 
         ShellMessage::FileBrowserLoaded(Ok(browser)) => model.apply_file_browser(browser),
         ShellMessage::FileBrowserLoaded(Err(error)) => model.note_file_browser_failed(error),
+        ShellMessage::FilePageLoaded(_) if !model.files.loading_more => {
+            eprintln!("Nana 忽略已经不等的下一页");
+        }
+        ShellMessage::FilePageLoaded(Ok(browser)) => model.apply_file_browser(browser),
+        ShellMessage::FilePageLoaded(Err(error)) => model.note_file_browser_failed(error),
         ShellMessage::ThumbnailPixels(frames) => {
             model.files.note_thumbnail_sizes(&frames);
         }

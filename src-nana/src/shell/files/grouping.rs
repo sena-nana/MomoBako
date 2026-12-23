@@ -5,7 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{FileRow, FilesState};
+use super::super::files_view::collected_day;
+use super::{DisplayMode, FileContext, FileRow, FilesState};
 
 /// 列表里的一张卡片：领头的条目，和折在里面的全部成员（按组内次序，含领头）。没折的只有自己。
 #[derive(Clone, Debug)]
@@ -59,22 +60,67 @@ impl FilesState {
     }
 
     /// 折起来的组只能整组选中：选中了其中一个就补上其余成员。补上的排在原有选择后面。
-    pub(super) fn complete_groups(&mut self) {
+    ///
+    /// 只看现在列着的条目：分类视图里没有的成员不能跟着选中，不然会删掉看不见的文件。
+    pub(in crate::shell) fn complete_groups(&mut self, ctx: &FileContext) {
         if !self.folds_groups() || self.selected.is_empty() {
             return;
         }
         let mut chosen: HashSet<String> = self.selected.iter().cloned().collect();
-        for rows in [&self.rows, &self.virtual_rows, &self.category_rows] {
-            for card in fold(rows, true).iter().filter(|card| card.grouped()) {
-                if card.members.iter().any(|row| chosen.contains(&row.path)) {
-                    for row in &card.members {
-                        if chosen.insert(row.path.clone()) {
-                            self.selected.push(row.path.clone());
-                        }
+        let mut added = Vec::new();
+        for card in fold(self.listed_rows(ctx), true)
+            .iter()
+            .filter(|card| card.grouped())
+        {
+            if card.members.iter().any(|row| chosen.contains(&row.path)) {
+                for row in &card.members {
+                    if chosen.insert(row.path.clone()) {
+                        added.push(row.path.clone());
                     }
                 }
             }
         }
+        self.selected.extend(added);
+    }
+
+    /// 画面上从头到尾的卡片，每张给出全部成员的路径，领头的在最前。范围选择按它取一段。
+    ///
+    /// 普通目录和回收站先画文件夹；段落布局按收集的那一天重排，和 `files_view/segments.rs` 一样。
+    /// 分类视图和智能文件夹不把文件夹提前。
+    pub(super) fn screen_cards(&self, ctx: &FileContext) -> Vec<Vec<String>> {
+        let mut cards = fold(self.listed_rows(ctx), self.folds_groups());
+        if self.display_mode == DisplayMode::Timeline {
+            cards.sort_by_key(|card| {
+                std::cmp::Reverse(collected_day(card.lead, DisplayMode::Timeline))
+            });
+        }
+        if !ctx.is_virtual() {
+            cards.sort_by_key(|card| card.lead.kind != "directory");
+        }
+        cards
+            .iter()
+            .map(|card| {
+                let others = card
+                    .members
+                    .iter()
+                    .filter(|row| row.path != card.lead.path)
+                    .copied();
+                std::iter::once(card.lead)
+                    .chain(others)
+                    .map(|row| row.path.clone())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// 只选中了一张卡片时，要打开的那个条目：主选中项，没有时是第一个。
+    pub(in crate::shell) fn single_card(&self, ctx: &FileContext) -> Option<String> {
+        let first = self.selected.first()?;
+        let members = self.group_paths(&self.visible_rows(ctx), first);
+        self.selected
+            .iter()
+            .all(|path| members.contains(path))
+            .then(|| self.primary.clone().unwrap_or_else(|| first.clone()))
     }
 
     /// 和 `path` 折在同一张卡片里的全部成员的路径；没有折时只有它自己。
@@ -145,5 +191,85 @@ mod tests {
         state.display_mode = DisplayMode::List;
         state.select_visible(&ctx, "a.mp3", SelectionMode::Replace);
         assert_eq!(state.selected, ["a.mp3"], "列表模式逐个选");
+    }
+
+    #[test]
+    fn a_category_view_never_selects_members_it_does_not_show() {
+        use super::super::{SelectionMode, tests::writable};
+        let ctx = FileContext {
+            category_virtual: true,
+            ..writable()
+        };
+        let mut state = FilesState {
+            rows: vec![
+                row("a.mp3", Some(("甲", 1, 2))),
+                row("b.mp3", Some(("甲", 2, 2))),
+            ],
+            category_rows: vec![row("a.mp3", None)],
+            ..FilesState::default()
+        };
+        state.select_visible(&ctx, "a.mp3", SelectionMode::Replace);
+        assert_eq!(state.selected, ["a.mp3"], "没列出来的成员不会被一起删掉");
+    }
+
+    #[test]
+    fn a_range_takes_whole_cards_between_the_two_ends() {
+        use super::super::{SelectionMode, tests::writable};
+        let ctx = writable();
+        let mut state = FilesState {
+            rows: vec![
+                row("a.mp3", Some(("甲", 1, 2))),
+                row("x.png", None),
+                row("b.mp3", Some(("甲", 2, 2))),
+                row("y.png", None),
+            ],
+            ..FilesState::default()
+        };
+        state.select_visible(&ctx, "x.png", SelectionMode::Replace);
+        state.select_visible(&ctx, "y.png", SelectionMode::Range);
+        assert_eq!(state.selected, ["x.png", "y.png"], "组卡片在两端以外");
+        state.select_visible(&ctx, "a.mp3", SelectionMode::Range);
+        assert_eq!(state.selected, ["a.mp3", "b.mp3", "x.png"]);
+    }
+
+    #[test]
+    fn members_that_arrive_later_join_the_selected_card() {
+        use super::super::{SelectionMode, tests::writable};
+        let ctx = writable();
+        let mut state = FilesState {
+            rows: vec![
+                row("a.mp3", Some(("甲", 1, 3))),
+                row("b.mp3", Some(("甲", 2, 3))),
+            ],
+            ..FilesState::default()
+        };
+        state.select_visible(&ctx, "a.mp3", SelectionMode::Replace);
+        state.rows.push(row("c.mp3", Some(("甲", 3, 3))));
+        state.complete_groups(&ctx);
+        assert_eq!(state.selected, ["a.mp3", "b.mp3", "c.mp3"]);
+    }
+
+    #[test]
+    fn a_directory_read_in_another_order_is_read_again() {
+        use super::super::{FilesEffect, tests::writable};
+        let ctx = FileContext {
+            sortable: true,
+            ..writable()
+        };
+        let mut state = FilesState {
+            shown_directory: Some((String::new(), false)),
+            ..FilesState::default()
+        };
+        state.restore_order(&ctx);
+        assert!(state.effects.is_empty(), "顺序一样不重读");
+        state.display_mode = DisplayMode::Timeline;
+        state.restore_order(&ctx);
+        assert!(
+            matches!(
+                state.effects.as_slice(),
+                [FilesEffect::Browse { offset: 0, .. }]
+            ),
+            "段落要按收集时间重读"
+        );
     }
 }

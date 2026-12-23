@@ -645,7 +645,10 @@ pub(crate) fn row_slots(
 }
 
 /// 段落要的收集日期：元数据里的入库时间，没有时用修改时间。别的展示方式不算。
-pub(super) fn collected_day(row: &super::super::files::FileRow, mode: DisplayMode) -> Option<i64> {
+pub(in crate::shell) fn collected_day(
+    row: &super::super::files::FileRow,
+    mode: DisplayMode,
+) -> Option<i64> {
     if mode != DisplayMode::Timeline {
         return None;
     }

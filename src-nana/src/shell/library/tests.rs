@@ -204,6 +204,7 @@ fn opening_an_entry_records_an_access() {
 fn asset(path: &str, accessed_at: Option<&str>, modified_at: &str) -> AssetSummary {
     let filename = path.rsplit('/').next().unwrap_or(path).to_string();
     AssetSummary {
+        added_to_library_at: None,
         asset_id: path.replace('/', "-"),
         repo_id: REPO.into(),
         path: path.into(),

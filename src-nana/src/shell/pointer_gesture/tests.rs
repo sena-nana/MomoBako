@@ -842,6 +842,7 @@ fn snapshot() -> FileBrowserSnapshot {
     let entries = ["photos", "audio", "cover.png"]
         .into_iter()
         .map(|name| FileBrowserEntry {
+            thumbnail_size: None,
             asset_kind: None,
             asset_group: None,
             path: name.into(),

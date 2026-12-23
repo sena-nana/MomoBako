@@ -67,6 +67,7 @@ mod sync_metadata;
 mod test_plugin;
 pub(crate) mod test_support;
 mod thumbnail;
+mod thumbnail_size;
 mod trash;
 mod utils;
 
@@ -132,5 +133,6 @@ pub(crate) use self::test_plugin::{
 };
 pub use self::thumbnail::preview_media_type_for_extension;
 use self::thumbnail::*;
+use self::thumbnail_size::*;
 use self::trash::*;
 use self::utils::*;

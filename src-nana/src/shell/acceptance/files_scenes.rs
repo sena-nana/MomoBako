@@ -399,7 +399,7 @@ fn mode_scene(mode: DisplayMode) -> ShellViewModel {
 /// 音乐目录的列表：音频资源库插件声明的字段排成列，按专辑降序排。
 fn music_list_scene() -> ShellViewModel {
     let song = |path: &str, artist: &str, album: &str, track: i64, ms: i64| {
-        tagged_file(
+        let mut entry = tagged_file(
             path,
             6_400_000,
             &[],
@@ -409,7 +409,9 @@ fn music_list_scene() -> ShellViewModel {
                 ("trackNumber".to_string(), track.into()),
                 ("durationMs".to_string(), ms.into()),
             ]),
-        )
+        );
+        entry.asset_kind = Some("audio".into());
+        entry
     };
     let mut base = Base::default();
     base.entries = vec![
@@ -587,6 +589,7 @@ pub(super) fn asset_detail(row: &FileRow) -> AssetDetail {
         .unwrap_or(0);
     AssetDetail {
         summary: AssetSummary {
+            added_to_library_at: None,
             asset_id: row.asset_id.clone().unwrap_or_default(),
             repo_id: REPO_ID.into(),
             path: row.path.clone(),

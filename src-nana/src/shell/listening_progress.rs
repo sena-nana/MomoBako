@@ -550,6 +550,7 @@ mod tests {
     fn detail(metadata: &BTreeMap<String, Value>, version: i64) -> AssetDetail {
         AssetDetail {
             summary: AssetSummary {
+                added_to_library_at: None,
                 asset_id: asset_id(),
                 repo_id: "acceptance-repo".into(),
                 path: PATH.into(),

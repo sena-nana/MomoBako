@@ -103,9 +103,11 @@ pub(in super::super) fn load_assets(
           a.provider_id,
           a.provider_item_id,
           a.source_payload_json,
-          a.local_absolute_path
+          a.local_absolute_path,
+          CASE WHEN json_type(added.value_json) = 'text' THEN json_extract(added.value_json, '$') END
         FROM assets a
         LEFT JOIN hardlink_members hm ON hm.repo_id = a.repo_id AND hm.asset_id = a.asset_id
+        LEFT JOIN metadata added ON added.asset_id = a.asset_id AND added.key = 'addedToLibraryAt'
         WHERE a.repo_id = ?1 AND a.status != 'deleted'
         ORDER BY a.modified_at DESC, a.filename COLLATE NOCASE
         "#,
@@ -131,6 +133,7 @@ pub(in super::super) fn load_assets(
             row.get::<_, Option<String>>(15)?,
             row.get::<_, Option<String>>(16)?,
             row.get::<_, Option<String>>(17)?,
+            row.get::<_, Option<String>>(18)?,
         ))
     })?;
 
@@ -158,10 +161,12 @@ pub(in super::super) fn load_assets(
                 provider_item_id,
                 source_payload_json,
                 local_absolute_path,
+                added_to_library_at,
             )| {
                 let tags = load_tags(connection, &asset_id)?;
 
                 Ok(AssetSummary {
+                    added_to_library_at,
                     asset_id,
                     repo_id,
                     path,

@@ -154,12 +154,12 @@ fn a_reopened_entry_menu_returns_focus_to_its_own_entry() {
     assert_eq!(harness.focused(), Some(pdf));
 }
 
-/// 「导入」菜单里的项打开对话框，关掉以后焦点回到「导入」。
+/// 「添加」菜单里的项打开对话框，关掉以后焦点回到「添加」。
 #[test]
 fn an_import_dialog_returns_focus_to_the_import_button() {
     let mut harness = ShellHarness::mount(scene("live-files-plain"));
-    let import = harness.node("导入");
-    harness.click_label("导入");
+    let import = harness.node("添加");
+    harness.click_label("添加");
     harness.click_label("从文件夹导入");
     harness.finish_motion();
     assert_eq!(harness.model.files.dialog, FileDialog::Import);
@@ -167,11 +167,13 @@ fn an_import_dialog_returns_focus_to_the_import_button() {
     assert_eq!(
         harness.focused(),
         Some(import),
-        "指针：关掉以后回到「导入」"
+        "指针：关掉以后回到「添加」"
     );
 
-    press_on(&mut harness, "导入", "Enter");
-    harness.press_key("ArrowDown");
+    press_on(&mut harness, "添加", "Enter");
+    for _ in 0..3 {
+        harness.press_key("ArrowDown");
+    }
     assert_eq!(harness.focused_label().as_deref(), Some("从文件夹导入"));
     harness.press_key("Enter");
     harness.finish_motion();
@@ -180,7 +182,7 @@ fn an_import_dialog_returns_focus_to_the_import_button() {
     assert_eq!(
         harness.focused(),
         Some(import),
-        "键盘：关掉以后回到「导入」"
+        "键盘：关掉以后回到「添加」"
     );
 }
 
@@ -375,6 +377,7 @@ fn entry(path: &str, kind: &str) -> FileBrowserEntry {
     let name = path.rsplit('/').next().unwrap_or(path).to_string();
     let file = kind == "file";
     FileBrowserEntry {
+        thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
         path: path.into(),

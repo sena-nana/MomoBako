@@ -11,7 +11,7 @@ use super::super::hot::ModelField;
 use super::super::inspect::{AdvancedField, MetadataInput, SortDirection};
 use super::super::inspect_shortcuts::SearchShortcut;
 use super::super::{MainRegion, ShellViewModel};
-use super::presenter::{self, FilterOptions};
+use super::presenter::{self, FilterOptions, KindOption};
 
 /// 高级区输入框，按 [`AdvancedField`] 的声明顺序排，草稿信号按这个下标取。
 pub(crate) const ADVANCED_FIELDS: [AdvancedField; 12] = [
@@ -64,9 +64,10 @@ pub(crate) struct FilterHead {
     pub clear_disabled: bool,
 }
 
-/// 已选的格式、标签、颜色和形状，芯片按它显示选中态。
+/// 已选的类型、格式、标签、颜色和形状，芯片按它显示选中态。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FilterSelection {
+    pub kinds: Vec<String>,
     pub formats: Vec<String>,
     pub tags: Vec<String>,
     pub colors: Vec<String>,
@@ -101,6 +102,7 @@ impl FilterBarView {
             },
             options,
             selected: FilterSelection {
+                kinds: filters.asset_kinds.clone(),
                 formats: filters.formats.clone(),
                 tags: filters.tags.clone(),
                 colors: filters.colors.clone(),
@@ -130,6 +132,7 @@ impl FilterDrafts {
 pub(crate) struct FilterBarSignals {
     pub(crate) open: Signal<bool>,
     pub(crate) head: Signal<FilterHead>,
+    pub(crate) kinds: Signal<Vec<KindOption>>,
     pub(crate) formats: Signal<Vec<String>>,
     pub(crate) tags: Signal<Vec<String>>,
     pub(crate) colors: Signal<Vec<String>>,
@@ -164,6 +167,7 @@ impl FilterBarSignals {
         Self {
             open: signal(view.open),
             head: signal(view.head),
+            kinds: signal(view.options.kinds),
             formats: signal(view.options.formats),
             tags: signal(view.options.tags),
             colors: signal(view.options.colors),
@@ -197,6 +201,7 @@ impl FilterBarSignals {
     pub(crate) fn write(&self, view: FilterBarView) {
         self.open.try_set_if_changed(view.open);
         self.head.try_set_if_changed(view.head);
+        self.kinds.try_set_if_changed(view.options.kinds);
         self.formats.try_set_if_changed(view.options.formats);
         self.tags.try_set_if_changed(view.options.tags);
         self.colors.try_set_if_changed(view.options.colors);

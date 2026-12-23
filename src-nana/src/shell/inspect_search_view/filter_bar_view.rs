@@ -31,7 +31,7 @@ use super::super::inspect::{
 };
 use super::super::inspect_shortcuts::SearchShortcut;
 use super::filter_state::{FilterBarSignals, FilterSelection};
-use super::presenter::{self, RATING_OPTIONS};
+use super::presenter::{self, KindOption, RATING_OPTIONS};
 use super::widgets::{self, CONTROL_HEIGHT, INPUT_WIDTH};
 use crate::theme_map::tiers::{self, Edge, Hairline};
 use nana_ui_core::SpacingStep;
@@ -164,6 +164,7 @@ pub(crate) fn resident_filter_bar(signals: FilterBarSignals) -> AnyView {
         head(signals),
         widget(files_style::column(SpacingStep::Md))
             .children((
+                kind_group(signals),
                 chip_group(
                     "格式",
                     "格式筛选",
@@ -306,7 +307,8 @@ fn chip_group(
 ) -> AnyView {
     let selected = signals.selected;
     let chips = each(options, String::clone, move |value| {
-        toggle_chip(list, key, value, selected, None)
+        let label = value.clone();
+        toggle_chip(list, key, value, &label, selected, None)
     })
     .horizontal(tiers::space_px(OPTION_GAP))
     .css(options_row_style())
@@ -316,17 +318,39 @@ fn chip_group(
         .into_any()
 }
 
+/// 素材类型。混排的目录靠它只看某几种，不拆成几处入口。
+fn kind_group(signals: FilterBarSignals) -> AnyView {
+    let (options, selected) = (signals.kinds, signals.selected);
+    let chips = each(options, KindOption::clone, move |option| {
+        toggle_chip(
+            FilterList::Kinds,
+            "kind",
+            option.id,
+            &option.label,
+            selected,
+            None,
+        )
+    })
+    .horizontal(tiers::space_px(OPTION_GAP))
+    .css(options_row_style())
+    .key("workspace-filter-kind-options");
+    group("类型", "素材类型筛选", "kind", chips.into_any())
+        .visible(move || options.with(|options| !options.is_empty()))
+        .into_any()
+}
+
 /// 一枚可切换的候选芯片。值是行的身份，处理器只带它和所属的列表。
 fn toggle_chip(
     list: FilterList,
     key: &'static str,
     value: String,
+    label: &str,
     selected: Signal<FilterSelection>,
     swatch: Option<presenter::SwatchColor>,
 ) -> AnyView {
     let current = value.clone();
     let toggled = value.clone();
-    widget(widgets::chip(&value, swatch))
+    widget(widgets::chip(label, swatch))
         .prop::<bool, fields::chip::selected>(move || {
             selected.with(|selected| selected_in(selected, list).contains(&current))
         })
@@ -343,6 +367,7 @@ fn toggle_chip(
 /// 某个筛选列表的已选值。
 fn selected_in(selected: &FilterSelection, list: FilterList) -> &[String] {
     match list {
+        FilterList::Kinds => &selected.kinds,
         FilterList::Formats => &selected.formats,
         FilterList::Tags => &selected.tags,
         FilterList::Colors => &selected.colors,
@@ -384,7 +409,10 @@ fn metadata_group(input: MetadataInput, signals: FilterBarSignals) -> AnyView {
     let row = each(items, MetadataItem::clone, move |item| match item {
         MetadataItem::Chip(value) => {
             let swatch = (input == MetadataInput::Colors).then(|| presenter::swatch_color(&value));
-            toggle_chip(input.list(), key, value, selected, swatch)
+            {
+                let label = value.clone();
+                toggle_chip(input.list(), key, value, &label, selected, swatch)
+            }
         }
         MetadataItem::Field => metadata_field(input, key, draft),
     })

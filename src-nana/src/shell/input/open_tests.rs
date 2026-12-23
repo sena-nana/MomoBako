@@ -148,6 +148,7 @@ fn filesystem_repo(id: &str) -> WorkspaceRepository {
 
 fn virtual_row(path: &str, local_absolute_path: Option<String>) -> FileRow {
     FileRow::from_entry(&FileBrowserEntry {
+        thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
         path: path.into(),

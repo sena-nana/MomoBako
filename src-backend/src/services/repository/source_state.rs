@@ -178,6 +178,7 @@ pub(super) fn list_source_trash_directory_entries(
         if segments.len() > 1 {
             if directory_names.insert(child_path.clone()) {
                 entries.push(FileBrowserEntry {
+                    thumbnail_size: None,
                     asset_kind: None,
                     asset_group: None,
                     path: child_path,
@@ -278,6 +279,7 @@ fn map_single_source_trash_entry(
         serde_json::Value::String(entry.original_path.clone()),
     );
     FileBrowserEntry {
+        thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
         path: entry.trash_path.clone(),

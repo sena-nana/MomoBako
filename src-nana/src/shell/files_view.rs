@@ -42,10 +42,12 @@ pub(crate) use virtual_rows::{Packing, RowSlot, row_slots};
 mod board;
 mod detail;
 mod menu;
+pub(super) use header::{HeaderSignals, location, tools};
 #[cfg(any(test, feature = "acceptance"))]
 pub(crate) use menu::EntryMenuView;
 #[cfg(test)]
 pub(crate) use menu::open_and_reveal_targets;
+pub(super) use virtual_rows::collected_day;
 
 use crate::theme_map::tiers::{self, Edge, Hairline};
 use bind::StyleField;
@@ -109,7 +111,6 @@ pub(super) struct ColumnSignals {
     look: Signal<ColumnLook>,
     /// 工作台左列底下有播放条。
     player: Signal<bool>,
-    header: header::HeaderSignals,
     list: grid::ListSignals,
     status: status_bar::StatusSignals,
     detail: detail::DetailSignals,
@@ -121,7 +122,6 @@ impl ColumnSignals {
         Self {
             look: signal(ColumnLook::of(model)),
             player: signal(model.workbench_player_visible()),
-            header: header::HeaderSignals::new(model),
             list: grid::ListSignals::new(model),
             status: status_bar::StatusSignals::new(model),
             detail: detail::DetailSignals::new(model),
@@ -133,7 +133,6 @@ impl ColumnSignals {
         self.look.try_set_if_changed(ColumnLook::of(model));
         self.player
             .try_set_if_changed(model.workbench_player_visible());
-        self.header.write(model);
         self.list.write(model);
         self.status.write(model);
         self.detail.write(model);
@@ -252,7 +251,6 @@ fn browser_card(signals: ColumnSignals, hot: HotSignals) -> AnyView {
     widget(Stack::column(0.0).style(card_style(initial)))
         .prop::<NodeStyle, StyleField>(move || card_style(look.get()))
         .children((
-            header::header(signals.header),
             grid::body(signals.list, hot),
             status_bar::status_bar(signals.status),
             drop_hint(look),

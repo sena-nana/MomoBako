@@ -2,7 +2,7 @@
 //!
 //! 这里只读状态，不改状态。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -16,9 +16,17 @@ use super::super::search_collate as collate;
 /// 评分芯片「1 星+」到「5 星+」。
 pub(crate) const RATING_OPTIONS: [u8; 5] = [1, 2, 3, 4, 5];
 
-/// 筛选栏四组候选，去空白、去重并按 zh-CN 排序。
+/// 一种素材类型的候选：值是类型编号，芯片写插件给的名字。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct KindOption {
+    pub id: String,
+    pub label: String,
+}
+
+/// 筛选栏各组候选。类型按插件列表的先后，其余去空白、去重并按 zh-CN 排序。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FilterOptions {
+    pub kinds: Vec<KindOption>,
     pub formats: Vec<String>,
     pub tags: Vec<String>,
     pub colors: Vec<String>,
@@ -59,11 +67,65 @@ pub(crate) fn filter_options(model: &ShellViewModel) -> FilterOptions {
     colors.extend(filters.colors.iter().cloned());
     shapes.extend(filters.shapes.iter().cloned());
     FilterOptions {
+        kinds: kind_options(model, &formats),
         formats: unique_sorted(formats),
         tags: unique_sorted(tags),
         colors: unique_sorted(colors),
         shapes: unique_sorted(shapes),
     }
+}
+
+/// 这个资源库可能有的素材类型：启用插件声明的类型里，已经选中的、当前目录里有的，
+/// 或者认领的扩展名在库里出现过的。选中的类型插件停用后仍列出，好单独点掉。
+fn kind_options(model: &ShellViewModel, formats: &[String]) -> Vec<KindOption> {
+    let selected = &model.inspect.filters.asset_kinds;
+    let extensions: HashSet<String> = formats
+        .iter()
+        .map(|format| format.trim_start_matches('.').to_lowercase())
+        .collect();
+    let listed: HashSet<&str> = model
+        .files
+        .rows
+        .iter()
+        .filter_map(|row| row.asset_kind.as_deref())
+        .collect();
+    let claims = |kind: &Value| {
+        kind.get("match")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|rule| rule.get("extensions")?.as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|extension| extensions.contains(&extension.to_lowercase()))
+    };
+    let mut options: Vec<KindOption> = Vec::new();
+    for plugin in model.admin.plugins.iter().filter(|plugin| plugin.enabled) {
+        let Some(kind) = plugin.contributes.get("libraryKind") else {
+            continue;
+        };
+        let Some(id) = kind.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let wanted =
+            listed.contains(id) || selected.iter().any(|value| value == id) || claims(kind);
+        if wanted && options.iter().all(|option| option.id != id) {
+            let label = kind.get("label").and_then(Value::as_str).unwrap_or(id);
+            options.push(KindOption {
+                id: id.to_string(),
+                label: label.to_string(),
+            });
+        }
+    }
+    for id in selected {
+        if options.iter().all(|option| option.id != *id) {
+            options.push(KindOption {
+                id: id.clone(),
+                label: id.clone(),
+            });
+        }
+    }
+    options
 }
 
 /// 去空白、去重，再按 zh-CN 排序。

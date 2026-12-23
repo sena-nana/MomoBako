@@ -82,9 +82,11 @@ pub(in super::super) fn load_asset_summary(
               a.provider_id,
               a.provider_item_id,
               a.source_payload_json,
-              a.local_absolute_path
+              a.local_absolute_path,
+          CASE WHEN json_type(added.value_json) = 'text' THEN json_extract(added.value_json, '$') END
             FROM assets a
             LEFT JOIN hardlink_members hm ON hm.repo_id = a.repo_id AND hm.asset_id = a.asset_id
+            LEFT JOIN metadata added ON added.asset_id = a.asset_id AND added.key = 'addedToLibraryAt'
             WHERE a.repo_id = ?1 AND a.asset_id = ?2
             "#,
             params![repo_id, asset_id],
@@ -108,6 +110,7 @@ pub(in super::super) fn load_asset_summary(
                     row.get::<_, Option<String>>(15)?,
                     row.get::<_, Option<String>>(16)?,
                     row.get::<_, Option<String>>(17)?,
+row.get::<_, Option<String>>(18)?,
                 ))
             },
         )
@@ -132,9 +135,11 @@ pub(in super::super) fn load_asset_summary(
                 provider_item_id,
                 source_payload_json,
                 local_absolute_path,
+added_to_library_at,
             )| {
                 let tags = load_tags(connection, &asset_id)?;
                 Ok(AssetSummary {
+added_to_library_at,
                     asset_id,
                     repo_id,
                     path,
@@ -187,9 +192,11 @@ pub(in super::super) fn load_asset_summary_from_transaction(
               a.provider_id,
               a.provider_item_id,
               a.source_payload_json,
-              a.local_absolute_path
+              a.local_absolute_path,
+          CASE WHEN json_type(added.value_json) = 'text' THEN json_extract(added.value_json, '$') END
             FROM assets a
             LEFT JOIN hardlink_members hm ON hm.repo_id = a.repo_id AND hm.asset_id = a.asset_id
+            LEFT JOIN metadata added ON added.asset_id = a.asset_id AND added.key = 'addedToLibraryAt'
             WHERE a.repo_id = ?1 AND a.asset_id = ?2
             "#,
             params![repo_id, asset_id],
@@ -213,6 +220,7 @@ pub(in super::super) fn load_asset_summary_from_transaction(
                     row.get::<_, Option<String>>(15)?,
                     row.get::<_, Option<String>>(16)?,
                     row.get::<_, Option<String>>(17)?,
+row.get::<_, Option<String>>(18)?,
                 ))
             },
         )
@@ -237,6 +245,7 @@ pub(in super::super) fn load_asset_summary_from_transaction(
         provider_item_id,
         source_payload_json,
         local_absolute_path,
+        added_to_library_at,
     )) = base
     else {
         return Ok(None);
@@ -254,6 +263,7 @@ pub(in super::super) fn load_asset_summary_from_transaction(
     let tags = tag_rows.collect::<Result<Vec<String>, _>>()?;
 
     Ok(Some(AssetSummary {
+        added_to_library_at,
         asset_id,
         repo_id,
         path,

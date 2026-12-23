@@ -41,6 +41,7 @@
   "contributes": {
     "libraryKind": {
       "id": "design",
+      "label": "设计稿",
       "match": [
         { "extensions": ["psd", "psb", "ai", "eps", "sketch", "fig", "xd", "indd", "afdesign", "afphoto", "afpub", "kra", "clip", "procreate", "xcf", "aep", "prproj"] }
       ],

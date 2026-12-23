@@ -129,6 +129,9 @@ pub struct FileBrowserEntry {
     pub status: Option<String>,
     pub thumbnail_path: Option<String>,
     pub thumbnail_custom: bool,
+    /// 缩略图的宽和高，排版用；读不出来时为空。元数据里有原图宽高时不给。
+    #[serde(default)]
+    pub thumbnail_size: Option<(u32, u32)>,
     pub hardlink_group_id: Option<String>,
     pub hardlink_state: Option<String>,
     pub tags: Vec<String>,

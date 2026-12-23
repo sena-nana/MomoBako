@@ -170,6 +170,7 @@ impl FilesState {
         self.current_path = normalize_path(&snapshot.current_path);
         self.trash = snapshot.special_location.as_deref() == Some("trash");
         self.shown_directory = Some((self.current_path.clone(), self.trash));
+        self.shown_sort = snapshot.sort.clone();
         self.total_entries = snapshot.total_entries;
         self.has_more = !virtual_view && self.rows.len() < snapshot.total_entries;
         self.error.clear();

@@ -485,6 +485,7 @@ fn quick_access_file_is_selected_when_the_parent_directory_arrives() {
 
 fn listed_file(path: &str) -> crate::backend::services::repository::FileBrowserEntry {
     crate::backend::services::repository::FileBrowserEntry {
+        thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
         path: path.into(),

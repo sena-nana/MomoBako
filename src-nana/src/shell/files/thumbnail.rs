@@ -15,6 +15,12 @@ use super::{FileContext, FileRow, FilesEffect, FilesState};
 /// 虚拟列表滚动停下以后等这么久再预取：解码挂着的缩略图，或读来源目录的下一页（`virtual_prefetch.rs`）。
 pub(super) const PREFETCH_IDLE_MS: u64 = 420;
 
+/// 两份宽高是同一个形状。缩略图取整会差一点，不算变，免得已经按原图排好的行再动一次。
+fn same_shape(known: (u32, u32), decoded: (u32, u32)) -> bool {
+    let ratio = |(width, height): (u32, u32)| f64::from(width) / f64::from(height.max(1));
+    known.0 > 0 && known.1 > 0 && (ratio(known) / ratio(decoded) - 1.0).abs() < 0.02
+}
+
 impl FilesState {
     /// 虚拟列表还有下一页时，空闲 `PREFETCH_IDLE_MS` 后再解码缩略图。
     pub fn schedule_thumbnail_prefetch(&mut self, has_more: bool, now_ms: u64) {
@@ -144,8 +150,13 @@ impl FilesState {
             }
             for row in self.each_listed_row_mut() {
                 if row.thumbnail_path.as_deref() == Some(frame.path.as_str()) {
-                    row.pixel_width = frame.natural_width;
-                    row.pixel_height = frame.natural_height;
+                    if !same_shape(
+                        (row.pixel_width, row.pixel_height),
+                        (frame.natural_width, frame.natural_height),
+                    ) {
+                        row.pixel_width = frame.natural_width;
+                        row.pixel_height = frame.natural_height;
+                    }
                     row.texture_ready = true;
                 }
             }

@@ -46,6 +46,7 @@ pub(in super::super) fn map_file_browser_entries(
             let thumbnail_custom = entry_thumbnail.map(|record| record.custom).unwrap_or(false);
             let size_bytes = entry.size_bytes;
             FileBrowserEntry {
+                thumbnail_size: None,
                 asset_kind: None,
                 asset_group: None,
                 path: entry.path.clone(),
@@ -135,6 +136,7 @@ pub(in super::super) fn map_trash_browser_entries(
             }
             let size_bytes = entry.size_bytes;
             FileBrowserEntry {
+                thumbnail_size: None,
                 asset_kind: None,
                 asset_group: None,
                 path: trash_path,

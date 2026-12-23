@@ -29,7 +29,7 @@ use nana_ui_platform::{InputModifiers, WindowId};
 const NAMES: [&str; 3] = ["photos", "audio", "cover.png"];
 const LAYOUT_TOOLS: [&str; 1] = ["布局"];
 const FOOTER: [&str; 4] = ["设置", "拓展", "任务", "日志"];
-const TOOLBAR: [&str; 2] = ["新建", "导入"];
+const TOOLBAR: [&str; 2] = ["详情", "添加"];
 const PLAYER: [&str; 7] = [
     "未选择播放内容",
     "0:00 / 0:00",
@@ -786,6 +786,7 @@ fn snapshot() -> FileBrowserSnapshot {
     let entries = NAMES
         .into_iter()
         .map(|name| FileBrowserEntry {
+            thumbnail_size: None,
             asset_kind: None,
             asset_group: None,
             path: name.into(),

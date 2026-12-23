@@ -39,6 +39,7 @@
   "contributes": {
     "libraryKind": {
       "id": "archive",
+      "label": "压缩包",
       "match": [
         { "extensions": ["iso", "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst"] }
       ],

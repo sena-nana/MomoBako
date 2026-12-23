@@ -353,6 +353,9 @@ pub(in crate::shell) fn reduce(
         FilesMessage::ExitPreview => {
             let target = model.inspect.target_path.clone();
             model.files.close_preview(target.as_deref());
+            // 播放条打开的预览只选了这一个文件，回到列表时补齐它那一组。
+            let context = FileContext::from_model(model);
+            model.files.complete_groups(&context);
             model.player.disarm_preview_audio();
             return None;
         }

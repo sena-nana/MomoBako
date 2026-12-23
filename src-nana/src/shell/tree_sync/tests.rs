@@ -89,6 +89,7 @@ fn summary() -> RepositorySummary {
 
 fn asset(path: &str) -> AssetSummary {
     AssetSummary {
+        added_to_library_at: None,
         asset_id: path.replace('/', "-"),
         repo_id: REPO_ID.into(),
         path: path.into(),

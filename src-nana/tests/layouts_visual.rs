@@ -20,6 +20,7 @@ fn every_layout_shows_a_mixed_folder_without_overlap() {
         (DisplayMode::Timeline, ThemeName::Light, 1440),
         (DisplayMode::Modular, ThemeName::Light, 1440),
         (DisplayMode::Modular, ThemeName::Dark, 1440),
+        (DisplayMode::Masonry, ThemeName::Light, 1200),
         (DisplayMode::Timeline, ThemeName::Dark, 960),
     ] {
         let document = acceptance_document_at_width(model(mode), width as f32).expect("文档");

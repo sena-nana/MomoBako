@@ -53,6 +53,7 @@
   "contributes": {
     "libraryKind": {
       "id": "audio",
+      "label": "音频",
       "match": [
         { "extensions": ["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "ape", "wv", "aiff", "aif", "wma", "mid", "midi", "mka"] }
       ],

@@ -212,6 +212,8 @@ impl ShellViewModel {
             }
             return;
         }
+        // 选中的组又读到成员时一起选上，免得整张卡片显示选中、实际只处理一部分。
+        self.files.complete_groups(&context);
         self.workspace.note_first_screen_finished(Ok(()));
         if !matches!(self.page, ShellPage::Settings | ShellPage::SettingsError) {
             self.page = if open_preview {

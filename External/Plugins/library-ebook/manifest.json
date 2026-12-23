@@ -46,6 +46,7 @@
   "contributes": {
     "libraryKind": {
       "id": "ebook",
+      "label": "电子书",
       "match": [
         { "extensions": ["epub", "mobi", "azw", "azw3", "fb2", "pdf", "djvu"] }
       ],

@@ -74,6 +74,7 @@ pub enum AdvancedField {
 /// 可以逐项切换的筛选列表。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FilterList {
+    Kinds,
     Tags,
     Formats,
     Colors,
@@ -102,6 +103,8 @@ impl MetadataInput {
 /// 已生效的筛选条件。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SearchFilters {
+    /// 素材类型，任意一种都算。
+    pub asset_kinds: Vec<String>,
     pub tags: Vec<String>,
     pub formats: Vec<String>,
     pub colors: Vec<String>,
@@ -152,6 +155,7 @@ impl SearchRow {
 /// 可克隆的搜索请求。派发时再转成领域服务的 `SearchRequest`。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchRequestDraft {
+    pub asset_kinds: Vec<String>,
     pub query: String,
     pub repo_id: Option<String>,
     pub exclude_query: Option<String>,

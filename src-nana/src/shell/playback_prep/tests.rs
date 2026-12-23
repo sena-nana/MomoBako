@@ -26,6 +26,7 @@ fn scene(name: &str) -> ShellViewModel {
 fn online_detail(row: &FileRow) -> AssetDetail {
     AssetDetail {
         summary: AssetSummary {
+            added_to_library_at: None,
             asset_id: row.asset_id.clone().unwrap_or_default(),
             repo_id: REPO.into(),
             path: row.path.clone(),
