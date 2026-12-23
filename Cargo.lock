@@ -3680,6 +3680,7 @@ dependencies = [
  "nana-gpu",
  "nana-icons-tabler",
  "nana-package",
+ "nana-svg-raster",
  "nana-text",
  "nana-ui-charts",
  "nana-ui-core",
