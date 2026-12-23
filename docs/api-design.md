@@ -155,6 +155,11 @@
   - Request body includes repository-relative `sourcePaths` and target `parentPath`
   - Moving into the original parent directory is rejected as a no-op.
   - Directories cannot be moved into themselves or any descendant directory.
+- `POST /repositories/{repoId}/files:batchRename`
+  - Request body: `{ items: [{ path, newName }] }`. Files only; every file stays in its directory. Asset ids, metadata and hard-link membership follow the file.
+  - The whole request is rejected, with nothing renamed, when a name is invalid, a path is listed twice or two items end up with the same path (ignoring case).
+  - Items may take each other's names, including swaps and cycles. An existing file is never overwritten: that item fails and keeps its name.
+  - Response: `{ repoId, renamed: [{ path, newPath }], failures: [{ path, error }] }`. Items that already have the name are in neither list. Sending `renamed` back with `newPath` as `path` and the old filename as `newName` undoes it.
 - `POST /repositories/{repoId}/files:copy`
   - Request body includes repository-relative `sourcePaths`, optional `parentPath`, and optional `mode`: `hardlinkPreferred` | `copy`
   - Local filesystem repositories use `hardlinkPreferred` by default. File copies try to create hard links first and fall back to ordinary copies if the platform, filesystem, volume boundary, network location, or permissions reject the link.

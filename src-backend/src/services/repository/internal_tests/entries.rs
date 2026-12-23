@@ -604,3 +604,84 @@ fn directory_listing_sorts_before_paging_and_keeps_folders_first() {
     drop(state);
     fs::remove_dir_all(root).expect("test root should be removed");
 }
+
+/// 批量重命名：互换名字能改成，素材跟着文件走；已有的文件不覆盖；两个文件同名整批拒绝。
+#[test]
+fn batch_rename_swaps_names_and_never_overwrites() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("batch-rename");
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt", "taken.txt"] {
+        fs::write(repo_root.join(name), name).expect("test file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let rename = |items: &[(&str, &str)]| {
+        state.rename_entries(FileBatchRenameRequest {
+            repo_id: repo_id.clone(),
+            items: items
+                .iter()
+                .map(|(path, new_name)| FileRenameItem {
+                    path: path.to_string(),
+                    new_name: new_name.to_string(),
+                })
+                .collect(),
+        })
+    };
+    let asset = |path: &str| {
+        let listing = state
+            .load_file_browser(FileBrowserRequest {
+                repo_id: repo_id.clone(),
+                directory_path: None,
+                include_tree: Some(false),
+                special_location: None,
+                offset: None,
+                limit: None,
+                sort: None,
+            })
+            .expect("listing should load");
+        let found = listing.entries.into_iter().find(|entry| entry.path == path);
+        found.and_then(|entry| entry.asset_id)
+    };
+    let first = asset("a.txt").expect("asset should be indexed");
+
+    assert!(rename(&[("a.txt", "x.txt"), ("b.txt", "X.txt")]).is_err());
+    assert!(rename(&[("a.txt", "x/y.txt")]).is_err());
+    assert!(repo_root.join("a.txt").exists(), "整批拒绝时一个也不改");
+
+    let response = rename(&[
+        ("a.txt", "b.txt"),
+        ("b.txt", "c.txt"),
+        ("c.txt", "a.txt"),
+        ("d.txt", "taken.txt"),
+    ])
+    .expect("batch rename should run");
+    assert_eq!(response.renamed.len(), 3);
+    assert_eq!(response.failures.len(), 1);
+    assert_eq!(response.failures[0].path, "d.txt");
+    let read = |name: &str| fs::read_to_string(repo_root.join(name)).expect("file should exist");
+    assert_eq!(
+        ["a.txt", "b.txt", "c.txt", "d.txt", "taken.txt"].map(read),
+        ["c.txt", "a.txt", "b.txt", "d.txt", "taken.txt"]
+    );
+    assert_eq!(asset("b.txt"), Some(first.clone()), "素材跟着文件走");
+    assert!(
+        response
+            .renamed
+            .iter()
+            .all(|item| !item.path.contains("momobako-rename")),
+        "报告里是原来的名字"
+    );
+
+    let back = response
+        .renamed
+        .iter()
+        .map(|item| (item.new_path.as_str(), item.path.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(rename(&back).expect("undo should run").renamed.len(), 3);
+    assert_eq!(asset("a.txt"), Some(first));
+    assert_eq!(read("a.txt"), "a.txt");
+    let cased = rename(&[("a.txt", "A.txt")]).expect("case-only rename should run");
+    assert_eq!(cased.renamed[0].new_path, "A.txt");
+    assert_eq!(read("A.txt"), "a.txt");
+
+    drop(state);
+    fs::remove_dir_all(root).expect("test root should be removed");
+}

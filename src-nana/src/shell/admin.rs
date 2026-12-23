@@ -157,11 +157,18 @@ pub enum AdminMessage {
     CancelTask(String),
     SelectAction(String),
     RunAction(Option<String>),
+    /// 启用或停用选中的动作。结果由 `ActionChanged` 带回。
+    SetActionEnabled(bool),
     ActionsLoaded {
         repo_id: String,
         result: Result<Vec<RepositoryAction>, String>,
     },
     ActionRunFinished {
+        result: Result<RepositoryAction, String>,
+    },
+    /// 启停保存完了，带回这个动作现在的样子。
+    ActionChanged {
+        repo_id: String,
         result: Result<RepositoryAction, String>,
     },
     SetToolPages(Vec<ToolPageEntry>),
@@ -358,6 +365,11 @@ pub enum AdminEffect {
         repo_id: String,
         action_id: String,
         paths: Vec<String>,
+    },
+    SetActionEnabled {
+        repo_id: String,
+        action_id: String,
+        enabled: bool,
     },
     PersistCorners,
     /// 主题改动后立即写设置文件。

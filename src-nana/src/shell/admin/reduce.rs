@@ -352,7 +352,11 @@ fn reduce_admin(model: &mut ShellViewModel, message: AdminMessage) {
         }
         AdminMessage::RunAction(action_id) => run_action(model, action_id),
         AdminMessage::ActionsLoaded { repo_id, result } => apply_actions(model, &repo_id, result),
+        AdminMessage::SetActionEnabled(enabled) => set_action_enabled(model, enabled),
         AdminMessage::ActionRunFinished { result } => finish_action(model, result),
+        AdminMessage::ActionChanged { repo_id, result } => {
+            finish_action_change(model, &repo_id, result)
+        }
         AdminMessage::SetToolPages(pages) => {
             model.admin.active_tool_page_id = support::apply_tool_page_selection(
                 &pages,

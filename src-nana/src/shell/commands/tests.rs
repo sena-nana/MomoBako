@@ -81,7 +81,10 @@ fn file_shortcuts_follow_the_visible_list() {
     let mut harness = list_page();
     harness.shortcut("a", CONTROL);
     assert_eq!(selected(&harness).len(), 3);
-    assert_eq!(harness.shortcut("F2", PLAIN), 0, "多选不能重命名");
+    harness.shortcut("F2", PLAIN);
+    assert_eq!(harness.model.files.dialog, FileDialog::RenameBatch);
+    harness.shortcut("Escape", PLAIN);
+    assert_eq!(harness.model.files.dialog, FileDialog::Closed);
     harness.shortcut("Home", PLAIN);
     harness.shortcut("ArrowDown", PLAIN);
     harness.shortcut("3", CONTROL);

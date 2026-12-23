@@ -27,10 +27,13 @@ use super::super::library_fields::library_fields;
 use super::super::sidebar::SidebarMessage;
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
-use super::file_message;
 use super::style::{self, ButtonLook};
+use super::{estimated_list_width, file_message};
 use crate::theme_map::tiers;
 use nana_ui_core::{ControlSize, Icon, SpacingStep, TextWeight};
+
+/// 列表宽到多少，菜单触发器才写字。
+const LABELLED_WIDTH: f32 = 500.0;
 
 /// 工具条上按面板出现的工具和它们能不能点。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -83,6 +86,8 @@ pub(super) struct ToolbarSignals {
     sort_fields: Signal<Vec<SortField>>,
     mode: Signal<DisplayMode>,
     detail: Signal<bool>,
+    /// 列表窄：菜单触发器只留图标，展示方式收进排序菜单，工具条和面包屑仍排成一行。
+    compact: Signal<bool>,
 }
 
 impl ToolbarSignals {
@@ -94,6 +99,7 @@ impl ToolbarSignals {
             sort_fields: signal(sort_fields(model, ctx)),
             mode: signal(model.files.display_mode),
             detail: signal(!model.files.detail_hidden),
+            compact: signal(compact(model)),
         }
     }
 
@@ -104,7 +110,17 @@ impl ToolbarSignals {
         self.sort_fields.try_set_if_changed(sort_fields(model, ctx));
         self.mode.try_set_if_changed(model.files.display_mode);
         self.detail.try_set_if_changed(!model.files.detail_hidden);
+        self.compact.try_set_if_changed(compact(model));
     }
+}
+
+/// 列表窄到写着字的工具条和面包屑排不进一行。
+fn compact(model: &ShellViewModel) -> bool {
+    model
+        .files
+        .list_width
+        .unwrap_or_else(|| estimated_list_width(model))
+        < LABELLED_WIDTH
 }
 
 /// 排序菜单列哪些字段：每个目录都有的几个，再加这个目录认出的资源库类型声明的。
@@ -182,11 +198,11 @@ pub(super) fn toolbar(signals: ToolbarSignals) -> AnyView {
     };
     let items = (
         sort_menu(signals),
-        display_modes(signals.mode),
+        display_modes(signals),
         detail_toggle(signals.detail),
         clear,
-        create_menu(tools),
-        import_anchor(tools),
+        create_menu(tools, signals.compact),
+        import_anchor(tools, signals.compact),
         tool_button(
             "还原所有项目",
             ROTATE,
@@ -284,6 +300,7 @@ fn sort_menu(signals: ToolbarSignals) -> AnyView {
         .prop::<bool, MenuDisabled>(move || tools.with(|tools| tools.sort != Some(true)))
         .trigger(trigger_content(
             "file-sort-trigger",
+            signals.compact,
             move || {
                 if sort.with(|sort| sort.descending) {
                     SORT_DESCENDING
@@ -293,7 +310,12 @@ fn sort_menu(signals: ToolbarSignals) -> AnyView {
             },
             move || sort.with(|sort| sort.field.label().to_string()),
         ))
-        .children((fields, widget(Divider::horizontal()), directions))
+        .children((
+            fields,
+            widget(Divider::horizontal()),
+            directions,
+            mode_items(signals),
+        ))
         .key("file-sort");
     widget(Stack::row(0.0).grow(0.0).shrink(0.0))
         .visible(move || tools.with(|tools| tools.sort.is_some()))
@@ -347,34 +369,63 @@ impl FieldWrite<ActionMenuItem, bool> for ItemChecked {
     }
 }
 
+/// 展示方式和各自的图标。
+const MODES: [(DisplayMode, Icon); 4] = [
+    (DisplayMode::Adaptive, LAYOUT_COLLAGE),
+    (DisplayMode::Masonry, LAYOUT_DASHBOARD),
+    (DisplayMode::Grid, LAYOUT_GRID),
+    (DisplayMode::List, LIST),
+];
+
+/// 列表窄而且有排序菜单时，展示方式收进那个菜单。
+fn modes_in_menu(signals: ToolbarSignals) -> impl Fn() -> bool + Send + Copy + 'static {
+    move || signals.compact.get() && signals.tools.with(|tools| tools.sort.is_some())
+}
+
+/// 收进排序菜单里的展示方式，现在用的打勾。
+fn mode_items(signals: ToolbarSignals) -> Vec<AnyView> {
+    let folded = modes_in_menu(signals);
+    let mode = signals.mode;
+    let divider = widget(Divider::horizontal()).visible(folded).into_any();
+    let items = MODES.into_iter().map(|(item, _)| {
+        widget(ActionMenuItem::new(item.label()))
+            .prop::<bool, ItemChecked>(move || mode.with(|mode| *mode == item))
+            .visible(folded)
+            .key(format!("file-sort-display-{}", item.storage_value()))
+            .on_cx(move |_, _: &Activate, cx| {
+                cx.dispatch_program_all(file_message(FilesMessage::SetDisplayMode(item)))
+            })
+            .into_any()
+    });
+    std::iter::once(divider).chain(items).collect()
+}
+
 /// 展示方式：一组四枚图标，现在用的那一枚按下。
-fn display_modes(mode: Signal<DisplayMode>) -> AnyView {
-    let buttons = [
-        (DisplayMode::Adaptive, LAYOUT_COLLAGE),
-        (DisplayMode::Masonry, LAYOUT_DASHBOARD),
-        (DisplayMode::Grid, LAYOUT_GRID),
-        (DisplayMode::List, LIST),
-    ]
-    .into_iter()
-    .map(|(item, icon)| {
-        widget(
-            IconButton::new(icon, item.label())
-                .size(ControlSize::Small)
-                .with_tooltip(item.label()),
-        )
-        .prop::<bool, ModeSelected>(move || mode.with(|mode| *mode == item))
-        .key(format!("file-display-{}", item.storage_value()))
-        .on_cx(move |_, _: &Activate, cx| {
-            cx.dispatch_program_all(file_message(FilesMessage::SetDisplayMode(item)))
+fn display_modes(signals: ToolbarSignals) -> AnyView {
+    let mode = signals.mode;
+    let folded = modes_in_menu(signals);
+    let buttons = MODES
+        .into_iter()
+        .map(|(item, icon)| {
+            widget(
+                IconButton::new(icon, item.label())
+                    .size(ControlSize::Small)
+                    .with_tooltip(item.label()),
+            )
+            .prop::<bool, ModeSelected>(move || mode.with(|mode| *mode == item))
+            .key(format!("file-display-{}", item.storage_value()))
+            .on_cx(move |_, _: &Activate, cx| {
+                cx.dispatch_program_all(file_message(FilesMessage::SetDisplayMode(item)))
+            })
+            .into_any()
         })
-        .into_any()
-    })
-    .collect::<Vec<_>>();
+        .collect::<Vec<_>>();
     widget(
         ToolGroup::new()
             .label("展示方式")
             .mode(ToolGroupMode::Exclusive),
     )
+    .visible(move || !folded())
     .children(buttons)
     .key("file-display-mode")
     .into_any()
@@ -409,7 +460,7 @@ fn detail_toggle(shown: Signal<bool>) -> AnyView {
 }
 
 /// 「新建」菜单：文件和文件夹，都在当前目录里建，名字在对话框里写。
-fn create_menu(tools: Signal<Tools>) -> AnyView {
+fn create_menu(tools: Signal<Tools>, compact: Signal<bool>) -> AnyView {
     let mut menu = ActionMenu::new()
         .trigger("新建")
         .bare_trigger(true)
@@ -420,6 +471,7 @@ fn create_menu(tools: Signal<Tools>) -> AnyView {
         .prop::<bool, MenuDisabled>(move || tools.with(|tools| !tools.create().can_create))
         .trigger(trigger_content(
             "file-create-trigger",
+            compact,
             || PLUS,
             || "新建".to_string(),
         ))
@@ -449,7 +501,7 @@ fn create_menu(tools: Signal<Tools>) -> AnyView {
 /// 方向键在条目间走、关上后焦点回到触发器都由框架负责；框架开合时发 [`PopoverToggled`]，这里换成
 /// `ImportMenuToggled` 写回 ViewModel，ViewModel 关掉菜单（提交了导入、变更开始）时再经 `open` 写回菜单。
 /// 「从 Eagle 导入」点了不收起菜单，只展开下面的复制导入和剪切导入。
-fn import_anchor(tools: Signal<Tools>) -> AnyView {
+fn import_anchor(tools: Signal<Tools>, compact: Signal<bool>) -> AnyView {
     let mut menu = ActionMenu::new()
         .trigger("导入")
         .bare_trigger(true)
@@ -461,6 +513,7 @@ fn import_anchor(tools: Signal<Tools>) -> AnyView {
         .prop::<bool, MenuDisabled>(move || tools.with(|tools| !tools.create().can_import))
         .trigger(trigger_content(
             "file-import-trigger",
+            compact,
             || FOLDER_OPEN,
             || "导入".to_string(),
         ))
@@ -497,9 +550,10 @@ fn import_anchor(tools: Signal<Tools>) -> AnyView {
         .into_any()
 }
 
-/// 菜单触发器上画的内容：图标加文字，和工具条上别的按钮同一个样子。
+/// 菜单触发器上画的内容：图标加文字，和工具条上别的按钮同一个样子。列表窄时不画文字，读屏名不变。
 fn trigger_content(
     key: &'static str,
+    compact: Signal<bool>,
     icon: impl Fn() -> Icon + Send + Copy + 'static,
     label: impl Fn() -> String + Send + Copy + 'static,
 ) -> AnyView {
@@ -521,7 +575,8 @@ fn trigger_content(
                 )
                 .nowrap(true),
             )
-            .prop::<String, fields::text::value>(label),
+            .prop::<String, fields::text::value>(label)
+            .visible(move || compact.with(|compact| !compact)),
         ))
         .key(key)
         .into_any()

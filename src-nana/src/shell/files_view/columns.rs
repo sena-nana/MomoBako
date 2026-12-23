@@ -275,7 +275,7 @@ mod tests {
         );
         assert_eq!(
             names(&library, 514.0),
-            ["metadata.artist", "metadata.album", "sizeBytes"]
+            ["metadata.artist", "sizeBytes", "modifiedAt"]
         );
         assert_eq!(names(&library, 274.0), ["sizeBytes"]);
         assert_eq!(names(&library, 120.0), [""; 0]);

@@ -85,6 +85,37 @@ fn repository_actions_follow_selection_and_refuse_when_not_runnable() {
 }
 
 #[test]
+fn a_repository_action_can_be_switched_off_and_on() {
+    let mut model = ShellViewModel::default();
+    model.repository_id = Some("repo".into());
+    model.admin.actions = vec![
+        action("copy", "ready", true),
+        action("import", "blocked", false),
+    ];
+    model.admin.active_action_id = Some("import".into());
+    send(&mut model, AdminMessage::SetActionEnabled(true));
+    assert!(
+        model.admin.take_effects().is_empty(),
+        "不支持的动作不能启用"
+    );
+    send(&mut model, AdminMessage::SelectAction("copy".into()));
+    send(&mut model, AdminMessage::SetActionEnabled(false));
+    send(&mut model, AdminMessage::SetActionEnabled(false));
+    assert!(matches!(
+        model.admin.take_effects().as_slice(),
+        [AdminEffect::SetActionEnabled { action_id, enabled: false, .. }] if action_id == "copy"
+    ));
+    send(
+        &mut model,
+        AdminMessage::ActionChanged {
+            repo_id: "repo".into(),
+            result: Ok(action("copy", "ready", false)),
+        },
+    );
+    assert!(!model.admin.actions_running && !model.admin.actions[0].enabled);
+}
+
+#[test]
 fn tool_pages_follow_enabled_manifests_and_keep_the_selection() {
     let mut native = tool_plugin(
         "backend.tool",

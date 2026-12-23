@@ -62,6 +62,7 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
         ("files-masonry", mode_scene(DisplayMode::Masonry)),
         ("file-operation-progress", file_operation_progress_scene()),
         ("files-multi-select", multi_select_scene()),
+        ("rename-batch-dialog", rename_batch_scene()),
         ("trash", trash_scene()),
         ("uncategorized", category_scene(ShortcutId::Uncategorized)),
         ("untagged", category_scene(ShortcutId::Untagged)),
@@ -486,6 +487,18 @@ fn multi_select_scene() -> ShellViewModel {
     );
     model.input.modifiers = HeldModifiers::default();
     note_selection(&mut model, "clip-03.png");
+    model
+}
+
+/// 多选以后按 F2：模板加了序号，其中一个新名字和没选中的 clip-04.png 相同。
+fn rename_batch_scene() -> ShellViewModel {
+    let mut model = multi_select_scene();
+    model.reduce(ShellMessage::Files(FilesMessage::OpenDialog(
+        FileDialog::Rename,
+    )));
+    model.reduce(ShellMessage::Files(FilesMessage::RenameBatch(
+        crate::shell::RenameMessage::SetPattern("clip-{02}".into()),
+    )));
     model
 }
 

@@ -654,6 +654,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         // 没有视频播放插件：播放条第二行写原因。
         "preview-no-player" => &["没有可用于播放此媒体的插件", "未选择播放内容"],
         // Shift 选出一段再 Ctrl 加一项：详情写多选摘要。
+        "rename-batch-dialog" => &["批量重命名", "名称模板", "1 个名称不能用"],
         "files-multi-select" => &["4 个项目", "4 个文件", "批量编辑 4 个文件"],
         "files-list-music" => &["艺术家", "山谷合唱团", "专辑"],
         "files-history" => &["修改历史", "3 次", "修改 评分"],

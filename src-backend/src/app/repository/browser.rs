@@ -1,8 +1,9 @@
 //! File-browser orchestration for repository entries and trash operations.
 
 use crate::services::repository::{
-    FileBrowserRequest, FileBrowserSnapshot, FileCreateRequest, FileRenameRequest,
-    RepositoryTreeSnapshot, ThumbnailRequest, ThumbnailResponse, TrashMutationRequest,
+    FileBatchRenameRequest, FileBatchRenameResponse, FileBrowserRequest, FileBrowserSnapshot,
+    FileCreateRequest, FileRenameRequest, RepositoryTreeSnapshot, ThumbnailRequest,
+    ThumbnailResponse, TrashMutationRequest,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -43,6 +44,15 @@ impl FileBrowserService {
 
     pub fn rename_entry(&self, request: FileRenameRequest) -> Result<FileBrowserSnapshot, String> {
         self.runtime.write(move |state| state.rename_entry(request))
+    }
+
+    /// 批量重命名文件，逐个报告结果。
+    pub fn rename_entries(
+        &self,
+        request: FileBatchRenameRequest,
+    ) -> Result<FileBatchRenameResponse, String> {
+        self.runtime
+            .write(move |state| state.rename_entries(request))
     }
 
     pub fn mutate_trash(

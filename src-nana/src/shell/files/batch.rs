@@ -57,6 +57,9 @@ struct BatchUndo {
     previous: HashMap<String, (BTreeMap<String, Value>, Vec<String>)>,
 }
 
+/// 改成了名字的文件：资源库，各文件的旧路径和新路径。
+pub(super) type RenamedFiles = (String, Vec<(String, String)>);
+
 /// 批量编辑的界面状态。
 #[derive(Clone, Debug, Default)]
 pub struct BatchEdit {
@@ -68,6 +71,8 @@ pub struct BatchEdit {
     /// 发起时的选择，结果和撤销只在它没变时显示。
     selection: Vec<String>,
     undo: Option<BatchUndo>,
+    /// 上一次批量重命名改成了的（资源库，旧路径和新路径），和 `undo` 最多有一个。
+    pub(super) renamed: Option<RenamedFiles>,
     /// 只给这一个素材读候选时是它的 id，结果写在它的「补全候选」里。
     single: Option<String>,
 }
@@ -101,7 +106,9 @@ impl FilesState {
         }
         (
             &self.batch.note,
-            self.batch.undo.is_some() && !self.batch.busy,
+            (self.batch.undo.is_some() || self.batch.renamed.is_some())
+                && !self.batch.busy
+                && !self.mutating,
         )
     }
 
@@ -156,6 +163,7 @@ impl FilesState {
             _ => format!("正在更新 {} 个文件", asset_ids.len()),
         };
         self.batch.undo = None;
+        self.batch.renamed = None;
         self.batch.selection = self.selected.clone();
         self.batch.pending = Some(change.clone());
         self.effects.push(FilesEffect::BatchMetadata {
@@ -165,7 +173,22 @@ impl FilesState {
         });
     }
 
+    /// 批量重命名的结果也写在这里；`renamed` 是能撤销的改动，取代之前那次的撤销。
+    pub(super) fn note_rename(&mut self, note: String, renamed: Option<RenamedFiles>) {
+        self.batch = BatchEdit {
+            tag_draft: std::mem::take(&mut self.batch.tag_draft),
+            note,
+            renamed,
+            selection: self.selected.clone(),
+            ..BatchEdit::default()
+        };
+    }
+
     fn undo_batch(&mut self) {
+        if let Some((repo_id, renamed)) = self.batch.renamed.clone() {
+            self.undo_rename_batch(repo_id, renamed);
+            return;
+        }
         let Some(undo) = self.batch.undo.as_ref().filter(|_| !self.batch.busy) else {
             eprintln!("Nana 没有可以撤销的批量编辑");
             return;

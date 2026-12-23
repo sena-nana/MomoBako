@@ -314,6 +314,64 @@ pub(super) fn run_action(model: &mut ShellViewModel, action_id: Option<String>) 
     });
 }
 
+/// 启用或停用选中的动作。不支持的动作不能启用；执行或保存进行中不接。
+pub(super) fn set_action_enabled(model: &mut ShellViewModel, enabled: bool) {
+    let Some(repo_id) = model.repository_id.clone() else {
+        eprintln!("Nana 没有活动仓库，不能启停仓库动作");
+        return;
+    };
+    let Some(action) = selected_action(model, &None).cloned() else {
+        eprintln!("Nana 没有选中的仓库动作，不能启停");
+        return;
+    };
+    if model.admin.actions_running || action.status != "ready" {
+        eprintln!("Nana 仓库动作当前不能启停：{}", action.action_id);
+        return;
+    }
+    if action.enabled == enabled {
+        return;
+    }
+    model.admin.actions_running = true;
+    model.admin.actions_error.clear();
+    model.admin.push_effect(AdminEffect::SetActionEnabled {
+        repo_id,
+        action_id: action.action_id,
+        enabled,
+    });
+}
+
+/// 启停的结果：换上服务读回的动作。文件没有变，不重读目录。
+pub(super) fn finish_action_change(
+    model: &mut ShellViewModel,
+    repo_id: &str,
+    result: Result<RepositoryAction, String>,
+) {
+    model.admin.actions_running = false;
+    if model.repository_id.as_deref() != Some(repo_id) {
+        eprintln!("Nana 仓库动作的启停结果回来时已经换了资源库：{repo_id}");
+        return;
+    }
+    match result {
+        Ok(action) => replace_action(model, action),
+        Err(error) => {
+            eprintln!("Nana 仓库动作启停失败：{error}");
+            model.admin.actions_error = error;
+        }
+    }
+}
+
+/// 列表里同一个动作换成新的。
+fn replace_action(model: &mut ShellViewModel, action: RepositoryAction) {
+    let current = model
+        .admin
+        .actions
+        .iter_mut()
+        .find(|item| item.action_id == action.action_id);
+    if let Some(current) = current {
+        *current = action;
+    }
+}
+
 pub(super) fn apply_actions(
     model: &mut ShellViewModel,
     repo_id: &str,
@@ -357,14 +415,7 @@ pub(super) fn finish_action(model: &mut ShellViewModel, result: Result<Repositor
     match result {
         Ok(action) => {
             let repo_id = action.repo_id.clone();
-            if let Some(current) = model
-                .admin
-                .actions
-                .iter_mut()
-                .find(|item| item.action_id == action.action_id)
-            {
-                *current = action;
-            }
+            replace_action(model, action);
             // 动作改了仓库：重读摘要和当前目录。
             model.reload_after_mutation(&repo_id);
         }

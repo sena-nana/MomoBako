@@ -153,6 +153,14 @@ impl RepositoryState {
         browser::rename_entry(self, request)
     }
 
+    /// 批量重命名文件：逐个改、逐个报告，改不了的留着原名。
+    pub fn rename_entries(
+        &self,
+        request: FileBatchRenameRequest,
+    ) -> Result<FileBatchRenameResponse, String> {
+        browser::rename_entries(self, request)
+    }
+
     pub fn delete_entry(&self, request: FileDeleteRequest) -> Result<FileBrowserSnapshot, String> {
         browser::delete_entry(self, request)
     }

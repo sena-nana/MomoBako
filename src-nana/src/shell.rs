@@ -72,7 +72,7 @@ pub(crate) mod workspace_refresh;
 pub(crate) use files::ProtocolFolderTree;
 pub use files::{
     BatchChange, BatchMessage, BatchOutcome, EnsuredThumbnail, FileRow, FilesEffect, FilesMessage,
-    HardlinkPrompt, VirtualQuery, display_mode_path,
+    HardlinkPrompt, RenameMessage, RenameOutcome, VirtualQuery, display_mode_path,
 };
 pub(crate) use inspect::NativeLoad;
 pub(crate) use inspect::archive_entry_loaded;

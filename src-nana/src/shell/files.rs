@@ -37,6 +37,7 @@ mod mutation;
 mod navigate;
 mod operation;
 mod reduce;
+pub(super) mod rename_batch;
 mod selection;
 mod sort;
 mod thumbnail;
@@ -59,6 +60,7 @@ pub use navigate::{MoveStep, NavigationKey};
 pub(super) use operation::{FileOperation, ReadProgress};
 pub use reduce::FilesLayer;
 pub(super) use reduce::reduce_message;
+pub use rename_batch::{RenameMessage, RenameOutcome};
 pub use sort::{FileSort, SortField};
 
 /// 列表行。合并键是 `kind:path`，避免同名文件和文件夹互相覆盖。
@@ -234,6 +236,8 @@ pub enum FileDialog {
     /// 在当前目录建空文件。
     CreateFile,
     Rename,
+    /// 多选时按模板改名。
+    RenameBatch,
     Copy,
     Import,
     ImportArchive,
@@ -324,6 +328,12 @@ pub enum FilesEffect {
         repo_id: String,
         path: String,
         new_name: String,
+    },
+    /// 路径和新名字。`undo` 为真时是把上一次改名改回去。
+    RenameBatch {
+        repo_id: String,
+        items: Vec<(String, String)>,
+        undo: bool,
     },
     Copy {
         repo_id: String,
@@ -480,6 +490,8 @@ pub enum FilesMessage {
     RequestDelete,
     /// 多选时的批量编辑。
     Batch(BatchMessage),
+    /// 批量重命名，见 `shell/files/rename_batch.rs`。
+    RenameBatch(RenameMessage),
     /// 显示或隐藏右侧详情。
     ToggleDetail,
     /// 双击：目录进入，文件打开预览。
@@ -632,6 +644,7 @@ pub struct FilesState {
     delete_armed: Option<Vec<String>>,
     /// 多选时的批量编辑，见 `shell/files/batch.rs`。
     pub(super) batch: batch::BatchEdit,
+    pub(super) rename_batch: rename_batch::RenameBatch,
     /// 键盘移动过几次选择，见 `view_requests.rs`。
     reveal_seq: u64,
     /// 右侧详情收起了。和展示方式一起存。

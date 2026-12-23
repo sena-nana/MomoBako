@@ -24,6 +24,7 @@ use super::view_part_overlay::session::{Draft, Projected};
 use super::{ShellMessage, ShellViewModel};
 
 mod export;
+mod rename;
 pub(super) use export::export_dialog;
 
 fn file_message(message: FilesMessage) -> ShellMessage {
@@ -150,7 +151,7 @@ fn text_dialog_spec(dialog: FileDialog) -> Option<TextDialog> {
             "导入",
             import_draft,
         ),
-        FileDialog::Hardlink | FileDialog::Closed => return None,
+        FileDialog::Hardlink | FileDialog::RenameBatch | FileDialog::Closed => return None,
     })
 }
 
@@ -184,6 +185,7 @@ impl TextDialogView {
 pub(super) fn file_dialog(model: &ShellViewModel) -> Option<AnyView> {
     match model.files.dialog {
         FileDialog::Hardlink => hardlink_dialog(model),
+        FileDialog::RenameBatch => rename::rename_dialog(model),
         dialog => text_dialog(model, dialog),
     }
 }

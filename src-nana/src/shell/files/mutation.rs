@@ -96,8 +96,13 @@ impl FilesState {
             && !ctx.trash
             && !ctx.smart_folder
             && !self.mutating
-            && self.selected.len() == 1
             && !self.selection_has_virtual()
+            // 多选走批量重命名，只改文件，至少要有一个改得了的。
+            && match self.selected.len() {
+                0 => false,
+                1 => true,
+                _ => !self.batch_rows(ctx).is_empty(),
+            }
     }
 
     pub(in crate::shell) fn can_delete(&self, ctx: &FileContext) -> bool {
@@ -145,6 +150,10 @@ impl FilesState {
                     eprintln!("Nana 当前选择不能重命名");
                     return false;
                 }
+                if self.selected.len() > 1 {
+                    self.open_rename_batch(ctx);
+                    return true;
+                }
                 let path = self.primary.clone().unwrap_or_default();
                 self.name_draft = self.row_name(&path);
                 self.rename_path = Some(path);
@@ -173,7 +182,7 @@ impl FilesState {
                 self.import_open = false;
                 self.eagle_open = false;
             }
-            FileDialog::Closed | FileDialog::Hardlink => return false,
+            FileDialog::Closed | FileDialog::Hardlink | FileDialog::RenameBatch => return false,
         }
         self.dialog = dialog;
         true
@@ -245,7 +254,7 @@ impl FilesState {
             FileDialog::Import | FileDialog::ImportArchive | FileDialog::ImportEagle => {
                 self.import_draft = value
             }
-            FileDialog::Closed | FileDialog::Hardlink => {}
+            FileDialog::Closed | FileDialog::Hardlink | FileDialog::RenameBatch => {}
         }
     }
 
@@ -257,6 +266,7 @@ impl FilesState {
         match self.dialog {
             FileDialog::CreateFile => self.submit_create_file(ctx),
             FileDialog::Rename => self.submit_rename(ctx),
+            FileDialog::RenameBatch => self.submit_rename_batch(ctx),
             FileDialog::Copy => self.submit_copy(ctx),
             FileDialog::Import => self.submit_import(ctx),
             FileDialog::ImportArchive => self.submit_archive(ctx),

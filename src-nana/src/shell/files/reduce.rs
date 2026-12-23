@@ -42,7 +42,7 @@ impl FilesState {
             // 要按列表排法找目标行，在 `reduce_message` 里算。
             FilesMessage::MoveSelection(_) => {}
             // 结果要连带重读检视和摘要，在 `reduce_message` 里处理。
-            FilesMessage::Batch(_) => {}
+            FilesMessage::Batch(_) | FilesMessage::RenameBatch(_) => {}
             FilesMessage::OpenRow(path) => self.open_row_message(ctx, &path),
             FilesMessage::OpenEntryMenu { path, x, y } => self.open_entry_menu(ctx, &path, x, y),
             FilesMessage::CloseEntryMenu => self.close_entry_menu(),
@@ -249,6 +249,10 @@ pub(in crate::shell) fn reduce_message(
         super::batch::reduce(model, message);
         return None;
     }
+    if let FilesMessage::RenameBatch(message) = message {
+        super::rename_batch::reduce(model, message);
+        return None;
+    }
     if let FilesMessage::EagleImportSettled { result } = message {
         super::super::admin::note_eagle_import_settled(model, result.is_ok());
         model.admin.eagle_import = result.as_ref().ok().cloned();
@@ -447,7 +451,7 @@ pub(in crate::shell) fn reduce_message(
 /// 侧栏「回收站」和分类计数都读这份摘要。`also_list` 时再静默重读仓库列表：还原、全部还原和清空
 /// 会带 `repositorySummary`，删除、复制、移动、导入、新建和重命名不带。失败不读。没有活动仓库或
 /// 工作区还没读好时只记日志。
-fn queue_snapshot_after_file_change(model: &mut ShellViewModel, also_list: bool) {
+pub(super) fn queue_snapshot_after_file_change(model: &mut ShellViewModel, also_list: bool) {
     let Some(repo_id) = model.workspace.active_repo_id.clone() else {
         eprintln!("Nana 文件变更完成时没有活动仓库，不重读摘要");
         return;

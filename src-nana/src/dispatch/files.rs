@@ -9,6 +9,7 @@ use nana_ui::RuntimeProgramContext;
 mod batch;
 mod effects;
 mod protocol;
+mod rename;
 
 #[cfg(test)]
 pub(crate) use protocol::protocol_folder_tree;
@@ -69,6 +70,11 @@ pub(crate) fn effects(
                 path,
                 new_name,
             } => effects::dispatch_rename(app, context, repo_id, path, new_name),
+            FilesEffect::RenameBatch {
+                repo_id,
+                items,
+                undo,
+            } => rename::dispatch_rename_batch(app, context, repo_id, items, undo),
             FilesEffect::Copy {
                 repo_id,
                 sources,

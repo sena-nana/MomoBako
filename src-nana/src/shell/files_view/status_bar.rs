@@ -76,7 +76,7 @@ impl StatusView {
         Self {
             text: format!("已选 {} 项", selected.len()),
             preview: single.filter(|_| !ctx.trash).map(|row| row.path.clone()),
-            rename: (editable && selected.len() == 1).then(|| files.can_rename(&ctx)),
+            rename: editable.then(|| files.can_rename(&ctx)),
             copy: (editable && !ctx.category_virtual).then(|| files.can_transfer(&ctx)),
             restore: ctx.trash.then(|| files.can_restore(&ctx)),
             delete: (!ctx.smart_folder).then(|| files.can_delete(&ctx)),
