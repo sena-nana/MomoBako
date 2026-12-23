@@ -61,12 +61,12 @@ fn active_filter_bar_lists_groups_candidates_and_inputs() {
     }
     assert!(!has(&nodes, "库类型筛选"), "没有库类型条目时不显示快捷方式");
     for chip in [
-        "pdf", "png", "参考", "封面", "文档", "#3fa796", "红色", "横版", "竖版", "全部", "1 星+",
-        "3 星+", "5 星+",
+        "pdf  1", "png  1", "参考", "封面", "文档", "#3fa796", "红色", "横版", "竖版", "全部",
+        "1 星+", "3 星+", "5 星+",
     ] {
         button(&nodes, chip);
     }
-    assert!(has(&nodes, "当前资源库筛选"));
+    assert!(has(&nodes, "筛选「默认资源库」"));
     assert!(has(&nodes, "3 个条件"));
     assert!(!button(&nodes, "清除").disabled, "有条件时可以清除");
     button(&nodes, "关闭筛选栏");
@@ -104,7 +104,7 @@ fn active_filter_bar_lists_groups_candidates_and_inputs() {
 #[test]
 fn plain_filter_bar_hides_empty_groups_and_disables_clear() {
     let nodes = nodes("filter-bar");
-    assert!(has(&nodes, "格式筛选"), "格式候选来自仓库摘要");
+    assert!(has(&nodes, "格式筛选"), "格式来自统计");
     assert!(!has(&nodes, "文件标签筛选"), "没有标签候选时不显示标签组");
     assert!(
         has(&nodes, "文件颜色筛选") && has(&nodes, "形状筛选"),
@@ -120,18 +120,16 @@ fn plain_filter_bar_hides_empty_groups_and_disables_clear() {
         "没有条件也没有查询时清除禁用"
     );
     assert!(has(&nodes, "等待搜索条件"));
-    assert!(has(&nodes, "全局搜索"));
+    assert!(has(&nodes, "搜索结果"), "还没搜时标题不写数量");
 }
 
 #[test]
 fn results_panel_shows_scope_summary_counts_and_hit_context() {
     let nodes = nodes("search-results");
     for label in [
-        "默认资源库内筛选",
-        "搜索结果",
-        "当前资源库筛选: 封面",
-        "1 个仓库",
-        "1 条结果",
+        "1 个文件",
+        "查询「封面」",
+        "存为智能文件夹",
         "默认资源库 / cover.png",
     ] {
         assert!(has(&nodes, label), "缺少 {label}");
@@ -142,7 +140,7 @@ fn results_panel_shows_scope_summary_counts_and_hit_context() {
             .any(|node| node.role == AccessibilityRole::ListItem),
         "结果行可以点"
     );
-    for chip in ["png", "封面", "参考", "红色", "横版", "4 星"] {
+    for chip in ["封面", "参考", "红色", "横版", "4 星"] {
         assert!(has(&nodes, chip), "缺少结果芯片 {chip}");
     }
     assert!(!has(&nodes, "等待搜索条件"));
@@ -185,10 +183,10 @@ fn clicking_chips_and_submitting_inputs_drive_the_search() {
             .unwrap_or_else(|| panic!("没有 {role} {label}"))
     };
 
-    let png = node_id(&session, "png", "button");
+    let png = node_id(&session, "png  1", "button");
     assert!(session.click_node(png).expect("点 png"));
     pump(&mut session, &mut model, "点 png");
-    assert_eq!(model.inspect.filters.formats, ["png"]);
+    assert_eq!(model.inspect.filters.facets[0].values, ["png"]);
     assert!(has(&session_nodes(&session), "1 个条件"));
 
     let color = node_id(&session, "输入文件颜色", "text-input");
@@ -240,7 +238,7 @@ fn clicking_chips_and_submitting_inputs_drive_the_search() {
     assert!(session.click_node(close).expect("点关闭"));
     pump(&mut session, &mut model, "点关闭");
     assert!(!model.inspect.filter_bar_open);
-    assert!(!has(&session_nodes(&session), "当前资源库筛选"));
+    assert!(!has(&session_nodes(&session), "筛选「默认资源库」"));
 }
 
 fn session_nodes(session: &nana_ui_devtools::agent::RuntimeAgentSession) -> Vec<AccessibilityNode> {
@@ -255,15 +253,8 @@ fn session_nodes(session: &nana_ui_devtools::agent::RuntimeAgentSession) -> Vec<
 #[test]
 fn search_no_library_draws_the_empty_copy() {
     let nodes = nodes("search-no-library");
-    for label in [
-        "搜索结果",
-        "全局搜索",
-        "输入关键词、标签或评分条件后，这里会展示跨仓库结果。",
-        "0 个仓库",
-        "0 条结果",
-    ] {
-        assert!(has(&nodes, label), "缺少 {label}");
-    }
+    assert!(has(&nodes, "搜索结果"));
+    assert!(!has(&nodes, "存为智能文件夹"), "没有条件也没有资源库");
     assert!(
         has_empty_state(
             &nodes,
@@ -275,7 +266,7 @@ fn search_no_library_draws_the_empty_copy() {
     assert!(!has(&nodes, "还没有可用资源库"), "空库拖入页不该盖住搜索");
     assert!(!has(&nodes, "没有匹配的文件"));
     assert!(!has(&nodes, "等待搜索条件"));
-    assert!(!has(&nodes, "当前资源库筛选"));
+    assert!(!has(&nodes, "筛选「默认资源库」"));
     assert!(!has(&nodes, "格式筛选"));
     assert!(!has(&nodes, "默认资源库"));
     assert!(!has(&nodes, "cover.png"));
@@ -291,9 +282,9 @@ fn empty_search_keeps_the_filter_bar_closed() {
         "全部资源库里没有符合当前条件的文件。调整关键词、标签或评分条件后再试。"
     ));
     assert!(!has(&nodes, "等待搜索条件"), "搜索已经跑完");
-    assert!(has(&nodes, "当前查询: 不存在的文件"));
-    assert!(has(&nodes, "0 条结果"));
-    assert!(!has(&nodes, "当前资源库筛选"), "筛选栏关闭");
+    assert!(has(&nodes, "全部资源库 · 查询「不存在的文件」"));
+    assert!(has(&nodes, "0 个文件"));
+    assert!(!has(&nodes, "筛选「默认资源库」"), "筛选栏关闭");
 }
 
 /// 有资源库时搜索失败：错误行是服务没起来交回的原因，不写命中，也不说成没有匹配。
@@ -312,14 +303,12 @@ fn search_failed_scene_shows_only_the_service_error() {
     assert_eq!(error, "领域服务未启动");
     let nodes = ShellHarness::mount(model).nodes();
     assert!(has(&nodes, &error));
-    assert!(has(&nodes, "当前查询: 封面"));
-    assert!(has(&nodes, "1 个仓库"));
-    assert!(has(&nodes, "0 条结果"));
+    assert!(has(&nodes, "全部资源库 · 查询「封面」"));
     assert!(has(&nodes, "默认资源库"));
     assert!(!has(&nodes, "没有匹配的文件"));
     assert!(!has(&nodes, "等待搜索条件"));
     assert!(!has(&nodes, "cover.png"));
-    assert!(!has(&nodes, "当前资源库筛选"));
+    assert!(!has(&nodes, "筛选「默认资源库」"));
 }
 
 /// 搜索失败且没有上一批结果：只写错误，不说成没有命中，也不说成在等条件。

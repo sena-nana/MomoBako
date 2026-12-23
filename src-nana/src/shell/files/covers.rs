@@ -1,0 +1,38 @@
+//! 搜索结果行的封面。结果行不是文件列表里的行，封面文件单独记在这里，和列表行走同一条解码、上传和回收的路
+//! （`shell/files/thumbnail.rs`、`thumbnail_host.rs`）。
+
+use std::collections::HashMap;
+
+use super::FilesState;
+
+impl FilesState {
+    /// 换上结果行要用的封面。已经有纹理的（上一批结果或文件列表里画过的）接着用。
+    pub(in crate::shell) fn set_search_covers(&mut self, paths: Vec<String>) {
+        if self.search_covers.len() == paths.len()
+            && paths
+                .iter()
+                .all(|path| self.search_covers.contains_key(path))
+        {
+            return;
+        }
+        let covers = paths
+            .into_iter()
+            .map(|path| {
+                let ready = self.cover_ready(&path);
+                (path, ready)
+            })
+            .collect::<HashMap<_, _>>();
+        if covers != self.search_covers {
+            self.search_covers = covers;
+            self.arm_thumbnail_prefetch();
+        }
+    }
+
+    /// 这张封面有纹理、能画了。
+    pub(in crate::shell) fn cover_ready(&self, path: &str) -> bool {
+        self.search_covers.get(path).copied().unwrap_or(false)
+            || self
+                .each_listed_row()
+                .any(|row| row.texture_ready && row.thumbnail_path.as_deref() == Some(path))
+    }
+}

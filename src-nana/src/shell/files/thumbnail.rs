@@ -47,6 +47,12 @@ impl FilesState {
         self.each_listed_row()
             .filter(|row| !row.texture_ready)
             .filter_map(thumbnail_file)
+            .chain(
+                self.search_covers
+                    .iter()
+                    .filter(|(_, ready)| !**ready)
+                    .map(|(path, _)| path.as_str()),
+            )
             .filter(|path| !self.decode_requested.contains(*path))
             .filter(|path| {
                 self.mounted_thumbnails
@@ -81,10 +87,11 @@ impl FilesState {
         self.mounted_version
     }
 
-    /// 目录、智能文件夹和分类视图引用的缩略图文件。不在这里面、也不挂着的纹理可以立刻卸掉。
+    /// 目录、智能文件夹、分类视图和搜索结果引用的缩略图文件。不在这里面、也不挂着的纹理可以立刻卸掉。
     pub(crate) fn listed_thumbnails(&self) -> HashSet<String> {
         self.each_listed_row()
             .filter_map(thumbnail_file)
+            .chain(self.search_covers.keys().map(String::as_str))
             .map(str::to_string)
             .collect()
     }
@@ -98,6 +105,11 @@ impl FilesState {
             {
                 row.texture_ready = false;
                 changed = true;
+            }
+        }
+        for path in paths {
+            if let Some(ready) = self.search_covers.get_mut(path) {
+                changed |= std::mem::take(ready);
             }
         }
         changed
@@ -148,6 +160,9 @@ impl FilesState {
                     row.pixel_height = frame.natural_height;
                     row.texture_ready = true;
                 }
+            }
+            if let Some(ready) = self.search_covers.get_mut(&frame.path) {
+                *ready = true;
             }
             self.note_sampled_palette(frame);
         }
@@ -284,7 +299,7 @@ impl FilesState {
     }
 
     /// 现在画得着的行：当前目录、智能文件夹查询结果、分类视图。分类视图不在前两份里。
-    fn each_listed_row(&self) -> impl Iterator<Item = &FileRow> {
+    pub(super) fn each_listed_row(&self) -> impl Iterator<Item = &FileRow> {
         self.rows
             .iter()
             .chain(self.virtual_rows.iter())

@@ -79,6 +79,8 @@ pub(crate) use inspect::archive_entry_loaded;
 pub(crate) use inspect::native_preview::load as load_native_preview;
 pub(crate) use inspect::native_preview::preview_archive_entry;
 pub(crate) use inspect::poll_timers;
+pub use inspect::search::FacetJob;
+pub(crate) use inspect::search::{FacetAsk, load_facets};
 #[cfg(test)]
 pub(crate) use inspect::support::preview_media_session;
 pub(crate) use inspect::support::{MediaParts, preview_media_parts};
@@ -373,6 +375,8 @@ impl Default for ShellViewModel {
 
 /// 主窗口默认逻辑宽，和窗口描述符的初始尺寸一致。
 pub const DEFAULT_VIEWPORT_PX: f32 = 1200.0;
+/// 筛选栏开着时，窗口宽每变这么多就重算一行放几个取值。
+const FACET_REFLOW_PX: f32 = 80.0;
 /// 窄屏断点：窗口不超过这个宽度时，播放条改成三行。
 pub const NARROW_VIEWPORT_PX: f32 = 1120.0;
 
@@ -389,18 +393,21 @@ impl ShellViewModel {
         model
     }
 
-    /// 宿主报告窗口逻辑宽。跨过 1120px 断点时标记重建，返回是否跨过。
+    /// 宿主报告窗口逻辑宽。跨过 1120px 断点、或者开着的筛选栏要重排时标记重建，返回要不要重建。
     pub fn set_viewport_width(&mut self, width: f32) -> bool {
         if !width.is_finite() || width <= 0.0 {
             eprintln!("Nana 窗口宽度无效，保持 {}：{width}", self.viewport_width);
             return false;
         }
         let crossed = self.narrow_viewport() != (width <= NARROW_VIEWPORT_PX);
+        // 筛选栏一行放几个取值按窗口宽算，宽度每变一档重排一次。
+        let step = |width: f32| (width / FACET_REFLOW_PX) as u32;
+        let reflow = self.inspect.filter_bar_open && step(width) != step(self.viewport_width);
         self.viewport_width = width;
-        if crossed {
+        if crossed || reflow {
             self.mark_surface_dirty();
         }
-        crossed
+        crossed || reflow
     }
 
     /// 归约之外改了界面要读的状态：标脏，并让状态版本加一，整块重挂的内容随后按新状态重挂。
@@ -444,6 +451,7 @@ impl ShellViewModel {
         self.settle_workspace(&active_before, startup_before);
         self.flush_folder_mutations();
         self.settle_sidebar_dialogs();
+        inspect::search::facets::settle(self);
         tree_sync::settle(self);
         // 列表换过或者上一条生成结果回来了：给下一条还没有缩略图的条目排生成或来源封面（`shell/files/ensure.rs`）。
         self.files
@@ -512,6 +520,7 @@ mod field_labels;
 mod hot;
 mod interaction;
 mod library_fields;
+mod library_kind;
 mod reduce;
 mod remount_state;
 mod render;

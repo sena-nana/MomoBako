@@ -248,6 +248,15 @@ impl SidebarState {
         };
     }
 
+    /// 打开填好条件的新建对话框（搜索的「存为智能文件夹」）。
+    pub(in crate::shell) fn open_smart_draft(&mut self, draft: SmartFolderDraft) {
+        if self.smart_draft.busy {
+            eprintln!("Nana 智能文件夹正在保存，不打开新的对话框");
+            return;
+        }
+        self.smart_draft = draft;
+    }
+
     pub fn close_smart_dialog(&mut self) {
         if self.smart_draft.busy {
             return;

@@ -55,9 +55,28 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
     }
 }
 
+/// 分面字段的名字。`shotAt:year` 这样按年、按月归并的字段按原字段叫。
+pub(super) fn facet_label(key: &str) -> &str {
+    field_label(key.split(':').next().unwrap_or(key))
+}
+
+/// 分面取值显示成什么：进度状态和是否写成中文，其余原样。
+pub(super) fn facet_value_text(key: &str, value: &str) -> String {
+    match (key, value) {
+        ("progressStatus", "inProgress") => "未完成",
+        ("progressStatus", "finished") => "已完成",
+        (_, "true") => "是",
+        (_, "false") => "否",
+        _ => value,
+    }
+    .to_string()
+}
+
 /// 元数据键显示成什么。没有收录的键原样返回。
 pub(super) fn field_label(key: &str) -> &str {
     match key {
+        "extension" => "格式",
+        "progressStatus" => "进度",
         "title" => "标题",
         "originalTitle" => "原始标题",
         "seasonTitle" => "季标题",
@@ -228,9 +247,10 @@ mod tests {
             let text = std::fs::read_to_string(entry.path().join("manifest.json")).expect("清单");
             let manifest: serde_json::Value = serde_json::from_str(&text).expect("清单 JSON");
             let kind = &manifest["contributes"]["libraryKind"];
-            for list in ["fields", "sortFields"] {
+            for list in ["fields", "sortFields", "facets"] {
                 for key in kind[list].as_array().into_iter().flatten() {
                     let key = key.as_str().expect("字段名");
+                    let key = key.split(':').next().unwrap_or(key);
                     assert!(
                         field_label(key) != key,
                         "{:?} 的字段 {key} 没有中文名",

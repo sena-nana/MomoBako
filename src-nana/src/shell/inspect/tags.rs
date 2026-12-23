@@ -168,6 +168,9 @@ pub(crate) fn poll_timers(
         .inspect
         .poll_own(step.timer_ms, writable, repo_id.as_deref());
     let playback = super::bridge::advance_playback(model, step.motion_ms);
+    if fired {
+        super::search::facets::settle(model);
+    }
     if fired || playback == ClockStep::Changed {
         model.mark_surface_dirty();
     }

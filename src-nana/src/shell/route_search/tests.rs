@@ -35,10 +35,16 @@ fn unrelated_messages() -> Vec<ShellMessage> {
 /// 跑完一次搜索：结果换成 `rows`。
 fn finish_search(harness: &mut ShellHarness, rows: Vec<SearchRow>) {
     harness.apply(ShellMessage::Inspect(InspectMessage::RunSearch));
-    let generation = match harness.model.inspect.take_effects().pop() {
-        Some(InspectEffect::Search { generation, .. }) => generation,
-        other => panic!("没有搜索请求：{other:?}"),
-    };
+    let generation = harness
+        .model
+        .inspect
+        .take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            InspectEffect::Search { generation, .. } => Some(generation),
+            _ => None,
+        })
+        .expect("没有搜索请求");
     harness.apply(ShellMessage::Inspect(InspectMessage::SearchFinished {
         generation,
         result: Ok(rows),
@@ -70,8 +76,8 @@ fn filter_input_keeps_its_preedit_through_updates() {
     let remounts = harness.view_stats().remounts;
     let mut messages = unrelated_messages();
     messages.push(ShellMessage::Inspect(InspectMessage::ToggleFilter {
-        key: FilterList::Formats,
-        value: "pdf".into(),
+        key: FilterList::Shapes,
+        value: "竖版".into(),
     }));
     for message in messages {
         harness.apply(message);
@@ -136,7 +142,7 @@ fn unrelated_updates_keep_every_search_node() {
         "search-workbench-summary",
         "search-hit-acceptance-repo:cover.png",
         "workspace-filter-bar",
-        "workspace-filter-format-png",
+        "workspace-filter-facet-extension-png",
         "workspace-filter-color-input",
         "workspace-filter-sort-direction",
     ];
@@ -180,7 +186,7 @@ fn a_new_search_keeps_the_rows_it_still_has() {
         "留下的结果行被重建了"
     );
     assert!(harness.find("page.pdf").is_some(), "新结果没有出现");
-    assert!(harness.find("2 条结果").is_some(), "结果数没有跟上");
+    assert!(harness.find("2 个文件").is_some(), "结果数没有跟上");
     harness.assert_same_as_fresh_mount();
 
     finish_search(&mut harness, Vec::new());
@@ -196,20 +202,20 @@ fn a_new_search_keeps_the_rows_it_still_has() {
 fn toggling_a_chip_restyles_it_in_place() {
     let mut harness = ShellHarness::mount(scene("filter-bar-active"));
     let chip = harness
-        .keyed("workspace-filter-format-pdf")
+        .keyed("workspace-filter-facet-extension-pdf")
         .expect("pdf 芯片");
     assert_eq!(
         chip_state(&harness, chip),
         (false, Some(SemanticColorRole::Subtle)),
         "没选时是浅底"
     );
-    harness.apply(ShellMessage::Inspect(InspectMessage::ToggleFilter {
-        key: FilterList::Formats,
+    harness.apply(ShellMessage::Inspect(InspectMessage::ToggleFacet {
+        key: "extension".into(),
         value: "pdf".into(),
     }));
     harness.flush();
     assert_eq!(
-        harness.keyed("workspace-filter-format-pdf"),
+        harness.keyed("workspace-filter-facet-extension-pdf"),
         Some(chip),
         "芯片被重建了"
     );
@@ -230,7 +236,7 @@ fn closing_and_reopening_the_filter_bar_keeps_its_nodes() {
     harness.apply(ShellMessage::Inspect(InspectMessage::CloseFilterBar));
     harness.flush();
     assert!(
-        harness.find("当前资源库筛选").is_none(),
+        harness.find("筛选「默认资源库」").is_none(),
         "关上以后筛选栏还在无障碍树里"
     );
     harness.assert_same_as_fresh_mount();
@@ -241,7 +247,7 @@ fn closing_and_reopening_the_filter_bar_keeps_its_nodes() {
         Some(bar),
         "重新打开换了筛选栏节点"
     );
-    assert!(harness.find("当前资源库筛选").is_some());
+    assert!(harness.find("筛选「默认资源库」").is_some());
     harness.assert_same_as_fresh_mount();
 }
 

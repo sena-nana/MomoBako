@@ -11,6 +11,7 @@
 //! - `shell/files/hardlink.rs`：硬链接候选的读取、确认和跳过；
 //! - `shell/files/export.rs`：资源库导出对话框；
 //! - `shell/files/thumbnail.rs`：缩略图的空闲预取、尺寸写回和自定义缩略图；
+//! - `shell/files/covers.rs`：搜索结果行的封面；
 //! - `shell/files/ensure.rs`：浏览时逐条请后端生成还没有的缩略图；
 //! - `shell/files/virtual_prefetch.rs`：来源目录还有下一页时，空闲后再读下一页，只生成缩略图、不画进列表；
 //! - `shell/files/display.rs`：素材展示方式和它的持久化；
@@ -28,6 +29,7 @@ use super::workspace::{LibraryCategory, WorkspacePanel};
 
 pub(super) mod batch;
 mod browse;
+mod covers;
 mod display;
 mod ensure;
 mod export;
@@ -683,6 +685,8 @@ pub struct FilesState {
     mounted_version: u64,
     /// 已经请求解码、还没送回像素的缩略图文件。解码失败的留在这里，不反复重试。
     decode_requested: std::collections::HashSet<String>,
+    /// 搜索结果行的封面文件，值是有没有纹理。
+    search_covers: std::collections::HashMap<String, bool>,
     /// 缩略图文件路径到取样色板。元数据没有色板时，详情预览和预览页用这一份。
     sampled_palettes: std::collections::HashMap<String, Vec<String>>,
     /// 浏览时生成缩略图的队列：排过哪些、在途的是哪条、列表换过没有（`shell/files/ensure.rs`）。

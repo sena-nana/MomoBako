@@ -188,6 +188,11 @@ pub enum InspectEffect {
         generation: u64,
         request: SearchRequestDraft,
     },
+    /// 统计筛选栏里各字段的取值。
+    LoadFacets {
+        generation: u64,
+        job: search::FacetJob,
+    },
     /// 预览的音视频接管了播放条，宿主派发后开始播放（预览页一打开就播放）。
     Autoplay {
         path: String,
@@ -271,6 +276,24 @@ pub enum InspectMessage {
         key: FilterList,
         value: String,
     },
+    /// 点选或去掉一个字段的取值。
+    ToggleFacet {
+        key: String,
+        value: String,
+    },
+    /// 展开或收起一个字段的全部取值。
+    ToggleFacetValues(String),
+    /// 展开或收起「标签、颜色、形状、评分和高级条件」。
+    ToggleMoreFilters,
+    FacetsLoaded {
+        generation: u64,
+        result: Result<search::FacetBoard, String>,
+    },
+    RetryFacets,
+    /// 用当前的全部条件打开智能文件夹对话框。
+    SaveAsSmartFolder,
+    /// 结果列表再多显示一批。
+    ShowMoreHits,
     SetMinimumRating(Option<f64>),
     SetMetadataInput {
         key: MetadataInput,
@@ -718,6 +741,12 @@ impl InspectState {
             | InspectMessage::ToggleFilterBar
             | InspectMessage::CloseFilterBar
             | InspectMessage::ToggleFilter { .. }
+            | InspectMessage::ToggleFacet { .. }
+            | InspectMessage::ToggleFacetValues(_)
+            | InspectMessage::ToggleMoreFilters
+            | InspectMessage::FacetsLoaded { .. }
+            | InspectMessage::RetryFacets
+            | InspectMessage::ShowMoreHits
             | InspectMessage::SetMinimumRating(_)
             | InspectMessage::SetMetadataInput { .. }
             | InspectMessage::SubmitMetadataInput(_)
@@ -729,6 +758,8 @@ impl InspectState {
             | InspectMessage::RunSearch
             | InspectMessage::SearchFinished { .. }
             | InspectMessage::OpenHit { .. }) => self.reduce_search(writable, active_repo, message),
+            // 要改侧栏的对话框，由下面的 `reduce` 处理。
+            InspectMessage::SaveAsSmartFolder => {}
             InspectMessage::OpenTagMenu => self.open_tag_menu(),
             InspectMessage::CloseTagMenu => self.close_tag_menu(),
         }
@@ -745,6 +776,9 @@ mod refresh_asset;
 
 /// 预览、元数据和搜索消息的归约。
 pub(super) fn reduce(model: &mut ShellViewModel, message: InspectMessage) {
+    if matches!(message, InspectMessage::SaveAsSmartFolder) {
+        return search::save::open(model);
+    }
     let writable = model
         .workspace
         .active_repository()
