@@ -467,6 +467,7 @@ fn filter_bar_on_the_files_route_keeps_its_input_through_updates() {
     let mut harness = ShellHarness::mount(scene("live-files-plain"));
     settle(&mut harness);
     harness.apply(ShellMessage::Inspect(InspectMessage::ToggleFilterBar));
+    harness.apply(ShellMessage::Inspect(InspectMessage::ToggleMoreFilters));
     settle(&mut harness);
     let bar = harness.keyed("workspace-filter-bar").expect("筛选栏");
     let input = harness.input("输入文件颜色");

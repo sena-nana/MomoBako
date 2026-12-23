@@ -11,9 +11,11 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::super::inspect::{InspectMessage, SearchRow};
+use super::super::inspect::{InspectMessage, SearchRow, search};
 use super::super::{InspectEffect, ShellMessage, ShellPage, ShellViewModel, WorkspacePanel};
 use super::base_scene::{Base, REPO_ID, dir, tagged_file};
+use super::facet_scenes::answer;
+use crate::backend::services::repository::FacetFilter;
 
 /// 本面板的离屏对照场景。
 pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
@@ -27,20 +29,20 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
     ]
 }
 
-/// 打开筛选栏：格式候选来自仓库摘要，没有标签、颜色和形状候选。
+/// 打开筛选栏并展开高级条件：只有格式能按取值选，没有标签、颜色和形状候选。
 fn filter_bar_scene() -> ShellViewModel {
     let mut model = search_page(false);
-    model.inspect.filter_bar_open = true;
+    open_filters(&mut model);
     model
 }
 
 /// 已选 png、红色和 3 星+，候选里有标签、颜色和形状。
 fn filter_bar_active_scene() -> ShellViewModel {
     let mut model = search_page(true);
-    model.inspect.filter_bar_open = true;
-    model.inspect.filters.formats = vec!["png".into()];
+    model.inspect.filters.facets = png_only();
     model.inspect.filters.colors = vec!["红色".into()];
     model.inspect.filters.min_rating = Some(3.0);
+    open_filters(&mut model);
     model.inspect.results = vec![cover_hit(&model)];
     model
 }
@@ -48,11 +50,11 @@ fn filter_bar_active_scene() -> ShellViewModel {
 /// 查询「封面」并选 png、参考、红色，命中 cover.png。
 fn search_results_scene() -> ShellViewModel {
     let mut model = search_page(true);
-    model.inspect.filter_bar_open = true;
     model.inspect.query = "封面".into();
-    model.inspect.filters.formats = vec!["png".into()];
+    model.inspect.filters.facets = png_only();
     model.inspect.filters.tags = vec!["参考".into()];
     model.inspect.filters.colors = vec!["红色".into()];
+    open_filters(&mut model);
     model.inspect.results = vec![cover_hit(&model)];
     model
 }
@@ -139,6 +141,26 @@ fn search_empty_scene() -> ShellViewModel {
     model
 }
 
+/// 只看 png。
+fn png_only() -> Vec<FacetFilter> {
+    vec![FacetFilter {
+        key: "extension".into(),
+        values: vec!["png".into()],
+    }]
+}
+
+/// 打开筛选栏、展开高级条件，并答好格式的统计。根目录里一张图片一份文档，认不出资源库类型。
+fn open_filters(model: &mut ShellViewModel) {
+    model.inspect.filter_bar_open = true;
+    model.inspect.search_ui.filter.more_open = true;
+    search::facets::settle(model);
+    answer(
+        model,
+        &[("extension", &[("pdf", 1), ("png", 1)])],
+        Vec::new(),
+    );
+}
+
 /// 文件列表页切到搜索面板。`tagged` 时用带标签的夹具，标签、颜色和形状经仓库摘要和根目录
 /// 条目进来，筛选栏的候选由它们算出。
 fn search_page(tagged: bool) -> ShellViewModel {
@@ -181,6 +203,7 @@ fn cover_hit(model: &ShellViewModel) -> SearchRow {
         repo_name: model.repository_name.clone(),
         tags: vec!["封面".into(), "参考".into()],
         metadata,
+        thumbnail_path: None,
     }
 }
 

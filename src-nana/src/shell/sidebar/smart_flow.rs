@@ -9,6 +9,7 @@
 
 use crate::backend::services::repository::SmartFolderFilter;
 
+use super::super::field_labels::{facet_label, facet_value_text};
 use super::super::files::VirtualQuery;
 use super::super::status::FailureSource;
 use super::super::{ShellViewModel, WorkspacePanel};
@@ -97,8 +98,16 @@ pub fn summary_text(count: usize, filter: &SmartFolderFilter) -> String {
             .filter(|count| *count > 0)
             .map(|count| format!("{count} 个元数据条件")),
     ];
+    let facets = filter.facet_filters.iter().flatten().map(|facet| {
+        let values = facet
+            .values
+            .iter()
+            .map(|value| facet_value_text(&facet.key, value))
+            .collect::<Vec<_>>();
+        format!("{} {}", facet_label(&facet.key), values.join(" / "))
+    });
     let mut summary = format!("{count} 条结果");
-    for part in parts.into_iter().flatten() {
+    for part in parts.into_iter().flatten().chain(facets) {
         summary.push_str(" · ");
         summary.push_str(&part);
     }

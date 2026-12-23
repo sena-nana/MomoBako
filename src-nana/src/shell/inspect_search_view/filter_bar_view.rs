@@ -1,29 +1,33 @@
 //! 资源筛选栏。
 //!
-//! 头部是「当前资源库筛选」和仓库名，右侧是条件数、清除和关闭。下面按组排：
-//! 格式、标签只在有候选时出现，是候选芯片；颜色、形状是候选芯片加输入框和「添加」；
+//! 头部是「筛选「音乐」」（根目录写资源库名），右侧是条件数、清除和关闭。下面先是按取值筛选的几行
+//! （`facet_view.rs`），再是默认收着的「标签、颜色、形状、评分和高级条件」，里面按组排：
+//! 标签只在有候选时出现，是候选芯片；颜色、形状是候选芯片加输入框和「添加」；
 //! 评分是「全部」和 1–5「星+」；库类型快捷方式在有匹配条目时出现；高级区是 12 个输入、
 //! 排序方向下拉和「应用」，按 `repeat(auto-fit, minmax(132px, 1fr))` 网格排。
 //!
-//! 视图只建一次（[`resident_filter_bar`]），只读 [`FilterBarSignals`]：仓库名、条件数和按钮状态按字段
+//! 视图只建一次（[`resident_filter_bar`]），只读 [`FilterBarSignals`]：标题、条件数和按钮状态按字段
 //! 绑定，候选芯片按值做键的 `each`，芯片的选中态绑在已选条件上；输入框 `.model` 受控，组合输入中
 //! 不被打断。放在页面哪里由壳层决定，这里只画筛选栏本身。
 
 use std::sync::Arc;
 
+use nana_ui::icons_tabler::{CHEVRON_DOWN, CHEVRON_RIGHT};
 use nana_ui::runtime::view::{
-    AnyView, El, InlineStyle, IntoView, Signal, computed, css, each, fields, widget,
+    AnyView, El, InlineStyle, IntoView, Signal, computed, css, each, fields, untrack, widget,
 };
 use nana_ui::runtime::{
-    Activate, AlignSpec, JustifySpec, LengthSpec, RadiusTier, Select, SelectChanged, SelectOption,
-    SemanticColorRole, Stack, TextChanged, TextSubmitted, Toolbar,
+    Activate, AlignSpec, Divider, IconGlyph, JustifySpec, LengthSpec, ListItem, RadiusTier, Select,
+    SelectChanged, SelectOption, SemanticColorRole, Stack, TextChanged, TextSubmitted, Toolbar,
+    TrailingAlign,
 };
 use nana_ui_core::{
-    DisplaySpec, GridLine, GridRepeatAuto, GridTrack, GridTrackListUnsupported, TextWeight,
+    DisplaySpec, GridLine, GridRepeatAuto, GridTrack, GridTrackListUnsupported, Icon, TextWeight,
 };
 
 use super::super::ShellMessage;
 use super::super::admin::style::key_part;
+use super::super::field_bind::GlyphIcon;
 use super::super::files_view::style as files_style;
 use super::super::hot::ModelField;
 use super::super::inspect::{
@@ -38,6 +42,8 @@ use nana_ui_core::SpacingStep;
 
 /// 芯片、评分和高级格子之间的间距档。
 const OPTION_GAP: SpacingStep = SpacingStep::Sm;
+/// 展开箭头的边长。
+const MORE_ICON: f32 = 14.0;
 /// 组名列宽 42：组名的列宽不是间距，照写像素。
 const CAPTION_WIDTH: f32 = 42.0;
 /// 高级区格子最窄 132：列宽不是间距，照写像素。
@@ -162,16 +168,12 @@ pub(crate) fn resident_filter_bar(signals: FilterBarSignals) -> AnyView {
     .visible(signals.open)
     .children((
         head(signals),
+        super::facet_view::facet_rows(signals),
+        widget(Divider::horizontal()).key("workspace-filter-more-divider"),
+        more_header(signals),
         widget(files_style::column(SpacingStep::Md))
+            .visible(signals.more_open)
             .children((
-                chip_group(
-                    "格式",
-                    "格式筛选",
-                    "format",
-                    FilterList::Formats,
-                    signals.formats,
-                    signals,
-                ),
                 chip_group(
                     "标签",
                     "文件标签筛选",
@@ -192,13 +194,75 @@ pub(crate) fn resident_filter_bar(signals: FilterBarSignals) -> AnyView {
     .into_any()
 }
 
-/// 头部：左边眉题和仓库名，右边条件数、清除和关闭。
+/// 「标签、颜色、形状、评分和高级条件」：整行可点，收着时写里面选了几个，免得条件藏起来看不见。
+fn more_header(signals: FilterBarSignals) -> AnyView {
+    let (open, head) = (signals.more_open, signals.head);
+    let chevron = move || {
+        if open.get() {
+            CHEVRON_DOWN
+        } else {
+            CHEVRON_RIGHT
+        }
+    };
+    let mut item = ListItem::new("标签、颜色、形状、评分和高级条件")
+        .auto_height(true)
+        .trailing_align(TrailingAlign::Center)
+        .gap(tiers::space_px(SpacingStep::Md));
+    item.style.radius = Some(RadiusTier::Sm);
+    item.style.control_padding_x = None;
+    {
+        let layout = Arc::make_mut(&mut item.style.layout);
+        tiers::padding(layout, &Edge::X, SpacingStep::Xs);
+    }
+    let row = widget(files_style::row(SpacingStep::Md).align(AlignSpec::Center)).children((
+        widget(widgets::label(
+            "标签、颜色、形状、评分和高级条件",
+            13.0,
+            TextWeight::Semibold,
+            SemanticColorRole::Text,
+        )),
+        widgets::bound(
+            widgets::label(
+                String::new(),
+                12.0,
+                TextWeight::Regular,
+                SemanticColorRole::Muted,
+            ),
+            move || head.with(|head| format!("已选 {} 个", head.hidden)),
+        )
+        .visible(move || !open.get() && head.with(|head| head.hidden > 0))
+        .key("workspace-filter-more-count"),
+    ));
+    widget(item)
+        .leading(
+            widget(
+                IconGlyph::new(untrack(chevron))
+                    .size(MORE_ICON)
+                    .role(SemanticColorRole::Muted),
+            )
+            .prop::<Icon, GlyphIcon>(chevron),
+        )
+        .content(row)
+        .key("workspace-filter-more")
+        .on_cx(|_, _: &Activate, cx| {
+            cx.dispatch_program_all(message(InspectMessage::ToggleMoreFilters))
+        })
+        .into_any()
+}
+
+/// 头部：左边写筛选的是哪个文件夹，右边条件数、清除和关闭。
 fn head(signals: FilterBarSignals) -> AnyView {
     let head = signals.head;
-    let count = widgets::stat(
+    let count = widgets::bound(
+        widgets::label(
+            String::new(),
+            13.0,
+            TextWeight::Regular,
+            SemanticColorRole::Muted,
+        ),
         move || head.with(|head| format!("{} 个条件", head.count)),
-        "workspace-filter-count",
     )
+    .key("workspace-filter-count")
     .visible(move || head.with(|head| head.count > 0));
     let clear = widget(widgets::bar_button("清除", false))
         .prop::<bool, fields::button::disabled>(move || head.with(|head| head.clear_disabled))
@@ -212,29 +276,26 @@ fn head(signals: FilterBarSignals) -> AnyView {
             cx.dispatch_program_all(message(InspectMessage::CloseFilterBar))
         });
     let title = widget(
-        files_style::column(SpacingStep::Xs)
-            .width(LengthSpec::Shrink)
+        Stack::row(0.0)
+            .align(AlignSpec::Center)
             .min_width(LengthSpec::Px(0.0))
             .grow(1.0)
             .shrink(1.0),
     )
-    .children((
-        widget(widgets::eyebrow("当前资源库筛选")).key("workspace-filter-eyebrow"),
-        widgets::bound(
-            widgets::label(
-                String::new(),
-                13.0,
-                TextWeight::Bold,
-                SemanticColorRole::Text,
-            ),
-            move || head.with(|head| head.repository.clone()),
-        )
-        .key("workspace-filter-repository"),
-    ));
+    .children((widgets::bound(
+        widgets::label(
+            String::new(),
+            14.0,
+            TextWeight::Bold,
+            SemanticColorRole::Text,
+        ),
+        move || head.with(|head| head.title.clone()),
+    )
+    .key("workspace-filter-title"),));
     widget(
         Stack::bar(0.0)
             .gap_theme(SpacingStep::Xl)
-            .align(AlignSpec::Start)
+            .align(AlignSpec::Center)
             .justify(JustifySpec::SpaceBetween),
     )
     .children((
@@ -295,7 +356,7 @@ fn options_row_style() -> InlineStyle {
     css! { flex-wrap: wrap; width: 100%; min-width: 0; flex-grow: 1; flex-shrink: 1; gap: theme(space-sm); }
 }
 
-/// 格式、标签：候选芯片，点一下切换。没有候选时整组不显示。
+/// 标签：候选芯片，点一下切换。没有候选时整组不显示。
 fn chip_group(
     title: &'static str,
     name: &'static str,
@@ -343,7 +404,6 @@ fn toggle_chip(
 /// 某个筛选列表的已选值。
 fn selected_in(selected: &FilterSelection, list: FilterList) -> &[String] {
     match list {
-        FilterList::Formats => &selected.formats,
         FilterList::Tags => &selected.tags,
         FilterList::Colors => &selected.colors,
         FilterList::Shapes => &selected.shapes,
@@ -639,6 +699,6 @@ fn sort_direction_select(direction: Signal<SortDirection>) -> AnyView {
         .into_any()
 }
 
-fn message(message: InspectMessage) -> ShellMessage {
+pub(super) fn message(message: InspectMessage) -> ShellMessage {
     ShellMessage::Inspect(message)
 }

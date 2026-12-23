@@ -257,6 +257,8 @@ pub struct SearchHit {
     pub provider_item_id: Option<String>,
     pub source_payload: Option<serde_json::Value>,
     pub local_absolute_path: Option<String>,
+    /// 结果行左侧的封面：自定义缩略图优先，其次是生成好的。
+    pub thumbnail_path: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]

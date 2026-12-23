@@ -3,13 +3,17 @@
 //! 筛选输入的解析规则：逗号、全角逗号和换行都是分隔符，
 //! 空键、空值和两端都为空的范围直接丢掉，不向服务发半截条件。
 
-use super::{DateBound, FilterList, NumberBound, SearchFilters, SearchRequestDraft, SortDirection};
+use super::{
+    DateBound, FilterList, FilterScope, NumberBound, SearchFilters, SearchRequestDraft,
+    SortDirection,
+};
 
-/// 按当前查询和筛选组装请求。只有筛选生效时才把搜索收进当前资源库。
+/// 按当前查询和筛选组装请求。只有筛选生效时才把搜索收进当前资源库的当前文件夹，
+/// 只有查询文字时搜全部资源库。
 pub(crate) fn build_search_request(
     query: &str,
     filters: &SearchFilters,
-    active_repo: Option<&str>,
+    scope: &FilterScope,
 ) -> SearchRequestDraft {
     let mut metadata_filters = Vec::new();
     metadata_filters.extend(
@@ -28,15 +32,12 @@ pub(crate) fn build_search_request(
     );
     metadata_filters.extend(parse_metadata(&filters.metadata_filters));
     let sort_field = filters.sort_field.trim();
+    let filtered = filters.has_active_filters();
     SearchRequestDraft {
         query: query.to_string(),
-        repo_id: filters
-            .has_active_filters()
-            .then(|| active_repo.map(str::to_string))
-            .flatten(),
+        repo_id: filtered.then(|| scope.repo_id.clone()).flatten(),
         exclude_query: nonempty(&filters.exclude_query),
         tags: normalize_values(&filters.tags),
-        formats: normalize_values(&filters.formats),
         metadata_filters,
         exclude_tags: normalize_values(&filters.exclude_tags),
         exclude_formats: normalize_values(&filters.exclude_formats),
@@ -54,6 +55,7 @@ pub(crate) fn build_search_request(
         limit: filters.limit,
         min_rating: filters.min_rating,
         facet_filters: filters.facets.clone(),
+        path_prefix: filtered.then(|| scope.folder()).flatten(),
     }
 }
 
@@ -66,7 +68,6 @@ pub(crate) fn toggle_filter(filters: &mut SearchFilters, key: FilterList, value:
     }
     let list = match key {
         FilterList::Tags => &mut filters.tags,
-        FilterList::Formats => &mut filters.formats,
         FilterList::Colors => &mut filters.colors,
         FilterList::Shapes => &mut filters.shapes,
         FilterList::ExcludeTags => &mut filters.exclude_tags,
@@ -217,7 +218,6 @@ impl SearchFilters {
                 .iter()
                 .map(|facet| facet.values.len())
                 .sum::<usize>()
-            + self.formats.len()
             + self.colors.len()
             + self.shapes.len()
             + self.exclude_tags.len()
@@ -237,7 +237,6 @@ impl SearchRequestDraft {
     pub fn has_criteria(&self) -> bool {
         !self.query.trim().is_empty()
             || !self.tags.is_empty()
-            || !self.formats.is_empty()
             || !self.metadata_filters.is_empty()
             || !self.exclude_tags.is_empty()
             || !self.exclude_formats.is_empty()

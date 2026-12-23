@@ -10,16 +10,16 @@ use serde_json::Value;
 
 use crate::backend::app::RepositoryQueryService;
 use crate::backend::services::repository::{
-    FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest, RevisionActionRequest,
-    RevisionRestoreRequest, SearchDateFilter, SearchMetadataFilter, SearchNumberFilter,
-    SearchRequest, SearchSort,
+    EntryScope, FacetRequest, FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest,
+    RevisionActionRequest, RevisionRestoreRequest, SearchDateFilter, SearchMetadataFilter,
+    SearchNumberFilter, SearchRequest, SearchSort, SmartFolderFilter,
 };
 use crate::dispatch::playback_source::{Requester, prepare_and_read};
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::inspect_lyrics::{self, LyricHint};
 use crate::shell::{
-    DateBound, HistoryStep, InspectEffect, InspectMessage, NumberBound, SearchRequestDraft,
-    SearchRow, ShellMessage,
+    DateBound, FacetAsk, FacetJob, HistoryStep, InspectEffect, InspectMessage, NumberBound,
+    SearchRequestDraft, SearchRow, ShellMessage, load_facets,
 };
 use crate::shell::{SourcePrep, is_video_extension};
 use crate::{MomoBakoApplication, decode_preview_pixels, prepare_preview_text};
@@ -114,6 +114,9 @@ pub(crate) fn effects(
                 generation,
                 request,
             } => dispatch_search(app, context, generation, request),
+            InspectEffect::LoadFacets { generation, job } => {
+                dispatch_facets(app, context, generation, job)
+            }
         }
     }
 }
@@ -550,7 +553,7 @@ fn to_service_request(request: SearchRequestDraft) -> SearchRequest {
         exclude_date_filters: some_dates(request.exclude_date_filters),
         number_filters: some_numbers(request.number_filters),
         date_filters: some_dates(request.date_filters),
-        formats: some_list(request.formats),
+        formats: None,
         min_rating: request.min_rating,
         // 筛选栏没有匹配方式开关，多个条件总是全部满足，不传 `matchMode`。
         match_mode: None,
@@ -560,8 +563,65 @@ fn to_service_request(request: SearchRequestDraft) -> SearchRequest {
         }),
         limit: request.limit,
         facet_filters: (!request.facet_filters.is_empty()).then_some(request.facet_filters),
-        path_prefix: None,
+        path_prefix: request.path_prefix,
     }
+}
+
+/// 统计筛选栏里各字段的取值。
+fn dispatch_facets(
+    app: &MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    generation: u64,
+    job: FacetJob,
+) {
+    let loaded =
+        move |result| ShellMessage::Inspect(InspectMessage::FacetsLoaded { generation, result });
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "统计筛选取值",
+        move |error| loaded(Err(error)),
+        |services| {
+            let query = services.repository_query.clone();
+            move || {
+                loaded(load_facets(job, |ask| {
+                    query.load_facets(to_facet_request(ask)?)
+                }))
+            }
+        },
+    );
+}
+
+/// 筛选条件和智能文件夹是同一套，写进统计的范围里。
+fn to_facet_request(ask: FacetAsk) -> Result<FacetRequest, String> {
+    let request = ask.request;
+    let query = request.query.trim().to_string();
+    Ok(FacetRequest {
+        scope: EntryScope {
+            repo_id: request.repo_id.ok_or("没有打开的资源库")?,
+            filter: SmartFolderFilter {
+                query: (!query.is_empty()).then_some(query),
+                path_prefix: request.path_prefix,
+                exclude_query: request.exclude_query,
+                exclude_path_prefixes: some_list(request.exclude_path_prefixes),
+                tags: some_list(request.tags),
+                metadata_filters: some_metadata(request.metadata_filters),
+                exclude_tags: some_list(request.exclude_tags),
+                exclude_formats: some_list(request.exclude_formats),
+                exclude_metadata_filters: some_metadata(request.exclude_metadata_filters),
+                exclude_number_filters: some_numbers(request.exclude_number_filters),
+                exclude_date_filters: some_dates(request.exclude_date_filters),
+                number_filters: some_numbers(request.number_filters),
+                date_filters: some_dates(request.date_filters),
+                min_rating: request.min_rating,
+                facet_filters: (!request.facet_filters.is_empty()).then_some(request.facet_filters),
+                ..SmartFolderFilter::default()
+            },
+            extensions: None,
+        },
+        fields: ask.fields,
+        limit: ask.limit,
+    })
 }
 
 fn some_list(values: Vec<String>) -> Option<Vec<String>> {

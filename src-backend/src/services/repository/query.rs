@@ -329,9 +329,10 @@ pub(super) fn search_assets(
             &repo.summary.path,
             &repo.backend_record,
         )?;
-        let repo_results =
+        let mut repo_results =
             search_repository_assets(&connection, &repo.summary, &normalized_query, &request)
                 .map_err(db_error)?;
+        apply_custom_covers(state, &connection, &repo, &mut repo_results)?;
         results.extend(repo_results);
     }
 
@@ -339,6 +340,36 @@ pub(super) fn search_assets(
         query: request.query,
         results,
     })
+}
+
+/// 有自定义缩略图的命中换成自定义的那张。路径分批查，不撞 SQLite 的参数个数上限。
+fn apply_custom_covers(
+    state: &RepositoryState,
+    connection: &Connection,
+    repo: &RepositoryRecord,
+    hits: &mut [SearchHit],
+) -> Result<(), String> {
+    const BATCH: usize = 400;
+    let thumbnail_root = state.repository_thumbnail_root(repo)?;
+    for batch in hits.chunks_mut(BATCH) {
+        let entries = batch
+            .iter()
+            .map(|hit| (hit.path.clone(), "file".to_string()))
+            .collect::<Vec<_>>();
+        let custom = normalize_entry_thumbnail_map(
+            connection,
+            repo,
+            &thumbnail_root,
+            load_entry_thumbnail_map_for_paths(connection, &repo.summary.repo_id, &entries)
+                .map_err(db_error)?,
+        )?;
+        for (hit, entry) in batch.iter_mut().zip(&entries) {
+            if let Some(thumbnail) = custom.get(entry) {
+                hit.thumbnail_path = Some(thumbnail.path.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn update_asset_metadata(

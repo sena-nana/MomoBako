@@ -485,7 +485,10 @@ fn shortcut_rewrites_metadata_and_sort_and_clears_the_excludes() {
 fn active_filter_count_counts_each_active_filter() {
     let mut state = InspectState::default();
     assert_eq!(state.active_filter_count(), 0);
-    state.filters.formats = vec!["png".into()];
+    state.filters.facets = vec![crate::backend::services::repository::FacetFilter {
+        key: "extension".into(),
+        values: vec!["png".into()],
+    }];
     state.filters.colors = vec!["红色".into(), "#3fa796".into()];
     state.filters.min_rating = Some(3.0);
     state.filters.sort_field = "name".into();

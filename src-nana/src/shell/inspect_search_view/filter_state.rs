@@ -5,12 +5,14 @@
 //! 常驻首页路由嵌了常驻筛选栏，读到的都是同一份最新的值。筛选栏关着时不算候选和库类型快捷方式，
 //! 打开时再算；输入框的草稿走 [`ModelField`]，ViewModel 的草稿变了才写回，组合输入和刚打的字不被冲掉。
 
-use nana_ui::runtime::view::{Signal, signal};
+use nana_ui::runtime::view::{Signal, Store, signal, store};
 
 use super::super::hot::ModelField;
 use super::super::inspect::{AdvancedField, MetadataInput, SortDirection};
 use super::super::inspect_shortcuts::SearchShortcut;
+use super::super::row_sync::sync_rows;
 use super::super::{MainRegion, ShellViewModel};
+use super::facet_state::{FacetPanel, FacetRow};
 use super::presenter::{self, FilterOptions};
 
 /// 高级区输入框，按 [`AdvancedField`] 的声明顺序排，草稿信号按这个下标取。
@@ -35,7 +37,11 @@ pub(crate) struct FilterBarView {
     /// 有仓库且筛选栏打开。
     pub open: bool,
     pub head: FilterHead,
-    /// 四组候选；关着时为空。
+    /// 按取值筛选的几行；关着时为空。
+    pub facets: FacetPanel,
+    /// 「标签、颜色、形状、评分和高级条件」展开着。
+    pub more_open: bool,
+    /// 三组候选；关着或没展开时为空。
     pub options: FilterOptions,
     pub selected: FilterSelection,
     pub min_rating: Option<f64>,
@@ -55,19 +61,21 @@ pub(crate) struct FilterDrafts {
     pub sort_direction: SortDirection,
 }
 
-/// 头部右侧：仓库名、条件数和「清除」能不能点。
+/// 头部：筛选的是哪个文件夹、条件数和「清除」能不能点。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FilterHead {
-    pub repository: String,
+    /// 「筛选「音乐」」，根目录写资源库名。
+    pub title: String,
+    /// 收起来的那些条件选了几个。
+    pub hidden: usize,
     /// 生效的条件数，0 时不显示「N 个条件」。
     pub count: usize,
     pub clear_disabled: bool,
 }
 
-/// 已选的格式、标签、颜色和形状，芯片按它显示选中态。
+/// 已选的标签、颜色和形状，芯片按它显示选中态。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FilterSelection {
-    pub formats: Vec<String>,
     pub tags: Vec<String>,
     pub colors: Vec<String>,
     pub shapes: Vec<String>,
@@ -80,7 +88,8 @@ impl FilterBarView {
         let filters = &inspect.filters;
         let open =
             model.workspace.main_region() == MainRegion::HasRepository && inspect.filter_bar_open;
-        let (options, shortcuts) = if open {
+        let more_open = inspect.search_ui.filter.more_open;
+        let (options, shortcuts) = if open && more_open {
             (
                 presenter::filter_options(model),
                 presenter::active_shortcuts(model),
@@ -90,18 +99,25 @@ impl FilterBarView {
         };
         Self {
             open,
+            facets: if open {
+                FacetPanel::project(model)
+            } else {
+                FacetPanel::default()
+            },
+            more_open,
             head: FilterHead {
-                repository: model
-                    .workspace
-                    .active_repository()
-                    .map(|item| item.name.clone())
-                    .unwrap_or_default(),
+                title: format!("筛选「{}」", presenter::scope_name(model)),
+                hidden: filters.active_count()
+                    - filters
+                        .facets
+                        .iter()
+                        .map(|facet| facet.values.len())
+                        .sum::<usize>(),
                 count: inspect.active_filter_count(),
                 clear_disabled: !filters.has_active_filters() && inspect.query.trim().is_empty(),
             },
             options,
             selected: FilterSelection {
-                formats: filters.formats.clone(),
                 tags: filters.tags.clone(),
                 colors: filters.colors.clone(),
                 shapes: filters.shapes.clone(),
@@ -130,7 +146,10 @@ impl FilterDrafts {
 pub(crate) struct FilterBarSignals {
     pub(crate) open: Signal<bool>,
     pub(crate) head: Signal<FilterHead>,
-    pub(crate) formats: Signal<Vec<String>>,
+    pub(crate) facets: Store<Vec<FacetRow>>,
+    pub(crate) facet_note: Signal<String>,
+    pub(crate) facet_error: Signal<String>,
+    pub(crate) more_open: Signal<bool>,
     pub(crate) tags: Signal<Vec<String>>,
     pub(crate) colors: Signal<Vec<String>>,
     pub(crate) shapes: Signal<Vec<String>>,
@@ -150,6 +169,8 @@ impl FilterBarSignals {
         Self::of(FilterBarView {
             open: false,
             head: FilterHead::default(),
+            facets: FacetPanel::default(),
+            more_open: false,
             options: FilterOptions::default(),
             selected: FilterSelection::default(),
             min_rating: None,
@@ -164,7 +185,10 @@ impl FilterBarSignals {
         Self {
             open: signal(view.open),
             head: signal(view.head),
-            formats: signal(view.options.formats),
+            facets: store(view.facets.rows),
+            facet_note: signal(view.facets.note),
+            facet_error: signal(view.facets.error),
+            more_open: signal(view.more_open),
             tags: signal(view.options.tags),
             colors: signal(view.options.colors),
             shapes: signal(view.options.shapes),
@@ -197,7 +221,10 @@ impl FilterBarSignals {
     pub(crate) fn write(&self, view: FilterBarView) {
         self.open.try_set_if_changed(view.open);
         self.head.try_set_if_changed(view.head);
-        self.formats.try_set_if_changed(view.options.formats);
+        sync_rows(self.facets, |row| row.key.clone(), view.facets.rows);
+        self.facet_note.try_set_if_changed(view.facets.note);
+        self.facet_error.try_set_if_changed(view.facets.error);
+        self.more_open.try_set_if_changed(view.more_open);
         self.tags.try_set_if_changed(view.options.tags);
         self.colors.try_set_if_changed(view.options.colors);
         self.shapes.try_set_if_changed(view.options.shapes);
@@ -235,8 +262,10 @@ mod tests {
         assert!(view.open);
         assert_eq!(view.head.count, 3);
         assert!(!view.head.clear_disabled);
-        assert_eq!(view.options.formats, ["pdf", "png"]);
-        assert_eq!(view.selected.formats, ["png"]);
+        assert_eq!(view.head.title, "筛选「默认资源库」");
+        assert_eq!(view.head.hidden, 2);
+        assert_eq!(view.options.shapes, ["横版", "竖版"]);
+        assert_eq!(view.facets.rows[0].selected, ["png"]);
         assert_eq!(view.min_rating, Some(3.0));
         assert_eq!(FilterBarView::project(&model), view, "同一状态的投影相等");
 
@@ -244,7 +273,9 @@ mod tests {
         let closed = FilterBarView::project(&model);
         assert!(!closed.open);
         assert!(
-            closed.options.formats.is_empty() && closed.shortcuts.is_empty(),
+            closed.options.shapes.is_empty()
+                && closed.facets.rows.is_empty()
+                && closed.shortcuts.is_empty(),
             "关着时不算候选"
         );
         assert_eq!(closed.selected, view.selected, "已选条件照常投影");
