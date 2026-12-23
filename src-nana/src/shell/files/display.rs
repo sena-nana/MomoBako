@@ -1,6 +1,6 @@
-//! 素材展示方式（自适应、瀑布流、网格、列表），以及它和排序、详情开合的持久化。
+//! 素材展示方式（瀑布流、段落、版面、自适应、网格、列表），以及它和缩略图大小、排序、详情开合的持久化。
 //!
-//! 三样一起存在 `file-display.json`：文件缺失、损坏或值未知时一律
+//! 四样一起存在 `file-display.json`：文件缺失、损坏或值未知时一律
 //! 用自适应和名称升序，不把错误带到页面上。
 
 use std::fs;
@@ -16,6 +16,10 @@ pub enum DisplayMode {
     #[default]
     Adaptive,
     Masonry,
+    /// 段落：按收集时间分段。
+    Timeline,
+    /// 版面：不同类型占不同形状的格子。
+    Modular,
     Grid,
     List,
 }
@@ -25,6 +29,8 @@ impl DisplayMode {
         match self {
             Self::Adaptive => "自适应",
             Self::Masonry => "瀑布流",
+            Self::Timeline => "段落",
+            Self::Modular => "版面",
             Self::Grid => "网格",
             Self::List => "列表",
         }
@@ -34,6 +40,8 @@ impl DisplayMode {
         match self {
             Self::Adaptive => "adaptive",
             Self::Masonry => "masonry",
+            Self::Timeline => "timeline",
+            Self::Modular => "modular",
             Self::Grid => "grid",
             Self::List => "list",
         }
@@ -44,6 +52,8 @@ impl DisplayMode {
         match raw.trim() {
             "adaptive" | "自适应" => Self::Adaptive,
             "masonry" | "瀑布流" => Self::Masonry,
+            "timeline" | "段落" => Self::Timeline,
+            "modular" | "版面" => Self::Modular,
             "grid" | "网格" => Self::Grid,
             "list" | "列表" => Self::List,
             other => {
@@ -60,10 +70,43 @@ impl DisplayMode {
     }
 }
 
+/// 缩略图大小相对设计尺寸的倍数，夹到能看清又放得下的范围。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThumbnailScale(f32);
+
+impl ThumbnailScale {
+    pub const MIN: f32 = 0.6;
+    pub const MAX: f32 = 2.0;
+
+    /// 不是有限数时用默认大小。
+    pub fn new(value: f32) -> Self {
+        if value.is_finite() {
+            Self(value.clamp(Self::MIN, Self::MAX))
+        } else {
+            Self::default()
+        }
+    }
+
+    pub fn get(self) -> f32 {
+        self.0
+    }
+}
+
+impl Default for ThumbnailScale {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
 impl FilesState {
     /// 从偏好文件读展示方式、排序和详情开合。文件缺失、损坏或值未知时都用默认。
     pub fn load_display_mode_file(&mut self, path: &Path) {
-        (self.display_mode, self.sort, self.detail_hidden) = match fs::read_to_string(path) {
+        (
+            self.display_mode,
+            self.sort,
+            self.detail_hidden,
+            self.thumbnail_scale,
+        ) = match fs::read_to_string(path) {
             Ok(raw) => preferences_from_file(&raw),
             Err(error) => {
                 if error.kind() != std::io::ErrorKind::NotFound {
@@ -83,6 +126,7 @@ impl FilesState {
         let body = serde_json::json!({
             "detailHidden": self.detail_hidden,
             "mode": self.display_mode.storage_value(),
+            "thumbnailScale": self.thumbnail_scale.get(),
             "sort": {
                 "field": self.sort.field.value(),
                 "direction": self.sort.direction(),
@@ -94,8 +138,8 @@ impl FilesState {
     }
 }
 
-/// 展示方式、排序和详情收没收起。旧文件只有 `mode`，别的缺了用默认，不算损坏。
-fn preferences_from_file(raw: &str) -> (DisplayMode, FileSort, bool) {
+/// 展示方式、排序、详情收没收起和缩略图大小。旧文件只有 `mode`，别的缺了用默认，不算损坏。
+fn preferences_from_file(raw: &str) -> (DisplayMode, FileSort, bool, ThumbnailScale) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
         eprintln!("Nana 展示方式文件不是 JSON");
         return Default::default();
@@ -115,7 +159,13 @@ fn preferences_from_file(raw: &str) -> (DisplayMode, FileSort, bool) {
         .get("detailHidden")
         .and_then(|item| item.as_bool())
         .unwrap_or(false);
-    (mode, sort, detail_hidden)
+    let scale = value
+        .get("thumbnailScale")
+        .and_then(|item| item.as_f64())
+        .map_or_else(ThumbnailScale::default, |scale| {
+            ThumbnailScale::new(scale as f32)
+        });
+    (mode, sort, detail_hidden, scale)
 }
 
 pub fn display_mode_path() -> PathBuf {

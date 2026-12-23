@@ -24,7 +24,10 @@ impl FilesState {
     pub(in crate::shell) fn reduce(&mut self, ctx: &FileContext, message: FilesMessage) {
         match message {
             FilesMessage::SetDisplayMode(mode) => {
-                self.display_mode = mode;
+                self.set_display_mode(ctx, mode);
+            }
+            FilesMessage::SetThumbnailScale(scale) => {
+                self.thumbnail_scale = scale;
                 self.effects.push(FilesEffect::PersistDisplayMode);
             }
             FilesMessage::SetSort(sort) => {

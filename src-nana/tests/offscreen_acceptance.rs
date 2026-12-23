@@ -160,13 +160,12 @@ fn native_actions_are_reachable_through_runtime_hit_testing() {
     let document = acceptance_document_for(ShellPage::FileList).expect("acceptance document");
     let mut session = RuntimeAgentSession::new(document, 1200, 800).expect("agent session");
     // 文件夹加号的可见内容是图标，`aria-label` 和 `title` 都是「在当前目录新建文件夹」。
-    // 对话框标题才叫「新建文件夹」。命中测试点现在的无障碍名。展示方式下拉框读出当前值，
-    // 文件页默认是网格。
+    // 对话框标题才叫「新建文件夹」。命中测试点现在的无障碍名。布局是一个菜单。
     for label in [
         "根目录",
         "在当前目录新建文件夹",
         "设置",
-        "网格",
+        "布局",
         "最小化",
         "最大化",
         "关闭",
@@ -317,6 +316,8 @@ fn root_listing(model: &ShellViewModel, entries: Vec<FileBrowserEntry>) -> Shell
 /// 根目录下的一个文件条目。
 fn file_entry(name: &str) -> FileBrowserEntry {
     FileBrowserEntry {
+        asset_kind: None,
+        asset_group: None,
         path: name.into(),
         name: name.into(),
         kind: "file".into(),

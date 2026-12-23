@@ -25,14 +25,17 @@ pub struct MoveStep {
 
 /// 从现在的主选中项移一步到哪一行。没有主选中项时是第一行，到头了或列表空时为 `None`。
 ///
-/// 位置按虚拟列表的排法算，还没建出来的行也能到，四种展示方式都一样。
+/// 位置按虚拟列表的排法算，还没建出来的行也能到，各种展示方式都一样。
+/// 主选中项折在一组里时从那张卡片出发。
 pub(super) fn target(model: &ShellViewModel, direction: NavigationKey) -> Option<String> {
     let slots = listed_slots(model);
-    let current = model
-        .files
-        .primary
-        .as_ref()
-        .and_then(|path| slots.iter().position(|slot| &slot.path == path));
+    let ctx = FileContext::from_model(model);
+    let current = model.files.primary.as_ref().and_then(|path| {
+        let members = model
+            .files
+            .group_paths(&model.files.visible_rows(&ctx), path);
+        slots.iter().position(|slot| members.contains(&slot.path))
+    });
     let next = match (current, direction) {
         (_, NavigationKey::Last) => slots.last(),
         (None, _) | (_, NavigationKey::First) => slots.first(),

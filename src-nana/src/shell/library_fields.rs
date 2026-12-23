@@ -1,9 +1,9 @@
 //! 资源库类型插件声明的字段怎么用到文件列表上：列表多出哪几列，能多按哪几个字段排。
 //!
-//! 插件在 `contributes.libraryKind` 里声明 `fields` 和 `sortFields`。资源库自己不记类型，
-//! 所以按目录里的文件认：哪一种类型的字段填得最多就用哪一种。
+//! 插件在 `contributes.libraryKind` 里声明 `fields` 和 `sortFields`。类型是每个素材自己的属性
+//! （后端给的 `assetKind`），同一个目录里可以混着几种，所以每种类型只看自己的素材填了哪些字段。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -15,7 +15,7 @@ use crate::backend::services::repository::PluginManifest;
 const SAMPLE: usize = 200;
 /// 列表最多多出几列。
 const MAX_COLUMNS: usize = 4;
-/// 每种资源库的文件都有、或者列表别处已经写着的字段：不用来认类型，也不单独成列。
+/// 每种资源库的文件都有、或者列表别处已经写着的字段：不单独成列。
 const COMMON: &[&str] = &[
     "libraryKind",
     "entryType",
@@ -51,58 +51,59 @@ pub(super) struct LibraryFields {
     pub sorts: Vec<String>,
 }
 
-/// 按目录里的文件认资源库类型，给出有值的字段。
+/// 按目录里各素材的类型，给出有值的字段。
 ///
-/// 算法：先收集抽样文件里有值的键；每种启用的类型数一数自己声明的专有字段有几个在里面，取最多的，
-/// 一样多取插件列表里靠前的；一个都没有就没有类型。元数据写明了 `libraryKind` 的文件，
-/// 那种类型直接胜出。
+/// 算法：抽样文件按 `assetKind` 分堆，每堆收集有值的键；素材多的类型排在前面，一样多按插件列表的先后。
+/// 依次取各类型声明过、自己那堆里有值的字段，几种类型都有的只出现一次；列最多取
+/// [`MAX_COLUMNS`] 个，排序字段全要。没有类型的素材和停用插件的类型不参与。
 pub(super) fn library_fields<'a>(
     plugins: &[PluginManifest],
     rows: impl IntoIterator<Item = &'a FileRow>,
 ) -> LibraryFields {
-    let mut present = BTreeSet::new();
-    let mut stated = None;
+    let mut present: BTreeMap<&str, (usize, BTreeSet<&str>)> = BTreeMap::new();
     for row in rows
         .into_iter()
         .filter(|row| row.kind != "directory")
         .take(SAMPLE)
     {
-        stated = stated.or_else(|| row.metadata.get("libraryKind").and_then(Value::as_str));
+        let Some(kind) = row.asset_kind.as_deref() else {
+            continue;
+        };
+        let (count, filled) = present.entry(kind).or_default();
+        *count += 1;
         for (key, value) in &row.metadata {
-            if !present.contains(key.as_str()) && present_value(value) {
-                present.insert(key.as_str());
+            if !filled.contains(key.as_str()) && present_value(value) {
+                filled.insert(key.as_str());
             }
         }
     }
-    let own = |key: &&str| !COMMON.contains(key) && present.contains(key);
-    let mut best: Option<(usize, &Value)> = None;
-    for kind in plugins
+    let mut kinds = plugins
         .iter()
         .filter(|plugin| plugin.enabled)
         .filter_map(|plugin| plugin.contributes.get("libraryKind"))
-    {
-        let score = if stated.is_some() && kind.get("id").and_then(Value::as_str) == stated {
-            usize::MAX
-        } else {
-            keys(kind, "fields").filter(own).count()
-        };
-        if score > best.map_or(0, |(score, _)| score) {
-            best = Some((score, kind));
-        }
+        .filter_map(|kind| Some((kind, present.get(kind.get("id")?.as_str()?)?)))
+        .collect::<Vec<_>>();
+    kinds.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
+    let mut fields = LibraryFields::default();
+    for (kind, (_, filled)) in kinds {
+        let own = keys(kind, "fields").filter(|key| !COMMON.contains(key));
+        push_new(&mut fields.columns, own, filled);
+        push_new(&mut fields.sorts, keys(kind, "sortFields"), filled);
     }
-    let Some((_, kind)) = best else {
-        return LibraryFields::default();
-    };
-    LibraryFields {
-        columns: keys(kind, "fields")
-            .filter(own)
-            .take(MAX_COLUMNS)
-            .map(str::to_string)
-            .collect(),
-        sorts: keys(kind, "sortFields")
-            .filter(|key| present.contains(key))
-            .map(str::to_string)
-            .collect(),
+    fields.columns.truncate(MAX_COLUMNS);
+    fields
+}
+
+/// 把有值、还没列出的字段接在后面。
+fn push_new<'a>(
+    target: &mut Vec<String>,
+    keys: impl Iterator<Item = &'a str>,
+    filled: &BTreeSet<&str>,
+) {
+    for key in keys.filter(|key| filled.contains(key)) {
+        if !target.iter().any(|known| known == key) {
+            target.push(key.to_string());
+        }
     }
 }
 

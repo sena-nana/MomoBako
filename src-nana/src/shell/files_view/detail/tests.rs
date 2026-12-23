@@ -366,3 +366,49 @@ fn asset_detail(
         can_redo: false,
     }
 }
+
+/// 选中折起来的一组：详情写组名、说明和按次序排的成员；打开成员进它的预览；再选上别的就回到多选。
+#[test]
+fn a_selected_group_lists_its_members_and_opens_them() {
+    use crate::backend::services::repository::AssetGroup;
+    use crate::shell::{DisplayMode, FilesMessage};
+    let mut model = click_selected("b.mp3", "b", BTreeMap::new());
+    let group = |position| {
+        Some(AssetGroup {
+            key: "专辑".into(),
+            label: "专辑".into(),
+            title: "雨声".into(),
+            subtitle: Some("林屿".into()),
+            count: 2,
+            position,
+        })
+    };
+    let mut first = model.files.rows[0].clone();
+    first.path = "a.mp3".into();
+    first.name = "a.mp3".into();
+    first.asset_id = Some("a".into());
+    first.asset_group = group(1);
+    let mut other = first.clone();
+    other.path = "x.png".into();
+    other.asset_id = Some("x".into());
+    other.asset_group = None;
+    model.files.rows[0].asset_group = group(2);
+    model.files.rows.extend([first, other]);
+    model.files.display_mode = DisplayMode::Masonry;
+    model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(
+        "b.mp3".into(),
+    )));
+
+    let projected = Projection::of(&model);
+    assert_eq!(projected.summary.title, "雨声");
+    assert_eq!(projected.summary.subline, "专辑 · 林屿 · 2 项");
+    let paths = projected.members.iter().map(|member| member.path.as_str());
+    assert_eq!(paths.collect::<Vec<_>>(), ["a.mp3", "b.mp3"]);
+
+    model.files.selected.push("x.png".into());
+    assert_eq!(Projection::of(&model).summary.title, "3 个项目");
+
+    model.reduce(ShellMessage::Files(FilesMessage::OpenRow("a.mp3".into())));
+    assert!(model.files.preview_open(Some("a.mp3")));
+    assert_eq!(model.files.primary.as_deref(), Some("a.mp3"));
+}

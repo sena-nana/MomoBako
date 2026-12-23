@@ -240,7 +240,7 @@ pub struct AssetDetail {
 }
 
 /// 素材所在的组。组内每个文件仍是独立素材，界面按 `key` 折成一张卡。
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetGroup {
     /// 不透明的标识，同一范围内相同即同组。

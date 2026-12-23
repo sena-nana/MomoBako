@@ -1,8 +1,9 @@
 //! 文件列表里的一张条目卡片。
 //!
-//! 四种展示方式共用：白底、`Lg` 圆角、一根发丝边（常态透明），选中时底色混入 10% 强调色、
+//! 自适应、网格和列表：白底、`Lg` 圆角、一根发丝边（常态透明），选中时底色混入 10% 强调色、
 //! 边线混入 34% 强调色；外部或内部拖到文件夹上时是放置态。网格固定 148×190，
-//! 自适应和瀑布流按缩略图宽高比算宽高，列表是缩略图、标题路径和右对齐元信息三栏。
+//! 自适应按缩略图宽高比算宽高，列表是缩略图、标题路径和右对齐元信息三栏。
+//! 瀑布流、段落和版面以图为主，不画卡片底，见 `cards/tiles.rs`。
 //! 卡片自己接 NanaUI 的 `PointerDragged`：拖动采样带着条目路径交给输入归约；卡片登记在拖动节点表里，
 //! 目录卡片同时是条目拖放目标（`shell/pointer_gesture/targets.rs`）。
 //!
@@ -35,6 +36,9 @@ use super::columns;
 use super::file_message;
 use super::style::{self, PreviewPainter, Tone};
 use crate::theme_map::tiers;
+
+mod tiles;
+pub(super) use tiles::{CAPTION_HEIGHT, CardLook, GroupFace, RING};
 
 /// 卡片内边距的档（列表卡片左右另取 `Lg`）。
 const CARD_PAD_STEP: SpacingStep = SpacingStep::Md;
@@ -71,12 +75,15 @@ pub(super) struct CardBox {
     pub height: f32,
     pub preview_width: f32,
     pub preview_height: f32,
+    /// 以图为主的卡片怎么画；带边框的卡片为 `None`。
+    pub look: Option<CardLook>,
 }
 
 impl CardBox {
-    /// 按位比较用的四个数，行的身份里用它。
-    pub(super) fn bits(&self) -> [u32; 4] {
+    /// 按位比较用的五个数，行的身份里用它。
+    pub(super) fn bits(&self) -> [u32; 5] {
         [
+            self.look.map_or(0, |look| look as u32 + 1),
             self.width.to_bits(),
             self.height.to_bits(),
             self.preview_width.to_bits(),
@@ -159,7 +166,7 @@ impl PreviewLook {
 }
 
 /// 一张卡片由文件行算出的部分。行没变时卡片仓沿用上一份（同一个 `Arc`）。
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct CardFace {
     /// 条目键 `kind:path`，同名的文件和文件夹不会撞。
     pub key: Arc<str>,
@@ -182,6 +189,12 @@ pub(super) struct CardFace {
     pub fields: Vec<(String, String)>,
     /// 缩略图盒；宽高比也在这里，自适应和瀑布流按它算卡片尺寸。
     pub preview: PreviewLook,
+    /// 类型图标，标题前面画。
+    pub type_icon: Icon,
+    /// 收集进资源库的那一天（1970-01-01 起的天数），段落按它分段。
+    pub collected: Option<i64>,
+    /// 折在一起的一组：标题、说明和成员。
+    pub group: Option<GroupFace>,
 }
 
 impl CardFace {
@@ -214,6 +227,9 @@ impl CardFace {
             library: String::new(),
             fields: Vec::new(),
             preview: PreviewLook::of(row),
+            type_icon: entry_icon(row),
+            collected: None,
+            group: None,
         }
     }
 
@@ -269,6 +285,25 @@ impl CardFace {
         }
     }
 
+    /// 布局用的宽高比：已知原始宽高就用，不等缩略图画出来，免得段落和版面在缩略图到达时整片重排。
+    pub(super) fn ratio(&self) -> f32 {
+        self.preview.aspect
+    }
+
+    /// 没有缩略图，也不会是等着解码的图片或视频：版面里画成一条。
+    pub(super) fn pictureless(&self) -> bool {
+        self.preview.slot.is_none()
+            && [PHOTO, VIDEO]
+                .iter()
+                .all(|icon| icon.as_ptr() != self.type_icon.as_ptr())
+    }
+
+    /// 带上收集时间。
+    pub(super) fn with_collected(mut self, collected: Option<i64>) -> Self {
+        self.collected = collected;
+        self
+    }
+
     /// 网格类卡片标题下的小字行数：文件有硬链接状态时一行，有资源库摘要时再一行。
     pub(super) fn body_lines(&self) -> usize {
         usize::from(!self.directory() && !self.hardlink.is_empty())
@@ -319,6 +354,8 @@ pub(super) struct CardCell {
     pub lines: usize,
     /// 列表模式的列；别的展示方式没有。
     pub columns: Arc<[SortField]>,
+    /// 在定高板子里的坐标；顺着排的卡片没有。
+    pub at: Option<(f32, f32)>,
 }
 
 /// 缩略图宽高比：已知原始宽高时夹到 0.55–2.4，否则按正方形。
@@ -330,14 +367,16 @@ pub(super) fn aspect(width: u32, height: u32) -> f32 {
 pub(super) const ADAPTIVE_PREVIEW: f32 = 120.0;
 
 /// 自适应：宽 `clamp(118, 120·比例 + 两侧内边距, 300)`，缩略图高 120、宽 120·比例，居中。
-pub(super) fn adaptive_box(ratio: f32) -> CardBox {
-    let preview_width = ADAPTIVE_PREVIEW * ratio;
-    let width = (preview_width + CARD_PAD * 2.0).clamp(118.0, 300.0);
+pub(super) fn adaptive_box(ratio: f32, scale: f32) -> CardBox {
+    let preview_height = ADAPTIVE_PREVIEW * scale;
+    let preview_width = preview_height * ratio;
+    let width = (preview_width + CARD_PAD * 2.0).clamp(118.0 * scale, 300.0 * scale);
     CardBox {
         width,
         height: 0.0,
         preview_width: preview_width.min(width - CARD_BORDER * 2.0),
-        preview_height: ADAPTIVE_PREVIEW,
+        preview_height,
+        look: None,
     }
 }
 
@@ -350,23 +389,20 @@ pub(super) const GRID_BOX: CardBox = CardBox {
     height: 190.0,
     preview_width: GRID_WIDTH - (CARD_BORDER + CARD_PAD) * 2.0,
     preview_height: 112.0,
+    look: None,
 };
 
-/// 瀑布流：卡片撑满列宽，缩略图撑满内容宽、高按宽高比。
-pub(super) fn masonry_box(ratio: f32, column_width: f32) -> CardBox {
-    let content = (column_width - (CARD_BORDER + CARD_PAD) * 2.0).max(1.0);
+/// 按缩略图大小放缩的网格卡片：图跟着放缩，标题区不变。
+pub(super) fn grid_box(scale: f32) -> CardBox {
+    let width = GRID_BOX.width * scale;
+    let preview_height = GRID_BOX.preview_height * scale;
     CardBox {
-        width: column_width,
-        height: 0.0,
-        preview_width: content,
-        preview_height: content / ratio,
+        width,
+        height: GRID_BOX.height - GRID_BOX.preview_height + preview_height,
+        preview_width: width - (CARD_BORDER + CARD_PAD) * 2.0,
+        preview_height,
+        look: None,
     }
-}
-
-/// 瀑布流卡片的估算高度：边框、上下内边距、缩略图、间距和标题区。用来把条目分到各列。
-pub(super) fn masonry_height(face: &CardFace, column_width: f32) -> f32 {
-    let preview = masonry_box(face.aspect(), column_width).preview_height;
-    tile_height(preview, face.body_lines())
 }
 
 /// 列表：撑满一行，至少 72 高。
@@ -375,6 +411,7 @@ pub(super) const LIST_BOX: CardBox = CardBox {
     height: 0.0,
     preview_width: 56.0,
     preview_height: 56.0,
+    look: None,
 };
 
 /// 条目卡片。单击选中、连点进入或预览、右键打开菜单都挂在卡片上；处理器只带条目路径这个常量。
@@ -387,7 +424,9 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
     });
     let list = mode.is_list();
     let geometry = cell.geometry;
-    let content = if list {
+    let content = if let Some(look) = geometry.look {
+        tiles::content(cell, look, item, &current)
+    } else if list {
         list_content(cell, item, &current)
     } else {
         tile_content(cell, mode, item, &current)
@@ -450,7 +489,13 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
     } else {
         frame.width(LengthSpec::Fill)
     };
-    if !list && mode != DisplayMode::Masonry {
+    if let Some((x, y)) = cell.at {
+        frame = frame.with_layout(move |layout| {
+            layout.position = nana_ui_core::PositionSpec::Absolute;
+            layout.offset_left = Some(LengthSpec::Px(x));
+            layout.offset_top = Some(LengthSpec::Px(y));
+        });
+    } else if !list && mode != DisplayMode::Masonry {
         frame = frame.with_layout(|layout| layout.align_self = Some(AlignSpec::Start));
     }
     widget(frame).children((entry,)).into_any()
@@ -503,6 +548,9 @@ fn placeholder(cell: &CardCell) -> CardView {
         library: String::new(),
         fields: Vec::new(),
         preview: PreviewLook::default(),
+        type_icon: FILE,
+        collected: None,
+        group: None,
     };
     CardView {
         face: Arc::new(face),
@@ -513,6 +561,9 @@ fn placeholder(cell: &CardCell) -> CardView {
 
 /// 卡片底、边和内边距。选中和放置态用主题混色，不写死 RGB。
 fn card_style(mode: DisplayMode, geometry: CardBox, drop_target: bool) -> NodeStyle {
+    if let Some(look) = geometry.look {
+        return tiles::frame_style(look, geometry.height, drop_target);
+    }
     let list = mode.is_list();
     let mut style = NodeStyle::default();
     style.background = Some(SemanticColorRole::Background);
@@ -823,7 +874,7 @@ fn preview_frame_style(
         .node_style()
 }
 
-/// 类型图标：文件夹、视频、音频、能预览的文件（认得出预览的扩展名），其余是图片图标。
+/// 类型图标：先看素材类型，没有时按扩展名；认不出的画文件图标。
 pub(super) fn entry_icon(row: &FileRow) -> Icon {
     if row.kind == "directory" {
         return FOLDER;
@@ -834,24 +885,17 @@ pub(super) fn entry_icon(row: &FileRow) -> Icon {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if matches!(
-        extension.as_str(),
-        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v"
-    ) {
-        return VIDEO;
+    match (row.asset_kind.as_deref(), extension.as_str()) {
+        (Some("image"), _) => PHOTO,
+        (Some("video"), _) | (_, "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v") => VIDEO,
+        (Some("audio"), _) | (_, "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "opus") => {
+            FILE_MUSIC
+        }
+        _ => match super::super::inspect::support::classify(&extension) {
+            super::super::inspect::PreviewKind::Image => PHOTO,
+            _ => FILE,
+        },
     }
-    if matches!(
-        extension.as_str(),
-        "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "opus"
-    ) {
-        return FILE_MUSIC;
-    }
-    let previewable = !extension.is_empty()
-        && !matches!(
-            super::super::inspect::support::classify(&extension),
-            super::super::inspect::PreviewKind::Unsupported
-        );
-    if previewable { FILE } else { PHOTO }
 }
 
 /// 组装键不能带路径分隔符。`notes/page.pdf` 里的 `/` 会让整行挂载失败。

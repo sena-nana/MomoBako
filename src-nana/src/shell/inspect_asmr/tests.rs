@@ -51,6 +51,8 @@ pub(super) fn asset_id(path: &str) -> String {
 pub(super) fn row(path: &str, metadata: &Meta) -> FileRow {
     let name = path.rsplit('/').next().unwrap_or(path).to_string();
     FileRow {
+        asset_kind: None,
+        asset_group: None,
         path: path.into(),
         extension: name
             .rsplit_once('.')

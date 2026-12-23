@@ -45,7 +45,7 @@ fn entry(path: &str, name: &str, kind: &str) -> FileBrowserEntry {
     }
 }
 
-fn row(path: &str, name: &str, kind: &str) -> FileRow {
+pub(super) fn row(path: &str, name: &str, kind: &str) -> FileRow {
     FileRow::from_entry(&entry(path, name, kind))
 }
 
@@ -69,7 +69,7 @@ fn snapshot(path: &str, total: usize, entries: Vec<FileBrowserEntry>) -> FileBro
     }
 }
 
-fn writable() -> FileContext {
+pub(super) fn writable() -> FileContext {
     FileContext {
         repo_id: Some("repo".into()),
         writable: true,

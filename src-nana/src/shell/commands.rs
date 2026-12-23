@@ -14,11 +14,16 @@ use nana_ui::runtime::{
 use nana_ui::{InputPayload, KeyInput, KeyState};
 use nana_ui_core::KeyContext;
 
-use super::files::{DisplayMode, FileContext, FileDialog, FilesMessage, MoveStep, NavigationKey};
+use super::files::{
+    DisplayMode, FileContext, FileDialog, FilesMessage, MoveStep, NavigationKey, ThumbnailScale,
+};
 use super::sidebar::{ShortcutId, SidebarMessage, parent_path};
 use super::view_part_overlay::OverlayKey;
 use super::workspace::{MainRegion, StartupStatus, WorkspacePanel};
 use super::{InspectMessage, ShellMessage, ShellViewModel};
+
+/// 放大、缩小缩略图一次改多少。
+const SCALE_STEP: f32 = 0.2;
 
 /// 命令面板的开合和界面请求。
 #[derive(Clone, Debug, Default)]
@@ -57,8 +62,12 @@ pub(crate) enum Command {
     ToggleDetail,
     ShowAdaptive,
     ShowMasonry,
+    ShowTimeline,
+    ShowModular,
     ShowGrid,
     ShowList,
+    EnlargeThumbnails,
+    ShrinkThumbnails,
     Refresh,
     CreateFile,
     CreateFolder,
@@ -75,7 +84,7 @@ pub(crate) enum Command {
 
 impl Command {
     /// 面板里的先后：常用的在前，跳转其次，视图和其余在后。
-    pub(crate) const ALL: [Self; 31] = [
+    pub(crate) const ALL: [Self; 35] = [
         Self::Palette,
         Self::Search,
         Self::Filter,
@@ -105,6 +114,10 @@ impl Command {
         Self::ToggleDetail,
         Self::ShowAdaptive,
         Self::ShowMasonry,
+        Self::ShowTimeline,
+        Self::ShowModular,
+        Self::EnlargeThumbnails,
+        Self::ShrinkThumbnails,
         Self::ShowGrid,
         Self::ShowList,
     ];
@@ -129,6 +142,10 @@ impl Command {
             Self::ToggleDetail => ("显示或隐藏详情", "视图", "Ctrl+I"),
             Self::ShowAdaptive => ("按自适应展示", "视图", "Ctrl+1"),
             Self::ShowMasonry => ("按瀑布流展示", "视图", "Ctrl+2"),
+            Self::ShowTimeline => ("按段落展示", "视图", "Ctrl+5"),
+            Self::ShowModular => ("按版面展示", "视图", "Ctrl+6"),
+            Self::EnlargeThumbnails => ("放大缩略图", "视图", "Ctrl+="),
+            Self::ShrinkThumbnails => ("缩小缩略图", "视图", "Ctrl+-"),
             Self::ShowGrid => ("按网格展示", "视图", "Ctrl+3"),
             Self::ShowList => ("按列表展示", "视图", "Ctrl+4"),
             Self::Refresh => ("同步并刷新资源库", "资源库", "F5"),
@@ -182,6 +199,11 @@ impl Command {
         let sidebar = |message| vec![ShellMessage::Sidebar(message)];
         let shortcut = |id| Some(sidebar(SidebarMessage::SelectShortcut(id)));
         let display = |mode| browsing.then(|| file(FilesMessage::SetDisplayMode(mode)));
+        let scale = |step| {
+            let next = ThumbnailScale::new(files.thumbnail_scale.get() + step);
+            (browsing && !files.display_mode.is_list() && next != files.thumbnail_scale)
+                .then(|| file(FilesMessage::SetThumbnailScale(next)))
+        };
         let dialog = |allowed: bool, dialog| {
             (browsing && allowed).then(|| file(FilesMessage::OpenDialog(dialog)))
         };
@@ -204,6 +226,10 @@ impl Command {
             Self::ToggleDetail => browsing.then(|| file(FilesMessage::ToggleDetail)),
             Self::ShowAdaptive => display(DisplayMode::Adaptive),
             Self::ShowMasonry => display(DisplayMode::Masonry),
+            Self::ShowTimeline => display(DisplayMode::Timeline),
+            Self::ShowModular => display(DisplayMode::Modular),
+            Self::EnlargeThumbnails => scale(SCALE_STEP),
+            Self::ShrinkThumbnails => scale(-SCALE_STEP),
             Self::ShowGrid => display(DisplayMode::Grid),
             Self::ShowList => display(DisplayMode::List),
             Self::Refresh => Some(sidebar(SidebarMessage::RefreshFolderTree)),
@@ -274,6 +300,10 @@ impl Command {
             (true, false, "2") => Self::ShowMasonry,
             (true, false, "3") => Self::ShowGrid,
             (true, false, "4") => Self::ShowList,
+            (true, false, "5") => Self::ShowTimeline,
+            (true, false, "6") => Self::ShowModular,
+            (true, _, "=" | "+") => Self::EnlargeThumbnails,
+            (true, false, "-") => Self::ShrinkThumbnails,
             (true, false, "n") => Self::CreateFile,
             (true, true, "n") => Self::CreateFolder,
             (true, false, "a") => Self::SelectAll,

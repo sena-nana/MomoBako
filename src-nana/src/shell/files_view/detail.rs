@@ -1,6 +1,7 @@
 //! 文件列表右侧的详情卡片。
 //!
-//! 多选时写「N 个项目」和文件夹 / 文件数，再接批量编辑；单选时是缩略图、色板、标题、路径、注释和链接、
+//! 多选时写「N 个项目」和文件夹 / 文件数，再接批量编辑；选中的正好是折起来的一组时写这一组（见
+//! `detail/group.rs`）；单选时是缩略图、色板、标题、路径、注释和链接、
 //! 类型 / 大小 / 硬链接 / 受保护 / 修改时间各行，文件再接元数据编辑；没有选择时是当前目录的
 //! 直属计数；回收站和分类视图没有选择时是居中的提示。卡片自己纵向滚动，播放条不会盖住它。
 //!
@@ -32,11 +33,15 @@ use super::style;
 use crate::theme_map::tiers::{self, Edge};
 use nana_ui_core::{SpacingStep, TextWeight};
 
+mod group;
+
 /// 详情里现在显示哪一种卡片。和滚动区的键一起决定要不要换一整块。
 #[derive(Clone, Debug, PartialEq)]
 enum DetailKind {
     /// 选中了不止一项。
     Multi,
+    /// 折在一张卡片里的一组。
+    Group(String),
     /// 单个条目。文件（不在回收站里）才接元数据编辑，回收站多一行删除时间。
     Entry {
         key: String,
@@ -102,6 +107,7 @@ pub(super) struct DetailSignals {
     entry: Signal<EntryView>,
     preview: Signal<PreviewLook>,
     summary: Signal<SummaryView>,
+    members: Signal<Vec<group::Member>>,
     batch: BatchSignals,
 }
 
@@ -115,6 +121,7 @@ impl DetailSignals {
             entry: signal(projected.entry),
             preview: signal(projected.preview),
             summary: signal(projected.summary),
+            members: signal(projected.members),
             batch: BatchSignals::new(model),
         }
     }
@@ -126,6 +133,7 @@ impl DetailSignals {
         self.entry.try_set_if_changed(projected.entry);
         self.preview.try_set_if_changed(projected.preview);
         self.summary.try_set_if_changed(projected.summary);
+        self.members.try_set_if_changed(projected.members);
         self.batch.write(model);
         self.key.try_set_if_changed(projected.key);
     }
@@ -138,6 +146,7 @@ struct Projection {
     entry: EntryView,
     preview: PreviewLook,
     summary: SummaryView,
+    members: Vec<group::Member>,
 }
 
 impl Projection {
@@ -166,8 +175,22 @@ impl Projection {
             entry: EntryView::default(),
             preview: PreviewLook::default(),
             summary: SummaryView::default(),
+            members: Vec::new(),
         };
         if super::previewing(model) {
+            return projected;
+        }
+        if let Some(card) = group::chosen_group(files, &chosen)
+            && let Some((summary, preview, members)) = group::project(&card)
+        {
+            let key = card.lead.key();
+            projected.summary = summary;
+            projected.preview = preview;
+            projected.members = members;
+            projected.key = DetailKey {
+                scroll: format!("group-{key}"),
+                kind: DetailKind::Group(key),
+            };
             return projected;
         }
         if chosen.len() > 1 {
@@ -391,6 +414,16 @@ fn scroller(key: &DetailKey, signals: DetailSignals, metadata: MetadataSignals) 
     let (body, centered) = match &key.kind {
         DetailKind::Idle => return ().into_any(),
         DetailKind::Multi => (multi_card(signals.summary, signals.batch), false),
+        DetailKind::Group(key) => (
+            group::group_card(
+                signals.summary,
+                signals.preview,
+                signals.members,
+                signals.batch,
+                key,
+            ),
+            false,
+        ),
         DetailKind::Entry {
             key: entry,
             metadata: editable,

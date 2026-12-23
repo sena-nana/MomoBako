@@ -302,6 +302,23 @@ fn masonry_columns_are_windowed_too() {
     );
 }
 
+/// 段落和版面按块虚拟化：只建视口附近的。
+#[test]
+fn board_layouts_are_windowed_too() {
+    for mode in [DisplayMode::Timeline, DisplayMode::Modular] {
+        let model = bulk_model(mode, 2000);
+        let window = settled(&model);
+        let cards = built_cards(&window);
+        assert!(
+            !cards.is_empty() && cards.len() < 400,
+            "{mode:?} 建了 {} 张",
+            cards.len()
+        );
+        let slots = crate::shell::pointer_gesture::listed_slots(&model);
+        assert_eq!(slots.len(), 2000);
+    }
+}
+
 /// 框选覆盖滚动范围里还没建出来的行。不把整表卡片建出来。
 #[test]
 fn box_select_includes_unmounted_rows_in_the_scroll_range() {
@@ -738,6 +755,8 @@ fn remount_timing_with_two_thousand_entries() {
             DisplayMode::Grid,
             DisplayMode::Adaptive,
             DisplayMode::Masonry,
+            DisplayMode::Timeline,
+            DisplayMode::Modular,
         ] {
             let model = bulk_model(mode, count);
             let mut window = settled(&model);

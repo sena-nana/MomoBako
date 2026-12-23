@@ -20,7 +20,8 @@
 //! 框选手势、修饰键、系统对话框、拖放手势和缩略图解码不在这里完成。
 
 use crate::backend::services::repository::{
-    AssetSummary, EagleLibraryImportSummary, FileBrowserEntry, FileBrowserSnapshot, FileTreeNode,
+    AssetGroup, AssetSummary, EagleLibraryImportSummary, FileBrowserEntry, FileBrowserSnapshot,
+    FileTreeNode,
 };
 
 use super::repo_operation::OperationRequests;
@@ -31,6 +32,7 @@ mod browse;
 mod display;
 mod ensure;
 mod export;
+mod grouping;
 mod hardlink;
 mod menu_branch;
 mod mutation;
@@ -50,8 +52,9 @@ use export::ExportDraft;
 use operation::FilesOperation;
 
 pub use batch::{BatchChange, BatchMessage, BatchOutcome};
-pub use display::{DisplayMode, display_mode_path};
+pub use display::{DisplayMode, ThumbnailScale, display_mode_path};
 pub use ensure::EnsuredThumbnail;
+pub(in crate::shell) use grouping::{Folded, fold};
 pub use hardlink::HardlinkPrompt;
 pub(crate) use hardlink::hardlink_label;
 pub use menu_branch::BranchSource;
@@ -69,6 +72,10 @@ pub struct FileRow {
     pub path: String,
     pub name: String,
     pub kind: String,
+    /// 素材类型（`contributes.libraryKind.id`）。文件夹和认不出的文件没有。
+    pub asset_kind: Option<String>,
+    /// 成组素材的归属：专辑、系列这些。同组成员的 `key` 相同。
+    pub asset_group: Option<AssetGroup>,
     pub asset_id: Option<String>,
     pub is_virtual: bool,
     /// 来源条目已经落在本机的文件。打开和定位优先用它，不拼仓库根。
@@ -133,6 +140,8 @@ impl FileRow {
             path: entry.path.clone(),
             name: entry.name.clone(),
             kind: entry.kind.clone(),
+            asset_kind: entry.asset_kind.clone(),
+            asset_group: entry.asset_group.clone(),
             asset_id: entry.asset_id.clone(),
             is_virtual: entry.is_virtual,
             local_absolute_path: entry.local_absolute_path.clone(),
@@ -499,6 +508,8 @@ pub struct ProtocolFolderTree {
 #[derive(Clone, Debug)]
 pub enum FilesMessage {
     SetDisplayMode(DisplayMode),
+    /// 换缩略图大小。
+    SetThumbnailScale(ThumbnailScale),
     /// 换文件列表的排序。
     SetSort(FileSort),
     /// 单击一行。选择方式按点下去时的修饰键：Shift 范围、Ctrl / Meta 切换，否则替换。
@@ -636,6 +647,8 @@ pub enum FilesMessage {
 #[derive(Clone, Debug, Default)]
 pub struct FilesState {
     pub(super) display_mode: DisplayMode,
+    /// 缩略图大小。列表模式不用。
+    pub(super) thumbnail_scale: ThumbnailScale,
     pub(super) sort: FileSort,
     pub(super) rows: Vec<FileRow>,
     pub(super) virtual_rows: Vec<FileRow>,

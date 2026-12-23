@@ -1,27 +1,27 @@
 //! 文件卡片头部的工具条：排序、展示方式、新建、导入，以及最近使用和回收站自己的动作。
 //!
-//! 排序、新建和导入都是 NanaUI 的 `ActionMenu`，挂在触发器下方、右边对齐，键盘和焦点由框架负责。
-//! 导入菜单的开合记在 ViewModel 里（提交了导入就收起，Eagle 的复制和剪切在里面展开），另外两个
+//! 排序、布局、新建和导入都是 NanaUI 的 `ActionMenu`，挂在触发器下方、右边对齐，键盘和焦点由框架负责。
+//! 导入菜单的开合记在 ViewModel 里（提交了导入就收起，Eagle 的复制和剪切在里面展开），另外几个
 //! 选一项就收起，开合不进 ViewModel。选中条目以后的动作在列表底部的状态条（`status_bar.rs`）。
 //!
 //! 常驻：只建一次。各按钮能不能点按字段绑定；只在某种面板出现的工具用 `.visible`（不占布局）。
 
 use nana_ui::icons_tabler::{
-    CHECK, CORNER_DOWN_RIGHT, FILE_PLUS, FOLDER_OPEN, FOLDER_PLUS, LAYOUT_COLLAGE,
-    LAYOUT_DASHBOARD, LAYOUT_GRID, LAYOUT_SIDEBAR_RIGHT, LIST, PLUS, ROTATE, SORT_ASCENDING,
-    SORT_DESCENDING, TRASH,
+    CHECK, CORNER_DOWN_RIGHT, FILE_PLUS, FOLDER_OPEN, FOLDER_PLUS, LAYOUT_BOARD, LAYOUT_COLLAGE,
+    LAYOUT_DASHBOARD, LAYOUT_GRID, LAYOUT_ROWS, LAYOUT_SIDEBAR_RIGHT, LIST, PLUS, ROTATE,
+    SORT_ASCENDING, SORT_DESCENDING, TRASH,
 };
 use nana_ui::runtime::view::{
     AnyView, El, FieldWrite, IntoView, Signal, each, fields, signal, untrack, widget,
 };
 use nana_ui::runtime::{
     ActionMenu, ActionMenuItem, Activate, AlignSpec, Divider, IconButton, IconGlyph, JustifySpec,
-    LengthSpec, NodeStyle, PopoverAlignment, PopoverToggled, SemanticColorRole, Stack, ToolGroup,
-    ToolGroupMode, Toolbar,
+    LengthSpec, NodeStyle, PopoverAlignment, PopoverToggled, RangeField, RangeInput,
+    SemanticColorRole, Stack, Toolbar,
 };
 
 use super::super::files::{
-    DisplayMode, FileContext, FileDialog, FileSort, FilesMessage, SortField,
+    DisplayMode, FileContext, FileDialog, FileSort, FilesMessage, SortField, ThumbnailScale,
 };
 use super::super::library_fields::library_fields;
 use super::super::sidebar::SidebarMessage;
@@ -85,8 +85,9 @@ pub(super) struct ToolbarSignals {
     sort: Signal<FileSort>,
     sort_fields: Signal<Vec<SortField>>,
     mode: Signal<DisplayMode>,
+    scale: Signal<f64>,
     detail: Signal<bool>,
-    /// 列表窄：菜单触发器只留图标，展示方式收进排序菜单，工具条和面包屑仍排成一行。
+    /// 列表窄：菜单触发器只留图标，收起大小滑杆，工具条和面包屑仍排成一行。
     compact: Signal<bool>,
 }
 
@@ -98,6 +99,7 @@ impl ToolbarSignals {
             sort: signal(model.files.sort.clone()),
             sort_fields: signal(sort_fields(model, ctx)),
             mode: signal(model.files.display_mode),
+            scale: signal(scale(model)),
             detail: signal(!model.files.detail_hidden),
             compact: signal(compact(model)),
         }
@@ -109,9 +111,14 @@ impl ToolbarSignals {
         self.sort.try_set_if_changed(model.files.sort.clone());
         self.sort_fields.try_set_if_changed(sort_fields(model, ctx));
         self.mode.try_set_if_changed(model.files.display_mode);
+        self.scale.try_set_if_changed(scale(model));
         self.detail.try_set_if_changed(!model.files.detail_hidden);
         self.compact.try_set_if_changed(compact(model));
     }
+}
+
+fn scale(model: &ShellViewModel) -> f64 {
+    f64::from(model.files.thumbnail_scale.get())
 }
 
 /// 列表窄到写着字的工具条和面包屑排不进一行。
@@ -157,7 +164,8 @@ fn tools(model: &ShellViewModel, ctx: &FileContext) -> Tools {
         eagle_open: files.eagle_open,
     });
     let trash = ctx.trash.then(|| files.can_empty_trash(ctx));
-    let sort = (ctx.sortable && !ctx.is_virtual()).then(|| files.can_sort(ctx));
+    let sort = (ctx.sortable && !ctx.is_virtual() && files.display_mode != DisplayMode::Timeline)
+        .then(|| files.can_sort(ctx));
     Tools {
         clear_recent,
         create,
@@ -198,7 +206,8 @@ pub(super) fn toolbar(signals: ToolbarSignals) -> AnyView {
     };
     let items = (
         sort_menu(signals),
-        display_modes(signals),
+        layout_menu(signals),
+        scale_slider(signals),
         detail_toggle(signals.detail),
         clear,
         create_menu(tools, signals.compact),
@@ -310,12 +319,7 @@ fn sort_menu(signals: ToolbarSignals) -> AnyView {
             },
             move || sort.with(|sort| sort.field.label().to_string()),
         ))
-        .children((
-            fields,
-            widget(Divider::horizontal()),
-            directions,
-            mode_items(signals),
-        ))
+        .children((fields, widget(Divider::horizontal()), directions))
         .key("file-sort");
     widget(Stack::row(0.0).grow(0.0).shrink(0.0))
         .visible(move || tools.with(|tools| tools.sort.is_some()))
@@ -369,65 +373,89 @@ impl FieldWrite<ActionMenuItem, bool> for ItemChecked {
     }
 }
 
-/// 展示方式和各自的图标。
-const MODES: [(DisplayMode, Icon); 4] = [
-    (DisplayMode::Adaptive, LAYOUT_COLLAGE),
+/// 展示方式、各自的图标，以及 [`DisplayMode::storage_value`] 作键。同级的三种内容布局在前。
+const MODES: [(DisplayMode, Icon); 6] = [
     (DisplayMode::Masonry, LAYOUT_DASHBOARD),
+    (DisplayMode::Timeline, LAYOUT_ROWS),
+    (DisplayMode::Modular, LAYOUT_BOARD),
+    (DisplayMode::Adaptive, LAYOUT_COLLAGE),
     (DisplayMode::Grid, LAYOUT_GRID),
     (DisplayMode::List, LIST),
 ];
 
-/// 列表窄而且有排序菜单时，展示方式收进那个菜单。
-fn modes_in_menu(signals: ToolbarSignals) -> impl Fn() -> bool + Send + Copy + 'static {
-    move || signals.compact.get() && signals.tools.with(|tools| tools.sort.is_some())
-}
-
-/// 收进排序菜单里的展示方式，现在用的打勾。
-fn mode_items(signals: ToolbarSignals) -> Vec<AnyView> {
-    let folded = modes_in_menu(signals);
-    let mode = signals.mode;
-    let divider = widget(Divider::horizontal()).visible(folded).into_any();
-    let items = MODES.into_iter().map(|(item, _)| {
-        widget(ActionMenuItem::new(item.label()))
-            .prop::<bool, ItemChecked>(move || mode.with(|mode| *mode == item))
-            .visible(folded)
-            .key(format!("file-sort-display-{}", item.storage_value()))
-            .on_cx(move |_, _: &Activate, cx| {
-                cx.dispatch_program_all(file_message(FilesMessage::SetDisplayMode(item)))
-            })
-            .into_any()
-    });
-    std::iter::once(divider).chain(items).collect()
-}
-
-/// 展示方式：一组四枚图标，现在用的那一枚按下。
-fn display_modes(signals: ToolbarSignals) -> AnyView {
-    let mode = signals.mode;
-    let folded = modes_in_menu(signals);
-    let buttons = MODES
+fn mode_icon(mode: DisplayMode) -> Icon {
+    MODES
         .into_iter()
-        .map(|(item, icon)| {
-            widget(
-                IconButton::new(icon, item.label())
-                    .size(ControlSize::Small)
-                    .with_tooltip(item.label()),
-            )
-            .prop::<bool, ModeSelected>(move || mode.with(|mode| *mode == item))
-            .key(format!("file-display-{}", item.storage_value()))
-            .on_cx(move |_, _: &Activate, cx| {
-                cx.dispatch_program_all(file_message(FilesMessage::SetDisplayMode(item)))
-            })
-            .into_any()
+        .find(|(item, _)| *item == mode)
+        .map_or(LAYOUT_COLLAGE, |(_, icon)| icon)
+}
+
+/// 布局菜单：触发器写着现在的布局，菜单里打勾。
+fn layout_menu(signals: ToolbarSignals) -> AnyView {
+    let mode = signals.mode;
+    let mut menu = ActionMenu::new()
+        .trigger("布局")
+        .bare_trigger(true)
+        .width(160.0)
+        .trigger_style(trigger_style());
+    menu.popover.alignment = PopoverAlignment::End;
+    let items = MODES
+        .into_iter()
+        .map(|(item, _)| {
+            widget(ActionMenuItem::new(item.label()))
+                .prop::<bool, ItemChecked>(move || mode.with(|mode| *mode == item))
+                .key(format!("file-display-{}", item.storage_value()))
+                .on_cx(move |_, _: &Activate, cx| {
+                    cx.dispatch_program_all(file_message(FilesMessage::SetDisplayMode(item)))
+                })
+                .into_any()
         })
         .collect::<Vec<_>>();
-    widget(
-        ToolGroup::new()
-            .label("展示方式")
-            .mode(ToolGroupMode::Exclusive),
+    widget(menu)
+        .trigger(trigger_content(
+            "file-display-trigger",
+            signals.compact,
+            move || mode_icon(mode.get()),
+            move || mode.with(|mode| mode.label().to_string()),
+        ))
+        .children(items)
+        .key("file-display-mode")
+        .into_any()
+}
+
+/// 缩略图大小滑杆。列表模式没有大小可调，列表窄时收起，用 Ctrl+= 和 Ctrl+-。
+fn scale_slider(signals: ToolbarSignals) -> AnyView {
+    let scale = signals.scale;
+    let mut range = RangeField::new(
+        scale.get_untracked(),
+        f64::from(ThumbnailScale::MIN),
+        f64::from(ThumbnailScale::MAX),
+        0.05,
     )
-    .visible(move || !folded())
-    .children(buttons)
-    .key("file-display-mode")
+    .label("缩略图大小")
+    .show_label(false)
+    .show_value(false);
+    {
+        let layout = std::sync::Arc::make_mut(&mut range.style.layout);
+        layout.width = Some(LengthSpec::Px(84.0));
+        layout.min_width = Some(LengthSpec::Px(84.0));
+        layout.height = Some(LengthSpec::Px(16.0));
+    }
+    let slider = widget(range)
+        .prop::<f64, fields::slider::value>(scale)
+        .key("file-thumbnail-scale")
+        .on_cx(|_, event: &RangeInput, cx| {
+            let next = ThumbnailScale::new(event.value as f32);
+            cx.dispatch_program_all(file_message(FilesMessage::SetThumbnailScale(next)));
+        });
+    widget(
+        Stack::row(0.0)
+            .width(LengthSpec::Px(84.0))
+            .grow(0.0)
+            .shrink(0.0),
+    )
+    .visible(move || !signals.compact.get() && signals.mode.with(|mode| !mode.is_list()))
+    .children((slider,))
     .into_any()
 }
 

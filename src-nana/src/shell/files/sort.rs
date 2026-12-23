@@ -7,7 +7,7 @@ use crate::backend::services::repository::{FileBrowserSnapshot, SearchSort};
 
 use super::super::field_labels::field_label;
 use super::browse::{BrowsePending, INITIAL_PAGE_SIZE};
-use super::{FileContext, FilesEffect, FilesState};
+use super::{DisplayMode, FileContext, FilesEffect, FilesState};
 
 /// 请求里元数据字段的前缀。
 const METADATA_PREFIX: &str = "metadata.";
@@ -109,6 +109,29 @@ impl FileSort {
 }
 
 impl FilesState {
+    /// 列表实际用的排序。段落按收集时间倒序分段，不看用户选的排序；换回别的展示方式时照旧。
+    pub(in crate::shell) fn order(&self) -> FileSort {
+        if self.display_mode == DisplayMode::Timeline {
+            FileSort {
+                field: SortField::Metadata("addedToLibraryAt".into()),
+                descending: true,
+            }
+        } else {
+            self.sort.clone()
+        }
+    }
+
+    /// 换展示方式并存盘。进出段落时排序跟着变，重读当前目录。
+    pub(super) fn set_display_mode(&mut self, ctx: &FileContext, mode: DisplayMode) {
+        let before = self.order();
+        self.display_mode = mode;
+        self.effects.push(FilesEffect::PersistDisplayMode);
+        self.complete_groups();
+        if self.order() != before && self.can_reorder(ctx) {
+            self.reload_sorted(ctx);
+        }
+    }
+
     /// 换排序：记下并存盘，再静默重读当前目录。变更进行中或这个视图不能排时不换。
     pub(in crate::shell) fn set_sort(&mut self, ctx: &FileContext, sort: FileSort) -> bool {
         if !self.can_sort(ctx) {
@@ -123,8 +146,13 @@ impl FilesState {
         self.reload_sorted(ctx)
     }
 
-    /// 普通目录和回收站能排；分类视图、智能文件夹有自己的顺序。
+    /// 普通目录和回收站能排；分类视图、智能文件夹和段落布局有自己的顺序。
     pub(in crate::shell) fn can_sort(&self, ctx: &FileContext) -> bool {
+        self.display_mode != DisplayMode::Timeline && self.can_reorder(ctx)
+    }
+
+    /// 这个视图的顺序由请求决定，现在能重读。
+    fn can_reorder(&self, ctx: &FileContext) -> bool {
         ctx.sortable && ctx.repo_id.is_some() && !ctx.missing && !ctx.is_virtual() && !self.mutating
     }
 
@@ -174,6 +202,6 @@ impl FilesState {
         ctx: &FileContext,
         snapshot: &FileBrowserSnapshot,
     ) -> bool {
-        ctx.sortable && !ctx.is_virtual() && snapshot.sort != self.sort.request()
+        ctx.sortable && !ctx.is_virtual() && snapshot.sort != self.order().request()
     }
 }

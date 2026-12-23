@@ -27,7 +27,7 @@ use nana_ui_platform::host::WindowCommand;
 use nana_ui_platform::{InputModifiers, WindowId};
 
 const NAMES: [&str; 3] = ["photos", "audio", "cover.png"];
-const DISPLAY_MODES: [&str; 4] = ["自适应", "瀑布流", "网格", "列表"];
+const LAYOUT_TOOLS: [&str; 1] = ["布局"];
 const FOOTER: [&str; 4] = ["设置", "拓展", "任务", "日志"];
 const TOOLBAR: [&str; 2] = ["新建", "导入"];
 const PLAYER: [&str; 7] = [
@@ -556,7 +556,7 @@ fn assert_file_layout(
 ) {
     let task = required(nodes, "任务");
     assert_footer_inside_sidebar(nodes);
-    let modes = buttons(nodes, &DISPLAY_MODES);
+    let modes = buttons(nodes, &LAYOUT_TOOLS);
     let tools = buttons(nodes, &TOOLBAR);
     let names = NAMES.map(|name| {
         nodes
@@ -588,7 +588,7 @@ fn assert_file_layout(
             node.label
         );
     }
-    assert_disjoint(&modes, "展示方式");
+    assert_disjoint(&modes, "布局菜单");
     assert_disjoint(&tools, "文件工具条");
     for mode in &modes {
         assert!(

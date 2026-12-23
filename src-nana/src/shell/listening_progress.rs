@@ -519,6 +519,8 @@ mod tests {
 
     fn file_row(metadata: &BTreeMap<String, Value>) -> crate::shell::FileRow {
         crate::shell::FileRow {
+            asset_kind: None,
+            asset_group: None,
             protected_tip: String::new(),
             path: PATH.into(),
             name: "track.wav".into(),

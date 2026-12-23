@@ -37,6 +37,27 @@ pub(crate) fn format_or(raw: &str, fallback: &str) -> String {
     })
 }
 
+/// 时间戳在本机时区里的那一天，数成 1970-01-01 起的天数。空串或解析不了时返回 `None`。
+pub(crate) fn local_day(raw: &str) -> Option<i64> {
+    let local = to_local(parse_epoch_seconds(raw.trim())?);
+    Some(days_from_civil(local.year, local.month, local.day))
+}
+
+/// 本机时区的今天。
+pub(crate) fn today() -> i64 {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64);
+    let local = to_local(seconds);
+    days_from_civil(local.year, local.month, local.day)
+}
+
+/// 这一天是哪年哪月。
+pub(crate) fn year_month(day: i64) -> (i64, u32) {
+    let civil = civil_from_seconds(day * 86_400);
+    (civil.year, civil.month)
+}
+
 /// 解析成 Unix 秒。没有时区后缀的按 UTC。
 fn parse_epoch_seconds(raw: &str) -> Option<i64> {
     let (date, rest) = raw.split_once(['T', ' '])?;

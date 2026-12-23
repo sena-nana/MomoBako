@@ -178,7 +178,7 @@ impl ShellViewModel {
     pub(crate) fn browse_sort(&self) -> Option<SearchSort> {
         FileContext::from_model(self)
             .sortable
-            .then(|| self.files.sort.request())
+            .then(|| self.files.order().request())
             .flatten()
     }
 

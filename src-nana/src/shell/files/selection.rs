@@ -35,6 +35,7 @@ impl FilesState {
         self.selected = paths;
         self.primary = primary;
         self.anchor = anchor;
+        self.complete_groups();
     }
 
     /// 单击一行：按选择方式改选择，记下详情跟去的那一项是单击只选中。
@@ -318,12 +319,24 @@ impl FilesState {
         let previous_primary = self.primary.clone();
         match mode {
             SelectionMode::Replace => self.replace_selection(path),
-            SelectionMode::Toggle => self.toggle_selection(path),
+            SelectionMode::Toggle => {
+                let members = self.group_paths(&rows, path);
+                self.toggle_selection(path);
+                if !self.selected.iter().any(|item| item == path) {
+                    // 折起来的组整组取消。
+                    for member in members.iter().filter(|member| *member != path) {
+                        if self.selected.contains(member) {
+                            self.toggle_selection(member);
+                        }
+                    }
+                }
+            }
             SelectionMode::Range => {
                 let ordered = Self::screen_order(ctx, &rows);
                 self.range_selection(&ordered, path);
             }
         }
+        self.complete_groups();
         self.clear_rename_if_needed(previous_primary);
     }
 

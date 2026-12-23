@@ -1,7 +1,7 @@
 //! 文件列表的虚拟行：只构建视口和预取范围内的卡片。
 //!
 //! 一组条目先排成「行」再交给 `each_virtual`：列表模式一张卡片一行；网格和自适应按列表
-//! 宽度把卡片装进一行（行内、行间都隔 `Xxl`）；瀑布流先按 CSS 多列的规则分好列，每列各自虚拟化。
+//! 宽度把卡片装进一行（行内、行间都隔 `Xxl`）；段落和版面一行是一块定高的板子（见 `board_lines.rs`）；瀑布流先按 CSS 多列的规则分好列，每列各自虚拟化。
 //! 所有虚拟列表都跟着同一个列表滚动区滚动（`within`），行高按内容量（`measured`）。
 //! 每一行下面都带组内间距，行高就等于估算值（卡片设计尺寸 + 间距），量过以后位置也不跳；
 //! 最后一行多出来的间距由外层的负下边距抵掉。
@@ -15,10 +15,12 @@ use std::sync::Arc;
 use nana_ui::runtime::view::{
     AnyView, Computed, IntoView, NodeRef, Signal, computed, dynamic, each_virtual, widget,
 };
-use nana_ui::runtime::{AlignSpec, LengthSpec, Stack};
-use nana_ui_core::SpacingStep;
+use nana_ui::runtime::{AlignSpec, LengthSpec, SemanticColorRole, Stack};
+use nana_ui_core::{PositionSpec, SpacingStep, TextWeight};
 
-use super::super::files::{DisplayMode, SortField};
+use super::super::ShellViewModel;
+use super::super::files::{DisplayMode, FileContext, Folded, SortField, local_time};
+use super::board_lines;
 use super::cards::{self, CardBox, CardCell, CardFace, Cards};
 use super::style;
 use crate::theme_map::tiers::{self, Edge};
@@ -37,44 +39,67 @@ pub(super) const MASONRY_COLUMN: f32 = 164.0;
 const OVERSCAN: f32 = 240.0;
 /// 列表卡片：上下各一根发丝边，至少 72 高（`min-height: 72px`）。
 const LIST_CARD_HEIGHT: f32 = cards::LIST_MIN_HEIGHT + tiers::hairline_px() * 2.0;
-/// 自适应卡片：边框、上下内边距、120 缩略图、间距、两行标题区。
-const ADAPTIVE_CARD_HEIGHT: f32 = cards::tile_height(cards::ADAPTIVE_PREVIEW, 0);
 
 /// 行里一格的身份：条目键、外框尺寸（按位）、标题下的小字行数和列表模式的列。小字行数变了卡片高度跟着变，
 /// 按内容量高的虚拟行要整行重建、重新量。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct CellKey {
     key: Arc<str>,
-    geometry: [u32; 4],
+    geometry: [u32; 5],
+    at: Option<[u32; 2]>,
     lines: usize,
     columns: Arc<[SortField]>,
 }
 
-/// 一行的身份：这一行每张卡片的条目键和外框尺寸。
+/// 一行的身份：这一行每张卡片的条目键和外框尺寸；板子再加上高度和段标题。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct LineKey(Arc<[CellKey]>);
+pub(super) struct LineKey(Arc<[CellKey]>, u32, Option<Heading>);
+
+/// 段落布局里一段的标题，挂在这一段的第一块上。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Heading {
+    pub title: String,
+    pub detail: String,
+    /// 在图片左边；否则在图片上面。
+    pub aside: bool,
+}
 
 /// 虚拟列表的一行。虚拟列表每次同步都会克隆全部行，所以行放在 `Arc` 里，克隆只加引用计数。
 #[derive(Debug)]
 pub(super) struct CardLine {
     pub key: LineKey,
     pub cells: Vec<CardCell>,
+    /// 定高的板子，高度含下面的间距；顺着排的行没有。
+    pub board: Option<f32>,
+    pub heading: Option<Heading>,
 }
 
 impl CardLine {
     fn new(cells: Vec<CardCell>) -> Arc<Self> {
+        Self::build(cells, None, None)
+    }
+
+    /// 一块板子：卡片按各自的坐标摆在里面。
+    pub(super) fn board(cells: Vec<CardCell>, height: f32, heading: Option<Heading>) -> Arc<Self> {
+        Self::build(cells, Some(height), heading)
+    }
+
+    fn build(cells: Vec<CardCell>, board: Option<f32>, heading: Option<Heading>) -> Arc<Self> {
         let key = cells
             .iter()
             .map(|cell| CellKey {
                 key: cell.key.clone(),
                 geometry: cell.geometry.bits(),
+                at: cell.at.map(|(x, y)| [x.to_bits(), y.to_bits()]),
                 lines: cell.lines,
                 columns: cell.columns.clone(),
             })
             .collect();
         Arc::new(Self {
-            key: LineKey(key),
+            key: LineKey(key, board.unwrap_or(0.0).to_bits(), heading.clone()),
             cells,
+            board,
+            heading,
         })
     }
 }
@@ -113,16 +138,71 @@ pub(super) struct GroupLines {
     pub estimates: Vec<f32>,
 }
 
-/// 把一组卡片按展示方式和列表内容宽排成行。`columns` 只有列表模式用。
-pub(super) fn pack(
-    faces: &[Arc<CardFace>],
-    mode: DisplayMode,
-    width: f32,
-    columns: &Arc<[SortField]>,
-) -> (GroupShape, GroupLines) {
+/// 排行用的条件：展示方式、列表内容宽、缩略图大小，以及各布局自己要的几样。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Packing {
+    pub(super) mode: DisplayMode,
+    pub(super) width: f32,
+    pub(super) scale: f32,
+    /// 段落分段用的今天。
+    pub(super) today: i64,
+    /// 还有没读到的下一页，段落最后一段的数目不是全部。
+    pub(super) more: bool,
+    /// 列表模式的列。
+    pub(super) columns: Arc<[SortField]>,
+}
+
+impl Packing {
+    /// 这一刻文件列表的排行条件。
+    pub(crate) fn of(model: &ShellViewModel, ctx: &FileContext) -> Self {
+        let files = &model.files;
+        Self {
+            mode: files.display_mode,
+            width: files
+                .list_width
+                .unwrap_or_else(|| super::estimated_list_width(model))
+                .max(1.0),
+            scale: files.thumbnail_scale.get(),
+            today: local_time::today(),
+            more: files.has_more && !ctx.is_virtual(),
+            columns: Arc::default(),
+        }
+    }
+
+    /// 文件夹那一组：段落和版面只管素材，文件夹按自适应排。
+    fn directories(&self) -> Self {
+        let mode = match self.mode {
+            DisplayMode::Timeline | DisplayMode::Modular => DisplayMode::Adaptive,
+            mode => mode,
+        };
+        Self {
+            mode,
+            more: false,
+            ..self.clone()
+        }
+    }
+
+    /// 两组各自的条件：文件夹、文件。
+    pub(super) fn groups(&self) -> [Self; 2] {
+        [self.directories(), self.clone()]
+    }
+}
+
+/// 把一组卡片按展示方式和列表内容宽排成行。
+pub(super) fn pack(faces: &[Arc<CardFace>], packing: &Packing) -> (GroupShape, GroupLines) {
+    let &Packing {
+        mode, width, scale, ..
+    } = packing;
+    let columns = &packing.columns;
     let single = |lines: Vec<Arc<CardLine>>, estimate: f32| GroupLines {
         columns: vec![lines],
         estimates: vec![estimate],
+    };
+    // 板子的高度各不相同，没量过的按平均高估。
+    let boards = |lines: Vec<Arc<CardLine>>| {
+        let total = lines.iter().filter_map(|line| line.board).sum::<f32>();
+        let average = (total / lines.len().max(1) as f32).max(1.0);
+        single(lines, average)
     };
     let shape = GroupShape {
         mode,
@@ -137,23 +217,27 @@ pub(super) fn pack(
         DisplayMode::Grid => (
             shape,
             single(
-                wrap_lines(faces, width, |_| cards::GRID_BOX),
-                cards::GRID_BOX.height + GAP,
+                wrap_lines(faces, width, |_| cards::grid_box(scale)),
+                cards::grid_box(scale).height + GAP,
             ),
         ),
         DisplayMode::Adaptive => (
             shape,
             single(
-                wrap_lines(faces, width, |face| cards::adaptive_box(face.aspect())),
-                ADAPTIVE_CARD_HEIGHT + GAP,
+                wrap_lines(faces, width, |face| {
+                    cards::adaptive_box(face.aspect(), scale)
+                }),
+                cards::tile_height(cards::ADAPTIVE_PREVIEW * scale, 0) + GAP,
             ),
         ),
-        DisplayMode::Masonry => masonry(faces, width),
+        DisplayMode::Masonry => masonry(faces, width, scale),
+        DisplayMode::Timeline => (shape, boards(board_lines::timeline(faces, packing))),
+        DisplayMode::Modular => (shape, boards(board_lines::modular(faces, packing))),
     }
 }
 
 /// 一格：条目键、类型、路径和外框尺寸。
-fn cell(face: &CardFace, geometry: CardBox) -> CardCell {
+pub(super) fn cell(face: &CardFace, geometry: CardBox) -> CardCell {
     CardCell {
         key: face.key.clone(),
         kind: face.kind.clone(),
@@ -161,6 +245,7 @@ fn cell(face: &CardFace, geometry: CardBox) -> CardCell {
         geometry,
         lines: face.body_lines(),
         columns: Arc::default(),
+        at: None,
     }
 }
 
@@ -209,11 +294,11 @@ fn wrap_lines(
 
 /// 瀑布流：和 CSS `column-width: 164px; column-gap: 14px` 一样定列数和列宽，条目按顺序装进各列。
 /// 卡片下面留 14，最后一张也留。每列的估计行高是这一列的平均高。
-fn masonry(faces: &[Arc<CardFace>], width: f32) -> (GroupShape, GroupLines) {
-    let (count, column_width) = masonry_columns(width);
+fn masonry(faces: &[Arc<CardFace>], width: f32, scale: f32) -> (GroupShape, GroupLines) {
+    let (count, column_width) = masonry_columns(width, scale);
     let heights = faces
         .iter()
-        .map(|face| cards::masonry_height(face, column_width) + GAP)
+        .map(|face| board_lines::masonry_box(face.ratio(), column_width).height + GAP)
         .collect::<Vec<_>>();
     let split = balanced_columns(&heights, count);
     let mut group = GroupLines::default();
@@ -228,7 +313,7 @@ fn masonry(faces: &[Arc<CardFace>], width: f32) -> (GroupShape, GroupLines) {
                 .map(|face| {
                     CardLine::new(vec![cell(
                         face,
-                        cards::masonry_box(face.aspect(), column_width),
+                        board_lines::masonry_box(face.ratio(), column_width),
                     )])
                 })
                 .collect(),
@@ -266,8 +351,14 @@ fn shaped(
 ) -> AnyView {
     match shape.mode {
         DisplayMode::Masonry => masonry_view(shape, lines, cards, scroll, key),
-        DisplayMode::List => virtual_lines(lines, shape.mode, LIST_GAP_STEP, cards, scroll, key),
-        mode => virtual_lines(lines, mode, GAP_STEP, cards, scroll, key),
+        DisplayMode::List => {
+            virtual_lines(lines, shape.mode, Some(LIST_GAP_STEP), cards, scroll, key)
+        }
+        // 板子的高度已经含下面的间距。
+        mode @ (DisplayMode::Timeline | DisplayMode::Modular) => {
+            virtual_lines(lines, mode, None, cards, scroll, key)
+        }
+        mode => virtual_lines(lines, mode, Some(GAP_STEP), cards, scroll, key),
     }
 }
 
@@ -286,7 +377,7 @@ fn estimate(lines: Signal<GroupLines>, index: usize, fallback: f32) -> f32 {
 fn virtual_lines(
     lines: Signal<GroupLines>,
     mode: DisplayMode,
-    gap: SpacingStep,
+    gap: Option<SpacingStep>,
     cards: Cards,
     scroll: NodeRef,
     key: &'static str,
@@ -296,7 +387,10 @@ fn virtual_lines(
         column(lines, 0),
         |line: &Arc<CardLine>| line.key.clone(),
         height,
-        move |line| line_view(&line, mode, gap, cards),
+        move |line| match (line.board, gap) {
+            (Some(height), _) => board_view(&line, height, mode, cards),
+            (None, gap) => line_view(&line, mode, gap.unwrap_or(GAP_STEP), cards),
+        },
     )
     .measured()
     .overscan(OVERSCAN)
@@ -307,6 +401,9 @@ fn virtual_lines(
             .width(LengthSpec::Fill)
             .min_width(LengthSpec::Px(0.0))
             .with_layout(move |layout| {
+                let Some(gap) = gap else {
+                    return;
+                };
                 // 抵掉最后一行下面的间距：负的一档，主题换刻度时跟着变。
                 layout.margin_bottom = Some(LengthSpec::Px(-tiers::space_px(gap)));
                 layout.theme.margin_bottom = Some(nana_ui_core::ThemeExpr {
@@ -339,6 +436,50 @@ fn line_view(line: &CardLine, mode: DisplayMode, gap: SpacingStep, cards: Cards)
             .with_layout(move |layout| {
                 tiers::padding(layout, &[Edge::Bottom], gap);
             }),
+    )
+    .children(views)
+    .into_any()
+}
+
+/// 一块定高的板子：卡片按坐标摆，段标题在左边或上面。
+fn board_view(line: &CardLine, height: f32, mode: DisplayMode, cards: Cards) -> AnyView {
+    let heading = line.heading.as_ref().map(|heading| {
+        let texts = (
+            widget(
+                style::text(
+                    heading.title.clone(),
+                    16.0,
+                    TextWeight::Bold,
+                    SemanticColorRole::Text,
+                    22.0,
+                )
+                .nowrap(true),
+            ),
+            widget(style::small_muted(heading.detail.clone()).nowrap(true)),
+        );
+        let frame = if heading.aside {
+            Stack::column(0.0)
+        } else {
+            style::row(SpacingStep::Md).align(AlignSpec::Center)
+        };
+        widget(frame.with_layout(|layout| {
+            layout.position = PositionSpec::Absolute;
+            layout.offset_left = Some(LengthSpec::Px(0.0));
+            layout.offset_top = Some(LengthSpec::Px(0.0));
+        }))
+        .children(texts)
+        .into_any()
+    });
+    let views = heading
+        .into_iter()
+        .chain(line.cells.iter().map(|cell| cards::card(cell, mode, cards)))
+        .collect::<Vec<_>>();
+    widget(
+        Stack::column(0.0)
+            .width(LengthSpec::Fill)
+            .height(LengthSpec::Px(height))
+            .min_width(LengthSpec::Px(0.0))
+            .with_layout(|layout| layout.position = PositionSpec::Relative),
     )
     .children(views)
     .into_any()
@@ -402,10 +543,11 @@ fn masonry_cell(line: &CardLine, cards: Cards) -> AnyView {
     .into_any()
 }
 
-/// CSS 多列的列数和列宽：能放下几列 164 宽（含 14 间距）就放几列，至少一列，再把宽度均分。
-pub(super) fn masonry_columns(width: f32) -> (usize, f32) {
+/// CSS 多列的列数和列宽：能放下几列 164 宽（按缩略图大小放缩，含 14 间距）就放几列，至少一列，
+/// 再把宽度均分。
+pub(super) fn masonry_columns(width: f32, scale: f32) -> (usize, f32) {
     let width = width.max(1.0);
-    let count = (((width + GAP) / (MASONRY_COLUMN + GAP)).floor() as usize).max(1);
+    let count = (((width + GAP) / (MASONRY_COLUMN * scale + GAP)).floor() as usize).max(1);
     let column = ((width - GAP * (count - 1) as f32) / count as f32).max(1.0);
     (count, column)
 }
@@ -462,14 +604,19 @@ pub(crate) struct RowSlot {
 /// `split_directories` 为真时文件夹和文件分成两组，中间留分隔线，和文件列表的三段一样。
 /// 高度用卡片自己的尺寸，不用「视口上下 240px」里已经挂上的节点。
 pub(crate) fn row_slots(
-    rows: &[&super::super::files::FileRow],
-    mode: DisplayMode,
-    width: f32,
+    rows: &[Folded<'_>],
+    packing: &Packing,
     split_directories: bool,
 ) -> Vec<RowSlot> {
     let faces = rows
         .iter()
-        .map(|row| Arc::new(cards::CardFace::of(row)))
+        .map(|card| {
+            Arc::new(
+                cards::CardFace::of(card.lead)
+                    .with_group(card)
+                    .with_collected(collected_day(card.lead, packing.mode)),
+            )
+        })
         .collect::<Vec<_>>();
     let (directories, files): (Vec<_>, Vec<_>) = if split_directories {
         faces
@@ -478,9 +625,10 @@ pub(crate) fn row_slots(
     } else {
         (Vec::new(), faces)
     };
-    let width = width.max(1.0);
-    let (directory_shape, directory_lines) = pack(&directories, mode, width, &Arc::default());
-    let (file_shape, file_lines) = pack(&files, mode, width, &Arc::default());
+    let width = packing.width;
+    let [folders, assets] = packing.groups();
+    let (directory_shape, directory_lines) = pack(&directories, &folders);
+    let (file_shape, file_lines) = pack(&files, &assets);
     let mut slots = Vec::new();
     let mut y = 0.0;
     if !directories.is_empty() {
@@ -494,6 +642,18 @@ pub(crate) fn row_slots(
         place_group(&file_shape, &file_lines, y, width, &mut slots);
     }
     slots
+}
+
+/// 段落要的收集日期：元数据里的入库时间，没有时用修改时间。别的展示方式不算。
+pub(super) fn collected_day(row: &super::super::files::FileRow, mode: DisplayMode) -> Option<i64> {
+    if mode != DisplayMode::Timeline {
+        return None;
+    }
+    row.metadata
+        .get("addedToLibraryAt")
+        .and_then(serde_json::Value::as_str)
+        .and_then(local_time::local_day)
+        .or_else(|| local_time::local_day(&row.modified_at))
 }
 
 /// 把一组行摆进内容坐标，返回这一组的底边（最后一行多出来的间距已经扣掉）。
@@ -514,6 +674,20 @@ fn place_group(
     }
     let mut y = origin_y;
     for line in rows {
+        if let Some(height) = line.board {
+            slots.extend(line.cells.iter().map(|cell| {
+                let (x, top) = cell.at.unwrap_or_default();
+                RowSlot {
+                    path: cell.path.to_string(),
+                    x,
+                    y: y + top,
+                    width: cell.geometry.width,
+                    height: cell.geometry.height,
+                }
+            }));
+            y += height;
+            continue;
+        }
         let mut x = 0.0;
         let mut row_height = 0.0_f32;
         for (index, cell) in line.cells.iter().enumerate() {
@@ -538,7 +712,11 @@ fn place_group(
         }
         y += row_height + gap;
     }
-    y - gap
+    if rows.iter().all(|line| line.board.is_some()) {
+        y
+    } else {
+        y - gap
+    }
 }
 
 /// 瀑布流：各列从同一高度往下排，列宽按排法均分。
@@ -606,279 +784,4 @@ fn pack_columns(heights: &[f32], count: usize, limit: f32) -> Option<Vec<usize>>
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::*;
-    use crate::backend::services::repository::FileBrowserEntry;
-    use crate::shell::files::FileRow;
-
-    /// 一个文件条目的卡片。`width` 给出时当作缩略图已经画出，按 宽:100 的原始尺寸算比例。
-    fn face(path: &str, width: Option<u32>) -> Arc<CardFace> {
-        let mut row = FileRow::from_entry(&FileBrowserEntry {
-            asset_kind: None,
-            asset_group: None,
-            path: path.into(),
-            name: path.into(),
-            kind: "file".into(),
-            extension: Some("png".into()),
-            size_bytes: None,
-            size_label: None,
-            modified_at: None,
-            asset_id: Some(path.into()),
-            status: None,
-            thumbnail_path: None,
-            thumbnail_custom: false,
-            hardlink_group_id: None,
-            hardlink_state: None,
-            tags: Vec::new(),
-            alias_paths: Vec::new(),
-            folder_metadata: None,
-            metadata: BTreeMap::new(),
-            is_virtual: false,
-            provider_id: None,
-            provider_item_id: None,
-            source_payload: None,
-            local_absolute_path: None,
-        });
-        if let Some(width) = width {
-            row.pixel_width = width;
-            row.pixel_height = 100;
-            row.thumbnail_path = Some(format!("thumbs/{path}"));
-            row.texture_ready = true;
-        }
-        Arc::new(CardFace::of(&row))
-    }
-
-    /// 指定种类、像素和缩略图有没有画出。高固定 100，宽高比按这个算。
-    fn faced(path: &str, kind: &str, width: u32, drawn: bool) -> Arc<CardFace> {
-        let mut row = FileRow::from_entry(&FileBrowserEntry {
-            asset_kind: None,
-            asset_group: None,
-            path: path.into(),
-            name: path.into(),
-            kind: kind.into(),
-            extension: (kind == "file").then(|| "png".to_string()),
-            size_bytes: None,
-            size_label: None,
-            modified_at: None,
-            asset_id: None,
-            status: None,
-            thumbnail_path: Some(format!("thumbs/{path}")),
-            thumbnail_custom: false,
-            hardlink_group_id: None,
-            hardlink_state: None,
-            tags: Vec::new(),
-            alias_paths: Vec::new(),
-            folder_metadata: None,
-            metadata: BTreeMap::new(),
-            is_virtual: false,
-            provider_id: None,
-            provider_item_id: None,
-            source_payload: None,
-            local_absolute_path: None,
-        });
-        row.pixel_width = width;
-        row.pixel_height = 100;
-        row.texture_ready = drawn;
-        Arc::new(CardFace::of(&row))
-    }
-
-    fn faces(count: usize) -> Vec<Arc<CardFace>> {
-        (0..count)
-            .map(|index| face(&format!("{index}.png"), None))
-            .collect()
-    }
-
-    #[test]
-    fn masonry_columns_follow_css_column_width() {
-        assert_eq!(masonry_columns(516.0).0, 2);
-        assert!((masonry_columns(516.0).1 - 251.0).abs() < 0.01);
-        assert_eq!(masonry_columns(276.0).0, 1);
-        assert_eq!(masonry_columns(534.0).0, 3);
-        assert_eq!(masonry_columns(10.0).0, 1);
-    }
-
-    #[test]
-    fn balanced_columns_keep_order_and_minimize_the_tallest() {
-        assert_eq!(balanced_columns(&[100.0, 100.0], 2), vec![1, 2]);
-        assert_eq!(balanced_columns(&[100.0], 3), vec![1]);
-        assert_eq!(balanced_columns(&[50.0, 50.0, 100.0], 2), vec![2, 3]);
-        assert_eq!(balanced_columns(&[10.0, 10.0, 10.0], 2), vec![2, 3]);
-        assert!(balanced_columns(&[], 2).is_empty());
-    }
-
-    #[test]
-    fn balancing_two_thousand_cards_stays_fast_and_ordered() {
-        let heights = (0..2000)
-            .map(|index| 180.0 + (index % 7) as f32 * 23.5)
-            .collect::<Vec<_>>();
-        let started = std::time::Instant::now();
-        let split = balanced_columns(&heights, 3);
-        assert!(
-            started.elapsed().as_millis() < 200,
-            "两千条分列不能卡住：{:?}",
-            started.elapsed()
-        );
-        assert_eq!(split.len(), 3);
-        assert_eq!(*split.last().unwrap(), heights.len());
-        assert!(split.windows(2).all(|pair| pair[0] < pair[1]));
-    }
-
-    #[test]
-    fn grid_lines_fill_left_to_right_like_auto_fill() {
-        let lines = wrap_lines(&faces(7), 516.0, |_| cards::GRID_BOX);
-        assert_eq!(
-            lines
-                .iter()
-                .map(|line| line.cells.len())
-                .collect::<Vec<_>>(),
-            vec![3, 3, 1]
-        );
-        assert_eq!(&*lines[1].cells[0].key, "file:3.png", "第二行从第四张开始");
-        let narrow = wrap_lines(&faces(2), 100.0, |_| cards::GRID_BOX);
-        assert_eq!(narrow.len(), 2, "放不下一张时每张单独成行");
-    }
-
-    /// 文件夹封面和还没画出的文件缩略图都不改变卡片宽高比；文件缩略图画出来以后才按图的比例排。
-    #[test]
-    fn directory_cards_stay_square_and_files_wait_for_the_thumbnail() {
-        let waiting = faced("cover.png", "file", 800, false);
-        let drawn = faced("cover.png", "file", 800, true);
-        let folder = faced("photos", "directory", 800, true);
-        assert_eq!(
-            waiting.aspect(),
-            1.0,
-            "缩略图还没画出时，元数据里的宽高不拉宽卡片"
-        );
-        assert_eq!(folder.aspect(), 1.0, "文件夹封面不改变卡片宽高比");
-        assert!(
-            (drawn.aspect() - 2.4).abs() < f32::EPSILON,
-            "800:100 夹到 2.4，实际 {}",
-            drawn.aspect()
-        );
-        let square = cards::adaptive_box(1.0).width;
-        assert_eq!(cards::adaptive_box(folder.aspect()).width, square);
-        assert!(
-            cards::adaptive_box(drawn.aspect()).width > square,
-            "画出的宽图应比正方形卡片更宽"
-        );
-    }
-
-    #[test]
-    fn adaptive_lines_wrap_by_each_card_width() {
-        let faces = vec![
-            face("wide.png", Some(240)),
-            face("tall.png", Some(55)),
-            face("square.png", Some(100)),
-        ];
-        let lines = wrap_lines(&faces, 300.0, |face| cards::adaptive_box(face.aspect()));
-        for line in &lines {
-            let used = line
-                .cells
-                .iter()
-                .map(|cell| cell.geometry.width)
-                .sum::<f32>()
-                + GAP * (line.cells.len() - 1) as f32;
-            assert!(
-                line.cells.len() == 1 || used <= 300.0 + 0.01,
-                "一行装不下时要换行：{used}"
-            );
-        }
-        assert_eq!(lines.iter().map(|line| line.cells.len()).sum::<usize>(), 3);
-    }
-
-    #[test]
-    fn list_lines_put_one_card_on_each_line() {
-        let lines = list_lines(&faces(3), &Arc::default());
-        assert_eq!(lines.len(), 3);
-        assert!(lines.iter().all(|line| line.cells.len() == 1));
-        assert_eq!(&*lines[1].cells[0].key, "file:1.png");
-    }
-
-    /// 行的身份是成员和尺寸：同样的卡片同样的宽度排出同样的行；换一张卡片或改了尺寸，那一行身份就变。
-    #[test]
-    fn line_identity_follows_members_and_geometry() {
-        let first = pack(&faces(7), DisplayMode::Grid, 516.0, &Arc::default()).1;
-        let again = pack(&faces(7), DisplayMode::Grid, 516.0, &Arc::default()).1;
-        assert_eq!(first, again, "同样的输入排出同样的行");
-        let mut renamed = faces(7);
-        renamed[4] = face("renamed.png", None);
-        let changed = pack(&renamed, DisplayMode::Grid, 516.0, &Arc::default()).1;
-        assert_eq!(
-            first.columns[0][0], changed.columns[0][0],
-            "没动的行身份不变"
-        );
-        assert_ne!(
-            first.columns[0][1], changed.columns[0][1],
-            "成员变了的那一行身份变了"
-        );
-        assert_eq!(first.columns[0][2], changed.columns[0][2]);
-        let wide = pack(
-            &[face("a.png", Some(100))],
-            DisplayMode::Adaptive,
-            516.0,
-            &Arc::default(),
-        )
-        .1;
-        let narrow = pack(
-            &[face("a.png", Some(240))],
-            DisplayMode::Adaptive,
-            516.0,
-            &Arc::default(),
-        )
-        .1;
-        assert_ne!(wide, narrow, "宽高比变了卡片尺寸就变，行身份跟着变");
-    }
-
-    /// 列表行距固定。框住后半段时，前面没建出来的行不在范围内，后面的行按行距入选。
-    #[test]
-    fn row_slots_include_rows_beyond_the_mounted_window() {
-        let rows = (0..5)
-            .map(|index| {
-                let path = format!("{index}.png");
-                FileRow::from_entry(&FileBrowserEntry {
-                    asset_kind: None,
-                    asset_group: None,
-                    path: path.clone(),
-                    name: path,
-                    kind: "file".into(),
-                    extension: Some("png".into()),
-                    size_bytes: None,
-                    size_label: None,
-                    modified_at: None,
-                    asset_id: None,
-                    status: None,
-                    thumbnail_path: None,
-                    thumbnail_custom: false,
-                    hardlink_group_id: None,
-                    hardlink_state: None,
-                    tags: Vec::new(),
-                    alias_paths: Vec::new(),
-                    folder_metadata: None,
-                    metadata: BTreeMap::new(),
-                    is_virtual: false,
-                    provider_id: None,
-                    provider_item_id: None,
-                    source_payload: None,
-                    local_absolute_path: None,
-                })
-            })
-            .collect::<Vec<_>>();
-        let borrowed = rows.iter().collect::<Vec<_>>();
-        let slots = row_slots(&borrowed, DisplayMode::List, 400.0, false);
-        assert_eq!(slots.len(), 5, "五行都有位置，不要求已经建出卡片");
-        let pitch = LIST_CARD_HEIGHT + LIST_GAP;
-        assert!(
-            (slots[3].y - 3.0 * pitch).abs() < 0.01,
-            "第四行落在固定行距上：{}",
-            slots[3].y
-        );
-        let hit = slots
-            .iter()
-            .filter(|slot| slot.y + slot.height >= 250.0 && slot.y <= 400.0)
-            .map(|slot| slot.path.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(hit, ["3.png", "4.png"]);
-    }
-}
+mod tests;

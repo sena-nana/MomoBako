@@ -287,7 +287,8 @@ fn begin_drag(
             Some(path.to_string()),
             Some(path.to_string()),
         );
-        vec![path.to_string()]
+        // 成组素材折成一张卡片时，整组一起拖。
+        model.files.selected_paths().to_vec()
     };
     model.input.dragged_paths = drag_paths.clone();
     model.input.internal_active = true;
