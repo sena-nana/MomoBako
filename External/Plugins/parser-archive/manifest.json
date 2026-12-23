@@ -29,13 +29,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "parser.archive.writeContainerCandidates",
-      "label": "写入容器解析候选"
-    }
-  ],
   "contributes": {
     "parser": {
       "action": "metadata.candidates.batch",

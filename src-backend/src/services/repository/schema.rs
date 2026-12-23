@@ -10,7 +10,6 @@ pub(super) const REPO_DB_FILE_NAME: &str = "metadata.db";
 pub(super) const REPO_SCHEMA_VERSION: i64 = 5;
 pub(super) const THUMBNAIL_SIZE: u32 = 256;
 pub(super) const MAX_REMOTE_THUMBNAIL_BYTES: u64 = 10 * 1024 * 1024;
-pub(super) const PLUGIN_HOOK_EXECUTIONS_FILE_NAME: &str = "plugin-hook-executions.jsonl";
 
 pub(super) const REGISTRY_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS repositories (

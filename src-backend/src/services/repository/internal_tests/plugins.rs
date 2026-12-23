@@ -22,7 +22,6 @@ fn plugin_registry_discovers_runtime_manifests() {
         manifest.plugin_id == "momobako.preview.media"
             && manifest.category == "preview"
             && manifest.runtime == "manifest-only"
-            && manifest.hooks.iter().any(|hook| hook.slot == "playlist")
     }));
     assert!(manifests.iter().any(|manifest| {
         manifest.plugin_id == "momobako.library.audio"
@@ -523,70 +522,6 @@ fn plugin_call_accepts_legacy_required_dependency_id() {
 
     assert_eq!(response.plugin_id, LOCAL_FILESYSTEM_PLUGIN_ID);
     assert!(response.runtime.is_none());
-}
-
-#[test]
-fn plugin_hook_execution_records_declared_hook_calls() {
-    let workspace = TestWorkspace::new("plugin-hook-execution-records");
-    let service_root = workspace.path("service");
-    let repo_root = workspace.path("repo");
-    fs::create_dir_all(&repo_root).expect("repo root should be created");
-    fs::write(repo_root.join("note.txt"), b"note").expect("test file should be written");
-    let plugin_root = runtime_plugins_dir(&service_root);
-    write_test_local_filesystem_plugin_archive(
-        &plugin_root,
-        serde_json::json!({
-            "hooks": [
-                {
-                    "slot": "auditLog",
-                    "action": "filesystem.listFiles",
-                    "label": "记录文件列表"
-                }
-            ]
-        }),
-    );
-    let state = RepositoryState::from_root(service_root);
-
-    state
-        .call_plugin(test_list_files_plugin_call(
-            LEGACY_LOCAL_FILESYSTEM_PLUGIN_ID,
-            repo_root,
-        ))
-        .expect("declared hook plugin call should succeed");
-    let all_records = state
-        .list_plugin_hook_executions(PluginHookExecutionListRequest::default())
-        .expect("hook execution records should load");
-
-    assert_eq!(all_records.records.len(), 1);
-    let record = &all_records.records[0];
-    assert_eq!(record.plugin_id, LOCAL_FILESYSTEM_PLUGIN_ID);
-    assert_eq!(record.hook_slot, "auditLog");
-    assert_eq!(record.hook_action, "filesystem.listFiles");
-    assert_eq!(record.hook_label.as_deref(), Some("记录文件列表"));
-    assert_eq!(record.status, "success");
-    assert_eq!(record.target.get("repoRoot"), None);
-    assert_eq!(record.target.get("config"), None);
-
-    state
-        .call_plugin(PluginCallRequest {
-            plugin_id: LOCAL_FILESYSTEM_PLUGIN_ID.to_string(),
-            method: "filesystem.listTree".to_string(),
-            repository_id: None,
-            payload: serde_json::json!({
-                "repoRoot": workspace.path("repo"),
-                "path": "note.txt"
-            }),
-        })
-        .expect("non-hook plugin call should succeed");
-    let filtered = state
-        .list_plugin_hook_executions(PluginHookExecutionListRequest {
-            plugin_id: Some(LEGACY_LOCAL_FILESYSTEM_PLUGIN_ID.to_string()),
-            limit: Some(1),
-        })
-        .expect("filtered hook execution records should load");
-
-    assert_eq!(filtered.records.len(), 1);
-    assert_eq!(filtered.records[0].hook_action, "filesystem.listFiles");
 }
 
 #[test]

@@ -36,7 +36,6 @@
   "optional": [
     "momobako.library.audio"
   ],
-  "hooks": [],
   "contributes": {
     "apiTests": [
       {

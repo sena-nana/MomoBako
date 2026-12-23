@@ -68,7 +68,6 @@ fn plugin(id: &str, source: &str, category: &str, kind: &str) -> PluginManifest 
         permissions: Vec::new(),
         requires: Vec::new(),
         optional: Vec::new(),
-        hooks: Vec::new(),
         compat: Default::default(),
         status: "ready".into(),
         dependency_status: PluginDependencyStatus::default(),
@@ -230,7 +229,6 @@ fn load_bundle(model: &mut ShellViewModel, plugins: Vec<PluginManifest>) {
         model,
         AdminMessage::SettingsBundleLoaded {
             plugins: Ok(plugins),
-            hooks: Ok(Vec::new()),
             api: Ok(api_design()),
             external: Ok(connection()),
         },

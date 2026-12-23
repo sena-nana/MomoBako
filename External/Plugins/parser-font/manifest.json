@@ -29,13 +29,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "parser.font.writeMetadataCandidates",
-      "label": "写入字体解析候选"
-    }
-  ],
   "contributes": {
     "parser": {
       "action": "metadata.candidates.batch",

@@ -31,18 +31,6 @@
   "optional": [
     "momobako.parser.archive"
   ],
-  "hooks": [
-    {
-      "slot": "progress",
-      "action": "library.game.trackPlayProgress",
-      "label": "记录游玩状态"
-    },
-    {
-      "slot": "batchOrganize",
-      "action": "library.game.suggestPackageLayout",
-      "label": "生成游戏整理候选"
-    }
-  ],
   "contributes": {
     "libraryKind": {
       "id": "game",

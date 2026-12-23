@@ -17,17 +17,6 @@ pub fn log_time_label(timestamp: &str) -> String {
     }
 }
 
-/// 插件执行记录的时间：`MM/DD HH:mm`，本机时区。
-pub fn hook_time_label(timestamp: &str) -> String {
-    match local_parts(timestamp) {
-        Some(parts) => format!(
-            "{:02}/{:02} {:02}:{:02}",
-            parts.month, parts.day, parts.hour, parts.minute
-        ),
-        None => timestamp.to_string(),
-    }
-}
-
 /// 当前 UTC 时间，`toISOString()` 的格式（毫秒精度）。
 pub fn now_iso8601() -> String {
     let now = SystemTime::now()

@@ -34,28 +34,6 @@
     "momobako.parser.video",
     "momobako.service.provider.tmdb"
   ],
-  "hooks": [
-    {
-      "slot": "playlist",
-      "action": "library.video.enqueueSelection",
-      "label": "加入播放列表"
-    },
-    {
-      "slot": "pip",
-      "action": "library.video.openPip",
-      "label": "画中画"
-    },
-    {
-      "slot": "progress",
-      "action": "library.video.trackWatchProgress",
-      "label": "记录观看进度"
-    },
-    {
-      "slot": "batchOrganize",
-      "action": "library.video.suggestSeriesLayout",
-      "label": "生成影视整理候选"
-    }
-  ],
   "contributes": {
     "libraryKind": {
       "id": "video",

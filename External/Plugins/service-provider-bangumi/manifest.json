@@ -26,13 +26,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "provider.bangumi.writeCandidates",
-      "label": "写入 Bangumi 候选"
-    }
-  ],
   "contributes": {
     "provider": {
       "domain": "anime",

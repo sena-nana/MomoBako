@@ -31,13 +31,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "parser.video.writeMetadataCandidates",
-      "label": "写入视频解析候选"
-    }
-  ],
   "contributes": {
     "parser": {
       "action": "metadata.candidates.batch",

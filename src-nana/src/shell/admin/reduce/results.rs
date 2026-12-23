@@ -64,31 +64,29 @@ pub(crate) fn settle_directory_open(
     None
 }
 
-/// 设置页四份数据。任何一份失败整批不写，只记下错误。
+/// 设置页三份数据。任何一份失败整批不写，只记下错误。
 pub(super) fn apply_bundle(
     model: &mut ShellViewModel,
     plugins: Result<Vec<PluginManifest>, String>,
-    hooks: Result<Vec<crate::backend::services::repository::PluginHookExecutionRecord>, String>,
     api: Result<crate::backend::services::repository::ApiDesignSnapshot, String>,
     external: Result<crate::backend::services::runtime::ExternalApiConnectionStatus, String>,
 ) {
     model.admin.loading_settings = false;
     // 首屏启动在等的设置包：成功时插件列表换新、接着读播放器类型，启动等它回来；失败时吞掉错误，启动就此结束。
-    let complete = plugins.is_ok() && hooks.is_ok() && api.is_ok() && external.is_ok();
+    let complete = plugins.is_ok() && api.is_ok() && external.is_ok();
     model.workspace.note_settings_loaded(complete);
-    match (plugins, hooks, api, external) {
-        (Ok(plugins), Ok(hooks), Ok(api), Ok(external)) => {
+    match (plugins, api, external) {
+        (Ok(plugins), Ok(api), Ok(external)) => {
             publish_plugins(model, &plugins);
             model.admin.store_plugins(plugins);
-            model.admin.hook_executions = hooks;
             model.admin.api_design = Some(api);
             model.admin.external = Some(external);
             model.admin.load_error.clear();
             // API Playground 挂载时选中第一个端点并带出方法、目标和请求体，契约换新后同样重选。
             let _ = super::super::api::selected(model);
         }
-        (plugins, hooks, api, external) => {
-            let error = [plugins.err(), hooks.err(), api.err(), external.err()]
+        (plugins, api, external) => {
+            let error = [plugins.err(), api.err(), external.err()]
                 .into_iter()
                 .flatten()
                 .next()

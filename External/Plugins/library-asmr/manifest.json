@@ -42,38 +42,6 @@
     "momobako.service.provider.dlsite",
     "momobako.service.provider.asmr-one"
   ],
-  "hooks": [
-    {
-      "slot": "playlist",
-      "action": "library.asmr.enqueueWorkTracks",
-      "label": "加入播放列表"
-    },
-    {
-      "slot": "playlist",
-      "action": "library.asmr.enqueueRandomWork",
-      "label": "随心听"
-    },
-    {
-      "slot": "progress",
-      "action": "library.asmr.trackListeningProgress",
-      "label": "记录收听进度"
-    },
-    {
-      "slot": "search",
-      "action": "library.asmr.applySearchFacets",
-      "label": "ASMR 检索筛选"
-    },
-    {
-      "slot": "metadataMerge",
-      "action": "library.asmr.mergeProviderCandidates",
-      "label": "合并作品元数据候选"
-    },
-    {
-      "slot": "batchOrganize",
-      "action": "library.asmr.suggestWorkLayout",
-      "label": "生成作品整理候选"
-    }
-  ],
   "contributes": {
     "libraryExtension": {
       "libraryKind": "asmr",

@@ -63,25 +63,10 @@ pub(crate) struct PluginCardView {
     /// 依赖和它的状态徽章色调。
     pub dependencies: Vec<(String, StatusTone)>,
     pub permissions: Vec<String>,
-    pub hooks: Vec<String>,
-    pub executions: Vec<ExecutionView>,
     pub enabled: bool,
     pub can_delete: bool,
     /// 这张卡片的设置区展开着。
     pub settings_open: bool,
-}
-
-/// 一条钩子执行记录。
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ExecutionView {
-    /// 转义后的执行 id，重复的加序号。
-    pub key: String,
-    pub status: String,
-    pub tone: StatusTone,
-    pub title: String,
-    pub slot: String,
-    pub message: String,
-    pub time: String,
 }
 
 /// 展开了设置的插件的设置区页头。
@@ -117,8 +102,7 @@ impl PluginPanelView {
     /// 从 ViewModel 取插件管理面板的投影，取舍和旧视图 `manager_panel` 一致。
     pub(crate) fn project(model: &ShellViewModel) -> Self {
         let admin = &model.admin;
-        let filtered =
-            support::filtered_plugins(&admin.plugins, &admin.keyword, &admin.hook_executions);
+        let filtered = support::filtered_plugins(&admin.plugins, &admin.keyword);
         let notice = if !admin.action_error.is_empty() {
             Some((admin.action_error.clone(), true))
         } else if !admin.action_message.is_empty() {
@@ -260,18 +244,6 @@ impl PluginCardView {
             chips,
             dependencies,
             permissions: plugin.permissions.clone(),
-            hooks: plugin
-                .hooks
-                .iter()
-                .map(|hook| {
-                    format!(
-                        "{} · {}",
-                        hook.label.clone().unwrap_or_else(|| hook.action.clone()),
-                        hook.slot
-                    )
-                })
-                .collect(),
-            executions: project_executions(model, &plugin.plugin_id),
             enabled: plugin.enabled,
             can_delete: support::can_delete_plugin(plugin),
             settings_open: model.admin.active_settings_plugin_id.as_deref()
@@ -290,38 +262,6 @@ impl PluginGroupView {
     pub(crate) fn key(group: &PluginGroupView) -> String {
         group.category.clone()
     }
-}
-
-/// 最近三条执行记录。
-fn project_executions(model: &ShellViewModel, plugin_id: &str) -> Vec<ExecutionView> {
-    let records = model
-        .admin
-        .hook_executions
-        .iter()
-        .filter(|record| record.plugin_id == plugin_id)
-        .take(3)
-        .collect::<Vec<_>>();
-    let keys = super::style::unique_keys(records.iter().map(|record| record.execution_id.as_str()));
-    records
-        .into_iter()
-        .zip(keys)
-        .map(|(record, key)| ExecutionView {
-            key,
-            status: support::hook_status_label(&record.status),
-            tone: match record.status.as_str() {
-                "failed" => StatusTone::Danger,
-                "blocked" => StatusTone::Warning,
-                _ => StatusTone::Success,
-            },
-            title: record
-                .hook_label
-                .clone()
-                .unwrap_or_else(|| record.hook_action.clone()),
-            slot: record.hook_slot.clone(),
-            message: record.message.clone(),
-            time: support::hook_time_label(&record.started_at),
-        })
-        .collect()
 }
 
 /// 状态徽章的色调：错误或不可用危险色，降级警示色，未启用中性色，其余成功色。

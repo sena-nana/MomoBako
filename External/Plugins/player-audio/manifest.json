@@ -32,10 +32,6 @@
   "permissions": ["preview:read"],
   "requires": [],
   "optional": ["momobako.parser.audio"],
-  "hooks": [
-    { "slot": "playlist", "action": "player.audio.enqueue", "label": "加入播放列表" },
-    { "slot": "progress", "action": "player.audio.reportProgress", "label": "更新播放进度" }
-  ],
   "compat": {
     "sdkVersion": "1",
     "legacyPluginIds": []

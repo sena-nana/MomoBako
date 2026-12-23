@@ -30,13 +30,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "provider.musicbrainz.writeCandidates",
-      "label": "写入 MusicBrainz 候选"
-    }
-  ],
   "contributes": {
     "provider": {
       "action": "provider.searchCandidates",

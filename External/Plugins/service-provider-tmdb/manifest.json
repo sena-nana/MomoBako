@@ -26,13 +26,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "provider.tmdb.writeCandidates",
-      "label": "写入 TMDB 候选"
-    }
-  ],
   "contributes": {
     "provider": {
       "domain": "video",

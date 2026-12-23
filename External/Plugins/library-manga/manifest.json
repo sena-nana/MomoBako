@@ -33,18 +33,6 @@
     "momobako.parser.archive",
     "momobako.parser.image"
   ],
-  "hooks": [
-    {
-      "slot": "progress",
-      "action": "library.manga.trackReadProgress",
-      "label": "记录阅读进度"
-    },
-    {
-      "slot": "batchOrganize",
-      "action": "library.manga.suggestVolumeLayout",
-      "label": "生成漫画整理候选"
-    }
-  ],
   "contributes": {
     "libraryKind": {
       "id": "manga",

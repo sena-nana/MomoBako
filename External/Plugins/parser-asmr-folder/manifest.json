@@ -38,13 +38,6 @@
   "optional": [
     "momobako.parser.audio"
   ],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "parser.asmrFolder.writeMetadataCandidates",
-      "label": "写入 ASMR 目录解析候选"
-    }
-  ],
   "contributes": {
     "apiTests": [
       {

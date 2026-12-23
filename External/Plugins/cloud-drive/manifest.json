@@ -17,7 +17,6 @@
   "permissions": ["network", "filesystem:read", "filesystem:write"],
   "requires": [],
   "optional": [],
-  "hooks": [],
   "contributes": {
     "source": {
       "operations": ["list", "read", "write", "move", "delete", "watch"],

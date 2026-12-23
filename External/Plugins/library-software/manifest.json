@@ -31,13 +31,6 @@
   "optional": [
     "momobako.parser.archive"
   ],
-  "hooks": [
-    {
-      "slot": "batchOrganize",
-      "action": "library.software.suggestVersionLayout",
-      "label": "生成软件整理候选"
-    }
-  ],
   "contributes": {
     "libraryKind": {
       "id": "software",

@@ -31,18 +31,6 @@
   "optional": [
     "momobako.parser.ebook"
   ],
-  "hooks": [
-    {
-      "slot": "progress",
-      "action": "library.ebook.trackReadProgress",
-      "label": "记录阅读进度"
-    },
-    {
-      "slot": "batchOrganize",
-      "action": "library.ebook.suggestAuthorLayout",
-      "label": "生成书籍整理候选"
-    }
-  ],
   "contributes": {
     "libraryKind": {
       "id": "ebook",

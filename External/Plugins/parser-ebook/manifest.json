@@ -29,13 +29,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "parser.ebook.writeMetadataCandidates",
-      "label": "写入电子书解析候选"
-    }
-  ],
   "contributes": {
     "parser": {
       "action": "metadata.candidates.batch",

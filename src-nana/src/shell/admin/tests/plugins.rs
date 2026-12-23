@@ -18,7 +18,6 @@ fn settings_bundle_is_all_or_nothing_and_success_clears_the_error() {
         &mut model,
         AdminMessage::SettingsBundleLoaded {
             plugins: Ok(vec![plugin("next", "system", "service", "service")]),
-            hooks: Ok(Vec::new()),
             api: Err("API 设计读取失败".into()),
             external: Ok(connection()),
         },
@@ -122,7 +121,6 @@ fn plugin_labels_follow_the_taxonomy() {
     manifest.requires = vec!["a".into(), "b".into()];
     assert_eq!(support::dependency_label(&manifest), "必需 2 / 可选 0");
     assert_eq!(support::dependency_status_label("missing"), "缺失");
-    assert_eq!(support::hook_status_label("blocked"), "已拦截");
     assert_eq!(support::plugin_status_label(&manifest), "已启用");
     manifest.degraded = true;
     assert_eq!(support::plugin_status_label(&manifest), "降级运行");

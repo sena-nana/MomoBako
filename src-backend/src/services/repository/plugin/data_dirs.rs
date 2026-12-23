@@ -39,7 +39,6 @@ pub(in super::super) fn broken_plugin_manifest(archive_path: &Path, error: &str)
         permissions: Vec::new(),
         requires: Vec::new(),
         optional: Vec::new(),
-        hooks: Vec::new(),
         compat: PluginCompat {
             sdk_version: PLUGIN_SDK_VERSION.to_string(),
             legacy_plugin_ids: Vec::new(),
@@ -104,119 +103,6 @@ pub(super) fn plugin_data_dir_name(plugin_id: &str) -> String {
     } else {
         slug
     }
-}
-
-pub(super) fn plugin_hook_executions_path(service_root: &Path) -> PathBuf {
-    service_root.join(PLUGIN_HOOK_EXECUTIONS_FILE_NAME)
-}
-
-pub(super) fn plugin_hook_execution_context(
-    service_root: &Path,
-    plugin_id: &str,
-    method: &str,
-) -> Option<(String, PluginHook)> {
-    let registry = plugin_catalog(service_root);
-    let normalized_plugin_id = registry.normalize_plugin_id(plugin_id);
-    let manifest = registry.resolved_manifest(&normalized_plugin_id)?;
-    manifest
-        .hooks
-        .iter()
-        .find(|hook| hook.action == method)
-        .cloned()
-        .map(|hook| (manifest.plugin_id, hook))
-}
-
-pub(super) fn plugin_hook_execution_target(payload: &serde_json::Value) -> serde_json::Value {
-    const TARGET_KEYS: [&str; 8] = [
-        "repoId",
-        "assetId",
-        "assetIds",
-        "path",
-        "paths",
-        "playlistId",
-        "query",
-        "id",
-    ];
-    let Some(object) = payload.as_object() else {
-        return serde_json::json!({});
-    };
-    let mut target = serde_json::Map::new();
-    for key in TARGET_KEYS {
-        if let Some(value) = object.get(key) {
-            target.insert(key.to_string(), value.clone());
-        }
-    }
-    serde_json::Value::Object(target)
-}
-
-pub(super) fn plugin_hook_execution_id(
-    plugin_id: &str,
-    hook_slot: &str,
-    hook_action: &str,
-    started_at: &str,
-) -> String {
-    format!(
-        "plugin-hook-{}",
-        hash_text_sha256(&format!(
-            "{plugin_id}\n{hook_slot}\n{hook_action}\n{started_at}"
-        ))
-    )
-}
-
-pub(super) fn is_plugin_call_blocked_error(error: &str) -> bool {
-    error.contains("plugin call blocked by dependency status")
-        || error.contains("plugin is disabled")
-        || error.contains("插件不可用")
-}
-
-pub(super) fn append_plugin_hook_execution_record(
-    service_root: &Path,
-    record: PluginHookExecutionRecord,
-) -> Result<(), String> {
-    fs::create_dir_all(service_root).map_err(io_error)?;
-    let raw = serde_json::to_string(&record).map_err(json_error)?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(plugin_hook_executions_path(service_root))
-        .map_err(io_error)?;
-    writeln!(file, "{raw}").map_err(io_error)
-}
-
-pub(super) fn load_plugin_hook_execution_records(
-    service_root: &Path,
-    plugin_id: Option<&str>,
-    limit: Option<usize>,
-) -> Result<Vec<PluginHookExecutionRecord>, String> {
-    let path = plugin_hook_executions_path(service_root);
-    if !path.is_file() {
-        return Ok(Vec::new());
-    }
-    let limit = limit.unwrap_or(50).clamp(1, 200);
-    let raw = fs::read_to_string(path).map_err(io_error)?;
-    let mut records = raw
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() {
-                return None;
-            }
-            serde_json::from_str::<PluginHookExecutionRecord>(line).ok()
-        })
-        .filter(|record| {
-            plugin_id
-                .map(|expected| record.plugin_id == expected)
-                .unwrap_or(true)
-        })
-        .collect::<Vec<_>>();
-    records.sort_by(|left, right| {
-        right
-            .started_at
-            .cmp(&left.started_at)
-            .then_with(|| right.execution_id.cmp(&left.execution_id))
-    });
-    records.truncate(limit);
-    Ok(records)
 }
 
 pub(in super::super) fn ensure_plugin_data_dir(

@@ -28,9 +28,6 @@
   "permissions": [],
   "requires": [],
   "optional": [],
-  "hooks": [
-    { "slot": "toolPage", "action": "tool.eagleImporter.open", "label": "打开 Eagle 导入" }
-  ],
   "compat": {
     "sdkVersion": "1",
     "legacyPluginIds": []

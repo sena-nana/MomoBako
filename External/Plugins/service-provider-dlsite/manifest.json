@@ -36,18 +36,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "provider.dlsite.writeCandidates",
-      "label": "写入 DLsite 候选"
-    },
-    {
-      "slot": "metadataMerge",
-      "action": "provider.dlsite.mergeCandidates",
-      "label": "合并 DLsite 候选"
-    }
-  ],
   "contributes": {
     "apiTests": [
       {

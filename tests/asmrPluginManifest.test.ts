@@ -7,7 +7,7 @@ function readManifest<T = Record<string, unknown>>(pluginDir: string): T {
 }
 
 describe("ASMR plugin contracts", () => {
-  it("declares Kikoeru-equivalent ASMR library fields, views and hooks", () => {
+  it("declares Kikoeru-equivalent ASMR library fields and views", () => {
     const manifest = readManifest<{
       pluginId: string;
       version: string;
@@ -15,7 +15,6 @@ describe("ASMR plugin contracts", () => {
       runtime: string;
       entry: Record<string, unknown>;
       optional: string[];
-      hooks: Array<{ slot: string; action: string }>;
       contributes: {
         libraryExtension: {
           libraryKind: string;
@@ -49,13 +48,6 @@ describe("ASMR plugin contracts", () => {
       "momobako.player.audio",
     ]));
     expect(manifest.optional).not.toEqual([]);
-    expect(manifest.hooks.map((hook) => hook.slot)).toEqual(expect.arrayContaining([
-      "playlist",
-      "progress",
-      "search",
-      "metadataMerge",
-      "batchOrganize",
-    ]));
     expect(manifest.contributes.libraryKind.recognition).toMatchObject({
       folderPattern: "(?i)RJ\\d{6,8}",
       duplicatePolicy: "candidate-warning",

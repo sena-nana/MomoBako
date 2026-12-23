@@ -30,13 +30,6 @@
   "optional": [
     "momobako.parser.image"
   ],
-  "hooks": [
-    {
-      "slot": "batchOrganize",
-      "action": "library.image.suggestDateLayout",
-      "label": "生成图片整理候选"
-    }
-  ],
   "contributes": {
     "libraryKind": {
       "id": "image",

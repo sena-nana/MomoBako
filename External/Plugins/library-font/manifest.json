@@ -30,13 +30,6 @@
   "optional": [
     "momobako.parser.font"
   ],
-  "hooks": [
-    {
-      "slot": "batchOrganize",
-      "action": "library.font.suggestFamilyLayout",
-      "label": "生成字体整理候选"
-    }
-  ],
   "contributes": {
     "libraryKind": {
       "id": "font",

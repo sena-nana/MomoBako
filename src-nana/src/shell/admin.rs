@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use crate::backend::services::repository::{
-    ApiDesignSnapshot, CacheSnapshot, PluginConfigSnapshot, PluginHookExecutionRecord,
-    PluginManifest, RepositoryAction, RepositorySummary, SystemLogRecord, SystemLogWriteRequest,
+    ApiDesignSnapshot, CacheSnapshot, PluginConfigSnapshot, PluginManifest, RepositoryAction,
+    RepositorySummary, SystemLogRecord, SystemLogWriteRequest,
 };
 use crate::backend::services::runtime::ExternalApiConnectionStatus;
 
@@ -119,13 +119,11 @@ pub enum AdminMessage {
         name: String,
         result: Result<String, String>,
     },
-    HooksLoaded(Result<Vec<PluginHookExecutionRecord>, String>),
     CacheLoaded(Result<CacheSnapshot, String>),
     ApiDesignLoaded(Result<ApiDesignSnapshot, String>),
-    /// 设置页一次读完的四份数据。任何一份失败，整批都不写入。资源库的缓存占用另走 [`Self::CacheLoaded`]。
+    /// 设置页一次读完的三份数据。任何一份失败，整批都不写入。资源库的缓存占用另走 [`Self::CacheLoaded`]。
     SettingsBundleLoaded {
         plugins: Result<Vec<PluginManifest>, String>,
-        hooks: Result<Vec<PluginHookExecutionRecord>, String>,
         api: Result<ApiDesignSnapshot, String>,
         external: Result<ExternalApiConnectionStatus, String>,
     },
@@ -460,7 +458,6 @@ pub struct AdminState {
     pub action_error: String,
     /// 设置页数据读取失败的原因。
     pub load_error: String,
-    pub hook_executions: Vec<PluginHookExecutionRecord>,
     pub managing: bool,
     pub loading_settings: bool,
     pending_notice: Option<String>,
@@ -546,7 +543,6 @@ impl Default for AdminState {
             action_message: String::new(),
             action_error: String::new(),
             load_error: String::new(),
-            hook_executions: Vec::new(),
             managing: false,
             loading_settings: false,
             pending_notice: None,
@@ -777,7 +773,7 @@ impl AdminState {
     }
 
     pub fn grouped_plugins(&self) -> Vec<(String, Vec<String>)> {
-        support::grouped_plugin_ids(&self.plugins, &self.keyword, &self.hook_executions)
+        support::grouped_plugin_ids(&self.plugins, &self.keyword)
     }
 }
 

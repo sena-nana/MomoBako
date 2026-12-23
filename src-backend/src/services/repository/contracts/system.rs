@@ -178,35 +178,6 @@ pub struct PluginCallRuntime {
     pub dependency_status: PluginDependencyStatus,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginHookExecutionRecord {
-    pub execution_id: String,
-    pub plugin_id: String,
-    pub hook_slot: String,
-    pub hook_action: String,
-    pub hook_label: Option<String>,
-    pub status: String,
-    pub message: String,
-    pub target: serde_json::Value,
-    pub started_at: String,
-    pub finished_at: String,
-    pub runtime: Option<PluginCallRuntime>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginHookExecutionListRequest {
-    pub plugin_id: Option<String>,
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginHookExecutionListResponse {
-    pub records: Vec<PluginHookExecutionRecord>,
-}
-
 #[derive(Debug)]
 pub(in super::super) struct PluginRuntimeCallResult {
     pub(in super::super) plugin_id: String,

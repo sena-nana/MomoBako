@@ -89,15 +89,15 @@
   - `pluginId`, `legacyPluginIds`, `name`, `version`, `type`, `kind`, `category`, `description`, `capabilities`, `enabled`
   - `sdk`: always `backend`
   - `runtime`: `native-dylib`, `process`, or `manifest-only`
-  - `entry`, `source`, `permissions`, `requires`, `optional`, `hooks`, `contributes`, `compat`, `status`
+  - `entry`, `source`, `permissions`, `requires`, `optional`, `contributes`, `compat`, `status`
 - Plugins never ship UI code. The removed frontend plugins (`sdk: "frontend"`, `runtime: "vue-module"`) are rejected when a package is read; the host draws previews, players, tool pages, settings forms and library panels natively from the manifest declarations (see [API 设计](./api-design.md) Plugin API).
 - `category` defines the plugin responsibility layer:
   - `source` provides repository IO such as list/read/write/move/delete/watch. Local filesystem, WebDAV and cloud drive are source plugins.
-  - `library-kind` declares content semantics, metadata fields, search facets, default views, organization rules and core host hooks for resource types such as audio, ASMR, anime, manga, fonts and software.
+  - `library-kind` declares content semantics, metadata fields, search facets, default views and organization rules for resource types such as audio, ASMR, anime, manga, fonts and software.
   - `parser` declares file or container metadata extraction outputs by extension/MIME/probe result. Parser plugins only produce normalized candidates.
   - `preview` declares preview and playback capabilities, such as the playlist types the host plays. The host renders previews natively by file extension; library-kind plugins do not own preview rendering.
   - `service` provides shared external or background capabilities such as network search, metadata providers, download queues, OCR/ASR, vector search or filesystem watching.
-- Core-hosted capabilities such as playlist, PiP, progress, candidate queue, batch organize, download queue, metadata merge, rename/move execution, audit log and unified search are exposed through declarative `hooks`. Plugins contribute data and actions; core owns state, confirmation and dangerous writes.
+- Playlist, PiP, progress, metadata candidates, batch organize, download queue and search live in the core. Plugins contribute data through `contributes` (parsers, providers, organize templates, library kinds); core owns state, confirmation and dangerous writes. There is no hook dispatcher, and a `hooks` array in an older manifest is ignored.
 - Organizing files by template follows that split: library-kind plugins declare `contributes.libraryKind.organizeTemplates` as text, and core works out the preview, stores the plan, moves the files and takes them back. `services/repository/organize/` holds `template` (parsing and safe names), `preview`, `plan` (step order), `disk` (rename that never replaces), `store` and `execute` (running, resuming and undoing).
   - A step is recorded before it runs and settled together with the asset path, so after a crash the disk tells which of the two happened. `settle_interrupted_steps` runs before every sync for the same reason.
   - Asset ids are derived from the path a file is first seen at and stay with the file. When a new file appears at a path whose id has moved away, it gets another id; a deleted record in the way of a moved file is set aside under `.momo/displaced/` and put back when the place is free again.
@@ -147,5 +147,6 @@ Audio and video are decoded while they play (`src-nana/src/shell/player/stream.r
 - **Clock** (`clock.rs`): the number of samples the device has played is the master clock. Without an audio track or a device, and after the audio track ends, system time takes over from the current position.
 - **Sound** (`output.rs`, trait `AudioOutput`): WASAPI shared mode on Windows (`wasapi.rs`). A removed device or a changed default device closes the stream and opens a new one. Other platforms have no output, and test builds never open a device.
 - **Buffers** (`buffer.rs`): at most 2 s of audio, and 1 s or 128 MiB of video, whichever is reached first. Every seek starts a new generation and clears the buffers; results of an older seek are dropped.
+- **Letting go of files** (`player/yield_files.rs`): an open file cannot be renamed or moved on Windows. Before a rename, move, delete or organize that touches the current item (or a folder above it) is sent, the player pauses, remembers the position and closes the session, waiting at most 300 ms. When the change succeeds the queue follows the new path, and Play continues from the same position.
 - **Pictures**: the frame that is due goes to the host texture slot `file-preview`, reusing the texture while the size stays the same, and is shown with NanaUI's `Video`.
 - **Fallback**: when a session cannot be opened, the old path reads and decodes the whole file into memory (`wav_player.rs`, `inspect/support/video_preview.rs`), with its limits and error messages. It is deleted once [the Windows acceptance list](./nana-streaming-acceptance.md) passes.

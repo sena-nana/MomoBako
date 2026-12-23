@@ -42,11 +42,6 @@
   "permissions": ["preview:read"],
   "requires": [],
   "optional": ["momobako.parser.image", "momobako.parser.video"],
-  "hooks": [
-    { "slot": "playlist", "action": "preview.media.enqueue", "label": "加入播放列表" },
-    { "slot": "pip", "action": "preview.media.openPip", "label": "画中画" },
-    { "slot": "progress", "action": "preview.media.reportProgress", "label": "更新播放进度" }
-  ],
   "compat": {
     "sdkVersion": "1",
     "legacyPluginIds": ["builtin.media-preview"]

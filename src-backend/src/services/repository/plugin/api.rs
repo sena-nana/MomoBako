@@ -33,47 +33,11 @@ pub(in super::super) fn call_plugin(
         );
         object.insert("config".to_string(), repository.backend_record.config);
     }
-    let hook_context =
-        plugin_hook_execution_context(&state.root, &request.plugin_id, &request.method);
-    let started_at = now_rfc3339();
-    let target = plugin_hook_execution_target(&payload);
-    let response =
-        plugin_catalog(&state.root).call_with_runtime(&request.plugin_id, &request.method, payload);
-    if let Some((plugin_id, hook)) = hook_context {
-        let (status, message, runtime) = match &response {
-            Ok(result) => (
-                "success".to_string(),
-                "插件 Hook 已执行。".to_string(),
-                result.runtime.clone(),
-            ),
-            Err(error) if is_plugin_call_blocked_error(error) => {
-                ("blocked".to_string(), error.clone(), None)
-            }
-            Err(error) => ("failed".to_string(), error.clone(), None),
-        };
-        append_plugin_hook_execution_record(
-            &state.root,
-            PluginHookExecutionRecord {
-                execution_id: plugin_hook_execution_id(
-                    &plugin_id,
-                    &hook.slot,
-                    &hook.action,
-                    &started_at,
-                ),
-                plugin_id,
-                hook_slot: hook.slot,
-                hook_action: hook.action,
-                hook_label: hook.label,
-                status,
-                message,
-                target,
-                started_at,
-                finished_at: now_rfc3339(),
-                runtime,
-            },
-        )?;
-    }
-    let response = response?;
+    let response = plugin_catalog(&state.root).call_with_runtime(
+        &request.plugin_id,
+        &request.method,
+        payload,
+    )?;
     Ok(PluginCallResult {
         plugin_id: response.plugin_id,
         method: request.method,
@@ -139,25 +103,6 @@ pub(in super::super) fn list_plugins(
 ) -> Result<Vec<PluginManifest>, String> {
     state.ensure_initialized()?;
     Ok(default_plugins(&state.root))
-}
-
-pub(in super::super) fn list_plugin_hook_executions(
-    state: &RepositoryState,
-    request: PluginHookExecutionListRequest,
-) -> Result<PluginHookExecutionListResponse, String> {
-    state.ensure_initialized()?;
-    let registry = plugin_catalog(&state.root);
-    let plugin_id = request
-        .plugin_id
-        .as_deref()
-        .map(|value| registry.normalize_plugin_id(value));
-    Ok(PluginHookExecutionListResponse {
-        records: load_plugin_hook_execution_records(
-            &state.root,
-            plugin_id.as_deref(),
-            request.limit,
-        )?,
-    })
 }
 
 pub(in super::super) fn set_plugin_enabled(

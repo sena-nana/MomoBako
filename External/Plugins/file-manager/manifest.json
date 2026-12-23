@@ -28,9 +28,6 @@
   "permissions": [],
   "requires": [],
   "optional": [],
-  "hooks": [
-    { "slot": "toolPage", "action": "tool.fileManager.open", "label": "打开文件导入" }
-  ],
   "compat": {
     "sdkVersion": "1",
     "legacyPluginIds": []

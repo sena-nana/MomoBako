@@ -140,10 +140,7 @@ fn seed_standard_test_plugins(service_root: &Path) {
                 "capabilities": ["preview", "playlist", "media"],
                 "sdk": "backend",
                 "runtime": "manifest-only",
-                "source": "builtin",
-                "hooks": [
-                    { "slot": "playlist", "action": "preview.media.enqueue", "label": "加入播放列表" }
-                ]
+                "source": "builtin"
             }),
         ),
     );

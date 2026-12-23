@@ -35,13 +35,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "provider.asmrOne.writeCandidates",
-      "label": "写入 ASMR One 候选"
-    }
-  ],
   "contributes": {
     "apiTests": [
       {

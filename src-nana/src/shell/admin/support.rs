@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::backend::services::repository::{
-    PlaylistPlayerContribution, PluginHookExecutionRecord, PluginManifest, RepositorySummary,
-    SystemLogRecord, TaskProgressSnapshot,
+    PlaylistPlayerContribution, PluginManifest, RepositorySummary, SystemLogRecord,
+    TaskProgressSnapshot,
 };
 use crate::settings;
 
@@ -21,7 +21,7 @@ use super::super::player::{
     resolve_player,
 };
 
-pub(crate) use super::time::{hook_time_label, log_time_label, now_iso8601};
+pub(crate) use super::time::{log_time_label, now_iso8601};
 
 mod audio;
 mod logs;

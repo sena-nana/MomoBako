@@ -350,8 +350,6 @@ pub struct PluginManifest {
     pub requires: Vec<String>,
     #[serde(default)]
     pub optional: Vec<String>,
-    #[serde(default)]
-    pub hooks: Vec<PluginHook>,
     pub compat: PluginCompat,
     pub status: String,
     #[serde(default)]
@@ -400,17 +398,6 @@ pub struct PluginDependencyState {
     pub status: String,
     pub enabled: bool,
     pub available: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginHook {
-    pub slot: String,
-    pub action: String,
-    #[serde(default)]
-    pub label: Option<String>,
-    #[serde(default)]
-    pub requires: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

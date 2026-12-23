@@ -537,7 +537,8 @@ fn plugin_manifest_infers_category_for_legacy_kind() {
             "sdkVersion": "1",
             "legacyPluginIds": []
           },
-          "status": "ready"
+          "status": "ready",
+          "hooks": [{ "slot": "playlist", "action": "legacy.enqueue" }]
         }"#,
     )
     .expect("legacy manifest should parse");
@@ -546,7 +547,6 @@ fn plugin_manifest_infers_category_for_legacy_kind() {
     assert!(is_repository_backend_plugin(&manifest));
     assert!(manifest.requires.is_empty());
     assert!(manifest.optional.is_empty());
-    assert!(manifest.hooks.is_empty());
     assert!(manifest.contributes.is_object());
 }
 

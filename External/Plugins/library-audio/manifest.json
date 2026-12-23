@@ -33,23 +33,6 @@
     "momobako.parser.audio",
     "momobako.service.provider.musicbrainz"
   ],
-  "hooks": [
-    {
-      "slot": "playlist",
-      "action": "library.audio.enqueueSelection",
-      "label": "加入播放列表"
-    },
-    {
-      "slot": "progress",
-      "action": "library.audio.trackListeningProgress",
-      "label": "记录收听进度"
-    },
-    {
-      "slot": "batchOrganize",
-      "action": "library.audio.suggestAlbumLayout",
-      "label": "生成专辑整理候选"
-    }
-  ],
   "contributes": {
     "libraryKind": {
       "id": "audio",

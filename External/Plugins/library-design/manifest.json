@@ -31,13 +31,6 @@
     "momobako.parser.image",
     "momobako.parser.font"
   ],
-  "hooks": [
-    {
-      "slot": "batchOrganize",
-      "action": "library.design.suggestProjectLayout",
-      "label": "生成设计资源整理候选"
-    }
-  ],
   "contributes": {
     "libraryKind": {
       "id": "design",

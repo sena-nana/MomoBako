@@ -17,9 +17,6 @@
   "permissions": ["filesystem:read"],
   "requires": [],
   "optional": [],
-  "hooks": [
-    { "slot": "search", "action": "service.vector.search", "label": "语义搜索" }
-  ],
   "contributes": {
     "service": {
       "type": "semantic-search",

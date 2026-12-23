@@ -24,18 +24,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "search",
-      "action": "service.networkSearch.query",
-      "label": "联网搜索"
-    },
-    {
-      "slot": "candidateQueue",
-      "action": "service.networkSearch.writeCandidates",
-      "label": "写入联网候选"
-    }
-  ],
   "contributes": {
     "service": {
       "type": "network-search",
