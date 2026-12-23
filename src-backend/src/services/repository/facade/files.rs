@@ -221,4 +221,37 @@ impl RepositoryState {
     ) -> Result<MetadataBatchResponse, String> {
         revision::undo_metadata_batch(self, request)
     }
+
+    /// 按模板算出每个文件的新位置，不移动。
+    pub fn preview_organize(
+        &self,
+        request: OrganizePreviewRequest,
+    ) -> Result<OrganizePreviewResponse, String> {
+        organize::preview_organize(self, request)
+    }
+
+    /// 按用户确认的预览移动文件。
+    pub(crate) fn run_organize(
+        &self,
+        request: OrganizeRunRequest,
+        cancellation: &dyn CancellationCheck,
+        emit: &mut dyn FnMut(OrganizeProgress) -> Result<(), String>,
+    ) -> Result<OrganizeResult, String> {
+        organize::run_organize(self, request, cancellation, emit)
+    }
+
+    /// 继续或退回一份存着的整理计划。
+    pub(crate) fn run_organize_plan(
+        &self,
+        request: OrganizePlanRequest,
+        cancellation: &dyn CancellationCheck,
+        emit: &mut dyn FnMut(OrganizeProgress) -> Result<(), String>,
+    ) -> Result<OrganizeResult, String> {
+        organize::run_organize_plan(self, request, cancellation, emit)
+    }
+
+    /// 列出整理计划，新的在前。
+    pub fn list_organize_plans(&self, repo_id: &str) -> Result<Vec<OrganizePlanSummary>, String> {
+        organize::list_organize_plans(self, repo_id)
+    }
 }

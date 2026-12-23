@@ -25,6 +25,9 @@ mutsuki-plugin-host = { git = "https://github.com/sena-nana/Mutsuki.git", rev = 
 tokio = { version = "1", features = ["rt", "sync"] }
 toml = "0.8"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 
 [dev-dependencies]

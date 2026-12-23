@@ -9,6 +9,7 @@ pub(super) fn sync_repository_changed_paths(
     changed_paths: &std::collections::BTreeSet<String>,
 ) -> Result<SyncResult, rusqlite::Error> {
     let repo_root = PathBuf::from(&repo.summary.path);
+    organize::settle_interrupted_steps(tx, repo).map_err(sync_sql_error)?;
     let mut files = Vec::new();
     let mut existing_paths = std::collections::BTreeSet::new();
     let mut visited_directories = std::collections::BTreeSet::new();
@@ -258,7 +259,7 @@ fn collect_directory_records_for_path(
     Ok(())
 }
 
-fn upsert_changed_directory_records(
+pub(super) fn upsert_changed_directory_records(
     tx: &Transaction<'_>,
     repo_root: &Path,
     repo_id: &str,

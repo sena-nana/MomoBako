@@ -244,7 +244,7 @@ fn spawn_executor(
     thread::spawn(move || {
         let task = Task::new("issue-11-cancellation", protocol_id, payload);
         let mut events = Vec::new();
-        let result = RepositoryTaskExecutor::new(&runtime, cancellation.as_ref())
+        let result = RepositoryTaskExecutor::new(&runtime, cancellation.as_ref(), &|_| {})
             .execute(&task, &mut events);
         (result, events)
     })

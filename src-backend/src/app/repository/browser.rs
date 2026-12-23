@@ -2,8 +2,9 @@
 
 use crate::services::repository::{
     FileBatchRenameRequest, FileBatchRenameResponse, FileBrowserRequest, FileBrowserSnapshot,
-    FileCreateRequest, FileRenameRequest, RepositoryTreeSnapshot, ThumbnailRequest,
-    ThumbnailResponse, TrashMutationRequest,
+    FileCreateRequest, FileRenameRequest, OrganizePlanSummary, OrganizePreviewRequest,
+    OrganizePreviewResponse, RepositoryTreeSnapshot, ThumbnailRequest, ThumbnailResponse,
+    TrashMutationRequest,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -53,6 +54,21 @@ impl FileBrowserService {
     ) -> Result<FileBatchRenameResponse, String> {
         self.runtime
             .write(move |state| state.rename_entries(request))
+    }
+
+    /// 按模板算出每个文件的新位置，不移动。执行走任务协议 `OrganizeRun`。
+    pub fn preview_organize(
+        &self,
+        request: OrganizePreviewRequest,
+    ) -> Result<OrganizePreviewResponse, String> {
+        self.runtime
+            .read(move |state| state.preview_organize(request))
+    }
+
+    /// 列出整理计划，新的在前；没做完的要问用户继续还是退回。
+    pub fn list_organize_plans(&self, repo_id: String) -> Result<Vec<OrganizePlanSummary>, String> {
+        self.runtime
+            .read(move |state| state.list_organize_plans(&repo_id))
     }
 
     pub fn mutate_trash(

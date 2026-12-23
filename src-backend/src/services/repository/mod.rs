@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest as Sha1Digest, Sha1};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     ffi::OsString,
     fs::{self, File, OpenOptions},
     hash::{Hash, Hasher},
@@ -42,6 +42,7 @@ mod importing;
 #[cfg(test)]
 mod internal_tests;
 mod management;
+mod organize;
 mod pathing;
 mod playback;
 mod playlist;
@@ -122,7 +123,10 @@ use self::storage::*;
 use self::sync_defaults::*;
 use self::sync_engine::*;
 use self::sync_hardlink::*;
-use self::sync_incremental::sync_repository_changed_paths as sync_repository_changed_paths_incremental;
+use self::sync_incremental::{
+    sync_repository_changed_paths as sync_repository_changed_paths_incremental,
+    upsert_changed_directory_records,
+};
 use self::sync_metadata::*;
 #[cfg(test)]
 pub(crate) use self::test_plugin::{

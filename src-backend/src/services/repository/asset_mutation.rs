@@ -2,6 +2,55 @@
 
 use super::*;
 
+/// 让出来的旧素材记录放在哪。`.momo` 里的路径不会被当成资源库的文件。
+const DISPLACED_PREFIX: &str = ".momo/displaced/";
+
+/// 文件要搬进 `target_path`：那里可能还留着以前删掉的文件的记录，路径不能重复，先把旧记录挪开。
+/// 旧记录不删，标签和历史还在，等位置空出来再放回去（见 [`restore_displaced_record`]）。
+fn displace_record_at(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    target_path: &str,
+) -> Result<(), rusqlite::Error> {
+    tx.execute(
+        r#"
+        UPDATE assets
+        SET path = ?3 || asset_id || '/' || path, status = 'deleted'
+        WHERE repo_id = ?1 AND path = ?2
+        "#,
+        params![repo_id, target_path, DISPLACED_PREFIX],
+    )?;
+    tx.execute(
+        "DELETE FROM entry_thumbnails WHERE repo_id = ?1 AND path = ?2 AND kind = 'file'",
+        params![repo_id, target_path],
+    )?;
+    Ok(())
+}
+
+/// 文件离开了 `path`：以前从这里挪开的记录放回来，最近的一条优先。
+fn restore_displaced_record(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    path: &str,
+) -> Result<(), rusqlite::Error> {
+    // 写成区间才能用上路径索引，不然每移一个文件都要扫全表。
+    tx.execute(
+        r#"
+        UPDATE assets
+        SET path = ?2
+        WHERE asset_id = (
+          SELECT asset_id FROM assets
+          WHERE repo_id = ?1 AND path >= ?3 AND path < ?4 AND status = 'deleted'
+            AND path = ?3 || asset_id || '/' || ?2
+          ORDER BY updated_at DESC LIMIT 1
+        )
+        "#,
+        params![repo_id, path, DISPLACED_PREFIX, ".momo/displaced0"],
+    )?;
+    Ok(())
+}
+
+/// 文件改名或换位置以后，把它的素材记录、缩略图、硬链接关联和待确认的硬链接都换到新路径。
 pub(super) fn rename_file_asset_record(
     tx: &Transaction<'_>,
     repo_id: &str,
@@ -11,7 +60,16 @@ pub(super) fn rename_file_asset_record(
     new_extension: &str,
     modified_at: &str,
 ) -> Result<(), rusqlite::Error> {
-    let updated = tx.execute(
+    let known = tx
+        .prepare_cached("SELECT 1 FROM assets WHERE repo_id = ?1 AND path = ?2")?
+        .exists(params![repo_id, source_path])?;
+    if !known {
+        return Ok(());
+    }
+    if source_path != target_path {
+        displace_record_at(tx, repo_id, target_path)?;
+    }
+    tx.execute(
         r#"
         UPDATE assets
         SET path = ?3, filename = ?4, extension = ?5, modified_at = ?6, updated_at = ?6
@@ -27,8 +85,24 @@ pub(super) fn rename_file_asset_record(
         ],
     )?;
 
-    if updated == 0 {
-        return Ok(());
+    tx.execute(
+        r#"
+        UPDATE entry_thumbnails SET path = ?3
+        WHERE repo_id = ?1 AND path = ?2 AND kind = 'file'
+        "#,
+        params![repo_id, source_path, target_path],
+    )?;
+    tx.execute(
+        r#"
+        UPDATE hardlink_candidates
+        SET new_path = CASE new_path WHEN ?2 THEN ?3 ELSE new_path END,
+            existing_path = CASE existing_path WHEN ?2 THEN ?3 ELSE existing_path END
+        WHERE repo_id = ?1 AND (new_path = ?2 OR existing_path = ?2)
+        "#,
+        params![repo_id, source_path, target_path],
+    )?;
+    if source_path != target_path {
+        restore_displaced_record(tx, repo_id, source_path)?;
     }
 
     tx.execute(
