@@ -220,7 +220,11 @@ fn render_case(
     {
         return Err("missing MomoBako accessibility root".into());
     }
-    let labels = scene_labels(scene_id, &page);
+    let labels = match scene_id {
+        // 窄窗口的列表只留名称和大小两列。
+        "files-list-music" if viewport.width < 1200 => &["夜航.mp3", "名称", "大小"],
+        _ => scene_labels(scene_id, &page),
+    };
     assert_scene_drawn(&accessibility, labels, scene_values(scene_id))?;
     if scene_id == "unsaved-edit" {
         assert_no_unsaved_stamp(&accessibility)?;
@@ -303,6 +307,7 @@ fn root_listing(model: &ShellViewModel, entries: Vec<FileBrowserEntry>) -> Shell
         loaded_count: entries.len(),
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: None,
         tree: None,
         entries,
@@ -567,6 +572,8 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "files-selected-metadata" => &["封面候选，等待确认配色。", "https://example.com/cover"],
         // 右键菜单开在 cover.png 上，带复制和重命名。
         "live-menu" => &["复制到…", "重命名"],
+        // 选中一个文件以后打开的命令面板。
+        "command-palette" => &["命令面板"],
         "copy-dialog" => &["复制到文件夹", "目标目录"],
         // 单击 cover.png 后打开重命名：标题、字段和按钮，草稿仍是原来的文件名。
         "rename-dialog" => &["重命名文件", "新名称", "取消", "保存"],
@@ -651,7 +658,10 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         // 没有视频播放插件：播放条第二行写原因。
         "preview-no-player" => &["没有可用于播放此媒体的插件", "未选择播放内容"],
         // Shift 选出一段再 Ctrl 加一项：详情写多选摘要。
-        "files-multi-select" => &["4 个项目", "4 个文件"],
+        "rename-batch-dialog" => &["批量重命名", "名称模板", "2 个名称不能用"],
+        "files-multi-select" => &["4 个项目", "4 个文件", "批量编辑 4 个文件"],
+        "files-list-music" => &["艺术家", "山谷合唱团", "专辑"],
+        "files-history" => &["修改历史", "3 次", "修改 评分"],
         // 侧栏点回收站。夹具摘要里回收站是 0，目录读回来是空列表，不编已删除文件。
         "trash" => &[
             "回收站",
@@ -659,56 +669,46 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
             "清空回收站",
             "选择一个文件或文件夹",
             "在中间列表中选择目标，然后可执行还原或彻底删除。",
-            "未选择播放内容",
         ],
         // 侧栏点未分类。摘要里只有根目录的 cover.png 对得上，不编别的文件。
         "uncategorized" => &[
-            "分类视图",
             "未分类共 1 项。",
             "cover.png",
             "文件管理",
             "选择一个文件或文件夹",
             "在中间列表中选择目标查看详情。",
-            "未选择播放内容",
         ],
         // 两个夹具文件都没有标签。
         "untagged" => &[
-            "分类视图",
             "未标签共 2 项。",
             "cover.png",
             "page.pdf",
             "文件管理",
             "选择一个文件或文件夹",
-            "未选择播放内容",
         ],
-        // 夹具没有访问时间：列表是空的，仍是文件浏览面板，播放条留在下面。
+        // 夹具没有访问时间：列表是空的，仍是文件浏览面板。
         "recent" => &[
-            "分类视图",
             "按最近访问时间排序，共 0 项。",
             "清空记录",
             "文件管理",
             "选择一个文件或文件夹",
             "在中间列表中选择目标查看详情。",
-            "未选择播放内容",
         ],
         // 夹具没有导入动作：切到动作面板再答空列表。只写页头和空状态，不编动作名或运行结果。
         "repository-actions" => &["仓库动作", "动作", "0 项", "当前仓库没有导入动作。"],
         // 进入夹具目录 assets：面包屑停在这一层，列表只有树里的子文件夹 covers。
-        // 右侧是目录摘要，不是「选择一个文件」。播放条仍在文件浏览面板下面。
+        // 右侧是目录摘要，不是「选择一个文件」。
         "assets-directory" => &[
-            "当前目录",
             "根目录",
             "assets",
             "covers",
             "直属文件",
             "直属子文件夹",
             "当前视图总条目",
-            "未选择播放内容",
         ],
         // 进入夹具目录 covers：这一层没有子项。面包屑是根目录 / assets / covers，
-        // 列表不编文件；右侧仍是目录摘要，计数是 0。播放条留在下面。
+        // 列表不编文件；右侧仍是目录摘要，计数是 0。
         "covers-directory" => &[
-            "当前目录",
             "根目录",
             "assets",
             "covers",
@@ -717,16 +717,13 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
             "直属子文件夹",
             "当前视图总条目",
             "0",
-            "未选择播放内容",
         ],
         // 夹具没有智能文件夹：打开后的结果页列表是空的，不写命中数。空文案是只读虚拟视图的详情。
         "smart-folder" => &[
-            "分类视图",
             "智能文件夹",
             "选择一个文件或文件夹",
             "在中间列表中选择目标查看详情。",
             "还没有智能文件夹。",
-            "未选择播放内容",
         ],
         // 来源登录过期：单曲右键菜单里的来源动作禁用，后面一行写原因。
         "source-menu-unavailable" => &[
@@ -770,7 +767,7 @@ fn page_labels(page: &ShellPage) -> &'static [&'static str] {
         ShellPage::Loading => &["扫描资源库文件"],
         ShellPage::EmptyRepository => &["还没有可用资源库"],
         ShellPage::Error => &["加载失败"],
-        ShellPage::FileList => &["当前目录"],
+        ShellPage::FileList => &["根目录"],
         ShellPage::SelectedFile => &["文件预览"],
         ShellPage::Playlists => &["选择一个播放集"],
         ShellPage::PluginSettings => &["文件系统与插件"],

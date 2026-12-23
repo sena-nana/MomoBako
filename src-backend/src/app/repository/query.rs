@@ -1,8 +1,10 @@
 //! Read-heavy repository orchestration for snapshots, search, metadata, and file preview.
 
 use crate::services::repository::{
-    AssetDetail, CacheSnapshot, FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest,
-    MetadataUpdateResponse, RepositorySnapshot, RepositorySummary, SearchRequest, SearchResponse,
+    AssetDetail, CacheSnapshot, FilePreviewSourceResponse, FileReadRequest, MetadataBatchRequest,
+    MetadataBatchResponse, MetadataBatchUndoRequest, MetadataCandidatesRequest,
+    MetadataUpdateRequest, MetadataUpdateResponse, RepositorySnapshot, RepositorySummary,
+    SearchRequest, SearchResponse,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -44,6 +46,37 @@ impl RepositoryQueryService {
     ) -> Result<MetadataUpdateResponse, String> {
         self.runtime
             .write(move |state| state.update_asset_metadata(request))
+    }
+
+    /// 给一批素材加减标签、设评分。
+    pub fn update_metadata_batch(
+        &self,
+        request: MetadataBatchRequest,
+    ) -> Result<MetadataBatchResponse, String> {
+        self.runtime
+            .write(move |state| state.update_metadata_batch(request))
+    }
+
+    /// 请解析器从本地文件里读元数据候选，存进各素材等用户确认。读文件时不占写锁。
+    pub fn collect_metadata_candidates(
+        &self,
+        request: MetadataCandidatesRequest,
+    ) -> Result<MetadataBatchResponse, String> {
+        let reading = request.clone();
+        let parsed = self
+            .runtime
+            .read(move |state| state.read_metadata_candidates(&reading))?;
+        self.runtime
+            .write(move |state| state.store_metadata_candidates(request, parsed))
+    }
+
+    /// 撤销一次批量编辑。
+    pub fn undo_metadata_batch(
+        &self,
+        request: MetadataBatchUndoRequest,
+    ) -> Result<MetadataBatchResponse, String> {
+        self.runtime
+            .write(move |state| state.undo_metadata_batch(request))
     }
 
     pub fn read_file(&self, request: FileReadRequest) -> Result<Vec<u8>, String> {

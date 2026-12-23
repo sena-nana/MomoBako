@@ -232,8 +232,8 @@ pub(crate) fn publish_preview(
     let wanted = crate::shell::wants_preview_texture(&app.shell);
     let (true, Some(token), Some(pixels)) = (
         wanted,
-        app.shell.preview_token.clone(),
-        app.shell.preview_pixels.as_ref(),
+        app.shell.inspect.preview_token.clone(),
+        app.shell.inspect.preview_pixels.as_ref(),
     ) else {
         app.preview_gpu = None;
         window.textures.remove("file-preview");

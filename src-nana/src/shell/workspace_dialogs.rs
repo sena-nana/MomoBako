@@ -10,7 +10,7 @@ use crate::theme_map::tiers;
 use nana_ui_core::SpacingStep;
 use std::sync::Arc;
 
-use nana_ui::icons_tabler::{ARCHIVE, COPY, FOLDER_OPEN, PENCIL};
+use nana_ui::icons_tabler::{ARCHIVE, COPY, FILE_PLUS, FOLDER_OPEN, PENCIL};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, fields, signal, widget};
 use nana_ui::runtime::{LengthSpec, RadiusTier, SemanticColorRole, Stack};
 use nana_ui::{ButtonKind, DialogSize, Icon};
@@ -24,6 +24,7 @@ use super::view_part_overlay::session::{Draft, Projected};
 use super::{ShellMessage, ShellViewModel};
 
 mod export;
+mod rename;
 pub(super) use export::export_dialog;
 
 fn file_message(message: FilesMessage) -> ShellMessage {
@@ -65,6 +66,10 @@ fn name_draft(files: &FilesState) -> &str {
     &files.name_draft
 }
 
+fn create_name(files: &FilesState) -> &str {
+    &files.create_name
+}
+
 fn target_draft(files: &FilesState) -> &str {
     &files.target_draft
 }
@@ -92,6 +97,15 @@ fn text_dialog_spec(dialog: FileDialog) -> Option<TextDialog> {
         draft,
     };
     Some(match dialog {
+        FileDialog::CreateFile => spec(
+            Title::Fixed("新建文件"),
+            RENAME_DIALOG,
+            FILE_PLUS,
+            "文件名",
+            "例如 note.txt",
+            "新建",
+            create_name,
+        ),
         FileDialog::Rename => spec(
             Title::Fixed("重命名文件"),
             RENAME_DIALOG,
@@ -137,7 +151,7 @@ fn text_dialog_spec(dialog: FileDialog) -> Option<TextDialog> {
             "导入",
             import_draft,
         ),
-        FileDialog::Hardlink | FileDialog::Closed => return None,
+        FileDialog::Hardlink | FileDialog::RenameBatch | FileDialog::Closed => return None,
     })
 }
 
@@ -171,6 +185,7 @@ impl TextDialogView {
 pub(super) fn file_dialog(model: &ShellViewModel) -> Option<AnyView> {
     match model.files.dialog {
         FileDialog::Hardlink => hardlink_dialog(model),
+        FileDialog::RenameBatch => rename::rename_dialog(model),
         dialog => text_dialog(model, dialog),
     }
 }

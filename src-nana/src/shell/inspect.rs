@@ -19,6 +19,8 @@ pub(crate) use bridge::orbit_drag;
 pub(super) use bridge::rgba_png_data_url;
 
 mod draft;
+pub(super) mod history;
+pub use history::HistoryStep;
 mod preview_state;
 
 /// 元数据编辑器自己画的通用字段，覆盖 `docs/api-design.md` 的
@@ -50,9 +52,14 @@ const EDITABLE_METADATA: &[&str] = &["rating", "comment", "note", "link", "tagGr
 /// 标题是文件名，类型是扩展名，主色是调色板第一色，收藏是 Eagle 的旧标记。插件补全仍可写入，只是不另起一行。
 const SEEDED_METADATA: &[&str] = &["title", "type", "favorite", "color"];
 
+/// 「补全候选」自己画的键，不当普通字段列出原始 JSON。
+const CANDIDATE_METADATA: &[&str] = &["providerCandidates", "asmrProviderCandidates"];
+
 /// 元数据区自定义行跳过的保留字段：编辑器自己画的通用字段，加上后端种下的系统字段。
 pub(super) fn is_reserved_metadata(key: &str) -> bool {
-    EDITOR_METADATA.contains(&key) || SEEDED_METADATA.contains(&key)
+    EDITOR_METADATA.contains(&key)
+        || SEEDED_METADATA.contains(&key)
+        || CANDIDATE_METADATA.contains(&key)
 }
 
 /// 预览分派结果。`Native` 是内置的压缩包、PDF、文档和模型视图（`native_preview::builtin_view`）。
@@ -162,6 +169,12 @@ pub enum InspectEffect {
         expected_version: i64,
         metadata: BTreeMap<String, Value>,
     },
+    /// 在元数据的修改历史里退一步、进一步，或恢复到某一次。
+    StepHistory {
+        repo_id: String,
+        asset_id: String,
+        step: HistoryStep,
+    },
     LoadAsset {
         repo_id: String,
         asset_id: String,
@@ -190,6 +203,13 @@ pub enum InspectMessage {
     AddTag(String),
     RemoveTag(String),
     SaveMetadata,
+    /// 撤销、重做当前素材上一次元数据修改。结果走 [`Self::MetadataSaved`]。
+    UndoMetadata,
+    RedoMetadata,
+    /// 恢复到历史里的这一次修订。
+    RestoreRevision(String),
+    /// 展开或收起修改历史。
+    ToggleHistory,
     AdoptConflict,
     MetadataSaved(Result<(String, AssetDetail), String>),
     BodyLoaded {
@@ -311,6 +331,9 @@ pub(super) enum ArchiveFileNotice {
 
 #[derive(Clone, Debug)]
 pub struct InspectState {
+    /// 正在看的图片或视频画面：宿主纹理的记号，和还没上传（或离屏直接画）的像素。
+    pub(crate) preview_token: Option<String>,
+    pub(crate) preview_pixels: Option<super::PreviewPixels>,
     pub(super) kind: Option<PreviewKind>,
     pub(super) body: PreviewBody,
     pub(super) loading: bool,
@@ -331,6 +354,8 @@ pub struct InspectState {
     conflict_detail: Option<AssetDetail>,
     saving: bool,
     in_flight: Option<SaveInFlight>,
+    /// 修改历史，见 `inspect/history.rs`。
+    pub(super) history: history::History,
     pub(super) query: String,
     pub(super) filters: SearchFilters,
     /// 筛选栏草稿、仓库摘要候选和待打开的命中，见 `inspect_search`。
@@ -373,6 +398,8 @@ pub struct InspectState {
 impl Default for InspectState {
     fn default() -> Self {
         Self {
+            preview_token: None,
+            preview_pixels: None,
             kind: None,
             body: PreviewBody::Empty,
             loading: false,
@@ -391,6 +418,7 @@ impl Default for InspectState {
             conflict_detail: None,
             saving: false,
             in_flight: None,
+            history: history::History::default(),
             query: String::new(),
             filters: SearchFilters::default(),
             search_ui: search::SearchUi::default(),
@@ -499,6 +527,7 @@ impl InspectState {
 
     /// 选择新文件时清掉上一份预览和元数据草稿，等元数据到达后再分派。上一个文件没存的改动先写出去。
     pub(super) fn begin_selection(&mut self, path: &str) {
+        self.drop_frame();
         self.flush_pending_metadata();
         self.reset_draft();
         self.palette.clear();
@@ -527,6 +556,7 @@ impl InspectState {
 
     /// 不再看任何文件（回到目录、换仓库、打开搜索结果之前）。等着自动保存的改动先写出去，不随预览一起丢掉。
     pub(super) fn clear(&mut self) {
+        self.drop_frame();
         self.flush_pending_metadata();
         self.reset_draft();
         self.generation += 1;
@@ -562,6 +592,12 @@ impl InspectState {
         Some((self.virtual_asset, self.local_absolute_path.clone()))
     }
 
+    /// 放掉正在看的画面，宿主随后卸掉纹理。
+    pub(super) fn drop_frame(&mut self) {
+        self.preview_token = None;
+        self.preview_pixels = None;
+    }
+
     /// 草稿和基线回到空白，冲突一起清掉：它们属于上一个素材，不能留到下一个素材的编辑器里。
     /// 先调 [`Self::flush_pending_metadata`]；还剩没写出的改动（上一次保存还没回来时补进来的）只能丢下，记日志。
     fn reset_draft(&mut self) {
@@ -577,6 +613,7 @@ impl InspectState {
         }
         self.baseline = MetadataDraft::default();
         self.draft = MetadataDraft::default();
+        self.history.clear();
         self.conflict.clear();
         self.conflict_detail = None;
     }
@@ -611,6 +648,10 @@ impl InspectState {
             InspectMessage::SaveMetadata => {
                 self.save_metadata();
             }
+            InspectMessage::UndoMetadata => self.step_history(HistoryStep::Undo),
+            InspectMessage::RedoMetadata => self.step_history(HistoryStep::Redo),
+            InspectMessage::RestoreRevision(id) => self.step_history(HistoryStep::Restore(id)),
+            InspectMessage::ToggleHistory => self.history.open = !self.history.open,
             InspectMessage::AdoptConflict => self.adopt_conflict(),
             InspectMessage::MetadataSaved(result) => {
                 // `error` 归约完以后由状态区报成「保存元数据失败」，先清掉预览留下的失败，免得冒充这次保存的原因。
@@ -702,14 +743,8 @@ pub(crate) fn sync_preview_frame(model: &mut ShellViewModel) {
 
 mod refresh_asset;
 
-pub(super) fn reduce_message(
-    model: &mut ShellViewModel,
-    message: super::ShellMessage,
-) -> Option<super::ShellMessage> {
-    search::observe(model, &message);
-    let super::ShellMessage::Inspect(message) = message else {
-        return Some(message);
-    };
+/// 预览、元数据和搜索消息的归约。
+pub(super) fn reduce(model: &mut ShellViewModel, message: InspectMessage) {
     let writable = model
         .workspace
         .active_repository()
@@ -756,7 +791,6 @@ pub(super) fn reduce_message(
     }
     bridge::apply(model, follow);
     search::settle(model);
-    None
 }
 
 pub(super) mod support;

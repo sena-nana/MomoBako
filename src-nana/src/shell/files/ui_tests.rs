@@ -52,6 +52,7 @@ fn writable() -> FileContext {
         trash: false,
         smart_folder: false,
         category_virtual: false,
+        sortable: false,
     }
 }
 
@@ -495,6 +496,8 @@ fn bare_detail(path: &str) -> AssetDetail {
         },
         metadata: Vec::new(),
         revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
     }
 }
 

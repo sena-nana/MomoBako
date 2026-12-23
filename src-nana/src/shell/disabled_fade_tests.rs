@@ -91,7 +91,10 @@ fn assert_mixed_over_surface(harness: &ShellHarness, id: StableNodeId, label: &s
 /// 当前队列是 `Popover` 的触发器，没有条目时也能打开。
 #[test]
 fn disabled_player_buttons_are_native_icon_buttons() {
-    let harness = ShellHarness::mount(scene("live-files"));
+    let mut model = scene("live-files");
+    // 正在播放的那一条已经不在了：播放条还显示着，但没有条目可放。
+    model.player.current_id = Some("gone".into());
+    let harness = ShellHarness::mount(model);
     let context = harness.document().context();
     for (label, key) in [
         ("列表循环", "player-cycle-mode"),

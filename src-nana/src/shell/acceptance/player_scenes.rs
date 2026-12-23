@@ -402,6 +402,8 @@ fn preview_detail(path: &str, size_bytes: i64) -> AssetDetail {
         },
         metadata: Vec::new(),
         revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
     }
 }
 
@@ -464,7 +466,7 @@ fn preview_image_scene() -> ShellViewModel {
         });
     }
     // 挂 file-preview 纹理槽会引用离屏没有注册的宿主纹理。
-    model.preview_token = None;
+    model.inspect.preview_token = None;
     model
 }
 
@@ -512,12 +514,12 @@ fn preview_no_player_scene() -> ShellViewModel {
                     frames: parts.frames,
                     prep: SourcePrep::default(),
                 }));
-                if model.preview_pixels.is_none() {
+                if model.inspect.preview_pixels.is_none() {
                     eprintln!("Nana 验收视频夹具没有留下可画的画面");
                 }
                 // 挂 file-preview 纹理槽会引用离屏没有注册的宿主纹理。先清记号，再拨播放头：
                 // 记号还在时换帧会把记号改回去，离屏就不再画解码像素。
-                model.preview_token = None;
+                model.inspect.preview_token = None;
                 park_on_later_frame(&mut model);
             }
             Err(error) => eprintln!("Nana 验收视频夹具解不开：{error}"),

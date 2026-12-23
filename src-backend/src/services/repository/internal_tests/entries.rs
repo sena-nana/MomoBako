@@ -29,6 +29,7 @@ fn copy_entries_records_linked_hardlink_member() {
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("browser should load");
     let copied = snapshot
@@ -46,6 +47,7 @@ fn copy_entries_records_linked_hardlink_member() {
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("root browser should load");
     let source = root_snapshot
@@ -202,6 +204,7 @@ fn copy_entries_copy_mode_records_fallback_without_candidate() {
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("browser should load");
     let copied = snapshot
@@ -223,6 +226,7 @@ fn copy_entries_copy_mode_records_fallback_without_candidate() {
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("browser should load after sync");
     let synced_copy = synced_snapshot
@@ -352,6 +356,7 @@ fn delete_entry_moves_to_trash_then_permanently_deletes() {
             special_location: Some("trash".to_string()),
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("trash browser should load");
     let trash_entry = trash_snapshot
@@ -444,6 +449,7 @@ fn trash_restore_all_and_empty_keep_directory_metadata() {
             special_location: Some("trash".to_string()),
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("nested trash browser should load");
     let nested_entry = nested_trash_snapshot
@@ -501,4 +507,181 @@ fn trash_restore_all_and_empty_keep_directory_metadata() {
     );
 
     fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
+#[test]
+fn directory_listing_sorts_before_paging_and_keeps_folders_first() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("browser-sort");
+    fs::create_dir_all(repo_root.join("zeta")).expect("folder should be created");
+    for (name, size) in [("a.txt", 30), ("B.md", 10), ("c.txt", 20)] {
+        fs::write(repo_root.join(name), vec![b'x'; size]).expect("test file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let page = |sort: Option<(&str, &str)>, offset: usize, limit: usize| {
+        state.load_file_browser(FileBrowserRequest {
+            repo_id: repo_id.clone(),
+            directory_path: None,
+            include_tree: Some(false),
+            special_location: None,
+            offset: Some(offset),
+            limit: Some(limit),
+            sort: sort.map(|(field, direction)| SearchSort {
+                field: field.to_string(),
+                direction: direction.to_string(),
+            }),
+        })
+    };
+    let names = |sort| {
+        page(sort, 0, 10)
+            .expect("listing should load")
+            .entries
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(names(None), ["zeta", "a.txt", "B.md", "c.txt"]);
+    assert_eq!(
+        names(Some(("name", "desc"))),
+        ["zeta", "c.txt", "B.md", "a.txt"]
+    );
+    assert_eq!(
+        names(Some(("sizeBytes", "asc"))),
+        ["zeta", "B.md", "c.txt", "a.txt"]
+    );
+    assert_eq!(
+        names(Some(("extension", "asc"))),
+        ["zeta", "B.md", "a.txt", "c.txt"],
+        "类型相同的按名称排"
+    );
+    let second = page(Some(("sizeBytes", "desc")), 2, 2).expect("second page should load");
+    assert_eq!(
+        second
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["c.txt", "B.md"],
+        "先排序再分页"
+    );
+    assert_eq!(
+        second.sort.map(|sort| sort.field).as_deref(),
+        Some("sizeBytes")
+    );
+    let ids = page(None, 0, 10)
+        .expect("listing should load")
+        .entries
+        .into_iter()
+        .filter_map(|entry| Some((entry.name, entry.asset_id?)))
+        .collect::<BTreeMap<_, _>>();
+    let connection = {
+        let record = state.load_repository_record(&repo_id).expect("record");
+        state
+            .open_repository_connection(&repo_id, &record.summary.path, &record.backend_record)
+            .expect("repository should open")
+    };
+    for (name, value) in [("a.txt", "10"), ("B.md", "\"9\""), ("c.txt", "[]")] {
+        connection
+            .execute(
+                "INSERT INTO metadata (asset_id, key, value_type, value_json, updated_at) VALUES (?1, 'trackNumber', 'json', ?2, '')",
+                params![ids[name], value],
+            )
+            .expect("metadata should be written");
+    }
+    assert_eq!(
+        names(Some(("metadata.trackNumber", "asc"))),
+        ["zeta", "B.md", "a.txt", "c.txt"],
+        "按数字比，空值在最后"
+    );
+    assert_eq!(
+        names(Some(("metadata.trackNumber", "desc"))),
+        ["zeta", "a.txt", "B.md", "c.txt"]
+    );
+    assert!(page(Some(("color", "asc")), 0, 10).is_err());
+    assert!(page(Some(("metadata.", "asc")), 0, 10).is_err());
+    assert!(page(Some(("name", "up")), 0, 10).is_err());
+
+    drop(state);
+    fs::remove_dir_all(root).expect("test root should be removed");
+}
+
+/// 批量重命名：互换名字能改成，素材跟着文件走；已有的文件不覆盖；两个文件同名整批拒绝。
+#[test]
+fn batch_rename_swaps_names_and_never_overwrites() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("batch-rename");
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt", "taken.txt"] {
+        fs::write(repo_root.join(name), name).expect("test file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let rename = |items: &[(&str, &str)]| {
+        state.rename_entries(FileBatchRenameRequest {
+            repo_id: repo_id.clone(),
+            items: items
+                .iter()
+                .map(|(path, new_name)| FileRenameItem {
+                    path: path.to_string(),
+                    new_name: new_name.to_string(),
+                })
+                .collect(),
+        })
+    };
+    let asset = |path: &str| {
+        let listing = state
+            .load_file_browser(FileBrowserRequest {
+                repo_id: repo_id.clone(),
+                directory_path: None,
+                include_tree: Some(false),
+                special_location: None,
+                offset: None,
+                limit: None,
+                sort: None,
+            })
+            .expect("listing should load");
+        let found = listing.entries.into_iter().find(|entry| entry.path == path);
+        found.and_then(|entry| entry.asset_id)
+    };
+    let first = asset("a.txt").expect("asset should be indexed");
+
+    assert!(rename(&[("a.txt", "x.txt"), ("b.txt", "X.txt")]).is_err());
+    assert!(rename(&[("a.txt", "x/y.txt")]).is_err());
+    assert!(repo_root.join("a.txt").exists(), "整批拒绝时一个也不改");
+
+    let response = rename(&[
+        ("a.txt", "b.txt"),
+        ("b.txt", "c.txt"),
+        ("c.txt", "a.txt"),
+        ("d.txt", "taken.txt"),
+    ])
+    .expect("batch rename should run");
+    assert_eq!(response.renamed.len(), 3);
+    assert_eq!(response.failures.len(), 1);
+    assert_eq!(response.failures[0].path, "d.txt");
+    let read = |name: &str| fs::read_to_string(repo_root.join(name)).expect("file should exist");
+    assert_eq!(
+        ["a.txt", "b.txt", "c.txt", "d.txt", "taken.txt"].map(read),
+        ["c.txt", "a.txt", "b.txt", "d.txt", "taken.txt"]
+    );
+    assert_eq!(asset("b.txt"), Some(first.clone()), "素材跟着文件走");
+    assert!(
+        response
+            .renamed
+            .iter()
+            .all(|item| !item.path.contains("momobako-rename")),
+        "报告里是原来的名字"
+    );
+
+    let back = response
+        .renamed
+        .iter()
+        .map(|item| (item.new_path.as_str(), item.path.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(rename(&back).expect("undo should run").renamed.len(), 3);
+    assert_eq!(asset("a.txt"), Some(first));
+    assert_eq!(read("a.txt"), "a.txt");
+    let cased = rename(&[("a.txt", "A.txt")]).expect("case-only rename should run");
+    assert_eq!(cased.renamed[0].new_path, "A.txt");
+    assert_eq!(read("A.txt"), "a.txt");
+
+    drop(state);
+    fs::remove_dir_all(root).expect("test root should be removed");
 }

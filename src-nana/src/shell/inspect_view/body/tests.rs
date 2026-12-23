@@ -324,8 +324,8 @@ fn failure_overlay_masks_with_the_page_background() {
     assert_no_mask(&preparing, "准备中不是失败");
 
     let mut loading = scene("preview-image");
-    loading.preview_pixels = None;
-    loading.preview_token = None;
+    loading.inspect.preview_pixels = None;
+    loading.inspect.preview_token = None;
     loading.inspect.body = PreviewBody::Empty;
     loading.inspect.loading = true;
     loading.reduce(ShellMessage::TaskProgressLoaded(Vec::new()));

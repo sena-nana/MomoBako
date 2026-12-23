@@ -219,8 +219,8 @@ fn extension_panels_need_the_asmr_plugin() {
         "作品队列和播放列表跟着插件停用"
     );
     assert!(
-        !super::super::candidates_view(&model, &super::super::display_custom(&model)).shown,
-        "补全候选跟着插件停用"
+        !super::super::candidates_view(&model, &super::super::display_custom(&model)).asmr,
+        "候选的导入和来源抓取跟着插件停用"
     );
 }
 

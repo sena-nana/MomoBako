@@ -3,7 +3,7 @@
 //! 「导入」）；被删掉了就回到它那一片里合理的控件；没有打开它的控件（自己弹出来的对话框）时回到
 //! 它所属的区域。
 
-use nana_ui::runtime::StableNodeId;
+use nana_ui::runtime::{AccessibilityRole, StableNodeId};
 
 use crate::backend::services::repository::{
     FileBrowserEntry, FileBrowserSnapshot, FileTreeNode, RepositoryStructureCacheState,
@@ -104,7 +104,18 @@ fn a_dialog_from_the_entry_menu_returns_focus_to_the_entry() {
     let card = harness.node("cover.png");
     harness.right_click(card);
     assert!(harness.model.files.entry_menu.is_some(), "右键打开条目菜单");
-    harness.click_label("复制到…");
+    // 状态条上也有「复制到…」，这里点菜单里的。
+    let item = harness
+        .nodes()
+        .into_iter()
+        .find(|node| {
+            node.role == AccessibilityRole::MenuItem && node.label.as_deref() == Some("复制到…")
+        })
+        .expect("菜单里没有「复制到…」")
+        .id;
+    let (x, y) = harness.center(item);
+    let clicked = harness.click_messages(x, y);
+    harness.settle(clicked);
     harness.finish_motion();
     assert_eq!(harness.focused_label().as_deref(), Some("复制到文件夹"));
     harness.click_label("取消");
@@ -408,6 +419,7 @@ fn root_snapshot() -> FileBrowserSnapshot {
         loaded_count: 0,
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: None,
         tree: None,
         entries: Vec::new(),

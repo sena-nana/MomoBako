@@ -96,6 +96,8 @@ fn detail(path: &str) -> AssetDetail {
         },
         metadata: Vec::new(),
         revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
     }
 }
 
@@ -126,9 +128,16 @@ fn preview(model: &mut ShellViewModel, path: &str, bytes: &[u8]) {
 fn a_local_png_previews_through_the_real_dispatch_path() {
     let mut model = shell();
     preview(&mut model, "pics/cover.png", COVER_PNG);
-    let pixels = model.preview_pixels.as_ref().expect("图片预览有像素");
+    let pixels = model
+        .inspect
+        .preview_pixels
+        .as_ref()
+        .expect("图片预览有像素");
     assert_eq!((pixels.width, pixels.height), (480, 300));
-    assert_eq!(model.preview_token.as_deref(), Some("token:pics/cover.png"));
+    assert_eq!(
+        model.inspect.preview_token.as_deref(),
+        Some("token:pics/cover.png")
+    );
 }
 
 /// 扩展名大写也一样：后端按小写扩展名给类型。
@@ -136,7 +145,10 @@ fn a_local_png_previews_through_the_real_dispatch_path() {
 fn an_upper_case_extension_still_previews() {
     let mut model = shell();
     preview(&mut model, "pics/COVER.PNG", COVER_PNG);
-    assert!(model.preview_pixels.is_some(), "大写扩展名的图片也要能预览");
+    assert!(
+        model.inspect.preview_pixels.is_some(),
+        "大写扩展名的图片也要能预览"
+    );
 }
 
 /// SVG 经同一条路径预览：后端给 `image/svg+xml`，解码交给 resvg，不再报「图片解码失败」。
@@ -145,7 +157,11 @@ fn an_svg_previews_through_the_real_dispatch_path() {
     let mut model = shell();
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#3fa796"/></svg>"##;
     preview(&mut model, "icons/badge.svg", svg);
-    let pixels = model.preview_pixels.as_ref().expect("SVG 预览有像素");
+    let pixels = model
+        .inspect
+        .preview_pixels
+        .as_ref()
+        .expect("SVG 预览有像素");
     assert_eq!(
         (pixels.width, pixels.height),
         (2048, 1024),

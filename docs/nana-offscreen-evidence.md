@@ -25,8 +25,8 @@ yarn test:nana:offscreen
 | 来源 | 场景 |
 | --- | --- |
 | 15 页（`ShellPage`） | `loading`、`empty-repository`、`error`、`file-list`、`selected-file`、`playlists`、`plugin-settings`、`task-running`、`playback-running`、`task-cancelling`、`conflict`、`unsaved-edit`、`settings`、`settings-error`、`logs` |
-| `src-nana/src/shell/acceptance/shell_scenes.rs` | `live-files-plain`、`live-visual`、`missing`、`repo-switcher`、`repo-delete-dialog`、`folder-create-dialog`、`smart-folder-dialog`、`playlist-create-dialog`、`status-error`、`folder-tree-refresh`、`repo-switch-startup`、`repo-refresh-sync` |
-| `src-nana/src/shell/acceptance/files_scenes.rs` | `live-files`、`live-files-selected`、`files-selected-metadata`、`files-selected-folder`、`live-menu`、`copy-dialog`、`hardlink-dialog`、`export-dialog`、`files-list-mode`、`files-adaptive`、`files-masonry`、`file-operation-progress`、`files-multi-select` |
+| `src-nana/src/shell/acceptance/shell_scenes.rs` | `live-files-plain`、`command-palette`、`live-visual`、`missing`、`repo-switcher`、`repo-delete-dialog`、`folder-create-dialog`、`smart-folder-dialog`、`playlist-create-dialog`、`status-error`、`folder-tree-refresh`、`repo-switch-startup`、`repo-refresh-sync` |
+| `src-nana/src/shell/acceptance/files_scenes.rs` | `live-files`、`live-files-selected`、`files-selected-metadata`、`files-history`、`files-selected-folder`、`live-menu`、`copy-dialog`、`hardlink-dialog`、`export-dialog`、`files-list-mode`、`files-list-music`、`files-adaptive`、`files-masonry`、`file-operation-progress`、`files-multi-select`、`rename-batch-dialog` |
 | `src-nana/src/shell/acceptance/player_scenes.rs` | `playlist-open`、`playback-queue`、`still-playback`、`outside-playback`、`live-preview`、`live-asmr`、`preview-text`、`preview-image`、`preview-audio`、`preview-audio-failed`、`preview-no-player` |
 | `src-nana/src/shell/acceptance/admin_scenes.rs` | `logs-paused`、`extensions`、`downloader-settings`、`office-convert`、`source-auth-gap`、`source-auth-methods`、`foreign-tool` |
 | `src-nana/src/shell/acceptance/search_scenes.rs` | `filter-bar`、`filter-bar-active`、`search-results`、`search-empty` |
@@ -48,7 +48,7 @@ yarn test:nana:offscreen
 - `native_actions_are_reachable_through_runtime_hit_testing`：在文件页依次点击「根目录」「在当前目录新建文件夹」「设置」「网格」「最小化」「最大化」「关闭」，都要命中。窗口按钮的名字来自 NanaUI 框架文案表的默认中文。
 - `scene_ids_are_unique`：页面名和补充场景名不重复，证据文件不会互相覆盖。
 
-离屏验收不归约视图量到尺寸后发回的消息（播放条宽、文件列表宽），这一步只在 `scene_shots` 里做。
+离屏验收不归约视图量到尺寸后发回的消息（文件列表宽），这一步只在 `scene_shots` 里做。
 
 ## 按场景出图：`scene_shots`
 
@@ -59,7 +59,7 @@ NANA_SCENES=live-files,settings NANA_SIZES=1200x800,960x600 NANA_THEMES=light,da
 
 `src-nana/tests/scene_shots.rs` 只渲染 `NANA_SCENES` 点名的场景，可选的是 15 页和 52 个补充场景，共 67 个，不含压力场景。`NANA_SIZES` 默认 `1200x800`，`NANA_THEMES` 默认 `light`。没给 `NANA_SCENES` 时不出图；名字不认识时测试失败，并列出可选的场景。
 
-- 截图前先把视图量到尺寸后发回的程序消息（播放条宽、文件列表宽）归约、同步，最多四轮，截到的是稳定以后的画面；四轮后还有消息就打印一行提示。
+- 截图前先把视图量到尺寸后发回的程序消息（文件列表宽）归约、同步，最多四轮，截到的是稳定以后的画面；四轮后还有消息就打印一行提示。
 - 有激活的对话框时同样先走完进场动效。
 - 每张图输出 `src-nana/target/nana-scene-shots/<场景>-<主题>-<宽>x<高>.png`，旁边的 `.nodes.txt` 列出每个语义节点的编号、角色、名称和布局盒。
 
@@ -74,7 +74,7 @@ NANA_SCENES=live-files,settings NANA_SIZES=1200x800,960x600 NANA_THEMES=light,da
 
 ## Vue 对照
 
-Vue 界面已经删掉，Vue/Tauri 源码最后一次出现在提交 `1948ed9`。逐场景和 Vue 对照时在那次提交的检出里用本机的 `tmp/vue-mock`（`tmp/` 被 git 忽略，不在仓库里）。Vue 侧用同名场景、同一份夹具在无头 Edge 里截图，Nana 侧用上面的 `scene_shots`，两边出差异热图和差异像素比例。比例只用来发现问题，不作为通过标准。做法见 [Nana 与 Vue 对照](./nana-vue-parity.md#对照方法)。
+Vue 界面已经删掉，Vue/Tauri 源码最后一次出现在提交 `1948ed9`。逐场景和 Vue 对照时在那次提交的检出里用本机的 `tmp/vue-mock`（`tmp/` 被 git 忽略，不在仓库里）。Vue 侧用同名场景、同一份夹具在无头 Edge 里截图，Nana 侧用上面的 `scene_shots`，两边出差异热图和差异像素比例。比例只用来发现问题，不作为通过标准。做法见已归档的 [Nana 与 Vue 对照](./archive/nana-vue-parity.md#对照方法)。
 
 ## 不替代的验收
 

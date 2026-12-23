@@ -32,6 +32,7 @@ pub fn category_label(category: &str) -> &'static str {
         "parser" => "文件解析",
         "preview" => "预览渲染",
         "service" => "基础服务",
+        RESERVED_GROUP => "预留（尚未实现）",
         _ => "未分类",
     }
 }
@@ -48,7 +49,7 @@ pub fn plugin_source_label(source: &str) -> &'static str {
 pub fn plugin_runtime_label(runtime: &str) -> &'static str {
     match runtime {
         "native-dylib" => "原生动态库",
-        "vue-module" => "Vue 模块",
+        "process" => "独立进程",
         "manifest-only" => "仅清单",
         _ => "未知运行时",
     }
@@ -179,6 +180,36 @@ pub fn filtered_plugins<'a>(
         .collect()
 }
 
+/// 只占了清单、没有任何实现的内置插件，启用了也什么都不会发生。清单上看不出来（库类型插件也是
+/// 「仅清单」，但它们由壳层自己实现），所以按编号列；其中哪一个有了实现，就从这里拿掉。
+const RESERVED_PLUGINS: [&str; 13] = [
+    "momobako.cloud-drive",
+    "momobako.webdav",
+    "momobako.vector-index",
+    "momobako.metadata-provider",
+    "momobako.parser.archive",
+    "momobako.parser.ebook",
+    "momobako.parser.font",
+    "momobako.parser.image",
+    "momobako.parser.video",
+    "momobako.service.network-search",
+    "momobako.service.provider.bangumi",
+    "momobako.service.provider.musicbrainz",
+    "momobako.service.provider.tmdb",
+];
+/// 预留插件单独成组，排在最后。
+const RESERVED_GROUP: &str = "reserved";
+
+/// 插件在管理面板里归哪一组：预留的单独一组，其余按分类。
+fn listed_group(plugin: &PluginManifest) -> String {
+    if RESERVED_PLUGINS.contains(&plugin.plugin_id.as_str()) {
+        RESERVED_GROUP.into()
+    } else {
+        plugin_group(plugin)
+    }
+}
+
+/// 管理面板的分组：分类按固定先后，空组不列，预留插件在最后。
 pub fn grouped_plugin_ids(
     plugins: &[PluginManifest],
     keyword: &str,
@@ -187,10 +218,11 @@ pub fn grouped_plugin_ids(
     let filtered = filtered_plugins(plugins, keyword, records);
     PLUGIN_GROUP_ORDER
         .into_iter()
+        .chain([RESERVED_GROUP])
         .filter_map(|category| {
             let ids: Vec<String> = filtered
                 .iter()
-                .filter(|plugin| plugin_group(plugin) == category)
+                .filter(|plugin| listed_group(plugin) == category)
                 .map(|plugin| plugin.plugin_id.clone())
                 .collect();
             (!ids.is_empty()).then(|| (category.to_string(), ids))

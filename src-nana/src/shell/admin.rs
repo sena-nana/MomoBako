@@ -49,7 +49,10 @@ pub(crate) use logs_view::LIST_FLOOR as LOG_LIST_FLOOR;
 pub(crate) use logs_view::logs_panel;
 pub(crate) use plugins_state::{PluginPanelSignals, PluginPanelView};
 pub(crate) use plugins_view::delete_dialog as plugin_delete_dialog;
-pub(crate) use reduce::{open_settings_page, reduce_message, settle_directory_open};
+pub(crate) use reduce::{
+    clear_logs, config_loaded, follow_repository, logs_loaded, open_panel, open_settings_page,
+    reduce, set_theme, settings_loaded, settings_saved, settle_directory_open,
+};
 pub(crate) use settings_state::{SettingsSignals, SettingsView};
 pub(crate) use settings_view::settings_page;
 pub(crate) use source_provision::SourceAuthState;
@@ -157,11 +160,18 @@ pub enum AdminMessage {
     CancelTask(String),
     SelectAction(String),
     RunAction(Option<String>),
+    /// 启用或停用选中的动作。结果由 `ActionChanged` 带回。
+    SetActionEnabled(bool),
     ActionsLoaded {
         repo_id: String,
         result: Result<Vec<RepositoryAction>, String>,
     },
     ActionRunFinished {
+        result: Result<RepositoryAction, String>,
+    },
+    /// 启停保存完了，带回这个动作现在的样子。
+    ActionChanged {
+        repo_id: String,
         result: Result<RepositoryAction, String>,
     },
     SetToolPages(Vec<ToolPageEntry>),
@@ -358,6 +368,11 @@ pub enum AdminEffect {
         repo_id: String,
         action_id: String,
         paths: Vec<String>,
+    },
+    SetActionEnabled {
+        repo_id: String,
+        action_id: String,
+        enabled: bool,
     },
     PersistCorners,
     /// 主题改动后立即写设置文件。

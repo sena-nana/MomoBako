@@ -92,6 +92,17 @@ fn summary(
     }
 }
 
+/// 播放集页上点开的那张里的条目编号，按顺序。
+fn listed_ids(model: &ShellViewModel) -> Vec<&str> {
+    model
+        .player
+        .listed
+        .iter()
+        .flat_map(|detail| &detail.items)
+        .map(|item| item.playlist_item_id.as_str())
+        .collect()
+}
+
 fn item(id: &str, status: &str) -> PlaylistItem {
     PlaylistItem {
         playlist_item_id: id.into(),
@@ -225,6 +236,8 @@ fn asset(path: &str, extension: &str) -> AssetDetail {
         },
         metadata: Vec::new(),
         revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
     }
 }
 

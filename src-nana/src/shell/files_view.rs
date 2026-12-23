@@ -5,12 +5,11 @@
 //! 外边距由壳层主区统一给，这里只负责两列本身；面板固定高度，列表和详情各自滚动。
 //!
 //! 常驻：文件列只建一次。工作台和预览页都留着，按「是否在预览」`.visible` 显隐；排法（窄窗口上下排）
-//! 和外部文件拖入的描边按字段绑定，卡片圆角是主题的 2xl 档，跟着设置里的圆角半径变。播放条是播放器
-//! 模块的旧视图，这里只在工作台左列底下和预览页底部各留一个占位节点，内容由主区块按岛刷新（见
-//! `route_files.rs`）；文件对话框和右键菜单在浮层里。外部文件拖放的处理器只发意图消息，当时能不能放、
+//! 和外部文件拖入的描边按字段绑定，卡片圆角是主题的 2xl 档，跟着设置里的圆角半径变。播放条在
+//! 工作台左列底下和预览页底部各一处，露出来的那一处才建；文件对话框和右键菜单在浮层里。外部文件拖放的处理器只发意图消息，当时能不能放、
 //! 放到哪由归约按当时的 ViewModel 决定。
 
-use nana_ui::runtime::view::{AnyView, IntoView, NodeRef, Signal, node_ref, signal, widget};
+use nana_ui::runtime::view::{AnyView, IntoView, Signal, node_ref, signal, when, widget};
 use nana_ui::runtime::{
     AlignSpec, FileDropEvent, LengthSpec, NodeStyle, PositionSpec, RadiusTier, SemanticColorRole,
     Stack,
@@ -19,16 +18,21 @@ use nana_ui::runtime::{
 use super::hot::HotSignals;
 use super::inspect_metadata_view::MetadataSignals;
 use super::inspect_view::PreviewSignals;
+use super::player_view::bar::{BarSignals, player_bar};
 use super::{ShellMessage, ShellPage, ShellViewModel};
 
+mod batch;
 pub(super) mod bind;
 mod grid;
 mod header;
+mod status_bar;
 pub(super) mod style;
+mod toolbar;
 pub(crate) use grid::load_more_if_sentinel_near;
 #[cfg(test)]
 pub(crate) use grid::reset_row_click_state;
 mod cards;
+mod columns;
 mod virtual_rows;
 pub(crate) use board::estimated_list_width;
 pub(crate) use virtual_rows::{RowSlot, row_slots};
@@ -96,24 +100,6 @@ pub(crate) fn previewing(model: &ShellViewModel) -> bool {
             .preview_open(model.inspect.target_path.as_deref())
 }
 
-/// 文件列里旧视图岛的占位节点，由文件路由登记。
-#[derive(Clone, Copy)]
-pub(super) struct ColumnSlots {
-    /// 工作台左列底下的播放条。
-    pub player: NodeRef,
-    /// 预览页底部的播放条。
-    pub preview_bar: NodeRef,
-}
-
-impl ColumnSlots {
-    pub(super) fn new() -> Self {
-        Self {
-            player: node_ref(),
-            preview_bar: node_ref(),
-        }
-    }
-}
-
 /// 文件列的常驻信号。
 #[derive(Clone, Copy)]
 pub(super) struct ColumnSignals {
@@ -122,6 +108,7 @@ pub(super) struct ColumnSignals {
     player: Signal<bool>,
     header: header::HeaderSignals,
     list: grid::ListSignals,
+    status: status_bar::StatusSignals,
     detail: detail::DetailSignals,
 }
 
@@ -130,9 +117,10 @@ impl ColumnSignals {
     pub(super) fn new(model: &ShellViewModel) -> Self {
         Self {
             look: signal(ColumnLook::of(model)),
-            player: signal(model.player_surface_visible()),
+            player: signal(model.workbench_player_visible()),
             header: header::HeaderSignals::new(model),
             list: grid::ListSignals::new(model),
+            status: status_bar::StatusSignals::new(model),
             detail: detail::DetailSignals::new(model),
         }
     }
@@ -141,9 +129,10 @@ impl ColumnSignals {
     pub(super) fn write(&self, model: &ShellViewModel) {
         self.look.try_set_if_changed(ColumnLook::of(model));
         self.player
-            .try_set_if_changed(model.player_surface_visible());
+            .try_set_if_changed(model.workbench_player_visible());
         self.header.write(model);
         self.list.write(model);
+        self.status.write(model);
         self.detail.write(model);
     }
 }
@@ -151,9 +140,9 @@ impl ColumnSignals {
 /// 文件面板主体：工作台和预览页二选一显示。整列都是外部文件的拖放目标。
 pub(super) fn file_column(
     signals: ColumnSignals,
-    slots: ColumnSlots,
     metadata: MetadataSignals,
     preview: PreviewSignals,
+    bar: BarSignals,
     hot: HotSignals,
 ) -> AnyView {
     let look = signals.look;
@@ -161,14 +150,19 @@ pub(super) fn file_column(
     super::input::accept_file_drops(drop);
     let workbench = widget(fill())
         .visible(move || look.with(|look| !look.previewing))
-        .children((workbench(signals, slots.player, metadata, hot),))
+        .children((workbench(signals, metadata, bar, hot),))
         .key("file-workbench");
     let preview_page = widget(fill())
         .visible(move || look.with(|look| look.previewing))
         .children((super::inspect_view::preview_page(
             preview,
             metadata,
-            slots.preview_bar,
+            when(
+                move || look.with(|look| look.previewing),
+                move || player_bar(bar, hot),
+            )
+            .key("inspect-preview-bar")
+            .into_any(),
         ),))
         .key("file-preview-page");
     widget(fill())
@@ -193,12 +187,12 @@ fn fill() -> Stack {
 /// 工作台：文件卡片列和详情卡片列。窄窗口里详情排到下面。
 fn workbench(
     signals: ColumnSignals,
-    player: NodeRef,
     metadata: MetadataSignals,
+    bar: BarSignals,
     hot: HotSignals,
 ) -> AnyView {
     let look = signals.look;
-    let shown = signals.player;
+    let shown = move || signals.player.get() && look.with(|look| !look.previewing);
     let main = widget(
         Stack::fill_column(0.0)
             .gap_theme(DETAIL_GAP_STEP)
@@ -208,7 +202,7 @@ fn workbench(
     )
     .children((
         browser_card(signals, hot),
-        // 播放条不随内容伸缩，宽度跟着左列。内容是播放条的旧视图岛。
+        // 播放条不随内容伸缩，宽度跟着左列。
         widget(
             Stack::column(0.0)
                 .grow(0.0)
@@ -216,8 +210,8 @@ fn workbench(
                 .width(LengthSpec::Fill)
                 .min_width(LengthSpec::Px(0.0)),
         )
-        .visible(shown)
-        .node_ref(player)
+        .visible(signals.player)
+        .children((when(shown, move || player_bar(bar, hot)),))
         .key("file-player-slot"),
     ))
     .key("file-workbench-main")
@@ -257,6 +251,7 @@ fn browser_card(signals: ColumnSignals, hot: HotSignals) -> AnyView {
         .children((
             header::header(signals.header),
             grid::body(signals.list, hot),
+            status_bar::status_bar(signals.status),
             drop_hint(look),
         ))
         .key("file-browser-card")

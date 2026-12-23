@@ -1,7 +1,7 @@
 //! 全壳共用的 Nana 标题栏。
 //!
-//! 结构：左侧折叠侧栏按钮，中间是全局搜索
-//! 和筛选开关。搜索框 `--bg-subtle` 底、无描边、占位文字居中，悬停或聚焦换 `--bg-hover`；
+//! 结构：左侧折叠侧栏按钮，中间是全局搜索、
+//! 筛选开关和命令面板按钮。搜索框 `--bg-subtle` 底、无描边、占位文字居中，悬停或聚焦换 `--bg-hover`；
 //! 筛选开关 28×28，筛选栏打开或有筛选条件时 `--accent-soft` 底、强调色，并在右上角显示条件数。
 //! 窗口按钮用 `AppTitleBar` 自带的自定义控件：指针点击由 Nana 宿主执行（关闭经 `close_requested`
 //! 走关闭确认），键盘和读屏的激活由这里接到同一套窗口动作。
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use crate::theme_map::tiers::{self, Edge, Square};
 
 use nana_ui::icons_tabler::{
-    ADJUSTMENTS_HORIZONTAL, LAYOUT_SIDEBAR_LEFT_COLLAPSE, LAYOUT_SIDEBAR_LEFT_EXPAND,
+    ADJUSTMENTS_HORIZONTAL, COMMAND, LAYOUT_SIDEBAR_LEFT_COLLAPSE, LAYOUT_SIDEBAR_LEFT_EXPAND,
 };
 use nana_ui::runtime::view::{AnyView, FieldWrite, IntoView, Signal, fields, widget};
 use nana_ui::runtime::{
@@ -22,6 +22,7 @@ use nana_ui::runtime::{
 };
 use nana_ui::{ControlSize, Icon};
 
+use super::commands::CommandMessage;
 use super::hot::{FilterLook, TitleSignals};
 use super::sidebar_view::parts;
 use super::workspace::WorkspacePanel;
@@ -75,6 +76,11 @@ pub(super) fn title_bar(
                     )));
                 }),
             filter_toggle(signals),
+            widget(chrome_button(COMMAND, "命令面板（Ctrl+K）"))
+                .key("command-palette-toggle")
+                .on_cx(|_, _: &Activate, cx| {
+                    cx.dispatch_program_all(ShellMessage::Command(CommandMessage::OpenPalette));
+                }),
         )),
     )
 }

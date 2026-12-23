@@ -116,7 +116,7 @@ fn opening_a_hit_browses_its_folder_then_loads_the_asset() {
         "pics",
         &["pics/cover.png"],
     ))));
-    assert_eq!(model.selected_path.as_deref(), Some("pics/cover.png"));
+    assert_eq!(model.inspect.target_path.as_deref(), Some("pics/cover.png"));
     assert_eq!(
         model.files.selected,
         ["pics/cover.png"],

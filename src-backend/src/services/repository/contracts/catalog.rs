@@ -52,6 +52,76 @@ pub struct RevisionActionRequest {
     pub asset_id: String,
 }
 
+/// 恢复到某一次修订之后的样子。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionRestoreRequest {
+    pub repo_id: String,
+    pub asset_id: String,
+    pub revision_id: String,
+}
+
+/// 给一批素材加减标签、设评分。至少要改一样。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataBatchRequest {
+    pub repo_id: String,
+    pub asset_ids: Vec<String>,
+    /// 0 到 5；空着时不动评分。
+    #[serde(default)]
+    pub rating: Option<i64>,
+    /// 用 `providerCandidates` 填空着的字段。
+    #[serde(default)]
+    pub adopt_candidates: bool,
+    #[serde(default)]
+    pub add_tags: Vec<String>,
+    #[serde(default)]
+    pub remove_tags: Vec<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+/// 请解析器插件从这些素材的本地文件里读元数据候选。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataCandidatesRequest {
+    pub repo_id: String,
+    pub asset_ids: Vec<String>,
+}
+
+/// 批量编辑改掉的一个素材，和这次改动写下的修订。撤销这一批时原样交回来。
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataBatchChange {
+    pub asset_id: String,
+    pub revision_id: String,
+}
+
+/// 撤销一次批量编辑。之后又改过的素材不动，逐个报出来。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataBatchUndoRequest {
+    pub repo_id: String,
+    pub changes: Vec<MetadataBatchChange>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataBatchFailure {
+    pub asset_id: String,
+    pub error: String,
+}
+
+/// 批量编辑的结果：改了的、本来就是这样的和失败的分开列。
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataBatchResponse {
+    pub repo_id: String,
+    pub updated: Vec<MetadataBatchChange>,
+    pub unchanged_asset_ids: Vec<String>,
+    pub failures: Vec<MetadataBatchFailure>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevisionActionResponse {
@@ -82,7 +152,7 @@ pub struct SearchDateFilter {
     pub to: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchSort {
     pub field: String,

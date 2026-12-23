@@ -18,7 +18,9 @@ pub(crate) const ENTRY_DRAG_PX: f32 = 7.0;
 mod box_select;
 mod routed;
 mod targets;
+pub(crate) use box_select::{listed_slots, row_offset};
 pub(crate) use routed::{note_routed_input, tick_external_folder_hover};
+pub(crate) use targets::cards;
 #[cfg(test)]
 pub(crate) use targets::cards as mounted_cards;
 pub(crate) use targets::{EntryKind, EntryNode, register as register_entry};

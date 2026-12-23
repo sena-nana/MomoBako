@@ -15,9 +15,9 @@ use crate::backend::services::repository::{
     BinaryFileWriteRequest, NeteaseRepositoryCacheConfigureRequest, PlaylistItemsByPathsAddRequest,
     PlaylistMutationRequest, PluginCallRequest, PluginConfigDeleteRequest, PluginConfigSetRequest,
     PluginConfigSnapshot, PluginEnabledRequest, PluginHookExecutionListRequest,
-    PluginInstallRequest, PluginManifest, RepositoryActionRunRequest,
-    RepositoryBackendConfigUpdateRequest, RepositoryMutationRequest, SyncRequest, SystemLogQuery,
-    SystemLogWriteRequest,
+    PluginInstallRequest, PluginManifest, RepositoryActionEnabledRequest,
+    RepositoryActionRunRequest, RepositoryBackendConfigUpdateRequest, RepositoryMutationRequest,
+    SyncRequest, SystemLogQuery, SystemLogWriteRequest,
 };
 use crate::dispatch::task_guard::{spawn, spawn_service};
 use crate::services::NativeServices;
@@ -135,6 +135,11 @@ fn dispatch_one(
             action_id,
             paths,
         } => run_action(app, context, repo_id, action_id, paths),
+        AdminEffect::SetActionEnabled {
+            repo_id,
+            action_id,
+            enabled,
+        } => set_action_enabled(app, context, repo_id, action_id, enabled),
         AdminEffect::WriteFile { path, bytes } => write_file(app, context, path, bytes),
         AdminEffect::CallPlugin {
             plugin_id,
@@ -556,11 +561,7 @@ fn load_cache(
         |error| admin(AdminMessage::CacheLoaded(Err(error))),
         |services| {
             let query = services.repository_query.clone();
-            move || {
-                admin(AdminMessage::CacheLoaded(
-                    query.get_cache_snapshot(repo_id),
-                ))
-            }
+            move || admin(AdminMessage::CacheLoaded(query.get_cache_snapshot(repo_id)))
         },
     );
 }
@@ -765,6 +766,50 @@ fn run_action(
                     .run::<RepositoryActionRun>(request)
                     .map(|output| output.result.action);
                 admin(AdminMessage::ActionRunFinished { result })
+            }
+        },
+    );
+}
+
+/// 启用或停用一个仓库动作。
+fn set_action_enabled(
+    app: &MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    repo_id: String,
+    action_id: String,
+    enabled: bool,
+) {
+    let changed = {
+        let repo_id = repo_id.clone();
+        move |result| {
+            admin(AdminMessage::ActionChanged {
+                repo_id: repo_id.clone(),
+                result,
+            })
+        }
+    };
+    let failed = {
+        let changed = changed.clone();
+        move |error| changed(Err(error))
+    };
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "仓库动作启停",
+        failed,
+        |services| {
+            let interaction = services.repository_interaction.clone();
+            move || {
+                let request = RepositoryActionEnabledRequest {
+                    repo_id,
+                    action_id,
+                    enabled,
+                };
+                changed(
+                    interaction
+                        .set_repository_action_enabled(request)
+                        .map(|response| response.action),
+                )
             }
         },
     );

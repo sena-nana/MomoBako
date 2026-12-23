@@ -23,28 +23,17 @@ fn with_theme(theme: &str) -> ApplicationSettings {
     }
 }
 
-/// 设置页插件卡片的运行时芯片：前端模块运行时写它自己的中文名，不写成「未知运行时」。
+/// 设置页插件卡片的运行时芯片：随附插件里有独立进程的，写它自己的中文名，不写成「未知运行时」。
 #[test]
-fn vue_module_plugins_show_their_runtime_chip() {
-    let mut harness = ShellHarness::mount(ShellViewModel::for_page(ShellPage::Settings));
-    assert!(
-        harness.find("Vue 模块").is_none(),
-        "随附清单现在不是 vue-module，不该先写出这枚芯片"
-    );
-    let plugin = harness
-        .model
-        .admin
-        .plugins
-        .iter_mut()
-        .find(|plugin| plugin.plugin_id == "momobako.local-filesystem")
-        .expect("设置页应有本地文件系统插件");
-    plugin.runtime = "vue-module".into();
-    harness.sync();
-    harness.flush();
-    assert!(
-        harness.find("Vue 模块").is_some(),
-        "vue-module 的运行时芯片应写「Vue 模块」"
-    );
+fn process_plugins_show_their_runtime_chip() {
+    let harness = ShellHarness::mount(ShellViewModel::for_page(ShellPage::Settings));
+    let runtime_of = |runtime: &str| {
+        let plugins = &harness.model.admin.plugins;
+        plugins.iter().any(|plugin| plugin.runtime == runtime)
+    };
+    assert!(runtime_of("process"), "夹具里要有独立进程的插件");
+    assert!(harness.find("独立进程").is_some());
+    assert!(harness.find("未知运行时").is_none());
 }
 
 /// 外观卡有「跟随系统」一档：点过暗色、浅色以后还能回到跟随系统。

@@ -225,6 +225,7 @@ mod tests {
             loaded_count: entries.len(),
             next_offset: (entries.len() < total).then_some(entries.len()),
             has_more: entries.len() < total,
+            sort: None,
             special_location: None,
             tree: None,
             entries,

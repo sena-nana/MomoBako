@@ -85,6 +85,7 @@ pub(super) fn import_eagle_library_cancellable(
         special_location: None,
         offset: None,
         limit: None,
+        sort: None,
     })?;
     Ok(EagleLibraryImportResponse {
         snapshot,
@@ -109,6 +110,7 @@ fn finish_import_operation(
         special_location: None,
         offset: None,
         limit: None,
+        sort: None,
     })
 }
 

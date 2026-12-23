@@ -10,9 +10,9 @@ use super::ShellViewModel;
 use super::inspect::InspectState;
 use super::workspace::{LibraryCategory, MainRegion, StartupStatus, WorkspacePanel};
 use crate::backend::services::repository::{
-    PlaybackSessionState, PlaylistDetail, PlaylistItemRemoveRequest, PlaylistItemsByPathsAddRequest,
-    PlaylistItemsOrderRequest, PlaylistMembershipRequest, PlaylistMembershipSnapshot,
-    PlaylistPlayerContribution, PlaylistSummary,
+    PlaybackSessionState, PlaylistDetail, PlaylistItemRemoveRequest,
+    PlaylistItemsByPathsAddRequest, PlaylistItemsOrderRequest, PlaylistMembershipRequest,
+    PlaylistMembershipSnapshot, PlaylistPlayerContribution, PlaylistSummary,
 };
 
 mod clip;
@@ -125,8 +125,6 @@ pub enum PlayerMessage {
     ToggleQueue,
     /// 当前队列开了或关了（队列 `Popover` 发的 `PopoverToggled`）。
     QueueToggled(bool),
-    /// 播放条卡片排版后的宽度。只记下来；三行排版只看窗口是不是不宽于 1120。
-    BarResized(f32),
     /// `repo_id` 为空时停止当前会话。仓库切换要带上被换掉的仓库。
     Stop {
         repo_id: Option<String>,
@@ -210,8 +208,6 @@ pub struct PlayerState {
     pub queue_open: bool,
     /// 正在放的播放集的播放器类型。没有当前项时，播放条封面的类型字仍按它认。
     pub(crate) active_player_type_id: Option<String>,
-    /// 播放条卡片的实际宽度，排版回报后才有；0 表示还没量到。三行排版不看它。
-    pub(crate) bar_width: f32,
     pub notice: String,
     pub history: Vec<String>,
     pub shuffle_order: Vec<String>,
@@ -271,7 +267,6 @@ impl Default for PlayerState {
             can_play: false,
             queue_open: false,
             active_player_type_id: None,
-            bar_width: 0.0,
             notice: String::new(),
             history: Vec::new(),
             shuffle_order: Vec::new(),
@@ -418,7 +413,7 @@ impl PlayerState {
     }
 
     /// 插件登记的播放器类型读回：换上贡献，再看存下的会话能不能恢复。
-    fn note_players(&mut self, players: Vec<PlaylistPlayerContribution>) {
+    pub(super) fn note_players(&mut self, players: Vec<PlaylistPlayerContribution>) {
         self.contributions = players;
         self.players_loaded = true;
         self.queue_restore();
@@ -734,7 +729,6 @@ impl PlayerState {
         item_id: Option<&str>,
         model_panel: &mut WorkspacePanel,
         category: &mut LibraryCategory,
-        selected: &mut Option<String>,
         inspect: &mut InspectState,
     ) -> bool {
         let item = match item_id {
@@ -748,7 +742,6 @@ impl PlayerState {
         let repo_id = self.repo_id.clone().unwrap_or_default();
         *model_panel = WorkspacePanel::Files;
         *category = LibraryCategory::All;
-        *selected = Some(item.path.clone());
         inspect.open_playlist_item(&item.path, &repo_id, &item.asset_id);
         true
     }
@@ -775,7 +768,7 @@ mod preview;
 mod reduce;
 pub(crate) use preview::{ClockStep, PreviewEntry};
 mod library;
-pub(crate) use reduce::reduce_message;
+pub(crate) use reduce::{detail_loaded, reduce};
 
 impl ShellViewModel {
     /// 文件浏览面板和播放集页才有底栏播放条。回收站和智能文件夹也算文件浏览面板，
@@ -790,6 +783,13 @@ impl ShellViewModel {
                     | WorkspacePanel::SmartFolder
                     | WorkspacePanel::Playlist
             )
+    }
+
+    /// 文件列表下面要不要放播放条：有可放的东西才放。空着的播放条占一大块、按钮都点不了。
+    pub(super) fn workbench_player_visible(&self) -> bool {
+        let player = &self.player;
+        self.player_surface_visible()
+            && (player.current_id.is_some() || !player.queue.is_empty() || player.queue_open)
     }
 }
 

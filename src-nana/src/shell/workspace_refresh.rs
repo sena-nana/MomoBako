@@ -5,7 +5,7 @@
 
 use crate::backend::services::repository::{RepositorySnapshot, RepositorySummary};
 
-use super::{ShellMessage, ShellViewModel, WorkspaceRepository};
+use super::{ShellViewModel, WorkspaceRepository};
 
 /// 静默列表或摘要的服务结果。失败只记日志，不把页面改成错误。
 #[derive(Clone, Debug)]
@@ -15,18 +15,11 @@ pub enum SilentMessage {
 }
 
 /// 归约静默列表或摘要。不是这两类消息时交回主归约。
-pub(crate) fn reduce_message(
-    model: &mut ShellViewModel,
-    message: ShellMessage,
-) -> Option<ShellMessage> {
-    let ShellMessage::SilentWorkspace(message) = message else {
-        return Some(message);
-    };
+pub(crate) fn reduce(model: &mut ShellViewModel, message: SilentMessage) {
     match message {
         SilentMessage::Repositories(result) => apply_repositories(model, result),
         SilentMessage::Snapshot(result) => apply_snapshot(model, result),
     }
-    None
 }
 
 /// 就绪后替换仓库列表。活动仓库缺失或不在列表中时保留现有内容。
@@ -113,6 +106,7 @@ mod tests {
     use crate::backend::services::repository::{
         AssetSummary, RepositoryBackendSummary, RepositoryOverview, RepositoryShortcut,
     };
+    use crate::shell::ShellMessage;
     use crate::shell::{
         MainRegion, ShellPage, StartupStatus, WorkspaceEffect, WorkspaceRepository,
     };

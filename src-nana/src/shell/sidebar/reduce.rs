@@ -93,13 +93,7 @@ pub(super) fn smart_ancestor_ids(nodes: &[SidebarSmartFolder], id: &str) -> Vec<
 }
 
 /// 处理侧栏消息。其它消息原样返回，交给壳层的其余归约。
-pub(in super::super) fn reduce_message(
-    model: &mut super::super::ShellViewModel,
-    message: super::super::ShellMessage,
-) -> Option<super::super::ShellMessage> {
-    let super::super::ShellMessage::Sidebar(message) = message else {
-        return Some(message);
-    };
+pub(in super::super) fn reduce(model: &mut super::super::ShellViewModel, message: SidebarMessage) {
     match message {
         SidebarMessage::SelectShortcut(id) => model.apply_shortcut(id),
         SidebarMessage::OpenQuickAccess(id) => model.apply_quick_access(id),
@@ -213,5 +207,4 @@ pub(in super::super) fn reduce_message(
             model.note_recent_cleared(&repo_id, result)
         }
     }
-    None
 }

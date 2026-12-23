@@ -75,6 +75,7 @@ pub(super) fn row(path: &str, metadata: &Meta) -> FileRow {
         provider_item_id: None,
         source_payload: None,
         metadata: metadata.clone(),
+        protected_tip: String::new(),
     }
 }
 
@@ -117,6 +118,8 @@ pub(super) fn detail(path: &str, metadata: &Meta, version: i64) -> AssetDetail {
             })
             .collect(),
         revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
     }
 }
 

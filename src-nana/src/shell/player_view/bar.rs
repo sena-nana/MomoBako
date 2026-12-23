@@ -4,13 +4,20 @@
 //! 前导槽放循环模式、上一首、播放 / 暂停、下一首和当前队列，条自己画进度、「当前 / 总长」和音量弹层，
 //! 图片、视频才有的停留时长和适应 / 填充放在条的第二行。窗口不宽于 1120px 时传输条换成 `Stacked`，
 //! 进度单独占一行。当前队列是挂在队列按钮上的 `Popover`（`shell/player_view/bar/parts.rs`）。
-//! 文件页、预览页和播放集页共用这一块。
+//! 文件页、预览页和播放集页共用这一块，各自在有东西可放时建出来。
+//!
+//! 视图只建一次：同步时 [`BarSignals::write`] 写投影 [`BarProps`]、窗口断点和队列条目，字段原地改，
+//! 播放进度另走热信号。只有传输条的第二行（图片、视频的设置）有没有、是哪一种变了，才换掉传输条。
 
-use nana_ui::runtime::view::{AnyView, FieldWrite, IntoView, widget};
+use std::sync::Arc;
+
+use nana_ui::runtime::view::{
+    AnyView, FieldWrite, IntoView, Signal, Store, computed, dynamic, fields, signal, store, widget,
+};
 use nana_ui::runtime::{
     Activate, AlignSpec, ElevationRole, IconButton, LengthSpec, ListItem, MediaTransportBar,
     MediaTransportDensity, MediaTransportEvent, MediaTransportIcons, MediaTransportPlacement,
-    RadiusTier, SemanticColorRole, SizeChanged, Stack,
+    RadiusTier, SemanticColorRole, Stack,
 };
 use nana_ui::{ControlSize, Icon};
 use nana_ui_core::{SpacingRole, SpacingStep, TextWeight, TypeRole};
@@ -18,13 +25,18 @@ use nana_ui_core::{SpacingRole, SpacingStep, TextWeight, TypeRole};
 use super::super::admin::style::LINE;
 use crate::theme_map::tiers::{self, Elevated, Hairline};
 
+use super::super::hot::HotSignals;
 use super::super::player::{PlaybackMode, PlayerMessage, QueueItem};
-use super::super::{ShellMessage, ShellViewModel, hot};
+use super::super::row_sync::sync_rows;
+use super::super::{ShellMessage, ShellViewModel};
 use super::icons;
 
 mod parts;
 
-/// 播放条要显示的全部状态。从壳层模型推导一次，视图只读这里。
+use parts::{QueueRow, TextLook, TextLookWrite};
+
+/// 播放条要显示的全部状态。从壳层模型推导一次，视图只读这里。播放位置每帧都变，走热信号，不在里面。
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BarProps {
     /// 当前条目。预览音视频时是插在当前项后面的临时条目。
     pub item: Option<QueueItem>,
@@ -37,17 +49,59 @@ pub(crate) struct BarProps {
     pub retry: bool,
     pub playing: bool,
     pub mode: PlaybackMode,
-    pub current_ms: u64,
     pub duration_ms: u64,
     pub volume: f32,
     pub image_seconds: u32,
     pub cover: bool,
     pub error: Option<String>,
     pub queue_open: bool,
-    pub queue: Vec<QueueItem>,
+    pub queue_len: usize,
     /// 队列浮层滚动区的键：仓库和播放集，换播放集时列表回到顶部。
     pub queue_key: String,
     pub current_id: Option<String>,
+}
+
+/// 传输条第二行的种类：没有、图片（停留时长和画面适配）、视频（画面适配）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsKind {
+    None,
+    Image,
+    Video,
+}
+
+/// 播放条的信号。句柄是 `Copy` 的 id，值在路由信号的作用域里。
+#[derive(Clone, Copy)]
+pub(crate) struct BarSignals {
+    view: Signal<BarProps>,
+    /// 窗口不宽于 1120px。
+    narrow: Signal<bool>,
+    /// 当前队列的条目，浮层关着时为空。
+    queue: Store<Vec<QueueRow>>,
+}
+
+impl BarSignals {
+    /// 在当前作用域里建信号，初值是这一刻的投影。
+    pub(crate) fn new(model: &ShellViewModel) -> Self {
+        Self {
+            view: signal(BarProps::from_model(model)),
+            narrow: signal(model.narrow_viewport()),
+            queue: store(queue_rows(model)),
+        }
+    }
+
+    /// 写入投影，只写变了的。
+    pub(crate) fn write(&self, model: &ShellViewModel) {
+        self.view.try_set_if_changed(BarProps::from_model(model));
+        self.narrow.try_set_if_changed(model.narrow_viewport());
+        sync_rows(self.queue, parts::queue_key, queue_rows(model));
+    }
+}
+
+fn queue_rows(model: &ShellViewModel) -> Vec<QueueRow> {
+    if !model.player.queue_open {
+        return Vec::new();
+    }
+    model.player.queue.iter().map(QueueRow::from).collect()
 }
 
 impl BarProps {
@@ -77,7 +131,6 @@ impl BarProps {
             // 图标跟实际状态走：失败的会话不显示暂停。
             playing: session.status == "playing",
             mode: player.mode,
-            current_ms: session.current_time_ms,
             duration_ms: session.duration_ms.unwrap_or(0),
             volume: session.volume.clamp(0.0, 1.0),
             image_seconds: (player.settings.image_duration_ms as f32 / 1000.0).round() as u32,
@@ -86,7 +139,7 @@ impl BarProps {
             error,
             // 队列跟 `queue_open` 走，不因为当前项没了就收起。
             queue_open: player.queue_open,
-            queue: player.queue.clone(),
+            queue_len: player.queue.len(),
             queue_key: format!(
                 "player-queue-list-{}-{}",
                 super::key_part(player.repo_id.as_deref().unwrap_or_default()),
@@ -135,20 +188,22 @@ impl BarProps {
         media_type_label(&self.file_class)
     }
 
-    /// 「当前 / 总长」。条上的读数由传输条自己按同一格式写，这里只给测试核对会话。
-    #[cfg(test)]
-    pub(crate) fn time_text(&self) -> String {
-        let clock = |ms: u64| format!("{}:{:02}", ms / 1000 / 60, ms / 1000 % 60);
-        format!("{} / {}", clock(self.current_ms), clock(self.duration_ms))
-    }
-
     pub(crate) fn has_item(&self) -> bool {
         self.item.is_some()
     }
 
     /// 图片和视频才有停留时长或画面适配。
-    pub(crate) fn shows_settings(&self) -> bool {
-        self.has_item() && matches!(self.file_class.as_str(), "image" | "video")
+    fn settings_kind(&self) -> SettingsKind {
+        match self.file_class.as_str() {
+            "image" if self.has_item() => SettingsKind::Image,
+            "video" if self.has_item() => SettingsKind::Video,
+            _ => SettingsKind::None,
+        }
+    }
+
+    /// 上一首、下一首不可点。
+    fn skip_disabled(&self) -> bool {
+        !self.has_item() || !self.can_play
     }
 }
 
@@ -220,9 +275,8 @@ pub(crate) fn position_ms(current_ms: u64, duration_ms: u64) -> f64 {
 /// 播放条。卡片里上面是媒体行，下面是 NanaUI 的 `MediaTransportBar`；窗口不宽于 1120px 时传输条
 /// 换成 `Stacked`，进度单独占一行，整张卡片是媒体、进度、按钮三行。卡片是 `--radius-2xl`、发丝边、
 /// 主题的 `Surface` 抬起投影（[`Elevated`]），内边距左右 `Xxxl` 上下 `Xl`，都跟着主题变。
-pub(crate) fn player_bar(model: &ShellViewModel) -> AnyView {
-    let props = BarProps::from_model(model);
-    let narrow = model.narrow_viewport();
+pub(crate) fn player_bar(signals: BarSignals, hot: HotSignals) -> AnyView {
+    let view = signals.view;
     let card = Stack::column(0.0)
         .gap_step(SpacingStep::Lg)
         .padding_step(SpacingStep::Xxxl, SpacingStep::Xl)
@@ -230,12 +284,14 @@ pub(crate) fn player_bar(model: &ShellViewModel) -> AnyView {
         .hairline(SemanticColorRole::BorderStrong)
         .radius(CARD_RADIUS)
         .painter(Elevated::rounded(ElevationRole::Surface, CARD_RADIUS));
+    // 传输条只在自己更新时看第二行空不空，所以第二行换了种类就换掉整条，不在里面藏一行。
+    let kind = computed(move || view.with(BarProps::settings_kind));
+    let transport = dynamic(kind, move |kind: &SettingsKind| {
+        transport_bar(signals, *kind, hot)
+    });
     widget(card)
-        .children((media(&props), transport_bar(&props, narrow)))
+        .children((media(signals), transport))
         .key("player-card")
-        .on_cx(|_, event: &SizeChanged, cx| {
-            cx.dispatch_program_all(player_message(PlayerMessage::BarResized(event.width)))
-        })
         .into_any()
 }
 
@@ -245,22 +301,15 @@ const CARD_RADIUS: RadiusTier = RadiusTier::Xxl;
 /// 传输条：进度、「当前 / 总长」和音量弹层由 `MediaTransportBar` 自己画，前导槽放循环模式、上一首、
 /// 播放 / 暂停、下一首和当前队列，第二行放图片、视频才有的设置。条自己的播放钮、设置菜单和全屏都藏起来。
 ///
-/// 进度松手（或键盘每一步）才跳转，拖动中只预览读数；当前时间随播放时钟走热信号，播放推进不重挂播放条。
+/// 进度松手（或键盘每一步）才跳转，拖动中只预览读数；当前时间随播放时钟走热信号。
 /// 音量拖动中每一格都写入。没有条目、或播放器既不能跳转也不能调音量时，进度和音量一起停用。
-fn transport_bar(props: &BarProps, narrow: bool) -> AnyView {
-    let has_item = props.has_item();
-    let position_ms = position_ms(props.current_ms, props.duration_ms);
+fn transport_bar(signals: BarSignals, kind: SettingsKind, hot: HotSignals) -> AnyView {
+    let BarSignals { view, narrow, .. } = signals;
     let mut bar = MediaTransportBar::new()
         .placement(MediaTransportPlacement::Inline)
-        .density(if narrow {
-            MediaTransportDensity::Stacked
-        } else {
-            MediaTransportDensity::Regular
-        })
         .show_play(false)
         .show_settings(false)
         .show_fullscreen(false)
-        .seekable(has_item && props.duration_ms > 0 && props.supports_seek)
         .icons(MediaTransportIcons {
             play: icons::PLAY,
             pause: icons::PAUSE,
@@ -268,15 +317,13 @@ fn transport_bar(props: &BarProps, narrow: bool) -> AnyView {
             volume_muted: icons::VOLUME_X,
             ..MediaTransportIcons::default()
         });
-    bar.playing = props.playing;
-    bar.duration = props.duration_ms as f64 / 1000.0;
-    bar.position = position_ms / 1000.0;
-    bar.volume = f64::from(props.volume) * 100.0;
-    bar.disabled = !has_item || (!props.supports_seek && !props.supports_volume);
     bar.volume_label = Some("音量".into());
     let bar = widget(bar)
-        .prop::<f64, PositionMs>(hot::prop(|signals| signals.position, position_ms))
-        .leading(transport(props))
+        .prop::<TransportState, TransportWrite>(move || {
+            view.with(|view| TransportState::of(view, narrow.get()))
+        })
+        .prop::<f64, PositionMs>(hot.position)
+        .leading(transport(signals))
         .key("player-transport-bar")
         .on_cx(|_, event: &MediaTransportEvent, cx| match *event {
             MediaTransportEvent::Seek(seconds) => {
@@ -291,10 +338,73 @@ fn transport_bar(props: &BarProps, narrow: bool) -> AnyView {
             }
             _ => {}
         });
-    if props.shows_settings() {
-        bar.secondary(parts::settings_row(props, narrow)).into_any()
-    } else {
+    if kind == SettingsKind::None {
         bar.into_any()
+    } else {
+        bar.secondary(parts::settings_row(signals, kind)).into_any()
+    }
+}
+
+/// 传输条随播放状态变的字段，播放位置除外。
+#[derive(Clone, Debug, PartialEq)]
+struct TransportState {
+    playing: bool,
+    seekable: bool,
+    disabled: bool,
+    /// 总长，单位秒。
+    duration: f64,
+    /// 音量，0 到 100。
+    volume: f64,
+    density: MediaTransportDensity,
+}
+
+impl TransportState {
+    fn of(view: &BarProps, narrow: bool) -> Self {
+        Self {
+            playing: view.playing,
+            seekable: view.has_item() && view.duration_ms > 0 && view.supports_seek,
+            disabled: !view.has_item() || (!view.supports_seek && !view.supports_volume),
+            duration: view.duration_ms as f64 / 1000.0,
+            volume: f64::from(view.volume) * 100.0,
+            density: if narrow {
+                MediaTransportDensity::Stacked
+            } else {
+                MediaTransportDensity::Regular
+            },
+        }
+    }
+
+    /// 传输条现在的这几个字段。
+    fn read(bar: &MediaTransportBar) -> Self {
+        Self {
+            playing: bar.playing,
+            seekable: bar.seekable,
+            disabled: bar.disabled,
+            duration: bar.duration,
+            volume: bar.volume,
+            density: bar.density,
+        }
+    }
+}
+
+/// 把 [`TransportState`] 写到传输条上。
+struct TransportWrite;
+
+impl FieldWrite<MediaTransportBar, TransportState> for TransportWrite {
+    const FIELD: &'static str =
+        "MediaTransportBar.playing+seekable+disabled+duration+volume+density";
+
+    fn write(target: &mut MediaTransportBar, state: TransportState) {
+        target.playing = state.playing;
+        target.seekable = state.seekable;
+        target.disabled = state.disabled;
+        target.duration = state.duration;
+        target.volume = state.volume;
+        target.density = state.density;
+    }
+
+    fn differs(target: &MediaTransportBar, state: &TransportState) -> bool {
+        TransportState::read(target) != *state
     }
 }
 
@@ -315,12 +425,12 @@ impl FieldWrite<MediaTransportBar, f64> for PositionMs {
 
 /// 媒体行：NanaUI 的 `ListItem`，行首 58px 封面，内容是粗体标题和次行。点它打开当前条目的预览；
 /// 没有条目时整行停用，字和类型方块按主题停用档在卡片底色上淡化。
-fn media(props: &BarProps) -> AnyView {
-    let title = props.title();
-    let dim = (!props.has_item()).then_some((
-        SemanticColorRole::Surface,
-        crate::theme_map::tiers::DISABLED_OPACITY,
-    ));
+fn media(signals: BarSignals) -> AnyView {
+    let view = signals.view;
+    let idle = move || !view.with(BarProps::has_item);
+    let dim = move || parts::dim_on(SemanticColorRole::Surface, idle());
+    let title = move || view.with(BarProps::title);
+    let look = move |role| move || TextLook { role, dim: dim() };
     // 两行字的宽度来自剩下的空间，不换行，超出时省略号收尾。
     let meta = widget(
         Stack::column(0.0)
@@ -331,39 +441,53 @@ fn media(props: &BarProps) -> AnyView {
             .with_layout(|layout| layout.flex_basis = Some(LengthSpec::Px(0.0))),
     )
     .children((
-        widget(parts::dim_text(
-            parts::line(
-                title.clone(),
-                TypeRole::Section,
-                TextWeight::Bold,
-                SemanticColorRole::Text,
-                LINE,
-            ),
-            dim,
+        widget(parts::line(
+            "",
+            TypeRole::Section,
+            TextWeight::Bold,
+            SemanticColorRole::Text,
+            LINE,
         ))
+        .prop::<String, fields::text::value>(title)
+        .prop::<TextLook, TextLookWrite>(look(SemanticColorRole::Text))
         .key("player-title"),
-        widget(parts::dim_text(
-            parts::line(
-                props.subtitle(),
-                TypeRole::Meta,
-                TextWeight::Medium,
-                SemanticColorRole::Muted,
-                LINE,
-            ),
-            dim,
+        widget(parts::line(
+            "",
+            TypeRole::Meta,
+            TextWeight::Medium,
+            SemanticColorRole::Muted,
+            LINE,
         ))
+        .prop::<String, fields::text::value>(move || view.with(BarProps::subtitle))
+        .prop::<TextLook, TextLookWrite>(look(SemanticColorRole::Muted))
         .key("player-subtitle"),
     ));
-    let mut row = ListItem::new(title)
+    let mut row = ListItem::new("")
         .auto_height(true)
-        .gap(tiers::space_px(SpacingStep::Xl))
-        .disabled(!props.has_item());
-    let layout = std::sync::Arc::make_mut(&mut row.style.layout);
+        .gap(tiers::space_px(SpacingStep::Xl));
+    let layout = Arc::make_mut(&mut row.style.layout);
     tiers::gap(layout, SpacingStep::Xl);
     layout.width = Some(LengthSpec::Fill);
     layout.min_width = Some(LengthSpec::Px(0.0));
+    // 路径空、只是 http(s)、读失败、不是图片或编不成图时写类型字。不下载，也不等文件列表把纹理传上来。
+    let cover = parts::cover(
+        58.0,
+        "player-cover".into(),
+        "播放条封面",
+        move || {
+            view.with(|view| {
+                view.item
+                    .as_ref()
+                    .and_then(|item| item.thumbnail_path.clone())
+            })
+        },
+        move || view.with(BarProps::media_label),
+        dim,
+    );
     widget(row)
-        .leading(cover(props, dim))
+        .prop::<String, fields::list_item::label>(title)
+        .prop::<bool, fields::list_item::disabled>(idle)
+        .leading(cover)
         .content(meta)
         .key("player-media")
         .on_cx(|_, _: &Activate, cx| {
@@ -372,39 +496,20 @@ fn media(props: &BarProps) -> AnyView {
         .into_any()
 }
 
-/// 58px 封面。
-///
-/// 当前条目的路径指向可读本地图片时按 `object-fit: cover` 画进去。路径空、只是 http(s)、
-/// 读失败、不是图片或编不成图时仍写类型字。不下载，也不等文件列表把纹理传上来。
-/// 没有条目时类型字随整行按 0.45 淡一次；有图时这一格不另淡，点击穿透到媒体行，仍打开预览。
-fn cover(props: &BarProps, dim: Option<(SemanticColorRole, f32)>) -> AnyView {
-    let path = props
-        .item
-        .as_ref()
-        .and_then(|item| item.thumbnail_path.as_deref());
-    if let Some(view) = parts::player_still(path, 58.0, "player-cover".into()) {
-        return view;
-    }
-    parts::type_cover(props.media_label(), 58.0, "player-cover", dim)
-}
-
 /// 前导槽里的循环模式、上一首、播放 / 暂停、下一首和当前队列，都是 NanaUI 的 `IconButton`
 /// （队列是 `Popover` 的图标触发器）。
 ///
 /// 只有循环模式有悬停提示（当前模式名）。每个按钮都有无障碍名，读屏读得出名字。
-fn transport(props: &BarProps) -> AnyView {
-    let has_item = props.has_item();
-    let skip_disabled = !has_item || !props.can_play;
-    let (mode_icon, mode_label) = match props.mode {
-        PlaybackMode::Shuffle => (icons::SHUFFLE, "随机播放"),
-        PlaybackMode::SingleLoop => (icons::REPEAT_1, "单曲循环"),
-        PlaybackMode::ListLoop => (icons::REPEAT, "列表循环"),
-    };
-    let playing = props.playing;
-    let (play_icon, play_label) = if playing {
-        (icons::PAUSE, "暂停")
-    } else {
-        (icons::PLAY, "播放")
+fn transport(signals: BarSignals) -> AnyView {
+    let view = signals.view;
+    let skip_disabled = move || view.with(BarProps::skip_disabled);
+    let mode = move || view.with(|view| mode_look(view.mode));
+    let play = move || {
+        if view.with(|view| view.playing) {
+            (icons::PAUSE, "暂停")
+        } else {
+            (icons::PLAY, "播放")
+        }
     };
     widget(
         Stack::row(0.0)
@@ -414,47 +519,76 @@ fn transport(props: &BarProps) -> AnyView {
             .align(AlignSpec::Center),
     )
     .children((
-        widget(transport_button(mode_icon, mode_label, !has_item).with_tooltip(mode_label))
+        widget(transport_button(mode().0, mode().1))
+            .prop::<Icon, fields::icon_button::icon>(move || mode().0)
+            .prop::<Arc<str>, fields::icon_button::label>(move || Arc::from(mode().1))
+            .prop::<&'static str, ButtonTooltip>(move || mode().1)
+            .prop::<bool, fields::icon_button::disabled>(move || !view.with(BarProps::has_item))
             .key("player-cycle-mode")
             .on_cx(|_, _: &Activate, cx| {
                 cx.dispatch_program_all(player_message(PlayerMessage::CycleMode))
             }),
-        widget(transport_button(icons::SKIP_BACK, "上一首", skip_disabled))
+        widget(transport_button(icons::SKIP_BACK, "上一首"))
+            .prop::<bool, fields::icon_button::disabled>(skip_disabled)
             .key("player-previous")
             .on_cx(|_, _: &Activate, cx| {
                 cx.dispatch_program_all(player_message(PlayerMessage::PlayPrevious))
             }),
-        widget(transport_button(
-            play_icon,
-            play_label,
-            skip_disabled && !props.retry,
-        ))
-        .key("player-play")
-        .on_cx(move |_, _: &Activate, cx| {
-            cx.dispatch_program_all(player_message(PlayerMessage::SetPlaying(!playing)))
-        }),
-        widget(transport_button(
-            icons::SKIP_FORWARD,
-            "下一首",
-            skip_disabled,
-        ))
-        .key("player-next")
-        .on_cx(|_, _: &Activate, cx| {
-            cx.dispatch_program_all(player_message(PlayerMessage::PlayNext {
-                natural_end: false,
-            }));
-        }),
-        parts::queue_popover(props),
+        widget(transport_button(play().0, play().1))
+            .prop::<Icon, fields::icon_button::icon>(move || play().0)
+            .prop::<Arc<str>, fields::icon_button::label>(move || Arc::from(play().1))
+            .prop::<bool, fields::icon_button::disabled>(move || {
+                view.with(|view| view.skip_disabled() && !view.retry)
+            })
+            .key("player-play")
+            .on_cx(move |_, _: &Activate, cx| {
+                let playing = view.with_untracked(|view| view.playing);
+                cx.dispatch_program_all(player_message(PlayerMessage::SetPlaying(!playing)))
+            }),
+        widget(transport_button(icons::SKIP_FORWARD, "下一首"))
+            .prop::<bool, fields::icon_button::disabled>(skip_disabled)
+            .key("player-next")
+            .on_cx(|_, _: &Activate, cx| {
+                cx.dispatch_program_all(player_message(PlayerMessage::PlayNext {
+                    natural_end: false,
+                }));
+            }),
+        parts::queue_popover(signals),
     ))
     .key("player-transport")
     .into_any()
 }
 
+/// 循环模式的图标和名字。
+fn mode_look(mode: PlaybackMode) -> (Icon, &'static str) {
+    match mode {
+        PlaybackMode::Shuffle => (icons::SHUFFLE, "随机播放"),
+        PlaybackMode::SingleLoop => (icons::REPEAT_1, "单曲循环"),
+        PlaybackMode::ListLoop => (icons::REPEAT, "列表循环"),
+    }
+}
+
 /// 传输按钮：小号 `IconButton`，外观按主题配方。`label` 是无障碍名。
-fn transport_button(icon: Icon, label: &str, disabled: bool) -> IconButton {
-    IconButton::new(icon, label)
-        .size(ControlSize::Small)
-        .disabled(disabled)
+fn transport_button(icon: Icon, label: &str) -> IconButton {
+    IconButton::new(icon, label).size(ControlSize::Small)
+}
+
+/// 图标按钮的悬停提示。
+struct ButtonTooltip;
+
+impl FieldWrite<IconButton, &'static str> for ButtonTooltip {
+    const FIELD: &'static str = "IconButton.tooltip";
+
+    fn write(target: &mut IconButton, label: &'static str) {
+        *target = target.clone().with_tooltip(label);
+    }
+
+    fn differs(target: &IconButton, label: &&'static str) -> bool {
+        target
+            .tooltip
+            .as_ref()
+            .is_none_or(|tooltip| tooltip.label.as_ref() != *label)
+    }
 }
 
 fn player_message(message: PlayerMessage) -> ShellMessage {
@@ -465,6 +599,9 @@ fn player_message(message: PlayerMessage) -> ShellMessage {
 pub(crate) fn props_for_test(model: &ShellViewModel) -> BarProps {
     BarProps::from_model(model)
 }
+
+#[cfg(test)]
+mod cover_and_queue_tests;
 
 #[cfg(test)]
 mod narrow_card_layout_tests;

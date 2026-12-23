@@ -29,7 +29,7 @@ use nana_ui_platform::{InputModifiers, WindowId};
 const NAMES: [&str; 3] = ["photos", "audio", "cover.png"];
 const DISPLAY_MODES: [&str; 4] = ["自适应", "瀑布流", "网格", "列表"];
 const FOOTER: [&str; 4] = ["设置", "拓展", "任务", "日志"];
-const TOOLBAR: [&str; 2] = ["建文件", "导入"];
+const TOOLBAR: [&str; 2] = ["新建", "导入"];
 const PLAYER: [&str; 7] = [
     "未选择播放内容",
     "0:00 / 0:00",
@@ -556,7 +556,7 @@ fn assert_file_layout(
 ) {
     let task = required(nodes, "任务");
     assert_footer_inside_sidebar(nodes);
-    let modes = vec![display_mode_select(nodes)];
+    let modes = buttons(nodes, &DISPLAY_MODES);
     let tools = buttons(nodes, &TOOLBAR);
     let names = NAMES.map(|name| {
         nodes
@@ -632,21 +632,6 @@ fn assert_file_layout(
         !expect_visible_names || visible_names == names.len(),
         "宽窗里只露出 {visible_names} 个文件名"
     );
-}
-
-/// 展示方式是一个下拉，读出的是当前值。
-fn display_mode_select(nodes: &[AccessibilityDumpNode]) -> &AccessibilityDumpNode {
-    assert!(has_label(nodes, "展示方式"), "缺少展示方式标签");
-    nodes
-        .iter()
-        .find(|node| {
-            node.role == "combo-box"
-                && node
-                    .label
-                    .as_deref()
-                    .is_some_and(|label| DISPLAY_MODES.contains(&label))
-        })
-        .expect("缺少展示方式下拉")
 }
 
 /// 底部四个入口挤在侧栏里，不能被撑出侧栏画到文件列下面。「任务」是 NanaUI `Popover` 的触发器，
@@ -756,6 +741,8 @@ fn live_files() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.present_repository(repository("ready"));
     model.reduce(ShellMessage::FileBrowserLoaded(Ok(snapshot())));
+    // 有正在播放的条目，文件页才放播放条；这一条不在播放集里，写「未选择播放内容」。
+    model.player.current_id = Some("gone".into());
     model.reduce(ShellMessage::TaskProgressLoaded(vec![
         running_task("task-1"),
         running_task("task-2"),
@@ -840,6 +827,7 @@ fn snapshot() -> FileBrowserSnapshot {
         loaded_count: entries.len(),
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: None,
         tree: None,
         entries,

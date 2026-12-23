@@ -1,0 +1,334 @@
+//! 批量编辑、修订恢复和多归属组共用历史的测试。
+
+use super::*;
+
+fn edit(
+    state: &RepositoryState,
+    repo_id: &str,
+    asset_id: &str,
+    key: &str,
+    value: serde_json::Value,
+) {
+    let version = state
+        .load_asset_detail(repo_id, asset_id)
+        .expect("asset detail should load")
+        .summary
+        .version;
+    let saved = state
+        .update_asset_metadata(MetadataUpdateRequest {
+            repo_id: repo_id.to_string(),
+            asset_id: asset_id.to_string(),
+            expected_version: version,
+            metadata: BTreeMap::from([(key.to_string(), value)]),
+            source: Some("test".to_string()),
+        })
+        .expect("metadata update should succeed");
+    assert_eq!(saved.outcome, "success");
+}
+
+fn rating(state: &RepositoryState, repo_id: &str, path: &str) -> Option<i64> {
+    metadata_for_asset_path(state, repo_id, path)
+        .get("rating")
+        .and_then(serde_json::Value::as_i64)
+}
+
+fn action(repo_id: &str, asset_id: &str) -> RevisionActionRequest {
+    RevisionActionRequest {
+        repo_id: repo_id.to_string(),
+        asset_id: asset_id.to_string(),
+    }
+}
+
+fn changed(response: &MetadataBatchResponse) -> Vec<String> {
+    let ids = response.updated.iter().map(|item| item.asset_id.clone());
+    ids.collect()
+}
+
+/// 批量编辑合并标签而不是盖掉，没变的不写修订，找不到的单独报出来，每个素材能单独撤销。
+#[test]
+fn metadata_batch_merges_tags_and_reports_each_asset() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("metadata-batch");
+    for name in ["a.txt", "b.txt"] {
+        fs::write(repo_root.join(name), name).expect("test file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let a = asset_id_for_test_path(&state, &repo_id, "a.txt");
+    let b = asset_id_for_test_path(&state, &repo_id, "b.txt");
+    edit(
+        &state,
+        &repo_id,
+        &a,
+        "tagGroups",
+        serde_json::json!(["参考", "旧"]),
+    );
+    edit(
+        &state,
+        &repo_id,
+        &b,
+        "tagGroups",
+        serde_json::json!(["新", "参考"]),
+    );
+
+    let request = |rating| MetadataBatchRequest {
+        repo_id: repo_id.clone(),
+        asset_ids: vec![a.clone(), b.clone(), a.clone(), "missing".to_string()],
+        rating,
+        adopt_candidates: false,
+        add_tags: vec![" 新 ".to_string(), String::new()],
+        remove_tags: vec!["旧".to_string()],
+        source: None,
+    };
+    let first = state
+        .update_metadata_batch(request(None))
+        .expect("batch should run");
+    assert_eq!(changed(&first), vec![a.clone()]);
+    assert_eq!(first.unchanged_asset_ids, vec![b.clone()]);
+    assert_eq!(first.failures.len(), 1);
+    assert_eq!(first.failures[0].asset_id, "missing");
+    let tags = state
+        .load_asset_detail(&repo_id, &a)
+        .expect("detail should load")
+        .summary
+        .tags;
+    assert_eq!(tags.len(), 2);
+    assert!(tags.contains(&"参考".to_string()) && tags.contains(&"新".to_string()));
+
+    let second = state
+        .update_metadata_batch(request(Some(4)))
+        .expect("rating batch should run");
+    assert_eq!(changed(&second), vec![a.clone(), b.clone()]);
+    state
+        .undo_last_revision(action(&repo_id, &a))
+        .expect("one asset should undo on its own");
+    assert_eq!(rating(&state, &repo_id, "a.txt"), Some(0));
+    assert_eq!(rating(&state, &repo_id, "b.txt"), Some(4));
+
+    assert!(state.update_metadata_batch(request(Some(9))).is_err());
+
+    // 整批撤销只退还停在那次修订上的素材。
+    let third = state
+        .update_metadata_batch(request(Some(5)))
+        .expect("another rating batch should run");
+    edit(
+        &state,
+        &repo_id,
+        &a,
+        "comment",
+        serde_json::json!("后来改的"),
+    );
+    let undone = state
+        .undo_metadata_batch(MetadataBatchUndoRequest {
+            repo_id: repo_id.clone(),
+            changes: third.updated,
+        })
+        .expect("batch undo should run");
+    assert_eq!(changed(&undone), vec![b.clone()]);
+    assert_eq!(undone.failures[0].asset_id, a);
+    assert_eq!(rating(&state, &repo_id, "a.txt"), Some(5));
+    assert_eq!(rating(&state, &repo_id, "b.txt"), Some(4));
+    drop(state);
+    fs::remove_dir_all(root).expect("test root should be removed");
+}
+
+/// 恢复到某一次修订是一次新的修改，能撤销；别的素材的修订不收。
+#[test]
+fn restoring_a_revision_is_an_undoable_edit() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("revision-restore");
+    for name in ["a.txt", "b.txt"] {
+        fs::write(repo_root.join(name), name).expect("test file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let a = asset_id_for_test_path(&state, &repo_id, "a.txt");
+    let b = asset_id_for_test_path(&state, &repo_id, "b.txt");
+    for value in [1, 2, 3] {
+        edit(&state, &repo_id, &a, "rating", serde_json::json!(value));
+    }
+    let revisions = state
+        .load_asset_detail(&repo_id, &a)
+        .expect("detail should load")
+        .revisions;
+    let first = revisions
+        .iter()
+        .find(|revision| revision.after["rating"] == serde_json::json!(1))
+        .expect("the first edit should be listed")
+        .revision_id
+        .clone();
+
+    let restore = |asset_id: &str| {
+        state.restore_revision(RevisionRestoreRequest {
+            repo_id: repo_id.clone(),
+            asset_id: asset_id.to_string(),
+            revision_id: first.clone(),
+        })
+    };
+    assert!(restore(&b).is_err());
+    let restored = restore(&a).expect("restore should succeed");
+    assert_eq!(rating(&state, &repo_id, "a.txt"), Some(1));
+    assert_eq!(restored.asset.revisions[0].operation, "metadata.restored");
+    assert!(restored.asset.can_undo && !restored.asset.can_redo);
+    state
+        .undo_last_revision(action(&repo_id, &a))
+        .expect("restore should undo");
+    assert_eq!(rating(&state, &repo_id, "a.txt"), Some(3));
+
+    drop(state);
+    fs::remove_dir_all(root).expect("test root should be removed");
+}
+
+/// 多归属组共用一条历史：在一个成员上撤销以后，换到另一个成员接着撤销、重做，步子对得上；
+/// 晚于修改才进组的成员没有对应的修订，不能从它这里撤销。
+#[test]
+fn alias_members_share_one_history() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("revision-alias");
+    for name in ["a.txt", "b.txt", "late.txt"] {
+        fs::write(repo_root.join(name), name).expect("test file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let a = asset_id_for_test_path(&state, &repo_id, "a.txt");
+    let b = asset_id_for_test_path(&state, &repo_id, "b.txt");
+    let late = asset_id_for_test_path(&state, &repo_id, "late.txt");
+    let join = |asset_id: &str, path: &str| {
+        let repo = state
+            .load_repository_record(&repo_id)
+            .expect("repository record should load");
+        let connection = state
+            .open_repository_connection(
+                &repo.summary.repo_id,
+                &repo.summary.path,
+                &repo.backend_record,
+            )
+            .expect("repository connection should open");
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO asset_alias_groups (alias_group_id, repo_id, source, created_at, updated_at) VALUES ('group', ?1, 'test', ?2, ?2)",
+                params![repo_id, now_rfc3339()],
+            )
+            .expect("alias group should be inserted");
+        connection
+            .execute(
+                "INSERT INTO asset_alias_members (alias_group_id, repo_id, asset_id, path, role, created_at) VALUES ('group', ?1, ?2, ?3, 'alias', ?4)",
+                params![repo_id, asset_id, path, now_rfc3339()],
+            )
+            .expect("alias member should be inserted");
+    };
+    join(&a, "a.txt");
+    join(&b, "b.txt");
+    for value in [1, 2, 3] {
+        edit(&state, &repo_id, &a, "rating", serde_json::json!(value));
+    }
+    let both = |expected| {
+        assert_eq!(rating(&state, &repo_id, "a.txt"), Some(expected));
+        assert_eq!(rating(&state, &repo_id, "b.txt"), Some(expected));
+    };
+    state
+        .undo_last_revision(action(&repo_id, &a))
+        .expect("undo on the first member");
+    both(2);
+    state
+        .undo_last_revision(action(&repo_id, &b))
+        .expect("undo on the second member");
+    both(1);
+    state
+        .redo_last_revision(action(&repo_id, &a))
+        .expect("redo on the first member");
+    both(2);
+    let redone = state
+        .redo_last_revision(action(&repo_id, &b))
+        .expect("redo on the second member");
+    both(3);
+    assert!(!redone.asset.can_redo);
+
+    join(&late, "late.txt");
+    state
+        .undo_last_revision(action(&repo_id, &a))
+        .expect("undo after another member joined");
+    both(2);
+    assert_eq!(rating(&state, &repo_id, "late.txt"), Some(2));
+    let detail = state
+        .load_asset_detail(&repo_id, &late)
+        .expect("late member should load");
+    assert!(!detail.can_undo && !detail.can_redo);
+
+    drop(state);
+    fs::remove_dir_all(root).expect("test root should be removed");
+}
+
+/// 解析器的候选先存着等确认：同一来源的换掉旧的，采纳时只填空着的字段，文件名种成的标题算空着，
+/// 用户写过的和评分不动；采纳完的候选从列表里拿掉，整批能撤销。
+#[test]
+fn parsed_candidates_wait_for_adoption_and_only_fill_vacant_fields() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("candidates");
+    fs::write(repo_root.join("a.mp3"), "a").expect("test file should be written");
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let asset = asset_id_for_test_path(&state, &repo_id, "a.mp3");
+    edit(
+        &state,
+        &repo_id,
+        &asset,
+        "artist",
+        serde_json::json!("用户写的"),
+    );
+    let store = |fields: serde_json::Value| {
+        state
+            .store_metadata_candidates(
+                MetadataCandidatesRequest {
+                    repo_id: repo_id.clone(),
+                    asset_ids: vec![asset.clone()],
+                },
+                ParsedCandidates::of(vec![(
+                    asset.clone(),
+                    vec![serde_json::json!({ "source": "tags", "fields": fields })],
+                )]),
+            )
+            .expect("candidates should be stored")
+    };
+    assert_eq!(store(serde_json::json!({ "album": "旧" })).updated.len(), 1);
+    let fields = serde_json::json!({
+        "title": "曲名", "artist": "标签里的", "album": "专辑", "year": "", "rating": 5
+    });
+    assert_eq!(store(fields.clone()).updated.len(), 1);
+    assert_eq!(store(fields).unchanged_asset_ids, vec![asset.clone()]);
+    let metadata = || metadata_for_asset_path(&state, &repo_id, "a.mp3");
+    assert_eq!(
+        metadata()["providerCandidates"]
+            .as_array()
+            .expect("candidates")
+            .len(),
+        1,
+        "同一来源只留最新的"
+    );
+    assert_ne!(metadata()["title"], "曲名", "没采纳以前不写字段");
+
+    let adopted = state
+        .update_metadata_batch(MetadataBatchRequest {
+            repo_id: repo_id.clone(),
+            asset_ids: vec![asset.clone()],
+            rating: None,
+            adopt_candidates: true,
+            add_tags: Vec::new(),
+            remove_tags: Vec::new(),
+            source: None,
+        })
+        .expect("adoption should run");
+    let after = metadata();
+    assert_eq!(after["title"], "曲名");
+    assert_eq!(after["album"], "专辑");
+    assert_eq!(after["artist"], "用户写的");
+    assert_ne!(after.get("rating"), Some(&serde_json::json!(5)));
+    assert_eq!(
+        after["providerCandidates"]
+            .as_array()
+            .expect("candidates")
+            .len(),
+        1,
+        "艺术家还不一样，留着给用户看"
+    );
+    state
+        .undo_metadata_batch(MetadataBatchUndoRequest {
+            repo_id: repo_id.clone(),
+            changes: adopted.updated,
+        })
+        .expect("adoption should be undoable");
+    assert!(!metadata().contains_key("album"));
+    let _ = fs::remove_dir_all(root);
+}

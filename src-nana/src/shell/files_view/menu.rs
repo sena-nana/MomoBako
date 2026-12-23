@@ -218,7 +218,7 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
     entries.push(thumbnail);
     entries.push(
         MenuEntry::new("rename", "重命名", Some(PENCIL))
-            .disabled(trash || multiple)
+            .disabled(trash || mutating)
             .message(files(FilesMessage::OpenDialog(FileDialog::Rename))),
     );
     let mut delete = MenuEntry::new(

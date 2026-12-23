@@ -2,18 +2,13 @@
 
 use super::*;
 
+/// 把后端条目换成文件浏览条目，不改次序；次序由列目录的一方排好。
 pub(in super::super) fn map_file_browser_entries(
-    mut entries: Vec<FileSystemEntry>,
+    entries: Vec<FileSystemEntry>,
     asset_map: &BTreeMap<String, AssetPathRecord>,
     thumbnail_map: &BTreeMap<(String, String), ThumbnailRecord>,
     folder_metadata: &BTreeMap<String, FolderMetadata>,
 ) -> Vec<FileBrowserEntry> {
-    entries.sort_by(|left, right| match (&left.kind, &right.kind) {
-        (FileSystemEntryKind::Directory, FileSystemEntryKind::File) => std::cmp::Ordering::Less,
-        (FileSystemEntryKind::File, FileSystemEntryKind::Directory) => std::cmp::Ordering::Greater,
-        _ => left.path.to_lowercase().cmp(&right.path.to_lowercase()),
-    });
-
     entries
         .into_iter()
         .map(|entry| {

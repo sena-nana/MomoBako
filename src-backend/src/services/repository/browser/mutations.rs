@@ -35,6 +35,7 @@ pub(in super::super) fn create_directory(
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         },
     )
 }
@@ -62,6 +63,7 @@ pub(in super::super) fn create_file(
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         },
     )
 }
@@ -190,6 +192,7 @@ pub(in super::super) fn move_entries_cancellable(
                 special_location: None,
                 offset: None,
                 limit: None,
+                sort: None,
             },
         );
     }
@@ -258,6 +261,7 @@ pub(in super::super) fn move_entries_cancellable(
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         },
     )
 }
@@ -289,6 +293,7 @@ pub(in super::super) fn rename_entry(
                 special_location: None,
                 offset: None,
                 limit: None,
+                sort: None,
             },
         );
     }
@@ -336,6 +341,7 @@ pub(in super::super) fn rename_entry(
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         },
     )
 }
@@ -373,6 +379,7 @@ pub(in super::super) fn delete_entry(
                     special_location: Some("trash".to_string()),
                     offset: None,
                     limit: None,
+                    sort: None,
                 },
             );
         }
@@ -406,6 +413,7 @@ pub(in super::super) fn delete_entry(
                 special_location: Some("trash".to_string()),
                 offset: None,
                 limit: None,
+                sort: None,
             },
         );
     }
@@ -432,6 +440,7 @@ pub(in super::super) fn delete_entry(
                 special_location: None,
                 offset: None,
                 limit: None,
+                sort: None,
             },
         );
     }
@@ -469,6 +478,7 @@ pub(in super::super) fn delete_entry(
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         },
     )
 }
@@ -580,6 +590,7 @@ pub(in super::super) fn mutate_trash(
             special_location: Some("trash".to_string()),
             offset: None,
             limit: None,
+            sort: None,
         },
     )
 }

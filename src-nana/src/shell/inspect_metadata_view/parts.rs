@@ -10,7 +10,7 @@ use std::sync::Arc;
 use nana_ui::icons_tabler::{CHEVRON_DOWN, CHEVRON_RIGHT, PLUS};
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{
-    AnyView, FieldWrite, IntoView, computed, css, each, text, untrack, widget,
+    AnyView, FieldWrite, IntoView, Signal, computed, css, each, text, untrack, widget,
 };
 use nana_ui::runtime::{
     Activate, AlignSpec, Button, Chip, ChipDismissed, EmptyState, IconGlyph, JustifySpec,
@@ -22,11 +22,12 @@ use nana_ui_core::{Icon, RadiusTier, SpacingRole, SpacingStep, TextWeight};
 
 use super::super::ShellMessage;
 use super::super::field_bind::GlyphIcon;
-use super::super::files::FilesMessage;
+use super::super::files::{BatchMessage, FilesMessage};
 use super::super::files_view::style::{self, ButtonLook, Height, Inset};
 use super::super::inspect::InspectMessage;
+use super::super::inspect::history::RevisionRow;
 use super::super::inspect_asmr::{self, AsmrMessage, CandidateCard};
-use super::{MetadataSignals, TagGroupOption, inspect_message};
+use super::{HistoryView, MetadataSignals, TagGroupOption, inspect_message};
 use crate::theme_map::tiers;
 
 /// 标签区一行里的一片：标签，或者末尾的「+」。
@@ -48,14 +49,37 @@ pub(super) fn tags_row(signals: MetadataSignals) -> AnyView {
             }
         })
     };
+    let expanded = move || tags.with(|view| view.expanded);
+    let collapse = fold_header(
+        "标签组",
+        "inspect-tag-group",
+        meta,
+        expanded,
+        move || {
+            let (path, expanded) = tags.with_untracked(|view| (view.path.clone(), view.expanded));
+            ShellMessage::Files(FilesMessage::ToggleTags { path, expanded })
+        },
+    );
+    widget(style::meta_row(false))
+        .key("inspect-tags-row")
+        .children((collapse, tag_panel(signals)))
+        .into_any()
+}
+
+/// 可折叠一组的标题行：组名在左，说明和箭头在右，整行可点。标签组和修改历史共用。
+fn fold_header(
+    label: &'static str,
+    key: &'static str,
+    meta: impl Fn() -> String + Send + Copy + 'static,
+    expanded: impl Fn() -> bool + Send + Copy + 'static,
+    toggle: impl Fn() -> ShellMessage + Send + Sync + 'static,
+) -> AnyView {
     let chevron = move || {
-        tags.with(|view| {
-            if view.expanded {
-                CHEVRON_DOWN
-            } else {
-                CHEVRON_RIGHT
-            }
-        })
+        if expanded() {
+            CHEVRON_DOWN
+        } else {
+            CHEVRON_RIGHT
+        }
     };
     let header = Stack::bar(0.0)
         .gap_theme(SpacingStep::Lg)
@@ -69,17 +93,17 @@ pub(super) fn tags_row(signals: MetadataSignals) -> AnyView {
     layout.min_height = None;
     layout.theme.min_height = None;
     layout.min_width = Some(LengthSpec::Px(0.0));
-    let collapse = widget(ListItem::new("标签组").style(item_style))
+    widget(ListItem::new(label).style(item_style))
         .content(
             widget(header).children((
                 widget(style::text(
-                    "标签组",
+                    label,
                     14.0,
                     TextWeight::Medium,
                     SemanticColorRole::Text,
                     21.7,
                 ))
-                .key("inspect-tag-group-label"),
+                .key(format!("{key}-label")),
                 widget(style::row(SpacingStep::Sm).align(AlignSpec::Center)).children((
                     widget(style::text(
                         untrack(meta),
@@ -89,30 +113,101 @@ pub(super) fn tags_row(signals: MetadataSignals) -> AnyView {
                         18.6,
                     ))
                     .prop::<String, fields::text::value>(meta)
-                    .key("inspect-tag-group-count"),
+                    .key(format!("{key}-count")),
                     widget(
                         IconGlyph::new(untrack(chevron))
                             .size(style::TOOLBAR_ICON)
                             .role(SemanticColorRole::Muted),
                     )
                     .prop::<Icon, GlyphIcon>(chevron)
-                    .key("inspect-tag-group-icon"),
+                    .key(format!("{key}-icon")),
                 )),
             )),
         )
-        .key("inspect-tag-group")
-        .on_cx(move |_, _: &Activate, cx| {
-            let (path, expanded) = tags.with_untracked(|view| (view.path.clone(), view.expanded));
-            cx.dispatch_program_all(ShellMessage::Files(FilesMessage::ToggleTags {
-                path,
-                expanded,
-            }));
-        })
-        .into_any();
-    widget(style::meta_row(false))
-        .key("inspect-tags-row")
-        .children((collapse, tag_panel(signals)))
+        .key(key)
+        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(toggle()))
         .into_any()
+}
+
+/// 修改历史：默认收起，展开后按时间倒序列出最近的修订，每一行能恢复到那次之后的样子。
+/// 没有修订时整块不占位。
+pub(super) fn history_section(signals: MetadataSignals) -> AnyView {
+    let history = signals.history;
+    let meta = move || history.with(|view| format!("{} 次", view.rows.len()));
+    let expanded = move || history.with(|view| view.open);
+    let rows = each(
+        computed(move || {
+            history.with(|view| {
+                if view.open {
+                    view.rows.clone()
+                } else {
+                    Vec::new()
+                }
+            })
+        }),
+        |row: &RevisionRow| row.id.clone(),
+        move |row| revision_row(row, history),
+    )
+    .css(css! { gap: theme(space-md); })
+    .visible(expanded)
+    .key("inspect-revisions");
+    widget(style::meta_row(false))
+        .visible(move || history.with(|view| !view.rows.is_empty()))
+        .children((
+            fold_header(
+                "修改历史",
+                "inspect-revision-group",
+                meta,
+                expanded,
+                || inspect_message(InspectMessage::ToggleHistory),
+            ),
+            rows,
+        ))
+        .key("inspect-revisions-row")
+        .into_any()
+}
+
+/// 历史的一行：动了什么、什么时候；右边是「恢复」，现在就是这样的那几行写「当前」。
+fn revision_row(row: RevisionRow, history: Signal<HistoryView>) -> AnyView {
+    let key = format!("inspect-revision-{}", style::key_part(&row.id));
+    // 同一次修订是不是「当前」会随后来的修改变，按 id 现读。
+    let id = row.id.clone();
+    let current =
+        move || history.with(|view| view.rows.iter().any(|item| item.id == id && item.current));
+    let shown = current.clone();
+    let restore = row.id;
+    widget(
+        style::row(SpacingStep::Md)
+            .align(AlignSpec::Center)
+            .justify(JustifySpec::SpaceBetween)
+            .width(LengthSpec::Fill)
+            .min_width(LengthSpec::Px(0.0)),
+    )
+    .children((
+        widget(
+            Stack::column(0.0)
+                .width(LengthSpec::Fill)
+                .min_width(LengthSpec::Px(0.0)),
+        )
+        .children((
+            widget(style::value(row.what)).key(format!("{key}-what")),
+            widget(style::subline(row.when)).key(format!("{key}-when")),
+        )),
+        widget(style::subline("当前"))
+            .visible(shown)
+            .key(format!("{key}-current")),
+        widget(style::styled_button("恢复", None, ButtonLook::QUIET))
+            .prop::<bool, fields::button::disabled>(move || history.with(|view| view.locked))
+            .visible(move || !current())
+            .key(format!("{key}-restore"))
+            .on_cx(move |_, _: &Activate, cx| {
+                cx.dispatch_program_all(inspect_message(InspectMessage::RestoreRevision(
+                    restore.clone(),
+                )))
+            }),
+    ))
+    .key(key)
+    .into_any()
 }
 
 /// 展开后的标签区：标签片，末尾是打开标签菜单的触发器（没有标签时写「添加标签」，有标签时是一枚「+」）。
@@ -395,7 +490,8 @@ fn option_chip(
         .into_any()
 }
 
-/// 元数据列里的补全候选。没有候选就写「暂无候选」，不造一条来源；不是 ASMR 条目时整块不占位。
+/// 元数据列里的补全候选：本地文件有解析器认得时能读取文件信息；ASMR 条目另有导入和来源抓取，
+/// 没有候选就写「暂无候选」，不造一条来源。
 pub(super) fn candidate_section(signals: MetadataSignals) -> AnyView {
     let view = signals.candidates;
     let locked = move || view.with(|view| view.locked);
@@ -411,8 +507,28 @@ pub(super) fn candidate_section(signals: MetadataSignals) -> AnyView {
     .on_cx(|_, _: &Activate, cx| {
         cx.dispatch_program_all(ShellMessage::Asmr(AsmrMessage::ToggleImport))
     });
+    let asmr = move || view.with(|view| view.asmr);
+    let read = widget(
+        Button::new("读取文件信息")
+            .kind(ButtonKind::Ghost)
+            .disabled(current.locked),
+    )
+    .prop::<bool, fields::button::disabled>(locked)
+    .visible(move || view.with(|view| view.can_read))
+    .key("inspect-candidate-read")
+    .on_cx(|_, _: &Activate, cx| {
+        cx.dispatch_program_all(ShellMessage::Files(FilesMessage::Batch(
+            BatchMessage::ReadCurrent,
+        )))
+    });
+    let note = widget(style::subline(current.read_note))
+        .prop::<String, fields::text::value>(move || view.with(|view| view.read_note.clone()))
+        .visible(move || view.with(|view| !view.read_note.is_empty()))
+        .key("inspect-candidate-note");
     let empty = widget(EmptyState::new("暂无候选").compact(true))
-        .visible(move || view.with(|view| view.candidates.is_empty() && !view.import_open))
+        .visible(move || {
+            view.with(|view| view.asmr && view.candidates.is_empty() && !view.import_open)
+        })
         .key("inspect-asmr-candidate-empty");
     let cards = each(
         computed(move || view.with(|view| view.candidates.clone())),
@@ -423,9 +539,15 @@ pub(super) fn candidate_section(signals: MetadataSignals) -> AnyView {
     widget(SettingsCard::new("补全候选"))
         .visible(move || view.with(|view| view.shown))
         .children((
-            text("ASMR Provider".to_string()).key("inspect-asmr-provider-eyebrow"),
-            text("补全候选".to_string()).key("inspect-asmr-provider-title"),
-            import,
+            text("ASMR Provider".to_string())
+                .visible(asmr)
+                .key("inspect-asmr-provider-eyebrow"),
+            text("补全候选".to_string())
+                .visible(asmr)
+                .key("inspect-asmr-provider-title"),
+            import.visible(asmr),
+            read,
+            note,
             import_form(signals),
             empty,
             cards,

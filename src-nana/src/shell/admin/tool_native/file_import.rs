@@ -250,6 +250,7 @@ mod tests {
             loaded_count: 0,
             next_offset: None,
             has_more: false,
+            sort: None,
             special_location: None,
             tree: None,
             entries: Vec::new(),

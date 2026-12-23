@@ -50,6 +50,7 @@ fn hit(filename: &str, tags: &[&str], metadata: BTreeMap<String, Value>) -> Sear
 
 fn file(path: &str, metadata: BTreeMap<String, Value>) -> FileRow {
     FileRow {
+        protected_tip: String::new(),
         path: path.into(),
         name: path.into(),
         kind: "file".into(),

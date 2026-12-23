@@ -4,7 +4,7 @@
 //! `ShellViewModel` 注入文本状态，避免把领域服务直接耦合到 Nana 控件树。
 
 use crate::backend::services::repository::{
-    AssetDetail, FileBrowserEntry, FileBrowserSnapshot, FilePreviewSourceResponse, PlaylistDetail,
+    AssetDetail, FileBrowserSnapshot, FilePreviewSourceResponse, PlaylistDetail,
     PlaylistPlayerContribution, PlaylistSummary, PluginConfigSnapshot, RepositorySnapshot,
     RepositorySummary, SystemLogPage, TaskProgressSnapshot,
 };
@@ -17,6 +17,8 @@ mod system_media;
 mod workspace_dialogs;
 pub(crate) use system_media::{poll as poll_media_keys, sync as sync_media_session};
 mod admin_fields;
+mod command_palette;
+pub(crate) mod commands;
 mod entry_actions;
 mod inspect_shortcuts;
 mod palette;
@@ -64,12 +66,13 @@ mod focus_return;
 mod menu_focus;
 pub(crate) mod repo_operation;
 pub(crate) mod tree_sync;
+mod view_requests;
 mod workspace;
 pub(crate) mod workspace_refresh;
 pub(crate) use files::ProtocolFolderTree;
 pub use files::{
-    EnsuredThumbnail, FileRow, FilesEffect, FilesMessage, HardlinkPrompt, VirtualQuery,
-    display_mode_path,
+    BatchChange, BatchMessage, BatchOutcome, EnsuredThumbnail, FileRow, FilesEffect, FilesMessage,
+    HardlinkPrompt, RenameMessage, RenameOutcome, VirtualQuery, display_mode_path,
 };
 pub(crate) use inspect::NativeLoad;
 pub(crate) use inspect::archive_entry_loaded;
@@ -80,8 +83,8 @@ pub(crate) use inspect::poll_timers;
 pub(crate) use inspect::support::preview_media_session;
 pub(crate) use inspect::support::{MediaParts, preview_media_parts};
 pub use inspect::{
-    DateBound, InspectEffect, InspectMessage, NumberBound, SearchRequestDraft, SearchRow,
-    prepare_text,
+    DateBound, HistoryStep, InspectEffect, InspectMessage, NumberBound, SearchRequestDraft,
+    SearchRow, prepare_text,
 };
 pub(crate) use inspect_view::wants_preview_texture;
 pub use player::PreviewPcm;
@@ -188,25 +191,27 @@ pub enum ShellMessage {
     MissingOpenSourceSettings,
     SelectWorkspaceRepository(String),
     SetWorkspacePanel(WorkspacePanel),
-    /// 侧栏导航。具体分支在 `sidebar::reduce_message` 里归约。
+    /// 侧栏导航。具体分支在 `sidebar::reduce` 里归约。
     Sidebar(sidebar::SidebarMessage),
-    /// 文件浏览和变更。具体分支在 `files::reduce_message` 里归约。
+    /// 文件浏览和变更。具体分支在 `files::reduce` 里归约。
     Files(files::FilesMessage),
-    /// 预览、元数据和搜索。具体分支在 `inspect::reduce_message` 里归约。
+    /// 预览、元数据和搜索。具体分支在 `inspect::reduce` 里归约。
     Inspect(inspect::InspectMessage),
+    /// 命令面板的开合，和命令要视图做的事，见 `commands.rs`。
+    Command(commands::CommandMessage),
     /// ASMR 作品队列、播放列表和补全候选。具体分支在 `inspect_asmr` 里归约。
     Asmr(inspect_asmr::AsmrMessage),
-    /// 播放列表成员、下载、回退、会话和播放条。具体分支在 `player::reduce_message` 里归约。
+    /// 播放列表成员、下载、回退、会话和播放条。具体分支在 `player::reduce` 里归约。
     Player(player::PlayerMessage),
-    /// 设置、插件、日志、任务和仓库动作。具体分支在 `admin::reduce_message` 里归约。
+    /// 设置、插件、日志、任务和仓库动作。具体分支在 `admin::reduce` 里归约。
     Admin(admin::AdminMessage),
-    /// 拖放、外部打开和关闭确认。具体分支在 `input::reduce_message` 里归约。
+    /// 拖放、外部打开和关闭确认。具体分支在 `input::reduce` 里归约。
     Input(input::InputMessage),
-    /// 日志广播和资源库结构更新。具体分支在 `host_events::reduce_message` 里归约。
+    /// 日志广播和资源库结构更新。具体分支在 `host_events::reduce` 里归约。
     Host(host_events::HostMessage),
-    /// 结构更新后的静默仓库列表和摘要。具体分支在 `workspace_refresh::reduce_message` 里归约。
+    /// 结构更新后的静默仓库列表和摘要。具体分支在 `workspace_refresh::reduce` 里归约。
     SilentWorkspace(workspace_refresh::SilentMessage),
-    /// 刷新文件夹树时的同步和重读结果。具体分支在 `tree_sync::reduce_message` 里归约。
+    /// 刷新文件夹树时的同步和重读结果。具体分支在 `tree_sync::reduce` 里归约。
     TreeSync(tree_sync::TreeSyncMessage),
     /// 一次访问记录（`record_entry_access`）的结果：成功时是后端写下的访问时间，见 `library.rs`。
     EntryAccessRecorded {
@@ -274,13 +279,7 @@ pub struct ShellViewModel {
     pub page: ShellPage,
     pub repository_name: String,
     pub repository_id: Option<String>,
-    pub selected_path: Option<String>,
     pub dirty: bool,
-    pub browser_entries: Vec<FileBrowserEntry>,
-    pub current_directory: String,
-    pub preview_token: Option<String>,
-    pub preview_pixels: Option<PreviewPixels>,
-    pub selected_playlist_id: Option<String>,
     pub new_playlist_name: String,
     pub playlist_players: Vec<PlaylistPlayerContribution>,
     pub selected_new_playlist_player_type_id: Option<String>,
@@ -289,8 +288,6 @@ pub struct ShellViewModel {
     pub playlist_creating: bool,
     /// 新建播放集失败的原因，写在对话框里；重新打开或再次提交时清掉。
     pub playlist_dialog_error: String,
-    pub playlist_item_ids: Vec<String>,
-    pub playlist_item_status: String,
     /// 运行中的任务，任务弹层和侧栏「任务」的计数读它。
     pub task_progress: Vec<TaskProgressSnapshot>,
     pub settings: ApplicationSettings,
@@ -312,6 +309,8 @@ pub struct ShellViewModel {
     pub status: status::StatusState,
     /// 文件夹树的「刷新」：同步仓库再刷新工作区，见 `tree_sync.rs`。
     pub tree_sync: tree_sync::TreeSyncState,
+    /// 命令面板和快捷键的状态，见 `commands.rs`。
+    pub commands: commands::CommandState,
     /// 任务弹层的「仓库操作」行，见 `repo_operation.rs`。
     pub operation: repo_operation::RepositoryOperation,
     /// 右键菜单打开时记下的滚动偏移。同一份菜单下偏移变了就关掉，见 `context_menu.rs`。
@@ -337,21 +336,13 @@ impl Default for ShellViewModel {
             page: ShellPage::default(),
             repository_name: "默认资源库".into(),
             repository_id: None,
-            selected_path: None,
             dirty: false,
-            browser_entries: Vec::new(),
-            current_directory: String::new(),
-            preview_token: None,
-            preview_pixels: None,
-            selected_playlist_id: None,
             new_playlist_name: String::new(),
             playlist_players: Vec::new(),
             selected_new_playlist_player_type_id: None,
             playlist_dialog_open: false,
             playlist_creating: false,
             playlist_dialog_error: String::new(),
-            playlist_item_ids: Vec::new(),
-            playlist_item_status: String::new(),
             task_progress: Vec::new(),
             settings: ApplicationSettings::default(),
             acceptance_scene: false,
@@ -367,6 +358,7 @@ impl Default for ShellViewModel {
             fills: progress_fill::ProgressFills::default(),
             status: status::StatusState::default(),
             tree_sync: tree_sync::TreeSyncState::default(),
+            commands: commands::CommandState::default(),
             operation: repo_operation::RepositoryOperation::default(),
             context_menu_scroll: None,
             context_menu_window: None,
@@ -422,31 +414,6 @@ impl ShellViewModel {
         self.viewport_width <= NARROW_VIEWPORT_PX
     }
 
-    /// 把一份播放集详情写到页面字段上：选中的编号、排序用的条目编号、未就绪说明。不改播放队列。
-    fn write_open_playlist_fields(&mut self, detail: &PlaylistDetail) {
-        self.selected_playlist_id = Some(detail.playlist.playlist_id.clone());
-        self.playlist_item_ids = detail
-            .items
-            .iter()
-            .map(|item| item.playlist_item_id.clone())
-            .collect();
-        self.playlist_item_status = detail
-            .items
-            .iter()
-            .filter(|item| item.status != "ready")
-            .map(|item| {
-                format!(
-                    "{}: {}",
-                    item.filename,
-                    item.status_reason
-                        .clone()
-                        .unwrap_or_else(|| item.status.clone())
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" · ");
-    }
-
     /// 在 ViewModel 边界集中处理导航和页面动作，避免控件闭包直接修改领域状态。
     pub fn reduce(&mut self, message: ShellMessage) {
         self.revision = self.revision.wrapping_add(1);
@@ -458,7 +425,7 @@ impl ShellViewModel {
         let startup_before = self.workspace.startup.status;
         let settings_before = self.workspace.startup.settings;
         let active_before = self.workspace.active_repo_id.clone();
-        self.reduce_inner(message);
+        reduce::dispatch(self, message);
         if settings_before != workspace::SettingsWait::Bundle
             && self.workspace.startup.settings == workspace::SettingsWait::Bundle
         {
@@ -538,290 +505,14 @@ impl ShellViewModel {
         let targets = admin::task_fill_targets(self);
         self.fills.set_rows(&targets);
     }
-
-    fn reduce_inner(&mut self, message: ShellMessage) {
-        let Some(message) = input::reduce_message(self, message) else {
-            return;
-        };
-        let Some(message) = player::reduce_message(self, message) else {
-            return;
-        };
-        let Some(message) = sidebar::reduce_message(self, message) else {
-            return;
-        };
-        let Some(message) = files::reduce_message(self, message) else {
-            return;
-        };
-        let Some(message) = inspect::reduce_message(self, message) else {
-            return;
-        };
-        let Some(message) = inspect_asmr::reduce_message(self, message) else {
-            return;
-        };
-        let Some(message) = admin::reduce_message(self, message) else {
-            return;
-        };
-        let Some(message) = host_events::reduce_message(self, message) else {
-            return;
-        };
-        let Some(message) = workspace_refresh::reduce_message(self, message) else {
-            return;
-        };
-        let Some(message) = tree_sync::reduce_message(self, message) else {
-            return;
-        };
-        match message {
-            ShellMessage::WorkspaceListLoaded { generation, result } => {
-                self.apply_loaded_repositories(Some(generation), result);
-            }
-            ShellMessage::RepositorySnapshotLoaded { generation, result } => {
-                self.apply_repository_snapshot(generation, result)
-            }
-            ShellMessage::FileBrowserLoaded(Ok(browser)) => self.apply_file_browser(browser),
-            ShellMessage::ThumbnailPixels(frames) => {
-                self.files.note_thumbnail_sizes(&frames);
-            }
-            ShellMessage::FileBrowserLoaded(Err(error)) => self.note_file_browser_failed(error),
-            ShellMessage::VirtualThumbnailPage {
-                repo_id,
-                path,
-                trash,
-                offset,
-                result,
-            } => {
-                self.files
-                    .note_virtual_thumbnail_page(&repo_id, &path, trash, offset, result);
-            }
-            ShellMessage::SelectFile { path, asset_id } => {
-                self.page = ShellPage::SelectedFile;
-                self.player.disarm_preview_audio();
-                self.inspect.begin_selection(&path);
-                inspect_view::seed_preview_facts(self, &path);
-                if !files_view::previewing(self) {
-                    inspect_view::seed_detail_card_editor(self, &path);
-                }
-                self.selected_path = Some(path);
-                self.preview_token = None;
-                self.preview_pixels = None;
-                if let (Some(repo_id), Some(asset_id)) = (self.repository_id.clone(), asset_id) {
-                    self.inspect
-                        .push_effect(InspectEffect::LoadAsset { repo_id, asset_id });
-                }
-            }
-            ShellMessage::OpenDirectory(path) => {
-                self.page = ShellPage::FileList;
-                self.player.disarm_preview_audio();
-                self.selected_path = None;
-                self.preview_token = None;
-                self.preview_pixels = None;
-                self.inspect.clear();
-                if let Some(repo_id) = self.repository_id.clone() {
-                    self.files.push_effect(FilesEffect::Browse {
-                        repo_id,
-                        path,
-                        trash: false,
-                        offset: 0,
-                        limit: 200,
-                        append: false,
-                    });
-                }
-            }
-            ShellMessage::AssetDetailLoaded(Ok(detail)) => {
-                self.page = ShellPage::SelectedFile;
-                self.selected_path = Some(detail.summary.path.clone());
-                // 单击只在右侧详情里看：不读预览内容，不准备播放源，也不记访问。
-                let preview = self.files.preview_open(Some(detail.summary.path.as_str()));
-                self.inspect.note_selected_detail(&detail, preview);
-                // 预览页头的四行读预览中的条目，不读当前素材详情。
-                // 详情可以写下缩略图和元数据，类型、大小、硬链接和修改时间仍按列表或播放集条目填回去。
-                let path = detail.summary.path.clone();
-                inspect_view::seed_preview_facts(self, &path);
-                if !preview {
-                    inspect_view::seed_detail_card_editor(self, &path);
-                }
-                if let Some(session) = self.inspect.media_session().cloned() {
-                    self.player.adopt_session(session);
-                }
-            }
-            ShellMessage::AssetDetailLoaded(Err(error)) => {
-                self.status.fail(
-                    status::FailureSource::Asset,
-                    format!("无法读取文件元数据：{error}"),
-                );
-                self.page = ShellPage::Error;
-                self.inspect.note_detail_error(&error);
-            }
-            ShellMessage::PreviewPixelsLoaded { source, pixels } => {
-                // 预览源准备好时后端已经写下访问时间（`prepare_preview_file_source`），这里当场改「最近使用」。
-                if !source.token.is_empty() {
-                    self.note_entry_access(
-                        &source.repo_id,
-                        &source.path,
-                        &admin::support::now_iso8601(),
-                    );
-                }
-                let pixels_ok = pixels.is_ok();
-                let error_text = pixels.as_ref().err().cloned();
-                if !self
-                    .inspect
-                    .note_pixels(&source.path, pixels_ok, error_text.as_deref())
-                {
-                    return;
-                }
-                self.page = ShellPage::SelectedFile;
-                self.preview_token = Some(source.token);
-                self.preview_pixels = pixels.ok();
-            }
-            ShellMessage::PlaylistsLoaded {
-                repo_id,
-                result: Ok(playlists),
-            } => {
-                self.apply_playlist_list(&repo_id, &playlists, None);
-            }
-            ShellMessage::PlaylistsLoaded {
-                result: Err(error), ..
-            } => {
-                eprintln!("Nana 播放集删除失败：{error}");
-                self.status.fail(
-                    status::FailureSource::Playlist,
-                    format!("播放集操作失败：{error}"),
-                );
-            }
-            ShellMessage::PlaylistCreated { repo_id, result } => {
-                self.note_playlist_created(&repo_id, result)
-            }
-            ShellMessage::PlaylistPlayersLoaded(Ok(mut players)) => {
-                // 按名称的 zh-CN 顺序排，新建播放集默认选第一项。
-                players.sort_by(|left, right| {
-                    search_collate::compare_zh(&left.label, &right.label)
-                        .then_with(|| left.player_type_id.cmp(&right.player_type_id))
-                });
-                self.playlist_players = players;
-                if self.selected_new_playlist_player_type_id.is_none() {
-                    self.selected_new_playlist_player_type_id = self
-                        .playlist_players
-                        .first()
-                        .map(|player| player.player_type_id.clone());
-                }
-                self.workspace.note_players_loaded();
-            }
-            ShellMessage::PlaylistPlayersLoaded(Err(error)) => {
-                self.status.fail(
-                    status::FailureSource::Playlist,
-                    format!("无法读取播放器类型：{error}"),
-                );
-                self.workspace.note_players_loaded();
-            }
-            ShellMessage::NewPlaylistNameChanged(value) => {
-                self.new_playlist_name = value;
-            }
-            ShellMessage::SelectPlaylistPlayer(player_type_id) => {
-                self.selected_new_playlist_player_type_id = Some(player_type_id);
-            }
-            ShellMessage::OpenPlaylistDialog => self.open_playlist_dialog(),
-            ShellMessage::ClosePlaylistDialog => self.close_playlist_dialog(),
-            ShellMessage::CreatePlaylist => self.submit_playlist_dialog(),
-            ShellMessage::PlaylistDetailLoaded(Ok(detail)) => {
-                if self
-                    .sidebar
-                    .bound_repo_id()
-                    .is_some_and(|repo_id| repo_id != detail.playlist.repo_id.as_str())
-                {
-                    eprintln!("Nana 忽略过期的播放集详情：{}", detail.playlist.playlist_id);
-                    return;
-                }
-                self.write_open_playlist_fields(&detail);
-            }
-            ShellMessage::PlaylistDetailLoaded(Err(error)) => {
-                eprintln!("Nana 播放集详情读取或条目修改失败：{error}");
-                self.status.fail(
-                    status::FailureSource::Playlist,
-                    format!("播放集操作失败：{error}"),
-                );
-            }
-            ShellMessage::RemovePlaylistItem {
-                playlist_id,
-                item_id,
-            } => {
-                if let Some(repo_id) = self.repository_id.clone() {
-                    self.player.push_effect(player::PlayerEffect::RemoveItem(
-                        crate::backend::services::repository::PlaylistItemRemoveRequest {
-                            repo_id,
-                            playlist_id,
-                            playlist_item_id: item_id,
-                        },
-                    ));
-                }
-            }
-            ShellMessage::OpenSettings
-            | ShellMessage::PluginConfigLoaded(_)
-            | ShellMessage::LogsLoaded(_)
-            | ShellMessage::ClearLogs
-            | ShellMessage::SettingsLoaded(_)
-            | ShellMessage::SettingsThemeChanged(_)
-            | ShellMessage::SettingsSaved(_)
-            | ShellMessage::TaskProgressLoaded(_)
-            | ShellMessage::Admin(_) => {}
-            ShellMessage::WindowAction(_) | ShellMessage::Tray(_) => {}
-            ShellMessage::RepositorySynced { generation, result } => {
-                self.note_repository_synced(generation, result)
-            }
-            ShellMessage::ToggleSidebar => self.workspace.toggle_sidebar(),
-            ShellMessage::StartupRetry => {
-                self.workspace.retry_startup();
-            }
-            ShellMessage::MissingRefresh => self.workspace.refresh_missing(),
-            ShellMessage::MissingChoosePath => input::begin_relocate_dialog(self),
-            ShellMessage::MissingPathChanged(value) => self.workspace.set_path_draft(value),
-            ShellMessage::MissingSubmitPath => self.workspace.submit_missing_path(),
-            ShellMessage::MissingRelocateFinished(result) => {
-                self.workspace.note_relocate_finished(result)
-            }
-            ShellMessage::MissingOpenDelete => self.workspace.open_delete_dialog(),
-            ShellMessage::MissingCloseDelete => self.workspace.close_delete_dialog(),
-            ShellMessage::MissingConfirmDelete(mode) => {
-                self.workspace.confirm_delete(mode);
-            }
-            // 删掉当前仓库以后换到下一个（或回到空库），壳层上的内容在归约结束时随活动仓库一起清掉。
-            ShellMessage::MissingDeleteFinished(result) => {
-                self.workspace.note_delete_finished(result)
-            }
-            ShellMessage::MissingOpenSourceSettings => {
-                if let Some(plugin_id) = self.workspace.open_source_settings() {
-                    admin::open_settings_page(self, Some(&plugin_id));
-                }
-            }
-            ShellMessage::SelectWorkspaceRepository(repo_id) => {
-                self.select_workspace_repository(&repo_id)
-            }
-            // 选面板就是去首页的这个面板：设置页上点「拓展」「日志」「动作」或在标题栏搜索都离开设置页
-            // （从设置页切面板或打开搜索都先回到工作区）。
-            ShellMessage::SetWorkspacePanel(panel) => {
-                self.workspace.panel = panel;
-                self.leave_settings_page();
-            }
-            ShellMessage::Sidebar(_) => {}
-            ShellMessage::Files(_) => {}
-            ShellMessage::Inspect(_) => {}
-            ShellMessage::Player(_) => {}
-            ShellMessage::Input(_) => {}
-            ShellMessage::Host(_) => {}
-            ShellMessage::SilentWorkspace(_) => {}
-            ShellMessage::TreeSync(_) => {}
-            ShellMessage::Asmr(_) => {}
-            ShellMessage::EntryAccessRecorded {
-                repo_id,
-                path,
-                result,
-            } => self.note_access_recorded(&repo_id, &path, result),
-            ShellMessage::RefreshAssetLoaded(result) => self.note_refresh_asset(result),
-        }
-    }
 }
 
 mod field_bind;
+mod field_labels;
 mod hot;
 mod interaction;
+mod library_fields;
+mod reduce;
 mod remount_state;
 mod render;
 mod route_admin;

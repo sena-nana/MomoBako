@@ -935,6 +935,8 @@ fn detail_with_comment(path: &str, asset_id: &str, comment: &str, version: i64) 
             updated_at: String::new(),
         }],
         revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
     }
 }
 

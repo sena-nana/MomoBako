@@ -4,12 +4,13 @@
 //! 主题和圆角的即时保存。只改状态并排副作用，真正的服务调用在 `dispatch::admin`。
 
 use crate::backend::services::repository::{
-    PluginConfigSnapshot, PluginManifest, RepositoryAction,
+    PluginConfigSnapshot, PluginManifest, RepositoryAction, SystemLogPage,
 };
 
+use crate::settings::ApplicationSettings;
+
 use super::super::status::FailureSource;
-use super::super::workspace_refresh::SilentMessage;
-use super::super::{ShellMessage, ShellPage, ShellViewModel, WorkspacePanel};
+use super::super::{ShellPage, ShellViewModel, WorkspacePanel};
 use super::support::{self, FieldChange};
 use super::{AdminEffect, AdminMessage, PluginCallOrigin, source_provision as flow};
 
@@ -19,158 +20,133 @@ mod results;
 pub(crate) use plugin_config::*;
 pub(crate) use results::*;
 
-/// 处理管理消息，并吃掉壳层里属于设置、插件、日志和任务的分支。
-pub(crate) fn reduce_message(
-    model: &mut ShellViewModel,
-    message: ShellMessage,
-) -> Option<ShellMessage> {
-    match message {
-        ShellMessage::Admin(message) => {
-            reduce_admin(model, message);
-            None
-        }
-        ShellMessage::OpenSettings => {
-            open_settings_page(model, None);
-            None
-        }
-        ShellMessage::SetWorkspacePanel(panel) => {
-            if panel == WorkspacePanel::Actions {
-                model.admin.queue_actions(model.repository_id.clone());
-            }
-            if panel == WorkspacePanel::Logs {
-                model.admin.begin_logs_load();
-            }
-            if panel == WorkspacePanel::Extensions
-                && model.admin.plugins.is_empty()
-                && !model.admin.loading_settings
-            {
-                model.admin.begin_settings_load();
-            }
-            Some(ShellMessage::SetWorkspacePanel(panel))
-        }
-        ShellMessage::SelectWorkspaceRepository(repo_id) => {
-            if model.workspace.panel == WorkspacePanel::Actions {
-                model.admin.queue_actions(Some(repo_id.clone()));
-            }
-            Some(ShellMessage::SelectWorkspaceRepository(repo_id))
-        }
-        ShellMessage::WorkspaceListLoaded {
-            generation,
-            result: Ok(items),
-        } => {
-            model.admin.note_backends(&items);
-            Some(ShellMessage::WorkspaceListLoaded {
-                generation,
-                result: Ok(items),
-            })
-        }
-        ShellMessage::SilentWorkspace(SilentMessage::Repositories(Ok(items))) => {
-            model.admin.note_backends(&items);
-            Some(ShellMessage::SilentWorkspace(SilentMessage::Repositories(
-                Ok(items),
-            )))
-        }
-        other => consume_legacy(model, other),
+/// 切到仓库动作、日志或拓展面板时读它们的内容。
+pub(crate) fn open_panel(model: &mut ShellViewModel, panel: WorkspacePanel) {
+    if panel == WorkspacePanel::Actions {
+        model.admin.queue_actions(model.repository_id.clone());
+    }
+    if panel == WorkspacePanel::Logs {
+        model.admin.begin_logs_load();
+    }
+    if panel == WorkspacePanel::Extensions
+        && model.admin.plugins.is_empty()
+        && !model.admin.loading_settings
+    {
+        model.admin.begin_settings_load();
     }
 }
 
-fn consume_legacy(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessage> {
-    match message {
-        ShellMessage::PluginConfigLoaded(Ok(config)) => {
+/// 换资源库时动作面板开着：读新资源库的动作。
+pub(crate) fn follow_repository(model: &mut ShellViewModel, repo_id: &str) {
+    if model.workspace.panel == WorkspacePanel::Actions {
+        model.admin.queue_actions(Some(repo_id.to_string()));
+    }
+}
+
+/// 插件设置读取或保存的结果。
+pub(crate) fn config_loaded(
+    model: &mut ShellViewModel,
+    result: Result<PluginConfigSnapshot, String>,
+) {
+    match result {
+        Ok(config) => {
             apply_config(model, &config);
             model.admin.apply_success();
-            model.admin.managing = false;
-            None
         }
-        ShellMessage::PluginConfigLoaded(Err(error)) => {
+        Err(error) => {
             eprintln!("Nana 插件设置读取或保存失败：{error}");
-            model.admin.managing = false;
             model.admin.apply_failure(&error);
-            None
         }
-        ShellMessage::LogsLoaded(Ok(page)) => {
-            model.admin.logs_loading = false;
-            model.admin.replace_logs(page.records);
-            None
-        }
-        ShellMessage::LogsLoaded(Err(error)) => {
+    }
+    model.admin.managing = false;
+}
+
+/// 系统日志的一页。
+pub(crate) fn logs_loaded(model: &mut ShellViewModel, result: Result<SystemLogPage, String>) {
+    model.admin.logs_loading = false;
+    match result {
+        Ok(page) => model.admin.replace_logs(page.records),
+        Err(error) => {
             eprintln!("Nana 系统日志读取失败：{error}");
-            model.admin.logs_loading = false;
             model
                 .status
                 .fail(FailureSource::Logs, format!("无法读取系统日志：{error}"));
-            None
         }
-        // 清空中按钮禁用，结果回来以前日志页不变。
-        ShellMessage::ClearLogs => {
-            if model.admin.logs_clearing {
-                eprintln!("Nana 系统日志正在清空，忽略重复点击");
-            } else {
-                model.admin.logs_clearing = true;
-                model.admin.push_effect(AdminEffect::ClearLogs);
-            }
-            None
-        }
-        ShellMessage::TaskProgressLoaded(progress) => {
-            model.task_progress = progress;
-            None
-        }
-        // 读的这段时间里改过设置、或者有保存在写时，读到的可能是旧内容，不换上（`SettingsSync`）。
-        ShellMessage::SettingsLoaded(Ok((settings, diagnostic))) => {
+    }
+}
+
+/// 清空系统日志。清空中按钮禁用，结果回来以前日志页不变。
+pub(crate) fn clear_logs(model: &mut ShellViewModel) {
+    if model.admin.logs_clearing {
+        eprintln!("Nana 系统日志正在清空，忽略重复点击");
+        return;
+    }
+    model.admin.logs_clearing = true;
+    model.admin.push_effect(AdminEffect::ClearLogs);
+}
+
+/// 设置文件读回来了。读的这段时间里改过设置、或者有保存在写时，读到的可能是旧内容，不换上（`SettingsSync`）。
+pub(crate) fn settings_loaded(
+    model: &mut ShellViewModel,
+    result: Result<(ApplicationSettings, Option<String>), String>,
+) {
+    let current = model.admin.settings_sync.finish_load();
+    match result {
+        Ok((settings, diagnostic)) => {
             if let Some(diagnostic) = diagnostic {
                 eprintln!("Nana {diagnostic}");
             }
-            if model.admin.settings_sync.finish_load() {
+            if current {
                 model.settings = settings;
             } else {
                 eprintln!("Nana 读设置文件的这段时间里改过设置，读到的旧内容不换上");
             }
-            None
         }
-        ShellMessage::SettingsLoaded(Err(error)) => {
-            model.admin.settings_sync.finish_load();
+        Err(error) => {
             eprintln!("Nana 应用设置读取失败：{error}");
             model.status.fail(
                 FailureSource::Settings,
                 format!("无法读取应用设置：{error}"),
             );
-            None
         }
-        // 主题：暗色、浅色和跟随系统，改了立即生效并写进设置文件；和现在一样时不写。
-        ShellMessage::SettingsThemeChanged(theme) => {
-            if theme != "light" && theme != "dark" && theme != "system" {
-                eprintln!("Nana 忽略未知主题：{theme}");
-                return None;
-            }
-            if model.settings.theme == theme {
-                return None;
-            }
-            model.settings.theme = theme;
-            if model.admin.settings_sync.note_change() {
-                model.admin.push_effect(AdminEffect::SaveSettings);
-            }
-            None
-        }
-        // 写设置文件的结果。内存里的设置不跟着结果改（它总比这次写的新或者一样）；写的时候又改过，接着把
-        // 最新的写一次。结果不切页面。
-        ShellMessage::SettingsSaved(result) => {
-            if let Err(error) = &result {
-                eprintln!("Nana 应用设置保存失败：{error}");
-                model.status.fail(
-                    FailureSource::Settings,
-                    format!("保存应用设置失败：{error}"),
-                );
-            }
-            if model.admin.settings_sync.note_saved() {
-                model.admin.push_effect(AdminEffect::SaveSettings);
-            }
-            None
-        }
-        other => Some(other),
     }
 }
 
-fn reduce_admin(model: &mut ShellViewModel, message: AdminMessage) {
+/// 主题：暗色、浅色和跟随系统，改了立即生效并写进设置文件；和现在一样时不写。
+pub(crate) fn set_theme(model: &mut ShellViewModel, theme: String) {
+    if theme != "light" && theme != "dark" && theme != "system" {
+        eprintln!("Nana 忽略未知主题：{theme}");
+        return;
+    }
+    if model.settings.theme == theme {
+        return;
+    }
+    model.settings.theme = theme;
+    if model.admin.settings_sync.note_change() {
+        model.admin.push_effect(AdminEffect::SaveSettings);
+    }
+}
+
+/// 写设置文件的结果。内存里的设置不跟着结果改（它总比这次写的新或者一样）；写的时候又改过，接着把
+/// 最新的写一次。结果不切页面。
+pub(crate) fn settings_saved(
+    model: &mut ShellViewModel,
+    result: Result<ApplicationSettings, String>,
+) {
+    if let Err(error) = &result {
+        eprintln!("Nana 应用设置保存失败：{error}");
+        model.status.fail(
+            FailureSource::Settings,
+            format!("保存应用设置失败：{error}"),
+        );
+    }
+    if model.admin.settings_sync.note_saved() {
+        model.admin.push_effect(AdminEffect::SaveSettings);
+    }
+}
+
+/// 管理消息的归约。
+pub(crate) fn reduce(model: &mut ShellViewModel, message: AdminMessage) {
     match message {
         AdminMessage::SetKeyword(value) => model.admin.keyword = value,
         AdminMessage::SetEnabled { plugin_id, enabled } => {
@@ -352,7 +328,11 @@ fn reduce_admin(model: &mut ShellViewModel, message: AdminMessage) {
         }
         AdminMessage::RunAction(action_id) => run_action(model, action_id),
         AdminMessage::ActionsLoaded { repo_id, result } => apply_actions(model, &repo_id, result),
+        AdminMessage::SetActionEnabled(enabled) => set_action_enabled(model, enabled),
         AdminMessage::ActionRunFinished { result } => finish_action(model, result),
+        AdminMessage::ActionChanged { repo_id, result } => {
+            finish_action_change(model, &repo_id, result)
+        }
         AdminMessage::SetToolPages(pages) => {
             model.admin.active_tool_page_id = support::apply_tool_page_selection(
                 &pages,

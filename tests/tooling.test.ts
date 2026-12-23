@@ -217,7 +217,7 @@ describe("MomoBako 工具链", () => {
   });
 
   it("GitHub workflow 的 Rust 缓存跟随根 Cargo workspace 并按 rustc 版本分代", () => {
-    expectWorkspaceRustCache(read(".github/workflows/ci.yml"), ["cargo", "external-plugins-cargo"]);
+    expectWorkspaceRustCache(read(".github/workflows/ci.yml"), ["cargo", "cargo", "external-plugins-cargo"]);
     expectWorkspaceRustCache(read(".github/workflows/release.yml"), ["cargo"]);
   });
 

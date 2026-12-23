@@ -10,15 +10,16 @@ use serde_json::Value;
 
 use crate::backend::app::RepositoryQueryService;
 use crate::backend::services::repository::{
-    FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest, SearchDateFilter,
-    SearchMetadataFilter, SearchNumberFilter, SearchRequest, SearchSort,
+    FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest, RevisionActionRequest,
+    RevisionRestoreRequest, SearchDateFilter, SearchMetadataFilter, SearchNumberFilter,
+    SearchRequest, SearchSort,
 };
 use crate::dispatch::playback_source::{Requester, prepare_and_read};
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::inspect_lyrics::{self, LyricHint};
 use crate::shell::{
-    DateBound, InspectEffect, InspectMessage, NumberBound, SearchRequestDraft, SearchRow,
-    ShellMessage,
+    DateBound, HistoryStep, InspectEffect, InspectMessage, NumberBound, SearchRequestDraft,
+    SearchRow, ShellMessage,
 };
 use crate::shell::{SourcePrep, is_video_extension};
 use crate::{MomoBakoApplication, decode_preview_pixels, prepare_preview_text};
@@ -98,6 +99,11 @@ pub(crate) fn effects(
             } => {
                 dispatch_save(app, context, repo_id, asset_id, expected_version, metadata);
             }
+            InspectEffect::StepHistory {
+                repo_id,
+                asset_id,
+                step,
+            } => dispatch_history(app, context, repo_id, asset_id, step),
             InspectEffect::LoadAsset { repo_id, asset_id } => {
                 dispatch_asset(app, context, repo_id, asset_id)
             }
@@ -419,6 +425,43 @@ fn dispatch_save(
             }
         },
     );
+}
+
+/// 撤销、重做或恢复到某次修订，结果按保存结果归约。
+fn dispatch_history(
+    app: &MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    repo_id: String,
+    asset_id: String,
+    step: HistoryStep,
+) {
+    let name = step.label();
+    let failed = |error| saved_message(Err(error));
+    spawn_service(app.services.as_ref(), context, name, failed, |services| {
+        let interaction = services.repository_interaction.clone();
+        move || {
+            let result = match step {
+                HistoryStep::Undo => {
+                    interaction.undo_last_revision(RevisionActionRequest { repo_id, asset_id })
+                }
+                HistoryStep::Redo => {
+                    interaction.redo_last_revision(RevisionActionRequest { repo_id, asset_id })
+                }
+                HistoryStep::Restore(revision_id) => {
+                    interaction.restore_revision(RevisionRestoreRequest {
+                        repo_id,
+                        asset_id,
+                        revision_id,
+                    })
+                }
+            };
+            saved_message(
+                result
+                    .map(|response| (response.outcome, response.asset))
+                    .map_err(|error| format!("{name}：{error}")),
+            )
+        }
+    });
 }
 
 /// 刷新重读素材详情。和单击的 `LoadAsset` 分开：结果不改选中路径，也不打开预览。

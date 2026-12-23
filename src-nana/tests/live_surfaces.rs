@@ -364,6 +364,8 @@ fn asset(path: &str, extension: &str) -> AssetDetail {
         },
         metadata: Vec::new(),
         revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
     }
 }
 

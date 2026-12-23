@@ -14,7 +14,7 @@ use super::support::{
     resolve_drop_target, should_delegate_to_external_drag,
 };
 use super::{HostDragPhase, InputMessage, InputState, InternalSession};
-use crate::shell::{ShellMessage, ShellViewModel, WindowAction, WorkspacePanel};
+use crate::shell::{ShellMessage, ShellViewModel, WorkspacePanel};
 
 /// 为缺失资源库排队文件夹选择。没有活动仓库或正在处理时只记日志，不改页内路径框。
 pub(crate) fn begin_relocate_dialog(model: &mut ShellViewModel) {
@@ -26,34 +26,17 @@ pub(crate) fn begin_relocate_dialog(model: &mut ShellViewModel) {
     model.input.queue_folder_dialog();
 }
 
-pub(crate) fn reduce_message(
-    model: &mut ShellViewModel,
-    message: ShellMessage,
-) -> Option<ShellMessage> {
-    match message {
-        ShellMessage::WindowAction(WindowAction::Close) => {
-            let dirty = model.close_is_dirty();
-            let behavior = model.settings.close_behavior.clone();
-            model
-                .input
-                .apply_close(super::support::decide_close(&behavior, dirty), dirty);
-            None
-        }
-        ShellMessage::Input(message) => {
-            reduce_input(model, message);
-            None
-        }
-        ShellMessage::Sidebar(message) => {
-            if let crate::shell::SidebarMessage::RepositoryAttachFinished(result) = &message {
-                note_attach(model, result);
-            }
-            Some(ShellMessage::Sidebar(message))
-        }
-        other => Some(other),
-    }
+/// 点了关闭：按设置和有没有没保存的内容决定退出、收进托盘还是先问。
+pub(crate) fn request_close(model: &mut ShellViewModel) {
+    let dirty = model.close_is_dirty();
+    let behavior = model.settings.close_behavior.clone();
+    model
+        .input
+        .apply_close(super::support::decide_close(&behavior, dirty), dirty);
 }
 
-fn note_attach(
+/// 拖放附加资源库的结果：失败写在空库面板上。不是拖放发起的附加不管。
+pub(crate) fn note_attach(
     model: &mut ShellViewModel,
     result: &Result<crate::backend::services::repository::RepositorySummary, String>,
 ) {
@@ -70,7 +53,8 @@ fn note_attach(
     }
 }
 
-fn reduce_input(model: &mut ShellViewModel, message: InputMessage) {
+/// 拖放、外部打开和关闭确认消息的归约。
+pub(crate) fn reduce(model: &mut ShellViewModel, message: InputMessage) {
     match message {
         InputMessage::BeginEntryDrag {
             path,

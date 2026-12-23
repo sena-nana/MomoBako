@@ -116,8 +116,8 @@ fn plugin_labels_follow_the_taxonomy() {
     assert_eq!(support::plugin_category(&manifest), "source");
     assert_eq!(support::category_label("library-kind"), "库类型");
     assert_eq!(support::category_label("made-up"), "未分类");
-    assert_eq!(support::plugin_runtime_label("vue-module"), "Vue 模块");
-    assert_eq!(support::plugin_runtime_label("process"), "未知运行时");
+    assert_eq!(support::plugin_runtime_label("process"), "独立进程");
+    assert_eq!(support::plugin_runtime_label("vue-module"), "未知运行时");
     assert_eq!(support::plugin_source_label("user"), "用户插件");
     manifest.requires = vec!["a".into(), "b".into()];
     assert_eq!(support::dependency_label(&manifest), "必需 2 / 可选 0");
@@ -385,4 +385,25 @@ fn enable_and_install_report_their_messages() {
         AdminMessage::PluginsReplaced(Err(String::new())),
     );
     assert_eq!(model.admin.action_error, "插件安装失败。");
+}
+
+/// 只有清单、没有实现的内置插件排在最后单独一组，不混在能用的插件里。
+#[test]
+fn reserved_plugins_are_listed_apart() {
+    let mut model = ShellViewModel::default();
+    let webdav = plugin("momobako.webdav", "builtin", "source", "filesystem");
+    let local = plugin(
+        "momobako.local-filesystem",
+        "builtin",
+        "source",
+        "filesystem",
+    );
+    load_bundle(&mut model, vec![webdav, local]);
+    assert_eq!(
+        model.admin.grouped_plugins(),
+        vec![
+            ("source".into(), vec!["momobako.local-filesystem".into()]),
+            ("reserved".into(), vec!["momobako.webdav".into()]),
+        ]
+    );
 }

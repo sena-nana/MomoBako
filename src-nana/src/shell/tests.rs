@@ -1,6 +1,6 @@
 //! 壳层 ViewModel 状态转换回归测试。
 
-use super::{ShellMessage, ShellPage, ShellViewModel};
+use super::{FilesMessage, ShellMessage, ShellPage, ShellViewModel};
 
 /// 「未保存」页的脏状态来自注释草稿，关窗时按脏处理。
 #[test]
@@ -98,6 +98,22 @@ fn playlist_detail(
     }
 }
 
+/// 播放集页上点开的是哪一张。
+fn listed(model: &ShellViewModel) -> Option<&str> {
+    let detail = model.player.listed.as_ref()?;
+    Some(&detail.playlist.playlist_id)
+}
+
+/// 「新建」菜单里的新建文件夹：文件表面收下以后交给侧栏的文件夹对话框，在当前目录里建。
+#[test]
+fn the_create_menu_opens_the_folder_dialog() {
+    let mut model = ShellViewModel::for_page(ShellPage::FileList);
+    model.files.current_path = "assets".into();
+    model.reduce(ShellMessage::Files(FilesMessage::CreateFolderHere));
+    assert!(model.sidebar.folder_dialog.open);
+    assert_eq!(model.sidebar.folder_dialog.parent, "assets");
+}
+
 /// 播放集详情只写播放集的状态，不改页面身份：主区走哪条路由由面板决定。
 #[test]
 fn stale_playlist_detail_keeps_the_bound_repository_screen() {
@@ -106,7 +122,7 @@ fn stale_playlist_detail_keeps_the_bound_repository_screen() {
         "repo-b", "pl",
     ))));
     assert_eq!(model.page, ShellPage::Loading);
-    assert_eq!(model.selected_playlist_id.as_deref(), Some("pl"));
+    assert_eq!(listed(&model), Some("pl"));
 
     let mut model = ShellViewModel::default();
     model.page = ShellPage::FileList;
@@ -115,13 +131,13 @@ fn stale_playlist_detail_keeps_the_bound_repository_screen() {
         "repo-b", "pl",
     ))));
     assert_eq!(model.page, ShellPage::FileList);
-    assert!(model.selected_playlist_id.is_none());
+    assert!(listed(&model).is_none());
 
     model.reduce(ShellMessage::PlaylistDetailLoaded(Ok(playlist_detail(
         "repo-a", "pl",
     ))));
     assert_eq!(model.page, ShellPage::FileList);
-    assert_eq!(model.selected_playlist_id.as_deref(), Some("pl"));
+    assert_eq!(listed(&model), Some("pl"));
 }
 
 /// 壳层视图只发一种 `ShellMessage`，`dispatch_program` 同帧同类型只留最后一条，会吞掉操作。

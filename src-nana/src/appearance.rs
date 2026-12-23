@@ -439,8 +439,12 @@ mod tests {
                 .1
                 .clone()
         };
+        // 有正在播放的条目，文件页才放播放条。
+        let mut playing = scene("live-files");
+        playing.player.current_id = Some("gone".into());
         let models = [
             scene("live-files"),
+            playing,
             scene("playlist-open"),
             scene("search-results"),
             ShellViewModel::for_page(ShellPage::PluginSettings),
@@ -496,14 +500,12 @@ mod tests {
                 }
             }
         }
-        // 播放条是旧视图岛，组装路径停在文件页和播放集页给它留的占位上。
         for key in [
             "file-browser-card",
             "file-detail",
             "inspect-preview-page",
-            "file-player-slot",
+            "player-card",
             "playlist-page",
-            "playlist-player-slot",
             "search-workbench-panel",
             "admin-plugin-panel",
             "admin-log-panel",

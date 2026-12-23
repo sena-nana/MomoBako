@@ -2,25 +2,21 @@
 //!
 //! Nana 自带的是 Tabler，播放条、播放集页和预览页的图标用 lucide 的形状：
 //! 这里把 lucide 的 24×24 源登记成宿主图标
-//! （`Icon::from_data`），由 Nana 按 `currentColor` 栅格化。几何只给外框，
-//! 绘制只读 SVG 源。
+//! （`Icon::from_data`），由 Nana 按 `currentColor` 栅格化 SVG 源
+//! （要开 `nana-ui` 的 `svg` 特性）。
 
 use nana_ui::Icon;
 use nana_ui_core::{IconData, IconShape};
 
-/// 只给命中和测试用的外框。图标绘制只读 `svg`。
-const FRAME: &[IconShape] = &[IconShape::Rect {
-    origin: [2.0, 2.0],
-    size: [20.0, 20.0],
-    filled: false,
-}];
+/// 不登记几何：有几何时 NanaUI 只画几何，不读 `svg`。
+const NO_SHAPES: &[IconShape] = &[];
 
 /// 把 lucide 的子元素包成完整 SVG 源。属性和 lucide 默认值一致：描边 2、圆头圆角。
 macro_rules! lucide {
     ($ident:ident, $data:ident, $name:literal, $body:literal) => {
         static $data: IconData = IconData {
             name: concat!("lucide-", $name),
-            shapes: FRAME,
+            shapes: NO_SHAPES,
             svg: concat!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
                 $body,
@@ -139,3 +135,15 @@ lucide!(
     "file-image",
     r#"<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><circle cx="10" cy="12" r="2"/><path d="m20 17-1.296-1.296a2.41 2.41 0 0 0-3.408 0L9 22"/>"#
 );
+
+#[cfg(test)]
+mod tests {
+    /// 有几何的图标 NanaUI 只画几何：登记了占位外框，按钮上就是一个方框。
+    #[test]
+    fn icons_are_drawn_from_their_svg() {
+        for icon in [super::PLAY, super::VOLUME_2, super::TRASH_2] {
+            assert!(icon.shapes().is_empty(), "{icon:?}");
+            assert!(icon.svg().contains("viewBox"), "{icon:?}");
+        }
+    }
+}

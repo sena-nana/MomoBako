@@ -7,21 +7,26 @@
   "version": "0.1.0",
   "kind": "parser",
   "category": "parser",
-  "description": "声明音频标签、时长、码率、采样率、声道和封面的解析能力。",
+  "description": "从本地音频文件里读标签、时长、码率、采样率和声道，作为元数据候选。",
   "capabilities": [
     "parser",
     "audio-tags",
     "duration",
-    "cover-art"
+    "candidate-results"
   ],
-  "enabled": false,
+  "enabled": true,
   "sdk": "backend",
-  "entry": {},
+  "entry": {
+    "backend": {
+      "library": "momobako_parser_audio"
+    }
+  },
   "source": "builtin",
-  "runtime": "manifest-only",
+  "runtime": "native-dylib",
   "permissions": [
     "readRepository",
-    "readMetadata"
+    "readMetadata",
+    "writeCandidates"
   ],
   "requires": [],
   "optional": [],
@@ -34,6 +39,7 @@
   ],
   "contributes": {
     "parser": {
+      "action": "metadata.candidates.batch",
       "extensions": [
         "mp3",
         "flac",
@@ -41,19 +47,26 @@
         "m4a",
         "aac",
         "ogg",
-        "opus"
+        "opus",
+        "ape",
+        "wv",
+        "aiff",
+        "aif"
       ],
       "outputs": [
         "title",
         "artist",
         "album",
+        "albumArtist",
         "trackNumber",
+        "discNumber",
+        "genre",
+        "year",
         "durationMs",
         "bitrate",
         "sampleRate",
         "channels",
-        "codec",
-        "coverArt"
+        "codec"
       ],
       "candidateOnly": true
     }
@@ -64,5 +77,5 @@
       "builtin.parser-audio"
     ]
   },
-  "status": "disabled"
+  "status": "ready"
 }

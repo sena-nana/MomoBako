@@ -78,6 +78,7 @@ impl InspectState {
         let Some(detail) = self.conflict_detail.clone() else {
             return;
         };
+        self.history.note(&detail);
         let draft = MetadataDraft::from_detail(&detail);
         self.expected_version = detail.summary.version;
         self.baseline = draft.clone();
@@ -117,6 +118,7 @@ impl InspectState {
             self.conflict_detail = Some(detail);
             return;
         }
+        self.history.note(&detail);
         let server = MetadataDraft::from_detail(&detail);
         self.draft = match flight {
             Some(flight) => self.draft.rebase(&flight.sent, &server),

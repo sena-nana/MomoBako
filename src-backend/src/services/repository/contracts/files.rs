@@ -241,6 +241,43 @@ pub struct FileRenameRequest {
     pub new_name: String,
 }
 
+/// 批量重命名：每个文件各给一个新名字，留在原来的目录。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileBatchRenameRequest {
+    pub repo_id: String,
+    pub items: Vec<FileRenameItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRenameItem {
+    pub path: String,
+    pub new_name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileBatchRenameResponse {
+    pub repo_id: String,
+    pub renamed: Vec<FileRenamed>,
+    pub failures: Vec<FileRenameFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRenamed {
+    pub path: String,
+    pub new_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRenameFailure {
+    pub path: String,
+    pub error: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileMoveRequest {

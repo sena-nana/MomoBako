@@ -1,8 +1,10 @@
 # Nana 逻辑迁移矩阵
 
+> 已归档，不再更新。以已删除的 Vue 界面为基准，记的是迁移完成时（2026-12 之前）的情况，之后重做过的界面和这里不一致。仍然有效的约定在[行为和外观约定](../nana-behavior.md)。
+
 静态截图不能当作迁移完成。每一行从 Vue 或 composable 的分支读出，不从现有离屏场景反推。尚未读过的来源保持“未读”，不预填分支。Vue/Tauri 源码已经删掉，表里的来源（`src/...`、`*.vue`、`*.ts`）指提交 `1948ed9` 的检出。
 
-记账列是：来源、触发、服务、结果、可见性、状态。状态依次为未读、已记账、已测试、已离屏。服务行要有真实调用测试；不改变控件树的分支也要有 ViewModel 测试；改变控件树的分支才增加离屏场景。「已离屏」指有验收场景直接走过这一行的分支、结果画在场景里，括号里写场景名；场景定义在 `src-nana/src/shell/acceptance*.rs`，命令和断言见 [离屏验收证据](./nana-offscreen-evidence.md)。可见性列写画面上看得到的文字。
+记账列是：来源、触发、服务、结果、可见性、状态。状态依次为未读、已记账、已测试、已离屏。服务行要有真实调用测试；不改变控件树的分支也要有 ViewModel 测试；改变控件树的分支才增加离屏场景。「已离屏」指有验收场景直接走过这一行的分支、结果画在场景里，括号里写场景名；场景定义在 `src-nana/src/shell/acceptance*.rs`，命令和断言见 [离屏验收证据](../nana-offscreen-evidence.md)。可见性列写画面上看得到的文字。
 
 工作台面板来自 `src/composables/workspace/state.ts`：
 
@@ -110,7 +112,7 @@
 | `fileOperations.ts` 删除 | 有选择且可写 | `PROTOCOL_ENTRY_DELETE` | 回收站 mode 为 `permanentDelete`，普通删除 mode 为空；失败保留原列表和对话框。回收站「彻底删除」第一次只把这一行换成「确认彻底删除？再点一次」，菜单按这句撑开，靠右时夹回窗口内 4px，再点才删。成功后静默重读仓库摘要，侧栏「回收站」计数换成摘要里的 `trashCount`，摘要没回来以前不加一；失败不读 | 文件列显示“正在处理文件”；“确认彻底删除？再点一次”；侧栏回收站计数 | 已测试（`trash_delete_confirm_widens_the_menu_to_the_vue_label`、`trash_count_follows_the_snapshot_after_delete_and_empty`，未离屏） |
 | `fileOperations.ts` 回收站 | 还原、还原全部、清空 | `mutate_trash` | 还原只在回收站；清空和还原全部不要求当前选择。成功后同样静默重读仓库摘要，并静默重读仓库列表；失败不读。多选还原不采用变更快照：先清空选择，再非静默重读回收站（任务弹层「读取回收站」，文件列「正在读取目录」）；单条还原、全部还原和清空仍采用快照 | 文件列显示“正在处理文件”；重读时“正在读取目录”；侧栏回收站计数 | 已测试（`trash_count_follows_the_snapshot_after_delete_and_empty`、`multi_restore_reloads_the_trash_and_clears_the_selection`，未离屏） |
 | `HardlinkCandidateDialog.vue` | 候选到达（复制以后；刷新文件夹树以后；启动和换仓库绑定侧栏时照 Vue 后台读 `list_hardlink_candidates`）、跳过、确认 | 确认用 `confirm_hardlink_candidate`；成功以后照 Vue `refreshWorkspace(repoId, { directory, hardlinkCandidates, repositorySnapshot })` 重读候选（`CheckHardlinks`）、静默重读仓库摘要，不在回收站和智能文件夹时非静默重读当前目录；失败静默重读候选；跳过无请求；后台读取失败只记日志 | 跳过只记本地 id 并显示下一条；确认失败保留该条，错误写在文件列；确认成功按 id 移除，没有剩余则关闭，重读的候选里还有没跳过的就接着弹确认；确认回来时已经换了仓库就不重读。照 Vue `isMutatingFiles` 包着整轮刷新：确认结果回来到重读的候选回来之前（成功、失败都是），确认框处理中，「加入关联」「跳过」、点外面和 Escape 都不动，回来以后按新列表显示下一条，列表空了收起。读取并发，候选列表带版本：确认结果回来和换仓库时加一，之前发出的读取（复制以后、后台、静默、刷新文件夹树）回来时不认，确认掉的候选不会被写回来，别的仓库的候选也进不来 | “确认后会将新文件加入硬链接关联。”；跳过 / 加入关联，处理中主按钮写“处理中...”；确认成功后任务弹层「读取目录」 | 已测试（`operation_row_tests.rs`、`workspace_switch_tests.rs`，未离屏） |
-| `files.ts` 展示方式 | 切换或读取 `file-display.json` | `PersistDisplayMode` | 值是 adaptive、masonry、grid、list，也接受中文标签；未知、损坏或文件缺失回到自适应；只在切换时写入。四种都用 `each_virtual` 按视口虚拟化，行高按内容量；瀑布流照 CSS 多列分列 | “自适应 / 瀑布流 / 网格 / 列表” | 已测试（未离屏） |
+| `files.ts` 展示方式 | 切换或读取 `file-display.json` | `PersistDisplayMode` | 值是 adaptive、masonry、grid、list，也接受中文标签；未知、损坏或文件缺失回到自适应；只在切换时写入。同一份文件还存排序（`sort`）和详情有没有收起（`detailHidden`），旧文件没有这两项时用默认。四种都用 `each_virtual` 按视口虚拟化，行高按内容量；瀑布流照 CSS 多列分列 | “自适应 / 瀑布流 / 网格 / 列表” | 已测试（未离屏） |
 | `files.ts` 重命名草稿 | 选择变成多项，或主选变化 | 无 | 清掉重命名路径和草稿，并关闭重命名框 | 重命名框消失 | 已测试（未离屏） |
 | Eagle 导入 | 模式为 copy 或 move，库路径非空 | `PROTOCOL_EAGLE_IMPORT` | 其他模式不打开对话框；空白路径不提交 | 对话框主按钮写“处理中...”并禁用 | 已测试（未离屏） |
 
@@ -124,7 +126,7 @@
 
 | 来源 | 触发 | 服务 | 结果 | 可见性 | 状态 |
 | --- | --- | --- | --- | --- | --- |
-| `filePreviewExtensions.ts` 图片 | 扩展名是 png、jpg、jpeg、webp、gif、bmp、avif、svg | `prepare_preview_file_source`（后端按小写扩展名给 `image/*`，见 [API 设计](./api-design.md) 的 `files:preparePreviewSource`）后 `read_file`。派发函数 `load_image_preview` 有替身测试，替身的媒体类型用后端真实的扩展名映射 | 媒体类型以 `image/` 开头才读字节、解码，否则写「原生纹理预览暂不支持 {类型}」。照片按 EXIF 方向摆正；SVG 交给 NanaUI 带着的 resvg 画成最长边 2048 的位图（文字用界面的 Noto Sans SC）；任一边超过 8192（宿主纹理上限）时按比例缩到以内（`thumbs.rs`）。失败是错误态，不显示空纹理；路径与当前目标不一致时丢弃 | 读取中左上角胶囊“准备播放 / 准备媒体”，底是 bg-elev 的 84%，132px 进度条和准备卡一样是 NanaUI 的不定进度 `Progress`，扫动由组件自己的时间线驱动；纹理槽 `file-preview`（离屏没有宿主纹理时按像素画） | 已测试（`src-nana/src/dispatch/inspect/tests.rs` 走派发路径，`image_status_capsule_sweeps_on_the_vue_fill`，未离屏） |
+| `filePreviewExtensions.ts` 图片 | 扩展名是 png、jpg、jpeg、webp、gif、bmp、avif、svg | `prepare_preview_file_source`（后端按小写扩展名给 `image/*`，见 [API 设计](../api-design.md) 的 `files:preparePreviewSource`）后 `read_file`。派发函数 `load_image_preview` 有替身测试，替身的媒体类型用后端真实的扩展名映射 | 媒体类型以 `image/` 开头才读字节、解码，否则写「原生纹理预览暂不支持 {类型}」。照片按 EXIF 方向摆正；SVG 交给 NanaUI 带着的 resvg 画成最长边 2048 的位图（文字用界面的 Noto Sans SC）；任一边超过 8192（宿主纹理上限）时按比例缩到以内（`thumbs.rs`）。失败是错误态，不显示空纹理；路径与当前目标不一致时丢弃 | 读取中左上角胶囊“准备播放 / 准备媒体”，底是 bg-elev 的 84%，132px 进度条和准备卡一样是 NanaUI 的不定进度 `Progress`，扫动由组件自己的时间线驱动；纹理槽 `file-preview`（离屏没有宿主纹理时按像素画） | 已测试（`src-nana/src/dispatch/inspect/tests.rs` 走派发路径，`image_status_capsule_sweeps_on_the_vue_fill`，未离屏） |
 | `filePreviewExtensions.ts` Markdown | md、markdown、mdown、mkd、mkdn、mdx | `read_file`，没有替身 | 先于纯文本列表；和纯文本一样按等宽原文显示，顶栏种类写「Markdown」 | 读取中胶囊“读取文本”，底是 bg-elev 的 84%，没有进度条 | 已测试（`image_status_capsule_sweeps_on_the_vue_fill` 里的文本胶囊，未离屏） |
 | `filePreviewExtensions.ts` 纯文本 | txt、text、log、csv、tsv、json、jsonl、yaml、yml、toml、xml、html、css、scss、sass、less、js、jsx、ts、tsx、vue、rs、py、rb、go、java、c、h、cpp、hpp、cs、php、sh、bash、zsh、ps1、bat、cmd、ini、cfg、conf、env、gitignore、gitattributes | `read_file`，没有替身 | 只取前 768 KiB 并标「仅显示前 …」；按 BOM 识别 UTF-8 / UTF-16，其余宽松解码；等宽原文，不着色 | 顶栏写扩展名和“N 行”；截断时多一枚“仅显示前 768.0 KB” | 已测试（未离屏） |
 | `filePreviewExtensions.ts` 音视频 | mp4、mov、mkv、webm、avi、m4v、mp3、wav、ogg、flac、m4a、aac、opus | `read_file` 后解析 WAV，并用 symphonia 解 mp3、flac、ogg。未压缩和 MJPEG 的 AVI 用纯 Rust；其余认得出的容器在 Windows 上用媒体基础源读取器。没有画面时只解音轨 | WAV、mp3、flac、ogg、解出的视频，以及没有画面的 m4a、aac、opus 进入 paused。播放、暂停、跳转和音量与底部播放条共用会话；有音轨时 Windows 非测试构建用 winmm 出声，单元测试构建不开设备。画面进预览纹理 | 读取中居中卡片写文件名，视频写“准备媒体”、音频写“准备音频”；音频装好后是唱片舞台（正圆后有 0 22px 60px、背景色 78% 的落影，`audio_record_draws_the_vue_drop_shadow`；标题用元数据 title，没有则去掉扩展名；副标题是艺人，否则专辑，否则「通用音频」；有专辑时「音频」旁再写专辑，两枚放不进标题宽时专辑整枚换到下一行并在这一宽里居中，不收成省略号；唱片中间的「音频」底是 bg-elev 的 88% 透明，标题下的胶囊底是 bg 的 24% 透明，卡片浅光能透出来，`audio_stage_pills_use_the_vue_fills`；宽于 820px 时舞台内边距是窗口高度上的 clamp(12px, 3vh, 30px)，再窄为 0），播放条接管；视频按文件类型画画面，还没有画面时画缩略图或视频图标，不进唱片舞台 | 已离屏（`preview-audio`，只有 mp3；`preview-no-player` 是没有画面的视频）；胶囊底色已测试（`audio_stage_pills_use_the_vue_fills`，未离屏）；舞台内边距已测试（`audio_stage_padding_follows_the_vue_vh`，未离屏）；标题下胶囊折行已测试（`audio_meta_pills_wrap_inside_the_caption`，未离屏） |
@@ -162,7 +164,7 @@
 
 这些行由 `src-nana/src/shell/player/tests.rs`（含 `src-nana/src/shell/player/tests/wav.rs`、`src-nana/src/shell/player/tests/membership.rs`）、`src-nana/src/shell/player/clip_tests.rs` 和在线条目的 `src-nana/src/shell/playback_prep/tests.rs` 覆盖状态机，样本换算和下混由 `src-nana/src/shell/audio_decode/pcm.rs`、截断说明和媒体基础的音轨读取由 `src-nana/src/shell/inspect/support/video_preview.rs` 的测试覆盖，播放集页和路由由 `src-nana/src/shell/player_view/playlist/tests.rs`、`src-nana/src/shell/route_playlists/tests.rs` 覆盖，系统媒体键的测试在 `system_media.rs`。成员走 `RepositoryInteractionService` 的 `list_playlist_memberships` 和 `set_playlist_membership`；目录和不能切换的条目走已有的 `add_playlist_items_by_paths`；排序走已有的 `reorder_playlist_items`；移除条目走 `remove_playlist_item`；播放集页上的移除和排序成功以后照 Vue `refreshPlaylists` 重读播放集列表和成员索引，页面条目用这次交回的详情，不另读一遍；恢复详情走 `get_playlist_detail`；当前项的字节走 `read_file`，在线条目先走 `momobako.playback.prepare`；这些调用没有替身测试。播放条和预览共用一份 `PlaybackSessionState`。预览里的 WAV、mp3、flac、ogg，以及 Windows 上媒体基础解出的 m4a、aac、opus，会把 PCM 装进同一游标；WAV 认整数 PCM（8/16/24/32 位）、浮点和 WAVE_FORMAT_EXTENSIBLE，8/16 位单双声道原样进游标，其余换成 16 位，三个以上声道按扬声器位置下混成立体声（`src-nana/src/shell/audio_decode/pcm.rs`，mp3、flac、ogg、媒体基础和 AVI 的音轨也经它）；Windows 非测试构建用 winmm 出声，单元测试构建不开设备。播放时钟只推进会话进度，继续播放和播放中改音量时先把游标的播放头对到会话进度再出声。播放列表的当前项（音频、视频、图片）只读、只解这一条：先置 loading，字节经仓库服务读出，在任务里解码，用 `ItemLoaded` 装进现有会话；上限沿用预览：视频画面 16 MiB（长边 320，约前 5–7 秒）、视频音轨 32 MiB、只有音轨的 m4a、aac、opus 1 GiB（48 kHz 立体声约 93 分钟），到上限时只留前面一段，会话照样能放，时长是解出的这一段，`error` 写「只解出前 m:ss（全长 m:ss），之后的部分暂不能播放」（`src-nana/src/shell/inspect/support/video_preview.rs` 的 `cut_note`）；没有当前项不解码。没有候选也没有贡献时写「缺少对应播放插件」或回退提示；只有贡献、扩展名又不是音视频会话或图片时写「暂不支持播放 {扩展名} 文件」；都不会变成 playing。播放集页的条目放在 `ReorderList` 里，行内只有「播放」「移除」，没有上移、下移；验收场景渲染的就是这一页。标了「已离屏」的行写明场景。
 
-播放条在启动就绪、主区有仓库，且面板是文件或播放列表时出现；预览页底部的播放条在预览打开时就出现。会话写到设置目录的 `playback-sessions.json`，只保存非临时条目。生产环境的原生播放候选只有内置解码器：WAV、MP3 / FLAC / Ogg，Windows 上还有交给媒体基础的 M4A / AAC / Opus；插件登记的播放器贡献在插件列表换新以后读回（见阶段 6）。播放器的播放集列表和侧栏是同一份：侧栏绑定仓库时读，新建、删除以后换上返回的整份列表。Windows 非测试构建注册系统媒体传输控件；单元测试构建不注册，也不打开真系统会话。播放条左侧 58px 封面认当前条目的 `thumbnailPath`：可读本地图片按 cover 画进去，路径空、只是 http(s)、读失败或不是图片时仍写类型字，不下载，也不等文件列表纹理（`player_cover_draws_the_real_thumbnail_or_keeps_the_type_word`）。播放集一项也没有时点「播放」，次行写「当前没有可播放条目」（播放器类型认不得则是「缺少对应播放插件」），进度归零，不沿用上一首；队列本来开着就留着。没有当前项时封面类型字仍按这份播放集认得的播放器类别写，认不得则写「媒体」。
+播放条在启动就绪、主区有仓库，且面板是文件或播放列表时出现，文件面板里还要有正在播放的条目或非空队列；预览页底部的播放条在预览打开时就出现。会话写到设置目录的 `playback-sessions.json`，只保存非临时条目。生产环境的原生播放候选只有内置解码器：WAV、MP3 / FLAC / Ogg，Windows 上还有交给媒体基础的 M4A / AAC / Opus；插件登记的播放器贡献在插件列表换新以后读回（见阶段 6）。播放器的播放集列表和侧栏是同一份：侧栏绑定仓库时读，新建、删除以后换上返回的整份列表。Windows 非测试构建注册系统媒体传输控件；单元测试构建不注册，也不打开真系统会话。播放条左侧 58px 封面认当前条目的 `thumbnailPath`：可读本地图片按 cover 画进去，路径空、只是 http(s)、读失败或不是图片时仍写类型字，不下载，也不等文件列表纹理（`player_cover_draws_the_real_thumbnail_or_keeps_the_type_word`）。播放集一项也没有时点「播放」，次行写「当前没有可播放条目」（播放器类型认不得则是「缺少对应播放插件」），进度归零，不沿用上一首；队列本来开着就留着。没有当前项时封面类型字仍按这份播放集认得的播放器类别写，认不得则写「媒体」。
 
 播放集下载（`momobako.playlist.download`）在 Vue 里只经前端插件 SDK 的 `downloadPlaylistWithProgress` 发起，宿主界面没有入口；插件前端已经删掉，Nana 也不做。设置页播放器选择在阶段 6。
 
@@ -200,7 +202,7 @@
 | `WorkspacePlayerBar.vue` 共用会话 | 预览读到音视频，或播放条改音量 | 与预览共用 `PlaybackSessionState` 和同一 WAV 游标 | 图片预览不覆盖播放条；WAV、mp3、flac、ogg、解出的视频，以及没有画面的 m4a、aac、opus 会装入会话，播放条的播放、跳转和音量在有音轨时于 Windows 非测试构建出声，单元测试构建不开设备；解码写进会话的说明（只解出了多少）跟着会话进播放条第二行，预览框不当成失败；解不开的媒体停在 failed；播放条失败时预览里的会话一起停在 failed 或 ended；没有音轨的视频调音量只记下音量（下一项有声音时沿用），不让画面的播放变成 failed | “没有原生解码器” / “解码失败” | 已测试（未离屏） |
 | `usePlaylistPlayer.ts` 打开预览 | 当前有条目 | 有素材 id 时 `get_asset_detail`，没有替身 | 切到文件面板和全部分类，选中这一条，预览页立刻换上（不等详情；单击选中的同一条也打开） | 点播放集条目的标题或扩展名方块，或播放条左侧的封面和两行字 | 已测试（`opening_the_player_preview_shows_the_page_at_once`，未离屏） |
 | `useSystemMediaSession.ts` | 播放、暂停、上一首、下一首、跳转、停止 | 无。动作写回现有播放条消息 | Windows 非测试构建 `system_media_session_available` 为真，并向当前窗口注册系统媒体控件。播放、暂停、上一首、下一首、跳转和停止分别写成 `SetPlaying`、`PlayPrevious`、`PlayNext`、`Seek`、`Stop`，停止不删除已存储会话。标题用元数据 title，否则用文件名；艺人优先用 artists 数组。封面优先用播放列表缩略图。单元测试构建恒为假，不注册真会话 | “夜曲” / 测试构建没有系统会话 | 已测试（未离屏）。测试不注册真系统会话 |
-| 播放条 | 启动就绪、主区有仓库，且面板是文件或播放列表；预览页底部的播放条在预览打开时就出现 | 无 | 文件路由的工作台和预览页、播放集路由各有一个播放条岛；播放条根键 `player-card` | “未选择播放内容” / “0:00 / 0:00” / “列表循环” | 已离屏（`file-list`、`playback-running`、`preview-audio`） |
+| 播放条 | 启动就绪、主区有仓库，且面板是文件（有正在播放的条目或非空队列）或播放列表；预览页底部的播放条在预览打开时就出现 | 无 | 文件路由的工作台和预览页、播放集路由各有一个播放条岛；播放条根键 `player-card` | “未选择播放内容” / “0:00 / 0:00” / “列表循环” | 已离屏（`file-list`、`playback-running`、`preview-audio`） |
 
 ## Phase 6 设置、插件、日志和任务
 
@@ -242,7 +244,7 @@
 
 实况文件列和空库面板挂上时用 `set_drop_target_node` 登记拖放目标（`input::accept_file_drops`），`FileDropEvent` 收成 `HostDrag`，由 `pointer_gesture.rs` 的 `live_file_drop_imports_and_empty_drop_attaches` 覆盖：有仓库时悬停再放下导入外部路径，空库放下附加第一条文件夹。拖放几何和放置决定仍由消息归约覆盖。卸载拖放只清标记，不清错误。
 
-打开和定位交给系统程序，入口是文件右键菜单和预览页页头，网址来自元数据里的来源链接（按钮悬停提示「打开链接」「复制链接」，悬停时图标改正文色、边框改强调色）。打开在 Windows 上直接调 `ShellExecuteW`，不经过 `cmd`，链接里的 `&` 不会被当成命令分隔符；网址只开 `http`、`https`、`mailto`、`tel`，和 Vue 所用 Tauri opener 的默认范围一致（`host_api::openable_url`）。拖出在 Windows 上调用系统文件拖放；最小化到托盘会隐藏窗口，托盘提示是 MomoBako，左键或双击显示窗口，菜单是「打开 MomoBako」和「退出」。`quit` 或确认关闭会关掉窗口并结束进程。这些系统效果仍要真窗口点过才算设备验收。IME 留在 [设备矩阵](./nana-device-matrix.md)。
+打开和定位交给系统程序，入口是文件右键菜单和预览页页头，网址来自元数据里的来源链接（按钮悬停提示「打开链接」「复制链接」，悬停时图标改正文色、边框改强调色）。打开在 Windows 上直接调 `ShellExecuteW`，不经过 `cmd`，链接里的 `&` 不会被当成命令分隔符；网址只开 `http`、`https`、`mailto`、`tel`，和 Vue 所用 Tauri opener 的默认范围一致（`host_api::openable_url`）。拖出在 Windows 上调用系统文件拖放；最小化到托盘会隐藏窗口，托盘提示是 MomoBako，左键或双击显示窗口，菜单是「打开 MomoBako」和「退出」。`quit` 或确认关闭会关掉窗口并结束进程。这些系统效果仍要真窗口点过才算设备验收。IME 留在 [设备矩阵](../nana-device-matrix.md)。
 
 | 来源 | 触发 | 服务 | 结果 | 可见性 | 状态 |
 | --- | --- | --- | --- | --- | --- |
@@ -279,4 +281,4 @@
 | `refresh.ts` `refreshRepositorySnapshot` | 就绪且仓库匹配 | `get_repository_snapshot`，没有替身 | 更新名称、详情和快捷计数；不重新绑定目录树；失败、仓库不一致或缺失时不改页面 | 仓库名称和侧栏快捷计数 | 已测试（未离屏） |
 | `refresh.ts` `refreshHardlinkCandidates` | 就绪后的结构更新 | `list_hardlink_candidates`，没有替身 | 替换候选；不打开对话框，不清已跳过项；失败不写页面错误 | 页面不变 | 已测试（未离屏） |
 
-原生窗口用 `cargo run -p momobako-nana` 启动。Vue/Tauri 界面已经删掉，要开对照窗口得在提交 `1948ed9` 的检出里跑 `yarn tauri:dev`。离屏通过不勾掉拖放、IME、托盘和真窗口行；那些行留在 [设备矩阵](./nana-device-matrix.md)。
+原生窗口用 `cargo run -p momobako-nana` 启动。Vue/Tauri 界面已经删掉，要开对照窗口得在提交 `1948ed9` 的检出里跑 `yarn tauri:dev`。离屏通过不勾掉拖放、IME、托盘和真窗口行；那些行留在 [设备矩阵](../nana-device-matrix.md)。

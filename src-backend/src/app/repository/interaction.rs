@@ -8,8 +8,8 @@ use crate::services::repository::{
     PlaylistMutationResponse, PlaylistSummary, RecentAccessHistoryClearRequest,
     RecentAccessHistoryClearResponse, RepositoryAction, RepositoryActionEnabledRequest,
     RepositoryActionMutationResponse, RevisionActionRequest, RevisionActionResponse,
-    SmartFolderMutationRequest, SmartFolderMutationResponse, SmartFolderResultSnapshot,
-    SmartFolderTreeNode, SmartFolderUpdateRequest,
+    RevisionRestoreRequest, SmartFolderMutationRequest, SmartFolderMutationResponse,
+    SmartFolderResultSnapshot, SmartFolderTreeNode, SmartFolderUpdateRequest,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -204,5 +204,13 @@ impl RepositoryInteractionService {
     ) -> Result<RevisionActionResponse, String> {
         self.runtime
             .write(move |state| state.redo_last_revision(request))
+    }
+
+    pub fn restore_revision(
+        &self,
+        request: RevisionRestoreRequest,
+    ) -> Result<RevisionActionResponse, String> {
+        self.runtime
+            .write(move |state| state.restore_revision(request))
     }
 }

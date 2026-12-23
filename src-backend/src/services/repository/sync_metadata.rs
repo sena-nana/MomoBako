@@ -179,7 +179,7 @@ pub(super) struct RevisionCursor {
     pub(super) redo_revision_id: Option<String>,
 }
 
-fn revision_from_row(row: &rusqlite::Row<'_>) -> Result<RevisionEntry, rusqlite::Error> {
+pub(super) fn revision_from_row(row: &rusqlite::Row<'_>) -> Result<RevisionEntry, rusqlite::Error> {
     let before_json: Option<String> = row.get(4)?;
     let after_json: Option<String> = row.get(5)?;
     Ok(RevisionEntry {
@@ -194,11 +194,11 @@ fn revision_from_row(row: &rusqlite::Row<'_>) -> Result<RevisionEntry, rusqlite:
 }
 
 pub(super) fn load_revision_cursor(
-    tx: &Transaction<'_>,
+    connection: &Connection,
     repo_id: &str,
     asset_id: &str,
 ) -> Result<Option<RevisionCursor>, rusqlite::Error> {
-    tx.query_row(
+    connection.query_row(
         "SELECT current_revision_id, redo_revision_id FROM revision_cursors WHERE repo_id = ?1 AND asset_id = ?2",
         params![repo_id, asset_id],
         |row| {
@@ -232,46 +232,71 @@ pub(super) fn save_revision_cursor(
 }
 
 pub(super) fn load_revision_by_id(
-    tx: &Transaction<'_>,
+    connection: &Connection,
     revision_id: &str,
 ) -> Result<Option<RevisionEntry>, rusqlite::Error> {
-    tx.query_row(
-        r#"
+    connection
+        .query_row(
+            r#"
         SELECT revision_id, asset_id, timestamp, operation, before_json, after_json, source
         FROM revisions WHERE revision_id = ?1
         "#,
-        [revision_id],
-        revision_from_row,
-    )
-    .optional()
+            [revision_id],
+            revision_from_row,
+        )
+        .optional()
+}
+
+/// 素材在某个时间、某种操作的修订。多归属组一次修改给每个成员写的修订时间和操作相同，用来互相对应。
+pub(super) fn load_revision_at(
+    connection: &Connection,
+    asset_id: &str,
+    timestamp: &str,
+    operation: &str,
+) -> Result<Option<RevisionEntry>, rusqlite::Error> {
+    connection
+        .query_row(
+            r#"
+        SELECT revision_id, asset_id, timestamp, operation, before_json, after_json, source
+        FROM revisions
+        WHERE asset_id = ?1 AND timestamp = ?2 AND operation = ?3
+        ORDER BY revision_id DESC
+        LIMIT 1
+        "#,
+            [asset_id, timestamp, operation],
+            revision_from_row,
+        )
+        .optional()
 }
 
 pub(super) fn load_latest_revision(
-    tx: &Transaction<'_>,
+    connection: &Connection,
     asset_id: &str,
 ) -> Result<Option<RevisionEntry>, rusqlite::Error> {
-    tx.query_row(
-        r#"
+    connection
+        .query_row(
+            r#"
         SELECT revision_id, asset_id, timestamp, operation, before_json, after_json, source
         FROM revisions
         WHERE asset_id = ?1 AND operation NOT IN ('revision.undo', 'revision.redo')
         ORDER BY timestamp DESC, revision_id DESC
         LIMIT 1
         "#,
-        [asset_id],
-        revision_from_row,
-    )
-    .optional()
+            [asset_id],
+            revision_from_row,
+        )
+        .optional()
 }
 
 pub(super) fn load_previous_revision(
-    tx: &Transaction<'_>,
+    connection: &Connection,
     revision: &RevisionEntry,
 ) -> Result<Option<RevisionEntry>, rusqlite::Error> {
     let before_json = serde_json::to_string(&revision.before)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-    tx.query_row(
-        r#"
+    connection
+        .query_row(
+            r#"
         SELECT revision_id, asset_id, timestamp, operation, before_json, after_json, source
         FROM revisions
         WHERE asset_id = ?1
@@ -281,15 +306,92 @@ pub(super) fn load_previous_revision(
         ORDER BY timestamp DESC, revision_id DESC
         LIMIT 1
         "#,
-        params![
-            revision.asset_id,
-            revision.timestamp,
-            before_json,
-            revision.revision_id
-        ],
-        revision_from_row,
-    )
-    .optional()
+            params![
+                revision.asset_id,
+                revision.timestamp,
+                before_json,
+                revision.revision_id
+            ],
+            revision_from_row,
+        )
+        .optional()
+}
+
+/// 导入时写下的初始快照。它是历史的起点，撤销到这里为止。
+const SEED_OPERATION: &str = "metadata.seeded";
+
+/// 现在撤销会退回哪一次修订；没有可撤销的为 `None`。
+///
+/// 有游标时认游标，没有时（旧资源库还没撤销过）取最近一次修订。初始快照不能撤销，否则会清空导入的元数据。
+pub(super) fn load_undo_revision(
+    connection: &Connection,
+    repo_id: &str,
+    asset_id: &str,
+) -> Result<Option<RevisionEntry>, rusqlite::Error> {
+    let revision = match load_revision_cursor(connection, repo_id, asset_id)? {
+        Some(cursor) => match cursor.current_revision_id {
+            Some(revision_id) => load_revision_by_id(connection, &revision_id)?,
+            None => None,
+        },
+        None => load_latest_revision(connection, asset_id)?,
+    };
+    Ok(revision.filter(|revision| revision.operation != SEED_OPERATION))
+}
+
+/// 现在能不能撤销、能不能重做。和撤销、重做取修订用同一套规则。
+pub(super) fn load_revision_availability(
+    connection: &Connection,
+    repo_id: &str,
+    asset_id: &str,
+) -> Result<(bool, bool), rusqlite::Error> {
+    let can_undo = load_undo_revision(connection, repo_id, asset_id)?.is_some();
+    let can_redo = load_revision_cursor(connection, repo_id, asset_id)?
+        .and_then(|cursor| cursor.redo_revision_id)
+        .is_some();
+    Ok((can_undo, can_redo))
+}
+
+/// 重做了 `revision` 以后，下一次重做该应用哪一次修订。
+///
+/// 撤销沿「上一次修订」（[`load_previous_revision`]）往回走，重做要沿同一条路走回来，所以下一次修订必须
+/// 满足「它的上一次修订就是 `revision`」。撤销后又改过时同一处会有几条分支：新的修改会清掉重做游标，
+/// 只有最晚的那条分支还能走到，因此从晚到早取第一条。
+pub(super) fn load_next_revision(
+    connection: &Connection,
+    revision: &RevisionEntry,
+) -> Result<Option<RevisionEntry>, rusqlite::Error> {
+    let after_json = serde_json::to_string(&revision.after)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    let mut stmt = connection.prepare(
+        r#"
+        SELECT revision_id, asset_id, timestamp, operation, before_json, after_json, source
+        FROM revisions
+        WHERE asset_id = ?1
+          AND (timestamp > ?2 OR (timestamp = ?2 AND revision_id > ?4))
+          AND operation NOT IN ('revision.undo', 'revision.redo')
+          AND before_json = ?3
+        ORDER BY timestamp DESC, revision_id DESC
+        "#,
+    )?;
+    let candidates = stmt
+        .query_map(
+            params![
+                revision.asset_id,
+                revision.timestamp,
+                after_json,
+                revision.revision_id
+            ],
+            revision_from_row,
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    for candidate in candidates {
+        if load_previous_revision(connection, &candidate)?
+            .is_some_and(|previous| previous.revision_id == revision.revision_id)
+        {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn insert_event(

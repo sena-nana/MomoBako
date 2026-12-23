@@ -242,7 +242,10 @@ fn archive_entry_draws_uncompressed_avi_frames_without_opening_the_sound_device(
         !crate::shell::wants_preview_texture(&harness.model),
         "离屏不上传宿主纹理"
     );
-    assert!(harness.model.preview_token.is_none(), "离屏不挂纹理记号");
+    assert!(
+        harness.model.inspect.preview_token.is_none(),
+        "离屏不挂纹理记号"
+    );
     assert!(
         harness.keyed("inspect-archive-list").is_some(),
         "打开后名单还在"
@@ -279,7 +282,7 @@ fn archive_entry_draws_uncompressed_avi_frames_without_opening_the_sound_device(
         "播放头往前走也不挂 file-preview"
     );
     assert!(
-        harness.model.preview_token.is_none(),
+        harness.model.inspect.preview_token.is_none(),
         "没有宿主纹理时不把记号挂回去"
     );
     assert_eq!(
@@ -288,8 +291,8 @@ fn archive_entry_draws_uncompressed_avi_frames_without_opening_the_sound_device(
     );
     assert!(!crate::shell::wants_preview_texture(&harness.model));
 
-    harness.model.preview_token = Some("video:movie/clip.avi:0:32".into());
-    harness.model.preview_pixels = Some(crate::shell::PreviewPixels {
+    harness.model.inspect.preview_token = Some("video:movie/clip.avi:0:32".into());
+    harness.model.inspect.preview_pixels = Some(crate::shell::PreviewPixels {
         width: 2,
         height: 2,
         rgba: vec![255; 16],
@@ -312,17 +315,18 @@ fn archive_entry_draws_uncompressed_avi_frames_without_opening_the_sound_device(
     assert!(
         harness
             .model
+            .inspect
             .preview_token
             .as_deref()
             .is_some_and(|token| token.starts_with("video:")),
         "已有记号时跟着换到这一帧"
     );
-    harness.model.preview_token = None;
+    harness.model.inspect.preview_token = None;
     super::super::super::archive::place_video(&mut harness.model, later);
     harness.sync();
     harness.flush();
     assert!(
-        harness.model.preview_token.is_none(),
+        harness.model.inspect.preview_token.is_none(),
         "清掉记号后再拨，也不把未注册记号挂回去"
     );
     assert_eq!(

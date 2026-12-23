@@ -69,21 +69,10 @@ fn extend_virtual_rows(
     paths: &mut Vec<String>,
     rect: Rect,
 ) {
-    let ctx = super::super::files::FileContext::from_model(model);
-    let listed = model.files.listed_rows(&ctx);
-    if listed.is_empty() {
+    let slots = listed_slots(model);
+    if slots.is_empty() {
         return;
     }
-    let width = model
-        .files
-        .list_width
-        .unwrap_or_else(|| super::super::files_view::estimated_list_width(model));
-    let slots = super::super::files_view::row_slots(
-        &listed,
-        model.files.display_mode,
-        width,
-        !ctx.is_virtual(),
-    );
     let Some((dx, dy)) = slot_origin(cards, &slots) else {
         eprintln!("Nana 框选没有挂上的卡片可对齐，未建行的位置对不上");
         return;
@@ -94,6 +83,43 @@ fn extend_virtual_rows(
             paths.push(slot.path);
         }
     }
+}
+
+/// 列表里全部条目的位置，包括还没建出来的行。
+pub(crate) fn listed_slots(model: &ShellViewModel) -> Vec<super::super::files_view::RowSlot> {
+    let ctx = super::super::files::FileContext::from_model(model);
+    let width = model
+        .files
+        .list_width
+        .unwrap_or_else(|| super::super::files_view::estimated_list_width(model));
+    super::super::files_view::row_slots(
+        &model.files.listed_rows(&ctx),
+        model.files.display_mode,
+        width,
+        !ctx.is_virtual(),
+    )
+}
+
+/// 列表滚动区，和把 `path` 那一行滚到视口顶上要的偏移。没有挂着的卡片可对齐时为 `None`。
+pub(crate) fn row_offset(
+    model: &ShellViewModel,
+    document: &RuntimeDocument,
+    path: &str,
+) -> Option<(StableNodeId, f32)> {
+    let cards = targets::cards(document);
+    let slots = listed_slots(model);
+    let (_, dy) = slot_origin(&cards, &slots)?;
+    let slot = slots.iter().find(|slot| slot.path == path)?;
+    let world = document.context().world();
+    let mut current = cards.first().map(|(id, _, _)| *id);
+    while let Some(id) = current {
+        if world.scroll_offset(id).is_some() {
+            let top = world.layout_box(id)?.y;
+            return Some((id, (slot.y + dy - top).max(0.0)));
+        }
+        current = world.parent_id(id);
+    }
+    None
 }
 
 /// 用一张已经挂上的卡片，把虚拟行的内容坐标平移到布局盒的坐标系。

@@ -18,7 +18,7 @@ use nana_ui::runtime::view::{
 use nana_ui::runtime::{AlignSpec, LengthSpec, Stack};
 use nana_ui_core::SpacingStep;
 
-use super::super::files::DisplayMode;
+use super::super::files::{DisplayMode, SortField};
 use super::cards::{self, CardBox, CardCell, CardFace, Cards};
 use super::style;
 use crate::theme_map::tiers::{self, Edge};
@@ -40,13 +40,14 @@ const LIST_CARD_HEIGHT: f32 = cards::LIST_MIN_HEIGHT + tiers::hairline_px() * 2.
 /// 自适应卡片：边框、上下内边距、120 缩略图、间距、两行标题区。
 const ADAPTIVE_CARD_HEIGHT: f32 = cards::tile_height(cards::ADAPTIVE_PREVIEW, 0);
 
-/// 行里一格的身份：条目键、外框尺寸（按位）和标题下的小字行数。小字行数变了卡片高度跟着变，
+/// 行里一格的身份：条目键、外框尺寸（按位）、标题下的小字行数和列表模式的列。小字行数变了卡片高度跟着变，
 /// 按内容量高的虚拟行要整行重建、重新量。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct CellKey {
     key: Arc<str>,
     geometry: [u32; 4],
     lines: usize,
+    columns: Arc<[SortField]>,
 }
 
 /// 一行的身份：这一行每张卡片的条目键和外框尺寸。
@@ -68,6 +69,7 @@ impl CardLine {
                 key: cell.key.clone(),
                 geometry: cell.geometry.bits(),
                 lines: cell.lines,
+                columns: cell.columns.clone(),
             })
             .collect();
         Arc::new(Self {
@@ -111,11 +113,12 @@ pub(super) struct GroupLines {
     pub estimates: Vec<f32>,
 }
 
-/// 把一组卡片按展示方式和列表内容宽排成行。
+/// 把一组卡片按展示方式和列表内容宽排成行。`columns` 只有列表模式用。
 pub(super) fn pack(
     faces: &[Arc<CardFace>],
     mode: DisplayMode,
     width: f32,
+    columns: &Arc<[SortField]>,
 ) -> (GroupShape, GroupLines) {
     let single = |lines: Vec<Arc<CardLine>>, estimate: f32| GroupLines {
         columns: vec![lines],
@@ -129,7 +132,7 @@ pub(super) fn pack(
     match mode {
         DisplayMode::List => (
             shape,
-            single(list_lines(faces), LIST_CARD_HEIGHT + LIST_GAP),
+            single(list_lines(faces, columns), LIST_CARD_HEIGHT + LIST_GAP),
         ),
         DisplayMode::Grid => (
             shape,
@@ -157,14 +160,20 @@ fn cell(face: &CardFace, geometry: CardBox) -> CardCell {
         path: face.path.clone(),
         geometry,
         lines: face.body_lines(),
+        columns: Arc::default(),
     }
 }
 
 /// 列表模式：一张卡片一行。
-fn list_lines(faces: &[Arc<CardFace>]) -> Vec<Arc<CardLine>> {
+fn list_lines(faces: &[Arc<CardFace>], columns: &Arc<[SortField]>) -> Vec<Arc<CardLine>> {
     faces
         .iter()
-        .map(|face| CardLine::new(vec![cell(face, cards::LIST_BOX)]))
+        .map(|face| {
+            CardLine::new(vec![CardCell {
+                columns: columns.clone(),
+                ..cell(face, cards::LIST_BOX)
+            }])
+        })
         .collect()
 }
 
@@ -470,8 +479,8 @@ pub(crate) fn row_slots(
         (Vec::new(), faces)
     };
     let width = width.max(1.0);
-    let (directory_shape, directory_lines) = pack(&directories, mode, width);
-    let (file_shape, file_lines) = pack(&files, mode, width);
+    let (directory_shape, directory_lines) = pack(&directories, mode, width, &Arc::default());
+    let (file_shape, file_lines) = pack(&files, mode, width, &Arc::default());
     let mut slots = Vec::new();
     let mut y = 0.0;
     if !directories.is_empty() {
@@ -777,7 +786,7 @@ mod tests {
 
     #[test]
     fn list_lines_put_one_card_on_each_line() {
-        let lines = list_lines(&faces(3));
+        let lines = list_lines(&faces(3), &Arc::default());
         assert_eq!(lines.len(), 3);
         assert!(lines.iter().all(|line| line.cells.len() == 1));
         assert_eq!(&*lines[1].cells[0].key, "file:1.png");
@@ -786,12 +795,12 @@ mod tests {
     /// 行的身份是成员和尺寸：同样的卡片同样的宽度排出同样的行；换一张卡片或改了尺寸，那一行身份就变。
     #[test]
     fn line_identity_follows_members_and_geometry() {
-        let first = pack(&faces(7), DisplayMode::Grid, 516.0).1;
-        let again = pack(&faces(7), DisplayMode::Grid, 516.0).1;
+        let first = pack(&faces(7), DisplayMode::Grid, 516.0, &Arc::default()).1;
+        let again = pack(&faces(7), DisplayMode::Grid, 516.0, &Arc::default()).1;
         assert_eq!(first, again, "同样的输入排出同样的行");
         let mut renamed = faces(7);
         renamed[4] = face("renamed.png", None);
-        let changed = pack(&renamed, DisplayMode::Grid, 516.0).1;
+        let changed = pack(&renamed, DisplayMode::Grid, 516.0, &Arc::default()).1;
         assert_eq!(
             first.columns[0][0], changed.columns[0][0],
             "没动的行身份不变"
@@ -801,8 +810,20 @@ mod tests {
             "成员变了的那一行身份变了"
         );
         assert_eq!(first.columns[0][2], changed.columns[0][2]);
-        let wide = pack(&[face("a.png", Some(100))], DisplayMode::Adaptive, 516.0).1;
-        let narrow = pack(&[face("a.png", Some(240))], DisplayMode::Adaptive, 516.0).1;
+        let wide = pack(
+            &[face("a.png", Some(100))],
+            DisplayMode::Adaptive,
+            516.0,
+            &Arc::default(),
+        )
+        .1;
+        let narrow = pack(
+            &[face("a.png", Some(240))],
+            DisplayMode::Adaptive,
+            516.0,
+            &Arc::default(),
+        )
+        .1;
         assert_ne!(wide, narrow, "宽高比变了卡片尺寸就变，行身份跟着变");
     }
 

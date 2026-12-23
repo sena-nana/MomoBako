@@ -8,7 +8,9 @@
 //! 执行按钮的图标和禁用是绑定，步骤列表内容变了整块换。执行按钮点下去时现读选中的动作。
 
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, dynamic, each, fields, signal, widget};
-use nana_ui::runtime::{Activate, AlignSpec, LengthSpec, List, ListItem, Stack};
+use nana_ui::runtime::{
+    Activate, AlignSpec, LengthSpec, List, ListItem, Stack, Switch, ToggleChanged,
+};
 use nana_ui_core::{
     ButtonKind, RadiusTier, SemanticColorRole as Role, SpacingRole, SpacingStep, TextWeight,
     TypeRole,
@@ -60,6 +62,9 @@ pub(crate) struct ActionDetail {
     /// 「状态 · 最近运行 …」。
     pub status: String,
     pub can_run: bool,
+    pub enabled: bool,
+    /// 开关能不能拨：不支持的动作不能启用。
+    pub can_toggle: bool,
     pub running: bool,
     pub unsupported: Option<String>,
     pub steps: Vec<StepView>,
@@ -133,6 +138,8 @@ impl ActionsView {
                         model.files.selected_paths().len(),
                         admin.actions_running,
                     ),
+                    enabled: current.enabled,
+                    can_toggle: current.status == "ready" && !admin.actions_running,
                     running: admin.actions_running,
                     unsupported: current.unsupported_reason.clone(),
                     steps: current
@@ -342,6 +349,15 @@ fn action_detail(detail: Signal<Option<ActionDetail>>) -> AnyView {
             )
             .key("admin-action-detail"),
         )),
+        widget(Switch::new("启用", false))
+            .checked(detail_value(detail, |detail| detail.enabled))
+            .disabled(detail_value(detail, |detail| !detail.can_toggle))
+            .key("admin-action-enabled")
+            .on_cx(|_, event: &ToggleChanged, cx| {
+                cx.dispatch_program_all(ShellMessage::Admin(AdminMessage::SetActionEnabled(
+                    event.checked,
+                )))
+            }),
         widget(action(
             "执行",
             Some(icons::PLAY),

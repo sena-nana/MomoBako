@@ -514,11 +514,11 @@ fn live_folder_hover_opens_after_the_idle_clock_reaches_450ms() {
         photos.1,
     );
     prepare_motion(&mut model, &mut window);
-    assert_ne!(model.current_directory, "photos", "刚悬停还不到 450ms");
+    assert_ne!(model.files.current_path, "photos", "刚悬停还不到 450ms");
     for _ in 0..40 {
         prepare_motion(&mut model, &mut window);
     }
-    assert_eq!(model.current_directory, "photos");
+    assert_eq!(model.files.current_path, "photos");
     assert!(!tree_selects_folder(&window, "照片"), "按着的时候不拆树");
     pointer(
         &mut model,
@@ -549,7 +549,7 @@ fn live_folder_hover_opens_after_the_idle_clock_reaches_450ms() {
     );
     assert_eq!(model.files.current_path, "photos");
     assert!(model.files.loading, "目录读回来以前文件列表显示读取中");
-    assert_eq!(model.current_directory, "photos");
+    assert_eq!(model.files.current_path, "photos");
     assert!(
         tree_selects_folder(&window, "照片"),
         "松手后的树应选中 photos"
@@ -604,7 +604,7 @@ fn live_folder_hover_opens_after_the_idle_clock_reaches_450ms() {
         "离开后再进入不应立刻打开：{requests:?}"
     );
     assert_ne!(model.files.current_path, "photos");
-    assert_ne!(model.current_directory, "photos");
+    assert_ne!(model.files.current_path, "photos");
 }
 
 #[test]
@@ -883,6 +883,7 @@ fn snapshot() -> FileBrowserSnapshot {
         loaded_count: entries.len(),
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: None,
         tree: None,
         entries,

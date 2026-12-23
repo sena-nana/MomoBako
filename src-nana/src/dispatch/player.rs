@@ -276,7 +276,11 @@ fn dispatch_remove_item(
         failed,
         |services| {
             let interaction = services.repository_interaction.clone();
-            move || player(PlayerMessage::ItemsChanged(interaction.remove_playlist_item(request)))
+            move || {
+                player(PlayerMessage::ItemsChanged(
+                    interaction.remove_playlist_item(request),
+                ))
+            }
         },
     );
 }

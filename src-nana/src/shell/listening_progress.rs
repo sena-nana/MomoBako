@@ -519,6 +519,7 @@ mod tests {
 
     fn file_row(metadata: &BTreeMap<String, Value>) -> crate::shell::FileRow {
         crate::shell::FileRow {
+            protected_tip: String::new(),
             path: PATH.into(),
             name: "track.wav".into(),
             kind: "file".into(),
@@ -579,6 +580,8 @@ mod tests {
                 })
                 .collect(),
             revisions: Vec::new(),
+            can_undo: false,
+            can_redo: false,
         }
     }
 

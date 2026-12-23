@@ -8,6 +8,7 @@ members = [
   "External/Plugins/office-convert",
   "External/Plugins/office-convert/helper",
   "External/Plugins/parser-asmr-folder",
+  "External/Plugins/parser-audio",
   "External/Plugins/parser-netease-cloud-music",
   "External/Plugins/service-archive-preview",
   "External/Plugins/service-downloader",

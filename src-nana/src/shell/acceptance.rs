@@ -20,7 +20,6 @@ pub(super) fn seed(model: &mut ShellViewModel) {
         ShellPage::FileList => seed_base(model),
         ShellPage::SelectedFile => {
             seed_base(model);
-            model.selected_path = Some("assets/cover.png".into());
             model.inspect.begin_selection("assets/cover.png");
         }
         ShellPage::Playlists => player_scenes::seed_playlists(model),

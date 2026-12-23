@@ -9,15 +9,16 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::backend::services::repository::{
     AssetDetail, AssetSummary, FileBrowserSnapshot, MetadataEntry, RepositoryStructureCacheState,
+    RevisionEntry,
 };
 
 use super::super::admin::AdminMessage;
 use super::super::files::{
-    DisplayMode, EntryMenu, FileDialog, FileRow, FilesMessage, HardlinkPrompt,
+    DisplayMode, EntryMenu, FileDialog, FileRow, FileSort, FilesMessage, HardlinkPrompt, SortField,
 };
 use super::super::input::{HeldModifiers, InputMessage};
 use super::super::inspect::InspectMessage;
@@ -44,6 +45,7 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
         ("live-files", live_files_scene()),
         ("live-files-selected", selected_scene("notes/page.pdf")),
         ("files-selected-metadata", metadata_scene()),
+        ("files-history", history_scene()),
         ("files-selected-folder", selected_scene("assets")),
         ("live-menu", live_menu_scene()),
         ("copy-dialog", copy_dialog_scene()),
@@ -55,10 +57,12 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
         ("hardlink-dialog", hardlink_dialog_scene()),
         ("export-dialog", export_dialog_scene()),
         ("files-list-mode", mode_scene(DisplayMode::List)),
+        ("files-list-music", music_list_scene()),
         ("files-adaptive", mode_scene(DisplayMode::Adaptive)),
         ("files-masonry", mode_scene(DisplayMode::Masonry)),
         ("file-operation-progress", file_operation_progress_scene()),
         ("files-multi-select", multi_select_scene()),
+        ("rename-batch-dialog", rename_batch_scene()),
         ("trash", trash_scene()),
         ("uncategorized", category_scene(ShortcutId::Uncategorized)),
         ("untagged", category_scene(ShortcutId::Untagged)),
@@ -157,6 +161,46 @@ fn metadata_scene() -> ShellViewModel {
     }
     let mut model = base.model();
     select_entry(&mut model, "cover.png");
+    model
+}
+
+/// 选中 cover.png，改过两次，展开「修改历史」。
+fn history_scene() -> ShellViewModel {
+    let mut model = metadata_scene();
+    let Some(row) = model.files.rows.iter().find(|row| row.path == "cover.png") else {
+        eprintln!("Nana 修改历史场景没有 cover.png");
+        return model;
+    };
+    let mut detail = asset_detail(row);
+    let revision = |id: &str, operation: &str, before, after| RevisionEntry {
+        revision_id: id.into(),
+        asset_id: detail.summary.asset_id.clone(),
+        timestamp: NOW.into(),
+        operation: operation.into(),
+        before,
+        after,
+        source: "user".into(),
+    };
+    detail.revisions = vec![
+        revision(
+            "r3",
+            "metadata.updated",
+            json!({ "rating": 2 }),
+            json!({ "rating": 4 }),
+        ),
+        revision(
+            "r2",
+            "metadata.updated",
+            json!({}),
+            json!({ "rating": 2, "comment": "定稿", "tagGroups": ["封面"] }),
+        ),
+        revision("r1", "metadata.seeded", Value::Null, json!({})),
+    ];
+    detail.can_undo = true;
+    model.files.note_selected_only("cover.png");
+    model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail)));
+    model.reduce(ShellMessage::Inspect(InspectMessage::ToggleHistory));
+    let _ = model.inspect.take_effects();
     model
 }
 
@@ -352,6 +396,37 @@ fn mode_scene(mode: DisplayMode) -> ShellViewModel {
     model
 }
 
+/// 音乐目录的列表：音频资源库插件声明的字段排成列，按专辑降序排。
+fn music_list_scene() -> ShellViewModel {
+    let song = |path: &str, artist: &str, album: &str, track: i64, ms: i64| {
+        tagged_file(
+            path,
+            6_400_000,
+            &[],
+            BTreeMap::from([
+                ("artist".to_string(), artist.into()),
+                ("album".to_string(), album.into()),
+                ("trackNumber".to_string(), track.into()),
+                ("durationMs".to_string(), ms.into()),
+            ]),
+        )
+    };
+    let mut base = Base::default();
+    base.entries = vec![
+        song("夜航.mp3", "林间", "海岸线的一整张长标题专辑", 1, 245_000),
+        song("潮汐.mp3", "林间", "海岸线的一整张长标题专辑", 2, 198_000),
+        song("清晨.flac", "山谷合唱团", "日出", 1, 3_725_000),
+        file("备忘.txt", 1024),
+    ];
+    let mut model = base.model();
+    model.files.display_mode = DisplayMode::List;
+    model.files.sort = FileSort {
+        field: SortField::Metadata("album".into()),
+        descending: true,
+    };
+    model
+}
+
 /// 把 cover.png 拖进 assets，移动协议还没回来：任务弹层里「移动文件 · 移动到目标文件夹」从 36 每 220ms
 /// 往上爬，停在上限 88；文件列写「正在处理文件」。点「任务」打开弹层。
 fn file_operation_progress_scene() -> ShellViewModel {
@@ -386,9 +461,12 @@ fn file_operation_progress_scene() -> ShellViewModel {
 /// 单击前记下；右侧详情跟着主选中项 clip-03.png，读回它的素材详情。
 fn multi_select_scene() -> ShellViewModel {
     let mut base = Base::default();
-    base.entries.extend(
-        ["clip-01.png", "clip-02.png", "clip-03.png", "clip-04.png"].map(|path| file(path, 1024)),
-    );
+    base.entries.extend([
+        tagged_file("clip-01.png", 1024, &["参考", "封面"], BTreeMap::new()),
+        tagged_file("clip-02.png", 1024, &["参考"], BTreeMap::new()),
+        tagged_file("clip-03.png", 1024, &["参考"], BTreeMap::new()),
+        file("clip-04.png", 1024),
+    ]);
     let mut model = base.model();
     click_entry(&mut model, "cover.png", HeldModifiers::default());
     click_entry(
@@ -409,6 +487,18 @@ fn multi_select_scene() -> ShellViewModel {
     );
     model.input.modifiers = HeldModifiers::default();
     note_selection(&mut model, "clip-03.png");
+    model
+}
+
+/// 多选以后按 F2：模板加了序号，其中一个新名字和没选中的 clip-04.png 相同。
+fn rename_batch_scene() -> ShellViewModel {
+    let mut model = multi_select_scene();
+    model.reduce(ShellMessage::Files(FilesMessage::OpenDialog(
+        FileDialog::Rename,
+    )));
+    model.reduce(ShellMessage::Files(FilesMessage::RenameBatch(
+        crate::shell::RenameMessage::SetPattern("clip-{02}".into()),
+    )));
     model
 }
 
@@ -530,6 +620,8 @@ pub(super) fn asset_detail(row: &FileRow) -> AssetDetail {
             })
             .collect(),
         revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
     }
 }
 
@@ -581,7 +673,7 @@ fn trash_scene() -> ShellViewModel {
 /// 智能文件夹是空列表。没有文件夹就不查，也不编条目、条件和命中数；
 /// 列表保持空。右侧空文案是只读虚拟视图的那组：眉题「智能文件夹」，
 /// 「选择一个文件或文件夹」，「在中间列表中选择目标查看详情。」页头眉题是「分类视图」，
-/// 名字查回来以前标题是「智能文件夹」，摘要行留空。播放条留在列表下面，这里仍算文件浏览面板。
+/// 名字查回来以前标题是「智能文件夹」，摘要行留空。没有可放的，不放播放条。
 fn smart_folder_scene() -> ShellViewModel {
     let mut model = Base::default().model();
     match model.sidebar.smart_folders.first().cloned() {
@@ -619,7 +711,7 @@ fn open_loaded_smart_folder(model: &mut ShellViewModel, folder: SidebarSmartFold
 /// 页头眉题是「当前目录」，面包屑是「根目录」加上路径段。
 /// 没有选中、又不是回收站或分类视图时，右侧是目录摘要：目录名、路径、直属文件、直属子文件夹、
 /// 当前视图总条目。列表没有条目时不另写一句空文案，两组卡片都不出现。
-/// 子项只从夹具目录树和根目录条目里取。播放条留在文件浏览面板下面。
+/// 子项只从夹具目录树和根目录条目里取。
 fn assets_directory_scene() -> ShellViewModel {
     let base = Base::default();
     let entries = fixture_directory_entries(&base, "assets");
@@ -643,7 +735,7 @@ fn assets_directory_scene() -> ShellViewModel {
 /// 夹具树里 covers 没有子文件夹，根目录条目也没有路径正好落在这一层的文件，所以列表是空的。
 /// 普通目录没有条目时不另写空文案，两组卡片都不出现；没有选中、
 /// 又不是回收站或分类视图时，右侧仍是目录摘要（目录名、路径、直属计数）。面包屑是「根目录」
-/// 加上 assets、covers。侧栏停在 covers。播放条留在文件浏览面板下面。
+/// 加上 assets、covers。侧栏停在 covers。
 fn covers_directory_scene() -> ShellViewModel {
     let base = Base::default();
     let entries = fixture_directory_entries(&base, "assets/covers");
@@ -745,6 +837,7 @@ fn directory_snapshot(
         loaded_count: total,
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: None,
         tree: None,
         entries,
@@ -765,6 +858,7 @@ fn empty_trash_snapshot() -> FileBrowserSnapshot {
         loaded_count: 0,
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: Some("trash".into()),
         tree: None,
         entries: Vec::new(),

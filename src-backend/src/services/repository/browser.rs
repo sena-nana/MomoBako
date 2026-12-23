@@ -4,6 +4,9 @@ use super::*;
 
 mod listing;
 mod mutations;
+mod ordering;
+mod rename_batch;
 
 pub(super) use listing::*;
 pub(super) use mutations::*;
+pub(super) use rename_batch::*;

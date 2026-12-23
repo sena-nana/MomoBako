@@ -157,12 +157,12 @@ fn selected_metadata_lists_each_reserved_field_once() {
     }
     assert_eq!(labelled("尺寸"), 1);
     assert_eq!(labelled("1920 × 1080"), 1);
-    assert_eq!(labelled("artist"), 1, "真正的自定义字段照常列出");
+    assert_eq!(labelled("艺术家"), 1, "真正的自定义字段用中文名列出");
     assert_eq!(labelled("Momo"), 1);
 }
 
 /// 多归属位置跟正在看的列表条目走。智能文件夹的查询结果不在上一页目录里，
-/// 继续加载也会把 `browser_entries` 换成后面那一页；两种情况下位置都还在。
+/// 位置要从查询结果这一行读。
 #[test]
 fn alias_locations_follow_the_list_entry_not_the_latest_directory_page() {
     let mut model = crate::shell::acceptance_gap_models()
@@ -186,8 +186,6 @@ fn alias_locations_follow_the_list_entry_not_the_latest_directory_page() {
     model.files.rows.clear();
     model.files.virtual_rows = vec![entry];
     model.workspace.panel = super::super::workspace::WorkspacePanel::SmartFolder;
-    // 上一页目录快照已经不在了。旧逻辑从这里找位置，会把这一行写成空。
-    model.browser_entries.clear();
 
     let row = super::target_row(&model);
     let recorded = super::recorded_view(&model, row);

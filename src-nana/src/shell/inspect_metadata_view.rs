@@ -1,6 +1,6 @@
 //! 已选文件的元数据编辑。
 //!
-//! 顺序：注释、链接两行带图标的输入，评分五颗星，可折叠的标签组，然后是
+//! 顺序：注释、链接两行带图标的输入，评分五颗星，可折叠的标签组和修改历史，然后是
 //! 添加到资源库、创建时间、文件修改时间、尺寸、原始大小、调色板、索引标签、多归属位置、
 //! 来源标题和来源链接。详情卡这几行：素材编号对得上才把详情叠到列表上。
 //! 作品信息、自定义行和补全候选跟这几行同一份元数据，不跟编辑器里还没保存的草稿。
@@ -17,16 +17,18 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use nana_ui::icons_tabler::{COPY, EXTERNAL_LINK, LINK, MESSAGE, STAR};
+use nana_ui::icons_tabler::{
+    ARROW_BACK_UP, ARROW_FORWARD_UP, COPY, EXTERNAL_LINK, LINK, MESSAGE, STAR,
+};
 use nana_ui::runtime::view::{
-    AnyView, El, IntoView, Signal, css, dynamic, each, fields, signal, widget,
+    AnyView, El, IntoView, Signal, css, dynamic, each, fields, signal, untrack, widget,
 };
 use nana_ui::runtime::{
     Activate, AlignSpec, IconButton, IconGlyph, JustifySpec, LengthSpec, ListItem, NodeStyle,
     PaintContext, Painter, RadiusTier, SemanticColorRole, SemanticPaint, Stack, TextChanged,
     TextInput, ValidationIntent, ValidationMessage,
 };
-use nana_ui_core::{Icon, SpacingStep};
+use nana_ui_core::{ControlSize, Icon, SpacingStep};
 use serde_json::Value;
 
 use crate::theme_map::tiers::{self, Edge, Hairline};
@@ -57,11 +59,21 @@ const STAR_ICON: f32 = 18.0;
 /// 一颗星的外框边长 34：控件档里没有这个高度，照写像素。
 const STAR_BOX: f32 = 34.0;
 
-/// 冲突说明和能不能编辑。
+/// 冲突说明、能不能编辑，以及能不能撤销和重做。
 #[derive(Clone, Debug, Default, PartialEq)]
 struct HeadView {
     conflict: String,
     /// 素材不能编辑（没有素材、虚拟素材或正在保存）。
+    locked: bool,
+    can_undo: bool,
+    can_redo: bool,
+}
+
+/// 修改历史。编辑器忙着或还有没存的改动时不能恢复。
+#[derive(Clone, Debug, Default, PartialEq)]
+struct HistoryView {
+    rows: Vec<super::inspect::history::RevisionRow>,
+    open: bool,
     locked: bool,
 }
 
@@ -103,6 +115,7 @@ pub(super) struct RecordedView {
 #[derive(Clone, Copy)]
 pub(super) struct MetadataSignals {
     head: Signal<HeadView>,
+    history: Signal<HistoryView>,
     rating: Signal<i64>,
     tags: Signal<TagsView>,
     recorded: Signal<RecordedView>,
@@ -120,6 +133,7 @@ pub(super) struct MetadataSignals {
 /// 元数据区的全部投影。
 struct MetadataView {
     head: HeadView,
+    history: HistoryView,
     rating: i64,
     tags: TagsView,
     recorded: RecordedView,
@@ -152,6 +166,13 @@ impl MetadataView {
             head: HeadView {
                 conflict: inspect.conflict.clone(),
                 locked: !inspect.can_edit(),
+                can_undo: inspect.can_undo(),
+                can_redo: inspect.can_redo(),
+            },
+            history: HistoryView {
+                rows: inspect.history.rows.clone(),
+                open: inspect.history.open,
+                locked: !inspect.history_free(),
             },
             rating: inspect.draft_rating(),
             tags: tags_view(model),
@@ -176,6 +197,7 @@ impl MetadataSignals {
         let view = MetadataView::project(model);
         Self {
             head: signal(view.head),
+            history: signal(view.history),
             rating: signal(view.rating),
             tags: signal(view.tags),
             recorded: signal(view.recorded),
@@ -194,6 +216,7 @@ impl MetadataSignals {
     pub(super) fn write(&self, model: &ShellViewModel) {
         let view = MetadataView::project(model);
         self.head.try_set_if_changed(view.head);
+        self.history.try_set_if_changed(view.history);
         self.rating.try_set_if_changed(view.rating);
         self.tags.try_set_if_changed(view.tags);
         self.recorded.try_set_if_changed(view.recorded);
@@ -219,6 +242,7 @@ pub(super) fn metadata_panel(signals: MetadataSignals) -> AnyView {
     let library = signals.library;
     let custom = signals.custom;
     let rows = (
+        history_row(signals.head),
         conflict_notice(signals.head),
         inline_field(
             "注释",
@@ -242,6 +266,7 @@ pub(super) fn metadata_panel(signals: MetadataSignals) -> AnyView {
         ),
         rating_row(signals),
         parts::tags_row(signals),
+        parts::history_section(signals),
         recorded_grid(signals.recorded),
         each(
             library,
@@ -256,7 +281,7 @@ pub(super) fn metadata_panel(signals: MetadataSignals) -> AnyView {
             |(key, value): &(String, String)| (key.clone(), value.clone()),
             |(key, value)| {
                 fact(
-                    &key,
+                    super::field_labels::field_label(&key),
                     value,
                     &format!("inspect-custom-{}", style::key_part(&key)),
                     false,
@@ -277,6 +302,52 @@ pub(super) fn metadata_panel(signals: MetadataSignals) -> AnyView {
         .children(rows)
         .key("inspect-metadata")
         .into_any()
+}
+
+/// 编辑块的标题行：左边「元数据」，右边撤销和重做。改动自动保存，改错了从这里退回去。
+fn history_row(head: Signal<HeadView>) -> AnyView {
+    let step = |icon,
+                label: &'static str,
+                key: &'static str,
+                enabled: fn(&HeadView) -> bool,
+                message: fn() -> InspectMessage| {
+        widget(
+            IconButton::new(icon, label)
+                .size(ControlSize::Small)
+                .with_tooltip(label)
+                .disabled(!head.with_untracked(enabled)),
+        )
+        .prop::<bool, fields::icon_button::disabled>(move || !head.with(enabled))
+        .key(key)
+        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(inspect_message(message())))
+    };
+    widget(
+        style::row(SpacingStep::Md)
+            .align(AlignSpec::Center)
+            .justify(JustifySpec::SpaceBetween)
+            .width(LengthSpec::Fill),
+    )
+    .children((
+        widget(style::row_label("元数据")),
+        widget(style::row(SpacingStep::Xs)).children((
+            step(
+                ARROW_BACK_UP,
+                "撤销元数据修改",
+                "inspect-undo",
+                |head| head.can_undo,
+                || InspectMessage::UndoMetadata,
+            ),
+            step(
+                ARROW_FORWARD_UP,
+                "重做元数据修改",
+                "inspect-redo",
+                |head| head.can_redo,
+                || InspectMessage::RedoMetadata,
+            ),
+        )),
+    ))
+    .key("inspect-history")
+    .into_any()
 }
 
 /// 元数据画成自定义行和作品信息用的文字。空值不收，没有的键不补。
@@ -369,7 +440,7 @@ fn inline_field(
     let locked = signals.locked();
     let mut input = TextInput::new(draft.current())
         .placeholder(placeholder)
-        .disabled(nana_ui::runtime::view::untrack(&locked));
+        .disabled(untrack(&locked));
     input.style.border = None;
     input.style.background = None;
     input.style.radius = None;
@@ -430,33 +501,13 @@ fn inline_field(
 
 /// 评分：五颗 34 方的星，间距 `Xs`。到达当前分数的星是金色、浅强调底。再点同一颗回到 0。
 fn rating_row(signals: MetadataSignals) -> AnyView {
-    let (rating, head) = (signals.rating, signals.head);
-    let stars = (1_i64..=5)
-        .map(|value| {
-            let active = move || rating.get() >= value;
-            let locked = move || head.with(|head| head.locked);
-            let (active_now, locked_now) = (
-                rating.get_untracked() >= value,
-                head.with_untracked(|head| head.locked),
-            );
-            let glyph = Stack::column(0.0).style(star_glyph_style(active_now));
-            widget(
-                ListItem::new(format!("{value} 星"))
-                    .disabled(locked_now)
-                    .style(star_style(active_now, locked_now)),
-            )
-            .prop::<bool, fields::list_item::disabled>(locked)
-            .prop::<NodeStyle, StyleField>(move || star_style(active(), locked()))
-            .content(
-                widget(glyph).prop::<NodeStyle, StyleField>(move || star_glyph_style(active())),
-            )
-            .key(format!("inspect-rate-{value}"))
-            .on_cx(move |_, _: &Activate, cx| {
-                cx.dispatch_program_all(inspect_message(InspectMessage::SetRating(value)))
-            })
-            .into_any()
-        })
-        .collect::<Vec<_>>();
+    let rating = signals.rating;
+    let stars = stars(
+        move || rating.get(),
+        signals.locked(),
+        "inspect-rate",
+        |value| inspect_message(InspectMessage::SetRating(value)),
+    );
     widget(style::meta_row(false))
         .key("inspect-rating-row")
         .children((
@@ -466,6 +517,40 @@ fn rating_row(signals: MetadataSignals) -> AnyView {
                 .children(stars),
         ))
         .into_any()
+}
+
+/// 五颗可以点的星。`rating` 是现在点亮到第几颗，`send` 把点的那一颗换成消息；批量编辑也用它。
+pub(super) fn stars(
+    rating: impl Fn() -> i64 + Send + Clone + 'static,
+    locked: impl Fn() -> bool + Send + Clone + 'static,
+    key: &str,
+    send: fn(i64) -> ShellMessage,
+) -> Vec<AnyView> {
+    let (rating_now, locked_now) = (untrack(&rating), untrack(&locked));
+    (1_i64..=5)
+        .map(|value| {
+            let rating = rating.clone();
+            let active = move || rating() >= value;
+            let glyph_active = active.clone();
+            let style_locked = locked.clone();
+            let active_now = rating_now >= value;
+            let glyph = Stack::column(0.0).style(star_glyph_style(active_now));
+            widget(
+                ListItem::new(format!("{value} 星"))
+                    .disabled(locked_now)
+                    .style(star_style(active_now, locked_now)),
+            )
+            .prop::<bool, fields::list_item::disabled>(locked.clone())
+            .prop::<NodeStyle, StyleField>(move || star_style(active(), style_locked()))
+            .content(
+                widget(glyph)
+                    .prop::<NodeStyle, StyleField>(move || star_glyph_style(glyph_active())),
+            )
+            .key(format!("{key}-{value}"))
+            .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(send(value)))
+            .into_any()
+        })
+        .collect()
 }
 
 /// 一颗星的外框：34 方的圆，到达分数时浅强调底；不能编辑时淡到主题的停用档。
@@ -611,7 +696,7 @@ fn repository_tag_groups(
 
 /// 整个资源库用过的标签（仓库摘要里每项素材的索引标签）加上搜索结果的标签，去空白、去重，按 zh-CN 排序。
 /// 和筛选栏的标签候选同一来源，不只看当前目录读到的那一批。
-fn available_tags(model: &ShellViewModel) -> Vec<String> {
+pub(super) fn available_tags(model: &ShellViewModel) -> Vec<String> {
     let search = &model.inspect.search_ui;
     let active = model.workspace.active_repo_id.as_deref();
     let summary = (active.is_some() && search.facets_repo.as_deref() == active)

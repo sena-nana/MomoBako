@@ -1,5 +1,5 @@
-//! 常驻播放集路由的回归：无关更新一个节点都不换、不重挂；换当前播放只改字段、播放条岛按它读到的值重建；
-//! 详情读回时空框和面板原地互换，播放条岛这时才有内容；不可播放项目那一行按字段显隐；拖动排序和移除
+//! 常驻播放集路由的回归：无关更新一个节点都不换、不重挂；换当前播放只改字段、播放条不重建；
+//! 详情读回时空框和面板原地互换，播放条这时才建；不可播放项目那一行按字段显隐；拖动排序和移除
 //! （点击、回车）只动变了的行；动效帧不重挂；每一步都和同一 ViewModel 新挂的文档一样。
 
 use nana_ui::runtime::StableNodeId;
@@ -84,9 +84,9 @@ fn unrelated_updates_keep_every_playlist_node() {
     );
 }
 
-/// 开始播放第二条：条目列表和行不换，列表里选中的条目原地换；播放条读到的当前项变了，岛重建一次。
+/// 开始播放第二条：条目列表、行和播放条都不换，列表里选中的条目和播放条的标题原地改。
 #[test]
-fn playing_an_item_keeps_the_list_and_rebuilds_only_the_player_island() {
+fn playing_an_item_updates_the_list_and_the_player_bar_in_place() {
     let mut harness = listed();
     let list = harness.keyed("playlist-reorder").expect("条目列表");
     let row = harness.keyed("playlist-item-item-02").expect("第二条");
@@ -105,16 +105,12 @@ fn playing_an_item_keeps_the_list_and_rebuilds_only_the_player_island() {
     );
     assert_eq!(harness.keyed("playlist-item-item-02"), Some(row));
     assert_eq!(harness.route_branch(), branch);
-    assert_ne!(
+    assert_eq!(
         harness.keyed("player-title"),
         Some(card),
-        "播放条读到的当前项变了，岛要重建"
+        "换当前播放不该重建播放条"
     );
-    assert_eq!(
-        harness.view_stats().remounts,
-        remounts + 1,
-        "只重建播放条岛"
-    );
+    assert_eq!(harness.view_stats().remounts, remounts, "不重挂任何内容");
     harness.assert_same_as_fresh_mount();
 
     let rebuilt = harness.view_stats().remounts;
@@ -128,9 +124,9 @@ fn playing_an_item_keeps_the_list_and_rebuilds_only_the_player_island() {
     );
 }
 
-/// 详情还没读回时是「选择一个播放集」空框、岛里没有播放条；读回后空框和面板原地互换，播放条岛有了内容。
+/// 详情还没读回时是「选择一个播放集」空框、没有播放条；读回后空框和面板原地互换，播放条建出来。
 #[test]
-fn listing_swaps_the_empty_frame_and_fills_the_player_island() {
+fn listing_swaps_the_empty_frame_and_shows_the_player_bar() {
     let open = scene("playlist-open");
     let detail = open.player.listed.clone().expect("演示播放列表的详情");
     let mut harness = ShellHarness::mount(ShellViewModel::for_page(ShellPage::Playlists));
@@ -138,7 +134,7 @@ fn listing_swaps_the_empty_frame_and_fills_the_player_island() {
     assert!(harness.find("选择一个播放集").is_some(), "没点开时显示空框");
     assert!(
         harness.keyed("player-title").is_none(),
-        "没点开时岛里没有播放条"
+        "没点开时没有播放条"
     );
     let empty = harness.keyed("playlist-page-empty-frame").expect("空框");
     let slot = harness
@@ -156,10 +152,7 @@ fn listing_swaps_the_empty_frame_and_fills_the_player_island() {
         harness.find("演示播放列表").is_some(),
         "读回后显示播放集标题"
     );
-    assert!(
-        harness.keyed("player-title").is_some(),
-        "读回后岛里有播放条"
-    );
+    assert!(harness.keyed("player-title").is_some(), "读回后有播放条");
     harness.assert_same_as_fresh_mount();
 }
 
@@ -620,7 +613,7 @@ fn dragging_from_a_row_button_reorders_instead_of_clicking() {
     }
 }
 
-/// 换到文件面板再回来：分支重建，回来以后条目、播放条岛和新挂的一样；换到别的面板就是别的路由，
+/// 换到文件面板再回来：分支重建，回来以后条目、播放条和新挂的一样；换到别的面板就是别的路由，
 /// 播放集页这个页面身份不再把主区留在播放集路由上。
 #[test]
 fn leaving_and_returning_rebuilds_a_matching_branch() {
@@ -635,7 +628,7 @@ fn leaving_and_returning_rebuilds_a_matching_branch() {
     assert_eq!(RouteKey::of(&harness.model), RouteKey::Playlists);
     assert!(
         harness.keyed("player-title").is_some(),
-        "回来以后播放条岛要放回去"
+        "回来以后播放条要再建出来"
     );
     harness.assert_same_as_fresh_mount();
 

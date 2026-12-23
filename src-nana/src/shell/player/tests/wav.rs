@@ -916,7 +916,7 @@ fn empty_playlist_play_reports_nothing_to_play() {
     let bar = super::super::super::player_view::bar::BarProps::from_model(&model);
     assert_eq!(bar.title(), "未选择播放内容");
     assert_eq!(bar.subtitle(), "当前没有可播放条目");
-    assert_eq!(bar.time_text(), "0:00 / 0:00");
+    assert_eq!(model.player.time_text(), "0:00 / 0:00");
     assert_eq!(
         bar.media_label(),
         "音频",
