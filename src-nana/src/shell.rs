@@ -528,7 +528,6 @@ mod field_labels;
 mod hot;
 mod interaction;
 mod library_fields;
-mod library_kind;
 mod reduce;
 mod remount_state;
 mod render;
