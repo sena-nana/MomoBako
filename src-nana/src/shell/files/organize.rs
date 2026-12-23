@@ -555,6 +555,7 @@ fn finish(
     result: Result<OrganizeResult, String>,
 ) {
     model.files.organize.running.remove(&repo_id);
+    model.files.end_left_running(&repo_id);
     let renamed = result
         .iter()
         .flat_map(|result| &result.moved)

@@ -385,6 +385,7 @@ fn switching_repositories_while_organizing_blocks_nothing() {
 
     plans_loaded(&mut model, vec![plan("a", OrganizePlanStatus::Running)]);
     assert!(model.files.organize.notice.is_none(), "还在跑");
+    model.files.reset_for_repository();
     model.workspace.active_repo_id = Some("别的".into());
     send(
         &mut model,
@@ -462,4 +463,41 @@ fn a_late_result_of_another_repository_is_ignored() {
     assert!(model.files.mutating);
     assert_eq!(model.files.rows.len(), rows);
     assert!(model.files.error.is_empty());
+}
+
+/// 变更途中切走再切回来：仍然锁着；结果回来时解锁、重读，不改选也不换目录。
+#[test]
+fn returning_to_a_repository_keeps_its_change_locked() {
+    let mut model = scene("organize-dialog");
+    let here = repo(&model);
+    model.files.dialog = FileDialog::Closed;
+    model.files.begin(None);
+    let idle = |model: &mut ShellViewModel| files(model, FilesMessage::NoteError(String::new()));
+    idle(&mut model);
+
+    model.files.reset_for_repository();
+    model.workspace.active_repo_id = Some("别的".into());
+    idle(&mut model);
+    assert!(!model.files.mutating, "别的资源库不受影响");
+
+    model.files.reset_for_repository();
+    model.workspace.active_repo_id = Some(here.clone());
+    idle(&mut model);
+    assert!(model.files.mutating);
+    model.files.take_effects();
+
+    files(
+        &mut model,
+        FilesMessage::ProtocolFinished {
+            repo_id: here,
+            result: Ok(()),
+            reload: true,
+            hardlinks: false,
+            folder_tree: None,
+        },
+    );
+    assert!(!model.files.mutating);
+    let effects = model.files.take_effects();
+    let browses = |effect: &FilesEffect| matches!(effect, FilesEffect::Browse { .. });
+    assert!(effects.iter().any(browses));
 }

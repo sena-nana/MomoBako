@@ -663,6 +663,10 @@ pub struct FilesState {
     pub(super) category_rows: RowList,
     /// 库类型视图开着时，`category_rows` 是它的行，见 `files/library_rows.rs`。
     pub(super) library_rows: LibraryRows,
+    /// 正在进行的变更属于哪个资源库，每次归约收尾时记下。
+    mutating_repo: Option<String>,
+    /// 变更没做完就切走了的资源库。切回来时接着锁住，等结果回来。
+    left_running: std::collections::BTreeSet<String>,
     /// 文件夹自己的行没有跟着别处的改动更新，露出来以前要重读。
     pub(super) rows_stale: bool,
     pub(super) current_path: String,

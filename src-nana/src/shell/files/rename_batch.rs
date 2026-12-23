@@ -331,6 +331,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: RenameMessage) {
         } => {
             let renamed = result.as_ref().map(|outcome| outcome.renamed.as_slice());
             yield_files::settled(model, &repo_id, result.is_ok(), renamed.ok());
+            model.files.end_left_running(&repo_id);
             if ctx.repo_id.as_deref() != Some(repo_id.as_str()) {
                 eprintln!("Nana 批量重命名的结果回来时已经换了资源库：{repo_id}");
                 return;

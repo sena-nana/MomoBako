@@ -277,6 +277,35 @@ fn by_library_view(
     Some(Some(ShellMessage::LibraryView(taken)))
 }
 
+/// 变更失败的原因。
+fn change_error(message: FilesMessage) -> Option<String> {
+    match message {
+        FilesMessage::MutationSnapshot { result, .. } => result.err(),
+        FilesMessage::ProtocolFinished { result, .. } => result.err(),
+        _ => None,
+    }
+}
+
+/// 切走又切回来以后才有结果的变更：不改选也不换目录，解锁后重读正在看的目录、文件夹树和摘要。
+fn finish_left_change(model: &mut ShellViewModel, repo_id: &str, error: Option<String>) {
+    let ctx = FileContext::from_model(model);
+    let files = &mut model.files;
+    files.mutating = false;
+    if let Some(error) = error {
+        eprintln!("Nana 切走资源库以前的文件变更失败：{error}");
+        files.note_error(error);
+        return;
+    }
+    if ctx.is_virtual() {
+        files.note_rows_stale();
+    } else {
+        let path = files.current_path.clone();
+        files.request_browse(&ctx, &path);
+    }
+    model.sidebar.reload_folder_tree(repo_id);
+    queue_snapshot_after_file_change(model, false);
+}
+
 /// 单项变更、协议任务和 Eagle 导入的结果：是哪个资源库的，成没成。别的消息是 `None`。
 fn finished_change(message: &FilesMessage) -> Option<(&str, bool)> {
     match message {
@@ -299,6 +328,7 @@ pub(in crate::shell) fn reduce(
     if let Some((repo_id, succeeded)) = finished_change(&message) {
         let repo_id = repo_id.to_string();
         yield_files::settled(model, &repo_id, succeeded, None);
+        let left = model.files.end_left_running(&repo_id);
         if model.workspace.active_repo_id.as_deref() != Some(repo_id.as_str()) {
             eprintln!("Nana 文件变更的结果回来时已经换了资源库，不采用：{repo_id}");
             // 工具页的「正在导入」不分资源库，照样收尾。
@@ -306,6 +336,11 @@ pub(in crate::shell) fn reduce(
                 super::super::admin::note_eagle_import_settled(model, result.is_ok());
                 model.admin.eagle_import = result.ok();
             }
+            return None;
+        }
+        // Eagle 导入的结果是单独的卡片，和选择、目录无关，照常处理。
+        if left && !matches!(message, FilesMessage::EagleImportSettled { .. }) {
+            finish_left_change(model, &repo_id, change_error(message));
             return None;
         }
     }

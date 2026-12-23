@@ -101,8 +101,10 @@ impl Change {
     }
 }
 
-/// 归约收尾：记下排着的变更；当前项被动到时，开着的放开，正要装载的等变更有结果再装。
+/// 归约收尾：先定好资源库的变更锁，再记下排着的变更；当前项被动到时，开着的放开，正要装载的等变更有结果再装。
 pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
+    let repo_id = model.workspace.active_repo_id.as_deref();
+    model.files.settle_repository_lock(repo_id);
     for effect in model.files.queued_effects() {
         if let Some((repo_id, touched, moved)) = touched(effect) {
             let change = Change {
@@ -145,20 +147,20 @@ pub(in crate::shell) fn settled(
     moved: Option<&[(String, String)]>,
 ) {
     let player = &mut model.player;
-    let Some(index) = player
+    let index = player
         .changes
         .iter()
-        .position(|item| item.repo_id == repo_id)
-    else {
-        return;
-    };
-    let change = player.changes.remove(index);
+        .position(|item| item.repo_id == repo_id);
+    let change = index.map(|index| player.changes.remove(index));
     if player.repo_id.as_deref() == Some(repo_id) {
-        match moved {
-            Some(moved) => player.follow_moves(moved),
-            None if succeeded => player.follow_moves(&change.moved),
-            None => {}
+        match (moved, &change) {
+            (Some(moved), _) => player.follow_moves(moved),
+            (None, Some(change)) if succeeded => player.follow_moves(&change.moved),
+            _ => {}
         }
+    }
+    if change.is_none() {
+        return;
     }
     let held = player.held_load.take();
     if held == Some(player.load_generation) {
