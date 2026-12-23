@@ -5,95 +5,89 @@
 //! 页面上点开的那张受影响时跟着刷新。
 
 use super::super::files::repository_is_writable;
-use super::super::{ShellMessage, ShellPage, ShellViewModel};
+use super::super::status::FailureSource;
+use super::super::{ShellPage, ShellViewModel};
 use super::{PlayerEffect, PlayerMessage};
+use crate::backend::services::repository::PlaylistDetail;
 
-/// 处理播放条消息，并记下随后到达的播放列表结果。
-pub(crate) fn reduce_message(
-    model: &mut ShellViewModel,
-    message: ShellMessage,
-) -> Option<ShellMessage> {
-    match message {
-        ShellMessage::Player(message) => {
-            let next = reduce_player(model, message);
-            super::super::inspect::sync_preview_frame(model);
-            next
-        }
-        ShellMessage::PlaylistPlayersLoaded(Ok(players)) => {
-            model.player.note_players(players.clone());
-            Some(ShellMessage::PlaylistPlayersLoaded(Ok(players)))
-        }
-        ShellMessage::PlaylistDetailLoaded(Ok(detail)) => {
-            let stale = model
-                .sidebar
-                .bound_repo_id()
-                .is_some_and(|repo_id| repo_id != detail.playlist.repo_id);
-            if stale {
-                return Some(ShellMessage::PlaylistDetailLoaded(Ok(detail)));
-            }
-            if model
-                .sidebar
-                .take_pending_play(&detail.playlist.playlist_id)
-            {
-                // 侧栏「播放」只改播放条。不是正在看的那张时，不把选中的播放集和条目编号换成这一张。
-                let same_page = model.player.play_sidebar(&detail, &mut model.inspect);
-                model.player.publish(&mut model.inspect);
-                if !same_page {
-                    return None;
-                }
-            } else {
-                model.player.note_detail(&detail);
-                model.player.publish(&mut model.inspect);
-            }
-            Some(ShellMessage::PlaylistDetailLoaded(Ok(detail)))
-        }
-        other => Some(other),
-    }
+/// 归约一条播放消息，随后让预览页的视频画面跟上播放头。
+pub(crate) fn reduce(model: &mut ShellViewModel, message: PlayerMessage) {
+    reduce_player(model, message);
+    super::super::inspect::sync_preview_frame(model);
 }
 
-/// 按路径加入（目录、虚拟条目）的结果。成功以后重读播放集列表和成员索引；页面上点开的正是加入的那张时，和读回
-/// 详情一样换上它（条目、项数、排序用的编号），返回读回详情的消息交给壳层接着归约；不是它时不动页面上点开的那张，
-/// 也不把页面换成加入的那张。
+/// 点开（或侧栏「播放」）的播放集详情读回来了。别的仓库的结果不写。
+///
+/// 不改页面身份：主区走哪条路由由面板决定。
+pub(crate) fn detail_loaded(model: &mut ShellViewModel, result: Result<PlaylistDetail, String>) {
+    let detail = match result {
+        Ok(detail) => detail,
+        Err(error) => return detail_failed(model, &error),
+    };
+    if stale(model, &detail) {
+        return;
+    }
+    if model
+        .sidebar
+        .take_pending_play(&detail.playlist.playlist_id)
+    {
+        // 侧栏「播放」只改播放条。不是正在看的那张时，页面上点开的不换。
+        model.player.play_sidebar(&detail, &mut model.inspect);
+    } else {
+        model.player.note_detail(&detail);
+    }
+    model.player.publish(&mut model.inspect);
+}
+
+fn detail_failed(model: &mut ShellViewModel, error: &str) {
+    eprintln!("Nana 播放集详情读取或条目修改失败：{error}");
+    model
+        .status
+        .fail(FailureSource::Playlist, format!("播放集操作失败：{error}"));
+}
+
+/// 详情属于别的仓库：换仓库以前发出的请求。
+fn stale(model: &ShellViewModel, detail: &PlaylistDetail) -> bool {
+    let stale = model
+        .sidebar
+        .bound_repo_id()
+        .is_some_and(|repo_id| repo_id != detail.playlist.repo_id);
+    if stale {
+        eprintln!("Nana 忽略过期的播放集详情：{}", detail.playlist.playlist_id);
+    }
+    stale
+}
+
 /// 播放集页移除或排序的结果。
 ///
 /// 先换上交回的详情，再重读播放集列表（侧栏项数）和成员索引。不另读这一张的详情，条目用这次交回的。
 /// 别的仓库的结果不写、不重读。失败和点开详情失败一样写进状态区。
-fn items_changed(
-    model: &mut ShellViewModel,
-    result: Result<crate::backend::services::repository::PlaylistDetail, String>,
-) -> Option<ShellMessage> {
+fn items_changed(model: &mut ShellViewModel, result: Result<PlaylistDetail, String>) {
     let detail = match result {
         Ok(detail) => detail,
-        Err(error) => return Some(ShellMessage::PlaylistDetailLoaded(Err(error))),
+        Err(error) => return detail_failed(model, &error),
     };
-    if model
-        .sidebar
-        .bound_repo_id()
-        .is_some_and(|repo_id| repo_id != detail.playlist.repo_id)
-    {
-        eprintln!("Nana 忽略过期的播放集修改：{}", detail.playlist.playlist_id);
-        return None;
+    if stale(model, &detail) {
+        return;
     }
     model.player.note_detail(&detail);
     model.player.publish(&mut model.inspect);
     model.sidebar.reload_playlists(None);
-    Some(ShellMessage::PlaylistDetailLoaded(Ok(detail)))
 }
 
-fn paths_added(
-    model: &mut ShellViewModel,
-    result: Result<crate::backend::services::repository::PlaylistDetail, String>,
-) -> Option<ShellMessage> {
-    let detail = model.player.note_paths_added(result)?;
+/// 按路径加入（目录、虚拟条目）的结果。成功以后重读播放集列表和成员索引；页面上点开的正是加入的那张时，和读回
+/// 详情一样换上它（条目、项数、排序用的编号）；不是它时不动页面上点开的那张，也不把页面换成加入的那张。
+fn paths_added(model: &mut ShellViewModel, result: Result<PlaylistDetail, String>) {
+    let Some(detail) = model.player.note_paths_added(result) else {
+        return;
+    };
     model.sidebar.reload_playlists(None);
     if model.player.lists(&detail.playlist.playlist_id) {
-        return reduce_message(model, ShellMessage::PlaylistDetailLoaded(Ok(detail)));
+        detail_loaded(model, Ok(detail));
     }
-    None
 }
 
-/// 归约一条播放消息。返回值是还要交给壳层接着归约的消息，只有按路径加入了点开的那张时才有。
-fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) -> Option<ShellMessage> {
+fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) {
     let writable = model
         .workspace
         .active_repository()
@@ -101,8 +95,6 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) -> Option<S
             repository_is_writable(&repository.status, &repository.capabilities)
         });
     let repo_id = model.workspace.active_repo_id.clone();
-    let playlist_id = model.selected_playlist_id.clone();
-    let item_ids = model.playlist_item_ids.clone();
     match message {
         PlayerMessage::SetCandidates(candidates) => model.player.candidates = candidates,
         PlayerMessage::SetPreference {
@@ -191,9 +183,16 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) -> Option<S
                     .reload_playlists(listed.filter(|id| changed.contains(id)));
             }
         }
-        PlayerMessage::PathsAdded(result) => return paths_added(model, result),
-        PlayerMessage::ItemsChanged(result) => return items_changed(model, result),
+        PlayerMessage::PathsAdded(result) => paths_added(model, result),
+        PlayerMessage::ItemsChanged(result) => items_changed(model, result),
         PlayerMessage::Reorder { source, before } => {
+            let listed = model.player.listed.as_ref();
+            let playlist_id = listed.map(|detail| detail.playlist.playlist_id.clone());
+            let item_ids = listed
+                .into_iter()
+                .flat_map(|detail| &detail.items)
+                .map(|item| item.playlist_item_id.clone())
+                .collect::<Vec<_>>();
             model.player.reorder(
                 &source,
                 before.as_deref(),
@@ -209,7 +208,6 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) -> Option<S
                 item_id.as_deref(),
                 &mut model.workspace.panel,
                 &mut model.workspace.library_category,
-                &mut model.selected_path,
                 &mut model.inspect,
             ) {
                 let path = model.inspect.target_path.clone().unwrap_or_default();
@@ -269,5 +267,4 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) -> Option<S
             model.player.restore_playlist_id = None;
         }
     }
-    None
 }

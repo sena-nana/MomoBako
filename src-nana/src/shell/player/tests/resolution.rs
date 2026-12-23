@@ -321,8 +321,13 @@ fn membership_follows_kind_extension_and_write_permission() {
 #[test]
 fn reorder_uses_the_page_order_and_skips_noops() {
     let mut model = shell(true);
-    model.selected_playlist_id = Some("pl".into());
-    model.playlist_item_ids = vec!["a".into(), "b".into(), "c".into()];
+    model.player.listed = Some(detail(
+        "repo",
+        "pl",
+        "audio",
+        "audio",
+        vec![item("a", "ready"), item("b", "ready"), item("c", "ready")],
+    ));
     send(
         &mut model,
         PlayerMessage::Reorder {
@@ -334,7 +339,7 @@ fn reorder_uses_the_page_order_and_skips_noops() {
         Some(PlayerEffect::Reorder(request)) => assert_eq!(request.item_ids, ["c", "a", "b"]),
         other => panic!("期望排序请求，得到 {other:?}"),
     }
-    assert_eq!(model.playlist_item_ids, ["a", "b", "c"]);
+    assert_eq!(listed_ids(&model), ["a", "b", "c"]);
     send(
         &mut model,
         PlayerMessage::Reorder {

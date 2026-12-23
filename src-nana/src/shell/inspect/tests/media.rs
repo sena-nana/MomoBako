@@ -167,12 +167,16 @@ fn avi_preview_plays_pauses_and_seeks_on_the_shared_session() {
     assert_eq!(model.player.session.status, "paused");
     assert!(
         model
+            .inspect
             .preview_token
             .as_deref()
             .unwrap_or_default()
             .starts_with("video:")
     );
-    assert_eq!(model.preview_pixels.as_ref().expect("画面").rgba[0], 255);
+    assert_eq!(
+        model.inspect.preview_pixels.as_ref().expect("画面").rgba[0],
+        255
+    );
     assert!(
         crate::shell::wants_preview_texture(&model),
         "视频画面从纹理槽取，宿主要上传"
@@ -198,7 +202,10 @@ fn avi_preview_plays_pauses_and_seeks_on_the_shared_session() {
         model.inspect.media_session().expect("会话").current_time_ms,
         500
     );
-    assert_eq!(model.preview_pixels.as_ref().expect("第二帧").rgba[2], 255);
+    assert_eq!(
+        model.inspect.preview_pixels.as_ref().expect("第二帧").rgba[2],
+        255
+    );
     model.reduce(ShellMessage::Player(PlayerMessage::SetPlaying(false)));
     assert_eq!(model.player.session.status, "paused");
     assert_eq!(
@@ -308,7 +315,7 @@ fn native_pages_never_reach_the_preview_texture() {
         }),
     }));
     assert!(
-        model.preview_pixels.is_none() && model.preview_token.is_none(),
+        model.inspect.preview_pixels.is_none() && model.inspect.preview_token.is_none(),
         "上一张图片的画面放掉"
     );
     assert_eq!(
@@ -323,7 +330,7 @@ fn native_pages_never_reach_the_preview_texture() {
         Some(20)
     );
     assert!(
-        model.preview_pixels.is_none() && model.preview_token.is_none(),
+        model.inspect.preview_pixels.is_none() && model.inspect.preview_token.is_none(),
         "翻页不写回预览像素"
     );
 
@@ -356,7 +363,7 @@ fn native_pages_never_reach_the_preview_texture() {
     }));
     assert!(model.inspect.raster_frame().is_some(), "转过以后画出网格");
     assert!(
-        model.preview_pixels.is_none() && model.preview_token.is_none(),
+        model.inspect.preview_pixels.is_none() && model.inspect.preview_token.is_none(),
         "转模型不写回预览像素"
     );
     assert!(!crate::shell::wants_preview_texture(&model));

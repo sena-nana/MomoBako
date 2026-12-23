@@ -59,7 +59,7 @@ pub(crate) use menu_branch::MenuBranch;
 pub use navigate::{MoveStep, NavigationKey};
 pub(super) use operation::{FileOperation, ReadProgress};
 pub use reduce::FilesLayer;
-pub(super) use reduce::reduce_message;
+pub(super) use reduce::{note_detail, note_saved, reduce};
 pub use rename_batch::{RenameMessage, RenameOutcome};
 pub use sort::{FileSort, SortField};
 
@@ -99,6 +99,8 @@ pub struct FileRow {
     pub provider_item_id: Option<String>,
     pub source_payload: Option<serde_json::Value>,
     pub metadata: std::collections::BTreeMap<String, serde_json::Value>,
+    /// 从 Eagle 迁来的带密码文件夹的提示。空字符串表示没有保护。
+    pub protected_tip: String,
 }
 
 /// 右键菜单锚点。坐标来自次级按键。
@@ -107,6 +109,22 @@ pub(super) struct EntryMenu {
     pub path: String,
     pub x: f32,
     pub y: f32,
+}
+
+/// 带密码的文件夹写什么提示。没有保护时是空的，有保护却没写提示时用默认的一句。
+fn protected_tip(entry: &FileBrowserEntry) -> String {
+    entry
+        .folder_metadata
+        .as_ref()
+        .filter(|folder| folder.protected)
+        .map(|folder| {
+            folder
+                .password_tip
+                .clone()
+                .filter(|tip| !tip.trim().is_empty())
+                .unwrap_or_else(|| "Eagle 迁移提示".into())
+        })
+        .unwrap_or_default()
 }
 
 impl FileRow {
@@ -134,6 +152,7 @@ impl FileRow {
             provider_item_id: entry.provider_item_id.clone(),
             source_payload: entry.source_payload.clone(),
             metadata: entry.metadata.clone(),
+            protected_tip: protected_tip(entry),
         }
     }
 

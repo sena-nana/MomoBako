@@ -91,13 +91,7 @@ pub enum AsmrMessage {
     },
 }
 
-pub(super) fn reduce_message(
-    model: &mut ShellViewModel,
-    message: ShellMessage,
-) -> Option<ShellMessage> {
-    let ShellMessage::Asmr(message) = message else {
-        return Some(message);
-    };
+pub(super) fn reduce(model: &mut ShellViewModel, message: AsmrMessage) {
     match message {
         AsmrMessage::AddWork => playlist::add_work(model),
         AsmrMessage::AddRandom => playlist::add_random(model),
@@ -111,7 +105,6 @@ pub(super) fn reduce_message(
         } => cover::finish(model, repo_id, path, result),
         message => candidates::reduce(model, message),
     }
-    None
 }
 
 /// 文件列表里现在看得见的行，不复制。作品队列、播放列表和打开都只认这些行。
@@ -247,14 +240,8 @@ fn open_path(model: &mut ShellViewModel, path: &str) {
         eprintln!("Nana ASMR 要打开的文件不在当前列表：{path}");
         return;
     }
-    if super::files::reduce_message(
-        model,
-        ShellMessage::Files(FilesMessage::OpenRow(path.to_string())),
-    )
-    .is_some()
-    {
-        eprintln!("Nana ASMR 打开文件的消息没有被文件表面收下：{path}");
-    }
+    let next = super::files::reduce(model, FilesMessage::OpenRow(path.to_string()));
+    debug_assert!(next.is_none(), "打开文件没有后续消息");
 }
 
 /// 作品队列里的一行。标题在左，收听状态在右。正在预览的音轨不在这张表里。

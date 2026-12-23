@@ -384,7 +384,7 @@ fn preview_and_player_share_one_media_session() {
     send(&mut model, PlayerMessage::OpenPreview { item_id: None });
     assert_eq!(model.workspace.panel, WorkspacePanel::Files);
     assert_eq!(model.workspace.library_category, LibraryCategory::All);
-    assert_eq!(model.selected_path.as_deref(), Some("audio/a.mp3"));
+    assert_eq!(model.inspect.target_path.as_deref(), Some("audio/a.mp3"));
     assert!(matches!(
         model.inspect.take_effects().pop(),
         Some(InspectEffect::LoadAsset { asset_id, .. }) if asset_id == "asset-a"
@@ -419,7 +419,7 @@ fn opening_the_player_preview_shows_the_page_at_once() {
     assert_eq!(model.workspace.panel, WorkspacePanel::Files);
     assert_eq!(model.workspace.library_category, LibraryCategory::All);
     assert_eq!(model.page, ShellPage::SelectedFile);
-    assert_eq!(model.selected_path.as_deref(), Some("audio/a.mp3"));
+    assert_eq!(model.inspect.target_path.as_deref(), Some("audio/a.mp3"));
     assert!(
         model.files.select_only.is_none() && model.files.click_load.is_none(),
         "单击选中不再挡住预览"
@@ -575,8 +575,6 @@ fn sidebar_play_starts_that_playlist_and_leaves_the_open_page() {
 
     let mut model = shell(true);
     model.workspace.panel = WorkspacePanel::Playlist;
-    model.selected_playlist_id = Some("pl-a".into());
-    model.playlist_item_ids = vec!["morning".into()];
     model.sidebar.active_playlist_id = Some("pl-a".into());
     model.player.listed = Some(detail(
         "repo",
@@ -617,8 +615,7 @@ fn sidebar_play_starts_that_playlist_and_leaves_the_open_page() {
             .map(|page| page.playlist.playlist_id.as_str()),
         Some("pl-a")
     );
-    assert_eq!(model.selected_playlist_id.as_deref(), Some("pl-a"));
-    assert_eq!(model.playlist_item_ids, ["morning"]);
+    assert_eq!(listed_ids(&model), ["morning"]);
     assert_eq!(model.sidebar.active_playlist_id.as_deref(), Some("pl-a"));
     assert_eq!(model.workspace.panel, WorkspacePanel::Playlist);
     assert!(model.sidebar.pending_play.is_none());
@@ -648,7 +645,7 @@ fn sidebar_play_starts_that_playlist_and_leaves_the_open_page() {
     let page = model.player.listed.as_ref().expect("正在看的播放集还在");
     assert_eq!(page.playlist.playlist_id, "pl-a");
     assert_eq!(page.items.len(), 2);
-    assert_eq!(model.playlist_item_ids, ["morning", "extra"]);
+    assert_eq!(listed_ids(&model), ["morning", "extra"]);
 
     let mut bare = shell(true);
     bare.workspace.panel = WorkspacePanel::Files;
@@ -664,13 +661,11 @@ fn sidebar_play_starts_that_playlist_and_leaves_the_open_page() {
         bare.player.listed.is_none(),
         "没点开播放集时，播放不打开页面"
     );
-    assert!(bare.selected_playlist_id.is_none());
     assert_eq!(bare.workspace.panel, WorkspacePanel::Files);
     assert_eq!(bare.player.current_id.as_deref(), Some("night"));
 
     let mut same = shell(true);
     same.workspace.panel = WorkspacePanel::Playlist;
-    same.selected_playlist_id = Some("pl-a".into());
     same.player.listed = Some(detail(
         "repo",
         "pl-a",
@@ -697,6 +692,6 @@ fn sidebar_play_starts_that_playlist_and_leaves_the_open_page() {
             .map(|page| page.playlist.playlist_id.as_str()),
         Some("pl-a")
     );
-    assert_eq!(same.playlist_item_ids, ["broken", "morning"]);
+    assert_eq!(listed_ids(&same), ["broken", "morning"]);
     assert_eq!(same.workspace.panel, WorkspacePanel::Playlist);
 }

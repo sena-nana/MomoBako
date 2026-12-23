@@ -126,7 +126,7 @@ fn image_errors_stay_failed_and_stale_pixels_are_ignored() {
         path: "pics/a.png".into(),
         asset_id: None,
     });
-    model.preview_pixels = Some(PreviewPixels {
+    model.inspect.preview_pixels = Some(PreviewPixels {
         width: 1,
         height: 1,
         rgba: vec![1, 2, 3, 4],
@@ -140,7 +140,11 @@ fn image_errors_stay_failed_and_stale_pixels_are_ignored() {
         }),
     });
     assert_eq!(
-        model.preview_pixels.as_ref().map(|pixels| pixels.width),
+        model
+            .inspect
+            .preview_pixels
+            .as_ref()
+            .map(|pixels| pixels.width),
         Some(1)
     );
     assert!(matches!(model.inspect.body, PreviewBody::Empty));
@@ -149,7 +153,7 @@ fn image_errors_stay_failed_and_stale_pixels_are_ignored() {
         source: source("pics/a.png"),
         pixels: Err("坏图".into()),
     });
-    assert!(model.preview_pixels.is_none());
+    assert!(model.inspect.preview_pixels.is_none());
     assert!(
         matches!(model.inspect.body, PreviewBody::Failed(ref message) if message.contains("坏图"))
     );

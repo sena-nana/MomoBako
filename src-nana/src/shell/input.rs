@@ -20,7 +20,7 @@ mod thumbnail_prompt;
 mod view;
 
 pub use gesture::{BlankPress, DragSample, LiveGesture};
-pub(crate) use reduce::{begin_relocate_dialog, reduce_message};
+pub(crate) use reduce::{begin_relocate_dialog, note_attach, reduce, request_close};
 pub(crate) use support::{CloseDecision, decide_close};
 pub(crate) use view::close_prompt;
 

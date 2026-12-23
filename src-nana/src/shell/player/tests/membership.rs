@@ -9,7 +9,7 @@ use crate::shell::view_part_sidebar::project::SidebarView;
 
 use super::super::super::{ShellMessage, ShellViewModel, SidebarMessage};
 use super::super::{PlayerEffect, PlayerMessage};
-use super::{contribution, detail, item, load_list, send, shell, summary};
+use super::{contribution, detail, item, listed_ids, load_list, send, shell, summary};
 
 /// 「pl」点开着、有一条「a」；「pl2」没点开、有一条。播放器类型认得 mp3。
 fn opened() -> ShellViewModel {
@@ -96,7 +96,7 @@ fn toggling_membership_refreshes_counts_and_the_open_playlist() {
         "audio",
         vec![item("a", "ready"), item("b", "ready")],
     ))));
-    assert_eq!(model.playlist_item_ids, ["a", "b"], "页面上多了加入的一条");
+    assert_eq!(listed_ids(&model), ["a", "b"], "页面上多了加入的一条");
     assert_eq!(meta(&model, "pl"), "音频 · 2 项");
 
     model
@@ -176,8 +176,7 @@ fn adding_by_path_refreshes_without_switching_the_open_playlist() {
         Some("pl"),
         "页面上点开的还是 pl"
     );
-    assert_eq!(model.selected_playlist_id.as_deref(), Some("pl"));
-    assert_eq!(model.playlist_item_ids, ["a"]);
+    assert_eq!(listed_ids(&model), ["a"]);
     assert_eq!(playlist_loads(&mut model), [reload_list()]);
 
     let grown = detail(
@@ -189,7 +188,7 @@ fn adding_by_path_refreshes_without_switching_the_open_playlist() {
     );
     model.reduce(ShellMessage::Player(PlayerMessage::PathsAdded(Ok(grown))));
     assert_eq!(
-        model.playlist_item_ids,
+        listed_ids(&model),
         ["a", "z"],
         "加到点开的这张：换上读回的详情"
     );
@@ -227,7 +226,7 @@ fn page_remove_and_reorder_refresh_the_list_without_rereading_the_detail() {
             .is_some_and(|listed| listed.items.is_empty()),
         "页面换成交回的空列表"
     );
-    assert!(model.playlist_item_ids.is_empty());
+    assert!(listed_ids(&model).is_empty());
     assert_eq!(meta(&model, "pl"), "音频 · 0 项");
     assert_eq!(
         playlist_loads(&mut model),
@@ -273,7 +272,7 @@ fn page_remove_and_reorder_refresh_the_list_without_rereading_the_detail() {
     model.reduce(ShellMessage::Player(PlayerMessage::ItemsChanged(Ok(
         reordered,
     ))));
-    assert_eq!(model.playlist_item_ids, ["b"]);
+    assert_eq!(listed_ids(&model), ["b"]);
     assert_eq!(playlist_loads(&mut model), [reload_list()]);
 
     model.reduce(ShellMessage::Player(PlayerMessage::ItemsChanged(Err(
@@ -286,7 +285,7 @@ fn page_remove_and_reorder_refresh_the_list_without_rereading_the_detail() {
             .map(|failure| failure.message.as_str()),
         Some("播放集操作失败：移除失败")
     );
-    assert_eq!(model.playlist_item_ids, ["b"], "失败不换掉页面上的条目");
+    assert_eq!(listed_ids(&model), ["b"], "失败不换掉页面上的条目");
     assert!(playlist_loads(&mut model).is_empty());
 
     let foreign = detail("repo-b", "pl", "audio", "audio", vec![]);

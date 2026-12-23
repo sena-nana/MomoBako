@@ -198,6 +198,7 @@ pub(in super::super) fn place_video(
     time_ms: u64,
 ) {
     let host = model
+        .inspect
         .preview_token
         .as_deref()
         .is_some_and(|token| token.starts_with("video:"));
@@ -236,12 +237,12 @@ pub(in super::super) fn place_video(
     let Some((path, frame_time, width, height, rgba)) = uploaded else {
         return;
     };
-    model.preview_pixels = Some(super::super::super::super::PreviewPixels {
+    model.inspect.preview_pixels = Some(super::super::super::super::PreviewPixels {
         width,
         height,
         rgba,
     });
-    model.preview_token = Some(format!("video:{path}:{frame_time}:{width}"));
+    model.inspect.preview_token = Some(format!("video:{path}:{frame_time}:{width}"));
 }
 
 pub(super) fn failed_audio(path: &str, error: &str) -> ArchiveEntryPreview {

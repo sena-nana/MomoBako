@@ -20,8 +20,8 @@ const PILL_FILL: f32 = 0.84;
 #[test]
 fn image_status_capsule_sweeps_on_its_fill() {
     let mut image = scene("preview-image");
-    image.preview_pixels = None;
-    image.preview_token = None;
+    image.inspect.preview_pixels = None;
+    image.inspect.preview_token = None;
     image.inspect.body = PreviewBody::Empty;
     image.inspect.loading = true;
     image.reduce(ShellMessage::TaskProgressLoaded(Vec::new()));

@@ -175,7 +175,6 @@ fn hover_opens_after_450ms_and_folders_follow_the_missing_lock() {
         },
     );
     assert_eq!(model.sidebar.current_directory, "");
-    assert_eq!(model.current_directory, "");
     assert!(!model.sidebar.take_effects().iter().any(|effect| matches!(effect, crate::shell::SidebarEffect::Browse { path, .. } if path == "photos")));
     gap(
         &mut model,
@@ -186,7 +185,6 @@ fn hover_opens_after_450ms_and_folders_follow_the_missing_lock() {
         },
     );
     assert_eq!(model.sidebar.current_directory, "photos");
-    assert_eq!(model.current_directory, "photos");
     assert!(
         model
             .sidebar

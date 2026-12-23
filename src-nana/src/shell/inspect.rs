@@ -331,6 +331,9 @@ pub(super) enum ArchiveFileNotice {
 
 #[derive(Clone, Debug)]
 pub struct InspectState {
+    /// 正在看的图片或视频画面：宿主纹理的记号，和还没上传（或离屏直接画）的像素。
+    pub(crate) preview_token: Option<String>,
+    pub(crate) preview_pixels: Option<super::PreviewPixels>,
     pub(super) kind: Option<PreviewKind>,
     pub(super) body: PreviewBody,
     pub(super) loading: bool,
@@ -395,6 +398,8 @@ pub struct InspectState {
 impl Default for InspectState {
     fn default() -> Self {
         Self {
+            preview_token: None,
+            preview_pixels: None,
             kind: None,
             body: PreviewBody::Empty,
             loading: false,
@@ -522,6 +527,7 @@ impl InspectState {
 
     /// 选择新文件时清掉上一份预览和元数据草稿，等元数据到达后再分派。上一个文件没存的改动先写出去。
     pub(super) fn begin_selection(&mut self, path: &str) {
+        self.drop_frame();
         self.flush_pending_metadata();
         self.reset_draft();
         self.palette.clear();
@@ -550,6 +556,7 @@ impl InspectState {
 
     /// 不再看任何文件（回到目录、换仓库、打开搜索结果之前）。等着自动保存的改动先写出去，不随预览一起丢掉。
     pub(super) fn clear(&mut self) {
+        self.drop_frame();
         self.flush_pending_metadata();
         self.reset_draft();
         self.generation += 1;
@@ -583,6 +590,12 @@ impl InspectState {
             return None;
         }
         Some((self.virtual_asset, self.local_absolute_path.clone()))
+    }
+
+    /// 放掉正在看的画面，宿主随后卸掉纹理。
+    pub(super) fn drop_frame(&mut self) {
+        self.preview_token = None;
+        self.preview_pixels = None;
     }
 
     /// 草稿和基线回到空白，冲突一起清掉：它们属于上一个素材，不能留到下一个素材的编辑器里。
@@ -730,14 +743,8 @@ pub(crate) fn sync_preview_frame(model: &mut ShellViewModel) {
 
 mod refresh_asset;
 
-pub(super) fn reduce_message(
-    model: &mut ShellViewModel,
-    message: super::ShellMessage,
-) -> Option<super::ShellMessage> {
-    search::observe(model, &message);
-    let super::ShellMessage::Inspect(message) = message else {
-        return Some(message);
-    };
+/// 预览、元数据和搜索消息的归约。
+pub(super) fn reduce(model: &mut ShellViewModel, message: InspectMessage) {
     let writable = model
         .workspace
         .active_repository()
@@ -784,7 +791,6 @@ pub(super) fn reduce_message(
     }
     bridge::apply(model, follow);
     search::settle(model);
-    None
 }
 
 pub(super) mod support;

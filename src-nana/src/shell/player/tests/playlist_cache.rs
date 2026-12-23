@@ -5,7 +5,7 @@
 use super::super::super::player_view::playlist::PlaylistPageView;
 use super::super::super::workspace::WorkspacePanel;
 use super::super::super::{ShellMessage, SidebarEffect, SidebarMessage};
-use super::{detail, item, load_list, queue_item, shell, summary};
+use super::{detail, item, listed_ids, load_list, queue_item, shell, summary};
 
 /// 点开播放集：有缓存先画缓存，没有缓存不编一份；新详情回来再换；失败留着缓存；当前这一张也重拉。
 /// 侧栏「播放」仍只改播放条。
@@ -61,7 +61,7 @@ fn opening_a_playlist_paints_the_cached_detail_then_reloads() {
         !PlaylistPageView::project(&model).head.listed,
         "没有缓存不编一份播放集"
     );
-    assert_eq!(model.selected_playlist_id.as_deref(), Some("pl-a"));
+    assert_eq!(model.sidebar.active_playlist_id.as_deref(), Some("pl-a"));
     assert_eq!(model.workspace.panel, WorkspacePanel::Playlist);
 
     model.reduce(ShellMessage::PlaylistDetailLoaded(Ok(cached.clone())));
@@ -82,7 +82,7 @@ fn opening_a_playlist_paints_the_cached_detail_then_reloads() {
             .map(|page| page.playlist.playlist_id.as_str()),
         Some("pl-a")
     );
-    assert_eq!(model.selected_playlist_id.as_deref(), Some("pl-b"));
+    assert_eq!(model.sidebar.active_playlist_id.as_deref(), Some("pl-b"));
 
     model.reduce(ShellMessage::PlaylistDetailLoaded(Ok(other.clone())));
     assert_eq!(shown(&model), ("乙".into(), vec!["bee.mp3".into()]));
@@ -104,7 +104,7 @@ fn opening_a_playlist_paints_the_cached_detail_then_reloads() {
         ("缓存甲".into(), vec!["one.mp3".into()]),
         "先画缓存里的甲"
     );
-    assert_eq!(model.playlist_item_ids, ["one"]);
+    assert_eq!(listed_ids(&model), ["one"]);
     assert!(playing_night(&model), "先画缓存不改播放队列");
 
     model.reduce(ShellMessage::PlaylistDetailLoaded(Ok(fresh.clone())));
@@ -113,7 +113,7 @@ fn opening_a_playlist_paints_the_cached_detail_then_reloads() {
         ("新的甲".into(), vec!["two.mp3".into()]),
         "新详情回来后换成这一份"
     );
-    assert_eq!(model.playlist_item_ids, ["two"]);
+    assert_eq!(listed_ids(&model), ["two"]);
     assert!(
         playing_night(&model),
         "正在放的是另一张时，换页上的详情不换队列"
@@ -151,7 +151,7 @@ fn opening_a_playlist_paints_the_cached_detail_then_reloads() {
         ("新的甲".into(), vec!["two.mp3".into()]),
         "侧栏播放不换正在看的页"
     );
-    assert_eq!(model.selected_playlist_id.as_deref(), Some("pl-a"));
+    assert_eq!(model.sidebar.active_playlist_id.as_deref(), Some("pl-a"));
     assert_eq!(model.workspace.panel, WorkspacePanel::Playlist);
     assert_eq!(model.player.current_id.as_deref(), Some("bee"));
     assert!(
@@ -286,7 +286,7 @@ fn refreshing_the_playlist_list_drops_a_missing_page_and_retitles_the_open_one()
         !PlaylistPageView::project(&model).head.listed,
         "已画出的详情清掉，停在空框"
     );
-    assert!(model.playlist_item_ids.is_empty());
+    assert!(listed_ids(&model).is_empty());
     assert!(
         model
             .player
@@ -302,7 +302,7 @@ fn refreshing_the_playlist_list_drops_a_missing_page_and_retitles_the_open_one()
         !PlaylistPageView::project(&model).head.listed,
         "没有缓存，上一张已经收起，不把甲再画出来"
     );
-    assert_eq!(model.selected_playlist_id.as_deref(), Some("pl-b"));
+    assert_eq!(model.sidebar.active_playlist_id.as_deref(), Some("pl-b"));
 
     load_list(&mut model, Vec::new());
     assert!(

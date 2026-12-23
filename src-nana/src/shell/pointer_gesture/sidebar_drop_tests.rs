@@ -19,12 +19,12 @@ fn sidebar_folder_drop_moves_imports_and_opens() {
     prepare_motion(&mut model, &mut window);
     pointer(&mut model, &mut window, &mut input, nana_ui::PointerPhase::Move, folder.0, folder.1);
     prepare_motion(&mut model, &mut window);
-    assert_ne!(model.current_directory, "photos", "刚拖到侧栏文件夹还不到 450ms");
+    assert_ne!(model.files.current_path, "photos", "刚拖到侧栏文件夹还不到 450ms");
     assert!(model.input.internal_active, "越过 7px 以后内部拖动应该起步");
     for _ in 0..40 {
         prepare_motion(&mut model, &mut window);
     }
-    assert_eq!(model.current_directory, "photos", "在侧栏文件夹上停满 450ms 应该打开它");
+    assert_eq!(model.files.current_path, "photos", "在侧栏文件夹上停满 450ms 应该打开它");
     assert_eq!(model.input.hover_folder.as_deref(), Some("photos"), "拖动中的放下目标是侧栏这个文件夹");
     pointer(&mut model, &mut window, &mut input, nana_ui::PointerPhase::Up, folder.0, folder.1);
     prepare_motion(&mut model, &mut window);
@@ -46,7 +46,7 @@ fn sidebar_folder_drop_moves_imports_and_opens() {
     for _ in 0..40 {
         prepare_motion(&mut model, &mut window);
     }
-    assert_eq!(model.current_directory, "photos", "外部拖放停在侧栏文件夹上满 450ms 也应该打开");
+    assert_eq!(model.files.current_path, "photos", "外部拖放停在侧栏文件夹上满 450ms 也应该打开");
     drag_file(&mut window, &mut input, FileDragKind::Drop, "D:\\other\\c.png", folder);
     crate::shell::note_routed_input(&mut model, &window.document, &file_drag(FileDragKind::Drop, "D:\\other\\c.png", folder));
     reduce_queued(&mut model, &mut window);

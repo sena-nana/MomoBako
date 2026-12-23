@@ -234,10 +234,6 @@ impl Projection {
 ///
 /// 注释、链接和删除时间把对得上的素材详情叠到列表元数据上。类型、大小、硬链接和修改时间只读这一行。
 fn entry_view(model: &ShellViewModel, ctx: &FileContext, row: &FileRow) -> EntryView {
-    let entry = model
-        .browser_entries
-        .iter()
-        .find(|entry| entry.path == row.path && entry.kind == row.kind);
     let overlay = model.files.detail_metadata(row.asset_id.as_deref());
     let metadata_palette = if !row.palette.is_empty() {
         row.palette.clone()
@@ -251,17 +247,7 @@ fn entry_view(model: &ShellViewModel, ctx: &FileContext, row: &FileRow) -> Entry
         row.thumbnail_path.as_deref(),
         &model.files,
     );
-    let protected = entry
-        .and_then(|entry| entry.folder_metadata.as_ref())
-        .filter(|folder| folder.protected)
-        .map(|folder| {
-            folder
-                .password_tip
-                .clone()
-                .filter(|tip| !tip.trim().is_empty())
-                .unwrap_or_else(|| "Eagle 迁移提示".into())
-        })
-        .unwrap_or_default();
+    let protected = row.protected_tip.clone();
     let deleted = if ctx.trash {
         local_time::format_or(
             &overlaid_text(&row.metadata, overlay, "deletedAt"),

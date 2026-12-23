@@ -284,9 +284,9 @@ pub(super) fn advance_playback(
     if step == ClockStep::Idle {
         return step;
     }
-    let showed = model.preview_pixels.is_some();
+    let showed = model.inspect.preview_pixels.is_some();
     show_video_frame(model);
-    if model.preview_pixels.is_some() != showed {
+    if model.inspect.preview_pixels.is_some() != showed {
         return ClockStep::Changed;
     }
     step
@@ -527,23 +527,25 @@ pub(super) fn show_video_frame(model: &mut ShellViewModel) {
         .unwrap_or(0);
     let Some(frame) = video_frame(&model.inspect, time) else {
         if model
+            .inspect
             .preview_token
             .as_deref()
             .is_some_and(|token| token.starts_with("video:"))
         {
-            model.preview_pixels = None;
-            model.preview_token = None;
+            model.inspect.preview_pixels = None;
+            model.inspect.preview_token = None;
         }
         return;
     };
     let path = model.inspect.target_path.clone().unwrap_or_default();
     let token = format!("video:{path}:{}:{}", frame.time_ms, frame.width);
-    if model.preview_token.as_deref() == Some(token.as_str()) {
+    if model.inspect.preview_token.as_deref() == Some(token.as_str()) {
         return;
     }
     // 记号空着且像素还在：离屏故意不挂槽。先记下，再换成这一帧的解码像素。
-    let decoded_without_host = model.preview_token.is_none() && model.preview_pixels.is_some();
-    model.preview_pixels = Some(PreviewPixels {
+    let decoded_without_host =
+        model.inspect.preview_token.is_none() && model.inspect.preview_pixels.is_some();
+    model.inspect.preview_pixels = Some(PreviewPixels {
         width: frame.width,
         height: frame.height,
         rgba: frame.rgba.clone(),
@@ -551,7 +553,7 @@ pub(super) fn show_video_frame(model: &mut ShellViewModel) {
     if decoded_without_host {
         return;
     }
-    model.preview_token = Some(token);
+    model.inspect.preview_token = Some(token);
 }
 
 /// PDF、Office 和模型的页图由预览框直接从 `deck` 取（`raster_frame`），编成内容图画，不复制进
@@ -561,8 +563,8 @@ fn release_preview_pixels(model: &mut ShellViewModel) {
     if !matches!(model.inspect.body, PreviewBody::Native { .. }) {
         return;
     }
-    model.preview_pixels = None;
-    model.preview_token = None;
+    model.inspect.preview_pixels = None;
+    model.inspect.preview_token = None;
 }
 
 #[cfg(test)]

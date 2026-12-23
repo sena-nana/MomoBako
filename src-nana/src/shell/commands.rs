@@ -402,14 +402,8 @@ pub(crate) fn on_card(document: &RuntimeDocument, node: StableNodeId) -> bool {
         .any(|(id, _, _)| *id == node)
 }
 
-/// 命令消息的归约。不是命令消息的原样还回去。
-pub(super) fn reduce_message(
-    model: &mut ShellViewModel,
-    message: ShellMessage,
-) -> Option<ShellMessage> {
-    let ShellMessage::Command(message) = message else {
-        return Some(message);
-    };
+/// 命令消息的归约。
+pub(super) fn reduce(model: &mut ShellViewModel, message: CommandMessage) {
     match message {
         CommandMessage::OpenPalette => {
             if OverlayKey::of(model).is_some() {
@@ -421,7 +415,6 @@ pub(super) fn reduce_message(
         CommandMessage::ClosePalette => model.commands.palette_open = false,
         CommandMessage::FocusSearch => model.commands.search_focus += 1,
     }
-    None
 }
 
 #[cfg(test)]

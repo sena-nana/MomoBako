@@ -30,7 +30,7 @@ impl PlaylistRouteSignals {
     pub(crate) fn new(model: &ShellViewModel) -> Self {
         Self {
             page: PlaylistPageSignals::new(PlaylistPageView::project(model)),
-            unplayable: signal(model.playlist_item_status.clone()),
+            unplayable: signal(unplayable(model)),
             bar: node_ref(),
         }
     }
@@ -38,9 +38,25 @@ impl PlaylistRouteSignals {
     /// 写入投影，每组只写变了的。
     pub(crate) fn write(&self, model: &ShellViewModel) {
         self.page.write(PlaylistPageView::project(model));
-        self.unplayable
-            .try_set_if_changed(model.playlist_item_status.clone());
+        self.unplayable.try_set_if_changed(unplayable(model));
     }
+}
+
+/// 点开的播放集里不能播放的条目和各自的原因。
+fn unplayable(model: &ShellViewModel) -> String {
+    let Some(detail) = model.player.listed.as_ref() else {
+        return String::new();
+    };
+    detail
+        .items
+        .iter()
+        .filter(|item| item.status != "ready")
+        .map(|item| {
+            let reason = item.status_reason.as_ref().unwrap_or(&item.status);
+            format!("{}: {reason}", item.filename)
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// 播放集路由的岛：播放集面板底部的播放条。

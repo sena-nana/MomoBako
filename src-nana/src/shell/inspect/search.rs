@@ -564,7 +564,7 @@ impl InspectState {
 
 /// 主归约之前看一眼和搜索有关的壳层消息：仓库摘要提供候选，切换仓库清空搜索，
 /// 命中所在目录到达后再选中它并读取详情。
-pub(super) fn observe(model: &mut ShellViewModel, message: &ShellMessage) {
+pub(in crate::shell) fn observe(model: &mut ShellViewModel, message: &ShellMessage) {
     // 等待的目录请求已经落地却不是命中所在目录：被文件列或侧栏的浏览顶掉了，放弃等待。
     // 文件列和侧栏的点击在本归约之前就被消费，只能从「不再加载」看出来。
     if model.inspect.search_ui.reveal_hit.is_some() && !model.files.loading {
@@ -622,9 +622,6 @@ fn open_hit(model: &mut ShellViewModel, row: SearchRow) {
     model.workspace.panel = WorkspacePanel::Files;
     model.page = ShellPage::FileList;
     model.player.disarm_preview_audio();
-    model.selected_path = None;
-    model.preview_token = None;
-    model.preview_pixels = None;
     model.inspect.clear();
     if model.workspace.active_repo_id.as_deref() != Some(row.repo_id.as_str()) {
         if !model
@@ -729,7 +726,6 @@ fn load_hit(model: &mut ShellViewModel, row: SearchRow, open_preview: bool) {
         model.files.reveal_explicit_preview(&row.path);
         model.inspect.search_ui.arm_preview_after_browse();
     }
-    model.selected_path = Some(row.path.clone());
     model.inspect.begin_selection(&row.path);
     model.inspect.repo_id = Some(row.repo_id.clone());
     model.inspect.effects.push(InspectEffect::LoadAsset {

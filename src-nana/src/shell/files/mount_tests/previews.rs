@@ -128,7 +128,7 @@ fn video_previews_never_fall_into_the_audio_stage() {
         !crate::shell::wants_preview_texture(&model),
         "离屏不上传宿主纹理"
     );
-    let frame = model.preview_pixels.as_ref().expect("解码画面");
+    let frame = model.inspect.preview_pixels.as_ref().expect("解码画面");
     assert_eq!((frame.width, frame.height), (32, 18));
     assert!(
         frame
@@ -137,14 +137,14 @@ fn video_previews_never_fall_into_the_audio_stage() {
             .all(|pixel| pixel == [0x2A, 0x2D, 0x33, 0xFF]),
         "播放头在后半段时应是夹具第二帧"
     );
-    assert!(model.preview_token.is_none(), "离屏不挂纹理记号");
+    assert!(model.inspect.preview_token.is_none(), "离屏不挂纹理记号");
     assert!(
         has_label(&window, "没有可用于播放此媒体的插件"),
         "播放条写没有播放插件"
     );
     // 拨回片头仍是解码出的第一帧，再拨到后半段也不把纹理记号挂回去。
     place_playhead(&mut model, 0);
-    let rewound = model.preview_pixels.as_ref().expect("片头画面");
+    let rewound = model.inspect.preview_pixels.as_ref().expect("片头画面");
     assert!(
         rewound
             .rgba
@@ -152,7 +152,10 @@ fn video_previews_never_fall_into_the_audio_stage() {
             .all(|pixel| pixel == [0x20, 0x22, 0x26, 0xFF]),
         "片头应是夹具第一帧"
     );
-    assert!(model.preview_token.is_none(), "拨回片头也不挂纹理记号");
+    assert!(
+        model.inspect.preview_token.is_none(),
+        "拨回片头也不挂纹理记号"
+    );
     let later = model
         .inspect
         .media_session()
@@ -173,7 +176,7 @@ fn video_previews_never_fall_into_the_audio_stage() {
         !has_key(&window, "inspect-fallback-icon"),
         "有解码画面时不画视频图标"
     );
-    let frame = model.preview_pixels.as_ref().expect("后半段画面");
+    let frame = model.inspect.preview_pixels.as_ref().expect("后半段画面");
     assert!(
         frame
             .rgba
@@ -182,7 +185,7 @@ fn video_previews_never_fall_into_the_audio_stage() {
         "后半段仍是夹具第二帧"
     );
 
-    model.preview_pixels = None;
+    model.inspect.preview_pixels = None;
     let bare = laid_out(&model);
     assert!(
         has_key(&bare, "inspect-fallback-icon"),
@@ -193,8 +196,8 @@ fn video_previews_never_fall_into_the_audio_stage() {
         "没有画面时也不画唱片舞台"
     );
 
-    model.preview_token = Some("video:clip.avi:0:32".into());
-    model.preview_pixels = Some(crate::shell::PreviewPixels {
+    model.inspect.preview_token = Some("video:clip.avi:0:32".into());
+    model.inspect.preview_pixels = Some(crate::shell::PreviewPixels {
         width: 2,
         height: 2,
         rgba: vec![255; 16],

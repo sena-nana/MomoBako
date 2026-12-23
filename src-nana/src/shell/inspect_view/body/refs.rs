@@ -25,7 +25,7 @@ pub(super) fn current_still(model: &ShellViewModel) -> Option<ContentRef<'_>> {
 
 /// 图片：宿主已经上传纹理时用纹理槽，离屏只有像素时画成内容图，都没有时是读取中。
 pub(super) fn image_ref(model: &ShellViewModel) -> ContentRef<'_> {
-    match (&model.preview_token, &model.preview_pixels) {
+    match (&model.inspect.preview_token, &model.inspect.preview_pixels) {
         (Some(_), Some(_)) => ContentRef::ImageTexture,
         (_, Some(pixels)) => ContentRef::ImagePixels(PixelsRef {
             width: pixels.width,
@@ -71,14 +71,15 @@ pub(super) fn media_failed_ref<'a>(
 pub(super) fn media_ref(model: &ShellViewModel) -> ContentRef<'_> {
     let cover = model.player.settings.object_fit_cover;
     let host = model
+        .inspect
         .preview_token
         .as_deref()
         .is_some_and(|token| token.starts_with("video:"));
-    if host && model.preview_pixels.is_some() {
+    if host && model.inspect.preview_pixels.is_some() {
         return ContentRef::Video { cover };
     }
     if is_video_file(model) {
-        if let Some(pixels) = model.preview_pixels.as_ref() {
+        if let Some(pixels) = model.inspect.preview_pixels.as_ref() {
             let pixels = PixelsRef {
                 width: pixels.width,
                 height: pixels.height,
@@ -175,10 +176,11 @@ pub(super) fn archive_shown(model: &ShellViewModel) -> Option<ArchiveShown<'_>> 
     }
     let entry = model.inspect.archive_entry.as_ref()?;
     let host_video = model
+        .inspect
         .preview_token
         .as_deref()
         .is_some_and(|token| token.starts_with("video:"))
-        && model.preview_pixels.is_some();
+        && model.inspect.preview_pixels.is_some();
     archive_entry::shown(
         &entry.path,
         &entry.kind,

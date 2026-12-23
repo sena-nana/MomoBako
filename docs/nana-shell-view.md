@@ -133,7 +133,7 @@
 | `Repository` | 启动以后读资源库列表、读仓库摘要失败；添加资源库时的文件夹选择失败（弹层已关） | `shell.rs` 归约、`src-nana/src/shell/input/reduce.rs` |
 | `Directory` | 文件区以外发起的目录读取失败（文件区自己的写在文件列表里） | `shell.rs` 归约 |
 | `Asset` | 读素材详情失败 | `shell.rs` 归约 |
-| `Metadata` | 保存元数据失败 | `inspect::reduce_message` |
+| `Metadata` | 保存元数据失败 | `inspect::reduce` |
 | `Playlist` | 播放集的读写、条目增删排序、播放器类型 | `shell.rs` 归约 |
 | `Player` | 播放控制、播放集成员写入 | `PlayerState::note_failure`，归约结束时取走 |
 | `Settings`、`Logs` | 读写应用设置、系统服务状态；读系统日志 | `src-nana/src/shell/admin/reduce.rs` |

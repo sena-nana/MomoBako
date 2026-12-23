@@ -181,10 +181,7 @@ impl PlaylistPageView {
                 name: detail.playlist.name.clone(),
                 subline,
                 has_player,
-                playlist_id: model
-                    .selected_playlist_id
-                    .clone()
-                    .unwrap_or_else(|| detail.playlist.playlist_id.clone()),
+                playlist_id: detail.playlist.playlist_id.clone(),
                 current: model.player.current_id.clone(),
             },
             items: detail.items.iter().map(PlaylistEntry::from).collect(),

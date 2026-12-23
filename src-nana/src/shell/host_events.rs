@@ -8,7 +8,7 @@ use crate::backend::services::host_events::HostEvent;
 use crate::backend::services::repository::SystemLogRecord;
 
 use super::files::FileContext;
-use super::{ShellMessage, ShellViewModel, WorkspaceEffect, WorkspacePanel};
+use super::{ShellViewModel, WorkspaceEffect, WorkspacePanel};
 
 const SYNC_LOG_CATEGORY: &str = "repository.sync";
 
@@ -33,20 +33,13 @@ impl HostMessage {
 }
 
 /// 归约一条宿主事件。调用方负责把随后的效果发给领域服务。
-pub(crate) fn reduce_message(
-    model: &mut ShellViewModel,
-    message: ShellMessage,
-) -> Option<ShellMessage> {
-    let ShellMessage::Host(message) = message else {
-        return Some(message);
-    };
+pub(crate) fn reduce(model: &mut ShellViewModel, message: HostMessage) {
     match message {
         HostMessage::LogRecorded(record) => note_log(model, record),
         HostMessage::StructureUpdated { repo_id, reason } => {
             refresh_structure(model, &repo_id, &reason)
         }
     }
-    None
 }
 
 /// 实时日志并入管理列表。同步分类在启动加载中才进入启动日志，明细是记录的 `context`。

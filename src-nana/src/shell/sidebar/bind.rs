@@ -52,8 +52,6 @@ impl ShellViewModel {
             .open_quick_access(&mut self.workspace, &shortcut_id, locked)
         {
             self.leave_settings_page();
-            self.selected_path = self.sidebar.selected_path.clone();
-            self.current_directory = self.sidebar.current_directory.clone();
         }
     }
 
@@ -105,7 +103,6 @@ impl ShellViewModel {
         let locked = self.navigation_locked();
         if self.sidebar.open_folder(&mut self.workspace, &path, locked) {
             self.leave_settings_page();
-            self.current_directory = self.sidebar.current_directory.clone();
             self.mark_surface_dirty();
         }
     }
@@ -148,7 +145,7 @@ impl ShellViewModel {
 
     /// 点开侧栏里的一张播放集。
     ///
-    /// 立刻切到播放集页并记下编号。这份详情若在缓存里，先把缓存画上；
+    /// 立刻切到播放集页。这份详情若在缓存里，先把缓存画上；
     /// 没有缓存就不编一份，页面留着上一张或空框。随后仍请求新详情，点的就是当前这一张也重拉。
     pub(crate) fn apply_playlist(&mut self, playlist_id: String) {
         if self
@@ -156,7 +153,6 @@ impl ShellViewModel {
             .select_playlist(&mut self.workspace, &playlist_id)
         {
             self.leave_settings_page();
-            self.selected_playlist_id = Some(playlist_id.clone());
             self.paint_cached_playlist(&playlist_id);
         }
     }
@@ -171,7 +167,6 @@ impl ShellViewModel {
             return;
         };
         self.player.listed = Some(detail.clone());
-        self.write_open_playlist_fields(&detail);
     }
 
     /// 仓库的一份新播放集列表（侧栏读取、新建或删除以后）。侧栏和播放器换上同一份：播放器据此读成员、
@@ -242,9 +237,6 @@ impl ShellViewModel {
     /// 清掉播放集页上已经画出来的那一份。不改播放队列：正在放的可以是另一张。
     fn clear_painted_playlist(&mut self) {
         self.player.listed = None;
-        self.selected_playlist_id = None;
-        self.playlist_item_ids.clear();
-        self.playlist_item_status.clear();
     }
 
     /// 侧栏「新建播放集」：没有仓库或仓库丢失时不开；

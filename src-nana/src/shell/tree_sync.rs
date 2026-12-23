@@ -20,7 +20,7 @@ use super::files::{FileContext, HardlinkPrompt};
 use super::repo_operation::{OperationId, OperationPatch, OperationStart};
 use super::sidebar::SidebarTree;
 use super::status::FailureSource;
-use super::{ShellMessage, ShellViewModel, StartupStatus, WorkspacePanel};
+use super::{ShellViewModel, StartupStatus, WorkspacePanel};
 
 /// 同步一共几步。
 const SYNC_TOTAL_STEPS: u8 = 3;
@@ -210,18 +210,11 @@ pub(super) fn begin(model: &mut ShellViewModel) {
 }
 
 /// 归约宿主送回的结果。不是这类消息时交回主归约。
-pub(super) fn reduce_message(
-    model: &mut ShellViewModel,
-    message: ShellMessage,
-) -> Option<ShellMessage> {
-    let ShellMessage::TreeSync(message) = message else {
-        return Some(message);
-    };
+pub(super) fn reduce(model: &mut ShellViewModel, message: TreeSyncMessage) {
     match message {
         TreeSyncMessage::Synced { token, result } => synced(model, token, result),
         TreeSyncMessage::Refreshed { token, result } => refreshed(model, token, result),
     }
-    None
 }
 
 /// 等目录读完的这一轮，目录不再在读时收尾。每次归约结束时调。

@@ -75,6 +75,7 @@ pub(super) fn row(path: &str, metadata: &Meta) -> FileRow {
         provider_item_id: None,
         source_payload: None,
         metadata: metadata.clone(),
+        protected_tip: String::new(),
     }
 }
 

@@ -418,7 +418,7 @@ impl PlayerState {
     }
 
     /// 插件登记的播放器类型读回：换上贡献，再看存下的会话能不能恢复。
-    fn note_players(&mut self, players: Vec<PlaylistPlayerContribution>) {
+    pub(super) fn note_players(&mut self, players: Vec<PlaylistPlayerContribution>) {
         self.contributions = players;
         self.players_loaded = true;
         self.queue_restore();
@@ -734,7 +734,6 @@ impl PlayerState {
         item_id: Option<&str>,
         model_panel: &mut WorkspacePanel,
         category: &mut LibraryCategory,
-        selected: &mut Option<String>,
         inspect: &mut InspectState,
     ) -> bool {
         let item = match item_id {
@@ -748,7 +747,6 @@ impl PlayerState {
         let repo_id = self.repo_id.clone().unwrap_or_default();
         *model_panel = WorkspacePanel::Files;
         *category = LibraryCategory::All;
-        *selected = Some(item.path.clone());
         inspect.open_playlist_item(&item.path, &repo_id, &item.asset_id);
         true
     }
@@ -775,7 +773,7 @@ mod preview;
 mod reduce;
 pub(crate) use preview::{ClockStep, PreviewEntry};
 mod library;
-pub(crate) use reduce::reduce_message;
+pub(crate) use reduce::{detail_loaded, reduce};
 
 impl ShellViewModel {
     /// 文件浏览面板和播放集页才有底栏播放条。回收站和智能文件夹也算文件浏览面板，

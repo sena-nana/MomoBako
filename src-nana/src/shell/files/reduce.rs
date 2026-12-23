@@ -1,4 +1,4 @@
-//! 文件表面的消息归约：壳层入口 `reduce_message`、文件状态自己的分派 `FilesState::reduce`，
+//! 文件表面的消息归约：壳层入口 `reduce`、文件状态自己的分派 `FilesState::reduce`，
 //! 以及 Escape 一层层关掉文件页浮层的顺序。
 //!
 //! 壳层入口先处理要读整个 ViewModel 的消息（外部拖放、导出的保存位置、标签菜单和新标签），再按当前
@@ -10,6 +10,7 @@ use super::super::sidebar::{GapMessage, SidebarMessage};
 use super::super::workspace::{WorkspaceEffect, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
 use super::{FileContext, FileDialog, FilesEffect, FilesMessage, FilesState, SelectionMode};
+use crate::backend::services::repository::AssetDetail;
 
 /// 文件页里 Escape 能关掉的一层。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,9 +40,9 @@ impl FilesState {
                 self.detail_hidden = !self.detail_hidden;
                 self.effects.push(FilesEffect::PersistDisplayMode);
             }
-            // 要按列表排法找目标行，在 `reduce_message` 里算。
+            // 要按列表排法找目标行，在 `reduce` 里算。
             FilesMessage::MoveSelection(_) => {}
-            // 结果要连带重读检视和摘要，在 `reduce_message` 里处理。
+            // 结果要连带重读检视和摘要，在 `reduce` 里处理。
             FilesMessage::Batch(_) | FilesMessage::RenameBatch(_) => {}
             FilesMessage::OpenRow(path) => self.open_row_message(ctx, &path),
             FilesMessage::OpenEntryMenu { path, x, y } => self.open_entry_menu(ctx, &path, x, y),
@@ -60,7 +61,7 @@ impl FilesState {
             }
             FilesMessage::ToggleTags { path, expanded } => self.tags_open = Some((path, !expanded)),
             FilesMessage::SetTagDraft(value) => self.tag_draft = value,
-            // 这两条要改检视草稿，在 `reduce_message` 里转成检视消息。
+            // 这两条要改检视草稿，在 `reduce` 里转成检视消息。
             FilesMessage::ToggleTagMenu
             | FilesMessage::TagMenuToggled(_)
             | FilesMessage::SubmitTagDraft(_) => {}
@@ -88,7 +89,7 @@ impl FilesState {
             }
             FilesMessage::ImportMenuToggled(open) => self.set_import_menu(open),
             FilesMessage::ToggleEagleImport => self.toggle_eagle_menu(),
-            // 文件夹对话框归侧栏管，在 `reduce_message` 里转过去。
+            // 文件夹对话框归侧栏管，在 `reduce` 里转过去。
             FilesMessage::CreateFolderHere => {}
             FilesMessage::DraftChanged(value) => self.set_draft(value),
             FilesMessage::CloseDialog => {
@@ -167,7 +168,7 @@ impl FilesState {
                 path,
                 result,
             } => self.note_thumbnail_ensured(ctx, &repo_id, &path, result),
-            // 要读仓库和面板，在 `reduce_message` 里转成宿主拖放消息。
+            // 要读仓库和面板，在 `reduce` 里转成宿主拖放消息。
             FilesMessage::HostDrop(_) => {}
         }
     }
@@ -222,25 +223,27 @@ impl FilesState {
     }
 }
 
-/// 壳层把文件消息交到这里。不是文件消息的原样还回去；要换成别的壳层消息时返回那条消息。
-pub(in crate::shell) fn reduce_message(
-    model: &mut ShellViewModel,
-    message: ShellMessage,
-) -> Option<ShellMessage> {
-    if let ShellMessage::AssetDetailLoaded(Ok(detail)) = &message {
-        model.files.note_detail_arrived(&detail.summary.path);
-        model.files.note_detail_metadata(detail);
-    }
-    // 元数据保存读回了服务器上的素材（成功或冲突都是服务器现在的样子）：文件行换上它的元数据和索引标签，
-    // 详情导语、只读行和作品信息不再是保存前的旧值。
-    // 正在叠的就是这份素材时，详情卡改用服务器现在的元数据，不留保存前的旧键。
-    if let ShellMessage::Inspect(InspectMessage::MetadataSaved(Ok((_, detail)))) = &message {
+/// 素材详情读回来了：文件行和详情卡记下它。
+pub(in crate::shell) fn note_detail(model: &mut ShellViewModel, detail: &AssetDetail) {
+    model.files.note_detail_arrived(&detail.summary.path);
+    model.files.note_detail_metadata(detail);
+}
+
+/// 元数据保存读回了服务器上的素材（成功或冲突都是服务器现在的样子）：文件行换上它的元数据和索引标签，
+/// 详情导语、只读行和作品信息不再是保存前的旧值。
+/// 正在叠的就是这份素材时，详情卡改用服务器现在的元数据，不留保存前的旧键。
+pub(in crate::shell) fn note_saved(model: &mut ShellViewModel, message: &InspectMessage) {
+    if let InspectMessage::MetadataSaved(Ok((_, detail))) = message {
         model.files.note_saved_asset(detail);
         model.files.refresh_detail_metadata(detail);
     }
-    let ShellMessage::Files(message) = message else {
-        return Some(message);
-    };
+}
+
+/// 文件消息的归约。要别的领域接着做的事（标签、文件夹对话框、拖放）交回一条壳层消息，由调用方再派一次。
+pub(in crate::shell) fn reduce(
+    model: &mut ShellViewModel,
+    message: FilesMessage,
+) -> Option<ShellMessage> {
     if let FilesMessage::HardlinkConfirmed { repo_id, result } = message {
         super::hardlink::finish_confirm(model, &repo_id, result);
         return None;
@@ -276,8 +279,7 @@ pub(in crate::shell) fn reduce_message(
     // 拖放的意图按此刻的仓库条件（有没有仓库、可写、在文件面板）收成宿主拖放消息，交给输入归约。
     if let FilesMessage::HostDrop(event) = &message {
         let flags = input::file_drop_flags(model);
-        let host = input::file_drop_message(&flags, event);
-        return input::reduce_message(model, host);
+        return Some(input::file_drop_message(&flags, event));
     }
     // 压缩包导出还没有保存位置时，先弹系统保存对话框，不把空路径交给导出协议。
     let export = &model.files.export;

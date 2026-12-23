@@ -49,7 +49,10 @@ pub(crate) use logs_view::LIST_FLOOR as LOG_LIST_FLOOR;
 pub(crate) use logs_view::logs_panel;
 pub(crate) use plugins_state::{PluginPanelSignals, PluginPanelView};
 pub(crate) use plugins_view::delete_dialog as plugin_delete_dialog;
-pub(crate) use reduce::{open_settings_page, reduce_message, settle_directory_open};
+pub(crate) use reduce::{
+    clear_logs, config_loaded, follow_repository, logs_loaded, open_panel, open_settings_page,
+    reduce, set_theme, settings_loaded, settings_saved, settle_directory_open,
+};
 pub(crate) use settings_state::{SettingsSignals, SettingsView};
 pub(crate) use settings_view::settings_page;
 pub(crate) use source_provision::SourceAuthState;

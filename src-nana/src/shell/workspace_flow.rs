@@ -68,8 +68,10 @@ impl ShellViewModel {
         self.sync_repository_header();
         match self.workspace.main_region() {
             MainRegion::LoadError => self.page = ShellPage::Error,
-            MainRegion::MissingRepository => self.browser_entries.clear(),
-            MainRegion::EmptyRepository | MainRegion::HasRepository | MainRegion::Startup => {}
+            MainRegion::MissingRepository
+            | MainRegion::EmptyRepository
+            | MainRegion::HasRepository
+            | MainRegion::Startup => {}
         }
         // 启动以后列表让当前仓库变成缺失或可用（不在刷新里，例如缺失仓库刷新后仍缺失），侧栏跟着换。
         // 还在同步、读摘要的刷新等摘要到了再绑定，免得目录树读到同步以前的结构。
@@ -83,9 +85,6 @@ impl ShellViewModel {
     /// （可用的仓库读完摘要时已经绑定过，同一个仓库再绑定不重复读）。
     pub(super) fn settle_launch(&mut self) {
         self.sync_repository_header();
-        if self.workspace.main_region() == MainRegion::MissingRepository {
-            self.browser_entries.clear();
-        }
         self.bind_sidebar_repository();
     }
 
@@ -223,8 +222,6 @@ impl ShellViewModel {
         } else if open_preview {
             eprintln!("Nana 还在设置页，搜索命中的预览先不开");
         }
-        self.browser_entries = browser.entries;
-        self.current_directory = browser.current_path.clone();
         // 快照带着树才换侧栏，没有树时不动。过期快照在上面已经返回。
         if let Some(tree) = browser.tree.as_deref() {
             self.sidebar
@@ -266,7 +263,6 @@ impl ShellViewModel {
             eprintln!("Nana 快捷访问没能选中文件：{path}");
             return;
         };
-        self.selected_path = Some(follow.clone());
         let file = self
             .files
             .rows
@@ -336,14 +332,6 @@ impl ShellViewModel {
         self.inspect.reset_search();
         self.admin.cache = None;
         self.player.disarm_preview_audio();
-        self.selected_path = None;
-        self.preview_token = None;
-        self.preview_pixels = None;
-        self.browser_entries.clear();
-        self.current_directory.clear();
-        self.selected_playlist_id = None;
-        self.playlist_item_ids.clear();
-        self.playlist_item_status.clear();
         if self.page == ShellPage::SelectedFile {
             self.page = ShellPage::FileList;
         }
@@ -370,7 +358,6 @@ impl ShellViewModel {
             self.page = ShellPage::EmptyRepository;
             self.repository_id = None;
             self.repository_name = "默认资源库".into();
-            self.browser_entries.clear();
         }
     }
 
