@@ -98,6 +98,8 @@ pub enum PopoverMode {
 }
 
 mod bind;
+mod filter_view;
+pub(in crate::shell) use filter_view::reveal;
 mod gap;
 mod popover;
 mod smart;
@@ -228,6 +230,11 @@ pub enum SidebarEffect {
         repo_id: String,
         smart_folder_id: String,
     },
+    /// 按没有保存的条件查网格，条件在 `SidebarState::filter_view` 里。
+    QueryFilter {
+        repo_id: String,
+        view_id: String,
+    },
     CreateSmartFolder {
         repo_id: String,
     },
@@ -297,6 +304,9 @@ pub struct SidebarState {
     pub smart_folders: Vec<SidebarSmartFolder>,
     pub expanded_smart_folders: Vec<String>,
     pub active_smart_folder_id: Option<String>,
+    /// 按筛选条件看的网格，编号和 `active_smart_folder_id` 相同时正在看，见 `sidebar/filter_view.rs`。
+    pub(super) filter: Option<filter_view::FilterView>,
+    filter_seq: u64,
     pub smart_loading: bool,
     pub smart_error: String,
     pub smart_draft: SmartFolderDraft,
@@ -364,6 +374,8 @@ impl Default for SidebarState {
             smart_folders: Vec::new(),
             expanded_smart_folders: Vec::new(),
             active_smart_folder_id: None,
+            filter: None,
+            filter_seq: 0,
             smart_loading: false,
             smart_error: String::new(),
             smart_draft: SmartFolderDraft::default(),
@@ -631,25 +643,14 @@ impl SidebarState {
             }
         }
         if panel == WorkspacePanel::SmartFolder {
-            self.query_smart_folder(repo_id);
+            self.query_active(repo_id);
         }
     }
 
     /// 素材类型的声明变了：重查打开着的智能文件夹。
     pub(in crate::shell) fn query_active_smart_folder(&mut self) {
         if let Some(repo_id) = self.bound_repo_id.clone() {
-            self.query_smart_folder(&repo_id);
-        }
-    }
-
-    fn query_smart_folder(&mut self, repo_id: &str) {
-        if let Some(smart_folder_id) = self.active_smart_folder_id.clone() {
-            self.smart_loading = true;
-            self.smart_error.clear();
-            self.effects.push(SidebarEffect::QuerySmartFolder {
-                repo_id: repo_id.to_string(),
-                smart_folder_id,
-            });
+            self.query_active(&repo_id);
         }
     }
 
@@ -765,6 +766,7 @@ impl SidebarState {
         self.smart_folders.clear();
         self.expanded_smart_folders.clear();
         self.active_smart_folder_id = None;
+        self.filter = None;
         self.smart_loading = false;
         self.smart_error.clear();
         self.smart_draft = SmartFolderDraft::default();

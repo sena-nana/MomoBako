@@ -383,6 +383,8 @@ fn a_selected_group_lists_its_members_and_opens_them() {
             subtitle: Some("林屿".into()),
             count: 2,
             position,
+            unit: None,
+            missing: Vec::new(),
         })
     };
     let mut first = model.files.rows[0].clone();

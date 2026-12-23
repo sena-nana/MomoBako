@@ -34,6 +34,7 @@ mod ensure;
 mod export;
 mod grouping;
 mod hardlink;
+mod kind_view;
 mod menu_branch;
 mod mutation;
 mod navigate;
@@ -57,6 +58,7 @@ pub use ensure::EnsuredThumbnail;
 pub(in crate::shell) use grouping::{Folded, fold};
 pub use hardlink::HardlinkPrompt;
 pub(crate) use hardlink::hardlink_label;
+pub(in crate::shell) use kind_view::progress;
 pub use menu_branch::BranchSource;
 pub(crate) use menu_branch::MenuBranch;
 pub use navigate::{MoveStep, NavigationKey};
@@ -564,6 +566,8 @@ pub enum FilesMessage {
     ArmMenuConfirm(String),
     /// 列表区内容宽度变了。瀑布流按新宽度重新分列。
     ListResized(f32),
+    /// 选一个类型视图（「插件/界面」的编号）。
+    SetView(String),
     /// 展开或收起元数据里的标签组。`expanded` 是点之前画出来的状态。
     ToggleTags {
         path: String,
@@ -665,11 +669,18 @@ pub enum FilesMessage {
 #[derive(Clone, Debug, Default)]
 pub struct FilesState {
     pub(super) display_mode: DisplayMode,
+    /// 每种类型记住的视图，和展示方式一起存，见 `files/kind_view.rs`。
+    pub(super) views: std::collections::BTreeMap<String, String>,
+    /// 现在只看的那一种类型。
+    pub(super) view_kind: Option<String>,
+    view: Option<kind_view::ActiveView>,
     /// 缩略图大小。列表模式不用。
     pub(super) thumbnail_scale: ThumbnailScale,
     pub(super) sort: FileSort,
     pub(super) rows: Vec<FileRow>,
     pub(super) virtual_rows: Vec<FileRow>,
+    /// `virtual_rows` 是第几份查询结果。
+    virtual_seq: u64,
     /// 分类视图正在显示的素材。从仓库摘要筛出来，当前目录的 `rows` 留着，回到「全部」不用再读。
     pub(super) category_rows: Vec<FileRow>,
     pub(super) current_path: String,
@@ -807,7 +818,10 @@ impl FilesState {
     /// 现在画出来的行，不复制。智能文件夹是查询结果；分类视图是摘要筛出来的素材；其余是当前目录。
     pub(super) fn listed_rows(&self, ctx: &FileContext) -> Vec<&FileRow> {
         if ctx.smart_folder {
-            self.virtual_rows.iter().collect()
+            self.virtual_rows
+                .iter()
+                .filter(|row| self.in_view(row))
+                .collect()
         } else if ctx.category_virtual {
             self.category_rows.iter().collect()
         } else {

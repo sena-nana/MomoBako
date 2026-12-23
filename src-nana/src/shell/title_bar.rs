@@ -210,8 +210,7 @@ fn filter_toggle(signals: TitleSignals) -> AnyView {
         .prop::<FilterLook, FilterLookField>(signals.filter)
         .key("filter-toggle")
         .on_cx(|_, _: &Activate, cx| {
-            cx.dispatch_program_all(ShellMessage::SetWorkspacePanel(WorkspacePanel::Search));
-            cx.dispatch_program_all(ShellMessage::Inspect(InspectMessage::ToggleFilterBar));
+            cx.dispatch_program_all(ShellMessage::Inspect(InspectMessage::PressFilter));
         });
     let count = signals.count;
     let badge = widget(

@@ -23,12 +23,14 @@ use crate::backend::services::repository::{
 };
 use crate::shell::files::{FileContext, FileRow, FilesMessage};
 use crate::shell::view_part_primary::RouteKey;
-use crate::shell::{InspectMessage, ShellMessage, ShellViewModel, admin};
+use crate::shell::{InspectMessage, ShellMessage, ShellViewModel, admin, kind_view};
 
 /// 界面开在哪里。
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::shell) enum UiPlace {
     Preview,
+    /// 只看一种类型时的内容区。
+    View,
     Settings,
     /// 工具页里的一块，按界面的指纹分。
     Tool(u64),
@@ -281,6 +283,14 @@ impl Session {
         }
     }
 
+    /// 宿主给视图的 `query`，也发给后端。
+    fn query(&self) -> Option<Value> {
+        self.given
+            .get("query")
+            .filter(|query| !query.is_null())
+            .cloned()
+    }
+
     fn close(mut self) {
         self.stop_loading();
         self.events.cancel();
@@ -413,6 +423,9 @@ fn wanted(model: &ShellViewModel) -> Vec<Wanted> {
             ui,
         });
     }
+    if let Some((ui, query)) = kind_view::active(model) {
+        wanted.push(viewed(model, ui, query, config));
+    }
     let route = RouteKey::of(model);
     let extensions = route == RouteKey::Extensions;
     let page = admin::active_tool_page(model).filter(|_| extensions);
@@ -459,6 +472,52 @@ fn wanted(model: &ShellViewModel) -> Vec<Wanted> {
         });
     }
     wanted
+}
+
+/// 只看一种类型时的视图。查询在途时沿用开着的那一份，回来以后才换 `query`、重新取数据。
+fn viewed(
+    model: &ShellViewModel,
+    ui: Arc<LoadedUi>,
+    query: Option<Value>,
+    config: impl Fn(&str) -> Value,
+) -> Wanted {
+    let repo_id = model.workspace.active_repo_id.clone();
+    let identity = Identity {
+        ui: ui.stamp,
+        repo_id: repo_id.clone(),
+        asset_id: None,
+    };
+    let open = model.plugin_ui.open.get(&UiPlace::View);
+    let (revision, given) = match (query, open.filter(|open| open.identity == identity)) {
+        (Some(query), _) => {
+            // 只有取数据的界面才在意每个素材的内容。
+            let ctx = FileContext::from_model(model);
+            let rows = if ui.fetches {
+                model.files.listed_rows(&ctx)
+            } else {
+                Vec::new()
+            };
+            let rows = rows
+                .iter()
+                .map(|row| (&row.path, &row.tags, content(&row.metadata)))
+                .collect::<Vec<_>>();
+            (
+                revision(&(&query, rows, config(&ui.plugin_id))),
+                Arc::new(json!({ "query": query })),
+            )
+        }
+        (None, Some(open)) => (open.revision, open.given.clone()),
+        (None, None) => (0, Arc::new(json!({ "query": null }))),
+    };
+    Wanted {
+        place: UiPlace::View,
+        identity,
+        repo_id,
+        revision,
+        given,
+        state: ui.state.clone(),
+        ui,
+    }
 }
 
 /// 正在全屏预览、而且有插件画预览的那一行。回收站和不在当前列表里的文件用宿主的预览。
@@ -527,8 +586,9 @@ fn fetch(model: &mut ShellViewModel, instance: u64) {
     session.loading = Some((request, cancellation.clone()));
     let asset_id = session.identity.asset_id.clone();
     let state = session.local.get();
+    let query = session.query();
     let call = UiCall::new(&ui, target, request, PluginUiCallKind::Data, repo_id);
-    let request = call.request(&ui, asset_id, &state, None);
+    let request = call.request(&ui, asset_id, query, &state, None);
     sessions.push_effect(UiEffect::Call {
         call,
         request: Box::new(request),
@@ -558,6 +618,7 @@ impl UiCall {
         &self,
         ui: &LoadedUi,
         asset_id: Option<String>,
+        query: Option<Value>,
         state: &Value,
         event: Option<PluginUiEvent>,
     ) -> PluginUiCallRequest {
@@ -572,7 +633,7 @@ impl UiCall {
             ),
             request_id: format!("request-{}", self.request),
             asset_id,
-            query: None,
+            query,
             state: state.clone(),
             event,
         }
@@ -673,6 +734,10 @@ fn handle_event(model: &mut ShellViewModel, event: UiEvent) -> Option<ShellMessa
     };
     let sessions = &mut model.plugin_ui;
     let request = sessions.next();
+    let query = event
+        .target
+        .instance
+        .and_then(|instance| sessions.by_instance(instance)?.query());
     let cancellation = match event.target.instance {
         Some(instance) => sessions
             .by_instance(instance)
@@ -690,7 +755,7 @@ fn handle_event(model: &mut ShellViewModel, event: UiEvent) -> Option<ShellMessa
         name: event.name,
         args: Value::Array(event.args),
     };
-    let request = call.request(&ui, asset_id, &event.state, Some(sent));
+    let request = call.request(&ui, asset_id, query, &event.state, Some(sent));
     sessions.note(&event.target, None);
     sessions.push_effect(UiEffect::Call {
         call,

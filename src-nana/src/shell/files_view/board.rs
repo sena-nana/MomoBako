@@ -119,7 +119,7 @@ impl BoardSignals {
         // ASMR 资源库插件开着时，ASMR 文件的卡片多一行摘要；它跟着元数据变，算进卡片指纹。
         let asmr = super::super::inspect_library::asmr_enabled(&model.admin.plugins);
         // 列表模式多出资源库类型声明的列；别的展示方式不画字段，不用算。
-        let mode = model.files.display_mode;
+        let mode = model.files.layout();
         let fields = if mode.is_list() {
             library_fields(&model.admin.plugins, rows.iter().copied()).columns
         } else {
@@ -275,6 +275,7 @@ fn fingerprint(
         for row in &card.members {
             hash_row(row, &mut hasher);
             row.metadata.get("durationMs").hash(&mut hasher);
+            row.metadata.get("listeningProgress").hash(&mut hasher);
         }
     }
     let row = card.lead;

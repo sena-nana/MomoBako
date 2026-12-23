@@ -462,6 +462,7 @@ impl ShellViewModel {
         self.operation.apply(&mut self.files.operation);
         self.operation.apply(&mut self.sidebar.operation);
         self.operation.apply(&mut self.workspace.operation);
+        kind_view::settle(self);
         plugin_ui::settle(self);
         self.settle_status(&before, seq, started);
         self.follow_fills();
@@ -522,6 +523,7 @@ mod field_bind;
 mod field_labels;
 mod hot;
 mod interaction;
+mod kind_view;
 mod library_fields;
 mod reduce;
 mod remount_state;

@@ -7,12 +7,12 @@
 //! 常驻：只建一次。各按钮能不能点按字段绑定；只在某种面板出现的工具用 `.visible`（不占布局）。
 
 use nana_ui::icons_tabler::{
-    CHECK, CORNER_DOWN_RIGHT, FILE_PLUS, FOLDER_OPEN, FOLDER_PLUS, LAYOUT_BOARD, LAYOUT_COLLAGE,
+    CORNER_DOWN_RIGHT, FILE_PLUS, FOLDER_OPEN, FOLDER_PLUS, LAYOUT_BOARD, LAYOUT_COLLAGE,
     LAYOUT_DASHBOARD, LAYOUT_GRID, LAYOUT_ROWS, LAYOUT_SIDEBAR_RIGHT, LIST, PLUS, ROTATE,
     SORT_ASCENDING, SORT_DESCENDING, TRASH,
 };
 use nana_ui::runtime::view::{
-    AnyView, El, FieldWrite, IntoView, Signal, each, fields, signal, untrack, widget,
+    AnyView, El, FieldWrite, IntoView, Signal, computed, each, fields, signal, untrack, widget,
 };
 use nana_ui::runtime::{
     ActionMenu, ActionMenuItem, Activate, AlignSpec, Divider, IconButton, IconGlyph, JustifySpec,
@@ -23,6 +23,7 @@ use nana_ui::runtime::{
 use super::super::files::{
     DisplayMode, FileContext, FileDialog, FileSort, FilesMessage, SortField, ThumbnailScale,
 };
+use super::super::kind_view::{ViewItem, ViewMenu};
 use super::super::library_fields::library_fields;
 use super::super::sidebar::SidebarMessage;
 use super::super::title_bar;
@@ -31,6 +32,7 @@ use super::super::{ShellMessage, ShellViewModel};
 use super::file_message;
 use super::status_bar::NamedIcon;
 use super::style::{self, ButtonLook};
+use crate::theme_map::tiers;
 use nana_ui_core::{ControlSize, Icon, SpacingStep, TextWeight};
 
 /// 工具条有多宽，各工具才写字。
@@ -87,6 +89,8 @@ pub(super) struct ToolbarSignals {
     sort: Signal<FileSort>,
     sort_fields: Signal<Vec<SortField>>,
     mode: Signal<DisplayMode>,
+    /// 只看一种类型时它的视图。
+    views: Signal<ViewMenu>,
     scale: Signal<f64>,
     detail: Signal<bool>,
     /// 标题栏右边放不下字：各工具只留图标。
@@ -102,7 +106,8 @@ impl ToolbarSignals {
             tools: signal(tools(model, ctx)),
             sort: signal(model.files.sort.clone()),
             sort_fields: signal(sort_fields(model, ctx)),
-            mode: signal(model.files.display_mode),
+            mode: signal(model.files.layout()),
+            views: signal(ViewMenu::of(model)),
             scale: signal(scale(model)),
             detail: signal(!model.files.detail_hidden),
             compact: signal(room(model) < LABELLED_ROOM),
@@ -115,7 +120,8 @@ impl ToolbarSignals {
         self.tools.try_set_if_changed(tools(model, ctx));
         self.sort.try_set_if_changed(model.files.sort.clone());
         self.sort_fields.try_set_if_changed(sort_fields(model, ctx));
-        self.mode.try_set_if_changed(model.files.display_mode);
+        self.mode.try_set_if_changed(model.files.layout());
+        self.views.try_set_if_changed(ViewMenu::of(model));
         self.scale.try_set_if_changed(scale(model));
         self.detail.try_set_if_changed(!model.files.detail_hidden);
         self.compact.try_set_if_changed(room(model) < LABELLED_ROOM);
@@ -386,20 +392,18 @@ fn sort_item(
         .into_any()
 }
 
-/// 菜单项打勾：读屏报成勾选，前面画勾；没勾的留着空位，文字对齐。
+/// 菜单项打勾，勾和没勾时的空位由框架画。
 struct ItemChecked;
 
 impl FieldWrite<ActionMenuItem, bool> for ItemChecked {
-    const FIELD: &'static str = "ActionMenuItem.mark+leading";
+    const FIELD: &'static str = "ActionMenuItem.mark";
 
     fn write(target: &mut ActionMenuItem, checked: bool) {
         target.mark = ActionMenuItem::new("").check(checked).mark;
-        target.leading = checked.then_some(CHECK);
     }
 
     fn differs(target: &ActionMenuItem, checked: &bool) -> bool {
-        target.leading.is_some() != *checked
-            || target.mark != ActionMenuItem::new("").check(*checked).mark
+        target.mark != ActionMenuItem::new("").check(*checked).mark
     }
 }
 
@@ -420,9 +424,10 @@ fn mode_icon(mode: DisplayMode) -> Icon {
         .map_or(LAYOUT_COLLAGE, |(_, icon)| icon)
 }
 
-/// 布局菜单：触发器写着现在的布局，菜单里打勾。
+/// 布局菜单：触发器写着现在的布局或视图，菜单里打勾。只看一种类型时分成「通用」和这种类型两组。
 fn layout_menu(signals: ToolbarSignals) -> AnyView {
-    let mode = signals.mode;
+    let (mode, views) = (signals.mode, signals.views);
+    let grouped = move || views.with(|views| !views.items.is_empty());
     let mut menu = ActionMenu::new()
         .trigger("布局")
         .bare_trigger(true)
@@ -433,7 +438,9 @@ fn layout_menu(signals: ToolbarSignals) -> AnyView {
         .into_iter()
         .map(|(item, _)| {
             widget(ActionMenuItem::new(item.label()))
-                .prop::<bool, ItemChecked>(move || mode.with(|mode| *mode == item))
+                .prop::<bool, ItemChecked>(move || {
+                    views.with(|views| views.current.is_none()) && mode.with(|mode| *mode == item)
+                })
                 .key(format!("file-display-{}", item.storage_value()))
                 .on_cx(move |_, _: &Activate, cx| {
                     cx.dispatch_program_all(file_message(FilesMessage::SetDisplayMode(item)))
@@ -446,10 +453,59 @@ fn layout_menu(signals: ToolbarSignals) -> AnyView {
             "file-display-trigger",
             signals.compact,
             move || mode_icon(mode.get()),
-            move || mode.with(|mode| mode.label().to_string()),
+            move || {
+                views
+                    .with(|views| views.current_label().map(str::to_string))
+                    .unwrap_or_else(|| mode.with(|mode| mode.label().to_string()))
+            },
         ))
-        .children(items)
+        .children((
+            menu_heading("file-display-general", || "通用".into(), grouped),
+            items,
+            widget(Divider::horizontal()).visible(grouped),
+            menu_heading(
+                "file-display-kind",
+                move || views.with(|views| views.label.clone()),
+                grouped,
+            ),
+            each(
+                computed(move || views.with(|views| views.items.clone())),
+                ViewItem::clone,
+                move |item: ViewItem| view_item(views, item),
+            ),
+        ))
         .key("file-display-mode")
+        .into_any()
+}
+
+/// 菜单里一组的标题。
+fn menu_heading(
+    key: &'static str,
+    label: impl Fn() -> String + Send + Copy + 'static,
+    shown: impl Fn() -> bool + Send + Copy + 'static,
+) -> AnyView {
+    widget(tiers::pad_xy(
+        Stack::row(0.0),
+        SpacingStep::Md,
+        SpacingStep::Xs,
+    ))
+    .visible(shown)
+    .children((
+        widget(style::small_muted(untrack(label))).prop::<String, fields::text::value>(label),
+    ))
+    .key(key)
+    .into_any()
+}
+
+/// 菜单里的一个类型视图。
+fn view_item(views: Signal<ViewMenu>, item: ViewItem) -> AnyView {
+    let (key, chosen) = (item.key.clone(), item.key.clone());
+    widget(ActionMenuItem::new(item.label))
+        .prop::<bool, ItemChecked>(move || views.with(|views| views.current.as_ref() == Some(&key)))
+        .key(format!("file-view-{}", style::key_part(&item.key)))
+        .on_cx(move |_, _: &Activate, cx| {
+            cx.dispatch_program_all(file_message(FilesMessage::SetView(chosen.clone())))
+        })
         .into_any()
 }
 

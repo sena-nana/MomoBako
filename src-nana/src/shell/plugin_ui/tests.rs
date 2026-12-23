@@ -8,7 +8,7 @@ use super::*;
 use crate::backend::services::repository::{PluginManifest, PluginUiBundle, PluginUiItem};
 
 /// 仓库里内置插件的界面，按包里的内容拼出来。
-pub(super) fn bundled(name: &str) -> (PluginManifest, PluginUiBundle) {
+pub(in crate::shell) fn bundled(name: &str) -> (PluginManifest, PluginUiBundle) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../External/Plugins")
         .join(name);
@@ -53,7 +53,8 @@ fn bundled_templates_load_and_read_only_declared_fields() {
     for kind in ["anime", "audio"] {
         let tile = uis.tile(Some(kind), &none).expect("卡片");
         let inspector = &uis.inspectors(Some(kind))[0];
-        for ui in [tile, inspector] {
+        let views = uis.views(kind).iter().map(KindSource::ui);
+        for ui in [tile, inspector].into_iter().chain(views) {
             for field in ui.reads.fields() {
                 assert!(
                     uis.0.fields[kind].iter().any(|known| known == field),

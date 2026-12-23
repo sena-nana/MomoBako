@@ -63,7 +63,8 @@
       "match": [
         { "extensions": ["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "m2ts", "mpg", "mpeg"] }
       ],
-      "group": { "label": "系列", "by": ["title", "seasonNumber"], "title": "title", "subtitle": "seasonTitle", "order": ["episodeNumber"] },
+      "group": { "label": "系列", "by": ["title", "seasonNumber"], "title": "title", "subtitle": "seasonTitle", "order": ["episodeNumber"], "unit": "集" },
+      "progress": true,
       "fields": [
         "title",
         "originalTitle",

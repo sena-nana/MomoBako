@@ -289,6 +289,14 @@ impl RepositoryState {
         smart_folder::query_smart_folder(self, repo_id, smart_folder_id)
     }
 
+    pub fn query_entries(
+        &self,
+        repo_id: &str,
+        filter: SmartFolderFilter,
+    ) -> Result<FilteredEntriesSnapshot, String> {
+        smart_folder::query_entries(self, repo_id, filter)
+    }
+
     pub fn list_repository_actions(&self, repo_id: &str) -> Result<Vec<RepositoryAction>, String> {
         action::list_repository_actions(self, repo_id)
     }

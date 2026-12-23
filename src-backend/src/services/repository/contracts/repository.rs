@@ -256,6 +256,10 @@ pub struct AssetGroup {
     pub count: usize,
     /// 组内次序，从 1 开始。
     pub position: usize,
+    /// 连续编号的组用的量词，例如「集」。
+    pub unit: Option<String>,
+    /// 最小和最大编号之间缺的号，最多 100 个。
+    pub missing: Vec<i64>,
 }
 
 #[derive(Debug, Serialize, Clone)]

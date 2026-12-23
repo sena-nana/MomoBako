@@ -289,13 +289,10 @@ fn the_summary_lists_the_inherited_conditions() {
         ..SmartFolderFilter::default()
     };
     assert_eq!(
-        super::summary_text(3, &filter),
-        "3 条结果 · 关键词 cover + poster · 路径 Campaigns · 格式 psd / png · 标签 封面 · 颜色 红色 · 形状 方形 · 4 星+ · 2 个元数据条件"
+        super::conditions_text(&filter),
+        " · 关键词 cover + poster · 路径 Campaigns · 格式 psd / png · 标签 封面 · 颜色 红色 · 形状 方形 · 4 星+ · 2 个元数据条件"
     );
-    assert_eq!(
-        super::summary_text(0, &SmartFolderFilter::default()),
-        "0 条结果"
-    );
+    assert_eq!(super::conditions_text(&SmartFolderFilter::default()), "");
 }
 
 /// 文件页头：打开子级时标题是它自己的名字（原来只在顶层找，写成「智能文件夹」）；查回来以后摘要行写条数和

@@ -61,7 +61,11 @@
       "version": 1,
       "items": [
         { "id": "anime-tile", "slot": "tile", "kinds": ["anime"], "capabilityId": "ui.tile.anime", "entry": "ui/tile.vue", "aspect": "2:3" },
-        { "id": "anime-inspector", "slot": "inspector", "kinds": ["anime"], "entry": "ui/inspector.vue", "label": "番剧信息" }
+        { "id": "anime-inspector", "slot": "inspector", "kinds": ["anime"], "entry": "ui/inspector.vue", "label": "番剧信息" },
+        { "id": "anime-series", "slot": "view", "kinds": ["anime"], "entry": "ui/series.vue", "label": "系列", "order": 10, "grid": { "fold": true } },
+        { "id": "anime-episodes", "slot": "view", "kinds": ["anime"], "entry": "ui/episodes.vue", "label": "分集", "order": 20, "grid": { "fold": false } },
+        { "id": "anime-watching", "slot": "view", "kinds": ["anime"], "entry": "ui/watching.vue", "label": "继续观看", "order": 30, "grid": { "fold": false, "only": "inProgress" } },
+        { "id": "anime-missing", "slot": "view", "kinds": ["anime"], "entry": "ui/missing.vue", "label": "缺集", "order": 40, "grid": { "only": "incomplete" } }
       ]
     },
     "libraryKind": {
@@ -70,7 +74,8 @@
       "match": [
         { "extensions": ["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg"], "fields": ["bangumiId", "fansubGroup"] }
       ],
-      "group": { "label": "系列", "by": ["title", "seasonTitle"], "title": "title", "subtitle": "seasonTitle", "order": ["episodeNumber"] },
+      "group": { "label": "系列", "by": ["title", "seasonTitle"], "title": "title", "subtitle": "seasonTitle", "order": ["episodeNumber"], "unit": "集" },
+      "progress": true,
       "fields": [
         "title",
         "originalTitle",

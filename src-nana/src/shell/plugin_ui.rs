@@ -16,6 +16,7 @@ use nana_ui_template::Template;
 use serde_json::Value;
 
 use super::files::FileRow;
+use crate::backend::services::repository::PluginUiGrid;
 
 mod actions;
 mod allow;
@@ -31,7 +32,7 @@ pub(in crate::shell) use asset::Reads;
 pub(in crate::shell) use session::{Notice, Target, UiPlace, UiSessions, reduce, settle};
 pub use session::{PluginUiMessage, UiEffect};
 pub(crate) use surface::SurfaceView;
-pub(in crate::shell) use surface::{HostBody, PreviewContext, surface};
+pub(in crate::shell) use surface::{GridContext, HostBody, PreviewContext, surface};
 pub(in crate::shell) use view::{panel, tile};
 
 /// 用户按能力选的插件：能力编号 → 插件编号，和播放器共用一份。
@@ -57,6 +58,8 @@ pub(in crate::shell) struct LoadedUi {
     pub fetches: bool,
     /// 插件声明了处理事件的能力。
     pub handles_events: bool,
+    /// `view` 里的素材网格怎么排。
+    pub grid: PluginUiGrid,
     template: TemplateHandle,
 }
 
@@ -81,7 +84,7 @@ impl std::fmt::Debug for TemplateHandle {
     }
 }
 
-/// 一种素材的一个画法（`tile` 或 `preview`）。
+/// 一种素材的一个画法（`tile`、`preview`）或视图（`view`）。
 #[derive(Clone, Debug)]
 pub(in crate::shell) struct KindSource {
     pub capability: String,
@@ -89,6 +92,25 @@ pub(in crate::shell) struct KindSource {
     pub plugin_id: String,
     pub plugin_name: String,
     ui: Arc<LoadedUi>,
+}
+
+impl KindSource {
+    /// 记住用户选择时用的编号，换了插件版本也不变。
+    pub(in crate::shell) fn key(&self) -> String {
+        format!("{}/{}", self.plugin_id, self.ui.id)
+    }
+
+    /// 菜单里的名字。
+    pub(in crate::shell) fn label(&self) -> String {
+        self.ui
+            .label
+            .clone()
+            .unwrap_or_else(|| self.plugin_name.clone())
+    }
+
+    pub(in crate::shell) fn ui(&self) -> &Arc<LoadedUi> {
+        &self.ui
+    }
 }
 
 /// 当前能用的全部插件界面。复制只加引用计数；换过插件以后整份换新。
@@ -106,6 +128,8 @@ struct Loaded {
     /// 素材类型 → 能画预览的界面，官方的排前面。
     previews: BTreeMap<String, Vec<KindSource>>,
     inspectors: BTreeMap<String, Vec<Arc<LoadedUi>>>,
+    /// 素材类型 → 只看这种类型时能选的视图，按清单的 `order` 和编号排。
+    views: BTreeMap<String, Vec<KindSource>>,
     /// 插件编号 → 它自己的设置界面。
     settings: BTreeMap<String, Arc<LoadedUi>>,
     /// （插件编号，工具页编号）→ 这一页的界面。
@@ -147,6 +171,11 @@ impl PluginUis {
         pick(self.0.tiles.get(kind?)?, preferences)
     }
 
+    /// 只看这种类型时能选的视图。
+    pub(in crate::shell) fn views(&self, kind: &str) -> &[KindSource] {
+        self.0.views.get(kind).map_or(&[], Vec::as_slice)
+    }
+
     /// 这种素材的预览由谁画，规则和卡片一样。
     pub(in crate::shell) fn preview(
         &self,
@@ -171,7 +200,10 @@ impl PluginUis {
 
     /// 有没有要开会话的界面。
     fn has_surfaces(&self) -> bool {
-        !(self.0.previews.is_empty() && self.0.settings.is_empty() && self.0.tools.is_empty())
+        let kinds = [&self.0.previews, &self.0.views];
+        kinds.iter().any(|sources| !sources.is_empty())
+            || !self.0.settings.is_empty()
+            || !self.0.tools.is_empty()
     }
 
     /// 按指纹找详情里的一块。
@@ -227,4 +259,4 @@ fn pick<'a>(sources: &'a [KindSource], preferences: &Preferences) -> Option<&'a 
 #[cfg(test)]
 mod example_tests;
 #[cfg(test)]
-mod tests;
+pub(in crate::shell) mod tests;

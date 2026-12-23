@@ -1,4 +1,4 @@
-//! ASMR 音频的收听进度。对齐 `library-asmr` 对 `media.playback` 的处理
+//! 播放进度：ASMR 音频，以及清单写了 `libraryKind.progress` 的类型。对齐 `library-asmr` 对 `media.playback` 的处理
 //! （`asmrLibrary.js` 的 `shouldPersistListeningProgress` / `buildListeningProgressMetadata`）。
 //!
 //! 插件在时长就绪、播放推进、暂停和结束时收到这条事件，写进元数据。
@@ -117,7 +117,7 @@ fn note(
 
 /// 按插件的规则决定要不要写，并排一次元数据保存。写了返回真。
 ///
-/// 只在预览页正在放这条、而且 ASMR 资源库插件开着时写。验收场景跳过。
+/// 只在预览页正在放这条、而且它的类型要记进度时写。验收场景跳过。
 /// 时长就绪只写 `trackDurationMs`；其余状态写收听进度、状态、时间和位置。
 fn write_progress(
     model: &mut ShellViewModel,
@@ -135,9 +135,6 @@ fn write_progress(
     {
         return false;
     }
-    if !super::inspect_library::asmr_enabled(&model.admin.plugins) {
-        return false;
-    }
     if model
         .files
         .rows
@@ -147,9 +144,11 @@ fn write_progress(
         eprintln!("Nana 收听进度不写目录：{}", clip.path);
         return false;
     }
-    let asmr_audio = is_asmr_audio(model.inspect.draft_custom());
+    let tracked = super::inspect_library::asmr_enabled(&model.admin.plugins)
+        && is_asmr_audio(model.inspect.draft_custom())
+        || kind_tracked(model, &clip.path);
     let existing_duration = model.inspect.draft_custom().get("trackDurationMs").cloned();
-    if !asmr_audio {
+    if !tracked {
         return false;
     }
     let previous = model
@@ -211,6 +210,16 @@ fn unix_now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
+}
+
+/// 这条的类型在清单里要求记播放进度，例如番剧和视频。
+fn kind_tracked(model: &ShellViewModel, path: &str) -> bool {
+    let ctx = super::files::FileContext::from_model(model);
+    let rows = model.files.listed_rows(&ctx);
+    rows.into_iter()
+        .find(|row| row.path == path)
+        .and_then(|row| row.asset_kind.as_deref())
+        .is_some_and(|kind| super::kind_view::tracks_progress(&model.admin.plugins, kind))
 }
 
 /// 是不是 ASMR 音频（只看元数据）。种类由调用方确认是文件。
@@ -480,18 +489,51 @@ mod tests {
         assert!(take_save(&mut model).is_none(), "离开预览页不再写");
     }
 
+    /// 类型在清单里写了 `progress` 才记，不看是不是 ASMR。
+    #[test]
+    fn a_kind_that_asks_for_progress_gets_it() {
+        let saved = |kind: &str| {
+            let mut model = playing(&BTreeMap::new(), Some(kind));
+            disable_asmr(&mut model);
+            let mut plugin = model.admin.plugins[0].clone();
+            plugin.enabled = true;
+            plugin.contributes = json!({
+                "libraryKind": { "id": "anime", "label": "番剧", "progress": true }
+            });
+            model.admin.plugins.push(plugin);
+            if let Some(duration) = take_save(&mut model) {
+                ack(&mut model, &duration);
+            }
+            model.reduce(ShellMessage::Player(
+                crate::shell::player::PlayerMessage::SetPlaying(true),
+            ));
+            crate::shell::poll_timers(&mut model, crate::frame_clock::FrameStep::millis(6_000));
+            take_save(&mut model)
+        };
+        let progress = saved("anime").expect("番剧要记进度");
+        assert!(progress.contains_key("listeningProgress"), "{progress:?}");
+        assert!(saved("image").is_none(), "没要求的类型不记");
+    }
+
     fn playing_preview() -> ShellViewModel {
         let metadata = BTreeMap::from([
             ("libraryKind".to_string(), json!("asmr")),
             ("asmrEntryKind".to_string(), json!("audio")),
         ]);
+        playing(&metadata, None)
+    }
+
+    fn playing(metadata: &BTreeMap<String, Value>, kind: Option<&str>) -> ShellViewModel {
         let mut model = ShellViewModel::for_page(ShellPage::SelectedFile);
-        model.files.rows = vec![file_row(&metadata)];
+        model.files.rows = vec![crate::shell::FileRow {
+            asset_kind: kind.map(str::to_string),
+            ..file_row(metadata)
+        }];
         model.reduce(ShellMessage::SelectFile {
             path: PATH.into(),
             asset_id: Some(asset_id()),
         });
-        model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail(&metadata, 1))));
+        model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail(metadata, 1))));
         let (path, generation) = model
             .inspect
             .take_effects()

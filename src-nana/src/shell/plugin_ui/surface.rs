@@ -1,10 +1,11 @@
 //! 有会话的界面：预览、设置和工具页。上方是宿主写的说明（读取中、失败和「重试」），下面是模板。
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use nana_ui::runtime::view::{
-    AnyView, IntoView, Signal, computed, css, dynamic, fields, use_context, widget,
+    AnyView, IntoView, Signal, computed, css, dynamic, fields, on_cleanup, use_context, widget,
 };
 use nana_ui::runtime::{Activate, AlignSpec, LengthSpec, SemanticColorRole, Stack};
 use nana_ui_core::{SpacingStep, TextWeight};
@@ -65,7 +66,10 @@ pub(in crate::shell) fn surface(
     });
     if fill {
         content
-            .css(css! { width: 100%; height: 100%; min-width: 0; min-height: 0; })
+            .css(css! {
+                width: 100%; height: 100%; min-width: 0; min-height: 0;
+                flex-grow: 1; flex-shrink: 1;
+            })
             .key(key)
             .into_any()
     } else {
@@ -179,6 +183,42 @@ pub(in crate::shell) enum HostBody {
 #[derive(Clone)]
 pub(in crate::shell) struct PreviewContext(pub Rc<dyn Fn(HostBody) -> AnyView>);
 
+/// 文件页交给模板的素材网格，由 `AssetGrid` 画。一个界面里只画一个：网格的宽度和滚动位置只有一份。
+#[derive(Clone)]
+pub(in crate::shell) struct GridContext {
+    draw: Rc<dyn Fn() -> AnyView>,
+    taken: Rc<Cell<bool>>,
+}
+
+impl GridContext {
+    pub(in crate::shell) fn new(draw: impl Fn() -> AnyView + 'static) -> Self {
+        Self {
+            draw: Rc::new(draw),
+            taken: Rc::default(),
+        }
+    }
+}
+
+/// 模板里的 `AssetGrid`，占满它的框。
+pub(super) fn asset_grid(props: &Props) -> AnyView {
+    let content = match use_context::<GridContext>() {
+        Some(context) if !context.taken.replace(true) => {
+            let taken = context.taken.clone();
+            on_cleanup(move || taken.set(false));
+            (context.draw)()
+        }
+        Some(_) => {
+            eprintln!("Nana 一个视图里只能有一个 AssetGrid，多出来的不画");
+            ().into_any()
+        }
+        None => {
+            eprintln!("Nana AssetGrid 用在了视图以外，不画");
+            ().into_any()
+        }
+    };
+    filling(props, content)
+}
+
 /// 模板里的宿主预览组件，占满它的框，大小由模板的样式定。
 pub(super) fn host_body(props: &Props, body: HostBody) -> AnyView {
     let content = match use_context::<PreviewContext>() {
@@ -188,6 +228,11 @@ pub(super) fn host_body(props: &Props, body: HostBody) -> AnyView {
             ().into_any()
         }
     };
+    filling(props, content)
+}
+
+/// 宿主组件的外框：默认铺满，模板的样式盖在上面。
+fn filling(props: &Props, content: AnyView) -> AnyView {
     let frame = Stack::fill_column(0.0)
         .min_width(LengthSpec::Px(0.0))
         .min_height(LengthSpec::Px(0.0));

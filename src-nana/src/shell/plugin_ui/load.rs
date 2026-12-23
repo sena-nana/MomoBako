@@ -25,6 +25,7 @@ struct Handlers {
 
 /// 一个并列的界面，等着按 `order` 和编号排序。
 struct Placed<'a> {
+    bundle: &'a PluginUiBundle,
     item: &'a PluginUiItem,
     ui: Arc<LoadedUi>,
 }
@@ -81,12 +82,12 @@ impl PluginUis {
                             .entry(bundle.plugin_id.clone())
                             .or_insert(ui);
                     }
-                    _ => placed.push(Placed { item, ui }),
+                    _ => placed.push(Placed { bundle, item, ui }),
                 }
             }
         }
         placed.sort_by(|a, b| (a.item.order, &a.item.id).cmp(&(b.item.order, &b.item.id)));
-        for Placed { item, ui } in placed {
+        for Placed { bundle, item, ui } in placed {
             match (item.slot, &item.tool_page_id) {
                 (PluginUiSlot::Inspector, _) => {
                     for kind in &item.kinds {
@@ -98,6 +99,7 @@ impl PluginUis {
                     let page = (ui.plugin_id.clone(), page.trim().to_string());
                     loaded.tools.entry(page).or_default().push(ui);
                 }
+                (PluginUiSlot::View, _) => add_source(&mut loaded.views, bundle, item, &ui),
                 (slot, _) => eprintln!(
                     "Nana 插件 {} 的界面 {} 用在宿主还没有的位置：{slot:?}",
                     ui.plugin_id, ui.id
@@ -111,6 +113,7 @@ impl PluginUis {
     /// 上一份里内容相同的界面。
     fn reusable(&self, stamp: u64) -> Option<Arc<LoadedUi>> {
         let kinds = self.0.tiles.values().chain(self.0.previews.values());
+        let kinds = kinds.chain(self.0.views.values());
         let sources = kinds.flatten().map(|source| &source.ui);
         let lists = self.0.inspectors.values().chain(self.0.tools.values());
         sources
@@ -241,6 +244,7 @@ fn load_item(
                 .iter()
                 .any(|path| path.segments().first().is_some_and(|name| name == "data")),
         handles_events: handlers.event,
+        grid: item.grid.clone().unwrap_or_default(),
         template: TemplateHandle(template),
     })
 }

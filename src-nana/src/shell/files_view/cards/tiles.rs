@@ -16,9 +16,10 @@ use nana_ui_core::{
 };
 
 use super::super::super::field_labels::field_text;
-use super::super::super::files::{FileRow, Folded};
+use super::super::super::files::{FileRow, Folded, progress};
 use super::super::style;
 use super::{CardBox, CardCell, CardFace, CardItem, CardView, PreviewLook, preview_box, view_key};
+use crate::backend::services::repository::AssetGroup;
 use crate::theme_map::tiers;
 
 /// 选中圈的宽度，图从外框往里缩这么多。
@@ -27,6 +28,8 @@ pub(in crate::shell::files_view) const RING: f32 = 2.0;
 pub(in crate::shell::files_view) const CAPTION_HEIGHT: f32 = 26.0;
 /// 只画图时，矮于这个高度就不在没有画面的卡片上写名字。
 const NAMED_HEIGHT: f32 = 90.0;
+/// 缺的编号不超过几个时逐个写出来。
+const NAMED_GAPS: usize = 3;
 /// 成组卡片最多列几个成员。
 const PANEL_MEMBERS: usize = 3;
 /// 成组卡片里成员一行的高度，和标题、说明占的高度。
@@ -51,7 +54,7 @@ pub(in crate::shell::files_view) enum CardLook {
 pub(in crate::shell::files_view) struct GroupFace {
     pub title: String,
     pub subtitle: String,
-    /// 角标：成员数。
+    /// 角标：成员数，编号有缺时写缺哪几个。
     pub badge: String,
     /// 前几个成员的名字和时长。
     pub members: Vec<(String, String)>,
@@ -60,12 +63,20 @@ pub(in crate::shell::files_view) struct GroupFace {
 impl GroupFace {
     pub(in crate::shell::files_view) fn of(card: &Folded<'_>) -> Option<Self> {
         let group = card.lead.asset_group.as_ref().filter(|_| card.grouped())?;
-        let badge = format!("{} 项", group.count);
+        let total = Self::total(card, group);
+        let badge = match (group.missing.as_slice(), &group.unit) {
+            ([], _) | (_, None) => format!("{} 项", group.count),
+            (missing @ [_, ..], Some(unit)) if missing.len() <= NAMED_GAPS => {
+                let numbers = missing.iter().map(i64::to_string).collect::<Vec<_>>();
+                format!("缺第 {} {unit}", numbers.join("、"))
+            }
+            (missing, Some(unit)) => format!("缺 {} {unit}", missing.len()),
+        };
         let subtitle = [Some(group.label.as_str()), group.subtitle.as_deref()]
             .into_iter()
             .flatten()
             .filter(|text| !text.trim().is_empty())
-            .chain([badge.as_str()])
+            .chain([total.as_str()])
             .collect::<Vec<_>>()
             .join(" · ");
         Some(Self {
@@ -79,6 +90,20 @@ impl GroupFace {
                 .map(|row| (row.display_title(), Self::length(row)))
                 .collect(),
         })
+    }
+
+    /// 成员数。连续编号的组用自己的量词，播过的写看完了几个。
+    fn total(card: &Folded<'_>, group: &AssetGroup) -> String {
+        let Some(unit) = &group.unit else {
+            return format!("{} 项", group.count);
+        };
+        let watched = card.members.iter().filter_map(|row| progress(row));
+        // 成员没读全时数不准，只写总数。
+        if card.members.len() < group.count || watched.clone().next().is_none() {
+            return format!("{} {unit}", group.count);
+        }
+        let done = watched.filter(|at| *at >= 100.0).count();
+        format!("已看 {done} / {} {unit}", group.count)
     }
 
     /// 成员的时长；没有时为空。
@@ -108,7 +133,8 @@ impl CardFace {
         self.preview = GroupFace::cover(card);
         self.name.clone_from(&group.title);
         self.title.clone_from(&group.title);
-        self.library.clear();
+        // 网格和自适应没有角标，成员数写在标题下面那一行。
+        self.library.clone_from(&group.badge);
         self.group = Some(group);
         self
     }

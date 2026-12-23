@@ -136,6 +136,19 @@ fn mixed_folder_gets_a_kind_per_asset_and_filters_by_it() {
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].asset_kind.as_deref(), Some("anime"));
 
+    let queried = state
+        .query_entries(
+            &repo_id,
+            SmartFolderFilter {
+                asset_kinds: Some(vec![" anime ".to_string()]),
+                ..SmartFolderFilter::default()
+            },
+        )
+        .expect("unsaved filter should query");
+    assert_eq!(queried.results[0].path, "episode.mkv");
+    assert_eq!(queried.results.len(), 1);
+    assert_eq!(queried.filter.asset_kinds, Some(vec!["anime".to_string()]));
+
     // 用户写明的类型优先于规则，下一次读取就生效。
     set_metadata(
         &connection,

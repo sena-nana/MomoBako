@@ -266,6 +266,8 @@ pub enum InspectMessage {
     },
     SetQuery(String),
     ToggleFilterBar,
+    /// 按了「筛选」：开合筛选栏，并去能看见筛选结果的地方。
+    PressFilter,
     CloseFilterBar,
     ToggleFilter {
         key: FilterList,
@@ -716,6 +718,7 @@ impl InspectState {
             InspectMessage::Autoplay { .. } => {}
             message @ (InspectMessage::SetQuery(_)
             | InspectMessage::ToggleFilterBar
+            | InspectMessage::PressFilter
             | InspectMessage::CloseFilterBar
             | InspectMessage::ToggleFilter { .. }
             | InspectMessage::SetMinimumRating(_)

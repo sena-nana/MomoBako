@@ -82,6 +82,9 @@ fn validate_item(item: &PluginUiItem) -> Result<(), String> {
     if item.aspect.is_some() && (item.slot != PluginUiSlot::Tile || item.aspect_ratio().is_none()) {
         return fail("aspect must be width:height on a tile, between 5:9 and 12:5");
     }
+    if item.grid.is_some() && item.slot != PluginUiSlot::View {
+        return fail("grid is only for a view");
+    }
     if item.slot == PluginUiSlot::Tile && !item.state.is_empty() {
         return fail("tiles have no local state");
     }
@@ -298,6 +301,11 @@ mod tests {
         assert!(item(json!({ "slot": "settings", "kinds": [] })).is_ok());
         assert!(item(json!({ "slot": "tool", "kinds": [] })).is_err());
         assert!(item(json!({ "slot": "window" })).is_err());
+        let view = |grid: serde_json::Value| item(json!({ "slot": "view", "grid": grid }));
+        assert!(view(json!({ "layout": "grid", "fold": false, "only": "inProgress" })).is_ok());
+        assert!(view(json!({ "layout": "circle" })).is_err());
+        assert!(view(json!({ "columns": 3 })).is_err());
+        assert!(item(json!({ "slot": "inspector", "grid": {} })).is_err());
         assert!(item(json!({ "entry": "ui/x.js" })).is_err());
     }
 

@@ -54,11 +54,6 @@ pub(in crate::shell) fn fold<'a>(
 }
 
 impl FilesState {
-    /// 这种展示方式把成组素材折成一张卡片。
-    pub(in crate::shell) fn folds_groups(&self) -> bool {
-        !self.display_mode.is_list()
-    }
-
     /// 折起来的组只能整组选中：选中了其中一个就补上其余成员。补上的排在原有选择后面。
     ///
     /// 只看现在列着的条目：分类视图里没有的成员不能跟着选中，不然会删掉看不见的文件。
@@ -89,7 +84,7 @@ impl FilesState {
     /// 分类视图和智能文件夹不把文件夹提前。
     pub(super) fn screen_cards(&self, ctx: &FileContext) -> Vec<Vec<String>> {
         let mut cards = fold(self.listed_rows(ctx), self.folds_groups());
-        if self.display_mode == DisplayMode::Timeline {
+        if self.layout() == DisplayMode::Timeline {
             cards.sort_by_key(|card| {
                 std::cmp::Reverse(collected_day(card.lead, DisplayMode::Timeline))
             });
@@ -147,6 +142,8 @@ mod tests {
                 subtitle: None,
                 count,
                 position,
+                unit: None,
+                missing: Vec::new(),
             }),
             ..super::super::tests::row(path, path, "file")
         }

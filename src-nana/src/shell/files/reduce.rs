@@ -26,6 +26,7 @@ impl FilesState {
             FilesMessage::SetDisplayMode(mode) => {
                 self.set_display_mode(ctx, mode);
             }
+            FilesMessage::SetView(key) => self.choose_view(key),
             FilesMessage::SetThumbnailScale(scale) => {
                 self.thumbnail_scale = scale;
                 self.effects.push(FilesEffect::PersistDisplayMode);

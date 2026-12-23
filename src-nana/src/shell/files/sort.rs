@@ -125,6 +125,7 @@ impl FilesState {
     pub(super) fn set_display_mode(&mut self, ctx: &FileContext, mode: DisplayMode) {
         let before = self.order();
         self.display_mode = mode;
+        self.leave_view();
         self.effects.push(FilesEffect::PersistDisplayMode);
         self.complete_groups(ctx);
         if self.order() != before && self.can_reorder(ctx) {

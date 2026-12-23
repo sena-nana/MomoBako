@@ -9,7 +9,7 @@
 //! 工作台左列底下和预览页底部各一处，露出来的那一处才建；文件对话框和右键菜单在浮层里。外部文件拖放的处理器只发意图消息，当时能不能放、
 //! 放到哪由归约按当时的 ViewModel 决定。
 
-use nana_ui::runtime::view::{AnyView, IntoView, Signal, node_ref, signal, when, widget};
+use nana_ui::runtime::view::{AnyView, IntoView, Signal, node_ref, provide, signal, when, widget};
 use nana_ui::runtime::{
     AlignSpec, FileDropEvent, LengthSpec, NodeStyle, PositionSpec, RadiusTier, SemanticColorRole,
     Stack,
@@ -19,6 +19,7 @@ use super::hot::HotSignals;
 use super::inspect_metadata_view::MetadataSignals;
 use super::inspect_view::PreviewSignals;
 use super::player_view::bar::{BarSignals, player_bar};
+use super::plugin_ui::{self, GridContext, SurfaceView, UiPlace};
 use super::{ShellMessage, ShellPage, ShellViewModel};
 
 mod batch;
@@ -115,6 +116,8 @@ pub(super) struct ColumnSignals {
     /// 工作台左列底下有播放条。
     player: Signal<bool>,
     list: grid::ListSignals,
+    /// 只看一种类型时由插件画的视图；没有时是宿主的网格。
+    view: Signal<Option<SurfaceView>>,
     status: status_bar::StatusSignals,
     detail: detail::DetailSignals,
 }
@@ -126,6 +129,7 @@ impl ColumnSignals {
             look: signal(ColumnLook::of(model)),
             player: signal(model.workbench_player_visible()),
             list: grid::ListSignals::new(model),
+            view: signal(model.plugin_ui.surface(&UiPlace::View)),
             status: status_bar::StatusSignals::new(model),
             detail: detail::DetailSignals::new(model),
         }
@@ -137,6 +141,8 @@ impl ColumnSignals {
         self.player
             .try_set_if_changed(model.workbench_player_visible());
         self.list.write(model);
+        self.view
+            .try_set_if_changed(model.plugin_ui.surface(&UiPlace::View));
         self.status.write(model);
         self.detail.write(model);
     }
@@ -254,12 +260,21 @@ fn browser_card(signals: ColumnSignals, hot: HotSignals) -> AnyView {
     widget(Stack::column(0.0).style(card_style(initial)))
         .prop::<NodeStyle, StyleField>(move || card_style(look.get()))
         .children((
-            grid::body(signals.list, hot),
+            content(signals, hot),
             status_bar::status_bar(signals.status),
             drop_hint(look),
         ))
         .key("file-browser-card")
         .into_any()
+}
+
+/// 卡片里的内容：插件的视图，画不出来或没有时是素材网格。
+fn content(signals: ColumnSignals, hot: HotSignals) -> AnyView {
+    let list = signals.list;
+    provide(GridContext::new(move || grid::body(list, hot)));
+    plugin_ui::surface(signals.view, true, "file-kind-view", None, move || {
+        grid::body(list, hot)
+    })
 }
 
 fn card_style(look: ColumnLook) -> NodeStyle {

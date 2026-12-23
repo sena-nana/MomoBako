@@ -261,6 +261,7 @@ impl FilesState {
     pub(in crate::shell) fn set_virtual_rows(&mut self, mut rows: Vec<FileRow>) {
         self.carry_thumbnails(&mut rows);
         self.virtual_rows = rows;
+        self.virtual_seq += 1;
         self.prune_decode_requests();
         let rows = self.virtual_rows.clone();
         self.prune_against(&rows);

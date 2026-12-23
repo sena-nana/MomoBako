@@ -4,10 +4,14 @@
 //! 每个文件仍是独立素材，所以移动、改元数据和撤销都不需要为组另做一套。
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
 use super::*;
 
-/// `contributes.libraryKind.group`。除 `label` 外都是元数据字段名。
+/// 一个组最多列出几个缺号。
+const MAX_MISSING: usize = 100;
+
+/// `contributes.libraryKind.group`。除 `label` 和 `unit` 外都是元数据字段名。
 #[derive(Debug, Deserialize)]
 pub(super) struct GroupRule {
     label: String,
@@ -18,6 +22,9 @@ pub(super) struct GroupRule {
     subtitle: Option<String>,
     #[serde(default)]
     order: Vec<String>,
+    /// 写了量词，就是说第一个排序字段给成员连续编号。
+    #[serde(default)]
+    unit: Option<String>,
 }
 
 impl GroupRule {
@@ -47,6 +54,7 @@ struct Seed {
     title: String,
     subtitle: Option<String>,
     order: Vec<Option<OrderValue>>,
+    unit: Option<String>,
 }
 
 /// 组内排序用的值。数字和 `3/12` 这样的序号按数字比，排在文字前面。
@@ -141,6 +149,7 @@ impl AssetKinds {
                 .iter()
                 .map(|field| metadata.get(field).and_then(OrderValue::read))
                 .collect(),
+            unit: rule.unit.clone(),
         })
     }
 
@@ -230,6 +239,7 @@ fn number_members(members: Vec<Member>) -> HashMap<String, AssetGroup> {
             compare_order(&left.order, &right.order).then_with(|| left_path.cmp(right_path))
         });
         let count = members.len();
+        let missing = missing_numbers(&members);
         for (index, (path, seed)) in members.into_iter().enumerate() {
             groups.insert(
                 path,
@@ -240,11 +250,37 @@ fn number_members(members: Vec<Member>) -> HashMap<String, AssetGroup> {
                     subtitle: seed.subtitle,
                     count,
                     position: index + 1,
+                    unit: seed.unit,
+                    missing: missing.clone(),
                 },
             );
         }
     }
     groups
+}
+
+/// 连续编号的组在最小和最大编号之间缺哪些号。有成员没有整数编号时不下结论。
+fn missing_numbers(members: &[Member]) -> Vec<i64> {
+    let numbers = members
+        .iter()
+        .map(|(_, seed)| match seed.order.first() {
+            Some(Some(OrderValue::Number(number)))
+                if seed.unit.is_some() && number.fract() == 0.0 && number.abs() < 1e9 =>
+            {
+                Some(*number as i64)
+            }
+            _ => None,
+        })
+        .collect::<Option<BTreeSet<_>>>();
+    let Some(numbers) = numbers else {
+        return Vec::new();
+    };
+    let mut missing = Vec::new();
+    for (left, right) in numbers.iter().zip(numbers.iter().skip(1)) {
+        let room = MAX_MISSING - missing.len();
+        missing.extend((left + 1..*right).take(room));
+    }
+    missing
 }
 
 /// 逐个字段比，没有值的排在后面。
@@ -377,6 +413,45 @@ mod tests {
         assert_eq!(result[0], Some(("Night".to_string(), 3, 2)));
         assert_eq!(result[1].as_ref().unwrap().2, 1);
         assert_eq!(result[2].as_ref().unwrap().2, 3, "没有序号的排最后");
+    }
+
+    #[test]
+    fn a_numbered_group_reports_the_gaps() {
+        let missing = |unit: Option<&str>, numbers: &[serde_json::Value]| {
+            let kind = json!({ "id": "anime", "group": {
+                "label": "系列", "by": ["title"], "title": "title",
+                "order": ["episodeNumber"], "unit": unit
+            } });
+            let mut items = numbers
+                .iter()
+                .enumerate()
+                .map(|(at, number)| {
+                    let metadata = json!({ "title": "A", "episodeNumber": number });
+                    item(&format!("{at}.mkv"), "anime", metadata)
+                })
+                .collect::<Vec<_>>();
+            AssetKinds::declared_by([("anime", &kind)].into_iter()).attach_groups(&mut items);
+            items[0].group.clone().expect("成组").missing
+        };
+        assert_eq!(
+            missing(Some("集"), &[json!(6), json!(3), json!("4")]),
+            [5],
+            "从最小的编号算起"
+        );
+        assert_eq!(
+            missing(Some("集"), &[json!(1), json!(1), json!(2)]),
+            Vec::<i64>::new()
+        );
+        assert_eq!(
+            missing(None, &[json!(1), json!(5)]),
+            Vec::<i64>::new(),
+            "没声明连续编号"
+        );
+        assert_eq!(
+            missing(Some("集"), &[json!(1), json!(5), json!("OVA")]),
+            Vec::<i64>::new()
+        );
+        assert_eq!(missing(Some("集"), &[json!(0), json!(9_000)]).len(), 100);
     }
 
     #[test]

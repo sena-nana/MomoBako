@@ -309,7 +309,7 @@ impl Projection {
         }
         projected.key = DetailKey {
             kind: DetailKind::Empty {
-                smart: ctx.smart_folder,
+                smart: ctx.smart_folder && model.sidebar.filter_view().is_none(),
                 trash: ctx.trash,
             },
             scroll: "empty".into(),

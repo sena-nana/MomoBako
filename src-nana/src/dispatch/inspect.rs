@@ -12,7 +12,7 @@ use crate::backend::app::RepositoryQueryService;
 use crate::backend::services::repository::{
     FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest, RevisionActionRequest,
     RevisionRestoreRequest, SearchDateFilter, SearchMetadataFilter, SearchNumberFilter,
-    SearchRequest, SearchSort,
+    SearchRequest, SearchSort, SmartFolderFilter,
 };
 use crate::dispatch::playback_source::{Requester, prepare_and_read};
 use crate::dispatch::task_guard::spawn_service;
@@ -561,6 +561,31 @@ fn to_service_request(request: SearchRequestDraft) -> SearchRequest {
             direction: request.sort_direction.unwrap_or_else(|| "asc".into()),
         }),
         limit: request.limit,
+    }
+}
+
+/// 筛选栏的条件写成智能文件夹的筛选，查文件网格用。
+pub(super) fn to_filter(request: SearchRequestDraft) -> SmartFolderFilter {
+    let request = to_service_request(request);
+    SmartFolderFilter {
+        query: Some(request.query).filter(|query| !query.trim().is_empty()),
+        exclude_query: request.exclude_query,
+        exclude_path_prefixes: request.exclude_path_prefixes,
+        tags: request.tags,
+        formats: request.formats,
+        asset_kinds: request.asset_kinds,
+        metadata_filters: request.metadata_filters,
+        exclude_tags: request.exclude_tags,
+        exclude_formats: request.exclude_formats,
+        exclude_metadata_filters: request.exclude_metadata_filters,
+        exclude_number_filters: request.exclude_number_filters,
+        exclude_date_filters: request.exclude_date_filters,
+        number_filters: request.number_filters,
+        date_filters: request.date_filters,
+        min_rating: request.min_rating,
+        sort: request.sort,
+        limit: request.limit,
+        ..SmartFolderFilter::default()
     }
 }
 

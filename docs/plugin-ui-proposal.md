@@ -67,7 +67,7 @@ NanaUI 的 `dist` 配置遇到 panic 会终止进程，MomoBako 的 `dist` 保�
 | `settings.fields` | 保留，仍是配置的结构和校验依据；没有 `settings` 界面时由宿主画表单 |
 | `toolPages[]` | 保留，负责登记页面；`tool` 界面按 `toolPageId` 对应上去 |
 | `libraryKind.fields`、`facets` | 保留，是模板能用的字段和筛选项的来源 |
-| `libraryKind.views` | 保留为视图的编号；有同名 `view` 界面时用界面画，否则用宿主的画法 |
+| `libraryKind.views` | 保留，只是说明；用户能选的视图是 `contributes.ui` 里的 `view` 界面 |
 | `libraryKind.preview` | 保留，决定由哪个能力处理；`preview` 界面按 `capabilityId` 对应 |
 
 ## 插槽
@@ -96,6 +96,14 @@ NanaUI 的 `dist` 配置遇到 panic 会终止进程，MomoBako 的 `dist` 保�
 - 折成一张的组、文件夹、列表模式和没有元数据的分类视图由宿主画。没有画面的素材有了 `tile` 就按图排，不再画成一条。
 - 每种布局里卡片下面的名字都由宿主写，`tile` 不用再写一遍。
 
+### `view` 的规则
+
+- 只看一种类型时才有：筛选条件里只有一种类型，或者打开的智能文件夹只收一种类型。布局菜单分成「通用」和这种类型两组，类型那组列出它的 `view`，按 `order` 和 `id` 排。选了哪个按类型记住。
+- 没有选过时用官方插件的第一个 `view`；没有官方的用通用布局，第三方的不自动顶上。
+- `query` 是 `{ kind, name, count, groups, filter }`：类型、标题、列着几个素材、折成几张卡、合并以后的条件。
+- `AssetGrid` 画宿主的素材网格，选择、拖拽、右键菜单、折叠和虚拟化都和平时一样；一个界面里只能有一个。怎么排由清单的 `grid` 说明（布局、折不折组、只列哪些），模板只管放在哪里和它周围的内容。
+- `grid.only` 的范围在查询回来或换视图时定下，看完一集不会让它当场从列表里消失。
+
 ## 模板能写什么
 
 ```vue
@@ -120,7 +128,7 @@ NanaUI 的 `dist` 配置遇到 panic 会终止进程，MomoBako 的 `dist` 保�
 - 带 `<script>` 的文件拒绝装载，写明原因和行号。
 - 第一期开放的控件：`Column`、`Row`、`Inline`（里面只能放文字和 `Text`）、`Text`、进度条，以及宿主组件 `AssetImage`。允许清单精确到属性，图标这类不能由 JSON 得到的值由宿主按名字提供。
 - 第二期的控件：`Button`、`TextInput`、`TextArea`、`Switch`、`Select`、`Segmented`、`Slider`、`Scroll`、`VirtualList` 和 `Table`，属性见 [NanaUI 的说明](https://github.com/sena-nana/NanaUI/blob/claude/admiring-hypatia-ngneav/crates/nana-ui-template/README.zh-CN.md)。前七个 `tile` 不能用。`Button` 的 `icon` 可以写 `check`、`chevron-left`、`chevron-right`、`close`、`download`、`edit`、`external-link`、`folder-open`、`grid`、`heart`、`list`、`play`、`playlist-add`、`plus`、`refresh`、`search`、`star`、`trash`。
-- 第二期的宿主组件：`ImageViewport`、`MediaPlayer`、`AssetGrid`、`ModelViewport`。前两个和 `ModelViewport` 只在 `preview` 里能用，占满所在的框，画宿主原来的图片、音视频和模型；读取中和失败也由它们写。素材的内容不归这个组件画时空着。`AssetGrid` 只在 `view` 里能用。
+- 第二期的宿主组件：`ImageViewport`、`MediaPlayer`、`AssetGrid`、`ModelViewport`。前两个和 `ModelViewport` 只在 `preview` 里能用，占满所在的框，画宿主原来的图片、音视频和模型；读取中和失败也由它们写。素材的内容不归这个组件画时空着。`AssetGrid` 只在 `view` 里能用，见下面「`view` 的规则」。
 - 样式只作用于本文件。首版支持布局、间距、文字、颜色、边框和圆角；不支持过渡、动画、`@media`、`@import`、自带字体、外部网址和 `position: fixed`。
 - `DESIGN.md` 的变量由宿主对应到主题角色，切换深浅主题时跟着变。写了宿主没有的变量，安装检查时报错。
 

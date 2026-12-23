@@ -201,7 +201,7 @@ impl Command {
         let display = |mode| browsing.then(|| file(FilesMessage::SetDisplayMode(mode)));
         let scale = |step| {
             let next = ThumbnailScale::new(files.thumbnail_scale.get() + step);
-            (browsing && !files.display_mode.is_list() && next != files.thumbnail_scale)
+            (browsing && !files.layout().is_list() && next != files.thumbnail_scale)
                 .then(|| file(FilesMessage::SetThumbnailScale(next)))
         };
         let dialog = |allowed: bool, dialog| {
@@ -209,10 +209,7 @@ impl Command {
         };
         match self {
             Self::Search => command(CommandMessage::FocusSearch),
-            Self::Filter => Some(vec![
-                ShellMessage::SetWorkspacePanel(WorkspacePanel::Search),
-                ShellMessage::Inspect(InspectMessage::ToggleFilterBar),
-            ]),
+            Self::Filter => Some(vec![ShellMessage::Inspect(InspectMessage::PressFilter)]),
             Self::GoAll => shortcut(ShortcutId::All),
             Self::GoUncategorized => shortcut(ShortcutId::Uncategorized),
             Self::GoUntagged => shortcut(ShortcutId::Untagged),

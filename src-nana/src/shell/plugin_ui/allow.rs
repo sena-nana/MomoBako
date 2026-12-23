@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::super::field_labels::field_text;
 use super::super::files::local_time;
-use super::surface::{HostBody, host_body};
+use super::surface::{HostBody, asset_grid, host_body};
 use super::view::asset_image;
 use crate::backend::services::repository::{PluginUiItem, PluginUiSlot};
 
@@ -100,6 +100,9 @@ pub(super) fn list(item: &PluginUiItem) -> Result<AllowList, AllowError> {
         ] {
             allow.component(Component::new(name, move |props| host_body(props, body)).nodes(20))?;
         }
+    }
+    if item.slot == PluginUiSlot::View {
+        allow.component(Component::new("AssetGrid", asset_grid).nodes(40))?;
     }
     for (name, value) in VARIABLES {
         allow.variable(name, value)?;

@@ -19,13 +19,8 @@ impl SidebarState {
         let repo_id = workspace.active_repo_id.clone().expect("repository id");
         workspace.panel = WorkspacePanel::SmartFolder;
         self.active_smart_folder_id = Some(smart_folder_id.to_string());
-        self.smart_loading = true;
-        self.smart_error.clear();
         self.expand_smart_ancestors(smart_folder_id);
-        self.effects.push(SidebarEffect::QuerySmartFolder {
-            repo_id,
-            smart_folder_id: smart_folder_id.to_string(),
-        });
+        self.query_active(&repo_id);
         true
     }
 

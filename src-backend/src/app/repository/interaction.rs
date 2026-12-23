@@ -1,15 +1,16 @@
 //! Orchestration for repository interactions such as playlists, smart folders, and revisions.
 
 use crate::services::repository::{
-    EntryAccessRecordRequest, EntryAccessRecordResponse, HardlinkCandidateResponse,
-    HardlinkConfirmRequest, HardlinkConfirmResponse, PlaylistDetail, PlaylistItemRemoveRequest,
-    PlaylistItemsByPathsAddRequest, PlaylistItemsOrderRequest, PlaylistMembershipIndex,
-    PlaylistMembershipRequest, PlaylistMembershipSnapshot, PlaylistMutationRequest,
-    PlaylistMutationResponse, PlaylistSummary, RecentAccessHistoryClearRequest,
-    RecentAccessHistoryClearResponse, RepositoryAction, RepositoryActionEnabledRequest,
-    RepositoryActionMutationResponse, RevisionActionRequest, RevisionActionResponse,
-    RevisionRestoreRequest, SmartFolderMutationRequest, SmartFolderMutationResponse,
-    SmartFolderResultSnapshot, SmartFolderTreeNode, SmartFolderUpdateRequest,
+    EntryAccessRecordRequest, EntryAccessRecordResponse, FilteredEntriesSnapshot,
+    HardlinkCandidateResponse, HardlinkConfirmRequest, HardlinkConfirmResponse, PlaylistDetail,
+    PlaylistItemRemoveRequest, PlaylistItemsByPathsAddRequest, PlaylistItemsOrderRequest,
+    PlaylistMembershipIndex, PlaylistMembershipRequest, PlaylistMembershipSnapshot,
+    PlaylistMutationRequest, PlaylistMutationResponse, PlaylistSummary,
+    RecentAccessHistoryClearRequest, RecentAccessHistoryClearResponse, RepositoryAction,
+    RepositoryActionEnabledRequest, RepositoryActionMutationResponse, RevisionActionRequest,
+    RevisionActionResponse, RevisionRestoreRequest, SmartFolderFilter, SmartFolderMutationRequest,
+    SmartFolderMutationResponse, SmartFolderResultSnapshot, SmartFolderTreeNode,
+    SmartFolderUpdateRequest,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -60,6 +61,15 @@ impl RepositoryInteractionService {
     ) -> Result<SmartFolderResultSnapshot, String> {
         self.runtime
             .read(move |state| state.query_smart_folder(&repo_id, &smart_folder_id))
+    }
+
+    pub fn query_entries(
+        &self,
+        repo_id: String,
+        filter: SmartFolderFilter,
+    ) -> Result<FilteredEntriesSnapshot, String> {
+        self.runtime
+            .read(move |state| state.query_entries(&repo_id, filter))
     }
 
     pub fn list_playlists(&self, repo_id: String) -> Result<Vec<PlaylistSummary>, String> {

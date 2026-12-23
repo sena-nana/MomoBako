@@ -163,7 +163,7 @@ impl Packing {
     pub(crate) fn of(model: &ShellViewModel, ctx: &FileContext) -> Self {
         let files = &model.files;
         Self {
-            mode: files.display_mode,
+            mode: files.layout(),
             width: files
                 .list_width
                 .unwrap_or_else(|| super::estimated_list_width(model))

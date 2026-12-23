@@ -326,6 +326,10 @@ impl InspectState {
             InspectMessage::SetQuery(value) => self.query = value,
             InspectMessage::RunSearch => self.run_search(active_repo),
             InspectMessage::ToggleFilterBar => self.filter_bar_open = !self.filter_bar_open,
+            InspectMessage::PressFilter => {
+                self.filter_bar_open = !self.filter_bar_open;
+                self.search_ui.reveal_panel = true;
+            }
             InspectMessage::CloseFilterBar => self.filter_bar_open = false,
             InspectMessage::ToggleFilter { key, value } => {
                 self.toggle_search_filter(writable, active_repo, key, &value)
@@ -478,11 +482,16 @@ impl InspectState {
         self.run_filtered_search(active_repo);
     }
 
+    /// 现在的查询和筛选写成请求。
+    pub(crate) fn search_request(&self, active_repo: Option<&str>) -> SearchRequestDraft {
+        build_search_request(&self.query, &self.filters, active_repo)
+    }
+
     /// 按当前查询和筛选搜索。没有任何条件时清空结果，不发请求，结果区回到等条件。
     fn run_search(&mut self, active_repo: Option<&str>) {
         self.search_generation += 1;
         let generation = self.search_generation;
-        let request = build_search_request(&self.query, &self.filters, active_repo);
+        let request = self.search_request(active_repo);
         if !request.has_criteria() {
             self.results.clear();
             self.searching = false;
@@ -599,7 +608,8 @@ pub(in crate::shell) fn observe(model: &mut ShellViewModel, message: &ShellMessa
 /// 主归约之后：需要时切到搜索面板，并开始打开等待的命中。
 pub(super) fn settle(model: &mut ShellViewModel) {
     if std::mem::take(&mut model.inspect.search_ui.reveal_panel) {
-        model.workspace.panel = WorkspacePanel::Search;
+        crate::shell::sidebar::reveal(model);
+        model.leave_settings_page();
     }
     if let Some(row) = model.inspect.pending_open.take() {
         open_hit(model, row);

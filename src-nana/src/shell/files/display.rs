@@ -1,8 +1,9 @@
 //! 素材展示方式（瀑布流、段落、版面、自适应、网格、列表），以及它和缩略图大小、排序、详情开合的持久化。
 //!
-//! 四样一起存在 `file-display.json`：文件缺失、损坏或值未知时一律
+//! 这些和每种类型选的视图一起存在 `file-display.json`：文件缺失、损坏或值未知时一律
 //! 用自适应和名称升序，不把错误带到页面上。
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -106,6 +107,7 @@ impl FilesState {
             self.sort,
             self.detail_hidden,
             self.thumbnail_scale,
+            self.views,
         ) = match fs::read_to_string(path) {
             Ok(raw) => preferences_from_file(&raw),
             Err(error) => {
@@ -126,6 +128,7 @@ impl FilesState {
         let body = serde_json::json!({
             "detailHidden": self.detail_hidden,
             "mode": self.display_mode.storage_value(),
+            "views": self.views,
             "thumbnailScale": self.thumbnail_scale.get(),
             "sort": {
                 "field": self.sort.field.value(),
@@ -138,8 +141,17 @@ impl FilesState {
     }
 }
 
-/// 展示方式、排序、详情收没收起和缩略图大小。旧文件只有 `mode`，别的缺了用默认，不算损坏。
-fn preferences_from_file(raw: &str) -> (DisplayMode, FileSort, bool, ThumbnailScale) {
+/// 展示方式、排序、详情收没收起、缩略图大小和每种类型的视图。
+type Preferences = (
+    DisplayMode,
+    FileSort,
+    bool,
+    ThumbnailScale,
+    BTreeMap<String, String>,
+);
+
+/// 旧文件只有 `mode`，别的缺了用默认，不算损坏。
+fn preferences_from_file(raw: &str) -> Preferences {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
         eprintln!("Nana 展示方式文件不是 JSON");
         return Default::default();
@@ -165,7 +177,11 @@ fn preferences_from_file(raw: &str) -> (DisplayMode, FileSort, bool, ThumbnailSc
         .map_or_else(ThumbnailScale::default, |scale| {
             ThumbnailScale::new(scale as f32)
         });
-    (mode, sort, detail_hidden, scale)
+    let views = value
+        .get("views")
+        .and_then(|item| serde_json::from_value(item.clone()).ok())
+        .unwrap_or_default();
+    (mode, sort, detail_hidden, scale, views)
 }
 
 pub fn display_mode_path() -> PathBuf {

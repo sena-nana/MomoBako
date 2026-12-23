@@ -4,9 +4,11 @@
 use nana_ui::RuntimeProgramContext;
 
 use crate::MomoBakoApplication;
+use crate::backend::app::repository::RepositoryInteractionService;
 use crate::backend::services::mutsuki_runner::{RepositoryAttach, RepositoryCreate};
 use crate::backend::services::repository::{
-    FileBrowserRequest, RecentAccessHistoryClearRequest, RepositoryFolderRequest,
+    FileBrowserEntry, FileBrowserRequest, RecentAccessHistoryClearRequest, RepositoryFolderRequest,
+    SmartFolderFilter,
 };
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::{
@@ -29,7 +31,30 @@ pub(crate) fn effects(
                 repo_id,
                 smart_folder_id,
             } => {
-                dispatch_smart_query(app, context, repo_id, smart_folder_id);
+                let id = smart_folder_id.clone();
+                dispatch_smart_query(app, context, repo_id, id, move |interaction, repo_id| {
+                    // 文件夹名和与祖先合并以后的筛选也带回去，文件页头写标题和摘要行。
+                    let found = interaction.query_smart_folder(repo_id, smart_folder_id)?;
+                    let name = found.smart_folder.name;
+                    Ok((name, found.inherited_filter, found.results))
+                });
+            }
+            SidebarEffect::QueryFilter { repo_id, view_id } => {
+                let Some(view) = app.shell.sidebar.filter_view() else {
+                    eprintln!("Nana 筛选条件已经换掉，不查：{view_id}");
+                    continue;
+                };
+                let filter = super::inspect::to_filter(view.request.clone());
+                dispatch_smart_query(
+                    app,
+                    context,
+                    repo_id,
+                    view_id,
+                    move |interaction, repo_id| {
+                        let found = interaction.query_entries(repo_id, filter)?;
+                        Ok((String::new(), found.filter, found.results))
+                    },
+                );
             }
             SidebarEffect::CreateSmartFolder { repo_id } => {
                 let request = app.shell.sidebar.smart_create_request(&repo_id);
@@ -359,11 +384,16 @@ fn dispatch_create_backend(
     );
 }
 
+/// 查回来的名字、合并以后的条件和条目。
+type SmartQueried = Result<(String, SmartFolderFilter, Vec<FileBrowserEntry>), String>;
+
+/// 查智能文件夹或者没保存的条件，结果都按 `smart_folder_id` 认。
 fn dispatch_smart_query(
     app: &MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
     repo_id: String,
     smart_folder_id: String,
+    query: impl FnOnce(&RepositoryInteractionService, String) -> SmartQueried + Send + 'static,
 ) {
     let (failed_repo, failed_id) = (repo_id.clone(), smart_folder_id.clone());
     let failed = move |error| {
@@ -381,17 +411,16 @@ fn dispatch_smart_query(
         |services| {
             let interaction = services.repository_interaction.clone();
             move || {
-                // 文件夹名和与祖先合并以后的筛选也带回去，文件页头写标题和摘要行。
-                let result = interaction
-                    .query_smart_folder(repo_id.clone(), smart_folder_id.clone())
-                    .map(|snapshot| SmartFolderResult {
-                        name: snapshot.smart_folder.name.clone(),
-                        filter: snapshot.inherited_filter.clone(),
+                let result = query(&interaction, repo_id.clone()).map(|(name, filter, entries)| {
+                    SmartFolderResult {
+                        name,
+                        filter,
                         query: VirtualQuery {
-                            count: snapshot.results.len(),
-                            rows: snapshot.results.iter().map(FileRow::from_entry).collect(),
+                            count: entries.len(),
+                            rows: entries.iter().map(FileRow::from_entry).collect(),
                         },
-                    });
+                    }
+                });
                 sidebar_message(SidebarMessage::SidebarSmartFolderQueried {
                     repo_id,
                     smart_folder_id,

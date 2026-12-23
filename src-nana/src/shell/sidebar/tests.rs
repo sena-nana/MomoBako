@@ -184,7 +184,7 @@ fn smart_folder_query_ignores_stale_results_and_expands_ancestors() {
         smart_folder_id: id.into(),
         name: "子".into(),
         count,
-        text: format!("{count} 条结果"),
+        ..SmartResultSummary::default()
     };
     assert!(!sidebar.note_smart_query("repo", "other", Ok(summary("other", 3))));
     assert!(sidebar.smart_loading);

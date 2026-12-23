@@ -7,13 +7,16 @@
 
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, css, each, signal, widget};
-use nana_ui::runtime::{Activate, AlignSpec, LengthSpec, NodeStyle, SemanticColorRole, Stack};
+use nana_ui::runtime::{
+    Activate, AlignSpec, Chip, ChipDismissed, LengthSpec, NodeStyle, SemanticColorRole, Stack,
+};
 
-use super::super::ShellViewModel;
 use super::super::files::{FileContext, FilesMessage};
+use super::super::inspect::search::FilterList;
 use super::super::title_bar::TOGGLE_ROOM;
 use super::super::view_part_primary::RouteKey;
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
+use super::super::{InspectMessage, ShellMessage, ShellViewModel, kind_view};
 use super::bind::StyleField;
 use super::file_message;
 use super::style::{self, ButtonLook, Height, Inset};
@@ -37,6 +40,8 @@ pub(in crate::shell) struct HeaderSignals {
     /// 分类视图和智能文件夹的说明，空时不占位。
     subline: Signal<String>,
     crumbs: Signal<Vec<Crumb>>,
+    /// 筛选里的类型，各一枚能去掉的芯片。
+    kinds: Signal<Vec<(String, String)>>,
     toolbar: ToolbarSignals,
     /// 主区正显示文件列表。
     shown: Signal<bool>,
@@ -51,6 +56,7 @@ impl HeaderSignals {
         Self {
             subline: signal(subline(model, &ctx)),
             crumbs: signal(crumbs(model, &ctx)),
+            kinds: signal(kind_view::filter_kinds(model)),
             toolbar: ToolbarSignals::new(model, &ctx),
             shown: signal(shown(model)),
             indent: signal(indent(model)),
@@ -62,6 +68,8 @@ impl HeaderSignals {
         let ctx = FileContext::from_model(model);
         self.subline.try_set_if_changed(subline(model, &ctx));
         self.crumbs.try_set_if_changed(crumbs(model, &ctx));
+        self.kinds
+            .try_set_if_changed(kind_view::filter_kinds(model));
         self.toolbar.write(model, &ctx);
         self.shown.try_set_if_changed(shown(model));
         self.indent.try_set_if_changed(indent(model));
@@ -166,8 +174,29 @@ pub(in crate::shell) fn location(signals: HeaderSignals) -> AnyView {
         widget(style::small_muted(subline.get_untracked()).truncating())
             .prop::<String, HiddenWhenEmpty<fields::text::value>>(move || subline.get())
             .key("file-location-subline"),
+        each(signals.kinds, Clone::clone, kind_chip)
+            .horizontal(tiers::space_px(SpacingStep::Xs))
+            .css(css! { flex-shrink: 0; align-items: center; gap: theme(space-xs); })
+            .key("file-location-kinds"),
     ))
     .key("file-location")
+    .into_any()
+}
+
+/// 「类型：番剧」，点叉去掉这个条件。
+fn kind_chip((id, label): (String, String)) -> AnyView {
+    widget(
+        Chip::new(format!("类型：{label}"))
+            .dismissible(true)
+            .close_label(format!("不再只看{label}")),
+    )
+    .key(format!("file-location-kind-{}", style::key_part(&id)))
+    .on_cx(move |_, _: &ChipDismissed, cx| {
+        cx.dispatch_program_all(ShellMessage::Inspect(InspectMessage::ToggleFilter {
+            key: FilterList::Kinds,
+            value: id.clone(),
+        }));
+    })
     .into_any()
 }
 
@@ -224,6 +253,9 @@ fn virtual_title(model: &ShellViewModel) -> String {
 /// 虚拟视图的说明行：智能文件夹是查询结果的摘要（查回来以前为空），分类视图是条目说明。
 fn virtual_subline(model: &ShellViewModel, ctx: &FileContext) -> String {
     if model.workspace.panel == WorkspacePanel::SmartFolder {
+        if model.sidebar.filter_view().is_some() {
+            return kind_view::filter_subline(model);
+        }
         return model.sidebar.smart_summary();
     }
     let files = &model.files;

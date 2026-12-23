@@ -250,6 +250,15 @@ pub struct SmartFolderResultSnapshot {
     pub results: Vec<FileBrowserEntry>,
 }
 
+/// 按没有保存的条件查出的条目。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilteredEntriesSnapshot {
+    pub repo_id: String,
+    pub filter: SmartFolderFilter,
+    pub results: Vec<FileBrowserEntry>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SmartFolderMutationRequest {
@@ -406,6 +415,59 @@ pub struct PluginUiItem {
     /// 本地状态的名字和初值，模板里写 `state.名字`。`tile` 没有本地状态。
     #[serde(default)]
     pub state: serde_json::Map<String, serde_json::Value>,
+    /// `view` 里的 `AssetGrid` 怎么排。
+    #[serde(default)]
+    pub grid: Option<PluginUiGrid>,
+}
+
+/// `view` 里素材网格的排法。
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginUiGrid {
+    /// 没写时用用户自己选的布局。
+    #[serde(default)]
+    pub layout: Option<PluginUiLayout>,
+    /// 成组素材折成一张卡片。
+    #[serde(default = "enabled")]
+    pub fold: bool,
+    #[serde(default)]
+    pub only: Option<PluginUiGridScope>,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+impl Default for PluginUiGrid {
+    fn default() -> Self {
+        Self {
+            layout: None,
+            fold: true,
+            only: None,
+        }
+    }
+}
+
+/// 内容布局，和文件页布局菜单里的六种一样。
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginUiLayout {
+    Masonry,
+    Timeline,
+    Modular,
+    Adaptive,
+    Grid,
+    List,
+}
+
+/// 素材网格只列哪些。
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginUiGridScope {
+    /// 播过、还没播完。
+    InProgress,
+    /// 所在的组编号有缺。
+    Incomplete,
 }
 
 impl PluginUiItem {

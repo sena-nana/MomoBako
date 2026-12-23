@@ -197,7 +197,12 @@ impl SidebarView {
             nav: NavView {
                 locked,
                 shortcuts: [
-                    (counts.all, files && category == LibraryCategory::All),
+                    (
+                        counts.all,
+                        files && category == LibraryCategory::All
+                            || panel == WorkspacePanel::SmartFolder
+                                && sidebar.filter_view().is_some(),
+                    ),
                     (
                         counts.uncategorized,
                         files && category == LibraryCategory::Uncategorized,

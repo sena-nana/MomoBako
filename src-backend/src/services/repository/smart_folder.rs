@@ -226,25 +226,56 @@ pub(super) fn query_smart_folder(
         .cloned()
         .ok_or_else(|| format!("smart folder not found: {smart_folder_id}"))?;
     let inherited_filter = inherited_smart_folder_filter(&folders, &smart_folder);
-    let thumbnail_root = state.repository_thumbnail_root(&repo)?;
-    let asset_map = normalize_asset_thumbnail_map(
-        &connection,
-        &repo,
-        &thumbnail_root,
-        load_asset_path_map(&connection, repo_id).map_err(db_error)?,
-    )?;
-    let results = query_smart_folder_entries(
-        &connection,
-        &repo.summary,
-        &inherited_filter,
-        &asset_map,
-        &AssetKinds::load(state),
-    )
-    .map_err(db_error)?;
+    let results = filtered_entries(state, &repo, &connection, &inherited_filter)?;
     Ok(SmartFolderResultSnapshot {
         repo_id: repo_id.to_string(),
         smart_folder,
         inherited_filter,
         results,
     })
+}
+
+/// 按没有保存的条件查条目，和打开一个写着同样条件的智能文件夹结果一样。
+pub(super) fn query_entries(
+    state: &RepositoryState,
+    repo_id: &str,
+    filter: SmartFolderFilter,
+) -> Result<FilteredEntriesSnapshot, String> {
+    state.ensure_initialized()?;
+    let repo = state.load_repository_record(repo_id)?;
+    let connection = state.open_repository_connection(
+        &repo.summary.repo_id,
+        &repo.summary.path,
+        &repo.backend_record,
+    )?;
+    let filter = normalize_smart_folder_filter(filter);
+    let results = filtered_entries(state, &repo, &connection, &filter)?;
+    Ok(FilteredEntriesSnapshot {
+        repo_id: repo_id.to_string(),
+        filter,
+        results,
+    })
+}
+
+fn filtered_entries(
+    state: &RepositoryState,
+    repo: &RepositoryRecord,
+    connection: &Connection,
+    filter: &SmartFolderFilter,
+) -> Result<Vec<FileBrowserEntry>, String> {
+    let thumbnail_root = state.repository_thumbnail_root(repo)?;
+    let asset_map = normalize_asset_thumbnail_map(
+        connection,
+        repo,
+        &thumbnail_root,
+        load_asset_path_map(connection, &repo.summary.repo_id).map_err(db_error)?,
+    )?;
+    query_smart_folder_entries(
+        connection,
+        &repo.summary,
+        filter,
+        &asset_map,
+        &AssetKinds::load(state),
+    )
+    .map_err(db_error)
 }
