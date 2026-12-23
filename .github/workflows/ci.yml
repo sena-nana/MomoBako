@@ -103,6 +103,7 @@ jobs:
           -p momobako_parser_image
           -p momobako_parser_video
           -p momobako_service_archive_preview
+          -p momobako_service_provider_musicbrainz
 
   build-external-plugins:
     name: Build External Plugins and Nana package inputs

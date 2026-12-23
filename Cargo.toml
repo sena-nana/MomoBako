@@ -19,6 +19,7 @@ members = [
   "External/Plugins/service-downloader",
   "External/Plugins/service-provider-asmr-one",
   "External/Plugins/service-provider-dlsite",
+  "External/Plugins/service-provider-musicbrainz",
   "External/Plugins/source-eagle-library",
   "External/Plugins/source-netease-cloud-music",
 ]
