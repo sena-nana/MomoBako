@@ -117,7 +117,7 @@ describe("MomoBako 工具链", () => {
     expect(pluginsPkg.dependencies.esbuild).toBeUndefined();
   });
 
-  it("External/Plugins 的插件都是后端形态，不带前端代码", () => {
+  it("External/Plugins 的插件都是后端形态，界面只有 ui/ 里不带脚本的模板", () => {
     const root = resolve("External/Plugins");
     const pluginDirs = readdirSync(root, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && existsSync(join(root, entry.name, "manifest.json")))
@@ -134,7 +134,13 @@ describe("MomoBako 工具链", () => {
         const project = JSON.parse(read(`External/Plugins/${dir}/plugin.project.json`));
         expect(["cargo-native", "cargo-process", "manifest-only"], dir).toContain(project.build?.type);
       }
-      expect(javascriptSources(join(root, dir)), dir).toEqual([]);
+      const templates = join(root, dir, "ui");
+      const sources = javascriptSources(join(root, dir));
+      const isTemplate = (path: string) => path.startsWith(templates) && path.endsWith(".vue");
+      expect(sources.filter((path) => !isTemplate(path)), dir).toEqual([]);
+      for (const path of sources.filter(isTemplate)) {
+        expect(readFileSync(path, "utf8"), path).not.toContain("<script");
+      }
     }
   });
 
