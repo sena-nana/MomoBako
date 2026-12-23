@@ -893,5 +893,7 @@ fn folder_scope_keeps_case_and_hits_carry_covers() {
     assert_eq!(cover_of("Music/Live/a.mp3"), Some(generated));
     assert_eq!(cover_of("Music/b.mp3"), Some(custom));
     assert_eq!(cover_of("d.mp3"), None);
+    // Windows 上数据库还开着时删不掉目录。
+    drop(connection);
     fs::remove_dir_all(root).expect("cleanup");
 }
