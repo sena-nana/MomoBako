@@ -1,5 +1,6 @@
 {
   "pluginId": "momobako.metadata-provider",
+  "release": false,
   "build": {
     "type": "manifest-only",
     "sourceDir": "src",

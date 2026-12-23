@@ -24,9 +24,7 @@
     "useProvider",
     "writeCandidates"
   ],
-  "requires": [
-    "momobako.service.network-search"
-  ],
+  "requires": [],
   "optional": [],
   "hooks": [
     {

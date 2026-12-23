@@ -39,7 +39,6 @@
     "momobako.parser.audio",
     "momobako.parser.asmr-folder",
     "momobako.player.audio",
-    "momobako.service.network-search",
     "momobako.service.provider.dlsite",
     "momobako.service.provider.asmr-one"
   ],

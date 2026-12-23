@@ -29,8 +29,7 @@
   ],
   "requires": [],
   "optional": [
-    "momobako.parser.archive",
-    "momobako.service.network-search"
+    "momobako.parser.archive"
   ],
   "hooks": [
     {

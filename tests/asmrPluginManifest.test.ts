@@ -44,7 +44,6 @@ describe("ASMR plugin contracts", () => {
     expect(manifest.optional).toEqual(expect.arrayContaining([
       "momobako.parser.audio",
       "momobako.parser.asmr-folder",
-      "momobako.service.network-search",
       "momobako.service.provider.dlsite",
       "momobako.service.provider.asmr-one",
       "momobako.player.audio",
