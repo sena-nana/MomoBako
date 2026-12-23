@@ -24,17 +24,21 @@ pub const COMPILED_COMPONENT_IDS: &[&str] = &[
     "command-palette",
     "confirm-dialog",
     "context-menu",
+    "diagram-view",
     "dialog",
+    "diff",
     "dock",
     "dock-panel",
     "drawer",
     "dropdown",
+    "dynamic-form",
     "empty-state",
     "form-field",
     "gpu-texture-view",
     "gpu-view",
     "graph-canvas",
     "graph-minimap",
+    "host-surface",
     "hosted-textarea",
     "icon-button",
     "image-viewer",
@@ -46,6 +50,7 @@ pub const COMPILED_COMPONENT_IDS: &[&str] = &[
     "list-item",
     "native-markdown",
     "overlay-host",
+    "paint-script",
     "pane-chrome",
     "pane-tree",
     "popover",
@@ -69,8 +74,10 @@ pub const COMPILED_COMPONENT_IDS: &[&str] = &[
     "spinner",
     "split-pane",
     "status-badge",
+    "status-dot",
     "switch",
     "tabs",
+    "terminal",
     "text",
     "text-input",
     "textarea",
@@ -97,12 +104,12 @@ pub const UNCATALOGUED_PUBLIC_WIDGETS: &[&str] = &[
 mod tests {
     use std::collections::BTreeSet;
 
-    use nana_ui::components::{MediaTransportBar, MediaTransportEvent};
     use nana_ui::icons_tabler::{
         ARCHIVE, BOOKMARK, CLOCK, FILE, FOLDER, LIST, PLAYER_PAUSE, PLAYER_PLAY, SEARCH, SETTINGS,
         TAG, TRASH, VOLUME,
     };
-    use nana_ui::{Icon, VirtualListLayout, component_catalog};
+    use nana_ui::runtime::{MediaTransportBar, MediaTransportEvent, VirtualListLayout};
+    use nana_ui::{Icon, Icons, component_catalog};
 
     use super::{COMPILED_COMPONENT_IDS, UNCATALOGUED_PUBLIC_WIDGETS};
 
@@ -157,10 +164,10 @@ mod tests {
 
     #[test]
     fn product_icons_use_tabler_when_the_shell_catalog_has_no_alias() {
-        assert_eq!(Icon::parse_name("lucide-folder"), Some(Icon::Folder));
-        assert_eq!(Icon::parse_name("lucide-search"), Some(Icon::Search));
-        assert_eq!(Icon::parse_name("lucide-settings"), Some(Icon::Settings));
-        assert_eq!(Icon::parse_name("lucide-file"), Some(Icon::File));
+        assert_eq!(Icon::parse_name("lucide-folder"), Some(Icons::Folder));
+        assert_eq!(Icon::parse_name("lucide-search"), Some(Icons::Search));
+        assert_eq!(Icon::parse_name("lucide-settings"), Some(Icons::Settings));
+        assert_eq!(Icon::parse_name("lucide-file"), Some(Icons::File));
         assert!(Icon::parse_name("trash").is_none());
         assert!(Icon::parse_name("player-play").is_none());
         for (icon, name) in [

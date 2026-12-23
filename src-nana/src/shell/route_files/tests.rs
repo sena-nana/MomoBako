@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use nana_ui::runtime::{Entity, ScrollOffset, ScrollView, StableNodeId, component_descriptors};
+use nana_ui::runtime::{Entity, ScrollOffset, ScrollView, StableNodeId};
 use nana_ui::{FileDragInput, FileDragKind, HeadlessInput, InputModifiers, InputPayload};
 
 use crate::backend::services::repository::{
@@ -85,7 +85,7 @@ fn list_scroll(harness: &ShellHarness) -> Entity<ScrollView> {
         .world()
         .nodes_of_component(
             document.document(),
-            component_descriptors::SCROLL_VIEW.type_id,
+            crate::component_type::<nana_ui::runtime::ScrollView>(),
         )
         .find(|node| {
             context.assembly_path(*node).is_some_and(|path| {

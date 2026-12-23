@@ -728,12 +728,12 @@ fn lyric_line(
 /// 有时间的歌词行：居中、按淡法混字色，悬停和键盘焦点再亮一档。不铺按钮底，避免画成芯片。
 fn lyric_button(label: &str, mix: Option<f32>) -> Button {
     let mut button = Button::new(label);
-    button.style.foreground = Some(SemanticColorRole::Text);
-    button.style.background = None;
-    button.style.border = None;
-    button.style.radius = None;
-    button.style.control_height = None;
-    button.style.control_padding_x = None;
+    button.style.set_foreground(Some(SemanticColorRole::Text));
+    button.style.set_background(None);
+    button.style.set_border(None);
+    button.style.set_radius(None);
+    button.style.set_control_height(None);
+    button.style.set_control_padding_x(None);
     button.style.text_horizontal_alignment = TextHorizontalAlignment::Center;
     button.style.interaction.base.foreground_mix = lyric_mix(mix);
     button.style.interaction.hovered.foreground_mix = lyric_mix(Some(LYRIC_HOVER_MIX));

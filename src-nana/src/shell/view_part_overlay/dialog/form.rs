@@ -8,13 +8,12 @@
 
 use std::sync::Arc;
 
-use nana_ui::ControlSize;
 use nana_ui::runtime::view::{AnyView, IntoProp, IntoView, Signal, fields, widget};
 use nana_ui::runtime::{
     AlignSpec, FormField, LengthSpec, RadiusTier, Select, SelectChanged, SelectOption, Stack,
     TextArea, TextChanged, TextInput, TextSubmitted,
 };
-use nana_ui_core::{ControlHeight, SpacingStep};
+use nana_ui_core::{ControlHeight, ControlSize, SpacingStep};
 
 use super::MessageFn;
 use crate::shell::ShellMessage;
@@ -45,8 +44,10 @@ pub(crate) fn text_field(
     let mut input = TextInput::new(draft.get_untracked())
         .label(label)
         .secure(secure);
-    input.style.radius = Some(RadiusTier::Sm);
-    input.style.control_height = Some(ControlHeight::Exact(ControlSize::Medium));
+    input.style.set_radius(Some(RadiusTier::Sm));
+    input
+        .style
+        .set_control_height(Some(ControlHeight::Exact(ControlSize::Medium)));
     {
         let layout = Arc::make_mut(&mut input.style.layout);
         layout.width = Some(LengthSpec::Fill);
@@ -81,7 +82,7 @@ pub(crate) fn text_area_field(
         .label(label)
         .placeholder(placeholder)
         .height(rows * 20.0 + 14.0);
-    area.style.radius = Some(RadiusTier::Sm);
+    area.style.set_radius(Some(RadiusTier::Sm));
     {
         let layout = Arc::make_mut(&mut area.style.layout);
         layout.width = Some(LengthSpec::Fill);
@@ -110,8 +111,10 @@ pub(crate) fn select_field(
     let mut select = Select::new(value())
         .options(options(choices()))
         .label(label);
-    select.style.radius = Some(RadiusTier::Sm);
-    select.style.control_height = Some(ControlHeight::Exact(ControlSize::Medium));
+    select.style.set_radius(Some(RadiusTier::Sm));
+    select
+        .style
+        .set_control_height(Some(ControlHeight::Exact(ControlSize::Medium)));
     {
         let layout = Arc::make_mut(&mut select.style.layout);
         layout.width = Some(LengthSpec::Fill);

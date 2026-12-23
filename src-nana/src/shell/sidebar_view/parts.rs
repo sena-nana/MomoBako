@@ -9,8 +9,10 @@
 
 use std::sync::Arc;
 
+use nana_ui::Icon;
 use nana_ui::runtime::view::{
-    AnyView, El, FieldWrite, Implicit, IntoProp, IntoView, Signal, fields, widget,
+    AnyView, El, FieldWrite, Implicit, IntoProp, IntoView, SidebarRowSlotsElExt, Signal, fields,
+    widget,
 };
 use nana_ui::runtime::{
     Activate, AlignSpec, AnimatableProperty, IconButton, IconGlyph, InteractionStyle, LengthSpec,
@@ -18,14 +20,13 @@ use nana_ui::runtime::{
     SemanticColorRole, SemanticPaint, SidebarRow, SidebarRowIcon, SidebarRowState, Stack, Text,
     ViewContext,
 };
-use nana_ui::{ControlSize, Icon};
+use nana_ui_core::{
+    ControlSize, EasingRole, LineRole, MotionRole, SpacingRole, SpacingStep, SquareSize, TextWeight,
+};
 
 use crate::theme_map::disabled_paint;
 use crate::theme_map::tiers::DISABLED_OPACITY;
 use crate::theme_map::tiers::{self, Edge, Height, Square};
-use nana_ui_core::{
-    EasingRole, LineRole, MotionRole, SpacingRole, SpacingStep, SquareSize, TextWeight,
-};
 
 /// 分组标题高度。
 const GROUP_HEADER_HEIGHT: f32 = 24.0;
@@ -116,7 +117,7 @@ pub(crate) fn row_style(
         }
         crate::theme_map::control_font(layout, nana_ui_core::TypeRole::Body);
         crate::theme_map::control_weight(layout, TextWeight::Medium);
-        layout.white_space_nowrap = true;
+        layout.white_space = nana_ui_core::WhiteSpaceSpec::Nowrap;
         layout.text_overflow_ellipsis = true;
         layout.flex_grow = Some(0.0);
         layout.flex_shrink = Some(0.0);
@@ -124,8 +125,8 @@ pub(crate) fn row_style(
             layout.opacity = Some(DISABLED_OPACITY);
         }
     }
-    style.radius = Some(RadiusTier::Sm);
-    style.foreground = Some(SemanticColorRole::Text);
+    style.set_radius(Some(RadiusTier::Sm));
+    style.set_foreground(Some(SemanticColorRole::Text));
     let hover = SemanticPaint {
         background: Some(SemanticColorRole::Hover),
         foreground: Some(SemanticColorRole::Text),
@@ -400,9 +401,9 @@ pub(crate) fn icon_button_style(
         layout.flex_grow = Some(0.0);
         layout.flex_shrink = Some(0.0);
     }
-    style.radius = Some(radius);
-    style.foreground = Some(foreground);
-    style.background = background;
+    style.set_radius(Some(radius));
+    style.set_foreground(Some(foreground));
+    style.set_background(background);
     style.interaction = InteractionStyle {
         hovered: hover_paint(),
         pressed: hover_paint(),
@@ -553,8 +554,8 @@ fn footer_trigger_style(look: FooterLook) -> NodeStyle {
         None,
     );
     let (foreground, background, hover) = footer_paint(look);
-    style.foreground = Some(foreground);
-    style.background = background;
+    style.set_foreground(Some(foreground));
+    style.set_background(background);
     style.interaction.hovered = hover;
     style.interaction.pressed = hover;
     style
@@ -618,8 +619,8 @@ impl FieldWrite<IconButton, FooterLook> for FooterPaint {
 
     fn write(target: &mut IconButton, look: FooterLook) {
         let (foreground, background, hover) = footer_paint(look);
-        target.style.foreground = Some(foreground);
-        target.style.background = background;
+        target.style.set_foreground(Some(foreground));
+        target.style.set_background(background);
         target.style.interaction.hovered = hover;
         target.style.interaction.pressed = hover;
     }
@@ -627,8 +628,8 @@ impl FieldWrite<IconButton, FooterLook> for FooterPaint {
     fn differs(target: &IconButton, look: &FooterLook) -> bool {
         let (foreground, background, hover) = footer_paint(*look);
         let style = &target.style;
-        style.foreground != Some(foreground)
-            || style.background != background
+        style.foreground_role() != Some(foreground)
+            || style.background_role() != background
             || style.interaction.hovered != hover
             || style.interaction.pressed != hover
     }

@@ -31,7 +31,7 @@ fn input_paths(model: &ShellViewModel) -> Vec<String> {
         .world()
         .nodes_of_component(
             document_id,
-            nana_ui::runtime::component_descriptors::TEXT_INPUT.type_id,
+            crate::component_type::<nana_ui::runtime::TextInput>(),
         )
         .map(|node| {
             context
@@ -179,7 +179,7 @@ fn scroll_keys(model: &ShellViewModel) -> (String, String) {
         .world()
         .nodes_of_component(
             document_id,
-            nana_ui::runtime::component_descriptors::SCROLL_VIEW.type_id,
+            crate::component_type::<nana_ui::runtime::ScrollView>(),
         )
         .filter_map(|node| context.assembly_path(node))
         .filter_map(|path| path.rsplit('/').next().map(str::to_string))

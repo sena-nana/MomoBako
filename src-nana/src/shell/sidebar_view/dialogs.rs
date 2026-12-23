@@ -256,16 +256,16 @@ fn option_card(
         layout.height = None;
         layout.min_height = None;
         tiers::padding(layout, &Edge::Y, SpacingStep::Xxl);
-        layout.white_space_nowrap = false;
+        layout.white_space = nana_ui_core::WhiteSpaceSpec::Normal;
         layout.text_overflow_ellipsis = false;
         if danger {
             tiers::border(layout, 1);
         }
     }
-    style.radius = Some(RadiusTier::Xl);
-    style.background = Some(SemanticColorRole::Background);
+    style.set_radius(Some(RadiusTier::Xl));
+    style.set_background(Some(SemanticColorRole::Background));
     if danger {
-        style.border = Some(SemanticColorRole::DangerSoftHover);
+        style.set_border(Some(SemanticColorRole::DangerSoftHover));
         style.interaction.hovered.background = Some(SemanticColorRole::DangerSoftHover);
         style.interaction.pressed.background = Some(SemanticColorRole::DangerSoftPressed);
     }

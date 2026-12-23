@@ -395,7 +395,7 @@ fn scroll_sentinel_near(
     let Some(scroll) = world
         .nodes_of_component(
             document,
-            nana_ui::runtime::component_descriptors::SCROLL_VIEW.type_id,
+            crate::component_type::<nana_ui::runtime::ScrollView>(),
         )
         .find(|node| {
             assembly(*node).is_some_and(|path| {
@@ -443,7 +443,8 @@ fn section(
 /// 文件夹组和文件组之间的分隔线：NanaUI 的 `Divider`，`--border-strong` 色，上下各 `Xxs`。
 fn divider() -> AnyView {
     let mut line = Divider::horizontal();
-    line.style.background = Some(SemanticColorRole::BorderStrong);
+    line.style
+        .set_background(Some(SemanticColorRole::BorderStrong));
     let layout = Arc::make_mut(&mut line.style.layout);
     tiers::margin(layout, &Edge::Y, SpacingStep::Xxs);
     widget(line).key("file-list-divider").into_any()

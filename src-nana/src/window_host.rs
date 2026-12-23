@@ -3,7 +3,7 @@
 //! 计时器（预取、悬停展开、仓库操作行）不要帧：每个回调开头拨钟，到点由 NanaUI 的 `wake` 叫醒触发；
 //! 进度条填充、播放这些动效按帧推进。两条时间线见 `frame_clock.rs`。
 
-use nana_ui::runtime::{Entity, Workspace, component_descriptors};
+use nana_ui::runtime::{Entity, Workspace};
 use nana_ui::{
     ApplicationWindow, InputPayload, KeyState, RegionId, RuntimeProgramContext,
     RuntimeProgramUpdate,
@@ -250,7 +250,10 @@ fn sync_sidebar_resize(shell: &mut ShellViewModel, document: &nana_ui::runtime::
     // 主区独占时工作区停放在树外，它的区域尺寸不是侧栏宽度；资源区收着或正在收起展开时也不是。
     let Some(node) = context
         .world()
-        .nodes_of_component(document_id, component_descriptors::WORKSPACE.type_id)
+        .nodes_of_component(
+            document_id,
+            crate::component_type::<nana_ui::runtime::Workspace>(),
+        )
         .find(|node| context.world().is_mounted(*node))
     else {
         return;

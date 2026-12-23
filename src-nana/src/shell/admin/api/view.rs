@@ -400,10 +400,11 @@ fn native_select(select: Select) -> Select {
     let mut select = select;
     select.style.interaction.base.background_mix = Some(SemanticColorMix::role(Role::Subtle));
     select.style.interaction.base.border_mix = Some(SemanticColorMix::role(Role::BorderStrong));
+    style::select_focus_fill(&mut select.style, SemanticColorMix::role(Role::Subtle));
     let layout = Arc::make_mut(&mut select.style.layout);
     layout.width = Some(LengthSpec::Fill);
     layout.min_width = Some(LengthSpec::Px(0.0));
-    style::control_height(layout, ControlSize::Medium, true);
+    style::select_height(layout, ControlSize::Medium);
     select
 }
 
@@ -595,8 +596,8 @@ fn request_column(signals: PlaygroundSignals) -> AnyView {
     );
     // 勾选框带自己的标签，标签就是读屏名称；字号、字重和弱色跟别的字段标题一致。
     let mut checkbox = Checkbox::new("Authorization: Bearer token", initial.include_auth);
-    checkbox.style.control_height = None;
-    checkbox.style.foreground = Some(Role::Muted);
+    checkbox.style.set_control_height(None);
+    checkbox.style.set_foreground(Some(Role::Muted));
     {
         let layout = Arc::make_mut(&mut checkbox.style.layout);
         crate::theme_map::control_font(layout, TypeRole::Meta);
@@ -682,7 +683,7 @@ fn code_area_style(min_height: f32) -> nana_ui::runtime::NodeStyle {
     let layout = Arc::make_mut(&mut node.layout);
     layout.min_height = Some(LengthSpec::Px(min_height));
     layout.flex_grow = Some(1.0);
-    layout.white_space_nowrap = false;
+    layout.white_space = nana_ui_core::WhiteSpaceSpec::Normal;
     layout.text_ext.font_family = Some(style::MONO_FAMILY.into());
     tiers::line_ratio(layout, TypeRole::Body, 1.5);
     tiers::padding(layout, &Edge::Y, SpacingStep::Lg);

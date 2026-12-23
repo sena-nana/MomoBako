@@ -8,9 +8,9 @@
 use super::AudioCardFace;
 use crate::shell::ShellViewModel;
 use crate::shell::view_harness::ShellHarness;
+use nana_ui::runtime::scene_contract::ComponentElevation;
 use nana_ui::runtime::{
-    ComponentElevation, GradientShape, LayoutBox, PaintOp, PaintRecording, PaintState, Painter,
-    ResolvedPaint,
+    GradientShape, LayoutBox, PaintOp, PaintRecording, PaintState, Painter, ResolvedPaint,
 };
 use nana_ui::theme::EffectTokens;
 use nana_ui_core::{
@@ -30,17 +30,21 @@ fn audio_card_draws_its_glow_and_shadow() {
         "落影写在自绘里，不和样式阴影叠成两层"
     );
     assert_eq!(
-        style.background,
+        style.background_role(),
         Some(SemanticColorRole::Surface),
         "底色仍是 bg-elev"
     );
-    assert_eq!(style.border, Some(SemanticColorRole::BorderSoft));
+    assert_eq!(style.border_role(), Some(SemanticColorRole::BorderSoft));
     assert_eq!(
         style.layout.border_width,
         Some(1.0),
         "浅光按这 1px 边框往里收"
     );
-    assert_eq!(style.radius, Some(RadiusTier::Xl), "落影跟着卡片的 xl 圆角");
+    assert_eq!(
+        style.radius_tier(),
+        Some(RadiusTier::Xl),
+        "落影跟着卡片的 xl 圆角"
+    );
     let painter = style.painter.as_ref().expect("卡片自绘").painter();
     let size = [800.0, 240.0];
     for (theme, mode) in [
@@ -193,15 +197,7 @@ struct Glow {
 }
 
 /// 落影、它的外框和圆角，以及浅光。落影在内建底色之前，浅光在底色之后。
-fn layers(
-    ops: &[PaintOp],
-    theme: &str,
-) -> (
-    nana_ui::runtime::ComponentElevation,
-    LayoutBox,
-    [f32; 4],
-    Glow,
-) {
+fn layers(ops: &[PaintOp], theme: &str) -> (ComponentElevation, LayoutBox, [f32; 4], Glow) {
     let shadow_at = ops
         .iter()
         .position(|op| {
@@ -272,7 +268,7 @@ fn record_paint(painter: &dyn Painter, mode: ThemeAppearance, size: [f32; 2]) ->
         nana_ui::theme::ThemeAppearance::Dark
     };
     let theme = nana_ui::theme::builtin_theme_arc(appearance);
-    PaintRecording::record(painter, theme.as_ref(), size, PaintState::default())
+    nana_ui::runtime::record_paint(painter, theme.as_ref(), size, PaintState::default())
 }
 
 fn mount() -> ShellHarness {

@@ -633,7 +633,9 @@ fn palette_slot(colors: &[String]) -> AnyView {
                     SemanticColorRole::BorderSoft,
                 )
                 .radius(RadiusTier::Full)
-                .with_layout(move |layout| layout.background = Some(rgba)),
+                .with_layout(move |layout| {
+                    layout.paint_colors.background = Some(nana_ui_core::PaintColor::srgb(rgba))
+                }),
             )
             .key(format!(
                 "inspect-palette-{index}-{}",
@@ -699,8 +701,8 @@ fn stats(
         tiers::padding(layout, &Edge::ALL, SpacingStep::Xxxl);
     });
     let mut style = card.style.clone();
-    style.background = Some(SemanticColorRole::Background);
-    style.radius = Some(RadiusTier::Xl);
+    style.set_background(Some(SemanticColorRole::Background));
+    style.set_radius(Some(RadiusTier::Xl));
     widget(card.style(style))
         .children((rows,))
         .key(format!("preview-stats-{scope}"))
@@ -728,7 +730,9 @@ fn action_button(label: &str, icon: Icon, icon_size: f32, height: ActionHeight) 
     button.style.interaction.disabled =
         disabled_paint(SemanticColorRole::Text, SemanticColorRole::Surface);
     if let ActionHeight::Control(size) = height {
-        button.style.control_height = Some(ControlHeight::Exact(size));
+        button
+            .style
+            .set_control_height(Some(ControlHeight::Exact(size)));
     }
     let layout = std::sync::Arc::make_mut(&mut button.style.layout);
     match height {

@@ -15,8 +15,9 @@ use std::sync::Arc;
 
 use nana_ui::icons_tabler::{ALERT_CIRCLE, INFO_CIRCLE};
 use nana_ui::runtime::view::{
-    AnyView, El, GroupRow, IntoProp, IntoView, SettingsGroupView, Signal, callout, each, fields,
-    group_row_on_line, labeled_value, segmented, settings_group, settings_row, widget,
+    AnyView, El, GroupRow, IntoProp, IntoView, SettingsGroupView, SettingsRowElExt, Signal,
+    callout, each, fields, group_row_on_line, labeled_value, segmented, settings_group,
+    settings_row, widget,
 };
 use nana_ui::runtime::{
     Activate, LengthSpec, RangeField, RangeInput, SegmentedOption, SegmentedOptionChosen, Select,

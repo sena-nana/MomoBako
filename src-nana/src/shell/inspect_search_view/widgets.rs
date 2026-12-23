@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use nana_ui::icons_tabler::X;
-use nana_ui::runtime::view::{El, IntoProp, fields, widget};
+use nana_ui::runtime::view::{El, InlinePieces, IntoProp, fields, inline_pieces, widget};
 use nana_ui::runtime::{
     AlignSpec, Button, Chip, Divider, IconButton, LengthSpec, NodePainter, NodeStyle,
     SemanticColorRole, SemanticPaint, Stack, Text, TextHorizontalAlignment, TextInput,
@@ -58,7 +58,7 @@ pub(crate) fn label(
     let mut node =
         crate::theme_map::typed_text(Text::new(content.into()), size, weight).color(role);
     node.style.text_horizontal_alignment = TextHorizontalAlignment::Start;
-    let role = node.style.type_role;
+    let role = node.style.type_role_step();
     let layout = Arc::make_mut(&mut node.style.layout);
     match role {
         // 行高按字号档的倍数写，主题换字阶时一起变。
@@ -79,7 +79,7 @@ pub(crate) fn wrapping_label(
     let layout = Arc::make_mut(&mut node.style.layout);
     layout.width = Some(LengthSpec::Fill);
     layout.min_width = Some(LengthSpec::Px(0.0));
-    layout.white_space_nowrap = false;
+    layout.white_space = nana_ui_core::WhiteSpaceSpec::Normal;
     layout.text_ext.line_break = Some(nana_ui_core::LineBreakSpec::Anywhere);
     layout.text_ext.overflow_wrap = Some(nana_ui_core::OverflowWrapSpec::Anywhere);
     node
@@ -143,22 +143,33 @@ pub(crate) fn stat(
     .key(key)
 }
 
-/// 筛选芯片：NanaUI 的 `Chip`，选中态由调用方绑 `selected`。颜色芯片在左内边距里多留色块和间距的
-/// 位置，色块由 [`SwatchChipPainter`] 画在芯片自己的外观上面。
+/// 筛选芯片：NanaUI 的 `Chip`，选中态由调用方绑 `selected`。颜色芯片的内容另用
+/// [`swatch_label`] 在文字前留位，色块由 [`SwatchChipPainter`] 画在芯片自己的外观上面。
 pub(crate) fn chip(content: &str, swatch: Option<SwatchColor>) -> Chip {
     let mut chip = Chip::new(content);
     if let Some(color) = swatch {
+        chip.accessible_name = Some(content.into());
         chip.style.painter = Some(NodePainter::new(SwatchChipPainter { color }));
-        // 左内边距：小号控件内边距 + 色块 + 一档间距，三段都跟着主题。
-        Arc::make_mut(&mut chip.style.layout).theme.padding_left = Some(ThemeExpr {
-            constant: super::paint::SWATCH_SIZE,
-            terms: vec![
-                (ThemeToken::ControlPadding(ControlPadding::Compact), 1.0),
-                (ThemeToken::Space(CHIP_GAP), 1.0),
-            ],
-        });
     }
     chip
+}
+
+/// 带色块的芯片的内容：文字前面留出色块加一档间距的宽，色块由 [`SwatchChipPainter`] 画在这里。
+/// `Chip` 的左右内边距由 NanaUI 定死，留位只能放进内容里。
+pub(crate) fn swatch_label(content: &str) -> InlinePieces {
+    let room = Stack::row(0.0).with_layout(|layout| {
+        layout.width = Some(LengthSpec::Px(
+            super::paint::SWATCH_SIZE + tiers::space_px(CHIP_GAP),
+        ));
+        layout.theme.width = Some(ThemeExpr {
+            constant: super::paint::SWATCH_SIZE,
+            terms: vec![(ThemeToken::Space(CHIP_GAP), 1.0)],
+        });
+        layout.height = Some(LengthSpec::Px(super::paint::SWATCH_SIZE));
+    });
+    inline_pieces()
+        .child(widget(room))
+        .text(content.to_string())
 }
 
 /// 筛选栏按钮：小号控件高、左右取标准控件内边距档的透明按钮，按钮正文档字号、中等字重、正文色。
@@ -167,16 +178,16 @@ pub(crate) fn chip(content: &str, swatch: Option<SwatchColor>) -> Chip {
 pub(crate) fn bar_button(content: &str, disabled: bool) -> Button {
     let button = Button::new(content).disabled(disabled);
     let mut style = button.style.clone();
+    clear_control_metrics(&mut style);
     {
         let layout = Arc::make_mut(&mut style.layout);
         fixed_height(layout, BAR_BUTTON_HEIGHT);
         control_inset(layout);
         control_line(layout);
     }
-    clear_control_metrics(&mut style);
-    style.control_height = Some(ControlHeight::Exact(BAR_BUTTON_SIZE));
-    style.control_padding_x = Some(ControlPadding::Standard);
-    style.radius = Some(RadiusTier::Sm);
+    style.set_control_height(Some(ControlHeight::Exact(BAR_BUTTON_SIZE)));
+    style.set_control_padding_x(Some(ControlPadding::Standard));
+    style.set_radius(Some(RadiusTier::Sm));
     ghost_paint(&mut style);
     style.interaction.disabled = SemanticPaint {
         foreground_mix: Some(SemanticColorMix::new(
@@ -202,9 +213,9 @@ pub(crate) fn close_button(name: &str) -> IconButton {
         layout.flex_grow = Some(0.0);
         layout.flex_shrink = Some(0.0);
     }
-    style.control_padding_x = None;
-    style.control_height = Some(ControlHeight::Exact(BAR_BUTTON_SIZE));
-    style.radius = Some(RadiusTier::Sm);
+    style.set_control_padding_x(None);
+    style.set_control_height(Some(ControlHeight::Exact(BAR_BUTTON_SIZE)));
+    style.set_radius(Some(RadiusTier::Sm));
     ghost_paint(&mut style);
     button.style(style)
 }
@@ -216,9 +227,9 @@ fn control_inset(layout: &mut nana_ui_core::LayoutStyle) {
 
 /// 透明底、正文色，悬停 `--bg-hover`、按下 `--bg-active`。
 fn ghost_paint(style: &mut NodeStyle) {
-    style.foreground = Some(SemanticColorRole::Text);
-    style.background = None;
-    style.border = None;
+    style.set_foreground(Some(SemanticColorRole::Text));
+    style.set_background(None);
+    style.set_border(None);
     style.interaction.hovered = SemanticPaint {
         foreground: Some(SemanticColorRole::Text),
         background: Some(SemanticColorRole::Hover),
@@ -267,6 +278,7 @@ pub(crate) fn pill_input(
         .placeholder(placeholder.to_string())
         .label(name.to_string());
     let mut style = input.style.clone();
+    clear_control_metrics(&mut style);
     {
         let layout = Arc::make_mut(&mut style.layout);
         layout.height = Some(LengthSpec::Px(PILL_INNER_HEIGHT));
@@ -293,10 +305,9 @@ pub(crate) fn pill_input(
             }
         }
     }
-    clear_control_metrics(&mut style);
-    style.background = None;
-    style.border = None;
-    style.radius = None;
+    style.set_background(None);
+    style.set_border(None);
+    style.set_radius(None);
     style.interaction.hovered = SemanticPaint::default();
     style.interaction.focused = SemanticPaint::default();
     style.interaction.disabled = SemanticPaint::default();
@@ -313,6 +324,7 @@ pub(crate) fn pill_divider() -> Divider {
 pub(crate) fn pill_button(content: &str, disabled: bool) -> Button {
     let button = Button::new(content).disabled(disabled);
     let mut style = button.style.clone();
+    clear_control_metrics(&mut style);
     {
         let layout = Arc::make_mut(&mut style.layout);
         fixed_height(layout, PILL_INNER_HEIGHT);
@@ -323,14 +335,18 @@ pub(crate) fn pill_button(content: &str, disabled: bool) -> Button {
         layout.flex_grow = Some(0.0);
         layout.flex_shrink = Some(0.0);
     }
-    clear_control_metrics(&mut style);
-    style.control_padding_x = Some(ControlPadding::Standard);
+    style.set_control_padding_x(Some(ControlPadding::Standard));
     // 右端两个角跟着胶囊的全圆角，左端是直角。
-    style.corner_radii = Some([None, Some(RadiusTier::Full), Some(RadiusTier::Full), None]);
-    style.foreground = Some(SemanticColorRole::Muted);
-    style.background = Some(SemanticColorRole::Subtle);
-    style.border = None;
-    style.radius = None;
+    style.set_corner_radii(Some([
+        None,
+        Some(RadiusTier::Full),
+        Some(RadiusTier::Full),
+        None,
+    ]));
+    style.set_foreground(Some(SemanticColorRole::Muted));
+    style.set_background(Some(SemanticColorRole::Subtle));
+    style.set_border(None);
+    style.set_radius(None);
     let accent = SemanticPaint {
         foreground: Some(SemanticColorRole::Accent),
         background: Some(SemanticColorRole::AccentSoft),
@@ -365,9 +381,10 @@ fn fixed_height(layout: &mut nana_ui_core::LayoutStyle, height: f32) {
     layout.text_overflow_ellipsis = false;
 }
 
-/// 换成手写尺寸后，不再让控件尺寸档位改写高度和左右内边距。
+/// 换成手写尺寸时，不再让控件尺寸档位改写高度和左右内边距。
+/// 档位和主题表达式存在同一处，要先清档位再写自己的尺寸，反过来会把刚写的控件档一起清掉。
 fn clear_control_metrics(style: &mut NodeStyle) {
-    style.control_height = None;
-    style.control_padding_x = None;
-    style.control_padding_y = None;
+    style.set_control_height(None);
+    style.set_control_padding_x(None);
+    style.set_control_padding_y(None);
 }

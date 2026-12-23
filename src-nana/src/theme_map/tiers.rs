@@ -326,6 +326,13 @@ pub fn control_height(layout: &mut LayoutStyle, size: ControlSize, exact: bool) 
     }
 }
 
+/// 下拉框定高取主题的控件档，并压住最小高。`Select` 见到写了像素的高就当成调用方自己量的盒子，把档位清掉，
+/// 所以高只挂档位、不写像素。
+pub fn select_height(layout: &mut LayoutStyle, size: ControlSize) {
+    control_height(layout, size, true);
+    layout.height = None;
+}
+
 /// 控件宽度取主题的控件档：宽和最小宽都是这一档的控件高（例如和中号控件一样宽的关闭钮）。
 pub fn control_width(layout: &mut LayoutStyle, size: ControlSize) {
     let px = Some(LengthSpec::Px(control_px(size)));
@@ -407,17 +414,18 @@ impl Square {
 /// 给节点定方形边长。档位交给 NanaUI 的 `square`：按装上的度量写最小宽高，宽高不写（写了的轴不跟方块档），
 /// 内容比方块小时盒子就是方块；像素边长照写宽高和最小宽高。
 pub fn square(style: &mut NodeStyle, square: Square) {
-    let layout = Arc::make_mut(&mut style.layout);
     match square {
         Square::Tier(size) => {
-            style.square = Some(size);
+            style.set_square(Some(size));
+            let layout = Arc::make_mut(&mut style.layout);
             layout.width = None;
             layout.height = None;
             layout.min_width = None;
             layout.min_height = None;
         }
         Square::Px(px) => {
-            style.square = None;
+            style.set_square(None);
+            let layout = Arc::make_mut(&mut style.layout);
             let edge = Some(LengthSpec::Px(px));
             layout.width = edge;
             layout.height = edge;
@@ -601,7 +609,7 @@ mod tests {
         square(&mut style, Square::Px(26.0));
         assert_eq!(style.layout.width, Some(LengthSpec::Px(26.0)));
         square(&mut style, Square::Tier(SquareSize::IconButton));
-        assert_eq!(style.square, Some(SquareSize::IconButton));
+        assert_eq!(style.square_size(), Some(SquareSize::IconButton));
         assert_eq!(style.layout.width, None);
         assert_eq!(style.layout.min_height, None);
         assert_eq!(Square::Tier(SquareSize::IconButton).px(), 22.0);

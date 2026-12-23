@@ -14,7 +14,10 @@
 //! NanaUI 的危险口气，标题前有图标的放进标题图标槽；遮罩、分隔线、内边距、距顶 12vh、卡片圆角
 //! 和开合动效由主题配方决定（`appearance.rs`）。
 
-use nana_ui_core::SpacingStep;
+use nana_ui_core::{
+    ControlHeight, ControlPadding, ControlSize, DialogClosePolicy, DialogSize, SpacingStep,
+    TextWeight,
+};
 use std::sync::Arc;
 
 use nana_ui::icons_tabler::{ALERT_CIRCLE, X};
@@ -27,8 +30,7 @@ use nana_ui::runtime::{
     DialogCloseRequested, IconButton, IconGlyph, LengthSpec, ListItem, NodeStyle, OverlayHost,
     PositionSpec, RadiusTier, SemanticColorRole, Stack, StatusTone, Text,
 };
-use nana_ui::{ButtonKind, ControlSize, Icon};
-use nana_ui_core::{ControlHeight, ControlPadding, DialogClosePolicy, DialogSize, TextWeight};
+use nana_ui::{ButtonKind, Icon};
 
 use super::session::{OverlaySession, register};
 use crate::shell::ShellMessage;
@@ -303,8 +305,8 @@ fn close_affordance(busy: BusyFn) -> AnyView {
     let mut button = IconButton::new(X, "关闭")
         .size(ControlSize::Small)
         .colors_from_style();
-    button.style.radius = Some(RadiusTier::Sm);
-    button.style.foreground = Some(SemanticColorRole::Faint);
+    button.style.set_radius(Some(RadiusTier::Sm));
+    button.style.set_foreground(Some(SemanticColorRole::Faint));
     button.style.interaction.disabled =
         crate::theme_map::disabled_paint(SemanticColorRole::Faint, SemanticColorRole::Surface);
     widget(button)
@@ -371,8 +373,12 @@ fn button_view(
     key: &'static str,
 ) -> El<Button> {
     let mut button = Button::new("").kind(kind);
-    button.style.control_height = Some(ControlHeight::Exact(ControlSize::Medium));
-    button.style.control_padding_x = Some(ControlPadding::Standard);
+    button
+        .style
+        .set_control_height(Some(ControlHeight::Exact(ControlSize::Medium)));
+    button
+        .style
+        .set_control_padding_x(Some(ControlPadding::Standard));
     {
         let layout = Arc::make_mut(&mut button.style.layout);
         layout.flex_grow = Some(0.0);

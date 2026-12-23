@@ -419,7 +419,10 @@ fn session_flow(plugin_id: &str, source: Signal<Option<SourceAuthView>>) -> AnyV
         .grow(0.0)
         .shrink(0.0)
         .radius(RadiusTier::Sm)
-        .with_layout(|layout| layout.background = Some([1.0, 1.0, 1.0, 1.0]));
+        .with_layout(|layout| {
+            layout.paint_colors.background =
+                Some(nana_ui_core::PaintColor::srgb([1.0, 1.0, 1.0, 1.0]))
+        });
     let image = widget(frame)
         .prop::<Option<String>, QrImage>(session_value(source, |session| session.qr_image.clone()))
         .visible(session_value(source, |session| {

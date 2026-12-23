@@ -11,7 +11,8 @@
 use std::sync::Arc;
 
 use nana_ui::runtime::view::{
-    AnyView, IntoView, Item, Store, StoreList, StorePath, fields, settings_row, widget,
+    AnyView, IntoView, Item, SettingsRowElExt, Store, StoreList, StorePath, fields, settings_row,
+    widget,
 };
 use nana_ui::runtime::{
     Activate, FocusWithinChanged, LengthSpec, Select, SelectChanged, SelectOption, Switch,
@@ -202,7 +203,7 @@ fn control(item: FieldItem, row: &FieldRowView, fkey: &str) -> AnyView {
                 let layout = Arc::make_mut(&mut select.style.layout);
                 layout.width = Some(LengthSpec::Fill);
                 layout.min_width = Some(LengthSpec::Px(0.0));
-                style::control_height(layout, ControlSize::Medium, true);
+                style::select_height(layout, ControlSize::Medium);
             }
             widget(select)
                 .prop::<Vec<SelectOption>, fields::select::options>(move || {
@@ -232,7 +233,7 @@ fn control(item: FieldItem, row: &FieldRowView, fkey: &str) -> AnyView {
             {
                 let layout = Arc::make_mut(&mut area.style.layout);
                 layout.min_height = Some(LengthSpec::Px(92.0));
-                layout.white_space_nowrap = false;
+                layout.white_space = nana_ui_core::WhiteSpaceSpec::Normal;
                 layout.text_ext.font_family = Some(style::MONO_FAMILY.into());
                 tiers::padding(layout, &Edge::Y, SpacingStep::Lg);
             }

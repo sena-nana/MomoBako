@@ -27,7 +27,7 @@ pub fn copy_text(text: &str) -> bool {
     }
     #[cfg(not(test))]
     {
-        let clipboard = nana_ui_platform::default_shared_clipboard();
+        let clipboard = nana_ui::native_shared_clipboard();
         match nana_ui_platform::write_shared_clipboard(&clipboard, text) {
             Ok(()) => true,
             Err(error) => {
@@ -46,7 +46,7 @@ pub fn read_clipboard_text() -> Option<String> {
     }
     #[cfg(not(test))]
     {
-        let clipboard = nana_ui_platform::default_shared_clipboard();
+        let clipboard = nana_ui::native_shared_clipboard();
         match nana_ui_platform::read_shared_clipboard(&clipboard) {
             Ok(text) => text,
             Err(error) => {

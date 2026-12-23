@@ -282,7 +282,7 @@ pub(super) fn hud_chip(label: &str, key: &'static str) -> AnyView {
                 SemanticColorRole::Surface,
                 0.88,
             ));
-        style.background = None;
+        style.set_background(None);
         frame.style(style)
     } else {
         frame.surface(SemanticColorRole::Surface)

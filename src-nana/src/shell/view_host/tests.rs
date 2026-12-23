@@ -381,7 +381,6 @@ fn every_mount_shapes_text_in_simplified_chinese() {
 
 #[test]
 fn mount_shell_tells_live_documents_apart() {
-    use nana_ui::runtime::component_descriptors::APP_SHELL;
     let model = scene("live-files-plain");
     let mut first = crate::acceptance_document_for_model(model.clone()).expect("第一份文档");
     let second = crate::acceptance_document_for_model(model.clone()).expect("第二份文档");
@@ -414,7 +413,10 @@ fn mount_shell_tells_live_documents_apart() {
         document
             .context()
             .world()
-            .nodes_of_component(document.document(), APP_SHELL.type_id)
+            .nodes_of_component(
+                document.document(),
+                crate::component_type::<nana_ui::runtime::AppShell>(),
+            )
             .count()
     };
     assert_eq!(query(&first), "封面");
@@ -518,13 +520,12 @@ fn size_feedback_settles_in_every_scene() {
 
 /// 挂着的工作区的布局盒高度：AppShell 给 body 的补丁在时，是窗口高度减去标题栏。
 fn workspace_height(harness: &ShellHarness) -> Option<f32> {
-    use nana_ui::runtime::component_descriptors;
     let document = harness.document();
     let world = document.context().world();
     let node = world
         .nodes_of_component(
             document.document(),
-            component_descriptors::WORKSPACE.type_id,
+            crate::component_type::<nana_ui::runtime::Workspace>(),
         )
         .find(|node| world.is_mounted(*node))?;
     world.layout_box(node).map(|bounds| bounds.height)
@@ -533,14 +534,14 @@ fn workspace_height(harness: &ShellHarness) -> Option<f32> {
 /// 工作区资源区这一刻的宽度和有没有在过渡。工作区停放在树外时为 `None`。
 fn resources(harness: &ShellHarness) -> Option<(f32, bool)> {
     use nana_ui::RegionId;
-    use nana_ui::runtime::{Entity, Workspace, component_descriptors};
+    use nana_ui::runtime::{Entity, Workspace};
     let document = harness.document();
     let context = document.context();
     let node = context
         .world()
         .nodes_of_component(
             document.document(),
-            component_descriptors::WORKSPACE.type_id,
+            crate::component_type::<nana_ui::runtime::Workspace>(),
         )
         .find(|node| context.world().is_mounted(*node))?;
     context

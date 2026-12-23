@@ -28,10 +28,10 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nana_ui::RegionId;
-use nana_ui::runtime::view::{detached, entity_ref, node_ref, widget, with_refs};
+use nana_ui::runtime::view::{AppShellElExt, detached, entity_ref, node_ref, widget, with_refs};
 use nana_ui::runtime::{
     AppContext, AppShell, Entity, FrameworkError, LanguageTag, LengthSpec, RuntimeDocument,
-    StableNodeId, Text, Thumbnail, Workspace, WorkspaceRegionSlot, component_descriptors,
+    StableNodeId, Text, Thumbnail, Workspace, WorkspaceRegionSlot,
 };
 
 use super::ShellViewModel;
@@ -467,7 +467,7 @@ impl ShellView {
         let mut mounted = HashSet::new();
         for node in context.world().nodes_of_component(
             document.document(),
-            component_descriptors::THUMBNAIL.type_id,
+            crate::component_type::<nana_ui::runtime::Thumbnail>(),
         ) {
             match context.read(Entity::<Thumbnail>::from_stable_id(node), |thumb| {
                 thumb.resource.clone()
@@ -673,7 +673,7 @@ fn place_regions(
         return Ok(false);
     }
     context.update_component(workspace, |current, _| current.slots = slots)?;
-    context.assemble_workspace(workspace)?;
+    Workspace::assemble(context, workspace)?;
     Ok(true)
 }
 
@@ -688,7 +688,7 @@ fn place_shell(
         return Ok(false);
     }
     context.update_component(shell, |current, _| current.body = body)?;
-    context.assemble_app_shell(shell)?;
+    AppShell::assemble(context, shell)?;
     Ok(true)
 }
 

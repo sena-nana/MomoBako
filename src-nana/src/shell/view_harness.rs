@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use nana_ui::runtime::view::{ReactiveStats, reactive_stats};
 use nana_ui::runtime::{
-    AccessibilityNode, AccessibilityRole, DocumentId, LayoutViewport, RuntimeDocument, StableNodeId,
+    AccessibilityNode, AccessibilityRole, DocumentId, LayoutViewport, MenuSurfaceVisual,
+    RuntimeDocument, ScrollView, StableNodeId, UiWorld,
 };
 use nana_ui::{ApplicationWindow, CompositionInput, HeadlessInput, NanaTextShaper};
 
@@ -690,6 +691,7 @@ fn structure_lines(document: &RuntimeDocument) -> Vec<String> {
     world
         .document_order(document.document())
         .into_iter()
+        .filter(|id| !is_closed_menu_scroll(world, *id))
         .map(|id| {
             let path = context
                 .assembly_path(id)
@@ -706,6 +708,21 @@ fn structure_lines(document: &RuntimeDocument) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// 收着的弹层里 NanaUI 自己加的滚动容器。弹层第一次打开时框架才加它，收起后留着，所以开合过的文档比
+/// 新挂的多这一层；框架自己比对增量和冷布局时也略过它。只认弹层或菜单的直接子节点、没有盒子的那一个，
+/// 里面的内容照样逐个比，开着的弹层两边都有它、也照样比。
+fn is_closed_menu_scroll(world: &UiWorld, id: StableNodeId) -> bool {
+    world.component_type(id).map(|kind| kind.as_str())
+        == Some(crate::component_type::<ScrollView>())
+        && world
+            .parent_id(id)
+            .and_then(|menu| world.widget_visual_as::<MenuSurfaceVisual>(menu))
+            .is_some_and(|menu| !menu.open)
+        && world
+            .layout_box(id)
+            .is_none_or(|bounds| bounds.width == 0.0 && bounds.height == 0.0)
 }
 
 /// 去掉组装路径里自动起名的段（以 `#` 开头），只留显式写的键。

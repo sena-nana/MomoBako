@@ -460,7 +460,10 @@ fn lyric_viewport_fades_at_its_edges() {
         Some(super::lyric_edge_fade(height)),
         "渐隐带跟着量出来的视口高度"
     );
-    assert!(style.background.is_none(), "滚动区不铺底色盖住歌词");
+    assert!(
+        style.layout.paint_colors.background.is_none(),
+        "滚动区不铺底色盖住歌词"
+    );
     for key in [
         "inspect-audio-lyric-active",
         "inspect-audio-lyric-0",
@@ -656,7 +659,7 @@ fn record_image(harness: &ShellHarness) -> Option<String> {
         .expect("唱片样式");
     let painter = style.painter.as_ref().expect("唱片自绘").painter();
     let theme = nana_ui::theme::builtin_theme_arc(nana_ui::theme::ThemeAppearance::Dark);
-    let recording = nana_ui::runtime::PaintRecording::record(
+    let recording = nana_ui::runtime::record_paint(
         painter,
         theme.as_ref(),
         [200.0, 200.0],

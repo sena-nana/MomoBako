@@ -7,14 +7,14 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use nana_ui::ButtonKind;
 use nana_ui::icons_tabler::REFRESH;
 use nana_ui::runtime::view::{AnyView, IntoView, tag_frame, widget};
 use nana_ui::runtime::{
     Activate, AlignSpec, Button, GpuTextureView, IconGlyph, JustifySpec, LengthSpec, RadiusTier,
     ScrollAxes, ScrollView, SemanticColorRole, Stack, Text, TextHorizontalAlignment, Thumbnail,
 };
-use nana_ui::{ButtonKind, ContentFit};
-use nana_ui_core::Icon;
+use nana_ui_core::{ContentFit, Icon};
 
 use super::super::inspect::{InspectMessage, PreviewBody, PreviewKind};
 use super::super::inspect_library::{self, DocumentBar};

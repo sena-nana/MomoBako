@@ -249,17 +249,17 @@ fn result_row(item: HitItem) -> AnyView {
         .gap(tiers::space_px(SpacingStep::Xl));
     {
         let style = &mut list_item.style;
-        style.background = Some(SemanticColorRole::Background);
-        style.radius = Some(RadiusTier::Xl);
-        style.control_height = None;
-        style.control_padding_x = None;
+        style.set_background(Some(SemanticColorRole::Background));
+        style.set_radius(Some(RadiusTier::Xl));
+        style.set_control_height(None);
+        style.set_control_padding_x(None);
         style.interaction.hovered.background = Some(SemanticColorRole::Hover);
         let layout = std::sync::Arc::make_mut(&mut style.layout);
         layout.width = Some(LengthSpec::Fill);
         layout.min_width = Some(LengthSpec::Px(0.0));
         layout.min_height = None;
         tiers::padding(layout, &Edge::ALL, SpacingStep::Xxxl);
-        layout.white_space_nowrap = false;
+        layout.white_space = nana_ui_core::WhiteSpaceSpec::Normal;
         layout.text_overflow_ellipsis = false;
         crate::theme_map::control_weight(layout, TextWeight::Medium);
     }

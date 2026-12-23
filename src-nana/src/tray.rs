@@ -41,6 +41,7 @@ fn tray() -> Tray {
             MenuEntry::item(TRAY_QUIT, "退出"),
         ],
         primary: Some(TRAY_OPEN),
+        ..Tray::default()
     }
 }
 
@@ -60,7 +61,9 @@ pub fn install(context: &RuntimeProgramContext<ShellMessage>) -> Result<(), Stri
     });
     match support {
         TraySupport::Unavailable => Err("当前平台没有系统托盘，或托盘图标没有建起来".into()),
-        TraySupport::NotificationArea | TraySupport::MenuBarExtra => Ok(()),
+        TraySupport::NotificationArea
+        | TraySupport::MenuBarExtra
+        | TraySupport::StatusNotifierItem => Ok(()),
     }
 }
 

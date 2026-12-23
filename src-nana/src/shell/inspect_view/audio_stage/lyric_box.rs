@@ -52,7 +52,7 @@ pub(super) fn apply(layout: &mut LayoutStyle) {
     layout.width = Some(LengthSpec::Fill);
     layout.min_width = Some(LengthSpec::Px(0.0));
     layout.white_space = WhiteSpaceSpec::Normal;
-    layout.white_space_nowrap = false;
+    layout.white_space = nana_ui_core::WhiteSpaceSpec::Normal;
     layout.text_overflow_ellipsis = false;
     layout.text_ext.overflow_wrap = Some(OverflowWrapSpec::Anywhere);
     layout.flex_grow = Some(0.0);
@@ -136,7 +136,7 @@ mod tests {
                 WhiteSpaceSpec::Normal,
                 "{label} 不该 nowrap"
             );
-            assert!(!style.layout.white_space_nowrap, "{label} 不该锁成一行");
+            assert!(style.layout.white_space.wraps(), "{label} 不该锁成一行");
             assert!(!style.layout.text_overflow_ellipsis, "{label} 不该省略");
             assert_eq!(
                 style.layout.text_ext.overflow_wrap,
@@ -197,13 +197,18 @@ mod tests {
 
     /// 节点画字用的字号：按钮自己画的字看画出来的，纯文字看解析后的。
     fn used_font(harness: &ShellHarness, key: &str) -> f32 {
+        use nana_ui::runtime::scene_contract::WidgetPaintOp;
+
         let id = harness.node(key);
         let world = harness.document().context().world();
         world
             .widget_paint(id)
             .and_then(|paint| {
                 paint.ops.iter().find_map(|op| match &op.op {
-                    nana_ui::runtime::WidgetPaintOp::Text(text) => Some(text.font_size),
+                    WidgetPaintOp::Text(text) => Some(text.font_size),
+                    WidgetPaintOp::NodeText(text) => {
+                        text.style.as_ref().map(|style| style.font_size)
+                    }
                     _ => None,
                 })
             })

@@ -22,7 +22,8 @@ use nana_ui::runtime::{
     Activate, AlignSpec, IconButton, LengthSpec, ListItem, Popover, PopoverAlignment,
     PopoverToggled, RadiusTier, SemanticColorRole, Stack, StatusTone,
 };
-use nana_ui::{ButtonKind, ControlSize, Icon};
+use nana_ui::{ButtonKind, Icon};
+use nana_ui_core::{ControlSize, SpacingStep, SquareSize, TextWeight};
 
 use super::super::menu_focus::MENU_KEYS;
 use super::super::sidebar::{BackendOption, GapMessage, PopoverMode, backend_options};
@@ -35,7 +36,6 @@ use super::parts::{self, ActiveTone, PopoverOpen};
 use super::sidebar_message;
 use crate::theme_map::tiers::{self, Edge, Height, Square};
 use nana_ui::runtime::view::css;
-use nana_ui_core::{SpacingStep, SquareSize, TextWeight};
 
 /// 侧栏和仓库头的左右内边距合起来（侧栏 `Md`、仓库头 `Xxs`，两边各一份）：切换列表比侧栏窄这么多，
 /// 和仓库头同宽。
@@ -484,7 +484,7 @@ fn menu_item(
         false,
     );
     if danger {
-        style.foreground = Some(SemanticColorRole::Danger);
+        style.set_foreground(Some(SemanticColorRole::Danger));
         style.interaction.hovered.foreground = Some(SemanticColorRole::Danger);
         style.interaction.hovered.background = Some(SemanticColorRole::DangerSoftHover);
         style.interaction.pressed = style.interaction.hovered;
@@ -746,6 +746,6 @@ fn top_divider(column: Stack, gap: SpacingStep) -> Stack {
         crate::theme_map::tiers::border_side(layout, Edge::Top, 1);
     });
     let mut style = column.node_style();
-    style.border = Some(SemanticColorRole::BorderSoft);
+    style.set_border(Some(SemanticColorRole::BorderSoft));
     column.style(style)
 }

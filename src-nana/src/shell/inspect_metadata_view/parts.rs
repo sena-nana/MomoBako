@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use nana_ui::ButtonKind;
 use nana_ui::icons_tabler::{CHEVRON_DOWN, CHEVRON_RIGHT, PLUS};
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{
@@ -17,8 +18,7 @@ use nana_ui::runtime::{
     LengthSpec, ListItem, NodeStyle, Popover, PopoverAlignment, PopoverToggled, Select,
     SelectChanged, SemanticColorRole, SettingsCard, Stack, TextChanged, TextInput, TextSubmitted,
 };
-use nana_ui::{ButtonKind, ControlSize};
-use nana_ui_core::{Icon, RadiusTier, SpacingRole, SpacingStep, TextWeight};
+use nana_ui_core::{ControlSize, Icon, RadiusTier, SpacingRole, SpacingStep, TextWeight};
 
 use super::super::ShellMessage;
 use super::super::field_bind::GlyphIcon;
@@ -93,6 +93,12 @@ fn fold_header(
     layout.min_height = None;
     layout.theme.min_height = None;
     layout.min_width = Some(LengthSpec::Px(0.0));
+    item_style.painter = Some(
+        crate::shell::focus_ring::ItemFocusRing {
+            radius: RadiusTier::Sm,
+        }
+        .into(),
+    );
     widget(ListItem::new(label).style(item_style))
         .content(
             widget(header).children((

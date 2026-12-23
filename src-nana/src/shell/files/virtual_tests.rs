@@ -7,9 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use nana_ui::runtime::{
-    Entity, LayoutBox, LayoutViewport, ScrollOffset, ScrollView, component_descriptors,
-};
+use nana_ui::runtime::{Entity, LayoutBox, LayoutViewport, ScrollOffset, ScrollView};
 use nana_ui::{ApplicationWindow, HeadlessInput, NanaTextShaper, PointerPhase};
 
 use crate::backend::services::repository::FileBrowserEntry;
@@ -112,7 +110,10 @@ fn list_scroll(window: &ApplicationWindow) -> (Entity<ScrollView>, LayoutBox) {
     let context = window.document.context();
     let id = context
         .world()
-        .nodes_of_component(document, component_descriptors::SCROLL_VIEW.type_id)
+        .nodes_of_component(
+            document,
+            crate::component_type::<nana_ui::runtime::ScrollView>(),
+        )
         .find(|node| {
             context.assembly_path(*node).is_some_and(|path| {
                 path.rsplit('/')

@@ -55,7 +55,7 @@ fn chip_state(harness: &ShellHarness, chip: StableNodeId) -> (bool, Option<Seman
     let background = context
         .world()
         .node_style(chip)
-        .and_then(|style| style.background);
+        .and_then(|style| style.background_role());
     (selected, background)
 }
 

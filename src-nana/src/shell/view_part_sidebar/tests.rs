@@ -40,7 +40,7 @@ fn background(harness: &ShellHarness, id: StableNodeId) -> Option<SemanticColorR
         .context()
         .world()
         .node_style(id)
-        .and_then(|style| style.background)
+        .and_then(|style| style.background_role())
 }
 
 /// 带 `key` 的节点下面所有非空文字，按文档顺序。

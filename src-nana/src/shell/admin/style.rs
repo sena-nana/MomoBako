@@ -10,14 +10,16 @@ use nana_ui::runtime::{
     AlignSpec, Button, IconGlyph, InteractionStyle, JustifySpec, LengthSpec, NodeStyle,
     SemanticPaint, Stack, Text, TextHorizontalAlignment, TextInput,
 };
+use nana_ui::theme::{FieldChromeDraft, SelectRecipeDraft, ThemePatch};
 use nana_ui_core::{
     ButtonKind, ControlHeight, ControlPadding, ControlSize, Icon, OverflowWrapSpec, RadiusTier,
-    SemanticColorRole as Role, SpacingRole, SpacingStep, TextWeight, TypeRole, TypographyTokens,
+    SemanticColorMix, SemanticColorRole as Role, SpacingRole, SpacingStep, TextWeight, TypeRole,
+    TypographyTokens,
 };
 
 use crate::theme_map::tiers;
 pub(crate) use crate::theme_map::tiers::{
-    DISABLED_OPACITY, Edge, Hairline, control_height, inset, lined, pad, pad_xy,
+    DISABLED_OPACITY, Edge, Hairline, control_height, inset, lined, pad, pad_xy, select_height,
 };
 
 /// 正文行高倍数。
@@ -126,8 +128,8 @@ pub(crate) fn action(
     }
     let style = &mut button.style;
     style.interaction.disabled = SemanticPaint::default();
-    style.control_height = Some(ControlHeight::Exact(ControlSize::Medium));
-    style.control_padding_x = Some(ControlPadding::Standard);
+    style.set_control_height(Some(ControlHeight::Exact(ControlSize::Medium)));
+    style.set_control_padding_x(Some(ControlPadding::Standard));
     let layout = Arc::make_mut(&mut style.layout);
     layout.width = Some(LengthSpec::Shrink);
     layout.padding_top = Some(LengthSpec::Px(0.0));
@@ -248,7 +250,7 @@ pub(crate) fn fixed(stack: Stack, width: Option<f32>, height: Option<f32>) -> St
 /// 只画上边线的盒子，对应 `border-top: 1px solid var(--border-soft)`，线宽是主题的发丝边。
 pub(crate) fn top_rule(stack: Stack) -> Stack {
     let mut style = stack.node_style();
-    style.border = Some(Role::BorderSoft);
+    style.set_border(Some(Role::BorderSoft));
     let layout = Arc::make_mut(&mut style.layout);
     layout.border_width = None;
     layout.theme.border_width = None;
@@ -366,13 +368,26 @@ pub(crate) fn field_frame() -> Stack {
     frame.hairline(Role::Border)
 }
 
+/// 自己换了底色的下拉框有焦点时的底。NanaUI 按主题的下拉框配方给有焦点的框另铺一层底，会盖掉换过的底色，
+/// 这里在这个节点上把那一层改成同一种底，焦点只换描边。
+pub(crate) fn select_focus_fill(style: &mut NodeStyle, mix: SemanticColorMix) {
+    let fields = SelectRecipeDraft {
+        field: FieldChromeDraft {
+            focus_background_mix: Some(mix),
+            ..FieldChromeDraft::default()
+        },
+        ..SelectRecipeDraft::default()
+    };
+    style.theme_patch = Some(Arc::new(ThemePatch::default().with_recipe_fields(fields)));
+}
+
 /// 嵌在 [`field_frame`] 里的输入框：透明、无边、无内边距，中号控件定高（32），正文档字号。
 pub(crate) fn bare_input(input: TextInput) -> TextInput {
     let mut style = NodeStyle {
-        foreground: Some(Role::Text),
         text_vertical_alignment: nana_ui::runtime::TextVerticalAlignment::Center,
         ..NodeStyle::default()
-    };
+    }
+    .foreground(Role::Text);
     {
         let layout = Arc::make_mut(&mut style.layout);
         layout.width = Some(LengthSpec::Fill);
@@ -384,7 +399,7 @@ pub(crate) fn bare_input(input: TextInput) -> TextInput {
         layout.flex_shrink = Some(1.0);
         crate::theme_map::control_font(layout, TypeRole::Body);
         tiers::line_ratio(layout, TypeRole::Body, LINE);
-        layout.white_space_nowrap = true;
+        layout.white_space = nana_ui_core::WhiteSpaceSpec::Nowrap;
         layout.overflow_x = nana_ui_core::OverflowSpec::Hidden;
         layout.overflow_y = nana_ui_core::OverflowSpec::Hidden;
     }
@@ -407,10 +422,6 @@ pub(crate) fn native_input(input: TextInput) -> TextInput {
 /// 原生输入框和文本域共用的外形。高度由调用方定：单行用中号控件档，文本域另设最小高。
 pub(crate) fn native_field_style() -> NodeStyle {
     let mut style = NodeStyle {
-        foreground: Some(Role::Text),
-        background: Some(Role::Subtle),
-        border: Some(Role::BorderStrong),
-        radius: Some(RadiusTier::Sm),
         interaction: InteractionStyle {
             focused: SemanticPaint {
                 background: Some(Role::Background),
@@ -422,7 +433,11 @@ pub(crate) fn native_field_style() -> NodeStyle {
         .into(),
         text_vertical_alignment: nana_ui::runtime::TextVerticalAlignment::Center,
         ..NodeStyle::default()
-    };
+    }
+    .foreground(Role::Text)
+    .surface(Role::Subtle)
+    .with_border_role(Some(Role::BorderStrong))
+    .radius(RadiusTier::Sm);
     {
         let layout = Arc::make_mut(&mut style.layout);
         layout.width = Some(LengthSpec::Fill);
@@ -432,7 +447,7 @@ pub(crate) fn native_field_style() -> NodeStyle {
         tiers::padding(layout, &Edge::Y, SpacingStep::Sm);
         crate::theme_map::control_font(layout, TypeRole::Body);
         tiers::line_ratio(layout, TypeRole::Body, LINE);
-        layout.white_space_nowrap = true;
+        layout.white_space = nana_ui_core::WhiteSpaceSpec::Nowrap;
         layout.overflow_x = nana_ui_core::OverflowSpec::Hidden;
         layout.overflow_y = nana_ui_core::OverflowSpec::Hidden;
     }

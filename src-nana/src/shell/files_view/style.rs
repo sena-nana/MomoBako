@@ -165,7 +165,7 @@ pub(crate) fn meta_row(first: bool) -> Stack {
 /// 上边一条 `--border-soft` 发丝线，并留出一档上内边距。
 pub(crate) fn top_rule(stack: Stack, padding_top: SpacingStep) -> Stack {
     let mut style = stack.node_style();
-    style.border = Some(SemanticColorRole::BorderSoft);
+    style.set_border(Some(SemanticColorRole::BorderSoft));
     let layout = std::sync::Arc::make_mut(&mut style.layout);
     tiers::border_side(layout, Edge::Top, 1);
     tiers::padding(layout, &[Edge::Top], padding_top);
@@ -175,7 +175,7 @@ pub(crate) fn top_rule(stack: Stack, padding_top: SpacingStep) -> Stack {
 /// 下边一条 `--border-soft` 发丝线。
 pub(crate) fn bottom_rule(stack: Stack) -> Stack {
     let mut style = stack.node_style();
-    style.border = Some(SemanticColorRole::BorderSoft);
+    style.set_border(Some(SemanticColorRole::BorderSoft));
     tiers::border_side(std::sync::Arc::make_mut(&mut style.layout), Edge::Bottom, 1);
     stack.style(style)
 }
@@ -257,19 +257,19 @@ pub(crate) fn styled_button(
     }
     button = button.icon_gap(tiers::space_px(look.gap));
     let mut style = button.style.clone();
-    style.foreground = Some(look.foreground);
-    style.background = look.background;
-    style.border = None;
-    style.radius = Some(look.radius);
-    style.control_height = match look.height {
+    style.set_foreground(Some(look.foreground));
+    style.set_background(look.background);
+    style.set_border(None);
+    style.set_radius(Some(look.radius));
+    style.set_control_height(match look.height {
         Height::Control(size) => Some(ControlHeight::Exact(size)),
         Height::Framed(_) | Height::Px(_) => None,
-    };
-    style.control_padding_x = match look.padding_x {
+    });
+    style.set_control_padding_x(match look.padding_x {
         Inset::Control(padding) => Some(padding),
         Inset::None | Inset::Step(_) => None,
-    };
-    style.control_padding_y = None;
+    });
+    style.set_control_padding_y(None);
     style.interaction.hovered = nana_ui::runtime::SemanticPaint {
         background: look.hover.or(look.background),
         ..Default::default()
