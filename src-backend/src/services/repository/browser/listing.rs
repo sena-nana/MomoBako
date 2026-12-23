@@ -586,7 +586,17 @@ pub(in super::super) fn load_file_browser(
     };
     let mut entries = attach_browser_entry_metadata(&connection, &request.repo_id, raw_entries)
         .map_err(db_error)?;
-    AssetKinds::load(state)?.attach(&mut entries);
+    let kinds = AssetKinds::load(state);
+    kinds.attach(&mut entries);
+    if special_location.is_none() {
+        if offset == 0 && !has_more {
+            kinds.attach_groups(&mut entries);
+        } else {
+            kinds
+                .attach_directory_groups(&connection, &request.repo_id, &current_path, &mut entries)
+                .map_err(db_error)?;
+        }
+    }
 
     Ok(FileBrowserSnapshot {
         repo_id: request.repo_id,

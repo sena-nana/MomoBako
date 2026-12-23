@@ -40,7 +40,7 @@
     "libraryKind": {
       "id": "archive",
       "match": [
-        { "extensions": ["zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst"] }
+        { "extensions": ["iso", "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst"] }
       ],
       "fields": [
         "title",

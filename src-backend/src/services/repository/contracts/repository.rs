@@ -239,6 +239,22 @@ pub struct AssetDetail {
     pub can_redo: bool,
 }
 
+/// 素材所在的组。组内每个文件仍是独立素材，界面按 `key` 折成一张卡。
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetGroup {
+    /// 不透明的标识，同一范围内相同即同组。
+    pub key: String,
+    /// 组的叫法，例如「专辑」。
+    pub label: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    /// 整个范围里的成员数，不受分页影响。
+    pub count: usize,
+    /// 组内次序，从 1 开始。
+    pub position: usize,
+}
+
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
@@ -247,6 +263,7 @@ pub struct SearchHit {
     pub asset_id: String,
     /// 素材的主类型，含义同 `FileBrowserEntry.asset_kind`。
     pub asset_kind: Option<String>,
+    pub asset_group: Option<AssetGroup>,
     pub path: String,
     pub filename: String,
     pub status: String,

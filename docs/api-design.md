@@ -316,7 +316,14 @@
   - `assetKind` is the asset's primary kind, such as `image`, `audio` or `anime`. It is present on file browser entries, smart folder results and search hits; it is null for folders and for files no enabled kind claims.
     - It is computed on every read from the enabled `library-kind` plugins and never stored, so enabling a plugin or editing metadata takes effect on the next read without a migration.
     - Order: metadata `libraryKind` when it names an enabled kind; then the matching rule with the most filled-in `fields`; then a rule that only lists `extensions`; ties go to the earlier plugin. Users change an asset's kind by writing metadata `libraryKind`, and clear it by writing null.
+    - A plugin may write `libraryKind` for files that belong to a work but are not its media, such as the cover and booklet in an ASMR work folder. They then count as that kind and join the work's group; the user can still restate the kind of a single file.
+    - A rule must not rely only on `fields` that another bundled kind also declares for the same extensions; `episodeNumber` alone, for example, does not make a video an anime.
     - Assets of different kinds are listed together. The kind is an attribute to filter by, not a separate section of the repository.
+  - `assetGroup` is the group of assets the file belongs to, such as an album or a season, or null. It has `{ key, label, title, subtitle, count, position }` and appears wherever `assetKind` does.
+    - Every member stays a normal asset with its own path, metadata and history. The host folds members with the same `key` into one tile in grid layouts; selecting the tile selects its members, so moving, tagging and undo work on the files.
+    - Declared by `contributes.libraryKind.group`: `{ label, by[], title, subtitle?, order[] }`, all but `label` naming metadata fields. Assets of that kind belong together when all `by` fields are equal after trimming and ignoring case; an asset without the first `by` field is in no group.
+    - Scope is the list being read: the direct files of a directory, a smart folder's results, or a search's results. `count` and `position` cover the whole scope even when the page or `limit` returns fewer entries. A group with a single member is not reported.
+    - `position` starts at 1 and follows `order` (numbers compare as numbers, including `3/12`; missing values last), then path. `title` falls back to the first `by` value. `key` is opaque and stable while the kind and `by` values stay the same.
   - Virtual entries are indexed, searchable, and playlist-compatible even when there is no real source file under the repository root.
   - `aliasPaths` lists additional repository-relative locations for Eagle multi-folder aliases; every alias remains a normal asset row and may be linked by hardlink or fallback copy.
   - `folderMetadata` currently carries `protected` and optional `passwordTip` as migration hints only; MomoBako does not store Eagle plaintext passwords and does not block folder access.
@@ -415,7 +422,7 @@
   - Deletes the selected template and child templates only; repository files are untouched.
 - `POST /repositories/{repoId}/smart-folders/{smartFolderId}:query`
   - Returns file-list entries for the selected smart folder.
-  - Child smart folders inherit parent filters with AND semantics.
+  - Child smart folders inherit parent filters with AND semantics. `assetKinds` of parent and child are intersected; with nothing in common the child has no results.
   - Supported filters: `query`, `pathPrefix`, `excludeQuery`, `excludePathPrefixes`, `tags`, `formats`, `assetKinds`, `excludeAssetKinds`, `colors`, `shapes`, `metadataFilters`, `excludeTags`, `excludeFormats`, `excludeMetadataFilters`, `excludeNumberFilters`, `excludeDateFilters`, `numberFilters`, `dateFilters`, `matchMode`, `sort`, `limit`, and `minRating`.
   - Eagle smart folders now map OR logic, exclusion rules, date ranges, numeric ranges, sort order, and result limits without being silently skipped.
 

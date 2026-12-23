@@ -149,6 +149,7 @@ fn browser_of(model: &ShellViewModel) -> FileBrowserSnapshot {
 fn browser_file(path: &str) -> FileBrowserEntry {
     FileBrowserEntry {
         asset_kind: None,
+        asset_group: None,
         path: path.into(),
         name: path.into(),
         kind: "file".into(),

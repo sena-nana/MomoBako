@@ -24,6 +24,8 @@ pub(super) struct PluginCatalogEntry {
 pub(super) struct PluginCatalog {
     pub(super) registrations: BTreeMap<String, PluginCatalogEntry>,
     pub(super) legacy_ids: BTreeMap<String, String>,
+    /// 启用的素材类型规则。随目录缓存，清单写坏时只在重新读目录时记一次日志。
+    pub(super) asset_kinds: Arc<AssetKinds>,
 }
 
 /// 已由 Momo 完成目录发现、依赖解析和包定位的原生插件输入。
@@ -69,9 +71,13 @@ impl PluginCatalog {
             );
         }
 
+        let asset_kinds = Arc::new(AssetKinds::from_manifests(
+            registrations.values().map(|entry| &entry.manifest),
+        ));
         Self {
             registrations,
             legacy_ids,
+            asset_kinds,
         }
     }
 

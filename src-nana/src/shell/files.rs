@@ -164,6 +164,7 @@ impl FileRow {
         };
         Self::from_entry(&FileBrowserEntry {
             asset_kind: None,
+            asset_group: None,
             path: asset.path.clone(),
             name: asset.filename.clone(),
             kind: "file".into(),

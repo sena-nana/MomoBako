@@ -285,7 +285,7 @@ pub(in super::super) fn merge_smart_folder_filters(
         exclude_path_prefixes: empty_vec_to_none(exclude_path_prefixes),
         tags: merge_optional_lists(parent.tags, child.tags.clone()),
         formats: merge_optional_lists(parent.formats, child.formats.clone()),
-        asset_kinds: merge_optional_lists(parent.asset_kinds, child.asset_kinds.clone()),
+        asset_kinds: intersect_kinds(parent.asset_kinds, child.asset_kinds.clone()),
         colors: empty_vec_to_none(colors),
         shapes: empty_vec_to_none(shapes),
         metadata_filters: empty_vec_to_none(metadata_filters),
@@ -573,6 +573,7 @@ pub(in super::super) fn query_smart_folder_entries(
             name: asset.filename.clone(),
             kind: "file".to_string(),
             asset_kind,
+            asset_group: None,
             extension: Some(asset.extension.clone()),
             size_bytes: Some(asset.size_bytes),
             size_label: Some(asset.size_label.clone()),
@@ -599,6 +600,7 @@ pub(in super::super) fn query_smart_folder_entries(
             local_absolute_path: asset.local_absolute_path.clone(),
         });
     }
+    kinds.attach_groups(&mut results);
     sort_file_browser_entries(&mut results, filter.sort.as_ref());
     if let Some(limit) = filter.limit.filter(|value| *value > 0) {
         results.truncate(limit);

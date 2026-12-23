@@ -60,6 +60,7 @@ fn snapshot(count: usize) -> FileBrowserSnapshot {
             let name = format!("file-{index:03}.txt");
             FileBrowserEntry {
                 asset_kind: None,
+                asset_group: None,
                 path: name.clone(),
                 name,
                 kind: "file".into(),

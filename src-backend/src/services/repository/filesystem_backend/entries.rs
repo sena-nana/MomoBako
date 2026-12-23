@@ -47,6 +47,7 @@ pub(in super::super) fn map_file_browser_entries(
             let size_bytes = entry.size_bytes;
             FileBrowserEntry {
                 asset_kind: None,
+                asset_group: None,
                 path: entry.path.clone(),
                 name: entry.name,
                 kind: kind.to_string(),
@@ -135,6 +136,7 @@ pub(in super::super) fn map_trash_browser_entries(
             let size_bytes = entry.size_bytes;
             FileBrowserEntry {
                 asset_kind: None,
+                asset_group: None,
                 path: trash_path,
                 name: entry.name,
                 kind: kind.to_string(),

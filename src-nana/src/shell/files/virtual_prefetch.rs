@@ -188,6 +188,7 @@ mod tests {
         }
         FileBrowserEntry {
             asset_kind: None,
+            asset_group: None,
             path: path.into(),
             name: path.rsplit('/').next().unwrap_or(path).into(),
             kind: "file".into(),

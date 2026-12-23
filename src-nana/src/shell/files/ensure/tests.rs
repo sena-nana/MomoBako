@@ -18,6 +18,7 @@ const REPO: &str = "repo";
 fn entry(path: &str, kind: &str, thumbnail: Option<&str>) -> FileBrowserEntry {
     FileBrowserEntry {
         asset_kind: None,
+        asset_group: None,
         path: path.into(),
         name: path.rsplit('/').next().unwrap_or(path).into(),
         kind: kind.into(),

@@ -7,6 +7,8 @@ use super::*;
 
 /// 元数据里写明类型的键。
 const STATED_KIND_KEY: &str = "libraryKind";
+/// 父子类型筛选没有交集时的占位，不会有插件用这个编号。
+const NO_SHARED_KIND: &str = "-";
 
 /// `contributes.libraryKind.match[]` 里的一条规则。两个条件都写时要同时满足。
 #[derive(Debug, Deserialize)]
@@ -20,33 +22,39 @@ struct MatchRule {
 }
 
 #[derive(Debug)]
-struct KindRules {
-    id: String,
+pub(super) struct KindRules {
+    pub(super) id: String,
     rules: Vec<MatchRule>,
+    /// 这个类型怎么成组；没有声明时不成组。
+    pub(super) group: Option<GroupRule>,
 }
 
 /// 启用的素材类型和它们的判定规则，按插件列表的先后排。
 #[derive(Debug, Default)]
 pub(super) struct AssetKinds {
-    kinds: Vec<KindRules>,
+    pub(super) kinds: Vec<KindRules>,
 }
 
 impl AssetKinds {
-    pub(super) fn load(state: &RepositoryState) -> Result<Self, String> {
-        let manifests = state.list_plugins()?;
-        Ok(Self::declared_by(
+    /// 取当前插件目录对应的规则。
+    pub(super) fn load(state: &RepositoryState) -> Arc<Self> {
+        plugin_catalog(&state.root).asset_kinds
+    }
+
+    /// 从清单里收集启用插件的规则，按插件编号的次序。
+    pub(super) fn from_manifests<'a>(manifests: impl Iterator<Item = &'a PluginManifest>) -> Self {
+        Self::declared_by(
             manifests
-                .iter()
                 .filter(|manifest| manifest.enabled)
                 .filter_map(|manifest| {
                     let kind = manifest.contributes.get("libraryKind")?;
                     Some((manifest.plugin_id.as_str(), kind))
                 }),
-        ))
+        )
     }
 
     /// `declarations` 是插件编号和它的 `contributes.libraryKind`。写坏的规则跳过并记日志。
-    fn declared_by<'a>(
+    pub(super) fn declared_by<'a>(
         declarations: impl Iterator<Item = (&'a str, &'a serde_json::Value)>,
     ) -> Self {
         let mut kinds: Vec<KindRules> = Vec::new();
@@ -57,16 +65,21 @@ impl AssetKinds {
                 .map(str::trim)
                 .filter(|id| !id.is_empty())
             else {
-                eprintln!("插件 {plugin_id} 的 libraryKind 没有写 id，忽略这个类型");
+                report_bad_declaration(&format!(
+                    "插件 {plugin_id} 的 libraryKind 没有写 id，忽略这个类型"
+                ));
                 continue;
             };
             if kinds.iter().any(|known| known.id == id) {
-                eprintln!("插件 {plugin_id} 重复声明素材类型 {id}，保留先出现的一个");
+                report_bad_declaration(&format!(
+                    "插件 {plugin_id} 重复声明素材类型 {id}，保留先出现的一个"
+                ));
                 continue;
             }
             kinds.push(KindRules {
                 id: id.to_string(),
                 rules: parse_rules(plugin_id, kind.get("match")),
+                group: GroupRule::parse(plugin_id, kind.get("group")),
             });
         }
         Self { kinds }
@@ -151,12 +164,41 @@ fn has_value(value: &serde_json::Value) -> bool {
     }
 }
 
+/// 类型声明写坏时记进应用日志。
+pub(super) fn report_bad_declaration(message: &str) {
+    crate::app_log!("warn", "plugin", "libraryKind.invalid", message);
+}
+
+/// 父子智能文件夹的类型筛选取交集，子级只能收窄。没有交集时用不存在的类型表示「没有结果」，
+/// 不能留空，留空等于没有筛选。
+pub(super) fn intersect_kinds(
+    parent: Option<Vec<String>>,
+    child: Option<Vec<String>>,
+) -> Option<Vec<String>> {
+    match (parent, child) {
+        (Some(parent), Some(child)) => {
+            let shared = child
+                .into_iter()
+                .filter(|kind| asset_kind_in(Some(kind.trim()), &parent))
+                .collect::<Vec<_>>();
+            Some(if shared.is_empty() {
+                vec![NO_SHARED_KIND.to_string()]
+            } else {
+                shared
+            })
+        }
+        (parent, child) => parent.or(child),
+    }
+}
+
 fn parse_rules(plugin_id: &str, raw: Option<&serde_json::Value>) -> Vec<MatchRule> {
     let Some(raw) = raw else {
         return Vec::new();
     };
     let Some(items) = raw.as_array() else {
-        eprintln!("插件 {plugin_id} 的 libraryKind.match 不是数组，忽略");
+        report_bad_declaration(&format!(
+            "插件 {plugin_id} 的 libraryKind.match 不是数组，忽略"
+        ));
         return Vec::new();
     };
     items
@@ -164,7 +206,9 @@ fn parse_rules(plugin_id: &str, raw: Option<&serde_json::Value>) -> Vec<MatchRul
         .filter_map(
             |item| match serde_json::from_value::<MatchRule>(item.clone()) {
                 Ok(rule) if rule.extensions.is_empty() && rule.fields.is_empty() => {
-                    eprintln!("插件 {plugin_id} 的 libraryKind.match 有一条空规则，忽略");
+                    report_bad_declaration(&format!(
+                        "插件 {plugin_id} 的 libraryKind.match 有一条空规则，忽略"
+                    ));
                     None
                 }
                 Ok(mut rule) => {
@@ -174,7 +218,9 @@ fn parse_rules(plugin_id: &str, raw: Option<&serde_json::Value>) -> Vec<MatchRul
                     Some(rule)
                 }
                 Err(error) => {
-                    eprintln!("插件 {plugin_id} 的 libraryKind.match 有一条规则读不出来：{error}");
+                    report_bad_declaration(&format!(
+                        "插件 {plugin_id} 的 libraryKind.match 有一条规则读不出来：{error}"
+                    ));
                     None
                 }
             },
@@ -184,7 +230,11 @@ fn parse_rules(plugin_id: &str, raw: Option<&serde_json::Value>) -> Vec<MatchRul
 
 /// 素材的主类型是否在给定的类型里。没有类型的素材不属于任何一个。
 pub(super) fn asset_kind_in(asset_kind: Option<&str>, kinds: &[String]) -> bool {
-    asset_kind.is_some_and(|kind| kinds.iter().any(|item| item.trim() == kind))
+    asset_kind.is_some_and(|kind| {
+        kinds
+            .iter()
+            .any(|item| item.trim().eq_ignore_ascii_case(kind))
+    })
 }
 
 /// 去掉空项后的类型筛选；全空等于没有筛选。
@@ -225,6 +275,22 @@ mod tests {
         let blank = meta(&[("episodeNumber", json!(""))]);
         assert_eq!(kinds.resolve("mkv", &blank).as_deref(), Some("video"));
         assert_eq!(kinds.resolve("txt", &episode), None);
+    }
+
+    #[test]
+    fn a_child_filter_only_narrows_the_parent() {
+        let list = |items: &[&str]| Some(items.iter().map(|item| item.to_string()).collect());
+        assert_eq!(
+            intersect_kinds(list(&["image", "video"]), list(&["image"])),
+            list(&["image"])
+        );
+        assert_eq!(intersect_kinds(list(&["image"]), None), list(&["image"]));
+        let none = intersect_kinds(list(&["video"]), list(&["audio"])).unwrap();
+        assert!(
+            active_kinds(Some(&none)).is_some(),
+            "没有交集不能变成没有筛选"
+        );
+        assert!(!asset_kind_in(Some("video"), &none) && !asset_kind_in(Some("audio"), &none));
     }
 
     #[test]
@@ -297,7 +363,13 @@ mod tests {
             }
         }
         let episode = meta(&[("episodeNumber", json!(3))]);
-        assert_eq!(kinds.resolve("mkv", &episode).as_deref(), Some("anime"));
+        assert_eq!(
+            kinds.resolve("mkv", &episode).as_deref(),
+            Some("video"),
+            "普通剧集不是番剧"
+        );
+        let anime = meta(&[("episodeNumber", json!(3)), ("bangumiId", json!(1))]);
+        assert_eq!(kinds.resolve("mkv", &anime).as_deref(), Some("anime"));
         let page = meta(&[("chapterNumber", json!(1))]);
         assert_eq!(kinds.resolve("jpg", &page).as_deref(), Some("manga"));
     }

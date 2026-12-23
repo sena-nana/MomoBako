@@ -92,6 +92,7 @@ fn queries(model: &mut ShellViewModel) -> Vec<String> {
 fn hit(index: usize) -> FileRow {
     FileRow::from_entry(&FileBrowserEntry {
         asset_kind: None,
+        asset_group: None,
         path: format!("hits/hit-{index}.png"),
         name: format!("hit-{index}.png"),
         kind: "file".into(),

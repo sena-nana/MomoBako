@@ -152,3 +152,84 @@ fn mixed_folder_gets_a_kind_per_asset_and_filters_by_it() {
     drop(connection);
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
+
+/// 分页读目录和一次读完，组的总数和次序一致；别的目录和已删除的不算进来。
+#[test]
+fn album_count_covers_the_whole_directory_when_paged() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("asset-groups");
+    fs::create_dir_all(repo_root.join("Mix/Other")).expect("directory should be created");
+    for name in [
+        "Mix/1.mp3",
+        "Mix/2.mp3",
+        "Mix/3.mp3",
+        "Mix/Other/4.mp3",
+        "Mix/cover.png",
+    ] {
+        fs::write(repo_root.join(name), name).expect("file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    install_library_kind_plugin(
+        &state,
+        "user.kind-audio",
+        serde_json::json!({
+            "id": "audio",
+            "match": [{ "extensions": ["mp3"] }],
+            "group": { "label": "专辑", "by": ["album"], "title": "album", "order": ["trackNumber"] }
+        }),
+    );
+    let repo = state
+        .load_repository_record(&repo_id)
+        .expect("repository record should load");
+    let connection = state
+        .open_repository_connection(
+            &repo.summary.repo_id,
+            &repo.summary.path,
+            &repo.backend_record,
+        )
+        .expect("repository connection should open");
+    for (path, track) in [
+        ("Mix/1.mp3", "3"),
+        ("Mix/2.mp3", "2"),
+        ("Mix/3.mp3", "1"),
+        ("Mix/Other/4.mp3", "4"),
+    ] {
+        set_metadata(&connection, &repo_id, path, "album", "\"Night\"");
+        set_metadata(&connection, &repo_id, path, "trackNumber", track);
+    }
+    let page = |offset, limit| {
+        state
+            .load_file_browser(FileBrowserRequest {
+                repo_id: repo_id.clone(),
+                directory_path: Some("Mix".to_string()),
+                include_tree: Some(false),
+                special_location: None,
+                offset: Some(offset),
+                limit,
+                sort: None,
+            })
+            .expect("browser should load")
+            .entries
+    };
+    let whole = page(0, None);
+    let paged = (0..whole.len())
+        .flat_map(|offset| page(offset, Some(1)))
+        .collect::<Vec<_>>();
+    let groups = |entries: &[FileBrowserEntry]| {
+        entries
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.asset_group.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(groups(&whole), groups(&paged));
+    let group = |path: &str| groups(&paged)[path].clone();
+    let first = group("Mix/1.mp3").expect("track should be grouped");
+    assert_eq!(
+        (first.title.as_str(), first.count, first.position),
+        ("Night", 3, 3)
+    );
+    assert_eq!(group("Mix/3.mp3").unwrap().position, 1);
+    assert_eq!(group("Mix/cover.png"), None);
+
+    drop(connection);
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}

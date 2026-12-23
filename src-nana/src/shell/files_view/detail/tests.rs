@@ -302,6 +302,7 @@ fn meta(key: &str, value: Value) -> MetadataEntry {
 fn file_entry(path: &str, asset_id: &str, metadata: BTreeMap<String, Value>) -> FileBrowserEntry {
     FileBrowserEntry {
         asset_kind: None,
+        asset_group: None,
         path: path.into(),
         name: "a.mp3".into(),
         kind: "file".into(),

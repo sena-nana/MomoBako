@@ -60,8 +60,9 @@
     "libraryKind": {
       "id": "video",
       "match": [
-        { "extensions": ["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg"] }
+        { "extensions": ["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "m2ts", "mpg", "mpeg"] }
       ],
+      "group": { "label": "系列", "by": ["title", "seasonNumber"], "title": "title", "subtitle": "seasonTitle", "order": ["episodeNumber"] },
       "fields": [
         "title",
         "originalTitle",

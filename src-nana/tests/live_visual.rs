@@ -787,6 +787,7 @@ fn snapshot() -> FileBrowserSnapshot {
         .into_iter()
         .map(|name| FileBrowserEntry {
             asset_kind: None,
+            asset_group: None,
             path: name.into(),
             name: name.into(),
             kind: if name == "cover.png" {

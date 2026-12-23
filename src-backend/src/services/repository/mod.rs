@@ -22,6 +22,7 @@ use crate::services::child_process;
 
 mod action;
 mod api_design;
+mod asset_group;
 mod asset_kind;
 mod asset_mutation;
 mod atomic_io;
@@ -70,6 +71,7 @@ mod trash;
 mod utils;
 
 use self::api_design::*;
+use self::asset_group::*;
 use self::asset_kind::*;
 use self::asset_mutation::*;
 use self::atomic_io::*;

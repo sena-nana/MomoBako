@@ -238,7 +238,7 @@ pub(super) fn query_smart_folder(
         &repo.summary,
         &inherited_filter,
         &asset_map,
-        &AssetKinds::load(state)?,
+        &AssetKinds::load(state),
     )
     .map_err(db_error)?;
     Ok(SmartFolderResultSnapshot {

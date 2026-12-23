@@ -118,6 +118,9 @@ pub struct FileBrowserEntry {
     /// 素材的主类型，例如 `image`、`anime`。文件夹和没有类型认领的文件为空。
     #[serde(default)]
     pub asset_kind: Option<String>,
+    /// 所属的成组素材，例如一张专辑。没有成组时为空。
+    #[serde(default)]
+    pub asset_group: Option<AssetGroup>,
     pub extension: Option<String>,
     pub size_bytes: Option<i64>,
     pub size_label: Option<String>,

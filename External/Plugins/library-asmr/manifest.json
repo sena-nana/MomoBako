@@ -90,6 +90,7 @@
       "match": [
         { "extensions": ["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "ape", "wv", "aiff", "aif", "wma", "mid", "midi", "mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg"], "fields": ["workId", "rjCode"] }
       ],
+      "group": { "label": "作品", "by": ["workId"], "title": "workTitle", "subtitle": "circle", "order": ["trackPath"] },
       "recognition": {
         "folderPattern": "(?i)RJ\\d{6,8}",
         "scope": "folder",

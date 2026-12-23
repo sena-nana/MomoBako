@@ -179,6 +179,7 @@ pub(super) fn list_source_trash_directory_entries(
             if directory_names.insert(child_path.clone()) {
                 entries.push(FileBrowserEntry {
                     asset_kind: None,
+                    asset_group: None,
                     path: child_path,
                     name: child_name,
                     kind: "directory".to_string(),
@@ -278,6 +279,7 @@ fn map_single_source_trash_entry(
     );
     FileBrowserEntry {
         asset_kind: None,
+        asset_group: None,
         path: entry.trash_path.clone(),
         name,
         kind: "file".to_string(),

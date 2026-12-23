@@ -16,6 +16,7 @@ use super::head_view;
 fn entry(path: &str, metadata: BTreeMap<String, Value>) -> FileBrowserEntry {
     FileBrowserEntry {
         asset_kind: None,
+        asset_group: None,
         path: path.into(),
         name: path.rsplit('/').next().unwrap_or(path).into(),
         kind: "file".into(),

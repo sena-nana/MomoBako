@@ -52,6 +52,7 @@
         { "extensions": ["cbz", "cbr", "cb7", "cbt"] },
         { "extensions": ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg", "ico", "raw", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst", "pdf", "epub"], "fields": ["chapterNumber", "chapterTitle", "readingDirection"] }
       ],
+      "group": { "label": "漫画", "by": ["title", "volumeNumber"], "title": "title", "subtitle": "volumeNumber", "order": ["chapterNumber"] },
       "fields": [
         "title",
         "originalTitle",

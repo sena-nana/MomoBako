@@ -662,6 +662,7 @@ fn file_entry(
 ) -> FileBrowserEntry {
     FileBrowserEntry {
         asset_kind: None,
+        asset_group: None,
         path: path.into(),
         name: "a.mp3".into(),
         kind: "file".into(),

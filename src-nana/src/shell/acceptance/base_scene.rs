@@ -359,6 +359,7 @@ fn entry(path: &str, kind: &str, size_bytes: Option<i64>) -> FileBrowserEntry {
     };
     FileBrowserEntry {
         asset_kind: None,
+        asset_group: None,
         path: path.into(),
         name,
         kind: kind.into(),

@@ -376,6 +376,7 @@ fn entry(path: &str, kind: &str) -> FileBrowserEntry {
     let file = kind == "file";
     FileBrowserEntry {
         asset_kind: None,
+        asset_group: None,
         path: path.into(),
         extension: file
             .then(|| {

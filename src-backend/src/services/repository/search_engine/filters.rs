@@ -34,6 +34,7 @@ pub(in super::super) fn search_repository_assets(
             repo_name: repo.name.clone(),
             asset_id: asset.asset_id.clone(),
             asset_kind,
+            asset_group: None,
             path: asset.path.clone(),
             filename: asset.filename.clone(),
             status: asset.status.clone(),
@@ -47,6 +48,7 @@ pub(in super::super) fn search_repository_assets(
         });
     }
 
+    kinds.attach_groups(&mut results);
     sort_search_hits(&mut results, request.sort.as_ref());
     if let Some(limit) = request.limit.filter(|value| *value > 0) {
         results.truncate(limit);

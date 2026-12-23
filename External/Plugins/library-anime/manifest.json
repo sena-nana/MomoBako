@@ -60,8 +60,9 @@
     "libraryKind": {
       "id": "anime",
       "match": [
-        { "extensions": ["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg"], "fields": ["bangumiId", "episodeNumber", "seasonTitle", "fansubGroup"] }
+        { "extensions": ["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg"], "fields": ["bangumiId", "fansubGroup"] }
       ],
+      "group": { "label": "系列", "by": ["title", "seasonTitle"], "title": "title", "subtitle": "seasonTitle", "order": ["episodeNumber"] },
       "fields": [
         "title",
         "originalTitle",

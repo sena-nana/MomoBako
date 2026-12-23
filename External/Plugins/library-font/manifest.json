@@ -43,6 +43,7 @@
       "match": [
         { "extensions": ["ttf", "otf", "ttc", "woff", "woff2"] }
       ],
+      "group": { "label": "字族", "by": ["family"], "title": "family", "subtitle": "foundry", "order": ["weight", "style"] },
       "fields": [
         "family",
         "style",

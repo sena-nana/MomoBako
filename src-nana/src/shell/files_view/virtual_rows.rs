@@ -617,6 +617,7 @@ mod tests {
     fn face(path: &str, width: Option<u32>) -> Arc<CardFace> {
         let mut row = FileRow::from_entry(&FileBrowserEntry {
             asset_kind: None,
+            asset_group: None,
             path: path.into(),
             name: path.into(),
             kind: "file".into(),
@@ -653,6 +654,7 @@ mod tests {
     fn faced(path: &str, kind: &str, width: u32, drawn: bool) -> Arc<CardFace> {
         let mut row = FileRow::from_entry(&FileBrowserEntry {
             asset_kind: None,
+            asset_group: None,
             path: path.into(),
             name: path.into(),
             kind: kind.into(),
@@ -837,6 +839,7 @@ mod tests {
                 let path = format!("{index}.png");
                 FileRow::from_entry(&FileBrowserEntry {
                     asset_kind: None,
+                    asset_group: None,
                     path: path.clone(),
                     name: path,
                     kind: "file".into(),

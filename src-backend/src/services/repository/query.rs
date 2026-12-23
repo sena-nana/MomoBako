@@ -317,7 +317,7 @@ pub(super) fn search_assets(
     }
 
     let repositories = state.load_repository_records()?;
-    let kinds = AssetKinds::load(state)?;
+    let kinds = AssetKinds::load(state);
     let mut results = Vec::new();
 
     for repo in repositories {
