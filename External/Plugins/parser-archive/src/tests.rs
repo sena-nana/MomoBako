@@ -185,3 +185,47 @@ fn a_slow_archive_stops_at_the_deadline() {
     let error = read_fields(&path, Instant::now()).expect_err("应该超时");
     assert!(error.contains("太大"), "{error}");
 }
+
+/// 名字按别的编码存、另带 UTF-8 名字的 ZIP 用后者；校验对不上的不用。
+#[test]
+fn unicode_path_field_restores_the_name() {
+    let directory = |crc_of: &[u8]| {
+        let (name, unicode) = (&b"\xc2\xfe\xbb\xad.jpg"[..], "漫画.jpg".as_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(crc_of);
+        let mut body = vec![1];
+        body.extend(crc.sum().to_le_bytes());
+        body.extend(unicode);
+        let mut head = vec![0; 46];
+        head[..4].copy_from_slice(b"PK\x01\x02");
+        head[28] = name.len() as u8;
+        head[30] = body.len() as u8 + 4;
+        [
+            &head[..],
+            name,
+            &[0x75, 0x70, body.len() as u8, 0],
+            &body,
+            &[0; 4],
+        ]
+        .concat()
+    };
+    let name = |bytes: Vec<u8>| {
+        listing::zip_directory(&mut io::Cursor::new(bytes), 0, 1).expect("directory")[0]
+            .name
+            .clone()
+    };
+    assert_eq!(name(directory(b"\xc2\xfe\xbb\xad.jpg")), "漫画.jpg");
+    assert!(name(directory(b"other")).contains(char::REPLACEMENT_CHARACTER));
+}
+
+/// 带大扩展属性的 TAR 照常读；大得离谱的 PAX 记录只跳过它自己。
+#[test]
+fn large_pax_records_do_not_break_the_archive() {
+    for size in [90_000, 3 * 1024 * 1024] {
+        let mut bytes = raw_entry(tar::EntryType::XHeader, "attributes", &vec![b'x'; size]);
+        bytes.extend(tar_bytes(&[("a.txt", b"a"), ("b.txt", b"b")]));
+        let items = listing::tar_entries(&mut io::Cursor::new(bytes), listing::read_past)
+            .expect("archive with large attributes");
+        assert_eq!(items.len(), 2, "{size}");
+    }
+}

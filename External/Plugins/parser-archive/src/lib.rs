@@ -157,14 +157,13 @@ impl<R: Read> Read for Deadline<R> {
 /// 目录里的文件变成字段。系统自动生成的文件不算。
 ///
 /// 主条目：优先最外层的说明文件（readme、index），只有一个文件时就是它。
-/// 封面：名字带 cover 或 folder 的图片优先，否则是按自然顺序的第一张图。
+/// 封面：名字带 cover 或 folder 的图片优先，否则是按自然顺序的第一张图。都只找最小的一个，不把几十万个名字排一遍。
 fn item_fields(format: &str, items: &[Item]) -> Map<String, Value> {
-    let mut names = items
+    let names = items
         .iter()
         .map(|item| (item.name.replace('\\', "/"), item.size))
         .filter(|(name, _)| !system_file(name))
         .collect::<Vec<_>>();
-    names.sort_by(|(left, _), (right, _)| natural_key(left).cmp(&natural_key(right)));
 
     let mut fields = Map::new();
     put_text(&mut fields, "archiveFormat", format);
@@ -181,7 +180,7 @@ fn item_fields(format: &str, items: &[Item]) -> Map<String, Value> {
             .iter()
             .map(|(name, _)| name)
             .filter(|name| ["readme", "index"].contains(&&*stem(name)))
-            .min_by_key(|name| depth(name)),
+            .min_by_key(|name| (depth(name), natural_key(name))),
     };
     if let Some(main) = main {
         put_path(&mut fields, "mainEntry", main);
@@ -196,8 +195,8 @@ fn item_fields(format: &str, items: &[Item]) -> Map<String, Value> {
                 .iter()
                 .any(|word| stem(name).contains(word))
         })
-        .min_by_key(|name| depth(name))
-        .or_else(|| images().next());
+        .min_by_key(|name| (depth(name), natural_key(name)))
+        .or_else(|| images().min_by_key(|name| natural_key(name)));
     if let Some(cover) = cover {
         put_path(&mut fields, "coverCandidate", cover);
     }

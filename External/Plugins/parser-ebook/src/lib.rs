@@ -18,6 +18,8 @@ const SOURCE: &str = "电子书信息";
 const MAX_XML_BYTES: u64 = 8 * 1024 * 1024;
 /// 标签最多套这么多层。解析库逐层递归，套得太深会用光栈，整个应用跟着退出。
 const MAX_DEPTH: usize = 200;
+/// 一个标签连同属性最长这么多字节。解析库查重名属性要两两比较，属性多到几十万个会卡住很多分钟。
+const MAX_TAG_BYTES: usize = 64 * 1024;
 
 export_mutsuki_momobako_plugin!(
     "momobako.parser.ebook",
@@ -108,6 +110,9 @@ fn checked(text: &str) -> Result<String, String> {
         let Some(end) = end else {
             break;
         };
+        if end > MAX_TAG_BYTES {
+            return Err("XML 里有特别长的标签".into());
+        }
         if rest.starts_with("</") {
             depth = depth.saturating_sub(1);
         } else if !rest[..end].ends_with('/') {
@@ -297,6 +302,10 @@ mod tests {
         assert!(read("<!DOCTYPE a [<!ENTITY e \"x\">]><a>&e;</a>").is_err());
         assert!(read("<!DOCTYPE a [<!ELEMENT a \"<!--\">]><a/>").is_err());
         assert!(read("<!DOCTYPE package PUBLIC \"x\" \"y\"><package/>").is_ok());
+        let attributes = (0..50_000)
+            .map(|at| format!(" a{at}=\"\""))
+            .collect::<String>();
+        assert!(read(&format!("<r{attributes}/>")).is_err_and(|error| error.contains("特别长")));
         let flat = format!("<r>{}</r>", "<a/><b>1</b>".repeat(1000));
         assert!(read(&flat).is_ok());
     }

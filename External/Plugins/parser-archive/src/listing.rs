@@ -7,8 +7,10 @@ use std::io::{self, BufRead, Read, Seek, SeekFrom};
 
 use super::Item;
 
-/// 一个扩展头（长文件名、PAX 记录）的上限。
+/// 一个长文件名扩展头的上限。
 const MAX_EXTENSION_BYTES: u64 = 64 * 1024;
+/// PAX 记录里除了名字还可能有整份扩展属性，放宽一些；再大就跳过，只丢这一条的改写。
+const MAX_PAX_BYTES: u64 = 1024 * 1024;
 /// 一个包里最多认这么多条目，名字加起来最多这么长。
 const MAX_ITEMS: usize = 1_000_000;
 const MAX_NAME_BYTES: usize = 128 * 1024 * 1024;
@@ -61,8 +63,11 @@ pub(super) fn zip_directory(
             let mut bytes = vec![0; usize::from(length)];
             reader.read_exact(&mut bytes).map(|()| bytes)
         };
-        let name = read(short(28))?;
+        let mut name = read(short(28))?;
         let extra = read(short(30))?;
+        if let Some(unicode) = unicode_name(&extra, &name) {
+            name = unicode.to_vec();
+        }
         read(short(32))?;
         let size = match long(24) {
             u32::MAX => zip64_size(&extra).unwrap_or(u64::from(u32::MAX)),
@@ -79,13 +84,29 @@ pub(super) fn zip_directory(
 }
 
 /// 附加数据里编号 1 的那段写着 64 位大小，解压后大小排在最前。
-fn zip64_size(mut extra: &[u8]) -> Option<u64> {
+fn zip64_size(extra: &[u8]) -> Option<u64> {
+    let bytes = extra_field(extra, 0x0001)?.first_chunk()?;
+    Some(u64::from_le_bytes(*bytes))
+}
+
+/// 附加数据里编号 `0x7075` 的那段是 UTF-8 名字：1 字节版本、4 字节校验、名字。校验的是目录里的原名字，
+/// 对不上说明原名字后来改过，这一段已经过时。
+fn unicode_name<'a>(extra: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    let (head, unicode) = extra_field(extra, 0x7075)?.split_first_chunk::<5>()?;
+    let mut crc = flate2::Crc::new();
+    crc.update(name);
+    let stated = u32::from_le_bytes([head[1], head[2], head[3], head[4]]);
+    (head[0] == 1 && stated == crc.sum() && !unicode.is_empty()).then_some(unicode)
+}
+
+/// 附加数据由若干段组成，每段是 2 字节编号、2 字节长度和内容。
+fn extra_field(mut extra: &[u8], id: u16) -> Option<&[u8]> {
     loop {
         let (head, rest) = extra.split_first_chunk::<4>()?;
         let length = usize::from(u16::from_le_bytes([head[2], head[3]]));
         let body = rest.get(..length)?;
-        if head.starts_with(&[1, 0]) {
-            return body.first_chunk().map(|bytes| u64::from_le_bytes(*bytes));
+        if u16::from_le_bytes([head[0], head[1]]) == id {
+            return Some(body);
         }
         extra = &rest[length..];
     }
@@ -119,7 +140,13 @@ pub(super) fn tar_entries<R: Read>(
         };
         let padding = size.next_multiple_of(512) - size;
         if named {
-            if size > MAX_EXTENSION_BYTES {
+            if kind.is_pax_local_extensions() && size > MAX_PAX_BYTES {
+                eprintln!("PAX 记录有 {size} 字节，已跳过");
+                let length = size.checked_add(padding);
+                skip(reader, length.ok_or_else(|| invalid("条目大小不对"))?)?;
+                continue;
+            }
+            if kind.is_gnu_longname() && size > MAX_EXTENSION_BYTES {
                 return Err(invalid("文件名太长"));
             }
             let mut body = vec![0; size as usize];

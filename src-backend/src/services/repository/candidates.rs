@@ -10,6 +10,8 @@ const CANDIDATES_KEY: &str = "providerCandidates";
 const PARSE_BATCH: usize = 64;
 /// 逐个重读时，连着这么多个文件都让插件没有答复就不再试。
 const MAX_FAILURES_IN_A_ROW: usize = 3;
+/// 没有再试的文件报这一句，免得用户以为它也坏了。
+const NOT_TRIED: &str = "解析器连着几次没有答复，这个文件没有再试，可以稍后单独再读";
 
 /// 不分库类型、候选都能写进素材的字段：作品信息、音频标签和流信息。
 const CANDIDATE_FIELDS: &[&str] = &[
@@ -207,19 +209,19 @@ fn isolate_failures<T: Copy, A>(
     batch: &[T],
     ask: impl Fn(&[T]) -> Result<Vec<(T, Result<A, String>)>, String>,
 ) -> Vec<(T, Result<A, String>)> {
-    let mut last_error = match ask(batch) {
+    let error = match ask(batch) {
         Ok(answers) => return answers,
         Err(error) => error,
     };
     if batch.len() == 1 {
-        return vec![(batch[0], Err(last_error))];
+        return vec![(batch[0], Err(error))];
     }
-    eprintln!("metadata parser batch failed, reading files one by one: {last_error}");
+    eprintln!("metadata parser batch failed, reading files one by one: {error}");
     let mut failures = 0;
     let mut answers = Vec::new();
     for entry in batch {
         if failures == MAX_FAILURES_IN_A_ROW {
-            answers.push((*entry, Err(last_error.clone())));
+            answers.push((*entry, Err(NOT_TRIED.to_string())));
             continue;
         }
         match ask(&[*entry]) {
@@ -229,8 +231,7 @@ fn isolate_failures<T: Copy, A>(
             }
             Err(error) => {
                 failures += 1;
-                answers.push((*entry, Err(error.clone())));
-                last_error = error;
+                answers.push((*entry, Err(error)));
             }
         }
     }
@@ -281,8 +282,21 @@ pub(super) fn read_candidates(
             .iter()
             .filter(|entry| extensions.contains(&entry.extension))
             .collect::<Vec<_>>();
+        // 放弃过一批的解析器不再试后面的批次，否则插件卡死时每批都要等满几次超时。
+        let mut gave_up = false;
         for batch in matching.chunks(PARSE_BATCH) {
-            for (entry, answer) in ask_parser(&catalog, &plugin_id, &action, batch) {
+            let answers = if gave_up {
+                batch
+                    .iter()
+                    .map(|entry| (*entry, Err(NOT_TRIED.to_string())))
+                    .collect()
+            } else {
+                ask_parser(&catalog, &plugin_id, &action, batch)
+            };
+            gave_up |= answers
+                .iter()
+                .any(|(_, answer)| matches!(answer, Err(error) if error == NOT_TRIED));
+            for (entry, answer) in answers {
                 match answer {
                     Ok(Some(candidate)) => found
                         .entry(entry.asset_id.clone())
