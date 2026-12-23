@@ -97,18 +97,28 @@ struct SummaryView {
 struct PluginPanel {
     ui: Arc<LoadedUi>,
     data: Arc<serde_json::Value>,
+    asset_id: Option<String>,
+    notice: Option<plugin_ui::Notice>,
 }
 
 impl PluginPanel {
-    /// 换了插件或模板内容以后是另一块。
-    fn key(&self) -> u64 {
-        self.ui.stamp
+    /// 换了插件或模板内容以后是另一块。能交互的界面换了素材也重建，本地状态不带到下一个素材。
+    fn key(&self) -> (u64, Option<String>) {
+        let asset_id = self.asset_id.clone().filter(|_| self.ui.interactive());
+        (self.ui.stamp, asset_id)
     }
+}
+
+fn find<'a>(panels: &'a [PluginPanel], key: &(u64, Option<String>)) -> Option<&'a PluginPanel> {
+    panels.iter().find(|panel| panel.key() == *key)
 }
 
 impl PartialEq for PluginPanel {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.ui, &other.ui) && self.data == other.data
+        Arc::ptr_eq(&self.ui, &other.ui)
+            && self.asset_id == other.asset_id
+            && self.notice == other.notice
+            && self.data == other.data
     }
 }
 
@@ -121,6 +131,8 @@ fn plugin_panels(model: &ShellViewModel, row: &FileRow) -> Vec<PluginPanel> {
         .map(|ui| PluginPanel {
             ui: ui.clone(),
             data: uis.asset(ui, row, overlay),
+            asset_id: row.asset_id.clone(),
+            notice: model.plugin_ui.notice(ui.stamp).cloned(),
         })
         .collect()
 }
@@ -675,19 +687,19 @@ fn panels(panels: Signal<Vec<PluginPanel>>) -> AnyView {
     each(panels, PluginPanel::key, move |panel: PluginPanel| {
         let key = panel.key();
         let first = panel.data.clone();
+        let shown = key.clone();
         let data = move || {
             panels
-                .with(|panels| {
-                    panels
-                        .iter()
-                        .find(|panel| panel.key() == key)
-                        .map(|panel| panel.data.clone())
-                })
+                .with(|panels| find(panels, &shown).map(|panel| panel.data.clone()))
                 .unwrap_or_else(|| first.clone())
         };
+        let notice =
+            move || panels.with(|panels| find(panels, &key).and_then(|panel| panel.notice.clone()));
         plugin_ui::panel(
             &panel.ui,
+            panel.asset_id.clone(),
             data,
+            notice,
             format!("file-detail-plugin-{}", panel.ui.id),
         )
         .unwrap_or_else(|| ().into_any())

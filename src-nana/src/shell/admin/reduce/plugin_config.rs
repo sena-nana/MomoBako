@@ -2,6 +2,7 @@
 
 use super::super::super::files::FileContext;
 use super::*;
+use serde_json::Value;
 
 /// 插件列表换新：重算筛选栏的库类型快捷方式，再重读插件登记的播放器类型。
 /// 插件列表变了，登记的播放器也可能变，所以每次都重读。
@@ -287,5 +288,75 @@ pub(super) fn replace_plugins(
             eprintln!("Nana 插件操作失败：{error}");
             model.admin.apply_failure(&error);
         }
+    }
+}
+
+/// 插件声明的字段现在的值，没存过的用默认值。
+pub(crate) fn settings_values(model: &ShellViewModel, plugin_id: &str) -> Value {
+    let plugins = &model.admin.plugins;
+    let plugin = plugins.iter().find(|plugin| plugin.plugin_id == plugin_id);
+    let fields = plugin.map(support::settings_fields).unwrap_or_default();
+    let snapshots = &model.admin.config_snapshots;
+    let value = |field: &support::ConfigField| {
+        support::config_value(snapshots, plugin_id, field)
+            .cloned()
+            .unwrap_or_default()
+    };
+    Value::Object(
+        fields
+            .iter()
+            .map(|field| (field.key.clone(), value(field)))
+            .collect(),
+    )
+}
+
+/// 保存插件设置界面的草稿：只认声明过的字段，改了的值全部合格才一起写。
+pub(crate) fn save_settings_draft(model: &mut ShellViewModel, plugin_id: &str, draft: &Value) {
+    let current = settings_values(model, plugin_id);
+    let plugins = &model.admin.plugins;
+    let plugin = plugins.iter().find(|plugin| plugin.plugin_id == plugin_id);
+    let fields = plugin.map(support::settings_fields).unwrap_or_default();
+    let mut changes = Vec::new();
+    let mut problems = Vec::new();
+    for field in &fields {
+        let Some(value) = draft.get(&field.key) else {
+            continue;
+        };
+        if current.get(&field.key) == Some(value) {
+            continue;
+        }
+        match support::normalize_draft_value(field, value) {
+            FieldChange::Set(value) if current.get(&field.key) == Some(&value) => {}
+            FieldChange::Invalid(problem) => problems.push(problem),
+            change => changes.push((field.key.clone(), change)),
+        }
+    }
+    model.admin.reset_action();
+    if !problems.is_empty() {
+        eprintln!(
+            "Nana 插件 {plugin_id} 的设置草稿没有保存：{}",
+            problems.join(" ")
+        );
+        model.admin.action_error = problems.join(" ");
+        return;
+    }
+    if changes.is_empty() {
+        model.admin.action_message = "设置没有变化。".into();
+        return;
+    }
+    model.admin.managing = true;
+    model
+        .admin
+        .remember_outcome("插件设置已保存。", "插件设置保存失败。");
+    for (key, change) in changes {
+        let plugin_id = plugin_id.to_string();
+        model.admin.push_effect(match change {
+            FieldChange::Set(value) => AdminEffect::SetConfig {
+                plugin_id,
+                key,
+                value,
+            },
+            _ => AdminEffect::DeleteConfig { plugin_id, key },
+        });
     }
 }

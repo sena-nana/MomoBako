@@ -1,0 +1,76 @@
+{
+  "pluginId": "example.episode-naming",
+  "name": "分集命名",
+  "version": "0.1.0",
+  "type": { "layer": "provider-service", "kind": "tool" },
+  "kind": "tool",
+  "description": "示例：按元数据给番剧起文件名。预览、设置和工具页都由插件的模板画。",
+  "capabilities": ["tool"],
+  "enabled": true,
+  "sdk": "backend",
+  "runtime": "process",
+  "entry": { "backend": { "executable": "episode_naming.exe" } },
+  "permissions": ["readMetadata", "suggestRename"],
+  "requires": [],
+  "optional": [],
+  "hooks": [],
+  "contributes": {
+    "uiHandler": {
+      "data": { "action": "ui.data" },
+      "event": { "action": "ui.event" }
+    },
+    "ui": {
+      "version": 1,
+      "items": [
+        {
+          "id": "anime-preview",
+          "slot": "preview",
+          "kinds": ["anime"],
+          "capabilityId": "ui.preview.anime",
+          "entry": "ui/preview.vue"
+        },
+        {
+          "id": "settings",
+          "slot": "settings",
+          "entry": "ui/settings.vue",
+          "state": { "separator": " - ", "digits": 2, "episodeTitle": true }
+        },
+        {
+          "id": "try",
+          "slot": "tool",
+          "toolPageId": "example.episode-naming.try",
+          "entry": "ui/tool.vue",
+          "state": { "title": "", "episode": "1", "episodeTitle": "" }
+        }
+      ]
+    },
+    "toolPages": [
+      {
+        "toolPageId": "example.episode-naming.try",
+        "label": "试一试命名",
+        "description": "填几个值，看文件名会写成什么样。"
+      }
+    ],
+    "settings": {
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "key": "separator",
+          "label": "分隔",
+          "type": "select",
+          "default": " - ",
+          "options": [
+            { "label": "短横", "value": " - " },
+            { "label": "空格", "value": " " },
+            { "label": "下划线", "value": "_" }
+          ]
+        },
+        { "key": "digits", "label": "集数位数", "type": "number", "default": 2 },
+        { "key": "episodeTitle", "label": "带本集标题", "type": "boolean", "default": true }
+      ]
+    }
+  },
+  "source": "user",
+  "status": "ready",
+  "compat": { "sdkVersion": "1", "legacyPluginIds": [] }
+}

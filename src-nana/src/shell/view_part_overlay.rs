@@ -57,6 +57,8 @@ pub(crate) enum OverlayKey {
     RepositoryDelete,
     /// 删除插件。
     PluginDelete,
+    /// 确认插件提出的改动。
+    PluginActions,
     /// 新建播放集。
     PlaylistCreate,
     /// 来源下载的「选择目标资源库」。
@@ -93,6 +95,8 @@ impl OverlayKey {
             Self::RepositoryDelete
         } else if model.admin.pending_delete.is_some() {
             Self::PluginDelete
+        } else if super::plugin_ui::confirming(model) {
+            Self::PluginActions
         } else if model.playlist_dialog_open {
             Self::PlaylistCreate
         } else if model.admin.download_target.is_some() {
@@ -198,6 +202,7 @@ pub(crate) fn overlay_branch(key: OverlayKey, model: &ShellViewModel) -> Option<
         OverlayKey::SmartDelete => super::sidebar_view::smart_delete_dialog(model),
         OverlayKey::RepositoryDelete => super::sidebar_view::repository_delete_dialog(model),
         OverlayKey::PluginDelete => super::admin::plugin_delete_dialog(model),
+        OverlayKey::PluginActions => super::plugin_ui::actions_dialog(model),
         OverlayKey::PlaylistCreate => super::sidebar_view::playlist_create_dialog(model),
         OverlayKey::DownloadTarget => super::admin::download_target_dialog(model),
         OverlayKey::FolderDialog => super::sidebar_view::folder_dialog(model),

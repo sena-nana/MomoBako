@@ -11,6 +11,7 @@ use nana_ui::runtime::view::{Signal, Store, signal, store};
 use super::super::ShellViewModel;
 use super::super::admin_fields::FieldRowView;
 use super::super::hot::ModelField;
+use super::super::plugin_ui::{SurfaceView, UiPlace};
 use super::downloader::DownloaderStatusView;
 use super::office::OfficeConvertView;
 use super::source_page::{SourceAuthView, SourceRepoRow};
@@ -107,6 +108,8 @@ pub(crate) struct PluginPanelView {
     pub source_repos: Vec<SourceRepoRow>,
     /// 展开的插件声明的设置字段。
     pub fields: Vec<FieldRowView>,
+    /// 展开的插件自带设置界面时开着的会话，代替字段表单。
+    pub surface: Option<SurfaceView>,
     /// 展开的是下载服务时，它的 aria2 运行状态。没有状态也占一份，用来画空说明。
     pub downloader: Option<DownloaderStatusView>,
     /// 展开的是 Office 转换时，它的运行状态和缓存清理。没有状态也占一份，用来画空说明。
@@ -177,6 +180,7 @@ impl PluginPanelView {
             fields: open
                 .map(|plugin| FieldRowView::project_all(model, plugin))
                 .unwrap_or_default(),
+            surface: model.plugin_ui.surface(&UiPlace::Settings),
             downloader: open
                 .filter(|plugin| plugin.plugin_id == super::downloader::PLUGIN_ID)
                 .map(|_| DownloaderStatusView::project(&admin.downloader)),
@@ -361,6 +365,7 @@ pub(crate) struct PluginPanelSignals {
     pub(crate) source: Signal<Option<SourceAuthView>>,
     pub(crate) source_repos: Store<Vec<SourceRepoRow>>,
     pub(crate) fields: Store<Vec<FieldRowView>>,
+    pub(crate) surface: Signal<Option<SurfaceView>>,
     pub(crate) downloader: Signal<Option<DownloaderStatusView>>,
     pub(crate) office: Signal<Option<OfficeConvertView>>,
 }
@@ -378,6 +383,7 @@ impl PluginPanelSignals {
             source: signal(None),
             source_repos: store(Vec::new()),
             fields: store(Vec::new()),
+            surface: signal(None),
             downloader: signal(None),
             office: signal(None),
         }
@@ -394,6 +400,7 @@ impl PluginPanelSignals {
         self.source.try_set_if_changed(view.source);
         super::super::row_sync::sync_rows(self.source_repos, SourceRepoRow::key, view.source_repos);
         super::super::row_sync::sync_rows(self.fields, FieldRowView::key, view.fields);
+        self.surface.try_set_if_changed(view.surface);
         self.downloader.try_set_if_changed(view.downloader);
         self.office.try_set_if_changed(view.office);
     }

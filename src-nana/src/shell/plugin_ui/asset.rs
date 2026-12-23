@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use super::super::files::FileRow;
 use super::super::files_view::PreviewLook;
 
-/// 模板读素材的哪些内容。
+/// 模板读素材的哪些内容。`data`、`config` 不在这里。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::shell) struct Reads {
     /// `asset` 下面的键。
@@ -27,8 +27,12 @@ pub(in crate::shell) struct Reads {
 impl Reads {
     pub(super) fn of(paths: &[DataPath]) -> Self {
         let mut reads = Self::default();
-        for path in paths {
-            match path.segments() {
+        let assets = paths
+            .iter()
+            .map(DataPath::segments)
+            .filter(|segments| segments.first().is_some_and(|name| name == "asset"));
+        for segments in assets {
+            match segments {
                 [_] => {
                     reads.all_fields = true;
                     let whole = ["id", "kind", "name", "extension", "size", "modifiedAt"]

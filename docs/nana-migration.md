@@ -5,7 +5,7 @@
 ## 入口和运行
 
 - 原生入口是 crate `momobako-nana`：`src-nana/src/main.rs` 调 `momobako_nana::run()`（`src-nana/src/lib.rs`）。
-- NanaUI 固定在提交 `ab39440aa66dec3716ddd0e5e97cfa5f376ac780`。`src-nana/Cargo.toml` 的 `nana-ui`、`nana-ui-core`、`nana-ui-platform`、`nana-svg-raster` 和开发依赖 `nana-ui-devtools` 都按这个 `rev` 从 Git 取。仓库里没有 NanaUI 副本，根 `Cargo.toml` 也没有 `[patch]`。
+- NanaUI 固定在提交 `2c450e53a99c5152b9005f39c52b5338424dd328`。`src-nana/Cargo.toml` 的 `nana-ui`、`nana-ui-core`、`nana-ui-platform`、`nana-svg-raster` 和开发依赖 `nana-ui-devtools` 都按这个 `rev` 从 Git 取。仓库里没有 NanaUI 副本，根 `Cargo.toml` 也没有 `[patch]`。
 
 在仓库根目录运行：
 

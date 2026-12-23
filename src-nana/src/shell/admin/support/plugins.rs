@@ -373,6 +373,25 @@ pub fn normalize_field_input(
     FieldChange::Set(Value::String(text.to_string()))
 }
 
+/// 插件设置界面草稿里的一个值，按字段类型校验。字符串照表单输入算，其它值的类型要对得上。
+pub fn normalize_draft_value(field: &ConfigField, value: &Value) -> FieldChange {
+    let invalid = || FieldChange::Invalid(format!("{} 的值不对。", field.label));
+    match (field.field_type.as_str(), value) {
+        (_, Value::Null) => FieldChange::Reset,
+        ("boolean", Value::Bool(_)) | ("number", Value::Number(_)) | ("json", _) => {
+            FieldChange::Set(value.clone())
+        }
+        ("boolean", _) => invalid(),
+        ("select", Value::String(text)) if text.trim().is_empty() => FieldChange::Reset,
+        ("select", _) => match field.options.iter().find(|option| option.value == *value) {
+            Some(option) => FieldChange::Set(option.value.clone()),
+            None => invalid(),
+        },
+        (_, Value::String(text)) => normalize_field_input(field, text, None),
+        _ => invalid(),
+    }
+}
+
 pub fn parse_json_draft(label: &str, draft: &str) -> Result<Value, String> {
     let draft = draft.trim();
     if draft.is_empty() {

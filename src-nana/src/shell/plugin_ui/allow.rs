@@ -1,12 +1,15 @@
-//! 模板能用什么：数据名、格式化函数、样式变量和宿主组件 `AssetImage`。
+//! 模板能用什么：数据名、本地状态、格式化函数、样式变量和宿主组件。
 
+use nana_ui::icons_tabler as tabler;
+use nana_ui_core::Icon;
 use nana_ui_template::{AllowError, AllowList, Attr, Component};
 use serde_json::Value;
 
 use super::super::field_labels::field_text;
 use super::super::files::local_time;
+use super::surface::{HostBody, host_body};
 use super::view::asset_image;
-use crate::backend::services::repository::PluginUiBundle;
+use crate::backend::services::repository::{PluginUiItem, PluginUiSlot};
 
 /// `DESIGN.md` 的变量对应的主题角色和档位。
 const VARIABLES: &[(&str, &str)] = &[
@@ -45,14 +48,59 @@ const VARIABLES: &[(&str, &str)] = &[
     ("--radius-xl", "theme(radius-xl)"),
 ];
 
-/// 一个插件的模板共用的允许清单。
-pub(super) fn list(bundle: &PluginUiBundle) -> Result<AllowList, String> {
-    build().map_err(|error| format!("插件 {} 的允许清单：{error}", bundle.plugin_id))
-}
+/// 按钮的 `icon` 能写的名字。
+const ICONS: [(&str, Icon); 18] = [
+    ("check", tabler::CHECK),
+    ("chevron-left", tabler::CHEVRON_LEFT),
+    ("chevron-right", tabler::CHEVRON_RIGHT),
+    ("close", tabler::X),
+    ("download", tabler::DOWNLOAD),
+    ("edit", tabler::PENCIL),
+    ("external-link", tabler::EXTERNAL_LINK),
+    ("folder-open", tabler::FOLDER_OPEN),
+    ("grid", tabler::LAYOUT_GRID),
+    ("heart", tabler::HEART),
+    ("list", tabler::LIST),
+    ("play", tabler::PLAYER_PLAY),
+    ("playlist-add", tabler::PLAYLIST_ADD),
+    ("plus", tabler::PLUS),
+    ("refresh", tabler::REFRESH),
+    ("search", tabler::SEARCH),
+    ("star", tabler::STAR),
+    ("trash", tabler::TRASH),
+];
 
-fn build() -> Result<AllowList, AllowError> {
+/// 一个界面的允许清单：能读哪些数据按插槽定，`tile` 以外的能用本地状态和事件。
+pub(super) fn list(item: &PluginUiItem) -> Result<AllowList, AllowError> {
+    let data: &[&str] = match item.slot {
+        PluginUiSlot::Tile | PluginUiSlot::Inspector => &["asset"],
+        PluginUiSlot::View => &["query", "data"],
+        PluginUiSlot::Preview => &["asset", "data"],
+        PluginUiSlot::Settings => &["config", "data"],
+        PluginUiSlot::Tool => &["data"],
+    };
     let mut allow = AllowList::new();
-    allow.data("asset")?;
+    for name in data {
+        allow.data(name)?;
+    }
+    if item.slot != PluginUiSlot::Tile {
+        allow.events();
+        for name in item.state.keys() {
+            allow.state(name)?;
+        }
+        for (name, icon) in ICONS {
+            allow.icon(name, icon)?;
+        }
+    }
+    if item.slot == PluginUiSlot::Preview {
+        for (name, body) in [
+            ("ImageViewport", HostBody::Image),
+            ("MediaPlayer", HostBody::Media),
+            ("ModelViewport", HostBody::Model),
+        ] {
+            allow.component(Component::new(name, move |props| host_body(props, body)).nodes(20))?;
+        }
+    }
     for (name, value) in VARIABLES {
         allow.variable(name, value)?;
     }
@@ -114,7 +162,14 @@ mod tests {
 
     #[test]
     fn the_allow_list_is_valid_and_formats_like_the_list() {
-        build().expect("允许清单");
+        for slot in ["tile", "inspector", "view", "preview", "settings", "tool"] {
+            let item: PluginUiItem = serde_json::from_value(
+                serde_json::json!({ "id": "a", "slot": slot, "entry": "ui/a.vue",
+                    "state": { "tab": "a" } }),
+            )
+            .expect("声明");
+            list(&item).expect(slot);
+        }
         assert_eq!(size_text(1536.0), "1.5 KB");
         assert_eq!(size_text(12.0), "12 B");
         assert_eq!(grouped(1_234_567), "1,234,567");

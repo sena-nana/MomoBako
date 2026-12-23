@@ -1,0 +1,191 @@
+//! 有会话的界面：预览、设置和工具页。上方是宿主写的说明（读取中、失败和「重试」），下面是模板。
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use nana_ui::runtime::view::{
+    AnyView, IntoView, Signal, computed, css, dynamic, fields, use_context, widget,
+};
+use nana_ui::runtime::{Activate, AlignSpec, LengthSpec, SemanticColorRole, Stack};
+use nana_ui_core::{SpacingStep, TextWeight};
+use nana_ui_template::Props;
+use serde_json::Value;
+
+use super::session::{LocalState, Notice, UiEvent};
+use super::view::{Live, live_instance};
+use super::{LoadedUi, PluginUiMessage};
+use crate::shell::ShellMessage;
+use crate::shell::files_view::style::{self, ButtonLook};
+
+/// 一个会话要显示的东西。
+#[derive(Clone, Debug)]
+pub(crate) struct SurfaceView {
+    pub(super) instance: u64,
+    pub(super) ui: Arc<LoadedUi>,
+    pub(super) data: Arc<Value>,
+    pub(super) local: LocalState,
+    /// 第一份数据还没取到。
+    pub(super) waiting: bool,
+    pub(super) notice: Option<Notice>,
+}
+
+impl SurfaceView {
+    /// 会话的编号，换了会话就重建。
+    pub(in crate::shell) fn key(&self) -> u64 {
+        self.instance
+    }
+}
+
+impl PartialEq for SurfaceView {
+    fn eq(&self, other: &Self) -> bool {
+        self.instance == other.instance
+            && self.waiting == other.waiting
+            && self.notice == other.notice
+            && (Arc::ptr_eq(&self.data, &other.data) || self.data == other.data)
+    }
+}
+
+/// 把会话挂出来，换了会话重建。没有会话或模板画不出来时画 `fallback`。`fill` 时占满宿主给的框。
+pub(in crate::shell) fn surface(
+    view: Signal<Option<SurfaceView>>,
+    fill: bool,
+    key: &'static str,
+    fallback: impl Fn() -> AnyView + Send + 'static,
+) -> AnyView {
+    let session = computed(move || view.with(|view| view.as_ref().map(SurfaceView::key)));
+    let content = dynamic(session, move |_: &Option<u64>| {
+        view.with_untracked(Clone::clone)
+            .and_then(|shown| mounted(shown, view, fill))
+            .unwrap_or_else(&fallback)
+    });
+    if fill {
+        content
+            .css(css! { width: 100%; height: 100%; min-width: 0; min-height: 0; })
+            .key(key)
+            .into_any()
+    } else {
+        content
+            .css(css! { width: 100%; min-width: 0; })
+            .key(key)
+            .into_any()
+    }
+}
+
+fn mounted(shown: SurfaceView, view: Signal<Option<SurfaceView>>, fill: bool) -> Option<AnyView> {
+    let SurfaceView {
+        instance,
+        ui,
+        data,
+        local,
+        ..
+    } = shown;
+    let stamp = ui.stamp;
+    let current = move || {
+        view.with(|view| view.as_ref().map(|view| view.data.clone()))
+            .unwrap_or_else(|| data.clone())
+    };
+    let live = Live {
+        state: local.get(),
+        local: Some(local),
+        send: Rc::new(move |event, state| UiEvent {
+            ui: stamp,
+            instance: Some(instance),
+            asset_id: None,
+            name: event.name,
+            args: event.args,
+            state,
+        }),
+    };
+    let content = live_instance(&ui, current, fill, live)?;
+    let notice = move || view.with(|view| view.as_ref().and_then(|view| view.notice.clone()));
+    let waiting = move || view.with(|view| view.as_ref().is_some_and(|view| view.waiting));
+    let frame = if fill {
+        Stack::fill_column(0.0)
+    } else {
+        Stack::column(0.0).width(LengthSpec::Fill)
+    };
+    Some(
+        widget(frame.min_width(LengthSpec::Px(0.0)))
+            .children((notice_line(notice, waiting, Some(instance)), content))
+            .into_any(),
+    )
+}
+
+/// 界面上方的一行：失败的原因和「重试」，或者「读取中...」。都没有时不占位。
+pub(super) fn notice_line(
+    notice: impl Fn() -> Option<Notice> + Clone + Send + 'static,
+    waiting: impl Fn() -> bool + Clone + Send + 'static,
+    instance: Option<u64>,
+) -> AnyView {
+    let shown = {
+        let (notice, waiting) = (notice.clone(), waiting.clone());
+        move || waiting() || notice().is_some()
+    };
+    let line = |role, key: &'static str| {
+        widget(style::text("", 12.0, TextWeight::Regular, role, 18.6)).key(key)
+    };
+    let (text, failed, idle) = (notice.clone(), notice.clone(), notice.clone());
+    let reason = line(SemanticColorRole::Danger, "plugin-ui-notice")
+        .prop::<String, fields::text::value>(move || {
+            text().map(|notice| notice.text).unwrap_or_default()
+        })
+        .visible(move || failed().is_some());
+    let loading = line(SemanticColorRole::Muted, "plugin-ui-loading")
+        .prop::<String, fields::text::value>(|| "读取中...".to_string())
+        .visible(move || waiting() && idle().is_none());
+    let retry = widget(style::styled_button("重试", None, ButtonLook::QUIET))
+        .visible(move || notice().is_some_and(|notice| notice.retry))
+        .key("plugin-ui-retry")
+        .on_cx(move |_, _: &Activate, cx| {
+            if let Some(instance) = instance {
+                let refresh = PluginUiMessage::Refresh(instance);
+                cx.dispatch_program_all(ShellMessage::PluginUi(refresh));
+            }
+        });
+    widget(
+        style::row(SpacingStep::Md)
+            .align(AlignSpec::Center)
+            .width(LengthSpec::Fill)
+            .min_width(LengthSpec::Px(0.0))
+            .padding_step(SpacingStep::Md, SpacingStep::Md),
+    )
+    .visible(shown)
+    .children((reason, loading, retry))
+    .key("plugin-ui-notice-row")
+    .into_any()
+}
+
+/// 模板里的宿主预览组件各画哪类内容。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum HostBody {
+    Image,
+    Media,
+    Model,
+}
+
+/// 预览页交给模板的宿主画法：`ImageViewport`、`MediaPlayer` 和 `ModelViewport` 由它画。
+#[derive(Clone)]
+pub(in crate::shell) struct PreviewContext(pub Rc<dyn Fn(HostBody) -> AnyView>);
+
+/// 模板里的宿主预览组件，占满它的框，大小由模板的样式定。
+pub(super) fn host_body(props: &Props, body: HostBody) -> AnyView {
+    let content = match use_context::<PreviewContext>() {
+        Some(context) => (context.0)(body),
+        None => {
+            eprintln!("Nana 预览组件 {body:?} 用在了预览以外，不画");
+            ().into_any()
+        }
+    };
+    let frame = Stack::fill_column(0.0)
+        .min_width(LengthSpec::Px(0.0))
+        .min_height(LengthSpec::Px(0.0));
+    let base = frame.clone();
+    props
+        .style(widget(frame), move |frame| {
+            frame.prop::<nana_ui::runtime::NodeStyle, crate::shell::field_bind::StyleField>(
+                move || base.clone().node_style(),
+            )
+        })
+        .children((content,))
+        .into_any()
+}

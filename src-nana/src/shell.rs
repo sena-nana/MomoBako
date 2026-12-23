@@ -51,7 +51,7 @@ pub(crate) mod search_collate;
 #[cfg(any(test, feature = "acceptance"))]
 pub use acceptance::gap_models as acceptance_gap_models;
 pub use admin::{AdminMessage, SourceStep, ToolPageEntry};
-pub use plugin_ui::PluginUis;
+pub use plugin_ui::{PluginUiMessage, PluginUis};
 pub mod host_events;
 pub(crate) mod input;
 pub(crate) mod library;
@@ -210,6 +210,8 @@ pub enum ShellMessage {
     Player(player::PlayerMessage),
     /// 设置、插件、日志、任务和仓库动作。具体分支在 `admin::reduce` 里归约。
     Admin(admin::AdminMessage),
+    /// 插件自带界面的事件、数据和改动确认。具体分支在 `plugin_ui::reduce` 里归约。
+    PluginUi(PluginUiMessage),
     /// 拖放、外部打开和关闭确认。具体分支在 `input::reduce` 里归约。
     Input(input::InputMessage),
     /// 日志广播和资源库结构更新。具体分支在 `host_events::reduce` 里归约。
@@ -307,6 +309,8 @@ pub struct ShellViewModel {
     pub asmr: inspect_asmr::AsmrUi,
     pub player: player::PlayerState,
     pub admin: admin::AdminState,
+    /// 开着的插件界面，见 `plugin_ui/session.rs`。
+    pub(crate) plugin_ui: plugin_ui::UiSessions,
     pub input: input::InputState,
     /// 启动页和任务弹层进度条填充的宽度过渡，见 `progress_fill.rs`。
     pub fills: progress_fill::ProgressFills,
@@ -359,6 +363,7 @@ impl Default for ShellViewModel {
             asmr: inspect_asmr::AsmrUi::default(),
             player: player::PlayerState::default(),
             admin: admin::AdminState::default(),
+            plugin_ui: plugin_ui::UiSessions::default(),
             input: input::InputState::default(),
             fills: progress_fill::ProgressFills::default(),
             status: status::StatusState::default(),
@@ -457,6 +462,7 @@ impl ShellViewModel {
         self.operation.apply(&mut self.files.operation);
         self.operation.apply(&mut self.sidebar.operation);
         self.operation.apply(&mut self.workspace.operation);
+        plugin_ui::settle(self);
         self.settle_status(&before, seq, started);
         self.follow_fills();
     }

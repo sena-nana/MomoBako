@@ -267,6 +267,7 @@ fn import_tool() -> ShellViewModel {
         momobako_nana::shell::AdminMessage::SetToolPages(vec![ToolPageEntry {
             id: "momobako.tool.file-manager".into(),
             label: "文件导入".into(),
+            plugin_id: "momobako.tool.file-manager".into(),
             plugin_name: "file-manager".into(),
             description: String::new(),
             native: true,

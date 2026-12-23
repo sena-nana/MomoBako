@@ -11,7 +11,7 @@ use super::workspace_refresh::SilentMessage;
 use super::{
     FilesEffect, InspectEffect, PreviewPixels, ShellMessage, ShellPage, ShellViewModel,
     SidebarMessage, WindowAction, admin, commands, files, files_view, host_events, input, inspect,
-    inspect_asmr, inspect_view, player, search_collate, sidebar, status, tree_sync,
+    inspect_asmr, inspect_view, player, plugin_ui, search_collate, sidebar, status, tree_sync,
     workspace_refresh,
 };
 
@@ -65,6 +65,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         }
 
         ShellMessage::Admin(message) => admin::reduce(model, message),
+        ShellMessage::PluginUi(message) => return plugin_ui::reduce(model, message),
         ShellMessage::OpenSettings => admin::open_settings_page(model, None),
         ShellMessage::PluginConfigLoaded(result) => admin::config_loaded(model, result),
         ShellMessage::LogsLoaded(result) => admin::logs_loaded(model, result),

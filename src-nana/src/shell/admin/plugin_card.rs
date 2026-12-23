@@ -24,6 +24,7 @@ use nana_ui_core::{
 };
 
 use super::super::ShellMessage;
+use super::super::plugin_ui::{self, PluginUiMessage};
 use super::AdminMessage;
 use super::bind::{ActionDisabled, row_flag, row_text};
 use super::icons;
@@ -477,8 +478,30 @@ fn settings_section(plugin_id: &str, signals: PluginPanelSignals) -> AnyView {
         super::downloader::settings_block(signals.downloader),
         super::office::settings_block(signals.office),
         super::source_page::source_auth_settings(plugin_id, signals.source, signals.source_repos),
-        super::super::admin_fields::fields_form(plugin_id, signals.fields),
+        settings_form(plugin_id, signals),
     ))
     .key(format!("admin-plugin-settings-section-{pid}"))
     .into_any()
+}
+
+/// 字段的编辑：插件自带设置界面时画它，下面是宿主的「保存」；没有或画不出来时是宿主的字段表单。
+fn settings_form(plugin_id: &str, signals: PluginPanelSignals) -> AnyView {
+    let (surface, head) = (signals.surface, signals.head);
+    let form_id = plugin_id.to_string();
+    let form = plugin_ui::surface(surface, false, "admin-plugin-settings-ui", move || {
+        super::super::admin_fields::fields_form(&form_id, signals.fields)
+    });
+    let save = widget(action("保存", None, ButtonKind::Primary, false))
+        .prop::<bool, ActionDisabled>(move || head.with(|head| head.managing))
+        .visible(move || surface.with(Option::is_some))
+        .key(format!(
+            "admin-plugin-settings-save-{}",
+            style::key_part(plugin_id)
+        ))
+        .on_cx(|_, _: &Activate, cx| {
+            cx.dispatch_program_all(ShellMessage::PluginUi(PluginUiMessage::SaveSettings));
+        });
+    widget(column(SpacingStep::Xl))
+        .children((form, save))
+        .into_any()
 }

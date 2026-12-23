@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use serde_json::json;
 
 use super::*;
+use crate::backend::services::repository::{PluginManifest, PluginUiBundle, PluginUiItem};
 
 /// 仓库里内置插件的界面，按包里的内容拼出来。
-fn bundled(name: &str) -> (PluginManifest, PluginUiBundle) {
+pub(super) fn bundled(name: &str) -> (PluginManifest, PluginUiBundle) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../External/Plugins")
         .join(name);
@@ -136,7 +137,7 @@ fn loading_the_same_packages_again_changes_nothing() {
 }
 
 /// 挂着的壳层里有没有写着 `text` 的节点。
-fn shows(window: &nana_ui::ApplicationWindow, text: &str) -> bool {
+pub(super) fn shows(window: &nana_ui::ApplicationWindow, text: &str) -> bool {
     let document = window.document.document();
     let world = window.document.context().world();
     world

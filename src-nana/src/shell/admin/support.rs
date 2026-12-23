@@ -419,6 +419,7 @@ pub fn tool_pages_from_plugins(plugins: &[PluginManifest]) -> Vec<super::ToolPag
                 super::ToolPageEntry {
                     id: id.to_string(),
                     label,
+                    plugin_id: plugin.plugin_id.clone(),
                     plugin_name: plugin.name.clone(),
                     description: entry
                         .get("description")

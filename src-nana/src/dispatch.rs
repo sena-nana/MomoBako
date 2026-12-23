@@ -19,6 +19,7 @@ pub(crate) mod inspect;
 pub(crate) mod library;
 pub(crate) mod playback_source;
 pub(crate) mod player;
+pub(crate) mod plugin_ui;
 pub(crate) mod sidebar;
 pub(crate) mod sync;
 pub(crate) mod task_guard;
@@ -32,6 +33,7 @@ pub(crate) fn after_reduce(
     workspace::effects(app, context);
     player::effects(app, context);
     admin::effects(app, context);
+    plugin_ui::effects(app, context);
     sidebar::effects(app, context);
     sync::effects(app, context);
     files::effects(app, context);

@@ -1,4 +1,4 @@
-//! 设置页「卡片画面」：某种素材有第三方插件能画卡片时，选由谁画。
+//! 设置页「卡片和预览」：某种素材有第三方插件能画卡片或预览时，选由谁画。
 //!
 //! 只有官方画法时没有东西可选，整张卡片不出现。选择和播放器偏好存在一起，按 `capabilityId` 记插件编号；
 //! 选「默认」就是清掉偏好：有官方画法用官方的，没有就由宿主画。
@@ -22,8 +22,8 @@ use crate::backend::services::repository::PluginManifest;
 pub(crate) struct TileChoice {
     /// 偏好的键。
     pub capability: String,
-    /// 素材类型的名字。
-    pub kind: String,
+    /// 素材类型的名字和画在哪里。
+    pub label: String,
     /// `(插件编号, 文字)`，第一项是默认，编号为空。
     pub options: Vec<(String, String)>,
     pub selected: String,
@@ -33,7 +33,14 @@ pub(crate) struct TileChoice {
 pub(crate) fn tile_choices(model: &ShellViewModel) -> Vec<TileChoice> {
     let preferences = &model.player.preferences;
     let mut choices: Vec<TileChoice> = Vec::new();
-    for (kind, tiles) in model.admin.plugin_uis.tile_sources() {
+    let uis = &model.admin.plugin_uis;
+    let tiles = uis
+        .tile_sources()
+        .map(|(kind, sources)| (kind, sources, "卡片"));
+    let previews = uis
+        .preview_sources()
+        .map(|(kind, sources)| (kind, sources, "预览"));
+    for (kind, tiles, place) in tiles.chain(previews) {
         if tiles.iter().all(|tile| tile.official) {
             continue;
         }
@@ -65,7 +72,7 @@ pub(crate) fn tile_choices(model: &ShellViewModel) -> Vec<TileChoice> {
                 .unwrap_or_default();
             choices.push(TileChoice {
                 capability: tile.capability.clone(),
-                kind: kind_label(&model.admin.plugins, kind),
+                label: format!("{} · {place}", kind_label(&model.admin.plugins, kind)),
                 options,
                 selected,
             });
@@ -122,13 +129,13 @@ pub(super) fn tile_card(choices: Signal<Vec<TileChoice>>) -> AnyView {
                     })
                     .into_any();
                 group_row_on_line(
-                    settings_row(choice.kind.clone())
+                    settings_row(choice.label.clone())
                         .hint(Some(Arc::from("所选插件停用后回到默认。")))
                         .control(picker),
                 )
             })
             .collect();
-        spaced(card("admin-tile-card", "卡片画面", rows), SpacingStep::Xl)
+        spaced(card("admin-tile-card", "卡片和预览", rows), SpacingStep::Xl)
     })
     .into_any()
 }

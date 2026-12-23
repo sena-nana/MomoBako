@@ -55,6 +55,7 @@ pub(crate) use reduce::{
     clear_logs, config_loaded, follow_repository, logs_loaded, open_panel, open_settings_page,
     reduce, set_theme, settings_loaded, settings_saved, settle_directory_open,
 };
+pub(crate) use reduce::{save_settings_draft, settings_values};
 pub(crate) use settings_state::{SettingsSignals, SettingsView};
 pub(crate) use settings_view::settings_page;
 pub(crate) use source_provision::SourceAuthState;
@@ -64,7 +65,7 @@ pub(crate) use tool_native::{
     arm_tool_file_import, begin_tool_file_import, drop_tool_file_import, eagle_import_report,
     note_file_import_settled, note_import_settled as note_eagle_import_settled,
 };
-pub(crate) use tools::{ToolsSignals, extensions_page};
+pub(crate) use tools::{ToolsSignals, active_page as active_tool_page, extensions_page};
 #[cfg(test)]
 pub(crate) use ui_choice::tile_choices;
 pub(crate) use view::{TaskPopoverView, task_fill_targets, task_panel};
@@ -323,11 +324,12 @@ pub enum OfficeCall {
 
 pub use super::repo_operation::OperationProgress;
 
-/// 拓展页左侧的一个工具页。Nana 只能画内置的三个；其它插件的工具页没有原生控件。
+/// 拓展页左侧的一个工具页。内置的三个由 Nana 画，其它的画插件自带的界面。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolPageEntry {
     pub id: String,
     pub label: String,
+    pub plugin_id: String,
     pub plugin_name: String,
     pub description: String,
     pub native: bool,

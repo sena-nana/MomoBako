@@ -2,18 +2,21 @@
 //!
 //! 有工具页时先画两栏（导航 180–240 宽，页面占余下宽度，
 //! 最小高 520），再画「文件系统与插件」。插件清单只声明工具页，内置的 API Playground、文件导入和
-//! Eagle 导入画原生页面；宿主没有的工具页 id 只画页头和说明。
+//! Eagle 导入画原生页面；别的工具页在页头下面画插件自带的界面，没有时写说明。
 //!
 //! 页面只建一次，只读 [`ToolsSignals`]：导航是 NanaUI 的 `List`，每个工具页一行 `ListItem`，按工具页 id
 //! 做键，选中态是绑定；右侧按当前工具页
 //! 的种类换内容（原生页面的输入框和按钮在各自的页面里绑定），没有内置页面的工具页的说明随工具页一起换。
 
-use nana_ui::runtime::view::{AnyView, IntoView, Signal, css, dynamic, signal, widget};
+use nana_ui::runtime::view::{
+    AnyView, IntoView, Signal, css, dynamic, each, signal, watch_effect, widget,
+};
 use nana_ui::runtime::{Activate, AlignSpec, LengthSpec, List, ListItem, Stack};
 use nana_ui_core::{
     GridTrack, RadiusTier, SemanticColorRole as Role, SpacingStep, TextWeight, TypeRole,
 };
 
+use super::super::plugin_ui::{self, SurfaceView, UiPlace};
 use super::super::{ShellMessage, ShellViewModel};
 use super::api::view::PlaygroundSignals;
 use super::marks;
@@ -94,6 +97,10 @@ pub(crate) struct ToolsSignals {
     pub(crate) page: Signal<ToolPageKind>,
     pub(crate) playground: PlaygroundSignals,
     pub(crate) import: ImportSignals,
+    /// 插件给当前工具页画的界面。
+    pub(crate) surfaces: Signal<Vec<SurfaceView>>,
+    /// 一个界面都没有时的说明。
+    pub(crate) missing: Signal<String>,
 }
 
 impl ToolsSignals {
@@ -105,6 +112,8 @@ impl ToolsSignals {
             page: signal(ToolPageKind::None),
             playground: PlaygroundSignals::new(),
             import: ImportSignals::new(),
+            surfaces: signal(Vec::new()),
+            missing: signal(String::new()),
         }
     }
 
@@ -116,6 +125,18 @@ impl ToolsSignals {
             ToolPageKind::Native(id) => self.import.write(model, id),
             ToolPageKind::None | ToolPageKind::Foreign(_) => {}
         }
+        let surfaces = match &view.page {
+            ToolPageKind::Foreign(page) => {
+                let problem = model.admin.plugin_uis.problem(&page.plugin_id);
+                self.missing.try_set_if_changed(problem.map_or_else(
+                    || "插件没有给这个工具页画界面。".to_string(),
+                    |problem| format!("插件自带的界面没有装上：{problem}"),
+                ));
+                tool_surfaces(model, page)
+            }
+            _ => Vec::new(),
+        };
+        self.surfaces.try_set_if_changed(surfaces);
         self.tabs.try_set_if_changed(view.tabs);
         self.active.try_set_if_changed(view.active);
         self.page.try_set_if_changed(view.page);
@@ -227,7 +248,7 @@ fn tool_tab(page: ToolTab, active: Signal<Option<String>>) -> AnyView {
 }
 
 /// 当前选中的工具页：选中的 id 对不上时是第一个。
-fn active_page(model: &ShellViewModel) -> Option<&ToolPageEntry> {
+pub(crate) fn active_page(model: &ShellViewModel) -> Option<&ToolPageEntry> {
     model
         .admin
         .tool_pages
@@ -242,7 +263,7 @@ fn page_frame(signals: ToolsSignals) -> AnyView {
     let body = dynamic(signals.page, move |page: &ToolPageKind| match page {
         ToolPageKind::Playground => super::api::view::playground(signals.playground),
         ToolPageKind::Native(id) => super::tool_native::import_page(id, signals.import),
-        ToolPageKind::Foreign(page) => foreign_page(page),
+        ToolPageKind::Foreign(page) => foreign_page(page, signals),
         ToolPageKind::None => widget(column(Gap::None)).into_any(),
     })
     .css(css! { height: 100%; min-height: 0; flex-grow: 1; flex-shrink: 1; });
@@ -261,8 +282,17 @@ fn page_frame(signals: ToolsSignals) -> AnyView {
     .into_any()
 }
 
-/// 宿主没有内置的工具页：插件不能自带页面，只画页头并说明原因。
-fn foreign_page(page: &ToolPageEntry) -> AnyView {
+/// 这一页开着的插件界面，按声明的次序。
+fn tool_surfaces(model: &ShellViewModel, page: &ToolPageEntry) -> Vec<SurfaceView> {
+    let uis = model.admin.plugin_uis.tools(&page.plugin_id, &page.id);
+    uis.iter()
+        .filter_map(|ui| model.plugin_ui.surface(&UiPlace::Tool(ui.stamp)))
+        .collect()
+}
+
+/// 宿主没有内置的工具页：页头下面是插件自带的界面，一个都没有时说明原因。
+fn foreign_page(page: &ToolPageEntry, signals: ToolsSignals) -> AnyView {
+    let (surfaces, missing) = (signals.surfaces, signals.missing);
     let mut header = vec![
         widget(style::eyebrow_text(&page.plugin_name))
             .key(format!(
@@ -296,14 +326,31 @@ fn foreign_page(page: &ToolPageEntry) -> AnyView {
                 .into_any(),
         );
     }
-    let notice = marks::notice(
-        "MomoBako 没有这个工具页：插件只能打开内置的工具页，不能自带页面。",
-        false,
-        "admin-foreign-tool-notice",
-    )
-    .into_any();
+    let notice = marks::notice(move || missing.get(), false, "admin-foreign-tool-notice")
+        .visible(move || surfaces.with(Vec::is_empty))
+        .into_any();
+    let body = each(surfaces, SurfaceView::key, move |first: SurfaceView| {
+        let key = first.key();
+        let shown = signal(Some(first));
+        watch_effect(move || {
+            let current = surfaces.with(|surfaces| {
+                let mut all = surfaces.iter();
+                all.find(|surface| surface.key() == key).cloned()
+            });
+            shown.set_if_changed(current);
+        });
+        plugin_ui::surface(shown, false, "admin-tool-plugin-ui", || {
+            marks::notice(
+                "这个界面画不出来，原因见系统日志。",
+                true,
+                "admin-tool-plugin-broken",
+            )
+            .into_any()
+        })
+    })
+    .css(css! { gap: theme(space-xxl); });
     widget(inset(column(SpacingStep::Xxl), SpacingStep::PageTight))
-        .children((widget(column(Gap::None)).children(header), notice))
+        .children((widget(column(Gap::None)).children(header), notice, body))
         .key(format!("admin-foreign-tool-{}", style::key_part(&page.id)))
         .into_any()
 }

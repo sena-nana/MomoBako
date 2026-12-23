@@ -470,8 +470,7 @@ fn actions_no_library_scene() -> ShellViewModel {
     model
 }
 
-/// `foreign-tool`：插件声明了宿主没有的工具页，只画页头和说明。第三方工具页本该由插件自己的组件绘制，
-/// 宿主画不出它的内容。
+/// `foreign-tool`：插件声明了工具页，却没有带界面，只画页头和说明。
 fn foreign_tool_scene() -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
     model.workspace.panel = WorkspacePanel::Extensions;
@@ -479,6 +478,7 @@ fn foreign_tool_scene() -> ShellViewModel {
         super::super::admin::ToolPageEntry {
             id: "user.custom.tool".into(),
             label: "自定义工具".into(),
+            plugin_id: "user.custom".into(),
             plugin_name: "示例插件".into(),
             description: "把当前目录交给外部流程。".into(),
             native: false,

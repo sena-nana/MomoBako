@@ -56,7 +56,7 @@ NanaUI 的 `dist` 配置遇到 panic 会终止进程，MomoBako 的 `dist` 保�
 | `inspector`、`view`、`tool` | 多个并列，按 `order` 和 `id` 排 |
 | `settings` | 只用于插件自己，别的插件不能替换 |
 
-没有选过时，第三方插件的 `tile` 不会自动顶掉宿主的画法。某种素材有第三方画法时，设置页出现「卡片画面」，按类型选由谁画。启停、升级插件或换了选择，已经列出的卡片当场换画法。
+没有选过时，第三方插件的 `tile` 和 `preview` 不会自动顶掉宿主的画法。某种素材有第三方画法时，设置页出现「卡片和预览」，按类型选由谁画。启停、升级插件或换了选择，已经列出的卡片当场换画法。
 
 「官方」按宿主写入的 `provenance` 和 `trustLevel` 判断，不看插件自己写的内容。
 
@@ -119,7 +119,8 @@ NanaUI 的 `dist` 配置遇到 panic 会终止进程，MomoBako 的 `dist` 保�
 - 字段没有值时得到空值，不报错；类型对不上时该属性用默认值，并记一次日志。
 - 带 `<script>` 的文件拒绝装载，写明原因和行号。
 - 第一期开放的控件：`Column`、`Row`、`Inline`（里面只能放文字和 `Text`）、`Text`、进度条，以及宿主组件 `AssetImage`。允许清单精确到属性，图标这类不能由 JSON 得到的值由宿主按名字提供。
-- 第二期再加按钮、输入、虚拟列表、表格和宿主组件 `ImageViewport`、`MediaPlayer`、`AssetGrid`、`ModelViewport`。
+- 第二期的控件：`Button`、`TextInput`、`TextArea`、`Switch`、`Select`、`Segmented`、`Slider`、`Scroll`、`VirtualList` 和 `Table`，属性见 [NanaUI 的说明](https://github.com/sena-nana/NanaUI/blob/claude/admiring-hypatia-ngneav/crates/nana-ui-template/README.zh-CN.md)。前七个 `tile` 不能用。`Button` 的 `icon` 可以写 `check`、`chevron-left`、`chevron-right`、`close`、`download`、`edit`、`external-link`、`folder-open`、`grid`、`heart`、`list`、`play`、`playlist-add`、`plus`、`refresh`、`search`、`star`、`trash`。
+- 第二期的宿主组件：`ImageViewport`、`MediaPlayer`、`AssetGrid`、`ModelViewport`。前两个和 `ModelViewport` 只在 `preview` 里能用，占满所在的框，画宿主原来的图片、音视频和模型；读取中和失败也由它们写。素材的内容不归这个组件画时空着。`AssetGrid` 只在 `view` 里能用。
 - 样式只作用于本文件。首版支持布局、间距、文字、颜色、边框和圆角；不支持过渡、动画、`@media`、`@import`、自带字体、外部网址和 `position: fixed`。
 - `DESIGN.md` 的变量由宿主对应到主题角色，切换深浅主题时跟着变。写了宿主没有的变量，安装检查时报错。
 
@@ -141,14 +142,16 @@ NanaUI 的 `dist` 配置遇到 panic 会终止进程，MomoBako 的 `dist` 保�
 - 请求：`{ repoId, uiId, instanceId, requestId, asset?, query?, state, event?: { name, args } }`。`asset` 是宿主给的字段快照，不含来源配置和凭据。
 - 响应：`{ data?, actions?, error? }`。`actions` 是候选动作，例如修改元数据或移动文件，由宿主走确认和撤销后执行。
 - `instanceId` 或 `requestId` 对不上的响应视为过期，直接丢弃。
-- 内置事件 `open`、`play`、`select`、`filter`、`refresh` 由宿主处理，不经过后端；其中的素材必须属于当前资源库。
+- 内置事件由宿主处理，不经过后端：`open(assetId)` 打开预览，`play(assetId)` 打开并播放，`select(assetId)` 只选中，`filter(字段, 值)` 按元数据搜索，`refresh` 重新取数据。素材必须在当前列表里，不在时界面上方写明。
+- 候选动作的参数、确认清单和撤销见 [API 设计](./api-design.md)的「候选动作」。确认和结果用同一个对话框，一次只处理一组。
 
 ### 状态和更新
 
-- 界面在清单里声明本地状态的名字和初值，例如当前页签；`v-model` 只能写本地状态。
-- `settings` 编辑的是草稿，按「保存」才按 `settings.fields` 校验并写入。
+- 界面在清单的 `state` 里声明本地状态的名字和初值，例如当前页签，模板里写成 `state.tab`；`tile` 没有本地状态；`v-model` 只能写本地状态。
+- `settings` 编辑的是草稿，和配置字段同名的本地状态就是它的草稿，从现在的配置值开始。「保存」按钮由宿主画在界面下面，改过的字段全部合格才一起写入。
 - 素材版本、查询或插件配置变了，宿主重新取 `data`；取到以前保留旧内容。插件不能主动推送。
-- 切换素材、停用或更新插件时，本地状态清空。
+- 切换素材、停用或更新插件时，本地状态清空，在途的调用取消。
+- 取数据失败时，原因和「重试」写在界面上方，旧内容留着。
 
 ## 安全边界
 

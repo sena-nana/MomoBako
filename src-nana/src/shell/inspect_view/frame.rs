@@ -23,8 +23,10 @@ use super::super::inspect_asmr::{self, AsmrPanels};
 use super::super::inspect_library::{self, FactsView};
 use super::super::inspect_metadata_view::{self, MetadataSignals};
 use super::super::player_view::icons;
+use super::super::plugin_ui::{SurfaceView, UiPlace};
 use super::super::{ShellMessage, ShellViewModel};
 use super::body::{self, PreviewSnapshot};
+use super::preview_box::preview_box;
 use crate::theme_map::disabled_paint;
 use crate::theme_map::tiers::{self, Edge, Hairline};
 
@@ -75,6 +77,8 @@ pub(crate) struct PreviewSignals {
     head: Signal<HeadView>,
     main: Signal<MainKey>,
     content: Signal<PreviewSnapshot>,
+    /// 插件画这种素材的预览时开着的会话。
+    surface: Signal<Option<SurfaceView>>,
     palette: Signal<Vec<String>>,
     panels: Signal<Option<AsmrPanels>>,
     facts: Signal<FactsView>,
@@ -87,6 +91,7 @@ impl PreviewSignals {
             head: signal(head_view(model)),
             main: signal(main_key(model)),
             content: signal(PreviewSnapshot::project(model, None)),
+            surface: signal(model.plugin_ui.surface(&UiPlace::Preview)),
             palette: signal(displayed_palette(model)),
             panels: signal(panels(model)),
             facts: signal(FactsView::of(&model.inspect.facts)),
@@ -103,6 +108,8 @@ impl PreviewSignals {
                 .with_untracked(|previous| PreviewSnapshot::project(model, Some(previous)));
             self.content.set_if_changed(snapshot);
         }
+        self.surface
+            .try_set_if_changed(model.plugin_ui.surface(&UiPlace::Preview));
         self.palette.try_set_if_changed(displayed_palette(model));
         self.panels.try_set_if_changed(panels(model));
         self.facts
@@ -507,7 +514,7 @@ fn preview_shell(signals: PreviewSignals, stacked: bool) -> AnyView {
             .min_height(LengthSpec::Px(0.0)),
     )
     .children((
-        preview_box(signals.content),
+        preview_box(signals.content, signals.surface),
         dynamic(signals.palette, |colors: &Vec<String>| palette_slot(colors)),
         dynamic(panels, |panels: &Option<AsmrPanels>| {
             panels
@@ -518,45 +525,6 @@ fn preview_shell(signals: PreviewSignals, stacked: bool) -> AnyView {
     ))
     .key("inspect-preview-shell")
     .into_any()
-}
-
-/// 预览框：bg 底、12px 圆角。插件预览在顶部多一圈 accent-soft 径向光晕。框常驻，里面的内容按身份换。
-fn preview_box(content: Signal<PreviewSnapshot>) -> AnyView {
-    let plugin = content.with_untracked(|snapshot| snapshot.content.plugin);
-    let inner = dynamic(content, move |snapshot: &PreviewSnapshot| {
-        body::content_view(&snapshot.content)
-    })
-    .css(fill_container());
-    widget(Stack::column(0.0).style(box_style(plugin)))
-        .prop::<NodeStyle, StyleField>(move || {
-            box_style(content.with(|snapshot| snapshot.content.plugin))
-        })
-        .children((inner,))
-        .key("inspect-preview-box")
-        .into_any()
-}
-
-fn box_style(plugin: bool) -> NodeStyle {
-    let frame = Stack::fill_column(0.0)
-        .radius(RadiusTier::Xl)
-        .min_width(LengthSpec::Px(0.0))
-        .min_height(LengthSpec::Px(0.0))
-        .with_layout(|layout| {
-            layout.flex_basis = Some(LengthSpec::Px(0.0));
-            layout.overflow_x = nana_ui_core::OverflowSpec::Hidden;
-            layout.overflow_y = nana_ui_core::OverflowSpec::Hidden;
-            crate::theme_map::tiers::padding_by(
-                layout,
-                &crate::theme_map::tiers::Edge::ALL,
-                crate::theme_map::tiers::hairline_expr(1.0),
-            );
-        });
-    let frame = if plugin {
-        frame.painter(super::preview_paint::PluginGlow)
-    } else {
-        frame.surface(SemanticColorRole::Background)
-    };
-    frame.node_style()
 }
 
 /// 预览页色板。元数据里的颜色优先；没有时用这条缩略图解码后取出的颜色。

@@ -19,6 +19,7 @@ use nana_ui_core::{ContentFit, Icon};
 use super::super::inspect::{InspectMessage, PreviewBody, PreviewKind};
 use super::super::inspect_library::{self, DocumentBar};
 use super::super::player_view::icons;
+use super::super::plugin_ui::HostBody;
 use super::super::{ShellMessage, ShellViewModel};
 use super::frame::text;
 
@@ -269,6 +270,29 @@ enum Body {
     FallbackTexture(String),
     FallbackIcon(Icon),
     Pending,
+}
+
+impl PreviewContent {
+    /// 模板里的这个宿主组件画不画它。读取中、失败和占位图标谁都画。
+    pub(super) fn drawn_by(&self, host: HostBody) -> bool {
+        match &self.body {
+            Body::Still { .. } | Body::ImageTexture | Body::ImagePixels(_) => {
+                host == HostBody::Image
+            }
+            Body::Video { .. } | Body::VideoPixels { .. } | Body::Audio { .. } => {
+                host == HostBody::Media
+            }
+            Body::Model { .. } => host == HostBody::Model,
+            Body::Text { .. } | Body::Archive { .. } | Body::Document { .. } => false,
+            Body::Failed { .. }
+            | Body::Pill { .. }
+            | Body::ArchiveLoading { .. }
+            | Body::MediaLoading { .. }
+            | Body::FallbackTexture(_)
+            | Body::FallbackIcon(_)
+            | Body::Pending => true,
+        }
+    }
 }
 
 /// 不在预览时的身份。

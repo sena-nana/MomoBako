@@ -1,18 +1,22 @@
 //! 把装好的模板放进卡片和详情，以及模板里的 `AssetImage`。
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use nana_ui::TextureSlotName;
 use nana_ui::runtime::view::{AnyView, FieldWrite, IntoView, untrack, watch_effect, widget};
 use nana_ui::runtime::{ContentFit, LengthSpec, NodeStyle, RadiusTier, Stack, Thumbnail};
 use nana_ui_core::{OverflowSpec, SpacingStep};
-use nana_ui_template::{Instance, Props};
+use nana_ui_template::{Event, Instance, InstanceError, Props};
 use serde_json::Value;
 
 use super::super::field_bind::StyleField;
 use super::super::files_view::style;
 use super::super::files_view::{PreviewLook, PreviewPainter};
-use super::LoadedUi;
+use super::session::{LocalState, Notice, UiEvent};
+use super::surface::notice_line;
+use super::{LoadedUi, PluginUiMessage};
+use crate::shell::ShellMessage;
 use nana_ui::runtime::view::fields;
 
 /// 图上类型图标的大小。
@@ -37,13 +41,28 @@ pub(in crate::shell) fn tile(
     Some(widget(frame).children((content,)).key(key).into_any())
 }
 
-/// 详情里的一块：标题是界面的名字或插件名，下面是模板。
+/// 详情里的一块：标题是界面的名字或插件名，下面是宿主的说明和模板。
 pub(in crate::shell) fn panel(
     ui: &Arc<LoadedUi>,
+    asset_id: Option<String>,
     data: impl Fn() -> Arc<Value> + 'static,
+    notice: impl Fn() -> Option<Notice> + Clone + Send + 'static,
     key: String,
 ) -> Option<AnyView> {
-    let content = instance(ui, data, false)?;
+    let stamp = ui.stamp;
+    let live = Live {
+        state: ui.state.clone(),
+        local: None,
+        send: Rc::new(move |event, state| UiEvent {
+            ui: stamp,
+            instance: None,
+            asset_id: asset_id.clone(),
+            name: event.name,
+            args: event.args,
+            state,
+        }),
+    };
+    let content = live_instance(ui, data, false, live)?;
     let title = ui.label.clone().unwrap_or_else(|| ui.plugin_name.clone());
     Some(
         widget(
@@ -53,6 +72,7 @@ pub(in crate::shell) fn panel(
         )
         .children((
             widget(style::row_label(&title)).key(format!("{key}-label")),
+            notice_line(notice, || false, None),
             content,
         ))
         .key(key)
@@ -60,19 +80,61 @@ pub(in crate::shell) fn panel(
     )
 }
 
-/// 建一个模板实例，`fill` 时占满宿主给的框，否则高度随内容。数据跟着 `data` 更新。更新被拒绝（超出上限）时保留原来的画面并记日志。
+/// 能交互的界面：本地状态的初值、状态写到哪里，以及事件怎么发。
+pub(super) struct Live {
+    pub state: Arc<Value>,
+    pub local: Option<LocalState>,
+    pub send: Rc<dyn Fn(Event, Arc<Value>) -> UiEvent>,
+}
+
+/// 只读的模板实例。
 fn instance(
     ui: &Arc<LoadedUi>,
     data: impl Fn() -> Arc<Value> + 'static,
     fill: bool,
 ) -> Option<AnyView> {
-    let made = match Instance::new(&ui.template.0, untrack(&data)) {
-        Ok(made) => made,
-        Err(error) => {
-            eprintln!("Nana 插件 {} 的 {} 画不出来：{error}", ui.plugin_id, ui.id);
-            return None;
-        }
-    };
+    let made = Instance::new(&ui.template.0, untrack(&data));
+    let made = made_or_log(ui, made)?;
+    Some(follow(ui, made, data, fill))
+}
+
+/// 能交互的模板实例：状态变了写进 [`LocalState`]，事件发给归约。
+pub(super) fn live_instance(
+    ui: &Arc<LoadedUi>,
+    data: impl Fn() -> Arc<Value> + 'static,
+    fill: bool,
+    live: Live,
+) -> Option<AnyView> {
+    let made = Instance::with_state(&ui.template.0, untrack(&data), &live.state);
+    let made = made_or_log(ui, made)?;
+    let source = made.clone();
+    let send = live.send;
+    made.on_event(move |event, cx| {
+        let event = send(event, untrack(|| source.state()));
+        cx.dispatch_program_all(ShellMessage::PluginUi(PluginUiMessage::Event(event)));
+    });
+    if let Some(local) = live.local {
+        let source = made.clone();
+        watch_effect(move || local.set(source.state()));
+    }
+    Some(follow(ui, made, data, fill))
+}
+
+fn made_or_log(ui: &LoadedUi, made: Result<Instance, InstanceError>) -> Option<Instance> {
+    made.map_err(|error| {
+        eprintln!("Nana 插件 {} 的 {} 画不出来：{error}", ui.plugin_id, ui.id);
+    })
+    .ok()
+}
+
+/// 挂出实例，`fill` 时占满宿主给的框，否则高度随内容。数据跟着 `data` 更新。更新被拒绝（超出上限）时
+/// 保留原来的画面并记日志。
+fn follow(
+    ui: &Arc<LoadedUi>,
+    made: Instance,
+    data: impl Fn() -> Arc<Value> + 'static,
+    fill: bool,
+) -> AnyView {
     let view = if fill {
         made.filling_view()
     } else {
@@ -90,7 +152,7 @@ fn instance(
             );
         }
     });
-    Some(view)
+    view
 }
 
 /// 图怎么放进框里。

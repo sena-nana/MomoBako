@@ -88,3 +88,6 @@ tmp/
 temp/
 *.tmp
 *.pid
+# 示例单独 cargo test 会写出锁文件。
+External/Plugins/example/plugin-ui/Cargo.lock
+External/Plugins/example/plugin-ui/target/

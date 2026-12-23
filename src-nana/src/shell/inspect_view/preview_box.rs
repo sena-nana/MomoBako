@@ -1,0 +1,70 @@
+//! 预览框：外框常驻，里面是宿主的预览，或者插件自带的预览界面。
+//!
+//! 插件的界面占满预览框，里面用 `ImageViewport`、`MediaPlayer`、`ModelViewport` 放回宿主的画法；
+//! 模板画不出来时整框退回宿主的预览。
+
+use std::rc::Rc;
+
+use nana_ui::runtime::view::{AnyView, IntoView, Signal, dynamic, provide, widget};
+use nana_ui::runtime::{LengthSpec, NodeStyle, RadiusTier, SemanticColorRole, Stack};
+
+use super::super::files_view::bind::{StyleField, fill_container};
+use super::super::plugin_ui::{self, HostBody, PreviewContext, SurfaceView};
+use super::body::{self, PreviewSnapshot};
+
+/// 预览框：bg 底、12px 圆角。没有预览的类型在顶部多一圈 accent-soft 径向光晕。框里的内容按身份换。
+pub(super) fn preview_box(
+    content: Signal<PreviewSnapshot>,
+    surface: Signal<Option<SurfaceView>>,
+) -> AnyView {
+    provide(PreviewContext(Rc::new(move |host: HostBody| {
+        host_view(content, Some(host))
+    })));
+    let plugin = content.with_untracked(|snapshot| snapshot.content.plugin);
+    let inner = plugin_ui::surface(surface, true, "inspect-plugin-preview", move || {
+        host_view(content, None)
+    });
+    widget(Stack::column(0.0).style(box_style(plugin)))
+        .prop::<NodeStyle, StyleField>(move || {
+            box_style(content.with(|snapshot| snapshot.content.plugin))
+        })
+        .children((inner,))
+        .key("inspect-preview-box")
+        .into_any()
+}
+
+/// 宿主的预览内容。`host` 有值时是模板里的一个组件：内容不归它画就空着。
+fn host_view(content: Signal<PreviewSnapshot>, host: Option<HostBody>) -> AnyView {
+    dynamic(content, move |snapshot: &PreviewSnapshot| {
+        if host.is_none_or(|host| snapshot.content.drawn_by(host)) {
+            body::content_view(&snapshot.content)
+        } else {
+            ().into_any()
+        }
+    })
+    .css(fill_container())
+    .into_any()
+}
+
+fn box_style(plugin: bool) -> NodeStyle {
+    let frame = Stack::fill_column(0.0)
+        .radius(RadiusTier::Xl)
+        .min_width(LengthSpec::Px(0.0))
+        .min_height(LengthSpec::Px(0.0))
+        .with_layout(|layout| {
+            layout.flex_basis = Some(LengthSpec::Px(0.0));
+            layout.overflow_x = nana_ui_core::OverflowSpec::Hidden;
+            layout.overflow_y = nana_ui_core::OverflowSpec::Hidden;
+            crate::theme_map::tiers::padding_by(
+                layout,
+                &crate::theme_map::tiers::Edge::ALL,
+                crate::theme_map::tiers::hairline_expr(1.0),
+            );
+        });
+    let frame = if plugin {
+        frame.painter(super::preview_paint::PluginGlow)
+    } else {
+        frame.surface(SemanticColorRole::Background)
+    };
+    frame.node_style()
+}

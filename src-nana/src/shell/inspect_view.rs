@@ -17,6 +17,7 @@ pub(crate) use frame::preview_open_target;
 mod audio_stage;
 mod body;
 mod page;
+mod preview_box;
 mod preview_paint;
 
 pub(crate) use audio_stage::{LyricFollow, follow_active_lyric};

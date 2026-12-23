@@ -177,6 +177,7 @@ fn tool_pages_follow_enabled_manifests_and_keep_the_selection() {
     let entry = |id: &str| ToolPageEntry {
         id: id.into(),
         label: id.into(),
+        plugin_id: "tool".into(),
         plugin_name: "tool".into(),
         description: String::new(),
         native: false,

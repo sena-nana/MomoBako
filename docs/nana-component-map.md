@@ -2,7 +2,7 @@
 
 本文锁定 `momobako-nana` 当前构建能用的 Nana 组件、和旧 Tauri/Vue 工作台的对应关系，以及还没有现成组件的宿主缺口。稳定 id 以 `src-nana/src/capability.rs` 的 `COMPILED_COMPONENT_IDS` 为准；目录变了，`compiled_catalog_matches_the_locked_product_set` 会失败。
 
-`src-nana/Cargo.toml` 给 `nana-ui` 开 `hosted`、`bundled-fonts`、`components`、`icons-tabler`、`view-macro`、`svg`、`packaged-resources`；系统剪贴板随 `hosted` 提供（`nana_ui::native_shared_clipboard`）。`components` 打开 area-layout、calendar、charts、diagram、diff-view、dock、graph-canvas、image-viewer、paint-script、property-grid、qr-code、reorder-list、rich-text、terminal、timeline；`hosted` 带上 GPU 和 AccessKit 平台适配；`view-macro` 提供结构块容器的 `css!` 和 `#[derive(Store)]`；`packaged-resources` 让程序启动时读发布包的 manifest，并回答 `nana-packager validate --run` 的自检（见 [发布包](./nana-packaging.md)）。没开 `syntax-highlighting`。Nana 修订是 `ab39440aa66dec3716ddd0e5e97cfa5f376ac780`，不保留本地副本。
+`src-nana/Cargo.toml` 给 `nana-ui` 开 `hosted`、`bundled-fonts`、`components`、`icons-tabler`、`view-macro`、`svg`、`packaged-resources`；系统剪贴板随 `hosted` 提供（`nana_ui::native_shared_clipboard`）。`components` 打开 area-layout、calendar、charts、diagram、diff-view、dock、graph-canvas、image-viewer、paint-script、property-grid、qr-code、reorder-list、rich-text、terminal、timeline；`hosted` 带上 GPU 和 AccessKit 平台适配；`view-macro` 提供结构块容器的 `css!` 和 `#[derive(Store)]`；`packaged-resources` 让程序启动时读发布包的 manifest，并回答 `nana-packager validate --run` 的自检（见 [发布包](./nana-packaging.md)）。没开 `syntax-highlighting`。Nana 修订是 `2c450e53a99c5152b9005f39c52b5338424dd328`，不保留本地副本。
 
 ## 已编译组件
 
