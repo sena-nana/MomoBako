@@ -7,6 +7,7 @@ mod catalog;
 mod files;
 mod grouping;
 mod lookup;
+mod organize;
 mod repository;
 mod system;
 
@@ -15,5 +16,6 @@ pub use catalog::*;
 pub use files::*;
 pub use grouping::*;
 pub use lookup::*;
+pub use organize::*;
 pub use repository::*;
 pub use system::*;

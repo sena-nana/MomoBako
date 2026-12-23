@@ -156,8 +156,17 @@ struct ParserEntry {
     extension: String,
 }
 
-/// 启用、能调用、声明了 `contributes.parser.action` 的解析器：插件、方法、扩展名（小写）。
-fn parsers(state: &RepositoryState) -> Result<Vec<(String, String, Vec<String>)>, String> {
+/// 一个启用、能调用、声明了 `contributes.parser.action` 的解析器。
+struct Parser {
+    plugin_id: String,
+    action: String,
+    /// 小写扩展名。
+    extensions: Vec<String>,
+    /// 没有声明读取资源库的权限时，不能把文件交给它的原因。
+    blocked: Option<String>,
+}
+
+fn parsers(state: &RepositoryState) -> Result<Vec<Parser>, String> {
     Ok(state
         .list_plugins()?
         .into_iter()
@@ -173,7 +182,12 @@ fn parsers(state: &RepositoryState) -> Result<Vec<(String, String, Vec<String>)>
                 })
                 .ok()?;
             let extensions = parser.extensions.iter().map(|item| item.to_lowercase());
-            Some((manifest.plugin_id, parser.action?, extensions.collect()))
+            Some(Parser {
+                action: parser.action?,
+                extensions: extensions.collect(),
+                blocked: parser_block_reason(&manifest),
+                plugin_id: manifest.plugin_id,
+            })
         })
         .collect())
 }
@@ -291,7 +305,17 @@ pub(super) fn read_candidates(
     drop(tx);
     let mut found = BTreeMap::<String, Vec<serde_json::Value>>::new();
     let catalog = plugin_catalog(&state.root);
-    for (plugin_id, action, extensions) in parsers {
+    let (blocked, parsers) = parsers
+        .into_iter()
+        .partition::<Vec<_>, _>(|parser| parser.blocked.is_some());
+    note_blocked_parsers(&blocked, &parsers, &entries, &mut parsed.failures);
+    for Parser {
+        plugin_id,
+        action,
+        extensions,
+        ..
+    } in parsers
+    {
         let matching = entries
             .iter()
             .filter(|entry| extensions.contains(&entry.extension))
@@ -333,6 +357,39 @@ pub(super) fn read_candidates(
     }
     parsed.found = found.into_iter().collect();
     Ok(parsed)
+}
+
+/// 没有权限的解析器不调用，记一条日志。只有它认得的文件算读取失败，把原因告诉用户；
+/// 别的解析器也认得的照常有结果，不用报。
+fn note_blocked_parsers(
+    blocked: &[Parser],
+    allowed: &[Parser],
+    entries: &[ParserEntry],
+    failures: &mut Vec<MetadataBatchFailure>,
+) {
+    for parser in blocked {
+        let reason = parser.blocked.as_deref().unwrap_or_default();
+        let mut wanted = entries
+            .iter()
+            .filter(|entry| parser.extensions.contains(&entry.extension))
+            .peekable();
+        if wanted.peek().is_none() {
+            continue;
+        }
+        log_blocked_parser(&parser.plugin_id, reason);
+        failures.extend(
+            wanted
+                .filter(|entry| {
+                    !allowed
+                        .iter()
+                        .any(|other| other.extensions.contains(&entry.extension))
+                })
+                .map(|entry| MetadataBatchFailure {
+                    asset_id: entry.asset_id.clone(),
+                    error: reason.to_string(),
+                }),
+        );
+    }
 }
 
 /// 写：把候选存进各素材的 `providerCandidates`，同一来源的旧候选换掉。每个字段素材上都已经有了的候选不存。

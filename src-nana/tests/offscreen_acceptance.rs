@@ -662,6 +662,10 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "preview-no-player" => &["没有可用于播放此媒体的插件", "未选择播放内容"],
         // Shift 选出一段再 Ctrl 加一项：详情写多选摘要。
         "rename-batch-dialog" => &["批量重命名", "名称模板", "2 个名称不能用"],
+        "organize-selected" => &["批量编辑 12 个文件", "按模板整理..."],
+        "organize-dialog" => &["整理 12 个文件", "会移动 9", "缺字段 2", "移动 9 个文件"],
+        "organize-unfinished" => &["上次的整理没有做完", "退回", "继续"],
+        "organize-finished" => &["已移动 8 个文件", "整批退回"],
         "files-multi-select" => &["4 个项目", "4 个文件", "批量编辑 4 个文件"],
         "lookup-idle" => &[
             "在 MusicBrainz 查信息",

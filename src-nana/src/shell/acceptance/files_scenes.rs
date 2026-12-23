@@ -27,6 +27,9 @@ use super::super::{
     SidebarMessage, SidebarSmartFolder, WorkspacePanel,
 };
 use super::base_scene::{Base, NOW, REPO_ID, REPO_PATH, dir, file, settle, tagged_file};
+
+mod organize_scenes;
+
 /// 右键菜单的落点。
 const MENU_POINT: (f32, f32) = (400.0, 470.0);
 /// 「未保存」页注释框里还没自动保存的草稿。离屏验收按这段文字找注释输入框。
@@ -41,7 +44,7 @@ pub(super) const PAGE_PDF: &[u8] = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages
 
 /// 本面板的离屏对照场景。
 pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
+    let mut scenes = vec![
         ("live-files", live_files_scene()),
         ("live-files-selected", selected_scene("notes/page.pdf")),
         ("files-selected-metadata", metadata_scene()),
@@ -70,7 +73,9 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
         ("smart-folder", smart_folder_scene()),
         ("assets-directory", assets_directory_scene()),
         ("covers-directory", covers_directory_scene()),
-    ]
+    ];
+    scenes.extend(organize_scenes::models());
+    scenes
 }
 
 /// 共用底子的文件页：网格、根目录、没有选择。

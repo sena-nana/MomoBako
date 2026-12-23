@@ -152,6 +152,7 @@ impl FilesState {
         self.selected.clear();
         self.batch = Default::default();
         self.rename_batch = Default::default();
+        self.reset_organize();
         self.primary = None;
         self.anchor = None;
         self.reload_trash_on_success = false;

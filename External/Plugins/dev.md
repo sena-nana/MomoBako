@@ -123,10 +123,13 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 - `apiTests[]`：后端插件声明可调试的方法，每项使用 `method`、可选 `summary`、`payload` 或 `requestTemplate`。API Playground 会把这些声明和 `provider.lookup` / `metadataDefaults` 贡献点一起合并到宿主 API 快照中
 - `toolPages[]`：把宿主内置的工具页（文件导入、Eagle 导入、API Playground）放到拓展页上。插件不能自带页面，宿主没有的 `toolPageId` 只画页头和说明
 - `playlistPlayers[]`：登记播放集的播放类型，宿主用自己的解码器播放
-- `libraryKind`、`libraryExtension`：库类型的字段、视图、整理规则和筛选栏快捷方式
+- `libraryKind`、`libraryExtension`：库类型的字段、视图、整理模板和筛选栏快捷方式
+  - 整理模板写在 `libraryKind.organizeTemplates[]`，每项是 `id`、`label`、`template`，例如 `音乐/{artist}/{year} {album}/{trackNumber} {title}`。占位符写字段 key（界面显示中文名），日期可以写 `{shotAt:year}`、`{shotAt:month}`，`{name}` 是原来的文件名。不用写扩展名。模板只是文字，移动、冲突检查和退回都由宿主做
 - `source`：来源插件的操作、元数据镜像、认证、媒体和条目动作
-- `metadataDefaults`、`provider.lookup`：同步时补默认元数据、手动查询元数据候选
+- `parser`、`metadataDefaults`、`provider.lookup`：读取文件里的元数据、同步时补默认元数据、手动查询元数据候选
 - `provider`（带 `action`）：联网候选源，见下面一节
+
+`permissions` 按贡献类型把关：带 `action` 的 `parser` 和 `metadataDefaults` 会收到文件路径，必须声明 `readRepository`。没有声明的，宿主不调用它，插件列表和读取结果里会写明原因。
 
 ### 联网候选源
 
@@ -243,6 +246,8 @@ role = "office-convert-helper"
 4. 刷新插件索引
 
 不会做持久解压。
+
+安装前请确认信得过这个插件。权限声明只决定宿主把什么交给插件；插件是独立进程，仍能自己读写磁盘和联网，宿主拦不住。
 
 ## 8. 压缩包直读与临时执行策略
 

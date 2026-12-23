@@ -25,6 +25,7 @@ impl ShellViewModel {
         {
             self.admin.queue_actions(Some(repo_id.clone()));
             self.files.check_hardlinks(&repo_id);
+            self.files.check_organize_plans(&repo_id);
         }
     }
 

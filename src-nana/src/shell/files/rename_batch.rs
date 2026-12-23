@@ -142,7 +142,7 @@ impl FilesState {
     }
 
     /// 改成了的行当场换上新路径和新名字，选择跟着走，缩略图和元数据都留着。
-    fn move_renamed(&mut self, renamed: &[(String, String)]) {
+    pub(super) fn move_renamed(&mut self, renamed: &[(String, String)]) {
         let moved = renamed
             .iter()
             .map(|(path, new_path)| (path.as_str(), new_path.as_str()))

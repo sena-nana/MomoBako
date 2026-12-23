@@ -103,7 +103,7 @@ fn entry_host_facts(model: &super::ShellViewModel, path: &str) -> EntryHostFacts
 }
 
 /// 本地文件系统仓库才能把仓库根拼到相对路径上。来源仓库没有 `localRootPath`。
-fn repository_is_filesystem(repository: &super::WorkspaceRepository) -> bool {
+pub(in crate::shell) fn repository_is_filesystem(repository: &super::WorkspaceRepository) -> bool {
     let id = repository.backend_plugin_id.as_str();
     id == "filesystem"
         || id == "local"

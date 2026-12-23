@@ -182,7 +182,11 @@ impl FilesState {
                 self.import_open = false;
                 self.eagle_open = false;
             }
-            FileDialog::Closed | FileDialog::Hardlink | FileDialog::RenameBatch => return false,
+            FileDialog::Closed
+            | FileDialog::Hardlink
+            | FileDialog::RenameBatch
+            | FileDialog::Organize
+            | FileDialog::OrganizePlan => return false,
         }
         self.dialog = dialog;
         true
@@ -217,6 +221,10 @@ impl FilesState {
         if self.mutating {
             eprintln!("Nana 文件变更进行中，不能关闭对话框");
             return false;
+        }
+        if self.dialog == FileDialog::OrganizePlan {
+            self.dismiss_plan();
+            return true;
         }
         self.dialog = FileDialog::Closed;
         self.name_draft.clear();
@@ -254,7 +262,11 @@ impl FilesState {
             FileDialog::Import | FileDialog::ImportArchive | FileDialog::ImportEagle => {
                 self.import_draft = value
             }
-            FileDialog::Closed | FileDialog::Hardlink | FileDialog::RenameBatch => {}
+            FileDialog::Closed
+            | FileDialog::Hardlink
+            | FileDialog::RenameBatch
+            | FileDialog::Organize
+            | FileDialog::OrganizePlan => {}
         }
     }
 
@@ -267,12 +279,13 @@ impl FilesState {
             FileDialog::CreateFile => self.submit_create_file(ctx),
             FileDialog::Rename => self.submit_rename(ctx),
             FileDialog::RenameBatch => self.submit_rename_batch(ctx),
+            FileDialog::Organize => self.submit_organize(ctx),
             FileDialog::Copy => self.submit_copy(ctx),
             FileDialog::Import => self.submit_import(ctx),
             FileDialog::ImportArchive => self.submit_archive(ctx),
             FileDialog::ImportEagle => self.submit_eagle(ctx),
             FileDialog::Hardlink => self.confirm_hardlink(ctx),
-            FileDialog::Closed => false,
+            FileDialog::Closed | FileDialog::OrganizePlan => false,
         }
     }
 

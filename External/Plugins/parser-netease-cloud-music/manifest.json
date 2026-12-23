@@ -26,6 +26,7 @@
   "source": "builtin",
   "runtime": "native-dylib",
   "permissions": [
+    "readRepository",
     "readMetadata",
     "writeCandidates"
   ],

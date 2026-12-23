@@ -415,6 +415,23 @@ fn rebuild_source_shared_asset_relations(
     Ok(())
 }
 
+/// 新文件的素材编号。编号平时由路径算出来；曾经在这条路径上的文件改名或移走以后仍带着它的编号，
+/// 这时换一个，不然新文件插不进库，整次同步都会失败。
+fn unused_asset_id(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    path: &str,
+) -> Result<String, rusqlite::Error> {
+    let mut asset_id = asset_id_for_path(repo_id, path);
+    let mut taken = tx.prepare_cached("SELECT 1 FROM assets WHERE asset_id = ?1")?;
+    let mut attempt = 1;
+    while taken.exists([&asset_id])? {
+        attempt += 1;
+        asset_id = asset_id_for_path(repo_id, &format!("{path}#{attempt}"));
+    }
+    Ok(asset_id)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn upsert_discovered_asset(
     tx: &Transaction<'_>,
@@ -521,7 +538,7 @@ pub(super) fn upsert_discovered_asset(
         return Ok(result);
     }
 
-    let asset_id = asset_id_for_path(&repo.summary.repo_id, &file.relative_path);
+    let asset_id = unused_asset_id(tx, &repo.summary.repo_id, &file.relative_path)?;
     let content_hash = discovered_file_content_hash(file, None)?;
     tx.execute(
         r#"
@@ -617,6 +634,7 @@ pub(super) fn sync_repository_files(
 ) -> Result<SyncResult, rusqlite::Error> {
     cancellation.checkpoint().map_err(cancellation_sql_error)?;
     let repo_root = PathBuf::from(&repo.summary.path);
+    organize::settle_interrupted_steps(tx, repo).map_err(sync_sql_error)?;
     write_sync_log(
         &repo.summary.repo_id,
         "info",

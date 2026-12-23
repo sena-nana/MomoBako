@@ -39,6 +39,7 @@ mod menu_branch;
 mod mutation;
 mod navigate;
 mod operation;
+pub(super) mod organize;
 mod reduce;
 pub(super) mod rename_batch;
 mod row_list;
@@ -64,6 +65,7 @@ pub(crate) use menu_branch::MenuBranch;
 pub(super) use navigate::next_slot;
 pub use navigate::{MoveStep, NavigationKey};
 pub(super) use operation::{FileOperation, ReadProgress};
+pub use organize::{OrganizeEffect, OrganizeMessage};
 pub use reduce::FilesLayer;
 pub(super) use reduce::{note_detail, note_saved, reduce};
 pub use rename_batch::{RenameMessage, RenameOutcome};
@@ -264,6 +266,10 @@ pub enum FileDialog {
     Rename,
     /// 多选时按模板改名。
     RenameBatch,
+    /// 按模板整理。
+    Organize,
+    /// 整理没做完要问、做完了要说。
+    OrganizePlan,
     Copy,
     Import,
     ImportArchive,
@@ -361,6 +367,7 @@ pub enum FilesEffect {
         items: Vec<(String, String)>,
         undo: bool,
     },
+    Organize(OrganizeEffect),
     Copy {
         repo_id: String,
         sources: Vec<String>,
@@ -520,6 +527,8 @@ pub enum FilesMessage {
     Batch(BatchMessage),
     /// 批量重命名，见 `shell/files/rename_batch.rs`。
     RenameBatch(RenameMessage),
+    /// 按模板整理，见 `shell/files/organize.rs`。
+    Organize(OrganizeMessage),
     /// 显示或隐藏右侧详情。
     ToggleDetail,
     /// 双击：目录进入，文件打开预览。
@@ -675,6 +684,7 @@ pub struct FilesState {
     /// 多选时的批量编辑，见 `shell/files/batch.rs`。
     pub(super) batch: batch::BatchEdit,
     pub(super) rename_batch: rename_batch::RenameBatch,
+    pub(super) organize: organize::OrganizeState,
     /// 键盘移动过几次选择，见 `view_requests.rs`。
     reveal_seq: u64,
     /// 右侧详情收起了。和展示方式一起存。
