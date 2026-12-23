@@ -81,6 +81,7 @@ fn directory(repo_id: &str, path: &str, files: &[&str]) -> FileBrowserSnapshot {
     snapshot.entries = files
         .iter()
         .map(|file| FileBrowserEntry {
+            asset_kind: None,
             path: (*file).into(),
             name: file.rsplit('/').next().unwrap_or(file).into(),
             kind: "file".into(),

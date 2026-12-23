@@ -22,6 +22,7 @@ describe("ASMR plugin contracts", () => {
           searchShortcuts: string[];
         };
         libraryKind: {
+          match: Array<{ extensions?: string[]; fields?: string[] }>;
           fields: string[];
           facets: string[];
           sortFields: string[];
@@ -37,6 +38,10 @@ describe("ASMR plugin contracts", () => {
     expect(manifest.sdk).toBe("backend");
     expect(manifest.runtime).toBe("manifest-only");
     expect(manifest.entry).toEqual({});
+    // 普通音频不能归进来：只认带作品编号的文件。
+    expect(manifest.contributes.libraryKind.match).toHaveLength(1);
+    expect(manifest.contributes.libraryKind.match[0].extensions).toContain("mp3");
+    expect(manifest.contributes.libraryKind.match[0].fields).toEqual(["workId", "rjCode"]);
     expect(manifest.contributes.libraryExtension).toEqual({
       libraryKind: "asmr",
       searchShortcuts: ["works", "lyrics", "continue", "random"],

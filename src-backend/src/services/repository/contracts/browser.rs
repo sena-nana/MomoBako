@@ -115,6 +115,9 @@ pub struct FileBrowserEntry {
     pub path: String,
     pub name: String,
     pub kind: String,
+    /// 素材的主类型，例如 `image`、`anime`。文件夹和没有类型认领的文件为空。
+    #[serde(default)]
+    pub asset_kind: Option<String>,
     pub extension: Option<String>,
     pub size_bytes: Option<i64>,
     pub size_label: Option<String>,

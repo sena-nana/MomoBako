@@ -142,6 +142,7 @@ mod tests {
     fn kept_file(path: &str, name: &str) -> crate::shell::FileRow {
         use std::collections::BTreeMap;
         crate::shell::FileRow::from_entry(&crate::backend::services::repository::FileBrowserEntry {
+            asset_kind: None,
             path: path.into(),
             name: name.into(),
             kind: "file".into(),

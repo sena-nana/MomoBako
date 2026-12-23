@@ -47,6 +47,10 @@
   "contributes": {
     "libraryKind": {
       "id": "game",
+      "match": [
+        { "extensions": ["nes", "sfc", "smc", "gb", "gbc", "gba", "nds", "3ds", "cia", "n64", "z64", "iso", "cso", "chd", "nsp", "xci", "wbfs", "rvz"] },
+        { "extensions": ["exe", "msi", "msix", "appx", "apk", "dmg", "pkg", "deb", "rpm", "appimage", "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst"], "fields": ["playStatus", "savePath", "runtimeDependencies"] }
+      ],
       "fields": [
         "title",
         "platform",

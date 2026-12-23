@@ -6,6 +6,7 @@ use super::*;
 use std::net::TcpListener;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod asset_kinds;
 mod entries;
 mod lifecycle;
 mod metadata;

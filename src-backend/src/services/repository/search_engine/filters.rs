@@ -7,6 +7,7 @@ pub(in super::super) fn search_repository_assets(
     repo: &RepositorySummary,
     query: &str,
     request: &SearchRequest,
+    kinds: &AssetKinds,
 ) -> Result<Vec<SearchHit>, rusqlite::Error> {
     let assets = load_assets(connection, &repo.repo_id)?;
     let mut results = Vec::new();
@@ -16,7 +17,15 @@ pub(in super::super) fn search_repository_assets(
         if asset.status == "deleted" {
             continue;
         }
-        if !search_filter_matches(repo, &asset, &metadata, query, request) {
+        let asset_kind = kinds.resolve(&asset.extension, &metadata);
+        if !search_filter_matches(
+            repo,
+            &asset,
+            &metadata,
+            asset_kind.as_deref(),
+            query,
+            request,
+        ) {
             continue;
         }
 
@@ -24,6 +33,7 @@ pub(in super::super) fn search_repository_assets(
             repo_id: repo.repo_id.clone(),
             repo_name: repo.name.clone(),
             asset_id: asset.asset_id.clone(),
+            asset_kind,
             path: asset.path.clone(),
             filename: asset.filename.clone(),
             status: asset.status.clone(),
@@ -49,15 +59,26 @@ pub(in super::super) fn search_filter_matches(
     repo: &RepositorySummary,
     asset: &AssetSummary,
     metadata: &BTreeMap<String, serde_json::Value>,
+    asset_kind: Option<&str>,
     query: &str,
     request: &SearchRequest,
 ) -> bool {
+    if active_kinds(request.exclude_asset_kinds.as_ref())
+        .is_some_and(|kinds| asset_kind_in(asset_kind, kinds))
+    {
+        return false;
+    }
     let mut include_matches = Vec::new();
     push_query_match(&mut include_matches, repo, asset, metadata, Some(query));
     push_format_match(
         &mut include_matches,
         &asset.extension,
         request.formats.as_ref(),
+    );
+    push_asset_kind_match(
+        &mut include_matches,
+        asset_kind,
+        request.asset_kinds.as_ref(),
     );
     push_legacy_tag_match(&mut include_matches, &asset.tags, request.tag.as_deref());
     push_tag_match(&mut include_matches, &asset.tags, request.tags.as_ref());
@@ -133,6 +154,16 @@ pub(in super::super) fn push_path_prefix_match(
             .iter()
             .all(|prefix| asset.path == *prefix || asset.path.starts_with(&format!("{prefix}/"))),
     );
+}
+
+pub(in super::super) fn push_asset_kind_match(
+    include_matches: &mut Vec<bool>,
+    asset_kind: Option<&str>,
+    kinds: Option<&Vec<String>>,
+) {
+    if let Some(kinds) = active_kinds(kinds) {
+        include_matches.push(asset_kind_in(asset_kind, kinds));
+    }
 }
 
 pub(in super::super) fn push_format_match(

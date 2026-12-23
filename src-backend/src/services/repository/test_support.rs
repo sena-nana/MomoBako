@@ -309,6 +309,27 @@ pub(crate) fn register_repository_record_only(
         .expect("repository should be registered");
 }
 
+/// 装一个素材类型插件，`library_kind` 是它的 `contributes.libraryKind`。
+#[cfg(test)]
+pub(crate) fn install_library_kind_plugin(
+    state: &RepositoryState,
+    plugin_id: &str,
+    library_kind: serde_json::Value,
+) {
+    write_test_plugin_archive_with_manifest(
+        &plugin::runtime_plugins_dir(&state.root).join(format!("{plugin_id}.momoplug")),
+        test_plugin_manifest_json(
+            plugin_id,
+            "Library Kind",
+            serde_json::json!({
+                "kind": "library-kind",
+                "category": "library-kind",
+                "contributes": { "libraryKind": library_kind }
+            }),
+        ),
+    );
+}
+
 /// 装一个清单上就绪的本地根目录来源插件。测试里没有 Host 接它的调用，所以对它的后端调用都会失败。
 #[cfg(test)]
 pub(crate) fn install_unreachable_filesystem_source_plugin(

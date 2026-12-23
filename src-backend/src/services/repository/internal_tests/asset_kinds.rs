@@ -1,0 +1,154 @@
+//! 素材主类型在目录浏览、搜索和智能文件夹里的端到端行为。
+
+use super::*;
+use crate::services::repository::test_support::install_library_kind_plugin;
+
+fn set_metadata(connection: &Connection, repo_id: &str, path: &str, key: &str, value: &str) {
+    let changed = connection
+        .execute(
+            r#"
+            INSERT OR REPLACE INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
+            SELECT asset_id, ?3, 'string', ?4, 1, ?5 FROM assets WHERE repo_id = ?1 AND path = ?2
+            "#,
+            params![repo_id, path, key, value, now_rfc3339()],
+        )
+        .expect("metadata should be written");
+    assert_eq!(changed, 1, "{path}");
+}
+
+fn browse(state: &RepositoryState, repo_id: &str) -> BTreeMap<String, Option<String>> {
+    state
+        .load_file_browser(FileBrowserRequest {
+            repo_id: repo_id.to_string(),
+            directory_path: None,
+            include_tree: Some(false),
+            special_location: None,
+            offset: None,
+            limit: None,
+            sort: None,
+        })
+        .expect("browser should load")
+        .entries
+        .into_iter()
+        .map(|entry| (entry.path, entry.asset_kind))
+        .collect()
+}
+
+fn search(state: &RepositoryState, repo_id: &str, filter: serde_json::Value) -> Vec<String> {
+    let mut request = serde_json::json!({ "query": "", "repoId": repo_id });
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(filter.as_object().unwrap().clone());
+    let mut paths = state
+        .search_assets(serde_json::from_value(request).expect("request should parse"))
+        .expect("search should complete")
+        .results
+        .into_iter()
+        .map(|hit| hit.path)
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths
+}
+
+/// 同一个文件夹里混放几种素材：各自有类型，能按类型筛，智能文件夹也认。
+#[test]
+fn mixed_folder_gets_a_kind_per_asset_and_filters_by_it() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("asset-kinds");
+    for name in ["cover.png", "clip.mkv", "episode.mkv", "notes.txt"] {
+        fs::write(repo_root.join(name), name).expect("file should be written");
+    }
+    fs::create_dir_all(repo_root.join("Sub")).expect("directory should be created");
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    install_library_kind_plugin(
+        &state,
+        "user.kind-image",
+        serde_json::json!({ "id": "image", "match": [{ "extensions": ["png"] }] }),
+    );
+    install_library_kind_plugin(
+        &state,
+        "user.kind-video",
+        serde_json::json!({ "id": "video", "match": [{ "extensions": ["mkv"] }] }),
+    );
+    install_library_kind_plugin(
+        &state,
+        "user.kind-anime",
+        serde_json::json!({ "id": "anime", "match": [
+            { "extensions": ["mkv"], "fields": ["episodeNumber"] }
+        ] }),
+    );
+    let repo = state
+        .load_repository_record(&repo_id)
+        .expect("repository record should load");
+    let connection = state
+        .open_repository_connection(
+            &repo.summary.repo_id,
+            &repo.summary.path,
+            &repo.backend_record,
+        )
+        .expect("repository connection should open");
+    set_metadata(
+        &connection,
+        &repo_id,
+        "episode.mkv",
+        "episodeNumber",
+        "\"1\"",
+    );
+
+    let kinds = browse(&state, &repo_id);
+    assert_eq!(kinds["cover.png"].as_deref(), Some("image"));
+    assert_eq!(kinds["clip.mkv"].as_deref(), Some("video"));
+    assert_eq!(kinds["episode.mkv"].as_deref(), Some("anime"));
+    assert_eq!(kinds["notes.txt"], None);
+    assert_eq!(kinds["Sub"], None);
+
+    let by = |filter| search(&state, &repo_id, filter);
+    assert_eq!(
+        by(serde_json::json!({ "assetKinds": ["image", "anime"] })),
+        ["cover.png", "episode.mkv"]
+    );
+    assert_eq!(
+        by(serde_json::json!({ "excludeAssetKinds": ["video"] })),
+        ["cover.png", "episode.mkv", "notes.txt"]
+    );
+    assert_eq!(
+        by(serde_json::json!({ "assetKinds": [" "] })),
+        Vec::<String>::new(),
+        "只有空项等于没有条件，空搜索不返回全部"
+    );
+
+    state
+        .create_smart_folder(SmartFolderMutationRequest {
+            repo_id: repo_id.clone(),
+            smart_folder_id: Some("smart-anime".to_string()),
+            parent_id: None,
+            name: "Anime".to_string(),
+            filter: SmartFolderFilter {
+                asset_kinds: Some(vec!["anime".to_string()]),
+                ..SmartFolderFilter::default()
+            },
+        })
+        .expect("smart folder should be created");
+    let results = state
+        .query_smart_folder(&repo_id, "smart-anime")
+        .expect("smart folder should query")
+        .results;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].asset_kind.as_deref(), Some("anime"));
+
+    // 用户写明的类型优先于规则，下一次读取就生效。
+    set_metadata(
+        &connection,
+        &repo_id,
+        "notes.txt",
+        "libraryKind",
+        "\"image\"",
+    );
+    assert_eq!(
+        browse(&state, &repo_id)["notes.txt"].as_deref(),
+        Some("image")
+    );
+
+    drop(connection);
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}

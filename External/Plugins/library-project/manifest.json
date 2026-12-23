@@ -38,6 +38,9 @@
   "contributes": {
     "libraryKind": {
       "id": "project",
+      "match": [
+        { "extensions": ["sln", "csproj", "vcxproj", "xcodeproj", "uproject", "unitypackage", "code-workspace"] }
+      ],
       "fields": [
         "title",
         "language",

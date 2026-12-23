@@ -163,6 +163,7 @@ impl FileRow {
             (!extension.is_empty()).then(|| extension.to_ascii_lowercase())
         };
         Self::from_entry(&FileBrowserEntry {
+            asset_kind: None,
             path: asset.path.clone(),
             name: asset.filename.clone(),
             kind: "file".into(),

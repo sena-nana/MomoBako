@@ -172,6 +172,8 @@ pub struct SearchRequest {
     pub metadata_filters: Option<Vec<SearchMetadataFilter>>,
     pub exclude_tags: Option<Vec<String>>,
     pub exclude_formats: Option<Vec<String>>,
+    #[serde(default)]
+    pub exclude_asset_kinds: Option<Vec<String>>,
     pub exclude_metadata_filters: Option<Vec<SearchMetadataFilter>>,
     pub exclude_path_prefixes: Option<Vec<String>>,
     pub exclude_number_filters: Option<Vec<SearchNumberFilter>>,
@@ -179,6 +181,9 @@ pub struct SearchRequest {
     pub number_filters: Option<Vec<SearchNumberFilter>>,
     pub date_filters: Option<Vec<SearchDateFilter>>,
     pub formats: Option<Vec<String>>,
+    /// 素材主类型，多个之间是或。
+    #[serde(default)]
+    pub asset_kinds: Option<Vec<String>>,
     pub min_rating: Option<f64>,
     pub match_mode: Option<String>,
     pub sort: Option<SearchSort>,
@@ -194,11 +199,16 @@ pub struct SmartFolderFilter {
     pub exclude_path_prefixes: Option<Vec<String>>,
     pub tags: Option<Vec<String>>,
     pub formats: Option<Vec<String>>,
+    /// 素材主类型，多个之间是或。
+    #[serde(default)]
+    pub asset_kinds: Option<Vec<String>>,
     pub colors: Option<Vec<String>>,
     pub shapes: Option<Vec<String>>,
     pub metadata_filters: Option<Vec<SearchMetadataFilter>>,
     pub exclude_tags: Option<Vec<String>>,
     pub exclude_formats: Option<Vec<String>>,
+    #[serde(default)]
+    pub exclude_asset_kinds: Option<Vec<String>>,
     pub exclude_metadata_filters: Option<Vec<SearchMetadataFilter>>,
     pub exclude_number_filters: Option<Vec<SearchNumberFilter>>,
     pub exclude_date_filters: Option<Vec<SearchDateFilter>>,

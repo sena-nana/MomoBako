@@ -306,6 +306,8 @@ pub(super) fn search_assets(
             .as_ref()
             .map(|items| items.iter().all(|item| item.trim().is_empty()))
             .unwrap_or(true)
+        && active_kinds(request.asset_kinds.as_ref()).is_none()
+        && active_kinds(request.exclude_asset_kinds.as_ref()).is_none()
         && request.min_rating.is_none()
     {
         return Ok(SearchResponse {
@@ -315,6 +317,7 @@ pub(super) fn search_assets(
     }
 
     let repositories = state.load_repository_records()?;
+    let kinds = AssetKinds::load(state)?;
     let mut results = Vec::new();
 
     for repo in repositories {
@@ -328,9 +331,14 @@ pub(super) fn search_assets(
             &repo.summary.path,
             &repo.backend_record,
         )?;
-        let repo_results =
-            search_repository_assets(&connection, &repo.summary, &normalized_query, &request)
-                .map_err(db_error)?;
+        let repo_results = search_repository_assets(
+            &connection,
+            &repo.summary,
+            &normalized_query,
+            &request,
+            &kinds,
+        )
+        .map_err(db_error)?;
         results.extend(repo_results);
     }
 

@@ -59,6 +59,9 @@
   "contributes": {
     "libraryKind": {
       "id": "video",
+      "match": [
+        { "extensions": ["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg"] }
+      ],
       "fields": [
         "title",
         "originalTitle",

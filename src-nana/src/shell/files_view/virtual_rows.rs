@@ -616,6 +616,7 @@ mod tests {
     /// 一个文件条目的卡片。`width` 给出时当作缩略图已经画出，按 宽:100 的原始尺寸算比例。
     fn face(path: &str, width: Option<u32>) -> Arc<CardFace> {
         let mut row = FileRow::from_entry(&FileBrowserEntry {
+            asset_kind: None,
             path: path.into(),
             name: path.into(),
             kind: "file".into(),
@@ -651,6 +652,7 @@ mod tests {
     /// 指定种类、像素和缩略图有没有画出。高固定 100，宽高比按这个算。
     fn faced(path: &str, kind: &str, width: u32, drawn: bool) -> Arc<CardFace> {
         let mut row = FileRow::from_entry(&FileBrowserEntry {
+            asset_kind: None,
             path: path.into(),
             name: path.into(),
             kind: kind.into(),
@@ -834,6 +836,7 @@ mod tests {
             .map(|index| {
                 let path = format!("{index}.png");
                 FileRow::from_entry(&FileBrowserEntry {
+                    asset_kind: None,
                     path: path.clone(),
                     name: path,
                     kind: "file".into(),

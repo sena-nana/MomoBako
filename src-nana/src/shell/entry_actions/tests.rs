@@ -7,6 +7,7 @@ use super::*;
 
 fn row() -> FileRow {
     FileRow::from_entry(&crate::backend::services::repository::FileBrowserEntry {
+        asset_kind: None,
         path: "song".into(),
         name: "song".into(),
         kind: "file".into(),

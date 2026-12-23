@@ -661,6 +661,7 @@ fn file_entry(
     hardlink: &str,
 ) -> FileBrowserEntry {
     FileBrowserEntry {
+        asset_kind: None,
         path: path.into(),
         name: "a.mp3".into(),
         kind: "file".into(),

@@ -59,6 +59,9 @@
   "contributes": {
     "libraryKind": {
       "id": "anime",
+      "match": [
+        { "extensions": ["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg"], "fields": ["bangumiId", "episodeNumber", "seasonTitle", "fansubGroup"] }
+      ],
       "fields": [
         "title",
         "originalTitle",

@@ -18,6 +18,7 @@ mod reselect;
 
 fn entry(path: &str, name: &str, kind: &str) -> FileBrowserEntry {
     FileBrowserEntry {
+        asset_kind: None,
         path: path.into(),
         name: name.into(),
         kind: kind.into(),

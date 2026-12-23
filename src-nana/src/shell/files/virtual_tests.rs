@@ -21,6 +21,7 @@ use super::{DisplayMode, FileRow, FilesMessage};
 fn numbered_file(index: usize) -> FileRow {
     let name = format!("file-{index:05}.png");
     FileRow::from_entry(&FileBrowserEntry {
+        asset_kind: None,
         path: name.clone(),
         name: name.clone(),
         kind: "file".into(),

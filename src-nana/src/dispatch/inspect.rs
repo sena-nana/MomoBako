@@ -534,6 +534,8 @@ fn dispatch_search(
 
 fn to_service_request(request: SearchRequestDraft) -> SearchRequest {
     SearchRequest {
+        asset_kinds: None,
+        exclude_asset_kinds: None,
         query: request.query,
         repo_id: request.repo_id,
         exclude_query: request.exclude_query,

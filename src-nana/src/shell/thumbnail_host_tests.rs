@@ -184,6 +184,7 @@ impl Window {
 
 fn entry(path: &str) -> FileBrowserEntry {
     FileBrowserEntry {
+        asset_kind: None,
         path: path.into(),
         name: path.rsplit('/').next().unwrap_or(path).into(),
         kind: "file".into(),

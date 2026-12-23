@@ -17,6 +17,7 @@ pub(in super::super) fn normalize_smart_folder_filter(
                 .map(|item| item.to_lowercase())
                 .collect::<Vec<_>>()
         }),
+        asset_kinds: normalize_optional_values(filter.asset_kinds),
         colors: normalize_optional_values(filter.colors),
         shapes: normalize_optional_values(filter.shapes),
         metadata_filters: normalize_metadata_filter_values(filter.metadata_filters),
@@ -27,6 +28,7 @@ pub(in super::super) fn normalize_smart_folder_filter(
                 .map(|item| item.to_lowercase())
                 .collect::<Vec<_>>()
         }),
+        exclude_asset_kinds: normalize_optional_values(filter.exclude_asset_kinds),
         exclude_metadata_filters: normalize_metadata_filter_values(filter.exclude_metadata_filters),
         exclude_number_filters: normalize_number_filter_values(filter.exclude_number_filters),
         exclude_date_filters: normalize_date_filter_values(filter.exclude_date_filters),
@@ -283,6 +285,7 @@ pub(in super::super) fn merge_smart_folder_filters(
         exclude_path_prefixes: empty_vec_to_none(exclude_path_prefixes),
         tags: merge_optional_lists(parent.tags, child.tags.clone()),
         formats: merge_optional_lists(parent.formats, child.formats.clone()),
+        asset_kinds: merge_optional_lists(parent.asset_kinds, child.asset_kinds.clone()),
         colors: empty_vec_to_none(colors),
         shapes: empty_vec_to_none(shapes),
         metadata_filters: empty_vec_to_none(metadata_filters),
@@ -290,6 +293,10 @@ pub(in super::super) fn merge_smart_folder_filters(
         exclude_formats: merge_optional_lists(
             parent.exclude_formats,
             child.exclude_formats.clone(),
+        ),
+        exclude_asset_kinds: merge_optional_lists(
+            parent.exclude_asset_kinds,
+            child.exclude_asset_kinds.clone(),
         ),
         exclude_metadata_filters: empty_vec_to_none(exclude_metadata_filters),
         exclude_number_filters: empty_vec_to_none(exclude_number_filters),
@@ -484,9 +491,13 @@ pub(in super::super) fn smart_folder_filter_matches(
     repo: &RepositorySummary,
     asset: &AssetSummary,
     metadata: &BTreeMap<String, serde_json::Value>,
+    asset_kind: Option<&str>,
     filter: &SmartFolderFilter,
 ) -> bool {
-    if asset.status == "deleted" {
+    if asset.status == "deleted"
+        || active_kinds(filter.exclude_asset_kinds.as_ref())
+            .is_some_and(|kinds| asset_kind_in(asset_kind, kinds))
+    {
         return false;
     }
     let mut include_matches = Vec::new();
@@ -502,6 +513,11 @@ pub(in super::super) fn smart_folder_filter_matches(
         &mut include_matches,
         &asset.extension,
         filter.formats.as_ref(),
+    );
+    push_asset_kind_match(
+        &mut include_matches,
+        asset_kind,
+        filter.asset_kinds.as_ref(),
     );
     push_tag_match(&mut include_matches, &asset.tags, filter.tags.as_ref());
     let metadata_filters = smart_folder_filter_metadata_filters(filter);
@@ -536,6 +552,7 @@ pub(in super::super) fn query_smart_folder_entries(
     repo: &RepositorySummary,
     filter: &SmartFolderFilter,
     asset_map: &BTreeMap<String, AssetPathRecord>,
+    kinds: &AssetKinds,
 ) -> Result<Vec<FileBrowserEntry>, rusqlite::Error> {
     let assets = load_assets(connection, &repo.repo_id)?;
     let asset_ids = assets
@@ -546,7 +563,8 @@ pub(in super::super) fn query_smart_folder_entries(
     let mut results = Vec::new();
     for asset in assets {
         let metadata = load_metadata_map(connection, &asset.asset_id)?;
-        if !smart_folder_filter_matches(repo, &asset, &metadata, filter) {
+        let asset_kind = kinds.resolve(&asset.extension, &metadata);
+        if !smart_folder_filter_matches(repo, &asset, &metadata, asset_kind.as_deref(), filter) {
             continue;
         }
         let asset_record = asset_map.get(&asset.path);
@@ -554,6 +572,7 @@ pub(in super::super) fn query_smart_folder_entries(
             path: asset.path.clone(),
             name: asset.filename.clone(),
             kind: "file".to_string(),
+            asset_kind,
             extension: Some(asset.extension.clone()),
             size_bytes: Some(asset.size_bytes),
             size_label: Some(asset.size_label.clone()),

@@ -584,8 +584,9 @@ pub(in super::super) fn load_file_browser(
             has_more,
         )
     };
-    let entries = attach_browser_entry_metadata(&connection, &request.repo_id, raw_entries)
+    let mut entries = attach_browser_entry_metadata(&connection, &request.repo_id, raw_entries)
         .map_err(db_error)?;
+    AssetKinds::load(state)?.attach(&mut entries);
 
     Ok(FileBrowserSnapshot {
         repo_id: request.repo_id,

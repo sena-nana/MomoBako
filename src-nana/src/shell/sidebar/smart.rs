@@ -69,6 +69,9 @@ pub struct SmartFolderDraft {
     pub exclude_dates: String,
     pub numbers: String,
     pub dates: String,
+    /// 素材类型筛选。对话框还没有对应输入，编辑时原样带回，不能丢。
+    pub asset_kinds: Option<Vec<String>>,
+    pub exclude_asset_kinds: Option<Vec<String>>,
     pub mode_edit: bool,
     pub target_id: String,
     /// 提交当时的草稿。没有进行中的保存时为空。
@@ -96,6 +99,8 @@ impl Default for SmartFolderDraft {
             exclude_paths: String::new(),
             exclude_tags: String::new(),
             exclude_formats: String::new(),
+            asset_kinds: None,
+            exclude_asset_kinds: None,
             sort_field: String::new(),
             sort_direction: "asc".into(),
             limit: String::new(),
@@ -139,6 +144,8 @@ impl SmartFolderDraft {
             exclude_paths: join_list(filter.exclude_path_prefixes.as_deref()),
             exclude_tags: join_list(filter.exclude_tags.as_deref()),
             exclude_formats: join_list(filter.exclude_formats.as_deref()),
+            asset_kinds: filter.asset_kinds.clone(),
+            exclude_asset_kinds: filter.exclude_asset_kinds.clone(),
             sort_field: filter
                 .sort
                 .as_ref()
@@ -376,6 +383,8 @@ impl SidebarState {
 /// 子级没写才用父级），顶层没写按全部匹配查。写成 `and` 会把「任一匹配」父级下的子级改成全部匹配。
 pub fn filter_from_draft(draft: &SmartFolderDraft) -> SmartFolderFilter {
     SmartFolderFilter {
+        asset_kinds: draft.asset_kinds.clone(),
+        exclude_asset_kinds: draft.exclude_asset_kinds.clone(),
         query: filled(&draft.query),
         path_prefix: filled(&draft.path_prefix),
         exclude_query: filled(&draft.exclude_query),

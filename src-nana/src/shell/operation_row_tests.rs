@@ -148,6 +148,7 @@ fn browser_of(model: &ShellViewModel) -> FileBrowserSnapshot {
 /// 测试里的回收站文件行。只填路径和名字，其余保持空。
 fn browser_file(path: &str) -> FileBrowserEntry {
     FileBrowserEntry {
+        asset_kind: None,
         path: path.into(),
         name: path.into(),
         kind: "file".into(),

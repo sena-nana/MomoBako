@@ -375,6 +375,7 @@ fn entry(path: &str, kind: &str) -> FileBrowserEntry {
     let name = path.rsplit('/').next().unwrap_or(path).to_string();
     let file = kind == "file";
     FileBrowserEntry {
+        asset_kind: None,
         path: path.into(),
         extension: file
             .then(|| {

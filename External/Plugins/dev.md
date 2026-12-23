@@ -123,7 +123,7 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 - `apiTests[]`：后端插件声明可调试的方法，每项使用 `method`、可选 `summary`、`payload` 或 `requestTemplate`。API Playground 会把这些声明和 provider / metadataDefaults 贡献点一起合并到宿主 API 快照中
 - `toolPages[]`：把宿主内置的工具页（文件导入、Eagle 导入、API Playground）放到拓展页上。插件不能自带页面，宿主没有的 `toolPageId` 只画页头和说明
 - `playlistPlayers[]`：登记播放集的播放类型，宿主用自己的解码器播放
-- `libraryKind`、`libraryExtension`：库类型的字段、视图、整理规则和筛选栏快捷方式
+- `libraryKind`、`libraryExtension`：素材类型的判定规则、字段、视图、整理规则和筛选栏快捷方式。`libraryKind.match[]` 决定哪些素材归这个类型，见 API 设计的 Asset API
 - `source`：来源插件的操作、元数据镜像、认证、媒体和条目动作
 - `metadataDefaults`、`provider.lookup`：同步时补默认元数据、手动查询元数据候选
 

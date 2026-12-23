@@ -19,6 +19,7 @@ use super::{
 
 fn row(path: &str, kind: &str, extension: Option<&str>) -> FileRow {
     FileRow::from_entry(&FileBrowserEntry {
+        asset_kind: None,
         path: path.into(),
         name: path.rsplit('/').next().unwrap_or(path).into(),
         kind: kind.into(),

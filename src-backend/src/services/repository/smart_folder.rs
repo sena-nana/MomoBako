@@ -233,9 +233,14 @@ pub(super) fn query_smart_folder(
         &thumbnail_root,
         load_asset_path_map(&connection, repo_id).map_err(db_error)?,
     )?;
-    let results =
-        query_smart_folder_entries(&connection, &repo.summary, &inherited_filter, &asset_map)
-            .map_err(db_error)?;
+    let results = query_smart_folder_entries(
+        &connection,
+        &repo.summary,
+        &inherited_filter,
+        &asset_map,
+        &AssetKinds::load(state)?,
+    )
+    .map_err(db_error)?;
     Ok(SmartFolderResultSnapshot {
         repo_id: repo_id.to_string(),
         smart_folder,

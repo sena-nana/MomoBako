@@ -187,6 +187,7 @@ mod tests {
             metadata.insert("coverUrl".into(), json!(url));
         }
         FileBrowserEntry {
+            asset_kind: None,
             path: path.into(),
             name: path.rsplit('/').next().unwrap_or(path).into(),
             kind: "file".into(),

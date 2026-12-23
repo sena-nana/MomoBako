@@ -245,6 +245,8 @@ pub struct SearchHit {
     pub repo_id: String,
     pub repo_name: String,
     pub asset_id: String,
+    /// 素材的主类型，含义同 `FileBrowserEntry.asset_kind`。
+    pub asset_kind: Option<String>,
     pub path: String,
     pub filename: String,
     pub status: String,

@@ -38,6 +38,9 @@
   "contributes": {
     "libraryKind": {
       "id": "model3d",
+      "match": [
+        { "extensions": ["glb", "gltf", "obj", "fbx", "stl", "3mf", "ply", "dae", "usd", "usda", "usdc", "usdz", "blend", "c4d", "max", "ma", "mb", "step", "stp", "vrm"] }
+      ],
       "fields": [
         "title",
         "format",

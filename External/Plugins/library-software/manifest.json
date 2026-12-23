@@ -41,6 +41,9 @@
   "contributes": {
     "libraryKind": {
       "id": "software",
+      "match": [
+        { "extensions": ["exe", "msi", "msix", "appx", "apk", "dmg", "pkg", "deb", "rpm", "appimage"] }
+      ],
       "fields": [
         "title",
         "vendor",

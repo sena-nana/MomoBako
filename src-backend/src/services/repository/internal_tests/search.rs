@@ -86,6 +86,8 @@ fn search_assets_filters_current_repository_metadata_and_formats() {
 
     let response = state
         .search_assets(SearchRequest {
+            asset_kinds: None,
+            exclude_asset_kinds: None,
             query: String::new(),
             repo_id: Some(repo_id.clone()),
             exclude_query: None,
@@ -171,6 +173,8 @@ fn search_assets_preserves_virtual_entry_markers() {
 
     let response = state
         .search_assets(SearchRequest {
+            asset_kinds: None,
+            exclude_asset_kinds: None,
             query: "virtual-track".to_string(),
             repo_id: Some(repo_id.clone()),
             exclude_query: None,
@@ -433,6 +437,8 @@ fn search_and_smart_folders_apply_exclude_filters_after_include_filters() {
 
     let response = state
         .search_assets(SearchRequest {
+            asset_kinds: None,
+            exclude_asset_kinds: None,
             query: "hero".to_string(),
             repo_id: Some(repo_id.clone()),
             exclude_query: Some("draft".to_string()),
@@ -632,6 +638,8 @@ fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed(
 
     let or_response = state
         .search_assets(SearchRequest {
+            asset_kinds: None,
+            exclude_asset_kinds: None,
             query: String::new(),
             repo_id: Some(repo_id.clone()),
             exclude_query: None,
@@ -674,6 +682,8 @@ fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed(
 
     let width_sorted = state
         .search_assets(SearchRequest {
+            asset_kinds: None,
+            exclude_asset_kinds: None,
             query: String::new(),
             repo_id: Some(repo_id.clone()),
             exclude_query: None,
@@ -718,6 +728,8 @@ fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed(
 
     let date_sorted = state
         .search_assets(SearchRequest {
+            asset_kinds: None,
+            exclude_asset_kinds: None,
             query: String::new(),
             repo_id: Some(repo_id.clone()),
             exclude_query: None,
@@ -756,6 +768,8 @@ fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed(
 
     let random_sorted = state
         .search_assets(SearchRequest {
+            asset_kinds: None,
+            exclude_asset_kinds: None,
             query: String::new(),
             repo_id: Some(repo_id),
             exclude_query: None,

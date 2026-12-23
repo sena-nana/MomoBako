@@ -40,6 +40,9 @@
   "contributes": {
     "libraryKind": {
       "id": "image",
+      "match": [
+        { "extensions": ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg", "ico", "raw", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf"] }
+      ],
       "fields": [
         "title",
         "camera",
