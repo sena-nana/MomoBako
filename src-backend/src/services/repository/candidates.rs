@@ -75,6 +75,17 @@ pub fn candidate_field_allowed(key: &str) -> bool {
     CANDIDATE_FIELDS.contains(&key)
 }
 
+/// 装着这些插件时候选能写的字段里，`keys` 的哪些能写。桌面端列候选时用，和后端采纳时认的一样。
+pub fn writable_candidate_fields<'a>(
+    manifests: &[PluginManifest],
+    keys: impl IntoIterator<Item = &'a str>,
+) -> HashSet<&'a str> {
+    let writable = CandidateFields::of(manifests);
+    keys.into_iter()
+        .filter(|key| writable.allows(key))
+        .collect()
+}
+
 /// 候选现在能写进素材的字段：通用的，加上启用的库类型插件在 `contributes.libraryKind.fields` 里声明的。
 /// 只属于某种库类型的字段（例如作品在某个网站上的编号）由插件声明，核心不写死。
 pub(super) struct CandidateFields {
@@ -83,13 +94,16 @@ pub(super) struct CandidateFields {
 
 impl CandidateFields {
     pub(super) fn load(state: &RepositoryState) -> Result<Self, String> {
-        let manifests = state.list_plugins()?;
-        Ok(Self::declared_by(
+        Ok(Self::of(&state.list_plugins()?))
+    }
+
+    fn of(manifests: &[PluginManifest]) -> Self {
+        Self::declared_by(
             manifests
                 .iter()
                 .filter(|manifest| manifest.enabled)
                 .filter_map(|manifest| manifest.contributes.get("libraryKind")),
-        ))
+        )
     }
 
     /// `kinds` 是各插件的 `contributes.libraryKind`。
@@ -364,18 +378,13 @@ pub(super) fn store_candidates(
 }
 
 /// 存候选要写的补丁；和现在存着的一样时是空的。
-fn merged_candidates(
+pub(super) fn merged_candidates(
     current: &BTreeMap<String, serde_json::Value>,
     candidates: Vec<serde_json::Value>,
     writable: &CandidateFields,
 ) -> BTreeMap<String, serde_json::Value> {
     let stored = stored_candidates(current);
-    let source = |candidate: &serde_json::Value| {
-        candidate
-            .get("source")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
-    };
+    let source = |candidate: &serde_json::Value| candidate_source(candidate).map(str::to_string);
     let fresh = candidates.iter().map(source).collect::<Vec<_>>();
     let mut next = stored
         .iter()
@@ -397,6 +406,8 @@ fn merged_candidates(
 /// 采纳候选要写的补丁：按候选的先后，只填素材上还空着的字段；填完以后没有新东西可给的候选从列表里拿掉。
 ///
 /// 标题在入库时就种成了文件名，仍是文件名时当作空着。
+/// 同一来源给了几个候选时它们是互相替代的（联网查到的几个录音），只用排第一的那个，不拿后面的补缺，
+/// 免得把两张专辑的信息拼到一起；排第一的采纳完了，后面的一起拿掉。
 pub(super) fn adopted_candidates(
     current: &BTreeMap<String, serde_json::Value>,
     filename: &str,
@@ -412,8 +423,12 @@ pub(super) fn adopted_candidates(
         }
         Some(value) => !has_content(value),
     };
+    let mut sources = HashSet::new();
+    let (first, spare): (Vec<_>, Vec<_>) = stored.iter().partition(|candidate| {
+        candidate_source(candidate).is_none_or(|source| sources.insert(source))
+    });
     let mut patch = BTreeMap::new();
-    for (key, value) in stored.iter().flat_map(candidate_fields) {
+    for (key, value) in first.iter().copied().flat_map(candidate_fields) {
         if writable.allows(key) && has_content(value) && vacant(key) {
             patch
                 .entry(key.to_string())
@@ -425,12 +440,26 @@ pub(super) fn adopted_candidates(
     }
     let mut after = current.clone();
     after.extend(patch.clone());
+    let settled = first
+        .iter()
+        .filter(|candidate| candidate_settled(candidate, &after, writable))
+        .filter_map(|candidate| candidate_source(candidate))
+        .collect::<HashSet<_>>();
     let left = stored
-        .into_iter()
+        .iter()
         .filter(|candidate| !candidate_settled(candidate, &after, writable))
+        .filter(|candidate| {
+            !spare.contains(candidate)
+                || candidate_source(candidate).is_none_or(|source| !settled.contains(source))
+        })
+        .cloned()
         .collect::<Vec<_>>();
     patch.insert(CANDIDATES_KEY.to_string(), left.into());
     patch
+}
+
+fn candidate_source(candidate: &serde_json::Value) -> Option<&str> {
+    candidate.get("source").and_then(serde_json::Value::as_str)
 }
 
 /// 候选能写的字段素材上都已经是同样的值。

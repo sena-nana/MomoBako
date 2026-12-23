@@ -215,6 +215,16 @@ impl RepositoryState {
         candidates::store_candidates(self, &request.repo_id, request.asset_ids, parsed)
     }
 
+    /// 存一个素材联网查到的候选，返回写下的修订。
+    pub(crate) fn store_lookup_candidates(
+        &self,
+        repo_id: &str,
+        asset_id: &str,
+        candidates: Vec<serde_json::Value>,
+    ) -> Result<Option<String>, String> {
+        lookup::store_lookup(self, repo_id, asset_id, candidates)
+    }
+
     pub fn undo_metadata_batch(
         &self,
         request: MetadataBatchUndoRequest,

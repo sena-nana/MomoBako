@@ -300,6 +300,7 @@ fn state_box(label: String, error: bool, spinner: bool, retry: bool) -> AnyView 
                     cx.dispatch_program_all(file_message(FilesMessage::RetryLibraryView));
                 })
         });
+        let again = again.map(|again| widget(style::row(SpacingStep::Md)).children((again,)));
         return widget(state_margin(
             style::column(SpacingStep::Lg).width(LengthSpec::Fill),
         ))

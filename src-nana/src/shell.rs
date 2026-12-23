@@ -211,6 +211,7 @@ pub enum ShellMessage {
     Asmr(inspect_asmr::AsmrMessage),
     /// 「继续」列表和播放进度，见 `continue_list.rs`。
     Continue(continue_list::ContinueMessage),
+    Lookup(lookup::LookupMessage),
     /// 播放列表成员、下载、回退、会话和播放条。具体分支在 `player::reduce` 里归约。
     Player(player::PlayerMessage),
     /// 设置、插件、日志、任务和仓库动作。具体分支在 `admin::reduce` 里归约。
@@ -314,6 +315,8 @@ pub struct ShellViewModel {
     pub library_views: library_views::LibraryViewsState,
     pub inspect: inspect::InspectState,
     pub asmr: inspect_asmr::AsmrUi,
+    /// 联网查信息。
+    pub(crate) lookup: lookup::LookupState,
     pub player: player::PlayerState,
     pub admin: admin::AdminState,
     pub input: input::InputState,
@@ -368,6 +371,7 @@ impl Default for ShellViewModel {
             library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),
             asmr: inspect_asmr::AsmrUi::default(),
+            lookup: lookup::LookupState::default(),
             player: player::PlayerState::default(),
             admin: admin::AdminState::default(),
             input: input::InputState::default(),
@@ -535,6 +539,7 @@ mod field_labels;
 mod hot;
 mod interaction;
 mod library_fields;
+pub(crate) mod lookup;
 mod reduce;
 mod remount_state;
 mod render;

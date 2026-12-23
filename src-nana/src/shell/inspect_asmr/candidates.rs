@@ -350,6 +350,8 @@ pub(in crate::shell) fn candidates_view(
     let candidates = listed
         .into_iter()
         .enumerate()
+        // 联网查到的在详情卡上面单独列，这里不重复；序号照整份列表，应用时才认得对。
+        .filter(|(_, candidate)| !super::super::lookup::shows_source(model, &candidate.source))
         .map(|(index, candidate)| {
             let (patch, skipped) = candidate.patch();
             CandidateCard {

@@ -11,8 +11,8 @@ use super::workspace_refresh::SilentMessage;
 use super::{
     FilesEffect, InspectEffect, PreviewPixels, ShellMessage, ShellPage, ShellViewModel,
     SidebarMessage, WindowAction, admin, commands, continue_list, files, files_view, host_events,
-    input, inspect, inspect_asmr, inspect_view, library_views, player, search_collate, sidebar,
-    status, tree_sync, workspace_refresh,
+    input, inspect, inspect_asmr, inspect_view, library_views, lookup, player, search_collate,
+    sidebar, status, tree_sync, workspace_refresh,
 };
 
 /// 派发一条壳层消息和它引出的后续消息。
@@ -61,6 +61,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         }
         ShellMessage::Continue(message) => continue_list::reduce(model, message),
         ShellMessage::Asmr(message) => inspect_asmr::reduce(model, message),
+        ShellMessage::Lookup(message) => lookup::reduce(model, message),
         ShellMessage::Host(message) => host_events::reduce(model, message),
         ShellMessage::TreeSync(message) => tree_sync::reduce(model, message),
         ShellMessage::SilentWorkspace(message) => {

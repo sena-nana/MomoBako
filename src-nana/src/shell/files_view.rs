@@ -28,6 +28,7 @@ mod group_detail;
 mod groups;
 mod header;
 mod library_tabs;
+mod lookup;
 mod status_bar;
 pub(super) mod style;
 mod timeline;

@@ -7,10 +7,11 @@ use crate::services::repository::{
     DownloaderPlaylistRequest, EagleLibraryImportRequest, EagleLibraryImportResponse,
     EntryDeleteRequest, EntryDeleteResponse, EntryPlaybackRequest, EntryPlaybackSourceResponse,
     FileArchiveImportRequest, FileBrowserSnapshot, FileCopyRequest, FileImportRequest,
-    FileImportResponse, FileMoveRequest, RepositoryActionRunRequest, RepositoryActionRunResponse,
-    RepositoryExportRequest, RepositoryExportResponse, RepositoryFolderRequest,
-    RepositoryMutationRequest, RepositoryMutationResponse, RepositoryRelocateRequest, SyncRequest,
-    SyncResult, ThumbnailRequest, ThumbnailResponse,
+    FileImportResponse, FileMoveRequest, MetadataLookupRequest, MetadataLookupResponse,
+    RepositoryActionRunRequest, RepositoryActionRunResponse, RepositoryExportRequest,
+    RepositoryExportResponse, RepositoryFolderRequest, RepositoryMutationRequest,
+    RepositoryMutationResponse, RepositoryRelocateRequest, SyncRequest, SyncResult,
+    ThumbnailRequest, ThumbnailResponse,
 };
 
 pub const PROTOCOL_REPOSITORY_CREATE: &str = "momobako.repository.create";
@@ -29,6 +30,7 @@ pub const PROTOCOL_REPOSITORY_ACTION_RUN: &str = "momobako.repository.action.run
 pub const PROTOCOL_THUMBNAIL_REQUEST: &str = "momobako.thumbnail.request";
 pub const PROTOCOL_PLAYBACK_PREPARE: &str = "momobako.playback.prepare";
 pub const PROTOCOL_PLAYLIST_DOWNLOAD: &str = "momobako.playlist.download";
+pub const PROTOCOL_METADATA_LOOKUP: &str = "momobako.metadata.lookup";
 
 /// 宿主提交的内建长任务：协议标识、请求类型和结果类型绑在一起，宿主拿到的是带类型的结果
 /// （见 `MomoTaskRuntime::run`）。任务在 runner 里照旧按 JSON 收发，这里只是两头的类型。
@@ -90,10 +92,12 @@ task_protocol!(/// 准备条目的播放源。
     PlaybackPrepare, PROTOCOL_PLAYBACK_PREPARE, EntryPlaybackRequest => EntryPlaybackSourceResponse);
 task_protocol!(/// 下载播放列表；结果是来源插件给的载荷。
     PlaylistDownload, PROTOCOL_PLAYLIST_DOWNLOAD, DownloaderPlaylistRequest => Value);
+task_protocol!(/// 联网查一批素材的信息，结果存成候选。
+    MetadataLookup, PROTOCOL_METADATA_LOOKUP, MetadataLookupRequest => MetadataLookupResponse);
 
 /// 返回宿主内建 runner 接受的全部协议。
 #[cfg(test)]
-const fn all() -> [&'static str; 16] {
+const fn all() -> [&'static str; 17] {
     [
         PROTOCOL_REPOSITORY_CREATE,
         PROTOCOL_REPOSITORY_IMPORT,
@@ -111,6 +115,7 @@ const fn all() -> [&'static str; 16] {
         PROTOCOL_THUMBNAIL_REQUEST,
         PROTOCOL_PLAYBACK_PREPARE,
         PROTOCOL_PLAYLIST_DOWNLOAD,
+        PROTOCOL_METADATA_LOOKUP,
     ]
 }
 

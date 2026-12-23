@@ -1,8 +1,11 @@
 {
   "pluginId": "momobako.service.provider.musicbrainz",
   "build": {
-    "type": "manifest-only",
+    "type": "cargo-process",
     "sourceDir": "src",
-    "outputDir": ".dist/service-provider-musicbrainz"
+    "manifestPath": "Cargo.toml",
+    "outputDir": ".dist/service-provider-musicbrainz",
+    "binaryName": "momobako_service_provider_musicbrainz_runner",
+    "artifactPath": "momobako_service_provider_musicbrainz_runner.exe"
   }
 }

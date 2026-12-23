@@ -29,6 +29,7 @@ use super::batch::{BatchSignals, batch_panel};
 use super::bind::{StyleField, fact_row, fill_container};
 use super::cards::{PreviewLook, preview_box};
 use super::group_detail::{self, GroupDetailView};
+use super::lookup::{LookupSignals, lookup_panel};
 use super::style;
 use crate::theme_map::tiers::{self, Edge};
 use nana_ui_core::{SpacingStep, TextWeight};
@@ -107,6 +108,7 @@ pub(super) struct DetailSignals {
     summary: Signal<SummaryView>,
     group: Signal<GroupDetailView>,
     batch: BatchSignals,
+    lookup: LookupSignals,
 }
 
 impl DetailSignals {
@@ -121,6 +123,7 @@ impl DetailSignals {
             summary: signal(projected.summary),
             group: group_detail::view_signal(model),
             batch: BatchSignals::new(model),
+            lookup: LookupSignals::new(model),
         }
     }
 
@@ -135,6 +138,7 @@ impl DetailSignals {
             self.group.try_set_if_changed(group);
         }
         self.batch.write(model);
+        self.lookup.write(model);
         self.key.try_set_if_changed(projected.key);
     }
 }
@@ -410,7 +414,10 @@ fn frame_style(look: FrameLook) -> NodeStyle {
 fn scroller(key: &DetailKey, signals: DetailSignals, metadata: MetadataSignals) -> AnyView {
     let (body, centered) = match &key.kind {
         DetailKind::Idle => return ().into_any(),
-        DetailKind::Multi => (multi_card(signals.summary, signals.batch), false),
+        DetailKind::Multi => (
+            multi_card(signals.summary, signals.batch, signals.lookup),
+            false,
+        ),
         DetailKind::Entry {
             key: entry,
             metadata: editable,
@@ -484,20 +491,21 @@ fn section(
     .into_any()
 }
 
-/// 多选：标题写条目数，下面是「N 个文件夹 · N 个文件」，再下面是批量编辑。
-fn multi_card(summary: Signal<SummaryView>, batch: BatchSignals) -> AnyView {
+/// 多选：标题写条目数，下面是「N 个文件夹 · N 个文件」，再下面是联网查信息和批量编辑。
+fn multi_card(summary: Signal<SummaryView>, batch: BatchSignals, lookup: LookupSignals) -> AnyView {
     let title = move || summary.with(|view| view.title.clone());
     let subline = move || summary.with(|view| view.subline.clone());
     card(
         vec![
             section(title, subline, None, "file-detail-multi"),
+            lookup_panel(lookup),
             batch_panel(batch),
         ],
         "file-detail-card",
     )
 }
 
-/// 单个条目：缩略图、色板、标题区、事实行，文件再接元数据编辑。
+/// 单个条目：缩略图、色板、标题区、事实行，文件在标题区后面有联网查信息，最后接元数据编辑。
 fn entry_card(
     signals: DetailSignals,
     key: &str,
@@ -611,6 +619,8 @@ fn entry_card(
             .into_any(),
     ];
     if editable {
+        // 排在标题区后面、事实行前面。
+        parts.insert(3, lookup_panel(signals.lookup));
         parts.push(inspect_metadata_view::metadata_panel(metadata));
     }
     card(parts, "file-detail-entry")

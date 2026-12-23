@@ -4,21 +4,25 @@
     "builtin.service-provider-musicbrainz"
   ],
   "name": "MusicBrainz Provider",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "provider",
   "category": "service",
-  "description": "声明 MusicBrainz 音乐元数据候选源，供音频库手动触发补全。",
+  "description": "按标题、艺术家和专辑在 MusicBrainz 查录音，交回专辑、年份、音轨号等候选。只在用户点了以后才查。",
   "capabilities": [
     "metadata-provider",
     "music",
     "external-id",
     "candidate-results"
   ],
-  "enabled": false,
+  "enabled": true,
   "sdk": "backend",
-  "entry": {},
+  "entry": {
+    "backend": {
+      "executable": "momobako_service_provider_musicbrainz_runner.exe"
+    }
+  },
   "source": "builtin",
-  "runtime": "manifest-only",
+  "runtime": "process",
   "permissions": [
     "network",
     "useProvider",
@@ -35,17 +39,23 @@
   ],
   "contributes": {
     "provider": {
-      "domain": "music",
-      "fields": [
-        "musicBrainzId",
-        "artist",
-        "album",
-        "trackNumber",
-        "releaseDate",
-        "genre"
+      "action": "provider.searchCandidates",
+      "label": "MusicBrainz",
+      "libraryKinds": [
+        "audio"
       ],
-      "manualTrigger": true,
-      "candidateOnly": true
+      "queryFields": [
+        "title",
+        "artist",
+        "album"
+      ],
+      "requiredFields": [
+        "title"
+      ],
+      "matchFields": [
+        "durationMs"
+      ],
+      "requestsPerSecond": 1
     }
   },
   "compat": {
@@ -54,5 +64,5 @@
       "builtin.service-provider-musicbrainz"
     ]
   },
-  "status": "disabled"
+  "status": "ready"
 }
