@@ -406,11 +406,11 @@ pub struct PluginUiItem {
 }
 
 impl PluginUiItem {
-    /// `aspect` 里 `2:3` 这样的宽高比，换成宽除以高。没写、写错或超出 1:4 到 4:1 时为空。
+    /// `aspect` 里 `2:3` 这样的宽高比，换成宽除以高。没写、写错或超出 5:9 到 12:5 时为空（和缩略图卡片的范围一样）。
     pub fn aspect_ratio(&self) -> Option<f32> {
         let (width, height) = self.aspect.as_deref()?.split_once(':')?;
         let ratio = width.trim().parse::<f32>().ok()? / height.trim().parse::<f32>().ok()?;
-        (ratio.is_finite() && (0.25..=4.0).contains(&ratio)).then_some(ratio)
+        (ratio.is_finite() && (0.55..=2.4).contains(&ratio)).then_some(ratio)
     }
 }
 

@@ -5,8 +5,9 @@
 //! 坏模板只影响它自己：记日志、记进 [`PluginUis::problem`]，那一处退回宿主画法。
 
 use std::collections::BTreeMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use nana_ui_template::{AllowList, Limits, Template};
 use serde_json::Value;
@@ -32,6 +33,8 @@ pub(in crate::shell) type Preferences = BTreeMap<String, String>;
 /// 装好的一个界面。
 #[derive(Debug)]
 pub(in crate::shell) struct LoadedUi {
+    /// 内容的指纹：同一份模板重装以后不变，换了内容就不同。不会是 0。
+    pub stamp: u64,
     pub plugin_id: String,
     pub plugin_name: String,
     pub id: String,
@@ -54,16 +57,28 @@ impl std::fmt::Debug for TemplateHandle {
     }
 }
 
+/// 一种素材的一个卡片画法。
+#[derive(Clone, Debug)]
+pub(in crate::shell) struct TileSource {
+    pub capability: String,
+    pub official: bool,
+    pub plugin_id: String,
+    pub plugin_name: String,
+    ui: Arc<LoadedUi>,
+}
+
 /// 当前能用的全部插件界面。复制只加引用计数；换过插件以后整份换新。
 #[derive(Clone, Debug, Default)]
 pub struct PluginUis(Arc<Loaded>);
 
 #[derive(Debug, Default)]
 struct Loaded {
-    /// 每次装载都不同，卡片指纹和排行条件按它判断换没换。
+    /// 全部界面和字段声明的指纹。内容没变时重装出来的还是同一个数。
     revision: u64,
+    /// 字段声明的指纹。
+    fields_stamp: u64,
     /// 素材类型 → 能画卡片的界面，官方的排前面。
-    tiles: BTreeMap<String, Vec<(String, bool, Arc<LoadedUi>)>>,
+    tiles: BTreeMap<String, Vec<TileSource>>,
     inspectors: BTreeMap<String, Vec<Arc<LoadedUi>>>,
     /// 每种素材类型声明过的字段，模板只能读到这些。
     fields: BTreeMap<String, Vec<String>>,
@@ -78,12 +93,21 @@ impl PartialEq for PluginUis {
 }
 
 impl PluginUis {
-    /// 解析全部模板。在后台线程里跑，一个插件的问题不影响别的。
-    pub fn load(bundles: &[PluginUiBundle], plugins: &[PluginManifest]) -> Self {
-        static REVISION: AtomicU64 = AtomicU64::new(1);
+    /// 解析全部模板。在后台线程里跑，一个插件的问题不影响别的。`previous` 里内容没变的模板直接沿用，
+    /// 什么都没变时交回原来那一份，已经画出来的卡片不动。
+    pub fn load(bundles: &[PluginUiBundle], plugins: &[PluginManifest], previous: &Self) -> Self {
         let fields = declared_fields(plugins);
+        let fields_stamp = stamp_of(&fields);
+        let revision = stamp_of(&(
+            fields_stamp,
+            bundles.iter().map(bundle_stamp).collect::<Vec<_>>(),
+        ));
+        if revision == previous.0.revision {
+            return previous.clone();
+        }
         let mut loaded = Loaded {
-            revision: REVISION.fetch_add(1, Ordering::Relaxed),
+            revision,
+            fields_stamp,
             ..Loaded::default()
         };
         let mut inspectors: Vec<(i64, String, Vec<String>, Arc<LoadedUi>)> = Vec::new();
@@ -105,7 +129,11 @@ impl PluginUis {
                 if !matches!(item.slot, PluginUiSlot::Tile | PluginUiSlot::Inspector) {
                     continue;
                 }
-                let ui = match load_item(bundle, item, &allow) {
+                let ui = match previous.reusable(bundle, item) {
+                    Some(ui) => Ok(ui),
+                    None => load_item(bundle, item, &allow).map(Arc::new),
+                };
+                let ui = match ui {
                     Ok(ui) => ui,
                     Err(error) => {
                         loaded.note_problem(bundle, error);
@@ -113,18 +141,23 @@ impl PluginUis {
                     }
                 };
                 warn_undeclared(bundle, item, &ui.reads, &fields);
-                let ui = Arc::new(ui);
                 if item.slot == PluginUiSlot::Inspector {
                     inspectors.push((item.order, item.id.clone(), item.kinds.clone(), ui));
                     continue;
                 }
                 let capability = item.capability_id.clone().unwrap_or_default();
                 for kind in &item.kinds {
-                    loaded.tiles.entry(kind.clone()).or_default().push((
-                        capability.clone(),
-                        bundle.official,
-                        ui.clone(),
-                    ));
+                    loaded
+                        .tiles
+                        .entry(kind.clone())
+                        .or_default()
+                        .push(TileSource {
+                            capability: capability.clone(),
+                            official: bundle.official,
+                            plugin_id: bundle.plugin_id.clone(),
+                            plugin_name: bundle.plugin_name.clone(),
+                            ui: ui.clone(),
+                        });
                 }
             }
         }
@@ -138,9 +171,27 @@ impl PluginUis {
         Self(Arc::new(loaded))
     }
 
-    /// 换没换过。
-    pub(in crate::shell) fn revision(&self) -> u64 {
-        self.0.revision
+    /// 上一份里内容相同的界面。
+    fn reusable(&self, bundle: &PluginUiBundle, item: &PluginUiItem) -> Option<Arc<LoadedUi>> {
+        let stamp = item_stamp(bundle, item);
+        let tiles = self.0.tiles.values().flatten().map(|tile| &tile.ui);
+        tiles
+            .chain(self.0.inspectors.values().flatten())
+            .find(|ui| ui.stamp == stamp)
+            .cloned()
+    }
+
+    /// 字段声明换没换过：声明变了，同一个模板拿到的数据也会变。
+    pub(in crate::shell) fn fields_stamp(&self) -> u64 {
+        self.0.fields_stamp
+    }
+
+    /// 每种素材类型有哪些卡片画法。
+    pub(in crate::shell) fn tile_sources(&self) -> impl Iterator<Item = (&str, &[TileSource])> {
+        self.0
+            .tiles
+            .iter()
+            .map(|(kind, tiles)| (kind.as_str(), tiles.as_slice()))
     }
 
     /// 这种素材的卡片由谁画：用户按 `capabilityId` 选的插件，没选时用官方的，都没有时是宿主自己画。
@@ -152,9 +203,9 @@ impl PluginUis {
         let tiles = self.0.tiles.get(kind?)?;
         tiles
             .iter()
-            .find(|(capability, _, ui)| preferences.get(capability) == Some(&ui.plugin_id))
-            .or_else(|| tiles.iter().find(|(_, official, _)| *official))
-            .map(|(_, _, ui)| ui)
+            .find(|tile| preferences.get(&tile.capability) == Some(&tile.plugin_id))
+            .or_else(|| tiles.iter().find(|tile| tile.official))
+            .map(|tile| &tile.ui)
     }
 
     /// 这种素材的详情里要加的几块，按清单的 `order` 和编号排。
@@ -195,6 +246,34 @@ impl Loaded {
     }
 }
 
+/// 内容的指纹。用固定的哈希，两次装载同样的内容得到同一个数；避开 0，它表示宿主自己画。
+fn stamp_of(value: &impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish().max(1)
+}
+
+/// 一个界面的指纹：插件、声明和模板原文。
+fn item_stamp(bundle: &PluginUiBundle, item: &PluginUiItem) -> u64 {
+    stamp_of(&(
+        &bundle.plugin_id,
+        &bundle.plugin_name,
+        serde_json::to_string(item).unwrap_or_default(),
+        bundle.templates.get(&item.entry),
+    ))
+}
+
+/// 一个插件的全部界面的指纹。
+fn bundle_stamp(bundle: &PluginUiBundle) -> u64 {
+    let items = bundle.items.iter().map(|item| item_stamp(bundle, item));
+    stamp_of(&(
+        &bundle.plugin_id,
+        bundle.official,
+        &bundle.error,
+        items.collect::<Vec<_>>(),
+    ))
+}
+
 fn load_item(
     bundle: &PluginUiBundle,
     item: &PluginUiItem,
@@ -220,6 +299,7 @@ fn load_item(
         lines.join("\n")
     })?;
     Ok(LoadedUi {
+        stamp: item_stamp(bundle, item),
         plugin_id: bundle.plugin_id.clone(),
         plugin_name: bundle.plugin_name.clone(),
         id: item.id.clone(),
@@ -230,24 +310,28 @@ fn load_item(
     })
 }
 
-/// 每种素材类型在 `libraryKind.fields` 里声明的字段。
+/// 每种素材类型在 `libraryKind.fields` 里声明的字段。两个插件声明同一类型时用先出现的，和后端判定类型一致。
 fn declared_fields(plugins: &[PluginManifest]) -> BTreeMap<String, Vec<String>> {
-    plugins
+    let mut declared = BTreeMap::new();
+    let kinds = plugins
         .iter()
         .filter(|plugin| plugin.enabled)
-        .filter_map(|plugin| plugin.contributes.get("libraryKind"))
-        .filter_map(|kind| {
-            let fields = kind.get("fields").and_then(Value::as_array)?;
-            Some((
-                kind.get("id")?.as_str()?.to_string(),
-                fields
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect(),
-            ))
-        })
-        .collect()
+        .filter_map(|plugin| plugin.contributes.get("libraryKind"));
+    for kind in kinds {
+        let Some(id) = kind.get("id").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        let fields = kind.get("fields").and_then(Value::as_array);
+        declared.entry(id.to_string()).or_insert_with(|| {
+            fields
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        });
+    }
+    declared
 }
 
 /// 模板读了类型没声明的字段，这个字段永远是空的，记一条日志。

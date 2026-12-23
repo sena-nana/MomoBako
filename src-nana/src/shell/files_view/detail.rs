@@ -100,9 +100,9 @@ struct PluginPanel {
 }
 
 impl PluginPanel {
-    /// 换了插件或重装以后是另一块。
-    fn key(&self) -> usize {
-        Arc::as_ptr(&self.ui) as usize
+    /// 换了插件或模板内容以后是另一块。
+    fn key(&self) -> u64 {
+        self.ui.stamp
     }
 }
 

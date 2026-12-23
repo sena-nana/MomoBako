@@ -256,7 +256,7 @@ fn a_verified_user_plugin_receives_only_the_contract_fields() {
         ]
     );
     let asset = payload["asset"].as_object().unwrap();
-    assert_eq!(asset["name"], "clip.mkv");
+    assert_eq!(asset["name"], "clip");
     assert_eq!(asset["kind"], "sample");
     assert_eq!(
         asset["fields"],

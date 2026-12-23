@@ -1,6 +1,6 @@
 //! 设置页。
 //!
-//! 结构：页头、音频播放、外观、仓库服务、外部素材接入、
+//! 结构：页头、音频播放、卡片画面（有第三方画法时）、外观、仓库服务、外部素材接入、
 //! 插件管理、缓存、API 设计。页根是普通竖排，外边距和纵向滚动由壳层的主区提供。
 //!
 //! 每张卡是 NanaUI 的设置分组（`settings_group`）：可调的项是 `settings_row`（主题和圆角样式用
@@ -43,6 +43,7 @@ pub(crate) fn settings_page(signals: SettingsSignals, plugins: PluginPanelSignal
     let children = vec![
         spaced(page_header(), SpacingStep::Xxxl),
         spaced(audio_card(signals), SpacingStep::Xl),
+        super::ui_choice::tile_card(signals.tiles),
         spaced(appearance_card(signals), SpacingStep::Xl),
         spaced(repository_card(signals), SpacingStep::Xl),
         spaced(external_card(signals.external), SpacingStep::Xl),
@@ -57,7 +58,7 @@ pub(crate) fn settings_page(signals: SettingsSignals, plugins: PluginPanelSignal
 }
 
 /// 给块加下边距：卡片之间 `Xl`，页头 `Xxxl`。
-fn spaced(view: AnyView, bottom: SpacingStep) -> AnyView {
+pub(super) fn spaced(view: AnyView, bottom: SpacingStep) -> AnyView {
     widget(pad(column(Gap::None), &[Edge::Bottom], bottom))
         .children((view,))
         .into_any()
@@ -87,7 +88,7 @@ fn page_header() -> AnyView {
 }
 
 /// 一张设置卡：NanaUI 的设置分组（标题在上，凸起卡片在下，行间是缩进的细线），外面一层带键的列。
-fn card(key: &'static str, title: &str, rows: Vec<GroupRow>) -> AnyView {
+pub(super) fn card(key: &'static str, title: &str, rows: Vec<GroupRow>) -> AnyView {
     card_with(key, settings_group(Some(title.to_string()), rows))
 }
 

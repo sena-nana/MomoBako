@@ -631,14 +631,25 @@ impl SidebarState {
             }
         }
         if panel == WorkspacePanel::SmartFolder {
-            if let Some(smart_folder_id) = self.active_smart_folder_id.clone() {
-                self.smart_loading = true;
-                self.smart_error.clear();
-                self.effects.push(SidebarEffect::QuerySmartFolder {
-                    repo_id: repo_id.to_string(),
-                    smart_folder_id,
-                });
-            }
+            self.query_smart_folder(repo_id);
+        }
+    }
+
+    /// 素材类型的声明变了：重查打开着的智能文件夹。
+    pub(in crate::shell) fn query_active_smart_folder(&mut self) {
+        if let Some(repo_id) = self.bound_repo_id.clone() {
+            self.query_smart_folder(&repo_id);
+        }
+    }
+
+    fn query_smart_folder(&mut self, repo_id: &str) {
+        if let Some(smart_folder_id) = self.active_smart_folder_id.clone() {
+            self.smart_loading = true;
+            self.smart_error.clear();
+            self.effects.push(SidebarEffect::QuerySmartFolder {
+                repo_id: repo_id.to_string(),
+                smart_folder_id,
+            });
         }
     }
 

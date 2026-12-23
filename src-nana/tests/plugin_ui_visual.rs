@@ -95,7 +95,7 @@ fn bundled(names: &[&str]) -> PluginUis {
         });
         plugins.push(manifest);
     }
-    PluginUis::load(&bundles, &plugins)
+    PluginUis::load(&bundles, &plugins, &PluginUis::default())
 }
 
 fn directory() -> PathBuf {
@@ -119,9 +119,10 @@ fn model(mode: DisplayMode, uis: &PluginUis, selected: &str) -> ShellViewModel {
         login_expired: false,
         logged_out: false,
     });
-    model.reduce(ShellMessage::Admin(AdminMessage::PluginUisLoaded(Ok(
-        uis.clone()
-    ))));
+    model.reduce(ShellMessage::Admin(AdminMessage::PluginUisLoaded {
+        request: 0,
+        result: Ok(uis.clone()),
+    }));
     model.reduce(ShellMessage::Files(FilesMessage::SetDisplayMode(mode)));
     let entries = entries();
     let count = entries.len();

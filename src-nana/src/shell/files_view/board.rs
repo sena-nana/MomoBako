@@ -57,8 +57,8 @@ struct PackInput {
     packing: Packing,
 }
 
-/// 一张卡片影响排法的几样：画出来的和原始的宽高比、小字行数、收集日期、成不成组、有没有画面、是不是插件画的。
-type PackFacts = (u32, u32, usize, Option<i64>, bool, bool, bool);
+/// 一张卡片影响排法的几样：画出来的和原始的宽高比、小字行数、收集日期、成不成组、有没有画面、由谁画。
+type PackFacts = (u32, u32, usize, Option<i64>, bool, bool, u64);
 
 fn pack_facts(face: &CardFace) -> PackFacts {
     (
@@ -68,7 +68,7 @@ fn pack_facts(face: &CardFace) -> PackFacts {
         face.collected,
         face.group.is_some(),
         face.pictureless(),
-        face.tile.is_some(),
+        face.tile_stamp(),
     )
 }
 
@@ -141,7 +141,8 @@ impl BoardSignals {
                 let tile = uis
                     .tile(row.asset_kind.as_deref(), chosen)
                     .filter(|_| !card.grouped());
-                let print = fingerprint(card, &library, &fields, collected, tile, uis.revision());
+                let print =
+                    fingerprint(card, &library, &fields, collected, tile, uis.fields_stamp());
                 let key = row.key();
                 let face = match cache.faces.get(key.as_str()) {
                     Some((known, face)) if *known == print => face.clone(),
@@ -259,12 +260,12 @@ fn fingerprint(
     fields: &[String],
     collected: Option<i64>,
     tile: Option<&Arc<LoadedUi>>,
-    revision: u64,
+    declared: u64,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     if let Some(tile) = tile {
         // 模板读到的内容变了，或者换过插件，才重算这张卡片。
-        (revision, &tile.plugin_id, &tile.id).hash(&mut hasher);
+        (declared, tile.stamp).hash(&mut hasher);
         tile.reads.hash(card.lead, &mut hasher);
     }
     collected.hash(&mut hasher);

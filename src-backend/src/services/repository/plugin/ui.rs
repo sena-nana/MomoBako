@@ -77,7 +77,7 @@ fn validate_item(item: &PluginUiItem) -> Result<(), String> {
         return fail("this slot requires toolPageId");
     }
     if item.aspect.is_some() && (item.slot != PluginUiSlot::Tile || item.aspect_ratio().is_none()) {
-        return fail("aspect must be width:height on a tile, between 1:4 and 4:1");
+        return fail("aspect must be width:height on a tile, between 5:9 and 12:5");
     }
     if !item.entry.ends_with(".vue") {
         return fail("entry must be a .vue file");

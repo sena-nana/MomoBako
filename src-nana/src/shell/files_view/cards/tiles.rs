@@ -153,6 +153,12 @@ pub(super) fn frame_style(look: CardLook, height: f32, drop_target: bool) -> Nod
         frame = frame.surface(SemanticColorRole::Subtle);
     }
     let mut style = frame.node_style();
+    style.painter = Some(
+        crate::shell::focus_ring::ItemFocusRing {
+            radius: RadiusTier::Lg,
+        }
+        .into(),
+    );
     let ring = |alpha| SemanticPaint {
         border_mix: Some(SemanticColorMix::alpha(SemanticColorRole::Accent, alpha)),
         ..SemanticPaint::default()
@@ -228,7 +234,7 @@ fn picture(cell: &CardCell, item: CardItem, current: &CardView, named: bool) -> 
             .unwrap_or_default()
     };
     let icon = (geometry.preview_height * 0.3).clamp(18.0, 40.0);
-    let tile = super::plugin_tile(cell, item, current);
+    let tile = super::plugin::draw(cell, item, current);
     let preview = tile.unwrap_or_else(|| {
         preview_box(
             look,

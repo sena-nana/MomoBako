@@ -246,7 +246,7 @@ fn asset_snapshot(
     Ok(serde_json::json!({
         "id": summary.asset_id,
         "kind": kind,
-        "name": summary.filename,
+        "name": display_name(&summary.filename, &summary.extension),
         "extension": summary.extension,
         "size": summary.size_bytes,
         "modifiedAt": summary.modified_at,
@@ -255,6 +255,15 @@ fn asset_snapshot(
         "progress": metadata.get("listeningProgress"),
         "fields": fields,
     }))
+}
+
+/// 显示名：文件名以素材的扩展名结尾时去掉这一段，和界面里的标题一样。
+fn display_name<'a>(filename: &'a str, extension: &str) -> &'a str {
+    let name = filename.trim();
+    let extension = extension.trim().trim_start_matches('.');
+    name.rsplit_once('.')
+        .filter(|(stem, tail)| !stem.is_empty() && tail.eq_ignore_ascii_case(extension))
+        .map_or(name, |(stem, _)| stem)
 }
 
 /// 取属于这个资源库、没有删除的素材。

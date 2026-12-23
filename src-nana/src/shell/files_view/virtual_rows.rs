@@ -41,7 +41,7 @@ const OVERSCAN: f32 = 240.0;
 /// 列表卡片：上下各一根发丝边，至少 72 高（`min-height: 72px`）。
 const LIST_CARD_HEIGHT: f32 = cards::LIST_MIN_HEIGHT + tiers::hairline_px() * 2.0;
 
-/// 行里一格的身份：条目键、外框尺寸（按位）、标题下的小字行数和列表模式的列。小字行数变了卡片高度跟着变，
+/// 行里一格的身份：条目键、外框尺寸（按位）、标题下的小字行数、由谁画和列表模式的列。小字行数变了卡片高度跟着变，
 /// 按内容量高的虚拟行要整行重建、重新量。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct CellKey {
@@ -49,6 +49,7 @@ pub(super) struct CellKey {
     geometry: [u32; 5],
     at: Option<[u32; 2]>,
     lines: usize,
+    tile: u64,
     columns: Arc<[SortField]>,
 }
 
@@ -93,6 +94,7 @@ impl CardLine {
                 geometry: cell.geometry.bits(),
                 at: cell.at.map(|(x, y)| [x.to_bits(), y.to_bits()]),
                 lines: cell.lines,
+                tile: cell.tile,
                 columns: cell.columns.clone(),
             })
             .collect();
@@ -250,6 +252,7 @@ pub(super) fn cell(face: &CardFace, geometry: CardBox) -> CardCell {
         path: face.path.clone(),
         geometry,
         lines: face.body_lines(),
+        tile: face.tile_stamp(),
         columns: Arc::default(),
         at: None,
     }
@@ -262,6 +265,8 @@ fn list_lines(faces: &[Arc<CardFace>], columns: &Arc<[SortField]>) -> Vec<Arc<Ca
         .map(|face| {
             CardLine::new(vec![CardCell {
                 columns: columns.clone(),
+                // 列表不用插件的画面。
+                tile: 0,
                 ..cell(face, cards::LIST_BOX)
             }])
         })
@@ -626,7 +631,7 @@ pub(crate) fn row_slots(
             Arc::new(
                 cards::CardFace::of(card.lead)
                     .with_group(card)
-                    .with_tile(card.lead, &packing.uis, &packing.chosen)
+                    .with_tile_shape(card.lead, &packing.uis, &packing.chosen)
                     .with_collected(collected_day(card.lead, packing.mode)),
             )
         })

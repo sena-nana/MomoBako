@@ -188,6 +188,15 @@ impl FilesState {
         true
     }
 
+    /// 素材类型的声明变了：列着目录时静默重读，让每一行换上新类型。
+    /// 智能文件夹另由侧栏重查；分类视图的行不带类型，没打开资源库或正在读时也不用动。
+    pub(in crate::shell) fn reload_kinds(&mut self, ctx: &FileContext) {
+        if ctx.repo_id.is_none() || ctx.missing || ctx.is_virtual() || self.pending.is_some() {
+            return;
+        }
+        self.reload_silent(ctx);
+    }
+
     /// 静默重读当前目录。不改变加载文案和选择；虚拟视图直接返回。
     pub(in crate::shell) fn reload_silent(&mut self, ctx: &FileContext) -> bool {
         if self.mutating {

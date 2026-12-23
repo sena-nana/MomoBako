@@ -646,19 +646,29 @@ fn load_players(app: &MomoBakoApplication, context: &RuntimeProgramContext<Shell
 
 /// 读启用插件自带的界面，并在后台线程解析模板。
 fn load_plugin_uis(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellMessage>) {
+    let request = app.shell.admin.plugin_uis_request;
+    let previous = app.shell.admin.plugin_uis.clone();
     spawn_service(
         app.services.as_ref(),
         context,
         "插件界面",
-        |error| admin(AdminMessage::PluginUisLoaded(Err(error))),
+        move |error| {
+            admin(AdminMessage::PluginUisLoaded {
+                request,
+                result: Err(error),
+            })
+        },
         |services| {
             let plugin = services.plugin.clone();
             move || {
                 let loaded = plugin.load_plugin_uis().and_then(|bundles| {
                     let plugins = plugin.list_plugins()?;
-                    Ok(PluginUis::load(&bundles, &plugins))
+                    Ok(PluginUis::load(&bundles, &plugins, &previous))
                 });
-                admin(AdminMessage::PluginUisLoaded(loaded))
+                admin(AdminMessage::PluginUisLoaded {
+                    request,
+                    result: loaded,
+                })
             }
         },
     );

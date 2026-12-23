@@ -1,5 +1,6 @@
 //! 插件列表发布、配置应用、设置页与删除确认、字段编辑与草稿提交、插件包安装。
 
+use super::super::super::files::FileContext;
 use super::*;
 
 /// 插件列表换新：重算筛选栏的库类型快捷方式，再重读插件登记的播放器类型。
@@ -7,7 +8,20 @@ use super::*;
 pub(super) fn publish_plugins(model: &mut ShellViewModel, plugins: &[PluginManifest]) {
     model.inspect.shortcuts =
         super::super::super::inspect_shortcuts::shortcuts_from_plugins(plugins);
+    model.admin.plugin_uis_request += 1;
     model.admin.push_effect(AdminEffect::LoadPlaylistPlayers);
+}
+
+/// 启用插件声明的素材类型。类型由后端读目录时现算，这些声明变了，列着的目录要重读。
+fn kind_declarations(plugins: &[PluginManifest]) -> Vec<(&str, &serde_json::Value)> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .filter_map(|plugin| {
+            let kind = plugin.contributes.get("libraryKind")?;
+            Some((plugin.plugin_id.as_str(), kind))
+        })
+        .collect()
 }
 
 pub(super) fn apply_config(model: &mut ShellViewModel, config: &PluginConfigSnapshot) {
@@ -255,7 +269,17 @@ pub(super) fn replace_plugins(
     match result {
         Ok(plugins) => {
             publish_plugins(model, &plugins);
+            let kinds_changed =
+                kind_declarations(&plugins) != kind_declarations(&model.admin.plugins);
             model.admin.store_plugins(plugins);
+            if kinds_changed {
+                let context = FileContext::from_model(model);
+                if context.smart_folder {
+                    model.sidebar.query_active_smart_folder();
+                } else {
+                    model.files.reload_kinds(&context);
+                }
+            }
             model.admin.pending_delete = None;
             model.admin.apply_success();
         }

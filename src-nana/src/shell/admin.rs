@@ -41,6 +41,7 @@ mod source_target_view;
 pub(crate) mod style;
 mod tool_native;
 mod tools;
+mod ui_choice;
 mod view;
 
 pub(crate) use actions_view::{ActionsSignals, ActionsView, actions_panel};
@@ -64,6 +65,8 @@ pub(crate) use tool_native::{
     note_file_import_settled, note_import_settled as note_eagle_import_settled,
 };
 pub(crate) use tools::{ToolsSignals, extensions_page};
+#[cfg(test)]
+pub(crate) use ui_choice::tile_choices;
 pub(crate) use view::{TaskPopoverView, task_fill_targets, task_panel};
 
 #[cfg(test)]
@@ -116,8 +119,11 @@ pub enum AdminMessage {
     RefreshPlugins,
     InstallArchive(Option<String>),
     PluginsReplaced(Result<Vec<PluginManifest>, String>),
-    /// 插件自带的界面装好了。
-    PluginUisLoaded(Result<PluginUis, String>),
+    /// 插件自带的界面装好了。`request` 是发起时的编号。
+    PluginUisLoaded {
+        request: u64,
+        result: Result<PluginUis, String>,
+    },
     OpenDataDirectory(String),
     DataDirectoryFinished {
         name: String,
@@ -455,6 +461,8 @@ pub struct AdminState {
     pub plugins: Vec<PluginManifest>,
     /// 启用插件自带的界面，插件列表换新以后在后台重装。
     pub(crate) plugin_uis: PluginUis,
+    /// 最近一次要求装载界面的编号，更早的结果回来就丢掉。
+    pub(crate) plugin_uis_request: u64,
     pub keyword: String,
     pub pending_delete: Option<String>,
     pub active_settings_plugin_id: Option<String>,
@@ -544,6 +552,7 @@ impl Default for AdminState {
         Self {
             plugins: Vec::new(),
             plugin_uis: PluginUis::default(),
+            plugin_uis_request: 0,
             keyword: String::new(),
             pending_delete: None,
             active_settings_plugin_id: None,
