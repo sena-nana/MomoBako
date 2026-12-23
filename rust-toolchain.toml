@@ -1,0 +1,5 @@
+# 桌面端（NanaUI）要 1.98 才能编译。升级时把 .github/workflows 里的 RUST_TOOLCHAIN 一起改。
+[toolchain]
+channel = "1.98.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

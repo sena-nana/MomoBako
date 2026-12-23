@@ -19,6 +19,8 @@ concurrency:
 env:
   # CI 每次都从缓存快照冷编译工作区 crate，增量产物用不上，只会撑大 target 缓存。
   CARGO_INCREMENTAL: 0
+  # 和 rust-toolchain.toml 一致。
+  RUST_TOOLCHAIN: 1.98.0
 
 jobs:
   verify-momobako:
@@ -35,7 +37,9 @@ jobs:
 
       - name: Set up Rust
         id: toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
 
       - name: Cache Rust
         uses: actions/cache@v4
@@ -54,6 +58,40 @@ jobs:
       - name: Verify MomoBako
         run: corepack yarn verify
 
+  test-desktop:
+    name: Test desktop shell
+    # 单元和挂载测试不开窗口，Linux 上跑得快；Windows 的代码由上面的 cargo check 覆盖。
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Rust
+        id: toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Cache Rust
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ steps.toolchain.outputs.cachekey }}-
+
+      - name: Install CJK fonts
+        # 布局测试按真实字形量中文宽度。
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+
+      - name: Test desktop shell
+        run: cargo test -p momobako-nana --locked --lib
+
   build-external-plugins:
     name: Build External Plugins and Nana package inputs
     runs-on: windows-latest
@@ -71,7 +109,9 @@ jobs:
 
       - name: Set up Rust
         id: toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
 
       - name: Cache Rust
         uses: actions/cache@v4

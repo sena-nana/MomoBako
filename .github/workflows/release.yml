@@ -21,6 +21,8 @@ permissions:
 env:
   # 发布流程同样从缓存快照冷编译，关闭增量编译，避免增量产物进 target 缓存。
   CARGO_INCREMENTAL: 0
+  # 和 rust-toolchain.toml 一致。
+  RUST_TOOLCHAIN: 1.98.0
 
 jobs:
   publish-windows:
@@ -63,7 +65,9 @@ jobs:
 
       - name: Set up Rust
         id: toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
 
       - name: Cache Rust
         uses: actions/cache@v4
