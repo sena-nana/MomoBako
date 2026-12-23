@@ -103,6 +103,18 @@ fn every_capability_needs_its_declared_permission() {
             json!({ "config": { "credentialRef": "k" } }),
             vec!["credential:read"],
         ),
+        (
+            &none,
+            "custom",
+            json!({ "config": { "account": { "cookie": "k" } } }),
+            vec!["credential:read"],
+        ),
+        (
+            &none,
+            "custom",
+            json!({ "config": { "accounts": [{ "accessToken": "k" }] } }),
+            vec!["credential:read"],
+        ),
         (&none, "auth.anything", json!({}), vec!["credential:write"]),
         (&source, "login.status", json!({}), vec!["credential:read"]),
         (&source, "login.clear", json!({}), vec!["credential:write"]),
@@ -154,7 +166,8 @@ fn every_capability_needs_its_declared_permission() {
 #[test]
 fn calls_without_host_capabilities_need_nothing() {
     let plain = manifest(&[], json!({}));
-    let payload = json!({ "repoRoot": "", "config": { "cookie": "", "region": "cn" }, "id": 1 });
+    let payload = json!({ "repoRoot": "", "id": 1,
+        "config": { "cookie": "", "region": "cn", "account": { "cookie": " ", "name": "a" } } });
     assert_eq!(check_call(&plain, "service.ping", &payload), Ok(()));
 }
 

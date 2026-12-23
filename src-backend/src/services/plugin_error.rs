@@ -22,6 +22,8 @@ pub const UI_INVALID_REQUEST: &str = "momobako.ui_invalid_request";
 pub const UI_UNSUPPORTED: &str = "momobako.ui_unsupported";
 pub const UI_UNTRUSTED: &str = "momobako.ui_untrusted";
 pub const UI_ASSET_NOT_FOUND: &str = "momobako.ui_asset_not_found";
+/// 资源库的存储缺失、损坏或版本旧。界面调用只读，不在这里重建或升级。
+pub const UI_REPOSITORY_UNAVAILABLE: &str = "momobako.ui_repository_unavailable";
 pub const UI_TIMEOUT: &str = "momobako.ui_timeout";
 pub const UI_CANCELLED: &str = "momobako.ui_cancelled";
 pub const UI_BUSY: &str = "momobako.ui_busy";
@@ -56,7 +58,16 @@ impl std::fmt::Display for PluginCallError {
 
 /// 文字错误是不是宿主因为缺权限拒绝的，只认宿主自己的前缀，插件写的原因里带错误码不算。
 pub(crate) fn is_permission_denied(error: &str) -> bool {
-    error.starts_with(&format!("插件调用失败（{PERMISSION_DENIED}）"))
+    has_host_code(error, PERMISSION_DENIED)
+}
+
+/// 文字错误是不是因为插件进程放弃了重启，同样只认宿主自己的前缀。
+pub(crate) fn is_process_unavailable(error: &str) -> bool {
+    has_host_code(error, PROCESS_UNAVAILABLE)
+}
+
+fn has_host_code(error: &str, code: &str) -> bool {
+    error.starts_with(&format!("插件调用失败（{code}）"))
 }
 
 impl From<PluginCallError> for String {

@@ -56,6 +56,16 @@ fn main() {
                 writeln!(out, "{{\"id\":999999,\"ok\":true}}").unwrap();
                 out.flush().unwrap();
             }
+            // 先写一行坏数据，真正的响应跟在后面。
+            "garbageFirst" | "badUtf8First" => {
+                let noise: &[u8] = if mode == "garbageFirst" {
+                    b"not json\n"
+                } else {
+                    b"\xff\xfe\n"
+                };
+                std::io::stdout().write_all(noise).unwrap();
+                reply(format!("\"ok\":true,\"output\":{{\"data\":{pid}}}"));
+            }
             // 把测试给的 JSON 原样当输出；测试里用单引号写，免得和请求转义混在一起。
             "output" => {
                 let output = value(&line, "output").unwrap().replace('\'', "\"");

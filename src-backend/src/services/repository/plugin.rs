@@ -10,6 +10,7 @@ mod config;
 mod data_dirs;
 mod manifest;
 mod ui_call;
+mod ui_repository;
 
 pub(super) use api::*;
 pub(crate) use archive::*;

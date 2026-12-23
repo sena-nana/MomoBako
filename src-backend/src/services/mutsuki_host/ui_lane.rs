@@ -1,7 +1,8 @@
 //! 界面调用的执行通道：短时限、可取消、不和普通调用互相排队。
 //!
 //! 插件代码一旦开始就没法中断，所以时限只作用在等待的一方：到点就返回，晚到的结果丢弃。为了不让一次
-//! 卡住的调用挡住后面的，全部执行单元都卡在已经放弃的调用上时再开一个，最多 [`MAX_WORKERS`] 个。
+//! 卡住的调用挡住后面的，执行单元都卡在已经放弃的调用上，或者队首等得太久时再开一个，最多 [`MAX_UNITS`]
+//! 个。退避中或已经放弃重启的单元不取任务，只有别的单元也接不了时才把原因交给调用方。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,13 +15,16 @@ use serde_json::Value;
 use super::process::ProcessSupervisor;
 use super::restart::{RestartPolicy, RestartTracker};
 use crate::services::plugin_error::{
-    PluginCallError, PLUGIN_UNAVAILABLE, RESPONSE_TOO_LARGE, UI_BUSY, UI_CANCELLED, UI_TIMEOUT,
+    PluginCallError, PLUGIN_UNAVAILABLE, PROCESS_BACKOFF, RESPONSE_TOO_LARGE, UI_BUSY,
+    UI_CANCELLED, UI_TIMEOUT,
 };
 
 /// 每个插件同时存在的界面执行单元上限：一个卡住时还有一个能用。
-const MAX_WORKERS: usize = 2;
+const MAX_UNITS: usize = 2;
 /// 排队上限，超过时直接返回忙，不让界面积压无用的请求。
 const QUEUE_LIMIT: usize = 32;
+/// 队首等待超过这个时间就提前开下一个执行单元，不等卡住的调用超时。
+const EARLY_UNIT_DELAY: Duration = Duration::from_millis(300);
 /// 等待期间检查取消和执行单元状态的间隔。
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -67,7 +71,8 @@ pub(super) struct SessionBackend {
     plugin_id: String,
     factory: SessionFactory,
     current: Option<SessionCall>,
-    tracker: RestartTracker,
+    /// 通道也要看它来判断单元能不能接任务，所以共享。
+    tracker: Arc<Mutex<RestartTracker>>,
 }
 
 impl SessionBackend {
@@ -76,7 +81,7 @@ impl SessionBackend {
             plugin_id,
             factory,
             current: None,
-            tracker: RestartTracker::new(policy),
+            tracker: Arc::new(Mutex::new(RestartTracker::new(policy))),
         }
     }
 
@@ -84,7 +89,7 @@ impl SessionBackend {
         let session = match self.current.take() {
             Some(session) => session,
             None => {
-                self.tracker.check(Instant::now())?;
+                lock(&self.tracker).check(Instant::now())?;
                 (self.factory)().map_err(|error| {
                     self.discard(&error);
                     PluginCallError::new(PLUGIN_UNAVAILABLE, error)
@@ -114,7 +119,11 @@ impl SessionBackend {
     }
 
     fn discard(&mut self, reason: &str) {
-        let gave_up = self.tracker.record_failure(reason, Instant::now());
+        let (gave_up, failures) = {
+            let mut tracker = lock(&self.tracker);
+            let gave_up = tracker.record_failure(reason, Instant::now());
+            (gave_up, tracker.failure_count())
+        };
         crate::app_log!(
             "error",
             "plugin.runtime",
@@ -122,7 +131,7 @@ impl SessionBackend {
             "进程内插件的界面会话失效，已弃用。",
             serde_json::json!({
                 "pluginId": self.plugin_id,
-                "failures": self.tracker.failure_count(),
+                "failures": failures,
                 "gaveUp": gave_up,
                 "reason": reason,
             })
@@ -130,7 +139,24 @@ impl SessionBackend {
     }
 }
 
+/// 查一个空闲的执行单元现在能不能接任务，不能时返回原因。
+type UnitProbe = Arc<dyn Fn() -> Result<(), PluginCallError> + Send + Sync>;
+
 impl UiBackend {
+    fn probe(&self) -> UnitProbe {
+        match self {
+            Self::Process { supervisor, .. } => {
+                let supervisor = supervisor.clone();
+                Arc::new(move || supervisor.ready())
+            }
+            // 会话只在失败时才丢掉，留着会话时失败记录一定允许调用，只看记录就够。
+            Self::Session(session) => {
+                let tracker = session.tracker.clone();
+                Arc::new(move || lock(&tracker).check(Instant::now()))
+            }
+        }
+    }
+
     fn call(&mut self, method: &str, payload: Value) -> Result<Value, PluginCallError> {
         match self {
             Self::Process {
@@ -169,20 +195,32 @@ struct LaneState {
     results: BTreeMap<u64, Result<Value, PluginCallError>>,
     /// 等待方已经放弃、插件还没返回的任务。
     abandoned: BTreeSet<u64>,
-    workers: usize,
+    units: Vec<LaneUnit>,
     processes: Vec<Arc<ProcessSupervisor>>,
     closed: bool,
 }
 
+/// 一个执行单元在通道里的状态。
+struct LaneUnit {
+    probe: UnitProbe,
+    /// 正在跑的任务；空闲时为空。
+    running: Option<u64>,
+}
+
 struct UiJob {
     id: u64,
+    queued_at: Instant,
     method: String,
     payload: Value,
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl LaneShared {
     fn lock(&self) -> MutexGuard<'_, LaneState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 }
 
@@ -218,6 +256,7 @@ impl UiLane {
         state.next_job += 1;
         state.queue.push_back(UiJob {
             id,
+            queued_at: Instant::now(),
             method: method.to_string(),
             payload,
         });
@@ -241,7 +280,7 @@ impl UiLane {
             };
             let queued = state.queue.iter().any(|job| job.id == id);
             let given_up = match given_up {
-                None if queued => self.ensure_worker(&mut state).err(),
+                None if queued => self.ensure_unit(&mut state).err(),
                 other => other,
             };
             if let Some(error) = given_up {
@@ -262,31 +301,77 @@ impl UiLane {
         }
     }
 
-    /// 保证至少有一个执行单元没有卡住。已经到上限就返回忙。
-    fn ensure_worker(&self, state: &mut LaneState) -> Result<(), PluginCallError> {
-        if state.workers > state.abandoned.len() {
-            return Ok(());
+    /// 保证排队的任务有执行单元可以等，没有就返回原因。
+    ///
+    /// 算法：有空闲而且能接任务的单元就等它来取。否则看有没有单元在跑还没放弃的任务：有就继续等，队首等得
+    /// 太久时提前再开一个；没有就说明剩下的不是卡住就是在退避或已放弃，有退避或放弃的返回它的原因（不能靠
+    /// 新开单元绕过重启限制），全是卡住的才新开，到上限返回忙。
+    fn ensure_unit(&self, state: &mut LaneState) -> Result<(), PluginCallError> {
+        let mut blocked: Option<PluginCallError> = None;
+        let mut serving = false;
+        for unit in &state.units {
+            match unit.running {
+                Some(job) => serving |= !state.abandoned.contains(&job),
+                None => match (unit.probe)() {
+                    Ok(()) => return Ok(()),
+                    // 退避过一会儿就能好，比已经放弃的原因更有用。
+                    Err(error) if blocked.is_none() || error.code == PROCESS_BACKOFF => {
+                        blocked = Some(error);
+                    }
+                    Err(_) => {}
+                },
+            }
         }
-        if state.workers >= MAX_WORKERS {
-            return Err(PluginCallError::new(
-                UI_BUSY,
-                format!("插件还有 {} 次超时或取消的界面调用没有结束", state.workers),
-            ));
+        let has_room = state.units.len() < MAX_UNITS;
+        if serving {
+            let overdue = state
+                .queue
+                .front()
+                .is_some_and(|job| job.queued_at.elapsed() >= EARLY_UNIT_DELAY);
+            return if has_room && overdue {
+                self.open_unit(state)
+            } else {
+                Ok(())
+            };
         }
+        if let Some(error) = blocked {
+            return Err(error);
+        }
+        if has_room {
+            return self.open_unit(state);
+        }
+        Err(PluginCallError::new(
+            UI_BUSY,
+            format!(
+                "插件还有 {} 次超时或取消的界面调用没有结束",
+                state.units.len()
+            ),
+        ))
+    }
+
+    fn open_unit(&self, state: &mut LaneState) -> Result<(), PluginCallError> {
         let backend = (self.backend)();
-        if let UiBackend::Process { supervisor, .. } = &backend {
-            state.processes.push(supervisor.clone());
-        }
+        let probe = backend.probe();
+        let process = match &backend {
+            UiBackend::Process { supervisor, .. } => Some(supervisor.clone()),
+            UiBackend::Session(_) => None,
+        };
         let shared = self.shared.clone();
         let plugin_id = self.plugin_id.clone();
         let max_response_bytes = self.max_response_bytes;
+        // 调用方拿着通道的锁，线程要等单元登记完才会开始取任务。
+        let index = state.units.len();
         thread::Builder::new()
             .name(format!("momo-plugin-ui-{}", self.plugin_id))
-            .spawn(move || run_worker(&plugin_id, &shared, backend, max_response_bytes))
+            .spawn(move || run_unit(&plugin_id, &shared, index, backend, max_response_bytes))
             .map_err(|error| {
                 PluginCallError::new(PLUGIN_UNAVAILABLE, format!("界面线程启动失败：{error}"))
             })?;
-        state.workers += 1;
+        state.units.push(LaneUnit {
+            probe,
+            running: None,
+        });
+        state.processes.extend(process);
         Ok(())
     }
 
@@ -312,9 +397,12 @@ impl Drop for UiLane {
 }
 
 /// 执行单元：一次取一个任务跑完，等待方已经放弃的结果只记日志。
-fn run_worker(
+///
+/// 退避中或已经放弃重启的单元把任务留给别的单元，隔一会儿再看自己能不能接。
+fn run_unit(
     plugin_id: &str,
     shared: &LaneShared,
+    index: usize,
     mut backend: UiBackend,
     max_response_bytes: usize,
 ) {
@@ -323,19 +411,32 @@ fn run_worker(
         if state.closed {
             return;
         }
-        let Some(job) = state.queue.pop_front() else {
+        if state.queue.is_empty() {
             state = shared
                 .changed
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
             continue;
+        }
+        if (state.units[index].probe)().is_err() {
+            state = shared
+                .changed
+                .wait_timeout(state, POLL_INTERVAL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+            continue;
+        }
+        let Some(job) = state.queue.pop_front() else {
+            continue;
         };
+        state.units[index].running = Some(job.id);
         drop(state);
         let started = Instant::now();
         let result = backend
             .call(&job.method, job.payload)
             .and_then(|value| limit_response(value, max_response_bytes));
         state = shared.lock();
+        state.units[index].running = None;
         if state.abandoned.remove(&job.id) {
             crate::app_log!(
                 "warn",

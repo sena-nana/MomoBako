@@ -568,7 +568,7 @@ pub(in super::super) fn ensure_repository_schema_current(
     Ok(())
 }
 
-pub(super) fn repository_schema_needs_migration(
+pub(in super::super) fn repository_schema_needs_migration(
     connection: &Connection,
 ) -> Result<bool, rusqlite::Error> {
     if !sqlite_table_exists(connection, "schema_version")?

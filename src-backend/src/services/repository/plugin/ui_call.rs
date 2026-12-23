@@ -6,8 +6,10 @@ use super::*;
 use crate::services::mutsuki_host::PluginUiCancellation;
 use crate::services::plugin_error::*;
 use crate::services::plugin_permissions::{
-    check_ui_action, check_ui_asset, is_credential_key, normalized_method,
+    check_ui_action, check_ui_asset, find_key, is_credential_key, normalized_method,
 };
+
+use super::ui_repository::{ensure_registered, read_repository, UiCallLimit};
 
 /// 一次界面调用的总时限，从进入后端算起。
 pub const PLUGIN_UI_CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -25,7 +27,10 @@ pub(in super::super) fn call_plugin_ui(
     request: PluginUiCallRequest,
     cancellation: &PluginUiCancellation,
 ) -> Result<PluginUiCallResponse, PluginCallError> {
-    let deadline = std::time::Instant::now() + PLUGIN_UI_CALL_TIMEOUT;
+    let limit = UiCallLimit {
+        deadline: std::time::Instant::now() + PLUGIN_UI_CALL_TIMEOUT,
+        cancellation,
+    };
     let context = serde_json::json!({
         "pluginId": request.plugin_id,
         "repoId": request.repo_id,
@@ -33,7 +38,7 @@ pub(in super::super) fn call_plugin_ui(
         "kind": request.kind,
         "event": request.event.as_ref().map(|event| event.name.clone()),
     });
-    let result = run(state, request, deadline, cancellation);
+    let result = run(state, request, &limit);
     match &result {
         // 取消是宿主自己要的，不算问题。
         Err(error) if error.code != UI_CANCELLED => {
@@ -56,14 +61,10 @@ pub(in super::super) fn call_plugin_ui(
 fn run(
     state: &RepositoryState,
     request: PluginUiCallRequest,
-    deadline: std::time::Instant,
-    cancellation: &PluginUiCancellation,
+    limit: &UiCallLimit<'_>,
 ) -> Result<PluginUiCallResponse, PluginCallError> {
     validate_request(&request)?;
-    let backend_error = |error: String| PluginCallError::new(UI_INVALID_REQUEST, error);
-    state
-        .ensure_initialized()
-        .map_err(|error| PluginCallError::new(PLUGIN_UNAVAILABLE, error))?;
+    limit.check()?;
     let catalog = plugin_catalog(&state.root);
     let manifest = catalog
         .resolved_manifest(&request.plugin_id)
@@ -74,20 +75,26 @@ fn run(
             )
         })?;
     let method = ensure_ui_backend(&manifest, request.kind)?;
-    if let Some(reason) = catalog.call_unavailable_reason(&manifest.plugin_id) {
-        return Err(PluginCallError::new(PLUGIN_UNAVAILABLE, reason));
+    if let Some(error) = manifest_call_block_error(&manifest) {
+        return Err(error);
     }
 
-    // 没有带素材的调用也要确认资源库存在，插件会按 repoId 组织自己的数据。
-    state
-        .load_repository_record(&request.repo_id)
-        .map_err(backend_error)?;
     let asset = match request.asset_id.as_deref() {
         Some(asset_id) => {
             check_ui_asset(&manifest, method)?;
-            Some(asset_snapshot(state, &catalog, &request.repo_id, asset_id)?)
+            Some(asset_snapshot(
+                state,
+                &catalog,
+                &request.repo_id,
+                asset_id,
+                limit,
+            )?)
         }
-        None => None,
+        None => {
+            // 没有带素材的调用也要确认资源库存在，插件会按 repoId 组织自己的数据。
+            ensure_registered(state, &request.repo_id, limit)?;
+            None
+        }
     };
     let payload = request_payload(&request, asset);
     let size = payload.to_string().len();
@@ -97,9 +104,14 @@ fn run(
             format!("界面请求 {size} 字节，上限 {PLUGIN_UI_REQUEST_LIMIT} 字节"),
         ));
     }
-    let output =
-        mutsuki_host::call_plugin_ui(&manifest.plugin_id, method, payload, deadline, cancellation)?;
-    parse_response(state, &manifest, &request, output)
+    let output = mutsuki_host::call_plugin_ui(
+        &manifest.plugin_id,
+        method,
+        payload,
+        limit.deadline,
+        limit.cancellation,
+    )?;
+    parse_response(state, &manifest, &request, output, limit)
 }
 
 /// 只看请求本身就能判断的错误。
@@ -147,18 +159,11 @@ fn validate_request(request: &PluginUiCallRequest) -> Result<(), PluginCallError
 
 /// 找出任意一层里的来源配置或凭据键。
 fn forbidden_key(value: &serde_json::Value) -> Option<&str> {
-    match value {
-        serde_json::Value::Object(map) => map.iter().find_map(|(key, value)| {
-            let forbidden = SOURCE_KEYS.contains(&key.to_ascii_lowercase().as_str());
-            if forbidden || is_credential_key(key) {
-                Some(key.as_str())
-            } else {
-                forbidden_key(value)
-            }
-        }),
-        serde_json::Value::Array(items) => items.iter().find_map(forbidden_key),
-        _ => None,
-    }
+    find_key(value, &|key, _| is_forbidden_key(key))
+}
+
+fn is_forbidden_key(key: &str) -> bool {
+    SOURCE_KEYS.contains(&key.to_ascii_lowercase().as_str()) || is_credential_key(key)
 }
 
 /// 插件能不能接这种界面调用，能就返回方法名。
@@ -210,27 +215,31 @@ fn ensure_ui_backend(
     Ok(method)
 }
 
-/// 从资源库现查素材并做成快照。只给合同列出的字段，来源载荷、绝对路径和未声明的元数据都不带。
+/// 从资源库现查素材并做成快照。只给合同列出的字段，来源载荷、绝对路径和未声明的元数据都不带；
+/// 字段任何一层带着来源配置或凭据键时整个字段不给。
 fn asset_snapshot(
     state: &RepositoryState,
     catalog: &PluginCatalog,
     repo_id: &str,
     asset_id: &str,
+    limit: &UiCallLimit<'_>,
 ) -> Result<serde_json::Value, PluginCallError> {
-    let failed = |error: String| PluginCallError::new(UI_INVALID_REQUEST, error);
-    let (_, mut connection) = open_repository(state, repo_id).map_err(failed)?;
-    let tx = connection
-        .transaction()
-        .map_err(|error| failed(db_error(error)))?;
-    let summary = active_asset(&tx, repo_id, asset_id)?;
-    let metadata = load_metadata_map_from_transaction(&tx, asset_id)
-        .map_err(|error| failed(db_error(error)))?;
+    let found = read_repository(state, repo_id, limit, |tx| {
+        let Some(summary) = active_asset(tx, repo_id, asset_id)? else {
+            return Ok(None);
+        };
+        let metadata = load_metadata_map_from_transaction(tx, asset_id)?;
+        Ok(Some((summary, metadata)))
+    })?;
+    let (summary, metadata) = found.ok_or_else(|| asset_not_found(repo_id, asset_id))?;
     let kind = catalog.asset_kinds.resolve(&summary.extension, &metadata);
     let fields = declared_fields(catalog, kind.as_deref())
         .into_iter()
-        .filter(|key| !is_credential_key(key))
+        .filter(|key| !is_forbidden_key(key))
         .filter_map(|key| {
-            let value = metadata.get(&key).filter(|value| !value.is_null())?;
+            let value = metadata
+                .get(&key)
+                .filter(|value| !value.is_null() && forbidden_key(value).is_none())?;
             Some((key, value.clone()))
         })
         .collect::<serde_json::Map<_, _>>();
@@ -253,16 +262,16 @@ fn active_asset(
     tx: &Transaction<'_>,
     repo_id: &str,
     asset_id: &str,
-) -> Result<AssetSummary, PluginCallError> {
-    load_asset_summary_from_transaction(tx, repo_id, asset_id)
-        .map_err(|error| PluginCallError::new(UI_INVALID_REQUEST, db_error(error)))?
-        .filter(|summary| summary.status != "deleted")
-        .ok_or_else(|| {
-            PluginCallError::new(
-                UI_ASSET_NOT_FOUND,
-                format!("素材不在资源库 {repo_id} 里：{asset_id}"),
-            )
-        })
+) -> Result<Option<AssetSummary>, rusqlite::Error> {
+    Ok(load_asset_summary_from_transaction(tx, repo_id, asset_id)?
+        .filter(|summary| summary.status != "deleted"))
+}
+
+fn asset_not_found(repo_id: &str, asset_id: &str) -> PluginCallError {
+    PluginCallError::new(
+        UI_ASSET_NOT_FOUND,
+        format!("素材不在资源库 {repo_id} 里：{asset_id}"),
+    )
 }
 
 /// 这个类型在 `libraryKind.fields` 里声明的字段。同名类型取第一个启用的插件，和类型判定一致。
@@ -350,6 +359,7 @@ fn parse_response(
     manifest: &PluginManifest,
     request: &PluginUiCallRequest,
     output: serde_json::Value,
+    limit: &UiCallLimit<'_>,
 ) -> Result<PluginUiCallResponse, PluginCallError> {
     let invalid = |message: String| PluginCallError::new(UI_INVALID_RESPONSE, message);
     let raw = serde_json::from_value::<RawUiResponse>(output)
@@ -370,12 +380,16 @@ fn parse_response(
             check_ui_action(manifest, &action.kind)
                 .ok_or_else(|| invalid(format!("不认识的候选动作：{}", action.kind)))??;
         }
-        let (_, mut connection) = open_repository(state, &request.repo_id).map_err(invalid)?;
-        let tx = connection
-            .transaction()
-            .map_err(|error| invalid(db_error(error)))?;
-        for action in &actions {
-            active_asset(&tx, &request.repo_id, &action.asset_id)?;
+        let missing = read_repository(state, &request.repo_id, limit, |tx| {
+            for action in &actions {
+                if active_asset(tx, &request.repo_id, &action.asset_id)?.is_none() {
+                    return Ok(Some(action.asset_id.clone()));
+                }
+            }
+            Ok(None)
+        })?;
+        if let Some(asset_id) = missing {
+            return Err(asset_not_found(&request.repo_id, &asset_id));
         }
     }
     Ok(PluginUiCallResponse {

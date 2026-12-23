@@ -64,6 +64,24 @@ pub(crate) fn is_credential_key(key: &str) -> bool {
         || key.ends_with("token")
 }
 
+/// 在任意一层里找第一个满足 `matches` 的键，数组里的对象也看。
+pub(crate) fn find_key<'a>(
+    value: &'a Value,
+    matches: &dyn Fn(&str, &Value) -> bool,
+) -> Option<&'a str> {
+    match value {
+        Value::Object(map) => map.iter().find_map(|(key, value)| {
+            if matches(key, value) {
+                Some(key.as_str())
+            } else {
+                find_key(value, matches)
+            }
+        }),
+        Value::Array(items) => items.iter().find_map(|item| find_key(item, matches)),
+        _ => None,
+    }
+}
+
 /// 检查一次普通插件调用，缺权限时返回错误并记日志。
 pub(crate) fn check_call(
     manifest: &PluginManifest,
@@ -226,14 +244,12 @@ fn payload_requirements(payload: &Value, required: &mut Vec<AnyOf>) {
     {
         required.push(FILE_WRITE);
     }
-    let credentials = payload
-        .get("config")
-        .and_then(Value::as_object)
-        .is_some_and(|config| {
-            config
-                .iter()
-                .any(|(key, value)| is_credential_key(key) && is_filled(value))
-        });
+    let credentials = payload.get("config").is_some_and(|config| {
+        find_key(config, &|key, value| {
+            is_credential_key(key) && is_filled(value)
+        })
+        .is_some()
+    });
     if credentials {
         required.push(CREDENTIAL_READ);
     }

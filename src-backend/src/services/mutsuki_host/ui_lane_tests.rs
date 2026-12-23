@@ -7,7 +7,9 @@ use serde_json::json;
 use super::super::process::{ProcessPolicy, ProcessSupervisor};
 use super::super::test_plugin::{call_log, launch, logged, pid, policy};
 use super::*;
-use crate::services::plugin_error::{PLUGIN_CALL_FAILED, PROCESS_UNAVAILABLE};
+use crate::services::plugin_error::{
+    PLUGIN_CALL_FAILED, PROCESS_BACKOFF, PROCESS_EXITED, PROCESS_UNAVAILABLE,
+};
 
 const LONG: Duration = Duration::from_secs(20);
 
@@ -97,7 +99,75 @@ fn both_workers_stuck_is_reported_as_busy_and_recovers() {
     );
     settle(&lane);
     call(&lane, json!({}), LONG).unwrap();
-    assert_eq!(lane.shared.lock().workers, MAX_WORKERS);
+    assert_eq!(lane.shared.lock().units.len(), MAX_UNITS);
+}
+
+/// 两个执行单元里一个在退避或已经放弃时，请求都走健康的那个；两个都不行才返回原因。
+#[test]
+fn unavailable_units_leave_the_queue_to_healthy_ones() {
+    for (backoff, code) in [
+        (vec![Duration::from_secs(60)], PROCESS_BACKOFF),
+        (Vec::new(), PROCESS_UNAVAILABLE),
+    ] {
+        let mut limits = policy(LONG, 0);
+        limits.restart.backoff = backoff;
+        let lane = process_lane(limits);
+        call(&lane, json!({}), LONG).unwrap();
+        call(&lane, sleep(500), Duration::from_millis(100)).unwrap_err();
+        call(&lane, json!({}), LONG).unwrap();
+        settle(&lane);
+
+        let crash = || call(&lane, json!({ "mode": "exit" }), LONG).unwrap_err();
+        assert_eq!(crash().code, PROCESS_EXITED);
+        let failed = (0..200)
+            .filter_map(|_| call(&lane, json!({}), LONG).err())
+            .collect::<Vec<_>>();
+        assert!(failed.is_empty(), "{} 次：{:?}", failed.len(), failed[0]);
+
+        assert_eq!(crash().code, PROCESS_EXITED);
+        let started = Instant::now();
+        assert_eq!(call(&lane, json!({}), LONG).unwrap_err().code, code);
+        assert!(started.elapsed() < Duration::from_secs(1), "原因要马上返回");
+    }
+}
+
+/// 只有一个执行单元、而且在退避时不能另开一个绕过退避；退避结束后同一个单元接着用。
+#[test]
+fn a_single_unit_waits_out_its_backoff() {
+    let mut limits = policy(LONG, 1);
+    limits.restart.backoff = vec![Duration::from_millis(600)];
+    let lane = process_lane(limits);
+    call(&lane, json!({ "mode": "exit" }), LONG).unwrap_err();
+    assert_eq!(
+        call(&lane, json!({}), LONG).unwrap_err().code,
+        PROCESS_BACKOFF
+    );
+    thread::sleep(Duration::from_millis(650));
+    call(&lane, json!({}), LONG).unwrap();
+    assert_eq!(lane.shared.lock().processes.len(), 1);
+}
+
+/// 一次调用卡住、等待方还没放弃时，同时发出的请求也要在时限内完成。
+#[test]
+fn a_long_queue_wait_opens_the_second_unit() {
+    let lane = process_lane(policy(LONG, 5));
+    for _ in 0..5 {
+        call(&lane, json!({}), LONG).unwrap();
+    }
+    assert_eq!(lane.shared.lock().processes.len(), 1, "平时只用一个");
+    // 时限比卡住的那次短，不靠它先超时腾出位置。
+    let limit = Duration::from_secs(2);
+    thread::scope(|scope| {
+        let stuck = scope.spawn(|| call(&lane, sleep(4000), Duration::from_secs(3)));
+        thread::sleep(Duration::from_millis(100));
+        let normal = (0..6)
+            .map(|_| scope.spawn(|| call(&lane, json!({}), limit)))
+            .collect::<Vec<_>>();
+        for waiting in normal {
+            waiting.join().unwrap().unwrap();
+        }
+        assert_eq!(stuck.join().unwrap().unwrap_err().code, UI_TIMEOUT);
+    });
 }
 
 #[test]

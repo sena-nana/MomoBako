@@ -217,6 +217,16 @@ impl MomoPluginRuntime {
     }
 }
 
+/// 普通调用的进程放弃重启时的错误，带合同里的错误码；其他情况为空。
+pub(crate) fn plugin_process_error(plugin_id: &str) -> Option<PluginCallError> {
+    let host = active_host().ok()?;
+    let slots = host.slots.read().ok()?;
+    match slots.get(plugin_id)?.session.as_ref()? {
+        PluginBackendSession::Process(process) => process.unavailable_error(),
+        PluginBackendSession::Abi(_) => None,
+    }
+}
+
 /// 将当前 generation 的插件槽位收窄为可用、不可用或状态错误三种结果。
 fn plugin_slot_unavailable_reason(
     plugin_id: &str,
@@ -233,7 +243,7 @@ fn plugin_slot_unavailable_reason(
         return Ok(Some("插件未加载。".to_string()));
     }
     if let Some(PluginBackendSession::Process(process)) = slot.session.as_ref() {
-        return Ok(process.unavailable_reason());
+        return Ok(process.unavailable_error().map(|error| error.message));
     }
     Ok(None)
 }

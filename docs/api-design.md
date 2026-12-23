@@ -631,7 +631,7 @@
 | 写入位置和宿主管理的缓存目录 | 载荷有 `destination`、`destinationPath` 或 `managedCacheRoot` | `filesystem:write` |
 | 查看登录状态 | `contributes.source.authentication.statusMethod` | `credential:read` |
 | 登录、退出、迁移凭据 | 其余认证方法和其余 `auth.*` | `credential:write` |
-| 来源配置里的凭据 | 载荷 `config` 里有非空的凭据字段：键名含 `cookie`、`password`、`secret`、`credential`，或以 `token` 结尾 | `credential:read` |
+| 来源配置里的凭据 | 载荷 `config` 的任何一层（含数组里的对象）有非空的凭据字段：键名含 `cookie`、`password`、`secret`、`credential`，或以 `token` 结尾 | `credential:read` |
 | 已有元数据 | `contributes.metadataDefaults.action` 和 `metadata.defaults.batch` | `readMetadata` |
 | 元数据候选和默认值 | 上一行的方法、`contributes.parser.action`、`metadata.candidates.batch`、元数据查询方法 | `writeCandidates` |
 | 元数据查询 | `contributes.provider.lookup.action` 和 `provider.*` | `useProvider` |
@@ -660,12 +660,13 @@
 
 ### 进程插件的重启
 
-`process` 插件的进程退出，或一次调用超过 30 秒被宿主结束后，不用整体重载，下一次调用会重新拉起进程。
+`process` 插件的进程退出，或者因为一次调用超过 30 秒、响应不是合法的 JSON 响应、响应编号对不上被宿主结束后，不用整体重载，下一次调用会重新拉起进程。
 
 - 正在执行的那次调用返回 `momobako.process_exited`、`momobako.process_timeout` 或 `momobako.process_invalid_response`。插件可能已经做了一部分，宿主不重放。
+- 响应读不懂时也换进程，因为真正的响应可能还留在管道里，会被下一次调用读到。响应超出大小不换进程：那一行已经读完丢掉，收发没有错位。
 - 当时在排队的调用没有发出去，返回 `momobako.process_queue_aborted`，由调用方决定要不要重试。
 - 10 分钟内第 1 次失败后立即可以重启，之后依次要等 1、2、4、8 秒；等待期内的调用马上返回 `momobako.process_backoff`，不占线程。启动失败也算一次。
-- 10 分钟内第 6 次失败后不再重启：插件列表里 `status` 是 `unavailable`，`disableReason` 写明原因，调用返回 `momobako.process_unavailable`。启停插件、改插件配置、安装或删除插件都会重载，重载后重新计数。
+- 10 分钟内第 6 次失败后不再重启：插件列表里 `status` 是 `unavailable`，`disableReason` 写明原因，普通调用和界面调用都返回 `momobako.process_unavailable`。被禁用、依赖不满足的插件不算这一类：普通调用返回 `plugin call blocked by dependency status: …`，界面调用返回 `momobako.plugin_unavailable`。启停插件、改插件配置、安装或删除插件都会重载，重载后重新计数。
 - 日志在 `plugin.runtime` 分类：`processExited`、`processRestarted`、`processRestartLimit`。
 
 进程内插件和宿主在同一个进程，没有重启这回事。
@@ -683,13 +684,15 @@
 ```
 
 - 宿主的请求：`{ pluginId, kind: "data" | "event", repoId, uiId, instanceId, requestId, assetId?, query?, state?, event?: { name, args } }`。`event` 类必须有 `event`，`data` 类不能有。`open`、`play`、`select`、`filter`、`refresh` 由宿主自己处理，发到这里会被拒绝。
-- 插件收到的载荷：`{ repoId, uiId, instanceId, requestId, asset?, query?, state, event? }`。`asset` 由后端按 `assetId` 从 `repoId` 的库里现查，不接受调用方传入：`{ id, kind, name, extension, size, modifiedAt, rating, tags, progress, fields }`，`fields` 只含该类型在 `libraryKind.fields` 里声明而且有值的字段，凭据样的键去掉。素材不在这个资源库里时拒绝。`progress` 取自 `listeningProgress`。
+- 插件收到的载荷：`{ repoId, uiId, instanceId, requestId, asset?, query?, state, event? }`。`asset` 由后端按 `assetId` 从 `repoId` 的库里现查，不接受调用方传入：`{ id, kind, name, extension, size, modifiedAt, rating, tags, progress, fields }`，`fields` 只含该类型在 `libraryKind.fields` 里声明而且有值的字段，字段名或值的任何一层有下一条列出的来源配置键或凭据键时，整个字段去掉。素材不在这个资源库里时拒绝。`progress` 取自 `listeningProgress`。
 - 请求里没有来源配置和凭据：不接受 `repositoryId`，不注入 `config` 和 `repoRoot`；`query`、`state`、`event.args` 里任何一层出现 `config`、`backendConfig`、`sourceConfig`、`repoRoot` 或上表的凭据键就拒绝。插件自己的配置照旧在 `runtime.pluginConfig` 里。
 - 插件的响应：`{ data?, actions?, error? }`。`error` 是文字或 `{ code?, message }`。`actions[]` 每项是 `{ kind, assetId, args? }`，`kind` 只有 `metadata.update`、`entry.rename`、`entry.move`，`assetId` 必须属于 `repoId`；这一步只校验和检查权限，不执行。插件可以在响应里带回 `instanceId` 和 `requestId`，对不上就当过期丢弃。
 - 宿主的返回：`{ instanceId, requestId, data?, actions, error? }`；调用本身失败时返回 `{ code, message }`。
-- 时限是 3 秒，从进入后端算起，含查素材和排队。超时或取消后立即返回，晚到的结果丢弃，不结束插件进程，也不重发。
+- 查资源库只读，不重建也不升级：`.momo` 里的数据库或元数据文件缺失、数据库损坏或版本旧时返回 `momobako.ui_repository_unavailable`，要先在应用里打开这个资源库完成重建。
+- 时限是 3 秒，从进入后端算起，含查素材、等数据库的锁和排队。查资源库前后和等锁期间都会检查取消和时限。超时或取消后立即返回，晚到的结果丢弃，不结束插件进程，也不重发。
 - 请求和响应的 JSON 都有上限，分别是 256 KB 和 1 MB。进程插件的响应边读边数，超出部分不进内存。
-- 界面调用不和普通调用共用通道，互不排队。每个插件最多两个界面执行单元，按需启动：进程插件是同一个可执行文件的另外的进程，进程内插件是同一个库的另外的会话。平时只用一个；它卡在已经超时的调用上时才开第二个。两个都卡住时新的界面调用马上返回 `momobako.ui_busy`。排队上限 32 个。
+- 界面调用不和普通调用共用通道，互不排队。每个插件最多两个界面执行单元，按需启动：进程插件是同一个可执行文件的另外的进程，进程内插件是同一个库的另外的会话。平时只用一个；它卡在已经超时或取消的调用上，或者队首的调用等了超过 300 毫秒，就开第二个，开了以后一直留着。两个都卡在超时或取消的调用上时新的界面调用马上返回 `momobako.ui_busy`。排队上限 32 个。
+- 两个执行单元各自计失败次数。在退避或已经放弃重启的单元不取调用，由另一个来跑；没有能跑的单元时才返回 `momobako.process_backoff` 或 `momobako.process_unavailable`，不会为了绕过退避另开单元。
 
 谁可以用：
 
@@ -710,6 +713,7 @@
 | `momobako.ui_unsupported` | `manifest-only`，或没有声明这种处理能力 |
 | `momobako.ui_untrusted` | 来源没有校验过 |
 | `momobako.ui_asset_not_found` | 素材不在这个资源库 |
+| `momobako.ui_repository_unavailable` | 资源库的存储缺失、损坏或版本旧，要先重建或升级；界面调用不做这件事 |
 | `momobako.ui_timeout`、`momobako.ui_cancelled`、`momobako.ui_busy` | 超时、取消、没有空闲的执行单元 |
 | `momobako.ui_stale_response`、`momobako.ui_invalid_response`、`momobako.response_too_large` | 响应过期、不合合同、超出大小 |
 | `momobako.plugin_unavailable`、`momobako.plugin_call_failed`、`momobako.permission_denied`、`momobako.process_*` | 插件停用或未加载、插件自己报错、缺权限、进程问题 |

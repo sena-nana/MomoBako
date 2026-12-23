@@ -37,7 +37,7 @@ impl Fixture {
             &state,
             "momobako.library.sample",
             json!({ "id": "sample", "match": [{ "extensions": ["mkv"] }],
-                "fields": ["episodeNumber", "sessionToken"] }),
+                "fields": ["episodeNumber", "sessionToken", "author"] }),
         );
         let sync = || {
             state
@@ -52,6 +52,14 @@ impl Fixture {
         for key in ["episodeNumber", "sessionToken", "undeclared"] {
             insert_asset_metadata_number(&state, &repo_id, "clip.mkv", key, "7");
         }
+        // 声明过的字段，但里层带着凭据。
+        insert_asset_metadata_number(
+            &state,
+            &repo_id,
+            "clip.mkv",
+            "author",
+            r#"{"name":"a","account":[{"cookie":"x"}]}"#,
+        );
         let manifest = manifest(permissions, handler);
         let package = root.join("sample.momoplug");
         write_package(&package, &manifest);
@@ -253,7 +261,7 @@ fn a_verified_user_plugin_receives_only_the_contract_fields() {
     assert_eq!(
         asset["fields"],
         json!({ "episodeNumber": 7 }),
-        "未声明和凭据字段不给"
+        "未声明的字段和任何一层带凭据的字段不给"
     );
     assert!(!asset.contains_key("localAbsolutePath") && !asset.contains_key("sourcePayload"));
 
@@ -443,4 +451,147 @@ fn slow_ui_calls_and_crashes_leave_plain_calls_working() {
     assert!(error.contains(PROCESS_EXITED), "{error}");
     let restarted = test_plugin::pid(&fixture.call("service.ping", json!({})).unwrap());
     assert_ne!(restarted, main);
+}
+
+/// 存储要重建时马上返回错误，不在界面调用里建目录、建库或同步。
+#[test]
+fn a_missing_store_is_reported_and_never_rebuilt() {
+    let fixture = Fixture::new(
+        "ui-call-rebuild",
+        &["readMetadata", "suggestMove"],
+        both_handlers(),
+    );
+    let clip = fixture.asset("clip.mkv");
+    let mut with_asset = fixture.data(json!({}));
+    with_asset.asset_id = Some(clip.clone());
+    let action = fixture.reply(&format!(
+        "{{'actions':[{{'kind':'entry.move','assetId':'{clip}'}}]}}"
+    ));
+    let store = fixture.root.join("repo").join(".momo");
+    let database = fs::read_dir(&store)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "db"))
+        .expect("repository db should exist");
+
+    // 版本旧的库要升级，同样不在这里做。
+    let edit = |sql: &str| {
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap()
+    };
+    edit("UPDATE schema_version SET version = version - 1 WHERE component = 'repository'");
+    assert_eq!(
+        fixture.refused(with_asset.clone()),
+        UI_REPOSITORY_UNAVAILABLE
+    );
+    edit("UPDATE schema_version SET version = version + 1 WHERE component = 'repository'");
+    fixture.send(with_asset.clone()).unwrap();
+
+    fs::remove_dir_all(&store).unwrap();
+    for request in [with_asset.clone(), action] {
+        assert_eq!(fixture.refused(request), UI_REPOSITORY_UNAVAILABLE);
+        assert!(!store.exists(), "界面调用不能重建存储");
+    }
+    let cancelled = PluginUiCancellation::new();
+    cancelled.cancel();
+    let error = fixture
+        .runtime
+        .repository_state
+        .call_plugin_ui(with_asset, &cancelled)
+        .unwrap_err();
+    assert_eq!(error.code, UI_CANCELLED);
+    assert!(!store.exists());
+}
+
+/// 登记表或资源库的数据库被别人独占时，等待受时限和取消约束。
+#[test]
+fn a_locked_database_does_not_outlast_the_deadline() {
+    let fixture = Fixture::new("ui-call-locked", &["readMetadata"], both_handlers());
+    let mut request = fixture.data(json!({}));
+    request.asset_id = Some(fixture.asset("clip.mkv"));
+    let registry = fixture.root.join("state").join("repositories.db");
+    let store = fixture.root.join("repo").join(".momo").join("metadata.db");
+    for path in [registry, store] {
+        assert!(path.is_file(), "{}", path.display());
+        let holder = rusqlite::Connection::open(&path).unwrap();
+        holder
+            .busy_timeout(Duration::from_secs(5))
+            .expect("busy timeout should apply");
+        holder
+            .execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE;")
+            .unwrap();
+
+        let started = Instant::now();
+        assert_eq!(fixture.refused(request.clone()), UI_TIMEOUT);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(2900) && elapsed < Duration::from_millis(4000),
+            "{elapsed:?}"
+        );
+
+        let cancellation = PluginUiCancellation::new();
+        let started = Instant::now();
+        thread::scope(|scope| {
+            let trigger = cancellation.clone();
+            scope.spawn(move || {
+                thread::sleep(Duration::from_millis(200));
+                trigger.cancel();
+            });
+            let error = fixture
+                .runtime
+                .repository_state
+                .call_plugin_ui(request.clone(), &cancellation)
+                .unwrap_err();
+            assert_eq!(error.code, UI_CANCELLED);
+        });
+        assert!(started.elapsed() < Duration::from_millis(1500));
+
+        holder.execute_batch("ROLLBACK").unwrap();
+        drop(holder);
+        fixture.send(request.clone()).unwrap();
+    }
+}
+
+/// 普通调用的进程放弃重启以后，两种调用都带合同里的错误码。
+#[test]
+fn a_given_up_process_keeps_its_contract_code() {
+    let fixture = Fixture::new("ui-call-given-up", &[], both_handlers());
+    let policy = test_plugin::policy(Duration::from_secs(20), 0);
+    let loaded = load_process_plugin(test_plugin::launch("main"), policy).unwrap();
+    let slot = PluginSlot {
+        session: Some(loaded.session),
+        ui: Some(loaded.ui),
+        generation: 1,
+        active_calls: AtomicUsize::new(0),
+        draining: AtomicBool::new(false),
+        error: None,
+    };
+    fixture
+        .host
+        .slots
+        .write()
+        .unwrap()
+        .insert(PLUGIN_ID.to_string(), Arc::new(slot));
+    let error = fixture
+        .call("service.run", json!({ "mode": "exit" }))
+        .unwrap_err();
+    assert!(error.contains(PROCESS_EXITED), "{error}");
+    let error = fixture.call("service.ping", json!({})).unwrap_err();
+    assert!(
+        error.starts_with(&format!("插件调用失败（{PROCESS_UNAVAILABLE}）"))
+            && error.contains("已停止重启"),
+        "{error}"
+    );
+    assert_eq!(
+        fixture.refused(fixture.data(json!({}))),
+        PROCESS_UNAVAILABLE
+    );
+    let listed = fixture.runtime.repository_state.list_plugins().unwrap();
+    let listed = listed
+        .iter()
+        .find(|manifest| manifest.plugin_id == PLUGIN_ID)
+        .unwrap();
+    assert_eq!(listed.status, "unavailable");
 }

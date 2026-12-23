@@ -108,11 +108,14 @@ fn restarts_back_off_and_stop_at_the_limit() {
     assert_eq!(crash().code, PROCESS_EXITED, "第一次失败后马上能重启");
     let waiting = crash();
     assert_eq!(waiting.code, PROCESS_BACKOFF, "退避期内直接返回");
-    assert_eq!(plugin.unavailable_reason(), None, "退避期内不算不可用");
+    assert_eq!(plugin.unavailable_error(), None, "退避期内不算不可用");
     thread::sleep(Duration::from_millis(350));
     assert_eq!(crash().code, PROCESS_EXITED);
     assert_eq!(crash().code, PROCESS_UNAVAILABLE);
-    let reason = plugin.unavailable_reason().expect("超过上限要标为不可用");
+    let reason = plugin
+        .unavailable_error()
+        .expect("超过上限要标为不可用")
+        .message;
     assert!(
         reason.contains("3 次") && reason.contains("进程退出"),
         "{reason}"
@@ -128,6 +131,18 @@ fn a_mismatched_response_replaces_the_process() {
         .unwrap_err();
     assert_eq!(error.code, PROCESS_INVALID_RESPONSE);
     assert_ne!(echo(&plugin), first);
+}
+
+/// 坏掉的一行后面还跟着真正的响应，留着进程会让下一次调用读到它。
+#[test]
+fn unparsable_responses_replace_the_process() {
+    for mode in ["garbageFirst", "badUtf8First"] {
+        let plugin = supervisor(policy(LONG, 5));
+        let first = echo(&plugin);
+        let error = plugin.call(2, "work", json!({ "mode": mode })).unwrap_err();
+        assert_eq!(error.code, PROCESS_INVALID_RESPONSE, "{mode}");
+        assert_ne!(echo(&plugin), first, "{mode}");
+    }
 }
 
 #[test]

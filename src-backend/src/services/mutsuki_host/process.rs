@@ -164,10 +164,9 @@ impl ProcessSupervisor {
                 ));
             }
             Ok(ResponseLine::Unreadable(error)) => {
-                return Err(PluginCallError::new(
-                    PROCESS_INVALID_RESPONSE,
-                    format!("插件响应读不出来：{error}"),
-                ));
+                // 真正的响应可能还在管道里，留着这个进程会让下一次调用读到它。
+                let reason = format!("插件响应读不出来：{error}");
+                return Err(self.fail(&connection, PROCESS_INVALID_RESPONSE, reason));
             }
             Err(RecvTimeoutError::Timeout) => {
                 let reason = format!(
@@ -185,10 +184,8 @@ impl ProcessSupervisor {
             }
         };
         let response = serde_json::from_str::<ProcessPluginResponse>(&text).map_err(|error| {
-            PluginCallError::new(
-                PROCESS_INVALID_RESPONSE,
-                format!("插件响应不是合法的 JSON 响应：{error}"),
-            )
+            let reason = format!("插件响应不是合法的 JSON 响应：{error}");
+            self.fail(&connection, PROCESS_INVALID_RESPONSE, reason)
         })?;
         if response.id != request_id {
             // 编号对不上说明一问一答已经错位，留着这个进程后面的响应也不可信。
@@ -208,8 +205,10 @@ impl ProcessSupervisor {
     }
 
     /// 放弃重启以后的原因；还能重启时为空。
-    pub(super) fn unavailable_reason(&self) -> Option<String> {
-        lock(&self.state).tracker.given_up().map(str::to_string)
+    pub(super) fn unavailable_error(&self) -> Option<PluginCallError> {
+        let state = lock(&self.state);
+        let reason = state.tracker.given_up()?;
+        Some(PluginCallError::new(PROCESS_UNAVAILABLE, reason))
     }
 
     /// 关闭并结束进程，之后不再拉起。
@@ -220,9 +219,16 @@ impl ProcessSupervisor {
         }
     }
 
-    /// 取可用的连接。空闲时自己退出的进程在这里发现；需要时按退避规则重新拉起。
-    fn live_connection(&self) -> Result<Arc<ProcessConnection>, PluginCallError> {
-        let mut state = lock(&self.state);
+    /// 现在能不能接调用：进程还在，或者按退避规则可以拉起。只检查，不启动进程。
+    pub(super) fn ready(&self) -> Result<(), PluginCallError> {
+        self.current_connection(&mut lock(&self.state)).map(|_| ())
+    }
+
+    /// 还能用的连接；没有连接但可以拉起时为空。空闲时自己退出的进程在这里发现并记一次失败。
+    fn current_connection(
+        &self,
+        state: &mut SupervisorState,
+    ) -> Result<Option<Arc<ProcessConnection>>, PluginCallError> {
         if self.closed.load(Ordering::Acquire) {
             return Err(PluginCallError::new(
                 PLUGIN_UNAVAILABLE,
@@ -231,12 +237,21 @@ impl ProcessSupervisor {
         }
         if let Some(connection) = state.connection.clone() {
             let Some(status) = connection.exit_status() else {
-                return Ok(connection);
+                return Ok(Some(connection));
             };
             state.connection = None;
             self.record_failure(&mut state.tracker, &format!("进程在空闲时退出（{status}）"));
         }
         state.tracker.check(Instant::now())?;
+        Ok(None)
+    }
+
+    /// 取可用的连接，需要时按退避规则重新拉起。
+    fn live_connection(&self) -> Result<Arc<ProcessConnection>, PluginCallError> {
+        let mut state = lock(&self.state);
+        if let Some(connection) = self.current_connection(&mut state)? {
+            return Ok(connection);
+        }
         let connection =
             match ProcessConnection::spawn(&self.launch, self.policy.max_response_bytes) {
                 Ok(connection) => Arc::new(connection),

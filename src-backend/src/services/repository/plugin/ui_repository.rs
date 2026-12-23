@@ -1,0 +1,142 @@
+//! 界面调用读资源库的方式：只读打开，不建目录、不重建、不升级，等锁受时限和取消约束。
+//!
+//! 平常的 `open_repository` 发现存储缺失时会从后端全量重建，可能要很久；界面调用只有几秒，遇到这种情况
+//! 直接返回 `momobako.ui_repository_unavailable`，重建留给用户打开资源库时做。
+
+use rusqlite::OpenFlags;
+use std::time::Instant;
+
+use super::*;
+use crate::services::mutsuki_host::PluginUiCancellation;
+use crate::services::plugin_error::*;
+
+/// 数据库被占用时两次尝试之间的间隔，也是等锁期间发现取消的最长延迟。
+const BUSY_RETRY_INTERVAL: Duration = Duration::from_millis(20);
+
+/// 一次界面调用的时限和取消开关。
+pub(super) struct UiCallLimit<'a> {
+    pub(super) deadline: Instant,
+    pub(super) cancellation: &'a PluginUiCancellation,
+}
+
+impl UiCallLimit<'_> {
+    /// 已经取消或超时时返回对应的错误。
+    pub(super) fn check(&self) -> Result<(), PluginCallError> {
+        if self.cancellation.is_cancelled() {
+            return Err(PluginCallError::new(UI_CANCELLED, "界面调用已取消"));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(PluginCallError::new(UI_TIMEOUT, "界面调用查资源库时超时"));
+        }
+        Ok(())
+    }
+}
+
+/// 确认资源库登记过。
+pub(super) fn ensure_registered(
+    state: &RepositoryState,
+    repo_id: &str,
+    limit: &UiCallLimit<'_>,
+) -> Result<(), PluginCallError> {
+    registered_location(state, repo_id, limit).map(|_| ())
+}
+
+/// 在一个只读事务里查资源库。存储缺失、损坏或版本旧时返回错误，不修复。
+///
+/// `read` 只做查询：数据库被占用时会整个重来。
+pub(super) fn read_repository<T>(
+    state: &RepositoryState,
+    repo_id: &str,
+    limit: &UiCallLimit<'_>,
+    read: impl Fn(&Transaction<'_>) -> Result<T, rusqlite::Error>,
+) -> Result<T, PluginCallError> {
+    let (path, plugin_id) = registered_location(state, repo_id, limit)?;
+    let storage =
+        resolve_repository_storage_paths(&state.root, repo_id, Path::new(&path), &plugin_id);
+    // 元数据文件是「已经重建过」的标记，缺了它库里的内容可能不全。
+    if !storage.database_path.is_file()
+        || !storage.metadata_dir.join(REPO_METADATA_FILE_NAME).is_file()
+    {
+        return Err(unavailable(format!(
+            "资源库 {repo_id} 的存储缺失，要先重建"
+        )));
+    }
+    read_database(&storage.database_path, limit, |tx| {
+        if repository_schema_needs_migration(tx)? {
+            return Ok(None);
+        }
+        read(tx).map(Some)
+    })?
+    .ok_or_else(|| unavailable(format!("资源库 {repo_id} 的数据库版本旧，要先升级")))
+}
+
+/// 从登记表读资源库的路径和来源插件，没登记过就是请求写错了。
+fn registered_location(
+    state: &RepositoryState,
+    repo_id: &str,
+    limit: &UiCallLimit<'_>,
+) -> Result<(String, String), PluginCallError> {
+    let (path, plugin_id) = read_database(&state.registry_path, limit, |tx| {
+        tx.query_row(
+            "SELECT path, backend_plugin_id FROM repositories WHERE repo_id = ?1",
+            [repo_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+    })?
+    .ok_or_else(|| {
+        PluginCallError::new(
+            UI_INVALID_REQUEST,
+            format!("repository not found: {repo_id}"),
+        )
+    })?;
+    let plugin_id = plugin_catalog(&state.root).normalize_plugin_id(&plugin_id);
+    Ok((path, plugin_id))
+}
+
+/// 只读打开数据库查一次，前后各检查一次取消和时限。
+///
+/// 不用 SQLite 自己的忙等：它中途发现不了取消，而且每条语句都会重新计时。这里被占用就马上返回，
+/// 隔一小段时间重试，等待的总时间不会超过剩下的时限。
+fn read_database<T>(
+    path: &Path,
+    limit: &UiCallLimit<'_>,
+    read: impl Fn(&Transaction<'_>) -> Result<T, rusqlite::Error>,
+) -> Result<T, PluginCallError> {
+    loop {
+        limit.check()?;
+        match try_read(path, &read) {
+            Ok(value) => {
+                limit.check()?;
+                return Ok(value);
+            }
+            Err(error) if is_busy(&error) => {
+                let remaining = limit.deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(BUSY_RETRY_INTERVAL.min(remaining));
+            }
+            Err(error) => return Err(unavailable(db_error(error))),
+        }
+    }
+}
+
+fn try_read<T>(
+    path: &Path,
+    read: impl Fn(&Transaction<'_>) -> Result<T, rusqlite::Error>,
+) -> Result<T, rusqlite::Error> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let mut connection = Connection::open_with_flags(path, flags)?;
+    connection.busy_timeout(Duration::ZERO)?;
+    let tx = connection.transaction()?;
+    read(&tx)
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+fn unavailable(message: String) -> PluginCallError {
+    PluginCallError::new(UI_REPOSITORY_UNAVAILABLE, message)
+}

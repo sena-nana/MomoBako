@@ -5,7 +5,7 @@ use super::*;
 
 use crate::services::logging::write_log;
 use crate::services::mutsuki_host;
-use crate::services::plugin_error::{PluginCallError, UI_INVALID_REQUEST};
+use crate::services::plugin_error::{PluginCallError, PLUGIN_UNAVAILABLE, UI_INVALID_REQUEST};
 use crate::services::plugin_permissions;
 
 #[derive(Clone, Debug)]
@@ -178,6 +178,11 @@ impl PluginCatalog {
             .resolved_manifest(plugin_id)
             .ok_or_else(|| format!("unsupported plugin: {plugin_id}"))?;
         if let Some(reason) = manifest_call_block_reason(&resolved_manifest) {
+            if let Some(error) = given_up_process_error(&resolved_manifest) {
+                let error = String::from(error);
+                log_backend_plugin_call_failure(&resolved_manifest.plugin_id, method, &error);
+                return Err(error);
+            }
             return Err(format!(
                 "plugin call blocked by dependency status: {} {method} ({reason})",
                 resolved_manifest.plugin_id
@@ -311,6 +316,23 @@ fn manifest_call_block_reason(manifest: &PluginManifest) -> Option<String> {
             .clone()
             .unwrap_or_else(|| "插件不可用。".to_string())
     })
+}
+
+/// 已解析依赖的插件接不了调用时的错误，带合同里的错误码，给界面调用用。
+pub(super) fn manifest_call_block_error(manifest: &PluginManifest) -> Option<PluginCallError> {
+    let reason = manifest_call_block_reason(manifest)?;
+    Some(
+        given_up_process_error(manifest)
+            .unwrap_or_else(|| PluginCallError::new(PLUGIN_UNAVAILABLE, reason)),
+    )
+}
+
+/// 插件不可用是因为进程放弃重启时，返回带合同错误码的错误。被禁用或依赖不满足的不算。
+fn given_up_process_error(manifest: &PluginManifest) -> Option<PluginCallError> {
+    if !manifest.enabled {
+        return None;
+    }
+    mutsuki_host::plugin_process_error(&manifest.plugin_id)
 }
 
 fn test_local_filesystem_adapter_enabled() -> bool {
