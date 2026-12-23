@@ -655,6 +655,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "preview-no-player" => &["没有可用于播放此媒体的插件", "未选择播放内容"],
         // Shift 选出一段再 Ctrl 加一项：详情写多选摘要。
         "files-multi-select" => &["4 个项目", "4 个文件", "批量编辑 4 个文件"],
+        "files-list-music" => &["艺术家", "山谷合唱团", "专辑"],
         "files-history" => &["修改历史", "3 次", "修改 评分"],
         // 侧栏点回收站。夹具摘要里回收站是 0，目录读回来是空列表，不编已删除文件。
         "trash" => &[

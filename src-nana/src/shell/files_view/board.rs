@@ -15,8 +15,10 @@ use std::sync::Arc;
 use nana_ui::runtime::view::{Signal, StoreList, StorePath, signal, store};
 
 use super::super::ShellViewModel;
-use super::super::files::{DisplayMode, FileContext, FileRow, FilesState};
+use super::super::files::{DisplayMode, FileContext, FileRow, FilesState, SortField};
+use super::super::library_fields::library_fields;
 use super::cards::{CardFace, CardView, Cards, card_key};
+use super::columns::{self, HeaderLook};
 use super::virtual_rows::{self, GroupLines, GroupShape};
 use crate::theme_map::tiers;
 use nana_ui_core::SpacingStep;
@@ -34,6 +36,8 @@ pub(super) struct BoardSignals {
     pub cards: Cards,
     /// 第 0 组是文件夹，第 1 组是文件；分类视图和智能文件夹不分组，全在第 1 组。
     pub groups: [GroupSignals; 2],
+    /// 列表模式的列头。
+    pub header: Signal<HeaderLook>,
     cache: Signal<BoardCache>,
 }
 
@@ -51,6 +55,7 @@ struct PackInput {
     cards: Vec<(Arc<str>, u32, usize)>,
     mode: DisplayMode,
     width: u32,
+    columns: Arc<[SortField]>,
 }
 
 /// 两组卡片的展示有没有内容：文件夹、文件各有几张。
@@ -70,6 +75,7 @@ impl BoardSignals {
         Self {
             cards: store(Vec::new()),
             groups: [group(), group()],
+            header: signal(HeaderLook::default()),
             cache: signal(BoardCache::default()),
         }
     }
@@ -98,6 +104,13 @@ impl BoardSignals {
             .flatten();
         // ASMR 资源库插件开着时，ASMR 文件的卡片多一行摘要；它跟着元数据变，算进卡片指纹。
         let asmr = super::super::inspect_library::asmr_enabled(&model.admin.plugins);
+        // 列表模式多出资源库类型声明的列；别的展示方式不画字段，不用算。
+        let mode = model.files.display_mode;
+        let fields = if mode.is_list() {
+            library_fields(&model.admin.plugins, rows.iter().copied()).columns
+        } else {
+            Vec::new()
+        };
         let mut faces = HashMap::with_capacity(rows.len());
         let cards = rows
             .iter()
@@ -107,11 +120,15 @@ impl BoardSignals {
                 } else {
                     String::new()
                 };
-                let print = fingerprint(row, &library);
+                let print = fingerprint(row, &library, &fields);
                 let key = row.key();
                 let face = match cache.faces.get(key.as_str()) {
                     Some((known, face)) if *known == print => face.clone(),
-                    _ => Arc::new(CardFace::of(row).with_library(library)),
+                    _ => Arc::new(
+                        CardFace::of(row)
+                            .with_library(library)
+                            .with_fields(row, &fields),
+                    ),
                 };
                 faces.insert(face.key.clone(), (print, face.clone()));
                 CardView {
@@ -140,11 +157,21 @@ impl BoardSignals {
             directories: !directories.is_empty(),
             files: !files.is_empty(),
         };
-        let mode = model.files.display_mode;
         let width = model
             .files
             .list_width
             .unwrap_or_else(|| estimated_list_width(model));
+        let columns = if mode.is_list() {
+            columns::fit(&fields, width)
+        } else {
+            Arc::default()
+        };
+        self.header.try_set_if_changed(HeaderLook::of(
+            model,
+            &ctx,
+            mode.is_list() && (presence.directories || presence.files),
+            columns.clone(),
+        ));
         for (index, faces) in [directories, files].into_iter().enumerate() {
             let input = PackInput {
                 cards: faces
@@ -153,11 +180,12 @@ impl BoardSignals {
                     .collect(),
                 mode,
                 width: width.to_bits(),
+                columns: columns.clone(),
             };
             if cache.packed[index].as_ref() == Some(&input) {
                 continue;
             }
-            let (shape, lines) = virtual_rows::pack(&faces, mode, width);
+            let (shape, lines) = virtual_rows::pack(&faces, mode, width, &columns);
             self.groups[index].shape.try_set_if_changed(shape);
             self.groups[index].lines.try_set_if_changed(lines);
             cache.packed[index] = Some(input);
@@ -198,8 +226,12 @@ fn picked_paths(files: &FilesState) -> HashSet<&str> {
 }
 
 /// 卡片读到的字段的指纹。像素按缓冲区地址和长度认：缩略图像素整份替换，不原地改。
-fn fingerprint(row: &FileRow, library: &str) -> u64 {
+fn fingerprint(row: &FileRow, library: &str, fields: &[String]) -> u64 {
     let mut hasher = DefaultHasher::new();
+    for key in fields {
+        key.hash(&mut hasher);
+        row.metadata.get(key).hash(&mut hasher);
+    }
     library.hash(&mut hasher);
     row.kind.hash(&mut hasher);
     row.path.hash(&mut hasher);

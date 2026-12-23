@@ -31,6 +31,7 @@ use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
 use super::bind::fill_container;
 use super::board::{BoardSignals, GroupPresence};
+use super::columns;
 use super::file_message;
 use super::style;
 use super::virtual_rows::{self, GAP_STEP};
@@ -351,7 +352,16 @@ fn list(scroll_key: &str, signals: ListSignals, hot: HotSignals) -> AnyView {
         }
     })
     .into_any();
-    super::super::files_selection_box::overlay(scrolled, hot.selection_box)
+    let list = super::super::files_selection_box::overlay(scrolled, hot.selection_box);
+    // 列头在滚动区外面，滚动时一直看得见。
+    widget(
+        Stack::fill_column(0.0)
+            .min_width(LengthSpec::Px(0.0))
+            .min_height(LengthSpec::Px(0.0)),
+    )
+    .children((columns::header(board.header, LIST_PADDING_STEP), list))
+    .key(format!("{scroll_key}-frame"))
+    .into_any()
 }
 
 /// 列表滚到「滚动继续加载」附近时给出续读消息。同一段靠近只给一次，滚开以后才能再给，

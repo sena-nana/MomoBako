@@ -5,20 +5,27 @@
 
 use crate::backend::services::repository::{FileBrowserSnapshot, SearchSort};
 
+use super::super::field_labels::field_label;
 use super::browse::{BrowsePending, INITIAL_PAGE_SIZE};
 use super::{FileContext, FilesEffect, FilesState};
 
+/// 请求里元数据字段的前缀。
+const METADATA_PREFIX: &str = "metadata.";
+
 /// 能排的字段。
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub enum SortField {
     #[default]
     Name,
     ModifiedAt,
     SizeBytes,
     Extension,
+    /// 元数据里的一个键，由资源库类型插件声明（`shell/library_fields.rs`）。
+    Metadata(String),
 }
 
 impl SortField {
+    /// 每个目录都有的字段。
     pub const ALL: [Self; 4] = [
         Self::Name,
         Self::ModifiedAt,
@@ -26,39 +33,45 @@ impl SortField {
         Self::Extension,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             Self::Name => "名称",
             Self::ModifiedAt => "修改时间",
             Self::SizeBytes => "大小",
             Self::Extension => "类型",
+            Self::Metadata(key) => field_label(key),
         }
     }
 
     /// 请求和偏好文件里的写法。
-    pub fn value(self) -> &'static str {
+    pub fn value(&self) -> String {
         match self {
-            Self::Name => "name",
-            Self::ModifiedAt => "modifiedAt",
-            Self::SizeBytes => "sizeBytes",
-            Self::Extension => "extension",
+            Self::Name => "name".into(),
+            Self::ModifiedAt => "modifiedAt".into(),
+            Self::SizeBytes => "sizeBytes".into(),
+            Self::Extension => "extension".into(),
+            Self::Metadata(key) => format!("{METADATA_PREFIX}{key}"),
         }
     }
 
     fn parse(raw: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|field| field.value() == raw)
+        match raw.strip_prefix(METADATA_PREFIX) {
+            Some("") => None,
+            Some(key) => Some(Self::Metadata(key.to_string())),
+            None => Self::ALL.into_iter().find(|field| field.value() == raw),
+        }
     }
 }
 
 /// 文件列表的排序。默认名称升序。
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FileSort {
     pub field: SortField,
     pub descending: bool,
 }
 
 impl FileSort {
-    pub fn direction(self) -> &'static str {
+    pub fn direction(&self) -> &'static str {
         if self.descending { "desc" } else { "asc" }
     }
 
@@ -78,10 +91,18 @@ impl FileSort {
         }
     }
 
+    /// 点了 `field` 的列头以后的排序：已经按它排就换方向，否则按它升序排。
+    pub fn toggled(&self, field: SortField) -> Self {
+        Self {
+            descending: self.field == field && !self.descending,
+            field,
+        }
+    }
+
     /// 请求里的 `sort`；默认顺序不带。
-    pub fn request(self) -> Option<SearchSort> {
-        (self != Self::default()).then(|| SearchSort {
-            field: self.field.value().into(),
+    pub fn request(&self) -> Option<SearchSort> {
+        (*self != Self::default()).then(|| SearchSort {
+            field: self.field.value(),
             direction: self.direction().into(),
         })
     }

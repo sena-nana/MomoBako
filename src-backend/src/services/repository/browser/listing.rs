@@ -1,6 +1,6 @@
 //! 目录缓存快照、网易云目录分页与文件浏览、仓库目录树的读取。
 
-use super::ordering::{sort_directory_entries, sort_page_by_path, DirectorySort};
+use super::ordering::{sort_directory_entries, sort_page_by_path, DirectorySort, MetadataValues};
 use super::*;
 
 pub(super) const NETEASE_DIRECTORY_CACHE_TTL_SECS: i64 = 24 * 60 * 60;
@@ -447,6 +447,10 @@ pub(in super::super) fn load_file_browser(
         .as_ref()
         .map(DirectorySort::parse)
         .transpose()?;
+    let sort_values = match &sort {
+        Some(sort) => sort.load_values(&connection, &request.repo_id)?,
+        None => MetadataValues::default(),
+    };
     let mut applied_sort = request.sort.clone();
     let offset = request.offset.unwrap_or(0);
     let limit = request.limit.filter(|value| *value > 0);
@@ -479,7 +483,7 @@ pub(in super::super) fn load_file_browser(
             )
         };
         let mut entries = entries;
-        sort_directory_entries(&mut entries, sort);
+        sort_directory_entries(&mut entries, sort.as_ref(), &sort_values);
         let (entries, total_entries, loaded_count, next_offset, has_more) =
             paginate_file_browser_entries(entries, offset, limit);
         (entries, total_entries, loaded_count, next_offset, has_more)
@@ -488,7 +492,7 @@ pub(in super::super) fn load_file_browser(
             if repository_supports_local_root_access(&repo) {
                 let mut entries =
                     load_cached_directory_entries(&connection, &request.repo_id, &current_path)?;
-                sort_directory_entries(&mut entries, sort);
+                sort_directory_entries(&mut entries, sort.as_ref(), &sort_values);
                 paginate_listed_entries(entries, offset, limit)
             } else if repo.backend_record.plugin_id == NETEASE_CLOUD_MUSIC_PLUGIN_ID
                 && limit.is_some()
@@ -526,7 +530,7 @@ pub(in super::super) fn load_file_browser(
                     &current_path,
                     &repo.backend_record.config,
                 )?;
-                sort_directory_entries(&mut entries, sort);
+                sort_directory_entries(&mut entries, sort.as_ref(), &sort_values);
                 paginate_listed_entries(entries, offset, limit)
             };
         if applied_sort.is_none() {

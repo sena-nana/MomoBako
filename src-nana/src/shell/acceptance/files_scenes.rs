@@ -18,7 +18,7 @@ use crate::backend::services::repository::{
 
 use super::super::admin::AdminMessage;
 use super::super::files::{
-    DisplayMode, EntryMenu, FileDialog, FileRow, FilesMessage, HardlinkPrompt,
+    DisplayMode, EntryMenu, FileDialog, FileRow, FileSort, FilesMessage, HardlinkPrompt, SortField,
 };
 use super::super::input::{HeldModifiers, InputMessage};
 use super::super::inspect::InspectMessage;
@@ -57,6 +57,7 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
         ("hardlink-dialog", hardlink_dialog_scene()),
         ("export-dialog", export_dialog_scene()),
         ("files-list-mode", mode_scene(DisplayMode::List)),
+        ("files-list-music", music_list_scene()),
         ("files-adaptive", mode_scene(DisplayMode::Adaptive)),
         ("files-masonry", mode_scene(DisplayMode::Masonry)),
         ("file-operation-progress", file_operation_progress_scene()),
@@ -391,6 +392,37 @@ fn export_dialog_scene() -> ShellViewModel {
 fn mode_scene(mode: DisplayMode) -> ShellViewModel {
     let mut model = files_base_scene();
     model.files.display_mode = mode;
+    model
+}
+
+/// 音乐目录的列表：音频资源库插件声明的字段排成列，按专辑降序排。
+fn music_list_scene() -> ShellViewModel {
+    let song = |path: &str, artist: &str, album: &str, track: i64, ms: i64| {
+        tagged_file(
+            path,
+            6_400_000,
+            &[],
+            BTreeMap::from([
+                ("artist".to_string(), artist.into()),
+                ("album".to_string(), album.into()),
+                ("trackNumber".to_string(), track.into()),
+                ("durationMs".to_string(), ms.into()),
+            ]),
+        )
+    };
+    let mut base = Base::default();
+    base.entries = vec![
+        song("夜航.mp3", "林间", "海岸线的一整张长标题专辑", 1, 245_000),
+        song("潮汐.mp3", "林间", "海岸线的一整张长标题专辑", 2, 198_000),
+        song("清晨.flac", "山谷合唱团", "日出", 1, 3_725_000),
+        file("备忘.txt", 1024),
+    ];
+    let mut model = base.model();
+    model.files.display_mode = DisplayMode::List;
+    model.files.sort = FileSort {
+        field: SortField::Metadata("album".into()),
+        descending: true,
+    };
     model
 }
 

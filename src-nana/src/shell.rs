@@ -835,6 +835,7 @@ mod field_bind;
 mod field_labels;
 mod hot;
 mod interaction;
+mod library_fields;
 mod remount_state;
 mod render;
 mod route_admin;

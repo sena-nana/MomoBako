@@ -128,7 +128,9 @@ pub(super) fn status_bar(signals: StatusSignals) -> AnyView {
     let actions = widget(
         style::row(SpacingStep::Xs)
             .align(AlignSpec::Center)
-            .justify(JustifySpec::End),
+            .justify(JustifySpec::End)
+            // 没有选中时也留出按钮的高，选中以后列表高度不跳。
+            .with_layout(|layout| tiers::min_height(layout, ButtonLook::QUIET.height)),
     )
     .children((
         action(

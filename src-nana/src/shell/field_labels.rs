@@ -1,7 +1,56 @@
-//! 元数据键的中文名：修改历史、资源库类型的字段和列共用。
+//! 元数据键的中文名和值的写法：修改历史、资源库类型的字段和列共用。
 //!
 //! 收录内置资源库类型（`External/Plugins/library-*`）声明的字段、编辑器自己的字段和后端种下的字段。
 //! 第三方插件带来的键查不到，按原样显示键名。
+
+use serde_json::Value;
+
+/// 元数据值算不算填了：`null`、空文字、空数组和空对象不算。
+pub(super) fn present_value(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(items) => !items.is_empty(),
+        Value::Bool(_) | Value::Number(_) => true,
+    }
+}
+
+/// 列表里的一个元数据值写成一行字。时长、比特率这些带单位的数写成人看的样子，没填的是空串。
+pub(super) fn field_text(key: &str, value: &Value) -> String {
+    let number = value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()));
+    match (key, number) {
+        ("durationMs" | "trackDurationMs", Some(ms)) if ms >= 0.0 => {
+            let seconds = (ms / 1000.0).round() as u64;
+            let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+            return if hours > 0 {
+                format!("{hours}:{minutes:02}:{seconds:02}")
+            } else {
+                format!("{minutes}:{seconds:02}")
+            };
+        }
+        ("bitrate", Some(rate)) => return format!("{rate} kbps"),
+        ("sampleRate", Some(rate)) => return format!("{} kHz", rate / 1000.0),
+        _ => {}
+    }
+    match value {
+        Value::Bool(flag) => if *flag { "是" } else { "否" }.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => {
+            let text = text.trim();
+            super::files::local_time::format(text).unwrap_or_else(|| text.to_string())
+        }
+        Value::Array(items) => items
+            .iter()
+            .map(|item| field_text(key, item))
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("、"),
+        Value::Null | Value::Object(_) => String::new(),
+    }
+}
 
 /// 元数据键显示成什么。没有收录的键原样返回。
 pub(super) fn field_label(key: &str) -> &str {
@@ -190,5 +239,23 @@ mod tests {
         }
         assert!(seen > 100);
         assert_eq!(field_label("vendorKey"), "vendorKey");
+    }
+
+    /// 带单位的数写成人看的样子，数组用顿号接，没填的是空串。
+    #[test]
+    fn values_read_like_text() {
+        use serde_json::json;
+        for (key, value, text) in [
+            ("durationMs", json!(245_400), "4:05"),
+            ("durationMs", json!("3725000"), "1:02:05"),
+            ("bitrate", json!(320), "320 kbps"),
+            ("sampleRate", json!(44_100), "44.1 kHz"),
+            ("voiceActors", json!(["甲", "", "乙"]), "甲、乙"),
+            ("year", json!(2020), "2020"),
+            ("releaseDate", json!("2020-05-01"), "2020-05-01"),
+            ("album", json!(null), ""),
+        ] {
+            assert_eq!(field_text(key, &value), text, "{key} {value}");
+        }
     }
 }

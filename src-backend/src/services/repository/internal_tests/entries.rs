@@ -568,7 +568,37 @@ fn directory_listing_sorts_before_paging_and_keeps_folders_first() {
         second.sort.map(|sort| sort.field).as_deref(),
         Some("sizeBytes")
     );
+    let ids = page(None, 0, 10)
+        .expect("listing should load")
+        .entries
+        .into_iter()
+        .filter_map(|entry| Some((entry.name, entry.asset_id?)))
+        .collect::<BTreeMap<_, _>>();
+    let connection = {
+        let record = state.load_repository_record(&repo_id).expect("record");
+        state
+            .open_repository_connection(&repo_id, &record.summary.path, &record.backend_record)
+            .expect("repository should open")
+    };
+    for (name, value) in [("a.txt", "10"), ("B.md", "\"9\""), ("c.txt", "[]")] {
+        connection
+            .execute(
+                "INSERT INTO metadata (asset_id, key, value_type, value_json, updated_at) VALUES (?1, 'trackNumber', 'json', ?2, '')",
+                params![ids[name], value],
+            )
+            .expect("metadata should be written");
+    }
+    assert_eq!(
+        names(Some(("metadata.trackNumber", "asc"))),
+        ["zeta", "B.md", "a.txt", "c.txt"],
+        "按数字比，空值在最后"
+    );
+    assert_eq!(
+        names(Some(("metadata.trackNumber", "desc"))),
+        ["zeta", "a.txt", "B.md", "c.txt"]
+    );
     assert!(page(Some(("color", "asc")), 0, 10).is_err());
+    assert!(page(Some(("metadata.", "asc")), 0, 10).is_err());
     assert!(page(Some(("name", "up")), 0, 10).is_err());
 
     drop(state);

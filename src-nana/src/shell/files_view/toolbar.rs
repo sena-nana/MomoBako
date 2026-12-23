@@ -12,7 +12,7 @@ use nana_ui::icons_tabler::{
     SORT_DESCENDING, TRASH,
 };
 use nana_ui::runtime::view::{
-    AnyView, El, FieldWrite, IntoView, Signal, fields, signal, untrack, widget,
+    AnyView, El, FieldWrite, IntoView, Signal, each, fields, signal, untrack, widget,
 };
 use nana_ui::runtime::{
     ActionMenu, ActionMenuItem, Activate, AlignSpec, Divider, IconButton, IconGlyph, JustifySpec,
@@ -23,6 +23,7 @@ use nana_ui::runtime::{
 use super::super::files::{
     DisplayMode, FileContext, FileDialog, FileSort, FilesMessage, SortField,
 };
+use super::super::library_fields::library_fields;
 use super::super::sidebar::SidebarMessage;
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
@@ -79,6 +80,7 @@ impl Tools {
 pub(super) struct ToolbarSignals {
     tools: Signal<Tools>,
     sort: Signal<FileSort>,
+    sort_fields: Signal<Vec<SortField>>,
     mode: Signal<DisplayMode>,
     detail: Signal<bool>,
 }
@@ -88,7 +90,8 @@ impl ToolbarSignals {
     pub(super) fn new(model: &ShellViewModel, ctx: &FileContext) -> Self {
         Self {
             tools: signal(tools(model, ctx)),
-            sort: signal(model.files.sort),
+            sort: signal(model.files.sort.clone()),
+            sort_fields: signal(sort_fields(model, ctx)),
             mode: signal(model.files.display_mode),
             detail: signal(!model.files.detail_hidden),
         }
@@ -97,10 +100,23 @@ impl ToolbarSignals {
     /// 写入投影，只写变了的。
     pub(super) fn write(&self, model: &ShellViewModel, ctx: &FileContext) {
         self.tools.try_set_if_changed(tools(model, ctx));
-        self.sort.try_set_if_changed(model.files.sort);
+        self.sort.try_set_if_changed(model.files.sort.clone());
+        self.sort_fields.try_set_if_changed(sort_fields(model, ctx));
         self.mode.try_set_if_changed(model.files.display_mode);
         self.detail.try_set_if_changed(!model.files.detail_hidden);
     }
+}
+
+/// 排序菜单列哪些字段：每个目录都有的几个，再加这个目录认出的资源库类型声明的。
+/// 现在按着的字段一直在里面，换到没有这个字段的目录也看得见、换得掉。
+fn sort_fields(model: &ShellViewModel, ctx: &FileContext) -> Vec<SortField> {
+    let library = library_fields(&model.admin.plugins, model.files.listed_rows(ctx));
+    let mut fields = SortField::ALL.to_vec();
+    fields.extend(library.sorts.into_iter().map(SortField::Metadata));
+    if !fields.contains(&model.files.sort.field) {
+        fields.push(model.files.sort.field.clone());
+    }
+    fields
 }
 
 fn tools(model: &ShellViewModel, ctx: &FileContext) -> Tools {
@@ -235,21 +251,24 @@ fn tool_button(
 /// 开合由框架自己管，选一项就收起。
 fn sort_menu(signals: ToolbarSignals) -> AnyView {
     let (tools, sort) = (signals.tools, signals.sort);
-    let fields = SortField::ALL
-        .into_iter()
-        .map(|field| {
-            sort_item(sort, field.label(), sort_field_key(field), move |sort| {
-                FileSort { field, ..sort }
+    let fields = each(
+        signals.sort_fields,
+        SortField::clone,
+        move |field: SortField| {
+            let (label, key) = (field.label().to_string(), sort_field_key(&field));
+            sort_item(sort, label, key, move |sort| FileSort {
+                field: field.clone(),
+                ..sort
             })
-        })
-        .collect::<Vec<_>>();
+        },
+    );
     let directions = [
         ("升序", "file-sort-asc", false),
         ("降序", "file-sort-desc", true),
     ]
     .into_iter()
     .map(|(label, key, descending)| {
-        sort_item(sort, label, key, move |sort| FileSort {
+        sort_item(sort, label.into(), key.into(), move |sort| FileSort {
             descending,
             ..sort
         })
@@ -283,24 +302,26 @@ fn sort_menu(signals: ToolbarSignals) -> AnyView {
         .into_any()
 }
 
-fn sort_field_key(field: SortField) -> &'static str {
+fn sort_field_key(field: &SortField) -> String {
     match field {
-        SortField::Name => "file-sort-name",
-        SortField::ModifiedAt => "file-sort-modified",
-        SortField::SizeBytes => "file-sort-size",
-        SortField::Extension => "file-sort-extension",
+        SortField::Name => "file-sort-name".into(),
+        SortField::ModifiedAt => "file-sort-modified".into(),
+        SortField::SizeBytes => "file-sort-size".into(),
+        SortField::Extension => "file-sort-extension".into(),
+        SortField::Metadata(key) => format!("file-sort-field-{}", style::key_part(key)),
     }
 }
 
 /// 排序菜单的一项：`apply` 给出点了以后的排序，和现在一样时打勾。
 fn sort_item(
     sort: Signal<FileSort>,
-    label: &'static str,
-    key: &'static str,
-    apply: impl Fn(FileSort) -> FileSort + Send + Copy + 'static,
+    label: String,
+    key: String,
+    apply: impl Fn(FileSort) -> FileSort + Send + Clone + 'static,
 ) -> AnyView {
+    let checked = apply.clone();
     widget(ActionMenuItem::new(label))
-        .prop::<bool, ItemChecked>(move || sort.with(|sort| apply(*sort) == *sort))
+        .prop::<bool, ItemChecked>(move || sort.with(|sort| checked(sort.clone()) == *sort))
         .key(key)
         .on_cx(move |_, _: &Activate, cx| {
             let next = apply(sort.get_untracked());

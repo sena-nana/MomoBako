@@ -7,16 +7,18 @@ use std::cmp::Ordering;
 use super::*;
 
 /// 能排的字段。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum SortField {
     Name,
     ModifiedAt,
     SizeBytes,
     Extension,
+    /// 元数据里的一个键，请求里写成 `metadata.<键>`。
+    Metadata(String),
 }
 
 /// 校验过的目录排序。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct DirectorySort {
     field: SortField,
     descending: bool,
@@ -30,7 +32,10 @@ impl DirectorySort {
             "modifiedAt" => SortField::ModifiedAt,
             "sizeBytes" => SortField::SizeBytes,
             "extension" => SortField::Extension,
-            other => return Err(format!("unsupported file browser sort field: {other}")),
+            other => match metadata_sort_field_key(other) {
+                Some(key) => SortField::Metadata(key.to_string()),
+                None => return Err(format!("unsupported file browser sort field: {other}")),
+            },
         };
         let descending = match sort.direction.trim() {
             "asc" => false,
@@ -38,6 +43,109 @@ impl DirectorySort {
             other => return Err(format!("unsupported file browser sort direction: {other}")),
         };
         Ok(Self { field, descending })
+    }
+
+    /// 按元数据排时先把整个资源库这个键的值读出来；按别的字段排不读库。
+    pub(super) fn load_values(
+        &self,
+        connection: &Connection,
+        repo_id: &str,
+    ) -> Result<MetadataValues, String> {
+        let SortField::Metadata(key) = &self.field else {
+            return Ok(MetadataValues::default());
+        };
+        MetadataValues::load(connection, repo_id, key).map_err(db_error)
+    }
+}
+
+/// 元数据值的比较键。不同类型混在一个键里时，数字在前、时间其次、文字最后，次序始终一致。
+#[derive(Clone, Debug, PartialEq)]
+enum MetadataValue {
+    Number(f64),
+    Time(OffsetDateTime),
+    Text(String),
+}
+
+impl MetadataValue {
+    /// 空文字、空数组和 `null` 算没有值。写成文字的数字按数字比。
+    fn of(value: &serde_json::Value) -> Option<Self> {
+        if let Some(number) = json_value_to_f64(value) {
+            return Some(Self::Number(number));
+        }
+        if let Some(time) = json_value_to_timestamp(value) {
+            return Some(Self::Time(time));
+        }
+        let text = match value {
+            serde_json::Value::Null => String::new(),
+            serde_json::Value::Array(items) => items
+                .iter()
+                .map(json_value_to_search_text)
+                .collect::<Vec<_>>()
+                .join("、"),
+            other => json_value_to_search_text(other),
+        };
+        let text = folded(text.trim());
+        (!text.is_empty()).then_some(Self::Text(text))
+    }
+
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Number(_) => 0,
+            Self::Time(_) => 1,
+            Self::Text(_) => 2,
+        }
+    }
+}
+
+impl Eq for MetadataValue {}
+
+impl PartialOrd for MetadataValue {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for MetadataValue {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Number(left), Self::Number(right)) => left.total_cmp(right),
+            (Self::Time(left), Self::Time(right)) => left.cmp(right),
+            (Self::Text(left), Self::Text(right)) => left.cmp(right),
+            _ => self.rank().cmp(&other.rank()),
+        }
+    }
+}
+
+/// 资源库里一个元数据键的值。普通目录的条目按路径找，回收站的条目按素材 id 找。
+#[derive(Debug, Default)]
+pub(super) struct MetadataValues {
+    by_path: BTreeMap<String, MetadataValue>,
+    by_asset: BTreeMap<String, MetadataValue>,
+}
+
+impl MetadataValues {
+    fn load(connection: &Connection, repo_id: &str, key: &str) -> Result<Self, rusqlite::Error> {
+        let mut statement = connection.prepare(
+            r#"
+            SELECT assets.path, assets.asset_id, metadata.value_json
+            FROM metadata
+            JOIN assets ON assets.asset_id = metadata.asset_id
+            WHERE assets.repo_id = ?1 AND metadata.key = ?2
+            "#,
+        )?;
+        let rows = statement.query_map(params![repo_id, key], |row| {
+            let value = parse_json_column(&row.get::<_, String>(2)?)?;
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, value))
+        })?;
+        let mut values = Self::default();
+        for row in rows {
+            let (path, asset_id, value) = row?;
+            if let Some(value) = MetadataValue::of(&value) {
+                values.by_path.insert(path, value.clone());
+                values.by_asset.insert(asset_id, value);
+            }
+        }
+        Ok(values)
     }
 }
 
@@ -49,10 +157,12 @@ pub(super) trait SortableEntry {
     fn modified_at(&self) -> Option<&str>;
     fn size_bytes(&self) -> Option<i64>;
     fn extension(&self) -> Option<&str>;
+    /// 素材 id。普通目录的条目这时还没有对上素材，按路径找元数据。
+    fn asset_id(&self) -> Option<&str>;
 }
 
 macro_rules! sortable_entry {
-    ($entry:ty, $directory:expr) => {
+    ($entry:ty, $directory:expr, $asset:expr) => {
         impl SortableEntry for $entry {
             fn is_directory(&self) -> bool {
                 $directory(self)
@@ -77,16 +187,24 @@ macro_rules! sortable_entry {
             fn extension(&self) -> Option<&str> {
                 self.extension.as_deref()
             }
+
+            fn asset_id(&self) -> Option<&str> {
+                $asset(self)
+            }
         }
     };
 }
 
-sortable_entry!(FileSystemEntry, |entry: &FileSystemEntry| matches!(
-    entry.kind,
-    FileSystemEntryKind::Directory
-));
-sortable_entry!(FileBrowserEntry, |entry: &FileBrowserEntry| entry.kind
-    == "directory");
+sortable_entry!(
+    FileSystemEntry,
+    |entry: &FileSystemEntry| matches!(entry.kind, FileSystemEntryKind::Directory),
+    |_| None
+);
+sortable_entry!(
+    FileBrowserEntry,
+    |entry: &FileBrowserEntry| entry.kind == "directory",
+    (|entry| entry.asset_id.as_deref()) as fn(&FileBrowserEntry) -> Option<&str>
+);
 
 /// 按 `sort` 排目录条目；没有排序时保持原来的顺序。
 ///
@@ -94,7 +212,8 @@ sortable_entry!(FileBrowserEntry, |entry: &FileBrowserEntry| entry.kind
 /// 分不出先后的按名称、再按路径，保证每一页的切分稳定。
 pub(super) fn sort_directory_entries<T: SortableEntry>(
     entries: &mut [T],
-    sort: Option<DirectorySort>,
+    sort: Option<&DirectorySort>,
+    values: &MetadataValues,
 ) {
     let Some(sort) = sort else {
         return;
@@ -103,7 +222,7 @@ pub(super) fn sort_directory_entries<T: SortableEntry>(
         right
             .is_directory()
             .cmp(&left.is_directory())
-            .then_with(|| compare_field(left, right, sort))
+            .then_with(|| compare_field(left, right, sort, values))
             .then_with(|| folded(left.name()).cmp(&folded(right.name())))
             .then_with(|| left.path().cmp(right.path()))
     };
@@ -120,8 +239,13 @@ pub(super) fn sort_page_by_path(entries: &mut [FileSystemEntry]) {
     });
 }
 
-fn compare_field<T: SortableEntry>(left: &T, right: &T, sort: DirectorySort) -> Ordering {
-    match sort.field {
+fn compare_field<T: SortableEntry>(
+    left: &T,
+    right: &T,
+    sort: &DirectorySort,
+    values: &MetadataValues,
+) -> Ordering {
+    match &sort.field {
         SortField::Name => directed(
             Some(folded(left.name())),
             Some(folded(right.name())),
@@ -138,6 +262,13 @@ fn compare_field<T: SortableEntry>(left: &T, right: &T, sort: DirectorySort) -> 
             right.extension().map(folded),
             sort.descending,
         ),
+        SortField::Metadata(_) => {
+            let value = |entry: &T| match entry.asset_id() {
+                Some(asset_id) => values.by_asset.get(asset_id),
+                None => values.by_path.get(entry.path()),
+            };
+            directed(value(left), value(right), sort.descending)
+        }
     }
 }
 

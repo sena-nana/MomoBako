@@ -23,13 +23,15 @@ use nana_ui::runtime::{
     PointerDragPhase, PointerDragged, RadiusTier, SecondaryPress, SemanticColorRole, SemanticPaint,
     Stack, Text, Thumbnail,
 };
-use nana_ui_core::{Icon, LengthAtom, SemanticColorMix, SpacingStep, TextWeight};
+use nana_ui_core::{Icon, SemanticColorMix, SpacingStep, TextWeight};
 
 use super::super::ShellMessage;
-use super::super::files::{DisplayMode, FileRow, FilesMessage, hardlink_label};
+use super::super::field_labels::field_text;
+use super::super::files::{DisplayMode, FileRow, FilesMessage, SortField, hardlink_label};
 use super::super::input::{DragSample, InputMessage};
 use super::super::pointer_gesture::{ENTRY_DRAG_PX, EntryKind, EntryNode, register_entry};
 use super::bind::StyleField;
+use super::columns;
 use super::file_message;
 use super::style::{self, PreviewPainter, Tone};
 use crate::theme_map::tiers;
@@ -50,8 +52,6 @@ const TITLE_LEADING: f32 = 1.35;
 const TITLE_MIN_HEIGHT: f32 = 38.0;
 /// 列表卡片的最小高度（`min-height: 72px`）。
 pub(super) const LIST_MIN_HEIGHT: f32 = 72.0;
-/// 列表三栏之间的间距档。
-const LIST_COLUMN_GAP_STEP: SpacingStep = SpacingStep::Xl;
 
 /// 网格类卡片的高度：上下边框、上下内边距、缩略图、间距、标题区，再加标题下每一行小字（行距加行高）。
 pub(super) const fn tile_height(preview_height: f32, lines: usize) -> f32 {
@@ -178,6 +178,8 @@ pub(super) struct CardFace {
     pub modified: String,
     /// 资源库扩展的一行摘要（ASMR 的 RJ 号、作品名、收听状态这些），没有时为空。
     pub library: String,
+    /// 资源库类型的字段和写成的字，列表模式按它画列。
+    pub fields: Vec<(String, String)>,
     /// 缩略图盒；宽高比也在这里，自适应和瀑布流按它算卡片尺寸。
     pub preview: PreviewLook,
 }
@@ -210,6 +212,7 @@ impl CardFace {
             size,
             modified: super::super::files::local_time::format_or(&row.modified_at, "未记录"),
             library: String::new(),
+            fields: Vec::new(),
             preview: PreviewLook::of(row),
         }
     }
@@ -220,6 +223,33 @@ impl CardFace {
             self.library = library;
         }
         self
+    }
+
+    /// 带上资源库类型的字段（文件夹不带）。
+    pub(super) fn with_fields(mut self, row: &FileRow, keys: &[String]) -> Self {
+        if !self.directory() {
+            self.fields = keys
+                .iter()
+                .filter_map(|key| Some((key.clone(), field_text(key, row.metadata.get(key)?))))
+                .collect();
+        }
+        self
+    }
+
+    /// 列表里这一列写什么。
+    pub(super) fn column_text(&self, column: &SortField) -> String {
+        match column {
+            SortField::Name => self.title.clone(),
+            SortField::Extension => self.kind_label.clone(),
+            SortField::SizeBytes => self.size.clone(),
+            SortField::ModifiedAt => self.modified.clone(),
+            SortField::Metadata(key) => self
+                .fields
+                .iter()
+                .find(|(field, _)| field == key)
+                .map(|(_, text)| text.clone())
+                .unwrap_or_default(),
+        }
     }
 
     fn directory(&self) -> bool {
@@ -287,6 +317,8 @@ pub(super) struct CardCell {
     pub geometry: CardBox,
     /// 标题下的小字行数（硬链接状态）。
     pub lines: usize,
+    /// 列表模式的列；别的展示方式没有。
+    pub columns: Arc<[SortField]>,
 }
 
 /// 缩略图宽高比：已知原始宽高时夹到 0.55–2.4，否则按正方形。
@@ -344,9 +376,6 @@ pub(super) const LIST_BOX: CardBox = CardBox {
     preview_width: 56.0,
     preview_height: 56.0,
 };
-/// 列表元信息列的宽度下限（`minmax(220px, 1fr)`）和窄卡片里标题列至少保留的宽度。
-const LIST_META_MIN: f32 = 220.0;
-const LIST_TITLE_MIN: f32 = 80.0;
 
 /// 条目卡片。单击选中、连点进入或预览、右键打开菜单都挂在卡片上；处理器只带条目路径这个常量。
 /// 菜单键和 Shift+F10 也打开菜单（锚在卡片中心），焦点落在首项。
@@ -472,6 +501,7 @@ fn placeholder(cell: &CardCell) -> CardView {
         size: String::new(),
         modified: String::new(),
         library: String::new(),
+        fields: Vec::new(),
         preview: PreviewLook::default(),
     };
     CardView {
@@ -527,7 +557,11 @@ fn card_style(mode: DisplayMode, geometry: CardBox, drop_target: bool) -> NodeSt
     layout.width = Some(LengthSpec::Fill);
     layout.min_width = Some(LengthSpec::Px(0.0));
     layout.align_items = AlignSpec::Stretch;
-    let padding_x = if list { SpacingStep::Lg } else { CARD_PAD_STEP };
+    let padding_x = if list {
+        columns::ROW_PAD_STEP
+    } else {
+        CARD_PAD_STEP
+    };
     tiers::padding_xy(layout, padding_x, CARD_PAD_STEP);
     if geometry.height > 0.0 {
         layout.height = Some(LengthSpec::Px(geometry.height));
@@ -604,107 +638,44 @@ fn tile_content(cell: &CardCell, mode: DisplayMode, item: CardItem, current: &Ca
     widget(column).children((preview, body)).into_any()
 }
 
-/// 列表：56 方缩略图、标题和路径、右对齐的类型 / 大小 / 硬链接 / 修改时间。
+/// 列表：56 方缩略图、标题和路径，后面是对齐的列（见 `files_view/columns.rs`）。
 ///
-/// 三栏宽度按 `56px | minmax(0, 1.5fr) | minmax(220px, 1fr)` 分：标题列和元信息列 3:2 分剩余宽，
-/// 元信息列不足 220 时取 220，其余归标题列。
-///
-/// 卡片窄到放不下 220 的元信息列时，标题列不压成 0、内容也不溢出卡片：元信息列的下限
-/// 改成 `min(220, 卡片内容宽 - 缩略图 - 两个间距 - 80)`，标题至少留 80 宽，元信息在自己的列里换行或截断。
+/// 标题下面一行依次是资源库摘要、路径和硬链接状态，放不下时摘要和路径各自截断。
 fn list_content(cell: &CardCell, item: CardItem, current: &CardView) -> AnyView {
     let face = &current.face;
     let geometry = cell.geometry;
-    let body = widget(
-        style::column(LINE_GAP_STEP)
-            .grow(1.5)
-            .shrink(1.0)
-            .min_width(LengthSpec::Px(0.0))
-            .width(LengthSpec::Px(0.0))
-            .with_layout(|layout| layout.flex_basis = Some(LengthSpec::Px(0.0))),
-    )
-    .children((
-        widget(title(face.title.clone(), true))
-            .prop::<String, fields::text::value>(move || {
-                item.try_with(|card| card.face.title.clone())
-                    .unwrap_or_default()
-            })
-            .key(view_key("file-title", &cell.key)),
-        widget(style::small_muted(cell.path.to_string()).truncating())
-            .key(view_key("file-path", &cell.key)),
+    let library = widget(shrinking(library_text(face.library.clone())))
+        .prop::<String, HiddenWhenEmpty<fields::text::value>>(move || {
+            item.try_with(|card| card.face.library.clone())
+                .unwrap_or_default()
+        })
+        .key(view_key("file-library", &cell.key));
+    let path = widget(shrinking(
+        style::small_muted(cell.path.to_string()).truncating(),
     ))
-    .into_any();
-    let meta_key = view_key("file-meta", &cell.key);
-    let mut meta = Vec::new();
-    if !face.directory() {
-        let mut label = library_text(face.library.clone());
-        let layout = Arc::make_mut(&mut label.style.layout);
-        layout.min_width = Some(LengthSpec::Px(0.0));
-        layout.flex_shrink = Some(1.0);
-        meta.push(
-            widget(label)
-                .prop::<String, HiddenWhenEmpty<fields::text::value>>(move || {
-                    item.try_with(|card| card.face.library.clone())
+    .key(view_key("file-path", &cell.key));
+    let hardlink = widget(style::small_muted(face.hardlink).nowrap(true))
+        .prop::<String, HiddenWhenEmpty<fields::text::value>>(move || {
+            item.try_with(|card| card.face.hardlink.to_string())
+                .unwrap_or_default()
+        })
+        .key(view_key("file-hardlink", &cell.key));
+    let body = widget(columns::title_column())
+        .children((
+            widget(title(face.title.clone(), true))
+                .prop::<String, fields::text::value>(move || {
+                    item.try_with(|card| card.face.title.clone())
                         .unwrap_or_default()
                 })
-                .key(format!("{meta_key}-library"))
-                .into_any(),
-        );
-    }
-    meta.extend([
-        meta_text(face.kind_label.clone(), &format!("{meta_key}-0"))
-            .prop::<String, fields::text::value>(move || {
-                item.try_with(|card| card.face.kind_label.clone())
-                    .unwrap_or_default()
-            })
-            .into_any(),
-        meta_text(face.size.clone(), &format!("{meta_key}-1"))
-            .prop::<String, fields::text::value>(move || {
-                item.try_with(|card| card.face.size.clone())
-                    .unwrap_or_default()
-            })
-            .into_any(),
-    ]);
-    if !face.directory() {
-        meta.push(
-            meta_text(face.hardlink.to_string(), &format!("{meta_key}-2"))
-                .prop::<String, HiddenWhenEmpty<fields::text::value>>(move || {
-                    item.try_with(|card| card.face.hardlink.to_string())
-                        .unwrap_or_default()
-                })
-                .into_any(),
-        );
-    }
-    meta.push(
-        meta_text(face.modified.clone(), &format!("{meta_key}-3"))
-            .prop::<String, fields::text::value>(move || {
-                item.try_with(|card| card.face.modified.clone())
-                    .unwrap_or_default()
-            })
-            .into_any(),
-    );
-    let column_gap = tiers::space_px(LIST_COLUMN_GAP_STEP);
-    let meta = widget(
-        style::row(LIST_COLUMN_GAP_STEP)
-            .wrap(true)
-            .justify(JustifySpec::End)
-            .align(AlignSpec::Center)
-            .grow(1.0)
-            .shrink(1.0)
-            .min_width(LengthSpec::min2(
-                LengthAtom::Px(LIST_META_MIN),
-                LengthAtom::CalcPercent {
-                    percent: 100.0,
-                    offset_px: -(geometry.preview_width + column_gap * 2.0 + LIST_TITLE_MIN),
-                },
-            ))
-            .width(LengthSpec::Px(0.0))
-            .with_layout(|layout| {
-                layout.flex_basis = Some(LengthSpec::Px(0.0));
-                tiers::row_gap(layout, SpacingStep::Sm);
-            }),
-    )
-    .children(meta)
-    .into_any();
+                .key(view_key("file-title", &cell.key)),
+            widget(
+                style::row(SpacingStep::Md)
+                    .width(LengthSpec::Fill)
+                    .min_width(LengthSpec::Px(0.0)),
+            )
+            .children((library, path, hardlink)),
+        ))
+        .into_any();
     let look = move || {
         item.try_with(|card| card.face.preview.clone())
             .unwrap_or_default()
@@ -717,14 +688,29 @@ fn list_content(cell: &CardCell, item: CardItem, current: &CardView) -> AnyView 
         RadiusTier::Sm,
         &cell.key,
     );
+    let mut content = vec![preview, body];
+    content.extend(columns::cells(
+        &cell.columns,
+        item,
+        face,
+        &view_key("file-meta", &cell.key),
+    ));
     widget(
-        style::row(LIST_COLUMN_GAP_STEP)
-            .align(AlignSpec::Start)
+        style::row(columns::COLUMN_GAP_STEP)
+            .align(AlignSpec::Center)
             .width(LengthSpec::Fill)
             .min_width(LengthSpec::Px(0.0)),
     )
-    .children((preview, body, meta))
+    .children(content)
     .into_any()
+}
+
+/// 一行里可以缩到 0 的字，放不下时用省略号截断。
+fn shrinking(mut text: Text) -> Text {
+    let layout = Arc::make_mut(&mut text.style.layout);
+    layout.min_width = Some(LengthSpec::Px(0.0));
+    layout.flex_shrink = Some(1.0);
+    text
 }
 
 /// 资源库摘要：12px 强调色，一行放不下用省略号截断。
@@ -737,15 +723,6 @@ fn library_text(text: String) -> Text {
         12.0 * style::LINE_BODY,
     )
     .truncating()
-}
-
-/// 列表右侧的一段：一行放不下时每段可以缩到 0，用省略号截断，不伸出元信息列。
-fn meta_text(text: String, key: &str) -> nana_ui::runtime::view::El<Text> {
-    let mut node = style::small_muted(text).truncating();
-    let layout = Arc::make_mut(&mut node.style.layout);
-    layout.min_width = Some(LengthSpec::Px(0.0));
-    layout.flex_shrink = Some(1.0);
-    widget(node).key(key.to_string())
 }
 
 /// 卡片标题：14px/700，去掉扩展名，最多两行，网格里居中并至少占两行高。
