@@ -9,9 +9,7 @@
 //! 事实和元数据按字段绑定。
 
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
-use nana_ui::runtime::view::{
-    AnyView, IntoView, NodeRef, Signal, dynamic, signal, untrack, widget,
-};
+use nana_ui::runtime::view::{AnyView, IntoView, Signal, dynamic, signal, untrack, widget};
 use nana_ui::runtime::{
     Activate, AlignSpec, Button, LengthSpec, NodeStyle, RadiusTier, RovingFocusGroup, ScrollAxes,
     ScrollView, SemanticColorRole, Stack, Text, Toolbar,
@@ -221,24 +219,18 @@ pub(crate) fn preview_open_target(model: &ShellViewModel) -> (bool, bool, String
     (head.can_open, head.can_reveal, head.absolute)
 }
 
-/// 预览页。`bar` 是页底播放条的占位节点，里面的播放条是旧视图岛。
+/// 预览页。`bar` 是页底的播放条。
 pub(super) fn preview_page(
     signals: PreviewSignals,
     metadata: MetadataSignals,
-    bar: NodeRef,
+    bar: AnyView,
 ) -> AnyView {
     let main = dynamic(signals.main, move |key: &MainKey| {
         main(key, signals, metadata)
     })
     .css(fill_container());
     widget(Stack::column(0.0).style(page_style()))
-        .children((
-            header(signals.head),
-            main,
-            widget(Stack::column(0.0))
-                .node_ref(bar)
-                .key("files-island-preview-bar"),
-        ))
+        .children((header(signals.head), main, bar))
         .key("inspect-preview-page")
         .into_any()
 }

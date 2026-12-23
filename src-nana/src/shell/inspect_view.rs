@@ -6,7 +6,7 @@
 //! 文件预览页常驻在文件路由里（[`preview_page`]），读 [`PreviewSignals`]。宿主按预览框这一帧画不画
 //! 纹理槽决定上不上传预览画面（[`wants_preview_texture`]）。
 
-use nana_ui::runtime::view::{AnyView, IntoView, NodeRef, widget};
+use nana_ui::runtime::view::{AnyView, IntoView, widget};
 use nana_ui::runtime::{LengthSpec, Stack};
 
 use super::inspect_metadata_view::MetadataSignals;
@@ -23,11 +23,11 @@ pub(crate) use audio_stage::{LyricFollow, follow_active_lyric};
 pub(crate) use body::wants_preview_texture;
 pub(crate) use frame::{PreviewSignals, seed_detail_card_editor, seed_preview_facts};
 
-/// 文件预览页：预览框架铺满文件列，播放条由框架贴在页底。`bar` 是播放条的占位节点。
+/// 文件预览页：预览框架铺满文件列，播放条由框架贴在页底。`bar` 是播放条。
 pub(super) fn preview_page(
     signals: PreviewSignals,
     metadata: MetadataSignals,
-    bar: NodeRef,
+    bar: AnyView,
 ) -> AnyView {
     surface(vec![frame::preview_page(signals, metadata, bar)])
 }

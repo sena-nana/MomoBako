@@ -1,7 +1,7 @@
 //! 常驻文件路由的回归：五千条目录里缩略图到达、选中和后台消息只改该改的那一张卡片，别的卡片节点和
 //! 滚动位置都不动；元数据输入框和筛选栏输入框在组合输入中不被别的更新打断；一串更新以后的文档和
 //! 同一 ViewModel 新挂的一样（`assert_same_as_fresh_mount` 比无障碍树，也比组装路径、整份样式和选中
-//! 禁用等状态）；外部拖放按归约时的面板决定；播放条岛不因为自己量出的宽度反复重建。
+//! 禁用等状态）；外部拖放按归约时的面板决定；列表不因为自己量出的宽度反复重建。
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -840,11 +840,8 @@ fn the_player_bar_stays_on_one_row_in_the_standard_files_page() {
     };
     let mut harness = ShellHarness::mount(playing());
     settle(&mut harness);
-    assert!(
-        (harness.model.player.bar_width - 556.0).abs() < 1.0,
-        "卡片宽 {}",
-        harness.model.player.bar_width
-    );
+    let card = bounds(&harness, "player-card");
+    assert!((card.2 - 556.0).abs() < 1.0, "卡片宽 {}", card.2);
     let list = bounds(&harness, "file-browser-card");
     assert!(
         list.1 + list.3 >= LIST_BOTTOM,
@@ -923,17 +920,14 @@ fn state_rows_fill_their_column() {
     );
 }
 
-/// 播放条量到的宽度和原来一样时归约不改状态，播放条岛不重建；列表宽度的回报也一样。
-/// 否则新的播放条又量一次、又发一次，变成每帧重建。
+/// 列表量到的宽度和原来一样时归约不改状态，什么都不重建，也不再引出新的回报。
 #[test]
-fn resize_reports_do_not_rebuild_the_player_island() {
+fn repeated_list_width_reports_change_nothing() {
     let mut harness = ShellHarness::mount(scene("live-files-plain"));
     settle(&mut harness);
     let remounts = harness.view_stats().remounts;
-    let width = harness.model.player.bar_width;
     let list = harness.model.files.list_width.expect("列表宽度已经回报");
     for _ in 0..3 {
-        harness.apply(ShellMessage::Player(PlayerMessage::BarResized(width)));
         harness.apply(ShellMessage::Files(FilesMessage::ListResized(list)));
         harness.flush();
         assert!(

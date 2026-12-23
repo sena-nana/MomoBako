@@ -10,7 +10,7 @@
 
 use std::cell::Cell;
 
-use nana_ui::runtime::view::{PropSource, Signal, signal};
+use nana_ui::runtime::view::{Signal, signal};
 
 use super::ShellViewModel;
 
@@ -220,17 +220,4 @@ pub(crate) fn with_signals<R>(signals: HotSignals, build: impl FnOnce() -> R) ->
 /// 为 `None`，调用方按投影值写常量。
 pub(crate) fn current<T>(pick: impl FnOnce(&HotSignals) -> Signal<T>) -> Option<Signal<T>> {
     CURRENT.with(Cell::get).map(|signals| pick(&signals))
-}
-
-/// 热字段的属性：挂载期间有热信号就直接绑定信号，否则写成 `fallback` 常量。
-///
-/// 只在挂载闭包里同步建的视图拿得到信号；`each_virtual` 的行这类之后才建的视图拿到的是常量。
-pub(crate) fn prop<T: Clone + 'static>(
-    pick: impl FnOnce(&HotSignals) -> Signal<T>,
-    fallback: T,
-) -> PropSource<T> {
-    match CURRENT.with(Cell::get) {
-        Some(signals) => PropSource::Signal(pick(&signals)),
-        None => PropSource::Const(fallback),
-    }
 }

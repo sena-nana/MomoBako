@@ -500,14 +500,12 @@ mod tests {
                 }
             }
         }
-        // 播放条是旧视图岛，组装路径停在文件页和播放集页给它留的占位上。
         for key in [
             "file-browser-card",
             "file-detail",
             "inspect-preview-page",
-            "file-player-slot",
+            "player-card",
             "playlist-page",
-            "playlist-player-slot",
             "search-workbench-panel",
             "admin-plugin-panel",
             "admin-log-panel",

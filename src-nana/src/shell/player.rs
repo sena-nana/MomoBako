@@ -125,8 +125,6 @@ pub enum PlayerMessage {
     ToggleQueue,
     /// 当前队列开了或关了（队列 `Popover` 发的 `PopoverToggled`）。
     QueueToggled(bool),
-    /// 播放条卡片排版后的宽度。只记下来；三行排版只看窗口是不是不宽于 1120。
-    BarResized(f32),
     /// `repo_id` 为空时停止当前会话。仓库切换要带上被换掉的仓库。
     Stop {
         repo_id: Option<String>,
@@ -210,8 +208,6 @@ pub struct PlayerState {
     pub queue_open: bool,
     /// 正在放的播放集的播放器类型。没有当前项时，播放条封面的类型字仍按它认。
     pub(crate) active_player_type_id: Option<String>,
-    /// 播放条卡片的实际宽度，排版回报后才有；0 表示还没量到。三行排版不看它。
-    pub(crate) bar_width: f32,
     pub notice: String,
     pub history: Vec<String>,
     pub shuffle_order: Vec<String>,
@@ -271,7 +267,6 @@ impl Default for PlayerState {
             can_play: false,
             queue_open: false,
             active_player_type_id: None,
-            bar_width: 0.0,
             notice: String::new(),
             history: Vec::new(),
             shuffle_order: Vec::new(),

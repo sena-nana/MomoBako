@@ -1,6 +1,6 @@
 # 壳层绑定式视图：分块和改常驻的约定
 
-壳层用 NanaUI 的绑定式视图：树只建一次，状态放进信号或 Store，绑定只改自己写的那个字段。还整块重建的只剩浮层按身份换块和播放条岛。这篇写分块的结构，以及把一块区域改成常驻时要做的事。总体数据流见 [迁移边界](./nana-migration.md) 的「壳层视图同步」。
+壳层用 NanaUI 的绑定式视图：树只建一次，状态放进信号或 Store，绑定只改自己写的那个字段。还整块换的只剩浮层按身份换块。这篇写分块的结构，以及把一块区域改成常驻时要做的事。总体数据流见 [迁移边界](./nana-migration.md) 的「壳层视图同步」。
 
 ## 分块和各自的文件
 
@@ -21,7 +21,7 @@
 | 块 | 模块 | 切换 | 现状 |
 | --- | --- | --- | --- |
 | 侧栏 | `view_part_sidebar.rs`，投影在 `src-nana/src/shell/view_part_sidebar/project.rs` | 无 | 常驻：`SidebarSignals`（几个信号加播放集、文件夹树、智能文件夹树三份 Store）建在骨架作用域里，同步只写变了的；第一次排成工作台时建，收起时跟着工作区停放，展开时原样回来 |
-| 主区 | `view_part_primary.rs`，路由在 `route_*.rs` | `dynamic(RouteKey)` | 所有路由（启动、文件、缺失仓库、空库、搜索含空库搜索、设置、日志、拓展、动作和播放集页）都常驻；播放条是旧视图岛，共三处：文件页工作台左列底部、预览页底部、播放集面板底部 |
+| 主区 | `view_part_primary.rs`，路由在 `route_*.rs` | `dynamic(RouteKey)` | 所有路由（启动、文件、缺失仓库、空库、搜索含空库搜索、设置、日志、拓展、动作和播放集页）都常驻；播放条共三处：文件页工作台左列底部、预览页底部、播放集面板底部，都用 `player_view/bar.rs` 的 `player_bar`，露出来的那一处用 `when` 建 |
 | 浮层 | `view_part_overlay.rs` | 按 `OverlayIdentity` 换块 | 常驻：浮层层一直在 AppShell 的 overlay 槽位里，各块按身份换进换出；身份不变时只经会话写信号；对话框走统一框架，靠 `open` 开合，换下的放完退场才卸 |
 
 并行改区域时各改各的文件：
@@ -30,18 +30,18 @@
 - 文件页和详情：`route_files.rs` 和 `files_*.rs`、`inspect_*.rs`。
 - 侧栏和其余路由：`view_part_sidebar.rs`、`sidebar_*.rs`，以及 `route_search.rs`、`route_playlists.rs`、`route_settings.rs`、`route_admin.rs`、`route_startup.rs`、`route_missing.rs`、`route_empty.rs`；首页外框和滚动主体在 `route_home.rs`。
 
-`view_host.rs` 和 `view_part.rs` 不必动。`view_part_primary.rs` 里只改自己路由那一行：`route_view`、`islands` 和 `RouteSignals`。
+`view_host.rs` 和 `view_part.rs` 不必动。`view_part_primary.rs` 里只改自己路由那一行：`route_view` 和 `RouteSignals`。
 
 ## 主区的路由键和分支
 
 `RouteKey` 是身份键：启动状态、设置页、区域（有仓库、丢失、空库）和工作区面板合起来决定主区显示哪种页面，它本身就是 `dynamic` 的键。`ShellPage` 只有设置页参与路由，播放集页这类页面身份只给验收场景起名。所有路由都常驻：
 
-- 分支只在进入路由时建一次，之后 `sync` 只写 `RouteSignals` 里它的信号。分支在刷新时由 `dynamic` 建，拿不到 `&ShellViewModel`，只能读信号；热信号要显式传进去（`hot::prop` 只在旧视图挂载期间有值）。
-- 换路由时同步只把新路由写进键（新路由的岛先挂好等着），下一次刷新 `dynamic` 换出新分支，分支的 `on_mount` 把岛放进占位节点。主区外框、路由容器、侧栏和浮层都不动。换走又在刷新前换回来时把键写回去，分支不换。
+- 分支只在进入路由时建一次，之后 `sync` 只写 `RouteSignals` 里它的信号。分支在刷新时由 `dynamic` 建，拿不到 `&ShellViewModel`，只能读信号；热信号要显式传进去（`hot::current` 只在 `mount_detached` 建视图期间有值）。
+- 换路由时同步只把新路由写进键，下一次刷新 `dynamic` 换出新分支。主区外框、路由容器、侧栏和浮层都不动。换走又在刷新前换回来时把键写回去，分支不换。
 
 路由容器（键 `primary-route`）夹在外框和分支之间，`css!` 写成和 `Stack::fill_column(0)` 一样的排版，分支的样子和直接放在外框里一样。
 
-工作台排法变了（收起或展开侧栏）时只挪位置，外框、分支、岛和滚动都留着。外框只挂一次：有侧栏时它自己放进工作区的主区；主区独占时 `ShellView::place` 先让工作区放下它，`PrimaryPart::hold_solo` 再把它放进一层壳层底色（第一次独占时挂，之后留着），底色当 AppShell 的 body。
+工作台排法变了（收起或展开侧栏）时只挪位置，外框、分支和滚动都留着。外框只挂一次：有侧栏时它自己放进工作区的主区；主区独占时 `ShellView::place` 先让工作区放下它，`PrimaryPart::hold_solo` 再把它放进一层壳层底色（第一次独占时挂，之后留着），底色当 AppShell 的 body。
 
 - 工作区放下外框时会把它停放，外框上还带着区域打的样式和无障碍补丁（区域底色、圆角、`primary` 的无障碍名），放进底色后让外框重新投影一次换回自己的；放回工作区时区域照常重打。
 - 停放会清掉焦点。挪位置前 `mount` 在外框下记下焦点、选区和滚动，放好后由 `Swap` 收尾时找回；节点没换，找回的就是原来那个节点。输入法组合会被打断，和以前一样不等。
@@ -98,15 +98,13 @@
 
 `style::action` 按钮禁用时整体 45% 不透明。绑定禁用用 `admin::bind::ActionDisabled`，禁用标志和透明度一起写；只绑 `fields::button::disabled` 会留着建按钮时的透明度。
 
-### 常驻路由里的旧视图岛
+### 播放条
 
-常驻路由里还嵌着别的模块的旧视图时（文件页和播放集页里的播放条），分支里给它留一个占位节点（`NodeRef`），在路由自己的 `islands` 里登记成 `Island { slot, build, stamp }`（`route_files.rs`、`route_playlists.rs`），`view_part_primary.rs` 的 `islands` 按路由转发：
+`BarSignals`（`player_view/bar.rs`）是一份投影 `BarProps`、一个窄窗口标记和当前队列的 `Store`，文件路由和播放集路由各持一份，同步时 `write`：
 
-- 进路由时主区块按当前 ViewModel 把岛的内容挂成脱离树的一块，分支挂好（`on_mount`）时放进占位节点；
-- 之后 `stamp(model)` 变了才当场重建这一块，记下并找回岛里的焦点、选区和滚动，常驻部分不动；焦点在主区、输入法还在组合时照常延后；
-- `stamp` 按这块内容真正读到的值算版本。用 `model.revision` 会每次归约都重建；内容会自己发消息的岛（播放条量到宽度就发 `BarResized`）这样做还会量了又建、建了又量，变成每帧重建。播放条的版本是 `player_view::bar_stamp`，三处播放条岛（文件页工作台左列底部、预览页底部、播放集面板底部）共用；
-- 占位节点要排成和原来直接放在那里一样（`Stack::column(0)` 高度随内容），不能放进会自己重建的结构块里：结构块换分支时占位节点跟着换，岛要到下一次同步才放得回去。要显隐时用 `.visible`；
-- 岛是过渡办法：那块改成常驻以后删掉登记。
+- 播放进度每帧都变，不进 `BarProps`，走热信号 `HotSignals::position`；队列条目只在弹层开着时投影；
+- 传输条的第二行（图片、视频的设置）按种类用 `dynamic` 换掉整条传输条：`MediaTransportBar` 只在自己更新时看第二行空不空，在里面用 `.visible` 藏一行它不知道；
+- 封面在 `computed` 里按路径解码（`player_view/cover.rs`），路径不变不重读，播放集行也用它。
 
 ### 测试
 
@@ -248,7 +246,7 @@ DialogFrame::new("folder-dialog", move || view.with(|view| view.title.to_string(
 
 这次搭底座时遇到、在 MomoBako 里绕开的：
 
-- `dynamic` 没有同步重建单个结构块的公开入口（`run_structural_now` 是 crate 内部的），分支只能在下一次刷新时换，而 `update` 里又不能刷新。换路由时因此只写键，岛先挂好、分支挂好时再放进占位节点。
+- `dynamic` 没有同步重建单个结构块的公开入口（`run_structural_now` 是 crate 内部的），分支只能在下一次刷新时换，而 `update` 里又不能刷新。换路由时因此只写键。
 - 结构块的容器只收 `class` / `class_when` / `css` / `visible`，不能给一个现成的 `Stack` 或 `node_ref`。路由容器的排版只好开 `view-macro` 写 `css!`，找容器靠键。
 - `mount_view_detached` 挂出的根不在装配键表里，根节点的键路径是父节点的路径，自己的键不出现。`remount_state` 对根节点按父路径加类型找回，能用，但根自己的键查不到。
 - （已补）`activate_overlay` 要求宿主已经在树里，视图层原来没有声明式的 `open`，浮层块只好借 `when(placed, ..)` 在放进槽位后的那次刷新里激活。现在 `Dialog` / `ConfirmDialog` 有 `.open` / `.model`，插进树、插槽装好以后自己打开，写假时连退场一起关上。
@@ -277,4 +275,4 @@ DialogFrame::new("folder-dialog", move || view.with(|view| view.title.to_string(
 - `El<C, K>` 的子节点类型写在类型参数里，带子节点的元素没法在函数之间传递后再 `.visible(..)`，只好把显隐当参数传进去。
 - `Store` 没有不追踪的 `try_with`，建视图时取初值要 `untrack`。
 - （已补）`Icon` 有 `PartialEq`，按指针比较，不用再写 `as_ptr`。
-- 每个新建的节点第一次布局都会发 `SizeChanged`。监听它、再发消息改状态的旧视图要是每次归约都整块重挂，就会量了又建、建了又量（文件列表的 `ListResized`、播放条的 `BarResized`）。
+- 每个新建的节点第一次布局都会发 `SizeChanged`。监听它、再发消息改状态的旧视图要是每次归约都整块重挂，就会量了又建、建了又量（文件列表的 `ListResized`）。

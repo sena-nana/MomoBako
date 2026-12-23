@@ -38,7 +38,7 @@ cargo run -p momobako-nana                   # 原生窗口
 `ShellViewModel` 是唯一状态源。数据流是 `ShellMessage → reduce → 服务副作用 → ShellView::sync`（`src-nana/src/shell/view_host.rs`）。
 
 - 骨架（AppShell、标题栏、工作区、浮层层）只挂一次。内容分侧栏、主区、浮层三块，都常驻，同步只写信号和 Store。主区按 `RouteKey` 切换路由分支，分支在进入路由时建一次。
-- 还会整块换的只有两处：浮层按 `OverlayIdentity` 换块；文件页和播放集页里的播放条是旧视图岛，按 `player_view::bar_stamp` 重建。
+- 还会整块换的只有浮层：按 `OverlayIdentity` 换块。
 - 对话框都是 NanaUI `Dialog` / `ConfirmDialog`（`src-nana/src/shell/view_part_overlay/dialog.rs`），常驻在浮层层下，靠 `open` 开合，换下的放完退场才卸。距顶、最高、圆角、分区、遮罩和开合动效由主题配方给出（`src-nana/src/appearance.rs`）。
 - `reduce` 和 `mark_surface_dirty` 都把 `ShellViewModel::revision` 加一。`prepare` 看到版本或工作台排法变了才整体同步；指针手势进行中、只有填充过渡、底栏悬停或播放推进的帧只写热信号（`hot.rs`）。
 

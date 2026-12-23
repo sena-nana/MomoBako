@@ -5,7 +5,7 @@
 //! 能不能播放原地改；没点开时的空状态（`EmptyState`）和面板用 `.visible` 互换。
 //!
 //! 信号放在播放集路由的常驻信号里（`route_playlists.rs`），主区块同步时 [`PlaylistPageSignals::write`]；
-//! 播放条是那边登记的旧视图岛，这里只收它的占位节点。
+//! 播放条由那边建好交进来。
 //!
 //! 行首 58px 方块：条目有可读的本地 `thumbnailPath` 时按 cover 画这张图，
 //! 否则写大写扩展名。网址不下载，读失败或不是图片时记日志并留着扩展名，不编造像素。
@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use nana_ui::runtime::view::{
     AnyView, FieldWrite, IntoView, Item, Signal, Store, StoreList, StorePath, StyledComponent,
-    fields, signal, store, widget,
+    computed, fields, signal, store, widget,
 };
 use nana_ui::runtime::{
     Activate, AlignSpec, Button, EmptyState, IconButton, LengthSpec, ListItem, ListItemRole,
@@ -43,6 +43,7 @@ use super::super::admin::style::{LINE, lined, typeset};
 use super::super::player::PlayerMessage;
 use super::super::row_sync::sync_rows;
 use super::super::{ShellMessage, ShellViewModel};
+use super::cover::{cover_image, local_cover_url};
 use super::{icons, key_part, player_message, playlist_plugin_missing};
 use crate::theme_map::tiers::DISABLED_OPACITY;
 use crate::theme_map::tiers::{self, Edge, Square};
@@ -101,8 +102,8 @@ pub(crate) struct PlaylistEntry {
     pub path: String,
     /// 扩展名方块里的字：大写，没有扩展名时是一个空格。有封面时不画这几个字。
     pub mark: String,
-    /// 58px 方块里的本地封面，PNG data URL。空字符串表示没有可读的本地图，方块写扩展名。
-    pub cover: String,
+    /// 58px 方块里的封面文件。没有、不是本地文件或读不出来时方块写扩展名。
+    pub thumbnail_path: Option<String>,
     /// 可以播放。不能播放的条目整行变淡，次行写原因。
     pub ready: bool,
     pub reason: String,
@@ -116,7 +117,7 @@ impl From<&PlaylistItem> for PlaylistEntry {
             filename: item.filename.clone(),
             path: item.path.clone(),
             mark: if mark.is_empty() { " ".into() } else { mark },
-            cover: playlist_row_cover(item.thumbnail_path.as_deref()).unwrap_or_default(),
+            thumbnail_path: item.thumbnail_path.clone(),
             ready: item.status == "ready",
             reason: item
                 .status_reason
@@ -124,37 +125,6 @@ impl From<&PlaylistItem> for PlaylistEntry {
                 .unwrap_or_else(|| item.status.clone()),
         }
     }
-}
-
-/// 播放集行 58px 方块用的本地图。只认这一条的 `thumbnailPath`。
-///
-/// 去掉空白后为空，或是还没落地的 http(s)，交回空，不下载。读失败、不是图片或编不成图时记日志并交回空。
-/// 调用方继续写扩展名，不填假像素。
-fn playlist_row_cover(path: Option<&str>) -> Option<String> {
-    let path = path.map(str::trim).filter(|text| !text.is_empty())?;
-    if is_remote_thumbnail(path) {
-        return None;
-    }
-    let frame = match crate::shell::decode_thumbnail_file(path) {
-        Ok(frame) => frame,
-        Err(error) => {
-            eprintln!("Nana 播放集条目封面读不出来，仍写扩展名：{path}：{error}");
-            return None;
-        }
-    };
-    match crate::shell::inspect::rgba_png_data_url(frame.width, frame.height, &frame.rgba) {
-        Some(url) => Some(url),
-        None => {
-            eprintln!("Nana 播放集条目封面编码失败，仍写扩展名：{path}");
-            None
-        }
-    }
-}
-
-/// `http://` 或 `https://`。浏览器能直接画这种地址，Nana 不联网取。
-fn is_remote_thumbnail(path: &str) -> bool {
-    (path.len() >= 7 && path[..7].eq_ignore_ascii_case("http://"))
-        || (path.len() >= 8 && path[..8].eq_ignore_ascii_case("https://"))
 }
 
 impl PlaylistPageView {
@@ -500,11 +470,7 @@ fn entry_row(item: EntryItem, head: Signal<PageHead>) -> AnyView {
             .grow(1.0)
             .shrink(1.0),
     )
-    .children((
-        extension_mark(item, &id, &entry.mark, &entry.cover, head),
-        meta,
-        actions,
-    ))
+    .children((extension_mark(item, &id, head), meta, actions))
     .key(format!("playlist-item-body-{}", key_part(&id)));
     let row = Stack::row(0.0)
         .gap_step(SpacingStep::Xl)
@@ -552,29 +518,25 @@ fn drag_handle(id: &str, item: EntryItem, head: Signal<PageHead>) -> AnyView {
 ///
 /// 400 毫秒内再点同一块，和整行双击一样再从这一条播放。计时键是 `cover:{编号}`，
 /// 和文件名、拖动柄、路径的双击分开：先点文件名再点方块不算连点。不能播或没有播放插件时第二下只打开预览，并记日志。
-fn extension_mark(
-    item: EntryItem,
-    id: &str,
-    mark: &str,
-    cover: &str,
-    head: Signal<PageHead>,
-) -> AnyView {
+fn extension_mark(item: EntryItem, id: &str, head: Signal<PageHead>) -> AnyView {
     let item_id = id.to_string();
     let play_id = id.to_string();
     let press_key = format!("cover:{id}");
     let ready = move || item.try_with(|entry| entry.ready).unwrap_or(false);
-    let button = preview_button(mark, cover);
-    let style = button.style.clone();
-    widget(Button::new(button.label).style(style))
-        .prop::<PreviewFace, PreviewFaceWrite>(move || {
-            item.try_with(|entry| PreviewFace {
-                mark: entry.mark.clone(),
-                cover: entry.cover.clone(),
-            })
-            .unwrap_or_else(|| PreviewFace {
-                mark: String::new(),
-                cover: String::new(),
-            })
+    let path = computed(move || {
+        item.try_with(|entry| entry.thumbnail_path.clone())
+            .flatten()
+    });
+    let cover = computed(move || {
+        path.with(|path| local_cover_url(path.as_deref(), "播放集条目封面"))
+            .unwrap_or_default()
+    });
+    widget(preview_button())
+        .prop::<PreviewFace, PreviewFaceWrite>(move || PreviewFace {
+            mark: item
+                .try_with(|entry| entry.mark.clone())
+                .unwrap_or_default(),
+            cover: cover.get(),
         })
         .key(format!("playlist-item-ext-{}", key_part(id)))
         .on_cx(move |_, _: &Activate, cx| {
@@ -595,9 +557,9 @@ fn extension_mark(
         .into_any()
 }
 
-/// 方块按钮的初值。宽高锁在 58，封面写进内容图，有图时标签留空。
-fn preview_button(mark: &str, cover: &str) -> Button {
-    let mut button = Button::new(shown_mark(mark, cover));
+/// 方块按钮，宽高锁在 58。字和封面由 [`PreviewFaceWrite`] 写。
+fn preview_button() -> Button {
+    let mut button = Button::new("");
     button.style.background = Some(SemanticColorRole::Subtle);
     button.style.foreground = Some(SemanticColorRole::Muted);
     button.style.border = None;
@@ -621,7 +583,6 @@ fn preview_button(mark: &str, cover: &str) -> Button {
     layout.padding_right = Some(LengthSpec::Px(0.0));
     layout.overflow_x = nana_ui_core::OverflowSpec::Hidden;
     layout.overflow_y = nana_ui_core::OverflowSpec::Hidden;
-    layout.paint.content_image = cover_image(cover);
     button
 }
 
@@ -632,22 +593,6 @@ fn shown_mark(mark: &str, cover: &str) -> String {
     } else {
         String::new()
     }
-}
-
-/// 把 data URL 收成 cover 内容图。空地址不画。
-fn cover_image(cover: &str) -> Option<nana_ui_core::BackgroundImage> {
-    if cover.is_empty() {
-        return None;
-    }
-    Some(nana_ui_core::BackgroundImage::Url {
-        url: cover.to_string(),
-        fit: nana_ui_core::BackgroundImageFit::Cover,
-        size_width: None,
-        size_height: None,
-        position: nana_ui_core::BackgroundPosition::center(),
-        repeat: nana_ui_core::BackgroundRepeat::NoRepeat,
-        sampling: nana_ui_core::ImageSampling::Resample,
-    })
 }
 
 /// 文件名：NanaUI 的 `ListItem`（读屏报成按钮），文件名是主文本，过长省略。单击打开这一条的预览，不开始播放。
@@ -787,7 +732,8 @@ impl FieldWrite<Button, PreviewFace> for PreviewFaceWrite {
 
     fn write(target: &mut Button, face: PreviewFace) {
         target.label = shown_mark(&face.mark, &face.cover);
-        Arc::make_mut(&mut target.style.layout).paint.content_image = cover_image(&face.cover);
+        Arc::make_mut(&mut target.style.layout).paint.content_image =
+            (!face.cover.is_empty()).then(|| cover_image(face.cover));
     }
 
     fn differs(target: &Button, face: &PreviewFace) -> bool {

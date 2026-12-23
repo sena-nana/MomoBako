@@ -48,7 +48,7 @@ yarn test:nana:offscreen
 - `native_actions_are_reachable_through_runtime_hit_testing`：在文件页依次点击「根目录」「在当前目录新建文件夹」「设置」「网格」「最小化」「最大化」「关闭」，都要命中。窗口按钮的名字来自 NanaUI 框架文案表的默认中文。
 - `scene_ids_are_unique`：页面名和补充场景名不重复，证据文件不会互相覆盖。
 
-离屏验收不归约视图量到尺寸后发回的消息（播放条宽、文件列表宽），这一步只在 `scene_shots` 里做。
+离屏验收不归约视图量到尺寸后发回的消息（文件列表宽），这一步只在 `scene_shots` 里做。
 
 ## 按场景出图：`scene_shots`
 
@@ -59,7 +59,7 @@ NANA_SCENES=live-files,settings NANA_SIZES=1200x800,960x600 NANA_THEMES=light,da
 
 `src-nana/tests/scene_shots.rs` 只渲染 `NANA_SCENES` 点名的场景，可选的是 15 页和 52 个补充场景，共 67 个，不含压力场景。`NANA_SIZES` 默认 `1200x800`，`NANA_THEMES` 默认 `light`。没给 `NANA_SCENES` 时不出图；名字不认识时测试失败，并列出可选的场景。
 
-- 截图前先把视图量到尺寸后发回的程序消息（播放条宽、文件列表宽）归约、同步，最多四轮，截到的是稳定以后的画面；四轮后还有消息就打印一行提示。
+- 截图前先把视图量到尺寸后发回的程序消息（文件列表宽）归约、同步，最多四轮，截到的是稳定以后的画面；四轮后还有消息就打印一行提示。
 - 有激活的对话框时同样先走完进场动效。
 - 每张图输出 `src-nana/target/nana-scene-shots/<场景>-<主题>-<宽>x<高>.png`，旁边的 `.nodes.txt` 列出每个语义节点的编号、角色、名称和布局盒。
 
