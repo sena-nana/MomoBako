@@ -282,8 +282,8 @@ mod tests {
     #[test]
     fn typed_text_follows_the_theme_steps_it_lands_on() {
         let meta = typed_text(Text::new("元信息"), 12.0, TextWeight::Medium);
-        assert_eq!(meta.style.type_role, Some(NanaTypeRole::Meta));
-        assert_eq!(meta.style.type_weight, Some(TextWeight::Medium));
+        assert_eq!(meta.style.type_role_step(), Some(NanaTypeRole::Meta));
+        assert_eq!(meta.style.type_weight_step(), Some(TextWeight::Medium));
         assert_eq!(meta.style.layout.font_size, Some(12.0));
         let numeric = Text::new("元信息").font_size(12.0);
         assert_eq!(
@@ -292,8 +292,8 @@ mod tests {
         );
 
         let odd = typed_text(Text::new("正文"), 24.0, TextWeight::Regular);
-        assert_eq!(odd.style.type_role, None, "24px 不在字阶上");
-        assert_eq!(odd.style.type_weight, Some(TextWeight::Regular));
+        assert_eq!(odd.style.type_role_step(), None, "24px 不在字阶上");
+        assert_eq!(odd.style.type_weight_step(), Some(TextWeight::Regular));
         assert_eq!(odd.style.layout.font_size, Some(24.0));
         assert_eq!(odd.style.layout.font_weight, None);
 
@@ -309,7 +309,7 @@ mod tests {
             assert_eq!(
                 typed_text(Text::new(""), size, TextWeight::Bold)
                     .style
-                    .type_role,
+                    .type_role_step(),
                 Some(role)
             );
         }

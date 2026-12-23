@@ -393,6 +393,8 @@ fn virtual_lines(
         },
     )
     .measured()
+    // 板子高度各不相同又事先知道，没建出来的也要占对位置，滚动才不跳。
+    .row_estimate(move |line| line.board.unwrap_or(height))
     .overscan(OVERSCAN)
     .within(scroll)
     .key(key);

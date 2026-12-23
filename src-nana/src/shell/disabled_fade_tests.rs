@@ -164,7 +164,7 @@ fn busy_close_buttons_mix_their_ink_over_their_card() {
         .context()
         .world()
         .node_style(close)
-        .and_then(|style| style.foreground);
+        .and_then(|style| style.foreground_role());
     assert_eq!(
         resting,
         Some(SemanticColorRole::Faint),
@@ -201,7 +201,7 @@ fn disabled_playlist_play_mixes_with_the_row_fill() {
             .context()
             .world()
             .node_style(selected_row)
-            .and_then(|style| style.background),
+            .and_then(|style| style.background_role()),
         Some(SemanticColorRole::AccentSoft),
         "选中行应铺 accent-soft"
     );
@@ -211,7 +211,7 @@ fn disabled_playlist_play_mixes_with_the_row_fill() {
             .context()
             .world()
             .node_style(resting_row)
-            .and_then(|style| style.background),
+            .and_then(|style| style.background_role()),
         None,
         "未选中行没有这层底"
     );

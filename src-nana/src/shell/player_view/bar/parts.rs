@@ -14,8 +14,9 @@ use nana_ui::runtime::{
     ScrollAxes, ScrollView, SegmentedControl, SegmentedOptionChosen, SemanticColorRole, Stack,
     Text, TextHorizontalAlignment,
 };
-use nana_ui::{ControlSize, PopoverPlacement};
-use nana_ui_core::{FlexWrap, SemanticColorMix, SpacingStep, TextWeight, TypeRole};
+use nana_ui_core::{
+    ControlSize, FlexWrap, PopoverPlacement, SemanticColorMix, SpacingStep, TextWeight, TypeRole,
+};
 
 use super::super::super::ShellMessage;
 use super::super::super::admin::style::{LINE, lined, typeset};
@@ -80,12 +81,12 @@ impl FieldWrite<Text, TextLook> for TextLookWrite {
     const FIELD: &'static str = "Text.style.foreground+interaction.base.foreground_mix";
 
     fn write(target: &mut Text, look: TextLook) {
-        target.style.foreground = Some(look.role);
+        target.style.set_foreground(Some(look.role));
         target.style.interaction.base.foreground_mix = look.mix();
     }
 
     fn differs(target: &Text, look: &TextLook) -> bool {
-        target.style.foreground != Some(look.role)
+        target.style.foreground_role() != Some(look.role)
             || target.style.interaction.base.foreground_mix != look.mix()
     }
 }

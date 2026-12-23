@@ -441,11 +441,11 @@ fn inline_field(
     let mut input = TextInput::new(draft.current())
         .placeholder(placeholder)
         .disabled(untrack(&locked));
-    input.style.border = None;
-    input.style.background = None;
-    input.style.radius = None;
-    input.style.control_height = None;
-    input.style.control_padding_x = None;
+    input.style.set_border(None);
+    input.style.set_background(None);
+    input.style.set_radius(None);
+    input.style.set_control_height(None);
+    input.style.set_control_padding_x(None);
     input.style.interaction.hovered.border = None;
     input.style.interaction.focused.border = None;
     input.style.interaction.hovered.background = None;
@@ -556,8 +556,8 @@ pub(super) fn stars(
 /// 一颗星的外框：34 方的圆，到达分数时浅强调底；不能编辑时淡到主题的停用档。
 fn star_style(active: bool, locked: bool) -> NodeStyle {
     let mut style = NodeStyle::default();
-    style.radius = None;
-    style.background = active.then_some(SemanticColorRole::AccentSoft);
+    style.set_radius(None);
+    style.set_background(active.then_some(SemanticColorRole::AccentSoft));
     style.interaction.hovered = SemanticPaint {
         background: Some(SemanticColorRole::AccentSoft),
         ..SemanticPaint::default()
@@ -576,6 +576,12 @@ fn star_style(active: bool, locked: bool) -> NodeStyle {
     layout.flex_grow = Some(0.0);
     layout.flex_shrink = Some(0.0);
     layout.opacity = locked.then_some(crate::theme_map::tiers::DISABLED_OPACITY);
+    style.painter = Some(
+        super::focus_ring::ItemFocusRing {
+            radius: RadiusTier::Full,
+        }
+        .into(),
+    );
     style.radius(RadiusTier::Full)
 }
 

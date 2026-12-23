@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use nana_ui::runtime::WidgetPaintOp;
+use nana_ui::runtime::scene_contract::WidgetPaintOp;
 use nana_ui_core::{TextWeight, TypographyTokens};
 
 use crate::shell::ShellViewModel;
@@ -50,15 +50,14 @@ fn authored_fonts_are_the_fonts_nodes_use() {
                 continue;
             };
             let painted = world.widget_paint(id).and_then(|paint| {
-                paint
-                    .owns_node_text
-                    .then(|| {
-                        paint.ops.iter().find_map(|op| match &op.op {
-                            WidgetPaintOp::Text(text) => Some((text.font_size, text.font_weight)),
-                            _ => None,
-                        })
-                    })
-                    .flatten()
+                // 控件把节点的字放进自己的盒子时，字号、字重写在 `NodeText` 的样式里；没带样式就照解析后的画。
+                paint.ops.iter().find_map(|op| match &op.op {
+                    WidgetPaintOp::NodeText(text) => text
+                        .style
+                        .as_ref()
+                        .map(|style| (style.font_size, style.font_weight)),
+                    _ => None,
+                })
             });
             let computed = world.computed_style(id).map(|style| &style.inherited);
             let path = || context.assembly_path(id).unwrap_or_default();
@@ -79,7 +78,7 @@ fn authored_fonts_are_the_fonts_nodes_use() {
             let authored = [
                 style.layout.font_weight,
                 style
-                    .type_weight
+                    .type_weight_step()
                     .map(|weight| TypographyTokens::DEFAULT.weight(weight)),
             ];
             for authored in authored.into_iter().flatten() {

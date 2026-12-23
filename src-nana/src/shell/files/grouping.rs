@@ -256,10 +256,7 @@ mod tests {
             sortable: true,
             ..writable()
         };
-        let mut state = FilesState {
-            shown_directory: Some((String::new(), false)),
-            ..FilesState::default()
-        };
+        let mut state = FilesState::default();
         state.restore_order(&ctx);
         assert!(state.effects.is_empty(), "顺序一样不重读");
         state.display_mode = DisplayMode::Timeline;

@@ -6,10 +6,8 @@
 use crate::theme_map::{SIDEBAR_MAX_PX, SIDEBAR_MIN_PX};
 use std::time::Duration;
 
-use nana_ui::runtime::Workspace;
-use nana_ui::{
-    RegionId, RegionRole, RegionState, WorkspaceLayout, WorkspaceModel, WorkspaceMutation,
-};
+use nana_ui::runtime::{Workspace, WorkspaceModel, WorkspaceMutation};
+use nana_ui::{RegionId, RegionRole, RegionState, WorkspaceLayout};
 
 /// 窄窗逻辑宽。默认侧栏不随窗口缩小，主区下限要和它对得上。
 const NARROW_WINDOW_PX: f32 = 390.0;

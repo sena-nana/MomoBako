@@ -2,19 +2,19 @@
 
 本文锁定 `momobako-nana` 当前构建能用的 Nana 组件、和旧 Tauri/Vue 工作台的对应关系，以及还没有现成组件的宿主缺口。稳定 id 以 `src-nana/src/capability.rs` 的 `COMPILED_COMPONENT_IDS` 为准；目录变了，`compiled_catalog_matches_the_locked_product_set` 会失败。
 
-`src-nana/Cargo.toml` 给 `nana-ui` 开 `hosted`、`bundled-fonts`、`components`、`icons-tabler`、`view-macro`、`packaged-resources`，给 `nana-ui-platform` 开 `clipboard`。`components` 打开 calendar、charts、controls、graph-canvas、image-viewer、rich-text；`hosted` 带上 GPU 和 AccessKit 平台适配；`view-macro` 提供结构块容器的 `css!` 和 `#[derive(Store)]`；`packaged-resources` 让程序启动时读发布包的 manifest，并回答 `nana-packager validate --run` 的自检（见 [发布包](./nana-packaging.md)）。没开 `syntax-highlighting`。Nana 修订是 `bf35e6e64924533a292938258dafbd42966d18a3`，不保留本地副本。
+`src-nana/Cargo.toml` 给 `nana-ui` 开 `hosted`、`bundled-fonts`、`components`、`icons-tabler`、`view-macro`、`svg`、`packaged-resources`；系统剪贴板随 `hosted` 提供（`nana_ui::native_shared_clipboard`）。`components` 打开 area-layout、calendar、charts、diagram、diff-view、dock、graph-canvas、image-viewer、paint-script、property-grid、qr-code、reorder-list、rich-text、terminal、timeline；`hosted` 带上 GPU 和 AccessKit 平台适配；`view-macro` 提供结构块容器的 `css!` 和 `#[derive(Store)]`；`packaged-resources` 让程序启动时读发布包的 manifest，并回答 `nana-packager validate --run` 的自检（见 [发布包](./nana-packaging.md)）。没开 `syntax-highlighting`。Nana 修订是 `d0376ce3b11d3d097983f12b0e4d9bc689ba6042`，不保留本地副本。
 
 ## 已编译组件
 
 壳层、导航和列表：`app-shell`、`app-title-bar`、`split-pane`、`workspace`、`dock`、`dock-panel`、`pane-chrome`、`pane-tree`、`sidebar-frame`、`sidebar-section`、`sidebar-row`、`sidebar-footer`、`tree-view`、`tabs`、`list-item`、`reorder-list`。
 
-控件和输入：`button`、`icon-button`、`text-input`、`textarea`、`hosted-textarea`、`checkbox`、`switch`、`range-field`、`select`、`segmented-control`、`dropdown`、`search-dropdown`、`form-field`、`chip`、`interactive-card`、`xy-pad`、`key-capture-layer`、`keymap-layer`。
+控件和输入：`button`、`icon-button`、`text-input`、`textarea`、`hosted-textarea`、`checkbox`、`switch`、`range-field`、`select`、`segmented-control`、`dropdown`、`search-dropdown`、`form-field`、`dynamic-form`、`chip`、`interactive-card`、`xy-pad`、`key-capture-layer`、`keymap-layer`。
 
-反馈和浮层：`progress`、`spinner`、`skeleton`、`level-meter`、`status-badge`、`validation-message`、`toast`、`empty-state`、`dialog`、`confirm-dialog`、`drawer`、`tooltip`、`popover`、`action-menu`、`action-menu-item`、`anchored-action-menu`、`context-menu`、`overlay-host`、`command-palette`。
+反馈和浮层：`progress`、`spinner`、`skeleton`、`level-meter`、`status-badge`、`status-dot`、`validation-message`、`toast`、`empty-state`、`dialog`、`confirm-dialog`、`drawer`、`tooltip`、`popover`、`action-menu`、`action-menu-item`、`anchored-action-menu`、`context-menu`、`overlay-host`、`command-palette`。
 
-内容、预览和设置：`text`、`card`、`thumbnail`、`avatar`、`labeled-value`、`image-viewer`、`native-markdown`、`selectable-rich-text`、`gpu-view`、`gpu-texture-view`、`settings`、`settings-collapsible-card`、`appearance-section`、`about-section`。
+内容、预览和设置：`text`、`card`、`thumbnail`、`avatar`、`labeled-value`、`image-viewer`、`native-markdown`、`selectable-rich-text`、`gpu-view`、`gpu-texture-view`、`host-surface`、`diff`、`terminal`、`settings`、`settings-collapsible-card`、`appearance-section`、`about-section`。
 
-图表和图：`calendar-heatmap`、`chart`、`graph-canvas`、`graph-minimap`、`qr-code`。
+图表和图：`calendar-heatmap`、`chart`、`diagram-view`、`graph-canvas`、`graph-minimap`、`paint-script`、`qr-code`。
 
 ## 产品里用到的组件
 
@@ -51,7 +51,7 @@
 
 `capability.rs` 的测试锁住下面几条：
 
-- `MediaTransportBar` 能从 `nana_ui::components` 构造，事件有播放暂停、提交 seek、拖动开始和结束、音量；它不在 `component_catalog` 里。产品的播放条用它（`src-nana/src/shell/player_view/bar.rs`）：内联、藏起自己的播放钮、设置和全屏，前导槽放循环模式、上一首、播放 / 暂停、下一首和当前队列（`Popover`），第二行放图片停留时长（`RangeField`）和适应 / 填充（`SegmentedControl`）；媒体行和队列行是 `ListItem`。
+- `MediaTransportBar` 能从 `nana_ui::runtime` 构造，事件有播放暂停、提交 seek、拖动开始和结束、音量；它不在 `component_catalog` 里。产品的播放条用它（`src-nana/src/shell/player_view/bar.rs`）：内联、藏起自己的播放钮、设置和全屏，前导槽放循环模式、上一首、播放 / 暂停、下一首和当前队列（`Popover`），第二行放图片停留时长（`RangeField`）和适应 / 填充（`SegmentedControl`）；媒体行和队列行是 `ListItem`。
 - `VirtualListLayout` 在 800px 视口、28px 行高、56px overscan 下，一万行的可见窗口少于 100 行。
 - `media-transport-bar`、`settings-card`、`settings-row`、`runtime-list` 是没有目录 id 的公开类型（`UNCATALOGUED_PUBLIC_WIDGETS`），进了目录测试会失败。
 - 壳层图标目录认得 `lucide-folder`、`lucide-search`、`lucide-settings`、`lucide-file`；`trash`、`player-play` 解析为空，这些图标用 Tabler 常量。

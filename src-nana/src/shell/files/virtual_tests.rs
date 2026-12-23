@@ -7,9 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use nana_ui::runtime::{
-    Entity, LayoutBox, LayoutViewport, ScrollOffset, ScrollView, component_descriptors,
-};
+use nana_ui::runtime::{Entity, LayoutBox, LayoutViewport, ScrollOffset, ScrollView};
 use nana_ui::{ApplicationWindow, HeadlessInput, NanaTextShaper, PointerPhase};
 
 use crate::backend::services::repository::FileBrowserEntry;
@@ -115,7 +113,10 @@ fn list_scroll(window: &ApplicationWindow) -> (Entity<ScrollView>, LayoutBox) {
     let context = window.document.context();
     let id = context
         .world()
-        .nodes_of_component(document, component_descriptors::SCROLL_VIEW.type_id)
+        .nodes_of_component(
+            document,
+            crate::component_type::<nana_ui::runtime::ScrollView>(),
+        )
         .find(|node| {
             context.assembly_path(*node).is_some_and(|path| {
                 path.rsplit('/')
@@ -308,15 +309,29 @@ fn masonry_columns_are_windowed_too() {
 fn board_layouts_are_windowed_too() {
     for mode in [DisplayMode::Timeline, DisplayMode::Modular] {
         let model = bulk_model(mode, 2000);
-        let window = settled(&model);
+        let mut window = settled(&model);
         let cards = built_cards(&window);
         assert!(
             !cards.is_empty() && cards.len() < 400,
             "{mode:?} 建了 {} 张",
             cards.len()
         );
+        let (scroll, viewport) = list_scroll(&window);
         let slots = crate::shell::pointer_gesture::listed_slots(&model);
         assert_eq!(slots.len(), 2000);
+        let middle = slots[1000].y;
+        window
+            .document
+            .context_mut()
+            .scroll_to(scroll, ScrollOffset { x: 0.0, y: middle })
+            .expect("滚动");
+        settle(&mut window);
+        let offset = scrolled(&window, scroll);
+        assert!((offset - middle).abs() < 1.0, "{mode:?}：能滚到算出的位置");
+        assert!(
+            visible(&built_cards(&window), viewport, offset).contains(&1000),
+            "{mode:?}：算出的位置上就是那张卡片"
+        );
     }
 }
 

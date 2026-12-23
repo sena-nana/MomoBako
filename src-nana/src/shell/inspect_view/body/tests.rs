@@ -149,10 +149,13 @@ fn model_size_label_uses_its_fill() {
 /// 尺寸标签只铺抬升表面的 88%，不再另铺不透明的 bg-elev。比例写死。
 fn assert_size_fill(harness: &ShellHarness) {
     let style = node_style(harness, "inspect-model-hud-size");
-    assert_eq!(style.background, None, "尺寸标签不能再铺不透明的 bg-elev");
+    assert_eq!(
+        style.layout.paint_colors.background, None,
+        "尺寸标签不能再铺不透明的 bg-elev"
+    );
     let mix = SemanticColorMix::alpha(SemanticColorRole::Surface, 0.88);
     assert_eq!(style.interaction.base.background_mix, Some(mix));
-    assert_eq!(style.border, Some(SemanticColorRole::BorderSoft));
+    assert_eq!(style.border_role(), Some(SemanticColorRole::BorderSoft));
     for (name, mode) in [
         ("深色", ThemeAppearance::Dark),
         ("浅色", ThemeAppearance::Light),
@@ -338,7 +341,10 @@ fn failure_overlay_masks_with_the_page_background() {
 /// 浮层底是背景色的 74%，铺满这一层，不再另铺不透明的 bg。
 fn assert_mask(harness: &ShellHarness, key: &str) {
     let style = node_style(harness, key);
-    assert_eq!(style.background, None, "{key} 不能再铺不透明的背景");
+    assert_eq!(
+        style.layout.paint_colors.background, None,
+        "{key} 不能再铺不透明的背景"
+    );
     let mix = SemanticColorMix::alpha(SemanticColorRole::Background, 0.74);
     assert_eq!(style.interaction.base.background_mix, Some(mix), "{key}");
     assert_eq!(

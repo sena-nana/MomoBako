@@ -148,7 +148,7 @@ fn kinds_follow_the_library_and_keep_a_selected_one() {
     let mut model = shell();
     let plugin = |id: &str, extension: &str, enabled: bool| {
         serde_json::from_value(serde_json::json!({
-            "pluginId": format!("test.{id}"), "name": id, "version": "1", "kind": "library-kind",
+            "pluginId": format!("test.{id}"), "name": id, "version": "1", "kind": "library-kind", "description": "",
             "enabled": enabled, "contributes": { "libraryKind": {
                 "id": id, "label": format!("类型{id}"), "match": [{ "extensions": [extension] }],
             }},

@@ -3,7 +3,6 @@
 use nana_ui::NanaTextShaper;
 use nana_ui::runtime::{
     Entity, LayoutViewport, RuntimeDocument, ScrollOffset, ScrollView, StableNodeId,
-    component_descriptors,
 };
 
 use crate::backend::services::repository::{
@@ -120,10 +119,9 @@ fn scroll_around(document: &RuntimeDocument, label: &str) -> StableNodeId {
         .unwrap_or_else(|| panic!("没有 {label}"));
     let mut cursor = node.id;
     loop {
-        if world
-            .component_type(cursor)
-            .is_some_and(|kind| kind.as_str() == component_descriptors::SCROLL_VIEW.type_id)
-        {
+        if world.component_type(cursor).is_some_and(|kind| {
+            kind.as_str() == crate::component_type::<nana_ui::runtime::ScrollView>()
+        }) {
             return cursor;
         }
         cursor = world
@@ -139,7 +137,7 @@ fn scroll_keyed(document: &RuntimeDocument, key: &str) -> StableNodeId {
         .world()
         .nodes_of_component(
             document.document(),
-            component_descriptors::SCROLL_VIEW.type_id,
+            crate::component_type::<nana_ui::runtime::ScrollView>(),
         )
         .find(|id| {
             context

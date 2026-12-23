@@ -162,7 +162,6 @@ impl FilesState {
         if self.can_reorder(ctx)
             && self.pending.is_none()
             && self.trash == ctx.trash
-            && self.shown_directory.is_some()
             && self.shown_sort != self.order().request()
         {
             self.reload_sorted(ctx);

@@ -4,7 +4,7 @@
 //! 读它：Shift 是从锚点到这一张的范围，Ctrl / Meta 是切换，否则替换；按下时按着 Ctrl 的框选并进
 //! 原来的选择。测试挂完整壳层，从指针事件开始走，右侧详情跟着主选中项走。
 
-use nana_ui::runtime::{AccessibilityNode, AccessibilityRole, component_descriptors};
+use nana_ui::runtime::{AccessibilityNode, AccessibilityRole};
 use nana_ui::{InputModifiers, PointerPhase};
 
 use super::super::ShellViewModel;
@@ -90,7 +90,8 @@ fn empty_list_point(harness: &ShellHarness, name: &str) -> (f32, f32) {
     let list = loop {
         let node = cursor.expect("文件卡片上面没有列表滚动区");
         let scroll = world.component_type(node).is_some_and(|kind| {
-            std::borrow::Borrow::<str>::borrow(kind) == component_descriptors::SCROLL_VIEW.type_id
+            std::borrow::Borrow::<str>::borrow(kind)
+                == crate::component_type::<nana_ui::runtime::ScrollView>()
         });
         if scroll {
             break world.layout_box(node).expect("列表滚动区的布局盒");

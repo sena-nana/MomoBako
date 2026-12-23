@@ -16,7 +16,8 @@ use momobako_nana::backend::services::repository::{
 use momobako_nana::shell::{
     ShellMessage, ShellPage, ShellViewModel, WorkspaceRepository, commit_interaction, mount_shell,
 };
-use nana_ui::runtime::{Entity, ScrollbarBars, StableNodeId, TextInput};
+use nana_ui::runtime::scene_contract::ScrollbarBars;
+use nana_ui::runtime::{Entity, StableNodeId, TextInput};
 use nana_ui::theme::{SemanticPalette, ThemeAppearance};
 use nana_ui_devtools::agent::{
     AccessibilityDumpNode, AgentSession, BoundsDump, RuntimeAgentSession,

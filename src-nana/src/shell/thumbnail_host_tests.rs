@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use nana_ui::FrameDemand;
-use nana_ui::runtime::{LayoutBox, component_descriptors};
+use nana_ui::runtime::LayoutBox;
 
 use crate::backend::services::repository::{
     FileBrowserEntry, FileBrowserSnapshot, RepositoryStructureCacheState,
@@ -158,7 +158,7 @@ impl Window {
             .world()
             .nodes_of_component(
                 document.document(),
-                component_descriptors::SCROLL_VIEW.type_id,
+                crate::component_type::<nana_ui::runtime::ScrollView>(),
             )
             .find(|node| {
                 context.assembly_path(*node).is_some_and(|path| {

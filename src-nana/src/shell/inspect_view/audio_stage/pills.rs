@@ -234,13 +234,16 @@ mod tests {
         border: SemanticColorRole,
     ) {
         let style = node_style(harness, key);
-        assert_eq!(style.background, None, "{key} 不能再铺不透明底");
+        assert_eq!(
+            style.layout.paint_colors.background, None,
+            "{key} 不能再铺不透明底"
+        );
         assert_eq!(
             style.interaction.base.background_mix,
             Some(SemanticColorMix::alpha(role, ratio)),
             "{key}"
         );
-        assert_eq!(style.border, Some(border), "{key}");
+        assert_eq!(style.border_role(), Some(border), "{key}");
         assert_eq!(style.layout.border_width, Some(1.0), "{key}");
     }
 

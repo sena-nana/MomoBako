@@ -67,7 +67,10 @@ fn image_status_capsule_sweeps_on_its_fill() {
 /// 胶囊底是 bg-elev 的 84%，不再铺不透明表面。边框仍是 border-soft。
 fn assert_fill(harness: &ShellHarness, key: &str) {
     let style = node_style(harness, key);
-    assert_eq!(style.background, None, "{key} 不能再铺不透明的 bg-elev");
+    assert_eq!(
+        style.layout.paint_colors.background, None,
+        "{key} 不能再铺不透明的 bg-elev"
+    );
     assert_eq!(
         style.interaction.base.background_mix,
         Some(SemanticColorMix::alpha(
@@ -76,7 +79,11 @@ fn assert_fill(harness: &ShellHarness, key: &str) {
         )),
         "{key}"
     );
-    assert_eq!(style.border, Some(SemanticColorRole::BorderSoft), "{key}");
+    assert_eq!(
+        style.border_role(),
+        Some(SemanticColorRole::BorderSoft),
+        "{key}"
+    );
 }
 
 fn node_style(harness: &ShellHarness, key: &str) -> nana_ui::runtime::NodeStyle {

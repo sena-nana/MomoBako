@@ -6,21 +6,25 @@
 //! 窗口按钮用 `AppTitleBar` 自带的自定义控件：指针点击由 Nana 宿主执行（关闭经 `close_requested`
 //! 走关闭确认），键盘和读屏的激活由这里接到同一套窗口动作。
 
-use nana_ui_core::{ControlHeight, ControlPadding, SpacingStep, SquareSize};
+use nana_ui_core::{
+    ControlHeight, ControlPadding, ControlSize, SpacingStep, SquareSize, TextWeight,
+};
 use std::sync::Arc;
 
 use crate::theme_map::tiers::{self, Edge, Square};
 
+use nana_ui::Icon;
 use nana_ui::icons_tabler::{
     ADJUSTMENTS_HORIZONTAL, COMMAND, LAYOUT_SIDEBAR_LEFT_COLLAPSE, LAYOUT_SIDEBAR_LEFT_EXPAND,
 };
-use nana_ui::runtime::view::{AnyView, FieldWrite, IntoView, Signal, fields, widget};
+use nana_ui::runtime::view::{
+    AnyView, AppTitleBarSlotsElExt, FieldWrite, IntoView, Signal, fields, widget,
+};
 use nana_ui::runtime::{
     Activate, AlignSpec, AppTitleBar, AppTitleBarControls, Entity, IconButton, JustifySpec,
     LengthSpec, NodeStyle, RadiusTier, RuntimeDocument, SemanticColorRole, SemanticPaint,
-    StableNodeId, Stack, TextChanged, TextHorizontalAlignment, TextInput, component_descriptors,
+    StableNodeId, Stack, TextChanged, TextHorizontalAlignment, TextInput,
 };
-use nana_ui::{ControlSize, Icon};
 
 use super::commands::CommandMessage;
 use super::files_view::{self, HeaderSignals};
@@ -28,7 +32,6 @@ use super::hot::{FilterLook, TitleSignals};
 use super::sidebar_view::parts;
 use super::workspace::WorkspacePanel;
 use super::{InspectMessage, ShellMessage};
-use nana_ui_core::TextWeight;
 
 /// 搜索框宽度。
 const SEARCH_WIDTH: f32 = 280.0;
@@ -174,8 +177,8 @@ fn filter_style(active: bool) -> NodeStyle {
     style.interaction.hovered = accent;
     style.interaction.pressed = accent;
     if active {
-        style.background = Some(SemanticColorRole::AccentSoft);
-        style.foreground = Some(SemanticColorRole::Accent);
+        style.set_background(Some(SemanticColorRole::AccentSoft));
+        style.set_foreground(Some(SemanticColorRole::Accent));
     }
     style
 }
@@ -256,11 +259,11 @@ fn search_field(initial_query: &str) -> TextInput {
         .placeholder("搜索文件名、标签、元数据")
         .size(ControlSize::Small);
     let mut style = field.style.clone();
-    style.background = Some(SemanticColorRole::Subtle);
-    style.border = None;
-    style.radius = Some(RadiusTier::Sm);
-    style.control_padding_x = Some(ControlPadding::Standard);
-    style.control_height = Some(ControlHeight::Exact(ControlSize::Small));
+    style.set_background(Some(SemanticColorRole::Subtle));
+    style.set_border(None);
+    style.set_radius(Some(RadiusTier::Sm));
+    style.set_control_padding_x(Some(ControlPadding::Standard));
+    style.set_control_height(Some(ControlHeight::Exact(ControlSize::Small)));
     let hover = SemanticPaint {
         background: Some(SemanticColorRole::Hover),
         ..SemanticPaint::default()
@@ -325,7 +328,7 @@ fn window_control_buttons(document: &RuntimeDocument) -> [Option<StableNodeId>; 
     let Some(bar) = world
         .nodes_of_component(
             document.document(),
-            component_descriptors::APP_TITLE_BAR.type_id,
+            crate::component_type::<nana_ui::runtime::AppTitleBar>(),
         )
         .next()
     else {

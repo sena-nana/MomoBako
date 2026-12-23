@@ -229,7 +229,7 @@ pub(super) fn cells(
             let bound = column.clone();
             let mut text = style::small_muted(current.column_text(column)).truncating();
             if matches!(column, SortField::Metadata(_)) {
-                text.style.foreground = Some(SemanticColorRole::Text);
+                text.style.set_foreground(Some(SemanticColorRole::Text));
             }
             let layout = Arc::make_mut(&mut text.style.layout);
             layout.min_width = Some(LengthSpec::Px(0.0));

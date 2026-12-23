@@ -377,12 +377,14 @@ pub(super) fn source_action(icon: Icon, key: &str, title: &'static str) -> El<Ic
     let mut button = IconButton::new(icon, title)
         .with_tooltip(title)
         .colors_from_style();
-    button.style.foreground = Some(SemanticColorRole::Muted);
-    button.style.background = Some(SemanticColorRole::Background);
-    button.style.border = None;
-    button.style.radius = Some(RadiusTier::Sm);
-    button.style.control_height = None;
-    button.style.control_padding_x = None;
+    button.style.set_foreground(Some(SemanticColorRole::Muted));
+    button
+        .style
+        .set_background(Some(SemanticColorRole::Background));
+    button.style.set_border(None);
+    button.style.set_radius(Some(RadiusTier::Sm));
+    button.style.set_control_height(None);
+    button.style.set_control_padding_x(None);
     button.style = button
         .style
         .clone()

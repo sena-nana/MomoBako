@@ -255,7 +255,9 @@ fn swatch(
         SemanticColorRole::BorderSoft,
     )
     .radius(radius.unwrap_or(RadiusTier::Full));
-    let frame = frame.with_layout(move |layout| layout.background = Some(rgba));
+    let frame = frame.with_layout(move |layout| {
+        layout.paint_colors.background = Some(nana_ui_core::PaintColor::srgb(rgba))
+    });
     Some(widget(frame).key(key.to_string()).into_any())
 }
 

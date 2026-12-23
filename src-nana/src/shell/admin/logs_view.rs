@@ -17,8 +17,8 @@
 use std::sync::Arc;
 
 use nana_ui::runtime::view::{
-    AnyView, IntoView, Item, Signal, Store, StoreList, StorePath, chip, fields, node_ref,
-    status_badge, tag_frame, widget,
+    AnyView, ChipElExt, IntoView, Item, Signal, Store, StoreList, StorePath, chip, fields,
+    node_ref, status_badge, tag_frame, widget,
 };
 use nana_ui::runtime::{
     Activate, AlignSpec, Button, JustifySpec, LengthSpec, ScrollAxes, ScrollView, Select,
@@ -285,12 +285,13 @@ fn select_field(
         style.interaction.base.background_mix =
             Some(SemanticColorMix::alpha(Role::Background, 0.0));
         style.interaction.base.border_mix = Some(SemanticColorMix::alpha(Role::Border, 0.0));
+        style::select_focus_fill(style, SemanticColorMix::alpha(Role::Background, 0.0));
         let layout = Arc::make_mut(&mut style.layout);
         // 宽度按内容（最长的选项加箭头），下限是最小 180 宽的框扣掉标题和间距后的
         // 约 122 宽，选项都很短时不窄于它。
         layout.width = Some(LengthSpec::Shrink);
         layout.min_width = Some(LengthSpec::Px(122.0));
-        style::control_height(layout, ControlSize::Medium, true);
+        style::select_height(layout, ControlSize::Medium);
         layout.padding_left = Some(LengthSpec::Px(0.0));
     }
     let frame = style::field_frame()
@@ -553,13 +554,13 @@ fn context_block(item: LogItem, id: &str) -> AnyView {
 /// 上下文标题按钮：12/700 弱色，无底无边，左对齐。
 fn summary_style() -> nana_ui::runtime::NodeStyle {
     let mut node = nana_ui::runtime::NodeStyle {
-        foreground: Some(Role::Muted),
         text_horizontal_alignment: nana_ui::runtime::TextHorizontalAlignment::Start,
         text_vertical_alignment: nana_ui::runtime::TextVerticalAlignment::Center,
         ..Default::default()
     };
-    node.type_role = Some(TypeRole::Meta);
-    node.type_weight = Some(TextWeight::Bold);
+    node.set_foreground(Some(Role::Muted));
+    node.set_type_role(Some(TypeRole::Meta));
+    node.set_type_weight(Some(TextWeight::Bold));
     let layout = Arc::make_mut(&mut node.layout);
     crate::theme_map::tiers::line_ratio(layout, TypeRole::Meta, style::LINE);
     layout.width = Some(LengthSpec::Shrink);

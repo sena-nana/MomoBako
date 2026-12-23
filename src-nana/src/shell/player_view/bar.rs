@@ -11,16 +11,17 @@
 
 use std::sync::Arc;
 
+use nana_ui::Icon;
 use nana_ui::runtime::view::{
-    AnyView, FieldWrite, IntoView, Signal, Store, computed, dynamic, fields, signal, store, widget,
+    AnyView, FieldWrite, IntoView, MediaTransportBarSlotsElExt, Signal, Store, computed, dynamic,
+    fields, signal, store, widget,
 };
 use nana_ui::runtime::{
     Activate, AlignSpec, ElevationRole, IconButton, LengthSpec, ListItem, MediaTransportBar,
     MediaTransportDensity, MediaTransportEvent, MediaTransportIcons, MediaTransportPlacement,
     RadiusTier, SemanticColorRole, Stack,
 };
-use nana_ui::{ControlSize, Icon};
-use nana_ui_core::{SpacingRole, SpacingStep, TextWeight, TypeRole};
+use nana_ui_core::{ControlSize, SpacingRole, SpacingStep, TextWeight, TypeRole};
 
 use super::super::admin::style::LINE;
 use crate::theme_map::tiers::{self, Elevated, Hairline};

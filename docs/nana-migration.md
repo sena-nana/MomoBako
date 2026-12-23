@@ -5,7 +5,7 @@
 ## 入口和运行
 
 - 原生入口是 crate `momobako-nana`：`src-nana/src/main.rs` 调 `momobako_nana::run()`（`src-nana/src/lib.rs`）。
-- NanaUI 固定在提交 `bf35e6e64924533a292938258dafbd42966d18a3`。`src-nana/Cargo.toml` 的 `nana-ui`、`nana-ui-core`、`nana-ui-platform` 和开发依赖 `nana-ui-devtools` 都按这个 `rev` 从 Git 取。仓库里没有 NanaUI 副本，根 `Cargo.toml` 也没有 `[patch]`。
+- NanaUI 固定在提交 `d0376ce3b11d3d097983f12b0e4d9bc689ba6042`。`src-nana/Cargo.toml` 的 `nana-ui`、`nana-ui-core`、`nana-ui-platform`、`nana-svg-raster` 和开发依赖 `nana-ui-devtools` 都按这个 `rev` 从 Git 取。仓库里没有 NanaUI 副本，根 `Cargo.toml` 也没有 `[patch]`。
 
 在仓库根目录运行：
 
@@ -87,7 +87,7 @@ cargo run -p momobako-nana                   # 原生窗口
 - **IME**：输入法组合期间延后重挂和换块（`ShellPart::composing`），由单测覆盖；真窗口里的中文输入法没有验收。
 - **真窗口**：窗口几何恢复、关闭行为和托盘在真窗口里的效果没有验收；测试只断言排出的窗口命令和宿主请求，不开真窗口。
 - **拖放**：拖入的放置决定由输入归约测试覆盖，拖出调用系统拖放；和资源管理器之间的真实拖放没有验收。
-- **托盘**：Windows 是通知区图标，macOS 是菜单栏图标，其它平台没有托盘、最小化到托盘按失败报出；点击和菜单没有在真窗口里验收。
+- **托盘**：Windows 是通知区图标，macOS 是菜单栏图标，Linux 走 StatusNotifierItem；桌面不支持或其它平台没有托盘，最小化到托盘按失败报出；点击和菜单没有在真窗口里验收。
 - **出声**：暂停后继续、播放中改音量的出声位置和音量，测试只核对游标交给声卡的起点帧和音量（测试构建不开声卡）；多声道下混、24 位和浮点 WAV 在真声卡上的效果没有验收。媒体基础的音轨读取和截断说明有测试走真实的源读取器（WAV、AVI 当容器），m4a、mp4 这些真实容器没有验收；本机没有 Ogg 的字节流处理程序时 Opus 解不开。
 - **UIA/AccessKit**：`hosted` 带 AccessKit 平台适配器；测试只读 NanaUI 自己的无障碍树，读屏器看到的结果没有验收。
 - **发布包**：发布流程（`.github/workflows/release.yml`）改用 NanaUI 的 `nana-packager` 打 `momobako-nana`，不再调用 tauri-action：dist 配置编主程序，打安装版布局和便携版两个 zip，各自 `validate`，便携版再跑 `validate --run --tamper-suite`，发到草稿 Release。本地用 `yarn nana:build`、`yarn nana:package`，见 [Nana 发布包](./nana-packaging.md)。没有安装程序（NanaUI 还没有安装包后端）和代码签名；没在干净的 Windows 上验收：没装 VC++ 运行库时能不能启动、解压到只读目录（例如 `Program Files`）以后数据是不是都落在用户目录。CI（`ci.yml`）分开跑 `yarn test:backend`、`yarn verify`、插件 build/package、`yarn nana:build` 和 `yarn nana:package --dry-run`；不跑 Nana 单测，也不执行完整发布打包。

@@ -566,9 +566,15 @@ fn card_style(mode: DisplayMode, geometry: CardBox, drop_target: bool) -> NodeSt
     }
     let list = mode.is_list();
     let mut style = NodeStyle::default();
-    style.background = Some(SemanticColorRole::Background);
-    style.radius = Some(RadiusTier::Lg);
-    style.foreground = Some(SemanticColorRole::Text);
+    style.set_background(Some(SemanticColorRole::Background));
+    style.set_radius(Some(RadiusTier::Lg));
+    style.painter = Some(
+        crate::shell::focus_ring::ItemFocusRing {
+            radius: RadiusTier::Lg,
+        }
+        .into(),
+    );
+    style.set_foreground(Some(SemanticColorRole::Text));
     let selected = SemanticPaint {
         background_mix: Some(SemanticColorMix::new(
             SemanticColorRole::Background,
@@ -825,7 +831,7 @@ where
         let layout = Arc::make_mut(&mut thumb.style.layout);
         layout.width = Some(width.map_or(LengthSpec::Fill, LengthSpec::Px));
         layout.height = Some(LengthSpec::Px(height));
-        thumb.style.radius = Some(radius);
+        thumb.style.set_radius(Some(radius));
     }
     let thumb = widget(thumb)
         .visible(move || thumb_look().texture.is_some())

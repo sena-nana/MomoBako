@@ -104,7 +104,7 @@ fn clamp_size(
 
 #[cfg(test)]
 mod tests {
-    use nana_ui::runtime::{LayoutBox, PaintOp, PaintRecording, PaintState};
+    use nana_ui::runtime::{LayoutBox, PaintOp, PaintState, record_paint};
 
     use super::{record_diameter, record_size};
     use crate::shell::ShellViewModel;
@@ -225,7 +225,7 @@ mod tests {
             .expect("唱片样式");
         let painter = style.painter.as_ref().expect("唱片自绘").painter();
         let theme = nana_ui::theme::builtin_theme_arc(nana_ui::theme::ThemeAppearance::Dark);
-        let recording = PaintRecording::record(
+        let recording = record_paint(
             painter,
             theme.as_ref(),
             [bounds.width, bounds.height],

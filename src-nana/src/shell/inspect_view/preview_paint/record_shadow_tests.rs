@@ -6,9 +6,8 @@
 use super::VinylRecord;
 use crate::shell::ShellViewModel;
 use crate::shell::view_harness::ShellHarness;
-use nana_ui::runtime::{
-    ComponentElevation, LayoutBox, PaintOp, PaintRecording, PaintState, Painter,
-};
+use nana_ui::runtime::scene_contract::ComponentElevation;
+use nana_ui::runtime::{LayoutBox, PaintOp, PaintRecording, PaintState, Painter};
 use nana_ui::theme::EffectTokens;
 use nana_ui_core::{ElevationRole, ThemeAppearance};
 
@@ -109,7 +108,7 @@ fn shadow_before_fill(ops: &[PaintOp]) -> bool {
 }
 
 /// 录制里唯一的一条落影，以及它的圆。
-fn only_shadow(ops: &[PaintOp]) -> (nana_ui::runtime::ComponentElevation, LayoutBox) {
+fn only_shadow(ops: &[PaintOp]) -> (ComponentElevation, LayoutBox) {
     let mut found = None;
     for op in ops {
         if let PaintOp::Shadow { path, shadow } = op {
@@ -128,7 +127,7 @@ fn record_paint(painter: &dyn Painter, mode: ThemeAppearance, size: [f32; 2]) ->
         nana_ui::theme::ThemeAppearance::Dark
     };
     let theme = nana_ui::theme::builtin_theme_arc(appearance);
-    PaintRecording::record(painter, theme.as_ref(), size, PaintState::default())
+    nana_ui::runtime::record_paint(painter, theme.as_ref(), size, PaintState::default())
 }
 
 fn mount() -> ShellHarness {

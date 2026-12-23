@@ -14,7 +14,6 @@
 
 use std::sync::Arc;
 
-use nana_ui::ControlSize;
 use nana_ui::Icon;
 use nana_ui::icons_tabler::{
     CARET_DOWN, CARET_RIGHT, FOLDER, FOLDER_OPEN, FOLDER_PLUS, PENCIL, PLUS, TRASH,
@@ -28,7 +27,7 @@ use nana_ui::runtime::{
     Activate, AlignSpec, IconButton, LengthSpec, ListItem, NodeStyle, SecondaryPress,
     SemanticColorRole, SemanticPaint, Stack,
 };
-use nana_ui_core::{SemanticColorMix, SpacingRole, SpacingStep, TextWeight};
+use nana_ui_core::{ControlSize, SemanticColorMix, SpacingRole, SpacingStep, TextWeight};
 
 use crate::theme_map::tiers::{self, Edge, Height, Square};
 

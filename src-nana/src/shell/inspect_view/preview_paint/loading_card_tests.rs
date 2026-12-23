@@ -6,9 +6,9 @@
 use super::LoadingCardShadow;
 use crate::shell::ShellViewModel;
 use crate::shell::view_harness::ShellHarness;
+use nana_ui::runtime::scene_contract::ComponentElevation;
 use nana_ui::runtime::{
-    ComponentElevation, Entity, LayoutBox, LengthSpec, PaintOp, PaintRecording, PaintState,
-    Painter, Progress,
+    Entity, LayoutBox, LengthSpec, PaintOp, PaintRecording, PaintState, Painter, Progress,
 };
 use nana_ui::theme::EffectTokens;
 use nana_ui_core::{ElevationRole, RadiusTier, SemanticColorRole, ThemeAppearance};
@@ -24,12 +24,16 @@ fn loading_card_sweeps_and_drops_its_shadow() {
         "落影写在自绘里，不和样式阴影叠成两层"
     );
     assert_eq!(
-        card.background,
+        card.background_role(),
         Some(SemanticColorRole::Surface),
         "底色仍是 bg-elev"
     );
-    assert_eq!(card.border, Some(SemanticColorRole::BorderSoft));
-    assert_eq!(card.radius, Some(RadiusTier::Md), "落影跟着卡片的 md 圆角");
+    assert_eq!(card.border_role(), Some(SemanticColorRole::BorderSoft));
+    assert_eq!(
+        card.radius_tier(),
+        Some(RadiusTier::Md),
+        "落影跟着卡片的 md 圆角"
+    );
     let painter = card.painter.as_ref().expect("准备卡自绘").painter();
     for (theme, mode) in [
         ("深色", ThemeAppearance::Dark),
@@ -105,7 +109,7 @@ fn expected_shadow(mode: ThemeAppearance) -> ComponentElevation {
     )
 }
 
-fn only_shadow(ops: &[PaintOp], theme: &str) -> (nana_ui::runtime::ComponentElevation, LayoutBox) {
+fn only_shadow(ops: &[PaintOp], theme: &str) -> (ComponentElevation, LayoutBox) {
     let shadow_at = ops
         .iter()
         .position(|op| {
@@ -150,7 +154,7 @@ fn record_paint(painter: &dyn Painter, mode: ThemeAppearance, size: [f32; 2]) ->
         nana_ui::theme::ThemeAppearance::Dark
     };
     let theme = nana_ui::theme::builtin_theme_arc(appearance);
-    PaintRecording::record(painter, theme.as_ref(), size, PaintState::default())
+    nana_ui::runtime::record_paint(painter, theme.as_ref(), size, PaintState::default())
 }
 
 fn node_style(harness: &ShellHarness, key: &str) -> nana_ui::runtime::NodeStyle {

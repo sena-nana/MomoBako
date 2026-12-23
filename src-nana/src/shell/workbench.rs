@@ -32,7 +32,7 @@ pub(crate) fn meta(label: impl Into<String>) -> Text {
 /// 页头底边。对应 `files-preview-page__header` 的下边线。
 pub(crate) fn with_bottom_divider(column: Stack) -> Stack {
     let mut style = column.node_style();
-    style.border = Some(SemanticColorRole::BorderSoft);
+    style.set_border(Some(SemanticColorRole::BorderSoft));
     crate::theme_map::tiers::border_side(
         std::sync::Arc::make_mut(&mut style.layout),
         crate::theme_map::tiers::Edge::Bottom,

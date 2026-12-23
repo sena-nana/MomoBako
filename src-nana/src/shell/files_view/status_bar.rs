@@ -270,7 +270,7 @@ fn pair(
     let mut icon = IconButton::new(look.icon, "")
         .size(ControlSize::Small)
         .colors_from_style();
-    icon.style.foreground = Some(look.foreground);
+    icon.style.set_foreground(Some(look.foreground));
     // 悬停底和停用色同带字的那枚。
     icon.style.interaction = style::styled_button("", None, button).style.interaction;
     let icon = widget(icon)

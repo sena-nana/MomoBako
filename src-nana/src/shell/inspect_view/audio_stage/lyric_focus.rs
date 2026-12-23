@@ -124,7 +124,7 @@ mod tests {
                     nana_ui::theme::ThemeAppearance::Dark
                 };
                 let theme_arc = nana_ui::theme::builtin_theme_arc(appearance);
-                let focused = nana_ui::runtime::PaintRecording::record(
+                let focused = nana_ui::runtime::record_paint(
                     painter,
                     theme_arc.as_ref(),
                     [180.0, 22.0],
@@ -171,7 +171,7 @@ mod tests {
                         ..PaintState::default()
                     },
                 ] {
-                    let recording = nana_ui::runtime::PaintRecording::record(
+                    let recording = nana_ui::runtime::record_paint(
                         painter,
                         theme_arc.as_ref(),
                         [180.0, 22.0],
@@ -217,7 +217,7 @@ mod tests {
             .as_rgba_array()
     }
 
-    fn only_shadow(ops: &[PaintOp]) -> nana_ui::runtime::ComponentElevation {
+    fn only_shadow(ops: &[PaintOp]) -> nana_ui::runtime::scene_contract::ComponentElevation {
         let mut found = None;
         for op in ops {
             if let PaintOp::Shadow { shadow, .. } = op {

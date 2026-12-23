@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 use nana_ui::runtime::{Easing, LengthSpec, RuntimeDocument, SemanticColorRole, ViewportAxis};
 use nana_ui::theme::{
-    CompiledTheme, CornerShape, DialogInsets, DialogMotion, DialogRecipe, DialogTransition,
-    EffectTokens, RadiusTier, SCROLLBAR_METRICS, ScrollbarMetrics, ScrollbarMotion,
-    ScrollbarRecipe, ScrollbarTransition, ScrollbarVisibility, SemanticColor, ThemeAppearance,
-    ThemeDefinition, ThemeId, ThemeMetrics, builtin_theme_arc, linear_scrim_alpha,
+    CompiledTheme, CornerShape, DialogInsets, DialogMotion, DialogRecipe, EffectTokens,
+    FieldChrome, InputRecipe, RadiusTier, RecipeTransition, SCROLLBAR_METRICS, ScrollbarMetrics,
+    ScrollbarMotion, ScrollbarRecipe, ScrollbarVisibility, SelectRecipe, SemanticColor,
+    ThemeAppearance, ThemeDefinition, ThemeId, ThemeMetrics, builtin_theme_arc, linear_scrim_alpha,
 };
 use nana_ui_core::{
     EasingRole, MotionRole, SemanticColorMix, SpacingStep, TypeRole, TypographyTokens,
@@ -83,6 +83,8 @@ impl Appearance {
             .with_effects(effects)
             .with_dialog(dialog_recipe())
             .with_scrollbar(scrollbar_recipe())
+            .with_recipe(input_recipe())
+            .with_recipe(select_recipe())
             .with_id(id)
     }
 }
@@ -114,12 +116,38 @@ fn scrollbar_recipe() -> ScrollbarRecipe {
         track_hot: None,
         track_resident: None,
         motion: ScrollbarMotion {
-            fade_in: ScrollbarTransition::new(SCROLLBAR_FADE_MS, STANDARD_EASE),
-            fade_out: ScrollbarTransition::new(SCROLLBAR_FADE_MS, STANDARD_EASE),
+            fade_in: RecipeTransition::new(SCROLLBAR_FADE_MS, STANDARD_EASE),
+            fade_out: RecipeTransition::new(SCROLLBAR_FADE_MS, STANDARD_EASE),
             hide_delay_ms: SCROLLBAR_FADE_MS,
             ..ScrollbarMotion::DEFAULT
         },
         ..ScrollbarRecipe::DEFAULT
+    }
+}
+
+/// 输入框的框：有焦点时描强调色边（`DESIGN.md` 8.2）。NanaUI 默认换成了中性描边，这里写明。
+const FIELD: FieldChrome = FieldChrome {
+    focus_border: SemanticColorRole::FocusBorder,
+    ..FieldChrome::DEFAULT
+};
+
+/// 单行和多行输入框的配方，只改有焦点时的描边。
+fn input_recipe() -> InputRecipe {
+    InputRecipe {
+        field: FIELD,
+        ..InputRecipe::DEFAULT
+    }
+}
+
+/// 下拉框的配方：带搜索的和菜单式的跟输入框同一种焦点描边，`Select` 自己的描边照 NanaUI 默认；
+/// 有焦点时底色不变（NanaUI 默认会加深一档）。
+fn select_recipe() -> SelectRecipe {
+    SelectRecipe {
+        field: FieldChrome {
+            focus_background_mix: SemanticColorMix::role(SemanticColorRole::Background),
+            ..FIELD
+        },
+        ..SelectRecipe::DEFAULT
     }
 }
 
@@ -186,9 +214,9 @@ fn dialog_recipe() -> DialogRecipe {
         header_divider: Some(SemanticColorRole::BorderSoft),
         footer_divider: Some(SemanticColorRole::BorderSoft),
         motion: DialogMotion {
-            scrim: DialogTransition::new(DIALOG_FADE_MS, STANDARD_EASE),
-            card_fade: DialogTransition::new(DIALOG_FADE_MS, STANDARD_EASE),
-            card_move: DialogTransition::new(DIALOG_MOVE_MS, tiers::easing(EasingRole::Emphasized)),
+            scrim: RecipeTransition::new(DIALOG_FADE_MS, STANDARD_EASE),
+            card_fade: RecipeTransition::new(DIALOG_FADE_MS, STANDARD_EASE),
+            card_move: RecipeTransition::new(DIALOG_MOVE_MS, tiers::easing(EasingRole::Emphasized)),
             enter_offset_y: DIALOG_ENTER_OFFSET,
             enter_scale: DIALOG_ENTER_SCALE,
         },
@@ -336,6 +364,30 @@ mod tests {
         assert_eq!(smooth.metrics().corner_shape, CornerShape::SQUIRCLE);
     }
 
+    /// 输入框和带搜索的下拉框有焦点时描强调色边，不用 NanaUI 默认的中性描边。
+    #[test]
+    fn focused_fields_take_the_accent_border() {
+        for theme in ["light", "dark"] {
+            let mut shell = ShellViewModel::default();
+            shell.settings.theme = theme.into();
+            let compiled = Appearance::from_shell(&shell, None)
+                .definition()
+                .compile()
+                .expect("主题能编译");
+            let recipes = compiled.recipes();
+            for (name, field) in [
+                ("输入框", recipes.input().field),
+                ("下拉框", recipes.select().field),
+            ] {
+                assert_eq!(
+                    field.focus_border,
+                    SemanticColorRole::FocusBorder,
+                    "{theme} {name}"
+                );
+            }
+        }
+    }
+
     /// 深浅两套都装得上，装进文档以后对话框配方和遮罩是上面写定的值；遮罩以外的效果令牌
     /// 照同模式的内置主题。
     #[test]
@@ -475,7 +527,7 @@ mod tests {
                         .filter(|id| {
                             world
                                 .node_style(*id)
-                                .is_some_and(|style| style.radius == Some(RadiusTier::Xxl))
+                                .is_some_and(|style| style.radius_tier() == Some(RadiusTier::Xxl))
                         })
                         .collect();
                     keys.extend(surfaces.iter().filter_map(|id| {
@@ -561,7 +613,7 @@ mod tests {
     fn hovered_scroll_areas_fade_in_the_overlay_thumb() {
         use crate::shell::view_harness::ShellHarness;
         use crate::shell::{ShellPage, ShellViewModel};
-        use nana_ui::runtime::ScrollbarBars;
+        use nana_ui::runtime::scene_contract::ScrollbarBars;
 
         let mut shell = ShellViewModel::for_page(ShellPage::Settings);
         shell.settings.theme = "dark".into();

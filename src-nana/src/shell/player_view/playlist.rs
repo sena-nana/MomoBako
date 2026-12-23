@@ -560,12 +560,12 @@ fn extension_mark(item: EntryItem, id: &str, head: Signal<PageHead>) -> AnyView 
 /// 方块按钮，宽高锁在 58。字和封面由 [`PreviewFaceWrite`] 写。
 fn preview_button() -> Button {
     let mut button = Button::new("");
-    button.style.background = Some(SemanticColorRole::Subtle);
-    button.style.foreground = Some(SemanticColorRole::Muted);
-    button.style.border = None;
-    button.style.radius = Some(RadiusTier::Xl);
-    button.style.control_height = None;
-    button.style.control_padding_x = None;
+    button.style.set_background(Some(SemanticColorRole::Subtle));
+    button.style.set_foreground(Some(SemanticColorRole::Muted));
+    button.style.set_border(None);
+    button.style.set_radius(Some(RadiusTier::Xl));
+    button.style.set_control_height(None);
+    button.style.set_control_padding_x(None);
     button.style.text_horizontal_alignment = TextHorizontalAlignment::Center;
     button.style.interaction.hovered.background = Some(SemanticColorRole::Hover);
     let layout = Arc::make_mut(&mut button.style.layout);
@@ -661,8 +661,12 @@ fn toolbar_button(
         .disabled(disabled);
     button.style.interaction.disabled = SemanticPaint::default();
     button.style.interaction.base.foreground_mix = ToolbarLook::new(kind, base, disabled).mix;
-    button.style.control_height = Some(ControlHeight::Exact(ControlSize::Medium));
-    button.style.control_padding_x = Some(ControlPadding::Standard);
+    button
+        .style
+        .set_control_height(Some(ControlHeight::Exact(ControlSize::Medium)));
+    button
+        .style
+        .set_control_padding_x(Some(ControlPadding::Standard));
     let layout = Arc::make_mut(&mut button.style.layout);
     layout.width = Some(LengthSpec::Shrink);
     layout.flex_grow = Some(0.0);

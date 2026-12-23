@@ -292,7 +292,7 @@ fn action(
     let mut glyph = IconButton::new(icon, untrack(label))
         .size(ControlSize::Small)
         .with_tooltip(untrack(label));
-    glyph.style.foreground = Some(look.foreground);
+    glyph.style.set_foreground(Some(look.foreground));
     let small = widget(glyph)
         .visible(move || state().is_some() && compact.get())
         .prop::<bool, fields::icon_button::disabled>(disabled)

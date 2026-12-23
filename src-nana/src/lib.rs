@@ -13,6 +13,7 @@ use nana_ui_platform::ApplicationPaths;
 
 mod app_icon;
 mod app_paths;
+mod component_type;
 mod dispatch;
 mod drag_out;
 pub(crate) mod frame_clock;
@@ -23,6 +24,7 @@ mod task_watch;
 pub(crate) mod tray;
 mod window_host;
 mod window_state;
+use component_type::component_type;
 use shell::{
     ShellMessage, ShellPage, ShellView, ShellViewModel, display_mode_path, last_repository_path,
     sidebar_prefs_path,

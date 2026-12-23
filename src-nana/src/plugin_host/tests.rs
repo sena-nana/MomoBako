@@ -36,11 +36,10 @@ impl Drop for PluginDir {
 /// 只列了两个插件的发布包 manifest。
 fn manifest() -> PackageManifest {
     PackageManifest::from_json(
-        br#"{"schema":"nana.package-manifest","schema_version":1,
+        br#"{"schema":"nana.package-manifest","schema_version":2,
         "application":{"id":"com.momobako.desktop","name":"MomoBako","version":"0.1.0","vendor":"Sena","build_id":null},
         "target":{"triple":"x86_64-pc-windows-msvc","platform":"windows"},"nana":{"version":"0"},
         "build":{"profile":"dist","debug_assertions_suspected":false},
-        "static_app_plan":{"status":"unavailable","reason":"r"},
         "distribution":{"backend":"portable","self_update":false},
         "layout":{"executable":"MomoBako.exe","runtime_bin":"runtime/bin","runtime_resources":"runtime/resources",
           "runtime_plugins":"runtime/plugins","runtime_tools":"runtime/tools",

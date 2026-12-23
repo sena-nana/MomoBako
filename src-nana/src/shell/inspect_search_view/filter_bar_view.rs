@@ -350,18 +350,23 @@ fn toggle_chip(
 ) -> AnyView {
     let current = value.clone();
     let toggled = value.clone();
-    widget(widgets::chip(label, swatch))
-        .prop::<bool, fields::chip::selected>(move || {
-            selected.with(|selected| selected_in(selected, list).contains(&current))
-        })
-        .key(format!("workspace-filter-{key}-{}", key_part(&value)))
-        .on_cx(move |_, _: &Activate, cx| {
-            cx.dispatch_program_all(message(InspectMessage::ToggleFilter {
-                key: list,
-                value: toggled.clone(),
-            }));
-        })
-        .into_any()
+    let chip = widget(widgets::chip(label, swatch));
+    let chip = if swatch.is_some() {
+        chip.inline_children(widgets::swatch_label(label))
+    } else {
+        chip
+    };
+    chip.prop::<bool, fields::chip::selected>(move || {
+        selected.with(|selected| selected_in(selected, list).contains(&current))
+    })
+    .key(format!("workspace-filter-{key}-{}", key_part(&value)))
+    .on_cx(move |_, _: &Activate, cx| {
+        cx.dispatch_program_all(message(InspectMessage::ToggleFilter {
+            key: list,
+            value: toggled.clone(),
+        }));
+    })
+    .into_any()
 }
 
 /// 某个筛选列表的已选值。
@@ -633,11 +638,11 @@ fn sort_direction_select(direction: Signal<SortDirection>) -> AnyView {
     let mut select = Select::new(Some(direction.get_untracked().value()))
         .options(options)
         .label("排序方向");
-    select.style.background = None;
-    select.style.border = None;
-    select.style.radius = None;
-    select.style.control_height = None;
-    select.style.control_padding_x = None;
+    select.style.set_background(None);
+    select.style.set_border(None);
+    select.style.set_radius(None);
+    select.style.set_control_height(None);
+    select.style.set_control_padding_x(None);
     select.style.interaction.hovered = Default::default();
     select.style.interaction.focused = Default::default();
     {

@@ -12,7 +12,7 @@
 
 use nana_ui::runtime::{
     AppContext, ComponentTypeId, DocumentId, Entity, ScrollOffset, ScrollView, StableNodeId,
-    TextSelection, UiWorld, component_descriptors,
+    TextSelection, UiWorld,
 };
 
 /// 卸载前记下的全部状态。
@@ -81,7 +81,10 @@ fn capture_scrolls(
 ) -> Vec<KeptScroll> {
     let world = context.world();
     world
-        .nodes_of_component(document, component_descriptors::SCROLL_VIEW.type_id)
+        .nodes_of_component(
+            document,
+            crate::component_type::<nana_ui::runtime::ScrollView>(),
+        )
         .filter_map(|id| {
             let offset = world.scroll_offset(id)?;
             if offset.x == 0.0 && offset.y == 0.0 {

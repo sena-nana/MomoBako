@@ -4,7 +4,7 @@
 //! 按钮，或标题栏搜索框），两种做法关掉的是同一层。控件自己处理掉的 Escape（下拉框收起选项）
 //! 不再关别的层。最后一个用例是新做法的行为：焦点不在按钮或输入框上时也照样关。
 
-use nana_ui::runtime::{Entity, Select, StableNodeId, component_descriptors};
+use nana_ui::runtime::{Entity, Select, StableNodeId};
 
 use crate::shell::view_harness::ShellHarness;
 use crate::shell::{AdminMessage, GapMessage, ShellMessage, ShellViewModel, SidebarMessage};
@@ -172,7 +172,7 @@ fn escape_consumed_by_a_select_leaves_the_popover_open() {
     let document = &mut harness.window.document;
     document
         .context_mut()
-        .update_component(entity, |select, _| select.opened = true)
+        .update_component(entity, |select, _| select.menu.opened = true)
         .expect("展开下拉框");
     harness.flush();
     assert!(
@@ -182,7 +182,7 @@ fn escape_consumed_by_a_select_leaves_the_popover_open() {
     let opened = harness
         .document()
         .context()
-        .read(entity, |select| select.opened)
+        .read(entity, |select| select.menu.opened)
         .expect("下拉框");
     assert!(!opened, "Escape 应该收起下拉框的选项");
     assert!(harness.model.admin.popover_open, "任务弹层不该跟着关");
@@ -222,9 +222,9 @@ fn first_select(harness: &ShellHarness) -> StableNodeId {
         .document_order(document.document())
         .into_iter()
         .find(|id| {
-            world
-                .component_type(*id)
-                .is_some_and(|kind| kind.as_str() == component_descriptors::SELECT.type_id)
+            world.component_type(*id).is_some_and(|kind| {
+                kind.as_str() == crate::component_type::<nana_ui::runtime::Select>()
+            })
         })
         .expect("场景里有下拉框")
 }

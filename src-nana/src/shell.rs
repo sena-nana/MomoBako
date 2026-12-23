@@ -20,6 +20,7 @@ mod admin_fields;
 mod command_palette;
 pub(crate) mod commands;
 mod entry_actions;
+mod focus_ring;
 mod inspect_shortcuts;
 mod palette;
 mod pointer_gesture;

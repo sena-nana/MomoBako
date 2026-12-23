@@ -177,7 +177,7 @@ pub(super) fn repo_select(view: &OfficeConvertView) -> AnyView {
         let layout = Arc::make_mut(&mut select.style.layout);
         layout.width = Some(LengthSpec::Fill);
         layout.min_width = Some(LengthSpec::Px(0.0));
-        style::control_height(layout, ControlSize::Medium, true);
+        style::select_height(layout, ControlSize::Medium);
         layout.flex_grow = Some(1.0);
         layout.flex_shrink = Some(1.0);
     }

@@ -35,19 +35,19 @@ fn authored_fields(style: &NodeStyle) -> Vec<Field> {
     let layout: &LayoutStyle = &style.layout;
     let theme = &layout.theme;
     let some = |expr: &Option<ThemeExpr>| expr.is_some();
-    let padding_x = style.padding_step.is_some()
-        || style.control_padding_x.is_some()
-        || style.surface_padding.is_some()
+    let padding_x = style.padding_step_value().is_some()
+        || style.control_padding_x_step().is_some()
+        || style.surface_padding_step().is_some()
         || some(&theme.padding);
-    let padding_y = style.padding_step.is_some()
-        || style.control_padding_y.is_some()
-        || style.surface_padding.is_some()
+    let padding_y = style.padding_step_value().is_some()
+        || style.control_padding_y_step().is_some()
+        || style.surface_padding_step().is_some()
         || some(&theme.padding);
-    let corner = style.radius.is_some()
-        || style.corner_radii.is_some()
-        || style.shape.is_some()
+    let corner = style.radius_tier().is_some()
+        || style.corner_radii_tiers().is_some()
+        || style.shape_role().is_some()
         || some(&theme.border_radius);
-    let gap = style.gap_step.is_some() || some(&theme.gap);
+    let gap = style.gap_step_value().is_some() || some(&theme.gap);
     let border = some(&theme.border_width);
     let mut fields = Vec::new();
     let mut push = |name, value: Option<f32>, backed: bool| {
@@ -145,8 +145,8 @@ fn authored_fields(style: &NodeStyle) -> Vec<Field> {
 }
 
 /// NanaUI 组件自己写的、壳层管不到的数值：组件类型（如 `nana.card`）或元素标签（如 `segmented-option`），
-/// 字段，允许的数值，再按需加形状、边色限定，最后是 NanaUI 源码里写这个数的地方（路径相对
-/// `crates/nana-ui-runtime/src`）。壳层自己写的样式一条都不收：调用方传进 NanaUI 构造函数的数也算壳层的。
+/// 字段，允许的数值，再按需加形状、边色限定，最后是 NanaUI 源码里写这个数的地方（`selection.rs` 在
+/// `crates/nana-ui-runtime/src`，`title_bar.rs` 在 `crates/nana-ui-shell/src/shell`，`range.rs` 在 `crates/nana-ui-widgets/src`）。壳层自己写的样式一条都不收：调用方传进 NanaUI 构造函数的数也算壳层的。
 struct NanaDefault {
     node: &'static str,
     fields: &'static [&'static str],
@@ -200,25 +200,25 @@ const NANA_DEFAULTS: &[NanaDefault] = &[
         "segmented-option",
         PADDING_X,
         &[10.0, 12.0],
-        "selection.rs:1066 分段选项的左右内边距按装上的度量算成像素（控件内边距档加 Xxs）",
+        "selection.rs:1683 分段选项的左右内边距按装上的度量算成像素（控件内边距档加 Xxs）",
     ),
     NanaDefault::new(
         "segmented-option",
-        &["border_radius"],
+        &["border_radius", "border_radii"],
         &[3.0],
-        "selection.rs:1035 分段选项的圆角按轨道圆角减去轨道内边距算成像素",
+        "selection.rs:1608 分段选项的圆角按轨道圆角减去轨道内边距算成像素，首尾两项再按边写成四角",
     ),
     NanaDefault::new(
         "app-title-bar-controls",
         PADDING_X,
         &[6.0],
-        "shell.rs:708 窗口按钮组左右写 `WINDOW_CONTROL_PADDING` 6.0",
+        "title_bar.rs:743 窗口按钮组左右写 `WINDOW_CONTROL_PADDING` 6.0",
     ),
     NanaDefault::new(
         "app-title-bar-controls",
         &["gap"],
         &[2.0],
-        "shell.rs:695 窗口按钮之间写 `WINDOW_CONTROL_GAP` 2.0",
+        "title_bar.rs:730 窗口按钮之间写 `WINDOW_CONTROL_GAP` 2.0",
     ),
 ];
 
@@ -393,14 +393,14 @@ const NANA_CONTROL_SIZES: &[NanaDefault] = &[
         "nana.icon-button",
         &["width", "height"],
         &[28.0],
-        "shell.rs:2331 标题栏窗口按钮的盒子按 nana-ui-core geometry.rs 的 `WINDOW_CONTROL_WIDTH` 28 排",
+        "title_bar.rs:1326 标题栏窗口按钮的盒子按 nana-ui-core geometry.rs 的 `WINDOW_CONTROL_WIDTH` 28 排",
     )
     .unkeyed(),
     NanaDefault::new(
         "nana.range-field",
         &["min_height"],
         &[28.0],
-        "view_components.rs:7909 RangeField 把控件档、行盒和滑块里最高的一个按装上的度量算成像素写进最小高",
+        "range.rs:908 RangeField 把控件档、行盒和滑块里最高的一个按装上的度量算成像素写进最小高",
     ),
 ];
 
@@ -420,8 +420,8 @@ fn control_tiers() -> [f32; 4] {
 fn unbacked_control_sizes(style: &NodeStyle, tiers: &[f32]) -> Vec<Field> {
     let layout: &LayoutStyle = &style.layout;
     let theme = &layout.theme;
-    let height = style.control_height.is_some();
-    let square = style.square.is_some();
+    let height = style.control_height_step().is_some();
+    let square = style.square_size().is_some();
     [
         ("width", layout.width, theme.width.is_some()),
         ("height", layout.height, theme.height.is_some() || height),

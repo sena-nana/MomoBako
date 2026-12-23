@@ -16,14 +16,15 @@ use nana_ui::icons_tabler::{
     LOADER_2, LOGS, PLAYER_PLAY, PLUS, PUZZLE, REFRESH, SETTINGS, TAG, TRASH,
 };
 use nana_ui::runtime::view::{
-    AnyView, El, IntoView, Item, Signal, Store, StoreList, StorePath, callout, each, fields,
-    progress, spinner, widget,
+    AnyView, El, IntoView, Item, SidebarFrameElExt, Signal, Store, StoreList, StorePath, callout,
+    each, fields, progress, spinner, widget,
 };
 use nana_ui::runtime::{
     Activate, AlignSpec, IconButton, LengthSpec, ListItem, PointerHoverChanged, RadiusTier,
     SemanticColorRole, SidebarFrame, Stack, StatusTone,
 };
-use nana_ui::{ButtonKind, ControlSize, Icon};
+use nana_ui::{ButtonKind, Icon};
+use nana_ui_core::{ControlSize, SpacingRole, SpacingStep, SquareSize, TextWeight};
 
 use super::SidebarMessage;
 use super::hot::HotSignals;
@@ -54,7 +55,6 @@ pub(crate) use tree::folder_row_key;
 use crate::theme_map::tiers::text_line_px;
 use crate::theme_map::tiers::{self, Edge, Height, Square};
 use nana_ui::runtime::view::css;
-use nana_ui_core::{SpacingRole, SpacingStep, SquareSize, TextWeight};
 use parts::{
     FooterLook, NavLook, PlayBase, bound_hint, footer_button, footer_popover, group_header,
     group_title, nav_row, tree_action, tree_action_titled,
@@ -111,7 +111,7 @@ fn sidebar_switcher(signals: &SidebarSignals) -> AnyView {
         crate::theme_map::tiers::border_side(layout, Edge::Bottom, 1);
     });
     let mut top_style = top.node_style();
-    top_style.border = Some(SemanticColorRole::BorderSoft);
+    top_style.set_border(Some(SemanticColorRole::BorderSoft));
     widget(top.style(top_style))
         .children((widget(Stack::column(0.0).with_layout(|layout| {
             tiers::padding(layout, &Edge::X, SpacingStep::Xxs);
@@ -496,7 +496,7 @@ fn playlist_title(state: Signal<PlaylistGroup>) -> AnyView {
         layout.width = Some(LengthSpec::Shrink);
         layout.flex_grow = Some(0.0);
     }
-    style.foreground = Some(SemanticColorRole::Faint);
+    style.set_foreground(Some(SemanticColorRole::Faint));
     style.interaction.hovered.foreground = Some(SemanticColorRole::Faint);
     style.interaction.pressed.foreground = Some(SemanticColorRole::Faint);
     widget(ListItem::new(playlist_toggle_label(initial.expanded)).style(style))

@@ -2,7 +2,7 @@
 //! 文件服务忙这些相关变化只改绑定的字段或变了的那一行；点外面只发一条关闭消息。浮层层常驻在
 //! AppShell 的 overlay 槽位里，有块时挡点击、空了放开，增删块不用重新装配。
 
-use nana_ui::runtime::{AppShell, Entity, Popover, StableNodeId, component_descriptors};
+use nana_ui::runtime::{AppShell, Entity, Popover, StableNodeId};
 
 use super::OverlayKey;
 use crate::backend::services::repository::TaskProgressSnapshot;
@@ -75,9 +75,9 @@ pub(super) fn shell_and_layer(harness: &ShellHarness) -> (StableNodeId, StableNo
         .document_order(document.document())
         .into_iter()
         .find(|id| {
-            world
-                .component_type(*id)
-                .is_some_and(|kind| kind.as_str() == component_descriptors::APP_SHELL.type_id)
+            world.component_type(*id).is_some_and(|kind| {
+                kind.as_str() == crate::component_type::<nana_ui::runtime::AppShell>()
+            })
         })
         .expect("文档里有 AppShell");
     let layer = document

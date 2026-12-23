@@ -59,11 +59,10 @@ fn scale(factor: f32) -> nana_ui_core::PaintTransform {
 fn active_filter(mode: ThemeAppearance) -> ColorFilter {
     ColorFilter {
         drop_shadow: Some(FilterDropShadow {
-            paint_color: None,
             offset_x: SHADOW_X,
             offset_y: SHADOW_Y,
             blur_radius: SHADOW_BLUR,
-            color: accent_shadow(mode),
+            color: nana_ui_core::PaintColor::srgb(accent_shadow(mode)),
         }),
         ..ColorFilter::default()
     }
@@ -101,12 +100,12 @@ mod tests {
                 "{theme} 的偏移和模糊"
             );
             assert_eq!(
-                shadow.color,
+                shadow.color.to_srgb(),
                 expected_accent(mode),
                 "{theme} 应是强调色的 16%"
             );
             assert_eq!(
-                shadow.color,
+                shadow.color.to_srgb(),
                 accent_shadow(mode),
                 "{theme} 的投影色跟舞台记下的主题"
             );
@@ -166,7 +165,7 @@ mod tests {
     fn plain_shadow(harness: &ShellHarness, key: &str) -> bool {
         let style = node_style(harness, key);
         let paint = &style.layout.paint;
-        paint.box_shadows.is_empty() && paint.text_shadow.is_none() && paint.text_shadows.is_empty()
+        paint.box_shadows.is_empty() && paint.text_shadows.is_empty()
     }
 
     fn node_style(harness: &ShellHarness, key: &str) -> nana_ui::runtime::NodeStyle {

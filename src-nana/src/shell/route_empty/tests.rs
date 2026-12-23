@@ -40,7 +40,7 @@ fn panel_paint(harness: &ShellHarness) -> (Option<SemanticColorRole>, Option<Sem
         .node_style(panel)
         .expect("面板样式")
         .clone();
-    (style.background, style.border)
+    (style.background_role(), style.border_role())
 }
 
 #[test]

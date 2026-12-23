@@ -442,12 +442,14 @@ fn offsets_moved(
 
 /// 文档里每个滚动区的路径和像素偏移。无效偏移记一笔并跳过，不拿它去关菜单。
 fn scroll_offsets(document: &nana_ui::runtime::RuntimeDocument) -> BTreeMap<String, (i32, i32)> {
-    use nana_ui::runtime::component_descriptors;
     let document_id = document.document();
     let ids = document
         .context()
         .world()
-        .nodes_of_component(document_id, component_descriptors::SCROLL_VIEW.type_id)
+        .nodes_of_component(
+            document_id,
+            crate::component_type::<nana_ui::runtime::ScrollView>(),
+        )
         .collect::<Vec<_>>();
     let context = document.context();
     let mut offsets = BTreeMap::new();
@@ -608,6 +610,8 @@ impl FieldWrite<ActionMenuItem, bool> for KeepOpen {
 }
 
 /// 一行：写原因的小字、菜单项，或者带子菜单的分组。分组那一格报告指针和焦点的进出，子菜单挂在它右边。
+/// 分组那一格不能定位：NanaUI 把菜单的行放在一个裁剪溢出的滚动区里，子菜单要以菜单本身为包含块
+/// 才不被它裁掉、照样能点（见 [`submenu`]）。
 fn slot(view: Signal<MenuView>, row: MenuRow, chrome: MenuChrome) -> AnyView {
     let key = format!("{}-menu-{}", chrome.prefix, row.entry.id);
     if row.entry.note {
@@ -623,9 +627,7 @@ fn slot(view: Signal<MenuView>, row: MenuRow, chrome: MenuChrome) -> AnyView {
         );
         return item(view, row.entry, true, chrome).key(key).into_any();
     };
-    let frame = Stack::column(0.0)
-        .width(LengthSpec::Fill)
-        .with_layout(|layout| layout.position = PositionSpec::Relative);
+    let frame = Stack::column(0.0).width(LengthSpec::Fill);
     let (pointer, focus) = (row.entry.id.clone(), row.entry.id.clone());
     let sub = submenu(view, &row.entry, chrome);
     widget(frame)
@@ -645,6 +647,9 @@ fn slot(view: Signal<MenuView>, row: MenuRow, chrome: MenuChrome) -> AnyView {
 
 /// 分组的子菜单：贴在这一行右边 `Xs` 档（默认 4px），顶边和这一行齐。中间这一段也算在子菜单里，
 /// 指针从分组移过去不会中途离开。分组禁用时不展开。
+///
+/// 外面一层是没有大小的挂点：横向取菜单内沿的右边，纵向不写偏移、留在分组那一行的顶边。它的包含块是
+/// 菜单，中间隔着的滚动区不裁它。菜单内沿比行的右边多一个面板内边距，里面那层往左、往上各让回来。
 fn submenu(view: Signal<MenuView>, entry: &MenuEntry, chrome: MenuChrome) -> AnyView {
     let id = entry.id.clone();
     let rows = entry
@@ -666,23 +671,30 @@ fn submenu(view: Signal<MenuView>, entry: &MenuEntry, chrome: MenuChrome) -> Any
         });
     let bridge = Stack::column(0.0).hittable().with_layout(|layout| {
         layout.position = PositionSpec::Absolute;
-        // 往上提一个菜单面板内边距，子菜单第一项和分组那一行齐。
-        layout.offset_top = Some(LengthSpec::Px(-tiers::space_px(SpacingStep::Xs)));
-        layout.theme.offset_top =
-            Some(ThemeExpr::from(ThemeToken::MenuSurfacePadding).scaled(-1.0));
-        layout.offset_left = Some(LengthSpec::Percent(100.0));
+        // 往上提一个菜单面板内边距，子菜单第一项和分组那一行齐；往左一个，左边贴着分组那一行。
+        let inset = Some(LengthSpec::Px(-tiers::space_px(SpacingStep::Xs)));
+        layout.offset_top = inset;
+        layout.offset_left = inset;
+        let inset = Some(ThemeExpr::from(ThemeToken::MenuSurfacePadding).scaled(-1.0));
+        layout.theme.offset_top = inset.clone();
+        layout.theme.offset_left = inset;
         layout.width = Some(LengthSpec::Shrink);
         tiers::padding(layout, &[Edge::Left], SUBMENU_GAP);
+    });
+    let mount = Stack::column(0.0).with_layout(|layout| {
+        layout.position = PositionSpec::Absolute;
+        layout.offset_left = Some(LengthSpec::Percent(100.0));
+        layout.width = Some(LengthSpec::Shrink);
         layout.z_index = Some(1);
     });
-    widget(bridge)
+    widget(mount)
         .visible(move || {
             view.with(|view| {
                 view.expanded.as_deref() == Some(id.as_str())
                     && view.find(&id).is_some_and(|entry| !entry.disabled)
             })
         })
-        .children((widget(panel).children(rows),))
+        .children((widget(bridge).children((widget(panel).children(rows),)),))
         .key(format!("{}-menu-sub-{}", chrome.prefix, entry.id))
         .into_any()
 }

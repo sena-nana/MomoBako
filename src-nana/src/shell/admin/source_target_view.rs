@@ -77,10 +77,16 @@ fn candidate_card(candidate: &TargetCandidate) -> AnyView {
         tiers::padding(layout, &Edge::ALL, SpacingStep::Xl);
         tiers::border(layout, 1);
     }
-    style.radius = Some(RadiusTier::Lg);
-    style.background = Some(SemanticColorRole::Background);
-    style.border = Some(SemanticColorRole::BorderSoft);
-    style.foreground = Some(SemanticColorRole::Text);
+    style.set_radius(Some(RadiusTier::Lg));
+    style.painter = Some(
+        crate::shell::focus_ring::ItemFocusRing {
+            radius: RadiusTier::Lg,
+        }
+        .into(),
+    );
+    style.set_background(Some(SemanticColorRole::Background));
+    style.set_border(Some(SemanticColorRole::BorderSoft));
+    style.set_foreground(Some(SemanticColorRole::Text));
     style.interaction.hovered = SemanticPaint {
         background: Some(SemanticColorRole::Hover),
         border: Some(SemanticColorRole::Accent),

@@ -457,9 +457,9 @@ fn queue_action(label: &str, disabled: bool) -> Button {
         .kind(ButtonKind::Ghost)
         .disabled(disabled);
     let mut style = button.style.clone();
-    style.control_height = Some(ControlHeight::Exact(ControlSize::Small));
-    style.control_padding_x = Some(ControlPadding::Compact);
-    style.control_padding_y = None;
+    style.set_control_height(Some(ControlHeight::Exact(ControlSize::Small)));
+    style.set_control_padding_x(Some(ControlPadding::Compact));
+    style.set_control_padding_y(None);
     let layout = std::sync::Arc::make_mut(&mut style.layout);
     tiers::control_height(layout, ControlSize::Small, true);
     tiers::control_padding_x(layout, ControlPadding::Compact);

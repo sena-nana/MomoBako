@@ -3,9 +3,7 @@
 //! 这两件事都要等布局：每帧刷新以后看请求序号有没有变。目标行还没建出来（虚拟列表）时先把列表滚到
 //! 它的位置，下一帧建好了再聚焦；试过几帧还找不到就作罢。
 
-use nana_ui::runtime::{
-    Entity, RuntimeDocument, ScrollOffset, ScrollView, StableNodeId, component_descriptors,
-};
+use nana_ui::runtime::{Entity, RuntimeDocument, ScrollOffset, ScrollView, StableNodeId};
 
 use super::ShellViewModel;
 
@@ -81,7 +79,7 @@ fn focus_search(document: &mut RuntimeDocument) -> bool {
         .world()
         .nodes_of_component(
             document.document(),
-            component_descriptors::TEXT_INPUT.type_id,
+            crate::component_type::<nana_ui::runtime::TextInput>(),
         )
         .find(|id| {
             context

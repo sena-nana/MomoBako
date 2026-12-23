@@ -127,7 +127,9 @@ fn page_button(label: &str, disabled: bool) -> Button {
         .disabled(disabled);
     button.style.interaction.disabled =
         crate::theme_map::disabled_paint(SemanticColorRole::Text, SemanticColorRole::Background);
-    button.style.control_height = Some(ControlHeight::Exact(ControlSize::Medium));
+    button
+        .style
+        .set_control_height(Some(ControlHeight::Exact(ControlSize::Medium)));
     let layout = std::sync::Arc::make_mut(&mut button.style.layout);
     tiers::control_height(layout, ControlSize::Medium, true);
     tiers::control_padding_x(layout, nana_ui_core::ControlPadding::Standard);
