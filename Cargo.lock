@@ -1074,9 +1074,9 @@ checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
 name = "cookie"
-version = "0.18.2"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a373e3602691c3cdea496d2f0ee5935151e6168fe87739483c463db1b2f2f87"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "percent-encoding",
  "time",
@@ -3504,7 +3504,7 @@ dependencies = [
 [[package]]
 name = "mutsuki-plugin-api"
 version = "0.1.0"
-source = "git+https://github.com/sena-nana/Mutsuki.git?rev=e8b86a14e2433461525d2a052b499fde488102a9#e8b86a14e2433461525d2a052b499fde488102a9"
+source = "git+https://github.com/sena-nana/Mutsuki.git?rev=3effdec3c2114198758b9c0c7619efc151a71b56#3effdec3c2114198758b9c0c7619efc151a71b56"
 dependencies = [
  "mutsuki-runtime-contracts",
  "mutsuki-runtime-wire",
@@ -3515,7 +3515,7 @@ dependencies = [
 [[package]]
 name = "mutsuki-plugin-host"
 version = "0.1.0"
-source = "git+https://github.com/sena-nana/Mutsuki.git?rev=e8b86a14e2433461525d2a052b499fde488102a9#e8b86a14e2433461525d2a052b499fde488102a9"
+source = "git+https://github.com/sena-nana/Mutsuki.git?rev=3effdec3c2114198758b9c0c7619efc151a71b56#3effdec3c2114198758b9c0c7619efc151a71b56"
 dependencies = [
  "libloading 0.9.0",
  "mutsuki-plugin-api",
@@ -3527,7 +3527,7 @@ dependencies = [
 [[package]]
 name = "mutsuki-runtime-contracts"
 version = "0.1.0"
-source = "git+https://github.com/sena-nana/Mutsuki.git?rev=e8b86a14e2433461525d2a052b499fde488102a9#e8b86a14e2433461525d2a052b499fde488102a9"
+source = "git+https://github.com/sena-nana/Mutsuki.git?rev=3effdec3c2114198758b9c0c7619efc151a71b56#3effdec3c2114198758b9c0c7619efc151a71b56"
 dependencies = [
  "serde",
  "serde_json",
@@ -3536,7 +3536,7 @@ dependencies = [
 [[package]]
 name = "mutsuki-runtime-core"
 version = "0.1.0"
-source = "git+https://github.com/sena-nana/Mutsuki.git?rev=e8b86a14e2433461525d2a052b499fde488102a9#e8b86a14e2433461525d2a052b499fde488102a9"
+source = "git+https://github.com/sena-nana/Mutsuki.git?rev=3effdec3c2114198758b9c0c7619efc151a71b56#3effdec3c2114198758b9c0c7619efc151a71b56"
 dependencies = [
  "mutsuki-runtime-contracts",
  "serde_json",
@@ -3546,7 +3546,7 @@ dependencies = [
 [[package]]
 name = "mutsuki-runtime-sdk"
 version = "0.1.0"
-source = "git+https://github.com/sena-nana/Mutsuki.git?rev=e8b86a14e2433461525d2a052b499fde488102a9#e8b86a14e2433461525d2a052b499fde488102a9"
+source = "git+https://github.com/sena-nana/Mutsuki.git?rev=3effdec3c2114198758b9c0c7619efc151a71b56#3effdec3c2114198758b9c0c7619efc151a71b56"
 dependencies = [
  "mutsuki-plugin-api",
  "mutsuki-runtime-contracts",
@@ -3560,7 +3560,7 @@ dependencies = [
 [[package]]
 name = "mutsuki-runtime-sdk-macros"
 version = "0.1.0"
-source = "git+https://github.com/sena-nana/Mutsuki.git?rev=e8b86a14e2433461525d2a052b499fde488102a9#e8b86a14e2433461525d2a052b499fde488102a9"
+source = "git+https://github.com/sena-nana/Mutsuki.git?rev=3effdec3c2114198758b9c0c7619efc151a71b56#3effdec3c2114198758b9c0c7619efc151a71b56"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3570,7 +3570,7 @@ dependencies = [
 [[package]]
 name = "mutsuki-runtime-wire"
 version = "0.1.0"
-source = "git+https://github.com/sena-nana/Mutsuki.git?rev=e8b86a14e2433461525d2a052b499fde488102a9#e8b86a14e2433461525d2a052b499fde488102a9"
+source = "git+https://github.com/sena-nana/Mutsuki.git?rev=3effdec3c2114198758b9c0c7619efc151a71b56#3effdec3c2114198758b9c0c7619efc151a71b56"
 dependencies = [
  "mutsuki-runtime-contracts",
  "rmp-serde",
@@ -5726,9 +5726,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.43"
+version = "0.23.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0283386ce02abc0151e1761d08802dfe86c173b0b494af5cbc086574e453da06"
+checksum = "0d41d731c7d2f962d1ccc364cec258de3c0e93b38c2fb3ba97ac74513048d634"
 dependencies = [
  "log",
  "once_cell",
@@ -5751,9 +5751,9 @@ dependencies = [
 
 [[package]]
 name = "rustls-webpki"
-version = "0.103.13"
+version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c429a8649f110dddef65e2a5ad240f747e85f7758a6bccc7e5777bd33f756e"
+checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
  "ring",
  "rustls-pki-types",
@@ -6411,7 +6411,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.59.0",

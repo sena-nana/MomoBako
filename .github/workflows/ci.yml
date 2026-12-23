@@ -158,3 +158,18 @@ jobs:
 
       - name: Build docs
         run: corepack yarn docs:build
+
+  check-git-deps:
+    name: Check git dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js and Yarn
+        uses: sena-nana/LiliaUI/.github/actions/setup-node-yarn@8cdf9fce6f86b903a475ac852bce0627f237baf5
+
+      - name: Check pinned commits are reachable upstream
+        run: corepack yarn deps:check-git

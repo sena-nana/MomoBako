@@ -15,8 +15,8 @@ use nana_ui::runtime::view::{
 use nana_ui::runtime::{
     Activate, AlignSpec, AnimatableProperty, IconButton, IconGlyph, InteractionStyle, LengthSpec,
     NodeStyle, Popover, PopoverAlignment, PopoverPlacement, PopoverToggled, RadiusTier,
-    SemanticColorRole, SemanticPaint, SidebarRow, SidebarRowIcon, SidebarRowState, Stack, Text,
-    ViewContext,
+    RovingFocusGroup, SemanticColorRole, SemanticPaint, SidebarRow, SidebarRowIcon,
+    SidebarRowState, Stack, Text, ViewContext,
 };
 use nana_ui::{ControlSize, Icon};
 
@@ -271,7 +271,7 @@ impl FieldWrite<SidebarRow, SidebarRowState> for RowState {
 /// `title` 可以是一段文字，也可以是播放集那样可点的标题按钮。
 pub(crate) fn group_header(title: AnyView, tools: Vec<AnyView>, key: &'static str) -> AnyView {
     let tools = (!tools.is_empty()).then(|| {
-        widget(
+        side_controls(
             Stack::row(0.0)
                 .gap_step(SpacingRole::IconTools)
                 .align(AlignSpec::Center),
@@ -292,6 +292,11 @@ pub(crate) fn group_header(title: AnyView, tools: Vec<AnyView>, key: &'static st
     .children((title, widget(Stack::spacer()), tools))
     .key(key)
     .into_any()
+}
+
+/// 行和标题旁边的小按钮：自成一个横向的方向键分组，左右键在里面走，侧栏的上下键不停在这里。
+pub(super) fn side_controls(row: Stack) -> El<Stack, ()> {
+    widget(row).roving_focus(RovingFocusGroup::horizontal())
 }
 
 /// 分组标题文字：11px、700、`--text-faint`、字距 0.4px。

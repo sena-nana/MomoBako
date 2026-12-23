@@ -106,6 +106,7 @@ cargo run -p momobako-nana                   # 原生窗口
 | `cargo test -p momobako-nana --test live_visual`、`--test live_surfaces` | 实况视图的布局、点击和输入 |
 | `NANA_SCENES=… NANA_SIZES=… NANA_THEMES=… cargo test -p momobako-nana --test scene_shots -- --nocapture` | 按场景名出截图和节点清单，场景定义在 `src-nana/src/shell/acceptance*.rs` |
 | `cargo check -p momobako-backend -p momobako-nana --all-targets --locked` | 共享领域边界和原生界面的编译，`yarn verify` 的最后一步 |
+| `yarn deps:check-git` | `Cargo.lock` 里的 Git 依赖提交都在上游默认分支上；例外登记在 `scripts/check-git-deps.ts`。要联网，CI 单独跑 |
 | `yarn test:backend` | `momobako-backend` 单测，等于 `cargo test -p momobako-backend --locked`，不在 `yarn verify` 里 |
 | `cargo test -p momobako_source_netease_cloud_music`、`-p momobako_mutsuki_plugin_sdk` | 网易云来源插件（下载落盘不覆盖、暂存目录、错误原因）和插件 SDK（调用结果带回插件日志）；插件都是根 workspace 成员，用根目录的 `Cargo.lock` |
 | `yarn verify` | Node 脚本类型检查、vitest（工具链、打包、文档和插件清单）和上面的 `cargo check`，不跑 `momobako-nana` 的测试 |
