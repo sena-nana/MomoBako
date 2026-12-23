@@ -42,6 +42,9 @@ impl ShellViewModel {
         {
             self.leave_settings_page();
             self.sync_category_rows();
+            if id == ShortcutId::Continue {
+                self.reload_continue();
+            }
         }
     }
 

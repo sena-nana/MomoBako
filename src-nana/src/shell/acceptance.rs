@@ -60,6 +60,7 @@ use files_scenes::PAGE_PDF;
 
 mod admin_scenes;
 mod base_scene;
+pub(super) mod continue_scenes;
 mod files_scenes;
 mod player_scenes;
 mod plugin_fixtures;
@@ -79,6 +80,7 @@ pub fn gap_models() -> Vec<(&'static str, ShellViewModel)> {
     scenes.extend(admin_scenes::models());
     scenes.extend(search_scenes::models());
     scenes.extend(source_scenes::models());
+    scenes.extend(continue_scenes::models());
     #[cfg(test)]
     super::files_view::reset_row_click_state();
     scenes

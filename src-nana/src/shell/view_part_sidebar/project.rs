@@ -49,8 +49,8 @@ pub(crate) struct HeadView {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NavView {
     pub locked: bool,
-    /// 五个快捷方式的计数和当前态，顺序是全部、未分类、未标签、最近使用、回收站。
-    pub shortcuts: [(usize, bool); 5],
+    /// 六个快捷方式的计数和当前态，顺序是全部、未分类、未标签、最近使用、继续、回收站。
+    pub shortcuts: [(usize, bool); 6],
     /// 仓库动作数，0 时不显示动作分组。
     pub actions: usize,
     pub actions_active: bool,
@@ -207,6 +207,7 @@ impl SidebarView {
                         files && category == LibraryCategory::Untagged,
                     ),
                     (counts.recent, files && category == LibraryCategory::Recent),
+                    (model.continues.count(), panel == WorkspacePanel::Continue),
                     (counts.trash, panel == WorkspacePanel::Trash),
                 ],
                 actions: model.admin.actions.len(),

@@ -294,7 +294,7 @@ fn work_queue(model: &ShellViewModel) -> Option<(String, Vec<QueueLine>)> {
             let title = Some(entry_text(&row.metadata, "trackTitle"))
                 .filter(|text| !text.is_empty())
                 .unwrap_or_else(|| row.name.clone());
-            let status = Some(entry_text(&row.metadata, "listeningStatus"))
+            let status = Some(super::playback_progress::listening_status(&row.metadata))
                 .filter(|text| !text.is_empty())
                 .unwrap_or_else(|| "unlistened".into());
             QueueLine {

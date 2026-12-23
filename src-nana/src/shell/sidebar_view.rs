@@ -60,12 +60,13 @@ use parts::{
     group_title, nav_row, tree_action, tree_action_titled,
 };
 
-/// 五个快捷方式，顺序也是 [`NavView::shortcuts`] 的顺序。
-const SHORTCUTS: [ShortcutId; 5] = [
+/// 六个快捷方式，顺序也是 [`NavView::shortcuts`] 的顺序。
+const SHORTCUTS: [ShortcutId; 6] = [
     ShortcutId::All,
     ShortcutId::Uncategorized,
     ShortcutId::Untagged,
     ShortcutId::Recent,
+    ShortcutId::Continue,
     ShortcutId::Trash,
 ];
 
@@ -291,7 +292,7 @@ fn state_margin(layout: &mut nana_ui_core::LayoutStyle) {
     tiers::margin(layout, &Edge::Y, SpacingStep::Xxs);
 }
 
-/// 五个快捷方式，无标题。当前项 `--accent-soft` 底、强调色，缺失仓库时整组禁用。
+/// 六个快捷方式，无标题。「继续」没有未完成的条目时不写 0。当前项 `--accent-soft` 底、强调色，缺失仓库时整组禁用。
 fn shortcut_group(nav: Signal<NavView>) -> AnyView {
     let rows = SHORTCUTS
         .into_iter()
@@ -303,7 +304,7 @@ fn shortcut_group(nav: Signal<NavView>) -> AnyView {
                     NavLook {
                         active,
                         disabled: nav.locked,
-                        count: Some(count),
+                        count: Some(count).filter(|count| id != ShortcutId::Continue || *count > 0),
                     }
                 })
             };
@@ -324,13 +325,14 @@ fn shortcut_group(nav: Signal<NavView>) -> AnyView {
         .into_any()
 }
 
-/// 快捷方式图标（lucide）：archive、folder-tree、tag、clock-3、trash-2。
+/// 快捷方式图标（lucide）：archive、folder-tree、tag、clock-3、step-forward、trash-2。
 fn shortcut_icon(id: ShortcutId) -> Icon {
     match id {
         ShortcutId::All => ARCHIVE,
         ShortcutId::Uncategorized => LIST_TREE,
         ShortcutId::Untagged => TAG,
         ShortcutId::Recent => CLOCK_HOUR_3,
+        ShortcutId::Continue => super::player_view::icons::STEP_FORWARD,
         ShortcutId::Trash => TRASH,
     }
 }
@@ -341,6 +343,7 @@ fn shortcut_key(id: ShortcutId) -> &'static str {
         ShortcutId::Uncategorized => "uncategorized",
         ShortcutId::Untagged => "untagged",
         ShortcutId::Recent => "recent",
+        ShortcutId::Continue => "continue",
         ShortcutId::Trash => "trash",
     }
 }

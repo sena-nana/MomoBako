@@ -47,6 +47,7 @@ pub(crate) enum Command {
     GoUncategorized,
     GoUntagged,
     GoRecent,
+    GoContinue,
     GoTrash,
     GoParent,
     GoActions,
@@ -75,7 +76,7 @@ pub(crate) enum Command {
 
 impl Command {
     /// 面板里的先后：常用的在前，跳转其次，视图和其余在后。
-    pub(crate) const ALL: [Self; 31] = [
+    pub(crate) const ALL: [Self; 32] = [
         Self::Palette,
         Self::Search,
         Self::Filter,
@@ -96,6 +97,7 @@ impl Command {
         Self::GoUncategorized,
         Self::GoUntagged,
         Self::GoRecent,
+        Self::GoContinue,
         Self::GoTrash,
         Self::GoActions,
         Self::GoExtensions,
@@ -119,6 +121,7 @@ impl Command {
             Self::GoUncategorized => ("前往未分类", "前往", ""),
             Self::GoUntagged => ("前往未标签", "前往", ""),
             Self::GoRecent => ("前往最近使用", "前往", ""),
+            Self::GoContinue => ("前往继续", "前往", ""),
             Self::GoTrash => ("前往回收站", "前往", ""),
             Self::GoParent => ("前往上级目录", "前往", "Backspace"),
             Self::GoActions => ("前往仓库动作", "前往", ""),
@@ -195,6 +198,7 @@ impl Command {
             Self::GoUncategorized => shortcut(ShortcutId::Uncategorized),
             Self::GoUntagged => shortcut(ShortcutId::Untagged),
             Self::GoRecent => shortcut(ShortcutId::Recent),
+            Self::GoContinue => shortcut(ShortcutId::Continue),
             Self::GoTrash => shortcut(ShortcutId::Trash),
             Self::GoParent => (browsing && !ctx.is_virtual() && !files.current_path.is_empty())
                 .then(|| file(FilesMessage::OpenPath(parent_path(&files.current_path)))),

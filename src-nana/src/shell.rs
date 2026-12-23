@@ -59,9 +59,10 @@ mod sidebar;
 mod sidebar_view;
 pub use playback_prep::SourcePrep;
 pub(crate) mod inspect_lyrics;
-mod listening_progress;
+mod playback_progress;
 pub(crate) use inspect::support::is_video_extension;
 mod context_menu;
+pub(crate) mod continue_list;
 mod focus_return;
 mod menu_focus;
 pub(crate) mod repo_operation;
@@ -201,6 +202,8 @@ pub enum ShellMessage {
     Command(commands::CommandMessage),
     /// ASMR 作品队列、播放列表和补全候选。具体分支在 `inspect_asmr` 里归约。
     Asmr(inspect_asmr::AsmrMessage),
+    /// 「继续」列表和播放进度，见 `continue_list.rs`。
+    Continue(continue_list::ContinueMessage),
     /// 播放列表成员、下载、回退、会话和播放条。具体分支在 `player::reduce` 里归约。
     Player(player::PlayerMessage),
     /// 设置、插件、日志、任务和仓库动作。具体分支在 `admin::reduce` 里归约。
@@ -297,6 +300,8 @@ pub struct ShellViewModel {
     pub sidebar: sidebar::SidebarState,
     /// 当前资源库摘要里的素材：侧栏快捷方式的计数和访问记录的当场更新，见 `library.rs`。
     pub library: library::LibraryAssets,
+    /// 没看完、没听完、没读完的条目，见 `continue_list.rs`。
+    pub continues: continue_list::ContinueState,
     pub files: files::FilesState,
     pub inspect: inspect::InspectState,
     pub asmr: inspect_asmr::AsmrUi,
@@ -326,8 +331,8 @@ pub struct ShellViewModel {
     pub(crate) revision: u64,
     /// `prepare` 里产生的目录浏览。这一帧就要提交，不能等下一次 `update`。
     pub(crate) staged_browses: Vec<sidebar::SidebarEffect>,
-    /// ASMR 收听进度的节流记号，见 `listening_progress.rs`。
-    pub(crate) listening: listening_progress::Gate,
+    /// 播放进度的节流记号和在途的写入，见 `playback_progress.rs`。
+    pub(crate) progress_gate: playback_progress::Gate,
 }
 
 impl Default for ShellViewModel {
@@ -349,6 +354,7 @@ impl Default for ShellViewModel {
             workspace: WorkspaceState::default(),
             sidebar: sidebar::SidebarState::default(),
             library: library::LibraryAssets::default(),
+            continues: continue_list::ContinueState::default(),
             files: files::FilesState::default(),
             inspect: inspect::InspectState::default(),
             asmr: inspect_asmr::AsmrUi::default(),
@@ -366,7 +372,7 @@ impl Default for ShellViewModel {
             surface_dirty: false,
             revision: 0,
             staged_browses: Vec::new(),
-            listening: listening_progress::Gate::default(),
+            progress_gate: playback_progress::Gate::default(),
         }
     }
 }
@@ -516,6 +522,7 @@ mod reduce;
 mod remount_state;
 mod render;
 mod route_admin;
+mod route_continue;
 mod route_empty;
 mod route_files;
 mod route_home;

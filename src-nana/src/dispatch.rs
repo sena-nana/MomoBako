@@ -19,6 +19,7 @@ pub(crate) mod inspect;
 pub(crate) mod library;
 pub(crate) mod playback_source;
 pub(crate) mod player;
+pub(crate) mod progress;
 pub(crate) mod sidebar;
 pub(crate) mod sync;
 pub(crate) mod task_guard;
@@ -37,4 +38,5 @@ pub(crate) fn after_reduce(
     files::effects(app, context);
     inspect::effects(app, context);
     library::effects(app, context);
+    progress::effects(app, context);
 }

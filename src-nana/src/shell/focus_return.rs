@@ -58,7 +58,9 @@ impl Surface {
             | OverlayKey::DownloadTarget
             | OverlayKey::ExportDialog
             | OverlayKey::FileDialog => Home::Files,
-            OverlayKey::PluginDelete | OverlayKey::CommandPalette => Home::Primary,
+            OverlayKey::PluginDelete | OverlayKey::CommandPalette | OverlayKey::ContinueMenu => {
+                Home::Primary
+            }
             OverlayKey::FolderDelete
             | OverlayKey::SmartDelete
             | OverlayKey::RepositoryDelete
@@ -390,6 +392,11 @@ fn context_anchor(surface: &Surface, model: &ShellViewModel) -> Option<String> {
             .folder_menu
             .as_ref()
             .map(|menu| super::sidebar_view::folder_row_key(&menu.path)),
+        OverlayKey::ContinueMenu => model
+            .continues
+            .menu
+            .as_ref()
+            .map(|menu| super::route_continue::row_key(&menu.asset_id)),
         _ => None,
     }
 }
