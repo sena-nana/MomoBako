@@ -3,7 +3,7 @@
 use super::*;
 
 /// 造一个资源库：每个文件给出路径和元数据，返回路径到素材 id 的对照。
-fn library(
+pub(super) fn library(
     name: &str,
     files: &[(&str, serde_json::Value)],
 ) -> (RepositoryState, PathBuf, String, BTreeMap<String, String>) {
@@ -32,7 +32,7 @@ fn library(
     (state, root, repo_id, ids)
 }
 
-fn open(state: &RepositoryState, repo_id: &str) -> Connection {
+pub(super) fn open(state: &RepositoryState, repo_id: &str) -> Connection {
     let repo = state.load_repository_record(repo_id).expect("record");
     state
         .open_repository_connection(
@@ -75,7 +75,7 @@ fn music() -> Vec<(&'static str, serde_json::Value)> {
     ]
 }
 
-fn scope(repo_id: &str, folder: &str, facets: &[(&str, &str)]) -> EntryScope {
+pub(super) fn scope(repo_id: &str, folder: &str, facets: &[(&str, &str)]) -> EntryScope {
     EntryScope {
         repo_id: repo_id.to_string(),
         filter: SmartFolderFilter {
@@ -95,7 +95,7 @@ fn scope(repo_id: &str, folder: &str, facets: &[(&str, &str)]) -> EntryScope {
     }
 }
 
-fn values(facet: &Facet) -> Vec<(&str, usize)> {
+pub(super) fn values(facet: &Facet) -> Vec<(&str, usize)> {
     let values = facet.values.iter();
     values
         .map(|value| (value.value.as_str(), value.count))
@@ -306,7 +306,7 @@ fn progress_stays_out_of_history_and_drives_continue() {
 }
 
 /// 把库退回第 4 版：没有新表，版本号是 4。
-fn downgrade(connection: &Connection) {
+pub(super) fn downgrade(connection: &Connection) {
     connection
         .execute_batch(
             "DROP TABLE asset_progress; DROP TABLE organize_steps; DROP TABLE organize_plans;

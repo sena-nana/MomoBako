@@ -1,5 +1,8 @@
 //! 打开资源库存储：定位 `.momo`、打开数据库，缺失或损坏时从后端重建。
 //!
+//! 标签、评分这些只存在库里，后端补不回来。所以只有 SQLite 明确说文件损坏时才重建，原文件改名留底；
+//! 磁盘满、没有权限、被占用等错误原样返回，不碰文件。
+//!
 //! 重建要靠后端列文件。后端调不了、或者重建同步失败时，磁盘上不能留下「已经重建过」的标记
 //! （元数据文件和这次新建的数据库），否则下次打开会把空库当成已重建，资源库就一直是空的。
 
@@ -13,22 +16,22 @@ pub(super) enum RepositoryStorage {
     RebuildPending(String),
 }
 
-/// 打开前看到的磁盘状态，决定要不要从后端重建。
+/// 打开时看到的磁盘状态，决定要不要从后端重建。
 #[derive(Clone, Copy)]
 struct StorageCondition {
     database_missing: bool,
     metadata_missing: bool,
     database_rebuilt: bool,
+    /// 库是不是这次从空的建起来的。要看数据库自己怎么说：「文件不存在」也可能只是一时读不到。
+    database_created: bool,
 }
 
 impl StorageCondition {
     fn needs_rebuild(self) -> bool {
-        self.database_missing || self.metadata_missing || self.database_rebuilt
-    }
-
-    /// 这次打开新建了数据库文件，重建没完成时要删掉它。
-    fn created_database(self) -> bool {
-        self.database_missing || self.database_rebuilt
+        self.database_missing
+            || self.metadata_missing
+            || self.database_rebuilt
+            || self.database_created
     }
 }
 
@@ -71,35 +74,49 @@ impl RepositoryState {
                 return Ok(RepositoryStorage::RebuildPending(error));
             }
         }
-        let (mut connection, database_rebuilt) =
-            match self.try_open_repository_connection(&storage_paths.database_path) {
-                Ok(connection) => (connection, false),
-                Err(error)
-                    if storage_paths.database_path.exists()
-                        && (is_database_locked_error_message(&error)
-                            || is_schema_upgrade_error_message(&error)) =>
-                {
-                    // 被占用或升级没成功都不是损坏，不能删库重建。
-                    return Err(error);
-                }
-                Err(_) if storage_paths.database_path.exists() => {
-                    // 损坏的库只有后端能补回内容，后端调不了就先留着原文件，等插件恢复再删再建。
-                    if let Some(error) = self.rebuild_blocked_error(&backend_record.plugin_id) {
-                        return Ok(RepositoryStorage::RebuildPending(error));
+        let (mut connection, database_created, database_rebuilt) =
+            match open_repository_database(&storage_paths.database_path) {
+                // 上次新建到一半留下的空文件也算这次新建的，要从后端补内容。
+                Ok((connection, created)) => (connection, created, false),
+                Err(error) if error.is_damaged() => {
+                    let error = String::from(error);
+                    // 损坏的库只有后端能补回内容，后端调不了就先不动，等插件恢复再重建。
+                    if let Some(blocked) = self.rebuild_blocked_error(&backend_record.plugin_id) {
+                        return Ok(RepositoryStorage::RebuildPending(blocked));
                     }
-                    // 数据库文件损坏时直接重建，再从后端重新同步内容。
-                    fs::remove_file(&storage_paths.database_path).map_err(io_error)?;
-                    (
-                        self.try_open_repository_connection(&storage_paths.database_path)?,
-                        true,
-                    )
+                    // 原文件改名留底，再建新库、从后端重新同步内容。
+                    let kept = set_aside_damaged_database(&storage_paths.database_path)?;
+                    crate::app_log!(
+                        "warn",
+                        "repository.storage",
+                        "damagedDatabaseSetAside",
+                        "资源库数据库损坏，原文件已改名留底，正在从后端重建。",
+                        serde_json::json!({
+                            "repoId": repo_id,
+                            "keptAs": kept.to_string_lossy(),
+                            "error": error,
+                        })
+                    );
+                    let (connection, created) =
+                        open_repository_database(&storage_paths.database_path).map_err(
+                            |error| log_open_failure(repo_id, &storage_paths.database_path, error),
+                        )?;
+                    (connection, created, true)
                 }
-                Err(error) => return Err(error),
+                // 磁盘满、没有权限、被占用、升级没成功都不是损坏：库原样留着，把错误交出去。
+                Err(error) => {
+                    return Err(log_open_failure(
+                        repo_id,
+                        &storage_paths.database_path,
+                        error,
+                    ));
+                }
             };
         let condition = StorageCondition {
             database_missing,
             metadata_missing,
             database_rebuilt,
+            database_created,
         };
         match self.prepare_repository_storage(
             &mut connection,
@@ -110,9 +127,9 @@ impl RepositoryState {
         ) {
             Ok(()) => Ok(RepositoryStorage::Ready(connection)),
             Err(error) if condition.needs_rebuild() => {
-                // 重建没完成：丢掉这次新建的库，元数据也还没写，下次打开会从头再建。
+                // 重建没完成：只丢掉这次新建的库，元数据也还没写，下次打开会从头再建。
                 drop(connection);
-                if condition.created_database() {
+                if condition.database_created {
                     discard_unfinished_database(&storage_paths.database_path);
                 }
                 Ok(RepositoryStorage::RebuildPending(error))
@@ -176,18 +193,83 @@ impl RepositoryState {
                 )
             })
     }
+}
 
-    fn try_open_repository_connection(&self, database_path: &Path) -> Result<Connection, String> {
-        open_repository_database_connection(database_path)
+/// 记下打不开数据库的原因，返回给界面看的错误文字。
+fn log_open_failure(repo_id: &str, database_path: &Path, error: DatabaseOpenError) -> String {
+    let error = String::from(error);
+    crate::app_log!(
+        "error",
+        "repository.storage",
+        "openDatabaseFailed",
+        "资源库数据库打不开，文件没有改动。",
+        serde_json::json!({
+            "repoId": repo_id,
+            "path": database_path.to_string_lossy(),
+            "error": error,
+        })
+    );
+    error
+}
+
+/// 数据库文件旁边带后缀的文件，例如 `metadata.db-wal`。
+fn database_sidecar(database_path: &Path, suffix: &str) -> PathBuf {
+    let mut path = database_path.as_os_str().to_owned();
+    path.push(suffix);
+    PathBuf::from(path)
+}
+
+/// 把损坏的库改名成 `metadata.damaged-<时间>.db`，返回新路径。
+///
+/// WAL 和 SHM 跟着改成同一个名字，这样留底的几份仍是一套，能用工具打开抢救。
+/// 有一个改不了就把已经改的改回来并报错，不能让库和它的 WAL 分家。
+fn set_aside_damaged_database(database_path: &Path) -> Result<PathBuf, String> {
+    let stamp = now_rfc3339().replace(':', "-");
+    let kept = database_path.with_file_name(format!("metadata.damaged-{stamp}.db"));
+    let mut moved = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let from = database_sidecar(database_path, suffix);
+        let to = database_sidecar(&kept, suffix);
+        let renamed = if to.exists() {
+            Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+        } else {
+            fs::rename(&from, &to)
+        };
+        match renamed {
+            Ok(()) => moved.push((from, to)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !suffix.is_empty() => {}
+            Err(error) => {
+                let mut stranded = Vec::new();
+                for (from, to) in moved.iter().rev() {
+                    if let Err(error) = fs::rename(to, from) {
+                        stranded.push(format!("{}: {error}", to.display()));
+                    }
+                }
+                crate::app_log!(
+                    "error",
+                    "repository.storage",
+                    "setAsideDamagedDatabaseFailed",
+                    "损坏的数据库改名留底失败，没有重建。",
+                    serde_json::json!({
+                        "path": from.to_string_lossy(),
+                        "error": error.to_string(),
+                        "notRestored": stranded,
+                    })
+                );
+                return Err(format!(
+                    "damaged repository database could not be set aside: {}",
+                    io_error(error)
+                ));
+            }
+        }
     }
+    Ok(kept)
 }
 
 /// 删掉重建没完成时新建的数据库文件（连同 WAL、SHM），让下次打开重新重建。
 fn discard_unfinished_database(database_path: &Path) {
     for suffix in ["", "-wal", "-shm"] {
-        let mut path = database_path.as_os_str().to_owned();
-        path.push(suffix);
-        let path = PathBuf::from(path);
+        let path = database_sidecar(database_path, suffix);
         match fs::remove_file(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

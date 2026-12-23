@@ -15,6 +15,7 @@ mod plugins;
 mod registry_storage;
 mod revision;
 mod search;
+mod storage_safety;
 mod sync;
 mod thumbnails;
 
