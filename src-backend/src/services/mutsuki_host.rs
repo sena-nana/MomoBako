@@ -1,39 +1,51 @@
 //! MomoBako 的独立 ABI 插件宿主与显式插件路由。
 //!
 //! 包发现、依赖解析、artifact 校验和 staging 由 Momo 负责；ABI 生命周期、有限队列和
-//! wire 请求由 mutsuki-plugin-host 负责。这里仅维护产品 generation、调用计数和协议路由。
+//! wire 请求由 mutsuki-plugin-host 负责。这里仅维护产品 generation、调用计数和协议路由；进程插件的
+//! 协议和重启在 `process.rs`，界面调用的通道在 `ui_lane.rs`。
+
+mod process;
+mod restart;
+#[cfg(test)]
+mod test_plugin;
+mod ui_lane;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use mutsuki_plugin_api::PluginHostContext;
-use mutsuki_plugin_host::{PluginLoadRequest, PluginSession};
+use mutsuki_plugin_host::{PluginHostConfig, PluginLoadRequest, PluginSession};
 use mutsuki_runtime_contracts::{
-    BatchEntry, BatchPayload, DispatchLane, OrderingRequirement, PluginManifest, RowPayload,
-    RunnerContext, Task, TaskLease, WorkBatch, WorkResourcePlan,
+    BatchEntry, BatchPayload, DispatchLane, EntryCompletion, OrderingRequirement, PluginManifest,
+    RowPayload, RunnerContext, Task, TaskLease, WorkBatch, WorkResourcePlan,
 };
-use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::services::child_process;
+use self::process::{ProcessLaunch, ProcessPolicy, ProcessSupervisor};
+use self::restart::RestartPolicy;
+pub use self::ui_lane::PluginUiCancellation;
+use self::ui_lane::{SessionBackend, SessionFactory, SessionFailure, UiBackend, UiLane};
 use crate::services::mutsuki_runner::MomoTaskRuntime;
+use crate::services::plugin_error::{PluginCallError, PLUGIN_CALL_FAILED, PLUGIN_UNAVAILABLE};
 use crate::services::plugin_events;
+use crate::services::plugin_permissions::{self, PermissionedTaskGateway};
 use crate::services::repository::{
     extract_zip_plugin, native_plugin_specs, plugin_data_dir, NativePluginSpec,
 };
 use crate::services::runtime::RepositoryRuntime;
 
 const PLUGIN_RELOAD_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
-const PROCESS_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// 界面调用响应的上限（JSON 字节数）。
+pub const PLUGIN_UI_RESPONSE_LIMIT: usize = 1024 * 1024;
+/// 进程插件的一行响应在输出以外还有编号和状态，读取上限要留出这部分。
+const PROCESS_RESPONSE_OVERHEAD: usize = 1024;
 
 static HOST: OnceLock<RwLock<Option<Arc<MomoPluginRuntime>>>> = OnceLock::new();
 
@@ -52,6 +64,8 @@ pub struct MomoPluginRuntime {
 
 struct PluginSlot {
     session: Option<PluginBackendSession>,
+    /// 界面调用的独立通道，只有执行型插件有。
+    ui: Option<UiLane>,
     generation: u64,
     active_calls: AtomicUsize,
     draining: AtomicBool,
@@ -61,25 +75,13 @@ struct PluginSlot {
 #[derive(Clone)]
 enum PluginBackendSession {
     Abi(Arc<PluginSession>),
-    Process(Arc<ProcessPluginSession>),
+    Process(Arc<ProcessSupervisor>),
 }
 
-struct ProcessPluginSession {
-    plugin_id: String,
-    runtime: Value,
-    stdin: Mutex<ChildStdin>,
-    responses: Mutex<Receiver<Result<String, String>>>,
-    child: Mutex<Child>,
-    call_lock: Mutex<()>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProcessPluginResponse {
-    id: u64,
-    ok: bool,
-    output: Option<Value>,
-    error: Option<String>,
+/// 一个插件加载后的普通会话和界面通道。
+struct LoadedPlugin {
+    session: PluginBackendSession,
+    ui: UiLane,
 }
 
 impl MomoPluginRuntime {
@@ -116,8 +118,8 @@ impl MomoPluginRuntime {
         let mut slots = BTreeMap::new();
         for spec in native_plugin_specs(&self.runtime.service_root()) {
             let plugin_id = spec.manifest.plugin_id.clone();
-            let session = match load_plugin_session(&self.runtime, &self.task_runtime, &spec) {
-                Ok(session) => session,
+            let loaded = match load_plugin(&self.runtime, &self.task_runtime, &spec, generation) {
+                Ok(loaded) => loaded,
                 Err(error) => {
                     crate::app_log!(
                         "error",
@@ -135,7 +137,8 @@ impl MomoPluginRuntime {
             slots.insert(
                 plugin_id,
                 Arc::new(PluginSlot {
-                    session: Some(session),
+                    session: Some(loaded.session),
+                    ui: Some(loaded.ui),
                     generation,
                     active_calls: AtomicUsize::new(0),
                     draining: AtomicBool::new(false),
@@ -178,6 +181,31 @@ impl MomoPluginRuntime {
         result
     }
 
+    /// 发一次界面调用。只占用界面通道，不和同一插件的普通调用互相排队。
+    fn call_ui(
+        &self,
+        plugin_id: &str,
+        method: &str,
+        payload: Value,
+        deadline: Instant,
+        cancellation: &PluginUiCancellation,
+    ) -> Result<Value, PluginCallError> {
+        let unavailable = |reason: String| PluginCallError::new(PLUGIN_UNAVAILABLE, reason);
+        let slot = self
+            .slots
+            .read()
+            .map_err(|_| unavailable("Momo 插件 generation 状态锁已损坏。".to_string()))?
+            .get(plugin_id)
+            .cloned()
+            .ok_or_else(|| unavailable(format!("插件没有加载：{plugin_id}")))?;
+        // 界面通道关闭后会让等待中的调用立即返回，不用计入 drain 的调用数。
+        let lane = slot
+            .ui
+            .as_ref()
+            .ok_or_else(|| unavailable(format!("插件没有加载：{plugin_id}")))?;
+        lane.call(method, payload, deadline, cancellation)
+    }
+
     fn unavailable_reason(&self, plugin_id: &str) -> Result<Option<String>, String> {
         let slots = self
             .slots
@@ -202,6 +230,9 @@ fn plugin_slot_unavailable_reason(
     if slot.session.is_none() {
         return Ok(Some("插件未加载。".to_string()));
     }
+    if let Some(PluginBackendSession::Process(process)) = slot.session.as_ref() {
+        return Ok(process.unavailable_reason());
+    }
     Ok(None)
 }
 
@@ -222,7 +253,18 @@ pub fn install_host(host: Arc<MomoPluginRuntime>) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 测试只给当前线程装宿主：全局槽位一旦装上，并行跑的其他测试就用不了它们的本地适配器。
+    static TEST_HOST: std::cell::RefCell<Option<Arc<MomoPluginRuntime>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn active_host() -> Result<Arc<MomoPluginRuntime>, String> {
+    #[cfg(test)]
+    if let Some(host) = TEST_HOST.with(|host| host.borrow().clone()) {
+        return Ok(host);
+    }
     host_slot()
         .read()
         .map_err(|_| "Momo 插件 Host 状态锁已损坏。".to_string())?
@@ -261,8 +303,21 @@ pub fn call_plugin(plugin_id: &str, method: &str, payload: Value) -> Result<Valu
             }
         }
     }
-    let protocol_id = format!("momobako.{}", method.trim().trim_start_matches("momobako."));
+    let protocol_id = format!("momobako.{}", plugin_permissions::normalized_method(method));
     active_host()?.call(plugin_id, &protocol_id, payload)
+}
+
+/// 发一次界面调用；来源、素材和权限由 `repository/plugin/ui_call.rs` 查过，这里只管执行。
+pub(crate) fn call_plugin_ui(
+    plugin_id: &str,
+    method: &str,
+    payload: Value,
+    deadline: Instant,
+    cancellation: &PluginUiCancellation,
+) -> Result<Value, PluginCallError> {
+    active_host()
+        .map_err(|error| PluginCallError::new(PLUGIN_UNAVAILABLE, error))?
+        .call_ui(plugin_id, method, payload, deadline, cancellation)
 }
 
 pub fn plugin_unavailable_reason(plugin_id: &str) -> Option<String> {
@@ -275,21 +330,23 @@ pub fn reload_plugins() -> Result<(), String> {
     active_host()?.reload()
 }
 
-fn load_plugin_session(
+fn load_plugin(
     runtime: &RepositoryRuntime,
     task_runtime: &Arc<MomoTaskRuntime>,
     spec: &NativePluginSpec,
-) -> Result<PluginBackendSession, String> {
+    generation: u64,
+) -> Result<LoadedPlugin, String> {
+    let plugin_id = spec.manifest.plugin_id.clone();
     let (stage_root, expected_manifest) = stage_plugin(spec, &runtime.service_root())?;
-    let data_dir = plugin_data_dir(&runtime.service_root(), &spec.manifest.plugin_id);
+    let data_dir = plugin_data_dir(&runtime.service_root(), &plugin_id);
     fs::create_dir_all(&data_dir).map_err(|error| error.to_string())?;
     let config_values = runtime
         .repository_state
-        .get_plugin_config(spec.manifest.plugin_id.clone())
+        .get_plugin_config(plugin_id.clone())
         .map(|snapshot| snapshot.values)
         .unwrap_or_default();
     let config = serde_json::json!({
-        "pluginId": spec.manifest.plugin_id,
+        "pluginId": plugin_id,
         "pluginDataDir": data_dir,
         "serviceRootDir": runtime.service_root(),
         "pluginConfig": config_values,
@@ -297,75 +354,93 @@ fn load_plugin_session(
     });
     let library_path = artifact_path(&stage_root, &expected_manifest.artifact.path)?;
     if spec.manifest.runtime == "process" {
-        return spawn_process_plugin_session(
-            spec.manifest.plugin_id.clone(),
-            library_path,
-            stage_root,
-            config,
-        )
-        .map(|session| PluginBackendSession::Process(Arc::new(session)));
+        return load_process_plugin(
+            ProcessLaunch {
+                plugin_id,
+                lane: "main",
+                executable: library_path,
+                runtime_dir: stage_root,
+                runtime: config,
+            },
+            ProcessPolicy::default(),
+        );
     }
-    let host_context = PluginHostContext::default().with_task_gateway(task_runtime.clone());
-    PluginSession::load(PluginLoadRequest {
-        library_path,
-        expected_manifest,
-        config: Some(config),
-        host_context,
-        host_config: Default::default(),
+    // 权限以产品清单为准，每个插件拿到的任务网关只按它自己的声明放行。
+    let gateway = Arc::new(PermissionedTaskGateway::new(
+        &spec.manifest,
+        task_runtime.clone(),
+    ));
+    let load_session = move |host_config: PluginHostConfig| {
+        PluginSession::load(PluginLoadRequest {
+            library_path: library_path.clone(),
+            expected_manifest: expected_manifest.clone(),
+            config: Some(config.clone()),
+            host_context: PluginHostContext::default().with_task_gateway(gateway.clone()),
+            host_config,
+        })
+        .map_err(|error| error.to_string())
+    };
+    let session = load_session(PluginHostConfig::default())?;
+    let factory: SessionFactory = Arc::new(move || {
+        // 界面会话一次只跑一个调用，不需要默认的四个工作线程。
+        let session = load_session(PluginHostConfig {
+            work_workers: 1,
+            ..PluginHostConfig::default()
+        })?;
+        let next_invocation = AtomicU64::new(1);
+        Ok(Box::new(move |method: &str, payload| {
+            call_session(
+                &session,
+                generation,
+                &next_invocation,
+                &format!("momobako.{method}"),
+                payload,
+            )
+        }))
+    });
+    let ui_plugin_id = plugin_id.clone();
+    Ok(LoadedPlugin {
+        session: PluginBackendSession::Abi(Arc::new(session)),
+        ui: UiLane::new(
+            plugin_id,
+            PLUGIN_UI_RESPONSE_LIMIT,
+            Box::new(move || {
+                UiBackend::Session(SessionBackend::new(
+                    ui_plugin_id.clone(),
+                    factory.clone(),
+                    RestartPolicy::default(),
+                ))
+            }),
+        ),
     })
-    .map(|session| PluginBackendSession::Abi(Arc::new(session)))
-    .map_err(|error| error.to_string())
 }
 
-/// 启动逐行 JSON 进程 runner；崩溃或硬超时只终止当前插件进程。
-fn spawn_process_plugin_session(
-    plugin_id: String,
-    executable: PathBuf,
-    runtime_dir: PathBuf,
-    runtime: Value,
-) -> Result<ProcessPluginSession, String> {
-    let mut child = child_process::command(&executable)
-        .current_dir(runtime_dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|error| format!("failed to start process plugin {plugin_id}: {error}"))?;
-    let Some(stdin) = child.stdin.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(format!("process plugin stdin unavailable: {plugin_id}"));
+/// 启动进程插件。普通调用的进程随加载启动，界面进程等第一次界面调用才起。
+fn load_process_plugin(
+    launch: ProcessLaunch,
+    policy: ProcessPolicy,
+) -> Result<LoadedPlugin, String> {
+    let supervisor = ProcessSupervisor::new(launch.clone(), policy.clone());
+    supervisor.start()?;
+    let plugin_id = launch.plugin_id.clone();
+    let ui_launch = ProcessLaunch {
+        lane: "ui",
+        ..launch
     };
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(format!("process plugin stdout unavailable: {plugin_id}"));
+    let ui_policy = ProcessPolicy {
+        max_response_bytes: Some(PLUGIN_UI_RESPONSE_LIMIT + PROCESS_RESPONSE_OVERHEAD),
+        ..policy
     };
-    let (sender, receiver) = mpsc::channel();
-    if let Err(error) = thread::Builder::new()
-        .name(format!("momo-plugin-{plugin_id}"))
-        .spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let response = line.map_err(|error| error.to_string());
-                if sender.send(response).is_err() {
-                    break;
-                }
-            }
-        })
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(format!(
-            "failed to start process reader {plugin_id}: {error}"
-        ));
-    }
-    Ok(ProcessPluginSession {
-        plugin_id,
-        runtime,
-        stdin: Mutex::new(stdin),
-        responses: Mutex::new(receiver),
-        child: Mutex::new(child),
-        call_lock: Mutex::new(()),
+    Ok(LoadedPlugin {
+        session: PluginBackendSession::Process(Arc::new(supervisor)),
+        ui: UiLane::new(
+            plugin_id,
+            PLUGIN_UI_RESPONSE_LIMIT,
+            Box::new(move || UiBackend::Process {
+                supervisor: Arc::new(ProcessSupervisor::new(ui_launch.clone(), ui_policy.clone())),
+                next_request: 0,
+            }),
+        ),
     })
 }
 
@@ -515,94 +590,57 @@ fn call_backend_session(
     match session {
         PluginBackendSession::Abi(session) => {
             call_session(session, generation, next_invocation, protocol_id, payload)
+                .map_err(|failure| failure.error.into())
         }
-        PluginBackendSession::Process(session) => {
-            call_process_session(session, next_invocation, protocol_id, payload)
+        PluginBackendSession::Process(process) => {
+            let request_id = next_invocation.fetch_add(1, Ordering::Relaxed);
+            let method = protocol_id.strip_prefix("momobako.").unwrap_or(protocol_id);
+            process
+                .call(request_id, method, payload)
+                .map_err(String::from)
         }
     }
 }
 
-fn call_process_session(
-    session: &ProcessPluginSession,
-    next_invocation: &AtomicU64,
-    protocol_id: &str,
-    payload: Value,
-) -> Result<Value, String> {
-    let _call = session
-        .call_lock
-        .lock()
-        .map_err(|_| format!("process plugin call lock poisoned: {}", session.plugin_id))?;
-    let request_id = next_invocation.fetch_add(1, Ordering::Relaxed);
-    let method = protocol_id.strip_prefix("momobako.").unwrap_or(protocol_id);
-    let request = serde_json::json!({
-        "id": request_id,
-        "method": method,
-        "payload": payload,
-        "runtime": session.runtime,
-    });
-    {
-        let mut stdin = session
-            .stdin
-            .lock()
-            .map_err(|_| format!("process plugin stdin lock poisoned: {}", session.plugin_id))?;
-        serde_json::to_writer(&mut *stdin, &request).map_err(|error| error.to_string())?;
-        stdin.write_all(b"\n").map_err(|error| error.to_string())?;
-        stdin.flush().map_err(|error| error.to_string())?;
-    }
-    let response_line = session
-        .responses
-        .lock()
-        .map_err(|_| {
-            format!(
-                "process plugin response lock poisoned: {}",
-                session.plugin_id
-            )
-        })?
-        .recv_timeout(PROCESS_CALL_TIMEOUT)
-        .map_err(|error| {
-            terminate_process_session(session);
-            format!(
-                "process plugin call timed out or exited: {} ({error})",
-                session.plugin_id
-            )
-        })??;
-    let response = serde_json::from_str::<ProcessPluginResponse>(&response_line)
-        .map_err(|error| format!("invalid process plugin response: {error}"))?;
-    if response.id != request_id {
-        terminate_process_session(session);
-        return Err(format!(
-            "process plugin response id mismatch: expected {request_id}, got {}",
-            response.id
-        ));
-    }
-    if response.ok {
-        Ok(response.output.unwrap_or(Value::Null))
-    } else {
-        Err(response
-            .error
-            .unwrap_or_else(|| "process plugin returned an unspecified error".to_string()))
-    }
-}
-
-fn terminate_process_session(session: &ProcessPluginSession) {
-    if let Ok(mut child) = session.child.lock() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
+/// 在进程内会话里执行一次调用，先转交插件写的日志，再交回输出或原因。
 fn call_session(
     session: &PluginSession,
     generation: u64,
     next_invocation: &AtomicU64,
     protocol_id: &str,
     payload: Value,
-) -> Result<Value, String> {
+) -> Result<Value, SessionFailure> {
     let plugin_id = session.manifest().plugin_id.clone();
     let repo_id = payload
         .get("repoId")
         .and_then(Value::as_str)
         .map(str::to_string);
+    let failure = |broken| {
+        move |message| SessionFailure {
+            error: PluginCallError::new(PLUGIN_CALL_FAILED, message),
+            broken,
+        }
+    };
+    // 走到响应以前就失败，说明会话的收发已经对不上，不能接着用。
+    let entry = run_session(session, generation, next_invocation, protocol_id, payload)
+        .map_err(failure(true))?;
+    plugin_events::settle_call(
+        &plugin_id,
+        repo_id.as_deref(),
+        entry,
+        &mut plugin_events::write_system_log,
+    )
+    .map_err(failure(false))
+}
+
+fn run_session(
+    session: &PluginSession,
+    generation: u64,
+    next_invocation: &AtomicU64,
+    protocol_id: &str,
+    payload: Value,
+) -> Result<EntryCompletion, String> {
+    let plugin_id = &session.manifest().plugin_id;
     let runner_id = format!("{plugin_id}.runner");
     let runner = session
         .runner(&runner_id)
@@ -664,22 +702,19 @@ fn call_session(
     let completion = runner
         .run_batch(context, batch)
         .map_err(|error| format!("{}: {:?}", error.error.route, error.error.evidence))?;
-    let entry = completion
+    completion
         .results
         .into_iter()
         .next()
-        .ok_or_else(|| "plugin returned an empty completion batch".to_string())?;
-    plugin_events::settle_call(
-        &plugin_id,
-        repo_id.as_deref(),
-        entry,
-        &mut plugin_events::write_system_log,
-    )
+        .ok_or_else(|| "plugin returned an empty completion batch".to_string())
 }
 
 fn drain_slots(slots: BTreeMap<String, Arc<PluginSlot>>) {
     let started = Instant::now();
     for (plugin_id, slot) in slots.into_iter() {
+        if let Some(ui) = slot.ui.as_ref() {
+            ui.close();
+        }
         while slot.active_calls.load(Ordering::Acquire) != 0
             && started.elapsed() < PLUGIN_RELOAD_DRAIN_TIMEOUT
         {
@@ -699,7 +734,7 @@ fn drain_slots(slots: BTreeMap<String, Arc<PluginSlot>>) {
                 PluginBackendSession::Abi(session) => {
                     let _ = session.dispose();
                 }
-                PluginBackendSession::Process(session) => terminate_process_session(session),
+                PluginBackendSession::Process(process) => process.terminate(),
             }
         }
     }
@@ -749,6 +784,7 @@ mod tests {
     fn unloaded_and_draining_slots_remain_unavailable() {
         let unloaded = PluginSlot {
             session: None,
+            ui: None,
             generation: 1,
             active_calls: AtomicUsize::new(0),
             draining: AtomicBool::new(false),
