@@ -558,11 +558,19 @@ fn scope_entry(asset: AssetSummary) -> FileBrowserEntry {
     }
 }
 
+/// 「继续」列表默认给几个。每个都要查素材和缩略图，不设上限时听过很多文件的库会很慢。
+const DEFAULT_CONTINUE_LIMIT: usize = 200;
+
 /// 没看完的文件，最近打开的在前。
 pub(super) fn list_continue_entries(
     state: &RepositoryState,
-    repo_id: &str,
+    request: ContinueListRequest,
 ) -> Result<Vec<ContinueEntry>, String> {
+    let repo_id = request.repo_id.as_str();
+    let limit = request
+        .limit
+        .filter(|limit| *limit > 0)
+        .unwrap_or(DEFAULT_CONTINUE_LIMIT);
     let context = ScopeContext::open(
         state,
         EntryScope {
@@ -571,7 +579,7 @@ pub(super) fn list_continue_entries(
         },
     )?;
     let unfinished =
-        super::progress::load_unfinished(&context.connection, repo_id).map_err(db_error)?;
+        super::progress::load_unfinished(&context.connection, repo_id, limit).map_err(db_error)?;
     let mut entries = Vec::with_capacity(unfinished.len());
     let mut progresses = Vec::with_capacity(unfinished.len());
     for (asset_id, progress) in unfinished {

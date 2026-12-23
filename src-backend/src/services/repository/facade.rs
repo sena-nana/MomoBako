@@ -86,9 +86,20 @@ impl RepositoryState {
         grouping::browse_scope(self, request)
     }
 
-    /// 没看完的文件，最近打开的在前。
+    /// 没看完的文件，最近打开的在前，最多给默认的个数。
     pub fn list_continue_entries(&self, repo_id: &str) -> Result<Vec<ContinueEntry>, String> {
-        grouping::list_continue_entries(self, repo_id)
+        self.list_continue_entries_limited(ContinueListRequest {
+            repo_id: repo_id.to_string(),
+            limit: None,
+        })
+    }
+
+    /// 没看完的文件，最近打开的在前，最多给 `limit` 个。
+    pub fn list_continue_entries_limited(
+        &self,
+        request: ContinueListRequest,
+    ) -> Result<Vec<ContinueEntry>, String> {
+        grouping::list_continue_entries(self, request)
     }
 
     pub fn record_progress(&self, request: ProgressRecordRequest) -> Result<AssetProgress, String> {

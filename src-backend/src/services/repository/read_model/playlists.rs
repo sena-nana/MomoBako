@@ -1,6 +1,7 @@
 //! 文件夹摘要、快捷方式、播放列表、标签组与仓库动作的读取。
 
 use super::*;
+use crate::services::repository::progress::overlay_asset_progress;
 
 pub(in super::super) fn load_folder_summaries(
     connection: &Connection,
@@ -223,7 +224,11 @@ pub(in super::super) fn load_playlist_detail(
             let thumbnail_entry_path = path.clone().unwrap_or_default();
             let metadata = path
                 .as_ref()
-                .map(|_| load_metadata_map(connection, &asset_id))
+                .map(|_| {
+                    let mut metadata = load_metadata_map(connection, &asset_id)?;
+                    overlay_asset_progress(connection, &asset_id, &mut metadata)?;
+                    Ok::<_, rusqlite::Error>(metadata)
+                })
                 .transpose()?
                 .map(|values| serde_json::Value::Object(values.into_iter().collect()));
             let (status, status_reason) = resolve_playlist_item_status(

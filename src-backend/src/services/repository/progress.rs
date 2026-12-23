@@ -9,8 +9,32 @@ const IN_PROGRESS: &str = "inProgress";
 const FINISHED: &str = "finished";
 /// 进度表出现以前写在元数据里的收听字段。
 const LEGACY_KEYS: [&str; 3] = ["listeningStatus", "listeningProgress", "lastListenedAt"];
+/// 跟着播放走的旧状态，写成 JSON 原文好在 SQL 里比。别的值（「稍后再听」等）是用户自己选的，进度不能盖住它。
+const PLAYBACK_STATUS_JSON: [&str; 5] = [
+    "null",
+    r#""""#,
+    r#""listening""#,
+    r#""listened""#,
+    r#""unlistened""#,
+];
+/// 用户选了「从头开始」：没有进度，也不再拿元数据里的旧收听字段当进度。只在表里用，不对外给出。
+pub(super) const RESTARTED: &str = "restarted";
 /// 到这个百分比就算看完，片尾和版权页不用真的放完。
 const FINISHED_PERCENT: f64 = 95.0;
+
+/// 旧的收听状态是不是用户自己选的。
+fn is_own_status(status: &serde_json::Value) -> bool {
+    !PLAYBACK_STATUS_JSON.contains(&status.to_string().as_str())
+}
+
+/// 读这个字段时要一起读的键：叠进度要看文件有没有旧收听字段，评论为空时要用备注顶上。
+pub(super) fn related_metadata_keys(key: &str) -> &'static [&'static str] {
+    match key {
+        key if LEGACY_KEYS.contains(&key) => &LEGACY_KEYS,
+        "comment" => &["note"],
+        _ => &[],
+    }
+}
 
 /// 记下一次播放或阅读的位置。
 pub(super) fn record_progress(
@@ -64,21 +88,16 @@ pub(super) fn mark_progress(
                 save(&transaction, &request.repo_id, asset_id, &progress).map_err(db_error)?;
             }
             "restart" => {
-                transaction
-                    .execute("DELETE FROM asset_progress WHERE asset_id = ?1", [asset_id])
-                    .map_err(db_error)?;
-                // 旧版本留在元数据里的收听进度也一起清掉，不然界面还会显示旧的那份。「稍后再听」这类自己选的状态不动。
-                transaction
-                    .execute(
-                        r#"
-                        DELETE FROM metadata
-                        WHERE asset_id = ?1
-                          AND (key IN ('listeningProgress', 'trackPositionMs')
-                               OR (key = 'listeningStatus' AND value_json IN ('"listening"', '"listened"')))
-                        "#,
-                        [asset_id],
-                    )
-                    .map_err(db_error)?;
+                // 元数据里的旧收听字段要保留一个版本，不能删；留一行「从头开始」，读的时候据此藏起来。
+                let progress = AssetProgress {
+                    status: RESTARTED.to_string(),
+                    percent: 0.0,
+                    position_ms: None,
+                    duration_ms: None,
+                    position_label: None,
+                    last_opened_at: now_rfc3339(),
+                };
+                save(&transaction, &request.repo_id, asset_id, &progress).map_err(db_error)?;
             }
             other => return Err(format!("unsupported progress action: {other}")),
         }
@@ -163,13 +182,16 @@ fn read_row(row: &rusqlite::Row<'_>) -> Result<(String, AssetProgress), rusqlite
     ))
 }
 
+/// 一个文件的进度。没打开过和选了「从头开始」的都是 `None`。
 pub(super) fn load_progress(
     connection: &Connection,
     asset_id: &str,
 ) -> Result<Option<AssetProgress>, rusqlite::Error> {
     connection
         .query_row(
-            &format!("SELECT {COLUMNS} FROM asset_progress WHERE asset_id = ?1"),
+            &format!(
+                "SELECT {COLUMNS} FROM asset_progress WHERE asset_id = ?1 AND status != '{RESTARTED}'"
+            ),
             [asset_id],
             read_row,
         )
@@ -177,7 +199,7 @@ pub(super) fn load_progress(
         .map(|row| row.map(|(_, progress)| progress))
 }
 
-/// 这几个文件的进度，没打开过的不在结果里。
+/// 这几个文件在进度表里的行，只用来叠进度：里面有「从头开始」的行。没打开过的不在结果里。
 pub(super) fn load_progress_for_assets(
     connection: &Connection,
     asset_ids: &[String],
@@ -194,10 +216,11 @@ pub(super) fn load_progress_for_assets(
         .collect()
 }
 
-fn load_all(
+/// 整个资源库在进度表里的行，只用来叠进度：里面有「从头开始」的行。
+pub(super) fn load_all(
     connection: &Connection,
     repo_id: &str,
-) -> Result<Vec<(String, AssetProgress)>, rusqlite::Error> {
+) -> Result<HashMap<String, AssetProgress>, rusqlite::Error> {
     connection
         .prepare(&format!(
             "SELECT {COLUMNS} FROM asset_progress WHERE repo_id = ?1"
@@ -206,38 +229,72 @@ fn load_all(
         .collect()
 }
 
-/// 开始了但没看完的，最近打开的在前。回收站里的不算。
+/// 开始了但没看完的，最近打开的在前，最多 `limit` 个。
+///
+/// 回收站里的不算，用户自己标成「稍后再听」这类状态的也不算。有的旧记录只有位置、算不出百分比，照样列出。
 pub(super) fn load_unfinished(
     connection: &Connection,
     repo_id: &str,
+    limit: usize,
 ) -> Result<Vec<(String, AssetProgress)>, rusqlite::Error> {
+    let playback_statuses = PLAYBACK_STATUS_JSON
+        .map(|status| format!("'{status}'"))
+        .join(", ");
     connection
         .prepare(&format!(
             r#"
             SELECT {COLUMNS} FROM asset_progress
-            WHERE repo_id = ?1 AND status = '{IN_PROGRESS}' AND percent > 0
+            WHERE repo_id = ?1 AND status = '{IN_PROGRESS}' AND (percent > 0 OR position_ms > 0)
               AND asset_id IN (SELECT asset_id FROM assets WHERE repo_id = ?1 AND status != 'deleted')
+              AND NOT EXISTS (
+                SELECT 1 FROM metadata
+                WHERE metadata.asset_id = asset_progress.asset_id
+                  AND metadata.key = 'listeningStatus'
+                  AND metadata.value_json NOT IN ({playback_statuses})
+              )
             ORDER BY last_opened_at DESC, asset_id
+            LIMIT ?2
             "#
         ))?
-        .query_map([repo_id], read_row)?
+        .query_map(
+            params![repo_id, i64::try_from(limit).unwrap_or(i64::MAX)],
+            read_row,
+        )?
         .collect()
 }
 
 /// 把进度叠到读出来的元数据上，只给列表、搜索和筛选看，不写回库。
 ///
-/// 元数据里还留着旧的收听字段的文件，同时按旧名字给出，已有的筛选和智能文件夹继续可用。
+/// 元数据里还留着旧的收听字段的文件，同时按旧名字给出，已有的筛选和智能文件夹继续可用；用户自己选的状态
+/// （「稍后再听」等）保持原样。选了「从头开始」的，把旧字段里的进度藏起来。
 pub(super) fn overlay_progress(
     metadata: &mut BTreeMap<String, serde_json::Value>,
     progress: &AssetProgress,
 ) {
-    if LEGACY_KEYS.iter().any(|key| metadata.contains_key(*key)) {
-        let status = if progress.status == FINISHED {
-            "listened"
-        } else {
-            "listening"
+    let own_status = metadata.get("listeningStatus").is_some_and(is_own_status);
+    if progress.status == RESTARTED {
+        metadata.retain(|key, _| match key.as_str() {
+            "listeningStatus" => own_status,
+            "listeningProgress" | "lastListenedAt" | "trackPositionMs" => false,
+            _ => true,
+        });
+        return;
+    }
+    if metadata.contains_key("trackPositionMs") {
+        match progress.position_ms {
+            Some(position) => metadata.insert("trackPositionMs".into(), position.into()),
+            None => metadata.remove("trackPositionMs"),
         };
-        metadata.insert("listeningStatus".into(), status.into());
+    }
+    if LEGACY_KEYS.iter().any(|key| metadata.contains_key(*key)) {
+        if !own_status {
+            let status = if progress.status == FINISHED {
+                "listened"
+            } else {
+                "listening"
+            };
+            metadata.insert("listeningStatus".into(), status.into());
+        }
         metadata.insert(
             "listeningProgress".into(),
             serde_json::json!(progress.percent.round()),
@@ -270,7 +327,44 @@ pub(super) fn overlay_progress_maps(
     Ok(())
 }
 
+/// 给一个素材的元数据叠上进度，没有进度时原样不动。
+pub(super) fn overlay_asset_progress(
+    connection: &Connection,
+    asset_id: &str,
+    metadata: &mut BTreeMap<String, serde_json::Value>,
+) -> Result<(), rusqlite::Error> {
+    let rows = load_progress_for_assets(connection, &[asset_id.to_string()])?;
+    if let Some(progress) = rows.get(asset_id) {
+        overlay_progress(metadata, progress);
+    }
+    Ok(())
+}
+
+/// 详情里的元数据条目：旧收听字段换成现在的进度，藏起来的去掉。不添新条目，进度另有 `progress` 字段。
+pub(super) fn overlay_progress_entries(
+    connection: &Connection,
+    asset_id: &str,
+    entries: &mut Vec<MetadataEntry>,
+) -> Result<(), rusqlite::Error> {
+    let mut metadata = entries
+        .iter()
+        .map(|entry| (entry.key.clone(), entry.value.clone()))
+        .collect();
+    overlay_asset_progress(connection, asset_id, &mut metadata)?;
+    entries.retain_mut(|entry| match metadata.remove(&entry.key) {
+        Some(value) => {
+            entry.value = value;
+            true
+        }
+        None => false,
+    });
+    Ok(())
+}
+
 /// 升级时把元数据里的收听进度搬进新表。元数据里的原值不动。
+///
+/// 旧数据可能只有位置没有百分比，有总长就现算一个；到 [`FINISHED_PERCENT`] 的按已完成搬。
+/// 「稍后再听」这类自己选的状态留在元数据里，只搬位置，由 [`load_unfinished`] 挡在「继续」列表外面。
 pub(super) fn migrate_listening_progress(connection: &Connection) -> Result<(), rusqlite::Error> {
     let rows = connection
         .prepare(
@@ -317,17 +411,20 @@ pub(super) fn migrate_listening_progress(connection: &Connection) -> Result<(), 
         let status = fields
             .get("listeningStatus")
             .and_then(|value| value.as_str());
-        let percent = number("listeningProgress").unwrap_or(0.0).min(100.0);
-        // 「想听」「搁置」这类没开始听的状态不是进度，留在元数据里。
-        let finished = status == Some("listened");
-        if !finished && percent <= 0.0 {
+        let (position, duration) = (number("trackPositionMs"), number("trackDurationMs"));
+        let percent = number("listeningProgress")
+            .or_else(|| Some(position? / duration? * 100.0))
+            .unwrap_or(0.0)
+            .min(100.0);
+        let finished = status == Some("listened") || percent >= FINISHED_PERCENT;
+        if !finished && percent <= 0.0 && position.is_none() {
             continue;
         }
         let progress = AssetProgress {
             status: if finished { FINISHED } else { IN_PROGRESS }.to_string(),
             percent: if finished { 100.0 } else { percent },
-            position_ms: number("trackPositionMs").map(|value| value as u64),
-            duration_ms: number("trackDurationMs").map(|value| value as u64),
+            position_ms: position.map(|value| value as u64),
+            duration_ms: duration.map(|value| value as u64),
             position_label: None,
             last_opened_at: fields
                 .get("lastListenedAt")

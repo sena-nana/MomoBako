@@ -179,6 +179,15 @@ pub struct ProgressMarkRequest {
     pub action: String,
 }
 
+/// 读「继续」列表。
+#[derive(Debug, Deserialize, Clone, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContinueListRequest {
+    pub repo_id: String,
+    /// 最多给几个，不写或写 0 是 200 个。
+    pub limit: Option<usize>,
+}
+
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ContinueEntry {

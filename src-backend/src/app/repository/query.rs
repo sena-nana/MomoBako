@@ -1,9 +1,9 @@
 //! Read-heavy repository orchestration for snapshots, search, metadata, and file preview.
 
 use crate::services::repository::{
-    AssetDetail, AssetProgress, CacheSnapshot, ContinueEntry, FacetRequest, FacetResponse,
-    FileBrowserSnapshot, FilePreviewSourceResponse, FileReadRequest, GroupRequest, GroupResponse,
-    MetadataBatchRequest, MetadataBatchResponse, MetadataBatchUndoRequest,
+    AssetDetail, AssetProgress, CacheSnapshot, ContinueEntry, ContinueListRequest, FacetRequest,
+    FacetResponse, FileBrowserSnapshot, FilePreviewSourceResponse, FileReadRequest, GroupRequest,
+    GroupResponse, MetadataBatchRequest, MetadataBatchResponse, MetadataBatchUndoRequest,
     MetadataCandidatesRequest, MetadataUpdateRequest, MetadataUpdateResponse, ProgressMarkRequest,
     ProgressRecordRequest, RepositorySnapshot, RepositorySummary, ScopeEntriesRequest,
     SearchRequest, SearchResponse,
@@ -60,10 +60,19 @@ impl RepositoryQueryService {
         self.runtime.read(move |state| state.browse_scope(request))
     }
 
-    /// 没看完的文件，最近打开的在前。
+    /// 没看完的文件，最近打开的在前，最多给默认的个数。
     pub fn list_continue_entries(&self, repo_id: String) -> Result<Vec<ContinueEntry>, String> {
         self.runtime
             .read(move |state| state.list_continue_entries(&repo_id))
+    }
+
+    /// 没看完的文件，最近打开的在前，最多给 `limit` 个。
+    pub fn list_continue_entries_limited(
+        &self,
+        request: ContinueListRequest,
+    ) -> Result<Vec<ContinueEntry>, String> {
+        self.runtime
+            .read(move |state| state.list_continue_entries_limited(request))
     }
 
     /// 记下播放或阅读到哪里了。

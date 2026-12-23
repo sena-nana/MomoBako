@@ -1,7 +1,7 @@
 //! 资源元数据、标签、别名路径的批量读取与事务内更新。
 
 use super::*;
-use crate::services::repository::progress::overlay_progress_maps;
+use crate::services::repository::progress::{overlay_progress_maps, related_metadata_keys};
 
 pub(in super::super) fn update_metadata_for_asset_in_transaction(
     tx: &Transaction<'_>,
@@ -271,6 +271,8 @@ pub(in super::super) fn load_metadata_map(
 }
 
 /// 一次读出资源库里这些键的值（`None` 是全部），按素材归好，并叠上播放和阅读进度。
+///
+/// 有的字段要参照别的键才算得对，所以会连同那些键一起读，保证只读几个键和读全部得到的值一样。
 pub(in super::super) fn load_repository_metadata(
     connection: &Connection,
     repo_id: &str,
@@ -286,9 +288,14 @@ pub(in super::super) fn load_repository_metadata(
     );
     let mut values = vec![repo_id];
     if let Some(keys) = keys {
+        let keys = keys
+            .iter()
+            .map(String::as_str)
+            .flat_map(|key| related_metadata_keys(key).iter().copied().chain([key]))
+            .collect::<HashSet<_>>();
         let marks = vec!["?"; keys.len()].join(", ");
         sql.push_str(&format!(" AND metadata.key IN ({marks})"));
-        values.extend(keys.iter().map(String::as_str));
+        values.extend(keys);
     }
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query(rusqlite::params_from_iter(values))?;
@@ -299,9 +306,7 @@ pub(in super::super) fn load_repository_metadata(
             .or_default()
             .insert(row.get(1)?, value);
     }
-    if keys.is_none() {
-        map.values_mut().for_each(normalize_loaded_metadata);
-    }
+    map.values_mut().for_each(normalize_loaded_metadata);
     overlay_progress_maps(connection, repo_id, &mut map)?;
     Ok(map)
 }
