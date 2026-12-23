@@ -132,6 +132,10 @@ jobs:
         working-directory: External/Plugins
         run: corepack yarn package
 
+      - name: Install workspace dependencies
+        # 上面只装了 External/Plugins 的依赖，根目录的 yarn 脚本要自己的一份。
+        run: corepack yarn install --immutable
+
       - name: Build Nana dist executable
         run: corepack yarn nana:build
 
