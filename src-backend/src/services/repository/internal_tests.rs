@@ -11,6 +11,7 @@ mod entries;
 mod lifecycle;
 mod metadata;
 mod netease_playlists;
+mod permissions;
 mod plugins;
 mod registry_storage;
 mod revision;
@@ -114,6 +115,7 @@ fn seed_standard_test_plugins(service_root: &Path) {
                     "kind": "filesystem"
                 },
                 "capabilities": ["browse", "read", "write", "watch", "sync", "localRootPath"],
+                "permissions": ["filesystem:read", "filesystem:write"],
                 "sdk": "backend",
                 "runtime": "native-dylib",
                 "source": "system"
@@ -218,6 +220,9 @@ fn install_netease_source_test_plugin_archive(service_root: &Path) {
                     "kind": "netease-cloud-music"
                 },
                 "capabilities": ["browse", "read", "sync", "virtual-entries", "login"],
+                "permissions": [
+                    "network", "filesystem:read", "filesystem:write", "credential:read", "credential:write"
+                ],
                 "sdk": "backend",
                 "runtime": "manifest-only",
                 "source": "builtin",
@@ -429,6 +434,7 @@ fn write_test_local_filesystem_plugin_archive(
                 "kind": "filesystem"
             },
             "capabilities": ["browse", "read", "write", "watch", "sync", "localRootPath"],
+            "permissions": ["filesystem:read", "filesystem:write"],
             "sdk": "backend",
             "runtime": "native-dylib",
             "source": "system"

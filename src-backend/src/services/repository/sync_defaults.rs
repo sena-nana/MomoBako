@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::services::logging::write_log;
+use crate::services::plugin_error::is_permission_denied;
 
 /// 为全量或增量同步发现的文件构造安全批量输入并调用 Parser。
 pub(super) fn metadata_defaults_for_files(
@@ -82,7 +83,12 @@ fn metadata_defaults_for_entries(
     let mut defaults_by_path = BTreeMap::<String, BTreeMap<String, serde_json::Value>>::new();
 
     for (plugin_id, action) in providers {
-        let response = registry.call(&plugin_id, &action, payload.clone())?;
+        let response = match registry.call(&plugin_id, &action, payload.clone()) {
+            Ok(response) => response,
+            // 没有权限的插件只是不提供默认值，不能挡住同步；原因已由权限检查记进日志。
+            Err(error) if is_permission_denied(&error) => continue,
+            Err(error) => return Err(error),
+        };
         let parsed =
             serde_json::from_value::<MetadataDefaultsBatchResponse>(response).map_err(|error| {
                 log_metadata_defaults_error(&plugin_id, &action, &error.to_string());

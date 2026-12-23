@@ -167,6 +167,7 @@ pub(super) fn is_plugin_call_blocked_error(error: &str) -> bool {
     error.contains("plugin call blocked by dependency status")
         || error.contains("plugin is disabled")
         || error.contains("插件不可用")
+        || crate::services::plugin_error::is_permission_denied(error)
 }
 
 pub(super) fn append_plugin_hook_execution_record(

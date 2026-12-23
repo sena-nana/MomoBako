@@ -5,6 +5,8 @@ use super::*;
 
 use crate::services::logging::write_log;
 use crate::services::mutsuki_host;
+use crate::services::plugin_error::{PluginCallError, UI_INVALID_REQUEST};
+use crate::services::plugin_permissions;
 
 #[derive(Clone, Debug)]
 pub(super) struct DiscoveredPluginManifest {
@@ -181,6 +183,15 @@ impl PluginCatalog {
                 resolved_manifest.plugin_id
             ));
         }
+        // `ui.*` 有自己的时限、来源和素材检查，不能从普通调用绕过去。
+        if plugin_permissions::normalized_method(method).starts_with("ui.") {
+            return Err(PluginCallError::new(
+                UI_INVALID_REQUEST,
+                format!("{method} 只能经插件界面调用发出"),
+            )
+            .into());
+        }
+        plugin_permissions::check_call(&resolved_manifest, method, &payload)?;
         let runtime = plugin_call_runtime(&resolved_manifest);
         let response = mutsuki_host::call_plugin(&resolved_manifest.plugin_id, method, payload)
             .inspect_err(|error| {
@@ -583,8 +594,12 @@ pub(super) fn read_discovered_plugin_manifest_from_directory(
         return Ok(None);
     }
     let raw = fs::read_to_string(&manifest_path).map_err(io_error)?;
+    let mut manifest = parse_plugin_manifest_with_source(&raw, None)?;
+    // 没打包的目录没有经过包校验，清单里自己写的来源和信任级别不算数。
+    manifest.provenance = Some("legacy".to_string());
+    manifest.trust_level = Some("legacy".to_string());
     Ok(Some(DiscoveredPluginManifest {
-        manifest: parse_plugin_manifest_with_source(&raw, None)?,
+        manifest,
         archive_path: plugin_dir.to_path_buf(),
         manifest_prefix: String::new(),
     }))
@@ -662,7 +677,7 @@ pub fn install_local_filesystem_test_plugin_archive(service_root: &Path) {
                 "entry": {},
                 "source": "system",
                 "runtime": "manifest-only",
-                "permissions": [],
+                "permissions": ["filesystem:read", "filesystem:write"],
                 "contributes": {
                     "settings": {
                         "schemaVersion": 1,

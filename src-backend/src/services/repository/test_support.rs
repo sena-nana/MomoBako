@@ -194,6 +194,7 @@ pub(crate) fn create_local_repository_record_for_external_tests(
                     "kind": "filesystem"
                 },
                 "capabilities": ["browse", "read", "write", "watch", "sync", "localRootPath"],
+                "permissions": ["filesystem:read", "filesystem:write"],
                 "runtime": "manifest-only",
                 "source": "system",
                 "contributes": {
@@ -349,6 +350,7 @@ pub(crate) fn install_unreachable_filesystem_source_plugin(
                     "kind": "filesystem"
                 },
                 "capabilities": ["browse", "read", "write", "watch", "sync", "localRootPath"],
+                "permissions": ["filesystem:read", "filesystem:write"],
                 "runtime": "manifest-only"
             }),
         ),
@@ -545,4 +547,10 @@ fn path_from_repo(state: &RepositoryState, repo_id: &str) -> String {
             |row| row.get::<_, String>(0),
         )
         .expect("repository path should load")
+}
+
+/// 素材编号由资源库和路径算出，别的模块的测试用它直接指定素材。
+#[cfg(test)]
+pub(crate) fn test_asset_id(repo_id: &str, path: &str) -> String {
+    asset_id_for_path(repo_id, path)
 }

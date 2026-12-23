@@ -4,6 +4,7 @@
 //! 读文件和写库分两步：读的时候不占写锁，几百个文件的标签读多久都不挡别的写入。
 
 use super::*;
+use crate::services::plugin_error::is_permission_denied;
 
 const CANDIDATES_KEY: &str = "providerCandidates";
 /// 一次交给插件多少个文件。
@@ -215,15 +216,28 @@ pub(super) fn read_candidates(
                     }))
                     .collect::<Vec<_>>(),
             });
-            let mut response = catalog
+            let response = catalog
                 .call(&plugin_id, &action, payload)
                 .and_then(|value| {
                     serde_json::from_value::<ParserResponse>(value).map_err(json_error)
-                })
-                .map_err(|error| {
+                });
+            let mut response = match response {
+                Ok(response) => response,
+                // 没有权限的解析器只影响它自己的结果，别的解析器照常跑。
+                Err(error) if is_permission_denied(&error) => {
+                    parsed
+                        .failures
+                        .extend(batch.iter().map(|entry| MetadataBatchFailure {
+                            asset_id: entry.asset_id.clone(),
+                            error: error.clone(),
+                        }));
+                    continue;
+                }
+                Err(error) => {
                     eprintln!("metadata parser {plugin_id} failed: {error}");
-                    format!("{plugin_id}: {error}")
-                })?;
+                    return Err(format!("{plugin_id}: {error}"));
+                }
+            };
             for entry in batch {
                 if let Some(candidate) = response.candidates_by_path.remove(&entry.path) {
                     found

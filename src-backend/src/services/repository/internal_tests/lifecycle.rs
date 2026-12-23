@@ -90,6 +90,7 @@ fn custom_system_filesystem_backend_without_native_runtime_is_rejected() {
                     "kind": "filesystem"
                 },
                 "capabilities": ["browse", "read", "write", "watch", "sync", "localRootPath"],
+                "permissions": ["filesystem:read", "filesystem:write"],
                 "sdk": "backend",
                 "runtime": "native-dylib",
                 "source": "system"
@@ -133,6 +134,7 @@ fn create_repository_without_backend_plugin_id_infers_custom_local_root_backend(
                     "kind": "filesystem"
                 },
                 "capabilities": ["browse", "read", "write", "watch", "sync", "localRootPath"],
+                "permissions": ["filesystem:read", "filesystem:write"],
                 "sdk": "backend",
                 "runtime": "native-dylib",
                 "source": "system"
