@@ -446,7 +446,13 @@ struct Speaker<'a> {
     written: u64,
     running: bool,
     volume: Option<f32>,
+    /// 声音全交给声卡以后，它报的帧数和这个数上次变的时刻。
+    tail: Option<(u64, Instant)>,
 }
+
+/// 声卡报的帧数离写进去的只差这么点、又停了这么久，就当放完了：有的驱动会少报最后几帧。
+const TAIL_SLACK_MS: u64 = 20;
+const TAIL_STUCK: Duration = Duration::from_millis(200);
 
 /// 锁里决定、锁外去做的一步。
 struct Turn {
@@ -469,7 +475,25 @@ impl<'a> Speaker<'a> {
             written: 0,
             running: false,
             volume: None,
+            tail: None,
         }
+    }
+
+    /// 写进去的声音放完了没有。
+    fn drained(&mut self, played: u64, now: Instant) -> bool {
+        let left = self.written.saturating_sub(played);
+        if left == 0 {
+            return true;
+        }
+        let since = match self.tail {
+            Some((last, since)) if last == played => since,
+            _ => {
+                self.tail = Some((played, now));
+                now
+            }
+        };
+        self.format.frames_to_us(left) <= TAIL_SLACK_MS * 1_000
+            && now.saturating_duration_since(since) >= TAIL_STUCK
     }
 
     /// 走一步。返回假表示会话已经停止。
@@ -540,6 +564,7 @@ impl<'a> Speaker<'a> {
                 self.written = 0;
                 self.running = false;
                 self.volume = None;
+                self.tail = None;
                 self.shared.update(|state| {
                     state.no_device = false;
                     state.by_device = true;
@@ -575,6 +600,7 @@ impl<'a> Speaker<'a> {
             self.base_us = None;
             self.written = 0;
             self.running = false;
+            self.tail = None;
         }
         if self.volume != Some(turn.volume) {
             output.set_volume(turn.volume)?;
@@ -612,7 +638,7 @@ impl<'a> Speaker<'a> {
             self.running = true;
         }
         let played = output.played()?.min(self.written);
-        if turn.audio_done && played >= self.written {
+        if turn.audio_done && self.drained(played, Instant::now()) {
             let mut state = self.shared.lock();
             if state.generation == self.generation && state.audio.frames() == 0 {
                 drop(state);

@@ -28,7 +28,7 @@ mod worker;
 
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::backend::services::repository::PlaybackSessionState;
 use crate::host_api::PlaybackMediaPlugin;
@@ -105,7 +105,8 @@ impl StreamHandle {
         let decoding = {
             let shared = shared.clone();
             spawn("nana-stream-decode", move || {
-                worker::run_decoder(&shared, decoder, opened)
+                worker::run_decoder(&shared, decoder, opened);
+                shared.update(|state| state.closed = true);
             })?
         };
         let info = result
@@ -148,6 +149,21 @@ impl StreamHandle {
             can_volume: self.has_audio(),
             error: None,
             updated_at: String::new(),
+        }
+    }
+
+    /// 结束会话，等解码线程把文件关上，最多等 `limit`。返回等没等到。
+    pub(crate) fn close(self, limit: Duration) -> bool {
+        self.session.shared.update(|state| state.stop = true);
+        let deadline = Instant::now() + limit;
+        loop {
+            if self.session.shared.lock().closed {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(2));
         }
     }
 

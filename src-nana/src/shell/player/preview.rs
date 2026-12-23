@@ -19,7 +19,11 @@ pub(crate) enum ClockStep {
     Idle,
     /// 只是进度往前走，界面跟着热信号走，不用重挂。
     Progressed,
-    /// 播放状态变了：到头切了下一项，或者画面出现、消失。
+    /// 放到头了，已经切到下一项或停在末尾。
+    Ended,
+    /// 中途解不下去，停在失败状态。
+    Failed,
+    /// 画面出现或消失，界面要重挂。
     Changed,
 }
 
@@ -264,7 +268,7 @@ impl PlayerState {
         }
         self.session.status = "paused".into();
         self.play_next(true, inspect);
-        ClockStep::Changed
+        ClockStep::Ended
     }
 
     /// 流式会话中途解不下去：能放的已经放完，停在失败状态并写明原因，不自动跳到下一项。
@@ -282,7 +286,7 @@ impl PlayerState {
         self.wants_playing = false;
         self.fail_session(error);
         self.publish(inspect);
-        ClockStep::Changed
+        ClockStep::Failed
     }
 
     /// 测试用：游标里当前项的声音是否在放。测试构建不打开声卡，只看游标状态。

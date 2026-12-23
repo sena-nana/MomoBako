@@ -148,6 +148,9 @@ impl FilesState {
         self.trash = false;
         self.loading = false;
         self.loading_more = false;
+        // 上一个仓库没做完的变更在后台接着做，结果回来时按仓库丢掉，不挡住这一个仓库。
+        self.mutating = false;
+        self.rows_stale = false;
         self.error.clear();
         self.selected.clear();
         self.batch = Default::default();

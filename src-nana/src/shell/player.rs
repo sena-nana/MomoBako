@@ -43,6 +43,7 @@ pub(crate) use wav_player::pcm_from_bytes;
 pub(crate) use wav_player::sound_device_compiled_in;
 
 mod transport;
+pub(in crate::shell) mod yield_files;
 
 /// 列表循环、随机、单曲循环，循环按钮按这个顺序切换。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -260,6 +261,8 @@ pub struct PlayerState {
     loaded_item: Option<String>,
     /// 恢复会话时要接着放的条目和位置。这一项装好、又能跳转时跳过去，换了条目就作废。
     resume: Option<(String, u64)>,
+    /// 正在进行的改名或移动成功以后，路径怎么换（`yield_files.rs`）。
+    expected_moves: Vec<(String, String)>,
     /// 播放源准备失败、可以重试的条目（在线条目登录失效、网络不通……）。它还是当前项时播放条的「播放」可点，
     /// 点了重新准备；换了条目、停止或装好了就作废。
     retry_item: Option<String>,
@@ -307,6 +310,7 @@ impl Default for PlayerState {
             cursor_item: None,
             loaded_item: None,
             resume: None,
+            expected_moves: Vec::new(),
             retry_item: None,
         }
     }

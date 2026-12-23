@@ -318,8 +318,11 @@ impl PlayerState {
         }
         let Some(output) = self.output() else {
             // 当前项没装好（停过、失败过或换过仓库）：要播放就重新读取，装好后按意图出声。
+            // 等着接上的位置留给它。
             if let Some(id) = self.current_id.clone().filter(|_| playing) {
+                let resume = self.resume.take().filter(|(item_id, _)| *item_id == id);
                 self.play_item(&id, true);
+                self.resume = resume;
                 self.publish(inspect);
             }
             return;

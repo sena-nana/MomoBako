@@ -171,7 +171,7 @@ pub(crate) fn poll_timers(
     if fired {
         super::search::facets::settle(model);
     }
-    if fired || playback == ClockStep::Changed {
+    if fired || !matches!(playback, ClockStep::Idle | ClockStep::Progressed) {
         model.mark_surface_dirty();
     }
     fired || playback != ClockStep::Idle

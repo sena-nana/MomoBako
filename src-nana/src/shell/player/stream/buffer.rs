@@ -207,6 +207,8 @@ pub(super) struct State {
     pub playing: bool,
     pub volume: f32,
     pub stop: bool,
+    /// 解码线程已经退出，文件也关上了。
+    pub closed: bool,
     /// 中途解不下去的原因。缓冲里的内容放完以后才报。
     pub error: Option<String>,
     pub clock: MediaClock,
@@ -240,6 +242,7 @@ impl State {
             playing: false,
             volume: 1.0,
             stop: false,
+            closed: false,
             error: None,
             clock: MediaClock::at(0),
             by_device: info.audio.is_some(),

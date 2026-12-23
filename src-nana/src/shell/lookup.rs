@@ -85,6 +85,13 @@ pub struct LookupState {
 }
 
 impl LookupState {
+    /// 取消落空了：按钮恢复可点，可以再取消一次。
+    pub(crate) fn note_cancel_missed(&mut self) {
+        if let Some(running) = &mut self.running {
+            running.cancelling = false;
+        }
+    }
+
     pub(crate) fn take_effects(&mut self) -> Vec<LookupEffect> {
         std::mem::take(&mut self.effects)
     }
@@ -262,6 +269,8 @@ fn finish(
     if !ctx.smart_folder && !ctx.category_virtual {
         let path = model.files.current_path.clone();
         model.files.request_browse(&ctx, &path);
+    } else {
+        model.files.note_rows_stale();
     }
     let current = model.inspect.current_asset_id().map(str::to_string);
     if let Some(asset_id) = current.filter(|current| changed.contains(current)) {

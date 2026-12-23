@@ -421,3 +421,46 @@ fn an_unknown_provider_is_an_error() {
     });
     assert!(result.is_err());
 }
+
+/// 改过名的文件，标题还是导入时种下的旧文件名，不能发出去。
+#[test]
+fn a_renamed_file_does_not_leak_its_old_name() {
+    let fixture = Fixture::new("lookup-renamed", &["张三病历.flac"]);
+    let connection = super::grouping::open(&fixture.state, &fixture.repo_id);
+    connection
+        .execute(
+            "UPDATE assets SET path = '01.flac', filename = '01.flac'",
+            [],
+        )
+        .expect("改名");
+    drop(connection);
+    let host = FakeHost::new(|_| status("notFound"));
+    let (response, _) = fixture.run(&host, false, &NeverCancelled);
+    assert_eq!(outcomes(&response), [LookupOutcome::MissingFields]);
+    // 编辑过又撤销，写回来的还是旧文件名。
+    fixture.write(0, "title", serde_json::json!("别的"));
+    fixture.write(0, "title", serde_json::json!("张三病历.flac"));
+    fixture.run(&host, false, &NeverCancelled);
+    assert!(host.calls().is_empty());
+}
+
+/// 插件给的值类型不对或太长时不采用，其余照收。
+#[test]
+fn malformed_candidate_values_are_dropped() {
+    let fixture = Fixture::new("lookup-values", &["a.flac"]);
+    fixture.write(0, "title", serde_json::json!("曲名"));
+    let host = FakeHost::new(|_| {
+        Ok(serde_json::json!({
+            "status": "found",
+            "candidates": [{ "confidence": 1, "fields": {
+                "album": { "name": "专辑" }, "year": "去年", "artist": "歌".repeat(3_000_000),
+                "genre": ["流行"], "trackNumber": 3
+            } }]
+        }))
+    });
+    fixture.run(&host, false, &NeverCancelled);
+    assert_eq!(
+        fixture.candidates("a.flac")[0]["fields"],
+        serde_json::json!({ "genre": ["流行"], "trackNumber": 3 })
+    );
+}

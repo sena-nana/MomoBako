@@ -411,6 +411,15 @@ pub(in crate::shell) fn reduce(
             FileDialog::Import | FileDialog::ImportArchive | FileDialog::ImportEagle
         ) | FilesMessage::OpenEagle(_)
     );
+    match &message {
+        FilesMessage::MutationSnapshot { result, .. } => {
+            model.player.settle_expected_moves(result.is_ok())
+        }
+        FilesMessage::ProtocolFinished { result, .. } => {
+            model.player.settle_expected_moves(result.is_ok())
+        }
+        _ => {}
+    }
     // 成功才重读。回收站面板上的快照是还原、全部还原或清空，还要重读仓库列表。
     let refresh_snapshot = match &message {
         FilesMessage::MutationSnapshot { result: Ok(_), .. } => {

@@ -351,6 +351,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: RenameMessage) {
             files.dialog = FileDialog::Closed;
             files.rename_batch = RenameBatch::default();
             files.move_renamed(&outcome.renamed);
+            model.player.follow_moves(&outcome.renamed);
             let verb = if undo { "改回" } else { "重命名" };
             let mut note = format!("已{verb} {} 个文件", outcome.renamed.len());
             if let Some(first) = outcome.failures.first() {

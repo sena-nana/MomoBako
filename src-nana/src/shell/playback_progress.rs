@@ -93,8 +93,13 @@ pub(crate) fn on_clock(model: &mut ShellViewModel, before: &PlayingClip, step: C
             let current_ms = model.player.session.current_time_ms;
             write(model, Moment::TimeUpdate, before, current_ms);
         }
-        ClockStep::Changed => write(model, Moment::Ended, before, before.duration_ms),
-        ClockStep::Idle => {}
+        ClockStep::Ended => write(model, Moment::Ended, before, before.duration_ms),
+        // 坏文件停在哪就记到哪，不算放完。
+        ClockStep::Failed => {
+            let current_ms = model.player.session.current_time_ms;
+            write(model, Moment::Pause, before, current_ms);
+        }
+        ClockStep::Changed | ClockStep::Idle => {}
     }
 }
 

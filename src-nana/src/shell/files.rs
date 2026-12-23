@@ -659,6 +659,8 @@ pub struct FilesState {
     pub(super) category_rows: RowList,
     /// 库类型视图开着时，`category_rows` 是它的行，见 `files/library_rows.rs`。
     pub(super) library_rows: LibraryRows,
+    /// 文件夹自己的行没有跟着别处的改动更新，露出来以前要重读。
+    pub(super) rows_stale: bool,
     pub(super) current_path: String,
     /// 已经画出来的目录（路径，是否回收站）。侧栏点文件夹会先改 `current_path`，
     /// 静默重读认的是这一份。`None` 表示还没有目录快照，第一次读取要显示「正在读取目录」。
@@ -770,6 +772,11 @@ pub struct FilesState {
 }
 
 impl FilesState {
+    /// 排着还没交出去的副作用。
+    pub(in crate::shell) fn queued_effects(&self) -> &[FilesEffect] {
+        &self.effects
+    }
+
     pub fn take_effects(&mut self) -> Vec<FilesEffect> {
         std::mem::take(&mut self.effects)
     }

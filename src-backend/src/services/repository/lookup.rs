@@ -117,6 +117,48 @@ struct ProviderResponse {
     message: Option<String>,
 }
 
+/// 只能是数字的候选字段。
+const NUMBER_FIELDS: &[&str] = &[
+    "year",
+    "trackNumber",
+    "discNumber",
+    "durationMs",
+    "bitrate",
+    "sampleRate",
+    "channels",
+];
+/// 一段文字最多这么多字、一个列表最多这么多项。
+const MAX_TEXT_CHARS: usize = 2_000;
+const MAX_LIST_ITEMS: usize = 100;
+
+/// 候选值的样子对不对：数字字段只收数字，其余收短文字、数字、是否和它们的短列表。不合格的丢掉并记日志。
+fn storable(plugin_id: &str, key: &str, value: &serde_json::Value) -> bool {
+    let plain = |value: &serde_json::Value| match value {
+        serde_json::Value::String(text) => {
+            text.chars().take(MAX_TEXT_CHARS + 1).count() <= MAX_TEXT_CHARS
+        }
+        serde_json::Value::Number(_) | serde_json::Value::Bool(_) => true,
+        _ => false,
+    };
+    let fits = if NUMBER_FIELDS.contains(&key) {
+        value.is_number()
+    } else if let Some(items) = value.as_array() {
+        items.len() <= MAX_LIST_ITEMS && items.iter().all(plain)
+    } else {
+        plain(value)
+    };
+    if !fits {
+        crate::app_log!(
+            "warn",
+            "metadata.lookup",
+            "candidateValueRefused",
+            "插件给的候选值类型不对或太长，没有采用。",
+            serde_json::json!({ "pluginId": plugin_id, "field": key })
+        );
+    }
+    fits
+}
+
 /// 把插件的输出认成一种答复。候选的 `source` 由宿主写，插件不能冒充别的来源。
 fn read_answer(provider: &LookupProvider, output: Result<serde_json::Value, String>) -> Answer {
     let response = output
@@ -134,8 +176,14 @@ fn read_answer(provider: &LookupProvider, output: Result<serde_json::Value, Stri
                 .filter_map(|candidate| {
                     let fields = candidate
                         .get("fields")?
-                        .as_object()
-                        .filter(|fields| !fields.is_empty())?;
+                        .as_object()?
+                        .iter()
+                        .filter(|(key, value)| storable(&provider.plugin_id, key, value))
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect::<serde_json::Map<_, _>>();
+                    if fields.is_empty() {
+                        return None;
+                    }
                     let confidence = candidate
                         .get("confidence")
                         .and_then(serde_json::Value::as_f64)

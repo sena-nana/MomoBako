@@ -27,6 +27,25 @@ impl FilesState {
         ctx.category_virtual || self.library_rows != LibraryRows::Off
     }
 
+    /// 在分类、智能文件夹或视图里改过文件，文件夹自己的行还是旧的，回到文件夹时要重读。
+    pub(in crate::shell) fn note_rows_stale(&mut self) {
+        self.rows_stale = true;
+    }
+
+    /// 旧的行又要露出来了就重读一次。已经换到别的文件夹时那次读取自己会带回新的，不用再读；
+    /// 还在变更文件时先等着。
+    pub(in crate::shell) fn reread_stale_rows(&mut self, ctx: &FileContext) {
+        let hidden = ctx.trash || ctx.smart_folder || ctx.missing || self.off_directory(ctx);
+        if !self.rows_stale || hidden || self.mutating {
+            return;
+        }
+        self.rows_stale = false;
+        let path = self.current_path.clone();
+        if self.shows_directory(&path, false) {
+            self.request_browse(ctx, &path);
+        }
+    }
+
     pub(in crate::shell) fn clear_library_rows(&mut self) {
         if !self.category_rows.is_empty() {
             self.category_rows.clear();

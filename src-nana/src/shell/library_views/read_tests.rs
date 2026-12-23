@@ -199,7 +199,7 @@ fn returning_to_files_rereads_a_folder_changed_in_the_view() {
     let songs = music();
     let mut model = scene(songs, "albums");
     model.files.take_effects();
-    model.library_views.note_directory_stale();
+    model.files.note_rows_stale();
     model.reduce(view(LibraryViewMessage::SelectView(None)));
     let effects = model.files.take_effects();
     assert!(

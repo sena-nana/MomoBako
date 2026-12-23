@@ -144,6 +144,24 @@ pub(super) fn rename_without_replacing(from: &Path, to: &Path) -> std::io::Resul
     }
 }
 
+/// 等改名落盘，免得断电以后记录在、改名却丢了。NTFS 自己按先后记日志，不用另外等。
+pub(super) fn flush_folders(from: &Path, to: &Path) {
+    #[cfg(unix)]
+    for folder in [from.parent(), to.parent()].into_iter().flatten() {
+        if let Err(error) = fs::File::open(folder).and_then(|folder| folder.sync_all()) {
+            crate::app_log!(
+                "warn",
+                "organize",
+                "flushFailed",
+                "整理时没能等到改名落盘。",
+                serde_json::json!({ "error": error.to_string() })
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (from, to);
+}
+
 /// 系统调用的结果；系统或文件系统不支持时是 `None`。
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn exclusive_rename(from: &Path, to: &Path) -> Option<std::io::Result<()>> {

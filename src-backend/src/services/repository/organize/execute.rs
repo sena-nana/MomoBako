@@ -4,11 +4,13 @@
 //! 三种情况，看磁盘就能分清：文件还在原处，就是没移；文件在新处，就是移了没记；两边都没有，就是被别人
 //! 拿走了。任何一步都用「目标存在就失败」的改名，所以判断错了也只会停下，不会盖掉文件。
 
-use super::disk::{file_stamp, folded, occupied, rename_without_replacing, same_content};
+use super::disk::{
+    file_stamp, flush_folders, folded, occupied, rename_without_replacing, same_content,
+};
 use super::plan::{arrange, is_temporary, Relocation};
 use super::store::{
-    load_plan_status, load_steps, load_unsettled_moves, save_plan, set_plan_status, set_step,
-    set_step_target, Step, StepStatus,
+    load_plan_status, load_steps, load_unsettled_moves, reuses_places, save_plan, set_plan_status,
+    set_step, set_step_target, wait_for_disk, Step, StepStatus,
 };
 use super::template::Template;
 use super::*;
@@ -174,6 +176,8 @@ struct Runner<'a> {
     connection: &'a mut Connection,
     plan_id: String,
     steps: Vec<Step>,
+    /// 有文件要去的位置是另一个文件的起点：每一步的记录和改名都要按先后落盘。
+    reuses_places: bool,
     /// 计划里有没有借用临时名字的步骤，绝大多数没有。
     borrows_names: bool,
     cancellation: &'a dyn CancellationCheck,
@@ -189,7 +193,12 @@ impl<'a> Runner<'a> {
         emit: Emit<'a>,
     ) -> Result<Self, String> {
         let steps = load_steps(connection, &plan_id)?;
+        let reuses_places = reuses_places(&steps);
+        if reuses_places {
+            wait_for_disk(connection)?;
+        }
         Ok(Self {
+            reuses_places,
             repo_id: repo.summary.repo_id.clone(),
             root: PathBuf::from(&repo.summary.path),
             connection,
@@ -397,6 +406,9 @@ impl<'a> Runner<'a> {
             std::io::ErrorKind::NotFound => "文件或目标文件夹不见了".to_string(),
             _ => format!("移动失败：{error}"),
         })?;
+        if self.reuses_places {
+            flush_folders(&source, &target);
+        }
         #[cfg(test)]
         test_support::organize_crash_point("moved");
         if let Err(error) = self.record(index, direction) {

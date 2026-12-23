@@ -59,8 +59,9 @@ pub(super) fn build_query(
 ///
 /// 导入时标题种成了文件名，所以：
 /// - 任何字段的文字等于完整文件名或相对路径，都不交；
-/// - 标题等于去掉扩展名的文件名时，看它是不是种下的。元数据每写一次版本加一，还是第一版就是导入时种的，
-///   不交；有人写过或采纳过的才算标题。
+/// - 标题还是第一版就是导入时种下的，不交，也不看它等不等于现在的文件名：文件改过名，种下的旧文件名不会跟着变。
+///   元数据每写一次版本加一，有人写过或采纳过的才算标题；
+/// - 带着这个文件的扩展名的标题是文件名（撤销编辑会把种下的写回来），不交。
 fn sendable(entry: &MetadataEntry, summary: &AssetSummary) -> Option<serde_json::Value> {
     let text = match &entry.value {
         serde_json::Value::Number(number) => return Some(number.clone().into()),
@@ -75,8 +76,10 @@ fn sendable(entry: &MetadataEntry, summary: &AssetSummary) -> Option<serde_json:
         _ => return None,
     };
     let filename = summary.filename.trim();
-    let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
-    let seeded = entry.key == "title" && entry.version <= 1 && text == stem.trim();
+    let extension = summary.extension.trim_start_matches('.').to_lowercase();
+    let seeded = entry.key == "title"
+        && (entry.version <= 1
+            || (!extension.is_empty() && text.to_lowercase().ends_with(&format!(".{extension}"))));
     if text.is_empty() || text == filename || text == summary.path || seeded {
         return None;
     }

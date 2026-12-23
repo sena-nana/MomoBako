@@ -3,7 +3,7 @@
 use super::*;
 use crate::frame_clock::FrameStep;
 use crate::shell::player::{LoadedItem, PlayerEffect, PlayerMessage, QueueItem};
-use crate::shell::{InspectMessage, ShellMessage, ShellViewModel, SourcePrep};
+use crate::shell::{FilesEffect, InspectMessage, ShellMessage, ShellViewModel, SourcePrep};
 
 fn queue_item(id: &str, extension: &str) -> QueueItem {
     QueueItem {
@@ -289,4 +289,84 @@ fn a_video_without_a_player_still_shows_its_first_frame() {
     assert!(model.player.video_stream().is_none());
     assert!(model.inspect.preview_pixels.is_some());
     join(threads);
+}
+
+/// 排着的进度写入：位置和算不算看完。
+fn progress(model: &mut ShellViewModel) -> Vec<(Option<u64>, bool)> {
+    use crate::shell::continue_list::ProgressEffect;
+    model
+        .continues
+        .take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            ProgressEffect::Record(request) => Some((request.position_ms, request.finished)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 坏在中间的文件不算看完。
+#[test]
+fn a_broken_file_is_not_recorded_as_finished() {
+    let mut script = Script::new(60_000, true, false);
+    script.audio_breaks_at = Some(200_000);
+    let stream = start(&Arc::new(script), None);
+    let mut model = model_with(vec![queue_item("a", "wav")]);
+    load(&mut model, "a", &stream);
+    let mut written = Vec::new();
+    wait_until("失败写进会话", || {
+        tick(&mut model);
+        written.extend(progress(&mut model));
+        model.player.session.status == "failed"
+    });
+    written.extend(progress(&mut model));
+    assert!(written.iter().all(|(_, finished)| !finished), "{written:?}");
+}
+
+/// 改名、移动、删除正在放的文件（或它所在的文件夹）之前先放开它；成功以后路径跟着换，从原位置接着放。
+#[test]
+fn renaming_the_playing_file_lets_go_of_it_first() {
+    let script = Arc::new(Script::new(60_000, true, false));
+    let stream = start(&script, None);
+    let mut item = queue_item("a", "wav");
+    item.path = "歌/a.wav".into();
+    let mut model = model_with(vec![item]);
+    load(&mut model, "a", &stream);
+    let threads = stream.threads();
+    drop(stream);
+    send(&mut model, PlayerMessage::Seek(12_000));
+
+    // 不相干的变更不打断。
+    let delete = |path: &str| FilesEffect::Delete {
+        repo_id: "repo".into(),
+        paths: vec![path.into()],
+        mode: None,
+    };
+    model.files.enqueue(delete("歌/a.wav2"));
+    tick_reduce(&mut model);
+    assert_eq!(model.player.session.status, "playing");
+    model.files.take_effects();
+
+    model.files.enqueue(FilesEffect::Rename {
+        repo_id: "repo".into(),
+        path: "歌".into(),
+        new_name: "音乐".into(),
+    });
+    tick_reduce(&mut model);
+    assert_eq!(model.player.session.status, "paused");
+    assert!(script.dropped.load(Ordering::SeqCst), "文件已经关上");
+    join(threads);
+
+    model.player.settle_expected_moves(true);
+    assert_eq!(model.player.queue[0].path, "音乐/a.wav");
+    send(&mut model, PlayerMessage::SetPlaying(true));
+    let again = start(&script, None);
+    answer(&mut model, "a", &again);
+    assert_eq!(model.player.session.status, "playing");
+    assert!(again.status().position_ms >= 12_000);
+}
+
+/// 走一遍归约收尾。
+fn tick_reduce(model: &mut ShellViewModel) {
+    send(model, PlayerMessage::SetVolume(0.5));
 }

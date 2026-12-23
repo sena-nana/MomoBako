@@ -355,3 +355,19 @@ fn idle_threads_end_too() {
         join(threads);
     }
 }
+
+/// 声卡少报最后几帧、停住不动时，过一会儿也算放完，不会永远停在最后一首。
+#[test]
+fn a_card_that_under_reports_the_tail_still_ends() {
+    let script = Arc::new(Script::new(300, true, false));
+    let card = Arc::new(Card::default());
+    let mut stream = start(&script, Some(&card));
+    stream.play().expect("播放");
+    wait_until("声卡开始放", || card.running.load(Ordering::SeqCst));
+    card.played.store(150, Ordering::SeqCst);
+    wait_until("都写进声卡", || {
+        card.written.lock().expect("样本").len() == 300
+    });
+    card.played.store(299, Ordering::SeqCst);
+    wait_until("结束", || stream.status().finished);
+}

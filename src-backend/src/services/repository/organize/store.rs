@@ -2,6 +2,7 @@
 //!
 //! `organize_steps` 里 `asset_id` 和 `from_path` 都空着的一行是「新建文件夹」，其余每行是一次移动。
 
+use super::disk::folded;
 use super::plan::{is_temporary, PlannedStep};
 use super::*;
 
@@ -89,8 +90,29 @@ fn parse_plan_status(value: &str) -> Result<OrganizePlanStatus, String> {
     }
 }
 
-/// 开始移动之前把整份计划存好。计划要落到盘上才算数，所以这一次写入等磁盘确认；之后每步的状态写入不等，
-/// 断电丢掉的那几条靠磁盘上的实际情况补。
+/// 有文件要去的位置正好是另一个文件的起点（互换、接龙）。
+///
+/// 这种计划断电以后光看磁盘分不清：起点上还有文件，可能是没移，也可能是别的文件已经接了过来。
+pub(super) fn reuses_places(steps: &[Step]) -> bool {
+    let starts = steps
+        .iter()
+        .filter(|step| !step.is_folder())
+        .map(|step| folded(&step.from))
+        .collect::<HashSet<_>>();
+    steps
+        .iter()
+        .any(|step| !step.is_folder() && starts.contains(&folded(&step.to)))
+}
+
+/// 之后的每次写入都等磁盘确认。连接用完就关，不用改回来。
+pub(super) fn wait_for_disk(connection: &Connection) -> Result<(), String> {
+    connection
+        .pragma_update(None, "synchronous", "FULL")
+        .map_err(db_error)
+}
+
+/// 开始移动之前把整份计划存好。计划要落到盘上才算数，所以这一次写入等磁盘确认；之后每步的状态写入平时不等，
+/// 断电丢掉的那几条靠磁盘上的实际情况补。位置互相占用的计划补不出来，每一步都等（[`reuses_places`]）。
 pub(super) fn save_plan(
     connection: &mut Connection,
     repo_id: &str,
@@ -318,4 +340,37 @@ pub(in super::super) fn list_organize_plans(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(asset_id: &str, from: &str, to: &str) -> Step {
+        Step {
+            plan_id: "p".into(),
+            index: 0,
+            asset_id: asset_id.into(),
+            from: from.into(),
+            to: to.into(),
+            status: StepStatus::Pending,
+            error: None,
+        }
+    }
+
+    /// 互换和接龙的计划认得出来；普通移动和新建文件夹不算，不必每步都等磁盘。
+    #[test]
+    fn plans_that_reuse_places_wait_for_the_disk() {
+        let plain = [step("", "", "音乐"), step("a", "a.txt", "音乐/a.txt")];
+        assert!(!reuses_places(&plain));
+        let chain = [step("b", "B.txt", "c.txt"), step("a", "a.txt", "b.txt")];
+        assert!(reuses_places(&chain));
+
+        let connection = Connection::open_in_memory().expect("库");
+        wait_for_disk(&connection).expect("设置");
+        let level = connection
+            .pragma_query_value(None, "synchronous", |row| row.get::<_, i64>(0))
+            .expect("读回");
+        assert_eq!(level, 2);
+    }
 }

@@ -61,7 +61,6 @@ fn select_view(model: &mut ShellViewModel, view: Option<String>) {
         eprintln!("Nana 这个文件夹没有视图：{view:?}");
         return;
     }
-    let stale = view.is_none() && std::mem::take(&mut views.directory_stale);
     views.active = view;
     views.sort = None;
     views.clear_content();
@@ -69,11 +68,6 @@ fn select_view(model: &mut ShellViewModel, view: Option<String>) {
     views.request_content(0);
     model.files.clear_library_rows();
     model.files.clear_selection();
-    if stale {
-        let ctx = FileContext::from_model(model);
-        let path = model.files.current_path.clone();
-        model.files.request_browse(&ctx, &path);
-    }
 }
 
 fn open_group(model: &mut ShellViewModel, group_id: &str, select_all: bool) {

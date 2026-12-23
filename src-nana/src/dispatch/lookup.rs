@@ -17,7 +17,11 @@ pub(crate) fn effects(
     for effect in app.shell.lookup.take_effects() {
         match effect {
             LookupEffect::Run(request) => dispatch_run(app, context, request),
-            LookupEffect::Cancel => cancel(app),
+            LookupEffect::Cancel => {
+                if !cancel(app) {
+                    app.shell.lookup.note_cancel_missed();
+                }
+            }
         }
     }
 }
@@ -57,10 +61,11 @@ fn dispatch_run(
 }
 
 /// 取消正在查的任务。同时只有一次查询，按协议认；取消只是打个标记，不用排后台任务。
-fn cancel(app: &MomoBakoApplication) {
+/// 返回有没有取消到：刚点了查、任务还没登记时会落空。
+fn cancel(app: &MomoBakoApplication) -> bool {
     let Some(services) = app.services.as_ref() else {
         eprintln!("Nana 服务没有启动，不能取消联网查询");
-        return;
+        return false;
     };
     let active = services.tasks.active_task_ids();
     let mut cancelled = false;
@@ -70,6 +75,7 @@ fn cancel(app: &MomoBakoApplication) {
         }
     }
     if !cancelled {
-        eprintln!("Nana 联网查询已经结束，没有可以取消的任务");
+        eprintln!("Nana 联网查询还没登记或已经结束，没有可以取消的任务");
     }
+    cancelled
 }

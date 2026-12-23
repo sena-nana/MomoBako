@@ -372,3 +372,63 @@ fn a_large_preview_builds_only_visible_rows() {
         .count();
     assert!((5..60).contains(&built), "建了 {built} 行");
 }
+
+/// 整理途中换资源库：新资源库照常能用；换回来时还在跑的不当成没做完来问，做完以后才问。
+#[test]
+fn switching_repositories_while_organizing_blocks_nothing() {
+    let mut model = scene("organize-dialog");
+    let here = repo(&model);
+    files(&mut model, FilesMessage::SubmitDialog);
+    assert!(model.files.mutating);
+    model.files.reset_for_repository();
+    assert!(!model.files.mutating);
+
+    plans_loaded(&mut model, vec![plan("a", OrganizePlanStatus::Running)]);
+    assert!(model.files.organize.notice.is_none(), "还在跑");
+    model.workspace.active_repo_id = Some("别的".into());
+    send(
+        &mut model,
+        OrganizeMessage::Finished {
+            repo_id: here.clone(),
+            undo: false,
+            result: Err("cancelled".into()),
+        },
+    );
+    model.workspace.active_repo_id = Some(here);
+    plans_loaded(&mut model, vec![plan("a", OrganizePlanStatus::Running)]);
+    assert!(model.files.organize.notice.is_some());
+}
+
+/// 在分类里整理以后回到文件夹：文件夹自己的行还是旧位置，要重读。
+#[test]
+fn organizing_in_a_category_rereads_the_folder_on_return() {
+    use crate::shell::LibraryCategory;
+    let mut model = scene("organize-dialog");
+    files(&mut model, FilesMessage::SubmitDialog);
+    model.workspace.library_category = LibraryCategory::Untagged;
+    let repo_id = repo(&model);
+    send(
+        &mut model,
+        OrganizeMessage::Finished {
+            repo_id: repo_id.clone(),
+            undo: false,
+            result: Ok(OrganizeResult {
+                repo_id,
+                plan_id: "a".into(),
+                status: OrganizePlanStatus::Done,
+                moved: Vec::new(),
+                failures: Vec::new(),
+            }),
+        },
+    );
+    let browses = |model: &mut ShellViewModel| {
+        let effects = model.files.take_effects();
+        effects
+            .iter()
+            .any(|effect| matches!(effect, FilesEffect::Browse { .. }))
+    };
+    assert!(!browses(&mut model));
+    model.workspace.library_category = LibraryCategory::All;
+    files(&mut model, FilesMessage::ClearSelection);
+    assert!(browses(&mut model));
+}

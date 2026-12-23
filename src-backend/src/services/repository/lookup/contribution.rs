@@ -11,6 +11,8 @@ const NETWORK_PERMISSION: &str = "network";
 const MATCH_FIELDS: &[&str] = &["durationMs"];
 /// 每秒最多能声明几次。
 const MAX_REQUESTS_PER_SECOND: f64 = 10.0;
+/// 再慢就等于不能用，也免得换算成间隔时溢出。
+const MIN_REQUESTS_PER_SECOND: f64 = 0.01;
 
 /// 一个注册成功的联网候选源。桌面端的按钮、说明文字和后端的查询都从这里取。
 #[derive(Debug, Clone, PartialEq)]
@@ -92,9 +94,9 @@ fn read_provider(manifest: &PluginManifest) -> Result<Option<LookupProvider>, St
         return Err(format!("matchFields 不接受 {key}"));
     }
     let rate = provider.requests_per_second;
-    if !(rate > 0.0 && rate <= MAX_REQUESTS_PER_SECOND) {
+    if !(MIN_REQUESTS_PER_SECOND..=MAX_REQUESTS_PER_SECOND).contains(&rate) {
         return Err(format!(
-            "requestsPerSecond 要大于 0、不超过 {MAX_REQUESTS_PER_SECOND}，现在是 {rate}"
+            "requestsPerSecond 要在 {MIN_REQUESTS_PER_SECOND} 到 {MAX_REQUESTS_PER_SECOND} 之间，现在是 {rate}"
         ));
     }
     let label = provider
@@ -255,7 +257,7 @@ mod tests {
                 "title",
             ),
             (
-                serde_json::json!({ "provider": { "requestsPerSecond": 0 } }),
+                serde_json::json!({ "provider": { "requestsPerSecond": 1e-20 } }),
                 "requestsPerSecond",
             ),
             (

@@ -132,8 +132,6 @@ pub struct LibraryViewsState {
     error: String,
     /// 没有内容可看，只能显示错误。
     blocked: bool,
-    /// 在视图里批量改过文件信息，文件夹自己的行还是旧的。
-    directory_stale: bool,
     groups: Vec<EntryGroup>,
     /// 范围里的文件数，和没有分组字段的文件数。
     total: usize,
@@ -204,11 +202,6 @@ impl LibraryViewsState {
     pub(super) fn partial_error(&self) -> Option<&str> {
         (!self.blocked && self.view().is_some() && !self.error.is_empty())
             .then_some(self.error.as_str())
-    }
-
-    /// 文件夹自己的行没有跟着批量编辑更新，回到「文件」时要重读。
-    pub(super) fn note_directory_stale(&mut self) {
-        self.directory_stale = true;
     }
 
     pub(super) fn opened(&self) -> Option<&EntryGroup> {
@@ -511,7 +504,6 @@ pub(super) fn settle(model: &mut ShellViewModel) {
         }
         views.place = place;
         views.facets.clear();
-        views.directory_stale = false;
         views.recognizing = views.place.is_some();
         views.request_kind();
         if views.place.is_some() {
@@ -537,6 +529,8 @@ pub(super) fn settle(model: &mut ShellViewModel) {
         Some(_) => LibraryRows::Hidden,
     };
     model.files.set_library_rows(rows);
+    let ctx = FileContext::from_model(model);
+    model.files.reread_stale_rows(&ctx);
 }
 
 fn enabled_plugins(model: &ShellViewModel) -> Vec<String> {

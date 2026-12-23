@@ -455,7 +455,7 @@ impl ShellViewModel {
         if settings_before != workspace::SettingsWait::Bundle
             && self.workspace.startup.settings == workspace::SettingsWait::Bundle
         {
-            // 首屏启动在离开启动页之前读完设置包：插件、钩子记录、API 设计和外部连接。
+            // 首屏启动在离开启动页之前读完设置包：插件、API 设计和外部连接。
             // 没有仓库、仓库丢失的启动也读，添加资源库的来源列表要用插件清单。换仓库不读。
             // 设置包和随后的播放器类型都回来才结束启动（`admin_reduce::apply_bundle`、`PlaylistPlayersLoaded`）。
             self.admin.begin_settings_load();
@@ -469,6 +469,7 @@ impl ShellViewModel {
         }
         self.settle_workspace(&active_before, startup_before);
         self.flush_folder_mutations();
+        player::yield_files::settle(self);
         self.settle_sidebar_dialogs();
         inspect::search::facets::settle(self);
         tree_sync::settle(self);
