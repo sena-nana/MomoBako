@@ -2,18 +2,20 @@
 //!
 //! 流式播放一直开着文件，Windows 上开着的文件（和它所在的文件夹）不能改名、移动。所以变更交出去之前，
 //! 当前项在受影响的范围里就停下、记住位置、关掉会话；变更成功以后队列里的路径跟着换，再按播放从原位置接着放。
+//! 变更途中按播放或切到受影响的条目时先等着，有了结果再装，免得又占住文件。
 //! 不受影响的播放不打断。
 
 use std::time::Duration;
 
 use super::super::files::{FilesEffect, OrganizeEffect, normalize_path};
 use super::super::{ShellViewModel, playback_progress};
-use super::PlayerState;
+use super::{PlayerEffect, PlayerState};
 
 /// 等解码线程关掉文件的上限。平时几毫秒就关了；磁盘卡住时不拖着窗口，变更照样交出去，失败会报出来。
 const CLOSE_LIMIT: Duration = Duration::from_millis(300);
 
 /// 一次变更动到哪些文件。
+#[derive(Clone, Debug)]
 enum Touched {
     /// 这些路径，和它们下面的全部内容。
     Paths(Vec<String>),
@@ -80,32 +82,90 @@ fn within(path: &str, target: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// 归约收尾：排着的变更里有动到当前项的，先放开它。
-pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
-    let mut release = false;
-    for effect in model.files.queued_effects() {
-        let Some((repo_id, touched, moved)) = touched(effect) else {
-            continue;
-        };
-        if model.player.repo_id.as_deref() != Some(repo_id) {
-            continue;
-        }
-        model.player.expected_moves = moved;
-        let playing = model.player.current_item().map(|item| item.path.as_str());
-        release |= playing.is_some_and(|path| match &touched {
-            Touched::Paths(paths) => paths.iter().any(|target| within(path, target)),
-            Touched::Anything => true,
-        });
+/// 一次还没有结果的变更。同一个资源库同时只有一次。
+#[derive(Clone, Debug)]
+pub(super) struct Change {
+    repo_id: String,
+    touched: Touched,
+    /// 事先就知道的新路径，成功以后照它换。
+    moved: Vec<(String, String)>,
+}
+
+impl Change {
+    fn covers(&self, repo_id: Option<&str>, path: &str) -> bool {
+        repo_id == Some(self.repo_id.as_str())
+            && match &self.touched {
+                Touched::Paths(paths) => paths.iter().any(|target| within(path, target)),
+                Touched::Anything => true,
+            }
     }
-    if !release || model.player.stream.is_none() {
+}
+
+/// 归约收尾：记下排着的变更；当前项被动到时，开着的放开，正要装载的等变更有结果再装。
+pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
+    for effect in model.files.queued_effects() {
+        if let Some((repo_id, touched, moved)) = touched(effect) {
+            let change = Change {
+                repo_id: repo_id.to_string(),
+                touched,
+                moved,
+            };
+            let changes = &mut model.player.changes;
+            changes.retain(|item| item.repo_id != change.repo_id);
+            changes.push(change);
+        }
+    }
+    let player = &model.player;
+    let blocked = player.current_item().is_some_and(|item| {
+        let mut changes = player.changes.iter();
+        changes.any(|change| change.covers(player.repo_id.as_deref(), &item.path))
+    });
+    if !blocked {
         return;
     }
-    let clip = playback_progress::playing_clip(&model.player);
-    if clip.playing {
-        playback_progress::on_pause(model, clip);
+    if model.player.stream.is_some() {
+        let clip = playback_progress::playing_clip(&model.player);
+        if clip.playing {
+            playback_progress::on_pause(model, clip);
+        }
+        model.player.let_go();
+        model.player.publish(&mut model.inspect);
+    } else if model.player.session.status == "loading" {
+        model.player.hold_load();
     }
-    model.player.let_go();
-    model.player.publish(&mut model.inspect);
+}
+
+/// 一次变更有结果了：队列里的路径跟着换，推迟的装载补上。
+///
+/// `moved` 是结果里带回来的新路径；没有带时，成功就用交出去以前算好的。
+pub(in crate::shell) fn settled(
+    model: &mut ShellViewModel,
+    repo_id: &str,
+    succeeded: bool,
+    moved: Option<&[(String, String)]>,
+) {
+    let player = &mut model.player;
+    let Some(index) = player
+        .changes
+        .iter()
+        .position(|item| item.repo_id == repo_id)
+    else {
+        return;
+    };
+    let change = player.changes.remove(index);
+    if player.repo_id.as_deref() == Some(repo_id) {
+        match moved {
+            Some(moved) => player.follow_moves(moved),
+            None if succeeded => player.follow_moves(&change.moved),
+            None => {}
+        }
+    }
+    let held = player.held_load.take();
+    if held == Some(player.load_generation) {
+        let wants_playing = player.wants_playing;
+        player.reload_current(wants_playing);
+        player.publish(&mut model.inspect);
+    }
 }
 
 impl PlayerState {
@@ -127,16 +187,21 @@ impl PlayerState {
             .map(|item_id| (item_id, self.session.current_time_ms));
     }
 
-    /// 变更有结果了：成功就按交出去时算好的新路径换，失败就作废。
-    pub(in crate::shell) fn settle_expected_moves(&mut self, succeeded: bool) {
-        let moved = std::mem::take(&mut self.expected_moves);
-        if succeeded {
-            self.follow_moves(&moved);
+    /// 当前项的装载等文件变更结束再做：没交出去的请求撤掉，交出去了的换代次，结果作废。
+    fn hold_load(&mut self) {
+        if self.held_load == Some(self.load_generation) {
+            return;
         }
+        let generation = self.load_generation;
+        self.effects.retain(
+            |effect| !matches!(effect, PlayerEffect::LoadItem { generation: item, .. } if *item == generation),
+        );
+        self.load_generation = generation.wrapping_add(1);
+        self.held_load = Some(self.load_generation);
     }
 
     /// 队列里的路径跟着文件走，文件夹下面的也算。每个路径只换一次，两个文件互换名字时不会换回来。
-    pub(in crate::shell) fn follow_moves(&mut self, moved: &[(String, String)]) {
+    fn follow_moves(&mut self, moved: &[(String, String)]) {
         for item in &mut self.queue {
             let Some((from, to)) = moved.iter().find(|(from, _)| within(&item.path, from)) else {
                 continue;

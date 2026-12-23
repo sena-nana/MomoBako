@@ -59,7 +59,7 @@ pub use source_provision::SourceStep;
 pub(crate) use source_target_view::target_dialog as download_target_dialog;
 pub(crate) use tool_native::{
     arm_tool_file_import, begin_tool_file_import, drop_tool_file_import, eagle_import_report,
-    note_file_import_settled, note_import_settled as note_eagle_import_settled,
+    forget_file_import, note_file_import_settled, note_import_settled as note_eagle_import_settled,
 };
 pub(crate) use tools::{ToolsSignals, extensions_page};
 pub(crate) use view::{TaskPopoverView, task_fill_targets, task_panel};

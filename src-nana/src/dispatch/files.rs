@@ -82,56 +82,84 @@ pub(crate) fn effects(
                 sources,
                 parent,
             } => {
+                let repo = repo_id.clone();
                 let request = FileCopyRequest {
                     repo_id,
                     source_paths: sources,
                     parent_path: parent,
                     mode: Some("hardlinkPreferred".into()),
                 };
-                protocol::dispatch_protocol(app, context, "复制", true, true, move |tasks| {
-                    tasks
-                        .run::<EntryCopy>(request)
-                        .map(|output| Some(output.result))
-                });
+                protocol::dispatch_protocol(
+                    app,
+                    context,
+                    repo,
+                    "复制",
+                    true,
+                    true,
+                    move |tasks| {
+                        tasks
+                            .run::<EntryCopy>(request)
+                            .map(|output| Some(output.result))
+                    },
+                );
             }
             FilesEffect::Move {
                 repo_id,
                 sources,
                 parent,
             } => {
+                let repo = repo_id.clone();
                 let request = FileMoveRequest {
                     repo_id,
                     source_paths: sources,
                     parent_path: parent,
                 };
-                protocol::dispatch_protocol(app, context, "移动", false, true, move |tasks| {
-                    tasks
-                        .run::<EntryMove>(request)
-                        .map(|output| Some(output.result))
-                });
+                protocol::dispatch_protocol(
+                    app,
+                    context,
+                    repo,
+                    "移动",
+                    false,
+                    true,
+                    move |tasks| {
+                        tasks
+                            .run::<EntryMove>(request)
+                            .map(|output| Some(output.result))
+                    },
+                );
             }
             FilesEffect::Import {
                 repo_id,
                 parent,
                 sources,
             } => {
+                let repo = repo_id.clone();
                 let request = FileImportRequest {
                     repo_id,
                     parent_path: parent,
                     source_paths: sources,
                     skip_existing: false,
                 };
-                protocol::dispatch_protocol(app, context, "导入", false, false, move |tasks| {
-                    tasks
-                        .run::<EntryImport>(request)
-                        .map(|output| Some(output.result.snapshot))
-                });
+                protocol::dispatch_protocol(
+                    app,
+                    context,
+                    repo,
+                    "导入",
+                    false,
+                    false,
+                    move |tasks| {
+                        tasks
+                            .run::<EntryImport>(request)
+                            .map(|output| Some(output.result.snapshot))
+                    },
+                );
             }
             FilesEffect::ImportArchive {
                 repo_id,
                 parent,
                 archive_path,
             } => {
+                let repo = repo_id.clone();
                 let request = FileArchiveImportRequest {
                     repo_id,
                     parent_path: parent,
@@ -140,6 +168,7 @@ pub(crate) fn effects(
                 protocol::dispatch_protocol(
                     app,
                     context,
+                    repo,
                     "压缩包导入",
                     false,
                     false,
@@ -162,8 +191,16 @@ pub(crate) fn effects(
                     library_path,
                     mode,
                 };
-                let failed =
-                    |error| files_message(FilesMessage::EagleImportSettled { result: Err(error) });
+                let settled = {
+                    let repo_id = request.repo_id.clone();
+                    move |result| {
+                        files_message(FilesMessage::EagleImportSettled { repo_id, result })
+                    }
+                };
+                let failed = {
+                    let settled = settled.clone();
+                    move |error| settled.clone()(Err(error))
+                };
                 spawn_service(
                     app.services.as_ref(),
                     context,
@@ -175,7 +212,7 @@ pub(crate) fn effects(
                             let result = tasks.run::<EagleImport>(request).map(|output| {
                                 crate::shell::admin::eagle_import_report(&output.result)
                             });
-                            files_message(FilesMessage::EagleImportSettled { result })
+                            settled(result)
                         }
                     },
                 );
@@ -185,18 +222,27 @@ pub(crate) fn effects(
                 paths,
                 mode,
             } => {
-                protocol::dispatch_protocol(app, context, "删除", false, true, move |tasks| {
-                    if paths.is_empty() {
-                        return Ok(None);
-                    }
-                    tasks
-                        .run::<EntryDelete>(EntryDeleteRequest::Batch {
-                            repo_id,
-                            paths,
-                            mode,
-                        })
-                        .map(|output| output.result.snapshot)
-                });
+                let repo = repo_id.clone();
+                protocol::dispatch_protocol(
+                    app,
+                    context,
+                    repo,
+                    "删除",
+                    false,
+                    true,
+                    move |tasks| {
+                        if paths.is_empty() {
+                            return Ok(None);
+                        }
+                        tasks
+                            .run::<EntryDelete>(EntryDeleteRequest::Batch {
+                                repo_id,
+                                paths,
+                                mode,
+                            })
+                            .map(|output| output.result.snapshot)
+                    },
+                );
             }
             FilesEffect::MutateTrash {
                 repo_id,
@@ -328,10 +374,12 @@ fn files_message(message: FilesMessage) -> ShellMessage {
 }
 
 fn snapshot_message(
+    repo_id: String,
     result: Result<crate::backend::services::repository::FileBrowserSnapshot, String>,
     created_name: Option<String>,
 ) -> ShellMessage {
     files_message(FilesMessage::MutationSnapshot {
+        repo_id,
         result,
         created_name,
     })

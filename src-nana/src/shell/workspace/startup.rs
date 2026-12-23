@@ -49,7 +49,7 @@ pub enum SettingsWait {
     /// 不等：还没走到这一步，或者是换仓库。
     #[default]
     None,
-    /// 等设置包：插件、钩子记录、缓存、API 设计和外部连接。
+    /// 等设置包：插件、缓存、API 设计和外部连接。
     Bundle,
     /// 设置包到了，等播放器类型。
     Players,

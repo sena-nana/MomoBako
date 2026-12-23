@@ -150,6 +150,7 @@ fn protocol_success_reloads_without_rewriting_rows() {
     state.reduce(
         &ctx,
         FilesMessage::ProtocolFinished {
+            repo_id: "repo".into(),
             result: Ok(()),
             reload: true,
             hardlinks: true,
@@ -180,6 +181,7 @@ fn protocol_failure_keeps_rows_and_dialog() {
     state.reduce(
         &ctx,
         FilesMessage::ProtocolFinished {
+            repo_id: "repo".into(),
             result: Err("复制失败".into()),
             reload: false,
             hardlinks: false,
@@ -201,6 +203,7 @@ fn protocol_reload_allows_category_and_refuses_smart_folder() {
     category.reduce(
         &category_ctx(),
         FilesMessage::ProtocolFinished {
+            repo_id: "repo".into(),
             result: Ok(()),
             reload: true,
             hardlinks: false,
@@ -217,6 +220,7 @@ fn protocol_reload_allows_category_and_refuses_smart_folder() {
     smart.reduce(
         &smart_ctx(),
         FilesMessage::ProtocolFinished {
+            repo_id: "repo".into(),
             result: Ok(()),
             reload: true,
             hardlinks: false,

@@ -357,13 +357,23 @@ fn renaming_the_playing_file_lets_go_of_it_first() {
     assert!(script.dropped.load(Ordering::SeqCst), "文件已经关上");
     join(threads);
 
-    model.player.settle_expected_moves(true);
-    assert_eq!(model.player.queue[0].path, "音乐/a.wav");
+    model.files.take_effects();
+
+    // 变更途中拖进度、按播放：记着，不装载，也不去开文件。
+    send(&mut model, PlayerMessage::Seek(20_000));
     send(&mut model, PlayerMessage::SetPlaying(true));
+    assert_eq!(model.player.session.status, "loading");
+    assert_eq!(model.player.session.current_time_ms, 20_000);
+    let effects = model.player.take_effects();
+    let opens = |effect: &PlayerEffect| matches!(effect, PlayerEffect::LoadItem { .. });
+    assert!(!effects.iter().any(opens), "变更还没结束");
+
+    crate::shell::player::yield_files::settled(&mut model, "repo", true, None);
+    assert_eq!(model.player.queue[0].path, "音乐/a.wav");
     let again = start(&script, None);
     answer(&mut model, "a", &again);
     assert_eq!(model.player.session.status, "playing");
-    assert!(again.status().position_ms >= 12_000);
+    assert!(again.status().position_ms >= 20_000);
 }
 
 /// 走一遍归约收尾。

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use super::super::ShellViewModel;
 use super::super::field_labels::present_value;
 use super::super::input::repository_is_filesystem;
+use super::super::player::yield_files;
 use super::reduce::queue_snapshot_after_file_change;
 use super::{FileContext, FileDialog, FilesEffect, FilesState};
 use crate::backend::services::repository::{
@@ -151,7 +152,7 @@ pub struct OrganizeState {
     /// 开始执行、换仓库时加一，之前发出的计划读取作废。
     plans_epoch: u64,
     /// 正在整理的资源库。换走再换回来时还在跑的不当成没做完来问。
-    running: Option<String>,
+    running: BTreeSet<String>,
     /// 这次运行里用户说过先不管的计划。
     dismissed: BTreeSet<String>,
 }
@@ -330,11 +331,12 @@ impl FilesState {
     }
 
     fn begin_organize(&mut self, effect: OrganizeEffect) {
-        self.organize.running = match &effect {
+        let repo_id = match &effect {
             OrganizeEffect::Run(request) => Some(request.repo_id.clone()),
             OrganizeEffect::Plan(request) => Some(request.repo_id.clone()),
             _ => None,
         };
+        self.organize.running.extend(repo_id);
         self.dialog = FileDialog::Closed;
         self.organize.plans_epoch += 1;
         self.organize.notice = None;
@@ -358,7 +360,7 @@ impl FilesState {
             seq: self.organize.seq + 1,
             plans_epoch: self.organize.plans_epoch + 1,
             dismissed: std::mem::take(&mut self.organize.dismissed),
-            running: self.organize.running.take(),
+            running: std::mem::take(&mut self.organize.running),
             ..OrganizeState::default()
         };
     }
@@ -526,7 +528,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: OrganizeMessage) {
                 eprintln!("Nana 整理计划的读取已经过期，不采用：{repo_id}");
                 return;
             }
-            if files.organize.running.as_deref() == Some(repo_id.as_str()) {
+            if files.organize.running.contains(&repo_id) {
                 eprintln!("Nana 这个资源库的整理还在跑，不问没做完的计划：{repo_id}");
                 return;
             }
@@ -552,9 +554,13 @@ fn finish(
     undo: bool,
     result: Result<OrganizeResult, String>,
 ) {
-    if model.files.organize.running.as_deref() == Some(repo_id.as_str()) {
-        model.files.organize.running = None;
-    }
+    model.files.organize.running.remove(&repo_id);
+    let renamed = result
+        .iter()
+        .flat_map(|result| &result.moved)
+        .map(|item| (item.path.clone(), item.new_path.clone()))
+        .collect::<Vec<_>>();
+    yield_files::settled(model, &repo_id, result.is_ok(), Some(&renamed));
     if ctx.repo_id.as_deref() != Some(repo_id.as_str()) {
         eprintln!("Nana 整理的结果回来时已经换了资源库：{repo_id}");
         return;
@@ -567,13 +573,7 @@ fn finish(
             for failure in &result.failures {
                 eprintln!("Nana 整理有文件没有动：{}：{}", failure.path, failure.error);
             }
-            let renamed = result
-                .moved
-                .iter()
-                .map(|item| (item.path.clone(), item.new_path.clone()))
-                .collect::<Vec<_>>();
             files.move_renamed(&renamed);
-            model.player.follow_moves(&renamed);
             if matches!(
                 result.status,
                 OrganizePlanStatus::Running | OrganizePlanStatus::Undoing

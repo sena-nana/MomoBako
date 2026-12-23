@@ -24,6 +24,7 @@ fn snapshot_tree_replaces_the_sidebar_folders() {
     files(
         &mut model,
         FilesMessage::MutationSnapshot {
+            repo_id: "acceptance-repo".into(),
             result: Ok(created),
             created_name: None,
         },
@@ -61,6 +62,7 @@ fn snapshot_tree_replaces_the_sidebar_folders() {
     files(
         &mut model,
         FilesMessage::MutationSnapshot {
+            repo_id: "acceptance-repo".into(),
             result: Ok(plain),
             created_name: None,
         },
@@ -75,6 +77,7 @@ fn snapshot_tree_replaces_the_sidebar_folders() {
     files(
         &mut model,
         FilesMessage::MutationSnapshot {
+            repo_id: "acceptance-repo".into(),
             result: Ok(emptied),
             created_name: None,
         },
@@ -94,6 +97,7 @@ fn snapshot_tree_replaces_the_sidebar_folders() {
     files(
         &mut category,
         FilesMessage::MutationSnapshot {
+            repo_id: "acceptance-repo".into(),
             result: Ok(mismatch),
             created_name: None,
         },
@@ -119,6 +123,7 @@ fn snapshot_tree_replaces_the_sidebar_folders() {
     files(
         &mut trash,
         FilesMessage::MutationSnapshot {
+            repo_id: "acceptance-repo".into(),
             result: Ok(discarded),
             created_name: None,
         },
@@ -443,6 +448,7 @@ fn protocol_tree_replaces_the_sidebar_folders() {
     files(
         &mut failed,
         FilesMessage::ProtocolFinished {
+            repo_id: "acceptance-repo".into(),
             result: Err("移动失败".into()),
             reload: false,
             hardlinks: false,
@@ -522,6 +528,7 @@ fn protocol_tree_replaces_the_sidebar_folders() {
     files(
         &mut late,
         FilesMessage::ProtocolFinished {
+            repo_id: "acceptance-repo".into(),
             result: Ok(()),
             reload: false,
             hardlinks: false,

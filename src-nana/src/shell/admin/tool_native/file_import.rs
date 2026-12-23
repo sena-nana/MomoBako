@@ -49,6 +49,11 @@ pub(crate) fn begin(model: &mut ShellViewModel, folder: bool) {
     model.admin.file_import_notice.clear();
 }
 
+/// 换资源库：上一个资源库的导入在后台接着做，结果不再写到这一页。
+pub(crate) fn forget_import(model: &mut ShellViewModel) {
+    model.admin.file_import_busy = None;
+}
+
 /// 协议结果回来。成功按当时的当前目录写完成提示；失败只清提示。不是这一页提交的结果忽略。
 pub(crate) fn note_settled(model: &mut ShellViewModel, succeeded: bool) {
     let Some(kind) = model.admin.file_import_busy.take() else {
@@ -182,7 +187,9 @@ mod tests {
     }
 
     fn finish(model: &mut ShellViewModel, result: Result<(), String>) {
+        let repo_id = model.workspace.active_repo_id.clone().unwrap_or_default();
         model.reduce(ShellMessage::Files(FilesMessage::ProtocolFinished {
+            repo_id,
             result,
             reload: false,
             hardlinks: false,

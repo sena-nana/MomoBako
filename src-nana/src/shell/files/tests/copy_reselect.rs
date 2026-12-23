@@ -13,6 +13,7 @@ use super::{
 fn copy_reselects_by_source_name_in_the_target_directory() {
     let ctx = writable();
     let ok = FilesMessage::ProtocolFinished {
+        repo_id: "repo".into(),
         result: Ok(()),
         reload: true,
         hardlinks: false,
@@ -125,6 +126,7 @@ fn copy_reselects_by_source_name_in_the_target_directory() {
     blank.reduce(
         &ctx,
         FilesMessage::ProtocolFinished {
+            repo_id: "repo".into(),
             result: Ok(()),
             reload: true,
             hardlinks: false,
@@ -163,6 +165,7 @@ fn copy_reselects_by_source_name_in_the_target_directory() {
     failed.reduce(
         &ctx,
         FilesMessage::ProtocolFinished {
+            repo_id: "repo".into(),
             result: Err("复制失败".into()),
             reload: false,
             hardlinks: false,

@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::super::ShellViewModel;
 use super::super::field_labels::{field_label, field_text, present_value};
+use super::super::player::yield_files;
 use super::reduce::queue_snapshot_after_file_change;
 use super::{FileContext, FileDialog, FileRow, FilesEffect, FilesState};
 
@@ -328,6 +329,8 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: RenameMessage) {
             undo,
             result,
         } => {
+            let renamed = result.as_ref().map(|outcome| outcome.renamed.as_slice());
+            yield_files::settled(model, &repo_id, result.is_ok(), renamed.ok());
             if ctx.repo_id.as_deref() != Some(repo_id.as_str()) {
                 eprintln!("Nana 批量重命名的结果回来时已经换了资源库：{repo_id}");
                 return;
@@ -351,7 +354,6 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: RenameMessage) {
             files.dialog = FileDialog::Closed;
             files.rename_batch = RenameBatch::default();
             files.move_renamed(&outcome.renamed);
-            model.player.follow_moves(&outcome.renamed);
             let verb = if undo { "改回" } else { "重命名" };
             let mut note = format!("已{verb} {} 个文件", outcome.renamed.len());
             if let Some(first) = outcome.failures.first() {

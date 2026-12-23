@@ -432,3 +432,34 @@ fn organizing_in_a_category_rereads_the_folder_on_return() {
     files(&mut model, FilesMessage::ClearSelection);
     assert!(browses(&mut model));
 }
+
+/// 换了资源库以后，上一个资源库的变更结果不画进来，也不放开这一个资源库的锁。
+#[test]
+fn a_late_result_of_another_repository_is_ignored() {
+    let mut model = scene("organize-dialog");
+    files(&mut model, FilesMessage::SubmitDialog);
+    let rows = model.files.rows.len();
+    for result in [Ok(()), Err("旧库的错误".to_string())] {
+        files(
+            &mut model,
+            FilesMessage::ProtocolFinished {
+                repo_id: "别的".into(),
+                reload: result.is_ok(),
+                result,
+                hardlinks: false,
+                folder_tree: None,
+            },
+        );
+    }
+    files(
+        &mut model,
+        FilesMessage::MutationSnapshot {
+            repo_id: "别的".into(),
+            result: Err("旧库的错误".into()),
+            created_name: None,
+        },
+    );
+    assert!(model.files.mutating);
+    assert_eq!(model.files.rows.len(), rows);
+    assert!(model.files.error.is_empty());
+}

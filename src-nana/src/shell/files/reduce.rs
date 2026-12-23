@@ -8,6 +8,7 @@ use super::super::files_view;
 use super::super::input;
 use super::super::inspect::InspectMessage;
 use super::super::library_views::{LibraryViewMessage, ViewBody};
+use super::super::player::yield_files;
 use super::super::sidebar::{GapMessage, SidebarMessage};
 use super::super::workspace::{WorkspaceEffect, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
@@ -129,6 +130,7 @@ impl FilesState {
             FilesMessage::MutationSnapshot {
                 result,
                 created_name,
+                ..
             } => match result {
                 Ok(snapshot) => self.apply_mutation_snapshot(ctx, snapshot, created_name),
                 Err(error) => self.note_mutation_failed(error),
@@ -138,6 +140,7 @@ impl FilesState {
                 reload,
                 hardlinks,
                 folder_tree,
+                ..
             } => {
                 // 先记树，再改选和重读。重读会换掉在途目录，不能拿它来判断这份协议结果过不过期。
                 if result.is_ok() {
@@ -274,11 +277,38 @@ fn by_library_view(
     Some(Some(ShellMessage::LibraryView(taken)))
 }
 
+/// 单项变更、协议任务和 Eagle 导入的结果：是哪个资源库的，成没成。别的消息是 `None`。
+fn finished_change(message: &FilesMessage) -> Option<(&str, bool)> {
+    match message {
+        FilesMessage::MutationSnapshot {
+            repo_id, result, ..
+        } => Some((repo_id, result.is_ok())),
+        FilesMessage::ProtocolFinished {
+            repo_id, result, ..
+        } => Some((repo_id, result.is_ok())),
+        FilesMessage::EagleImportSettled { repo_id, result } => Some((repo_id, result.is_ok())),
+        _ => None,
+    }
+}
+
 /// 文件消息的归约。要别的领域接着做的事（标签、文件夹对话框、拖放）交回一条壳层消息，由调用方再派一次。
 pub(in crate::shell) fn reduce(
     model: &mut ShellViewModel,
     message: FilesMessage,
 ) -> Option<ShellMessage> {
+    if let Some((repo_id, succeeded)) = finished_change(&message) {
+        let repo_id = repo_id.to_string();
+        yield_files::settled(model, &repo_id, succeeded, None);
+        if model.workspace.active_repo_id.as_deref() != Some(repo_id.as_str()) {
+            eprintln!("Nana 文件变更的结果回来时已经换了资源库，不采用：{repo_id}");
+            // 工具页的「正在导入」不分资源库，照样收尾。
+            if let FilesMessage::EagleImportSettled { result, .. } = message {
+                super::super::admin::note_eagle_import_settled(model, result.is_ok());
+                model.admin.eagle_import = result.ok();
+            }
+            return None;
+        }
+    }
     if let FilesMessage::HardlinkConfirmed { repo_id, result } = message {
         super::hardlink::finish_confirm(model, &repo_id, result);
         return None;
@@ -298,7 +328,7 @@ pub(in crate::shell) fn reduce(
         super::organize::reduce(model, message);
         return None;
     }
-    if let FilesMessage::EagleImportSettled { result } = message {
+    if let FilesMessage::EagleImportSettled { result, .. } = message {
         super::super::admin::note_eagle_import_settled(model, result.is_ok());
         model.admin.eagle_import = result.as_ref().ok().cloned();
         let reload = result.is_ok();
@@ -411,15 +441,6 @@ pub(in crate::shell) fn reduce(
             FileDialog::Import | FileDialog::ImportArchive | FileDialog::ImportEagle
         ) | FilesMessage::OpenEagle(_)
     );
-    match &message {
-        FilesMessage::MutationSnapshot { result, .. } => {
-            model.player.settle_expected_moves(result.is_ok())
-        }
-        FilesMessage::ProtocolFinished { result, .. } => {
-            model.player.settle_expected_moves(result.is_ok())
-        }
-        _ => {}
-    }
     // 成功才重读。回收站面板上的快照是还原、全部还原或清空，还要重读仓库列表。
     let refresh_snapshot = match &message {
         FilesMessage::MutationSnapshot { result: Ok(_), .. } => {

@@ -309,6 +309,8 @@ pub(super) fn dispatch_create(
     name: String,
     directory: bool,
 ) {
+    let result_repo = repo_id.clone();
+    let failed_repo = repo_id.clone();
     let created_name = if directory { None } else { Some(name.clone()) };
     let request = FileCreateRequest {
         repo_id,
@@ -316,7 +318,8 @@ pub(super) fn dispatch_create(
         name,
     };
     let failed_name = created_name.clone();
-    let failed = move |error| snapshot_message(Err(error), failed_name.clone());
+    let failed =
+        move |error| snapshot_message(failed_repo.clone(), Err(error), failed_name.clone());
     spawn_service(
         app.services.as_ref(),
         context,
@@ -330,7 +333,7 @@ pub(super) fn dispatch_create(
                 } else {
                     browser.create_file(request)
                 };
-                snapshot_message(result, created_name)
+                snapshot_message(result_repo, result, created_name)
             }
         },
     );
@@ -343,12 +346,14 @@ pub(super) fn dispatch_rename(
     path: String,
     new_name: String,
 ) {
+    let result_repo = repo_id.clone();
+    let failed_repo = repo_id.clone();
     let request = FileRenameRequest {
         repo_id,
         path,
         new_name,
     };
-    let failed = |error| snapshot_message(Err(error), None);
+    let failed = move |error| snapshot_message(failed_repo.clone(), Err(error), None);
     spawn_service(
         app.services.as_ref(),
         context,
@@ -356,7 +361,7 @@ pub(super) fn dispatch_rename(
         failed,
         |services| {
             let browser = services.file_browser.clone();
-            move || snapshot_message(browser.rename_entry(request), None)
+            move || snapshot_message(result_repo, browser.rename_entry(request), None)
         },
     );
 }

@@ -596,12 +596,15 @@ pub enum FilesMessage {
     EmptyTrash,
     SkipHardlink,
     ConfirmHardlink,
+    /// 新建、重命名和回收站变更的结果。`repo_id` 是提交时的资源库，换了资源库就丢掉。
     MutationSnapshot {
+        repo_id: String,
         result: Result<FileBrowserSnapshot, String>,
         created_name: Option<String>,
     },
     /// 协议任务结束。`folder_tree` 是复制、移动、删除结果里的文件夹树；没有树时是 `None`，侧栏不动。
     ProtocolFinished {
+        repo_id: String,
         result: Result<(), String>,
         reload: bool,
         hardlinks: bool,
@@ -609,6 +612,7 @@ pub enum FilesMessage {
     },
     /// Eagle 导入长任务返回：成功时是结果卡，失败时是原因。
     EagleImportSettled {
+        repo_id: String,
         result: Result<EagleImportReport, String>,
     },
     /// 复制以后读到的候选。`epoch` 是请求时候选列表的版本，比现在旧的结果丢掉。

@@ -19,6 +19,7 @@ use super::{files_message, snapshot_message};
 pub(super) fn dispatch_protocol(
     app: &MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
+    repo_id: String,
     what: &str,
     hardlinks: bool,
     sidebar_tree: bool,
@@ -26,10 +27,11 @@ pub(super) fn dispatch_protocol(
     + Send
     + 'static,
 ) {
-    let failed = |error| protocol_message(Err(error), false, false);
+    let failed_repo = repo_id.clone();
+    let failed = move |error| protocol_message(failed_repo.clone(), Err(error), false, false);
     spawn_service(app.services.as_ref(), context, what, failed, |services| {
         let tasks = services.tasks.clone();
-        move || protocol_message(run(tasks), hardlinks, sidebar_tree)
+        move || protocol_message(repo_id, run(tasks), hardlinks, sidebar_tree)
     });
 }
 
@@ -40,7 +42,8 @@ pub(super) fn dispatch_trash(
     action: String,
     paths: Vec<String>,
 ) {
-    let failed = |error| snapshot_message(Err(error), None);
+    let failed_repo = repo_id.clone();
+    let failed = move |error| snapshot_message(failed_repo.clone(), Err(error), None);
     spawn_service(
         app.services.as_ref(),
         context,
@@ -65,13 +68,13 @@ pub(super) fn dispatch_trash(
                         Ok(snapshot) => last = Some(snapshot),
                         Err(error) => {
                             eprintln!("Nana 回收站变更失败：{error}");
-                            return snapshot_message(Err(error), None);
+                            return snapshot_message(repo_id, Err(error), None);
                         }
                     }
                 }
                 match last {
-                    Some(snapshot) => snapshot_message(Ok(snapshot), None),
-                    None => snapshot_message(Err("回收站变更没有返回快照".into()), None),
+                    Some(snapshot) => snapshot_message(repo_id, Ok(snapshot), None),
+                    None => snapshot_message(repo_id, Err("回收站变更没有返回快照".into()), None),
                 }
             }
         },
@@ -194,6 +197,7 @@ pub(super) fn dispatch_asset(
 }
 
 fn protocol_message(
+    repo_id: String,
     result: Result<Option<FileBrowserSnapshot>, String>,
     hardlinks: bool,
     sidebar_tree: bool,
@@ -205,6 +209,7 @@ fn protocol_message(
     let result = result.map(|_| ());
     let reload = result.is_ok();
     files_message(FilesMessage::ProtocolFinished {
+        repo_id,
         result,
         reload,
         hardlinks: hardlinks && reload,

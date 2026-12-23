@@ -5,7 +5,8 @@
 //! 拿走了。任何一步都用「目标存在就失败」的改名，所以判断错了也只会停下，不会盖掉文件。
 
 use super::disk::{
-    file_stamp, flush_folders, folded, occupied, rename_without_replacing, same_content,
+    file_stamp, flush_folders, folded, occupied, occupied_as_spelled, rename_without_replacing,
+    same_content,
 };
 use super::plan::{arrange, is_temporary, Relocation};
 use super::store::{
@@ -685,7 +686,7 @@ enum Whereabouts {
     Arrived,
 }
 
-/// 按磁盘判断。
+/// 按磁盘判断，名字的大小写也要对得上。
 ///
 /// 算法：起点还有文件、终点没有，是没移。起点没有、终点有：记过「移动中」的就是移到了（动手前核对过终点是空的）；
 /// 没记过的，终点那个文件的内容要对得上素材记录才算。两边都有：终点对得上而起点对不上才算移到了，
@@ -698,8 +699,8 @@ fn whereabouts(
     to: &str,
 ) -> Result<Whereabouts, String> {
     let (source, target) = (root.join(from), root.join(to));
-    let source_here = occupied(&source);
-    if !occupied(&target) {
+    let source_here = occupied_as_spelled(&source);
+    if !occupied_as_spelled(&target) {
         return Ok(Whereabouts::Waiting);
     }
     let started = matches!(step.status, StepStatus::Moving | StepStatus::Undoing);

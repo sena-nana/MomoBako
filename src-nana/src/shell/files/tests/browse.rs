@@ -167,6 +167,7 @@ fn mutation_failure_keeps_names_and_dialog() {
     state.reduce(
         &ctx,
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Err("写入失败".into()),
             created_name: Some("draft.txt".into()),
         },
@@ -183,6 +184,7 @@ fn mutation_failure_keeps_names_and_dialog() {
     state.reduce(
         &ctx,
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Err("改名失败".into()),
             created_name: None,
         },
@@ -208,6 +210,7 @@ fn mutation_success_uses_snapshot_names_and_category_mismatch_keeps_the_list() {
     state.reduce(
         &ctx,
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Ok(snap),
             created_name: Some("draft.txt".into()),
         },
@@ -228,6 +231,7 @@ fn mutation_success_uses_snapshot_names_and_category_mismatch_keeps_the_list() {
     category.reduce(
         &category_ctx(),
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Ok(mismatch),
             created_name: Some("draft".into()),
         },
@@ -484,6 +488,7 @@ fn a_mutation_snapshot_is_read_again_in_the_chosen_order() {
     state.reduce(
         &ctx,
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Ok(snapshot("", 1, vec![entry("a.txt", "a.txt", "file")])),
             created_name: Some("a.txt".into()),
         },

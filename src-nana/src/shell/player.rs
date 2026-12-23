@@ -261,8 +261,10 @@ pub struct PlayerState {
     loaded_item: Option<String>,
     /// 恢复会话时要接着放的条目和位置。这一项装好、又能跳转时跳过去，换了条目就作废。
     resume: Option<(String, u64)>,
-    /// 正在进行的改名或移动成功以后，路径怎么换（`yield_files.rs`）。
-    expected_moves: Vec<(String, String)>,
+    /// 还没有结果的文件变更（`yield_files.rs`）。
+    changes: Vec<yield_files::Change>,
+    /// 因为文件正在变更而推迟的装载，记它的代次。换了条目、停止以后代次对不上，就不再补装。
+    held_load: Option<u64>,
     /// 播放源准备失败、可以重试的条目（在线条目登录失效、网络不通……）。它还是当前项时播放条的「播放」可点，
     /// 点了重新准备；换了条目、停止或装好了就作废。
     retry_item: Option<String>,
@@ -310,7 +312,8 @@ impl Default for PlayerState {
             cursor_item: None,
             loaded_item: None,
             resume: None,
-            expected_moves: Vec::new(),
+            changes: Vec::new(),
+            held_load: None,
             retry_item: None,
         }
     }

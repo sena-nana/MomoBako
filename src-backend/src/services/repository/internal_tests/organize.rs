@@ -141,7 +141,7 @@ impl Library {
                 } else {
                     let relative = path.strip_prefix(root).expect("relative");
                     files.insert(
-                        relative.to_string_lossy().to_string(),
+                        relative.to_string_lossy().replace('\\', "/"),
                         fs::read_to_string(&path).expect("text"),
                     );
                 }

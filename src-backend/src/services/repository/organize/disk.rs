@@ -121,6 +121,27 @@ pub(super) fn occupied(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+/// 这个位置上有东西，而且名字的大小写也一样。
+///
+/// Windows 和 macOS 上 `f.txt` 还没改成 `F.txt` 时，按 `F.txt` 也打得开；判断「移到了没有」要看真正的名字。
+/// 名字读不出来（断掉的链接）或者是指到别处的链接时，不挑大小写。
+pub(super) fn occupied_as_spelled(path: &Path) -> bool {
+    occupied(path)
+        && path
+            .canonicalize()
+            .map_or(true, |real| match (real.file_name(), path.file_name()) {
+                (Some(real), Some(wanted)) => {
+                    same_spelling(&real.to_string_lossy(), &wanted.to_string_lossy())
+                }
+                _ => true,
+            })
+}
+
+/// 两个名字不是「只差大小写」。
+fn same_spelling(real: &str, wanted: &str) -> bool {
+    real == wanted || folded(real) != folded(wanted)
+}
+
 /// 文件的大小和修改时间，写法和资源库索引里的一致。
 pub(super) fn file_stamp(path: &Path) -> Result<(i64, String), String> {
     let metadata = fs::metadata(path).map_err(io_error)?;
@@ -242,6 +263,25 @@ pub(super) fn same_content(path: &Path, size_bytes: i64, hash: Option<&str>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 只改大小写的移动：没动之前不能当成已经移到，不分大小写的系统上也一样。
+    #[test]
+    fn spelling_tells_a_case_only_move_apart() {
+        assert!(!same_spelling("f.txt", "F.txt"));
+        assert!(same_spelling("F.txt", "F.txt"));
+        assert!(same_spelling("别处.txt", "F.txt"), "链接指到别处");
+
+        let root = std::env::temp_dir().join(format!(
+            "momobako-spelling-{}-{}",
+            std::process::id(),
+            now_rfc3339().replace(':', "")
+        ));
+        fs::create_dir_all(&root).expect("folder");
+        fs::write(root.join("f.txt"), "甲").expect("f");
+        assert!(occupied_as_spelled(&root.join("f.txt")));
+        assert!(!occupied_as_spelled(&root.join("F.txt")));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
 
     #[test]
     fn exclusive_rename_never_replaces_the_target() {

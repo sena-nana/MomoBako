@@ -94,6 +94,7 @@ fn export_archive_waits_for_a_real_path_and_git_uses_the_draft() {
 fn import_with_a_prior_selection_selects_the_imported_entries() {
     let ctx = writable();
     let finished = FilesMessage::ProtocolFinished {
+        repo_id: "repo".into(),
         result: Ok(()),
         reload: true,
         hardlinks: false,
@@ -160,6 +161,7 @@ fn import_with_a_prior_selection_selects_the_imported_entries() {
     failed.reduce(
         &ctx,
         FilesMessage::ProtocolFinished {
+            repo_id: "repo".into(),
             result: Err("导入失败".into()),
             reload: false,
             hardlinks: false,
@@ -259,6 +261,7 @@ fn import_with_a_prior_selection_selects_the_imported_entries() {
 fn move_reselects_the_next_entry_or_the_arrived_file() {
     let ctx = writable();
     let finished = FilesMessage::ProtocolFinished {
+        repo_id: "repo".into(),
         result: Ok(()),
         reload: true,
         hardlinks: false,
@@ -377,6 +380,7 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
     failed.reduce(
         &ctx,
         FilesMessage::ProtocolFinished {
+            repo_id: "repo".into(),
             result: Err("移动失败".into()),
             reload: false,
             hardlinks: false,

@@ -662,6 +662,12 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "preview-no-player" => &["没有可用于播放此媒体的插件", "未选择播放内容"],
         // Shift 选出一段再 Ctrl 加一项：详情写多选摘要。
         "rename-batch-dialog" => &["批量重命名", "名称模板", "2 个名称不能用"],
+        "continue-list"
+        | "continue-books-empty"
+        | "continue-empty"
+        | "continue-loading"
+        | "continue-failed"
+        | "continue-menu" => &["继续"],
         "organize-selected" => &["批量编辑 12 个文件", "按模板整理..."],
         "organize-dialog" => &["整理 12 个文件", "会移动 9", "缺字段 2", "移动 9 个文件"],
         "organize-unfinished" => &["上次的整理没有做完", "退回", "继续"],
