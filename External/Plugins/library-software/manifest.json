@@ -67,11 +67,39 @@
         "releaseDate"
       ],
       "views": [
-        "software",
-        "versions",
-        "platforms",
-        "dependencies",
-        "checksumAudit"
+        {
+          "id": "vendors",
+          "label": "厂商",
+          "groupBy": [
+            "vendor"
+          ],
+          "subtitle": [
+            "platform"
+          ],
+          "itemSort": [
+            "title",
+            "version"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "vendor"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.preview.text"

@@ -40,6 +40,18 @@
   "contributes": {
     "libraryKind": {
       "id": "image",
+      "extensions": [
+        "jpg",
+        "jpeg",
+        "png",
+        "webp",
+        "gif",
+        "bmp",
+        "tif",
+        "tiff",
+        "heic",
+        "avif"
+      ],
       "fields": [
         "title",
         "camera",
@@ -69,11 +81,40 @@
         "originalSizeBytes"
       ],
       "views": [
-        "files",
-        "timeline",
-        "camera",
-        "similar",
-        "missingMetadata"
+        {
+          "id": "timeline",
+          "label": "时间线",
+          "groupBy": [
+            "shotAt:month"
+          ],
+          "itemSort": [
+            "shotAt"
+          ],
+          "layout": "timeline"
+        },
+        {
+          "id": "camera",
+          "label": "相机",
+          "groupBy": [
+            "camera"
+          ],
+          "subtitle": [
+            "lens"
+          ],
+          "itemSort": [
+            "shotAt"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "shotAt"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.preview.media"

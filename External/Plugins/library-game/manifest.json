@@ -72,11 +72,46 @@
         "version"
       ],
       "views": [
-        "games",
-        "platforms",
-        "versions",
-        "dependencies",
-        "continuePlaying"
+        {
+          "id": "platforms",
+          "label": "平台",
+          "groupBy": [
+            "platform"
+          ],
+          "itemSort": [
+            "title"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "developers",
+          "label": "开发商",
+          "groupBy": [
+            "developer"
+          ],
+          "itemSort": [
+            "title"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "platform"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.preview.media"

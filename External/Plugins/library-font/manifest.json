@@ -40,6 +40,13 @@
   "contributes": {
     "libraryKind": {
       "id": "font",
+      "extensions": [
+        "ttf",
+        "otf",
+        "ttc",
+        "woff",
+        "woff2"
+      ],
       "fields": [
         "family",
         "style",
@@ -64,11 +71,30 @@
         "version"
       ],
       "views": [
-        "families",
-        "styles",
-        "licenses",
-        "duplicates",
-        "missingMetadata"
+        {
+          "id": "families",
+          "label": "字体家族",
+          "groupBy": [
+            "family"
+          ],
+          "subtitle": [
+            "foundry",
+            "license"
+          ],
+          "itemSort": [
+            "weight"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "family"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.preview.text"

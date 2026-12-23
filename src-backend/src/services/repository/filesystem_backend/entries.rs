@@ -171,6 +171,7 @@ pub(in super::super) fn attach_browser_entry_metadata(
         .collect::<Vec<_>>();
     let metadata_by_asset = load_metadata_maps_for_assets(connection, &asset_ids)?;
     let alias_paths_by_asset = load_alias_paths_for_assets(connection, repo_id, &asset_ids)?;
+    let progress_by_asset = progress::load_progress_for_assets(connection, &asset_ids)?;
     let tags_by_asset = load_tags_for_assets(connection, &asset_ids)?;
 
     for entry in &mut entries {
@@ -182,6 +183,9 @@ pub(in super::super) fn attach_browser_entry_metadata(
             merged.extend(entry.metadata.clone());
             normalize_loaded_metadata(&mut merged);
             entry.metadata = merged;
+        }
+        if let Some(progress) = progress_by_asset.get(asset_id) {
+            progress::overlay_progress(&mut entry.metadata, progress);
         }
         entry.tags = tags_by_asset.get(asset_id).cloned().unwrap_or_default();
         entry.alias_paths = alias_paths_by_asset

@@ -1,6 +1,7 @@
 //! 资源元数据、标签、别名路径的批量读取与事务内更新。
 
 use super::*;
+use crate::services::repository::progress::overlay_progress_maps;
 
 pub(in super::super) fn update_metadata_for_asset_in_transaction(
     tx: &Transaction<'_>,
@@ -135,6 +136,7 @@ pub(in super::super) fn load_assets(
     })?;
 
     let base_assets = rows.collect::<Result<Vec<_>, _>>()?;
+    let mut tags_by_asset = load_repository_tags(connection, repo_id)?;
 
     base_assets
         .into_iter()
@@ -159,7 +161,7 @@ pub(in super::super) fn load_assets(
                 source_payload_json,
                 local_absolute_path,
             )| {
-                let tags = load_tags(connection, &asset_id)?;
+                let tags = tags_by_asset.remove(&asset_id).unwrap_or_default();
 
                 Ok(AssetSummary {
                     asset_id,
@@ -186,6 +188,28 @@ pub(in super::super) fn load_assets(
             },
         )
         .collect::<Result<Vec<_>, _>>()
+}
+
+/// 一次读出整个资源库的标签，列出全部素材时不用每个文件查一次。
+fn load_repository_tags(
+    connection: &Connection,
+    repo_id: &str,
+) -> Result<HashMap<String, Vec<String>>, rusqlite::Error> {
+    let mut statement = connection.prepare(
+        r#"
+        SELECT tags.asset_id, tags.tag
+        FROM tags
+        JOIN assets ON assets.asset_id = tags.asset_id
+        WHERE assets.repo_id = ?1
+        ORDER BY tags.normalized_tag COLLATE NOCASE
+        "#,
+    )?;
+    let mut rows = statement.query([repo_id])?;
+    let mut map = HashMap::<String, Vec<String>>::new();
+    while let Some(row) = rows.next()? {
+        map.entry(row.get(0)?).or_default().push(row.get(1)?);
+    }
+    Ok(map)
 }
 
 pub(in super::super) fn load_tags(
@@ -244,6 +268,42 @@ pub(in super::super) fn load_metadata_map(
         .collect::<BTreeMap<_, _>>();
     normalize_loaded_metadata(&mut metadata);
     Ok(metadata)
+}
+
+/// 一次读出资源库里这些键的值（`None` 是全部），按素材归好，并叠上播放和阅读进度。
+pub(in super::super) fn load_repository_metadata(
+    connection: &Connection,
+    repo_id: &str,
+    keys: Option<&HashSet<String>>,
+) -> Result<HashMap<String, BTreeMap<String, serde_json::Value>>, rusqlite::Error> {
+    let mut sql = String::from(
+        r#"
+        SELECT metadata.asset_id, metadata.key, metadata.value_json
+        FROM metadata
+        JOIN assets ON assets.asset_id = metadata.asset_id
+        WHERE assets.repo_id = ? AND assets.status != 'deleted'
+        "#,
+    );
+    let mut values = vec![repo_id];
+    if let Some(keys) = keys {
+        let marks = vec!["?"; keys.len()].join(", ");
+        sql.push_str(&format!(" AND metadata.key IN ({marks})"));
+        values.extend(keys.iter().map(String::as_str));
+    }
+    let mut statement = connection.prepare(&sql)?;
+    let mut rows = statement.query(rusqlite::params_from_iter(values))?;
+    let mut map = HashMap::<String, BTreeMap<String, serde_json::Value>>::new();
+    while let Some(row) = rows.next()? {
+        let value = parse_json_column(&row.get::<_, String>(2)?)?;
+        map.entry(row.get(0)?)
+            .or_default()
+            .insert(row.get(1)?, value);
+    }
+    if keys.is_none() {
+        map.values_mut().for_each(normalize_loaded_metadata);
+    }
+    overlay_progress_maps(connection, repo_id, &mut map)?;
+    Ok(map)
 }
 
 pub(in super::super) fn load_metadata_maps_for_assets(

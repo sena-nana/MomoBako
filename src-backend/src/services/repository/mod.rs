@@ -34,8 +34,10 @@ pub mod eagle_import;
 mod export;
 mod external_assets;
 mod facade;
+mod field_values;
 mod file_transfer;
 mod filesystem_backend;
+mod grouping;
 mod importing;
 #[cfg(test)]
 mod internal_tests;
@@ -45,6 +47,7 @@ mod playback;
 mod playlist;
 mod plugin;
 mod plugin_runtime;
+mod progress;
 mod query;
 mod read_model;
 mod records;

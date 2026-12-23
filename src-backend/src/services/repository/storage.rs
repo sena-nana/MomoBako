@@ -76,8 +76,10 @@ impl RepositoryState {
                 Ok(connection) => (connection, false),
                 Err(error)
                     if storage_paths.database_path.exists()
-                        && is_database_locked_error_message(&error) =>
+                        && (is_database_locked_error_message(&error)
+                            || is_schema_upgrade_error_message(&error)) =>
                 {
+                    // 被占用或升级没成功都不是损坏，不能删库重建。
                     return Err(error);
                 }
                 Err(_) if storage_paths.database_path.exists() => {

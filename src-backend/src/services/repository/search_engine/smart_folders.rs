@@ -1,6 +1,7 @@
 //! 筛选条件规范化与智能文件夹的读取、合并、继承和查询。
 
 use super::*;
+use crate::services::repository::field_values::{facet_filters_match, normalize_facet_filters};
 
 pub(in super::super) fn normalize_smart_folder_filter(
     filter: SmartFolderFilter,
@@ -36,6 +37,7 @@ pub(in super::super) fn normalize_smart_folder_filter(
         match_mode: normalize_match_mode(filter.match_mode),
         sort: normalize_search_sort(filter.sort),
         limit: filter.limit.filter(|value| *value > 0),
+        facet_filters: normalize_facet_filters(filter.facet_filters),
     }
 }
 
@@ -305,6 +307,8 @@ pub(in super::super) fn merge_smart_folder_filters(
         match_mode: child.match_mode.clone().or(parent.match_mode),
         sort: child.sort.clone().or(parent.sort),
         limit: child.limit.or(parent.limit),
+        // 父子两层的分面条件都要满足，所以不合并同名的键。
+        facet_filters: merge_facet_filters(parent.facet_filters, child.facet_filters.clone()),
     }
 }
 
@@ -480,7 +484,30 @@ pub(in super::super) fn inherited_smart_folder_filter(
     filter
 }
 
+/// 接上两层的分面条件，不合并同名的键。
+fn merge_facet_filters(
+    parent: Option<Vec<FacetFilter>>,
+    child: Option<Vec<FacetFilter>>,
+) -> Option<Vec<FacetFilter>> {
+    let mut filters = parent.unwrap_or_default();
+    filters.extend(child.unwrap_or_default());
+    empty_vec_to_none(filters)
+}
+
 pub(in super::super) fn smart_folder_filter_matches(
+    repo: &RepositorySummary,
+    asset: &AssetSummary,
+    metadata: &BTreeMap<String, serde_json::Value>,
+    filter: &SmartFolderFilter,
+) -> bool {
+    facet_filters_match(asset, metadata, filter.facet_filters.as_ref())
+        && smart_folder_filter_matches_without_facets(repo, asset, metadata, filter)
+}
+
+/// 除分面条件以外都满足；统计分面时要分开看。
+///
+/// `matchMode` 为「或」时文件夹仍是范围而不是条件之一，由智能文件夹的旧写法决定，这里不改。
+pub(in super::super) fn smart_folder_filter_matches_without_facets(
     repo: &RepositorySummary,
     asset: &AssetSummary,
     metadata: &BTreeMap<String, serde_json::Value>,
@@ -543,9 +570,12 @@ pub(in super::super) fn query_smart_folder_entries(
         .map(|asset| asset.asset_id.clone())
         .collect::<Vec<_>>();
     let alias_paths_by_asset = load_alias_paths_for_assets(connection, &repo.repo_id, &asset_ids)?;
+    let mut metadata_by_asset = load_repository_metadata(connection, &repo.repo_id, None)?;
     let mut results = Vec::new();
     for asset in assets {
-        let metadata = load_metadata_map(connection, &asset.asset_id)?;
+        let metadata = metadata_by_asset
+            .remove(&asset.asset_id)
+            .unwrap_or_default();
         if !smart_folder_filter_matches(repo, &asset, &metadata, filter) {
             continue;
         }

@@ -53,6 +53,7 @@ pub(in super::super) fn load_asset_detail_from_connection(
         revisions,
         can_undo,
         can_redo,
+        progress: crate::services::repository::progress::load_progress(connection, asset_id)?,
     })
 }
 

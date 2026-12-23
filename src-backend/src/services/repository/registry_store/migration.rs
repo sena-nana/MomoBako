@@ -1,6 +1,8 @@
 //! 注册表与仓库数据库的结构迁移、旧网易云记录迁移与后端插件推断。
 
+use super::upgrade::repository_schema_version;
 use super::*;
+use crate::services::repository::progress::migrate_listening_progress;
 
 pub(in super::super) fn migrate_registry_schema(
     registry: &Connection,
@@ -212,10 +214,10 @@ pub(super) fn infer_backend_plugin_id_for_path(
     }
 }
 
-pub(in super::super) fn migrate_repository_schema(
-    connection: &Connection,
-) -> Result<(), rusqlite::Error> {
-    configure_repository_connection(connection)?;
+/// 建表、补列并搬旧数据。调用方负责开事务（[`upgrade_repository_schema`]）。
+pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), rusqlite::Error> {
+    // 建表语句会改写版本号，先记下升级前是几。
+    let previous_version = repository_schema_version(connection)?;
     connection.execute_batch(REPOSITORY_SCHEMA_SQL)?;
     let mut stmt = connection.prepare("PRAGMA table_info(assets)")?;
     let columns = stmt
@@ -547,6 +549,9 @@ pub(in super::super) fn migrate_repository_schema(
         "#,
         params![AUDIO_PLAYER_PLUGIN_ID, LEGACY_AUDIO_PLAYER_PLUGIN_ID],
     )?;
+    if previous_version < 5 {
+        migrate_listening_progress(connection)?;
+    }
     connection.execute(
         r#"
         INSERT INTO schema_version(component, version)
@@ -556,37 +561,6 @@ pub(in super::super) fn migrate_repository_schema(
         [REPO_SCHEMA_VERSION],
     )?;
     Ok(())
-}
-
-pub(in super::super) fn ensure_repository_schema_current(
-    connection: &Connection,
-) -> Result<(), rusqlite::Error> {
-    configure_repository_connection(connection)?;
-    if repository_schema_needs_migration(connection)? {
-        migrate_repository_schema(connection)?;
-    }
-    Ok(())
-}
-
-pub(super) fn repository_schema_needs_migration(
-    connection: &Connection,
-) -> Result<bool, rusqlite::Error> {
-    if !sqlite_table_exists(connection, "schema_version")?
-        || !sqlite_table_exists(connection, "repositories")?
-        || !sqlite_table_exists(connection, "assets")?
-    {
-        return Ok(true);
-    }
-
-    let version = connection
-        .query_row(
-            "SELECT version FROM schema_version WHERE component = 'repository'",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()?
-        .unwrap_or(0);
-    Ok(version < REPO_SCHEMA_VERSION)
 }
 
 pub(super) fn sqlite_table_exists(

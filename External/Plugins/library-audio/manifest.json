@@ -53,6 +53,19 @@
   "contributes": {
     "libraryKind": {
       "id": "audio",
+      "extensions": [
+        "mp3",
+        "flac",
+        "wav",
+        "m4a",
+        "aac",
+        "ogg",
+        "opus",
+        "ape",
+        "wv",
+        "aiff",
+        "aif"
+      ],
       "fields": [
         "title",
         "artist",
@@ -86,11 +99,61 @@
         "bitrate"
       ],
       "views": [
-        "files",
-        "albums",
-        "artists",
-        "recent",
-        "missingMetadata"
+        {
+          "id": "albums",
+          "label": "专辑",
+          "groupBy": [
+            "album",
+            "albumArtist"
+          ],
+          "subtitle": [
+            "artist",
+            "year"
+          ],
+          "sort": {
+            "field": "year",
+            "direction": "desc"
+          },
+          "itemSort": [
+            "discNumber",
+            "trackNumber"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "artists",
+          "label": "艺术家",
+          "groupBy": [
+            "artist"
+          ],
+          "subtitle": [
+            "genre"
+          ],
+          "itemSort": [
+            "album",
+            "discNumber",
+            "trackNumber"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "album"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.player.audio"

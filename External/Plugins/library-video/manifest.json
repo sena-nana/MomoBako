@@ -59,6 +59,16 @@
   "contributes": {
     "libraryKind": {
       "id": "video",
+      "extensions": [
+        "mp4",
+        "m4v",
+        "mov",
+        "mkv",
+        "webm",
+        "avi",
+        "wmv",
+        "flv"
+      ],
       "fields": [
         "title",
         "originalTitle",
@@ -83,7 +93,7 @@
         "resolution",
         "subtitleLanguages",
         "audioLanguages",
-        "watchStatus"
+        "progressStatus"
       ],
       "sortFields": [
         "releaseDate",
@@ -93,12 +103,39 @@
         "resolution"
       ],
       "views": [
-        "files",
-        "series",
-        "seasons",
-        "episodes",
-        "continueWatching",
-        "qualityCheck"
+        {
+          "id": "seasons",
+          "label": "剧集",
+          "groupBy": [
+            "seasonTitle"
+          ],
+          "subtitle": [
+            "year"
+          ],
+          "itemSort": [
+            "seasonNumber",
+            "episodeNumber"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "title"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.preview.media"

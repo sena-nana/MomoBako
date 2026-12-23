@@ -62,13 +62,6 @@
         "updatedAt",
         "title"
       ],
-      "views": [
-        "projects",
-        "languages",
-        "frameworks",
-        "dependencies",
-        "archived"
-      ],
       "preview": [
         "momobako.preview.text",
         "momobako.preview.office"

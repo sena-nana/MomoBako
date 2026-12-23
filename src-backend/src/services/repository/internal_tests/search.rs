@@ -116,6 +116,7 @@ fn search_assets_filters_current_repository_metadata_and_formats() {
             match_mode: None,
             sort: None,
             limit: None,
+            ..SearchRequest::default()
         })
         .expect("filtered search should complete");
 
@@ -192,6 +193,7 @@ fn search_assets_preserves_virtual_entry_markers() {
             match_mode: None,
             sort: None,
             limit: None,
+            ..SearchRequest::default()
         })
         .expect("virtual search should complete");
 
@@ -462,6 +464,7 @@ fn search_and_smart_folders_apply_exclude_filters_after_include_filters() {
             match_mode: None,
             sort: None,
             limit: None,
+            ..SearchRequest::default()
         })
         .expect("exclude search should complete");
     assert_eq!(
@@ -659,6 +662,7 @@ fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed(
                 direction: "asc".to_string(),
             }),
             limit: None,
+            ..SearchRequest::default()
         })
         .expect("or search should complete");
 
@@ -698,6 +702,7 @@ fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed(
                 direction: "asc".to_string(),
             }),
             limit: None,
+            ..SearchRequest::default()
         })
         .expect("metadata width sort should complete");
 
@@ -745,6 +750,7 @@ fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed(
                 direction: "asc".to_string(),
             }),
             limit: None,
+            ..SearchRequest::default()
         })
         .expect("metadata date sort should complete");
     let date_paths = date_sorted
@@ -780,6 +786,7 @@ fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed(
                 direction: "asc".to_string(),
             }),
             limit: None,
+            ..SearchRequest::default()
         })
         .expect("core random sort should complete");
     let random_paths = random_sorted

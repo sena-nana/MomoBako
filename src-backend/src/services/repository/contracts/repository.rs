@@ -237,6 +237,8 @@ pub struct AssetDetail {
     pub can_undo: bool,
     /// 现在重做能找到快照。
     pub can_redo: bool,
+    /// 播放或阅读到哪里了，没打开过时没有。
+    pub progress: Option<AssetProgress>,
 }
 
 #[derive(Debug, Serialize, Clone)]

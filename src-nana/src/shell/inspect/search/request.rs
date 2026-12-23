@@ -53,6 +53,7 @@ pub(crate) fn build_search_request(
         }),
         limit: filters.limit,
         min_rating: filters.min_rating,
+        facet_filters: filters.facets.clone(),
     }
 }
 
@@ -211,6 +212,11 @@ impl SearchFilters {
     /// 排除关键词、排除路径、排除数值和排除日期不计数。
     pub fn active_count(&self) -> usize {
         self.tags.len()
+            + self
+                .facets
+                .iter()
+                .map(|facet| facet.values.len())
+                .sum::<usize>()
             + self.formats.len()
             + self.colors.len()
             + self.shapes.len()
@@ -248,5 +254,6 @@ impl SearchRequestDraft {
             || self.sort_field.is_some()
             || self.limit.is_some()
             || self.min_rating.is_some()
+            || !self.facet_filters.is_empty()
     }
 }

@@ -559,6 +559,8 @@ fn to_service_request(request: SearchRequestDraft) -> SearchRequest {
             direction: request.sort_direction.unwrap_or_else(|| "asc".into()),
         }),
         limit: request.limit,
+        facet_filters: (!request.facet_filters.is_empty()).then_some(request.facet_filters),
+        path_prefix: None,
     }
 }
 

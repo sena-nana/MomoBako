@@ -70,13 +70,13 @@ describe("ASMR plugin contracts", () => {
       "listeningStatus",
       "lastListenedAt",
     ]));
-    expect(manifest.contributes.libraryKind.views).toEqual(expect.arrayContaining([
-      "works",
-      "tracks",
-      "withLyrics",
-      "continueListening",
+    expect(manifest.contributes.libraryKind.views.map((view: { id: string }) => view.id)).toEqual([
+      "circles",
+      "voiceActors",
+      "series",
+      "recent",
       "missingMetadata",
-    ]));
+    ]);
     expect(manifest.contributes.libraryKind.sortFields).toEqual(expect.arrayContaining([
       "releaseDate",
       "dlCount",

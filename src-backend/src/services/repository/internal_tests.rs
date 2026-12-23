@@ -7,6 +7,7 @@ use std::net::TcpListener;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod entries;
+mod grouping;
 mod lifecycle;
 mod metadata;
 mod netease_playlists;

@@ -83,6 +83,7 @@ fn detail(path: &str, comment: &str, link: &str) -> AssetDetail {
         revisions: Vec::new(),
         can_undo: false,
         can_redo: false,
+        progress: None,
     }
 }
 

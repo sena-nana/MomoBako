@@ -1,0 +1,187 @@
+//! 按元数据浏览的契约：范围、分面、分组，以及播放和阅读进度。
+//!
+//! 字段都写成一个字符串：元数据键，或内置的 `extension`、`tags`；日期字段可以加 `:year`、`:month`
+//! 按年、按月归并，例如 `shotAt:month`。
+
+use super::*;
+
+/// 按取值精确匹配的条件。同一个字段的几个值是「或」，不同字段之间是「且」。
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FacetFilter {
+    pub key: String,
+    pub values: Vec<String>,
+}
+
+/// 一次统计或列出的范围：连同子文件夹里的文件，不含文件夹和回收站。
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryScope {
+    pub repo_id: String,
+    /// 筛选条件，和智能文件夹同一套；文件夹写在 `pathPrefix`。
+    #[serde(default)]
+    pub filter: SmartFolderFilter,
+    /// 只看这些扩展名。库类型用它限定自己的文件，不受 `matchMode` 影响。
+    #[serde(default)]
+    pub extensions: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FacetRequest {
+    pub scope: EntryScope,
+    pub fields: Vec<String>,
+    /// 每个字段最多给几个取值，空着时全给。
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FacetValue {
+    pub value: String,
+    pub count: usize,
+}
+
+/// 一个字段的取值。统计时不算这个字段自己的条件，所以还能改选别的值。
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Facet {
+    pub key: String,
+    pub values: Vec<FacetValue>,
+    /// 一共有几种取值，可能多于 `values`。
+    pub distinct: usize,
+    /// 范围里没有这个字段的文件数。
+    pub missing: usize,
+}
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FacetResponse {
+    pub repo_id: String,
+    /// 满足全部条件的文件数。
+    pub total: usize,
+    pub facets: Vec<Facet>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupRequest {
+    pub scope: EntryScope,
+    /// 第一个字段决定分组，没有值的文件算进 `missing`；后面的字段只用来分开同名的组。
+    pub group_by: Vec<String>,
+    /// 每组还要带上哪些字段。
+    #[serde(default)]
+    pub subtitle: Vec<String>,
+    /// `name`、`count` 或 `subtitle` 里的一个字段。空着时按名称。
+    #[serde(default)]
+    pub sort: Option<SearchSort>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// 组里一个字段的取值：最常见的那个，和一共有几种。
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupFieldValue {
+    pub value: String,
+    pub distinct: usize,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryGroup {
+    /// 组的标识，原样交回 `GroupSelection` 就能列出组里的文件。
+    pub group_id: String,
+    pub label: String,
+    pub count: usize,
+    /// 组里各文件 `durationMs` 的和，都没有时长时为 0。
+    pub total_duration_ms: u64,
+    pub fields: BTreeMap<String, GroupFieldValue>,
+    /// 代表文件：有缩略图的排在前面。
+    pub cover_path: String,
+    pub cover_thumbnail_path: Option<String>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupResponse {
+    pub repo_id: String,
+    pub groups: Vec<EntryGroup>,
+    pub total_groups: usize,
+    /// 范围里的文件数。
+    pub total: usize,
+    /// 没有分组字段的文件数。
+    pub missing: usize,
+}
+
+/// 选中的一组。`group_id` 为空时是没有分组字段的那些文件。
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupSelection {
+    pub group_by: Vec<String>,
+    pub group_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeEntriesRequest {
+    pub scope: EntryScope,
+    #[serde(default)]
+    pub group: Option<GroupSelection>,
+    /// 和目录列表同一套字段，依次比较。都空着时按路径。
+    #[serde(default)]
+    pub sort: Vec<SearchSort>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// 播放或阅读到哪里了。不进修改历史，也不增加素材版本。
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetProgress {
+    /// `inProgress` 或 `finished`。
+    pub status: String,
+    pub percent: f64,
+    pub position_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+    /// 不按时间走的位置，例如书的章节。
+    pub position_label: Option<String>,
+    pub last_opened_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressRecordRequest {
+    pub repo_id: String,
+    pub asset_id: String,
+    pub percent: f64,
+    #[serde(default)]
+    pub position_ms: Option<u64>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub position_label: Option<String>,
+    #[serde(default)]
+    pub finished: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressMarkRequest {
+    pub repo_id: String,
+    pub asset_ids: Vec<String>,
+    /// `finished` 标为已完成；`restart` 清掉进度，下次从头开始。
+    pub action: String,
+}
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinueEntry {
+    pub entry: FileBrowserEntry,
+    pub progress: AssetProgress,
+}

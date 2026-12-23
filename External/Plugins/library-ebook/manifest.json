@@ -46,6 +46,11 @@
   "contributes": {
     "libraryKind": {
       "id": "ebook",
+      "extensions": [
+        "epub",
+        "mobi",
+        "azw3"
+      ],
       "fields": [
         "title",
         "author",
@@ -64,7 +69,7 @@
         "publisher",
         "language",
         "series",
-        "readStatus"
+        "progressStatus"
       ],
       "sortFields": [
         "author",
@@ -73,11 +78,53 @@
         "publishedAt"
       ],
       "views": [
-        "books",
-        "authors",
-        "series",
-        "continueReading",
-        "missingMetadata"
+        {
+          "id": "authors",
+          "label": "作者",
+          "groupBy": [
+            "author"
+          ],
+          "subtitle": [
+            "language"
+          ],
+          "itemSort": [
+            "series",
+            "volumeNumber"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "series",
+          "label": "系列",
+          "groupBy": [
+            "series"
+          ],
+          "subtitle": [
+            "author"
+          ],
+          "itemSort": [
+            "volumeNumber"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "author"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.preview.office",

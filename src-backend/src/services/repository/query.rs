@@ -307,6 +307,7 @@ pub(super) fn search_assets(
             .map(|items| items.iter().all(|item| item.trim().is_empty()))
             .unwrap_or(true)
         && request.min_rating.is_none()
+        && field_values::normalize_facet_filters(request.facet_filters.clone()).is_none()
     {
         return Ok(SearchResponse {
             query: request.query,

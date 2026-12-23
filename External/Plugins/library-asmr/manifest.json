@@ -157,16 +157,66 @@
         "trackCount"
       ],
       "views": [
-        "works",
-        "tracks",
-        "circles",
-        "voiceActors",
-        "series",
-        "withLyrics",
-        "continueListening",
-        "marked",
-        "missingMetadata",
-        "duplicateWorks"
+        {
+          "id": "circles",
+          "label": "社团",
+          "groupBy": [
+            "circle"
+          ],
+          "subtitle": [
+            "series"
+          ],
+          "itemSort": [
+            "rjCode",
+            "trackPath"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "voiceActors",
+          "label": "声优",
+          "groupBy": [
+            "voiceActors"
+          ],
+          "itemSort": [
+            "rjCode",
+            "trackPath"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "series",
+          "label": "系列",
+          "groupBy": [
+            "series"
+          ],
+          "subtitle": [
+            "circle"
+          ],
+          "itemSort": [
+            "rjCode",
+            "trackPath"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "circle"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "search": {
         "keywordFields": [

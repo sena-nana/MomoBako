@@ -121,7 +121,7 @@ pub(super) fn open_repository_database_connection(
     database_path: &Path,
 ) -> Result<Connection, String> {
     let connection = Connection::open(database_path).map_err(db_error)?;
-    ensure_repository_schema_current(&connection).map_err(db_error)?;
+    ensure_repository_schema_current(&connection)?;
     Ok(connection)
 }
 

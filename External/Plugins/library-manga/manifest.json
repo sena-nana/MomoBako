@@ -48,6 +48,10 @@
   "contributes": {
     "libraryKind": {
       "id": "manga",
+      "extensions": [
+        "cbz",
+        "cbr"
+      ],
       "fields": [
         "title",
         "originalTitle",
@@ -66,7 +70,7 @@
         "author",
         "publisher",
         "series",
-        "readStatus"
+        "progressStatus"
       ],
       "sortFields": [
         "series",
@@ -75,11 +79,54 @@
         "releaseDate"
       ],
       "views": [
-        "series",
-        "volumes",
-        "chapters",
-        "continueReading",
-        "missingMetadata"
+        {
+          "id": "series",
+          "label": "系列",
+          "groupBy": [
+            "series"
+          ],
+          "subtitle": [
+            "author"
+          ],
+          "itemSort": [
+            "volumeNumber",
+            "chapterNumber"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "authors",
+          "label": "作者",
+          "groupBy": [
+            "author"
+          ],
+          "subtitle": [
+            "publisher"
+          ],
+          "itemSort": [
+            "series",
+            "volumeNumber"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "series"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.preview.office"

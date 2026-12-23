@@ -9,10 +9,13 @@ pub(in super::super) fn search_repository_assets(
     request: &SearchRequest,
 ) -> Result<Vec<SearchHit>, rusqlite::Error> {
     let assets = load_assets(connection, &repo.repo_id)?;
+    let mut metadata_by_asset = load_repository_metadata(connection, &repo.repo_id, None)?;
     let mut results = Vec::new();
 
     for asset in assets {
-        let metadata = load_metadata_map(connection, &asset.asset_id)?;
+        let metadata = metadata_by_asset
+            .remove(&asset.asset_id)
+            .unwrap_or_default();
         if asset.status == "deleted" {
             continue;
         }
@@ -52,6 +55,17 @@ pub(in super::super) fn search_filter_matches(
     query: &str,
     request: &SearchRequest,
 ) -> bool {
+    let mut in_folder = Vec::new();
+    push_path_prefix_match(&mut in_folder, asset, request.path_prefix.as_deref());
+    if in_folder.contains(&false)
+        || !crate::services::repository::field_values::facet_filters_match(
+            asset,
+            metadata,
+            request.facet_filters.as_ref(),
+        )
+    {
+        return false;
+    }
     let mut include_matches = Vec::new();
     push_query_match(&mut include_matches, repo, asset, metadata, Some(query));
     push_format_match(

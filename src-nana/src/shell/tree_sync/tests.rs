@@ -540,6 +540,7 @@ fn sync_progress_ranks_after_failures_and_busy() {
         revisions: Vec::new(),
         can_undo: false,
         can_redo: false,
+        progress: None,
     };
     model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail)));
     assert_eq!(

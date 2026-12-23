@@ -366,6 +366,8 @@
     - `metadataKey`
     - `metadataValue`
     - `metadataFilters`
+    - `facetFilters`
+    - `pathPrefix`
     - `excludeQuery`
     - `excludePathPrefixes`
     - `excludeTags`
@@ -382,6 +384,8 @@
     - `minRating`
   - `tags` and `formats` match with OR semantics inside each field; different filter fields combine with AND semantics.
   - `metadataFilters` accepts key/value pairs such as `color` and `shape`; values are matched against metadata text.
+  - `facetFilters` is `{ key, values[] }[]`: the values of one key combine with OR, keys combine with AND, whatever `matchMode` is. A value matches the whole field value (one item of a list), ignoring case, unlike `metadataFilters`.
+  - `pathPrefix` limits the search to one folder and its subfolders.
   - `exclude*` filters remove matches after inclusion filters are applied. `excludeQuery` matches against the same text haystack as `query`; `excludePathPrefixes` removes matching repository-relative path prefixes.
   - `numberFilters` support numeric ranges such as `width=1024..4096` or `originalSizeBytes=..10485760`.
   - `dateFilters` support ISO timestamp ranges such as `fileCreatedAt=2024-01-01T00:00:00Z..2024-12-31T23:59:59Z`.
@@ -395,6 +399,27 @@
     - `providerItemId`
     - `sourcePayload`
     - `localAbsolutePath`
+
+## Browse By Metadata API
+
+- These calls power the library-kind views and the search filter chips. A field is a metadata key or the built-in `extension` or `tags`; a date field may add `:year` or `:month` (`shotAt:month` groups as `2026-10`). List values count once for each item, and values that differ only in case are one value.
+- `scope` is `{ repoId, filter, extensions? }`. `filter` has the smart-folder shape; its `pathPrefix` is the folder and always applies, whatever `matchMode` is. Subfolders are included, folders and trashed files are not.
+- `RepositoryQueryService::load_facets({ scope, fields, limit? })`
+  - Returns `{ repoId, total, facets }`; each facet is `{ key, values: [{ value, count }], distinct, missing }`. A facet is counted without its own condition, so another value can still be chosen.
+- `RepositoryQueryService::load_groups({ scope, groupBy, subtitle?, sort?, offset?, limit? })`
+  - The first `groupBy` field makes the groups; files without it are counted in `missing`. The other fields only keep same-named groups apart (two albums called 精选 by different album artists).
+  - Returns `{ repoId, groups, totalGroups, total, missing }`; each group is `{ groupId, label, count, totalDurationMs, fields, coverPath, coverThumbnailPath }`. `fields` holds the most common value of each `subtitle` field and how many distinct values it has. `sort.field` is `name`, `count` or one of `subtitle`.
+- `RepositoryQueryService::browse_scope({ scope, group?, sort?, offset?, limit? })`
+  - Returns the files as a file browser snapshot. `group` is `{ groupBy, groupId }`; a null `groupId` lists the files counted in `missing`. `sort` is a list and is compared in order.
+
+## Progress API
+
+- Playback and reading progress is one row per asset in `asset_progress`: `status` (`inProgress` or `finished`), `percent`, `positionMs`, `durationMs`, `positionLabel`, `lastOpenedAt`. Writing it creates no revision and does not change the asset version.
+- `RepositoryQueryService::record_progress({ repoId, assetId, percent, positionMs?, durationMs?, positionLabel?, finished? })` returns the stored progress; 95% and above counts as finished.
+- `RepositoryQueryService::mark_progress({ repoId, assetIds, action })`: `finished` marks the files as done, `restart` removes their progress.
+- `RepositoryQueryService::list_continue_entries(repoId)` returns `[{ entry, progress }]` for unfinished files, last opened first.
+- Asset detail carries `progress`. File entries, search, facets and sorting see it as the read-only metadata keys `progressStatus`, `progressPercent` and `lastOpenedAt`; files that still carry any of the older keys `listeningStatus`, `listeningProgress` or `lastListenedAt` see those overlaid as well.
+- Repository schema 5 adds `asset_progress`, `organize_plans` and `organize_steps`. Opening an older repository first saves the whole database as `.momo/backups/metadata-v<version>.db`, then upgrades it in one transaction, copying `listeningStatus` and its companions into `asset_progress`; the metadata values stay. If the upgrade fails the old database is left as it was and opening the repository reports the error; the host never rebuilds the database in that case.
 
 ## Smart Folder API
 
@@ -410,7 +435,7 @@
 - `POST /repositories/{repoId}/smart-folders/{smartFolderId}:query`
   - Returns file-list entries for the selected smart folder.
   - Child smart folders inherit parent filters with AND semantics.
-  - Supported filters: `query`, `pathPrefix`, `excludeQuery`, `excludePathPrefixes`, `tags`, `formats`, `colors`, `shapes`, `metadataFilters`, `excludeTags`, `excludeFormats`, `excludeMetadataFilters`, `excludeNumberFilters`, `excludeDateFilters`, `numberFilters`, `dateFilters`, `matchMode`, `sort`, `limit`, and `minRating`.
+  - Supported filters: `query`, `pathPrefix`, `excludeQuery`, `excludePathPrefixes`, `tags`, `formats`, `colors`, `shapes`, `metadataFilters`, `facetFilters`, `excludeTags`, `excludeFormats`, `excludeMetadataFilters`, `excludeNumberFilters`, `excludeDateFilters`, `numberFilters`, `dateFilters`, `matchMode`, `sort`, `limit`, and `minRating`.
   - Eagle smart folders now map OR logic, exclusion rules, date ranges, numeric ranges, sort order, and result limits without being silently skipped.
 
 ## Eagle Import Notes
@@ -473,7 +498,8 @@
   - For `download-directory` the host does not list the directory and sends no `tracks`: the source plugin resolves the playlist's current tracks from `playlistId` (it still accepts `tracks`, which the removed Vue host sent with the files it had listed). Results report downloaded files in `paths` / `completed[].paths` and per-entry failures in `failed[]` (`{ songId?, songName?, error }`); the call itself still succeeds when some entries fail. Failed entries carry `songName` from the payload's `tracks`, the playlist detail or the song detail whenever one of them has it. When the entries themselves cannot be resolved (no `tracks` / `trackIds` and the playlist detail cannot be read), or the login has expired, the call fails with the reason (network, timeout, expired login, missing playlist, rate limit, rejected request) instead of returning an empty batch.
   - Downloads never overwrite a file at a `localFolder` destination. A file whose name already exists there is kept as it is and not written again (an existing audio file is not even downloaded). The kept files are reported as absolute paths in `skippedEntries`, next to `paths` on a single-entry result and per entry in `completed[].skippedEntries` for directory downloads; the key is omitted when nothing was kept. `paths` lists only the files this call wrote, and an entry whose files were all kept still counts as completed. Within one directory download, entries whose file names collide (ignoring case) get a ` [songId]` suffix like the virtual directory names, so a download never skips its own files. Hosts report kept files the way `files:import` with `skipExisting` reports `skippedEntries`.
   - Downloads to another repository are staged, then imported by the host. The host owns the staging directory and its cleanup: for each download it creates a fresh, empty directory and sends it as `destination.stagingPath` (`{ kind: "repository", repoId, path, stagingPath }`; below `{managedCacheRoot}/.momo/cache/download-staging/{targetRepoId}/` when the source has a managed cache root, otherwise below `{serviceRoot}/download-staging/{targetRepoId}/`). The source plugin writes everything for this download inside `stagingPath` (never overwriting, like a local folder) and reports the files in `paths` / `completed[].paths`. Once the import into the target repository has finished, including files it skipped as already existing, the host deletes exactly the reported files that lie inside `stagingPath`, then the folders under it that became empty and `stagingPath` itself; it never deletes anything outside `stagingPath`, and leaves alone files there it was not told about. When the import fails the staged files are kept and the host logs their location so they can be recovered. Without `stagingPath` (older hosts) the plugin stages below its own legacy directory and replaces what it staged there before; nothing cleans that directory.
-  - `library-kind` plugins are `manifest-only` declarations of content fields, facets, view presets, organization rules and declarative core-host hooks for content types (`contributes.libraryKind`). The host picks the kind of a directory from its files: a stated metadata `libraryKind` wins, otherwise the enabled kind with the most declared fields filled in. `fields` with a value become list columns (first four) and `sortFields` with a value become sort choices, both in declared order. `facets`, `views` and `preview` are declared but not read by the host yet.
+  - `library-kind` plugins are `manifest-only` declarations of content fields, facets, view presets, organization rules and declarative core-host hooks for content types (`contributes.libraryKind`). The host picks the kind of a directory from its files: a stated metadata `libraryKind` wins, otherwise the enabled kind with the most declared fields filled in. `fields` with a value become list columns (first four) and `sortFields` with a value become sort choices, both in declared order. `facets` are the fields offered as filter chips. `extensions` are the file types of the kind: a folder that states no `libraryKind` is shown as the kind most of its files belong to. `preview` is declared but not read by the host yet.
+    - `views[]` are the tabs next to the plain file list: `{ id, label?, groupBy?, subtitle?, sort?: { field, direction }, itemSort?, missing?, layout }`. `layout` is `cards` (one card per group), `timeline` (files under one heading per group; `groupBy` ends in `:month` or `:year`) or `list` (files only). `itemSort` orders the files inside a group. `missing: true` lists the files that have no value for the first `groupBy` field. A new kind needs only its manifest. The older form, a list of names, is still accepted but shows no tab.
   - `contributes.libraryExtension` declares `libraryKind` and `searchShortcuts[]` for that kind. The host adds the shortcuts to the search filter bar while the current files or search results contain an entry of that kind (metadata `libraryKind` equal to it; for `asmr` also a `workId` or `rjCode`). A shortcut is either an object `{ id, label?, metadataFilters, sort?: { field, direction? } }` (`metadata` is accepted for `metadataFilters`; filters are `key=value` lines) or, for `asmr` only, one of the host-defined ids `works`, `lyrics`, `continue`, `random`; other entries are skipped and logged. Panels for a library kind (such as the ASMR work queue and candidate lookup) are host features, not plugin contributions.
   - `parser` plugins declare extraction targets and normalized candidate outputs for concrete file/container types; parser output enters the candidate queue rather than directly writing metadata.
   - A parser that is implemented declares `contributes.parser.action` (`metadata.candidates.batch`) next to `extensions`; a parser without `action` is a declaration only and is never called. Input: `{ entries: [{ path, absolutePath, extension }] }`, at most 64 entries. Output: `{ candidatesByPath: { [path]: { source, confidence?, fields } }, errorsByPath: { [path]: message } }`. Both maps are optional per path: a file with nothing to report is simply absent. The bundled `momobako.parser.audio` reads tags and stream properties.

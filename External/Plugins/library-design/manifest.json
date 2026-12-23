@@ -64,13 +64,6 @@
         "updatedAt",
         "version"
       ],
-      "views": [
-        "projects",
-        "files",
-        "exports",
-        "missingLinks",
-        "missingFonts"
-      ],
       "preview": [
         "momobako.preview.media",
         "momobako.preview.office"

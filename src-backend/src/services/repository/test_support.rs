@@ -242,7 +242,7 @@ pub(crate) fn create_local_repository_record_for_external_tests(
     .expect("metadata should be written");
     let connection =
         Connection::open(metadata_dir.join(REPO_DB_FILE_NAME)).expect("repository db should open");
-    migrate_repository_schema(&connection).expect("repository schema should initialize");
+    ensure_repository_schema_current(&connection).expect("repository schema should initialize");
     seed_repository_data(
         &connection,
         &RepositorySeed {

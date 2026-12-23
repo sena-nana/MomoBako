@@ -62,12 +62,6 @@
         "polygonCount",
         "updatedAt"
       ],
-      "views": [
-        "models",
-        "materials",
-        "missingTextures",
-        "engineCompatibility"
-      ],
       "preview": [
         "momobako.preview.three-model"
       ]

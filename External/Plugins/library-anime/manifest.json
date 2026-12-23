@@ -78,7 +78,7 @@
         "year",
         "fansubGroup",
         "subtitleLanguages",
-        "watchStatus"
+        "progressStatus"
       ],
       "sortFields": [
         "airDate",
@@ -86,11 +86,39 @@
         "resolution"
       ],
       "views": [
-        "series",
-        "episodes",
-        "continueWatching",
-        "missingEpisodes",
-        "subtitleCheck"
+        {
+          "id": "series",
+          "label": "系列",
+          "groupBy": [
+            "title"
+          ],
+          "subtitle": [
+            "year",
+            "fansubGroup"
+          ],
+          "itemSort": [
+            "episodeNumber"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "title"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.preview.media"

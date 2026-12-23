@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::backend::services::repository::{
-    FileBrowserSnapshot, RepositorySnapshot, RepositoryTagGroup, SearchHit,
+    FacetFilter, FileBrowserSnapshot, RepositorySnapshot, RepositoryTagGroup, SearchHit,
 };
 
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
@@ -120,6 +120,8 @@ pub struct SearchFilters {
     pub sort_direction: SortDirection,
     pub limit: Option<usize>,
     pub min_rating: Option<f64>,
+    /// 筛选栏里按取值点选的条件，字段和值都原样匹配。
+    pub facets: Vec<FacetFilter>,
 }
 
 /// 一条搜索命中。标签和元数据用于结果芯片、筛选候选和库类型快捷方式。
@@ -170,6 +172,7 @@ pub struct SearchRequestDraft {
     pub sort_direction: Option<String>,
     pub limit: Option<usize>,
     pub min_rating: Option<f64>,
+    pub facet_filters: Vec<FacetFilter>,
 }
 
 /// 数值范围条件。两端都为空的条目在解析时丢掉。

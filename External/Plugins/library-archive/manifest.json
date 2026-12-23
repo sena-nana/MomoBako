@@ -59,12 +59,6 @@
         "totalExpandedSize",
         "createdAt"
       ],
-      "views": [
-        "archives",
-        "contents",
-        "duplicates",
-        "missingIndex"
-      ],
       "preview": [
         "momobako.preview.text"
       ]
