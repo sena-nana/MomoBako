@@ -138,7 +138,7 @@ fn decode_packets(bytes: &[u8]) -> Result<DecodedPcm, String> {
 
 /// 按扬声器位置排的声道给出位置掩码（symphonia 的 `Position` 前 18 位和 WAVE 声道掩码一致，缓冲里的声道
 /// 按位从低到高排）。别的表示没有位置，按声道数取常见布局。
-fn positioned_mask(channels: &Channels) -> Option<u64> {
+pub(crate) fn positioned_mask(channels: &Channels) -> Option<u64> {
     match channels {
         Channels::Positioned(positions) => Some(positions.bits()),
         _ => None,
@@ -146,7 +146,7 @@ fn positioned_mask(channels: &Channels) -> Option<u64> {
 }
 
 /// 用文件头给探测一个起点。猜错也不会把别的格式认成这种。
-fn hint_for(bytes: &[u8]) -> Hint {
+pub(crate) fn hint_for(bytes: &[u8]) -> Hint {
     let mut hint = Hint::new();
     if bytes.starts_with(b"fLaC") {
         hint.with_extension("flac");

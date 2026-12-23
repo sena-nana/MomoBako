@@ -70,11 +70,12 @@ pub struct MomoBakoApplication {
     view: Option<ShellView>,
 }
 
-/// 已经登记在 `file-preview` 槽上的预览画面：纹理由宿主纹理表持有，这里记下是哪一张，同一张画面不再登记。
+/// 已经登记在 `file-preview` 槽上的预览画面：记下是哪一张，同一张画面不再上传；尺寸不变时下一张写进同一张纹理。
 pub(crate) struct NativePreviewGpu {
     pub(crate) token: String,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    pub(crate) texture: nana_ui::GpuTexture,
 }
 
 impl Default for MomoBakoApplication {

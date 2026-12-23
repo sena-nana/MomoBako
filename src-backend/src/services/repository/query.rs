@@ -85,6 +85,14 @@ pub(super) fn read_file(
     state: &RepositoryState,
     request: FileReadRequest,
 ) -> Result<Vec<u8>, String> {
+    fs::read(resolve_file_path(state, request)?).map_err(io_error)
+}
+
+/// 仓库内相对路径换成本机绝对路径，检查和 `read_file` 相同。只查不改，不记访问。
+pub(super) fn resolve_file_path(
+    state: &RepositoryState,
+    request: FileReadRequest,
+) -> Result<PathBuf, String> {
     state.ensure_initialized()?;
 
     let repo = state.load_repository_record(&request.repo_id)?;
@@ -105,7 +113,7 @@ pub(super) fn read_file(
         return Err(format!("path is not a file: {entry_path}"));
     }
 
-    fs::read(file_path).map_err(io_error)
+    Ok(file_path)
 }
 
 pub(super) fn prepare_preview_file_source(

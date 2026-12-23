@@ -305,7 +305,7 @@ pub(super) enum Action {
     Volume(f32),
 }
 
-/// 控制落到哪里：PCM 在游标里就出声；装好了但没有声音（只有画面的视频）只走时钟。当前项还没装好时没有落点，
+/// 控制落到哪里：有声音（PCM 在游标里，或者流式会话有音轨）就出声；装好了但没有声音（只有画面的视频）只走时钟。当前项还没装好时没有落点，
 /// 调用方不驱动控制器（见 `PlayerState::output`）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Output {
@@ -335,7 +335,8 @@ pub(super) fn drive(
     }
 }
 
-fn control<P: PlaybackMediaPlugin>(
+/// 把一个动作交给播放器，返回新的会话和可能的错误。流式会话也从这里驱动。
+pub(super) fn control<P: PlaybackMediaPlugin>(
     plugin: P,
     session: PlaybackSessionState,
     action: Action,

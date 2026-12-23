@@ -30,7 +30,7 @@
 | `button`、`icon-button`、`text-input`、`textarea`、`checkbox`、`range-field`、`select` | 各页控件；`textarea` 的类型是 `TextArea` |
 | `reorder-list` | 播放集条目（`src-nana/src/shell/player_view/playlist.rs`） |
 | `thumbnail` | 文件卡片、预览兜底和播放条封面（`src-nana/src/shell/files_view/cards.rs`、`src-nana/src/shell/inspect_view/body.rs`、`src-nana/src/shell/player_view/bar.rs`） |
-| `gpu-texture-view` | 图片和视频预览，纹理槽 `file-preview`（`src-nana/src/shell/inspect_view/body.rs`） |
+| `gpu-texture-view` | 图片预览，纹理槽 `file-preview`（`src-nana/src/shell/inspect_view/body.rs`） |
 | `qr-code` | 来源插件扫码登录（`src-nana/src/shell/admin/source_page.rs`） |
 | `empty-state`、`labeled-value` | 压缩包空目录和资源库扩展信息（`inspect_library.rs`）；插件、日志、动作页和任务弹层的空状态；设置页、下载服务和 Office 转换状态卡里的只读键值（`src-nana/src/shell/admin/marks.rs`、`src-nana/src/shell/admin/settings_view.rs`） |
 | `settings`（`settings_group`、`settings_row`）、`segmented-control` | 设置页的每张卡和可调的项，主题和圆角样式是分段（`src-nana/src/shell/admin/settings_view.rs`） |
@@ -43,7 +43,7 @@
 | `validation-message` | 元数据的版本冲突提示（`inspect_metadata_view.rs`） |
 | `text` | 文字 |
 
-视图层的 `callout`（提示条）和 `tag` / `tag_frame`（不能点的标签）用在设置、插件、日志、动作和拓展页（`src-nana/src/shell/admin/marks.rs`）。目录外的公开类型用到 `SettingsCard`（`inspect_library.rs`、`src-nana/src/shell/inspect_metadata_view/parts.rs`）和 `List`（压缩包文件列表，`inspect_library.rs`）。文件列表用视图层的 `each_virtual` 按视口建行（`src-nana/src/shell/files_view/virtual_rows.rs`），不用 `VirtualListLayout`。
+视图层的 `callout`（提示条）和 `tag` / `tag_frame`（不能点的标签）用在设置、插件、日志、动作和拓展页（`src-nana/src/shell/admin/marks.rs`）。目录外的公开类型用到 `SettingsCard`（`inspect_library.rs`、`src-nana/src/shell/inspect_metadata_view/parts.rs`）、`List`（压缩包文件列表，`inspect_library.rs`）和 `Video`（视频预览，纹理槽 `file-preview`，画面由流式播放会话给，`src-nana/src/shell/inspect_view/body/widgets.rs`）。文件列表用视图层的 `each_virtual` 按视口建行（`src-nana/src/shell/files_view/virtual_rows.rs`），不用 `VirtualListLayout`。
 
 其余已编译组件产品里没有用到，包括 `context-menu`、`tree-view`、`sidebar-section`、`sidebar-footer`、`native-markdown`、`selectable-rich-text`、`image-viewer`、`gpu-view`、`settings-collapsible-card`、`appearance-section`。播放条是 `MediaTransportBar`（`player_view/bar*.rs`）；设置页缓存的三格容量、日志卡片和插件页的工作区面板没有对应组件，仍由 `Stack` 和 `Text` 拼成。
 
@@ -93,7 +93,7 @@
 
 ## 没有现成组件的部分
 
-- 视频画面、PDF 页面和 3D 模型。视频帧解码后放进宿主纹理槽 `file-preview`，由 `GpuTextureView` 显示；PDF 页和模型网格软件光栅成 RGBA 帧，预览框把帧编码成 PNG 画出来（`src-nana/src/shell/inspect_view/page.rs`）。`GpuView` 只有内置调色板着色器，没有网格管线，产品没有用它。压缩包、Office 文本和 FBX、BLEND 文件头由内置预览读出（`src-nana/src/shell/inspect/native_preview.rs`）。
+- 视频画面、PDF 页面和 3D 模型。视频帧解码后放进宿主纹理槽 `file-preview`，由 `Video` 显示；PDF 页和模型网格软件光栅成 RGBA 帧，预览框把帧编码成 PNG 画出来（`src-nana/src/shell/inspect_view/page.rs`）。`GpuView` 只有内置调色板着色器，没有网格管线，产品没有用它。压缩包、Office 文本和 FBX、BLEND 文件头由内置预览读出（`src-nana/src/shell/inspect/native_preview.rs`）。
 - 系统托盘、拖出、窗口几何和系统媒体传输控件。托盘用 NanaUI 的 `install_tray`（`tray.rs`）；拖出和媒体控件由宿主用 `drag`、`windows` crate 实现（`drag_out.rs`、`system_media.rs`）；窗口几何用 NanaUI 自带的 `persist_key` 持久化（`window_state.rs` 只给描述符和存储）。系统文件对话框和文件拖入用 Nana 平台的 `WindowCommand::OpenFileDialog` 和 `FileDropEvent`。测试只断言排出的请求和命令，真效果记在 `nana-device-matrix.md`。
 - 全局快捷键：没有实现。
 - 代码高亮：没开 `syntax-highlighting`。文本预览和 Vue `text-preview` 一样显示等宽原文，不着色。
