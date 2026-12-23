@@ -4,6 +4,11 @@
 
 **待确认**：下面的合同。确认后先改[API 设计](./api-design.md)，再改 NanaUI 和本仓库的代码；在那以前，「插件不带界面代码」的现行合同仍然有效。
 
+分两期：
+
+- **第一期**：`tile` 和 `inspector`，只读，只用宿主给的数据，不调插件后端。
+- **第二期**：`view`、`preview`、`settings`、`tool`，可以向后端取数据、发事件。前提是插件宿主先补上短时限、取消、重启和权限执行。
+
 没有采用的做法：插件进程自己渲染（输入法、焦点和无障碍都要跨进程转发）；把 `.vue` 编译进宿主（第三方插件用不了）。
 
 ## NanaUI 现状和缺口
@@ -12,60 +17,91 @@
 
 | 部分 | 现状 | 要做什么 |
 | --- | --- | --- |
-| CSS 解析 | `nana-ui-css` 只依赖 `nana-ui-core`，构建期运行，产出样式数据 | 直接在运行时调用，沿用它的上限 |
-| 样式套用 | `Sheet`、`Class` 要求静态数据；开发期热替换已能套用运行时生成的 `HotStyleSheet` | 支持随插件释放的样式表，不能每次重载都泄漏内存 |
+| CSS 解析 | `nana-ui-css` 只依赖 `nana-ui-core`，现在在构建期运行；有嵌套和变量展开的上限，没有文件大小和规则数上限 | 在运行时调用，补上大小、规则数和选择器数上限 |
+| 样式套用 | `Sheet`、`Class` 要求静态数据；开发期热替换只能替换已编译、形状相同的视图，不含过渡、动画和 `@media` | 新做一份随插件释放的样式表，包括级联和匹配；不能用现在的静态样式表和 `light-dark()`，它们会永久占用内存 |
 | 模板解析 | `nana-ui-sfc` 能拆出模板，但表达式按 Rust 语法解析，再生成 Rust 代码 | 新写一个小的表达式语言和解释器 |
-| 控件 | `nana-ui-view-schema` 已有一张表，列出每个控件的属性、事件和类型 | 从同一张表生成按名字创建控件的代码，避免两份清单 |
-| 边界 | NanaUI 规定 CSS 解析不进 `nana-ui-runtime` 和 `nana-ui` | 放进新 crate `nana-ui-template`，只有要装载模板的宿主才链接 |
+| 控件 | `nana-ui-view-schema` 有一张控件表，列出属性、事件和类型；布局标签、虚拟列表和表格不在表里 | 从表里生成允许清单内的控件；表外的另写；定好 JSON 值怎么转成属性类型 |
+| 边界 | NanaUI 规定 CSS 解析不进 `nana-ui-runtime` 和 `nana-ui` | 放进新 crate `nana-ui-template`，只有要装载模板的宿主才链接，同时更新它的边界规定 |
 
-NanaUI 的发布构建遇到 panic 会直接终止进程，所以解析和求值的一切失败都必须返回错误。
+NanaUI 的 `dist` 配置遇到 panic 会终止进程，MomoBako 的 `dist` 保留展开。两边都不能靠接住 panic 来处理坏模板：解析和求值的失败一律返回错误。
 
 ## 插件包
 
-`contributes.ui[]` 声明界面，文件和其他产物一样登记 SHA-256。三种运行形态都可以带界面；`manifest-only` 插件的界面只能显示宿主给的数据。
+`contributes.ui` 声明界面：
 
 ```json
 {
   "contributes": {
-    "ui": [
-      { "slot": "tile", "kinds": ["anime"], "entry": "ui/tile.vue" },
-      { "slot": "view", "kinds": ["anime"], "id": "series", "label": "系列",
-        "entry": "ui/series.vue", "data": "anime.series.list" }
-    ]
+    "ui": {
+      "version": 1,
+      "items": [
+        { "id": "anime-tile", "slot": "tile", "kinds": ["anime"],
+          "capabilityId": "ui.tile.anime", "entry": "ui/tile.vue", "aspect": "2:3" }
+      ]
+    }
   }
 }
 ```
 
-- `slot`：界面放在哪里，见下表。
-- `kinds`：用于哪些素材类型。`settings` 和 `tool` 不写。
-- `data`：可选，宿主打开界面时调用的后端方法，返回值就是模板里的 `data`。`tile` 不允许写。
-- 同一插槽和类型有多个插件时，由用户在扩展页选，默认用官方插件。
+- `version`：界面合同版本。宿主不认识时不装载，并在扩展页说明原因。
+- `kinds`：用于哪些素材类型，按素材的主类型匹配；一个素材只有一个主类型。`settings` 和 `tool` 不写。
+- `entry` 和模板引用的图片都登记在 `momobako.package.json` 的 `artifacts`，角色是 `ui` 和 `ui-asset`，带 SHA-256。引用了没登记的文件就拒绝安装。打包脚本现在不给 `manifest-only` 插件生成产物清单，要补上。
+- 装载时读的是校验过的同一份内容，不再去磁盘另读。
+
+### 谁来画
+
+| 插槽 | 规则 |
+| --- | --- |
+| `tile`、`preview` | 每种类型只用一个。沿用现有的 `capabilityId` 偏好，依次是：用户所选、官方、宿主默认画法 |
+| `inspector`、`view`、`tool` | 多个并列，按 `order` 和 `id` 排 |
+| `settings` | 只用于插件自己，别的插件不能替换 |
+
+「官方」按宿主写入的 `provenance` 和 `trustLevel` 判断，不看插件自己写的内容。
+
+### 和现有声明的关系
+
+| 现有声明 | 处理 |
+| --- | --- |
+| `settings.fields` | 保留，仍是配置的结构和校验依据；没有 `settings` 界面时由宿主画表单 |
+| `toolPages[]` | 保留，负责登记页面；`tool` 界面按 `toolPageId` 对应上去 |
+| `libraryKind.fields`、`facets` | 保留，是模板能用的字段和筛选项的来源 |
+| `libraryKind.views` | 保留为视图的编号；有同名 `view` 界面时用界面画，否则用宿主的画法 |
+| `libraryKind.preview` | 保留，决定由哪个能力处理；`preview` 界面按 `capabilityId` 对应 |
 
 ## 插槽
 
-| 插槽 | 位置 | 能拿到的数据 |
-| --- | --- | --- |
-| `tile` | 混排网格里的一张卡 | `asset` |
-| `inspector` | 右侧详情，放在通用信息下面 | `asset`、`data` |
-| `preview` | 打开后的预览区 | `asset`、`data` |
-| `view` | 只看一种类型时的整个内容区 | `query`、`data` |
-| `settings` | 插件自己的设置 | `config`、`data` |
-| `tool` | 扩展页里的工具 | `data` |
+| 插槽 | 期 | 位置 | 能拿到的数据 |
+| --- | --- | --- | --- |
+| `tile` | 一 | 混排网格里一张卡的画面 | `asset` |
+| `inspector` | 一 | 右侧详情，通用信息下面 | `asset` |
+| `view` | 二 | 只看一种类型时的内容区 | `query`、`data` |
+| `preview` | 二 | 打开后的预览区 | `asset`、`data` |
+| `settings` | 二 | 插件自己的设置 | `config`、`data` |
+| `tool` | 二 | 扩展页里的工具 | `data` |
+
+`asset` 的结构：`{ id, kind, name, extension, size, modifiedAt, rating, tags, progress, fields }`。`fields` 只含该类型在 `libraryKind.fields` 里声明的字段。模板用到没声明的字段，安装检查时给出警告。
 
 选中框、类型图标、名称、拖拽、右键菜单和预览的翻页由宿主画，插件不能改，混排时各类型的操作才会一致。
+
+### `tile` 的规则
+
+`tile` 会成百上千地出现，而网格在建卡之前就要排好位置：
+
+- 只画在宿主定好的矩形里，超出就裁掉，内容不影响高度。需要别的比例时用 `aspect` 声明。
+- 装载时收集模板引用的字段，编入卡片的指纹；这些字段变了卡片才重画，其他字段变化不影响它。
+- 没有本地状态，滚出视口就销毁。
+- 每个模板只解析一次，所有卡片共用。
 
 ## 模板能写什么
 
 ```vue
 <template>
-  <Stack class="cover">
+  <Column class="cover">
     <AssetImage :asset="asset" />
-    <Text v-if="asset.fields.episodeCount" class="badge">
-      {{ asset.fields.watched }} / {{ asset.fields.episodeCount }} 集
+    <Text v-if="asset.fields.episodeNumber" class="badge">
+      第 {{ asset.fields.episodeNumber }} 集
     </Text>
-    <Button v-if="asset.fields.nextEpisode"
-            @activate="emit('play', asset.fields.nextEpisode)">继续看</Button>
-  </Stack>
+  </Column>
 </template>
 
 <style>
@@ -74,44 +110,69 @@ NanaUI 的发布构建遇到 panic 会直接终止进程，所以解析和求值
 </style>
 ```
 
-- 指令：`v-if`、`v-else-if`、`v-else`、`v-for`（必须有 `:key`）、`:属性`、`@事件`、`v-model`（只在 `settings` 和 `tool` 里）。
+- 指令：`v-if`、`v-else-if`、`v-else`、`v-for`（必须有 `:key`）和 `:属性`。第二期加 `@事件` 和 `v-model`。
 - 表达式：取字段、下标、字面量、`!`、比较、`&&`、`||`、`? :` 和加减乘除。没有赋值、函数定义和任意调用；格式化只用宿主给的 `date`、`size`、`duration`、`count`。
-- 字段不存在时得到空值，不报错；类型对不上时该属性用默认值，并记一次日志。
+- 字段没有值时得到空值，不报错；类型对不上时该属性用默认值，并记一次日志。
 - 带 `<script>` 的文件拒绝装载，写明原因和行号。
-- 控件只开放一份允许清单：布局、文字、图片、按钮、输入、列表、表格、进度。另加宿主组件 `AssetImage`、`ImageViewport`、`MediaPlayer`、`AssetGrid`、`ModelViewport`。
-- 样式只作用于本文件。颜色用主题变量，深浅主题才都可读；不支持 `@import`、外部网址和 `position: fixed`。
+- 第一期开放的控件：`Column`、`Row`、`Inline`、`Text`、进度条，以及宿主组件 `AssetImage`。允许清单精确到属性，图标这类不能由 JSON 得到的值由宿主按名字提供。
+- 第二期再加按钮、输入、虚拟列表、表格和宿主组件 `ImageViewport`、`MediaPlayer`、`AssetGrid`、`ModelViewport`。
+- 样式只作用于本文件。首版支持布局、间距、文字、颜色、边框和圆角；不支持过渡、动画、`@media`、`@import`、自带字体、外部网址和 `position: fixed`。
+- `DESIGN.md` 的变量由宿主对应到主题角色，切换深浅主题时跟着变。写了宿主没有的变量，安装检查时报错。
 
-## 事件
+## 第二期：数据、状态和事件
 
-模板只能 `emit(名字, 参数)`。宿主先认内置的几个，其余交给插件后端：
+### 前提
 
-- 内置：`open`、`play`、`select`、`filter`、`refresh`。参数里的素材必须属于当前资源库。
-- 其余：以 `ui.event` 调用插件后端，载荷是 `{ slot, name, args, assetId? }`；返回新的 `data` 或错误，宿主据此重画或提示。
-- 改元数据、移动和删除文件仍走候选、确认和撤销，界面不能绕过。
+现在的插件调用不适合直接给界面用，要先改：
+
+- 独立进程插件的调用排成一队，超过 30 秒会结束整个插件进程，并且要等整体重载才恢复；进程内插件没有时限。界面调用要有自己的短时限，超时只丢弃结果，进程退出后能自动重启。
+- 权限目前只展示、不拦截，独立进程也没有沙箱。权限真正执行以前，`data` 和事件只对官方插件开放。
+- 带 `repositoryId` 的调用要求被调的就是该资源库的来源插件，并会注入来源配置。界面调用另走一条通道，不放宽这条检查。
+
+### 调用格式
+
+取数据用 `ui.data`，事件用 `ui.event`，插件要声明对应的处理方法。`manifest-only` 插件不能使用。
+
+- 请求：`{ repoId, uiId, instanceId, requestId, asset?, query?, state, event?: { name, args } }`。`asset` 是宿主给的字段快照，不含来源配置和凭据。
+- 响应：`{ data?, actions?, error? }`。`actions` 是候选动作，例如修改元数据或移动文件，由宿主走确认和撤销后执行。
+- `instanceId` 或 `requestId` 对不上的响应视为过期，直接丢弃。
+- 内置事件 `open`、`play`、`select`、`filter`、`refresh` 由宿主处理，不经过后端；其中的素材必须属于当前资源库。
+
+### 状态和更新
+
+- 界面在清单里声明本地状态的名字和初值，例如当前页签；`v-model` 只能写本地状态。
+- `settings` 编辑的是草稿，按「保存」才按 `settings.fields` 校验并写入。
+- 素材版本、查询或插件配置变了，宿主重新取 `data`；取到以前保留旧内容。插件不能主动推送。
+- 切换素材、停用或更新插件时，本地状态清空。
+
+## 安全边界
+
+- 模板本身不能联网、读文件或执行代码；图片只能来自素材、缩略图和插件包。
+- 插件后端是另一回事：在权限真正执行以前，它能做的事不受界面合同约束。扩展页要照实写明，不能说成「不能联网」。
 
 ## 上限和降级
 
-| 项 | 上限（初值，实测后调整） |
+| 项 | 初值，实测后调整 |
 | --- | --- |
 | 单个 `.vue` | 256 KB |
+| 样式规则 | 500 条 |
 | 标签嵌套 | 32 层 |
-| 每张 `tile` 的节点 | 40 |
-| 其他插槽的节点 | 5,000，长列表用虚拟列表 |
 | 表达式深度 | 16 |
+| 每张 `tile` 的节点 | 40 |
+| 视口内所有 `tile` 的节点 | 4,000 |
+| 其他插槽的节点 | 5,000 |
 
 - 安装时检查一遍，不合格的包拒绝安装；装载时再检查一遍。
-- 解析失败、超出上限、后端超时或插件停用时，只有这一个插槽换成宿主的默认画法，扩展页显示原因，日志记插件、文件和行号。同一网格里的其他素材不受影响。
-- `tile` 只用已经在内存里的字段，滚动时不调后端。
-- 界面不能联网或读文件；图片只能来自素材、缩略图和插件包。
+- 解析失败、超出上限或插件停用时，`tile` 和 `preview` 依次退到官方插件和宿主默认画法，其他插槽显示原因；扩展页同时标明，日志记插件、文件和行号。同一网格里的其他素材不受影响。
 
 ## 实施步骤
 
-1. **本仓库**：升级 NanaUI 到带新 crate 拆分的版本，现有测试全过。
-2. **NanaUI**：新增 `nana-ui-template`，依次做表达式、模板、样式、上限和诊断；用一千张 `tile` 的网格和 `view!` 写的同款对比挂载、滚动耗时和内存。
-3. **合同**：改 API 设计、插件开发说明、清单校验和打包脚本。
-4. **宿主**：接 `tile` 和 `inspector`，番剧和音频各做一个，放进同一个文件夹验收。
-5. **其余插槽**：接 `preview` 和 `view`，把宿主里的 ASMR 专用界面搬成插件；最后接 `settings` 和 `tool`。
+1. **本仓库**：升级 NanaUI，现有测试全过。
+2. **本仓库**：逐个素材记类型；成组素材的数据合同单独写清，再做专辑和系列。可以和第 3 步并行，见[产品定位](./product.md)。
+3. **NanaUI**：新增 `nana-ui-template`，依次做表达式、模板、样式、上限和诊断。用一千张 `tile` 的网格和 `view!` 写的同款对比挂载、滚动耗时和内存。
+4. **合同**：改 API 设计、插件开发说明、清单校验和打包脚本。
+5. **第一期**：接 `tile` 和 `inspector`，番剧和音频各做一个，放进同一个文件夹验收。
+6. **插件宿主**：短时限、取消、自动重启、权限执行。
+7. **第二期**：接 `view` 和 `preview`，把宿主里的 ASMR 专用界面搬成插件；最后接 `settings` 和 `tool`。
 
-第 2 步如果滚动明显慢于 `view!`，`tile` 先只开放声明式的角标和进度，不开放模板。
-
-逐个素材记类型和成组素材是第 4 步的前提，可以和第 2 步并行，见[产品定位](./product.md)。
+第 3 步如果滚动明显慢于 `view!`，`tile` 先只开放声明式的角标和进度，不开放模板。
