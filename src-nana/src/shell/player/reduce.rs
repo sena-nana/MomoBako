@@ -108,6 +108,11 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) {
             model.player.play_item(&item_id, true);
             model.player.publish(&mut model.inspect);
         }
+        PlayerMessage::PlayFiles { repo_id, rows } => {
+            if let Err(error) = model.player.play_files(&repo_id, &rows, &mut model.inspect) {
+                model.player.failures.push(error);
+            }
+        }
         PlayerMessage::PlayNext { natural_end } => {
             model.player.play_next(natural_end, &mut model.inspect)
         }

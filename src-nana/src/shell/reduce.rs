@@ -11,7 +11,7 @@ use super::workspace_refresh::SilentMessage;
 use super::{
     FilesEffect, InspectEffect, PreviewPixels, ShellMessage, ShellPage, ShellViewModel,
     SidebarMessage, WindowAction, admin, commands, files, files_view, host_events, input, inspect,
-    inspect_asmr, inspect_view, player, search_collate, sidebar, status, tree_sync,
+    inspect_asmr, inspect_view, library_views, player, search_collate, sidebar, status, tree_sync,
     workspace_refresh,
 };
 
@@ -50,9 +50,14 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
             sidebar::reduce(model, message);
         }
         ShellMessage::Files(message) => return files::reduce(model, message),
+        ShellMessage::LibraryView(message) => return library_views::reduce(model, message),
         ShellMessage::Inspect(message) => {
             files::note_saved(model, &message);
+            let saved = matches!(message, inspect::InspectMessage::MetadataSaved(Ok(_)));
             inspect::reduce(model, message);
+            if saved {
+                library_views::refresh(model);
+            }
         }
         ShellMessage::Asmr(message) => inspect_asmr::reduce(model, message),
         ShellMessage::Host(message) => host_events::reduce(model, message),

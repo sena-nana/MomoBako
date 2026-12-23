@@ -32,6 +32,7 @@ mod display;
 mod ensure;
 mod export;
 mod hardlink;
+mod library_rows;
 mod menu_branch;
 mod mutation;
 mod navigate;
@@ -54,8 +55,10 @@ pub use display::{DisplayMode, display_mode_path};
 pub use ensure::EnsuredThumbnail;
 pub use hardlink::HardlinkPrompt;
 pub(crate) use hardlink::hardlink_label;
+pub(super) use library_rows::LibraryRows;
 pub use menu_branch::BranchSource;
 pub(crate) use menu_branch::MenuBranch;
+pub(super) use navigate::next_slot;
 pub use navigate::{MoveStep, NavigationKey};
 pub(super) use operation::{FileOperation, ReadProgress};
 pub use reduce::FilesLayer;
@@ -639,6 +642,8 @@ pub struct FilesState {
     pub(super) virtual_rows: Vec<FileRow>,
     /// 分类视图正在显示的素材。从仓库摘要筛出来，当前目录的 `rows` 留着，回到「全部」不用再读。
     pub(super) category_rows: Vec<FileRow>,
+    /// 库类型视图开着时，`category_rows` 是它的行，见 `files/library_rows.rs`。
+    pub(super) library_rows: LibraryRows,
     pub(super) current_path: String,
     /// 已经画出来的目录（路径，是否回收站）。侧栏点文件夹会先改 `current_path`，
     /// 静默重读认的是这一份。`None` 表示还没有目录快照，第一次读取要显示「正在读取目录」。
@@ -775,8 +780,14 @@ impl FilesState {
             self.virtual_rows.iter().collect()
         } else if ctx.category_virtual {
             self.category_rows.iter().collect()
-        } else {
+        } else if ctx.trash {
             self.rows.iter().collect()
+        } else {
+            match self.library_rows {
+                LibraryRows::Off => self.rows.iter().collect(),
+                LibraryRows::Files => self.category_rows.iter().collect(),
+                LibraryRows::Hidden => Vec::new(),
+            }
         }
     }
 

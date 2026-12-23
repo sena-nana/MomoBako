@@ -28,6 +28,7 @@ use super::super::inspect_metadata_view::{self, MetadataSignals};
 use super::batch::{BatchSignals, batch_panel};
 use super::bind::{StyleField, fact_row, fill_container};
 use super::cards::{PreviewLook, preview_box};
+use super::group_detail::{self, GroupDetailView};
 use super::style;
 use crate::theme_map::tiers::{self, Edge};
 use nana_ui_core::{SpacingStep, TextWeight};
@@ -43,6 +44,8 @@ enum DetailKind {
         metadata: bool,
         trash: bool,
     },
+    /// 封面视图里选中的一组。
+    Group,
     /// 没有选择：当前目录的直属计数。
     Directory,
     /// 回收站或分类视图里还没有选择。
@@ -102,6 +105,7 @@ pub(super) struct DetailSignals {
     entry: Signal<EntryView>,
     preview: Signal<PreviewLook>,
     summary: Signal<SummaryView>,
+    group: Signal<GroupDetailView>,
     batch: BatchSignals,
 }
 
@@ -115,6 +119,7 @@ impl DetailSignals {
             entry: signal(projected.entry),
             preview: signal(projected.preview),
             summary: signal(projected.summary),
+            group: group_detail::view_signal(model),
             batch: BatchSignals::new(model),
         }
     }
@@ -126,6 +131,9 @@ impl DetailSignals {
         self.entry.try_set_if_changed(projected.entry);
         self.preview.try_set_if_changed(projected.preview);
         self.summary.try_set_if_changed(projected.summary);
+        if let Some(group) = projected.group {
+            self.group.try_set_if_changed(group);
+        }
         self.batch.write(model);
         self.key.try_set_if_changed(projected.key);
     }
@@ -138,6 +146,7 @@ struct Projection {
     entry: EntryView,
     preview: PreviewLook,
     summary: SummaryView,
+    group: Option<GroupDetailView>,
 }
 
 impl Projection {
@@ -166,6 +175,7 @@ impl Projection {
             entry: EntryView::default(),
             preview: PreviewLook::default(),
             summary: SummaryView::default(),
+            group: None,
         };
         if super::previewing(model) {
             return projected;
@@ -211,7 +221,17 @@ impl Projection {
             };
             return projected;
         }
+        if let Some(group) = GroupDetailView::of(model) {
+            projected.key = DetailKey {
+                kind: DetailKind::Group,
+                scroll: format!("group-{}", group.id()),
+            };
+            projected.group = Some(group);
+            return projected;
+        }
         if !ctx.trash && !ctx.is_virtual() {
+            // 看着库类型视图时，目录的计数仍按目录自己的条目。
+            let rows = files.rows.iter().collect::<Vec<_>>();
             projected.summary = directory_view(model, &rows);
             projected.key = DetailKey {
                 kind: DetailKind::Directory,
@@ -399,6 +419,7 @@ fn scroller(key: &DetailKey, signals: DetailSignals, metadata: MetadataSignals) 
             entry_card(signals, entry, *editable, *trash, metadata),
             false,
         ),
+        DetailKind::Group => (group_detail::group_card(signals.group), false),
         DetailKind::Directory => (directory_card(signals.summary), false),
         DetailKind::Empty { smart, trash } => (empty_card(*smart, *trash), true),
     };

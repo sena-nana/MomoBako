@@ -178,6 +178,7 @@ impl FilesState {
             .rows
             .iter()
             .chain(self.virtual_rows.iter())
+            .chain(self.category_rows.iter())
             .any(|row| row.path == path && row.kind != "directory");
         if !file {
             return;

@@ -24,6 +24,7 @@ use super::super::files::{
     DisplayMode, FileContext, FileDialog, FileSort, FilesMessage, SortField,
 };
 use super::super::library_fields::library_fields;
+use super::super::library_views::ViewBody;
 use super::super::sidebar::SidebarMessage;
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
@@ -85,6 +86,8 @@ pub(super) struct ToolbarSignals {
     sort: Signal<FileSort>,
     sort_fields: Signal<Vec<SortField>>,
     mode: Signal<DisplayMode>,
+    /// 封面视图和时间线只有卡片和列表两种展示方式。
+    two_modes: Signal<bool>,
     detail: Signal<bool>,
     /// 列表窄：菜单触发器只留图标，展示方式收进排序菜单，工具条和面包屑仍排成一行。
     compact: Signal<bool>,
@@ -95,9 +98,10 @@ impl ToolbarSignals {
     pub(super) fn new(model: &ShellViewModel, ctx: &FileContext) -> Self {
         Self {
             tools: signal(tools(model, ctx)),
-            sort: signal(model.files.sort.clone()),
+            sort: signal(sort(model)),
             sort_fields: signal(sort_fields(model, ctx)),
-            mode: signal(model.files.display_mode),
+            mode: signal(mode(model)),
+            two_modes: signal(two_modes(model)),
             detail: signal(!model.files.detail_hidden),
             compact: signal(compact(model)),
         }
@@ -106,12 +110,42 @@ impl ToolbarSignals {
     /// 写入投影，只写变了的。
     pub(super) fn write(&self, model: &ShellViewModel, ctx: &FileContext) {
         self.tools.try_set_if_changed(tools(model, ctx));
-        self.sort.try_set_if_changed(model.files.sort.clone());
+        self.sort.try_set_if_changed(sort(model));
         self.sort_fields.try_set_if_changed(sort_fields(model, ctx));
-        self.mode.try_set_if_changed(model.files.display_mode);
+        self.mode.try_set_if_changed(mode(model));
+        self.two_modes.try_set_if_changed(two_modes(model));
         self.detail.try_set_if_changed(!model.files.detail_hidden);
         self.compact.try_set_if_changed(compact(model));
     }
+}
+
+/// 现在的排序：库类型视图有自己的一份。
+fn sort(model: &ShellViewModel) -> FileSort {
+    model
+        .library_views
+        .sorting()
+        .map_or_else(|| model.files.sort.clone(), |(sort, _)| sort)
+}
+
+fn two_modes(model: &ShellViewModel) -> bool {
+    matches!(
+        model.library_views.body(),
+        Some(ViewBody::Groups(_) | ViewBody::Timeline)
+    )
+}
+
+fn mode(model: &ShellViewModel) -> DisplayMode {
+    let mode = model.files.display_mode;
+    if two_modes(model) && !mode.is_list() {
+        DisplayMode::Grid
+    } else {
+        mode
+    }
+}
+
+/// 这种展示方式现在能不能选。
+fn offered(two_modes: Signal<bool>, mode: DisplayMode) -> bool {
+    matches!(mode, DisplayMode::Grid | DisplayMode::List) || !two_modes.get()
 }
 
 /// 列表窄到写着字的工具条和面包屑排不进一行。
@@ -126,6 +160,9 @@ fn compact(model: &ShellViewModel) -> bool {
 /// 排序菜单列哪些字段：每个目录都有的几个，再加这个目录认出的资源库类型声明的。
 /// 现在按着的字段一直在里面，换到没有这个字段的目录也看得见、换得掉。
 fn sort_fields(model: &ShellViewModel, ctx: &FileContext) -> Vec<SortField> {
+    if let Some((_, fields)) = model.library_views.sorting() {
+        return fields;
+    }
     let library = library_fields(&model.admin.plugins, model.files.listed_rows(ctx));
     let mut fields = SortField::ALL.to_vec();
     fields.extend(library.sorts.into_iter().map(SortField::Metadata));
@@ -157,7 +194,10 @@ fn tools(model: &ShellViewModel, ctx: &FileContext) -> Tools {
         eagle_open: files.eagle_open,
     });
     let trash = ctx.trash.then(|| files.can_empty_trash(ctx));
-    let sort = (ctx.sortable && !ctx.is_virtual()).then(|| files.can_sort(ctx));
+    let sort = match model.library_views.sorting() {
+        Some((_, fields)) => (!fields.is_empty()).then_some(true),
+        None => (ctx.sortable && !ctx.is_virtual()).then(|| files.can_sort(ctx)),
+    };
     Tools {
         clear_recent,
         create,
@@ -390,7 +430,7 @@ fn mode_items(signals: ToolbarSignals) -> Vec<AnyView> {
     let items = MODES.into_iter().map(|(item, _)| {
         widget(ActionMenuItem::new(item.label()))
             .prop::<bool, ItemChecked>(move || mode.with(|mode| *mode == item))
-            .visible(folded)
+            .visible(move || folded() && offered(signals.two_modes, item))
             .key(format!("file-sort-display-{}", item.storage_value()))
             .on_cx(move |_, _: &Activate, cx| {
                 cx.dispatch_program_all(file_message(FilesMessage::SetDisplayMode(item)))
@@ -413,6 +453,7 @@ fn display_modes(signals: ToolbarSignals) -> AnyView {
                     .with_tooltip(item.label()),
             )
             .prop::<bool, ModeSelected>(move || mode.with(|mode| *mode == item))
+            .visible(move || offered(signals.two_modes, item))
             .key(format!("file-display-{}", item.storage_value()))
             .on_cx(move |_, _: &Activate, cx| {
                 cx.dispatch_program_all(file_message(FilesMessage::SetDisplayMode(item)))

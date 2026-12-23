@@ -61,6 +61,7 @@ use files_scenes::PAGE_PDF;
 mod admin_scenes;
 mod base_scene;
 mod files_scenes;
+pub(super) mod library_scenes;
 mod player_scenes;
 mod plugin_fixtures;
 mod search_scenes;
@@ -75,6 +76,7 @@ pub fn gap_models() -> Vec<(&'static str, ShellViewModel)> {
     let mut scenes = Vec::new();
     scenes.extend(shell_scenes::models());
     scenes.extend(files_scenes::models());
+    scenes.extend(library_scenes::models());
     scenes.extend(player_scenes::models());
     scenes.extend(admin_scenes::models());
     scenes.extend(search_scenes::models());

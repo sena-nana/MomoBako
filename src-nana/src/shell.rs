@@ -53,6 +53,8 @@ pub use admin::{AdminMessage, SourceStep, ToolPageEntry};
 pub mod host_events;
 pub(crate) mod input;
 pub(crate) mod library;
+mod library_kind;
+pub(crate) mod library_views;
 mod playback_prep;
 mod player_view;
 mod sidebar;
@@ -195,6 +197,8 @@ pub enum ShellMessage {
     Sidebar(sidebar::SidebarMessage),
     /// 文件浏览和变更。具体分支在 `files::reduce` 里归约。
     Files(files::FilesMessage),
+    /// 专辑、时间线这些库类型视图。具体分支在 `library_views::reduce` 里归约。
+    LibraryView(library_views::LibraryViewMessage),
     /// 预览、元数据和搜索。具体分支在 `inspect::reduce` 里归约。
     Inspect(inspect::InspectMessage),
     /// 命令面板的开合，和命令要视图做的事，见 `commands.rs`。
@@ -298,6 +302,8 @@ pub struct ShellViewModel {
     /// 当前资源库摘要里的素材：侧栏快捷方式的计数和访问记录的当场更新，见 `library.rs`。
     pub library: library::LibraryAssets,
     pub files: files::FilesState,
+    /// 按库类型浏览当前文件夹：专辑、时间线这些，见 `library_views.rs`。
+    pub library_views: library_views::LibraryViewsState,
     pub inspect: inspect::InspectState,
     pub asmr: inspect_asmr::AsmrUi,
     pub player: player::PlayerState,
@@ -350,6 +356,7 @@ impl Default for ShellViewModel {
             sidebar: sidebar::SidebarState::default(),
             library: library::LibraryAssets::default(),
             files: files::FilesState::default(),
+            library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),
             asmr: inspect_asmr::AsmrUi::default(),
             player: player::PlayerState::default(),
@@ -445,6 +452,7 @@ impl ShellViewModel {
         self.flush_folder_mutations();
         self.settle_sidebar_dialogs();
         tree_sync::settle(self);
+        library_views::settle(self);
         // 列表换过或者上一条生成结果回来了：给下一条还没有缩略图的条目排生成或来源封面（`shell/files/ensure.rs`）。
         self.files
             .settle_thumbnail_ensure(self.workspace.active_repo_id.as_deref());

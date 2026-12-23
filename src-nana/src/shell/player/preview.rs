@@ -250,7 +250,7 @@ impl PlayerState {
     }
 
     /// 按扩展名找播放器，拼出预览文件的临时条目。找不到播放器返回 `None`。
-    fn preview_item(&mut self, entry: &PreviewEntry<'_>) -> Option<QueueItem> {
+    pub(super) fn preview_item(&mut self, entry: &PreviewEntry<'_>) -> Option<QueueItem> {
         let filename = entry
             .path
             .rsplit(['/', '\\'])

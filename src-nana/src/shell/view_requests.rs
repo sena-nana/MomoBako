@@ -45,6 +45,9 @@ impl ViewRequests {
 
     fn reveal_row(&mut self, document: &mut RuntimeDocument, model: &ShellViewModel) -> bool {
         self.waiting -= 1;
+        if let Some(group) = model.library_views.selected_group() {
+            return self.reveal_group(document, model, &group.group_id);
+        }
         let Some(path) = model.files.primary_path() else {
             self.waiting = 0;
             return false;
@@ -61,16 +64,55 @@ impl ViewRequests {
         let Some((scroll, y)) = super::pointer_gesture::row_offset(model, document, path) else {
             return false;
         };
-        let offset = ScrollOffset { x: 0.0, y };
-        match document
-            .context_mut()
-            .scroll_to(Entity::<ScrollView>::from_stable_id(scroll), offset)
-        {
-            Ok(moved) => moved,
-            Err(error) => {
-                eprintln!("Nana 滚到选中的文件失败：{error}");
-                false
-            }
+        scroll_to(document, scroll, y)
+    }
+
+    /// 封面视图选中的一组：建出来的直接聚焦，还没建出来的先滚过去，下一帧再聚焦。
+    fn reveal_group(
+        &mut self,
+        document: &mut RuntimeDocument,
+        model: &ShellViewModel,
+        group_id: &str,
+    ) -> bool {
+        let find = |component, matches: &dyn Fn(&str) -> bool| {
+            let context = document.context();
+            context
+                .world()
+                .nodes_of_component(document.document(), component)
+                .find(|id| {
+                    context
+                        .assembly_path(*id)
+                        .is_some_and(|path| path.rsplit('/').next().is_some_and(matches))
+                })
+        };
+        let key = super::files_view::group_card_key(group_id);
+        if let Some(card) = find(component_descriptors::LIST_ITEM.type_id, &|part| {
+            part == key
+        }) {
+            self.waiting = 0;
+            return focus(document, card, "选中的一组");
+        }
+        let Some(scroll) = find(component_descriptors::SCROLL_VIEW.type_id, &|part| {
+            part.starts_with("files-scroll-")
+        }) else {
+            return false;
+        };
+        let slot = super::files_view::group_slots(model)
+            .into_iter()
+            .find(|slot| slot.path == group_id);
+        slot.is_some_and(|slot| scroll_to(document, scroll, slot.y))
+    }
+}
+
+fn scroll_to(document: &mut RuntimeDocument, scroll: StableNodeId, y: f32) -> bool {
+    match document.context_mut().scroll_to(
+        Entity::<ScrollView>::from_stable_id(scroll),
+        ScrollOffset { x: 0.0, y },
+    ) {
+        Ok(moved) => moved,
+        Err(error) => {
+            eprintln!("Nana 滚到选中项失败：{error}");
+            false
         }
     }
 }

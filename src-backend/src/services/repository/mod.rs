@@ -81,6 +81,7 @@ use self::candidates::*;
 pub use self::contracts::*;
 use self::discovery::*;
 use self::export::*;
+pub use self::field_values::date_bucket;
 use self::file_transfer::*;
 pub(crate) use self::file_transfer::{
     backend_summary_supports_local_root_access, backend_summary_supports_local_write_access,

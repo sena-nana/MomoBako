@@ -75,7 +75,7 @@ fn push_texts(value: &serde_json::Value, texts: &mut Vec<String>) {
 }
 
 /// 日期文字归并到年（`2026`）或月（`2026-10`）。认 `2026-10-18…`、`2026/10/18…`、`2026:10:18…`。
-fn date_bucket(text: &str, bucket: &str) -> Option<String> {
+pub fn date_bucket(text: &str, bucket: &str) -> Option<String> {
     let text = text.trim();
     let year = text
         .get(..4)

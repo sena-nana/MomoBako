@@ -141,7 +141,10 @@ impl BoardSignals {
         cache.faces = faces;
         self.write_cards(cache, cards);
         let virtual_view = ctx.is_virtual();
-        let (directories, files): (Vec<_>, Vec<_>) = if virtual_view {
+        let (directories, files): (Vec<_>, Vec<_>) = if super::timeline::showing(model) {
+            // 时间线自己排行，只用卡片仓。
+            (Vec::new(), Vec::new())
+        } else if virtual_view {
             (
                 Vec::new(),
                 cache.cards.iter().map(|card| card.face.clone()).collect(),

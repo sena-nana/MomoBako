@@ -12,6 +12,7 @@ use nana_ui::runtime::{
 use nana_ui_core::{ControlSize, Icon, SpacingStep, TextWeight};
 
 use super::super::files::{FileContext, FileDialog, FilesMessage};
+use super::super::library_views::{ViewBody, words};
 use super::super::workspace::WorkspacePanel;
 use super::super::{ShellMessage, ShellViewModel};
 use super::estimated_list_width;
@@ -56,7 +57,9 @@ impl StatusView {
         let selected = files.selected_paths();
         if selected.is_empty() {
             let total = files.total_entries.max(rows.len());
-            let text = if !ctx.is_virtual() && total > rows.len() {
+            let text = if let Some(text) = library_text(model) {
+                text
+            } else if !ctx.is_virtual() && total > rows.len() {
                 format!("已显示 {} / {total} 项", rows.len())
             } else {
                 format!("共 {} 项", rows.len())
@@ -92,6 +95,19 @@ impl StatusView {
                 < LABELLED_WIDTH,
         }
     }
+}
+
+/// 库类型视图的一句话：封面视图和时间线写总数和缺字段的数目，文件列表写文件数。不在视图里时为 `None`。
+fn library_text(model: &ShellViewModel) -> Option<String> {
+    let views = &model.library_views;
+    let (body, view) = (views.body()?, views.view()?);
+    let kind = views.kind_id();
+    Some(match body {
+        ViewBody::Loading | ViewBody::Failed(_) => String::new(),
+        ViewBody::Groups(groups) => words::footer(view, kind, Some(groups.len()), views.counts()),
+        ViewBody::Timeline => words::footer(view, kind, None, views.counts()),
+        ViewBody::Files => words::files(kind, views.rows_total()),
+    })
 }
 
 /// 状态条的常驻信号。

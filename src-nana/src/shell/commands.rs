@@ -15,6 +15,8 @@ use nana_ui::{InputPayload, KeyInput, KeyState};
 use nana_ui_core::KeyContext;
 
 use super::files::{DisplayMode, FileContext, FileDialog, FilesMessage, MoveStep, NavigationKey};
+use super::files_view::GROUP_CARD;
+use super::library_views::LibraryViewMessage;
 use super::sidebar::{ShortcutId, SidebarMessage, parent_path};
 use super::view_part_overlay::OverlayKey;
 use super::workspace::{MainRegion, StartupStatus, WorkspacePanel};
@@ -196,6 +198,11 @@ impl Command {
             Self::GoUntagged => shortcut(ShortcutId::Untagged),
             Self::GoRecent => shortcut(ShortcutId::Recent),
             Self::GoTrash => shortcut(ShortcutId::Trash),
+            Self::GoParent if browsing && model.library_views.opened().is_some() => {
+                Some(vec![ShellMessage::LibraryView(
+                    LibraryViewMessage::CloseGroup,
+                )])
+            }
             Self::GoParent => (browsing && !ctx.is_virtual() && !files.current_path.is_empty())
                 .then(|| file(FilesMessage::OpenPath(parent_path(&files.current_path)))),
             Self::GoActions => Some(vec![ShellMessage::SetWorkspacePanel(
@@ -210,6 +217,14 @@ impl Command {
             Self::CreateFile => dialog(files.can_create(&ctx), FileDialog::CreateFile),
             Self::CreateFolder => {
                 (browsing && files.can_create(&ctx)).then(|| file(FilesMessage::CreateFolderHere))
+            }
+            Self::OpenSelected if browsing && model.library_views.selected_group().is_some() => {
+                model.library_views.selected_group().map(|group| {
+                    vec![ShellMessage::LibraryView(LibraryViewMessage::OpenGroup {
+                        group_id: group.group_id.clone(),
+                        select_all: false,
+                    })]
+                })
             }
             Self::OpenSelected => match files.selected_paths() {
                 [path] if browsing && !ctx.trash => Some(file(FilesMessage::OpenRow(path.clone()))),
@@ -385,7 +400,7 @@ fn focus_place(document: &RuntimeDocument) -> FocusPlace {
     let Some(path) = context.assembly_path(focused) else {
         return FocusPlace::Elsewhere;
     };
-    if on_card(document, focused) {
+    if on_card(document, focused) || path.split('/').any(|part| part.starts_with(GROUP_CARD)) {
         FocusPlace::Card
     } else if path.split('/').any(|part| part == "file-browser-card") {
         // 页头和状态条上的按钮：方向键、Enter 归它们自己；没处理掉的才轮到列表。

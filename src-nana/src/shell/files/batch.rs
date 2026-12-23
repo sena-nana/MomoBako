@@ -387,7 +387,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
             if changed.is_empty() {
                 return;
             }
-            if reload && !ctx.smart_folder && !ctx.category_virtual {
+            if reload && !ctx.smart_folder && !model.files.off_directory(&ctx) {
                 let path = model.files.current_path.clone();
                 model.files.request_browse(&ctx, &path);
             }

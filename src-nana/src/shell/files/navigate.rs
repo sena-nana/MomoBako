@@ -27,16 +27,24 @@ pub struct MoveStep {
 ///
 /// 位置按虚拟列表的排法算，还没建出来的行也能到，四种展示方式都一样。
 pub(super) fn target(model: &ShellViewModel, direction: NavigationKey) -> Option<String> {
-    let slots = listed_slots(model);
-    let current = model
-        .files
-        .primary
-        .as_ref()
-        .and_then(|path| slots.iter().position(|slot| &slot.path == path));
+    next_slot(
+        &listed_slots(model),
+        model.files.primary.as_deref(),
+        direction,
+    )
+}
+
+/// 从 `current` 往一个方向移到哪一格，规则见 [`target`]。
+pub(in crate::shell) fn next_slot(
+    slots: &[RowSlot],
+    current: Option<&str>,
+    direction: NavigationKey,
+) -> Option<String> {
+    let current = current.and_then(|path| slots.iter().position(|slot| slot.path == path));
     let next = match (current, direction) {
         (_, NavigationKey::Last) => slots.last(),
         (None, _) | (_, NavigationKey::First) => slots.first(),
-        (Some(index), direction) => nearest(&slots, index, direction),
+        (Some(index), direction) => nearest(slots, index, direction),
     }?;
     (current.map(|index| &slots[index].path) != Some(&next.path)).then(|| next.path.clone())
 }
@@ -80,7 +88,7 @@ fn nearest(slots: &[RowSlot], index: usize, direction: NavigationKey) -> Option<
 
 impl FilesState {
     /// 选中列表里已经读到的全部条目。主选中项还在就不换，右侧详情写数目。
-    pub(super) fn select_all(&mut self, ctx: &FileContext) {
+    pub(in crate::shell) fn select_all(&mut self, ctx: &FileContext) {
         if self.mutating {
             eprintln!("Nana 文件变更进行中，不能全选");
             return;
@@ -100,7 +108,7 @@ impl FilesState {
     }
 
     /// 取消选择。
-    pub(super) fn clear_selection(&mut self) {
+    pub(in crate::shell) fn clear_selection(&mut self) {
         let previous = self.primary.take();
         self.selected.clear();
         self.anchor = None;

@@ -419,7 +419,7 @@ fn asset(entry: &FileBrowserEntry) -> AssetSummary {
 }
 
 /// 根目录的浏览结果。notes/page.pdf 也列在根目录。
-fn browser(entries: Vec<FileBrowserEntry>) -> FileBrowserSnapshot {
+pub(super) fn browser(entries: Vec<FileBrowserEntry>) -> FileBrowserSnapshot {
     FileBrowserSnapshot {
         repo_id: REPO_ID.into(),
         root_path: REPO_PATH.into(),

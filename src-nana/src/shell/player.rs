@@ -16,6 +16,7 @@ use crate::backend::services::repository::{
 };
 
 mod clip;
+mod files;
 mod support;
 #[cfg(test)]
 pub(crate) use clip::fulfill_loads;
@@ -99,6 +100,11 @@ pub struct MembershipAction {
 }
 
 pub enum PlayerMessage {
+    /// 队列换成这些文件，从第一个能播的开始放。
+    PlayFiles {
+        repo_id: String,
+        rows: Vec<super::files::FileRow>,
+    },
     SetCandidates(Vec<PlayerCandidate>),
     SetPreference {
         capability_id: String,

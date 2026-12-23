@@ -588,7 +588,7 @@ impl FilesState {
         if created_name.is_some() {
             self.create_name.clear();
         }
-        let can_apply = !ctx.category_virtual
+        let can_apply = !self.off_directory(ctx)
             || normalize_path(&self.current_path) == normalize_path(&snapshot.current_path);
         if !can_apply {
             eprintln!(
@@ -716,7 +716,7 @@ impl FilesState {
             );
             return;
         }
-        if ctx.category_virtual
+        if self.off_directory(ctx)
             && normalize_path(&self.current_path) != normalize_path(&tree.current_path)
         {
             eprintln!(
@@ -754,7 +754,7 @@ impl FilesState {
             }
             if let Some((sources, parent)) = copy_reselect {
                 let parent = normalize_path(&parent);
-                if ctx.category_virtual && parent != normalize_path(&self.current_path) {
+                if self.off_directory(ctx) && parent != normalize_path(&self.current_path) {
                     eprintln!("Nana 分类视图不采用别的目录的复制结果，不改选");
                 } else {
                     self.prepare_copy_selection(&sources);

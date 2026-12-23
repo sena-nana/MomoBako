@@ -13,6 +13,7 @@ use super::super::ShellViewModel;
 use super::super::files::{FileContext, FilesMessage};
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::file_message;
+use super::library_tabs::{TabSignals, library_tabs};
 use super::style::{self, ButtonLook, Height};
 use super::toolbar::{self, ToolbarSignals};
 use crate::theme_map::tiers::{self, Edge};
@@ -33,6 +34,7 @@ pub(super) struct HeaderSignals {
     subline: Signal<String>,
     crumbs: Signal<Vec<Crumb>>,
     toolbar: ToolbarSignals,
+    tabs: TabSignals,
 }
 
 impl HeaderSignals {
@@ -43,6 +45,7 @@ impl HeaderSignals {
             subline: signal(subline(model, &ctx)),
             crumbs: signal(crumbs(model, &ctx)),
             toolbar: ToolbarSignals::new(model, &ctx),
+            tabs: TabSignals::new(model),
         }
     }
 
@@ -52,6 +55,7 @@ impl HeaderSignals {
         self.subline.try_set_if_changed(subline(model, &ctx));
         self.crumbs.try_set_if_changed(crumbs(model, &ctx));
         self.toolbar.write(model, &ctx);
+        self.tabs.write(model);
     }
 }
 
@@ -97,6 +101,13 @@ fn crumbs(model: &ShellViewModel, ctx: &FileContext) -> Vec<Crumb> {
             target: Some(cursor.clone()),
         });
     }
+    if let Some(group) = model.library_views.opened() {
+        crumbs.push(Crumb {
+            label: group.label.clone(),
+            key: "file-crumb-group".into(),
+            target: None,
+        });
+    }
     crumbs
 }
 
@@ -113,7 +124,11 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
         })
         .wrap(true);
     widget(style::bottom_rule(row))
-        .children((location(signals), toolbar::toolbar(signals.toolbar)))
+        .children((
+            location(signals),
+            toolbar::toolbar(signals.toolbar),
+            library_tabs(signals.tabs),
+        ))
         .key("file-browser-header")
         .into_any()
 }

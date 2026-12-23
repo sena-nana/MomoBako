@@ -17,6 +17,7 @@ pub(crate) mod download;
 pub(crate) mod files;
 pub(crate) mod inspect;
 pub(crate) mod library;
+pub(crate) mod library_views;
 pub(crate) mod playback_source;
 pub(crate) mod player;
 pub(crate) mod sidebar;
@@ -37,4 +38,5 @@ pub(crate) fn after_reduce(
     files::effects(app, context);
     inspect::effects(app, context);
     library::effects(app, context);
+    library_views::effects(app, context);
 }

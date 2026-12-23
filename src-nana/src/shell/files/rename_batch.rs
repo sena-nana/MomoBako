@@ -365,7 +365,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: RenameMessage) {
                 (!undo && changed).then_some((repo_id, outcome.renamed)),
             );
             if changed {
-                if !ctx.is_virtual() {
+                if !ctx.is_virtual() && !files.off_directory(&ctx) {
                     let path = files.current_path.clone();
                     files.request_browse(&ctx, &path);
                 }

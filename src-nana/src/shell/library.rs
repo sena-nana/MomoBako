@@ -14,7 +14,7 @@ use std::cmp::Ordering;
 use crate::backend::services::repository::{AssetSummary, RepositorySnapshot};
 
 use super::ShellViewModel;
-use super::files::{FileRow, normalize_path};
+use super::files::{FileRow, LibraryRows, normalize_path};
 use super::search_collate::compare_zh;
 use super::sidebar::{ShortcutAsset, SidebarShortcut};
 use super::workspace::{LibraryCategory, WorkspacePanel};
@@ -173,6 +173,7 @@ impl ShellViewModel {
             quick_access,
         );
         self.sync_category_rows();
+        super::library_views::refresh(self);
     }
 
     /// 后端已经写下一次访问（预览源、在线条目的播放源、`record_entry_access`）：当场改素材，侧栏「最近使用」的
@@ -197,6 +198,10 @@ impl ShellViewModel {
     pub(super) fn sync_category_rows(&mut self) {
         let showing = self.workspace.panel == WorkspacePanel::Files
             && self.workspace.library_category != LibraryCategory::All;
+        // 库类型视图的行也放在这里，由 `library_views.rs` 管。
+        if !showing && self.files.library_rows != LibraryRows::Off {
+            return;
+        }
         let mut incoming = if showing {
             let category = self.workspace.library_category;
             self.library

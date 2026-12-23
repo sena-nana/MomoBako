@@ -4,8 +4,10 @@
 //! 壳层入口先处理要读整个 ViewModel 的消息（外部拖放、导出的保存位置、标签菜单和新标签），再按当前
 //! 仓库和面板算出 `FileContext` 交给文件状态；单击、双击和右键以后右侧详情跟去的文件也在这里换。
 
+use super::super::files_view;
 use super::super::input;
 use super::super::inspect::InspectMessage;
+use super::super::library_views::{LibraryViewMessage, ViewBody};
 use super::super::sidebar::{GapMessage, SidebarMessage};
 use super::super::workspace::{WorkspaceEffect, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
@@ -198,6 +200,7 @@ impl FilesState {
             .rows
             .iter_mut()
             .chain(self.virtual_rows.iter_mut())
+            .chain(self.category_rows.iter_mut())
             .filter(|row| row.asset_id.as_deref() == Some(asset_id))
         {
             row.metadata = detail
@@ -239,6 +242,34 @@ pub(in crate::shell) fn note_saved(model: &mut ShellViewModel, message: &Inspect
     }
 }
 
+/// 看着库类型视图时，排序、方向键和「回到当前文件夹」由视图接走。没接走时为 `None`。
+fn by_library_view(
+    model: &mut ShellViewModel,
+    message: &FilesMessage,
+) -> Option<Option<ShellMessage>> {
+    let taken = match message {
+        FilesMessage::SetSort(sort) => {
+            return model.library_views.set_sort(sort.clone()).then_some(None);
+        }
+        FilesMessage::OpenPath(path)
+            if model.library_views.opened().is_some() && *path == model.files.current_path =>
+        {
+            LibraryViewMessage::CloseGroup
+        }
+        FilesMessage::MoveSelection(step)
+            if matches!(model.library_views.body(), Some(ViewBody::Groups(_))) =>
+        {
+            let Some(group_id) = files_view::next_group(model, step.direction) else {
+                return Some(None);
+            };
+            model.files.reveal_seq += 1;
+            LibraryViewMessage::SelectGroup(group_id)
+        }
+        _ => return None,
+    };
+    Some(Some(ShellMessage::LibraryView(taken)))
+}
+
 /// 文件消息的归约。要别的领域接着做的事（标签、文件夹对话框、拖放）交回一条壳层消息，由调用方再派一次。
 pub(in crate::shell) fn reduce(
     model: &mut ShellViewModel,
@@ -251,6 +282,9 @@ pub(in crate::shell) fn reduce(
     if let FilesMessage::Batch(message) = message {
         super::batch::reduce(model, message);
         return None;
+    }
+    if let Some(taken) = by_library_view(model, &message) {
+        return taken;
     }
     if let FilesMessage::RenameBatch(message) = message {
         super::rename_batch::reduce(model, message);

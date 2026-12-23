@@ -24,9 +24,13 @@ use super::{ShellMessage, ShellPage, ShellViewModel};
 mod batch;
 pub(super) mod bind;
 mod grid;
+mod group_detail;
+mod groups;
 mod header;
+mod library_tabs;
 mod status_bar;
 pub(super) mod style;
+mod timeline;
 mod toolbar;
 pub(crate) use grid::load_more_if_sentinel_near;
 #[cfg(test)]
@@ -35,6 +39,9 @@ mod cards;
 mod columns;
 mod virtual_rows;
 pub(crate) use board::estimated_list_width;
+pub(super) use groups::{
+    GROUP_CARD, card_key as group_card_key, cover_row, next_group, slots as group_slots,
+};
 pub(crate) use virtual_rows::{RowSlot, row_slots};
 mod board;
 mod detail;
@@ -56,6 +63,19 @@ const DETAIL_GAP_STEP: SpacingStep = SpacingStep::PageTight;
 const DETAIL_GAP: f32 = tiers::space_px(DETAIL_GAP_STEP);
 /// 窗口窄于 900 时详情排到文件卡片下面。
 const STACKED_VIEWPORT_PX: f32 = 900.0;
+
+/// 列表内容宽：布局报过就用报的，还没有时按窗口估。
+pub(crate) fn list_width(model: &ShellViewModel) -> f32 {
+    model
+        .files
+        .list_width
+        .unwrap_or_else(|| estimated_list_width(model))
+}
+
+/// 时间线正画着时全部图片的位置，别的时候为 `None`。
+pub(crate) fn timeline_slots(model: &ShellViewModel) -> Option<Vec<RowSlot>> {
+    timeline::showing(model).then(|| timeline::slots(model))
+}
 
 /// 文件右键菜单。没有目标时不占浮层。
 pub(super) fn entry_menu(model: &ShellViewModel) -> Option<AnyView> {
