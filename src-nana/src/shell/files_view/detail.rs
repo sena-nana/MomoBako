@@ -1,6 +1,6 @@
 //! 文件列表右侧的详情卡片。
 //!
-//! 多选时写「N 个项目」和文件夹 / 文件数；单选时是缩略图、色板、标题、路径、注释和链接、
+//! 多选时写「N 个项目」和文件夹 / 文件数，再接批量编辑；单选时是缩略图、色板、标题、路径、注释和链接、
 //! 类型 / 大小 / 硬链接 / 受保护 / 修改时间各行，文件再接元数据编辑；没有选择时是当前目录的
 //! 直属计数；回收站和分类视图没有选择时是居中的提示。卡片自己纵向滚动，播放条不会盖住它。
 //!
@@ -13,7 +13,7 @@
 //! 换了选中项、选中数或卡片种类时回到顶部；同一项里的文字、缩略图和可有可无的行按字段绑定，
 //! 元数据编辑区常驻，输入框不因为别的更新重建。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, dynamic, signal, untrack, widget};
@@ -25,6 +25,7 @@ use nana_ui::runtime::{
 use super::super::ShellViewModel;
 use super::super::files::{FileContext, FileRow, hardlink_label, local_time};
 use super::super::inspect_metadata_view::{self, MetadataSignals};
+use super::batch::{BatchSignals, batch_panel};
 use super::bind::{StyleField, fact_row, fill_container};
 use super::cards::{PreviewLook, preview_box};
 use super::style;
@@ -101,6 +102,7 @@ pub(super) struct DetailSignals {
     entry: Signal<EntryView>,
     preview: Signal<PreviewLook>,
     summary: Signal<SummaryView>,
+    batch: BatchSignals,
 }
 
 impl DetailSignals {
@@ -113,6 +115,7 @@ impl DetailSignals {
             entry: signal(projected.entry),
             preview: signal(projected.preview),
             summary: signal(projected.summary),
+            batch: BatchSignals::new(model),
         }
     }
 
@@ -123,6 +126,7 @@ impl DetailSignals {
         self.entry.try_set_if_changed(projected.entry);
         self.preview.try_set_if_changed(projected.preview);
         self.summary.try_set_if_changed(projected.summary);
+        self.batch.write(model);
         self.key.try_set_if_changed(projected.key);
     }
 }
@@ -141,12 +145,12 @@ impl Projection {
         let ctx = FileContext::from_model(model);
         let files = &model.files;
         let rows = files.listed_rows(&ctx);
+        let selected = files.selected.iter().collect::<HashSet<_>>();
         let chosen = rows
             .iter()
             .copied()
             .filter(|row| {
-                files.selected.iter().any(|item| item == &row.path)
-                    || files.primary.as_deref() == Some(row.path.as_str())
+                selected.contains(&row.path) || files.primary.as_deref() == Some(row.path.as_str())
             })
             .collect::<Vec<_>>();
         let frame = FrameLook {
@@ -400,7 +404,7 @@ fn frame_style(look: FrameLook) -> NodeStyle {
 fn scroller(key: &DetailKey, signals: DetailSignals, metadata: MetadataSignals) -> AnyView {
     let (body, centered) = match &key.kind {
         DetailKind::Idle => return ().into_any(),
-        DetailKind::Multi => (multi_card(signals.summary), false),
+        DetailKind::Multi => (multi_card(signals.summary, signals.batch), false),
         DetailKind::Entry {
             key: entry,
             metadata: editable,
@@ -473,12 +477,15 @@ fn section(
     .into_any()
 }
 
-/// 多选：标题写条目数，下面是「N 个文件夹 · N 个文件」。
-fn multi_card(summary: Signal<SummaryView>) -> AnyView {
+/// 多选：标题写条目数，下面是「N 个文件夹 · N 个文件」，再下面是批量编辑。
+fn multi_card(summary: Signal<SummaryView>, batch: BatchSignals) -> AnyView {
     let title = move || summary.with(|view| view.title.clone());
     let subline = move || summary.with(|view| view.subline.clone());
     card(
-        vec![section(title, subline, None, "file-detail-multi")],
+        vec![
+            section(title, subline, None, "file-detail-multi"),
+            batch_panel(batch),
+        ],
         "file-detail-card",
     )
 }

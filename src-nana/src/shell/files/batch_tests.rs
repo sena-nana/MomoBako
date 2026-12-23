@@ -1,0 +1,157 @@
+//! 批量编辑：范围、列表行当场换新值、失败说明、撤销，和换了选择以后不再给撤销。
+
+use super::super::super::view_harness::ShellHarness;
+use super::super::super::{ShellMessage, ShellViewModel};
+use super::super::{FilesEffect, FilesMessage};
+use super::*;
+
+/// 多选了几个文件的场景，选中的行按路径排出素材 id。
+fn selected() -> (ShellViewModel, Vec<String>) {
+    let mut model = crate::shell::acceptance_gap_models()
+        .into_iter()
+        .find(|(scene, _)| *scene == "files-multi-select")
+        .map(|(_, model)| model)
+        .expect("多选场景");
+    model.files.take_effects();
+    let ids = model
+        .files
+        .batch_rows(&FileContext::from_model(&model))
+        .iter()
+        .filter_map(|row| row.asset_id.clone())
+        .collect();
+    (model, ids)
+}
+
+fn send(message: BatchMessage) -> ShellMessage {
+    ShellMessage::Files(FilesMessage::Batch(message))
+}
+
+fn finished(model: &ShellViewModel, undo: bool, ids: &[String], failures: &[&str]) -> ShellMessage {
+    let changes = ids.iter().map(|id| (id.clone(), format!("rev-{id}")));
+    send(BatchMessage::Finished {
+        repo_id: model.workspace.active_repo_id.clone().expect("仓库"),
+        undo,
+        result: Ok(BatchOutcome {
+            changes: changes.collect(),
+            failures: failures.iter().map(|text| text.to_string()).collect(),
+        }),
+    })
+}
+
+fn tags(model: &ShellViewModel) -> Vec<(String, usize)> {
+    tag_counts(&model.files.batch_rows(&FileContext::from_model(model)))
+}
+
+#[test]
+fn a_batch_updates_the_rows_in_place_and_can_be_undone() {
+    let (mut model, ids) = selected();
+    assert!(ids.len() >= 2);
+    let before = tags(&model);
+    model.reduce(send(BatchMessage::Apply(BatchChange::AddTag(
+        " 新标签 ".into(),
+    ))));
+    // 在途时不再接第二次。
+    model.reduce(send(BatchMessage::Apply(BatchChange::Rating(3))));
+    let effects = model.files.take_effects();
+    let [
+        FilesEffect::BatchMetadata {
+            asset_ids, change, ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("应当只排一次批量编辑：{effects:?}");
+    };
+    assert_eq!(
+        (asset_ids, change),
+        (&ids, &BatchChange::AddTag("新标签".into()))
+    );
+
+    let done = finished(&model, false, &ids[1..], &["磁盘只读"]);
+    model.reduce(done);
+    assert!(tags(&model).contains(&("新标签".into(), ids.len() - 1)));
+    let (note, can_undo) = model.files.batch_note();
+    assert!(note.contains("1 个失败：磁盘只读") && can_undo, "{note}");
+
+    model.reduce(send(BatchMessage::Undo));
+    let effects = model.files.take_effects();
+    let [FilesEffect::UndoBatchMetadata { changes, .. }] = effects.as_slice() else {
+        panic!("应当排一次撤销：{effects:?}");
+    };
+    assert_eq!(changes.len(), ids.len() - 1);
+    let undone = finished(&model, true, &ids[1..], &[]);
+    model.reduce(undone);
+    assert_eq!(tags(&model), before);
+    assert!(!model.files.batch_note().1, "撤销过的不能再撤销");
+}
+
+#[test]
+fn the_undo_stays_with_its_selection_and_folders_are_skipped() {
+    let (mut model, ids) = selected();
+    model.reduce(send(BatchMessage::Apply(BatchChange::Rating(4))));
+    let done = finished(&model, false, &ids, &[]);
+    model.reduce(done);
+    let rows_rating = |model: &ShellViewModel| {
+        common_rating(&model.files.batch_rows(&FileContext::from_model(model)))
+    };
+    assert_eq!(rows_rating(&model), Some(4));
+    model.files.take_effects();
+    // 再点同一颗星是清掉评分。
+    model.reduce(send(BatchMessage::Apply(BatchChange::Rating(4))));
+    assert!(matches!(
+        model.files.take_effects().as_slice(),
+        [FilesEffect::BatchMetadata {
+            change: BatchChange::Rating(0),
+            ..
+        }]
+    ));
+    let done = finished(&model, false, &ids, &[]);
+    model.reduce(done);
+    let mut paths = model.files.selected_paths().to_vec();
+    paths.push("assets".into());
+    model.files.set_selected_paths(paths);
+    assert_eq!(model.files.batch_note(), ("", false));
+    assert_eq!(
+        model
+            .files
+            .batch_rows(&FileContext::from_model(&model))
+            .len(),
+        ids.len(),
+        "文件夹不算"
+    );
+}
+
+/// 面板上点标签片给其余的也加上，点关闭钮从全部去掉，点星设评分。
+#[test]
+fn the_panel_sends_the_changes() {
+    let (model, _) = selected();
+    let mut harness = ShellHarness::mount_at(model, 1200.0, 1200.0);
+    let changes = |harness: &mut ShellHarness, key: &str| {
+        let id = harness.keyed(key).unwrap_or_else(|| panic!("没有 {key}"));
+        let (x, y) = harness.center(id);
+        let messages = harness.click_messages(x, y).into_iter();
+        messages
+            .filter_map(|message| match message {
+                ShellMessage::Files(FilesMessage::Batch(BatchMessage::Apply(change))) => {
+                    Some(change)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        changes(&mut harness, "file-batch-rate-3"),
+        [BatchChange::Rating(3)]
+    );
+    let first = tags(&harness.model)[0].0.clone();
+    let key = format!(
+        "file-batch-tag-{}",
+        crate::shell::files_view::style::key_part(&first)
+    );
+    assert_eq!(changes(&mut harness, &key), [BatchChange::AddTag(first)]);
+    let input = harness.input_within("file-batch");
+    harness.focus(input);
+    harness.type_text("批注");
+    let messages = harness.take_messages();
+    harness.settle(messages);
+    assert_eq!(harness.model.files.batch.tag_draft, "批注");
+}

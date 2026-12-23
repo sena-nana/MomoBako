@@ -9,10 +9,11 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::backend::services::repository::{
     AssetDetail, AssetSummary, FileBrowserSnapshot, MetadataEntry, RepositoryStructureCacheState,
+    RevisionEntry,
 };
 
 use super::super::admin::AdminMessage;
@@ -44,6 +45,7 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
         ("live-files", live_files_scene()),
         ("live-files-selected", selected_scene("notes/page.pdf")),
         ("files-selected-metadata", metadata_scene()),
+        ("files-history", history_scene()),
         ("files-selected-folder", selected_scene("assets")),
         ("live-menu", live_menu_scene()),
         ("copy-dialog", copy_dialog_scene()),
@@ -157,6 +159,46 @@ fn metadata_scene() -> ShellViewModel {
     }
     let mut model = base.model();
     select_entry(&mut model, "cover.png");
+    model
+}
+
+/// 选中 cover.png，改过两次，展开「修改历史」。
+fn history_scene() -> ShellViewModel {
+    let mut model = metadata_scene();
+    let Some(row) = model.files.rows.iter().find(|row| row.path == "cover.png") else {
+        eprintln!("Nana 修改历史场景没有 cover.png");
+        return model;
+    };
+    let mut detail = asset_detail(row);
+    let revision = |id: &str, operation: &str, before, after| RevisionEntry {
+        revision_id: id.into(),
+        asset_id: detail.summary.asset_id.clone(),
+        timestamp: NOW.into(),
+        operation: operation.into(),
+        before,
+        after,
+        source: "user".into(),
+    };
+    detail.revisions = vec![
+        revision(
+            "r3",
+            "metadata.updated",
+            json!({ "rating": 2 }),
+            json!({ "rating": 4 }),
+        ),
+        revision(
+            "r2",
+            "metadata.updated",
+            json!({}),
+            json!({ "rating": 2, "comment": "定稿", "tagGroups": ["封面"] }),
+        ),
+        revision("r1", "metadata.seeded", Value::Null, json!({})),
+    ];
+    detail.can_undo = true;
+    model.files.note_selected_only("cover.png");
+    model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail)));
+    model.reduce(ShellMessage::Inspect(InspectMessage::ToggleHistory));
+    let _ = model.inspect.take_effects();
     model
 }
 
@@ -386,9 +428,12 @@ fn file_operation_progress_scene() -> ShellViewModel {
 /// 单击前记下；右侧详情跟着主选中项 clip-03.png，读回它的素材详情。
 fn multi_select_scene() -> ShellViewModel {
     let mut base = Base::default();
-    base.entries.extend(
-        ["clip-01.png", "clip-02.png", "clip-03.png", "clip-04.png"].map(|path| file(path, 1024)),
-    );
+    base.entries.extend([
+        tagged_file("clip-01.png", 1024, &["参考", "封面"], BTreeMap::new()),
+        tagged_file("clip-02.png", 1024, &["参考"], BTreeMap::new()),
+        tagged_file("clip-03.png", 1024, &["参考"], BTreeMap::new()),
+        file("clip-04.png", 1024),
+    ]);
     let mut model = base.model();
     click_entry(&mut model, "cover.png", HeldModifiers::default());
     click_entry(

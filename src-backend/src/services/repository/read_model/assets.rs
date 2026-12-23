@@ -56,47 +56,6 @@ pub(in super::super) fn load_asset_detail_from_connection(
     })
 }
 
-pub(in super::super) fn load_asset_detail_from_transaction(
-    tx: &Transaction<'_>,
-    repo_id: &str,
-    asset_id: &str,
-) -> Result<AssetDetail, rusqlite::Error> {
-    let summary = load_asset_summary_from_transaction(tx, repo_id, asset_id)?
-        .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows)?;
-
-    let mut metadata_stmt = tx.prepare(
-        r#"
-        SELECT key, value_type, value_json, version, updated_at
-        FROM metadata
-        WHERE asset_id = ?1
-        ORDER BY key COLLATE NOCASE
-        "#,
-    )?;
-    let metadata_rows = metadata_stmt.query_map([asset_id], |row| {
-        let value_json: String = row.get(2)?;
-        let value = parse_json_column(&value_json)?;
-        Ok(MetadataEntry {
-            key: row.get(0)?,
-            value_type: row.get(1)?,
-            value,
-            version: row.get(3)?,
-            updated_at: row.get(4)?,
-        })
-    })?;
-    let metadata = normalize_metadata_entries(metadata_rows.collect::<Result<Vec<_>, _>>()?);
-
-    let revisions = load_revision_entries(tx, asset_id)?;
-    let (can_undo, can_redo) = load_revision_availability(tx, repo_id, asset_id)?;
-
-    Ok(AssetDetail {
-        summary,
-        metadata,
-        revisions,
-        can_undo,
-        can_redo,
-    })
-}
-
 pub(in super::super) fn load_asset_summary(
     connection: &Connection,
     repo_id: &str,

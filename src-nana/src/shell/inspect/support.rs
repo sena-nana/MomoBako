@@ -469,6 +469,21 @@ pub(super) fn metadata_tags(metadata: &[MetadataEntry]) -> Option<Vec<String>> {
     Some(flatten_tag_groups(value))
 }
 
+/// 列表行元数据的评分，没有这个键时为 `None`（分类视图的行来自摘要，不带元数据）。
+pub(in crate::shell) fn map_rating(metadata: &BTreeMap<String, Value>) -> Option<i64> {
+    metadata
+        .contains_key("rating")
+        .then(|| preview_rating(metadata))
+}
+
+/// 列表行元数据的标签组，展平；没有或不是数组时为 `None`。
+pub(in crate::shell) fn map_tags(metadata: &BTreeMap<String, Value>) -> Option<Vec<String>> {
+    metadata
+        .get("tagGroups")?
+        .as_array()
+        .map(|items| flatten_tag_groups(items))
+}
+
 /// 从预览条目的元数据取出编辑器的四个输入。
 ///
 /// 评分不是有限数字时是 0。`comment` 是空字符串时用 `note`，不去掉首尾空白。

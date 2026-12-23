@@ -73,6 +73,7 @@ fn metadata_batch_merges_tags_and_reports_each_asset() {
         repo_id: repo_id.clone(),
         asset_ids: vec![a.clone(), b.clone(), a.clone(), "missing".to_string()],
         rating,
+        adopt_candidates: false,
         add_tags: vec![" 新 ".to_string(), String::new()],
         remove_tags: vec!["旧".to_string()],
         source: None,
@@ -250,4 +251,84 @@ fn alias_members_share_one_history() {
 
     drop(state);
     fs::remove_dir_all(root).expect("test root should be removed");
+}
+
+/// 解析器的候选先存着等确认：同一来源的换掉旧的，采纳时只填空着的字段，文件名种成的标题算空着，
+/// 用户写过的和评分不动；采纳完的候选从列表里拿掉，整批能撤销。
+#[test]
+fn parsed_candidates_wait_for_adoption_and_only_fill_vacant_fields() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("candidates");
+    fs::write(repo_root.join("a.mp3"), "a").expect("test file should be written");
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let asset = asset_id_for_test_path(&state, &repo_id, "a.mp3");
+    edit(
+        &state,
+        &repo_id,
+        &asset,
+        "artist",
+        serde_json::json!("用户写的"),
+    );
+    let store = |fields: serde_json::Value| {
+        state
+            .store_metadata_candidates(
+                MetadataCandidatesRequest {
+                    repo_id: repo_id.clone(),
+                    asset_ids: vec![asset.clone()],
+                },
+                ParsedCandidates::of(vec![(
+                    asset.clone(),
+                    vec![serde_json::json!({ "source": "tags", "fields": fields })],
+                )]),
+            )
+            .expect("candidates should be stored")
+    };
+    assert_eq!(store(serde_json::json!({ "album": "旧" })).updated.len(), 1);
+    let fields = serde_json::json!({
+        "title": "曲名", "artist": "标签里的", "album": "专辑", "year": "", "rating": 5
+    });
+    assert_eq!(store(fields.clone()).updated.len(), 1);
+    assert_eq!(store(fields).unchanged_asset_ids, vec![asset.clone()]);
+    let metadata = || metadata_for_asset_path(&state, &repo_id, "a.mp3");
+    assert_eq!(
+        metadata()["providerCandidates"]
+            .as_array()
+            .expect("candidates")
+            .len(),
+        1,
+        "同一来源只留最新的"
+    );
+    assert_ne!(metadata()["title"], "曲名", "没采纳以前不写字段");
+
+    let adopted = state
+        .update_metadata_batch(MetadataBatchRequest {
+            repo_id: repo_id.clone(),
+            asset_ids: vec![asset.clone()],
+            rating: None,
+            adopt_candidates: true,
+            add_tags: Vec::new(),
+            remove_tags: Vec::new(),
+            source: None,
+        })
+        .expect("adoption should run");
+    let after = metadata();
+    assert_eq!(after["title"], "曲名");
+    assert_eq!(after["album"], "专辑");
+    assert_eq!(after["artist"], "用户写的");
+    assert_ne!(after.get("rating"), Some(&serde_json::json!(5)));
+    assert_eq!(
+        after["providerCandidates"]
+            .as_array()
+            .expect("candidates")
+            .len(),
+        1,
+        "艺术家还不一样，留着给用户看"
+    );
+    state
+        .undo_metadata_batch(MetadataBatchUndoRequest {
+            repo_id: repo_id.clone(),
+            changes: adopted.updated,
+        })
+        .expect("adoption should be undoable");
+    assert!(!metadata().contains_key("album"));
+    let _ = fs::remove_dir_all(root);
 }

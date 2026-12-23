@@ -12,7 +12,10 @@ use nana_ui::runtime::view::{AnyView, IntoView, fields, text, widget};
 use nana_ui::runtime::{Activate, Button, SelectOption};
 use serde_json::{Map, Value};
 
+use crate::backend::services::repository::candidate_field_allowed;
+
 use super::super::admin::{AdminEffect, PluginCallOrigin};
+use super::super::field_labels::field_label;
 use super::super::inspect::support::display_value;
 use super::super::{ShellMessage, ShellViewModel};
 use super::AsmrMessage;
@@ -21,49 +24,6 @@ pub(super) const DLSITE: &str = "momobako.service.provider.dlsite";
 const ASMR_ONE: &str = "momobako.service.provider.asmr-one";
 /// 元数据候选插件的方法（`docs/api-design.md` 的 Plugin API）。
 const LOOKUP_METHOD: &str = "provider.lookupMetadataCandidate";
-
-/// 候选不写的字段：注释、评分和收听进度归用户和播放器。
-const PROTECTED: &[&str] = &[
-    "comment",
-    "rating",
-    "listeningProgress",
-    "listeningStatus",
-    "lastListenedAt",
-    "trackPositionMs",
-    "trackDurationMs",
-];
-
-/// 候选能写的作品字段。别的键列在「跳过」里。
-const ALLOWED: &[&str] = &[
-    "workId",
-    "rjCode",
-    "title",
-    "workTitle",
-    "circle",
-    "creator",
-    "voiceActors",
-    "characters",
-    "series",
-    "scenarioTags",
-    "audioTraits",
-    "nsfw",
-    "ageRating",
-    "language",
-    "releaseDate",
-    "price",
-    "dlCount",
-    "sales",
-    "reviewCount",
-    "rateCount",
-    "rateAverage",
-    "rateCountDetail",
-    "rank",
-    "cover",
-    "coverUrl",
-    "coverSourceWorkId",
-    "sourceUrl",
-    "purchaseSource",
-];
 
 /// 候选对象自己的键，不算字段。
 const ENVELOPE: &[&str] = &["source", "confidence", "fields", "metadata"];
@@ -90,10 +50,16 @@ struct CandidateForm {
     error: String,
 }
 
-/// 元数据列里「补全候选」要显示的东西：只有 ASMR 条目才有这一块。
+/// 元数据列里「补全候选」要显示的东西：ASMR 条目、有候选的文件，和有解析器认得的本地文件才有这一块。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::shell) struct CandidatesView {
     pub shown: bool,
+    /// ASMR 条目：多出导入、来源抓取和「暂无候选」。
+    pub asmr: bool,
+    /// 有启用的解析器认得这个扩展名：给「读取文件信息」。
+    pub can_read: bool,
+    /// 上一次给这个文件读取的结果。
+    pub read_note: String,
     /// 当前文件不能导入或应用候选：没读完、虚拟条目、正在保存或有没处理的冲突。
     pub locked: bool,
     pub import_open: bool,
@@ -114,6 +80,8 @@ pub(in crate::shell) struct CandidateCard {
     pub title: String,
     pub fields: Vec<(String, String)>,
     pub skipped: Vec<String>,
+    /// 能写的字段文件上都已经是这些值。
+    pub applied: bool,
     /// 这条候选自己的 http(s) 封面。没有时不画「封面」。
     pub cover_url: Option<String>,
 }
@@ -208,7 +176,7 @@ impl Candidate {
         let mut patch = BTreeMap::new();
         let mut skipped = Vec::new();
         for (key, value) in &self.fields {
-            if PROTECTED.contains(&key.as_str()) || !ALLOWED.contains(&key.as_str()) {
+            if !candidate_field_allowed(key) {
                 skipped.push(key.clone());
             } else if has_content(value) {
                 patch.insert(key.clone(), value.clone());
@@ -353,13 +321,17 @@ pub(in crate::shell) fn provider_options() -> Vec<SelectOption> {
     ]
 }
 
-/// 元数据列里的补全候选。不是 ASMR 条目或扩展没开时整块不占位；没有候选就写「暂无候选」，不造一条来源。
+/// 元数据列里的补全候选。没有候选、也没有办法得到候选的文件整块不占位，不造一条来源。
 /// 候选从 [`card_metadata`] 读，不跟未保存草稿。
 pub(in crate::shell) fn candidates_view(
     model: &ShellViewModel,
     custom: &BTreeMap<String, String>,
 ) -> CandidatesView {
-    if !super::asmr_entry(model, custom) {
+    let asmr = super::asmr_entry(model, custom);
+    let can_read = model.files.can_read_current(model);
+    let metadata = card_metadata(model);
+    let listed = listed_candidates(&metadata);
+    if !asmr && !can_read && listed.is_empty() {
         return CandidatesView::default();
     }
     let state = &model.asmr.candidates;
@@ -374,7 +346,7 @@ pub(in crate::shell) fn candidates_view(
                 .lookups
                 .contains(&(repo.to_string(), asset.to_string()))
         });
-    let candidates = listed_candidates(&card_metadata(model))
+    let candidates = listed
         .into_iter()
         .enumerate()
         .map(|(index, candidate)| {
@@ -386,9 +358,12 @@ pub(in crate::shell) fn candidates_view(
                     candidate.source,
                     candidate.confidence.as_deref().unwrap_or("候选")
                 ),
+                applied: patch
+                    .iter()
+                    .all(|(key, value)| metadata.get(key) == Some(value)),
                 fields: patch
                     .iter()
-                    .map(|(key, value)| (key.clone(), display_value(value)))
+                    .map(|(key, value)| (field_label(key).to_string(), display_value(value)))
                     .collect(),
                 skipped,
                 cover_url: super::cover::remote_cover(&patch),
@@ -397,6 +372,13 @@ pub(in crate::shell) fn candidates_view(
         .collect();
     CandidatesView {
         shown: true,
+        asmr,
+        can_read,
+        read_note: model
+            .inspect
+            .current_asset_id()
+            .map(|asset| model.files.read_note(asset).to_string())
+            .unwrap_or_default(),
         locked: editable_asset(model).is_none(),
         import_open: form.import_open,
         looking_up,
@@ -461,7 +443,7 @@ pub(in crate::shell) fn candidate_card(
     cover_disabled: impl Fn() -> bool + Send + 'static,
 ) -> AnyView {
     let index = candidate.index;
-    let empty = candidate.fields.is_empty();
+    let settled = candidate.applied;
     let mut rows = vec![
         text(candidate.title)
             .key(format!("inspect-asmr-candidate-{index}"))
@@ -480,17 +462,21 @@ pub(in crate::shell) fn candidate_card(
         );
     }
     rows.push(
-        widget(Button::new("应用").kind(ButtonKind::Ghost).disabled(true))
-            .prop::<bool, fields::button::disabled>(move || empty || apply_disabled())
-            .key(format!("inspect-asmr-apply-{index}"))
-            .on_cx(move |_, _: &Activate, cx| {
-                cx.dispatch_program_all(ShellMessage::Asmr(AsmrMessage::Apply(index)))
-            })
-            .into_any(),
+        widget(
+            Button::new(if settled { "已应用" } else { "应用" })
+                .kind(ButtonKind::Ghost)
+                .disabled(true),
+        )
+        .prop::<bool, fields::button::disabled>(move || settled || apply_disabled())
+        .key(format!("inspect-asmr-apply-{index}"))
+        .on_cx(move |_, _: &Activate, cx| {
+            cx.dispatch_program_all(ShellMessage::Asmr(AsmrMessage::Apply(index)))
+        })
+        .into_any(),
     );
     for (key, value) in &candidate.fields {
         rows.push(
-            text(format!("{key}={value}"))
+            text(format!("{key}：{value}"))
                 .key(format!("inspect-asmr-field-{index}-{key}"))
                 .into_any(),
         );

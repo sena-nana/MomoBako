@@ -2,8 +2,9 @@
 
 use crate::services::repository::{
     AssetDetail, CacheSnapshot, FilePreviewSourceResponse, FileReadRequest, MetadataBatchRequest,
-    MetadataBatchResponse, MetadataBatchUndoRequest, MetadataUpdateRequest, MetadataUpdateResponse,
-    RepositorySnapshot, RepositorySummary, SearchRequest, SearchResponse,
+    MetadataBatchResponse, MetadataBatchUndoRequest, MetadataCandidatesRequest,
+    MetadataUpdateRequest, MetadataUpdateResponse, RepositorySnapshot, RepositorySummary,
+    SearchRequest, SearchResponse,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -51,9 +52,22 @@ impl RepositoryQueryService {
     pub fn update_metadata_batch(
         &self,
         request: MetadataBatchRequest,
-    ) -> Result<MetadataBatchResponse, MetadataBatchUndoRequest, String> {
+    ) -> Result<MetadataBatchResponse, String> {
         self.runtime
             .write(move |state| state.update_metadata_batch(request))
+    }
+
+    /// 请解析器从本地文件里读元数据候选，存进各素材等用户确认。读文件时不占写锁。
+    pub fn collect_metadata_candidates(
+        &self,
+        request: MetadataCandidatesRequest,
+    ) -> Result<MetadataBatchResponse, String> {
+        let reading = request.clone();
+        let parsed = self
+            .runtime
+            .read(move |state| state.read_metadata_candidates(&reading))?;
+        self.runtime
+            .write(move |state| state.store_metadata_candidates(request, parsed))
     }
 
     /// 撤销一次批量编辑。

@@ -71,8 +71,8 @@ mod workspace;
 pub(crate) mod workspace_refresh;
 pub(crate) use files::ProtocolFolderTree;
 pub use files::{
-    EnsuredThumbnail, FileRow, FilesEffect, FilesMessage, HardlinkPrompt, VirtualQuery,
-    display_mode_path,
+    BatchChange, BatchMessage, BatchOutcome, EnsuredThumbnail, FileRow, FilesEffect, FilesMessage,
+    HardlinkPrompt, VirtualQuery, display_mode_path,
 };
 pub(crate) use inspect::NativeLoad;
 pub(crate) use inspect::archive_entry_loaded;
@@ -83,8 +83,8 @@ pub(crate) use inspect::poll_timers;
 pub(crate) use inspect::support::preview_media_session;
 pub(crate) use inspect::support::{MediaParts, preview_media_parts};
 pub use inspect::{
-    DateBound, InspectEffect, InspectMessage, NumberBound, SearchRequestDraft, SearchRow,
-    prepare_text,
+    DateBound, HistoryStep, InspectEffect, InspectMessage, NumberBound, SearchRequestDraft,
+    SearchRow, prepare_text,
 };
 pub(crate) use inspect_view::wants_preview_texture;
 pub use player::PreviewPcm;
@@ -832,6 +832,7 @@ impl ShellViewModel {
 }
 
 mod field_bind;
+mod field_labels;
 mod hot;
 mod interaction;
 mod remount_state;

@@ -192,6 +192,21 @@ impl RepositoryState {
         revision::update_metadata_batch(self, request)
     }
 
+    pub(crate) fn read_metadata_candidates(
+        &self,
+        request: &MetadataCandidatesRequest,
+    ) -> Result<ParsedCandidates, String> {
+        candidates::read_candidates(self, request)
+    }
+
+    pub(crate) fn store_metadata_candidates(
+        &self,
+        request: MetadataCandidatesRequest,
+        parsed: ParsedCandidates,
+    ) -> Result<MetadataBatchResponse, String> {
+        candidates::store_candidates(self, &request.repo_id, request.asset_ids, parsed)
+    }
+
     pub fn undo_metadata_batch(
         &self,
         request: MetadataBatchUndoRequest,

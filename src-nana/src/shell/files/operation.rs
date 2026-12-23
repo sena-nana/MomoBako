@@ -150,6 +150,7 @@ impl FilesState {
         self.loading_more = false;
         self.error.clear();
         self.selected.clear();
+        self.batch = Default::default();
         self.primary = None;
         self.anchor = None;
         self.reload_trash_on_success = false;

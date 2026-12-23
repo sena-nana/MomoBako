@@ -41,6 +41,8 @@ impl FilesState {
             }
             // 要按列表排法找目标行，在 `reduce_message` 里算。
             FilesMessage::MoveSelection(_) => {}
+            // 结果要连带重读检视和摘要，在 `reduce_message` 里处理。
+            FilesMessage::Batch(_) => {}
             FilesMessage::OpenRow(path) => self.open_row_message(ctx, &path),
             FilesMessage::OpenEntryMenu { path, x, y } => self.open_entry_menu(ctx, &path, x, y),
             FilesMessage::CloseEntryMenu => self.close_entry_menu(),
@@ -241,6 +243,10 @@ pub(in crate::shell) fn reduce_message(
     };
     if let FilesMessage::HardlinkConfirmed { repo_id, result } = message {
         super::hardlink::finish_confirm(model, &repo_id, result);
+        return None;
+    }
+    if let FilesMessage::Batch(message) = message {
+        super::batch::reduce(model, message);
         return None;
     }
     if let FilesMessage::EagleImportSettled { result } = message {

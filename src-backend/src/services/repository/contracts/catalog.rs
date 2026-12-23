@@ -70,12 +70,23 @@ pub struct MetadataBatchRequest {
     /// 0 到 5；空着时不动评分。
     #[serde(default)]
     pub rating: Option<i64>,
+    /// 用 `providerCandidates` 填空着的字段。
+    #[serde(default)]
+    pub adopt_candidates: bool,
     #[serde(default)]
     pub add_tags: Vec<String>,
     #[serde(default)]
     pub remove_tags: Vec<String>,
     #[serde(default)]
     pub source: Option<String>,
+}
+
+/// 请解析器插件从这些素材的本地文件里读元数据候选。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataCandidatesRequest {
+    pub repo_id: String,
+    pub asset_ids: Vec<String>,
 }
 
 /// 批量编辑改掉的一个素材，和这次改动写下的修订。撤销这一批时原样交回来。

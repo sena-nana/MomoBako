@@ -1,6 +1,7 @@
 //! 元数据草稿编辑、保存、旧标签组、过期保存结果、冲突与自动保存的测试。
 
 use super::*;
+use crate::shell::HistoryStep;
 
 #[test]
 fn metadata_draft_tracks_edits_and_refuses_invalid_saves() {
@@ -581,7 +582,15 @@ fn undo_steps_back_once_and_adopts_the_result() {
     let steps = state
         .take_effects()
         .into_iter()
-        .filter(|effect| matches!(effect, InspectEffect::StepHistory { undo: true, .. }))
+        .filter(|effect| {
+            matches!(
+                effect,
+                InspectEffect::StepHistory {
+                    step: HistoryStep::Undo,
+                    ..
+                }
+            )
+        })
         .count();
     assert_eq!(steps, 1);
     assert!(state.saving && !state.can_undo());
@@ -602,4 +611,63 @@ fn undo_steps_back_once_and_adopts_the_result() {
     assert_eq!(state.error, "磁盘错误");
     assert_eq!(state.draft.comment, "改前");
     assert!(state.can_redo(), "没成功还能再试");
+}
+
+/// 历史列表写清每次动了什么；现在的样子不给恢复，恢复走保存的在途位置，换素材清掉列表。
+#[test]
+fn history_rows_name_the_fields_and_restore_one_revision() {
+    use crate::backend::services::repository::RevisionEntry;
+    let revision = |id: &str, operation: &str, before, after| RevisionEntry {
+        revision_id: id.into(),
+        asset_id: "a".into(),
+        timestamp: "2026-10-08T08:00:00Z".into(),
+        operation: operation.into(),
+        before,
+        after,
+        source: "user".into(),
+    };
+    let mut state = InspectState::default();
+    let mut detail = asset("a.png", "png", 3, false, vec![meta("rating", json!(4))]);
+    detail.revisions = vec![
+        revision(
+            "r3",
+            "metadata.updated",
+            json!({"rating": 2}),
+            json!({"rating": 4}),
+        ),
+        revision(
+            "r2",
+            "metadata.updated",
+            json!({"comment": "a", "link": "x", "vendorKey": 1, "rating": 1}),
+            json!({"rating": 2}),
+        ),
+        revision("r1", "metadata.seeded", json!({}), json!({"rating": 1})),
+    ];
+    state.note_detail(&detail);
+    state.repo_id = Some("repo".into());
+    let what = state.history.rows.iter().map(|row| row.what.as_str());
+    assert_eq!(
+        what.collect::<Vec<_>>(),
+        ["修改 评分", "修改 注释、链接、评分等 4 项", "入库"]
+    );
+    assert!(state.history.rows[0].current && !state.history.rows[1].current);
+
+    let mut restore = |id: &str| {
+        state.take_effects();
+        state.reduce(
+            true,
+            Some("repo"),
+            InspectMessage::RestoreRevision(id.into()),
+        );
+        state
+            .take_effects()
+            .into_iter()
+            .filter(|effect| matches!(effect, InspectEffect::StepHistory { .. }))
+            .count()
+    };
+    assert_eq!(restore("r3"), 0, "已经是这样");
+    assert_eq!(restore("别的"), 0);
+    assert_eq!(restore("r1"), 1);
+    assert_eq!(restore("r2"), 0, "上一步还在路上");
+    assert!(state.saving);
 }

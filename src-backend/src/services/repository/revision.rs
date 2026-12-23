@@ -143,7 +143,7 @@ fn apply_revision(
     })
 }
 
-fn open_repository(
+pub(super) fn open_repository(
     state: &RepositoryState,
     repo_id: &str,
 ) -> Result<(RepositoryRecord, Connection), String> {
@@ -209,7 +209,11 @@ pub(super) fn update_metadata_batch(
         .iter()
         .map(|tag| tag.to_lowercase())
         .collect::<HashSet<_>>();
-    if request.rating.is_none() && add_tags.is_empty() && remove_tags.is_empty() {
+    if request.rating.is_none()
+        && !request.adopt_candidates
+        && add_tags.is_empty()
+        && remove_tags.is_empty()
+    {
         return Err("metadata batch has nothing to change".to_string());
     }
     let source = request
@@ -227,56 +231,89 @@ pub(super) fn update_metadata_batch(
         if !seen.insert(asset_id.clone()) {
             continue;
         }
-        let changed = change_metadata(state, &repo, &mut connection, &asset_id, &source, |tx| {
-            load_asset_summary_from_transaction(tx, &request.repo_id, &asset_id)
-                .map_err(db_error)?
-                .ok_or_else(|| format!("asset not found: {asset_id}"))?;
-            let current = load_metadata_map_from_transaction(tx, &asset_id).map_err(db_error)?;
-            let mut patch = BTreeMap::new();
-            if let Some(rating) = request.rating {
-                if current.get("rating").and_then(serde_json::Value::as_f64) != Some(rating as f64)
-                {
-                    patch.insert("rating".to_string(), serde_json::json!(rating));
+        let changed = patch_asset(
+            state,
+            &repo,
+            &mut connection,
+            &asset_id,
+            &source,
+            |current, summary| {
+                let mut patch = if request.adopt_candidates {
+                    adopted_candidates(current, &summary.filename)
+                } else {
+                    BTreeMap::new()
+                };
+                if let Some(rating) = request.rating {
+                    if current.get("rating").and_then(serde_json::Value::as_f64)
+                        != Some(rating as f64)
+                    {
+                        patch.insert("rating".to_string(), serde_json::json!(rating));
+                    }
                 }
-            }
-            let tags = match current.get("tagGroups") {
-                Some(groups) => metadata_tags_from_tag_groups(Some(groups)),
-                None => load_tags(tx, &asset_id).map_err(db_error)?,
-            };
-            let next = edited_tags(&tags, &add_tags, &remove_tags);
-            if next != tags {
-                patch.insert("tagGroups".to_string(), serde_json::json!(next));
-            }
-            if patch.is_empty() {
-                return Ok(None);
-            }
-            update_metadata_for_asset_in_transaction(
-                tx,
-                &request.repo_id,
-                &asset_id,
-                &patch,
-                &source,
-            )
+                let tags = metadata_tags_from_tag_groups(current.get("tagGroups"));
+                let next = edited_tags(&tags, &add_tags, &remove_tags);
+                if next != tags {
+                    patch.insert("tagGroups".to_string(), serde_json::json!(next));
+                }
+                patch
+            },
+        );
+        response.note(asset_id, changed);
+    }
+    Ok(response)
+}
+
+/// 按现在的元数据算出补丁写进一个素材，返回写下的修订；补丁是空的就什么都不写。
+///
+/// 交给 `patch` 的元数据里一定有 `tagGroups`：素材上没有时用索引标签补上。
+pub(super) fn patch_asset(
+    state: &RepositoryState,
+    repo: &RepositoryRecord,
+    connection: &mut Connection,
+    asset_id: &str,
+    source: &str,
+    patch: impl FnOnce(
+        &BTreeMap<String, serde_json::Value>,
+        &AssetSummary,
+    ) -> BTreeMap<String, serde_json::Value>,
+) -> Result<Option<String>, String> {
+    let repo_id = &repo.summary.repo_id;
+    change_metadata(state, repo, connection, asset_id, source, |tx| {
+        let summary = load_asset_summary_from_transaction(tx, repo_id, asset_id)
+            .map_err(db_error)?
+            .ok_or_else(|| format!("asset not found: {asset_id}"))?;
+        let mut current = load_metadata_map_from_transaction(tx, asset_id).map_err(db_error)?;
+        if !current.contains_key("tagGroups") {
+            let tags = load_tags(tx, asset_id).map_err(db_error)?;
+            current.insert("tagGroups".to_string(), serde_json::json!(tags));
+        }
+        let patch = patch(&current, &summary);
+        if patch.is_empty() {
+            return Ok(None);
+        }
+        update_metadata_for_asset_in_transaction(tx, repo_id, asset_id, &patch, source)
             .map_err(db_error)?;
-            load_revision_cursor(tx, &request.repo_id, &asset_id)
-                .map_err(db_error)
-                .map(|cursor| cursor.and_then(|cursor| cursor.current_revision_id))
-        });
+        load_revision_cursor(tx, repo_id, asset_id)
+            .map_err(db_error)
+            .map(|cursor| cursor.and_then(|cursor| cursor.current_revision_id))
+    })
+}
+
+impl MetadataBatchResponse {
+    /// 记下一个素材的结果。
+    pub(super) fn note(&mut self, asset_id: String, changed: Result<Option<String>, String>) {
         match changed {
-            Ok(Some(revision_id)) => response.updated.push(MetadataBatchChange {
+            Ok(Some(revision_id)) => self.updated.push(MetadataBatchChange {
                 asset_id,
                 revision_id,
             }),
-            Ok(None) => response.unchanged_asset_ids.push(asset_id),
+            Ok(None) => self.unchanged_asset_ids.push(asset_id),
             Err(error) => {
                 eprintln!("metadata batch failed for {asset_id}: {error}");
-                response
-                    .failures
-                    .push(MetadataBatchFailure { asset_id, error });
+                self.failures.push(MetadataBatchFailure { asset_id, error });
             }
         }
     }
-    Ok(response)
 }
 
 /// 撤销一次批量编辑：只退还停在那次修订上的素材，之后又改过的留着，记进 `failures`。

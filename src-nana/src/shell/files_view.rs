@@ -21,6 +21,7 @@ use super::inspect_metadata_view::MetadataSignals;
 use super::inspect_view::PreviewSignals;
 use super::{ShellMessage, ShellPage, ShellViewModel};
 
+mod batch;
 pub(super) mod bind;
 mod grid;
 mod header;

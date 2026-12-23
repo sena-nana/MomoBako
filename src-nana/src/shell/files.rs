@@ -5,6 +5,7 @@
 //! - `shell/files/reduce.rs`：壳层入口、消息分派和 Escape 分层；
 //! - `shell/files/browse.rs`：读目录、分页和静默重读；
 //! - `shell/files/selection.rs`：单击、双击、右键和框选的选择规则；
+//! - `shell/files/batch.rs`：多选时批量改标签和评分；
 //! - `shell/files/navigate.rs`：键盘移动选择、全选、取消选择和要先确认的删除；
 //! - `shell/files/mutation.rs`：变更守卫、对话框提交和变更结果；
 //! - `shell/files/hardlink.rs`：硬链接候选的读取、确认和跳过；
@@ -25,6 +26,7 @@ use crate::backend::services::repository::{
 use super::repo_operation::OperationRequests;
 use super::workspace::{LibraryCategory, WorkspacePanel};
 
+pub(super) mod batch;
 mod browse;
 mod display;
 mod ensure;
@@ -46,6 +48,7 @@ use browse::{BrowsePending, ImportFollowup};
 use export::ExportDraft;
 use operation::FilesOperation;
 
+pub use batch::{BatchChange, BatchMessage, BatchOutcome};
 pub use display::{DisplayMode, display_mode_path};
 pub use ensure::EnsuredThumbnail;
 pub use hardlink::HardlinkPrompt;
@@ -381,6 +384,17 @@ pub enum FilesEffect {
         repo_id: String,
         asset_id: String,
     },
+    /// 给一批素材加减标签或设评分。
+    BatchMetadata {
+        repo_id: String,
+        asset_ids: Vec<String>,
+        change: BatchChange,
+    },
+    /// 撤销一次批量编辑。元素是素材 id 和那次写下的修订。
+    UndoBatchMetadata {
+        repo_id: String,
+        changes: Vec<(String, String)>,
+    },
     PersistDisplayMode,
     /// 读取目录里还没解码的缩略图文件。
     DecodeThumbnails {
@@ -464,6 +478,8 @@ pub enum FilesMessage {
     ClearSelection,
     /// 状态条和 Delete 键的删除：回收站里的彻底删除第一次只等确认。
     RequestDelete,
+    /// 多选时的批量编辑。
+    Batch(BatchMessage),
     /// 显示或隐藏右侧详情。
     ToggleDetail,
     /// 双击：目录进入，文件打开预览。
@@ -614,6 +630,8 @@ pub struct FilesState {
     pub(super) anchor: Option<String>,
     /// 彻底删除在等第二次确认时的选择。选择变了就作废。
     delete_armed: Option<Vec<String>>,
+    /// 多选时的批量编辑，见 `shell/files/batch.rs`。
+    pub(super) batch: batch::BatchEdit,
     /// 键盘移动过几次选择，见 `view_requests.rs`。
     reveal_seq: u64,
     /// 右侧详情收起了。和展示方式一起存。

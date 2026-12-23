@@ -6,6 +6,7 @@
 
 use nana_ui::RuntimeProgramContext;
 
+mod batch;
 mod effects;
 mod protocol;
 
@@ -223,6 +224,14 @@ pub(crate) fn effects(
             }
             FilesEffect::LoadAsset { repo_id, asset_id } => {
                 protocol::dispatch_asset(app, context, repo_id, asset_id)
+            }
+            FilesEffect::BatchMetadata {
+                repo_id,
+                asset_ids,
+                change,
+            } => batch::dispatch_batch(app, context, repo_id, asset_ids, change),
+            FilesEffect::UndoBatchMetadata { repo_id, changes } => {
+                batch::dispatch_undo(app, context, repo_id, changes)
             }
             FilesEffect::PersistDisplayMode => {
                 app.shell.files.save_display_mode_file(&display_mode_path())

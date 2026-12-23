@@ -1,6 +1,8 @@
 //! 补全候选的测试：抓取结果的去向、导入框的错误、候选卡片上列什么、表单跟着文件走。
 //! 卡片读详情卡叠层，不跟未保存草稿；正在输入时详情到达不冲掉作品 ID 和导入框。
 
+use crate::shell::field_labels::field_label;
+use crate::shell::{BatchChange, BatchMessage, FilesEffect, FilesMessage};
 use std::collections::BTreeMap;
 
 use serde_json::json;
@@ -8,7 +10,6 @@ use serde_json::json;
 use super::super::AsmrMessage;
 use super::super::tests::{audio, detail, open, row, saved, scene};
 use super::{Candidate, DLSITE};
-use crate::shell::files::FilesMessage;
 use crate::shell::{InspectMessage, ShellMessage, ShellPage, ShellViewModel};
 
 const REPO: &str = "acceptance-repo";
@@ -167,7 +168,7 @@ fn candidate_cards_skip_empty_values_and_list_skipped_keys() {
     assert_eq!(view.candidates.len(), 1);
     let card = &view.candidates[0];
     assert_eq!(card.title, "provider 候选");
-    assert_eq!(card.fields, [("circle".to_string(), "社团".to_string())]);
+    assert_eq!(card.fields, [("社团".to_string(), "社团".to_string())]);
     assert_eq!(card.skipped, ["rating", "unknown"]);
     asmr(&mut model, AsmrMessage::Apply(0));
     assert_eq!(
@@ -440,11 +441,65 @@ fn assert_card(model: &ShellViewModel, title: &str, fields: &[(&str, &str)]) {
     assert_eq!(cards[0].title, title, "{cards:?}");
     let expect = fields
         .iter()
-        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .map(|(key, value)| (field_label(key).to_string(), (*value).to_string()))
         .collect::<Vec<_>>();
     assert_eq!(cards[0].fields, expect, "{cards:?}");
     assert!(
-        cards[0].fields.iter().all(|(key, _)| key != "series"),
+        cards[0]
+            .fields
+            .iter()
+            .all(|(key, _)| key != field_label("series")),
         "没有的字段不编造：{cards:?}"
     );
+}
+
+/// 普通文件：有启用的解析器认得扩展名才给「读取文件信息」，存着的候选能采纳；字段都写上以后写「已应用」。
+#[test]
+fn plain_files_read_and_apply_parser_candidates() {
+    let view = |model: &ShellViewModel| {
+        super::candidates_view(model, &super::super::display_custom(model))
+    };
+    let mut model = scene(&[("song.mp3", BTreeMap::new())], "song.mp3");
+    let set_parser = |model: &mut ShellViewModel, enabled| {
+        let mut plugins = model.admin.plugins.iter_mut();
+        plugins
+            .find(|plugin| plugin.plugin_id == "momobako.parser.audio")
+            .expect("场景里的音频解析器")
+            .enabled = enabled;
+    };
+    set_parser(&mut model, false);
+    assert!(!view(&model).shown, "没有解析器也没有候选，整块不出现");
+    set_parser(&mut model, true);
+    let shown = view(&model);
+    assert!(shown.shown && shown.can_read && !shown.asmr);
+
+    model.reduce(ShellMessage::Files(FilesMessage::Batch(
+        BatchMessage::ReadCurrent,
+    )));
+    let effects = model.files.take_effects();
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [FilesEffect::BatchMetadata { asset_ids, change: BatchChange::ReadCandidates, .. }]
+                if asset_ids.len() == 1
+        ),
+        "{effects:?}"
+    );
+    assert_eq!(view(&model).read_note, "正在读取 1 个文件");
+
+    let candidate = json!({ "source": "音频标签", "fields": { "album": "专辑", "year": 2020 } });
+    let stored = ("providerCandidates".to_string(), json!([candidate]));
+    let waiting = scene(
+        &[("song.mp3", BTreeMap::from([stored.clone()]))],
+        "song.mp3",
+    );
+    let cards = view(&waiting).candidates;
+    assert_eq!(cards.len(), 1);
+    assert!(!cards[0].applied && !view(&waiting).asmr);
+    let done = BTreeMap::from([
+        stored,
+        ("album".to_string(), json!("专辑")),
+        ("year".to_string(), json!(2020)),
+    ]);
+    assert!(view(&scene(&[("song.mp3", done)], "song.mp3")).candidates[0].applied);
 }

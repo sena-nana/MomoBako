@@ -157,7 +157,7 @@ fn selected_metadata_lists_each_reserved_field_once() {
     }
     assert_eq!(labelled("尺寸"), 1);
     assert_eq!(labelled("1920 × 1080"), 1);
-    assert_eq!(labelled("artist"), 1, "真正的自定义字段照常列出");
+    assert_eq!(labelled("艺术家"), 1, "真正的自定义字段用中文名列出");
     assert_eq!(labelled("Momo"), 1);
 }
 
