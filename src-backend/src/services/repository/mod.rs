@@ -41,6 +41,7 @@ mod grouping;
 mod importing;
 #[cfg(test)]
 mod internal_tests;
+mod lookup;
 mod management;
 mod pathing;
 mod playback;
@@ -75,9 +76,9 @@ use self::api_design::*;
 use self::asset_mutation::*;
 use self::atomic_io::*;
 pub(crate) use self::cancellation::{CancellationCheck, NeverCancelled};
-pub use self::candidates::candidate_field_allowed;
 pub(crate) use self::candidates::ParsedCandidates;
 use self::candidates::*;
+pub use self::candidates::{candidate_field_allowed, writable_candidate_fields};
 pub use self::contracts::*;
 use self::discovery::*;
 use self::export::*;
@@ -86,6 +87,8 @@ pub(crate) use self::file_transfer::{
     backend_summary_supports_local_root_access, backend_summary_supports_local_write_access,
 };
 use self::filesystem_backend::*;
+pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider};
+pub(crate) use self::lookup::{Lookup, PluginLookupHost};
 use self::pathing::*;
 #[cfg(test)]
 pub(crate) use self::playback::download_playlist_with_progress;

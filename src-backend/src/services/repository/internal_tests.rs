@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod entries;
 mod grouping;
 mod lifecycle;
+mod lookup;
 mod metadata;
 mod netease_playlists;
 mod plugins;

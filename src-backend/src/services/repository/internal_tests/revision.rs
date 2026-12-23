@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn edit(
+pub(super) fn edit(
     state: &RepositoryState,
     repo_id: &str,
     asset_id: &str,
