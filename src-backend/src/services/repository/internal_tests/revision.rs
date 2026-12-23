@@ -333,6 +333,54 @@ fn parsed_candidates_wait_for_adoption_and_only_fill_vacant_fields() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// 没有声明读取资源库的解析器不调用，它的文件报告原因；同步时补默认字段的也一样，同步照常完成。
+#[test]
+fn a_parser_without_permission_never_sees_a_path() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("blocked-parser");
+    write_test_plugin_archive_with_manifest(
+        &state.root.join("plugins/blocked-parser.momoplug"),
+        test_plugin_manifest_json(
+            "user.blocked-parser",
+            "Blocked Parser",
+            serde_json::json!({
+                "category": "parser",
+                "contributes": {
+                    "parser": { "action": "missing.action", "extensions": ["bad"] },
+                    "metadataDefaults": { "action": "missing.action" }
+                }
+            }),
+        ),
+    );
+    fs::write(repo_root.join("a.bad"), "a").expect("test file should be written");
+    // 调用不存在的方法会让同步失败，所以能建好就说明没有调用。
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let asset_id = asset_id_for_test_path(&state, &repo_id, "a.bad");
+    let request = || MetadataCandidatesRequest {
+        repo_id: repo_id.clone(),
+        asset_ids: vec![asset_id.clone()],
+    };
+    let parsed = state
+        .read_metadata_candidates(&request())
+        .expect("reading should answer");
+    let response = state
+        .store_metadata_candidates(request(), parsed)
+        .expect("storing should answer");
+    let reason = &response.failures[0].error;
+    assert!(
+        reason.contains("Blocked Parser") && reason.contains("readRepository"),
+        "{reason}"
+    );
+    let manifest = state
+        .list_plugins()
+        .expect("plugins")
+        .into_iter()
+        .find(|manifest| manifest.plugin_id == "user.blocked-parser")
+        .expect("plugin");
+    assert!(manifest.degraded);
+    assert_eq!(manifest.degradation_reason.as_ref(), Some(reason));
+    let _ = fs::remove_dir_all(root);
+}
+
 /// 一个解析器调不通，只有归它管的文件算失败；整次读取照样有结果，其他文件不受影响。
 #[test]
 fn a_broken_parser_only_fails_its_own_files() {
@@ -344,6 +392,7 @@ fn a_broken_parser_only_fails_its_own_files() {
             "Broken Parser",
             serde_json::json!({
                 "category": "parser",
+                "permissions": ["readRepository"],
                 "contributes": { "parser": { "action": "missing.action", "extensions": ["bad"] } }
             }),
         ),

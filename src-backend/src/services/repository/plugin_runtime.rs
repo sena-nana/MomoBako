@@ -242,6 +242,7 @@ impl PluginCatalog {
             .find(|player| player.player_type_id == normalized)
     }
 
+    /// 同步时补默认字段的解析器。没有声明读取资源库的不在里面，拿不到任何路径。
     pub(super) fn metadata_default_providers(&self) -> Vec<(String, String)> {
         let mut providers = Vec::new();
         let resolved_manifests = self.resolved_manifests_by_id();
@@ -274,11 +275,26 @@ impl PluginCatalog {
             else {
                 continue;
             };
+            if let Some(reason) = parser_block_reason(manifest) {
+                log_blocked_parser(&manifest.plugin_id, &reason);
+                continue;
+            }
             providers.push((manifest.plugin_id.clone(), action.to_string()));
         }
         providers.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
         providers
     }
+}
+
+/// 记下为什么没有调用一个解析器。
+pub(super) fn log_blocked_parser(plugin_id: &str, reason: &str) {
+    crate::app_log!(
+        "warn",
+        "plugin",
+        "parserPermissionMissing",
+        "解析器没有声明读取资源库的权限，没有调用它。",
+        serde_json::json!({ "pluginId": plugin_id, "reason": reason })
+    );
 }
 
 /// 已解析依赖的插件被禁用、依赖不满足或运行时不可用时，返回拦下调用的原因。

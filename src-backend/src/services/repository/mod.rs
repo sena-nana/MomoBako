@@ -97,8 +97,8 @@ use self::plugin::{
     apply_plugin_settings, broken_plugin_manifest, ensure_plugin_data_dir,
     ensure_repository_backend_runtime_available, is_source_plugin, load_plugin_config_values,
     load_plugin_settings, migrate_builtin_plugin_data_dirs, parse_plugin_manifest_with_source,
-    plugin_legacy_ids, read_plugin_manifest_from_archive, resolve_plugin_manifest_dependencies,
-    shutdown_helper_state_dir,
+    parser_block_reason, plugin_legacy_ids, read_plugin_manifest_from_archive,
+    resolve_plugin_manifest_dependencies, shutdown_helper_state_dir,
 };
 #[cfg(test)]
 use self::plugin::{is_repository_backend_plugin, parse_plugin_manifest};

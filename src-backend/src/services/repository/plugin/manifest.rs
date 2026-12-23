@@ -67,6 +67,35 @@ pub(in super::super) fn plugin_legacy_ids(manifest: &PluginManifest) -> Vec<Stri
     values
 }
 
+/// 解析器要拿到文件路径必须声明的权限。
+const READ_REPOSITORY: &str = "readRepository";
+
+/// 清单有没有声明读取资源库。没有声明的插件，宿主不把文件路径交给它。
+///
+/// 这只管宿主交出去的东西：插件是独立进程，自己去读磁盘宿主拦不住。
+pub(in super::super) fn plugin_declares_repository_read(manifest: &PluginManifest) -> bool {
+    manifest
+        .permissions
+        .iter()
+        .any(|permission| permission == READ_REPOSITORY)
+}
+
+/// 要读文件的解析器没有声明权限时，说明为什么不调用它。
+pub(in super::super) fn parser_block_reason(manifest: &PluginManifest) -> Option<String> {
+    let parses = ["parser", "metadataDefaults"].iter().any(|key| {
+        manifest
+            .contributes
+            .get(key)
+            .is_some_and(|contribution| contribution.get("action").is_some())
+    });
+    (parses && !plugin_declares_repository_read(manifest)).then(|| {
+        format!(
+            "「{}」没有在清单里声明读取资源库文件的权限（{READ_REPOSITORY}），没有把文件交给它。",
+            manifest.name
+        )
+    })
+}
+
 pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [PluginManifest]) {
     let by_id = manifests
         .iter()
@@ -135,6 +164,13 @@ pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [Pl
         } else {
             None
         };
+        if let Some(reason) = parser_block_reason(manifest) {
+            manifest.degraded = true;
+            manifest.degradation_reason = Some(match manifest.degradation_reason.take() {
+                Some(previous) => format!("{previous}{reason}"),
+                None => reason,
+            });
+        }
     }
 }
 
