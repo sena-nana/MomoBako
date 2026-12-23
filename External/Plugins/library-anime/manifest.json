@@ -57,6 +57,13 @@
     }
   ],
   "contributes": {
+    "ui": {
+      "version": 1,
+      "items": [
+        { "id": "anime-tile", "slot": "tile", "kinds": ["anime"], "capabilityId": "ui.tile.anime", "entry": "ui/tile.vue", "aspect": "2:3" },
+        { "id": "anime-inspector", "slot": "inspector", "kinds": ["anime"], "entry": "ui/inspector.vue", "label": "番剧信息" }
+      ]
+    },
     "libraryKind": {
       "id": "anime",
       "label": "番剧",

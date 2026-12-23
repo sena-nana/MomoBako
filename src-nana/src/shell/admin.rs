@@ -3,6 +3,7 @@
 //! 覆盖设置页、插件管理、来源登录、系统日志、任务弹层、拓展页和仓库动作面板。
 //! 消息在 `admin_reduce` 里归约，副作用由 `dispatch::admin` 交给领域服务。
 
+use super::plugin_ui::PluginUis;
 use std::collections::BTreeMap;
 
 use crate::backend::services::repository::{
@@ -115,6 +116,8 @@ pub enum AdminMessage {
     RefreshPlugins,
     InstallArchive(Option<String>),
     PluginsReplaced(Result<Vec<PluginManifest>, String>),
+    /// 插件自带的界面装好了。
+    PluginUisLoaded(Result<PluginUis, String>),
     OpenDataDirectory(String),
     DataDirectoryFinished {
         name: String,
@@ -337,7 +340,7 @@ pub enum AdminEffect {
     ClearLogs,
     /// 读设置目录里的应用设置（主题、缓存上限、关闭行为）。打开设置页时读一次。
     LoadAppSettings,
-    /// 读插件登记的播放器类型。插件列表换新以后读。
+    /// 读插件登记的播放器类型和自带的界面。插件列表换新以后读。
     LoadPlaylistPlayers,
     Install(String),
     DeletePlugin(String),
@@ -450,6 +453,8 @@ enum ToolFileImport {
 #[derive(Clone, Debug)]
 pub struct AdminState {
     pub plugins: Vec<PluginManifest>,
+    /// 启用插件自带的界面，插件列表换新以后在后台重装。
+    pub(crate) plugin_uis: PluginUis,
     pub keyword: String,
     pub pending_delete: Option<String>,
     pub active_settings_plugin_id: Option<String>,
@@ -538,6 +543,7 @@ impl Default for AdminState {
     fn default() -> Self {
         Self {
             plugins: Vec::new(),
+            plugin_uis: PluginUis::default(),
             keyword: String::new(),
             pending_delete: None,
             active_settings_plugin_id: None,

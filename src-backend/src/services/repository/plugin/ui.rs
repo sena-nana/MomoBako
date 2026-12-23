@@ -76,22 +76,13 @@ fn validate_item(item: &PluginUiItem) -> Result<(), String> {
     {
         return fail("this slot requires toolPageId");
     }
-    if let Some(aspect) = &item.aspect {
-        if item.slot != PluginUiSlot::Tile || parse_aspect(aspect).is_none() {
-            return fail("aspect must be width:height on a tile, between 1:4 and 4:1");
-        }
+    if item.aspect.is_some() && (item.slot != PluginUiSlot::Tile || item.aspect_ratio().is_none()) {
+        return fail("aspect must be width:height on a tile, between 1:4 and 4:1");
     }
     if !item.entry.ends_with(".vue") {
         return fail("entry must be a .vue file");
     }
     Ok(())
-}
-
-/// `2:3` 这样的宽高比，换成宽除以高。
-pub(crate) fn parse_aspect(value: &str) -> Option<f32> {
-    let (width, height) = value.split_once(':')?;
-    let ratio = width.trim().parse::<f32>().ok()? / height.trim().parse::<f32>().ok()?;
-    (ratio.is_finite() && (0.25..=4.0).contains(&ratio)).then_some(ratio)
 }
 
 /// 安装和读取插件包时校验界面声明：入口都登记过，登记的界面文件大小和类型合规。

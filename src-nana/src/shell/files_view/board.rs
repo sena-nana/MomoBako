@@ -17,6 +17,7 @@ use nana_ui::runtime::view::{Signal, StoreList, StorePath, signal, store};
 use super::super::ShellViewModel;
 use super::super::files::{FileContext, FileRow, FilesState, Folded, fold};
 use super::super::library_fields::library_fields;
+use super::super::plugin_ui::LoadedUi;
 use super::cards::{CardFace, CardView, Cards, card_key};
 use super::columns::{self, HeaderLook};
 use super::virtual_rows::{self, GroupLines, GroupShape, Packing};
@@ -56,8 +57,8 @@ struct PackInput {
     packing: Packing,
 }
 
-/// 一张卡片影响排法的几样：画出来的和原始的宽高比、小字行数、收集日期、成不成组、有没有画面。
-type PackFacts = (u32, u32, usize, Option<i64>, bool, bool);
+/// 一张卡片影响排法的几样：画出来的和原始的宽高比、小字行数、收集日期、成不成组、有没有画面、是不是插件画的。
+type PackFacts = (u32, u32, usize, Option<i64>, bool, bool, bool);
 
 fn pack_facts(face: &CardFace) -> PackFacts {
     (
@@ -67,6 +68,7 @@ fn pack_facts(face: &CardFace) -> PackFacts {
         face.collected,
         face.group.is_some(),
         face.pictureless(),
+        face.tile.is_some(),
     )
 }
 
@@ -123,6 +125,7 @@ impl BoardSignals {
         } else {
             Vec::new()
         };
+        let (uis, chosen) = (&model.admin.plugin_uis, &model.player.preferences);
         let folded = fold(rows, model.files.folds_groups());
         let mut faces = HashMap::with_capacity(folded.len());
         let cards = folded
@@ -135,7 +138,10 @@ impl BoardSignals {
                     String::new()
                 };
                 let collected = virtual_rows::collected_day(row, mode);
-                let print = fingerprint(card, &library, &fields, collected);
+                let tile = uis
+                    .tile(row.asset_kind.as_deref(), chosen)
+                    .filter(|_| !card.grouped());
+                let print = fingerprint(card, &library, &fields, collected, tile, uis.revision());
                 let key = row.key();
                 let face = match cache.faces.get(key.as_str()) {
                     Some((known, face)) if *known == print => face.clone(),
@@ -144,6 +150,7 @@ impl BoardSignals {
                             .with_library(library)
                             .with_fields(row, &fields)
                             .with_group(card)
+                            .with_tile(row, uis, chosen)
                             .with_collected(collected),
                     ),
                 };
@@ -246,8 +253,20 @@ fn picked_paths(files: &FilesState) -> HashSet<&str> {
 }
 
 /// 卡片读到的字段的指纹。像素按缓冲区地址和长度认：缩略图像素整份替换，不原地改。
-fn fingerprint(card: &Folded<'_>, library: &str, fields: &[String], collected: Option<i64>) -> u64 {
+fn fingerprint(
+    card: &Folded<'_>,
+    library: &str,
+    fields: &[String],
+    collected: Option<i64>,
+    tile: Option<&Arc<LoadedUi>>,
+    revision: u64,
+) -> u64 {
     let mut hasher = DefaultHasher::new();
+    if let Some(tile) = tile {
+        // 模板读到的内容变了，或者换过插件，才重算这张卡片。
+        (revision, &tile.plugin_id, &tile.id).hash(&mut hasher);
+        tile.reads.hash(card.lead, &mut hasher);
+    }
     collected.hash(&mut hasher);
     if card.grouped() {
         // 成员的名字、时长和封面都画在组的卡片上。

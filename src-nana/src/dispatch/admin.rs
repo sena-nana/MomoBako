@@ -24,6 +24,7 @@ use crate::services::NativeServices;
 use crate::shell::admin::api::{self, ApiMessage, HttpRequest};
 use crate::shell::admin::source_download::DownloadOutcome;
 use crate::shell::admin::{AdminEffect, AdminMessage, PluginCallOrigin, SourceStep};
+use crate::shell::plugin_ui::PluginUis;
 use crate::shell::{AsmrMessage, ShellMessage};
 
 /// 执行管理归约留下的请求。同一次更新里新产生的请求会继续发出去。
@@ -84,7 +85,10 @@ fn dispatch_one(
         AdminEffect::LoadLogs => load_logs(app, context),
         AdminEffect::ClearLogs => clear_logs(app, context),
         AdminEffect::LoadAppSettings => load_app_settings(app, context),
-        AdminEffect::LoadPlaylistPlayers => load_players(app, context),
+        AdminEffect::LoadPlaylistPlayers => {
+            load_players(app, context);
+            load_plugin_uis(app, context);
+        }
         AdminEffect::Install(path) => plugins_task(app, context, "插件安装", move |plugin| {
             plugin
                 .install_plugin_from_archive(PluginInstallRequest { package_path: path })
@@ -636,6 +640,26 @@ fn load_players(app: &MomoBakoApplication, context: &RuntimeProgramContext<Shell
         |services| {
             let plugin = services.plugin.clone();
             move || ShellMessage::PlaylistPlayersLoaded(plugin.list_playlist_players())
+        },
+    );
+}
+
+/// 读启用插件自带的界面，并在后台线程解析模板。
+fn load_plugin_uis(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellMessage>) {
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "插件界面",
+        |error| admin(AdminMessage::PluginUisLoaded(Err(error))),
+        |services| {
+            let plugin = services.plugin.clone();
+            move || {
+                let loaded = plugin.load_plugin_uis().and_then(|bundles| {
+                    let plugins = plugin.list_plugins()?;
+                    Ok(PluginUis::load(&bundles, &plugins))
+                });
+                admin(AdminMessage::PluginUisLoaded(loaded))
+            }
         },
     );
 }

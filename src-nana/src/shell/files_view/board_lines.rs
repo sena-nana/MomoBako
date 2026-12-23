@@ -209,7 +209,11 @@ fn justified(
                         face: &faces[item.index],
                         x,
                         y: 0.0,
-                        geometry: CardBox::board(item.width, row.height, CardLook::Bare),
+                        geometry: CardBox::board(
+                            item.width,
+                            row.height,
+                            picture_look(&faces[item.index]),
+                        ),
                     };
                     x += item.width + gap;
                     slot
@@ -234,12 +238,21 @@ fn mosaic_spans(index: usize, face: &CardFace) -> Spans {
     }
 }
 
-/// 版面里怎么画：成组的带标题和成员，没有画面的是一条，其余只画图。
+/// 版面里怎么画：成组的带标题和成员，没有画面的是一条，其余见 [`picture_look`]。
 fn module_look(face: &CardFace) -> CardLook {
     if face.group.is_some() {
         CardLook::Panel
     } else if face.pictureless() {
         CardLook::Bar
+    } else {
+        picture_look(face)
+    }
+}
+
+/// 有画面的单个素材：宿主自己画时名字可以写在图上；插件画的不往上写，下面留一行名字。
+fn picture_look(face: &CardFace) -> CardLook {
+    if face.tile.is_some() {
+        CardLook::Captioned
     } else {
         CardLook::Bare
     }

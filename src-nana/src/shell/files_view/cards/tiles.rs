@@ -228,14 +228,17 @@ fn picture(cell: &CardCell, item: CardItem, current: &CardView, named: bool) -> 
             .unwrap_or_default()
     };
     let icon = (geometry.preview_height * 0.3).clamp(18.0, 40.0);
-    let preview = preview_box(
-        look,
-        Some(geometry.preview_width),
-        geometry.preview_height,
-        icon,
-        RadiusTier::Md,
-        &cell.key,
-    );
+    let tile = super::plugin_tile(cell, item, current);
+    let preview = tile.unwrap_or_else(|| {
+        preview_box(
+            look,
+            Some(geometry.preview_width),
+            geometry.preview_height,
+            icon,
+            RadiusTier::Md,
+            &cell.key,
+        )
+    });
     // 成员可能后读到，数目也会变，跟着卡片仓走。
     let badge = move || {
         item.try_with(|card| card.face.group.as_ref().map(|group| group.badge.clone()))

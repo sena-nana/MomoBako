@@ -34,6 +34,8 @@ pub(crate) use grid::reset_row_click_state;
 mod arrange;
 mod board_lines;
 mod cards;
+pub(super) use cards::PreviewLook;
+pub(super) use style::PreviewPainter;
 mod columns;
 mod segments;
 mod virtual_rows;

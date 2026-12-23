@@ -51,11 +51,13 @@ pub(crate) mod search_collate;
 #[cfg(any(test, feature = "acceptance"))]
 pub use acceptance::gap_models as acceptance_gap_models;
 pub use admin::{AdminMessage, SourceStep, ToolPageEntry};
+pub use plugin_ui::PluginUis;
 pub mod host_events;
 pub(crate) mod input;
 pub(crate) mod library;
 mod playback_prep;
 mod player_view;
+pub(crate) mod plugin_ui;
 mod sidebar;
 mod sidebar_view;
 pub use playback_prep::SourcePrep;

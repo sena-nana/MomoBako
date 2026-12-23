@@ -66,6 +66,7 @@ fn file(path: &str, metadata: BTreeMap<String, Value>) -> FileRow {
         pixel_height: 0,
         texture_ready: false,
         palette: Vec::new(),
+        size_bytes: 0,
         size_label: String::new(),
         modified_at: String::new(),
         tags: Vec::new(),
@@ -149,6 +150,8 @@ fn kinds_follow_the_library_and_keep_a_selected_one() {
     let plugin = |id: &str, extension: &str, enabled: bool| {
         serde_json::from_value(serde_json::json!({
             "pluginId": format!("test.{id}"), "name": id, "version": "1", "kind": "library-kind", "description": "",
+            "capabilities": [], "sdk": "", "entry": null, "source": "official", "runtime": "",
+            "permissions": [], "compat": { "sdkVersion": "1" }, "status": "",
             "enabled": enabled, "contributes": { "libraryKind": {
                 "id": id, "label": format!("类型{id}"), "match": [{ "extensions": [extension] }],
             }},

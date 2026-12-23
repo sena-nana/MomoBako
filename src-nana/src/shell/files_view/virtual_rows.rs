@@ -20,6 +20,7 @@ use nana_ui_core::{PositionSpec, SpacingStep, TextWeight};
 
 use super::super::ShellViewModel;
 use super::super::files::{DisplayMode, FileContext, Folded, SortField, local_time};
+use super::super::plugin_ui::{PluginUis, Preferences};
 use super::board_lines;
 use super::cards::{self, CardBox, CardCell, CardFace, Cards};
 use super::style;
@@ -150,6 +151,9 @@ pub(crate) struct Packing {
     pub(super) more: bool,
     /// 列表模式的列。
     pub(super) columns: Arc<[SortField]>,
+    /// 插件画的卡片可以自己声明宽高比，用户选了哪个插件也算进来。
+    pub(super) uis: PluginUis,
+    pub(super) chosen: Preferences,
 }
 
 impl Packing {
@@ -166,6 +170,8 @@ impl Packing {
             today: local_time::today(),
             more: files.has_more && !ctx.is_virtual(),
             columns: Arc::default(),
+            uis: model.admin.plugin_uis.clone(),
+            chosen: model.player.preferences.clone(),
         }
     }
 
@@ -505,6 +511,10 @@ fn masonry_view(
                 move |line| masonry_cell(&line, cards),
             )
             .measured()
+            .row_estimate(move |line| match line.cells.first() {
+                Some(cell) if cell.geometry.height > 0.0 => cell.geometry.height + GAP,
+                _ => height,
+            })
             .overscan(OVERSCAN)
             .within(scroll)
             .key(format!("{key}-col-{index}"));
@@ -616,6 +626,7 @@ pub(crate) fn row_slots(
             Arc::new(
                 cards::CardFace::of(card.lead)
                     .with_group(card)
+                    .with_tile(card.lead, &packing.uis, &packing.chosen)
                     .with_collected(collected_day(card.lead, packing.mode)),
             )
         })

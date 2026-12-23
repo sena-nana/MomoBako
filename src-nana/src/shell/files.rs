@@ -91,6 +91,8 @@ pub struct FileRow {
     pub texture_ready: bool,
     /// 元数据色板，最多五枚 `#RRGGBB`。
     pub palette: Vec<String>,
+    /// 字节数；没有时为 0。
+    pub size_bytes: i64,
     /// 列表里的大小文案。空字符串表示目录没有单独的大小。
     pub size_label: String,
     /// 修改时间原文。空字符串在详情里写成「未记录」。
@@ -161,6 +163,7 @@ impl FileRow {
             pixel_height,
             texture_ready: false,
             palette: super::palette::from_metadata_map(&entry.metadata),
+            size_bytes: entry.size_bytes.unwrap_or(0),
             size_label: entry.size_label.clone().unwrap_or_default(),
             modified_at: entry.modified_at.clone().unwrap_or_default(),
             tags: entry.tags.clone(),

@@ -535,6 +535,7 @@ mod tests {
             pixel_height: 0,
             texture_ready: false,
             palette: Vec::new(),
+            size_bytes: 0,
             size_label: String::new(),
             modified_at: String::new(),
             tags: Vec::new(),

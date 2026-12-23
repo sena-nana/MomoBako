@@ -220,6 +220,9 @@ impl PluginCardView {
         if let Some(reason) = plugin.degradation_reason.as_deref() {
             notices.push((reason.to_string(), false));
         }
+        if let Some(reason) = model.admin.plugin_uis.problem(&plugin.plugin_id) {
+            notices.push((format!("插件自带的界面没有装上：{reason}"), false));
+        }
         let mut chips = vec![
             support::category_label(&support::plugin_category(plugin)).to_string(),
             plugin.kind.clone(),

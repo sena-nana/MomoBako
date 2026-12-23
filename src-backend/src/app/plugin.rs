@@ -7,7 +7,7 @@ use crate::services::repository::{
     PluginConfigDeleteRequest, PluginConfigSetRequest, PluginConfigSnapshot,
     PluginDataDirectoryResponse, PluginEnabledRequest, PluginHookExecutionListRequest,
     PluginHookExecutionListResponse, PluginInstallRequest, PluginManifest, PluginMutationResponse,
-    PluginUiCallRequest, PluginUiCallResponse,
+    PluginUiBundle, PluginUiCallRequest, PluginUiCallResponse,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -74,6 +74,11 @@ impl PluginService {
 
     pub fn list_plugins(&self) -> Result<Vec<PluginManifest>, String> {
         self.runtime.read(|state| state.list_plugins())
+    }
+
+    /// 启用插件自带的界面文件，读的时候已经校验过。
+    pub fn load_plugin_uis(&self) -> Result<Vec<PluginUiBundle>, String> {
+        self.runtime.read(|state| state.load_plugin_uis())
     }
 
     pub fn list_playlist_players(&self) -> Result<Vec<PlaylistPlayerContribution>, String> {

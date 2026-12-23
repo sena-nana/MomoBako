@@ -222,6 +222,11 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: AdminMessage) {
             model.admin.push_effect(AdminEffect::RequestOpenDialog);
         }
         AdminMessage::InstallArchive(path) => install_archive(model, path),
+        AdminMessage::PluginUisLoaded(Ok(uis)) => model.admin.plugin_uis = uis,
+        AdminMessage::PluginUisLoaded(Err(error)) => {
+            // 读不到时沿用上一份，卡片不闪回宿主画法。
+            eprintln!("Nana 插件界面读取失败：{error}");
+        }
         AdminMessage::PluginsReplaced(result) => replace_plugins(model, result),
         AdminMessage::OpenDataDirectory(plugin_id) => {
             model.admin.reset_action();

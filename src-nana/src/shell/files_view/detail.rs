@@ -15,9 +15,10 @@
 //! 元数据编辑区常驻，输入框不因为别的更新重建。
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
-use nana_ui::runtime::view::{AnyView, IntoView, Signal, dynamic, signal, untrack, widget};
+use nana_ui::runtime::view::{AnyView, IntoView, Signal, dynamic, each, signal, untrack, widget};
 use nana_ui::runtime::{
     JustifySpec, LengthSpec, NodeStyle, OverflowSpec, RadiusTier, ScrollAxes, ScrollView,
     SemanticColorRole, Stack,
@@ -26,6 +27,7 @@ use nana_ui::runtime::{
 use super::super::ShellViewModel;
 use super::super::files::{FileContext, FileRow, hardlink_label, local_time};
 use super::super::inspect_metadata_view::{self, MetadataSignals};
+use super::super::plugin_ui::{self, LoadedUi};
 use super::batch::{BatchSignals, batch_panel};
 use super::bind::{StyleField, fact_row, fill_container};
 use super::cards::{PreviewLook, preview_box};
@@ -90,6 +92,39 @@ struct SummaryView {
     counts: [String; 3],
 }
 
+/// 插件在详情里加的一块。
+#[derive(Clone, Debug)]
+struct PluginPanel {
+    ui: Arc<LoadedUi>,
+    data: Arc<serde_json::Value>,
+}
+
+impl PluginPanel {
+    /// 换了插件或重装以后是另一块。
+    fn key(&self) -> usize {
+        Arc::as_ptr(&self.ui) as usize
+    }
+}
+
+impl PartialEq for PluginPanel {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.ui, &other.ui) && self.data == other.data
+    }
+}
+
+/// 这种素材的插件声明的几块，数据叠上已经读回的详情。
+fn plugin_panels(model: &ShellViewModel, row: &FileRow) -> Vec<PluginPanel> {
+    let uis = &model.admin.plugin_uis;
+    let overlay = model.files.detail_metadata(row.asset_id.as_deref());
+    uis.inspectors(row.asset_kind.as_deref())
+        .iter()
+        .map(|ui| PluginPanel {
+            ui: ui.clone(),
+            data: uis.asset(ui, row, overlay),
+        })
+        .collect()
+}
+
 /// 外框的宽度排法。
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FrameLook {
@@ -108,6 +143,7 @@ pub(super) struct DetailSignals {
     preview: Signal<PreviewLook>,
     summary: Signal<SummaryView>,
     members: Signal<Vec<group::Member>>,
+    panels: Signal<Vec<PluginPanel>>,
     batch: BatchSignals,
 }
 
@@ -122,6 +158,7 @@ impl DetailSignals {
             preview: signal(projected.preview),
             summary: signal(projected.summary),
             members: signal(projected.members),
+            panels: signal(projected.panels),
             batch: BatchSignals::new(model),
         }
     }
@@ -134,6 +171,7 @@ impl DetailSignals {
         self.preview.try_set_if_changed(projected.preview);
         self.summary.try_set_if_changed(projected.summary);
         self.members.try_set_if_changed(projected.members);
+        self.panels.try_set_if_changed(projected.panels);
         self.batch.write(model);
         self.key.try_set_if_changed(projected.key);
     }
@@ -147,6 +185,7 @@ struct Projection {
     preview: PreviewLook,
     summary: SummaryView,
     members: Vec<group::Member>,
+    panels: Vec<PluginPanel>,
 }
 
 impl Projection {
@@ -176,6 +215,7 @@ impl Projection {
             preview: PreviewLook::default(),
             summary: SummaryView::default(),
             members: Vec::new(),
+            panels: Vec::new(),
         };
         if super::previewing(model) {
             return projected;
@@ -224,6 +264,7 @@ impl Projection {
             let metadata = row.kind != "directory" && !ctx.trash;
             projected.entry = entry_view(model, &ctx, row);
             projected.preview = PreviewLook::of(row);
+            projected.panels = plugin_panels(model, row);
             projected.key = DetailKey {
                 kind: DetailKind::Entry {
                     key: row.key(),
@@ -621,11 +662,39 @@ fn entry_card(
             .children(stats)
             .key("file-detail-stats")
             .into_any(),
+        panels(signals.panels),
     ];
     if editable {
         parts.push(inspect_metadata_view::metadata_panel(metadata));
     }
     card(parts, "file-detail-entry")
+}
+
+/// 插件的几块，排在通用信息下面。没有时不占位。
+fn panels(panels: Signal<Vec<PluginPanel>>) -> AnyView {
+    each(panels, PluginPanel::key, move |panel: PluginPanel| {
+        let key = panel.key();
+        let first = panel.data.clone();
+        let data = move || {
+            panels
+                .with(|panels| {
+                    panels
+                        .iter()
+                        .find(|panel| panel.key() == key)
+                        .map(|panel| panel.data.clone())
+                })
+                .unwrap_or_else(|| first.clone())
+        };
+        plugin_ui::panel(
+            &panel.ui,
+            data,
+            format!("file-detail-plugin-{}", panel.ui.id),
+        )
+        .unwrap_or_else(|| ().into_any())
+    })
+    .visible(move || panels.with(|panels| !panels.is_empty()))
+    .key("file-detail-plugins")
+    .into_any()
 }
 
 /// 注释和链接：最弱色小标签在上，13px/500 的值在下。没有内容时不占位。

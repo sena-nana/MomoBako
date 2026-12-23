@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::backend::services::repository::FileBrowserEntry;
 use crate::shell::files::FileRow;
+use crate::shell::plugin_ui::{PluginUis, Preferences};
 
 /// 一个文件条目的卡片。`width` 给出时当作缩略图已经画出，按 宽:100 的原始尺寸算比例。
 fn face(path: &str, width: Option<u32>) -> Arc<CardFace> {
@@ -87,6 +88,8 @@ fn packing(mode: DisplayMode, width: f32) -> Packing {
         today: 0,
         more: false,
         columns: Arc::default(),
+        uis: PluginUis::default(),
+        chosen: Preferences::default(),
     }
 }
 

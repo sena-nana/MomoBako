@@ -405,6 +405,15 @@ pub struct PluginUiItem {
     pub tool_page_id: Option<String>,
 }
 
+impl PluginUiItem {
+    /// `aspect` 里 `2:3` 这样的宽高比，换成宽除以高。没写、写错或超出 1:4 到 4:1 时为空。
+    pub fn aspect_ratio(&self) -> Option<f32> {
+        let (width, height) = self.aspect.as_deref()?.split_once(':')?;
+        let ratio = width.trim().parse::<f32>().ok()? / height.trim().parse::<f32>().ok()?;
+        (ratio.is_finite() && (0.25..=4.0).contains(&ratio)).then_some(ratio)
+    }
+}
+
 /// 一个插件的界面声明和已校验的文件内容。
 #[derive(Debug, Clone, Default)]
 pub struct PluginUiBundle {

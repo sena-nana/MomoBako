@@ -30,6 +30,7 @@ use super::super::ShellMessage;
 use super::super::field_labels::field_text;
 use super::super::files::{DisplayMode, FileRow, FilesMessage, SortField, hardlink_label};
 use super::super::input::{DragSample, InputMessage};
+use super::super::plugin_ui::{self, LoadedUi, PluginUis, Preferences};
 use super::super::pointer_gesture::{ENTRY_DRAG_PX, EntryKind, EntryNode, register_entry};
 use super::bind::StyleField;
 use super::columns;
@@ -94,7 +95,7 @@ impl CardBox {
 
 /// 缩略图盒的样子：底色，加上已有纹理或类型图标（有纹理就不画图标）。
 #[derive(Clone, Debug)]
-pub(super) struct PreviewLook {
+pub(in crate::shell) struct PreviewLook {
     pub tone: Tone,
     /// 行引用的缩略图文件，有没有纹理都写：缩略图节点一直引用这个槽，宿主按挂着的缩略图节点决定解码哪些、
     /// 回收哪些（`thumbnail_cache.rs`）。没有纹理时节点藏着、不画。
@@ -132,7 +133,7 @@ impl PartialEq for PreviewLook {
 
 impl PreviewLook {
     /// 文件行的缩略图盒。没有缩略图时画类型图标。
-    pub(super) fn of(row: &FileRow) -> Self {
+    pub(in crate::shell) fn of(row: &FileRow) -> Self {
         let tone = if row.kind == "directory" {
             Tone::Folder
         } else {
@@ -156,12 +157,42 @@ impl PreviewLook {
     }
 
     /// 缩略图槽；行没有缩略图时为空串。有缩略图、还没有纹理时节点藏着。
-    fn resource(&self) -> TextureSlotName {
+    pub(in crate::shell) fn resource(&self) -> TextureSlotName {
         self.slot
             .as_deref()
             .map(super::super::thumbs::thumbnail_slot)
             .unwrap_or_default()
             .into()
+    }
+}
+
+/// 模板的 `AssetImage` 用的写法：缩略图盒存进素材数据的 `_image`，再读回来。
+impl PreviewLook {
+    pub(in crate::shell) fn to_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "slot": self.slot,
+            "ready": self.texture.is_some(),
+            "icon": self.icon.map(|icon| icon.name()),
+            "aspect": self.aspect,
+        })
+    }
+
+    pub(in crate::shell) fn from_value(value: &serde_json::Value) -> Self {
+        let slot = value["slot"].as_str().map(str::to_string);
+        let texture = slot.clone().filter(|_| value["ready"] == true);
+        let icon = value["icon"].as_str().unwrap_or(FILE.name());
+        Self {
+            tone: Tone::Placeholder,
+            icon: texture.is_none().then(|| {
+                [PHOTO, VIDEO, FILE_MUSIC]
+                    .into_iter()
+                    .find(|known| known.name() == icon)
+                    .unwrap_or(FILE)
+            }),
+            slot,
+            texture,
+            aspect: value["aspect"].as_f64().unwrap_or(1.0) as f32,
+        }
     }
 }
 
@@ -195,6 +226,15 @@ pub(super) struct CardFace {
     pub collected: Option<i64>,
     /// 折在一起的一组：标题、说明和成员。
     pub group: Option<GroupFace>,
+    /// 插件画的画面和给它的数据；没有时宿主自己画。
+    pub tile: Option<TileFace>,
+}
+
+/// 由插件画的一张卡。
+#[derive(Clone, Debug)]
+pub(super) struct TileFace {
+    pub ui: Arc<LoadedUi>,
+    pub data: Arc<serde_json::Value>,
 }
 
 impl CardFace {
@@ -230,6 +270,7 @@ impl CardFace {
             type_icon: entry_icon(row),
             collected: None,
             group: None,
+            tile: None,
         }
     }
 
@@ -278,7 +319,9 @@ impl CardFace {
     /// 文件夹卡片封面再宽也保持 1。
     /// 文件在缩略图画出以前同样是 1，不用元数据里的宽高提前把卡片拉宽。
     pub(super) fn aspect(&self) -> f32 {
-        if self.directory() || self.preview.texture.is_none() {
+        if let Some(aspect) = self.tile_aspect() {
+            aspect
+        } else if self.directory() || self.preview.texture.is_none() {
             1.0
         } else {
             self.preview.aspect
@@ -287,12 +330,37 @@ impl CardFace {
 
     /// 布局用的宽高比：已知原始宽高就用，不等缩略图画出来，免得段落和版面在缩略图到达时整片重排。
     pub(super) fn ratio(&self) -> f32 {
-        self.preview.aspect
+        self.tile_aspect().unwrap_or(self.preview.aspect)
+    }
+
+    /// 插件给这种卡片声明的宽高比，夹到和缩略图一样的范围。
+    fn tile_aspect(&self) -> Option<f32> {
+        let aspect = self.tile.as_ref()?.ui.aspect?;
+        Some(aspect.clamp(0.55, 2.4))
+    }
+
+    /// 带上插件画的画面。文件夹和折起来的一组由宿主画。
+    pub(super) fn with_tile(
+        mut self,
+        row: &FileRow,
+        uis: &PluginUis,
+        chosen: &Preferences,
+    ) -> Self {
+        if self.group.is_none() && !self.directory() {
+            self.tile = uis
+                .tile(row.asset_kind.as_deref(), chosen)
+                .map(|ui| TileFace {
+                    ui: ui.clone(),
+                    data: uis.asset(ui, row, None),
+                });
+        }
+        self
     }
 
     /// 没有缩略图，也不会是等着解码的图片或视频：版面里画成一条。
     pub(super) fn pictureless(&self) -> bool {
-        self.preview.slot.is_none()
+        self.tile.is_none()
+            && self.preview.slot.is_none()
             && [PHOTO, VIDEO]
                 .iter()
                 .all(|icon| icon.as_ptr() != self.type_icon.as_ptr())
@@ -551,6 +619,7 @@ fn placeholder(cell: &CardCell) -> CardView {
         type_icon: FILE,
         collected: None,
         group: None,
+        tile: None,
     };
     CardView {
         face: Arc::new(face),
@@ -684,15 +753,34 @@ fn tile_content(cell: &CardCell, mode: DisplayMode, item: CardItem, current: &Ca
         item.try_with(|card| card.face.preview.clone())
             .unwrap_or_default()
     };
-    let preview = preview_box(
-        look,
-        Some(geometry.preview_width),
-        geometry.preview_height,
-        24.0,
-        RadiusTier::Md,
-        &cell.key,
-    );
+    let preview = plugin_tile(cell, item, current).unwrap_or_else(|| {
+        preview_box(
+            look,
+            Some(geometry.preview_width),
+            geometry.preview_height,
+            24.0,
+            RadiusTier::Md,
+            &cell.key,
+        )
+    });
     widget(column).children((preview, body)).into_any()
+}
+
+/// 插件画的画面，占缩略图那一块。不归插件画、或者数据超出上限时没有。
+fn plugin_tile(cell: &CardCell, item: CardItem, current: &CardView) -> Option<AnyView> {
+    let face = current.face.tile.clone()?;
+    let latest = face.data;
+    plugin_ui::tile(
+        &face.ui,
+        move || {
+            item.try_with(|card| card.face.tile.as_ref().map(|tile| tile.data.clone()))
+                .flatten()
+                .unwrap_or_else(|| latest.clone())
+        },
+        cell.geometry.preview_width,
+        cell.geometry.preview_height,
+        view_key("file-tile", &cell.key),
+    )
 }
 
 /// 列表：56 方缩略图、标题和路径，后面是对齐的列（见 `files_view/columns.rs`）。

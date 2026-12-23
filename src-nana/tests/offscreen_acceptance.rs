@@ -20,7 +20,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const NANA_REVISION: &str = "d0376ce3b11d3d097983f12b0e4d9bc689ba6042";
+const NANA_REVISION: &str = "ab39440aa66dec3716ddd0e5e97cfa5f376ac780";
 const EVIDENCE_SCHEMA: &str = "momobako.nana.offscreen/v1";
 
 #[derive(Debug, Clone, Copy)]
