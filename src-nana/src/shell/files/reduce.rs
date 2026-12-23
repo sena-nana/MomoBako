@@ -32,6 +32,9 @@ impl FilesState {
             FilesMessage::SetSort(sort) => {
                 self.set_sort(ctx, sort);
             }
+            FilesMessage::RetryLibraryView => {
+                eprintln!("Nana 没有打开库类型视图，不用重读");
+            }
             FilesMessage::ActivateRow(path) => {
                 self.activate_row(ctx, &path, SelectionMode::Replace);
             }
@@ -251,6 +254,7 @@ fn by_library_view(
         FilesMessage::SetSort(sort) => {
             return model.library_views.set_sort(sort.clone()).then_some(None);
         }
+        FilesMessage::RetryLibraryView => LibraryViewMessage::Retry,
         FilesMessage::OpenPath(path)
             if model.library_views.opened().is_some() && *path == model.files.current_path =>
         {
@@ -457,7 +461,7 @@ pub(in crate::shell) fn reduce(
     if let Some(path) = preview_path {
         let file = model
             .files
-            .visible_rows(&context)
+            .listed_rows(&context)
             .into_iter()
             .find(|row| row.path == path && row.kind != "directory");
         if let Some(row) = file {

@@ -153,7 +153,9 @@ pub(super) fn toggle(filters: &mut SearchFilters, key: &str, value: &str) {
         return;
     };
     let values = &mut filters.facets[index].values;
-    match values.iter().position(|item| item == value) {
+    // 统计把大小写不同的归成一个取值，显示哪种写法会变，选没选中也不分大小写。
+    let same = |item: &String| item.to_lowercase() == value.to_lowercase();
+    match values.iter().position(same) {
         Some(position) => {
             values.remove(position);
             if values.is_empty() {

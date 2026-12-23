@@ -7,6 +7,7 @@
 //! 超出时，比较「带上这张、行变矮」和「不带这张、行变高」哪个离 [`HEIGHT`] 近，取近的，再把行高调到
 //! 正好排满。每个月的最后一行不拉伸。文件按时间倒序一页一页读回来，读到哪排到哪。
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use nana_ui::runtime::view::{
@@ -20,7 +21,7 @@ use nana_ui::runtime::{
 use nana_ui_core::{SpacingStep, TextWeight, VirtualAlignment};
 
 use super::super::ShellViewModel;
-use super::super::files::{FileContext, FileRow};
+use super::super::files::FileRow;
 use super::super::library_kind::{LibraryView, ViewLayout};
 use super::super::library_views::{ViewBody, first_key, words};
 use super::cards::{self, Cards};
@@ -85,7 +86,7 @@ struct Year {
     line: Line,
 }
 
-/// 上次排行用的输入，没变就不重排。
+/// 排行的输入。
 #[derive(Clone, Default, PartialEq)]
 struct Input {
     shots: Vec<Shot>,
@@ -96,32 +97,137 @@ struct Input {
     years: bool,
 }
 
+/// 排好的一份。
+#[derive(Default)]
+struct Packed {
+    lines: Vec<Line>,
+    years: Vec<Year>,
+    show_years: bool,
+}
+
+/// 上次排的结果和它的来历。几万张照片时每次写投影都重排太慢，行的版本没变就接着用。
+struct Layout {
+    version: u64,
+    /// 已经看过的 [`super::super::files::RowList::edits`] 条数。
+    seen: usize,
+    view: String,
+    input: Input,
+    packed: Arc<Packed>,
+}
+
+thread_local! {
+    static LAYOUT: RefCell<Option<Layout>> = const { RefCell::new(None) };
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct TimelineSignals {
-    input: Signal<Input>,
+    packed: Signal<Arc<Packed>>,
     lines: Signal<Vec<Line>>,
     years: Signal<Vec<Year>>,
+    show_years: Signal<bool>,
 }
 
 impl TimelineSignals {
     pub(super) fn new(model: &ShellViewModel) -> Self {
         let signals = Self {
-            input: signal(Input::default()),
+            packed: signal(Arc::default()),
             lines: signal(Vec::new()),
             years: signal(Vec::new()),
+            show_years: signal(false),
         };
         signals.write(model);
         signals
     }
 
     pub(super) fn write(&self, model: &ShellViewModel) {
-        let input = input(model);
-        if !self.input.try_set_if_changed(input.clone()) {
+        let packed = packed(model);
+        if self
+            .packed
+            .with_untracked(|current| Arc::ptr_eq(current, &packed))
+        {
             return;
         }
-        let lines = pack(&input);
-        self.years.try_set_if_changed(years(&lines));
-        self.lines.try_set_if_changed(lines);
+        self.show_years.try_set_if_changed(packed.show_years);
+        self.years.try_set_if_changed(packed.years.clone());
+        self.lines.try_set_if_changed(packed.lines.clone());
+        self.packed.set(packed);
+    }
+}
+
+/// 现在的排法。行没换过、改过的行不影响排法、宽度和每月总数也没变时直接用上次的。
+fn packed(model: &ShellViewModel) -> Arc<Packed> {
+    thread_local! {
+        static EMPTY: Arc<Packed> = Arc::default();
+    }
+    let Some(view) = model
+        .library_views
+        .view()
+        .filter(|view| view.layout == ViewLayout::Timeline && showing(model))
+    else {
+        return EMPTY.with(Arc::clone);
+    };
+    LAYOUT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(layout) = &mut *slot {
+            if layout.current(model, view) {
+                return layout.packed.clone();
+            }
+        }
+        let input = input(model, view);
+        let rows = &model.files.category_rows;
+        let packed = match slot.take() {
+            Some(layout) if layout.input == input => layout.packed,
+            _ => {
+                let lines = pack(&input);
+                Arc::new(Packed {
+                    years: years(&lines),
+                    lines,
+                    show_years: input.years,
+                })
+            }
+        };
+        *slot = Some(Layout {
+            version: rows.version(),
+            seen: rows.edits().len(),
+            view: view.id.clone(),
+            input,
+            packed: packed.clone(),
+        });
+        packed
+    })
+}
+
+impl Layout {
+    fn current(&mut self, model: &ShellViewModel, view: &LibraryView) -> bool {
+        let rows = &model.files.category_rows;
+        let (width, years) = measure(model);
+        let views = &model.library_views;
+        let same = self.version == rows.version()
+            && self.view == view.id
+            && self.input.width == width
+            && self.input.years == years
+            && self.input.missing == views.counts().1
+            && self.input.counts.len() == views.groups().len()
+            && self
+                .input
+                .counts
+                .iter()
+                .zip(views.groups())
+                .all(|((label, count), group)| *label == group.label && *count == group.count);
+        let edits = rows.edits();
+        let kept = same
+            && edits
+                .get(self.seen..)
+                .unwrap_or_default()
+                .iter()
+                .all(|&index| {
+                    rows.get(index).map(|row| shot(row, view)).as_ref()
+                        == self.input.shots.get(index)
+                });
+        if kept {
+            self.seen = edits.len();
+        }
+        kept
     }
 }
 
@@ -131,22 +237,20 @@ pub(super) fn showing(model: &ShellViewModel) -> bool {
         && !model.files.display_mode.is_list()
 }
 
-fn input(model: &ShellViewModel) -> Input {
-    let Some(view) = model
-        .library_views
-        .view()
-        .filter(|view| view.layout == ViewLayout::Timeline && showing(model))
-    else {
-        return Input::default();
-    };
-    let ctx = FileContext::from_model(model);
+/// 图片区的宽，和右边放不放年份列。
+fn measure(model: &ShellViewModel) -> (f32, bool) {
     let width = super::list_width(model);
     let years = width >= YEARS_MIN_LIST;
+    (if years { width - YEARS_WIDTH } else { width }, years)
+}
+
+fn input(model: &ShellViewModel, view: &LibraryView) -> Input {
+    let (width, years) = measure(model);
     Input {
         shots: model
             .files
-            .listed_rows(&ctx)
-            .into_iter()
+            .category_rows
+            .iter()
             .map(|row| shot(row, view))
             .collect(),
         counts: model
@@ -156,7 +260,7 @@ fn input(model: &ShellViewModel) -> Input {
             .map(|group| (group.label.clone(), group.count))
             .collect(),
         missing: model.library_views.counts().1,
-        width: if years { width - YEARS_WIDTH } else { width },
+        width,
         years,
     }
 }
@@ -312,8 +416,8 @@ fn line_height(line: &LineKey) -> f32 {
 pub(super) fn slots(model: &ShellViewModel) -> Vec<RowSlot> {
     let mut slots = Vec::new();
     let mut y = 0.0;
-    for line in pack(&input(model)) {
-        if let LineKey::Tiles { height, tiles } = &*line {
+    for line in &packed(model).lines {
+        if let LineKey::Tiles { height, tiles } = &**line {
             let mut x = 0.0;
             for tile in tiles {
                 let width = f32::from_bits(tile.width);
@@ -327,7 +431,7 @@ pub(super) fn slots(model: &ShellViewModel) -> Vec<RowSlot> {
                 x += width + GAP;
             }
         }
-        y += line_height(&line);
+        y += line_height(line);
     }
     slots
 }
@@ -479,7 +583,7 @@ pub(super) fn year_column(signals: TimelineSignals, handle: TimelineHandle) -> A
         layout.flex_grow = Some(0.0);
         layout.flex_shrink = Some(0.0);
     }))
-    .visible(move || signals.input.with(|input| input.years))
+    .visible(signals.show_years)
     .children((years,))
     .key("timeline-year-column")
     .into_any()

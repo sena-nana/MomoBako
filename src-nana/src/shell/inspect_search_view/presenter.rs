@@ -343,7 +343,7 @@ pub(crate) fn active_shortcuts(model: &ShellViewModel) -> Vec<SearchShortcut> {
         return Vec::new();
     }
     let context = FileContext::from_model(model);
-    let entries = model.files.visible_rows(&context);
+    let entries = model.files.listed_rows(&context);
     let mut matched: HashMap<&str, bool> = HashMap::new();
     shortcuts
         .iter()

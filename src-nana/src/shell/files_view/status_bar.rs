@@ -36,6 +36,8 @@ struct StatusView {
     /// 删除按钮上的字。
     delete_label: &'static str,
     clear: bool,
+    /// 库类型视图没读完整，可以再读一次。
+    retry: bool,
     /// 列窄，放不下带字的按钮，只画图标。
     compact: bool,
 }
@@ -66,6 +68,7 @@ impl StatusView {
             };
             return Self {
                 text,
+                retry: model.library_views.partial_error().is_some(),
                 ..Self::default()
             };
         }
@@ -89,6 +92,7 @@ impl StatusView {
                 (true, true) => "确认彻底删除？",
             },
             clear: true,
+            retry: false,
             compact: files
                 .list_width
                 .unwrap_or_else(|| estimated_list_width(model))
@@ -102,6 +106,16 @@ fn library_text(model: &ShellViewModel) -> Option<String> {
     let views = &model.library_views;
     let (body, view) = (views.body()?, views.view()?);
     let kind = views.kind_id();
+    if views.partial_error().is_some() {
+        let shown = model.files.category_rows.len();
+        let unread = shown < views.rows_total() && !matches!(body, ViewBody::Groups(_));
+        return Some(if unread {
+            let total = words::files(kind, views.rows_total());
+            format!("只读出 {shown} / {total}")
+        } else {
+            "没能更新，显示的是上次的内容".into()
+        });
+    }
     Some(match body {
         ViewBody::Loading | ViewBody::Failed(_) => String::new(),
         ViewBody::Groups(groups) => words::footer(view, kind, Some(groups.len()), views.counts()),
@@ -149,6 +163,14 @@ pub(super) fn status_bar(signals: StatusSignals) -> AnyView {
             .with_layout(|layout| tiers::min_height(layout, ButtonLook::QUIET.height)),
     )
     .children((
+        action(
+            view,
+            |_| "重试",
+            ROTATE,
+            "library-view-retry",
+            |view| view.retry.then_some(true),
+            |_| Some(FilesMessage::RetryLibraryView),
+        ),
         action(
             view,
             |_| "预览",

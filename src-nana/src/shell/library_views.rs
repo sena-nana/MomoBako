@@ -82,6 +82,8 @@ pub enum LibraryViewMessage {
     /// 从一组回到全部组。
     CloseGroup,
     PlayGroup(String),
+    /// 重读没读出来的内容。
+    Retry,
     Recognized {
         generation: u64,
         result: Result<FacetResponse, String>,
@@ -121,10 +123,17 @@ pub struct LibraryViewsState {
     kind_generation: u64,
     /// 视图内容的请求代次。
     generation: u64,
+    /// 播放请求的代次。后台重读内容不作废它，连点两组时后点的算数。
+    play_generation: u64,
     recognizing: bool,
     /// 还没有可以看的内容。
     loading: bool,
+    /// 上一次读取的错误。手上有内容时照样显示内容，错误写在状态条。
     error: String,
+    /// 没有内容可看，只能显示错误。
+    blocked: bool,
+    /// 在视图里批量改过文件信息，文件夹自己的行还是旧的。
+    directory_stale: bool,
     groups: Vec<EntryGroup>,
     /// 范围里的文件数，和没有分组字段的文件数。
     total: usize,
@@ -175,7 +184,7 @@ impl LibraryViewsState {
             return Some(ViewBody::Loading);
         }
         let view = self.view()?;
-        if !self.error.is_empty() {
+        if self.blocked {
             return Some(ViewBody::Failed(&self.error));
         }
         if self.loading {
@@ -189,6 +198,17 @@ impl LibraryViewsState {
             ViewLayout::Timeline => ViewBody::Timeline,
             ViewLayout::List => ViewBody::Files,
         })
+    }
+
+    /// 有内容可看，但上一次没读完整。
+    pub(super) fn partial_error(&self) -> Option<&str> {
+        (!self.blocked && self.view().is_some() && !self.error.is_empty())
+            .then_some(self.error.as_str())
+    }
+
+    /// 文件夹自己的行没有跟着批量编辑更新，回到「文件」时要重读。
+    pub(super) fn note_directory_stale(&mut self) {
+        self.directory_stale = true;
     }
 
     pub(super) fn opened(&self) -> Option<&EntryGroup> {
@@ -276,10 +296,11 @@ impl LibraryViewsState {
 
     /// 统计这个文件夹里有哪些扩展名和写明的类型。
     fn request_kind(&mut self) {
+        // 离开了文件夹也换代次，还在路上的统计回来时丢掉。
+        self.kind_generation += 1;
         let Some(place) = self.place.clone() else {
             return;
         };
-        self.kind_generation += 1;
         let request = FacetRequest {
             scope: EntryScope {
                 repo_id: place.repo_id,
@@ -305,6 +326,7 @@ impl LibraryViewsState {
         };
         self.generation += 1;
         self.error.clear();
+        self.loading |= std::mem::take(&mut self.blocked);
         if self.opened.is_none() && view.layout != ViewLayout::List {
             let (sort, _) = self.sorting().unwrap_or_default();
             let field = match sort.field {
@@ -370,6 +392,7 @@ impl LibraryViewsState {
             eprintln!("Nana 视图里没有这一组：{group_id}");
             return;
         };
+        let play = purpose == EntriesFor::Play;
         let request = ScopeEntriesRequest {
             scope: self.scope(),
             group: selection(view, group),
@@ -377,8 +400,13 @@ impl LibraryViewsState {
             offset: None,
             limit: matches!(purpose, EntriesFor::Tracks(_)).then_some(TRACKS),
         };
+        self.play_generation += u64::from(play);
         self.effects.push(LibraryViewEffect::Entries {
-            generation: self.generation,
+            generation: if play {
+                self.play_generation
+            } else {
+                self.generation
+            },
             purpose,
             request,
         });
@@ -392,6 +420,7 @@ impl LibraryViewsState {
         self.generation += 1;
         self.loading = false;
         self.error.clear();
+        self.blocked = false;
         self.groups.clear();
         self.total = 0;
         self.missing = 0;
@@ -482,6 +511,7 @@ pub(super) fn settle(model: &mut ShellViewModel) {
         }
         views.place = place;
         views.facets.clear();
+        views.directory_stale = false;
         views.recognizing = views.place.is_some();
         views.request_kind();
         if views.place.is_some() {
@@ -551,13 +581,23 @@ pub(super) fn refresh(model: &mut ShellViewModel) {
         return;
     }
     views.request_kind();
-    if views.view().is_some() && !views.recognizing {
-        views.request_content(shown);
-        if let Some(group_id) = views.selected.clone() {
-            views.request_tracks(&group_id);
-        }
+    if !views.recognizing {
+        reload(views, shown);
     }
 }
 
+/// 重读正在看的视图和选中的那一组。`shown` 是已经画着的行数。
+fn reload(views: &mut LibraryViewsState, shown: usize) {
+    if views.view().is_none() {
+        return;
+    }
+    views.request_content(shown);
+    if let Some(group_id) = views.selected.clone() {
+        views.request_tracks(&group_id);
+    }
+}
+
+#[cfg(test)]
+mod read_tests;
 #[cfg(test)]
 mod tests;

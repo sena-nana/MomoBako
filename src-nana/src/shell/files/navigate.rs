@@ -95,9 +95,9 @@ impl FilesState {
         }
         let previous = self.primary.clone();
         let paths = self
-            .visible_rows(ctx)
+            .listed_rows(ctx)
             .into_iter()
-            .map(|row| row.path)
+            .map(|row| row.path.clone())
             .collect::<Vec<_>>();
         if !previous.as_ref().is_some_and(|path| paths.contains(path)) {
             self.primary = paths.first().cloned();

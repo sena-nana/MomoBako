@@ -97,7 +97,7 @@ fn virtual_views_reject_mutations_and_choose_their_rows() {
     assert!(!state.can_import(&category));
     assert!(state.can_rename(&category));
     assert!(state.can_delete(&category));
-    state.category_rows = vec![row("picked", "picked", "file")];
+    state.category_rows = vec![row("picked", "picked", "file")].into();
     assert_eq!(
         state
             .visible_rows(&category)
@@ -307,7 +307,8 @@ fn shift_range_follows_the_folders_then_files_on_screen() {
         row("a.mp3", "a.mp3", "file"),
         row("albums", "albums", "directory"),
         row("b.mp3", "b.mp3", "file"),
-    ];
+    ]
+    .into();
     category.select_visible(&category_ctx(), "a.mp3", SelectionMode::Replace);
     category.select_visible(&category_ctx(), "b.mp3", SelectionMode::Range);
     assert_eq!(

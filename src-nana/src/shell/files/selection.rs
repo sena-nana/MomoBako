@@ -63,7 +63,7 @@ impl FilesState {
             eprintln!("Nana 文件变更进行中，不能选择条目");
             return None;
         }
-        if !self.visible_rows(ctx).iter().any(|row| row.path == path) {
+        if !self.listed_rows(ctx).iter().any(|row| row.path == path) {
             eprintln!("Nana 找不到要点选的文件：{path}");
             return None;
         }
@@ -71,7 +71,7 @@ impl FilesState {
         self.select_visible(ctx, path, mode);
         let primary = self.primary.clone()?;
         let row = self
-            .visible_rows(ctx)
+            .listed_rows(ctx)
             .into_iter()
             .find(|row| row.path == primary)?;
         let directory = row.kind == "directory";
@@ -79,7 +79,7 @@ impl FilesState {
             return None;
         }
         if !directory {
-            if let (Some(repo_id), Some(asset_id)) = (ctx.repo_id.clone(), row.asset_id) {
+            if let (Some(repo_id), Some(asset_id)) = (ctx.repo_id.clone(), row.asset_id.clone()) {
                 self.effects
                     .push(FilesEffect::LoadAsset { repo_id, asset_id });
             }
@@ -93,7 +93,7 @@ impl FilesState {
     pub(in crate::shell) fn open_row_message(&mut self, ctx: &FileContext, path: &str) {
         let trash_file = ctx.trash
             && self
-                .visible_rows(ctx)
+                .listed_rows(ctx)
                 .iter()
                 .any(|row| row.path == path && row.kind != "directory");
         if trash_file {
@@ -115,7 +115,7 @@ impl FilesState {
             return false;
         }
         let Some(row) = self
-            .visible_rows(ctx)
+            .listed_rows(ctx)
             .into_iter()
             .find(|row| row.path == path)
         else {
@@ -123,7 +123,8 @@ impl FilesState {
             return false;
         };
         if row.kind == "directory" && !ctx.is_virtual() {
-            return self.request_browse(ctx, &row.path);
+            let path = row.path.clone();
+            return self.request_browse(ctx, &path);
         }
         let kind = row.kind.clone();
         let asset_id = row.asset_id.clone();
@@ -146,7 +147,7 @@ impl FilesState {
         x: f32,
         y: f32,
     ) {
-        if self.visible_rows(ctx).iter().all(|row| row.path != path) {
+        if self.listed_rows(ctx).iter().all(|row| row.path != path) {
             eprintln!("Nana 找不到要打开菜单的文件：{path}");
             return;
         }
@@ -312,8 +313,7 @@ impl FilesState {
         path: &str,
         mode: SelectionMode,
     ) {
-        let rows = self.visible_rows(ctx);
-        if !rows.iter().any(|row| row.path == path) {
+        if !self.listed_rows(ctx).iter().any(|row| row.path == path) {
             return;
         }
         let previous_primary = self.primary.clone();
@@ -321,7 +321,7 @@ impl FilesState {
             SelectionMode::Replace => self.replace_selection(path),
             SelectionMode::Toggle => self.toggle_selection(path),
             SelectionMode::Range => {
-                let ordered = Self::screen_order(ctx, &rows);
+                let ordered = self.screen_order(ctx);
                 self.range_selection(&ordered, path);
             }
         }
@@ -361,36 +361,28 @@ impl FilesState {
     /// 普通目录和回收站：文件夹保持
     /// 原来的先后，整组排在文件前面。快照把两种穿插着给时，画面已经先画文件夹，Shift 也按这个顺序拉。
     /// 分类视图和智能文件夹不拆成两组，仍按列表本身的顺序。
-    fn screen_order(ctx: &FileContext, rows: &[FileRow]) -> Vec<FileRow> {
-        if ctx.is_virtual() {
-            return rows.to_vec();
+    fn screen_order(&self, ctx: &FileContext) -> Vec<String> {
+        let mut rows = self.listed_rows(ctx);
+        if !ctx.is_virtual() {
+            // 稳定排序，各组里的先后不变。
+            rows.sort_by_key(|row| row.kind != "directory");
         }
-        let mut directories = Vec::new();
-        let mut files = Vec::new();
-        for row in rows {
-            if row.kind == "directory" {
-                directories.push(row.clone());
-            } else {
-                files.push(row.clone());
-            }
-        }
-        directories.extend(files);
-        directories
+        rows.into_iter().map(|row| row.path.clone()).collect()
     }
 
     /// 没有锚点时范围选择退回替换，避免从列表头意外拉出一段。
     ///
-    /// `rows` 必须已经是画面顺序（[`Self::select_visible`] 里的 [`screen_order`]）。
-    pub(in crate::shell) fn range_selection(&mut self, rows: &[FileRow], path: &str) {
+    /// `paths` 必须已经是画面顺序（[`Self::select_visible`] 里的 [`screen_order`]）。
+    pub(in crate::shell) fn range_selection(&mut self, paths: &[String], path: &str) {
         let Some(anchor) = self.anchor.clone() else {
             self.replace_selection(path);
             return;
         };
-        let Some(anchor_index) = rows.iter().position(|row| row.path == anchor) else {
+        let Some(anchor_index) = paths.iter().position(|item| *item == anchor) else {
             self.replace_selection(path);
             return;
         };
-        let Some(index) = rows.iter().position(|row| row.path == path) else {
+        let Some(index) = paths.iter().position(|item| item == path) else {
             return;
         };
         let (start, end) = if anchor_index <= index {
@@ -398,10 +390,7 @@ impl FilesState {
         } else {
             (index, anchor_index)
         };
-        self.selected = rows[start..=end]
-            .iter()
-            .map(|row| row.path.clone())
-            .collect();
+        self.selected = paths[start..=end].to_vec();
         self.primary = Some(path.to_string());
     }
 

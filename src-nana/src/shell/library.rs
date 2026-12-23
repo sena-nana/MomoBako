@@ -216,7 +216,7 @@ impl ShellViewModel {
         if showing {
             self.files.carry_thumbnails(&mut incoming);
         }
-        self.files.category_rows = incoming;
+        self.files.category_rows = incoming.into();
         self.files.note_listed_rows_changed();
     }
 

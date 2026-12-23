@@ -27,7 +27,39 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
         }),
         ("library-album-open", albums_scene(Some("夜航"))),
         ("library-timeline", timeline_scene()),
+        ("library-failed", failed_scene(albums_scene(None), true)),
+        ("library-partial", failed_scene(timeline_scene(), false)),
     ]
+}
+
+/// 读取失败：`blank` 时一点内容都没有，否则是后台重读失败、原来的内容还在。
+fn failed_scene(mut model: ShellViewModel, blank: bool) -> ShellViewModel {
+    if blank {
+        model.reduce(ShellMessage::LibraryView(LibraryViewMessage::OpenGroup {
+            group_id: "夜航".into(),
+            select_all: false,
+        }));
+    } else {
+        crate::shell::library_views::refresh(&mut model);
+    }
+    for effect in model.library_views.take_effects() {
+        if let LibraryViewEffect::Entries {
+            generation,
+            purpose,
+            ..
+        } = effect
+        {
+            model.reduce(ShellMessage::LibraryView(
+                LibraryViewMessage::EntriesLoaded {
+                    generation,
+                    purpose,
+                    result: Err("资源库正在被别的程序使用".into()),
+                },
+            ));
+        }
+    }
+    model.library_views.take_effects();
+    model
 }
 
 /// 选中第一张专辑；`open` 有值时打开那一张。

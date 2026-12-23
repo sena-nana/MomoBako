@@ -41,6 +41,7 @@ mod navigate;
 mod operation;
 mod reduce;
 pub(super) mod rename_batch;
+mod row_list;
 mod selection;
 mod sort;
 mod thumbnail;
@@ -66,6 +67,7 @@ pub(super) use operation::{FileOperation, ReadProgress};
 pub use reduce::FilesLayer;
 pub(super) use reduce::{note_detail, note_saved, reduce};
 pub use rename_batch::{RenameMessage, RenameOutcome};
+pub(super) use row_list::RowList;
 pub use sort::{FileSort, SortField};
 
 /// 列表行。合并键是 `kind:path`，避免同名文件和文件夹互相覆盖。
@@ -504,6 +506,8 @@ pub enum FilesMessage {
     SetDisplayMode(DisplayMode),
     /// 换文件列表的排序。
     SetSort(FileSort),
+    /// 重读库类型视图没读出来的内容。
+    RetryLibraryView,
     /// 单击一行。选择方式按点下去时的修饰键：Shift 范围、Ctrl / Meta 切换，否则替换。
     ActivateRow(String),
     /// 键盘移动选择，移到的那一行露出来并聚焦。
@@ -643,7 +647,7 @@ pub struct FilesState {
     pub(super) rows: Vec<FileRow>,
     pub(super) virtual_rows: Vec<FileRow>,
     /// 分类视图正在显示的素材。从仓库摘要筛出来，当前目录的 `rows` 留着，回到「全部」不用再读。
-    pub(super) category_rows: Vec<FileRow>,
+    pub(super) category_rows: RowList,
     /// 库类型视图开着时，`category_rows` 是它的行，见 `files/library_rows.rs`。
     pub(super) library_rows: LibraryRows,
     pub(super) current_path: String,

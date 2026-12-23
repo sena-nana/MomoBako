@@ -15,7 +15,7 @@ use std::sync::Arc;
 use nana_ui::runtime::view::{Signal, StoreList, StorePath, signal, store};
 
 use super::super::ShellViewModel;
-use super::super::files::{DisplayMode, FileContext, FileRow, FilesState, SortField};
+use super::super::files::{DisplayMode, FileContext, FileRow, FilesState, LibraryRows, SortField};
 use super::super::library_fields::library_fields;
 use super::cards::{CardFace, CardView, Cards, card_key};
 use super::columns::{self, HeaderLook};
@@ -47,6 +47,51 @@ struct BoardCache {
     faces: HashMap<Arc<str>, (u64, Arc<CardFace>)>,
     cards: Vec<CardView>,
     packed: [Option<PackInput>; 2],
+    /// 上次整份投影时列表的样子，没变就只改变了的卡片。
+    listing: Option<Listing>,
+    /// 已经看过的 [`RowList::edits`] 条数。
+    seen: usize,
+    selected: Vec<String>,
+    primary: Option<String>,
+    fields: Vec<String>,
+    columns: Arc<[SortField]>,
+    presence: GroupPresence,
+}
+
+/// 决定每张卡片和排法的东西，选择和 [`RowList::edits`] 除外。只有带版本的行才有。
+#[derive(PartialEq)]
+struct Listing {
+    version: u64,
+    mode: DisplayMode,
+    width: u32,
+    timeline: bool,
+    drop_folder: Option<String>,
+    plugins: u64,
+}
+
+impl Listing {
+    fn of(model: &ShellViewModel, ctx: &FileContext, drop_folder: Option<&str>) -> Option<Self> {
+        let files = &model.files;
+        let versioned = ctx.category_virtual || files.library_rows == LibraryRows::Files;
+        let mut plugins = DefaultHasher::new();
+        for plugin in &model.admin.plugins {
+            (
+                &plugin.plugin_id,
+                &plugin.version,
+                &plugin.status,
+                plugin.enabled,
+            )
+                .hash(&mut plugins);
+        }
+        versioned.then(|| Self {
+            version: files.category_rows.version(),
+            mode: files.display_mode,
+            width: super::list_width(model).to_bits(),
+            timeline: super::timeline::showing(model),
+            drop_folder: drop_folder.map(str::to_string),
+            plugins: plugins.finish(),
+        })
+    }
 }
 
 /// 排行用到的输入：每张卡片的键、宽高比和小字行数，加上展示方式和列表宽。
@@ -94,14 +139,19 @@ impl BoardSignals {
 
     fn project(&self, model: &ShellViewModel, cache: &mut BoardCache) -> GroupPresence {
         let ctx = FileContext::from_model(model);
-        let rows = model.files.listed_rows(&ctx);
-        let picked = picked_paths(&model.files);
         // 条目拖动的放下目标由这里画；系统文件拖到目录卡片上时，悬停样子由 NanaUI 画在那张卡片上。
         let drop_folder = model
             .input
             .internal_active
             .then(|| model.input.hover_folder.as_deref())
             .flatten();
+        let listing = Listing::of(model, &ctx, drop_folder);
+        if listing.is_some() && listing == cache.listing && self.patch(model, cache) {
+            self.write_header(model, &ctx, cache);
+            return cache.presence;
+        }
+        let rows = model.files.listed_rows(&ctx);
+        let picked = picked_paths(&model.files);
         // ASMR 资源库插件开着时，ASMR 文件的卡片多一行摘要；它跟着元数据变，算进卡片指纹。
         let asmr = super::super::inspect_library::asmr_enabled(&model.admin.plugins);
         // 列表模式多出资源库类型声明的列；别的展示方式不画字段，不用算。
@@ -115,11 +165,7 @@ impl BoardSignals {
         let cards = rows
             .iter()
             .map(|row| {
-                let library = if asmr {
-                    super::super::inspect_library::file_summary(row)
-                } else {
-                    String::new()
-                };
+                let library = library_line(row, asmr);
                 let print = fingerprint(row, &library, &fields);
                 let key = row.key();
                 let face = match cache.faces.get(key.as_str()) {
@@ -169,12 +215,14 @@ impl BoardSignals {
         } else {
             Arc::default()
         };
-        self.header.try_set_if_changed(HeaderLook::of(
-            model,
-            &ctx,
-            mode.is_list() && (presence.directories || presence.files),
-            columns.clone(),
-        ));
+        cache.listing = listing;
+        cache.seen = model.files.category_rows.edits().len();
+        cache.selected.clone_from(&model.files.selected);
+        cache.primary.clone_from(&model.files.primary);
+        cache.fields = fields;
+        cache.columns = columns.clone();
+        cache.presence = presence;
+        self.write_header(model, &ctx, cache);
         for (index, faces) in [directories, files].into_iter().enumerate() {
             let input = PackInput {
                 cards: faces
@@ -196,6 +244,64 @@ impl BoardSignals {
         presence
     }
 
+    fn write_header(&self, model: &ShellViewModel, ctx: &FileContext, cache: &BoardCache) {
+        let presence = cache.presence;
+        self.header.try_set_if_changed(HeaderLook::of(
+            model,
+            ctx,
+            model.files.display_mode.is_list() && (presence.directories || presence.files),
+            cache.columns.clone(),
+        ));
+    }
+
+    /// 列表没换，只改动过的行和选择变了的卡片。几万行时单击、缩略图写回都走这里。
+    /// 有卡片的高度会跟着变时返回 `false`，由整份投影重新排。
+    fn patch(&self, model: &ShellViewModel, cache: &mut BoardCache) -> bool {
+        let files = &model.files;
+        let picked = picked_paths(files);
+        let keyed = self.cards.keyed(card_key as fn(&CardView) -> Arc<str>);
+        let asmr = super::super::inspect_library::asmr_enabled(&model.admin.plugins);
+        let timeline = super::timeline::showing(model);
+        let edits = files.category_rows.edits();
+        for &index in edits.get(cache.seen..).unwrap_or_default() {
+            let (Some(row), Some(old)) = (files.category_rows.get(index), cache.cards.get(index))
+            else {
+                return false;
+            };
+            let library = library_line(row, asmr);
+            let print = fingerprint(row, &library, &cache.fields);
+            let face = Arc::new(
+                CardFace::of(row)
+                    .with_library(library)
+                    .with_fields(row, &cache.fields),
+            );
+            let height = |face: &CardFace| (face.aspect().to_bits(), face.body_lines());
+            if !timeline && height(&face) != height(&old.face) {
+                return false;
+            }
+            let card = CardView {
+                face: face.clone(),
+                ..old.clone()
+            };
+            keyed.at(&card.face.key).set(card.clone());
+            cache.cards[index] = card;
+            cache.faces.insert(face.key.clone(), (print, face));
+        }
+        cache.seen = edits.len();
+        if cache.selected != files.selected || cache.primary != files.primary {
+            for card in &mut cache.cards {
+                let selected = picked.contains(&*card.face.path);
+                if card.selected != selected {
+                    card.selected = selected;
+                    keyed.at(&card.face.key).set(card.clone());
+                }
+            }
+            cache.selected.clone_from(&files.selected);
+            cache.primary.clone_from(&files.primary);
+        }
+        true
+    }
+
     /// 写卡片仓：键的顺序没变时只写变了的那几张；增删或换序时整体写一次。
     fn write_cards(&self, cache: &mut BoardCache, cards: Vec<CardView>) {
         let same_keys = cache.cards.len() == cards.len()
@@ -215,6 +321,15 @@ impl BoardSignals {
             self.cards.set(cards.clone());
         }
         cache.cards = cards;
+    }
+}
+
+/// ASMR 文件的卡片多出的一行摘要，别的是空的。
+fn library_line(row: &FileRow, asmr: bool) -> String {
+    if asmr {
+        super::super::inspect_library::file_summary(row)
+    } else {
+        String::new()
     }
 }
 

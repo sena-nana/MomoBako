@@ -28,7 +28,9 @@ impl FilesState {
     }
 
     pub(in crate::shell) fn clear_library_rows(&mut self) {
-        self.category_rows.clear();
+        if !self.category_rows.is_empty() {
+            self.category_rows.clear();
+        }
     }
 
     /// 换上视图读回来的行，或者接在后面。已经能画的缩略图接着用。
@@ -37,7 +39,7 @@ impl FilesState {
         if append {
             self.category_rows.append(&mut rows);
         } else {
-            self.category_rows = rows;
+            self.category_rows = rows.into();
         }
         self.prune_decode_requests();
     }

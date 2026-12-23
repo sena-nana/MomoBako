@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Instant;
 
-use nana_ui::icons_tabler::{ALERT_CIRCLE, LOADER_2};
+use nana_ui::icons_tabler::{ALERT_CIRCLE, LOADER_2, ROTATE};
 use nana_ui::runtime::view::{
     AnyView, IntoView, NodeRef, Signal, callout, dynamic, fields, node_ref, signal, widget,
 };
@@ -87,6 +87,8 @@ enum ListFrame {
         label: String,
         error: bool,
         spinner: bool,
+        /// 能就地重试：库类型视图的读取失败。
+        retry: bool,
     },
     /// 分组列表。`scroll` 是列表滚动区的键，带上显示内容的身份。
     List { scroll: String },
@@ -157,6 +159,7 @@ fn frame(model: &ShellViewModel) -> ListFrame {
             label: "正在读取目录".into(),
             error: false,
             spinner: true,
+            retry: false,
         };
     }
     if !smart && !files.error.is_empty() {
@@ -164,6 +167,7 @@ fn frame(model: &ShellViewModel) -> ListFrame {
             label: files.error.clone(),
             error: true,
             spinner: false,
+            retry: false,
         };
     }
     if !smart && files.loading {
@@ -171,6 +175,7 @@ fn frame(model: &ShellViewModel) -> ListFrame {
             label: "正在读取目录".into(),
             error: false,
             spinner: true,
+            retry: false,
         };
     }
     if !smart && files.mutating {
@@ -178,6 +183,7 @@ fn frame(model: &ShellViewModel) -> ListFrame {
             label: "正在处理文件".into(),
             error: false,
             spinner: true,
+            retry: false,
         };
     }
     let scroll = list_scroll_key(model);
@@ -186,11 +192,13 @@ fn frame(model: &ShellViewModel) -> ListFrame {
             label: "正在读取".into(),
             error: false,
             spinner: true,
+            retry: false,
         },
         Some(ViewBody::Failed(error)) => ListFrame::State {
             label: error.to_string(),
             error: true,
             spinner: false,
+            retry: true,
         },
         Some(ViewBody::Groups(_)) => ListFrame::Groups { scroll },
         Some(ViewBody::Timeline) if timeline::showing(model) => ListFrame::Timeline { scroll },
@@ -254,7 +262,8 @@ pub(super) fn body(signals: ListSignals, hot: HotSignals) -> AnyView {
             label,
             error,
             spinner,
-        } => state_box(label.clone(), *error, *spinner),
+            retry,
+        } => state_box(label.clone(), *error, *spinner, *retry),
         ListFrame::List { scroll } => list(scroll, signals, hot),
         ListFrame::Groups { scroll } => {
             let node = node_ref();
@@ -278,12 +287,25 @@ pub(super) fn body(signals: ListSignals, hot: HotSignals) -> AnyView {
 
 /// 状态框：圆角小框，白底发丝边。左右各留列表内边距那么宽的边距撑满列表宽，不随文字收窄。
 /// 出错时换成危险色调的 NanaUI 提示条，边距不变。
-fn state_box(label: String, error: bool, spinner: bool) -> AnyView {
+fn state_box(label: String, error: bool, spinner: bool, retry: bool) -> AnyView {
     if error {
-        return widget(state_margin(Stack::column(0.0).width(LengthSpec::Fill)))
-            .children((callout(ALERT_CIRCLE, StatusTone::Danger, label),))
-            .key("file-error")
-            .into_any();
+        let again = retry.then(|| {
+            let look = style::ButtonLook {
+                background: Some(SemanticColorRole::Background),
+                ..style::ButtonLook::TOOLBAR
+            };
+            widget(style::styled_button("重试", Some(ROTATE), look))
+                .key("library-view-retry")
+                .on_cx(|_, _: &Activate, cx| {
+                    cx.dispatch_program_all(file_message(FilesMessage::RetryLibraryView));
+                })
+        });
+        return widget(state_margin(
+            style::column(SpacingStep::Lg).width(LengthSpec::Fill),
+        ))
+        .children((callout(ALERT_CIRCLE, StatusTone::Danger, label), again))
+        .key("file-error")
+        .into_any();
     }
     let frame = state_margin(Hairline::hairline(
         crate::theme_map::tiers::pad_xy(

@@ -63,6 +63,13 @@ pub(in super::super) fn ensure_repository_schema(
     connection: &Connection,
     create: bool,
 ) -> Result<bool, DatabaseOpenError> {
+    // 空库不归这里建时先认出来：几个线程同时给空文件换日志模式会互相锁住。
+    if !create
+        && repository_schema_version(connection)? == 0
+        && !sqlite_table_exists(connection, "assets")?
+    {
+        return Err(DatabaseOpenError::Empty);
+    }
     configure_repository_connection(connection)?;
     if !repository_schema_needs_migration(connection)? {
         return Ok(false);
@@ -70,9 +77,6 @@ pub(in super::super) fn ensure_repository_schema(
     let version = repository_schema_version(connection)?;
     // 早期的库没有记版本号，读出来也是 0；有没有内容要看素材表在不在。
     if version == 0 && !sqlite_table_exists(connection, "assets")? {
-        if !create {
-            return Err(DatabaseOpenError::Empty);
-        }
         return Ok(upgrade_in_transaction(connection)?);
     }
     let failed = |step: &str, error: String| {

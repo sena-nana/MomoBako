@@ -124,6 +124,9 @@ fn facets_follow_the_library_kind_and_reload_after_a_toggle() {
     pick(&mut model, "artist", "林间");
     pick(&mut model, "artist", "北纬");
     assert!(model.inspect.filters.facets.is_empty(), "不留空条件");
+    pick(&mut model, "artist", "Mori");
+    pick(&mut model, "artist", "MORI");
+    assert!(model.inspect.filters.facets.is_empty(), "取消时不分大小写");
 }
 
 /// 过期的结果丢掉；失败写明原因、能重试，上一份结果还在。

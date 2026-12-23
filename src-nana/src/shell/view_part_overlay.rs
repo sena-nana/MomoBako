@@ -195,7 +195,7 @@ fn entry_menu_structure(model: &ShellViewModel) -> String {
     let ctx = super::files::FileContext::from_model(model);
     let present = model
         .files
-        .visible_rows(&ctx)
+        .listed_rows(&ctx)
         .iter()
         .any(|row| row.path == menu.path);
     format!("{}@{},{}:{present}", menu.path, menu.x, menu.y)

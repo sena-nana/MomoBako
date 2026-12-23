@@ -58,10 +58,10 @@ impl EntryMenuView {
         let ctx = FileContext::from_model(model);
         let row = model
             .files
-            .visible_rows(&ctx)
+            .listed_rows(&ctx)
             .into_iter()
             .find(|row| row.path == menu.path)?;
-        let mut entries = menu_entries(model, &row);
+        let mut entries = menu_entries(model, row);
         let pending = model.files.menu_pending.as_deref();
         for entry in &mut entries {
             entry.pending = entry.confirm_label.is_some() && pending == Some(entry.id.as_str());
@@ -94,10 +94,10 @@ pub(crate) fn open_and_reveal_targets(
     let ctx = FileContext::from_model(model);
     let row = model
         .files
-        .visible_rows(&ctx)
+        .listed_rows(&ctx)
         .into_iter()
         .find(|row| row.path == path)?;
-    let entries = menu_entries(model, &row);
+    let entries = menu_entries(model, row);
     let absolute = |id: &str| {
         entries
             .iter()

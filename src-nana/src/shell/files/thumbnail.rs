@@ -99,14 +99,12 @@ impl FilesState {
     /// 宿主卸掉了这些缩略图的纹理：对应的行回到类型图标，再挂出来时重新解码。返回有没有行变了。
     pub(crate) fn note_thumbnails_released(&mut self, paths: &[String]) -> bool {
         let released: HashSet<&str> = paths.iter().map(String::as_str).collect();
-        let mut changed = false;
-        for row in self.each_listed_row_mut() {
-            if row.texture_ready && thumbnail_file(row).is_some_and(|path| released.contains(path))
-            {
-                row.texture_ready = false;
-                changed = true;
-            }
-        }
+        let mut changed = self.edit_listed_rows(
+            |row| {
+                row.texture_ready && thumbnail_file(row).is_some_and(|path| released.contains(path))
+            },
+            |row| row.texture_ready = false,
+        ) > 0;
         for path in paths {
             if let Some(ready) = self.search_covers.get_mut(path) {
                 changed |= std::mem::take(ready);
@@ -154,13 +152,14 @@ impl FilesState {
                 );
                 continue;
             }
-            for row in self.each_listed_row_mut() {
-                if row.thumbnail_path.as_deref() == Some(frame.path.as_str()) {
+            self.edit_listed_rows(
+                |row| row.thumbnail_path.as_deref() == Some(frame.path.as_str()),
+                |row| {
                     row.pixel_width = frame.natural_width;
                     row.pixel_height = frame.natural_height;
                     row.texture_ready = true;
-                }
-            }
+                },
+            );
             if let Some(ready) = self.search_covers.get_mut(&frame.path) {
                 *ready = true;
             }
@@ -219,14 +218,11 @@ impl FilesState {
         thumbnail_path: Option<String>,
         custom: bool,
     ) {
-        let mut found = false;
-        for row in self.each_listed_row_mut() {
-            if row.path == path {
-                apply_thumbnail(row, thumbnail_path.clone(), custom);
-                found = true;
-            }
-        }
-        if !found {
+        let edited = self.edit_listed_rows(
+            |row| row.path == path,
+            |row| apply_thumbnail(row, thumbnail_path.clone(), custom),
+        );
+        if edited == 0 {
             eprintln!("Nana 缩略图写回时找不到条目：{path}");
             return;
         }
@@ -306,12 +302,23 @@ impl FilesState {
             .chain(self.category_rows.iter())
     }
 
-    /// [`Self::each_listed_row`] 的可变借用。纹理写回要三份一起改，卡片才跟着换。
-    fn each_listed_row_mut(&mut self) -> impl Iterator<Item = &mut FileRow> {
-        self.rows
+    /// 改三份列表里符合的行，返回改了几行。纹理和封面写回要三份一起改，卡片才跟着换。
+    pub(super) fn edit_listed_rows(
+        &mut self,
+        matches: impl Fn(&FileRow) -> bool,
+        mut edit: impl FnMut(&mut FileRow),
+    ) -> usize {
+        let mut edited = 0;
+        for row in self
+            .rows
             .iter_mut()
             .chain(self.virtual_rows.iter_mut())
-            .chain(self.category_rows.iter_mut())
+            .filter(|row| matches(row))
+        {
+            edit(row);
+            edited += 1;
+        }
+        edited + self.category_rows.edit_where(matches, edit)
     }
 }
 

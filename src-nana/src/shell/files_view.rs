@@ -88,7 +88,7 @@ pub(super) fn entry_menu_card_key(model: &ShellViewModel) -> Option<String> {
     let ctx = super::files::FileContext::from_model(model);
     let row = model
         .files
-        .visible_rows(&ctx)
+        .listed_rows(&ctx)
         .into_iter()
         .find(|row| &row.path == path)?;
     Some(cards::view_key("file-row", &row.key()))

@@ -28,6 +28,10 @@ pub(in crate::shell) fn reduce(
         LibraryViewMessage::PlayGroup(group_id) => model
             .library_views
             .request_group(&group_id, EntriesFor::Play),
+        LibraryViewMessage::Retry => {
+            let shown = model.files.category_rows.len();
+            reload(&mut model.library_views, shown);
+        }
         LibraryViewMessage::Recognized { generation, result } => {
             recognized(model, generation, result)
         }
@@ -57,6 +61,7 @@ fn select_view(model: &mut ShellViewModel, view: Option<String>) {
         eprintln!("Nana 这个文件夹没有视图：{view:?}");
         return;
     }
+    let stale = view.is_none() && std::mem::take(&mut views.directory_stale);
     views.active = view;
     views.sort = None;
     views.clear_content();
@@ -64,6 +69,11 @@ fn select_view(model: &mut ShellViewModel, view: Option<String>) {
     views.request_content(0);
     model.files.clear_library_rows();
     model.files.clear_selection();
+    if stale {
+        let ctx = FileContext::from_model(model);
+        let path = model.files.current_path.clone();
+        model.files.request_browse(&ctx, &path);
+    }
 }
 
 fn open_group(model: &mut ShellViewModel, group_id: &str, select_all: bool) {
@@ -80,6 +90,7 @@ fn open_group(model: &mut ShellViewModel, group_id: &str, select_all: bool) {
     views.selected = Some(group.group_id.clone());
     views.opened = Some(group);
     views.select_all = select_all;
+    views.blocked = false;
     views.loading = true;
     views.request_content(0);
     model.files.clear_library_rows();
@@ -94,6 +105,7 @@ fn close_group(model: &mut ShellViewModel) {
     }
     views.select_all = false;
     views.loading = false;
+    views.blocked = false;
     views.request_content(0);
     if let Some(group_id) = views.selected.clone() {
         views.request_tracks(&group_id);
@@ -166,12 +178,18 @@ fn entries_loaded(
     result: Result<FileBrowserSnapshot, String>,
 ) -> Option<ShellMessage> {
     let views = &mut model.library_views;
-    if generation != views.generation {
+    let current = if purpose == EntriesFor::Play {
+        views.play_generation
+    } else {
+        views.generation
+    };
+    if generation != current {
         return None;
     }
     let snapshot = match (result, &purpose) {
         (Ok(snapshot), _) => snapshot,
-        (Err(error), EntriesFor::Rows { append: false }) => {
+        (Err(error), EntriesFor::Rows { .. }) => {
+            views.select_all = false;
             failed(views, "文件", error);
             return None;
         }
@@ -193,7 +211,14 @@ fn entries_loaded(
         .collect::<Vec<_>>();
     match purpose {
         EntriesFor::Tracks(group_id) => {
-            views.tracks = Tracks { group_id, rows };
+            // 连着选两组时，先选的那组可能后回来。
+            if views.selected.as_ref() == Some(&group_id) {
+                views.tracks = Tracks { group_id, rows };
+            }
+            None
+        }
+        EntriesFor::Play if model.workspace.active_repo_id.as_ref() != Some(&snapshot.repo_id) => {
+            eprintln!("Nana 要播放的文件读回来时已经换了资源库，不播放");
             None
         }
         EntriesFor::Play => Some(ShellMessage::Player(PlayerMessage::PlayFiles {
@@ -202,6 +227,11 @@ fn entries_loaded(
         })),
         EntriesFor::Rows { append } => {
             let read = rows.len();
+            // 打开着的一组改了名或者删光了，回到全部组。
+            if views.opened.is_some() && snapshot.total_entries == 0 {
+                close_group(model);
+                return None;
+            }
             views.loading = false;
             views.rows_total = snapshot.total_entries;
             model.files.replace_library_rows(rows, append);
@@ -222,9 +252,10 @@ fn entries_loaded(
     }
 }
 
+/// 手上有内容时留着，只记下错误；第一次就没读出来才换成错误画面。
 fn failed(views: &mut LibraryViewsState, what: &str, error: String) {
     eprintln!("Nana 读取视图的{what}失败：{error}");
-    views.loading = false;
+    views.blocked |= std::mem::take(&mut views.loading);
     views.error = error;
 }
 
