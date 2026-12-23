@@ -5,6 +5,9 @@
 use std::cmp::Ordering;
 
 use super::*;
+use crate::services::repository::progress::{
+    load_all, overlay_progress, related_metadata_keys, RESTARTED,
+};
 
 /// 能排的字段。
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -161,26 +164,40 @@ pub(super) struct MetadataValues {
 }
 
 impl MetadataValues {
+    /// 读出每个素材这个键的值，算法和列表里显示的一样：备注顶评论、叠上进度。
     fn load(connection: &Connection, repo_id: &str, key: &str) -> Result<Self, rusqlite::Error> {
-        let mut statement = connection.prepare(
+        let related = related_metadata_keys(key);
+        let marks = vec!["?"; related.len() + 1].join(", ");
+        let mut statement = connection.prepare(&format!(
             r#"
-            SELECT assets.path, assets.asset_id, metadata.value_json
+            SELECT assets.path, assets.asset_id, metadata.key, metadata.value_json
             FROM metadata
             JOIN assets ON assets.asset_id = metadata.asset_id
-            WHERE assets.repo_id = ?1 AND metadata.key = ?2
-            "#,
-        )?;
-        let rows = statement.query_map(params![repo_id, key], |row| {
-            let value = parse_json_column(&row.get::<_, String>(2)?)?;
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, value))
-        })?;
+            WHERE assets.repo_id = ? AND metadata.key IN ({marks})
+            "#
+        ))?;
+        let wanted = [repo_id, key].into_iter().chain(related.iter().copied());
+        let mut rows = statement.query(rusqlite::params_from_iter(wanted))?;
+        let mut assets = HashMap::<String, (String, BTreeMap<String, serde_json::Value>)>::new();
+        while let Some(row) = rows.next()? {
+            let value = parse_json_column(&row.get::<_, String>(3)?)?;
+            assets
+                .entry(row.get(1)?)
+                .or_insert((row.get(0)?, BTreeMap::new()))
+                .1
+                .insert(row.get(2)?, value);
+        }
+        let progress = load_all(connection, repo_id)?;
         let mut values = Self::default();
         if key == "lastOpenedAt" || key == "progressPercent" {
             values.load_progress(connection, repo_id, key)?;
         }
-        for row in rows {
-            let (path, asset_id, value) = row?;
-            if let Some(value) = MetadataValue::of(&value) {
+        for (asset_id, (path, mut metadata)) in assets {
+            normalize_loaded_metadata(&mut metadata);
+            if let Some(progress) = progress.get(&asset_id) {
+                overlay_progress(&mut metadata, progress);
+            }
+            if let Some(value) = metadata.get(key).and_then(MetadataValue::of) {
                 values.by_path.insert(path, value.clone());
                 values.by_asset.insert(asset_id, value);
             }
@@ -202,10 +219,10 @@ impl MetadataValues {
             SELECT assets.path, assets.asset_id, progress.percent, progress.last_opened_at
             FROM asset_progress progress
             JOIN assets ON assets.asset_id = progress.asset_id
-            WHERE assets.repo_id = ?1
+            WHERE assets.repo_id = ?1 AND progress.status != ?2
             "#,
         )?;
-        let mut rows = statement.query([repo_id])?;
+        let mut rows = statement.query([repo_id, RESTARTED])?;
         while let Some(row) = rows.next()? {
             let value = if key == "progressPercent" {
                 serde_json::json!(row.get::<_, f64>(2)?)

@@ -1,6 +1,7 @@
 //! Shared formatting, time, and error helpers for repository services.
 
 use super::*;
+use rusqlite::config::DbConfig;
 
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 
@@ -104,6 +105,7 @@ pub(super) fn is_database_locked_error(error: &rusqlite::Error) -> bool {
     ) || is_database_locked_error_message(&error.to_string())
 }
 
+#[cfg(test)]
 pub(super) fn is_database_locked_error_message(error: &str) -> bool {
     let normalized = error.to_ascii_lowercase();
     normalized.contains("database is locked")
@@ -120,9 +122,34 @@ pub(super) fn open_registry_connection(registry_path: &Path) -> Result<Connectio
 pub(super) fn open_repository_database_connection(
     database_path: &Path,
 ) -> Result<Connection, String> {
-    let connection = Connection::open(database_path).map_err(db_error)?;
-    ensure_repository_schema_current(&connection)?;
-    Ok(connection)
+    // 等正在进行的重建做完，不然会打开一个只建了一半、失败后还会被删掉的库。
+    let lock = storage_lock(database_path);
+    let _shared = lock.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    open_repository_database(database_path, true)
+        .map(|(connection, _)| connection)
+        .map_err(String::from)
+}
+
+/// 打开资源库数据库，结构旧的先升级。第二项是这次是不是从空库建起来的；错误保留 SQLite 的错误码。
+///
+/// `create` 为假时不往空库里建表，返回 [`DatabaseOpenError::Empty`]。
+pub(super) fn open_repository_database(
+    database_path: &Path,
+    create: bool,
+) -> Result<(Connection, bool), DatabaseOpenError> {
+    let connection = Connection::open(database_path)?;
+    #[cfg(test)]
+    test_support::apply_test_page_limit(&connection)?;
+    match ensure_repository_schema(&connection, create) {
+        Ok(created) => Ok((connection, created)),
+        Err(error) => {
+            // 关连接时 SQLite 会合并并删掉 WAL。库坏了要整套留底，让它别动。
+            if error.is_damaged() {
+                connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+            }
+            Err(error)
+        }
+    }
 }
 
 pub(super) fn db_error(error: rusqlite::Error) -> String {

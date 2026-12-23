@@ -92,6 +92,26 @@ pub(super) fn set_test_backend_stat_entry_hook(hook: Option<TestBackendStatEntry
         .expect("test backend stat entry hook lock should succeed") = hook;
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_PAGE_LIMIT: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// 模拟磁盘满：这个线程以后打开的资源库数据库最多只能有这么多页，再写就报 `DiskFull`。
+#[cfg(test)]
+pub(super) fn set_test_page_limit(limit: Option<i64>) {
+    TEST_PAGE_LIMIT.set(limit);
+}
+
+#[cfg(test)]
+pub(super) fn apply_test_page_limit(connection: &Connection) -> Result<(), rusqlite::Error> {
+    match TEST_PAGE_LIMIT.get() {
+        // 上限小于现有页数时，SQLite 会取现有页数。
+        Some(limit) => connection.execute_batch(&format!("PRAGMA max_page_count = {limit};")),
+        None => Ok(()),
+    }
+}
+
 /// 串行化改进程级测试状态的用例：上面三个 hook 和 `MOMOBKO_TEST_EXPECTED_REPO_ID` 环境变量。
 /// 全 crate 共用这一把锁，测试模块各起一把就拦不住并行测试互相覆盖 hook。
 #[cfg(test)]

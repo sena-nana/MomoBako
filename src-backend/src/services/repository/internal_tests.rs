@@ -12,9 +12,11 @@ mod lifecycle;
 mod metadata;
 mod netease_playlists;
 mod plugins;
+mod progress;
 mod registry_storage;
 mod revision;
 mod search;
+mod storage_safety;
 mod sync;
 mod thumbnails;
 

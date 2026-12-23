@@ -1,7 +1,7 @@
 //! 资源库数据库升级：先备份，再在一个事务里改结构。
 //!
-//! 升级失败时事务整个退回，旧库原样留着，并返回带 [`SCHEMA_UPGRADE_FAILED`] 的错误。打开资源库的一方
-//! 看到这种错误不能当成「数据库损坏」删掉重建，否则标签、评分这些只存在库里的内容就没了。
+//! 升级失败时事务整个退回，旧库原样留着，并返回 [`DatabaseOpenError::Upgrade`]。打开资源库的一方
+//! 只有看到 [`DatabaseOpenError::is_damaged`] 才能重建，否则标签、评分这些只存在库里的内容就没了。
 
 use super::migration::{migrate_repository_schema, sqlite_table_exists};
 use super::*;
@@ -9,23 +9,71 @@ use super::*;
 /// 升级失败的错误都以这句开头。
 const SCHEMA_UPGRADE_FAILED: &str = "repository schema upgrade failed";
 
-/// 是不是升级失败。
-pub(in super::super) fn is_schema_upgrade_error_message(error: &str) -> bool {
-    error.starts_with(SCHEMA_UPGRADE_FAILED)
+/// 打开资源库数据库的错误。保留 SQLite 的错误码，调用方据此分清「损坏」和「暂时打不开」。
+#[derive(Debug)]
+pub(in super::super) enum DatabaseOpenError {
+    /// SQLite 报的错：被占用、磁盘满、没有权限、文件损坏等。
+    Sqlite(rusqlite::Error),
+    /// 有内容的旧库没能备份或升级，内容没有改动。
+    Upgrade(String),
+    /// 库是空的，而调用方不让建表。
+    Empty,
 }
 
-/// 确认数据库是当前结构，旧的就地升级。
+impl DatabaseOpenError {
+    /// SQLite 明确说文件损坏或不是数据库。别的错误换个时候可能就好了，不算损坏。
+    pub(in super::super) fn is_damaged(&self) -> bool {
+        use rusqlite::ffi::ErrorCode;
+        matches!(
+            self,
+            Self::Sqlite(error) if matches!(
+                error.sqlite_error_code(),
+                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+            )
+        )
+    }
+}
+
+impl From<rusqlite::Error> for DatabaseOpenError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+impl From<DatabaseOpenError> for String {
+    fn from(error: DatabaseOpenError) -> Self {
+        match error {
+            DatabaseOpenError::Sqlite(error) => db_error(error),
+            DatabaseOpenError::Upgrade(message) => message,
+            DatabaseOpenError::Empty => "repository database is empty".to_string(),
+        }
+    }
+}
+
+/// 确认数据库是当前结构，空的建表，旧的就地升级。
+#[cfg(test)]
 pub(in super::super) fn ensure_repository_schema_current(
     connection: &Connection,
-) -> Result<(), String> {
-    configure_repository_connection(connection).map_err(db_error)?;
-    if !repository_schema_needs_migration(connection).map_err(db_error)? {
-        return Ok(());
+) -> Result<bool, DatabaseOpenError> {
+    ensure_repository_schema(connection, true)
+}
+
+/// 确认数据库是当前结构，旧的就地升级。返回这次是不是从空库建起来的；`create` 为假时空库算错误。
+pub(in super::super) fn ensure_repository_schema(
+    connection: &Connection,
+    create: bool,
+) -> Result<bool, DatabaseOpenError> {
+    configure_repository_connection(connection)?;
+    if !repository_schema_needs_migration(connection)? {
+        return Ok(false);
     }
-    let version = repository_schema_version(connection).map_err(db_error)?;
-    if version == 0 {
-        // 新建的库没有内容可保。
-        return upgrade_in_transaction(connection).map_err(db_error);
+    let version = repository_schema_version(connection)?;
+    // 早期的库没有记版本号，读出来也是 0；有没有内容要看素材表在不在。
+    if version == 0 && !sqlite_table_exists(connection, "assets")? {
+        if !create {
+            return Err(DatabaseOpenError::Empty);
+        }
+        return Ok(upgrade_in_transaction(connection)?);
     }
     let failed = |step: &str, error: String| {
         crate::app_log!(
@@ -35,27 +83,35 @@ pub(in super::super) fn ensure_repository_schema_current(
             "资源库数据库升级失败，旧数据没有改动。",
             serde_json::json!({ "step": step, "fromVersion": version, "error": error })
         );
-        format!("{SCHEMA_UPGRADE_FAILED} ({step}): {error}")
+        DatabaseOpenError::Upgrade(format!("{SCHEMA_UPGRADE_FAILED} ({step}): {error}"))
     };
     backup_database(connection, version).map_err(|error| failed("backup", error))?;
-    upgrade_in_transaction(connection).map_err(|error| failed("migrate", db_error(error)))
+    upgrade_in_transaction(connection).map_err(|error| failed("migrate", db_error(error)))?;
+    Ok(false)
 }
 
-/// 在写事务里升级。拿到写锁以后再看一次版本：别的连接可能刚升完。
-fn upgrade_in_transaction(connection: &Connection) -> Result<(), rusqlite::Error> {
+/// 在写事务里升级，返回这次有没有真的动手。拿到写锁以后再看一次版本：别的连接可能刚升完。
+fn upgrade_in_transaction(connection: &Connection) -> Result<bool, rusqlite::Error> {
     let transaction =
         Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
-    if repository_schema_needs_migration(&transaction)? {
+    let needed = repository_schema_needs_migration(&transaction)?;
+    if needed {
         migrate_repository_schema(&transaction)?;
     }
-    transaction.commit()
+    transaction.commit()?;
+    Ok(needed)
 }
 
 /// 把升级前的库整份存到同一文件夹的 `backups/metadata-v<版本>.db`。
 ///
-/// 先写临时文件再改名，留下的备份一定是完整的。已经有同版本的备份就不再覆盖：
+/// 先写临时文件，落盘后再改名，留下的备份一定是完整的。已经有同版本的备份就不再覆盖：
 /// 上次升级没成功时，那一份才是最早的原样。
 fn backup_database(connection: &Connection, version: i64) -> Result<(), String> {
+    // 本进程一次只做一份备份，这样文件夹里剩下的临时文件都是以前没做完的，可以放心清掉。
+    static BACKUP_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = BACKUP_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(database) = connection.path().filter(|path| !path.is_empty()) else {
         return Ok(());
     };
@@ -63,11 +119,12 @@ fn backup_database(connection: &Connection, version: i64) -> Result<(), String> 
         .parent()
         .ok_or_else(|| "database has no parent directory".to_string())?
         .join("backups");
+    fs::create_dir_all(&folder).map_err(io_error)?;
+    remove_stale_drafts(&folder);
     let target = folder.join(format!("metadata-v{version}.db"));
     if target.exists() {
         return Ok(());
     }
-    fs::create_dir_all(&folder).map_err(io_error)?;
     let draft = folder.join(format!(
         "metadata-v{version}.{}.{:?}.tmp",
         std::process::id(),
@@ -76,15 +133,68 @@ fn backup_database(connection: &Connection, version: i64) -> Result<(), String> 
     let result = connection
         .execute("VACUUM INTO ?1", [draft.to_string_lossy()])
         .map_err(db_error)
-        .and_then(|_| fs::rename(&draft, &target).map_err(io_error));
-    if result.is_err() {
-        if let Err(error) = fs::remove_file(&draft) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("没做完的数据库备份删不掉 {}：{error}", draft.display());
-            }
-        }
+        // `VACUUM INTO` 不保证落盘；不先同步就改名，断电后可能留下一份名字对、内容空的备份。
+        .and_then(|_| {
+            OpenOptions::new()
+                .write(true)
+                .open(&draft)
+                .and_then(|file| file.sync_all())
+                .and_then(|()| fs::rename(&draft, &target))
+                .map_err(io_error)
+        });
+    match &result {
+        Ok(()) => sync_folder(&folder),
+        Err(_) => remove_draft(&draft),
     }
     result
+}
+
+/// 清掉上次崩溃时没做完的备份。清不掉只记日志，不影响这次备份。
+fn remove_stale_drafts(folder: &Path) {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) => return log_backup_warning("listStaleBackupsFailed", folder, &error),
+    };
+    for entry in entries {
+        match entry {
+            Ok(entry) => {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with("metadata-v") && name.ends_with(".tmp") {
+                    remove_draft(&entry.path());
+                }
+            }
+            Err(error) => log_backup_warning("listStaleBackupsFailed", folder, &error),
+        }
+    }
+}
+
+fn remove_draft(draft: &Path) {
+    match fs::remove_file(draft) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            log_backup_warning("removeBackupDraftFailed", draft, &error);
+        }
+        _ => {}
+    }
+}
+
+/// 让改名也落盘。有的文件系统不支持同步目录，失败只记日志；Windows 没有这个操作。
+fn sync_folder(folder: &Path) {
+    #[cfg(unix)]
+    if let Err(error) = File::open(folder).and_then(|folder| folder.sync_all()) {
+        log_backup_warning("syncBackupFolderFailed", folder, &error);
+    }
+    #[cfg(not(unix))]
+    let _ = folder;
+}
+
+fn log_backup_warning(action: &str, path: &Path, error: &std::io::Error) {
+    crate::app_log!(
+        "warn",
+        "repository.storage",
+        action,
+        "整理数据库备份文件夹时有一步没做成。",
+        serde_json::json!({ "path": path.to_string_lossy(), "error": error.to_string() })
+    );
 }
 
 fn repository_schema_needs_migration(connection: &Connection) -> Result<bool, rusqlite::Error> {
