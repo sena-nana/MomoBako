@@ -288,3 +288,5 @@ role = "office-convert-helper"
 - `cargo-native`
 - `cargo-process`
 - `manifest-only`
+
+还没实现、不该给用户装的插件写 `"release": false`：`yarn build` 不构建它，点名时照样能构建。
