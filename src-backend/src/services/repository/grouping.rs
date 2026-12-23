@@ -408,10 +408,18 @@ fn sort_groups(groups: &mut [EntryGroup], sort: Option<&SearchSort>) -> Result<(
     Ok(())
 }
 
+/// 比较两段显示文字：数字在前，按大小排；文字在后，不分大小写按字典序。
+///
+/// 要先分类再比。如果两边都是数字才按数字比、否则按文字比，会出现 `2 < 10 < 1a < 2` 的环，排序时会崩。
 fn compare_text(left: &str, right: &str) -> std::cmp::Ordering {
-    match (left.parse::<f64>(), right.parse::<f64>()) {
-        (Ok(left), Ok(right)) => left.total_cmp(&right),
-        _ => left.to_lowercase().cmp(&right.to_lowercase()),
+    use std::cmp::Ordering;
+    // `nan`、`inf`、`infinity` 也能解析成浮点数，但它们是名字，不是数字。
+    let number = |text: &str| text.parse::<f64>().ok().filter(|value| value.is_finite());
+    match (number(left), number(right)) {
+        (Some(left), Some(right)) => left.total_cmp(&right),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => left.to_lowercase().cmp(&right.to_lowercase()),
     }
 }
 
@@ -582,4 +590,73 @@ pub(super) fn list_continue_entries(
         .zip(progresses)
         .map(|(entry, progress)| ContinueEntry { entry, progress })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cmp::Ordering;
+
+    /// 任意三个值的次序都不成环，正反比较的结果相反。
+    #[test]
+    fn text_order_is_total() {
+        let texts = [
+            "2", "10", "1a", "123", "123a", "123 夜", "", "-1", "1e3", "nan", "inf", "Infinity",
+            "夜航", "A", "a",
+        ];
+        for a in texts {
+            for b in texts {
+                assert_eq!(compare_text(a, b), compare_text(b, a).reverse(), "{a} {b}");
+                for c in texts {
+                    if compare_text(a, b).is_le() && compare_text(b, c).is_le() {
+                        assert!(compare_text(a, c).is_le(), "{a} <= {b} <= {c}");
+                    }
+                }
+            }
+        }
+        assert_eq!(compare_text("2", "10"), Ordering::Less);
+        assert_eq!(compare_text("10", "1a"), Ordering::Less);
+        assert_eq!(compare_text("99", "nan"), Ordering::Less);
+    }
+
+    /// 两千组数字和文字混在一起，按名称和按附带字段都能排完。
+    #[test]
+    fn two_thousand_mixed_groups_sort_without_panicking() {
+        let mut groups = (0..2000_usize)
+            .map(|index| {
+                // 用一个和 2000 互质的步长打乱次序。
+                let number = index * 787 % 2000;
+                let label = match index % 3 {
+                    0 => number.to_string(),
+                    1 => format!("{number}a"),
+                    _ => format!("{number} 夜"),
+                };
+                EntryGroup {
+                    group_id: index.to_string(),
+                    count: 1,
+                    total_duration_ms: 0,
+                    fields: BTreeMap::from([(
+                        "year".to_string(),
+                        GroupFieldValue {
+                            value: label.clone(),
+                            distinct: 1,
+                        },
+                    )]),
+                    label,
+                    cover_path: String::new(),
+                    cover_thumbnail_path: None,
+                }
+            })
+            .collect::<Vec<_>>();
+        let sort = SearchSort {
+            field: "year".into(),
+            direction: "desc".into(),
+        };
+        sort_groups(&mut groups, Some(&sort)).expect("sort by field");
+        sort_groups(&mut groups, None).expect("sort by name");
+        assert_eq!(groups[0].label, "0");
+        assert!(groups
+            .windows(2)
+            .all(|pair| compare_text(&pair[0].label, &pair[1].label).is_le()));
+    }
 }
