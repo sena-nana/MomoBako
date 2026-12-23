@@ -187,6 +187,13 @@ impl RepositoryState {
         query::read_file(self, request)
     }
 
+    pub fn resolve_file_path(
+        &self,
+        request: FileReadRequest,
+    ) -> Result<std::path::PathBuf, String> {
+        query::resolve_file_path(self, request)
+    }
+
     pub fn record_entry_access(
         &self,
         request: EntryAccessRecordRequest,

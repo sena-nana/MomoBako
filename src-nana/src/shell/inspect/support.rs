@@ -16,6 +16,11 @@ pub(super) fn uncompressed_avi_frames(bytes: &[u8]) -> Result<Option<Vec<VideoFr
 pub(super) fn sample_uncompressed() -> Vec<u8> {
     video_preview::sample_uncompressed()
 }
+/// 系统媒体基础读得了的多帧 AVI，流式播放的测试用。
+#[cfg(all(test, windows))]
+pub(crate) fn sample_avi(count: u32, width: u32, height: u32, fps: u32) -> Vec<u8> {
+    video_preview::sample_frames(count, width, height, fps)
+}
 
 use std::collections::BTreeMap;
 
@@ -276,6 +281,14 @@ pub(super) fn preview_access(
                     ..
                 },
             ..
+        }
+        | super::InspectMessage::StreamLoaded {
+            prep:
+                super::super::SourcePrep {
+                    accessed: Some(access),
+                    ..
+                },
+            ..
         } => PreviewAccess::Recorded {
             repo_id: access.repo_id.clone(),
             path: access.path.clone(),
@@ -286,6 +299,9 @@ pub(super) fn preview_access(
             generation,
             result: Ok(_),
             ..
+        }
+        | super::InspectMessage::StreamLoaded {
+            path, generation, ..
         } if current(path, *generation) && !state.virtual_asset => {
             PreviewAccess::Record { path: path.clone() }
         }

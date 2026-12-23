@@ -233,6 +233,9 @@
   - Response returns `token` (a content key over repository, path, size and modification time), `mediaType`, `sizeBytes`, optional `modifiedAt` and `localPath`. The host reads the bytes in process; there is no preview URL.
   - `mediaType` follows the lowercase file extension. Images are `image/png` (png), `image/jpeg` (jpg, jpeg), `image/webp`, `image/gif`, `image/bmp`, `image/tiff` (tif, tiff), `image/avif` and `image/svg+xml` (svg); video, audio, PDF, Office, Markdown, plain text, JSON and 3D formats map to their own types; any other extension is `application/octet-stream`. The desktop decodes a preview as an image only when `mediaType` starts with `image/`.
   - A successful preview-source preparation updates `assets.last_accessed_at` without creating a revision entry.
+- In process only: `RepositoryQueryService::resolve_file_path`
+  - Takes the same `FileReadRequest` (`repoId`, repository-relative `path`) as `read_file` and runs the same checks (readable backend, normalized path inside the repository, existing regular file), but returns the absolute local path instead of the bytes.
+  - Streaming playback opens the file itself with it, so a long recording is never read into memory. It is read-only and does not record access; the host records access after playback has opened.
 - `POST /repositories/{repoId}/entries:preparePlayback`
   - Mutsuki protocol `momobako.playback.prepare`.
   - Request body includes repository-relative `path`.
@@ -247,7 +250,7 @@
   - Service: `RepositoryInteractionService::record_entry_access`
   - Request body includes repository-relative `path`
   - Response returns `{ repoId, path, recordedAt }`
-  - Used by direct open flows that hand control to the host OS so the desktop can keep the "最近使用" category in sync without refreshing the whole snapshot. The Nana host also calls it after it reads a local file's bytes directly for preview or playback, because `read_file` does not record access.
+  - Used by direct open flows that hand control to the host OS so the desktop can keep the "最近使用" category in sync without refreshing the whole snapshot. The Nana host also calls it after it reads a local file's bytes directly for preview or playback, because `read_file` and `resolve_file_path` do not record access.
 - `POST /repositories/{repoId}/files:clearRecentAccessHistory`
   - Service: `RepositoryInteractionService::clear_recent_access_history`
   - Request body includes `repoId`

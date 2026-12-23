@@ -4,7 +4,7 @@
 //! 播放、暂停、跳转和音量都在播放条上，预览页只显示画面。测试构建不打开声卡。
 //! PDF 与网格画面留在这里，检查状态文件不再继续变长。
 
-use super::super::player::{ClockStep, PreviewEntry};
+use super::super::player::{ClockStep, PreviewEntry, PreviewMedia, StreamHandle};
 use super::super::{PreviewPixels, ShellViewModel};
 use super::{InspectEffect, InspectMessage, InspectState, PreviewBody};
 
@@ -149,14 +149,8 @@ pub(super) struct Deck {
 
 pub(super) enum Follow {
     None,
-    Media {
-        path: String,
-        pcm: Option<super::super::player::PreviewPcm>,
-    },
-    Autoplay {
-        path: String,
-        generation: u64,
-    },
+    Media { path: String, media: PreviewMedia },
+    Autoplay { path: String, generation: u64 },
     Native,
 }
 
@@ -170,7 +164,11 @@ pub(super) fn follow(message: &InspectMessage) -> Follow {
             ..
         } => Follow::Media {
             path: path.clone(),
-            pcm: pcm.clone(),
+            media: PreviewMedia::Memory(pcm.clone()),
+        },
+        InspectMessage::StreamLoaded { path, parts, .. } => Follow::Media {
+            path: path.clone(),
+            media: PreviewMedia::Stream(parts.stream.clone()),
         },
         InspectMessage::Autoplay { path, generation } => Follow::Autoplay {
             path: path.clone(),
@@ -185,8 +183,8 @@ pub(super) fn follow(message: &InspectMessage) -> Follow {
 pub(super) fn apply(model: &mut ShellViewModel, follow: Follow) {
     match follow {
         Follow::None => {}
-        Follow::Media { path, pcm } => {
-            hand_media_to_player(model, &path, pcm);
+        Follow::Media { path, media } => {
+            hand_media_to_player(model, &path, media);
             show_video_frame(model);
         }
         Follow::Autoplay { path, generation } => autoplay(model, &path, generation),
@@ -281,7 +279,8 @@ pub(super) fn advance_playback(
     if playing {
         super::super::playback_progress::on_clock(model, &before, step);
     }
-    if step == ClockStep::Idle {
+    // 暂停着跳转以后，新位置的画面要等解码线程解出来。
+    if step == ClockStep::Idle && !awaiting_stream_frame(model) {
         return step;
     }
     let showed = model.inspect.preview_pixels.is_some();
@@ -449,11 +448,7 @@ fn encode_base64(bytes: &[u8]) -> String {
 
 /// 预览的音视频读好了：交给播放器接管播放条（或者正是当前项时跟着它走）。
 /// 真的接管了才排一次自动播放，由宿主派发，测试和离屏截图不会出声。
-fn hand_media_to_player(
-    model: &mut ShellViewModel,
-    path: &str,
-    pcm: Option<super::super::player::PreviewPcm>,
-) {
+fn hand_media_to_player(model: &mut ShellViewModel, path: &str, media: PreviewMedia) {
     let Some(session) = model.inspect.media_session().cloned() else {
         return;
     };
@@ -476,9 +471,13 @@ fn hand_media_to_player(
         asset_id: &asset_id,
         is_virtual,
     };
+    let stream = match &media {
+        PreviewMedia::Stream(stream) => Some(stream.clone()),
+        PreviewMedia::Memory(_) => None,
+    };
     if model
         .player
-        .take_over_preview(entry, session, pcm, &mut model.inspect)
+        .take_over_media(entry, session, media, &mut model.inspect)
     {
         super::super::playback_progress::resume_opened(model);
         let generation = model.inspect.generation;
@@ -486,6 +485,20 @@ fn hand_media_to_player(
             path: path.to_string(),
             generation,
         });
+    }
+    // 没有能播放它的插件：会话不留，预览仍画出第一帧。
+    if let Some(stream) = stream
+        && !model.player.mirrors_preview(Some(&repo_id), Some(path))
+    {
+        let first = stream.next_frame().map(|frame| {
+            vec![super::support::VideoFrame {
+                time_ms: 0,
+                width: frame.width,
+                height: frame.height,
+                rgba: frame.rgba.clone(),
+            }]
+        });
+        install_video(&mut model.inspect, first);
     }
 }
 
@@ -514,12 +527,57 @@ pub(super) fn page_caption(index: usize, total: usize, frame: &PageFrame) -> Str
     }
 }
 
-/// 按预览会话的进度换上对应的视频画面；不是视频时清掉留下的视频帧。
+/// 预览页开着的正是播放器里的流式视频时给出它。
+fn shown_stream(model: &ShellViewModel) -> Option<&StreamHandle> {
+    let repo_id = model
+        .inspect
+        .repo_id
+        .as_deref()
+        .or(model.workspace.active_repo_id.as_deref());
+    let path = model.inspect.target_path.as_deref();
+    let shown = matches!(model.inspect.body, PreviewBody::Media(_))
+        && model.player.mirrors_preview(repo_id, path);
+    model.player.video_stream().filter(|_| shown)
+}
+
+/// 预览页在等流式视频跳转后的第一帧。
+pub(crate) fn awaiting_stream_frame(model: &ShellViewModel) -> bool {
+    shown_stream(model).is_some_and(StreamHandle::awaiting_frame)
+}
+
+/// 从流式会话取现在该显示的画面。没到换画面的时候，预览上已经是这个文件的画面就不动，否则（离开后又回来）
+/// 换上最近那一帧。跳转以后的新画面还没解出来时，旧画面留着，不闪黑。
+fn show_stream_frame(model: &mut ShellViewModel, stream: &StreamHandle) {
+    let path = model.inspect.target_path.clone().unwrap_or_default();
+    let next = stream.next_frame().or_else(|| {
+        let shown = model.inspect.preview_pixels.is_some()
+            && model
+                .inspect
+                .preview_token
+                .as_deref()
+                .is_none_or(|token| token.starts_with(&format!("video:{path}:")));
+        stream.shown_frame().filter(|_| !shown)
+    });
+    if let Some(frame) = next {
+        put_frame(
+            model,
+            frame.start_us / 1_000,
+            (frame.width, frame.height),
+            &frame.rgba,
+        );
+    }
+}
+
+/// 按预览会话的进度换上对应的视频画面；不是视频时清掉留下的视频帧。流式视频由它自己的时钟决定换哪一帧。
 ///
 /// 已经挂着宿主纹理记号（`video:`）时，记号跟着换到这一帧，真窗口重新上传。
 /// 离屏把记号清掉、解码像素还留着时，只按播放头换上已经解出的那一帧，不把未注册的记号挂回去。
 /// 第一次还没有像素时仍挂记号，否则真窗口没有东西可上传。
 pub(super) fn show_video_frame(model: &mut ShellViewModel) {
+    if let Some(stream) = shown_stream(model).cloned() {
+        show_stream_frame(model, &stream);
+        return;
+    }
     let time = model
         .inspect
         .media_session()
@@ -537,8 +595,18 @@ pub(super) fn show_video_frame(model: &mut ShellViewModel) {
         }
         return;
     };
+    let (time_ms, size, rgba) = (
+        frame.time_ms,
+        (frame.width, frame.height),
+        frame.rgba.clone(),
+    );
+    put_frame(model, time_ms, size, &rgba);
+}
+
+/// 把一帧画面放上预览。记号没变就是同一帧，不动。
+fn put_frame(model: &mut ShellViewModel, time_ms: u64, size: (u32, u32), rgba: &[u8]) {
     let path = model.inspect.target_path.clone().unwrap_or_default();
-    let token = format!("video:{path}:{}:{}", frame.time_ms, frame.width);
+    let token = format!("video:{path}:{time_ms}:{}", size.0);
     if model.inspect.preview_token.as_deref() == Some(token.as_str()) {
         return;
     }
@@ -546,9 +614,9 @@ pub(super) fn show_video_frame(model: &mut ShellViewModel) {
     let decoded_without_host =
         model.inspect.preview_token.is_none() && model.inspect.preview_pixels.is_some();
     model.inspect.preview_pixels = Some(PreviewPixels {
-        width: frame.width,
-        height: frame.height,
-        rgba: frame.rgba.clone(),
+        width: size.0,
+        height: size.1,
+        rgba: rgba.to_vec(),
     });
     if decoded_without_host {
         return;

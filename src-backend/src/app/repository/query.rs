@@ -130,6 +130,15 @@ impl RepositoryQueryService {
         self.runtime.read(move |state| state.read_file(request))
     }
 
+    /// 本地文件的绝对路径，给边读边解的播放用。检查和 `read_file` 相同，不记访问。
+    pub fn resolve_file_path(
+        &self,
+        request: FileReadRequest,
+    ) -> Result<std::path::PathBuf, String> {
+        self.runtime
+            .read(move |state| state.resolve_file_path(request))
+    }
+
     pub fn prepare_preview_file_source(
         &self,
         request: FileReadRequest,

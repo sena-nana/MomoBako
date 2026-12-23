@@ -14,7 +14,9 @@ use crate::backend::services::repository::{
     RevisionActionRequest, RevisionRestoreRequest, SearchDateFilter, SearchMetadataFilter,
     SearchNumberFilter, SearchRequest, SearchSort, SmartFolderFilter,
 };
-use crate::dispatch::playback_source::{Requester, prepare_and_read};
+use crate::dispatch::playback_source::{
+    MediaRequest as OpenRequest, Opened, Requester, open_media,
+};
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::inspect_lyrics::{self, LyricHint};
 use crate::shell::{
@@ -216,8 +218,8 @@ struct MediaRequest {
     virtual_entry: bool,
 }
 
-/// 读出音视频并解码。本地条目经仓库服务读字节；在线条目先经 `momobako.playback.prepare` 准备播放源、读准备好的
-/// 本地文件（`dispatch/playback_source.rs`），准备失败时标成可以重试，预览框给「重试」。
+/// 打开音视频：先试流式会话，打不开时整段解码。在线条目先经 `momobako.playback.prepare` 准备播放源，准备失败时
+/// 标成可以重试，预览框给「重试」（`dispatch/playback_source.rs`）。
 fn dispatch_media(
     app: &MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
@@ -251,29 +253,36 @@ fn dispatch_media(
             let query = services.repository_query.clone();
             let tasks = services.tasks.clone();
             move || {
-                let (bytes, mut prep, hint) = if virtual_entry {
-                    prepare_and_read(&tasks, Requester::Preview, &repo_id, &path)
-                } else {
-                    (
-                        query.read_file(FileReadRequest {
-                            repo_id: repo_id.clone(),
-                            path: path.clone(),
-                        }),
-                        SourcePrep::default(),
-                        LyricHint::Absent,
-                    )
-                };
-                // 和播放条装当前项走同一个解码：坏的 wav、mp3、flac、ogg 报它自己的原因，预览页写出来的和播放条一致。
-                let result = bytes.and_then(|bytes| {
-                    crate::shell::player::decode_media(&repo_id, &extension, &bytes)
-                });
+                // 和播放条装当前项走同一条路：坏的 wav、mp3、flac、ogg 报它自己的原因，预览页写出来的和播放条一致。
+                let (result, mut prep, hint) = open_media(
+                    &query,
+                    &tasks,
+                    OpenRequest {
+                        requester: Requester::Preview,
+                        repo_id: &repo_id,
+                        path: &path,
+                        extension: &extension,
+                        virtual_entry,
+                    },
+                );
                 // 音频解出来以后再读歌词，舞台先出来，读的时候写「读取歌词...」。视频不读。
                 inspect_lyrics::schedule_lyrics(
                     &mut prep,
                     hint,
                     result.is_ok() && !is_video_extension(&extension),
                 );
-                media_message(path, generation, result, prep)
+                match result {
+                    Ok(Opened::Stream(parts)) => {
+                        ShellMessage::Inspect(InspectMessage::StreamLoaded {
+                            path,
+                            generation,
+                            parts,
+                            prep,
+                        })
+                    }
+                    Ok(Opened::Memory(parts)) => media_message(path, generation, Ok(parts), prep),
+                    Err(error) => media_message(path, generation, Err(error), prep),
+                }
             }
         },
     );

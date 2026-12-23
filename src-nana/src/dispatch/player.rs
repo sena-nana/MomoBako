@@ -1,19 +1,21 @@
 //! 把播放列表副作用交给已有的仓库交互。
 //!
-//! 成员、排序和按路径添加都没有替身。当前项的字节经仓库服务读取后在任务里解码，
-//! 条目里的相对路径不直接拿去读盘；在线条目先经 `momobako.playback.prepare` 准备播放源，读后端交回的本地文件
-//! （`dispatch/playback_source.rs`）。任务都经 `task_guard` 派发：服务没起来、任务排不进去或任务 panic（解码器出错）
+//! 成员、排序和按路径添加都没有替身。当前项的音视频在任务里打开成流式会话，图片读出字节再解码；
+//! 条目里的相对路径由仓库服务换成本机路径，不直接拿去读盘；在线条目先经 `momobako.playback.prepare` 准备播放源，
+//! 用后端交回的本地文件（`dispatch/playback_source.rs`）。任务都经 `task_guard` 派发：服务没起来、任务排不进去或任务 panic（解码器出错）
 //! 时写回错误，避免界面停在“正在提交”或“读取中”。
 
 use nana_ui::RuntimeProgramContext;
 
 use crate::MomoBakoApplication;
 use crate::backend::services::repository::{FileReadRequest, PlaylistItemRemoveRequest};
-use crate::dispatch::playback_source::{Requester, prepare_and_read};
+use crate::dispatch::playback_source::{
+    MediaRequest, Opened, Requester, open_media, prepare_and_read,
+};
 use crate::dispatch::task_guard::spawn_service;
-use crate::shell::inspect_lyrics::LyricHint;
 use crate::shell::player::{
-    PlayerEffect, PlayerMessage, decode_loaded, preferences_path, sessions_path, settings_path,
+    LoadedItem, PlayerEffect, PlayerMessage, decode_loaded, preferences_path, sessions_path,
+    settings_path,
 };
 use crate::shell::{ShellMessage, SourcePrep};
 
@@ -196,8 +198,8 @@ struct LoadRequest {
     virtual_entry: bool,
 }
 
-/// 读出当前项，在任务里解码成会话、PCM 和画面，或图片帧。本地条目经仓库服务读字节；在线条目先经
-/// `momobako.playback.prepare` 准备播放源、读准备好的本地文件（`dispatch/playback_source.rs`），失败时标成可以重试。
+/// 装载当前项：音视频在任务里打开成流式会话，打不开时整段解码；图片经仓库服务读出字节再解码。在线条目先准备
+/// 播放源，失败时标成可以重试（`dispatch/playback_source.rs`）。
 fn dispatch_load_item(
     app: &MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
@@ -235,22 +237,42 @@ fn dispatch_load_item(
             let query = services.repository_query.clone();
             let tasks = services.tasks.clone();
             move || {
-                let (bytes, prep, _) = if virtual_entry {
-                    prepare_and_read(&tasks, Requester::Player, &repo_id, &path)
+                let (result, prep) = if still {
+                    let (bytes, prep) = if virtual_entry {
+                        prepare_and_read(&tasks, Requester::Player, &repo_id, &path)
+                    } else {
+                        let bytes = query
+                            .read_file(FileReadRequest {
+                                repo_id: repo_id.clone(),
+                                path: path.clone(),
+                            })
+                            .map_err(|error| {
+                                eprintln!("Nana 播放当前项读取失败：{path}：{error}");
+                                format!("无法读取当前项：{error}")
+                            });
+                        (bytes, SourcePrep::default())
+                    };
+                    let result =
+                        bytes.and_then(|bytes| decode_loaded(&repo_id, still, &extension, &bytes));
+                    (result, prep)
                 } else {
-                    let bytes = query
-                        .read_file(FileReadRequest {
-                            repo_id: repo_id.clone(),
-                            path: path.clone(),
-                        })
-                        .map_err(|error| {
-                            eprintln!("Nana 播放当前项读取失败：{path}：{error}");
-                            format!("无法读取当前项：{error}")
-                        });
-                    (bytes, SourcePrep::default(), LyricHint::Absent)
+                    let (result, prep, _) = open_media(
+                        &query,
+                        &tasks,
+                        MediaRequest {
+                            requester: Requester::Player,
+                            repo_id: &repo_id,
+                            path: &path,
+                            extension: &extension,
+                            virtual_entry,
+                        },
+                    );
+                    let result = result.map(|opened| match opened {
+                        Opened::Stream(parts) => LoadedItem::Stream(parts),
+                        Opened::Memory(parts) => LoadedItem::Media(parts),
+                    });
+                    (result, prep)
                 };
-                let result =
-                    bytes.and_then(|bytes| decode_loaded(&repo_id, still, &extension, &bytes));
                 player(PlayerMessage::ItemLoaded {
                     item_id,
                     generation,

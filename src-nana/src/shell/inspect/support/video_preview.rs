@@ -10,6 +10,8 @@
 mod avi;
 #[cfg(windows)]
 mod mf;
+#[cfg(all(test, windows))]
+pub(super) use avi::sample_frames;
 
 use crate::backend::services::repository::PlaybackSessionState;
 use crate::shell::player::PreviewPcm;

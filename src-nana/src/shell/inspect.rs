@@ -14,6 +14,7 @@ pub(super) mod native_preview;
 pub(super) use bridge::ArchiveEntryKind;
 pub use bridge::NativeLoad;
 pub(super) use bridge::PageFrame;
+pub(crate) use bridge::awaiting_stream_frame;
 pub(crate) use bridge::frame_at;
 pub(crate) use bridge::orbit_drag;
 pub(super) use bridge::rgba_png_data_url;
@@ -239,6 +240,13 @@ pub enum InspectMessage {
         pcm: Option<super::player::PreviewPcm>,
         frames: Option<Vec<support::VideoFrame>>,
         /// 在线条目准备播放源的结果：后端写下的访问、失败能不能重试。本地文件是默认值。
+        prep: super::SourcePrep,
+    },
+    /// 音视频打开成流式会话。打不开的走 `MediaLoaded`，整段解码或者写明原因。
+    StreamLoaded {
+        path: String,
+        generation: u64,
+        parts: super::player::StreamParts,
         prep: super::SourcePrep,
     },
     /// 歌词文件读完。空正文是没有歌词，舞台从「读取歌词...」换成「暂无歌词」。
@@ -716,6 +724,14 @@ impl InspectState {
                 ..
             } => {
                 support::note_media(self, path, generation, result, frames, &prep);
+            }
+            InspectMessage::StreamLoaded {
+                path,
+                generation,
+                parts,
+                prep,
+            } => {
+                support::note_media(self, path, generation, Ok(parts.session), None, &prep);
             }
             InspectMessage::LyricsLoaded {
                 path,

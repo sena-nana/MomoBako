@@ -164,7 +164,7 @@ impl PlayerState {
             }
         }
         self.repo_id = Some(repo_id.clone());
-        self.wav.clear();
+        self.release_media();
         self.cursor_item = None;
         self.loaded_item = None;
         self.retry_item = None;
@@ -324,15 +324,12 @@ impl PlayerState {
             }
             return;
         };
-        let session = self.session.clone();
         let action = if playing {
             wav_player::Action::Play
         } else {
             wav_player::Action::Pause
         };
-        let (session, error) = wav_player::drive(output, &self.wav, session, action);
-        self.session = session;
-        if let Some(error) = error {
+        if let Some(error) = self.drive(output, action) {
             eprintln!("Nana 播放控制失败：{error}");
             self.note_failure(format!("播放控制失败：{error}"));
         }
@@ -350,15 +347,7 @@ impl PlayerState {
             eprintln!("Nana 当前项还没装好，不能跳转");
             return;
         };
-        let session = self.session.clone();
-        let (session, error) = wav_player::drive(
-            output,
-            &self.wav,
-            session,
-            wav_player::Action::Seek(position_ms),
-        );
-        self.session = session;
-        if let Some(error) = error {
+        if let Some(error) = self.drive(output, wav_player::Action::Seek(position_ms)) {
             eprintln!("Nana 播放进度失败：{error}");
         }
         self.persist_if_needed();
@@ -379,15 +368,10 @@ impl PlayerState {
             self.publish(inspect);
             return;
         }
-        let session = self.session.clone();
-        let (session, error) = wav_player::drive(
+        if let Some(error) = self.drive(
             wav_player::Output::Cursor,
-            &self.wav,
-            session,
             wav_player::Action::Volume(volume),
-        );
-        self.session = session;
-        if let Some(error) = error {
+        ) {
             eprintln!("Nana 播放音量失败：{error}");
         }
         self.persist_if_needed();
