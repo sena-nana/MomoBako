@@ -167,6 +167,8 @@ pub(super) fn is_plugin_call_blocked_error(error: &str) -> bool {
     error.contains("plugin call blocked by dependency status")
         || error.contains("plugin is disabled")
         || error.contains("插件不可用")
+        || crate::services::plugin_error::is_permission_denied(error)
+        || crate::services::plugin_error::is_process_unavailable(error)
 }
 
 pub(super) fn append_plugin_hook_execution_record(
@@ -360,5 +362,20 @@ pub(super) fn remove_helper_file_if_exists(path: &Path) {
                 })
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_plugin_call_blocked_error;
+    use crate::services::plugin_error::{PluginCallError, PROCESS_EXITED, PROCESS_UNAVAILABLE};
+
+    /// 放弃重启后的调用没有发出去，Hook 记录要写成被拦下，不是执行失败。
+    #[test]
+    fn a_given_up_process_counts_as_blocked() {
+        let blocked =
+            |code: &str| is_plugin_call_blocked_error(&PluginCallError::new(code, "x").to_string());
+        assert!(blocked(PROCESS_UNAVAILABLE));
+        assert!(!blocked(PROCESS_EXITED));
     }
 }

@@ -83,6 +83,7 @@ fn ensure_repository_storage_paths_use_local_root_capability_for_custom_filesyst
                     "kind": "filesystem"
                 },
                 "capabilities": ["browse", "read", "write", "localRootPath"],
+                "permissions": ["filesystem:read", "filesystem:write"],
                 "runtime": "manifest-only",
                 "source": "user"
             }),

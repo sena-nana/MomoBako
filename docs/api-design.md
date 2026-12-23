@@ -509,7 +509,8 @@
   - Plugins may declare `contributes.playlistPlayers[]` to register playlist playback types. Each item includes `playerTypeId`, optional stable `capabilityId`, `label`, `fileClass`, `supportedExtensions`, `supportsSeek`, `supportsVolume`, `supportsPreviewNavigation`, and optional `description`. Plugins don't ship player code: the host plays the declared types with its own decoders and owns the session (see `PlaybackSessionState`), including slideshow timing and image/video fitting. Multiple plugins may implement one capability; the host stores an explicit global preferred plugin ID per capability, falls back to the official implementation when that selection is unavailable, and shows the fallback state in the settings page.
   - Plugins may declare `contributes.settings` with `fields[]` and optional `settingsPage`. Each field includes `key`, `label`, `type` (`string`, `number`, `boolean`, `select`, or `json`), optional `description`, `default`, `placeholder`, numeric bounds, and select `options`. `settingsPage` gives the `label` and `description` of the plugin's settings section; the plugin manager renders the fields as a form, and plugins cannot supply their own settings UI.
   - `dependencyStatus` resolves manifest `requires` and `optional` against current runtime-discovered plugins, including legacy plugin IDs. Missing or disabled required dependencies mark the plugin unavailable/disabled with `disableReason`; missing or disabled optional dependencies keep the plugin usable but set `degraded` with `degradationReason`.
-  - `permissions` are host-visible permission claims. The plugin manager displays them for review; runtime authorization enforcement is still tracked as plugin-orchestration follow-up work.
+  - `permissions` are enforced by the host: a call or host task that needs a permission the manifest does not declare is refused before it runs (see [插件权限](#插件权限)). What the host cannot control is listed there too.
+  - Backend plugins that answer plugin UI calls declare `contributes.uiHandler` (see [插件界面调用](#插件界面调用)); it is independent of `contributes.ui`.
   - Backend plugin IDs are normalized to the `momobako.*` namespace; legacy `builtin.*` IDs remain accepted when reading existing repositories
   - Each plugin has a host-owned data directory under `<serviceRoot>/plugin-data/<pluginSlug>` for plugin settings files and plugin-owned cache. The host creates it on demand: before every native backend call and when the plugin manager opens it. Plugin key-value config is stored in that directory as `config.json` and accessed through the same normalized plugin ID path used by data-directory APIs and backend call runtime context.
   - Disabled or manifest-only source backends are displayed but not offered as usable repository backends until enabled with an available runtime
@@ -522,11 +523,12 @@
   - User-installed in-process ABI packages are rejected; native user plugins must declare `process` deployment.
 - `POST /plugins:call`
   - Request body includes `pluginId`, `method`, optional `repositoryId`, and arbitrary JSON `payload`. When `repositoryId` is present, the host verifies that the repository uses the requested source plugin and injects its backend config only into the native call envelope.
+  - Methods named `ui.*` are refused here (`momobako.ui_invalid_request`); they only go through the plugin UI channel below.
   - Used by host flows (source authentication, source entry actions, ASMR candidate lookup, API Playground) to invoke ABI or isolated process plugin capabilities without adding file-format-specific commands to the core runtime
   - Native plugin call envelopes include `runtime.pluginId`, `runtime.pluginDataDir`, `runtime.serviceRootDir`, and `runtime.pluginConfig`; `pluginDataDir` points to the plugin's own persistent directory and is created before dispatch, `serviceRootDir` points to the host service storage root, and `pluginConfig` is the current host-managed key-value config from `config.json`.
   - A plugin handler's own error reaches the caller verbatim as the call's error, so hosts can show the plugin's reason as is; runtime or host failures read `插件调用失败（{code}）：{route}`.
   - Source directory listings (`filesystem.listDirectory`, `filesystem.listDirectoryPage`) fail with the reason when a playlist's detail cannot be read, instead of returning an empty page that hosts would take for an empty playlist.
-  - Native backend plugins may register an optional host callback bridge and call other backend plugins through the host. The current first-party use case is `momobako.service.office-convert` calling `momobako.service.downloader` to download bundled LibreOffice runtimes through the shared aria2 task layer.
+  - Plugins cannot call each other's backends. The only host service an in-process backend can call is the Mutsuki task gateway, which submits host tasks under the caller's own permissions (see [插件权限](#插件权限)).
   - 后端插件经 Rust SDK 的 `write_host_log_silently(runtime, level, action, message, context)` 写统一日志中心：SDK 把日志作为 `momobako.plugin.log` 事件（载荷 `{ level, action, message, pluginId, context }`）放进这次调用的结果，调用失败时也带着。宿主收下结果时先把它们写进系统日志（`src-backend/src/services/plugin_events.rs`）：分类 `plugin.backend`，来源 `backend-plugin`，插件标识取宿主加载的插件、不信载荷自报的，调用载荷里有 `repoId` 时记在这个资源库名下；级别只认 `debug | info | warn | error`（`warning` 当 `warn`，别的当 `info`）。插件调用是一次性请求，别的种类的事件宿主不处理，丢弃，每个插件的每种事件只记一次 `pluginEventDropped`。调用失败时宿主另记一条 `callFailed`（方法和原因），插件不必再自己记。
   - Source backends may expose:
     - `filesystem.describeRepositoryState`
@@ -620,6 +622,109 @@
 - `POST /files:writeBinary`
   - Request body includes absolute `path` and raw `bytes`
   - Used by host export flows such as saving `external-api.json` to a path chosen in a save dialog
+
+### 插件权限
+
+宿主按 `manifest.json` 的 `permissions` 放行，写在 `plugin.toml` 里的 `permissions.effects` 只用于和动态库的握手核对，不作放行依据。检查在调用发给插件以前做（`src-backend/src/services/plugin_permissions.rs`），所有插件一样，内置插件没有例外。缺权限时返回 `插件调用失败（momobako.permission_denied）：…`，写明缺哪个权限，同时记日志 `plugin.runtime / permissionDenied`；插件不会收到这次调用。
+
+「任一」表示声明其中一个就够；一次调用命中多行时每行都要满足。
+
+| 宿主给的能力 | 触发条件 | 需要的权限 |
+| --- | --- | --- |
+| 来源读取 | `filesystem.ensureAttachable`、`listFiles`、`listTree`、`listDirectory`、`listDirectoryPage`、`statEntry`、`describeRepositoryState` | `filesystem:read` |
+| 来源写入 | 其余 `filesystem.*`，包括以后新增的方法 | `filesystem:write` |
+| 资源库或本机文件路径 | 载荷有 `repoRoot`、`archivePath`、`sourcePath`、`absolutePath`，或 `entries[].absolutePath`；带 `repositoryId` 的调用会注入 `repoRoot`，同样算 | `filesystem:read` 或 `readRepository` 任一；只有 `archivePath` 时 `readArchive` 也可以 |
+| 播放准备、歌词 | `contributes.source.media` 的 `preparePlaybackMethod`、`resolveLyricsMethod`，以及 `refresh-playback` 条目动作 | `filesystem:read` |
+| 下载、清理缓存 | `contributes.source.media` 的下载和清缓存方法，以及 `download-entry`、`download-directory`、`clear-cache` 条目动作 | `filesystem:write` |
+| 写入位置和宿主管理的缓存目录 | 载荷有 `destination`、`destinationPath` 或 `managedCacheRoot` | `filesystem:write` |
+| 查看登录状态 | `contributes.source.authentication.statusMethod` | `credential:read` |
+| 登录、退出、迁移凭据 | 其余认证方法和其余 `auth.*` | `credential:write` |
+| 来源配置里的凭据 | 载荷 `config` 的任何一层（含数组里的对象）有非空的凭据字段：键名含 `cookie`、`password`、`secret`、`credential`，或以 `token` 结尾 | `credential:read` |
+| 已有元数据 | `contributes.metadataDefaults.action` 和 `metadata.defaults.batch` | `readMetadata` |
+| 元数据候选和默认值 | 上一行的方法、`contributes.parser.action`、`metadata.candidates.batch`、元数据查询方法 | `writeCandidates` |
+| 元数据查询 | `contributes.provider.lookup.action` 和 `provider.*` | `useProvider` |
+| 界面调用里的素材快照 | `ui.data`、`ui.event` 带素材 | `readMetadata` |
+| 界面调用交回的候选动作 | `metadata.update`、`entry.rename`、`entry.move` | 依次是 `writeCandidates`、`suggestRename`、`suggestMove` |
+| 宿主长任务：准备播放、生成缩略图 | 进程内插件经任务网关提交 | `filesystem:read` 或 `readRepository` 任一 |
+| 宿主长任务：下载歌单 | 同上，由宿主代为联网和写文件 | `network` 和 `filesystem:write` |
+| 宿主长任务：其余 `momobako.*` 任务（资源库和条目的增删改、导入导出、同步） | 同上。一批里有一个不允许就整批拒绝；宿主不认识的协议一律拒绝 | `filesystem:write` |
+| 查询和取消宿主长任务 | 只能操作本插件提交的任务，别的任务返回 `momobako.permission_denied` | 不用声明 |
+| 宿主资源网关（Mutsuki `PluginResourceGateway`） | 宿主没有提供，一律返回 `plugin.capability_unavailable` | 无 |
+| 日志事件 `momobako.plugin.log` | 来源由宿主写，插件不能冒充别的插件；别的事件丢弃 | 不用声明 |
+| 插件自己的数据目录和配置 | 每次调用都带 | 不用声明 |
+
+`preview:read`、`external-api:*`、`network:localhost`、`process` 没有对应的宿主能力，目前只展示。`readArchive`、`suggestRename`、`suggestMove` 只在表里写到的地方起作用；`manifest-only` 插件不执行，写了也没有东西可拦。
+
+批量流程遇到没有权限的插件时跳过它，不影响其他插件：同步补默认元数据时略过这个插件，解析器候选把原因记进这些素材的 `failures`。
+
+**宿主拦不住的**。权限只管宿主交出去的数据和代插件做的事，不是沙箱：
+
+- 独立进程和进程内动态库都以当前用户的身份运行，能自己联网、读写文件、起子进程、读系统凭据库。没有声明 `network`、`filesystem:*`、`process` 或 `credential:*` 不等于做不到。
+- 调用信封里有 `serviceRootDir`。服务目录里有别的插件的数据、资源库登记信息和外部 API 的连接文件（含令牌），宿主拦不住插件去读。
+- 进程内动态库和宿主在同一个地址空间，理论上能绕过任何检查，所以只收内置插件。
+- 宿主只看载荷里约定的字段。把路径或凭据放进自定义字段（例如素材元数据）时识别不出来。
+
+界面上不能把没有声明的权限写成「不能联网」「不能读文件」。
+
+### 进程插件的重启
+
+`process` 插件的进程退出，或者因为一次调用超过 30 秒、响应不是合法的 JSON 响应、响应编号对不上被宿主结束后，不用整体重载，下一次调用会重新拉起进程。
+
+- 正在执行的那次调用返回 `momobako.process_exited`、`momobako.process_timeout` 或 `momobako.process_invalid_response`。插件可能已经做了一部分，宿主不重放。
+- 响应读不懂时也换进程，因为真正的响应可能还留在管道里，会被下一次调用读到。响应超出大小不换进程：那一行已经读完丢掉，收发没有错位。
+- 当时在排队的调用没有发出去，返回 `momobako.process_queue_aborted`，由调用方决定要不要重试。
+- 10 分钟内第 1 次失败后立即可以重启，之后依次要等 1、2、4、8 秒；等待期内的调用马上返回 `momobako.process_backoff`，不占线程。启动失败也算一次。
+- 10 分钟内第 6 次失败后不再重启：插件列表里 `status` 是 `unavailable`，`disableReason` 写明原因，普通调用和界面调用都返回 `momobako.process_unavailable`。被禁用、依赖不满足的插件不算这一类：普通调用返回 `plugin call blocked by dependency status: …`，界面调用返回 `momobako.plugin_unavailable`。启停插件、改插件配置、安装或删除插件都会重载，重载后重新计数。
+- 日志在 `plugin.runtime` 分类：`processExited`、`processRestarted`、`processRestartLimit`。
+
+进程内插件和宿主在同一个进程，没有重启这回事。
+
+### 插件界面调用
+
+- `PluginService::call_plugin_ui(request, cancellation)`，只有宿主进程内能用，不经过 `POST /plugins:call`。它会阻塞到有结果、超时或取消，要在后台线程里调。
+- 插件在清单里声明处理能力，写法和 `provider.lookup.action` 一样，方法名固定；没有声明的一种不能调。`manifest-only` 插件不能用。进程内插件还要在 `plugin.toml` 的协议里登记同名方法。
+
+```json
+{ "contributes": { "uiHandler": {
+  "data": { "action": "ui.data" },
+  "event": { "action": "ui.event" }
+} } }
+```
+
+- 宿主的请求：`{ pluginId, kind: "data" | "event", repoId, uiId, instanceId, requestId, assetId?, query?, state?, event?: { name, args } }`。`event` 类必须有 `event`，`data` 类不能有。`open`、`play`、`select`、`filter`、`refresh` 由宿主自己处理，发到这里会被拒绝。
+- 插件收到的载荷：`{ repoId, uiId, instanceId, requestId, asset?, query?, state, event? }`。`asset` 由后端按 `assetId` 从 `repoId` 的库里现查，不接受调用方传入：`{ id, kind, name, extension, size, modifiedAt, rating, tags, progress, fields }`，`fields` 只含该类型在 `libraryKind.fields` 里声明而且有值的字段，字段名或值的任何一层有下一条列出的来源配置键或凭据键时，整个字段去掉。素材不在这个资源库里时拒绝。`progress` 取自 `listeningProgress`。
+- 请求里没有来源配置和凭据：不接受 `repositoryId`，不注入 `config` 和 `repoRoot`；`query`、`state`、`event.args` 里任何一层出现 `config`、`backendConfig`、`sourceConfig`、`repoRoot` 或上表的凭据键就拒绝。插件自己的配置照旧在 `runtime.pluginConfig` 里。
+- 插件的响应：`{ data?, actions?, error? }`。`error` 是文字或 `{ code?, message }`。`actions[]` 每项是 `{ kind, assetId, args? }`，`kind` 只有 `metadata.update`、`entry.rename`、`entry.move`，`assetId` 必须属于 `repoId`；这一步只校验和检查权限，不执行。插件可以在响应里带回 `instanceId` 和 `requestId`，对不上就当过期丢弃。
+- 宿主的返回：`{ instanceId, requestId, data?, actions, error? }`；调用本身失败时返回 `{ code, message }`。
+- 查资源库只读，不重建也不升级：`.momo` 里的数据库或元数据文件缺失、数据库损坏或版本旧时返回 `momobako.ui_repository_unavailable`，要先在应用里打开这个资源库完成重建。
+- 时限是 3 秒，从进入后端算起，含查素材、等数据库的锁和排队。查资源库前后和等锁期间都会检查取消和时限。超时或取消后立即返回，晚到的结果丢弃，不结束插件进程，也不重发。
+- 请求和响应的 JSON 都有上限，分别是 256 KB 和 1 MB。进程插件的响应边读边数，超出部分不进内存。
+- 界面调用不和普通调用共用通道，互不排队。每个插件最多两个界面执行单元，按需启动：进程插件是同一个可执行文件的另外的进程，进程内插件是同一个库的另外的会话。平时只用一个；它卡在已经超时或取消的调用上，或者队首的调用等了超过 300 毫秒，就开第二个，开了以后一直留着。两个都卡在超时或取消的调用上时新的界面调用马上返回 `momobako.ui_busy`。排队上限 32 个。
+- 两个执行单元各自计失败次数。在退避或已经放弃重启的单元不取调用，由另一个来跑；没有能跑的单元时才返回 `momobako.process_backoff` 或 `momobako.process_unavailable`，不会为了绕过退避另开单元。
+
+谁可以用：
+
+| 来源（宿主写入的 `provenance` 和 `trustLevel`） | 条件 |
+| --- | --- |
+| 官方：`bundled` 且 `trusted` | 声明了处理能力；素材和动作按权限表检查 |
+| 用户安装：`user-installed` | 同上，权限表已经执行，所以开放。它的进程没有沙箱，见上面「宿主拦不住的」 |
+| 其他（插件目录根下的旧包、没打包的目录） | 不开放，返回 `momobako.ui_untrusted`。宿主没有校验过这些包，清单里自己写的 `provenance` 和 `trustLevel` 不算 |
+
+限制：
+
+- 界面进程和普通调用的进程不共享内存，插件不能靠内存里的状态在两边传东西，要写进自己的数据目录。进程内插件的两个会话共享静态变量，处理函数要能并发执行。
+- 宿主不能中断已经开始的插件代码。进程插件的界面进程卡满 30 秒会被结束，下一次调用重新拉起，按上面的次数限制；进程内插件只能弃用那个会话、另开一个，卡住的线程留到它自己返回，10 分钟内弃用 6 次以后界面调用不可用，直到重载。
+
+| 错误码 | 含义 |
+| --- | --- |
+| `momobako.ui_invalid_request` | 请求不合合同，或带了来源配置、凭据，或超出大小 |
+| `momobako.ui_unsupported` | `manifest-only`，或没有声明这种处理能力 |
+| `momobako.ui_untrusted` | 来源没有校验过 |
+| `momobako.ui_asset_not_found` | 素材不在这个资源库 |
+| `momobako.ui_repository_unavailable` | 资源库的存储缺失、损坏或版本旧，要先重建或升级；界面调用不做这件事 |
+| `momobako.ui_timeout`、`momobako.ui_cancelled`、`momobako.ui_busy` | 超时、取消、没有空闲的执行单元 |
+| `momobako.ui_stale_response`、`momobako.ui_invalid_response`、`momobako.response_too_large` | 响应过期、不合合同、超出大小 |
+| `momobako.plugin_unavailable`、`momobako.plugin_call_failed`、`momobako.permission_denied`、`momobako.process_*` | 插件停用或未加载、插件自己报错、缺权限、进程问题 |
 
 ## Cache API
 

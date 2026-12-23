@@ -10,6 +10,8 @@ mod config;
 mod data_dirs;
 mod manifest;
 mod ui;
+mod ui_call;
+mod ui_repository;
 
 pub(super) use api::*;
 pub(crate) use archive::*;
@@ -17,6 +19,8 @@ pub(crate) use config::*;
 pub(crate) use data_dirs::*;
 pub(crate) use manifest::*;
 pub(crate) use ui::*;
+pub(super) use ui_call::call_plugin_ui;
+pub use ui_call::{PLUGIN_UI_CALL_TIMEOUT, PLUGIN_UI_REQUEST_LIMIT};
 
 const PLUGIN_PACKAGE_FORMAT_VERSION: u32 = 2;
 const PLUGIN_PACKAGE_MANIFEST: &str = "momobako.package.json";

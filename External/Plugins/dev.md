@@ -126,12 +126,17 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 - `libraryKind`、`libraryExtension`：素材类型的判定规则、字段、视图、整理规则和筛选栏快捷方式。`libraryKind.match[]` 决定哪些素材归这个类型，见 API 设计的 Asset API
 - `source`：来源插件的操作、元数据镜像、认证、媒体和条目动作
 - `metadataDefaults`、`provider.lookup`：同步时补默认元数据、手动查询元数据候选
+- `uiHandler`：响应插件界面调用，`{ "data": { "action": "ui.data" }, "event": { "action": "ui.event" } }`，只声明实际处理的那种。请求和响应格式、3 秒时限和大小上限见 API 设计的「插件界面调用」
+
+`permissions` 会真正执行：插件没有声明调用需要的权限时，宿主直接拒绝，不把调用发给插件。哪个方法和字段要哪个权限见 API 设计的「插件权限」。改 `native-dylib` 插件的权限时，`manifest.json`、`plugin.toml` 的 `permissions.effects` 和代码里的声明要一起改。
 
 ## 6. 后端插件 ABI
 
 执行型后端插件只支持 Mutsuki ABI v2。`.momoplug` 必须同时包含 `manifest.json` 与 `plugin.toml`，两份清单的插件 ID 和版本必须一致；`manifest-only` 插件不需要 `plugin.toml`。
 
 原生动态库及 companion artifacts 不会持久解压安装。宿主（`momobako_backend::services::mutsuki_host`）只会在运行期将通过路径与 SHA-256 校验的执行文件提取到按包内容哈希隔离的缓存目录。
+
+`process` 插件的进程退出或超过 30 秒没有响应时，宿主结束它，下一次调用重新拉起，不重放失败的调用；短时间内失败太多次就停用到下次重载。插件不要把要保留的状态只放在内存里。界面调用用同一个可执行文件的另外的进程，和普通调用不共享内存。
 
 后端调用 envelope 会带上插件数据目录、运行缓存目录和宿主从 `config.json` 读取的当前 key-value 配置快照。
 

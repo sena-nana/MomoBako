@@ -16,12 +16,11 @@ use mutsuki_runtime_contracts::{DomainEvent, EntryCompletion, RunnerStatus, Runt
 use serde_json::Value;
 
 use crate::services::logging;
+use crate::services::plugin_error::PLUGIN_CALL_FAILED;
 use crate::services::repository::{SystemLogLocationInput, SystemLogWriteRequest};
 
 /// 插件日志事件的种类（插件 SDK 的 `PLUGIN_LOG_EVENT`）。
 pub(crate) const PLUGIN_LOG_EVENT: &str = "momobako.plugin.log";
-/// 插件 handler 交回 `Err` 时的错误码（插件 SDK 的 `PLUGIN_CALL_FAILED`），`route` 是插件写的原因。
-const PLUGIN_CALL_FAILED: &str = "momobako.plugin_call_failed";
 
 /// 已经记过「丢弃」的插件和事件种类，每一对只记一次。
 static DROPPED_KINDS: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
