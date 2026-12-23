@@ -210,3 +210,85 @@ fn stale_backup_drafts_are_removed() {
     assert_eq!(rating(&backups.join("metadata-v4.db")), "5");
     fs::remove_dir_all(root).expect("cleanup");
 }
+
+/// 几个线程同时打开损坏的库：只重建一次、只留一份底，重建后各自写的内容一条不丢。
+#[test]
+fn concurrent_opens_rebuild_a_damaged_database_once() {
+    const THREADS: usize = 4;
+    let (state, root, repo_id, database) = rated_library("damaged-race");
+    let folder = database.parent().expect("folder");
+    for round in 0..25 {
+        for old in files_in(folder, "metadata.d") {
+            fs::remove_file(old).expect("old file");
+        }
+        // 单数轮是损坏，双数轮是缺失，两种重建走同一把锁。
+        let damaged = round % 2 == 1;
+        if damaged {
+            fs::write(&database, vec![b'x'; 8192]).expect("damage");
+        }
+        let start = std::sync::Barrier::new(THREADS);
+        thread::scope(|scope| {
+            for writer in 0..THREADS {
+                let (state, repo_id, start) = (&state, &repo_id, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    let connection = try_open(state, repo_id).expect("open");
+                    let asset_id: String = connection
+                        .query_row("SELECT asset_id FROM assets", [], |row| row.get(0))
+                        .expect("asset should be visible right after opening");
+                    upsert_metadata_value(
+                        &connection,
+                        &asset_id,
+                        &format!("writer-{writer}"),
+                        &serde_json::json!(round),
+                    )
+                    .expect("write");
+                });
+            }
+        });
+        let written: i64 = Connection::open(&database)
+            .expect("database")
+            .query_row(
+                "SELECT COUNT(*) FROM metadata WHERE key LIKE 'writer-%' AND value_json = ?1",
+                [round.to_string()],
+                |row| row.get(0),
+            )
+            .expect("writes");
+        assert_eq!(written as usize, THREADS, "round {round}");
+        let kept = files_in(folder, "metadata.damaged-")
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|extension| extension == "db"))
+            .count();
+        assert_eq!(kept, usize::from(damaged), "round {round}");
+    }
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 打开完好的库只拿读锁：别的线程正拿着读锁时也能打开；重建占着写锁时要等。
+#[test]
+fn intact_opens_do_not_wait_for_each_other() {
+    let (state, root, repo_id, database) = rated_library("shared-lock");
+    let lock = storage_lock(&database);
+    let opened = std::sync::atomic::AtomicBool::new(false);
+    let is_open = || opened.load(std::sync::atomic::Ordering::SeqCst);
+    let shared = lock.read().expect("shared");
+    thread::scope(|scope| {
+        scope
+            .spawn(|| drop(try_open(&state, &repo_id).expect("open")))
+            .join()
+            .expect("open while another thread is opening");
+    });
+    drop(shared);
+    let exclusive = lock.write().expect("exclusive");
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            drop(try_open(&state, &repo_id).expect("open"));
+            opened.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        thread::sleep(Duration::from_millis(100));
+        assert!(!is_open(), "重建期间不该打开");
+        drop(exclusive);
+    });
+    assert!(is_open());
+    fs::remove_dir_all(root).expect("cleanup");
+}

@@ -16,6 +16,8 @@ pub(in super::super) enum DatabaseOpenError {
     Sqlite(rusqlite::Error),
     /// 有内容的旧库没能备份或升级，内容没有改动。
     Upgrade(String),
+    /// 库是空的，而调用方不让建表。
+    Empty,
 }
 
 impl DatabaseOpenError {
@@ -43,13 +45,23 @@ impl From<DatabaseOpenError> for String {
         match error {
             DatabaseOpenError::Sqlite(error) => db_error(error),
             DatabaseOpenError::Upgrade(message) => message,
+            DatabaseOpenError::Empty => "repository database is empty".to_string(),
         }
     }
 }
 
-/// 确认数据库是当前结构，旧的就地升级。返回这次是不是从空库建起来的。
+/// 确认数据库是当前结构，空的建表，旧的就地升级。
+#[cfg(test)]
 pub(in super::super) fn ensure_repository_schema_current(
     connection: &Connection,
+) -> Result<bool, DatabaseOpenError> {
+    ensure_repository_schema(connection, true)
+}
+
+/// 确认数据库是当前结构，旧的就地升级。返回这次是不是从空库建起来的；`create` 为假时空库算错误。
+pub(in super::super) fn ensure_repository_schema(
+    connection: &Connection,
+    create: bool,
 ) -> Result<bool, DatabaseOpenError> {
     configure_repository_connection(connection)?;
     if !repository_schema_needs_migration(connection)? {
@@ -58,6 +70,9 @@ pub(in super::super) fn ensure_repository_schema_current(
     let version = repository_schema_version(connection)?;
     // 早期的库没有记版本号，读出来也是 0；有没有内容要看素材表在不在。
     if version == 0 && !sqlite_table_exists(connection, "assets")? {
+        if !create {
+            return Err(DatabaseOpenError::Empty);
+        }
         return Ok(upgrade_in_transaction(connection)?);
     }
     let failed = |step: &str, error: String| {
