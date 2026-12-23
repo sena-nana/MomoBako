@@ -1,6 +1,6 @@
 # NanaUI 原生迁移边界
 
-迁移已经完成：桌面端是 NanaUI 原生界面（`src-nana/`），原来的 Vue/Tauri 界面（`src/`、`src-tauri/`）和插件前端都已删掉，Vue/Tauri 源码最后一次出现在提交 `1948ed9`。本文写原生端现在的入口、渲染和验收路径、服务边界、已经接通的能力、还没做或要靠设备验证的部分，以及怎么验证。逐条分支记在 [逻辑矩阵](./nana-logic-matrix.md)，壳层视图的结构在 [壳层绑定式视图](./nana-shell-view.md)，组件目录在 [组件对应](./nana-component-map.md)，和 Vue 的取舍在 [Nana 与 Vue 对照](./nana-vue-parity.md)。
+迁移已经完成：桌面端是 NanaUI 原生界面（`src-nana/`），原来的 Vue/Tauri 界面（`src/`、`src-tauri/`）和插件前端都已删掉，Vue/Tauri 源码最后一次出现在提交 `1948ed9`。本文写原生端现在的入口、渲染和验收路径、服务边界、已经接通的能力、还没做或要靠设备验证的部分，以及怎么验证。壳层视图的结构在 [壳层绑定式视图](./nana-shell-view.md)，组件目录在 [组件对应](./nana-component-map.md)，行为和外观上的约定在 [行为和外观约定](./nana-behavior.md)。和 Vue 界面的逐条对照已归档在 [Nana 与 Vue 对照](./archive/nana-vue-parity.md) 和 [逻辑矩阵](./archive/nana-logic-matrix.md)。
 
 ## 入口和运行
 
@@ -73,7 +73,7 @@ cargo run -p momobako-nana                   # 原生窗口
   - 仓库操作只有一个槽位（`repo_operation.rs`，Vue `operationProgress`）：最后开始的操作占着它，旧操作的更新和完成不再生效；等待时每 220 ms 往上爬到 88，完成停在 100% 再过 180 ms 收起，失败立即收起。
   - 每一行进度条的宽度照 Vue `.progress-bar__fill` 按 0.18 s 过渡到新值，减少动态效果时直接跳到新值（`progress_fill.rs` 的 `ProgressFills::set_rows`）。NanaUI 的 `Progress` 收到新值直接画到新值，`El::animate` 和样式表的 `transition` 又只作用在节点自己的透明度、变换、像素宽高和颜色上，填充不是单独的节点，所以这一段过渡留在壳层里。
   - 出这一行的操作：加载资源库（换仓库、刷新）、挂载资源库、创建资源库、重定向资源库、刷新文件树、来源下载，复制、移动、导入、ZIP 和 Eagle 导入、多选删除和还原，以及非静默的读目录（「读取目录」「读取回收站」「读取文件树」：回收站和快捷访问、刷新时重读目录、仓库动作完成后的重读、搜索命中所在目录）。点文件夹、双击进入和面包屑在 Vue 里是静默读取，不出。见 `operation_row_tests.rs`、`workspace_switch_tests.rs`。
-- **键盘和焦点**：弹层和菜单都是 NanaUI 原生控件：「导入」是 `ActionMenu`，仓库头、「任务」和标签菜单是 `Popover`，Enter 或空格打开，收起后框架把焦点还给触发器；文件卡片和文件夹行上的菜单键和 Shift+F10 打开右键菜单（`AnchoredActionMenu`），焦点落在首项。菜单项首尾相接，Enter 执行，Escape 关掉。对话框、弹层和菜单关掉以后按同一条规则交还焦点（`focus_return.rs`）：回到打开它的控件；它随菜单、弹层收起了，回到菜单、弹层的主人（文件条目、文件夹行、仓库头、「导入」）；被删掉了，回到它那一片里选中的项或第一个能聚焦的控件；自己弹出来的硬链接确认回到文件列表里的条目。对话框在刷新时才关上，每帧画完以后（`presented`）补还。各对话框和弹层还到哪见 [壳层绑定式视图](./nana-shell-view.md) 的「焦点归还」，和 Vue 的差别见 [对照](./nana-vue-parity.md)。
+- **键盘和焦点**：弹层和菜单都是 NanaUI 原生控件：「导入」是 `ActionMenu`，仓库头、「任务」和标签菜单是 `Popover`，Enter 或空格打开，收起后框架把焦点还给触发器；文件卡片和文件夹行上的菜单键和 Shift+F10 打开右键菜单（`AnchoredActionMenu`），焦点落在首项。菜单项首尾相接，Enter 执行，Escape 关掉。对话框、弹层和菜单关掉以后按同一条规则交还焦点（`focus_return.rs`）：回到打开它的控件；它随菜单、弹层收起了，回到菜单、弹层的主人（文件条目、文件夹行、仓库头、「导入」）；被删掉了，回到它那一片里选中的项或第一个能聚焦的控件；自己弹出来的硬链接确认回到文件列表里的条目。对话框在刷新时才关上，每帧画完以后（`presented`）补还。各对话框和弹层还到哪见 [壳层绑定式视图](./nana-shell-view.md) 的「焦点归还」。
 - **宿主操作**：标题栏的最小化、最大化、关闭；关闭行为按设置确认、退出或最小化到托盘（`src-nana/src/window_host.rs`）；托盘用 NanaUI 的 `install_tray`，选中的菜单项经菜单激活队列转成壳层消息（`src-nana/src/tray.rs`）；主窗口几何由 NanaUI 持久化，下次启动建窗前恢复；打开和定位启动系统程序；拖出文件在 Windows 上用 `drag` crate（`src-nana/src/drag_out.rs`）；剪贴板读写系统剪贴板（`src-nana/src/host_bridge.rs`）；文件区和空库页接收系统文件拖入（`input::accept_file_drops`）；Escape 由运行时交给激活的对话框，其余按 `escape_layer` 关最上面一层。
 
 ## 还没做或要靠设备验证的部分
@@ -111,6 +111,6 @@ cargo run -p momobako-nana                   # 原生窗口
 | `yarn verify` | Node 脚本类型检查、vitest（工具链、打包、文档和插件清单）和上面的 `cargo check`，不跑 `momobako-nana` 的测试 |
 | `yarn nana:build`、`yarn nana:package` | dist 版主程序，打安装版布局和便携版、`nana-packager validate`、便携版自检，见 [Nana 发布包](./nana-packaging.md#本地打包) |
 
-Vue 界面已经删掉。还要和 Vue 对照时，在提交 `1948ed9` 的检出里用本机的 `tmp/vue-mock`（`tmp/` 被 git 忽略，不在仓库里）：模拟 Tauri IPC，在无头 Edge 里渲染那份检出里 `src/` 的真实页面，和 Nana 用同名场景、同一份夹具。做法见 [Nana 与 Vue 对照](./nana-vue-parity.md#对照方法)。
+Vue 界面已经删掉。还要和 Vue 对照时，在提交 `1948ed9` 的检出里用本机的 `tmp/vue-mock`（`tmp/` 被 git 忽略，不在仓库里）：模拟 Tauri IPC，在无头 Edge 里渲染那份检出里 `src/` 的真实页面，和 Nana 用同名场景、同一份夹具。做法见已归档的 [Nana 与 Vue 对照](./archive/nana-vue-parity.md#对照方法)。
 
 颜色和字号以 `src-nana/src/theme_map.rs` 为准，组件目录以 `src-nana/src/capability.rs` 为准。

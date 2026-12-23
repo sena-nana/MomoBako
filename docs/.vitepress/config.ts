@@ -22,6 +22,7 @@ export default defineConfig({
           { text: "架构", link: "/architecture" },
           { text: "API 设计", link: "/api-design" },
           { text: "样式标准", link: "/design/style-standard" },
+          { text: "行为和外观约定", link: "/nana-behavior" },
           { text: "整体检查", link: "/project-review" },
         ],
       },
