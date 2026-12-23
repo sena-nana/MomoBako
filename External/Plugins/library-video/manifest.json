@@ -140,12 +140,12 @@
       "organizeTemplates": [
         {
           "id": "movie",
-          "label": "电影",
+          "label": "影片：电影",
           "template": "电影/{title} ({year})/{title} ({year})"
         },
         {
           "id": "series",
-          "label": "剧集",
+          "label": "影片：剧集",
           "template": "剧集/{title}/第 {seasonNumber} 季/{episodeNumber} {episodeTitle}"
         }
       ],
