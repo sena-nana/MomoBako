@@ -1,8 +1,7 @@
 //! 设置、插件、日志和仓库动作的对照场景：设置页、插件管理、来源登录、拓展工具页、日志、任务和动作面板。
 //!
 //! 工作区是共用底子（`shell/acceptance/base_scene.rs`），插件清单读 `External/Plugins/*/manifest.json` 的真实内容，
-//! 统一改成已启用、依赖就绪；缓存、API 设计、外部连接和日志用固定的夹具应答。
-//! 状态一律经过真实消息归约，不直接拼界面字段。
+//! 统一改成已启用、依赖就绪；缓存、API 设计、外部连接和日志用固定的夹具应答。状态一律经过真实消息归约。
 
 use serde_json::{Value, json};
 
@@ -337,6 +336,7 @@ fn empty_trash_snapshot() -> FileBrowserSnapshot {
         loaded_count: 0,
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: Some("trash".into()),
         tree: None,
         entries: Vec::new(),

@@ -47,6 +47,8 @@ use session::OverlaySession;
 pub(crate) enum OverlayKey {
     /// 关闭确认。
     CloseConfirm,
+    /// 命令面板。
+    CommandPalette,
     /// 处理文件夹。
     FolderDelete,
     /// 删除智能文件夹。
@@ -81,6 +83,8 @@ impl OverlayKey {
         let sidebar = &model.sidebar;
         let key = if model.input.pending_close {
             Self::CloseConfirm
+        } else if model.commands.palette_open {
+            Self::CommandPalette
         } else if sidebar.folder_delete_open() {
             Self::FolderDelete
         } else if sidebar.smart_delete_open() {
@@ -114,11 +118,11 @@ impl OverlayKey {
     }
 
     /// 模态的对话框（NanaUI `Dialog` / `ConfirmDialog`）：打开时框架把焦点拿进去、关上时还到打开前的
-    /// 位置。弹层和右键菜单不是。
+    /// 位置。弹层、右键菜单和命令面板不是。
     pub(crate) fn modal(self) -> bool {
         !matches!(
             self,
-            Self::RepositoryPopover | Self::FolderMenu | Self::EntryMenu
+            Self::CommandPalette | Self::RepositoryPopover | Self::FolderMenu | Self::EntryMenu
         )
     }
 }
@@ -189,6 +193,7 @@ fn entry_menu_structure(model: &ShellViewModel) -> String {
 pub(crate) fn overlay_branch(key: OverlayKey, model: &ShellViewModel) -> Option<AnyView> {
     match key {
         OverlayKey::CloseConfirm => super::input::close_prompt(model),
+        OverlayKey::CommandPalette => super::command_palette::command_palette(model),
         OverlayKey::FolderDelete => super::sidebar_view::folder_delete_dialog(model),
         OverlayKey::SmartDelete => super::sidebar_view::smart_delete_dialog(model),
         OverlayKey::RepositoryDelete => super::sidebar_view::repository_delete_dialog(model),

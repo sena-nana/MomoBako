@@ -7,11 +7,14 @@ use crate::shell::ShellViewModel;
 use crate::shell::view_harness::ShellHarness;
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
+    let mut model = crate::shell::acceptance_gap_models()
         .into_iter()
         .find(|(scene, _)| *scene == name)
         .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+        .1;
+    // 有正在播放的条目，文件页才放播放条。
+    model.player.current_id = Some("gone".into());
+    model
 }
 
 fn settle(harness: &mut ShellHarness) {

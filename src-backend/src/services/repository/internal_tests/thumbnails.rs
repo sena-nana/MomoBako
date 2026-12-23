@@ -327,6 +327,7 @@ fn ensure_thumbnail_saves_remote_source_url_as_custom_thumbnail() {
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("file browser should load");
     let entry = snapshot
@@ -381,6 +382,7 @@ fn ensure_thumbnail_extracts_palette_metadata() {
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("file browser should load");
     let entry = snapshot

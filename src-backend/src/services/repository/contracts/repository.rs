@@ -233,6 +233,10 @@ pub struct AssetDetail {
     pub summary: AssetSummary,
     pub metadata: Vec<MetadataEntry>,
     pub revisions: Vec<RevisionEntry>,
+    /// 现在撤销能找到快照。
+    pub can_undo: bool,
+    /// 现在重做能找到快照。
+    pub can_redo: bool,
 }
 
 #[derive(Debug, Serialize, Clone)]

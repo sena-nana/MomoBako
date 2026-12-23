@@ -9,7 +9,8 @@ use crate::backend::services::repository::{
 };
 
 use super::super::admin::AdminMessage;
-use super::super::files::DisplayMode;
+use super::super::commands::CommandMessage;
+use super::super::files::{DisplayMode, FilesMessage};
 use super::super::input::InputMessage;
 use super::super::sidebar::GapMessage;
 use super::super::workspace::{WorkspaceEffect, WorkspaceRepository};
@@ -31,6 +32,7 @@ const SECOND_REPO_NAME: &str = "第二资源库";
 pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
     vec![
         ("live-files-plain", live_files_plain()),
+        ("command-palette", command_palette()),
         ("live-visual", live_visual()),
         ("missing", missing()),
         ("missing-source-cache", missing_source_cache()),
@@ -73,6 +75,16 @@ pub(super) fn seed_empty(model: &mut ShellViewModel) {
     });
     answer_admin_reads(model, &playlist_players(), None);
     settle(model);
+}
+
+/// 选中 cover.png 以后打开命令面板。
+fn command_palette() -> ShellViewModel {
+    let mut model = live_files_plain();
+    model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(
+        "cover.png".into(),
+    )));
+    model.reduce(ShellMessage::Command(CommandMessage::OpenPalette));
+    model
 }
 
 /// 共用底子：默认资源库，网格展示。

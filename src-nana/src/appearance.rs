@@ -439,8 +439,12 @@ mod tests {
                 .1
                 .clone()
         };
+        // 有正在播放的条目，文件页才放播放条。
+        let mut playing = scene("live-files");
+        playing.player.current_id = Some("gone".into());
         let models = [
             scene("live-files"),
+            playing,
             scene("playlist-open"),
             scene("search-results"),
             ShellViewModel::for_page(ShellPage::PluginSettings),

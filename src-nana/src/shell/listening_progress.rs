@@ -579,6 +579,8 @@ mod tests {
                 })
                 .collect(),
             revisions: Vec::new(),
+            can_undo: false,
+            can_redo: false,
         }
     }
 

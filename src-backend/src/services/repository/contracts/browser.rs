@@ -171,6 +171,8 @@ pub struct FileBrowserSnapshot {
     pub next_offset: Option<usize>,
     #[serde(default)]
     pub has_more: bool,
+    /// 这一页实际用的排序；默认顺序和按来源顺序返回时为 `None`。客户端据此丢掉换排序以前发出的结果。
+    pub sort: Option<SearchSort>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub special_location: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -414,6 +416,9 @@ pub struct FileBrowserRequest {
     pub special_location: Option<String>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
+    /// 目录列表的排序。空着时按默认顺序（文件夹在前，按名称）。
+    #[serde(default)]
+    pub sort: Option<SearchSort>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

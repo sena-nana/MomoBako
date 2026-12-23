@@ -89,6 +89,8 @@ struct SummaryView {
 struct FrameLook {
     /// 窄窗口里详情排到文件卡片下面，整行宽。
     stacked: bool,
+    /// 用户收起了详情，不占位。
+    hidden: bool,
 }
 
 /// 详情的常驻信号。元数据编辑区的信号在 [`MetadataSignals`]，和预览页共用。
@@ -149,6 +151,7 @@ impl Projection {
             .collect::<Vec<_>>();
         let frame = FrameLook {
             stacked: model.viewport_width <= super::STACKED_VIEWPORT_PX,
+            hidden: files.detail_hidden,
         };
         let mut projected = Self {
             frame,
@@ -364,6 +367,7 @@ pub(super) fn detail_aside(signals: DetailSignals, metadata: MetadataSignals) ->
     .css(fill_container());
     widget(Stack::column(0.0).style(frame_style(initial)))
         .prop::<NodeStyle, StyleField>(move || frame_style(frame.get()))
+        .visible(move || frame.with(|look| !look.hidden))
         .children((body,))
         .key("file-detail")
         .into_any()

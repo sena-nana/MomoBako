@@ -57,11 +57,14 @@ pub(in super::super) fn load_asset_detail_from_connection(
         .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows)?;
     let metadata = normalize_metadata_entries(load_metadata_entries(connection, asset_id)?);
     let revisions = load_revision_entries(connection, asset_id)?;
+    let (can_undo, can_redo) = load_revision_availability(connection, repo_id, asset_id)?;
 
     Ok(AssetDetail {
         summary,
         metadata,
         revisions,
+        can_undo,
+        can_redo,
     })
 }
 
@@ -117,11 +120,14 @@ pub(in super::super) fn load_asset_detail_from_transaction(
         })
     })?;
     let revisions = revision_rows.collect::<Result<Vec<_>, _>>()?;
+    let (can_undo, can_redo) = load_revision_availability(tx, repo_id, asset_id)?;
 
     Ok(AssetDetail {
         summary,
         metadata,
         revisions,
+        can_undo,
+        can_redo,
     })
 }
 

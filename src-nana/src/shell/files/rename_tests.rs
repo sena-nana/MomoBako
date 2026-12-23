@@ -173,6 +173,7 @@ fn writable() -> FileContext {
         trash: false,
         smart_folder: false,
         category_virtual: false,
+        sortable: false,
     }
 }
 
@@ -220,6 +221,7 @@ fn snapshot(path: &str, entries: Vec<FileBrowserEntry>) -> FileBrowserSnapshot {
         loaded_count: entries.len(),
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: None,
         tree: None,
         entries,

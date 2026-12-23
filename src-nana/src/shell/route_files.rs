@@ -66,7 +66,7 @@ pub(super) fn islands(signals: FilesRouteSignals) -> Vec<Island> {
 
 /// 工作台左列底下的播放条：预览页打开时由预览页自己放。
 fn workbench_player(model: &ShellViewModel) -> Option<AnyView> {
-    (!files_view::previewing(model) && model.player_surface_visible())
+    (!files_view::previewing(model) && model.workbench_player_visible())
         .then(|| super::player_view::bar::player_bar(model))
 }
 

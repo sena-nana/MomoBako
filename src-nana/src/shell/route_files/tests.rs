@@ -833,7 +833,12 @@ fn bounds(harness: &ShellHarness, key: &str) -> (f32, f32, f32, f32) {
 /// 三行只在窗口不宽于 1120 时出现。
 #[test]
 fn the_player_bar_stays_on_one_row_in_the_standard_files_page() {
-    let mut harness = ShellHarness::mount(scene("files-multi-select"));
+    let playing = || {
+        let mut model = scene("files-multi-select");
+        model.player.current_id = Some("gone".into());
+        model
+    };
+    let mut harness = ShellHarness::mount(playing());
     settle(&mut harness);
     assert!(
         (harness.model.player.bar_width - 556.0).abs() < 1.0,
@@ -846,7 +851,7 @@ fn the_player_bar_stays_on_one_row_in_the_standard_files_page() {
         "文件列表到 {LIST_BOTTOM} 以下：{list:?}"
     );
     for width in [1200.0, 1180.0] {
-        let mut harness = ShellHarness::mount_at(scene("files-multi-select"), width, 800.0);
+        let mut harness = ShellHarness::mount_at(playing(), width, 800.0);
         settle(&mut harness);
         assert!(harness.model.viewport_width > 1120.0);
         let card = bounds(&harness, "file-player-slot");
@@ -943,58 +948,34 @@ fn resize_reports_do_not_rebuild_the_player_island() {
     );
 }
 
-/// 文件变更进行中，工具栏「建文件」禁用，新建文件名输入框仍可改。
-/// 再点「建文件」不另发一次新建；写进去的名字留在输入框里。
+/// 「新建文件」在对话框里写名字：提交发一次新建，处理中对话框留着、名字不丢。
 #[test]
-fn create_name_stays_editable_while_a_move_is_in_flight() {
-    let mut model = scene("live-files-plain");
-    model.files.mutating = true;
-    let mut harness = ShellHarness::mount(model);
-    assert!(
-        harness.find("正在处理文件").is_some(),
-        "变更中文件列应写正在处理文件"
-    );
-    let field = harness.input_within("file-create-name");
-    let input_disabled = harness
-        .nodes()
-        .into_iter()
-        .any(|node| node.id == field && node.disabled);
-    assert!(!input_disabled, "变更中新建文件名输入框仍可改");
-    let create = harness.node("建文件");
-    assert!(
-        harness
-            .nodes()
-            .into_iter()
-            .any(|node| node.id == create && node.disabled),
-        "变更中「建文件」应禁用"
-    );
-
+fn the_create_file_dialog_submits_once_and_keeps_the_name() {
+    let mut harness = ShellHarness::mount(scene("live-files-plain"));
+    harness.settle(vec![ShellMessage::Files(FilesMessage::OpenDialog(
+        crate::shell::files::FileDialog::CreateFile,
+    ))]);
+    let field = harness.input_within("file-dialog-input");
     harness.focus(field);
     harness.type_text("next.txt");
     let typed = harness.take_messages();
     harness.settle(typed);
-    assert_eq!(
-        harness.model.files.create_name, "next.txt",
-        "打进去的名字应写进草稿"
-    );
-    assert_eq!(harness.value(field), "next.txt");
-    assert!(harness.model.files.mutating, "打字不该结束变更");
-
-    let (x, y) = harness.center(create);
-    let clicks = harness.click_messages(x, y);
-    harness.settle(clicks);
-    assert!(
-        !harness
-            .model
-            .files
-            .take_effects()
-            .iter()
-            .any(|effect| matches!(effect, FilesEffect::CreateFile { .. })),
-        "变更中再点「建文件」不应另发新建"
-    );
-    assert_eq!(
-        harness.model.files.create_name, "next.txt",
-        "没建成，名字留着"
-    );
+    assert_eq!(harness.model.files.create_name, "next.txt");
+    harness.model.files.take_effects();
+    let submit = || ShellMessage::Files(FilesMessage::SubmitDialog);
+    harness.settle(vec![submit(), submit()]);
+    let created = harness
+        .model
+        .files
+        .take_effects()
+        .into_iter()
+        .filter(|effect| matches!(effect, FilesEffect::CreateFile { .. }))
+        .count();
+    assert_eq!(created, 1);
     assert!(harness.model.files.mutating);
+    assert_eq!(
+        harness.model.files.dialog,
+        crate::shell::files::FileDialog::CreateFile
+    );
+    assert_eq!(harness.model.files.create_name, "next.txt");
 }

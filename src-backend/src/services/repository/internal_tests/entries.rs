@@ -29,6 +29,7 @@ fn copy_entries_records_linked_hardlink_member() {
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("browser should load");
     let copied = snapshot
@@ -46,6 +47,7 @@ fn copy_entries_records_linked_hardlink_member() {
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("root browser should load");
     let source = root_snapshot
@@ -202,6 +204,7 @@ fn copy_entries_copy_mode_records_fallback_without_candidate() {
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("browser should load");
     let copied = snapshot
@@ -223,6 +226,7 @@ fn copy_entries_copy_mode_records_fallback_without_candidate() {
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("browser should load after sync");
     let synced_copy = synced_snapshot
@@ -352,6 +356,7 @@ fn delete_entry_moves_to_trash_then_permanently_deletes() {
             special_location: Some("trash".to_string()),
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("trash browser should load");
     let trash_entry = trash_snapshot
@@ -444,6 +449,7 @@ fn trash_restore_all_and_empty_keep_directory_metadata() {
             special_location: Some("trash".to_string()),
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("nested trash browser should load");
     let nested_entry = nested_trash_snapshot
@@ -501,4 +507,70 @@ fn trash_restore_all_and_empty_keep_directory_metadata() {
     );
 
     fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
+#[test]
+fn directory_listing_sorts_before_paging_and_keeps_folders_first() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("browser-sort");
+    fs::create_dir_all(repo_root.join("zeta")).expect("folder should be created");
+    for (name, size) in [("a.txt", 30), ("B.md", 10), ("c.txt", 20)] {
+        fs::write(repo_root.join(name), vec![b'x'; size]).expect("test file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let page = |sort: Option<(&str, &str)>, offset: usize, limit: usize| {
+        state.load_file_browser(FileBrowserRequest {
+            repo_id: repo_id.clone(),
+            directory_path: None,
+            include_tree: Some(false),
+            special_location: None,
+            offset: Some(offset),
+            limit: Some(limit),
+            sort: sort.map(|(field, direction)| SearchSort {
+                field: field.to_string(),
+                direction: direction.to_string(),
+            }),
+        })
+    };
+    let names = |sort| {
+        page(sort, 0, 10)
+            .expect("listing should load")
+            .entries
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(names(None), ["zeta", "a.txt", "B.md", "c.txt"]);
+    assert_eq!(
+        names(Some(("name", "desc"))),
+        ["zeta", "c.txt", "B.md", "a.txt"]
+    );
+    assert_eq!(
+        names(Some(("sizeBytes", "asc"))),
+        ["zeta", "B.md", "c.txt", "a.txt"]
+    );
+    assert_eq!(
+        names(Some(("extension", "asc"))),
+        ["zeta", "B.md", "a.txt", "c.txt"],
+        "类型相同的按名称排"
+    );
+    let second = page(Some(("sizeBytes", "desc")), 2, 2).expect("second page should load");
+    assert_eq!(
+        second
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["c.txt", "B.md"],
+        "先排序再分页"
+    );
+    assert_eq!(
+        second.sort.map(|sort| sort.field).as_deref(),
+        Some("sizeBytes")
+    );
+    assert!(page(Some(("color", "asc")), 0, 10).is_err());
+    assert!(page(Some(("name", "up")), 0, 10).is_err());
+
+    drop(state);
+    fs::remove_dir_all(root).expect("test root should be removed");
 }

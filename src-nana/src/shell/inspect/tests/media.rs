@@ -101,6 +101,7 @@ fn search_route_appears_only_after_startup_with_a_repository() {
         loaded_count: 0,
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: None,
         tree: None,
         entries: Vec::new(),

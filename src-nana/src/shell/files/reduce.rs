@@ -6,6 +6,7 @@
 
 use super::super::input;
 use super::super::inspect::InspectMessage;
+use super::super::sidebar::{GapMessage, SidebarMessage};
 use super::super::workspace::{WorkspaceEffect, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
 use super::{FileContext, FileDialog, FilesEffect, FilesMessage, FilesState, SelectionMode};
@@ -25,9 +26,21 @@ impl FilesState {
                 self.display_mode = mode;
                 self.effects.push(FilesEffect::PersistDisplayMode);
             }
+            FilesMessage::SetSort(sort) => {
+                self.set_sort(ctx, sort);
+            }
             FilesMessage::ActivateRow(path) => {
                 self.activate_row(ctx, &path, SelectionMode::Replace);
             }
+            FilesMessage::SelectAll => self.select_all(ctx),
+            FilesMessage::ClearSelection => self.clear_selection(),
+            FilesMessage::RequestDelete => self.request_delete(ctx),
+            FilesMessage::ToggleDetail => {
+                self.detail_hidden = !self.detail_hidden;
+                self.effects.push(FilesEffect::PersistDisplayMode);
+            }
+            // 要按列表排法找目标行，在 `reduce_message` 里算。
+            FilesMessage::MoveSelection(_) => {}
             FilesMessage::OpenRow(path) => self.open_row_message(ctx, &path),
             FilesMessage::OpenEntryMenu { path, x, y } => self.open_entry_menu(ctx, &path, x, y),
             FilesMessage::CloseEntryMenu => self.close_entry_menu(),
@@ -73,10 +86,8 @@ impl FilesState {
             }
             FilesMessage::ImportMenuToggled(open) => self.set_import_menu(open),
             FilesMessage::ToggleEagleImport => self.toggle_eagle_menu(),
-            FilesMessage::SetCreateName(value) => self.create_name = value,
-            FilesMessage::SubmitCreateFile => {
-                self.submit_inline_file(ctx);
-            }
+            // 文件夹对话框归侧栏管，在 `reduce_message` 里转过去。
+            FilesMessage::CreateFolderHere => {}
             FilesMessage::DraftChanged(value) => self.set_draft(value),
             FilesMessage::CloseDialog => {
                 self.close_dialog();
@@ -312,6 +323,17 @@ pub(in crate::shell) fn reduce_message(
             model.files.tag_draft.clear();
             return Some(ShellMessage::Inspect(InspectMessage::AddTag(tag)));
         }
+        FilesMessage::CreateFolderHere => {
+            let context = FileContext::from_model(model);
+            if !model.files.can_create(&context) {
+                eprintln!("Nana 当前视图不能新建文件夹");
+                return None;
+            }
+            let parent = model.files.current_path.clone();
+            return Some(ShellMessage::Sidebar(SidebarMessage::Gap(
+                GapMessage::OpenFolderCreate(parent),
+            )));
+        }
         // 返回只清掉预览路径。有声音的继续放，只有画面的停在当前位置。
         FilesMessage::ExitPreview => {
             let target = model.inspect.target_path.clone();
@@ -349,6 +371,17 @@ pub(in crate::shell) fn reduce_message(
                 .files
                 .activate_row(&context, &path, model.input.modifiers.selection_mode())
         }
+        FilesMessage::MoveSelection(step) => super::navigate::target(model, step.direction)
+            .and_then(|path| {
+                let mode = if step.extend {
+                    SelectionMode::Range
+                } else {
+                    SelectionMode::Replace
+                };
+                let follow = model.files.activate_row(&context, &path, mode);
+                model.files.reveal_seq += 1;
+                follow
+            }),
         FilesMessage::OpenRow(ref path) | FilesMessage::OpenEntryMenu { ref path, .. } => {
             let path = path.clone();
             model.files.reduce(&context, message);

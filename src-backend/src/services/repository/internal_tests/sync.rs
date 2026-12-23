@@ -349,6 +349,7 @@ fn load_file_browser_returns_generic_file_metadata() {
             special_location: None,
             offset: None,
             limit: None,
+            sort: None,
         })
         .expect("file browser should load");
     let entry = snapshot
@@ -699,6 +700,7 @@ fn load_file_browser_uses_netease_cached_page_without_backend_roundtrip() {
             special_location: None,
             offset: Some(0),
             limit: Some(2),
+            sort: None,
         })
         .expect("netease cached browser page should load");
 

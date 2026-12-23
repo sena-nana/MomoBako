@@ -96,6 +96,7 @@ fn snapshot(count: usize) -> FileBrowserSnapshot {
         loaded_count: entries.len(),
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: None,
         tree: None,
         entries,

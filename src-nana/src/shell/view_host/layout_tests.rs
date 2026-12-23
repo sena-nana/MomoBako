@@ -11,9 +11,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use nana_ui::runtime::{NodeKind, NodeStyle};
-use nana_ui_core::{
-    ControlSize, LayoutStyle, LengthSpec, LineHeightSpec, SquareSize, ThemeExpr,
-};
+use nana_ui_core::{ControlSize, LayoutStyle, LengthSpec, LineHeightSpec, SquareSize, ThemeExpr};
 
 use crate::shell::view_harness::ShellHarness;
 

@@ -88,6 +88,8 @@ pub(crate) struct ShellView {
     thumbnails_scanned: Option<u64>,
     /// 歌词当前行上次滚到中间时的视口。同一行不再拉回去。
     lyric_follow: Option<super::inspect_view::LyricFollow>,
+    /// 搜索框聚焦和键盘选中行露出来的请求照办到哪了。
+    requests: super::view_requests::ViewRequests,
     stats: ViewStats,
 }
 
@@ -172,6 +174,7 @@ impl ShellView {
             revision: model.revision,
             thumbnails_scanned: None,
             lyric_follow: None,
+            requests: super::view_requests::ViewRequests::default(),
             stats: ViewStats::default(),
         };
         let mut swap = Swap::default();
@@ -407,7 +410,8 @@ impl ShellView {
             self.lyric_follow = None;
             false
         };
-        document.context().world().focused(document_id) != before || lyric
+        let requested = self.requests.settle(document, model);
+        document.context().world().focused(document_id) != before || lyric || requested
     }
 
     /// 页面的几块：侧栏和主区的根、浮层层和它现在显示的那一块。

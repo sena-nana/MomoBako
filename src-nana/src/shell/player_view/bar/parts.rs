@@ -611,7 +611,7 @@ mod tests {
         assert_player_word(&harness, "音频");
 
         harness.model.player.queue.clear();
-        harness.model.player.current_id = None;
+        harness.model.player.current_id = Some("gone".into());
         harness.sync();
         harness.flush();
         assert_player_word(&harness, "媒体");
@@ -911,11 +911,14 @@ mod tests {
     }
 
     fn scene() -> crate::shell::ShellViewModel {
-        crate::shell::acceptance_gap_models()
+        let mut model = crate::shell::acceptance_gap_models()
             .into_iter()
             .find(|(name, _)| *name == "files-multi-select")
             .expect("没有 files-multi-select")
-            .1
+            .1;
+        // 有正在播放的条目，文件页才放播放条。
+        model.player.current_id = Some("gone".into());
+        model
     }
 
     fn settle(harness: &mut ShellHarness) {

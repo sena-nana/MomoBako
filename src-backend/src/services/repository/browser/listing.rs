@@ -1,5 +1,6 @@
 //! 目录缓存快照、网易云目录分页与文件浏览、仓库目录树的读取。
 
+use super::ordering::{sort_directory_entries, sort_page_by_path, DirectorySort};
 use super::*;
 
 pub(super) const NETEASE_DIRECTORY_CACHE_TTL_SECS: i64 = 24 * 60 * 60;
@@ -441,6 +442,12 @@ pub(in super::super) fn load_file_browser(
     } else {
         None
     };
+    let sort = request
+        .sort
+        .as_ref()
+        .map(DirectorySort::parse)
+        .transpose()?;
+    let mut applied_sort = request.sort.clone();
     let offset = request.offset.unwrap_or(0);
     let limit = request.limit.filter(|value| *value > 0);
     let (raw_entries, total_entries, loaded_count, next_offset, has_more) = if special_location
@@ -471,18 +478,28 @@ pub(in super::super) fn load_file_browser(
                 &thumbnail_map,
             )
         };
+        let mut entries = entries;
+        sort_directory_entries(&mut entries, sort);
         let (entries, total_entries, loaded_count, next_offset, has_more) =
             paginate_file_browser_entries(entries, offset, limit);
         (entries, total_entries, loaded_count, next_offset, has_more)
     } else {
-        let (listed_entries, total_entries, loaded_count, next_offset, has_more) =
+        let (mut listed_entries, total_entries, loaded_count, next_offset, has_more) =
             if repository_supports_local_root_access(&repo) {
-                let entries =
+                let mut entries =
                     load_cached_directory_entries(&connection, &request.repo_id, &current_path)?;
+                sort_directory_entries(&mut entries, sort);
                 paginate_listed_entries(entries, offset, limit)
             } else if repo.backend_record.plugin_id == NETEASE_CLOUD_MUSIC_PLUGIN_ID
                 && limit.is_some()
             {
+                if sort.is_some() {
+                    eprintln!(
+                        "源插件分页的目录按来源顺序返回，忽略排序：{}",
+                        request.repo_id
+                    );
+                    applied_sort = None;
+                }
                 let page = load_netease_directory_page(
                     state,
                     &mut connection,
@@ -504,13 +521,17 @@ pub(in super::super) fn load_file_browser(
                     has_more,
                 )
             } else {
-                let entries = backend_adapter(&state.root, &repo).list_directory_entries(
+                let mut entries = backend_adapter(&state.root, &repo).list_directory_entries(
                     &repo_root,
                     &current_path,
                     &repo.backend_record.config,
                 )?;
+                sort_directory_entries(&mut entries, sort);
                 paginate_listed_entries(entries, offset, limit)
             };
+        if applied_sort.is_none() {
+            sort_page_by_path(&mut listed_entries);
+        }
         let entry_paths = listed_entries
             .iter()
             .map(|entry| entry.path.clone())
@@ -574,6 +595,7 @@ pub(in super::super) fn load_file_browser(
         loaded_count,
         next_offset,
         has_more,
+        sort: applied_sort,
         special_location,
         tree,
         entries,

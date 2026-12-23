@@ -24,7 +24,9 @@ use super::{ShellMessage, ShellPage, ShellViewModel};
 pub(super) mod bind;
 mod grid;
 mod header;
+mod status_bar;
 pub(super) mod style;
+mod toolbar;
 pub(crate) use grid::load_more_if_sentinel_near;
 #[cfg(test)]
 pub(crate) use grid::reset_row_click_state;
@@ -122,6 +124,7 @@ pub(super) struct ColumnSignals {
     player: Signal<bool>,
     header: header::HeaderSignals,
     list: grid::ListSignals,
+    status: status_bar::StatusSignals,
     detail: detail::DetailSignals,
 }
 
@@ -130,9 +133,10 @@ impl ColumnSignals {
     pub(super) fn new(model: &ShellViewModel) -> Self {
         Self {
             look: signal(ColumnLook::of(model)),
-            player: signal(model.player_surface_visible()),
+            player: signal(model.workbench_player_visible()),
             header: header::HeaderSignals::new(model),
             list: grid::ListSignals::new(model),
+            status: status_bar::StatusSignals::new(model),
             detail: detail::DetailSignals::new(model),
         }
     }
@@ -141,9 +145,10 @@ impl ColumnSignals {
     pub(super) fn write(&self, model: &ShellViewModel) {
         self.look.try_set_if_changed(ColumnLook::of(model));
         self.player
-            .try_set_if_changed(model.player_surface_visible());
+            .try_set_if_changed(model.workbench_player_visible());
         self.header.write(model);
         self.list.write(model);
+        self.status.write(model);
         self.detail.write(model);
     }
 }
@@ -257,6 +262,7 @@ fn browser_card(signals: ColumnSignals, hot: HotSignals) -> AnyView {
         .children((
             header::header(signals.header),
             grid::body(signals.list, hot),
+            status_bar::status_bar(signals.status),
             drop_hint(look),
         ))
         .key("file-browser-card")

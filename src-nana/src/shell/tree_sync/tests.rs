@@ -183,6 +183,7 @@ fn root_browser(trash: bool) -> FileBrowserSnapshot {
         loaded_count: 0,
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: trash.then(|| "trash".into()),
         tree: None,
         entries: Vec::new(),
@@ -537,6 +538,8 @@ fn sync_progress_ranks_after_failures_and_busy() {
         summary: asset("cover.png"),
         metadata: Vec::new(),
         revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
     };
     model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail)));
     assert_eq!(

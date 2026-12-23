@@ -47,17 +47,18 @@ fn smart_folder_results_stay_empty_without_a_fixture_folder() {
         "目录快照还在"
     );
     assert!(!model.files.loading, "没有在读目录");
-    assert!(model.player_surface_visible(), "播放条留在列表下面");
+    assert!(
+        !model.workbench_player_visible(),
+        "没有可放的，不占地方放播放条"
+    );
     assert!(model.staged_browses.is_empty());
 
     let labels = labels(&model);
     for label in [
-        "分类视图",
         "智能文件夹",
         "选择一个文件或文件夹",
         "在中间列表中选择目标查看详情。",
         "还没有智能文件夹。",
-        "未选择播放内容",
     ] {
         assert!(
             labels.iter().any(|item| item == label),

@@ -360,5 +360,7 @@ fn asset_detail(
         },
         metadata,
         revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
     }
 }

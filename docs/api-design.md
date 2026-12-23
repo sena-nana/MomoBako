@@ -119,6 +119,10 @@
 - File browser requests may include `specialLocation: "trash"` to browse `.momo/trash` without exposing internal repository directories in normal browsing.
 - Local filesystem `get_file_browser` responses are cache-first and include `cacheState: "warming" | "ready" | "refreshing"` plus `indexedAt`. Cold-cache reads return immediately and schedule background sync rather than blocking on filesystem tree scans.
 - File browser requests may include optional `offset` and `limit` for incremental directory loading. Desktop首屏默认先请求首批结构，后续滚动再追加更多条目。
+- File browser requests may include optional `sort: { field, direction }`. `field` is `name`, `modifiedAt`, `sizeBytes` or `extension`; `direction` is `asc` or `desc`. An unknown field or direction is an error.
+  - Sorting runs before `offset`/`limit`, so every page of one listing must send the same `sort`. Directories always come before files; ties fall back to the name; entries without a value stay last in both directions.
+  - Without `sort` the listing keeps its default order (directories, then files, by name). Directories paged by the source plugin (`filesystem.listDirectoryPage`) ignore `sort`.
+  - The response echoes the order it used as `sort` (`null` for the default order), so a client can drop a page requested before the user changed the order.
 - File browser responses include `totalEntries`, `loadedCount`, optional `nextOffset`, and `hasMore` so the UI can append later batches without losing current selection or tree state.
 - 网易云歌单目录在请求携带 `offset/limit` 时优先走分页链路：源插件内部方法 `filesystem.listDirectoryPage` 返回 `{ entries, totalEntries }`，仓库层继续输出既有 `FileBrowserSnapshot`。
 - 网易云分页目录缓存保存在仓库 `metadata.db` 的 `netease_directory_cache` 与 `netease_directory_entries` 表中，TTL 固定为 24 小时。缓存命中直接返回，缓存缺失、过期或当前页缺口会回源当前页并写回缓存。
@@ -296,6 +300,7 @@
 
 - `GET /repositories/{repoId}/assets/{assetId}`
   - Read asset summary, metadata and revision history
+  - `canUndo` / `canRedo` tell whether `:undo` / `:redo` would find a snapshot right now. Clients enable their controls from these two fields and do not infer them from `revisions`.
   - File browser and asset detail payloads may include `tags`, `aliasPaths`, `hardlinkGroupId`, `hardlinkState`, and `folderMetadata`.
   - Asset/file browser/playlists may also include virtual-entry fields:
     - `isVirtual`
@@ -309,9 +314,9 @@
 - `POST /repositories/{repoId}/assets/{assetId}:undo`
   - Reapply the previous metadata snapshot from the asset's revision cursor.
   - The operation advances the cursor backward and returns the refreshed asset detail; it does not expose a desktop-only UI command.
-  - When no earlier snapshot exists, return an error and leave metadata unchanged.
+  - When no earlier snapshot exists, return an error and leave metadata unchanged. An import seed (`metadata.seeded`) is the starting point of the history and cannot be undone.
 - `POST /repositories/{repoId}/assets/{assetId}:redo`
-  - Reapply the pending snapshot from the asset's revision cursor.
+  - Reapply the pending snapshot from the asset's revision cursor, then move the redo cursor to the next undone revision of the same branch, so N undos can be followed by N redos.
   - A new metadata edit clears the redo cursor; when no redo snapshot exists, return an error and leave metadata unchanged.
   - Undo/redo audit rows are append-only and do not become the active history node, preventing redo from replaying an undo row.
 

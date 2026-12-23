@@ -224,7 +224,8 @@ pub(crate) fn estimated_list_width(model: &ShellViewModel) -> f32 {
     } else {
         workspace.sidebar_width
     };
-    let detail = if model.viewport_width <= super::STACKED_VIEWPORT_PX {
+    let detail = if model.files.detail_hidden || model.viewport_width <= super::STACKED_VIEWPORT_PX
+    {
         0.0
     } else {
         super::DETAIL_WIDTH + super::DETAIL_GAP

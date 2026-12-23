@@ -182,6 +182,7 @@ fn dispatch_first_screen(
         special_location: None,
         offset: Some(0),
         limit: Some(200),
+        sort: app.shell.browse_sort(),
     };
     let failed = |error| ShellMessage::FileBrowserLoaded(Err(error));
     spawn_service(

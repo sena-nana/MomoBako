@@ -1,5 +1,6 @@
 //! 分页追加、加载失败、虚拟视图、变更校验、选择范围、显示模式与可写判断的测试。
 
+use super::super::{FileSort, SortField};
 use super::*;
 
 #[test]
@@ -173,6 +174,7 @@ fn mutation_failure_keeps_names_and_dialog() {
     assert_eq!(state.entry_names(), vec!["keep".to_string()]);
     assert!(!state.mutating);
     assert_eq!(state.create_name, " draft.txt ");
+    assert_eq!(state.dialog, FileDialog::CreateFile, "没建成，对话框留着");
     assert_eq!(state.error, "写入失败");
 
     state.dialog = FileDialog::Rename;
@@ -212,7 +214,8 @@ fn mutation_success_uses_snapshot_names_and_category_mismatch_keeps_the_list() {
     );
     assert_eq!(state.entry_names(), vec!["server.txt".to_string()]);
     assert!(state.selected.is_empty());
-    assert!(state.create_name.is_empty(), "建成以后清空输入框");
+    assert!(state.create_name.is_empty(), "建成以后清空名字");
+    assert_eq!(state.dialog, FileDialog::Closed, "建成以后关掉对话框");
     assert!(!state.mutating);
 
     let mut category = FilesState::default();
@@ -401,6 +404,97 @@ fn toggling_rows_keeps_or_hands_over_the_primary() {
     assert!(loads(&mut state).is_empty());
 }
 
+/// 修改时间降序。
+const NEWEST: FileSort = FileSort {
+    field: SortField::ModifiedAt,
+    descending: true,
+};
+
+/// 换排序从头静默重读；来源资源库、分类视图换不了，同一个排序不再读。
+#[test]
+fn changing_the_sort_reloads_the_directory_once() {
+    let ctx = FileContext {
+        sortable: true,
+        ..writable()
+    };
+    let mut state = FilesState::default();
+    state.current_path = "photos".into();
+    state.reduce(&ctx, FilesMessage::SetSort(NEWEST));
+    let effects = state.take_effects();
+    assert!(effects.contains(&FilesEffect::PersistDisplayMode));
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            FilesEffect::Browse { path, offset: 0, append: false, .. } if path == "photos"
+        )),
+        "{effects:?}"
+    );
+    assert!(!state.loading, "列表留着，不闪成读取中");
+    let request = state.sort.request().expect("不是默认顺序");
+    assert_eq!(
+        (&*request.field, &*request.direction),
+        ("modifiedAt", "desc")
+    );
+    state.reduce(&ctx, FilesMessage::SetSort(NEWEST));
+    assert!(state.take_effects().is_empty());
+
+    for fixed in [
+        writable(),
+        FileContext {
+            sortable: true,
+            ..category_ctx()
+        },
+    ] {
+        let mut state = FilesState::default();
+        state.reduce(&fixed, FilesMessage::SetSort(NEWEST));
+        assert_eq!(state.sort, FileSort::default());
+        assert!(state.take_effects().is_empty());
+    }
+}
+
+/// 换排序以前请求的快照不算数；不能排的资源库没有顺序可比，从不过期。
+#[test]
+fn a_snapshot_in_the_previous_order_is_stale() {
+    let ctx = FileContext {
+        sortable: true,
+        ..writable()
+    };
+    let mut state = FilesState::default();
+    let mut snap = snapshot("", 0, Vec::new());
+    assert!(!state.stale_order(&ctx, &snap));
+    state.sort = NEWEST;
+    assert!(state.stale_order(&ctx, &snap));
+    assert!(!state.stale_order(&writable(), &snap));
+    snap.sort = NEWEST.request();
+    assert!(!state.stale_order(&ctx, &snap));
+}
+
+/// 变更带回来的快照是默认顺序：选了别的排序时采用以后再按它读一次。
+#[test]
+fn a_mutation_snapshot_is_read_again_in_the_chosen_order() {
+    let ctx = FileContext {
+        sortable: true,
+        ..writable()
+    };
+    let mut state = FilesState::default();
+    state.sort = NEWEST;
+    assert!(create_file_for(&mut state, &ctx, "a.txt"));
+    state.take_effects();
+    state.reduce(
+        &ctx,
+        FilesMessage::MutationSnapshot {
+            result: Ok(snapshot("", 1, vec![entry("a.txt", "a.txt", "file")])),
+            created_name: Some("a.txt".into()),
+        },
+    );
+    assert!(
+        state
+            .take_effects()
+            .iter()
+            .any(|effect| matches!(effect, FilesEffect::Browse { offset: 0, .. }))
+    );
+}
+
 #[test]
 fn unknown_display_mode_falls_back_to_adaptive() {
     assert_eq!(DisplayMode::parse("nope"), DisplayMode::Adaptive);
@@ -416,10 +510,19 @@ fn unknown_display_mode_falls_back_to_adaptive() {
     state.load_display_mode_file(&dir.join("missing.json"));
     assert_eq!(state.display_mode, DisplayMode::Adaptive);
     state.display_mode = DisplayMode::Grid;
+    state.sort = NEWEST;
+    state.detail_hidden = true;
     state.save_display_mode_file(&path);
-    state.display_mode = DisplayMode::List;
-    state.load_display_mode_file(&path);
-    assert_eq!(state.display_mode, DisplayMode::Grid);
+    let mut read = FilesState::default();
+    read.load_display_mode_file(&path);
+    assert_eq!(read.display_mode, DisplayMode::Grid);
+    assert_eq!(read.sort, NEWEST);
+    assert!(read.detail_hidden);
+    std::fs::write(&path, "{\"mode\":\"list\"}").unwrap();
+    read.load_display_mode_file(&path);
+    assert_eq!(read.display_mode, DisplayMode::List);
+    assert_eq!(read.sort, FileSort::default(), "旧文件没有排序");
+    assert!(!read.detail_hidden);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

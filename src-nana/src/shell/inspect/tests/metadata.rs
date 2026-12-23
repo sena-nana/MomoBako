@@ -548,3 +548,58 @@ fn metadata_autosave_waits_260ms_and_flushes_before_the_next_file() {
         [InspectEffect::SaveMetadata { .. }]
     ));
 }
+
+/// 撤销按读回的 `canUndo` 开放，草稿没存或保存在途时不行；结果按保存结果处理，草稿换成退回去的内容。
+#[test]
+fn undo_steps_back_once_and_adopts_the_result() {
+    let mut state = InspectState::default();
+    let version = |number, note: &str, undo, redo| {
+        let mut detail = asset(
+            "a.png",
+            "png",
+            number,
+            false,
+            vec![meta("comment", json!(note))],
+        );
+        (detail.can_undo, detail.can_redo) = (undo, redo);
+        detail
+    };
+    let mut send = |state: &mut InspectState, message| state.reduce(true, Some("repo"), message);
+    state.note_detail(&version(3, "改后", true, false));
+    state.repo_id = Some("repo".into());
+    assert!(state.can_undo() && !state.can_redo());
+
+    send(&mut state, InspectMessage::SetComment("没存".into()));
+    assert!(!state.can_undo(), "草稿没存，先让它存完");
+    send(&mut state, InspectMessage::SetComment("改后".into()));
+    state.take_effects();
+
+    send(&mut state, InspectMessage::RedoMetadata);
+    assert!(state.take_effects().is_empty());
+    send(&mut state, InspectMessage::UndoMetadata);
+    send(&mut state, InspectMessage::UndoMetadata);
+    let steps = state
+        .take_effects()
+        .into_iter()
+        .filter(|effect| matches!(effect, InspectEffect::StepHistory { undo: true, .. }))
+        .count();
+    assert_eq!(steps, 1);
+    assert!(state.saving && !state.can_undo());
+
+    send(
+        &mut state,
+        InspectMessage::MetadataSaved(Ok(("success".into(), version(4, "改前", false, true)))),
+    );
+    assert_eq!(state.draft.comment, "改前");
+    assert!(!state.dirty() && !state.saving);
+    assert!(!state.can_undo() && state.can_redo());
+
+    send(&mut state, InspectMessage::RedoMetadata);
+    send(
+        &mut state,
+        InspectMessage::MetadataSaved(Err("磁盘错误".into())),
+    );
+    assert_eq!(state.error, "磁盘错误");
+    assert_eq!(state.draft.comment, "改前");
+    assert!(state.can_redo(), "没成功还能再试");
+}

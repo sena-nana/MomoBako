@@ -443,6 +443,7 @@ impl FilesState {
     }
 
     pub(in crate::shell) fn clear_rename_if_needed(&mut self, previous_primary: Option<String>) {
+        self.delete_armed = None;
         let multiple = self.selected.len() != 1;
         let primary_changed = self.primary != previous_primary;
         if multiple || (self.rename_path.is_some() && primary_changed) {

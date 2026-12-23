@@ -2,7 +2,7 @@
 //! 仓库的内容，同一个仓库刷新时重读当前目录。状态机本身在 `workspace.rs` 和 `shell/workspace/switch.rs`。
 
 use crate::backend::services::repository::{
-    FileBrowserSnapshot, RepositorySnapshot, RepositorySummary,
+    FileBrowserSnapshot, RepositorySnapshot, RepositorySummary, SearchSort,
 };
 
 use super::files::FileContext;
@@ -175,6 +175,14 @@ impl ShellViewModel {
         }
     }
 
+    /// 读目录的请求带的排序：默认顺序和按来源顺序分页的资源库都不带。
+    pub(crate) fn browse_sort(&self) -> Option<SearchSort> {
+        FileContext::from_model(self)
+            .sortable
+            .then(|| self.files.sort.request())
+            .flatten()
+    }
+
     /// 目录快照到了：别的仓库的结果丢掉；文件表面认下以后，启动和换仓库的首屏目录到这里结束。
     /// 搜索命中是这份快照里的文件时，落地后立刻留在预览页，不等素材详情把页再换回来。
     pub(super) fn apply_file_browser(&mut self, browser: FileBrowserSnapshot) {
@@ -190,7 +198,12 @@ impl ShellViewModel {
             eprintln!("Nana 忽略别的仓库的目录：{}", browser.repo_id);
             return;
         }
-        let virtual_view = FileContext::from_model(self).is_virtual();
+        let context = FileContext::from_model(self);
+        if self.files.stale_order(&context, &browser) {
+            eprintln!("Nana 忽略换排序以前读的目录：{}", browser.current_path);
+            return;
+        }
+        let virtual_view = context.is_virtual();
         if !self.files.apply_browser(&browser, virtual_view) {
             if open_preview {
                 eprintln!(

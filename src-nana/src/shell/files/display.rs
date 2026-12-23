@@ -1,14 +1,14 @@
-//! 素材展示方式（自适应、瀑布流、网格、列表）和它的持久化。
+//! 素材展示方式（自适应、瀑布流、网格、列表），以及它和排序、详情开合的持久化。
 //!
-//! 选择存在 `file-display.json`：文件缺失、损坏或值未知时一律
-//! 用自适应，不把错误带到页面上。
+//! 三样一起存在 `file-display.json`：文件缺失、损坏或值未知时一律
+//! 用自适应和名称升序，不把错误带到页面上。
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::settings;
 
-use super::FilesState;
+use super::{FileSort, FilesState};
 
 /// 素材展示方式。未知值回到自适应。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -61,18 +61,17 @@ impl DisplayMode {
 }
 
 impl FilesState {
-    /// 从展示方式文件读取。文件缺失、损坏或值未知时使用自适应。
+    /// 从偏好文件读展示方式、排序和详情开合。文件缺失、损坏或值未知时都用默认。
     pub fn load_display_mode_file(&mut self, path: &Path) {
-        match fs::read_to_string(path) {
-            Ok(raw) => self.display_mode = display_mode_from_file(&raw),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.display_mode = DisplayMode::Adaptive;
-            }
+        (self.display_mode, self.sort, self.detail_hidden) = match fs::read_to_string(path) {
+            Ok(raw) => preferences_from_file(&raw),
             Err(error) => {
-                eprintln!("Nana 读取展示方式失败：{error}");
-                self.display_mode = DisplayMode::Adaptive;
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("Nana 读取展示方式失败：{error}");
+                }
+                Default::default()
             }
-        }
+        };
     }
 
     pub fn save_display_mode_file(&self, path: &Path) {
@@ -81,23 +80,42 @@ impl FilesState {
                 eprintln!("Nana 创建展示方式目录失败：{error}");
             }
         }
-        let body = format!("{{\"mode\":\"{}\"}}\n", self.display_mode.storage_value());
-        if let Err(error) = fs::write(path, body) {
+        let body = serde_json::json!({
+            "detailHidden": self.detail_hidden,
+            "mode": self.display_mode.storage_value(),
+            "sort": {
+                "field": self.sort.field.value(),
+                "direction": self.sort.direction(),
+            },
+        });
+        if let Err(error) = fs::write(path, format!("{body}\n")) {
             eprintln!("Nana 保存展示方式失败：{error}");
         }
     }
 }
 
-fn display_mode_from_file(raw: &str) -> DisplayMode {
+/// 展示方式、排序和详情收没收起。旧文件只有 `mode`，别的缺了用默认，不算损坏。
+fn preferences_from_file(raw: &str) -> (DisplayMode, FileSort, bool) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
         eprintln!("Nana 展示方式文件不是 JSON");
-        return DisplayMode::Adaptive;
+        return Default::default();
     };
-    let Some(mode) = value.get("mode").and_then(|item| item.as_str()) else {
-        eprintln!("Nana 展示方式文件缺少 mode");
-        return DisplayMode::Adaptive;
+    let mode = match value.get("mode").and_then(|item| item.as_str()) {
+        Some(mode) => DisplayMode::parse(mode),
+        None => {
+            eprintln!("Nana 展示方式文件缺少 mode");
+            DisplayMode::Adaptive
+        }
     };
-    DisplayMode::parse(mode)
+    let sort = value.get("sort").map_or_else(FileSort::default, |sort| {
+        let text = |key: &str| sort.get(key).and_then(|item| item.as_str()).unwrap_or("");
+        FileSort::parse(text("field"), text("direction"))
+    });
+    let detail_hidden = value
+        .get("detailHidden")
+        .and_then(|item| item.as_bool())
+        .unwrap_or(false);
+    (mode, sort, detail_hidden)
 }
 
 pub fn display_mode_path() -> PathBuf {

@@ -1,0 +1,201 @@
+//! 快捷键和命令面板：挂完整壳层，从按键开始走，和生产 `input_event` 的先后一样。
+
+use nana_ui::InputModifiers;
+
+use super::super::ShellPage;
+use super::super::view_harness::ShellHarness;
+use super::*;
+
+const PLAIN: InputModifiers = InputModifiers {
+    alt: false,
+    control: false,
+    meta: false,
+    shift: false,
+};
+const CONTROL: InputModifiers = InputModifiers {
+    control: true,
+    ..PLAIN
+};
+const SHIFT: InputModifiers = InputModifiers {
+    shift: true,
+    ..PLAIN
+};
+
+/// 列表模式的文件页：assets 文件夹、cover.png 和 notes/page.pdf，没有选择。
+fn list_page() -> ShellHarness {
+    let model = crate::shell::acceptance_gap_models()
+        .into_iter()
+        .find(|(scene, _)| *scene == "files-list-mode")
+        .map(|(_, model)| model)
+        .expect("列表模式的文件页场景");
+    ShellHarness::mount(model)
+}
+
+fn selected(harness: &ShellHarness) -> Vec<&str> {
+    harness
+        .model
+        .files
+        .selected_paths()
+        .iter()
+        .map(String::as_str)
+        .collect()
+}
+
+/// 方向键一行一行移，Shift 扩成一段，Home / End 到头尾；焦点跟到选中的卡片上，Enter 打开它。
+#[test]
+fn arrow_keys_move_the_selection_and_enter_opens_it() {
+    let mut harness = list_page();
+    harness.shortcut("ArrowDown", PLAIN);
+    assert_eq!(selected(&harness), ["assets"]);
+    harness.shortcut("ArrowDown", PLAIN);
+    assert_eq!(selected(&harness), ["cover.png"]);
+    assert_eq!(harness.focused_label().as_deref(), Some("cover.png"));
+    harness.shortcut("ArrowDown", SHIFT);
+    assert_eq!(selected(&harness), ["cover.png", "notes/page.pdf"]);
+    harness.shortcut("Home", PLAIN);
+    assert_eq!(selected(&harness), ["assets"]);
+    harness.shortcut("ArrowUp", PLAIN);
+    assert_eq!(selected(&harness), ["assets"], "到头了不动");
+    harness.shortcut("End", PLAIN);
+    assert_eq!(selected(&harness), ["notes/page.pdf"]);
+
+    harness.shortcut("ArrowUp", PLAIN);
+    let opened = |harness: &ShellHarness| {
+        let model = &harness.model;
+        model
+            .files
+            .preview_open(model.inspect.target_path.as_deref())
+    };
+    assert!(!opened(&harness), "移到这一行只是选中");
+    harness.shortcut("Enter", PLAIN);
+    assert_eq!(
+        harness.model.inspect.target_path.as_deref(),
+        Some("cover.png")
+    );
+    assert!(opened(&harness), "Enter 打开预览，不只是选中");
+}
+
+/// 文件键：全选、重命名、切换展示方式和详情；预览页打开时文件键不再作用在看不见的列表上。
+#[test]
+fn file_shortcuts_follow_the_visible_list() {
+    let mut harness = list_page();
+    harness.shortcut("a", CONTROL);
+    assert_eq!(selected(&harness).len(), 3);
+    assert_eq!(harness.shortcut("F2", PLAIN), 0, "多选不能重命名");
+    harness.shortcut("Home", PLAIN);
+    harness.shortcut("ArrowDown", PLAIN);
+    harness.shortcut("3", CONTROL);
+    assert_eq!(harness.model.files.display_mode, DisplayMode::Grid);
+    harness.shortcut("i", CONTROL);
+    assert!(harness.model.files.detail_hidden);
+    harness.shortcut("F2", PLAIN);
+    assert_eq!(harness.model.files.dialog, FileDialog::Rename);
+    assert_eq!(harness.shortcut("Delete", PLAIN), 0, "对话框开着不触发");
+    harness.press_escape();
+
+    // 素材详情读回以后才换到预览页，夹具不读，直接换上。
+    harness.shortcut("Enter", PLAIN);
+    harness.model.page = ShellPage::SelectedFile;
+    harness.sync();
+    assert!(super::super::files_view::previewing(&harness.model));
+    assert_eq!(harness.shortcut("Delete", PLAIN), 0, "预览页上不删列表里的");
+}
+
+/// 搜索框聚焦以后，编辑用的键归输入框，命令面板这类全局键照常。
+#[test]
+fn typing_keeps_the_editing_keys() {
+    let mut harness = list_page();
+    harness.shortcut("ArrowDown", PLAIN);
+    harness.shortcut("f", CONTROL);
+    let search = harness.input("全局搜索");
+    assert_eq!(harness.focused(), Some(search));
+    for (key, modifiers) in [
+        ("Delete", PLAIN),
+        ("Backspace", PLAIN),
+        ("a", CONTROL),
+        ("z", CONTROL),
+        ("ArrowDown", PLAIN),
+    ] {
+        assert_eq!(harness.shortcut(key, modifiers), 0, "{key}");
+    }
+    assert_eq!(selected(&harness), ["assets"]);
+    assert_eq!(harness.shortcut("k", CONTROL), 1);
+    assert!(harness.model.commands.palette_open);
+}
+
+/// 回收站里 Delete 第一下只等确认，选择没变再按才彻底删除；改了选择要重新确认。
+#[test]
+fn permanent_delete_needs_a_second_press() {
+    let mut harness = list_page();
+    harness.model.workspace.panel = WorkspacePanel::Trash;
+    harness.sync();
+    let deletes = |harness: &mut ShellHarness| {
+        harness
+            .model
+            .files
+            .take_effects()
+            .into_iter()
+            .filter(|effect| matches!(effect, super::super::files::FilesEffect::Delete { .. }))
+            .count()
+    };
+    harness.shortcut("End", PLAIN);
+    harness.shortcut("Delete", PLAIN);
+    assert!(harness.model.files.delete_armed());
+    assert!(harness.find("确认彻底删除？").is_some());
+    harness.shortcut("ArrowUp", PLAIN);
+    assert!(!harness.model.files.delete_armed());
+    harness.shortcut("Delete", PLAIN);
+    assert_eq!(deletes(&mut harness), 0);
+    harness.shortcut("Delete", PLAIN);
+    assert_eq!(deletes(&mut harness), 1);
+}
+
+/// 面板打字过滤、Enter 执行第一条，执行以前先关掉自己。
+#[test]
+fn the_palette_runs_the_matching_command() {
+    let mut harness = list_page();
+    harness.shortcut("k", CONTROL);
+    assert!(harness.find("命令面板").is_some());
+    harness.type_text("打开设置");
+    let typed = harness.take_messages();
+    harness.settle(typed);
+    harness.press_key("Enter");
+    assert!(!harness.model.commands.palette_open);
+    assert_eq!(harness.model.page, ShellPage::Settings);
+}
+
+/// Escape 关掉面板，焦点回到打开以前的卡片。
+#[test]
+fn closing_the_palette_returns_the_focus() {
+    let mut harness = list_page();
+    harness.shortcut("End", PLAIN);
+    let card = harness.focused();
+    harness.shortcut("k", CONTROL);
+    assert_ne!(harness.focused(), card);
+    assert!(harness.press_escape());
+    harness.flush();
+    assert!(!harness.model.commands.palette_open);
+    assert_eq!(harness.focused(), card);
+}
+
+/// 面板只列现在能用的命令，编号不重复，每个快捷键只对应一条命令。
+#[test]
+fn listed_commands_are_available_and_unique() {
+    let harness = list_page();
+    let entries = super::super::command_palette::entries(&harness.model);
+    assert!(entries.iter().all(|entry| !entry.messages.is_empty()));
+    let ids = entries
+        .iter()
+        .map(|entry| entry.item.action.as_str().to_string())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ids.len(), entries.len());
+    assert!(!ids.contains(&Command::Rename.id()), "没有选择时不列重命名");
+    assert!(!ids.contains(&Command::UndoMetadata.id()));
+    let shortcuts = Command::ALL
+        .into_iter()
+        .map(|command| command.describe().2)
+        .filter(|shortcut| !shortcut.is_empty())
+        .collect::<Vec<_>>();
+    let unique = shortcuts.iter().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(unique.len(), shortcuts.len());
+}

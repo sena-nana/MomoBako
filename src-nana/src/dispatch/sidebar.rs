@@ -495,6 +495,7 @@ fn browse_request(
         special_location: if trash { Some("trash".into()) } else { None },
         offset: Some(0),
         limit: Some(limit),
+        sort: shell.browse_sort(),
     }
 }
 

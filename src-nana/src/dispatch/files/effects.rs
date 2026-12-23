@@ -236,6 +236,7 @@ pub(super) fn dispatch_browse(
         special_location: if trash { Some("trash".into()) } else { None },
         offset: Some(offset),
         limit: Some(limit),
+        sort: app.shell.browse_sort(),
     };
     let failed = |error| ShellMessage::FileBrowserLoaded(Err(error));
     spawn_service(
@@ -271,6 +272,7 @@ pub(super) fn dispatch_virtual_page(
         special_location: if trash { Some("trash".into()) } else { None },
         offset: Some(offset),
         limit: Some(limit),
+        sort: app.shell.browse_sort(),
     };
     let failed_repo = repo_id.clone();
     let failed_path = path.clone();

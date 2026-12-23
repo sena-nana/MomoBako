@@ -556,11 +556,7 @@ fn load_cache(
         |error| admin(AdminMessage::CacheLoaded(Err(error))),
         |services| {
             let query = services.repository_query.clone();
-            move || {
-                admin(AdminMessage::CacheLoaded(
-                    query.get_cache_snapshot(repo_id),
-                ))
-            }
+            move || admin(AdminMessage::CacheLoaded(query.get_cache_snapshot(repo_id)))
         },
     );
 }

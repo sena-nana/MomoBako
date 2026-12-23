@@ -7,15 +7,9 @@ fn metadata_inputs_keep_their_key_paths_while_typing() {
     let mut model = scene("files-selected-metadata");
     model.reduce(ShellMessage::Files(FilesMessage::ToggleTagMenu));
     let before = input_paths(&model);
-    for key in [
-        "file-create-name",
-        "inspect-comment",
-        "inspect-link",
-        "inspect-tag-draft",
-    ] {
+    for key in ["inspect-comment", "inspect-link", "inspect-tag-draft"] {
         assert!(has_input(&before, key), "缺少输入框 {key}：{before:?}");
     }
-    model.reduce(ShellMessage::Files(FilesMessage::SetCreateName("n".into())));
     model.reduce(ShellMessage::Inspect(InspectMessage::SetComment(
         "新的注释".into(),
     )));
@@ -257,7 +251,7 @@ fn permanent_delete_in_the_trash_menu_needs_a_second_click() {
     let mut model = scene("live-menu");
     model.workspace.panel = WorkspacePanel::Trash;
     let mut window = laid_out(&model);
-    let (x, y) = labeled_center(&window, "彻底删除");
+    let (x, y) = menu_item_center(&window, "彻底删除");
     let first = click(&mut window, x, y);
     assert!(
         matches!(first.as_slice(), [ShellMessage::Files(FilesMessage::ArmMenuConfirm(id))] if id == "delete"),
@@ -305,7 +299,7 @@ fn trash_delete_confirm_fits_the_menu_kept_inside_the_window() {
     );
     assert!(before.x < 1100.0, "落点右边放不下时向左收：{before:?}");
 
-    let (x, y) = labeled_center(&window, "彻底删除");
+    let (x, y) = menu_item_center(&window, "彻底删除");
     let first = click(&mut window, x, y);
     assert!(
         matches!(first.as_slice(), [ShellMessage::Files(FilesMessage::ArmMenuConfirm(id))] if id == "delete"),
@@ -321,7 +315,12 @@ fn trash_delete_confirm_fits_the_menu_kept_inside_the_window() {
         has_label(&window, "确认彻底删除？再点一次"),
         "这一行换成确认句"
     );
-    assert!(!has_label(&window, "彻底删除"), "确认句换掉短标签");
+    assert!(
+        find_node(&window, "彻底删除", |role| role
+            == AccessibilityRole::MenuItem)
+        .is_none(),
+        "确认句换掉短标签"
+    );
     let after = menu_bounds(&window);
     assert_eq!(
         after.width, before.width,

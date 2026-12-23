@@ -58,7 +58,7 @@ impl Surface {
             | OverlayKey::DownloadTarget
             | OverlayKey::ExportDialog
             | OverlayKey::FileDialog => Home::Files,
-            OverlayKey::PluginDelete => Home::Primary,
+            OverlayKey::PluginDelete | OverlayKey::CommandPalette => Home::Primary,
             OverlayKey::FolderDelete
             | OverlayKey::SmartDelete
             | OverlayKey::RepositoryDelete

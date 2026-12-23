@@ -17,6 +17,8 @@ mod system_media;
 mod workspace_dialogs;
 pub(crate) use system_media::{poll as poll_media_keys, sync as sync_media_session};
 mod admin_fields;
+mod command_palette;
+pub(crate) mod commands;
 mod entry_actions;
 mod inspect_shortcuts;
 mod palette;
@@ -64,6 +66,7 @@ mod focus_return;
 mod menu_focus;
 pub(crate) mod repo_operation;
 pub(crate) mod tree_sync;
+mod view_requests;
 mod workspace;
 pub(crate) mod workspace_refresh;
 pub(crate) use files::ProtocolFolderTree;
@@ -194,6 +197,8 @@ pub enum ShellMessage {
     Files(files::FilesMessage),
     /// 预览、元数据和搜索。具体分支在 `inspect::reduce_message` 里归约。
     Inspect(inspect::InspectMessage),
+    /// 命令面板的开合，和命令要视图做的事，见 `commands.rs`。
+    Command(commands::CommandMessage),
     /// ASMR 作品队列、播放列表和补全候选。具体分支在 `inspect_asmr` 里归约。
     Asmr(inspect_asmr::AsmrMessage),
     /// 播放列表成员、下载、回退、会话和播放条。具体分支在 `player::reduce_message` 里归约。
@@ -312,6 +317,8 @@ pub struct ShellViewModel {
     pub status: status::StatusState,
     /// 文件夹树的「刷新」：同步仓库再刷新工作区，见 `tree_sync.rs`。
     pub tree_sync: tree_sync::TreeSyncState,
+    /// 命令面板和快捷键的状态，见 `commands.rs`。
+    pub commands: commands::CommandState,
     /// 任务弹层的「仓库操作」行，见 `repo_operation.rs`。
     pub operation: repo_operation::RepositoryOperation,
     /// 右键菜单打开时记下的滚动偏移。同一份菜单下偏移变了就关掉，见 `context_menu.rs`。
@@ -367,6 +374,7 @@ impl Default for ShellViewModel {
             fills: progress_fill::ProgressFills::default(),
             status: status::StatusState::default(),
             tree_sync: tree_sync::TreeSyncState::default(),
+            commands: commands::CommandState::default(),
             operation: repo_operation::RepositoryOperation::default(),
             context_menu_scroll: None,
             context_menu_window: None,
@@ -540,6 +548,9 @@ impl ShellViewModel {
     }
 
     fn reduce_inner(&mut self, message: ShellMessage) {
+        let Some(message) = commands::reduce_message(self, message) else {
+            return;
+        };
         let Some(message) = input::reduce_message(self, message) else {
             return;
         };
@@ -805,6 +816,7 @@ impl ShellViewModel {
             ShellMessage::Inspect(_) => {}
             ShellMessage::Player(_) => {}
             ShellMessage::Input(_) => {}
+            ShellMessage::Command(_) => {}
             ShellMessage::Host(_) => {}
             ShellMessage::SilentWorkspace(_) => {}
             ShellMessage::TreeSync(_) => {}

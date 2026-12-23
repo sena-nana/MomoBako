@@ -530,6 +530,8 @@ pub(super) fn asset_detail(row: &FileRow) -> AssetDetail {
             })
             .collect(),
         revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
     }
 }
 
@@ -581,7 +583,7 @@ fn trash_scene() -> ShellViewModel {
 /// 智能文件夹是空列表。没有文件夹就不查，也不编条目、条件和命中数；
 /// 列表保持空。右侧空文案是只读虚拟视图的那组：眉题「智能文件夹」，
 /// 「选择一个文件或文件夹」，「在中间列表中选择目标查看详情。」页头眉题是「分类视图」，
-/// 名字查回来以前标题是「智能文件夹」，摘要行留空。播放条留在列表下面，这里仍算文件浏览面板。
+/// 名字查回来以前标题是「智能文件夹」，摘要行留空。没有可放的，不放播放条。
 fn smart_folder_scene() -> ShellViewModel {
     let mut model = Base::default().model();
     match model.sidebar.smart_folders.first().cloned() {
@@ -619,7 +621,7 @@ fn open_loaded_smart_folder(model: &mut ShellViewModel, folder: SidebarSmartFold
 /// 页头眉题是「当前目录」，面包屑是「根目录」加上路径段。
 /// 没有选中、又不是回收站或分类视图时，右侧是目录摘要：目录名、路径、直属文件、直属子文件夹、
 /// 当前视图总条目。列表没有条目时不另写一句空文案，两组卡片都不出现。
-/// 子项只从夹具目录树和根目录条目里取。播放条留在文件浏览面板下面。
+/// 子项只从夹具目录树和根目录条目里取。
 fn assets_directory_scene() -> ShellViewModel {
     let base = Base::default();
     let entries = fixture_directory_entries(&base, "assets");
@@ -643,7 +645,7 @@ fn assets_directory_scene() -> ShellViewModel {
 /// 夹具树里 covers 没有子文件夹，根目录条目也没有路径正好落在这一层的文件，所以列表是空的。
 /// 普通目录没有条目时不另写空文案，两组卡片都不出现；没有选中、
 /// 又不是回收站或分类视图时，右侧仍是目录摘要（目录名、路径、直属计数）。面包屑是「根目录」
-/// 加上 assets、covers。侧栏停在 covers。播放条留在文件浏览面板下面。
+/// 加上 assets、covers。侧栏停在 covers。
 fn covers_directory_scene() -> ShellViewModel {
     let base = Base::default();
     let entries = fixture_directory_entries(&base, "assets/covers");
@@ -745,6 +747,7 @@ fn directory_snapshot(
         loaded_count: total,
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: None,
         tree: None,
         entries,
@@ -765,6 +768,7 @@ fn empty_trash_snapshot() -> FileBrowserSnapshot {
         loaded_count: 0,
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: Some("trash".into()),
         tree: None,
         entries: Vec::new(),

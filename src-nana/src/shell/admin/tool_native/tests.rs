@@ -424,6 +424,7 @@ fn eagle_notice_and_copy_label_stay_honest() {
         trash: false,
         smart_folder: false,
         category_virtual: false,
+        sortable: false,
     };
     assert_eq!(block_reason(&open, false), Some("当前目标不可导入。"));
     assert!(block_reason(&open, true).is_none());

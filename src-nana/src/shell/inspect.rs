@@ -162,6 +162,12 @@ pub enum InspectEffect {
         expected_version: i64,
         metadata: BTreeMap<String, Value>,
     },
+    /// 在元数据的修改历史里退一步（`undo`）或进一步。
+    StepHistory {
+        repo_id: String,
+        asset_id: String,
+        undo: bool,
+    },
     LoadAsset {
         repo_id: String,
         asset_id: String,
@@ -190,6 +196,9 @@ pub enum InspectMessage {
     AddTag(String),
     RemoveTag(String),
     SaveMetadata,
+    /// 撤销、重做当前素材上一次元数据修改。结果走 [`Self::MetadataSaved`]。
+    UndoMetadata,
+    RedoMetadata,
     AdoptConflict,
     MetadataSaved(Result<(String, AssetDetail), String>),
     BodyLoaded {
@@ -331,6 +340,8 @@ pub struct InspectState {
     conflict_detail: Option<AssetDetail>,
     saving: bool,
     in_flight: Option<SaveInFlight>,
+    /// 服务器上现在能不能撤销、重做，跟着读回的素材详情走。
+    history: (bool, bool),
     pub(super) query: String,
     pub(super) filters: SearchFilters,
     /// 筛选栏草稿、仓库摘要候选和待打开的命中，见 `inspect_search`。
@@ -391,6 +402,7 @@ impl Default for InspectState {
             conflict_detail: None,
             saving: false,
             in_flight: None,
+            history: (false, false),
             query: String::new(),
             filters: SearchFilters::default(),
             search_ui: search::SearchUi::default(),
@@ -577,6 +589,7 @@ impl InspectState {
         }
         self.baseline = MetadataDraft::default();
         self.draft = MetadataDraft::default();
+        self.history = (false, false);
         self.conflict.clear();
         self.conflict_detail = None;
     }
@@ -611,6 +624,8 @@ impl InspectState {
             InspectMessage::SaveMetadata => {
                 self.save_metadata();
             }
+            InspectMessage::UndoMetadata => self.step_history(true),
+            InspectMessage::RedoMetadata => self.step_history(false),
             InspectMessage::AdoptConflict => self.adopt_conflict(),
             InspectMessage::MetadataSaved(result) => {
                 // `error` 归约完以后由状态区报成「保存元数据失败」，先清掉预览留下的失败，免得冒充这次保存的原因。

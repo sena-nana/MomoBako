@@ -5,6 +5,7 @@
 //! - `shell/files/reduce.rs`：壳层入口、消息分派和 Escape 分层；
 //! - `shell/files/browse.rs`：读目录、分页和静默重读；
 //! - `shell/files/selection.rs`：单击、双击、右键和框选的选择规则；
+//! - `shell/files/navigate.rs`：键盘移动选择、全选、取消选择和要先确认的删除；
 //! - `shell/files/mutation.rs`：变更守卫、对话框提交和变更结果；
 //! - `shell/files/hardlink.rs`：硬链接候选的读取、确认和跳过；
 //! - `shell/files/export.rs`：资源库导出对话框；
@@ -12,6 +13,7 @@
 //! - `shell/files/ensure.rs`：浏览时逐条请后端生成还没有的缩略图；
 //! - `shell/files/virtual_prefetch.rs`：来源目录还有下一页时，空闲后再读下一页，只生成缩略图、不画进列表；
 //! - `shell/files/display.rs`：素材展示方式和它的持久化；
+//! - `shell/files/sort.rs`：排序字段、方向和换排序以后的重读；
 //! - `shell/files/operation.rs`：任务弹层「仓库操作」行上属于文件表面的部分。
 //!
 //! 框选手势、修饰键、系统对话框、拖放手势和缩略图解码不在这里完成。
@@ -30,9 +32,11 @@ mod export;
 mod hardlink;
 mod menu_branch;
 mod mutation;
+mod navigate;
 mod operation;
 mod reduce;
 mod selection;
+mod sort;
 mod thumbnail;
 mod virtual_prefetch;
 
@@ -48,9 +52,11 @@ pub use hardlink::HardlinkPrompt;
 pub(crate) use hardlink::hardlink_label;
 pub use menu_branch::BranchSource;
 pub(crate) use menu_branch::MenuBranch;
+pub use navigate::{MoveStep, NavigationKey};
 pub(super) use operation::{FileOperation, ReadProgress};
 pub use reduce::FilesLayer;
 pub(super) use reduce::reduce_message;
+pub use sort::{FileSort, SortField};
 
 /// 列表行。合并键是 `kind:path`，避免同名文件和文件夹互相覆盖。
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -217,11 +223,13 @@ pub enum SelectionMode {
 }
 
 /// 文件表面的对话框。删除不弹框，回收站和普通删除只用请求里的 mode 区分。
-/// 建文件走工具栏输入框，新建文件夹走侧栏文件夹对话框，移动走拖放，都不在这里。
+/// 新建文件夹走侧栏文件夹对话框，移动走拖放，都不在这里。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum FileDialog {
     #[default]
     Closed,
+    /// 在当前目录建空文件。
+    CreateFile,
     Rename,
     Copy,
     Import,
@@ -239,6 +247,8 @@ pub struct FileContext {
     pub trash: bool,
     pub smart_folder: bool,
     pub category_virtual: bool,
+    /// 目录列表能按字段排。来源插件自己分页的资源库按来源顺序给，不能排。
+    pub sortable: bool,
 }
 
 impl FileContext {
@@ -253,6 +263,11 @@ impl FileContext {
             smart_folder: model.workspace.panel == WorkspacePanel::SmartFolder,
             category_virtual: model.workspace.panel == WorkspacePanel::Files
                 && model.workspace.library_category != LibraryCategory::All,
+            sortable: repository.is_some_and(|item| {
+                item.capabilities
+                    .iter()
+                    .any(|capability| capability == "localRootPath")
+            }),
         }
     }
 
@@ -439,8 +454,18 @@ pub struct ProtocolFolderTree {
 #[derive(Clone, Debug)]
 pub enum FilesMessage {
     SetDisplayMode(DisplayMode),
+    /// 换文件列表的排序。
+    SetSort(FileSort),
     /// 单击一行。选择方式按点下去时的修饰键：Shift 范围、Ctrl / Meta 切换，否则替换。
     ActivateRow(String),
+    /// 键盘移动选择，移到的那一行露出来并聚焦。
+    MoveSelection(MoveStep),
+    SelectAll,
+    ClearSelection,
+    /// 状态条和 Delete 键的删除：回收站里的彻底删除第一次只等确认。
+    RequestDelete,
+    /// 显示或隐藏右侧详情。
+    ToggleDetail,
     /// 双击：目录进入，文件打开预览。
     OpenRow(String),
     /// 预览页「返回」。只收起预览，不重读目录。
@@ -485,8 +510,8 @@ pub enum FilesMessage {
     /// 导入菜单开了或关了（框架发的 `PopoverToggled`）。
     ImportMenuToggled(bool),
     ToggleEagleImport,
-    SetCreateName(String),
-    SubmitCreateFile,
+    /// 在当前目录里新建文件夹：打开侧栏的文件夹对话框。
+    CreateFolderHere,
     DraftChanged(String),
     CloseDialog,
     SubmitDialog,
@@ -562,6 +587,7 @@ pub enum FilesMessage {
 #[derive(Clone, Debug, Default)]
 pub struct FilesState {
     pub(super) display_mode: DisplayMode,
+    pub(super) sort: FileSort,
     pub(super) rows: Vec<FileRow>,
     pub(super) virtual_rows: Vec<FileRow>,
     /// 分类视图正在显示的素材。从仓库摘要筛出来，当前目录的 `rows` 留着，回到「全部」不用再读。
@@ -586,6 +612,12 @@ pub struct FilesState {
     pub(super) selected: Vec<String>,
     pub(super) primary: Option<String>,
     pub(super) anchor: Option<String>,
+    /// 彻底删除在等第二次确认时的选择。选择变了就作废。
+    delete_armed: Option<Vec<String>>,
+    /// 键盘移动过几次选择，见 `view_requests.rs`。
+    reveal_seq: u64,
+    /// 右侧详情收起了。和展示方式一起存。
+    pub(super) detail_hidden: bool,
     pub(super) dialog: FileDialog,
     /// 导出对话框。默认关闭，首页不提供入口。
     pub(super) export: ExportDraft,
@@ -608,7 +640,7 @@ pub struct FilesState {
     /// 来源目录下一页的缩略图预取。不画进列表，见 `shell/files/virtual_prefetch.rs`。
     virtual_page: virtual_prefetch::VirtualPagePrefetch,
     pub(super) name_draft: String,
-    /// 工具栏里的新建文件名。不占用对话框草稿，建成以后才清空。
+    /// 新建文件对话框里的名字。建成或关掉对话框才清空，失败时留着。
     pub(super) create_name: String,
     pub(super) target_draft: String,
     pub(super) import_draft: String,

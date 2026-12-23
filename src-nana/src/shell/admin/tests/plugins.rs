@@ -386,3 +386,24 @@ fn enable_and_install_report_their_messages() {
     );
     assert_eq!(model.admin.action_error, "插件安装失败。");
 }
+
+/// 只有清单、没有实现的内置插件排在最后单独一组，不混在能用的插件里。
+#[test]
+fn reserved_plugins_are_listed_apart() {
+    let mut model = ShellViewModel::default();
+    let webdav = plugin("momobako.webdav", "builtin", "source", "filesystem");
+    let local = plugin(
+        "momobako.local-filesystem",
+        "builtin",
+        "source",
+        "filesystem",
+    );
+    load_bundle(&mut model, vec![webdav, local]);
+    assert_eq!(
+        model.admin.grouped_plugins(),
+        vec![
+            ("source".into(), vec!["momobako.local-filesystem".into()]),
+            ("reserved".into(), vec!["momobako.webdav".into()]),
+        ]
+    );
+}

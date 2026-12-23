@@ -17,7 +17,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use nana_ui::icons_tabler::{COPY, EXTERNAL_LINK, LINK, MESSAGE, STAR};
+use nana_ui::icons_tabler::{
+    ARROW_BACK_UP, ARROW_FORWARD_UP, COPY, EXTERNAL_LINK, LINK, MESSAGE, STAR,
+};
 use nana_ui::runtime::view::{
     AnyView, El, IntoView, Signal, css, dynamic, each, fields, signal, widget,
 };
@@ -26,7 +28,7 @@ use nana_ui::runtime::{
     PaintContext, Painter, RadiusTier, SemanticColorRole, SemanticPaint, Stack, TextChanged,
     TextInput, ValidationIntent, ValidationMessage,
 };
-use nana_ui_core::{Icon, SpacingStep};
+use nana_ui_core::{ControlSize, Icon, SpacingStep};
 use serde_json::Value;
 
 use crate::theme_map::tiers::{self, Edge, Hairline};
@@ -57,12 +59,14 @@ const STAR_ICON: f32 = 18.0;
 /// 一颗星的外框边长 34：控件档里没有这个高度，照写像素。
 const STAR_BOX: f32 = 34.0;
 
-/// 冲突说明和能不能编辑。
+/// 冲突说明、能不能编辑，以及能不能撤销和重做。
 #[derive(Clone, Debug, Default, PartialEq)]
 struct HeadView {
     conflict: String,
     /// 素材不能编辑（没有素材、虚拟素材或正在保存）。
     locked: bool,
+    can_undo: bool,
+    can_redo: bool,
 }
 
 /// 标签组：路径、草稿里的标签、展开和菜单的状态，以及菜单里的候选。
@@ -152,6 +156,8 @@ impl MetadataView {
             head: HeadView {
                 conflict: inspect.conflict.clone(),
                 locked: !inspect.can_edit(),
+                can_undo: inspect.can_undo(),
+                can_redo: inspect.can_redo(),
             },
             rating: inspect.draft_rating(),
             tags: tags_view(model),
@@ -219,6 +225,7 @@ pub(super) fn metadata_panel(signals: MetadataSignals) -> AnyView {
     let library = signals.library;
     let custom = signals.custom;
     let rows = (
+        history_row(signals.head),
         conflict_notice(signals.head),
         inline_field(
             "注释",
@@ -277,6 +284,52 @@ pub(super) fn metadata_panel(signals: MetadataSignals) -> AnyView {
         .children(rows)
         .key("inspect-metadata")
         .into_any()
+}
+
+/// 编辑块的标题行：左边「元数据」，右边撤销和重做。改动自动保存，改错了从这里退回去。
+fn history_row(head: Signal<HeadView>) -> AnyView {
+    let step = |icon,
+                label: &'static str,
+                key: &'static str,
+                enabled: fn(&HeadView) -> bool,
+                message: fn() -> InspectMessage| {
+        widget(
+            IconButton::new(icon, label)
+                .size(ControlSize::Small)
+                .with_tooltip(label)
+                .disabled(!head.with_untracked(enabled)),
+        )
+        .prop::<bool, fields::icon_button::disabled>(move || !head.with(enabled))
+        .key(key)
+        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(inspect_message(message())))
+    };
+    widget(
+        style::row(SpacingStep::Md)
+            .align(AlignSpec::Center)
+            .justify(JustifySpec::SpaceBetween)
+            .width(LengthSpec::Fill),
+    )
+    .children((
+        widget(style::row_label("元数据")),
+        widget(style::row(SpacingStep::Xs)).children((
+            step(
+                ARROW_BACK_UP,
+                "撤销元数据修改",
+                "inspect-undo",
+                |head| head.can_undo,
+                || InspectMessage::UndoMetadata,
+            ),
+            step(
+                ARROW_FORWARD_UP,
+                "重做元数据修改",
+                "inspect-redo",
+                |head| head.can_redo,
+                || InspectMessage::RedoMetadata,
+            ),
+        )),
+    ))
+    .key("inspect-history")
+    .into_any()
 }
 
 /// 元数据画成自定义行和作品信息用的文字。空值不收，没有的键不补。

@@ -458,6 +458,16 @@ impl ShellHarness {
         key: &'static str,
         modifiers: nana_ui::InputModifiers,
     ) -> Vec<ShellMessage> {
+        self.route_key(key, modifiers);
+        self.queued()
+    }
+
+    /// 路由一个按键并记下修饰键，返回它的负载和控件有没有处理掉。之前排着的消息留给调用方。
+    fn route_key(
+        &mut self,
+        key: &'static str,
+        modifiers: nana_ui::InputModifiers,
+    ) -> (nana_ui::InputPayload, bool) {
         let input = nana_ui::KeyInput {
             physical: nana_ui_platform::PhysicalKey(key.into()),
             logical: nana_ui_platform::LogicalKey(key.into()),
@@ -468,11 +478,32 @@ impl ShellHarness {
         let earlier = self.take_messages();
         self.held = earlier;
         let payload = nana_ui::InputPayload::Key(input.clone());
-        self.input
+        let outcome = self
+            .input
             .press(self.window.document.context_mut(), input, None, None)
             .expect("按键");
         crate::window_host::note_modifiers(&mut self.model, &payload);
-        self.queued()
+        (payload, outcome.disposition().prevent_default)
+    }
+
+    /// 按着 `modifiers` 按一下 `key`，照生产 `input_event` 再走快捷键，归约发出的消息，然后多画几帧，
+    /// 让露出选中行、放焦点这些请求照办。返回快捷键发了几条消息。
+    pub fn shortcut(&mut self, key: &'static str, modifiers: nana_ui::InputModifiers) -> usize {
+        let (payload, consumed) = self.route_key(key, modifiers);
+        let mut messages = self.queued();
+        let shortcuts = super::commands::shortcut_messages(
+            &self.model,
+            &self.window.document,
+            &payload,
+            consumed,
+        );
+        let count = shortcuts.len();
+        messages.extend(shortcuts);
+        self.settle(messages);
+        for _ in 0..3 {
+            self.flush();
+        }
+        count
     }
 
     /// 节点的布局盒中心。

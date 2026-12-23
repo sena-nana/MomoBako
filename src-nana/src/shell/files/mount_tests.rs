@@ -9,7 +9,7 @@
 //! 五是音视频预览失败时预览框里写出标题和原因，不再只画唱片舞台；
 //! 六是目录还有下一页时写「滚动继续加载」，续读中改成「继续读取目录...」；分类视图和智能文件夹不跟目录的下一页。
 
-use nana_ui::runtime::LayoutViewport;
+use nana_ui::runtime::{AccessibilityNode, AccessibilityRole, LayoutViewport};
 use nana_ui::{ApplicationWindow, HeadlessInput, NanaTextShaper, PointerPhase};
 
 use crate::backend::services::repository::{AssetDetail, AssetSummary};
@@ -92,19 +92,40 @@ fn click(window: &mut ApplicationWindow, x: f32, y: f32) -> Vec<ShellMessage> {
 
 /// 无障碍名为 `label` 的节点中心。
 fn labeled_center(window: &ApplicationWindow, label: &str) -> (f32, f32) {
-    let document = window.document.document();
-    let node = window
+    center_of(window, label, |_| true)
+}
+
+/// 右键菜单里名为 `label` 的那一项的中心。状态条上有同名按钮。
+fn menu_item_center(window: &ApplicationWindow, label: &str) -> (f32, f32) {
+    center_of(window, label, |role| role == AccessibilityRole::MenuItem)
+}
+
+fn center_of(
+    window: &ApplicationWindow,
+    label: &str,
+    wanted: impl Fn(AccessibilityRole) -> bool,
+) -> (f32, f32) {
+    let bounds = find_node(window, label, wanted)
+        .unwrap_or_else(|| panic!("没有 {label}"))
+        .bounds;
+    (
+        bounds.x + bounds.width / 2.0,
+        bounds.y + bounds.height / 2.0,
+    )
+}
+
+fn find_node(
+    window: &ApplicationWindow,
+    label: &str,
+    wanted: impl Fn(AccessibilityRole) -> bool,
+) -> Option<AccessibilityNode> {
+    window
         .document
         .context()
         .world()
-        .project_accessibility_in_viewport(document)
+        .project_accessibility_in_viewport(window.document.document())
         .into_iter()
-        .find(|node| node.label.as_deref() == Some(label))
-        .unwrap_or_else(|| panic!("没有 {label}"));
-    (
-        node.bounds.x + node.bounds.width / 2.0,
-        node.bounds.y + node.bounds.height / 2.0,
-    )
+        .find(|node| node.label.as_deref() == Some(label) && wanted(node.role))
 }
 
 /// 无障碍名为 `label` 的节点的布局盒。
@@ -252,6 +273,8 @@ fn media_detail(path: &str) -> AssetDetail {
         },
         metadata: Vec::new(),
         revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
     }
 }
 

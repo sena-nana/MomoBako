@@ -13,8 +13,8 @@ use crate::backend::services::repository::FileBrowserSnapshot;
 
 use super::super::repo_operation::OperationPatch;
 use super::{
-    FileContext, FileDialog, FileOperation, FileRow, FilesEffect, FilesState, ProtocolFolderTree,
-    ReadProgress, normalize_path, parent_path,
+    FileContext, FileDialog, FileOperation, FileRow, FileSort, FilesEffect, FilesState,
+    ProtocolFolderTree, ReadProgress, normalize_path, parent_path,
 };
 
 impl FilesState {
@@ -149,6 +149,13 @@ impl FilesState {
                 self.name_draft = self.row_name(&path);
                 self.rename_path = Some(path);
             }
+            FileDialog::CreateFile => {
+                if !self.can_create(ctx) {
+                    eprintln!("Nana 当前视图不能新建");
+                    return false;
+                }
+                self.create_name.clear();
+            }
             FileDialog::Copy => {
                 if !self.can_transfer(ctx) {
                     eprintln!("Nana 当前选择不能复制");
@@ -204,6 +211,7 @@ impl FilesState {
         }
         self.dialog = FileDialog::Closed;
         self.name_draft.clear();
+        self.create_name.clear();
         self.rename_path = None;
         true
     }
@@ -231,6 +239,7 @@ impl FilesState {
 
     pub(in crate::shell) fn set_draft(&mut self, value: String) {
         match self.dialog {
+            FileDialog::CreateFile => self.create_name = value,
             FileDialog::Rename => self.name_draft = value,
             FileDialog::Copy => self.target_draft = value,
             FileDialog::Import | FileDialog::ImportArchive | FileDialog::ImportEagle => {
@@ -246,6 +255,7 @@ impl FilesState {
             return false;
         }
         match self.dialog {
+            FileDialog::CreateFile => self.submit_create_file(ctx),
             FileDialog::Rename => self.submit_rename(ctx),
             FileDialog::Copy => self.submit_copy(ctx),
             FileDialog::Import => self.submit_import(ctx),
@@ -440,9 +450,9 @@ impl FilesState {
         true
     }
 
-    /// 用工具栏里的文件名在当前目录建空文件。回收站和虚拟视图不建；
-    /// 输入框等结果回来、建成了才清空，失败时名字留着。
-    pub(in crate::shell) fn submit_inline_file(&mut self, ctx: &FileContext) -> bool {
+    /// 用对话框里的文件名在当前目录建空文件。回收站和虚拟视图不建；
+    /// 建成了对话框才关，失败时名字留着。
+    fn submit_create_file(&mut self, ctx: &FileContext) -> bool {
         if self.mutating {
             eprintln!("Nana 文件变更进行中，不能新建文件");
             return false;
@@ -549,7 +559,7 @@ impl FilesState {
         true
     }
 
-    /// 变更成功的快照。`created_name` 只有工具栏建文件带：建成了清空输入框，选择里有东西时选中新文件。
+    /// 变更成功的快照。`created_name` 只有新建文件带：建成了清空名字，选择里有东西时选中新文件。
     ///
     /// 多选还原不走这里的采用：丢掉逐条还原的快照，清空选择后再非静默重读回收站。
     pub(in crate::shell) fn apply_mutation_snapshot(
@@ -598,6 +608,10 @@ impl FilesState {
         self.has_more = !ctx.is_virtual() && self.rows.len() < snapshot.total_entries;
         self.error.clear();
         self.finish_loading();
+        // 变更快照是默认顺序的，选着别的排序时再按它重读一遍。
+        if self.can_sort(ctx) && self.sort != FileSort::default() {
+            self.reload_sorted(ctx);
+        }
         if let Some(name) = rename_name.as_deref() {
             let listed = self.rows.clone();
             if self.adopt_renamed(&listed, name) {

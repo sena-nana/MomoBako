@@ -49,6 +49,8 @@ fn online_detail(row: &FileRow) -> AssetDetail {
         },
         metadata: Vec::new(),
         revisions: Vec::new(),
+        can_undo: false,
+        can_redo: false,
     }
 }
 

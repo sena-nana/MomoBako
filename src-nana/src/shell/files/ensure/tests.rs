@@ -62,6 +62,7 @@ fn snapshot(
         loaded_count: entries.len(),
         next_offset: None,
         has_more: false,
+        sort: None,
         special_location: trash.then(|| "trash".to_string()),
         tree: None,
         entries,

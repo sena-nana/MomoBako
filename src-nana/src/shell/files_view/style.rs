@@ -215,7 +215,7 @@ pub(crate) struct ButtonLook {
     pub gap: SpacingStep,
 }
 
-/// 工具栏的高度：中号控件套一圈发丝边框（默认 32 + 2 = 34）。工具条里的描边框（展示方式、新建文件名）
+/// 工具栏的高度：中号控件套一圈发丝边框（默认 32 + 2 = 34）。工具条里的描边框
 /// 里面放中号控件，框外的按钮和它们一样高。
 pub(crate) const TOOLBAR_HEIGHT: Height = Height::Framed(ControlSize::Medium);
 /// 描边框里控件的高度：中号控件档（默认 32）。
@@ -234,6 +234,14 @@ impl ButtonLook {
         radius: RadiusTier::Sm,
         icon_size: TOOLBAR_ICON,
         gap: SpacingStep::Sm,
+    };
+
+    /// 状态条上的动作：小号控件高，弱化色，其余同工具栏按钮。
+    pub(crate) const QUIET: Self = Self {
+        height: Height::Control(ControlSize::Small),
+        padding_x: Inset::Step(SpacingStep::Md),
+        foreground: SemanticColorRole::Muted,
+        ..Self::TOOLBAR
     };
 }
 

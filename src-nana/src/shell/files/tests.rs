@@ -60,6 +60,7 @@ fn snapshot(path: &str, total: usize, entries: Vec<FileBrowserEntry>) -> FileBro
         loaded_count: entries.len(),
         next_offset: None,
         has_more: entries.len() < total,
+        sort: None,
         special_location: None,
         tree: None,
         entries,
@@ -74,6 +75,7 @@ fn writable() -> FileContext {
         trash: false,
         smart_folder: false,
         category_virtual: false,
+        sortable: false,
     }
 }
 
@@ -106,11 +108,12 @@ fn reduce_open(state: &mut FilesState, ctx: &FileContext, dialog: FileDialog) ->
     state.dialog != before && state.dialog == dialog
 }
 
-/// 在工具栏输入框里写下名字再点「建文件」，返回是否开始变更。
+/// 打开新建文件对话框、写下名字再提交，返回是否开始变更。
 fn create_file_for(state: &mut FilesState, ctx: &FileContext, name: &str) -> bool {
-    state.reduce(ctx, FilesMessage::SetCreateName(name.into()));
+    state.reduce(ctx, FilesMessage::OpenDialog(FileDialog::CreateFile));
+    state.reduce(ctx, FilesMessage::DraftChanged(name.into()));
     let before = state.mutating;
-    state.reduce(ctx, FilesMessage::SubmitCreateFile);
+    state.reduce(ctx, FilesMessage::SubmitDialog);
     state.mutating && !before
 }
 

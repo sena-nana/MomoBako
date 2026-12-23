@@ -10,8 +10,8 @@ use serde_json::Value;
 
 use crate::backend::app::RepositoryQueryService;
 use crate::backend::services::repository::{
-    FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest, SearchDateFilter,
-    SearchMetadataFilter, SearchNumberFilter, SearchRequest, SearchSort,
+    FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest, RevisionActionRequest,
+    SearchDateFilter, SearchMetadataFilter, SearchNumberFilter, SearchRequest, SearchSort,
 };
 use crate::dispatch::playback_source::{Requester, prepare_and_read};
 use crate::dispatch::task_guard::spawn_service;
@@ -98,6 +98,11 @@ pub(crate) fn effects(
             } => {
                 dispatch_save(app, context, repo_id, asset_id, expected_version, metadata);
             }
+            InspectEffect::StepHistory {
+                repo_id,
+                asset_id,
+                undo,
+            } => dispatch_history(app, context, repo_id, asset_id, undo),
             InspectEffect::LoadAsset { repo_id, asset_id } => {
                 dispatch_asset(app, context, repo_id, asset_id)
             }
@@ -419,6 +424,38 @@ fn dispatch_save(
             }
         },
     );
+}
+
+/// 撤销或重做一步元数据修改，结果按保存结果归约。
+fn dispatch_history(
+    app: &MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    repo_id: String,
+    asset_id: String,
+    undo: bool,
+) {
+    let name = if undo {
+        "撤销元数据"
+    } else {
+        "重做元数据"
+    };
+    let failed = |error| saved_message(Err(error));
+    spawn_service(app.services.as_ref(), context, name, failed, |services| {
+        let interaction = services.repository_interaction.clone();
+        move || {
+            let request = RevisionActionRequest { repo_id, asset_id };
+            let result = if undo {
+                interaction.undo_last_revision(request)
+            } else {
+                interaction.redo_last_revision(request)
+            };
+            saved_message(
+                result
+                    .map(|response| (response.outcome, response.asset))
+                    .map_err(|error| format!("{name}：{error}")),
+            )
+        }
+    });
 }
 
 /// 刷新重读素材详情。和单击的 `LoadAsset` 分开：结果不改选中路径，也不打开预览。

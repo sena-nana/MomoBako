@@ -10,9 +10,9 @@ use super::ShellViewModel;
 use super::inspect::InspectState;
 use super::workspace::{LibraryCategory, MainRegion, StartupStatus, WorkspacePanel};
 use crate::backend::services::repository::{
-    PlaybackSessionState, PlaylistDetail, PlaylistItemRemoveRequest, PlaylistItemsByPathsAddRequest,
-    PlaylistItemsOrderRequest, PlaylistMembershipRequest, PlaylistMembershipSnapshot,
-    PlaylistPlayerContribution, PlaylistSummary,
+    PlaybackSessionState, PlaylistDetail, PlaylistItemRemoveRequest,
+    PlaylistItemsByPathsAddRequest, PlaylistItemsOrderRequest, PlaylistMembershipRequest,
+    PlaylistMembershipSnapshot, PlaylistPlayerContribution, PlaylistSummary,
 };
 
 mod clip;
@@ -790,6 +790,13 @@ impl ShellViewModel {
                     | WorkspacePanel::SmartFolder
                     | WorkspacePanel::Playlist
             )
+    }
+
+    /// 文件列表下面要不要放播放条：有可放的东西才放。空着的播放条占一大块、按钮都点不了。
+    pub(super) fn workbench_player_visible(&self) -> bool {
+        let player = &self.player;
+        self.player_surface_visible()
+            && (player.current_id.is_some() || !player.queue.is_empty() || player.queue_open)
     }
 }
 

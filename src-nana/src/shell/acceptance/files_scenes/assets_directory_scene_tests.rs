@@ -39,7 +39,10 @@ fn assets_directory_lists_only_fixture_children() {
     );
     assert!(!model.files.loading, "目录已经读回");
     assert!(model.staged_browses.is_empty(), "准备帧不应再标成读取中");
-    assert!(model.player_surface_visible(), "播放条留在文件浏览面板下面");
+    assert!(
+        !model.workbench_player_visible(),
+        "没有可放的，不占地方放播放条"
+    );
 
     let sidebar = SidebarView::project(&model);
     let assets = sidebar
@@ -60,14 +63,12 @@ fn assets_directory_lists_only_fixture_children() {
 
     let harness = ShellHarness::mount(model);
     for label in [
-        "当前目录",
         "根目录",
         "assets",
         "covers",
         "直属文件",
         "直属子文件夹",
         "当前视图总条目",
-        "未选择播放内容",
     ] {
         assert!(harness.find(label).is_some(), "目录页缺少「{label}」");
     }

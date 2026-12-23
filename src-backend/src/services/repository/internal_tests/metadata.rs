@@ -318,3 +318,123 @@ fn sync_repository_stores_real_content_hash_and_candidates() {
     drop(connection);
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
+
+/// 写一次评分，返回保存后的详情。
+fn rate(state: &RepositoryState, repo_id: &str, asset_id: &str, rating: i64) -> AssetDetail {
+    let version = state
+        .load_asset_detail(repo_id, asset_id)
+        .expect("asset detail should load")
+        .summary
+        .version;
+    state
+        .update_asset_metadata(MetadataUpdateRequest {
+            repo_id: repo_id.to_string(),
+            asset_id: asset_id.to_string(),
+            expected_version: version,
+            metadata: BTreeMap::from([("rating".to_string(), serde_json::json!(rating))]),
+            source: Some("test".to_string()),
+        })
+        .expect("metadata update should succeed")
+        .asset
+}
+
+fn rating(detail: &AssetDetail) -> Option<i64> {
+    detail
+        .metadata
+        .iter()
+        .find(|entry| entry.key == "rating")
+        .and_then(|entry| entry.value.as_i64())
+}
+
+fn revision_request(repo_id: &str, asset_id: &str) -> RevisionActionRequest {
+    RevisionActionRequest {
+        repo_id: repo_id.to_string(),
+        asset_id: asset_id.to_string(),
+    }
+}
+
+#[test]
+fn redo_walks_back_every_undone_revision_of_the_same_branch() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("revision-redo-chain");
+    fs::write(repo_root.join("note.txt"), "hello").expect("test file should be written");
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let asset_id = asset_id_for_test_path(&state, &repo_id, "note.txt");
+    let undo = || {
+        state
+            .undo_last_revision(revision_request(&repo_id, &asset_id))
+            .map(|response| response.asset)
+    };
+    let redo = || {
+        state
+            .redo_last_revision(revision_request(&repo_id, &asset_id))
+            .map(|response| response.asset)
+    };
+
+    // 1 → 2 → 1 → 3：第二次回到 1，按内容找下一步会认错分支。
+    for value in [1, 2, 1, 3] {
+        let detail = rate(&state, &repo_id, &asset_id, value);
+        assert!(detail.can_undo);
+        assert!(!detail.can_redo);
+    }
+    for expected in [Some(1), Some(2), Some(1), Some(0)] {
+        assert_eq!(rating(&undo().expect("undo should succeed")), expected);
+    }
+    assert!(undo().is_err(), "没有更早的快照");
+    for expected in [1, 2, 1, 3] {
+        assert_eq!(
+            rating(&redo().expect("redo should succeed")),
+            Some(expected)
+        );
+    }
+    assert!(redo().is_err(), "已经回到最新一次修订");
+
+    // 撤销以后改成别的值：旧分支不再能重做，来回一遍仍走新分支。
+    undo().expect("undo should succeed");
+    let edited = rate(&state, &repo_id, &asset_id, 5);
+    assert!(!edited.can_redo, "新的修改清掉重做");
+    let undone = undo().expect("undo should succeed");
+    assert_eq!(rating(&undone), Some(1));
+    assert!(undone.can_redo);
+    undo().expect("undo should succeed");
+    assert_eq!(rating(&redo().expect("redo should succeed")), Some(1));
+    assert_eq!(rating(&redo().expect("redo should succeed")), Some(5));
+
+    drop(state);
+    fs::remove_dir_all(root).expect("test root should be removed");
+}
+
+#[test]
+fn undo_stops_at_the_import_seed() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("revision-seed");
+    fs::write(repo_root.join("note.txt"), "hello").expect("test file should be written");
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let asset_id = asset_id_for_test_path(&state, &repo_id, "note.txt");
+    let repo = state
+        .load_repository_record(&repo_id)
+        .expect("repository record should load");
+    let connection = state
+        .open_repository_connection(
+            &repo.summary.repo_id,
+            &repo.summary.path,
+            &repo.backend_record,
+        )
+        .expect("repository connection should open");
+    connection
+        .execute(
+            "INSERT INTO revisions (revision_id, repo_id, asset_id, timestamp, operation, before_json, after_json, source) VALUES ('seed', ?1, ?2, '2026-01-01T00:00:00Z', 'metadata.seeded', '{}', '{\"rating\":4}', 'eagle')",
+            rusqlite::params![repo_id, asset_id],
+        )
+        .expect("seed revision should be written");
+    drop(connection);
+
+    let detail = state
+        .load_asset_detail(&repo_id, &asset_id)
+        .expect("asset detail should load");
+    assert!(!detail.can_undo, "初始快照不能撤销");
+    assert!(state
+        .undo_last_revision(revision_request(&repo_id, &asset_id))
+        .is_err());
+
+    drop(state);
+    fs::remove_dir_all(root).expect("test root should be removed");
+}

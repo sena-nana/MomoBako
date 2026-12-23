@@ -36,6 +36,56 @@ impl InspectState {
         });
     }
 
+    /// 现在能撤销：历史里有上一步，编辑器里没有还没存的改动，也没有保存在途。
+    pub(crate) fn can_undo(&self) -> bool {
+        self.history.0 && self.history_free()
+    }
+
+    /// 现在能重做，条件同 [`Self::can_undo`]。
+    pub(crate) fn can_redo(&self) -> bool {
+        self.history.1 && self.history_free()
+    }
+
+    fn history_free(&self) -> bool {
+        self.can_edit() && !self.dirty() && self.conflict.is_empty()
+    }
+
+    /// 记下读回的详情里能不能撤销、重做。
+    pub(super) fn note_history(&mut self, detail: &AssetDetail) {
+        self.history = (detail.can_undo, detail.can_redo);
+    }
+
+    /// 撤销或重做一步。和保存占同一个在途位置：结果按保存结果处理，期间写进草稿的改动留着接着存。
+    pub(super) fn step_history(&mut self, undo: bool) {
+        let allowed = if undo {
+            self.can_undo()
+        } else {
+            self.can_redo()
+        };
+        let (Some(repo_id), Some(asset_id), true) =
+            (self.repo_id.clone(), self.asset_id.clone(), allowed)
+        else {
+            eprintln!(
+                "Nana 当前素材不能{}元数据",
+                if undo { "撤销" } else { "重做" }
+            );
+            return;
+        };
+        self.saving = true;
+        self.error.clear();
+        self.in_flight = Some(SaveInFlight {
+            asset_id: asset_id.clone(),
+            sent: self.draft.clone(),
+            // 退回去的那一步改没改标签事先不知道，按改了算，摘要跟着重读。
+            tags_written: true,
+        });
+        self.effects.push(InspectEffect::StepHistory {
+            repo_id,
+            asset_id,
+            undo,
+        });
+    }
+
     /// 按原始 JSON 类型给当前素材写一组元数据（ASMR 候选的应用、导入和抓取结果），并立刻保存，
     /// 编辑器里还没存的改动一起写出去。
     ///
@@ -78,6 +128,7 @@ impl InspectState {
         let Some(detail) = self.conflict_detail.clone() else {
             return;
         };
+        self.note_history(&detail);
         let draft = MetadataDraft::from_detail(&detail);
         self.expected_version = detail.summary.version;
         self.baseline = draft.clone();
@@ -117,6 +168,7 @@ impl InspectState {
             self.conflict_detail = Some(detail);
             return;
         }
+        self.note_history(&detail);
         let server = MetadataDraft::from_detail(&detail);
         self.draft = match flight {
             Some(flight) => self.draft.rebase(&flight.sent, &server),
