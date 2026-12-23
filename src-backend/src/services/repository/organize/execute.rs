@@ -174,6 +174,8 @@ pub(in super::super) fn settle_interrupted_steps(
 struct Runner<'a> {
     repo_id: String,
     root: PathBuf,
+    /// 解开链接以后的根目录，核对目标在不在资源库里面。整份计划只解一次。
+    canonical_root: PathBuf,
     connection: &'a mut Connection,
     plan_id: String,
     steps: Vec<Step>,
@@ -201,6 +203,9 @@ impl<'a> Runner<'a> {
         Ok(Self {
             reuses_places,
             repo_id: repo.summary.repo_id.clone(),
+            canonical_root: Path::new(&repo.summary.path)
+                .canonicalize()
+                .map_err(io_error)?,
             root: PathBuf::from(&repo.summary.path),
             connection,
             plan_id,
@@ -436,9 +441,8 @@ impl<'a> Runner<'a> {
     /// 计划存好以后，路上的文件夹可能被换成指到别处的链接。
     fn ensure_inside(&self, target: &Path) -> Result<(), String> {
         let folder = target.parent().ok_or("目标文件夹不见了")?;
-        let root = self.root.canonicalize().map_err(io_error)?;
         match folder.canonicalize() {
-            Ok(folder) if folder.starts_with(&root) => Ok(()),
+            Ok(folder) if folder.starts_with(&self.canonical_root) => Ok(()),
             Ok(_) => Err("目标文件夹指到资源库外面，不能往里移动".to_string()),
             Err(error) => Err(format!("目标文件夹不见了：{error}")),
         }

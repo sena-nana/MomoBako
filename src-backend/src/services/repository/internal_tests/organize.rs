@@ -785,6 +785,8 @@ fn thousands_of_files_finish_in_time() {
     assert_eq!(undone.moved.len(), 3000);
     println!("3000 个文件：预览 {previewed:?}，移动 {moved:?}，退回 {returned:?}");
     assert!(previewed < Duration::from_secs(5), "{previewed:?}");
-    assert!(moved < Duration::from_secs(60), "{moved:?}");
-    assert!(returned < Duration::from_secs(60), "{returned:?}");
+    // 防的是步数一多就成倍变慢。共用的 Windows CI 机器打开文件慢几十倍，又和别的测试抢磁盘，实测 30 到 70 秒。
+    let limit = Duration::from_secs(if cfg!(windows) { 180 } else { 60 });
+    assert!(moved < limit, "{moved:?}");
+    assert!(returned < limit, "{returned:?}");
 }
