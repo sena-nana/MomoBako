@@ -3,30 +3,19 @@
 //! 只读文件，不写库也不决定采不采纳：宿主把候选存进 `providerCandidates` 等用户确认。
 //! 一个文件读不出来只记它自己的错误，不影响同一批的其他文件。
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag};
-use momobako_mutsuki_plugin_sdk::{export_mutsuki_momobako_plugin, PluginCallEnvelope};
-use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use momobako_mutsuki_plugin_sdk::{
+    candidates::{candidates_batch, put_number, put_text},
+    export_mutsuki_momobako_plugin, PluginCallEnvelope,
+};
+use serde_json::{Map, Value};
 
 /// 候选的来源名。同一来源再读一次会换掉上一次的候选。
 const SOURCE: &str = "音频标签";
-
-#[derive(Debug, Deserialize)]
-struct Payload {
-    entries: Vec<Entry>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Entry {
-    path: String,
-    absolute_path: String,
-}
 
 export_mutsuki_momobako_plugin!(
     "momobako.parser.audio",
@@ -38,30 +27,7 @@ export_mutsuki_momobako_plugin!(
 );
 
 fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
-    match request.method.as_str() {
-        "metadata.candidates.batch" => {
-            let payload: Payload =
-                serde_json::from_value(request.payload).map_err(|error| error.to_string())?;
-            let mut candidates = BTreeMap::new();
-            let mut errors = BTreeMap::new();
-            for entry in payload.entries {
-                match read_fields(Path::new(&entry.absolute_path)) {
-                    Ok(fields) if fields.is_empty() => {}
-                    Ok(fields) => {
-                        candidates.insert(
-                            entry.path,
-                            json!({ "source": SOURCE, "confidence": "文件内", "fields": fields }),
-                        );
-                    }
-                    Err(error) => {
-                        errors.insert(entry.path, error);
-                    }
-                }
-            }
-            Ok(json!({ "candidatesByPath": candidates, "errorsByPath": errors }))
-        }
-        method => Err(format!("unsupported method: {method}")),
-    }
+    candidates_batch(request, SOURCE, read_fields)
 }
 
 /// 读一个文件的标签和流信息。按内容认格式，扩展名写错也读得出；没有的字段不写。
@@ -83,12 +49,10 @@ fn read_fields(path: &Path) -> Result<Map<String, Value>, String> {
         ("channels", properties.channels().map(u64::from)),
     ];
     for (key, value) in numbers {
-        if let Some(value) = value.filter(|value| *value > 0) {
-            fields.insert(key.to_string(), json!(value));
-        }
+        put_number(&mut fields, key, value);
     }
     if let Some(codec) = codec_name(file.file_type()) {
-        fields.insert("codec".to_string(), json!(codec));
+        put_text(&mut fields, "codec", codec);
     }
     Ok(fields)
 }
@@ -105,12 +69,8 @@ fn tag_fields(tag: &Tag, fields: &mut Map<String, Value>) {
         ),
     ];
     for (key, value) in texts {
-        // 有的写入工具在文字末尾留下 NUL。
         if let Some(value) = value {
-            let value = value.trim_matches(|c: char| c == '\0' || c.is_whitespace());
-            if !value.is_empty() {
-                fields.insert(key.to_string(), json!(value));
-            }
+            put_text(fields, key, &value);
         }
     }
     let numbers = [
@@ -119,9 +79,7 @@ fn tag_fields(tag: &Tag, fields: &mut Map<String, Value>) {
         ("year", tag.year()),
     ];
     for (key, value) in numbers {
-        if let Some(value) = value.filter(|value| *value > 0) {
-            fields.insert(key.to_string(), json!(value));
-        }
+        put_number(fields, key, value.map(u64::from));
     }
 }
 
@@ -146,6 +104,7 @@ mod tests {
     use super::*;
     use lofty::config::WriteOptions;
     use lofty::tag::{TagExt, TagType};
+    use momobako_mutsuki_plugin_sdk::candidates::batch_request;
 
     /// 一秒 8 kHz 单声道 16 位静音。
     fn silent_wav() -> Vec<u8> {
@@ -182,12 +141,10 @@ mod tests {
         tag.save_to_path(&good, WriteOptions::default())
             .expect("tag should be written");
 
-        let entry = |path: &str, file: &Path| json!({ "path": path, "absolutePath": file });
-        let response = handle_call(PluginCallEnvelope {
-            method: "metadata.candidates.batch".into(),
-            payload: json!({ "entries": [entry("a.wav", &good), entry("b.mp3", &bad)] }),
-            runtime: Default::default(),
-        })
+        let response = handle_call(batch_request([
+            ("a.wav", good.as_path()),
+            ("b.mp3", bad.as_path()),
+        ]))
         .expect("batch should answer");
         let fields = &response["candidatesByPath"]["a.wav"]["fields"];
         assert_eq!(fields["title"], "曲名");

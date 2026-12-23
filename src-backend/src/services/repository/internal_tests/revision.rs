@@ -332,3 +332,46 @@ fn parsed_candidates_wait_for_adoption_and_only_fill_vacant_fields() {
     assert!(!metadata().contains_key("album"));
     let _ = fs::remove_dir_all(root);
 }
+
+/// 一个解析器调不通，只有归它管的文件算失败；整次读取照样有结果，其他文件不受影响。
+#[test]
+fn a_broken_parser_only_fails_its_own_files() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("broken-parser");
+    write_test_plugin_archive_with_manifest(
+        &state.root.join("plugins/broken-parser.momoplug"),
+        test_plugin_manifest_json(
+            "user.broken-parser",
+            "Broken Parser",
+            serde_json::json!({
+                "category": "parser",
+                "contributes": { "parser": { "action": "missing.action", "extensions": ["bad"] } }
+            }),
+        ),
+    );
+    for name in ["a.bad", "b.other"] {
+        fs::write(repo_root.join(name), name).expect("test file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let asset_ids = ["a.bad", "b.other"].map(|name| asset_id_for_test_path(&state, &repo_id, name));
+    let parsed = state
+        .read_metadata_candidates(&MetadataCandidatesRequest {
+            repo_id: repo_id.clone(),
+            asset_ids: asset_ids.to_vec(),
+        })
+        .expect("reading should answer");
+    let response = state
+        .store_metadata_candidates(
+            MetadataCandidatesRequest {
+                repo_id,
+                asset_ids: asset_ids.to_vec(),
+            },
+            parsed,
+        )
+        .expect("candidates should be stored");
+    let failed = response.failures.iter().map(|failure| &failure.asset_id);
+    assert_eq!(failed.collect::<Vec<_>>(), [&asset_ids[0]]);
+    assert_eq!(response.unchanged_asset_ids, [asset_ids[1].clone()]);
+
+    drop(state);
+    fs::remove_dir_all(root).expect("test root should be removed");
+}

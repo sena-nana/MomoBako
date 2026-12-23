@@ -92,6 +92,18 @@ jobs:
       - name: Test desktop shell
         run: cargo test -p momobako-nana --locked --lib
 
+      - name: Test plugin SDK and parsers
+        run: >-
+          cargo test --locked
+          -p momobako_mutsuki_plugin_sdk
+          -p momobako_parser_archive
+          -p momobako_parser_audio
+          -p momobako_parser_ebook
+          -p momobako_parser_font
+          -p momobako_parser_image
+          -p momobako_parser_video
+          -p momobako_service_archive_preview
+
   build-external-plugins:
     name: Build External Plugins and Nana package inputs
     runs-on: windows-latest

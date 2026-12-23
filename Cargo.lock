@@ -2935,6 +2935,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kamadak-exif"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8772c92c0f41c4a672cbdee6728253e5ae8fcc1c5eb5c6c676579565684bbf68"
+dependencies = [
+ "mutate_once",
+]
+
+[[package]]
 name = "keyboard-types"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3382,6 +3391,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "momobako_parser_archive"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "momobako_mutsuki_plugin_sdk",
+ "serde_json",
+ "sevenz-rust2",
+ "tar",
+ "unrar",
+ "zip 8.6.0",
+]
+
+[[package]]
 name = "momobako_parser_asmr_folder"
 version = "0.1.0"
 dependencies = [
@@ -3396,7 +3418,43 @@ version = "0.1.0"
 dependencies = [
  "lofty",
  "momobako_mutsuki_plugin_sdk",
- "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "momobako_parser_ebook"
+version = "0.1.0"
+dependencies = [
+ "momobako_mutsuki_plugin_sdk",
+ "roxmltree 0.21.1",
+ "serde_json",
+ "zip 8.6.0",
+]
+
+[[package]]
+name = "momobako_parser_font"
+version = "0.1.0"
+dependencies = [
+ "momobako_mutsuki_plugin_sdk",
+ "serde_json",
+ "ttf-parser",
+]
+
+[[package]]
+name = "momobako_parser_image"
+version = "0.1.0"
+dependencies = [
+ "imagesize",
+ "kamadak-exif",
+ "momobako_mutsuki_plugin_sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "momobako_parser_video"
+version = "0.1.0"
+dependencies = [
+ "momobako_mutsuki_plugin_sdk",
  "serde_json",
 ]
 
@@ -3500,6 +3558,12 @@ dependencies = [
  "num-traits",
  "pxfm",
 ]
+
+[[package]]
+name = "mutate_once"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
 
 [[package]]
 name = "mutsuki-plugin-api"

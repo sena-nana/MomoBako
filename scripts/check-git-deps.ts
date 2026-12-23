@@ -4,7 +4,6 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 /** 允许停在非默认分支上的仓库和原因。提交仍要在某个分支或标签上。 */
 const BRANCH_ALLOWED: Record<string, string> = {
@@ -42,6 +41,16 @@ function git(args: string[]): number {
   return result.status;
 }
 
+/** 克隆提交历史。上游偶尔连不上，最多试三次。 */
+function clone(url: string, directory: string): void {
+  const args = ["clone", "--quiet", "--bare", "--filter=tree:0", url, directory];
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    if (git(args) === 0) return;
+    console.error(`克隆失败（第 ${attempt} 次）：${url}`);
+  }
+  throw new Error(`克隆失败：${url}`);
+}
+
 /** 从 `from` 出发的历史里有没有 `rev`。 */
 function inHistory(directory: string, from: string, rev: string): boolean {
   const history = spawnSync("git", ["-C", directory, "rev-list", from], {
@@ -58,8 +67,7 @@ function inHistory(directory: string, from: string, rev: string): boolean {
 export function placement({ url, rev }: GitDependency): Placement {
   const directory = mkdtempSync(join(tmpdir(), "momobako-git-deps-"));
   try {
-    const clone = ["clone", "--quiet", "--bare", "--filter=tree:0"];
-    if (git([...clone, url, directory]) !== 0) throw new Error(`克隆失败：${url}`);
+    clone(url, directory);
     if (inHistory(directory, "HEAD", rev)) return "default";
     return inHistory(directory, "--all", rev) ? "branch" : "orphan";
   } finally {
@@ -88,4 +96,4 @@ function main(): void {
   if (failed) process.exitCode = 1;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (import.meta.main) main();

@@ -7,20 +7,25 @@
   "version": "0.1.0",
   "kind": "parser",
   "category": "parser",
-  "description": "声明 EPUB、PDF 和常见文档的标题、作者、目录和页数解析能力。",
+  "description": "从 EPUB 里读书名、作者、出版社、语言、ISBN、系列、卷号和出版日期，作为元数据候选。",
   "capabilities": [
     "parser",
     "ebook-metadata",
-    "table-of-contents"
+    "candidate-results"
   ],
-  "enabled": false,
+  "enabled": true,
   "sdk": "backend",
-  "entry": {},
+  "entry": {
+    "backend": {
+      "library": "momobako_parser_ebook"
+    }
+  },
   "source": "builtin",
-  "runtime": "manifest-only",
+  "runtime": "native-dylib",
   "permissions": [
     "readRepository",
-    "readMetadata"
+    "readMetadata",
+    "writeCandidates"
   ],
   "requires": [],
   "optional": [],
@@ -33,20 +38,19 @@
   ],
   "contributes": {
     "parser": {
+      "action": "metadata.candidates.batch",
       "extensions": [
-        "epub",
-        "pdf",
-        "txt",
-        "doc",
-        "docx"
+        "epub"
       ],
       "outputs": [
         "title",
         "author",
+        "publisher",
         "language",
-        "pageCount",
-        "tableOfContents",
-        "coverArt"
+        "isbn",
+        "series",
+        "volumeNumber",
+        "publishedAt"
       ],
       "candidateOnly": true
     }
@@ -57,5 +61,5 @@
       "builtin.parser-ebook"
     ]
   },
-  "status": "disabled"
+  "status": "ready"
 }

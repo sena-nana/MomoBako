@@ -32,6 +32,9 @@ pub const PLUGIN_LOG_EVENT: &str = "momobako.plugin.log";
 
 static EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
+pub mod candidates;
+pub mod process;
+
 thread_local! {
     static PENDING_EVENTS: RefCell<Vec<DomainEvent>> = const { RefCell::new(Vec::new()) };
 }

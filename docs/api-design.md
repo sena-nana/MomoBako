@@ -340,7 +340,7 @@
 - `POST /repositories/{repoId}/assets:collectCandidates`
   - Request body: `{ assetIds[] }`. Response: same as `assets:batchMetadata`.
   - Asks every enabled parser plugin that declares `contributes.parser.action` and lists the file's extension to read the local file, and stores the results in each asset's `providerCandidates`. Nothing else is written. A new candidate replaces the stored one with the same `source`; a candidate whose writable fields all equal the asset's current values is not stored.
-  - Files no parser recognises, or with nothing new, are in `unchangedAssetIds`. Assets without a local file and files a parser cannot read are in `failures`.
+  - Files no parser recognises, or with nothing new, are in `unchangedAssetIds`. Assets without a local file and files a parser cannot read are in `failures`. A parser that cannot be called at all fails only the files it was asked to read.
   - Parsing runs before the write lock is taken.
 - `POST /repositories/{repoId}/assets:undoBatchMetadata`
   - Request body: `{ changes[{ assetId, revisionId }] }`, the `updated` list of an earlier batch. Same response.

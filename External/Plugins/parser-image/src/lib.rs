@@ -1,0 +1,260 @@
+//! 图片解析器：读尺寸和 EXIF，按路径交回元数据候选。
+//!
+//! 尺寸只看文件头，不解码画面。拍摄地点涉及隐私，用户在插件设置里打开后才读。
+
+use std::fs::File;
+use std::io::BufReader;
+use std::path::Path;
+
+use exif::{Exif, In, Rational, Reader, Tag, Value as ExifValue};
+use momobako_mutsuki_plugin_sdk::{
+    candidates::{candidates_batch, put_number, put_text},
+    export_mutsuki_momobako_plugin, PluginCallEnvelope,
+};
+use serde_json::{Map, Value};
+
+/// 候选的来源名。同一来源再读一次会换掉上一次的候选。
+const SOURCE: &str = "图片信息";
+/// 插件设置：要不要读拍摄地点。
+const READ_LOCATION: &str = "readLocation";
+
+export_mutsuki_momobako_plugin!(
+    "momobako.parser.image",
+    "0.1.0",
+    protocols = ["metadata.candidates.batch"],
+    requires = [],
+    permissions = ["readRepository", "readMetadata", "writeCandidates"],
+    handle_call
+);
+
+fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
+    let location = request.runtime.plugin_config.get(READ_LOCATION) == Some(&Value::Bool(true));
+    candidates_batch(request, SOURCE, |path| read_fields(path, location))
+}
+
+/// 读一张图的尺寸和 EXIF。没有 EXIF 很常见，只交回尺寸。
+fn read_fields(path: &Path, location: bool) -> Result<Map<String, Value>, String> {
+    let size = imagesize::size(path).map_err(|error| format!("不是能识别的图片文件（{error}）"))?;
+    let exif = read_exif(path);
+    let (mut width, mut height) = (size.width as u64, size.height as u64);
+    if exif.as_ref().is_some_and(|exif| turned(path, exif)) {
+        (width, height) = (height, width);
+    }
+    let mut fields = Map::new();
+    put_number(&mut fields, "width", Some(width));
+    put_number(&mut fields, "height", Some(height));
+    if width > 0 && height > 0 {
+        let shape = match width.cmp(&height) {
+            std::cmp::Ordering::Greater => "横向",
+            std::cmp::Ordering::Less => "纵向",
+            std::cmp::Ordering::Equal => "方形",
+        };
+        put_text(&mut fields, "orientation", shape);
+    }
+    if let Some(exif) = exif {
+        exif_fields(&exif, location, &mut fields);
+    }
+    Ok(fields)
+}
+
+fn read_exif(path: &Path) -> Option<Exif> {
+    let file = File::open(path)
+        .map_err(|error| eprintln!("image parser cannot open file for EXIF: {error}"))
+        .ok()?;
+    match Reader::new().read_from_container(&mut BufReader::new(file)) {
+        Ok(exif) => Some(exif),
+        Err(exif::Error::NotFound(_) | exif::Error::InvalidFormat(_)) => None,
+        Err(error) => {
+            eprintln!("image parser cannot read EXIF: {error}");
+            None
+        }
+    }
+}
+
+/// 显示时要不要转 90 度，宽高跟着对调。HEIC 和 AVIF 的旋转写在容器里，读尺寸时已经算过。
+fn turned(path: &Path, exif: &Exif) -> bool {
+    let extension = path.extension().and_then(|value| value.to_str());
+    let in_container =
+        extension.is_some_and(|value| ["heic", "avif"].contains(&&*value.to_lowercase()));
+    let value = exif
+        .get_field(Tag::Orientation, In::PRIMARY)
+        .and_then(|field| field.value.get_uint(0));
+    !in_container && value.is_some_and(|value| (5..=8).contains(&value))
+}
+
+fn exif_fields(exif: &Exif, location: bool, fields: &mut Map<String, Value>) {
+    let shot_at = text(exif, Tag::DateTimeOriginal).or_else(|| text(exif, Tag::DateTimeDigitized));
+    if let Some(shot_at) = shot_at.as_deref().and_then(wall_clock) {
+        put_text(fields, "shotAt", &shot_at);
+    }
+    let maker = text(exif, Tag::Make).unwrap_or_default();
+    let model = text(exif, Tag::Model).unwrap_or_default();
+    put_text(fields, "camera", &camera_name(&maker, &model));
+    if let Some(lens) = text(exif, Tag::LensModel) {
+        put_text(fields, "lens", &lens);
+    }
+    if location {
+        let latitude = degrees(exif, Tag::GPSLatitude, Tag::GPSLatitudeRef, "S");
+        let longitude = degrees(exif, Tag::GPSLongitude, Tag::GPSLongitudeRef, "W");
+        if let (Some(latitude), Some(longitude)) = (latitude, longitude) {
+            put_text(fields, "gps", &format!("{latitude:.6}, {longitude:.6}"));
+        }
+    }
+}
+
+/// 一个文字标签的内容。
+fn text(exif: &Exif, tag: Tag) -> Option<String> {
+    let ExifValue::Ascii(parts) = &exif.get_field(tag, In::PRIMARY)?.value else {
+        return None;
+    };
+    let text = String::from_utf8_lossy(parts.first()?);
+    let text = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// EXIF 的 `2026:12:01 10:20:30` 写成 `2026/12/01 10:20:30`。
+///
+/// 这是相机上的钟点，大多没有时区。不写成 ISO 格式，免得界面当成 UTC 再换算一次。
+/// 没设过时间的相机写全零或空格，不算。
+fn wall_clock(raw: &str) -> Option<String> {
+    let (date, time) = raw.split_once(' ')?;
+    let numbers = |text: &str| {
+        text.split(':')
+            .map(|part| part.trim().parse::<u32>().ok())
+            .collect::<Option<Vec<_>>>()
+    };
+    let (date, time) = (numbers(date)?, numbers(time)?);
+    let ([year, month, day], [hour, minute, second]) = (&date[..], &time[..]) else {
+        return None;
+    };
+    let valid = *year > 0
+        && (1..=12).contains(month)
+        && (1..=31).contains(day)
+        && *hour < 24
+        && *minute < 60
+        && *second <= 60;
+    valid.then(|| format!("{year:04}/{month:02}/{day:02} {hour:02}:{minute:02}:{second:02}"))
+}
+
+/// 相机名：型号里已经带厂商名的不重复写。
+fn camera_name(maker: &str, model: &str) -> String {
+    let brand = maker.split_whitespace().next().unwrap_or_default();
+    if model.is_empty() || model.to_lowercase().starts_with(&brand.to_lowercase()) {
+        let name = if model.is_empty() { maker } else { model };
+        return name.to_string();
+    }
+    format!("{maker} {model}")
+}
+
+/// 度分秒换成十进制度数，南纬和西经是负数。
+fn degrees(exif: &Exif, value: Tag, reference: Tag, negative: &str) -> Option<f64> {
+    let ExifValue::Rational(parts) = &exif.get_field(value, In::PRIMARY)?.value else {
+        return None;
+    };
+    let [degree, minute, second] = parts.get(..3)? else {
+        return None;
+    };
+    if [degree, minute, second].iter().any(|part| part.denom == 0) {
+        return None;
+    }
+    let number = Rational::to_f64;
+    let total = number(degree) + number(minute) / 60.0 + number(second) / 3600.0;
+    let sign = if text(exif, reference).as_deref() == Some(negative) {
+        -1.0
+    } else {
+        1.0
+    };
+    (total <= 180.0).then_some(sign * total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exif::{experimental::Writer, Field};
+    use momobako_mutsuki_plugin_sdk::candidates::batch_request;
+    use std::io::Cursor;
+
+    /// 只有文件头的 300×200 JPEG，带一段 EXIF。
+    fn photo() -> Vec<u8> {
+        let ascii = |tag, text: &str| Field {
+            tag,
+            ifd_num: In::PRIMARY,
+            value: ExifValue::Ascii(vec![text.as_bytes().to_vec()]),
+        };
+        let place = |tag, parts: [u32; 3]| Field {
+            tag,
+            ifd_num: In::PRIMARY,
+            value: ExifValue::Rational(parts.map(|num| Rational { num, denom: 1 }).to_vec()),
+        };
+        let fields = [
+            ascii(Tag::Make, "SONY"),
+            ascii(Tag::Model, "ILCE-7M4"),
+            ascii(Tag::LensModel, "FE 35mm F1.8"),
+            ascii(Tag::DateTimeOriginal, "2026:12:01 10:20:30"),
+            Field {
+                tag: Tag::Orientation,
+                ifd_num: In::PRIMARY,
+                value: ExifValue::Short(vec![6]),
+            },
+            place(Tag::GPSLatitude, [35, 30, 0]),
+            ascii(Tag::GPSLatitudeRef, "S"),
+            place(Tag::GPSLongitude, [139, 45, 0]),
+            ascii(Tag::GPSLongitudeRef, "E"),
+        ];
+        let mut writer = Writer::new();
+        for field in &fields {
+            writer.push_field(field);
+        }
+        let mut exif = Cursor::new(Vec::new());
+        writer.write(&mut exif, false).expect("EXIF");
+        let mut body = b"Exif\0\0".to_vec();
+        body.extend(exif.into_inner());
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        jpeg.extend((body.len() as u16 + 2).to_be_bytes());
+        jpeg.extend(body);
+        jpeg.extend([0xFF, 0xC0, 0, 11, 8, 0, 200, 1, 44, 1, 1, 0x11, 0]);
+        jpeg.extend([0xFF, 0xD9]);
+        jpeg
+    }
+
+    /// 竖着拍的照片宽高对调；地点默认不读，设置打开后才有；坏文件只记自己的错误。
+    #[test]
+    fn reads_exif_and_keeps_the_location_private_by_default() {
+        let root = std::env::temp_dir().join(format!("momobako-image-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let (good, bad) = (root.join("a.jpg"), root.join("b.png"));
+        std::fs::write(&good, photo()).expect("photo");
+        std::fs::write(&bad, b"not an image").expect("bad file");
+        let request = || batch_request([("a.jpg", good.as_path()), ("b.png", bad.as_path())]);
+
+        let answer = handle_call(request()).expect("batch");
+        assert_eq!(
+            answer["candidatesByPath"]["a.jpg"]["fields"],
+            serde_json::json!({
+                "width": 200, "height": 300, "orientation": "纵向",
+                "shotAt": "2026/12/01 10:20:30", "camera": "SONY ILCE-7M4", "lens": "FE 35mm F1.8",
+            })
+        );
+        assert!(answer["errorsByPath"]["b.png"].is_string());
+
+        let mut allowed = request();
+        let config = &mut allowed.runtime.plugin_config;
+        config.insert(READ_LOCATION.into(), Value::Bool(true));
+        let answer = handle_call(allowed).expect("batch");
+        assert_eq!(
+            answer["candidatesByPath"]["a.jpg"]["fields"]["gps"],
+            "-35.500000, 139.750000"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn camera_names_and_unset_clocks() {
+        assert_eq!(camera_name("Canon", "Canon EOS R5"), "Canon EOS R5");
+        assert_eq!(camera_name("NIKON CORPORATION", "NIKON Z 6"), "NIKON Z 6");
+        assert_eq!(camera_name("Apple", ""), "Apple");
+        assert_eq!(camera_name("", "X100V"), "X100V");
+        assert_eq!(wall_clock("0000:00:00 00:00:00"), None);
+        assert_eq!(wall_clock("    :  :     :  :  "), None);
+    }
+}

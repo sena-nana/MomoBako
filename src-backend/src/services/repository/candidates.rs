@@ -215,15 +215,25 @@ pub(super) fn read_candidates(
                     }))
                     .collect::<Vec<_>>(),
             });
-            let mut response = catalog
+            let response = catalog
                 .call(&plugin_id, &action, payload)
                 .and_then(|value| {
                     serde_json::from_value::<ParserResponse>(value).map_err(json_error)
-                })
-                .map_err(|error| {
+                });
+            // 一个解析器调不通只算这一批文件的失败，其他解析器的结果照样留着。
+            let mut response = match response {
+                Ok(response) => response,
+                Err(error) => {
                     eprintln!("metadata parser {plugin_id} failed: {error}");
-                    format!("{plugin_id}: {error}")
-                })?;
+                    parsed
+                        .failures
+                        .extend(batch.iter().map(|entry| MetadataBatchFailure {
+                            asset_id: entry.asset_id.clone(),
+                            error: format!("{}: {plugin_id}: {error}", entry.path),
+                        }));
+                    continue;
+                }
+            };
             for entry in batch {
                 if let Some(candidate) = response.candidates_by_path.remove(&entry.path) {
                     found
