@@ -327,6 +327,8 @@ fn file_entry(name: &str) -> FileBrowserEntry {
         size_label: Some("2 KB".into()),
         modified_at: None,
         asset_id: None,
+        asset_kind: None,
+        asset_group: None,
         status: None,
         thumbnail_path: None,
         thumbnail_custom: false,
