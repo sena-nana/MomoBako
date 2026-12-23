@@ -20,6 +20,7 @@ export default defineConfig({
         items: [
           { text: "概览", link: "/" },
           { text: "产品定位", link: "/product" },
+          { text: "插件界面方案", link: "/plugin-ui-proposal" },
           { text: "架构", link: "/architecture" },
           { text: "API 设计", link: "/api-design" },
           { text: "样式标准", link: "/design/style-standard" },
