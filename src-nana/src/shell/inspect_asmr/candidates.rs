@@ -176,7 +176,8 @@ impl Candidate {
         let mut patch = BTreeMap::new();
         let mut skipped = Vec::new();
         for (key, value) in &self.fields {
-            if !candidate_field_allowed(key) {
+            // 作品编号只属于这个库类型，后端的通用字段里没有。
+            if key != "rjCode" && !candidate_field_allowed(key) {
                 skipped.push(key.clone());
             } else if has_content(value) {
                 patch.insert(key.clone(), value.clone());

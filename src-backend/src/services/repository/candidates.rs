@@ -9,11 +9,9 @@ const CANDIDATES_KEY: &str = "providerCandidates";
 /// 一次交给插件多少个文件。
 const PARSE_BATCH: usize = 64;
 
-/// 候选能写进素材的字段：作品信息、音频标签和流信息。注释、评分、标签、链接和收听进度归用户和播放器，
-/// 不在这里面，候选里带了也不写。
+/// 不分库类型、候选都能写进素材的字段：作品信息、音频标签和流信息。
 const CANDIDATE_FIELDS: &[&str] = &[
     "workId",
-    "rjCode",
     "title",
     "workTitle",
     "circle",
@@ -54,9 +52,57 @@ const CANDIDATE_FIELDS: &[&str] = &[
     "codec",
 ];
 
-/// 候选的这个字段能不能写进素材。
+/// 归用户、播放器和核心的字段：库类型插件声明了、候选里带了也不写。
+const PROTECTED_FIELDS: &[&str] = &[
+    "comment",
+    "rating",
+    "tags",
+    "tagGroups",
+    "link",
+    "libraryKind",
+    "listeningStatus",
+    "listeningProgress",
+    "lastListenedAt",
+    CANDIDATES_KEY,
+];
+
+/// 候选的这个字段是不是哪种库类型都能写。
 pub fn candidate_field_allowed(key: &str) -> bool {
     CANDIDATE_FIELDS.contains(&key)
+}
+
+/// 候选现在能写进素材的字段：通用的，加上启用的库类型插件在 `contributes.libraryKind.fields` 里声明的。
+/// 只属于某种库类型的字段（例如作品在某个网站上的编号）由插件声明，核心不写死。
+pub(super) struct CandidateFields {
+    declared: HashSet<String>,
+}
+
+impl CandidateFields {
+    pub(super) fn load(state: &RepositoryState) -> Result<Self, String> {
+        let manifests = state.list_plugins()?;
+        Ok(Self::declared_by(
+            manifests
+                .iter()
+                .filter(|manifest| manifest.enabled)
+                .filter_map(|manifest| manifest.contributes.get("libraryKind")),
+        ))
+    }
+
+    /// `kinds` 是各插件的 `contributes.libraryKind`。
+    fn declared_by<'a>(kinds: impl Iterator<Item = &'a serde_json::Value>) -> Self {
+        let declared = kinds
+            .filter_map(|kind| kind.get("fields")?.as_array())
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|key| !PROTECTED_FIELDS.contains(key))
+            .map(str::to_string)
+            .collect();
+        Self { declared }
+    }
+
+    fn allows(&self, key: &str) -> bool {
+        candidate_field_allowed(key) || self.declared.contains(key)
+    }
 }
 
 /// 解析器读出来、还没写库的结果。
@@ -210,6 +256,7 @@ pub(super) fn store_candidates(
     asset_ids: Vec<String>,
     parsed: ParsedCandidates,
 ) -> Result<MetadataBatchResponse, String> {
+    let writable = CandidateFields::load(state)?;
     let (repo, mut connection) = open_repository(state, repo_id)?;
     let mut response = MetadataBatchResponse {
         repo_id: repo_id.to_string(),
@@ -226,7 +273,7 @@ pub(super) fn store_candidates(
             &mut connection,
             &asset_id,
             "parser.candidates",
-            |current, _| merged_candidates(current, candidates),
+            |current, _| merged_candidates(current, candidates, &writable),
         );
         response.note(asset_id, stored);
     }
@@ -247,6 +294,7 @@ pub(super) fn store_candidates(
 fn merged_candidates(
     current: &BTreeMap<String, serde_json::Value>,
     candidates: Vec<serde_json::Value>,
+    writable: &CandidateFields,
 ) -> BTreeMap<String, serde_json::Value> {
     let stored = stored_candidates(current);
     let source = |candidate: &serde_json::Value| {
@@ -264,7 +312,7 @@ fn merged_candidates(
     next.extend(
         candidates
             .into_iter()
-            .filter(|candidate| !candidate_settled(candidate, current)),
+            .filter(|candidate| !candidate_settled(candidate, current, writable)),
     );
     if next == stored {
         BTreeMap::new()
@@ -279,6 +327,7 @@ fn merged_candidates(
 pub(super) fn adopted_candidates(
     current: &BTreeMap<String, serde_json::Value>,
     filename: &str,
+    writable: &CandidateFields,
 ) -> BTreeMap<String, serde_json::Value> {
     let stored = stored_candidates(current);
     let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
@@ -292,7 +341,7 @@ pub(super) fn adopted_candidates(
     };
     let mut patch = BTreeMap::new();
     for (key, value) in stored.iter().flat_map(candidate_fields) {
-        if candidate_field_allowed(key) && has_content(value) && vacant(key) {
+        if writable.allows(key) && has_content(value) && vacant(key) {
             patch
                 .entry(key.to_string())
                 .or_insert_with(|| value.clone());
@@ -305,7 +354,7 @@ pub(super) fn adopted_candidates(
     after.extend(patch.clone());
     let left = stored
         .into_iter()
-        .filter(|candidate| !candidate_settled(candidate, &after))
+        .filter(|candidate| !candidate_settled(candidate, &after, writable))
         .collect::<Vec<_>>();
     patch.insert(CANDIDATES_KEY.to_string(), left.into());
     patch
@@ -315,10 +364,11 @@ pub(super) fn adopted_candidates(
 fn candidate_settled(
     candidate: &serde_json::Value,
     current: &BTreeMap<String, serde_json::Value>,
+    writable: &CandidateFields,
 ) -> bool {
     candidate_fields(candidate)
         .into_iter()
-        .filter(|(key, value)| candidate_field_allowed(key) && has_content(value))
+        .filter(|(key, value)| writable.allows(key) && has_content(value))
         .all(|(key, value)| current.get(key) == Some(value))
 }
 
@@ -358,5 +408,21 @@ impl ParsedCandidates {
             found,
             failures: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 库类型声明的字段可以写；用户的字段声明了也不行，没声明的不认识。
+    #[test]
+    fn library_kinds_add_fields_but_never_the_protected_ones() {
+        let kind = serde_json::json!({ "fields": ["shelfNumber", "rating", "comment"] });
+        let fields = CandidateFields::declared_by([&kind].into_iter());
+        assert!(fields.allows("shelfNumber"));
+        assert!(fields.allows("artist"), "通用字段不用声明");
+        assert!(!fields.allows("rating") && !fields.allows("comment"));
+        assert!(!fields.allows("isbn"));
     }
 }

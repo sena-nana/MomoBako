@@ -116,8 +116,8 @@ fn plugin_labels_follow_the_taxonomy() {
     assert_eq!(support::plugin_category(&manifest), "source");
     assert_eq!(support::category_label("library-kind"), "库类型");
     assert_eq!(support::category_label("made-up"), "未分类");
-    assert_eq!(support::plugin_runtime_label("vue-module"), "Vue 模块");
-    assert_eq!(support::plugin_runtime_label("process"), "未知运行时");
+    assert_eq!(support::plugin_runtime_label("process"), "独立进程");
+    assert_eq!(support::plugin_runtime_label("vue-module"), "未知运行时");
     assert_eq!(support::plugin_source_label("user"), "用户插件");
     manifest.requires = vec!["a".into(), "b".into()];
     assert_eq!(support::dependency_label(&manifest), "必需 2 / 可选 0");

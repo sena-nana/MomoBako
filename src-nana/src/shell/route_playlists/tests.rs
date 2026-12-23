@@ -152,10 +152,7 @@ fn listing_swaps_the_empty_frame_and_shows_the_player_bar() {
         harness.find("演示播放列表").is_some(),
         "读回后显示播放集标题"
     );
-    assert!(
-        harness.keyed("player-title").is_some(),
-        "读回后有播放条"
-    );
+    assert!(harness.keyed("player-title").is_some(), "读回后有播放条");
     harness.assert_same_as_fresh_mount();
 }
 

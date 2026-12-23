@@ -219,6 +219,7 @@ pub(super) fn update_metadata_batch(
     let source = request
         .source
         .unwrap_or_else(|| "desktop.batch".to_string());
+    let writable = CandidateFields::load(state)?;
     let (repo, mut connection) = open_repository(state, &request.repo_id)?;
     let mut response = MetadataBatchResponse {
         repo_id: request.repo_id.clone(),
@@ -239,7 +240,7 @@ pub(super) fn update_metadata_batch(
             &source,
             |current, summary| {
                 let mut patch = if request.adopt_candidates {
-                    adopted_candidates(current, &summary.filename)
+                    adopted_candidates(current, &summary.filename, &writable)
                 } else {
                     BTreeMap::new()
                 };

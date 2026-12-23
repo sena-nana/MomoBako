@@ -49,7 +49,7 @@ pub fn plugin_source_label(source: &str) -> &'static str {
 pub fn plugin_runtime_label(runtime: &str) -> &'static str {
     match runtime {
         "native-dylib" => "原生动态库",
-        "vue-module" => "Vue 模块",
+        "process" => "独立进程",
         "manifest-only" => "仅清单",
         _ => "未知运行时",
     }
