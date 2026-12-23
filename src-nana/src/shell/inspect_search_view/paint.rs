@@ -160,7 +160,8 @@ fn file_image_paths(origin: [f32; 2], scale: f32) -> Vec<PaintPath> {
 
     let mut sun = PaintPath::new();
     let (left, top) = point(8.0, 10.0);
-    sun.ellipse(LayoutBox {
+    // 先落一笔：单独一段 `ellipse` 会按主题的圆角形状画，见 `preview_paint` 的 `circle_path`。
+    sun.move_to(left, top).ellipse(LayoutBox {
         x: left,
         y: top,
         width: 4.0 * scale,
