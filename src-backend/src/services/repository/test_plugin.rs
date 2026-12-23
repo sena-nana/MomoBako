@@ -108,7 +108,8 @@ pub(crate) fn call_local_filesystem(
         }
         "filesystem.moveEntry" => {
             let source = required_payload_str(&payload, "sourcePath")?;
-            let target_parent = required_payload_str(&payload, "targetParentPath")?;
+            // 空串是资源库根目录。
+            let target_parent = payload_str(&payload, "targetParentPath");
             let source_abs = resolve_repository_relative_path(&repo_root, source)?;
             let name = source_abs
                 .file_name()

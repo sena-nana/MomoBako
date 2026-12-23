@@ -7,7 +7,8 @@ use crate::services::repository::{
     PluginConfigDeleteRequest, PluginConfigSetRequest, PluginConfigSnapshot,
     PluginDataDirectoryResponse, PluginEnabledRequest, PluginHookExecutionListRequest,
     PluginHookExecutionListResponse, PluginInstallRequest, PluginManifest, PluginMutationResponse,
-    PluginUiBundle, PluginUiCallRequest, PluginUiCallResponse,
+    PluginUiAction, PluginUiActionsResult, PluginUiBundle, PluginUiCallRequest,
+    PluginUiCallResponse, PluginUiDone,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -35,6 +36,27 @@ impl PluginService {
         self.runtime
             .repository_state
             .call_plugin_ui(request, cancellation)
+    }
+
+    /// 执行用户确认过的插件界面动作（`call_plugin_ui` 交回的 `actions`）。
+    pub fn apply_plugin_ui_actions(
+        &self,
+        repo_id: String,
+        plugin_id: String,
+        actions: Vec<PluginUiAction>,
+    ) -> Result<PluginUiActionsResult, String> {
+        self.runtime
+            .write(move |state| state.apply_plugin_ui_actions(&repo_id, &plugin_id, actions))
+    }
+
+    /// 撤销 `apply_plugin_ui_actions` 做成的那些。
+    pub fn undo_plugin_ui_actions(
+        &self,
+        repo_id: String,
+        done: Vec<PluginUiDone>,
+    ) -> Result<PluginUiActionsResult, String> {
+        self.runtime
+            .write(move |state| state.undo_plugin_ui_actions(&repo_id, done))
     }
 
     pub fn get_plugin_data_directory(

@@ -488,9 +488,10 @@
   - For `download-directory` the host does not list the directory and sends no `tracks`: the source plugin resolves the playlist's current tracks from `playlistId` (it still accepts `tracks`, which the removed Vue host sent with the files it had listed). Results report downloaded files in `paths` / `completed[].paths` and per-entry failures in `failed[]` (`{ songId?, songName?, error }`); the call itself still succeeds when some entries fail. Failed entries carry `songName` from the payload's `tracks`, the playlist detail or the song detail whenever one of them has it. When the entries themselves cannot be resolved (no `tracks` / `trackIds` and the playlist detail cannot be read), or the login has expired, the call fails with the reason (network, timeout, expired login, missing playlist, rate limit, rejected request) instead of returning an empty batch.
   - Downloads never overwrite a file at a `localFolder` destination. A file whose name already exists there is kept as it is and not written again (an existing audio file is not even downloaded). The kept files are reported as absolute paths in `skippedEntries`, next to `paths` on a single-entry result and per entry in `completed[].skippedEntries` for directory downloads; the key is omitted when nothing was kept. `paths` lists only the files this call wrote, and an entry whose files were all kept still counts as completed. Within one directory download, entries whose file names collide (ignoring case) get a ` [songId]` suffix like the virtual directory names, so a download never skips its own files. Hosts report kept files the way `files:import` with `skipExisting` reports `skippedEntries`.
   - Downloads to another repository are staged, then imported by the host. The host owns the staging directory and its cleanup: for each download it creates a fresh, empty directory and sends it as `destination.stagingPath` (`{ kind: "repository", repoId, path, stagingPath }`; below `{managedCacheRoot}/.momo/cache/download-staging/{targetRepoId}/` when the source has a managed cache root, otherwise below `{serviceRoot}/download-staging/{targetRepoId}/`). The source plugin writes everything for this download inside `stagingPath` (never overwriting, like a local folder) and reports the files in `paths` / `completed[].paths`. Once the import into the target repository has finished, including files it skipped as already existing, the host deletes exactly the reported files that lie inside `stagingPath`, then the folders under it that became empty and `stagingPath` itself; it never deletes anything outside `stagingPath`, and leaves alone files there it was not told about. When the import fails the staged files are kept and the host logs their location so they can be recovered. Without `stagingPath` (older hosts) the plugin stages below its own legacy directory and replaces what it staged there before; nothing cleans that directory.
-  - `contributes.ui` declares templates the host loads at runtime: `{ version: 1, items: [{ id, slot, kinds?, capabilityId?, entry, aspect?, label?, order?, toolPageId? }] }`. The template language, data and limits are in [the plugin UI contract](./plugin-ui-proposal.md).
+  - `contributes.ui` declares templates the host loads at runtime: `{ version: 1, items: [{ id, slot, kinds?, capabilityId?, entry, aspect?, label?, order?, toolPageId?, state? }] }`. The template language, data and limits are in [the plugin UI contract](./plugin-ui-proposal.md).
     - `slot` is `tile`, `inspector`, `view`, `preview`, `settings` or `tool`. Hosts load `tile` and `inspector` today and ignore the other slots until the second stage.
     - `tile`, `inspector`, `view` and `preview` require `kinds`; `settings` and `tool` must not have them. `tile` and `preview` require `capabilityId`; `tool` requires `toolPageId`. `aspect` (`width:height`, 5:9 to 12:5) is for `tile` only.
+    - `state` names the template's local state and gives each its first value, `{ "tab": "info" }`: at most 64 names, each an identifier, 64 KB in all. Not allowed on `tile`.
     - `entry` is a `.vue` file listed in `momobako.package.json` `artifacts` with role `ui`. Images the templates use have role `ui-asset` (png, jpg, jpeg, webp, svg). The packaging script registers `contributes.ui` entries and everything else below `ui/`.
     - Limits: 256 KB per template and 2 MB for all templates, 2 MB per image, 16 MB of images and 32 items per plugin. A package that breaks these rules is rejected when read. An unknown `version` does not reject the package: the plugin works without its UI and the reason is reported.
     - The host reads the UI files of enabled plugins in one pass and hashes the bytes it hands to the template loader, so nothing is read from the package a second time. A plugin is official when the host-written `provenance` is `bundled` and `trustLevel` is `trusted`.
@@ -694,13 +695,26 @@
 - 宿主的请求：`{ pluginId, kind: "data" | "event", repoId, uiId, instanceId, requestId, assetId?, query?, state?, event?: { name, args } }`。`event` 类必须有 `event`，`data` 类不能有。`open`、`play`、`select`、`filter`、`refresh` 由宿主自己处理，发到这里会被拒绝。
 - 插件收到的载荷：`{ repoId, uiId, instanceId, requestId, asset?, query?, state, event? }`。`asset` 由后端按 `assetId` 从 `repoId` 的库里现查，不接受调用方传入：`{ id, kind, name, extension, size, modifiedAt, rating, tags, progress, fields }`，`name` 是去掉扩展名的显示名，`fields` 只含该类型在 `libraryKind.fields` 里声明而且有值的字段，字段名或值的任何一层有下一条列出的来源配置键或凭据键时，整个字段去掉。素材不在这个资源库里时拒绝。`progress` 取自 `listeningProgress`。
 - 请求里没有来源配置和凭据：不接受 `repositoryId`，不注入 `config` 和 `repoRoot`；`query`、`state`、`event.args` 里任何一层出现 `config`、`backendConfig`、`sourceConfig`、`repoRoot` 或上表的凭据键就拒绝。插件自己的配置照旧在 `runtime.pluginConfig` 里。
-- 插件的响应：`{ data?, actions?, error? }`。`error` 是文字或 `{ code?, message }`。`actions[]` 每项是 `{ kind, assetId, args? }`，`kind` 只有 `metadata.update`、`entry.rename`、`entry.move`，`assetId` 必须属于 `repoId`；这一步只校验和检查权限，不执行。插件可以在响应里带回 `instanceId` 和 `requestId`，对不上就当过期丢弃。
-- 宿主的返回：`{ instanceId, requestId, data?, actions, error? }`；调用本身失败时返回 `{ code, message }`。
+- 插件的响应：`{ data?, actions?, error? }`。`error` 是文字或 `{ code?, message }`。`actions[]` 每项是 `{ kind, assetId, args? }`，`kind` 只有 `metadata.update`、`entry.rename`、`entry.move`，`assetId` 必须属于 `repoId`，一次最多 200 个；这一步只校验、检查权限并对照现状，不执行（见下面「候选动作」）。插件可以在响应里带回 `instanceId` 和 `requestId`，对不上就当过期丢弃。
+- 宿主的返回：`{ instanceId, requestId, data?, actions, error? }`，`actions` 是给用户确认的清单；调用本身失败时返回 `{ code, message }`。
+- 事件的 `args` 是数组，按模板里写的次序。响应带 `data` 时直接换掉界面现在的数据。
 - 查资源库只读，不重建也不升级：`.momo` 里的数据库或元数据文件缺失、数据库损坏或版本旧时返回 `momobako.ui_repository_unavailable`，要先在应用里打开这个资源库完成重建。
 - 时限是 3 秒，从进入后端算起，含查素材、等数据库的锁和排队。查资源库前后和等锁期间都会检查取消和时限。超时或取消后立即返回，晚到的结果丢弃，不结束插件进程，也不重发。
 - 请求和响应的 JSON 都有上限，分别是 256 KB 和 1 MB。进程插件的响应边读边数，超出部分不进内存。
 - 界面调用不和普通调用共用通道，互不排队。每个插件最多两个界面执行单元，按需启动：进程插件是同一个可执行文件的另外的进程，进程内插件是同一个库的另外的会话。平时只用一个；它卡在已经超时或取消的调用上，或者队首的调用等了超过 300 毫秒，就开第二个，开了以后一直留着。两个都卡在超时或取消的调用上时新的界面调用马上返回 `momobako.ui_busy`。排队上限 32 个。
 - 两个执行单元各自计失败次数。在退避或已经放弃重启的单元不取调用，由另一个来跑；没有能跑的单元时才返回 `momobako.process_backoff` 或 `momobako.process_unavailable`，不会为了绕过退避另开单元。
+
+候选动作：
+
+| `kind` | `args` | 限制 |
+| --- | --- | --- |
+| `metadata.update` | `{ fields: { 字段: 值 } }` | 只能写候选能写的字段：通用字段和库类型在 `libraryKind.fields` 里声明的；评分、标签、注释不行 |
+| `entry.rename` | `{ name }` | 不带扩展名，扩展名不变 |
+| `entry.move` | `{ directory }` | 资源库内的相对路径，根目录是空串；文件夹要已经存在 |
+
+- 后端对照资源库现在的值做成清单 `{ kind, assetId, name, path, changes: [{ field, before, after }] }`，本来就是这样的动作去掉。改名的 `field` 是 `name`，移动的是 `directory`。有一个动作不合格，整个响应作废。
+- 宿主列出「旧值 → 新值」请用户确认。确认后调 `PluginService::apply_plugin_ui_actions(repo_id, plugin_id, actions)`：执行前逐个核对现在的值，和 `before` 不一样的不动。返回 `{ done: [{ action, revisionId? }], failures }`，一个失败不影响其他的。
+- 撤销调 `PluginService::undo_plugin_ui_actions(repo_id, done)`，从后往前撤，之后又变过的不动，返回的结构相同。
 
 谁可以用：
 

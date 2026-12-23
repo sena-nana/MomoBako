@@ -101,7 +101,7 @@ impl CandidateFields {
         Self { declared }
     }
 
-    fn allows(&self, key: &str) -> bool {
+    pub(super) fn allows(&self, key: &str) -> bool {
         candidate_field_allowed(key) || self.declared.contains(key)
     }
 }

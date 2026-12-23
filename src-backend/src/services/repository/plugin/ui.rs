@@ -14,6 +14,9 @@ const MAX_ASSETS_BYTES: u64 = 16 * 1024 * 1024;
 /// 一个插件全部模板的总大小。
 const MAX_TEMPLATES_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ITEMS: usize = 32;
+/// 一个界面的本地状态：名字个数和初值的 JSON 大小。
+const MAX_STATE_NAMES: usize = 64;
+const MAX_STATE_BYTES: usize = 64 * 1024;
 const ASSET_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "svg"];
 
 #[derive(Debug, Deserialize)]
@@ -79,10 +82,29 @@ fn validate_item(item: &PluginUiItem) -> Result<(), String> {
     if item.aspect.is_some() && (item.slot != PluginUiSlot::Tile || item.aspect_ratio().is_none()) {
         return fail("aspect must be width:height on a tile, between 5:9 and 12:5");
     }
+    if item.slot == PluginUiSlot::Tile && !item.state.is_empty() {
+        return fail("tiles have no local state");
+    }
+    if let Some(name) = item.state.keys().find(|name| !is_state_name(name)) {
+        return fail(&format!("local state name is not an identifier: {name}"));
+    }
+    let state_bytes = serde_json::to_string(&item.state).map_or(0, |state| state.len());
+    if item.state.len() > MAX_STATE_NAMES || state_bytes > MAX_STATE_BYTES {
+        return fail("local state is too large");
+    }
     if !item.entry.ends_with(".vue") {
         return fail("entry must be a .vue file");
     }
     Ok(())
+}
+
+/// 本地状态的名字：字母或下划线开头，后面是字母、数字和下划线。
+fn is_state_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|char| char.is_ascii_alphanumeric() || char == '_')
 }
 
 /// 安装和读取插件包时校验界面声明：入口都登记过，登记的界面文件大小和类型合规。

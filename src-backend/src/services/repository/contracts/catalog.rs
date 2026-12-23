@@ -403,6 +403,9 @@ pub struct PluginUiItem {
     /// `tool` 对应的 `toolPages[]`。
     #[serde(default)]
     pub tool_page_id: Option<String>,
+    /// 本地状态的名字和初值，模板里写 `state.名字`。`tile` 没有本地状态。
+    #[serde(default)]
+    pub state: serde_json::Map<String, serde_json::Value>,
 }
 
 impl PluginUiItem {

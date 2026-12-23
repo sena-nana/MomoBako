@@ -126,7 +126,7 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 - `libraryKind`、`libraryExtension`：素材类型的判定规则、字段、视图、整理规则和筛选栏快捷方式。`libraryKind.match[]` 决定哪些素材归这个类型，见 API 设计的 Asset API
 - `source`：来源插件的操作、元数据镜像、认证、媒体和条目动作
 - `metadataDefaults`、`provider.lookup`：同步时补默认元数据、手动查询元数据候选
-- `uiHandler`：响应插件界面调用，`{ "data": { "action": "ui.data" }, "event": { "action": "ui.event" } }`，只声明实际处理的那种。请求和响应格式、3 秒时限和大小上限见 API 设计的「插件界面调用」
+- `uiHandler`：响应插件界面调用，`{ "data": { "action": "ui.data" }, "event": { "action": "ui.event" } }`，只声明实际处理的那种。请求和响应格式、候选动作、3 秒时限和大小上限见 API 设计的「插件界面调用」
 
 `permissions` 会真正执行：插件没有声明调用需要的权限时，宿主直接拒绝，不把调用发给插件。哪个方法和字段要哪个权限见 API 设计的「插件权限」。改 `native-dylib` 插件的权限时，`manifest.json`、`plugin.toml` 的 `permissions.effects` 和代码里的声明要一起改。
 
@@ -267,6 +267,8 @@ role = "office-convert-helper"
   - 演示如何使用 `External/Plugins/_sdk/mutsuki-rust`
 - `example/backend-rust/`
   - 演示后端 `.momoplug` 的最小 Mutsuki ABI v2 插件工程
+- `example/plugin-ui/`
+  - 插件自带界面的示例：预览、设置和工具页，以及 `ui.data`、`ui.event` 的后端处理
 
 ## 11. 兼容与版本
 

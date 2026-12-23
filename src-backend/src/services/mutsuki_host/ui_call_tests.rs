@@ -344,7 +344,7 @@ fn permissions_gate_assets_actions_and_plain_calls() {
 
     let action = |kind: &str, asset: &str| {
         fixture.reply(&format!(
-            "{{'actions':[{{'kind':'{kind}','assetId':'{asset}'}}]}}"
+            "{{'actions':[{{'kind':'{kind}','assetId':'{asset}','args':{{'directory':'sorted'}}}}]}}"
         ))
     };
     let clip = fixture.asset("clip.mkv");
@@ -379,6 +379,82 @@ fn permissions_gate_assets_actions_and_plain_calls() {
         "被拒绝的调用不能发给插件"
     );
     fixture.call("service.ping", json!({})).unwrap();
+}
+
+/// 候选动作先变成给用户确认的清单，执行后能整批撤销；确认期间又改过的不动。
+#[test]
+fn confirmed_actions_are_applied_and_undone() {
+    let fixture = Fixture::new(
+        "ui-call-actions",
+        &["writeCandidates", "suggestRename", "suggestMove"],
+        both_handlers(),
+    );
+    let clip = fixture.asset("clip.mkv");
+    let repo_root = fixture.root.join("repo");
+    fs::create_dir_all(repo_root.join("sorted")).unwrap();
+    let actions = |items: &[(&str, &str)]| {
+        let items = items
+            .iter()
+            .map(|(kind, args)| format!("{{'kind':'{kind}','assetId':'{clip}','args':{args}}}"))
+            .collect::<Vec<_>>();
+        fixture.reply(&format!("{{'actions':[{}]}}", items.join(",")))
+    };
+    for bad in [
+        ("metadata.update", "{'fields':{'rating':5}}"),
+        ("metadata.update", "{'fields':{'sessionToken':'x'}}"),
+        ("metadata.update", "{}"),
+        ("entry.rename", "{'name':'../clip'}"),
+        ("entry.move", "{'directory':'../out'}"),
+    ] {
+        assert_eq!(
+            fixture.refused(actions(&[bad])),
+            UI_INVALID_RESPONSE,
+            "{bad:?}"
+        );
+    }
+    let response = fixture
+        .send(actions(&[
+            ("metadata.update", "{'fields':{'episodeNumber':8}}"),
+            ("entry.rename", "{'name':'第 8 集'}"),
+            ("entry.move", "{'directory':'sorted'}"),
+            ("entry.rename", "{'name':'clip'}"),
+        ]))
+        .unwrap();
+    let planned = response.actions;
+    assert_eq!(planned.len(), 3, "本来就叫 clip 的那一条去掉");
+    assert_eq!(planned[0].name, "clip");
+    assert_eq!(planned[0].changes[0].before, json!(7));
+    assert_eq!(planned[0].changes[0].after, json!(8));
+
+    let plugins = crate::app::plugin::PluginService::new(fixture.runtime.clone());
+    // 文件和来源写回走测试里的直连后端，不经过只装了假插件的宿主。
+    let host = TEST_HOST.with(|slot| slot.borrow_mut().take());
+    let apply = || {
+        plugins
+            .apply_plugin_ui_actions(fixture.repo_id.clone(), PLUGIN_ID.into(), planned.clone())
+            .unwrap()
+    };
+    let applied = apply();
+    assert_eq!(applied.failures, Vec::<String>::new());
+    assert_eq!(applied.done.len(), 3);
+    assert!(repo_root.join("sorted/第 8 集.mkv").is_file());
+
+    // 同一份清单再执行一次：现状已经不是确认时看到的样子。
+    let again = apply();
+    assert_eq!((again.done.len(), again.failures.len()), (0, 3));
+
+    let undone = plugins
+        .undo_plugin_ui_actions(fixture.repo_id.clone(), applied.done)
+        .unwrap();
+    assert_eq!(undone.failures, Vec::<String>::new());
+    assert!(repo_root.join("clip.mkv").is_file());
+    TEST_HOST.with(|slot| *slot.borrow_mut() = host);
+    let mut request = actions(&[("metadata.update", "{'fields':{'episodeNumber':7}}")]);
+    request.request_id = "r2".into();
+    assert!(
+        fixture.send(request).unwrap().actions.is_empty(),
+        "撤销以后又是原来的值"
+    );
 }
 
 #[test]
@@ -465,7 +541,7 @@ fn a_missing_store_is_reported_and_never_rebuilt() {
     let mut with_asset = fixture.data(json!({}));
     with_asset.asset_id = Some(clip.clone());
     let action = fixture.reply(&format!(
-        "{{'actions':[{{'kind':'entry.move','assetId':'{clip}'}}]}}"
+        "{{'actions':[{{'kind':'entry.move','assetId':'{clip}','args':{{'directory':'sorted'}}}}]}}"
     ));
     let store = fixture.root.join("repo").join(".momo");
     let database = fs::read_dir(&store)

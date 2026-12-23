@@ -40,14 +40,54 @@ pub struct PluginUiCallRequest {
     pub event: Option<PluginUiEvent>,
 }
 
-/// 插件交回的候选动作，由宿主走确认和撤销后执行。
+/// 候选动作的种类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PluginUiActionKind {
+    #[serde(rename = "metadata.update")]
+    UpdateMetadata,
+    #[serde(rename = "entry.rename")]
+    Rename,
+    #[serde(rename = "entry.move")]
+    Move,
+}
+
+/// 一个候选动作要改的一处。重命名的 `field` 是 `name`（不带扩展名），移动的是 `directory`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginUiChange {
+    pub field: String,
+    pub before: serde_json::Value,
+    pub after: serde_json::Value,
+}
+
+/// 校验过、还没执行的候选动作：已经查出现在的值，宿主拿它给用户确认，确认后原样交回来执行。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginUiAction {
-    pub kind: String,
+    pub kind: PluginUiActionKind,
     pub asset_id: String,
-    #[serde(default)]
-    pub args: serde_json::Value,
+    /// 素材的显示名和路径，确认时写给用户看。
+    pub name: String,
+    pub path: String,
+    pub changes: Vec<PluginUiChange>,
+}
+
+/// 执行成功的一个动作。撤销时原样交回来。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginUiDone {
+    pub action: PluginUiAction,
+    /// 改元数据写下的修订。
+    pub revision_id: Option<String>,
+}
+
+/// 执行或撤销一批动作的结果。撤销时 `done` 是退回去了的。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginUiActionsResult {
+    pub done: Vec<PluginUiDone>,
+    /// 没做成的：素材名和原因。
+    pub failures: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -57,6 +97,7 @@ pub struct PluginUiCallResponse {
     pub request_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<serde_json::Value>,
+    /// 本来就是这样的动作已经去掉。
     pub actions: Vec<PluginUiAction>,
     /// 插件自己报告的业务错误；调用本身失败时走 `Err`。
     #[serde(skip_serializing_if = "Option::is_none")]

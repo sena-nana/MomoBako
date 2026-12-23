@@ -158,11 +158,11 @@ fn validate_request(request: &PluginUiCallRequest) -> Result<(), PluginCallError
 }
 
 /// 找出任意一层里的来源配置或凭据键。
-fn forbidden_key(value: &serde_json::Value) -> Option<&str> {
+pub(super) fn forbidden_key(value: &serde_json::Value) -> Option<&str> {
     find_key(value, &|key, _| is_forbidden_key(key))
 }
 
-fn is_forbidden_key(key: &str) -> bool {
+pub(super) fn is_forbidden_key(key: &str) -> bool {
     SOURCE_KEYS.contains(&key.to_ascii_lowercase().as_str()) || is_credential_key(key)
 }
 
@@ -258,7 +258,7 @@ fn asset_snapshot(
 }
 
 /// 显示名：文件名以素材的扩展名结尾时去掉这一段，和界面里的标题一样。
-fn display_name<'a>(filename: &'a str, extension: &str) -> &'a str {
+pub(super) fn display_name<'a>(filename: &'a str, extension: &str) -> &'a str {
     let name = filename.trim();
     let extension = extension.trim().trim_start_matches('.');
     name.rsplit_once('.')
@@ -267,7 +267,7 @@ fn display_name<'a>(filename: &'a str, extension: &str) -> &'a str {
 }
 
 /// 取属于这个资源库、没有删除的素材。
-fn active_asset(
+pub(super) fn active_asset(
     tx: &Transaction<'_>,
     repo_id: &str,
     asset_id: &str,
@@ -276,7 +276,7 @@ fn active_asset(
         .filter(|summary| summary.status != "deleted"))
 }
 
-fn asset_not_found(repo_id: &str, asset_id: &str) -> PluginCallError {
+pub(super) fn asset_not_found(repo_id: &str, asset_id: &str) -> PluginCallError {
     PluginCallError::new(
         UI_ASSET_NOT_FOUND,
         format!("素材不在资源库 {repo_id} 里：{asset_id}"),
@@ -346,7 +346,7 @@ struct RawUiResponse {
     #[serde(default)]
     data: Option<serde_json::Value>,
     #[serde(default)]
-    actions: Option<Vec<PluginUiAction>>,
+    actions: Option<Vec<super::ui_actions::RawAction>>,
     #[serde(default)]
     error: Option<RawUiError>,
 }
@@ -383,24 +383,12 @@ fn parse_response(
             "插件交回的是别的请求的响应，已丢弃",
         ));
     }
-    let actions = raw.actions.unwrap_or_default();
-    if !actions.is_empty() {
-        for action in &actions {
-            check_ui_action(manifest, &action.kind)
-                .ok_or_else(|| invalid(format!("不认识的候选动作：{}", action.kind)))??;
-        }
-        let missing = read_repository(state, &request.repo_id, limit, |tx| {
-            for action in &actions {
-                if active_asset(tx, &request.repo_id, &action.asset_id)?.is_none() {
-                    return Ok(Some(action.asset_id.clone()));
-                }
-            }
-            Ok(None)
-        })?;
-        if let Some(asset_id) = missing {
-            return Err(asset_not_found(&request.repo_id, &asset_id));
-        }
+    let raw_actions = raw.actions.unwrap_or_default();
+    for action in &raw_actions {
+        check_ui_action(manifest, &action.kind)
+            .ok_or_else(|| invalid(format!("不认识的候选动作：{}", action.kind)))??;
     }
+    let actions = super::ui_actions::plan(state, &request.repo_id, raw_actions, limit)?;
     Ok(PluginUiCallResponse {
         instance_id: request.instance_id.clone(),
         request_id: request.request_id.clone(),
