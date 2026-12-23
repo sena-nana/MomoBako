@@ -25,6 +25,7 @@ mod batch;
 pub(super) mod bind;
 mod grid;
 mod header;
+mod lookup;
 mod status_bar;
 pub(super) mod style;
 mod toolbar;

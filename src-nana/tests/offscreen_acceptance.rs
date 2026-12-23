@@ -660,6 +660,17 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         // Shift 选出一段再 Ctrl 加一项：详情写多选摘要。
         "rename-batch-dialog" => &["批量重命名", "名称模板", "2 个名称不能用"],
         "files-multi-select" => &["4 个项目", "4 个文件", "批量编辑 4 个文件"],
+        "lookup-idle" => &[
+            "在 MusicBrainz 查信息",
+            "会发送标题、艺术家和专辑，不发送文件名和路径。",
+        ],
+        "lookup-running" => &["正在查 MusicBrainz，第 4 个，共 12 个", "取消"],
+        "lookup-waiting" => &["查得太频繁，30 秒后自动继续。"],
+        "lookup-found" => &["MusicBrainz · 匹配 96%", "全部采纳", "另外 2 个结果"],
+        "lookup-found-others" => &["匹配 81%", "收起另外的结果"],
+        "lookup-not-found" => &["没有找到匹配的录音。改一下标题或艺术家再试。", "再查一次"],
+        "lookup-network" => &["连不上 MusicBrainz。检查网络后重试。", "重试"],
+        "lookup-batch-done" => &["在 MusicBrainz 查信息", "12 个项目"],
         "files-list-music" => &["艺术家", "山谷合唱团", "专辑"],
         "files-history" => &["修改历史", "3 次", "修改 评分"],
         // 侧栏点回收站。夹具摘要里回收站是 0，目录读回来是空列表，不编已删除文件。
