@@ -285,23 +285,31 @@ impl Painter for VinylRecord {
     }
 }
 
+/// `rect` 里的正圆。
+///
+/// 只有一段 `ellipse` 的路径，NanaUI（cd651e9）按圆角收到一半的方块画，主题的圆角形状选「平滑」时
+/// 圆会变成超椭圆。前面多一个不画东西的 `move_to`，走普通路径，形状和主题无关。
+fn circle_path(rect: LayoutBox) -> PaintPath {
+    let mut path = PaintPath::new();
+    path.move_to(rect.x + rect.width, rect.y + rect.height / 2.0)
+        .ellipse(rect);
+    path
+}
+
 /// 圆内侧的一圈发丝线：描边中线缩进半根发丝边，整根线落在圆里。
 fn inner_ring(center: [f32; 2], radius: f32) -> PaintPath {
-    let mut ring = PaintPath::new();
-    ring.ellipse(LayoutBox {
+    circle_path(LayoutBox {
         x: center[0] - radius + HAIRLINE / 2.0,
         y: center[1] - radius + HAIRLINE / 2.0,
         width: radius * 2.0 - HAIRLINE,
         height: radius * 2.0 - HAIRLINE,
-    });
-    ring
+    })
 }
 
 /// 正圆后面的落影：主题的覆盖层高度档。
 /// 跟画出的圆走，不跟外框：格子不是正方形时仍是圆，不铺成方块。
 fn disc_shadow(cx: &mut PaintContext<'_>, center: [f32; 2], radius: f32) {
-    let mut path = PaintPath::new();
-    path.ellipse(LayoutBox {
+    let path = circle_path(LayoutBox {
         x: center[0] - radius,
         y: center[1] - radius,
         width: radius * 2.0,
@@ -325,8 +333,7 @@ fn record_art(cx: &mut PaintContext<'_>, center: [f32; 2], radius: f32) {
             PaintColor::Mix(SemanticColorMix::alpha(SemanticColorRole::Accent, 0.14)),
         )
         .stop(0.56, clear(SemanticColorRole::Accent));
-    let mut disc = PaintPath::new();
-    disc.ellipse(LayoutBox {
+    let disc = circle_path(LayoutBox {
         x: center[0] - radius,
         y: center[1] - radius,
         width: radius * 2.0,
@@ -341,8 +348,7 @@ fn record_art(cx: &mut PaintContext<'_>, center: [f32; 2], radius: f32) {
 }
 
 fn fill_circle(cx: &mut PaintContext<'_>, center: [f32; 2], radius: f32, color: PaintColor) {
-    let mut path = PaintPath::new();
-    path.ellipse(LayoutBox {
+    let path = circle_path(LayoutBox {
         x: center[0] - radius,
         y: center[1] - radius,
         width: radius * 2.0,
@@ -439,3 +445,22 @@ mod loading_card_tests;
 
 #[cfg(test)]
 mod status_pill_tests;
+
+#[cfg(test)]
+mod circle_tests {
+    use super::*;
+
+    /// 唱片的圆不走 NanaUI 的圆角方块，「平滑」圆角下仍是正圆。
+    #[test]
+    fn circles_do_not_follow_the_theme_corner_shape() {
+        let rect = LayoutBox {
+            x: 2.0,
+            y: 4.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        let circle = circle_path(rect);
+        assert!(!circle.is_empty());
+        assert_eq!(circle.as_circle(), None);
+    }
+}
