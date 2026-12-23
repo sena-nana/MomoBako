@@ -99,6 +99,23 @@ test("manifest-only packages do not require plugin.toml", () => {
   assert.equal(result.packageEnvelope.targetTriple, "any");
 });
 
+test("manifest-only packages register their UI files", () => {
+  const directory = fixtureDir();
+  const contributes = { ui: { version: 1, items: [{ id: "tile", entry: "ui/tile.vue" }] } };
+  writeMomoManifest(directory, { sdk: "backend", runtime: "manifest-only", entry: {}, contributes });
+  mkdirSync(join(directory, "ui"));
+  assert.throws(() => writePluginPackageEnvelope(directory, "any"), /file is missing: ui\/tile\.vue/);
+  writeFileSync(join(directory, "ui", "tile.vue"), "<template/>");
+  writeFileSync(join(directory, "ui", "badge.svg"), "<svg/>");
+  writePluginPackageEnvelope(directory, "any");
+  assert.deepEqual(validatePluginPackage(directory).packageEnvelope.artifacts, [
+    { role: "ui-asset", path: "ui/badge.svg", sha256: sha256("<svg/>") },
+    { role: "ui", path: "ui/tile.vue", sha256: sha256("<template/>") },
+  ]);
+  writeFileSync(join(directory, "ui", "run.js"), "x");
+  assert.throws(() => writePluginPackageEnvelope(directory, "any"), /unsupported plugin UI file: ui\/run\.js/);
+});
+
 test("rejects plugins that are not a backend form", () => {
   for (const manifest of [
     { sdk: "frontend", runtime: "vue-module", entry: { frontend: { module: "dist/index.js" } } },

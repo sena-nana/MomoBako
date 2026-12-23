@@ -367,6 +367,59 @@ pub struct PluginManifest {
     pub archive_path: Option<String>,
 }
 
+/// 插件界面放在哪里。
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginUiSlot {
+    Tile,
+    Inspector,
+    View,
+    Preview,
+    Settings,
+    Tool,
+}
+
+/// `contributes.ui.items[]` 的一项。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginUiItem {
+    pub id: String,
+    pub slot: PluginUiSlot,
+    /// 用于哪些素材类型。`settings` 和 `tool` 不写。
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    /// `tile`、`preview` 按它决定由谁来画。
+    #[serde(default)]
+    pub capability_id: Option<String>,
+    /// 包内的 `.vue` 路径。
+    pub entry: String,
+    /// `tile` 想要的宽高比，例如 `2:3`。
+    #[serde(default)]
+    pub aspect: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub order: i64,
+    /// `tool` 对应的 `toolPages[]`。
+    #[serde(default)]
+    pub tool_page_id: Option<String>,
+}
+
+/// 一个插件的界面声明和已校验的文件内容。
+#[derive(Debug, Clone, Default)]
+pub struct PluginUiBundle {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    /// 包内容变了才需要重新解析模板。
+    pub package_hash: String,
+    pub official: bool,
+    pub items: Vec<PluginUiItem>,
+    pub templates: BTreeMap<String, String>,
+    pub assets: BTreeMap<String, Vec<u8>>,
+    /// 界面没有装载的原因。
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub(in super::super) struct PlaylistPlayerRegistration {

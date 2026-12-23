@@ -1,6 +1,6 @@
 // 统一解析、刷新并校验 .momoplug 的 Momo 与 Mutsuki 双清单。
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { parse, stringify } from "smol-toml";
 
@@ -11,6 +11,9 @@ interface MomoPluginManifest {
   runtime?: string;
   entry?: {
     backend?: unknown;
+  };
+  contributes?: {
+    ui?: { items?: Array<{ id?: unknown; entry?: unknown }> };
   };
 }
 
@@ -193,6 +196,37 @@ function readPluginPackageEnvelope(path: string): PluginPackageEnvelope {
   return envelope as PluginPackageEnvelope;
 }
 
+/** 登记插件自带的界面：`contributes.ui` 的入口和 `ui/` 目录下的其他文件。 */
+function uiArtifacts(pluginDir: string, manifest: MomoPluginManifest): PluginPackageArtifact[] {
+  const ui = manifest.contributes?.ui;
+  if (ui === undefined) return [];
+  const templates = new Set<string>();
+  for (const item of ui.items ?? []) {
+    if (typeof item.entry !== "string" || !item.entry.startsWith("ui/")) {
+      throw new Error(`plugin UI entry must be a file below ui/: ${manifest.pluginId} ${String(item.id)}`);
+    }
+    templates.add(item.entry);
+  }
+  const files = new Set(templates);
+  const uiDir = resolve(pluginDir, "ui");
+  if (existsSync(uiDir)) {
+    for (const entry of readdirSync(uiDir, { recursive: true, withFileTypes: true })) {
+      if (entry.isFile()) {
+        files.add(relative(pluginDir, resolve(entry.parentPath, entry.name)).replace(/\\/g, "/"));
+      }
+    }
+  }
+  return [...files].sort().map((path) => {
+    const absolutePath = resolvePluginPackagePath(pluginDir, path, "plugin UI file");
+    if (!existsSync(absolutePath)) throw new Error(`plugin UI file is missing: ${path}`);
+    const isTemplate = templates.has(path);
+    if (!isTemplate && !/\.(png|jpe?g|webp|svg)$/.test(path)) {
+      throw new Error(`unsupported plugin UI file: ${path}`);
+    }
+    return { role: isTemplate ? "ui" : "ui-asset", path, sha256: sha256File(absolutePath) };
+  });
+}
+
 /** 从已构建目录生成宿主可验证的 v2 包信封。 */
 export function writePluginPackageEnvelope(pluginDir: string, targetTriple: string): void {
   const manifest = readMomoPluginManifest(resolve(pluginDir, "manifest.json"));
@@ -217,6 +251,8 @@ export function writePluginPackageEnvelope(pluginDir: string, targetTriple: stri
       });
     }
   }
+
+  artifacts.push(...uiArtifacts(pluginDir, manifest));
 
   const envelope: PluginPackageEnvelope = {
     formatVersion: PLUGIN_PACKAGE_FORMAT_VERSION,
@@ -357,6 +393,7 @@ export function validatePluginPackage(pluginDir: string): ValidatedPluginPackage
     throw new Error(`package envelope deployment mismatch: ${manifest.pluginId}`);
   }
   const artifactPaths = new Set<string>();
+  const runtimeEnvelopePaths = new Set<string>();
   for (const [index, artifact] of packageEnvelope.artifacts.entries()) {
     if (typeof artifact.role !== "string" || artifact.role.trim() === "") {
       throw new Error(`package artifact ${index} requires a role`);
@@ -364,6 +401,7 @@ export function validatePluginPackage(pluginDir: string): ValidatedPluginPackage
     if (artifactPaths.has(artifact.path)) {
       throw new Error(`duplicate package artifact path: ${artifact.path}`);
     }
+    if (artifact.role !== "ui" && artifact.role !== "ui-asset") runtimeEnvelopePaths.add(artifact.path);
     artifactPaths.add(artifact.path);
     validateArtifact(pluginDir, artifact, `package artifact ${index}`);
   }
@@ -397,8 +435,8 @@ export function validatePluginPackage(pluginDir: string): ValidatedPluginPackage
     ...companionArtifacts(pluginToml.artifact).map((artifact) => artifact.path),
   ]);
   if (
-    runtimeArtifactPaths.size !== artifactPaths.size
-    || [...runtimeArtifactPaths].some((path) => !artifactPaths.has(path))
+    runtimeArtifactPaths.size !== runtimeEnvelopePaths.size
+    || [...runtimeArtifactPaths].some((path) => !runtimeEnvelopePaths.has(path))
   ) {
     throw new Error(`package envelope artifacts differ from plugin.toml: ${manifest.pluginId}`);
   }

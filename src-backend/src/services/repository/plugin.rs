@@ -9,12 +9,14 @@ mod archive;
 mod config;
 mod data_dirs;
 mod manifest;
+mod ui;
 
 pub(super) use api::*;
 pub(crate) use archive::*;
 pub(crate) use config::*;
 pub(crate) use data_dirs::*;
 pub(crate) use manifest::*;
+pub(crate) use ui::*;
 
 const PLUGIN_PACKAGE_FORMAT_VERSION: u32 = 2;
 const PLUGIN_PACKAGE_MANIFEST: &str = "momobako.package.json";

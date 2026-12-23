@@ -11,7 +11,7 @@
 - `<serviceRoot>/plugins` 只保存 `.momoplug` 文件，不做持久解压安装
 - 宿主直接读取 `.momoplug` 内部的 `manifest.json`、`plugin.toml`、原生库和资源
 - 插件只有后端形态：`native-dylib`（进程内加载的 Mutsuki ABI 动态库，只给随附插件用）、`process`（独立进程里的 Mutsuki runner）、`manifest-only`（只有声明，不执行任何代码）
-- 插件不带界面代码。预览、播放器、工具页、设置表单和库类型面板都由宿主原生绘制，插件只提供清单里的声明；合同见 `docs/api-design.md` 的 Plugin API
+- 插件可以用不含脚本的 `.vue` 模板自带界面（`contributes.ui`，文件放在 `ui/` 下），没有自带的部分由宿主按清单里的声明绘制；合同见 `docs/api-design.md` 的 Plugin API 和 `docs/plugin-ui-proposal.md`
 
 ## 2. 目录规范
 

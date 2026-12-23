@@ -37,7 +37,7 @@
 
 ### 插件界面
 
-已定：插件可以自带界面，用 `.vue` 和 CSS 写，由 NanaUI 渲染。宿主在运行时装载模板，逻辑留在插件后端，合同草案见[插件界面方案](./plugin-ui-proposal.md)。合同确认以前，[API 设计](./api-design.md)里「插件不带界面代码」的合同仍然有效。
+已定：插件可以自带界面，用 `.vue` 和 CSS 写，由 NanaUI 渲染。宿主在运行时装载模板，逻辑留在插件后端，合同见[插件界面方案](./plugin-ui-proposal.md)和 [API 设计](./api-design.md)。
 
 ## 用户故事
 

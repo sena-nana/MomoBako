@@ -43,6 +43,12 @@ impl RepositoryState {
         plugin::delete_plugin(self, plugin_id)
     }
 
+    /// 读出启用插件自带的界面文件。内容已按包信封校验过。
+    pub fn load_plugin_uis(&self) -> Result<Vec<PluginUiBundle>, String> {
+        self.ensure_initialized()?;
+        Ok(plugin::load_plugin_uis(&self.root))
+    }
+
     pub fn install_plugin_from_archive(
         &self,
         request: PluginInstallRequest,

@@ -234,7 +234,7 @@ pub(super) fn validate_plugin_package_envelope<R: Read + std::io::Seek>(
             return Err("process runner artifact must be marked executable".to_string());
         }
     }
-    Ok(())
+    validate_plugin_ui(archive, prefix, envelope, manifest)
 }
 
 pub(in super::super) fn sha256_path(path: &Path) -> Result<String, String> {
