@@ -3,7 +3,7 @@
 //! 尺寸只看文件头，不解码画面。拍摄地点涉及隐私，用户在插件设置里打开后才读。
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use exif::{Exif, In, Rational, Reader, Tag, Value as ExifValue};
@@ -15,6 +15,8 @@ use serde_json::{Map, Value};
 
 /// 候选的来源名。同一来源再读一次会换掉上一次的候选。
 const SOURCE: &str = "图片信息";
+/// 读 TIFF 的标签要把文件整个读进内存，再大的只报尺寸。
+const MAX_TIFF_BYTES: u64 = 256 * 1024 * 1024;
 /// 插件设置：要不要读拍摄地点。
 const READ_LOCATION: &str = "readLocation";
 
@@ -61,9 +63,27 @@ fn read_exif(path: &Path) -> Option<Exif> {
     let file = File::open(path)
         .map_err(|error| eprintln!("image parser cannot open file for EXIF: {error}"))
         .ok()?;
-    match Reader::new().read_from_container(&mut BufReader::new(file)) {
+    let size = file.metadata().map_or(0, |file| file.len());
+    let mut file = BufReader::new(file);
+    let head = file.fill_buf().unwrap_or_default();
+    let tiff = head.starts_with(b"II*\0") || head.starts_with(b"MM\0*");
+    if tiff && size > MAX_TIFF_BYTES {
+        eprintln!("image parser skips the tags of a {size} byte TIFF");
+        return None;
+    }
+    // 有一处写坏时，其他标签照样读。
+    let exif = Reader::new()
+        .continue_on_error(true)
+        .read_from_container(&mut file)
+        .or_else(|error| {
+            error.distill_partial_result(|errors| {
+                eprintln!("image parser skipped damaged EXIF tags: {errors:?}");
+            })
+        });
+    match exif {
         Ok(exif) => Some(exif),
-        Err(exif::Error::NotFound(_) | exif::Error::InvalidFormat(_)) => None,
+        // 没有 EXIF，或者是读尺寸的库认得、它不认得的格式。
+        Err(exif::Error::NotFound(_)) => None,
         Err(error) => {
             eprintln!("image parser cannot read EXIF: {error}");
             None
@@ -246,6 +266,35 @@ mod tests {
             "-35.500000, 139.750000"
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 末尾指向下一组标签的位置写坏时，前面读到的标签照样用。
+    #[test]
+    fn a_damaged_tag_table_keeps_the_readable_part() {
+        let mut bytes = photo();
+        let start = 12;
+        let long = |bytes: &[u8], at: usize| {
+            u32::from_be_bytes(
+                bytes[start + at..start + at + 4]
+                    .try_into()
+                    .expect("four bytes"),
+            )
+        };
+        let table = long(&bytes, 4) as usize;
+        let count = usize::from(u16::from_be_bytes([
+            bytes[start + table],
+            bytes[start + table + 1],
+        ]));
+        let next = start + table + 2 + count * 12;
+        assert_eq!(long(&bytes, next - start), 0);
+        bytes[next..next + 4].copy_from_slice(&0xFFFF_FFF0_u32.to_be_bytes());
+        let path = std::env::temp_dir().join(format!("momobako-exif-{}.jpg", std::process::id()));
+        std::fs::write(&path, bytes).expect("photo");
+        let fields = read_fields(&path, false);
+        let _ = std::fs::remove_file(&path);
+        let fields = fields.expect("fields");
+        assert_eq!(fields["orientation"], "纵向");
+        assert_eq!(fields["camera"], "SONY ILCE-7M4");
     }
 
     #[test]

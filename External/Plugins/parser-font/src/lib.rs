@@ -15,6 +15,8 @@ use ttf_parser::{name_id, Face};
 const SOURCE: &str = "字体信息";
 /// 授权写在字体里常是整篇协议，只留开头这么多字。
 const LICENSE_CHARS: usize = 200;
+/// 字体要整个读进内存，再大的不读。最大的中日韩字体集合也只有一百多 MB。
+const MAX_FONT_BYTES: u64 = 256 * 1024 * 1024;
 
 /// 文字系统和用来判断的字：全都有字形才算支持。
 const SCRIPTS: &[(&str, &str)] = &[
@@ -45,6 +47,10 @@ fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
 }
 
 fn read_fields(path: &Path) -> Result<Map<String, Value>, String> {
+    let size = std::fs::metadata(path).map_err(|error| format!("读不出文件（{error}）"))?;
+    if size.len() > MAX_FONT_BYTES {
+        return Err("字体文件太大".into());
+    }
     let data = std::fs::read(path).map_err(|error| format!("读不出文件（{error}）"))?;
     let face = Face::parse(&data, 0).map_err(|error| format!("不是能识别的字体文件（{error}）"))?;
     let mut fields = Map::new();
@@ -65,6 +71,7 @@ fn read_fields(path: &Path) -> Result<Map<String, Value>, String> {
         put_text(&mut fields, "version", version_number(&version));
     }
     if let Some(license) = name(&face, name_id::LICENSE) {
+        let license = license.split_whitespace().collect::<Vec<_>>().join(" ");
         let short = license.chars().take(LICENSE_CHARS).collect::<String>();
         put_text(&mut fields, "license", &short);
     }

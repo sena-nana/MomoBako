@@ -2,14 +2,17 @@
 
 use std::io::{self, Read, Seek, SeekFrom};
 
-use super::{array, language, VideoInfo, MAX_HEADER_BYTES};
+use super::{array, language, VideoInfo, MAX_HEADER_BYTES, MAX_TOP_LEVEL};
 
 /// 读 `moov`。顶层的其他盒子（主要是画面数据）直接跳过。
 pub(super) fn read<R: Read + Seek>(reader: &mut R) -> io::Result<VideoInfo> {
     let end = reader.seek(SeekFrom::End(0))?;
     let mut at = 0;
     let mut quicktime = false;
-    while at + 8 <= end {
+    for _ in 0..MAX_TOP_LEVEL {
+        if at + 8 > end {
+            break;
+        }
         reader.seek(SeekFrom::Start(at))?;
         let mut head = [0; 8];
         reader.read_exact(&mut head)?;

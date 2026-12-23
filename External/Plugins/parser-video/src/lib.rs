@@ -20,6 +20,8 @@ mod mp4;
 const SOURCE: &str = "视频信息";
 /// 一次最多读进内存的描述信息。几小时的影片也只有几 MB，再大多半是坏文件。
 const MAX_HEADER_BYTES: u64 = 64 * 1024 * 1024;
+/// 最外层最多看这么多块。正常文件的描述信息排在最前或最后，块数远到不了；防的是塞满空块的文件。
+const MAX_TOP_LEVEL: usize = 200_000;
 
 export_mutsuki_momobako_plugin!(
     "momobako.parser.video",

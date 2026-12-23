@@ -95,17 +95,22 @@ fn riff(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     [&kind[..], &(body.len() as u32).to_le_bytes(), body].concat()
 }
 
-/// 25 帧每秒、250 帧的 AVI。高度是负数，表示从上往下存。
+/// 25 帧每秒、250 帧的 AVI；总头里只写了第一段的 100 帧，和超过 1 GB 的文件一样。高度是负数，表示从上往下存。
 fn avi_file() -> Vec<u8> {
     let mut avih = vec![0; 56];
     avih[..4].copy_from_slice(&40_000_u32.to_le_bytes());
-    avih[16..20].copy_from_slice(&250_u32.to_le_bytes());
+    avih[16..20].copy_from_slice(&100_u32.to_le_bytes());
     let mut video = vec![0; 40];
     video[4..8].copy_from_slice(&640_i32.to_le_bytes());
     video[8..12].copy_from_slice(&(-480_i32).to_le_bytes());
     video[16..20].copy_from_slice(b"xvid");
     let stream = |kind: &[u8], format: &[u8]| {
-        let head = [kind, &[0; 52]].concat();
+        let mut head = [kind, &[0; 52]].concat();
+        if kind == b"vids" {
+            for (at, value) in [(20, 1_u32), (24, 25), (32, 250)] {
+                head[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
         let body = [&b"strl"[..], &riff(b"strh", &head), &riff(b"strf", format)].concat();
         riff(b"LIST", &body)
     };

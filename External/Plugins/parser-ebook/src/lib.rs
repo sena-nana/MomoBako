@@ -8,7 +8,7 @@ use momobako_mutsuki_plugin_sdk::{
     candidates::{candidates_batch, put_text},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
 };
-use roxmltree::{Document, Node, ParsingOptions};
+use roxmltree::{Document, Node};
 use serde_json::{json, Map, Value};
 use zip::ZipArchive;
 
@@ -16,6 +16,8 @@ use zip::ZipArchive;
 const SOURCE: &str = "电子书信息";
 /// 包文档的上限。正常的只有几十 KB，再大多半是有意撑爆内存的文件。
 const MAX_XML_BYTES: u64 = 8 * 1024 * 1024;
+/// 标签最多套这么多层。解析库逐层递归，套得太深会用光栈，整个应用跟着退出。
+const MAX_DEPTH: usize = 200;
 
 export_mutsuki_momobako_plugin!(
     "momobako.parser.ebook",
@@ -35,6 +37,7 @@ fn read_fields(path: &Path) -> Result<Map<String, Value>, String> {
     let mut book = ZipArchive::new(BufReader::new(file))
         .map_err(|error| format!("不是能识别的 EPUB 文件（{error}）"))?;
     let container = entry_text(&mut book, "META-INF/container.xml")?;
+    let container = checked(&container)?;
     let package = parse(&container)?
         .descendants()
         .find(|node| node.tag_name().name() == "rootfile")
@@ -42,6 +45,7 @@ fn read_fields(path: &Path) -> Result<Map<String, Value>, String> {
         .ok_or("EPUB 没有写包文档的位置")?
         .to_string();
     let package = entry_text(&mut book, &package)?;
+    let package = checked(&package)?;
     Ok(package_fields(&parse(&package)?))
 }
 
@@ -61,13 +65,64 @@ fn entry_text<R: Read + Seek>(book: &mut ZipArchive<R>, name: &str) -> Result<St
     Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
-/// 有的旧书带 DOCTYPE，要允许。实体展开的层数和次数由解析库限制。
+/// 交给解析库以前先收拾一遍，挡住有意撑爆内存或栈的文件。
+///
+/// 旧书带的 DOCTYPE 删掉。里面自带实体定义的删不干净，解析库不认 DOCTYPE，会报错，所以实体展开不了。
+/// 再从头扫一遍标签数层数：注释、CDATA 和处理指令里的不算，属性值里可以有 `>`。
+fn checked(text: &str) -> Result<String, String> {
+    let mut text = text.to_string();
+    if let Some(start) = text.find("<!DOCTYPE") {
+        if let Some(length) = text[start..].find('>') {
+            text.replace_range(start..=start + length, "");
+        }
+    }
+    let mut depth = 0_usize;
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start..];
+        let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+            .into_iter()
+            .find(|(open, _)| rest.starts_with(open));
+        if let Some((open, close)) = skipped {
+            let Some(end) = rest[open.len()..].find(close) else {
+                break;
+            };
+            rest = &rest[open.len() + end + close.len()..];
+            continue;
+        }
+        let mut quote = None;
+        let end = rest.bytes().position(|byte| match quote {
+            Some(open) => {
+                if byte == open {
+                    quote = None;
+                }
+                false
+            }
+            None => {
+                if matches!(byte, b'"' | b'\'') {
+                    quote = Some(byte);
+                }
+                byte == b'>'
+            }
+        });
+        let Some(end) = end else {
+            break;
+        };
+        if rest.starts_with("</") {
+            depth = depth.saturating_sub(1);
+        } else if !rest[..end].ends_with('/') {
+            depth += 1;
+        }
+        if depth > MAX_DEPTH {
+            return Err("XML 套得太深".into());
+        }
+        rest = &rest[end + 1..];
+    }
+    Ok(text)
+}
+
 fn parse(text: &str) -> Result<Document<'_>, String> {
-    let options = ParsingOptions {
-        allow_dtd: true,
-        ..Default::default()
-    };
-    Document::parse_with_options(text, options).map_err(|error| format!("XML 有错（{error}）"))
+    Document::parse(text).map_err(|error| format!("XML 有错（{error}）"))
 }
 
 fn text_of(node: &Node) -> String {
@@ -228,6 +283,22 @@ mod tests {
         assert!(answer["errorsByPath"]["b"].is_string());
         assert!(answer["errorsByPath"]["c"].is_string());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 套得太深和自带实体的都报错；带普通 DOCTYPE 的照常读。
+    #[test]
+    fn hostile_xml_is_refused_before_parsing() {
+        let read = |text: &str| checked(text).and_then(|text| parse(&text).map(|_| ()));
+        assert!(read(&"<a>".repeat(500_000)).is_err());
+        let deep = format!("{}{}", "<a b='/>'>".repeat(300), "</a>".repeat(300));
+        assert!(read(&deep).is_err_and(|error| error.contains("太深")));
+        let hidden = format!("<r><!-- {} -->{}</r>", "</a>".repeat(300), &deep);
+        assert!(read(&hidden).is_err_and(|error| error.contains("太深")));
+        assert!(read("<!DOCTYPE a [<!ENTITY e \"x\">]><a>&e;</a>").is_err());
+        assert!(read("<!DOCTYPE a [<!ELEMENT a \"<!--\">]><a/>").is_err());
+        assert!(read("<!DOCTYPE package PUBLIC \"x\" \"y\"><package/>").is_ok());
+        let flat = format!("<r>{}</r>", "<a/><b>1</b>".repeat(1000));
+        assert!(read(&flat).is_ok());
     }
 
     #[test]

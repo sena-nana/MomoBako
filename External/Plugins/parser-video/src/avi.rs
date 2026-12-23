@@ -2,13 +2,16 @@
 
 use std::io::{self, Read, Seek, SeekFrom};
 
-use super::{array, VideoInfo, MAX_HEADER_BYTES};
+use super::{array, VideoInfo, MAX_HEADER_BYTES, MAX_TOP_LEVEL};
 
 /// 读第一个 `hdrl` 列表。
 pub(super) fn read<R: Read + Seek>(reader: &mut R) -> io::Result<VideoInfo> {
     let end = reader.seek(SeekFrom::End(0))?;
     let mut at = 12;
-    while at + 12 <= end {
+    for _ in 0..MAX_TOP_LEVEL {
+        if at + 12 > end {
+            break;
+        }
         reader.seek(SeekFrom::Start(at))?;
         let mut head = [0; 12];
         reader.read_exact(&mut head)?;
@@ -47,14 +50,23 @@ fn header(body: &[u8]) -> VideoInfo {
         match &kind {
             b"avih" => {
                 let number = |at| array(body, at).map(|bytes| u64::from(u32::from_le_bytes(bytes)));
-                // 每帧微秒数乘总帧数。
-                info.duration_ms = number(0).unwrap_or(0) * number(16).unwrap_or(0) / 1000;
+                // 每帧微秒数乘总帧数。超过 1 GB 的文件这里只算第一段，以画面流写的为准（见 [`stream_ms`]）。
+                let ms = number(0).unwrap_or(0) * number(16).unwrap_or(0) / 1000;
+                info.duration_ms = info.duration_ms.max(ms);
             }
             b"LIST" if body.starts_with(b"strl") => add_stream(&body[4..], &mut info),
             _ => {}
         }
     }
     info
+}
+
+/// 流自己写的时长：长度 × 单位 ÷ 速率。
+fn stream_ms(head: &[u8]) -> Option<u64> {
+    let number = |at| array(head, at).map(|bytes| u64::from(u32::from_le_bytes(bytes)));
+    let (scale, rate, length) = (number(20)?, number(24)?, number(32)?);
+    let ms = u128::from(length) * u128::from(scale) * 1000 / u128::from(rate.max(1));
+    u64::try_from(ms).ok().filter(|_| rate > 0)
 }
 
 fn add_stream(body: &[u8], info: &mut VideoInfo) {
@@ -69,6 +81,7 @@ fn add_stream(body: &[u8], info: &mut VideoInfo) {
     if head.starts_with(b"vids") && info.video_codec.is_none() {
         let side = |at| array(format, at).map(|bytes| i32::from_le_bytes(bytes).unsigned_abs());
         info.size = side(4).zip(side(8));
+        info.duration_ms = info.duration_ms.max(stream_ms(head).unwrap_or(0));
         info.video_codec = array(format, 16).map(video_codec);
     } else if head.starts_with(b"auds") && info.audio_codec.is_none() {
         info.audio_codec = array(format, 0).and_then(|tag| audio_codec(u16::from_le_bytes(tag)));

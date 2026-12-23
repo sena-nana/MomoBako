@@ -14,6 +14,8 @@ use momobako_mutsuki_plugin_sdk::{
 };
 use serde_json::{Map, Value};
 
+mod listing;
+
 /// 候选的来源名。同一来源再读一次会换掉上一次的候选。
 const SOURCE: &str = "压缩包信息";
 /// 一批里解压 `.tar.gz` 总共能用的时间。宿主等一次进程调用最多 30 秒，超时会让整批失败。
@@ -35,7 +37,14 @@ struct Item {
     size: u64,
 }
 
-pub fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
+/// 小文件先读：解压 `.tar.gz` 的时间是整批共用的，一个大包排在前面会把它用光，连累后面的小包。
+pub fn handle_call(mut request: PluginCallEnvelope) -> Result<Value, String> {
+    if let Some(entries) = request.payload["entries"].as_array_mut() {
+        entries.sort_by_cached_key(|entry| {
+            let path = entry["absolutePath"].as_str().unwrap_or_default();
+            std::fs::metadata(path).map_or(0, |file| file.len())
+        });
+    }
     let deadline = Instant::now() + INFLATE_BUDGET;
     candidates_batch(request, SOURCE, |path| read_fields(path, deadline))
 }
@@ -75,21 +84,10 @@ fn read_fields(path: &Path, deadline: Instant) -> Result<Map<String, Value>, Str
 
 fn zip_items(path: &Path) -> Result<Vec<Item>, String> {
     let file = File::open(path).map_err(|error| error.to_string())?;
-    let mut archive =
-        zip::ZipArchive::new(BufReader::new(file)).map_err(|error| error.to_string())?;
-    let mut items = Vec::new();
-    for index in 0..archive.len() {
-        let entry = archive
-            .by_index_raw(index)
-            .map_err(|error| error.to_string())?;
-        if !entry.is_dir() {
-            items.push(Item {
-                name: entry.name().to_string(),
-                size: entry.size(),
-            });
-        }
-    }
-    Ok(items)
+    let archive = zip::ZipArchive::new(BufReader::new(file)).map_err(|error| error.to_string())?;
+    let (start, count) = (archive.central_directory_start(), archive.len());
+    let mut reader = archive.into_inner();
+    listing::zip_directory(&mut reader, start, count).map_err(|error| error.to_string())
 }
 
 fn seven_items(path: &Path) -> Result<Vec<Item>, String> {
@@ -126,36 +124,17 @@ fn rar_items(path: &Path) -> Result<Vec<Item>, String> {
 
 fn tar_items(path: &Path) -> Result<Vec<Item>, String> {
     let file = File::open(path).map_err(|error| error.to_string())?;
-    let mut archive = tar::Archive::new(BufReader::new(file));
-    let entries = archive
-        .entries_with_seek()
-        .map_err(|error| error.to_string())?;
-    collect_tar(entries)
+    listing::tar_entries(&mut BufReader::new(file), listing::seek_past)
+        .map_err(|error| error.to_string())
 }
 
 fn tgz_items(path: &Path, deadline: Instant) -> Result<Vec<Item>, String> {
     let file = File::open(path).map_err(|error| error.to_string())?;
-    let reader = Deadline {
+    let mut reader = Deadline {
         inner: MultiGzDecoder::new(BufReader::new(file)),
         deadline,
     };
-    let mut archive = tar::Archive::new(reader);
-    let entries = archive.entries().map_err(|error| error.to_string())?;
-    collect_tar(entries)
-}
-
-fn collect_tar<R: Read>(entries: tar::Entries<'_, R>) -> Result<Vec<Item>, String> {
-    let mut items = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|error| error.to_string())?;
-        if entry.header().entry_type().is_file() {
-            items.push(Item {
-                name: String::from_utf8_lossy(&entry.path_bytes()).into_owned(),
-                size: entry.size(),
-            });
-        }
-    }
-    Ok(items)
+    listing::tar_entries(&mut reader, listing::read_past).map_err(|error| error.to_string())
 }
 
 /// 到点就报错的读取器，免得一个特别大的压缩包拖垮整批。
@@ -167,7 +146,9 @@ struct Deadline<R> {
 impl<R: Read> Read for Deadline<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if Instant::now() >= self.deadline {
-            return Err(io::Error::other("压缩包太大，没有在限定时间内读完"));
+            return Err(io::Error::other(
+                "压缩包太大，或同一批的压缩包太多，没有在限定时间内读完；可以单独再读一次",
+            ));
         }
         self.inner.read(buffer)
     }
@@ -203,7 +184,7 @@ fn item_fields(format: &str, items: &[Item]) -> Map<String, Value> {
             .min_by_key(|name| depth(name)),
     };
     if let Some(main) = main {
-        put_text(&mut fields, "mainEntry", main);
+        put_path(&mut fields, "mainEntry", main);
     }
     let images = || {
         let names = names.iter().map(|(name, _)| name);
@@ -218,7 +199,7 @@ fn item_fields(format: &str, items: &[Item]) -> Map<String, Value> {
         .min_by_key(|name| depth(name))
         .or_else(|| images().next());
     if let Some(cover) = cover {
-        put_text(&mut fields, "coverCandidate", cover);
+        put_path(&mut fields, "coverCandidate", cover);
     }
     let mut extensions = names
         .iter()
@@ -227,6 +208,13 @@ fn item_fields(format: &str, items: &[Item]) -> Map<String, Value> {
     extensions.sort();
     put_list(&mut fields, "containsExtensions", extensions);
     fields
+}
+
+/// 写包里的一个路径，一个字也不改。名字不是 UTF-8 的（旧 ZIP 常见）认不出原文，不写。
+fn put_path(fields: &mut Map<String, Value>, key: &str, name: &str) {
+    if !name.contains(char::REPLACEMENT_CHARACTER) {
+        fields.insert(key.to_string(), Value::from(name));
+    }
 }
 
 fn system_file(name: &str) -> bool {

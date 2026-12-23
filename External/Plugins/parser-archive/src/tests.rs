@@ -97,6 +97,82 @@ fn lists_every_format_alike() {
     }
 }
 
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+    gzip.write_all(bytes).expect("gzip");
+    gzip.finish().expect("gzip")
+}
+
+/// 一个 TAR 条目：头、内容和补齐。
+fn raw_entry(kind: tar::EntryType, name: &str, body: &[u8]) -> Vec<u8> {
+    let mut header = tar::Header::new_ustar();
+    header.set_path(name).expect("name");
+    header.set_entry_type(kind);
+    header.set_size(body.len() as u64);
+    header.set_cksum();
+    let mut bytes = [header.as_bytes(), body].concat();
+    bytes.resize(bytes.len().next_multiple_of(512), 0);
+    bytes
+}
+
+/// 长文件名有两种写法，都要用在紧跟着的文件上；假的超长名字报错，不读进内存。
+#[test]
+fn long_tar_names_are_read_but_bounded() {
+    let workspace = Workspace::new("archive-names");
+    let long = format!("漫画　第1巻/{}/cover  a.jpg", "很长".repeat(40));
+    let gnu = tar_bytes(&[(&long, b"1"), ("b.txt", b"2")]);
+    let record = format!(" path={long}\n");
+    let length = record.len() + 3;
+    let pax = [
+        raw_entry(
+            tar::EntryType::XHeader,
+            "pax",
+            format!("{length}{record}").as_bytes(),
+        ),
+        raw_entry(tar::EntryType::Regular, "short", b"1"),
+        raw_entry(tar::EntryType::Regular, "b.txt", b"2"),
+        vec![0; 1024],
+    ]
+    .concat();
+    for (name, bytes) in [("gnu", gnu), ("pax", pax)] {
+        for (extension, bytes) in [("tar", bytes.clone()), ("tgz", gzip(&bytes))] {
+            let path = workspace.0.join(format!("{name}.{extension}"));
+            std::fs::write(&path, bytes).expect("archive");
+            let fields = read_fields(&path, Instant::now() + INFLATE_BUDGET).expect(name);
+            assert_eq!(fields["coverCandidate"], json!(long), "{name}.{extension}");
+            assert_eq!(fields["entryCount"], json!(2));
+        }
+    }
+    let huge = raw_entry(tar::EntryType::GNULongName, "x", &vec![b'a'; 1 << 20]);
+    let path = workspace.0.join("huge.tgz");
+    std::fs::write(&path, gzip(&huge)).expect("archive");
+    let error = read_fields(&path, Instant::now() + INFLATE_BUDGET).expect_err("名字太长");
+    assert!(error.contains("太长"), "{error}");
+}
+
+/// ZIP 只看目录：条目自己的头坏了也读得出；很多种扩展名不会越读越慢，也不会全写进字段。
+#[test]
+fn zip_listing_only_needs_the_directory() {
+    let workspace = Workspace::new("archive-directory");
+    let path = workspace.0.join("a.zip");
+    let mut writer = zip::ZipWriter::new(File::create(&path).expect("zip"));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for index in 0..30_000 {
+        writer
+            .start_file(format!("seq.{index:06}"), options)
+            .expect("entry");
+    }
+    writer.finish().expect("zip");
+    let mut bytes = std::fs::read(&path).expect("zip");
+    bytes[..4].copy_from_slice(b"PK??");
+    std::fs::write(&path, bytes).expect("zip");
+    let fields = read_fields(&path, Instant::now()).expect("listing");
+    assert_eq!(fields["entryCount"], json!(30_000));
+    let extensions = fields["containsExtensions"].as_array().map(Vec::len);
+    assert_eq!(extensions, Some(64));
+}
+
 /// 解压到点就停，报「太大」。
 #[test]
 fn a_slow_archive_stops_at_the_deadline() {

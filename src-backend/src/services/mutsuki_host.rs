@@ -66,7 +66,11 @@ enum PluginBackendSession {
 
 struct ProcessPluginSession {
     plugin_id: String,
+    executable: PathBuf,
+    runtime_dir: PathBuf,
     runtime: Value,
+    /// 插件要卸载了，不再拉起新进程。
+    closed: AtomicBool,
     stdin: Mutex<ChildStdin>,
     responses: Mutex<Receiver<Result<String, String>>>,
     child: Mutex<Child>,
@@ -317,14 +321,66 @@ fn load_plugin_session(
     .map_err(|error| error.to_string())
 }
 
-/// 启动逐行 JSON 进程 runner；崩溃或硬超时只终止当前插件进程。
+/// 一个插件进程和它的两头：写请求、收逐行回来的响应。
+type ProcessPipes = (Child, ChildStdin, Receiver<Result<String, String>>);
+
+/// 启动逐行 JSON 进程 runner；崩溃或硬超时只终止当前插件进程，下一次调用再拉起（[`ensure_process_running`]）。
 fn spawn_process_plugin_session(
     plugin_id: String,
     executable: PathBuf,
     runtime_dir: PathBuf,
     runtime: Value,
 ) -> Result<ProcessPluginSession, String> {
-    let mut child = child_process::command(&executable)
+    let (child, stdin, receiver) = spawn_process(&plugin_id, &executable, &runtime_dir)?;
+    Ok(ProcessPluginSession {
+        plugin_id,
+        executable,
+        runtime_dir,
+        runtime,
+        closed: AtomicBool::new(false),
+        stdin: Mutex::new(stdin),
+        responses: Mutex::new(receiver),
+        child: Mutex::new(child),
+        call_lock: Mutex::new(()),
+    })
+}
+
+/// 上一次调用让进程崩了或超时被杀掉时，换一个新进程。调用方持有 `call_lock`。
+///
+/// 检查和替换都拿着 `child` 的锁，和卸载时先记 `closed` 再杀进程配合，不会留下没人管的进程。
+fn ensure_process_running(session: &ProcessPluginSession) -> Result<(), String> {
+    let broken = || format!("process plugin lock poisoned: {}", session.plugin_id);
+    let mut child = session.child.lock().map_err(|_| broken())?;
+    if session.closed.load(Ordering::Acquire) {
+        return Err(format!("plugin is reloading: {}", session.plugin_id));
+    }
+    let Some(status) = child.try_wait().map_err(|error| error.to_string())? else {
+        return Ok(());
+    };
+    crate::app_log!(
+        "warn",
+        "plugin.runtime",
+        "processRestarted",
+        "插件进程已退出，重新启动。",
+        serde_json::json!({ "pluginId": session.plugin_id, "status": status.to_string() })
+    );
+    let (next, stdin, receiver) = spawn_process(
+        &session.plugin_id,
+        &session.executable,
+        &session.runtime_dir,
+    )?;
+    *child = next;
+    *session.stdin.lock().map_err(|_| broken())? = stdin;
+    *session.responses.lock().map_err(|_| broken())? = receiver;
+    Ok(())
+}
+
+fn spawn_process(
+    plugin_id: &str,
+    executable: &Path,
+    runtime_dir: &Path,
+) -> Result<ProcessPipes, String> {
+    let mut child = child_process::command(executable)
         .current_dir(runtime_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -359,14 +415,7 @@ fn spawn_process_plugin_session(
             "failed to start process reader {plugin_id}: {error}"
         ));
     }
-    Ok(ProcessPluginSession {
-        plugin_id,
-        runtime,
-        stdin: Mutex::new(stdin),
-        responses: Mutex::new(receiver),
-        child: Mutex::new(child),
-        call_lock: Mutex::new(()),
-    })
+    Ok((child, stdin, receiver))
 }
 
 fn stage_plugin(
@@ -532,6 +581,7 @@ fn call_process_session(
         .call_lock
         .lock()
         .map_err(|_| format!("process plugin call lock poisoned: {}", session.plugin_id))?;
+    ensure_process_running(session)?;
     let request_id = next_invocation.fetch_add(1, Ordering::Relaxed);
     let method = protocol_id.strip_prefix("momobako.").unwrap_or(protocol_id);
     let request = serde_json::json!({
@@ -699,7 +749,10 @@ fn drain_slots(slots: BTreeMap<String, Arc<PluginSlot>>) {
                 PluginBackendSession::Abi(session) => {
                     let _ = session.dispose();
                 }
-                PluginBackendSession::Process(session) => terminate_process_session(session),
+                PluginBackendSession::Process(session) => {
+                    session.closed.store(true, Ordering::Release);
+                    terminate_process_session(session);
+                }
             }
         }
     }
@@ -767,5 +820,37 @@ mod tests {
             plugin_slot_unavailable_reason("momobako.local-filesystem", Some(&draining)),
             Ok(Some("插件正在重新加载。".to_string()))
         );
+    }
+
+    /// 插件进程自己退出以后，这一次调用失败，下一次用新进程；卸载以后不再拉起。
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_process_is_restarted_on_the_next_call() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("momobako-restart-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("temp dir");
+        let script = root.join("runner.sh");
+        // 编号由调用方从 1 开始递增；请求里带 crash 的直接退出，其余按收到的编号回答。
+        fs::write(
+            &script,
+            "#!/bin/sh\nwhile read -r line; do\n  case \"$line\" in *crash*) exit 3;; esac\n  \
+             id=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n  \
+             printf '{\"id\":%s,\"ok\":true,\"output\":\"fine\"}\\n' \"$id\"\ndone\n",
+        )
+        .expect("script");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("executable");
+        let session =
+            spawn_process_plugin_session("user.test".into(), script, root.clone(), Value::Null)
+                .expect("process should start");
+        let next = AtomicU64::new(1);
+        let call = |text: &str| call_process_session(&session, &next, "momobako.x", text.into());
+        assert_eq!(call("a"), Ok("fine".into()));
+        assert!(call("crash").is_err());
+        assert_eq!(call("b"), Ok("fine".into()));
+        session.closed.store(true, Ordering::Release);
+        terminate_process_session(&session);
+        assert!(call("c").is_err());
+        let _ = fs::remove_dir_all(root);
     }
 }

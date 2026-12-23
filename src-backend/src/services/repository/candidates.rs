@@ -8,6 +8,8 @@ use super::*;
 const CANDIDATES_KEY: &str = "providerCandidates";
 /// 一次交给插件多少个文件。
 const PARSE_BATCH: usize = 64;
+/// 逐个重读时，连着这么多个文件都让插件没有答复就不再试。
+const MAX_FAILURES_IN_A_ROW: usize = 3;
 
 /// 不分库类型、候选都能写进素材的字段：作品信息、音频标签和流信息。
 const CANDIDATE_FIELDS: &[&str] = &[
@@ -160,6 +162,81 @@ fn parsers(state: &RepositoryState) -> Result<Vec<(String, String, Vec<String>)>
         .collect())
 }
 
+/// 一个文件的答复：候选、什么也没读到，或者读不出的原因。
+type ParserAnswer = Result<Option<serde_json::Value>, String>;
+
+/// 让一个解析器读一批文件，每个文件都有答复。
+///
+/// 整批没有答复，多半是其中一个文件让插件崩了或超时，逐个重读，找出是哪个，其余的照常有结果。连着几个
+/// 都不行就是插件自己的问题，剩下的不再试，免得每个都等到超时。
+fn ask_parser<'a>(
+    catalog: &PluginCatalog,
+    plugin_id: &str,
+    action: &str,
+    batch: &[&'a ParserEntry],
+) -> Vec<(&'a ParserEntry, ParserAnswer)> {
+    let ask = |entries: &[&'a ParserEntry]| {
+        let payload = serde_json::json!({
+            "entries": entries
+                .iter()
+                .map(|entry| serde_json::json!({
+                    "path": entry.path,
+                    "absolutePath": entry.absolute_path,
+                    "extension": entry.extension,
+                }))
+                .collect::<Vec<_>>(),
+        });
+        let mut response = catalog
+            .call(plugin_id, action, payload)
+            .and_then(|value| serde_json::from_value::<ParserResponse>(value).map_err(json_error))
+            .map_err(|error| format!("{plugin_id}: {error}"))?;
+        let answers = entries.iter().map(|entry| {
+            let answer = match response.errors_by_path.remove(&entry.path) {
+                Some(error) => Err(error),
+                None => Ok(response.candidates_by_path.remove(&entry.path)),
+            };
+            (*entry, answer)
+        });
+        Ok::<_, String>(answers.collect::<Vec<_>>())
+    };
+    isolate_failures(batch, ask)
+}
+
+/// 整批问一次；整批失败时逐个再问，连着失败 [`MAX_FAILURES_IN_A_ROW`] 次就停。
+fn isolate_failures<T: Copy, A>(
+    batch: &[T],
+    ask: impl Fn(&[T]) -> Result<Vec<(T, Result<A, String>)>, String>,
+) -> Vec<(T, Result<A, String>)> {
+    let mut last_error = match ask(batch) {
+        Ok(answers) => return answers,
+        Err(error) => error,
+    };
+    if batch.len() == 1 {
+        return vec![(batch[0], Err(last_error))];
+    }
+    eprintln!("metadata parser batch failed, reading files one by one: {last_error}");
+    let mut failures = 0;
+    let mut answers = Vec::new();
+    for entry in batch {
+        if failures == MAX_FAILURES_IN_A_ROW {
+            answers.push((*entry, Err(last_error.clone())));
+            continue;
+        }
+        match ask(&[*entry]) {
+            Ok(answer) => {
+                failures = 0;
+                answers.extend(answer);
+            }
+            Err(error) => {
+                failures += 1;
+                answers.push((*entry, Err(error.clone())));
+                last_error = error;
+            }
+        }
+    }
+    answers
+}
+
 /// 读：按扩展名把文件分给解析器。没有解析器认得的文件不算失败；在线条目没有本地文件，记进失败。
 pub(super) fn read_candidates(
     state: &RepositoryState,
@@ -205,51 +282,23 @@ pub(super) fn read_candidates(
             .filter(|entry| extensions.contains(&entry.extension))
             .collect::<Vec<_>>();
         for batch in matching.chunks(PARSE_BATCH) {
-            let payload = serde_json::json!({
-                "entries": batch
-                    .iter()
-                    .map(|entry| serde_json::json!({
-                        "path": entry.path,
-                        "absolutePath": entry.absolute_path,
-                        "extension": entry.extension,
-                    }))
-                    .collect::<Vec<_>>(),
-            });
-            let response = catalog
-                .call(&plugin_id, &action, payload)
-                .and_then(|value| {
-                    serde_json::from_value::<ParserResponse>(value).map_err(json_error)
-                });
-            // 一个解析器调不通只算这一批文件的失败，其他解析器的结果照样留着。
-            let mut response = match response {
-                Ok(response) => response,
-                Err(error) => {
-                    eprintln!("metadata parser {plugin_id} failed: {error}");
-                    parsed
-                        .failures
-                        .extend(batch.iter().map(|entry| MetadataBatchFailure {
-                            asset_id: entry.asset_id.clone(),
-                            error: format!("{}: {plugin_id}: {error}", entry.path),
-                        }));
-                    continue;
-                }
-            };
-            for entry in batch {
-                if let Some(candidate) = response.candidates_by_path.remove(&entry.path) {
-                    found
+            for (entry, answer) in ask_parser(&catalog, &plugin_id, &action, batch) {
+                match answer {
+                    Ok(Some(candidate)) => found
                         .entry(entry.asset_id.clone())
                         .or_default()
-                        .push(candidate);
-                }
-                if let Some(error) = response.errors_by_path.remove(&entry.path) {
-                    eprintln!(
-                        "metadata parser {plugin_id} failed for {}: {error}",
-                        entry.path
-                    );
-                    parsed.failures.push(MetadataBatchFailure {
-                        asset_id: entry.asset_id.clone(),
-                        error: format!("{}: {error}", entry.path),
-                    });
+                        .push(candidate),
+                    Ok(None) => {}
+                    Err(error) => {
+                        eprintln!(
+                            "metadata parser {plugin_id} failed for {}: {error}",
+                            entry.path
+                        );
+                        parsed.failures.push(MetadataBatchFailure {
+                            asset_id: entry.asset_id.clone(),
+                            error: format!("{}: {error}", entry.path),
+                        });
+                    }
                 }
             }
         }
@@ -434,5 +483,31 @@ mod tests {
         assert!(fields.allows("artist"), "通用字段不用声明");
         assert!(!fields.allows("rating") && !fields.allows("comment"));
         assert!(!fields.allows("isbn"));
+    }
+
+    /// 一个文件让整批失败时，只有它自己算失败；怎么问都不行时，试过几个就停。
+    #[test]
+    fn a_crashing_file_is_isolated_and_a_broken_parser_is_given_up() {
+        let calls = std::cell::Cell::new(0);
+        let ask = |bad: std::ops::Range<i32>| {
+            let calls = &calls;
+            move |entries: &[i32]| {
+                calls.set(calls.get() + 1);
+                if entries.iter().any(|entry| bad.contains(entry)) {
+                    return Err("崩了".to_string());
+                }
+                Ok(entries.iter().map(|entry| (*entry, Ok(()))).collect())
+            }
+        };
+        let batch = (0..10).collect::<Vec<_>>();
+        let failed = |answers: Vec<(i32, Result<(), String>)>| {
+            assert_eq!(answers.len(), 10);
+            let failed = answers.into_iter().filter(|(_, answer)| answer.is_err());
+            failed.map(|(entry, _)| entry).collect::<Vec<_>>()
+        };
+        assert_eq!(failed(isolate_failures(&batch, ask(4..5))), [4]);
+        calls.set(0);
+        assert_eq!(failed(isolate_failures(&batch, ask(0..10))), batch);
+        assert_eq!(calls.get(), 1 + MAX_FAILURES_IN_A_ROW);
     }
 }

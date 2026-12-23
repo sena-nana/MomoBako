@@ -1,7 +1,7 @@
 //! 元数据解析器共用的批处理：`metadata.candidates.batch` 的输入输出和逐个文件的错误隔离。
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     panic::{catch_unwind, AssertUnwindSafe},
     path::Path,
 };
@@ -64,10 +64,9 @@ pub fn candidates_batch(
     Ok(json!({ "candidatesByPath": candidates, "errorsByPath": errors }))
 }
 
-/// 写一个文字字段：去掉首尾的 NUL，连续的空白和换行并成一个空格，空的不写。
+/// 写一个文字字段：去掉首尾的空白和 NUL，中间的照原样，空的不写。
 pub fn put_text(fields: &mut Map<String, Value>, key: &str, value: &str) {
-    let words = value.trim_matches('\0').split_whitespace();
-    let value = words.collect::<Vec<_>>().join(" ");
+    let value = value.trim_matches(|c: char| c == '\0' || c.is_whitespace());
     if !value.is_empty() {
         fields.insert(key.to_string(), json!(value));
     }
@@ -80,18 +79,21 @@ pub fn put_number(fields: &mut Map<String, Value>, key: &str, value: Option<u64>
     }
 }
 
-/// 写一个文字列表字段，去掉重复的，空列表不写。
+/// 一个列表字段最多留这么多项。正常文件远到不了，防的是有意造出来的文件。
+const MAX_LIST: usize = 64;
+
+/// 写一个文字列表字段，去掉重复的，只留前 [`MAX_LIST`] 项，空列表不写。
 pub fn put_list(
     fields: &mut Map<String, Value>,
     key: &str,
     values: impl IntoIterator<Item = String>,
 ) {
-    let mut list = Vec::<String>::new();
-    for value in values {
-        if !value.is_empty() && !list.contains(&value) {
-            list.push(value);
-        }
-    }
+    let mut seen = HashSet::new();
+    let list = values
+        .into_iter()
+        .filter(|value| !value.is_empty() && seen.insert(value.clone()))
+        .take(MAX_LIST)
+        .collect::<Vec<_>>();
     if !list.is_empty() {
         fields.insert(key.to_string(), json!(list));
     }
@@ -124,7 +126,7 @@ mod tests {
         let answer = candidates_batch(request, "测试", |path| match path.to_str() {
             Some("good") => {
                 let mut fields = Map::new();
-                put_text(&mut fields, "title", " 第一\n 行\0");
+                put_text(&mut fields, "title", " 第一　行\0 ");
                 put_text(&mut fields, "blank", "  ");
                 put_number(&mut fields, "zero", Some(0));
                 put_list(&mut fields, "list", ["a", "", "a"].map(String::from));
@@ -139,7 +141,7 @@ mod tests {
             answer["candidatesByPath"],
             json!({ "good": {
                 "source": "测试", "confidence": "文件内",
-                "fields": { "title": "第一 行", "list": ["a"] }
+                "fields": { "title": "第一　行", "list": ["a"] }
             } })
         );
         assert_eq!(answer["errorsByPath"]["bad"], "坏文件");

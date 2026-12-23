@@ -3,7 +3,7 @@
 
 use std::io::{self, Read, Seek, SeekFrom};
 
-use super::{language, VideoInfo, MAX_HEADER_BYTES};
+use super::{language, VideoInfo, MAX_HEADER_BYTES, MAX_TOP_LEVEL};
 
 const EBML: u32 = 0x1A45_DFA3;
 const DOC_TYPE: u32 = 0x4282;
@@ -36,7 +36,12 @@ pub(super) fn read<R: Read + Seek>(reader: &mut R) -> io::Result<VideoInfo> {
         ..Default::default()
     };
     let (mut has_info, mut has_tracks) = (false, false);
+    let mut seen = 0;
     while !(has_info && has_tracks) && reader.stream_position()? < end {
+        seen += 1;
+        if seen > MAX_TOP_LEVEL {
+            break;
+        }
         let head = match read_head(reader) {
             Ok(head) => head,
             // 尾巴不完整的文件，前面读到的照样算。

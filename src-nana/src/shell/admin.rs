@@ -53,7 +53,7 @@ pub(crate) use reduce::{
     clear_logs, config_loaded, follow_repository, logs_loaded, open_panel, open_settings_page,
     reduce, set_theme, settings_loaded, settings_saved, settle_directory_open,
 };
-pub(crate) use settings_state::{SettingsSignals, SettingsView};
+pub(crate) use settings_state::{SettingsSignals, SettingsView, human_bytes};
 pub(crate) use settings_view::settings_page;
 pub(crate) use source_provision::SourceAuthState;
 pub use source_provision::SourceStep;

@@ -31,6 +31,9 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
                 format!("{minutes}:{seconds:02}")
             };
         }
+        ("totalExpandedSize", Some(bytes)) if bytes >= 0.0 => {
+            return super::admin::human_bytes(bytes as u64);
+        }
         ("bitrate", Some(rate)) => return format!("{rate} kbps"),
         ("sampleRate", Some(rate)) => return format!("{} kHz", rate / 1000.0),
         _ => {}
