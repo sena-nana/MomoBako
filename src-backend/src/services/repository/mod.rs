@@ -103,6 +103,7 @@ use self::plugin::{
 };
 #[cfg(test)]
 use self::plugin::{is_repository_backend_plugin, parse_plugin_manifest};
+pub use self::plugin::{PLUGIN_UI_CALL_TIMEOUT, PLUGIN_UI_REQUEST_LIMIT};
 use self::plugin_runtime::*;
 #[cfg(test)]
 pub(crate) use self::plugin_runtime::{

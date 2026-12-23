@@ -1,6 +1,8 @@
 //! RepositoryState service facade methods grouped away from the module map.
 
 use super::*;
+use crate::services::mutsuki_host::PluginUiCancellation;
+use crate::services::plugin_error::PluginCallError;
 
 mod files;
 mod registry;
@@ -176,6 +178,15 @@ impl RepositoryState {
 
     pub fn call_plugin(&self, request: PluginCallRequest) -> Result<PluginCallResult, String> {
         plugin::call_plugin(self, request)
+    }
+
+    /// 发一次插件界面调用，阻塞到有结果、超时或取消为止。
+    pub fn call_plugin_ui(
+        &self,
+        request: PluginUiCallRequest,
+        cancellation: &PluginUiCancellation,
+    ) -> Result<PluginUiCallResponse, PluginCallError> {
+        plugin::call_plugin_ui(self, request, cancellation)
     }
 
     pub fn get_plugin_data_directory(

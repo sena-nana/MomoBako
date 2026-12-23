@@ -1,10 +1,13 @@
 //! Plugin orchestration.
 
+use crate::services::mutsuki_host::PluginUiCancellation;
+use crate::services::plugin_error::PluginCallError;
 use crate::services::repository::{
     ApiDesignSnapshot, PlaylistPlayerContribution, PluginCallRequest, PluginCallResult,
     PluginConfigDeleteRequest, PluginConfigSetRequest, PluginConfigSnapshot,
     PluginDataDirectoryResponse, PluginEnabledRequest, PluginHookExecutionListRequest,
     PluginHookExecutionListResponse, PluginInstallRequest, PluginManifest, PluginMutationResponse,
+    PluginUiCallRequest, PluginUiCallResponse,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -20,6 +23,18 @@ impl PluginService {
 
     pub fn call_plugin(&self, request: PluginCallRequest) -> Result<PluginCallResult, String> {
         self.runtime.read(move |state| state.call_plugin(request))
+    }
+
+    /// 发一次插件界面调用（`ui.data` 或 `ui.event`），阻塞到有结果、超时或取消为止，要在后台线程里调。
+    /// 界面离开或换了素材时对 `cancellation` 的克隆调 `cancel`。
+    pub fn call_plugin_ui(
+        &self,
+        request: PluginUiCallRequest,
+        cancellation: &PluginUiCancellation,
+    ) -> Result<PluginUiCallResponse, PluginCallError> {
+        self.runtime
+            .repository_state
+            .call_plugin_ui(request, cancellation)
     }
 
     pub fn get_plugin_data_directory(

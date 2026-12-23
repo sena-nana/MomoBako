@@ -1,0 +1,446 @@
+//! 从安装包到子进程的整条路径：界面调用的入口检查、权限拦截和进程重启。
+
+use std::io::Write;
+
+use serde_json::json;
+
+use super::*;
+use crate::services::plugin_error::*;
+use crate::services::repository::test_support::{
+    create_repository_without_initial_sync, create_test_state, insert_asset_metadata_number,
+    install_library_kind_plugin, test_asset_id,
+};
+use crate::services::repository::{
+    runtime_plugins_dir, PluginCallRequest, PluginInstallRequest, PluginUiCallKind,
+    PluginUiCallRequest, PluginUiCallResponse, PluginUiEvent, SyncRequest, PLUGIN_UI_REQUEST_LIMIT,
+};
+use crate::services::runtime::external_api::build_external_connection_status;
+use crate::services::runtime::watcher::RepositoryWatcher;
+
+const PLUGIN_ID: &str = "user.ui-sample";
+
+struct Fixture {
+    runtime: RepositoryRuntime,
+    host: Arc<MomoPluginRuntime>,
+    root: PathBuf,
+    repo_id: String,
+}
+
+impl Fixture {
+    /// 建一个有 `clip.mkv` 的资源库，按正常安装流程装上假插件，再给当前线程装宿主。
+    fn new(label: &str, permissions: &[&str], handler: Value) -> Self {
+        let (state, root, repo_root, _) = create_test_state(label);
+        fs::write(repo_root.join("clip.mkv"), "clip").unwrap();
+        fs::write(repo_root.join("gone.mkv"), "gone").unwrap();
+        let repo_id = create_repository_without_initial_sync(&state, &repo_root);
+        install_library_kind_plugin(
+            &state,
+            "momobako.library.sample",
+            json!({ "id": "sample", "match": [{ "extensions": ["mkv"] }],
+                "fields": ["episodeNumber", "sessionToken"] }),
+        );
+        let sync = || {
+            state
+                .sync_repository(SyncRequest {
+                    repo_id: repo_id.clone(),
+                })
+                .unwrap()
+        };
+        sync();
+        fs::remove_file(repo_root.join("gone.mkv")).unwrap();
+        sync();
+        for key in ["episodeNumber", "sessionToken", "undeclared"] {
+            insert_asset_metadata_number(&state, &repo_id, "clip.mkv", key, "7");
+        }
+        let manifest = manifest(permissions, handler);
+        let package = root.join("sample.momoplug");
+        write_package(&package, &manifest);
+        state
+            .install_plugin_from_archive(PluginInstallRequest {
+                package_path: package.to_string_lossy().to_string(),
+            })
+            .unwrap();
+        let repository_state = Arc::new(state);
+        let write_lock = Arc::default();
+        let runtime = RepositoryRuntime {
+            watcher_handle: RepositoryWatcher::start(
+                repository_state.clone(),
+                Arc::clone(&write_lock),
+            )
+            .unwrap(),
+            repository_state,
+            write_lock,
+            external_connection: build_external_connection_status(
+                &root.join("state"),
+                "127.0.0.1:0",
+                "test-token",
+                "0",
+            ),
+        };
+        let tasks = Arc::new(MomoTaskRuntime::new(runtime.clone()));
+        let host = Arc::new(MomoPluginRuntime::new(runtime.clone(), tasks));
+        host.reload().expect("sample plugin should load");
+        TEST_HOST.with(|slot| *slot.borrow_mut() = Some(host.clone()));
+        Self {
+            runtime,
+            host,
+            root,
+            repo_id,
+        }
+    }
+
+    fn data(&self, state: Value) -> PluginUiCallRequest {
+        PluginUiCallRequest {
+            plugin_id: PLUGIN_ID.to_string(),
+            kind: PluginUiCallKind::Data,
+            repo_id: self.repo_id.clone(),
+            ui_id: "sample-view".to_string(),
+            instance_id: "i1".to_string(),
+            request_id: "r1".to_string(),
+            asset_id: None,
+            query: None,
+            state,
+            event: None,
+        }
+    }
+
+    fn asset(&self, path: &str) -> String {
+        test_asset_id(&self.repo_id, path)
+    }
+
+    fn send(&self, request: PluginUiCallRequest) -> Result<PluginUiCallResponse, PluginCallError> {
+        crate::app::plugin::PluginService::new(self.runtime.clone())
+            .call_plugin_ui(request, &PluginUiCancellation::new())
+    }
+
+    fn refused(&self, request: PluginUiCallRequest) -> String {
+        self.send(request)
+            .expect_err("request should be refused")
+            .code
+    }
+
+    /// 假插件把 `output` 当响应交回，单引号代替双引号。
+    fn reply(&self, output: &str) -> PluginUiCallRequest {
+        self.data(json!({ "mode": "output", "output": output }))
+    }
+
+    fn call(&self, method: &str, payload: Value) -> Result<Value, String> {
+        self.runtime
+            .repository_state
+            .call_plugin(PluginCallRequest {
+                plugin_id: PLUGIN_ID.to_string(),
+                method: method.to_string(),
+                repository_id: None,
+                payload,
+            })
+            .map(|result| result.payload)
+    }
+
+    /// 改写已安装的包并重载。`install` 为假时放到插件目录根下，当没校验过的旧包。
+    fn replace_plugin(&self, manifest: &Value, folder: &str) {
+        let plugins = runtime_plugins_dir(&self.root.join("state"));
+        for entry in fs::read_dir(plugins.join("user")).unwrap() {
+            fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        let folder = plugins.join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        write_package(&folder.join("replaced.momoplug"), manifest);
+        self.host.reload().unwrap();
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        TEST_HOST.with(|slot| slot.borrow_mut().take());
+        if let Ok(slots) = self
+            .host
+            .slots
+            .write()
+            .map(|mut slots| std::mem::take(&mut *slots))
+        {
+            drain_slots(slots);
+        }
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn both_handlers() -> Value {
+    json!({ "data": { "action": "ui.data" }, "event": { "action": "ui.event" } })
+}
+
+fn manifest(permissions: &[&str], handler: Value) -> Value {
+    json!({
+        "pluginId": PLUGIN_ID, "name": "UI Sample", "version": "0.1.0", "kind": "service",
+        "description": "", "capabilities": [], "enabled": true, "sdk": "backend",
+        "runtime": "process", "entry": { "backend": { "executable": "runner" } },
+        "source": "user", "status": "ready", "compat": { "sdkVersion": "1" },
+        "permissions": permissions, "contributes": { "uiHandler": handler },
+        // 插件自己写的来源和信任级别不能算数。
+        "provenance": "bundled", "trustLevel": "trusted"
+    })
+}
+
+/// 写一个合法的 v2 进程插件包，两份清单里的运行文件都是编好的假插件。
+fn write_package(path: &Path, manifest: &Value) {
+    let runner = fs::read(test_plugin::executable()).unwrap();
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(&runner)));
+    let source = include_str!("../../../../External/Plugins/service-archive-preview/plugin.toml");
+    let guest = plugin_permissions::tests::single_line_tables(source)
+        .replace("momobako.service.archive-preview", PLUGIN_ID)
+        .replace("momobako_service_archive_preview_runner.exe", "runner")
+        .replace("sha256:build", &digest);
+    let envelope = json!({
+        "formatVersion": 2, "pluginId": PLUGIN_ID, "version": "0.1.0",
+        "targetTriple": env!("MOMO_TARGET_TRIPLE"), "deployment": "process",
+        "productManifest": "manifest.json", "runtimeManifest": "plugin.toml",
+        "artifacts": [
+            { "role": "runner", "path": "runner", "sha256": digest, "executable": true }
+        ]
+    });
+    let mut archive = zip::ZipWriter::new(File::create(path).unwrap());
+    for (name, bytes) in [
+        ("manifest.json", manifest.to_string().into_bytes()),
+        ("momobako.package.json", envelope.to_string().into_bytes()),
+        ("plugin.toml", guest.into_bytes()),
+        ("runner", runner),
+    ] {
+        archive
+            .start_file(
+                format!("sample/{name}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        archive.write_all(&bytes).unwrap();
+    }
+    archive.finish().unwrap();
+}
+
+#[test]
+fn a_verified_user_plugin_receives_only_the_contract_fields() {
+    let fixture = Fixture::new("ui-call-contract", &["readMetadata"], both_handlers());
+    let mut request = fixture.data(json!({ "tab": "all" }));
+    request.asset_id = Some(fixture.asset("clip.mkv"));
+    request.query = Some(json!({ "page": 2 }));
+    let response = fixture.send(request).unwrap();
+    assert_eq!(
+        (response.instance_id.as_str(), response.request_id.as_str()),
+        ("i1", "r1")
+    );
+    let sent = response.data.unwrap()["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let sent: Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent["method"], "ui.data");
+    let payload = sent["payload"].as_object().unwrap();
+    let mut keys = payload.keys().map(String::as_str).collect::<Vec<_>>();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "asset",
+            "instanceId",
+            "query",
+            "repoId",
+            "requestId",
+            "state",
+            "uiId"
+        ]
+    );
+    let asset = payload["asset"].as_object().unwrap();
+    assert_eq!(asset["name"], "clip.mkv");
+    assert_eq!(asset["kind"], "sample");
+    assert_eq!(
+        asset["fields"],
+        json!({ "episodeNumber": 7 }),
+        "未声明和凭据字段不给"
+    );
+    assert!(!asset.contains_key("localAbsolutePath") && !asset.contains_key("sourcePayload"));
+
+    let mut event = fixture.data(json!({}));
+    event.kind = PluginUiCallKind::Event;
+    event.event = Some(PluginUiEvent {
+        name: "vote".into(),
+        args: json!([1]),
+    });
+    let sent = fixture.send(event).unwrap().data.unwrap()["request"].to_string();
+    assert!(sent.contains("ui.event") && sent.contains("vote"));
+}
+
+#[test]
+fn malformed_or_sensitive_requests_never_reach_the_plugin() {
+    let fixture = Fixture::new("ui-call-refuse", &["readMetadata"], both_handlers());
+    let event = |name: &str, args: Value| {
+        let mut request = fixture.data(json!({}));
+        request.kind = PluginUiCallKind::Event;
+        request.event = Some(PluginUiEvent {
+            name: name.into(),
+            args,
+        });
+        request
+    };
+    let mut invalid = vec![
+        fixture.data(json!({ "config": {} })),
+        fixture.data(json!({ "form": [{ "accountCookie": "x" }] })),
+        fixture.data(json!({ "text": "x".repeat(PLUGIN_UI_REQUEST_LIMIT) })),
+        event("open", json!({})),
+        event("save", json!({ "accessToken": "x" })),
+    ];
+    let mut with_query = fixture.data(json!({}));
+    with_query.query = Some(json!({ "repoRoot": "/" }));
+    invalid.push(with_query);
+    let mut missing_event = event("save", json!({}));
+    missing_event.event = None;
+    invalid.push(missing_event);
+    let mut data_with_event = event("save", json!({}));
+    data_with_event.kind = PluginUiCallKind::Data;
+    invalid.push(data_with_event);
+    let mut blank = fixture.data(json!({}));
+    blank.request_id = " ".into();
+    invalid.push(blank);
+    let mut unknown_repo = fixture.data(json!({}));
+    unknown_repo.repo_id = "other".into();
+    invalid.push(unknown_repo);
+    for request in invalid {
+        assert_eq!(
+            fixture.refused(request.clone()),
+            UI_INVALID_REQUEST,
+            "{request:?}"
+        );
+    }
+    let raw = json!({
+        "pluginId": PLUGIN_ID, "kind": "data", "repoId": "r", "uiId": "u", "instanceId": "i",
+        "requestId": "q", "repositoryId": "r"
+    });
+    assert!(serde_json::from_value::<PluginUiCallRequest>(raw).is_err());
+
+    for asset in ["no-such-asset".to_string(), fixture.asset("gone.mkv")] {
+        let mut request = fixture.data(json!({}));
+        request.asset_id = Some(asset);
+        assert_eq!(fixture.refused(request), UI_ASSET_NOT_FOUND);
+    }
+    let error = fixture.call("momobako.ui.data", json!({})).unwrap_err();
+    assert!(
+        error.contains(UI_INVALID_REQUEST),
+        "普通调用不能绕过界面通道：{error}"
+    );
+}
+
+#[test]
+fn permissions_gate_assets_actions_and_plain_calls() {
+    let fixture = Fixture::new("ui-call-permission", &["suggestMove"], both_handlers());
+    let mut request = fixture.data(json!({}));
+    request.asset_id = Some(fixture.asset("clip.mkv"));
+    assert_eq!(fixture.refused(request), PERMISSION_DENIED);
+    fixture.send(fixture.data(json!({}))).unwrap();
+
+    let action = |kind: &str, asset: &str| {
+        fixture.reply(&format!(
+            "{{'actions':[{{'kind':'{kind}','assetId':'{asset}'}}]}}"
+        ))
+    };
+    let clip = fixture.asset("clip.mkv");
+    let accepted = fixture.send(action("entry.move", &clip)).unwrap();
+    assert_eq!(accepted.actions[0].asset_id, clip);
+    assert_eq!(
+        fixture.refused(action("metadata.update", &clip)),
+        PERMISSION_DENIED
+    );
+    assert_eq!(
+        fixture.refused(action("entry.move", "elsewhere")),
+        UI_ASSET_NOT_FOUND
+    );
+    assert_eq!(
+        fixture.refused(action("entry.delete", &clip)),
+        UI_INVALID_RESPONSE
+    );
+
+    let log = test_plugin::call_log("denied");
+    let error = fixture
+        .call(
+            "filesystem.deleteEntry",
+            json!({ "log": log, "tag": "denied" }),
+        )
+        .unwrap_err();
+    assert!(
+        error.contains(PERMISSION_DENIED) && error.contains("filesystem:write"),
+        "{error}"
+    );
+    assert!(
+        test_plugin::logged(&log).is_empty(),
+        "被拒绝的调用不能发给插件"
+    );
+    fixture.call("service.ping", json!({})).unwrap();
+}
+
+#[test]
+fn stale_or_broken_responses_are_dropped() {
+    let fixture = Fixture::new("ui-call-response", &[], both_handlers());
+    let stale = fixture.reply("{'requestId':'r0','data':1}");
+    assert_eq!(fixture.refused(stale), UI_STALE_RESPONSE);
+    let current = fixture.reply("{'requestId':'r1','error':{'code':'x.y','message':'没有数据'}}");
+    let error = fixture.send(current).unwrap().error.unwrap();
+    assert_eq!(
+        (error.code.as_str(), error.message.as_str()),
+        ("x.y", "没有数据")
+    );
+    assert_eq!(fixture.refused(fixture.reply("[1]")), UI_INVALID_RESPONSE);
+    let failed = fixture
+        .send(fixture.data(json!({ "mode": "fail" })))
+        .unwrap_err();
+    assert_eq!(
+        failed,
+        PluginCallError::new(PLUGIN_CALL_FAILED, "插件自己的原因")
+    );
+    let big = fixture.data(json!({ "mode": "big", "bytes": PLUGIN_UI_RESPONSE_LIMIT + 100 }));
+    assert_eq!(fixture.refused(big), RESPONSE_TOO_LARGE);
+}
+
+#[test]
+fn only_declared_handlers_of_verified_packages_are_open() {
+    let fixture = Fixture::new(
+        "ui-call-trust",
+        &[],
+        json!({ "data": { "action": "ui.data" }, "event": { "action": "other" } }),
+    );
+    fixture.send(fixture.data(json!({}))).unwrap();
+    let mut event = fixture.data(json!({}));
+    event.kind = PluginUiCallKind::Event;
+    event.event = Some(PluginUiEvent {
+        name: "vote".into(),
+        args: Value::Null,
+    });
+    assert_eq!(fixture.refused(event), UI_UNSUPPORTED);
+    let mut manifest_only = fixture.data(json!({}));
+    manifest_only.plugin_id = "momobako.library.sample".into();
+    assert_eq!(fixture.refused(manifest_only), UI_UNSUPPORTED);
+
+    // 清单里自称官方，但放在没有包校验的位置。
+    fixture.replace_plugin(&manifest(&[], both_handlers()), "");
+    assert_eq!(fixture.refused(fixture.data(json!({}))), UI_UNTRUSTED);
+}
+
+/// 界面调用走默认的 3 秒时限；卡住期间普通调用照常，进程崩溃后普通调用自动恢复。
+#[test]
+fn slow_ui_calls_and_crashes_leave_plain_calls_working() {
+    let fixture = Fixture::new("ui-call-isolation", &[], both_handlers());
+    let main = test_plugin::pid(&fixture.call("service.ping", json!({})).unwrap());
+    let ui = test_plugin::pid(&json!({
+        "data": fixture.send(fixture.data(json!({}))).unwrap().data
+    }));
+    assert_ne!(main, ui, "界面调用用单独的进程");
+    let started = Instant::now();
+    let slow = fixture.data(json!({ "mode": "sleep", "ms": 5000 }));
+    assert_eq!(fixture.refused(slow), UI_TIMEOUT);
+    assert!(started.elapsed() < Duration::from_millis(4500));
+    let after = test_plugin::pid(&fixture.call("service.ping", json!({})).unwrap());
+    assert_eq!(after, main);
+    fixture.send(fixture.data(json!({}))).unwrap();
+
+    let error = fixture
+        .call("service.run", json!({ "mode": "exit" }))
+        .unwrap_err();
+    assert!(error.contains(PROCESS_EXITED), "{error}");
+    let restarted = test_plugin::pid(&fixture.call("service.ping", json!({})).unwrap());
+    assert_ne!(restarted, main);
+}

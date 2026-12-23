@@ -8,6 +8,8 @@ mod process;
 mod restart;
 #[cfg(test)]
 mod test_plugin;
+#[cfg(test)]
+mod ui_call_tests;
 mod ui_lane;
 
 use std::collections::BTreeMap;
