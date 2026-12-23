@@ -56,7 +56,7 @@
 | 「Vue 模块」运行时 | 界面早已不是 Vue，标签还留着 | 已改：后端本来就拒收这种清单，界面的标签也删了，换成漏掉的「独立进程」 |
 | Vue 对照文档 | `nana-vue-parity.md` 和 `nana-logic-matrix.md` 以已删除的界面为基准，维护成本高 | 已改：两份移进 `docs/archive/`，仍有效的收进[行为和外观约定](./nana-behavior.md) |
 
-只有清单的插件：云盘、WebDAV、向量索引、元数据生成、联网搜索、Bangumi、MusicBrainz、TMDB。检查时还有压缩包、电子书、字体、图片、视频五个解析器，后来都实现了。
+只有清单的插件：云盘、WebDAV、向量索引、元数据生成、联网搜索、Bangumi、TMDB。检查时还有 MusicBrainz 和压缩包、电子书、字体、图片、视频五个解析器，后来都实现了。
 
 ## 界面交互
 
