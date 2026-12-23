@@ -245,6 +245,17 @@ pub struct PluginConfigDeleteRequest {
     pub key: String,
 }
 
+/// 一次改几个设置：`set` 里的写入，`remove` 里的恢复默认。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginConfigUpdateRequest {
+    pub plugin_id: String,
+    #[serde(default)]
+    pub set: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub remove: Vec<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BinaryFileWriteRequest {

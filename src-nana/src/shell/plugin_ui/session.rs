@@ -75,15 +75,39 @@ impl Notice {
     }
 }
 
-/// 模板发来的一个事件，和发它的界面。
-#[derive(Clone, Debug)]
-pub struct UiEvent {
+/// 哪个界面：会话按编号认；详情里的块没有会话，按模板和素材认。
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::shell) struct Target {
     /// 界面的指纹。
     pub(super) ui: u64,
-    /// 会话编号；详情里的块没有会话。
     pub(super) instance: Option<u64>,
     /// 详情里的块对着的素材。
     pub(super) asset_id: Option<String>,
+}
+
+impl Target {
+    pub(super) fn session(ui: u64, instance: u64) -> Self {
+        Self {
+            ui,
+            instance: Some(instance),
+            asset_id: None,
+        }
+    }
+
+    /// 详情里的块。
+    pub(in crate::shell) fn block(ui: u64, asset_id: Option<String>) -> Self {
+        Self {
+            ui,
+            instance: None,
+            asset_id,
+        }
+    }
+}
+
+/// 模板发来的一个事件，和发它的界面。
+#[derive(Clone, Debug)]
+pub struct UiEvent {
+    pub(super) target: Target,
     pub(super) name: String,
     pub(super) args: Vec<Value>,
     pub(super) state: Arc<Value>,
@@ -92,8 +116,7 @@ pub struct UiEvent {
 /// 一次调用是谁发的，响应回来时按它认。
 #[derive(Clone, Debug)]
 pub struct UiCall {
-    pub(super) ui: u64,
-    pub(super) instance: Option<u64>,
+    pub(super) target: Target,
     pub(super) request: u64,
     pub(super) kind: PluginUiCallKind,
     pub(super) repo_id: String,
@@ -147,12 +170,15 @@ struct Identity {
 struct Session {
     instance: u64,
     identity: Identity,
+    repo_id: Option<String>,
     ui: Arc<LoadedUi>,
     /// 素材内容和配置的指纹，变了重新取数据。
     revision: u64,
     /// 宿主给的 `asset` 或 `config`。
     given: Arc<Value>,
     data: Value,
+    /// `data` 是哪个请求带回的。更早发出的请求后到时不能盖掉它。
+    data_from: u64,
     /// 交给模板的整份数据。
     shown: Arc<Value>,
     local: LocalState,
@@ -167,9 +193,17 @@ struct Wanted {
     place: UiPlace,
     ui: Arc<LoadedUi>,
     identity: Identity,
+    repo_id: Option<String>,
     revision: u64,
     given: Arc<Value>,
     state: Arc<Value>,
+}
+
+/// 详情里一块还没回来的事件，不再显示时一起取消。
+#[derive(Clone, Debug, Default)]
+struct BlockCalls {
+    events: PluginUiCancellation,
+    pending: usize,
 }
 
 /// 全部开着的插件界面。
@@ -178,8 +212,10 @@ pub(crate) struct UiSessions {
     open: BTreeMap<UiPlace, Session>,
     /// 会话和请求共用的编号。
     seq: u64,
-    /// 界面的指纹 → 它上方的说明。
-    notices: BTreeMap<u64, Notice>,
+    /// 详情里还有事件没回来的块。
+    blocks: BTreeMap<Target, BlockCalls>,
+    /// 界面上方的说明。
+    notices: BTreeMap<Target, Notice>,
     pub(super) actions: actions::ActionsState,
     effects: Vec<UiEffect>,
 }
@@ -193,20 +229,20 @@ impl UiSessions {
         self.effects.push(effect);
     }
 
-    pub(super) fn note(&mut self, ui: u64, notice: Option<Notice>) {
+    pub(super) fn note(&mut self, target: &Target, notice: Option<Notice>) {
         match notice {
             Some(notice) => {
-                self.notices.insert(ui, notice);
+                self.notices.insert(target.clone(), notice);
             }
             None => {
-                self.notices.remove(&ui);
+                self.notices.remove(target);
             }
         }
     }
 
     /// 这个界面上方的说明。
-    pub(in crate::shell) fn notice(&self, ui: u64) -> Option<&Notice> {
-        self.notices.get(&ui)
+    pub(in crate::shell) fn notice(&self, target: &Target) -> Option<&Notice> {
+        self.notices.get(target)
     }
 
     /// 这里开着的界面。
@@ -217,7 +253,7 @@ impl UiSessions {
             data: session.shown.clone(),
             local: session.local.clone(),
             waiting: session.loading.is_some() && session.data.is_null(),
-            notice: self.notice(session.ui.stamp).cloned(),
+            notice: self.notice(&session.target()).cloned(),
         })
     }
 
@@ -234,6 +270,10 @@ impl UiSessions {
 }
 
 impl Session {
+    fn target(&self) -> Target {
+        Target::session(self.ui.stamp, self.instance)
+    }
+
     /// 给出去的取数据请求作废。
     fn stop_loading(&mut self) {
         if let Some((_, cancellation)) = self.loading.take() {
@@ -258,6 +298,7 @@ impl Session {
 /// 归约以后：开该开的、关不该开的，内容变了的重新取数据。
 pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
     actions::settle(model);
+    settle_blocks(model);
     if !model.admin.plugin_uis.has_surfaces() && model.plugin_ui.open.is_empty() {
         return;
     }
@@ -279,6 +320,7 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
                     session.given = wanted.given;
                     session.compose();
                 }
+                session.repo_id = wanted.repo_id;
                 if session.revision != wanted.revision {
                     session.revision = wanted.revision;
                     stale.push(session.instance);
@@ -286,14 +328,15 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
                 session
             }
             None => {
-                sessions.notices.remove(&wanted.ui.stamp);
                 let mut session = Session {
                     instance: sessions.next(),
                     identity: wanted.identity,
+                    repo_id: wanted.repo_id,
                     ui: wanted.ui,
                     revision: wanted.revision,
                     given: wanted.given,
                     data: Value::Null,
+                    data_from: 0,
                     shown: Arc::new(Value::Null),
                     local: LocalState::new(wanted.state),
                     loading: None,
@@ -306,10 +349,34 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
         };
         sessions.open.insert(wanted.place, session);
     }
-    previous.into_values().for_each(Session::close);
+    for session in previous.into_values() {
+        sessions.notices.remove(&session.target());
+        session.close();
+    }
     for instance in stale {
         fetch(model, instance);
     }
+}
+
+/// 详情里的块换了素材、换了模板或收起以后：没回来的事件取消，说明清掉。
+fn settle_blocks(model: &mut ShellViewModel) {
+    let sessions = &model.plugin_ui;
+    let noted = |target: &Target| target.instance.is_none();
+    if sessions.blocks.is_empty() && !sessions.notices.keys().any(noted) {
+        return;
+    }
+    let shown = crate::shell::files_view::plugin_blocks(model);
+    let sessions = &mut model.plugin_ui;
+    sessions
+        .notices
+        .retain(|target, _| target.instance.is_some() || shown.contains(target));
+    sessions.blocks.retain(|target, calls| {
+        let kept = shown.contains(target);
+        if !kept {
+            calls.events.cancel();
+        }
+        kept
+    });
 }
 
 /// 按 ViewModel 算出现在该开哪几个界面。
@@ -334,7 +401,13 @@ fn wanted(model: &ShellViewModel) -> Vec<Wanted> {
                 repo_id: repo_id.clone(),
                 asset_id: row.asset_id.clone(),
             },
-            revision: revision(&(&row.metadata, &row.tags, &row.path, config(&ui.plugin_id))),
+            repo_id: repo_id.clone(),
+            revision: revision(&(
+                content(&row.metadata),
+                &row.tags,
+                &row.path,
+                config(&ui.plugin_id),
+            )),
             given: uis.asset(&ui, row, overlay),
             state: ui.state.clone(),
             ui,
@@ -352,6 +425,7 @@ fn wanted(model: &ShellViewModel) -> Vec<Wanted> {
                 repo_id: repo_id.clone(),
                 asset_id: None,
             },
+            repo_id: repo_id.clone(),
             revision: revision(&config(&ui.plugin_id)),
             given: Arc::new(json!({})),
             state: ui.state.clone(),
@@ -371,12 +445,14 @@ fn wanted(model: &ShellViewModel) -> Vec<Wanted> {
         let config = admin::settings_values(model, &ui.plugin_id);
         wanted.push(Wanted {
             place: UiPlace::Settings,
+            // 设置不分资源库：换了资源库只重新取数据，填到一半的草稿留着。
             identity: Identity {
                 ui: ui.stamp,
-                repo_id: repo_id.clone(),
+                repo_id: None,
                 asset_id: None,
             },
-            revision: revision(&config),
+            repo_id: repo_id.clone(),
+            revision: revision(&(&config, repo_id)),
             state: draft_of(&ui.state, &config),
             given: Arc::new(json!({ "config": config })),
             ui: ui.clone(),
@@ -400,6 +476,14 @@ fn previewed(model: &ShellViewModel) -> Option<(&FileRow, Arc<LoadedUi>)> {
     let uis = &model.admin.plugin_uis;
     let ui = uis.preview(row.asset_kind.as_deref(), &model.player.preferences)?;
     Some((row, ui.clone()))
+}
+
+/// 素材的内容，不含播放进度：播放时进度隔几秒就存一次，不为它重新取数据。
+fn content(metadata: &BTreeMap<String, Value>) -> Vec<(&String, &Value)> {
+    metadata
+        .iter()
+        .filter(|(key, _)| key.as_str() != "listeningProgress")
+        .collect()
 }
 
 fn revision(value: &impl Hash) -> u64 {
@@ -431,9 +515,10 @@ fn fetch(model: &mut ShellViewModel, instance: u64) {
         return;
     }
     let ui = session.ui.clone();
-    let Some(repo_id) = session.identity.repo_id.clone() else {
+    let target = session.target();
+    let Some(repo_id) = session.repo_id.clone() else {
         sessions.note(
-            ui.stamp,
+            &target,
             Some(Notice::new("先打开一个资源库再用这个界面。", false)),
         );
         return;
@@ -442,13 +527,7 @@ fn fetch(model: &mut ShellViewModel, instance: u64) {
     session.loading = Some((request, cancellation.clone()));
     let asset_id = session.identity.asset_id.clone();
     let state = session.local.get();
-    let call = UiCall::new(
-        &ui,
-        Some(instance),
-        request,
-        PluginUiCallKind::Data,
-        repo_id,
-    );
+    let call = UiCall::new(&ui, target, request, PluginUiCallKind::Data, repo_id);
     let request = call.request(&ui, asset_id, &state, None);
     sessions.push_effect(UiEffect::Call {
         call,
@@ -460,14 +539,13 @@ fn fetch(model: &mut ShellViewModel, instance: u64) {
 impl UiCall {
     fn new(
         ui: &LoadedUi,
-        instance: Option<u64>,
+        target: Target,
         request: u64,
         kind: PluginUiCallKind,
         repo_id: String,
     ) -> Self {
         Self {
-            ui: ui.stamp,
-            instance,
+            target,
             request,
             kind,
             repo_id,
@@ -488,7 +566,7 @@ impl UiCall {
             kind: self.kind,
             repo_id: self.repo_id.clone(),
             ui_id: ui.id.clone(),
-            instance_id: self.instance.map_or_else(
+            instance_id: self.target.instance.map_or_else(
                 || format!("inspector-{}", self.request),
                 |instance| format!("ui-{instance}"),
             ),
@@ -518,7 +596,7 @@ pub(in crate::shell) fn reduce(
 
 /// 内置事件由宿主处理，别的发给插件后端。界面已经关了的事件丢掉。
 fn handle_event(model: &mut ShellViewModel, event: UiEvent) -> Option<ShellMessage> {
-    let (ui, asset_id) = match event.instance {
+    let (ui, asset_id) = match event.target.instance {
         Some(instance) => {
             let Some(session) = model.plugin_ui.by_instance(instance) else {
                 eprintln!("Nana 插件界面已经关了，忽略事件 {}", event.name);
@@ -529,11 +607,11 @@ fn handle_event(model: &mut ShellViewModel, event: UiEvent) -> Option<ShellMessa
             (session.ui.clone(), session.identity.asset_id.clone())
         }
         None => {
-            let Some(ui) = model.admin.plugin_uis.inspector_by_stamp(event.ui) else {
+            let Some(ui) = model.admin.plugin_uis.inspector_by_stamp(event.target.ui) else {
                 eprintln!("Nana 插件界面已经换了，忽略事件 {}", event.name);
                 return None;
             };
-            (ui.clone(), event.asset_id.clone())
+            (ui.clone(), event.target.asset_id.clone())
         }
     };
     let text = |at: usize| match event.args.get(at) {
@@ -546,7 +624,7 @@ fn handle_event(model: &mut ShellViewModel, event: UiEvent) -> Option<ShellMessa
             let Some(path) = text(0).and_then(|asset_id| path_of(model, &asset_id)) else {
                 eprintln!("Nana 插件 {} 要打开的素材不在当前列表", ui.plugin_id);
                 let missing = Notice::new("这个素材不在当前列表里，打不开。", false);
-                model.plugin_ui.note(ui.stamp, Some(missing));
+                model.plugin_ui.note(&event.target, Some(missing));
                 return None;
             };
             if event.name == "select" {
@@ -578,7 +656,7 @@ fn handle_event(model: &mut ShellViewModel, event: UiEvent) -> Option<ShellMessa
             }));
         }
         "refresh" => {
-            if let Some(instance) = event.instance {
+            if let Some(instance) = event.target.instance {
                 fetch(model, instance);
             }
             return None;
@@ -595,18 +673,25 @@ fn handle_event(model: &mut ShellViewModel, event: UiEvent) -> Option<ShellMessa
     };
     let sessions = &mut model.plugin_ui;
     let request = sessions.next();
-    let cancellation = event
-        .instance
-        .and_then(|instance| sessions.by_instance(instance))
-        .map_or_else(PluginUiCancellation::new, |session| session.events.clone());
+    let cancellation = match event.target.instance {
+        Some(instance) => sessions
+            .by_instance(instance)
+            .map(|session| session.events.clone())
+            .unwrap_or_default(),
+        None => {
+            let calls = sessions.blocks.entry(event.target.clone()).or_default();
+            calls.pending += 1;
+            calls.events.clone()
+        }
+    };
     let kind = PluginUiCallKind::Event;
-    let call = UiCall::new(&ui, event.instance, request, kind, repo_id);
+    let call = UiCall::new(&ui, event.target.clone(), request, kind, repo_id);
     let sent = PluginUiEvent {
         name: event.name,
         args: Value::Array(event.args),
     };
     let request = call.request(&ui, asset_id, &event.state, Some(sent));
-    sessions.note(ui.stamp, None);
+    sessions.note(&event.target, None);
     sessions.push_effect(UiEffect::Call {
         call,
         request: Box::new(request),
@@ -626,7 +711,7 @@ fn path_of(model: &ShellViewModel, asset_id: &str) -> Option<String> {
         .map(|row| row.path.clone())
 }
 
-/// 插件的响应：过期的丢弃；带数据就换上，带改动就请用户确认。
+/// 插件的响应：过期的丢弃；带数据就换上，事件带回的改动请用户确认。
 fn answered(
     model: &mut ShellViewModel,
     call: UiCall,
@@ -637,7 +722,7 @@ fn answered(
     }
     let sessions = &mut model.plugin_ui;
     let fetched = call.kind == PluginUiCallKind::Data;
-    if let Some(instance) = call.instance {
+    if let Some(instance) = call.target.instance {
         let Some(session) = sessions.by_instance(instance) else {
             return;
         };
@@ -646,6 +731,15 @@ fn answered(
                 return;
             }
             session.loading = None;
+        }
+    } else {
+        let Some(calls) = sessions.blocks.get_mut(&call.target) else {
+            eprintln!("Nana 插件 {} 的这一块已经换了，响应丢弃", call.plugin_id);
+            return;
+        };
+        calls.pending -= 1;
+        if calls.pending == 0 {
+            sessions.blocks.remove(&call.target);
         }
     }
     let response = match result {
@@ -657,7 +751,7 @@ fn answered(
                 call.plugin_id, error.code, error.message
             );
             let notice = Notice::new(reason(&error), fetched);
-            sessions.note(call.ui, Some(notice));
+            sessions.note(&call.target, Some(notice));
             return;
         }
     };
@@ -665,18 +759,22 @@ fn answered(
         .error
         .as_ref()
         .map(|error| Notice::new(error.message.clone(), fetched));
-    sessions.note(call.ui, notice);
-    if let (Some(data), Some(instance)) = (response.data, call.instance) {
-        if let Some(session) = sessions.by_instance(instance) {
-            // 事件带回的数据更新，在途的取数据结果不能再盖回去。
-            if !fetched {
+    sessions.note(&call.target, notice);
+    if let (Some(data), Some(instance)) = (response.data, call.target.instance) {
+        let session = sessions.by_instance(instance);
+        // 几个请求在途时谁后到不一定，只换上更晚发出的那个。
+        if let Some(session) = session.filter(|session| session.data_from < call.request) {
+            // 比它早发出的取数据结果不能再盖回去，晚发出的照常等。
+            let loading = session.loading.as_ref();
+            if loading.is_some_and(|(request, _)| *request < call.request) {
                 session.stop_loading();
             }
+            session.data_from = call.request;
             session.data = data;
             session.compose();
         }
     }
-    if !response.actions.is_empty() {
+    if !fetched && !response.actions.is_empty() {
         actions::propose(model, &call, response.actions);
     }
 }

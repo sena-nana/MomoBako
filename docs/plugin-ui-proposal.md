@@ -140,7 +140,7 @@ NanaUI 的 `dist` 配置遇到 panic 会终止进程，MomoBako 的 `dist` 保�
 取数据用 `ui.data`，事件用 `ui.event`，插件要在 `contributes.uiHandler` 声明对应的处理方法。`manifest-only` 插件不能使用。
 
 - 请求：`{ repoId, uiId, instanceId, requestId, asset?, query?, state, event?: { name, args } }`。`asset` 是宿主给的字段快照，不含来源配置和凭据。
-- 响应：`{ data?, actions?, error? }`。`actions` 是候选动作，例如修改元数据或移动文件，由宿主走确认和撤销后执行。
+- 响应：`{ data?, actions?, error? }`。`actions` 是候选动作，例如修改元数据或移动文件，只有事件的响应能带，由宿主走确认和撤销后执行。
 - `instanceId` 或 `requestId` 对不上的响应视为过期，直接丢弃。
 - 内置事件由宿主处理，不经过后端：`open(assetId)` 打开预览，`play(assetId)` 打开并播放，`select(assetId)` 只选中，`filter(字段, 值)` 按元数据搜索，`refresh` 重新取数据。素材必须在当前列表里，不在时界面上方写明。
 - 候选动作的参数、确认清单和撤销见 [API 设计](./api-design.md)的「候选动作」。确认和结果用同一个对话框，一次只处理一组。
@@ -150,7 +150,8 @@ NanaUI 的 `dist` 配置遇到 panic 会终止进程，MomoBako 的 `dist` 保�
 - 界面在清单的 `state` 里声明本地状态的名字和初值，例如当前页签，模板里写成 `state.tab`；`tile` 没有本地状态；`v-model` 只能写本地状态。
 - `settings` 编辑的是草稿，和配置字段同名的本地状态就是它的草稿，从现在的配置值开始。「保存」按钮由宿主画在界面下面，改过的字段全部合格才一起写入。
 - 素材版本、查询或插件配置变了，宿主重新取 `data`；取到以前保留旧内容。插件不能主动推送。
-- 切换素材、停用或更新插件时，本地状态清空，在途的调用取消。
+- 切换素材、停用或更新插件时，本地状态清空，在途的调用取消。只换了后端的新包也算更新。`settings` 不分资源库，换资源库时草稿留着。
+- 播放进度在播放时每隔几秒存一次，它变了只更新 `asset.progress`，不重新取 `data`。
 - 取数据失败时，原因和「重试」写在界面上方，旧内容留着。
 
 ## 安全边界

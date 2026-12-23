@@ -174,11 +174,12 @@ fn stamp_of(value: &impl Hash) -> u64 {
     hasher.finish().max(1)
 }
 
-/// 一个界面的指纹：插件、声明和模板原文。
+/// 一个界面的指纹：插件包、声明和模板原文。只换了后端的新包也算换了界面，开着的会话要重开。
 fn item_stamp(bundle: &PluginUiBundle, item: &PluginUiItem, handlers: Handlers) -> u64 {
     stamp_of(&(
         &bundle.plugin_id,
         &bundle.plugin_name,
+        &bundle.package_hash,
         handlers,
         serde_json::to_string(item).unwrap_or_default(),
         bundle.templates.get(&item.entry),

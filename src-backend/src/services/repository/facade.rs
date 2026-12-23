@@ -233,6 +233,13 @@ impl RepositoryState {
         plugin::delete_plugin_config_value(self, request)
     }
 
+    pub fn update_plugin_config(
+        &self,
+        request: PluginConfigUpdateRequest,
+    ) -> Result<PluginConfigSnapshot, String> {
+        plugin::update_plugin_config(self, request)
+    }
+
     pub(super) fn load_plugin_config_values(
         &self,
         plugin_id: &str,

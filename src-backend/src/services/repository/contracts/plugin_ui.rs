@@ -77,6 +77,9 @@ pub struct PluginUiAction {
 #[serde(rename_all = "camelCase")]
 pub struct PluginUiDone {
     pub action: PluginUiAction,
+    /// 做完以后素材的编号和路径。非本地资源库改路径会换编号。
+    pub asset_id: String,
+    pub path: String,
     /// 改元数据写下的修订。
     pub revision_id: Option<String>,
 }

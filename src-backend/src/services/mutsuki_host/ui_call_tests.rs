@@ -132,6 +132,17 @@ impl Fixture {
         self.data(json!({ "mode": "output", "output": output }))
     }
 
+    /// 和 `reply` 一样，但当成用户触发的事件：只有事件的响应能带候选动作。
+    fn event_reply(&self, output: &str) -> PluginUiCallRequest {
+        let mut request = self.reply(output);
+        request.kind = PluginUiCallKind::Event;
+        request.event = Some(PluginUiEvent {
+            name: "tidy".into(),
+            args: Value::Null,
+        });
+        request
+    }
+
     fn call(&self, method: &str, payload: Value) -> Result<Value, String> {
         self.runtime
             .repository_state
@@ -316,6 +327,11 @@ fn malformed_or_sensitive_requests_never_reach_the_plugin() {
             "{request:?}"
         );
     }
+    // 设置字段可以叫 token：草稿里的同名值不交给插件，其余照常。
+    let draft = fixture.data(json!({ "mode": "echo", "token": "x", "password": "y" }));
+    let reached = fixture.send(draft).unwrap().data.unwrap_or_default();
+    assert!(!reached.to_string().contains("password"), "{reached}");
+
     let raw = json!({
         "pluginId": PLUGIN_ID, "kind": "data", "repoId": "r", "uiId": "u", "instanceId": "i",
         "requestId": "q", "repositoryId": "r"
@@ -343,7 +359,7 @@ fn permissions_gate_assets_actions_and_plain_calls() {
     fixture.send(fixture.data(json!({}))).unwrap();
 
     let action = |kind: &str, asset: &str| {
-        fixture.reply(&format!(
+        fixture.event_reply(&format!(
             "{{'actions':[{{'kind':'{kind}','assetId':'{asset}','args':{{'directory':'sorted'}}}}]}}"
         ))
     };
@@ -397,7 +413,7 @@ fn confirmed_actions_are_applied_and_undone() {
             .iter()
             .map(|(kind, args)| format!("{{'kind':'{kind}','assetId':'{clip}','args':{args}}}"))
             .collect::<Vec<_>>();
-        fixture.reply(&format!("{{'actions':[{}]}}", items.join(",")))
+        fixture.event_reply(&format!("{{'actions':[{}]}}", items.join(",")))
     };
     for bad in [
         ("metadata.update", "{'fields':{'rating':5}}"),
@@ -469,6 +485,12 @@ fn stale_or_broken_responses_are_dropped() {
         ("x.y", "没有数据")
     );
     assert_eq!(fixture.refused(fixture.reply("[1]")), UI_INVALID_RESPONSE);
+    let unasked = "{'actions':[{'kind':'metadata.update','assetId':'a','args':{}}]}";
+    assert_eq!(
+        fixture.refused(fixture.reply(unasked)),
+        UI_INVALID_RESPONSE,
+        "用户没有操作时不能提改动"
+    );
     let failed = fixture
         .send(fixture.data(json!({ "mode": "fail" })))
         .unwrap_err();
@@ -540,7 +562,7 @@ fn a_missing_store_is_reported_and_never_rebuilt() {
     let clip = fixture.asset("clip.mkv");
     let mut with_asset = fixture.data(json!({}));
     with_asset.asset_id = Some(clip.clone());
-    let action = fixture.reply(&format!(
+    let action = fixture.event_reply(&format!(
         "{{'actions':[{{'kind':'entry.move','assetId':'{clip}','args':{{'directory':'sorted'}}}}]}}"
     ));
     let store = fixture.root.join("repo").join(".momo");

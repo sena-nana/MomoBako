@@ -43,6 +43,7 @@ pub(crate) use board::estimated_list_width;
 pub(crate) use virtual_rows::{Packing, RowSlot, row_slots};
 mod board;
 mod detail;
+pub(in crate::shell) use detail::plugin_blocks;
 mod menu;
 pub(super) use header::{HeaderSignals, location, tools};
 #[cfg(any(test, feature = "acceptance"))]

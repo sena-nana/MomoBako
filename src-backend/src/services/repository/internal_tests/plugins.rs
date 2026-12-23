@@ -288,6 +288,23 @@ fn plugin_config_api_includes_schema_and_rejects_mismatched_values() {
             value: serde_json::json!("fast"),
         })
         .expect("schema option should be accepted");
+
+    // 一次改几个：有一个不合格就都不写。
+    let update = |enabled: serde_json::Value| {
+        state.update_plugin_config(PluginConfigUpdateRequest {
+            plugin_id: "user.configurable".to_string(),
+            set: BTreeMap::from([("enabled".to_string(), enabled)]),
+            remove: vec!["mode".to_string()],
+        })
+    };
+    assert!(update(serde_json::json!("yes")).is_err());
+    let kept = state
+        .get_plugin_config("user.configurable".to_string())
+        .unwrap();
+    assert_eq!(kept.values.get("mode"), Some(&serde_json::json!("fast")));
+    let saved = update(serde_json::json!(true)).unwrap();
+    assert_eq!(saved.values.get("enabled"), Some(&serde_json::json!(true)));
+    assert!(!saved.values.contains_key("mode"));
 }
 
 #[test]

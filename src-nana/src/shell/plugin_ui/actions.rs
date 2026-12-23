@@ -3,6 +3,8 @@
 //! 一次只处理一组：前一组还没处理完时，新提出的一组不排队，说明写在提出它的界面上方。
 //! 执行和撤销都在后端逐个核对现在的值，对不上的不动，原因列在对话框里。
 
+use std::collections::BTreeMap;
+
 use nana_ui::icons_tabler::PENCIL;
 use nana_ui::runtime::view::{
     AnyView, IntoView, Signal, computed, css, each, fields, signal, widget,
@@ -60,7 +62,8 @@ enum Stage {
     Asking,
     Applying,
     Applied(Vec<PluginUiDone>),
-    Undoing,
+    /// 正在撤销的那些。
+    Undoing(Vec<PluginUiDone>),
     /// 撤销了几处。
     Undone(usize),
 }
@@ -72,15 +75,17 @@ pub(crate) struct ActionsState {
 
 /// 有改动等着处理，对话框开着。
 pub(in crate::shell) fn confirming(model: &ShellViewModel) -> bool {
-    model.plugin_ui.actions.current.is_some()
+    let active = model.workspace.active_repo_id.as_deref();
+    let current = model.plugin_ui.actions.current.as_ref();
+    current.is_some_and(|proposal| active == Some(proposal.repo_id.as_str()))
 }
 
 /// 插件提出一组改动。
 pub(super) fn propose(model: &mut ShellViewModel, call: &UiCall, actions: Vec<PluginUiAction>) {
-    if confirming(model) {
+    if model.plugin_ui.actions.current.is_some() {
         eprintln!("Nana 上一组改动还没处理，插件 {} 的不接", call.plugin_id);
         let notice = Notice::new("先处理完上一组改动，再试一次。", false);
-        model.plugin_ui.note(call.ui, Some(notice));
+        model.plugin_ui.note(&call.target, Some(notice));
         return;
     }
     model.plugin_ui.actions.current = Some(Proposal {
@@ -93,11 +98,11 @@ pub(super) fn propose(model: &mut ShellViewModel, call: &UiCall, actions: Vec<Pl
     });
 }
 
-/// 换了资源库，上一个资源库的改动不再问。已经在执行的照常执行完，结果只记日志。
+/// 换了资源库，上一个资源库的改动不再问。已经在执行的留到做完：期间换回去照常显示结果，没换回去就只记日志。
 pub(super) fn settle(model: &mut ShellViewModel) {
     let active = model.workspace.active_repo_id.as_deref();
     let actions = &mut model.plugin_ui.actions;
-    let left = |proposal: &Proposal| active != Some(proposal.repo_id.as_str());
+    let left = |proposal: &Proposal| !proposal.busy() && active != Some(proposal.repo_id.as_str());
     if actions.current.as_ref().is_some_and(left) {
         actions.current = None;
     }
@@ -129,9 +134,9 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ActionsMessage) {
             let done = done.clone();
             let effect = UiEffect::Undo {
                 repo_id: proposal.repo_id.clone(),
-                done,
+                done: done.clone(),
             };
-            proposal.stage = Stage::Undoing;
+            proposal.stage = Stage::Undoing(done);
             model.plugin_ui.push_effect(effect);
         }
         ActionsMessage::Close if !proposal.busy() => model.plugin_ui.actions.current = None,
@@ -141,18 +146,29 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ActionsMessage) {
                 return;
             }
             let (done, failures) = outcome(result, "插件改动执行");
+            let start = proposal.actions.iter().rev();
+            let start = start
+                .map(|action| (action.asset_id.clone(), action.path.clone()))
+                .collect();
             proposal.failures = failures;
             proposal.stage = Stage::Applied(done.clone());
-            refresh(model, &repo_id, done.iter().map(|done| &done.action), false);
+            refresh(model, &repo_id, start, &done);
         }
         ActionsMessage::Undone { repo_id, result } => {
-            if repo_id != proposal.repo_id || !matches!(proposal.stage, Stage::Undoing) {
+            let Stage::Undoing(undoing) = &proposal.stage else {
+                return;
+            };
+            if repo_id != proposal.repo_id {
                 return;
             }
+            let start = undoing
+                .iter()
+                .map(|done| (done.action.asset_id.clone(), done.path.clone()))
+                .collect();
             let (done, failures) = outcome(result, "插件改动撤销");
             proposal.failures = failures;
             proposal.stage = Stage::Undone(done.len());
-            refresh(model, &repo_id, done.iter().map(|done| &done.action), true);
+            refresh(model, &repo_id, start, &done);
         }
     }
 }
@@ -176,66 +192,54 @@ fn outcome(
 }
 
 /// 改完以后：换了位置的行和正在看的文件跟到新路径，再重读列表、详情和摘要。
-fn refresh<'a>(
+///
+/// `start` 是每个素材（按动作里的编号）动手以前的路径。一个素材可以先改名再移动，几个素材还能互换名字，
+/// 所以只取每个素材的起点和终点，全部一次换上，不逐步跟。
+fn refresh(
     model: &mut ShellViewModel,
     repo_id: &str,
-    actions: impl Iterator<Item = &'a PluginUiAction>,
-    undo: bool,
+    start: BTreeMap<String, String>,
+    done: &[PluginUiDone],
 ) {
-    let mut touched = Vec::new();
-    let mut moved = Vec::new();
-    for action in actions {
-        touched.push(action.asset_id.as_str());
-        if let Some(target) = target_path(action) {
-            let pair = (action.path.clone(), target);
-            moved.push(if undo { (pair.1, pair.0) } else { pair });
-        }
-    }
-    if touched.is_empty() {
+    if done.is_empty() {
         return;
     }
-    // 一个素材先改名再移动是两步，逐步跟；撤销的结果已经是从后往前排的。
-    for pair in &moved {
-        model.files.move_renamed(std::slice::from_ref(pair));
-        if model.inspect.target_path.as_deref() == Some(pair.0.as_str()) {
-            model.inspect.target_path = Some(pair.1.clone());
-        }
+    let ends = done
+        .iter()
+        .map(|done| (done.action.asset_id.as_str(), done))
+        .collect::<BTreeMap<_, _>>();
+    let moved = ends
+        .iter()
+        .filter_map(|(asset_id, done)| Some((start.get(*asset_id)?.clone(), done.path.clone())))
+        .filter(|(from, to)| from != to)
+        .collect::<Vec<_>>();
+    model.files.move_renamed(&moved);
+    let open = model.inspect.target_path.as_ref();
+    let followed = moved.iter().find(|(from, _)| Some(from) == open);
+    if let Some((_, to)) = followed {
+        model.inspect.target_path = Some(to.clone());
     }
     model.reload_after_mutation(repo_id);
     model.sidebar.query_active_smart_folder();
-    let current = model.inspect.current_asset_id().map(str::to_string);
-    if let Some(asset_id) = current.filter(|current| touched.contains(&current.as_str())) {
-        let repo_id = repo_id.to_string();
-        model.inspect.queue_refresh_asset(repo_id, asset_id);
+    // 非本地资源库改路径会换素材编号，详情用新的重读。
+    let current = model.inspect.current_asset_id();
+    let current = current.and_then(|current| {
+        let touched = done
+            .iter()
+            .rev()
+            .find(|done| current == done.action.asset_id || current == done.asset_id);
+        touched.map(|done| done.asset_id.clone())
+    });
+    if let Some(asset_id) = current {
+        model
+            .inspect
+            .queue_refresh_asset(repo_id.to_string(), asset_id);
     }
-}
-
-/// 改名和移动以后的路径，改元数据时为空。
-fn target_path(action: &PluginUiAction) -> Option<String> {
-    let after = action.changes.first()?.after.as_str()?;
-    let (directory, file) = action.path.rsplit_once('/').unwrap_or(("", &action.path));
-    let (directory, file) = match action.kind {
-        PluginUiActionKind::UpdateMetadata => return None,
-        PluginUiActionKind::Move => (after, file.to_string()),
-        PluginUiActionKind::Rename => {
-            let extension = file
-                .rsplit_once('.')
-                .filter(|(stem, _)| !stem.is_empty())
-                .map(|(_, extension)| format!(".{extension}"))
-                .unwrap_or_default();
-            (directory, format!("{after}{extension}"))
-        }
-    };
-    Some(if directory.is_empty() {
-        file
-    } else {
-        format!("{directory}/{file}")
-    })
 }
 
 impl Proposal {
     fn busy(&self) -> bool {
-        matches!(self.stage, Stage::Applying | Stage::Undoing)
+        matches!(self.stage, Stage::Applying | Stage::Undoing(_))
     }
 }
 
@@ -265,7 +269,7 @@ impl ActionsView {
         let summary = match &proposal.stage {
             Stage::Asking => format!("共 {} 处改动，确认后才会执行。", proposal.actions.len()),
             Stage::Applying => "正在执行...".into(),
-            Stage::Undoing => "正在撤销...".into(),
+            Stage::Undoing(_) => "正在撤销...".into(),
             Stage::Applied(done) => settled("改好", done.len(), proposal.failures.len()),
             Stage::Undone(count) => settled("撤销", *count, proposal.failures.len()),
         };
@@ -323,10 +327,10 @@ fn describe(action: &PluginUiAction, change: &PluginUiChange) -> String {
     let shown = |value: &Value| {
         let text = field_text(&change.field, value);
         match (text.is_empty(), action.kind) {
+            // 对象没有短文字，写成 JSON 也要让用户看到改了什么。
+            _ if has_object(value) => value.to_string(),
             (false, _) => text,
             (true, PluginUiActionKind::Move) => "根目录".into(),
-            // 对象没有短文字，写成 JSON 也要让用户看到改了什么。
-            (true, _) if value.is_object() => value.to_string(),
             (true, _) => "空".into(),
         }
     };
@@ -335,6 +339,15 @@ fn describe(action: &PluginUiAction, change: &PluginUiChange) -> String {
         shown(&change.before),
         shown(&change.after)
     )
+}
+
+/// 值里任一层有对象。
+fn has_object(value: &Value) -> bool {
+    match value {
+        Value::Object(_) => true,
+        Value::Array(items) => items.iter().any(has_object),
+        _ => false,
+    }
 }
 
 fn send(message: ActionsMessage) -> ShellMessage {

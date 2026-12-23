@@ -14,10 +14,11 @@ use crate::backend::services::mutsuki_runner::{
 use crate::backend::services::repository::{
     BinaryFileWriteRequest, NeteaseRepositoryCacheConfigureRequest, PlaylistItemsByPathsAddRequest,
     PlaylistMutationRequest, PluginCallRequest, PluginConfigDeleteRequest, PluginConfigSetRequest,
-    PluginConfigSnapshot, PluginEnabledRequest, PluginHookExecutionListRequest,
-    PluginInstallRequest, PluginManifest, RepositoryActionEnabledRequest,
-    RepositoryActionRunRequest, RepositoryBackendConfigUpdateRequest, RepositoryMutationRequest,
-    SyncRequest, SystemLogQuery, SystemLogWriteRequest,
+    PluginConfigSnapshot, PluginConfigUpdateRequest, PluginEnabledRequest,
+    PluginHookExecutionListRequest, PluginInstallRequest, PluginManifest,
+    RepositoryActionEnabledRequest, RepositoryActionRunRequest,
+    RepositoryBackendConfigUpdateRequest, RepositoryMutationRequest, SyncRequest, SystemLogQuery,
+    SystemLogWriteRequest,
 };
 use crate::dispatch::task_guard::{spawn, spawn_service};
 use crate::services::NativeServices;
@@ -124,6 +125,17 @@ fn dispatch_one(
                 plugin.delete_plugin_config_value(PluginConfigDeleteRequest { plugin_id, key })
             })
         }
+        AdminEffect::UpdateConfig {
+            plugin_id,
+            set,
+            remove,
+        } => config_task(app, context, "插件设置保存", move |plugin| {
+            plugin.update_plugin_config(PluginConfigUpdateRequest {
+                plugin_id,
+                set,
+                remove,
+            })
+        }),
         AdminEffect::LoadConfig(plugin_id) => {
             config_task(app, context, "插件设置读取", move |plugin| {
                 plugin.get_plugin_config(plugin_id)

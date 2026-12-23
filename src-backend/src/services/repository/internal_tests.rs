@@ -12,6 +12,7 @@ mod lifecycle;
 mod metadata;
 mod netease_playlists;
 mod permissions;
+mod plugin_ui_actions;
 mod plugins;
 mod registry_storage;
 mod revision;

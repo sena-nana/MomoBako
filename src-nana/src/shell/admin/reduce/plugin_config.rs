@@ -3,6 +3,7 @@
 use super::super::super::files::FileContext;
 use super::*;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// 插件列表换新：重算筛选栏的库类型快捷方式，再重读插件登记的播放器类型。
 /// 插件列表变了，登记的播放器也可能变，所以每次都重读。
@@ -348,15 +349,19 @@ pub(crate) fn save_settings_draft(model: &mut ShellViewModel, plugin_id: &str, d
     model
         .admin
         .remember_outcome("插件设置已保存。", "插件设置保存失败。");
+    let mut set = BTreeMap::new();
+    let mut remove = Vec::new();
     for (key, change) in changes {
-        let plugin_id = plugin_id.to_string();
-        model.admin.push_effect(match change {
-            FieldChange::Set(value) => AdminEffect::SetConfig {
-                plugin_id,
-                key,
-                value,
-            },
-            _ => AdminEffect::DeleteConfig { plugin_id, key },
-        });
+        match change {
+            FieldChange::Set(value) => {
+                set.insert(key, value);
+            }
+            _ => remove.push(key),
+        }
     }
+    model.admin.push_effect(AdminEffect::UpdateConfig {
+        plugin_id: plugin_id.to_string(),
+        set,
+        remove,
+    });
 }

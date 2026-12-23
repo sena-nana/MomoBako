@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::super::field_bind::StyleField;
 use super::super::files_view::style;
 use super::super::files_view::{PreviewLook, PreviewPainter};
-use super::session::{LocalState, Notice, UiEvent};
+use super::session::{LocalState, Notice, Target, UiEvent};
 use super::surface::notice_line;
 use super::{LoadedUi, PluginUiMessage};
 use crate::shell::ShellMessage;
@@ -54,9 +54,7 @@ pub(in crate::shell) fn panel(
         state: ui.state.clone(),
         local: None,
         send: Rc::new(move |event, state| UiEvent {
-            ui: stamp,
-            instance: None,
-            asset_id: asset_id.clone(),
+            target: Target::block(stamp, asset_id.clone()),
             name: event.name,
             args: event.args,
             state,

@@ -60,9 +60,13 @@ pub(in super::super) fn call_plugin_ui(
 
 fn run(
     state: &RepositoryState,
-    request: PluginUiCallRequest,
+    mut request: PluginUiCallRequest,
     limit: &UiCallLimit<'_>,
 ) -> Result<PluginUiCallResponse, PluginCallError> {
+    // 设置界面的草稿和配置字段同名，字段可以叫 token、password。这些值不交给界面调用，其余照常。
+    if let Some(state) = request.state.as_object_mut() {
+        state.retain(|key, _| !is_credential_key(key));
+    }
     validate_request(&request)?;
     limit.check()?;
     let catalog = plugin_catalog(&state.root);
@@ -384,6 +388,10 @@ fn parse_response(
         ));
     }
     let raw_actions = raw.actions.unwrap_or_default();
+    // 取数据是宿主自己发起的，用户没有操作，不能借它弹确认框。
+    if request.kind == PluginUiCallKind::Data && !raw_actions.is_empty() {
+        return Err(invalid("取数据的响应不能带候选动作".into()));
+    }
     for action in &raw_actions {
         check_ui_action(manifest, &action.kind)
             .ok_or_else(|| invalid(format!("不认识的候选动作：{}", action.kind)))??;

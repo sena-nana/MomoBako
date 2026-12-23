@@ -132,8 +132,20 @@ fn plugin_panels(model: &ShellViewModel, row: &FileRow) -> Vec<PluginPanel> {
             ui: ui.clone(),
             data: uis.asset(ui, row, overlay),
             asset_id: row.asset_id.clone(),
-            notice: model.plugin_ui.notice(ui.stamp).cloned(),
+            notice: model
+                .plugin_ui
+                .notice(&plugin_ui::Target::block(ui.stamp, row.asset_id.clone()))
+                .cloned(),
         })
+        .collect()
+}
+
+/// 详情里现在有哪几块插件界面。
+pub(in crate::shell) fn plugin_blocks(model: &ShellViewModel) -> Vec<plugin_ui::Target> {
+    Projection::of(model)
+        .panels
+        .into_iter()
+        .map(|panel| plugin_ui::Target::block(panel.ui.stamp, panel.asset_id))
         .collect()
 }
 

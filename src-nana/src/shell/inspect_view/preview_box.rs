@@ -21,7 +21,7 @@ pub(super) fn preview_box(
         host_view(content, Some(host))
     })));
     let plugin = content.with_untracked(|snapshot| snapshot.content.plugin);
-    let inner = plugin_ui::surface(surface, true, "inspect-plugin-preview", move || {
+    let inner = plugin_ui::surface(surface, true, "inspect-plugin-preview", None, move || {
         host_view(content, None)
     });
     widget(Stack::column(0.0).style(box_style(plugin)))

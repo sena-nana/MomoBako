@@ -28,7 +28,7 @@ mod view;
 pub(crate) use actions::ActionsMessage;
 pub(in crate::shell) use actions::{actions_dialog, confirming};
 pub(in crate::shell) use asset::Reads;
-pub(in crate::shell) use session::{Notice, UiPlace, UiSessions, reduce, settle};
+pub(in crate::shell) use session::{Notice, Target, UiPlace, UiSessions, reduce, settle};
 pub use session::{PluginUiMessage, UiEffect};
 pub(crate) use surface::SurfaceView;
 pub(in crate::shell) use surface::{HostBody, PreviewContext, surface};

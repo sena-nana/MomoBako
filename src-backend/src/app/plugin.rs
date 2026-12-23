@@ -5,10 +5,10 @@ use crate::services::plugin_error::PluginCallError;
 use crate::services::repository::{
     ApiDesignSnapshot, PlaylistPlayerContribution, PluginCallRequest, PluginCallResult,
     PluginConfigDeleteRequest, PluginConfigSetRequest, PluginConfigSnapshot,
-    PluginDataDirectoryResponse, PluginEnabledRequest, PluginHookExecutionListRequest,
-    PluginHookExecutionListResponse, PluginInstallRequest, PluginManifest, PluginMutationResponse,
-    PluginUiAction, PluginUiActionsResult, PluginUiBundle, PluginUiCallRequest,
-    PluginUiCallResponse, PluginUiDone,
+    PluginConfigUpdateRequest, PluginDataDirectoryResponse, PluginEnabledRequest,
+    PluginHookExecutionListRequest, PluginHookExecutionListResponse, PluginInstallRequest,
+    PluginManifest, PluginMutationResponse, PluginUiAction, PluginUiActionsResult, PluginUiBundle,
+    PluginUiCallRequest, PluginUiCallResponse, PluginUiDone,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -90,6 +90,18 @@ impl PluginService {
         let snapshot = self
             .runtime
             .write(move |state| state.delete_plugin_config_value(request))?;
+        self.runtime.reload_mutsuki_plugins()?;
+        Ok(snapshot)
+    }
+
+    /// 一次改几个设置，全部合格才写，插件只重载一次。
+    pub fn update_plugin_config(
+        &self,
+        request: PluginConfigUpdateRequest,
+    ) -> Result<PluginConfigSnapshot, String> {
+        let snapshot = self
+            .runtime
+            .write(move |state| state.update_plugin_config(request))?;
         self.runtime.reload_mutsuki_plugins()?;
         Ok(snapshot)
     }

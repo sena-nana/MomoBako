@@ -615,6 +615,10 @@
   - Service: `PluginService::delete_plugin_config_value`
   - Request body includes `{ pluginId, key }`
   - Removes the stored value from `config.json`; manifest defaults remain available to the plugin manager's schema form.
+- `PATCH /plugins/{pluginId}:config`
+  - Service: `PluginService::update_plugin_config`
+  - Request body includes `{ pluginId, set: { key: value }, remove: [key] }`
+  - Validates every value first and writes `config.json` once; nothing is written when any value is rejected.
 - `GET /api-design:snapshot`
   - Returns the host API test contract consumed by API Playground
   - Each endpoint includes `group`, `transport`, `method`, `path`, `summary`, and optional `pluginId`, `pluginMethod`, `requiresAuth`, and `requestTemplate`
@@ -694,10 +698,10 @@
 
 - 宿主的请求：`{ pluginId, kind: "data" | "event", repoId, uiId, instanceId, requestId, assetId?, query?, state?, event?: { name, args } }`。`event` 类必须有 `event`，`data` 类不能有。`open`、`play`、`select`、`filter`、`refresh` 由宿主自己处理，发到这里会被拒绝。
 - 插件收到的载荷：`{ repoId, uiId, instanceId, requestId, asset?, query?, state, event? }`。`asset` 由后端按 `assetId` 从 `repoId` 的库里现查，不接受调用方传入：`{ id, kind, name, extension, size, modifiedAt, rating, tags, progress, fields }`，`name` 是去掉扩展名的显示名，`fields` 只含该类型在 `libraryKind.fields` 里声明而且有值的字段，字段名或值的任何一层有下一条列出的来源配置键或凭据键时，整个字段去掉。素材不在这个资源库里时拒绝。`progress` 取自 `listeningProgress`。
-- 请求里没有来源配置和凭据：不接受 `repositoryId`，不注入 `config` 和 `repoRoot`；`query`、`state`、`event.args` 里任何一层出现 `config`、`backendConfig`、`sourceConfig`、`repoRoot` 或上表的凭据键就拒绝。插件自己的配置照旧在 `runtime.pluginConfig` 里。
-- 插件的响应：`{ data?, actions?, error? }`。`error` 是文字或 `{ code?, message }`。`actions[]` 每项是 `{ kind, assetId, args? }`，`kind` 只有 `metadata.update`、`entry.rename`、`entry.move`，`assetId` 必须属于 `repoId`，一次最多 200 个；这一步只校验、检查权限并对照现状，不执行（见下面「候选动作」）。插件可以在响应里带回 `instanceId` 和 `requestId`，对不上就当过期丢弃。
+- 请求里没有来源配置和凭据：不接受 `repositoryId`，不注入 `config` 和 `repoRoot`；`query`、`state`、`event.args` 里任何一层出现 `config`、`backendConfig`、`sourceConfig`、`repoRoot` 或上表的凭据键就拒绝。例外是 `state` 最外层的凭据键：设置界面的草稿和配置字段同名，字段可以叫 `token`，宿主把这几项去掉再发，其余照常。插件自己的配置照旧在 `runtime.pluginConfig` 里。
+- 插件的响应：`{ data?, actions?, error? }`。`error` 是文字或 `{ code?, message }`。`actions[]` 每项是 `{ kind, assetId, args? }`，`kind` 只有 `metadata.update`、`entry.rename`、`entry.move`，`assetId` 必须属于 `repoId`，一次最多 200 个。只有 `event` 的响应能带动作，`data` 的响应带了就整个作废，因为用户没有操作；这一步只校验、检查权限并对照现状，不执行（见下面「候选动作」）。插件可以在响应里带回 `instanceId` 和 `requestId`，对不上就当过期丢弃。
 - 宿主的返回：`{ instanceId, requestId, data?, actions, error? }`，`actions` 是给用户确认的清单；调用本身失败时返回 `{ code, message }`。
-- 事件的 `args` 是数组，按模板里写的次序。响应带 `data` 时直接换掉界面现在的数据。
+- 事件的 `args` 是数组，按模板里写的次序。响应带 `data` 时直接换掉界面现在的数据；几个请求在途时以更晚发出的为准，先发出的后到不会盖回去。
 - 查资源库只读，不重建也不升级：`.momo` 里的数据库或元数据文件缺失、数据库损坏或版本旧时返回 `momobako.ui_repository_unavailable`，要先在应用里打开这个资源库完成重建。
 - 时限是 3 秒，从进入后端算起，含查素材、等数据库的锁和排队。查资源库前后和等锁期间都会检查取消和时限。超时或取消后立即返回，晚到的结果丢弃，不结束插件进程，也不重发。
 - 请求和响应的 JSON 都有上限，分别是 256 KB 和 1 MB。进程插件的响应边读边数，超出部分不进内存。
@@ -713,7 +717,7 @@
 | `entry.move` | `{ directory }` | 资源库内的相对路径，根目录是空串；文件夹要已经存在 |
 
 - 后端对照资源库现在的值做成清单 `{ kind, assetId, name, path, changes: [{ field, before, after }] }`，本来就是这样的动作去掉。改名的 `field` 是 `name`，移动的是 `directory`。有一个动作不合格，整个响应作废。
-- 宿主列出「旧值 → 新值」请用户确认。确认后调 `PluginService::apply_plugin_ui_actions(repo_id, plugin_id, actions)`：执行前逐个核对现在的值，和 `before` 不一样的不动。返回 `{ done: [{ action, revisionId? }], failures }`，一个失败不影响其他的。
+- 宿主列出「旧值 → 新值」请用户确认。确认后调 `PluginService::apply_plugin_ui_actions(repo_id, plugin_id, actions)`：执行前逐个核对现在的值，和 `before` 不一样的不动。挨着的改名合成一次批量改名，所以集数顺延（01→02、02→03）和互换名字都能做。返回 `{ done: [{ action, assetId, path, revisionId? }], failures }`，一个失败不影响其他的。`assetId` 和 `path` 是做完以后的：非本地资源库改路径会换素材编号，同一素材的后续动作和撤销都用新的。
 - 撤销调 `PluginService::undo_plugin_ui_actions(repo_id, done)`，从后往前撤，之后又变过的不动，返回的结构相同。
 
 谁可以用：

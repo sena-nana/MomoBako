@@ -365,6 +365,12 @@ pub enum AdminEffect {
         plugin_id: String,
         key: String,
     },
+    /// 一次改几个设置：`set` 写入，`remove` 恢复默认。
+    UpdateConfig {
+        plugin_id: String,
+        set: BTreeMap<String, serde_json::Value>,
+        remove: Vec<String>,
+    },
     LoadConfig(String),
     OpenDataDirectory {
         plugin_id: String,

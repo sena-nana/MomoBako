@@ -11,7 +11,7 @@ use nana_ui_core::{SpacingStep, TextWeight};
 use nana_ui_template::Props;
 use serde_json::Value;
 
-use super::session::{LocalState, Notice, UiEvent};
+use super::session::{LocalState, Notice, Target, UiEvent};
 use super::view::{Live, live_instance};
 use super::{LoadedUi, PluginUiMessage};
 use crate::shell::ShellMessage;
@@ -45,17 +45,22 @@ impl PartialEq for SurfaceView {
     }
 }
 
+/// 模板下面由宿主画的东西。
+pub(in crate::shell) type Footer = Box<dyn Fn() -> AnyView + Send>;
+
 /// 把会话挂出来，换了会话重建。没有会话或模板画不出来时画 `fallback`。`fill` 时占满宿主给的框。
+/// `footer` 只跟着模板出现，画 `fallback` 时没有。
 pub(in crate::shell) fn surface(
     view: Signal<Option<SurfaceView>>,
     fill: bool,
     key: &'static str,
+    footer: Option<Footer>,
     fallback: impl Fn() -> AnyView + Send + 'static,
 ) -> AnyView {
     let session = computed(move || view.with(|view| view.as_ref().map(SurfaceView::key)));
     let content = dynamic(session, move |_: &Option<u64>| {
         view.with_untracked(Clone::clone)
-            .and_then(|shown| mounted(shown, view, fill))
+            .and_then(|shown| mounted(shown, view, fill, footer.as_ref()))
             .unwrap_or_else(&fallback)
     });
     if fill {
@@ -71,7 +76,12 @@ pub(in crate::shell) fn surface(
     }
 }
 
-fn mounted(shown: SurfaceView, view: Signal<Option<SurfaceView>>, fill: bool) -> Option<AnyView> {
+fn mounted(
+    shown: SurfaceView,
+    view: Signal<Option<SurfaceView>>,
+    fill: bool,
+    footer: Option<&Footer>,
+) -> Option<AnyView> {
     let SurfaceView {
         instance,
         ui,
@@ -88,9 +98,7 @@ fn mounted(shown: SurfaceView, view: Signal<Option<SurfaceView>>, fill: bool) ->
         state: local.get(),
         local: Some(local),
         send: Rc::new(move |event, state| UiEvent {
-            ui: stamp,
-            instance: Some(instance),
-            asset_id: None,
+            target: Target::session(stamp, instance),
             name: event.name,
             args: event.args,
             state,
@@ -106,7 +114,11 @@ fn mounted(shown: SurfaceView, view: Signal<Option<SurfaceView>>, fill: bool) ->
     };
     Some(
         widget(frame.min_width(LengthSpec::Px(0.0)))
-            .children((notice_line(notice, waiting, Some(instance)), content))
+            .children((
+                notice_line(notice, waiting, Some(instance)),
+                content,
+                footer.map_or_else(|| ().into_any(), |footer| footer()),
+            ))
             .into_any(),
     )
 }

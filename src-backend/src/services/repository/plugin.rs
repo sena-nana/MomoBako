@@ -12,6 +12,7 @@ mod manifest;
 mod ui;
 mod ui_actions;
 mod ui_call;
+mod ui_relocate;
 mod ui_repository;
 
 pub(super) use api::*;

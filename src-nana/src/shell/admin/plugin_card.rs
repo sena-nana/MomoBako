@@ -484,24 +484,27 @@ fn settings_section(plugin_id: &str, signals: PluginPanelSignals) -> AnyView {
     .into_any()
 }
 
-/// 字段的编辑：插件自带设置界面时画它，下面是宿主的「保存」；没有或画不出来时是宿主的字段表单。
+/// 字段的编辑：插件自带设置界面时画它，下面是宿主的「保存」；没有或画不出来时是宿主的字段表单，它改一项存一项。
 fn settings_form(plugin_id: &str, signals: PluginPanelSignals) -> AnyView {
-    let (surface, head) = (signals.surface, signals.head);
     let form_id = plugin_id.to_string();
-    let form = plugin_ui::surface(surface, false, "admin-plugin-settings-ui", move || {
-        super::super::admin_fields::fields_form(&form_id, signals.fields)
-    });
-    let save = widget(action("保存", None, ButtonKind::Primary, false))
-        .prop::<bool, ActionDisabled>(move || head.with(|head| head.managing))
-        .visible(move || surface.with(Option::is_some))
-        .key(format!(
-            "admin-plugin-settings-save-{}",
-            style::key_part(plugin_id)
-        ))
+    let head = signals.head;
+    let save = move || save_button(move || head.with(|head| head.managing));
+    plugin_ui::surface(
+        signals.surface,
+        false,
+        "admin-plugin-settings-ui",
+        Some(Box::new(save)),
+        move || super::super::admin_fields::fields_form(&form_id, signals.fields),
+    )
+}
+
+/// 插件设置界面的「保存」。
+fn save_button(managing: impl Fn() -> bool + Send + 'static) -> AnyView {
+    widget(action("保存", None, ButtonKind::Primary, false))
+        .prop::<bool, ActionDisabled>(managing)
+        .key("admin-plugin-settings-save")
         .on_cx(|_, _: &Activate, cx| {
             cx.dispatch_program_all(ShellMessage::PluginUi(PluginUiMessage::SaveSettings));
-        });
-    widget(column(SpacingStep::Xl))
-        .children((form, save))
+        })
         .into_any()
 }

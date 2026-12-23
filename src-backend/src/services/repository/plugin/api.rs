@@ -134,6 +134,26 @@ pub(in super::super) fn delete_plugin_config_value(
     Ok(plugin_config_snapshot(&manifest, data_dir, values))
 }
 
+/// 一次改几个设置：全部合格才写一次盘，有一个不合格就都不动。
+pub(in super::super) fn update_plugin_config(
+    state: &RepositoryState,
+    request: PluginConfigUpdateRequest,
+) -> Result<PluginConfigSnapshot, String> {
+    state.ensure_initialized()?;
+    let (manifest, data_dir, mut values) = state.load_plugin_config_values(&request.plugin_id)?;
+    let schema = plugin_settings_schema(&manifest);
+    for (key, value) in request.set {
+        let key = normalize_plugin_config_key(&key)?;
+        validate_plugin_config_value(&schema, &key, &value)?;
+        values.insert(key, value);
+    }
+    for key in request.remove {
+        values.remove(&normalize_plugin_config_key(&key)?);
+    }
+    save_plugin_config_values(&data_dir, &values)?;
+    Ok(plugin_config_snapshot(&manifest, data_dir, values))
+}
+
 pub(in super::super) fn list_plugins(
     state: &RepositoryState,
 ) -> Result<Vec<PluginManifest>, String> {

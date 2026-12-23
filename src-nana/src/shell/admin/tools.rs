@@ -339,7 +339,7 @@ fn foreign_page(page: &ToolPageEntry, signals: ToolsSignals) -> AnyView {
             });
             shown.set_if_changed(current);
         });
-        plugin_ui::surface(shown, false, "admin-tool-plugin-ui", || {
+        plugin_ui::surface(shown, false, "admin-tool-plugin-ui", None, || {
             marks::notice(
                 "这个界面画不出来，原因见系统日志。",
                 true,

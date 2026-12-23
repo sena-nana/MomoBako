@@ -24,6 +24,7 @@ const PREVIEW: &str = r#"<template><Column>
 <TextInput label="备注" v-model="state.tab"/>
 </Column></template>"#;
 const SETTINGS: &str = "<template><Text>{{ config.server }} {{ state.limit }}</Text></template>";
+const INSPECTOR: &str = r#"<template><Button label="补全" @click="fill"/></template>"#;
 const TOOL: &str = r#"<template><Text>{{ data.line }}</Text></template>"#;
 
 fn manifest() -> PluginManifest {
@@ -44,15 +45,23 @@ fn manifest() -> PluginManifest {
 }
 
 fn uis(manifest: &PluginManifest) -> PluginUis {
+    package(manifest, "")
+}
+
+fn package(manifest: &PluginManifest, hash: &str) -> PluginUis {
     let item = |value| serde_json::from_value(value).expect("界面声明");
     let bundle = PluginUiBundle {
         plugin_id: PLUGIN.into(),
         plugin_name: "作品".into(),
+        package_hash: hash.into(),
         official: true,
         items: vec![
             item(
                 json!({ "id": "p", "slot": "preview", "kinds": ["anime"], "entry": "ui/p.vue",
                 "capabilityId": "ui.preview.anime", "state": { "tab": "简介" } }),
+            ),
+            item(
+                json!({ "id": "i", "slot": "inspector", "kinds": ["anime"], "entry": "ui/i.vue" }),
             ),
             item(json!({ "id": "s", "slot": "settings", "entry": "ui/s.vue",
                 "state": { "limit": 1, "server": "", "tab": "a" } })),
@@ -61,6 +70,7 @@ fn uis(manifest: &PluginManifest) -> PluginUis {
         ],
         templates: BTreeMap::from([
             ("ui/p.vue".to_string(), PREVIEW.to_string()),
+            ("ui/i.vue".to_string(), INSPECTOR.to_string()),
             ("ui/s.vue".to_string(), SETTINGS.to_string()),
             ("ui/t.vue".to_string(), TOOL.to_string()),
         ]),
@@ -159,9 +169,7 @@ fn data(model: &ShellViewModel) -> Value {
 fn send(model: &mut ShellViewModel, name: &str, args: Vec<Value>) {
     let session = &model.plugin_ui.open[&UiPlace::Preview];
     let event = UiEvent {
-        ui: session.ui.stamp,
-        instance: Some(session.instance),
-        asset_id: None,
+        target: session.target(),
         name: name.into(),
         args,
         state: session.local.get(),
@@ -217,7 +225,7 @@ fn a_failed_fetch_says_why_and_keeps_the_old_data() {
     open(&mut model, "a1");
     let first = calls(&mut model).remove(0);
     answer(&mut model, &first.0, Ok(response(json!({ "line": "一" }))));
-    let instance = first.0.instance.expect("会话");
+    let instance = first.0.target.instance.expect("会话");
     model.reduce(ShellMessage::PluginUi(PluginUiMessage::Refresh(instance)));
     let second = calls(&mut model).remove(0);
     let error = PluginCallError {
@@ -312,7 +320,7 @@ fn proposed_changes_run_only_after_the_user_agrees_and_can_be_undone() {
 
     // 还没处理完时又提一组：不接，写明原因。
     answer(&mut model, &call, Ok(proposed));
-    assert!(model.plugin_ui.notice(call.ui).is_some());
+    assert!(model.plugin_ui.notice(&call.target).is_some());
 
     actions(&mut model, ActionsMessage::Confirm);
     actions(&mut model, ActionsMessage::Confirm);
@@ -332,9 +340,15 @@ fn proposed_changes_run_only_after_the_user_agrees_and_can_be_undone() {
     assert!(actions::confirming(&model), "执行中不能关");
     let done = PluginUiDone {
         action: rename("第一集"),
+        asset_id: "a1".into(),
+        path: "第一集.mkv".into(),
         revision_id: None,
     };
-    let result = PluginUiActionsResult {
+    let back = PluginUiDone {
+        path: "a1.mkv".into(),
+        ..done.clone()
+    };
+    let finished = |done| PluginUiActionsResult {
         done: vec![done],
         failures: Vec::new(),
     };
@@ -342,7 +356,7 @@ fn proposed_changes_run_only_after_the_user_agrees_and_can_be_undone() {
         &mut model,
         ActionsMessage::Applied {
             repo_id: REPO.into(),
-            result: Ok(result.clone()),
+            result: Ok(finished(done)),
         },
     );
     assert_eq!(model.inspect.target_path.as_deref(), Some("第一集.mkv"));
@@ -356,7 +370,7 @@ fn proposed_changes_run_only_after_the_user_agrees_and_can_be_undone() {
         &mut model,
         ActionsMessage::Undone {
             repo_id: REPO.into(),
-            result: Ok(result),
+            result: Ok(finished(back)),
         },
     );
     assert_eq!(model.inspect.target_path.as_deref(), Some("a1.mkv"));
@@ -395,7 +409,7 @@ fn a_settings_draft_is_checked_as_a_whole_before_it_is_saved() {
         effects
             .into_iter()
             .filter_map(|effect| match effect {
-                AdminEffect::SetConfig { key, value, .. } => Some((key, value)),
+                AdminEffect::UpdateConfig { set, .. } => Some(set),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -404,7 +418,163 @@ fn a_settings_draft_is_checked_as_a_whole_before_it_is_saved() {
     assert!(save(&mut model, wrong).is_empty(), "有一个不对就都不写");
     assert!(model.admin.action_error.contains("上限"));
     let right = json!({ "server": "新", "limit": 5, "tab": "b" });
-    assert_eq!(save(&mut model, right), [("server".into(), json!("新"))]);
+    assert_eq!(
+        save(&mut model, right),
+        [BTreeMap::from([("server".to_string(), json!("新"))])]
+    );
+}
+
+/// 点详情里那一块的按钮。
+fn fill(model: &mut ShellViewModel, asset_id: &str) -> (UiCall, PluginUiCancellation) {
+    let ui = model.admin.plugin_uis.inspectors(Some("anime"))[0].clone();
+    let event = UiEvent {
+        target: Target::block(ui.stamp, Some(asset_id.into())),
+        name: "fill".into(),
+        args: Vec::new(),
+        state: ui.state.clone(),
+    };
+    model.reduce(ShellMessage::PluginUi(PluginUiMessage::Event(event)));
+    let (call, _, cancellation) = calls(model).remove(0);
+    (call, cancellation)
+}
+
+#[test]
+fn an_inspector_answer_for_another_asset_is_dropped() {
+    let mut model = model();
+    let select = |model: &mut ShellViewModel, id: &str| {
+        model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(format!(
+            "{id}.mkv"
+        ))));
+    };
+    select(&mut model, "a1");
+    let (call, _) = fill(&mut model, "a1");
+    let failure = PluginCallError {
+        code: "x".into(),
+        message: "没有候选".into(),
+    };
+    answer(&mut model, &call, Err(failure));
+    assert!(model.plugin_ui.notice(&call.target).is_some());
+    select(&mut model, "a2");
+    select(&mut model, "a1");
+    assert_eq!(model.plugin_ui.notice(&call.target), None, "换走时说明清掉");
+
+    let (late, cancellation) = fill(&mut model, "a1");
+    select(&mut model, "a2");
+    assert!(cancellation.is_cancelled(), "换了素材，在途的取消");
+    let mut proposed = response(Value::Null);
+    proposed.actions = vec![rename("第一集")];
+    answer(&mut model, &late, Ok(proposed.clone()));
+    assert!(!actions::confirming(&model), "晚到的不弹确认框");
+    select(&mut model, "a1");
+    assert_eq!(model.plugin_ui.notice(&call.target), None, "换走时说明清掉");
+
+    let (current, _) = fill(&mut model, "a1");
+    answer(&mut model, &current, Ok(proposed));
+    assert!(actions::confirming(&model));
+}
+
+#[test]
+fn the_latest_request_wins_whatever_the_order_of_answers() {
+    let mut model = model();
+    open(&mut model, "a1");
+    let (fetch, ..) = calls(&mut model).remove(0);
+    answer(&mut model, &fetch, Ok(response(json!(0))));
+    send(&mut model, "one", Vec::new());
+    send(&mut model, "two", Vec::new());
+    send(&mut model, "refresh", Vec::new());
+    let sent = calls(&mut model);
+    let [(one, ..), (two, ..), (refresh, _, refreshing)] = sent.as_slice() else {
+        panic!("三个请求：{sent:?}");
+    };
+    answer(&mut model, two, Ok(response(json!(2))));
+    assert_eq!(data(&model), json!(2));
+    assert!(!refreshing.is_cancelled(), "更晚发出的取数据照常等");
+    answer(&mut model, one, Ok(response(json!(1))));
+    assert_eq!(data(&model), json!(2), "先发出的后到，不盖回去");
+    answer(&mut model, refresh, Ok(response(json!(3))));
+    assert_eq!(data(&model), json!(3));
+}
+
+#[test]
+fn only_events_may_propose_changes() {
+    let mut model = model();
+    open(&mut model, "a1");
+    let (fetch, ..) = calls(&mut model).remove(0);
+    let mut proposed = response(json!(1));
+    proposed.actions = vec![rename("第一集")];
+    answer(&mut model, &fetch, Ok(proposed));
+    assert!(!actions::confirming(&model));
+}
+
+/// 先改名再移动、两个互换名字，还有非本地资源库里素材换了编号：行和正在看的文件都跟到最后的路径。
+#[test]
+fn rows_and_the_open_file_follow_every_step() {
+    let mut model = model();
+    open(&mut model, "a1");
+    calls(&mut model);
+    send(&mut model, "tidy", Vec::new());
+    let (call, ..) = calls(&mut model).remove(0);
+    let step = |id: &str| PluginUiAction {
+        asset_id: id.into(),
+        path: format!("{id}.mkv"),
+        ..rename("x")
+    };
+    let mut proposed = response(Value::Null);
+    proposed.actions = vec![step("a1"), step("a2"), step("a1")];
+    answer(&mut model, &call, Ok(proposed));
+    actions(&mut model, ActionsMessage::Confirm);
+    let done = |id: &str, path: &str| PluginUiDone {
+        action: step(id),
+        asset_id: format!("{id}-new"),
+        path: path.into(),
+        revision_id: None,
+    };
+    let applied = PluginUiActionsResult {
+        done: vec![
+            done("a1", "a2.mkv"),
+            done("a2", "a1.mkv"),
+            done("a1", "番剧/a2.mkv"),
+        ],
+        failures: Vec::new(),
+    };
+    // 执行时切走再切回来，结果照样显示。
+    model.workspace.active_repo_id = Some("other".into());
+    model.reduce(ShellMessage::PluginUi(PluginUiMessage::Refresh(0)));
+    assert!(!actions::confirming(&model));
+    model.workspace.active_repo_id = Some(REPO.into());
+    actions(
+        &mut model,
+        ActionsMessage::Applied {
+            repo_id: REPO.into(),
+            result: Ok(applied),
+        },
+    );
+    assert!(actions::confirming(&model));
+    assert_eq!(model.inspect.target_path.as_deref(), Some("番剧/a2.mkv"));
+    let paths = model.files.rows.iter().map(|row| row.path.as_str());
+    assert_eq!(paths.collect::<Vec<_>>(), ["番剧/a2.mkv", "a1.mkv"]);
+}
+
+#[test]
+fn a_settings_draft_survives_another_repository() {
+    let mut model = model();
+    extensions(&mut model);
+    let local = model.plugin_ui.open[&UiPlace::Settings].local.clone();
+    local.set(Arc::new(json!({ "server": "填了一半" })));
+    model.workspace.active_repo_id = Some("other".into());
+    model.reduce(ShellMessage::PluginUi(PluginUiMessage::Refresh(0)));
+    let kept = model.plugin_ui.open[&UiPlace::Settings].local.get();
+    assert_eq!(*kept, json!({ "server": "填了一半" }));
+}
+
+/// 新包只换了后端、模板没变：开着的界面也要重开，不接着用旧后端的数据。
+#[test]
+fn a_new_package_reopens_the_surface() {
+    let mut model = model();
+    let stamp = |uis: &PluginUis| uis.settings(PLUGIN).expect("设置界面").stamp;
+    let before = stamp(&model.admin.plugin_uis);
+    model.admin.plugin_uis = package(&model.admin.plugins[0], "new");
+    assert_ne!(stamp(&model.admin.plugin_uis), before);
 }
 
 fn shows(harness: &ShellHarness, text: &str) -> bool {
@@ -447,4 +617,25 @@ fn the_surfaces_show_up_where_they_belong_and_take_input() {
     let harness = ShellHarness::mount(model);
     assert!(shows(&harness, "工具内容"));
     assert!(shows(&harness, "旧 5"), "设置界面代替字段表单");
+}
+
+#[test]
+fn the_list_shows_objects_hidden_inside_arrays() {
+    let mut model = model();
+    open(&mut model, "a1");
+    calls(&mut model);
+    send(&mut model, "tidy", Vec::new());
+    let (call, ..) = calls(&mut model).remove(0);
+    let mut proposed = response(Value::Null);
+    let mut action = rename("");
+    action.kind = PluginUiActionKind::UpdateMetadata;
+    action.changes[0].field = "cast".into();
+    action.changes[0].before = Value::Null;
+    action.changes[0].after = json!(["甲", { "name": "乙" }]);
+    proposed.actions = vec![action];
+    answer(&mut model, &call, Ok(proposed));
+    assert!(actions::confirming(&model));
+    let harness = ShellHarness::mount(model);
+    let written = r#"cast：空 → ["甲",{"name":"乙"}]"#;
+    assert!(shows(&harness, written));
 }
