@@ -126,6 +126,18 @@
           "layout": "list"
         }
       ],
+      "organizeTemplates": [
+        {
+          "id": "author",
+          "label": "作者",
+          "template": "图书/{author}/{title}"
+        },
+        {
+          "id": "authorSeries",
+          "label": "作者 / 系列",
+          "template": "图书/{author}/{series}/{volumeNumber} {title}"
+        }
+      ],
       "preview": [
         "momobako.preview.office",
         "momobako.preview.text"

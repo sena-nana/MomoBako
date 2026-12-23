@@ -128,6 +128,18 @@
           "layout": "list"
         }
       ],
+      "organizeTemplates": [
+        {
+          "id": "seriesChapter",
+          "label": "系列 / 章节",
+          "template": "漫画/{series}/{chapterNumber} {chapterTitle}"
+        },
+        {
+          "id": "authorSeriesVolume",
+          "label": "作者 / 系列 / 卷",
+          "template": "漫画/{author}/{series}/{volumeNumber} {title}"
+        }
+      ],
       "preview": [
         "momobako.preview.office"
       ]

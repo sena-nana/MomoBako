@@ -116,6 +116,18 @@
           "layout": "list"
         }
       ],
+      "organizeTemplates": [
+        {
+          "id": "shotMonth",
+          "label": "按拍摄月份",
+          "template": "照片/{shotAt:year}/{shotAt:month}/{name}"
+        },
+        {
+          "id": "cameraYear",
+          "label": "按相机",
+          "template": "照片/{camera}/{shotAt:year}/{name}"
+        }
+      ],
       "preview": [
         "momobako.preview.media"
       ]

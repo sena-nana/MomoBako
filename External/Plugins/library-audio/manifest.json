@@ -155,6 +155,18 @@
           "layout": "list"
         }
       ],
+      "organizeTemplates": [
+        {
+          "id": "artistAlbum",
+          "label": "艺术家 / 专辑",
+          "template": "音乐/{artist}/{year} {album}/{trackNumber} {title}"
+        },
+        {
+          "id": "albumArtistDisc",
+          "label": "专辑艺术家 / 专辑 / 碟",
+          "template": "音乐/{albumArtist}/{year} {album}/{discNumber}-{trackNumber} {title}"
+        }
+      ],
       "preview": [
         "momobako.player.audio"
       ]
