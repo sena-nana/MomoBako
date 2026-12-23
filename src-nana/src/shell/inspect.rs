@@ -55,11 +55,15 @@ const SEEDED_METADATA: &[&str] = &["title", "type", "favorite", "color"];
 /// 「补全候选」自己画的键，不当普通字段列出原始 JSON。
 const CANDIDATE_METADATA: &[&str] = &["providerCandidates", "asmrProviderCandidates"];
 
+/// 后端叠在元数据上的播放进度，不是用户的字段，不当自定义行列出。
+const PROGRESS_METADATA: &[&str] = &["progressStatus", "progressPercent", "lastOpenedAt"];
+
 /// 元数据区自定义行跳过的保留字段：编辑器自己画的通用字段，加上后端种下的系统字段。
 pub(super) fn is_reserved_metadata(key: &str) -> bool {
     EDITOR_METADATA.contains(&key)
         || SEEDED_METADATA.contains(&key)
         || CANDIDATE_METADATA.contains(&key)
+        || PROGRESS_METADATA.contains(&key)
 }
 
 /// 预览分派结果。`Native` 是内置的压缩包、PDF、文档和模型视图（`native_preview::builtin_view`）。
@@ -367,6 +371,8 @@ pub struct InspectState {
     asset_id: Option<String>,
     repo_id: Option<String>,
     expected_version: i64,
+    /// 当前素材在进度表里的那一行，没看过时为 `None`。详情带来，播放写入后当场更新（`playback_progress.rs`）。
+    pub(super) progress: Option<crate::backend::services::repository::AssetProgress>,
     virtual_asset: bool,
     /// 素材详情带来的本机绝对路径。预览页打开和定位在列表里找不到这条时用它。
     local_absolute_path: Option<String>,
@@ -433,6 +439,7 @@ impl Default for InspectState {
             asset_id: None,
             repo_id: None,
             expected_version: 0,
+            progress: None,
             virtual_asset: false,
             local_absolute_path: None,
             media_retry: false,
@@ -544,6 +551,7 @@ impl InspectState {
     }
 
     /// 当前素材编辑器四个输入以外的元数据（含还没存完的补丁），原始 JSON 类型。素材详情读回之前是空的。
+    #[cfg(test)]
     pub(crate) fn draft_custom(&self) -> &BTreeMap<String, Value> {
         &self.draft.custom
     }
@@ -571,6 +579,7 @@ impl InspectState {
         self.lyrics_pending = false;
         bridge::clear_deck(self);
         self.asset_id = None;
+        self.progress = None;
         self.virtual_asset = false;
         self.local_absolute_path = None;
         self.media_retry = false;
@@ -590,6 +599,7 @@ impl InspectState {
         self.media_retry = false;
         self.error.clear();
         self.asset_id = None;
+        self.progress = None;
         self.virtual_asset = false;
         self.local_absolute_path = None;
         self.palette.clear();

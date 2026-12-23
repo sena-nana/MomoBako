@@ -666,7 +666,8 @@ pub(super) fn file_summary(row: &super::files::FileRow) -> String {
     let work = Some(text("workTitle"))
         .filter(|work| !work.is_empty())
         .unwrap_or(title);
-    let progress = text("listeningProgress")
+    // 进度表里有这一条时用它，没有时用旧的收听字段。
+    let progress = first(&["progressPercent", "listeningProgress"])
         .parse::<f64>()
         .ok()
         .filter(|progress| progress.is_finite())
@@ -679,7 +680,7 @@ pub(super) fn file_summary(row: &super::files::FileRow) -> String {
     [
         first(&["rjCode", "workId"]),
         work,
-        listening_label(&text("listeningStatus")),
+        listening_label(&super::playback_progress::listening_status(&row.metadata)),
         progress.unwrap_or_default(),
         lyric,
     ]

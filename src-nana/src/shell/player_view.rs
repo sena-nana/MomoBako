@@ -10,7 +10,7 @@ use super::player::PlayerMessage;
 use super::{ShellMessage, ShellViewModel};
 
 pub(super) mod bar;
-mod cover;
+pub(super) mod cover;
 pub(super) mod icons;
 pub(super) mod playlist;
 

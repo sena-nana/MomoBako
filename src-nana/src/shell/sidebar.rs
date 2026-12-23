@@ -11,13 +11,14 @@ mod reduce;
 
 pub use reduce::*;
 
-/// 快捷方式。回收站进入 trash 浏览，其余切换库分类。
+/// 快捷方式。「继续」是单独的一页，回收站进入 trash 浏览，其余切换库分类。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShortcutId {
     All,
     Uncategorized,
     Untagged,
     Recent,
+    Continue,
     Trash,
 }
 
@@ -28,6 +29,7 @@ impl ShortcutId {
             Self::Uncategorized => "未分类",
             Self::Untagged => "未标签",
             Self::Recent => "最近使用",
+            Self::Continue => "继续",
             Self::Trash => "回收站",
         }
     }
@@ -496,11 +498,15 @@ impl SidebarState {
             });
             return true;
         }
+        if id == ShortcutId::Continue {
+            workspace.panel = WorkspacePanel::Continue;
+            return true;
+        }
         workspace.library_category = match id {
             ShortcutId::Uncategorized => LibraryCategory::Uncategorized,
             ShortcutId::Untagged => LibraryCategory::Untagged,
             ShortcutId::Recent => LibraryCategory::Recent,
-            ShortcutId::All | ShortcutId::Trash => LibraryCategory::All,
+            ShortcutId::All | ShortcutId::Continue | ShortcutId::Trash => LibraryCategory::All,
         };
         workspace.panel = WorkspacePanel::Files;
         if self.browsing_trash {

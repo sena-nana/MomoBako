@@ -71,6 +71,8 @@ pub(crate) enum OverlayKey {
     FolderMenu,
     /// 文件条目的右键菜单。
     EntryMenu,
+    /// 「继续」里一行的右键菜单。
+    ContinueMenu,
     /// 导出资源库。
     ExportDialog,
     /// 文件页的对话框：重命名、新建、复制、移动、导入和硬链接确认。
@@ -107,6 +109,8 @@ impl OverlayKey {
             Self::FolderMenu
         } else if model.files.entry_menu.is_some() {
             Self::EntryMenu
+        } else if model.continues.menu.is_some() {
+            Self::ContinueMenu
         } else if model.files.export.open {
             Self::ExportDialog
         } else if model.files.dialog != super::files::FileDialog::Closed {
@@ -122,7 +126,11 @@ impl OverlayKey {
     pub(crate) fn modal(self) -> bool {
         !matches!(
             self,
-            Self::CommandPalette | Self::RepositoryPopover | Self::FolderMenu | Self::EntryMenu
+            Self::CommandPalette
+                | Self::RepositoryPopover
+                | Self::FolderMenu
+                | Self::EntryMenu
+                | Self::ContinueMenu
         )
     }
 }
@@ -154,6 +162,12 @@ impl OverlayIdentity {
                 .map(|menu| format!("{}@{},{}", menu.path, menu.x, menu.y))
                 .unwrap_or_default(),
             OverlayKey::EntryMenu => entry_menu_structure(model),
+            OverlayKey::ContinueMenu => model
+                .continues
+                .menu
+                .as_ref()
+                .map(|menu| format!("{}@{},{}", menu.asset_id, menu.x, menu.y))
+                .unwrap_or_default(),
             // 候选在打开时定下；换了一批候选（关上又开了另一次）就换块。
             OverlayKey::DownloadTarget => model
                 .admin
@@ -205,6 +219,7 @@ pub(crate) fn overlay_branch(key: OverlayKey, model: &ShellViewModel) -> Option<
         OverlayKey::RepositoryPopover => super::sidebar_view::repository_popover(model),
         OverlayKey::FolderMenu => super::sidebar_view::folder_menu(model),
         OverlayKey::EntryMenu => super::files_view::entry_menu(model),
+        OverlayKey::ContinueMenu => super::route_continue::menu(model),
         OverlayKey::ExportDialog => super::workspace_dialogs::export_dialog(model),
         OverlayKey::FileDialog => super::workspace_dialogs::file_dialog(model),
     }

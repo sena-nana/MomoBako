@@ -220,7 +220,7 @@ fn snapshot_item(
         path: path.to_string(),
         title: optional("trackTitle").unwrap_or_else(|| name.to_string()),
         work_title: entry_text(metadata, "workTitle"),
-        status: listening_label(&entry_text(metadata, "listeningStatus")),
+        status: listening_label(&super::super::playback_progress::listening_status(metadata)),
         work_root: optional("workRoot"),
         track_path: optional("trackPath"),
         asset_id,

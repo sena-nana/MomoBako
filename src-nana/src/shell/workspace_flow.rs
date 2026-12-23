@@ -328,6 +328,7 @@ impl ShellViewModel {
     fn reset_repository_content(&mut self) {
         self.files.reset_for_repository();
         self.library.clear();
+        self.continues.clear();
         self.inspect.clear();
         self.inspect.reset_search();
         self.admin.cache = None;

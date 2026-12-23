@@ -684,7 +684,7 @@ fn note_snapshot(inspect: &mut InspectState, snapshot: &RepositorySnapshot) {
 
 /// 打开搜索命中：关掉预览、回到全部文件，必要时先切换资源库，再读命中所在目录。
 /// 目录读不了时仍然选中命中、直接读详情。
-fn open_hit(model: &mut ShellViewModel, row: SearchRow) {
+pub(in crate::shell) fn open_hit(model: &mut ShellViewModel, row: SearchRow) {
     model.workspace.library_category = LibraryCategory::All;
     model.workspace.panel = WorkspacePanel::Files;
     model.page = ShellPage::FileList;

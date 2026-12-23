@@ -14,9 +14,6 @@ use crate::backend::services::runtime::ExternalApiConnectionStatus;
 use super::player::PlayerMessage;
 use super::{ShellMessage, ShellViewModel, WorkspacePanel};
 
-pub(crate) mod support;
-mod time;
-pub(crate) use time::iso8601_from_unix_ms;
 mod actions_view;
 pub(crate) mod api;
 pub(crate) mod bind;
@@ -38,6 +35,8 @@ pub(crate) mod source_provision;
 pub(crate) mod source_target;
 mod source_target_view;
 pub(crate) mod style;
+pub(crate) mod support;
+mod time;
 mod tool_native;
 mod tools;
 mod view;

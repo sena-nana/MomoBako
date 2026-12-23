@@ -275,11 +275,11 @@ pub(super) fn advance_playback(
     model: &mut super::super::ShellViewModel,
     step_ms: u64,
 ) -> ClockStep {
-    let before = super::super::listening_progress::playing_clip(&model.player);
+    let before = super::super::playback_progress::playing_clip(&model.player);
     let playing = before.playing;
     let step = model.player.advance_clock(step_ms, &mut model.inspect);
     if playing {
-        super::super::listening_progress::on_clock(model, &before, step);
+        super::super::playback_progress::on_clock(model, &before, step);
     }
     if step == ClockStep::Idle {
         return step;
@@ -480,13 +480,13 @@ fn hand_media_to_player(
         .player
         .take_over_preview(entry, session, pcm, &mut model.inspect)
     {
+        super::super::playback_progress::resume_opened(model);
         let generation = model.inspect.generation;
         model.inspect.effects.push(InspectEffect::Autoplay {
             path: path.to_string(),
             generation,
         });
     }
-    super::super::listening_progress::on_duration(model);
 }
 
 fn write_page_text(state: &mut InspectState) {

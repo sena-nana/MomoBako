@@ -156,7 +156,9 @@ impl MetadataView {
         let shown = shown_fields(&card_entry_metadata(model, row));
         // 作品信息是 ASMR 扩展的面板：扩展插件停用时不画，ASMR 的键照普通自定义字段列出。
         let mut library = if super::inspect_asmr::asmr_entry(model, &shown) {
-            super::inspect_library::library_sections(&shown)
+            let mut listened = shown.clone();
+            super::playback_progress::fill_listening(&mut listened, inspect.progress.as_ref());
+            super::inspect_library::library_sections(&listened)
         } else {
             Vec::new()
         };

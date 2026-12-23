@@ -37,6 +37,8 @@ pub enum WorkspacePanel {
     #[default]
     Files,
     Trash,
+    /// 没看完、没听完、没读完的条目。
+    Continue,
     Search,
     SmartFolder,
     Playlist,

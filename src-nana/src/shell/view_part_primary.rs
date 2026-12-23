@@ -19,6 +19,7 @@ use super::inspect_search_view::{
 };
 use super::remount_state;
 use super::route_admin::AdminSignals;
+use super::route_continue::ContinueSignals;
 use super::route_empty::{EmptySignals, EmptyView};
 use super::route_files::FilesRouteSignals;
 use super::route_missing::MissingSignals;
@@ -37,6 +38,8 @@ pub(crate) enum RouteKey {
     Settings,
     /// 文件面板，含回收站、智能文件夹和文件预览。
     Files,
+    /// 没看完、没听完、没读完的条目。
+    Continue,
     /// 有仓库时的搜索结果。
     Search,
     /// 还没有资源库时的搜索面板。
@@ -74,6 +77,7 @@ impl RouteKey {
                 WorkspacePanel::Actions => Self::Actions,
                 WorkspacePanel::Files
                 | WorkspacePanel::Trash
+                | WorkspacePanel::Continue
                 | WorkspacePanel::SmartFolder
                 | WorkspacePanel::Playlist => Self::Empty,
             },
@@ -81,6 +85,7 @@ impl RouteKey {
                 WorkspacePanel::Files | WorkspacePanel::Trash | WorkspacePanel::SmartFolder => {
                     Self::Files
                 }
+                WorkspacePanel::Continue => Self::Continue,
                 WorkspacePanel::Playlist => Self::Playlists,
                 WorkspacePanel::Logs => Self::Logs,
                 WorkspacePanel::Extensions => Self::Extensions,
@@ -104,6 +109,7 @@ fn route_view(route: RouteKey, signals: RouteSignals, hot: HotSignals) -> AnyVie
         RouteKey::Extensions => super::route_admin::extensions(signals.filter, signals.admin),
         RouteKey::Actions => super::route_admin::actions(signals.filter, signals.admin),
         RouteKey::Files => super::route_files::view(signals.filter, signals.files, hot),
+        RouteKey::Continue => super::route_continue::view(signals.filter, signals.continues),
         RouteKey::Playlists => super::route_playlists::view(signals.filter, signals.playlists, hot),
     }
 }
@@ -121,6 +127,7 @@ pub(crate) struct RouteSignals {
     /// 设置、日志、拓展和动作页。
     admin: AdminSignals,
     files: FilesRouteSignals,
+    continues: ContinueSignals,
     playlists: PlaylistRouteSignals,
 }
 
@@ -134,6 +141,7 @@ impl RouteSignals {
             search: SearchPanelSignals::new(),
             admin: AdminSignals::new(),
             files: FilesRouteSignals::new(model),
+            continues: ContinueSignals::new(model),
             playlists: PlaylistRouteSignals::new(model),
         }
     }
@@ -152,6 +160,7 @@ impl RouteSignals {
             RouteKey::Extensions => self.admin.write_extensions(model),
             RouteKey::Actions => self.admin.write_actions(model),
             RouteKey::Files => self.files.write(model),
+            RouteKey::Continue => self.continues.write(model),
             RouteKey::Playlists => self.playlists.write(model),
         }
         // 筛选栏只在有仓库的首页上出现：启动、设置、缺失和空库页都不写。

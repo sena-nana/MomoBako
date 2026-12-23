@@ -102,10 +102,15 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) {
             plugin_id,
         } => model.player.set_preference(capability_id, plugin_id),
         PlayerMessage::PlayListed { item_id } => {
-            model.player.play_listed(item_id, &mut model.inspect)
+            let picked = item_id.is_some();
+            model.player.play_listed(item_id, &mut model.inspect);
+            if picked {
+                resume_picked(model);
+            }
         }
         PlayerMessage::PlayItem { item_id } => {
             model.player.play_item(&item_id, true);
+            resume_picked(model);
             model.player.publish(&mut model.inspect);
         }
         PlayerMessage::PlayFiles { repo_id, rows } => {
@@ -120,10 +125,10 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) {
         PlayerMessage::CycleMode => model.player.cycle_mode(),
         PlayerMessage::SetPlaying(playing) => {
             let was_playing = model.player.session.status == "playing";
-            let clip = super::super::listening_progress::playing_clip(&model.player);
+            let clip = super::super::playback_progress::playing_clip(&model.player);
             model.player.set_playing(playing, &mut model.inspect);
             if was_playing && !playing {
-                super::super::listening_progress::on_pause(model, clip);
+                super::super::playback_progress::on_pause(model, clip);
             }
         }
         PlayerMessage::Seek(position) => model.player.seek(position, &mut model.inspect),
@@ -247,7 +252,6 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) {
                 model.request_entry_access(&repo_id, &path);
             }
             model.player.publish(&mut model.inspect);
-            super::super::listening_progress::on_duration(model);
         }
         PlayerMessage::RestoreDetail(Ok(detail)) => {
             model.player.note_detail(&detail);
@@ -265,5 +269,17 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) {
             }
             model.player.restore_playlist_id = None;
         }
+    }
+}
+
+/// 用户点名要放的条目看到一半：装好以后从上次的位置接着放。自动接到的下一条、上一首和下一首都从头放。
+fn resume_picked(model: &mut ShellViewModel) {
+    let clip = super::super::playback_progress::playing_clip(&model.player);
+    let position =
+        super::super::playback_progress::resume_position(model, &clip.repo_id, &clip.asset_id);
+    if let (Some(position), Some(item_id)) = (position, model.player.current_id.clone())
+        && model.player.session.status == "loading"
+    {
+        model.player.resume = Some((item_id, position));
     }
 }
