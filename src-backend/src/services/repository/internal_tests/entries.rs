@@ -588,6 +588,8 @@ fn directory_listing_sorts_before_paging_and_keeps_folders_first() {
             )
             .expect("metadata should be written");
     }
+    // 开着连接时 Windows 删不掉下面的临时目录。
+    drop(connection);
     assert_eq!(
         names(Some(("metadata.trackNumber", "asc"))),
         ["zeta", "B.md", "a.txt", "c.txt"],
