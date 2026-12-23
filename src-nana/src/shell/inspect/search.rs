@@ -329,26 +329,17 @@ impl InspectState {
         self.filters.active_count()
     }
 
-    /// 只归约搜索与筛选消息，其余消息由 `InspectState::reduce` 自己处理。
-    pub(super) fn reduce_search(
-        &mut self,
-        writable: bool,
-        active_repo: Option<&str>,
-        message: InspectMessage,
-    ) {
+    /// 只归约搜索与筛选消息，不写资源库，只读的资源库也能用。其余消息由 `InspectState::reduce` 自己处理。
+    pub(super) fn reduce_search(&mut self, active_repo: Option<&str>, message: InspectMessage) {
         match message {
             InspectMessage::SetQuery(value) => self.query = value,
             InspectMessage::RunSearch => self.run_search(active_repo),
             InspectMessage::ToggleFilterBar => self.filter_bar_open = !self.filter_bar_open,
             InspectMessage::CloseFilterBar => self.filter_bar_open = false,
             InspectMessage::ToggleFilter { key, value } => {
-                self.toggle_search_filter(writable, active_repo, key, &value)
+                self.toggle_search_filter(active_repo, key, &value)
             }
             InspectMessage::ToggleFacet { key, value } => {
-                if !writable {
-                    eprintln!("Nana 当前资源库不可写，忽略取值筛选");
-                    return;
-                }
                 facets::toggle(&mut self.filters, &key, &value);
                 self.search_ui.reveal_panel = true;
                 self.run_filtered_search(active_repo);
@@ -368,10 +359,6 @@ impl InspectState {
             InspectMessage::RetryFacets => self.search_ui.filter.retry(),
             InspectMessage::ShowMoreHits => self.search_ui.extra_batches += 1,
             InspectMessage::SetMinimumRating(value) => {
-                if !writable {
-                    eprintln!("Nana 当前资源库不可写，忽略评分筛选");
-                    return;
-                }
                 self.filters.min_rating = value.filter(|rating| *rating > 0.0);
                 self.search_ui.reveal_panel = true;
                 self.run_filtered_search(active_repo);
@@ -380,7 +367,7 @@ impl InspectState {
                 *self.search_ui.draft.metadata_input_mut(key) = value
             }
             InspectMessage::SubmitMetadataInput(key) => {
-                self.submit_metadata_input(writable, active_repo, key)
+                self.submit_metadata_input(active_repo, key)
             }
             InspectMessage::SetAdvanced { field, value } => {
                 *self.search_ui.draft.advanced_mut(field) = value
@@ -388,14 +375,14 @@ impl InspectState {
             InspectMessage::SetSortDirection(direction) => {
                 self.search_ui.draft.sort_direction = direction
             }
-            InspectMessage::ApplyAdvanced => self.apply_advanced(writable, active_repo),
-            InspectMessage::ClearFilters => self.clear_filters(writable, active_repo),
+            InspectMessage::ApplyAdvanced => self.apply_advanced(active_repo),
+            InspectMessage::ClearFilters => self.clear_filters(active_repo),
             InspectMessage::ApplyShortcut {
                 metadata,
                 sort_field,
                 sort_direction,
             } => {
-                self.apply_shortcut(writable, active_repo, metadata, sort_field, sort_direction);
+                self.apply_shortcut(active_repo, metadata, sort_field, sort_direction);
             }
             InspectMessage::SearchFinished { generation, result } => {
                 self.note_search(generation, result)
@@ -406,47 +393,24 @@ impl InspectState {
     }
 
     /// 切换芯片后切到搜索面板并重新查询。
-    fn toggle_search_filter(
-        &mut self,
-        writable: bool,
-        active_repo: Option<&str>,
-        key: FilterList,
-        value: &str,
-    ) {
-        if !writable {
-            eprintln!("Nana 当前资源库不可写，忽略筛选");
-            return;
-        }
+    fn toggle_search_filter(&mut self, active_repo: Option<&str>, key: FilterList, value: &str) {
         toggle_filter(&mut self.filters, key, value);
         self.search_ui.reveal_panel = true;
         self.run_filtered_search(active_repo);
     }
 
     /// 提交元数据筛选输入：去空白后按芯片切换，再清空输入框。
-    fn submit_metadata_input(
-        &mut self,
-        writable: bool,
-        active_repo: Option<&str>,
-        key: MetadataInput,
-    ) {
-        if !writable {
-            eprintln!("Nana 当前资源库不可写，忽略添加筛选");
-            return;
-        }
+    fn submit_metadata_input(&mut self, active_repo: Option<&str>, key: MetadataInput) {
         let value = self.search_ui.draft.metadata_input(key).trim().to_string();
         if value.is_empty() {
             return;
         }
-        self.toggle_search_filter(writable, active_repo, key.list(), &value);
+        self.toggle_search_filter(active_repo, key.list(), &value);
         self.search_ui.draft.metadata_input_mut(key).clear();
     }
 
     /// 把高级区草稿写进条件。
-    fn apply_advanced(&mut self, writable: bool, active_repo: Option<&str>) {
-        if !writable {
-            eprintln!("Nana 当前资源库不可写，忽略高级筛选");
-            return;
-        }
+    fn apply_advanced(&mut self, active_repo: Option<&str>) {
         let draft = &self.search_ui.draft;
         self.filters.exclude_query = draft.exclude_query.trim().to_string();
         self.filters.exclude_path_prefixes = draft.exclude_paths.trim().to_string();
@@ -466,11 +430,7 @@ impl InspectState {
     }
 
     /// 清空条件和全部输入框，查询保留。
-    fn clear_filters(&mut self, writable: bool, active_repo: Option<&str>) {
-        if !writable {
-            eprintln!("Nana 当前资源库不可写，忽略清空筛选");
-            return;
-        }
+    fn clear_filters(&mut self, active_repo: Option<&str>) {
         self.filters = SearchFilters::default();
         self.search_ui.draft = SearchDraft::default();
         self.search_ui.reveal_panel = true;
@@ -481,16 +441,11 @@ impl InspectState {
     /// 清掉排除标签、排除格式和数量，其余高级输入按草稿生效。
     fn apply_shortcut(
         &mut self,
-        writable: bool,
         active_repo: Option<&str>,
         metadata: String,
         sort_field: String,
         sort_direction: SortDirection,
     ) {
-        if !writable {
-            eprintln!("Nana 当前资源库不可写，忽略快捷筛选");
-            return;
-        }
         let draft = &mut self.search_ui.draft;
         draft.metadata = metadata.clone();
         draft.exclude_tags.clear();

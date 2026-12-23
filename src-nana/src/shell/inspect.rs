@@ -767,7 +767,7 @@ impl InspectState {
             | InspectMessage::ApplyShortcut { .. }
             | InspectMessage::RunSearch
             | InspectMessage::SearchFinished { .. }
-            | InspectMessage::OpenHit { .. }) => self.reduce_search(writable, active_repo, message),
+            | InspectMessage::OpenHit { .. }) => self.reduce_search(active_repo, message),
             // 要改侧栏的对话框，由下面的 `reduce` 处理。
             InspectMessage::SaveAsSmartFolder => {}
             InspectMessage::OpenTagMenu => self.open_tag_menu(),

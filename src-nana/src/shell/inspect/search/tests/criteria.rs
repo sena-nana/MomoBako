@@ -86,8 +86,8 @@ fn search_criteria_follow_the_filter_rules() {
     assert!(missing.results.is_empty(), "筛选却没有活动仓库时清空结果");
     assert!(missing.effects.is_empty());
 
-    let mut locked = InspectState::default();
-    locked.reduce(
+    let mut read_only = InspectState::default();
+    read_only.reduce(
         false,
         Some("repo"),
         InspectMessage::ToggleFilter {
@@ -95,8 +95,12 @@ fn search_criteria_follow_the_filter_rules() {
             value: "peach".into(),
         },
     );
-    assert!(locked.filters.tags.is_empty(), "不可写仓库不改条件");
-    assert!(locked.effects.is_empty());
+    assert_eq!(
+        read_only.filters.tags,
+        ["peach"],
+        "筛选不写数据，只读仓库也能用"
+    );
+    assert!(!read_only.effects.is_empty());
 }
 
 /// 跑完的带条件搜索哪怕没有命中也记为已搜索；清空条件、筛选缺仓库或切换资源库后回到等条件。
@@ -249,8 +253,8 @@ fn color_and_shape_inputs_submit_like_add_and_clear_the_field() {
         InspectMessage::SubmitMetadataInput(MetadataInput::Shapes),
     );
     assert!(blank.effects.is_empty(), "空输入不提交");
-    let mut locked = InspectState::default();
-    locked.reduce(
+    let mut read_only = InspectState::default();
+    read_only.reduce(
         false,
         Some("repo"),
         InspectMessage::SetMetadataInput {
@@ -258,13 +262,13 @@ fn color_and_shape_inputs_submit_like_add_and_clear_the_field() {
             value: "方形".into(),
         },
     );
-    locked.reduce(
+    read_only.reduce(
         false,
         Some("repo"),
         InspectMessage::SubmitMetadataInput(MetadataInput::Shapes),
     );
-    assert!(locked.filters.shapes.is_empty());
-    assert_eq!(locked.search_ui.draft.shape, "方形", "不可写时不清空输入");
+    assert_eq!(read_only.filters.shapes, ["方形"]);
+    assert!(read_only.search_ui.draft.shape.is_empty());
 }
 
 #[test]
@@ -465,8 +469,8 @@ fn shortcut_rewrites_metadata_and_sort_and_clears_the_excludes() {
     );
     assert_eq!(request.sort_direction.as_deref(), Some("desc"));
 
-    let mut locked = InspectState::default();
-    locked.reduce(
+    let mut read_only = InspectState::default();
+    read_only.reduce(
         false,
         Some("repo"),
         InspectMessage::ApplyShortcut {
@@ -475,10 +479,7 @@ fn shortcut_rewrites_metadata_and_sort_and_clears_the_excludes() {
             sort_direction: SortDirection::Desc,
         },
     );
-    assert!(
-        locked.filters.metadata_filters.is_empty(),
-        "不可写仓库不应用快捷方式"
-    );
+    assert_eq!(read_only.filters.metadata_filters, "kind=book");
 }
 
 #[test]

@@ -31,24 +31,24 @@ fn filter_actions_switch_to_the_search_panel_only_when_they_apply() {
     send(&mut model, InspectMessage::ApplyAdvanced);
     assert_eq!(model.workspace.panel, WorkspacePanel::Search);
 
-    let mut locked = ShellViewModel::default();
-    locked
+    let mut read_only = ShellViewModel::default();
+    read_only
         .workspace
         .present_repository(repository("repo", false));
-    locked.workspace.panel = WorkspacePanel::Files;
+    read_only.workspace.panel = WorkspacePanel::Files;
     send(
-        &mut locked,
+        &mut read_only,
         InspectMessage::ToggleFilter {
             key: FilterList::Tags,
             value: "png".into(),
         },
     );
     assert_eq!(
-        locked.workspace.panel,
-        WorkspacePanel::Files,
-        "不可写仓库不切面板"
+        read_only.workspace.panel,
+        WorkspacePanel::Search,
+        "只读仓库也能筛选"
     );
-    assert!(locked.inspect.filters.tags.is_empty());
+    assert_eq!(read_only.inspect.filters.tags, ["png"]);
 }
 
 #[test]
