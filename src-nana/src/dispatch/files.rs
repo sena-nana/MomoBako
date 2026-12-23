@@ -8,6 +8,7 @@ use nana_ui::RuntimeProgramContext;
 
 mod batch;
 mod effects;
+mod organize;
 mod protocol;
 mod rename;
 
@@ -75,6 +76,7 @@ pub(crate) fn effects(
                 items,
                 undo,
             } => rename::dispatch_rename_batch(app, context, repo_id, items, undo),
+            FilesEffect::Organize(effect) => organize::dispatch(app, context, effect),
             FilesEffect::Copy {
                 repo_id,
                 sources,

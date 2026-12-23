@@ -2,7 +2,7 @@
 
 use super::*;
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizePreviewRequest {
     pub repo_id: String,
@@ -45,7 +45,7 @@ pub struct OrganizePreviewItem {
     pub modified_at: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizePreviewResponse {
     pub repo_id: String,
@@ -54,7 +54,7 @@ pub struct OrganizePreviewResponse {
 }
 
 /// 用户在预览里确认要移动的一个文件。
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizeConfirmedItem {
     pub path: String,
@@ -63,7 +63,7 @@ pub struct OrganizeConfirmedItem {
     pub modified_at: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizeRunRequest {
     pub repo_id: String,
@@ -81,7 +81,7 @@ pub enum OrganizePlanAction {
     Undo,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizePlanRequest {
     pub repo_id: String,
@@ -119,7 +119,7 @@ pub struct OrganizePlanSummary {
 }
 
 /// 执行、继续或退回的结果。`moved` 是这份计划里这一次方向上做成了的全部文件。
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizeResult {
     pub repo_id: String,
