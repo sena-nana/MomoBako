@@ -806,3 +806,92 @@ fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed(
 
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
+
+/// 文件夹条件按原大小写比、认带尾斜杠的写法，同名开头的文件夹不混进来；搜索和智能文件夹一样。
+/// 命中带封面，自定义的优先。
+#[test]
+fn folder_scope_keeps_case_and_hits_carry_covers() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("search-folder-scope");
+    for path in ["Music/Live/a.mp3", "Music/b.mp3", "music2/c.mp3", "d.mp3"] {
+        let file = repo_root.join(path);
+        fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+        fs::write(file, path.as_bytes()).expect("file");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let search = |folder: &str| {
+        let mut paths = state
+            .search_assets(SearchRequest {
+                query: "mp3".into(),
+                repo_id: Some(repo_id.clone()),
+                path_prefix: Some(folder.into()),
+                ..SearchRequest::default()
+            })
+            .expect("search")
+            .results
+            .into_iter()
+            .map(|hit| hit.path)
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths
+    };
+    let music = ["Music/Live/a.mp3", "Music/b.mp3"];
+    assert_eq!(search("Music"), music);
+    assert_eq!(search("/Music/"), music);
+    assert_eq!(search("Music\nMusic/Live"), ["Music/Live/a.mp3"]);
+    assert_eq!(search("music2/"), ["music2/c.mp3"]);
+    assert_eq!(search("/").len(), 4, "根目录不限制");
+    assert!(search("../Music").is_empty(), "仓库外没有文件");
+
+    let folder = SmartFolderFilter {
+        path_prefix: Some("Music/".into()),
+        ..SmartFolderFilter::default()
+    };
+    let repo = state.load_repository_record(&repo_id).expect("record");
+    let connection = state
+        .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
+        .expect("connection");
+    let matched = load_assets(&connection, &repo_id)
+        .expect("assets")
+        .iter()
+        .filter(|asset| {
+            smart_folder_filter_matches(&repo.summary, asset, &BTreeMap::new(), &folder)
+        })
+        .count();
+    assert_eq!(matched, 2);
+
+    let covers = state.repository_thumbnail_root(&repo).expect("covers");
+    fs::create_dir_all(&covers).expect("covers folder");
+    let cover = |name: &str| {
+        let path = covers.join(name);
+        fs::write(&path, b"cover").expect("cover");
+        path.to_string_lossy().to_string()
+    };
+    let (generated, custom) = (cover("generated.webp"), cover("custom.webp"));
+    connection
+        .execute(
+            "UPDATE assets SET thumbnail_path = ?1 WHERE path LIKE 'Music/%'",
+            [&generated],
+        )
+        .expect("generated");
+    upsert_entry_thumbnail_record(&connection, &repo_id, "Music/b.mp3", "file", &custom, false)
+        .expect("custom");
+    let hits = state
+        .search_assets(SearchRequest {
+            query: "mp3".into(),
+            repo_id: Some(repo_id.clone()),
+            ..SearchRequest::default()
+        })
+        .expect("search")
+        .results;
+    let cover_of = |path: &str| {
+        hits.iter()
+            .find(|hit| hit.path == path)
+            .expect("hit")
+            .thumbnail_path
+            .clone()
+    };
+    assert_eq!(cover_of("Music/Live/a.mp3"), Some(generated));
+    assert_eq!(cover_of("Music/b.mp3"), Some(custom));
+    assert_eq!(cover_of("d.mp3"), None);
+    fs::remove_dir_all(root).expect("cleanup");
+}

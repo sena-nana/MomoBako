@@ -392,13 +392,14 @@
   - `matchMode: "or"` allows smart-folder-style any-match logic across populated include filters; the default remains AND semantics.
   - `sort.field` accepts core fields such as `filename`, `path`, `rating`, `sizeBytes`, `modifiedAt`, and `random`, plus metadata fields such as `metadata.width`, `metadata.fileCreatedAt`, and `metadata.addedToLibraryAt`.
   - `limit` truncates the result set after sorting.
-  - Desktop resource filtering sends the current `repoId` and may search with an empty free text query.
+  - Desktop resource filtering sends the current `repoId` and folder (`pathPrefix`) and may search with an empty free text query. A query without filters searches every repository.
   - Search results may include the same virtual-entry fields used by file browser and playlists:
     - `isVirtual`
     - `providerId`
     - `providerItemId`
     - `sourcePayload`
     - `localAbsolutePath`
+  - Each result has `thumbnailPath`: the custom thumbnail if one is set, else the generated one, else null. Desktop result rows show it as the cover.
 
 ## Browse By Metadata API
 
