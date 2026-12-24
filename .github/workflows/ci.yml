@@ -85,9 +85,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-${{ steps.toolchain.outputs.cachekey }}-
 
-      - name: Install CJK fonts
-        # 布局测试按真实字形量中文宽度。
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+      - name: Install CJK fonts and software Vulkan
+        # 布局测试按真实字形量中文宽度；插件界面的截图测试要有显卡驱动，这里用软件渲染。
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          fonts-noto-cjk libvulkan1 mesa-vulkan-drivers
 
       - name: Test desktop shell
         run: cargo test -p momobako-nana --locked --lib
