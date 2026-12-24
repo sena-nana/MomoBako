@@ -1,10 +1,86 @@
 //! 仓库状态的缩略图生成入口。
 
 use super::*;
+use crate::services::mutsuki_host;
 use crate::services::repository::progress::overlay_asset_progress;
 
 impl RepositoryState {
+    /// 归解码插件解的图，在取写锁以前先解好画面。已经有缩略图、不归插件解或不是要生成的，什么都不做。
+    pub(crate) fn prepare_thumbnail(&self, request: &ThumbnailRequest) -> PreparedThumbnail {
+        let refresh = match request.action.as_deref() {
+            None | Some("ensure") => false,
+            Some("refresh") => true,
+            Some(_) => return None,
+        };
+        let extension = Path::new(&request.path).extension()?.to_str()?;
+        if !mutsuki_host::plugin_decodes(extension) {
+            return None;
+        }
+        if !refresh && self.has_thumbnail(request).unwrap_or(false) {
+            return None;
+        }
+        let path = self.resolve_file_path(FileReadRequest {
+            repo_id: request.repo_id.clone(),
+            path: request.path.clone(),
+        });
+        Some(path.and_then(|path| {
+            if refresh {
+                mutsuki_host::retry_image_decode(&path);
+            }
+            mutsuki_host::decode_image_with_plugin(&path, extension, THUMBNAIL_SIZE)
+                .map(|decoded| decoded.image)
+        }))
+    }
+
+    /// 这个文件现在有没有能用的缩略图，自定义的也算。只看，不改。
+    fn has_thumbnail(&self, request: &ThumbnailRequest) -> Result<bool, String> {
+        self.ensure_initialized()?;
+        let repo = self.load_repository_record(&request.repo_id)?;
+        let entry_path = normalize_entry_path(&request.path)?;
+        let connection = self.open_repository_connection(
+            &repo.summary.repo_id,
+            &repo.summary.path,
+            &repo.backend_record,
+        )?;
+        let custom =
+            load_entry_thumbnail_record(&connection, &request.repo_id, &entry_path, "file")
+                .map_err(db_error)?
+                .filter(|record| record.custom)
+                .map(|record| record.path);
+        let generated = connection
+            .query_row(
+                "SELECT thumbnail_path FROM assets WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'",
+                params![&request.repo_id, &entry_path],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(db_error)?
+            .flatten();
+        let folder = self
+            .repository_thumbnail_root(&repo)?
+            .join(thumbnail_repository_dir_name(
+                &repo.summary.repo_id,
+                &repo.summary.path,
+            ));
+        Ok([custom, generated]
+            .into_iter()
+            .flatten()
+            .any(|path| thumbnail_path_is_valid(&folder, &path)))
+    }
+
+    /// 测试里一步做完；产品里先准备、再取锁写入。
+    #[cfg(test)]
     pub fn ensure_thumbnail(&self, request: ThumbnailRequest) -> Result<ThumbnailResponse, String> {
+        let prepared = self.prepare_thumbnail(&request);
+        self.store_thumbnail(request, prepared)
+    }
+
+    /// 生成、保存、清除或恢复缩略图，结果写进资源库。`prepared` 来自 [`Self::prepare_thumbnail`]。
+    pub(crate) fn store_thumbnail(
+        &self,
+        request: ThumbnailRequest,
+        prepared: PreparedThumbnail,
+    ) -> Result<ThumbnailResponse, String> {
         self.ensure_initialized()?;
         let repo = self.load_repository_record(&request.repo_id)?;
         let entry_path = normalize_entry_path(&request.path)?;
@@ -159,6 +235,7 @@ impl RepositoryState {
                             &file,
                             existing_thumbnail_path,
                             false,
+                            prepared,
                         )?,
                         false,
                     )
@@ -173,6 +250,7 @@ impl RepositoryState {
                     &file,
                     existing_thumbnail_path,
                     true,
+                    prepared,
                 )?;
                 match custom_record {
                     Some(record) => (Some(record.path), true),

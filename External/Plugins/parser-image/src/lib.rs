@@ -81,25 +81,31 @@ fn read_fields(path: &Path, location: bool, limit: u64) -> Result<Map<String, Va
 /// 读一张相机 RAW 的标签。
 ///
 /// 按 TIFF 读到的第一张图常常是内嵌的小图，尺寸不能用；标签里写了成片宽高的才填。传感器都是横着的，横竖由拍摄
-/// 方向定，没有宽高时也填得出来。
+/// 方向定，没有宽高时也填得出来；两样都没有就空着。
 fn raw_fields(path: &Path, location: bool) -> Result<Map<String, Value>, String> {
     let exif = read_exif(path, u64::MAX).ok_or("读不出相机写的信息")?;
     let number = |tag| {
         let field = exif.get_field(tag, In::PRIMARY)?;
         field.value.get_uint(0).map(u64::from)
     };
-    let turned = number(Tag::Orientation).is_some_and(|value| (5..=8).contains(&value));
+    let direction = number(Tag::Orientation);
+    let turned = direction.is_some_and(|value| (5..=8).contains(&value));
     let mut fields = Map::new();
     let size = number(Tag::PixelXDimension).zip(number(Tag::PixelYDimension));
     match size.filter(|(width, height)| *width > 0 && *height > 0) {
         Some((width, height)) if turned => put_size(&mut fields, height, width),
         Some((width, height)) => put_size(&mut fields, width, height),
+        // 没读到方向时不猜：填了以后再同步就不会改了。
+        None if direction.is_none() => {}
         None => {
             let shape = if turned { "纵向" } else { "横向" };
             put_text(&mut fields, "orientation", shape);
         }
     }
     exif_fields(&exif, location, &mut fields);
+    if fields.is_empty() {
+        return Err("读不出相机写的信息".into());
+    }
     Ok(fields)
 }
 

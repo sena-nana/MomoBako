@@ -164,10 +164,14 @@ fn previews_are_ranked_by_need() {
         height: 1,
     };
     let order = |edge| {
-        ranked([160, 6000, 1620].map(preview).to_vec(), edge)
-            .iter()
-            .map(|preview| preview.width)
-            .collect::<Vec<_>>()
+        // 四块 512 的是有损 DNG 的主图拼块，不能单独当预览。
+        ranked(
+            [160, 512, 6000, 512, 512, 1620, 512].map(preview).to_vec(),
+            edge,
+        )
+        .iter()
+        .map(|preview| preview.width)
+        .collect::<Vec<_>>()
     };
     assert_eq!(order(320), [1620, 6000, 160]);
     assert_eq!(order(8192), [6000, 1620, 160]);

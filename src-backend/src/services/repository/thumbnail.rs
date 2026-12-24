@@ -3,6 +3,11 @@
 use super::*;
 use crate::services::{external_tools, image_codec, mutsuki_host};
 
+/// 解码插件解出的缩略图画面，或者解不开的原因；不归插件解的为空。
+///
+/// 等插件可能要几十秒，不能占着资源库的写锁等，所以在取锁以前解好（`RepositoryState::prepare_thumbnail`）。
+pub(crate) type PreparedThumbnail = Option<Result<image::DynamicImage, String>>;
+
 /// 能不能为这个文件生成缩略图：仓库能本地读，扩展名是图片、视频或音频（音频取内嵌封面），或者有插件能解。
 fn thumbnail_generator_supports(repo: &RepositoryRecord, file: &DiscoveredFile) -> bool {
     let extension = file.extension.to_lowercase();
@@ -42,6 +47,7 @@ fn write_generated_thumbnail(
     repo_root: &Path,
     thumbnail_root: &Path,
     file: &DiscoveredFile,
+    prepared: PreparedThumbnail,
 ) -> Result<Option<String>, String> {
     let extension = file.extension.to_lowercase();
     let source_path = resolve_repository_relative_path(repo_root, &file.relative_path)?;
@@ -55,7 +61,11 @@ fn write_generated_thumbnail(
     } else if is_video_extension(&extension) {
         generate_video_thumbnail(&source_path, &partial_path).map(|_| true)
     } else {
-        generate_plugin_thumbnail(&source_path, &extension, &partial_path).map(|_| true)
+        // 取锁以前没解：那时还有缩略图，或者解码插件刚装上。下次再来。
+        prepared
+            .unwrap_or_else(|| Err("解码插件还没有解这张图".to_string()))
+            .and_then(|image| write_thumbnail_image(image, &partial_path))
+            .map(|_| true)
     };
     match generated {
         Ok(true) => {
@@ -83,11 +93,12 @@ fn generate_thumbnail_for_file(
     repo_root: &Path,
     thumbnail_root: &Path,
     file: &DiscoveredFile,
+    prepared: PreparedThumbnail,
 ) -> Result<Option<String>, String> {
     if !thumbnail_generator_supports(repo, file) {
         return Ok(None);
     }
-    match write_generated_thumbnail(repo, repo_root, thumbnail_root, file) {
+    match write_generated_thumbnail(repo, repo_root, thumbnail_root, file, prepared) {
         Ok(path) => Ok(path),
         Err(error) => {
             crate::app_log!(
@@ -117,6 +128,7 @@ pub(super) fn ensure_thumbnail_for_file(
     file: &DiscoveredFile,
     existing_thumbnail_path: Option<String>,
     refresh: bool,
+    prepared: PreparedThumbnail,
 ) -> Result<Option<String>, String> {
     let expected_dir = thumbnail_root.join(thumbnail_repository_dir_name(
         &repo.summary.repo_id,
@@ -128,12 +140,12 @@ pub(super) fn ensure_thumbnail_for_file(
         if existing.is_some() {
             return Ok(existing);
         }
-        return generate_thumbnail_for_file(repo, repo_root, thumbnail_root, file);
+        return generate_thumbnail_for_file(repo, repo_root, thumbnail_root, file, prepared);
     }
     if !thumbnail_generator_supports(repo, file) {
         return Ok(existing);
     }
-    write_generated_thumbnail(repo, repo_root, thumbnail_root, file).map_err(|error| {
+    write_generated_thumbnail(repo, repo_root, thumbnail_root, file, prepared).map_err(|error| {
         crate::app_log!(
             "warn",
             "thumbnail",
@@ -423,17 +435,6 @@ pub(super) fn generate_image_thumbnail(
 ) -> Result<(), String> {
     image_codec::decode_file(source_path, THUMBNAIL_SIZE)
         .and_then(|image| write_thumbnail_image(image, thumbnail_path))
-        .map_err(|error| format!("image thumbnail error: {error}"))
-}
-
-/// 宿主自己解不开的图片，让解码插件解。
-fn generate_plugin_thumbnail(
-    source_path: &Path,
-    extension: &str,
-    thumbnail_path: &Path,
-) -> Result<(), String> {
-    mutsuki_host::decode_image_with_plugin(source_path, extension, THUMBNAIL_SIZE)
-        .and_then(|decoded| write_thumbnail_image(decoded.image, thumbnail_path))
         .map_err(|error| format!("image thumbnail error: {error}"))
 }
 

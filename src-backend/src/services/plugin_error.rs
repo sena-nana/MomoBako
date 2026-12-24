@@ -74,6 +74,11 @@ pub(crate) fn ends_process(error: &str) -> bool {
         .any(|code| error.starts_with(&format!("插件调用失败（{code}）")))
 }
 
+/// 文字错误是不是宿主写的。插件处理函数自己交回的原因不加前缀。
+pub(crate) fn is_host_error(error: &str) -> bool {
+    error.starts_with("插件调用失败（")
+}
+
 /// 文字错误是不是「刚失败过，还不能重新启动」，等一会儿再调用就行。同样只认宿主的前缀。
 pub(crate) fn is_process_backoff(error: &str) -> bool {
     error.starts_with(&format!("插件调用失败（{PROCESS_BACKOFF}）"))

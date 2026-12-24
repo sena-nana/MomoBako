@@ -78,9 +78,12 @@ impl FileBrowserService {
         self.runtime.write(move |state| state.mutate_trash(request))
     }
 
-    /// 保存、清除或恢复条目缩略图。写入走现有 `ensure_thumbnail`，不另建解码器。
+    /// 生成、保存、清除或恢复条目缩略图。解码插件的等待放在取写锁以前。
     pub fn ensure_thumbnail(&self, request: ThumbnailRequest) -> Result<ThumbnailResponse, String> {
+        let prepared = self
+            .runtime
+            .read(|state| Ok(state.prepare_thumbnail(&request)))?;
         self.runtime
-            .write(move |state| state.ensure_thumbnail(request))
+            .write(move |state| state.store_thumbnail(request, prepared))
     }
 }

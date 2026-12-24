@@ -34,8 +34,15 @@ pub(crate) fn decode(bytes: &[u8], max_edge: u32) -> Result<DynamicImage, String
     Err(last)
 }
 
-/// 先用的排前面：够大的里面最小的一张（省时间），都不够大时最大的一张。
+/// 去掉拼块，再把先用的排前面：够大的里面最小的一张（省时间），都不够大时最大的一张。
 pub(crate) fn ranked(mut previews: Vec<Preview>, max_edge: u32) -> Vec<Preview> {
+    // 有损 DNG 的主图是一块块同样大小的 JPEG，单独一块不是整张画面。
+    let sizes = previews.clone();
+    previews.retain(|preview| {
+        let same =
+            |other: &&Preview| (other.width, other.height) == (preview.width, preview.height);
+        sizes.iter().filter(same).count() < 3
+    });
     previews.sort_by_key(|preview| {
         let edge = preview.edge();
         if edge >= max_edge {

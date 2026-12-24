@@ -141,7 +141,7 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 
 宿主传 `{ absolutePath, maxEdge, outputPath }`。插件把图解出来、摆正、缩到最长边不超过 `maxEdge`（不放大），写到 `outputPath`（建议 PNG，文件名没有扩展名），交回缩小前的 `{ width, height }`。临时文件由宿主删。解不开就返回一句用户看得懂的原因。
 
-让插件进程退出或超时的文件，改动以前不会再送。十分钟内失败六次插件会停用，所以用 C 库解码时最好像 `decoder-image` 那样每张图另起一个子进程。
+解不开的文件，改动以前不会再送，用户刷新缩略图时才重试。十分钟内失败六次插件会停用，所以用 C 库解码时最好像 `decoder-image` 那样每张图另起一个子进程。
 
 ### 联网候选源
 

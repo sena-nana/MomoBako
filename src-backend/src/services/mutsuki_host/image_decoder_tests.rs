@@ -104,6 +104,13 @@ fn a_plugin_decodes_thumbnails_and_previews() {
     assert_eq!((preview.width, preview.height), (4000, 3000));
     assert_eq!(preview.image.width(), 400);
 
+    // 已经有缩略图的不再解，刷新才重来。
+    assert_eq!(library.calls().len(), 2);
+    library.thumbnail("照片 1.ARQ", "ensure").unwrap();
+    assert_eq!(library.calls().len(), 2);
+    library.thumbnail("照片 1.ARQ", "refresh").unwrap();
+    assert_eq!(library.calls().len(), 3);
+
     // 颜色从缩略图来，按颜色筛选认得到。
     let colors = library.thumbnail_colors("照片 1.ARQ");
     assert!(colors.is_array(), "{colors}");
@@ -146,8 +153,7 @@ fn a_file_that_kills_the_plugin_is_not_sent_again() {
     assert_eq!(library.thumbnail("exit.arq", "ensure"), Ok(None));
     assert!(library.thumbnail("good.arq", "ensure").unwrap().is_some());
     let error = library.preview("exit.arq").unwrap().err().unwrap();
-    assert!(error.contains("不再试"), "{error}");
-    assert!(library.thumbnail("exit.arq", "refresh").is_err());
+    assert!(error.contains("没有再试"), "{error}");
     assert_eq!(library.calls(), ["exit.arq", "good.arq"]);
 
     fs::write(library.folder.join("exit.arq"), "changed").unwrap();
@@ -157,7 +163,7 @@ fn a_file_that_kills_the_plugin_is_not_sent_again() {
     assert_eq!(library.calls().len(), 4);
 }
 
-/// 插件说成了但没写文件，或者写的不是图片，都报原因。
+/// 插件说成了但没写文件，或者写的不是图片，都报原因，同一个尺寸不再送；刷新缩略图时重试。
 #[test]
 fn a_bad_result_is_reported() {
     let library = Library::new(
@@ -167,7 +173,14 @@ fn a_bad_result_is_reported() {
     for (path, reason) in [("empty.arq", "没有写出图片"), ("text.arq", "读不出来")] {
         let error = library.preview(path).unwrap().err().unwrap();
         assert!(error.contains(reason), "{error}");
+        let sent = library.calls().len();
+        assert!(library.preview(path).unwrap().is_err());
+        assert_eq!(library.calls().len(), sent, "{path} 不该再送");
         assert_eq!(library.thumbnail(path, "ensure"), Ok(None));
+        assert_eq!(library.thumbnail(path, "ensure"), Ok(None));
+        assert_eq!(library.calls().len(), sent + 1, "缩略图是另一个尺寸");
+        assert!(library.thumbnail(path, "refresh").is_err());
+        assert_eq!(library.calls().len(), sent + 2);
     }
 }
 

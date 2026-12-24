@@ -1,7 +1,7 @@
 //! 一次性的解码工作进程，和起它、等它的那一头。
 //!
 //! 插件用自己的可执行文件带 [`WORKER_ARGUMENT`] 起一个子进程，从标准输入给一条请求，从标准输出收一条结果。
-//! 崩溃、超时和内存耗尽都只结束这个子进程。时限比宿主等一次调用的 30 秒短，插件来得及把原因交回去。
+//! 崩溃、超时和内存超过上限（`limits.rs`）都只结束这个子进程。时限比宿主等一次调用的 30 秒短，插件来得及把原因交回去。
 
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
@@ -14,7 +14,7 @@ use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::DynamicImage;
 use serde::{Deserialize, Serialize};
 
-use crate::formats;
+use crate::{formats, limits};
 
 pub const WORKER_ARGUMENT: &str = "--decode-one";
 /// 解一张图最多这么久。
@@ -33,7 +33,7 @@ pub struct DecodeRequest {
     pub output_path: PathBuf,
 }
 
-/// 交给宿主的结果：摆正以后原图的宽高。
+/// 交给宿主的结果：摆正以后、缩小以前的宽高。相机 RAW 是所用预览图的，不是传感器的。
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Decoded {
     pub width: u32,
@@ -50,7 +50,8 @@ pub fn decode_in_worker(
     let mut child = worker_command(executable)
         .spawn()
         .map_err(|error| format!("解码进程起不来：{error}"))?;
-    let answer = exchange(&mut child, &input, limit);
+    // 子进程要等到请求才开始干活，这时套上限制来得及。
+    let answer = limits::confine(&child).and_then(|()| exchange(&mut child, &input, limit));
     // 有没有结果都收走子进程：正常时它已经退出，超时的在这里结束。
     let _ = child.kill();
     let status = child.wait().map_err(|error| error.to_string())?;
@@ -103,6 +104,7 @@ fn worker_command(executable: &Path) -> Command {
 
 /// 工作进程的全部工作：读一条请求、解一张图、写一条结果。
 pub fn run_worker() {
+    limits::limit_own_memory();
     let mut input = Vec::new();
     let result = std::io::stdin()
         .read_to_end(&mut input)

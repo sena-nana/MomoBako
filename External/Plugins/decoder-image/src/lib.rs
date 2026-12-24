@@ -7,6 +7,7 @@ mod avif;
 mod avif_layout;
 mod formats;
 mod heic;
+mod limits;
 mod raw;
 pub mod worker;
 

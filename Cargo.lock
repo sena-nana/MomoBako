@@ -3374,10 +3374,12 @@ dependencies = [
  "avif-parse",
  "heic-decoder",
  "image",
+ "libc",
  "momobako_mutsuki_plugin_sdk",
  "rav1d",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

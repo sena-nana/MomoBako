@@ -4,10 +4,10 @@
 //! 数据目录里定一个临时文件名，把源文件路径、要多大和这个名字交给插件；插件把解好、摆正的图写进去；宿主按自己的图片
 //! 解码读出来再删掉。像素不走 JSON 管道。
 //!
-//! 解一个文件时让插件进程退出或超时的，记住这个文件，内容没变以前不再送：不然滚动一次列表就会让插件反复重启，
-//! 失败次数用完以后别的图也解不了。
+//! 解不开的文件记住原因，内容没变以前不再送：不然每次翻到那里都要再等一遍，会让插件退出的文件还会用完它的重启
+//! 次数，别的图也解不了。用户刷新缩略图时忘掉重来，重载插件也会。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,11 +19,11 @@ use serde::Deserialize;
 
 use super::{active_host, call_plugin};
 use crate::services::image_codec;
-use crate::services::plugin_error::{ends_process, was_not_sent};
+use crate::services::plugin_error::{ends_process, is_host_error, was_not_sent};
 use crate::services::repository::{image_decoder_of, plugin_data_dir, NativePluginSpec};
 
-/// 插件刚重启过或排队时被打断的，调用没有发出去；最多等这么久再报失败。
-const RETRY_FOR: Duration = Duration::from_secs(3);
+/// 插件刚重启过或排队时被打断的，调用没有发出去；从第一次被退回算起最多等这么久，比最长的退避（8 秒）长。
+const RETRY_FOR: Duration = Duration::from_secs(10);
 const RETRY_EVERY: Duration = Duration::from_millis(200);
 /// 插件写的结果最多这么大，够放一张 8192×8192 的不压缩图。
 const MAX_OUTPUT: u64 = 512 * 1024 * 1024;
@@ -56,12 +56,19 @@ struct Decoder {
 /// 认一份文件用的：路径、大小、修改时间。
 type FileMark = (PathBuf, u64, Option<SystemTime>);
 
+/// 记住的一次失败是对哪个尺寸说的。解大图超时的，小图可能还来得及；让进程退出的，哪个尺寸都不再试。
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FailedFor {
+    Edge(u32),
+    Any,
+}
+
 /// 一代插件里的图片解码插件。
 #[derive(Default)]
 pub(super) struct DecoderTable {
     by_extension: BTreeMap<String, Decoder>,
-    /// 让插件进程退出或超时的文件。重载插件后重新算。
-    fatal: Mutex<HashSet<FileMark>>,
+    /// 解不开的文件和原因。
+    failed: Mutex<HashMap<(FileMark, FailedFor), String>>,
 }
 
 impl DecoderTable {
@@ -100,7 +107,7 @@ impl DecoderTable {
         }
         Self {
             by_extension,
-            fatal: Mutex::default(),
+            failed: Mutex::default(),
         }
     }
 
@@ -115,50 +122,105 @@ impl DecoderTable {
             .get(&extension.to_ascii_lowercase())
             .ok_or_else(|| format!("没有能打开 .{extension} 的解码插件"))?;
         let mark = file_mark(path)?;
-        if self.is_fatal(&mark) {
-            return Err("上次解这个文件时解码插件出错退出了，文件没变就不再试".to_string());
+        if let Some(reason) = self.failure(&mark, max_edge) {
+            return Err(format!("{reason}（文件没变，没有再试；刷新缩略图会重试）"));
         }
-        decoder.run(path, max_edge).inspect_err(|error| {
-            if ends_process(error) {
-                if let Ok(mut fatal) = self.fatal.lock() {
-                    fatal.insert(mark);
-                }
+        let decoded = decoder.run(path, max_edge);
+        if let Err(DecodeFailure::File(reason, scope)) = &decoded {
+            if let Ok(mut failed) = self.failed.lock() {
+                failed.insert((mark, *scope), reason.clone());
             }
-        })
+        }
+        decoded.map_err(DecodeFailure::into_reason)
     }
 
-    fn is_fatal(&self, mark: &FileMark) -> bool {
-        self.fatal.lock().is_ok_and(|fatal| fatal.contains(mark))
+    fn failure(&self, mark: &FileMark, max_edge: u32) -> Option<String> {
+        let failed = self.failed.lock().ok()?;
+        [FailedFor::Any, FailedFor::Edge(max_edge)]
+            .into_iter()
+            .find_map(|scope| failed.get(&(mark.clone(), scope)).cloned())
+    }
+
+    /// 忘掉这个文件的失败，下一次重新试。
+    fn forget_failure(&self, path: &Path) {
+        if let Ok(mut failed) = self.failed.lock() {
+            failed.retain(|((failed_path, ..), _), _| failed_path != path);
+        }
+    }
+
+    /// 清掉上次运行留下的临时文件：解码途中宿主退出的来不及删。只在启动、还没有调用时做。
+    pub(super) fn clear_leftovers(&self) {
+        for decoder in self.by_extension.values() {
+            match fs::remove_dir_all(&decoder.folder) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => crate::app_log!(
+                    "warn",
+                    "plugin",
+                    "decodedFilesLeft",
+                    "上次解码留下的临时文件清不掉。",
+                    serde_json::json!({
+                        "path": decoder.folder.display().to_string(),
+                        "error": error.to_string(),
+                    })
+                ),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// 一次解码为什么没成：是这个文件的问题，还是宿主或插件一时用不了。只有前一种记住。
+enum DecodeFailure {
+    File(String, FailedFor),
+    Host(String),
+}
+
+impl DecodeFailure {
+    fn into_reason(self) -> String {
+        match self {
+            Self::File(reason, _) | Self::Host(reason) => reason,
+        }
     }
 }
 
 impl Decoder {
     /// 让插件解一张图，读出它写的结果。
-    fn run(&self, path: &Path, max_edge: u32) -> Result<PluginImage, String> {
-        let source = path
-            .to_str()
-            .ok_or_else(|| "文件路径里有不能交给插件的字符".to_string())?;
-        fs::create_dir_all(&self.folder).map_err(|error| format!("临时目录建不了：{error}"))?;
+    fn run(&self, path: &Path, max_edge: u32) -> Result<PluginImage, DecodeFailure> {
+        let host = |reason: String| DecodeFailure::Host(reason);
+        let file = |reason: String| DecodeFailure::File(reason, FailedFor::Edge(max_edge));
+        fs::create_dir_all(&self.folder)
+            .map_err(|error| host(format!("临时目录建不了：{error}")))?;
         let output = OutputFile(self.folder.join(format!(
             "{}-{}",
             std::process::id(),
             NEXT_OUTPUT.fetch_add(1, Ordering::Relaxed)
         )));
-        let reply = self.call(serde_json::json!({
+        let (Some(source), Some(target)) = (path.to_str(), output.0.to_str()) else {
+            return Err(host("文件路径里有不能交给插件的字符".into()));
+        };
+        let payload = serde_json::json!({
             "absolutePath": source,
             "maxEdge": max_edge,
-            "outputPath": output.0,
-        }))?;
+            "outputPath": target,
+        });
+        let reply = self.call(payload).map_err(|reason| {
+            if ends_process(&reason) {
+                DecodeFailure::File(reason, FailedFor::Any)
+            } else if is_host_error(&reason) {
+                host(reason)
+            } else {
+                file(reason)
+            }
+        })?;
         let reply = serde_json::from_value::<DecodeReply>(reply)
-            .map_err(|error| format!("解码插件的结果看不懂：{error}"))?;
+            .map_err(|error| file(format!("解码插件的结果看不懂：{error}")))?;
         let size = fs::metadata(&output.0)
-            .map_err(|_| "解码插件没有写出图片".to_string())?
+            .map_err(|_| file("解码插件没有写出图片".into()))?
             .len();
         if size > MAX_OUTPUT {
-            return Err(format!("解码插件写的图片太大：{size} 字节"));
+            return Err(file(format!("解码插件写的图片太大：{size} 字节")));
         }
         let image = image_codec::decode_file(&output.0, max_edge)
-            .map_err(|error| format!("解码插件写的图片读不出来：{error}"))?;
+            .map_err(|error| file(format!("解码插件写的图片读不出来：{error}")))?;
         // 没写宽高，或者写得比交回的图还小，就用图自己的。
         let (width, height) = match (reply.width, reply.height) {
             (Some(width), Some(height)) if width >= image.width() && height >= image.height() => {
@@ -175,10 +237,14 @@ impl Decoder {
 
     /// 发出调用。前一个文件刚让插件重启时，这次调用会在发出以前被退回，等一会儿再发。
     fn call(&self, payload: serde_json::Value) -> Result<serde_json::Value, String> {
-        let deadline = Instant::now() + RETRY_FOR;
+        let mut returned_at = None;
         loop {
             match call_plugin(&self.plugin_id, &self.action, payload.clone()) {
-                Err(error) if was_not_sent(&error) && Instant::now() < deadline => {
+                // 排队可能很久，从第一次被退回开始算。
+                Err(error)
+                    if was_not_sent(&error)
+                        && returned_at.get_or_insert_with(Instant::now).elapsed() < RETRY_FOR =>
+                {
                     std::thread::sleep(RETRY_EVERY);
                 }
                 result => return result,
@@ -225,4 +291,11 @@ pub fn decode_image_with_plugin(
     max_edge: u32,
 ) -> Result<PluginImage, String> {
     active_host()?.decoders().decode(path, extension, max_edge)
+}
+
+/// 用户要求重试这个文件：忘掉以前的失败。
+pub(crate) fn retry_image_decode(path: &Path) {
+    if let Ok(host) = active_host() {
+        host.decoders().forget_failure(path);
+    }
 }

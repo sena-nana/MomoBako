@@ -182,7 +182,10 @@ impl<'a> RepositoryTaskExecutor<'a> {
             PROTOCOL_THUMBNAIL_REQUEST => finish_operation(
                 task,
                 events,
-                self.write(|state| state.ensure_thumbnail(decode_request(task)?)),
+                decode_request(task).and_then(|request| {
+                    let prepared = self.runtime.repository_state.prepare_thumbnail(&request);
+                    self.write(|state| state.store_thumbnail(request, prepared))
+                }),
             ),
             PROTOCOL_PLAYBACK_PREPARE => self.prepare_playback(task, events),
             PROTOCOL_PLAYLIST_DOWNLOAD => self.download_playlist(task, events),

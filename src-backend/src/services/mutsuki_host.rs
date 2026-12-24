@@ -33,6 +33,7 @@ use mutsuki_runtime_contracts::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub(crate) use self::image_decoder::retry_image_decode;
 use self::image_decoder::DecoderTable;
 pub use self::image_decoder::{decode_image_with_plugin, plugin_decodes, PluginImage};
 use self::process::{ProcessLaunch, ProcessPolicy, ProcessSupervisor};
@@ -112,6 +113,9 @@ impl MomoPluginRuntime {
         let specs = native_plugin_specs(&service_root);
         let next = self.load_slots(generation, &specs)?;
         let decoders = Arc::new(DecoderTable::new(&service_root, &specs));
+        if generation == 1 {
+            decoders.clear_leftovers();
+        }
         let previous = {
             let mut slots = self
                 .slots

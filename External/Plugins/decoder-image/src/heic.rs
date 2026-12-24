@@ -5,12 +5,16 @@
 use image::{DynamicImage, RgbImage, RgbaImage};
 
 /// 最多这么多像素。解码器每个样本占 4 字节，再大内存会吃紧；手机的 4800 万像素照片在这以内。
+/// 按裁切以前的尺寸算。拼块比画布大得多的文件这里看不出来，由工作进程的内存上限兜底（[`crate::worker`]）。
 const MAX_PIXELS: usize = 128 * 1024 * 1024;
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
     let info = heic_decoder::probe(bytes).map_err(|error| error.to_string())?;
-    if info.width.saturating_mul(info.height) > MAX_PIXELS {
-        return Err(format!("HEIC 尺寸过大：{}x{}", info.width, info.height));
+    if info.coded_width.saturating_mul(info.coded_height) > MAX_PIXELS {
+        return Err(format!(
+            "HEIC 尺寸过大：{}x{}",
+            info.coded_width, info.coded_height
+        ));
     }
     let decoded = heic_decoder::decode(bytes).map_err(|error| error.to_string())?;
     let size = |width: usize, height: usize| {
