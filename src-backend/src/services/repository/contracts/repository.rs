@@ -246,6 +246,30 @@ pub struct AssetDetail {
     pub progress: Option<AssetProgress>,
 }
 
+/// 一个素材所在的组和它在整个资源库里的全部成员，按组内次序排。
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetGroupMembers {
+    /// `count` 和 `position` 按整个资源库算，`position` 是问的那个素材的次序。
+    pub group: AssetGroup,
+    pub members: Vec<AssetGroupMember>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetGroupMember {
+    pub asset_id: String,
+    pub path: String,
+    pub extension: String,
+    /// 组规则的 `memberTitle` 字段，没有时是去掉扩展名的文件名。
+    pub title: String,
+    /// 连续编号的组里这个成员的编号，不是整数时没有。
+    pub number: Option<i64>,
+    pub duration_ms: Option<u64>,
+    /// 播放或阅读到哪里了，没打开过时没有。
+    pub progress: Option<AssetProgress>,
+}
+
 /// 素材所在的组。组内每个文件仍是独立素材，界面按 `key` 折成一张卡。
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]

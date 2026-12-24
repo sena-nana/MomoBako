@@ -233,6 +233,17 @@ fn load_stored(
         .map(|row| row.map(|(_, stored)| stored))
 }
 
+/// 一批文件的进度，没打开过和选了「从头开始」的不在里面。
+pub(super) fn load_shown_progress(
+    connection: &Connection,
+    asset_ids: &[String],
+) -> Result<HashMap<String, AssetProgress>, rusqlite::Error> {
+    Ok(load_progress_for_assets(connection, asset_ids)?
+        .into_iter()
+        .map(|(asset_id, stored)| (asset_id, stored.progress))
+        .collect())
+}
+
 /// 一个文件的进度。没打开过和选了「从头开始」的都是 `None`。
 pub(super) fn load_progress(
     connection: &Connection,

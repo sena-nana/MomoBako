@@ -70,6 +70,15 @@ impl RepositoryState {
         query::load_asset_detail(self, repo_id, asset_id)
     }
 
+    /// 这个素材所在的组和全部成员，不成组时没有。
+    pub fn list_group_members(
+        &self,
+        repo_id: &str,
+        asset_id: &str,
+    ) -> Result<Option<AssetGroupMembers>, String> {
+        query::list_group_members(self, repo_id, asset_id)
+    }
+
     /// 统计范围里各字段的取值和数量。
     pub fn load_facets(&self, request: FacetRequest) -> Result<FacetResponse, String> {
         grouping::load_facets(self, request)

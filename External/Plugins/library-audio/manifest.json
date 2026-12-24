@@ -47,7 +47,7 @@
       "match": [
         { "extensions": ["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "ape", "wv", "aiff", "aif", "wma", "mid", "midi", "mka"] }
       ],
-      "group": { "label": "专辑", "by": ["album", "albumArtist"], "title": "album", "subtitle": "albumArtist", "order": ["discNumber", "trackNumber"] },
+      "group": { "label": "专辑", "by": ["album", "albumArtist"], "title": "album", "subtitle": "albumArtist", "memberTitle": "title", "order": ["discNumber", "trackNumber"] },
       "fields": [
         "title",
         "artist",

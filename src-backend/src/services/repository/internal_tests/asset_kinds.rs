@@ -328,6 +328,137 @@ fn gaps_are_counted_over_the_whole_library() {
         .expect("detail should load");
     assert_eq!(detail.asset_kind.as_deref(), Some("anime"));
 
+    // 从任何一集问，都是整季按集号排，另一个目录里的也在。
+    let listed = state
+        .list_group_members(&repo_id, &asset_id)
+        .expect("members should load")
+        .expect("episode should be grouped");
+    let rows = listed
+        .members
+        .iter()
+        .map(|member| (member.path.as_str(), member.title.as_str(), member.number))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            ("1.mkv", "1", Some(1)),
+            ("2.mp4", "2", Some(2)),
+            ("3.mkv", "3", Some(3)),
+            ("Rest/4.mkv", "4", Some(4)),
+            ("6.mkv", "6", Some(6)),
+        ]
+    );
+    let own = &listed.members[listed.group.position - 1];
+    assert_eq!(own.asset_id, asset_id);
+    assert_eq!((listed.group.count, listed.group.missing), (5, vec![5]));
+
+    drop(connection);
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
+/// 文字次序按自然序，成员标题取声明的字段；进度和时长跟着成员一起回来，已删除的不算。
+#[test]
+fn group_members_follow_natural_order_with_titles_and_progress() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("asset-group-members");
+    fs::create_dir_all(repo_root.join("RJ1")).expect("directory should be created");
+    let files = ["RJ1/10.mp3", "RJ1/2.mp3", "RJ1/1.mp3", "alone.mp3"];
+    for name in files {
+        fs::write(repo_root.join(name), name).expect("file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    install_library_kind_plugin(
+        &state,
+        "user.kind-works",
+        serde_json::json!({
+            "id": "works",
+            "match": [{ "extensions": ["mp3"] }],
+            "group": {
+                "label": "作品", "by": ["workId"], "title": "workTitle",
+                "memberTitle": "trackTitle", "order": ["trackPath"]
+            }
+        }),
+    );
+    let repo = state
+        .load_repository_record(&repo_id)
+        .expect("repository record should load");
+    let connection = state
+        .open_repository_connection(
+            &repo.summary.repo_id,
+            &repo.summary.path,
+            &repo.backend_record,
+        )
+        .expect("repository connection should open");
+    for path in files {
+        set_metadata(
+            &connection,
+            &repo_id,
+            path,
+            "trackPath",
+            &format!("\"{path}\""),
+        );
+    }
+    for path in ["RJ1/10.mp3", "RJ1/2.mp3", "RJ1/1.mp3"] {
+        set_metadata(&connection, &repo_id, path, "workId", "\"RJ1\"");
+    }
+    set_metadata(&connection, &repo_id, "alone.mp3", "workId", "\"RJ2\"");
+    set_metadata(&connection, &repo_id, "RJ1/2.mp3", "trackTitle", "\"雨声\"");
+    set_metadata(&connection, &repo_id, "RJ1/2.mp3", "durationMs", "90000");
+    let id_of = |path: &str| {
+        connection
+            .query_row(
+                "SELECT asset_id FROM assets WHERE path = ?1",
+                [path],
+                |row| row.get::<_, String>(0),
+            )
+            .expect("asset should exist")
+    };
+    state
+        .record_progress(ProgressRecordRequest {
+            repo_id: repo_id.clone(),
+            asset_id: id_of("RJ1/1.mp3"),
+            percent: 40.0,
+            position_ms: Some(4_000),
+            duration_ms: Some(10_000),
+            position_label: None,
+            finished: false,
+        })
+        .expect("progress should record");
+    let members = |path: &str| {
+        state
+            .list_group_members(&repo_id, &id_of(path))
+            .expect("members should load")
+    };
+
+    let listed = members("RJ1/10.mp3").expect("track should be grouped");
+    let rows = listed
+        .members
+        .iter()
+        .map(|member| {
+            let percent = member.progress.as_ref().map(|progress| progress.percent);
+            (
+                member.title.as_str(),
+                member.number,
+                member.duration_ms,
+                percent,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            ("1", None, Some(10_000), Some(40.0)),
+            ("雨声", None, Some(90_000), None),
+            ("10", None, None, None),
+        ]
+    );
+    assert_eq!(listed.group.position, 3);
+    assert_eq!(members("alone.mp3"), None, "只有自己不成组");
+    assert_eq!(
+        state.list_group_members(&repo_id, "missing"),
+        Ok(None),
+        "素材已经不在"
+    );
+
     drop(connection);
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }

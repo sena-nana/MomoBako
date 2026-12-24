@@ -244,8 +244,7 @@ pub(super) fn add_playlist_items_by_paths(
         }
     }
 
-    asset_ids.sort();
-    asset_ids.dedup();
+    // 照给出的先后加进去，重复的由 `add_playlist_items` 去掉。
     add_playlist_items(
         state,
         PlaylistItemsAddRequest {

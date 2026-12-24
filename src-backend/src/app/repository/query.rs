@@ -1,12 +1,12 @@
 //! Read-heavy repository orchestration for snapshots, search, metadata, and file preview.
 
 use crate::services::repository::{
-    AssetDetail, AssetProgress, CacheSnapshot, ContinueEntry, ContinueListRequest, FacetRequest,
-    FacetResponse, FileBrowserSnapshot, FilePreviewSourceResponse, FileReadRequest, GroupRequest,
-    GroupResponse, MetadataBatchRequest, MetadataBatchResponse, MetadataBatchUndoRequest,
-    MetadataCandidatesRequest, MetadataUpdateRequest, MetadataUpdateResponse, ProgressMarkRequest,
-    ProgressRecordRequest, RepositorySnapshot, RepositorySummary, ScopeEntriesRequest,
-    SearchRequest, SearchResponse,
+    AssetDetail, AssetGroupMembers, AssetProgress, CacheSnapshot, ContinueEntry,
+    ContinueListRequest, FacetRequest, FacetResponse, FileBrowserSnapshot,
+    FilePreviewSourceResponse, FileReadRequest, GroupRequest, GroupResponse, MetadataBatchRequest,
+    MetadataBatchResponse, MetadataBatchUndoRequest, MetadataCandidatesRequest,
+    MetadataUpdateRequest, MetadataUpdateResponse, ProgressMarkRequest, ProgressRecordRequest,
+    RepositorySnapshot, RepositorySummary, ScopeEntriesRequest, SearchRequest, SearchResponse,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -36,6 +36,16 @@ impl RepositoryQueryService {
     ) -> Result<AssetDetail, String> {
         self.runtime
             .read(move |state| state.load_asset_detail(&repo_id, &asset_id))
+    }
+
+    /// 这个素材所在的组和全部成员，不成组时没有。
+    pub fn list_group_members(
+        &self,
+        repo_id: String,
+        asset_id: String,
+    ) -> Result<Option<AssetGroupMembers>, String> {
+        self.runtime
+            .read(move |state| state.list_group_members(&repo_id, &asset_id))
     }
 
     pub fn search_assets(&self, request: SearchRequest) -> Result<SearchResponse, String> {

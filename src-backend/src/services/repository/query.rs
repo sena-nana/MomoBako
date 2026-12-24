@@ -82,6 +82,23 @@ pub(super) fn load_asset_detail(
         .map_err(db_error)
 }
 
+pub(super) fn list_group_members(
+    state: &RepositoryState,
+    repo_id: &str,
+    asset_id: &str,
+) -> Result<Option<AssetGroupMembers>, String> {
+    state.ensure_initialized()?;
+    let repo = state.load_repository_record(repo_id)?;
+    let connection = state.open_repository_connection(
+        &repo.summary.repo_id,
+        &repo.summary.path,
+        &repo.backend_record,
+    )?;
+    AssetKinds::load(state)
+        .group_members(&connection, repo_id, asset_id)
+        .map_err(db_error)
+}
+
 pub(super) fn read_file(
     state: &RepositoryState,
     request: FileReadRequest,
