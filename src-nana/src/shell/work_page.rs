@@ -9,11 +9,13 @@
 use serde_json::Value;
 
 use super::field_labels::field_text;
+use super::files::FileDialog;
 use super::files_view;
 use super::inspect::PreviewBody;
 use super::inspect::support::is_audio_extension;
 use super::inspect_metadata_view::current_card_metadata;
 use super::inspect_view::audio_stage::{AudioMeta, audio_caption, cover_file, preview_entry};
+use super::player::NO_PLAYER;
 use super::plugin_ui::UiPlace;
 use super::{ShellViewModel, group_list};
 
@@ -81,8 +83,9 @@ pub(super) fn holds_player(model: &ShellViewModel) -> bool {
 }
 
 /// 整页的身份：同一部作品换一轨时不变，页面不重建，滚动位置和焦点都留着。
+/// 同组的成员还没读回来时先用列表那一行记着的组，读回来以后不用再建一遍。
 pub(super) fn scope(model: &ShellViewModel) -> String {
-    let group = group_list::shown_group(model);
+    let group = group_list::shown_group(model).or_else(|| files_view::listed_group(model));
     let part = group.unwrap_or_else(|| model.inspect.open_path().unwrap_or_default());
     format!(
         "{}-{}",
@@ -195,11 +198,7 @@ fn track_state(model: &ShellViewModel) -> TrackState {
         PreviewBody::Media(session) if session.status == "failed" => {
             failed(session.error.as_deref().unwrap_or_default())
         }
-        // 没有能放它的播放器：预览接管不了，原因在播放器那边。
-        PreviewBody::Media(_) if !live(model) => match &model.player.session.error {
-            Some(error) => failed(error),
-            None => TrackState::Ready,
-        },
+        PreviewBody::Media(_) if model.inspect.no_player => failed(NO_PLAYER),
         PreviewBody::Media(_) => TrackState::Ready,
         PreviewBody::Failed(reason) => failed(reason),
         _ => TrackState::Loading,
@@ -233,6 +232,9 @@ pub(super) fn settle(model: &mut ShellViewModel) {
         model.work_page.mirrored = None;
         return;
     }
+    if held(model) {
+        return;
+    }
     let next = player
         .ready_item()
         .filter(|item| item.path != path)
@@ -241,6 +243,17 @@ pub(super) fn settle(model: &mut ShellViewModel) {
         model.work_page.mirrored = None;
         group_list::open(model, &asset_id);
     }
+}
+
+/// 现在不能自己换页：不在屏幕上，正在写或者还没存好，开着菜单或对话框，或者文件变更进行中。
+/// 过后 [`settle`] 再跟，菜单和改名框管的一直是打开它们时的那个文件。
+fn held(model: &ShellViewModel) -> bool {
+    let files = &model.files;
+    !files_view::preview_on_screen(model)
+        || model.inspect.being_edited()
+        || files.entry_menu.is_some()
+        || files.dialog != FileDialog::Closed
+        || files.mutating
 }
 
 #[cfg(test)]

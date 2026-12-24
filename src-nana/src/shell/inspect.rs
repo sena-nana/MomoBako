@@ -227,6 +227,8 @@ pub enum InspectEffect {
 pub enum InspectMessage {
     SetComment(String),
     SetLink(String),
+    /// 光标进了或离开备注、链接。
+    Writing(bool),
     SetRating(i64),
     AddTag(String),
     RemoveTag(String),
@@ -410,6 +412,10 @@ pub struct InspectState {
     local_absolute_path: Option<String>,
     /// 当前音视频预览失败在准备播放源上（在线条目），预览框给「重试」。
     pub(super) media_retry: bool,
+    /// 没有播放器能放正在预览的音视频。
+    pub(super) no_player: bool,
+    /// 光标在备注或链接里。
+    writing: bool,
     baseline: MetadataDraft,
     draft: MetadataDraft,
     conflict_detail: Option<AssetDetail>,
@@ -478,6 +484,8 @@ impl Default for InspectState {
             virtual_asset: false,
             local_absolute_path: None,
             media_retry: false,
+            no_player: false,
+            writing: false,
             baseline: MetadataDraft::default(),
             draft: MetadataDraft::default(),
             conflict_detail: None,
@@ -539,6 +547,20 @@ impl InspectState {
 
     pub(super) fn dirty(&self) -> bool {
         self.draft != self.baseline
+    }
+
+    /// 正在写备注、链接或标签，或者写的还没存好：这时不能自己换到别的文件。
+    pub(super) fn being_edited(&self) -> bool {
+        self.writing || self.dirty() || self.saving || self.tag_menu_open()
+    }
+
+    /// 正在看的文件改了名或换了位置，页面留在它上面。
+    pub(super) fn follow_move(&mut self, path: String) {
+        self.target_path = Some(path);
+        self.local_absolute_path = None;
+        if let (Some(repo_id), Some(asset_id)) = (self.repo_id.clone(), self.asset_id.clone()) {
+            self.queue_refresh_asset(repo_id, asset_id);
+        }
     }
 
     pub(super) fn can_edit(&self) -> bool {
@@ -614,6 +636,8 @@ impl InspectState {
         self.virtual_asset = false;
         self.local_absolute_path = None;
         self.media_retry = false;
+        self.no_player = false;
+        self.writing = false;
         self.facts = FileFacts::default();
     }
 
@@ -692,6 +716,7 @@ impl InspectState {
         match message {
             InspectMessage::SetComment(value) => self.draft.comment = value,
             InspectMessage::SetLink(value) => self.draft.link = value,
+            InspectMessage::Writing(writing) => self.writing = writing,
             InspectMessage::SetRating(rating) => {
                 let rating = rating.clamp(0, 5);
                 self.draft.rating = if self.draft.rating == rating {

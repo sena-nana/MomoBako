@@ -737,6 +737,8 @@ pub struct FilesState {
     pub(super) selected: Vec<String>,
     pub(super) primary: Option<String>,
     pub(super) anchor: Option<String>,
+    /// 预览页开着，只选了它这一个文件，不带上同组的：删除和改名只管正在看的。
+    previewing_alone: bool,
     /// 彻底删除在等第二次确认时的选择。选择变了就作废。
     delete_armed: Option<Vec<String>>,
     /// 多选时的批量编辑，见 `shell/files/batch.rs`。

@@ -154,6 +154,20 @@ pub(crate) fn preview_on_screen(model: &ShellViewModel) -> bool {
     previewing(model) && RouteKey::of(model) == RouteKey::Files
 }
 
+/// 正在看的文件在列表里那一行记着的组。
+pub(super) fn listed_group(model: &ShellViewModel) -> Option<&str> {
+    let path = model.inspect.open_path()?;
+    let rows = model
+        .files
+        .listed_rows(&super::files::FileContext::from_model(model));
+    let group = rows
+        .into_iter()
+        .find(|row| row.path == path)?
+        .asset_group
+        .as_ref()?;
+    (group.count > 1).then_some(group.key.as_str())
+}
+
 /// 文件列的常驻信号。
 #[derive(Clone, Copy)]
 pub(super) struct ColumnSignals {

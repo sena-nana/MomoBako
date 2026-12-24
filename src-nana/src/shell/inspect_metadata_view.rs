@@ -21,9 +21,9 @@ use nana_ui::runtime::view::{
     AnyView, El, IntoView, Signal, css, each, fields, signal, untrack, widget,
 };
 use nana_ui::runtime::{
-    Activate, AlignSpec, IconButton, JustifySpec, LengthSpec, ListItem, NodeStyle, PaintContext,
-    Painter, RadiusTier, SemanticColorRole, SemanticPaint, Stack, TextArea, TextChanged, TextInput,
-    ValidationIntent, ValidationMessage,
+    Activate, AlignSpec, FocusWithinChanged, IconButton, JustifySpec, LengthSpec, ListItem,
+    NodeStyle, PaintContext, Painter, RadiusTier, SemanticColorRole, SemanticPaint, Stack,
+    TextArea, TextChanged, TextInput, ValidationIntent, ValidationMessage,
 };
 use nana_ui_core::{ControlSize, Icon, IconData, IconPathCommand, IconShape, SpacingStep};
 use serde_json::Value;
@@ -378,6 +378,9 @@ fn comment_field(signals: MetadataSignals) -> AnyView {
         .model(signals.comment.signal())
         .prop::<bool, fields::text_area::disabled>(locked)
         .key("inspect-comment")
+        .on_cx(|_, event: &FocusWithinChanged, cx| {
+            cx.dispatch_program_all(inspect_message(InspectMessage::Writing(event.focused)));
+        })
         .on_cx(|_, event: &TextChanged, cx| {
             cx.dispatch_program_all(inspect_message(InspectMessage::SetComment(
                 event.value.to_string(),
@@ -412,6 +415,11 @@ pub(super) fn metadata_link(signals: MetadataSignals) -> AnyView {
                 .model(link)
                 .prop::<bool, fields::text_input::disabled>(locked)
                 .key("inspect-link")
+                .on_cx(|_, event: &FocusWithinChanged, cx| {
+                    cx.dispatch_program_all(inspect_message(InspectMessage::Writing(
+                        event.focused,
+                    )));
+                })
                 .on_cx(|_, event: &TextChanged, cx| {
                     cx.dispatch_program_all(inspect_message(InspectMessage::SetLink(
                         event.value.to_string(),

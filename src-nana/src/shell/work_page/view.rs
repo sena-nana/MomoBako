@@ -126,7 +126,9 @@ pub(in crate::shell) fn page(
     scope: &str,
 ) -> AnyView {
     let sung = computed(move || signals.lyrics.with(|lines| !lines.is_empty()));
-    let words = lyric_column(signals.lyrics, signals.active);
+    let view = signals.view;
+    let live = computed(move || view.with(|view| view.live));
+    let words = lyric_column(signals.lyrics, signals.active, live);
     let head = head::work_head(signals, parts, spread);
     let list = tracks::track_list(signals, parts);
     let details = details(parts);

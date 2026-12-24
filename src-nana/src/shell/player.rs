@@ -789,6 +789,7 @@ fn fresh_session(repo_id: &str) -> PlaybackSessionState {
 
 mod preview;
 mod reduce;
+pub(in crate::shell) use preview::NO_PLAYER;
 pub(crate) use preview::{ClockStep, PreviewEntry, PreviewMedia};
 mod library;
 pub(crate) use reduce::{detail_loaded, reduce};

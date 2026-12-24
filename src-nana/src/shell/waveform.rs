@@ -65,7 +65,9 @@ impl WaveformState {
 
 /// 归约收尾：该画的换了就停下上一条，没算过的排一次。
 pub(super) fn settle(model: &mut ShellViewModel) {
-    let target = target(model);
+    // 文件变更进行中不开着文件读：Windows 上会挡住改名和移动。已经算好的照画。
+    let target =
+        target(model).filter(|item| !model.files.mutating || model.waveform.find(item).is_some());
     let state = &mut model.waveform;
     if state.asked.as_ref().map(|asked| &asked.target) == target.as_ref() {
         return;

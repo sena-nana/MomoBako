@@ -112,6 +112,93 @@ fn opening_another_track_keeps_the_page() {
     assert_eq!(text(&harness, "work-title"), "雨夜书店");
 }
 
+/// 播放器自己换到 `path`，跟着归约一次。
+fn play_moves_to(model: &mut ShellViewModel, path: &str) {
+    model.reduce(ShellMessage::Player(PlayerMessage::SetVolume(0.5)));
+    let id = model.player.current_id.clone().expect("当前项");
+    for item in model.player.queue.iter_mut().filter(|item| item.id == id) {
+        item.path = path.into();
+    }
+    model.reduce(ShellMessage::Player(PlayerMessage::SetVolume(0.6)));
+}
+
+const PLAYED: &str = "02 屋檐下的雨.mp3";
+const NEXT: &str = "03 翻书声.mp3";
+
+/// 正在写备注、开着菜单或者在动文件时先不换页，过后再跟。
+#[test]
+fn the_page_waits_for_the_reader() {
+    use crate::shell::files::FilesMessage;
+    use crate::shell::inspect::InspectMessage;
+    let writing = |on| ShellMessage::Inspect(InspectMessage::Writing(on));
+    let mut model = scene("live-asmr");
+    let played = model.inspect.open_path().map(str::to_string);
+    assert_eq!(played.as_deref(), Some(PLAYED));
+    model.reduce(writing(true));
+    play_moves_to(&mut model, NEXT);
+    assert_eq!(model.inspect.open_path(), Some(PLAYED), "备注还在写");
+    model.reduce(writing(false));
+    assert_eq!(model.inspect.open_path(), Some(NEXT));
+
+    let mut model = scene("live-asmr");
+    model.files.selected = vec![PLAYED.into()];
+    model.reduce(ShellMessage::Files(FilesMessage::OpenEntryMenu {
+        path: PLAYED.into(),
+        x: 0.0,
+        y: 0.0,
+    }));
+    play_moves_to(&mut model, NEXT);
+    assert_eq!(model.inspect.open_path(), Some(PLAYED), "菜单还开着");
+    model.reduce(ShellMessage::Files(FilesMessage::CloseEntryMenu));
+    assert_eq!(model.inspect.open_path(), Some(NEXT));
+
+    let mut model = scene("live-asmr");
+    model.files.mutating = true;
+    play_moves_to(&mut model, NEXT);
+    assert_eq!(model.inspect.open_path(), Some(PLAYED), "文件变更进行中");
+}
+
+/// 播放器换去放别的又放不了时，这一轨不跟着报错，还能再放。
+#[test]
+fn a_failure_elsewhere_is_not_this_tracks() {
+    let mut model = scene("live-asmr");
+    model.reduce(ShellMessage::Player(PlayerMessage::SetVolume(0.5)));
+    model.player.current_id = None;
+    model.player.session.error = Some("解不开".into());
+    let view = WorkView::project(&model);
+    assert!(!view.live);
+    assert_eq!(view.state, TrackState::Ready);
+}
+
+/// 从预览页打开的菜单只管正在看的这一个文件，不带上同组的；回到列表整组又一起选中。
+#[test]
+fn the_menu_is_for_this_file_only() {
+    use crate::shell::files::{DisplayMode, FilesMessage};
+    let mut model = scene("live-asmr");
+    model.reduce(ShellMessage::Files(FilesMessage::SetDisplayMode(
+        DisplayMode::Grid,
+    )));
+    model.reduce(ShellMessage::Files(FilesMessage::OpenRow(PLAYED.into())));
+    assert_eq!(model.files.selected, [PLAYED]);
+    model.reduce(ShellMessage::Files(FilesMessage::OpenEntryMenu {
+        path: PLAYED.into(),
+        x: 0.0,
+        y: 0.0,
+    }));
+    assert_eq!(model.files.selected, [PLAYED]);
+}
+
+/// 改名成功以后页面留在这个文件上，换成新路径。
+#[test]
+fn renaming_keeps_the_page_on_the_file() {
+    let mut model = scene("live-asmr");
+    let repo = model.inspect.current_repo_id().expect("资源库").to_string();
+    let moved = [(PLAYED.to_string(), "02 雨.mp3".to_string())];
+    crate::shell::player::yield_files::settled(&mut model, &repo, true, Some(&moved));
+    assert_eq!(model.inspect.open_path(), Some("02 雨.mp3"));
+    assert!(super::live(&model), "播放器里的也是新路径");
+}
+
 /// 播放器自己换到下一轨时页面跟过去；用户点开别的轨时，停在旧一轨上的播放器不把页面拉回来。
 #[test]
 fn the_page_follows_the_player_to_the_next_track() {
@@ -123,17 +210,8 @@ fn the_page_follows_the_player_to_the_next_track() {
     assert_ne!(opened.as_deref(), Some("04 热茶.mp3"));
 
     let mut model = scene("live-asmr");
-    model.reduce(ShellMessage::Player(PlayerMessage::SetVolume(0.5)));
-    let mut next = model.player.current_item().expect("当前项").clone();
-    next.path = "03 翻书声.mp3".into();
-    let id = next.id.clone();
-    for item in &mut model.player.queue {
-        if item.id == id {
-            *item = next.clone();
-        }
-    }
-    model.reduce(ShellMessage::Player(PlayerMessage::SetVolume(0.6)));
-    assert_eq!(model.inspect.open_path(), Some("03 翻书声.mp3"));
+    play_moves_to(&mut model, NEXT);
+    assert_eq!(model.inspect.open_path(), Some(NEXT));
 }
 
 /// 读不出来时原因写在当前那一轨里，标题和曲目都还在；没有进度可拖。

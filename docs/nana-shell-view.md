@@ -116,7 +116,8 @@
 
 - `WorkSignals` 一份投影（开头、曲目、歌词、波形），`MainKey::work` 只在排法（`Spread`，按窗口宽）或作品变了时重建；滚动区的键按组取，换一轨不重建，焦点和滚动都留着；
 - 曲目借同组列表的行（`group_list::track_list`），当前那一轨展开以后里面读播放条的 `BarProps` 和热信号 `position`，不另存播放状态；
-- 播放器停在别的条目上时按播放发 `InspectMessage::ReplayMedia`，换一个代次重新装；播放器自己换轨时 `work_page::settle` 让页面跟过去；
+- 播放器停在别的条目上时按播放发 `InspectMessage::ReplayMedia`，换一个代次重新装；播放器自己换轨时 `work_page::settle` 让页面跟过去；光标在备注或链接里、改动没存好、开着菜单或对话框、文件变更进行中，或者这一页不在屏幕上时先不跟，过后再跟；
+- 打开预览只选正在看的那一个文件，不带上同组的（`FilesState::previewing_alone`），菜单里的删除和改名只管它；回到列表再补齐整组。改名以后 `yield_files::settled` 把预览和播放队列一起换到新路径；
 - 波形（`waveform.rs`、`dispatch/waveform.rs`）在后台读一遍文件，每 100 毫秒留一个峰值再并成 200 格，记住最近 64 个文件；换轨就取消没读完的，读不出来时画一条进度线；
 - 歌词列在 `inspect_view/lyrics.rs`，画完一帧以后 `follow_active_lyric` 把唱到的一句滚到正中。
 

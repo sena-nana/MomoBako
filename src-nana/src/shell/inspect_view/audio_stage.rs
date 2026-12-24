@@ -276,7 +276,11 @@ pub(super) fn audio_card(
                     .min_height(LengthSpec::Px(0.0))
                     .with_layout(|layout| layout.flex_basis = Some(LengthSpec::Px(0.0))),
             )
-            .children((super::lyrics::lyric_column(lines, active),))
+            .children((super::lyrics::lyric_column(
+                lines,
+                active,
+                nana_ui::runtime::view::computed(|| true),
+            ),))
             .into_any(),
         );
     }

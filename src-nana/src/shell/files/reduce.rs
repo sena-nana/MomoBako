@@ -548,8 +548,10 @@ pub(in crate::shell) fn reduce(
             }),
         FilesMessage::OpenRow(ref path) | FilesMessage::OpenEntryMenu { ref path, .. } => {
             let path = path.clone();
+            // 文件变更进行中打不开：检视也不换过去，不然会一直停在读取中。
+            let refused = matches!(message, FilesMessage::OpenRow(_)) && model.files.mutating;
             model.files.reduce(&context, message);
-            Some(path)
+            (!refused).then_some(path)
         }
         message => {
             model.files.reduce(&context, message);

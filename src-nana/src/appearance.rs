@@ -476,36 +476,35 @@ mod tests {
         }
     }
 
-    /// 设计令牌 `--radius-2xl` 的大块表面（文件卡、详情卡、预览页、播放条、播放集面板和搜索、插件、日志的
+    /// 设计令牌 `--radius-2xl` 的大块表面（播放条、播放集面板和搜索、插件、日志的
     /// 工作台面板）写 2xl 档：圆角是装上的主题给的两倍基数；改了圆角半径重新安装，同一批节点跟着变。
     #[test]
     fn large_surfaces_follow_the_installed_2xl_radius() {
         use crate::shell::view_harness::ShellHarness;
         use crate::shell::{ShellPage, ShellViewModel};
-        let catalog = crate::shell::acceptance_gap_models();
         let scene = |name: &str| {
-            catalog
-                .iter()
-                .find(|(scene, _)| *scene == name)
-                .unwrap_or_else(|| panic!("没有场景 {name}"))
-                .1
-                .clone()
+            let catalog = crate::shell::acceptance_gap_models();
+            let found = catalog.into_iter().find(|(scene, _)| *scene == name);
+            Box::new(found.unwrap_or_else(|| panic!("没有场景 {name}")).1)
         };
-        // 有正在播放的条目，文件页才放播放条。
-        let mut playing = scene("live-files");
-        playing.player.current_id = Some("gone".into());
-        let models = [
-            scene("live-files"),
-            playing,
-            scene("playlist-open"),
-            scene("search-results"),
-            ShellViewModel::for_page(ShellPage::PluginSettings),
-            ShellViewModel::for_page(ShellPage::Logs),
+        // 模型很大，一次只建一个，放在堆上。
+        let models: [&dyn Fn() -> Box<ShellViewModel>; 6] = [
+            &|| scene("live-files"),
+            &|| {
+                // 有正在播放的条目，文件页才放播放条。
+                let mut playing = scene("live-files");
+                playing.player.current_id = Some("gone".into());
+                playing
+            },
+            &|| scene("playlist-open"),
+            &|| scene("search-results"),
+            &|| Box::new(ShellViewModel::for_page(ShellPage::PluginSettings)),
+            &|| Box::new(ShellViewModel::for_page(ShellPage::Logs)),
         ];
         let mut keys = std::collections::BTreeSet::new();
         for model in models {
-            let mut shell = model.clone();
-            let mut harness = ShellHarness::mount(model);
+            let mut shell = model();
+            let mut harness = ShellHarness::mount((*shell).clone());
             let mut surfaces = Vec::new();
             for radius in [8.0, 13.0] {
                 shell.admin.corner_radius = radius;
@@ -553,7 +552,6 @@ mod tests {
             }
         }
         for key in [
-            "inspect-preview-page",
             "player-card",
             "playlist-page",
             "search-workbench-panel",

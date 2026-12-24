@@ -82,6 +82,12 @@ fn within(path: &str, target: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// 这次变更把 `path` 换到了哪；没动到时没有。
+fn moved_to(path: &str, moved: &[(String, String)]) -> Option<String> {
+    let (from, to) = moved.iter().find(|(from, _)| within(path, from))?;
+    Some(format!("{to}{}", &path[normalize_path(from).len()..]))
+}
+
 /// 一次还没有结果的变更。同一个资源库同时只有一次。
 #[derive(Clone, Debug)]
 pub(super) struct Change {
@@ -137,7 +143,7 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
     }
 }
 
-/// 一次变更有结果了：队列里的路径跟着换，推迟的装载补上。
+/// 一次变更有结果了：队列里和正在预览的路径跟着换，推迟的装载补上。
 ///
 /// `moved` 是结果里带回来的新路径；没有带时，成功就用交出去以前算好的。
 pub(in crate::shell) fn settled(
@@ -152,16 +158,24 @@ pub(in crate::shell) fn settled(
         .iter()
         .position(|item| item.repo_id == repo_id);
     let change = index.map(|index| player.changes.remove(index));
+    let moved = match (moved, &change) {
+        (Some(moved), _) => moved,
+        (None, Some(change)) if succeeded => &change.moved,
+        _ => &[],
+    };
     if player.repo_id.as_deref() == Some(repo_id) {
-        match (moved, &change) {
-            (Some(moved), _) => player.follow_moves(moved),
-            (None, Some(change)) if succeeded => player.follow_moves(&change.moved),
-            _ => {}
+        player.follow_moves(moved);
+    }
+    if model.inspect.current_repo_id() == Some(repo_id) {
+        let open = model.inspect.open_path();
+        if let Some(path) = open.and_then(|path| moved_to(path, moved)) {
+            model.inspect.follow_move(path);
         }
     }
     if change.is_none() {
         return;
     }
+    let player = &mut model.player;
     let held = player.held_load.take();
     if held == Some(player.load_generation) {
         let wants_playing = player.wants_playing;
@@ -205,18 +219,15 @@ impl PlayerState {
     /// 队列里的路径跟着文件走，文件夹下面的也算。每个路径只换一次，两个文件互换名字时不会换回来。
     fn follow_moves(&mut self, moved: &[(String, String)]) {
         for item in &mut self.queue {
-            let Some((from, to)) = moved.iter().find(|(from, _)| within(&item.path, from)) else {
+            let Some(path) = moved_to(&item.path, moved) else {
                 continue;
             };
-            let rest = item.path[normalize_path(from).len()..].to_string();
-            item.path = format!("{to}{rest}");
-            if rest.is_empty() {
-                let name = to.rsplit('/').next().unwrap_or(to);
-                item.filename = name.to_string();
-                if let Some((_, extension)) = name.rsplit_once('.') {
-                    item.extension = extension.to_string();
-                }
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            if let Some((_, extension)) = name.rsplit_once('.') {
+                item.extension = extension.to_string();
             }
+            item.filename = name.to_string();
+            item.path = path;
             // 旧的绝对路径已经不对了，打开时按仓库重新找。
             item.local_absolute_path = None;
         }

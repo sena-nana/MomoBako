@@ -45,6 +45,9 @@ pub(crate) struct PreviewEntry<'a> {
     pub is_virtual: bool,
 }
 
+/// 没有插件带来能放它的播放器。
+pub(in crate::shell) const NO_PLAYER: &str = "没有可用于播放此媒体的插件";
+
 impl PlayerState {
     /// 预览刚接管当前项、还没离开预览页。
     pub(crate) fn preview_owns_bar(&self) -> bool {
@@ -139,10 +142,12 @@ impl PlayerState {
             self.publish(inspect);
             return false;
         }
+        inspect.no_player = false;
         let Some(item) = self.preview_item(&entry) else {
+            inspect.no_player = true;
             eprintln!("Nana 没有可用于播放此媒体的插件：{}", entry.path);
             // 播放条的次行写原因，下一次装载成功或停止时清掉。
-            self.session.error = Some("没有可用于播放此媒体的插件".into());
+            self.session.error = Some(NO_PLAYER.into());
             return false;
         };
         if self

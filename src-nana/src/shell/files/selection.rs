@@ -129,8 +129,10 @@ impl FilesState {
         let kind = row.kind.clone();
         let asset_id = row.asset_id.clone();
         let row_path = row.path.clone();
-        self.select_visible(ctx, &row_path, SelectionMode::Replace);
-        if kind != "directory" {
+        if kind == "directory" {
+            self.select_visible(ctx, &row_path, SelectionMode::Replace);
+        } else {
+            self.select_alone(&row_path);
             if let (Some(repo_id), Some(asset_id)) = (ctx.repo_id.clone(), asset_id) {
                 self.effects
                     .push(FilesEffect::LoadAsset { repo_id, asset_id });
@@ -268,11 +270,9 @@ impl FilesState {
             eprintln!("Nana 没有可打开预览的路径");
             return;
         }
-        let previous = self.primary.clone();
         self.select_only = None;
         self.click_load = None;
-        self.replace_selection(path);
-        self.clear_rename_if_needed(previous);
+        self.select_alone(path);
     }
 
     /// 预览页是否该替换文件列表。单击选中的文件只在右侧详情里看。
@@ -288,6 +288,7 @@ impl FilesState {
             eprintln!("Nana 没有正在看的文件，不能从预览返回");
             return;
         };
+        self.previewing_alone = false;
         self.select_only = Some(path.to_string());
         self.click_load = pending.then(|| path.to_string());
     }
@@ -335,9 +336,18 @@ impl FilesState {
     }
 
     pub(in crate::shell) fn replace_selection(&mut self, path: &str) {
+        self.previewing_alone = false;
         self.selected = vec![path.to_string()];
         self.primary = Some(path.to_string());
         self.anchor = Some(path.to_string());
+    }
+
+    /// 打开预览时只选这一个文件。
+    fn select_alone(&mut self, path: &str) {
+        let previous = self.primary.clone();
+        self.replace_selection(path);
+        self.previewing_alone = true;
+        self.clear_rename_if_needed(previous);
     }
 
     /// 切换选择：没选中的加进来并成为主选中项和锚点；选中的拿掉，

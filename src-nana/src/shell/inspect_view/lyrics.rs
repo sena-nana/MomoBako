@@ -3,7 +3,9 @@
 //! 滚动区的上下各留半个视口，第一行和最后一行也能停在正中；上下两头渐隐。唱到的那一行由
 //! [`follow_active_lyric`] 在排版以后滚到正中，读者自己滚开以后，等下一行唱到再回来。
 
-use nana_ui::runtime::view::{AnyView, IntoView, Signal, computed, dynamic, signal, widget};
+use nana_ui::runtime::view::{
+    AnyView, Computed, IntoView, Signal, computed, dynamic, signal, untrack, widget,
+};
 use nana_ui::runtime::{
     Activate, AlignSpec, Button, Entity, InteractionStyle, LengthSpec, NodeStyle, RadiusTier,
     RuntimeDocument, ScrollAxes, ScrollOffset, ScrollView, ScrollViewportChanged,
@@ -16,6 +18,7 @@ use nana_ui_core::{
 
 use super::super::ShellMessage;
 use super::super::field_bind::StyleField;
+use super::super::inspect::InspectMessage;
 use super::super::inspect_lyrics::LyricLine;
 use super::super::player::PlayerMessage;
 use crate::theme_map::tiers::{self, Edge};
@@ -36,6 +39,7 @@ const FADE_BOTTOM: f32 = 0.14;
 pub(in crate::shell) fn lyric_column(
     lines: Signal<Vec<LyricLine>>,
     active: Signal<Option<usize>>,
+    live: Computed<bool>,
 ) -> AnyView {
     let inset = signal(INSET);
     let fade = signal(ScrollEdgeFade::default());
@@ -43,7 +47,7 @@ pub(in crate::shell) fn lyric_column(
         let rows = lines
             .iter()
             .enumerate()
-            .map(|(index, line)| lyric_line(index, line.clone(), active))
+            .map(|(index, line)| lyric_line(index, line.clone(), active, live))
             .collect::<Vec<_>>();
         widget(
             Stack::column(0.0)
@@ -120,7 +124,12 @@ fn pad_box(height: f32) -> Stack {
 }
 
 /// 一行歌词。没有时间标签的行只是文字。唱到没唱到换一个键，跟随时按键找当前行。
-fn lyric_line(index: usize, line: LyricLine, active: Signal<Option<usize>>) -> AnyView {
+fn lyric_line(
+    index: usize,
+    line: LyricLine,
+    active: Signal<Option<usize>>,
+    live: Computed<bool>,
+) -> AnyView {
     let current = computed(move || active.get() == Some(index));
     dynamic(current, move |current: &bool| {
         let key = if *current {
@@ -150,7 +159,12 @@ fn lyric_line(index: usize, line: LyricLine, active: Signal<Option<usize>>) -> A
         widget(line_button(&line.text, role, weight, color))
             .key(key)
             .on_cx(move |_, _: &Activate, cx| {
-                cx.dispatch_program_all(ShellMessage::Player(PlayerMessage::Seek(time_ms)));
+                // 播放器在放别的时不能拖它的进度，先换回这一轨。
+                cx.dispatch_program_all(if untrack(move || live.get()) {
+                    ShellMessage::Player(PlayerMessage::Seek(time_ms))
+                } else {
+                    ShellMessage::Inspect(InspectMessage::ReplayMedia)
+                });
             })
             .into_any()
     })
