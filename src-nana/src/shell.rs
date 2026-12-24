@@ -149,6 +149,11 @@ pub enum ShellMessage {
         ask: u64,
         result: Result<AssetDetail, String>,
     },
+    /// 第 `ask` 次的读取没能派出去；写进文件列，不换成错误页。
+    AssetDetailUnsent {
+        ask: u64,
+        error: String,
+    },
     AssetDetailLoaded(Result<AssetDetail, String>),
     /// 同一个仓库刷新以后重读的素材详情。失败只记日志，不改页面。
     RefreshAssetLoaded(Result<AssetDetail, String>),

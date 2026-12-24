@@ -184,7 +184,7 @@ pub(super) fn dispatch_asset(
     asset_id: String,
     ask: u64,
 ) {
-    let failed = |error| files_message(FilesMessage::NoteError(error));
+    let failed = move |error| ShellMessage::AssetDetailUnsent { ask, error };
     spawn_service(
         app.services.as_ref(),
         context,

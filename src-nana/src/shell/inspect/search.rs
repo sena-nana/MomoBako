@@ -660,6 +660,7 @@ pub(in crate::shell) fn open_hit(model: &mut ShellViewModel, row: SearchRow) {
     model.page = ShellPage::FileList;
     model.player.disarm_preview_audio();
     model.inspect.clear();
+    model.detail_asks.void();
     if model.workspace.active_repo_id.as_deref() != Some(row.repo_id.as_str()) {
         if !model
             .workspace

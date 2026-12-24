@@ -281,6 +281,7 @@ fn open(model: &mut ShellViewModel, asset_id: &str) {
         return;
     }
     model.player.disarm_preview_audio();
+    model.detail_asks.void();
     model.inspect.open_playlist_item(&path, &repo_id, asset_id);
     model.files.reveal_explicit_preview(&path);
     model.page = ShellPage::SelectedFile;

@@ -23,6 +23,12 @@ impl DetailAsks {
         latest
     }
 
+    /// 不看了：还在路上的那几份都不用，也不再等。
+    pub(crate) fn void(&mut self) {
+        self.asked += 1;
+        self.answered = self.asked;
+    }
+
     /// 最后要的那一份还没到。
     pub(crate) fn pending(&self) -> bool {
         self.answered != self.asked

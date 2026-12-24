@@ -162,6 +162,13 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
                 eprintln!("Nana 过期的素材详情不用，后来又要过别的：第 {ask} 次");
             }
         }
+        ShellMessage::AssetDetailUnsent { ask, error } => {
+            if model.detail_asks.answer(ask) {
+                files::reduce(model, files::FilesMessage::NoteError(error));
+            } else {
+                eprintln!("Nana 过期的素材详情没能读取：第 {ask} 次，{error}");
+            }
+        }
         ShellMessage::AssetDetailLoaded(result) => asset_detail_loaded(model, result),
         ShellMessage::RefreshAssetLoaded(result) => model.note_refresh_asset(result),
         ShellMessage::PreviewPixelsLoaded { source, pixels } => {
@@ -229,6 +236,7 @@ fn open_directory(model: &mut ShellViewModel, path: String) {
     model.page = ShellPage::FileList;
     model.player.disarm_preview_audio();
     model.inspect.clear();
+    model.detail_asks.void();
     if let Some(repo_id) = model.repository_id.clone() {
         model.files.push_effect(FilesEffect::Browse {
             repo_id,

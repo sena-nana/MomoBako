@@ -217,6 +217,8 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) {
                 &mut model.workspace.library_category,
                 &mut model.inspect,
             ) {
+                // 前一个素材的详情还在路上时不能顶掉这一条；这一条自己的读取随后才派出去。
+                model.detail_asks.void();
                 let path = model.inspect.target_path.clone().unwrap_or_default();
                 model.files.reveal_explicit_preview(&path);
                 model.page = ShellPage::SelectedFile;

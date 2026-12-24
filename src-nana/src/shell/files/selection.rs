@@ -289,13 +289,15 @@ impl FilesState {
     }
 
     /// 预览页「返回」：把正在看的文件记成单击选中，预览页让位给文件列表。
+    /// `pending` 是它的详情还没读回来：回来时按单击处理。
     /// 不改目录、不改多选、不排目录读取。没有正在看的文件时记日志，选择不动。
-    pub(in crate::shell) fn close_preview(&mut self, target: Option<&str>) {
+    pub(in crate::shell) fn close_preview(&mut self, target: Option<&str>, pending: bool) {
         let Some(path) = target.map(str::trim).filter(|path| !path.is_empty()) else {
             eprintln!("Nana 没有正在看的文件，不能从预览返回");
             return;
         };
         self.select_only = Some(path.to_string());
+        self.click_load = pending.then(|| path.to_string());
     }
 
     pub(in crate::shell) fn selection_has_virtual(&self) -> bool {

@@ -618,7 +618,9 @@ fn queue_live_import(
 /// 离开预览页回到列表。只清掉预览路径：有声音的继续放，只有画面的停在当前位置。
 pub(in crate::shell) fn leave_preview(model: &mut ShellViewModel) {
     let target = model.inspect.target_path.clone();
-    model.files.close_preview(target.as_deref());
+    // 详情还在路上时，回来只写右侧详情，不再把预览打开。
+    let pending = model.detail_asks.pending();
+    model.files.close_preview(target.as_deref(), pending);
     // 播放条打开的预览只选了这一个文件，回到列表时补齐它那一组。
     let context = FileContext::from_model(model);
     model.files.complete_groups(&context);

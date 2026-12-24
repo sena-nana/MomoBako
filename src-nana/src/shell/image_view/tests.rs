@@ -321,6 +321,58 @@ fn the_window_and_full_view_stay_in_step() {
     assert_eq!(window_commands(&mut model), 0);
 }
 
+/// 窗口过一会儿才生效时，退出又马上再进：迟到的退出不把看图弹出来，之后仍由看图还原窗口。
+#[test]
+fn a_late_window_report_does_not_end_full_view() {
+    let mut model = scene();
+    send(&mut model, ImageViewMessage::EnterFull);
+    note_window_full(&mut model, true);
+    send(&mut model, ImageViewMessage::LeaveFull);
+    send(&mut model, ImageViewMessage::EnterFull);
+    assert_eq!(window_commands(&mut model), 3);
+    note_window_full(&mut model, false);
+    assert!(model.image_view.is_full());
+    note_window_full(&mut model, true);
+    send(&mut model, ImageViewMessage::LeaveFull);
+    assert_eq!(window_commands(&mut model), 1);
+}
+
+/// 详情还在路上时离开预览：回来后只写右侧详情，预览不自己弹回来。
+#[test]
+fn a_detail_in_flight_does_not_reopen_the_preview() {
+    let mut model = scene();
+    send(&mut model, ImageViewMessage::Step(-1));
+    let ask = model.detail_asks.ask();
+    model.reduce(ShellMessage::Files(FilesMessage::ExitPreview));
+    assert!(!files_view::previewing(&model));
+    model.reduce(ShellMessage::AssetDetailRead {
+        ask,
+        result: Ok(detail("一.png", &BTreeMap::new(), 1)),
+    });
+    assert!(!files_view::previewing(&model), "预览自己弹回来了");
+
+    let ask = model.detail_asks.ask();
+    model.reduce(ShellMessage::OpenDirectory("子目录".into()));
+    model.reduce(ShellMessage::AssetDetailRead {
+        ask,
+        result: Ok(detail("一.png", &BTreeMap::new(), 1)),
+    });
+    assert_eq!(model.page, ShellPage::FileList, "进了别的目录又跳回去");
+}
+
+/// 读取没能派出去也算答过，按住方向键还能接着切。
+#[test]
+fn an_unsent_read_does_not_block_stepping() {
+    let mut model = scene();
+    let ask = model.detail_asks.ask();
+    model.reduce(ShellMessage::AssetDetailUnsent {
+        ask,
+        error: "服务没有启动".into(),
+    });
+    assert!(!model.detail_asks.pending());
+    assert_ne!(model.page, ShellPage::Error);
+}
+
 /// 小的矢量图解码时画大了，适合窗口和百分比仍按原来的大小。
 #[test]
 fn a_small_vector_image_keeps_its_size() {

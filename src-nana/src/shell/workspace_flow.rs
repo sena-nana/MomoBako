@@ -333,6 +333,7 @@ impl ShellViewModel {
         self.library.clear();
         self.continues.clear();
         self.inspect.clear();
+        self.detail_asks.void();
         self.inspect.reset_search();
         self.admin.cache = None;
         self.player.disarm_preview_audio();

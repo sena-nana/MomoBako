@@ -92,6 +92,8 @@ pub struct ImageViewState {
     paged_at: Option<usize>,
     /// 系统窗口现在是全屏。
     window_full: bool,
+    /// 看图最后一次请求窗口进（真）或退（假）全屏，窗口还没报应验。
+    window_asked: Option<bool>,
     /// 系统窗口是看图带进全屏的，退出时由它还原。
     owns_window: bool,
 }
@@ -285,8 +287,9 @@ fn enter_full(model: &mut ShellViewModel) {
     state.zoom = Zoom::default();
     state.idle_ms = 0;
     // 窗口本来就是系统全屏时不动它，退出看图也不还原。
-    if !state.window_full {
+    if !state.window_asked.unwrap_or(state.window_full) {
         state.owns_window = true;
+        state.window_asked = Some(true);
         model.input.queue_fullscreen(true);
     }
 }
@@ -300,14 +303,23 @@ pub(super) fn leave_full(model: &mut ShellViewModel) {
     state.full = false;
     state.zoom = Zoom::default();
     if std::mem::take(&mut state.owns_window) {
+        state.window_asked = Some(false);
         model.input.queue_fullscreen(false);
     }
 }
 
 /// 窗口的全屏变了。全屏看图时系统把窗口退出全屏（窗口按钮、菜单），看图也跟着退出。
+///
+/// 有的平台过一会儿才生效：看图最后一次请求还没应验时，报来的是更早那次的结果，只记下，不当成用户退出。
 pub(crate) fn note_window_full(model: &mut ShellViewModel, full: bool) {
     let state = &mut model.image_view;
     state.window_full = full;
+    if let Some(asked) = state.window_asked {
+        if asked == full {
+            state.window_asked = None;
+        }
+        return;
+    }
     if !full && state.full {
         state.owns_window = false;
         leave_full(model);
