@@ -103,6 +103,7 @@ use self::pathing::*;
 pub(crate) use self::playback::download_playlist_with_progress;
 pub(crate) use self::playback::download_playlist_with_progress_cancellable;
 pub(crate) use self::plugin::extract_zip_plugin;
+pub(crate) use self::plugin::image_decoder_of;
 pub(crate) use self::plugin::plugin_data_dir;
 pub(crate) use self::plugin::runtime_plugins_dir;
 use self::plugin::{

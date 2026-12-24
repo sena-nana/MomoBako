@@ -350,7 +350,7 @@ fn extract_chain(bytes: &[u8], through: &[String], path: &str) -> Result<Vec<u8>
 
 fn previewable(path: &str) -> bool {
     let extension = extension_of(path);
-    match super::super::support::classify(&extension) {
+    match super::super::support::classify_builtin(&extension) {
         PreviewKind::Text | PreviewKind::Markdown | PreviewKind::Image => true,
         PreviewKind::Media if audible(&extension) || avi_name(&extension) => true,
         PreviewKind::Native { view_id, .. }

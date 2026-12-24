@@ -1,6 +1,7 @@
 //! 测试用的假进程插件，只用标准库，由 `test_plugin.rs` 在测试时现编。
 //!
-//! 按请求里的 `mode` 决定行为；请求有 `log` 时先把 `tag` 追加到那个文件，测试靠它核对调用有没有被重放。
+//! 图片解码（`image.decode`）按文件名决定行为，别的按请求里的 `mode`；请求有 `log` 时先把 `tag` 追加到那个文件，
+//! 测试靠它核对调用有没有被重放。
 
 use std::io::{BufRead, Write};
 
@@ -11,6 +12,28 @@ fn value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
         Some(text) => text.split('"').next(),
         None => rest.split([',', '}']).next(),
     }
+}
+
+/// 文件名带 `exit` 就退出，带 `empty` 就什么都不写；其余把源文件原样当成解出的图，尺寸报成 4000×3000。
+/// 每收到一次就在同目录的 `calls` 里记一行文件名。
+fn decode(line: &str) -> &'static str {
+    let path = |key| value(line, key).unwrap().replace("\\\\", "\\");
+    let source = path("absolutePath");
+    let source = std::path::Path::new(&source);
+    let name = source.file_name().unwrap().to_string_lossy();
+    let mut calls = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(source.with_file_name("calls"))
+        .unwrap();
+    writeln!(calls, "{name}").unwrap();
+    if name.contains("exit") {
+        std::process::exit(5);
+    }
+    if !name.contains("empty") {
+        std::fs::copy(source, path("outputPath")).unwrap();
+    }
+    r#"{"width":4000,"height":3000}"#
 }
 
 fn main() {
@@ -33,6 +56,10 @@ fn main() {
             writeln!(out, "{{\"id\":{id},{body}}}").unwrap();
             out.flush().unwrap();
         };
+        if value(&line, "method") == Some("image.decode") {
+            reply(format!("\"ok\":true,\"output\":{}", decode(&line)));
+            continue;
+        }
         let request = line.replace('\\', "\\\\").replace('"', "\\\"");
         match mode.as_str() {
             "exit" => std::process::exit(3),

@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::backend::services::image_codec::is_image_extension;
+use crate::backend::services::mutsuki_host::plugin_decodes;
 use crate::backend::services::repository::{MetadataEntry, PlaybackSessionState};
 
 use super::PreviewKind;
@@ -82,9 +83,19 @@ const TEXT_EXTENSIONS: &[&str] = &[
 ];
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v"];
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus"];
-/// 扩展名分派：图片、Markdown（先于普通文本）、文本、音视频，再是内置的压缩包、PDF、文档和模型；
-/// 都不是时认不出。
+/// 扩展名分派：先看宿主自己会的（[`classify_builtin`]），都不会时有解码插件认它就是图片，否则认不出。
 pub fn classify(extension: &str) -> PreviewKind {
+    match classify_builtin(extension) {
+        PreviewKind::Unsupported if plugin_decodes(&normalize_extension(extension)) => {
+            PreviewKind::Image
+        }
+        kind => kind,
+    }
+}
+
+/// 宿主自己会预览的扩展名：图片、Markdown（先于普通文本）、文本、音视频，再是内置的压缩包、PDF、文档和模型。
+/// 压缩包里的文件只有内存里的字节，用不了解码插件，按这个分派。
+pub fn classify_builtin(extension: &str) -> PreviewKind {
     let extension = normalize_extension(extension);
     if is_image_extension(&extension) {
         return PreviewKind::Image;

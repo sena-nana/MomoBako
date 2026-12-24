@@ -50,7 +50,11 @@
         "tiff",
         "heic",
         "heif",
-        "avif"
+        "avif",
+        "cr2",
+        "nef",
+        "arw",
+        "dng"
       ],
       "outputs": [
         "width",

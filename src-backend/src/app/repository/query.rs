@@ -1,5 +1,6 @@
 //! Read-heavy repository orchestration for snapshots, search, metadata, and file preview.
 
+use crate::services::mutsuki_host::{self, PluginImage};
 use crate::services::repository::{
     AssetDetail, AssetGroupMembers, AssetProgress, CacheSnapshot, ContinueEntry,
     ContinueListRequest, FacetRequest, FacetResponse, FileBrowserSnapshot,
@@ -138,6 +139,28 @@ impl RepositoryQueryService {
 
     pub fn read_file(&self, request: FileReadRequest) -> Result<Vec<u8>, String> {
         self.runtime.read(move |state| state.read_file(request))
+    }
+
+    /// 让解码插件解一张本地图片，最长边不超过 `max_edge`；没有插件认这个扩展名时为空。
+    ///
+    /// 只在查路径时占用资源库，解码期间别的操作照常。
+    pub fn decode_image(
+        &self,
+        request: FileReadRequest,
+        max_edge: u32,
+    ) -> Option<Result<PluginImage, String>> {
+        let extension = std::path::Path::new(&request.path)
+            .extension()?
+            .to_str()?
+            .to_string();
+        if !mutsuki_host::plugin_decodes(&extension) {
+            return None;
+        }
+        Some(
+            self.resolve_file_path(request).and_then(|path| {
+                mutsuki_host::decode_image_with_plugin(&path, &extension, max_edge)
+            }),
+        )
     }
 
     /// 本地文件的绝对路径，给边读边解的播放用。检查和 `read_file` 相同，不记访问。

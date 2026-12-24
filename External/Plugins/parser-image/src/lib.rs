@@ -1,6 +1,6 @@
 //! 图片解析器：读尺寸和 EXIF。同步时填还空着的字段，用户点「读取」时交回候选。
 //!
-//! 尺寸只看文件头，不解码画面。拍摄地点涉及隐私，用户在插件设置里打开后才读。
+//! 尺寸只看文件头，不解码画面。相机 RAW 只读 TIFF 结构的几种（CR2、NEF、ARW、DNG）。拍摄地点涉及隐私，用户在插件设置里打开后才读。
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Read};
@@ -15,16 +15,19 @@ use serde_json::{Map, Value};
 
 /// 候选的来源名。同一来源再读一次会换掉上一次的候选。
 const SOURCE: &str = "图片信息";
-/// JPEG 的标签写在画面数据前面，只看开头这么多。没有标签的 JPEG 整个交给读标签的库，它会一直找到文件末尾。
-const JPEG_HEAD_BYTES: u64 = 1024 * 1024;
+/// JPEG 和相机 RAW 的标签写在画面数据前面，只看开头这么多。没有标签的 JPEG 整个交给读标签的库，它会一直找到文件末尾。
+const HEAD_BYTES: u64 = 1024 * 1024;
 /// 除了 JPEG，找标签可能要读完整个文件（TIFF 还要整个放进内存），再大的只报尺寸。
 const MAX_TAGGED_BYTES: u64 = 256 * 1024 * 1024;
 /// 同步时一次交来几十个文件，要在单次调用的时限里读完，上限低得多。想要大文件的标签可以手动「读取」。
 const MAX_SYNC_BYTES: u64 = 16 * 1024 * 1024;
-/// 同步时读的扩展名。相机 RAW 按 TIFF 读到的是内嵌小图的尺寸，不读。
+/// 同步时读的扩展名。
 const EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "webp", "gif", "bmp", "ico", "tif", "tiff", "heic", "heif", "avif",
+    "cr2", "nef", "arw", "dng",
 ];
+/// 上面这些里的相机 RAW，见 [`raw_fields`]。
+const RAW_EXTENSIONS: &[&str] = &["cr2", "nef", "arw", "dng"];
 /// 插件设置：要不要读拍摄地点。
 const READ_LOCATION: &str = "readLocation";
 
@@ -58,6 +61,9 @@ fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
 
 /// 读一张图的尺寸和 EXIF。没有 EXIF 很常见，只交回尺寸。
 fn read_fields(path: &Path, location: bool, limit: u64) -> Result<Map<String, Value>, String> {
+    if has_extension(path, RAW_EXTENSIONS) {
+        return raw_fields(path, location);
+    }
     let size = imagesize::size(path).map_err(|error| format!("不是能识别的图片文件（{error}）"))?;
     let exif = read_exif(path, limit);
     let (mut width, mut height) = (size.width as u64, size.height as u64);
@@ -65,20 +71,55 @@ fn read_fields(path: &Path, location: bool, limit: u64) -> Result<Map<String, Va
         (width, height) = (height, width);
     }
     let mut fields = Map::new();
-    put_number(&mut fields, "width", Some(width));
-    put_number(&mut fields, "height", Some(height));
+    put_size(&mut fields, width, height);
+    if let Some(exif) = exif {
+        exif_fields(&exif, location, &mut fields);
+    }
+    Ok(fields)
+}
+
+/// 读一张相机 RAW 的标签。
+///
+/// 按 TIFF 读到的第一张图常常是内嵌的小图，尺寸不能用；标签里写了成片宽高的才填。传感器都是横着的，横竖由拍摄
+/// 方向定，没有宽高时也填得出来。
+fn raw_fields(path: &Path, location: bool) -> Result<Map<String, Value>, String> {
+    let exif = read_exif(path, u64::MAX).ok_or("读不出相机写的信息")?;
+    let number = |tag| {
+        let field = exif.get_field(tag, In::PRIMARY)?;
+        field.value.get_uint(0).map(u64::from)
+    };
+    let turned = number(Tag::Orientation).is_some_and(|value| (5..=8).contains(&value));
+    let mut fields = Map::new();
+    let size = number(Tag::PixelXDimension).zip(number(Tag::PixelYDimension));
+    match size.filter(|(width, height)| *width > 0 && *height > 0) {
+        Some((width, height)) if turned => put_size(&mut fields, height, width),
+        Some((width, height)) => put_size(&mut fields, width, height),
+        None => {
+            let shape = if turned { "纵向" } else { "横向" };
+            put_text(&mut fields, "orientation", shape);
+        }
+    }
+    exif_fields(&exif, location, &mut fields);
+    Ok(fields)
+}
+
+fn put_size(fields: &mut Map<String, Value>, width: u64, height: u64) {
+    put_number(fields, "width", Some(width));
+    put_number(fields, "height", Some(height));
     if width > 0 && height > 0 {
         let shape = match width.cmp(&height) {
             std::cmp::Ordering::Greater => "横向",
             std::cmp::Ordering::Less => "纵向",
             std::cmp::Ordering::Equal => "方形",
         };
-        put_text(&mut fields, "orientation", shape);
+        put_text(fields, "orientation", shape);
     }
-    if let Some(exif) = exif {
-        exif_fields(&exif, location, &mut fields);
-    }
-    Ok(fields)
+}
+
+fn has_extension(path: &Path, list: &[&str]) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| list.contains(&&*value.to_lowercase()))
 }
 
 fn read_exif(path: &Path, limit: u64) -> Option<Exif> {
@@ -88,18 +129,18 @@ fn read_exif(path: &Path, limit: u64) -> Option<Exif> {
     let size = file.metadata().map_or(0, |file| file.len());
     let mut file = BufReader::new(file);
     let head = file.fill_buf().unwrap_or_default();
-    let jpeg = head.starts_with(&[0xFF, 0xD8]);
-    if !jpeg && size > limit {
+    let head_only = head.starts_with(&[0xFF, 0xD8]) || has_extension(path, RAW_EXTENSIONS);
+    if !head_only && size > limit {
         eprintln!("image parser skips the tags of a {size} byte file");
         return None;
     }
     // 有一处写坏时，其他标签照样读。
     let mut reader = Reader::new();
     reader.continue_on_error(true);
-    let exif = if jpeg {
+    let exif = if head_only {
         let mut head = Vec::new();
-        if let Err(error) = file.take(JPEG_HEAD_BYTES).read_to_end(&mut head) {
-            eprintln!("image parser cannot read the head of a JPEG: {error}");
+        if let Err(error) = file.take(HEAD_BYTES).read_to_end(&mut head) {
+            eprintln!("image parser cannot read the head of a picture: {error}");
             return None;
         }
         reader.read_from_container(&mut Cursor::new(head))
@@ -128,9 +169,7 @@ fn read_exif(path: &Path, limit: u64) -> Option<Exif> {
 
 /// 显示时要不要转 90 度，宽高跟着对调。HEIC、HEIF 和 AVIF 的旋转写在容器里，读尺寸时已经算过。
 fn turned(path: &Path, exif: &Exif) -> bool {
-    let extension = path.extension().and_then(|value| value.to_str());
-    let in_container =
-        extension.is_some_and(|value| ["heic", "heif", "avif"].contains(&&*value.to_lowercase()));
+    let in_container = has_extension(path, &["heic", "heif", "avif"]);
     let value = exif
         .get_field(Tag::Orientation, In::PRIMARY)
         .and_then(|field| field.value.get_uint(0));
@@ -333,7 +372,7 @@ mod tests {
             0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 200, 1, 44, 1, 1, 0x11, 0,
         ];
         bytes.extend([0xFF, 0xDA, 0, 2]);
-        bytes.resize(3 * JPEG_HEAD_BYTES as usize, 0);
+        bytes.resize(3 * HEAD_BYTES as usize, 0);
         let path = std::env::temp_dir().join(format!("momobako-plain-{}.jpg", std::process::id()));
         std::fs::write(&path, bytes).expect("photo");
         let fields = read_fields(&path, false, MAX_SYNC_BYTES);
@@ -342,6 +381,28 @@ mod tests {
             Value::Object(fields.expect("fields")),
             serde_json::json!({ "width": 300, "height": 200, "orientation": "横向" })
         );
+    }
+
+    /// 相机 RAW：尺寸不拿内嵌小图的，没写成片宽高时只填横竖；后面再长也只读开头。
+    #[test]
+    fn a_raw_photo_gets_camera_fields_without_a_wrong_size() {
+        // 样照里 EXIF 段的内容本身就是一份 TIFF，和 RAW 的开头一样。
+        let mut bytes = photo()[12..].to_vec();
+        bytes.resize(2 * HEAD_BYTES as usize, 0);
+        let path = std::env::temp_dir().join(format!("momobako-raw-{}.NEF", std::process::id()));
+        std::fs::write(&path, bytes).expect("photo");
+        let fields = read_fields(&path, false, MAX_SYNC_BYTES);
+        std::fs::write(&path, b"not a raw").expect("bad file");
+        let bad = read_fields(&path, false, MAX_SYNC_BYTES);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            Value::Object(fields.expect("fields")),
+            serde_json::json!({
+                "orientation": "纵向", "shotAt": "2026/12/01 10:20:30",
+                "camera": "SONY ILCE-7M4", "lens": "FE 35mm F1.8",
+            })
+        );
+        assert!(bad.is_err());
     }
 
     /// 末尾指向下一组标签的位置写坏时，前面读到的标签照样用。

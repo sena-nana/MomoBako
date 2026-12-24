@@ -1,15 +1,16 @@
 //! Thumbnail, preview token, hashing, and palette utilities.
 
 use super::*;
-use crate::services::{external_tools, image_codec};
+use crate::services::{external_tools, image_codec, mutsuki_host};
 
-/// 能不能为这个文件生成缩略图：仓库能本地读，扩展名是图片、视频或音频（音频取内嵌封面）。
+/// 能不能为这个文件生成缩略图：仓库能本地读，扩展名是图片、视频或音频（音频取内嵌封面），或者有插件能解。
 fn thumbnail_generator_supports(repo: &RepositoryRecord, file: &DiscoveredFile) -> bool {
     let extension = file.extension.to_lowercase();
     repository_supports_local_read_access(repo)
         && (image_codec::is_image_extension(&extension)
             || is_video_extension(&extension)
-            || is_audio_extension(&extension))
+            || is_audio_extension(&extension)
+            || mutsuki_host::plugin_decodes(&extension))
 }
 
 /// 这个文件生成的缩略图写在哪：仓库缩略图目录下，按仓库、路径和「generated」取 sha256 文件名。
@@ -51,8 +52,10 @@ fn write_generated_thumbnail(
         generate_image_thumbnail(&source_path, &partial_path).map(|_| true)
     } else if is_audio_extension(&extension) {
         generate_audio_thumbnail(&source_path, &partial_path)
-    } else {
+    } else if is_video_extension(&extension) {
         generate_video_thumbnail(&source_path, &partial_path).map(|_| true)
+    } else {
+        generate_plugin_thumbnail(&source_path, &extension, &partial_path).map(|_| true)
     };
     match generated {
         Ok(true) => {
@@ -310,6 +313,8 @@ pub fn preview_media_type_for_extension(extension: &str) -> &'static str {
         "bmp" => "image/bmp",
         "tif" | "tiff" => "image/tiff",
         "avif" => "image/avif",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
         "ico" => "image/x-icon",
         "svg" => "image/svg+xml",
         "glb" | "vrm" => "model/gltf-binary",
@@ -418,6 +423,17 @@ pub(super) fn generate_image_thumbnail(
 ) -> Result<(), String> {
     image_codec::decode_file(source_path, THUMBNAIL_SIZE)
         .and_then(|image| write_thumbnail_image(image, thumbnail_path))
+        .map_err(|error| format!("image thumbnail error: {error}"))
+}
+
+/// 宿主自己解不开的图片，让解码插件解。
+fn generate_plugin_thumbnail(
+    source_path: &Path,
+    extension: &str,
+    thumbnail_path: &Path,
+) -> Result<(), String> {
+    mutsuki_host::decode_image_with_plugin(source_path, extension, THUMBNAIL_SIZE)
+        .and_then(|decoded| write_thumbnail_image(decoded.image, thumbnail_path))
         .map_err(|error| format!("image thumbnail error: {error}"))
 }
 
@@ -564,6 +580,8 @@ pub(super) struct PaletteBucket {
     pub(super) blue_sum: u64,
 }
 
+/// 同步时取主色。只取宿主自己会解的图片：同步拿着写事务，不等解码插件；插件解的图和视频一样，生成缩略图时
+/// 再从缩略图取（`thumbnailPalette`）。
 pub(super) fn extract_image_palette(source_path: &Path, extension: &str) -> Vec<String> {
     if !image_codec::is_image_extension(extension) {
         return Vec::new();

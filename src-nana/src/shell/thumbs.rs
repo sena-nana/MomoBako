@@ -1,7 +1,7 @@
 //! 文件缩略图的宽高比和解码，以及预览图片的解码。
 //!
 //! 图片加载后用原始宽高比，并夹到 0.55–2.4；各展示方式的卡片尺寸在 `shell/files_view/cards.rs`。
-//! 位图的解码在后端 `image_codec`，和生成缩略图用同一份。SVG 交给 NanaUI 带着的 resvg
+//! 位图的解码在后端 `image_codec`，和生成缩略图用同一份；HEIC、AVIF、相机 RAW 由解码插件解。SVG 交给 NanaUI 带着的 resvg
 //! 光栅（`nana-svg-raster`）；预览图任一边超过宿主纹理上限时按比例缩小，不拒绝长条漫画和全景图。
 
 use image::{DynamicImage, GenericImageView, RgbaImage};
@@ -51,7 +51,7 @@ pub struct ThumbnailFrame {
 }
 
 /// 预览图的最长边上限，和宿主纹理的上限一样。超过时按比例缩到这以内。
-const PREVIEW_MAX_EDGE: u32 = 8192;
+pub(crate) const PREVIEW_MAX_EDGE: u32 = 8192;
 /// SVG 光栅的最长边：小图标放大到预览框里不发糊，大画布缩下来，一张最多 16 MiB。
 const SVG_EDGE: u32 = 2048;
 
@@ -68,10 +68,28 @@ fn decode_transparent_pixels(bytes: &[u8]) -> Result<super::PreviewPixels, Strin
     if image_codec::looks_like_svg(bytes) {
         return rasterize_svg(bytes, SVG_EDGE);
     }
-    let mut image =
+    let image =
         image_codec::decode_bytes(bytes).map_err(|error| format!("图片解码失败：{error}"))?;
+    let original = image.dimensions();
+    fit_texture(image, original)
+}
+
+/// 把解码插件交回的图变成预览像素，同样垫上底色。`original` 是缩小以前的宽高。
+pub(crate) fn plugin_preview_pixels(
+    image: DynamicImage,
+    original: (u32, u32),
+) -> Result<super::PreviewPixels, String> {
+    let mut pixels = fit_texture(image, original)?;
+    image_codec::lay_on_backdrop(&mut pixels.rgba);
+    Ok(pixels)
+}
+
+/// 缩到宿主纹理放得下的大小。
+fn fit_texture(
+    mut image: DynamicImage,
+    original: (u32, u32),
+) -> Result<super::PreviewPixels, String> {
     let (width, height) = image.dimensions();
-    let original = (width, height);
     if width == 0 || height == 0 {
         return Err(format!("图片尺寸不受支持：{width}x{height}"));
     }

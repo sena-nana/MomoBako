@@ -1,0 +1,48 @@
+{
+  "pluginId": "momobako.decoder.image",
+  "name": "图片解码",
+  "version": "0.1.0",
+  "kind": "service",
+  "category": "service",
+  "description": "打开 HEIC、AVIF 和相机 RAW。RAW 显示相机写在文件里的预览图，不处理传感器数据。",
+  "capabilities": [
+    "image-decoder"
+  ],
+  "enabled": true,
+  "sdk": "backend",
+  "entry": {
+    "backend": {
+      "executable": "momobako_decoder_image_runner.exe"
+    }
+  },
+  "source": "builtin",
+  "runtime": "process",
+  "permissions": [
+    "readRepository"
+  ],
+  "requires": [],
+  "optional": [],
+  "contributes": {
+    "imageDecoder": {
+      "action": "image.decode",
+      "extensions": [
+        "heic",
+        "heif",
+        "avif",
+        "raw",
+        "cr2",
+        "cr3",
+        "nef",
+        "arw",
+        "dng",
+        "orf",
+        "rw2",
+        "raf"
+      ]
+    }
+  },
+  "compat": {
+    "sdkVersion": "1"
+  },
+  "status": "ready"
+}

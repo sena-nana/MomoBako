@@ -2,8 +2,11 @@
 //!
 //! 包发现、依赖解析、artifact 校验和 staging 由 Momo 负责；ABI 生命周期、有限队列和
 //! wire 请求由 mutsuki-plugin-host 负责。这里仅维护产品 generation、调用计数和协议路由；进程插件的
-//! 协议和重启在 `process.rs`，界面调用的通道在 `ui_lane.rs`。
+//! 协议和重启在 `process.rs`，界面调用的通道在 `ui_lane.rs`，图片解码在 `image_decoder.rs`。
 
+mod image_decoder;
+#[cfg(test)]
+mod image_decoder_tests;
 mod process;
 mod restart;
 #[cfg(test)]
@@ -30,6 +33,8 @@ use mutsuki_runtime_contracts::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use self::image_decoder::DecoderTable;
+pub use self::image_decoder::{decode_image_with_plugin, plugin_decodes, PluginImage};
 use self::process::{ProcessLaunch, ProcessPolicy, ProcessSupervisor};
 use self::restart::RestartPolicy;
 pub use self::ui_lane::PluginUiCancellation;
@@ -60,6 +65,8 @@ pub struct MomoPluginRuntime {
     runtime: RepositoryRuntime,
     task_runtime: Arc<MomoTaskRuntime>,
     slots: RwLock<BTreeMap<String, Arc<PluginSlot>>>,
+    /// 这一代里能解图片的插件，跟着 `slots` 一起换。
+    decoders: RwLock<Arc<DecoderTable>>,
     generation: AtomicU64,
     next_invocation: AtomicU64,
 }
@@ -92,6 +99,7 @@ impl MomoPluginRuntime {
             runtime,
             task_runtime,
             slots: RwLock::new(BTreeMap::new()),
+            decoders: RwLock::default(),
             generation: AtomicU64::new(0),
             next_invocation: AtomicU64::new(1),
         }
@@ -100,7 +108,10 @@ impl MomoPluginRuntime {
     /// 加载新的插件 generation，并对旧 session 执行 drain-and-swap。
     pub fn reload(&self) -> Result<(), String> {
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        let next = self.load_slots(generation)?;
+        let service_root = self.runtime.service_root();
+        let specs = native_plugin_specs(&service_root);
+        let next = self.load_slots(generation, &specs)?;
+        let decoders = Arc::new(DecoderTable::new(&service_root, &specs));
         let previous = {
             let mut slots = self
                 .slots
@@ -110,17 +121,32 @@ impl MomoPluginRuntime {
             for slot in previous.values() {
                 slot.draining.store(true, Ordering::Release);
             }
+            *self
+                .decoders
+                .write()
+                .map_err(|_| "Momo 图片解码插件表的锁已损坏。".to_string())? = decoders;
             previous
         };
         drain_slots(previous);
         Ok(())
     }
 
-    fn load_slots(&self, generation: u64) -> Result<BTreeMap<String, Arc<PluginSlot>>, String> {
+    fn decoders(&self) -> Arc<DecoderTable> {
+        self.decoders
+            .read()
+            .map(|table| table.clone())
+            .unwrap_or_default()
+    }
+
+    fn load_slots(
+        &self,
+        generation: u64,
+        specs: &[NativePluginSpec],
+    ) -> Result<BTreeMap<String, Arc<PluginSlot>>, String> {
         let mut slots = BTreeMap::new();
-        for spec in native_plugin_specs(&self.runtime.service_root()) {
+        for spec in specs {
             let plugin_id = spec.manifest.plugin_id.clone();
-            let loaded = match load_plugin(&self.runtime, &self.task_runtime, &spec, generation) {
+            let loaded = match load_plugin(&self.runtime, &self.task_runtime, spec, generation) {
                 Ok(loaded) => loaded,
                 Err(error) => {
                     crate::app_log!(
@@ -272,6 +298,16 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// 测试线程的宿主装了这个插件没有；没装的由测试适配器代替。
+#[cfg(test)]
+fn test_host_has(plugin_id: &str) -> bool {
+    active_host().is_ok_and(|host| {
+        host.slots
+            .read()
+            .is_ok_and(|slots| slots.contains_key(plugin_id))
+    })
+}
+
 fn active_host() -> Result<Arc<MomoPluginRuntime>, String> {
     #[cfg(test)]
     if let Some(host) = TEST_HOST.with(|host| host.borrow().clone()) {
@@ -289,12 +325,9 @@ pub fn call_plugin(plugin_id: &str, method: &str, payload: Value) -> Result<Valu
     if plugin_id == "momobako.local-filesystem"
         && (crate::services::repository::local_filesystem_adapter_enabled()
             || payload.get("repoRoot").is_some())
+        && !test_host_has(plugin_id)
     {
-        if let Err(error) = active_host() {
-            if error == "Momo 独立插件 Host 尚未启动。" {
-                return crate::services::repository::call_local_filesystem(method, payload);
-            }
-        }
+        return crate::services::repository::call_local_filesystem(method, payload);
     }
     #[cfg(test)]
     if plugin_id == "momobako.netease.source"

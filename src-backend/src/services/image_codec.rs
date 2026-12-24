@@ -14,7 +14,8 @@ use image::{DynamicImage, ImageDecoder, ImageReader};
 #[cfg(test)]
 mod tests;
 
-/// 能解码的图片扩展名（小写）。识别得出但解不开的（HEIC、AVIF、相机 RAW）不列。
+/// 宿主自己能解码的图片扩展名（小写）。别的（HEIC、AVIF、相机 RAW）交给解码插件，见 `mutsuki_host` 的
+/// `image_decoder`。
 pub const IMAGE_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "ico", "svg",
 ];
@@ -91,7 +92,7 @@ fn icon_png(bytes: &[u8]) -> Option<&[u8]> {
 
 /// 解码库遇到写坏的文件可能直接 panic，当成解不开：同步会逐张取主色，不能让一张坏图中断整次同步。
 ///
-/// 只接得住 Rust 接口里的 panic。隔着 C 接口的解码库（例如 rav1d）panic 会直接结束进程，不能接在这里。
+/// 只接得住 Rust 接口里的 panic。隔着 C 接口的解码库（例如 rav1d）panic 会直接结束进程，不能接在这里，要放进解码插件。
 fn guarded(decode: impl FnOnce() -> Result<DynamicImage, String>) -> Result<DynamicImage, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode))
         .unwrap_or_else(|_| Err("图片内容异常，解码中断".to_string()))

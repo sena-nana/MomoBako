@@ -21,7 +21,8 @@ use crate::dispatch::task_guard::spawn_service;
 use crate::shell::inspect_lyrics::{self, LyricHint};
 use crate::shell::{
     DateBound, FacetAsk, FacetJob, FinderMessage, HistoryStep, InspectEffect, InspectMessage,
-    NumberBound, SearchRequestDraft, SearchRow, ShellMessage, load_facets,
+    NumberBound, PREVIEW_MAX_EDGE, PreviewPixels, SearchRequestDraft, SearchRow, ShellMessage,
+    load_facets, plugin_preview_pixels,
 };
 use crate::shell::{SourcePrep, is_video_extension};
 use crate::{MomoBakoApplication, decode_preview_pixels, prepare_preview_text};
@@ -128,17 +129,19 @@ pub(crate) fn effects(
     }
 }
 
-/// 图片预览要用的两次服务调用。产品里是仓库查询应用服务，测试里换成带后端真实媒体类型的替身。
+/// 图片预览要用的服务调用。产品里是仓库查询应用服务，测试里换成带后端真实媒体类型的替身。
 pub(crate) trait ImagePreviewSource {
     /// 准备预览源：后端按扩展名给出媒体类型和令牌，顺带写访问记录。
     fn prepare(&self, request: FileReadRequest) -> Result<FilePreviewSourceResponse, String>;
     /// 读出文件字节。
     fn read(&self, request: FileReadRequest) -> Result<Vec<u8>, String>;
+    /// 让解码插件解这张图；没有插件认这个扩展名时为空，由宿主自己解。
+    fn decode(&self, request: FileReadRequest) -> Option<Result<PreviewPixels, String>>;
 }
 
 /// 产品里的预览源：在任务线程里调用仓库查询服务。
-struct QueryImageSource {
-    query: RepositoryQueryService,
+pub(crate) struct QueryImageSource {
+    pub(crate) query: RepositoryQueryService,
 }
 
 impl ImagePreviewSource for QueryImageSource {
@@ -148,6 +151,13 @@ impl ImagePreviewSource for QueryImageSource {
 
     fn read(&self, request: FileReadRequest) -> Result<Vec<u8>, String> {
         self.query.read_file(request)
+    }
+
+    fn decode(&self, request: FileReadRequest) -> Option<Result<PreviewPixels, String>> {
+        let decoded = self.query.decode_image(request, PREVIEW_MAX_EDGE)?;
+        Some(decoded.and_then(|decoded| {
+            plugin_preview_pixels(decoded.image, (decoded.width, decoded.height))
+        }))
     }
 }
 
@@ -176,8 +186,8 @@ fn dispatch_image(
     );
 }
 
-/// 图片预览在任务线程里做的事：准备预览源，媒体类型是 `image/*` 才读字节、解成像素。准备、读取、解码失败和
-/// 不是图片的媒体类型都按失败交回，预览框写原因。
+/// 图片预览在任务线程里做的事：准备预览源；有解码插件认这个扩展名就让它解，否则媒体类型是 `image/*` 才读字节、
+/// 解成像素。准备、读取、解码失败和不是图片的媒体类型都按失败交回，预览框写原因。
 pub(crate) fn load_image_preview(
     source: &impl ImagePreviewSource,
     repo_id: String,
@@ -196,12 +206,15 @@ pub(crate) fn load_image_preview(
             };
         }
     };
-    let pixels = if prepared.media_type.starts_with("image/") {
+    let request = FileReadRequest {
+        repo_id,
+        path: path.clone(),
+    };
+    let pixels = if let Some(decoded) = source.decode(request.clone()) {
+        decoded.map_err(|error| format!("图片解码失败：{error}"))
+    } else if prepared.media_type.starts_with("image/") {
         source
-            .read(FileReadRequest {
-                repo_id,
-                path: path.clone(),
-            })
+            .read(request)
             .and_then(|bytes| decode_preview_pixels(&bytes))
     } else {
         Err(format!("原生纹理预览暂不支持 {}", prepared.media_type))

@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn present(raw: &[u8], path: &str) -> Result<ArchiveEntryPreview, String> {
     let extension = extension_of(path);
-    match super::super::super::support::classify(&extension) {
+    match super::super::super::support::classify_builtin(&extension) {
         PreviewKind::Image => present_image(raw, path),
         PreviewKind::Markdown => present_text(raw, path, &extension, true),
         PreviewKind::Text => present_text(raw, path, &extension, false),

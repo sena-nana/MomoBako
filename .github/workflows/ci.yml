@@ -96,6 +96,7 @@ jobs:
         run: >-
           cargo test --locked
           -p momobako_mutsuki_plugin_sdk
+          -p momobako_decoder_image
           -p momobako_parser_archive
           -p momobako_parser_audio
           -p momobako_parser_ebook

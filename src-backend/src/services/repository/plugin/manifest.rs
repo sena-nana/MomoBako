@@ -94,6 +94,58 @@ pub(in super::super) fn parser_block_reason(manifest: &PluginManifest) -> Option
     })
 }
 
+/// 清单 `contributes.imageDecoder` 的内容，扩展名已经规整成小写、不带点。
+pub(crate) struct ImageDecoderContribution {
+    pub(crate) action: String,
+    pub(crate) extensions: Vec<String>,
+}
+
+/// 读图片解码的声明。没有声明时为空；不合规则时说明为什么不用它。
+///
+/// 只收独立进程：解码要处理来路不明的文件，坏文件最多让插件重启，不能带倒宿主。
+pub(crate) fn image_decoder_of(
+    manifest: &PluginManifest,
+) -> Option<Result<ImageDecoderContribution, String>> {
+    let declared = manifest.contributes.get("imageDecoder")?;
+    let refuse = |reason: &str| {
+        Some(Err(format!(
+            "「{}」声明了图片解码，但{reason}，没有用它。",
+            manifest.name
+        )))
+    };
+    if manifest.runtime != "process" {
+        return refuse("不是独立进程插件");
+    }
+    if !plugin_declares_repository_read(manifest) {
+        return refuse("没有声明读取资源库文件的权限（readRepository）");
+    }
+    let action = declared
+        .get("action")
+        .and_then(|action| action.as_str())
+        .map_or("", str::trim);
+    let extensions = declared
+        .get("extensions")
+        .and_then(|extensions| extensions.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|extension| extension.as_str())
+        .map(|extension| {
+            extension
+                .trim()
+                .trim_start_matches('.')
+                .to_ascii_lowercase()
+        })
+        .filter(|extension| !extension.is_empty())
+        .collect::<Vec<_>>();
+    if action.is_empty() || extensions.is_empty() {
+        return refuse("没有写 action 或 extensions");
+    }
+    Some(Ok(ImageDecoderContribution {
+        action: action.to_string(),
+        extensions,
+    }))
+}
+
 pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [PluginManifest]) {
     let by_id = manifests
         .iter()
@@ -162,7 +214,11 @@ pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [Pl
         } else {
             None
         };
-        if let Some(reason) = parser_block_reason(manifest) {
+        let decoder_reason = image_decoder_of(manifest).and_then(Result::err);
+        for reason in parser_block_reason(manifest)
+            .into_iter()
+            .chain(decoder_reason)
+        {
             manifest.degraded = true;
             manifest.degradation_reason = Some(match manifest.degradation_reason.take() {
                 Some(previous) => format!("{previous}{reason}"),

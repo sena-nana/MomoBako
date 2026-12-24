@@ -61,6 +61,19 @@ pub(crate) fn is_permission_denied(error: &str) -> bool {
     error.starts_with(&format!("插件调用失败（{PERMISSION_DENIED}）"))
 }
 
+/// 文字错误是不是「这次调用没有发给插件，过一会儿可以再发」：刚失败过还不能重启，或者排队时进程失效。
+pub(crate) fn was_not_sent(error: &str) -> bool {
+    is_process_backoff(error)
+        || error.starts_with(&format!("插件调用失败（{PROCESS_QUEUE_ABORTED}）"))
+}
+
+/// 文字错误是不是「这次调用让插件进程结束了」：自己退出、超时，或者响应读不懂被宿主结束。
+pub(crate) fn ends_process(error: &str) -> bool {
+    [PROCESS_EXITED, PROCESS_TIMEOUT, PROCESS_INVALID_RESPONSE]
+        .iter()
+        .any(|code| error.starts_with(&format!("插件调用失败（{code}）")))
+}
+
 /// 文字错误是不是「刚失败过，还不能重新启动」，等一会儿再调用就行。同样只认宿主的前缀。
 pub(crate) fn is_process_backoff(error: &str) -> bool {
     error.starts_with(&format!("插件调用失败（{PROCESS_BACKOFF}）"))

@@ -1,0 +1,24 @@
+[package]
+name = "momobako_decoder_image"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "momobako_decoder_image_runner"
+path = "src/main.rs"
+
+[dependencies]
+avif-parse = "2.1"
+heic-decoder = "0.1.1"
+image = "0.25"
+momobako_mutsuki_plugin_sdk = { path = "../_sdk/mutsuki-rust" }
+rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[test]]
+name = "worker"
+path = "src/tests/worker.rs"

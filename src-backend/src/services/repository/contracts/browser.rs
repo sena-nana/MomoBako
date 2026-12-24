@@ -430,7 +430,7 @@ pub struct FileBrowserRequest {
     pub sort: Option<SearchSort>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileReadRequest {
     pub repo_id: String,

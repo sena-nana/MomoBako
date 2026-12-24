@@ -19,16 +19,20 @@ use crate::services::runtime::watcher::RepositoryWatcher;
 
 const PLUGIN_ID: &str = "user.ui-sample";
 
-struct Fixture {
-    runtime: RepositoryRuntime,
-    host: Arc<MomoPluginRuntime>,
+pub(super) struct Fixture {
+    pub(super) runtime: RepositoryRuntime,
+    pub(super) host: Arc<MomoPluginRuntime>,
     root: PathBuf,
-    repo_id: String,
+    pub(super) repo_id: String,
 }
 
 impl Fixture {
     /// 建一个有 `clip.mkv` 的资源库，按正常安装流程装上假插件，再给当前线程装宿主。
     fn new(label: &str, permissions: &[&str], handler: Value) -> Self {
+        Self::with_manifest(label, &manifest(permissions, handler))
+    }
+
+    pub(super) fn with_manifest(label: &str, manifest: &Value) -> Self {
         let (state, root, repo_root, _) = create_test_state(label);
         fs::write(repo_root.join("clip.mkv"), "clip").unwrap();
         fs::write(repo_root.join("gone.mkv"), "gone").unwrap();
@@ -60,9 +64,8 @@ impl Fixture {
             "author",
             r#"{"name":"a","account":[{"cookie":"x"}]}"#,
         );
-        let manifest = manifest(permissions, handler);
         let package = root.join("sample.momoplug");
-        write_package(&package, &manifest);
+        write_package(&package, manifest);
         state
             .install_plugin_from_archive(PluginInstallRequest {
                 package_path: package.to_string_lossy().to_string(),
@@ -156,7 +159,7 @@ impl Fixture {
     }
 
     /// 改写已安装的包并重载。`install` 为假时放到插件目录根下，当没校验过的旧包。
-    fn replace_plugin(&self, manifest: &Value, folder: &str) {
+    pub(super) fn replace_plugin(&self, manifest: &Value, folder: &str) {
         let plugins = runtime_plugins_dir(&self.root.join("state"));
         for entry in fs::read_dir(plugins.join("user")).unwrap() {
             fs::remove_file(entry.unwrap().path()).unwrap();
@@ -187,7 +190,7 @@ fn both_handlers() -> Value {
     json!({ "data": { "action": "ui.data" }, "event": { "action": "ui.event" } })
 }
 
-fn manifest(permissions: &[&str], handler: Value) -> Value {
+pub(super) fn manifest(permissions: &[&str], handler: Value) -> Value {
     json!({
         "pluginId": PLUGIN_ID, "name": "UI Sample", "version": "0.1.0", "kind": "service",
         "description": "", "capabilities": [], "enabled": true, "sdk": "backend",

@@ -19,11 +19,13 @@ use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, Rgba, Rg
 
 use crate::backend::services::mutsuki_runner::{RepositoryCreate, RepositorySync};
 use crate::backend::services::repository::{
-    EntryScope, FacetFilter, FacetRequest, FileBrowserEntry, FileBrowserRequest, FileReadRequest,
-    GroupRequest, MetadataUpdateRequest, RepositoryMutationRequest, SmartFolderFilter, SyncRequest,
+    EntryScope, FacetFilter, FacetRequest, FileBrowserEntry, FileBrowserRequest, GroupRequest,
+    MetadataUpdateRequest, RepositoryMutationRequest, SmartFolderFilter, SyncRequest,
     ThumbnailRequest,
 };
+use crate::dispatch::inspect::{QueryImageSource, load_image_preview};
 use crate::services::NativeServices;
+use crate::shell::ShellMessage;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -56,6 +58,24 @@ fn photo_exif() -> Vec<u8> {
     .concat()
 }
 
+/// 尼康 RAW 的样子：标签在开头，后面是 1200×800 的预览 JPEG。
+fn raw_photo() -> Vec<u8> {
+    let mut bytes = photo_exif();
+    let shown = image::RgbImage::from_fn(1200, 800, |x, _| {
+        image::Rgb(if x < 600 {
+            [220, 40, 40]
+        } else {
+            [40, 40, 220]
+        })
+    });
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
+        .write_image(&shown, 1200, 800, ExtendedColorType::Rgb8)
+        .expect("写预览图");
+    bytes.extend(jpeg);
+    bytes
+}
+
 fn write_samples(root: &Path) {
     let picture = DynamicImage::ImageRgba8(RgbaImage::from_fn(120, 80, |x, _| {
         if x < 60 {
@@ -83,6 +103,20 @@ fn write_samples(root: &Path) {
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 12"><path d="M0 0h12v12H0z"/></svg>"##,
     )
     .expect("写 SVG");
+    // 交给解码插件的：HEIC、AVIF 用插件自己的样图，相机 RAW 是一份 TIFF 标签后面跟着预览图。
+    let decoded = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../External/Plugins/decoder-image/src/tests/fixtures"
+    );
+    for (from, to) in [("plain.heic", "h.heic"), ("clear.avif", "i.avif")] {
+        fs::copy(Path::new(decoded).join(from), root.join(to)).expect("放样图");
+    }
+    fs::write(root.join("j.nef"), raw_photo()).expect("写 RAW");
+    fs::write(
+        root.join("坏图.heic"),
+        b"\0\0\0\x18ftypheic\0\0\0\0heicmif1",
+    )
+    .expect("写坏图");
     fs::write(root.join("坏图.png"), b"\x89PNG\r\n\x1a\nbroken").expect("写坏图");
     fs::copy(format!("{FIXTURES}/tone.flac"), root.join("tone.flac")).expect("放音频");
     fs::copy(format!("{FIXTURES}/clip.avi"), root.join("clip.avi")).expect("放视频");
@@ -171,8 +205,11 @@ fn pictures_meet_the_six_criteria_beside_other_kinds() {
         "g.ico",
         "照片.jpg",
         "图标.svg",
+        "h.heic",
+        "i.avif",
+        "j.nef",
     ];
-    for path in pictures.iter().chain(&["坏图.png"]) {
+    for path in pictures.iter().chain(&["坏图.png", "坏图.heic"]) {
         assert_eq!(kind(path), Some("image"), "{path}");
     }
     assert_eq!(kind("tone.flac"), Some("audio"));
@@ -195,13 +232,16 @@ fn pictures_meet_the_six_criteria_beside_other_kinds() {
             media_type: None,
         });
         let thumbnail = thumbnail.expect("缩略图请求").thumbnail_path;
-        let preview = services
-            .repository_query
-            .read_file(FileReadRequest {
-                repo_id: repo_id.clone(),
-                path: path.clone(),
-            })
-            .and_then(|bytes| crate::decode_preview_pixels(&bytes));
+        // 和打开全屏预览走同一条路。
+        let source = QueryImageSource {
+            query: services.repository_query.clone(),
+        };
+        let ShellMessage::PreviewPixelsLoaded {
+            pixels: preview, ..
+        } = load_image_preview(&source, repo_id.clone(), path.clone())
+        else {
+            panic!("{path} 没有交回预览");
+        };
         if extra.is_some() {
             println!(
                 "{path:<14} 缩略图 {} 预览 {} 宽 {:?} 色 {:?}",
@@ -245,11 +285,23 @@ fn pictures_meet_the_six_criteria_beside_other_kinds() {
     assert_eq!(photo["shotAt"], "2026/05/01 10:20:30");
     assert_eq!(photo["camera"], "SONY ILCE-7M4");
     assert!(!listed["坏图.png"].metadata.contains_key("width"));
-    for path in pictures.iter().filter(|path| !path.ends_with(".svg")) {
+    let raw = &listed["j.nef"].metadata;
+    assert_eq!(raw["shotAt"], "2026/05/01 10:20:30");
+    assert_eq!(raw["orientation"], "纵向");
+    for path in pictures
+        .iter()
+        .filter(|path| !path.ends_with(".svg") && !path.ends_with(".nef"))
+    {
         assert!(listed[*path].metadata.contains_key("width"), "{path}");
     }
+    // 插件解的图，颜色跟着缩略图来。
+    let after = entries(&services, &repo_id, "");
     for path in pictures {
-        assert!(listed[path].metadata.contains_key("color"), "{path}");
+        let metadata = &after[path].metadata;
+        assert!(
+            metadata.contains_key("color") || metadata.contains_key("thumbnailPalette"),
+            "{path}"
+        );
     }
 
     let batch = entries(&services, &repo_id, "一批");
@@ -324,7 +376,8 @@ fn pictures_meet_the_six_criteria_beside_other_kinds() {
         assert!(!facet.values.is_empty(), "{field} 没有取值");
     }
     if extra.is_none() {
-        assert_eq!(facets(fields, Some("SONY ILCE-7M4")).total, 1);
+        // JPEG 和 RAW 各一张。
+        assert_eq!(facets(fields, Some("SONY ILCE-7M4")).total, 2);
     }
 
     // 用户改过的值，再同步也不动。

@@ -22,6 +22,10 @@ The license reported by the actual downloaded binary is authoritative. Do not de
 
 `ffmpeg-sidecar` is an independent Rust wrapper used to locate, download, and launch FFmpeg command-line programs. It is distributed under the MIT License. Its MIT license does not change the license of FFmpeg itself.
 
+## Image decoder plugin
+
+The bundled `momobako.decoder.image` plugin uses `heic-decoder` (MIT or Apache-2.0) for HEIC, `rav1d` (BSD-2-Clause) for AVIF and `avif-parse` (MPL-2.0) for the AVIF container. HEIC images are HEVC-coded; HEVC is covered by patents in some countries, and the source license of the decoder grants no license to them. A distributor should decide whether to ship this plugin there; the application works without it.
+
 ## Other dependencies
 
 Cargo and JavaScript dependencies retain the licenses declared by their respective authors. A release process should generate and ship a version-specific dependency manifest in addition to this manually maintained notice.
