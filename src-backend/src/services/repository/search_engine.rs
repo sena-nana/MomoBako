@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod color_family;
 mod filters;
 mod smart_folders;
 mod sorting;

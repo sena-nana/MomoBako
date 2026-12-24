@@ -435,7 +435,7 @@
     - `excludeAssetKinds`
     - `minRating`
   - `tags`, `formats` and `assetKinds` match with OR semantics inside each field; different filter fields combine with AND semantics.
-  - `metadataFilters` accepts key/value pairs such as `color` and `shape`; values are matched against metadata text. A `color` value written as `#RRGGBB` matches by closeness instead: an asset matches when any `#RRGGBB` in its `color`, `palette` or `thumbnailPalette` is within an RGB distance of 48. The same rule applies to `excludeMetadataFilters`.
+  - `metadataFilters` accepts key/value pairs such as `color` and `shape`; values are matched against metadata text. A `color` value written as `#RRGGBB` matches by closeness instead: an asset matches when any `#RRGGBB` in its `color`, `palette` or `thumbnailPalette` is within an RGB distance of 48. A `color` value that names a hue (`红色 橙色 黄色 绿色 青色 蓝色 紫色 粉色 黑色 白色 灰色`, their one-character forms, or the English names) matches an asset when any of those colors falls into that hue family, and also matches metadata text as before. The same rule applies to `excludeMetadataFilters`.
   - `facetFilters` is `{ key, values[] }[]`: the values of one key combine with OR, keys combine with AND, whatever `matchMode` is. A value matches the whole field value (one item of a list), ignoring case, unlike `metadataFilters`.
   - `pathPrefix` limits the search to one folder and its subfolders.
   - `exclude*` filters remove matches after inclusion filters are applied. `excludeQuery` matches against the same text haystack as `query`; `excludePathPrefixes` removes matching repository-relative path prefixes.

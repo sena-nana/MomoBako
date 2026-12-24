@@ -455,16 +455,22 @@ fn hex_rgb(text: &str) -> Option<[i32; 3]> {
 }
 
 /// 按颜色找：素材记下的主色和色板里有一种和要找的接近。
-fn has_close_color(metadata: &BTreeMap<String, serde_json::Value>, wanted: &[[i32; 3]]) -> bool {
-    if wanted.is_empty() {
+/// `families` 是写成名字的颜色，按色系算。
+fn has_close_color(
+    metadata: &BTreeMap<String, serde_json::Value>,
+    wanted: &[[i32; 3]],
+    families: &[&str],
+) -> bool {
+    if wanted.is_empty() && families.is_empty() {
         return false;
     }
     let close = |text: &str| {
         hex_rgb(text).is_some_and(|color| {
-            wanted.iter().any(|wanted| {
-                let distance: i32 = (0..3).map(|at| (color[at] - wanted[at]).pow(2)).sum();
-                distance <= CLOSE_COLOR.pow(2)
-            })
+            families.contains(&color_family::family(color))
+                || wanted.iter().any(|wanted| {
+                    let distance: i32 = (0..3).map(|at| (color[at] - wanted[at]).pow(2)).sum();
+                    distance <= CLOSE_COLOR.pow(2)
+                })
         })
     };
     ["color", "palette", "thumbnailPalette"]
@@ -491,7 +497,11 @@ pub(in super::super) fn metadata_filters_match_with_mode(
                 .iter()
                 .filter_map(|value| hex_rgb(value))
                 .collect::<Vec<_>>();
-            if has_close_color(metadata, &colors) {
+            let families = expected_values
+                .iter()
+                .filter_map(|value| color_family::named(value))
+                .collect::<Vec<_>>();
+            if has_close_color(metadata, &colors, &families) {
                 return true;
             }
             expected_values.retain(|value| hex_rgb(value).is_none());
@@ -649,15 +659,17 @@ mod color_tests {
         metadata_filters_match_with_mode(&metadata, &filters, None)
     }
 
-    /// 写成 `#RRGGBB` 的颜色按接近程度找，主色和两种色板都算；写成字的仍按文字找。
+    /// 写成 `#RRGGBB` 的颜色按接近程度找，主色和两种色板都算；写成颜色名的按色系找，也照旧按文字找。
     #[test]
     fn a_hex_color_finds_close_colors() {
         let palette = serde_json::json!({ "thumbnailPalette": ["#101010", "#B3434A"] });
         assert!(matches(palette.clone(), &["#b04048"]));
         assert!(!matches(palette.clone(), &["#40b048"]));
-        assert!(!matches(palette.clone(), &["红色"]));
+        assert!(matches(palette.clone(), &["红色"]));
+        assert!(!matches(palette.clone(), &["绿色"]));
+        assert!(!matches(palette.clone(), &["暖色"]));
         assert!(
-            matches(palette, &["红色", "#b3434a"]),
+            matches(palette, &["绿色", "#b3434a"]),
             "同一个键里有一个对上就算"
         );
         assert!(matches(
