@@ -1,31 +1,33 @@
 //! 文件预览页的外框。
 //!
-//! bg-elev 圆角面板，自上而下：一行页头（`frame/head.rs`）、正文两栏（左边预览框、同组列表和前后素材，
-//! 右边 300px 的文件事实、颜色和元数据卡），最底下贴着播放条。正文在窗口不宽于 900px 时上下排。
+//! 直接铺在主区白底上，没有页头和工具条。左边是正文：图片铺满这一栏，别的内容四边留出放返回按钮和前后素材的空，
+//! 有同组列表时排在内容下面；两边露出前后素材，底下写第几项（`image_stage.rs`）。右边 332px 是详情：顶上几个
+//! 图标，再是名字、文件夹，往下和文件详情一个次序。窗口不宽于 900px 时上下排，整页滚动。
 //!
-//! 常驻：外框、页头和底部播放条的位置只建一次，文件名、文件夹和按钮能不能点按字段绑定，
+//! 常驻：外框、左上角的返回和底部播放条的位置只建一次，文件名、文件夹和按钮能不能点按字段绑定，
 //! 按钮的处理器现读信号里的绝对路径。「返回」只收起预览，不重读目录。正文按「排法 + 预览目标」换一整块（滚动区回到顶部）；
 //! 同一个目标里，预览框外框常驻，框里的内容按身份换（见 `shell/inspect_view/body.rs`），
 //! 事实和元数据按字段绑定。
 
-use nana_ui::runtime::view::{AnyView, IntoView, Signal, dynamic, signal, widget};
+use nana_ui::runtime::view::{AnyView, IntoView, Signal, dynamic, signal, untrack, widget};
 use nana_ui::runtime::{
-    AlignSpec, LengthSpec, NodeStyle, RadiusTier, ScrollAxes, ScrollView, SemanticColorRole, Stack,
-    Text,
+    AlignSpec, LengthSpec, NodeStyle, ScrollAxes, ScrollView, SemanticColorRole, SizeChanged,
+    Stack, Text,
 };
-use nana_ui_core::{SpacingStep, TextWeight};
+use nana_ui_core::{OverflowSpec, PositionSpec, SpacingStep, TextWeight};
 
 use super::super::ShellViewModel;
 use super::super::completion;
+use super::super::field_bind::StyleField;
 use super::super::files_view::bind::fill_container;
 use super::super::files_view::style as files_style;
 use super::super::group_list::{self, GroupSignals};
-use super::super::image_view::showing_image;
+use super::super::image_view::{ImageViewMessage, PAGE_INSET, image_message};
 use super::super::inspect_library::{self, FactsView};
 use super::super::inspect_metadata_view::{self, MetadataSignals};
 use super::super::plugin_ui::{PluginBlock, SurfaceView, UiPlace, plugin_block_list};
 use super::body::{self, PreviewSnapshot};
-use super::image_stage::{ImageSignals, neighbor_strip};
+use super::image_stage::{ImageSignals, page_position, peeks};
 use super::preview_box::preview_box;
 use crate::theme_map::tiers::{self, Edge};
 
@@ -37,16 +39,16 @@ pub(crate) use facts::*;
 pub(in crate::shell) use head::preview_name;
 #[cfg(test)]
 pub(crate) use head::preview_open_target;
-use head::{HeadView, head_view, header};
+use head::{CORNER_Y, HeadView, actions, back, head_view, titles};
 use swatches::displayed_palette;
 pub(in crate::shell) use swatches::swatch_strip;
 
-/// 窗口不宽于 900px 时，正文和页头改成单列。
+/// 窗口不宽于 900px 时，正文和详情上下排。
 pub(in crate::shell) const STACK_BREAKPOINT: f32 = 900.0;
-/// 右侧文件事实卡宽度，对应 `--workspace-file-detail-width`。
-const DETAIL_WIDTH: f32 = 300.0;
-/// 正文两栏间距和正文四周的内边距，对应 `--workspace-file-detail-gap`。
-const DETAIL_GAP_STEP: SpacingStep = SpacingStep::PageTight;
+/// 右侧详情的宽，里面的内容宽 284。
+const DETAIL_WIDTH: f32 = 332.0;
+/// 上下排时正文这一栏的高。
+const STACKED_STAGE: f32 = 520.0;
 
 /// 正文的整块身份：在不在预览、排法和预览目标（滚动区键里的仓库和路径）。
 /// 不在预览时预览页藏着，正文不建，免得为藏着的页面解码、编码预览内容。
@@ -54,8 +56,6 @@ const DETAIL_GAP_STEP: SpacingStep = SpacingStep::PageTight;
 struct MainKey {
     previewing: bool,
     stacked: bool,
-    /// 预览的是图片：右列把补全放到最后。
-    image: bool,
     scope: String,
 }
 
@@ -70,7 +70,7 @@ pub(crate) struct PreviewSignals {
     surface: Signal<Option<SurfaceView>>,
     palette: Signal<Vec<String>>,
     group: GroupSignals,
-    /// 右列最上面插件画的信息。
+    /// 右列里插件画的信息。
     blocks: Signal<Vec<PluginBlock>>,
     /// 预览框的高度；没有值时占满。
     media: Signal<Option<f32>>,
@@ -127,7 +127,6 @@ fn main_key(model: &ShellViewModel) -> MainKey {
     MainKey {
         previewing,
         stacked: model.viewport_width <= STACK_BREAKPOINT,
-        image: showing_image(model),
         scope,
     }
 }
@@ -143,56 +142,45 @@ pub(super) fn preview_page(
     })
     .css(fill_container());
     widget(Stack::column(0.0).style(page_style()))
-        .children((header(signals.head), main, bar))
+        .children((main, bar, back(signals.head)))
         .key("inspect-preview-page")
         .into_any()
 }
 
-/// 外框：bg-elev、`--radius-2xl` 的面板，裁掉溢出，四边留一根发丝边宽。
+/// 外框：没有底色，裁掉溢出，「返回」按它定位。
 fn page_style() -> NodeStyle {
     Stack::fill_column(0.0)
-        .surface(SemanticColorRole::Surface)
-        .radius(RadiusTier::Xxl)
         .min_height(LengthSpec::Px(0.0))
         .with_layout(|layout| {
             layout.flex_basis = Some(LengthSpec::Px(0.0));
-            layout.overflow_x = nana_ui_core::OverflowSpec::Hidden;
-            layout.overflow_y = nana_ui_core::OverflowSpec::Hidden;
-            crate::theme_map::tiers::padding_by(
-                layout,
-                &crate::theme_map::tiers::Edge::ALL,
-                crate::theme_map::tiers::hairline_expr(1.0),
-            );
+            layout.position = PositionSpec::Relative;
+            layout.overflow_x = OverflowSpec::Hidden;
+            layout.overflow_y = OverflowSpec::Hidden;
         })
         .node_style()
 }
 
-/// 正文：左边预览框、同组列表和前后素材，右边文件事实卡。单列时事实卡跟在下面，正文整体滚动。
-/// 不在预览时没有正文。
+/// 左边正文，右边详情。单列时详情跟在下面，整体滚动。不在预览时没有正文。
 fn main(key: &MainKey, signals: PreviewSignals, metadata: MetadataSignals) -> AnyView {
     if !key.previewing {
         return ().into_any();
     }
     let stacked = key.stacked;
     let frame = if stacked {
-        Stack::fill_column(0.0).gap_theme(DETAIL_GAP_STEP)
+        Stack::fill_column(0.0)
     } else {
-        Stack::fill_row(0.0)
-            .gap_theme(DETAIL_GAP_STEP)
-            .align(AlignSpec::Stretch)
+        Stack::fill_row(0.0).align(AlignSpec::Stretch)
     };
-    let frame = crate::theme_map::tiers::pad_xy(frame, DETAIL_GAP_STEP, DETAIL_GAP_STEP)
-        .min_height(LengthSpec::Px(0.0))
-        .with_layout(|layout| {
-            layout.flex_basis = Some(LengthSpec::Px(0.0));
-            layout.flex_grow = Some(1.0);
-            layout.flex_shrink = Some(1.0);
-            layout.height = Some(LengthSpec::Fill);
-        });
+    let frame = frame.min_height(LengthSpec::Px(0.0)).with_layout(|layout| {
+        layout.flex_basis = Some(LengthSpec::Px(0.0));
+        layout.flex_grow = Some(1.0);
+        layout.flex_shrink = Some(1.0);
+        layout.height = Some(LengthSpec::Fill);
+    });
     let content = widget(frame)
         .children((
             preview_shell(signals, stacked),
-            stats(signals, metadata, key),
+            stats(signals, metadata, stacked, &key.scope),
         ))
         .key("inspect-preview-body")
         .into_any();
@@ -211,106 +199,146 @@ fn main(key: &MainKey, signals: PreviewSignals, metadata: MetadataSignals) -> An
     .into_any()
 }
 
-/// 预览框、同组列表和前后素材那一排。没有同组列表时预览框铺满。
+/// 正文这一栏：预览框和同组列表，两边露出前后素材，底下写第几项。没有同组列表时预览框铺满。
 fn preview_shell(signals: PreviewSignals, stacked: bool) -> AnyView {
-    let group = signals.group;
+    let (group, image) = (signals.group, signals.image);
+    let style = move || shell_style(stacked, image.image.get(), group.shown());
+    let (previous, next) = peeks(image, group);
+    widget(Stack::column(0.0).style(untrack(style)))
+        .prop::<NodeStyle, StyleField>(style)
+        .children((
+            preview_box(signals.content, signals.surface, signals.media, image),
+            group_list::group_card(group, stacked),
+            previous,
+            next,
+            page_position(image, group),
+        ))
+        .key("inspect-preview-shell")
+        .on_cx(|_, event: &SizeChanged, cx| {
+            cx.dispatch_program_all(image_message(ImageViewMessage::PageSized(event.height)));
+        })
+        .into_any()
+}
+
+/// 图片（`bleed`）铺满这一栏，适合窗口时自己按 [`PAGE_INSET`] 留边；别的内容照同样的边距排。
+/// 有同组列表时不写第几项，下面只留和上面一样多。
+fn shell_style(stacked: bool, bleed: bool, grouped: bool) -> NodeStyle {
     let frame = if stacked {
-        files_style::column(SpacingStep::Lg).min_height(LengthSpec::Px(360.0))
+        // 详情跟在下面，开头要露得出来，所以不占满窗口。
+        let frame = files_style::column(SpacingStep::Lg)
+            .grow(0.0)
+            .shrink(0.0)
+            .min_height(LengthSpec::Px(STACKED_STAGE));
+        if grouped {
+            frame
+        } else {
+            frame.height(LengthSpec::Px(STACKED_STAGE))
+        }
     } else {
         Stack::fill_column(0.0)
             .gap_theme(SpacingStep::Lg)
-            .with_layout(|layout| {
-                layout.flex_basis = Some(LengthSpec::Px(0.0));
-                layout.overflow_x = nana_ui_core::OverflowSpec::Hidden;
-                layout.overflow_y = nana_ui_core::OverflowSpec::Hidden;
-            })
+            .min_height(LengthSpec::Px(0.0))
     };
-    widget(
-        frame
-            .min_width(LengthSpec::Px(0.0))
-            .min_height(LengthSpec::Px(0.0)),
-    )
-    .children((
-        preview_box(
-            signals.content,
-            signals.surface,
-            signals.media,
-            signals.image,
-        ),
-        group_list::group_card(group, stacked),
-        neighbor_strip(signals.image.strip),
-    ))
-    .key("inspect-preview-shell")
-    .into_any()
+    frame
+        .min_width(LengthSpec::Px(0.0))
+        .with_layout(|layout| {
+            if !stacked {
+                layout.flex_basis = Some(LengthSpec::Px(0.0));
+            }
+            layout.position = PositionSpec::Relative;
+            layout.overflow_x = OverflowSpec::Hidden;
+            layout.overflow_y = OverflowSpec::Hidden;
+            if !bleed {
+                let bottom = if grouped {
+                    PAGE_INSET.top
+                } else {
+                    PAGE_INSET.bottom
+                };
+                // 这几个数和图片留边、两边露出来的宽是一套，不是间距档。
+                tiers::pad_px(layout, PAGE_INSET.x, PAGE_INSET.top, bottom);
+            }
+        })
+        .node_style()
 }
 
-/// 右侧事实卡：bg 底、`Xl` 圆角、`Xxxl` 内边距，行距 `Xl`，内容超高时卡内滚动。滚动区按预览目标取键。
-fn stats(signals: PreviewSignals, metadata: MetadataSignals, key: &MainKey) -> AnyView {
-    let MainKey {
-        stacked,
-        image,
-        ref scope,
-        ..
-    } = *key;
-    let blocks = signals.blocks;
-    let completion = metadata.completion();
-    let rule = || {
-        widget(files_style::bottom_rule(
-            Stack::column(0.0).width(LengthSpec::Fill),
-        ))
-    };
-    let fill_in = move || {
-        (
-            completion::completion_section(completion, false),
-            rule().visible(move || completion.shown()),
-        )
-    };
-    let fill_in_last = move || {
-        (
-            rule().visible(move || completion.shown()),
-            completion::completion_section(completion, false),
-        )
-    };
-    let rows = widget(
-        files_style::column(SpacingStep::Xl)
+/// 右边的详情：顶上几个图标不动，下面从名字往下滚动，次序和文件详情一样。滚动区按预览目标取键。
+fn stats(
+    signals: PreviewSignals,
+    metadata: MetadataSignals,
+    stacked: bool,
+    scope: &str,
+) -> AnyView {
+    let facts = widget(
+        files_style::column(SpacingStep::Xxs)
             .width(LengthSpec::Fill)
             .min_width(LengthSpec::Px(0.0)),
     )
     .children((
-        plugin_block_list(blocks, "preview-plugin"),
-        rule().visible(move || blocks.with(|blocks| !blocks.is_empty())),
-        // 别的类型常要先补全信息；图片先看尺寸和颜色，补全放到最后。
-        (!image).then(fill_in),
         inspect_library::fact_column(signals.facts),
         inspect_metadata_view::metadata_link(metadata),
-        swatch_strip(move || signals.palette.get()),
-        inspect_metadata_view::metadata_words(metadata),
-        inspect_metadata_view::metadata_more(metadata),
-        image.then(fill_in_last),
     ));
-    let card = ScrollView::new(ScrollAxes::Vertical).with_layout(move |layout| {
-        layout.width = Some(if stacked {
-            LengthSpec::Fill
-        } else {
-            LengthSpec::Px(DETAIL_WIDTH)
-        });
-        layout.min_width = Some(LengthSpec::Px(0.0));
-        layout.flex_grow = Some(0.0);
-        layout.flex_shrink = Some(0.0);
+    let rows = widget(
+        files_style::column(SpacingStep::Xxl)
+            .width(LengthSpec::Fill)
+            .min_width(LengthSpec::Px(0.0))
+            .with_layout(|layout| {
+                tiers::padding(layout, &Edge::X, DETAIL_INSET);
+                tiers::padding(layout, &[Edge::Top], SpacingStep::Md);
+                tiers::padding(layout, &[Edge::Bottom], DETAIL_INSET);
+            }),
+    )
+    .children((
+        titles(signals.head),
+        inspect_metadata_view::metadata_words(metadata),
+        swatch_strip(move || signals.palette.get()),
+        facts,
+        plugin_block_list(signals.blocks, "preview-plugin"),
+        completion::completion_section(metadata.completion(), true),
+        inspect_metadata_view::metadata_more(metadata),
+    ));
+    let scroll = widget(ScrollView::new(ScrollAxes::Vertical).with_layout(|layout| {
+        layout.width = Some(LengthSpec::Fill);
         layout.min_height = Some(LengthSpec::Px(0.0));
-        if !stacked {
-            layout.height = Some(LengthSpec::Fill);
-        }
-        tiers::padding(layout, &Edge::ALL, SpacingStep::Xxxl);
-    });
-    let mut style = card.style.clone();
-    style.set_background(Some(SemanticColorRole::Background));
-    style.set_radius(Some(RadiusTier::Xl));
-    widget(card.style(style))
-        .children((rows,))
-        .key(format!("preview-stats-{scope}"))
+        layout.flex_grow = Some(1.0);
+        layout.flex_shrink = Some(1.0);
+        layout.flex_basis = (!stacked).then_some(LengthSpec::Px(0.0));
+    }))
+    .children((rows,))
+    .key(format!("preview-stats-{scope}"));
+    let top = widget(
+        Stack::column(0.0)
+            .width(LengthSpec::Fill)
+            .grow(0.0)
+            .shrink(0.0)
+            .with_layout(|layout| {
+                tiers::padding(layout, &Edge::X, DETAIL_INSET);
+                tiers::pad_px(layout, 0.0, CORNER_Y, 0.0);
+            }),
+    )
+    .children((actions(signals.head),));
+    let column = Stack::column(0.0)
+        .min_width(LengthSpec::Px(0.0))
+        .grow(0.0)
+        .shrink(0.0)
+        .with_layout(|layout| {
+            layout.width = Some(if stacked {
+                LengthSpec::Fill
+            } else {
+                LengthSpec::Px(DETAIL_WIDTH)
+            });
+            if !stacked {
+                layout.min_height = Some(LengthSpec::Px(0.0));
+                layout.height = Some(LengthSpec::Fill);
+            }
+        });
+    widget(column)
+        .children((top, scroll))
+        .key("inspect-preview-detail")
         .into_any()
 }
+
+/// 详情左右和底下的边距。
+const DETAIL_INSET: SpacingStep = SpacingStep::Page;
 
 pub(super) fn text(
     label: &str,

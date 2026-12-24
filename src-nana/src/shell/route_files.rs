@@ -16,7 +16,6 @@ use super::hot::HotSignals;
 use super::inspect_metadata_view::MetadataSignals;
 use super::inspect_view::PreviewSignals;
 use super::player_view::bar::BarSignals;
-use super::route_home::home_page;
 
 /// 文件路由的常驻信号。
 #[derive(Clone, Copy)]
@@ -47,7 +46,7 @@ impl FilesRouteSignals {
     }
 }
 
-/// 文件路由的分支：首页外框（左右 24、上下 20），里面是固定高度的主体。
+/// 文件路由的分支：固定高度的主体，页边由工作台自己留。
 pub(super) fn view(signals: FilesRouteSignals, hot: HotSignals) -> AnyView {
     let column = files_view::file_column(
         signals.column,
@@ -59,7 +58,10 @@ pub(super) fn view(signals: FilesRouteSignals, hot: HotSignals) -> AnyView {
     let body = widget(Stack::fill_column(0.0).min_height(LengthSpec::Px(0.0)))
         .children((column,))
         .key("workspace-page-body");
-    home_page(body.into_any())
+    widget(Stack::fill_column(0.0).min_height(LengthSpec::Px(0.0)))
+        .children((body,))
+        .key("workspace-page")
+        .into_any()
 }
 
 #[cfg(test)]

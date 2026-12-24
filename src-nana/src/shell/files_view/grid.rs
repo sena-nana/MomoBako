@@ -78,7 +78,7 @@ pub(crate) fn note_menu_spot(x: f32, y: f32) {
 }
 
 /// 点按钮打开的菜单放在哪。
-pub(super) fn menu_spot() -> (f32, f32) {
+pub(in crate::shell) fn menu_spot() -> (f32, f32) {
     MENU_SPOT.with(Cell::get)
 }
 

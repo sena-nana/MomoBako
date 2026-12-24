@@ -264,7 +264,7 @@ fn corner(stack: Stack, left: bool, low: bool) -> Stack {
 }
 
 /// 叠在图上的圆按钮：主区底色，什么颜色的图上都看得清。
-pub(in crate::shell::files_view) fn round(
+pub(in crate::shell) fn round(
     icon: Icon,
     label: &'static str,
     size: ControlSize,

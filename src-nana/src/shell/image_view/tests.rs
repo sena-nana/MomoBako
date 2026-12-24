@@ -79,7 +79,7 @@ fn neighbors_follow_the_list() {
 
     send(&mut model, ImageViewMessage::Step(-1));
     assert_eq!(model.inspect.open_path(), Some("一.png"));
-    assert!(!StripView::of(&model).previous);
+    assert_eq!(StripView::of(&model).previous, None);
     send(&mut model, ImageViewMessage::Step(-1));
     assert_eq!(model.inspect.open_path(), Some("一.png"), "到头不动");
 
@@ -98,7 +98,7 @@ fn zoom_resets_when_the_asset_changes() {
     assert_eq!(StageLook::of(&model, false).area, None, "舞台还没排版");
     sized(&mut model, false);
     let fit = StageLook::of(&model, false);
-    assert_eq!(fit.area.unwrap().height, 400.0);
+    assert_eq!(fit.area.unwrap().height, 332.0, "上留 36、下留 64");
     assert!(fit.fits && !fit.draggable && fit.map.is_none());
     send(&mut model, ImageViewMessage::Actual);
     let actual = StageLook::of(&model, false);
@@ -400,6 +400,49 @@ fn categories_count_only_what_they_list() {
         .files
         .set_library_rows(crate::shell::files::LibraryRows::Files);
     assert_eq!(StripView::of(&model).position, "2 / 4");
+}
+
+/// 图片右下角的百分比：一半压在图上，点开能换成原始大小；两边露出来的点一下就换过去；没有页头。
+#[test]
+fn the_page_carries_its_controls_on_the_picture() {
+    let mut harness = ShellHarness::mount_at(scene(), 1440.0, 900.0);
+    settle_all(&mut harness);
+    let bounds = |harness: &ShellHarness, key: &str| {
+        let id = harness.keyed(key).unwrap_or_else(|| panic!("{key}"));
+        let node = harness.document().context().world().layout_box(id);
+        node.unwrap_or_else(|| panic!("{key} 没有排版"))
+    };
+    let area = StageLook::of(&harness.model, false).area.expect("舞台");
+    let stage = bounds(&harness, "inspect-preview-box");
+    let chip = bounds(&harness, "image-chip");
+    assert!(
+        (chip.x + chip.width - (stage.x + area.x + area.width - 12.0)).abs() < 1.0,
+        "{chip:?} {area:?}"
+    );
+    assert!(chip.y < stage.y + area.y + area.height);
+    assert!(
+        harness.keyed("inspect-preview-bar-row").is_none(),
+        "看图时不放播放条"
+    );
+
+    let before = harness.model.inspect.target_path.clone();
+    let (x, y) = harness.center(harness.keyed("image-peek-next").expect("后一张"));
+    let messages = harness.click_messages(x, y);
+    harness.settle(messages);
+    assert_ne!(
+        harness.model.inspect.target_path, before,
+        "点露出来的边换到那一张"
+    );
+    let mut harness = ShellHarness::mount_at(scene(), 1440.0, 900.0);
+    settle_all(&mut harness);
+
+    let (x, y) = harness.center(harness.keyed("image-chip").expect("百分比"));
+    let messages = harness.click_messages(x, y);
+    harness.settle(messages);
+    harness.finish_motion();
+    harness.click_label("原始大小");
+    settle_all(&mut harness);
+    assert_eq!(StageLook::of(&harness.model, false).percent, Some(100));
 }
 
 fn settle_all(harness: &mut ShellHarness) {

@@ -62,13 +62,32 @@ impl Default for Zoom {
 pub(crate) struct Frame {
     image: Extent,
     stage: Extent,
-    /// 适合窗口时四周留多少。
-    inset: f32,
+    inset: Inset,
+}
+
+/// 适合窗口时舞台四边各留多少。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Inset {
+    /// 左右一样。
+    pub x: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+impl Inset {
+    /// 一个方向上，起点那边留多少，和两头一共留多少。
+    fn on(&self, axis: usize) -> (f32, f32) {
+        if axis == 0 {
+            (self.x, self.x * 2.0)
+        } else {
+            (self.top, self.top + self.bottom)
+        }
+    }
 }
 
 impl Frame {
     /// 有一边不是正数时没有：图片还没解出来，或者舞台还没排版。
-    pub(crate) fn new(image: Extent, stage: Extent, inset: f32) -> Option<Self> {
+    pub(crate) fn new(image: Extent, stage: Extent, inset: Inset) -> Option<Self> {
         let sized = |extent: Extent| extent.iter().all(|side| side.is_finite() && *side > 0.0);
         (sized(image) && sized(stage)).then_some(Self {
             image,
@@ -79,8 +98,13 @@ impl Frame {
 
     /// 适合窗口的比例，不超过原始大小。
     fn fit(&self) -> f32 {
-        let room = |axis: usize| (self.stage[axis] - self.inset * 2.0).max(1.0) / self.image[axis];
-        room(0).min(room(1)).min(1.0)
+        let ratio = |axis: usize| self.room(axis) / self.image[axis];
+        ratio(0).min(ratio(1)).min(1.0)
+    }
+
+    /// 一个方向上，四边留完以后还剩多少给图片。
+    fn room(&self, axis: usize) -> f32 {
+        (self.stage[axis] - self.inset.on(axis).1).max(1.0)
     }
 
     /// 能放到多大。
@@ -88,12 +112,17 @@ impl Frame {
         MAX_SCALE.max(self.fit())
     }
 
-    /// 一个方向上图片的起点：放得下就居中，放不下时两头都不留空。
+    /// 一个方向上图片的起点：放得进留出来的空就在里面居中；再大，边距跟着匀速缩小，占满舞台时正好是 0；
+    /// 比舞台还大时两头都不留空。
     fn origin(&self, axis: usize, center: f32, scale: f32) -> f32 {
         let drawn = self.image[axis] * scale;
         let stage = self.stage[axis];
-        if drawn <= stage {
-            (stage - drawn) / 2.0
+        let room = self.room(axis);
+        let start = self.inset.on(axis).0;
+        if drawn <= room {
+            start + (room - drawn) / 2.0
+        } else if drawn <= stage {
+            start * (stage - drawn) / (stage - room)
         } else {
             (stage / 2.0 - center * drawn).clamp(stage - drawn, 0.0)
         }
@@ -266,8 +295,14 @@ fn middle(frame: &Frame) -> [f32; 2] {
 mod tests {
     use super::*;
 
+    const EVEN: Inset = Inset {
+        x: 16.0,
+        top: 16.0,
+        bottom: 16.0,
+    };
+
     fn frame(image: Extent, stage: Extent) -> Frame {
-        Frame::new(image, stage, 16.0).expect("尺寸")
+        Frame::new(image, stage, EVEN).expect("尺寸")
     }
 
     /// 舞台上 `at` 对着图片的哪个比例位置。
@@ -387,9 +422,28 @@ mod tests {
         ));
     }
 
+    /// 下面留得多时图片靠上；慢慢放大，图片不跳，占满舞台时贴着边。
+    #[test]
+    fn uneven_insets_close_smoothly() {
+        let inset = Inset {
+            x: 0.0,
+            top: 36.0,
+            bottom: 64.0,
+        };
+        let frame = Frame::new([400.0, 1000.0], [800.0, 600.0], inset).expect("尺寸");
+        assert_eq!(Zoom::default().area(&frame).y, 36.0);
+        let mut last = 36.0;
+        for percent in 50..=60 {
+            let y = frame.origin(1, 0.5, percent as f32 / 100.0);
+            assert!((last - y).abs() < 8.0 && y <= last, "{percent}：{last} {y}");
+            last = y;
+        }
+        assert_eq!(last, 0.0);
+    }
+
     #[test]
     fn unsized_frames_are_refused() {
-        assert!(Frame::new([0.0, 10.0], [10.0, 10.0], 0.0).is_none());
-        assert!(Frame::new([10.0, 10.0], [f32::NAN, 10.0], 0.0).is_none());
+        assert!(Frame::new([0.0, 10.0], [10.0, 10.0], EVEN).is_none());
+        assert!(Frame::new([10.0, 10.0], [f32::NAN, 10.0], EVEN).is_none());
     }
 }

@@ -1,14 +1,20 @@
-//! 看图的舞台、缩放条、左右两个箭头和前后素材那一排。预览页和全屏共用。
+//! 看图的舞台、百分比，和前后素材。
+//!
+//! 预览页里前后两张从正文两边露出一截（[`peeks`]），图下面写第几项，图的右下角压着百分比，点开选大小
+//! （[`zoom_chip`]）。全屏的左右箭头、缩放和前后素材那一排也在这里，画在 `image_view/full.rs` 的浮条上。
 //!
 //! 图片按 [`StageLook::area`] 绝对定位在裁掉溢出的舞台里，放大只换尺寸和位置，不重新解码。滚轮、双击和
 //! 小地图上的点按在 `image_view/input.rs` 里按节点的键认，拖动在这里接。
 
 use nana_ui::icons_tabler::{CHEVRON_LEFT, CHEVRON_RIGHT, MINUS, PLUS};
-use nana_ui::runtime::view::{AnyView, IntoView, Signal, dynamic, fields, signal, when, widget};
+use nana_ui::runtime::view::{
+    AnyView, El, IntoView, Signal, computed, dynamic, fields, signal, untrack, when, widget,
+};
 use nana_ui::runtime::{
-    Activate, AlignSpec, IconButton, IconGlyph, JustifySpec, LengthSpec, ListItem, NodeStyle,
-    PointerDragPhase, PointerDragged, RadiusTier, SemanticColorRole, SemanticPaint, SizeChanged,
-    Stack, ViewContext,
+    ActionMenu, ActionMenuItem, Activate, AlignSpec, Divider, IconButton, IconGlyph, JustifySpec,
+    LengthSpec, ListItem, NodeStyle, PointerDragPhase, PointerDragged, PopoverAlignment,
+    PopoverPlacement, RadiusTier, SemanticColorRole, SemanticPaint, SizeChanged, Stack,
+    ViewContext,
 };
 use nana_ui_core::{
     ControlSize, CursorSpec, OverflowSpec, PointerEventsSpec, PositionSpec, SpacingStep, TextWeight,
@@ -16,10 +22,11 @@ use nana_ui_core::{
 
 use super::super::field_bind::StyleField;
 use super::super::files_view::style::{self as files_style, ButtonLook};
-use super::super::files_view::thumbnail_box;
+use super::super::files_view::{ItemChecked, thumbnail_box};
+use super::super::group_list::GroupSignals;
 use super::super::image_view::{
-    CELL_GAP_STEP, CELL_WIDTH, ImageViewMessage, MAP, Neighbor, STAGE, SURFACE, StageLook,
-    StripView, image_message, showing_image,
+    Badge, CELL_GAP_STEP, CELL_WIDTH, ImageViewMessage, MAP, Neighbor, PAGE_INSET, PEEK, STAGE,
+    SURFACE, StageLook, StripView, image_message, showing_image,
 };
 use super::super::plugin_ui::UiPlace;
 use super::super::{ShellMessage, ShellViewModel, files::FilesMessage};
@@ -32,9 +39,16 @@ use paint::{CurrentRing, MapShade};
 /// 左右箭头的直径和图标；离舞台边 12。
 const EDGE_SIZE: f32 = 40.0;
 const EDGE_ICON: f32 = 18.0;
-/// 缩放条和前后素材那一排的高度。
-const BAR_HEIGHT: f32 = 48.0;
-const STRIP_HEIGHT: f32 = 56.0;
+/// 百分比离图片右边多远、压在图片下沿里多少，和它至少离舞台底边多远。
+const CHIP_INSET: f32 = 12.0;
+const CHIP_OVERLAP: f32 = 10.0;
+const CHIP_FLOOR: f32 = 20.0;
+/// 点开百分比的菜单宽。
+const CHIP_MENU: f32 = 160.0;
+/// 第几项离正文底边多远。
+const POSITION_BOTTOM: f32 = 22.0;
+/// 露出来的前后素材有多淡。
+const PEEK_OPACITY: f32 = 0.5;
 /// 前后素材一格的高，和右下角小标的直径。
 const CELL_HEIGHT: f32 = 48.0;
 const BADGE: f32 = 18.0;
@@ -46,7 +60,7 @@ const PERCENT_WIDTH: f32 = 48.0;
 pub(in crate::shell) struct ImageSignals {
     pub look: Signal<StageLook>,
     pub strip: Signal<StripView>,
-    /// 正在预览的是图片：缩放条和箭头露出来。
+    /// 正在预览的是图片：铺满正文，露出百分比和箭头。
     pub image: Signal<bool>,
 }
 
@@ -67,7 +81,7 @@ impl ImageSignals {
     }
 }
 
-/// 图片画在宿主的舞台上：插件自带预览界面时预览页由它画，没有缩放条和箭头；全屏总是宿主画。
+/// 图片画在宿主的舞台上：插件自带预览界面时预览页由它画，没有百分比和箭头；全屏总是宿主画。
 fn on_stage(model: &ShellViewModel, full: bool) -> bool {
     showing_image(model) && (full || model.plugin_ui.surface(&UiPlace::Preview).is_none())
 }
@@ -90,13 +104,7 @@ pub(in crate::shell) fn stage(look: Signal<StageLook>, full: bool, picture: Pict
     .children((image,))
     .key(SURFACE)
     .on_cx(drag(|dx, dy, _| ImageViewMessage::Pan { dx, dy }, look));
-    // 预览页里垫一层底色，不透出预览框的光晕；全屏的底色在它自己的外框上。
-    let frame = if full {
-        fill()
-    } else {
-        fill().surface(SemanticColorRole::Background)
-    };
-    widget(frame)
+    widget(fill())
         .children((surface, minimap(look, picture)))
         .key(STAGE)
         .on_cx(move |_, event: &SizeChanged, cx| {
@@ -226,7 +234,9 @@ fn map_card(look: Signal<StageLook>, picture: AnyView) -> AnyView {
             ))
             .with_layout(|layout| {
                 layout.position = PositionSpec::Absolute;
-                tiers::offset(layout, &[Edge::Right, Edge::Bottom], SpacingStep::Xxxl);
+                tiers::offset(layout, &[Edge::Right], SpacingStep::Xxxl);
+                // 下面是贴着舞台底边的百分比。
+                layout.offset_bottom = Some(LengthSpec::Px(MAP_BOTTOM));
                 tiers::padding_by(layout, &Edge::ALL, tiers::hairline_expr(2.0));
                 layout.paint_colors.background = Some(paint::WHITE);
             }),
@@ -235,6 +245,9 @@ fn map_card(look: Signal<StageLook>, picture: AnyView) -> AnyView {
     .key("image-map-frame")
     .into_any()
 }
+
+/// 小地图离舞台底边多远。
+const MAP_BOTTOM: f32 = CHIP_FLOOR + tiers::control_px(ControlSize::Medium) + CHIP_INSET;
 
 fn map_style(look: &StageLook) -> NodeStyle {
     let size = look.map.unwrap_or_default().0;
@@ -260,13 +273,17 @@ fn overlay_fill() -> Stack {
     })
 }
 
-/// 舞台左右边上的「上一项」「下一项」。没有前后素材时不画。
+/// 全屏时左右边上的「上一项」「下一项」。没有前后素材时不画。
 pub(in crate::shell) fn edges(signals: ImageSignals) -> (AnyView, AnyView) {
     let edge = |icon, label: &'static str, step: i32, side: Edge, key: &'static str| {
         let there = move || {
-            signals
-                .strip
-                .with(|strip| if step < 0 { strip.previous } else { strip.next })
+            signals.strip.with(|strip| {
+                if step < 0 {
+                    strip.previous.is_some()
+                } else {
+                    strip.next.is_some()
+                }
+            })
         };
         let place = move |stage: f32| {
             let mut button = IconButton::new(icon, label)
@@ -316,44 +333,259 @@ pub(in crate::shell) fn edges(signals: ImageSignals) -> (AnyView, AnyView) {
     )
 }
 
-/// 舞台底部一行：第几项在左，缩放在中间。
-pub(super) fn zoom_bar(signals: ImageSignals) -> AnyView {
-    let side = || {
-        Stack::row(0.0)
-            .grow(1.0)
-            .shrink(1.0)
-            .min_width(LengthSpec::Px(0.0))
-            .with_layout(|layout| layout.flex_basis = Some(LengthSpec::Px(0.0)))
+/// 图片右下角的百分比，一半压在图上，点开选「适合窗口」「原始大小」「放大」「缩小」。图片比舞台大时
+/// 停在舞台右下角。
+pub(super) fn zoom_chip(signals: ImageSignals) -> AnyView {
+    let look = signals.look;
+    let percent = move || {
+        look.with(|look| {
+            look.percent
+                .map_or(String::new(), |value| format!("{value}%"))
+        })
     };
-    let frame = Stack::bar(0.0)
-        .align(AlignSpec::Center)
-        .width(LengthSpec::Fill)
-        .height(LengthSpec::Px(BAR_HEIGHT))
-        .grow(0.0)
-        .shrink(0.0)
-        .with_layout(|layout| tiers::padding(layout, &Edge::X, SpacingStep::Xxl));
-    let line = widget(
-        Stack::column(0.0)
-            .width(LengthSpec::Fill)
-            .height(LengthSpec::Px(tiers::hairline_px()))
-            .grow(0.0)
-            .shrink(0.0)
-            .surface(SemanticColorRole::BorderSoft),
-    );
-    let bar = widget(frame).children((
-        widget(side()).children((position(signals.strip),)),
-        zoom_controls(signals.look),
-        widget(side()),
-    ));
-    widget(
-        Stack::column(0.0)
-            .width(LengthSpec::Fill)
-            .grow(0.0)
-            .shrink(0.0),
+    let mut menu = ActionMenu::new()
+        .trigger("缩放")
+        .bare_trigger(true)
+        .width(CHIP_MENU)
+        .trigger_style(chip_style());
+    menu.popover.placement = PopoverPlacement::Top;
+    menu.popover.alignment = PopoverAlignment::End;
+    let label = widget(
+        files_style::text(
+            "",
+            13.0,
+            TextWeight::Regular,
+            SemanticColorRole::OnMedia,
+            13.0 * files_style::LINE_BODY,
+        )
+        .nowrap(true),
     )
-    .visible(move || signals.image.get())
-    .children((line, bar))
-    .key("image-zoom-bar")
+    .prop::<String, fields::text::value>(percent)
+    .key("image-percent");
+    let label = widget(Stack::row(0.0).align(AlignSpec::Center)).children((label,));
+    let menu = widget(menu)
+        .trigger(label.into_any())
+        .children((
+            size_item("适合窗口", look, |look| look.fits, ImageViewMessage::Fit)
+                .key("image-chip-fit"),
+            size_item(
+                "原始大小",
+                look,
+                |look| look.actual,
+                ImageViewMessage::Actual,
+            )
+            .key("image-chip-actual"),
+            widget(Divider::horizontal()),
+            step_item(
+                "放大",
+                look,
+                |look| look.can_enlarge,
+                ImageViewMessage::Enlarge,
+            )
+            .key("image-chip-enlarge"),
+            step_item(
+                "缩小",
+                look,
+                |look| look.can_shrink,
+                ImageViewMessage::Shrink,
+            )
+            .key("image-chip-shrink"),
+        ))
+        .key("image-chip");
+    let place = move || look.with(|look| chip_place(look, signals.image.get()));
+    widget(Stack::column(0.0).style(untrack(place)))
+        .prop::<NodeStyle, StyleField>(place)
+        .children((menu,))
+        .key("image-chip-place")
+        .into_any()
+}
+
+fn size_item(
+    label: &'static str,
+    look: Signal<StageLook>,
+    chosen: fn(&StageLook) -> bool,
+    message: ImageViewMessage,
+) -> El<ActionMenuItem> {
+    widget(ActionMenuItem::new(label))
+        .prop::<bool, ItemChecked>(move || look.with(chosen))
+        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(image_message(message)))
+}
+
+fn step_item(
+    label: &'static str,
+    look: Signal<StageLook>,
+    enabled: fn(&StageLook) -> bool,
+    message: ImageViewMessage,
+) -> El<ActionMenuItem> {
+    widget(ActionMenuItem::new(label))
+        .prop::<bool, fields::action_menu_item::disabled>(move || !look.with(enabled))
+        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(image_message(message)))
+}
+
+/// 深色小片，深浅主题一样。
+fn chip_style() -> NodeStyle {
+    let look = ButtonLook {
+        height: files_style::Height::Control(ControlSize::Medium),
+        padding_x: files_style::Inset::Step(SpacingStep::Xl),
+        foreground: SemanticColorRole::OnMedia,
+        hover: None,
+        radius: RadiusTier::Full,
+        ..ButtonLook::TOOLBAR
+    };
+    let mut style = files_style::styled_button("", None, look).style;
+    std::sync::Arc::make_mut(&mut style.layout)
+        .paint_colors
+        .background = Some(paint::BADGE_FILL);
+    style
+}
+
+/// 百分比放在哪：右边离图片右边一点，上沿压进图片下沿；都不超出舞台。不是图片、还不知道百分比时不画。
+fn chip_place(look: &StageLook, image: bool) -> NodeStyle {
+    let area = look.area.unwrap_or_default();
+    let [width, height] = look.stage;
+    let right = width - (area.x + area.width).min(width) + CHIP_INSET;
+    let below = height - (area.y + area.height).min(height);
+    let chip = tiers::control_px(ControlSize::Medium);
+    let bottom = (below + CHIP_OVERLAP - chip).max(CHIP_FLOOR);
+    Stack::column(0.0)
+        .with_layout(|layout| {
+            layout.position = PositionSpec::Absolute;
+            layout.offset_right = Some(LengthSpec::Px(right));
+            layout.offset_bottom = Some(LengthSpec::Px(bottom));
+            layout.width = Some(LengthSpec::Shrink);
+            layout.z_index = Some(2);
+            layout.hidden = !image || look.area.is_none() || look.percent.is_none();
+        })
+        .node_style()
+}
+
+/// 预览页两边露出来的前一张和后一张，点一下就换过去。图片放大到盖住两边时、有同组列表时不画。
+pub(super) fn peeks(signals: ImageSignals, group: GroupSignals) -> (AnyView, AnyView) {
+    let clear = move || {
+        !group.shown()
+            && signals.look.with(|look| match look.area {
+                Some(area) if signals.image.get() => area.x >= PEEK,
+                _ => true,
+            })
+    };
+    let side = |left: bool| {
+        let item = computed(move || {
+            signals.strip.with(|strip| {
+                let item = if left { &strip.previous } else { &strip.next };
+                item.clone()
+                    .filter(|_| strip.peek > 0.0)
+                    .map(|item| (item, strip.peek))
+            })
+        });
+        let place = Stack::column(0.0)
+            .width(LengthSpec::Px(PEEK))
+            .justify(JustifySpec::Center)
+            .with_layout(|layout| {
+                layout.position = PositionSpec::Absolute;
+                let edge = if left {
+                    &mut layout.offset_left
+                } else {
+                    &mut layout.offset_right
+                };
+                *edge = Some(LengthSpec::Px(0.0));
+                layout.offset_top = Some(LengthSpec::Px(PAGE_INSET.top));
+                layout.offset_bottom = Some(LengthSpec::Px(PAGE_INSET.bottom));
+            });
+        widget(place)
+            .visible(clear)
+            .children((dynamic(item, move |item: &Option<(Neighbor, f32)>| {
+                item.as_ref()
+                    .map_or_else(|| ().into_any(), |(item, height)| peek(item, *height, left))
+            }),))
+            .key(if left { "image-previous" } else { "image-next" })
+            .into_any()
+    };
+    (side(true), side(false))
+}
+
+/// 露出来的一截。有缩略图时画整张的靠里那一条，没有时在露出来的宽里画类型图标。
+fn peek(item: &Neighbor, height: f32, left: bool) -> AnyView {
+    let look = item.look.clone();
+    let width = if look.texture.is_some() {
+        (height * look.aspect).max(PEEK)
+    } else {
+        PEEK
+    };
+    let picture = thumbnail_box(
+        move || look.clone(),
+        width,
+        height,
+        RadiusTier::Lg,
+        if left { "peek-previous" } else { "peek-next" },
+    );
+    let picture = widget(Stack::column(0.0).with_layout(|layout| {
+        layout.position = PositionSpec::Absolute;
+        layout.offset_top = Some(LengthSpec::Px(0.0));
+        let edge = if left {
+            &mut layout.offset_right
+        } else {
+            &mut layout.offset_left
+        };
+        *edge = Some(LengthSpec::Px(0.0));
+        layout.opacity = Some(PEEK_OPACITY);
+    }))
+    .children((picture,));
+    let label = if left { "上一项" } else { "下一项" };
+    let mut entry = ListItem::new(String::new()).accessible_name(format!("{label}，{}", item.name));
+    entry.style = files_style::fixed(Stack::column(0.0), PEEK, height)
+        .painter(CurrentRing { current: false })
+        .with_layout(|layout| {
+            layout.position = PositionSpec::Relative;
+            layout.overflow_x = OverflowSpec::Hidden;
+            layout.overflow_y = OverflowSpec::Hidden;
+            layout.cursor = Some(CursorSpec::Pointer);
+        })
+        .node_style();
+    let step = if left { -1 } else { 1 };
+    widget(entry)
+        .content(
+            widget(
+                files_style::fixed(Stack::column(0.0), PEEK, height)
+                    .with_layout(|layout| layout.position = PositionSpec::Relative),
+            )
+            .children((picture, item.badge.map(badge))),
+        )
+        .key(if left {
+            "image-peek-previous"
+        } else {
+            "image-peek-next"
+        })
+        .on_cx(move |_, _: &Activate, cx| {
+            cx.dispatch_program_all(image_message(ImageViewMessage::Step(step)));
+        })
+        .into_any()
+}
+
+/// 正文底下居中的「5 / 128」。图片盖到那里时、有同组列表时不写。
+pub(super) fn page_position(signals: ImageSignals, group: GroupSignals) -> AnyView {
+    let clear = move || {
+        !group.shown()
+            && signals.look.with(|look| match look.area {
+                Some(area) if signals.image.get() => {
+                    area.y + area.height <= look.stage[1] - PAGE_INSET.bottom + 1.0
+                }
+                _ => true,
+            })
+    };
+    widget(
+        Stack::row(0.0)
+            .justify(JustifySpec::Center)
+            .with_layout(|layout| {
+                layout.position = PositionSpec::Absolute;
+                layout.offset_left = Some(LengthSpec::Px(0.0));
+                layout.width = Some(LengthSpec::Percent(100.0));
+                layout.offset_bottom = Some(LengthSpec::Px(POSITION_BOTTOM));
+                layout.pointer_events = Some(PointerEventsSpec::None);
+            }),
+    )
+    .visible(clear)
+    .children((position(signals.strip),))
+    .key("image-page-position")
     .into_any()
 }
 
@@ -365,7 +597,7 @@ pub(in crate::shell) fn position(strip: Signal<StripView>) -> AnyView {
         .into_any()
 }
 
-/// 缩小、百分比、放大，和「适合窗口」「原始大小」。
+/// 全屏时的缩小、百分比、放大，和「适合窗口」「原始大小」。
 pub(in crate::shell) fn zoom_controls(look: Signal<StageLook>) -> AnyView {
     let step = |icon, label: &'static str, enlarge: bool, key: &'static str| {
         let disabled = move || {
@@ -485,37 +717,9 @@ fn size_button(
         .into_any()
 }
 
-/// 前后素材那一排，跟着预览框的宽放得下几格放几格。
-pub(super) fn neighbor_strip(strip: Signal<StripView>) -> AnyView {
-    widget(
-        Stack::row(0.0)
-            .align(AlignSpec::Center)
-            .width(LengthSpec::Fill)
-            .min_width(LengthSpec::Px(0.0))
-            .height(LengthSpec::Px(STRIP_HEIGHT))
-            .grow(0.0)
-            .shrink(0.0)
-            .with_layout(|layout| {
-                layout.overflow_x = OverflowSpec::Hidden;
-                layout.overflow_y = OverflowSpec::Hidden;
-                tiers::padding(layout, &Edge::X, SpacingStep::Xs);
-            }),
-    )
-    // 只有这一个素材时没有可切的。
-    .visible(move || strip.with(|strip| strip.previous || strip.next))
-    .children((neighbors(strip),))
-    .key("image-neighbors")
-    .on_cx(|_, event: &SizeChanged, cx| {
-        cx.dispatch_program_all(image_message(ImageViewMessage::StripSized(
-            event.width - tiers::space_px(SpacingStep::Xs) * 2.0,
-        )));
-    })
-    .into_any()
-}
-
-/// 一格一格的缩略图。
+/// 全屏时一格一格的缩略图。
 pub(in crate::shell) fn neighbors(strip: Signal<StripView>) -> AnyView {
-    let items = nana_ui::runtime::view::computed(move || strip.with(|strip| strip.items.clone()));
+    let items = computed(move || strip.with(|strip| strip.items.clone()));
     dynamic(items, |items: &Vec<Neighbor>| {
         widget(
             files_style::row(CELL_GAP_STEP)
@@ -540,27 +744,7 @@ fn cell(item: &Neighbor) -> AnyView {
         RadiusTier::Sm,
         &format!("neighbor-{key}"),
     );
-    let badge = item.badge.map(|badge| {
-        widget(
-            files_style::fixed(Stack::column(0.0), BADGE, BADGE)
-                .align(AlignSpec::Center)
-                .justify(JustifySpec::Center)
-                .radius(RadiusTier::Full)
-                .with_layout(|layout| {
-                    layout.position = PositionSpec::Absolute;
-                    tiers::offset(layout, &[Edge::Right, Edge::Bottom], SpacingStep::Xxs);
-                    layout.paint_colors.background = Some(paint::BADGE_FILL);
-                    layout.pointer_events = Some(PointerEventsSpec::None);
-                }),
-        )
-        .children((widget(
-            IconGlyph::new(badge.icon())
-                .size(11.0)
-                .role(SemanticColorRole::OnMedia),
-        ),))
-        .key(format!("image-neighbor-badge-{key}"))
-        .into_any()
-    });
+    let badge = item.badge.map(badge);
     let current = item.current;
     let mut entry = ListItem::new(String::new())
         .accessible_name(item.name.clone())
@@ -585,4 +769,26 @@ fn cell(item: &Neighbor) -> AnyView {
             }
         })
         .into_any()
+}
+
+/// 缩略图右下角写明不是图片的小标。
+fn badge(badge: Badge) -> AnyView {
+    widget(
+        files_style::fixed(Stack::column(0.0), BADGE, BADGE)
+            .align(AlignSpec::Center)
+            .justify(JustifySpec::Center)
+            .radius(RadiusTier::Full)
+            .with_layout(|layout| {
+                layout.position = PositionSpec::Absolute;
+                tiers::offset(layout, &[Edge::Right, Edge::Bottom], SpacingStep::Xxs);
+                layout.paint_colors.background = Some(paint::BADGE_FILL);
+                layout.pointer_events = Some(PointerEventsSpec::None);
+            }),
+    )
+    .children((widget(
+        IconGlyph::new(badge.icon())
+            .size(11.0)
+            .role(SemanticColorRole::OnMedia),
+    ),))
+    .into_any()
 }

@@ -34,13 +34,14 @@ mod lookup;
 pub(super) mod style;
 mod timeline;
 mod toolbar;
+pub(in crate::shell) use grid::menu_spot;
 #[cfg(test)]
 pub(crate) use grid::reset_row_click_state;
 pub(crate) use grid::{load_more_if_sentinel_near, note_menu_spot, note_press};
 mod arrange;
 mod board_lines;
 mod cards;
-pub(super) use cards::{PreviewLook, thumbnail_box};
+pub(super) use cards::{PreviewLook, round, thumbnail_box};
 pub(super) use style::PreviewPainter;
 mod columns;
 mod segments;
@@ -59,9 +60,10 @@ mod menu;
 pub(crate) use menu::EntryMenuView;
 #[cfg(test)]
 pub(crate) use menu::open_and_reveal_targets;
-pub(super) use toolbar::{AddSignals, add_menu};
+pub(super) use toolbar::{AddSignals, ItemChecked, add_menu};
 pub(super) use virtual_rows::collected_day;
 
+use super::render::{PRIMARY_INSET_X, PRIMARY_INSET_Y};
 use crate::theme_map::tiers::{self, Edge, Hairline};
 use bind::StyleField;
 use nana_ui_core::{SpacingStep, TextWeight};
@@ -109,7 +111,7 @@ pub(super) fn entry_menu_card_key(model: &ShellViewModel) -> Option<String> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ColumnLook {
     previewing: bool,
-    /// 预览的是图片：没有在播放的内容时不放播放条。
+    /// 预览的是图片：不放播放条，在播放的内容看侧栏底下。
     image: bool,
     stacked: bool,
     dragging: bool,
@@ -189,7 +191,8 @@ pub(super) fn file_column(
     let look = signals.look;
     let drop = node_ref();
     super::input::accept_file_drops(drop);
-    let workbench = widget(fill())
+    // 工作台自己留页边；预览页的图片和两边的前后素材要贴着主区的边。
+    let workbench = widget(fill().padding_step(PRIMARY_INSET_X, PRIMARY_INSET_Y))
         .visible(move || look.with(|look| !look.previewing))
         .children((workbench(signals, metadata, hot),))
         .key("file-workbench");
@@ -199,8 +202,18 @@ pub(super) fn file_column(
             preview,
             metadata,
             when(
-                move || look.with(|look| look.previewing && (!look.image || signals.player.get())),
-                move || player_bar(bar, hot),
+                move || look.with(|look| look.previewing && !look.image),
+                move || {
+                    widget(
+                        Stack::column(0.0)
+                            .width(LengthSpec::Fill)
+                            .grow(0.0)
+                            .shrink(0.0)
+                            .padding_step(PRIMARY_INSET_X, PRIMARY_INSET_Y),
+                    )
+                    .children((player_bar(bar, hot),))
+                    .key("inspect-preview-bar-row")
+                },
             )
             .key("inspect-preview-bar")
             .into_any(),

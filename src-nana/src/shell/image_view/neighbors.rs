@@ -12,14 +12,14 @@ use crate::shell::files_view::PreviewLook;
 use crate::shell::inspect::PreviewKind;
 use crate::shell::inspect::support::{classify, is_video_extension};
 use crate::shell::{ShellViewModel, files_view};
-use crate::theme_map::tiers;
+
+use super::{PEEK_MAX, PEEK_SHARE};
 
 /// 一格缩略图的宽，和两格之间的距离。
 pub(crate) const CELL_WIDTH: f32 = 64.0;
 pub(crate) const CELL_GAP_STEP: SpacingStep = SpacingStep::Xxl;
-const CELL_GAP: f32 = tiers::space_px(CELL_GAP_STEP);
-/// 还不知道那一排有多宽时放几格；全屏时也放这么多。
-const DEFAULT_CELLS: usize = 10;
+/// 全屏时那一排放几格。
+const CELLS: usize = 10;
 /// 后面剩不到这么多项时续读下一页。
 const PAGE_AHEAD: usize = 12;
 
@@ -62,47 +62,41 @@ pub(in crate::shell) struct Neighbor {
     pub current: bool,
 }
 
-/// 前后素材的投影。
+/// 前后素材的投影：全屏里的一排，和预览页两边露出来的两张。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::shell) struct StripView {
     pub items: Vec<Neighbor>,
     /// 「5 / 128」；不在当前列表里时为空。
     pub position: String,
-    pub previous: bool,
-    pub next: bool,
+    pub previous: Option<Neighbor>,
+    pub next: Option<Neighbor>,
+    /// 两边露出来的有多高；预览页还没排版时是 0，不画。
+    pub peek: f32,
 }
 
 impl StripView {
-    /// 预览页里按那一排的宽放，全屏时放固定几格。
     pub(crate) fn of(model: &ShellViewModel) -> Self {
         let Some((rows, index)) = listed(model) else {
             return Self::default();
         };
-        let state = &model.image_view;
-        let cells = if state.full || state.strip_width <= 0.0 {
-            DEFAULT_CELLS
-        } else {
-            (((state.strip_width + CELL_GAP) / (CELL_WIDTH + CELL_GAP)) as usize).max(1)
-        };
-        let start = window_start(index, rows.len(), cells);
-        let items = rows
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(cells)
-            .map(|(at, row)| Neighbor {
+        let neighbor = |at: usize| {
+            rows.get(at).map(|row| Neighbor {
                 path: row.path.clone(),
                 name: row.display_title(),
                 look: PreviewLook::of(row),
                 badge: Badge::of(row),
                 current: at == index,
             })
-            .collect();
+        };
+        let start = window_start(index, rows.len(), CELLS);
         Self {
-            items,
+            items: (start..start + CELLS).map_while(neighbor).collect(),
             position: format!("{} / {}", index + 1, total(model, rows.len())),
-            previous: index > 0,
-            next: index + 1 < rows.len(),
+            previous: index.checked_sub(1).and_then(neighbor),
+            next: neighbor(index + 1),
+            peek: (model.image_view.page_height * PEEK_SHARE)
+                .min(PEEK_MAX)
+                .round(),
         }
     }
 }

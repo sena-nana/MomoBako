@@ -11,7 +11,9 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use nana_ui::ButtonKind;
-use nana_ui::runtime::view::{AnyView, IntoView, Signal, fields, tag_frame, text, untrack, widget};
+use nana_ui::runtime::view::{
+    AnyView, IntoView, Signal, fields, fields::HiddenWhenEmpty, tag_frame, text, widget,
+};
 use nana_ui::runtime::{
     Activate, AlignSpec, Button, EmptyState, JustifySpec, LengthSpec, List, ListItem, ListItemRole,
     SemanticColorRole, Stack, Text, TextHorizontalAlignment,
@@ -238,14 +240,17 @@ pub(crate) fn label_tag_in(
 /// 预览右侧的文件信息：尺寸和硬链接没有时不占行。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct FactsView {
-    /// 图片写「图片信息」。
-    pub(super) image: bool,
     pub(super) dimensions: String,
     pub(super) extension: String,
     pub(super) size: String,
     pub(super) hardlink: String,
     pub(super) modified: String,
 }
+
+/// 没有扩展名、不知道大小、没记修改时间时的占位。
+const NO_EXTENSION: &str = "文件";
+const UNKNOWN_SIZE: &str = "未知";
+const UNRECORDED: &str = "未记录";
 
 impl FactsView {
     /// 正在预览的这一条。尺寸优先用列表里记下的，没有时用解出来的图片宽高。
@@ -258,7 +263,6 @@ impl FactsView {
         let natural = super::image_view::natural(model)
             .map(|(width, height)| (u64::from(width), u64::from(height)));
         Self {
-            image: super::image_view::showing_image(model),
             dimensions: recorded
                 .or(natural)
                 .map(|(width, height)| format!("{width} × {height}"))
@@ -267,105 +271,85 @@ impl FactsView {
         }
     }
 
+    /// 「1600 × 2000，2.3 MB，PNG」。没有大小、没有扩展名的不写。
+    fn summary(&self) -> String {
+        let size = if self.size == UNKNOWN_SIZE {
+            ""
+        } else {
+            &self.size
+        };
+        let kind = if self.extension == NO_EXTENSION {
+            String::new()
+        } else {
+            self.extension.to_uppercase()
+        };
+        [self.dimensions.as_str(), size, &kind]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("，")
+    }
+
+    /// 「2026/10/8 12:00 修改」。
+    fn dates(&self) -> String {
+        if self.modified == UNRECORDED {
+            return String::new();
+        }
+        format!("{} 修改", self.modified)
+    }
+
     /// 从文件事实取文字。
     pub(super) fn of(facts: &FileFacts) -> Self {
         Self {
             extension: if facts.extension.trim().is_empty() {
-                "文件".to_string()
+                NO_EXTENSION.to_string()
             } else {
                 facts.extension.clone()
             },
             size: if facts.size_label.trim().is_empty() {
-                "未知".to_string()
+                UNKNOWN_SIZE.to_string()
             } else {
                 facts.size_label.clone()
             },
             hardlink: hardlink_label(facts.hardlink_state.as_deref()).to_string(),
-            modified: super::files::local_time::format_or(&facts.modified_at, "未记录"),
+            modified: super::files::local_time::format_or(&facts.modified_at, UNRECORDED),
             ..Self::default()
         }
     }
 }
 
-/// 预览右侧的文件信息：一行一条，标签在左，值在右，按字段绑定。
+/// 预览右侧的文件事实，和文件详情一样写成几行弱化的字：尺寸大小格式一行，修改时间和硬链接各一行。
+/// 没记下来的不写。
 pub(super) fn fact_column(facts: Signal<FactsView>) -> AnyView {
-    let title = move || {
-        facts.with(|view| {
-            if view.image {
-                "图片信息"
-            } else {
-                "文件信息"
-            }
-            .to_string()
-        })
-    };
     widget(
-        files_style::column(SpacingStep::Md)
+        files_style::column(SpacingStep::Xxs)
             .width(LengthSpec::Fill)
             .min_width(LengthSpec::Px(0.0)),
     )
     .children((
-        widget(files_style::section_title(&untrack(title)))
-            .prop::<String, fields::text::value>(title),
-        fact_row(facts, "尺寸", "inspect-stat-dimensions", |view| {
-            &view.dimensions
-        }),
-        fact_row(facts, "大小", "inspect-stat-size", |view| &view.size),
-        fact_row(facts, "格式", "inspect-stat-type", |view| &view.extension),
-        fact_row(facts, "硬链接", "inspect-stat-hardlink", |view| {
-            &view.hardlink
-        }),
-        fact_row(facts, "修改", "inspect-stat-modified", |view| {
-            &view.modified
-        }),
+        fact_line(facts, "inspect-stat-facts", FactsView::summary),
+        fact_line(facts, "inspect-stat-modified", FactsView::dates),
+        fact_line(facts, "inspect-stat-hardlink", |view| view.hardlink.clone()),
     ))
     .key("inspect-file-facts")
     .into_any()
 }
 
-/// 标签占的宽，和插件画的信息那几行对齐。
-const FACT_LABEL: f32 = 72.0;
-
-/// 一行文件信息。值为空时不占位，长值随处折行。
-fn fact_row(
+/// 一行事实。空的不占位，长的随处折行。
+fn fact_line(
     facts: Signal<FactsView>,
-    label: &str,
-    key: &str,
-    pick: fn(&FactsView) -> &String,
+    key: &'static str,
+    pick: fn(&FactsView) -> String,
 ) -> AnyView {
-    let value = move || facts.with(|view| pick(view).clone());
-    let mut name = files_style::small_muted(label).nowrap(true);
-    {
-        let layout = std::sync::Arc::make_mut(&mut name.style.layout);
-        layout.width = Some(LengthSpec::Px(FACT_LABEL));
-        layout.flex_shrink = Some(0.0);
-    }
-    let mut text = files_style::text(
-        untrack(value),
+    widget(files_style::wrapping(files_style::text(
+        "",
         13.0,
         TextWeight::Regular,
-        SemanticColorRole::Text,
+        SemanticColorRole::Muted,
         13.0 * files_style::LINE_BODY,
-    );
-    {
-        let layout = std::sync::Arc::make_mut(&mut text.style.layout);
-        layout.min_width = Some(LengthSpec::Px(0.0));
-        layout.text_ext.overflow_wrap = Some(nana_ui_core::OverflowWrapSpec::Anywhere);
-    }
-    widget(
-        files_style::row(SpacingStep::Md)
-            .align(AlignSpec::Center)
-            .width(LengthSpec::Fill)
-            .min_width(LengthSpec::Px(0.0)),
-    )
-    .visible(move || !value().is_empty())
-    .key(key.to_string())
-    .children((
-        widget(name).key(format!("{key}-label")),
-        widget(text)
-            .prop::<String, fields::text::value>(value)
-            .key(format!("{key}-value")),
-    ))
+    )))
+    .prop::<String, HiddenWhenEmpty<fields::text::value>>(move || facts.with(pick))
+    .key(key)
     .into_any()
 }
 

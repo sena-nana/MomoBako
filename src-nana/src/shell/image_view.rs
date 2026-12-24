@@ -19,13 +19,24 @@ mod zoom;
 
 pub(crate) use full::image_full;
 pub(crate) use input::{MAP, STAGE, SURFACE, arrow_step, note_input};
+pub(super) use neighbors::{Badge, Neighbor, StripView};
 pub(crate) use neighbors::{CELL_GAP_STEP, CELL_WIDTH};
-pub(super) use neighbors::{Neighbor, StripView};
+pub(crate) use zoom::Inset;
 pub(crate) use zoom::{Area, Extent};
 use zoom::{Frame, Zoom};
 
-/// 预览页里适合窗口时，图片四周留多少。全屏时顶到边。
-const PAGE_INSET: f32 = 16.0;
+/// 前后素材在两边露出多宽。
+pub(crate) const PEEK: f32 = 52.0;
+/// 露边最高多高，和占正文高度的多少。
+const PEEK_MAX: f32 = 400.0;
+const PEEK_SHARE: f32 = 0.47;
+/// 预览页的正文四边留多少：两边放得下返回按钮和露出来的前后素材，下面放第几项。图片适合窗口时也照它留，
+/// 全屏时顶到边。
+pub(crate) const PAGE_INSET: Inset = Inset {
+    x: 76.0,
+    top: 36.0,
+    bottom: 64.0,
+};
 /// 全屏时鼠标停这么久，浮条隐去。
 const IDLE_MS: u64 = 2_000;
 
@@ -37,8 +48,8 @@ pub enum ImageViewMessage {
         width: f32,
         height: f32,
     },
-    /// 放前后素材的那一排有多宽。
-    StripSized(f32),
+    /// 预览页正文那一栏有多高，两边露出来的前后素材照它定高。
+    PageSized(f32),
     Enlarge,
     Shrink,
     Fit,
@@ -83,7 +94,7 @@ pub struct ImageViewState {
     zoom: Zoom,
     page_stage: Extent,
     full_stage: Extent,
-    strip_width: f32,
+    page_height: f32,
     /// 缩放是替哪个素材记的。
     path: Option<String>,
     /// 全屏里指针停了多久。
@@ -141,7 +152,7 @@ impl ImageViewState {
     }
 }
 
-/// 舞台和缩放条要画的。
+/// 舞台、百分比和缩放要画的。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct StageLook {
     /// 图片画在舞台的哪一块；舞台还没排版时没有，先铺满舞台按比例放。
@@ -207,7 +218,7 @@ pub(crate) fn natural(model: &ShellViewModel) -> Option<(u32, u32)> {
 fn frame(model: &ShellViewModel) -> Option<Frame> {
     let (width, height) = natural(model)?;
     let full = model.image_view.full;
-    let inset = if full { 0.0 } else { PAGE_INSET };
+    let inset = if full { Inset::default() } else { PAGE_INSET };
     Frame::new(
         [width as f32, height as f32],
         model.image_view.stage(full),
@@ -234,9 +245,9 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ImageViewMessage) {
                 *stage = [width, height];
             }
         }
-        ImageViewMessage::StripSized(width) => {
-            if width > 0.0 {
-                model.image_view.strip_width = width;
+        ImageViewMessage::PageSized(height) => {
+            if height > 0.0 {
+                model.image_view.page_height = height;
             }
         }
         ImageViewMessage::Step(step) => open_neighbor(model, step),

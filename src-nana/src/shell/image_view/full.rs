@@ -283,7 +283,11 @@ fn tools(image: ImageSignals) -> AnyView {
             // 当前那一格的描边在格子外面，四周给它留出来。
             tiers::padding(layout, &Edge::ALL, SpacingStep::Xs);
         }))
-        .visible(move || image.strip.with(|strip| strip.previous || strip.next))
+        .visible(move || {
+            image
+                .strip
+                .with(|strip| strip.previous.is_some() || strip.next.is_some())
+        })
         .children((neighbors(image.strip),)),
     ))
     .key("image-full-tools");

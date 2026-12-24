@@ -333,7 +333,7 @@ fn sort_item(
 }
 
 /// 菜单项打勾，勾和没勾时的空位由框架画。
-struct ItemChecked;
+pub(in crate::shell) struct ItemChecked;
 
 impl FieldWrite<ActionMenuItem, bool> for ItemChecked {
     const FIELD: &'static str = "ActionMenuItem.mark";
