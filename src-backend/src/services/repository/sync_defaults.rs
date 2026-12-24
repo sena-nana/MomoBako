@@ -72,6 +72,9 @@ pub(super) fn metadata_defaults_for_file_system_entries(
 const DEFAULTS_BATCH: usize = 64;
 
 /// 依次合并可用 Parser 的返回值，并丢弃不属于本批次的路径。每批之间可以取消。
+///
+/// 默认值只是锦上添花：某个插件超时、崩溃或答错时记日志，跳过它剩下的批次，文件照样入库，
+/// 下次同步再问它。只有取消会往外抛。
 fn metadata_defaults_for_entries(
     service_root: &Path,
     entries: Vec<MetadataDefaultsBatchEntry>,
@@ -96,13 +99,18 @@ fn metadata_defaults_for_entries(
                 Ok(response) => response,
                 // 没有权限的插件只是不提供默认值，不能挡住同步；原因已由权限检查记进日志。
                 Err(error) if is_permission_denied(&error) => break,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    log_metadata_defaults_error(&plugin_id, &action, &error);
+                    break;
+                }
             };
-            let parsed = serde_json::from_value::<MetadataDefaultsBatchResponse>(response)
-                .map_err(|error| {
+            let parsed = match serde_json::from_value::<MetadataDefaultsBatchResponse>(response) {
+                Ok(parsed) => parsed,
+                Err(error) => {
                     log_metadata_defaults_error(&plugin_id, &action, &error.to_string());
-                    json_error(error)
-                })?;
+                    break;
+                }
+            };
             let mut answers = parsed.defaults_by_path;
             for entry in batch {
                 if let Some(defaults) = answers.remove(&entry.path) {
@@ -140,8 +148,8 @@ fn log_metadata_defaults_error(plugin_id: &str, action: &str, error: &str) {
     let _ = write_log(SystemLogWriteRequest {
         level: "error".to_string(),
         category: "plugin.metadata-defaults".to_string(),
-        action: "invalidResponse".to_string(),
-        message: "Parser 返回的默认元数据格式无效。".to_string(),
+        action: "batchFailed".to_string(),
+        message: "Parser 没有给出默认元数据，这次同步跳过它。".to_string(),
         context: Some(serde_json::json!({
             "pluginId": plugin_id,
             "method": action,

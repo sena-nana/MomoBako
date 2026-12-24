@@ -1,8 +1,7 @@
-//! 图片解码的测试：每种列出的格式都真的解得开，AVIF 的颜色、透明和旋转，透明图的底色。
+//! 图片解码的测试：每种列出的格式都真的解得开，坏图只报错，透明图的底色。
 
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgba, RgbaImage};
 
-use super::avif_layout::{primary_turns, Turn};
 use super::*;
 
 /// 左红右蓝。
@@ -49,7 +48,9 @@ fn every_listed_raster_format_decodes() {
             "{extension}"
         );
     }
-    assert!(is_image_extension("TIFF") && !is_image_extension("heic"));
+    assert!(
+        is_image_extension("TIFF") && !is_image_extension("heic") && !is_image_extension("avif")
+    );
 }
 
 /// 图标里存的是不带透明通道的 PNG 也解得开，几张里取最大的。
@@ -76,69 +77,23 @@ fn an_icon_with_a_plain_png_decodes() {
     assert_eq!(decoded.dimensions(), (64, 64));
 }
 
-/// 奇数宽高、带透明通道的 AVIF：色度按一半存时最后一列一行也有颜色，透明度读得回来。
+/// 截断和写坏的图报错，不会崩。
 #[test]
-fn an_avif_keeps_its_transparency() {
-    let mut image = sample(33, 17).into_rgba8();
-    for (x, _, pixel) in image.enumerate_pixels_mut() {
-        pixel.0[3] = if x < 16 { 255 } else { 0 };
-    }
-    let bytes = encode(&DynamicImage::ImageRgba8(image), ImageFormat::Avif);
-    let decoded = decode_bytes(&bytes).expect("AVIF 能解");
-    assert_eq!(decoded.dimensions(), (33, 17));
-    assert!(decoded.get_pixel(4, 8).0[3] > 240);
-    assert!(decoded.get_pixel(32, 16).0[3] < 15);
-}
-
-/// 截断和写坏的 AVIF 报错，不会崩。
-#[test]
-fn a_damaged_avif_reports_an_error() {
-    let bytes = encode(&sample(32, 32), ImageFormat::Avif);
-    for length in [16, bytes.len() / 2, bytes.len() - 20] {
-        assert!(decode_bytes(&bytes[..length]).is_err(), "截到 {length}");
-    }
-    assert!(!super::avif::is_avif(b"\0\0"));
-}
-
-fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-    let mut bytes = (body.len() as u32 + 8).to_be_bytes().to_vec();
-    bytes.extend(kind);
-    bytes.extend(body);
-    bytes
-}
-
-/// 旋转和镜像按主图用到的顺序交回，别的图用的不算；结构写坏时不越界。
-#[test]
-fn turns_follow_the_primary_item() {
-    let ipco = [
-        boxed(b"ispe", &[0; 12]),
-        boxed(b"irot", &[3]),
-        boxed(b"imir", &[1]),
-        boxed(b"irot", &[2]),
-    ]
-    .concat();
-    // 两项：1 号用第 4 个属性，7 号（主图）依次用第 1、3、2 个，最高位是「必须支持」。
-    let ipma = [
-        &[0, 0, 0, 0][..],
-        &2_u32.to_be_bytes(),
-        &[0, 1, 1, 0x84],
-        &[0, 7, 3, 1, 0x83, 0x82],
-    ]
-    .concat();
-    let iprp = [boxed(b"ipco", &ipco), boxed(b"ipma", &ipma)].concat();
-    let meta = [
-        vec![0; 4],
-        boxed(b"pitm", &[0, 0, 0, 0, 0, 7]),
-        boxed(b"iprp", &iprp),
-    ]
-    .concat();
-    let file = [boxed(b"ftyp", b"avif\0\0\0\0"), boxed(b"meta", &meta)].concat();
-    assert_eq!(
-        primary_turns(&file),
-        Some(vec![Turn::FlipHorizontal, Turn::Rotate(3)])
-    );
-    for length in 0..file.len() {
-        let _ = primary_turns(&file[..length]);
+fn damaged_pictures_report_an_error() {
+    for extension in IMAGE_EXTENSIONS.iter().filter(|name| **name != "svg") {
+        let format = ImageFormat::from_extension(extension).expect("认得的扩展名");
+        let image = DynamicImage::ImageRgb8(sample(32, 32).into_rgb8());
+        let image = match format {
+            ImageFormat::Ico => sample(32, 32),
+            _ => image,
+        };
+        let bytes = encode(&image, format);
+        assert!(decode_bytes(&bytes[..20]).is_err(), "{extension}");
+        for at in 0..bytes.len().min(400) {
+            let mut damaged = bytes.clone();
+            damaged[at] ^= 0xFF;
+            let _ = decode_bytes(&damaged);
+        }
     }
 }
 

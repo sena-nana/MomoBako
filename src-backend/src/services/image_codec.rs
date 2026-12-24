@@ -1,6 +1,6 @@
 //! 图片解码：缩略图、主色和预览共用这一处，能解的格式也只在这里列。
 //!
-//! 位图交给 `image`；AVIF 它只能写不能读，在 [`avif`] 里接 rav1d；SVG 的画法由宿主启动时用
+//! 位图交给 `image`；SVG 的画法由宿主启动时用
 //! [`set_svg_rasterizer`] 交进来（桌面端用界面同一份 resvg 和字体）。格式一律按内容认，扩展名不对也能解。
 
 use std::fs::File;
@@ -11,19 +11,17 @@ use std::sync::OnceLock;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader};
 
-mod avif;
-mod avif_layout;
 #[cfg(test)]
 mod tests;
 
-/// 能解码的图片扩展名（小写）。识别得出但解不开的（HEIC、相机 RAW）不列。
+/// 能解码的图片扩展名（小写）。识别得出但解不开的（HEIC、AVIF、相机 RAW）不列。
 pub const IMAGE_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "ico", "svg",
+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "ico", "svg",
 ];
 
 /// 认格式要看的开头字节数。SVG 前面可以有声明、注释和 DOCTYPE，所以看得长一点。
 const HEAD: usize = 4096;
-/// 整个读进内存再解的格式（AVIF、ICO、SVG）最多这么大。
+/// 整个读进内存再解的格式（ICO、SVG）最多这么大。
 const MAX_WHOLE_FILE: u64 = 256 * 1024 * 1024;
 /// 透明图的底色：内容偏深时垫浅色，偏浅时垫深色，在深浅两种主题下都看得见。
 const LIGHT_BACKDROP: u8 = 0xF4;
@@ -58,9 +56,6 @@ pub fn looks_like_svg(bytes: &[u8]) -> bool {
 /// 解码内存里的位图并摆正。不含 SVG：它没有固定的像素尺寸，由调用方决定画多大。
 pub fn decode_bytes(bytes: &[u8]) -> Result<DynamicImage, String> {
     guarded(|| {
-        if avif::is_avif(bytes) {
-            return avif::decode(bytes);
-        }
         let bytes = icon_png(bytes).unwrap_or(bytes);
         decode_raster(ImageReader::new(std::io::Cursor::new(bytes)))
             .map_err(|error| error.to_string())
@@ -94,8 +89,9 @@ fn icon_png(bytes: &[u8]) -> Option<&[u8]> {
     data.starts_with(b"\x89PNG").then_some(data)
 }
 
-/// 解码库遇到写坏的文件可能直接 panic（`avif-parse` 对截断的文件就是），当成解不开：同步会逐张取主色，
-/// 不能让一张坏图中断整次同步。
+/// 解码库遇到写坏的文件可能直接 panic，当成解不开：同步会逐张取主色，不能让一张坏图中断整次同步。
+///
+/// 只接得住 Rust 接口里的 panic。隔着 C 接口的解码库（例如 rav1d）panic 会直接结束进程，不能接在这里。
 fn guarded(decode: impl FnOnce() -> Result<DynamicImage, String>) -> Result<DynamicImage, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode))
         .unwrap_or_else(|_| Err("图片内容异常，解码中断".to_string()))
@@ -112,7 +108,7 @@ fn open_and_decode(path: &Path, svg_edge: u32) -> Result<DynamicImage, String> {
     let mut reader = BufReader::with_capacity(HEAD, file);
     let head = reader.fill_buf().map_err(|error| error.to_string())?;
     let svg = looks_like_svg(head);
-    if !svg && !avif::is_avif(head) && !head.starts_with(&[0, 0, 1, 0]) {
+    if !svg && !head.starts_with(&[0, 0, 1, 0]) {
         return decode_raster(ImageReader::new(reader)).map_err(|error| error.to_string());
     }
     if size > MAX_WHOLE_FILE {

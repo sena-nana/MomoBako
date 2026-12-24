@@ -8,15 +8,17 @@ use std::path::Path;
 
 use exif::{Exif, In, Rational, Reader, Tag, Value as ExifValue};
 use momobako_mutsuki_plugin_sdk::{
-    candidates::{candidates_batch, defaults_batch, put_number, put_text, DEFAULTS_BATCH},
+    candidates::{candidates_batch, defaults_batch, put_number, put_text},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
 };
 use serde_json::{Map, Value};
 
 /// 候选的来源名。同一来源再读一次会换掉上一次的候选。
 const SOURCE: &str = "图片信息";
-/// 读 TIFF 的标签要把文件整个读进内存，再大的只报尺寸。
-const MAX_TIFF_BYTES: u64 = 256 * 1024 * 1024;
+/// 除了 JPEG，找标签可能要读完整个文件（TIFF 还要整个放进内存），再大的只报尺寸。
+const MAX_TAGGED_BYTES: u64 = 256 * 1024 * 1024;
+/// 同步时一次交来几十个文件，要在单次调用的时限里读完，上限低得多。想要大文件的标签可以手动「读取」。
+const MAX_SYNC_BYTES: u64 = 16 * 1024 * 1024;
 /// 同步时读的扩展名。相机 RAW 按 TIFF 读到的是内嵌小图的尺寸，不读。
 const EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "webp", "gif", "bmp", "ico", "tif", "tiff", "heic", "heif", "avif",
@@ -35,24 +37,27 @@ export_mutsuki_momobako_plugin!(
 
 fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
     let location = request.runtime.plugin_config.get(READ_LOCATION) == Some(&Value::Bool(true));
-    if request.method == DEFAULTS_BATCH {
-        // 有宽度就是读过了：每次同步都会把全部图片再交来一遍。
-        return defaults_batch(
+    match request.method.as_str() {
+        // 有方向就是读过了：每次同步都会把全部图片再交来一遍。不看宽度，从 Eagle 导入的图带着宽高，
+        // 但没有拍摄信息，还得读。
+        "metadata.defaults.batch" => defaults_batch(
             request,
             |entry| {
                 EXTENSIONS.contains(&entry.extension.to_lowercase().as_str())
-                    && !entry.metadata.contains_key("width")
+                    && !entry.metadata.contains_key("orientation")
             },
-            |path| read_fields(path, location),
-        );
+            |path| read_fields(path, location, MAX_SYNC_BYTES),
+        ),
+        _ => candidates_batch(request, SOURCE, |path| {
+            read_fields(path, location, MAX_TAGGED_BYTES)
+        }),
     }
-    candidates_batch(request, SOURCE, |path| read_fields(path, location))
 }
 
 /// 读一张图的尺寸和 EXIF。没有 EXIF 很常见，只交回尺寸。
-fn read_fields(path: &Path, location: bool) -> Result<Map<String, Value>, String> {
+fn read_fields(path: &Path, location: bool, limit: u64) -> Result<Map<String, Value>, String> {
     let size = imagesize::size(path).map_err(|error| format!("不是能识别的图片文件（{error}）"))?;
-    let exif = read_exif(path);
+    let exif = read_exif(path, limit);
     let (mut width, mut height) = (size.width as u64, size.height as u64);
     if exif.as_ref().is_some_and(|exif| turned(path, exif)) {
         (width, height) = (height, width);
@@ -74,16 +79,17 @@ fn read_fields(path: &Path, location: bool) -> Result<Map<String, Value>, String
     Ok(fields)
 }
 
-fn read_exif(path: &Path) -> Option<Exif> {
+fn read_exif(path: &Path, limit: u64) -> Option<Exif> {
     let file = File::open(path)
         .map_err(|error| eprintln!("image parser cannot open file for EXIF: {error}"))
         .ok()?;
     let size = file.metadata().map_or(0, |file| file.len());
     let mut file = BufReader::new(file);
     let head = file.fill_buf().unwrap_or_default();
-    let tiff = head.starts_with(b"II*\0") || head.starts_with(b"MM\0*");
-    if tiff && size > MAX_TIFF_BYTES {
-        eprintln!("image parser skips the tags of a {size} byte TIFF");
+    // JPEG 的标签在最前面，不受文件大小影响。
+    let jpeg = head.starts_with(&[0xFF, 0xD8]);
+    if !jpeg && size > limit {
+        eprintln!("image parser skips the tags of a {size} byte file");
         return None;
     }
     // 有一处写坏时，其他标签照样读。
@@ -207,6 +213,7 @@ mod tests {
     use super::*;
     use exif::{experimental::Writer, Field};
     use momobako_mutsuki_plugin_sdk::candidates::batch_request;
+    use momobako_mutsuki_plugin_sdk::candidates::DEFAULTS_BATCH;
     use std::io::Cursor;
 
     /// 只有文件头的 300×200 JPEG，带一段 EXIF。
@@ -292,8 +299,8 @@ mod tests {
         let mut request = batch_request(std::iter::empty());
         request.method = DEFAULTS_BATCH.into();
         request.payload = serde_json::json!({ "entries": [
-            { "path": "新.JPG", "absolutePath": path, "extension": "JPG" },
-            { "path": "旧.jpg", "absolutePath": path, "extension": "jpg", "metadata": { "width": 1 } },
+            { "path": "新.JPG", "absolutePath": path, "extension": "JPG", "metadata": { "width": 1 } },
+            { "path": "旧.jpg", "absolutePath": path, "extension": "jpg", "metadata": { "orientation": "横向" } },
             { "path": "片.mkv", "absolutePath": path, "extension": "mkv" },
         ] });
         let answer = handle_call(request);
@@ -327,7 +334,7 @@ mod tests {
         bytes[next..next + 4].copy_from_slice(&0xFFFF_FFF0_u32.to_be_bytes());
         let path = std::env::temp_dir().join(format!("momobako-exif-{}.jpg", std::process::id()));
         std::fs::write(&path, bytes).expect("photo");
-        let fields = read_fields(&path, false);
+        let fields = read_fields(&path, false, MAX_TAGGED_BYTES);
         let _ = std::fs::remove_file(&path);
         let fields = fields.expect("fields");
         assert_eq!(fields["orientation"], "纵向");

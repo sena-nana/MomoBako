@@ -54,10 +54,33 @@ fn a_denied_default_provider_does_not_block_sync() {
         &state,
         &["readRepository", "readMetadata", "writeCandidates"],
     );
-    assert!(
-        defaults().is_err(),
-        "声明了权限的插件照常调用，它的错误不能吞掉"
+    assert_eq!(
+        defaults(),
+        Ok(BTreeMap::new()),
+        "调用失败的插件只是没有默认值"
     );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// 解析器一调用就失败时，同步照样完成，文件照样入库。
+#[test]
+fn a_failing_parser_does_not_keep_files_out() {
+    let (state, root, repo_root, _) = create_test_state("failing-defaults");
+    fs::write(repo_root.join("clip.mkv"), "clip").unwrap();
+    let repo_id = create_repository_without_initial_sync(&state, &repo_root);
+    install_parser(
+        &state,
+        &["readRepository", "readMetadata", "writeCandidates"],
+    );
+    state
+        .sync_repository(SyncRequest {
+            repo_id: repo_id.clone(),
+        })
+        .expect("同步不受影响");
+    let asset = asset_id_for_path(&repo_id, "clip.mkv");
+    state
+        .load_asset_detail(&repo_id, &asset)
+        .expect("文件已经入库");
     let _ = fs::remove_dir_all(root);
 }
 

@@ -1,4 +1,5 @@
 //! 混放验收：图片、音频、视频和番剧放在同一个文件夹里，按 `docs/product.md` 的六条标准走一遍图片。
+//! 第六条（进度）只管要连续看、听、读的类型，图片不适用。
 //!
 //! 用真的插件包、插件宿主、同步、缩略图和预览解码，不用替身，所以要先打好插件包：
 //!
@@ -19,7 +20,8 @@ use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, Rgba, Rg
 use crate::backend::services::mutsuki_runner::{RepositoryCreate, RepositorySync};
 use crate::backend::services::repository::{
     EntryScope, FacetFilter, FacetRequest, FileBrowserEntry, FileBrowserRequest, FileReadRequest,
-    GroupRequest, RepositoryMutationRequest, SmartFolderFilter, SyncRequest, ThumbnailRequest,
+    GroupRequest, MetadataUpdateRequest, RepositoryMutationRequest, SmartFolderFilter, SyncRequest,
+    ThumbnailRequest,
 };
 use crate::services::NativeServices;
 
@@ -62,9 +64,7 @@ fn write_samples(root: &Path) {
             Rgba([40, 40, 220, 255])
         }
     }));
-    for name in [
-        "a.png", "b.webp", "c.gif", "d.bmp", "e.tif", "f.avif", "g.ico",
-    ] {
+    for name in ["a.png", "b.webp", "c.gif", "d.bmp", "e.tif", "g.ico"] {
         let format = ImageFormat::from_path(name).expect("认得的扩展名");
         picture
             .save_with_format(root.join(name), format)
@@ -168,7 +168,6 @@ fn pictures_meet_the_six_criteria_beside_other_kinds() {
         "c.gif",
         "d.bmp",
         "e.tif",
-        "f.avif",
         "g.ico",
         "照片.jpg",
         "图标.svg",
@@ -218,6 +217,21 @@ fn pictures_meet_the_six_criteria_beside_other_kinds() {
                 fs::copy(from, Path::new(&dir).join(format!("{path}.jpg"))).expect("留下缩略图");
             }
         }
+        // 照片存的是左红右蓝、方向 6，摆正后是上红下蓝。
+        if path == "照片.jpg" && extra.is_none() {
+            let shown = preview.as_ref().expect("预览");
+            assert_eq!((shown.width, shown.height), (80, 120));
+            let at = |y: u32| (y * 80 + 40) as usize * 4;
+            let small = image::open(thumbnail.as_ref().expect("缩略图")).expect("缩略图能读");
+            assert!(small.height() > small.width());
+            let small = small.to_rgb8();
+            for (y, reddish) in [(20, true), (100, false)] {
+                let below = small.height() * y / 120;
+                let dot = small.get_pixel(small.width() / 2, below).0;
+                assert_eq!(shown.rgba[at(y)] > shown.rgba[at(y) + 2], reddish);
+                assert_eq!(dot[0] > dot[2], reddish);
+            }
+        }
         if pictures.contains(&path.as_str()) {
             assert!(thumbnail.is_some(), "{path} 没有缩略图");
             assert!(preview.is_ok(), "{path} 不能预览：{:?}", preview.err());
@@ -233,7 +247,9 @@ fn pictures_meet_the_six_criteria_beside_other_kinds() {
     assert!(!listed["坏图.png"].metadata.contains_key("width"));
     for path in pictures.iter().filter(|path| !path.ends_with(".svg")) {
         assert!(listed[*path].metadata.contains_key("width"), "{path}");
-        assert!(listed[*path].metadata.contains_key("color"), "{path}");
+    }
+    for path in pictures {
+        assert!(listed[path].metadata.contains_key("color"), "{path}");
     }
 
     let batch = entries(&services, &repo_id, "一批");
@@ -244,12 +260,22 @@ fn pictures_meet_the_six_criteria_beside_other_kinds() {
             .all(|entry| entry.metadata.contains_key("width"))
     );
 
-    // 4 视图和筛选：只看图片时按拍摄月份分组，相机是筛选项，选了以后只剩那一张。
-    let scope = |cameras: Option<&str>| EntryScope {
+    // 4 视图和筛选：用 `library-image` 清单里声明的那些，每个分组视图都分得出组、每个筛选项都有取值。
+    let manifest = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../External/Plugins/library-image/manifest.json"
+    );
+    let manifest = fs::read(manifest).expect("图片库清单");
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("清单格式");
+    let declared = &manifest["contributes"]["libraryKind"];
+    let names = |list: &serde_json::Value| -> Vec<String> {
+        serde_json::from_value(list.clone()).unwrap_or_default()
+    };
+    let scope = |camera: Option<&str>| EntryScope {
         repo_id: repo_id.clone(),
         filter: SmartFolderFilter {
             asset_kinds: Some(vec!["image".into()]),
-            facet_filters: cameras.map(|camera| {
+            facet_filters: camera.map(|camera| {
                 vec![FacetFilter {
                     key: "camera".into(),
                     values: vec![camera.into()],
@@ -259,48 +285,73 @@ fn pictures_meet_the_six_criteria_beside_other_kinds() {
         },
         extensions: None,
     };
-    let months = services
-        .repository_query
-        .load_groups(GroupRequest {
-            scope: scope(None),
-            group_by: vec!["shotAt:month".into()],
-            ..Default::default()
-        })
-        .expect("时间线");
-    assert!(
-        months
-            .groups
-            .iter()
-            .any(|month| month.label.contains("2026"))
-    );
-    let facets = |cameras| {
-        services
+    let mut grouped = 0;
+    for view in declared["views"].as_array().expect("声明的视图") {
+        let group_by = names(&view["groupBy"]);
+        if group_by.is_empty() {
+            continue;
+        }
+        let groups = services
             .repository_query
-            .load_facets(FacetRequest {
-                scope: scope(cameras),
-                fields: vec!["camera".into(), "shotAt:year".into()],
-                limit: None,
+            .load_groups(GroupRequest {
+                scope: scope(None),
+                group_by: group_by.clone(),
+                ..Default::default()
             })
-            .expect("筛选项")
+            .expect("分组视图");
+        assert!(!groups.groups.is_empty(), "{group_by:?} 没有组");
+        grouped += 1;
+    }
+    assert!(grouped >= 2, "时间线和相机");
+    let facets = |fields: Vec<String>, camera| {
+        let request = FacetRequest {
+            scope: scope(camera),
+            fields,
+            limit: None,
+        };
+        let found = services.repository_query.load_facets(request);
+        found.expect("筛选项")
     };
-    assert!(facets(None).total >= pictures.len());
-    assert!(
-        facets(None)
-            .facets
-            .iter()
-            .all(|facet| !facet.values.is_empty())
-    );
-    assert!(facets(Some("SONY ILCE-7M4")).total >= 1 && facets(Some("没有的相机")).total == 0);
+    // 样图没有写镜头和许可，这两项没有取值。
+    let fields: Vec<_> = names(&declared["facets"])
+        .into_iter()
+        .filter(|field| !["lens", "license"].contains(&field.as_str()))
+        .collect();
+    assert_eq!(fields.len(), 3, "{fields:?}");
+    let all = facets(fields.clone(), None);
+    assert!(all.total >= pictures.len());
+    for (facet, field) in all.facets.iter().zip(&fields) {
+        assert!(!facet.values.is_empty(), "{field} 没有取值");
+    }
+    if extra.is_none() {
+        assert_eq!(facets(fields, Some("SONY ILCE-7M4")).total, 1);
+    }
 
     // 用户改过的值，再同步也不动。
-    let before = entries(&services, &repo_id, "")["a.png"].metadata.clone();
+    let asset_id = listed["照片.jpg"].asset_id.clone().expect("素材编号");
+    let detail = services
+        .repository_query
+        .get_asset_detail(repo_id.clone(), asset_id.clone())
+        .expect("详情");
+    services
+        .repository_query
+        .update_asset_metadata(MetadataUpdateRequest {
+            repo_id: repo_id.clone(),
+            asset_id,
+            expected_version: detail.summary.version,
+            metadata: BTreeMap::from([("camera".into(), "我的相机".into())]),
+            source: None,
+        })
+        .expect("改相机");
     services
         .tasks
         .run::<RepositorySync>(SyncRequest {
             repo_id: repo_id.clone(),
         })
         .expect("再同步");
-    assert_eq!(entries(&services, &repo_id, "")["a.png"].metadata, before);
+    let kept = &entries(&services, &repo_id, "")["照片.jpg"].metadata;
+    assert_eq!(kept["camera"], "我的相机");
+    assert_eq!(kept["shotAt"], "2026/05/01 10:20:30");
 
     drop(services);
     let _ = fs::remove_dir_all(root);
