@@ -81,12 +81,12 @@ impl MiniView {
     }
 }
 
-/// 播放控制已经在屏幕上：预览页底下的播放条、作品页里正在放的那一轨，或者播放集页的播放条。看图时没有，
-/// 音频页放的是别的一轨时也没有。
+/// 播放控制已经在屏幕上：预览页底下的播放条、作品页里正在放的那一轨、视频页的画面，或者播放集页的
+/// 播放条。看图时没有，这一页放的不是播放器里那一项时也没有。
 fn full_bar_visible(model: &ShellViewModel) -> bool {
     super::super::files_view::preview_bar_on_screen(model)
         || super::super::files_view::preview_on_screen(model)
-            && super::super::work_page::holds_player(model)
+            && super::super::page_track::holds_player(model)
         || RouteKey::of(model) == RouteKey::Playlists && model.player.listed.is_some()
 }
 

@@ -509,11 +509,7 @@ fn scene() -> crate::shell::ShellViewModel {
         .find(|(name, _)| *name == "files-multi-select")
         .expect("没有 files-multi-select")
         .1;
-    // 完整的播放条在预览页，有正在播放的条目才放。
-    model.reduce(crate::shell::ShellMessage::SelectFile {
-        path: "notes/page.pdf".into(),
-        asset_id: None,
-    });
+    crate::shell::preview_fixture::with_full_bar(&mut model);
     model.player.current_id = Some("gone".into());
     model
 }

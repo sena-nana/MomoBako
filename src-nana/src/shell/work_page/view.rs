@@ -19,6 +19,7 @@ use crate::shell::inspect_library::{self, FactsView};
 use crate::shell::inspect_lyrics::{LyricLine, active_index};
 use crate::shell::inspect_metadata_view::{self, MetadataSignals};
 use crate::shell::inspect_view::{HeadView, lyric_column};
+use crate::shell::page_track::PageTrack;
 use crate::shell::player_view::bar::BarSignals;
 use crate::shell::plugin_ui::{PluginBlock, plugin_block_list};
 use crate::shell::row_sync::sync_rows;
@@ -50,6 +51,7 @@ pub(in crate::shell) const SCROLL: &str = "work-scroll-";
 #[derive(Clone, Copy)]
 pub(in crate::shell) struct WorkSignals {
     pub(super) view: Signal<WorkView>,
+    pub(super) track: Signal<PageTrack>,
     pub(super) group: Signal<Option<GroupHead>>,
     pub(super) rows: Store<Vec<GroupRow>>,
     pub(super) peaks: Signal<Option<Arc<[u8]>>>,
@@ -62,6 +64,7 @@ impl WorkSignals {
         let (group, rows) = group_list::track_list(model);
         Self {
             view: signal(WorkView::project(model)),
+            track: signal(PageTrack::project(model)),
             group: signal(group),
             rows: store(rows),
             peaks: signal(model.waveform.current()),
@@ -74,6 +77,7 @@ impl WorkSignals {
     pub(in crate::shell) fn write(&self, model: &ShellViewModel) {
         let (group, rows) = group_list::track_list(model);
         self.view.try_set_if_changed(WorkView::project(model));
+        self.track.try_set_if_changed(PageTrack::project(model));
         self.group.try_set_if_changed(group);
         sync_rows(self.rows, tracks::row_id, rows);
         self.peaks.try_set_if_changed(model.waveform.current());
@@ -126,8 +130,8 @@ pub(in crate::shell) fn page(
     scope: &str,
 ) -> AnyView {
     let sung = computed(move || signals.lyrics.with(|lines| !lines.is_empty()));
-    let view = signals.view;
-    let live = computed(move || view.with(|view| view.live));
+    let track = signals.track;
+    let live = computed(move || track.with(|track| track.live));
     let words = lyric_column(signals.lyrics, signals.active, live);
     let head = head::work_head(signals, parts, spread);
     let list = tracks::track_list(signals, parts);

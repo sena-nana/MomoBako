@@ -104,6 +104,8 @@
 
 ### 播放条
 
+播放条在播放集页，和插件自己画的音视频预览页底下。音频和视频自带播放控制的页面共用 `page_track.rs`；文本、PDF、压缩包这些没有东西可放，不放播放条。
+
 `BarSignals`（`player_view/bar.rs`）是一份投影 `BarProps`、一个窄窗口标记和当前队列的 `Store`，文件路由和播放集路由各持一份，同步时 `write`：
 
 - 播放进度每帧都变，不进 `BarProps`，走热信号 `HotSignals::position`；队列条目只在弹层开着时投影；
@@ -116,10 +118,20 @@
 
 - `WorkSignals` 一份投影（开头、曲目、歌词、波形），`MainKey::work` 只在排法（`Spread`，按窗口宽）或作品变了时重建；滚动区的键按组取，换一轨不重建，焦点和滚动都留着；
 - 曲目借同组列表的行（`group_list::track_list`），当前那一轨展开以后里面读播放条的 `BarProps` 和热信号 `position`，不另存播放状态；
-- 播放器停在别的条目上时按播放发 `InspectMessage::ReplayMedia`，换一个代次重新装；播放器自己换轨时 `work_page::settle` 让页面跟过去；光标在备注或链接里、改动没存好、开着菜单或对话框、文件变更进行中，或者这一页不在屏幕上时先不跟，过后再跟；
+- 播放器停在别的条目上时按播放发 `InspectMessage::ReplayMedia`，换一个代次重新装；播放器自己换轨时 `page_track::settle` 让页面跟过去；光标在备注或链接里、改动没存好、开着菜单或对话框、文件变更进行中，或者这一页不在屏幕上时先不跟，过后再跟；
 - 打开预览只选正在看的那一个文件，不带上同组的（`FilesState::previewing_alone`），菜单里的删除和改名只管它；回到列表再补齐整组。改名以后 `yield_files::settled` 把预览和播放队列一起换到新路径；
 - 波形（`waveform.rs`、`dispatch/waveform.rs`）在后台读一遍文件，每 100 毫秒留一个峰值再并成 200 格，记住最近 64 个文件；换轨就取消没读完的，读不出来时画一条进度线；
 - 歌词列在 `inspect_view/lyrics.rs`，画完一帧以后 `follow_active_lyric` 把唱到的一句滚到正中。
+
+### 视频页
+
+预览的是视频、又没有插件自己画预览时，预览页整页是 `watch_page.rs`：
+
+- `WatchSignals` 一份投影（画面上的控制、名字、选集、右栏），滚动区的键和作品页一样按组取，换一集不重建，`view_requests.rs` 把页面滚回顶上看画面；
+- `stage::layers` 是画面、点击层、说明和控制，页面和全屏（`watch_page/full.rs`，浮层 `OverlayKey::ImageFull`）共用。控制隐去只改不透明度，按钮和焦点都留着；停了多久记在 `image_view.rs`，视频在放（`watch_page::rolling`）时才计时；
+- 画面上的点按和双击在 `image_view/input.rs` 按 `watch_page::SURFACE` 认，和播放钮走同一个 `page_track::toggle_now`；
+- 选集借同组列表的行（`group_list::episode_list`），缩略图是成员合同里的 `thumbnailPath`，不要求文件在当前列表里。没有图的经 `FilesState::want_thumbnails` 排生成，好了由 `note_thumbnail` 写回那一行；要解码的图从 `watch_page::pictures` 交给搜索封面那条路；
+- 右栏的字段：自带插件只写字段的信息块由宿主排行（`PluginUis::plain_fields`），第三方插件的信息块照画；候选来自 `completion/inline.rs`，点一下发 `CompletionMessage::ApplyField`，只写这一个字段。
 
 ### 测试
 

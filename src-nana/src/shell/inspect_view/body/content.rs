@@ -251,6 +251,12 @@ pub(in crate::shell) fn picture(
     }))
 }
 
+/// 视频页的画面：播放器的这一帧，或者离屏时解出的第一帧。还在读取或者放不了时没有，由页面自己写原因。
+pub(in crate::shell) fn video_picture(content: &PreviewContent) -> Option<AnyView> {
+    matches!(content.body, Body::Video { .. } | Body::VideoPixels { .. })
+        .then(|| content_view(content))
+}
+
 /// 预览框里的内容。
 pub(in super::super) fn content_view(content: &PreviewContent) -> AnyView {
     let scope = &content.scope;

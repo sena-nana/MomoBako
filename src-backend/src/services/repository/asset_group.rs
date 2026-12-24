@@ -208,6 +208,8 @@ impl GroupAsset {
             duration_ms: duration_ms
                 .or_else(|| progress.as_ref().and_then(|progress| progress.duration_ms)),
             progress,
+            // 由 `query::list_group_members` 补上。
+            thumbnail_path: None,
             asset_id: self.asset_id,
             path: self.path,
             extension: self.extension,

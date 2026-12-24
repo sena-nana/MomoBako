@@ -64,7 +64,7 @@ impl Painter for MapShade {
 }
 
 /// 当前那一格外面隔 2px 描一圈强调色；别的只在键盘焦点时描。
-pub(super) struct CurrentRing {
+pub(in crate::shell) struct CurrentRing {
     pub current: bool,
 }
 

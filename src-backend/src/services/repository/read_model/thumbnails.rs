@@ -524,3 +524,39 @@ pub(in super::super) fn normalize_thumbnail_path(
     }
     Ok(Some(target_path.to_string_lossy().to_string()))
 }
+
+/// 这些文件现在用的缩略图和是不是自定义的，按文件路径取：自定义的优先，路径都换成现在有效的绝对路径。
+/// 没有缩略图的文件不在结果里。
+pub(in super::super) fn file_thumbnails(
+    state: &RepositoryState,
+    repo: &RepositoryRecord,
+    connection: &Connection,
+    paths: &[String],
+) -> Result<BTreeMap<String, (String, bool)>, String> {
+    let repo_id = &repo.summary.repo_id;
+    let thumbnail_root = state.repository_thumbnail_root(repo)?;
+    let keys = paths
+        .iter()
+        .map(|path| (path.clone(), "file".to_string()))
+        .collect::<Vec<_>>();
+    let assets = normalize_asset_thumbnail_map(
+        connection,
+        repo,
+        &thumbnail_root,
+        load_asset_path_map_for_paths(connection, repo_id, paths).map_err(db_error)?,
+    )?;
+    let custom = normalize_entry_thumbnail_map(
+        connection,
+        repo,
+        &thumbnail_root,
+        load_entry_thumbnail_map_for_paths(connection, repo_id, &keys).map_err(db_error)?,
+    )?;
+    let mut found = assets
+        .into_iter()
+        .filter_map(|(path, record)| Some((path, (record.thumbnail_path?, false))))
+        .collect::<BTreeMap<_, _>>();
+    for ((path, _), record) in custom {
+        found.insert(path, (record.path, record.custom));
+    }
+    Ok(found)
+}

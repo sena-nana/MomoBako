@@ -233,6 +233,7 @@ fn load_item(
         stamp: item_stamp(bundle, item, handlers),
         plugin_id: bundle.plugin_id.clone(),
         plugin_name: bundle.plugin_name.clone(),
+        official: bundle.official,
         id: item.id.clone(),
         label: item.label.clone(),
         aspect: item.aspect_ratio(),

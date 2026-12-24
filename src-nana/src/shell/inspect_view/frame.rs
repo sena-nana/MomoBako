@@ -26,8 +26,10 @@ use super::super::hot::HotSignals;
 use super::super::image_view::{ImageViewMessage, PAGE_INSET, image_message};
 use super::super::inspect_library::{self, FactsView};
 use super::super::inspect_metadata_view::{self, MetadataSignals};
+use super::super::page_track;
 use super::super::player_view::bar::BarSignals;
 use super::super::plugin_ui::{PluginBlock, SurfaceView, UiPlace, plugin_block_list};
+use super::super::watch_page::{self, WatchSignals};
 use super::super::work_page::{self, PageParts, Spread, WorkSignals};
 use super::body::{self, PreviewSnapshot};
 use super::image_stage::{ImageSignals, page_position, peeks};
@@ -39,11 +41,11 @@ mod head;
 mod swatches;
 
 pub(crate) use facts::*;
-pub(in crate::shell) use head::preview_name;
 #[cfg(test)]
 pub(crate) use head::preview_open_target;
 use head::{CORNER_Y, actions, back, head_view, titles};
 pub(in crate::shell) use head::{HeadView, file_actions};
+pub(in crate::shell) use head::{preview_folder, preview_name};
 use swatches::displayed_palette;
 pub(in crate::shell) use swatches::swatch_strip;
 
@@ -62,6 +64,8 @@ struct MainKey {
     stacked: bool,
     /// 预览的是音频时整页是一部作品，这里是它的排法。
     work: Option<Spread>,
+    /// 预览的是视频：画面、选集和右边一栏。
+    watch: bool,
     scope: String,
 }
 
@@ -82,6 +86,7 @@ pub(crate) struct PreviewSignals {
     media: Signal<Option<f32>>,
     facts: Signal<FactsView>,
     work: WorkSignals,
+    watch: WatchSignals,
 }
 
 impl PreviewSignals {
@@ -99,6 +104,7 @@ impl PreviewSignals {
             media: signal(group_list::media_height(model)),
             facts: signal(FactsView::project(model)),
             work: WorkSignals::new(model),
+            watch: WatchSignals::new(model),
         }
     }
 
@@ -123,21 +129,26 @@ impl PreviewSignals {
             .try_set_if_changed(group_list::media_height(model));
         self.facts.try_set_if_changed(FactsView::project(model));
         self.work.write(model);
+        self.watch.write(model);
     }
 }
 
 fn main_key(model: &ShellViewModel) -> MainKey {
     let previewing = super::super::files_view::previewing(model);
     let work = work_page::shown(model).then(|| Spread::of(model.viewport_width));
-    let scope = match work {
-        Some(_) => work_page::scope(model),
-        None if previewing => body::scope(model),
-        None => String::new(),
+    let watch = watch_page::shown(model);
+    let scope = if work.is_some() || watch {
+        page_track::scope(model)
+    } else if previewing {
+        body::scope(model)
+    } else {
+        String::new()
     };
     MainKey {
         previewing,
         stacked: model.viewport_width <= STACK_BREAKPOINT,
         work,
+        watch,
         scope,
     }
 }
@@ -154,7 +165,14 @@ pub(super) fn preview_page(
     })
     .css(fill_container());
     widget(Stack::column(0.0).style(page_style()))
-        .children((main, bar, back(signals.head)))
+        .children((
+            main,
+            bar,
+            // 视频页的返回在画面上。
+            widget(Stack::column(0.0))
+                .visible(move || signals.main.with(|key| !key.watch))
+                .children((back(signals.head),)),
+        ))
         .key("inspect-preview-page")
         .into_any()
 }
@@ -182,7 +200,7 @@ fn main(
     if !key.previewing {
         return ().into_any();
     }
-    if let Some(spread) = key.work {
+    if key.watch || key.work.is_some() {
         let parts = PageParts {
             head: signals.head,
             blocks: signals.blocks,
@@ -191,7 +209,16 @@ fn main(
             bar,
             hot,
         };
-        return work_page::page(signals.work, parts, spread, &key.scope);
+        return match key.work {
+            Some(spread) => work_page::page(signals.work, parts, spread, &key.scope),
+            None => watch_page::page(
+                signals.watch,
+                signals.content,
+                parts,
+                key.stacked,
+                &key.scope,
+            ),
+        };
     }
     let stacked = key.stacked;
     let frame = if stacked {

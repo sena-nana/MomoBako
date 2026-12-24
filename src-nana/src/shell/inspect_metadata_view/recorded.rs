@@ -107,33 +107,48 @@ pub(in crate::shell) fn viewed_blocks(model: &ShellViewModel) -> Vec<PluginBlock
         return Vec::new();
     };
     let entry = FileBrowserEntry {
+        modified_at: Some(inspect.facts.modified_at.clone()),
+        thumbnail_path: inspect.facts.thumbnail_path.clone(),
+        metadata: card_entry_metadata(model, None),
+        asset_kind: inspect.current_asset_kind().map(str::to_string),
+        ..unlisted_entry(path, &inspect.facts.extension, asset_id)
+    };
+    plugin_blocks_for(model, &FileRow::from_entry(&entry))
+}
+
+/// 不在当前列表里的一个文件，只知道路径、扩展名和素材编号。
+pub(in crate::shell) fn unlisted_entry(
+    path: &str,
+    extension: &str,
+    asset_id: &str,
+) -> FileBrowserEntry {
+    FileBrowserEntry {
         path: path.to_string(),
         name: path.rsplit('/').next().unwrap_or(path).to_string(),
         kind: "file".into(),
-        extension: Some(inspect.facts.extension.clone()),
+        extension: Some(extension.to_string()),
         size_bytes: None,
         size_label: None,
-        modified_at: Some(inspect.facts.modified_at.clone()),
+        modified_at: None,
         asset_id: Some(asset_id.to_string()),
         status: None,
-        thumbnail_path: inspect.facts.thumbnail_path.clone(),
+        thumbnail_path: None,
         thumbnail_custom: false,
         hardlink_group_id: None,
         hardlink_state: None,
         tags: Vec::new(),
         alias_paths: Vec::new(),
         folder_metadata: None,
-        metadata: card_entry_metadata(model, None),
+        metadata: BTreeMap::new(),
         is_virtual: false,
-        asset_kind: inspect.current_asset_kind().map(str::to_string),
+        asset_kind: None,
         asset_group: None,
         thumbnail_size: None,
         provider_id: None,
         provider_item_id: None,
         source_payload: None,
         local_absolute_path: None,
-    };
-    plugin_blocks_for(model, &FileRow::from_entry(&entry))
+    }
 }
 
 /// 补全读的那一份元数据，和 [`card_entry_metadata`] 同一条。

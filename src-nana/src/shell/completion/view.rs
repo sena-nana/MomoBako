@@ -15,7 +15,7 @@ use nana_ui_core::{ControlPadding, ControlSize, SpacingStep};
 
 use super::card::CandidateCard;
 use super::card_view::candidate_card;
-use super::{CompletionMessage, CompletionView, completion_message};
+use super::{CompletionMessage, CompletionView, FieldOffers, completion_message};
 use crate::shell::files::{BatchMessage, FilesMessage};
 use crate::shell::files_view::bind::DraftField;
 use crate::shell::files_view::style::{self, ButtonLook, Height, Inset};
@@ -48,6 +48,21 @@ impl CompletionSignals {
     /// 这个文件有没有补全可做；没有时整块不占位。
     pub(in crate::shell) fn shown(&self) -> bool {
         self.view.with(|view| view.shown)
+    }
+
+    /// 写在字段旁边的候选；没有，或者列成卡片时是空的。
+    pub(in crate::shell) fn offers(&self) -> Option<FieldOffers> {
+        self.view.with(|view| view.offers.clone())
+    }
+
+    /// 现在能不能写字段、能不能换封面。
+    pub(in crate::shell) fn writable(&self) -> (bool, bool) {
+        self.view.with(|view| (!view.locked, !view.cover_locked))
+    }
+
+    /// 展开「补全信息」，换一个编号查。
+    pub(in crate::shell) fn open_tools(&self) {
+        self.open.set(true);
     }
 
     pub(in crate::shell) fn new(model: &ShellViewModel) -> Self {
@@ -102,7 +117,7 @@ pub(in crate::shell) fn completion_section(signals: CompletionSignals) -> AnyVie
         .into_any()
 }
 
-/// 查到了什么、写完以后的结果和出错的原因。什么都没有时不占位。
+/// 查到了什么、写完以后的结果和出错的原因。什么都没有时不占位；候选已经写在字段旁边时不再列。
 pub(in crate::shell) fn completion_found(signals: CompletionSignals) -> AnyView {
     let view = signals.view;
     let locked = move || view.with(|view| view.locked);
@@ -112,7 +127,7 @@ pub(in crate::shell) fn completion_found(signals: CompletionSignals) -> AnyView 
         CandidateCard::clone,
         move |card| candidate_card(card, view, locked, cover_locked),
     )
-    .visible(move || view.with(|view| !view.candidates.is_empty()));
+    .visible(move || view.with(|view| !view.candidates.is_empty() && view.offers.is_none()));
     let error = widget(style::wrapping(
         style::small_muted("").color(SemanticColorRole::Danger),
     ))
@@ -145,7 +160,9 @@ pub(in crate::shell) fn completion_found(signals: CompletionSignals) -> AnyView 
         ))
         .key("completion-result");
     let idle = |view: &CompletionView| {
-        view.candidates.is_empty() && view.read_note.is_empty() && view.error.is_empty()
+        (view.candidates.is_empty() || view.offers.is_some())
+            && view.read_note.is_empty()
+            && view.error.is_empty()
     };
     widget(full(SpacingStep::Lg))
         .visible(move || view.with(|view| view.shown && !idle(view)))

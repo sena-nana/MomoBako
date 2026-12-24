@@ -429,6 +429,16 @@ fn group_members_follow_natural_order_with_titles_and_progress() {
             .expect("members should load")
     };
 
+    let picture = root.join("cover.png");
+    fs::write(&picture, "png").expect("thumbnail should be written");
+    let picture = picture.to_string_lossy().to_string();
+    connection
+        .execute(
+            "UPDATE assets SET thumbnail_path = ?1 WHERE path = 'RJ1/2.mp3'",
+            [&picture],
+        )
+        .expect("thumbnail should be set");
+
     let listed = members("RJ1/10.mp3").expect("track should be grouped");
     let rows = listed
         .members
@@ -451,6 +461,12 @@ fn group_members_follow_natural_order_with_titles_and_progress() {
             ("10", None, None, None),
         ]
     );
+    let pictures = listed
+        .members
+        .iter()
+        .map(|member| member.thumbnail_path.is_some())
+        .collect::<Vec<_>>();
+    assert_eq!(pictures, [false, true, false], "缩略图跟着成员回来");
     assert_eq!(listed.group.position, 3);
     assert_eq!(members("alone.mp3"), None, "只有自己不成组");
     assert_eq!(

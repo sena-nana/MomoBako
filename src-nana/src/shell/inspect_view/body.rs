@@ -31,8 +31,8 @@ mod content;
 mod refs;
 mod widgets;
 
-pub(in crate::shell) use content::picture;
 pub(super) use content::*;
+pub(in crate::shell) use content::{picture, video_picture};
 use refs::*;
 pub(super) use widgets::*;
 

@@ -359,7 +359,31 @@ impl<'a> Cards<'a> {
         Ok(())
     }
 
-    fn candidate(&self, index: usize) -> Result<Candidate, String> {
+    /// 只写这条候选的一个字段；是分组字段时写进整组。
+    pub fn plan_field(&self, index: usize, key: &str) -> Result<WritePlan, String> {
+        self.grouping.plan(self.field(index, key)?, true)
+    }
+
+    /// 这个字段现在能写。没读成同组的文件时也让点，点了会重读。
+    pub(super) fn writes_now(&self, index: usize, key: &str) -> bool {
+        self.field(index, key).is_ok_and(|field| {
+            let moving = self.grouping.moving(&field);
+            self.grouping.ask(&moving) != GroupAsk::Waiting
+        })
+    }
+
+    fn field(&self, index: usize, key: &str) -> Result<BTreeMap<String, Value>, String> {
+        let split = self.split(&self.candidate(index)?);
+        let value = split.fills.get(key).or_else(|| split.swaps.get(key));
+        let value = value.ok_or_else(|| format!("候选里没有要写的字段：{key}"))?;
+        Ok(BTreeMap::from([(key.to_string(), value.clone())]))
+    }
+
+    pub(super) fn metadata(&self) -> &BTreeMap<String, Value> {
+        self.metadata
+    }
+
+    pub(super) fn candidate(&self, index: usize) -> Result<Candidate, String> {
         let candidate = self.listed().into_iter().nth(index);
         candidate.ok_or_else(|| format!("候选已经变了：{index}"))
     }

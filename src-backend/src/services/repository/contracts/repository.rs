@@ -268,6 +268,8 @@ pub struct AssetGroupMember {
     /// 连续编号的组里这个成员的编号，不是整数时没有。
     pub number: Option<i64>,
     pub duration_ms: Option<u64>,
+    /// 缩略图的绝对路径，自定义的优先，没有时为空。
+    pub thumbnail_path: Option<String>,
     /// 播放或阅读到哪里了，没打开过时没有。
     pub progress: Option<AssetProgress>,
 }

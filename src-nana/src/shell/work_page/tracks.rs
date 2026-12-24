@@ -6,19 +6,17 @@ use std::sync::Arc;
 
 use nana_ui::Icon;
 use nana_ui::runtime::view::{
-    AnyView, FieldWrite, IntoView, Item, Signal, Store, StoreList, StorePath, computed, fields,
-    untrack, when, widget,
+    AnyView, FieldWrite, IntoView, Item, Signal, Store, StoreList, StorePath, fields, untrack,
+    when, widget,
 };
 use nana_ui::runtime::{
-    Activate, AlignSpec, IconButton, IconGlyph, LengthSpec, List, ListItem, NodeStyle, Popover,
-    PopoverAlignment, PopoverPlacement, RadiusTier, RangeField, RangeInput, SemanticColorRole,
-    Stack,
+    Activate, AlignSpec, IconButton, IconGlyph, LengthSpec, List, ListItem, NodeStyle, RadiusTier,
+    SemanticColorRole, Stack,
 };
-use nana_ui_core::{ControlSize, SpacingStep, SquareSize, TextWeight};
+use nana_ui_core::{ControlSize, SpacingStep, TextWeight};
 
-use super::head::{blocked, playing, toggle};
 use super::view::{PageParts, WorkSignals};
-use super::{TrackState, WorkView, wave};
+use super::wave;
 use crate::shell::ShellMessage;
 use crate::shell::field_bind::StyleField;
 use crate::shell::files_view::style::{self, column, row};
@@ -26,11 +24,13 @@ use crate::shell::group_list::{
     GroupMessage, GroupRow, RowMark, cell, filling, group_message, row_mark, row_progress,
 };
 use crate::shell::inspect::InspectMessage;
+use crate::shell::page_track::{
+    PageTrack, TrackState, blocked, control_style, note, playing, retryable, toggle, volume,
+};
 use crate::shell::player::PlayerMessage;
 use crate::shell::player_view::bar::{BarProps, mode_look};
 use crate::shell::player_view::icons;
-use crate::shell::sidebar_view::parts::icon_button_style;
-use crate::theme_map::tiers::{self, Edge, Square};
+use crate::theme_map::tiers::{self, Edge};
 
 /// 一行的高，和次序号、时长两格的宽。
 pub(in crate::shell) const ROW: f32 = 46.0;
@@ -49,7 +49,7 @@ pub(super) fn track_list(signals: WorkSignals, parts: PageParts) -> AnyView {
     signals
         .rows
         .keyed(row_id)
-        .each(move |item| track(item, signals, parts))
+        .each(move |item| track_row(item, signals, parts))
         .container(
             widget(
                 List::new().label("曲目").style(
@@ -67,8 +67,8 @@ pub(super) fn track_list(signals: WorkSignals, parts: PageParts) -> AnyView {
 }
 
 /// 一轨。没有组的单个文件也是一轨，没有次序号。
-fn track(item: RowItem, signals: WorkSignals, parts: PageParts) -> AnyView {
-    let view = signals.view;
+fn track_row(item: RowItem, signals: WorkSignals, parts: PageParts) -> AnyView {
+    let track = signals.track;
     let bar = parts.bar.view();
     let shown = item.get_untracked();
     let key = style::key_part(&shown.key);
@@ -95,13 +95,13 @@ fn track(item: RowItem, signals: WorkSignals, parts: PageParts) -> AnyView {
                 .size(16.0)
                 .role(SemanticColorRole::Accent),
         )
-        .visible(move || !playing(view, bar)),
+        .visible(move || !playing(track, bar)),
         widget(
             IconGlyph::new(icons::PAUSE_SOLID)
                 .size(16.0)
                 .role(SemanticColorRole::Accent),
         )
-        .visible(move || playing(view, bar)),
+        .visible(move || playing(track, bar)),
     ));
     let heard = move || {
         item.try_with(|row| row.mark == RowMark::Finished)
@@ -128,7 +128,7 @@ fn track(item: RowItem, signals: WorkSignals, parts: PageParts) -> AnyView {
     ));
     let spoken = move || {
         let row = item.try_with(GroupRow::spoken).unwrap_or_default();
-        match (current(), playing(view, bar)) {
+        match (current(), playing(track, bar)) {
             (false, _) => row,
             (true, true) => format!("暂停 {row}"),
             (true, false) => format!("播放 {row}"),
@@ -144,8 +144,8 @@ fn track(item: RowItem, signals: WorkSignals, parts: PageParts) -> AnyView {
         .key(format!("work-track-{key}"))
         .on_cx(move |_, _: &Activate, cx| {
             if untrack(current) {
-                if !untrack(move || blocked(view)) {
-                    cx.dispatch_program_all(toggle(view, bar));
+                if !untrack(move || blocked(track)) {
+                    cx.dispatch_program_all(toggle(track, bar));
                 }
             } else if let Some(asset_id) = &asset_id {
                 cx.dispatch_program_all(group_message(GroupMessage::Open(asset_id.clone())));
@@ -157,7 +157,7 @@ fn track(item: RowItem, signals: WorkSignals, parts: PageParts) -> AnyView {
             .width(LengthSpec::Fill)
             .min_width(LengthSpec::Px(0.0)),
     )
-    .children((line, when(current, move || controls(view, bar))));
+    .children((line, when(current, move || controls(track, bar))));
     let opened = when(current, move || opened(signals, parts));
     widget(frame(false))
         .prop::<NodeStyle, StyleField>(move || frame(current()).node_style())
@@ -215,27 +215,10 @@ fn title(faded: bool, current: bool) -> nana_ui::runtime::Text {
 
 /// 展开的一轨下半截：进度；还在读取、没能播放或刚接着上次放时，说一句。
 fn opened(signals: WorkSignals, parts: PageParts) -> AnyView {
-    let view = signals.view;
+    let track = signals.track;
     let bar = parts.bar.view();
-    let note = move || {
-        view.with(|view| match &view.state {
-            TrackState::Loading => "正在读取…".to_string(),
-            TrackState::Failed { reason, .. } => reason.clone(),
-            TrackState::Ready if view.live => bar
-                .with(|bar| bar.resumed_ms)
-                .map(|at| {
-                    format!(
-                        "上次停在 {}，已接着播放",
-                        crate::shell::player::format_time(at)
-                    )
-                })
-                .unwrap_or_default(),
-            TrackState::Ready => String::new(),
-        })
-    };
-    let failed = move || view.with(|view| matches!(view.state, TrackState::Failed { .. }));
-    let retry =
-        move || view.with(|view| matches!(view.state, TrackState::Failed { retry: true, .. }));
+    let words_of = move || note(track, bar);
+    let failed = move || track.with(|track| matches!(track.state, TrackState::Failed { .. }));
     let words = move || {
         let role = if failed() {
             SemanticColorRole::Danger
@@ -249,17 +232,17 @@ fn opened(signals: WorkSignals, parts: PageParts) -> AnyView {
             .align(AlignSpec::Start)
             .width(LengthSpec::Fill),
     )
-    .visible(move || !note().is_empty())
+    .visible(move || !words_of().is_empty())
     .children((
         widget(filling_box()).children((widget(style::wrapping(style::small_muted("")))
-            .prop::<String, fields::text::value>(note)
+            .prop::<String, fields::text::value>(words_of)
             .prop::<NodeStyle, StyleField>(words)
             .key("work-note"),)),
         style::text_action(
             "work-retry",
             || "重试".into(),
             SemanticColorRole::Accent,
-            move || retry().then_some(true),
+            move || retryable(track).then_some(true),
             || Some(ShellMessage::Inspect(InspectMessage::RetryMedia)),
         ),
     ));
@@ -268,7 +251,7 @@ fn opened(signals: WorkSignals, parts: PageParts) -> AnyView {
         .children((wave::progress(
             bar,
             parts.hot.position,
-            move || view.with(|view| view.live),
+            track,
             signals.peaks,
         ),));
     widget(
@@ -298,11 +281,11 @@ fn filling_box() -> Stack {
 }
 
 /// 展开的一轨右上角：循环方式和音量。
-fn controls(view: Signal<WorkView>, bar: Signal<BarProps>) -> AnyView {
+fn controls(track: Signal<PageTrack>, bar: Signal<BarProps>) -> AnyView {
     let mode = move || bar.with(|bar| mode_look(bar.mode));
     let look = untrack(mode);
     let mut cycle = IconButton::new(look.0, look.1).size(ControlSize::Medium);
-    cycle.style = quiet();
+    cycle.style = control_style(SemanticColorRole::Accent);
     let cycle = widget(cycle.colors_from_style())
         .prop::<Icon, fields::icon_button::icon>(move || mode().0)
         .prop::<&'static str, CycleLabel>(move || mode().1)
@@ -317,28 +300,10 @@ fn controls(view: Signal<WorkView>, bar: Signal<BarProps>) -> AnyView {
             .shrink(0.0)
             .with_layout(|layout| tiers::padding(layout, &[Edge::Right], SpacingStep::Lg)),
     )
-    .visible(move || view.with(|view| view.live))
-    .children((cycle, volume(bar)))
+    .visible(move || track.with(|track| track.live))
+    .children((cycle, volume(bar, SemanticColorRole::Accent)))
     .key("work-controls")
     .into_any()
-}
-
-/// 强调色的小图标钮，浅底上悬停不另铺底。
-fn quiet() -> NodeStyle {
-    let mut style = icon_button_style(
-        Square::Tier(SquareSize::Control(ControlSize::Medium)),
-        RadiusTier::Md,
-        SemanticColorRole::Accent,
-        None,
-    );
-    let hover = nana_ui::runtime::SemanticPaint {
-        background: Some(SemanticColorRole::AccentSoftHover),
-        foreground: Some(SemanticColorRole::Accent),
-        ..Default::default()
-    };
-    style.interaction.hovered = hover;
-    style.interaction.pressed = hover;
-    style
 }
 
 /// 循环方式的名字，读屏和悬停提示都用它。
@@ -359,53 +324,4 @@ impl FieldWrite<IconButton, &'static str> for CycleLabel {
                 .as_ref()
                 .is_none_or(|tooltip| tooltip.label.as_ref() != *label)
     }
-}
-
-/// 音量：图标钮，点开是一条滑杆。
-fn volume(bar: Signal<BarProps>) -> AnyView {
-    let level = computed(move || bar.with(|bar| f64::from(bar.volume) * 100.0));
-    let silent = move || level.get() <= 0.0;
-    let glyph = |icon| {
-        widget(
-            IconGlyph::new(icon)
-                .size(16.0)
-                .role(SemanticColorRole::Accent),
-        )
-    };
-    let trigger = widget(row(SpacingStep::Xs).align(AlignSpec::Center)).children((
-        glyph(icons::VOLUME_2).visible(move || !silent()),
-        glyph(icons::VOLUME_X).visible(silent),
-    ));
-    let mut popover = Popover::new()
-        .trigger("音量")
-        .bare_trigger(true)
-        .placement(PopoverPlacement::Top)
-        .alignment(PopoverAlignment::End)
-        .width(200.0);
-    popover.trigger_style = Some(quiet());
-    let mut range = RangeField::new(untrack(move || level.get()), 0.0, 100.0, 1.0)
-        .label("音量")
-        .show_label(false)
-        .show_value(false)
-        .page_step(10.0);
-    {
-        let layout = Arc::make_mut(&mut range.style.layout);
-        layout.width = Some(LengthSpec::Fill);
-        layout.min_width = Some(LengthSpec::Px(0.0));
-        layout.height = Some(LengthSpec::Px(16.0));
-    }
-    let slider = widget(range)
-        .prop::<f64, fields::slider::value>(move || level.get())
-        .key("work-volume-level")
-        .on_cx(|_, event: &RangeInput, cx| {
-            let volume = (event.value / 100.0).clamp(0.0, 1.0) as f32;
-            cx.dispatch_program_all(ShellMessage::Player(PlayerMessage::SetVolume(volume)));
-        });
-    widget(row(SpacingStep::Xs).grow(0.0).shrink(0.0))
-        .visible(move || bar.with(|bar| bar.supports_volume))
-        .children((widget(popover)
-            .trigger(trigger)
-            .children((slider,))
-            .key("work-volume"),))
-        .into_any()
 }

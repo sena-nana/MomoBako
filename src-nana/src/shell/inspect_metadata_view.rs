@@ -46,7 +46,7 @@ mod recorded;
 #[cfg(test)]
 pub(super) use recorded::recorded_rows;
 use recorded::*;
-pub(super) use recorded::{current_card_metadata, viewed_blocks};
+pub(super) use recorded::{current_card_metadata, unlisted_entry, viewed_blocks};
 
 /// 点亮的星：主题的警告色（金色一档）。
 const STAR_GOLD: SemanticColorRole = SemanticColorRole::Warning;

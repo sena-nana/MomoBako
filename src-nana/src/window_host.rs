@@ -178,7 +178,7 @@ pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
         shell.files.prefetch_due_in(),
         shell.operation.due_in(),
         shell.sidebar.hover_due_in(),
-        shell.image_view.due_in(),
+        crate::shell::image_view::due_in(shell),
     ]
     .into_iter()
     .flatten()
@@ -199,9 +199,9 @@ pub(crate) fn run_timers(shell: &mut ShellViewModel, step_ms: u64) {
     }
 }
 
-/// 全屏看图的浮条：指针停够了就隐去。
+/// 全屏看图的浮条和视频画面上的控制：指针停够了就隐去。
 fn pass_image_view(shell: &mut ShellViewModel, step_ms: u64) {
-    if shell.image_view.tick(step_ms) {
+    if crate::shell::image_view::tick(shell, step_ms) {
         shell.mark_surface_dirty();
     }
 }

@@ -94,9 +94,26 @@ pub(super) fn list_group_members(
         &repo.summary.path,
         &repo.backend_record,
     )?;
-    AssetKinds::load(state)
+    let mut found = AssetKinds::load(state)
         .group_members(&connection, repo_id, asset_id)
-        .map_err(db_error)
+        .map_err(db_error)?;
+    if let Some(group) = &mut found {
+        let paths = group
+            .members
+            .iter()
+            .map(|member| member.path.clone())
+            .collect::<Vec<_>>();
+        // 缩略图读不出来不影响列出成员。
+        match file_thumbnails(state, &repo, &connection, &paths) {
+            Ok(mut thumbnails) => {
+                for member in &mut group.members {
+                    member.thumbnail_path = thumbnails.remove(&member.path).map(|(path, _)| path);
+                }
+            }
+            Err(error) => eprintln!("读取同组素材的缩略图失败：{asset_id}：{error}"),
+        }
+    }
+    Ok(found)
 }
 
 pub(super) fn read_file(

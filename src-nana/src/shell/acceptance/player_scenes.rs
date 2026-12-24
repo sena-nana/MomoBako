@@ -27,7 +27,7 @@ const PLAYLIST_ID: &str = "playlist-demo";
 const TEXT_FIXTURE: &str =
     "{\n  \"name\": \"MomoBako\",\n  \"theme\": \"light\",\n  \"corners\": \"smooth\"\n}\n";
 /// 图片预览的字节。
-const COVER_PNG: &[u8] = include_bytes!(concat!(
+pub(super) const COVER_PNG: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/cover.png"
 ));
@@ -501,7 +501,13 @@ fn preview_no_player_scene() -> ShellViewModel {
     model.reduce(ShellMessage::AssetDetailLoaded(Ok(preview_detail(
         path, size,
     ))));
-    let request = take_effect(&mut model, |effect| match effect {
+    answer_video(&mut model);
+    model
+}
+
+/// 答复视频的读取请求，画面用夹具的两帧。离屏没有宿主纹理，按播放头画解出的那一帧。
+pub(super) fn answer_video(model: &mut ShellViewModel) {
+    let request = take_effect(model, |effect| match effect {
         InspectEffect::LoadMedia {
             path, generation, ..
         } => Some((path, generation)),
@@ -524,12 +530,11 @@ fn preview_no_player_scene() -> ShellViewModel {
                 // 挂 file-preview 纹理槽会引用离屏没有注册的宿主纹理。先清记号，再拨播放头：
                 // 记号还在时换帧会把记号改回去，离屏就不再画解码像素。
                 model.inspect.preview_token = None;
-                park_on_later_frame(&mut model);
+                park_on_later_frame(model);
             }
             Err(error) => eprintln!("Nana 验收视频夹具解不开：{error}"),
         }
     }
-    model
 }
 
 /// 播放头放到时长的后半段，让预览画已经解出的对应帧。

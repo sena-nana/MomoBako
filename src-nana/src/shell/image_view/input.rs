@@ -1,4 +1,5 @@
-//! 看图要认的输入：舞台上的滚轮和双击、小地图上的点按、全屏里指针动没动，以及左右方向键。
+//! 看图要认的输入：舞台上的滚轮和双击、小地图上的点按、指针动没动，以及左右方向键。视频画面上的点按和双击
+//! 也在这里认。
 //!
 //! NanaUI 没有滚轮和双击的组件事件，所以在运行时路由完的输入里按指针底下的节点认。
 //! 拖动画面用节点自己的 `PointerDragged`，见 `inspect_view/image_stage.rs`。
@@ -7,7 +8,7 @@ use nana_ui::runtime::{RuntimeDocument, StableNodeId};
 use nana_ui::{InputPayload, KeyInput, PointerPhase, WheelUnit};
 
 use super::{ImageViewMessage, image_message};
-use crate::shell::{ShellMessage, ShellViewModel, files_view};
+use crate::shell::{ShellMessage, ShellViewModel, files_view, page_track, watch_page};
 
 /// 舞台、舞台里能拖的画面和小地图的键。
 pub(crate) const STAGE: &str = "image-stage";
@@ -39,11 +40,15 @@ pub(crate) fn note_input(
             })
         }
         InputPayload::Pointer(pointer) => {
+            let pressed =
+                pointer.phase == PointerPhase::Down && pointer.is_primary && pointer.button == 0;
+            if watch_page::shown(model) {
+                let press = pressed.then_some(pointer.click_count);
+                return over_video(model, document, (pointer.x, pointer.y), press);
+            }
             if model.image_view.full && model.image_view.wake() {
                 return vec![image_message(ImageViewMessage::Wake)];
             }
-            let pressed =
-                pointer.phase == PointerPhase::Down && pointer.is_primary && pointer.button == 0;
             if !pressed {
                 return Vec::new();
             }
@@ -60,9 +65,42 @@ pub(crate) fn note_input(
                     .map(|(x, y, _)| ImageViewMessage::Toggle { x, y })
             })
         }
+        // 用键盘时控制也要看得见。
+        InputPayload::Key(_) => {
+            (watch_page::shown(model) && model.image_view.wake()).then_some(ImageViewMessage::Wake)
+        }
         _ => None,
     };
     message.map(image_message).into_iter().collect()
+}
+
+/// 指针在视频画面上：控制露出来；点一下开始或暂停，连点两下进出全屏（第二下把第一下的暂停还回去）。
+fn over_video(
+    model: &mut ShellViewModel,
+    document: &RuntimeDocument,
+    (x, y): (f32, f32),
+    press: Option<u8>,
+) -> Vec<ShellMessage> {
+    if under(document, x, y, watch_page::STAGE).is_none() {
+        return Vec::new();
+    }
+    let mut messages = Vec::new();
+    if model.image_view.wake() {
+        messages.push(image_message(ImageViewMessage::Wake));
+    }
+    let Some(clicks) = press.filter(|_| under(document, x, y, watch_page::SURFACE).is_some())
+    else {
+        return messages;
+    };
+    messages.extend(page_track::toggle_now(model));
+    if clicks == 2 {
+        messages.push(image_message(if model.image_view.full {
+            ImageViewMessage::LeaveFull
+        } else {
+            ImageViewMessage::EnterFull
+        }));
+    }
+    messages
 }
 
 /// 指针底下的节点在键为 `key` 的节点里时，相对它的位置和它的宽高。
@@ -87,15 +125,11 @@ fn under(document: &RuntimeDocument, x: f32, y: f32, key: &str) -> Option<(f32, 
     None
 }
 
-/// 左右方向键切到前后的素材。按着修饰键时不算。
+/// 左右方向键切到前后的素材，看视频时后退、前进 5 秒。按着修饰键时不算。
 pub(crate) fn arrow_step(model: &ShellViewModel, key: &KeyInput) -> Option<ShellMessage> {
     let held = key.modifiers;
     if held.control || held.meta || held.alt || held.shift || !files_view::preview_on_screen(model)
     {
-        return None;
-    }
-    // 按住不放时，等上一个的详情回来再切下一个。
-    if key.repeat && model.detail_asks.pending() {
         return None;
     }
     let step = match key.logical.0.as_ref() {
@@ -103,5 +137,12 @@ pub(crate) fn arrow_step(model: &ShellViewModel, key: &KeyInput) -> Option<Shell
         "ArrowRight" => 1,
         _ => return None,
     };
+    if watch_page::shown(model) {
+        return page_track::skip(model, step);
+    }
+    // 按住不放时，等上一个的详情回来再切下一个。
+    if key.repeat && model.detail_asks.pending() {
+        return None;
+    }
     Some(image_message(ImageViewMessage::Step(step)))
 }

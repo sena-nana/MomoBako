@@ -13,6 +13,7 @@ use crate::settings::ApplicationSettings;
 #[cfg(any(test, feature = "acceptance"))]
 mod acceptance;
 mod files;
+pub(crate) mod page_track;
 mod system_media;
 mod workspace_dialogs;
 pub(crate) use system_media::{poll as poll_media_keys, sync as sync_media_session};
@@ -82,6 +83,7 @@ pub(crate) mod repo_operation;
 mod scroll_anchor;
 pub(crate) mod tree_sync;
 mod view_requests;
+pub(crate) mod watch_page;
 pub(crate) mod waveform;
 pub(crate) mod work_page;
 mod workspace;
@@ -366,7 +368,7 @@ pub struct ShellViewModel {
     /// 作品页上正在放的那一轨的波形，见 `waveform.rs`。
     pub waveform: waveform::WaveformState,
     /// 作品页跟着播放器走到哪了，见 `work_page.rs`。
-    pub work_page: work_page::WorkPageState,
+    pub page_track: page_track::PageTrackState,
     /// 预览页里看图的缩放和全屏，见 `image_view.rs`。
     pub image_view: image_view::ImageViewState,
     /// 素材详情读到第几份。
@@ -431,7 +433,7 @@ impl Default for ShellViewModel {
             inspect: inspect::InspectState::default(),
             group_list: group_list::GroupListState::default(),
             waveform: waveform::WaveformState::default(),
-            work_page: work_page::WorkPageState::default(),
+            page_track: page_track::PageTrackState::default(),
             image_view: image_view::ImageViewState::default(),
             detail_asks: detail_asks::DetailAsks::default(),
             completion: completion::CompletionState::default(),
@@ -545,7 +547,7 @@ impl ShellViewModel {
         self.operation.apply(&mut self.files.operation);
         self.operation.apply(&mut self.sidebar.operation);
         self.operation.apply(&mut self.workspace.operation);
-        work_page::settle(self);
+        page_track::settle(self);
         group_list::settle(self);
         waveform::settle(self);
         image_view::settle(self);

@@ -706,8 +706,8 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "repo-switch-startup" => &["扫描资源库文件", "同步文件变化"],
         // 刷新时同步还没回来：状态区忙碌行和任务弹层的「加载资源库」。
         "repo-refresh-sync" => &["正在同步仓库状态", "加载资源库", "加载资源库摘要"],
-        // 没有视频播放插件：播放条第二行写原因。
-        "preview-no-player" => &["没有可用于播放此媒体的插件", "未选择播放内容"],
+        // 没有视频播放插件：原因写在画面上。
+        "preview-no-player" => &["没有可用于播放此媒体的插件"],
         // Shift 选出一段再 Ctrl 加一项：详情写多选摘要。
         "rename-batch-dialog" => &["批量重命名", "名称模板", "2 个名称不能用"],
         "continue-list"

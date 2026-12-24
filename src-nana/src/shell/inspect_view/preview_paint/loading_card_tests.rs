@@ -13,9 +13,10 @@ use nana_ui::runtime::{
 use nana_ui::theme::EffectTokens;
 use nana_ui_core::{ElevationRole, RadiusTier, SemanticColorRole, ThemeAppearance};
 
-/// 视频还在准备。音频的准备写在作品页的当前那一轨里，没有这张卡。
+/// 插件画的视频还在准备。宿主自己的音视频页把准备写在页面里，没有这张卡。
 fn preparing_video() -> ShellViewModel {
     let mut model = scene("preview-no-player");
+    crate::shell::preview_fixture::drawn_by_plugin(&mut model);
     model.inspect.preview_pixels = None;
     model.inspect.preview_token = None;
     model.inspect.body = crate::shell::inspect::PreviewBody::Empty;

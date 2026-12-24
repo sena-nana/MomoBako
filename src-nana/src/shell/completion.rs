@@ -24,6 +24,7 @@ mod card;
 mod card_view;
 mod cover;
 pub(super) mod grouping;
+mod inline;
 mod sources;
 mod view;
 
@@ -33,6 +34,7 @@ use cover::CoverButton;
 use sources::Source;
 
 pub(super) use card_view::{choice_box, tick};
+pub(super) use inline::{FieldOffer, FieldOffers};
 pub(super) use view::{CompletionSignals, completion_found, completion_section, completion_tools};
 
 const CANDIDATES_KEY: &str = "providerCandidates";
@@ -88,6 +90,11 @@ pub enum CompletionMessage {
     },
     /// 写入第几条候选，序号按存着的列表。
     Apply(usize),
+    /// 只写第几条候选的这一个字段。
+    ApplyField {
+        index: usize,
+        key: String,
+    },
     /// 把这个 http(s) 地址存成封面。
     SaveCover(String),
     CoverSaved {
@@ -128,6 +135,8 @@ struct CompletionView {
     /// 现在不能保存封面，或已经有一张在保存。
     cover_locked: bool,
     candidates: Vec<CandidateCard>,
+    /// 候选写在字段旁边，不列卡片（视频页，见 `completion/inline.rs`）。
+    offers: Option<FieldOffers>,
     /// 各张卡片现在的勾选，键是候选的序号。
     picks: BTreeMap<usize, CardPick>,
 }
@@ -140,14 +149,18 @@ impl CompletionView {
         let can_read = model.files.can_read_current(model);
         let state = &model.completion;
         let form = state.form_for(model.inspect.open_path());
-        let cards = Cards::new(model, &metadata).project(&sources, &form.choices);
+        let reader = Cards::new(model, &metadata);
+        let cards = reader.project(&sources, &form.choices);
         let cover = cover::offer(model, &metadata);
         if sources.is_empty() && !can_read && cards.is_empty() && cover.is_none() {
             return Self::default();
         }
-        let picks = cards
+        let (listed, picks): (Vec<_>, Vec<_>) = cards.into_iter().unzip();
+        let offers = inline::offers(model, &reader, &listed, &sources);
+        let picks = listed
             .iter()
-            .map(|(card, pick)| (card.index, pick.clone()))
+            .zip(picks)
+            .map(|(card, pick)| (card.index, pick))
             .collect();
         let source = chosen(model, &sources);
         let asset = model.inspect.current_asset_id();
@@ -190,7 +203,8 @@ impl CompletionView {
             error: form.error,
             cover,
             cover_locked: cover::busy(model) || !cover::editable_for_button(model),
-            candidates: cards.into_iter().map(|(card, _)| card).collect(),
+            candidates: listed,
+            offers,
             picks,
         }
     }
@@ -227,7 +241,7 @@ fn listed_row(model: &ShellViewModel) -> Option<FileRow> {
 }
 
 /// 正在看的素材的主类型：读回的详情优先，还没读回时用列表行上的。
-fn current_kind(model: &ShellViewModel) -> Option<String> {
+pub(super) fn current_kind(model: &ShellViewModel) -> Option<String> {
     if let Some(kind) = model.inspect.current_asset_kind() {
         return Some(kind.to_string());
     }
@@ -321,7 +335,8 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: CompletionMessage) {
             choose(model, index, Change::Replace(key, on));
         }
         CompletionMessage::SetWhole { index, on } => choose(model, index, Change::Whole(on)),
-        CompletionMessage::Apply(index) => apply(model, index),
+        CompletionMessage::Apply(index) => apply(model, index, None),
+        CompletionMessage::ApplyField { index, key } => apply(model, index, Some(&key)),
         CompletionMessage::SaveCover(url) => cover::begin(model, url),
         CompletionMessage::CoverSaved {
             repo_id,
@@ -462,14 +477,19 @@ fn choose(model: &mut ShellViewModel, index: usize, change: Change) {
 }
 
 /// 「写入 N 项」：空着的补上，勾了的替换，按原始 JSON 类型写。写进整组时走批量编辑，能一起撤销。
-fn apply(model: &mut ShellViewModel, index: usize) {
+/// 给了 `field` 时只写这一个字段。
+fn apply(model: &mut ShellViewModel, index: usize, field: Option<&str>) {
     let Some((_, asset_id)) = editable_asset(model) else {
         eprintln!("Nana 当前文件不能写入候选");
         return;
     };
     let metadata = metadata(model);
     let form = model.completion.form_for(model.inspect.open_path());
-    let plan = Cards::new(model, &metadata).plan(&form.choices, index);
+    let cards = Cards::new(model, &metadata);
+    let plan = match field {
+        Some(key) => cards.plan_field(index, key),
+        None => cards.plan(&form.choices, index),
+    };
     let outcome = grouping::write(model, &asset_id, plan, NotePlace::Completion);
     let form = form_mut(model);
     if outcome.is_ok() {

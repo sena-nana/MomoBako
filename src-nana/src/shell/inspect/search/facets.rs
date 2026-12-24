@@ -187,7 +187,7 @@ pub(super) fn toggle(filters: &mut SearchFilters, key: &str, value: &str) {
     }
 }
 
-/// 归约结束：跟上文件夹，需要时重发统计，并把结果行的封面报给文件表面去解码。
+/// 归约结束：跟上文件夹，需要时重发统计，并把结果行（或视频页选集）的封面报给文件表面去解码。
 pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
     super::finder::settle(model);
     follow_folder(model);
@@ -201,7 +201,8 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
             .filter_map(|row| row.thumbnail_path.clone())
             .collect()
     } else {
-        Vec::new()
+        // 选集和系列封面也不一定在文件列表里，走同一条解码的路。
+        crate::shell::watch_page::pictures(model)
     };
     model.files.set_search_covers(covers);
 }

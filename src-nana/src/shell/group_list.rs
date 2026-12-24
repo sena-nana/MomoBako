@@ -18,7 +18,8 @@ mod view;
 
 use projection::listed;
 pub(super) use projection::{
-    GroupHead, GroupRow, RowMark, media_height, missing_label, track_list,
+    GroupHead, GroupRow, RowMark, episode_line, episode_list, media_height, missing_label,
+    track_list, unit,
 };
 pub(super) use view::{
     GroupSignals, cell, filling, group_card, playlist_menu, row_mark, row_progress,
@@ -93,6 +94,17 @@ impl GroupListState {
             if member.duration_ms.is_none() {
                 member.duration_ms = progress.and_then(|progress| progress.duration_ms);
             }
+        }
+    }
+
+    /// 后来生成的缩略图写回成员。
+    pub(super) fn note_thumbnail(&mut self, repo_id: &str, path: &str, thumbnail: &str) {
+        if self.repo_id != repo_id || thumbnail.trim().is_empty() {
+            return;
+        }
+        let members = self.members.iter_mut().flat_map(|one| &mut one.members);
+        for member in members.filter(|member| member.path == path) {
+            member.thumbnail_path = Some(thumbnail.to_string());
         }
     }
 
@@ -288,10 +300,23 @@ fn loaded(
         Ok(members) => {
             state.repo_id = target.repo_id;
             state.members = members;
+            super::watch_page::want_thumbnails(model);
         }
         // 读过的列表留着，下次换素材或内容变化时再读。
         Err(error) => eprintln!("Nana 读取同组素材失败：{}：{error}", target.asset_id),
     }
+}
+
+/// 列出来的本地成员里还没有缩略图的：路径和扩展名。
+pub(super) fn bare_members(model: &ShellViewModel) -> Vec<(String, String, String)> {
+    let members = model.group_list.members.iter().flat_map(listed);
+    members
+        .filter(|member| !member.is_virtual && member.thumbnail_path.is_none())
+        .map(|member| {
+            let asset_id = member.asset_id.clone();
+            (member.path.clone(), member.extension.clone(), asset_id)
+        })
+        .collect()
 }
 
 /// 打开一个成员：在当前文件列表里就像双击那一行，不在时只换预览，不动列表所在的目录。

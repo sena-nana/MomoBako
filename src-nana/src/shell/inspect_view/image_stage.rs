@@ -34,7 +34,8 @@ use crate::theme_map::tiers::{self, Edge};
 
 mod paint;
 
-use paint::{CurrentRing, MapShade};
+pub(in crate::shell) use paint::CurrentRing;
+use paint::MapShade;
 
 /// 左右箭头的直径和图标；离舞台边 12。
 const EDGE_SIZE: f32 = 40.0;

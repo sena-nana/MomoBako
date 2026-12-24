@@ -12,7 +12,7 @@ use super::super::plugin_ui::PluginUis;
 use super::super::waveform::{BUCKETS, WaveMessage};
 use super::super::{ShellMessage, ShellViewModel};
 use super::base_scene::NOW;
-use super::player_scenes::{TONE_MP3, answer_media, preview_scene_with};
+use super::player_scenes::{COVER_PNG, TONE_MP3, answer_media, answer_video, preview_scene_with};
 use super::plugin_fixtures::ui_bundles;
 use crate::backend::services::repository::{
     AssetGroup, AssetGroupMember, AssetGroupMembers, AssetProgress,
@@ -61,16 +61,21 @@ fn asmr() -> ShellViewModel {
     model
 }
 
-/// 夹具音频只有一瞬间，换成一轨二十来分钟、停在八分多钟的样子，配上歌词和波形。
-fn play_part_way(model: &mut ShellViewModel) {
+/// 夹具媒体只有一瞬间，换成这么长、停在这一刻。
+fn set_clock(model: &mut ShellViewModel, duration_ms: u64, position_ms: u64) {
     let Some(mut session) = model.inspect.media_session().cloned() else {
-        eprintln!("Nana 音声场景没有音频会话");
+        eprintln!("Nana 成组场景没有播放会话");
         return;
     };
-    session.duration_ms = Some(1_300_000);
-    session.current_time_ms = 494_000;
+    session.duration_ms = Some(duration_ms);
+    session.current_time_ms = position_ms;
     model.player.session = session.clone();
     model.inspect.replace_shared_media(session);
+}
+
+/// 夹具音频只有一瞬间，换成一轨二十来分钟、停在八分多钟的样子，配上歌词和波形。
+fn play_part_way(model: &mut ShellViewModel) {
+    set_clock(model, 1_300_000, 494_000);
     model.inspect.lyrics = parse_lrc(
         "[07:52.00]门口的风铃响了一声\n[08:03.00]雨点落在屋檐上\n[08:12.00]灯还亮着，再坐一会儿吧\n\
          [08:21.00]远处的钟声响了一下\n[08:30.00]书页被风翻过去\n[08:44.00]你听，雨小一点了",
@@ -118,6 +123,13 @@ fn anime() -> ShellViewModel {
             ("providerCandidates", json!([candidate])),
         ],
     );
+    answer_video(&mut model);
+    set_clock(&mut model, 1_420_000, 881_000);
+    // 视频夹具只有纯色，换一张有内容的，看得出控制带压在画面上。
+    match super::super::decode_preview_pixels(COVER_PNG) {
+        Ok(pixels) => model.inspect.preview_pixels = Some(pixels),
+        Err(error) => eprintln!("Nana 番剧场景的画面解不开：{error}"),
+    }
     let members = [
         ("潮声车站 - 01.mkv", 1420, Some(("finished", 100.0))),
         ("潮声车站 - 02.mkv", 1420, Some(("finished", 100.0))),
@@ -195,6 +207,7 @@ fn member(
         path: path.into(),
         extension: extension.into(),
         is_virtual: false,
+        thumbnail_path: None,
         title: title.into(),
         number,
         duration_ms: Some(duration_ms),

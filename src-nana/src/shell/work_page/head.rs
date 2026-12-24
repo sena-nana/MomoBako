@@ -13,15 +13,13 @@ use nana_ui::runtime::{
 use nana_ui_core::{ControlSize, OverflowSpec, SpacingStep, SquareSize, TextWeight};
 
 use super::view::{PageParts, WorkSignals};
-use super::{Spread, TrackState, WorkView};
-use crate::shell::ShellMessage;
+use super::{Spread, WorkView};
 use crate::shell::completion;
 use crate::shell::field_bind::StyleField;
 use crate::shell::files_view::style::{self, column, row};
 use crate::shell::group_list::{GroupMessage, group_message, playlist_menu};
-use crate::shell::inspect::InspectMessage;
 use crate::shell::inspect_view::{circle_path, file_actions};
-use crate::shell::player::PlayerMessage;
+use crate::shell::page_track::{PageTrack, blocked, playing, toggle};
 use crate::shell::player_view::bar::BarProps;
 use crate::shell::player_view::cover::{cover_image, local_cover_url};
 use crate::shell::player_view::icons;
@@ -138,7 +136,7 @@ fn cover(view: Signal<WorkView>, edge: f32) -> AnyView {
 
 /// 播放、随机播放、加入播放集，和这个文件的菜单。
 fn actions(signals: WorkSignals, parts: PageParts) -> AnyView {
-    let (view, group) = (signals.view, signals.group);
+    let group = signals.group;
     let shuffle = widget(plain(ARROWS_SHUFFLE, "随机播放"))
         .visible(move || group.with(|head| head.as_ref().is_some_and(|head| head.shuffle)))
         .key("work-shuffle")
@@ -150,13 +148,7 @@ fn actions(signals: WorkSignals, parts: PageParts) -> AnyView {
         .children((playlist_menu(
             group,
             plain(PLUS, "加入播放集").style,
-            widget(plus_face())
-                .children((widget(
-                    IconGlyph::new(PLUS)
-                        .size(18.0)
-                        .role(SemanticColorRole::Text),
-                ),))
-                .into_any(),
+            plus_mark(),
         ),));
     widget(
         row(SpacingStep::Lg)
@@ -166,13 +158,24 @@ fn actions(signals: WorkSignals, parts: PageParts) -> AnyView {
             .shrink(0.0),
     )
     .children((
-        play_button(view, parts.bar.view()),
+        play_button(signals.track, parts.bar.view()),
         shuffle,
         add,
         file_actions(parts.head),
     ))
     .key("work-actions")
     .into_any()
+}
+
+/// 「加入播放集」触发器的脸：一个加号。
+pub(in crate::shell) fn plus_mark() -> AnyView {
+    widget(plus_face())
+        .children((widget(
+            IconGlyph::new(PLUS)
+                .size(18.0)
+                .role(SemanticColorRole::Text),
+        ),))
+        .into_any()
 }
 
 /// 菜单触发器里放加号的方块，和旁边的图标钮一样大，加号居中。
@@ -189,7 +192,7 @@ fn plus_face() -> Stack {
 }
 
 /// 没有底的图标钮。
-fn plain(icon: Icon, label: &'static str) -> IconButton {
+pub(in crate::shell) fn plain(icon: Icon, label: &'static str) -> IconButton {
     let mut button = IconButton::new(icon, label)
         .size(ControlSize::Large)
         .with_tooltip(label);
@@ -202,34 +205,10 @@ fn plain(icon: Icon, label: &'static str) -> IconButton {
     button.colors_from_style()
 }
 
-/// 点播放时发什么：播放器里就是这一轨时开始或暂停，不是时重新装这一轨，装好了自己放。
-pub(super) fn toggle(view: Signal<WorkView>, bar: Signal<BarProps>) -> ShellMessage {
-    if view.with_untracked(|view| view.live) {
-        let playing = bar.with_untracked(|bar| bar.playing);
-        ShellMessage::Player(PlayerMessage::SetPlaying(!playing))
-    } else {
-        ShellMessage::Inspect(InspectMessage::ReplayMedia)
-    }
-}
-
-/// 播放器正在放这一轨。
-pub(super) fn playing(view: Signal<WorkView>, bar: Signal<BarProps>) -> bool {
-    view.with(|view| view.live) && bar.with(|bar| bar.playing)
-}
-
-/// 播放现在点不了：还在读取，或者失败了又没法重试。
-pub(super) fn blocked(view: Signal<WorkView>) -> bool {
-    view.with(|view| match &view.state {
-        TrackState::Loading => true,
-        TrackState::Failed { retry, .. } => !retry,
-        TrackState::Ready => false,
-    })
-}
-
 /// 实心圆的播放 / 暂停。
-fn play_button(view: Signal<WorkView>, bar: Signal<BarProps>) -> AnyView {
+fn play_button(track: Signal<PageTrack>, bar: Signal<BarProps>) -> AnyView {
     let look = move || {
-        if playing(view, bar) {
+        if playing(track, bar) {
             (icons::PAUSE_SOLID, "暂停")
         } else {
             (icons::PLAY_SOLID, "播放")
@@ -251,9 +230,9 @@ fn play_button(view: Signal<WorkView>, bar: Signal<BarProps>) -> AnyView {
     widget(button.colors_from_style())
         .prop::<Icon, fields::icon_button::icon>(move || look().0)
         .prop::<Arc<str>, fields::icon_button::label>(move || Arc::from(look().1))
-        .prop::<bool, fields::icon_button::disabled>(move || blocked(view))
+        .prop::<bool, fields::icon_button::disabled>(move || blocked(track))
         .key("work-play")
-        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(toggle(view, bar)))
+        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(toggle(track, bar)))
         .into_any()
 }
 

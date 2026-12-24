@@ -504,36 +504,15 @@ fn attach_scope_thumbnails(
     context: &ScopeContext,
     entries: &mut [FileBrowserEntry],
 ) -> Result<(), String> {
-    let repo_id = &context.repo.summary.repo_id;
-    let thumbnail_root = state.repository_thumbnail_root(&context.repo)?;
     let paths = entries
         .iter()
         .map(|entry| entry.path.clone())
         .collect::<Vec<_>>();
-    let keys = paths
-        .iter()
-        .map(|path| (path.clone(), "file".to_string()))
-        .collect::<Vec<_>>();
-    let assets = normalize_asset_thumbnail_map(
-        &context.connection,
-        &context.repo,
-        &thumbnail_root,
-        load_asset_path_map_for_paths(&context.connection, repo_id, &paths).map_err(db_error)?,
-    )?;
-    let custom = normalize_entry_thumbnail_map(
-        &context.connection,
-        &context.repo,
-        &thumbnail_root,
-        load_entry_thumbnail_map_for_paths(&context.connection, repo_id, &keys)
-            .map_err(db_error)?,
-    )?;
-    for (entry, key) in entries.iter_mut().zip(&keys) {
-        entry.thumbnail_path = assets
-            .get(&entry.path)
-            .and_then(|record| record.thumbnail_path.clone());
-        if let Some(thumbnail) = custom.get(key) {
-            entry.thumbnail_path = Some(thumbnail.path.clone());
-            entry.thumbnail_custom = thumbnail.custom;
+    let mut found = file_thumbnails(state, &context.repo, &context.connection, &paths)?;
+    for entry in entries {
+        if let Some((path, custom)) = found.remove(&entry.path) {
+            entry.thumbnail_path = Some(path);
+            entry.thumbnail_custom = custom;
         }
     }
     Ok(())

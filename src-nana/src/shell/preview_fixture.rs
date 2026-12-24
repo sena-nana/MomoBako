@@ -6,8 +6,11 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::backend::services::repository::{AssetDetail, AssetSummary, MetadataEntry};
+use crate::backend::services::repository::{
+    AssetDetail, AssetSummary, MetadataEntry, PluginManifest, PluginUiBundle,
+};
 use crate::shell::files::FileRow;
+use crate::shell::plugin_ui::{PluginUis, UiPlace};
 use crate::shell::{InspectEffect, ShellMessage, ShellPage, ShellViewModel};
 
 pub(crate) const REPO: &str = "acceptance-repo";
@@ -161,4 +164,61 @@ pub(crate) fn saved(model: &mut ShellViewModel) -> Option<BTreeMap<String, Value
             InspectEffect::SaveMetadata { metadata, .. } => Some(metadata),
             _ => None,
         })
+}
+
+/// 把正在预览的文件交给一个插件画：模板里只有宿主的媒体组件。宿主自己的音视频页让位，画面走通用的
+/// 预览框，底下有完整的播放条。
+pub(crate) fn drawn_by_plugin(model: &mut ShellViewModel) {
+    const PLUGIN: &str = "user.player";
+    const KIND: &str = "anime";
+    let manifest: PluginManifest = serde_json::from_value(json!({
+        "pluginId": PLUGIN, "name": "播放", "version": "1.0.0", "description": "",
+        "kind": "tool", "sdk": "backend", "entry": {}, "compat": { "sdkVersion": "1" },
+        "enabled": true, "source": "user", "runtime": "process", "status": "ready",
+        "capabilities": [], "permissions": [], "contributes": {}
+    }))
+    .expect("清单");
+    let bundle = PluginUiBundle {
+        plugin_id: PLUGIN.into(),
+        plugin_name: "播放".into(),
+        official: true,
+        items: vec![
+            serde_json::from_value(json!({
+                "id": "p", "slot": "preview", "kinds": [KIND], "entry": "ui/p.vue",
+                "capabilityId": "ui.preview.anime"
+            }))
+            .expect("界面声明"),
+        ],
+        templates: BTreeMap::from([(
+            "ui/p.vue".to_string(),
+            "<template><MediaPlayer/></template>".to_string(),
+        )]),
+        ..PluginUiBundle::default()
+    };
+    model.admin.plugin_uis = PluginUis::load(
+        &[bundle],
+        std::slice::from_ref(&manifest),
+        &PluginUis::default(),
+    );
+    assert_eq!(model.admin.plugin_uis.problem(PLUGIN), None);
+    model.admin.plugins.push(manifest);
+    let path = model.inspect.open_path().expect("在预览").to_string();
+    for row in model.files.rows.iter_mut().filter(|row| row.path == path) {
+        row.asset_kind = Some(KIND.into());
+    }
+    model.reduce(ShellMessage::TaskProgressLoaded(Vec::new()));
+    assert!(
+        model.plugin_ui.surface(&UiPlace::Preview).is_some(),
+        "插件画预览"
+    );
+}
+
+/// 预览里装着播放器的会话、宿主又没有自己的页面：底下是完整的播放条。
+pub(crate) fn with_full_bar(model: &mut ShellViewModel) {
+    let path = "notes/page.pdf";
+    model.reduce(ShellMessage::SelectFile {
+        path: path.into(),
+        asset_id: None,
+    });
+    model.inspect.body = crate::shell::inspect::PreviewBody::Media(model.player.session.clone());
 }

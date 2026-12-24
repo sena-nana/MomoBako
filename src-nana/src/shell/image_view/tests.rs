@@ -153,15 +153,15 @@ fn full_screen_waits_for_the_next_image() {
 #[test]
 fn controls_hide_after_two_idle_seconds() {
     let mut model = scene();
-    assert_eq!(model.image_view.due_in(), None);
+    assert_eq!(super::due_in(&model), None);
     send(&mut model, ImageViewMessage::EnterFull);
-    assert_eq!(model.image_view.due_in(), Some(2_000));
-    assert!(!model.image_view.tick(1_500));
+    assert_eq!(super::due_in(&model), Some(2_000));
+    assert!(!super::tick(&mut model, 1_500));
     assert!(!model.image_view.wake(), "露着时动一下只重新等");
-    assert_eq!(model.image_view.due_in(), Some(2_000));
-    assert!(model.image_view.tick(2_000));
+    assert_eq!(super::due_in(&model), Some(2_000));
+    assert!(super::tick(&mut model, 2_000));
     assert!(!model.image_view.controls_shown());
-    assert_eq!(model.image_view.due_in(), None);
+    assert_eq!(super::due_in(&model), None);
     assert!(model.image_view.wake());
     send(&mut model, ImageViewMessage::Wake);
     assert!(model.image_view.controls_shown());

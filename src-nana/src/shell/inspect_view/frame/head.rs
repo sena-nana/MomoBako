@@ -200,6 +200,11 @@ fn action(
         .key(key)
 }
 
+/// 正在预览的这一条所在的文件夹。
+pub(in crate::shell) fn preview_folder(model: &ShellViewModel) -> String {
+    folder_name(model.inspect.open_path().unwrap_or("").trim())
+}
+
 /// 路径里文件所在的那一层文件夹。
 fn folder_name(path: &str) -> String {
     path.rsplit(['/', '\\'])

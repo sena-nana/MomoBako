@@ -84,6 +84,11 @@ impl EnsureQueue {
 }
 
 impl FilesState {
+    /// 不在列表里、但画在屏幕上的文件（视频页的选集）也排生成。
+    pub(in crate::shell) fn want_thumbnails(&mut self, rows: Vec<FileRow>) {
+        self.ensure.offer_unlisted(rows);
+    }
+
     /// 归约收尾：没有在途的、列表换过或者上一条回来了，就挑下一条还没有缩略图的文件，排一个 `EnsureThumbnail`。
     /// `repo_id` 是当前的活动仓库，列表的行都属于它。
     pub(in crate::shell) fn settle_thumbnail_ensure(&mut self, repo_id: Option<&str>) {

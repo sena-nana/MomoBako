@@ -28,14 +28,14 @@ use crate::shell::view_part_overlay::session::{OverlaySession, register};
 use crate::theme_map::tiers::{self, Edge};
 
 /// 整个窗口的底色。
-const BACKDROP: SemanticColor = SemanticColor::rgb8(0x17, 0x18, 0x1b);
+pub(in crate::shell) const BACKDROP: SemanticColor = SemanticColor::rgb8(0x17, 0x18, 0x1b);
 /// 浮条的底色，不透明，压在什么图上都看得清。
 const PILL: SemanticColor = SemanticColor::rgb8(0x2b, 0x2d, 0x33);
 /// 上面两条浮条的高度。
 const PILL_HEIGHT: f32 = 44.0;
 
 /// 这一片里控件用的颜色。
-fn dark_colors() -> ColorOverrides {
+pub(in crate::shell) fn dark_colors() -> ColorOverrides {
     use SemanticColorRole as Role;
     let color = SemanticColor::rgb8;
     let hover = color(0x3a, 0x3d, 0x45);
@@ -71,6 +71,9 @@ fn dark_colors() -> ColorOverrides {
 pub(crate) fn image_full(model: &ShellViewModel) -> Option<AnyView> {
     if !model.image_view.is_full() {
         return None;
+    }
+    if model.image_view.plays_video() {
+        return Some(crate::shell::watch_page::video_full(model));
     }
     let signals = FullSignals {
         image: ImageSignals::new(model, true),
@@ -122,22 +125,23 @@ impl OverlaySession for FullSession {
     }
 
     fn show(&mut self, context: &mut AppContext) {
-        if self.focused {
-            return;
-        }
-        let place = self
-            .exit
-            .get_untracked()
-            .and_then(|node| Some((context.world().document_of(node)?, node)));
-        let Some((document, node)) = place else {
-            eprintln!("Nana 全屏看图还没有挂好，等下一帧再拿焦点");
-            return;
-        };
-        self.focused = true;
-        if let Err(error) = context.focus_node_in_place(document, node) {
-            eprintln!("Nana 全屏看图拿不到焦点：{error}");
-        }
+        self.focused = self.focused || grab_focus(self.exit, context);
     }
+}
+
+/// 全屏打开时焦点放到 `target`。还没挂好时返回假，下一帧再试。
+pub(in crate::shell) fn grab_focus(target: NodeRef, context: &mut AppContext) -> bool {
+    let place = target
+        .get_untracked()
+        .and_then(|node| Some((context.world().document_of(node)?, node)));
+    let Some((document, node)) = place else {
+        eprintln!("Nana 全屏还没有挂好，等下一帧再拿焦点");
+        return false;
+    };
+    if let Err(error) = context.focus_node_in_place(document, node) {
+        eprintln!("Nana 全屏拿不到焦点：{error}");
+    }
+    true
 }
 
 fn full_view(signals: FullSignals, exit: NodeRef) -> AnyView {
@@ -155,7 +159,7 @@ fn full_view(signals: FullSignals, exit: NodeRef) -> AnyView {
     let controls = widget(cover())
         .visible(shown)
         .children((
-            title_pill(signals),
+            title_pill(signals.name, Some(position(signals.image.strip))),
             exit_pill(exit),
             previous,
             next,
@@ -180,7 +184,7 @@ fn full_view(signals: FullSignals, exit: NodeRef) -> AnyView {
 }
 
 /// 铺满窗口、自己不挡指针的一层，浮条放在里面。
-fn cover() -> Stack {
+pub(in crate::shell) fn cover() -> Stack {
     Stack::column(0.0).with_layout(|layout| {
         layout.position = PositionSpec::Absolute;
         layout.offset_left = Some(LengthSpec::Px(0.0));
@@ -203,9 +207,8 @@ fn pill(edges: &'static [Edge]) -> Stack {
         })
 }
 
-/// 左上角：标题和第几项。
-fn title_pill(signals: FullSignals) -> AnyView {
-    let name = signals.name;
+/// 左上角：标题，`after` 接在后面（看图时是第几项）。
+pub(in crate::shell) fn title_pill(name: Signal<String>, after: Option<AnyView>) -> AnyView {
     let title = files_style::text(
         name.get_untracked(),
         14.0,
@@ -225,14 +228,14 @@ fn title_pill(signals: FullSignals) -> AnyView {
     )
     .children((
         widget(title).prop::<String, fields::text::value>(name),
-        position(signals.image.strip),
+        after,
     ))
     .key("image-full-title")
     .into_any()
 }
 
 /// 右上角：退出全屏。
-fn exit_pill(exit: NodeRef) -> AnyView {
+pub(in crate::shell) fn exit_pill(exit: NodeRef) -> AnyView {
     let button = files_style::styled_button(
         "退出全屏",
         Some(MINIMIZE),

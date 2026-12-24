@@ -63,6 +63,9 @@ impl ViewRequests {
         if super::work_page::shown(model) {
             return self.reveal_track(document, model);
         }
+        if super::watch_page::shown(model) {
+            return self.reveal_picture(document, model);
+        }
         let Some((y, height)) = super::group_list::current_offset(model) else {
             self.member = None;
             self.member_scroll = None;
@@ -131,6 +134,26 @@ impl ViewRequests {
             return false;
         }
         scroll_to(document, scroll, (top - line * 2.0).max(0.0))
+    }
+
+    /// 视频页换了一集：滚回顶上看画面。还没排版时下一帧再来。
+    fn reveal_picture(&mut self, document: &mut RuntimeDocument, model: &ShellViewModel) -> bool {
+        self.member_scroll = None;
+        let context = document.context();
+        let scroll = context
+            .world()
+            .nodes_of_component(document.document(), crate::component_type::<ScrollView>())
+            .find(|id| {
+                context.assembly_path(*id).is_some_and(|path| {
+                    let key = path.rsplit('/').next().unwrap_or_default();
+                    key.starts_with(super::watch_page::SCROLL)
+                })
+            });
+        let Some(scroll) = scroll else {
+            return false;
+        };
+        self.member = super::group_list::current_member(model).map(str::to_string);
+        scroll_to(document, scroll, 0.0)
     }
 
     fn reveal_row(&mut self, document: &mut RuntimeDocument, model: &ShellViewModel) -> bool {

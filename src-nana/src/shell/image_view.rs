@@ -1,4 +1,4 @@
-//! 看图：预览页里图片的缩放和拖动、同一列表里前后素材的切换，以及全屏。
+//! 看图：预览页里图片的缩放和拖动、同一列表里前后素材的切换，以及全屏。视频页的全屏和控制的隐去也走这里。
 //!
 //! 换了素材、进出全屏都回到「适合窗口」。全屏是一层浮层（`OverlayKey::ImageFull`），同时让系统窗口全屏；
 //! 切到不是图片的素材时退出全屏，交给它自己的预览页。
@@ -10,7 +10,7 @@
 use super::files::{FileContext, FilesMessage};
 use super::inspect::PreviewKind;
 use super::inspect::support::classify;
-use super::{ShellMessage, ShellViewModel, files_view};
+use super::{ShellMessage, ShellViewModel, files_view, watch_page};
 
 mod full;
 mod input;
@@ -18,6 +18,7 @@ mod neighbors;
 mod zoom;
 
 pub(crate) use full::image_full;
+pub(super) use full::{BACKDROP, cover, dark_colors, exit_pill, grab_focus, title_pill};
 pub(crate) use input::{MAP, STAGE, SURFACE, arrow_step, note_input};
 pub(super) use neighbors::{Badge, Neighbor, StripView};
 pub(crate) use neighbors::{CELL_GAP_STEP, CELL_WIDTH};
@@ -37,7 +38,7 @@ pub(crate) const PAGE_INSET: Inset = Inset {
     top: 36.0,
     bottom: 64.0,
 };
-/// 全屏时鼠标停这么久，浮条隐去。
+/// 全屏看图或者放视频时，指针停这么久，控制隐去。
 const IDLE_MS: u64 = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,7 +80,7 @@ pub enum ImageViewMessage {
     Step(i32),
     EnterFull,
     LeaveFull,
-    /// 全屏里动了指针，浮条露出来。
+    /// 动了指针，隐去的控制露出来。
     Wake,
 }
 
@@ -91,13 +92,15 @@ pub(crate) fn image_message(message: ImageViewMessage) -> ShellMessage {
 #[derive(Clone, Debug, Default)]
 pub struct ImageViewState {
     full: bool,
+    /// 全屏的是视频；进全屏时记下，切到另一种内容时退出。
+    video: bool,
     zoom: Zoom,
     page_stage: Extent,
     full_stage: Extent,
     page_height: f32,
     /// 缩放是替哪个素材记的。
     path: Option<String>,
-    /// 全屏里指针停了多久。
+    /// 指针停了多久，只在控制会自己隐去时走。
     idle_ms: u64,
     /// 已经在列表有这么多行时续读过下一页；没读成时不反复读。
     paged_at: Option<usize>,
@@ -114,27 +117,17 @@ impl ImageViewState {
         self.full
     }
 
-    /// 全屏里浮条露着。
+    /// 全屏的是视频，不是图片。
+    pub(crate) fn plays_video(&self) -> bool {
+        self.video
+    }
+
+    /// 控制露着。
     pub(crate) fn controls_shown(&self) -> bool {
         self.idle_ms < IDLE_MS
     }
 
-    /// 时钟走 `step_ms`，返回浮条是不是刚隐去。
-    pub(crate) fn tick(&mut self, step_ms: u64) -> bool {
-        if !self.full {
-            return false;
-        }
-        let shown = self.controls_shown();
-        self.idle_ms = self.idle_ms.saturating_add(step_ms);
-        shown && !self.controls_shown()
-    }
-
-    /// 浮条还有多少毫秒隐去；已经隐去或者不在全屏时没有。
-    pub(crate) fn due_in(&self) -> Option<u64> {
-        (self.full && self.controls_shown()).then(|| IDLE_MS - self.idle_ms)
-    }
-
-    /// 指针动了，重新等。返回浮条是不是藏着、要露出来。
+    /// 指针动了，重新等。返回控制是不是藏着、要露出来。
     fn wake(&mut self) -> bool {
         let hidden = !self.controls_shown();
         if !hidden {
@@ -150,6 +143,29 @@ impl ImageViewState {
             self.page_stage
         }
     }
+}
+
+/// 控制会自己隐去：全屏看图，或者视频正在放。暂停、读取和失败时一直露着。
+fn hides(model: &ShellViewModel) -> bool {
+    let state = &model.image_view;
+    (state.full && !state.video) || watch_page::rolling(model)
+}
+
+/// 时钟走 `step_ms`，返回控制是不是刚隐去。
+pub(crate) fn tick(model: &mut ShellViewModel, step_ms: u64) -> bool {
+    if !hides(model) {
+        return false;
+    }
+    let state = &mut model.image_view;
+    let shown = state.controls_shown();
+    state.idle_ms = state.idle_ms.saturating_add(step_ms);
+    shown && !state.controls_shown()
+}
+
+/// 控制还有多少毫秒隐去；已经隐去或者不会自己隐去时没有。
+pub(crate) fn due_in(model: &ShellViewModel) -> Option<u64> {
+    let state = &model.image_view;
+    (state.controls_shown() && hides(model)).then(|| IDLE_MS - state.idle_ms)
 }
 
 /// 舞台、百分比和缩放要画的。
@@ -289,12 +305,14 @@ fn open_neighbor(model: &mut ShellViewModel, step: i32) {
 }
 
 fn enter_full(model: &mut ShellViewModel) {
-    if model.image_view.full || natural(model).is_none() {
-        eprintln!("Nana 没有可以全屏看的图片");
+    let video = watch_page::can_full(model);
+    if model.image_view.full || !video && natural(model).is_none() {
+        eprintln!("Nana 没有可以全屏看的图片或视频");
         return;
     }
     let state = &mut model.image_view;
     state.full = true;
+    state.video = video;
     state.zoom = Zoom::default();
     state.idle_ms = 0;
     // 窗口本来就是系统全屏时不动它，退出看图也不还原。
@@ -337,7 +355,7 @@ pub(crate) fn note_window_full(model: &mut ShellViewModel, full: bool) {
     }
 }
 
-/// 归约收尾：换了素材回到适合窗口；离开预览、切到不是图片的素材或者读不出图片时退出全屏；
+/// 归约收尾：换了素材回到适合窗口；离开预览、从图片切到别的（或从视频切到别的）、读不出来时退出全屏；
 /// 快看到列表末尾时续读下一页。
 pub(super) fn settle(model: &mut ShellViewModel) {
     let previewing = files_view::previewing(model);
@@ -349,8 +367,16 @@ pub(super) fn settle(model: &mut ShellViewModel) {
         model.image_view.path = path;
     }
     let failed = matches!(model.inspect.body, super::inspect::PreviewBody::Failed(_));
-    if model.image_view.full && (failed || !showing_image(model)) {
+    let fits = if model.image_view.video {
+        watch_page::shown(model)
+    } else {
+        showing_image(model)
+    };
+    if model.image_view.full && (failed || !fits) {
         leave_full(model);
+    }
+    if !hides(model) {
+        model.image_view.idle_ms = 0;
     }
     if !files_view::preview_on_screen(model) {
         model.image_view.paged_at = None;

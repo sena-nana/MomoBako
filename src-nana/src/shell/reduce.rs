@@ -51,7 +51,18 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
             }
             sidebar::reduce(model, message);
         }
-        ShellMessage::Files(message) => return files::reduce(model, message),
+        ShellMessage::Files(message) => {
+            if let files::FilesMessage::ThumbnailEnsured {
+                repo_id,
+                path,
+                result: Ok(ensured),
+            } = &message
+                && let Some(thumbnail) = &ensured.thumbnail_path
+            {
+                model.group_list.note_thumbnail(repo_id, path, thumbnail);
+            }
+            return files::reduce(model, message);
+        }
         ShellMessage::LibraryView(message) => return library_views::reduce(model, message),
         ShellMessage::Inspect(message) => {
             files::note_saved(model, &message);

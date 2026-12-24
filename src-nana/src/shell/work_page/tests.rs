@@ -2,9 +2,10 @@
 
 use serde_json::json;
 
-use super::{Spread, TrackState, WorkView, year_month};
+use super::{Spread, WorkView, year_month};
 use crate::shell::acceptance_gap_models;
 use crate::shell::group_list::{GroupMessage, group_message};
+use crate::shell::page_track::{PageTrack, TrackState};
 use crate::shell::player::PlayerMessage;
 use crate::shell::preview_fixture::asset_id;
 use crate::shell::view_harness::ShellHarness;
@@ -165,9 +166,9 @@ fn a_failure_elsewhere_is_not_this_tracks() {
     model.reduce(ShellMessage::Player(PlayerMessage::SetVolume(0.5)));
     model.player.current_id = None;
     model.player.session.error = Some("解不开".into());
-    let view = WorkView::project(&model);
-    assert!(!view.live);
-    assert_eq!(view.state, TrackState::Ready);
+    let track = PageTrack::project(&model);
+    assert!(!track.live);
+    assert_eq!(track.state, TrackState::Ready);
 }
 
 /// 从预览页打开的菜单只管正在看的这一个文件，不带上同组的；回到列表整组又一起选中。
@@ -196,7 +197,10 @@ fn renaming_keeps_the_page_on_the_file() {
     let moved = [(PLAYED.to_string(), "02 雨.mp3".to_string())];
     crate::shell::player::yield_files::settled(&mut model, &repo, true, Some(&moved));
     assert_eq!(model.inspect.open_path(), Some("02 雨.mp3"));
-    assert!(super::live(&model), "播放器里的也是新路径");
+    assert!(
+        crate::shell::page_track::live(&model),
+        "播放器里的也是新路径"
+    );
 }
 
 /// 播放器自己换到下一轨时页面跟过去；用户点开别的轨时，停在旧一轨上的播放器不把页面拉回来。
@@ -219,7 +223,7 @@ fn the_page_follows_the_player_to_the_next_track() {
 fn failures_are_told_in_the_row() {
     let model = scene("preview-audio-failed");
     assert!(matches!(
-        WorkView::project(&model).state,
+        PageTrack::project(&model).state,
         TrackState::Failed { retry: false, .. }
     ));
     let harness = ShellHarness::mount(model);

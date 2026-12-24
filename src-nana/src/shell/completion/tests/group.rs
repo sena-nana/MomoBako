@@ -49,6 +49,7 @@ fn answer(model: &mut ShellViewModel, others: &[&str]) {
             extension: id.rsplit_once('.').map_or("mkv", |(_, end)| end).into(),
             number: None,
             duration_ms: None,
+            thumbnail_path: None,
             is_virtual: id == "online",
             progress: None,
         })
@@ -234,6 +235,32 @@ fn a_grouping_field_goes_to_the_whole_group() {
     assert!(!view(&model).can_undo);
 }
 
+/// 视频页上点一个字段只写这一个：普通字段写当前文件，分组字段写进整组，不管卡片上勾了什么。
+#[test]
+fn one_field_can_be_written_alone() {
+    let one = |key: &str| CompletionMessage::ApplyField {
+        index: 0,
+        key: key.into(),
+    };
+    let mut model = scene(&[(FILE, episode())], FILE);
+    send(&mut model, one("title"));
+    assert!(saved(&mut model).is_none() && written(&mut model).is_none());
+    send(&mut model, one("episodeCount"));
+    assert_eq!(
+        json!(saved(&mut model).expect("写当前文件")),
+        json!({ "episodeCount": 12 })
+    );
+
+    let mut model = scene(&[(FILE, episode())], FILE);
+    answer(&mut model, &["ep-1"]);
+    send(&mut model, one("title"));
+    let title = json!({ "title": "雾港列车" });
+    assert_eq!(
+        json!(written(&mut model).expect("写进整组")),
+        json!({ "ep-1": title, asset_id(FILE): title })
+    );
+}
+
 /// 取消「写进整个系列」只写当前文件；没有同组的文件时不出这个选择。
 #[test]
 fn the_group_can_be_left_out() {
@@ -328,10 +355,12 @@ fn companions_are_written_but_not_counted_as_episodes() {
 /// 真的点勾选框：卡片不重建、焦点还在框上，「写进整个系列」跟着出现和收起，按钮上的数目跟着变。
 #[test]
 fn clicking_a_tick_keeps_the_card_and_its_focus() {
-    let (_, model) = crate::shell::acceptance_gap_models()
+    let (_, mut model) = crate::shell::acceptance_gap_models()
         .into_iter()
         .find(|(name, _)| *name == "live-anime")
         .expect("场景");
+    // 视频页把唯一的候选写在字段旁边；插件画预览时仍是卡片。
+    crate::shell::preview_fixture::drawn_by_plugin(&mut model);
     let mut harness = ShellHarness::mount_at(model, 1440.0, 1300.0);
     let shown = |harness: &ShellHarness| {
         (

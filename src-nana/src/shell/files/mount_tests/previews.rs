@@ -137,7 +137,7 @@ fn video_previews_never_become_a_work_page() {
     assert!(model.inspect.preview_token.is_none(), "离屏不挂纹理记号");
     assert!(
         has_label(&window, "没有可用于播放此媒体的插件"),
-        "播放条写没有播放插件"
+        "画面上写没有播放插件"
     );
     // 拨回片头仍是解码出的第一帧，再拨到后半段也不把纹理记号挂回去。
     place_playhead(&mut model, 0);
@@ -185,8 +185,8 @@ fn video_previews_never_become_a_work_page() {
     model.inspect.preview_pixels = None;
     let bare = laid_out(&model);
     assert!(
-        has_key(&bare, "inspect-fallback-icon"),
-        "没有画面时画视频图标"
+        has_key(&bare, crate::shell::watch_page::STAGE),
+        "没有画面时仍是视频页"
     );
     assert!(!has_key(&bare, "work-page"), "没有画面时也不用音频的作品页");
 
@@ -206,17 +206,13 @@ fn video_previews_never_become_a_work_page() {
         "有宿主纹理时仍要上传"
     );
 
-    assert!(has_label(
-        &laid_out(&loading_media_preview("movies/clip.mp4")),
-        "准备媒体"
-    ));
-    assert!(has_label(
-        &laid_out(&loading_media_preview("music/track-01.mp3")),
-        "正在读取…"
-    ));
+    for path in ["movies/clip.mp4", "music/track-01.mp3"] {
+        let window = laid_out(&loading_media_preview(path));
+        assert!(has_label(&window, "正在读取…"), "{path}");
+    }
 }
 
-/// 音视频预览失败就近写：视频在预览框里，红色标题下一行原因；音频写在当前那一轨里，曲目还在。
+/// 音视频预览失败就近写：视频写在画面上，音频写在当前那一轨里，名字和选集、曲目都还在。
 /// Nana 自己的「没有原生解码器」和某格式「解码失败」都这样。这类失败不进侧栏的全局状态区。
 #[test]
 fn media_preview_failures_show_their_reason_in_place() {
@@ -230,9 +226,9 @@ fn media_preview_failures_show_their_reason_in_place() {
         (
             "movies/clip.mp4",
             "MP4 解码失败：没有解出画面",
-            "inspect-failed",
+            "watch-note",
         ),
-        ("movies/clip.webm", "没有原生解码器", "inspect-failed"),
+        ("movies/clip.webm", "没有原生解码器", "watch-note"),
     ] {
         let model = failed_media_preview(path, error);
         let window = laid_out(&model);
@@ -241,11 +237,6 @@ fn media_preview_failures_show_their_reason_in_place() {
             "{path} 失败时没有写出原因 {error}"
         );
         assert!(has_key(&window, place), "{path} 失败时没有 {place}");
-        assert_eq!(
-            has_label(&window, "无法预览该媒体"),
-            place == "inspect-failed",
-            "{path}"
-        );
         assert_eq!(
             StatusLine::project(&model),
             StatusLine::Hidden,

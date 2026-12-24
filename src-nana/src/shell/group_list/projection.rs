@@ -51,6 +51,8 @@ pub(in crate::shell) struct GroupRow {
     pub duration: String,
     /// 正在预览的就是这一项。
     pub current: bool,
+    /// 缩略图文件，视频页的选集用。
+    pub thumbnail: Option<String>,
 }
 
 impl GroupRow {
@@ -107,8 +109,40 @@ pub(in crate::shell) fn track_list(model: &ShellViewModel) -> (Option<GroupHead>
         mark: RowMark::None,
         duration: String::new(),
         current: true,
+        thumbnail: None,
     };
     (None, vec![row])
+}
+
+/// 视频页的选集：同组列表的头和每一行。没有组，或者正在看的不在这一组里时是空的。
+pub(in crate::shell) fn episode_list(model: &ShellViewModel) -> (Option<GroupHead>, Vec<GroupRow>) {
+    let GroupView { head, rows } = GroupView::project(model);
+    if rows.iter().any(|row| row.current) {
+        (head, rows)
+    } else {
+        Default::default()
+    }
+}
+
+/// 正在看的那一集在组里怎么叫：「第 4 集，已看 3 集」。没有连续编号的组写数量和看过多少。
+pub(in crate::shell) fn episode_line(model: &ShellViewModel) -> Option<String> {
+    let members = model.group_list.members.as_ref()?;
+    let listed = listed(members);
+    let path = model.inspect.open_path()?;
+    let current = listed.iter().find(|member| member.path == path)?;
+    let (Some(unit), Some(number)) = (&members.group.unit, current.number) else {
+        return Some(head(model, members).count);
+    };
+    let rest = match listed.iter().filter(|member| finished(member)).count() {
+        0 => format!("共 {} {unit}", listed.len()),
+        done => format!("已看 {done} {unit}"),
+    };
+    Some(format!("第 {number} {unit}，{rest}"))
+}
+
+/// 选集用的量词；没有声明时没有。
+pub(in crate::shell) fn unit(model: &ShellViewModel) -> Option<&str> {
+    model.group_list.members.as_ref()?.group.unit.as_deref()
 }
 
 /// 预览框该多高：没有同组列表时占满（`None`），有列表时声音和画面各有固定高度，文档和图片仍尽量占满。
@@ -266,6 +300,7 @@ fn gap_row(from: i64, to: i64, unit: &str) -> GroupRow {
         mark: RowMark::None,
         duration: String::new(),
         current: false,
+        thumbnail: None,
     }
 }
 
@@ -299,5 +334,6 @@ fn member_row(
             .map(|ms| field_text("durationMs", &ms.into()))
             .unwrap_or_default(),
         current: member.path == current,
+        thumbnail: member.thumbnail_path.clone(),
     }
 }

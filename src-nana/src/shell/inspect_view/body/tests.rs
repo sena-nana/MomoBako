@@ -288,6 +288,7 @@ fn office_toolbar_uses_kind_labels() {
 #[test]
 fn failure_overlay_masks_with_the_page_background() {
     let mut failed = scene("preview-no-player");
+    crate::shell::preview_fixture::drawn_by_plugin(&mut failed);
     let PreviewBody::Media(session) = &failed.inspect.body else {
         panic!("预览不是音视频")
     };
