@@ -18,6 +18,7 @@ members = [
   "External/Plugins/service-archive-preview",
   "External/Plugins/service-downloader",
   "External/Plugins/service-provider-asmr-one",
+  "External/Plugins/service-provider-bangumi",
   "External/Plugins/service-provider-dlsite",
   "External/Plugins/service-provider-musicbrainz",
   "External/Plugins/source-eagle-library",

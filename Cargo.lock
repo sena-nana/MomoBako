@@ -3448,6 +3448,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "momobako_service_provider_bangumi"
+version = "0.2.0"
+dependencies = [
+ "momobako_mutsuki_plugin_sdk",
+ "reqwest",
+ "serde_json",
+ "time",
+]
+
+[[package]]
 name = "momobako_service_provider_musicbrainz"
 version = "0.2.0"
 dependencies = [

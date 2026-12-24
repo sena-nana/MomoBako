@@ -48,10 +48,13 @@
     "provider": {
       "domain": "asmr",
       "source": "asmr-one",
+      "label": "ASMR One",
       "lookup": {
         "idPattern": "RJ\\d{6,8}",
         "detailUrlTemplate": "https://api.asmr-200.com/api/workInfo/{rjDigits}",
-        "action": "provider.lookupMetadataCandidate"
+        "action": "provider.lookupMetadataCandidate",
+        "example": "RJ123456",
+        "idFields": ["rjCode", "workId"]
       },
       "fields": [
         "workId",

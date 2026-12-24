@@ -4,21 +4,25 @@
     "builtin.service-provider-bangumi"
   ],
   "name": "Bangumi Provider",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "provider",
   "category": "service",
-  "description": "声明 Bangumi 番剧与动画元数据候选源，供番剧库手动触发补全。",
+  "description": "按条目编号在 Bangumi 查番剧，交回标题、放送日期、总集数和封面等候选。只在用户点了以后才查。",
   "capabilities": [
     "metadata-provider",
     "anime",
     "external-id",
     "candidate-results"
   ],
-  "enabled": false,
+  "enabled": true,
   "sdk": "backend",
-  "entry": {},
+  "entry": {
+    "backend": {
+      "executable": "momobako_service_provider_bangumi_runner.exe"
+    }
+  },
   "source": "builtin",
-  "runtime": "manifest-only",
+  "runtime": "process",
   "permissions": [
     "network",
     "useProvider",
@@ -27,19 +31,38 @@
   "requires": [],
   "optional": [],
   "contributes": {
+    "apiTests": [
+      {
+        "method": "provider.lookupMetadataCandidate",
+        "summary": "查询 Bangumi 番剧候选。",
+        "payload": {
+          "id": "412207"
+        }
+      }
+    ],
     "provider": {
       "domain": "anime",
+      "source": "bangumi",
+      "label": "Bangumi",
+      "lookup": {
+        "idPattern": "\\d{1,10}",
+        "detailUrlTemplate": "https://bgm.tv/subject/{bangumiId}",
+        "action": "provider.lookupMetadataCandidate",
+        "example": "412207",
+        "idFields": ["bangumiId"]
+      },
       "fields": [
         "bangumiId",
         "title",
         "originalTitle",
-        "episodeNumber",
+        "episodeCount",
         "airDate",
         "year",
         "cover"
       ],
       "manualTrigger": true,
-      "candidateOnly": true
+      "candidateOnly": true,
+      "confidence": "external-id"
     }
   },
   "compat": {
@@ -48,5 +71,5 @@
       "builtin.service-provider-bangumi"
     ]
   },
-  "status": "disabled"
+  "status": "ready"
 }

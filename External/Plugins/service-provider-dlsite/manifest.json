@@ -49,10 +49,13 @@
     "provider": {
       "domain": "asmr",
       "source": "dlsite",
+      "label": "DLsite",
       "lookup": {
         "idPattern": "RJ\\d{6,8}",
         "detailUrlTemplate": "https://www.dlsite.com/maniax/work/=/product_id/{rjCode}.html",
-        "action": "provider.lookupMetadataCandidate"
+        "action": "provider.lookupMetadataCandidate",
+        "example": "RJ123456",
+        "idFields": ["rjCode", "workId"]
       },
       "fields": [
         "workId",
