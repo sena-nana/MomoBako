@@ -7,6 +7,7 @@
 use crate::backend::services::repository::{AssetDetail, RepositorySnapshot};
 
 use super::super::ShellViewModel;
+use super::super::status::FailureSource;
 use super::{InspectEffect, InspectState};
 
 impl ShellViewModel {
@@ -38,7 +39,10 @@ impl ShellViewModel {
             Err(error) => {
                 eprintln!("Nana 刷新后重读素材详情失败：{error}");
                 let repo_id = self.workspace.active_repo_id.clone();
-                self.inspect.retry_batch_reload(repo_id.as_deref());
+                if let Some(reason) = self.inspect.retry_batch_reload(repo_id.as_deref()) {
+                    eprintln!("Nana 写整组后两次都没读回素材详情，编辑器先停住");
+                    self.status.fail(FailureSource::Asset, reason);
+                }
                 return;
             }
         };

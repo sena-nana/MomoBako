@@ -443,6 +443,10 @@ pub(in crate::shell) fn reduce(
             if tag.is_empty() {
                 return None;
             }
+            if model.inspect.held() {
+                eprintln!("Nana 正在写整组，写完再加标签");
+                return None;
+            }
             model.files.tag_draft.clear();
             return Some(ShellMessage::Inspect(InspectMessage::AddTag(tag)));
         }

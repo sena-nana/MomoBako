@@ -75,7 +75,7 @@ impl InspectState {
     }
 
     /// 正在看的素材正随一批一起写。
-    pub(super) fn held(&self) -> bool {
+    pub(in super::super) fn held(&self) -> bool {
         let current = self.asset_id.as_ref();
         self.batch_hold
             .as_ref()
@@ -100,6 +100,7 @@ impl InspectState {
             asset_ids,
             reloading: false,
             retried: false,
+            failed: false,
         });
         Ok(())
     }
@@ -136,19 +137,25 @@ impl InspectState {
         }
     }
 
-    /// 重读没读成：再读一次；还不成就放开，说明原因，不拿旧版本号自动保存。
-    pub(super) fn retry_batch_reload(&mut self, repo_id: Option<&str>) {
-        let Some(hold) = self.batch_hold.as_mut().filter(|hold| hold.reloading) else {
-            return;
-        };
+    /// 重新打开了文件：上次写完没读回新版本号的，这份详情就是新的，放开编辑器。
+    pub(super) fn settle_reopened(&mut self, detail: &AssetDetail) {
+        if self.batch_hold.as_ref().is_some_and(|hold| hold.failed) {
+            self.settle_batch_write(detail);
+        }
+    }
+
+    /// 重读没读成：再读一次。还不成就不放开，免得拿旧版本号保存撞出冲突，返回给用户看的原因。
+    pub(super) fn retry_batch_reload(&mut self, repo_id: Option<&str>) -> Option<&'static str> {
+        let waiting = |hold: &&mut BatchHold| hold.reloading && !hold.failed;
+        let hold = self.batch_hold.as_mut().filter(waiting)?;
         let asset_id = hold.asset_ids.first().cloned();
         if let (false, Some(repo_id), Some(asset_id)) = (hold.retried, repo_id, asset_id) {
             hold.retried = true;
             self.queue_refresh_asset(repo_id.to_string(), asset_id);
-            return;
+            return None;
         }
-        self.batch_hold = None;
-        self.error = "写好了，但没读回最新的信息，重新打开这个文件再修改".into();
+        hold.failed = true;
+        Some("写好了，但没读回最新的信息，重新打开这个文件再修改")
     }
 
     pub(super) fn adopt_conflict(&mut self) {

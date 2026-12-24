@@ -37,6 +37,7 @@ impl InspectState {
             self.baseline = draft.clone();
             self.draft = draft;
         }
+        self.settle_reopened(detail);
         self.palette = super::super::palette::from_metadata_entries(&detail.metadata);
         self.facts = FileFacts {
             extension: extension.clone(),

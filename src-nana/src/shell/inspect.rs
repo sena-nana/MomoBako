@@ -127,6 +127,8 @@ struct BatchHold {
     /// 写完了，只等正在看的素材重读回来。
     reloading: bool,
     retried: bool,
+    /// 两次都没读回：一直停到重新打开这个文件。
+    failed: bool,
 }
 
 /// 发出去、还没回来的一次保存。同一时刻只有一次（`saving` 挡住第二次），结果按它认是哪个素材的。

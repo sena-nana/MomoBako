@@ -429,7 +429,7 @@ fn switching_inside_the_group_does_not_get_stuck() {
     assert!(model.inspect.can_edit());
 }
 
-/// 等重读的时候换了资源库，或者重读失败两次，都放开编辑器。
+/// 等重读的时候换了资源库，就放开编辑器；重读失败两次，停到重新打开这个文件。
 #[test]
 fn the_editor_is_released_when_the_reload_never_comes() {
     let own = asset_id(FILE);
@@ -452,8 +452,22 @@ fn the_editor_is_released_when_the_reload_never_comes() {
     );
     assert!(!failed.inspect.can_edit());
     failed.reduce(error());
+    assert!(!failed.inspect.can_edit(), "不拿旧版本号保存");
+    let reason = failed.status.failure().expect("状态区说明原因");
+    assert!(reason.message.contains("没读回最新的信息"));
+    // 这时加的标签不收，留在输入框里。
+    let tag = FilesMessage::SubmitTagDraft("海边".into());
+    failed.reduce(ShellMessage::Files(tag));
+    assert!(!failed.inspect.dirty());
+    failed.reduce(ShellMessage::AssetDetailLoaded(Ok(detail(
+        FILE,
+        &episode(),
+        9,
+    ))));
     assert!(failed.inspect.can_edit());
-    assert!(failed.inspect.error.contains("没读回最新的信息"));
+    comment(&mut failed, "重新打开以后");
+    failed.reduce(ShellMessage::Inspect(InspectMessage::SaveMetadata));
+    assert_eq!(sent(&mut failed).expect("能保存").0, 9);
 }
 
 /// 还有没存好的改动时不撤销整组：先存会让这一集撤不回来，整组就拆开了。
