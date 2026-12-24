@@ -61,6 +61,11 @@ pub(crate) fn is_permission_denied(error: &str) -> bool {
     error.starts_with(&format!("插件调用失败（{PERMISSION_DENIED}）"))
 }
 
+/// 文字错误是不是「刚失败过，还不能重新启动」，等一会儿再调用就行。同样只认宿主的前缀。
+pub(crate) fn is_process_backoff(error: &str) -> bool {
+    error.starts_with(&format!("插件调用失败（{PROCESS_BACKOFF}）"))
+}
+
 impl From<PluginCallError> for String {
     fn from(error: PluginCallError) -> Self {
         error.to_string()

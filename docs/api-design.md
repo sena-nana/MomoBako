@@ -11,7 +11,7 @@
   - `app/repository/{management,query,browser,interaction}.rs`, `app/plugin.rs`, `app/system.rs`, and `app/task.rs` are the application service layer (`RepositoryManagementService`, `RepositoryQueryService`, `FileBrowserService`, `RepositoryInteractionService`, `PluginService`, `SystemService`, `TaskService`) for repository management, read/query flows, file browsing, repository interactions, plugin/cache operations, desktop-system helpers, and long-running tasks. The host's views and view models live in `src-nana`; this layer holds no UI state.
   - `services/repository/mod.rs` is the facade over the repository feature modules.
   - `services/repository/state.rs` owns the `RepositoryState` shell, initialization, and other cross-feature state entrypoints.
-  - `services/repository/plugin.rs` now owns plugin manifest normalization, dependency resolution, plugin config storage, runtime plugin archive handling, native library loading, and plugin hook execution records.
+  - `services/repository/plugin.rs` now owns plugin manifest normalization, dependency resolution, plugin config storage, runtime plugin archive handling, and native library loading.
   - `services/repository/test_support.rs` carries repository-domain test seams and shared fixture setup used by centralized backend tests.
   - `services/runtime/` remains the runtime shell for execution, watcher refresh, and the loopback external API server.
 
@@ -371,7 +371,7 @@
 - `POST /repositories/{repoId}/assets:collectCandidates`
   - Request body: `{ assetIds[] }`. Response: same as `assets:batchMetadata`.
   - Asks every enabled parser plugin that declares `contributes.parser.action` and lists the file's extension to read the local file, and stores the results in each asset's `providerCandidates`. Nothing else is written. A new candidate replaces the stored one with the same `source`; a candidate whose writable fields all equal the asset's current values is not stored.
-  - Files no parser recognises, or with nothing new, are in `unchangedAssetIds`. Assets without a local file and files a parser cannot read are in `failures`. A parser that cannot be called at all fails only the files it was asked to read. When a whole batch gets no answer, its files are asked again one by one so only the file that broke the parser fails; after three failures in a row the rest are not tried. A `process` plugin that crashed or timed out is started again on the next call.
+  - Files no parser recognises, or with nothing new, are in `unchangedAssetIds`. Assets without a local file and files a parser cannot read are in `failures`. A parser that cannot be called at all fails only the files it was asked to read. When a whole batch gets no answer, its files are asked again one by one so only the file that broke the parser fails; after three failures in a row the rest are not tried. A `process` plugin that crashed or timed out is started again for the next file, waiting out the restart backoff first; once the host has given up restarting it (six failures in ten minutes), the rest fail.
   - Parsing runs before the write lock is taken.
 - `POST /repositories/{repoId}/assets:lookupMetadata`
   - Mutsuki protocol `momobako.metadata.lookup` (background lane), submitted with `TaskService::run::<MetadataLookup>`.

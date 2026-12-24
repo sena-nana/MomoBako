@@ -122,7 +122,7 @@ fn kind_options(model: &ShellViewModel) -> Vec<KindOption> {
     options
 }
 
-/// 当前目录、搜索结果和取值统计里出现过的扩展名，小写。
+/// 当前目录、搜索结果和筛选的文件夹里出现过的扩展名，小写。
 fn present_extensions(model: &ShellViewModel) -> HashSet<String> {
     let inspect = &model.inspect;
     let counted = inspect
@@ -130,10 +130,7 @@ fn present_extensions(model: &ShellViewModel) -> HashSet<String> {
         .filter
         .board
         .iter()
-        .flat_map(|board| &board.facets)
-        .filter(|facet| facet.key == "extension")
-        .flat_map(|facet| &facet.values)
-        .map(|value| value.value.to_lowercase());
+        .flat_map(|board| board.folder.extensions.iter().cloned());
     let listed = model
         .files
         .rows

@@ -52,8 +52,17 @@ pub struct FacetQuery {
 pub struct FacetJob {
     query: FacetQuery,
     kinds: Vec<LibraryKind>,
-    /// 同一个文件夹上次认出的类型，内层为空是认不出。外层为空时要先认。
-    known: Option<Option<LibraryKind>>,
+    /// 同一个文件夹上次认出的情况，为空时要先认。
+    known: Option<FolderFacts>,
+}
+
+/// 只看文件夹本身得出的情况，不受条件影响。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FolderFacts {
+    /// 认出的资源库类型，认不出时没有。
+    kind: Option<LibraryKind>,
+    /// 里面出现过的扩展名，小写。类型候选按它列，选了一种以后别的类型仍能加选。
+    pub(crate) extensions: Vec<String>,
 }
 
 /// 统计用到的一次后端请求，由派发侧转成 `FacetRequest`。
@@ -66,7 +75,7 @@ pub(crate) struct FacetAsk {
 /// 统计结果。
 #[derive(Clone, Debug, Default)]
 pub struct FacetBoard {
-    kind: Option<LibraryKind>,
+    pub(crate) folder: FolderFacts,
     pub(crate) facets: Vec<Facet>,
 }
 
@@ -88,8 +97,8 @@ pub(crate) struct FacetState {
     pub error: String,
     /// 统计结果；这个文件夹还没读回来时为空。
     pub board: Option<FacetBoard>,
-    /// 这个文件夹认出的类型，内层为空是认不出，外层为空是还没认。
-    kind: Option<Option<LibraryKind>>,
+    /// 这个文件夹认出的情况，为空是还没认。
+    folder: Option<FolderFacts>,
     /// 展开看全部取值的字段。
     pub expanded: BTreeSet<String>,
     /// 「标签、颜色、形状、评分和高级条件」展开着。
@@ -120,7 +129,7 @@ impl FacetState {
         match result {
             Ok(board) => {
                 self.error.clear();
-                self.kind = Some(board.kind.clone());
+                self.folder = Some(board.folder.clone());
                 self.board = Some(board);
             }
             Err(error) => {
@@ -135,7 +144,7 @@ impl FacetState {
         self.scope = scope;
         self.generation = self.generation.wrapping_add(1);
         self.asked = None;
-        self.kind = None;
+        self.folder = None;
         self.board = None;
         self.loading = false;
         self.error.clear();
@@ -266,7 +275,7 @@ fn ask(model: &mut ShellViewModel) {
         .as_ref()
         .is_none_or(|asked| asked.version != query.version || asked.plugins != query.plugins)
     {
-        state.kind = None;
+        state.folder = None;
     }
     state.generation = state.generation.wrapping_add(1);
     state.loading = true;
@@ -277,7 +286,7 @@ fn ask(model: &mut ShellViewModel) {
         job: FacetJob {
             query,
             kinds: state.kinds.clone(),
-            known: state.kind.clone(),
+            known: state.folder.clone(),
         },
     });
 }
@@ -300,8 +309,8 @@ pub(crate) fn load(
     fetch: impl Fn(FacetAsk) -> Result<FacetResponse, String>,
 ) -> Result<FacetBoard, String> {
     let request = job.query.request;
-    let kind = match job.known {
-        Some(kind) => kind,
+    let folder = match job.known {
+        Some(folder) => folder,
         None => {
             let folder = FilterScope {
                 repo_id: request.repo_id.clone(),
@@ -316,10 +325,19 @@ pub(crate) fn load(
                 limit: None,
             })?;
             let facet = |key: &str| found.facets.iter().find(|facet| facet.key == key);
-            library_kind::recognize(&job.kinds, facet(STATED_KIND), facet(EXTENSION)).cloned()
+            let extensions = facet(EXTENSION);
+            FolderFacts {
+                kind: library_kind::recognize(&job.kinds, facet(STATED_KIND), extensions).cloned(),
+                extensions: extensions
+                    .into_iter()
+                    .flat_map(|facet| &facet.values)
+                    .map(|value| value.value.to_lowercase())
+                    .collect(),
+            }
         }
     };
-    let mut fields = kind
+    let mut fields = folder
+        .kind
         .iter()
         .flat_map(|kind| kind.facets.clone())
         .filter(|field| field != EXTENSION)
@@ -331,7 +349,7 @@ pub(crate) fn load(
         limit: Some(FACET_LIMIT),
     })?;
     Ok(FacetBoard {
-        kind,
+        folder,
         facets: response.facets,
     })
 }

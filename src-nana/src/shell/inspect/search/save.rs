@@ -34,6 +34,7 @@ fn draft(query: &str, filters: &SearchFilters, scope: &FilterScope) -> SmartFold
             .flatten()
             .unwrap_or_default(),
         tags: list(&filters.tags),
+        asset_kinds: (!filters.asset_kinds.is_empty()).then(|| filters.asset_kinds.clone()),
         colors: list(&filters.colors),
         shapes: list(&filters.shapes),
         min_rating: filters

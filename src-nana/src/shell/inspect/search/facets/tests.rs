@@ -119,6 +119,8 @@ fn facets_follow_the_library_kind_and_reload_after_a_toggle() {
     assert_eq!(search.facet_filters[0].values, ["林间"]);
     answer(job, &asked);
     assert_eq!(asked.take().len(), 1, "类型已经认过");
+    let board = model.inspect.search_ui.filter.board.as_ref().expect("统计");
+    assert_eq!(board.folder.extensions, ["flac"], "类型候选按整个文件夹列");
     pick(&mut model, "artist", "北纬");
     assert_eq!(model.inspect.filters.facets[0].values, ["林间", "北纬"]);
     pick(&mut model, "artist", "林间");
@@ -212,6 +214,7 @@ fn saving_prefills_every_condition() {
     model.inspect.query = " 雾 ".into();
     model.inspect.filters.tags = vec!["收藏".into(), "夜里".into()];
     model.inspect.filters.colors = vec!["红色".into()];
+    model.inspect.filters.asset_kinds = vec!["audio".into()];
     model.inspect.filters.min_rating = Some(4.0);
     model.inspect.filters.number_filters = "durationMs=1000..".into();
     model.inspect.filters.exclude_path_prefixes = "音乐/旧".into();
@@ -226,6 +229,7 @@ fn saving_prefills_every_condition() {
     assert_eq!(filter.path_prefix.as_deref(), Some("音乐"));
     assert_eq!(filter.tags.as_deref(), Some(&search.tags[..]));
     assert_eq!(filter.colors, Some(vec!["红色".into()]));
+    assert_eq!(filter.asset_kinds, Some(vec!["audio".into()]));
     assert_eq!(filter.min_rating, Some(4.0));
     assert_eq!(filter.number_filters.map(|items| items.len()), Some(1));
     assert_eq!(filter.exclude_path_prefixes, Some(vec!["音乐/旧".into()]));

@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::super::files_view::collected_day;
+use super::library_rows::LibraryRows;
 use super::{DisplayMode, FileContext, FileRow, FilesState};
 
 /// 列表里的一张卡片：领头的条目，和折在里面的全部成员（按组内次序，含领头）。没折的只有自己。
@@ -81,10 +82,10 @@ impl FilesState {
     /// 画面上从头到尾的卡片，每张给出全部成员的路径，领头的在最前。范围选择按它取一段。
     ///
     /// 普通目录和回收站先画文件夹；段落布局按收集的那一天重排，和 `files_view/segments.rs` 一样。
-    /// 分类视图和智能文件夹不把文件夹提前。
+    /// 分类视图和智能文件夹不把文件夹提前，库类型视图照视图自己的顺序。
     pub(super) fn screen_cards(&self, ctx: &FileContext) -> Vec<Vec<String>> {
         let mut cards = fold(self.listed_rows(ctx), self.folds_groups());
-        if self.layout() == DisplayMode::Timeline {
+        if self.layout() == DisplayMode::Timeline && self.library_rows == LibraryRows::Off {
             cards.sort_by_key(|card| {
                 std::cmp::Reverse(collected_day(card.lead, DisplayMode::Timeline))
             });
@@ -244,6 +245,24 @@ mod tests {
         state.rows.push(row("c.mp3", Some(("甲", 3, 3))));
         state.complete_groups(&ctx);
         assert_eq!(state.selected, ["a.mp3", "b.mp3", "c.mp3"]);
+    }
+
+    /// 库类型视图照自己的顺序画，用户选了段落布局也不按收集日期重排，不然连选会选错文件。
+    #[test]
+    fn library_views_keep_their_own_order_in_the_timeline_layout() {
+        use super::super::tests::writable;
+        let dated = |path: &str, day: u8| FileRow {
+            asset_id: Some(path.into()),
+            modified_at: format!("2026-01-0{day}T12:00:00Z"),
+            ..row(path, None)
+        };
+        let mut state = FilesState {
+            display_mode: DisplayMode::Timeline,
+            ..FilesState::default()
+        };
+        state.set_library_rows(LibraryRows::Files);
+        state.replace_library_rows(vec![dated("a.mp3", 1), dated("b.mp3", 3)], false);
+        assert_eq!(state.screen_cards(&writable()), [["a.mp3"], ["b.mp3"]]);
     }
 
     #[test]

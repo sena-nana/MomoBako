@@ -281,6 +281,8 @@ pub(super) fn replace_plugins(
                 } else {
                     model.files.reload_kinds(&context);
                 }
+                // 库类型视图的行另外读，每一行也要换上新类型。
+                library_views::refresh(model);
             }
             model.admin.pending_delete = None;
             model.admin.apply_success();

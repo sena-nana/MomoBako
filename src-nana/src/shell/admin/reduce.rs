@@ -10,7 +10,7 @@ use crate::backend::services::repository::{
 use crate::settings::ApplicationSettings;
 
 use super::super::status::FailureSource;
-use super::super::{ShellPage, ShellViewModel, WorkspacePanel};
+use super::super::{ShellPage, ShellViewModel, WorkspacePanel, library_views};
 use super::support::{self, FieldChange};
 use super::{AdminEffect, AdminMessage, PluginCallOrigin, source_provision as flow};
 

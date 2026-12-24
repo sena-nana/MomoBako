@@ -3,8 +3,14 @@
 //!
 //! 读文件和写库分两步：读的时候不占写锁，几百个文件的标签读多久都不挡别的写入。
 
-use super::*;
+use std::time::{Duration, Instant};
 
+use super::*;
+use crate::services::plugin_error::is_process_backoff;
+
+/// 插件崩过以后最多等这么久再问，比宿主最长的一次退避（8 秒）多一点。
+const BACKOFF_WAIT: Duration = Duration::from_secs(10);
+const BACKOFF_POLL: Duration = Duration::from_millis(100);
 const CANDIDATES_KEY: &str = "providerCandidates";
 /// 一次交给插件多少个文件。
 const PARSE_BATCH: usize = 64;
@@ -216,8 +222,7 @@ fn ask_parser<'a>(
                 }))
                 .collect::<Vec<_>>(),
         });
-        let mut response = catalog
-            .call(plugin_id, action, payload)
+        let mut response = wait_out_backoff(|| catalog.call(plugin_id, action, payload.clone()))
             .and_then(|value| serde_json::from_value::<ParserResponse>(value).map_err(json_error))
             .map_err(|error| format!("{plugin_id}: {error}"))?;
         let answers = entries.iter().map(|entry| {
@@ -230,6 +235,21 @@ fn ask_parser<'a>(
         Ok::<_, String>(answers.collect::<Vec<_>>())
     };
     isolate_failures(batch, ask)
+}
+
+/// 上一个文件弄崩了插件，重新启动前要等的时间不能算到下一个文件头上：等到能启动再问。
+///
+/// 只在后台线程里等，还没拿写锁。退避最长 8 秒，插件放弃重启后返回的是别的错误码，不会一直等。
+fn wait_out_backoff<T>(call: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    let started = Instant::now();
+    loop {
+        match call() {
+            Err(error) if is_process_backoff(&error) && started.elapsed() < BACKOFF_WAIT => {
+                std::thread::sleep(BACKOFF_POLL);
+            }
+            answer => return answer,
+        }
+    }
 }
 
 /// 整批问一次；整批失败时逐个再问，连着失败 [`MAX_FAILURES_IN_A_ROW`] 次就停。
@@ -586,6 +606,28 @@ mod tests {
     }
 
     /// 一个文件让整批失败时，只有它自己算失败；怎么问都不行时，试过几个就停。
+    #[test]
+    fn a_file_after_a_crash_waits_for_the_restart_instead_of_failing() {
+        use crate::services::plugin_error::{
+            PluginCallError, PROCESS_BACKOFF, PROCESS_UNAVAILABLE,
+        };
+        let calls = std::cell::Cell::new(0);
+        let failing = |code: &'static str, times: i32| {
+            calls.set(0);
+            let calls = &calls;
+            move || {
+                calls.set(calls.get() + 1);
+                if calls.get() <= times {
+                    return Err(String::from(PluginCallError::new(code, "刚失败过")));
+                }
+                Ok(())
+            }
+        };
+        assert_eq!(wait_out_backoff(failing(PROCESS_BACKOFF, 2)), Ok(()));
+        assert!(wait_out_backoff(failing(PROCESS_UNAVAILABLE, 2)).is_err());
+        assert_eq!(calls.get(), 1, "放弃重启的插件不再等");
+    }
+
     #[test]
     fn a_crashing_file_is_isolated_and_a_broken_parser_is_given_up() {
         let calls = std::cell::Cell::new(0);
