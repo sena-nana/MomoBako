@@ -686,7 +686,8 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "lookup-not-found" => &["没有找到匹配的录音。改一下标题或艺术家再试。", "再查一次"],
         "lookup-network" => &["连不上 MusicBrainz。检查网络后重试。", "重试"],
         "lookup-batch-done" => &["在 MusicBrainz 查信息", "12 个项目"],
-        "files-list-music" => &["艺术家", "山谷合唱团", "专辑"],
+        // 1200 宽的窗口里列表放不下「专辑」列，让给大小和修改时间。
+        "files-list-music" => &["艺术家", "山谷合唱团", "修改时间"],
         "files-history" => &["修改历史", "3 次", "修改 评分"],
         // 侧栏点回收站。夹具摘要里回收站是 0，目录读回来是空列表，不编已删除文件。
         "trash" => &[
