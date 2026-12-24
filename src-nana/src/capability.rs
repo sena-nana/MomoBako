@@ -164,6 +164,8 @@ mod tests {
 
     #[test]
     fn product_icons_use_tabler_when_the_shell_catalog_has_no_alias() {
+        // 图标名解析随框架上下文装上；不先建一个，单独跑这条就解析不到。
+        let _context = nana_ui::runtime::AppContext::new();
         assert_eq!(Icon::parse_name("lucide-folder"), Some(Icons::Folder));
         assert_eq!(Icon::parse_name("lucide-search"), Some(Icons::Search));
         assert_eq!(Icon::parse_name("lucide-settings"), Some(Icons::Settings));
