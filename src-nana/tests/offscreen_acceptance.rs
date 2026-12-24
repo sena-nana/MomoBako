@@ -650,7 +650,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         // 图片幻灯片读不到文件：播放条写「图片无法播放」，停留时长（NanaUI `RangeField`「停留」）照常可调。
         "still-playback" => &["图片无法播放", "停留"],
         // 音频预览解不开：预览框里写失败标题和原因，不再只画唱片。
-        "preview-audio-failed" => &["voice", "没有原生解码器"],
+        "preview-audio-failed" => &["voice", "无法识别压缩音频，文件可能已损坏"],
         // 刷新文件夹树时仓库还在同步：侧栏状态区写第一步和百分比。
         "folder-tree-refresh" => &["扫描文件夹结构", "33%"],
         "filter-bar" => &["格式筛选", "收起更多条件"],

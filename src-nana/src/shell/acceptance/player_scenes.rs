@@ -554,7 +554,7 @@ fn park_on_later_frame(model: &mut ShellViewModel) {
     super::super::inspect::sync_preview_frame(model);
 }
 
-/// 音频预览解不开：`voice.opus` 的字节认不出容器，Nana 没有原生解码器。预览框里是失败浮层，写
+/// 音频预览解不开：`voice.opus` 的字节认不出容器，每个解码器都放不了。预览框里是失败浮层，写
 /// 「无法预览该音频」和原因。
 fn preview_audio_failed_scene() -> ShellViewModel {
     const BROKEN_AUDIO: &[u8] = b"not an audio container";

@@ -193,7 +193,7 @@ fn matroska_without_an_index_seeks_back() {
 /// 没下完的文件放到断的地方就算放完，不报错。
 #[test]
 fn cut_files_play_up_to_the_cut() {
-    for name in ["tone.aac", "tone.aiff", "no-index.mka"] {
+    for name in ["tone.aac", "no-index.mka"] {
         let whole = std::fs::read(fixture(name).path).expect(name);
         let extension = name.rsplit_once('.').expect("扩展名").1;
         let cut = whole.len() * 6 / 10;

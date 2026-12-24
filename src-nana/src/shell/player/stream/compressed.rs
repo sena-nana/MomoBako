@@ -16,7 +16,9 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase};
 
-use super::super::super::audio_decode::{hint_for, make_decoder, pcm, positioned_mask};
+use super::super::super::audio_decode::{
+    hint_for, make_decoder, pcm, positioned_mask, unrecognized,
+};
 use super::decoder::{
     AudioChunk, AudioFormat, AudioRead, FrameWanted, MediaInfo, StreamDecoder, VideoRead,
 };
@@ -59,7 +61,7 @@ fn open_reader(path: &Path) -> Result<Box<dyn FormatReader>, String> {
             FormatOptions::default(),
             MetadataOptions::default(),
         )
-        .map_err(|error| format!("无法识别压缩音频：{error}"))
+        .map_err(unrecognized)
 }
 
 /// 打开压缩音频。采样率和声道数以解出的第一包为准。

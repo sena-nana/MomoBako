@@ -227,7 +227,10 @@ fn failures_are_told_in_the_row() {
         TrackState::Failed { retry: false, .. }
     ));
     let harness = ShellHarness::mount(model);
-    assert_eq!(text(&harness, "work-note"), "没有原生解码器");
+    assert_eq!(
+        text(&harness, "work-note"),
+        "无法识别压缩音频，文件可能已损坏"
+    );
     assert!(harness.find("重试").is_none());
     assert!(harness.keyed("work-head").is_some());
 }

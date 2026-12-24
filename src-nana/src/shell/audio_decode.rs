@@ -36,6 +36,12 @@ pub(crate) fn make_decoder(params: AudioCodecParameters) -> Result<Box<dyn Audio
         .map_err(|error| format!("无法创建解码器：{error}"))
 }
 
+/// 认不出容器时给用户看的原因。底层的英文说明只进日志。
+pub(crate) fn unrecognized(error: symphonia::core::errors::Error) -> String {
+    eprintln!("Nana 无法识别压缩音频：{error}");
+    "无法识别压缩音频，文件可能已损坏".into()
+}
+
 /// 解码结果。`pcm` 是交错的 16-bit 小端样本，一帧包含全部声道各一个样本。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DecodedPcm {
@@ -72,7 +78,7 @@ fn decode_packets(bytes: &[u8]) -> Result<DecodedPcm, String> {
             FormatOptions::default(),
             MetadataOptions::default(),
         )
-        .map_err(|error| format!("无法识别压缩音频：{error}"))?;
+        .map_err(unrecognized)?;
     // 视频也装在 mp4、mkv 里，只解声音会把画面丢掉，让给视频那条路。
     if reader.default_track(TrackType::Video).is_some() {
         return Err("带画面，不当音频解".into());
