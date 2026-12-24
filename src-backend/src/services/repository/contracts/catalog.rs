@@ -61,7 +61,7 @@ pub struct RevisionRestoreRequest {
     pub revision_id: String,
 }
 
-/// 给一批素材加减标签、设评分。至少要改一样。
+/// 给一批素材加减标签、设评分，或者各写各的字段。至少要改一样。
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MetadataBatchRequest {
@@ -77,8 +77,19 @@ pub struct MetadataBatchRequest {
     pub add_tags: Vec<String>,
     #[serde(default)]
     pub remove_tags: Vec<String>,
+    /// 逐个素材写的字段，和 `assetIds` 那一批互不相干。只收候选能写的字段。
+    #[serde(default)]
+    pub patches: Vec<MetadataAssetPatch>,
     #[serde(default)]
     pub source: Option<String>,
+}
+
+/// 给一个素材写的字段，值保留 JSON 类型。
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataAssetPatch {
+    pub asset_id: String,
+    pub metadata: BTreeMap<String, serde_json::Value>,
 }
 
 /// 请解析器插件从这些素材的本地文件里读元数据候选。

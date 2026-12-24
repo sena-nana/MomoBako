@@ -213,6 +213,7 @@ pub(super) fn update_metadata_batch(
         && !request.adopt_candidates
         && add_tags.is_empty()
         && remove_tags.is_empty()
+        && request.patches.is_empty()
     {
         return Err("metadata batch has nothing to change".to_string());
     }
@@ -220,6 +221,12 @@ pub(super) fn update_metadata_batch(
         .source
         .unwrap_or_else(|| "desktop.batch".to_string());
     let writable = CandidateFields::load(state)?;
+    // 先整批查一遍再动手，不留下只写了一半的一批。
+    for (key, value) in request.patches.iter().flat_map(|patch| &patch.metadata) {
+        if !writable.allows(key) || !has_content(value) {
+            return Err(format!("metadata batch cannot write field: {key}"));
+        }
+    }
     let (repo, mut connection) = open_repository(state, &request.repo_id)?;
     let mut response = MetadataBatchResponse {
         repo_id: request.repo_id.clone(),
@@ -256,6 +263,21 @@ pub(super) fn update_metadata_batch(
                 if next != tags {
                     patch.insert("tagGroups".to_string(), serde_json::json!(next));
                 }
+                patch
+            },
+        );
+        response.note(asset_id, changed);
+    }
+    for MetadataAssetPatch { asset_id, metadata } in request.patches {
+        let changed = patch_asset(
+            state,
+            &repo,
+            &mut connection,
+            &asset_id,
+            &source,
+            |current, _| {
+                let mut patch = metadata;
+                patch.retain(|key, value| current.get(key) != Some(value));
                 patch
             },
         );

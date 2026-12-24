@@ -5,25 +5,28 @@
 //! 候选读已经存下的元数据，不跟编辑器里还没保存的草稿；写入都经 `InspectState::apply_metadata_patch`，
 //! 文件换了就不写，候选不会串到别的文件上。
 //! - `completion/candidate.rs`：一条候选怎么读、能写哪些字段；
+//! - `completion/card.rs`：一条候选补什么、换什么、要不要写进整组；
 //! - `completion/cover.rs`：把候选或文件自己的封面地址下载成缩略图；
-//! - `completion/view.rs`：界面。
+//! - `completion/view.rs`、`completion/card_view.rs`：界面，候选卡片单独一份。
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
 use super::admin::{AdminEffect, PluginCallOrigin};
-use super::field_labels::{field_label, field_text};
 use super::files::{EnsuredThumbnail, FileContext, FileRow};
 use super::inspect::support::display_value;
 use super::{ShellMessage, ShellViewModel};
 
 mod candidate;
+mod card;
+mod card_view;
 mod cover;
 mod sources;
 mod view;
 
 use candidate::Candidate;
+use card::{CandidateCard, CardPick, Cards, Change, Choices, WritePlan};
 use cover::CoverButton;
 use sources::Source;
 
@@ -51,6 +54,8 @@ struct Form {
     import_draft: String,
     id: String,
     error: String,
+    /// 候选卡片上的勾选。
+    choices: Choices,
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +72,17 @@ pub enum CompletionMessage {
     ToggleImport,
     SetImportDraft(String),
     Import,
+    /// 勾选或取消「替换」这个字段。
+    SetReplace {
+        index: usize,
+        key: String,
+        on: bool,
+    },
+    /// 分组字段写进整组，还是只写当前文件。
+    SetWhole {
+        index: usize,
+        on: bool,
+    },
     /// 写入第几条候选，序号按存着的列表。
     Apply(usize),
     /// 把这个 http(s) 地址存成封面。
@@ -97,6 +113,8 @@ struct CompletionView {
     can_read: bool,
     /// 上一次给这个文件读取的结果。
     read_note: String,
+    /// 上一次写进整组的改动还能撤销。
+    can_undo: bool,
     /// 不能写入：没读完、虚拟条目、正在保存或有没处理的冲突。
     locked: bool,
     import_open: bool,
@@ -107,19 +125,8 @@ struct CompletionView {
     /// 现在不能保存封面，或已经有一张在保存。
     cover_locked: bool,
     candidates: Vec<CandidateCard>,
-}
-
-/// 一张候选卡片。内容变了整张重建。
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct CandidateCard {
-    index: usize,
-    title: String,
-    /// 来源和要写入的字段：名字和值。
-    rows: Vec<(String, String)>,
-    skipped: Vec<String>,
-    /// 能写的字段文件上都已经是这些值。
-    applied: bool,
-    cover_url: Option<String>,
+    /// 各张卡片现在的勾选，键是候选的序号。
+    picks: BTreeMap<usize, CardPick>,
 }
 
 impl CompletionView {
@@ -128,13 +135,17 @@ impl CompletionView {
         let metadata = metadata(model);
         let sources = current_sources(model);
         let can_read = model.files.can_read_current(model);
-        let candidates = cards(model, &metadata, &sources);
-        let cover = cover::offer(model, &metadata);
-        if sources.is_empty() && !can_read && candidates.is_empty() && cover.is_none() {
-            return Self::default();
-        }
         let state = &model.completion;
         let form = state.form_for(model.inspect.open_path());
+        let cards = Cards::new(model, &metadata).project(&sources, &form.choices);
+        let cover = cover::offer(model, &metadata);
+        if sources.is_empty() && !can_read && cards.is_empty() && cover.is_none() {
+            return Self::default();
+        }
+        let picks = cards
+            .iter()
+            .map(|(card, pick)| (card.index, pick.clone()))
+            .collect();
         let source = chosen(model, &sources);
         let asset = model.inspect.current_asset_id();
         Self {
@@ -164,62 +175,25 @@ impl CompletionView {
             read_note: asset
                 .map(|asset| model.files.read_note(asset).to_string())
                 .unwrap_or_default(),
+            can_undo: asset.is_some_and(|asset| model.files.can_undo_fields(asset)),
             locked: editable_asset(model).is_none(),
             import_open: form.import_open,
             import_draft: form.import_draft,
             error: form.error,
             cover,
             cover_locked: cover::busy(model) || !cover::editable_for_button(model),
-            candidates,
+            candidates: cards.into_iter().map(|(card, _)| card).collect(),
+            picks,
         }
     }
 }
 
-/// 候选卡片。联网查到的在详情卡上面单独列，这里不重复；序号照整份列表，写入时才认得对。
-fn cards(
-    model: &ShellViewModel,
-    metadata: &BTreeMap<String, Value>,
-    sources: &[Source],
-) -> Vec<CandidateCard> {
-    let plugins = &model.admin.plugins;
-    candidate::listed(metadata, plugins)
-        .into_iter()
-        .enumerate()
-        .filter(|(_, candidate)| !super::lookup::shows_source(model, &candidate.source))
-        .map(|(index, candidate)| {
-            let (patch, skipped) = candidate.patch(plugins);
-            let cover_url = cover::remote_cover(&patch);
-            let title_key = ["workTitle", "title"]
-                .into_iter()
-                .find(|key| patch.contains_key(*key));
-            let label = sources
-                .iter()
-                .find(|source| !source.name.is_empty() && source.name == candidate.source)
-                .map_or(candidate.source.as_str(), |source| source.label.as_str());
-            let fields = patch
-                .iter()
-                .filter(|(key, _)| Some(key.as_str()) != title_key)
-                // 封面有自己的按钮，不把网址列成一行。
-                .filter(|(key, _)| {
-                    cover_url.is_none() || !matches!(key.as_str(), "cover" | "coverUrl")
-                })
-                .map(|(key, value)| (field_label(key).to_string(), field_text(key, value)));
-            CandidateCard {
-                index,
-                title: title_key
-                    .map(|key| field_text(key, &patch[key]))
-                    .unwrap_or_else(|| "候选".into()),
-                rows: std::iter::once(("来源".to_string(), label.to_string()))
-                    .chain(fields)
-                    .collect(),
-                applied: patch
-                    .iter()
-                    .all(|(key, value)| metadata.get(key) == Some(value)),
-                skipped,
-                cover_url,
-            }
-        })
-        .collect()
+/// 正在看的文件有候选会动到分组字段：写之前要知道同组有哪些文件。
+pub(super) fn needs_group(model: &ShellViewModel) -> bool {
+    model.inspect.current_asset_id().is_some() && {
+        let metadata = metadata(model);
+        !candidate::stored(&metadata).is_empty() && Cards::new(model, &metadata).touches_group()
+    }
 }
 
 /// 候选读的元数据：列表或播放集条目上的，盖上已经读回的素材详情。不跟未保存的草稿。
@@ -279,10 +253,10 @@ fn wanted_id(form: &Form, source: &Source, metadata: &BTreeMap<String, Value>) -
         .unwrap_or_default()
 }
 
-/// 正在看的素材，前提是候选能写：读完了、不是虚拟条目、没在保存、没有没处理的冲突。
+/// 正在看的素材，前提是候选能写：读完了、不是虚拟条目、没在保存或批量编辑、没有没处理的冲突。
 fn editable_asset(model: &ShellViewModel) -> Option<(String, String)> {
     let inspect = &model.inspect;
-    if !inspect.can_edit() || !inspect.conflict.is_empty() {
+    if !inspect.can_edit() || !inspect.conflict.is_empty() || model.files.batch_busy() {
         return None;
     }
     Some((
@@ -334,6 +308,10 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: CompletionMessage) {
         }
         CompletionMessage::SetImportDraft(value) => form_mut(model).import_draft = value,
         CompletionMessage::Import => import(model),
+        CompletionMessage::SetReplace { index, key, on } => {
+            choose(model, index, Change::Replace(key, on));
+        }
+        CompletionMessage::SetWhole { index, on } => choose(model, index, Change::Whole(on)),
         CompletionMessage::Apply(index) => apply(model, index),
         CompletionMessage::SaveCover(url) => cover::begin(model, url),
         CompletionMessage::CoverSaved {
@@ -463,28 +441,46 @@ fn store(
     model.inspect.apply_metadata_patch(asset_id, patch)
 }
 
-/// 「写入信息」：把能写的字段按原始 JSON 类型写进素材并保存。
+/// 改一处勾选。
+fn choose(model: &mut ShellViewModel, index: usize, change: Change) {
+    let metadata = metadata(model);
+    let form = model.completion.form_for(model.inspect.open_path());
+    let mut choices = form.choices;
+    match Cards::new(model, &metadata).change(&mut choices, index, change) {
+        Ok(()) => form_mut(model).choices = choices,
+        Err(error) => eprintln!("Nana 没有记下候选的勾选：{error}"),
+    }
+}
+
+/// 「写入 N 项」：空着的补上，勾了的替换，按原始 JSON 类型写。写进整组时走批量编辑，能一起撤销。
 fn apply(model: &mut ShellViewModel, index: usize) {
     let Some((_, asset_id)) = editable_asset(model) else {
         eprintln!("Nana 当前文件不能写入候选");
         return;
     };
-    let plugins = &model.admin.plugins;
-    let Some(candidate) = candidate::listed(&metadata(model), plugins)
-        .into_iter()
-        .nth(index)
-    else {
-        eprintln!("Nana 候选下标不存在：{index}");
-        return;
-    };
-    let (patch, _) = candidate.patch(plugins);
-    if patch.is_empty() {
-        return;
-    }
-    if let Err(error) = model.inspect.apply_metadata_patch(&asset_id, patch) {
+    let metadata = metadata(model);
+    let form = model.completion.form_for(model.inspect.open_path());
+    let plan = Cards::new(model, &metadata).plan(&form.choices, index);
+    let outcome = plan.and_then(|plan| match plan {
+        WritePlan::Single(patch) => model.inspect.apply_metadata_patch(&asset_id, patch),
+        // 批量编辑会换掉当前文件的版本，还没存的改动要先存好。
+        WritePlan::Group(_) if model.inspect.dirty() => {
+            Err("刚才的修改还没存好，存好再写入".to_string())
+        }
+        WritePlan::Group(patches) => {
+            let context = FileContext::from_model(model);
+            model.files.write_fields(&context, &asset_id, patches);
+            Ok(())
+        }
+    });
+    if let Err(error) = &outcome {
         eprintln!("Nana 写入候选失败：{error}");
-        form_mut(model).error = error;
     }
+    let form = form_mut(model);
+    if outcome.is_ok() {
+        form.choices.remove(&index);
+    }
+    form.error = outcome.err().unwrap_or_default();
 }
 
 #[cfg(test)]

@@ -44,6 +44,80 @@ fn changed(response: &MetadataBatchResponse) -> Vec<String> {
     ids.collect()
 }
 
+/// 逐个素材写字段：各写各的，只收候选能写的字段，有一个不能写就整批不动，能整批撤销。
+#[test]
+fn metadata_batch_writes_fields_per_asset() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("metadata-patches");
+    for name in ["a.txt", "b.txt"] {
+        fs::write(repo_root.join(name), name).expect("test file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let ids = ["a.txt", "b.txt"].map(|name| asset_id_for_test_path(&state, &repo_id, name));
+    for id in &ids {
+        edit(&state, &repo_id, id, "album", serde_json::json!("旧专辑"));
+    }
+    let request = |fields: [serde_json::Value; 2]| MetadataBatchRequest {
+        repo_id: repo_id.clone(),
+        asset_ids: Vec::new(),
+        rating: None,
+        adopt_candidates: false,
+        add_tags: Vec::new(),
+        remove_tags: Vec::new(),
+        patches: ids
+            .iter()
+            .zip(fields)
+            .map(|(asset_id, fields)| MetadataAssetPatch {
+                asset_id: asset_id.clone(),
+                metadata: serde_json::from_value(fields).expect("fields should be a map"),
+            })
+            .collect(),
+        source: None,
+    };
+    let album = || {
+        ids.clone().map(|id| {
+            let detail = state
+                .load_asset_detail(&repo_id, &id)
+                .expect("detail should load");
+            let mut fields = detail.metadata.into_iter();
+            fields
+                .find(|field| field.key == "album")
+                .expect("album should be kept")
+                .value
+        })
+    };
+    for refused in [
+        serde_json::json!({ "rating": 5 }),
+        serde_json::json!({ "comment": "注释" }),
+        serde_json::json!({ "album": "" }),
+    ] {
+        let mixed = request([serde_json::json!({ "album": "新专辑" }), refused]);
+        assert!(state.update_metadata_batch(mixed).is_err());
+        assert_eq!(album(), ["旧专辑", "旧专辑"], "整批不动");
+    }
+
+    let fields = [
+        serde_json::json!({ "album": "新专辑", "year": 2020 }),
+        serde_json::json!({ "album": "新专辑" }),
+    ];
+    let written = state
+        .update_metadata_batch(request(fields.clone()))
+        .expect("patches should run");
+    assert_eq!(changed(&written), ids);
+    assert_eq!(album(), ["新专辑", "新专辑"]);
+    let again = state
+        .update_metadata_batch(request(fields))
+        .expect("same patches should run");
+    assert_eq!(again.unchanged_asset_ids, ids, "没有变化不写修订");
+    state
+        .undo_metadata_batch(MetadataBatchUndoRequest {
+            repo_id: repo_id.clone(),
+            changes: written.updated,
+        })
+        .expect("batch should undo");
+    assert_eq!(album(), ["旧专辑", "旧专辑"]);
+    let _ = fs::remove_dir_all(root);
+}
+
 /// 批量编辑合并标签而不是盖掉，没变的不写修订，找不到的单独报出来，每个素材能单独撤销。
 #[test]
 fn metadata_batch_merges_tags_and_reports_each_asset() {
@@ -76,6 +150,7 @@ fn metadata_batch_merges_tags_and_reports_each_asset() {
         adopt_candidates: false,
         add_tags: vec![" 新 ".to_string(), String::new()],
         remove_tags: vec!["旧".to_string()],
+        patches: Vec::new(),
         source: None,
     };
     let first = state
@@ -307,6 +382,7 @@ fn parsed_candidates_wait_for_adoption_and_only_fill_vacant_fields() {
             adopt_candidates: true,
             add_tags: Vec::new(),
             remove_tags: Vec::new(),
+            patches: Vec::new(),
             source: None,
         })
         .expect("adoption should run");

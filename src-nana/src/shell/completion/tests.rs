@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::candidate::Candidate;
+use super::card::CandidateCard;
 use super::sources::sources;
-use super::{CandidateCard, CompletionMessage, CompletionView, completion_message};
+use super::{CompletionMessage, CompletionView, completion_message};
 use crate::backend::services::repository::PluginManifest;
 use crate::shell::admin::AdminEffect;
 use crate::shell::preview_fixture::{Meta, REPO, audio, detail, open, row, saved, scene};
@@ -16,6 +17,7 @@ use crate::shell::{
 };
 
 mod cover;
+mod group;
 
 const DLSITE: &str = "momobako.service.provider.dlsite";
 const ASMR_ONE: &str = "momobako.service.provider.asmr-one";
@@ -75,6 +77,13 @@ fn dlsite_candidate() -> Value {
 
 fn text(label: &str, value: &str) -> (String, String) {
     (label.into(), value.into())
+}
+
+/// 直接补上的行：字段名和值。
+fn fills(card: &CandidateCard) -> Vec<(String, String)> {
+    let rows = card.fills.iter();
+    rows.map(|row| (row.label.clone(), row.value.clone()))
+        .collect()
 }
 
 fn set_enabled(model: &mut ShellViewModel, plugin_id: &str, enabled: bool) {
@@ -169,13 +178,14 @@ fn an_episode_is_completed_from_bangumi() {
     let card = &shown.candidates[0];
     assert_eq!(card.title, "潮声车站");
     assert_eq!(
-        card.rows,
+        fills(card),
         [
-            text("来源", "Bangumi"),
             text("放送日期", "2026-10-08"),
-            text("总集数", "12")
+            text("总集数", "12"),
+            text("标题", "潮声车站"),
         ]
     );
+    assert_eq!(card.source, "Bangumi");
     assert_eq!(card.cover_url.as_deref(), Some("https://lain.bgm.tv/a.jpg"));
     assert!(card.skipped.is_empty());
 }
@@ -218,7 +228,7 @@ fn a_failed_lookup_says_why() {
     assert!(saved(&mut model).is_none());
 }
 
-/// 「写入信息」按原始 JSON 类型写：声优还是数组，价格和评分还是数字，布尔还是布尔；注释和收听状态受保护，不写。
+/// 「写入」按原始 JSON 类型写：声优还是数组，价格和评分还是数字，布尔还是布尔；注释和收听状态受保护，不写。
 #[test]
 fn applying_a_candidate_keeps_json_types() {
     let stored = [("providerCandidates", json!([dlsite_candidate()]))];
@@ -276,7 +286,8 @@ fn cards_skip_empty_values_and_list_skipped_keys() {
     assert_eq!(shown.candidates.len(), 1);
     let card = &shown.candidates[0];
     assert_eq!(card.title, "候选");
-    assert_eq!(card.rows, [text("来源", "provider"), text("社团", "社团")]);
+    assert_eq!(card.source, "provider");
+    assert_eq!(fills(card), [text("社团", "社团")]);
     assert_eq!(card.skipped, ["rating", "unknown"]);
     send(&mut model, CompletionMessage::Apply(0));
     assert_eq!(
@@ -371,7 +382,7 @@ fn candidates_follow_the_detail_overlay_not_the_draft() {
     let one = |source: &str| json!([{ "source": source, "fields": { "circle": "社团" } }]);
     let shown = |model: &ShellViewModel| {
         let view = view(model);
-        let source = |card: &CandidateCard| card.rows[0].1.clone();
+        let source = |card: &CandidateCard| card.source.clone();
         (
             view.id,
             view.candidates.iter().map(source).collect::<Vec<_>>(),
@@ -447,7 +458,7 @@ fn plain_files_read_and_apply_parser_candidates() {
     let candidate = json!({ "source": "音频标签", "fields": { "album": "专辑", "year": 2020 } });
     let mut metadata = Meta::from([("providerCandidates".into(), json!([candidate]))]);
     let applied = |metadata: &Meta| {
-        view(&scene(&[("song.mp3", metadata.clone())], "song.mp3")).candidates[0].applied
+        view(&scene(&[("song.mp3", metadata.clone())], "song.mp3")).candidates[0].applied()
     };
     assert!(!applied(&metadata));
     metadata.insert("album".into(), json!("专辑"));

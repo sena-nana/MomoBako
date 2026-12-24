@@ -5,6 +5,7 @@
 use serde_json::json;
 
 use super::super::admin::AdminMessage;
+use super::super::completion::{CompletionMessage, completion_message};
 use super::super::group_list::{GroupMessage, group_message};
 use super::super::plugin_ui::PluginUis;
 use super::super::{ShellMessage, ShellViewModel};
@@ -16,7 +17,11 @@ use crate::backend::services::repository::{
 };
 
 pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![("live-asmr", asmr()), ("live-anime", anime())]
+    vec![
+        ("live-asmr", asmr()),
+        ("live-anime", anime()),
+        ("live-anime-replace", anime_replacing()),
+    ]
 }
 
 /// 一部音声作品的第二轨：听完一轨，这一轨听到一半，有一条来源候选。
@@ -53,7 +58,18 @@ fn asmr() -> ShellViewModel {
     model
 }
 
-/// 一季番剧的第三集：缺两集，有一条来源候选。
+/// 番剧候选上勾了替换标题：下面出现「标题写进整个系列」。
+fn anime_replacing() -> ShellViewModel {
+    let mut model = anime();
+    model.reduce(completion_message(CompletionMessage::SetReplace {
+        index: 0,
+        key: "title".into(),
+        on: true,
+    }));
+    model
+}
+
+/// 一季番剧的第三集：缺两集，有一条来源候选，标题和放送日期跟文件上的不一样。
 fn anime() -> ShellViewModel {
     let candidate = json!({ "source": "bangumi", "confidence": "external-id", "fields": {
         "title": "潮声车站", "episodeCount": 12, "airDate": "2026-10-08",
@@ -64,7 +80,7 @@ fn anime() -> ShellViewModel {
         734_003_200,
         &[
             ("libraryKind", json!("anime")),
-            ("title", json!("潮声车站")),
+            ("title", json!("Tidal Station")),
             ("seasonTitle", json!("第一季")),
             ("episodeNumber", json!(3)),
             ("airDate", json!("2026-10-22")),
@@ -82,8 +98,8 @@ fn anime() -> ShellViewModel {
     ];
     show_group(
         &mut model,
-        "番剧",
-        "潮声车站",
+        "系列",
+        "Tidal Station",
         Some("集"),
         &[4, 5],
         &members,

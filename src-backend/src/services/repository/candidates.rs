@@ -92,6 +92,24 @@ pub fn writable_candidate_fields<'a>(
         .collect()
 }
 
+/// 素材上这个字段是不是空着，候选能直接补上。标题仍是入库时种下的文件名时当作空着。
+/// 桌面端分「补上空着的」和「勾选后替换」时用，和后端采纳时认的一样。
+pub fn candidate_field_vacant(
+    metadata: &BTreeMap<String, serde_json::Value>,
+    filename: &str,
+    key: &str,
+) -> bool {
+    match metadata.get(key) {
+        None => true,
+        Some(serde_json::Value::String(text)) if key == "title" => {
+            let text = text.trim();
+            let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
+            text.is_empty() || text == filename || text == stem
+        }
+        Some(value) => !has_content(value),
+    }
+}
+
 /// 候选现在能写进素材的字段：通用的，加上启用的库类型插件在 `contributes.libraryKind.fields` 里声明的。
 /// 只属于某种库类型的字段（例如作品在某个网站上的编号）由插件声明，核心不写死。
 pub(super) struct CandidateFields {
@@ -491,15 +509,7 @@ pub(super) fn adopted_candidates(
     writable: &CandidateFields,
 ) -> BTreeMap<String, serde_json::Value> {
     let stored = stored_candidates(current);
-    let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
-    let vacant = |key: &str| match current.get(key) {
-        None => true,
-        Some(serde_json::Value::String(text)) if key == "title" => {
-            let text = text.trim();
-            text.is_empty() || text == filename || text == stem
-        }
-        Some(value) => !has_content(value),
-    };
+    let vacant = |key: &str| candidate_field_vacant(current, filename, key);
     let mut sources = HashSet::new();
     let (first, spare): (Vec<_>, Vec<_>) = stored.iter().partition(|candidate| {
         candidate_source(candidate).is_none_or(|source| sources.insert(source))
@@ -571,7 +581,7 @@ fn candidate_fields(candidate: &serde_json::Value) -> Vec<(&str, &serde_json::Va
         .collect()
 }
 
-fn has_content(value: &serde_json::Value) -> bool {
+pub(super) fn has_content(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Null => false,
         serde_json::Value::String(text) => !text.trim().is_empty(),

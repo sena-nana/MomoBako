@@ -1,0 +1,318 @@
+//! 候选卡片的勾选：空着的直接补，已有的勾了才换；动到分组字段时写进整组，能一起撤销。
+
+use std::collections::BTreeMap;
+
+use serde_json::json;
+
+use super::super::CardPick;
+use super::*;
+use crate::backend::services::repository::{AssetGroup, AssetGroupMember, AssetGroupMembers};
+use crate::shell::BatchOutcome;
+use crate::shell::group_list::{GroupMessage, GroupTarget, group_message};
+use crate::shell::preview_fixture::asset_id;
+use crate::shell::view_harness::ShellHarness;
+
+const FILE: &str = "雾港列车 - 04.mkv";
+
+/// 第四集：系列标题是英文名，候选给中文名、另一个放送日期和总集数。
+fn episode() -> Meta {
+    let candidate = json!({ "source": "bangumi", "fields": {
+        "title": "雾港列车", "airDate": "2026-10-08", "episodeCount": 12
+    } });
+    Meta::from([
+        ("libraryKind".into(), json!("anime")),
+        ("title".into(), json!("Mist Harbor Express")),
+        ("airDate".into(), json!("2026-10-29")),
+        ("providerCandidates".into(), json!([candidate])),
+    ])
+}
+
+fn pick(model: &ShellViewModel) -> CardPick {
+    view(model).picks[&0].clone()
+}
+
+fn tick(model: &mut ShellViewModel, key: &str, on: bool) {
+    let key = key.into();
+    send(model, CompletionMessage::SetReplace { index: 0, key, on });
+}
+
+/// 答复同组成员的读取：`others` 是别的成员的素材编号，最后一个是在线条目。
+fn answer(model: &mut ShellViewModel, others: &[&str]) {
+    let (seq, target) = model.group_list.take_requests().pop().expect("读过同组");
+    let count = others.len() + 1;
+    let ids = std::iter::once(target.asset_id.as_str()).chain(others.iter().copied());
+    let members = ids
+        .map(|id| AssetGroupMember {
+            asset_id: id.into(),
+            path: id.into(),
+            title: id.into(),
+            extension: id.rsplit_once('.').map_or("mkv", |(_, end)| end).into(),
+            number: None,
+            duration_ms: None,
+            is_virtual: id == "online",
+            progress: None,
+        })
+        .collect();
+    let group = AssetGroup {
+        key: "k".into(),
+        label: "系列".into(),
+        title: "Mist Harbor Express".into(),
+        subtitle: None,
+        count,
+        position: 1,
+        unit: Some("集".into()),
+        missing: Vec::new(),
+    };
+    model.reduce(group_message(GroupMessage::Loaded {
+        seq,
+        target: GroupTarget { ..target },
+        result: Ok((count > 1).then_some(AssetGroupMembers { group, members })),
+    }));
+}
+
+/// 发出去的整组写入。
+fn written(model: &mut ShellViewModel) -> Option<BTreeMap<String, Meta>> {
+    let effects = model.files.take_effects().into_iter();
+    effects
+        .filter_map(|effect| match effect {
+            FilesEffect::BatchMetadata {
+                change: BatchChange::Fields(patches),
+                ..
+            } => Some(patches),
+            _ => None,
+        })
+        .next()
+}
+
+/// 已经有值的默认不勾，写入只补空着的；勾了的才替换，按钮写几项。取消勾选就不换。
+#[test]
+fn only_ticked_fields_replace_what_is_there() {
+    let mut model = scene(&[(FILE, episode())], FILE);
+    answer(&mut model, &[]);
+    let card = view(&model).candidates[0].clone();
+    assert_eq!(fills(&card), [text("总集数", "12")]);
+    let swaps: Vec<_> = card
+        .swaps
+        .iter()
+        .map(|row| (row.label.as_str(), row.old.as_str(), row.new.as_str()))
+        .collect();
+    assert_eq!(
+        swaps,
+        [
+            ("放送日期", "2026-10-29", "2026-10-08"),
+            ("标题", "Mist Harbor Express", "雾港列车")
+        ]
+    );
+    assert_eq!(pick(&model).count, 1);
+    tick(&mut model, "airDate", true);
+    tick(&mut model, "title", true);
+    tick(&mut model, "title", false);
+    assert_eq!(pick(&model).count, 2);
+    assert_eq!(view(&model).candidates[0], card, "勾选不重建卡片");
+    send(&mut model, CompletionMessage::Apply(0));
+    assert_eq!(
+        json!(saved(&mut model).expect("写当前文件")),
+        json!({ "airDate": "2026-10-08", "episodeCount": 12 })
+    );
+    assert!(written(&mut model).is_none(), "没动分组字段");
+}
+
+/// 标题还是入库时的文件名时算空着，直接补；写出来一样的值不列。
+#[test]
+fn a_seeded_title_is_empty_and_equal_text_is_not_a_change() {
+    let mut metadata = episode();
+    metadata.insert("title".into(), json!("雾港列车 - 04"));
+    metadata.insert("airDate".into(), json!("2026-10-08"));
+    metadata.insert("episodeCount".into(), json!("12"));
+    let mut model = scene(&[(FILE, metadata)], FILE);
+    answer(&mut model, &[]);
+    let card = &view(&model).candidates[0];
+    assert_eq!(fills(card), [text("标题", "雾港列车")]);
+    assert!(card.swaps.is_empty());
+}
+
+/// 勾了标题：默认写进整个系列，别的集只写标题；在线条目不写也不数。写完能一起撤销。
+#[test]
+fn a_grouping_field_goes_to_the_whole_group() {
+    let mut model = scene(&[(FILE, episode())], FILE);
+    assert!(!pick(&model).waiting, "没勾分组字段，不用等同组");
+    tick(&mut model, "title", true);
+    assert!(pick(&model).waiting, "不知道同组有谁时先不写");
+    send(&mut model, CompletionMessage::Apply(0));
+    assert!(saved(&mut model).is_none() && written(&mut model).is_none());
+
+    answer(&mut model, &["ep-1", "ep-2", "online"]);
+    let group = pick(&model).group.expect("写进整组的选择");
+    assert_eq!(group.below, "title");
+    assert_eq!(group.title, "标题写进整个系列");
+    assert_eq!(group.note, "共 3 集。只改这一集，它会离开现在的系列。");
+    assert!(group.whole);
+
+    send(&mut model, CompletionMessage::Apply(0));
+    assert!(saved(&mut model).is_none(), "整组走批量编辑");
+    let patches = written(&mut model).expect("写进整组");
+    let title = json!({ "title": "雾港列车" });
+    let own = asset_id(FILE);
+    assert_eq!(
+        json!(patches),
+        json!({
+            "ep-1": title, "ep-2": title,
+            own.clone(): { "title": "雾港列车", "episodeCount": 12 }
+        })
+    );
+    assert!(view(&model).locked, "写着的时候不能再写");
+    let finish = |undo, ids: &[&str]| {
+        ShellMessage::Files(FilesMessage::Batch(BatchMessage::Finished {
+            repo_id: REPO.into(),
+            undo,
+            result: Ok(BatchOutcome {
+                changes: ids.iter().map(|id| (id.to_string(), "r".into())).collect(),
+                failures: Vec::new(),
+            }),
+        }))
+    };
+    let ids = ["ep-1", "ep-2", own.as_str()];
+    model.reduce(finish(false, &ids));
+    let shown = view(&model);
+    assert_eq!(shown.read_note, "已更新 3 个文件");
+    assert!(shown.can_undo);
+    model.reduce(ShellMessage::Files(FilesMessage::Batch(BatchMessage::Undo)));
+    let undoing = model.files.take_effects();
+    assert!(
+        undoing
+            .iter()
+            .any(|effect| matches!(effect, FilesEffect::UndoBatchMetadata { changes, .. } if changes.len() == 3)),
+        "{undoing:?}"
+    );
+    model.reduce(finish(true, &ids));
+    assert_eq!(view(&model).read_note, "已撤销 3 个文件");
+    assert!(!view(&model).can_undo);
+}
+
+/// 取消「写进整个系列」只写当前文件；没有同组的文件时不出这个选择。
+#[test]
+fn the_group_can_be_left_out() {
+    let mut model = scene(&[(FILE, episode())], FILE);
+    tick(&mut model, "title", true);
+    answer(&mut model, &["ep-1"]);
+    let off = CompletionMessage::SetWhole {
+        index: 0,
+        on: false,
+    };
+    send(&mut model, off);
+    assert!(!pick(&model).group.expect("选择还在").whole);
+    send(&mut model, CompletionMessage::Apply(0));
+    assert!(written(&mut model).is_none());
+    assert_eq!(
+        saved(&mut model).expect("只写这一集")["title"],
+        json!("雾港列车")
+    );
+
+    let mut alone = scene(&[(FILE, episode())], FILE);
+    tick(&mut alone, "title", true);
+    answer(&mut alone, &[]);
+    let pick = pick(&alone);
+    assert!(pick.group.is_none() && !pick.waiting);
+}
+
+/// 空着的分组字段补上也会离组，同样写给整组；只是大小写不同时还在同一组，不问。
+#[test]
+fn filling_a_grouping_field_also_asks_and_case_does_not() {
+    let mut metadata = episode();
+    let candidate = json!({ "source": "bangumi", "fields": {
+        "title": "MIST harbor express", "seasonTitle": "第一季"
+    } });
+    metadata.insert("providerCandidates".into(), json!([candidate]));
+    let mut model = scene(&[(FILE, metadata)], FILE);
+    answer(&mut model, &["ep-1"]);
+    let group = pick(&model).group.expect("补季名也会离组");
+    assert_eq!((group.below.as_str(), group.whole), ("seasonTitle", true));
+    tick(&mut model, "title", true);
+    assert_eq!(pick(&model).group, Some(group), "只改大小写不算离组");
+}
+
+/// 勾选只对这一条候选和这个文件有效：查到新的候选，或者换了文件，都从头来。
+#[test]
+fn ticks_do_not_move_to_another_candidate_or_file() {
+    let files = [(FILE, episode()), ("雾港列车 - 05.mkv", episode())];
+    let mut model = scene(&files, FILE);
+    tick(&mut model, "airDate", true);
+    open(&mut model, &files, "雾港列车 - 05.mkv");
+    assert_eq!(pick(&model).count, 1);
+
+    let mut model = scene(&files, FILE);
+    tick(&mut model, "airDate", true);
+    let mut metadata = episode();
+    let other =
+        json!({ "source": "bangumi", "fields": { "airDate": "2027-01-01", "episodeCount": 12 } });
+    metadata.insert("providerCandidates".into(), json!([other]));
+    model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail(
+        FILE, &metadata, 2,
+    ))));
+    assert!(pick(&model).replace.is_empty());
+}
+
+/// 右侧详情里也能写进整组：候选会动到分组字段时才读同组，别的文件不读。
+#[test]
+fn the_detail_card_reads_the_group_only_when_needed() {
+    let asks = |metadata: Meta| {
+        let mut model = click_card(FILE, &metadata);
+        let loaded = detail(FILE, &metadata, 1);
+        model.reduce(ShellMessage::AssetDetailLoaded(Ok(loaded)));
+        !model.group_list.take_requests().is_empty()
+    };
+    assert!(asks(episode()));
+    let mut plain = episode();
+    plain.remove("providerCandidates");
+    assert!(!asks(plain));
+}
+
+/// 组里还有字幕这些放不了的，也一起写，数目不说成几集。
+#[test]
+fn companions_are_written_but_not_counted_as_episodes() {
+    let mut model = scene(&[(FILE, episode())], FILE);
+    tick(&mut model, "title", true);
+    answer(&mut model, &["ep-1", "ep-1.ass"]);
+    let note = pick(&model).group.expect("写进整组的选择").note;
+    assert!(note.starts_with("共 3 个文件。只改这一集"), "{note}");
+    send(&mut model, CompletionMessage::Apply(0));
+    let patches = written(&mut model).expect("写进整组");
+    assert!(patches.contains_key("ep-1.ass"));
+}
+
+/// 真的点勾选框：卡片不重建、焦点还在框上，「写进整个系列」跟着出现和收起，按钮上的数目跟着变。
+#[test]
+fn clicking_a_tick_keeps_the_card_and_its_focus() {
+    let (_, model) = crate::shell::acceptance_gap_models()
+        .into_iter()
+        .find(|(name, _)| *name == "live-anime")
+        .expect("场景");
+    let mut harness = ShellHarness::mount_at(model, 1440.0, 1300.0);
+    let shown = |harness: &ShellHarness| {
+        (
+            harness.find("写入 1 项").is_some(),
+            harness.find("写入 2 项").is_some(),
+            harness.find("标题写进整个系列").is_some(),
+        )
+    };
+    let tick = harness.node("替换标题");
+    assert_eq!(shown(&harness), (true, false, false));
+    let (x, y) = {
+        let world = harness.document().context().world();
+        let place = world.layout_box(tick).expect("排版");
+        (place.x + 8.0, place.y + place.height / 2.0)
+    };
+    for on in [true, false] {
+        let messages = harness.click_messages(x, y);
+        harness.settle(messages);
+        harness.frame();
+        assert_eq!(shown(&harness), (!on, on, on));
+        assert_eq!(harness.node("替换标题"), tick, "还是同一个勾选框");
+    }
+    harness.focus(tick);
+    let messages = harness.key_messages(" ");
+    harness.settle(messages);
+    harness.frame();
+    assert_eq!(shown(&harness), (false, true, true));
+    assert_eq!(harness.focused(), Some(tick));
+}

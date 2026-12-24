@@ -5,8 +5,8 @@ use nana_ui::RuntimeProgramContext;
 use crate::MomoBakoApplication;
 use crate::backend::app::RepositoryQueryService;
 use crate::backend::services::repository::{
-    MetadataBatchChange, MetadataBatchRequest, MetadataBatchResponse, MetadataBatchUndoRequest,
-    MetadataCandidatesRequest,
+    MetadataAssetPatch, MetadataBatchChange, MetadataBatchRequest, MetadataBatchResponse,
+    MetadataBatchUndoRequest, MetadataCandidatesRequest,
 };
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::{BatchChange, BatchMessage, BatchOutcome, FilesMessage, ShellMessage};
@@ -27,6 +27,7 @@ pub(super) fn dispatch_batch(
         adopt_candidates: false,
         add_tags: Vec::new(),
         remove_tags: Vec::new(),
+        patches: Vec::new(),
         source: None,
     };
     match change {
@@ -44,6 +45,13 @@ pub(super) fn dispatch_batch(
         BatchChange::Rating(rating) => request.rating = Some(rating),
         BatchChange::AddTag(tag) => request.add_tags.push(tag),
         BatchChange::RemoveTag(tag) => request.remove_tags.push(tag),
+        BatchChange::Fields(patches) => {
+            request.asset_ids.clear();
+            request.patches = patches
+                .into_iter()
+                .map(|(asset_id, metadata)| MetadataAssetPatch { asset_id, metadata })
+                .collect();
+        }
     }
     run(app, context, repo_id, false, move |query| {
         query.update_metadata_batch(request)

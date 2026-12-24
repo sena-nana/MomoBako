@@ -10,7 +10,7 @@ use super::files::FilesMessage;
 use super::player::{GroupTrack, PlayerEffect};
 use super::{ShellMessage, ShellPage, ShellViewModel, files_view, inspect_view};
 use crate::backend::services::repository::{
-    AssetGroupMember, AssetGroupMembers, AssetProgress, PlaylistItemsByPathsAddRequest,
+    AssetGroup, AssetGroupMember, AssetGroupMembers, AssetProgress, PlaylistItemsByPathsAddRequest,
 };
 
 mod projection;
@@ -104,8 +104,49 @@ impl GroupListState {
     }
 }
 
+/// 正在看的素材和谁同组。
+pub(super) enum GroupRead<'a> {
+    /// 还没读回来。
+    Waiting,
+    /// 不成组，或者没读成。
+    Alone,
+    /// `others` 是同组其他本地文件的素材编号，放不了的也算；在线条目改不了，不算。
+    Members {
+        group: &'a AssetGroup,
+        others: Vec<String>,
+        /// 还有字幕、歌词这些放不了的，不能用组的量词数。
+        companions: bool,
+    },
+}
+
+/// 正在看的素材的同组文件。预览时总会读，别处只在候选会动到分组字段时读（见 [`settle`]）。
+pub(super) fn members_of_current(model: &ShellViewModel) -> GroupRead<'_> {
+    let state = &model.group_list;
+    let current = model.inspect.current_asset_id();
+    let asked = state.asked.as_ref().map(|target| target.asset_id.as_str());
+    if asked.is_none() || asked != current || state.stale || state.loading {
+        return GroupRead::Waiting;
+    }
+    let Some(members) = &state.members else {
+        return GroupRead::Alone;
+    };
+    GroupRead::Members {
+        group: &members.group,
+        companions: listed(members).len() < members.members.len(),
+        others: members
+            .members
+            .iter()
+            .filter(|member| !member.is_virtual && Some(member.asset_id.as_str()) != current)
+            .map(|member| member.asset_id.clone())
+            .collect(),
+    }
+}
+
 /// 正在预览的成员；没有同组列表时没有。
 pub(super) fn current_member(model: &ShellViewModel) -> Option<&str> {
+    if !files_view::previewing(model) {
+        return None;
+    }
     let path = model.inspect.open_path()?;
     let members = model.group_list.members.as_ref()?;
     listed(members)
@@ -122,10 +163,11 @@ pub(super) fn current_offset(model: &ShellViewModel) -> Option<(f32, f32)> {
 }
 
 /// 归约收尾：正在预览的素材换了就读它的成员，离开预览就清掉。
+/// 右侧详情里的候选会动到分组字段时也读，写进整组要知道有哪些文件。
 ///
 /// 素材详情读回以前还不知道素材编号，这时按路径认：新文件还在这一组里就留着列表，不闪一下。
 pub(super) fn settle(model: &mut ShellViewModel) {
-    if !files_view::previewing(model) {
+    if !files_view::previewing(model) && !super::completion::needs_group(model) {
         if model.group_list.asked.is_some() || model.group_list.members.is_some() {
             model.group_list = GroupListState {
                 seq: model.group_list.seq,

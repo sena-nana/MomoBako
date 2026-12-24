@@ -25,6 +25,8 @@ pub enum BatchChange {
     ReadCandidates,
     /// 用候选填空着的字段。
     AdoptCandidates,
+    /// 逐个素材写的字段，键是素材编号：候选写进整组。
+    Fields(BTreeMap<String, BTreeMap<String, Value>>),
 }
 
 /// 服务报回来的结果。`changes` 是改掉的素材和各自写下的修订，撤销时原样交回去。
@@ -55,6 +57,8 @@ struct BatchUndo {
     repo_id: String,
     changes: Vec<(String, String)>,
     previous: HashMap<String, (BTreeMap<String, Value>, Vec<String>)>,
+    /// 这一批是候选写进整组，「撤销」跟在补全的说明后面。
+    fields: bool,
 }
 
 /// 改成了名字的文件：资源库，各文件的旧路径和新路径。
@@ -73,7 +77,7 @@ pub struct BatchEdit {
     undo: Option<BatchUndo>,
     /// 上一次批量重命名改成了的（资源库，旧路径和新路径），和 `undo` 最多有一个。
     pub(super) renamed: Option<RenamedFiles>,
-    /// 只给这一个素材读候选时是它的 id，结果写在它的「补全候选」里。
+    /// 只给这一个素材读候选，或者从它的候选写进整组时，是它的 id，结果写在它的「补全」里。
     single: Option<String>,
 }
 
@@ -118,13 +122,34 @@ impl FilesState {
             && parser_reads(&model.admin.plugins, &model.inspect.facts.extension)
     }
 
-    /// 上一次单独给这个素材读候选的结果。
+    /// 上一次单独给这个素材读候选，或者从它写进整组的结果。
     pub(in crate::shell) fn read_note(&self, asset_id: &str) -> &str {
         if self.batch.single.as_deref() == Some(asset_id) {
             &self.batch.note
         } else {
             ""
         }
+    }
+
+    /// 上一次从这个素材写进整组的改动还能撤销。
+    pub(in crate::shell) fn can_undo_fields(&self, asset_id: &str) -> bool {
+        self.batch.single.as_deref() == Some(asset_id)
+            && !self.batch.busy
+            && self.batch.undo.as_ref().is_some_and(|undo| undo.fields)
+    }
+
+    /// 从 `asset_id` 的候选写进整组：每个素材写自己的那几个字段。结果和「撤销」写在它的「补全」里。
+    pub(in crate::shell) fn write_fields(
+        &mut self,
+        ctx: &FileContext,
+        asset_id: &str,
+        patches: BTreeMap<String, BTreeMap<String, Value>>,
+    ) {
+        self.apply_batch(
+            ctx,
+            BatchChange::Fields(patches),
+            Some(asset_id.to_string()),
+        );
     }
 
     fn apply_batch(&mut self, ctx: &FileContext, change: BatchChange, single: Option<String>) {
@@ -139,9 +164,10 @@ impl FilesState {
             }
             change => change,
         };
-        let asset_ids = match &single {
-            Some(asset_id) => vec![asset_id.clone()],
-            None => self
+        let asset_ids = match (&change, &single) {
+            (BatchChange::Fields(patches), _) => patches.keys().cloned().collect(),
+            (_, Some(asset_id)) => vec![asset_id.clone()],
+            (_, None) => self
                 .batch_rows(ctx)
                 .iter()
                 .filter_map(|row| row.asset_id.clone())
@@ -247,6 +273,7 @@ impl FilesState {
             }
         }
         let verb = if undo { "撤销" } else { "更新" };
+        let fields = matches!(pending, Some(BatchChange::Fields(_)));
         let mut note = match (changed.len(), &pending) {
             (0, Some(BatchChange::ReadCandidates)) => "没有读到新的信息".to_string(),
             (count, Some(BatchChange::ReadCandidates)) => {
@@ -268,6 +295,7 @@ impl FilesState {
                 repo_id: repo_id.to_string(),
                 changes: outcome.changes,
                 previous,
+                fields,
             });
         }
     }
@@ -291,6 +319,10 @@ impl BatchChange {
                 }
                 row.metadata.insert("tagGroups".into(), tags.clone().into());
                 row.tags = tags;
+            }
+            Self::Fields(patches) => {
+                let patch = row.asset_id.as_ref().and_then(|id| patches.get(id));
+                row.metadata.extend(patch.cloned().into_iter().flatten());
             }
             // 写进去什么由后端定，随后静默重读目录。
             Self::ReadCandidates | Self::AdoptCandidates => {}
@@ -381,8 +413,18 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                 .unwrap_or_default();
             let reload = matches!(
                 model.files.batch.pending,
-                Some(BatchChange::ReadCandidates | BatchChange::AdoptCandidates)
-            );
+                Some(
+                    BatchChange::ReadCandidates
+                        | BatchChange::AdoptCandidates
+                        | BatchChange::Fields(_)
+                )
+            ) || (undo
+                && model
+                    .files
+                    .batch
+                    .undo
+                    .as_ref()
+                    .is_some_and(|undo| undo.fields));
             model.files.finish_batch(&repo_id, undo, result);
             if changed.is_empty() {
                 return;
