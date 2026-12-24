@@ -25,6 +25,8 @@ use crate::services::repository::{image_decoder_of, plugin_data_dir, NativePlugi
 /// 插件刚重启过或排队时被打断的，调用没有发出去；从第一次被退回算起最多等这么久，比最长的退避（8 秒）长。
 const RETRY_FOR: Duration = Duration::from_secs(10);
 const RETRY_EVERY: Duration = Duration::from_millis(200);
+/// 插件自己报的失败记这么久：也可能是磁盘满、文件被占用这类一时的原因。
+const FAILURE_KEPT: Duration = Duration::from_secs(600);
 /// 插件写的结果最多这么大，够放一张 8192×8192 的不压缩图。
 const MAX_OUTPUT: u64 = 512 * 1024 * 1024;
 
@@ -56,7 +58,8 @@ struct Decoder {
 /// 认一份文件用的：路径、大小、修改时间。
 type FileMark = (PathBuf, u64, Option<SystemTime>);
 
-/// 记住的一次失败是对哪个尺寸说的。解大图超时的，小图可能还来得及；让进程退出的，哪个尺寸都不再试。
+/// 记住的一次失败是对哪个尺寸说的。插件自己报的只对那个尺寸，解大图来不及的，小图可能还行，过了
+/// [`FAILURE_KEPT`] 也会再试；让进程退出或被宿主按超时结束的，哪个尺寸都不再试。
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum FailedFor {
     Edge(u32),
@@ -68,7 +71,7 @@ enum FailedFor {
 pub(super) struct DecoderTable {
     by_extension: BTreeMap<String, Decoder>,
     /// 解不开的文件和原因。
-    failed: Mutex<HashMap<(FileMark, FailedFor), String>>,
+    failed: Mutex<HashMap<(FileMark, FailedFor), (String, Instant)>>,
 }
 
 impl DecoderTable {
@@ -128,7 +131,7 @@ impl DecoderTable {
         let decoded = decoder.run(path, max_edge);
         if let Err(DecodeFailure::File(reason, scope)) = &decoded {
             if let Ok(mut failed) = self.failed.lock() {
-                failed.insert((mark, *scope), reason.clone());
+                failed.insert((mark, *scope), (reason.clone(), Instant::now()));
             }
         }
         decoded.map_err(DecodeFailure::into_reason)
@@ -138,7 +141,11 @@ impl DecoderTable {
         let failed = self.failed.lock().ok()?;
         [FailedFor::Any, FailedFor::Edge(max_edge)]
             .into_iter()
-            .find_map(|scope| failed.get(&(mark.clone(), scope)).cloned())
+            .find_map(|scope| {
+                let (reason, at) = failed.get(&(mark.clone(), scope))?;
+                let kept = scope == FailedFor::Any || at.elapsed() < FAILURE_KEPT;
+                kept.then(|| reason.clone())
+            })
     }
 
     /// 忘掉这个文件的失败，下一次重新试。

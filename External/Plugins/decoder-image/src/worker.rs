@@ -88,6 +88,8 @@ fn worker_command(executable: &Path) -> Command {
     let mut command = Command::new(executable);
     command
         .arg(WORKER_ARGUMENT)
+        // HEIC 解码默认占满所有核；每个线程还要预留地址空间，核多的机器上会碰到内存上限。
+        .env("RAYON_NUM_THREADS", "4")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // 崩溃时的 panic 说明会进标准错误；宿主读的是插件的标准错误，不让它混进去。
