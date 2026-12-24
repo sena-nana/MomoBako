@@ -37,8 +37,10 @@ use super::file_message;
 use super::style::{self, PreviewPainter, Tone};
 use crate::theme_map::tiers;
 
+mod photo;
 mod plugin;
 mod tiles;
+pub(super) use photo::photo_tile;
 pub(super) use plugin::TileFace;
 pub(super) use tiles::{CAPTION_HEIGHT, CardLook, GroupFace, RING};
 
@@ -424,14 +426,10 @@ pub(super) const LIST_BOX: CardBox = CardBox {
     look: None,
 };
 
-/// 条目卡片。单击选中、连点进入或预览、右键打开菜单都挂在卡片上；处理器只带条目路径这个常量。
-/// 菜单键和 Shift+F10 也打开菜单（锚在卡片中心），焦点落在首项。
+/// 条目卡片：按展示方式排好内容和外框，条目的点按、拖动和菜单见 [`entry_item`]。
 pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView {
     let item = card_item(cards, &cell.key);
-    let current = untrack(|| item.try_with(CardView::clone)).unwrap_or_else(|| {
-        eprintln!("Nana 文件卡片在卡片仓里找不到：{}", cell.key);
-        placeholder(cell)
-    });
+    let current = current(cell, item);
     let list = mode.is_list();
     let geometry = cell.geometry;
     let content = if let Some(look) = geometry.look {
@@ -441,6 +439,52 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
     } else {
         tile_content(cell, mode, item, &current)
     };
+    let entry = entry_item(cell, item, &current, content, move |drop_target| {
+        card_style(mode, geometry, drop_target)
+    });
+    let mut frame = Stack::column(0.0)
+        .grow(0.0)
+        .shrink(0.0)
+        .min_width(LengthSpec::Px(0.0));
+    frame = if geometry.width > 0.0 {
+        frame.width(LengthSpec::Px(geometry.width))
+    } else {
+        frame.width(LengthSpec::Fill)
+    };
+    if let Some((x, y)) = cell.at {
+        frame = frame.with_layout(move |layout| {
+            layout.position = nana_ui_core::PositionSpec::Absolute;
+            layout.offset_left = Some(LengthSpec::Px(x));
+            layout.offset_top = Some(LengthSpec::Px(y));
+        });
+    } else if !mode.is_list() && mode != DisplayMode::Masonry {
+        frame = frame.with_layout(|layout| layout.align_self = Some(AlignSpec::Start));
+    }
+    widget(frame).children((entry,)).into_any()
+}
+
+/// 没有固定尺寸的卡片表面：组卡片用，悬停和选中的样子同条目卡片。
+pub(super) fn card_surface() -> NodeStyle {
+    card_style(DisplayMode::Adaptive, LIST_BOX, false)
+}
+
+/// 建卡片时仓里的这一张。
+fn current(cell: &CardCell, item: CardItem) -> CardView {
+    untrack(|| item.try_with(CardView::clone)).unwrap_or_else(|| {
+        eprintln!("Nana 文件卡片在卡片仓里找不到：{}", cell.key);
+        placeholder(cell)
+    })
+}
+
+/// 一个条目的可点区域。单击选中、连点进入或预览、右键打开菜单、拖动都挂在这里；处理器只带条目路径这个常量。
+/// 菜单键和 Shift+F10 也打开菜单（锚在卡片中心），焦点落在首项。`style` 按是不是放置目标给出外观。
+fn entry_item(
+    cell: &CardCell,
+    item: CardItem,
+    current: &CardView,
+    content: AnyView,
+    style: impl Fn(bool) -> NodeStyle + Send + 'static,
+) -> AnyView {
     let path = cell.path.to_string();
     let menu_path = cell.path.to_string();
     let card_ref = node_ref();
@@ -456,8 +500,8 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
     let drag = drag_handler(path.clone(), card_ref);
     let entry = ListItem::new(current.face.name.clone())
         .selected(current.selected)
-        .style(card_style(mode, geometry, current.drop_target));
-    let entry = widget(entry)
+        .style(style(current.drop_target));
+    widget(entry)
         .prop::<String, fields::list_item::label>(move || {
             item.try_with(|card| card.face.name.clone())
                 .unwrap_or_default()
@@ -466,11 +510,7 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
             item.try_with(|card| card.selected).unwrap_or(false)
         })
         .prop::<NodeStyle, StyleField>(move || {
-            card_style(
-                mode,
-                geometry,
-                item.try_with(|card| card.drop_target).unwrap_or(false),
-            )
+            style(item.try_with(|card| card.drop_target).unwrap_or(false))
         })
         .content(content)
         .key(view_key("file-row", &cell.key))
@@ -489,26 +529,7 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
                 y: event.y,
             }));
         })
-        .into_any();
-    let mut frame = Stack::column(0.0)
-        .grow(0.0)
-        .shrink(0.0)
-        .min_width(LengthSpec::Px(0.0));
-    frame = if geometry.width > 0.0 {
-        frame.width(LengthSpec::Px(geometry.width))
-    } else {
-        frame.width(LengthSpec::Fill)
-    };
-    if let Some((x, y)) = cell.at {
-        frame = frame.with_layout(move |layout| {
-            layout.position = nana_ui_core::PositionSpec::Absolute;
-            layout.offset_left = Some(LengthSpec::Px(x));
-            layout.offset_top = Some(LengthSpec::Px(y));
-        });
-    } else if !list && mode != DisplayMode::Masonry {
-        frame = frame.with_layout(|layout| layout.align_self = Some(AlignSpec::Start));
-    }
-    widget(frame).children((entry,)).into_any()
+        .into_any()
 }
 
 /// 卡片上的拖动：每个采样带着条目路径和卡片节点交给输入归约。

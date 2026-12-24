@@ -57,11 +57,7 @@ fn archive_directory_click_selects_until_second_activate() {
     );
 
     let pick = |state: &mut super::super::super::super::InspectState, path: &str| {
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::SelectArchive(path.into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::SelectArchive(path.into()));
     };
     pick(&mut state, "photos");
     assert_eq!(state.archive_selected.as_deref(), Some("photos"));
@@ -86,11 +82,7 @@ fn archive_directory_click_selects_until_second_activate() {
     );
     for path in ["..", "missing", "a.txt", "photos/nope"] {
         pick(&mut state, path);
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::EnterArchive(path.into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::EnterArchive(path.into()));
         assert_eq!(
             state.archive_selected.as_deref(),
             Some("photos"),
@@ -102,11 +94,7 @@ fn archive_directory_click_selects_until_second_activate() {
     assert_eq!(catalog_names(&state), names);
     assert!(state.take_effects().is_empty());
 
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive("photos".into()),
-    );
+    state.reduce(Some("repo"), InspectMessage::EnterArchive("photos".into()));
     assert!(state.archive_selected.is_none(), "进入后清掉选中");
     assert_eq!(state.archive_directory, "photos");
     let inside = native_text(&state);
@@ -127,7 +115,6 @@ fn archive_directory_click_selects_until_second_activate() {
     assert_eq!(state.archive_directory, "photos", "单击子目录仍停在这一层");
     assert_eq!(native_text(&state), inside);
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::EnterArchive("photos/sub".into()),
     );
@@ -140,11 +127,7 @@ fn archive_directory_click_selects_until_second_activate() {
         "{empty}"
     );
 
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     assert!(state.archive_directory.is_empty());
     assert!(state.archive_selected.is_none());
     assert_eq!(native_text(&state), root, "面包屑回到根，名单还是原来那份");
@@ -152,7 +135,6 @@ fn archive_directory_click_selects_until_second_activate() {
 
     pick(&mut state, "photos");
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("a.txt".into()),
     );
@@ -172,7 +154,6 @@ fn archive_directory_click_selects_until_second_activate() {
     assert_eq!(catalog_names(&state), names);
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("inner.zip".into()),
     );
@@ -203,7 +184,6 @@ fn archive_directory_click_selects_until_second_activate() {
     );
     assert_eq!(catalog_names(&state), names);
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::EnterArchive("inner.zip/sub".into()),
     );
@@ -212,27 +192,15 @@ fn archive_directory_click_selects_until_second_activate() {
     assert!(nested_inside.contains("c.txt · 1 B"), "{nested_inside}");
     assert!(!nested_inside.contains("note.txt"), "{nested_inside}");
     assert_eq!(catalog_names(&state), names, "内层也只过滤已经列出的名字");
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     assert!(state.archive_nests.is_empty());
     assert_eq!(native_text(&state), root);
 
     let mut flat = opened_archive(&zip, "flat.zip");
     flat.archive.as_mut().expect("catalog").layered = false;
     let flat_text = native_text(&flat);
-    flat.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::SelectArchive("photos".into()),
-    );
-    flat.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive("photos".into()),
-    );
+    flat.reduce(Some("repo"), InspectMessage::SelectArchive("photos".into()));
+    flat.reduce(Some("repo"), InspectMessage::EnterArchive("photos".into()));
     assert!(flat.archive_selected.is_none());
     assert!(flat.archive_directory.is_empty());
     assert_eq!(native_text(&flat), flat_text, "扁平列表不选中也不进入目录");
@@ -261,7 +229,6 @@ fn archive_stage_explains_the_idle_list_and_a_failed_internal_file() {
     assert!(idle.find("根目录").is_some(), "根目录的提示用「根目录」");
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("clip.bin".into()),
     );
@@ -278,7 +245,6 @@ fn archive_stage_explains_the_idle_list_and_a_failed_internal_file() {
     );
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("a.txt".into()),
     );
@@ -301,21 +267,13 @@ fn archive_stage_explains_the_idle_list_and_a_failed_internal_file() {
         "失败后仍留在名单"
     );
 
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::SelectArchive("photos".into()),
-    );
+    state.reduce(Some("repo"), InspectMessage::SelectArchive("photos".into()));
     assert_eq!(
         stage_of(&state),
         ("photos", "无法内联预览该文件类型", false),
         "点目录后舞台写目录名"
     );
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive("photos".into()),
-    );
+    state.reduce(Some("repo"), InspectMessage::EnterArchive("photos".into()));
     assert_eq!(
         stage_of(&state),
         ("photos", "选择内部文件进行预览", false),
@@ -330,7 +288,6 @@ fn archive_open_file_keeps_the_list_beside_this_entry() {
     let zip = sample_zip(&[("photos/", b""), ("a.txt", b"alpha"), ("b.txt", b"beta")]);
     let mut state = opened_archive(&zip, "pack.zip");
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("a.txt".into()),
     );
@@ -364,7 +321,6 @@ fn archive_open_file_keeps_the_list_beside_this_entry() {
     let mut state = unmount(harness);
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("b.txt".into()),
     );
@@ -410,11 +366,7 @@ fn archive_breadcrumb_root_is_the_archive_filename() {
         "第一段是带扩展名的文件名"
     );
 
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive("photos".into()),
-    );
+    state.reduce(Some("repo"), InspectMessage::EnterArchive("photos".into()));
     let mut inside = mount_archive(&state);
     assert_eq!(
         crumb_text(&inside, "inspect-archive-crumb-root"),
@@ -510,11 +462,7 @@ fn archive_empty_directory_shows_a_zero_count() {
     assert!(filled.find("2 项").is_some(), "有条目时项数仍在");
     assert!(filled.find("空目录").is_none(), "有条目时不是空目录");
 
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive("photos".into()),
-    );
+    state.reduce(Some("repo"), InspectMessage::EnterArchive("photos".into()));
     let inside = mount_archive(&state);
     assert_eq!(
         crumb_text(&inside, "inspect-archive-crumb-root"),

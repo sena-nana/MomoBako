@@ -21,11 +21,20 @@ pub(super) fn apply_revision_state(
 
     for target_asset_id in target_asset_ids {
         let member_before = load_metadata_map_from_transaction(tx, &target_asset_id)?;
+        // 没变的值保留原来的修改时间：收听状态要靠它和播放时间比先后，撤销别的字段不能算改过状态。
+        let changed_at = load_metadata_entries(tx, &target_asset_id)?
+            .into_iter()
+            .map(|entry| (entry.key, (entry.value, entry.updated_at)))
+            .collect::<HashMap<_, _>>();
         tx.execute(
             "DELETE FROM metadata WHERE asset_id = ?1",
             [&target_asset_id],
         )?;
         for (key, value) in &target_map {
+            let updated_at = changed_at
+                .get(key)
+                .filter(|(before, _)| before == value)
+                .map_or(&now, |(_, updated_at)| updated_at);
             tx.execute(
                 r#"
                 INSERT INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
@@ -36,7 +45,7 @@ pub(super) fn apply_revision_state(
                     key,
                     infer_value_type(value),
                     value.to_string(),
-                    now
+                    updated_at
                 ],
             )?;
         }

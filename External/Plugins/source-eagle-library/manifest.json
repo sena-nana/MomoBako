@@ -21,7 +21,6 @@
   "permissions": ["filesystem:read", "filesystem:write"],
   "requires": [],
   "optional": [],
-  "hooks": [],
   "contributes": {
     "apiTests": [
       {

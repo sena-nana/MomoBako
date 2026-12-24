@@ -363,7 +363,11 @@ impl MomoTaskRuntime {
         let task = Task::new(task_id.clone(), protocol_id.clone(), payload);
         let (result, cancelled) = catch_unwind(AssertUnwindSafe(|| {
             let mut events = Vec::new();
-            let executor = RepositoryTaskExecutor::new(&self.state.runtime, cancellation.as_ref());
+            let report = |progress: &Value| {
+                self.update_progress(&task_id, |snapshot| apply_progress(snapshot, progress));
+            };
+            let executor =
+                RepositoryTaskExecutor::new(&self.state.runtime, cancellation.as_ref(), &report);
             match executor.execute(&task, &mut events) {
                 Ok(result) => {
                     let output = result.output.unwrap_or(Value::Null);

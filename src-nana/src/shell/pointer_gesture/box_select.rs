@@ -87,6 +87,9 @@ fn extend_virtual_rows(
 
 /// 列表里全部条目的位置，包括还没建出来的行。
 pub(crate) fn listed_slots(model: &ShellViewModel) -> Vec<super::super::files_view::RowSlot> {
+    if let Some(slots) = super::super::files_view::timeline_slots(model) {
+        return slots;
+    }
     let ctx = super::super::files::FileContext::from_model(model);
     let rows = super::super::files::fold(model.files.listed_rows(&ctx), model.files.folds_groups());
     super::super::files_view::row_slots(

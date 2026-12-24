@@ -4,7 +4,8 @@
 //! 名称必填，其余留空时不写进筛选。加号只打开对话框，提交后把请求放进侧栏副作用。
 
 use crate::backend::services::repository::{
-    SearchDateFilter, SearchMetadataFilter, SearchNumberFilter, SearchSort, SmartFolderFilter,
+    FacetFilter, SearchDateFilter, SearchMetadataFilter, SearchNumberFilter, SearchSort,
+    SmartFolderFilter,
 };
 
 use super::{SidebarEffect, SidebarSmartFolder, SidebarState};
@@ -72,6 +73,8 @@ pub struct SmartFolderDraft {
     /// 素材类型筛选。对话框还没有对应输入，编辑时原样带回，不能丢。
     pub asset_kinds: Option<Vec<String>>,
     pub exclude_asset_kinds: Option<Vec<String>>,
+    /// 筛选栏存过来的精确取值。对话框里不能逐个改，保存时原样写回，免得改个名字就丢了条件。
+    pub facets: Vec<FacetFilter>,
     pub mode_edit: bool,
     pub target_id: String,
     /// 提交当时的草稿。没有进行中的保存时为空。
@@ -109,6 +112,7 @@ impl Default for SmartFolderDraft {
             exclude_dates: String::new(),
             numbers: String::new(),
             dates: String::new(),
+            facets: Vec::new(),
             mode_edit: false,
             target_id: String::new(),
             submitted: None,
@@ -170,6 +174,7 @@ impl SmartFolderDraft {
             exclude_dates: format_dates(filter.exclude_date_filters.as_deref()),
             numbers: format_numbers(filter.number_filters.as_deref()),
             dates: format_dates(filter.date_filters.as_deref()),
+            facets: filter.facet_filters.clone().unwrap_or_default(),
             ..Self::default()
         }
     }
@@ -248,6 +253,15 @@ impl SidebarState {
             parent_id: parent_id.unwrap_or_default(),
             ..SmartFolderDraft::default()
         };
+    }
+
+    /// 打开填好条件的新建对话框（搜索的「存为智能文件夹」）。
+    pub(in crate::shell) fn open_smart_draft(&mut self, draft: SmartFolderDraft) {
+        if self.smart_draft.busy {
+            eprintln!("Nana 智能文件夹正在保存，不打开新的对话框");
+            return;
+        }
+        self.smart_draft = draft;
     }
 
     pub fn close_smart_dialog(&mut self) {
@@ -394,6 +408,7 @@ pub fn filter_from_draft(draft: &SmartFolderDraft) -> SmartFolderFilter {
         colors: split_list(&draft.colors),
         shapes: split_list(&draft.shapes),
         metadata_filters: parse_metadata(&draft.metadata),
+        facet_filters: (!draft.facets.is_empty()).then(|| draft.facets.clone()),
         exclude_tags: split_list(&draft.exclude_tags),
         exclude_formats: split_list(&draft.exclude_formats),
         exclude_metadata_filters: parse_metadata(&draft.exclude_metadata),

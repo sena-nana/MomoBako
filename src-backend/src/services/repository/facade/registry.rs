@@ -25,13 +25,6 @@ impl RepositoryState {
             .collect())
     }
 
-    pub fn list_plugin_hook_executions(
-        &self,
-        request: PluginHookExecutionListRequest,
-    ) -> Result<PluginHookExecutionListResponse, String> {
-        plugin::list_plugin_hook_executions(self, request)
-    }
-
     pub fn set_plugin_enabled(
         &self,
         request: PluginEnabledRequest,

@@ -17,33 +17,6 @@ pub fn log_time_label(timestamp: &str) -> String {
     }
 }
 
-/// 插件执行记录的时间：`MM/DD HH:mm`，本机时区。
-pub fn hook_time_label(timestamp: &str) -> String {
-    match local_parts(timestamp) {
-        Some(parts) => format!(
-            "{:02}/{:02} {:02}:{:02}",
-            parts.month, parts.day, parts.hour, parts.minute
-        ),
-        None => timestamp.to_string(),
-    }
-}
-
-/// Unix 毫秒换成 `Date.toISOString()`：UTC，毫秒三位。
-pub(crate) fn iso8601_from_unix_ms(ms: u64) -> String {
-    let seconds = i64::try_from(ms / 1000).unwrap_or(i64::MAX);
-    let parts = civil_from_epoch(seconds);
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        parts.year,
-        parts.month,
-        parts.day,
-        parts.hour,
-        parts.minute,
-        parts.second,
-        ms % 1000
-    )
-}
-
 /// 当前 UTC 时间，`toISOString()` 的格式（毫秒精度）。
 pub fn now_iso8601() -> String {
     let now = SystemTime::now()

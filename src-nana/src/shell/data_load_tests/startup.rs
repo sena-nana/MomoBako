@@ -61,7 +61,6 @@ fn a_failed_settings_bundle_still_finishes_the_startup() {
     admin_effects(&mut model);
     model.reduce(ShellMessage::Admin(AdminMessage::SettingsBundleLoaded {
         plugins: Err("读取插件目录失败".into()),
-        hooks: Ok(Vec::new()),
         api: Err("读取插件目录失败".into()),
         external: Err("读取插件目录失败".into()),
     }));

@@ -17,7 +17,6 @@ use nana_ui_core::{
     SemanticColorMix, SpacingStep, TextWeight, ThemeExpr, ThemeToken,
 };
 
-use super::super::files_view::style as files_style;
 use super::paint::SwatchChipPainter;
 use super::presenter::SwatchColor;
 use crate::theme_map::tiers::{self, Edge, Hairline};
@@ -38,8 +37,6 @@ const PILL_INNER_HEIGHT: f32 = CONTROL_HEIGHT - tiers::hairline_px() * 2.0;
 const CLOSE_WIDTH: ControlSize = ControlSize::Medium;
 /// 输入框最窄 86（`minmax(86px, 120px)` 的下限）。
 const INPUT_MIN_WIDTH: f32 = 86.0;
-/// 眉题字距 0.4：主题没有字距档，照写像素。
-const EYEBROW_TRACKING: f32 = 0.4;
 
 /// 控件上的行高：按钮、输入框自带主题的行盒令牌，写数值行高不生效，这里直接取它们实际画出来的行盒档。
 fn control_line(layout: &mut nana_ui_core::LayoutStyle) {
@@ -85,62 +82,9 @@ pub(crate) fn wrapping_label(
     node
 }
 
-/// 文字上方留出一档外边距，对应标题和摘要的 `margin-top`。
-pub(crate) fn margin_top(node: Text, step: SpacingStep) -> Text {
-    files_style::margin_top(node, step)
-}
-
-/// 眉题：11px、600 字重、弱色，字距 0.4px。
-pub(crate) fn eyebrow(content: impl Into<String>) -> Text {
-    let mut node = label(
-        content,
-        11.0,
-        TextWeight::Semibold,
-        SemanticColorRole::Faint,
-    );
-    Arc::make_mut(&mut node.style.layout)
-        .text_ext
-        .letter_spacing = Some(EYEBROW_TRACKING);
-    node
-}
-
 /// 绑定文字：`value` 是常量、信号或闭包，其余版式照 `node`。
 pub(crate) fn bound(node: Text, value: impl IntoProp<String>) -> El<Text> {
     widget(node).prop::<String, fields::text::value>(value)
-}
-
-/// 26px 高的计数胶囊，左右 `Lg`，主表面底、12px 次要文字。文字可以绑定，
-/// 返回元素，调用方还能再绑显隐。
-pub(crate) fn stat(
-    content: impl IntoProp<String>,
-    key: impl Into<String>,
-) -> El<Stack, (El<Text>,)> {
-    let key = key.into();
-    widget(
-        Stack::row(0.0)
-            .align(AlignSpec::Center)
-            .height(LengthSpec::Px(CONTROL_HEIGHT))
-            .with_layout(|layout| {
-                tiers::padding(layout, &Edge::X, SpacingStep::Lg);
-                layout.padding_top = Some(LengthSpec::Px(0.0));
-                layout.padding_bottom = Some(LengthSpec::Px(0.0));
-            })
-            .surface(SemanticColorRole::Background)
-            .radius(RadiusTier::Full)
-            .grow(0.0)
-            .shrink(0.0),
-    )
-    .children((bound(
-        label(
-            String::new(),
-            12.0,
-            TextWeight::Medium,
-            SemanticColorRole::Muted,
-        ),
-        content,
-    )
-    .key(format!("{key}-text")),))
-    .key(key)
 }
 
 /// 筛选芯片：NanaUI 的 `Chip`，选中态由调用方绑 `selected`。颜色芯片的内容另用
@@ -198,6 +142,18 @@ pub(crate) fn bar_button(content: &str, disabled: bool) -> Button {
         ..SemanticPaint::default()
     };
     button.style(style)
+}
+
+/// 行内的展开、收起：和芯片同高，强调色文字，没有底。
+pub(crate) fn link_button(content: &str) -> Button {
+    let mut button = bar_button(content, false);
+    fixed_height(Arc::make_mut(&mut button.style.layout), CONTROL_HEIGHT);
+    button.style.set_control_height(None);
+    let accent = Some(SemanticColorRole::Accent);
+    button.style.set_foreground(accent);
+    button.style.interaction.hovered.foreground = accent;
+    button.style.interaction.pressed.foreground = accent;
+    button
 }
 
 /// 关闭筛选栏：和工具按钮同高，14px 叉号（两条对角线），正文色。

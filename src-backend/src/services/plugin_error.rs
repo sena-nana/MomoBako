@@ -58,16 +58,7 @@ impl std::fmt::Display for PluginCallError {
 
 /// 文字错误是不是宿主因为缺权限拒绝的，只认宿主自己的前缀，插件写的原因里带错误码不算。
 pub(crate) fn is_permission_denied(error: &str) -> bool {
-    has_host_code(error, PERMISSION_DENIED)
-}
-
-/// 文字错误是不是因为插件进程放弃了重启，同样只认宿主自己的前缀。
-pub(crate) fn is_process_unavailable(error: &str) -> bool {
-    has_host_code(error, PROCESS_UNAVAILABLE)
-}
-
-fn has_host_code(error: &str, code: &str) -> bool {
-    error.starts_with(&format!("插件调用失败（{code}）"))
+    error.starts_with(&format!("插件调用失败（{PERMISSION_DENIED}）"))
 }
 
 impl From<PluginCallError> for String {

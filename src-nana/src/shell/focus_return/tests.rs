@@ -303,6 +303,7 @@ fn a_deleted_folder_hands_focus_to_its_tree() {
     harness.click_label("移入回收站");
     assert!(harness.model.files.mutating, "交给文件服务删除");
     harness.apply(ShellMessage::Files(FilesMessage::MutationSnapshot {
+        repo_id: REPO.into(),
         result: Ok(root_snapshot()),
         created_name: None,
     }));
@@ -359,6 +360,7 @@ fn a_renamed_entry_hands_focus_to_the_file_list() {
     renamed.total_entries = renamed.entries.len();
     renamed.loaded_count = renamed.entries.len();
     harness.apply(ShellMessage::Files(FilesMessage::MutationSnapshot {
+        repo_id: REPO.into(),
         result: Ok(renamed),
         created_name: None,
     }));

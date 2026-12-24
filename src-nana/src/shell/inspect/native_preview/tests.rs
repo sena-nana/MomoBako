@@ -41,7 +41,6 @@ fn zip_lists_files_and_docx_extracts_text() {
     };
     note_loaded(&mut state, "a.zip".into(), 1, Ok(loaded));
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::EnterArchive("dir".into()),
     );
@@ -118,7 +117,6 @@ fn sevenz_lists_files_and_skips_directories() {
     };
     note_loaded(&mut state, "a.7z".into(), 1, Ok(loaded));
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::EnterArchive("dir".into()),
     );
@@ -129,7 +127,6 @@ fn sevenz_lists_files_and_skips_directories() {
     assert!(!inside.contains("dir/a.txt"), "{inside}");
 
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::EnterArchive(String::new()),
     );
@@ -142,17 +139,14 @@ fn sevenz_lists_files_and_skips_directories() {
     );
 
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::EnterArchive("b.txt".into()),
     );
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::EnterArchive("..".into()),
     );
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::EnterArchive("dir/nope".into()),
     );
@@ -160,7 +154,6 @@ fn sevenz_lists_files_and_skips_directories() {
 
     state.archive.as_mut().expect("catalog").layered = false;
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::EnterArchive("dir".into()),
     );
@@ -309,11 +302,7 @@ fn pdf_pages_turn_and_unreadable_filters_fail() {
         content: String::new(),
     };
     note_loaded(&mut state, "a.pdf".into(), 1, Ok(loaded));
-    state.reduce(
-        true,
-        Some("repo"),
-        super::super::InspectMessage::TurnPage(1),
-    );
+    state.reduce(Some("repo"), super::super::InspectMessage::TurnPage(1));
     assert!(
         matches!(state.body, PreviewBody::Native { ref content, .. } if content.contains("2 / 2") && content.contains("Two"))
     );
@@ -350,7 +339,6 @@ fn obj_mesh_raster_can_orbit_and_fbx_stays_a_header() {
     };
     note_loaded(&mut state, "a.obj".into(), 1, Ok(loaded));
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::Orbit {
             yaw: 1.2,
@@ -380,7 +368,6 @@ fn archive_entry_shows_listed_text_and_pixels() {
     let list = native_text(&state);
 
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::OpenArchiveFile("a.txt".into()),
     );
@@ -388,7 +375,6 @@ fn archive_entry_shows_listed_text_and_pixels() {
     assert_eq!(entry_text(&preview), "hi");
     assert!(!entry_text(&preview).contains("yo"));
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::ArchiveEntryLoaded {
             path: "pack.zip".into(),
@@ -405,7 +391,6 @@ fn archive_entry_shows_listed_text_and_pixels() {
     assert_eq!(native_text(&state), list, "名单还在，没有改成编出来的正文");
 
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::EnterArchive(String::new()),
     );
@@ -413,7 +398,6 @@ fn archive_entry_shows_listed_text_and_pixels() {
     assert_eq!(native_text(&state), list);
 
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::OpenArchiveFile("nope.txt".into()),
     );
@@ -424,7 +408,6 @@ fn archive_entry_shows_listed_text_and_pixels() {
     assert!(state.archive_entry.is_none());
 
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::OpenArchiveFile("readme.md".into()),
     );
@@ -438,7 +421,6 @@ fn archive_entry_shows_listed_text_and_pixels() {
     }
 
     state.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::OpenArchiveFile("pic.png".into()),
     );
@@ -484,7 +466,6 @@ fn archive_entry_shows_listed_text_and_pixels() {
     let mut flat = seven;
     flat.archive.as_mut().expect("catalog").layered = false;
     flat.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::OpenArchiveFile("b.txt".into()),
     );
@@ -493,7 +474,6 @@ fn archive_entry_shows_listed_text_and_pixels() {
     let mut model = crate::shell::ShellViewModel::for_page(crate::shell::ShellPage::SelectedFile);
     model.inspect = opened_archive(&zip, "pack.zip");
     model.inspect.reduce(
-        true,
         Some("repo"),
         super::super::InspectMessage::OpenArchiveFile("a.txt".into()),
     );

@@ -159,7 +159,7 @@ pub struct SearchSort {
     pub direction: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchRequest {
     pub query: String,
@@ -188,6 +188,12 @@ pub struct SearchRequest {
     pub match_mode: Option<String>,
     pub sort: Option<SearchSort>,
     pub limit: Option<usize>,
+    /// 按取值精确匹配，始终是「且」，不受 `matchMode` 影响。
+    #[serde(default)]
+    pub facet_filters: Option<Vec<FacetFilter>>,
+    /// 只搜这个文件夹（连同子文件夹）。
+    #[serde(default)]
+    pub path_prefix: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
@@ -218,6 +224,9 @@ pub struct SmartFolderFilter {
     pub match_mode: Option<String>,
     pub sort: Option<SearchSort>,
     pub limit: Option<usize>,
+    /// 按取值精确匹配，始终是「且」，不受 `matchMode` 影响。
+    #[serde(default)]
+    pub facet_filters: Option<Vec<FacetFilter>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -360,8 +369,6 @@ pub struct PluginManifest {
     pub requires: Vec<String>,
     #[serde(default)]
     pub optional: Vec<String>,
-    #[serde(default)]
-    pub hooks: Vec<PluginHook>,
     pub compat: PluginCompat,
     pub status: String,
     #[serde(default)]
@@ -528,17 +535,6 @@ pub struct PluginDependencyState {
     pub status: String,
     pub enabled: bool,
     pub available: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginHook {
-    pub slot: String,
-    pub action: String,
-    #[serde(default)]
-    pub label: Option<String>,
-    #[serde(default)]
-    pub requires: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

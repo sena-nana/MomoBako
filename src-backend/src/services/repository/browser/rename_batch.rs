@@ -2,7 +2,7 @@
 //!
 //! 名字之间可能互相占着（甲改成乙、乙改成甲），所以先排好执行次序，成环的借一个临时名字过渡。
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
 use super::*;
 

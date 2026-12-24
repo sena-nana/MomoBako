@@ -6,18 +6,17 @@ use super::*;
 fn search_criteria_follow_the_filter_rules() {
     let mut state = InspectState::default();
     state.results = vec![row("repo", "old", "old.png")];
-    state.reduce(true, Some("repo"), InspectMessage::RunSearch);
+    state.reduce(Some("repo"), InspectMessage::RunSearch);
     assert!(state.results.is_empty(), "没有条件时清空结果");
     assert!(state.effects.is_empty(), "没有条件时不发请求");
 
-    state.reduce(true, Some("repo"), InspectMessage::SetQuery("peach".into()));
-    state.reduce(true, Some("repo"), InspectMessage::RunSearch);
+    state.reduce(Some("repo"), InspectMessage::SetQuery("peach".into()));
+    state.reduce(Some("repo"), InspectMessage::RunSearch);
     let request = last_search(&mut state);
     assert_eq!(request.query, "peach");
     assert!(request.repo_id.is_none(), "只有查询时是全局搜索");
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::ToggleFilter {
             key: FilterList::Colors,
@@ -25,7 +24,6 @@ fn search_criteria_follow_the_filter_rules() {
         },
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::ToggleFilter {
             key: FilterList::Shapes,
@@ -54,7 +52,6 @@ fn search_criteria_follow_the_filter_rules() {
     state.results = vec![row("repo", "kept", "kept.png")];
     state.search_generation = 4;
     state.reduce(
-        true,
         None,
         InspectMessage::SearchFinished {
             generation: 3,
@@ -63,7 +60,6 @@ fn search_criteria_follow_the_filter_rules() {
     );
     assert_eq!(state.results.len(), 1, "过期结果不覆盖");
     state.reduce(
-        true,
         None,
         InspectMessage::SearchFinished {
             generation: 4,
@@ -76,7 +72,6 @@ fn search_criteria_follow_the_filter_rules() {
     let mut missing = InspectState::default();
     missing.results = vec![row("repo", "kept", "kept.png")];
     missing.reduce(
-        true,
         None,
         InspectMessage::ToggleFilter {
             key: FilterList::Tags,
@@ -86,17 +81,20 @@ fn search_criteria_follow_the_filter_rules() {
     assert!(missing.results.is_empty(), "筛选却没有活动仓库时清空结果");
     assert!(missing.effects.is_empty());
 
-    let mut locked = InspectState::default();
-    locked.reduce(
-        false,
+    let mut read_only = InspectState::default();
+    read_only.reduce(
         Some("repo"),
         InspectMessage::ToggleFilter {
             key: FilterList::Tags,
             value: "peach".into(),
         },
     );
-    assert!(locked.filters.tags.is_empty(), "不可写仓库不改条件");
-    assert!(locked.effects.is_empty());
+    assert_eq!(
+        read_only.filters.tags,
+        ["peach"],
+        "筛选不写数据，只读仓库也能用"
+    );
+    assert!(!read_only.effects.is_empty());
 }
 
 /// 跑完的带条件搜索哪怕没有命中也记为已搜索；清空条件、筛选缺仓库或切换资源库后回到等条件。
@@ -105,7 +103,6 @@ fn finished_search_without_hits_is_not_waiting_for_criteria() {
     let finish = |state: &mut InspectState, result: Result<Vec<SearchRow>, String>| {
         let generation = state.search_generation;
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::SearchFinished { generation, result },
         );
@@ -113,31 +110,29 @@ fn finished_search_without_hits_is_not_waiting_for_criteria() {
     let mut state = InspectState::default();
     assert!(!state.searched);
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetQuery("不存在的文件".into()),
     );
-    state.reduce(true, Some("repo"), InspectMessage::RunSearch);
+    state.reduce(Some("repo"), InspectMessage::RunSearch);
     assert!(state.searching && !state.searched, "请求还没返回");
     finish(&mut state, Ok(Vec::new()));
     assert!(state.searched && state.results.is_empty(), "跑完没有命中");
 
-    state.reduce(true, Some("repo"), InspectMessage::RunSearch);
+    state.reduce(Some("repo"), InspectMessage::RunSearch);
     finish(&mut state, Err("索引损坏".into()));
     assert_eq!(state.search_error, "索引损坏");
 
-    state.reduce(true, Some("repo"), InspectMessage::SetQuery(String::new()));
-    state.reduce(true, Some("repo"), InspectMessage::RunSearch);
+    state.reduce(Some("repo"), InspectMessage::SetQuery(String::new()));
+    state.reduce(Some("repo"), InspectMessage::RunSearch);
     assert!(
         !state.searched && state.search_error.is_empty(),
         "没有条件时回到等条件"
     );
 
-    state.reduce(true, Some("repo"), InspectMessage::SetQuery("封面".into()));
-    state.reduce(true, Some("repo"), InspectMessage::RunSearch);
+    state.reduce(Some("repo"), InspectMessage::SetQuery("封面".into()));
+    state.reduce(Some("repo"), InspectMessage::RunSearch);
     finish(&mut state, Ok(Vec::new()));
     state.reduce(
-        true,
         None,
         InspectMessage::ToggleFilter {
             key: FilterList::Tags,
@@ -146,7 +141,7 @@ fn finished_search_without_hits_is_not_waiting_for_criteria() {
     );
     assert!(!state.searched, "筛选缺活动仓库时没有发请求");
 
-    state.reduce(true, Some("repo"), InspectMessage::RunSearch);
+    state.reduce(Some("repo"), InspectMessage::RunSearch);
     finish(&mut state, Ok(Vec::new()));
     assert!(state.searched);
     state.reset_search();
@@ -157,7 +152,6 @@ fn finished_search_without_hits_is_not_waiting_for_criteria() {
 fn toggling_checks_the_raw_value_and_stores_the_trimmed_one() {
     let mut state = InspectState::default();
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::ToggleFilter {
             key: FilterList::Colors,
@@ -166,7 +160,6 @@ fn toggling_checks_the_raw_value_and_stores_the_trimmed_one() {
     );
     // 按原值判断是否已选：带空白的同名值不在列表里，只会再加一次（去重后不变）。
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::ToggleFilter {
             key: FilterList::Colors,
@@ -175,7 +168,6 @@ fn toggling_checks_the_raw_value_and_stores_the_trimmed_one() {
     );
     assert_eq!(state.filters.colors, ["red"]);
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::ToggleFilter {
             key: FilterList::Colors,
@@ -184,7 +176,6 @@ fn toggling_checks_the_raw_value_and_stores_the_trimmed_one() {
     );
     assert!(state.filters.colors.is_empty());
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::ToggleFilter {
             key: FilterList::Tags,
@@ -198,7 +189,6 @@ fn toggling_checks_the_raw_value_and_stores_the_trimmed_one() {
 fn color_and_shape_inputs_submit_like_add_and_clear_the_field() {
     let mut state = InspectState::default();
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetMetadataInput {
             key: MetadataInput::Colors,
@@ -206,7 +196,6 @@ fn color_and_shape_inputs_submit_like_add_and_clear_the_field() {
         },
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetMetadataInput {
             key: MetadataInput::Shapes,
@@ -215,7 +204,6 @@ fn color_and_shape_inputs_submit_like_add_and_clear_the_field() {
     );
     assert!(state.filters.colors.is_empty(), "输入不直接生效");
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SubmitMetadataInput(MetadataInput::Colors),
     );
@@ -228,7 +216,6 @@ fn color_and_shape_inputs_submit_like_add_and_clear_the_field() {
 
     // 同名再提交一次是取消，和点芯片一样。
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetMetadataInput {
             key: MetadataInput::Colors,
@@ -236,7 +223,6 @@ fn color_and_shape_inputs_submit_like_add_and_clear_the_field() {
         },
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SubmitMetadataInput(MetadataInput::Colors),
     );
@@ -244,36 +230,32 @@ fn color_and_shape_inputs_submit_like_add_and_clear_the_field() {
 
     let mut blank = InspectState::default();
     blank.reduce(
-        true,
         Some("repo"),
         InspectMessage::SubmitMetadataInput(MetadataInput::Shapes),
     );
     assert!(blank.effects.is_empty(), "空输入不提交");
-    let mut locked = InspectState::default();
-    locked.reduce(
-        false,
+    let mut read_only = InspectState::default();
+    read_only.reduce(
         Some("repo"),
         InspectMessage::SetMetadataInput {
             key: MetadataInput::Shapes,
             value: "方形".into(),
         },
     );
-    locked.reduce(
-        false,
+    read_only.reduce(
         Some("repo"),
         InspectMessage::SubmitMetadataInput(MetadataInput::Shapes),
     );
-    assert!(locked.filters.shapes.is_empty());
-    assert_eq!(locked.search_ui.draft.shape, "方形", "不可写时不清空输入");
+    assert_eq!(read_only.filters.shapes, ["方形"]);
+    assert!(read_only.search_ui.draft.shape.is_empty());
 }
 
 #[test]
 fn clear_keeps_the_query_and_resets_every_input() {
     let mut state = InspectState::default();
-    state.reduce(true, Some("repo"), InspectMessage::SetQuery("peach".into()));
-    state.reduce(true, Some("repo"), InspectMessage::ToggleFilterBar);
+    state.reduce(Some("repo"), InspectMessage::SetQuery("peach".into()));
+    state.reduce(Some("repo"), InspectMessage::ToggleFilterBar);
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::ToggleFilter {
             key: FilterList::Tags,
@@ -281,7 +263,6 @@ fn clear_keeps_the_query_and_resets_every_input() {
         },
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetMetadataInput {
             key: MetadataInput::Colors,
@@ -289,7 +270,6 @@ fn clear_keeps_the_query_and_resets_every_input() {
         },
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetAdvanced {
             field: AdvancedField::Limit,
@@ -297,12 +277,11 @@ fn clear_keeps_the_query_and_resets_every_input() {
         },
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetSortDirection(SortDirection::Desc),
     );
     state.take_effects();
-    state.reduce(true, Some("repo"), InspectMessage::ClearFilters);
+    state.reduce(Some("repo"), InspectMessage::ClearFilters);
     assert_eq!(state.query, "peach");
     assert!(state.filter_bar_open, "清除不收起筛选栏");
     assert!(state.filters.tags.is_empty());
@@ -315,12 +294,12 @@ fn clear_keeps_the_query_and_resets_every_input() {
     assert_eq!(request.query, "peach");
     assert!(request.repo_id.is_none());
 
-    state.reduce(true, Some("repo"), InspectMessage::ToggleFilterBar);
+    state.reduce(Some("repo"), InspectMessage::ToggleFilterBar);
     assert!(!state.filter_bar_open);
-    state.reduce(true, Some("repo"), InspectMessage::ToggleFilterBar);
-    state.reduce(true, Some("repo"), InspectMessage::CloseFilterBar);
+    state.reduce(Some("repo"), InspectMessage::ToggleFilterBar);
+    state.reduce(Some("repo"), InspectMessage::CloseFilterBar);
     assert!(!state.filter_bar_open, "关闭只收起筛选栏");
-    state.reduce(true, Some("repo"), InspectMessage::CloseFilterBar);
+    state.reduce(Some("repo"), InspectMessage::CloseFilterBar);
     assert!(!state.filter_bar_open, "再点关闭不会重新打开");
 }
 
@@ -328,7 +307,6 @@ fn clear_keeps_the_query_and_resets_every_input() {
 fn advanced_inputs_parse_and_apply_together() {
     let mut state = InspectState::default();
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetAdvanced {
             field: AdvancedField::ExcludeQuery,
@@ -336,14 +314,13 @@ fn advanced_inputs_parse_and_apply_together() {
         },
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetAdvanced {
             field: AdvancedField::ExcludePaths,
             value: r"a\b,/c/".into(),
         },
     );
-    state.reduce(true, Some("repo"), InspectMessage::ApplyAdvanced);
+    state.reduce(Some("repo"), InspectMessage::ApplyAdvanced);
     let request = last_search(&mut state);
     assert_eq!(request.exclude_query.as_deref(), Some("nope"));
     assert_eq!(request.exclude_path_prefixes, ["a/b", "c"]);
@@ -361,7 +338,6 @@ fn advanced_inputs_parse_and_apply_together() {
         (AdvancedField::Limit, "0"),
     ] {
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::SetAdvanced {
                 field,
@@ -370,12 +346,11 @@ fn advanced_inputs_parse_and_apply_together() {
         );
     }
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetSortDirection(SortDirection::Desc),
     );
     assert!(state.effects.is_empty(), "输入和排序方向只改草稿");
-    state.reduce(true, Some("repo"), InspectMessage::ApplyAdvanced);
+    state.reduce(Some("repo"), InspectMessage::ApplyAdvanced);
     let request = last_search(&mut state);
     assert_eq!(request.metadata_filters, [("artist".into(), "momo".into())]);
     assert_eq!(request.number_filters.len(), 2);
@@ -388,18 +363,10 @@ fn advanced_inputs_parse_and_apply_together() {
     assert!(request.limit.is_none(), "数量 0 视为未设置");
     assert_eq!(request.repo_id.as_deref(), Some("repo"));
 
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::SetMinimumRating(Some(0.0)),
-    );
+    state.reduce(Some("repo"), InspectMessage::SetMinimumRating(Some(0.0)));
     assert!(state.filters.min_rating.is_none(), "0 星视为全部");
     state.take_effects();
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::SetMinimumRating(Some(3.0)),
-    );
+    state.reduce(Some("repo"), InspectMessage::SetMinimumRating(Some(3.0)));
     let request = last_search(&mut state);
     assert_eq!(request.min_rating, Some(3.0));
 }
@@ -408,7 +375,6 @@ fn advanced_inputs_parse_and_apply_together() {
 fn shortcut_rewrites_metadata_and_sort_and_clears_the_excludes() {
     let mut state = InspectState::default();
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetAdvanced {
             field: AdvancedField::ExcludeTags,
@@ -416,7 +382,6 @@ fn shortcut_rewrites_metadata_and_sort_and_clears_the_excludes() {
         },
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetAdvanced {
             field: AdvancedField::Limit,
@@ -424,17 +389,15 @@ fn shortcut_rewrites_metadata_and_sort_and_clears_the_excludes() {
         },
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetAdvanced {
             field: AdvancedField::ExcludeQuery,
             value: "试听".into(),
         },
     );
-    state.reduce(true, Some("repo"), InspectMessage::ApplyAdvanced);
+    state.reduce(Some("repo"), InspectMessage::ApplyAdvanced);
     state.take_effects();
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::ApplyShortcut {
             metadata: "libraryKind=asmr\nlisteningStatus=listening".into(),
@@ -465,9 +428,8 @@ fn shortcut_rewrites_metadata_and_sort_and_clears_the_excludes() {
     );
     assert_eq!(request.sort_direction.as_deref(), Some("desc"));
 
-    let mut locked = InspectState::default();
-    locked.reduce(
-        false,
+    let mut read_only = InspectState::default();
+    read_only.reduce(
         Some("repo"),
         InspectMessage::ApplyShortcut {
             metadata: "kind=book".into(),
@@ -475,17 +437,17 @@ fn shortcut_rewrites_metadata_and_sort_and_clears_the_excludes() {
             sort_direction: SortDirection::Desc,
         },
     );
-    assert!(
-        locked.filters.metadata_filters.is_empty(),
-        "不可写仓库不应用快捷方式"
-    );
+    assert_eq!(read_only.filters.metadata_filters, "kind=book");
 }
 
 #[test]
 fn active_filter_count_counts_each_active_filter() {
     let mut state = InspectState::default();
     assert_eq!(state.active_filter_count(), 0);
-    state.filters.formats = vec!["png".into()];
+    state.filters.facets = vec![crate::backend::services::repository::FacetFilter {
+        key: "extension".into(),
+        values: vec!["png".into()],
+    }];
     state.filters.colors = vec!["红色".into(), "#3fa796".into()];
     state.filters.min_rating = Some(3.0);
     state.filters.sort_field = "name".into();
@@ -503,10 +465,10 @@ fn active_filter_count_counts_each_active_filter() {
 #[test]
 fn search_query_waits_250ms_before_running() {
     let mut state = InspectState::default();
-    state.reduce(true, Some("repo"), InspectMessage::SetQuery("peach".into()));
+    state.reduce(Some("repo"), InspectMessage::SetQuery("peach".into()));
     assert!(state.effects.is_empty());
-    assert!(!state.poll_own(249, true, Some("repo")));
+    assert!(!state.poll_own(249, Some("repo")));
     assert!(state.effects.is_empty());
-    assert!(state.poll_own(1, true, Some("repo")));
+    assert!(state.poll_own(1, Some("repo")));
     assert_eq!(last_search(&mut state).query, "peach");
 }

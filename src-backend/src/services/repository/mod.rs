@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest as Sha1Digest, Sha1};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     ffi::OsString,
     fs::{self, File, OpenOptions},
     hash::{Hash, Hasher},
@@ -36,17 +36,22 @@ pub mod eagle_import;
 mod export;
 mod external_assets;
 mod facade;
+mod field_values;
 mod file_transfer;
 mod filesystem_backend;
+mod grouping;
 mod importing;
 #[cfg(test)]
 mod internal_tests;
+mod lookup;
 mod management;
+mod organize;
 mod pathing;
 mod playback;
 mod playlist;
 mod plugin;
 mod plugin_runtime;
+mod progress;
 mod query;
 mod read_model;
 mod records;
@@ -77,17 +82,20 @@ use self::asset_kind::*;
 use self::asset_mutation::*;
 use self::atomic_io::*;
 pub(crate) use self::cancellation::{CancellationCheck, NeverCancelled};
-pub use self::candidates::candidate_field_allowed;
 pub(crate) use self::candidates::ParsedCandidates;
 use self::candidates::*;
+pub use self::candidates::{candidate_field_allowed, writable_candidate_fields};
 pub use self::contracts::*;
 use self::discovery::*;
 use self::export::*;
+pub use self::field_values::date_bucket;
 use self::file_transfer::*;
 pub(crate) use self::file_transfer::{
     backend_summary_supports_local_root_access, backend_summary_supports_local_write_access,
 };
 use self::filesystem_backend::*;
+pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider};
+pub(crate) use self::lookup::{Lookup, PluginLookupHost};
 use self::pathing::*;
 #[cfg(test)]
 pub(crate) use self::playback::download_playlist_with_progress;
@@ -99,8 +107,8 @@ use self::plugin::{
     apply_plugin_settings, broken_plugin_manifest, ensure_plugin_data_dir,
     ensure_repository_backend_runtime_available, is_source_plugin, load_plugin_config_values,
     load_plugin_settings, migrate_builtin_plugin_data_dirs, parse_plugin_manifest_with_source,
-    plugin_legacy_ids, read_plugin_manifest_from_archive, resolve_plugin_manifest_dependencies,
-    shutdown_helper_state_dir,
+    parser_block_reason, plugin_legacy_ids, read_plugin_manifest_from_archive,
+    resolve_plugin_manifest_dependencies, shutdown_helper_state_dir,
 };
 #[cfg(test)]
 use self::plugin::{is_repository_backend_plugin, parse_plugin_manifest};
@@ -125,7 +133,10 @@ use self::storage::*;
 use self::sync_defaults::*;
 use self::sync_engine::*;
 use self::sync_hardlink::*;
-use self::sync_incremental::sync_repository_changed_paths as sync_repository_changed_paths_incremental;
+use self::sync_incremental::{
+    sync_repository_changed_paths as sync_repository_changed_paths_incremental,
+    upsert_changed_directory_records,
+};
 use self::sync_metadata::*;
 #[cfg(test)]
 pub(crate) use self::test_plugin::{

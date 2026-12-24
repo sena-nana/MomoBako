@@ -77,7 +77,7 @@
 - Caches are files on disk under each repository's `.momo/`: `thumbnails/` and the subdirectories of `cache/` (Office preview PDFs, 网易云 playback cache, download staging). Metadata and queries are read from SQLite each time; there is no in-memory LRU.
 - The Settings page shows the active repository's cache usage (file count and bytes per cache directory), measured on disk by `cache_usage.rs`.
 - Thumbnail cache files use sha256 hex filenames. The backend generates thumbnails for images, videos and audio covers; custom thumbnails (local file, remote URL or image bytes) are saved through the thumbnail API.
-- Prepared preview and playback sources are local files; the Nana host reads their bytes in process through the query service (`RepositoryQueryService`). The runtime serves no preview URLs.
+- Prepared preview and playback sources are local files; the Nana host reads their bytes in process through the query service (`RepositoryQueryService`), except audio and video, which playback opens by path (see [Streaming playback](#streaming-playback)). The runtime serves no preview URLs.
 
 ## Plugin Architecture
 
@@ -89,25 +89,37 @@
   - `pluginId`, `legacyPluginIds`, `name`, `version`, `type`, `kind`, `category`, `description`, `capabilities`, `enabled`
   - `sdk`: always `backend`
   - `runtime`: `native-dylib`, `process`, or `manifest-only`
-  - `entry`, `source`, `permissions`, `requires`, `optional`, `hooks`, `contributes`, `compat`, `status`
+  - `entry`, `source`, `permissions`, `requires`, `optional`, `contributes`, `compat`, `status`
 - Plugins never ship UI code. The removed frontend plugins (`sdk: "frontend"`, `runtime: "vue-module"`) are rejected when a package is read; the host draws previews, players, tool pages, settings forms and library panels natively from the manifest declarations (see [API 设计](./api-design.md) Plugin API).
 - `category` defines the plugin responsibility layer:
   - `source` provides repository IO such as list/read/write/move/delete/watch. Local filesystem, WebDAV and cloud drive are source plugins.
-  - `library-kind` declares content semantics, metadata fields, search facets, default views, organization rules and core host hooks for resource types such as audio, ASMR, anime, manga, fonts and software.
+  - `library-kind` declares content semantics, metadata fields, search facets, default views and organization rules for resource types such as audio, ASMR, anime, manga, fonts and software.
   - `parser` declares file or container metadata extraction outputs by extension/MIME/probe result. Parser plugins only produce normalized candidates.
   - `preview` declares preview and playback capabilities, such as the playlist types the host plays. The host renders previews natively by file extension; library-kind plugins do not own preview rendering.
   - `service` provides shared external or background capabilities such as network search, metadata providers, download queues, OCR/ASR, vector search or filesystem watching.
-- Core-hosted capabilities such as playlist, PiP, progress, candidate queue, batch organize, download queue, metadata merge, rename/move execution, audit log and unified search are exposed through declarative `hooks`. Plugins contribute data and actions; core owns state, confirmation and dangerous writes.
-- Rich library-kind support follows that split: library-kind plugins declare search shortcuts through `contributes.libraryExtension` and the host draws the library panels (the ASMR work queue and candidate lookup are host features); parser or support plugins can provide non-destructive sync defaults through `metadata.defaults.batch`; source plugins can declare `contributes.source.metadataMirrorKeys` for system metadata mirroring; provider plugins expose manual candidate lookup through `provider.lookupMetadataCandidate`. The host owns only these generic extension points and metadata writes still flow through the normal revision path.
+- Playlist, PiP, progress, metadata candidates, batch organize, download queue and search live in the core. Plugins contribute data through `contributes` (parsers, providers, organize templates, library kinds); core owns state, confirmation and dangerous writes. There is no hook dispatcher, and a `hooks` array in an older manifest is ignored.
+- Organizing files by template follows that split: library-kind plugins declare `contributes.libraryKind.organizeTemplates` as text, and core works out the preview, stores the plan, moves the files and takes them back. `services/repository/organize/` holds `template` (parsing and safe names), `preview`, `plan` (step order), `disk` (rename that never replaces), `store` and `execute` (running, resuming and undoing).
+  - A step is recorded before it runs and settled together with the asset path, so after a crash the disk tells which of the two happened. `settle_interrupted_steps` runs before every sync for the same reason.
+  - Asset ids are derived from the path a file is first seen at and stay with the file. When a new file appears at a path whose id has moved away, it gets another id; a deleted record in the way of a moved file is set aside under `.momo/displaced/` and put back when the place is free again.
+- Parsers get file paths only when their manifest declares `readRepository`. Permissions limit what the host hands to a plugin, not what its process can do.
+- Rich library-kind support follows that split: library-kind plugins declare search shortcuts through `contributes.libraryExtension` and the host draws the library panels (the ASMR work queue and candidate lookup are host features); parser or support plugins can provide non-destructive sync defaults through `metadata.defaults.batch`; source plugins can declare `contributes.source.metadataMirrorKeys` for system metadata mirroring; provider plugins expose manual candidate lookup through `provider.lookupMetadataCandidate`, or register as an online provider with `contributes.provider.action` (see Online lookup). The host owns only these generic extension points and metadata writes still flow through the normal revision path.
 - Executable backend packages carry both the Momo-facing `manifest.json` and a native Mutsuki `plugin.toml`; their plugin IDs and versions must match.
 - Trusted bundled backend plugins may export Mutsuki ABI v2 runners. User-installed native code must use `process` deployment; the first process pilot is `momobako.service.archive-preview`, using a JSONL request/response bridge. A process that exits or hits the hard timeout is started again by the next call, with backoff and a failure limit; failed calls are never replayed.
 - Plugin UI calls (`ui.data`, `ui.event`) run on a separate lane with a 3 second deadline, and every call and host task is checked against the manifest `permissions` before it runs (see [API 设计](./api-design.md) Plugin API).
+
+### Online lookup
+
+- An online provider plugin turns a few metadata values into one request and classifies the answer. Everything else is host work, in `src-backend/src/services/repository/lookup.rs` and its submodules: which manifests register (`contribution.rs`), which values may leave (`query.rs`), pacing and throttle waits (`pace.rs`), the 30-day answer cache in the plugin's data directory (`cache.rs`), retries, cancellation and storing.
+- The host hands the plugin only the values of the declared fields. Paths, filenames and library names never cross that boundary. Because import seeds `title` with the filename, a title nobody has written counts as missing.
+- Results are ordinary candidates in `providerCandidates`, so adoption, revisions and undo are the existing ones. Several candidates of one source are alternatives: batch adoption uses the first and never fills gaps from the others.
+- The lookup is the built-in task `momobako.metadata.lookup`. It holds no write lock while asking and takes it once per file to store. Unlike the other tasks it publishes progress while it runs, through the report callback the task runtime gives the executor.
+- Contracts: [API 设计](./api-design.md), `assets:lookupMetadata` and Plugin API. Desktop: `src-nana/src/shell/lookup.rs` (state and reducer), `shell/files_view/lookup.rs` (view), `dispatch/lookup.rs` (service calls).
 
 ### Cooperative cancellation for long tasks
 
 - MomoBako's built-in long-task runner uses the Host-owned `NativeRunner` cancellation probe. Repository code only sees a read-only domain cancellation interface; no cancellation handle or registry is added to the wire schema.
 - "Cancellation requested" means the probe is set. The worker may still be waiting for a repository write lock, finishing the current atomic batch item, synchronizing the watcher/index, or returning from an external plugin call.
-- "Worker finalizing" is non-terminal. Core publishes the cancelled terminal state only after the worker has stopped and discards any result or progress events produced after cancellation was requested.
+- "Worker finalizing" is non-terminal. Core publishes the cancelled terminal state only after the worker has stopped and discards any result or progress events produced after cancellation was requested. The exception is `momobako.metadata.lookup`: a cancelled lookup completes with its normal result, marked `cancelled`, because what it found is already stored and the desktop has to show it.
 - Batch operations use one item as the atomic boundary. Completed items remain on disk and in the index, while unstarted items have no side effects. File copies and archive extraction write to temporary siblings and publish with a rename only after the complete file is written.
 - Native filesystem loops check cancellation between items and I/O chunks. External plugin calls cannot be interrupted in-process; cancellation is observed as soon as the call returns, after any required repository consistency cleanup.
 - Hosts request cancellation through `TaskService::cancel` and wait for the real terminal outcome. The Nana task popover shows a cancel button on every task whose snapshot is `cancellable`.
@@ -125,3 +137,17 @@
 - Source files of `src-nana` sit where their module path says (`crate::shell::inspect::support` is `src-nana/src/shell/inspect/support.rs`); modules are not re-pointed with `#[path]`. Test modules live next to their parent as `tests.rs` or `*_tests.rs`, binary test fixtures in `src-nana/tests/fixtures/`.
 - Offscreen acceptance scenes, acceptance documents and the compiled-component lock (`shell::acceptance`, `acceptance_document*`, `capability`) are compiled only for tests: unit tests through `cfg(test)`, integration tests through the `acceptance` feature that `src-nana`'s self dev-dependency turns on. Release builds do not carry them.
 - The former Vue UI (page SFCs with `*ViewModel.ts` composables) and the Tauri command facade were removed; the Vue/Tauri sources last appear in commit `1948ed9`.
+
+### Streaming playback
+
+Audio and video are decoded while they play (`src-nana/src/shell/player/stream.rs` and `stream/`). Memory use does not grow with duration, so the old limits (16 MiB of frames, about 93 minutes of audio) do not apply here.
+
+- **Session**: `StreamHandle` is all the UI holds. It sends play, pause, seek and volume, and reads position, duration and the current frame; each call only takes a short lock. The handle is opened in a service task, which waits until the first audio or frame is decoded, so a damaged file fails at load time.
+- **Threads**: the decode thread owns the decoder and fills the buffers. Files with audio get a second thread that feeds the sound device. No lock is held while decoding or writing to the device. Dropping the last handle signals both threads and does not wait for them.
+- **Decoders** (`decoder.rs`, trait `StreamDecoder`): WAV with the built-in parser, MP3 / FLAC / Ogg with symphonia, everything else with Windows Media Foundation, all reading from the file path. Video frames are scaled to the size the preview is painted at.
+- **Clock** (`clock.rs`): the number of samples the device has played is the master clock. Without an audio track or a device, and after the audio track ends, system time takes over from the current position.
+- **Sound** (`output.rs`, trait `AudioOutput`): WASAPI shared mode on Windows (`wasapi.rs`). A removed device or a changed default device closes the stream and opens a new one. Other platforms have no output, and test builds never open a device.
+- **Buffers** (`buffer.rs`): at most 2 s of audio, and 1 s or 128 MiB of video, whichever is reached first. Every seek starts a new generation and clears the buffers; results of an older seek are dropped.
+- **Letting go of files** (`player/yield_files.rs`): an open file cannot be renamed or moved on Windows. Before a rename, move, delete or organize that touches the current item (or a folder above it) is sent, the player pauses, remembers the position and closes the session, waiting at most 300 ms. When the change succeeds the queue follows the new path, and Play continues from the same position. A load requested while the change is still running waits for its result, so the file is not opened again in between.
+- **Pictures**: the frame that is due goes to the host texture slot `file-preview`, reusing the texture while the size stays the same, and is shown with NanaUI's `Video`.
+- **Fallback**: when a session cannot be opened, the old path reads and decodes the whole file into memory (`wav_player.rs`, `inspect/support/video_preview.rs`), with its limits and error messages. It is deleted once [the Windows acceptance list](./nana-streaming-acceptance.md) passes.

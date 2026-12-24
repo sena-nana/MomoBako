@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use super::{DisplayMode, FileContext, FileRow, FilesEffect, FilesState};
+use super::{DisplayMode, FileContext, FileRow, FilesEffect, FilesState, LibraryRows};
 use crate::backend::services::repository::{PluginUiGrid, PluginUiGridScope, PluginUiLayout};
 
 /// 正在用的视图。
@@ -41,9 +41,11 @@ impl FilesState {
             .map_or(self.display_mode, DisplayMode::from)
     }
 
-    /// 现在的展示方式把成组素材折成一张卡片。
+    /// 现在的展示方式把成组素材折成一张卡片。库类型视图列的就是一个个文件，不折。
     pub(in crate::shell) fn folds_groups(&self) -> bool {
-        !self.layout().is_list() && self.view.as_ref().is_none_or(|view| view.grid.fold)
+        self.library_rows == LibraryRows::Off
+            && !self.layout().is_list()
+            && self.view.as_ref().is_none_or(|view| view.grid.fold)
     }
 
     /// 视图只列一部分时，这一行列不列。
@@ -128,7 +130,7 @@ fn scope(rows: &[FileRow], only: PluginUiGridScope) -> HashSet<String> {
 
 /// 播放到百分之几；没播过时为 `None`。
 pub(in crate::shell) fn progress(row: &FileRow) -> Option<f64> {
-    row.metadata.get("listeningProgress")?.as_f64()
+    row.metadata.get("progressPercent")?.as_f64()
 }
 
 #[cfg(test)]
@@ -152,7 +154,7 @@ mod tests {
         });
         if let Some(progress) = progress {
             let value = serde_json::json!(progress);
-            row.metadata.insert("listeningProgress".into(), value);
+            row.metadata.insert("progressPercent".into(), value);
         }
         row
     }
@@ -195,7 +197,7 @@ mod tests {
         let done = serde_json::json!(100);
         state.virtual_rows[1]
             .metadata
-            .insert("listeningProgress".into(), done);
+            .insert("progressPercent".into(), done);
         let watching = grid(serde_json::json!({ "layout": "list", "only": "inProgress" }));
         state.use_view(&ctx, kind.clone(), Some(("a/watching".into(), watching)));
         assert_eq!(listed(&state), ["3.mkv"]);

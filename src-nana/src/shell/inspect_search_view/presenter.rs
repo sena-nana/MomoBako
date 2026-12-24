@@ -7,11 +7,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::Value;
 
 use super::super::ShellViewModel;
+use super::super::field_labels::{facet_value_text, field_text, present_value};
 use super::super::files::FileContext;
 use super::super::inspect::SearchRow;
 use super::super::inspect_shortcuts::{SearchShortcut, matches_entry};
 
+use super::super::library_kind;
 use super::super::search_collate as collate;
+use crate::backend::services::repository::{Facet, FacetValue};
 
 /// 评分芯片「1 星+」到「5 星+」。
 pub(crate) const RATING_OPTIONS: [u8; 5] = [1, 2, 3, 4, 5];
@@ -27,13 +30,12 @@ pub(crate) struct KindOption {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FilterOptions {
     pub kinds: Vec<KindOption>,
-    pub formats: Vec<String>,
     pub tags: Vec<String>,
     pub colors: Vec<String>,
     pub shapes: Vec<String>,
 }
 
-/// 筛选候选：格式和标签来自当前仓库摘要的素材和搜索结果，
+/// 筛选候选：标签来自当前仓库摘要的素材和搜索结果，
 /// 颜色和形状来自搜索结果和当前目录条目的元数据。
 ///
 /// 已选的值也并进候选：只从数据里取候选的话，手动「添加」一个数据里没有的颜色或形状后
@@ -41,19 +43,16 @@ pub(crate) struct FilterOptions {
 pub(crate) fn filter_options(model: &ShellViewModel) -> FilterOptions {
     let inspect = &model.inspect;
     let mut tags = Vec::new();
-    let mut formats = Vec::new();
     let mut colors = Vec::new();
     let mut shapes = Vec::new();
     let active_repo = model.workspace.active_repo_id.as_deref();
     if active_repo.is_some() && inspect.search_ui.facets_repo.as_deref() == active_repo {
         for facet in &inspect.search_ui.facets {
             tags.extend(facet.tags.iter().cloned());
-            formats.push(facet.extension.clone());
         }
     }
     for row in &inspect.results {
         tags.extend(row.tags.iter().cloned());
-        formats.push(result_format(row));
         colors.push(metadata_text(&row.metadata, "color"));
         shapes.push(metadata_text(&row.metadata, "shape"));
     }
@@ -63,12 +62,10 @@ pub(crate) fn filter_options(model: &ShellViewModel) -> FilterOptions {
     }
     let filters = &inspect.filters;
     tags.extend(filters.tags.iter().cloned());
-    formats.extend(filters.formats.iter().cloned());
     colors.extend(filters.colors.iter().cloned());
     shapes.extend(filters.shapes.iter().cloned());
     FilterOptions {
-        kinds: kind_options(model, &formats),
-        formats: unique_sorted(formats),
+        kinds: kind_options(model),
         tags: unique_sorted(tags),
         colors: unique_sorted(colors),
         shapes: unique_sorted(shapes),
@@ -76,13 +73,10 @@ pub(crate) fn filter_options(model: &ShellViewModel) -> FilterOptions {
 }
 
 /// 这个资源库可能有的素材类型：启用插件声明的类型里，已经选中的、当前目录里有的，
-/// 或者认领的扩展名在库里出现过的。选中的类型插件停用后仍列出，好单独点掉。
-fn kind_options(model: &ShellViewModel, formats: &[String]) -> Vec<KindOption> {
+/// 或者认领的扩展名在筛选范围的统计里出现过的。选中的类型插件停用后仍列出，好单独点掉。
+fn kind_options(model: &ShellViewModel) -> Vec<KindOption> {
     let selected = &model.inspect.filters.asset_kinds;
-    let extensions: HashSet<String> = formats
-        .iter()
-        .map(|format| format.trim_start_matches('.').to_lowercase())
-        .collect();
+    let extensions = present_extensions(model);
     let listed: HashSet<&str> = model
         .files
         .rows
@@ -126,6 +120,30 @@ fn kind_options(model: &ShellViewModel, formats: &[String]) -> Vec<KindOption> {
         }
     }
     options
+}
+
+/// 当前目录、搜索结果和取值统计里出现过的扩展名，小写。
+fn present_extensions(model: &ShellViewModel) -> HashSet<String> {
+    let inspect = &model.inspect;
+    let counted = inspect
+        .search_ui
+        .filter
+        .board
+        .iter()
+        .flat_map(|board| &board.facets)
+        .filter(|facet| facet.key == "extension")
+        .flat_map(|facet| &facet.values)
+        .map(|value| value.value.to_lowercase());
+    let listed = model
+        .files
+        .rows
+        .iter()
+        .filter_map(|row| row.extension.as_deref())
+        .map(|extension| extension.trim_start_matches('.').to_lowercase());
+    counted
+        .chain(listed)
+        .chain(inspect.results.iter().map(result_format))
+        .collect()
 }
 
 /// 去空白、去重，再按 zh-CN 排序。
@@ -250,29 +268,130 @@ fn repository_name(model: &ShellViewModel) -> String {
         .unwrap_or_else(|| "当前资源库".into())
 }
 
-/// 搜索范围的文案。
-pub(crate) fn scope_label(model: &ShellViewModel) -> String {
-    if model.inspect.filters.has_active_filters() {
-        format!("{}内筛选", repository_name(model))
+/// 筛选的范围叫什么：文件夹名，根目录是资源库名。
+pub(crate) fn scope_name(model: &ShellViewModel) -> String {
+    let scope = &model.inspect.search_ui.filter.scope;
+    scope
+        .folder_name()
+        .map_or_else(|| repository_name(model), str::to_string)
+}
+
+/// 标题右边的一句话：在哪里搜、搜什么。筛选栏开着时范围写在筛选栏上，这里不重复。
+pub(crate) fn summary(model: &ShellViewModel) -> String {
+    let inspect = &model.inspect;
+    let query = inspect.query.trim();
+    let filtered = inspect.filters.has_active_filters();
+    let scope = if !filtered {
+        "全部资源库".into()
+    } else if inspect.filter_bar_open {
+        String::new()
     } else {
-        "全局搜索".into()
+        format!("在「{}」里筛选", scope_name(model))
+    };
+    match (query.is_empty(), scope.is_empty()) {
+        (true, _) if !filtered => String::new(),
+        (true, _) => scope,
+        (false, true) => format!("查询「{query}」"),
+        (false, false) => format!("{scope} · 查询「{query}」"),
     }
 }
 
-/// 搜索摘要的文案。
-pub(crate) fn summary(model: &ShellViewModel) -> String {
-    let query = &model.inspect.query;
-    if model.inspect.filters.has_active_filters() {
-        if query.trim().is_empty() {
-            "按当前资源库筛选结果。".into()
-        } else {
-            format!("当前资源库筛选: {query}")
-        }
-    } else if query.trim().is_empty() {
-        "输入关键词、标签或评分条件后，这里会展示跨仓库结果。".into()
-    } else {
-        format!("当前查询: {query}")
+/// 结果区的标题：跑完以后写数量，全是音乐时按「首」数。
+pub(crate) fn result_title(model: &ShellViewModel) -> String {
+    let inspect = &model.inspect;
+    let count = inspect.results.len();
+    if count == 0 && !inspect.searched {
+        return "搜索结果".into();
     }
+    let audio = |row: &SearchRow| {
+        inspect
+            .search_ui
+            .filter
+            .kinds
+            .iter()
+            .any(|kind| kind.id == "audio" && kind.extensions.contains(&result_format(row)))
+    };
+    if count > 0 && inspect.results.iter().all(audio) {
+        format!("{count} 首")
+    } else {
+        format!("{count} 个文件")
+    }
+}
+
+/// 结果行最多带几个字段。
+const MAX_COLUMNS: usize = 3;
+
+/// 结果行带哪些字段：按结果认出资源库类型，取它声明的筛选字段里有值的前几个，有时长的最后一个写时长。
+pub(crate) fn result_fields(model: &ShellViewModel) -> Vec<String> {
+    let results = &model.inspect.results;
+    let count = |values: Vec<String>| {
+        let mut counts = BTreeMap::<String, usize>::new();
+        for value in values.into_iter().filter(|value| !value.is_empty()) {
+            *counts.entry(value).or_default() += 1;
+        }
+        let mut values = counts
+            .into_iter()
+            .map(|(value, count)| FacetValue { value, count })
+            .collect::<Vec<_>>();
+        values.sort_by_key(|value| std::cmp::Reverse(value.count));
+        Facet {
+            key: String::new(),
+            distinct: values.len(),
+            values,
+            missing: 0,
+        }
+    };
+    let stated = count(
+        results
+            .iter()
+            .map(|row| metadata_text(&row.metadata, "libraryKind"))
+            .collect(),
+    );
+    let extensions = count(results.iter().map(result_format).collect());
+    let kinds = &model.inspect.search_ui.filter.kinds;
+    let Some(kind) = library_kind::recognize(kinds, Some(&stated), Some(&extensions)) else {
+        return Vec::new();
+    };
+    let filled = |key: &str| {
+        results
+            .iter()
+            .any(|row| row.metadata.get(key).is_some_and(present_value))
+    };
+    let timed = filled("durationMs");
+    let mut fields = kind
+        .facets
+        .iter()
+        .filter_map(|field| field.split(':').next())
+        .filter(|field| filled(field))
+        .take(MAX_COLUMNS - usize::from(timed))
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    if timed {
+        fields.push("durationMs".into());
+    }
+    fields
+}
+
+/// 结果行的芯片。带字段列时格式不用再写，已经在字段列里的值也不重复。
+pub(crate) fn result_chips(row: &SearchRow, fields: &[String]) -> Vec<String> {
+    let mut chips = result_context(row);
+    if !fields.is_empty() {
+        chips.remove(0);
+        let shown = fields
+            .iter()
+            .map(|field| result_field(row, field))
+            .collect::<Vec<_>>();
+        chips.retain(|chip| !shown.contains(chip));
+    }
+    chips
+}
+
+/// 结果行里一个字段的文字。
+pub(crate) fn result_field(row: &SearchRow, key: &str) -> String {
+    let Some(value) = row.metadata.get(key) else {
+        return String::new();
+    };
+    facet_value_text(key, &field_text(key, value))
 }
 
 /// 结果区没有结果时的标题和说明。还没有条件时等条件；带条件的搜索跑完没有命中时，按页头同样的范围
@@ -289,7 +408,7 @@ pub(crate) fn empty_result(model: &ShellViewModel) -> Option<(&'static str, Stri
         ));
     }
     let scope = if inspect.filters.has_active_filters() {
-        repository_name(model)
+        format!("「{}」", scope_name(model))
     } else {
         "全部资源库".into()
     };
@@ -307,7 +426,7 @@ pub(crate) fn active_shortcuts(model: &ShellViewModel) -> Vec<SearchShortcut> {
         return Vec::new();
     }
     let context = FileContext::from_model(model);
-    let entries = model.files.visible_rows(&context);
+    let entries = model.files.listed_rows(&context);
     let mut matched: HashMap<&str, bool> = HashMap::new();
     shortcuts
         .iter()

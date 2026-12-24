@@ -120,15 +120,42 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 插件通过 manifest 的 `contributes` 把能力交给宿主，宿主按声明原生绘制和调用。各字段的完整合同在 `docs/api-design.md` 的 Plugin API：
 
 - `settings`：`fields[]` 声明配置 schema，`settingsPage` 给出插件设置区的标题和说明。插件管理面板按字段画表单，配置值由宿主写入插件自有数据目录下的 `config.json`，后端调用时作为 `runtime.pluginConfig` 交给插件。插件不能自带设置界面
-- `apiTests[]`：后端插件声明可调试的方法，每项使用 `method`、可选 `summary`、`payload` 或 `requestTemplate`。API Playground 会把这些声明和 provider / metadataDefaults 贡献点一起合并到宿主 API 快照中
+- `apiTests[]`：后端插件声明可调试的方法，每项使用 `method`、可选 `summary`、`payload` 或 `requestTemplate`。API Playground 会把这些声明和 `provider.lookup` / `metadataDefaults` 贡献点一起合并到宿主 API 快照中
 - `toolPages[]`：把宿主内置的工具页（文件导入、Eagle 导入、API Playground）放到拓展页上。插件不能自带页面，宿主没有的 `toolPageId` 只画页头和说明
 - `playlistPlayers[]`：登记播放集的播放类型，宿主用自己的解码器播放
-- `libraryKind`、`libraryExtension`：素材类型的判定规则、字段、视图、整理规则和筛选栏快捷方式。`libraryKind.match[]` 决定哪些素材归这个类型，见 API 设计的 Asset API
+- `libraryKind`、`libraryExtension`：素材类型的判定规则、字段、视图、整理模板和筛选栏快捷方式。`libraryKind.match[]` 决定哪些素材归这个类型，见 API 设计的 Asset API
+  - 整理模板写在 `libraryKind.organizeTemplates[]`，每项是 `id`、`label`、`template`，例如 `音乐/{artist}/{year} {album}/{trackNumber} {title}`。占位符写字段 key（界面显示中文名），日期可以写 `{shotAt:year}`、`{shotAt:month}`，`{name}` 是原来的文件名。不用写扩展名。模板只是文字，移动、冲突检查和退回都由宿主做
 - `source`：来源插件的操作、元数据镜像、认证、媒体和条目动作
-- `metadataDefaults`、`provider.lookup`：同步时补默认元数据、手动查询元数据候选
+- `parser`、`metadataDefaults`、`provider.lookup`：读取文件里的元数据、同步时补默认元数据、手动查询元数据候选
+- `provider`（带 `action`）：联网候选源，见下面一节
 - `uiHandler`：响应插件界面调用，`{ "data": { "action": "ui.data" }, "event": { "action": "ui.event" } }`，只声明实际处理的那种。请求和响应格式、候选动作、3 秒时限和大小上限见 API 设计的「插件界面调用」
 
 `permissions` 会真正执行：插件没有声明调用需要的权限时，宿主直接拒绝，不把调用发给插件。哪个方法和字段要哪个权限见 API 设计的「插件权限」。改 `native-dylib` 插件的权限时，`manifest.json`、`plugin.toml` 的 `permissions.effects` 和代码里的声明要一起改。
+
+带 `action` 的 `parser` 和 `metadataDefaults` 会收到文件路径，必须声明 `readRepository`（或范围更大的 `filesystem:read`）。没有声明的，宿主不调用它，插件列表和读取结果里会写明原因。
+
+### 联网候选源
+
+照 `service-provider-musicbrainz` 写：`process` 插件，清单声明 `network` 权限和下面这一段。
+
+```json
+"provider": {
+  "action": "provider.searchCandidates",
+  "label": "MusicBrainz",
+  "libraryKinds": ["audio"],
+  "queryFields": ["title", "artist", "album"],
+  "requiredFields": ["title"],
+  "matchFields": ["durationMs"],
+  "requestsPerSecond": 1
+}
+```
+
+- `queryFields` 是会发到网上的字段，界面上的说明照它生成，所以只写真的要发的。`matchFields` 只在本机打分，不能发出去，目前只接受 `durationMs`
+- 没有 `network` 权限、是 `manifest-only`、字段或次数不合规则的，宿主不注册这个源，原因写进系统日志。没有 `action` 的旧写法照常读取，不算联网源
+- 动作收到 `{ query, match }`，一次调用只发一个请求，交回 `{ status, candidates?, retryAfterSeconds?, message? }`；`status` 是 `found`、`notFound`、`networkError` 或 `throttled`。看不懂的应答返回错误
+- 限流、缓存、重试、取消和存结果都由宿主做，插件不要自己等、不要自己存。宿主等一次调用最多 30 秒，HTTP 超时要短得多
+- 路径、文件名和资源库名不会交给插件，也不要去要。请求头里的联系方式写项目主页，不写个人邮箱
+- HTTP 地址做成只有测试能换的参数，用本机的假服务端测命中、没有结果、限流、断网、应答太大和看不懂的应答
 
 ## 6. 后端插件 ABI
 
@@ -225,6 +252,8 @@ role = "office-convert-helper"
 
 不会做持久解压。
 
+安装前请确认信得过这个插件。权限声明只决定宿主把什么交给插件；插件是独立进程，仍能自己读写磁盘和联网，宿主拦不住。
+
 ## 8. 压缩包直读与临时执行策略
 
 - manifest: 直接从 zip 读取
@@ -295,3 +324,5 @@ role = "office-convert-helper"
 - `cargo-native`
 - `cargo-process`
 - `manifest-only`
+
+还没实现、不该给用户装的插件写 `"release": false`：`yarn build` 不构建它，点名时照样能构建。

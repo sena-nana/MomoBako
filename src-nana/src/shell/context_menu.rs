@@ -1,4 +1,4 @@
-//! 右键菜单的共用视图：文件条目和侧栏文件夹行的右键菜单都从这里建。
+//! 右键菜单的共用视图：文件条目、侧栏文件夹行和「继续」列表行的右键菜单都从这里建。
 //!
 //! 菜单是 NanaUI 的 `AnchoredActionMenu`，钉在指针落点（菜单键和 Shift+F10 时是焦点控件的中心），
 //! 是它自己那个 `OverlayHost` 的直接子节点，放在浮层块里。浮层块放好这一块以后经会话（[`MenuPresence`]）
@@ -45,6 +45,7 @@ use nana_ui_core::{
 use crate::theme_map::tiers::{self, Edge};
 
 use super::admin::AdminMessage;
+use super::continue_list::{ContinueMessage, continue_message};
 use super::files::{BranchSource, FilesMessage};
 use super::input::InputMessage;
 use super::player::PlayerMessage;
@@ -123,6 +124,8 @@ pub(crate) enum MenuAction {
     OpenFolder(String),
     /// 侧栏文件夹的新建、重命名和删除。
     Gap(GapMessage),
+    /// 「继续」列表的标记。
+    Continue(ContinueMessage),
 }
 
 impl MenuAction {
@@ -149,6 +152,7 @@ impl MenuAction {
             }),
             Self::OpenFolder(path) => ShellMessage::Sidebar(SidebarMessage::OpenFolder(path)),
             Self::Gap(message) => ShellMessage::Sidebar(SidebarMessage::Gap(message)),
+            Self::Continue(message) => continue_message(message),
         }
     }
 }
@@ -386,7 +390,7 @@ pub(crate) fn window_resize_messages(
     close_context_menus(model)
 }
 
-/// 收起还开着的文件菜单和文件夹菜单。哪份没开就不发那一条。
+/// 收起还开着的右键菜单。哪份没开就不发那一条。
 fn close_context_menus(model: &ShellViewModel) -> Vec<ShellMessage> {
     let mut messages = Vec::new();
     if model.files.entry_menu.is_some() {
@@ -396,6 +400,9 @@ fn close_context_menus(model: &ShellViewModel) -> Vec<ShellMessage> {
         messages.push(ShellMessage::Sidebar(SidebarMessage::Gap(
             GapMessage::CloseFolderMenu,
         )));
+    }
+    if model.continues.menu.is_some() {
+        messages.push(continue_message(ContinueMessage::CloseMenu));
     }
     messages
 }
@@ -408,7 +415,7 @@ fn logical_window_px(width: f32, height: f32) -> Option<(i32, i32)> {
     Some((width.round() as i32, height.round() as i32))
 }
 
-/// 当前打开的右键菜单锚点。两份都关着时没有。
+/// 当前打开的右键菜单锚点。都关着时没有。
 fn open_menu_key(model: &ShellViewModel) -> Option<String> {
     let file = model
         .files
@@ -420,14 +427,16 @@ fn open_menu_key(model: &ShellViewModel) -> Option<String> {
         .folder_menu
         .as_ref()
         .map(|menu| format!("folder:{}@{:.0},{:.0}", menu.path, menu.x, menu.y));
-    match (file, folder) {
-        (None, None) => None,
-        (file, folder) => Some(format!(
-            "{}|{}",
-            file.unwrap_or_default(),
-            folder.unwrap_or_default()
-        )),
-    }
+    let continues = model
+        .continues
+        .menu
+        .as_ref()
+        .map(|menu| format!("continue:{}@{:.0},{:.0}", menu.asset_id, menu.x, menu.y));
+    let open = [file, folder, continues]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    (!open.is_empty()).then(|| open.join("|"))
 }
 
 /// 已经记下的滚动区，像素偏移变了才算滚过。新出现的滚动区只补进基线，不当成滚动。

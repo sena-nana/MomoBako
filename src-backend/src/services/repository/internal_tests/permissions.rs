@@ -40,9 +40,12 @@ fn a_denied_default_provider_does_not_block_sync() {
     state.ensure_initialized().unwrap();
     let defaults = || metadata_defaults_for_files(&state.root, &[clip()], &BTreeMap::new(), &[]);
 
-    install_parser(&state, &["readMetadata"]);
+    install_parser(&state, &["readRepository", "readMetadata"]);
     assert_eq!(defaults(), Ok(BTreeMap::new()), "缺写权限的插件要被跳过");
-    install_parser(&state, &["readMetadata", "writeCandidates"]);
+    install_parser(
+        &state,
+        &["readRepository", "readMetadata", "writeCandidates"],
+    );
     assert!(
         defaults().is_err(),
         "声明了权限的插件照常调用，它的错误不能吞掉"
@@ -68,10 +71,18 @@ fn a_denied_parser_only_fails_its_own_batch() {
     install_parser(&state, &["writeCandidates"]);
     let denied = format!("{:?}", read_candidates(&state, &request).unwrap());
     assert!(
-        denied.contains("momobako.permission_denied") && denied.contains("filesystem:read"),
+        denied.contains("Permission Parser") && denied.contains("readRepository"),
         "失败里要写明缺哪个权限：{denied}"
     );
     install_parser(&state, &["writeCandidates", "filesystem:read"]);
-    assert!(read_candidates(&state, &request).is_err());
+    let called = format!("{:?}", read_candidates(&state, &request).unwrap());
+    assert!(
+        called.contains("clip.mkv") || called.contains("asset_id"),
+        "调用失败也要按素材报出来：{called}"
+    );
+    assert!(
+        !called.contains("readRepository"),
+        "声明了权限就不能再说缺权限：{called}"
+    );
     let _ = fs::remove_dir_all(root);
 }

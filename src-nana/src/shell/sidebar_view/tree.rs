@@ -281,7 +281,11 @@ fn tree_row(depth: u16, has_children: bool, toggle: Option<AnyView>, card: AnyVi
         .into_iter()
         .map(guide_line)
         .collect::<Vec<_>>();
-    children.push(toggle);
+    children.push(
+        parts::side_controls(Stack::row(0.0).shrink(0.0))
+            .children((toggle,))
+            .into_any(),
+    );
     children.push(card);
     widget(
         Stack::bar(0.0)
@@ -425,7 +429,7 @@ fn smart_row(item: SmartItem, state: Signal<SmartGroup>) -> AnyView {
     });
     let busy = move || state.with(|state| state.busy);
     let (open_id, child_id, edit_id, delete_id) = (id.clone(), id.clone(), id.clone(), id.clone());
-    let actions = widget(
+    let actions = parts::side_controls(
         Stack::row(0.0)
             .gap_step(SpacingRole::IconTools)
             .align(AlignSpec::Center)

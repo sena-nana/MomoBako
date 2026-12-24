@@ -21,7 +21,7 @@ use nana_ui::runtime::view::{
 };
 use nana_ui::runtime::{
     Activate, AlignSpec, IconButton, LengthSpec, ListItem, PointerHoverChanged, RadiusTier,
-    SemanticColorRole, SidebarFrame, Stack, StatusTone,
+    RovingFocusGroup, SemanticColorRole, SidebarFrame, Stack, StatusTone,
 };
 use nana_ui::{ButtonKind, Icon};
 use nana_ui_core::{ControlSize, SpacingRole, SpacingStep, SquareSize, TextWeight};
@@ -60,12 +60,13 @@ use parts::{
     group_title, nav_row, tree_action, tree_action_titled,
 };
 
-/// 五个快捷方式，顺序也是 [`NavView::shortcuts`] 的顺序。
-const SHORTCUTS: [ShortcutId; 5] = [
+/// 六个快捷方式，顺序也是 [`NavView::shortcuts`] 的顺序。
+const SHORTCUTS: [ShortcutId; 6] = [
     ShortcutId::All,
     ShortcutId::Uncategorized,
     ShortcutId::Untagged,
     ShortcutId::Recent,
+    ShortcutId::Continue,
     ShortcutId::Trash,
 ];
 
@@ -122,6 +123,9 @@ fn sidebar_switcher(signals: &SidebarSignals) -> AnyView {
 
 /// 文件管理区：状态、快捷方式、快捷访问、动作、播放集、文件夹和智能文件夹，分组间 `Lg` 档（默认 10px）。
 /// 没有内容的分组藏起来，不占间距。
+///
+/// 整块是一个方向键分组：上下键从快捷方式一直走到智能文件夹，只停在行上。开合三角和行、标题上的
+/// 小按钮各自成组（[`parts::side_controls`]），上下键跳过它们，Tab 照样能到。
 fn sidebar_sections(signals: SidebarSignals) -> AnyView {
     let head = signals.head;
     widget(
@@ -131,6 +135,7 @@ fn sidebar_sections(signals: SidebarSignals) -> AnyView {
                 tiers::padding(layout, &[Edge::Right], SpacingStep::Xxs);
             }),
     )
+    .roving_focus(RovingFocusGroup::vertical())
     .children((
         status_line(signals.status),
         shortcut_group(signals.nav),
@@ -287,7 +292,7 @@ fn state_margin(layout: &mut nana_ui_core::LayoutStyle) {
     tiers::margin(layout, &Edge::Y, SpacingStep::Xxs);
 }
 
-/// 五个快捷方式，无标题。当前项 `--accent-soft` 底、强调色，缺失仓库时整组禁用。
+/// 六个快捷方式，无标题。「继续」没有未完成的条目时不写 0。当前项 `--accent-soft` 底、强调色，缺失仓库时整组禁用。
 fn shortcut_group(nav: Signal<NavView>) -> AnyView {
     let rows = SHORTCUTS
         .into_iter()
@@ -299,7 +304,7 @@ fn shortcut_group(nav: Signal<NavView>) -> AnyView {
                     NavLook {
                         active,
                         disabled: nav.locked,
-                        count: Some(count),
+                        count: Some(count).filter(|count| id != ShortcutId::Continue || *count > 0),
                     }
                 })
             };
@@ -320,13 +325,14 @@ fn shortcut_group(nav: Signal<NavView>) -> AnyView {
         .into_any()
 }
 
-/// 快捷方式图标（lucide）：archive、folder-tree、tag、clock-3、trash-2。
+/// 快捷方式图标（lucide）：archive、folder-tree、tag、clock-3、step-forward、trash-2。
 fn shortcut_icon(id: ShortcutId) -> Icon {
     match id {
         ShortcutId::All => ARCHIVE,
         ShortcutId::Uncategorized => LIST_TREE,
         ShortcutId::Untagged => TAG,
         ShortcutId::Recent => CLOCK_HOUR_3,
+        ShortcutId::Continue => super::player_view::icons::STEP_FORWARD,
         ShortcutId::Trash => TRASH,
     }
 }
@@ -337,6 +343,7 @@ fn shortcut_key(id: ShortcutId) -> &'static str {
         ShortcutId::Uncategorized => "uncategorized",
         ShortcutId::Untagged => "untagged",
         ShortcutId::Recent => "recent",
+        ShortcutId::Continue => "continue",
         ShortcutId::Trash => "trash",
     }
 }
@@ -567,7 +574,7 @@ fn playlist_row(item: PlaylistItem) -> AnyView {
         });
     let play_id = id.clone();
     let remove_id = id.clone();
-    let actions = widget(
+    let actions = parts::side_controls(
         Stack::row(0.0)
             .gap_step(SpacingRole::IconTools)
             .align(AlignSpec::Center),

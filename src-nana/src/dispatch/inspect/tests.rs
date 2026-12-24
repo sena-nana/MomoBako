@@ -100,6 +100,7 @@ fn detail(path: &str) -> AssetDetail {
         revisions: Vec::new(),
         can_undo: false,
         can_redo: false,
+        progress: None,
     }
 }
 

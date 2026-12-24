@@ -222,8 +222,7 @@ fn a_failed_or_stale_hardlink_confirmation_does_not_reload_the_workspace() {
             result: Ok("link-1".into()),
         },
     );
-    assert!(!model.files.mutating);
-    assert!(!model.files.hardlink_busy(), "别的仓库的结果不等重读");
+    assert!(model.files.mutating, "别的仓库的结果不放开这一个仓库的确认");
     assert!(
         model.files.take_effects().is_empty(),
         "别的仓库的结果不重读"

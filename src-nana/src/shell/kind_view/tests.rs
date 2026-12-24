@@ -60,7 +60,7 @@ fn episodes(model: &ShellViewModel) -> Vec<FileRow> {
         if let Some(progress) = progress {
             let progress: i64 = progress;
             row.metadata
-                .insert("listeningProgress".into(), json!(progress));
+                .insert("progressPercent".into(), json!(progress));
         }
         row
     };
@@ -258,6 +258,7 @@ fn selected(open: bool) -> ShellViewModel {
         FilesMessage::ActivateRow(path.clone())
     }));
     let detail = AssetDetail {
+        progress: None,
         asset_kind: row.asset_kind.clone(),
         summary: AssetSummary {
             asset_id: row.asset_id.clone().unwrap_or_default(),

@@ -83,7 +83,7 @@ pub(crate) fn after_update(
     crate::shell::sync_media_session(&window, &app.shell);
 }
 
-/// 进度条填充、侧栏收起展开、指针手势或播放还在走时按 30 帧继续画，并把工作区拖动后的宽度写回壳层。
+/// 进度条填充、侧栏收起展开、指针手势、播放还在走，或者暂停着跳转以后等新画面时按 30 帧继续画，并把工作区拖动后的宽度写回壳层。
 /// 只有计时器在等时不要帧，到点由 `wake` 叫醒（[`next_timer_in_ms`]、[`run_timers`]）。
 ///
 /// 指针手势先读当前文档。填充过渡、悬停和播放推进只同步热信号，不重挂；这一帧里有过归约、标了脏
@@ -144,7 +144,8 @@ pub(crate) fn prepare_motion(
         || tracking
         || overlay_leaving
         || resources_moving
-        || shell.player.clock_running();
+        || shell.player.clock_running()
+        || crate::shell::awaiting_stream_frame(shell);
     window.demand = if busy {
         nana_ui::FrameDemand::Continuous(std::num::NonZeroU32::new(30).expect("30"))
     } else {
@@ -204,6 +205,9 @@ fn drive_prefetch(shell: &mut ShellViewModel, step_ms: u64) {
     shell.files.poll_thumbnail_prefetch(now, &paths);
     // 来源目录的下一页：到点就读，只生成缩略图，不画进列表。
     shell.files.poll_virtual_page_prefetch(now);
+    // 整理的新位置停下输入以后重算预览。
+    let repo_id = shell.workspace.active_repo_id.clone();
+    shell.files.poll_organize_preview(repo_id.as_deref(), now);
 }
 
 /// 记下这次输入按着的修饰键。运行时路由以后文档不保留修饰键，点选条目（切换、范围）和

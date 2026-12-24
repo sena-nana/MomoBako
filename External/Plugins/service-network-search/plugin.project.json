@@ -1,5 +1,6 @@
 {
   "pluginId": "momobako.service.network-search",
+  "release": false,
   "build": {
     "type": "manifest-only",
     "sourceDir": "src",

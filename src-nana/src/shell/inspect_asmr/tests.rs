@@ -125,6 +125,7 @@ pub(super) fn detail(path: &str, metadata: &Meta, version: i64) -> AssetDetail {
         revisions: Vec::new(),
         can_undo: false,
         can_redo: false,
+        progress: None,
     }
 }
 

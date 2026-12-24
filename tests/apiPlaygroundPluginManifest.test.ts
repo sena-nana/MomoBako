@@ -14,7 +14,6 @@ describe("API Playground plugin manifest", () => {
       runtime: string;
       entry: Record<string, unknown>;
       permissions: string[];
-      hooks: Array<{ slot: string; action: string }>;
       contributes: {
         toolPages: Array<{
           toolPageId: string;
@@ -38,9 +37,6 @@ describe("API Playground plugin manifest", () => {
       "network:localhost",
       "external-api:read",
       "external-api:write",
-    ]));
-    expect(manifest.hooks).toEqual(expect.arrayContaining([
-      expect.objectContaining({ slot: "toolPage", action: "tool.apiPlayground.open" }),
     ]));
   });
 });

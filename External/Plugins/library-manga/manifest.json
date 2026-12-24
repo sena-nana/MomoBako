@@ -33,18 +33,6 @@
     "momobako.parser.archive",
     "momobako.parser.image"
   ],
-  "hooks": [
-    {
-      "slot": "progress",
-      "action": "library.manga.trackReadProgress",
-      "label": "记录阅读进度"
-    },
-    {
-      "slot": "batchOrganize",
-      "action": "library.manga.suggestVolumeLayout",
-      "label": "生成漫画整理候选"
-    }
-  ],
   "contributes": {
     "libraryKind": {
       "id": "manga",
@@ -72,7 +60,7 @@
         "author",
         "publisher",
         "series",
-        "readStatus"
+        "progressStatus"
       ],
       "sortFields": [
         "series",
@@ -81,11 +69,66 @@
         "releaseDate"
       ],
       "views": [
-        "series",
-        "volumes",
-        "chapters",
-        "continueReading",
-        "missingMetadata"
+        {
+          "id": "series",
+          "label": "系列",
+          "groupBy": [
+            "series"
+          ],
+          "subtitle": [
+            "author"
+          ],
+          "itemSort": [
+            "volumeNumber",
+            "chapterNumber"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "authors",
+          "label": "作者",
+          "groupBy": [
+            "author"
+          ],
+          "subtitle": [
+            "publisher"
+          ],
+          "itemSort": [
+            "series",
+            "volumeNumber"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "series"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
+      ],
+      "organizeTemplates": [
+        {
+          "id": "seriesChapter",
+          "label": "漫画：系列 / 章节",
+          "template": "漫画/{series}/{chapterNumber} {chapterTitle}"
+        },
+        {
+          "id": "authorSeriesVolume",
+          "label": "漫画：作者 / 系列 / 卷",
+          "template": "漫画/{author}/{series}/{volumeNumber} {title}"
+        }
       ],
       "preview": [
         "momobako.preview.office"

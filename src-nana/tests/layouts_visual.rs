@@ -127,7 +127,7 @@ fn entry(index: usize) -> Value {
     let group = album.then(|| {
         json!({ "key": format!("album-{}", index / 28), "label": "专辑",
             "title": format!("素材 专辑 {}", index / 28), "subtitle": "林屿",
-            "count": 4, "position": index / 7 % 4 + 1 })
+            "count": 4, "position": index / 7 % 4 + 1 , "missing": []})
     });
     let name = format!("素材 {index:02}.{extension}");
     json!({

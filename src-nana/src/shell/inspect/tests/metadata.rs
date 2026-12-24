@@ -18,14 +18,14 @@ fn metadata_draft_tracks_edits_and_refuses_invalid_saves() {
     ));
     assert_eq!(state.draft.comment, "from-note");
     assert_eq!(state.draft.tags, ["kept"]);
-    state.reduce(true, Some("repo"), InspectMessage::SetComment("hi".into()));
-    state.reduce(true, Some("repo"), InspectMessage::SetRating(4));
-    state.reduce(true, Some("repo"), InspectMessage::SetRating(4));
+    state.reduce(Some("repo"), InspectMessage::SetComment("hi".into()));
+    state.reduce(Some("repo"), InspectMessage::SetRating(4));
+    state.reduce(Some("repo"), InspectMessage::SetRating(4));
     assert_eq!(state.draft.rating, 0);
-    state.reduce(true, Some("repo"), InspectMessage::SetRating(4));
-    state.reduce(true, Some("repo"), InspectMessage::AddTag("  ".into()));
-    state.reduce(true, Some("repo"), InspectMessage::AddTag("a".into()));
-    state.reduce(true, Some("repo"), InspectMessage::AddTag("a".into()));
+    state.reduce(Some("repo"), InspectMessage::SetRating(4));
+    state.reduce(Some("repo"), InspectMessage::AddTag("  ".into()));
+    state.reduce(Some("repo"), InspectMessage::AddTag("a".into()));
+    state.reduce(Some("repo"), InspectMessage::AddTag("a".into()));
     assert!(state.dirty());
     state.take_effects();
     // 补丁不收空键和编辑器自己的四个输入，别的键按原样写，写完立刻保存（编辑器还没存的改动一起写）。
@@ -38,7 +38,7 @@ fn metadata_draft_tracks_edits_and_refuses_invalid_saves() {
     state
         .apply_metadata_patch("asset", patch.into_iter().collect())
         .expect("补丁写进当前素材");
-    state.reduce(true, Some("repo"), InspectMessage::SaveMetadata);
+    state.reduce(Some("repo"), InspectMessage::SaveMetadata);
     let InspectEffect::SaveMetadata {
         repo_id,
         asset_id,
@@ -69,7 +69,6 @@ fn metadata_draft_tracks_edits_and_refuses_invalid_saves() {
     );
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::MetadataSaved(Err("磁盘错误".into())),
     );
@@ -96,11 +95,7 @@ fn saving_leaves_untouched_fields_alone() {
         ],
     ));
     state.take_effects();
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::SetComment("夜里听".into()),
-    );
+    state.reduce(Some("repo"), InspectMessage::SetComment("夜里听".into()));
     let patch = [
         ("circle", json!("新社团")),
         ("price", json!(1320)),
@@ -160,8 +155,8 @@ fn legacy_tag_groups_show_their_tags_and_survive_unrelated_saves() {
     ));
     state.take_effects();
     assert_eq!(state.draft.tags, ["主角", "配角", "场景", "单独", "空"]);
-    state.reduce(true, Some("repo"), InspectMessage::SetRating(3));
-    state.reduce(true, Some("repo"), InspectMessage::SaveMetadata);
+    state.reduce(Some("repo"), InspectMessage::SetRating(3));
+    state.reduce(Some("repo"), InspectMessage::SaveMetadata);
     let InspectEffect::SaveMetadata { metadata, .. } = state.take_effects().pop().unwrap() else {
         panic!("没有保存请求");
     };
@@ -182,13 +177,12 @@ fn legacy_tag_groups_show_their_tags_and_survive_unrelated_saves() {
         ],
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::MetadataSaved(Ok(("success".into(), saved))),
     );
-    state.reduce(true, Some("repo"), InspectMessage::RemoveTag("主角".into()));
-    state.reduce(true, Some("repo"), InspectMessage::AddTag("新".into()));
-    state.reduce(true, Some("repo"), InspectMessage::SaveMetadata);
+    state.reduce(Some("repo"), InspectMessage::RemoveTag("主角".into()));
+    state.reduce(Some("repo"), InspectMessage::AddTag("新".into()));
+    state.reduce(Some("repo"), InspectMessage::SaveMetadata);
     let InspectEffect::SaveMetadata { metadata, .. } = state.take_effects().pop().unwrap() else {
         panic!("没有保存请求");
     };
@@ -269,12 +263,8 @@ fn a_patch_made_while_saving_survives_the_result_and_saves_next() {
     let mut state = InspectState::default();
     state.note_detail(&asset("voice/a.mp3", "mp3", 1, false, Vec::new()));
     state.take_effects();
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::SetComment("先存".into()),
-    );
-    state.reduce(true, Some("repo"), InspectMessage::SaveMetadata);
+    state.reduce(Some("repo"), InspectMessage::SetComment("先存".into()));
+    state.reduce(Some("repo"), InspectMessage::SaveMetadata);
     state.take_effects();
     state
         .apply_metadata_patch(
@@ -293,7 +283,6 @@ fn a_patch_made_while_saving_survives_the_result_and_saves_next() {
         vec![meta("comment", json!("先存"))],
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::MetadataSaved(Ok(("success".into(), saved))),
     );
@@ -409,11 +398,7 @@ fn leaving_the_preview_flushes_the_pending_autosave() {
     let mut state = InspectState::default();
     state.note_detail(&asset("pics/a.png", "png", 1, false, Vec::new()));
     state.take_effects();
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::SetComment("刚打的字".into()),
-    );
+    state.reduce(Some("repo"), InspectMessage::SetComment("刚打的字".into()));
     assert!(state.timer_due_in().is_some());
     state.clear();
     assert!(
@@ -426,12 +411,8 @@ fn leaving_the_preview_flushes_the_pending_autosave() {
 fn conflict_keeps_the_draft_until_the_server_version_is_adopted() {
     let mut state = InspectState::default();
     state.note_detail(&asset("pics/a.png", "png", 3, false, Vec::new()));
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::SetComment("local".into()),
-    );
-    state.reduce(true, Some("repo"), InspectMessage::SaveMetadata);
+    state.reduce(Some("repo"), InspectMessage::SetComment("local".into()));
+    state.reduce(Some("repo"), InspectMessage::SaveMetadata);
     state.take_effects();
     let server = asset(
         "pics/a.png",
@@ -441,14 +422,13 @@ fn conflict_keeps_the_draft_until_the_server_version_is_adopted() {
         vec![meta("comment", json!("server"))],
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::MetadataSaved(Ok(("conflict".into(), server))),
     );
     assert_eq!(state.draft.comment, "local");
     assert_eq!(state.expected_version, 3);
     assert_eq!(state.conflict, "版本冲突，未写入");
-    state.reduce(true, Some("repo"), InspectMessage::AdoptConflict);
+    state.reduce(Some("repo"), InspectMessage::AdoptConflict);
     assert_eq!(state.draft.comment, "server");
     assert_eq!(state.expected_version, 9);
     assert!(!state.dirty());
@@ -461,11 +441,10 @@ fn successful_save_on_the_same_path_does_not_restart_preview() {
     state.note_detail(&asset("pics/a.png", "png", 3, false, Vec::new()));
     state.take_effects();
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::SetLink("https://example.test".into()),
     );
-    state.reduce(true, Some("repo"), InspectMessage::SaveMetadata);
+    state.reduce(Some("repo"), InspectMessage::SaveMetadata);
     state.take_effects();
     let saved = asset(
         "pics/a.png",
@@ -475,7 +454,6 @@ fn successful_save_on_the_same_path_does_not_restart_preview() {
         vec![meta("link", json!("https://example.test"))],
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::MetadataSaved(Ok(("success".into(), saved))),
     );
@@ -490,23 +468,22 @@ fn virtual_clean_and_unrecognized_metadata_results_do_not_save() {
     let mut virtual_asset = InspectState::default();
     virtual_asset.note_detail(&asset("pics/a.png", "png", 1, true, Vec::new()));
     virtual_asset.take_effects();
-    virtual_asset.reduce(true, Some("repo"), InspectMessage::SetComment("x".into()));
-    virtual_asset.reduce(true, Some("repo"), InspectMessage::SaveMetadata);
+    virtual_asset.reduce(Some("repo"), InspectMessage::SetComment("x".into()));
+    virtual_asset.reduce(Some("repo"), InspectMessage::SaveMetadata);
     assert!(virtual_asset.effects.is_empty());
     assert!(!virtual_asset.saving);
 
     let mut clean = InspectState::default();
     clean.note_detail(&asset("pics/a.png", "png", 1, false, Vec::new()));
     clean.take_effects();
-    clean.reduce(true, Some("repo"), InspectMessage::SaveMetadata);
+    clean.reduce(Some("repo"), InspectMessage::SaveMetadata);
     assert!(clean.effects.is_empty());
     assert!(!clean.saving);
 
-    clean.reduce(true, Some("repo"), InspectMessage::SetComment("x".into()));
-    clean.reduce(true, Some("repo"), InspectMessage::SaveMetadata);
+    clean.reduce(Some("repo"), InspectMessage::SetComment("x".into()));
+    clean.reduce(Some("repo"), InspectMessage::SaveMetadata);
     clean.take_effects();
     clean.reduce(
-        true,
         Some("repo"),
         InspectMessage::MetadataSaved(Ok((
             "weird".into(),
@@ -522,14 +499,10 @@ fn metadata_autosave_waits_260ms_and_flushes_before_the_next_file() {
     let mut state = InspectState::default();
     state.note_detail(&asset("pics/a.png", "png", 1, false, Vec::new()));
     state.take_effects();
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::SetComment("note".into()),
-    );
+    state.reduce(Some("repo"), InspectMessage::SetComment("note".into()));
     assert!(state.effects.is_empty());
-    assert!(!state.poll_own(259, true, Some("repo")));
-    assert!(state.poll_own(1, true, Some("repo")));
+    assert!(!state.poll_own(259, Some("repo")));
+    assert!(state.poll_own(1, Some("repo")));
     assert!(matches!(
         state.take_effects().as_slice(),
         [InspectEffect::SaveMetadata { .. }]
@@ -538,11 +511,7 @@ fn metadata_autosave_waits_260ms_and_flushes_before_the_next_file() {
     let mut next = InspectState::default();
     next.note_detail(&asset("pics/b.png", "png", 1, false, Vec::new()));
     next.take_effects();
-    next.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::SetComment("later".into()),
-    );
+    next.reduce(Some("repo"), InspectMessage::SetComment("later".into()));
     next.begin_selection("pics/c.png");
     assert!(matches!(
         next.take_effects().as_slice(),
@@ -565,7 +534,7 @@ fn undo_steps_back_once_and_adopts_the_result() {
         (detail.can_undo, detail.can_redo) = (undo, redo);
         detail
     };
-    let mut send = |state: &mut InspectState, message| state.reduce(true, Some("repo"), message);
+    let send = |state: &mut InspectState, message| state.reduce(Some("repo"), message);
     state.note_detail(&version(3, "改后", true, false));
     state.repo_id = Some("repo".into());
     assert!(state.can_undo() && !state.can_redo());
@@ -654,11 +623,7 @@ fn history_rows_name_the_fields_and_restore_one_revision() {
 
     let mut restore = |id: &str| {
         state.take_effects();
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::RestoreRevision(id.into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::RestoreRevision(id.into()));
         state
             .take_effects()
             .into_iter()

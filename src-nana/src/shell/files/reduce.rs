@@ -4,8 +4,11 @@
 //! 壳层入口先处理要读整个 ViewModel 的消息（外部拖放、导出的保存位置、标签菜单和新标签），再按当前
 //! 仓库和面板算出 `FileContext` 交给文件状态；单击、双击和右键以后右侧详情跟去的文件也在这里换。
 
+use super::super::files_view;
 use super::super::input;
 use super::super::inspect::InspectMessage;
+use super::super::library_views::{LibraryViewMessage, ViewBody};
+use super::super::player::yield_files;
 use super::super::sidebar::{GapMessage, SidebarMessage};
 use super::super::workspace::{WorkspaceEffect, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
@@ -34,6 +37,9 @@ impl FilesState {
             FilesMessage::SetSort(sort) => {
                 self.set_sort(ctx, sort);
             }
+            FilesMessage::RetryLibraryView => {
+                eprintln!("Nana 没有打开库类型视图，不用重读");
+            }
             FilesMessage::ActivateRow(path) => {
                 self.activate_row(ctx, &path, SelectionMode::Replace);
             }
@@ -47,7 +53,7 @@ impl FilesState {
             // 要按列表排法找目标行，在 `reduce` 里算。
             FilesMessage::MoveSelection(_) => {}
             // 结果要连带重读检视和摘要，在 `reduce` 里处理。
-            FilesMessage::Batch(_) | FilesMessage::RenameBatch(_) => {}
+            FilesMessage::Batch(_) | FilesMessage::RenameBatch(_) | FilesMessage::Organize(_) => {}
             FilesMessage::OpenRow(path) => self.open_row_message(ctx, &path),
             FilesMessage::OpenEntryMenu { path, x, y } => self.open_entry_menu(ctx, &path, x, y),
             FilesMessage::CloseEntryMenu => self.close_entry_menu(),
@@ -128,6 +134,7 @@ impl FilesState {
             FilesMessage::MutationSnapshot {
                 result,
                 created_name,
+                ..
             } => match result {
                 Ok(snapshot) => self.apply_mutation_snapshot(ctx, snapshot, created_name),
                 Err(error) => self.note_mutation_failed(error),
@@ -137,6 +144,7 @@ impl FilesState {
                 reload,
                 hardlinks,
                 folder_tree,
+                ..
             } => {
                 // 先记树，再改选和重读。重读会换掉在途目录，不能拿它来判断这份协议结果过不过期。
                 if result.is_ok() {
@@ -202,6 +210,7 @@ impl FilesState {
             .rows
             .iter_mut()
             .chain(self.virtual_rows.iter_mut())
+            .chain(self.category_rows.iter_mut())
             .filter(|row| row.asset_id.as_deref() == Some(asset_id))
         {
             row.metadata = detail
@@ -243,11 +252,102 @@ pub(in crate::shell) fn note_saved(model: &mut ShellViewModel, message: &Inspect
     }
 }
 
+/// 看着库类型视图时，排序、方向键和「回到当前文件夹」由视图接走。没接走时为 `None`。
+fn by_library_view(
+    model: &mut ShellViewModel,
+    message: &FilesMessage,
+) -> Option<Option<ShellMessage>> {
+    let taken = match message {
+        FilesMessage::SetSort(sort) => {
+            return model.library_views.set_sort(sort.clone()).then_some(None);
+        }
+        FilesMessage::RetryLibraryView => LibraryViewMessage::Retry,
+        FilesMessage::OpenPath(path)
+            if model.library_views.opened().is_some() && *path == model.files.current_path =>
+        {
+            LibraryViewMessage::CloseGroup
+        }
+        FilesMessage::MoveSelection(step)
+            if matches!(model.library_views.body(), Some(ViewBody::Groups(_))) =>
+        {
+            let Some(group_id) = files_view::next_group(model, step.direction) else {
+                return Some(None);
+            };
+            model.files.reveal_seq += 1;
+            LibraryViewMessage::SelectGroup(group_id)
+        }
+        _ => return None,
+    };
+    Some(Some(ShellMessage::LibraryView(taken)))
+}
+
+/// 变更失败的原因。
+fn change_error(message: FilesMessage) -> Option<String> {
+    match message {
+        FilesMessage::MutationSnapshot { result, .. } => result.err(),
+        FilesMessage::ProtocolFinished { result, .. } => result.err(),
+        _ => None,
+    }
+}
+
+/// 切走又切回来以后才有结果的变更：不改选也不换目录，解锁后重读正在看的目录、文件夹树和摘要。
+fn finish_left_change(model: &mut ShellViewModel, repo_id: &str, error: Option<String>) {
+    let ctx = FileContext::from_model(model);
+    let files = &mut model.files;
+    files.mutating = false;
+    if let Some(error) = error {
+        eprintln!("Nana 切走资源库以前的文件变更失败：{error}");
+        files.note_error(error);
+        return;
+    }
+    if ctx.is_virtual() {
+        files.note_rows_stale();
+    } else {
+        let path = files.current_path.clone();
+        files.request_browse(&ctx, &path);
+    }
+    model.sidebar.reload_folder_tree(repo_id);
+    queue_snapshot_after_file_change(model, false);
+}
+
+/// 单项变更、协议任务和 Eagle 导入的结果：是哪个资源库的，成没成。别的消息是 `None`。
+fn finished_change(message: &FilesMessage) -> Option<(&str, bool)> {
+    match message {
+        FilesMessage::MutationSnapshot {
+            repo_id, result, ..
+        } => Some((repo_id, result.is_ok())),
+        FilesMessage::ProtocolFinished {
+            repo_id, result, ..
+        } => Some((repo_id, result.is_ok())),
+        FilesMessage::EagleImportSettled { repo_id, result } => Some((repo_id, result.is_ok())),
+        _ => None,
+    }
+}
+
 /// 文件消息的归约。要别的领域接着做的事（标签、文件夹对话框、拖放）交回一条壳层消息，由调用方再派一次。
 pub(in crate::shell) fn reduce(
     model: &mut ShellViewModel,
     message: FilesMessage,
 ) -> Option<ShellMessage> {
+    if let Some((repo_id, succeeded)) = finished_change(&message) {
+        let repo_id = repo_id.to_string();
+        yield_files::settled(model, &repo_id, succeeded, None);
+        let left = model.files.end_left_running(&repo_id);
+        if model.workspace.active_repo_id.as_deref() != Some(repo_id.as_str()) {
+            eprintln!("Nana 文件变更的结果回来时已经换了资源库，不采用：{repo_id}");
+            // 工具页的「正在导入」不分资源库，照样收尾。
+            if let FilesMessage::EagleImportSettled { result, .. } = message {
+                super::super::admin::note_eagle_import_settled(model, result.is_ok());
+                model.admin.eagle_import = result.ok();
+            }
+            return None;
+        }
+        // Eagle 导入的结果是单独的卡片，和选择、目录无关，照常处理。
+        if left && !matches!(message, FilesMessage::EagleImportSettled { .. }) {
+            finish_left_change(model, &repo_id, change_error(message));
+            return None;
+        }
+    }
     if let FilesMessage::HardlinkConfirmed { repo_id, result } = message {
         super::hardlink::finish_confirm(model, &repo_id, result);
         return None;
@@ -256,11 +356,18 @@ pub(in crate::shell) fn reduce(
         super::batch::reduce(model, message);
         return None;
     }
+    if let Some(taken) = by_library_view(model, &message) {
+        return taken;
+    }
     if let FilesMessage::RenameBatch(message) = message {
         super::rename_batch::reduce(model, message);
         return None;
     }
-    if let FilesMessage::EagleImportSettled { result } = message {
+    if let FilesMessage::Organize(message) = message {
+        super::organize::reduce(model, message);
+        return None;
+    }
+    if let FilesMessage::EagleImportSettled { result, .. } = message {
         super::super::admin::note_eagle_import_settled(model, result.is_ok());
         model.admin.eagle_import = result.as_ref().ok().cloned();
         let reload = result.is_ok();
@@ -424,7 +531,7 @@ pub(in crate::shell) fn reduce(
     if let Some(path) = preview_path {
         let file = model
             .files
-            .visible_rows(&context)
+            .listed_rows(&context)
             .into_iter()
             .find(|row| row.path == path && row.kind != "directory");
         if let Some(row) = file {

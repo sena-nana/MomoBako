@@ -329,7 +329,9 @@ impl ShellViewModel {
     /// 换仓库还在走时侧栏先清空，读完摘要（同步以后）再绑定新仓库；缺失、空库和启动以后的直接绑定。
     fn reset_repository_content(&mut self) {
         self.files.reset_for_repository();
+        super::admin::forget_file_import(self);
         self.library.clear();
+        self.continues.clear();
         self.inspect.clear();
         self.inspect.reset_search();
         self.admin.cache = None;
@@ -370,6 +372,7 @@ impl ShellViewModel {
         self.sidebar.refresh_after_structure(repo_id, panel);
         self.admin.queue_actions(Some(repo_id.to_string()));
         self.files.check_hardlinks(repo_id);
+        self.files.check_organize_plans(repo_id);
     }
 
     /// 同仓库刷新读完摘要：非静默地重读当前目录（任务弹层是「读取目录」）。智能文件夹视图没有目录可读、

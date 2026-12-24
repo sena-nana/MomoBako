@@ -33,23 +33,6 @@
     "momobako.parser.audio",
     "momobako.service.provider.musicbrainz"
   ],
-  "hooks": [
-    {
-      "slot": "playlist",
-      "action": "library.audio.enqueueSelection",
-      "label": "加入播放列表"
-    },
-    {
-      "slot": "progress",
-      "action": "library.audio.trackListeningProgress",
-      "label": "记录收听进度"
-    },
-    {
-      "slot": "batchOrganize",
-      "action": "library.audio.suggestAlbumLayout",
-      "label": "生成专辑整理候选"
-    }
-  ],
   "contributes": {
     "ui": {
       "version": 1,
@@ -98,11 +81,73 @@
         "bitrate"
       ],
       "views": [
-        "files",
-        "albums",
-        "artists",
-        "recent",
-        "missingMetadata"
+        {
+          "id": "albums",
+          "label": "专辑",
+          "groupBy": [
+            "album",
+            "albumArtist"
+          ],
+          "subtitle": [
+            "artist",
+            "year"
+          ],
+          "sort": {
+            "field": "year",
+            "direction": "desc"
+          },
+          "itemSort": [
+            "discNumber",
+            "trackNumber"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "artists",
+          "label": "艺术家",
+          "groupBy": [
+            "artist"
+          ],
+          "subtitle": [
+            "genre"
+          ],
+          "itemSort": [
+            "album",
+            "discNumber",
+            "trackNumber"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "album"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
+      ],
+      "organizeTemplates": [
+        {
+          "id": "artistAlbum",
+          "label": "音乐：艺术家 / 专辑",
+          "template": "音乐/{artist}/{year} {album}/{trackNumber} {title}"
+        },
+        {
+          "id": "albumArtistDisc",
+          "label": "音乐：专辑艺术家 / 专辑 / 碟",
+          "template": "音乐/{albumArtist}/{year} {album}/{discNumber}-{trackNumber} {title}"
+        }
       ],
       "preview": [
         "momobako.player.audio"

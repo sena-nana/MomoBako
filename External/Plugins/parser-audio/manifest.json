@@ -30,13 +30,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "parser.audio.writeMetadataCandidates",
-      "label": "写入音频解析候选"
-    }
-  ],
   "contributes": {
     "parser": {
       "action": "metadata.candidates.batch",

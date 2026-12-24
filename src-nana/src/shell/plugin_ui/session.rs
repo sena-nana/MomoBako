@@ -22,7 +22,7 @@ use crate::backend::services::repository::{
     PluginUiEvent,
 };
 use crate::shell::files::{FileContext, FileRow, FilesMessage};
-use crate::shell::listening_progress::PROGRESS_KEYS;
+use crate::shell::playback_progress::PROGRESS_KEYS;
 use crate::shell::view_part_primary::RouteKey;
 use crate::shell::{InspectMessage, ShellMessage, ShellViewModel, admin, kind_view};
 

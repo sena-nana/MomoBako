@@ -32,7 +32,7 @@ export_mutsuki_momobako_plugin!(
     "0.1.0",
     protocols = ["metadata.defaults.batch"],
     requires = ["momobako.netease.source"],
-    permissions = ["readMetadata", "writeCandidates"],
+    permissions = ["readRepository", "readMetadata", "writeCandidates"],
     handle_call
 );
 

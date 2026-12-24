@@ -92,6 +92,26 @@ pub(super) fn set_test_backend_stat_entry_hook(hook: Option<TestBackendStatEntry
         .expect("test backend stat entry hook lock should succeed") = hook;
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_PAGE_LIMIT: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// 模拟磁盘满：这个线程以后打开的资源库数据库最多只能有这么多页，再写就报 `DiskFull`。
+#[cfg(test)]
+pub(super) fn set_test_page_limit(limit: Option<i64>) {
+    TEST_PAGE_LIMIT.set(limit);
+}
+
+#[cfg(test)]
+pub(super) fn apply_test_page_limit(connection: &Connection) -> Result<(), rusqlite::Error> {
+    match TEST_PAGE_LIMIT.get() {
+        // 上限小于现有页数时，SQLite 会取现有页数。
+        Some(limit) => connection.execute_batch(&format!("PRAGMA max_page_count = {limit};")),
+        None => Ok(()),
+    }
+}
+
 /// 串行化改进程级测试状态的用例：上面三个 hook 和 `MOMOBKO_TEST_EXPECTED_REPO_ID` 环境变量。
 /// 全 crate 共用这一把锁，测试模块各起一把就拦不住并行测试互相覆盖 hook。
 #[cfg(test)]
@@ -243,7 +263,7 @@ pub(crate) fn create_local_repository_record_for_external_tests(
     .expect("metadata should be written");
     let connection =
         Connection::open(metadata_dir.join(REPO_DB_FILE_NAME)).expect("repository db should open");
-    migrate_repository_schema(&connection).expect("repository schema should initialize");
+    ensure_repository_schema_current(&connection).expect("repository schema should initialize");
     seed_repository_data(
         &connection,
         &RepositorySeed {
@@ -553,4 +573,31 @@ fn path_from_repo(state: &RepositoryState, repo_id: &str) -> String {
 #[cfg(test)]
 pub(crate) fn test_asset_id(repo_id: &str, path: &str) -> String {
     asset_id_for_path(repo_id, path)
+}
+
+/// 整理计划里模拟断电的位置，和还要经过几次才断。
+#[cfg(test)]
+type OrganizeCrash = Option<(&'static str, usize)>;
+
+#[cfg(test)]
+thread_local! {
+    static ORGANIZE_CRASH: std::cell::Cell<OrganizeCrash> = const { std::cell::Cell::new(None) };
+}
+
+/// 让整理在第 `after + 1` 次走到 `point` 时 panic，相当于进程当场没了。
+#[cfg(test)]
+pub(crate) fn set_organize_crash(crash: OrganizeCrash) {
+    ORGANIZE_CRASH.with(|cell| cell.set(crash));
+}
+
+#[cfg(test)]
+pub(super) fn organize_crash_point(point: &str) {
+    ORGANIZE_CRASH.with(|cell| match cell.get() {
+        Some((wanted, 0)) if wanted == point => {
+            cell.set(None);
+            panic!("模拟整理中断：{point}");
+        }
+        Some((wanted, left)) if wanted == point => cell.set(Some((wanted, left - 1))),
+        _ => {}
+    });
 }

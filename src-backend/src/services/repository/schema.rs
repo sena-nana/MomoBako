@@ -7,10 +7,9 @@ pub(super) const REPO_TRASH_DIR: &str = "trash";
 pub(super) const REPO_TRASH_MANIFEST_FILE_NAME: &str = "trash.json";
 pub(super) const REPO_METADATA_FILE_NAME: &str = "repository.json";
 pub(super) const REPO_DB_FILE_NAME: &str = "metadata.db";
-pub(super) const REPO_SCHEMA_VERSION: i64 = 4;
+pub(super) const REPO_SCHEMA_VERSION: i64 = 5;
 pub(super) const THUMBNAIL_SIZE: u32 = 256;
 pub(super) const MAX_REMOTE_THUMBNAIL_BYTES: u64 = 10 * 1024 * 1024;
-pub(super) const PLUGIN_HOOK_EXECUTIONS_FILE_NAME: &str = "plugin-hook-executions.jsonl";
 
 pub(super) const REGISTRY_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS repositories (
@@ -396,6 +395,45 @@ CREATE TABLE IF NOT EXISTS metadata (
 );
 
 CREATE INDEX IF NOT EXISTS idx_metadata_key ON metadata(key);
+
+-- 播放和阅读进度：不进修改历史，也不增加素材版本。
+CREATE TABLE IF NOT EXISTS asset_progress (
+  asset_id TEXT PRIMARY KEY,
+  repo_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  percent REAL NOT NULL,
+  position_ms INTEGER,
+  duration_ms INTEGER,
+  position_label TEXT,
+  last_opened_at TEXT NOT NULL,
+  FOREIGN KEY(asset_id) REFERENCES assets(asset_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_progress_repo_opened
+ON asset_progress(repo_id, status, last_opened_at DESC);
+
+-- 整理计划：先存好每个文件从哪到哪，执行时逐项改状态，中断后据此继续或退回。
+CREATE TABLE IF NOT EXISTS organize_plans (
+  plan_id TEXT PRIMARY KEY,
+  repo_id TEXT NOT NULL,
+  template TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY(repo_id) REFERENCES repositories(repo_id)
+);
+
+CREATE TABLE IF NOT EXISTS organize_steps (
+  plan_id TEXT NOT NULL,
+  step_index INTEGER NOT NULL,
+  asset_id TEXT NOT NULL,
+  from_path TEXT NOT NULL,
+  to_path TEXT NOT NULL,
+  status TEXT NOT NULL,
+  error TEXT,
+  PRIMARY KEY(plan_id, step_index),
+  FOREIGN KEY(plan_id) REFERENCES organize_plans(plan_id) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS tags (
   asset_id TEXT NOT NULL,

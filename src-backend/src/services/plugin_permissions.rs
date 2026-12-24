@@ -21,11 +21,12 @@ use crate::services::plugin_error::{PluginCallError, PERMISSION_DENIED};
 use crate::services::repository::PluginManifest;
 
 /// 一项要求：声明其中任意一个权限就满足。
-type AnyOf = &'static [&'static str];
+pub(crate) type AnyOf = &'static [&'static str];
 
 const FILE_READ: AnyOf = &["filesystem:read"];
 const FILE_WRITE: AnyOf = &["filesystem:write"];
-const REPOSITORY_READ: AnyOf = &["filesystem:read", "readRepository"];
+/// 解析器拿到素材文件路径要的权限，宿主挑解析器时也用这一条。
+pub(crate) const REPOSITORY_READ: AnyOf = &["filesystem:read", "readRepository"];
 const ARCHIVE_READ: AnyOf = &["filesystem:read", "readRepository", "readArchive"];
 const NETWORK: AnyOf = &["network"];
 const CREDENTIAL_READ: AnyOf = &["credential:read"];

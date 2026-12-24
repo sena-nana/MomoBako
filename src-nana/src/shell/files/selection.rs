@@ -63,7 +63,7 @@ impl FilesState {
             eprintln!("Nana 文件变更进行中，不能选择条目");
             return None;
         }
-        if !self.visible_rows(ctx).iter().any(|row| row.path == path) {
+        if !self.listed_rows(ctx).iter().any(|row| row.path == path) {
             eprintln!("Nana 找不到要点选的文件：{path}");
             return None;
         }
@@ -71,7 +71,7 @@ impl FilesState {
         self.select_visible(ctx, path, mode);
         let primary = self.primary.clone()?;
         let row = self
-            .visible_rows(ctx)
+            .listed_rows(ctx)
             .into_iter()
             .find(|row| row.path == primary)?;
         let directory = row.kind == "directory";
@@ -79,7 +79,7 @@ impl FilesState {
             return None;
         }
         if !directory {
-            if let (Some(repo_id), Some(asset_id)) = (ctx.repo_id.clone(), row.asset_id) {
+            if let (Some(repo_id), Some(asset_id)) = (ctx.repo_id.clone(), row.asset_id.clone()) {
                 self.effects
                     .push(FilesEffect::LoadAsset { repo_id, asset_id });
             }
@@ -93,7 +93,7 @@ impl FilesState {
     pub(in crate::shell) fn open_row_message(&mut self, ctx: &FileContext, path: &str) {
         let trash_file = ctx.trash
             && self
-                .visible_rows(ctx)
+                .listed_rows(ctx)
                 .iter()
                 .any(|row| row.path == path && row.kind != "directory");
         if trash_file {
@@ -115,7 +115,7 @@ impl FilesState {
             return false;
         }
         let Some(row) = self
-            .visible_rows(ctx)
+            .listed_rows(ctx)
             .into_iter()
             .find(|row| row.path == path)
         else {
@@ -123,7 +123,8 @@ impl FilesState {
             return false;
         };
         if row.kind == "directory" && !ctx.is_virtual() {
-            return self.request_browse(ctx, &row.path);
+            let path = row.path.clone();
+            return self.request_browse(ctx, &path);
         }
         let kind = row.kind.clone();
         let asset_id = row.asset_id.clone();
@@ -146,7 +147,7 @@ impl FilesState {
         x: f32,
         y: f32,
     ) {
-        if self.visible_rows(ctx).iter().all(|row| row.path != path) {
+        if self.listed_rows(ctx).iter().all(|row| row.path != path) {
             eprintln!("Nana 找不到要打开菜单的文件：{path}");
             return;
         }
@@ -178,6 +179,7 @@ impl FilesState {
             .rows
             .iter()
             .chain(self.virtual_rows.iter())
+            .chain(self.category_rows.iter())
             .any(|row| row.path == path && row.kind != "directory");
         if !file {
             return;
@@ -311,15 +313,14 @@ impl FilesState {
         path: &str,
         mode: SelectionMode,
     ) {
-        let rows = self.visible_rows(ctx);
-        if !rows.iter().any(|row| row.path == path) {
+        if !self.listed_rows(ctx).iter().any(|row| row.path == path) {
             return;
         }
         let previous_primary = self.primary.clone();
         match mode {
             SelectionMode::Replace => self.replace_selection(path),
             SelectionMode::Toggle => {
-                let members = self.group_paths(&rows, path);
+                let members = self.group_paths(ctx, path);
                 self.toggle_selection(path);
                 if !self.selected.iter().any(|item| item == path) {
                     // 折起来的组整组取消。

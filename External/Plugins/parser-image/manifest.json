@@ -7,33 +7,31 @@
   "version": "0.1.0",
   "kind": "parser",
   "category": "parser",
-  "description": "声明图片 EXIF、尺寸、色彩、方向和感知哈希解析能力。",
+  "description": "从图片里读尺寸、方向、拍摄时间、相机和镜头，作为元数据候选。拍摄地点默认不读，可在设置里打开。",
   "capabilities": [
     "parser",
     "exif",
-    "palette",
-    "perceptual-hash"
+    "candidate-results"
   ],
-  "enabled": false,
+  "enabled": true,
   "sdk": "backend",
-  "entry": {},
+  "entry": {
+    "backend": {
+      "library": "momobako_parser_image"
+    }
+  },
   "source": "builtin",
-  "runtime": "manifest-only",
+  "runtime": "native-dylib",
   "permissions": [
     "readRepository",
-    "readMetadata"
+    "readMetadata",
+    "writeCandidates"
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "parser.image.writeMetadataCandidates",
-      "label": "写入图片解析候选"
-    }
-  ],
   "contributes": {
     "parser": {
+      "action": "metadata.candidates.batch",
       "extensions": [
         "jpg",
         "jpeg",
@@ -48,16 +46,29 @@
       "outputs": [
         "width",
         "height",
+        "orientation",
         "shotAt",
         "camera",
         "lens",
-        "gps",
-        "orientation",
-        "color",
-        "palette",
-        "perceptualHash"
+        "gps"
       ],
       "candidateOnly": true
+    },
+    "settings": {
+      "schemaVersion": 1,
+      "settingsPage": {
+        "label": "图片解析",
+        "description": "从图片文件里读元数据候选。"
+      },
+      "fields": [
+        {
+          "key": "readLocation",
+          "label": "读取拍摄地点",
+          "type": "boolean",
+          "description": "打开后，照片里的 GPS 坐标也会作为候选给出。",
+          "default": false
+        }
+      ]
     }
   },
   "compat": {
@@ -66,5 +77,5 @@
       "builtin.parser-image"
     ]
   },
-  "status": "disabled"
+  "status": "ready"
 }

@@ -85,6 +85,7 @@ impl FilesState {
 
     pub(in crate::shell) fn can_load_more(&self, ctx: &FileContext) -> bool {
         !ctx.is_virtual()
+            && !self.off_directory(ctx)
             && ctx.trash == self.trash
             && ctx.repo_id.is_some()
             && self.has_more
@@ -178,8 +179,11 @@ impl FilesState {
         if !append {
             self.settle_operation(true);
         }
-        let rows = self.rows.clone();
-        self.prune_against(&rows);
+        // 库类型视图画的不是这个文件夹的条目，选择由视图自己修剪。
+        if self.library_rows == super::LibraryRows::Off {
+            let rows = self.rows.clone();
+            self.prune_against(&rows);
+        }
         if let Some(followup) = followup {
             self.select_imported(&followup);
         }

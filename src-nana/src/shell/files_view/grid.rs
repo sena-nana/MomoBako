@@ -13,27 +13,30 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Instant;
 
-use nana_ui::icons_tabler::{ALERT_CIRCLE, LOADER_2};
+use nana_ui::icons_tabler::{ALERT_CIRCLE, LOADER_2, ROTATE};
 use nana_ui::runtime::view::{
-    AnyView, IntoView, Signal, callout, dynamic, fields, node_ref, signal, widget,
+    AnyView, IntoView, NodeRef, Signal, callout, dynamic, fields, node_ref, signal, widget,
 };
 use nana_ui::runtime::{
     Activate, AlignSpec, Divider, DocumentId, LengthSpec, RadiusTier, ScrollAxes, ScrollMetrics,
     ScrollView, SemanticColorRole, SizeChanged, Spinner, Stack, TextHorizontalAlignment, UiWorld,
-    UserScroll,
+    UserScroll, ViewContext,
 };
 use nana_ui_core::{Icon, SpacingStep, StatusTone, TextWeight};
 
 use super::super::field_bind::ButtonIcon;
 use super::super::files::{FileContext, FilesMessage};
 use super::super::hot::HotSignals;
+use super::super::library_views::ViewBody;
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
 use super::bind::fill_container;
 use super::board::{BoardSignals, GroupPresence};
 use super::columns;
 use super::file_message;
+use super::groups::{self, GroupSignals};
 use super::style;
+use super::timeline::{self, TimelineHandle, TimelineSignals};
 use super::virtual_rows::{self, GAP_STEP};
 use crate::theme_map::tiers::{self, Edge, Hairline};
 
@@ -54,18 +57,22 @@ pub(crate) fn reset_row_click_state() {
     LAST_ROW_CLICK.with(|slot| *slot.borrow_mut() = None);
 }
 
-/// 400 毫秒内连点同一条算双击，第二次才进入目录或打开预览。
-pub(super) fn row_activation(path: &str) -> FilesMessage {
-    let open = LAST_ROW_CLICK.with(|slot| {
+/// 记下这次点的是谁，返回是不是 400 毫秒内又点了同一个。
+pub(super) fn second_click(target: &str) -> bool {
+    LAST_ROW_CLICK.with(|slot| {
         let mut slot = slot.borrow_mut();
         let now = Instant::now();
-        let open = slot.as_ref().is_some_and(|(previous, at)| {
-            previous == path && now.duration_since(*at).as_millis() < 400
+        let again = slot.as_ref().is_some_and(|(previous, at)| {
+            previous == target && now.duration_since(*at).as_millis() < 400
         });
-        *slot = Some((path.to_string(), now));
-        open
-    });
-    if open {
+        *slot = Some((target.to_string(), now));
+        again
+    })
+}
+
+/// 400 毫秒内连点同一条算双击，第二次才进入目录或打开预览。
+pub(super) fn row_activation(path: &str) -> FilesMessage {
+    if second_click(path) {
         FilesMessage::OpenRow(path.to_string())
     } else {
         FilesMessage::ActivateRow(path.to_string())
@@ -80,9 +87,15 @@ enum ListFrame {
         label: String,
         error: bool,
         spinner: bool,
+        /// 能就地重试：库类型视图的读取失败。
+        retry: bool,
     },
     /// 分组列表。`scroll` 是列表滚动区的键，带上显示内容的身份。
     List { scroll: String },
+    /// 封面视图：一组一张卡片。
+    Groups { scroll: String },
+    /// 时间线视图。
+    Timeline { scroll: String },
 }
 
 /// 列表里各段有没有，以及「滚动继续加载」的样子。
@@ -105,6 +118,8 @@ pub(super) struct ListSignals {
     frame: Signal<ListFrame>,
     sections: Signal<Sections>,
     board: BoardSignals,
+    groups: GroupSignals,
+    timeline: TimelineSignals,
 }
 
 impl ListSignals {
@@ -116,12 +131,16 @@ impl ListSignals {
             frame: signal(frame(model)),
             sections: signal(sections(model, groups)),
             board,
+            groups: GroupSignals::new(model),
+            timeline: TimelineSignals::new(model),
         }
     }
 
     /// 写入投影，只写变了的。
     pub(super) fn write(&self, model: &ShellViewModel) {
         let groups = self.board.write(model);
+        self.groups.write(model);
+        self.timeline.write(model);
         self.frame.try_set_if_changed(frame(model));
         self.sections.try_set_if_changed(sections(model, groups));
     }
@@ -140,6 +159,7 @@ fn frame(model: &ShellViewModel) -> ListFrame {
             label: "正在读取目录".into(),
             error: false,
             spinner: true,
+            retry: false,
         };
     }
     if !smart && !files.error.is_empty() {
@@ -147,6 +167,7 @@ fn frame(model: &ShellViewModel) -> ListFrame {
             label: files.error.clone(),
             error: true,
             spinner: false,
+            retry: false,
         };
     }
     if !smart && files.loading {
@@ -154,6 +175,7 @@ fn frame(model: &ShellViewModel) -> ListFrame {
             label: "正在读取目录".into(),
             error: false,
             spinner: true,
+            retry: false,
         };
     }
     if !smart && files.mutating {
@@ -161,10 +183,26 @@ fn frame(model: &ShellViewModel) -> ListFrame {
             label: "正在处理文件".into(),
             error: false,
             spinner: true,
+            retry: false,
         };
     }
-    ListFrame::List {
-        scroll: list_scroll_key(model),
+    let scroll = list_scroll_key(model);
+    match model.library_views.body() {
+        Some(ViewBody::Loading) => ListFrame::State {
+            label: "正在读取".into(),
+            error: false,
+            spinner: true,
+            retry: false,
+        },
+        Some(ViewBody::Failed(error)) => ListFrame::State {
+            label: error.to_string(),
+            error: true,
+            spinner: false,
+            retry: true,
+        },
+        Some(ViewBody::Groups(_)) => ListFrame::Groups { scroll },
+        Some(ViewBody::Timeline) if timeline::showing(model) => ListFrame::Timeline { scroll },
+        _ => ListFrame::List { scroll },
     }
 }
 
@@ -175,8 +213,9 @@ fn frame(model: &ShellViewModel) -> ListFrame {
 fn sections(model: &ShellViewModel, groups: GroupPresence) -> Sections {
     let ctx = FileContext::from_model(model);
     let loading = model.files.loading_more;
-    let paging = !ctx.is_virtual() && model.files.has_more;
-    let more = (paging || loading).then(|| LoadMore {
+    let own = !ctx.is_virtual() && !model.files.off_directory(&ctx);
+    let paging = own && model.files.has_more;
+    let more = (paging || (loading && !model.files.off_directory(&ctx))).then(|| LoadMore {
         loading,
         enabled: !ctx.is_virtual() && (model.files.can_load_more(&ctx) || loading),
     });
@@ -200,7 +239,12 @@ fn list_scroll_key(model: &ShellViewModel) -> String {
                 .unwrap_or("")
         ),
         _ => match model.workspace.library_category {
-            LibraryCategory::All => format!("files-{}", model.files.current_path),
+            LibraryCategory::All => {
+                let views = &model.library_views;
+                let view = views.view().map_or("", |view| view.id.as_str());
+                let group = views.opened().map_or("", |group| group.group_id.as_str());
+                format!("files-{}-{view}-{group}", model.files.current_path)
+            }
             category => format!("category-{category:?}"),
         },
     };
@@ -218,8 +262,24 @@ pub(super) fn body(signals: ListSignals, hot: HotSignals) -> AnyView {
             label,
             error,
             spinner,
-        } => state_box(label.clone(), *error, *spinner),
+            retry,
+        } => state_box(label.clone(), *error, *spinner, *retry),
         ListFrame::List { scroll } => list(scroll, signals, hot),
+        ListFrame::Groups { scroll } => {
+            let node = node_ref();
+            let content = groups::group_grid(signals.groups, node);
+            let list = scroll_area(scroll, node, vec![content], hot, |_| false);
+            widget(
+                Stack::fill_column(0.0)
+                    .min_width(LengthSpec::Px(0.0))
+                    .min_height(LengthSpec::Px(0.0)),
+            )
+            .children((list,))
+            .key(format!("{scroll}-frame"))
+            .on_cx(report_width)
+            .into_any()
+        }
+        ListFrame::Timeline { scroll } => timeline_frame(scroll, signals, hot),
     })
     .css(fill_container())
     .into_any()
@@ -227,12 +287,26 @@ pub(super) fn body(signals: ListSignals, hot: HotSignals) -> AnyView {
 
 /// 状态框：圆角小框，白底发丝边。左右各留列表内边距那么宽的边距撑满列表宽，不随文字收窄。
 /// 出错时换成危险色调的 NanaUI 提示条，边距不变。
-fn state_box(label: String, error: bool, spinner: bool) -> AnyView {
+fn state_box(label: String, error: bool, spinner: bool, retry: bool) -> AnyView {
     if error {
-        return widget(state_margin(Stack::column(0.0).width(LengthSpec::Fill)))
-            .children((callout(ALERT_CIRCLE, StatusTone::Danger, label),))
-            .key("file-error")
-            .into_any();
+        let again = retry.then(|| {
+            let look = style::ButtonLook {
+                background: Some(SemanticColorRole::Background),
+                ..style::ButtonLook::TOOLBAR
+            };
+            widget(style::styled_button("重试", Some(ROTATE), look))
+                .key("library-view-retry")
+                .on_cx(|_, _: &Activate, cx| {
+                    cx.dispatch_program_all(file_message(FilesMessage::RetryLibraryView));
+                })
+        });
+        let again = again.map(|again| widget(style::row(SpacingStep::Md)).children((again,)));
+        return widget(state_margin(
+            style::column(SpacingStep::Lg).width(LengthSpec::Fill),
+        ))
+        .children((callout(ALERT_CIRCLE, StatusTone::Danger, label), again))
+        .key("file-error")
+        .into_any();
     }
     let frame = state_margin(Hairline::hairline(
         crate::theme_map::tiers::pad_xy(
@@ -296,6 +370,74 @@ fn list(scroll_key: &str, signals: ListSignals, hot: HotSignals) -> AnyView {
         scroll,
         "file-virtual-files",
     );
+    let content = vec![
+        section(directories, "file-group-directories", move || {
+            groups().directories
+        }),
+        section(divider(), "file-group-divider", move || {
+            groups().directories && groups().files
+        }),
+        section(files, "file-group-files", move || groups().files),
+        section(load_more(sections), "file-group-more", move || {
+            sections.with(|sections| sections.more.is_some())
+        }),
+    ];
+    // 滚到尽头（哨兵贴住视口下沿）立刻续读。还差不到 320px 的那一段由准备帧补上。
+    let list = scroll_area(scroll_key, scroll, content, hot, move |event| {
+        event.at_end && sections.with(|sections| sections.more.is_some())
+    });
+    // 列头在滚动区外面，滚动时一直看得见。
+    widget(
+        Stack::fill_column(0.0)
+            .min_width(LengthSpec::Px(0.0))
+            .min_height(LengthSpec::Px(0.0)),
+    )
+    .children((columns::header(board.header, LIST_PADDING_STEP), list))
+    .key(format!("{scroll_key}-frame"))
+    .on_cx(report_width)
+    .into_any()
+}
+
+/// 时间线：左边是跟着滚的图片，右边是不动的年份列。
+fn timeline_frame(scroll_key: &str, signals: ListSignals, hot: HotSignals) -> AnyView {
+    let node = node_ref();
+    let handle = TimelineHandle::new(signals.timeline);
+    let content = timeline::timeline(signals.timeline, signals.board.cards, node, &handle);
+    let follow = handle.clone();
+    let list = scroll_area(scroll_key, node, vec![content], hot, move |_| {
+        follow.follow(signals.timeline);
+        false
+    });
+    widget(
+        Stack::fill_row(0.0)
+            .align(AlignSpec::Stretch)
+            .min_width(LengthSpec::Px(0.0))
+            .min_height(LengthSpec::Px(0.0)),
+    )
+    .children((list, timeline::year_column(signals.timeline, handle)))
+    .key(format!("{scroll_key}-frame"))
+    .on_cx(report_width)
+    .into_any()
+}
+
+/// 列表整块的宽变了，回报放得下内容的宽。
+fn report_width(_: &mut Stack, event: &SizeChanged, cx: &mut ViewContext<'_, Stack>) {
+    // 预览页打开时工作台藏起来，列表量出来是 0 宽：这不是新宽度，不回报。
+    if event.width > 0.0 {
+        cx.dispatch_program_all(file_message(FilesMessage::ListResized(
+            event.width - LIST_PADDING_X * 2.0,
+        )));
+    }
+}
+
+/// 列表的滚动区：内边距和框选。`scrolled` 返回真时续读下一页。
+fn scroll_area(
+    scroll_key: &str,
+    scroll: NodeRef,
+    children: Vec<AnyView>,
+    hot: HotSignals,
+    mut scrolled: impl FnMut(&UserScroll) -> bool + Send + 'static,
+) -> AnyView {
     let content = widget(
         style::column(GAP_STEP)
             .width(LengthSpec::Fill)
@@ -311,30 +453,10 @@ fn list(scroll_key: &str, signals: ListSignals, hot: HotSignals) -> AnyView {
                 );
             }),
     )
-    .children((
-        section(directories, "file-group-directories", move || {
-            groups().directories
-        }),
-        section(divider(), "file-group-divider", move || {
-            groups().directories && groups().files
-        }),
-        section(files, "file-group-files", move || groups().files),
-        section(load_more(sections), "file-group-more", move || {
-            sections.with(|sections| sections.more.is_some())
-        }),
-    ))
+    .children(children)
     .key("file-list-content")
-    .on_cx(|_, event: &SizeChanged, cx| {
-        // 预览页打开时工作台藏起来，列表量出来是 0 宽：这不是新宽度，不回报。
-        if event.width <= 0.0 {
-            return;
-        }
-        cx.dispatch_program_all(file_message(FilesMessage::ListResized(
-            event.width - LIST_PADDING_X * 2.0,
-        )));
-    })
     .into_any();
-    let scrolled = widget(ScrollView::new(ScrollAxes::Vertical).with_layout(|layout| {
+    let area = widget(ScrollView::new(ScrollAxes::Vertical).with_layout(|layout| {
         layout.flex_grow = Some(1.0);
         layout.flex_shrink = Some(1.0);
         layout.flex_basis = Some(LengthSpec::Px(0.0));
@@ -343,25 +465,15 @@ fn list(scroll_key: &str, signals: ListSignals, hot: HotSignals) -> AnyView {
         layout.width = Some(LengthSpec::Fill);
     }))
     .node_ref(scroll)
-    .children((content,))
+    .children(vec![content])
     .key(scroll_key.to_string())
-    // 滚到尽头（哨兵贴住视口下沿）立刻续读。还差不到 320px 的那一段由准备帧补上。
     .on_cx(move |_, event: &UserScroll, cx| {
-        if event.at_end && sections.with(|sections| sections.more.is_some()) {
+        if scrolled(event) {
             cx.dispatch_program_all(file_message(FilesMessage::LoadMore));
         }
     })
     .into_any();
-    let list = super::super::files_selection_box::overlay(scrolled, hot.selection_box);
-    // 列头在滚动区外面，滚动时一直看得见。
-    widget(
-        Stack::fill_column(0.0)
-            .min_width(LengthSpec::Px(0.0))
-            .min_height(LengthSpec::Px(0.0)),
-    )
-    .children((columns::header(board.header, LIST_PADDING_STEP), list))
-    .key(format!("{scroll_key}-frame"))
-    .into_any()
+    super::super::files_selection_box::overlay(area, hot.selection_box)
 }
 
 /// 列表滚到「滚动继续加载」附近时给出续读消息。同一段靠近只给一次，滚开以后才能再给，
@@ -435,7 +547,7 @@ fn section(
         .min_width(LengthSpec::Px(0.0));
     widget(section)
         .visible(shown)
-        .children((content,))
+        .children(vec![content])
         .key(key)
         .into_any()
 }

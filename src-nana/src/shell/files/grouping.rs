@@ -111,7 +111,7 @@ impl FilesState {
     /// 只选中了一张卡片时，要打开的那个条目：主选中项，没有时是第一个。
     pub(in crate::shell) fn single_card(&self, ctx: &FileContext) -> Option<String> {
         let first = self.selected.first()?;
-        let members = self.group_paths(&self.visible_rows(ctx), first);
+        let members = self.group_paths(ctx, first);
         self.selected
             .iter()
             .all(|path| members.contains(path))
@@ -119,8 +119,8 @@ impl FilesState {
     }
 
     /// 和 `path` 折在同一张卡片里的全部成员的路径；没有折时只有它自己。
-    pub(super) fn group_paths(&self, rows: &[FileRow], path: &str) -> Vec<String> {
-        fold(rows, self.folds_groups())
+    pub(super) fn group_paths(&self, ctx: &FileContext, path: &str) -> Vec<String> {
+        fold(self.listed_rows(ctx), self.folds_groups())
             .into_iter()
             .find(|card| card.members.iter().any(|row| row.path == path))
             .map(|card| card.members.iter().map(|row| row.path.clone()).collect())
@@ -202,7 +202,7 @@ mod tests {
                 row("a.mp3", Some(("甲", 1, 2))),
                 row("b.mp3", Some(("甲", 2, 2))),
             ],
-            category_rows: vec![row("a.mp3", None)],
+            category_rows: vec![row("a.mp3", None)].into(),
             ..FilesState::default()
         };
         state.select_visible(&ctx, "a.mp3", SelectionMode::Replace);

@@ -6,9 +6,8 @@ use crate::services::repository::{
     ApiDesignSnapshot, PlaylistPlayerContribution, PluginCallRequest, PluginCallResult,
     PluginConfigDeleteRequest, PluginConfigSetRequest, PluginConfigSnapshot,
     PluginConfigUpdateRequest, PluginDataDirectoryResponse, PluginEnabledRequest,
-    PluginHookExecutionListRequest, PluginHookExecutionListResponse, PluginInstallRequest,
-    PluginManifest, PluginMutationResponse, PluginUiAction, PluginUiActionsResult, PluginUiBundle,
-    PluginUiCallRequest, PluginUiCallResponse, PluginUiDone,
+    PluginInstallRequest, PluginManifest, PluginMutationResponse, PluginUiAction,
+    PluginUiActionsResult, PluginUiBundle, PluginUiCallRequest, PluginUiCallResponse, PluginUiDone,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -117,14 +116,6 @@ impl PluginService {
 
     pub fn list_playlist_players(&self) -> Result<Vec<PlaylistPlayerContribution>, String> {
         self.runtime.read(|state| state.list_playlist_players())
-    }
-
-    pub fn list_plugin_hook_executions(
-        &self,
-        request: Option<PluginHookExecutionListRequest>,
-    ) -> Result<PluginHookExecutionListResponse, String> {
-        self.runtime
-            .read(move |state| state.list_plugin_hook_executions(request.unwrap_or_default()))
     }
 
     pub fn set_plugin_enabled(

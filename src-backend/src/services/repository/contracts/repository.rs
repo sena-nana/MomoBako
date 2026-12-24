@@ -242,6 +242,8 @@ pub struct AssetDetail {
     pub can_undo: bool,
     /// 现在重做能找到快照。
     pub can_redo: bool,
+    /// 播放或阅读到哪里了，没打开过时没有。
+    pub progress: Option<AssetProgress>,
 }
 
 /// 素材所在的组。组内每个文件仍是独立素材，界面按 `key` 折成一张卡。
@@ -288,6 +290,8 @@ pub struct SearchHit {
     pub provider_item_id: Option<String>,
     pub source_payload: Option<serde_json::Value>,
     pub local_absolute_path: Option<String>,
+    /// 结果行左侧的封面：自定义缩略图优先，其次是生成好的。
+    pub thumbnail_path: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]

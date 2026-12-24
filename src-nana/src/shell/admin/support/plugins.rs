@@ -1,4 +1,4 @@
-//! 插件分类、标签、依赖与钩子状态、搜索分组，以及插件设置字段的生成与输入规范化。
+//! 插件分类、标签、依赖、搜索分组，以及插件设置字段的生成与输入规范化。
 
 use super::*;
 
@@ -98,35 +98,11 @@ pub fn dependency_status_label(status: &str) -> String {
     }
 }
 
-/// 执行记录状态：成功、失败、已拦截，其余原样。
-pub fn hook_status_label(status: &str) -> String {
-    match status {
-        "success" => "成功".into(),
-        "failed" => "失败".into(),
-        "blocked" => "已拦截".into(),
-        other => other.to_string(),
-    }
-}
-
 pub fn can_delete_plugin(plugin: &PluginManifest) -> bool {
     plugin.source == "user"
 }
 
-pub(super) fn hook_executions<'a>(
-    records: &'a [PluginHookExecutionRecord],
-    plugin_id: &str,
-) -> Vec<&'a PluginHookExecutionRecord> {
-    records
-        .iter()
-        .filter(|record| record.plugin_id == plugin_id)
-        .take(3)
-        .collect()
-}
-
-pub fn plugin_search_text(
-    plugin: &PluginManifest,
-    records: &[PluginHookExecutionRecord],
-) -> String {
+pub fn plugin_search_text(plugin: &PluginManifest) -> String {
     let mut parts = vec![
         plugin.name.clone(),
         plugin.description.clone(),
@@ -145,18 +121,6 @@ pub fn plugin_search_text(
     parts.extend(plugin.permissions.clone());
     parts.extend(plugin.requires.clone());
     parts.extend(plugin.optional.clone());
-    for hook in &plugin.hooks {
-        parts.push(hook.slot.clone());
-        parts.push(hook.action.clone());
-        parts.push(hook.label.clone().unwrap_or_default());
-    }
-    for record in hook_executions(records, &plugin.plugin_id) {
-        parts.push(record.status.clone());
-        parts.push(record.message.clone());
-        parts.push(record.hook_action.clone());
-        parts.push(record.hook_slot.clone());
-        parts.push(record.hook_label.clone().unwrap_or_default());
-    }
     parts
         .into_iter()
         .filter(|item| !item.is_empty())
@@ -168,7 +132,6 @@ pub fn plugin_search_text(
 pub fn filtered_plugins<'a>(
     plugins: &'a [PluginManifest],
     keyword: &str,
-    records: &[PluginHookExecutionRecord],
 ) -> Vec<&'a PluginManifest> {
     let keyword = keyword.trim().to_lowercase();
     if keyword.is_empty() {
@@ -176,25 +139,19 @@ pub fn filtered_plugins<'a>(
     }
     plugins
         .iter()
-        .filter(|plugin| plugin_search_text(plugin, records).contains(&keyword))
+        .filter(|plugin| plugin_search_text(plugin).contains(&keyword))
         .collect()
 }
 
 /// 只占了清单、没有任何实现的内置插件，启用了也什么都不会发生。清单上看不出来（库类型插件也是
 /// 「仅清单」，但它们由壳层自己实现），所以按编号列；其中哪一个有了实现，就从这里拿掉。
-const RESERVED_PLUGINS: [&str; 13] = [
+const RESERVED_PLUGINS: [&str; 7] = [
     "momobako.cloud-drive",
     "momobako.webdav",
     "momobako.vector-index",
     "momobako.metadata-provider",
-    "momobako.parser.archive",
-    "momobako.parser.ebook",
-    "momobako.parser.font",
-    "momobako.parser.image",
-    "momobako.parser.video",
     "momobako.service.network-search",
     "momobako.service.provider.bangumi",
-    "momobako.service.provider.musicbrainz",
     "momobako.service.provider.tmdb",
 ];
 /// 预留插件单独成组，排在最后。
@@ -210,12 +167,8 @@ fn listed_group(plugin: &PluginManifest) -> String {
 }
 
 /// 管理面板的分组：分类按固定先后，空组不列，预留插件在最后。
-pub fn grouped_plugin_ids(
-    plugins: &[PluginManifest],
-    keyword: &str,
-    records: &[PluginHookExecutionRecord],
-) -> Vec<(String, Vec<String>)> {
-    let filtered = filtered_plugins(plugins, keyword, records);
+pub fn grouped_plugin_ids(plugins: &[PluginManifest], keyword: &str) -> Vec<(String, Vec<String>)> {
+    let filtered = filtered_plugins(plugins, keyword);
     PLUGIN_GROUP_ORDER
         .into_iter()
         .chain([RESERVED_GROUP])

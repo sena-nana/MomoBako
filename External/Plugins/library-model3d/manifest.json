@@ -28,13 +28,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "batchOrganize",
-      "action": "library.model3d.suggestAssetLayout",
-      "label": "生成模型整理候选"
-    }
-  ],
   "contributes": {
     "libraryKind": {
       "id": "model3d",
@@ -65,12 +58,6 @@
         "format",
         "polygonCount",
         "updatedAt"
-      ],
-      "views": [
-        "models",
-        "materials",
-        "missingTextures",
-        "engineCompatibility"
       ],
       "preview": [
         "momobako.preview.three-model"

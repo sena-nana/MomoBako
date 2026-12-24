@@ -23,6 +23,7 @@ fn copying_shows_the_operation_until_the_directory_is_reloaded() {
     files(
         &mut model,
         FilesMessage::ProtocolFinished {
+            repo_id: "acceptance-repo".into(),
             result: Ok(()),
             reload: true,
             hardlinks: false,
@@ -112,6 +113,7 @@ fn multi_deletes_hand_the_row_to_the_directory_read() {
     files(
         &mut model,
         FilesMessage::ProtocolFinished {
+            repo_id: "acceptance-repo".into(),
             result: Ok(()),
             reload: true,
             hardlinks: false,
@@ -145,6 +147,7 @@ fn only_multi_delete_shows_the_operation_and_failures_clear_it() {
     files(
         &mut model,
         FilesMessage::ProtocolFinished {
+            repo_id: "acceptance-repo".into(),
             result: Err("删除失败".into()),
             reload: false,
             hardlinks: false,
@@ -164,6 +167,7 @@ fn only_multi_delete_shows_the_operation_and_failures_clear_it() {
     files(
         &mut model,
         FilesMessage::ProtocolFinished {
+            repo_id: "acceptance-repo".into(),
             result: Err("删除失败".into()),
             reload: false,
             hardlinks: false,
@@ -192,6 +196,7 @@ fn trash_count_follows_the_snapshot_after_delete_and_empty() {
     files(
         &mut model,
         FilesMessage::ProtocolFinished {
+            repo_id: "acceptance-repo".into(),
             result: Ok(()),
             reload: true,
             hardlinks: false,
@@ -229,6 +234,7 @@ fn trash_count_follows_the_snapshot_after_delete_and_empty() {
     files(
         &mut model,
         FilesMessage::ProtocolFinished {
+            repo_id: "acceptance-repo".into(),
             result: Err("删除失败".into()),
             reload: false,
             hardlinks: false,
@@ -248,6 +254,7 @@ fn trash_count_follows_the_snapshot_after_delete_and_empty() {
     files(
         &mut model,
         FilesMessage::MutationSnapshot {
+            repo_id: "acceptance-repo".into(),
             result: Ok(browser),
             created_name: None,
         },
@@ -298,6 +305,7 @@ fn multi_restore_reloads_the_trash_and_clears_the_selection() {
     files(
         &mut model,
         FilesMessage::MutationSnapshot {
+            repo_id: "acceptance-repo".into(),
             result: Err("还原失败".into()),
             created_name: None,
         },
@@ -321,6 +329,7 @@ fn multi_restore_reloads_the_trash_and_clears_the_selection() {
     files(
         &mut model,
         FilesMessage::MutationSnapshot {
+            repo_id: "acceptance-repo".into(),
             result: Ok(discarded),
             created_name: None,
         },
@@ -398,6 +407,7 @@ fn multi_restore_reloads_the_trash_and_clears_the_selection() {
     files(
         &mut single,
         FilesMessage::MutationSnapshot {
+            repo_id: "acceptance-repo".into(),
             result: Ok(kept),
             created_name: None,
         },

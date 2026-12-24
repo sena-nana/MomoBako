@@ -102,6 +102,7 @@ fn protocol_tree(path: &str, nodes: Vec<FileTreeNode>) -> Option<ProtocolFolderT
 
 fn finished(folder_tree: Option<ProtocolFolderTree>) -> FilesMessage {
     FilesMessage::ProtocolFinished {
+        repo_id: "acceptance-repo".into(),
         result: Ok(()),
         reload: true,
         hardlinks: false,

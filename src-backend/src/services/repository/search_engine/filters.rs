@@ -10,10 +10,13 @@ pub(in super::super) fn search_repository_assets(
     kinds: &AssetKinds,
 ) -> Result<Vec<SearchHit>, rusqlite::Error> {
     let assets = load_assets(connection, &repo.repo_id)?;
+    let mut metadata_by_asset = load_repository_metadata(connection, &repo.repo_id, None)?;
     let mut results = Vec::new();
 
     for asset in assets {
-        let metadata = load_metadata_map(connection, &asset.asset_id)?;
+        let metadata = metadata_by_asset
+            .remove(&asset.asset_id)
+            .unwrap_or_default();
         if asset.status == "deleted" {
             continue;
         }
@@ -45,6 +48,7 @@ pub(in super::super) fn search_repository_assets(
             provider_item_id: asset.provider_item_id.clone(),
             source_payload: asset.source_payload.clone(),
             local_absolute_path: asset.local_absolute_path.clone(),
+            thumbnail_path: asset.thumbnail_path.clone(),
         });
     }
 
@@ -66,8 +70,16 @@ pub(in super::super) fn search_filter_matches(
     query: &str,
     request: &SearchRequest,
 ) -> bool {
-    if active_kinds(request.exclude_asset_kinds.as_ref())
-        .is_some_and(|kinds| asset_kind_in(asset_kind, kinds))
+    let mut in_folder = Vec::new();
+    push_path_prefix_match(&mut in_folder, asset, request.path_prefix.as_deref());
+    if in_folder.contains(&false)
+        || active_kinds(request.exclude_asset_kinds.as_ref())
+            .is_some_and(|kinds| asset_kind_in(asset_kind, kinds))
+        || !crate::services::repository::field_values::facet_filters_match(
+            asset,
+            metadata,
+            request.facet_filters.as_ref(),
+        )
     {
         return false;
     }
@@ -143,20 +155,31 @@ pub(in super::super) fn push_query_match(
     include_matches.push(terms.iter().all(|term| haystack.contains(term)));
 }
 
+/// 文件夹条件：文件就在这个文件夹（连同子文件夹）里，大小写照原样比。
+///
+/// 父子智能文件夹各限一个文件夹时合成多行，要同时满足。写成仓库外的路径不会有文件。
 pub(in super::super) fn push_path_prefix_match(
     include_matches: &mut Vec<bool>,
     asset: &AssetSummary,
     path_prefix: Option<&str>,
 ) {
-    let prefixes = query_terms(path_prefix);
-    if prefixes.is_empty() {
+    let folders = path_prefix
+        .unwrap_or_default()
+        .lines()
+        .map(normalize_directory_path)
+        .filter(|folder| folder.as_deref() != Ok(""))
+        .collect::<Vec<_>>();
+    if folders.is_empty() {
         return;
     }
-    include_matches.push(
-        prefixes
-            .iter()
-            .all(|prefix| asset.path == *prefix || asset.path.starts_with(&format!("{prefix}/"))),
-    );
+    include_matches.push(folders.iter().all(|folder| {
+        folder.as_ref().is_ok_and(|folder| {
+            asset
+                .path
+                .strip_prefix(folder.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    }));
 }
 
 pub(in super::super) fn push_asset_kind_match(

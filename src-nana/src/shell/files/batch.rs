@@ -387,9 +387,11 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
             if changed.is_empty() {
                 return;
             }
-            if reload && !ctx.smart_folder && !ctx.category_virtual {
+            if reload && !ctx.smart_folder && !model.files.off_directory(&ctx) {
                 let path = model.files.current_path.clone();
                 model.files.request_browse(&ctx, &path);
+            } else if reload {
+                model.files.note_rows_stale();
             }
             let current = model.inspect.current_asset_id().map(str::to_string);
             if let Some(asset_id) =

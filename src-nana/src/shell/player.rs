@@ -16,11 +16,15 @@ use crate::backend::services::repository::{
 };
 
 mod clip;
+mod files;
 mod support;
 #[cfg(test)]
 pub(crate) use clip::fulfill_loads;
 pub(crate) use clip::{LoadedItem, StillShow, decode_loaded, decode_media};
+mod stream;
 mod wav_player;
+pub(crate) use stream::{MediaSource, open as open_stream};
+pub use stream::{StreamHandle, StreamParts};
 pub(crate) use support::{
     AUDIO_CAPABILITY, AUDIO_SEQUENCE_TYPE, builtin_audio_formats, capability_id, resolution_notice,
     resolve_player,
@@ -39,6 +43,7 @@ pub(crate) use wav_player::pcm_from_bytes;
 pub(crate) use wav_player::sound_device_compiled_in;
 
 mod transport;
+pub(in crate::shell) mod yield_files;
 
 /// 列表循环、随机、单曲循环，循环按钮按这个顺序切换。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -99,6 +104,11 @@ pub struct MembershipAction {
 }
 
 pub enum PlayerMessage {
+    /// 队列换成这些文件，从第一个能播的开始放。
+    PlayFiles {
+        repo_id: String,
+        rows: Vec<super::files::FileRow>,
+    },
     SetCandidates(Vec<PlayerCandidate>),
     SetPreference {
         capability_id: String,
@@ -231,6 +241,8 @@ pub struct PlayerState {
     /// 没有就近显示的失败（播放控制、播放集成员），归约结束时交给状态区。
     failures: Vec<String>,
     wav: wav_player::WavPlayer,
+    /// 当前项的流式播放会话。为空时当前项走旧的内存游标、只走时钟，或者还没装好。
+    stream: Option<stream::StreamHandle>,
     /// 预览页刚接管当前项时是它的路径；离开预览页后清空，临时条目留作当前项。
     preview_path: String,
     /// 当前项解出的画面。没有当前项或不是视频时为空，不保留整队画面。
@@ -243,12 +255,16 @@ pub struct PlayerState {
     pub(crate) outside_note: Option<String>,
     /// 当前项读取请求的代次。结果代次对不上就丢弃。
     load_generation: u64,
-    /// PCM 正装在共用游标里的条目。播放、暂停、跳转和音量只在它是当前项时驱动游标。
+    /// 装好并且有声音的条目（流式会话有音轨，或者 PCM 在共用游标里）。它是当前项时音量才落到声音上。
     cursor_item: Option<String>,
     /// 已经读好的条目（音视频或图片，有没有 PCM 都算）。是当前项时控制直接生效。
     loaded_item: Option<String>,
     /// 恢复会话时要接着放的条目和位置。这一项装好、又能跳转时跳过去，换了条目就作废。
     resume: Option<(String, u64)>,
+    /// 还没有结果的文件变更（`yield_files.rs`）。
+    changes: Vec<yield_files::Change>,
+    /// 因为文件正在变更而推迟的装载，记它的代次。换了条目、停止以后代次对不上，就不再补装。
+    held_load: Option<u64>,
     /// 播放源准备失败、可以重试的条目（在线条目登录失效、网络不通……）。它还是当前项时播放条的「播放」可点，
     /// 点了重新准备；换了条目、停止或装好了就作废。
     retry_item: Option<String>,
@@ -286,6 +302,7 @@ impl Default for PlayerState {
             effects: Vec::new(),
             failures: Vec::new(),
             wav: wav_player::WavPlayer::default(),
+            stream: None,
             preview_path: String::new(),
             clip_frames: None,
             clip_owned: false,
@@ -295,6 +312,8 @@ impl Default for PlayerState {
             cursor_item: None,
             loaded_item: None,
             resume: None,
+            changes: Vec::new(),
+            held_load: None,
             retry_item: None,
         }
     }
@@ -531,7 +550,7 @@ impl PlayerState {
 
     /// 停掉运行时。`clear_stored_session` 为真时清掉当前仓库的持久会话，临时插播传假。
     fn stop_runtime(&mut self, clear_stored_session: bool, _inspect: &mut InspectState) {
-        self.wav.clear();
+        self.release_media();
         self.cursor_item = None;
         self.loaded_item = None;
         self.retry_item = None;
@@ -766,7 +785,7 @@ fn fresh_session(repo_id: &str) -> PlaybackSessionState {
 
 mod preview;
 mod reduce;
-pub(crate) use preview::{ClockStep, PreviewEntry};
+pub(crate) use preview::{ClockStep, PreviewEntry, PreviewMedia};
 mod library;
 pub(crate) use reduce::{detail_loaded, reduce};
 

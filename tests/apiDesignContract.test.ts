@@ -40,13 +40,14 @@ function manifestApiMethods(pluginDir: string) {
   ) as {
     contributes?: {
       apiTests?: Array<{ method?: string }>;
-      provider?: { lookup?: { action?: string } };
+      provider?: { action?: string; lookup?: { action?: string } };
       metadataDefaults?: { action?: string };
     };
   };
   const contributes = manifest.contributes;
   return [
     ...(contributes?.apiTests ?? []).map((test) => test.method),
+    contributes?.provider?.action,
     contributes?.provider?.lookup?.action,
     contributes?.metadataDefaults?.action,
   ].filter((method): method is string => Boolean(method?.trim()));
@@ -84,6 +85,46 @@ describe("API design snapshot contract", () => {
     });
 
     expect(missing).toEqual([]);
+  });
+
+  it("registers only online providers that declare the network permission and a complete query", () => {
+    // 规则和后端 lookup/contribution.rs 一致：不合规则的声明宿主会拒绝，随附插件不能带着一份用不了的声明发布。
+    const providers = pluginDirs()
+      .map((pluginDir) => JSON.parse(readFileSync(resolve("External/Plugins", pluginDir, "manifest.json"), "utf-8")))
+      .filter((manifest) => manifest.contributes?.provider?.action);
+
+    expect(providers.map((manifest) => manifest.pluginId)).toEqual(["momobako.service.provider.musicbrainz"]);
+    for (const { permissions, runtime, contributes } of providers) {
+      const { libraryKinds, queryFields, requiredFields = [], matchFields = [], requestsPerSecond } = contributes.provider;
+      expect(permissions).toContain("network");
+      expect(runtime).toBe("process");
+      expect(libraryKinds.length).toBeGreaterThan(0);
+      expect(queryFields).toEqual(expect.arrayContaining(requiredFields));
+      expect(queryFields).toEqual(["title", "artist", "album"]);
+      expect(matchFields.filter((key: string) => key !== "durationMs")).toEqual([]);
+      expect(requestsPerSecond).toBe(1);
+    }
+  });
+
+  it("names the same runner in every manifest of a process plugin", () => {
+    // 打包脚本照 plugin.project.json 找编好的程序，宿主照另外两份清单找包里的文件，写岔了要到打包才发现。
+    for (const pluginDir of pluginDirs().filter((dir) => manifestRuntime(dir) === "process")) {
+      const read = (name: string) => readFileSync(resolve("External/Plugins", pluginDir, name), "utf-8");
+      const { binaryName, artifactPath } = JSON.parse(read("plugin.project.json")).build;
+
+      expect(read("Cargo.toml"), pluginDir).toContain(`name = "${binaryName}"`);
+      expect(read("plugin.toml"), pluginDir).toContain(`path = "${artifactPath}"`);
+      expect(JSON.parse(read("manifest.json")).entry.backend.executable, pluginDir).toBe(artifactPath);
+    }
+  });
+
+  it("sends MusicBrainz the project homepage as contact, never a person", () => {
+    const source = readFileSync(resolve("External/Plugins/service-provider-musicbrainz/src/request.rs"), "utf-8");
+    const agent = source.match(/const USER_AGENT: &str = concat!\(([\s\S]*?)\);/)?.[1] ?? "";
+
+    expect(agent).toContain("MomoBako/");
+    expect(agent).toContain("https://github.com/sena-nana/MomoBako");
+    expect(agent).not.toContain("@");
   });
 
   it("keeps manifest-only plugins free of callable API declarations", () => {

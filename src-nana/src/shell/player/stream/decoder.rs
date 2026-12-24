@@ -1,0 +1,169 @@
+//! 边读边解的解码器接口，以及按文件选解码器。
+//!
+//! 解码器在解码线程里建、在解码线程里用，不跨线程。一次只读一小段：音频一包，画面一帧。
+//! 读到哪里、丢不丢、留多少都由解码线程决定（`shell/player/stream/worker.rs`）。
+
+use std::path::{Path, PathBuf};
+
+/// 交给声音输出的格式。样本都是 16 位、交错排列，单声道或双声道。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct AudioFormat {
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+impl AudioFormat {
+    /// 采样率和声道数都能用时才给出格式。
+    pub(super) fn checked(sample_rate: u32, channels: u16) -> Result<Self, String> {
+        if sample_rate == 0 || !(1..=2).contains(&channels) {
+            return Err(format!("音轨格式无效：{sample_rate} Hz、{channels} 个声道"));
+        }
+        Ok(Self {
+            sample_rate,
+            channels,
+        })
+    }
+
+    /// 帧数换成微秒。
+    pub(super) fn frames_to_us(&self, frames: u64) -> u64 {
+        let us = u128::from(frames) * 1_000_000 / u128::from(self.sample_rate.max(1));
+        u64::try_from(us).unwrap_or(u64::MAX)
+    }
+
+    /// 微秒换成帧数。
+    pub(super) fn us_to_frames(&self, us: u64) -> u64 {
+        let frames = u128::from(us) * u128::from(self.sample_rate) / 1_000_000;
+        u64::try_from(frames).unwrap_or(u64::MAX)
+    }
+}
+
+/// 打开以后就知道的事。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct MediaInfo {
+    /// 容器写的全长。没写时为空，读到结尾才知道。
+    pub duration_us: Option<u64>,
+    pub audio: Option<AudioFormat>,
+    pub video: bool,
+}
+
+/// 一段连续的声音。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct AudioChunk {
+    pub start_us: u64,
+    pub samples: Vec<i16>,
+}
+
+/// 一帧画面，像素是 RGBA。
+#[derive(Clone, PartialEq)]
+pub(crate) struct StreamFrame {
+    pub start_us: u64,
+    pub end_us: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for StreamFrame {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StreamFrame")
+            .field("start_us", &self.start_us)
+            .field("end_us", &self.end_us)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("bytes", &self.rgba.len())
+            .finish()
+    }
+}
+
+/// 读一次音轨的结果。`Nothing` 目前只有媒体基础会给。
+#[derive(Debug)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) enum AudioRead {
+    Chunk(AudioChunk),
+    /// 这一次没有样本，但还没到结尾。
+    Nothing,
+    End,
+}
+
+/// 要哪一帧画面。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct FrameWanted {
+    /// 在这个时间以前就结束的画面不要，解码器不必换算像素。
+    pub from_us: u64,
+    /// 画面显示的尺寸（设备像素）。换算时缩到这个框里，不放大。
+    pub fit: (u32, u32),
+}
+
+/// 读一次画面的结果。有画面的解码器目前只有媒体基础。
+#[derive(Debug)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) enum VideoRead {
+    Frame(StreamFrame),
+    /// 读到的一帧太早，没有要它。
+    Skipped,
+    /// 这一次没有画面，但还没到结尾。
+    Nothing,
+    End,
+}
+
+/// 边读边解的解码器。
+pub(super) trait StreamDecoder {
+    fn info(&self) -> &MediaInfo;
+    fn read_audio(&mut self) -> Result<AudioRead, String>;
+    fn read_video(&mut self, wanted: FrameWanted) -> Result<VideoRead, String>;
+    /// 定位到不晚于 `position_us` 的地方。超过结尾时停在结尾，之后读出的都是结束。
+    fn seek(&mut self, position_us: u64) -> Result<(), String>;
+}
+
+/// 要放的本地文件。扩展名取资源库里的，在线条目的缓存文件名不一定带。
+#[derive(Clone, Debug)]
+pub(crate) struct MediaSource {
+    pub path: PathBuf,
+    pub extension: String,
+}
+
+/// 媒体基础优先的格式：symphonia 没有开它们，先探测只会白扫一遍文件。
+const SYSTEM_FIRST: &[&str] = &[
+    "mp4", "mov", "mkv", "webm", "avi", "m4v", "m4a", "aac", "opus",
+];
+
+type Opener = fn(&Path) -> Result<Box<dyn StreamDecoder>, String>;
+
+/// 按文件选解码器。
+///
+/// 开头是 RIFF/WAVE 的用自有解析；mp3、flac、ogg 用 symphonia；其余交给媒体基础（只有 Windows 有）。
+/// 前一个打不开时换下一个。都打不开时返回第一个的原因，它最贴近这个扩展名。
+pub(super) fn open_decoder(source: &MediaSource) -> Result<Box<dyn StreamDecoder>, String> {
+    let extension = source.extension.trim().to_ascii_lowercase();
+    let compressed: (&str, Opener) = ("symphonia", super::compressed::open);
+    #[cfg(windows)]
+    let system: Option<(&str, Opener)> = Some(("媒体基础", super::media_foundation::open));
+    #[cfg(not(windows))]
+    let system: Option<(&str, Opener)> = None;
+
+    let mut openers = Vec::new();
+    if super::wav::is_wave(&source.path)? {
+        openers.push(("WAV", super::wav::open as Opener));
+        openers.extend(system);
+    } else if SYSTEM_FIRST.contains(&extension.as_str()) {
+        openers.extend(system);
+    } else {
+        openers.push(compressed);
+        openers.extend(system);
+    }
+    let mut first_error = None;
+    for (name, open) in openers {
+        match open(&source.path) {
+            Ok(decoder) => return Ok(decoder),
+            Err(error) => {
+                eprintln!(
+                    "Nana 流式解码器 {name} 打不开 {}：{error}",
+                    source.path.display()
+                );
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    Err(first_error.unwrap_or_else(|| "当前构建没有能边读边解这种文件的解码器".into()))
+}

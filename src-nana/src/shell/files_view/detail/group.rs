@@ -1,5 +1,5 @@
 //! 选中的恰好是折在一张卡片里的一组时，详情写这一组：封面、组名、说明和可以逐个打开的成员，
-//! 下面接批量编辑。
+//! 下面接联网查信息和批量编辑。
 
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, each, widget};
 use nana_ui::runtime::{Activate, AlignSpec, LengthSpec, RadiusTier, SemanticColorRole, Stack};
@@ -8,6 +8,7 @@ use nana_ui_core::SpacingStep;
 use super::super::super::files::{FileRow, FilesMessage, FilesState, Folded, fold};
 use super::super::batch::{BatchSignals, batch_panel};
 use super::super::cards::{GroupFace, preview_box, view_key};
+use super::super::lookup::{LookupSignals, lookup_panel};
 use super::super::{file_message, style};
 use super::{PreviewLook, SummaryView, card, section};
 
@@ -60,6 +61,7 @@ pub(super) fn group_card(
     preview: Signal<PreviewLook>,
     members: Signal<Vec<Member>>,
     batch: BatchSignals,
+    lookup: LookupSignals,
     key: &str,
 ) -> AnyView {
     let cover = widget(
@@ -92,7 +94,7 @@ pub(super) fn group_card(
     .key("file-detail-members")
     .into_any();
     card(
-        vec![cover, head, list, batch_panel(batch)],
+        vec![cover, head, list, lookup_panel(lookup), batch_panel(batch)],
         "file-detail-card",
     )
 }

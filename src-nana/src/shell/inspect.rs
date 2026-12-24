@@ -7,13 +7,13 @@ use serde_json::Value;
 use crate::backend::services::repository::{AssetDetail, PlaybackSessionState};
 
 use super::ShellViewModel;
-use super::files::repository_is_writable;
 
 mod bridge;
 pub(super) mod native_preview;
 pub(super) use bridge::ArchiveEntryKind;
 pub use bridge::NativeLoad;
 pub(super) use bridge::PageFrame;
+pub(crate) use bridge::awaiting_stream_frame;
 pub(crate) use bridge::frame_at;
 pub(crate) use bridge::orbit_drag;
 pub(super) use bridge::rgba_png_data_url;
@@ -55,11 +55,15 @@ const SEEDED_METADATA: &[&str] = &["title", "type", "favorite", "color"];
 /// 「补全候选」自己画的键，不当普通字段列出原始 JSON。
 const CANDIDATE_METADATA: &[&str] = &["providerCandidates", "asmrProviderCandidates"];
 
+/// 后端叠在元数据上的播放进度，不是用户的字段，不当自定义行列出。
+const PROGRESS_METADATA: &[&str] = &["progressStatus", "progressPercent", "lastOpenedAt"];
+
 /// 元数据区自定义行跳过的保留字段：编辑器自己画的通用字段，加上后端种下的系统字段。
 pub(super) fn is_reserved_metadata(key: &str) -> bool {
     EDITOR_METADATA.contains(&key)
         || SEEDED_METADATA.contains(&key)
         || CANDIDATE_METADATA.contains(&key)
+        || PROGRESS_METADATA.contains(&key)
 }
 
 /// 预览分派结果。`Native` 是内置的压缩包、PDF、文档和模型视图（`native_preview::builtin_view`）。
@@ -188,6 +192,11 @@ pub enum InspectEffect {
         generation: u64,
         request: SearchRequestDraft,
     },
+    /// 统计筛选栏里各字段的取值。
+    LoadFacets {
+        generation: u64,
+        job: search::FacetJob,
+    },
     /// 预览的音视频接管了播放条，宿主派发后开始播放（预览页一打开就播放）。
     Autoplay {
         path: String,
@@ -232,6 +241,13 @@ pub enum InspectMessage {
         /// 在线条目准备播放源的结果：后端写下的访问、失败能不能重试。本地文件是默认值。
         prep: super::SourcePrep,
     },
+    /// 音视频打开成流式会话。打不开的走 `MediaLoaded`，整段解码或者写明原因。
+    StreamLoaded {
+        path: String,
+        generation: u64,
+        parts: super::player::StreamParts,
+        prep: super::SourcePrep,
+    },
     /// 歌词文件读完。空正文是没有歌词，舞台从「读取歌词...」换成「暂无歌词」。
     LyricsLoaded {
         path: String,
@@ -273,6 +289,24 @@ pub enum InspectMessage {
         key: FilterList,
         value: String,
     },
+    /// 点选或去掉一个字段的取值。
+    ToggleFacet {
+        key: String,
+        value: String,
+    },
+    /// 展开或收起一个字段的全部取值。
+    ToggleFacetValues(String),
+    /// 展开或收起「标签、颜色、形状、评分和高级条件」。
+    ToggleMoreFilters,
+    FacetsLoaded {
+        generation: u64,
+        result: Result<search::FacetBoard, String>,
+    },
+    RetryFacets,
+    /// 用当前的全部条件打开智能文件夹对话框。
+    SaveAsSmartFolder,
+    /// 结果列表再多显示一批。
+    ShowMoreHits,
     SetMinimumRating(Option<f64>),
     SetMetadataInput {
         key: MetadataInput,
@@ -348,6 +382,8 @@ pub struct InspectState {
     asset_kind: Option<String>,
     repo_id: Option<String>,
     expected_version: i64,
+    /// 当前素材在进度表里的那一行，没看过时为 `None`。详情带来，播放写入后当场更新（`playback_progress.rs`）。
+    pub(super) progress: Option<crate::backend::services::repository::AssetProgress>,
     virtual_asset: bool,
     /// 素材详情带来的本机绝对路径。预览页打开和定位在列表里找不到这条时用它。
     local_absolute_path: Option<String>,
@@ -415,6 +451,7 @@ impl Default for InspectState {
             asset_kind: None,
             repo_id: None,
             expected_version: 0,
+            progress: None,
             virtual_asset: false,
             local_absolute_path: None,
             media_retry: false,
@@ -531,6 +568,7 @@ impl InspectState {
     }
 
     /// 当前素材编辑器四个输入以外的元数据（含还没存完的补丁），原始 JSON 类型。素材详情读回之前是空的。
+    #[cfg(test)]
     pub(crate) fn draft_custom(&self) -> &BTreeMap<String, Value> {
         &self.draft.custom
     }
@@ -559,6 +597,7 @@ impl InspectState {
         bridge::clear_deck(self);
         self.asset_id = None;
         self.asset_kind = None;
+        self.progress = None;
         self.virtual_asset = false;
         self.local_absolute_path = None;
         self.media_retry = false;
@@ -579,6 +618,7 @@ impl InspectState {
         self.error.clear();
         self.asset_id = None;
         self.asset_kind = None;
+        self.progress = None;
         self.virtual_asset = false;
         self.local_absolute_path = None;
         self.palette.clear();
@@ -630,12 +670,7 @@ impl InspectState {
         self.conflict_detail = None;
     }
 
-    pub(super) fn reduce(
-        &mut self,
-        writable: bool,
-        active_repo: Option<&str>,
-        message: InspectMessage,
-    ) {
+    pub(super) fn reduce(&mut self, active_repo: Option<&str>, message: InspectMessage) {
         let hint = tags::clock_hint(&message);
         match message {
             InspectMessage::SetComment(value) => self.draft.comment = value,
@@ -696,6 +731,14 @@ impl InspectState {
             } => {
                 support::note_media(self, path, generation, result, frames, &prep);
             }
+            InspectMessage::StreamLoaded {
+                path,
+                generation,
+                parts,
+                prep,
+            } => {
+                support::note_media(self, path, generation, Ok(parts.session), None, &prep);
+            }
             InspectMessage::LyricsLoaded {
                 path,
                 generation,
@@ -731,6 +774,12 @@ impl InspectState {
             | InspectMessage::PressFilter
             | InspectMessage::CloseFilterBar
             | InspectMessage::ToggleFilter { .. }
+            | InspectMessage::ToggleFacet { .. }
+            | InspectMessage::ToggleFacetValues(_)
+            | InspectMessage::ToggleMoreFilters
+            | InspectMessage::FacetsLoaded { .. }
+            | InspectMessage::RetryFacets
+            | InspectMessage::ShowMoreHits
             | InspectMessage::SetMinimumRating(_)
             | InspectMessage::SetMetadataInput { .. }
             | InspectMessage::SubmitMetadataInput(_)
@@ -741,7 +790,9 @@ impl InspectState {
             | InspectMessage::ApplyShortcut { .. }
             | InspectMessage::RunSearch
             | InspectMessage::SearchFinished { .. }
-            | InspectMessage::OpenHit { .. }) => self.reduce_search(writable, active_repo, message),
+            | InspectMessage::OpenHit { .. }) => self.reduce_search(active_repo, message),
+            // 要改侧栏的对话框，由下面的 `reduce` 处理。
+            InspectMessage::SaveAsSmartFolder => {}
             InspectMessage::OpenTagMenu => self.open_tag_menu(),
             InspectMessage::CloseTagMenu => self.close_tag_menu(),
         }
@@ -758,19 +809,16 @@ mod refresh_asset;
 
 /// 预览、元数据和搜索消息的归约。
 pub(super) fn reduce(model: &mut ShellViewModel, message: InspectMessage) {
-    let writable = model
-        .workspace
-        .active_repository()
-        .is_some_and(|repository| {
-            repository_is_writable(&repository.status, &repository.capabilities)
-        });
+    if matches!(message, InspectMessage::SaveAsSmartFolder) {
+        return search::save::open(model);
+    }
     let repo_id = model.workspace.active_repo_id.clone();
     let follow = bridge::follow(&message);
     let access = support::preview_access(&model.inspect, &message);
     // 元数据保存的失败没有就近显示，交给状态区。
     let saving = matches!(message, InspectMessage::MetadataSaved(_));
     let retagged = model.inspect.retagged_repository(&message);
-    model.inspect.reduce(writable, repo_id.as_deref(), message);
+    model.inspect.reduce(repo_id.as_deref(), message);
     if saving && !model.inspect.error.is_empty() {
         let failure = format!("保存元数据失败：{}", model.inspect.error);
         model

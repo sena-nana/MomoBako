@@ -1,12 +1,12 @@
 //! 插件管理面板里的一张插件卡片和它展开的设置区。
 //!
 //! 卡片是 NanaUI 的描边 `Card`，内容：名称和状态徽章（`StatusBadge`）、说明、插件 id 和版本、
-//! 禁用或降级原因（`callout` 提示条）、分类到能力的标签（`tag`）、依赖 / 权限 / Hook / 执行记录
-//! 四段（依赖和执行结果是状态徽章，权限和 Hook 是标签）、底部的启用开关（`Switch`）和设置 / 删除，
+//! 禁用或降级原因（`callout` 提示条）、分类到能力的标签（`tag`）、依赖 / 权限
+//! 两段（依赖是状态徽章，权限是标签）、底部的启用开关（`Switch`）和设置 / 删除，
 //! 展开设置时下面多一块设置区（设置标题和说明、「打开目录」、下载服务或 Office 转换状态、来源账号区、
 //! 字段表单）。
 //!
-//! 卡片按插件 id 做键只建一次：文字、徽章色调、开关和禁用状态绑定在卡片投影上；标签、原因和四段没有
+//! 卡片按插件 id 做键只建一次：文字、徽章色调、开关和禁用状态绑定在卡片投影上；标签、原因和两段没有
 //! 可聚焦的控件，内容变了整块换；设置区只在展开时建。处理器只带插件 id。
 
 use std::sync::Arc;
@@ -19,8 +19,8 @@ use nana_ui::runtime::{
     Activate, AlignSpec, Card, LengthSpec, Stack, StatusTone, Switch, ToggleChanged,
 };
 use nana_ui_core::{
-    ButtonKind, CardKind, GridTrack, SemanticColorRole as Role, SpacingRole, SpacingStep,
-    SwitchControlPosition, TextWeight, TypeRole,
+    ButtonKind, CardKind, GridTrack, SemanticColorRole as Role, SpacingStep, SwitchControlPosition,
+    TextWeight, TypeRole,
 };
 
 use super::super::ShellMessage;
@@ -28,7 +28,7 @@ use super::super::plugin_ui::{self, PluginUiMessage};
 use super::AdminMessage;
 use super::bind::{ActionDisabled, row_flag, row_text};
 use super::icons;
-use super::plugins_state::{ExecutionView, PluginCardView, PluginPanelSignals};
+use super::plugins_state::{PluginCardView, PluginPanelSignals};
 use super::style::{self, Edge, Gap, action, column, label, pad, row, wrapping};
 use crate::theme_map::tiers;
 
@@ -187,7 +187,7 @@ fn chips_row(values: &[String], pid: &str) -> AnyView {
     .into_any()
 }
 
-/// 依赖、权限、Hook 和执行记录四段，标签列 56 宽。每段没有内容时不占布局，内容变了整段换。
+/// 依赖和权限两段，标签列 56 宽。每段没有内容时不占布局，内容变了整段换。
 fn sections(card: CardItem, pid: &str) -> Vec<AnyView> {
     let dependencies = dynamic(
         row_flag(card, |card| card.dependencies.clone()),
@@ -211,28 +211,7 @@ fn sections(card: CardItem, pid: &str) -> Vec<AnyView> {
     .visible(row_flag(card, |card| !card.permissions.is_empty()))
     .key(format!("admin-plugin-permissions-{pid}"))
     .into_any();
-    let hooks = dynamic(
-        row_flag(card, |card| card.hooks.clone()),
-        |items: &Vec<String>| section("Hook", items.iter().map(|text| tag(text.clone())).collect()),
-    )
-    .visible(row_flag(card, |card| !card.hooks.is_empty()))
-    .key(format!("admin-plugin-hooks-{pid}"))
-    .into_any();
-    let executions = dynamic(
-        row_flag(card, |card| card.executions.clone()),
-        |items: &Vec<ExecutionView>| {
-            section_with_body(
-                "执行记录",
-                widget(column(SpacingStep::Md))
-                    .children(items.iter().map(execution_item).collect::<Vec<_>>())
-                    .into_any(),
-            )
-        },
-    )
-    .visible(row_flag(card, |card| !card.executions.is_empty()))
-    .key(format!("admin-plugin-executions-{pid}"))
-    .into_any();
-    vec![dependencies, permissions, hooks, executions]
+    vec![dependencies, permissions]
 }
 
 /// 依赖状态和执行结果：NanaUI 的 `StatusBadge`。
@@ -280,76 +259,6 @@ fn section_with_body(title: &str, body: AnyView) -> AnyView {
             )),
             body,
         ))
-        .into_any()
-}
-
-/// 一条执行记录：`grid-template-columns: auto minmax(0, 1fr)`，状态小块加标题、槽位、消息和时间。
-fn execution_item(record: &ExecutionView) -> AnyView {
-    let mut lines = vec![
-        widget(row(SpacingStep::Sm).wrap(true))
-            .children((
-                widget(label(
-                    record.title.clone(),
-                    TypeRole::Meta,
-                    TextWeight::Bold,
-                    Role::Text,
-                )),
-                widget(label(
-                    record.slot.clone(),
-                    TypeRole::Meta,
-                    TextWeight::Regular,
-                    Role::Muted,
-                )),
-            ))
-            .into_any(),
-    ];
-    if !record.message.is_empty() {
-        lines.push(
-            widget(wrapping(style::label_lh(
-                record.message.clone(),
-                TypeRole::Meta,
-                TextWeight::Regular,
-                Role::Muted,
-                1.45,
-            )))
-            .into_any(),
-        );
-    }
-    lines.push(
-        widget(style::label_lh(
-            record.time.clone(),
-            TypeRole::Meta,
-            TextWeight::Regular,
-            Role::Muted,
-            1.45,
-        ))
-        .into_any(),
-    );
-    let grid = Stack::from_layout(nana_ui_core::LayoutStyle::default()).with_layout(|layout| {
-        layout.display = Some(nana_ui_core::DisplaySpec::Grid);
-        layout.grid.columns = Some(vec![
-            GridTrack::Auto,
-            GridTrack::MinMax {
-                min_px: 0.0,
-                fr: 1.0,
-                max_px: None,
-            },
-        ]);
-        tiers::gap(layout, SpacingStep::Md);
-        layout.width = Some(LengthSpec::Fill);
-        layout.align_items = AlignSpec::Start;
-    });
-    widget(grid)
-        .children((
-            badge(&record.status, record.tone),
-            widget(
-                Stack::column(0.0)
-                    .gap_step(SpacingRole::Copy)
-                    .min_width(LengthSpec::Px(0.0)),
-            )
-            .children(lines),
-        ))
-        .key(format!("admin-plugin-execution-{}", record.key))
         .into_any()
 }
 

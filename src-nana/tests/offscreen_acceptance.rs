@@ -611,13 +611,17 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "preview-audio-failed" => &["无法预览该音频", "没有原生解码器"],
         // 刷新文件夹树时仓库还在同步：侧栏状态区写第一步和百分比。
         "folder-tree-refresh" => &["扫描文件夹结构", "33%"],
-        "filter-bar" => &["当前资源库筛选", "格式筛选"],
+        "filter-bar" => &["筛选「默认资源库」", "格式筛选"],
         // 三个条件生效，结果是命中的 cover.png。
         "filter-bar-active" => &["3 个条件", "默认资源库 / cover.png"],
         // 查询跑完没有命中：空状态写明全部资源库里没有匹配的文件。
-        "search-empty" => &["当前查询: 不存在的文件", "0 条结果", "没有匹配的文件"],
+        "search-empty" => &[
+            "全部资源库 · 查询「不存在的文件」",
+            "0 个文件",
+            "没有匹配的文件",
+        ],
         // 有资源库，搜索派发出去时领域服务没起来：只画交回的失败原因，不写命中。
-        "search-failed" => &["当前查询: 封面", "1 个仓库", "0 条结果", "领域服务未启动"],
+        "search-failed" => &["全部资源库 · 查询「封面」", "领域服务未启动"],
         // 没有资源库时的日志：历史答空，写空文案（说明由 `scene_values` 检查），不写四条夹具日志。
         "logs-no-library" => &[
             "系统日志",
@@ -643,14 +647,13 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
             "无资源库",
         ],
         // 没有资源库：写空状态标题和说明，不写仓库名、命中或查询。
-        "search-no-library" => &[
-            "搜索结果",
-            "全局搜索",
-            "输入关键词、标签或评分条件后，这里会展示跨仓库结果。",
-            "0 个仓库",
-            "0 条结果",
-            "还没有可搜索的资源库",
-        ],
+        "search-no-library" => &["搜索结果", "还没有可搜索的资源库"],
+        // 「音乐」文件夹认成音乐库：艺术家先收着，命中按「首」数。
+        "filter-facets" => &["筛选「音乐」", "艺术家筛选", "全部 9 个", "10 首", "3:42"],
+        "filter-facets-expanded" => &["筛选「音乐」", "收起", "旧仓库  1"],
+        "filter-facets-loading" => &["筛选「音乐」", "正在统计可选的取值…"],
+        // 统计派发出去时领域服务没起来。
+        "filter-facets-failed" => &["筛选「音乐」", "统计取值失败：领域服务未启动", "重试"],
         // 移动还没回来：文件列写「正在处理文件」，任务弹层的仓库操作行爬到上限。
         "file-operation-progress" => &["正在处理文件", "移动文件", "移动到目标文件夹", "88%"],
         // 换仓库停在启动页第 2 步，侧栏收起。
@@ -661,7 +664,28 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "preview-no-player" => &["没有可用于播放此媒体的插件", "未选择播放内容"],
         // Shift 选出一段再 Ctrl 加一项：详情写多选摘要。
         "rename-batch-dialog" => &["批量重命名", "名称模板", "2 个名称不能用"],
+        "continue-list"
+        | "continue-books-empty"
+        | "continue-empty"
+        | "continue-loading"
+        | "continue-failed"
+        | "continue-menu" => &["继续"],
+        "organize-selected" => &["批量编辑 12 个文件", "按模板整理..."],
+        "organize-dialog" => &["整理 12 个文件", "会移动 9", "缺字段 2", "移动 9 个文件"],
+        "organize-unfinished" => &["上次的整理没有做完", "退回", "继续"],
+        "organize-finished" => &["已移动 8 个文件", "整批退回"],
         "files-multi-select" => &["4 个项目", "4 个文件", "批量编辑 4 个文件"],
+        "lookup-idle" => &[
+            "在 MusicBrainz 查信息",
+            "会发送标题、艺术家和专辑，不发送文件名和路径。",
+        ],
+        "lookup-running" => &["正在查 MusicBrainz，第 4 个，共 12 个", "取消"],
+        "lookup-waiting" => &["查得太频繁，30 秒后自动继续。"],
+        "lookup-found" => &["MusicBrainz · 匹配 96%", "全部采纳", "另外 2 个结果"],
+        "lookup-found-others" => &["匹配 81%", "收起另外的结果"],
+        "lookup-not-found" => &["没有找到匹配的录音。改一下标题或艺术家再试。", "再查一次"],
+        "lookup-network" => &["连不上 MusicBrainz。检查网络后重试。", "重试"],
+        "lookup-batch-done" => &["在 MusicBrainz 查信息", "12 个项目"],
         "files-list-music" => &["艺术家", "山谷合唱团", "专辑"],
         "files-history" => &["修改历史", "3 次", "修改 评分"],
         // 侧栏点回收站。夹具摘要里回收站是 0，目录读回来是空列表，不编已删除文件。

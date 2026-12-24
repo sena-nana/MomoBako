@@ -23,7 +23,6 @@ fn archive_entry_shows_pdf_pages_and_nested_names() {
     let outer_list = native_text(&state);
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("page.pdf".into()),
     );
@@ -66,7 +65,7 @@ fn archive_entry_shows_pdf_pages_and_nested_names() {
     assert!(harness.find("2 页 PDF").is_some(), "页数来自这一份");
     let mut state = std::mem::replace(&mut harness.model.inspect, Default::default());
     drop(harness);
-    state.reduce(true, Some("repo"), InspectMessage::TurnPage(1));
+    state.reduce(Some("repo"), InspectMessage::TurnPage(1));
     match &state.archive_entry.as_ref().expect("还在这一份 PDF").kind {
         ArchiveEntryKind::Pdf {
             frames,
@@ -81,13 +80,8 @@ fn archive_entry_shows_pdf_pages_and_nested_names() {
     }
     assert_eq!(native_text(&state), outer_list);
 
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
-    state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("bad.pdf".into()),
     );
@@ -113,22 +107,13 @@ fn archive_entry_shows_pdf_pages_and_nested_names() {
     let mut state = std::mem::replace(&mut harness.model.inspect, Default::default());
     drop(harness);
 
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     for name in ["nope.txt"] {
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::OpenArchiveFile(name.into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::OpenArchiveFile(name.into()));
         assert!(state.take_effects().is_empty(), "{name} 应停在名单上");
     }
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("broken.zip".into()),
     );
@@ -145,7 +130,6 @@ fn archive_entry_shows_pdf_pages_and_nested_names() {
     assert_eq!(native_text(&state), outer_list);
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("inner.zip".into()),
     );
@@ -187,7 +171,6 @@ fn archive_entry_shows_pdf_pages_and_nested_names() {
     drop(harness);
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::EnterArchive("inner.zip/sub".into()),
     );
@@ -197,22 +180,16 @@ fn archive_entry_shows_pdf_pages_and_nested_names() {
     assert!(!inside.contains("note.txt"), "{inside}");
 
     for name in ["inner.zip/clip.rar", "inner.zip/missing.txt"] {
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::OpenArchiveFile(name.into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::OpenArchiveFile(name.into()));
         assert!(state.take_effects().is_empty(), "{name} 应停在内层名单上");
         assert!(state.archive_entry.is_none(), "{name}");
     }
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::EnterArchive("inner.zip".into()),
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("inner.zip/note.txt".into()),
     );
@@ -225,17 +202,12 @@ fn archive_entry_shows_pdf_pages_and_nested_names() {
     );
     assert_eq!(state.archive_nests.len(), 1, "面包屑还能回到内层名单");
 
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     assert!(state.archive_nests.is_empty());
     assert!(state.archive_entry.is_none());
     assert_eq!(native_text(&state), outer_list);
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("pack.7z".into()),
     );
@@ -246,12 +218,10 @@ fn archive_entry_shows_pdf_pages_and_nested_names() {
     assert!(listed.contains("dir · 目录"), "{listed}");
     assert!(!listed.contains("yo") && !listed.contains("hi"), "{listed}");
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::EnterArchive("pack.7z/dir".into()),
     );
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("pack.7z/dir/a.txt".into()),
     );
@@ -298,7 +268,6 @@ fn archive_entry_shows_office_text_and_model_raster() {
     let outer_list = native_text(&state);
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("note.docx".into()),
     );
@@ -324,13 +293,8 @@ fn archive_entry_shows_office_text_and_model_raster() {
     );
     state = unmount(harness);
 
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
-    state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("sheet.xlsx".into()),
     );
@@ -341,13 +305,8 @@ fn archive_entry_shows_office_text_and_model_raster() {
     }
     finish(&mut state, "pack.zip", Ok(preview));
 
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
-    state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("old.doc".into()),
     );
@@ -358,13 +317,8 @@ fn archive_entry_shows_office_text_and_model_raster() {
     }
     finish(&mut state, "pack.zip", Ok(preview));
 
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
-    state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("bad.docx".into()),
     );
@@ -385,13 +339,8 @@ fn archive_entry_shows_office_text_and_model_raster() {
     assert!(shows(&harness, "没有可提取的文本"));
     state = unmount(harness);
 
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
-    state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("tri.obj".into()),
     );
@@ -401,7 +350,6 @@ fn archive_entry_shows_office_text_and_model_raster() {
     assert!(model_has_mesh(&preview));
     finish(&mut state, "pack.zip", Ok(preview));
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::Orbit {
             yaw: 1.2,
@@ -432,17 +380,9 @@ fn archive_entry_shows_office_text_and_model_raster() {
     assert!(harness.find("OBJ").is_some());
     state = unmount(harness);
 
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     for name in ["tri.stl", "part.3mf", "avatar.vrm"] {
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::OpenArchiveFile(name.into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::OpenArchiveFile(name.into()));
         let preview = take(&mut state, &zip);
         assert!(
             model_rgba(&preview).iter().any(|byte| *byte == 70),
@@ -450,15 +390,10 @@ fn archive_entry_shows_office_text_and_model_raster() {
         );
         assert!(model_has_mesh(&preview), "{name}");
         finish(&mut state, "pack.zip", Ok(preview));
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::EnterArchive(String::new()),
-        );
+        state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     }
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("head.fbx".into()),
     );
@@ -486,13 +421,8 @@ fn archive_entry_shows_office_text_and_model_raster() {
     );
     state = unmount(harness);
 
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
-    state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("scene.blend".into()),
     );
@@ -512,13 +442,8 @@ fn archive_entry_shows_office_text_and_model_raster() {
     }
     finish(&mut state, "pack.zip", Ok(preview));
 
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
-    state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("bad.obj".into()),
     );
@@ -540,14 +465,9 @@ fn archive_entry_shows_office_text_and_model_raster() {
     assert!(shows(&harness, "没有顶点或面"));
     state = unmount(harness);
 
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     assert!(state.archive_entry.is_none());
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("clip.mp4".into()),
     );

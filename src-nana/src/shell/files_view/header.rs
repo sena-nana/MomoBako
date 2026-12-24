@@ -134,6 +134,14 @@ fn crumbs(model: &ShellViewModel, ctx: &FileContext) -> Vec<Crumb> {
             current: false,
         });
     }
+    if let Some(group) = model.library_views.opened() {
+        crumbs.push(Crumb {
+            label: group.label.clone(),
+            key: "file-crumb-group".into(),
+            target: None,
+            current: false,
+        });
+    }
     if let Some(last) = crumbs.last_mut() {
         last.current = true;
     }

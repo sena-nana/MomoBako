@@ -31,7 +31,6 @@
   ],
   "requires": ["momobako.service.downloader"],
   "optional": [],
-  "hooks": [],
   "contributes": {
     "apiTests": [
       {

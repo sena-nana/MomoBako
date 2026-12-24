@@ -10,16 +10,18 @@ use serde_json::Value;
 
 use crate::backend::app::RepositoryQueryService;
 use crate::backend::services::repository::{
-    FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest, RevisionActionRequest,
-    RevisionRestoreRequest, SearchDateFilter, SearchMetadataFilter, SearchNumberFilter,
-    SearchRequest, SearchSort, SmartFolderFilter,
+    EntryScope, FacetRequest, FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest,
+    RevisionActionRequest, RevisionRestoreRequest, SearchDateFilter, SearchMetadataFilter,
+    SearchNumberFilter, SearchRequest, SearchSort, SmartFolderFilter,
 };
-use crate::dispatch::playback_source::{Requester, prepare_and_read};
+use crate::dispatch::playback_source::{
+    MediaRequest as OpenRequest, Opened, Requester, open_media,
+};
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::inspect_lyrics::{self, LyricHint};
 use crate::shell::{
-    DateBound, HistoryStep, InspectEffect, InspectMessage, NumberBound, SearchRequestDraft,
-    SearchRow, ShellMessage,
+    DateBound, FacetAsk, FacetJob, HistoryStep, InspectEffect, InspectMessage, NumberBound,
+    SearchRequestDraft, SearchRow, ShellMessage, load_facets,
 };
 use crate::shell::{SourcePrep, is_video_extension};
 use crate::{MomoBakoApplication, decode_preview_pixels, prepare_preview_text};
@@ -114,6 +116,9 @@ pub(crate) fn effects(
                 generation,
                 request,
             } => dispatch_search(app, context, generation, request),
+            InspectEffect::LoadFacets { generation, job } => {
+                dispatch_facets(app, context, generation, job)
+            }
         }
     }
 }
@@ -213,8 +218,8 @@ struct MediaRequest {
     virtual_entry: bool,
 }
 
-/// 读出音视频并解码。本地条目经仓库服务读字节；在线条目先经 `momobako.playback.prepare` 准备播放源、读准备好的
-/// 本地文件（`dispatch/playback_source.rs`），准备失败时标成可以重试，预览框给「重试」。
+/// 打开音视频：先试流式会话，打不开时整段解码。在线条目先经 `momobako.playback.prepare` 准备播放源，准备失败时
+/// 标成可以重试，预览框给「重试」（`dispatch/playback_source.rs`）。
 fn dispatch_media(
     app: &MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
@@ -248,29 +253,36 @@ fn dispatch_media(
             let query = services.repository_query.clone();
             let tasks = services.tasks.clone();
             move || {
-                let (bytes, mut prep, hint) = if virtual_entry {
-                    prepare_and_read(&tasks, Requester::Preview, &repo_id, &path)
-                } else {
-                    (
-                        query.read_file(FileReadRequest {
-                            repo_id: repo_id.clone(),
-                            path: path.clone(),
-                        }),
-                        SourcePrep::default(),
-                        LyricHint::Absent,
-                    )
-                };
-                // 和播放条装当前项走同一个解码：坏的 wav、mp3、flac、ogg 报它自己的原因，预览页写出来的和播放条一致。
-                let result = bytes.and_then(|bytes| {
-                    crate::shell::player::decode_media(&repo_id, &extension, &bytes)
-                });
+                // 和播放条装当前项走同一条路：坏的 wav、mp3、flac、ogg 报它自己的原因，预览页写出来的和播放条一致。
+                let (result, mut prep, hint) = open_media(
+                    &query,
+                    &tasks,
+                    OpenRequest {
+                        requester: Requester::Preview,
+                        repo_id: &repo_id,
+                        path: &path,
+                        extension: &extension,
+                        virtual_entry,
+                    },
+                );
                 // 音频解出来以后再读歌词，舞台先出来，读的时候写「读取歌词...」。视频不读。
                 inspect_lyrics::schedule_lyrics(
                     &mut prep,
                     hint,
                     result.is_ok() && !is_video_extension(&extension),
                 );
-                media_message(path, generation, result, prep)
+                match result {
+                    Ok(Opened::Stream(parts)) => {
+                        ShellMessage::Inspect(InspectMessage::StreamLoaded {
+                            path,
+                            generation,
+                            parts,
+                            prep,
+                        })
+                    }
+                    Ok(Opened::Memory(parts)) => media_message(path, generation, Ok(parts), prep),
+                    Err(error) => media_message(path, generation, Err(error), prep),
+                }
             }
         },
     );
@@ -552,7 +564,7 @@ fn to_service_request(request: SearchRequestDraft) -> SearchRequest {
         exclude_date_filters: some_dates(request.exclude_date_filters),
         number_filters: some_numbers(request.number_filters),
         date_filters: some_dates(request.date_filters),
-        formats: some_list(request.formats),
+        formats: None,
         min_rating: request.min_rating,
         // 筛选栏没有匹配方式开关，多个条件总是全部满足，不传 `matchMode`。
         match_mode: None,
@@ -561,20 +573,24 @@ fn to_service_request(request: SearchRequestDraft) -> SearchRequest {
             direction: request.sort_direction.unwrap_or_else(|| "asc".into()),
         }),
         limit: request.limit,
+        facet_filters: (!request.facet_filters.is_empty()).then_some(request.facet_filters),
+        path_prefix: request.path_prefix,
     }
 }
 
-/// 筛选栏的条件写成智能文件夹的筛选，查文件网格用。
+/// 筛选栏的条件写成智能文件夹的筛选，查文件网格和统计取值共用。
 pub(super) fn to_filter(request: SearchRequestDraft) -> SmartFolderFilter {
     let request = to_service_request(request);
     SmartFolderFilter {
         query: Some(request.query).filter(|query| !query.trim().is_empty()),
+        path_prefix: request.path_prefix,
         exclude_query: request.exclude_query,
         exclude_path_prefixes: request.exclude_path_prefixes,
         tags: request.tags,
         formats: request.formats,
         asset_kinds: request.asset_kinds,
         metadata_filters: request.metadata_filters,
+        facet_filters: request.facet_filters,
         exclude_tags: request.exclude_tags,
         exclude_formats: request.exclude_formats,
         exclude_metadata_filters: request.exclude_metadata_filters,
@@ -587,6 +603,45 @@ pub(super) fn to_filter(request: SearchRequestDraft) -> SmartFolderFilter {
         limit: request.limit,
         ..SmartFolderFilter::default()
     }
+}
+
+/// 统计筛选栏里各字段的取值。
+fn dispatch_facets(
+    app: &MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    generation: u64,
+    job: FacetJob,
+) {
+    let loaded =
+        move |result| ShellMessage::Inspect(InspectMessage::FacetsLoaded { generation, result });
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "统计筛选取值",
+        move |error| loaded(Err(error)),
+        |services| {
+            let query = services.repository_query.clone();
+            move || {
+                loaded(load_facets(job, |ask| {
+                    query.load_facets(to_facet_request(ask)?)
+                }))
+            }
+        },
+    );
+}
+
+/// 筛选条件和智能文件夹是同一套，写进统计的范围里。
+fn to_facet_request(ask: FacetAsk) -> Result<FacetRequest, String> {
+    let request = ask.request;
+    Ok(FacetRequest {
+        scope: EntryScope {
+            repo_id: request.repo_id.clone().ok_or("没有打开的资源库")?,
+            filter: to_filter(request),
+            extensions: None,
+        },
+        fields: ask.fields,
+        limit: ask.limit,
+    })
 }
 
 fn some_list(values: Vec<String>) -> Option<Vec<String>> {

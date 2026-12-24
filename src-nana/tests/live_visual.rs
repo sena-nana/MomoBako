@@ -340,7 +340,10 @@ fn assert_clicks() {
     click_label(&mut session, "显示筛选栏");
     let _ = pump(&mut session, &mut model);
     let nodes = session.accessibility_dump();
-    assert!(has_label(&nodes, "当前资源库筛选"), "打开筛选后没有筛选栏");
+    assert!(
+        has_label(&nodes, "筛选「动画素材」"),
+        "打开筛选后没有筛选栏"
+    );
     assert!(
         nodes
             .iter()
@@ -364,7 +367,10 @@ fn assert_clicks() {
             .iter()
             .all(|node| node.label.as_deref() != Some("隐藏筛选栏"))
     );
-    assert!(!has_label(&nodes, "当前资源库筛选"), "关闭筛选后筛选栏还在");
+    assert!(
+        !has_label(&nodes, "筛选「动画素材」"),
+        "关闭筛选后筛选栏还在"
+    );
 }
 
 fn assert_smart_folder_dialog() {

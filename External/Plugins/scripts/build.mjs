@@ -89,7 +89,8 @@ function createManifestOnlyProject(manifest) {
 }
 
 function pluginMatchesRequest(name, manifest, project) {
-  if (requestedPluginIds.size === 0) return true;
+  // `release: false` 是还没实现的插件：源码留着，不进发布包；点名时照样能构建。
+  if (requestedPluginIds.size === 0) return project.release !== false;
   return [name, manifest.pluginId, project.pluginId]
     .filter(Boolean)
     .some((id) => requestedPluginIds.has(id));

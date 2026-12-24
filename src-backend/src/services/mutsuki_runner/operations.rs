@@ -8,13 +8,14 @@ use std::{
 
 use mutsuki_runtime_contracts::{DomainEvent, RunnerResult, RuntimeError, ScalarValue, Task};
 use serde::{de::DeserializeOwned, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::protocols::*;
 use crate::services::repository::{
     download_playlist_with_progress_cancellable, CancellationCheck, DownloaderPlaylistRequest,
     EntryDeleteRequest, EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest,
-    FileDeleteRequest, RepositoryState,
+    FileDeleteRequest, Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled,
+    PluginLookupHost, RepositoryState,
 };
 use crate::services::runtime::{sync_watched_paths, RepositoryRuntime};
 
@@ -25,16 +26,20 @@ const ERROR_OPERATION_FAILED: &str = "momobako.operation_failed";
 pub(super) struct RepositoryTaskExecutor<'a> {
     runtime: &'a RepositoryRuntime,
     cancellation: &'a dyn CancellationCheck,
+    /// 任务还在跑的时候就把进度写进快照，任务弹层能看着它走。
+    report: &'a dyn Fn(&Value),
 }
 
 impl<'a> RepositoryTaskExecutor<'a> {
     pub(super) fn new(
         runtime: &'a RepositoryRuntime,
         cancellation: &'a dyn CancellationCheck,
+        report: &'a dyn Fn(&Value),
     ) -> Self {
         Self {
             runtime,
             cancellation,
+            report,
         }
     }
 
@@ -149,6 +154,26 @@ impl<'a> RepositoryTaskExecutor<'a> {
                     self.write(|state| self.delete_entries(state, request)),
                 )
             }
+            PROTOCOL_ORGANIZE_RUN => finish_operation(
+                task,
+                events,
+                self.write(|state| {
+                    state.run_organize(decode_request(task)?, self.cancellation, &mut |progress| {
+                        self.report_live(progress)
+                    })
+                }),
+            ),
+            PROTOCOL_ORGANIZE_PLAN => finish_operation(
+                task,
+                events,
+                self.write(|state| {
+                    state.run_organize_plan(
+                        decode_request(task)?,
+                        self.cancellation,
+                        &mut |progress| self.report_live(progress),
+                    )
+                }),
+            ),
             PROTOCOL_REPOSITORY_ACTION_RUN => finish_operation(
                 task,
                 events,
@@ -161,12 +186,20 @@ impl<'a> RepositoryTaskExecutor<'a> {
             ),
             PROTOCOL_PLAYBACK_PREPARE => self.prepare_playback(task, events),
             PROTOCOL_PLAYLIST_DOWNLOAD => self.download_playlist(task, events),
+            PROTOCOL_METADATA_LOOKUP => self.lookup_metadata(task, events),
             protocol_id => Err(runtime_error(
                 "task.unsupported",
                 protocol_id,
                 "内建长任务 runner 不支持该协议。",
             )),
         }
+    }
+
+    /// 报一次只供显示的进度，不留进任务结果。
+    fn report_live(&self, progress: impl Serialize) -> Result<(), String> {
+        let progress = serde_json::to_value(progress).map_err(|error| error.to_string())?;
+        (self.report)(&progress);
+        Ok(())
     }
 
     /// 删除一个或一批条目。一批时逐条删，条目之间可以取消；结果带最后一次删除后的目录快照。
@@ -230,6 +263,36 @@ impl<'a> RepositoryTaskExecutor<'a> {
             .checkpoint()
             .map_err(|error| operation_error(task, error))?;
         encode_result(task, response, events)
+    }
+
+    /// 联网查信息：问的时候不占写锁，每查到一个占一次锁马上存。取消以后已经问到的照样存，所以存的这一步
+    /// 等锁时不看取消。
+    fn lookup_metadata(
+        &self,
+        task: &Task,
+        events: &mut Vec<DomainEvent>,
+    ) -> Result<RunnerResult, RuntimeError> {
+        let state: &RepositoryState = &self.runtime.repository_state;
+        let operation = decode_request::<MetadataLookupRequest>(task).and_then(|request| {
+            let repo_id = request.repo_id.clone();
+            let report = |progress: LookupProgress| match serde_json::to_value(progress) {
+                Ok(progress) => (self.report)(&progress),
+                Err(error) => eprintln!("lookup progress could not be encoded: {error}"),
+            };
+            let store = |asset_id: &str, candidates: Vec<Value>| {
+                let _guard = acquire_cancellable_lock(&self.runtime.write_lock, &NeverCancelled)?;
+                state.store_lookup_candidates(&repo_id, asset_id, candidates)
+            };
+            Lookup {
+                state,
+                host: &PluginLookupHost::new(state),
+                cancellation: self.cancellation,
+                report: &report,
+                store: &store,
+            }
+            .run(request)
+        });
+        finish_operation(task, events, operation)
     }
 
     /// 下载播放列表，并保留现有下载器的逐项进度数据。
@@ -353,7 +416,6 @@ fn runtime_error(code: &str, protocol_id: &str, message: impl Into<String>) -> R
 mod tests {
     use super::*;
     use crate::services::repository::RepositoryFolderRequest;
-    use serde_json::Value;
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         Arc,

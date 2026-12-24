@@ -1,32 +1,31 @@
 # 插件分层后续 TODO
 
-本文记录插件类别与职责分层已经落地后的剩余工作。当前已完成 manifest 层的 `category`、依赖、hook、贡献声明，以及第一批官方 `library-kind`、`parser`、`service` manifest-only 插件；以下 TODO 仍需继续实现。
+本文记录插件类别与职责分层已经落地后的剩余工作。当前已完成 manifest 层的 `category`、依赖、贡献声明，以及第一批官方 `library-kind`、`parser`、`service` manifest-only 插件；以下 TODO 仍需继续实现。
 
 ## P0 核心宿主能力
 
-- 候选确认队列：统一承载 parser、provider、library-kind 产出的 metadata 补全、封面、归并、重命名和移动候选。
+- 候选确认：parser 和 provider 的 metadata 候选已统一确认、写入和撤销；封面和归并候选还没做。
 - metadata 合并与冲突处理：按字段来源、置信度、人工编辑优先级生成可确认 diff。
-- 批量整理计划：核心负责生成预览、冲突检查、事务执行、审计记录和回滚依据；插件只声明规则和候选。
+- 批量整理计划：已实现预览、冲突检查、逐项执行、断点继续和整批退回，模板由库类型插件声明；还没做的是非本地资源库，以及同名歌词和字幕跟着移动。
 - 动作执行器扩展：现有核心动作表已可承载 Eagle actions 和 metadata/tag 原生步骤；后续为移动、复制、重命名、删除、导出等危险步骤补齐 dry-run、确认、审计和回滚。
-- 统一进度模型：支持观看、收听、阅读、游玩状态，记录当前位置、百分比、最后打开时间、评分和收藏。
-- 播放列表与 PiP 宿主：核心维护队列、快捷键、窗口状态和进度回写，media preview 和库类型插件只通过 hook 接入。
+- 统一进度模型：已记录状态、位置、总长和最后打开时间，视频和音频共用；阅读和游玩还没有数据来源。
+- 播放列表与 PiP 宿主：核心维护队列、快捷键、窗口状态和进度回写，media preview 和库类型插件只通过 `contributes` 接入。
 - 下载任务队列：核心维护任务状态、失败重试、输出路径和候选写入，下载服务插件只提供执行能力。
 
 ## P0 插件运行时与编排
 
-- 插件依赖解析：已读取 manifest 的 `requires` / `optional` 并在插件管理中展示缺失依赖、禁用原因和降级结果；当前已先接入通用插件调用入口，required 依赖不可用会拦截执行，optional 依赖不可用会在调用响应中记录降级。完整 Hook 调度器的运行记录仍待实现。
-- 权限授权：已在插件管理中展示 manifest `permissions`，宿主按它拦截调用和宿主长任务，对应关系见 [API 设计](./api-design.md) 的「插件权限」。`runCommand`、`deriveAI` 还没有对应的宿主能力；插件进程没有沙箱。
-- Hook 调度器：把 `playlist`、`pip`、`progress`、`candidateQueue`、`batchOrganize`、`downloadQueue`、`metadataMerge`、`renameMove`、`auditLog`、`search` 接入核心动作表和运行记录。
+- 插件依赖解析：已读取 manifest 的 `requires` / `optional` 并在插件管理中展示缺失依赖、禁用原因和降级结果；当前已先接入通用插件调用入口，required 依赖不可用会拦截执行，optional 依赖不可用会在调用响应中记录降级。
+- 权限授权：已在插件管理中展示 manifest `permissions`，宿主按它拦截调用和宿主长任务，对应关系见 [API 设计](./api-design.md) 的「插件权限」；没有声明 `network` 的插件不能注册联网候选源，没有声明 `readRepository` 的解析器拿不到文件路径。`runCommand`、`deriveAI` 还没有对应的宿主能力；插件进程没有沙箱。
 - 降级提示：缺 library-kind 回退通用库；缺 parser 只保留原始文件信息；缺 preview 显示不可预览；缺 service 禁用对应动作。
-- 插件管理 UI：按 `source`、`library-kind`、`parser`、`preview`、`service` 分组，显示依赖、权限、hook 和贡献内容。
+- 插件管理 UI：按 `source`、`library-kind`、`parser`、`preview`、`service` 分组，显示依赖、权限和贡献内容。
 
 ## P1 Parser 与 Provider
 
 - Parser 注册表：按扩展名、MIME、目录信号和探测结果选择解析器，输出标准化候选。
-- 本地媒体解析：接入音频、视频、图片、字体、电子书、压缩包 parser 的实际 runtime。
+- 本地媒体解析：音频、视频、图片、字体、电子书、压缩包已实现；还没做的是主色和感知哈希、PDF 和 Office 文档、WOFF 字体。
 - 容器索引：压缩包、CBZ/CBR、安装包不默认解包，先记录内部清单、入口文件、封面候选和重复线索。
-- Provider 标准协议：统一搜索候选、详情补全、封面候选、外部 ID、来源、置信度、限流和失败状态。
-- 手动联网搜刮：MusicBrainz、TMDB、Bangumi 等 provider 必须由用户触发或库级设置开启。
+- Provider 标准协议：已统一搜索候选、外部 ID、来源、置信度、限流和失败状态；封面候选还没做。
+- 手动联网搜刮：MusicBrainz 已实现，只由用户触发；TMDB 和 Bangumi 还没做。
 
 ## P1 Library-kind 体验
 
@@ -49,4 +48,4 @@
 - 插件不能直接写 metadata 或移动/重命名文件，只能创建候选。
 - 所有危险写操作由核心确认、执行、审计。
 - 官方插件和第三方插件使用同一 manifest taxonomy。
-- 新增库类型不需要修改核心 UI 页面，只需声明字段、视图、hook 和依赖。
+- 新增库类型不需要修改核心 UI 页面，只需声明字段、视图和依赖。

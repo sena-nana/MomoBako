@@ -31,24 +31,24 @@ fn filter_actions_switch_to_the_search_panel_only_when_they_apply() {
     send(&mut model, InspectMessage::ApplyAdvanced);
     assert_eq!(model.workspace.panel, WorkspacePanel::Search);
 
-    let mut locked = ShellViewModel::default();
-    locked
+    let mut read_only = ShellViewModel::default();
+    read_only
         .workspace
         .present_repository(repository("repo", false));
-    locked.workspace.panel = WorkspacePanel::Files;
+    read_only.workspace.panel = WorkspacePanel::Files;
     send(
-        &mut locked,
+        &mut read_only,
         InspectMessage::ToggleFilter {
-            key: FilterList::Formats,
+            key: FilterList::Tags,
             value: "png".into(),
         },
     );
     assert_eq!(
-        locked.workspace.panel,
-        WorkspacePanel::Files,
-        "不可写仓库不切面板"
+        read_only.workspace.panel,
+        WorkspacePanel::Search,
+        "只读仓库也能筛选"
     );
-    assert!(locked.inspect.filters.formats.is_empty());
+    assert_eq!(read_only.inspect.filters.tags, ["png"]);
 }
 
 #[test]
@@ -418,17 +418,19 @@ fn snapshots_feed_facets_and_switching_repository_resets_search() {
     assert_eq!(model.inspect.search_ui.facets_repo.as_deref(), Some("repo"));
     assert_eq!(model.inspect.search_ui.facets.len(), 1);
     assert_eq!(model.inspect.search_ui.facets[0].tags, ["封面"]);
-    assert_eq!(model.inspect.search_ui.facets[0].extension, "png");
 
     model.inspect.query = "封面".into();
-    model.inspect.filters.formats = vec!["png".into()];
+    model.inspect.filters.facets = vec![crate::backend::services::repository::FacetFilter {
+        key: "extension".into(),
+        values: vec!["png".into()],
+    }];
     model.inspect.filter_bar_open = true;
     model.inspect.search_ui.draft.exclude_query = "草稿".into();
     model.reduce(ShellMessage::SelectWorkspaceRepository("repo".into()));
     assert_eq!(model.inspect.query, "封面", "选同一个仓库不清空");
     model.reduce(ShellMessage::SelectWorkspaceRepository("other".into()));
     assert!(model.inspect.query.is_empty());
-    assert!(model.inspect.filters.formats.is_empty());
+    assert!(model.inspect.filters.facets.is_empty());
     assert!(!model.inspect.filter_bar_open);
     assert_eq!(
         model.inspect.search_ui.draft.exclude_query, "草稿",

@@ -6,8 +6,8 @@
 //! 点两次才出现的确认文字：禁用的按钮点不了，那样原因永远显示不出来）。
 
 use nana_ui::icons_tabler::{
-    CLIPBOARD, EYE, FILES, FOLDER_OPEN, PENCIL, PHOTO, PHOTO_OFF, PHOTO_PLUS, REFRESH, ROTATE,
-    TRASH,
+    CLIPBOARD, EYE, FILES, FOLDER_OPEN, FOLDER_SYMLINK, PENCIL, PHOTO, PHOTO_OFF, PHOTO_PLUS,
+    REFRESH, ROTATE, TRASH,
 };
 use nana_ui::runtime::view::{AnyView, signal};
 
@@ -15,7 +15,7 @@ use super::super::admin::AdminMessage;
 use super::super::admin::source_target::{self, RepositoryDownload};
 use super::super::context_menu::{MenuAction, MenuChrome, MenuEntry, MenuView, context_menu};
 use super::super::entry_actions::{self, FilePluginAction, FilePluginDispatch, SourceContext};
-use super::super::files::{FileContext, FileDialog, FileRow, FilesMessage};
+use super::super::files::{FileContext, FileDialog, FileRow, FilesMessage, OrganizeMessage};
 use super::super::input::InputMessage;
 use super::super::view_part_overlay::session::Projected;
 use super::super::workspace::WorkspacePanel;
@@ -58,10 +58,10 @@ impl EntryMenuView {
         let ctx = FileContext::from_model(model);
         let row = model
             .files
-            .visible_rows(&ctx)
+            .listed_rows(&ctx)
             .into_iter()
             .find(|row| row.path == menu.path)?;
-        let mut entries = menu_entries(model, &row);
+        let mut entries = menu_entries(model, row);
         let pending = model.files.menu_pending.as_deref();
         for entry in &mut entries {
             entry.pending = entry.confirm_label.is_some() && pending == Some(entry.id.as_str());
@@ -94,10 +94,10 @@ pub(crate) fn open_and_reveal_targets(
     let ctx = FileContext::from_model(model);
     let row = model
         .files
-        .visible_rows(&ctx)
+        .listed_rows(&ctx)
         .into_iter()
         .find(|row| row.path == path)?;
-    let entries = menu_entries(model, &row);
+    let entries = menu_entries(model, row);
     let absolute = |id: &str| {
         entries
             .iter()
@@ -221,6 +221,12 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
             .disabled(trash || mutating)
             .message(files(FilesMessage::OpenDialog(FileDialog::Rename))),
     );
+    if model.files.selected.len() > 1 && model.files.can_organize(model) {
+        entries.push(
+            MenuEntry::new("organize", "按模板整理...", Some(FOLDER_SYMLINK))
+                .message(files(FilesMessage::Organize(OrganizeMessage::Open))),
+        );
+    }
     let mut delete = MenuEntry::new(
         "delete",
         if trash { "彻底删除" } else { "删除" },

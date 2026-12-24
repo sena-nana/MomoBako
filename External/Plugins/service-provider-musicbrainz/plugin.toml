@@ -1,0 +1,73 @@
+# Mutsuki ABI v2 执行清单；构建阶段会刷新 artifact 哈希。
+plugin_id = "momobako.service.provider.musicbrainz"
+version = "0.2.0"
+api_version = "mutsuki-plugin-v1"
+requires = []
+
+[artifact]
+artifact_type = "process"
+path = "momobako_service_provider_musicbrainz_runner.exe"
+sha256 = "sha256:build"
+
+[provides]
+protocols = [
+  { protocol_id = "momobako.provider.searchCandidates", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+]
+protocol_classes = { "momobako.provider.searchCandidates" = "effect" }
+handler_bindings = [
+  { binding_id = "binding:momobako.service.provider.musicbrainz:momobako.provider.searchCandidates", plugin_id = "momobako.service.provider.musicbrainz", protocol_id = "momobako.provider.searchCandidates", target_protocol_id = "momobako.provider.searchCandidates", target_runner_hint = "momobako.service.provider.musicbrainz.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+]
+resource_schemas = []
+resource_providers = []
+resource_types = []
+effects = []
+streams = []
+subscriptions = []
+timers = []
+state_schemas = []
+host_extensions = [
+  { extension_id = "host.extension.momobako.service.provider.musicbrainz.process", kind = "plugin_backend", supported_deployments = ["process"], reload_policy = "static", drain_required = true },
+]
+plugin_backends = [
+  { backend_id = "plugin.backend.momobako.service.provider.musicbrainz.process", deployment_kind = "process", task_client_protocol = "mutsuki.task.v1", resource_client_protocol = "mutsuki.resource-plan.v1", codec_id = "mutsuki.codec.typed-msgpack.v1", bridge_id = "momobako.bridge.process.jsonl.v1" },
+]
+codecs = [
+  { codec_id = "mutsuki.codec.typed-msgpack.v1", media_type = "application/msgpack", version = "2", connection_scoped = true },
+]
+bridges = [
+  { bridge_id = "momobako.bridge.process.jsonl.v1", deployment_kind = "process", codec_ids = ["mutsuki.codec.typed-msgpack.v1"], drain_policy = "drain_and_swap" },
+]
+scheduler_policies = []
+workflows = []
+
+[[provides.runners]]
+runner_id = "momobako.service.provider.musicbrainz.runner"
+plugin_id = "momobako.service.provider.musicbrainz"
+plugin_generation = 1
+accepted_protocol_ids = ["momobako.provider.searchCandidates"]
+purity = "effectful"
+execution_class = "io"
+invocation_mode = "sync_exclusive"
+concurrency = { mode = "exclusive" }
+input_schema = {}
+output_schema = {}
+batch = { mode = "scalar_adapter", preferred_batch_size = 1, max_batch_entries = 1, max_entry_concurrency = 1, max_inflight_batches = 1, scalar_thread_safe = false, scalar_reentrant = false, partial_failure = true, preserve_order = true, side_effect = "unknown" }
+payload = { layouts = ["row"], preferred_layout = "row", zero_copy = false }
+resources = { batch_read = false, batch_write = false, requires_resource_plan = true, supports_shared_memory = false }
+ordering = { default = { type = "none" }, supports_sequence = true, supports_same_resource_order = true }
+control = { entry_cancel = false, batch_cancel = true, timeout_granularity = "batch" }
+metadata = {}
+contract_surfaces = ["runner:momobako.service.provider.musicbrainz.runner"]
+
+[permissions]
+effects = ["network", "useProvider", "writeCandidates"]
+resources = []
+
+[lifecycle]
+reload_policy = "drain_and_swap"
+unload_timeout_ms = 5000
+supports_cancel = true
+supports_dispose = true
+supports_snapshot = false
+
+[metadata]

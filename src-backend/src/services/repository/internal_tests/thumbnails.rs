@@ -446,6 +446,42 @@ fn prepare_preview_file_source_reports_local_path_and_media_type() {
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 
+/// 播放用的本地路径：给出能直接打开的文件，不记访问；目录、不存在的文件和跑到仓库外的路径都拒绝。
+#[test]
+fn resolve_file_path_reports_an_openable_file_without_recording_access() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("resolve-file-path");
+    fs::create_dir(repo_root.join("voice")).expect("folder should be created");
+    fs::write(repo_root.join("voice/a.wav"), b"wav").expect("media should be written");
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let resolve = |path: &str| {
+        state.resolve_file_path(FileReadRequest {
+            repo_id: repo_id.clone(),
+            path: path.to_string(),
+        })
+    };
+    let local = resolve("voice/a.wav").expect("media path should resolve");
+    assert_eq!(fs::read(local).expect("local path should read"), b"wav");
+    for refused in ["voice", "voice/missing.wav", "../outside.wav"] {
+        assert!(resolve(refused).is_err(), "{refused}");
+    }
+    let repo = state
+        .load_repository_record(&repo_id)
+        .expect("repository should load");
+    let connection = state
+        .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
+        .expect("database should open");
+    let accessed: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM assets WHERE last_accessed_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("access times should read");
+    assert_eq!(accessed, 0);
+    drop(connection);
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
 #[test]
 fn prepare_entry_playback_source_uses_backend_stat_for_unindexed_virtual_tracks() {
     let _lock = playback_test_lock();

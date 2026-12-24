@@ -97,7 +97,7 @@ fn virtual_views_reject_mutations_and_choose_their_rows() {
     assert!(!state.can_import(&category));
     assert!(state.can_rename(&category));
     assert!(state.can_delete(&category));
-    state.category_rows = vec![row("picked", "picked", "file")];
+    state.category_rows = vec![row("picked", "picked", "file")].into();
     assert_eq!(
         state
             .visible_rows(&category)
@@ -167,6 +167,7 @@ fn mutation_failure_keeps_names_and_dialog() {
     state.reduce(
         &ctx,
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Err("写入失败".into()),
             created_name: Some("draft.txt".into()),
         },
@@ -183,6 +184,7 @@ fn mutation_failure_keeps_names_and_dialog() {
     state.reduce(
         &ctx,
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Err("改名失败".into()),
             created_name: None,
         },
@@ -208,6 +210,7 @@ fn mutation_success_uses_snapshot_names_and_category_mismatch_keeps_the_list() {
     state.reduce(
         &ctx,
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Ok(snap),
             created_name: Some("draft.txt".into()),
         },
@@ -228,6 +231,7 @@ fn mutation_success_uses_snapshot_names_and_category_mismatch_keeps_the_list() {
     category.reduce(
         &category_ctx(),
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Ok(mismatch),
             created_name: Some("draft".into()),
         },
@@ -307,7 +311,8 @@ fn shift_range_follows_the_folders_then_files_on_screen() {
         row("a.mp3", "a.mp3", "file"),
         row("albums", "albums", "directory"),
         row("b.mp3", "b.mp3", "file"),
-    ];
+    ]
+    .into();
     category.select_visible(&category_ctx(), "a.mp3", SelectionMode::Replace);
     category.select_visible(&category_ctx(), "b.mp3", SelectionMode::Range);
     assert_eq!(
@@ -483,6 +488,7 @@ fn a_mutation_snapshot_is_read_again_in_the_chosen_order() {
     state.reduce(
         &ctx,
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Ok(snapshot("", 1, vec![entry("a.txt", "a.txt", "file")])),
             created_name: Some("a.txt".into()),
         },

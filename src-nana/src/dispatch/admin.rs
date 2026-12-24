@@ -14,9 +14,8 @@ use crate::backend::services::mutsuki_runner::{
 use crate::backend::services::repository::{
     BinaryFileWriteRequest, NeteaseRepositoryCacheConfigureRequest, PlaylistItemsByPathsAddRequest,
     PlaylistMutationRequest, PluginCallRequest, PluginConfigDeleteRequest, PluginConfigSetRequest,
-    PluginConfigSnapshot, PluginConfigUpdateRequest, PluginEnabledRequest,
-    PluginHookExecutionListRequest, PluginInstallRequest, PluginManifest,
-    RepositoryActionEnabledRequest, RepositoryActionRunRequest,
+    PluginConfigSnapshot, PluginConfigUpdateRequest, PluginEnabledRequest, PluginInstallRequest,
+    PluginManifest, RepositoryActionEnabledRequest, RepositoryActionRunRequest,
     RepositoryBackendConfigUpdateRequest, RepositoryMutationRequest, SyncRequest, SystemLogQuery,
     SystemLogWriteRequest,
 };
@@ -533,8 +532,8 @@ fn http_request(context: &RuntimeProgramContext<ShellMessage>, request: HttpRequ
     });
 }
 
-/// 设置页一次读四份数据：插件、钩子记录、API 设计和外部连接。首屏启动第 4 步等着它，失败（含任务 panic）时
-/// 按四份都失败交回（[`failed_bundle_message`]），启动照常结束。有打开的资源库时另读它的缓存占用。
+/// 设置页一次读三份数据：插件、API 设计和外部连接。首屏启动第 4 步等着它，失败（含任务 panic）时
+/// 按三份都失败交回（[`failed_bundle_message`]），启动照常结束。有打开的资源库时另读它的缓存占用。
 fn load_bundle(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellMessage>) {
     spawn_service(
         app.services.as_ref(),
@@ -546,16 +545,10 @@ fn load_bundle(app: &MomoBakoApplication, context: &RuntimeProgramContext<ShellM
             let system = services.system.clone();
             move || {
                 let plugins = plugin.list_plugins();
-                let hooks =
-                    plugin.list_plugin_hook_executions(Some(PluginHookExecutionListRequest {
-                        plugin_id: None,
-                        limit: Some(200),
-                    }));
                 let api = plugin.get_api_design_snapshot();
                 let external = system.get_external_api_connection_status();
                 admin(AdminMessage::SettingsBundleLoaded {
                     plugins,
-                    hooks: hooks.map(|response| response.records),
                     api,
                     external,
                 })
@@ -582,11 +575,10 @@ fn load_cache(
     );
 }
 
-/// 设置包读不到时交回的消息：五份都按同一个原因失败。
+/// 设置包读不到时交回的消息：三份都按同一个原因失败。
 pub(crate) fn failed_bundle_message(error: String) -> ShellMessage {
     admin(AdminMessage::SettingsBundleLoaded {
         plugins: Err(error.clone()),
-        hooks: Err(error.clone()),
         api: Err(error.clone()),
         external: Err(error),
     })

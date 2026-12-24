@@ -34,28 +34,6 @@
     "momobako.parser.video",
     "momobako.service.provider.bangumi"
   ],
-  "hooks": [
-    {
-      "slot": "playlist",
-      "action": "library.anime.enqueueEpisodes",
-      "label": "加入播放列表"
-    },
-    {
-      "slot": "pip",
-      "action": "library.anime.openPip",
-      "label": "画中画"
-    },
-    {
-      "slot": "progress",
-      "action": "library.anime.trackWatchProgress",
-      "label": "记录观看进度"
-    },
-    {
-      "slot": "batchOrganize",
-      "action": "library.anime.suggestEpisodeLayout",
-      "label": "生成番剧整理候选"
-    }
-  ],
   "contributes": {
     "ui": {
       "version": 1,
@@ -75,7 +53,6 @@
         { "extensions": ["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg"], "fields": ["bangumiId", "fansubGroup"] }
       ],
       "group": { "label": "系列", "by": ["title", "seasonTitle"], "title": "title", "subtitle": "seasonTitle", "order": ["episodeNumber"], "unit": "集" },
-      "progress": true,
       "fields": [
         "title",
         "originalTitle",
@@ -95,7 +72,7 @@
         "year",
         "fansubGroup",
         "subtitleLanguages",
-        "watchStatus"
+        "progressStatus"
       ],
       "sortFields": [
         "airDate",
@@ -103,11 +80,39 @@
         "resolution"
       ],
       "views": [
-        "series",
-        "episodes",
-        "continueWatching",
-        "missingEpisodes",
-        "subtitleCheck"
+        {
+          "id": "series",
+          "label": "系列",
+          "groupBy": [
+            "title"
+          ],
+          "subtitle": [
+            "year",
+            "fansubGroup"
+          ],
+          "itemSort": [
+            "episodeNumber"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "title"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.preview.media"

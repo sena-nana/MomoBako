@@ -8,15 +8,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod asset_kinds;
 mod entries;
+mod grouping;
 mod lifecycle;
+mod lookup;
 mod metadata;
 mod netease_playlists;
+mod organize;
 mod permissions;
 mod plugin_ui_actions;
 mod plugins;
+mod progress;
 mod registry_storage;
 mod revision;
 mod search;
+mod storage_safety;
 mod sync;
 mod thumbnails;
 
@@ -139,10 +144,7 @@ fn seed_standard_test_plugins(service_root: &Path) {
                 "capabilities": ["preview", "playlist", "media"],
                 "sdk": "backend",
                 "runtime": "manifest-only",
-                "source": "builtin",
-                "hooks": [
-                    { "slot": "playlist", "action": "preview.media.enqueue", "label": "加入播放列表" }
-                ]
+                "source": "builtin"
             }),
         ),
     );

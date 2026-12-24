@@ -92,6 +92,19 @@ jobs:
       - name: Test desktop shell
         run: cargo test -p momobako-nana --locked --lib
 
+      - name: Test plugin SDK and parsers
+        run: >-
+          cargo test --locked
+          -p momobako_mutsuki_plugin_sdk
+          -p momobako_parser_archive
+          -p momobako_parser_audio
+          -p momobako_parser_ebook
+          -p momobako_parser_font
+          -p momobako_parser_image
+          -p momobako_parser_video
+          -p momobako_service_archive_preview
+          -p momobako_service_provider_musicbrainz
+
   build-external-plugins:
     name: Build External Plugins and Nana package inputs
     runs-on: windows-latest
@@ -158,3 +171,18 @@ jobs:
 
       - name: Build docs
         run: corepack yarn docs:build
+
+  check-git-deps:
+    name: Check git dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js and Yarn
+        uses: sena-nana/LiliaUI/.github/actions/setup-node-yarn@8cdf9fce6f86b903a475ac852bce0627f237baf5
+
+      - name: Check pinned commits are reachable upstream
+        run: corepack yarn deps:check-git

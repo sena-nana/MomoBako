@@ -8,6 +8,7 @@ use crate::services::plugin_error::*;
 use crate::services::plugin_permissions::{
     check_ui_action, check_ui_asset, find_key, is_credential_key, normalized_method,
 };
+use crate::services::repository::progress::overlay_asset_progress;
 
 use super::ui_repository::{ensure_registered, read_repository, UiCallLimit};
 
@@ -232,7 +233,8 @@ fn asset_snapshot(
         let Some(summary) = active_asset(tx, repo_id, asset_id)? else {
             return Ok(None);
         };
-        let metadata = load_metadata_map_from_transaction(tx, asset_id)?;
+        let mut metadata = load_metadata_map_from_transaction(tx, asset_id)?;
+        overlay_asset_progress(tx, asset_id, &mut metadata)?;
         Ok(Some((summary, metadata)))
     })?;
     let (summary, metadata) = found.ok_or_else(|| asset_not_found(repo_id, asset_id))?;
@@ -256,7 +258,7 @@ fn asset_snapshot(
         "modifiedAt": summary.modified_at,
         "rating": metadata.get("rating"),
         "tags": summary.tags,
-        "progress": metadata.get("listeningProgress"),
+        "progress": metadata.get("progressPercent"),
         "fields": fields,
     }))
 }

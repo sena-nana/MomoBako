@@ -166,11 +166,6 @@ fn kind_label(plugins: &[PluginManifest], kind: &str) -> String {
         .to_string()
 }
 
-/// 这种类型要不要记播放进度（`libraryKind.progress`）。
-pub(super) fn tracks_progress(plugins: &[PluginManifest], kind: &str) -> bool {
-    declared(plugins, kind).and_then(|declared| declared.get("progress")?.as_bool()) == Some(true)
-}
-
 fn declared<'a>(plugins: &'a [PluginManifest], kind: &str) -> Option<&'a Value> {
     plugins
         .iter()

@@ -28,7 +28,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [],
   "contributes": {
     "apiTests": [
       { "method": "auth.createQrSession", "summary": "创建二维码登录会话。", "payload": {} },

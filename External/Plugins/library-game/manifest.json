@@ -29,20 +29,7 @@
   ],
   "requires": [],
   "optional": [
-    "momobako.parser.archive",
-    "momobako.service.network-search"
-  ],
-  "hooks": [
-    {
-      "slot": "progress",
-      "action": "library.game.trackPlayProgress",
-      "label": "记录游玩状态"
-    },
-    {
-      "slot": "batchOrganize",
-      "action": "library.game.suggestPackageLayout",
-      "label": "生成游戏整理候选"
-    }
+    "momobako.parser.archive"
   ],
   "contributes": {
     "libraryKind": {
@@ -78,11 +65,46 @@
         "version"
       ],
       "views": [
-        "games",
-        "platforms",
-        "versions",
-        "dependencies",
-        "continuePlaying"
+        {
+          "id": "platforms",
+          "label": "平台",
+          "groupBy": [
+            "platform"
+          ],
+          "itemSort": [
+            "title"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "developers",
+          "label": "开发商",
+          "groupBy": [
+            "developer"
+          ],
+          "itemSort": [
+            "title"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "platform"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.preview.media"

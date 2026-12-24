@@ -1,6 +1,7 @@
 //! 修订记录、元数据字段与资源详情、摘要的读取。
 
 use super::*;
+use crate::services::repository::progress::{load_progress, overlay_progress_entries};
 
 /// 最近的 30 条修订，新的在前，给详情的修改历史用。
 pub(in super::super) fn load_revision_entries(
@@ -48,7 +49,8 @@ pub(in super::super) fn load_asset_detail_from_connection(
         &summary.extension,
         &load_metadata_map(connection, asset_id)?,
     );
-    let metadata = normalize_metadata_entries(load_metadata_entries(connection, asset_id)?);
+    let mut metadata = normalize_metadata_entries(load_metadata_entries(connection, asset_id)?);
+    overlay_progress_entries(connection, asset_id, &mut metadata)?;
     let revisions = load_revision_entries(connection, asset_id)?;
     let (can_undo, can_redo) = load_revision_availability(connection, repo_id, asset_id)?;
 
@@ -59,6 +61,7 @@ pub(in super::super) fn load_asset_detail_from_connection(
         revisions,
         can_undo,
         can_redo,
+        progress: load_progress(connection, asset_id)?,
     })
 }
 

@@ -7,7 +7,7 @@ function readManifest<T = Record<string, unknown>>(pluginDir: string): T {
 }
 
 describe("ASMR plugin contracts", () => {
-  it("declares Kikoeru-equivalent ASMR library fields, views and hooks", () => {
+  it("declares Kikoeru-equivalent ASMR library fields and views", () => {
     const manifest = readManifest<{
       pluginId: string;
       version: string;
@@ -15,7 +15,6 @@ describe("ASMR plugin contracts", () => {
       runtime: string;
       entry: Record<string, unknown>;
       optional: string[];
-      hooks: Array<{ slot: string; action: string }>;
       contributes: {
         libraryExtension: {
           libraryKind: string;
@@ -49,19 +48,11 @@ describe("ASMR plugin contracts", () => {
     expect(manifest.optional).toEqual(expect.arrayContaining([
       "momobako.parser.audio",
       "momobako.parser.asmr-folder",
-      "momobako.service.network-search",
       "momobako.service.provider.dlsite",
       "momobako.service.provider.asmr-one",
       "momobako.player.audio",
     ]));
     expect(manifest.optional).not.toEqual([]);
-    expect(manifest.hooks.map((hook) => hook.slot)).toEqual(expect.arrayContaining([
-      "playlist",
-      "progress",
-      "search",
-      "metadataMerge",
-      "batchOrganize",
-    ]));
     expect(manifest.contributes.libraryKind.recognition).toMatchObject({
       folderPattern: "(?i)RJ\\d{6,8}",
       duplicatePolicy: "candidate-warning",
@@ -76,13 +67,13 @@ describe("ASMR plugin contracts", () => {
       "listeningStatus",
       "lastListenedAt",
     ]));
-    expect(manifest.contributes.libraryKind.views).toEqual(expect.arrayContaining([
-      "works",
-      "tracks",
-      "withLyrics",
-      "continueListening",
+    expect(manifest.contributes.libraryKind.views.map((view: { id: string }) => view.id)).toEqual([
+      "circles",
+      "voiceActors",
+      "series",
+      "recent",
       "missingMetadata",
-    ]));
+    ]);
     expect(manifest.contributes.libraryKind.sortFields).toEqual(expect.arrayContaining([
       "releaseDate",
       "dlCount",

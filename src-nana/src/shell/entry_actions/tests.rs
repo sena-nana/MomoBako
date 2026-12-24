@@ -94,7 +94,6 @@ fn manifest() -> PluginManifest {
         permissions: Vec::new(),
         requires: Vec::new(),
         optional: Vec::new(),
-        hooks: Vec::new(),
         compat: Default::default(),
         status: "ready".into(),
         dependency_status: Default::default(),

@@ -7,17 +7,14 @@ use super::plugin_ui::PluginUis;
 use std::collections::BTreeMap;
 
 use crate::backend::services::repository::{
-    ApiDesignSnapshot, CacheSnapshot, PluginConfigSnapshot, PluginHookExecutionRecord,
-    PluginManifest, RepositoryAction, RepositorySummary, SystemLogRecord, SystemLogWriteRequest,
+    ApiDesignSnapshot, CacheSnapshot, PluginConfigSnapshot, PluginManifest, RepositoryAction,
+    RepositorySummary, SystemLogRecord, SystemLogWriteRequest,
 };
 use crate::backend::services::runtime::ExternalApiConnectionStatus;
 
 use super::player::PlayerMessage;
 use super::{ShellMessage, ShellViewModel, WorkspacePanel};
 
-pub(crate) mod support;
-mod time;
-pub(crate) use time::iso8601_from_unix_ms;
 mod actions_view;
 pub(crate) mod api;
 pub(crate) mod bind;
@@ -39,6 +36,8 @@ pub(crate) mod source_provision;
 pub(crate) mod source_target;
 mod source_target_view;
 pub(crate) mod style;
+pub(crate) mod support;
+mod time;
 mod tool_native;
 mod tools;
 mod ui_choice;
@@ -56,14 +55,14 @@ pub(crate) use reduce::{
     reduce, set_theme, settings_loaded, settings_saved, settle_directory_open,
 };
 pub(crate) use reduce::{save_settings_draft, settings_values};
-pub(crate) use settings_state::{SettingsSignals, SettingsView};
+pub(crate) use settings_state::{SettingsSignals, SettingsView, human_bytes};
 pub(crate) use settings_view::settings_page;
 pub(crate) use source_provision::SourceAuthState;
 pub use source_provision::SourceStep;
 pub(crate) use source_target_view::target_dialog as download_target_dialog;
 pub(crate) use tool_native::{
     arm_tool_file_import, begin_tool_file_import, drop_tool_file_import, eagle_import_report,
-    note_file_import_settled, note_import_settled as note_eagle_import_settled,
+    forget_file_import, note_file_import_settled, note_import_settled as note_eagle_import_settled,
 };
 pub(crate) use tools::{ToolsSignals, active_page as active_tool_page, extensions_page};
 #[cfg(test)]
@@ -130,13 +129,11 @@ pub enum AdminMessage {
         name: String,
         result: Result<String, String>,
     },
-    HooksLoaded(Result<Vec<PluginHookExecutionRecord>, String>),
     CacheLoaded(Result<CacheSnapshot, String>),
     ApiDesignLoaded(Result<ApiDesignSnapshot, String>),
-    /// 设置页一次读完的四份数据。任何一份失败，整批都不写入。资源库的缓存占用另走 [`Self::CacheLoaded`]。
+    /// 设置页一次读完的三份数据。任何一份失败，整批都不写入。资源库的缓存占用另走 [`Self::CacheLoaded`]。
     SettingsBundleLoaded {
         plugins: Result<Vec<PluginManifest>, String>,
-        hooks: Result<Vec<PluginHookExecutionRecord>, String>,
         api: Result<ApiDesignSnapshot, String>,
         external: Result<ExternalApiConnectionStatus, String>,
     },
@@ -482,7 +479,6 @@ pub struct AdminState {
     pub action_error: String,
     /// 设置页数据读取失败的原因。
     pub load_error: String,
-    pub hook_executions: Vec<PluginHookExecutionRecord>,
     pub managing: bool,
     pub loading_settings: bool,
     pending_notice: Option<String>,
@@ -570,7 +566,6 @@ impl Default for AdminState {
             action_message: String::new(),
             action_error: String::new(),
             load_error: String::new(),
-            hook_executions: Vec::new(),
             managing: false,
             loading_settings: false,
             pending_notice: None,
@@ -801,7 +796,7 @@ impl AdminState {
     }
 
     pub fn grouped_plugins(&self) -> Vec<(String, Vec<String>)> {
-        support::grouped_plugin_ids(&self.plugins, &self.keyword, &self.hook_executions)
+        support::grouped_plugin_ids(&self.plugins, &self.keyword)
     }
 }
 

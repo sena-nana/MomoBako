@@ -25,6 +25,7 @@ impl ShellViewModel {
         {
             self.admin.queue_actions(Some(repo_id.clone()));
             self.files.check_hardlinks(&repo_id);
+            self.files.check_organize_plans(&repo_id);
         }
     }
 
@@ -45,6 +46,9 @@ impl ShellViewModel {
             let context = crate::shell::files::FileContext::from_model(self);
             self.files.restore_order(&context);
             self.files.complete_groups(&context);
+            if id == ShortcutId::Continue {
+                self.reload_continue();
+            }
         }
     }
 

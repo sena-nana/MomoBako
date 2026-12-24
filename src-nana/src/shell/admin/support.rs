@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::backend::services::repository::{
-    PlaylistPlayerContribution, PluginHookExecutionRecord, PluginManifest, RepositorySummary,
-    SystemLogRecord, TaskProgressSnapshot,
+    PlaylistPlayerContribution, PluginManifest, RepositorySummary, SystemLogRecord,
+    TaskProgressSnapshot,
 };
 use crate::settings;
 
@@ -21,7 +21,7 @@ use super::super::player::{
     resolve_player,
 };
 
-pub(crate) use super::time::{hook_time_label, log_time_label, now_iso8601};
+pub(crate) use super::time::{log_time_label, now_iso8601};
 
 mod audio;
 mod logs;
@@ -240,7 +240,8 @@ pub const TASK_LABEL_FALLBACK: &str = "后台任务";
 pub fn task_protocol_label(protocol_id: &str) -> Option<&'static str> {
     use crate::backend::services::mutsuki_runner::{
         PROTOCOL_ARCHIVE_IMPORT, PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY, PROTOCOL_ENTRY_DELETE,
-        PROTOCOL_ENTRY_IMPORT, PROTOCOL_ENTRY_MOVE, PROTOCOL_PLAYBACK_PREPARE,
+        PROTOCOL_ENTRY_IMPORT, PROTOCOL_ENTRY_MOVE, PROTOCOL_METADATA_LOOKUP,
+        PROTOCOL_ORGANIZE_PLAN, PROTOCOL_ORGANIZE_RUN, PROTOCOL_PLAYBACK_PREPARE,
         PROTOCOL_PLAYLIST_DOWNLOAD, PROTOCOL_REPOSITORY_ACTION_RUN, PROTOCOL_REPOSITORY_ATTACH,
         PROTOCOL_REPOSITORY_CREATE, PROTOCOL_REPOSITORY_EXPORT, PROTOCOL_REPOSITORY_IMPORT,
         PROTOCOL_REPOSITORY_RELOCATE, PROTOCOL_REPOSITORY_SYNC, PROTOCOL_THUMBNAIL_REQUEST,
@@ -258,10 +259,12 @@ pub fn task_protocol_label(protocol_id: &str) -> Option<&'static str> {
         PROTOCOL_ENTRY_COPY => "复制文件",
         PROTOCOL_ENTRY_MOVE => "移动文件",
         PROTOCOL_ENTRY_DELETE => "删除文件",
+        PROTOCOL_ORGANIZE_RUN | PROTOCOL_ORGANIZE_PLAN => "整理文件",
         PROTOCOL_REPOSITORY_ACTION_RUN => "执行仓库动作",
         PROTOCOL_THUMBNAIL_REQUEST => "生成缩略图",
         PROTOCOL_PLAYBACK_PREPARE => "准备播放",
         PROTOCOL_PLAYLIST_DOWNLOAD => "下载歌单",
+        PROTOCOL_METADATA_LOOKUP => "联网查信息",
         _ => return None,
     };
     Some(label)
@@ -301,11 +304,7 @@ pub fn popover_rows(
             .map(|task| PopoverRow {
                 id: task.task_id.clone(),
                 label: task_label(task),
-                detail: task
-                    .error
-                    .clone()
-                    .or(task.phase.clone())
-                    .unwrap_or_default(),
+                detail: task.error.clone().or(task_phase(task)).unwrap_or_default(),
                 value: f64::from(task.percent.unwrap_or(0.0)),
                 indeterminate: task.percent.is_none(),
                 source: "任务".into(),
@@ -339,6 +338,15 @@ fn task_label(task: &TaskProgressSnapshot) -> String {
     task_protocol_label(&task.protocol_id)
         .unwrap_or(TASK_LABEL_FALLBACK)
         .to_string()
+}
+
+/// 弹层第二行写的阶段。联网查信息的标题已经写着查到第几个或还要等多久，阶段只给界面认，这里写是什么任务。
+fn task_phase(task: &TaskProgressSnapshot) -> Option<String> {
+    use crate::backend::services::mutsuki_runner::PROTOCOL_METADATA_LOOKUP;
+    if task.protocol_id == PROTOCOL_METADATA_LOOKUP && task.label.is_some() {
+        return task_protocol_label(&task.protocol_id).map(str::to_string);
+    }
+    task.phase.clone()
 }
 
 pub fn action_status_label(status: &str, enabled: bool) -> &'static str {

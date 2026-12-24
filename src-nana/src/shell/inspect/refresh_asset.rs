@@ -48,6 +48,9 @@ impl ShellViewModel {
             return;
         }
         self.files.note_detail_metadata(&detail);
+        if self.inspect.current_asset_id() == Some(detail.summary.asset_id.as_str()) {
+            self.inspect.progress = detail.progress.clone();
+        }
         self.inspect
             .note_refreshed_detail(&detail, selected_asset_id(&self.files));
     }
@@ -80,6 +83,7 @@ impl InspectState {
         self.asset_id = Some(asset_id.to_string());
         self.repo_id = Some(detail.summary.repo_id.clone());
         self.expected_version = detail.summary.version;
+        self.progress = detail.progress.clone();
         self.history.note(detail);
         self.virtual_asset = detail.summary.is_virtual;
         self.local_absolute_path = detail.summary.local_absolute_path.clone();

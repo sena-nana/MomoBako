@@ -31,6 +31,8 @@ use super::super::plugin_ui::{self, LoadedUi};
 use super::batch::{BatchSignals, batch_panel};
 use super::bind::{StyleField, fact_row, fill_container};
 use super::cards::{PreviewLook, preview_box};
+use super::group_detail::{self, GroupDetailView};
+use super::lookup::{LookupSignals, lookup_panel};
 use super::style;
 use crate::theme_map::tiers::{self, Edge};
 use nana_ui_core::{SpacingStep, TextWeight};
@@ -50,6 +52,8 @@ enum DetailKind {
         metadata: bool,
         trash: bool,
     },
+    /// 封面视图里选中的一组。
+    LibraryGroup,
     /// 没有选择：当前目录的直属计数。
     Directory,
     /// 回收站或分类视图里还没有选择。
@@ -168,7 +172,9 @@ pub(super) struct DetailSignals {
     summary: Signal<SummaryView>,
     members: Signal<Vec<group::Member>>,
     panels: Signal<Vec<PluginPanel>>,
+    library_group: Signal<GroupDetailView>,
     batch: BatchSignals,
+    lookup: LookupSignals,
 }
 
 impl DetailSignals {
@@ -183,7 +189,9 @@ impl DetailSignals {
             summary: signal(projected.summary),
             members: signal(projected.members),
             panels: signal(projected.panels),
+            library_group: group_detail::view_signal(model),
             batch: BatchSignals::new(model),
+            lookup: LookupSignals::new(model),
         }
     }
 
@@ -196,7 +204,11 @@ impl DetailSignals {
         self.summary.try_set_if_changed(projected.summary);
         self.members.try_set_if_changed(projected.members);
         self.panels.try_set_if_changed(projected.panels);
+        if let Some(group) = projected.library_group {
+            self.library_group.try_set_if_changed(group);
+        }
         self.batch.write(model);
+        self.lookup.write(model);
         self.key.try_set_if_changed(projected.key);
     }
 }
@@ -210,6 +222,7 @@ struct Projection {
     summary: SummaryView,
     members: Vec<group::Member>,
     panels: Vec<PluginPanel>,
+    library_group: Option<GroupDetailView>,
 }
 
 impl Projection {
@@ -240,6 +253,7 @@ impl Projection {
             summary: SummaryView::default(),
             members: Vec::new(),
             panels: Vec::new(),
+            library_group: None,
         };
         if super::previewing(model) {
             return projected;
@@ -299,7 +313,17 @@ impl Projection {
             };
             return projected;
         }
+        if let Some(group) = GroupDetailView::of(model) {
+            projected.key = DetailKey {
+                kind: DetailKind::LibraryGroup,
+                scroll: format!("library-group-{}", group.id()),
+            };
+            projected.library_group = Some(group);
+            return projected;
+        }
         if !ctx.trash && !ctx.is_virtual() {
+            // 看着库类型视图时，目录的计数仍按目录自己的条目。
+            let rows = files.rows.iter().collect::<Vec<_>>();
             projected.summary = directory_view(model, &rows);
             projected.key = DetailKey {
                 kind: DetailKind::Directory,
@@ -478,13 +502,17 @@ fn frame_style(look: FrameLook) -> NodeStyle {
 fn scroller(key: &DetailKey, signals: DetailSignals, metadata: MetadataSignals) -> AnyView {
     let (body, centered) = match &key.kind {
         DetailKind::Idle => return ().into_any(),
-        DetailKind::Multi => (multi_card(signals.summary, signals.batch), false),
+        DetailKind::Multi => (
+            multi_card(signals.summary, signals.batch, signals.lookup),
+            false,
+        ),
         DetailKind::Group(key) => (
             group::group_card(
                 signals.summary,
                 signals.preview,
                 signals.members,
                 signals.batch,
+                signals.lookup,
                 key,
             ),
             false,
@@ -497,6 +525,7 @@ fn scroller(key: &DetailKey, signals: DetailSignals, metadata: MetadataSignals) 
             entry_card(signals, entry, *editable, *trash, metadata),
             false,
         ),
+        DetailKind::LibraryGroup => (group_detail::group_card(signals.library_group), false),
         DetailKind::Directory => (directory_card(signals.summary), false),
         DetailKind::Empty { smart, trash } => (empty_card(*smart, *trash), true),
     };
@@ -561,20 +590,21 @@ fn section(
     .into_any()
 }
 
-/// 多选：标题写条目数，下面是「N 个文件夹 · N 个文件」，再下面是批量编辑。
-fn multi_card(summary: Signal<SummaryView>, batch: BatchSignals) -> AnyView {
+/// 多选：标题写条目数，下面是「N 个文件夹 · N 个文件」，再下面是联网查信息和批量编辑。
+fn multi_card(summary: Signal<SummaryView>, batch: BatchSignals, lookup: LookupSignals) -> AnyView {
     let title = move || summary.with(|view| view.title.clone());
     let subline = move || summary.with(|view| view.subline.clone());
     card(
         vec![
             section(title, subline, None, "file-detail-multi"),
+            lookup_panel(lookup),
             batch_panel(batch),
         ],
         "file-detail-card",
     )
 }
 
-/// 单个条目：缩略图、色板、标题区、事实行，文件再接元数据编辑。
+/// 单个条目：缩略图、色板、标题区、事实行，文件在标题区后面有联网查信息，最后接元数据编辑。
 fn entry_card(
     signals: DetailSignals,
     key: &str,
@@ -689,6 +719,8 @@ fn entry_card(
         panels(signals.panels),
     ];
     if editable {
+        // 排在标题区后面、事实行前面。
+        parts.insert(3, lookup_panel(signals.lookup));
         parts.push(inspect_metadata_view::metadata_panel(metadata));
     }
     card(parts, "file-detail-entry")

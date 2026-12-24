@@ -251,7 +251,10 @@ pub(in crate::shell) fn finish_confirm(
     result: Result<String, String>,
 ) {
     let confirmed = result.is_ok();
-    model.files.note_hardlink_confirmed(result);
+    model.files.end_left_running(repo_id);
+    if model.workspace.active_repo_id.as_deref() == Some(repo_id) || repo_id.is_empty() {
+        model.files.note_hardlink_confirmed(result);
+    }
     if repo_id.is_empty() || model.workspace.active_repo_id.as_deref() != Some(repo_id) {
         eprintln!("Nana 确认硬链接回来时已经换了仓库，不重读：{repo_id}");
         return;

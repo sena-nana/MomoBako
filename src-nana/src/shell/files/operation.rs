@@ -135,6 +135,19 @@ impl FilesState {
         self.queue_browse(ctx, path, true, true, ReadProgress::Directory)
     }
 
+    /// 归约收尾：记下变更属于哪个仓库；切回变更还没做完的仓库时重新锁住，同一个仓库同时只有一次变更。
+    pub(in crate::shell) fn settle_repository_lock(&mut self, repo_id: Option<&str>) {
+        if repo_id.is_some_and(|repo_id| self.left_running.contains(repo_id)) {
+            self.mutating = true;
+        }
+        self.mutating_repo = repo_id.filter(|_| self.mutating).map(str::to_string);
+    }
+
+    /// 一个仓库的变更有结果了。返回途中有没有切走过：切走过的，提交时的选择和目录都不作数了。
+    pub(super) fn end_left_running(&mut self, repo_id: &str) -> bool {
+        self.left_running.remove(repo_id)
+    }
+
     /// 换仓库：清掉上一个仓库的条目、选择、对话框和进行中的读取。
     /// 展示方式、列表宽、导出草稿和工具栏里的新文件名这些和仓库无关的留着；文件表面占着的进度行取消。
     pub(in crate::shell) fn reset_for_repository(&mut self) {
@@ -148,10 +161,16 @@ impl FilesState {
         self.trash = false;
         self.loading = false;
         self.loading_more = false;
+        // 上一个仓库没做完的变更在后台接着做，不挡住这一个仓库；切回去时接着锁住。
+        if std::mem::take(&mut self.mutating) {
+            self.left_running.extend(self.mutating_repo.take());
+        }
+        self.rows_stale = false;
         self.error.clear();
         self.selected.clear();
         self.batch = Default::default();
         self.rename_batch = Default::default();
+        self.reset_organize();
         self.primary = None;
         self.anchor = None;
         self.reload_trash_on_success = false;
@@ -172,6 +191,8 @@ impl FilesState {
         self.eagle_open = false;
         self.copy_sources.clear();
         self.copy_reselect = None;
+        self.move_reselect = None;
+        self.import_followup = None;
         self.hardlinks.clear();
         self.skipped_hardlinks.clear();
         self.forget_hardlink_reads();

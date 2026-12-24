@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::theme_map::tiers::{self, Edge, Hairline};
+use nana_ui::runtime::Video;
 use nana_ui_core::{SpacingStep, TextWeight};
 
 use super::super::super::files_view::style as files_style;
@@ -43,8 +44,12 @@ pub(in super::super) fn host_video(cover: bool) -> AnyView {
     } else {
         ContentFit::Contain
     };
+    let video = Video {
+        fit,
+        ..Video::new("file-preview")
+    };
     widget(Stack::fill_column(0.0).painter(super::super::preview_paint::MediaBackdrop))
-        .children((widget(GpuTextureView::new("file-preview").fit(fit)).key("inspect-video"),))
+        .children((widget(video).key("inspect-video"),))
         .key("inspect-video-frame")
         .into_any()
 }

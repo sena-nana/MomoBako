@@ -163,7 +163,6 @@ mod tests {
         assert!(row_text(&view, 3).contains("1 B"), "普通文件仍写大小");
 
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::OpenArchiveFile(format!("{chain}/clip.rar")),
         );
@@ -174,11 +173,7 @@ mod tests {
         );
 
         let deep = format!("{chain}/deep.zip");
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::OpenArchiveFile(deep.clone()),
-        );
+        state.reduce(Some("repo"), InspectMessage::OpenArchiveFile(deep.clone()));
         assert!(state.take_effects().is_empty(), "到上限的 zip 不再展开");
         assert!(state.archive_entry.is_none(), "失败后仍是名单");
         assert_eq!(state.archive_nests.len(), 5, "层数停在第 5 层");
@@ -200,11 +195,7 @@ mod tests {
         );
 
         let seven = format!("{chain}/more.7z");
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::OpenArchiveFile(seven.clone()),
-        );
+        state.reduce(Some("repo"), InspectMessage::OpenArchiveFile(seven.clone()));
         assert!(state.take_effects().is_empty(), "到上限的 7z 不尝试解开");
         assert_eq!(
             stage_of(&state).1,
@@ -212,7 +203,6 @@ mod tests {
         );
 
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::OpenArchiveFile(format!("{chain}/note.txt")),
         );
@@ -234,7 +224,6 @@ mod tests {
         };
         assert_eq!(text, "n");
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::ArchiveEntryLoaded {
                 path: "pack.zip".into(),
@@ -282,7 +271,6 @@ mod tests {
         );
 
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::SelectArchive("book.cbz/photos".into()),
         );
@@ -299,11 +287,7 @@ mod tests {
         assert_eq!(state.archive_nests.last().expect("cbz").text, listed);
         assert!(state.take_effects().is_empty(), "选中不重新打开压缩包");
         for path in ["book.cbz/missing", "book.cbz/a.txt", "book.cbz/clip.cbr"] {
-            state.reduce(
-                true,
-                Some("repo"),
-                InspectMessage::SelectArchive(path.into()),
-            );
+            state.reduce(Some("repo"), InspectMessage::SelectArchive(path.into()));
             assert_eq!(
                 state.archive_selected.as_deref(),
                 Some("book.cbz/photos"),
@@ -311,7 +295,6 @@ mod tests {
             );
         }
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::EnterArchive("book.cbz/missing".into()),
         );
@@ -331,7 +314,6 @@ mod tests {
         assert!(state.take_effects().is_empty());
 
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::EnterArchive("book.cbz/photos".into()),
         );
@@ -360,12 +342,10 @@ mod tests {
         assert_eq!(stage_of(&state), ("photos", "选择内部文件进行预览", false));
 
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::EnterArchive("book.cbz".into()),
         );
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::OpenArchiveFile("book.cbz/clip.cbr".into()),
         );
@@ -442,11 +422,7 @@ mod tests {
         assert!(row_text(&view, 3).contains("1 B"));
 
         let deep = format!("{chain}/deep.cbz");
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::OpenArchiveFile(deep.clone()),
-        );
+        state.reduce(Some("repo"), InspectMessage::OpenArchiveFile(deep.clone()));
         assert!(state.take_effects().is_empty(), "到上限的 cbz 不再展开");
         assert_eq!(state.archive_nests.len(), 5);
         let reason = format!("nested archive depth limit reached: {deep}");
@@ -456,7 +432,6 @@ mod tests {
         );
 
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::OpenArchiveFile(format!("{chain}/clip.cbr")),
         );
@@ -470,7 +445,6 @@ mod tests {
         );
 
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::OpenArchiveFile(format!("{chain}/note.txt")),
         );
@@ -498,15 +472,10 @@ mod tests {
             ("clip.bin", b"nope"),
         ]);
         let mut state = opened_archive(&zip, "pack.zip");
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::SelectArchive("photos".into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::SelectArchive("photos".into()));
         assert_eq!(state.archive_selected.as_deref(), Some("photos"));
 
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::OpenArchiveFile("a.txt".into()),
         );
@@ -526,7 +495,6 @@ mod tests {
         );
 
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::OpenArchiveFile("b.txt".into()),
         );
@@ -544,7 +512,6 @@ mod tests {
         let _ = state.take_effects();
 
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::OpenArchiveFile("clip.bin".into()),
         );
@@ -559,7 +526,6 @@ mod tests {
         assert!(!row_selected(&inline, row_index(&inline, "b.txt")));
 
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::OpenArchiveFile("missing.txt".into()),
         );
@@ -569,11 +535,7 @@ mod tests {
             "名单里没有的名字不改当前项"
         );
 
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::SelectArchive("photos".into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::SelectArchive("photos".into()));
         assert_eq!(
             state.archive_selected.as_deref(),
             Some("photos"),
@@ -591,7 +553,6 @@ mod tests {
         let zip = sample_zip(&[("photos/", b""), ("a.txt", b"alpha")]);
         let mut state = opened_archive(&zip, "pack.zip");
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::OpenArchiveFile("a.txt".into()),
         );
@@ -607,7 +568,6 @@ mod tests {
         };
         let preview = super::super::preview_chain(&zip, &through, &entry).expect("文本");
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::ArchiveEntryLoaded {
                 path: "pack.zip".into(),
@@ -621,11 +581,7 @@ mod tests {
         assert!(opened.find("alpha").is_some(), "打开后舞台是这一条");
         assert!(opened.keyed("inspect-archive-list").is_some(), "名单还在");
 
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::SelectArchive("photos".into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::SelectArchive("photos".into()));
         assert_eq!(state.archive_selected.as_deref(), Some("photos"));
         assert!(state.archive_entry.is_none(), "点目录收起已经打开的文件");
         assert!(state.archive_request.is_none(), "点目录不再取字节");
@@ -644,11 +600,7 @@ mod tests {
         assert!(row_selected(&picked, row_index(&picked, "photos")));
         assert!(!row_selected(&picked, row_index(&picked, "a.txt")));
 
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::EnterArchive("photos".into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::EnterArchive("photos".into()));
         assert!(state.archive_selected.is_none(), "进入后清掉选中");
         assert_eq!(
             stage_of(&state),
@@ -677,11 +629,7 @@ mod tests {
 
     /// 点开这一层的 zip，把列出来的名单收进嵌套层。
     fn open_nested(state: &mut InspectState, zip: &[u8], path: &str) {
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::OpenArchiveFile(path.into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::OpenArchiveFile(path.into()));
         let effect = state
             .take_effects()
             .pop()
@@ -698,7 +646,6 @@ mod tests {
         let preview = super::super::preview_chain(zip, &through, &entry)
             .unwrap_or_else(|error| panic!("{path}：{error}"));
         state.reduce(
-            true,
             Some("repo"),
             InspectMessage::ArchiveEntryLoaded {
                 path: "pack.zip".into(),

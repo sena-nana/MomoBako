@@ -53,6 +53,12 @@ impl FilesState {
         self.each_listed_row()
             .filter(|row| !row.texture_ready)
             .filter_map(thumbnail_file)
+            .chain(
+                self.search_covers
+                    .iter()
+                    .filter(|(_, ready)| !**ready)
+                    .map(|(path, _)| path.as_str()),
+            )
             .filter(|path| !self.decode_requested.contains(*path))
             .filter(|path| {
                 self.mounted_thumbnails
@@ -87,10 +93,11 @@ impl FilesState {
         self.mounted_version
     }
 
-    /// 目录、智能文件夹和分类视图引用的缩略图文件。不在这里面、也不挂着的纹理可以立刻卸掉。
+    /// 目录、智能文件夹、分类视图和搜索结果引用的缩略图文件。不在这里面、也不挂着的纹理可以立刻卸掉。
     pub(crate) fn listed_thumbnails(&self) -> HashSet<String> {
         self.each_listed_row()
             .filter_map(thumbnail_file)
+            .chain(self.search_covers.keys().map(String::as_str))
             .map(str::to_string)
             .collect()
     }
@@ -98,12 +105,15 @@ impl FilesState {
     /// 宿主卸掉了这些缩略图的纹理：对应的行回到类型图标，再挂出来时重新解码。返回有没有行变了。
     pub(crate) fn note_thumbnails_released(&mut self, paths: &[String]) -> bool {
         let released: HashSet<&str> = paths.iter().map(String::as_str).collect();
-        let mut changed = false;
-        for row in self.each_listed_row_mut() {
-            if row.texture_ready && thumbnail_file(row).is_some_and(|path| released.contains(path))
-            {
-                row.texture_ready = false;
-                changed = true;
+        let mut changed = self.edit_listed_rows(
+            |row| {
+                row.texture_ready && thumbnail_file(row).is_some_and(|path| released.contains(path))
+            },
+            |row| row.texture_ready = false,
+        ) > 0;
+        for path in paths {
+            if let Some(ready) = self.search_covers.get_mut(path) {
+                changed |= std::mem::take(ready);
             }
         }
         changed
@@ -116,7 +126,7 @@ impl FilesState {
     }
 
     pub fn prefetch_pending(&self) -> bool {
-        self.prefetch_due_ms.is_some() || self.virtual_page_pending()
+        self.prefetch_due_ms.is_some() || self.virtual_page_pending() || self.organize.waiting()
     }
 
     /// 空闲时钟走 `step_ms`（宿主交过来的计时器时间），返回现在的时刻。
@@ -133,6 +143,7 @@ impl FilesState {
             .into_iter()
             .flatten()
             .map(|due| due.saturating_sub(self.prefetch_clock))
+            .chain(self.organize.due_in(self.prefetch_clock))
             .min()
     }
 
@@ -148,8 +159,9 @@ impl FilesState {
                 );
                 continue;
             }
-            for row in self.each_listed_row_mut() {
-                if row.thumbnail_path.as_deref() == Some(frame.path.as_str()) {
+            self.edit_listed_rows(
+                |row| row.thumbnail_path.as_deref() == Some(frame.path.as_str()),
+                |row| {
                     if !same_shape(
                         (row.pixel_width, row.pixel_height),
                         (frame.natural_width, frame.natural_height),
@@ -158,7 +170,10 @@ impl FilesState {
                         row.pixel_height = frame.natural_height;
                     }
                     row.texture_ready = true;
-                }
+                },
+            );
+            if let Some(ready) = self.search_covers.get_mut(&frame.path) {
+                *ready = true;
             }
             self.note_sampled_palette(frame);
         }
@@ -215,14 +230,11 @@ impl FilesState {
         thumbnail_path: Option<String>,
         custom: bool,
     ) {
-        let mut found = false;
-        for row in self.each_listed_row_mut() {
-            if row.path == path {
-                apply_thumbnail(row, thumbnail_path.clone(), custom);
-                found = true;
-            }
-        }
-        if !found {
+        let edited = self.edit_listed_rows(
+            |row| row.path == path,
+            |row| apply_thumbnail(row, thumbnail_path.clone(), custom),
+        );
+        if edited == 0 {
             eprintln!("Nana 缩略图写回时找不到条目：{path}");
             return;
         }
@@ -295,19 +307,30 @@ impl FilesState {
     }
 
     /// 现在画得着的行：当前目录、智能文件夹查询结果、分类视图。分类视图不在前两份里。
-    fn each_listed_row(&self) -> impl Iterator<Item = &FileRow> {
+    pub(super) fn each_listed_row(&self) -> impl Iterator<Item = &FileRow> {
         self.rows
             .iter()
             .chain(self.virtual_rows.iter())
             .chain(self.category_rows.iter())
     }
 
-    /// [`Self::each_listed_row`] 的可变借用。纹理写回要三份一起改，卡片才跟着换。
-    fn each_listed_row_mut(&mut self) -> impl Iterator<Item = &mut FileRow> {
-        self.rows
+    /// 改三份列表里符合的行，返回改了几行。纹理和封面写回要三份一起改，卡片才跟着换。
+    pub(super) fn edit_listed_rows(
+        &mut self,
+        matches: impl Fn(&FileRow) -> bool,
+        mut edit: impl FnMut(&mut FileRow),
+    ) -> usize {
+        let mut edited = 0;
+        for row in self
+            .rows
             .iter_mut()
             .chain(self.virtual_rows.iter_mut())
-            .chain(self.category_rows.iter_mut())
+            .filter(|row| matches(row))
+        {
+            edit(row);
+            edited += 1;
+        }
+        edited + self.category_rows.edit_where(matches, edit)
     }
 }
 

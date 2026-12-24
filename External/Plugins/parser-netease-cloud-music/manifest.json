@@ -26,6 +26,7 @@
   "source": "builtin",
   "runtime": "native-dylib",
   "permissions": [
+    "readRepository",
     "readMetadata",
     "writeCandidates"
   ],
@@ -35,7 +36,6 @@
   "optional": [
     "momobako.library.audio"
   ],
-  "hooks": [],
   "contributes": {
     "apiTests": [
       {

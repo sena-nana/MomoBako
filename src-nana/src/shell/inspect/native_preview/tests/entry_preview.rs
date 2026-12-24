@@ -270,7 +270,6 @@ fn finish(
     };
     let generation = state.generation;
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::ArchiveEntryLoaded {
             path: path.into(),

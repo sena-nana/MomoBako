@@ -32,6 +32,7 @@ fn rename_selects_the_snapshot_entry_with_the_new_name() {
     state.reduce(
         &ctx,
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Ok(snapshot(
                 "",
                 vec![
@@ -61,6 +62,7 @@ fn rename_selects_the_snapshot_entry_with_the_new_name() {
     failed.reduce(
         &ctx,
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Err("改名失败".into()),
             created_name: None,
         },
@@ -79,6 +81,7 @@ fn rename_selects_the_snapshot_entry_with_the_new_name() {
     missing.reduce(
         &ctx,
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Ok(snapshot("", vec![entry("notes.txt", "notes.txt", "file")])),
             created_name: None,
         },
@@ -106,6 +109,7 @@ fn rename_selects_the_snapshot_entry_with_the_new_name() {
     category.reduce(
         &category_ctx,
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Ok(snapshot(
                 "other",
                 vec![entry("other/poster.png", "poster.png", "file")],
@@ -141,6 +145,7 @@ fn rename_selects_the_snapshot_entry_with_the_new_name() {
     sidebar.reduce(
         &ctx,
         FilesMessage::MutationSnapshot {
+            repo_id: "repo".into(),
             result: Ok(snapshot(
                 "",
                 vec![

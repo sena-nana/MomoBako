@@ -144,6 +144,29 @@ describe("MomoBako 工具链", () => {
     }
   });
 
+  it("发布的插件不依赖没进发布包的插件", () => {
+    const root = resolve("External/Plugins");
+    const projects = readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && existsSync(join(root, entry.name, "plugin.project.json")))
+      .map((entry) => JSON.parse(read(`External/Plugins/${entry.name}/plugin.project.json`)));
+    const unreleased = projects.filter((project) => project.release === false).map((project) => project.pluginId);
+    expect(unreleased.sort()).toEqual([
+      "momobako.cloud-drive",
+      "momobako.metadata-provider",
+      "momobako.service.network-search",
+      "momobako.vector-index",
+      "momobako.webdav",
+    ]);
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      const manifestPath = join(root, entry.name, "manifest.json");
+      if (!entry.isDirectory() || !existsSync(manifestPath)) continue;
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      if (unreleased.includes(manifest.pluginId)) continue;
+      const wanted = [...(manifest.requires ?? []), ...(manifest.optional ?? [])];
+      expect(wanted.filter((id) => unreleased.includes(id)), entry.name).toEqual([]);
+    }
+  });
+
   it("Yarn 启动器优先复用当前项目入口并在独立执行时回退 Corepack", () => {
     expect(resolveYarnCommand({
       npmExecPath: "/tooling/yarn",

@@ -91,7 +91,6 @@ pub(super) fn bundle_failed(error: &str) -> AdminMessage {
 fn bundle_with(plugins: Result<Vec<PluginManifest>, String>) -> AdminMessage {
     AdminMessage::SettingsBundleLoaded {
         plugins,
-        hooks: Ok(Vec::new()),
         api: Ok(api_design()),
         external: Ok(external_status()),
     }

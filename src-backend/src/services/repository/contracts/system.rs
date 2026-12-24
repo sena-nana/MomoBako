@@ -1,4 +1,4 @@
-//! 系统日志、插件调用、下载器、插件钩子记录与插件配置的契约。
+//! 系统日志、插件调用、下载器与插件配置的契约。
 
 use super::*;
 
@@ -176,35 +176,6 @@ pub struct PluginCallRuntime {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub degradation_reason: Option<String>,
     pub dependency_status: PluginDependencyStatus,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginHookExecutionRecord {
-    pub execution_id: String,
-    pub plugin_id: String,
-    pub hook_slot: String,
-    pub hook_action: String,
-    pub hook_label: Option<String>,
-    pub status: String,
-    pub message: String,
-    pub target: serde_json::Value,
-    pub started_at: String,
-    pub finished_at: String,
-    pub runtime: Option<PluginCallRuntime>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginHookExecutionListRequest {
-    pub plugin_id: Option<String>,
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginHookExecutionListResponse {
-    pub records: Vec<PluginHookExecutionRecord>,
 }
 
 #[derive(Debug)]

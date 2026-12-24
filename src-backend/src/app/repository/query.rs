@@ -1,9 +1,11 @@
 //! Read-heavy repository orchestration for snapshots, search, metadata, and file preview.
 
 use crate::services::repository::{
-    AssetDetail, CacheSnapshot, FilePreviewSourceResponse, FileReadRequest, MetadataBatchRequest,
-    MetadataBatchResponse, MetadataBatchUndoRequest, MetadataCandidatesRequest,
-    MetadataUpdateRequest, MetadataUpdateResponse, RepositorySnapshot, RepositorySummary,
+    AssetDetail, AssetProgress, CacheSnapshot, ContinueEntry, ContinueListRequest, FacetRequest,
+    FacetResponse, FileBrowserSnapshot, FilePreviewSourceResponse, FileReadRequest, GroupRequest,
+    GroupResponse, MetadataBatchRequest, MetadataBatchResponse, MetadataBatchUndoRequest,
+    MetadataCandidatesRequest, MetadataUpdateRequest, MetadataUpdateResponse, ProgressMarkRequest,
+    ProgressRecordRequest, RepositorySnapshot, RepositorySummary, ScopeEntriesRequest,
     SearchRequest, SearchResponse,
 };
 use crate::services::runtime::RepositoryRuntime;
@@ -38,6 +40,51 @@ impl RepositoryQueryService {
 
     pub fn search_assets(&self, request: SearchRequest) -> Result<SearchResponse, String> {
         self.runtime.read(move |state| state.search_assets(request))
+    }
+
+    /// 统计范围里各字段的取值和数量。
+    pub fn load_facets(&self, request: FacetRequest) -> Result<FacetResponse, String> {
+        self.runtime.read(move |state| state.load_facets(request))
+    }
+
+    /// 按字段分组。
+    pub fn load_groups(&self, request: GroupRequest) -> Result<GroupResponse, String> {
+        self.runtime.read(move |state| state.load_groups(request))
+    }
+
+    /// 列出范围或某一组里的文件。
+    pub fn browse_scope(
+        &self,
+        request: ScopeEntriesRequest,
+    ) -> Result<FileBrowserSnapshot, String> {
+        self.runtime.read(move |state| state.browse_scope(request))
+    }
+
+    /// 没看完的文件，最近打开的在前，最多给默认的个数。
+    pub fn list_continue_entries(&self, repo_id: String) -> Result<Vec<ContinueEntry>, String> {
+        self.runtime
+            .read(move |state| state.list_continue_entries(&repo_id))
+    }
+
+    /// 没看完的文件，最近打开的在前，最多给 `limit` 个。
+    pub fn list_continue_entries_limited(
+        &self,
+        request: ContinueListRequest,
+    ) -> Result<Vec<ContinueEntry>, String> {
+        self.runtime
+            .read(move |state| state.list_continue_entries_limited(request))
+    }
+
+    /// 记下播放或阅读到哪里了。
+    pub fn record_progress(&self, request: ProgressRecordRequest) -> Result<AssetProgress, String> {
+        self.runtime
+            .write(move |state| state.record_progress(request))
+    }
+
+    /// 标为已完成，或者从头开始。
+    pub fn mark_progress(&self, request: ProgressMarkRequest) -> Result<(), String> {
+        self.runtime
+            .write(move |state| state.mark_progress(request))
     }
 
     pub fn update_asset_metadata(
@@ -81,6 +128,15 @@ impl RepositoryQueryService {
 
     pub fn read_file(&self, request: FileReadRequest) -> Result<Vec<u8>, String> {
         self.runtime.read(move |state| state.read_file(request))
+    }
+
+    /// 本地文件的绝对路径，给边读边解的播放用。检查和 `read_file` 相同，不记访问。
+    pub fn resolve_file_path(
+        &self,
+        request: FileReadRequest,
+    ) -> Result<std::path::PathBuf, String> {
+        self.runtime
+            .read(move |state| state.resolve_file_path(request))
     }
 
     pub fn prepare_preview_file_source(

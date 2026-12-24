@@ -53,6 +53,7 @@ fn online_detail(row: &FileRow) -> AssetDetail {
         revisions: Vec::new(),
         can_undo: false,
         can_redo: false,
+        progress: None,
     }
 }
 

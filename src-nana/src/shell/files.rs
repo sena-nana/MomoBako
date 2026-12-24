@@ -11,6 +11,7 @@
 //! - `shell/files/hardlink.rs`：硬链接候选的读取、确认和跳过；
 //! - `shell/files/export.rs`：资源库导出对话框；
 //! - `shell/files/thumbnail.rs`：缩略图的空闲预取、尺寸写回和自定义缩略图；
+//! - `shell/files/covers.rs`：搜索结果行的封面；
 //! - `shell/files/ensure.rs`：浏览时逐条请后端生成还没有的缩略图；
 //! - `shell/files/virtual_prefetch.rs`：来源目录还有下一页时，空闲后再读下一页，只生成缩略图、不画进列表；
 //! - `shell/files/display.rs`：素材展示方式和它的持久化；
@@ -29,18 +30,22 @@ use super::workspace::{LibraryCategory, WorkspacePanel};
 
 pub(super) mod batch;
 mod browse;
+mod covers;
 mod display;
 mod ensure;
 mod export;
 mod grouping;
 mod hardlink;
 mod kind_view;
+mod library_rows;
 mod menu_branch;
 mod mutation;
 mod navigate;
 mod operation;
+pub(super) mod organize;
 mod reduce;
 pub(super) mod rename_batch;
+mod row_list;
 mod selection;
 mod sort;
 mod thumbnail;
@@ -59,13 +64,17 @@ pub(in crate::shell) use grouping::{Folded, fold};
 pub use hardlink::HardlinkPrompt;
 pub(crate) use hardlink::hardlink_label;
 pub(in crate::shell) use kind_view::progress;
+pub(super) use library_rows::LibraryRows;
 pub use menu_branch::BranchSource;
 pub(crate) use menu_branch::MenuBranch;
+pub(super) use navigate::next_slot;
 pub use navigate::{MoveStep, NavigationKey};
 pub(super) use operation::{FileOperation, ReadProgress};
+pub use organize::{OrganizeEffect, OrganizeMessage};
 pub use reduce::FilesLayer;
 pub(super) use reduce::{leave_preview, note_detail, note_saved, reduce};
 pub use rename_batch::{RenameMessage, RenameOutcome};
+pub(super) use row_list::RowList;
 pub use sort::{FileSort, SortField};
 
 /// 列表行。合并键是 `kind:path`，避免同名文件和文件夹互相覆盖。
@@ -288,6 +297,10 @@ pub enum FileDialog {
     Rename,
     /// 多选时按模板改名。
     RenameBatch,
+    /// 按模板整理。
+    Organize,
+    /// 整理没做完要问、做完了要说。
+    OrganizePlan,
     Copy,
     Import,
     ImportArchive,
@@ -385,6 +398,7 @@ pub enum FilesEffect {
         items: Vec<(String, String)>,
         undo: bool,
     },
+    Organize(OrganizeEffect),
     Copy {
         repo_id: String,
         sources: Vec<String>,
@@ -532,6 +546,8 @@ pub enum FilesMessage {
     SetThumbnailScale(ThumbnailScale),
     /// 换文件列表的排序。
     SetSort(FileSort),
+    /// 重读库类型视图没读出来的内容。
+    RetryLibraryView,
     /// 单击一行。选择方式按点下去时的修饰键：Shift 范围、Ctrl / Meta 切换，否则替换。
     ActivateRow(String),
     /// 键盘移动选择，移到的那一行露出来并聚焦。
@@ -544,6 +560,8 @@ pub enum FilesMessage {
     Batch(BatchMessage),
     /// 批量重命名，见 `shell/files/rename_batch.rs`。
     RenameBatch(RenameMessage),
+    /// 按模板整理，见 `shell/files/organize.rs`。
+    Organize(OrganizeMessage),
     /// 显示或隐藏右侧详情。
     ToggleDetail,
     /// 双击：目录进入，文件打开预览。
@@ -613,12 +631,15 @@ pub enum FilesMessage {
     EmptyTrash,
     SkipHardlink,
     ConfirmHardlink,
+    /// 新建、重命名和回收站变更的结果。`repo_id` 是提交时的资源库，换了资源库就丢掉。
     MutationSnapshot {
+        repo_id: String,
         result: Result<FileBrowserSnapshot, String>,
         created_name: Option<String>,
     },
     /// 协议任务结束。`folder_tree` 是复制、移动、删除结果里的文件夹树；没有树时是 `None`，侧栏不动。
     ProtocolFinished {
+        repo_id: String,
         result: Result<(), String>,
         reload: bool,
         hardlinks: bool,
@@ -626,6 +647,7 @@ pub enum FilesMessage {
     },
     /// Eagle 导入长任务返回：成功时是结果卡，失败时是原因。
     EagleImportSettled {
+        repo_id: String,
         result: Result<EagleImportReport, String>,
     },
     /// 复制以后读到的候选。`epoch` 是请求时候选列表的版本，比现在旧的结果丢掉。
@@ -682,7 +704,15 @@ pub struct FilesState {
     /// `virtual_rows` 是第几份查询结果。
     virtual_seq: u64,
     /// 分类视图正在显示的素材。从仓库摘要筛出来，当前目录的 `rows` 留着，回到「全部」不用再读。
-    pub(super) category_rows: Vec<FileRow>,
+    pub(super) category_rows: RowList,
+    /// 库类型视图开着时，`category_rows` 是它的行，见 `files/library_rows.rs`。
+    pub(super) library_rows: LibraryRows,
+    /// 正在进行的变更属于哪个资源库，每次归约收尾时记下。
+    mutating_repo: Option<String>,
+    /// 变更没做完就切走了的资源库。切回来时接着锁住，等结果回来。
+    left_running: std::collections::BTreeSet<String>,
+    /// 文件夹自己的行没有跟着别处的改动更新，露出来以前要重读。
+    pub(super) rows_stale: bool,
     pub(super) current_path: String,
     /// 已经画出来的目录（路径，是否回收站）。侧栏点文件夹会先改 `current_path`，
     /// 静默重读认的是这一份。`None` 表示还没有目录快照，第一次读取要显示「正在读取目录」。
@@ -710,6 +740,7 @@ pub struct FilesState {
     /// 多选时的批量编辑，见 `shell/files/batch.rs`。
     pub(super) batch: batch::BatchEdit,
     pub(super) rename_batch: rename_batch::RenameBatch,
+    pub(super) organize: organize::OrganizeState,
     /// 键盘移动过几次选择，见 `view_requests.rs`。
     reveal_seq: u64,
     /// 右侧详情收起了。和展示方式一起存。
@@ -729,6 +760,8 @@ pub struct FilesState {
     mounted_version: u64,
     /// 已经请求解码、还没送回像素的缩略图文件。解码失败的留在这里，不反复重试。
     decode_requested: std::collections::HashSet<String>,
+    /// 搜索结果行的封面文件，值是有没有纹理。
+    search_covers: std::collections::HashMap<String, bool>,
     /// 缩略图文件路径到取样色板。元数据没有色板时，详情预览和预览页用这一份。
     sampled_palettes: std::collections::HashMap<String, Vec<String>>,
     /// 浏览时生成缩略图的队列：排过哪些、在途的是哪条、列表换过没有（`shell/files/ensure.rs`）。
@@ -793,6 +826,11 @@ pub struct FilesState {
 }
 
 impl FilesState {
+    /// 排着还没交出去的副作用。
+    pub(in crate::shell) fn queued_effects(&self) -> &[FilesEffect] {
+        &self.effects
+    }
+
     pub fn take_effects(&mut self) -> Vec<FilesEffect> {
         std::mem::take(&mut self.effects)
     }
@@ -824,8 +862,14 @@ impl FilesState {
                 .collect()
         } else if ctx.category_virtual {
             self.category_rows.iter().collect()
-        } else {
+        } else if ctx.trash {
             self.rows.iter().collect()
+        } else {
+            match self.library_rows {
+                LibraryRows::Off => self.rows.iter().collect(),
+                LibraryRows::Files => self.category_rows.iter().collect(),
+                LibraryRows::Hidden => Vec::new(),
+            }
         }
     }
 

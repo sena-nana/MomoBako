@@ -167,22 +167,18 @@ impl FilesState {
             }
             return;
         };
-        for row in self
-            .rows
-            .iter_mut()
-            .chain(self.virtual_rows.iter_mut())
-            .chain(self.category_rows.iter_mut())
-        {
-            // 本地生成只写文件。来源封面同时写歌单目录。
-            if row.path == path && (row.kind == "file" || requested_cover) {
+        // 本地生成只写文件。来源封面同时写歌单目录。
+        self.edit_listed_rows(
+            |row| row.path == path && (row.kind == "file" || requested_cover),
+            |row| {
                 apply_ensured(
                     row,
                     &thumbnail_path,
                     ensured.custom,
                     ensured.metadata.as_ref(),
-                );
-            }
-        }
+                )
+            },
+        );
     }
 
     /// 下一条：主选中的优先，再按智能文件夹的行、目录的行、分类视图的行从上往下。
@@ -300,24 +296,18 @@ impl FilesState {
             eprintln!("Nana 保存封面没有写入缩略图：{path}");
             return;
         };
-        let mut found = false;
-        for row in self
-            .rows
-            .iter_mut()
-            .chain(self.virtual_rows.iter_mut())
-            .chain(self.category_rows.iter_mut())
-        {
-            if row.path == path {
+        let edited = self.edit_listed_rows(
+            |row| row.path == path,
+            |row| {
                 apply_ensured(
                     row,
                     &thumbnail_path,
                     ensured.custom,
                     ensured.metadata.as_ref(),
-                );
-                found = true;
-            }
-        }
-        if !found {
+                )
+            },
+        );
+        if edited == 0 {
             eprintln!("Nana 保存封面时找不到条目：{path}");
             return;
         }

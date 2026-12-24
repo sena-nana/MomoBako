@@ -5,6 +5,9 @@
 use std::cmp::Ordering;
 
 use super::*;
+use crate::services::repository::progress::{
+    load_all, overlay_progress, related_metadata_keys, RESTARTED,
+};
 
 /// 能排的字段。
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -56,6 +59,43 @@ impl DirectorySort {
         };
         MetadataValues::load(connection, repo_id, key).map_err(db_error)
     }
+}
+
+/// 依次比较的几个排序，连同要用的元数据值。
+pub(in super::super) struct DirectorySorts(Vec<(DirectorySort, MetadataValues)>);
+
+impl DirectorySorts {
+    pub(in super::super) fn load(
+        connection: &Connection,
+        repo_id: &str,
+        sorts: &[SearchSort],
+    ) -> Result<Self, String> {
+        sorts
+            .iter()
+            .map(|sort| {
+                let sort = DirectorySort::parse(sort)?;
+                let values = sort.load_values(connection, repo_id)?;
+                Ok((sort, values))
+            })
+            .collect::<Result<_, String>>()
+            .map(Self)
+    }
+}
+
+/// 按几个字段依次比较；都分不出先后时按路径。
+pub(in super::super) fn sort_entries_by(entries: &mut [FileBrowserEntry], sorts: &DirectorySorts) {
+    entries.sort_by(|left, right| {
+        sorts
+            .0
+            .iter()
+            .map(|(sort, values)| compare_field(left, right, sort, values))
+            .find(|order| order.is_ne())
+            .unwrap_or_else(|| {
+                folded(&left.path)
+                    .cmp(&folded(&right.path))
+                    .then_with(|| left.path.cmp(&right.path))
+            })
+    });
 }
 
 /// 元数据值的比较键。不同类型混在一个键里时，数字在前、时间其次、文字最后，次序始终一致。
@@ -124,28 +164,77 @@ pub(super) struct MetadataValues {
 }
 
 impl MetadataValues {
+    /// 读出每个素材这个键的值，算法和列表里显示的一样：备注顶评论、叠上进度。
     fn load(connection: &Connection, repo_id: &str, key: &str) -> Result<Self, rusqlite::Error> {
-        let mut statement = connection.prepare(
+        let related = related_metadata_keys(key);
+        let marks = vec!["?"; related.len() + 1].join(", ");
+        let mut statement = connection.prepare(&format!(
             r#"
-            SELECT assets.path, assets.asset_id, metadata.value_json
+            SELECT assets.path, assets.asset_id, metadata.key, metadata.value_json
             FROM metadata
             JOIN assets ON assets.asset_id = metadata.asset_id
-            WHERE assets.repo_id = ?1 AND metadata.key = ?2
-            "#,
-        )?;
-        let rows = statement.query_map(params![repo_id, key], |row| {
-            let value = parse_json_column(&row.get::<_, String>(2)?)?;
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, value))
-        })?;
+            WHERE assets.repo_id = ? AND metadata.key IN ({marks})
+            "#
+        ))?;
+        let wanted = [repo_id, key].into_iter().chain(related.iter().copied());
+        let mut rows = statement.query(rusqlite::params_from_iter(wanted))?;
+        let mut assets = HashMap::<String, (String, BTreeMap<String, serde_json::Value>)>::new();
+        while let Some(row) = rows.next()? {
+            let value = parse_json_column(&row.get::<_, String>(3)?)?;
+            assets
+                .entry(row.get(1)?)
+                .or_insert((row.get(0)?, BTreeMap::new()))
+                .1
+                .insert(row.get(2)?, value);
+        }
+        let progress = load_all(connection, repo_id)?;
         let mut values = Self::default();
-        for row in rows {
-            let (path, asset_id, value) = row?;
-            if let Some(value) = MetadataValue::of(&value) {
+        if key == "lastOpenedAt" || key == "progressPercent" {
+            values.load_progress(connection, repo_id, key)?;
+        }
+        for (asset_id, (path, mut metadata)) in assets {
+            normalize_loaded_metadata(&mut metadata);
+            if let Some(progress) = progress.get(&asset_id) {
+                overlay_progress(&mut metadata, progress);
+            }
+            if let Some(value) = metadata.get(key).and_then(MetadataValue::of) {
                 values.by_path.insert(path, value.clone());
                 values.by_asset.insert(asset_id, value);
             }
         }
         Ok(values)
+    }
+}
+
+impl MetadataValues {
+    /// 进度不在元数据表里，按它排序时从进度表取。
+    fn load_progress(
+        &mut self,
+        connection: &Connection,
+        repo_id: &str,
+        key: &str,
+    ) -> Result<(), rusqlite::Error> {
+        let mut statement = connection.prepare(
+            r#"
+            SELECT assets.path, assets.asset_id, progress.percent, progress.last_opened_at
+            FROM asset_progress progress
+            JOIN assets ON assets.asset_id = progress.asset_id
+            WHERE assets.repo_id = ?1 AND progress.status != ?2
+            "#,
+        )?;
+        let mut rows = statement.query([repo_id, RESTARTED])?;
+        while let Some(row) = rows.next()? {
+            let value = if key == "progressPercent" {
+                serde_json::json!(row.get::<_, f64>(2)?)
+            } else {
+                serde_json::Value::String(row.get(3)?)
+            };
+            if let Some(value) = MetadataValue::of(&value) {
+                self.by_path.insert(row.get(0)?, value.clone());
+                self.by_asset.insert(row.get(1)?, value);
+            }
+        }
+        Ok(())
     }
 }
 

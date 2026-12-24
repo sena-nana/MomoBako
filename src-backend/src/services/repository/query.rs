@@ -86,6 +86,14 @@ pub(super) fn read_file(
     state: &RepositoryState,
     request: FileReadRequest,
 ) -> Result<Vec<u8>, String> {
+    fs::read(resolve_file_path(state, request)?).map_err(io_error)
+}
+
+/// 仓库内相对路径换成本机绝对路径，检查和 `read_file` 相同。只查不改，不记访问。
+pub(super) fn resolve_file_path(
+    state: &RepositoryState,
+    request: FileReadRequest,
+) -> Result<PathBuf, String> {
     state.ensure_initialized()?;
 
     let repo = state.load_repository_record(&request.repo_id)?;
@@ -106,7 +114,7 @@ pub(super) fn read_file(
         return Err(format!("path is not a file: {entry_path}"));
     }
 
-    fs::read(file_path).map_err(io_error)
+    Ok(file_path)
 }
 
 pub(super) fn prepare_preview_file_source(
@@ -310,6 +318,7 @@ pub(super) fn search_assets(
         && active_kinds(request.asset_kinds.as_ref()).is_none()
         && active_kinds(request.exclude_asset_kinds.as_ref()).is_none()
         && request.min_rating.is_none()
+        && field_values::normalize_facet_filters(request.facet_filters.clone()).is_none()
     {
         return Ok(SearchResponse {
             query: request.query,
@@ -332,7 +341,7 @@ pub(super) fn search_assets(
             &repo.summary.path,
             &repo.backend_record,
         )?;
-        let repo_results = search_repository_assets(
+        let mut repo_results = search_repository_assets(
             &connection,
             &repo.summary,
             &normalized_query,
@@ -340,6 +349,7 @@ pub(super) fn search_assets(
             &kinds,
         )
         .map_err(db_error)?;
+        apply_custom_covers(state, &connection, &repo, &mut repo_results)?;
         results.extend(repo_results);
     }
 
@@ -347,6 +357,36 @@ pub(super) fn search_assets(
         query: request.query,
         results,
     })
+}
+
+/// 有自定义缩略图的命中换成自定义的那张。路径分批查，不撞 SQLite 的参数个数上限。
+fn apply_custom_covers(
+    state: &RepositoryState,
+    connection: &Connection,
+    repo: &RepositoryRecord,
+    hits: &mut [SearchHit],
+) -> Result<(), String> {
+    const BATCH: usize = 400;
+    let thumbnail_root = state.repository_thumbnail_root(repo)?;
+    for batch in hits.chunks_mut(BATCH) {
+        let entries = batch
+            .iter()
+            .map(|hit| (hit.path.clone(), "file".to_string()))
+            .collect::<Vec<_>>();
+        let custom = normalize_entry_thumbnail_map(
+            connection,
+            repo,
+            &thumbnail_root,
+            load_entry_thumbnail_map_for_paths(connection, &repo.summary.repo_id, &entries)
+                .map_err(db_error)?,
+        )?;
+        for (hit, entry) in batch.iter_mut().zip(&entries) {
+            if let Some(thumbnail) = custom.get(entry) {
+                hit.thumbnail_path = Some(thumbnail.path.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn update_asset_metadata(

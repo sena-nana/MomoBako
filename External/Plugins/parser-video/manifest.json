@@ -7,49 +7,49 @@
   "version": "0.1.0",
   "kind": "parser",
   "category": "parser",
-  "description": "声明视频容器、时长、清晰度、编码、音轨和字幕轨的解析能力。",
+  "description": "从 MP4、MOV、MKV、WebM 和 AVI 里读时长、分辨率、编码、音轨和字幕语言，作为元数据候选。",
   "capabilities": [
     "parser",
     "video-streams",
     "subtitles",
-    "duration"
+    "duration",
+    "candidate-results"
   ],
-  "enabled": false,
+  "enabled": true,
   "sdk": "backend",
-  "entry": {},
+  "entry": {
+    "backend": {
+      "library": "momobako_parser_video"
+    }
+  },
   "source": "builtin",
-  "runtime": "manifest-only",
+  "runtime": "native-dylib",
   "permissions": [
     "readRepository",
-    "readMetadata"
+    "readMetadata",
+    "writeCandidates"
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "parser.video.writeMetadataCandidates",
-      "label": "写入视频解析候选"
-    }
-  ],
   "contributes": {
     "parser": {
+      "action": "metadata.candidates.batch",
       "extensions": [
         "mp4",
-        "mkv",
+        "m4v",
         "mov",
+        "mkv",
         "webm",
-        "avi",
-        "m4v"
+        "avi"
       ],
       "outputs": [
+        "container",
         "durationMs",
         "resolution",
         "videoCodec",
         "audioCodec",
-        "subtitleLanguages",
         "audioLanguages",
-        "container"
+        "subtitleLanguages"
       ],
       "candidateOnly": true
     }
@@ -60,5 +60,5 @@
       "builtin.parser-video"
     ]
   },
-  "status": "disabled"
+  "status": "ready"
 }

@@ -10,7 +10,7 @@ use nana_ui_core::{
 /// 读失败、不是图片、编不成图时记日志并交回空，调用方继续写类型字或扩展名，不填假像素。`place` 是日志里的位置名。
 ///
 /// 要读盘和解码：放在按路径记住结果的 `computed` 里调，路径不变不重读。
-pub(super) fn local_cover_url(path: Option<&str>, place: &str) -> Option<String> {
+pub(in crate::shell) fn local_cover_url(path: Option<&str>, place: &str) -> Option<String> {
     let path = path.map(str::trim).filter(|text| !text.is_empty())?;
     if is_remote(path) {
         return None;
@@ -36,7 +36,7 @@ fn is_remote(path: &str) -> bool {
 }
 
 /// 把 data URL 收成 cover 内容图。
-pub(super) fn cover_image(url: String) -> BackgroundImage {
+pub(in crate::shell) fn cover_image(url: String) -> BackgroundImage {
     BackgroundImage::Url {
         url,
         fit: BackgroundImageFit::Cover,

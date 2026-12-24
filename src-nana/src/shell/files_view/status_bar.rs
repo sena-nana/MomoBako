@@ -12,6 +12,7 @@ use nana_ui::runtime::{
 use nana_ui_core::{ControlSize, Icon, SpacingStep, TextWeight};
 
 use super::super::files::{FileContext, FileDialog, FilesMessage};
+use super::super::library_views::{ViewBody, words};
 use super::super::workspace::WorkspacePanel;
 use super::super::{ShellMessage, ShellViewModel};
 use super::estimated_list_width;
@@ -35,6 +36,8 @@ struct StatusView {
     /// 删除按钮上的字。
     delete_label: &'static str,
     clear: bool,
+    /// 库类型视图没读完整，可以再读一次。
+    retry: bool,
     /// 列窄，放不下带字的按钮，只画图标。
     compact: bool,
 }
@@ -56,13 +59,16 @@ impl StatusView {
         let selected = files.selected_paths();
         if selected.is_empty() {
             let total = files.total_entries.max(rows.len());
-            let text = if !ctx.is_virtual() && total > rows.len() {
+            let text = if let Some(text) = library_text(model) {
+                text
+            } else if !ctx.is_virtual() && total > rows.len() {
                 format!("已显示 {} / {total} 项", rows.len())
             } else {
                 format!("共 {} 项", rows.len())
             };
             return Self {
                 text,
+                retry: model.library_views.partial_error().is_some(),
                 ..Self::default()
             };
         }
@@ -86,12 +92,36 @@ impl StatusView {
                 (true, true) => "确认彻底删除？",
             },
             clear: true,
+            retry: false,
             compact: files
                 .list_width
                 .unwrap_or_else(|| estimated_list_width(model))
                 < LABELLED_WIDTH,
         }
     }
+}
+
+/// 库类型视图的一句话：封面视图和时间线写总数和缺字段的数目，文件列表写文件数。不在视图里时为 `None`。
+fn library_text(model: &ShellViewModel) -> Option<String> {
+    let views = &model.library_views;
+    let (body, view) = (views.body()?, views.view()?);
+    let kind = views.kind_id();
+    if views.partial_error().is_some() {
+        let shown = model.files.category_rows.len();
+        let unread = shown < views.rows_total() && !matches!(body, ViewBody::Groups(_));
+        return Some(if unread {
+            let total = words::files(kind, views.rows_total());
+            format!("只读出 {shown} / {total}")
+        } else {
+            "没能更新，显示的是上次的内容".into()
+        });
+    }
+    Some(match body {
+        ViewBody::Loading | ViewBody::Failed(_) => String::new(),
+        ViewBody::Groups(groups) => words::footer(view, kind, Some(groups.len()), views.counts()),
+        ViewBody::Timeline => words::footer(view, kind, None, views.counts()),
+        ViewBody::Files => words::files(kind, views.rows_total()),
+    })
 }
 
 /// 状态条的常驻信号。
@@ -133,6 +163,14 @@ pub(super) fn status_bar(signals: StatusSignals) -> AnyView {
             .with_layout(|layout| tiers::min_height(layout, ButtonLook::QUIET.height)),
     )
     .children((
+        action(
+            view,
+            |_| "重试",
+            ROTATE,
+            "library-view-retry",
+            |view| view.retry.then_some(true),
+            |_| Some(FilesMessage::RetryLibraryView),
+        ),
         action(
             view,
             |_| "预览",

@@ -240,6 +240,7 @@ fn asset(path: &str, extension: &str) -> AssetDetail {
         revisions: Vec::new(),
         can_undo: false,
         can_redo: false,
+        progress: None,
     }
 }
 

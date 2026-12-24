@@ -42,7 +42,8 @@ mod file_import;
 
 pub(crate) use file_import::{
     arm as arm_tool_file_import, begin as begin_tool_file_import,
-    drop_arm as drop_tool_file_import, note_settled as note_file_import_settled,
+    drop_arm as drop_tool_file_import, forget_import as forget_file_import,
+    note_settled as note_file_import_settled,
 };
 
 /// 工具页上的一个导入按钮：标识、文字、语气和要发的文件消息。能不能点看 [`ImportView::enabled`]，

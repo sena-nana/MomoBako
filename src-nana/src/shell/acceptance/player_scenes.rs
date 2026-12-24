@@ -406,6 +406,7 @@ fn preview_detail(path: &str, size_bytes: i64) -> AssetDetail {
         revisions: Vec::new(),
         can_undo: false,
         can_redo: false,
+        progress: None,
     }
 }
 

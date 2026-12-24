@@ -25,9 +25,14 @@ use super::{ShellMessage, ShellPage, ShellViewModel};
 mod batch;
 pub(super) mod bind;
 mod grid;
+mod group_detail;
+mod groups;
 mod header;
+mod library_tabs;
+mod lookup;
 mod status_bar;
 pub(super) mod style;
+mod timeline;
 mod toolbar;
 pub(crate) use grid::load_more_if_sentinel_near;
 #[cfg(test)]
@@ -41,6 +46,9 @@ mod columns;
 mod segments;
 mod virtual_rows;
 pub(crate) use board::estimated_list_width;
+pub(super) use groups::{
+    GROUP_CARD, card_key as group_card_key, cover_row, next_group, slots as group_slots,
+};
 pub(crate) use virtual_rows::{Packing, RowSlot, row_slots};
 mod board;
 mod detail;
@@ -66,6 +74,19 @@ const DETAIL_GAP: f32 = tiers::space_px(DETAIL_GAP_STEP);
 /// 窗口窄于 900 时详情排到文件卡片下面。
 const STACKED_VIEWPORT_PX: f32 = 900.0;
 
+/// 列表内容宽：布局报过就用报的，还没有时按窗口估。
+pub(crate) fn list_width(model: &ShellViewModel) -> f32 {
+    model
+        .files
+        .list_width
+        .unwrap_or_else(|| estimated_list_width(model))
+}
+
+/// 时间线正画着时全部图片的位置，别的时候为 `None`。
+pub(crate) fn timeline_slots(model: &ShellViewModel) -> Option<Vec<RowSlot>> {
+    timeline::showing(model).then(|| timeline::slots(model))
+}
+
 /// 文件右键菜单。没有目标时不占浮层。
 pub(super) fn entry_menu(model: &ShellViewModel) -> Option<AnyView> {
     menu::entry_menu(model)
@@ -77,7 +98,7 @@ pub(super) fn entry_menu_card_key(model: &ShellViewModel) -> Option<String> {
     let ctx = super::files::FileContext::from_model(model);
     let row = model
         .files
-        .visible_rows(&ctx)
+        .listed_rows(&ctx)
         .into_iter()
         .find(|row| &row.path == path)?;
     Some(cards::view_key("file-row", &row.key()))
@@ -116,6 +137,8 @@ pub(super) struct ColumnSignals {
     /// 工作台左列底下有播放条。
     player: Signal<bool>,
     list: grid::ListSignals,
+    /// 库类型视图的标签，在文件卡片最上面一行。
+    tabs: library_tabs::TabSignals,
     /// 只看一种类型时由插件画的视图；没有时是宿主的网格。
     view: Signal<Option<SurfaceView>>,
     status: status_bar::StatusSignals,
@@ -129,6 +152,7 @@ impl ColumnSignals {
             look: signal(ColumnLook::of(model)),
             player: signal(model.workbench_player_visible()),
             list: grid::ListSignals::new(model),
+            tabs: library_tabs::TabSignals::new(model),
             view: signal(model.plugin_ui.surface(&UiPlace::View)),
             status: status_bar::StatusSignals::new(model),
             detail: detail::DetailSignals::new(model),
@@ -141,6 +165,7 @@ impl ColumnSignals {
         self.player
             .try_set_if_changed(model.workbench_player_visible());
         self.list.write(model);
+        self.tabs.write(model);
         self.view
             .try_set_if_changed(model.plugin_ui.surface(&UiPlace::View));
         self.status.write(model);
@@ -260,6 +285,7 @@ fn browser_card(signals: ColumnSignals, hot: HotSignals) -> AnyView {
     widget(Stack::column(0.0).style(card_style(initial)))
         .prop::<NodeStyle, StyleField>(move || card_style(look.get()))
         .children((
+            library_tabs::library_tabs(signals.tabs),
             content(signals, hot),
             status_bar::status_bar(signals.status),
             drop_hint(look),

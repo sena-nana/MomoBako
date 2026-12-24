@@ -17,6 +17,8 @@ use nana_ui_core::KeyContext;
 use super::files::{
     DisplayMode, FileContext, FileDialog, FilesMessage, MoveStep, NavigationKey, ThumbnailScale,
 };
+use super::files_view::GROUP_CARD;
+use super::library_views::LibraryViewMessage;
 use super::sidebar::{ShortcutId, SidebarMessage, parent_path};
 use super::view_part_overlay::OverlayKey;
 use super::workspace::{MainRegion, StartupStatus, WorkspacePanel};
@@ -52,6 +54,7 @@ pub(crate) enum Command {
     GoUncategorized,
     GoUntagged,
     GoRecent,
+    GoContinue,
     GoTrash,
     GoParent,
     GoActions,
@@ -84,7 +87,7 @@ pub(crate) enum Command {
 
 impl Command {
     /// 面板里的先后：常用的在前，跳转其次，视图和其余在后。
-    pub(crate) const ALL: [Self; 35] = [
+    pub(crate) const ALL: [Self; 36] = [
         Self::Palette,
         Self::Search,
         Self::Filter,
@@ -105,6 +108,7 @@ impl Command {
         Self::GoUncategorized,
         Self::GoUntagged,
         Self::GoRecent,
+        Self::GoContinue,
         Self::GoTrash,
         Self::GoActions,
         Self::GoExtensions,
@@ -132,6 +136,7 @@ impl Command {
             Self::GoUncategorized => ("前往未分类", "前往", ""),
             Self::GoUntagged => ("前往未标签", "前往", ""),
             Self::GoRecent => ("前往最近使用", "前往", ""),
+            Self::GoContinue => ("前往继续", "前往", ""),
             Self::GoTrash => ("前往回收站", "前往", ""),
             Self::GoParent => ("前往上级目录", "前往", "Backspace"),
             Self::GoActions => ("前往仓库动作", "前往", ""),
@@ -214,7 +219,13 @@ impl Command {
             Self::GoUncategorized => shortcut(ShortcutId::Uncategorized),
             Self::GoUntagged => shortcut(ShortcutId::Untagged),
             Self::GoRecent => shortcut(ShortcutId::Recent),
+            Self::GoContinue => shortcut(ShortcutId::Continue),
             Self::GoTrash => shortcut(ShortcutId::Trash),
+            Self::GoParent if browsing && model.library_views.opened().is_some() => {
+                Some(vec![ShellMessage::LibraryView(
+                    LibraryViewMessage::CloseGroup,
+                )])
+            }
             Self::GoParent => (browsing && !ctx.is_virtual() && !files.current_path.is_empty())
                 .then(|| file(FilesMessage::OpenPath(parent_path(&files.current_path)))),
             Self::GoActions => Some(vec![ShellMessage::SetWorkspacePanel(
@@ -233,6 +244,14 @@ impl Command {
             Self::CreateFile => dialog(files.can_create(&ctx), FileDialog::CreateFile),
             Self::CreateFolder => {
                 (browsing && files.can_create(&ctx)).then(|| file(FilesMessage::CreateFolderHere))
+            }
+            Self::OpenSelected if browsing && model.library_views.selected_group().is_some() => {
+                model.library_views.selected_group().map(|group| {
+                    vec![ShellMessage::LibraryView(LibraryViewMessage::OpenGroup {
+                        group_id: group.group_id.clone(),
+                        select_all: false,
+                    })]
+                })
             }
             // 折成一张卡片的组打开主选中的那个成员，和双击卡片一样。
             Self::OpenSelected => (browsing && !ctx.trash)
@@ -413,7 +432,7 @@ fn focus_place(document: &RuntimeDocument) -> FocusPlace {
     let Some(path) = context.assembly_path(focused) else {
         return FocusPlace::Elsewhere;
     };
-    if on_card(document, focused) {
+    if on_card(document, focused) || path.split('/').any(|part| part.starts_with(GROUP_CARD)) {
         FocusPlace::Card
     } else if path.split('/').any(|part| part == "file-browser-card") {
         // 页头和状态条上的按钮：方向键、Enter 归它们自己；没处理掉的才轮到列表。

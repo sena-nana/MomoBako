@@ -7,37 +7,35 @@
   "version": "0.1.0",
   "kind": "parser",
   "category": "parser",
-  "description": "声明字体字族、样式、字重、脚本覆盖和版本解析能力。",
+  "description": "从 TTF、OTF 和 TTC 里读字族、样式、字重、文字系统、字形数、版本、厂商和授权，作为元数据候选。",
   "capabilities": [
     "parser",
     "font-metadata",
-    "glyph-coverage"
+    "candidate-results"
   ],
-  "enabled": false,
+  "enabled": true,
   "sdk": "backend",
-  "entry": {},
+  "entry": {
+    "backend": {
+      "library": "momobako_parser_font"
+    }
+  },
   "source": "builtin",
-  "runtime": "manifest-only",
+  "runtime": "native-dylib",
   "permissions": [
     "readRepository",
-    "readMetadata"
+    "readMetadata",
+    "writeCandidates"
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "parser.font.writeMetadataCandidates",
-      "label": "写入字体解析候选"
-    }
-  ],
   "contributes": {
     "parser": {
+      "action": "metadata.candidates.batch",
       "extensions": [
         "ttf",
         "otf",
-        "woff",
-        "woff2"
+        "ttc"
       ],
       "outputs": [
         "family",
@@ -45,7 +43,9 @@
         "weight",
         "scripts",
         "glyphCoverage",
-        "version"
+        "version",
+        "foundry",
+        "license"
       ],
       "candidateOnly": true
     }
@@ -56,5 +56,5 @@
       "builtin.parser-font"
     ]
   },
-  "status": "disabled"
+  "status": "ready"
 }

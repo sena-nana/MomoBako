@@ -13,7 +13,7 @@ use nana_ui::runtime::{
 use nana_ui_core::{SpacingStep, TextWeight};
 
 use super::super::files::batch::{common_rating, parser_reads, tag_counts};
-use super::super::files::{BatchChange, BatchMessage, FileContext, FilesMessage};
+use super::super::files::{BatchChange, BatchMessage, FileContext, FilesMessage, OrganizeMessage};
 use super::super::inspect_metadata_view::{available_tags, stars};
 use super::super::{ShellMessage, ShellViewModel};
 use super::bind::DraftField;
@@ -41,6 +41,8 @@ struct BatchView {
     busy: bool,
     note: String,
     can_undo: bool,
+    /// 能按模板整理。
+    organize: bool,
     /// 有文件能读出信息，或已经有等确认的候选。
     candidates: bool,
 }
@@ -84,6 +86,7 @@ impl BatchView {
             busy: files.batch_busy(),
             note: note.to_string(),
             can_undo,
+            organize: files.can_organize(model),
             candidates: rows.iter().any(|row| {
                 let waiting = row.metadata.get("providerCandidates");
                 waiting.is_some_and(|list| list.as_array().is_some_and(|list| !list.is_empty()))
@@ -240,6 +243,21 @@ pub(super) fn batch_panel(signals: BatchSignals) -> AnyView {
             )),
         ))
         .key("file-batch-candidates");
+    let organize = widget(style::meta_row(false))
+        .visible(move || view.with(|view| view.organize))
+        .children((
+            widget(style::row_label("位置")).key("file-batch-organize-label"),
+            widget(style::row(SpacingStep::Md)).children((widget(style::styled_button(
+                "按模板整理...",
+                None,
+                ButtonLook::TOOLBAR,
+            ))
+            .key("file-batch-organize-open")
+            .on_cx(|_, _: &Activate, cx| {
+                cx.dispatch_program_all(file_message(FilesMessage::Organize(OrganizeMessage::Open)))
+            }),)),
+        ))
+        .key("file-batch-organize");
     let note = widget(
         style::row(SpacingStep::Md)
             .align(AlignSpec::Center)
@@ -288,6 +306,7 @@ pub(super) fn batch_panel(signals: BatchSignals) -> AnyView {
         rating,
         tag_row,
         candidates,
+        organize,
         note,
         skipped,
     ))

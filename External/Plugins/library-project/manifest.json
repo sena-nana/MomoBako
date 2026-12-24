@@ -28,13 +28,6 @@
   ],
   "requires": [],
   "optional": [],
-  "hooks": [
-    {
-      "slot": "batchOrganize",
-      "action": "library.project.suggestProjectLayout",
-      "label": "生成项目整理候选"
-    }
-  ],
   "contributes": {
     "libraryKind": {
       "id": "project",
@@ -65,13 +58,6 @@
         "language",
         "updatedAt",
         "title"
-      ],
-      "views": [
-        "projects",
-        "languages",
-        "frameworks",
-        "dependencies",
-        "archived"
       ],
       "preview": [
         "momobako.preview.text",

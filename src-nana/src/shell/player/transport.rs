@@ -164,7 +164,7 @@ impl PlayerState {
             }
         }
         self.repo_id = Some(repo_id.clone());
-        self.wav.clear();
+        self.release_media();
         self.cursor_item = None;
         self.loaded_item = None;
         self.retry_item = None;
@@ -318,21 +318,18 @@ impl PlayerState {
         }
         let Some(output) = self.output() else {
             // 当前项没装好（停过、失败过或换过仓库）：要播放就重新读取，装好后按意图出声。
-            if let Some(id) = self.current_id.clone().filter(|_| playing) {
-                self.play_item(&id, true);
+            if playing && self.current_id.is_some() {
+                self.reload_current(true);
                 self.publish(inspect);
             }
             return;
         };
-        let session = self.session.clone();
         let action = if playing {
             wav_player::Action::Play
         } else {
             wav_player::Action::Pause
         };
-        let (session, error) = wav_player::drive(output, &self.wav, session, action);
-        self.session = session;
-        if let Some(error) = error {
+        if let Some(error) = self.drive(output, action) {
             eprintln!("Nana 播放控制失败：{error}");
             self.note_failure(format!("播放控制失败：{error}"));
         }
@@ -341,24 +338,44 @@ impl PlayerState {
         self.publish(inspect);
     }
 
+    /// 重新装载当前项。等着接上的位置和时长留着，装载期间播放条照样显示。
+    pub(super) fn reload_current(&mut self, auto_play: bool) {
+        let Some(id) = self.current_id.clone() else {
+            return;
+        };
+        let resume = self.resume.take().filter(|(item_id, _)| *item_id == id);
+        let duration_ms = self.session.duration_ms;
+        self.play_item(&id, auto_play);
+        if let Some((_, position_ms)) = resume.as_ref().filter(|_| self.session.status == "loading")
+        {
+            self.session.current_time_ms = *position_ms;
+            self.session.duration_ms = duration_ms;
+            self.persist_if_needed();
+        }
+        self.resume = resume;
+    }
+
     pub(super) fn seek(&mut self, position_ms: u64, inspect: &mut InspectState) {
         if self.still.is_some() {
             eprintln!("Nana 图片幻灯片不支持跳转");
             return;
         }
         let Some(output) = self.output() else {
+            // 文件变更时放开了的条目：先记下位置，再放时从那里开始。
+            let limit = self.session.duration_ms.unwrap_or(u64::MAX);
+            if let Some((item_id, resume)) = &mut self.resume
+                && self.current_id.as_ref() == Some(item_id)
+            {
+                *resume = position_ms.min(limit);
+                self.session.current_time_ms = *resume;
+                self.persist_if_needed();
+                self.publish(inspect);
+                return;
+            }
             eprintln!("Nana 当前项还没装好，不能跳转");
             return;
         };
-        let session = self.session.clone();
-        let (session, error) = wav_player::drive(
-            output,
-            &self.wav,
-            session,
-            wav_player::Action::Seek(position_ms),
-        );
-        self.session = session;
-        if let Some(error) = error {
+        if let Some(error) = self.drive(output, wav_player::Action::Seek(position_ms)) {
             eprintln!("Nana 播放进度失败：{error}");
         }
         self.persist_if_needed();
@@ -379,15 +396,10 @@ impl PlayerState {
             self.publish(inspect);
             return;
         }
-        let session = self.session.clone();
-        let (session, error) = wav_player::drive(
+        if let Some(error) = self.drive(
             wav_player::Output::Cursor,
-            &self.wav,
-            session,
             wav_player::Action::Volume(volume),
-        );
-        self.session = session;
-        if let Some(error) = error {
+        ) {
             eprintln!("Nana 播放音量失败：{error}");
         }
         self.persist_if_needed();

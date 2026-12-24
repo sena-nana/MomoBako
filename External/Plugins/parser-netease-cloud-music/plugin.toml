@@ -60,7 +60,7 @@ metadata = {}
 contract_surfaces = ["runner:momobako.netease.parser.runner"]
 
 [permissions]
-effects = ["readMetadata", "writeCandidates"]
+effects = ["readRepository", "readMetadata", "writeCandidates"]
 resources = []
 
 [lifecycle]

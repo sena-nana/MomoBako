@@ -223,7 +223,8 @@ fn upload_texture(
 
 /// 文件预览的图片或视频画面。预览框这一帧不从 `file-preview` 槽取画面（预览页藏着、预览的是幻灯片
 /// 当前项、PDF 和模型页图），或者没有令牌和像素时不上传，已经上传的卸掉。画面换了（令牌或尺寸不同）才
-/// 上传并登记一次，同一张画面不再登记。
+/// 上传，同一张画面不再登记。视频连续换帧时尺寸不变，直接写进已经登记的纹理，不每帧新建一张。
+/// 画面实际显示的设备像素尺寸顺带告诉流式播放会话，之后按这个尺寸解。
 pub(crate) fn publish_preview(
     app: &mut MomoBakoApplication,
     window: &mut ApplicationWindow,
@@ -239,10 +240,31 @@ pub(crate) fn publish_preview(
         window.textures.remove("file-preview");
         return;
     };
-    let current = app.preview_gpu.as_ref().is_some_and(|preview| {
-        preview.token == token && preview.width == pixels.width && preview.height == pixels.height
-    });
-    if current {
+    if let (Some(stream), Some([width, height])) = (
+        app.shell.player.video_stream(),
+        window.textures.painted_extent("file-preview"),
+    ) {
+        stream.set_view(width, height);
+    }
+    let same_size = app
+        .preview_gpu
+        .as_mut()
+        .filter(|preview| preview.width == pixels.width && preview.height == pixels.height);
+    if let Some(preview) = same_size {
+        if preview.token == token {
+            return;
+        }
+        if let Err(error) = context.gpu().write_texture(
+            &preview.texture,
+            GpuTextureRegion::full(pixels.width, pixels.height),
+            &premultiplied(&pixels.rgba),
+            pixels.width.saturating_mul(4),
+        ) {
+            eprintln!("Nana 文件预览纹理更新失败：{error}");
+            return;
+        }
+        window.textures.invalidate("file-preview");
+        preview.token = token;
         return;
     }
     let Ok(texture) = context.gpu().create_texture(&GpuTextureDescriptor {
@@ -279,6 +301,7 @@ pub(crate) fn publish_preview(
         token,
         width: pixels.width,
         height: pixels.height,
+        texture,
     });
 }
 

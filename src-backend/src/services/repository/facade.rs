@@ -70,6 +70,48 @@ impl RepositoryState {
         query::load_asset_detail(self, repo_id, asset_id)
     }
 
+    /// 统计范围里各字段的取值和数量。
+    pub fn load_facets(&self, request: FacetRequest) -> Result<FacetResponse, String> {
+        grouping::load_facets(self, request)
+    }
+
+    /// 按字段分组。
+    pub fn load_groups(&self, request: GroupRequest) -> Result<GroupResponse, String> {
+        grouping::load_groups(self, request)
+    }
+
+    /// 列出范围或某一组里的文件。
+    pub fn browse_scope(
+        &self,
+        request: ScopeEntriesRequest,
+    ) -> Result<FileBrowserSnapshot, String> {
+        grouping::browse_scope(self, request)
+    }
+
+    /// 没看完的文件，最近打开的在前，最多给默认的个数。
+    pub fn list_continue_entries(&self, repo_id: &str) -> Result<Vec<ContinueEntry>, String> {
+        self.list_continue_entries_limited(ContinueListRequest {
+            repo_id: repo_id.to_string(),
+            limit: None,
+        })
+    }
+
+    /// 没看完的文件，最近打开的在前，最多给 `limit` 个。
+    pub fn list_continue_entries_limited(
+        &self,
+        request: ContinueListRequest,
+    ) -> Result<Vec<ContinueEntry>, String> {
+        grouping::list_continue_entries(self, request)
+    }
+
+    pub fn record_progress(&self, request: ProgressRecordRequest) -> Result<AssetProgress, String> {
+        progress::record_progress(self, request)
+    }
+
+    pub fn mark_progress(&self, request: ProgressMarkRequest) -> Result<(), String> {
+        progress::mark_progress(self, request)
+    }
+
     pub fn list_playlists(&self, repo_id: &str) -> Result<Vec<PlaylistSummary>, String> {
         playlist::list_playlists(self, repo_id)
     }
@@ -145,6 +187,13 @@ impl RepositoryState {
 
     pub fn read_file(&self, request: FileReadRequest) -> Result<Vec<u8>, String> {
         query::read_file(self, request)
+    }
+
+    pub fn resolve_file_path(
+        &self,
+        request: FileReadRequest,
+    ) -> Result<std::path::PathBuf, String> {
+        query::resolve_file_path(self, request)
     }
 
     pub fn record_entry_access(

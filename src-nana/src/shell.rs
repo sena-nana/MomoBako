@@ -55,6 +55,8 @@ pub use plugin_ui::{PluginUiMessage, PluginUis};
 pub mod host_events;
 pub(crate) mod input;
 pub(crate) mod library;
+mod library_kind;
+pub(crate) mod library_views;
 mod playback_prep;
 mod player_view;
 pub(crate) mod plugin_ui;
@@ -62,9 +64,10 @@ mod sidebar;
 mod sidebar_view;
 pub use playback_prep::SourcePrep;
 pub(crate) mod inspect_lyrics;
-mod listening_progress;
+mod playback_progress;
 pub(crate) use inspect::support::is_video_extension;
 mod context_menu;
+pub(crate) mod continue_list;
 mod focus_return;
 mod menu_focus;
 pub(crate) mod repo_operation;
@@ -75,13 +78,17 @@ pub(crate) mod workspace_refresh;
 pub(crate) use files::ProtocolFolderTree;
 pub use files::{
     BatchChange, BatchMessage, BatchOutcome, DisplayMode, EnsuredThumbnail, FileRow, FilesEffect,
-    FilesMessage, HardlinkPrompt, RenameMessage, RenameOutcome, VirtualQuery, display_mode_path,
+    FilesMessage, HardlinkPrompt, OrganizeEffect, OrganizeMessage, RenameMessage, RenameOutcome,
+    VirtualQuery, display_mode_path,
 };
 pub(crate) use inspect::NativeLoad;
 pub(crate) use inspect::archive_entry_loaded;
+pub(crate) use inspect::awaiting_stream_frame;
 pub(crate) use inspect::native_preview::load as load_native_preview;
 pub(crate) use inspect::native_preview::preview_archive_entry;
 pub(crate) use inspect::poll_timers;
+pub use inspect::search::FacetJob;
+pub(crate) use inspect::search::{FacetAsk, load_facets};
 #[cfg(test)]
 pub(crate) use inspect::support::preview_media_session;
 pub(crate) use inspect::support::{MediaParts, preview_media_parts};
@@ -200,12 +207,17 @@ pub enum ShellMessage {
     Sidebar(sidebar::SidebarMessage),
     /// 文件浏览和变更。具体分支在 `files::reduce` 里归约。
     Files(files::FilesMessage),
+    /// 专辑、时间线这些库类型视图。具体分支在 `library_views::reduce` 里归约。
+    LibraryView(library_views::LibraryViewMessage),
     /// 预览、元数据和搜索。具体分支在 `inspect::reduce` 里归约。
     Inspect(inspect::InspectMessage),
     /// 命令面板的开合，和命令要视图做的事，见 `commands.rs`。
     Command(commands::CommandMessage),
     /// ASMR 作品队列、播放列表和补全候选。具体分支在 `inspect_asmr` 里归约。
     Asmr(inspect_asmr::AsmrMessage),
+    /// 「继续」列表和播放进度，见 `continue_list.rs`。
+    Continue(continue_list::ContinueMessage),
+    Lookup(lookup::LookupMessage),
     /// 播放列表成员、下载、回退、会话和播放条。具体分支在 `player::reduce` 里归约。
     Player(player::PlayerMessage),
     /// 设置、插件、日志、任务和仓库动作。具体分支在 `admin::reduce` 里归约。
@@ -304,9 +316,15 @@ pub struct ShellViewModel {
     pub sidebar: sidebar::SidebarState,
     /// 当前资源库摘要里的素材：侧栏快捷方式的计数和访问记录的当场更新，见 `library.rs`。
     pub library: library::LibraryAssets,
+    /// 没看完、没听完、没读完的条目，见 `continue_list.rs`。
+    pub continues: continue_list::ContinueState,
     pub files: files::FilesState,
+    /// 按库类型浏览当前文件夹：专辑、时间线这些，见 `library_views.rs`。
+    pub library_views: library_views::LibraryViewsState,
     pub inspect: inspect::InspectState,
     pub asmr: inspect_asmr::AsmrUi,
+    /// 联网查信息。
+    pub(crate) lookup: lookup::LookupState,
     pub player: player::PlayerState,
     pub admin: admin::AdminState,
     /// 开着的插件界面，见 `plugin_ui/session.rs`。
@@ -335,8 +353,8 @@ pub struct ShellViewModel {
     pub(crate) revision: u64,
     /// `prepare` 里产生的目录浏览。这一帧就要提交，不能等下一次 `update`。
     pub(crate) staged_browses: Vec<sidebar::SidebarEffect>,
-    /// ASMR 收听进度的节流记号，见 `listening_progress.rs`。
-    pub(crate) listening: listening_progress::Gate,
+    /// 播放进度的节流记号和在途的写入，见 `playback_progress.rs`。
+    pub(crate) progress_gate: playback_progress::Gate,
 }
 
 impl Default for ShellViewModel {
@@ -358,9 +376,12 @@ impl Default for ShellViewModel {
             workspace: WorkspaceState::default(),
             sidebar: sidebar::SidebarState::default(),
             library: library::LibraryAssets::default(),
+            continues: continue_list::ContinueState::default(),
             files: files::FilesState::default(),
+            library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),
             asmr: inspect_asmr::AsmrUi::default(),
+            lookup: lookup::LookupState::default(),
             player: player::PlayerState::default(),
             admin: admin::AdminState::default(),
             plugin_ui: plugin_ui::UiSessions::default(),
@@ -376,13 +397,15 @@ impl Default for ShellViewModel {
             surface_dirty: false,
             revision: 0,
             staged_browses: Vec::new(),
-            listening: listening_progress::Gate::default(),
+            progress_gate: playback_progress::Gate::default(),
         }
     }
 }
 
 /// 主窗口默认逻辑宽，和窗口描述符的初始尺寸一致。
 pub const DEFAULT_VIEWPORT_PX: f32 = 1200.0;
+/// 筛选栏开着时，窗口宽每变这么多就重算一行放几个取值。
+const FACET_REFLOW_PX: f32 = 80.0;
 /// 窄屏断点：窗口不超过这个宽度时，播放条改成三行。
 pub const NARROW_VIEWPORT_PX: f32 = 1120.0;
 
@@ -399,18 +422,21 @@ impl ShellViewModel {
         model
     }
 
-    /// 宿主报告窗口逻辑宽。跨过 1120px 断点时标记重建，返回是否跨过。
+    /// 宿主报告窗口逻辑宽。跨过 1120px 断点、或者开着的筛选栏要重排时标记重建，返回要不要重建。
     pub fn set_viewport_width(&mut self, width: f32) -> bool {
         if !width.is_finite() || width <= 0.0 {
             eprintln!("Nana 窗口宽度无效，保持 {}：{width}", self.viewport_width);
             return false;
         }
         let crossed = self.narrow_viewport() != (width <= NARROW_VIEWPORT_PX);
+        // 筛选栏一行放几个取值按窗口宽算，宽度每变一档重排一次。
+        let step = |width: f32| (width / FACET_REFLOW_PX) as u32;
+        let reflow = self.inspect.filter_bar_open && step(width) != step(self.viewport_width);
         self.viewport_width = width;
-        if crossed {
+        if crossed || reflow {
             self.mark_surface_dirty();
         }
-        crossed
+        crossed || reflow
     }
 
     /// 归约之外改了界面要读的状态：标脏，并让状态版本加一，整块重挂的内容随后按新状态重挂。
@@ -439,7 +465,7 @@ impl ShellViewModel {
         if settings_before != workspace::SettingsWait::Bundle
             && self.workspace.startup.settings == workspace::SettingsWait::Bundle
         {
-            // 首屏启动在离开启动页之前读完设置包：插件、钩子记录、API 设计和外部连接。
+            // 首屏启动在离开启动页之前读完设置包：插件、API 设计和外部连接。
             // 没有仓库、仓库丢失的启动也读，添加资源库的来源列表要用插件清单。换仓库不读。
             // 设置包和随后的播放器类型都回来才结束启动（`admin_reduce::apply_bundle`、`PlaylistPlayersLoaded`）。
             self.admin.begin_settings_load();
@@ -453,8 +479,11 @@ impl ShellViewModel {
         }
         self.settle_workspace(&active_before, startup_before);
         self.flush_folder_mutations();
+        player::yield_files::settle(self);
         self.settle_sidebar_dialogs();
+        inspect::search::facets::settle(self);
         tree_sync::settle(self);
+        library_views::settle(self);
         // 列表换过或者上一条生成结果回来了：给下一条还没有缩略图的条目排生成或来源封面（`shell/files/ensure.rs`）。
         self.files
             .settle_thumbnail_ensure(self.workspace.active_repo_id.as_deref());
@@ -525,10 +554,12 @@ mod hot;
 mod interaction;
 mod kind_view;
 mod library_fields;
+pub(crate) mod lookup;
 mod reduce;
 mod remount_state;
 mod render;
 mod route_admin;
+mod route_continue;
 mod route_empty;
 mod route_files;
 mod route_home;

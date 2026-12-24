@@ -251,11 +251,6 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: AdminMessage) {
         AdminMessage::DataDirectoryFinished { name, result } => {
             finish_directory(model, &name, result)
         }
-        AdminMessage::HooksLoaded(Ok(records)) => model.admin.hook_executions = records,
-        AdminMessage::HooksLoaded(Err(error)) => {
-            eprintln!("Nana 插件钩子记录读取失败：{error}");
-            model.admin.load_error = error;
-        }
         AdminMessage::CacheLoaded(Ok(snapshot)) => {
             if model.workspace.active_repo_id.as_deref() == Some(snapshot.repo_id.as_str()) {
                 model.admin.cache = Some(snapshot);
@@ -270,10 +265,9 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: AdminMessage) {
         }
         AdminMessage::SettingsBundleLoaded {
             plugins,
-            hooks,
             api,
             external,
-        } => apply_bundle(model, plugins, hooks, api, external),
+        } => apply_bundle(model, plugins, api, external),
         AdminMessage::SetCornerStyle(style) => set_corner_style(model, &style),
         AdminMessage::SetCornerRadius(value) => set_corner_radius(model, &value),
         AdminMessage::CopyExternal { label, value } => copy_external(model, &label, &value),

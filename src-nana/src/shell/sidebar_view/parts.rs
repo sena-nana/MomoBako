@@ -17,8 +17,8 @@ use nana_ui::runtime::view::{
 use nana_ui::runtime::{
     Activate, AlignSpec, AnimatableProperty, IconButton, IconGlyph, InteractionStyle, LengthSpec,
     NodeStyle, Popover, PopoverAlignment, PopoverPlacement, PopoverToggled, RadiusTier,
-    SemanticColorRole, SemanticPaint, SidebarRow, SidebarRowIcon, SidebarRowState, Stack, Text,
-    ViewContext,
+    RovingFocusGroup, SemanticColorRole, SemanticPaint, SidebarRow, SidebarRowIcon,
+    SidebarRowState, Stack, Text, ViewContext,
 };
 use nana_ui_core::{
     ControlSize, EasingRole, LineRole, MotionRole, SpacingRole, SpacingStep, SquareSize, TextWeight,
@@ -201,7 +201,7 @@ pub(crate) fn fill_text(value: impl Into<String>, size: f32, weight: TextWeight)
 pub(crate) struct NavLook {
     pub active: bool,
     pub disabled: bool,
-    /// 右侧计数；`None` 的行没有计数这一格。
+    /// 右侧计数；`None` 时不写数字。
     pub count: Option<usize>,
 }
 
@@ -221,7 +221,7 @@ impl NavLook {
 /// 快捷方式这类导航行：NanaUI 的侧栏行（`SidebarRow`），前面是行图标，后面是计数。
 ///
 /// 行本身可聚焦，无障碍名是行文字。`look` 现读信号，当前态和禁用合成一个行状态绑定，计数另绑；
-/// 有没有计数这一格按建行时的取值定。禁用的行收不到激活，处理器不再判断。
+/// 没有计数时那一格是空的。禁用的行收不到激活，处理器不再判断。
 pub(crate) fn nav_row(
     label: &str,
     icon: Option<Icon>,
@@ -235,20 +235,17 @@ pub(crate) fn nav_row(
     if let Some(icon) = icon {
         row = row.leading(widget(SidebarRowIcon::new(icon)));
     }
-    if let Some(count) = initial.count {
-        row = row.trailing(
-            widget(label_text(
-                count.to_string(),
-                12.0,
-                TextWeight::Semibold,
-                Some(SemanticColorRole::Muted),
-            ))
-            .prop::<String, fields::text::value>(move || {
-                look().count.unwrap_or_default().to_string()
-            }),
-        );
-    }
-    row.key(key)
+    let count = move || look().count.map(|count| count.to_string());
+    let trailing = widget(label_text(
+        count().unwrap_or_default(),
+        12.0,
+        TextWeight::Semibold,
+        Some(SemanticColorRole::Muted),
+    ))
+    .prop::<String, fields::text::value>(move || count().unwrap_or_default());
+    // 行自己有文字，框架不画直接挂在它下面的 `Text`，所以计数外面套一层。
+    row.trailing(widget(Stack::row(0.0).shrink(0.0)).children((trailing,)))
+        .key(key)
         .on_cx(move |_, _: &Activate, cx| on_activate(cx))
         .into_any()
 }
@@ -272,7 +269,7 @@ impl FieldWrite<SidebarRow, SidebarRowState> for RowState {
 /// `title` 可以是一段文字，也可以是播放集那样可点的标题按钮。
 pub(crate) fn group_header(title: AnyView, tools: Vec<AnyView>, key: &'static str) -> AnyView {
     let tools = (!tools.is_empty()).then(|| {
-        widget(
+        side_controls(
             Stack::row(0.0)
                 .gap_step(SpacingRole::IconTools)
                 .align(AlignSpec::Center),
@@ -293,6 +290,11 @@ pub(crate) fn group_header(title: AnyView, tools: Vec<AnyView>, key: &'static st
     .children((title, widget(Stack::spacer()), tools))
     .key(key)
     .into_any()
+}
+
+/// 行和标题旁边的小按钮：自成一个横向的方向键分组，左右键在里面走，侧栏的上下键不停在这里。
+pub(super) fn side_controls(row: Stack) -> El<Stack, ()> {
+    widget(row).roving_focus(RovingFocusGroup::horizontal())
 }
 
 /// 分组标题文字：11px、700、`--text-faint`、字距 0.4px。

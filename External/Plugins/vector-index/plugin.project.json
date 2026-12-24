@@ -1,5 +1,6 @@
 {
   "pluginId": "momobako.vector-index",
+  "release": false,
   "build": {
     "type": "manifest-only",
     "sourceDir": "src",

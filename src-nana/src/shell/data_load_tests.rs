@@ -200,7 +200,6 @@ fn audio_player() -> PlaylistPlayerContribution {
 pub(super) fn bundle(plugins: Vec<PluginManifest>) -> ShellMessage {
     ShellMessage::Admin(AdminMessage::SettingsBundleLoaded {
         plugins: Ok(plugins),
-        hooks: Ok(Vec::new()),
         api: Ok(ApiDesignSnapshot {
             transport: "native".into(),
             endpoints: Vec::new(),

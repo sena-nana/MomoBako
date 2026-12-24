@@ -315,11 +315,8 @@ fn collapsing_and_expanding_keeps_the_sidebar() {
     apply_keeping_nodes(&mut harness, ShellMessage::OpenSettings, "展开后进设置页");
 }
 
-/// 智能文件夹树：读回两层，展开只新增子级；点开子级时它成为当前项、父级换成打开的图标，节点不换；
-/// 提交中时行上的编辑原地禁用。
-#[test]
-fn smart_folder_rows_patch_in_place() {
-    let mut harness = ShellHarness::mount(scene("live-files-plain"));
+/// 读回两层智能文件夹：「高评分」下面有「本周」。
+fn load_smart_folders(harness: &mut ShellHarness) {
     let repo_id = harness
         .model
         .workspace
@@ -343,6 +340,14 @@ fn smart_folder_rows_patch_in_place() {
         result: Ok(tree),
     }));
     harness.flush();
+}
+
+/// 智能文件夹树：读回两层，展开只新增子级；点开子级时它成为当前项、父级换成打开的图标，节点不换；
+/// 提交中时行上的编辑原地禁用。
+#[test]
+fn smart_folder_rows_patch_in_place() {
+    let mut harness = ShellHarness::mount(scene("live-files-plain"));
+    load_smart_folders(&mut harness);
     harness.assert_same_as_fresh_mount();
     let root = harness.keyed("smart-row-root").expect("顶层智能文件夹");
     assert!(harness.keyed("smart-row-child").is_none(), "收起时没有子级");
@@ -489,4 +494,59 @@ fn button_tooltip(harness: &ShellHarness, id: StableNodeId) -> Option<String> {
             button.tooltip.as_ref().map(|tip| tip.label.to_string())
         })
         .unwrap_or_else(|_| panic!("播放集行的按钮应该是图标按钮"))
+}
+
+/// 上下键从快捷方式一直走到最后一个智能文件夹：中间不断、只停在行上，不停在开合三角和小按钮上；
+/// 到头停住，反着走回来是同一串。
+#[test]
+fn arrow_keys_walk_every_sidebar_group() {
+    let mut harness = ShellHarness::mount(scene("live-files-plain"));
+    load_smart_folders(&mut harness);
+    let stops = |harness: &mut ShellHarness, key: &'static str| {
+        let mut path = vec![harness.focused().expect("有焦点")];
+        loop {
+            harness.press_key(key);
+            let next = harness.focused().expect("有焦点");
+            if path.last() == Some(&next) {
+                return path;
+            }
+            path.push(next);
+            assert!(path.len() < 100, "走不到头");
+        }
+    };
+    let first = harness.keyed("shortcut-all").expect("有快捷方式");
+    harness.focus(first);
+    let down = stops(&mut harness, "ArrowDown");
+    let world = harness.document().context().world();
+    for key in [
+        "shortcut-trash",
+        "playlist-toggle",
+        "folder-tree",
+        "smart-tree",
+    ] {
+        let block = harness
+            .keyed(key)
+            .unwrap_or_else(|| panic!("侧栏缺少 {key}"));
+        assert!(
+            down.iter()
+                .any(|id| world.is_descendant_or_self(*id, block)),
+            "上下键走不到 {key}"
+        );
+    }
+    let last_group = harness.keyed("smart-tree").expect("有智能文件夹");
+    assert!(world.is_descendant_or_self(*down.last().expect("有行"), last_group));
+    let buttons = down
+        .iter()
+        .filter(|id| {
+            harness
+                .document()
+                .context()
+                .read(Entity::<IconButton>::from_stable_id(**id), |_| ())
+                .is_ok()
+        })
+        .count();
+    assert_eq!(buttons, 0, "上下键不停在小按钮上");
+    let mut up = stops(&mut harness, "ArrowUp");
+    up.reverse();
+    assert_eq!(up, down);
 }

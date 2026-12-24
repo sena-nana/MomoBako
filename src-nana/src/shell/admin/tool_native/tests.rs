@@ -218,6 +218,7 @@ fn warning(kind: &str, reason: Option<&str>) -> EagleLibraryImportWarning {
 
 fn settled(summary: EagleLibraryImportSummary) -> ShellMessage {
     ShellMessage::Files(FilesMessage::EagleImportSettled {
+        repo_id: "repo".into(),
         result: Ok(eagle_import_report(&response(summary, Vec::new()))),
     })
 }
@@ -334,6 +335,7 @@ fn eagle_result_follows_the_protocol_and_the_menu_reuses_the_folder_dialog() {
     send(
         &mut model,
         ShellMessage::Files(FilesMessage::EagleImportSettled {
+            repo_id: "repo".into(),
             result: Ok(eagle_import_report(&payload)),
         }),
     );
@@ -361,6 +363,7 @@ fn eagle_result_follows_the_protocol_and_the_menu_reuses_the_folder_dialog() {
     send(
         &mut model,
         ShellMessage::Files(FilesMessage::EagleImportSettled {
+            repo_id: "repo".into(),
             result: Err("库打不开".into()),
         }),
     );
@@ -487,6 +490,7 @@ fn eagle_notice_and_copy_label_stay_honest() {
     send(
         &mut model,
         ShellMessage::Files(FilesMessage::EagleImportSettled {
+            repo_id: "repo".into(),
             result: Err("库打不开".into()),
         }),
     );

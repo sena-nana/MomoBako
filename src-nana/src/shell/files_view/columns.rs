@@ -105,8 +105,14 @@ impl HeaderLook {
         Self {
             shown,
             columns,
-            sort: model.files.sort.clone(),
-            sortable: model.files.can_sort(ctx),
+            sort: model
+                .library_views
+                .sorting()
+                .map_or_else(|| model.files.sort.clone(), |(sort, _)| sort),
+            sortable: model.library_views.sorting().map_or_else(
+                || model.files.can_sort(ctx),
+                |(_, fields)| !fields.is_empty(),
+            ),
         }
     }
 }

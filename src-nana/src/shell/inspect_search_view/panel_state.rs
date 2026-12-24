@@ -10,6 +10,7 @@ use nana_ui::runtime::view::{Signal, Store, signal, store};
 use super::super::ShellViewModel;
 use super::super::admin::style::key_part;
 use super::super::inspect::SearchRow;
+use super::super::inspect::search::HIT_BATCH;
 use super::super::row_sync::sync_rows;
 use super::presenter;
 
@@ -22,15 +23,14 @@ pub(crate) struct SearchPanelView {
     pub hits: Vec<HitRow>,
 }
 
-/// 页头：范围眉题、摘要和两个计数。
+/// 页头：结果数量、搜的是什么、能不能存成智能文件夹。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SearchHead {
-    pub scope: String,
+    pub title: String,
     pub summary: String,
-    /// 「N 个仓库」。
-    pub repositories: String,
-    /// 「N 条结果」。
-    pub hits: String,
+    pub can_save: bool,
+    /// 还有结果没画出来时，「再显示 200 个」按钮的文字。
+    pub more: String,
 }
 
 /// 页头下面的状态块：哪几块显示、写什么。
@@ -54,7 +54,23 @@ pub(crate) struct HitRow {
     pub filename: String,
     /// 「仓库 / 路径」。
     pub detail: String,
+    /// 封面的缩略图文件，没有时为空。
+    pub cover: String,
+    /// 封面的纹理在，能画。
+    pub cover_ready: bool,
+    /// 资源库类型声明的字段。整批结果用同一组字段，没有值的留空，上下才对得齐。
+    pub fields: Vec<HitField>,
+    /// 标签、颜色、形状和评分；认不出资源库类型时还有格式。
     pub chips: Vec<HitChip>,
+}
+
+/// 结果行右侧的一列字段。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct HitField {
+    pub index: usize,
+    pub text: String,
+    /// 时长列。
+    pub time: bool,
 }
 
 /// 结果行右侧的一枚芯片。芯片没有自己的编号，身份是位置加文字（格式和标签可能同名）。
@@ -79,13 +95,21 @@ impl SearchPanelView {
         } else {
             None
         };
+        let shown = inspect.shown_hits();
+        let hidden = inspect.results.len() - shown.len();
         let listed = !no_repository && (inspect.searching || !inspect.results.is_empty());
         Self {
             head: SearchHead {
-                scope: presenter::scope_label(model),
+                title: presenter::result_title(model),
                 summary: presenter::summary(model),
-                repositories: format!("{} 个仓库", model.workspace.repositories.len()),
-                hits: format!("{} 条结果", inspect.results.len()),
+                can_save: model.workspace.active_repo_id.is_some()
+                    && !model.navigation_locked()
+                    && inspect.can_save_search(),
+                more: if listed && hidden > 0 {
+                    format!("再显示 {} 个（还有 {hidden} 个）", hidden.min(HIT_BATCH))
+                } else {
+                    String::new()
+                },
             },
             status: SearchStatus {
                 error: inspect.search_error.clone(),
@@ -94,7 +118,11 @@ impl SearchPanelView {
                 listed,
             },
             hits: if listed {
-                inspect.results.iter().map(HitRow::from_row).collect()
+                let fields = presenter::result_fields(model);
+                shown
+                    .iter()
+                    .map(|row| HitRow::from_row(row, &fields, model))
+                    .collect()
             } else {
                 Vec::new()
             },
@@ -103,7 +131,7 @@ impl SearchPanelView {
 }
 
 impl HitRow {
-    fn from_row(row: &SearchRow) -> Self {
+    fn from_row(row: &SearchRow, fields: &[String], model: &ShellViewModel) -> Self {
         // 没有素材 id 的结果按路径区分，免得同仓库的几条撞成一个键。
         let identity = if row.asset_id.is_empty() {
             row.path.as_str()
@@ -116,12 +144,31 @@ impl HitRow {
             asset_id: row.asset_id.clone(),
             filename: row.filename.clone(),
             detail: format!("{} / {}", row.repo_name, row.path),
-            chips: presenter::result_context(row)
+            cover_ready: row
+                .thumbnail_path
+                .as_deref()
+                .is_some_and(|path| model.files.cover_ready(path)),
+            cover: row.thumbnail_path.clone().unwrap_or_default(),
+            fields: fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| HitField {
+                    index,
+                    text: presenter::result_field(row, field),
+                    time: field == "durationMs",
+                })
+                .collect(),
+            chips: presenter::result_chips(row, fields)
                 .into_iter()
                 .enumerate()
                 .map(|(index, text)| HitChip { index, text })
                 .collect(),
         }
+    }
+
+    /// 节点键、仓库和素材 id。
+    pub(super) fn identity(self) -> (String, String, String) {
+        (self.node_key, self.repo_id, self.asset_id)
     }
 
     /// 结果列表里行的键。
@@ -159,7 +206,7 @@ impl SearchPanelSignals {
 #[cfg(test)]
 mod tests {
     use super::SearchPanelView;
-    use crate::shell::acceptance_gap_models;
+    use crate::shell::{InspectMessage, ShellMessage, acceptance_gap_models};
 
     fn scene(name: &str) -> crate::shell::ShellViewModel {
         acceptance_gap_models()
@@ -173,12 +220,9 @@ mod tests {
     fn projection_follows_results_and_states() {
         let model = scene("search-results");
         let view = SearchPanelView::project(&model);
-        assert_eq!(view.head.scope, "默认资源库内筛选");
-        assert_eq!(view.head.summary, "当前资源库筛选: 封面");
-        assert_eq!(
-            (view.head.repositories.as_str(), view.head.hits.as_str()),
-            ("1 个仓库", "1 条结果")
-        );
+        assert_eq!(view.head.title, "1 个文件");
+        assert_eq!(view.head.summary, "查询「封面」");
+        assert!(view.head.can_save && view.head.more.is_empty());
         assert!(view.status.listed && view.status.empty.is_none() && view.status.error.is_empty());
         assert_eq!(view.hits.len(), 1);
         let hit = &view.hits[0];
@@ -188,7 +232,8 @@ mod tests {
             .iter()
             .map(|chip| chip.text.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(chips, ["png", "封面", "参考", "红色", "横版", "4 星"]);
+        assert_eq!(chips, ["封面", "参考", "横版", "4 星"]);
+        assert_eq!(hit.fields[0].text, "红色", "认出是图片，颜色是一列字段");
         assert_eq!(SearchPanelView::project(&model), view, "同一状态的投影相等");
 
         let empty = SearchPanelView::project(&scene("search-empty"));
@@ -210,15 +255,8 @@ mod tests {
         assert!(model.inspect.query.is_empty() && model.inspect.results.is_empty());
         assert!(!model.inspect.searched && !model.inspect.searching);
         let view = SearchPanelView::project(&model);
-        assert_eq!(view.head.scope, "全局搜索");
-        assert_eq!(
-            view.head.summary,
-            "输入关键词、标签或评分条件后，这里会展示跨仓库结果。"
-        );
-        assert_eq!(
-            (view.head.repositories.as_str(), view.head.hits.as_str()),
-            ("0 个仓库", "0 条结果")
-        );
+        assert_eq!(view.head.title, "搜索结果");
+        assert!(view.head.summary.is_empty() && !view.head.can_save);
         assert!(!view.status.listed && view.hits.is_empty() && view.status.error.is_empty());
         assert_eq!(
             view.status
@@ -230,6 +268,28 @@ mod tests {
                 "先在资源库页面添加一个仓库，再执行跨仓库搜索。"
             ))
         );
+    }
+
+    /// 结果多时先画一批，点「再显示」接着画。
+    #[test]
+    fn long_results_are_shown_in_batches() {
+        let mut model = scene("search-results");
+        let row = model.inspect.results[0].clone();
+        model.inspect.results = (0..450)
+            .map(|index| crate::shell::SearchRow {
+                asset_id: format!("asset-{index}"),
+                ..row.clone()
+            })
+            .collect();
+        let view = SearchPanelView::project(&model);
+        assert_eq!(view.hits.len(), 200);
+        assert_eq!(view.head.title, "450 个文件", "标题写总数");
+        assert_eq!(view.head.more, "再显示 200 个（还有 250 个）");
+        for _ in 0..2 {
+            model.reduce(ShellMessage::Inspect(InspectMessage::ShowMoreHits));
+        }
+        let view = SearchPanelView::project(&model);
+        assert_eq!((view.hits.len(), view.head.more.as_str()), (450, ""));
     }
 
     /// 没有素材 id 的结果按路径做键，同一仓库的几条不会撞键。

@@ -123,13 +123,13 @@ impl InspectState {
     }
 
     /// 前进并在到期时归约。
-    pub(super) fn poll_own(&mut self, step: u64, writable: bool, repo: Option<&str>) -> bool {
+    pub(super) fn poll_own(&mut self, step: u64, repo: Option<&str>) -> bool {
         let (search, metadata) = self.advance_timers(step);
         if search {
-            self.reduce(writable, repo, InspectMessage::RunSearch);
+            self.reduce(repo, InspectMessage::RunSearch);
         }
         if metadata {
-            self.reduce(writable, repo, InspectMessage::SaveMetadata);
+            self.reduce(repo, InspectMessage::SaveMetadata);
         }
         search || metadata
     }
@@ -154,21 +154,13 @@ pub(crate) fn poll_timers(
     model: &mut super::super::ShellViewModel,
     step: crate::frame_clock::FrameStep,
 ) -> bool {
-    let writable = model
-        .workspace
-        .active_repository()
-        .is_some_and(|repository| {
-            super::super::files::repository_is_writable(
-                &repository.status,
-                &repository.capabilities,
-            )
-        });
     let repo_id = model.workspace.active_repo_id.clone();
-    let fired = model
-        .inspect
-        .poll_own(step.timer_ms, writable, repo_id.as_deref());
+    let fired = model.inspect.poll_own(step.timer_ms, repo_id.as_deref());
     let playback = super::bridge::advance_playback(model, step.motion_ms);
-    if fired || playback == ClockStep::Changed {
+    if fired {
+        super::search::facets::settle(model);
+    }
+    if fired || !matches!(playback, ClockStep::Idle | ClockStep::Progressed) {
         model.mark_surface_dirty();
     }
     fired || playback != ClockStep::Idle

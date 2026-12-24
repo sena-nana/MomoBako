@@ -126,8 +126,8 @@ fn official_asmr(kind: &str, id: &str) -> Option<SearchShortcut> {
         "lyrics" => ("含歌词", "libraryKind=asmr\nlyricStatus=local", "", false),
         "continue" => (
             "继续收听",
-            "libraryKind=asmr\nlisteningStatus=listening",
-            "metadata.lastListenedAt",
+            "libraryKind=asmr\nprogressStatus=inProgress",
+            "metadata.lastOpenedAt",
             true,
         ),
         "random" => ("随机一首", "libraryKind=asmr", "random", false),
@@ -189,7 +189,6 @@ mod tests {
             permissions: Vec::new(),
             requires: Vec::new(),
             optional: Vec::new(),
-            hooks: Vec::new(),
             compat: Default::default(),
             status: "ready".into(),
             dependency_status: Default::default(),

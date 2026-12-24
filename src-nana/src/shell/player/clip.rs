@@ -1,12 +1,13 @@
 //! 播放列表当前项的装载：音频、视频和图片幻灯片。
 //!
-//! 条目路径是仓库内相对路径，字节必须经仓库服务读取。归约只留下 `LoadItem` 请求并把会话
-//! 置为 loading；`dispatch::player` 读出字节、解码后用 `ItemLoaded` 送回，这里再装进同一游标。
+//! 条目路径是仓库内相对路径，字节和绝对路径都经仓库服务取得。归约只留下 `LoadItem` 请求并把会话
+//! 置为 loading；`dispatch::player` 在任务里打开流式会话（打不开时整段解码）后用 `ItemLoaded` 送回，这里再装进会话。
 //! 代次或当前项变了的结果直接丢弃。测试构建的出声仍不打开声卡。
 
 use super::super::inspect::{InspectState, PreviewBody};
 use super::wav_player::{self, Action, Output};
 use super::{PlayerEffect, PlayerState, QueueItem};
+use crate::backend::services::repository::PlaybackSessionState;
 
 const CLIP_EXTENSIONS: &[&str] = &[
     "mp4", "mov", "mkv", "webm", "avi", "m4v", "m4a", "aac", "opus",
@@ -26,7 +27,9 @@ pub(crate) struct StillShow {
 /// 读出并解码好的当前项。
 #[derive(Clone, Debug)]
 pub enum LoadedItem {
-    /// 音频或视频：会话、PCM 和可选画面。
+    /// 音频或视频，边读边放。
+    Stream(super::StreamParts),
+    /// 流式会话打不开时的后备：整段解进内存的会话、PCM 和可选画面。
     Media(crate::shell::MediaParts),
     /// 图片幻灯片的一帧。
     Still(super::super::PreviewPixels),
@@ -54,7 +57,7 @@ pub(super) fn load_item(player: &mut PlayerState, item: &QueueItem) {
     player.session.session_id = format!("playback-{}", player.session.repo_id);
     if item.status != "ready" {
         player.drop_clip_frames();
-        player.wav.clear();
+        player.release_media();
         player.fail_session(
             item.status_reason
                 .clone()
@@ -76,7 +79,7 @@ pub(super) fn load_item(player: &mut PlayerState, item: &QueueItem) {
         }
         // 登记了原生实现但没有解码器：先按设置写图片停留时长，再报缺解码器。
         player.drop_clip_frames();
-        player.wav.clear();
+        player.release_media();
         if item.file_class == "image" {
             player.apply_image_duration();
         }
@@ -103,7 +106,7 @@ pub(super) fn load_item(player: &mut PlayerState, item: &QueueItem) {
         return;
     }
     player.drop_clip_frames();
-    player.wav.clear();
+    player.release_media();
     let message = if contributed {
         outside_session_contract(&item.extension)
     } else if player.notice.is_empty() {
@@ -126,7 +129,7 @@ pub(super) fn load_item(player: &mut PlayerState, item: &QueueItem) {
 /// 会话置为读取中，并留下读取请求。图片的停留时长在装载前先写进会话。
 fn begin_load(player: &mut PlayerState, item: &QueueItem, still: bool) {
     player.drop_clip_frames();
-    player.wav.clear();
+    player.release_media();
     player.load_generation = player.load_generation.wrapping_add(1);
     player.can_play = false;
     player.session.status = "loading".into();
@@ -198,6 +201,7 @@ pub(super) fn finish_load(
         return false;
     };
     match result {
+        Ok(LoadedItem::Stream(parts)) => install_stream(player, parts),
         Ok(LoadedItem::Media(parts)) => install_clip(player, parts),
         Ok(LoadedItem::Still(pixels)) => install_still(player, &item, pixels),
         Err(error) if still && !retryable => fail_still(player, &item, &error),
@@ -205,7 +209,7 @@ pub(super) fn finish_load(
             eprintln!("Nana 播放列表当前项装载失败：{}：{error}", item.path);
             player.clip_frames = None;
             player.clip_owned = true;
-            player.wav.clear();
+            player.release_media();
             if still {
                 player.still = Some(StillShow {
                     path: item.path.clone(),
@@ -223,49 +227,53 @@ pub(super) fn finish_load(
     true
 }
 
+/// 装进流式会话。声音、画面和时钟都在会话里，这里只接上控制。
+fn install_stream(player: &mut PlayerState, parts: super::StreamParts) {
+    player.clip_frames = None;
+    adopt_session(player, parts.session);
+    player.release_media();
+    player.attach_stream(parts.stream);
+    begin_playing(player);
+}
+
 fn install_clip(player: &mut PlayerState, parts: crate::shell::MediaParts) {
-    player.clip_owned = true;
     player.clip_frames = parts.frames.filter(|frames| !frames.is_empty());
-    player.session.duration_ms = parts.session.duration_ms;
-    player.session.can_seek = parts.session.can_seek;
-    player.session.can_volume = parts.session.can_volume;
-    // 没解到结尾的片段，解码时写的说明（只解出了多少、全长多少）跟着会话进播放条第二行。
-    player.session.error = parts.session.error;
-    player.session.current_time_ms = 0;
-    player.session.status = parts.session.status;
-    player.loaded_item = player.current_id.clone();
-    let resume = take_resume(player);
+    adopt_session(player, parts.session);
+    player.release_media();
     if let Some(pcm) = parts.pcm {
         player.wav.install_preview(pcm);
         player.cursor_item = player.current_id.clone();
         player.apply_cursor_volume();
-        if let Some(position) = resume {
-            let session = player.session.clone();
-            let (session, error) =
-                wav_player::drive(Output::Cursor, &player.wav, session, Action::Seek(position));
-            player.session = session;
-            if let Some(error) = error {
-                eprintln!("Nana 恢复播放进度失败：{error}");
-            }
-        }
-        if player.wants_playing {
-            let session = player.session.clone();
-            let (session, error) =
-                wav_player::drive(Output::Cursor, &player.wav, session, Action::Play);
-            player.session = session;
-            if let Some(error) = error {
-                eprintln!("Nana 播放列表当前项出声失败：{error}");
-                player.note_failure(format!("播放控制失败：{error}"));
-            }
-        }
-    } else {
-        player.wav.clear();
-        if let Some(position) = resume {
-            player.session.current_time_ms = position;
-        }
-        if player.wants_playing {
-            player.session.status = "playing".into();
-        }
+    }
+    begin_playing(player);
+}
+
+/// 时长、能力和状态换成刚装好的这一项的，从头开始。没解到结尾的片段，解码时写的说明（只解出了多少、全长多少）
+/// 跟着会话进播放条第二行。
+fn adopt_session(player: &mut PlayerState, session: PlaybackSessionState) {
+    player.clip_owned = true;
+    player.session.duration_ms = session.duration_ms;
+    player.session.can_seek = session.can_seek;
+    player.session.can_volume = session.can_volume;
+    player.session.error = session.error;
+    player.session.current_time_ms = 0;
+    player.session.status = session.status;
+    player.loaded_item = player.current_id.clone();
+}
+
+/// 跳到恢复会话时等着的位置，再按播放意图开始放。
+fn begin_playing(player: &mut PlayerState) {
+    let output = player.output().unwrap_or(Output::Clock);
+    if let Some(position) = take_resume(player)
+        && let Some(error) = player.drive(output, Action::Seek(position))
+    {
+        eprintln!("Nana 恢复播放进度失败：{error}");
+    }
+    if player.wants_playing
+        && let Some(error) = player.drive(output, Action::Play)
+    {
+        eprintln!("Nana 播放列表当前项出声失败：{error}");
+        player.note_failure(format!("播放控制失败：{error}"));
     }
     player.can_play = player.session.status != "failed";
 }

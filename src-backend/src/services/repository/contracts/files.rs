@@ -271,7 +271,7 @@ pub struct FileRenamed {
     pub new_path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileRenameFailure {
     pub path: String,

@@ -36,7 +36,6 @@ fn archive_entry_previews_decoded_audio_without_opening_the_sound_device() {
     let outer_list = native_text(&state);
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("song/voice.wav".into()),
     );
@@ -70,16 +69,8 @@ fn archive_entry_previews_decoded_audio_without_opening_the_sound_device() {
         ("tone.flac", flac.as_slice()),
         ("tone.ogg", ogg.as_slice()),
     ] {
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::EnterArchive(String::new()),
-        );
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::OpenArchiveFile(name.into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
+        state.reduce(Some("repo"), InspectMessage::OpenArchiveFile(name.into()));
         let preview = take(&mut state, &zip);
         assert_audio(&preview, bytes);
         finish(&mut state, "pack.zip", Ok(preview));
@@ -93,13 +84,8 @@ fn archive_entry_previews_decoded_audio_without_opening_the_sound_device() {
         );
     }
 
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
-    state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("broken.wav".into()),
     );
@@ -127,17 +113,9 @@ fn archive_entry_previews_decoded_audio_without_opening_the_sound_device() {
     assert!(!harness.model.player.wants_playing);
     state = unmount(harness);
 
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     for name in ["clip.mp4", "voice.wma"] {
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::OpenArchiveFile(name.into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::OpenArchiveFile(name.into()));
         assert!(state.take_effects().is_empty(), "{name} 应停在名单上");
         assert!(state.archive_entry.is_none(), "{name}");
     }
@@ -173,7 +151,6 @@ fn archive_entry_draws_uncompressed_avi_frames_without_opening_the_sound_device(
     let outer_list = native_text(&state);
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("movie/clip.avi".into()),
     );
@@ -337,24 +314,15 @@ fn archive_entry_draws_uncompressed_avi_frames_without_opening_the_sound_device(
     assert!(harness.keyed("inspect-video").is_none());
     state = unmount(harness);
 
-    state.reduce(
-        true,
-        Some("repo"),
-        InspectMessage::EnterArchive(String::new()),
-    );
+    state.reduce(Some("repo"), InspectMessage::EnterArchive(String::new()));
     assert!(state.archive_entry.is_none(), "面包屑回到名单");
     for name in ["clip.mp4", "clip.mkv", "clip.webm", "clip.mov", "clip.m4v"] {
-        state.reduce(
-            true,
-            Some("repo"),
-            InspectMessage::OpenArchiveFile(name.into()),
-        );
+        state.reduce(Some("repo"), InspectMessage::OpenArchiveFile(name.into()));
         assert!(state.take_effects().is_empty(), "{name} 应停在名单上");
         assert!(state.archive_entry.is_none(), "{name}");
     }
 
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::OpenArchiveFile("fake.avi".into()),
     );

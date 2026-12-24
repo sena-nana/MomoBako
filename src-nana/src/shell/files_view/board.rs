@@ -15,9 +15,11 @@ use std::sync::Arc;
 use nana_ui::runtime::view::{Signal, StoreList, StorePath, signal, store};
 
 use super::super::ShellViewModel;
-use super::super::files::{FileContext, FileRow, FilesState, Folded, fold};
+use super::super::files::{
+    DisplayMode, FileContext, FileRow, FilesState, Folded, LibraryRows, SortField, fold,
+};
 use super::super::library_fields::library_fields;
-use super::super::plugin_ui::LoadedUi;
+use super::super::plugin_ui::{PluginUis, Preferences};
 use super::cards::{CardFace, CardView, Cards, card_key};
 use super::columns::{self, HeaderLook};
 use super::virtual_rows::{self, GroupLines, GroupShape, Packing};
@@ -48,6 +50,49 @@ struct BoardCache {
     faces: HashMap<Arc<str>, (u64, Arc<CardFace>)>,
     cards: Vec<CardView>,
     packed: [Option<PackInput>; 2],
+    /// 上次整份投影时列表的样子，没变就只改变了的卡片。
+    listing: Option<Listing>,
+    /// 已经看过的 [`RowList::edits`] 条数。
+    seen: usize,
+    selected: Vec<String>,
+    primary: Option<String>,
+    fields: Vec<String>,
+    columns: Arc<[SortField]>,
+    presence: GroupPresence,
+}
+
+/// 决定每张卡片和排法的东西，选择和 [`RowList::edits`] 除外。只有带版本的行才有。
+#[derive(PartialEq)]
+struct Listing {
+    version: u64,
+    packing: Packing,
+    timeline: bool,
+    drop_folder: Option<String>,
+    plugins: u64,
+}
+
+impl Listing {
+    fn of(model: &ShellViewModel, ctx: &FileContext, drop_folder: Option<&str>) -> Option<Self> {
+        let files = &model.files;
+        let versioned = ctx.category_virtual || files.library_rows == LibraryRows::Files;
+        let mut plugins = DefaultHasher::new();
+        for plugin in &model.admin.plugins {
+            (
+                &plugin.plugin_id,
+                &plugin.version,
+                &plugin.status,
+                plugin.enabled,
+            )
+                .hash(&mut plugins);
+        }
+        versioned.then(|| Self {
+            version: files.category_rows.version(),
+            packing: Packing::of(model, ctx),
+            timeline: super::timeline::showing(model),
+            drop_folder: drop_folder.map(str::to_string),
+            plugins: plugins.finish(),
+        })
+    }
 }
 
 /// 排行用到的输入：每张卡片的键和影响排法的几样，加上排行条件。
@@ -108,16 +153,19 @@ impl BoardSignals {
 
     fn project(&self, model: &ShellViewModel, cache: &mut BoardCache) -> GroupPresence {
         let ctx = FileContext::from_model(model);
-        let rows = model.files.listed_rows(&ctx);
-        let picked = picked_paths(&model.files);
         // 条目拖动的放下目标由这里画；系统文件拖到目录卡片上时，悬停样子由 NanaUI 画在那张卡片上。
         let drop_folder = model
             .input
             .internal_active
             .then(|| model.input.hover_folder.as_deref())
             .flatten();
-        // ASMR 资源库插件开着时，ASMR 文件的卡片多一行摘要；它跟着元数据变，算进卡片指纹。
-        let asmr = super::super::inspect_library::asmr_enabled(&model.admin.plugins);
+        let listing = Listing::of(model, &ctx, drop_folder);
+        if listing.is_some() && listing == cache.listing && self.patch(model, cache) {
+            self.write_header(model, &ctx, cache);
+            return cache.presence;
+        }
+        let rows = model.files.listed_rows(&ctx);
+        let picked = picked_paths(&model.files);
         // 列表模式多出资源库类型声明的列；别的展示方式不画字段，不用算。
         let mode = model.files.layout();
         let fields = if mode.is_list() {
@@ -125,35 +173,18 @@ impl BoardSignals {
         } else {
             Vec::new()
         };
-        let (uis, chosen) = (&model.admin.plugin_uis, &model.player.preferences);
+        let maker = FaceMaker::of(model, &fields);
         let folded = fold(rows, model.files.folds_groups());
         let mut faces = HashMap::with_capacity(folded.len());
         let cards = folded
             .iter()
             .map(|card| {
                 let row = card.lead;
-                let library = if asmr {
-                    super::super::inspect_library::file_summary(row)
-                } else {
-                    String::new()
-                };
-                let collected = virtual_rows::collected_day(row, mode);
-                let tile = uis
-                    .tile(row.asset_kind.as_deref(), chosen)
-                    .filter(|_| !card.grouped());
-                let print =
-                    fingerprint(card, &library, &fields, collected, tile, uis.fields_stamp());
+                let print = maker.fingerprint(card);
                 let key = row.key();
                 let face = match cache.faces.get(key.as_str()) {
                     Some((known, face)) if *known == print => face.clone(),
-                    _ => Arc::new(
-                        CardFace::of(row)
-                            .with_library(library)
-                            .with_fields(row, &fields)
-                            .with_group(card)
-                            .with_tile(row, uis, chosen)
-                            .with_collected(collected),
-                    ),
+                    _ => Arc::new(maker.face(card)),
                 };
                 faces.insert(face.key.clone(), (print, face.clone()));
                 CardView {
@@ -169,7 +200,10 @@ impl BoardSignals {
         cache.faces = faces;
         self.write_cards(cache, cards);
         let virtual_view = ctx.is_virtual();
-        let (directories, files): (Vec<_>, Vec<_>) = if virtual_view {
+        let (directories, files): (Vec<_>, Vec<_>) = if super::timeline::showing(model) {
+            // 时间线自己排行，只用卡片仓。
+            (Vec::new(), Vec::new())
+        } else if virtual_view {
             (
                 Vec::new(),
                 cache.cards.iter().map(|card| card.face.clone()).collect(),
@@ -191,12 +225,14 @@ impl BoardSignals {
         } else {
             Arc::default()
         };
-        self.header.try_set_if_changed(HeaderLook::of(
-            model,
-            &ctx,
-            mode.is_list() && (presence.directories || presence.files),
-            columns.clone(),
-        ));
+        cache.listing = listing;
+        cache.seen = model.files.category_rows.edits().len();
+        cache.selected.clone_from(&model.files.selected);
+        cache.primary.clone_from(&model.files.primary);
+        cache.fields = fields;
+        cache.columns = columns.clone();
+        cache.presence = presence;
+        self.write_header(model, &ctx, cache);
         packing.columns = columns;
         for (index, (faces, packing)) in [directories, files]
             .into_iter()
@@ -221,6 +257,68 @@ impl BoardSignals {
         presence
     }
 
+    fn write_header(&self, model: &ShellViewModel, ctx: &FileContext, cache: &BoardCache) {
+        let presence = cache.presence;
+        self.header.try_set_if_changed(HeaderLook::of(
+            model,
+            ctx,
+            model.files.layout().is_list() && (presence.directories || presence.files),
+            cache.columns.clone(),
+        ));
+    }
+
+    /// 列表没换，只改动过的行和选择变了的卡片。几万行时单击、缩略图写回都走这里。
+    /// 有卡片的高度会跟着变时返回 `false`，由整份投影重新排。
+    fn patch(&self, model: &ShellViewModel, cache: &mut BoardCache) -> bool {
+        let files = &model.files;
+        let picked = picked_paths(files);
+        let edits = files.category_rows.edits();
+        // 有成组素材折起来时，行和卡片不再一一对应。
+        if cache.cards.len() != files.category_rows.len() || edits.len() < cache.seen {
+            return false;
+        }
+        let keyed = self.cards.keyed(card_key as fn(&CardView) -> Arc<str>);
+        let fields = std::mem::take(&mut cache.fields);
+        let maker = FaceMaker::of(model, &fields);
+        let timeline = super::timeline::showing(model);
+        for &index in &edits[cache.seen..] {
+            let (Some(row), Some(old)) = (files.category_rows.get(index), cache.cards.get(index))
+            else {
+                return false;
+            };
+            let folded = Folded {
+                lead: row,
+                members: vec![row],
+            };
+            let print = maker.fingerprint(&folded);
+            let face = Arc::new(maker.face(&folded));
+            if !timeline && pack_facts(&face) != pack_facts(&old.face) {
+                return false;
+            }
+            let card = CardView {
+                face: face.clone(),
+                ..old.clone()
+            };
+            keyed.at(&card.face.key).set(card.clone());
+            cache.cards[index] = card;
+            cache.faces.insert(face.key.clone(), (print, face));
+        }
+        cache.seen = edits.len();
+        cache.fields = fields;
+        if cache.selected != files.selected || cache.primary != files.primary {
+            for card in &mut cache.cards {
+                let selected = picked.contains(&*card.face.path);
+                if card.selected != selected {
+                    card.selected = selected;
+                    keyed.at(&card.face.key).set(card.clone());
+                }
+            }
+            cache.selected.clone_from(&files.selected);
+            cache.primary.clone_from(&files.primary);
+        }
+        true
+    }
+
     /// 写卡片仓：键的顺序没变时只写变了的那几张；增删或换序时整体写一次。
     fn write_cards(&self, cache: &mut BoardCache, cards: Vec<CardView>) {
         let same_keys = cache.cards.len() == cards.len()
@@ -243,6 +341,15 @@ impl BoardSignals {
     }
 }
 
+/// ASMR 文件的卡片多出的一行摘要，别的是空的。
+fn library_line(row: &FileRow, asmr: bool) -> String {
+    if asmr {
+        super::super::inspect_library::file_summary(row)
+    } else {
+        String::new()
+    }
+}
+
 /// 多选路径加主选。主选不在多选里时也算选中。
 fn picked_paths(files: &FilesState) -> HashSet<&str> {
     files
@@ -253,39 +360,68 @@ fn picked_paths(files: &FilesState) -> HashSet<&str> {
         .collect()
 }
 
-/// 卡片读到的字段的指纹。像素按缓冲区地址和长度认：缩略图像素整份替换，不原地改。
-fn fingerprint(
-    card: &Folded<'_>,
-    library: &str,
-    fields: &[String],
-    collected: Option<i64>,
-    tile: Option<&Arc<LoadedUi>>,
-    declared: u64,
-) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    if let Some(tile) = tile {
-        // 模板读到的内容变了，或者换过插件，才重算这张卡片。
-        (declared, tile.stamp).hash(&mut hasher);
-        tile.reads.hash(card.lead, &mut hasher);
-    }
-    collected.hash(&mut hasher);
-    if card.grouped() {
-        // 成员的名字、时长和封面都画在组的卡片上。
-        card.lead.asset_group.hash(&mut hasher);
-        for row in &card.members {
-            hash_row(row, &mut hasher);
-            row.metadata.get("durationMs").hash(&mut hasher);
-            row.metadata.get("listeningProgress").hash(&mut hasher);
+/// 由文件行算出卡片要用到的东西。整份投影和只改几张走同一份，免得画出来的不一样。
+struct FaceMaker<'a> {
+    /// ASMR 资源库插件开着时，ASMR 文件的卡片多一行摘要；它跟着元数据变，算进卡片指纹。
+    asmr: bool,
+    mode: DisplayMode,
+    fields: &'a [String],
+    uis: &'a PluginUis,
+    chosen: &'a Preferences,
+}
+
+impl<'a> FaceMaker<'a> {
+    fn of(model: &'a ShellViewModel, fields: &'a [String]) -> Self {
+        Self {
+            asmr: super::super::inspect_library::asmr_enabled(&model.admin.plugins),
+            mode: model.files.layout(),
+            fields,
+            uis: &model.admin.plugin_uis,
+            chosen: &model.player.preferences,
         }
     }
-    let row = card.lead;
-    for key in fields {
-        key.hash(&mut hasher);
-        row.metadata.get(key).hash(&mut hasher);
+
+    fn face(&self, card: &Folded<'_>) -> CardFace {
+        let row = card.lead;
+        CardFace::of(row)
+            .with_library(library_line(row, self.asmr))
+            .with_fields(row, self.fields)
+            .with_group(card)
+            .with_tile(row, self.uis, self.chosen)
+            .with_collected(virtual_rows::collected_day(row, self.mode))
     }
-    library.hash(&mut hasher);
-    hash_row(row, &mut hasher);
-    hasher.finish()
+
+    /// 卡片读到的字段的指纹。像素按缓冲区地址和长度认：缩略图像素整份替换，不原地改。
+    fn fingerprint(&self, card: &Folded<'_>) -> u64 {
+        let row = card.lead;
+        let mut hasher = DefaultHasher::new();
+        let tile = self
+            .uis
+            .tile(row.asset_kind.as_deref(), self.chosen)
+            .filter(|_| !card.grouped());
+        if let Some(tile) = tile {
+            // 模板读到的内容变了，或者换过插件，才重算这张卡片。
+            (self.uis.fields_stamp(), tile.stamp).hash(&mut hasher);
+            tile.reads.hash(row, &mut hasher);
+        }
+        virtual_rows::collected_day(row, self.mode).hash(&mut hasher);
+        if card.grouped() {
+            // 成员的名字、时长和封面都画在组的卡片上。
+            row.asset_group.hash(&mut hasher);
+            for row in &card.members {
+                hash_row(row, &mut hasher);
+                row.metadata.get("durationMs").hash(&mut hasher);
+                row.metadata.get("progressPercent").hash(&mut hasher);
+            }
+        }
+        for key in self.fields {
+            key.hash(&mut hasher);
+            row.metadata.get(key).hash(&mut hasher);
+        }
+        library_line(row, self.asmr).hash(&mut hasher);
+        hash_row(row, &mut hasher);
+        hasher.finish()
+    }
 }
 
 fn hash_row(row: &FileRow, hasher: &mut DefaultHasher) {

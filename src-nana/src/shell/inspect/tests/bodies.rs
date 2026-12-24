@@ -302,7 +302,6 @@ fn stale_text_is_ignored_and_the_current_generation_renders() {
     };
     state.begin_selection("notes/b.txt");
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::BodyLoaded {
             path: path.clone(),
@@ -314,7 +313,6 @@ fn stale_text_is_ignored_and_the_current_generation_renders() {
     assert!(matches!(state.body, PreviewBody::Empty));
     let generation = state.generation;
     state.reduce(
-        true,
         Some("repo"),
         InspectMessage::BodyLoaded {
             path: "notes/b.txt".into(),

@@ -39,41 +39,8 @@
     "momobako.parser.audio",
     "momobako.parser.asmr-folder",
     "momobako.player.audio",
-    "momobako.service.network-search",
     "momobako.service.provider.dlsite",
     "momobako.service.provider.asmr-one"
-  ],
-  "hooks": [
-    {
-      "slot": "playlist",
-      "action": "library.asmr.enqueueWorkTracks",
-      "label": "加入播放列表"
-    },
-    {
-      "slot": "playlist",
-      "action": "library.asmr.enqueueRandomWork",
-      "label": "随心听"
-    },
-    {
-      "slot": "progress",
-      "action": "library.asmr.trackListeningProgress",
-      "label": "记录收听进度"
-    },
-    {
-      "slot": "search",
-      "action": "library.asmr.applySearchFacets",
-      "label": "ASMR 检索筛选"
-    },
-    {
-      "slot": "metadataMerge",
-      "action": "library.asmr.mergeProviderCandidates",
-      "label": "合并作品元数据候选"
-    },
-    {
-      "slot": "batchOrganize",
-      "action": "library.asmr.suggestWorkLayout",
-      "label": "生成作品整理候选"
-    }
   ],
   "contributes": {
     "libraryExtension": {
@@ -163,16 +130,66 @@
         "trackCount"
       ],
       "views": [
-        "works",
-        "tracks",
-        "circles",
-        "voiceActors",
-        "series",
-        "withLyrics",
-        "continueListening",
-        "marked",
-        "missingMetadata",
-        "duplicateWorks"
+        {
+          "id": "circles",
+          "label": "社团",
+          "groupBy": [
+            "circle"
+          ],
+          "subtitle": [
+            "series"
+          ],
+          "itemSort": [
+            "rjCode",
+            "trackPath"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "voiceActors",
+          "label": "声优",
+          "groupBy": [
+            "voiceActors"
+          ],
+          "itemSort": [
+            "rjCode",
+            "trackPath"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "series",
+          "label": "系列",
+          "groupBy": [
+            "series"
+          ],
+          "subtitle": [
+            "circle"
+          ],
+          "itemSort": [
+            "rjCode",
+            "trackPath"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "circle"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "search": {
         "keywordFields": [

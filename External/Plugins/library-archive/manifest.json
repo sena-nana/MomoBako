@@ -29,13 +29,6 @@
   "optional": [
     "momobako.parser.archive"
   ],
-  "hooks": [
-    {
-      "slot": "candidateQueue",
-      "action": "library.archive.writeContainerCandidates",
-      "label": "写入容器索引候选"
-    }
-  ],
   "contributes": {
     "libraryKind": {
       "id": "archive",
@@ -62,12 +55,6 @@
         "entryCount",
         "totalExpandedSize",
         "createdAt"
-      ],
-      "views": [
-        "archives",
-        "contents",
-        "duplicates",
-        "missingIndex"
       ],
       "preview": [
         "momobako.preview.text"

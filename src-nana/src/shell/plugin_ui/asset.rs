@@ -71,7 +71,7 @@ impl Reads {
             }
             return;
         }
-        for key in self.fields().chain(["rating", "listeningProgress"]) {
+        for key in self.fields().chain(["rating", "progressPercent"]) {
             row.metadata.get(key).hash(hasher);
         }
     }
@@ -101,7 +101,7 @@ impl Reads {
                 "modifiedAt" => json!(row.modified_at),
                 "rating" => field("rating"),
                 "tags" => json!(row.tags),
-                "progress" => field("listeningProgress"),
+                "progress" => field("progressPercent"),
                 "_image" => PreviewLook::of(row).to_value(),
                 "fields" => Value::Object(
                     declared
