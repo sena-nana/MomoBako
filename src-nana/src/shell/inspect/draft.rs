@@ -74,6 +74,54 @@ impl InspectState {
         Ok(())
     }
 
+    /// 正在看的素材要随一批一起写。这一批没写完以前当作正在保存：期间的编辑留在草稿里，等新的版本号回来再存，
+    /// 不带着旧版本号撞出冲突。还有没存好的改动时不开始，返回给用户看的原因。
+    pub(in super::super) fn begin_batch_write(&mut self) -> Result<(), String> {
+        let Some(asset_id) = self.asset_id.clone() else {
+            return Err("没有正在看的素材".into());
+        };
+        if self.saving || self.dirty() || !self.conflict.is_empty() {
+            return Err("刚才的修改还没存好，存好再试一次".into());
+        }
+        self.saving = true;
+        self.batch_write = Some(BatchWrite::Writing);
+        self.in_flight = Some(SaveInFlight {
+            asset_id,
+            sent: self.draft.clone(),
+            tags_written: false,
+        });
+        Ok(())
+    }
+
+    /// 这一批写完了。`reloading` 是正在看的素材写成了、已经排了重读，要等详情回来才接着保存。
+    pub(in super::super) fn end_batch_write(&mut self, reloading: bool) {
+        if self.batch_write.is_none() {
+            return;
+        }
+        if reloading {
+            self.batch_write = Some(BatchWrite::Reloading);
+            return;
+        }
+        self.batch_write = None;
+        self.saving = false;
+        self.in_flight = None;
+        self.save_pending();
+    }
+
+    /// 等着的重读回来了：和保存成功一样换上服务器的值，留住期间的编辑。不是在等的那次返回假。
+    pub(super) fn settle_batch_write(&mut self, detail: &AssetDetail) -> bool {
+        let waited = self.batch_write == Some(BatchWrite::Reloading)
+            && self
+                .in_flight
+                .as_ref()
+                .is_some_and(|flight| flight.asset_id == detail.summary.asset_id);
+        if waited {
+            self.batch_write = None;
+            self.note_metadata_result("success", detail.clone());
+        }
+        waited
+    }
+
     pub(super) fn adopt_conflict(&mut self) {
         let Some(detail) = self.conflict_detail.clone() else {
             return;

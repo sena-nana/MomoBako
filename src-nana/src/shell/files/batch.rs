@@ -138,20 +138,6 @@ impl FilesState {
             && self.batch.undo.as_ref().is_some_and(|undo| undo.fields)
     }
 
-    /// 从 `asset_id` 的候选写进整组：每个素材写自己的那几个字段。结果和「撤销」写在它的「补全」里。
-    pub(in crate::shell) fn write_fields(
-        &mut self,
-        ctx: &FileContext,
-        asset_id: &str,
-        patches: BTreeMap<String, BTreeMap<String, Value>>,
-    ) {
-        self.apply_batch(
-            ctx,
-            BatchChange::Fields(patches),
-            Some(asset_id.to_string()),
-        );
-    }
-
     fn apply_batch(&mut self, ctx: &FileContext, change: BatchChange, single: Option<String>) {
         let change = match change {
             BatchChange::AddTag(tag) | BatchChange::RemoveTag(tag) if tag.trim().is_empty() => {
@@ -246,6 +232,19 @@ impl FilesState {
             .map(|(asset_id, _)| asset_id.as_str())
             .collect::<HashSet<_>>();
         let undone = self.batch.undo.take().filter(|_| undo);
+        // 整组没撤完的留着，用户处理好那几个文件以后还能再撤。
+        let left = undone
+            .as_ref()
+            .filter(|undone| undone.fields)
+            .map(|undone| {
+                let mut left = undone.clone();
+                left.changes
+                    .retain(|(asset_id, _)| !changed.contains(asset_id.as_str()));
+                left
+            });
+        self.batch.undo = left.filter(|left| !left.changes.is_empty());
+        let grouped = undone.as_ref().is_some_and(|undone| undone.fields)
+            || matches!(pending, Some(BatchChange::Fields(_)));
         let mut previous = HashMap::new();
         for row in self
             .rows
@@ -273,7 +272,6 @@ impl FilesState {
             }
         }
         let verb = if undo { "撤销" } else { "更新" };
-        let fields = matches!(pending, Some(BatchChange::Fields(_)));
         let mut note = match (changed.len(), &pending) {
             (0, Some(BatchChange::ReadCandidates)) => "没有读到新的信息".to_string(),
             (count, Some(BatchChange::ReadCandidates)) => {
@@ -288,6 +286,9 @@ impl FilesState {
                 eprintln!("Nana 批量编辑有文件没有{verb}：{failure}");
             }
             note.push_str(&format!("，{} 个失败：{first}", outcome.failures.len()));
+            if grouped {
+                note.push_str("。没有一起改的文件会分在另一组");
+            }
         }
         self.batch.note = note;
         if !undo && !outcome.changes.is_empty() {
@@ -295,7 +296,7 @@ impl FilesState {
                 repo_id: repo_id.to_string(),
                 changes: outcome.changes,
                 previous,
-                fields,
+                fields: grouped,
             });
         }
     }
@@ -381,6 +382,42 @@ pub(in crate::shell) fn tag_counts(rows: &[&FileRow]) -> Vec<(String, usize)> {
     counts
 }
 
+/// 从 `asset_id`（正在看的素材）的候选写进整组：每个素材写自己的那几个字段。
+/// 结果和「撤销」写在它的「补全」里。现在不能写时返回原因。
+pub(in crate::shell) fn write_fields(
+    model: &mut ShellViewModel,
+    asset_id: &str,
+    patches: BTreeMap<String, BTreeMap<String, Value>>,
+) -> Result<(), String> {
+    let ctx = FileContext::from_model(model);
+    if model.files.batch.busy || ctx.repo_id.is_none() || patches.is_empty() {
+        return Err("现在不能写进整组，稍后再试".into());
+    }
+    model.inspect.begin_batch_write()?;
+    let single = Some(asset_id.to_string());
+    model
+        .files
+        .apply_batch(&ctx, BatchChange::Fields(patches), single);
+    Ok(())
+}
+
+/// 撤销整组的写入以前，正在看的素材也在里面时先把编辑器停住。
+fn hold_for_undo(model: &mut ShellViewModel) -> Result<(), String> {
+    let current = model.inspect.current_asset_id();
+    let undo = model.files.batch.undo.as_ref();
+    let held = undo.is_some_and(|undo| {
+        undo.fields
+            && undo
+                .changes
+                .iter()
+                .any(|(asset_id, _)| Some(asset_id.as_str()) == current)
+    });
+    if held && !model.files.batch.busy {
+        model.inspect.begin_batch_write()?;
+    }
+    Ok(())
+}
+
 /// 批量编辑的消息。结果回来以后重读摘要（标签计数和筛选候选跟着变），检视里正是改过的素材时重读它的详情，
 /// 免得编辑器拿着旧版本号去保存。
 pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
@@ -396,7 +433,13 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
             }
             None => eprintln!("Nana 没有正在看的素材，不读取文件信息"),
         },
-        BatchMessage::Undo => model.files.undo_batch(),
+        BatchMessage::Undo => match hold_for_undo(model) {
+            Ok(()) => model.files.undo_batch(),
+            Err(error) => {
+                eprintln!("Nana 现在不撤销整组的写入：{error}");
+                model.files.batch.note = error;
+            }
+        },
         BatchMessage::Finished {
             repo_id,
             undo,
@@ -405,6 +448,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
             if ctx.repo_id.as_deref() != Some(repo_id.as_str()) {
                 eprintln!("Nana 批量编辑的结果回来时已经换了资源库：{repo_id}");
                 model.files.batch = BatchEdit::default();
+                model.inspect.end_batch_write(false);
                 return;
             }
             let changed = result
@@ -426,6 +470,10 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                     .as_ref()
                     .is_some_and(|undo| undo.fields));
             model.files.finish_batch(&repo_id, undo, result);
+            let current = model.inspect.current_asset_id().map(str::to_string);
+            let current =
+                current.filter(|current| changed.iter().any(|(asset_id, _)| asset_id == current));
+            model.inspect.end_batch_write(current.is_some());
             if changed.is_empty() {
                 return;
             }
@@ -435,10 +483,9 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
             } else if reload {
                 model.files.note_rows_stale();
             }
-            let current = model.inspect.current_asset_id().map(str::to_string);
-            if let Some(asset_id) =
-                current.filter(|current| changed.iter().any(|(asset_id, _)| asset_id == current))
-            {
+            // 分组字段可能变了，不等摘要回来就重读同组。
+            model.group_list.mark_stale();
+            if let Some(asset_id) = current {
                 model.inspect.queue_refresh_asset(repo_id.clone(), asset_id);
             }
             model

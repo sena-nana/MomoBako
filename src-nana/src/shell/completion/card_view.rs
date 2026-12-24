@@ -16,14 +16,12 @@ use super::card::{CandidateCard, CardPick, FillRow, SwapRow};
 use super::view::{OUTLINE, bordered, filling, full, line, send};
 use super::{CompletionMessage, CompletionView};
 use crate::shell::files_view::style::{self, ButtonLook};
-use crate::theme_map::tiers;
+use crate::theme_map::tiers::{self, Edge};
 
 /// 字段名那一列的宽度。
 const LABEL_WIDTH: f32 = 60.0;
 /// 勾选框占的方格：放得下 15px 的方框和它外面的焦点圈，后面读屏用的名字裁掉。
-const TICK_SIZE: f32 = 22.0;
-/// 方框左边留给焦点圈的宽度。
-const TICK_RING: f32 = 3.0;
+const TICK_SIZE: f32 = 20.0;
 
 /// 强调底的主按钮：「写入 N 项」。
 const PRIMARY: ButtonLook = ButtonLook {
@@ -341,7 +339,8 @@ fn tick(
     layout.min_height = Some(LengthSpec::Px(TICK_SIZE));
     layout.theme.height = None;
     layout.theme.min_height = None;
-    layout.margin_left = Some(LengthSpec::Px(TICK_RING));
+    // 左边给焦点圈留出地方。
+    tiers::margin(layout, &[Edge::Left], SpacingStep::Xxs);
     widget(clip)
         .children((widget(checkbox)
             .prop::<bool, fields::checkbox::checked>(checked)

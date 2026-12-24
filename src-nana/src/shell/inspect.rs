@@ -120,6 +120,13 @@ struct MetadataDraft {
     custom: BTreeMap<String, Value>,
 }
 
+/// 随一批写的进度：还在写，或者已经写完、等重读的详情带回新版本号。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BatchWrite {
+    Writing,
+    Reloading,
+}
+
 /// 发出去、还没回来的一次保存。同一时刻只有一次（`saving` 挡住第二次），结果按它认是哪个素材的。
 #[derive(Clone, Debug)]
 struct SaveInFlight {
@@ -397,6 +404,8 @@ pub struct InspectState {
     conflict_detail: Option<AssetDetail>,
     saving: bool,
     in_flight: Option<SaveInFlight>,
+    /// 正在看的素材随一批一起写（写进整组或撤销），见 [`InspectState::begin_batch_write`]。
+    batch_write: Option<BatchWrite>,
     /// 修改历史，见 `inspect/history.rs`。
     pub(super) history: history::History,
     pub(super) query: String,
@@ -462,6 +471,7 @@ impl Default for InspectState {
             draft: MetadataDraft::default(),
             conflict_detail: None,
             saving: false,
+            batch_write: None,
             in_flight: None,
             history: history::History::default(),
             query: String::new(),

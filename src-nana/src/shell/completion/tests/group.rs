@@ -7,10 +7,10 @@ use serde_json::json;
 use super::super::CardPick;
 use super::*;
 use crate::backend::services::repository::{AssetGroup, AssetGroupMember, AssetGroupMembers};
-use crate::shell::BatchOutcome;
 use crate::shell::group_list::{GroupMessage, GroupTarget, group_message};
 use crate::shell::preview_fixture::asset_id;
 use crate::shell::view_harness::ShellHarness;
+use crate::shell::{BatchOutcome, InspectEffect};
 
 const FILE: &str = "雾港列车 - 04.mkv";
 
@@ -84,6 +84,55 @@ fn written(model: &mut ShellViewModel) -> Option<BTreeMap<String, Meta>> {
         .next()
 }
 
+/// 批量写入或撤销的结果：改成了的素材和失败的原因。
+fn finish(undo: bool, ids: &[&str], failures: &[&str]) -> ShellMessage {
+    ShellMessage::Files(FilesMessage::Batch(BatchMessage::Finished {
+        repo_id: REPO.into(),
+        undo,
+        result: Ok(BatchOutcome {
+            changes: ids.iter().map(|id| (id.to_string(), "r".into())).collect(),
+            failures: failures.iter().map(|text| text.to_string()).collect(),
+        }),
+    }))
+}
+
+/// 当前文件重读回来，带着新的版本号。
+fn reloaded(model: &mut ShellViewModel, version: i64) {
+    let detail = detail(FILE, &episode(), version);
+    model.reduce(ShellMessage::RefreshAssetLoaded(Ok(detail)));
+}
+
+/// 编辑器发出去的保存：带的版本号和元数据。
+fn sent(model: &mut ShellViewModel) -> Option<(i64, Meta)> {
+    let effects = model.inspect.take_effects().into_iter();
+    effects
+        .filter_map(|effect| match effect {
+            InspectEffect::SaveMetadata {
+                expected_version,
+                metadata,
+                ..
+            } => Some((expected_version, metadata)),
+            _ => None,
+        })
+        .next()
+}
+
+fn comment(model: &mut ShellViewModel, text: &str) {
+    model.reduce(ShellMessage::Inspect(InspectMessage::SetComment(
+        text.into(),
+    )));
+}
+
+/// 勾上标题、读到同组两集，写进整个系列。
+fn writing() -> ShellViewModel {
+    let mut model = scene(&[(FILE, episode())], FILE);
+    tick(&mut model, "title", true);
+    answer(&mut model, &["ep-1", "ep-2"]);
+    send(&mut model, CompletionMessage::Apply(0));
+    assert!(written(&mut model).is_some());
+    model
+}
+
 /// 已经有值的默认不勾，写入只补空着的；勾了的才替换，按钮写几项。取消勾选就不换。
 #[test]
 fn only_ticked_fields_replace_what_is_there() {
@@ -99,8 +148,8 @@ fn only_ticked_fields_replace_what_is_there() {
     assert_eq!(
         swaps,
         [
-            ("放送日期", "2026-10-29", "2026-10-08"),
-            ("标题", "Mist Harbor Express", "雾港列车")
+            ("标题", "Mist Harbor Express", "雾港列车"),
+            ("放送日期", "2026-10-29", "2026-10-08")
         ]
     );
     assert_eq!(pick(&model).count, 1);
@@ -131,7 +180,7 @@ fn a_seeded_title_is_empty_and_equal_text_is_not_a_change() {
     assert!(card.swaps.is_empty());
 }
 
-/// 勾了标题：默认写进整个系列，别的集只写标题；在线条目不写也不数。写完能一起撤销。
+/// 勾了标题：默认写进整个系列，别的集只写标题；在线条目不写，说明它会留下。写完能一起撤销。
 #[test]
 fn a_grouping_field_goes_to_the_whole_group() {
     let mut model = scene(&[(FILE, episode())], FILE);
@@ -145,7 +194,10 @@ fn a_grouping_field_goes_to_the_whole_group() {
     let group = pick(&model).group.expect("写进整组的选择");
     assert_eq!(group.below, "title");
     assert_eq!(group.title, "标题写进整个系列");
-    assert_eq!(group.note, "共 3 集。只改这一集，它会离开现在的系列。");
+    assert_eq!(
+        group.note,
+        "共 3 集。只改这一集，它会离开现在的系列。另有 1 个在线条目改不了，会留在原来的系列。"
+    );
     assert!(group.whole);
 
     send(&mut model, CompletionMessage::Apply(0));
@@ -161,18 +213,10 @@ fn a_grouping_field_goes_to_the_whole_group() {
         })
     );
     assert!(view(&model).locked, "写着的时候不能再写");
-    let finish = |undo, ids: &[&str]| {
-        ShellMessage::Files(FilesMessage::Batch(BatchMessage::Finished {
-            repo_id: REPO.into(),
-            undo,
-            result: Ok(BatchOutcome {
-                changes: ids.iter().map(|id| (id.to_string(), "r".into())).collect(),
-                failures: Vec::new(),
-            }),
-        }))
-    };
     let ids = ["ep-1", "ep-2", own.as_str()];
-    model.reduce(finish(false, &ids));
+    model.reduce(finish(false, &ids, &[]));
+    assert!(view(&model).locked, "等新的版本号");
+    reloaded(&mut model, 7);
     let shown = view(&model);
     assert_eq!(shown.read_note, "已更新 3 个文件");
     assert!(shown.can_undo);
@@ -184,7 +228,8 @@ fn a_grouping_field_goes_to_the_whole_group() {
             .any(|effect| matches!(effect, FilesEffect::UndoBatchMetadata { changes, .. } if changes.len() == 3)),
         "{undoing:?}"
     );
-    model.reduce(finish(true, &ids));
+    model.reduce(finish(true, &ids, &[]));
+    reloaded(&mut model, 8);
     assert_eq!(view(&model).read_note, "已撤销 3 个文件");
     assert!(!view(&model).can_undo);
 }
@@ -315,4 +360,96 @@ fn clicking_a_tick_keeps_the_card_and_its_focus() {
     harness.frame();
     assert_eq!(shown(&harness), (false, true, true));
     assert_eq!(harness.focused(), Some(tick));
+}
+
+/// 没读成同组的文件：不当成不成组，不写，点「写入」重读，读到了才能写进整组。
+#[test]
+fn a_failed_group_read_blocks_the_write_and_reads_again() {
+    let mut model = scene(&[(FILE, episode())], FILE);
+    tick(&mut model, "title", true);
+    let (seq, target) = model.group_list.take_requests().pop().expect("读过同组");
+    model.reduce(group_message(GroupMessage::Loaded {
+        seq,
+        target,
+        result: Err("库正忙".into()),
+    }));
+    assert!(pick(&model).unread);
+    send(&mut model, CompletionMessage::Apply(0));
+    assert!(saved(&mut model).is_none() && written(&mut model).is_none());
+    assert!(view(&model).error.contains("没读到同组"));
+    answer(&mut model, &["ep-1"]);
+    send(&mut model, CompletionMessage::Apply(0));
+    assert!(written(&mut model).is_some());
+    assert!(view(&model).error.is_empty());
+}
+
+/// 写整组的时候改了注释：等新的版本号回来再存，不带旧版本号撞冲突。文件不在当前列表里也一样换上新版本。
+#[test]
+fn an_edit_during_a_group_write_waits_for_the_new_version() {
+    let mut model = writing();
+    model.files.rows.clear();
+    comment(&mut model, "刚写的");
+    model.reduce(ShellMessage::Inspect(InspectMessage::SaveMetadata));
+    assert!(sent(&mut model).is_none(), "这一批没写完以前不存");
+    model.reduce(finish(false, &["ep-1", "ep-2", &asset_id(FILE)], &[]));
+    model.inspect.take_effects();
+    reloaded(&mut model, 9);
+    let (version, metadata) = sent(&mut model).expect("接着保存");
+    assert_eq!(version, 9);
+    assert_eq!(json!(metadata), json!({ "comment": "刚写的" }));
+}
+
+/// 还有没存好的改动时不撤销整组：先存会让这一集撤不回来，整组就拆开了。
+#[test]
+fn undo_waits_for_unsaved_edits() {
+    let mut model = writing();
+    model.reduce(finish(false, &["ep-1", "ep-2", &asset_id(FILE)], &[]));
+    reloaded(&mut model, 2);
+    comment(&mut model, "没存的");
+    model.files.take_effects();
+    model.reduce(ShellMessage::Files(FilesMessage::Batch(BatchMessage::Undo)));
+    assert!(model.files.take_effects().is_empty());
+    assert!(view(&model).read_note.contains("还没存好"));
+    assert!(view(&model).can_undo, "存好以后还能撤");
+}
+
+/// 有的文件没写成或没撤成时说清楚它们会分在另一组；没撤成的留着，能再撤一次。
+#[test]
+fn a_partial_group_change_says_so_and_can_be_finished() {
+    let own = asset_id(FILE);
+    let mut model = writing();
+    model.reduce(finish(false, &["ep-1", &own], &["磁盘只读"]));
+    reloaded(&mut model, 2);
+    let note = view(&model).read_note;
+    assert!(
+        note.contains("1 个失败") && note.contains("分在另一组"),
+        "{note}"
+    );
+    let undo = || ShellMessage::Files(FilesMessage::Batch(BatchMessage::Undo));
+    model.reduce(undo());
+    model.reduce(finish(true, &[&own], &["之后又改过"]));
+    reloaded(&mut model, 3);
+    assert!(view(&model).can_undo);
+    model.files.take_effects();
+    model.reduce(undo());
+    let effects = model.files.take_effects();
+    let [FilesEffect::UndoBatchMetadata { changes, .. }] = effects.as_slice() else {
+        panic!("再撤一次：{effects:?}");
+    };
+    assert_eq!(changes[0].0, "ep-1");
+    assert_eq!(changes.len(), 1);
+    assert!(model.inspect.can_edit(), "这一集不在里面，编辑器不用停住");
+}
+
+/// 勾了以后旧值变了：勾选作废，不换掉用户没看过的值。
+#[test]
+fn a_tick_only_covers_the_value_it_was_made_for() {
+    let mut model = scene(&[(FILE, episode())], FILE);
+    tick(&mut model, "airDate", true);
+    let mut metadata = episode();
+    metadata.insert("airDate".into(), json!("2026-11-01"));
+    model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail(
+        FILE, &metadata, 2,
+    ))));
+    assert_eq!(pick(&model).count, 1);
 }

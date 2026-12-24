@@ -57,6 +57,7 @@ use browse::{BrowsePending, ImportFollowup};
 use export::ExportDraft;
 use operation::FilesOperation;
 
+pub(super) use batch::write_fields;
 pub use batch::{BatchChange, BatchMessage, BatchOutcome};
 pub use display::{DisplayMode, ThumbnailScale, display_mode_path};
 pub use ensure::EnsuredThumbnail;

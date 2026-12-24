@@ -37,6 +37,9 @@ impl ShellViewModel {
             Ok(detail) => detail,
             Err(error) => {
                 eprintln!("Nana 刷新后重读素材详情失败：{error}");
+                if self.inspect.batch_write == Some(super::BatchWrite::Reloading) {
+                    self.inspect.end_batch_write(false);
+                }
                 return;
             }
         };
@@ -51,6 +54,9 @@ impl ShellViewModel {
         if self.inspect.current_asset_id() == Some(detail.summary.asset_id.as_str()) {
             self.inspect.progress = detail.progress.clone();
         }
+        if self.inspect.settle_batch_write(&detail) {
+            return;
+        }
         self.inspect
             .note_refreshed_detail(&detail, selected_asset_id(&self.files));
     }
@@ -63,7 +69,7 @@ impl InspectState {
             .push(InspectEffect::ReloadAsset { repo_id, asset_id });
     }
 
-    /// 读回的就是当前选中文件、而且没有未保存改动时，编辑器换成服务器上的值。
+    /// 读回的就是当前选中或打开的文件、而且没有未保存改动时，编辑器换成服务器上的值。
     /// 不是这一条，或草稿还脏着，编辑器不动。路径和预览都不改。
     pub(in crate::shell) fn note_refreshed_detail(
         &mut self,
@@ -71,7 +77,8 @@ impl InspectState {
         selected_asset_id: Option<&str>,
     ) {
         let asset_id = detail.summary.asset_id.as_str();
-        if selected_asset_id != Some(asset_id) {
+        // 从同组列表或播放集打开的文件不一定在当前列表里，编辑器自己记着的也算。
+        if selected_asset_id != Some(asset_id) && self.asset_id.as_deref() != Some(asset_id) {
             eprintln!("Nana 刷新读回的素材不是当前选中的文件，编辑器不换：{asset_id}");
             return;
         }

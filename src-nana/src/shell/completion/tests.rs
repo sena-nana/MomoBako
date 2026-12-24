@@ -180,9 +180,9 @@ fn an_episode_is_completed_from_bangumi() {
     assert_eq!(
         fills(card),
         [
+            text("标题", "潮声车站"),
             text("放送日期", "2026-10-08"),
             text("总集数", "12"),
-            text("标题", "潮声车站"),
         ]
     );
     assert_eq!(card.source, "Bangumi");

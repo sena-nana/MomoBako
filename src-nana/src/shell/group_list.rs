@@ -61,6 +61,8 @@ pub struct GroupListState {
     seq: u64,
     /// 最近一次读取还没回来。
     loading: bool,
+    /// 最近一次没读成。留着的列表可能是旧的，不能照它写。
+    failed: bool,
 }
 
 impl GroupListState {
@@ -108,7 +110,9 @@ impl GroupListState {
 pub(super) enum GroupRead<'a> {
     /// 还没读回来。
     Waiting,
-    /// 不成组，或者没读成。
+    /// 没读成，不知道同组有哪些文件。
+    Failed,
+    /// 不成组。
     Alone,
     /// `others` 是同组其他本地文件的素材编号，放不了的也算；在线条目改不了，不算。
     Members {
@@ -116,6 +120,8 @@ pub(super) enum GroupRead<'a> {
         others: Vec<String>,
         /// 还有字幕、歌词这些放不了的，不能用组的量词数。
         companions: bool,
+        /// 同组还有几个在线条目。
+        online: usize,
     },
 }
 
@@ -127,12 +133,20 @@ pub(super) fn members_of_current(model: &ShellViewModel) -> GroupRead<'_> {
     if asked.is_none() || asked != current || state.stale || state.loading {
         return GroupRead::Waiting;
     }
+    if state.failed {
+        return GroupRead::Failed;
+    }
     let Some(members) = &state.members else {
         return GroupRead::Alone;
     };
     GroupRead::Members {
         group: &members.group,
         companions: listed(members).len() < members.members.len(),
+        online: members
+            .members
+            .iter()
+            .filter(|member| member.is_virtual)
+            .count(),
         others: members
             .members
             .iter()
@@ -231,6 +245,7 @@ fn loaded(
         return;
     }
     state.loading = false;
+    state.failed = result.is_err();
     match result {
         Ok(members) => {
             state.repo_id = target.repo_id;

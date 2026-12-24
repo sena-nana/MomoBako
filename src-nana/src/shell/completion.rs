@@ -190,7 +190,8 @@ impl CompletionView {
 
 /// 正在看的文件有候选会动到分组字段：写之前要知道同组有哪些文件。
 pub(super) fn needs_group(model: &ShellViewModel) -> bool {
-    model.inspect.current_asset_id().is_some() && {
+    // 每次归约都会问：先看类型会不会成组，多数文件到这里就停，不去合元数据。
+    model.inspect.current_asset_id().is_some() && !card::declared_group_by(model).is_empty() && {
         let metadata = metadata(model);
         !candidate::stored(&metadata).is_empty() && Cards::new(model, &metadata).touches_group()
     }
@@ -463,18 +464,17 @@ fn apply(model: &mut ShellViewModel, index: usize) {
     let plan = Cards::new(model, &metadata).plan(&form.choices, index);
     let outcome = plan.and_then(|plan| match plan {
         WritePlan::Single(patch) => model.inspect.apply_metadata_patch(&asset_id, patch),
-        // 批量编辑会换掉当前文件的版本，还没存的改动要先存好。
-        WritePlan::Group(_) if model.inspect.dirty() => {
-            Err("刚才的修改还没存好，存好再写入".to_string())
-        }
-        WritePlan::Group(patches) => {
-            let context = FileContext::from_model(model);
-            model.files.write_fields(&context, &asset_id, patches);
-            Ok(())
-        }
+        WritePlan::Group(patches) => super::files::write_fields(model, &asset_id, patches),
     });
     if let Err(error) = &outcome {
         eprintln!("Nana 写入候选失败：{error}");
+        // 上一次没读成同组的文件：重读，读到了再让用户写。
+        if matches!(
+            super::group_list::members_of_current(model),
+            super::group_list::GroupRead::Failed
+        ) {
+            model.group_list.mark_stale();
+        }
     }
     let form = form_mut(model);
     if outcome.is_ok() {
