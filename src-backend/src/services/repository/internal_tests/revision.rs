@@ -44,6 +44,105 @@ fn changed(response: &MetadataBatchResponse) -> Vec<String> {
     ids.collect()
 }
 
+/// 手动合成一组：不限类型和目录，优先于类型插件的分组；能改名、拆开、只拿出一个，也能整批撤销。
+#[test]
+fn a_manual_group_joins_any_files_and_comes_apart_again() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("manual-group");
+    fs::create_dir_all(repo_root.join("图")).expect("folder");
+    for name in ["a.mp3", "b.png", "图/c.png", "d.txt"] {
+        fs::write(repo_root.join(name), name).expect("test file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let id = |name: &str| asset_id_for_test_path(&state, &repo_id, name);
+    let change = |asset_ids: Vec<String>, group: ManualGroupChange| {
+        state.update_metadata_batch(MetadataBatchRequest {
+            repo_id: repo_id.clone(),
+            asset_ids,
+            rating: None,
+            adopt_candidates: false,
+            add_tags: Vec::new(),
+            remove_tags: Vec::new(),
+            patches: Vec::new(),
+            group: Some(group),
+            source: None,
+        })
+    };
+    let titled = |id: Option<&str>, title: &str| ManualGroupChange {
+        id: id.map(str::to_string),
+        title: Some(title.to_string()),
+    };
+    let members = |name: &str| {
+        let found = state
+            .list_group_members(&repo_id, &id(name))
+            .expect("members should load");
+        found.map(|found| {
+            let paths = found.members.iter().map(|member| member.path.clone());
+            (found.group.title.clone(), paths.collect::<Vec<_>>())
+        })
+    };
+    let three = vec![id("a.mp3"), id("b.png"), id("图/c.png")];
+    assert!(change(vec![id("d.txt")], titled(None, "单个")).is_err());
+    assert!(change(three.clone(), titled(None, "  ")).is_err());
+
+    let made = change(three.clone(), titled(None, " 夏日 ")).expect("group");
+    assert_eq!(made.updated.len(), 3);
+    let expected = ["a.mp3", "b.png", "图/c.png"].map(String::from).to_vec();
+    assert_eq!(members("b.png"), Some(("夏日".into(), expected.clone())));
+    let entries = state
+        .load_file_browser(FileBrowserRequest {
+            repo_id: repo_id.clone(),
+            directory_path: None,
+            include_tree: Some(false),
+            special_location: None,
+            offset: None,
+            limit: None,
+            sort: None,
+        })
+        .expect("browser should load")
+        .entries;
+    let group = |path: &str| {
+        let entry = entries.iter().find(|entry| entry.path == path);
+        entry.and_then(|entry| entry.asset_group.clone())
+    };
+    assert_eq!(
+        group("a.mp3").map(|group| group.count),
+        Some(2),
+        "只数这个目录里的"
+    );
+    assert_eq!(group("d.txt"), None);
+
+    let key = metadata_for_asset_path(&state, &repo_id, "a.mp3")["manualGroup"]["id"].clone();
+    let key = key.as_str().expect("id");
+    change(Vec::new(), titled(Some(key), "盛夏")).expect("rename");
+    assert_eq!(
+        members("a.mp3"),
+        Some(("盛夏".into(), expected)),
+        "别的目录里的也改"
+    );
+    change(vec![id("a.mp3")], ManualGroupChange::default()).expect("leave");
+    assert_eq!(members("a.mp3"), None);
+    assert_eq!(members("b.png").map(|(_, paths)| paths.len()), Some(2));
+
+    let apart = ManualGroupChange {
+        id: Some(key.to_string()),
+        title: None,
+    };
+    let gone = change(Vec::new(), apart.clone()).expect("dissolve");
+    assert_eq!((gone.updated.len(), members("b.png")), (2, None));
+    assert!(change(Vec::new(), apart).is_err(), "已经没有这一组");
+    state
+        .undo_metadata_batch(MetadataBatchUndoRequest {
+            repo_id: repo_id.clone(),
+            changes: gone.updated,
+        })
+        .expect("undo");
+    assert_eq!(
+        members("图/c.png").map(|(title, _)| title),
+        Some("盛夏".into())
+    );
+    fs::remove_dir_all(root).expect("test root should be removed");
+}
+
 /// 逐个素材写字段：各写各的，只收候选能写的字段，有一个不能写就整批不动，能整批撤销。
 #[test]
 fn metadata_batch_writes_fields_per_asset() {
@@ -63,6 +162,7 @@ fn metadata_batch_writes_fields_per_asset() {
         adopt_candidates: false,
         add_tags: Vec::new(),
         remove_tags: Vec::new(),
+        group: None,
         patches: ids
             .iter()
             .zip(fields)
@@ -173,6 +273,7 @@ fn metadata_batch_merges_tags_and_reports_each_asset() {
         add_tags: vec![" 新 ".to_string(), String::new()],
         remove_tags: vec!["旧".to_string()],
         patches: Vec::new(),
+        group: None,
         source: None,
     };
     let first = state
@@ -405,6 +506,7 @@ fn parsed_candidates_wait_for_adoption_and_only_fill_vacant_fields() {
             add_tags: Vec::new(),
             remove_tags: Vec::new(),
             patches: Vec::new(),
+            group: None,
             source: None,
         })
         .expect("adoption should run");

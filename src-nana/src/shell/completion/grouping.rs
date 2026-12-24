@@ -52,7 +52,11 @@ impl<'a> Grouping<'a> {
         let grouped = by
             .first()
             .is_some_and(|key| group_text(metadata.get(key)).is_some());
-        if !grouped {
+        // 手动合成的组不看这些字段，改了也不会离开。
+        let manual = metadata
+            .get("manualGroup")
+            .is_some_and(|group| !group.is_null());
+        if !grouped || manual {
             by.clear();
         }
         Self {

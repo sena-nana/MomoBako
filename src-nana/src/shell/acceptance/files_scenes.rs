@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::backend::services::repository::{
-    AssetDetail, AssetSummary, FileBrowserSnapshot, MetadataEntry, RepositoryStructureCacheState,
-    RevisionEntry,
+    AssetDetail, AssetGroup, AssetSummary, FileBrowserSnapshot, MetadataEntry,
+    RepositoryStructureCacheState, RevisionEntry,
 };
 
 use super::super::admin::AdminMessage;
@@ -66,6 +66,7 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
         ("files-mixed", mixed_scene()),
         ("file-operation-progress", file_operation_progress_scene()),
         ("files-multi-select", multi_select_scene()),
+        ("files-manual-group", manual_group_scene()),
         ("rename-batch-dialog", rename_batch_scene()),
         ("trash", trash_scene()),
         ("uncategorized", category_scene(ShortcutId::Uncategorized)),
@@ -526,6 +527,36 @@ fn multi_select_scene() -> ShellViewModel {
     );
     model.input.modifiers = HeldModifiers::default();
     note_selection(&mut model, "clip-03.png");
+    model
+}
+
+/// 图片和文档手动合成了一组，折成一张卡片，选中它。
+fn manual_group_scene() -> ShellViewModel {
+    let mut base = Base::default();
+    let names = ["人物参考.png", "植物速写.png", "采访笔记.txt"];
+    base.entries
+        .extend(names.iter().enumerate().map(|(index, name)| {
+            let group = json!({ "id": "g1", "title": "夏日企划" });
+            let mut entry = tagged_file(
+                name,
+                1024,
+                &["参考"],
+                BTreeMap::from([("manualGroup".into(), group)]),
+            );
+            entry.asset_group = Some(AssetGroup {
+                key: "g1".into(),
+                label: "组".into(),
+                title: "夏日企划".into(),
+                subtitle: None,
+                count: names.len(),
+                position: index + 1,
+                unit: None,
+                missing: Vec::new(),
+            });
+            entry
+        }));
+    let mut model = base.model();
+    click_entry(&mut model, names[0], HeldModifiers::default());
     model
 }
 

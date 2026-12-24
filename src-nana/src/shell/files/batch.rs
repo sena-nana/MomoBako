@@ -13,6 +13,7 @@ use super::super::ShellViewModel;
 use super::super::inspect::refresh_asset::selected_asset_id;
 use super::super::inspect::support::{map_rating, map_tags};
 use super::super::workspace::WorkspaceEffect;
+use super::manual_group;
 use super::{FileContext, FileRow, FilesEffect, FilesState};
 
 /// 一次批量编辑改什么。
@@ -28,6 +29,11 @@ pub enum BatchChange {
     AdoptCandidates,
     /// 逐个素材写的字段，键是素材编号：候选写进整组。
     Fields(BTreeMap<String, BTreeMap<String, Value>>),
+    /// 手动组：没有编号时把选中的合成一组（没有名字就是离开），有编号时给那一整组改名或拆开。
+    Group {
+        id: Option<String>,
+        title: Option<String>,
+    },
 }
 
 /// 服务报回来的结果。`changes` 是改掉的素材和各自写下的修订，撤销时原样交回去。
@@ -41,6 +47,12 @@ pub struct BatchOutcome {
 pub enum BatchMessage {
     SetTagDraft(String),
     Apply(BatchChange),
+    /// 把选中的合成一组、拆开或拿出来，按现在选中的算。
+    ToggleGroup,
+    /// 正在改的组名：哪一组，写成了什么。
+    SetGroupTitle(String, String),
+    /// 把改好的组名写给整组。
+    RenameGroup,
     /// 在卡片上给这一个文件打分，不用先选中。
     RateRow {
         path: String,
@@ -86,6 +98,7 @@ pub(super) type RenamedFiles = (String, Vec<(String, String)>);
 #[derive(Clone, Debug, Default)]
 pub struct BatchEdit {
     pub(in crate::shell) tag_draft: String,
+    pub(in crate::shell) group_draft: manual_group::TitleDraft,
     /// 在途的改动；撤销在途时是 `None` 而 `busy` 为真。
     pending: Option<BatchChange>,
     busy: bool,
@@ -295,7 +308,10 @@ impl FilesState {
             });
         self.batch.undo = left.filter(|left| !left.changes.is_empty());
         let grouped = undone.as_ref().is_some_and(|undone| undone.fields)
-            || matches!(pending, Some(BatchChange::Fields(_)));
+            || matches!(
+                pending,
+                Some(BatchChange::Fields(_) | BatchChange::Group { .. })
+            );
         let mut previous = HashMap::new();
         for row in self
             .rows
@@ -327,6 +343,9 @@ impl FilesState {
             (0, Some(BatchChange::ReadCandidates)) => "没有读到新的信息".to_string(),
             (count, Some(BatchChange::ReadCandidates)) => {
                 format!("{count} 个文件读到新的信息，确认后采纳")
+            }
+            (count, Some(BatchChange::Group { id, title })) if count > 0 => {
+                manual_group::done_note(id.as_deref(), title.as_deref(), count)
             }
             (0, _) if outcome.failures.is_empty() => "选中的文件已经是这样".to_string(),
             (0, _) => format!("没有{verb}任何文件"),
@@ -377,7 +396,7 @@ impl BatchChange {
                 row.metadata.extend(patch.cloned().into_iter().flatten());
             }
             // 写进去什么由后端定，随后静默重读目录。
-            Self::ReadCandidates | Self::AdoptCandidates => {}
+            Self::ReadCandidates | Self::AdoptCandidates | Self::Group { .. } => {}
         }
     }
 }
@@ -540,6 +559,11 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
     match message {
         BatchMessage::SetTagDraft(value) => model.files.batch.tag_draft = value,
         BatchMessage::Apply(change) => model.files.apply_batch(&ctx, change, None),
+        BatchMessage::ToggleGroup => manual_group::toggle(model),
+        BatchMessage::SetGroupTitle(id, title) => {
+            model.files.batch.group_draft = Some((id, title));
+        }
+        BatchMessage::RenameGroup => manual_group::rename(model),
         BatchMessage::RateRow { path, rating } => {
             let asset_id = model
                 .files
@@ -594,6 +618,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                     BatchChange::ReadCandidates
                         | BatchChange::AdoptCandidates
                         | BatchChange::Fields(_)
+                        | BatchChange::Group { .. }
                 )
             ) || (undo
                 && model

@@ -2,12 +2,85 @@
 //!
 //! 规则由类型插件在 `contributes.libraryKind.group` 里声明。组在读取时算，不落库；
 //! 每个文件仍是独立素材，所以移动、改元数据和撤销都不需要为组另做一套。
+//! 用户手动合成的组写在元数据 `manualGroup` 里，不限类型，优先于插件的规则。
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use super::progress::load_shown_progress;
 use super::*;
+
+/// 手动合成的组：`{ id, title }`，编号相同就是同组。
+pub(super) const MANUAL_GROUP_KEY: &str = "manualGroup";
+/// 手动合成的组的叫法。
+const MANUAL_GROUP_LABEL: &str = "组";
+
+/// 算好的一次手动组改动：写给每个素材的值，空是离开现在的组。
+pub(super) struct ManualGroupWrite {
+    value: serde_json::Value,
+}
+
+impl ManualGroupWrite {
+    /// 查清楚要改哪些素材、写什么。给了 `id` 时把它在整个资源库里的成员都加进 `asset_ids`。
+    pub(super) fn resolve(
+        connection: &Connection,
+        repo_id: &str,
+        change: ManualGroupChange,
+        asset_ids: &mut Vec<String>,
+    ) -> Result<Self, String> {
+        let title = match change.title.as_deref().map(str::trim) {
+            Some("") => return Err("组名不能为空".to_string()),
+            title => title.map(str::to_string),
+        };
+        if let Some(id) = &change.id {
+            let members = load_field_values(connection, repo_id, None, MANUAL_GROUP_KEY)
+                .map_err(db_error)?
+                .into_iter()
+                .filter(|(_, _, _, value, _)| {
+                    field_text(MANUAL_GROUP_KEY, value).as_deref() == Some(id)
+                })
+                .map(|(asset_id, ..)| asset_id)
+                .collect::<Vec<_>>();
+            if members.is_empty() {
+                return Err(format!("manual group not found: {id}"));
+            }
+            asset_ids.extend(members);
+        }
+        let Some(title) = title else {
+            return Ok(Self {
+                value: serde_json::Value::Null,
+            });
+        };
+        let id = match change.id {
+            Some(id) => id,
+            None if asset_ids.iter().collect::<HashSet<_>>().len() < 2 => {
+                return Err("至少要两个文件才能合成一组".to_string());
+            }
+            None => new_group_id()?,
+        };
+        Ok(Self {
+            value: serde_json::json!({ "id": id, "title": title }),
+        })
+    }
+
+    /// 和现状一样时没有要写的。
+    pub(super) fn patch(
+        &self,
+        current: &BTreeMap<String, serde_json::Value>,
+    ) -> Option<(String, serde_json::Value)> {
+        let now = current
+            .get(MANUAL_GROUP_KEY)
+            .unwrap_or(&serde_json::Value::Null);
+        (now != &self.value).then(|| (MANUAL_GROUP_KEY.to_string(), self.value.clone()))
+    }
+}
+
+/// 新组的编号：16 个随机字节。
+fn new_group_id() -> Result<String, String> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).map_err(|error| format!("组的编号没有生成：{error}"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
 
 /// `contributes.libraryKind.group`。除 `label` 和 `unit` 外都是元数据字段名。
 #[derive(Debug, Deserialize)]
@@ -183,15 +256,14 @@ struct GroupAsset {
 impl GroupAsset {
     fn into_member(
         self,
-        rule: &GroupRule,
+        rule: Option<&GroupRule>,
         number: Option<i64>,
         progress: &mut HashMap<String, AssetProgress>,
     ) -> AssetGroupMember {
         let filename = self.path.rsplit('/').next().unwrap_or_default();
         let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
         let title = rule
-            .member_title
-            .as_ref()
+            .and_then(|rule| rule.member_title.as_ref())
             .and_then(|field| self.metadata.get(field))
             .and_then(text_of)
             // 扫描时种下的标题就是文件名，不当成用户写的。
@@ -234,6 +306,19 @@ impl AssetKinds {
         kind: Option<&str>,
         metadata: &BTreeMap<String, serde_json::Value>,
     ) -> Option<Seed> {
+        let manual = metadata
+            .get(MANUAL_GROUP_KEY)
+            .and_then(|group| Some((group, field_text(MANUAL_GROUP_KEY, group)?)));
+        if let Some((group, id)) = manual {
+            return Some(Seed {
+                key: serde_json::json!(["manual", id]).to_string(),
+                label: MANUAL_GROUP_LABEL.to_string(),
+                title: group.get("title").and_then(text_of).unwrap_or_default(),
+                subtitle: None,
+                order: Vec::new(),
+                unit: None,
+            });
+        }
         let rule = self.rule(kind)?;
         let value = |field: &String| metadata.get(field).and_then(text_of);
         let first = value(&rule.by[0])?;
@@ -347,12 +432,9 @@ impl AssetKinds {
         let Some(own) = self.seed(kind.as_deref(), &metadata) else {
             return Ok(None);
         };
-        let Some(rule) = self.rule(kind.as_deref()) else {
-            return Ok(None);
-        };
-        let first = metadata.get(&rule.by[0]).and_then(text_of);
-        let wanted = first
-            .map(|value| (rule.by[0].as_str(), HashSet::from([value.to_lowercase()])))
+        let wanted = self
+            .first_value(kind.as_deref(), &metadata)
+            .map(|(field, value)| (field, HashSet::from([value])))
             .into_iter()
             .collect::<BTreeMap<_, _>>();
         let mut found = self
@@ -393,7 +475,10 @@ impl AssetKinds {
         let members = seeds
             .iter()
             .zip(assets)
-            .map(|(seed, asset)| asset.into_member(rule, whole_number(seed), &mut progress))
+            .map(|(seed, asset)| {
+                let rule = self.rule(asset.kind.as_deref());
+                asset.into_member(rule, whole_number(seed), &mut progress)
+            })
             .collect();
         Ok(Some(AssetGroupMembers { group, members }))
     }
@@ -406,6 +491,23 @@ impl AssetKinds {
             .as_ref()
     }
 
+    /// 决定这个素材在哪一组的首个字段和它小写的值；手动合成的组看 `manualGroup`。
+    fn first_value(
+        &self,
+        kind: Option<&str>,
+        metadata: &BTreeMap<String, serde_json::Value>,
+    ) -> Option<(&str, String)> {
+        let value = |field: &str| {
+            let text = field_text(field, metadata.get(field)?)?;
+            Some(text.to_lowercase())
+        };
+        if let Some(id) = value(MANUAL_GROUP_KEY) {
+            return Some((MANUAL_GROUP_KEY, id));
+        }
+        let field = self.rule(kind)?.by[0].as_str();
+        value(field).map(|value| (field, value))
+    }
+
     /// 这些条目的首个分组字段出现过哪些值，按字段名收集。
     fn group_values<'a, T: Groupable + 'a>(
         &self,
@@ -413,17 +515,9 @@ impl AssetKinds {
     ) -> BTreeMap<&str, HashSet<String>> {
         let mut wanted: BTreeMap<&str, HashSet<String>> = BTreeMap::new();
         for item in items {
-            let kind = self
-                .kinds
-                .iter()
-                .find(|kind| Some(kind.id.as_str()) == item.group_kind());
-            if let Some(rule) = kind.and_then(|kind| kind.group.as_ref()) {
-                if let Some(text) = item.group_metadata().get(&rule.by[0]).and_then(text_of) {
-                    wanted
-                        .entry(rule.by[0].as_str())
-                        .or_default()
-                        .insert(text.to_lowercase());
-                }
+            if let Some((field, value)) = self.first_value(item.group_kind(), item.group_metadata())
+            {
+                wanted.entry(field).or_default().insert(value);
             }
         }
         wanted
@@ -463,7 +557,9 @@ impl AssetKinds {
             for (asset_id, path, extension, value, is_virtual) in
                 load_field_values(connection, repo_id, directory, field)?
             {
-                if text_of(&value).is_some_and(|text| values.contains(&text.to_lowercase())) {
+                if field_text(field, &value)
+                    .is_some_and(|text| values.contains(&text.to_lowercase()))
+                {
                     candidates.insert(asset_id, (path, extension, is_virtual));
                 }
             }
@@ -570,6 +666,14 @@ fn text_of(value: &serde_json::Value) -> Option<String> {
         _ => return None,
     };
     (!text.is_empty()).then_some(text)
+}
+
+/// 分组看的值：手动合成的组是里面的编号，别的字段是它自己的文字。
+fn field_text(field: &str, value: &serde_json::Value) -> Option<String> {
+    if field == MANUAL_GROUP_KEY {
+        return value.get("id").and_then(text_of);
+    }
+    text_of(value)
 }
 
 /// 某个元数据字段的一个值：素材编号、路径、扩展名、值、是不是在线条目。

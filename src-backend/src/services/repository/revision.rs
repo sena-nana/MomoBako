@@ -197,7 +197,7 @@ fn move_group_cursors(
 /// 成员只会改到一次，第二个成员看到的已经是改完的样子。
 pub(super) fn update_metadata_batch(
     state: &RepositoryState,
-    request: MetadataBatchRequest,
+    mut request: MetadataBatchRequest,
 ) -> Result<MetadataBatchResponse, String> {
     if let Some(rating) = request.rating {
         if !(0..=5).contains(&rating) {
@@ -214,6 +214,7 @@ pub(super) fn update_metadata_batch(
         && add_tags.is_empty()
         && remove_tags.is_empty()
         && request.patches.is_empty()
+        && request.group.is_none()
     {
         return Err("metadata batch has nothing to change".to_string());
     }
@@ -230,6 +231,18 @@ pub(super) fn update_metadata_batch(
         }
     }
     let (repo, mut connection) = open_repository(state, &request.repo_id)?;
+    let group = request
+        .group
+        .take()
+        .map(|change| {
+            ManualGroupWrite::resolve(
+                &connection,
+                &request.repo_id,
+                change,
+                &mut request.asset_ids,
+            )
+        })
+        .transpose()?;
     let mut response = MetadataBatchResponse {
         repo_id: request.repo_id.clone(),
         updated: Vec::new(),
@@ -265,6 +278,7 @@ pub(super) fn update_metadata_batch(
                 if next != tags {
                     patch.insert("tagGroups".to_string(), serde_json::json!(next));
                 }
+                patch.extend(group.as_ref().and_then(|group| group.patch(current)));
                 patch
             },
         );

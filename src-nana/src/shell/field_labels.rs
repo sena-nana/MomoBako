@@ -100,6 +100,7 @@ pub(super) fn field_label(key: &str) -> &str {
         "checksum" => "校验值",
         "createdAt" => "创建时间",
         "libraryKind" => "资源库类型",
+        "manualGroup" => "组",
         "workId" => "作品 ID",
         "rjCode" => "RJ 号",
         "workTitle" => "作品标题",

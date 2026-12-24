@@ -312,6 +312,15 @@ pub(crate) fn bare_input(input: &mut nana_ui::runtime::TextInput) {
     layout.theme.border_width = None;
 }
 
+/// 当标题用的裸输入框：粗体，最大一档控件字号。单行输入框的字号只认控件档，写进排版的字号不生效。
+pub(crate) fn bare_heading_input(input: &mut nana_ui::runtime::TextInput) {
+    input.size = ControlSize::Large;
+    bare_input(input);
+    let layout = std::sync::Arc::make_mut(&mut input.style.layout);
+    layout.font_weight = Some(700);
+    layout.theme.font_weight = None;
+}
+
 /// 句子里的一个能点的词：正文色、和正文一样高、不留内边距，下面一条细线（[`Underline`]）。
 pub(crate) fn word_button(label: impl Into<String>) -> nana_ui::runtime::Button {
     let look = ButtonLook {

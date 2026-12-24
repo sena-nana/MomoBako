@@ -728,7 +728,13 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "organize-dialog" => &["整理 12 个文件", "会移动 9", "缺字段 2", "移动 9 个文件"],
         "organize-unfinished" => &["上次的整理没有做完", "退回", "继续"],
         "organize-finished" => &["已移动 8 个文件", "整批退回"],
-        "files-multi-select" => &["选了 4 项", "共 2.3 MB，按 Esc 取消", "批量重命名"],
+        "files-multi-select" => &[
+            "选了 4 项",
+            "共 2.3 MB，按 Esc 取消",
+            "合成一组",
+            "批量重命名",
+        ],
+        "files-manual-group" => &["组 · 3 项", "拆开这一组"],
         "lookup-idle" => &[
             "在 MusicBrainz 查信息",
             "会发送标题、艺术家和专辑，不发送文件名和路径。",

@@ -18,6 +18,7 @@ const MAX_COLUMNS: usize = 4;
 /// 每种资源库的文件都有、或者列表别处已经写着的字段：不单独成列。
 const COMMON: &[&str] = &[
     "libraryKind",
+    "manualGroup",
     "entryType",
     "title",
     "trackTitle",

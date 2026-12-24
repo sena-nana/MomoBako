@@ -125,6 +125,7 @@ pub(super) struct DetailSignals {
     stack: Signal<Vec<PreviewLook>>,
     actions: ActionSignals,
     summary: Signal<SummaryView>,
+    title: group::TitleSignals,
     members: Signal<Vec<group::Member>>,
     blocks: Signal<Vec<PluginBlock>>,
     library_group: Signal<GroupDetailView>,
@@ -145,6 +146,7 @@ impl DetailSignals {
             stack: signal(projected.stack),
             actions: ActionSignals::new(model),
             summary: signal(projected.summary),
+            title: group::TitleSignals::new(model),
             members: signal(projected.members),
             blocks: signal(projected.blocks),
             library_group: group_detail::view_signal(model),
@@ -163,6 +165,7 @@ impl DetailSignals {
         self.stack.try_set_if_changed(projected.stack);
         self.actions.write(model);
         self.summary.try_set_if_changed(projected.summary);
+        self.title.write(model);
         self.members.try_set_if_changed(projected.members);
         self.blocks.try_set_if_changed(projected.blocks);
         if let Some(group) = projected.library_group {
@@ -456,6 +459,7 @@ fn scroller(key: &DetailKey, signals: DetailSignals, metadata: MetadataSignals) 
             signals.batch,
             signals.lookup,
             signals.actions,
+            signals.title,
             key,
         ),
         DetailKind::Entry {

@@ -52,6 +52,9 @@ const EDITABLE_METADATA: &[&str] = &["rating", "comment", "note", "link", "tagGr
 /// 标题是文件名，类型是扩展名，主色是调色板第一色，收藏是 Eagle 的旧标记。插件补全仍可写入，只是不另起一行。
 const SEEDED_METADATA: &[&str] = &["title", "type", "favorite", "color", "asmrEntryKind"];
 
+/// 手动合成的组：在组的卡片上看和改，不当普通字段列出原始 JSON。
+const GROUP_METADATA: &str = "manualGroup";
+
 /// 「补全候选」自己画的键，不当普通字段列出原始 JSON。
 const CANDIDATE_METADATA: &[&str] = &["providerCandidates", "asmrProviderCandidates"];
 
@@ -64,6 +67,7 @@ const KIND_METADATA: &str = "libraryKind";
 pub(super) fn is_reserved_metadata(key: &str) -> bool {
     EDITOR_METADATA.contains(&key)
         || SEEDED_METADATA.contains(&key)
+        || key == GROUP_METADATA
         || CANDIDATE_METADATA.contains(&key)
         || PROGRESS_KEYS.contains(&key)
         || key == KIND_METADATA

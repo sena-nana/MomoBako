@@ -80,8 +80,23 @@ pub struct MetadataBatchRequest {
     /// 逐个素材写的字段，和 `assetIds` 那一批互不相干。只收候选能写的字段，和改过的候选列表 `providerCandidates`。
     #[serde(default)]
     pub patches: Vec<MetadataAssetPatch>,
+    /// 手动合成、改名或拆开一组。
+    #[serde(default)]
+    pub group: Option<ManualGroupChange>,
     #[serde(default)]
     pub source: Option<String>,
+}
+
+/// 手动合成的组怎么改。两个都没有时，`assetIds` 离开各自现在的手动组。
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualGroupChange {
+    /// 已有的手动组：改它在整个资源库里的全部成员。空着时只改 `assetIds`。
+    #[serde(default)]
+    pub id: Option<String>,
+    /// 组名。没有 `id` 时用它合成新的一组，有 `id` 时改名；空着就是拆开。
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 /// 给一个素材写的字段，值保留 JSON 类型。

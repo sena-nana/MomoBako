@@ -70,6 +70,7 @@ const PROTECTED_FIELDS: &[&str] = &[
     "tagGroups",
     "link",
     "libraryKind",
+    MANUAL_GROUP_KEY,
     "listeningStatus",
     "listeningProgress",
     "lastListenedAt",
