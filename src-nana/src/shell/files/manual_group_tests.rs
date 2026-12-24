@@ -3,6 +3,7 @@
 use serde_json::json;
 
 use super::super::super::{ShellMessage, ShellViewModel};
+use super::super::batch::BatchMessage;
 use super::super::{BatchOutcome, FilesEffect, FilesMessage};
 use super::*;
 
@@ -93,10 +94,10 @@ fn a_whole_group_comes_apart_and_is_renamed_as_one() {
     let mut model = scene("files-manual-group");
     send(
         &mut model,
-        BatchMessage::SetGroupTitle("别的组".into(), "盛夏".into()),
+        BatchMessage::SetGroupTitle("g1".into(), "  ".into()),
     );
     send(&mut model, BatchMessage::RenameGroup);
-    assert_eq!(change(&mut model), None, "草稿不是这一组的");
+    assert_eq!(change(&mut model), None, "空着就不改");
     send(&mut model, BatchMessage::ToggleGroup);
     let (_, id, title) = change(&mut model).expect("拆开");
     assert_eq!((id, title), (Some("g1".into()), None));
@@ -143,4 +144,113 @@ fn the_new_group_is_named_after_what_the_files_share() {
     let group = json!({ "id": "g1", "title": "夏日" });
     rows[1].metadata.insert(FIELD.into(), group);
     assert_eq!(suggested_title(&rows.iter().collect::<Vec<_>>()), "夏日");
+}
+
+fn finish(model: &mut ShellViewModel, asset_ids: &[&str]) {
+    let repo_id = model.workspace.active_repo_id.clone().expect("仓库");
+    let changes = asset_ids.iter().map(|id| (id.to_string(), "rev".into()));
+    let result = Ok(BatchOutcome {
+        changes: changes.collect(),
+        failures: Vec::new(),
+    });
+    send(
+        model,
+        BatchMessage::Finished {
+            repo_id,
+            undo: false,
+            result,
+        },
+    );
+}
+
+/// 别的写入还没回来时改的组名等着写，草稿不丢；改名在写时点拆开，也排在后面。
+#[test]
+fn group_changes_wait_for_the_write_in_flight() {
+    let mut model = scene("files-manual-group");
+    send(&mut model, BatchMessage::Apply(BatchChange::Rating(3)));
+    model.files.take_effects();
+    let typed = BatchMessage::SetGroupTitle("g1".into(), "盛夏".into());
+    send(&mut model, typed);
+    send(&mut model, BatchMessage::RenameGroup);
+    assert_eq!(change(&mut model), None);
+    let ctx = FileContext::from_model(&model);
+    assert!(model.files.batch.group_draft.is_some());
+    finish(&mut model, &["人物参考.png"]);
+    let renamed = Some((0, Some("g1".into()), Some("盛夏".into())));
+    assert_eq!(change(&mut model), renamed);
+
+    // 回车以后离开输入框又来一次，不重复写。
+    send(&mut model, BatchMessage::RenameGroup);
+    finish(
+        &mut model,
+        &["人物参考.png", "植物速写.png", "采访笔记.txt"],
+    );
+    assert_eq!(change(&mut model), None);
+    let (_, title) = model.files.group_title(&ctx).expect("组名");
+    assert_eq!(title, "盛夏", "不等重读就是新名字");
+    assert!(model.files.batch.group_draft.is_none());
+
+    let typed = BatchMessage::SetGroupTitle("g1".into(), "初秋".into());
+    send(&mut model, typed);
+    send(&mut model, BatchMessage::RenameGroup);
+    assert!(change(&mut model).is_some());
+    send(&mut model, BatchMessage::ToggleGroup);
+    finish(&mut model, &["人物参考.png"]);
+    assert_eq!(change(&mut model), Some((0, Some("g1".into()), None)));
+}
+
+/// 单个文件只能从手动组里拿出来；分类视图看不出在哪一组，什么都不给。
+#[test]
+fn a_single_file_can_leave_its_group() {
+    let mut model = scene("files-manual-group");
+    model.files.selected = vec!["植物速写.png".into()];
+    assert_eq!(offer(&model), Some(GroupOffer::Leave));
+    send(&mut model, BatchMessage::ToggleGroup);
+    assert_eq!(change(&mut model), Some((1, None, None)));
+    finish(&mut model, &["植物速写.png"]);
+    assert!(
+        model.files.can_undo_fields("植物速写.png"),
+        "写在它的详情里"
+    );
+
+    model.files.selected = vec!["cover.png".into()];
+    assert_eq!(offer(&model), None);
+
+    let mut model = scene("files-multi-select");
+    let mut ctx = FileContext::from_model(&model);
+    ctx.category_virtual = true;
+    model.files.category_rows = model.files.rows.to_vec().into();
+    assert_eq!(model.files.group_offer(&ctx), None);
+}
+
+/// 智能文件夹里合成以后要重查，摘要重读不会带回新的组。
+#[test]
+fn a_smart_folder_is_queried_again() {
+    let rows = scene("files-multi-select").files.rows.to_vec();
+    let mut model = scene("smart-folder");
+    model.files.virtual_rows = rows.into();
+    model.sidebar.active_smart_folder_id = Some("参考".into());
+    model.sidebar.take_effects();
+    let paths = model
+        .files
+        .listed_rows(&FileContext::from_model(&model))
+        .iter()
+        .filter(|row| row.kind == "file" && row.asset_id.is_some())
+        .map(|row| (row.path.clone(), row.asset_id.clone().expect("素材")))
+        .collect::<Vec<_>>();
+    model.files.selected = paths.iter().map(|(path, _)| path.clone()).collect();
+    send(
+        &mut model,
+        BatchMessage::Apply(BatchChange::Group {
+            id: None,
+            title: Some("组".into()),
+        }),
+    );
+    finish(&mut model, &[&paths[0].1]);
+    let effects = model.sidebar.take_effects();
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, crate::shell::SidebarEffect::QuerySmartFolder { .. }))
+    );
 }

@@ -40,7 +40,9 @@ impl ActionsView {
             transfer: (editable && !ctx.category_virtual).then(|| files.can_transfer(&ctx)),
             group: files
                 .group_offer(&ctx)
-                .map(|offer| (offer, !files.batch_busy())),
+                .filter(|_| many)
+                // 改着组名直接点拆开时，改名已经在写；拆开排在它后面，这一行不能先停用。
+                .map(|offer| (offer, offer == GroupOffer::Apart || !files.batch_busy())),
             rename: editable.then(|| files.can_rename(&ctx)),
             organize: (editable && files.can_organize(model)).then_some(true),
             restore: ctx.trash.then(|| files.can_restore(&ctx)),

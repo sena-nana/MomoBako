@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-use super::batch::{BatchChange, BatchMessage};
+use super::batch::BatchChange;
 use super::{FileContext, FileRow, FilesState};
 use crate::shell::ShellViewModel;
 
@@ -32,10 +32,14 @@ fn group_id(row: &FileRow) -> Option<&str> {
 }
 
 impl FilesState {
-    /// 选中的这些能怎么改组；文件不到两个，或者正好是一整组专辑、系列时没有。
+    /// 选中的这些能怎么改组；正好是一整组专辑、系列时没有，只有一个文件时只能从手动组里拿出来。
     pub(in crate::shell) fn group_offer(&self, ctx: &FileContext) -> Option<GroupOffer> {
+        // 分类视图的行来自仓库摘要，看不出现在在哪一组，合成会盖掉已有的组。
+        if ctx.category_virtual {
+            return None;
+        }
         let rows = self.batch_rows(ctx);
-        let first = *rows.first().filter(|_| rows.len() > 1)?;
+        let first = *rows.first()?;
         if let Some(id) = group_id(first)
             && rows.iter().all(|row| group_id(row) == Some(id))
         {
@@ -48,6 +52,9 @@ impl FilesState {
             } else {
                 GroupOffer::Leave
             });
+        }
+        if rows.len() < 2 {
+            return None;
         }
         let key = |row: &FileRow| row.asset_group.as_ref().map(|group| group.key.clone());
         let declared = first.asset_group.as_ref().is_some_and(|group| {
@@ -127,31 +134,84 @@ fn suggested_title(rows: &[&FileRow]) -> String {
     }
 }
 
-/// 合成、拆开或拿出来，按现在选中的算。
+/// 合成、拆开或拿出来，按现在选中的算。拆开以后没有名字可改，草稿丢掉。
 pub(super) fn toggle(model: &mut ShellViewModel) {
     let ctx = FileContext::from_model(model);
-    match model.files.group_change(&ctx) {
-        Some(change) => super::batch::reduce(model, BatchMessage::Apply(change)),
-        None => eprintln!("Nana 选中的文件现在不能合成一组"),
+    let Some(change) = model.files.group_change(&ctx) else {
+        eprintln!("Nana 选中的文件现在不能合成一组");
+        return;
+    };
+    model.files.batch.group_draft = None;
+    write(model, &ctx, change);
+}
+
+/// 写出去；上一次还没写完时，给整组的改动先等着，由 [`write_waiting`] 接着写。
+fn write(model: &mut ShellViewModel, ctx: &FileContext, change: BatchChange) {
+    let whole = matches!(&change, BatchChange::Group { id: Some(_), .. });
+    if whole && model.files.batch.busy {
+        // 回车以后离开输入框会再来一次，和正在写的一样就不用等。
+        if model.files.batch.pending.as_ref() != Some(&change) {
+            model.files.batch.group_waiting = Some(change);
+        }
+        return;
+    }
+    // 只拿出一个时，说明和撤销跟着这个文件，写在它的详情里。
+    let rows = model.files.batch_rows(ctx);
+    let single = match rows.as_slice() {
+        [row] if !whole => row.asset_id.clone(),
+        _ => None,
+    };
+    model.files.apply_batch(ctx, change, single);
+}
+
+/// 上一次写完了，接着写等着的那次改组。
+pub(super) fn write_waiting(model: &mut ShellViewModel, ctx: &FileContext) {
+    if !model.files.batch.busy
+        && let Some(change) = model.files.batch.group_waiting.take()
+    {
+        write(model, ctx, change);
     }
 }
 
-/// 把草稿里的名字写给整组；空着或没改时丢掉草稿。
+/// 把草稿里的名字写给整组；空着或没改时丢掉草稿。草稿记着是哪一组，选中的已经换掉也写给它。
+/// 写成以前草稿留着，标题不会闪回旧名字。
 pub(super) fn rename(model: &mut ShellViewModel) {
     let ctx = FileContext::from_model(model);
-    let draft = model.files.batch.group_draft.take();
-    let Some(((id, title), (known, now))) = draft.zip(model.files.group_title(&ctx)) else {
+    let Some((id, title)) = model.files.batch.group_draft.clone() else {
         return;
     };
     let title = title.trim().to_string();
-    if id != known || title.is_empty() || title == now {
+    let same = model
+        .files
+        .listed_rows(&ctx)
+        .iter()
+        .find(|row| group_id(row) == Some(&id))
+        .and_then(|row| row.metadata.get(FIELD)?.get("title")?.as_str())
+        .is_some_and(|now| now == title);
+    if title.is_empty() || same {
+        model.files.batch.group_draft = None;
         return;
     }
     let change = BatchChange::Group {
         id: Some(id),
         title: Some(title),
     };
-    super::batch::reduce(model, BatchMessage::Apply(change));
+    write(model, &ctx, change);
+}
+
+/// 改名写成了：行上当场换成新名字，不等目录重读。
+pub(super) fn retitle(row: &mut FileRow, title: &str) {
+    if let Some(group) = row.metadata.get_mut(FIELD).and_then(Value::as_object_mut) {
+        group.insert("title".into(), title.into());
+    }
+    if let Some(group) = &mut row.asset_group {
+        group.title = title.to_string();
+    }
+}
+
+/// 这个组的键是手动组的，不是专辑、系列。
+pub(in crate::shell) fn is_manual_key(key: &str) -> bool {
+    key.starts_with(r#"["manual",""#)
 }
 
 /// 组改完以后的说明。

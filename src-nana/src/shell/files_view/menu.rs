@@ -6,8 +6,8 @@
 //! 点两次才出现的确认文字：禁用的按钮点不了，那样原因永远显示不出来）。
 
 use nana_ui::icons_tabler::{
-    CLIPBOARD, EYE, FILES, FOLDER_OPEN, FOLDER_SYMLINK, PENCIL, PHOTO, PHOTO_OFF, PHOTO_PLUS,
-    REFRESH, ROTATE, TRASH,
+    CIRCLES_RELATION, CLIPBOARD, EYE, FILES, FOLDER_OPEN, FOLDER_SYMLINK, PENCIL, PHOTO, PHOTO_OFF,
+    PHOTO_PLUS, REFRESH, ROTATE, TRASH,
 };
 use nana_ui::runtime::view::{AnyView, signal};
 
@@ -15,7 +15,9 @@ use super::super::admin::AdminMessage;
 use super::super::admin::source_target::{self, RepositoryDownload};
 use super::super::context_menu::{MenuAction, MenuChrome, MenuEntry, MenuView, context_menu};
 use super::super::entry_actions::{self, FilePluginAction, FilePluginDispatch, SourceContext};
-use super::super::files::{FileContext, FileDialog, FileRow, FilesMessage, OrganizeMessage};
+use super::super::files::{
+    BatchMessage, FileContext, FileDialog, FileRow, FilesMessage, GroupOffer, OrganizeMessage,
+};
 use super::super::input::InputMessage;
 use super::super::view_part_overlay::session::Projected;
 use super::super::workspace::WorkspacePanel;
@@ -133,8 +135,15 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
     let reveal = input(InputMessage::RevealEntry {
         absolute_path: absolute.clone(),
     });
+    // 单个文件没有动作列表，从手动组里拿出来只在这里。
+    let ctx = FileContext::from_model(model);
+    let leave = (model.files.group_offer(&ctx) == Some(GroupOffer::Leave)).then(|| {
+        MenuEntry::new("group-leave", "从组里拿出来", Some(CIRCLES_RELATION))
+            .disabled(model.files.batch_busy())
+            .message(files(FilesMessage::Batch(BatchMessage::ToggleGroup)))
+    });
     if smart {
-        return vec![
+        let mut entries = vec![
             MenuEntry::new("preview", "预览", Some(EYE))
                 .disabled(!file)
                 .message(preview()),
@@ -143,6 +152,8 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
                 .message(open),
             MenuEntry::new("reveal", "定位", Some(FOLDER_OPEN)).message(reveal),
         ];
+        entries.extend(leave);
+        return entries;
     }
     let mut entries = Vec::new();
     if trash {
@@ -174,6 +185,7 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
             .disabled(trash || mutating)
             .message(files(FilesMessage::OpenDialog(FileDialog::Copy))),
     );
+    entries.extend(leave);
     if !trash && !multiple {
         let playlists = playlist_entries(model, row);
         if !playlists.is_empty() {

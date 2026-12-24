@@ -99,9 +99,11 @@ pub(super) type RenamedFiles = (String, Vec<(String, String)>);
 pub struct BatchEdit {
     pub(in crate::shell) tag_draft: String,
     pub(in crate::shell) group_draft: manual_group::TitleDraft,
+    /// 等上一次写完再写的整组改名或拆开。
+    pub(super) group_waiting: Option<BatchChange>,
     /// 在途的改动；撤销在途时是 `None` 而 `busy` 为真。
-    pending: Option<BatchChange>,
-    busy: bool,
+    pub(super) pending: Option<BatchChange>,
+    pub(super) busy: bool,
     note: String,
     /// 发起时的选择，结果和撤销只在它没变时显示。
     selection: Vec<String>,
@@ -193,7 +195,12 @@ impl FilesState {
             && self.batch.undo.as_ref().is_some_and(|undo| undo.fields)
     }
 
-    fn apply_batch(&mut self, ctx: &FileContext, change: BatchChange, single: Option<String>) {
+    pub(super) fn apply_batch(
+        &mut self,
+        ctx: &FileContext,
+        change: BatchChange,
+        single: Option<String>,
+    ) {
         // 只改一个素材时按它自己算，不看选中了哪些。
         let targets = match &single {
             Some(asset_id) => self
@@ -216,15 +223,20 @@ impl FilesState {
         };
         let asset_ids = match (&change, &single) {
             (BatchChange::Fields(patches), _) => patches.keys().cloned().collect(),
+            // 给整组的改动由后端找齐成员，不带现在选中的，免得把别的文件加进去。
+            (BatchChange::Group { id: Some(_), .. }, _) => Vec::new(),
             (_, Some(asset_id)) => vec![asset_id.clone()],
             (_, None) => targets
                 .iter()
                 .filter_map(|row| row.asset_id.clone())
                 .collect::<Vec<_>>(),
         };
-        let (Some(repo_id), false, false) =
-            (ctx.repo_id.clone(), self.batch.busy, asset_ids.is_empty())
-        else {
+        let whole_group = matches!(change, BatchChange::Group { id: Some(_), .. });
+        let (Some(repo_id), false, false) = (
+            ctx.repo_id.clone(),
+            self.batch.busy,
+            asset_ids.is_empty() && !whole_group,
+        ) else {
             eprintln!("Nana 现在不能批量编辑");
             return;
         };
@@ -236,6 +248,7 @@ impl FilesState {
         self.batch.place = NotePlace::Completion;
         self.batch.note = match change {
             BatchChange::ReadCandidates => format!("正在读取 {} 个文件", asset_ids.len()),
+            _ if whole_group => "正在更新这一组".into(),
             _ => format!("正在更新 {} 个文件", asset_ids.len()),
         };
         self.batch.undo = None;
@@ -253,6 +266,7 @@ impl FilesState {
     pub(super) fn note_rename(&mut self, note: String, renamed: Option<RenamedFiles>) {
         self.batch = BatchEdit {
             tag_draft: std::mem::take(&mut self.batch.tag_draft),
+            group_draft: self.batch.group_draft.take(),
             note,
             renamed,
             selection: self.selected.clone(),
@@ -312,6 +326,17 @@ impl FilesState {
                 pending,
                 Some(BatchChange::Fields(_) | BatchChange::Group { .. })
             );
+        // 改名写成了，草稿没有再动过就收起来。
+        if let Some(BatchChange::Group { title, .. }) = &pending
+            && self
+                .batch
+                .group_draft
+                .as_ref()
+                .map(|(_, draft)| draft.trim())
+                == title.as_deref()
+        {
+            self.batch.group_draft = None;
+        }
         let mut previous = HashMap::new();
         for row in self
             .rows
@@ -356,7 +381,8 @@ impl FilesState {
                 eprintln!("Nana 批量编辑有文件没有{verb}：{failure}");
             }
             note.push_str(&format!("，{} 个失败：{first}", outcome.failures.len()));
-            if grouped && !changed.is_empty() {
+            let same_group = matches!(pending, Some(BatchChange::Group { id: Some(_), .. }));
+            if grouped && !same_group && !changed.is_empty() {
                 note.push_str("。没有一起改的文件会分在另一组");
             }
         }
@@ -395,6 +421,10 @@ impl BatchChange {
                 let patch = row.asset_id.as_ref().and_then(|id| patches.get(id));
                 row.metadata.extend(patch.cloned().into_iter().flatten());
             }
+            Self::Group {
+                id: Some(_),
+                title: Some(title),
+            } => manual_group::retitle(row, title),
             // 写进去什么由后端定，随后静默重读目录。
             Self::ReadCandidates | Self::AdoptCandidates | Self::Group { .. } => {}
         }
@@ -501,6 +531,8 @@ fn write_next_rating(model: &mut ShellViewModel, ctx: &FileContext) {
         let mut held = std::mem::take(batch);
         batch.ratings = std::mem::take(&mut held.ratings);
         batch.tag_draft.clone_from(&held.tag_draft);
+        batch.group_draft = held.group_draft.take();
+        batch.group_waiting = held.group_waiting.take();
         batch.held = Some(Box::new(held));
         model
             .files
@@ -524,6 +556,8 @@ fn restore_held(model: &mut ShellViewModel, changed: &[(String, String)]) {
     if let Some(mut held) = batch.held.take() {
         held.ratings = std::mem::take(&mut batch.ratings);
         held.tag_draft = std::mem::take(&mut batch.tag_draft);
+        held.group_draft = batch.group_draft.take();
+        held.group_waiting = batch.group_waiting.take();
         *batch = *held;
         let stale = batch.undo.as_ref().is_some_and(|undo| {
             undo.changes
@@ -655,6 +689,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                 model.inspect.end_batch_write(current.as_deref());
             }
             if changed.is_empty() {
+                manual_group::write_waiting(model, &ctx);
                 write_next_rating(model, &ctx);
                 return;
             }
@@ -663,6 +698,10 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                 model.files.request_browse(&ctx, &path);
             } else if reload {
                 model.files.note_rows_stale();
+                // 智能文件夹和筛选结果是查出来的，摘要重读不会带回新的。
+                if ctx.smart_folder {
+                    model.sidebar.query_active_smart_folder();
+                }
             }
             // 分组字段可能变了，不等摘要回来就重读同组。
             model.group_list.mark_stale();
@@ -673,6 +712,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                 .workspace
                 .effects
                 .push(WorkspaceEffect::LoadSnapshotSilent { repo_id });
+            manual_group::write_waiting(model, &ctx);
             write_next_rating(model, &ctx);
         }
     }

@@ -140,6 +140,22 @@ fn a_manual_group_joins_any_files_and_comes_apart_again() {
         members("图/c.png").map(|(title, _)| title),
         Some("盛夏".into())
     );
+
+    // 拿走以后只剩一个的，跟着一起离开；撤销时一起回来。
+    let left = change(vec![id("b.png")], ManualGroupChange::default()).expect("leave");
+    assert_eq!(left.updated.len(), 2);
+    assert!(metadata_for_asset_path(&state, &repo_id, "图/c.png")["manualGroup"].is_null());
+    state
+        .undo_metadata_batch(MetadataBatchUndoRequest {
+            repo_id: repo_id.clone(),
+            changes: left.updated,
+        })
+        .expect("undo");
+    // 被合进别的组时也一样。
+    let moved = change(vec![id("b.png"), id("d.txt")], titled(None, "新组")).expect("move");
+    assert_eq!(moved.updated.len(), 3);
+    assert_eq!(members("d.txt").map(|(_, paths)| paths.len()), Some(2));
+    assert!(metadata_for_asset_path(&state, &repo_id, "图/c.png")["manualGroup"].is_null());
     fs::remove_dir_all(root).expect("test root should be removed");
 }
 

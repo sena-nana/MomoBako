@@ -18,6 +18,8 @@ const MANUAL_GROUP_LABEL: &str = "组";
 /// 算好的一次手动组改动：写给每个素材的值，空是离开现在的组。
 pub(super) struct ManualGroupWrite {
     value: serde_json::Value,
+    /// 同组的都走了、只剩自己的素材：一起离开，不留下看不见又拆不掉的组。
+    alone: HashSet<String>,
 }
 
 impl ManualGroupWrite {
@@ -32,46 +34,68 @@ impl ManualGroupWrite {
             Some("") => return Err("组名不能为空".to_string()),
             title => title.map(str::to_string),
         };
-        if let Some(id) = &change.id {
-            let members = load_field_values(connection, repo_id, None, MANUAL_GROUP_KEY)
-                .map_err(db_error)?
-                .into_iter()
-                .filter(|(_, _, _, value, _)| {
-                    field_text(MANUAL_GROUP_KEY, value).as_deref() == Some(id)
-                })
-                .map(|(asset_id, ..)| asset_id)
-                .collect::<Vec<_>>();
-            if members.is_empty() {
-                return Err(format!("manual group not found: {id}"));
+        let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (asset_id, _, _, value, _) in
+            load_field_values(connection, repo_id, None, MANUAL_GROUP_KEY).map_err(db_error)?
+        {
+            if let Some(id) = field_text(MANUAL_GROUP_KEY, &value) {
+                groups.entry(id).or_default().push(asset_id);
             }
+        }
+        if let Some(id) = &change.id {
+            let members = groups
+                .remove(id)
+                .ok_or_else(|| format!("manual group not found: {id}"))?;
             asset_ids.extend(members);
         }
+        let moved = asset_ids.iter().cloned().collect::<HashSet<_>>();
+        let mut alone = HashSet::new();
+        for members in groups.into_values() {
+            let count = members.len();
+            let mut left = members
+                .into_iter()
+                .filter(|asset_id| !moved.contains(asset_id))
+                .collect::<Vec<_>>();
+            if left.len() == 1 && count > 1 {
+                alone.extend(left.pop());
+            }
+        }
         let Some(title) = title else {
+            asset_ids.extend(alone.iter().cloned());
             return Ok(Self {
                 value: serde_json::Value::Null,
+                alone,
             });
         };
         let id = match change.id {
             Some(id) => id,
-            None if asset_ids.iter().collect::<HashSet<_>>().len() < 2 => {
+            None if moved.len() < 2 => {
                 return Err("至少要两个文件才能合成一组".to_string());
             }
             None => new_group_id()?,
         };
+        asset_ids.extend(alone.iter().cloned());
         Ok(Self {
             value: serde_json::json!({ "id": id, "title": title }),
+            alone,
         })
     }
 
     /// 和现状一样时没有要写的。
     pub(super) fn patch(
         &self,
+        asset_id: &str,
         current: &BTreeMap<String, serde_json::Value>,
     ) -> Option<(String, serde_json::Value)> {
+        let value = if self.alone.contains(asset_id) {
+            &serde_json::Value::Null
+        } else {
+            &self.value
+        };
         let now = current
             .get(MANUAL_GROUP_KEY)
             .unwrap_or(&serde_json::Value::Null);
-        (now != &self.value).then(|| (MANUAL_GROUP_KEY.to_string(), self.value.clone()))
+        (now != value).then(|| (MANUAL_GROUP_KEY.to_string(), value.clone()))
     }
 }
 

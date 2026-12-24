@@ -67,7 +67,7 @@ pub use hardlink::HardlinkPrompt;
 pub(crate) use hardlink::hardlink_label;
 pub(in crate::shell) use kind_view::progress;
 pub(super) use library_rows::LibraryRows;
-pub(in crate::shell) use manual_group::GroupOffer;
+pub(in crate::shell) use manual_group::{GroupOffer, is_manual_key};
 pub use menu_branch::BranchSource;
 pub(crate) use menu_branch::MenuBranch;
 pub(super) use navigate::next_slot;

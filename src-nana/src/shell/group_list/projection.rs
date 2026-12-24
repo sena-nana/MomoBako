@@ -157,11 +157,12 @@ pub(in crate::shell) fn media_height(model: &ShellViewModel) -> Option<f32> {
 }
 
 /// 列出来的成员：组里有声音或画面时只列它们，同一作品里的歌词、封面和说明书不算一轨；都不能播放时全列。
+/// 手动合成的组本来就什么都能放，全列。
 pub(super) fn listed(members: &AssetGroupMembers) -> Vec<&AssetGroupMember> {
     let playable =
         |member: &&AssetGroupMember| ContinueKind::of(&member.extension) != ContinueKind::Book;
     let tracks = members.members.iter().filter(playable).collect::<Vec<_>>();
-    if tracks.is_empty() {
+    if tracks.is_empty() || crate::shell::files::is_manual_key(&members.group.key) {
         members.members.iter().collect()
     } else {
         tracks
