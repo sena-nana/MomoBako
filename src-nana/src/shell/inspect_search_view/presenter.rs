@@ -70,8 +70,8 @@ pub(crate) fn filter_options(model: &ShellViewModel) -> FilterOptions {
 }
 
 /// 这个资源库可能有的素材类型：启用插件声明的类型里，已经选中的、当前目录里有的，
-/// 或者认领的扩展名在筛选范围的统计里出现过的。选中的类型插件停用后仍列出，好单独点掉。
-fn kind_options(model: &ShellViewModel) -> Vec<KindOption> {
+/// 或者认领的扩展名在资源库里出现过的。选中的类型插件停用后仍列出，好单独点掉。
+pub(crate) fn kind_options(model: &ShellViewModel) -> Vec<KindOption> {
     let selected = &model.inspect.filters.asset_kinds;
     let extensions = present_extensions(model);
     let listed: HashSet<&str> = model
@@ -134,8 +134,15 @@ fn present_extensions(model: &ShellViewModel) -> HashSet<String> {
         .iter()
         .filter_map(|row| row.extension.as_deref())
         .map(|extension| extension.trim_start_matches('.').to_lowercase());
+    let library = inspect
+        .search_ui
+        .facets
+        .iter()
+        .filter_map(|asset| asset.path.rsplit_once('.'))
+        .map(|(_, extension)| extension.to_lowercase());
     counted
         .chain(listed)
+        .chain(library)
         .chain(inspect.results.iter().map(result_format))
         .collect()
 }

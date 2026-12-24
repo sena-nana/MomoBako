@@ -92,8 +92,9 @@ impl FinderView {
         let finder = &model.inspect.search_ui.finder;
         let mut pills = conditions::list(model);
         let folded = pills.len().saturating_sub(PILLS);
-        // 新加的在后面，留着它们。
-        pills.drain(..folded);
+        // 新加的在后面，留着它们；文件夹说的是在哪里找，一直露着。
+        let kept = usize::from(folded > 0 && pills[0].condition == Condition::Folder);
+        pills.drain(kept..kept + folded);
         let rows = if shown && !filter.open {
             suggest::list(model)
         } else {
@@ -171,6 +172,7 @@ pub(super) fn finder(signals: FinderSignals) -> AnyView {
     let popover = Popover::new()
         .trigger("搜索和筛选")
         .bare_trigger(true)
+        .toggle_on_activate(false)
         .alignment(PopoverAlignment::Start)
         .gap(tiers::space_px(SpacingStep::Xs))
         .padding(tiers::space_px(SpacingStep::Md))
@@ -181,11 +183,21 @@ pub(super) fn finder(signals: FinderSignals) -> AnyView {
         .trigger(field(signals))
         .children((panel(signals),))
         .key(KEY)
-        .on_cx(|_, toggled: &PopoverToggled, cx| {
-            if toggled.open {
-                cx.dispatch_program_all(message(FinderMessage::Open));
-                cx.dispatch_program_all(ShellMessage::Command(CommandMessage::FocusSearch));
+        .on_cx(move |_, _: &Activate, cx| {
+            // 面板开着时点框里的空处，浮层先自己收起；信号还没跟上，看得出点之前开着，照原样打开。
+            let reopen = if signals.shown.get_untracked() {
+                FinderMessage::Reopen {
+                    text: signals.text.signal().get_untracked(),
+                    more: signals.filter.open.get_untracked(),
+                }
             } else {
+                FinderMessage::Open
+            };
+            cx.dispatch_program_all(message(reopen));
+            cx.dispatch_program_all(ShellMessage::Command(CommandMessage::FocusSearch));
+        })
+        .on_cx(|_, toggled: &PopoverToggled, cx| {
+            if !toggled.open {
                 cx.dispatch_program_all(message(FinderMessage::Close));
             }
         })

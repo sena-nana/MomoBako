@@ -2,6 +2,7 @@
 
 use nana_ui::InputModifiers;
 
+use super::KEY;
 use crate::shell::view_harness::ShellHarness;
 use crate::shell::{ShellViewModel, WorkspacePanel, acceptance_gap_models};
 
@@ -83,6 +84,32 @@ fn dots_and_pills_work_inside_the_field() {
     harness.flush();
     drain(&mut harness);
     assert!(!harness.model.inspect.search_ui.finder.open);
+    harness.assert_same_as_fresh_mount();
+}
+
+/// 面板开着时点放大镜旁边的空处：面板还在，刚打的字也在。
+#[test]
+fn clicking_the_field_keeps_the_draft() {
+    let mut harness = ShellHarness::mount(scene("live-files-plain"));
+    let input = harness.input("全局搜索");
+    click(&mut harness, input);
+    harness.type_text("红");
+    drain(&mut harness);
+    harness.finish_motion();
+    let field = harness.keyed(KEY).expect("搜索框");
+    let bounds = harness.document().context().world().layout_box(field);
+    let bounds = bounds.expect("搜索框排好了");
+    let messages = harness.click_messages(bounds.x + 14.0, bounds.y + bounds.height / 2.0);
+    assert!(!messages.is_empty(), "点到了框");
+    for message in messages {
+        harness.apply(message);
+    }
+    harness.flush();
+    drain(&mut harness);
+    let finder = &harness.model.inspect.search_ui.finder;
+    assert!(finder.open);
+    assert_eq!(finder.text, "红");
+    assert_eq!(harness.value(input), "红");
     harness.assert_same_as_fresh_mount();
 }
 

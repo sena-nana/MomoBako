@@ -21,6 +21,8 @@ pub(crate) struct FinderState {
     /// 照原文找有几项，还没数出来时没有。
     pub count: Option<usize>,
     generation: u64,
+    /// 数量是按哪些条件数的，条件变了要重数。
+    counted_for: Option<SearchRequestDraft>,
 }
 
 /// 搜索框的动作。
@@ -31,6 +33,11 @@ pub enum FinderMessage {
     /// 打开并展开更多条件；已经展开时收起整个面板。
     OpenMore,
     Close,
+    /// 点框里的空处不算收起：连着刚打的字和更多条件照原样打开。
+    Reopen {
+        text: String,
+        more: bool,
+    },
     SetText(String),
     /// 在建议里上下走。
     Move(i32),
@@ -76,10 +83,22 @@ pub(in crate::shell) fn reduce(model: &mut ShellViewModel, message: FinderMessag
             } else {
                 model.inspect.search_ui.finder.open = true;
                 model.inspect.filter_bar_open = true;
+                // 建议让出地方，看不见的不能选。
+                model.inspect.search_ui.finder.highlighted = None;
                 model.commands.search_focus += 1;
             }
         }
         FinderMessage::Close => close(model),
+        FinderMessage::Reopen { text, more } => {
+            let finder = &mut model.inspect.search_ui.finder;
+            finder.open = true;
+            finder.set_text(text);
+            if more {
+                finder.highlighted = None;
+            }
+            model.inspect.filter_bar_open = more;
+            model.inspect.arm_text_count();
+        }
         FinderMessage::SetText(text) => {
             let finder = &mut model.inspect.search_ui.finder;
             finder.open = true;
@@ -90,6 +109,7 @@ pub(in crate::shell) fn reduce(model: &mut ShellViewModel, message: FinderMessag
             }
             model.inspect.arm_text_count();
         }
+        FinderMessage::Move(_) if model.inspect.filter_bar_open => {}
         FinderMessage::Move(step) => {
             let last = suggest::list(model).len().checked_sub(1);
             let finder = &mut model.inspect.search_ui.finder;
@@ -133,7 +153,13 @@ fn close(model: &mut ShellViewModel) {
 }
 
 fn submit(model: &mut ShellViewModel) {
-    let finder = &model.inspect.search_ui.finder;
+    let finder = &mut model.inspect.search_ui.finder;
+    // 展开更多条件时看不见建议：框里有字就先回到建议，再按一次才选。
+    if model.inspect.filter_bar_open && !finder.text.trim().is_empty() {
+        model.inspect.filter_bar_open = false;
+        finder.highlighted = Some(0);
+        return;
+    }
     if let Some(index) = finder.highlighted {
         return pick(model, index);
     }
@@ -164,7 +190,9 @@ fn pick(model: &mut ShellViewModel, index: usize) {
         // 没有别的条件时就是去那个文件夹，有条件时在那个文件夹里找。
         Pick::Folder(path) if alone => model.apply_open_folder(path),
         Pick::Folder(path) => {
-            model.inspect.search_ui.filter.scope.path = path;
+            // 选了文件夹就只在那里找，不再是全部资源库。
+            model.inspect.search_ui.everywhere = false;
+            model.inspect.search_ui.filter.narrow(path);
             rerun(model);
         }
         Pick::Text | Pick::Everywhere => {
@@ -197,7 +225,26 @@ fn join_words(before: &str, typed: &str) -> String {
 }
 
 impl InspectState {
-    /// 停下打字的延时到了：按现有条件加上正在打的字问一次数量。
+    /// 框里有字时条件或范围变了：数好的和正在数的都不算了，重新等着数。
+    fn recount_typed(&mut self, active_repo: Option<&str>) {
+        if self.search_ui.finder.text.trim().is_empty() {
+            self.search_ui.finder.counted_for = None;
+            return;
+        }
+        let request = self.local_request(active_repo);
+        let finder = &mut self.search_ui.finder;
+        if finder.counted_for.as_ref() == Some(&request) {
+            return;
+        }
+        if finder.counted_for.replace(request).is_some() {
+            finder.count = None;
+            finder.generation = finder.generation.wrapping_add(1);
+            self.arm_text_count();
+        }
+    }
+
+    /// 停下打字的延时到了：按现有条件加上正在打的字问一次数量。照原文找是在当前资源库里找，
+    /// 眼前正看着全部资源库的结果时也这样数。
     pub(in crate::shell::inspect) fn count_typed(&mut self, active_repo: Option<&str>) {
         let finder = &self.search_ui.finder;
         if finder.text.trim().is_empty() || active_repo.is_none() {
@@ -206,7 +253,7 @@ impl InspectState {
         let generation = finder.generation;
         let request = SearchRequestDraft {
             query: join_words(&self.query, &finder.text),
-            ..self.search_request(active_repo)
+            ..self.local_request(active_repo)
         };
         self.effects.push(InspectEffect::CountText {
             generation,
@@ -218,12 +265,18 @@ impl InspectState {
 /// 归约结束：离开按条件看的结果去了别处，条件就不留了；打开一条命中不算离开。
 pub(super) fn settle(model: &mut ShellViewModel) {
     let viewing = conditions_on_screen(model);
+    let on_files = model.workspace.panel == super::super::super::workspace::WorkspacePanel::Files;
     let search = &mut model.inspect.search_ui;
     let was = std::mem::replace(&mut search.viewing, viewing);
     let for_hit = std::mem::take(&mut search.opened_hit);
-    if was && !viewing && !for_hit {
+    // 正看着一条命中，或者正在换到它那个资源库。
+    search.at_hit = !viewing && (search.at_hit || for_hit);
+    let left_hit = search.at_hit && !on_files;
+    if (was && !viewing && !for_hit) || left_hit {
         model.inspect.forget_conditions();
     }
+    let repo_id = model.workspace.active_repo_id.clone();
+    model.inspect.recount_typed(repo_id.as_deref());
 }
 
 /// 眼前是按条件找出来的结果。

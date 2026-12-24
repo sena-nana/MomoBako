@@ -138,6 +138,19 @@ impl FacetState {
         }
     }
 
+    /// 只改条件算在哪个文件夹上，眼前的文件夹不变。
+    pub(super) fn narrow(&mut self, path: String) {
+        let repo_id = self.scope.repo_id.clone();
+        self.enter(FilterScope { repo_id, path });
+    }
+
+    /// 条件不留了，范围也回到眼前的文件夹。
+    pub(super) fn follow_seen(&mut self) {
+        if self.scope != self.seen {
+            self.enter(self.seen.clone());
+        }
+    }
+
     /// 换了范围：上一个文件夹的统计作废。
     fn enter(&mut self, scope: FilterScope) {
         self.scope = scope;
@@ -210,9 +223,14 @@ fn follow_folder(model: &mut ShellViewModel) {
     let for_hit = state.hit_folder.take().as_deref() == Some(current.path.as_str());
     state.seen = current.clone();
     if same_repo && for_hit {
+        // 结果里打开的素材在别的文件夹里，条件和它的范围都不动。
         return;
     }
     state.enter(current);
+    // 命中在别的资源库里，正在换过去：条件留着。
+    if model.inspect.search_ui.after_switch.is_some() {
+        return;
+    }
     // 眼前就是按条件找的结果时按新范围重看，取值是上一个文件夹里的，不留；已经离开结果时条件全都不留。
     if super::finder::conditions_on_screen(model) {
         model.inspect.filters.facets.clear();

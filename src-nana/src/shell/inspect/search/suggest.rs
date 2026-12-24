@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use super::super::super::inspect_search_view::kind_options;
 use super::super::super::sidebar::SidebarFolder;
 use super::super::super::{ShellViewModel, kind_view};
 use super::conditions;
@@ -133,6 +134,7 @@ pub(crate) fn list(model: &ShellViewModel) -> Vec<Suggestion> {
         let pick = Pick::Folder(folder.path.clone());
         Suggestion::new(pick, &folder.label, typed, uses.filter(|_| counted))
     }));
+    let offered = kind_options(model);
     found.extend(
         inspect
             .search_ui
@@ -145,6 +147,7 @@ pub(crate) fn list(model: &ShellViewModel) -> Vec<Suggestion> {
                 (kind.id.clone(), label)
             })
             .filter(|(_, label)| locate(label, typed).is_some())
+            .filter(|(id, _)| offered.iter().any(|kind| kind.id == *id))
             .take(KINDS)
             .map(|(kind, label)| Suggestion::new(Pick::Kind(kind), &label, typed, None)),
     );
@@ -161,7 +164,7 @@ pub(crate) fn list(model: &ShellViewModel) -> Vec<Suggestion> {
         |name| format!("{name}里，名字和信息里有「"),
     );
     found.push(quoted(Pick::Text, place, finder.count));
-    if counted && model.workspace.repositories.len() > 1 {
+    if (counted || inspect.search_ui.everywhere) && model.workspace.repositories.len() > 1 {
         found.push(quoted(Pick::Everywhere, "在全部资源库里找「".into(), None));
     }
     found

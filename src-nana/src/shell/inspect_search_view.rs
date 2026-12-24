@@ -41,7 +41,7 @@ pub(crate) use filter_state::{FilterBarSignals, FilterBarView};
 use hit_view::result_row;
 use panel_state::{HitRow, SearchHead, SearchStatus};
 pub(crate) use panel_state::{SearchPanelSignals, SearchPanelView};
-pub(crate) use presenter::{SwatchColor, swatch_color};
+pub(crate) use presenter::{SwatchColor, kind_options, swatch_color};
 
 /// 常驻搜索面板（`--radius-2xl`）：只读 `signals`，高度随内容，内容更高时
 /// 随页面主体一起滚动。

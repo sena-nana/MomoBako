@@ -158,7 +158,7 @@ pub(crate) fn rating_label(rating: f64) -> String {
 pub(super) fn remove(inspect: &mut InspectState, condition: &Condition) {
     let filters = &mut inspect.filters;
     match condition {
-        Condition::Folder => inspect.search_ui.filter.scope.path.clear(),
+        Condition::Folder => inspect.search_ui.filter.narrow(String::new()),
         Condition::Text => inspect.query.clear(),
         Condition::Kind(value) => toggle_filter(filters, FilterList::Kinds, value),
         Condition::Tag(value) => toggle_filter(filters, FilterList::Tags, value),

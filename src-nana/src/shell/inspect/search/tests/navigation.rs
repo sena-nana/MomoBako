@@ -186,12 +186,13 @@ fn opening_a_search_file_shows_the_preview_before_the_detail() {
 /// 命中在别的仓库时先换仓库，换仓库走完（启动页三步）以后才读
 /// 命中所在的目录（带目录树，任务弹层是「读取文件树」），读到了选中命中并读详情。搜索在换仓库时清空。
 #[test]
-fn opening_a_hit_in_another_repository_switches_first_and_resets_search() {
+fn opening_a_hit_in_another_repository_switches_first_and_keeps_the_search() {
     let mut model = shell();
     model.workspace.repositories.push(repository("other", true));
     model.workspace.panel = WorkspacePanel::Search;
     model.inspect.filter_bar_open = true;
     model.inspect.query = "封面".into();
+    model.inspect.search_ui.everywhere = true;
     model.inspect.results = vec![row("other", "asset-9", "pics/cover.png")];
     send(
         &mut model,
@@ -201,7 +202,7 @@ fn opening_a_hit_in_another_repository_switches_first_and_resets_search() {
         },
     );
     assert_eq!(model.workspace.active_repo_id.as_deref(), Some("other"));
-    assert!(model.inspect.query.is_empty(), "切换资源库清空查询");
+    assert_eq!(model.inspect.query, "封面", "返回还能接着看");
     assert!(!model.inspect.filter_bar_open, "切换资源库收起更多条件");
     assert_eq!(
         model.workspace.startup.status,
@@ -269,6 +270,8 @@ fn opening_a_hit_in_another_repository_switches_first_and_resets_search() {
         "目录到达后选中命中"
     );
     assert!(previewing(&model), "换完仓库、目录到达后立刻打开预览");
+    assert_eq!(model.inspect.query, "封面", "看着命中时条件还在");
+    assert!(model.inspect.search_ui.everywhere);
     assert!(matches!(
         model.inspect.effects.last(),
         Some(InspectEffect::LoadAsset { repo_id, asset_id }) if repo_id == "other" && asset_id == "asset-9"

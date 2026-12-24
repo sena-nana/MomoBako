@@ -7,6 +7,7 @@ use nana_ui::runtime::view::{Signal, Store, signal, store};
 
 use super::super::ShellViewModel;
 use super::super::hot::ModelField;
+use super::super::inspect::search::conditions;
 use super::super::inspect::search::finder::FinderState;
 use super::super::inspect::{AdvancedField, MetadataInput, SortDirection};
 use super::super::inspect_shortcuts::SearchShortcut;
@@ -106,7 +107,7 @@ impl FilterBarView {
                         .iter()
                         .map(|facet| facet.values.len())
                         .sum::<usize>(),
-                clear_disabled: !filters.has_active_filters() && inspect.query.trim().is_empty(),
+                clear_disabled: conditions::list(model).is_empty(),
             },
             options,
             selected: FilterSelection {

@@ -304,6 +304,8 @@ pub struct SearchUi {
     viewing: bool,
     /// 刚打开一条命中：离开结果时条件留着。
     opened_hit: bool,
+    /// 眼前是从结果里打开的一条命中，条件还留着；去了别的页面就不留。
+    at_hit: bool,
     /// 结果列表在第一批之外多显示了几批。
     extra_batches: usize,
     /// 摘要所属的仓库。和活动仓库不同时不参与候选。
@@ -514,13 +516,17 @@ impl InspectState {
 
     /// 现在的查询和条件拼成的请求。
     pub(crate) fn search_request(&self, active_repo: Option<&str>) -> SearchRequestDraft {
-        let scope = if self.search_ui.everywhere {
-            FilterScope::default()
-        } else {
-            FilterScope {
-                repo_id: active_repo.map(str::to_string),
-                path: self.search_ui.filter.scope.path.clone(),
-            }
+        if self.search_ui.everywhere {
+            return build_search_request(&self.query, &self.filters, &FilterScope::default());
+        }
+        self.local_request(active_repo)
+    }
+
+    /// 同样的查询和条件，只在当前资源库的范围里找。
+    fn local_request(&self, active_repo: Option<&str>) -> SearchRequestDraft {
+        let scope = FilterScope {
+            repo_id: active_repo.map(str::to_string),
+            path: self.search_ui.filter.scope.path.clone(),
         };
         build_search_request(&self.query, &self.filters, &scope)
     }
@@ -601,11 +607,17 @@ impl InspectState {
         self.searching = false;
         self.searched = false;
         self.search_error.clear();
+        self.search_ui.filter.follow_seen();
+        self.search_ui.at_hit = false;
     }
 
     /// 切换资源库时清空查询、结果和条件，收起搜索框的面板。
+    ///
+    /// 为了打开别的资源库里的一条命中而切换时，查询、条件和命中列表都留着，返回还能接着看。
     pub(crate) fn reset_search(&mut self) {
-        self.forget_conditions();
+        if self.search_ui.after_switch.is_none() {
+            self.forget_conditions();
+        }
         self.filter_bar_open = false;
         self.search_ui.finder = finder::FinderState::default();
         self.search_ui.reveal_hit = None;

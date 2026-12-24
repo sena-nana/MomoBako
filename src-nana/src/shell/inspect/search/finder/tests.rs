@@ -151,7 +151,7 @@ fn picking_a_folder_opens_it_or_narrows_the_search() {
     assert!(viewing(&model), "还有红色");
 }
 
-/// 去了别的页面或文件夹，条件不留；在结果里打开素材再回来，条件还在。
+/// 去了别的页面或文件夹，条件不留；收起侧栏这些不算离开。
 #[test]
 fn leaving_the_results_drops_the_conditions() {
     let red = |model: &mut ShellViewModel| {
@@ -199,4 +199,128 @@ fn more_conditions_open_close_and_step_aside() {
     assert!(model.inspect.filter_bar_open);
     send(&mut model, FinderMessage::OpenMore);
     assert!(!model.inspect.filter_bar_open && !model.inspect.search_ui.finder.open);
+}
+
+/// 去掉文件夹条件只管这一次：条件清空以后，再找又是在眼前的文件夹里找。
+#[test]
+fn the_scope_returns_with_the_folder() {
+    let mut model = model();
+    model.files.current_path = "assets".into();
+    model.reduce(ShellMessage::ToggleSidebar);
+    let red = |model: &mut ShellViewModel| {
+        typed(model, "红色");
+        send(model, FinderMessage::Submit);
+    };
+    red(&mut model);
+    assert_eq!(model.inspect.search_ui.filter.scope.path, "assets");
+    send(&mut model, FinderMessage::Remove(Condition::Folder));
+    assert_eq!(model.inspect.search_ui.filter.scope.path, "");
+    send(&mut model, FinderMessage::RemoveLast);
+    assert!(conditions::list(&model).is_empty());
+    red(&mut model);
+    assert_eq!(model.inspect.search_ui.filter.scope.path, "assets");
+}
+
+/// 展开更多条件时看不见建议：方向键不动，回车先回到建议。
+#[test]
+fn hidden_suggestions_cannot_be_picked() {
+    let mut model = model();
+    send(&mut model, FinderMessage::OpenMore);
+    send(&mut model, FinderMessage::Move(1));
+    assert_eq!(model.inspect.search_ui.finder.highlighted, None);
+    send(&mut model, FinderMessage::Submit);
+    assert!(conditions::list(&model).is_empty());
+
+    typed(&mut model, "红色");
+    send(&mut model, FinderMessage::OpenMore);
+    send(&mut model, FinderMessage::Submit);
+    assert!(conditions::list(&model).is_empty() && !model.inspect.filter_bar_open);
+    assert_eq!(model.inspect.search_ui.finder.text, "红色");
+    send(&mut model, FinderMessage::Submit);
+    assert_eq!(model.inspect.filters.colors, ["红色"]);
+}
+
+/// 打着字再点颜色：先前数的不算了，按新的条件重数。
+#[test]
+fn a_new_condition_counts_again() {
+    let mut model = model();
+    let count = |model: &mut ShellViewModel| {
+        for _ in 0..40 {
+            let step = crate::frame_clock::FrameStep::millis(16);
+            crate::shell::poll_timers(model, step);
+        }
+        model
+            .inspect
+            .take_effects()
+            .into_iter()
+            .find_map(|effect| match effect {
+                InspectEffect::CountText {
+                    generation,
+                    request,
+                } => Some((generation, request)),
+                _ => None,
+            })
+            .expect("问数量")
+    };
+    // 正看着全部资源库的结果时也按当前资源库数。
+    model.inspect.query = "图".into();
+    model.inspect.search_ui.everywhere = true;
+    typed(&mut model, "人");
+    let (first, request) = count(&mut model);
+    assert!(request.repo_id.is_some());
+    let answer = |generation| FinderMessage::TextCounted {
+        generation,
+        result: Ok(31),
+    };
+    send(&mut model, answer(first));
+    assert_eq!(model.inspect.search_ui.finder.count, Some(31));
+    model.reduce(ShellMessage::Inspect(InspectMessage::ToggleFilter {
+        key: FilterList::Colors,
+        value: "红色".into(),
+    }));
+    assert_eq!(model.inspect.search_ui.finder.count, None);
+    send(&mut model, answer(first));
+    assert_eq!(model.inspect.search_ui.finder.count, None, "晚到的不算");
+    let (_, request) = count(&mut model);
+    assert!(format!("{request:?}").contains("红色"));
+}
+
+/// 在全部资源库里找时选文件夹，就只在那个文件夹里找。
+#[test]
+fn a_folder_ends_searching_everywhere() {
+    let mut model = model();
+    model.inspect.query = "图".into();
+    model.inspect.search_ui.everywhere = true;
+    let folder = model.sidebar.folders[0].clone();
+    typed(&mut model, &folder.label);
+    let rows = suggest::list(&model);
+    let index = rows
+        .iter()
+        .position(|row| row.pick == Pick::Folder(folder.path.clone()))
+        .expect("文件夹建议");
+    send(&mut model, FinderMessage::Pick(index));
+    assert!(!model.inspect.search_ui.everywhere && viewing(&model));
+    assert_eq!(conditions::list(&model)[0].condition, Condition::Folder);
+}
+
+/// 从结果打开一条以后条件留着；再去别的页面就不留。
+#[test]
+fn conditions_stay_with_an_opened_hit_only() {
+    let mut model = model();
+    model.inspect.query = "图".into();
+    model.inspect.search_ui.everywhere = true;
+    model.workspace.panel = WorkspacePanel::Search;
+    model.reduce(ShellMessage::ToggleSidebar);
+    let row = super::super::SearchRow {
+        repo_id: model.workspace.active_repo_id.clone().expect("资源库"),
+        asset_id: "asset".into(),
+        path: "assets/图.png".into(),
+        ..Default::default()
+    };
+    super::super::open_hit(&mut model, row);
+    model.reduce(ShellMessage::ToggleSidebar);
+    assert_eq!(model.workspace.panel, WorkspacePanel::Files);
+    assert_eq!(model.inspect.query, "图");
+    model.reduce(ShellMessage::SetWorkspacePanel(WorkspacePanel::Logs));
+    assert!(conditions::list(&model).is_empty());
 }
