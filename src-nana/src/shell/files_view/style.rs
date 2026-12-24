@@ -162,6 +162,17 @@ pub(crate) fn meta_row(first: bool) -> Stack {
     }
 }
 
+/// 右列里一块的标题：14px 粗体。
+pub(crate) fn section_title(label: &str) -> Text {
+    text(
+        label,
+        14.0,
+        TextWeight::Bold,
+        SemanticColorRole::Text,
+        14.0 * LINE_BODY,
+    )
+}
+
 /// 上边一条 `--border-soft` 发丝线，并留出一档上内边距。
 pub(crate) fn top_rule(stack: Stack, padding_top: SpacingStep) -> Stack {
     let mut style = stack.node_style();

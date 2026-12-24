@@ -7,7 +7,7 @@ use crate::backend::services::repository::{
     FileBrowserRequest, FileCreateRequest, FileRenameRequest, ThumbnailRequest,
 };
 use crate::dispatch::task_guard::{settle, spawn, spawn_service};
-use crate::shell::{AsmrMessage, EnsuredThumbnail, FilesMessage, ShellMessage};
+use crate::shell::{CompletionMessage, EnsuredThumbnail, FilesMessage, ShellMessage};
 
 use super::{files_message, snapshot_message};
 
@@ -163,7 +163,7 @@ fn cover_saved(
     path: String,
     result: Result<EnsuredThumbnail, String>,
 ) -> ShellMessage {
-    ShellMessage::Asmr(AsmrMessage::CoverSaved {
+    ShellMessage::Completion(CompletionMessage::CoverSaved {
         repo_id,
         path,
         result,

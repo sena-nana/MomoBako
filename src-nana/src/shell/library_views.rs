@@ -569,6 +569,7 @@ fn apply_kind(model: &mut ShellViewModel) {
 
 /// 资源库的内容变过：在后台重新统计，正在看的视图也重读，画面留到新内容回来。
 pub(super) fn refresh(model: &mut ShellViewModel) {
+    model.group_list.mark_stale();
     let shown = model.files.category_rows.len();
     let views = &mut model.library_views;
     if views.place.is_none() {

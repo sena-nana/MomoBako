@@ -82,6 +82,7 @@ pub(super) fn field_label(key: &str) -> &str {
         "seasonTitle" => "季标题",
         "episodeNumber" => "集数",
         "episodeTitle" => "分集标题",
+        "episodeCount" => "总集数",
         "airDate" => "放送日期",
         "year" => "年份",
         "resolution" => "分辨率",

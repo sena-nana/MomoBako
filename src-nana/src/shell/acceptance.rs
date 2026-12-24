@@ -63,6 +63,7 @@ mod base_scene;
 pub(super) mod continue_scenes;
 mod facet_scenes;
 mod files_scenes;
+mod group_scenes;
 pub(super) mod library_scenes;
 mod lookup_scenes;
 mod player_scenes;
@@ -82,6 +83,7 @@ pub fn gap_models() -> Vec<(&'static str, ShellViewModel)> {
     scenes.extend(library_scenes::models());
     scenes.extend(lookup_scenes::models());
     scenes.extend(player_scenes::models());
+    scenes.extend(group_scenes::models());
     scenes.extend(admin_scenes::models());
     scenes.extend(search_scenes::models());
     scenes.extend(facet_scenes::models());

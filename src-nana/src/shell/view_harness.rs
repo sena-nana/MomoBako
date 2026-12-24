@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use nana_ui::runtime::view::{ReactiveStats, reactive_stats};
 use nana_ui::runtime::{
-    AccessibilityNode, AccessibilityRole, DocumentId, LayoutViewport, MenuSurfaceVisual,
-    RuntimeDocument, ScrollView, StableNodeId, UiWorld,
+    AccessibilityNode, AccessibilityRole, DocumentId, Entity, LayoutViewport, MenuSurfaceVisual,
+    RuntimeDocument, ScrollOffset, ScrollView, StableNodeId, UiWorld,
 };
 use nana_ui::{ApplicationWindow, CompositionInput, HeadlessInput, NanaTextShaper};
 
@@ -280,6 +280,33 @@ impl ShellHarness {
                     .assembly_path(*id)
                     .is_some_and(|path| path.rsplit('/').next() == Some(key))
             })
+    }
+
+    /// 把键以 `prefix` 开头的滚动区滚回顶上。
+    pub fn scroll_to_top(&mut self, prefix: &str) {
+        let document = self.document();
+        let order = document
+            .context()
+            .world()
+            .document_order(document.document());
+        let context = self.window.document.context_mut();
+        let scroll = order
+            .into_iter()
+            .find(|id| {
+                context.assembly_path(*id).is_some_and(|path| {
+                    path.rsplit('/')
+                        .next()
+                        .is_some_and(|key| key.starts_with(prefix))
+                })
+            })
+            .unwrap_or_else(|| panic!("没有滚动区 {prefix}"));
+        context
+            .scroll_to(
+                Entity::<ScrollView>::from_stable_id(scroll),
+                ScrollOffset::default(),
+            )
+            .expect("滚回顶上");
+        self.flush();
     }
 
     /// 键路径里带 `key` 的第一个输入框（按无障碍树的顺序），找某一块里的输入框用。

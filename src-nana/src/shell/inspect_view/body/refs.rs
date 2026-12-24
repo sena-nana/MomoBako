@@ -106,6 +106,7 @@ pub(super) fn media_ref(model: &ShellViewModel) -> ContentRef<'_> {
             media_time(model),
         ),
         pending: model.inspect.lyrics_pending,
+        strip: crate::shell::group_list::media_height(model),
         accent: crate::appearance::theme_mode(&model.settings.theme, None),
     }
 }

@@ -17,6 +17,7 @@ use crate::backend::services::repository::{
 
 mod clip;
 mod files;
+pub(crate) use files::GroupTrack;
 mod support;
 #[cfg(test)]
 pub(crate) use clip::fulfill_loads;
@@ -25,16 +26,16 @@ mod stream;
 mod wav_player;
 pub(crate) use stream::{MediaSource, open as open_stream};
 pub use stream::{StreamHandle, StreamParts};
+pub(crate) use support::format_time;
 pub(crate) use support::{
     AUDIO_CAPABILITY, AUDIO_SEQUENCE_TYPE, builtin_audio_formats, capability_id, resolution_notice,
     resolve_player,
 };
 use support::{
     NextStep, PlayerMatch, StoredSession, cycle_mode, default_settings, find_player_for_extension,
-    format_time, mode_label, next_ready_id, preferences_json, previous_ready_id,
-    queue_item_from_playlist, read_preferences_file, read_sessions_file, read_settings_file,
-    ready_ids, sessions_json, settings_json, shuffle_order, system_media_session_available,
-    write_json,
+    mode_label, next_ready_id, preferences_json, previous_ready_id, queue_item_from_playlist,
+    read_preferences_file, read_sessions_file, read_settings_file, ready_ids, sessions_json,
+    settings_json, shuffle_order, system_media_session_available, write_json,
 };
 pub use support::{preferences_path, sessions_path, settings_path};
 pub use wav_player::PreviewPcm;
@@ -261,6 +262,8 @@ pub struct PlayerState {
     loaded_item: Option<String>,
     /// 恢复会话时要接着放的条目和位置。这一项装好、又能跳转时跳过去，换了条目就作废。
     resume: Option<(String, u64)>,
+    /// 从上次停下的位置接着放的条目和那个位置，播放条照它写一句。自己跳到别处或换了条目就作废。
+    resumed: Option<(String, u64)>,
     /// 还没有结果的文件变更（`yield_files.rs`）。
     changes: Vec<yield_files::Change>,
     /// 因为文件正在变更而推迟的装载，记它的代次。换了条目、停止以后代次对不上，就不再补装。
@@ -312,6 +315,7 @@ impl Default for PlayerState {
             cursor_item: None,
             loaded_item: None,
             resume: None,
+            resumed: None,
             changes: Vec::new(),
             held_load: None,
             retry_item: None,

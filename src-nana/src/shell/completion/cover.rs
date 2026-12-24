@@ -1,9 +1,9 @@
-//! ASMR 作品信息的「保存封面」，以及候选卡片上的「封面」。
+//! 「保存封面」和候选卡片上的「用作封面」。
 //!
 //! 元数据或候选字段里有 http(s) 的 `coverUrl`（没有时用 `cover`）
 //! 才出现按钮。点了用 `thumbnails:ensure` 的 `save + sourceUrl` 把这张图存成自定义缩略图。
 //! 不是 http(s)、回收站、没有素材，或地址不是当前文件和它的候选上的那一个，都不下载，也不编造封面。
-//! 同一时间只保存一张；进行中作品信息的按钮写「保存中」，候选上的「封面」停用。
+//! 同一时间只保存一张；进行中「保存封面」写「保存中」，候选上的「用作封面」停用。
 
 use std::collections::BTreeMap;
 
@@ -11,7 +11,6 @@ use serde_json::Value;
 
 use super::super::ShellViewModel;
 use super::super::files::EnsuredThumbnail;
-use super::super::inspect_library::CoverButton;
 
 /// 正在保存的那一张。结果按仓库和路径认，换了仓库不写回列表。
 #[derive(Clone, Debug, Default)]
@@ -31,23 +30,9 @@ pub(super) fn remote_cover(metadata: &BTreeMap<String, Value>) -> Option<String>
     http_text(metadata.get("coverUrl")).or_else(|| http_text(metadata.get("cover")))
 }
 
-/// 作品信息上要画的按钮。没有地址时整枚不出现。
-pub(super) fn attach(
-    sections: &mut [super::super::inspect_library::LibrarySection],
-    model: &ShellViewModel,
-) {
-    let Some(works) = sections
-        .iter_mut()
-        .find(|section| section.key == "inspect-asmr-works")
-    else {
-        return;
-    };
-    works.cover = offer(model);
-}
-
-/// 点了「保存封面」或候选上的「封面」。地址必须是当前文件或它的候选上的 http(s)。
+/// 点了「保存封面」或候选上的「用作封面」。地址必须是当前文件或它的候选上的 http(s)。
 pub(super) fn begin(model: &mut ShellViewModel, url: String) {
-    if model.asmr.cover.pending.is_some() {
+    if model.completion.cover.pending.is_some() {
         eprintln!("Nana 保存封面还在进行，不重复提交");
         return;
     }
@@ -72,7 +57,7 @@ pub(super) fn begin(model: &mut ShellViewModel, url: String) {
         eprintln!("Nana 保存封面的地址不是这个文件或候选上的 http(s) 封面：{url}");
         return;
     }
-    model.asmr.cover.pending = Some(PendingCover {
+    model.completion.cover.pending = Some(PendingCover {
         repo_id: repo_id.clone(),
         path: path.clone(),
         source_url: url.clone(),
@@ -89,7 +74,7 @@ pub(super) fn finish(
     result: Result<EnsuredThumbnail, String>,
 ) {
     let matches = model
-        .asmr
+        .completion
         .cover
         .pending
         .as_ref()
@@ -98,7 +83,7 @@ pub(super) fn finish(
         eprintln!("Nana 丢掉不属于这次保存封面的结果：{repo_id} {path}");
         return;
     }
-    model.asmr.cover.pending = None;
+    model.completion.cover.pending = None;
     if model.workspace.active_repo_id.as_deref() != Some(repo_id.as_str()) {
         eprintln!("Nana 保存封面时已经换了仓库，不写回：{repo_id} {path}");
         return;
@@ -109,32 +94,26 @@ pub(super) fn finish(
     }
 }
 
-/// 正在保存封面。候选上的「封面」在这期间停用。
+/// 正在保存封面。候选上的「用作封面」在这期间停用。
 pub(super) fn busy(model: &ShellViewModel) -> bool {
-    model.asmr.cover.pending.is_some()
+    model.completion.cover.pending.is_some()
 }
 
-fn offer(model: &ShellViewModel) -> Option<CoverButton> {
-    // 封面地址跟作品信息同一条叠层，不跟还没保存的草稿。
-    let url = remote_cover(&super::super::inspect_metadata_view::current_card_metadata(
-        model,
-    ))?;
-    let current = model.inspect.target_path.as_deref();
-    let saving_this = model
-        .asmr
-        .cover
-        .pending
-        .as_ref()
-        .is_some_and(|item| Some(item.path.as_str()) == current);
+/// 文件自己的元数据里有 http(s) 封面地址时的「保存封面」。
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct CoverButton {
+    pub url: String,
+    pub busy: bool,
+}
+
+/// 要画的按钮。地址跟补全候选同一份元数据，不跟还没保存的草稿；没有地址时整枚不出现。
+pub(super) fn offer(
+    model: &ShellViewModel,
+    metadata: &BTreeMap<String, Value>,
+) -> Option<CoverButton> {
     Some(CoverButton {
-        url,
-        label: if saving_this {
-            "保存中"
-        } else {
-            "保存封面"
-        }
-        .to_string(),
-        disabled: busy(model) || !editable_for_button(model),
+        url: remote_cover(metadata)?,
+        busy: busy(model),
     })
 }
 
@@ -143,10 +122,8 @@ pub(super) fn editable_for_button(model: &ShellViewModel) -> bool {
     if model.inspect.current_asset_id().is_none() {
         return false;
     }
-    match super::current_row(model) {
-        Some(row) => row.kind == "file",
-        None => model.inspect.target_path.is_some(),
-    }
+    model.inspect.open_path().is_some()
+        && super::listed_row(model).is_none_or(|row| row.kind == "file")
 }
 
 /// 地址必须是当前文件自己的封面，或它列出的某条候选的封面。别的网址不下载。
@@ -154,14 +131,14 @@ fn allowed(model: &ShellViewModel, url: &str) -> bool {
     if !is_http(url) {
         return false;
     }
-    let card = super::super::inspect_metadata_view::current_card_metadata(model);
-    if remote_cover(&card).as_deref() == Some(url) {
-        return true;
-    }
-    // 候选上的封面跟候选卡片同一份叠层，不跟还没保存的草稿。
-    super::candidates::cover_urls(&card)
-        .iter()
-        .any(|item| item == url)
+    let metadata = super::metadata(model);
+    remote_cover(&metadata).as_deref() == Some(url)
+        || super::candidate::listed(&metadata, &model.admin.plugins)
+            .iter()
+            .any(|candidate| {
+                let (patch, _) = candidate.patch(&model.admin.plugins);
+                remote_cover(&patch).as_deref() == Some(url)
+            })
 }
 
 fn http_text(value: Option<&Value>) -> Option<String> {

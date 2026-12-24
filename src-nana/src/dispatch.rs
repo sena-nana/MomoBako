@@ -15,7 +15,9 @@ use crate::shell::ShellMessage;
 pub(crate) mod admin;
 pub(crate) mod download;
 pub(crate) mod files;
+pub(crate) mod group_list;
 pub(crate) mod inspect;
+mod legacy_asmr_playlist;
 pub(crate) mod library;
 pub(crate) mod library_views;
 pub(crate) mod lookup;
@@ -43,6 +45,7 @@ pub(crate) fn after_reduce(
     inspect::effects(app, context);
     library::effects(app, context);
     library_views::effects(app, context);
+    group_list::effects(app, context);
     progress::effects(app, context);
     lookup::effects(app, context);
 }

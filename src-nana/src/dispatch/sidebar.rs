@@ -451,6 +451,7 @@ fn dispatch_playlists(
         |services| {
             let interaction = services.repository_interaction.clone();
             move || {
+                super::legacy_asmr_playlist::migrate(&interaction, &repo_id);
                 let result = interaction.list_playlists(repo_id.clone());
                 sidebar_message(SidebarMessage::SidebarPlaylistsLoaded { repo_id, result })
             }

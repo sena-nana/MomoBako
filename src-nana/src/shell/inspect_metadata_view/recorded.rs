@@ -1,7 +1,9 @@
 //! 元数据面板的「记录信息」：创建时间、修改时间、尺寸、大小、多归属位置和来源链接这几行，以及
 //! 它们读的那份元数据（详情卡、列表行或播放集条目）。
 
+use super::super::plugin_ui::{PluginBlock, plugin_blocks_for};
 use super::*;
+use crate::backend::services::repository::FileBrowserEntry;
 
 /// 多归属位置：去掉和当前路径相同的位置，用「，」连起来。
 /// 读列表行上保存的那一份。继续加载会换掉上一页目录快照，智能文件夹结果也不在那一页里。
@@ -76,9 +78,9 @@ pub(super) fn recorded_metadata(
     )
 }
 
-/// 详情卡作品信息、自定义行和只读行共用的元数据。封面按钮也读这一份。
+/// 详情卡自定义行和只读行共用的元数据，补全也读这一份。
 ///
-/// 预览页：当前列表优先，没有再看播放集条目，不叠素材详情，也不读编辑草稿。
+/// 预览页：当前列表优先，没有再看播放集条目，都没有才用素材详情；不读编辑草稿。
 /// 详情卡：素材 id 对得上时详情盖到列表上，同键以详情为准；
 /// 对不上或还没读回时只用列表。没有的键不补。
 pub(super) fn card_entry_metadata(
@@ -90,7 +92,16 @@ pub(super) fn card_entry_metadata(
             return row.metadata.clone();
         }
         let path = model.inspect.target_path.as_deref().unwrap_or("");
-        return playlist_entry_metadata(model, path);
+        let listed = playlist_entry_metadata(model, path);
+        if !listed.is_empty() {
+            return listed;
+        }
+        // 从同组列表打开的成员可能不在当前目录里，这时只有素材详情有它的元数据。
+        return model
+            .files
+            .detail_metadata(model.inspect.current_asset_id())
+            .cloned()
+            .unwrap_or_default();
     }
     let Some(row) = row else {
         return BTreeMap::new();
@@ -104,7 +115,49 @@ pub(super) fn card_entry_metadata(
     metadata
 }
 
-/// 作品信息上的封面按钮要读的那一份元数据，和 [`card_entry_metadata`] 同一条。
+/// 预览页右列的插件信息块。素材不在当前列表里时，按读回的详情凑出模板要读的那一行。
+pub(in crate::shell) fn viewed_blocks(model: &ShellViewModel) -> Vec<PluginBlock> {
+    if !super::super::files_view::previewing(model) {
+        return Vec::new();
+    }
+    if let Some(row) = target_row(model) {
+        return plugin_blocks_for(model, row);
+    }
+    let inspect = &model.inspect;
+    let Some((path, asset_id)) = inspect.open_path().zip(inspect.current_asset_id()) else {
+        return Vec::new();
+    };
+    let entry = FileBrowserEntry {
+        path: path.to_string(),
+        name: path.rsplit('/').next().unwrap_or(path).to_string(),
+        kind: "file".into(),
+        extension: Some(inspect.facts.extension.clone()),
+        size_bytes: None,
+        size_label: None,
+        modified_at: Some(inspect.facts.modified_at.clone()),
+        asset_id: Some(asset_id.to_string()),
+        status: None,
+        thumbnail_path: inspect.facts.thumbnail_path.clone(),
+        thumbnail_custom: false,
+        hardlink_group_id: None,
+        hardlink_state: None,
+        tags: Vec::new(),
+        alias_paths: Vec::new(),
+        folder_metadata: None,
+        metadata: card_entry_metadata(model, None),
+        is_virtual: false,
+        asset_kind: inspect.current_asset_kind().map(str::to_string),
+        asset_group: None,
+        thumbnail_size: None,
+        provider_id: None,
+        provider_item_id: None,
+        source_payload: None,
+        local_absolute_path: None,
+    };
+    plugin_blocks_for(model, &FileRow::from_entry(&entry))
+}
+
+/// 补全读的那一份元数据，和 [`card_entry_metadata`] 同一条。
 pub(in crate::shell) fn current_card_metadata(model: &ShellViewModel) -> BTreeMap<String, Value> {
     card_entry_metadata(model, target_row(model))
 }

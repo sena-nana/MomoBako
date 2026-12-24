@@ -12,10 +12,11 @@ use super::super::files_view::bind::{StyleField, fill_container};
 use super::super::plugin_ui::{self, HostBody, PreviewContext, SurfaceView};
 use super::body::{self, PreviewSnapshot};
 
-/// 预览框：bg 底、12px 圆角。没有预览的类型在顶部多一圈 accent-soft 径向光晕。框里的内容按身份换。
+/// 预览框：bg 底、12px 圆角。`height` 有值时是固定高，下面留给同组列表。没有预览的类型在顶部多一圈 accent-soft 径向光晕。框里的内容按身份换。
 pub(super) fn preview_box(
     content: Signal<PreviewSnapshot>,
     surface: Signal<Option<SurfaceView>>,
+    height: Signal<Option<f32>>,
 ) -> AnyView {
     provide(PreviewContext(Rc::new(move |host: HostBody| {
         host_view(content, Some(host))
@@ -24,9 +25,10 @@ pub(super) fn preview_box(
     let inner = plugin_ui::surface(surface, true, "inspect-plugin-preview", None, move || {
         host_view(content, None)
     });
-    widget(Stack::column(0.0).style(box_style(plugin)))
+    widget(Stack::column(0.0).style(box_style(plugin, height.get_untracked())))
         .prop::<NodeStyle, StyleField>(move || {
-            box_style(content.with(|snapshot| snapshot.content.plugin))
+            let plugin = content.with(|snapshot| snapshot.content.plugin);
+            box_style(plugin, height.get())
         })
         .children((inner,))
         .key("inspect-preview-box")
@@ -46,13 +48,18 @@ fn host_view(content: Signal<PreviewSnapshot>, host: Option<HostBody>) -> AnyVie
     .into_any()
 }
 
-fn box_style(plugin: bool) -> NodeStyle {
+/// 预览框占满剩下的高度；给了 `height` 时按它，窗口放不下再往里压。
+fn box_style(plugin: bool, height: Option<f32>) -> NodeStyle {
     let frame = Stack::fill_column(0.0)
         .radius(RadiusTier::Xl)
         .min_width(LengthSpec::Px(0.0))
         .min_height(LengthSpec::Px(0.0))
         .with_layout(|layout| {
-            layout.flex_basis = Some(LengthSpec::Px(0.0));
+            layout.flex_basis = Some(LengthSpec::Px(height.unwrap_or_default()));
+            if height.is_some() {
+                layout.flex_grow = Some(0.0);
+                layout.flex_shrink = Some(1.0);
+            }
             layout.overflow_x = nana_ui_core::OverflowSpec::Hidden;
             layout.overflow_y = nana_ui_core::OverflowSpec::Hidden;
             crate::theme_map::tiers::padding_by(

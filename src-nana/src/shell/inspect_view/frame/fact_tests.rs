@@ -340,13 +340,13 @@ fn recorded_rows_follow_the_detail_overlay_and_the_preview_list() {
     assert!(from_item.origin_title.is_empty());
 }
 
-/// 作品信息和自定义行跟只读行同一条叠层：详情卡用叠层后的条目，预览页和播放集只用条目。
+/// 自定义行跟只读行同一条叠层：详情卡用叠层后的条目，预览页和播放集只用条目。
 ///
 /// 编号对得上时详情盖住同名字段，详情没有的键留着列表的，两边都没有的不编造。
 /// 正在输入和还没保存的补丁不写进这两块，详情到达也不冲掉输入框里的草稿。
 /// 索引标签和多归属位置仍只读列表条目（叠层只换元数据）。
 #[test]
-fn work_info_and_custom_rows_follow_the_detail_overlay() {
+fn custom_rows_follow_the_detail_overlay() {
     let path = "voice/a.mp3";
     let mut listed = asmr_card(path, list_work_metadata());
     listed.files.rows[0].tags = vec!["列表标签".into()];
@@ -780,48 +780,29 @@ fn work_detail(
     detail
 }
 
+/// 自定义行的值；封面地址跟着同一条叠层。
 fn assert_work(model: &ShellViewModel, title: &str, circle: &str, artist: &str, cover: &str) {
-    let (works, custom, button) =
-        super::super::super::inspect_metadata_view::work_and_custom_rows(model);
-    assert_eq!(
-        labeled(&works, "标题").as_deref(),
-        Some(title),
-        "作品标题：{works:?}"
-    );
-    assert_eq!(
-        labeled(&works, "社团").as_deref(),
-        Some(circle),
-        "社团：{works:?}"
-    );
-    assert_eq!(
-        custom_value(&custom, "artist").as_deref(),
-        Some(artist),
-        "自定义行：{custom:?}"
-    );
-    assert!(
-        custom.iter().all(|(key, _)| key != "workTitle"),
-        "作品标题不进自定义行：{custom:?}"
-    );
-    assert_eq!(button.as_deref(), Some(cover), "封面跟同一条叠层");
+    let custom = super::super::super::inspect_metadata_view::custom_rows(model);
+    for (key, value) in [
+        ("workTitle", title),
+        ("circle", circle),
+        ("artist", artist),
+        ("coverUrl", cover),
+    ] {
+        assert_eq!(
+            custom_value(&custom, key).as_deref(),
+            Some(value),
+            "{key}：{custom:?}"
+        );
+    }
 }
 
 fn assert_no_series(model: &ShellViewModel) {
-    let (works, custom, _) =
-        super::super::super::inspect_metadata_view::work_and_custom_rows(model);
-    assert!(
-        labeled(&works, "系列").is_none(),
-        "没有系列就不画：{works:?}"
-    );
+    let custom = super::super::super::inspect_metadata_view::custom_rows(model);
     assert!(
         custom.iter().all(|(key, _)| key != "series"),
         "没有系列就不编进自定义行：{custom:?}"
     );
-}
-
-fn labeled(rows: &[(String, String)], label: &str) -> Option<String> {
-    rows.iter()
-        .find(|(item, _)| item == label)
-        .map(|(_, value)| value.clone())
 }
 
 fn custom_value(rows: &[(String, String)], key: &str) -> Option<String> {

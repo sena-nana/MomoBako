@@ -4,7 +4,7 @@
     "builtin.library-asmr"
   ],
   "name": "ASMR Library",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": {
     "layer": "library-kind",
     "kind": "asmr"
@@ -43,6 +43,12 @@
     "momobako.service.provider.asmr-one"
   ],
   "contributes": {
+    "ui": {
+      "version": 1,
+      "items": [
+        { "id": "asmr-inspector", "slot": "inspector", "kinds": ["asmr"], "entry": "ui/inspector.vue", "label": "作品信息" }
+      ]
+    },
     "libraryExtension": {
       "libraryKind": "asmr",
       "searchShortcuts": [
@@ -202,19 +208,6 @@
           "scenarioTags"
         ],
         "advancedConditionMode": "and"
-      },
-      "progress": {
-        "statusField": "listeningStatus",
-        "positionField": "listeningProgress",
-        "lastOpenedField": "lastListenedAt",
-        "statusValues": [
-          "marked",
-          "listening",
-          "listened",
-          "replay",
-          "postponed",
-          "unlistened"
-        ]
       },
       "organize": {
         "workFolderTemplate": "{rjCode} {title}",

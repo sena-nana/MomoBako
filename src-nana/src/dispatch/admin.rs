@@ -25,7 +25,7 @@ use crate::shell::admin::api::{self, ApiMessage, HttpRequest};
 use crate::shell::admin::source_download::DownloadOutcome;
 use crate::shell::admin::{AdminEffect, AdminMessage, PluginCallOrigin, SourceStep};
 use crate::shell::plugin_ui::PluginUis;
-use crate::shell::{AsmrMessage, ShellMessage};
+use crate::shell::{CompletionMessage, ShellMessage};
 
 /// 执行管理归约留下的请求。同一次更新里新产生的请求会继续发出去。
 pub(crate) fn effects(
@@ -503,8 +503,8 @@ fn plugin_result(
         PluginCallOrigin::Playground => {
             admin(AdminMessage::Api(ApiMessage::PluginFinished(result)))
         }
-        PluginCallOrigin::AsmrLookup { repo_id, asset_id } => {
-            ShellMessage::Asmr(AsmrMessage::LookupFinished {
+        PluginCallOrigin::Completion { repo_id, asset_id } => {
+            ShellMessage::Completion(CompletionMessage::LookupFinished {
                 repo_id,
                 asset_id,
                 result,

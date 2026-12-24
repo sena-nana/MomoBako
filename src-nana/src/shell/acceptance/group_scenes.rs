@@ -1,0 +1,167 @@
+//! 成组素材预览页的对照场景：音声和番剧各一。
+//!
+//! 右列的信息由内置库插件的模板画，补全的来源照内置插件的清单，同组成员经读取结果进来。
+
+use serde_json::json;
+
+use super::super::admin::AdminMessage;
+use super::super::group_list::{GroupMessage, GroupTarget, group_message};
+use super::super::plugin_ui::PluginUis;
+use super::super::{ShellMessage, ShellViewModel};
+use super::base_scene::{NOW, REPO_ID};
+use super::player_scenes::{TONE_MP3, answer_media, preview_scene_with};
+use super::plugin_fixtures::ui_bundles;
+use crate::backend::services::repository::{
+    AssetGroup, AssetGroupMember, AssetGroupMembers, AssetProgress,
+};
+
+pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
+    vec![("live-asmr", asmr()), ("live-anime", anime())]
+}
+
+/// 一部音声作品的第二轨：听完一轨，这一轨听到一半，有一条来源候选。
+fn asmr() -> ShellViewModel {
+    let candidate = json!({ "source": "dlsite", "confidence": "external-id", "fields": {
+        "workTitle": "雨夜书店", "scenarioTags": ["环境音", "睡前"], "rateAverage": 4.8,
+        "coverUrl": "https://img.example/cover.jpg"
+    } });
+    let mut model = preview_scene_with(
+        "02 屋檐下的雨.mp3",
+        TONE_MP3.len() as i64,
+        &[
+            ("libraryKind", json!("asmr")),
+            ("asmrEntryKind", json!("audio")),
+            ("rjCode", json!("RJ01234567")),
+            ("workTitle", json!("雨夜书店")),
+            ("circle", json!("檐角工房")),
+            ("voiceActors", json!(["林屿", "沈禾"])),
+            ("releaseDate", json!("2026-10-03")),
+            ("lyricStatus", json!("local")),
+            ("providerCandidates", json!([candidate])),
+        ],
+    );
+    answer_media(&mut model);
+    let members = [
+        ("01 推门进来.mp3", 492, Some(("finished", 100.0))),
+        ("02 屋檐下的雨.mp3", 1300, Some(("inProgress", 38.0))),
+        ("03 翻书声.mp3", 1085, None),
+        ("04 热茶.mp3", 750, None),
+        ("05 打烊以后.mp3", 1456, None),
+        ("06 特典 晚安.mp3", 408, None),
+    ];
+    show_group(&mut model, "作品", "雨夜书店", None, &[], &members);
+    model
+}
+
+/// 一季番剧的第三集：缺两集，有一条来源候选。
+fn anime() -> ShellViewModel {
+    let candidate = json!({ "source": "bangumi", "confidence": "external-id", "fields": {
+        "title": "潮声车站", "episodeCount": 12, "airDate": "2026-10-08",
+        "cover": "https://lain.bgm.tv/cover.jpg"
+    } });
+    let mut model = preview_scene_with(
+        "潮声车站 - 03.mkv",
+        734_003_200,
+        &[
+            ("libraryKind", json!("anime")),
+            ("title", json!("潮声车站")),
+            ("seasonTitle", json!("第一季")),
+            ("episodeNumber", json!(3)),
+            ("airDate", json!("2026-10-22")),
+            ("fansubGroup", json!("晨光字幕组")),
+            ("resolution", json!("1080p")),
+            ("bangumiId", json!("412207")),
+            ("providerCandidates", json!([candidate])),
+        ],
+    );
+    let members = [
+        ("潮声车站 - 01.mkv", 1420, Some(("finished", 100.0))),
+        ("潮声车站 - 02.mkv", 1420, Some(("finished", 100.0))),
+        ("潮声车站 - 03.mkv", 1420, Some(("inProgress", 62.0))),
+        ("潮声车站 - 06.mkv", 1420, None),
+    ];
+    show_group(
+        &mut model,
+        "番剧",
+        "潮声车站",
+        Some("集"),
+        &[4, 5],
+        &members,
+    );
+    model
+}
+
+/// 装上内置插件的界面，再答复同组成员的读取。成员的次序号取文件名里的数字。
+fn show_group(
+    model: &mut ShellViewModel,
+    label: &str,
+    title: &str,
+    unit: Option<&str>,
+    missing: &[i64],
+    members: &[(&str, u64, Option<(&str, f64)>)],
+) {
+    let plugins = &model.admin.plugins;
+    let uis = PluginUis::load(&ui_bundles(plugins), plugins, &PluginUis::default());
+    model.reduce(ShellMessage::Admin(AdminMessage::PluginUisLoaded {
+        request: model.admin.plugin_uis_request,
+        result: Ok(uis),
+    }));
+    let members = members
+        .iter()
+        .map(|(path, seconds, progress)| member(path, *seconds, *progress, unit.is_some()))
+        .collect::<Vec<_>>();
+    let group = AssetGroup {
+        key: title.into(),
+        label: label.into(),
+        title: title.into(),
+        subtitle: None,
+        count: members.len(),
+        position: 1,
+        unit: unit.map(str::to_string),
+        missing: missing.to_vec(),
+    };
+    let target = GroupTarget {
+        repo_id: REPO_ID.into(),
+        asset_id: model
+            .inspect
+            .current_asset_id()
+            .unwrap_or_default()
+            .to_string(),
+    };
+    model.reduce(group_message(GroupMessage::Loaded {
+        target,
+        result: Ok(Some(AssetGroupMembers { group, members })),
+    }));
+}
+
+fn member(
+    path: &str,
+    seconds: u64,
+    progress: Option<(&str, f64)>,
+    numbered: bool,
+) -> AssetGroupMember {
+    let (title, extension) = path.rsplit_once('.').unwrap_or((path, ""));
+    let number = title
+        .rsplit(' ')
+        .next()
+        .filter(|_| numbered)
+        .and_then(|number| number.parse().ok());
+    let duration_ms = seconds * 1_000;
+    AssetGroupMember {
+        asset_id: path.into(),
+        path: path.into(),
+        extension: extension.into(),
+        is_virtual: false,
+        title: title.into(),
+        number,
+        duration_ms: Some(duration_ms),
+        progress: progress.map(|(status, percent)| AssetProgress {
+            status: status.into(),
+            percent,
+            position_ms: Some((duration_ms as f64 * percent / 100.0) as u64),
+            duration_ms: Some(duration_ms),
+            position_label: None,
+            last_opened_at: NOW.into(),
+        }),
+    }
+}

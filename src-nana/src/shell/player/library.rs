@@ -21,6 +21,17 @@ fn playlist_detail_cache_key(repo_id: &str, playlist_id: &str) -> String {
 }
 
 impl PlayerState {
+    /// 收得下这种扩展名的播放集。
+    pub(in crate::shell) fn playlists_for(&self, extension: &str) -> Vec<String> {
+        compatible_playlist_ids(
+            "file",
+            extension,
+            &self.playlists,
+            &self.contributions,
+            &self.candidates,
+        )
+    }
+
     pub fn membership_actions(
         &self,
         kind: &str,

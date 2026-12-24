@@ -279,7 +279,15 @@ pub(super) fn view(shown: &ArchiveShownOwned, scope: &str) -> AnyView {
                     extension,
                     super::super::audio_stage::AudioMeta::Empty,
                 );
-                super::super::audio_stage::audio_stage(*viewport, &[], None, &caption, None, false)
+                super::super::audio_stage::audio_stage(
+                    *viewport,
+                    &[],
+                    None,
+                    &caption,
+                    None,
+                    false,
+                    None,
+                )
             }
         }
         ArchiveShownOwned::Video { pixels, .. } => {

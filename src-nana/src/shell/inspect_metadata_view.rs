@@ -3,7 +3,7 @@
 //! 顺序：注释、链接两行带图标的输入，评分五颗星，可折叠的标签组和修改历史，然后是
 //! 添加到资源库、创建时间、文件修改时间、尺寸、原始大小、调色板、索引标签、多归属位置、
 //! 来源标题和来源链接。详情卡这几行：素材编号对得上才把详情叠到列表上。
-//! 作品信息、自定义行和补全候选跟这几行同一份元数据，不跟编辑器里还没保存的草稿。
+//! 自定义行跟这几行同一份元数据，不跟编辑器里还没保存的草稿。
 //! 预览页只读预览条目，不拿素材详情补列表里没有的值。索引标签和多归属位置仍只读列表条目。
 //! 改动先进草稿，260ms 后自动保存；画面上不放保存按钮。
 //! 自动保存撞上服务器的新版本时，注释前面先写出冲突和「采用服务器版本」，草稿留在输入框里。
@@ -11,10 +11,10 @@
 //!
 //! 常驻：信号（[`MetadataSignals`]）在主区块的常驻作用域里，详情和预览页各建一份视图、读同一组信号。
 //! 输入框受控（`.model` 加 [`DraftField`]），ViewModel 的值变了才写回，组合输入中不被别的更新打断；
-//! 文字、星级、禁用态按字段绑定；可有可无的行用 `.visible`；标签、候选和自定义字段是带键的 `each`。
+//! 文字、星级、禁用态按字段绑定；可有可无的行用 `.visible`；标签和自定义字段是带键的 `each`。
 //! 事件处理器只发消息，要用到当前值时现读信号。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use nana_ui::icons_tabler::{
@@ -35,22 +35,21 @@ use crate::theme_map::tiers::{self, Edge, Hairline};
 
 use crate::host_api::openable_url;
 
+use super::completion::CompletionSignals;
 use super::files::{FileContext, FileRow, FilesMessage, local_time};
 use super::files_view::bind::{DraftField, StyleField, ValidationTextField, fact_row};
 use super::files_view::style::{self, ButtonLook};
 use super::input::InputMessage;
 use super::inspect::InspectMessage;
-use super::inspect_asmr::CandidatesView;
-use super::inspect_library::LibrarySection;
 use super::{ShellMessage, ShellViewModel};
 
 mod parts;
 mod recorded;
 
-pub(super) use recorded::current_card_metadata;
 #[cfg(test)]
 pub(super) use recorded::recorded_rows;
 use recorded::*;
+pub(super) use recorded::{current_card_metadata, viewed_blocks};
 
 /// 点亮的星：主题的警告色（金色一档）。
 const STAR_GOLD: SemanticColorRole = SemanticColorRole::Warning;
@@ -119,15 +118,13 @@ pub(super) struct MetadataSignals {
     rating: Signal<i64>,
     tags: Signal<TagsView>,
     recorded: Signal<RecordedView>,
-    library: Signal<Vec<LibrarySection>>,
-    candidates: Signal<CandidatesView>,
+    /// 「补全」和元数据编辑一样，文件详情和预览页共用一份。
+    completion: CompletionSignals,
     /// 自定义字段：键和值，按键名排序。
     custom: Signal<Vec<(String, String)>>,
     comment: DraftField,
     link: DraftField,
     tag_draft: DraftField,
-    lookup_id: DraftField,
-    import_json: DraftField,
 }
 
 /// 元数据区的全部投影。
@@ -137,14 +134,10 @@ struct MetadataView {
     rating: i64,
     tags: TagsView,
     recorded: RecordedView,
-    library: Vec<LibrarySection>,
-    candidates: CandidatesView,
     custom: Vec<(String, String)>,
     comment: String,
     link: String,
     tag_draft: String,
-    lookup_id: String,
-    import_json: String,
 }
 
 impl MetadataView {
@@ -152,18 +145,11 @@ impl MetadataView {
     fn project(model: &ShellViewModel) -> Self {
         let inspect = &model.inspect;
         let row = target_row(model);
-        // 作品信息、自定义行和补全候选跟只读行同一份条目，不跟未保存草稿。
-        let shown = shown_fields(&card_entry_metadata(model, row));
-        // 作品信息是 ASMR 扩展的面板：扩展插件停用时不画，ASMR 的键照普通自定义字段列出。
-        let mut library = if super::inspect_asmr::asmr_entry(model, &shown) {
-            let mut listened = shown.clone();
-            super::playback_progress::fill_listening(&mut listened, inspect.progress.as_ref());
-            super::inspect_library::library_sections(&listened)
-        } else {
-            Vec::new()
-        };
-        super::inspect_asmr::attach_cover(&mut library, model);
-        let claimed = !library.is_empty();
+        // 自定义行跟只读行同一份条目，不跟未保存草稿。
+        let shown = card_entry_metadata(model, row);
+        let kind = row
+            .and_then(|row| row.asset_kind.as_deref())
+            .or(inspect.current_asset_kind());
         Self {
             head: HeadView {
                 conflict: inspect.conflict.clone(),
@@ -179,16 +165,10 @@ impl MetadataView {
             rating: inspect.draft_rating(),
             tags: tags_view(model),
             recorded: recorded_view(model, row),
-            candidates: super::inspect_asmr::candidates_view(model, &shown),
-            custom: custom_fields(&shown, claimed)
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-            library,
+            custom: custom_fields(&shown, &model.admin.plugin_uis.drawn_fields(kind)),
             comment: inspect.draft_comment().to_string(),
             link: inspect.draft_link().to_string(),
             tag_draft: model.files.tag_draft.clone(),
-            lookup_id: super::inspect_asmr::lookup_id_shown(model),
-            import_json: super::inspect_asmr::import_draft(model),
         }
     }
 }
@@ -203,14 +183,11 @@ impl MetadataSignals {
             rating: signal(view.rating),
             tags: signal(view.tags),
             recorded: signal(view.recorded),
-            library: signal(view.library),
-            candidates: signal(view.candidates),
+            completion: CompletionSignals::new(model),
             custom: signal(view.custom),
             comment: DraftField::new(&view.comment),
             link: DraftField::new(&view.link),
             tag_draft: DraftField::new(&view.tag_draft),
-            lookup_id: DraftField::new(&view.lookup_id),
-            import_json: DraftField::new(&view.import_json),
         }
     }
 
@@ -222,14 +199,15 @@ impl MetadataSignals {
         self.rating.try_set_if_changed(view.rating);
         self.tags.try_set_if_changed(view.tags);
         self.recorded.try_set_if_changed(view.recorded);
-        self.library.try_set_if_changed(view.library);
-        self.candidates.try_set_if_changed(view.candidates);
+        self.completion.write(model);
         self.custom.try_set_if_changed(view.custom);
         self.comment.sync(&view.comment);
         self.link.sync(&view.link);
         self.tag_draft.sync(&view.tag_draft);
-        self.lookup_id.sync(&view.lookup_id);
-        self.import_json.sync(&view.import_json);
+    }
+
+    pub(super) fn completion(&self) -> CompletionSignals {
+        self.completion
     }
 
     /// 素材现在能不能编辑，绑定和事件处理器用。
@@ -241,7 +219,6 @@ impl MetadataSignals {
 
 /// 元数据编辑块：上边一条发丝线，块内各行间距 12。
 pub(super) fn metadata_panel(signals: MetadataSignals) -> AnyView {
-    let library = signals.library;
     let custom = signals.custom;
     let rows = (
         history_row(signals.head),
@@ -270,14 +247,6 @@ pub(super) fn metadata_panel(signals: MetadataSignals) -> AnyView {
         parts::tags_row(signals),
         parts::history_section(signals),
         recorded_grid(signals.recorded),
-        each(
-            library,
-            LibrarySection::clone,
-            super::inspect_library::library_card,
-        )
-        .css(css! { gap: theme(space-xl); })
-        .visible(move || library.with(|sections| !sections.is_empty())),
-        parts::candidate_section(signals),
         each(
             custom,
             |(key, value): &(String, String)| (key.clone(), value.clone()),
@@ -352,24 +321,19 @@ fn history_row(head: Signal<HeadView>) -> AnyView {
     .into_any()
 }
 
-/// 元数据画成自定义行和作品信息用的文字。空值不收，没有的键不补。
-fn shown_fields(metadata: &BTreeMap<String, Value>) -> BTreeMap<String, String> {
+/// 自定义行：键和值的文字。编辑器自己画的、后端种下的，以及插件信息块已经画出来的（`drawn`）不重复列，没填的不列。
+fn custom_fields(
+    metadata: &BTreeMap<String, Value>,
+    drawn: &BTreeSet<&str>,
+) -> Vec<(String, String)> {
     metadata
         .iter()
-        .map(|(key, value)| (key.clone(), super::inspect::support::display_value(value)))
+        .filter(|(key, _)| {
+            !super::inspect::is_reserved_metadata(key) && !drawn.contains(key.as_str())
+        })
+        .map(|(key, value)| (key.clone(), super::field_labels::field_text(key, value)))
         .filter(|(_, text)| !text.is_empty())
         .collect()
-}
-
-/// 自定义行要画的键值。`claimed` 为真时作品信息区块已经画出它认领的键。
-fn custom_fields(
-    custom: &BTreeMap<String, String>,
-    claimed: bool,
-) -> impl Iterator<Item = (&String, &String)> {
-    custom.iter().filter(move |(key, _)| {
-        !super::inspect::is_reserved_metadata(key)
-            && !(claimed && super::inspect_library::claimed_metadata_keys().contains(&key.as_str()))
-    })
 }
 
 /// 自动保存撞上服务器的新版本：警告色写明冲突，右边是「采用服务器版本」。没有冲突时不占位。
@@ -735,32 +699,10 @@ fn inspect_message(message: InspectMessage) -> ShellMessage {
     ShellMessage::Inspect(message)
 }
 
-/// 测试读详情卡上的作品信息行、自定义行和封面地址。没画出来的是空。
+/// 测试读自定义行。
 #[cfg(test)]
-pub(super) fn work_and_custom_rows(
-    model: &ShellViewModel,
-) -> (Vec<(String, String)>, Vec<(String, String)>, Option<String>) {
-    let view = MetadataView::project(model);
-    let works = view
-        .library
-        .iter()
-        .find(|section| section.key == "inspect-asmr-works");
-    let rows = works
-        .map(|section| {
-            section
-                .rows
-                .iter()
-                .filter_map(|row| match row {
-                    super::inspect_library::LibraryRow::Value { label, value, .. } => {
-                        Some(((*label).to_string(), value.clone()))
-                    }
-                    super::inspect_library::LibraryRow::Body(_) => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let cover = works.and_then(|section| section.cover.as_ref().map(|button| button.url.clone()));
-    (rows, view.custom, cover)
+pub(super) fn custom_rows(model: &ShellViewModel) -> Vec<(String, String)> {
+    MetadataView::project(model).custom
 }
 
 #[cfg(test)]

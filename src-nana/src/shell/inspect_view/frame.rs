@@ -17,13 +17,14 @@ use nana_ui::runtime::{
 use nana_ui::{ButtonKind, Icon};
 use nana_ui_core::{ControlHeight, ControlSize, SpacingStep, TextWeight};
 
+use super::super::completion;
 use super::super::files_view::bind::{StyleField, fill_container};
 use super::super::files_view::style as files_style;
-use super::super::inspect_asmr::{self, AsmrPanels};
+use super::super::group_list::{self, GroupSignals};
 use super::super::inspect_library::{self, FactsView};
 use super::super::inspect_metadata_view::{self, MetadataSignals};
 use super::super::player_view::icons;
-use super::super::plugin_ui::{SurfaceView, UiPlace};
+use super::super::plugin_ui::{PluginBlock, SurfaceView, UiPlace, plugin_block_list};
 use super::super::{ShellMessage, ShellViewModel};
 use super::body::{self, PreviewSnapshot};
 use super::preview_box::preview_box;
@@ -80,7 +81,11 @@ pub(crate) struct PreviewSignals {
     /// 插件画这种素材的预览时开着的会话。
     surface: Signal<Option<SurfaceView>>,
     palette: Signal<Vec<String>>,
-    panels: Signal<Option<AsmrPanels>>,
+    group: GroupSignals,
+    /// 右列最上面插件画的信息。
+    blocks: Signal<Vec<PluginBlock>>,
+    /// 预览框的高度；没有值时占满。
+    media: Signal<Option<f32>>,
     facts: Signal<FactsView>,
 }
 
@@ -93,7 +98,9 @@ impl PreviewSignals {
             content: signal(PreviewSnapshot::project(model, None)),
             surface: signal(model.plugin_ui.surface(&UiPlace::Preview)),
             palette: signal(displayed_palette(model)),
-            panels: signal(panels(model)),
+            group: GroupSignals::new(model),
+            blocks: signal(inspect_metadata_view::viewed_blocks(model)),
+            media: signal(group_list::media_height(model)),
             facts: signal(FactsView::of(&model.inspect.facts)),
         }
     }
@@ -111,17 +118,14 @@ impl PreviewSignals {
         self.surface
             .try_set_if_changed(model.plugin_ui.surface(&UiPlace::Preview));
         self.palette.try_set_if_changed(displayed_palette(model));
-        self.panels.try_set_if_changed(panels(model));
+        self.group.write(model);
+        self.blocks
+            .try_set_if_changed(inspect_metadata_view::viewed_blocks(model));
+        self.media
+            .try_set_if_changed(group_list::media_height(model));
         self.facts
             .try_set_if_changed(FactsView::of(&model.inspect.facts));
     }
-}
-
-/// ASMR 队列和播放列表面板：只在预览页打开时投影，藏着的预览页不建它们。
-fn panels(model: &ShellViewModel) -> Option<AsmrPanels> {
-    super::super::files_view::previewing(model)
-        .then(|| inspect_asmr::preview_panels(model))
-        .flatten()
 }
 
 fn main_key(model: &ShellViewModel) -> MainKey {
@@ -450,7 +454,7 @@ fn title_lines(head: Signal<HeadView>) -> (AnyView, AnyView, AnyView, AnyView) {
     )
 }
 
-/// 正文：左边预览框、色板和资源库面板，右边文件事实卡。单列时事实卡跟在下面，正文整体滚动。
+/// 正文：左边预览框、色板和同组列表，右边文件事实卡。单列时事实卡跟在下面，正文整体滚动。
 /// 不在预览时没有正文。
 fn main(key: &MainKey, signals: PreviewSignals, metadata: MetadataSignals) -> AnyView {
     if !key.previewing {
@@ -494,9 +498,10 @@ fn main(key: &MainKey, signals: PreviewSignals, metadata: MetadataSignals) -> An
     .into_any()
 }
 
-/// 预览框（铺满）、色板槽（至少 14px）和资源库扩展的预览面板，行距 `Lg`。
+/// 预览框、色板槽（至少 14px）和同组列表。没有同组列表时预览框铺满；有的时候色板没有颜色就不占位。
 fn preview_shell(signals: PreviewSignals, stacked: bool) -> AnyView {
-    let panels = signals.panels;
+    let group = signals.group;
+    let palette = signals.palette;
     let frame = if stacked {
         files_style::column(SpacingStep::Lg).min_height(LengthSpec::Px(360.0))
     } else {
@@ -514,14 +519,10 @@ fn preview_shell(signals: PreviewSignals, stacked: bool) -> AnyView {
             .min_height(LengthSpec::Px(0.0)),
     )
     .children((
-        preview_box(signals.content, signals.surface),
-        dynamic(signals.palette, |colors: &Vec<String>| palette_slot(colors)),
-        dynamic(panels, |panels: &Option<AsmrPanels>| {
-            panels
-                .as_ref()
-                .map_or_else(|| ().into_any(), inspect_asmr::panels_view)
-        })
-        .visible(move || panels.with(Option::is_some)),
+        preview_box(signals.content, signals.surface, signals.media),
+        dynamic(palette, |colors: &Vec<String>| palette_slot(colors))
+            .visible(move || !group.shown() || palette.with(|colors| !colors.is_empty())),
+        group_list::group_card(group, stacked),
     ))
     .key("inspect-preview-shell")
     .into_any()
@@ -644,12 +645,23 @@ fn stats(
     stacked: bool,
     scope: &str,
 ) -> AnyView {
+    let blocks = signals.blocks;
+    let completion = metadata.completion();
+    let rule = || {
+        widget(files_style::bottom_rule(
+            Stack::column(0.0).width(LengthSpec::Fill),
+        ))
+    };
     let rows = widget(
         files_style::column(SpacingStep::Xl)
             .width(LengthSpec::Fill)
             .min_width(LengthSpec::Px(0.0)),
     )
     .children((
+        plugin_block_list(blocks, "preview-plugin"),
+        rule().visible(move || blocks.with(|blocks| !blocks.is_empty())),
+        completion::completion_section(completion, false),
+        rule().visible(move || completion.shown()),
         inspect_library::fact_column(signals.facts),
         inspect_metadata_view::metadata_panel(metadata),
     ));

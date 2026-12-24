@@ -157,6 +157,28 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 - 路径、文件名和资源库名不会交给插件，也不要去要。请求头里的联系方式写项目主页，不写个人邮箱
 - HTTP 地址做成只有测试能换的参数，用本机的假服务端测命中、没有结果、限流、断网、应答太大和看不懂的应答
 
+### 按编号查的来源
+
+照 `service-provider-bangumi` 写。预览右侧「补全」一栏的来源下拉就是这些插件，`provider.domain` 要等于素材主类型的 `libraryKind.kind`。
+
+```json
+"provider": {
+  "domain": "anime",
+  "source": "bangumi",
+  "label": "Bangumi",
+  "lookup": {
+    "action": "provider.lookupMetadataCandidate",
+    "idPattern": "\\d{1,10}",
+    "example": "412207",
+    "idFields": ["bangumiId"]
+  }
+}
+```
+
+- `label` 是下拉里的名字，`example` 是编号框里的示例，`idFields` 是素材上已经存着编号的字段，按先后取第一个有值的填进编号框
+- 动作收到 `{ id }`，查到的结果先作为候选存下，用户点「写入信息」才写进素材
+- 几个来源同时可用时，先后照类型插件清单里 `optional` 列的顺序
+
 ## 6. 后端插件 ABI
 
 执行型后端插件只支持 Mutsuki ABI v2。`.momoplug` 必须同时包含 `manifest.json` 与 `plugin.toml`，两份清单的插件 ID 和版本必须一致；`manifest-only` 插件不需要 `plugin.toml`。

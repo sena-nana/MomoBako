@@ -150,9 +150,6 @@ impl ApplicationState for MomoBakoApplication {
             .workspace
             .load_last_repository_file(&last_repository_path());
         shell.files.load_display_mode_file(&display_mode_path());
-        shell
-            .asmr
-            .load_playlist_file(&crate::shell::asmr_playlist_path());
         shell.player.load_default_files();
         shell.admin.load_default_file();
         let system_appearance = context.system_appearance();
@@ -286,11 +283,6 @@ impl ApplicationState for MomoBakoApplication {
         }
         self.shell.reduce(message);
         dispatch::after_reduce(self, context);
-        if self.shell.asmr.take_playlist_dirty() {
-            self.shell
-                .asmr
-                .save_playlist_file(&crate::shell::asmr_playlist_path());
-        }
         window_host::after_update(self, context);
         let maximized = context.geometry().maximized;
         let window_commands = self.shell.input.take_platform_commands(*id, maximized);

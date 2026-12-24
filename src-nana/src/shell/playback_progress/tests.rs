@@ -8,6 +8,7 @@ use crate::backend::services::repository::{
 use crate::frame_clock::FrameStep;
 use crate::shell::continue_list::{ContinueMessage, ProgressEffect};
 use crate::shell::player::PlayerMessage;
+use crate::shell::player_view::bar::BarProps;
 use crate::shell::{InspectEffect, InspectMessage, ShellMessage, ShellPage, ShellViewModel};
 
 use super::{Mark, Moment, PlayingClip, record_request, should_persist};
@@ -124,6 +125,19 @@ fn opening_resumes_unfinished_files_only() {
     );
 }
 
+/// 接着上次放时播放条说一声从哪里接的；自己跳到别处、从头放时不说。
+#[test]
+fn the_bar_says_where_it_resumed() {
+    let line = |model: &ShellViewModel| BarProps::from_model(model).subtitle();
+    let mut model = preview(Some(progress("inProgress", 12_000)));
+    assert_eq!(line(&model), "上次停在 0:12，已接着播放");
+    model.reduce(ShellMessage::Player(PlayerMessage::Seek(3_000)));
+    assert!(!line(&model).contains("上次停在"));
+    model.reduce(ShellMessage::Player(PlayerMessage::Seek(12_000)));
+    assert!(!line(&model).contains("上次停在"), "跳回那里不算接着放");
+    assert!(!line(&preview(None)).contains("上次停在"));
+}
+
 /// 写入成功后，正在看的素材和文件列表的行跟着变；进度表的值优先于旧的收听字段。
 #[test]
 fn recorded_progress_reaches_the_open_asset_and_its_row() {
@@ -142,14 +156,6 @@ fn recorded_progress_reaches_the_open_asset_and_its_row() {
     assert_eq!(super::listening_status(metadata), "listened");
     let legacy = BTreeMap::from([("listeningStatus".to_string(), "unlistened".into())]);
     assert_eq!(super::listening_status(&legacy), "unlistened");
-
-    let mut shown = BTreeMap::from([("listeningStatus".to_string(), "unlistened".to_string())]);
-    super::fill_listening(&mut shown, None);
-    assert_eq!(shown["listeningStatus"], "unlistened");
-    super::fill_listening(&mut shown, Some(&progress("inProgress", 12_000)));
-    assert_eq!(shown["listeningStatus"], "listening");
-    assert_eq!(shown["listeningProgress"], "40");
-    assert_eq!(shown["trackDurationMs"], "30000");
 }
 
 fn progress(status: &str, position_ms: u64) -> AssetProgress {

@@ -1,0 +1,261 @@
+//! 预览页的「同组」列表：正在看的素材所在的专辑、作品或系列，按组内次序列出整个资源库里的成员。
+//!
+//! 哪些素材成组由资源库类型插件声明，成员由后端按整个资源库给出，这里不认具体是哪种类型。
+//! 点一行打开那个成员，不要求它在当前文件列表里；音频组能随机播放，能放的组能整组加进播放集。
+//! 归约结束时 [`settle`] 对照正在预览的素材决定要不要读；换到同组的另一个成员时列表留着，在后台重读。
+//! - `shell/group_list/projection.rs`：每一行写什么、听过几轨、缺哪几集；
+//! - `shell/group_list/view.rs`：列表的画法。
+
+use super::files::FilesMessage;
+use super::player::{GroupTrack, PlayerEffect};
+use super::{ShellMessage, ShellPage, ShellViewModel, files_view, inspect_view};
+use crate::backend::services::repository::{
+    AssetGroupMember, AssetGroupMembers, AssetProgress, PlaylistItemsByPathsAddRequest,
+};
+
+mod projection;
+mod view;
+
+pub(super) use projection::{media_height, missing_label};
+pub(super) use view::{GroupSignals, group_card};
+
+/// 问的是哪个素材：仓库编号和素材编号。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupTarget {
+    pub repo_id: String,
+    pub asset_id: String,
+}
+
+#[derive(Clone, Debug)]
+pub enum GroupMessage {
+    /// 成员读回来了。`target` 不是现在等着的那个时丢掉。
+    Loaded {
+        target: GroupTarget,
+        result: Result<Option<AssetGroupMembers>, String>,
+    },
+    /// 打开一个成员的预览。
+    Open(String),
+    /// 随机播放整组。
+    Shuffle,
+    /// 整组按次序加进这个播放集。
+    AddTo(String),
+}
+
+pub(crate) fn group_message(message: GroupMessage) -> ShellMessage {
+    ShellMessage::Group(message)
+}
+
+/// 同组列表的状态。
+#[derive(Clone, Debug, Default)]
+pub struct GroupListState {
+    /// 成员是替哪个素材读的，或者正在替它读。
+    asked: Option<GroupTarget>,
+    /// 元数据或文件变过，读到的成员可能不准了。
+    stale: bool,
+    repo_id: String,
+    members: Option<AssetGroupMembers>,
+    requests: Vec<GroupTarget>,
+}
+
+impl GroupListState {
+    pub(crate) fn take_requests(&mut self) -> Vec<GroupTarget> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// 分组用的字段、文件或类型插件变过：下一次归约收尾时重读。
+    pub(super) fn mark_stale(&mut self) {
+        self.stale = true;
+    }
+
+    /// 一个素材的进度变了，列表里那一行跟着变。`None` 是进度已经清掉。
+    pub(super) fn note_progress(&mut self, asset_id: &str, progress: Option<&AssetProgress>) {
+        if let Some(member) = self
+            .members
+            .iter_mut()
+            .flat_map(|members| &mut members.members)
+            .find(|member| member.asset_id == asset_id)
+        {
+            member.progress = progress.cloned();
+            if member.duration_ms.is_none() {
+                member.duration_ms = progress.and_then(|progress| progress.duration_ms);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.members = None;
+        self.repo_id.clear();
+    }
+
+    fn holds(&self, repo_id: &str, matches: impl Fn(&AssetGroupMember) -> bool) -> bool {
+        self.repo_id == repo_id
+            && self
+                .members
+                .as_ref()
+                .is_some_and(|members| members.members.iter().any(matches))
+    }
+}
+
+/// 正在预览的成员；没有同组列表时没有。
+pub(super) fn current_member(model: &ShellViewModel) -> Option<&str> {
+    let path = model.inspect.open_path()?;
+    let members = model.group_list.members.as_ref()?;
+    let mut members = members.members.iter();
+    members.any(|member| member.path == path).then_some(path)
+}
+
+/// 正在预览的那一行离列表顶多远，和一行多高。
+pub(super) fn current_offset(model: &ShellViewModel) -> Option<(f32, f32)> {
+    let rows = projection::GroupView::project(model).rows;
+    let index = rows.iter().position(|row| row.current)?;
+    Some((index as f32 * view::ROW_HEIGHT, view::ROW_HEIGHT))
+}
+
+/// 归约收尾：正在预览的素材换了就读它的成员，离开预览就清掉。
+///
+/// 素材详情读回以前还不知道素材编号，这时按路径认：新文件还在这一组里就留着列表，不闪一下。
+pub(super) fn settle(model: &mut ShellViewModel) {
+    if !files_view::previewing(model) {
+        if model.group_list.asked.is_some() || model.group_list.members.is_some() {
+            model.group_list = GroupListState::default();
+        }
+        return;
+    }
+    let target = model
+        .inspect
+        .current_repo_id()
+        .zip(model.inspect.current_asset_id())
+        .map(|(repo_id, asset_id)| GroupTarget {
+            repo_id: repo_id.to_string(),
+            asset_id: asset_id.to_string(),
+        });
+    let state = &mut model.group_list;
+    let Some(target) = target else {
+        let repo_id = model.workspace.active_repo_id.as_deref().unwrap_or("");
+        let path = model.inspect.open_path().unwrap_or("");
+        if !state.holds(repo_id, |member| member.path == path) {
+            state.clear();
+        }
+        state.asked = None;
+        return;
+    };
+    if state.asked.as_ref() == Some(&target) && !state.stale {
+        return;
+    }
+    if !state.holds(&target.repo_id, |member| member.asset_id == target.asset_id) {
+        state.clear();
+    }
+    state.stale = false;
+    state.asked = Some(target.clone());
+    state.requests = vec![target];
+}
+
+pub(super) fn reduce(model: &mut ShellViewModel, message: GroupMessage) {
+    match message {
+        GroupMessage::Loaded { target, result } => loaded(model, target, result),
+        GroupMessage::Open(asset_id) => open(model, &asset_id),
+        GroupMessage::Shuffle => shuffle(model),
+        GroupMessage::AddTo(playlist_id) => add_to(model, playlist_id),
+    }
+}
+
+fn loaded(
+    model: &mut ShellViewModel,
+    target: GroupTarget,
+    result: Result<Option<AssetGroupMembers>, String>,
+) {
+    let state = &mut model.group_list;
+    if state.asked.as_ref() != Some(&target) {
+        return;
+    }
+    match result {
+        Ok(members) => {
+            state.repo_id = target.repo_id;
+            state.members = members;
+        }
+        // 读过的列表留着，下次换素材或内容变化时再读。
+        Err(error) => eprintln!("Nana 读取同组素材失败：{}：{error}", target.asset_id),
+    }
+}
+
+/// 打开一个成员：在当前文件列表里就像双击那一行，不在时只换预览，不动列表所在的目录。
+fn open(model: &mut ShellViewModel, asset_id: &str) {
+    let state = &model.group_list;
+    let Some(member) = state
+        .members
+        .iter()
+        .flat_map(|members| &members.members)
+        .find(|member| member.asset_id == asset_id)
+    else {
+        eprintln!("Nana 同组列表里没有这个素材：{asset_id}");
+        return;
+    };
+    let (repo_id, path) = (state.repo_id.clone(), member.path.clone());
+    let context = super::files::FileContext::from_model(model);
+    let listed = model
+        .files
+        .listed_rows(&context)
+        .iter()
+        .any(|row| row.path == path);
+    if listed {
+        let next = super::files::reduce(model, FilesMessage::OpenRow(path));
+        debug_assert!(next.is_none(), "打开文件没有后续消息");
+        return;
+    }
+    model.player.disarm_preview_audio();
+    model.inspect.open_playlist_item(&path, &repo_id, asset_id);
+    model.files.reveal_explicit_preview(&path);
+    model.page = ShellPage::SelectedFile;
+    inspect_view::seed_preview_facts(model, &path);
+}
+
+/// 整组换进播放队列，从随机一首开始放。
+fn shuffle(model: &mut ShellViewModel) {
+    let state = &model.group_list;
+    let Some(members) = &state.members else {
+        eprintln!("Nana 没有可以随机播放的同组素材");
+        return;
+    };
+    let repo_id = state.repo_id.clone();
+    let tracks = members
+        .members
+        .iter()
+        .map(|member| GroupTrack {
+            path: member.path.clone(),
+            extension: member.extension.clone(),
+            asset_id: member.asset_id.clone(),
+            is_virtual: member.is_virtual,
+        })
+        .collect::<Vec<_>>();
+    let seed = super::playback_progress::unix_now_ms();
+    if let Err(error) = model
+        .player
+        .shuffle_tracks(&repo_id, &tracks, seed, &mut model.inspect)
+    {
+        model.player.note_failure(error);
+    }
+}
+
+fn add_to(model: &mut ShellViewModel, playlist_id: String) {
+    let writable = super::files::FileContext::from_model(model).writable;
+    let state = &model.group_list;
+    let Some(members) = state.members.as_ref().filter(|_| writable) else {
+        eprintln!("Nana 现在不能把同组素材加进播放集：{playlist_id}");
+        return;
+    };
+    let paths = members
+        .members
+        .iter()
+        .map(|member| member.path.clone())
+        .collect();
+    model
+        .player
+        .push_effect(PlayerEffect::AddByPaths(PlaylistItemsByPathsAddRequest {
+            repo_id: state.repo_id.clone(),
+            playlist_id,
+            paths,
+        }));
+}
+
+#[cfg(test)]
+mod tests;

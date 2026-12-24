@@ -24,6 +24,8 @@ mod focus_ring;
 mod inspect_shortcuts;
 mod palette;
 mod pointer_gesture;
+#[cfg(test)]
+mod preview_fixture;
 mod progress_fill;
 mod sidebar_resize;
 pub use pointer_gesture::observe_live_pointer;
@@ -37,10 +39,11 @@ pub(crate) use context_menu::{
 };
 pub(crate) use files_view::load_more_if_sentinel_near;
 pub(crate) use input::pointer_leave_message;
+pub(crate) mod completion;
+pub(crate) mod group_list;
 mod inspect;
-mod inspect_asmr;
 mod inspect_library;
-pub(crate) use inspect_asmr::{AsmrMessage, asmr_playlist_path};
+pub(crate) use completion::CompletionMessage;
 pub(crate) mod admin;
 pub(crate) mod audio_decode;
 mod inspect_metadata_view;
@@ -213,8 +216,10 @@ pub enum ShellMessage {
     Inspect(inspect::InspectMessage),
     /// 命令面板的开合，和命令要视图做的事，见 `commands.rs`。
     Command(commands::CommandMessage),
-    /// ASMR 作品队列、播放列表和补全候选。具体分支在 `inspect_asmr` 里归约。
-    Asmr(inspect_asmr::AsmrMessage),
+    /// 补全候选和封面。具体分支在 `completion` 里归约。
+    Completion(completion::CompletionMessage),
+    /// 预览页的同组列表，见 `group_list.rs`。
+    Group(group_list::GroupMessage),
     /// 「继续」列表和播放进度，见 `continue_list.rs`。
     Continue(continue_list::ContinueMessage),
     Lookup(lookup::LookupMessage),
@@ -322,7 +327,9 @@ pub struct ShellViewModel {
     /// 按库类型浏览当前文件夹：专辑、时间线这些，见 `library_views.rs`。
     pub library_views: library_views::LibraryViewsState,
     pub inspect: inspect::InspectState,
-    pub asmr: inspect_asmr::AsmrUi,
+    /// 预览页里正在看的素材的同组成员，见 `group_list.rs`。
+    pub group_list: group_list::GroupListState,
+    pub completion: completion::CompletionState,
     /// 联网查信息。
     pub(crate) lookup: lookup::LookupState,
     pub player: player::PlayerState,
@@ -380,7 +387,8 @@ impl Default for ShellViewModel {
             files: files::FilesState::default(),
             library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),
-            asmr: inspect_asmr::AsmrUi::default(),
+            group_list: group_list::GroupListState::default(),
+            completion: completion::CompletionState::default(),
             lookup: lookup::LookupState::default(),
             player: player::PlayerState::default(),
             admin: admin::AdminState::default(),
@@ -491,6 +499,7 @@ impl ShellViewModel {
         self.operation.apply(&mut self.files.operation);
         self.operation.apply(&mut self.sidebar.operation);
         self.operation.apply(&mut self.workspace.operation);
+        group_list::settle(self);
         kind_view::settle(self);
         plugin_ui::settle(self);
         self.settle_status(&before, seq, started);

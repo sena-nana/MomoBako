@@ -15,19 +15,19 @@
 //! 元数据编辑区常驻，输入框不因为别的更新重建。
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
 
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
-use nana_ui::runtime::view::{AnyView, IntoView, Signal, dynamic, each, signal, untrack, widget};
+use nana_ui::runtime::view::{AnyView, IntoView, Signal, dynamic, signal, untrack, widget};
 use nana_ui::runtime::{
     JustifySpec, LengthSpec, NodeStyle, OverflowSpec, RadiusTier, ScrollAxes, ScrollView,
     SemanticColorRole, Stack,
 };
 
 use super::super::ShellViewModel;
+use super::super::completion;
 use super::super::files::{FileContext, FileRow, hardlink_label, local_time};
 use super::super::inspect_metadata_view::{self, MetadataSignals};
-use super::super::plugin_ui::{self, LoadedUi};
+use super::super::plugin_ui::{self, PluginBlock, plugin_block_list, plugin_blocks_for};
 use super::batch::{BatchSignals, batch_panel};
 use super::bind::{StyleField, fact_row, fill_container};
 use super::cards::{PreviewLook, preview_box};
@@ -96,61 +96,14 @@ struct SummaryView {
     counts: [String; 3],
 }
 
-/// 插件在详情里加的一块。
-#[derive(Clone, Debug)]
-struct PluginPanel {
-    ui: Arc<LoadedUi>,
-    data: Arc<serde_json::Value>,
-    asset_id: Option<String>,
-    notice: Option<plugin_ui::Notice>,
-}
-
-impl PluginPanel {
-    /// 换了插件或模板内容以后是另一块。能交互的界面换了素材也重建，本地状态不带到下一个素材。
-    fn key(&self) -> (u64, Option<String>) {
-        let asset_id = self.asset_id.clone().filter(|_| self.ui.interactive());
-        (self.ui.stamp, asset_id)
-    }
-}
-
-fn find<'a>(panels: &'a [PluginPanel], key: &(u64, Option<String>)) -> Option<&'a PluginPanel> {
-    panels.iter().find(|panel| panel.key() == *key)
-}
-
-impl PartialEq for PluginPanel {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.ui, &other.ui)
-            && self.asset_id == other.asset_id
-            && self.notice == other.notice
-            && self.data == other.data
-    }
-}
-
-/// 这种素材的插件声明的几块，数据叠上已经读回的详情。
-fn plugin_panels(model: &ShellViewModel, row: &FileRow) -> Vec<PluginPanel> {
-    let uis = &model.admin.plugin_uis;
-    let overlay = model.files.detail_metadata(row.asset_id.as_deref());
-    uis.inspectors(row.asset_kind.as_deref())
-        .iter()
-        .map(|ui| PluginPanel {
-            ui: ui.clone(),
-            data: uis.asset(ui, row, overlay),
-            asset_id: row.asset_id.clone(),
-            notice: model
-                .plugin_ui
-                .notice(&plugin_ui::Target::block(ui.stamp, row.asset_id.clone()))
-                .cloned(),
-        })
-        .collect()
-}
-
-/// 详情里现在有哪几块插件界面。
+/// 现在画着哪几块插件界面：预览页开着时是它右列的，否则是文件详情里的。
 pub(in crate::shell) fn plugin_blocks(model: &ShellViewModel) -> Vec<plugin_ui::Target> {
-    Projection::of(model)
-        .panels
-        .into_iter()
-        .map(|panel| plugin_ui::Target::block(panel.ui.stamp, panel.asset_id))
-        .collect()
+    let blocks = if super::previewing(model) {
+        inspect_metadata_view::viewed_blocks(model)
+    } else {
+        Projection::of(model).blocks
+    };
+    blocks.iter().map(PluginBlock::target).collect()
 }
 
 /// 外框的宽度排法。
@@ -171,7 +124,7 @@ pub(super) struct DetailSignals {
     preview: Signal<PreviewLook>,
     summary: Signal<SummaryView>,
     members: Signal<Vec<group::Member>>,
-    panels: Signal<Vec<PluginPanel>>,
+    blocks: Signal<Vec<PluginBlock>>,
     library_group: Signal<GroupDetailView>,
     batch: BatchSignals,
     lookup: LookupSignals,
@@ -188,7 +141,7 @@ impl DetailSignals {
             preview: signal(projected.preview),
             summary: signal(projected.summary),
             members: signal(projected.members),
-            panels: signal(projected.panels),
+            blocks: signal(projected.blocks),
             library_group: group_detail::view_signal(model),
             batch: BatchSignals::new(model),
             lookup: LookupSignals::new(model),
@@ -203,7 +156,7 @@ impl DetailSignals {
         self.preview.try_set_if_changed(projected.preview);
         self.summary.try_set_if_changed(projected.summary);
         self.members.try_set_if_changed(projected.members);
-        self.panels.try_set_if_changed(projected.panels);
+        self.blocks.try_set_if_changed(projected.blocks);
         if let Some(group) = projected.library_group {
             self.library_group.try_set_if_changed(group);
         }
@@ -221,7 +174,7 @@ struct Projection {
     preview: PreviewLook,
     summary: SummaryView,
     members: Vec<group::Member>,
-    panels: Vec<PluginPanel>,
+    blocks: Vec<PluginBlock>,
     library_group: Option<GroupDetailView>,
 }
 
@@ -252,7 +205,7 @@ impl Projection {
             preview: PreviewLook::default(),
             summary: SummaryView::default(),
             members: Vec::new(),
-            panels: Vec::new(),
+            blocks: Vec::new(),
             library_group: None,
         };
         if super::previewing(model) {
@@ -302,7 +255,7 @@ impl Projection {
             let metadata = row.kind != "directory" && !ctx.trash;
             projected.entry = entry_view(model, &ctx, row);
             projected.preview = PreviewLook::of(row);
-            projected.panels = plugin_panels(model, row);
+            projected.blocks = plugin_blocks_for(model, row);
             projected.key = DetailKey {
                 kind: DetailKind::Entry {
                     key: row.key(),
@@ -716,41 +669,15 @@ fn entry_card(
             .children(stats)
             .key("file-detail-stats")
             .into_any(),
-        panels(signals.panels),
+        plugin_block_list(signals.blocks, "file-detail-plugin"),
     ];
     if editable {
         // 排在标题区后面、事实行前面。
         parts.insert(3, lookup_panel(signals.lookup));
+        parts.push(completion::completion_section(metadata.completion(), true));
         parts.push(inspect_metadata_view::metadata_panel(metadata));
     }
     card(parts, "file-detail-entry")
-}
-
-/// 插件的几块，排在通用信息下面。没有时不占位。
-fn panels(panels: Signal<Vec<PluginPanel>>) -> AnyView {
-    each(panels, PluginPanel::key, move |panel: PluginPanel| {
-        let key = panel.key();
-        let first = panel.data.clone();
-        let shown = key.clone();
-        let data = move || {
-            panels
-                .with(|panels| find(panels, &shown).map(|panel| panel.data.clone()))
-                .unwrap_or_else(|| first.clone())
-        };
-        let notice =
-            move || panels.with(|panels| find(panels, &key).and_then(|panel| panel.notice.clone()));
-        plugin_ui::panel(
-            &panel.ui,
-            panel.asset_id.clone(),
-            data,
-            notice,
-            format!("file-detail-plugin-{}", panel.ui.id),
-        )
-        .unwrap_or_else(|| ().into_any())
-    })
-    .visible(move || panels.with(|panels| !panels.is_empty()))
-    .key("file-detail-plugins")
-    .into_any()
 }
 
 /// 注释和链接：最弱色小标签在上，13px/500 的值在下。没有内容时不占位。

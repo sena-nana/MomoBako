@@ -261,6 +261,8 @@ pub struct AssetGroupMember {
     pub asset_id: String,
     pub path: String,
     pub extension: String,
+    /// 在线条目，仓库里没有实体文件。
+    pub is_virtual: bool,
     /// 组规则的 `memberTitle` 字段，没有时是去掉扩展名的文件名。
     pub title: String,
     /// 连续编号的组里这个成员的编号，不是整数时没有。

@@ -1,6 +1,7 @@
-//! ViewModel 向视图要的一次性动作：焦点放进全局搜索框、键盘移动选择以后把那一行露出来并聚焦。
+//! ViewModel 向视图要的一次性动作：焦点放进全局搜索框、键盘移动选择以后把那一行露出来并聚焦、
+//! 预览换了成员时把同组列表滚到它。
 //!
-//! 这两件事都要等布局：每帧刷新以后看请求序号有没有变。目标行还没建出来（虚拟列表）时先把列表滚到
+//! 这几件事都要等布局：每帧刷新以后看请求序号有没有变。目标行还没建出来（虚拟列表）时先把列表滚到
 //! 它的位置，下一帧建好了再聚焦；试过几帧还找不到就作罢。
 
 use nana_ui::runtime::{Entity, RuntimeDocument, ScrollOffset, ScrollView, StableNodeId};
@@ -17,6 +18,10 @@ pub(super) struct ViewRequests {
     reveal: u64,
     /// 还要等几帧；为 0 时没有在等的行。
     waiting: u8,
+    /// 同组列表已经滚到过的成员。
+    member: Option<String>,
+    /// 同组列表的滚动区和它滚到的位置。换成员时整页正文重建，新的滚动区从这个位置接着。
+    member_scroll: Option<(StableNodeId, f32)>,
 }
 
 impl ViewRequests {
@@ -38,7 +43,50 @@ impl ViewRequests {
         if self.waiting > 0 {
             changed |= self.reveal_row(document, model);
         }
+        if self.member.as_deref() != super::group_list::current_member(model) {
+            changed |= self.reveal_member(document, model);
+        } else if let Some((scroll, top)) = &mut self.member_scroll
+            && let Some(offset) = document.context().world().scroll_offset(*scroll)
+        {
+            *top = offset.y;
+        }
         changed
+    }
+
+    /// 正在预览的成员不在同组列表的视口里就滚过去，上面留两行看得到前几项。
+    fn reveal_member(&mut self, document: &mut RuntimeDocument, model: &ShellViewModel) -> bool {
+        let Some((y, height)) = super::group_list::current_offset(model) else {
+            self.member = None;
+            self.member_scroll = None;
+            return false;
+        };
+        let context = document.context();
+        let world = context.world();
+        let scroll = world
+            .nodes_of_component(document.document(), crate::component_type::<ScrollView>())
+            .find(|id| {
+                context
+                    .assembly_path(*id)
+                    .is_some_and(|path| path.ends_with("/group-list-scroll"))
+            });
+        // 列表还没建出来或没排版，下一帧再看。
+        let Some((scroll, view)) = scroll.and_then(|id| Some((id, world.layout_box(id)?))) else {
+            return false;
+        };
+        if view.height <= 0.0 {
+            return false;
+        }
+        self.member = super::group_list::current_member(model).map(str::to_string);
+        // 视口矮的时候少留，当前这一行要整行露出来。
+        let above = ((view.height / height).floor() - 1.0).clamp(0.0, 2.0);
+        let top = self.member_scroll.map_or(0.0, |(_, top)| top);
+        let top = if y >= top && y + height <= top + view.height {
+            top
+        } else {
+            (y - height * above).max(0.0)
+        };
+        self.member_scroll = Some((scroll, top));
+        scroll_to(document, scroll, top)
     }
 
     fn reveal_row(&mut self, document: &mut RuntimeDocument, model: &ShellViewModel) -> bool {

@@ -28,6 +28,7 @@ mod lyric_pad;
 mod pills;
 mod split;
 mod stage_pad;
+mod strip;
 mod title_width;
 use lyric_box::{GAP as LYRIC_GAP, GAP_STEP as LYRIC_GAP_STEP, LINE as LYRIC_LINE};
 /// 窗口不宽于 820px 时，舞台和歌词改成上下排。
@@ -268,6 +269,7 @@ fn is_remote(path: &str) -> bool {
 /// `lines` 是已经解析的歌词；`active` 是播放头走到的那一行。
 /// `pending` 时歌词文件还在读，空面板写「读取歌词...」。
 /// `art` 是封面的 data URL；没有时唱片中间写「音频」。
+/// `strip` 有值时下面排着同组列表，舞台改成这么高的一行。
 pub(super) fn audio_stage(
     viewport: f32,
     lines: &[super::super::inspect_lyrics::LyricLine],
@@ -275,7 +277,11 @@ pub(super) fn audio_stage(
     caption: &AudioCaption,
     art: Option<&str>,
     pending: bool,
+    strip: Option<f32>,
 ) -> AnyView {
+    if let Some(height) = strip {
+        return strip::strip_view(height, art, lyrics_panel(lines, active, pending));
+    }
     let measured = viewport.is_finite() && viewport > 0.0;
     if !measured {
         eprintln!("Nana 音频舞台视口还没量到，格子不按 minmax 分成像素：{viewport}");
@@ -330,33 +336,14 @@ pub(super) fn audio_stage(
     } else {
         (viewport * 0.04).clamp(24.0, 58.0)
     };
-    let stage = stage_pad::stage_view(stacked, gap, measured, record(art, stacked), heading_block);
-    let lyrics = widget(
-        Stack::fill_column(0.0)
-            .align(if lines.is_empty() {
-                AlignSpec::Center
-            } else {
-                AlignSpec::Stretch
-            })
-            .justify(if lines.is_empty() {
-                JustifySpec::Center
-            } else {
-                JustifySpec::Start
-            })
-            .min_width(LengthSpec::Px(0.0))
-            .with_layout(|layout| {
-                if lines.is_empty() {
-                    tiers::padding(layout, &tiers::Edge::ALL, SpacingStep::PageTight);
-                }
-                layout.flex_grow = Some(1.0);
-                layout.flex_shrink = Some(1.0);
-                layout.flex_basis = Some(LengthSpec::Px(0.0));
-                layout.min_height = Some(LengthSpec::Px(0.0));
-            }),
-    )
-    .children((lyric_body(lines, active, pending),))
-    .key("inspect-audio-lyrics")
-    .into_any();
+    let stage = stage_pad::stage_view(
+        stacked,
+        gap,
+        measured,
+        record(art, diameter::record_size(stacked)),
+        heading_block,
+    );
+    let lyrics = lyrics_panel(lines, active, pending);
     // 歌词列：宽窗口上下留白，空态的 `PageTight` 仍在歌词面板上。
     let info = lyric_pad::info_view(stacked, gap, measured, lyrics);
     let layout = if stacked {
@@ -410,6 +397,40 @@ pub(super) fn audio_stage(
     )
     .children((shell,))
     .key("inspect-player-mount")
+    .into_any()
+}
+
+/// 歌词面板：占满给它的一块，没有歌词时提示居中。
+fn lyrics_panel(
+    lines: &[super::super::inspect_lyrics::LyricLine],
+    active: Option<usize>,
+    pending: bool,
+) -> AnyView {
+    widget(
+        Stack::fill_column(0.0)
+            .align(if lines.is_empty() {
+                AlignSpec::Center
+            } else {
+                AlignSpec::Stretch
+            })
+            .justify(if lines.is_empty() {
+                JustifySpec::Center
+            } else {
+                JustifySpec::Start
+            })
+            .min_width(LengthSpec::Px(0.0))
+            .with_layout(|layout| {
+                if lines.is_empty() {
+                    tiers::padding(layout, &tiers::Edge::ALL, SpacingStep::PageTight);
+                }
+                layout.flex_grow = Some(1.0);
+                layout.flex_shrink = Some(1.0);
+                layout.flex_basis = Some(LengthSpec::Px(0.0));
+                layout.min_height = Some(LengthSpec::Px(0.0));
+            }),
+    )
+    .children((lyric_body(lines, active, pending),))
+    .key("inspect-audio-lyrics")
     .into_any()
 }
 
@@ -781,13 +802,12 @@ fn lyric_tone(index: usize, untimed: bool, active: Option<usize>) -> Option<f32>
 /// 唱片：窗口宽于 820px 时边长是 `clamp(220px, min(32vw, 48vh), 380px)`，
 /// 不宽于 820px 时是 `clamp(140px, min(34vh, 56vw), 230px)`。自绘按较小的一边画正圆。
 /// `art` 有值时铺进中间 58% 的圆，不再写「音频」；没有图时中间仍是封面圆，标签居中。
-fn record(art: Option<&str>, narrow: bool) -> AnyView {
+fn record(art: Option<&str>, size: LengthSpec) -> AnyView {
     let chip: Vec<AnyView> = if art.is_none() {
         vec![pills::pill("音频", true, "inspect-audio-chip")]
     } else {
         Vec::new()
     };
-    let size = diameter::record_size(narrow);
     widget(
         Stack::column(0.0)
             .align(AlignSpec::Center)

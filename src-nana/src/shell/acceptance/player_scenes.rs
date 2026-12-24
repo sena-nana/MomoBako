@@ -32,7 +32,7 @@ const COVER_PNG: &[u8] = include_bytes!(concat!(
     "/tests/fixtures/cover.png"
 ));
 /// 音频预览的字节。
-const TONE_MP3: &[u8] = include_bytes!(concat!(
+pub(super) const TONE_MP3: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/tone.mp3"
 ));
@@ -52,7 +52,6 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
         ("still-playback", still_playback_scene()),
         ("outside-playback", outside_playback_scene()),
         ("live-preview", live_preview_scene()),
-        ("live-asmr", live_asmr_scene()),
         ("preview-text", preview_text_scene()),
         ("preview-image", preview_image_scene()),
         ("preview-audio", preview_audio_scene()),
@@ -323,41 +322,43 @@ fn live_preview_scene() -> ShellViewModel {
     model
 }
 
-/// ASMR 音频预览：根目录的 voice.mp3，元数据里只有库类型和条目类型，不写歌词、时长、封面或色板。
-/// 和音频预览一样读好后接管播放条；资源库扩展在预览框下面画作品队列。
-fn live_asmr_scene() -> ShellViewModel {
-    let metadata = [("libraryKind", "asmr"), ("asmrEntryKind", "audio")];
-    let mut model = preview_scene_with("voice.mp3", TONE_MP3.len() as i64, &metadata);
-    answer_media(&mut model);
-    model
-}
-
 /// 预览场景的起点：在共用底子的根目录里补上这个文件（仓库摘要的素材跟着多一条），
 /// 像双击一样选中它并读回素材详情。之后的读取请求由各场景用夹具字节回答，和宿主派发后送回的消息一样走产品归约。
 fn preview_scene(path: &str, size_bytes: i64) -> ShellViewModel {
     preview_scene_with(path, size_bytes, &[])
 }
 
-/// 同上，文件条目和素材详情都带上给定的文本元数据。
-fn preview_scene_with(path: &str, size_bytes: i64, metadata: &[(&str, &str)]) -> ShellViewModel {
+/// 同上，文件条目和素材详情都带上给定的元数据，`libraryKind` 是主类型。
+pub(super) fn preview_scene_with(
+    path: &str,
+    size_bytes: i64,
+    metadata: &[(&str, Value)],
+) -> ShellViewModel {
+    let kind = metadata
+        .iter()
+        .find(|(key, _)| *key == "libraryKind")
+        .and_then(|(_, value)| value.as_str())
+        .map(str::to_string);
     let mut base = Base::default();
     if !base.entries.iter().any(|entry| entry.path == path) {
         let metadata = metadata
             .iter()
-            .map(|(key, value)| ((*key).to_string(), Value::String((*value).into())))
+            .map(|(key, value)| ((*key).to_string(), value.clone()))
             .collect::<BTreeMap<_, _>>();
-        base.entries
-            .push(tagged_file(path, size_bytes, &[], metadata));
+        let mut entry = tagged_file(path, size_bytes, &[], metadata);
+        entry.asset_kind = kind.clone();
+        base.entries.push(entry);
     }
     let mut model = base.model();
     let asset_id = path.replace('/', "-");
     let mut detail = preview_detail(path, size_bytes);
+    detail.asset_kind = kind;
     detail.metadata = metadata
         .iter()
         .map(|(key, value)| MetadataEntry {
             key: (*key).into(),
-            value_type: "string".into(),
-            value: serde_json::Value::String((*value).into()),
+            value_type: "json".into(),
+            value: value.clone(),
             version: 1,
             updated_at: NOW.into(),
         })
@@ -577,7 +578,7 @@ fn preview_audio_failed_scene() -> ShellViewModel {
 }
 
 /// 用音频夹具回答预览排下的音视频读取，和宿主读完解码后送回的消息一样。
-fn answer_media(model: &mut ShellViewModel) {
+pub(super) fn answer_media(model: &mut ShellViewModel) {
     let request = take_effect(model, |effect| match effect {
         InspectEffect::LoadMedia {
             path, generation, ..

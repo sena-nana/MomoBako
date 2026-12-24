@@ -1,6 +1,6 @@
 //! 元数据面板投影和交互的测试。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nana_ui::runtime::{Entity, IconButton, SemanticColorRole, StableNodeId};
 use serde_json::Value;
@@ -10,7 +10,7 @@ use crate::shell::input::InputMessage;
 use crate::shell::view_harness::ShellHarness;
 use crate::shell::{FilesMessage, ShellMessage};
 
-/// 通用字段、后端种下的系统字段都不进自定义行；作品信息认领的键只在区块画出来时才让出。
+/// 通用字段、后端种下的系统字段都不进自定义行；插件画出来的也不重复列。
 #[test]
 fn custom_rows_skip_reserved_and_seeded_keys() {
     let mut custom = BTreeMap::new();
@@ -34,18 +34,21 @@ fn custom_rows_skip_reserved_and_seeded_keys() {
         "type",
         "favorite",
         "color",
+        "libraryKind",
+        "listeningStatus",
         "artist",
         "workTitle",
     ] {
-        custom.insert(key.to_string(), "x".to_string());
+        custom.insert(key.to_string(), Value::from("x"));
     }
-    let shown = |claimed| {
-        custom_fields(&custom, claimed)
-            .map(|(key, _)| key.as_str())
+    let shown = |drawn: &[&'static str]| {
+        custom_fields(&custom, &drawn.iter().copied().collect::<BTreeSet<_>>())
+            .into_iter()
+            .map(|(key, _)| key)
             .collect::<Vec<_>>()
     };
-    assert_eq!(shown(false), ["artist", "workTitle"]);
-    assert_eq!(shown(true), ["artist"]);
+    assert_eq!(shown(&[]), ["artist", "workTitle"]);
+    assert_eq!(shown(&["workTitle"]), ["artist"]);
 }
 
 /// F7：标签菜单先列仓库的标签分组（去掉草稿里已有的，空了的分组不列，不按输入过滤），再列整个资源库用过的标签：

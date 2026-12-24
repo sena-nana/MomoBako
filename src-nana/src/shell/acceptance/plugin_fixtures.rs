@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::backend::services::repository::{
     ApiDesignSnapshot, CacheSnapshot, CacheUsage, PlaylistPlayerContribution, PluginManifest,
+    PluginUiBundle, PluginUiItem,
 };
 use crate::backend::services::runtime::ExternalApiConnectionStatus;
 
@@ -57,6 +58,44 @@ pub(super) fn bundled_plugins(keep: impl Fn(&str) -> bool) -> Vec<PluginManifest
                 .ok()
         })
         .collect()
+}
+
+/// 这些插件自带的界面，模板读插件源码目录里的文件。读不到的记日志后跳过那个插件。
+pub(super) fn ui_bundles(plugins: &[PluginManifest]) -> Vec<PluginUiBundle> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../External/Plugins");
+    let load = |plugin: &PluginManifest| {
+        let declared = plugin.contributes.get("ui")?.get("items")?.clone();
+        let items = serde_json::from_value::<Vec<PluginUiItem>>(declared)
+            .map_err(|error| error.to_string())
+            .and_then(|items| {
+                let folder = plugin.plugin_id.trim_start_matches("momobako.");
+                let folder = root.join(folder.replace('.', "-"));
+                let templates = items
+                    .iter()
+                    .map(|item| {
+                        fs::read_to_string(folder.join(&item.entry))
+                            .map(|text| (item.entry.clone(), text))
+                            .map_err(|error| format!("{}：{error}", item.entry))
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok((items, templates))
+            });
+        match items {
+            Ok((items, templates)) => Some(PluginUiBundle {
+                plugin_id: plugin.plugin_id.clone(),
+                plugin_name: plugin.name.clone(),
+                official: true,
+                templates,
+                items,
+                ..PluginUiBundle::default()
+            }),
+            Err(error) => {
+                eprintln!("Nana 验收读不到插件界面 {}：{error}", plugin.plugin_id);
+                None
+            }
+        }
+    };
+    plugins.iter().filter_map(load).collect()
 }
 
 /// 插件清单里声明的播放器，按清单顺序。领域服务的 `list_playlist_players` 也从已启用插件的

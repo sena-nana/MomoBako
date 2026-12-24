@@ -27,7 +27,7 @@ use super::super::admin::style::LINE;
 use crate::theme_map::tiers::{self, Elevated, Hairline};
 
 use super::super::hot::HotSignals;
-use super::super::player::{PlaybackMode, PlayerMessage, QueueItem};
+use super::super::player::{PlaybackMode, PlayerMessage, QueueItem, format_time};
 use super::super::row_sync::sync_rows;
 use super::super::{ShellMessage, ShellViewModel};
 use super::icons;
@@ -57,6 +57,8 @@ pub(crate) struct BarProps {
     pub error: Option<String>,
     pub queue_open: bool,
     pub queue_len: usize,
+    /// 刚从上次停下的这个位置接着放。
+    pub resumed_ms: Option<u64>,
     /// 队列浮层滚动区的键：仓库和播放集，换播放集时列表回到顶部。
     pub queue_key: String,
     pub current_id: Option<String>,
@@ -138,6 +140,7 @@ impl BarProps {
             cover: player.settings.object_fit_cover,
             // 有错误就写在次行，没有条目时也写。
             error,
+            resumed_ms: player.just_resumed(),
             // 队列跟 `queue_open` 走，不因为当前项没了就收起。
             queue_open: player.queue_open,
             queue_len: player.queue.len(),
@@ -170,10 +173,13 @@ impl BarProps {
         }
     }
 
-    /// 次行：错误优先，其次是「播放器 · 路径」，没有条目时提示先选播放集。
+    /// 次行：错误优先，刚接着上次放时说一声从哪里接的，平时是「播放器 · 路径」，没有条目时提示先选播放集。
     pub(crate) fn subtitle(&self) -> String {
         if let Some(error) = &self.error {
             return error.clone();
+        }
+        if let Some(position) = self.resumed_ms {
+            return format!("上次停在 {}，已接着播放", format_time(position));
         }
         match &self.item {
             Some(item) if !item.player_label.trim().is_empty() => {

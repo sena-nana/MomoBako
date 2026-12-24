@@ -27,13 +27,12 @@ describe("ASMR plugin contracts", () => {
           sortFields: string[];
           views: string[];
           recognition: Record<string, unknown>;
-          progress: Record<string, unknown>;
         };
       };
     }>("library-asmr");
 
     expect(manifest.pluginId).toBe("momobako.library.asmr");
-    expect(manifest.version).toBe("0.2.0");
+    expect(manifest.version).toBe("0.3.0");
     expect(manifest.sdk).toBe("backend");
     expect(manifest.runtime).toBe("manifest-only");
     expect(manifest.entry).toEqual({});
@@ -82,11 +81,10 @@ describe("ASMR plugin contracts", () => {
       "reviewCount",
     ]));
     expect(manifest.contributes.libraryKind.sortFields).not.toContain("random");
-    expect(manifest.contributes.libraryKind.progress).toMatchObject({
-      statusField: "listeningStatus",
-      positionField: "listeningProgress",
-      lastOpenedField: "lastListenedAt",
-    });
+    expect(manifest.contributes.libraryKind).not.toHaveProperty("progress");
+    expect(manifest.contributes.ui.items).toEqual([
+      expect.objectContaining({ slot: "inspector", kinds: ["asmr"], label: "作品信息" }),
+    ]);
   });
 
   it("declares ASMR folder parser and network providers as candidate-only plugins", () => {

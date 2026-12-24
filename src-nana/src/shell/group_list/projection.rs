@@ -1,0 +1,268 @@
+//! 同组列表写什么：头上的叫法、数量和缺号，每一行的次序号、标题、进度、标记和时长。
+//!
+//! 量词用组自己声明的；没有声明时音频写「轨」，别的写「项」。听过、看过、读过按文件是声音、画面还是书来写。
+
+use crate::backend::services::repository::{AssetGroup, AssetGroupMember, AssetGroupMembers};
+use crate::shell::ShellViewModel;
+use crate::shell::continue_list::ContinueKind;
+use crate::shell::field_labels::field_text;
+use crate::shell::playback_progress::{FINISHED, IN_PROGRESS};
+
+/// 有同组列表时音频预览的高度：一张方封面加几行歌词。
+const AUDIO_HEIGHT: f32 = 232.0;
+/// 有同组列表时视频预览的高度。
+const VIDEO_HEIGHT: f32 = 368.0;
+/// 缺号不超过这么多个时逐个写出来，再多只写数量。
+const NAMED_GAPS: usize = 3;
+
+/// 列表头。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct GroupHead {
+    pub label: String,
+    /// 「6 轨，已听 1 轨」或「已看 3 / 6 集，缺第 5 集」。
+    pub count: String,
+    /// 整组都是音频，给「随机播放」。
+    pub shuffle: bool,
+    /// 能放下整组的播放集：编号和名字。
+    pub playlists: Vec<(String, String)>,
+}
+
+/// 行尾的标记。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum RowMark {
+    #[default]
+    None,
+    Finished,
+    /// 播放条里的就是这一项。
+    Playing,
+}
+
+/// 列表的一行：一个成员，或者一段缺号。
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct GroupRow {
+    pub key: String,
+    /// 缺号没有素材。
+    pub asset_id: Option<String>,
+    pub number: String,
+    pub title: String,
+    /// 看到一半的百分比；没打开过、看完了和缺号没有。
+    pub percent: Option<f64>,
+    pub mark: RowMark,
+    pub duration: String,
+    /// 正在预览的就是这一项。
+    pub current: bool,
+}
+
+impl GroupRow {
+    /// 读屏念的一行：标题后面带上画成图标的状态。
+    pub(super) fn spoken(&self) -> String {
+        match self.mark {
+            RowMark::None => self.title.clone(),
+            RowMark::Finished => format!("{}，已完成", self.title),
+            RowMark::Playing => format!("{}，正在播放", self.title),
+        }
+    }
+}
+
+/// 同组列表的投影。`head` 没有值时整张卡片不出现。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct GroupView {
+    pub head: Option<GroupHead>,
+    pub rows: Vec<GroupRow>,
+}
+
+impl GroupView {
+    pub(super) fn project(model: &ShellViewModel) -> Self {
+        let Some(members) = &model.group_list.members else {
+            return Self::default();
+        };
+        let current = model.inspect.open_path().unwrap_or("");
+        let player = &model.player;
+        let playing = player
+            .current_item()
+            .filter(|_| player.repo_id.as_deref() == Some(model.group_list.repo_id.as_str()))
+            .map(|item| item.path.as_str());
+        Self {
+            head: Some(head(model, members)),
+            rows: rows(members, current, playing),
+        }
+    }
+}
+
+/// 预览框该多高：没有同组列表时占满（`None`），有列表时声音和画面各有固定高度，文档和图片仍尽量占满。
+pub(in crate::shell) fn media_height(model: &ShellViewModel) -> Option<f32> {
+    model.group_list.members.as_ref()?;
+    let extension = model.inspect.open_path()?.rsplit_once('.')?.1;
+    match ContinueKind::of(extension) {
+        ContinueKind::Audio => Some(AUDIO_HEIGHT),
+        ContinueKind::Video => Some(VIDEO_HEIGHT),
+        ContinueKind::Book => None,
+    }
+}
+
+fn head(model: &ShellViewModel, members: &AssetGroupMembers) -> GroupHead {
+    let kinds = |kind: ContinueKind| {
+        members
+            .members
+            .iter()
+            .all(|member| ContinueKind::of(&member.extension) == kind)
+    };
+    let (noun, verb) = if kinds(ContinueKind::Audio) {
+        ("轨", "已听")
+    } else if kinds(ContinueKind::Video) {
+        ("项", "已看")
+    } else {
+        ("项", "已读")
+    };
+    let writable = crate::shell::files::FileContext::from_model(model).writable;
+    GroupHead {
+        label: members.group.label.clone(),
+        count: count(members, noun, verb),
+        shuffle: verb == "已听",
+        playlists: if writable {
+            playlists(model, &members.members)
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// 数量和看过多少，缺号接在后面。
+fn count(members: &AssetGroupMembers, noun: &str, verb: &str) -> String {
+    let total = members.members.len();
+    let started = members.members.iter().any(|item| item.progress.is_some());
+    let done = members.members.iter().filter(|item| finished(item)).count();
+    let base = match &members.group.unit {
+        Some(unit) if started => format!("{verb} {done} / {total} {unit}"),
+        Some(unit) => format!("{total} {unit}"),
+        None if done > 0 => format!("{total} {noun}，{verb} {done} {noun}"),
+        None => format!("{total} {noun}"),
+    };
+    match missing_label(&members.group) {
+        Some(missing) => format!("{base}，{missing}"),
+        None => base,
+    }
+}
+
+/// 缺哪几号：「缺第 5、7 集」，多了只写数量。不缺或没有连续编号时没有。卡片角标和列表头写一样的。
+pub(in crate::shell) fn missing_label(group: &AssetGroup) -> Option<String> {
+    let unit = group.unit.as_ref()?;
+    let missing = &group.missing;
+    Some(match missing.len() {
+        0 => return None,
+        few if few <= NAMED_GAPS => {
+            let numbers = missing.iter().map(i64::to_string).collect::<Vec<_>>();
+            format!("缺第 {} {unit}", numbers.join("、"))
+        }
+        many if many >= AssetGroup::MAX_MISSING => format!("缺 {many} {unit}以上"),
+        many => format!("缺 {many} {unit}"),
+    })
+}
+
+fn finished(member: &AssetGroupMember) -> bool {
+    member
+        .progress
+        .as_ref()
+        .is_some_and(|progress| progress.status == FINISHED)
+}
+
+/// 放得下每一个成员的播放集。
+fn playlists(model: &ShellViewModel, members: &[AssetGroupMember]) -> Vec<(String, String)> {
+    let mut extensions = members
+        .iter()
+        .map(|member| member.extension.as_str())
+        .collect::<Vec<_>>();
+    extensions.sort_unstable();
+    extensions.dedup();
+    let fits = extensions
+        .iter()
+        .map(|extension| model.player.playlists_for(extension))
+        .collect::<Vec<_>>();
+    model
+        .player
+        .playlists
+        .iter()
+        .filter(|playlist| fits.iter().all(|ids| ids.contains(&playlist.playlist_id)))
+        .map(|playlist| (playlist.playlist_id.clone(), playlist.name.clone()))
+        .collect()
+}
+
+/// 成员按次序排，缺的号插在前后两个编号之间，连着缺的合成一行。
+///
+/// `missing` 从小到大，成员按编号从小到大，所以走一遍就能插好；没有编号的成员不会带出缺号。
+fn rows(members: &AssetGroupMembers, current: &str, playing: Option<&str>) -> Vec<GroupRow> {
+    let unit = members.group.unit.as_deref().unwrap_or("集");
+    let mut gaps = runs(&members.group.missing).into_iter().peekable();
+    let mut rows = Vec::with_capacity(members.members.len());
+    for (index, member) in members.members.iter().enumerate() {
+        if let Some(number) = member.number {
+            while let Some((from, to)) = gaps.next_if(|(from, _)| *from < number) {
+                rows.push(gap_row(from, to, unit));
+            }
+        }
+        rows.push(member_row(index, member, current, playing));
+    }
+    rows
+}
+
+/// 连着的号合成一段。
+fn runs(numbers: &[i64]) -> Vec<(i64, i64)> {
+    let mut runs: Vec<(i64, i64)> = Vec::new();
+    for &number in numbers {
+        match runs.last_mut() {
+            Some((_, to)) if *to + 1 == number => *to = number,
+            _ => runs.push((number, number)),
+        }
+    }
+    runs
+}
+
+fn gap_row(from: i64, to: i64, unit: &str) -> GroupRow {
+    GroupRow {
+        key: format!("gap-{from}"),
+        asset_id: None,
+        number: from.to_string(),
+        title: if from == to {
+            format!("缺这一{unit}")
+        } else {
+            format!("缺第 {from}–{to} {unit}")
+        },
+        percent: None,
+        mark: RowMark::None,
+        duration: String::new(),
+        current: false,
+    }
+}
+
+fn member_row(
+    index: usize,
+    member: &AssetGroupMember,
+    current: &str,
+    playing: Option<&str>,
+) -> GroupRow {
+    let progress = member.progress.as_ref();
+    GroupRow {
+        key: member.asset_id.clone(),
+        asset_id: Some(member.asset_id.clone()),
+        number: member
+            .number
+            .map_or_else(|| (index + 1).to_string(), |number| number.to_string()),
+        title: member.title.clone(),
+        percent: progress
+            .filter(|progress| progress.status == IN_PROGRESS)
+            .map(|progress| progress.percent)
+            .filter(|percent| *percent > 0.0 && *percent < 100.0),
+        mark: if playing == Some(member.path.as_str()) {
+            RowMark::Playing
+        } else if finished(member) {
+            RowMark::Finished
+        } else {
+            RowMark::None
+        },
+        duration: member
+            .duration_ms
+            .map(|ms| field_text("durationMs", &ms.into()))
+            .unwrap_or_default(),
+        current: member.path == current,
+    }
+}

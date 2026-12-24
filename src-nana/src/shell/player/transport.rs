@@ -3,6 +3,20 @@
 use super::*;
 
 impl PlayerState {
+    /// 当前项从上次停下的位置接着放了；`None` 是从头放。
+    pub(crate) fn note_resumed(&mut self, position_ms: Option<u64>) {
+        self.resumed = self.current_id.clone().zip(position_ms);
+    }
+
+    /// 刚从哪里接着放。过了一会儿、换了条目就不再提。
+    pub(crate) fn just_resumed(&self) -> Option<u64> {
+        const SHOWN_MS: u64 = 15_000;
+        let (item_id, position) = self.resumed.as_ref()?;
+        let shown = *position..position.saturating_add(SHOWN_MS);
+        (self.current_id.as_ref() == Some(item_id) && shown.contains(&self.session.current_time_ms))
+            .then_some(*position)
+    }
+
     pub(super) fn restore(&mut self, detail: &PlaylistDetail) {
         let repo_id = detail.playlist.repo_id.clone();
         let Some(stored) = self.stored.get(&repo_id).cloned() else {

@@ -9,7 +9,7 @@
 //! - `plugin_ui/actions.rs`：插件提出的改动，确认、执行和撤销；
 //! - `plugin_ui/view.rs`、`plugin_ui/surface.rs`：挂到界面上。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use nana_ui_template::Template;
@@ -21,6 +21,7 @@ use crate::backend::services::repository::PluginUiGrid;
 mod actions;
 mod allow;
 mod asset;
+mod blocks;
 mod load;
 mod session;
 mod surface;
@@ -29,6 +30,7 @@ mod view;
 pub(crate) use actions::ActionsMessage;
 pub(in crate::shell) use actions::{actions_dialog, confirming};
 pub(in crate::shell) use asset::Reads;
+pub(in crate::shell) use blocks::{PluginBlock, plugin_block_list, plugin_blocks_for};
 pub(in crate::shell) use session::{Notice, Target, UiPlace, UiSessions, reduce, settle};
 pub use session::{PluginUiMessage, UiEffect};
 pub(crate) use surface::SurfaceView;
@@ -216,6 +218,14 @@ impl PluginUis {
     pub(in crate::shell) fn inspectors(&self, kind: Option<&str>) -> &[Arc<LoadedUi>] {
         kind.and_then(|kind| self.0.inspectors.get(kind))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// 这种素材的信息块已经画出来的字段，元数据里不再重复列。
+    pub(in crate::shell) fn drawn_fields(&self, kind: Option<&str>) -> BTreeSet<&str> {
+        self.inspectors(kind)
+            .iter()
+            .flat_map(|ui| ui.reads.fields())
+            .collect()
     }
 
     /// 给界面的素材数据。`overlay` 是已经读回的素材详情，盖在列表元数据上。

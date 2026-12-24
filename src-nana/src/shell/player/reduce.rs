@@ -131,7 +131,10 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) {
                 super::super::playback_progress::on_pause(model, clip);
             }
         }
-        PlayerMessage::Seek(position) => model.player.seek(position, &mut model.inspect),
+        PlayerMessage::Seek(position) => {
+            model.player.resumed = None;
+            model.player.seek(position, &mut model.inspect);
+        }
         PlayerMessage::SetVolume(volume) => model.player.set_volume(volume, &mut model.inspect),
         PlayerMessage::SetImageDuration(value) => model.player.set_image_duration(value),
         PlayerMessage::SetObjectFit { cover } => {
@@ -280,6 +283,7 @@ fn resume_picked(model: &mut ShellViewModel) {
     if let (Some(position), Some(item_id)) = (position, model.player.current_id.clone())
         && model.player.session.status == "loading"
     {
+        model.player.resumed = Some((item_id.clone(), position));
         model.player.resume = Some((item_id, position));
     }
 }

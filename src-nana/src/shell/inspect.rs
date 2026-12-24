@@ -56,14 +56,17 @@ const SEEDED_METADATA: &[&str] = &["title", "type", "favorite", "color"];
 const CANDIDATE_METADATA: &[&str] = &["providerCandidates", "asmrProviderCandidates"];
 
 /// 后端叠在元数据上的播放进度，不是用户的字段，不当自定义行列出。
-const PROGRESS_METADATA: &[&str] = &["progressStatus", "progressPercent", "lastOpenedAt"];
+use super::playback_progress::PROGRESS_KEYS;
+/// 类型已经显示成标签，不再列成自定义行。
+const KIND_METADATA: &str = "libraryKind";
 
 /// 元数据区自定义行跳过的保留字段：编辑器自己画的通用字段，加上后端种下的系统字段。
 pub(super) fn is_reserved_metadata(key: &str) -> bool {
     EDITOR_METADATA.contains(&key)
         || SEEDED_METADATA.contains(&key)
         || CANDIDATE_METADATA.contains(&key)
-        || PROGRESS_METADATA.contains(&key)
+        || PROGRESS_KEYS.contains(&key)
+        || key == KIND_METADATA
 }
 
 /// 预览分派结果。`Native` 是内置的压缩包、PDF、文档和模型视图（`native_preview::builtin_view`）。

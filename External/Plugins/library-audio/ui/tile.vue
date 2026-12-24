@@ -16,7 +16,7 @@
   position: absolute;
   top: var(--space-sm);
   right: var(--space-sm);
-  padding: 2px 8px;
+  padding: var(--space-xxs) var(--space-md);
   border-radius: var(--radius-sm);
   background: var(--bg-elev);
   color: var(--text);

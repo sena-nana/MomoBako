@@ -114,6 +114,11 @@ pub(super) fn list(item: &PluginUiItem) -> Result<AllowList, AllowError> {
             // 只要日期，不要时分秒。
             Some(text.split(' ').next().unwrap_or_default().to_string())
         })?
+        .formatter("text", |values| {
+            // 多个值的字段用「、」连起来。
+            let text = field_text("", values.first()?);
+            (!text.is_empty()).then_some(text)
+        })?
         .formatter("size", |values| Some(size_text(values.first()?.as_f64()?)))?
         .formatter("duration", |values| {
             let text = field_text("durationMs", values.first()?);

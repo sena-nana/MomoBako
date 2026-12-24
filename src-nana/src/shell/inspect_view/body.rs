@@ -141,6 +141,8 @@ enum ContentRef<'a> {
         caption: super::audio_stage::AudioCaption,
         /// 本地封面路径。空表示没有可读的图，舞台画封面圆。
         cover_path: Option<&'a str>,
+        /// 下面有同组列表时这一条的高度，舞台改成一行。
+        strip: Option<f32>,
         accent: nana_ui::theme::ThemeAppearance,
     },
     /// 压缩包：左边名单，右边舞台。`shown` 有值时舞台是这一条；否则标题和说明是空闲、准备、不能内联或失败。
@@ -222,6 +224,7 @@ enum Body {
         caption: super::audio_stage::AudioCaption,
         /// 封面 data URL。空表示没有真实像素，舞台画封面圆。
         cover: Option<String>,
+        strip: Option<f32>,
         accent: nana_ui::theme::ThemeAppearance,
     },
     Archive {

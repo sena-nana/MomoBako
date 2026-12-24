@@ -59,6 +59,7 @@
         "seasonTitle",
         "episodeNumber",
         "episodeTitle",
+        "episodeCount",
         "airDate",
         "year",
         "resolution",

@@ -175,6 +175,7 @@ struct GroupAsset {
     asset_id: String,
     path: String,
     extension: String,
+    is_virtual: bool,
     kind: Option<String>,
     metadata: BTreeMap<String, serde_json::Value>,
 }
@@ -210,6 +211,7 @@ impl GroupAsset {
             asset_id: self.asset_id,
             path: self.path,
             extension: self.extension,
+            is_virtual: self.is_virtual,
         }
     }
 }
@@ -454,13 +456,13 @@ impl AssetKinds {
         if wanted.is_empty() {
             return Ok(Vec::new());
         }
-        let mut candidates: BTreeMap<String, (String, String)> = BTreeMap::new();
+        let mut candidates: BTreeMap<String, (String, String, bool)> = BTreeMap::new();
         for (field, values) in wanted {
-            for (asset_id, path, extension, value) in
+            for (asset_id, path, extension, value, is_virtual) in
                 load_field_values(connection, repo_id, directory, field)?
             {
                 if text_of(&value).is_some_and(|text| values.contains(&text.to_lowercase())) {
-                    candidates.insert(asset_id, (path, extension));
+                    candidates.insert(asset_id, (path, extension, is_virtual));
                 }
             }
         }
@@ -468,13 +470,14 @@ impl AssetKinds {
         let mut metadata_by_asset = load_metadata_maps_for_assets(connection, &ids)?;
         Ok(candidates
             .into_iter()
-            .map(|(asset_id, (path, extension))| {
+            .map(|(asset_id, (path, extension, is_virtual))| {
                 let metadata = metadata_by_asset.remove(&asset_id).unwrap_or_default();
                 GroupAsset {
                     kind: self.resolve(&extension, &metadata),
                     asset_id,
                     path,
                     extension,
+                    is_virtual,
                     metadata,
                 }
             })
@@ -567,20 +570,23 @@ fn text_of(value: &serde_json::Value) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// 某个元数据字段的值：素材编号、路径、扩展名、值。给了目录时只看它直属的文件。
+/// 某个元数据字段的一个值：素材编号、路径、扩展名、值、是不是在线条目。
+type FieldValue = (String, String, String, serde_json::Value, bool);
+
+/// 某个元数据字段的全部值。给了目录时只看它直属的文件。
 fn load_field_values(
     connection: &Connection,
     repo_id: &str,
     directory: Option<&str>,
     field: &str,
-) -> Result<Vec<(String, String, String, serde_json::Value)>, rusqlite::Error> {
+) -> Result<Vec<FieldValue>, rusqlite::Error> {
     let prefix = directory.map(|directory| match directory {
         "" => String::new(),
         directory => format!("{directory}/"),
     });
     let mut stmt = connection.prepare(
         r#"
-        SELECT a.asset_id, a.path, a.extension, m.value_json
+        SELECT a.asset_id, a.path, a.extension, m.value_json, a.is_virtual
         FROM assets a
         JOIN metadata m ON m.asset_id = a.asset_id AND m.key = ?3
         WHERE a.repo_id = ?1
@@ -598,6 +604,7 @@ fn load_field_values(
             row.get(1)?,
             row.get(2)?,
             parse_json_column(&value_json)?,
+            row.get::<_, i64>(4)? != 0,
         ))
     })?;
     rows.collect()

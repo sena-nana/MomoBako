@@ -264,7 +264,12 @@ fn adopt_session(player: &mut PlayerState, session: PlaybackSessionState) {
 /// 跳到恢复会话时等着的位置，再按播放意图开始放。
 fn begin_playing(player: &mut PlayerState) {
     let output = player.output().unwrap_or(Output::Clock);
-    if let Some(position) = take_resume(player)
+    let resumed = take_resume(player);
+    // 恢复会话、文件变更后重装也会接着放，那不是「上次停在」。
+    if player.resumed.as_ref().map(|(_, position)| *position) != resumed {
+        player.resumed = None;
+    }
+    if let Some(position) = resumed
         && let Some(error) = player.drive(output, Action::Seek(position))
     {
         eprintln!("Nana 恢复播放进度失败：{error}");

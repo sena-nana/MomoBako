@@ -435,6 +435,8 @@ fn metadata_input_keeps_its_preedit_through_updates() {
         harness.model.inspect.draft_comment().ends_with("注释"),
         "提交的文字没有进草稿"
     );
+    // 注释框聚焦时详情卡滚到了它，新挂的停在顶上。
+    harness.scroll_to_top("file-detail-scroll-");
     harness.assert_same_as_fresh_mount();
 }
 

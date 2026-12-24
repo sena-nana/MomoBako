@@ -1,113 +1,99 @@
-//! 资源库信息区的测试：ASMR 作品行与歌词状态、PDF 页数、空压缩包与原始大小格式。
+//! 压缩包、PDF、文件大小和文件列表上的 ASMR 摘要的测试。
+
+use serde_json::json;
 
 use super::*;
+use crate::shell::ShellPage;
+use crate::shell::preview_fixture::{Meta, audio, row};
 
-fn asmr(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-    let mut custom = BTreeMap::from([("libraryKind".to_string(), "asmr".to_string())]);
-    custom.extend(
-        pairs
+/// L6：文件列表上的 ASMR 摘要：RJ 号、作品名、收听状态、进度和「歌词」用「 · 」连起来；
+/// 后端种下的标题就是文件名，不当作品名；不是 ASMR 条目没有。
+#[test]
+fn file_summary_joins_the_work_fields() {
+    let summary = |name: &str, metadata: Meta| file_summary(&row(name, &metadata));
+    let full = audio(
+        None,
+        &[
+            ("rjCode", json!("RJ01234567")),
+            ("workTitle", json!("夜曲")),
+            ("listeningStatus", json!("listening")),
+            ("listeningProgress", json!(40.4)),
+            ("lyricStatus", json!("local")),
+        ],
+    );
+    assert_eq!(
+        summary("01.mp3", full),
+        "RJ01234567 · 夜曲 · 收听中 · 40% · 歌词"
+    );
+    assert_eq!(
+        summary("01.mp3", audio(None, &[("title", json!("01.mp3"))])),
+        "",
+        "标题就是文件名时不算作品名"
+    );
+    assert_eq!(
+        summary(
+            "01.mp3",
+            audio(
+                None,
+                &[("workId", json!("RJ1")), ("title", json!("夜曲 01"))]
+            )
+        ),
+        "RJ1 · 夜曲 01"
+    );
+    assert_eq!(
+        summary(
+            "01.mp3",
+            Meta::from([("workTitle".to_string(), json!("夜曲"))])
+        ),
+        "",
+        "不是 ASMR 条目"
+    );
+}
+
+/// L6：列表里的 ASMR 文件卡片在标题下多一行摘要，不看当前选中的是哪个文件；ASMR 资源库插件停用时不画。
+#[test]
+fn asmr_cards_carry_the_summary_line_while_the_plugin_is_on() {
+    let mut model = ShellViewModel::for_page(ShellPage::FileList);
+    let metadata = audio(
+        None,
+        &[
+            ("rjCode", json!("RJ01234567")),
+            ("listeningStatus", json!("listening")),
+        ],
+    );
+    model.files.rows = vec![row("01.mp3", &metadata)];
+    // 列表是虚拟的：排一次版以后才按视口建出卡片。
+    let labels = |model: &ShellViewModel| {
+        let mut harness = crate::shell::view_harness::ShellHarness::mount(model.clone());
+        harness.frame();
+        harness
+            .nodes()
+            .into_iter()
+            .filter_map(|node| node.label.map(|label| label.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let shown = labels(&model);
+    assert!(
+        shown.iter().any(|label| label == "01"),
+        "卡片建出来了：{shown:?}"
+    );
+    assert!(
+        shown.iter().any(|label| label == "RJ01234567 · 收听中"),
+        "{shown:?}"
+    );
+    for plugin in model
+        .admin
+        .plugins
+        .iter_mut()
+        .filter(|plugin| plugin.plugin_id == "momobako.library.asmr")
+    {
+        plugin.enabled = false;
+    }
+    assert!(
+        !labels(&model)
             .iter()
-            .map(|(key, value)| (key.to_string(), value.to_string())),
-    );
-    custom
-}
-
-fn rows(sections: &[LibrarySection]) -> Vec<(String, String)> {
-    sections
-        .first()
-        .map(|section| {
-            section
-                .rows
-                .iter()
-                .filter_map(|row| match row {
-                    LibraryRow::Value { label, value, .. } => {
-                        Some((label.to_string(), value.clone()))
-                    }
-                    LibraryRow::Body(_) => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-#[test]
-fn asmr_match_without_lyric_status_says_undetected() {
-    let custom = asmr(&[]);
-    assert!(matches_asmr(&custom));
-    assert_eq!(
-        rows(&library_sections(&custom)),
-        [("歌词".to_string(), "未检测".to_string())]
-    );
-    assert!(lyric_body(&custom).is_none());
-    assert_eq!(format_measure(1200.0), "1,200");
-    assert_eq!(format_measure(1234.5678), "1,234.568");
-    assert_eq!(format_measure(4.5), "4.5");
-}
-
-/// 作品字段、歌词状态和收听进度都不让非 ASMR 条目长出「作品信息」：这一块只挂在 ASMR 条目上。
-#[test]
-fn non_asmr_entries_have_no_work_section() {
-    let mut custom = BTreeMap::new();
-    custom.insert("lyricStatus".to_string(), "local".to_string());
-    custom.insert("workTitle".to_string(), "夜曲".to_string());
-    custom.insert("price".to_string(), "1200".to_string());
-    custom.insert("lyrics".to_string(), "第一行".to_string());
-    assert!(library_sections(&custom).is_empty());
-}
-
-/// 行的顺序和文案按元数据面板；数组连成「甲，乙」以后原样显示，数字字段解析不出时这行不画。
-#[test]
-fn work_rows_follow_their_order_and_formats() {
-    let custom = asmr(&[
-        ("rjCode", "RJ01234567"),
-        ("workTitle", "夜曲"),
-        ("voiceActors", "甲，乙"),
-        ("tags", "治愈"),
-        ("asmrEntryKind", "audio"),
-        ("listeningStatus", "listening"),
-        ("listeningProgress", "40.6"),
-        ("trackDurationMs", "125000"),
-        ("price", "1320"),
-        ("dlCount", "2400"),
-        ("ratingAverage", "4.56"),
-        ("reviewCount", "多"),
-    ]);
-    let shown = rows(&library_sections(&custom));
-    let expected = [
-        ("作品 ID", "RJ01234567"),
-        ("标题", "夜曲"),
-        ("声优", "甲，乙"),
-        ("标签", "治愈"),
-        ("歌词", "未检测"),
-        ("条目类型", "audio"),
-        ("收听状态", "收听中 · 41%"),
-        ("音轨时长", "2:05"),
-        ("价格", "1,320 JPY"),
-        ("销量", "2,400"),
-        ("评分", "4.56"),
-    ]
-    .map(|(label, value)| (label.to_string(), value.to_string()));
-    assert_eq!(shown, expected);
-}
-
-#[test]
-fn lyric_body_is_its_own_section_and_progress_formats() {
-    let custom = asmr(&[
-        ("listeningStatus", "listening"),
-        ("listeningProgress", "40"),
-        ("lyrics", "第一行"),
-    ]);
-    assert_eq!(listening_line(&custom).as_deref(), Some("收听中 · 40%"));
-    assert_eq!(library_sections(&custom).len(), 2);
-    assert_eq!(format_duration(125000.0).as_deref(), Some("2:05"));
-    assert!(format_duration(0.0).is_none());
-    assert_eq!(
-        listening_line(&asmr(&[
-            ("listeningStatus", "unlistened"),
-            ("listeningProgress", "0")
-        ]))
-        .as_deref(),
-        Some("未收听")
+            .any(|label| label.contains("RJ01234567")),
+        "插件停用后不画摘要"
     );
 }
 

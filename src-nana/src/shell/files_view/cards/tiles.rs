@@ -17,6 +17,7 @@ use nana_ui_core::{
 
 use super::super::super::field_labels::field_text;
 use super::super::super::files::{FileRow, Folded, progress};
+use super::super::super::group_list::missing_label;
 use super::super::style;
 use super::{CardBox, CardCell, CardFace, CardItem, CardView, PreviewLook, preview_box, view_key};
 use crate::backend::services::repository::AssetGroup;
@@ -28,8 +29,6 @@ pub(in crate::shell::files_view) const RING: f32 = 2.0;
 pub(in crate::shell::files_view) const CAPTION_HEIGHT: f32 = 26.0;
 /// 只画图时，矮于这个高度就不在没有画面的卡片上写名字。
 const NAMED_HEIGHT: f32 = 90.0;
-/// 缺的编号不超过几个时逐个写出来。
-const NAMED_GAPS: usize = 3;
 /// 成组卡片最多列几个成员。
 const PANEL_MEMBERS: usize = 3;
 /// 成组卡片里成员一行的高度，和标题、说明占的高度。
@@ -64,17 +63,7 @@ impl GroupFace {
     pub(in crate::shell::files_view) fn of(card: &Folded<'_>) -> Option<Self> {
         let group = card.lead.asset_group.as_ref().filter(|_| card.grouped())?;
         let total = Self::total(card, group);
-        let badge = match (group.missing.as_slice(), &group.unit) {
-            ([], _) | (_, None) => format!("{} 项", group.count),
-            (missing @ [_, ..], Some(unit)) if missing.len() <= NAMED_GAPS => {
-                let numbers = missing.iter().map(i64::to_string).collect::<Vec<_>>();
-                format!("缺第 {} {unit}", numbers.join("、"))
-            }
-            (missing, Some(unit)) if missing.len() >= AssetGroup::MAX_MISSING => {
-                format!("缺 {} {unit}以上", missing.len())
-            }
-            (missing, Some(unit)) => format!("缺 {} {unit}", missing.len()),
-        };
+        let badge = missing_label(group).unwrap_or_else(|| format!("{} 项", group.count));
         let subtitle = [Some(group.label.as_str()), group.subtitle.as_deref()]
             .into_iter()
             .flatten()

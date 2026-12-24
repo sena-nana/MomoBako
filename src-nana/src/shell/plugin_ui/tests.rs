@@ -40,7 +40,7 @@ pub(in crate::shell) fn bundled(name: &str) -> (PluginManifest, PluginUiBundle) 
 fn bundled_templates_load_and_read_only_declared_fields() {
     let mut plugins = Vec::new();
     let mut bundles = Vec::new();
-    for name in ["library-anime", "library-audio"] {
+    for name in ["library-anime", "library-asmr", "library-audio"] {
         let (manifest, bundle) = bundled(name);
         plugins.push(manifest);
         bundles.push(bundle);

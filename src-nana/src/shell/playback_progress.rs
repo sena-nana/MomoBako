@@ -158,7 +158,7 @@ fn is_media_path(path: &str) -> bool {
         .is_some_and(|(_, extension)| matches!(classify(extension), PreviewKind::Media))
 }
 
-fn unix_now_ms() -> u64 {
+pub(super) fn unix_now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
@@ -250,6 +250,7 @@ pub(super) fn land(
     if model.inspect.current_asset_id() == Some(asset_id) {
         model.inspect.progress = progress.cloned();
     }
+    model.group_list.note_progress(asset_id, progress);
     let files = &mut model.files;
     for row in files
         .rows
@@ -296,32 +297,9 @@ pub(super) fn listening_status(metadata: &BTreeMap<String, Value>) -> String {
     .to_string()
 }
 
-/// ASMR 作品信息里的收听几行优先用进度表的值。`shown` 是已经画成文字的元数据。
-pub(super) fn fill_listening(
-    shown: &mut BTreeMap<String, String>,
-    progress: Option<&AssetProgress>,
-) {
-    let Some(progress) = progress else {
-        return;
-    };
-    let status = if progress.status == FINISHED {
-        "listened"
-    } else {
-        "listening"
-    };
-    shown.insert("listeningStatus".into(), status.into());
-    shown.insert(
-        "listeningProgress".into(),
-        progress.percent.round().to_string(),
-    );
-    shown.insert("lastListenedAt".into(), progress.last_opened_at.clone());
-    if let Some(duration_ms) = progress.duration_ms {
-        shown.insert("trackDurationMs".into(), duration_ms.to_string());
-    }
-}
-
 /// 预览刚接管播放条：看到一半的从上次的位置接着放，看完的和没看过的从头放。
 pub(crate) fn resume_opened(model: &mut ShellViewModel) {
+    model.player.note_resumed(None);
     let clip = playing_clip(&model.player);
     if !model.player.session.can_seek {
         return;
@@ -333,6 +311,7 @@ pub(crate) fn resume_opened(model: &mut ShellViewModel) {
         return;
     }
     super::player::reduce(model, PlayerMessage::Seek(position));
+    model.player.note_resumed(Some(position));
 }
 
 /// 上次停下的位置。「继续」列表和素材详情里各有一份时用后打开的那一份。

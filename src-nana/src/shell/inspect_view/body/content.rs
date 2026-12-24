@@ -42,8 +42,10 @@ impl ContentRef<'_> {
                 pending,
                 caption,
                 cover_path,
+                strip,
                 accent,
             } => {
+                strip.map(f32::to_bits).hash(hasher);
                 (
                     name,
                     viewport.to_bits(),
@@ -160,6 +162,7 @@ impl ContentRef<'_> {
                 pending,
                 caption,
                 cover_path,
+                strip,
                 accent,
                 ..
             } => Body::Audio {
@@ -168,6 +171,7 @@ impl ContentRef<'_> {
                 active,
                 pending,
                 caption,
+                strip,
                 accent,
                 cover: cover_path.and_then(super::super::audio_stage::cover_data_url),
             },
@@ -282,6 +286,7 @@ pub(in super::super) fn content_view(content: &PreviewContent) -> AnyView {
             pending,
             caption,
             cover,
+            strip,
             accent,
         } => {
             super::super::audio_stage::lyric_lift::note_accent(*accent);
@@ -292,6 +297,7 @@ pub(in super::super) fn content_view(content: &PreviewContent) -> AnyView {
                 caption,
                 cover.as_deref(),
                 *pending,
+                *strip,
             )
         }
         Body::Archive {
