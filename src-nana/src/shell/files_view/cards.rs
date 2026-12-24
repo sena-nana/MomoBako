@@ -842,8 +842,6 @@ fn title(label: String, list: bool) -> Text {
     if list { node } else { style::centered(node) }
 }
 
-/// 缩略图盒：已有纹理用 cover 铺满；只有像素时自绘 cover；都没有时按类型画白色图标。
-///
 /// 别处用的缩略图盒，尺寸固定。
 pub(in crate::shell) fn thumbnail_box(
     look: impl Fn() -> PreviewLook + Clone + Send + 'static,
@@ -855,6 +853,8 @@ pub(in crate::shell) fn thumbnail_box(
     preview_box(look, Some(width), height, THUMBNAIL_ICON, radius, key)
 }
 
+/// 缩略图盒：已有纹理用 cover 铺满；只有像素时自绘 cover；都没有时按类型画白色图标。
+///
 /// 盒子的自绘和纹理节点都绑在 `look` 上：缩略图到达时只换这两样，盒子不重建。没有纹理时纹理节点
 /// 藏着、不占布局。`width` 为空时撑满所在列宽（详情卡片用）。
 pub(super) fn preview_box<F>(

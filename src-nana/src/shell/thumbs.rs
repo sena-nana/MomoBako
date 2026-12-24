@@ -63,6 +63,7 @@ pub fn decode_preview_pixels(bytes: &[u8]) -> Result<super::PreviewPixels, Strin
     }
     let mut image = decode_oriented(bytes).map_err(|error| format!("图片解码失败：{error}"))?;
     let (width, height) = image.dimensions();
+    let original = (width, height);
     if width == 0 || height == 0 {
         return Err(format!("图片尺寸不受支持：{width}x{height}"));
     }
@@ -73,6 +74,7 @@ pub fn decode_preview_pixels(bytes: &[u8]) -> Result<super::PreviewPixels, Strin
     let rgba = image.to_rgba8();
     let (width, height) = rgba.dimensions();
     Ok(super::PreviewPixels {
+        natural: ((width, height) != original).then_some(original),
         width,
         height,
         rgba: rgba.into_raw(),
@@ -136,12 +138,14 @@ fn rasterize_svg(bytes: &[u8]) -> Result<super::PreviewPixels, String> {
             let mut rgba = raster.rgba.to_vec();
             unpremultiply(&mut rgba);
             super::PreviewPixels {
+                natural: Some((document.width, document.height)),
                 width: raster.width,
                 height: raster.height,
                 rgba,
             }
         }
         None => super::PreviewPixels {
+            natural: None,
             width: document.width,
             height: document.height,
             rgba: document.rgba.to_vec(),

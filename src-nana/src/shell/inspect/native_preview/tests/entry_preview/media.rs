@@ -270,6 +270,7 @@ fn archive_entry_draws_uncompressed_avi_frames_without_opening_the_sound_device(
 
     harness.model.inspect.preview_token = Some("video:movie/clip.avi:0:32".into());
     harness.model.inspect.preview_pixels = Some(crate::shell::PreviewPixels {
+        natural: None,
         width: 2,
         height: 2,
         rgba: vec![255; 16],

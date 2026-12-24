@@ -20,6 +20,7 @@ use super::inspect_metadata_view::MetadataSignals;
 use super::inspect_view::PreviewSignals;
 use super::player_view::bar::{BarSignals, player_bar};
 use super::plugin_ui::{self, GridContext, SurfaceView, UiPlace};
+use super::view_part_primary::RouteKey;
 use super::{ShellMessage, ShellPage, ShellViewModel};
 
 mod batch;
@@ -131,6 +132,11 @@ pub(crate) fn previewing(model: &ShellViewModel) -> bool {
         && model
             .files
             .preview_open(model.inspect.target_path.as_deref())
+}
+
+/// 预览页就在屏幕上：没有切到日志、继续这些面板。按键和滚轮只在这时归它。
+pub(crate) fn preview_on_screen(model: &ShellViewModel) -> bool {
+    previewing(model) && RouteKey::of(model) == RouteKey::Files
 }
 
 /// 文件列的常驻信号。

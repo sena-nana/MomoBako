@@ -155,6 +155,13 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         }
         ShellMessage::SelectFile { path, asset_id } => select_file(model, path, asset_id),
         ShellMessage::OpenDirectory(path) => open_directory(model, path),
+        ShellMessage::AssetDetailRead { ask, result } => {
+            if model.detail_asks.answer(ask) {
+                asset_detail_loaded(model, result);
+            } else {
+                eprintln!("Nana 过期的素材详情不用，后来又要过别的：第 {ask} 次");
+            }
+        }
         ShellMessage::AssetDetailLoaded(result) => asset_detail_loaded(model, result),
         ShellMessage::RefreshAssetLoaded(result) => model.note_refresh_asset(result),
         ShellMessage::PreviewPixelsLoaded { source, pixels } => {

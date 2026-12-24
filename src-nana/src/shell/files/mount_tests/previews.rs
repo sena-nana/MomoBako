@@ -198,6 +198,7 @@ fn video_previews_never_fall_into_the_audio_stage() {
 
     model.inspect.preview_token = Some("video:clip.avi:0:32".into());
     model.inspect.preview_pixels = Some(crate::shell::PreviewPixels {
+        natural: None,
         width: 2,
         height: 2,
         rgba: vec![255; 16],

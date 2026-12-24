@@ -277,7 +277,8 @@ pub(crate) fn effects(
                 protocol::dispatch_confirm_hardlink(app, context, repo_id, candidate_id);
             }
             FilesEffect::LoadAsset { repo_id, asset_id } => {
-                protocol::dispatch_asset(app, context, repo_id, asset_id)
+                let ask = app.shell.detail_asks.ask();
+                protocol::dispatch_asset(app, context, repo_id, asset_id, ask)
             }
             FilesEffect::BatchMetadata {
                 repo_id,

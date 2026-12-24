@@ -90,6 +90,10 @@ pub struct ImageViewState {
     idle_ms: u64,
     /// 已经在列表有这么多行时续读过下一页；没读成时不反复读。
     paged_at: Option<usize>,
+    /// 系统窗口现在是全屏。
+    window_full: bool,
+    /// 系统窗口是看图带进全屏的，退出时由它还原。
+    owns_window: bool,
 }
 
 impl ImageViewState {
@@ -188,13 +192,13 @@ pub(crate) fn showing_image(model: &ShellViewModel) -> bool {
             .is_some_and(|(_, extension)| classify(extension) == PreviewKind::Image)
 }
 
-/// 解出来的图片宽高；还没解出来时没有。
+/// 原图的宽高；还没解出来时没有。
 pub(crate) fn natural(model: &ShellViewModel) -> Option<(u32, u32)> {
     if !showing_image(model) {
         return None;
     }
     let pixels = model.inspect.preview_pixels.as_ref()?;
-    Some((pixels.width, pixels.height))
+    Some(pixels.natural_size())
 }
 
 /// 图片和现在这个舞台。
@@ -280,7 +284,11 @@ fn enter_full(model: &mut ShellViewModel) {
     state.full = true;
     state.zoom = Zoom::default();
     state.idle_ms = 0;
-    model.input.queue_fullscreen(true);
+    // 窗口本来就是系统全屏时不动它，退出看图也不还原。
+    if !state.window_full {
+        state.owns_window = true;
+        model.input.queue_fullscreen(true);
+    }
 }
 
 /// 退出全屏，回到预览页。
@@ -291,7 +299,19 @@ pub(super) fn leave_full(model: &mut ShellViewModel) {
     }
     state.full = false;
     state.zoom = Zoom::default();
-    model.input.queue_fullscreen(false);
+    if std::mem::take(&mut state.owns_window) {
+        model.input.queue_fullscreen(false);
+    }
+}
+
+/// 窗口的全屏变了。全屏看图时系统把窗口退出全屏（窗口按钮、菜单），看图也跟着退出。
+pub(crate) fn note_window_full(model: &mut ShellViewModel, full: bool) {
+    let state = &mut model.image_view;
+    state.window_full = full;
+    if !full && state.full {
+        state.owns_window = false;
+        leave_full(model);
+    }
 }
 
 /// 归约收尾：换了素材回到适合窗口；离开预览、切到不是图片的素材或者读不出图片时退出全屏；
@@ -309,7 +329,7 @@ pub(super) fn settle(model: &mut ShellViewModel) {
     if model.image_view.full && (failed || !showing_image(model)) {
         leave_full(model);
     }
-    if !previewing {
+    if !files_view::preview_on_screen(model) {
         model.image_view.paged_at = None;
     } else if let Some(rows) = neighbors::wants_more(model) {
         if model.image_view.paged_at != Some(rows) {

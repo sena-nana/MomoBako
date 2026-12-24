@@ -40,6 +40,7 @@ pub(crate) use context_menu::{
 pub(crate) use files_view::load_more_if_sentinel_near;
 pub(crate) use input::pointer_leave_message;
 pub(crate) mod completion;
+mod detail_asks;
 pub(crate) mod group_list;
 pub(crate) mod image_view;
 mod inspect;
@@ -143,6 +144,11 @@ pub enum ShellMessage {
         asset_id: Option<String>,
     },
     OpenDirectory(String),
+    /// 派发层读回第 `ask` 次要的素材详情；后来又要过别的，这一份就不用了。
+    AssetDetailRead {
+        ask: u64,
+        result: Result<AssetDetail, String>,
+    },
     AssetDetailLoaded(Result<AssetDetail, String>),
     /// 同一个仓库刷新以后重读的素材详情。失败只记日志，不改页面。
     RefreshAssetLoaded(Result<AssetDetail, String>),
@@ -254,6 +260,15 @@ pub struct PreviewPixels {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// 原图的宽高：缩小过的大图和放大重画的 SVG 才和像素不一样，这时记在这里。
+    pub natural: Option<(u32, u32)>,
+}
+
+impl PreviewPixels {
+    /// 原图的宽高。
+    pub fn natural_size(&self) -> (u32, u32) {
+        self.natural.unwrap_or((self.width, self.height))
+    }
 }
 
 /// 宿主无关的窗口生命周期动作。
@@ -334,6 +349,8 @@ pub struct ShellViewModel {
     pub group_list: group_list::GroupListState,
     /// 预览页里看图的缩放和全屏，见 `image_view.rs`。
     pub image_view: image_view::ImageViewState,
+    /// 素材详情读到第几份。
+    pub(crate) detail_asks: detail_asks::DetailAsks,
     pub completion: completion::CompletionState,
     /// 联网查信息。
     pub(crate) lookup: lookup::LookupState,
@@ -394,6 +411,7 @@ impl Default for ShellViewModel {
             inspect: inspect::InspectState::default(),
             group_list: group_list::GroupListState::default(),
             image_view: image_view::ImageViewState::default(),
+            detail_asks: detail_asks::DetailAsks::default(),
             completion: completion::CompletionState::default(),
             lookup: lookup::LookupState::default(),
             player: player::PlayerState::default(),

@@ -107,7 +107,8 @@ pub(crate) fn effects(
                 step,
             } => dispatch_history(app, context, repo_id, asset_id, step),
             InspectEffect::LoadAsset { repo_id, asset_id } => {
-                dispatch_asset(app, context, repo_id, asset_id)
+                let ask = app.shell.detail_asks.ask();
+                dispatch_asset(app, context, repo_id, asset_id, ask)
             }
             InspectEffect::ReloadAsset { repo_id, asset_id } => {
                 dispatch_refresh_asset(app, context, repo_id, asset_id)
@@ -501,8 +502,12 @@ fn dispatch_asset(
     context: &RuntimeProgramContext<ShellMessage>,
     repo_id: String,
     asset_id: String,
+    ask: u64,
 ) {
-    let failed = |error| ShellMessage::AssetDetailLoaded(Err(error));
+    let failed = move |error| ShellMessage::AssetDetailRead {
+        ask,
+        result: Err(error),
+    };
     spawn_service(
         app.services.as_ref(),
         context,
@@ -510,7 +515,10 @@ fn dispatch_asset(
         failed,
         |services| {
             let query = services.repository_query.clone();
-            move || ShellMessage::AssetDetailLoaded(query.get_asset_detail(repo_id, asset_id))
+            move || ShellMessage::AssetDetailRead {
+                ask,
+                result: query.get_asset_detail(repo_id, asset_id),
+            }
         },
     );
 }

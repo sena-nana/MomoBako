@@ -182,6 +182,7 @@ pub(super) fn dispatch_asset(
     context: &RuntimeProgramContext<ShellMessage>,
     repo_id: String,
     asset_id: String,
+    ask: u64,
 ) {
     let failed = |error| files_message(FilesMessage::NoteError(error));
     spawn_service(
@@ -191,7 +192,10 @@ pub(super) fn dispatch_asset(
         failed,
         |services| {
             let query = services.repository_query.clone();
-            move || ShellMessage::AssetDetailLoaded(query.get_asset_detail(repo_id, asset_id))
+            move || ShellMessage::AssetDetailRead {
+                ask,
+                result: query.get_asset_detail(repo_id, asset_id),
+            }
         },
     );
 }

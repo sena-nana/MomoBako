@@ -278,6 +278,7 @@ fn native_pages_never_reach_the_preview_texture() {
     model.reduce(ShellMessage::PreviewPixelsLoaded {
         source: source("pics/a.png"),
         pixels: Ok(PreviewPixels {
+            natural: None,
             width: 1,
             height: 1,
             rgba: vec![1, 2, 3, 4],
@@ -384,6 +385,7 @@ fn the_preview_texture_is_wanted_only_while_the_frame_draws_it() {
     model.reduce(ShellMessage::PreviewPixelsLoaded {
         source: source("pics/a.png"),
         pixels: Ok(PreviewPixels {
+            natural: None,
             width: 1,
             height: 1,
             rgba: vec![1, 2, 3, 4],
@@ -402,6 +404,7 @@ fn the_preview_texture_is_wanted_only_while_the_frame_draws_it() {
     model.player.still = Some(StillShow {
         path: "pics/a.png".into(),
         frame: Some(PreviewPixels {
+            natural: None,
             width: 1,
             height: 1,
             rgba: vec![9; 4],

@@ -614,6 +614,7 @@ fn put_frame(model: &mut ShellViewModel, time_ms: u64, size: (u32, u32), rgba: &
     let decoded_without_host =
         model.inspect.preview_token.is_none() && model.inspect.preview_pixels.is_some();
     model.inspect.preview_pixels = Some(PreviewPixels {
+        natural: None,
         width: size.0,
         height: size.1,
         rgba: rgba.to_vec(),

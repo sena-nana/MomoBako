@@ -130,9 +130,11 @@ fn listed(model: &ShellViewModel) -> Option<(Vec<&FileRow>, usize)> {
     Some((rows, index))
 }
 
-/// 一共几个文件。没读完时按目录的总数算，减去已经读到的文件夹。
+/// 一共几个文件。目录没读完时按它的总数算，减去已经读到的文件夹；分类、智能文件夹和资源库视图
+/// 不是目录里的条目，只数列出来的。
 fn total(model: &ShellViewModel, files: usize) -> usize {
-    if !model.files.has_more {
+    let ctx = FileContext::from_model(model);
+    if !model.files.has_more || ctx.missing || ctx.is_virtual() || model.files.off_directory(&ctx) {
         return files;
     }
     let folders = model.files.rows.len().saturating_sub(files);

@@ -238,6 +238,7 @@ pub(in super::super) fn place_video(
         return;
     };
     model.inspect.preview_pixels = Some(super::super::super::super::PreviewPixels {
+        natural: None,
         width,
         height,
         rgba,

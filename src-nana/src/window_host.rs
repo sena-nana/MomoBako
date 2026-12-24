@@ -356,6 +356,10 @@ pub(crate) fn on_window_event(
         nana_ui_platform::WindowEvent::ReducedMotionChanged { .. } => {
             RuntimeProgramUpdate::redraw(context.window_id())
         }
+        nana_ui_platform::WindowEvent::ModeChanged { id, mode } => {
+            crate::shell::image_view::note_window_full(&mut app.shell, mode.fullscreen.is_some());
+            RuntimeProgramUpdate::redraw(*id)
+        }
         nana_ui_platform::WindowEvent::FileDialogCompleted { id, result } => {
             let failed = result.error.as_ref().map(|error| format!("{error:?}"));
             let paths = result

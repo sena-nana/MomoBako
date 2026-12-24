@@ -30,6 +30,7 @@ fn loaded(model: &mut ShellViewModel, path: &str, (width, height): (u32, u32)) {
             modified_at: None,
         },
         pixels: Ok(PreviewPixels {
+            natural: None,
             width,
             height,
             rgba: vec![200; (width * height * 4) as usize],
@@ -253,6 +254,100 @@ fn the_stage_zooms_and_pans() {
         (centered.x - middle).abs() < 2.0,
         "点小地图中间就看中间：{centered:?} {middle}"
     );
+}
+
+/// 连按方向键时详情乱序回来：只用最后要的那一份，先要的成功或失败都不用。
+#[test]
+fn late_details_of_an_earlier_asset_are_dropped() {
+    let mut model = scene();
+    let first = model.detail_asks.ask();
+    send(&mut model, ImageViewMessage::Step(-1));
+    let last = model.detail_asks.ask();
+    let read = |ask, path: &str| ShellMessage::AssetDetailRead {
+        ask,
+        result: Ok(detail(path, &BTreeMap::new(), 1)),
+    };
+    assert!(model.detail_asks.pending());
+    model.reduce(read(last, "一.png"));
+    assert!(!model.detail_asks.pending());
+    model.reduce(read(first, "二.png"));
+    assert_eq!(model.inspect.open_path(), Some("一.png"));
+    model.reduce(ShellMessage::AssetDetailRead {
+        ask: first,
+        result: Err("读不出".into()),
+    });
+    assert_eq!(
+        model.page,
+        ShellPage::SelectedFile,
+        "过期的失败不换成错误页"
+    );
+}
+
+/// 切到日志这些面板后，方向键和 Esc 不动看不见的预览。
+#[test]
+fn keys_leave_a_hidden_preview_alone() {
+    let mut harness = ShellHarness::mount_at(scene(), 1440.0, 900.0);
+    let plain = nana_ui::InputModifiers::default();
+    harness.apply(ShellMessage::SetWorkspacePanel(
+        crate::shell::WorkspacePanel::Logs,
+    ));
+    harness.shortcut("ArrowLeft", plain);
+    harness.shortcut("Escape", plain);
+    assert_eq!(harness.model.inspect.open_path(), Some("二.png"));
+    assert!(files_view::previewing(&harness.model));
+}
+
+/// 排着的窗口命令有几条。
+fn window_commands(model: &mut ShellViewModel) -> usize {
+    let id = nana_ui_platform::WindowId(1);
+    model.input.take_platform_commands(id, false).len()
+}
+
+/// 系统把窗口退出全屏时看图跟着退出；窗口本来就全屏时，看图不动它。
+#[test]
+fn the_window_and_full_view_stay_in_step() {
+    let mut model = scene();
+    window_commands(&mut model);
+    send(&mut model, ImageViewMessage::EnterFull);
+    assert_eq!(window_commands(&mut model), 1);
+    note_window_full(&mut model, true);
+    note_window_full(&mut model, false);
+    assert!(!model.image_view.is_full());
+    assert_eq!(window_commands(&mut model), 0);
+
+    note_window_full(&mut model, true);
+    send(&mut model, ImageViewMessage::EnterFull);
+    send(&mut model, ImageViewMessage::LeaveFull);
+    assert_eq!(window_commands(&mut model), 0);
+}
+
+/// 小的矢量图解码时画大了，适合窗口和百分比仍按原来的大小。
+#[test]
+fn a_small_vector_image_keeps_its_size() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24"/></svg>"#;
+    let pixels = crate::decode_preview_pixels(svg).expect("解码");
+    assert!(pixels.width > 24);
+    assert_eq!(pixels.natural_size(), (24, 24));
+    let mut model = scene();
+    model.inspect.preview_pixels = Some(pixels);
+    sized(&mut model, false);
+    let look = StageLook::of(&model, false);
+    assert_eq!(look.percent, Some(100));
+    assert_eq!(look.area.expect("舞台").width, 24.0);
+}
+
+/// 目录没读完时按目录的总数算；分类里只数列出来的。
+#[test]
+fn categories_count_only_what_they_list() {
+    let mut model = scene();
+    model.files.has_more = true;
+    model.files.total_entries = 1000;
+    assert_eq!(StripView::of(&model).position, "2 / 1000");
+    model.files.category_rows = model.files.rows.clone().into();
+    model
+        .files
+        .set_library_rows(crate::shell::files::LibraryRows::Files);
+    assert_eq!(StripView::of(&model).position, "2 / 4");
 }
 
 fn settle_all(harness: &mut ShellHarness) {

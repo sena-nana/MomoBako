@@ -274,7 +274,10 @@ fn the_group_joins_a_playlist_in_order() {
 /// 打开的成员不在列表视口里时滚过去，已经看得到就不动。
 #[test]
 fn the_list_scrolls_to_the_open_member() {
-    let mut model = scene(&files(), "a/1.mp3");
+    // 两个成员都在当前列表里：预览框下的前后素材一直在，列表的高度不变。
+    let mut rows = files();
+    rows.push(("a/30.mp3", audio(Some("a"), &[])));
+    let mut model = scene(&rows, "a/1.mp3");
     let mut members: Vec<_> = (3..=30)
         .map(|index| member(&format!("a/{index}.mp3"), None, None))
         .collect();

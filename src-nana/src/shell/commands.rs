@@ -17,7 +17,7 @@ use nana_ui_core::KeyContext;
 use super::files::{
     DisplayMode, FileContext, FileDialog, FilesMessage, MoveStep, NavigationKey, ThumbnailScale,
 };
-use super::files_view::{GROUP_CARD, previewing};
+use super::files_view::{GROUP_CARD, preview_on_screen};
 use super::image_view;
 use super::library_views::LibraryViewMessage;
 use super::sidebar::{ShortcutId, SidebarMessage, parent_path};
@@ -385,12 +385,14 @@ pub(crate) fn shortcut_messages(
     }
     let typing = context.contains(CONTEXT_TEXT_INPUT);
     if !typing && !consumed {
-        if let Some(step) = image_view::arrow_step(model, key) {
-            return vec![step];
+        if !in_sidebar_tree(document) {
+            if let Some(step) = image_view::arrow_step(model, key) {
+                return vec![step];
+            }
         }
         // 上面没有能关的一层时，Escape 从预览回到列表。
         let leaves = key.logical.0.as_ref() == "Escape" && !key.repeat;
-        if leaves && previewing(model) && escape_layer(model).is_none() {
+        if leaves && preview_on_screen(model) && escape_layer(model).is_none() {
             return vec![ShellMessage::Files(FilesMessage::ExitPreview)];
         }
     }
@@ -455,6 +457,19 @@ fn focus_place(document: &RuntimeDocument) -> FocusPlace {
     } else {
         FocusPlace::Elsewhere
     }
+}
+
+/// 焦点在侧栏的文件夹树或智能文件夹树上：左右键是展开和收起，不切素材。
+fn in_sidebar_tree(document: &RuntimeDocument) -> bool {
+    let context = document.context();
+    context
+        .world()
+        .focused(document.document())
+        .and_then(|node| context.assembly_path(node))
+        .is_some_and(|path| {
+            path.split('/')
+                .any(|part| matches!(part, "folder-tree" | "smart-tree"))
+        })
 }
 
 /// `node` 是不是一张挂着的文件卡片。

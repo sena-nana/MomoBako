@@ -20,7 +20,7 @@ pub(crate) fn note_input(
     document: &RuntimeDocument,
     payload: &InputPayload,
 ) -> Vec<ShellMessage> {
-    if !files_view::previewing(model) {
+    if !files_view::preview_on_screen(model) {
         return Vec::new();
     }
     let message = match payload {
@@ -90,7 +90,12 @@ fn under(document: &RuntimeDocument, x: f32, y: f32, key: &str) -> Option<(f32, 
 /// 左右方向键切到前后的素材。按着修饰键时不算。
 pub(crate) fn arrow_step(model: &ShellViewModel, key: &KeyInput) -> Option<ShellMessage> {
     let held = key.modifiers;
-    if held.control || held.meta || held.alt || held.shift || !files_view::previewing(model) {
+    if held.control || held.meta || held.alt || held.shift || !files_view::preview_on_screen(model)
+    {
+        return None;
+    }
+    // 按住不放时，等上一个的详情回来再切下一个。
+    if key.repeat && model.detail_asks.pending() {
         return None;
     }
     let step = match key.logical.0.as_ref() {

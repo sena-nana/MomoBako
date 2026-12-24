@@ -6,13 +6,12 @@
 use nana_ui::icons_tabler::{CHEVRON_LEFT, CHEVRON_RIGHT, MINUS, PLUS};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, dynamic, fields, signal, when, widget};
 use nana_ui::runtime::{
-    Activate, AlignSpec, BoxPaint, IconButton, IconGlyph, JustifySpec, LayoutBox, LengthSpec,
-    ListItem, NodeStyle, PaintContext, Painter, PointerDragPhase, PointerDragged, RadiusTier,
-    SemanticColorRole, SemanticPaint, SizeChanged, Stack, ViewContext,
+    Activate, AlignSpec, IconButton, IconGlyph, JustifySpec, LengthSpec, ListItem, NodeStyle,
+    PointerDragPhase, PointerDragged, RadiusTier, SemanticColorRole, SemanticPaint, SizeChanged,
+    Stack, ViewContext,
 };
 use nana_ui_core::{
-    ControlSize, CursorSpec, OverflowSpec, PaintColor, PointerEventsSpec, PositionSpec,
-    SpacingStep, TextWeight,
+    ControlSize, CursorSpec, OverflowSpec, PointerEventsSpec, PositionSpec, SpacingStep, TextWeight,
 };
 
 use super::super::field_bind::StyleField;
@@ -26,6 +25,10 @@ use super::super::plugin_ui::UiPlace;
 use super::super::{ShellMessage, ShellViewModel, files::FilesMessage};
 use crate::theme_map::tiers::{self, Edge};
 
+mod paint;
+
+use paint::{CurrentRing, MapShade};
+
 /// 左右箭头的直径和图标；离舞台边 12。
 const EDGE_SIZE: f32 = 40.0;
 const EDGE_ICON: f32 = 18.0;
@@ -37,10 +40,6 @@ const CELL_HEIGHT: f32 = 48.0;
 const BADGE: f32 = 18.0;
 /// 百分比占的宽，数字变长变短时两边的按钮不动。
 const PERCENT_WIDTH: f32 = 48.0;
-/// 小地图和小标压在画面上，深浅主题都用固定的颜色。
-const SHADE: [f32; 4] = [0.078, 0.086, 0.11, 0.5];
-const BADGE_FILL: [f32; 4] = [0.078, 0.086, 0.11, 0.85];
-const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
 /// 看图的常驻信号。
 #[derive(Clone, Copy)]
@@ -57,20 +56,20 @@ impl ImageSignals {
         Self {
             look: signal(StageLook::of(model, full)),
             strip: signal(StripView::of(model)),
-            image: signal(on_stage(model)),
+            image: signal(on_stage(model, full)),
         }
     }
 
     pub(in crate::shell) fn write(&self, model: &ShellViewModel, full: bool) {
         self.look.try_set_if_changed(StageLook::of(model, full));
         self.strip.try_set_if_changed(StripView::of(model));
-        self.image.try_set_if_changed(on_stage(model));
+        self.image.try_set_if_changed(on_stage(model, full));
     }
 }
 
-/// 图片画在宿主的舞台上：插件自带预览界面时由它画，这里没有缩放条和箭头。
-fn on_stage(model: &ShellViewModel) -> bool {
-    showing_image(model) && model.plugin_ui.surface(&UiPlace::Preview).is_none()
+/// 图片画在宿主的舞台上：插件自带预览界面时预览页由它画，没有缩放条和箭头；全屏总是宿主画。
+fn on_stage(model: &ShellViewModel, full: bool) -> bool {
+    showing_image(model) && (full || model.plugin_ui.surface(&UiPlace::Preview).is_none())
 }
 
 /// 画一张图。舞台和小地图各画一次，参数是节点的键。
@@ -229,7 +228,7 @@ fn map_card(look: Signal<StageLook>, picture: AnyView) -> AnyView {
                 layout.position = PositionSpec::Absolute;
                 tiers::offset(layout, &[Edge::Right, Edge::Bottom], SpacingStep::Xxxl);
                 tiers::padding_by(layout, &Edge::ALL, tiers::hairline_expr(2.0));
-                layout.paint_colors.background = Some(PaintColor::srgb(WHITE));
+                layout.paint_colors.background = Some(paint::WHITE);
             }),
     )
     .children((map,))
@@ -259,58 +258,6 @@ fn overlay_fill() -> Stack {
         layout.height = Some(LengthSpec::Percent(100.0));
         layout.pointer_events = Some(PointerEventsSpec::None);
     })
-}
-
-/// 小地图上看得到的那一块留亮、描白边，四周压暗。
-struct MapShade {
-    seen: super::super::image_view::Area,
-}
-
-impl Painter for MapShade {
-    fn paint(&self, cx: &mut PaintContext<'_>) {
-        let [width, height] = cx.size();
-        let seen = self.seen;
-        if width <= 0.0 || height <= 0.0 || seen.width <= 0.0 || seen.height <= 0.0 {
-            return;
-        }
-        let (right, bottom) = (seen.x + seen.width, seen.y + seen.height);
-        let sides = [
-            (0.0, 0.0, width, seen.y),
-            (0.0, bottom, width, height - bottom),
-            (0.0, seen.y, seen.x, seen.height),
-            (right, seen.y, width - right, seen.height),
-        ];
-        for (x, y, width, height) in sides {
-            if width > 0.0 && height > 0.0 {
-                let rect = LayoutBox {
-                    x,
-                    y,
-                    width,
-                    height,
-                };
-                cx.rounded_rect(rect, 0.0, BoxPaint::fill(PaintColor::srgb(SHADE)));
-            }
-        }
-        cx.rounded_rect(
-            LayoutBox {
-                x: seen.x,
-                y: seen.y,
-                width: seen.width,
-                height: seen.height,
-            },
-            0.0,
-            BoxPaint::default().border(PaintColor::srgb(WHITE), tiers::hairline_px() * 2.0),
-        );
-    }
-
-    fn paint_key(&self) -> u64 {
-        let seen = self.seen;
-        [seen.x, seen.y, seen.width, seen.height]
-            .iter()
-            .fold(7, |key, side| {
-                key.wrapping_mul(0x100_0000_01b3) ^ u64::from(side.to_bits())
-            })
-    }
 }
 
 /// 舞台左右边上的「上一项」「下一项」。没有前后素材时不画。
@@ -602,7 +549,7 @@ fn cell(item: &Neighbor) -> AnyView {
                 .with_layout(|layout| {
                     layout.position = PositionSpec::Absolute;
                     tiers::offset(layout, &[Edge::Right, Edge::Bottom], SpacingStep::Xxs);
-                    layout.paint_colors.background = Some(PaintColor::srgb(BADGE_FILL));
+                    layout.paint_colors.background = Some(paint::BADGE_FILL);
                     layout.pointer_events = Some(PointerEventsSpec::None);
                 }),
         )
@@ -638,36 +585,4 @@ fn cell(item: &Neighbor) -> AnyView {
             }
         })
         .into_any()
-}
-
-/// 当前那一格外面隔 2px 描一圈强调色；别的只在键盘焦点时描。
-struct CurrentRing {
-    current: bool,
-}
-
-impl Painter for CurrentRing {
-    fn paint(&self, cx: &mut PaintContext<'_>) {
-        cx.draw_default();
-        if !self.current && !cx.state().focused {
-            return;
-        }
-        let bounds = cx.bounds();
-        let width = tiers::hairline_px() * 2.0;
-        let outset = width * 2.0;
-        let radius = cx.radius(RadiusTier::Sm) + outset;
-        cx.rounded_rect(
-            LayoutBox {
-                x: bounds.x - outset,
-                y: bounds.y - outset,
-                width: bounds.width + outset * 2.0,
-                height: bounds.height + outset * 2.0,
-            },
-            radius,
-            BoxPaint::default().border(SemanticColorRole::Accent, width),
-        );
-    }
-
-    fn paint_key(&self) -> u64 {
-        11 + u64::from(self.current)
-    }
 }

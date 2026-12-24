@@ -127,6 +127,7 @@ fn portrait() -> PreviewPixels {
         }
     }
     PreviewPixels {
+        natural: None,
         width: WIDTH,
         height: HEIGHT,
         rgba,
