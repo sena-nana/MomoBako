@@ -62,7 +62,12 @@ pub fn embedded_lyrics(path: &Path) -> Result<Option<String>, String> {
     Ok(read_tags(path)?.and_then(|file| {
         file.tags()
             .iter()
-            .filter_map(|tag| tag.get_string(&ItemKey::Lyrics))
+            // 有些软件在 Ogg、Opus 和 FLAC 里写成 `UNSYNCEDLYRICS`，标签库不认这个名字。
+            .flat_map(|tag| {
+                let other = ItemKey::Unknown("UNSYNCEDLYRICS".into());
+                [tag.get_string(&ItemKey::Lyrics), tag.get_string(&other)]
+            })
+            .flatten()
             .map(str::trim)
             .find(|text| !text.is_empty())
             .map(str::to_string)

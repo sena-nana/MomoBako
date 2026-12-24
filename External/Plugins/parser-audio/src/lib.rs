@@ -4,6 +4,8 @@
 //! 宿主存进 `providerCandidates` 等用户确认。
 //! 一个文件读不出来只记它自己的错误，不影响同一批的其他文件。
 
+mod encoding;
+
 use std::fs::File;
 use std::path::Path;
 
@@ -11,7 +13,7 @@ use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::mp4::{Mp4Codec, Mp4File};
 use lofty::probe::Probe;
-use lofty::tag::{Accessor, ItemKey, Tag};
+use lofty::tag::{Accessor, ItemKey, Tag, TagType};
 use momobako_mutsuki_plugin_sdk::{
     candidates::{candidates_batch, defaults_batch, put_number, put_text},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
@@ -80,6 +82,9 @@ fn read_fields(path: &Path) -> Result<Map<String, Value>, String> {
     Ok(fields)
 }
 
+/// ID3v1 的一格文字最多这么多字节，写满的多半是截断的。
+const ID3V1_TEXT: usize = 30;
+
 fn tag_fields(tag: &Tag, fields: &mut Map<String, Value>) {
     let texts = [
         ("title", tag.title()),
@@ -91,10 +96,14 @@ fn tag_fields(tag: &Tag, fields: &mut Map<String, Value>) {
             tag.get_string(&ItemKey::AlbumArtist).map(Into::into),
         ),
     ];
-    for (key, value) in texts {
-        if let Some(value) = value {
-            put_text(fields, key, &value);
-        }
+    let short = tag.tag_type() == TagType::Id3v1;
+    let texts = texts
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, value?.into_owned())))
+        .filter(|(_, value)| !short || value.chars().count() < ID3V1_TEXT)
+        .collect();
+    for (key, value) in encoding::repair(texts) {
+        put_text(fields, key, &value);
     }
     let numbers = [
         ("trackNumber", tag.track()),
@@ -196,6 +205,7 @@ mod tests {
         assert!(response["candidatesByPath"].get("b.mp3").is_none());
         let _ = std::fs::remove_dir_all(root);
     }
+
     /// 同步时只读认得的、还没读过的，没有本地文件的在线条目不读。
     #[test]
     fn defaults_fill_unread_songs() {

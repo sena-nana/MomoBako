@@ -177,6 +177,32 @@ fn surround_opus_keeps_its_channels_in_place() {
     assert!(loudest(1) < loudest(0) / 8, "右 {}", loudest(1));
 }
 
+/// 没有索引的 Matroska（边录边写的那种）也能往回跳。
+#[test]
+fn matroska_without_an_index_seeks_back() {
+    let mut decoder = open_decoder(&fixture("no-index.mka")).expect("能放");
+    decoder.seek(3_000_000).expect("往前跳");
+    let AudioRead::Chunk(later) = decoder.read_audio().expect("有声音") else {
+        panic!("没有声音");
+    };
+    assert!(later.start_us >= 2_500_000, "{}", later.start_us);
+    decoder.seek(0).expect("往回跳");
+    assert!(drain(decoder.as_mut()).0.expect("有声音") <= 20_000);
+}
+
+/// 没下完的文件放到断的地方就算放完，不报错。
+#[test]
+fn cut_files_play_up_to_the_cut() {
+    for name in ["tone.aac", "tone.aiff", "no-index.mka"] {
+        let whole = std::fs::read(fixture(name).path).expect(name);
+        let extension = name.rsplit_once('.').expect("扩展名").1;
+        let cut = whole.len() * 6 / 10;
+        let file = TempFile::new(&format!("cut.{extension}"), &whole[..cut]);
+        let mut decoder = open_decoder(&file.source()).expect(name);
+        assert!(!drain(decoder.as_mut()).1.is_empty(), "{name}");
+    }
+}
+
 /// 截断和改坏的文件要么放一部分，要么报原因，不能 panic，也不能没完没了。
 #[test]
 fn damaged_files_never_panic() {

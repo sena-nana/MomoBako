@@ -6,8 +6,8 @@ use std::sync::atomic::AtomicBool;
 
 use super::{FIXTURES, Library, library_kind, names};
 use crate::backend::services::repository::{
-    EntryScope, FacetRequest, FileReadRequest, GroupRequest, ProgressRecordRequest,
-    SmartFolderFilter,
+    EntryScope, FacetRequest, FileReadRequest, GroupRequest, PlaylistItemsByPathsAddRequest,
+    PlaylistMutationRequest, ProgressRecordRequest, SmartFolderFilter,
 };
 use crate::dispatch::inspect::read_lyrics;
 use crate::dispatch::playback_source::{MediaRequest, Opened, Requester, open_media};
@@ -193,8 +193,31 @@ pub(super) fn check(library: &Library) {
             extension: extension.into(),
         };
         let peaks = read_peaks(&source, 8, &AtomicBool::new(false)).expect("波形");
-        assert_eq!(peaks.expect("没有取消").len(), 8, "{path}");
+        let peaks = peaks.expect("没有取消");
+        assert!(
+            peaks[1..7].iter().all(|peak| *peak > 100),
+            "{path} {peaks:?}"
+        );
     }
+
+    // 播放集也收得下每一个能放的。
+    let interaction = &library.services.repository_interaction;
+    let made = interaction
+        .create_playlist(PlaylistMutationRequest {
+            repo_id: repo_id.clone(),
+            playlist_id: None,
+            name: "都能放".into(),
+            player_type_id: "momobako.playlist.audio-sequence".into(),
+        })
+        .expect("建播放集");
+    let detail = interaction
+        .add_playlist_items_by_paths(PlaylistItemsByPathsAddRequest {
+            repo_id: repo_id.clone(),
+            playlist_id: made.playlist.expect("播放集").playlist_id,
+            paths: playable.iter().map(|path| path.to_string()).collect(),
+        })
+        .expect("加进播放集");
+    assert_eq!(detail.items.len(), playable.len());
 
     // 6 进度：听到一半进「继续」，带着位置；听完就不在了。
     let mut progress = ProgressRecordRequest {

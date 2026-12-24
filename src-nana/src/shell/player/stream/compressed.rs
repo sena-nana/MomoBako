@@ -3,13 +3,15 @@
 //! 声道换算和整段解码一致（`shell/audio_decode.rs`）：单声道保持单声道，其余换成立体声。
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use symphonia::core::audio::Channels;
 use symphonia::core::codecs::audio::AudioDecoder;
 use symphonia::core::errors::{Error as DecodeError, SeekErrorKind};
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
+use symphonia::core::formats::{
+    FormatOptions, FormatReader, SeekMode, SeekTo, SeekedTo, TrackType,
+};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase};
@@ -19,6 +21,9 @@ use super::decoder::{
     AudioChunk, AudioFormat, AudioRead, FrameWanted, MediaInfo, StreamDecoder, VideoRead,
 };
 use super::wav::samples_16;
+
+/// 跳转落点晚过目标这么多，就当作没有往回跳。
+const LATE_US: u64 = 1_000_000;
 
 struct CompressedStream {
     path: PathBuf,
@@ -115,6 +120,11 @@ impl CompressedStream {
             let packet = match self.reader.next_packet() {
                 Ok(Some(packet)) => packet,
                 Ok(None) | Err(DecodeError::ResetRequired) => return Ok(None),
+                // 没下完或者被截断的文件，放到断的地方为止。
+                Err(DecodeError::IoError(error)) if error.kind() == ErrorKind::UnexpectedEof => {
+                    eprintln!("Nana 压缩音频在结尾处不完整：{}", self.path.display());
+                    return Ok(None);
+                }
                 Err(error) => return Err(format!("读取压缩音频失败：{error}")),
             };
             if packet.track_id != self.track_id {
@@ -201,11 +211,21 @@ impl StreamDecoder for CompressedStream {
         }
         let time = Time::try_from_nanos_u128(u128::from(position_us) * 1_000)
             .ok_or("跳转的位置超出范围")?;
-        let target = SeekTo::Time {
+        let target = || SeekTo::Time {
             time,
             track_id: Some(self.track_id),
         };
-        match self.reader.seek(SeekMode::Accurate, target) {
+        // 没有索引的 Matroska 只会往前找，往回跳时停在原处：明显晚过目标就重新打开，从头找。
+        let mut sought = self.reader.seek(SeekMode::Accurate, target());
+        let late = |to: &SeekedTo| {
+            let landed = micros(self.time_base.calc_time_saturating(to.actual_ts));
+            landed > position_us.saturating_add(LATE_US)
+        };
+        if sought.as_ref().is_ok_and(late) {
+            self.reader = open_reader(&self.path)?;
+            sought = self.reader.seek(SeekMode::Accurate, target());
+        }
+        match sought {
             Ok(_) => {}
             // 比实际内容还靠后：停在结尾。
             Err(DecodeError::SeekError(SeekErrorKind::OutOfRange)) => self.ended = true,

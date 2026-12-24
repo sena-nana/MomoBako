@@ -21,7 +21,7 @@
         "capabilityId": "momobako.player.audio",
         "label": "音频顺序播放",
         "fileClass": "audio",
-        "supportedExtensions": ["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus"],
+        "supportedExtensions": ["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "aiff", "aif", "mka", "wma"],
         "supportsSeek": true,
         "supportsVolume": true,
         "supportsPreviewNavigation": true,
