@@ -1,7 +1,7 @@
 //! 包内这一条的现有预览：文本、图片、自绘 PDF、抽出的 Office 文本、软件光栅的模型、内存里解出的音频，以及未压缩 AVI 的真实帧。
 //!
 //! 面包屑在左边的名单上，这里只画这一条。Office 不还原版式。模型有三角形才给旋转和缩放；FBX 与 BLEND 只显示文件头。
-//! 音频用现有唱片舞台。解出来的样本不送进声卡，这里也不播放。
+//! 音频只画图标和文件名。解出来的样本不送进声卡，这里也不播放。
 //! 未压缩 AVI 按这条预览自己的播放头画已经解开的那一帧。没有宿主纹理时直接画解码像素；有宿主纹理时和文件预览一样画纹理槽。播放条不接管。
 
 use std::collections::hash_map::DefaultHasher;
@@ -51,10 +51,9 @@ pub(super) enum ArchiveShown<'a> {
         extent: &'a str,
         error: Option<&'a str>,
     },
-    /// 现有唱片舞台。`error` 有值时是现有音频失败浮层。`viewport` 是窗口宽。
+    /// `error` 有值时是音频失败浮层。
     Audio {
         path: &'a str,
-        viewport: f32,
         error: Option<&'a str>,
     },
     /// 没有宿主纹理时，按播放头画出的那一帧。近黑底、contain，像素来自已经解开的缓冲区。
@@ -104,7 +103,6 @@ pub(super) enum ArchiveShownOwned {
     },
     Audio {
         path: String,
-        viewport: f32,
         error: Option<String>,
     },
     Video {
@@ -117,12 +115,11 @@ pub(super) enum ArchiveShownOwned {
     },
 }
 
-/// 从已经取出的条目借用画面。嵌套压缩包仍回到名单，这里不画。`viewport` 只给音频舞台。
+/// 从已经取出的条目借用画面。嵌套压缩包仍回到名单，这里不画。
 /// `host_video` 为真时包内 AVI 画宿主纹理槽；否则按 `position_ms` 取已经解开的帧。
 pub(super) fn shown<'a>(
     path: &'a str,
     kind: &'a ArchiveEntryKind,
-    viewport: f32,
     host_video: bool,
     cover: bool,
 ) -> Option<ArchiveShown<'a>> {
@@ -179,7 +176,6 @@ pub(super) fn shown<'a>(
         },
         ArchiveEntryKind::Audio { error, .. } => ArchiveShown::Audio {
             path,
-            viewport,
             error: error.as_deref(),
         },
         ArchiveEntryKind::Video {
@@ -261,11 +257,7 @@ pub(super) fn view(shown: &ArchiveShownOwned, scope: &str) -> AnyView {
                 model_view(extension, raster.as_ref(), text, *mesh, extent)
             }
         }
-        ArchiveShownOwned::Audio {
-            path,
-            viewport,
-            error,
-        } => {
+        ArchiveShownOwned::Audio { path, error } => {
             if let Some(error) = error.as_deref() {
                 super::overlay("无法预览该音频", error, "inspect-failed")
             } else {
@@ -279,15 +271,7 @@ pub(super) fn view(shown: &ArchiveShownOwned, scope: &str) -> AnyView {
                     extension,
                     super::super::audio_stage::AudioMeta::Empty,
                 );
-                super::super::audio_stage::audio_stage(
-                    *viewport,
-                    &[],
-                    None,
-                    &caption,
-                    None,
-                    false,
-                    None,
-                )
+                super::super::audio_stage::audio_card(&caption, None, &[], None)
             }
         }
         ArchiveShownOwned::Video { pixels, .. } => {
@@ -365,11 +349,7 @@ impl ArchiveShown<'_> {
                     .hash(hasher);
                 raster.iter().for_each(|raster| raster.identity(hasher));
             }
-            Self::Audio {
-                path,
-                viewport,
-                error,
-            } => (path, viewport.to_bits(), error).hash(hasher),
+            Self::Audio { path, error } => (path, error).hash(hasher),
             Self::Video { path, pixels } => {
                 path.hash(hasher);
                 pixels.identity(hasher);
@@ -438,13 +418,8 @@ impl ArchiveShown<'_> {
                 extent: extent.to_string(),
                 error: error.map(str::to_string),
             },
-            Self::Audio {
-                path,
-                viewport,
-                error,
-            } => ArchiveShownOwned::Audio {
+            Self::Audio { path, error } => ArchiveShownOwned::Audio {
                 path: path.to_string(),
-                viewport,
                 error: error.map(str::to_string),
             },
             Self::Video { path, pixels } => ArchiveShownOwned::Video {

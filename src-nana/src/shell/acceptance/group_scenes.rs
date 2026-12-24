@@ -7,7 +7,9 @@ use serde_json::json;
 use super::super::admin::AdminMessage;
 use super::super::completion::{CompletionMessage, completion_message};
 use super::super::group_list::{GroupMessage, group_message};
+use super::super::inspect_lyrics::parse_lrc;
 use super::super::plugin_ui::PluginUis;
+use super::super::waveform::{BUCKETS, WaveMessage};
 use super::super::{ShellMessage, ShellViewModel};
 use super::base_scene::NOW;
 use super::player_scenes::{TONE_MP3, answer_media, preview_scene_with};
@@ -55,7 +57,33 @@ fn asmr() -> ShellViewModel {
         ("06 特典 晚安.mp3", 408, None),
     ];
     show_group(&mut model, "作品", "雨夜书店", None, &[], &members);
+    play_part_way(&mut model);
     model
+}
+
+/// 夹具音频只有一瞬间，换成一轨二十来分钟、停在八分多钟的样子，配上歌词和波形。
+fn play_part_way(model: &mut ShellViewModel) {
+    let Some(mut session) = model.inspect.media_session().cloned() else {
+        eprintln!("Nana 音声场景没有音频会话");
+        return;
+    };
+    session.duration_ms = Some(1_300_000);
+    session.current_time_ms = 494_000;
+    model.player.session = session.clone();
+    model.inspect.replace_shared_media(session);
+    model.inspect.lyrics = parse_lrc(
+        "[07:52.00]门口的风铃响了一声\n[08:03.00]雨点落在屋檐上\n[08:12.00]灯还亮着，再坐一会儿吧\n\
+         [08:21.00]远处的钟声响了一下\n[08:30.00]书页被风翻过去\n[08:44.00]你听，雨小一点了",
+    );
+    if let Some(request) = model.waveform.take_request() {
+        let peaks = (0..BUCKETS as u32)
+            .map(|index| 40 + (index * index * 37 % 11 * 19) as u8)
+            .collect();
+        model.reduce(ShellMessage::Waveform(WaveMessage::Loaded {
+            target: request.target,
+            result: Ok(Some(peaks)),
+        }));
+    }
 }
 
 /// 番剧候选上勾了替换标题：下面出现「标题写进整个系列」。
@@ -130,7 +158,8 @@ pub(super) fn show_group(
         key: title.into(),
         label: label.into(),
         title: title.into(),
-        subtitle: None,
+        // 作品的副标题按音声插件的规则是社团。
+        subtitle: (label == "作品").then(|| "檐角工房".into()),
         count: members.len(),
         position: 1,
         unit: unit.map(str::to_string),

@@ -21,7 +21,7 @@
 | 块 | 模块 | 切换 | 现状 |
 | --- | --- | --- | --- |
 | 侧栏 | `view_part_sidebar.rs`，投影在 `src-nana/src/shell/view_part_sidebar/project.rs` | 无 | 常驻：`SidebarSignals`（几个信号加播放集、文件夹树、智能文件夹树三份 Store）建在骨架作用域里，同步只写变了的；第一次排成工作台时建，收起时跟着工作区停放，展开时原样回来 |
-| 主区 | `view_part_primary.rs`，路由在 `route_*.rs` | `dynamic(RouteKey)` | 所有路由（启动、文件、缺失仓库、空库、搜索含空库搜索、设置、日志、拓展、动作和播放集页）都常驻；播放条共三处：文件页工作台左列底部、预览页底部、播放集面板底部，都用 `player_view/bar.rs` 的 `player_bar`，露出来的那一处用 `when` 建 |
+| 主区 | `view_part_primary.rs`，路由在 `route_*.rs` | `dynamic(RouteKey)` | 所有路由（启动、文件、缺失仓库、空库、搜索含空库搜索、设置、日志、拓展、动作和播放集页）都常驻；播放条共两处：预览页底部（看图和音频没有）、播放集面板底部，都用 `player_view/bar.rs` 的 `player_bar`，露出来的那一处用 `when` 建；别处是侧栏最下面的迷你条（`player_view/mini.rs`） |
 | 浮层 | `view_part_overlay.rs` | 按 `OverlayIdentity` 换块 | 常驻：浮层层一直在 AppShell 的 overlay 槽位里，各块按身份换进换出；身份不变时只经会话写信号；对话框走统一框架，靠 `open` 开合，换下的放完退场才卸 |
 
 并行改区域时各改各的文件：
@@ -109,6 +109,16 @@
 - 播放进度每帧都变，不进 `BarProps`，走热信号 `HotSignals::position`；队列条目只在弹层开着时投影；
 - 传输条的第二行（图片、视频的设置）按种类用 `dynamic` 换掉整条传输条：`MediaTransportBar` 只在自己更新时看第二行空不空，在里面用 `.visible` 藏一行它不知道；
 - 封面在 `computed` 里按路径解码（`player_view/cover.rs`），路径不变不重读，播放集行也用它。
+
+### 音频的作品页
+
+预览的是音频、又没有插件自己画预览时，预览页整页是 `work_page.rs`：
+
+- `WorkSignals` 一份投影（开头、曲目、歌词、波形），`MainKey::work` 只在排法（`Spread`，按窗口宽）或作品变了时重建；滚动区的键按组取，换一轨不重建，焦点和滚动都留着；
+- 曲目借同组列表的行（`group_list::track_list`），当前那一轨展开以后里面读播放条的 `BarProps` 和热信号 `position`，不另存播放状态；
+- 播放器停在别的条目上时按播放发 `InspectMessage::ReplayMedia`，换一个代次重新装；播放器自己换轨时 `work_page::settle` 让页面跟过去；
+- 波形（`waveform.rs`、`dispatch/waveform.rs`）在后台读一遍文件，每 100 毫秒留一个峰值再并成 200 格，记住最近 64 个文件；换轨就取消没读完的，读不出来时画一条进度线；
+- 歌词列在 `inspect_view/lyrics.rs`，画完一帧以后 `follow_active_lyric` 把唱到的一句滚到正中。
 
 ### 测试
 

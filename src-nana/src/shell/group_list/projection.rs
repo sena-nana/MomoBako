@@ -17,7 +17,7 @@ const NAMED_GAPS: usize = 3;
 
 /// 列表头。
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct GroupHead {
+pub(in crate::shell) struct GroupHead {
     pub label: String,
     /// 「6 轨，已听 1 轨」或「已看 3 / 6 集，缺第 5 集」。
     pub count: String,
@@ -29,7 +29,7 @@ pub(super) struct GroupHead {
 
 /// 行尾的标记。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum RowMark {
+pub(in crate::shell) enum RowMark {
     #[default]
     None,
     Finished,
@@ -39,7 +39,7 @@ pub(super) enum RowMark {
 
 /// 列表的一行：一个成员，或者一段缺号。
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct GroupRow {
+pub(in crate::shell) struct GroupRow {
     pub key: String,
     /// 缺号没有素材。
     pub asset_id: Option<String>,
@@ -55,7 +55,7 @@ pub(super) struct GroupRow {
 
 impl GroupRow {
     /// 读屏念的一行：标题后面带上画成图标的状态。
-    pub(super) fn spoken(&self) -> String {
+    pub(in crate::shell) fn spoken(&self) -> String {
         match self.mark {
             RowMark::None => self.title.clone(),
             RowMark::Finished => format!("{}，已完成", self.title),
@@ -87,6 +87,28 @@ impl GroupView {
             rows: rows(members, current, playing),
         }
     }
+}
+
+/// 音频作品页的曲目：有组时和同组列表一样；没有组时只有正在看的这一个文件。
+pub(in crate::shell) fn track_list(model: &ShellViewModel) -> (Option<GroupHead>, Vec<GroupRow>) {
+    if !crate::shell::work_page::shown(model) {
+        return Default::default();
+    }
+    let GroupView { head, rows } = GroupView::project(model);
+    if rows.iter().any(|row| row.current) {
+        return (head, rows);
+    }
+    let row = GroupRow {
+        key: "alone".into(),
+        asset_id: None,
+        number: String::new(),
+        title: crate::shell::inspect_view::preview_name(model),
+        percent: None,
+        mark: RowMark::None,
+        duration: String::new(),
+        current: true,
+    };
+    (None, vec![row])
 }
 
 /// 预览框该多高：没有同组列表时占满（`None`），有列表时声音和画面各有固定高度，文档和图片仍尽量占满。

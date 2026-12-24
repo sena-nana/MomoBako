@@ -103,12 +103,21 @@ impl ShellHarness {
 
     /// 跑一帧：刷新绑定、排版、布局，再照生产画完一帧以后（`presented`）那样补还焦点。
     pub fn flush(&mut self) {
+        self.lay_out();
+        // 补还时动了焦点或滚动，和生产一样再画一帧，点按才落在滚过以后的位置上。
+        if self
+            .view
+            .settle_focus(&mut self.window.document, &self.model)
+        {
+            self.lay_out();
+        }
+    }
+
+    fn lay_out(&mut self) {
         self.window
             .document
             .flush(self.viewport, &mut self.shaper)
             .expect("布局");
-        self.view
-            .settle_focus(&mut self.window.document, &self.model);
     }
 
     /// 视图的同步计数。

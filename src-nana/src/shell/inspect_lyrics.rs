@@ -342,10 +342,6 @@ mod tests {
         );
 
         let mut model = scene("preview-audio");
-        assert!(
-            show(&model).find("暂无歌词").is_some(),
-            "还没读到歌词时写暂无歌词"
-        );
         let path = model.inspect.target_path.clone().expect("音频预览路径");
         let generation = model.inspect.generation;
         let session = model.inspect.media_session().expect("音频会话").clone();
@@ -359,7 +355,6 @@ mod tests {
         ));
         assert_eq!(model.inspect.lyrics.len(), 2);
         let harness = show(&model);
-        assert!(harness.find("暂无歌词").is_none(), "有歌词时不写暂无歌词");
         assert!(harness.find("第一句").is_some());
         assert!(harness.find("第二句").is_some());
         assert_eq!(node_text(&harness, "inspect-audio-lyric-active"), "第一句");
@@ -399,15 +394,14 @@ mod tests {
         ));
         let failed = show(&model);
         assert!(model.inspect.lyrics.is_empty(), "预览失败清掉歌词");
-        assert!(failed.find("无法预览该音频").is_some());
+        assert!(failed.find("解码失败").is_some());
         assert!(failed.find("第一句").is_none());
     }
 
-    /// 音频舞台出来以后、歌词文件还在读时写「读取歌词...」。
-    /// 读到正文就换成歌词；读完是空的写成「暂无歌词」。过期结果和预览失败都不留着这句。
+    /// 音频先装好，歌词文件单独再读，读到了才有歌词。过期结果和预览失败都不留歌词。
     /// 视频和解不开的不排这次读取。
     #[test]
-    fn audio_stage_says_reading_lyrics_until_the_file_arrives() {
+    fn lyrics_arrive_after_the_audio() {
         let mut skipped = SourcePrep::default();
         schedule_lyrics(&mut skipped, LyricHint::Absent, false);
         assert!(!skipped.lyrics_pending, "视频和解不开的不读歌词");
@@ -429,9 +423,7 @@ mod tests {
         prep.lyrics_pending = true;
         prep.lyric_path = Some("C:/cache/a.lrc".into());
         model.reduce(loaded(path.clone(), generation, Ok(session.clone()), prep));
-        let reading = show(&model);
-        assert!(reading.find("读取歌词...").is_some(), "歌词还在读");
-        assert!(reading.find("暂无歌词").is_none(), "还没读完不写成没有歌词");
+        assert!(show(&model).find("第一句").is_none(), "歌词还在读");
         assert!(
             model.inspect.take_effects().iter().any(|effect| matches!(
                 effect,
@@ -446,9 +438,7 @@ mod tests {
             generation,
             text: "[00:00.00]读到了".into(),
         }));
-        let arrived = show(&model);
-        assert!(arrived.find("读到了").is_some());
-        assert!(arrived.find("读取歌词...").is_none());
+        assert!(show(&model).find("读到了").is_some());
 
         model.reduce(ShellMessage::Inspect(InspectMessage::LyricsLoaded {
             path: path.clone(),
@@ -461,18 +451,13 @@ mod tests {
         let mut again = SourcePrep::default();
         again.lyrics_pending = true;
         model.reduce(loaded(path.clone(), generation, Ok(session), again));
-        assert!(
-            show(&model).find("读取歌词...").is_some(),
-            "重新读时再写读取中"
-        );
+        assert!(show(&model).find("读到了").is_none(), "重新读时先清掉");
         model.reduce(ShellMessage::Inspect(InspectMessage::LyricsLoaded {
             path: path.clone(),
             generation,
             text: String::new(),
         }));
-        let empty = show(&model);
-        assert!(empty.find("暂无歌词").is_some(), "读完没有正文");
-        assert!(empty.find("读取歌词...").is_none());
+        assert!(model.inspect.lyrics.is_empty(), "读完没有正文");
 
         model.reduce(loaded(
             path,
@@ -480,9 +465,7 @@ mod tests {
             Err("解码失败".into()),
             SourcePrep::default(),
         ));
-        let failed = show(&model);
-        assert!(failed.find("读取歌词...").is_none(), "预览失败不再写读取中");
-        assert!(failed.find("无法预览该音频").is_some());
+        assert!(show(&model).find("解码失败").is_some());
     }
 
     fn scene(name: &str) -> ShellViewModel {

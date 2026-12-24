@@ -37,7 +37,7 @@ pub(super) fn image_ref(model: &ShellViewModel) -> ContentRef<'_> {
 }
 
 /// 音视频读不出、解不开，或者播放器装不上同一个文件：用失败浮层
-/// 替换唱片舞台，红色标题下一行原因。标题音频写「无法预览该音频」，视频写
+/// 红色标题下一行原因。标题音频写「无法预览该音频」，视频写
 /// 「无法预览该媒体」；原因是解码层或播放器写下的原文（没有原生解码器、某格式解码失败……），没有原文时用
 /// 「音频无法播放」「视频无法播放」。这类失败就近显示，不进全局状态区。在线条目的播放源准备失败
 /// （来源登录失效、网络不通、缓存不可用）时原因是来源交回的原话，下面多一个「重试」重新准备。
@@ -66,8 +66,8 @@ pub(super) fn media_failed_ref<'a>(
 }
 
 /// 播放器挂载：视频文件有宿主纹理时画纹理槽；离屏没有宿主纹理、但已经解出画面时，把这一帧像素画进预览。
-/// 还没有画面（只解出音轨，或帧被清掉）时画缩略图或视频图标，是明确的占位，不当成音频画唱片舞台。
-/// 音频文件是唱片舞台。按文件的扩展名分，不按有没有画面分。
+/// 还没有画面（只解出音轨，或帧被清掉）时画缩略图或视频图标，是明确的占位，不当成音频。
+/// 音频文件是封面和歌词，只有插件的模板会用到它，平时是整页的作品页。按文件的扩展名分，不按有没有画面分。
 pub(super) fn media_ref(model: &ShellViewModel) -> ContentRef<'_> {
     let cover = model.player.settings.object_fit_cover;
     let host = model
@@ -89,25 +89,19 @@ pub(super) fn media_ref(model: &ShellViewModel) -> ContentRef<'_> {
         }
         return ContentRef::Fallback(fallback_ref(model));
     }
-    let name = target_name(model);
     let entry = super::super::audio_stage::preview_entry(model);
     ContentRef::Audio {
         caption: super::super::audio_stage::audio_caption(
-            name,
+            target_name(model),
             &model.inspect.facts.extension,
             entry.meta,
         ),
         cover_path: entry.cover,
-        name,
-        viewport: model.viewport_width,
         lines: &model.inspect.lyrics,
         active: super::super::super::inspect_lyrics::active_index(
             &model.inspect.lyrics,
             media_time(model),
         ),
-        pending: model.inspect.lyrics_pending,
-        strip: crate::shell::group_list::media_height(model),
-        accent: crate::appearance::theme_mode(&model.settings.theme, None),
     }
 }
 
@@ -185,7 +179,6 @@ pub(super) fn archive_shown(model: &ShellViewModel) -> Option<ArchiveShown<'_>> 
     archive_entry::shown(
         &entry.path,
         &entry.kind,
-        model.viewport_width,
         host_video,
         model.player.settings.object_fit_cover,
     )

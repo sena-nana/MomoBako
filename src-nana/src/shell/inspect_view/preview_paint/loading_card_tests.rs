@@ -13,10 +13,20 @@ use nana_ui::runtime::{
 use nana_ui::theme::EffectTokens;
 use nana_ui_core::{ElevationRole, RadiusTier, SemanticColorRole, ThemeAppearance};
 
+/// 视频还在准备。音频的准备写在作品页的当前那一轨里，没有这张卡。
+fn preparing_video() -> ShellViewModel {
+    let mut model = scene("preview-no-player");
+    model.inspect.preview_pixels = None;
+    model.inspect.preview_token = None;
+    model.inspect.body = crate::shell::inspect::PreviewBody::Empty;
+    model.inspect.loading = true;
+    model
+}
+
 /// 准备卡有落影，下面是铺满卡宽的 6px 不定进度轨。
 #[test]
 fn loading_card_sweeps_and_drops_its_shadow() {
-    let harness = ShellHarness::mount(scene("online-preview-preparing"));
+    let harness = ShellHarness::mount(preparing_video());
     let card = node_style(&harness, "inspect-media-loading");
     assert!(card.painter.is_some(), "准备卡要自绘落影");
     assert!(

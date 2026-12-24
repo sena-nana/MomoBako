@@ -35,23 +35,13 @@ impl ContentRef<'_> {
                 cover.hash(hasher);
             }
             Self::Audio {
-                name,
-                viewport,
                 lines,
                 active,
-                pending,
                 caption,
                 cover_path,
-                strip,
-                accent,
             } => {
-                strip.map(f32::to_bits).hash(hasher);
                 (
-                    name,
-                    viewport.to_bits(),
                     active,
-                    pending,
-                    accent,
                     &caption.title,
                     &caption.subtitle,
                     &caption.album,
@@ -156,23 +146,14 @@ impl ContentRef<'_> {
                 cover,
             },
             Self::Audio {
-                viewport,
                 lines,
                 active,
-                pending,
                 caption,
                 cover_path,
-                strip,
-                accent,
-                ..
             } => Body::Audio {
-                viewport,
                 lines: lines.to_vec(),
                 active,
-                pending,
                 caption,
-                strip,
-                accent,
                 cover: cover_path.and_then(super::super::audio_stage::cover_data_url),
             },
             Self::Archive {
@@ -296,26 +277,11 @@ pub(in super::super) fn content_view(content: &PreviewContent) -> AnyView {
             frame_pixels(pixels, *cover, "inspect-video-pixels", true)
         }
         Body::Audio {
-            viewport,
             lines,
             active,
-            pending,
             caption,
             cover,
-            strip,
-            accent,
-        } => {
-            super::super::audio_stage::lyric_lift::note_accent(*accent);
-            super::super::audio_stage::audio_stage(
-                *viewport,
-                lines,
-                *active,
-                caption,
-                cover.as_deref(),
-                *pending,
-                *strip,
-            )
-        }
+        } => super::super::audio_stage::audio_card(caption, cover.as_deref(), lines, *active),
         Body::Archive {
             content,
             picked,

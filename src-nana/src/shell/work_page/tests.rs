@@ -1,0 +1,186 @@
+//! 音频的预览页：开头写什么、当前那一轨怎么展开、播放按钮管谁，和跟着播放器换轨。
+
+use serde_json::json;
+
+use super::{Spread, TrackState, WorkView, year_month};
+use crate::shell::acceptance_gap_models;
+use crate::shell::group_list::{GroupMessage, group_message};
+use crate::shell::player::PlayerMessage;
+use crate::shell::preview_fixture::asset_id;
+use crate::shell::view_harness::ShellHarness;
+use crate::shell::{ShellMessage, ShellViewModel};
+
+fn scene(name: &str) -> ShellViewModel {
+    acceptance_gap_models()
+        .into_iter()
+        .find(|(scene, _)| *scene == name)
+        .unwrap_or_else(|| panic!("没有场景 {name}"))
+        .1
+}
+
+fn place(harness: &ShellHarness, key: &str) -> nana_ui::runtime::LayoutBox {
+    let id = harness.keyed(key).unwrap_or_else(|| panic!("没有 {key}"));
+    harness
+        .document()
+        .context()
+        .world()
+        .layout_box(id)
+        .unwrap_or_else(|| panic!("{key} 没有排版"))
+}
+
+fn text(harness: &ShellHarness, key: &str) -> String {
+    let id = harness.keyed(key).unwrap_or_else(|| panic!("没有 {key}"));
+    let world = harness.document().context().world();
+    world.text(id).unwrap_or_default().to_string()
+}
+
+/// 开头写作品名、社团和发售年月、声优；页面底下没有播放条。
+#[test]
+fn the_head_names_the_work() {
+    let harness = ShellHarness::mount(scene("live-asmr"));
+    assert_eq!(text(&harness, "work-title"), "雨夜书店");
+    assert_eq!(text(&harness, "work-byline"), "檐角工房，2026 年 10 月");
+    assert_eq!(text(&harness, "work-people"), "林屿、沈禾");
+    assert!(harness.keyed("work-play").is_some());
+    assert!(harness.keyed("bottom-player").is_none(), "没有播放条");
+}
+
+/// 没有元数据的单个文件也是这一页：文件名当标题，曲目只有它自己。
+#[test]
+fn a_lone_file_is_a_work_of_one_track() {
+    let model = scene("preview-audio");
+    let view = WorkView::project(&model);
+    assert_eq!(view.title, "track-01");
+    assert_eq!((view.byline.as_str(), view.people.as_str()), ("", ""));
+    let (head, rows) = crate::shell::group_list::track_list(&model);
+    assert!(head.is_none());
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].current);
+}
+
+#[test]
+fn release_dates_read_as_year_and_month() {
+    for (value, words) in [
+        (json!("2026-10-03"), "2026 年 10 月"),
+        (json!("2026/1"), "2026 年 1 月"),
+        (json!("2024"), "2024 年"),
+        (json!(2024), "2024 年"),
+        (json!("2026-13"), ""),
+        (json!("去年"), ""),
+        (json!(null), ""),
+    ] {
+        assert_eq!(year_month(&value), words, "{value}");
+    }
+}
+
+/// 当前那一轨比别的高，进度和时间都在它里面；点它开始播放，再点暂停。
+#[test]
+fn the_current_track_is_the_player() {
+    let mut harness = ShellHarness::mount(scene("live-asmr"));
+    let body = place(&harness, super::CURRENT);
+    let progress = place(&harness, "work-progress");
+    assert!(progress.y >= body.y && progress.y + progress.height <= body.y + body.height);
+    assert!(progress.width > 200.0);
+    let label = |prefix: &str, harness: &ShellHarness| {
+        harness
+            .nodes()
+            .into_iter()
+            .filter_map(|node| node.label.map(|label| label.to_string()))
+            .find(|label| label.starts_with(prefix) && label.contains("屋檐下的雨"))
+    };
+    let play = label("播放", &harness).expect("当前行读作播放");
+    harness.click_label(&play);
+    assert_eq!(harness.model.player.session.status, "playing");
+    let pause = label("暂停", &harness).expect("放着的时候读作暂停");
+    harness.click_label(&pause);
+    assert_eq!(harness.model.player.session.status, "paused");
+}
+
+/// 点另一轨就换到它，页面不重建：行还是原来那个节点。
+#[test]
+fn opening_another_track_keeps_the_page() {
+    let mut harness = ShellHarness::mount(scene("live-asmr"));
+    let before = harness.keyed("work-head").expect("开头");
+    let next = asset_id("03 翻书声.mp3");
+    harness.apply(group_message(GroupMessage::Open(next)));
+    assert_eq!(
+        harness.model.inspect.open_path(),
+        Some("03 翻书声.mp3"),
+        "换到点开的那一轨"
+    );
+    assert_eq!(harness.keyed("work-head"), Some(before));
+    assert_eq!(text(&harness, "work-title"), "雨夜书店");
+}
+
+/// 播放器自己换到下一轨时页面跟过去；用户点开别的轨时，停在旧一轨上的播放器不把页面拉回来。
+#[test]
+fn the_page_follows_the_player_to_the_next_track() {
+    let mut model = scene("live-asmr");
+    let opened = model.inspect.open_path().map(str::to_string);
+    model.reduce(group_message(GroupMessage::Open(asset_id("04 热茶.mp3"))));
+    model.reduce(ShellMessage::Player(PlayerMessage::SetVolume(0.5)));
+    assert_eq!(model.inspect.open_path(), Some("04 热茶.mp3"));
+    assert_ne!(opened.as_deref(), Some("04 热茶.mp3"));
+
+    let mut model = scene("live-asmr");
+    model.reduce(ShellMessage::Player(PlayerMessage::SetVolume(0.5)));
+    let mut next = model.player.current_item().expect("当前项").clone();
+    next.path = "03 翻书声.mp3".into();
+    let id = next.id.clone();
+    for item in &mut model.player.queue {
+        if item.id == id {
+            *item = next.clone();
+        }
+    }
+    model.reduce(ShellMessage::Player(PlayerMessage::SetVolume(0.6)));
+    assert_eq!(model.inspect.open_path(), Some("03 翻书声.mp3"));
+}
+
+/// 读不出来时原因写在当前那一轨里，标题和曲目都还在；没有进度可拖。
+#[test]
+fn failures_are_told_in_the_row() {
+    let model = scene("preview-audio-failed");
+    assert!(matches!(
+        WorkView::project(&model).state,
+        TrackState::Failed { retry: false, .. }
+    ));
+    let harness = ShellHarness::mount(model);
+    assert_eq!(text(&harness, "work-note"), "没有原生解码器");
+    assert!(harness.find("重试").is_none());
+    assert!(harness.keyed("work-head").is_some());
+}
+
+/// 播放器在放别的时，按播放把这一轨重新装上。
+#[test]
+fn play_takes_the_player_back() {
+    let mut model = scene("live-asmr");
+    model.player.queue.clear();
+    model.player.current_id = None;
+    let mut harness = ShellHarness::mount(model);
+    let generation = harness.model.inspect.generation;
+    let button = harness.keyed("work-play").expect("播放钮");
+    let (x, y) = harness.center(button);
+    let messages = harness.click_messages(x, y);
+    harness.settle(messages);
+    assert_eq!(harness.model.inspect.generation, generation + 1);
+}
+
+/// 排法跟着窗口宽走；窄窗口里歌词排在曲目下面。
+#[test]
+fn the_spread_follows_the_window() {
+    assert_eq!(Spread::of(1440.0), Spread::Wide);
+    assert_eq!(Spread::of(1200.0), Spread::Medium);
+    assert_eq!(Spread::of(1000.0), Spread::Stacked);
+    assert_eq!(Spread::of(860.0), Spread::Narrow);
+
+    let mut model = scene("live-asmr");
+    model.inspect.lyrics =
+        crate::shell::inspect_lyrics::parse_lrc("[00:00.00]雨落下来\n[00:03.00]灯还亮着");
+    let wide = ShellHarness::mount_at(model.clone(), 1440.0, 900.0);
+    let (list, words) = (place(&wide, "work-tracks"), place(&wide, "work-lyrics"));
+    assert!(words.x >= list.x + list.width, "歌词在右边");
+    assert!(words.width > 280.0);
+    let narrow = ShellHarness::mount_at(model, 860.0, 900.0);
+    let (list, words) = (place(&narrow, "work-tracks"), place(&narrow, "work-lyrics"));
+    assert!(words.y >= list.y + list.height, "歌词在下面");
+}

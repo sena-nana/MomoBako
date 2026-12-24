@@ -92,6 +92,11 @@ impl BarSignals {
         }
     }
 
+    /// 播放条的状态。作品页把控制放在曲目里，读同一份。
+    pub(crate) fn view(&self) -> Signal<BarProps> {
+        self.view
+    }
+
     /// 写入投影，只写变了的。
     pub(crate) fn write(&self, model: &ShellViewModel) {
         self.view.try_set_if_changed(BarProps::from_model(model));
@@ -567,7 +572,7 @@ fn transport(signals: BarSignals) -> AnyView {
 }
 
 /// 循环模式的图标和名字。
-fn mode_look(mode: PlaybackMode) -> (Icon, &'static str) {
+pub(in crate::shell) fn mode_look(mode: PlaybackMode) -> (Icon, &'static str) {
     match mode {
         PlaybackMode::Shuffle => (icons::SHUFFLE, "随机播放"),
         PlaybackMode::SingleLoop => (icons::REPEAT_1, "单曲循环"),

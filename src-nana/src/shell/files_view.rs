@@ -113,6 +113,8 @@ struct ColumnLook {
     previewing: bool,
     /// 预览的是图片：不放播放条，在播放的内容看侧栏底下。
     image: bool,
+    /// 预览的是音频：播放控制在曲目里，也不放播放条。
+    work: bool,
     stacked: bool,
     dragging: bool,
 }
@@ -122,10 +124,21 @@ impl ColumnLook {
         Self {
             previewing: previewing(model),
             image: super::image_view::showing_image(model),
+            work: super::work_page::shown(model),
             stacked: model.viewport_width <= STACKED_VIEWPORT_PX,
             dragging: model.input.dragging_files,
         }
     }
+
+    /// 预览页底下放播放条。
+    fn bar(self) -> bool {
+        self.previewing && !self.image && !self.work
+    }
+}
+
+/// 预览页在屏幕上，而且它底下有播放条。
+pub(crate) fn preview_bar_on_screen(model: &ShellViewModel) -> bool {
+    preview_on_screen(model) && ColumnLook::of(model).bar()
 }
 
 /// 预览页替换文件列表：已选文件、而且是双击或「预览」打开的（单击只在右侧详情里看）。
@@ -201,8 +214,9 @@ pub(super) fn file_column(
         .children((super::inspect_view::preview_page(
             preview,
             metadata,
+            (bar, hot),
             when(
-                move || look.with(|look| look.previewing && !look.image),
+                move || look.with(|look| look.bar()),
                 move || {
                     widget(
                         Stack::column(0.0)

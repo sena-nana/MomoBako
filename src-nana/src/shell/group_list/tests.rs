@@ -271,10 +271,9 @@ fn the_group_joins_a_playlist_in_order() {
     assert!(model.player.take_effects().is_empty());
 }
 
-/// 打开的成员不在列表视口里时滚过去，已经看得到就不动。
+/// 打开的成员不在作品页的视口里时滚过去，已经看得到就不动。
 #[test]
 fn the_list_scrolls_to_the_open_member() {
-    // 两个成员都在当前列表里：预览框下的前后素材一直在，列表的高度不变。
     let mut rows = files();
     rows.push(("a/30.mp3", audio(Some("a"), &[])));
     let mut model = scene(&rows, "a/1.mp3");
@@ -285,46 +284,34 @@ fn the_list_scrolls_to_the_open_member() {
     answer(&mut model, "a/1.mp3", Ok(Some(group(None, &[], members))));
     let mut harness = ShellHarness::mount(model);
     harness.frame();
-    let scroll = harness.keyed("group-list-scroll").expect("列表");
-    let offset = |harness: &ShellHarness| {
-        let scroll = harness.keyed("group-list-scroll").expect("列表");
-        let world = harness.document().context().world();
-        world.scroll_offset(scroll).expect("滚动区").y
+    // 滚动区里当前那一轨的上边和下边，按滚过以后的位置算。
+    let place = |harness: &ShellHarness| {
+        let context = harness.document().context();
+        let world = context.world();
+        let scroll = world
+            .document_order(harness.document().document())
+            .into_iter()
+            .find(|id| {
+                context
+                    .assembly_path(*id)
+                    .and_then(|path| path.rsplit('/').next().map(str::to_string))
+                    .is_some_and(|key| key.starts_with("work-scroll-"))
+            })
+            .expect("滚动区");
+        let view = world.layout_box(scroll).expect("排版");
+        let row = harness.keyed("work-track-current").expect("当前那一轨");
+        let row = world.layout_box(row).expect("排版");
+        let offset = world.scroll_offset(scroll).expect("滚动区").y;
+        let top = row.y - view.y - offset;
+        (offset, top >= 0.0 && top + row.height <= view.height)
     };
-    let view = harness
-        .document()
-        .context()
-        .world()
-        .layout_box(scroll)
-        .expect("排版");
-    let shown = offset(&harness);
-    let bottom = 29.0 * super::view::ROW_HEIGHT;
-    assert!(
-        shown + view.height >= bottom && shown < bottom,
-        "最后一行露出来：{shown}"
-    );
+    let (shown, visible) = place(&harness);
+    assert!(shown > 0.0 && visible, "最后一轨露出来：{shown}");
     harness.apply(group_message(GroupMessage::Open(asset_id("a/30.mp3"))));
     harness.frame();
-    assert_eq!(offset(&harness), shown, "上一行本来就看得到");
-}
-
-/// 音频预览下面有同组列表时，唱片整个画在矮的那一条里，标题不重复。
-#[test]
-fn the_record_fits_above_the_list() {
-    let (_, model) = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-asmr")
-        .expect("场景");
-    let harness = ShellHarness::mount(model);
-    let world = harness.document().context().world();
-    let place = |key: &str| {
-        let id = harness.keyed(key).unwrap_or_else(|| panic!("没有 {key}"));
-        world.layout_box(id).expect("排版")
-    };
-    let (frame, record) = (place("inspect-preview-box"), place("inspect-audio-record"));
-    assert!(record.y >= frame.y && record.y + record.height <= frame.y + frame.height);
-    assert!(record.width > 100.0 && record.width == record.height);
-    assert!(harness.keyed("inspect-audio-caption").is_none());
+    let (still, visible) = place(&harness);
+    assert!(visible);
+    assert!((still - shown).abs() < 0.5, "上一轨本来就看得到：{still}");
 }
 
 /// 作品目录里的歌词、封面和说明书也在组里，但不算一轨：列表、随机播放和加入播放集都只管声音。

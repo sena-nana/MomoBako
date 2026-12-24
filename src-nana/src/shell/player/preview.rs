@@ -104,6 +104,12 @@ impl PlayerState {
             .filter(|stream| self.item_loaded() && stream.has_video())
     }
 
+    /// 已经装好、没有失败的当前项。
+    pub(crate) fn ready_item(&self) -> Option<&QueueItem> {
+        self.current_item()
+            .filter(|_| self.item_loaded() && self.session.status != "failed")
+    }
+
     /// 预览页显示的正是播放器里已经装好、没有失败的当前项。
     pub(crate) fn mirrors_preview(&self, repo_id: Option<&str>, path: Option<&str>) -> bool {
         let Some(path) = path else {

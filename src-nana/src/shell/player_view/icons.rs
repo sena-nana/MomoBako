@@ -39,6 +39,19 @@ lucide!(
     "pause",
     r#"<rect x="14" y="3" width="5" height="18" rx="1"/><rect x="5" y="3" width="5" height="18" rx="1"/>"#
 );
+// 实心的播放和暂停：作品页的播放钮和当前那一轨用，小尺寸在强调色底上看得清。
+lucide!(
+    PLAY_SOLID,
+    PLAY_SOLID_DATA,
+    "play-solid",
+    r#"<path fill="currentColor" d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/>"#
+);
+lucide!(
+    PAUSE_SOLID,
+    PAUSE_SOLID_DATA,
+    "pause-solid",
+    r#"<rect fill="currentColor" x="14" y="4" width="4" height="16" rx="1"/><rect fill="currentColor" x="6" y="4" width="4" height="16" rx="1"/>"#
+);
 lucide!(
     REPEAT,
     REPEAT_DATA,

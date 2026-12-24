@@ -12,7 +12,7 @@ use super::{
     FilesEffect, InspectEffect, PreviewPixels, ShellMessage, ShellPage, ShellViewModel,
     SidebarMessage, WindowAction, admin, commands, completion, continue_list, files, files_view,
     group_list, host_events, image_view, input, inspect, inspect_view, library_views, lookup,
-    player, plugin_ui, search_collate, sidebar, status, tree_sync, workspace_refresh,
+    player, plugin_ui, search_collate, sidebar, status, tree_sync, waveform, workspace_refresh,
 };
 
 /// 派发一条壳层消息和它引出的后续消息。
@@ -62,6 +62,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
             }
         }
         ShellMessage::Group(message) => group_list::reduce(model, message),
+        ShellMessage::Waveform(message) => waveform::reduce(model, message),
         ShellMessage::ImageView(message) => image_view::reduce(model, message),
         ShellMessage::Continue(message) => continue_list::reduce(model, message),
         ShellMessage::Completion(message) => completion::reduce(model, message),

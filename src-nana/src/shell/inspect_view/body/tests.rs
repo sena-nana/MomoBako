@@ -287,23 +287,18 @@ fn office_toolbar_uses_kind_labels() {
 /// 能预览或还在读取时不画。标题和原因仍是原来的原文。
 #[test]
 fn failure_overlay_masks_with_the_page_background() {
-    let failed = ShellHarness::mount(scene("preview-audio-failed"));
-    assert!(failed.find("无法预览该音频").is_some(), "失败标题还在");
+    let mut failed = scene("preview-no-player");
+    let PreviewBody::Media(session) = &failed.inspect.body else {
+        panic!("预览不是音视频")
+    };
+    let mut session = session.clone();
+    session.status = "failed".into();
+    session.error = Some("没有原生解码器".into());
+    failed.inspect.replace_shared_media(session);
+    let failed = ShellHarness::mount(failed);
+    assert!(failed.find("无法预览该媒体").is_some(), "失败标题还在");
     assert!(failed.find("没有原生解码器").is_some(), "失败原因还在");
-    assert!(
-        failed.keyed("inspect-audio-stage").is_none(),
-        "失败时不留唱片舞台"
-    );
     assert_mask(&failed, "inspect-failed-overlay");
-
-    let retry = ShellHarness::mount(scene("online-preview-failed"));
-    assert!(retry.find("无法预览该音频").is_some());
-    assert!(
-        retry.find("网易云登录已失效，请重新登录").is_some(),
-        "来源原话还在"
-    );
-    assert!(retry.find("重试").is_some());
-    assert_mask(&retry, "inspect-failed-overlay");
 
     let page = ShellHarness::mount(previewing(TWO_PAGES));
     assert!(
@@ -312,19 +307,8 @@ fn failure_overlay_masks_with_the_page_background() {
     );
     assert_mask(&page, "inspect-native-error-overlay");
 
-    let playing = ShellHarness::mount(scene("preview-audio"));
-    assert!(
-        playing.keyed("inspect-audio-stage").is_some(),
-        "能播的音频仍是唱片舞台"
-    );
-    assert_no_mask(&playing, "音频已经画出");
-
     let image = ShellHarness::mount(scene("preview-image"));
     assert_no_mask(&image, "图片已经画出");
-
-    let preparing = ShellHarness::mount(scene("online-preview-preparing"));
-    assert!(preparing.find("准备音频").is_some(), "准备卡还在");
-    assert_no_mask(&preparing, "准备中不是失败");
 
     let mut loading = scene("preview-image");
     loading.inspect.preview_pixels = None;

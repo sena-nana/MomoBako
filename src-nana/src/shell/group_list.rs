@@ -17,8 +17,12 @@ mod projection;
 mod view;
 
 use projection::listed;
-pub(super) use projection::{media_height, missing_label};
-pub(super) use view::{GroupSignals, group_card};
+pub(super) use projection::{
+    GroupHead, GroupRow, RowMark, media_height, missing_label, track_list,
+};
+pub(super) use view::{
+    GroupSignals, cell, filling, group_card, playlist_menu, row_mark, row_progress,
+};
 
 /// 问的是哪个素材：仓库编号和素材编号。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +178,35 @@ pub(super) fn current_member(model: &ShellViewModel) -> Option<&str> {
         .then_some(path)
 }
 
+/// 同组列表对得上正在看的文件时，这一组的键。
+pub(super) fn shown_group(model: &ShellViewModel) -> Option<&str> {
+    let members = model.group_list.members.as_ref()?;
+    Some(members.group.key.as_str())
+}
+
+/// 这一组的标题和副标题；标题空着时当没有组。
+pub(super) fn shown_heading(model: &ShellViewModel) -> Option<(String, String)> {
+    let group = &model.group_list.members.as_ref()?.group;
+    let title = group.title.trim();
+    (!title.is_empty()).then(|| {
+        let owner = group.subtitle.as_deref().unwrap_or_default().trim();
+        (title.to_string(), owner.to_string())
+    })
+}
+
+/// 列出来的成员里这个路径是哪个素材。
+pub(super) fn member_at(model: &ShellViewModel, repo_id: &str, path: &str) -> Option<String> {
+    let state = &model.group_list;
+    let members = state
+        .members
+        .as_ref()
+        .filter(|_| state.repo_id == repo_id)?;
+    listed(members)
+        .into_iter()
+        .find(|member| member.path == path)
+        .map(|member| member.asset_id.clone())
+}
+
 /// 正在预览的那一行离列表顶多远，和一行多高。
 pub(super) fn current_offset(model: &ShellViewModel) -> Option<(f32, f32)> {
     let rows = projection::GroupView::project(model).rows;
@@ -262,7 +295,7 @@ fn loaded(
 }
 
 /// 打开一个成员：在当前文件列表里就像双击那一行，不在时只换预览，不动列表所在的目录。
-fn open(model: &mut ShellViewModel, asset_id: &str) {
+pub(super) fn open(model: &mut ShellViewModel, asset_id: &str) {
     let state = &model.group_list;
     let Some(member) = state
         .members

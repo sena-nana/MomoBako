@@ -93,10 +93,18 @@ pub(super) fn bordered(mut button: Button) -> Button {
     button
 }
 
-/// 「补全」整块，上边一条细线。
-/// `ruled`：上面画一条分隔线，和前一块隔开。
-pub(in crate::shell) fn completion_section(signals: CompletionSignals, ruled: bool) -> AnyView {
-    let (view, open) = (signals.view, signals.open);
+/// 「补全」整块，上面一条细线和前一块隔开。
+pub(in crate::shell) fn completion_section(signals: CompletionSignals) -> AnyView {
+    widget(style::top_rule(full(SpacingStep::Lg), SpacingStep::Xxl))
+        .visible(move || signals.shown())
+        .children((completion_found(signals), completion_tools(signals)))
+        .key("completion")
+        .into_any()
+}
+
+/// 查到了什么、写完以后的结果和出错的原因。什么都没有时不占位。
+pub(in crate::shell) fn completion_found(signals: CompletionSignals) -> AnyView {
+    let view = signals.view;
     let locked = move || view.with(|view| view.locked);
     let cover_locked = move || view.with(|view| view.cover_locked);
     let cards = each(
@@ -136,16 +144,22 @@ pub(in crate::shell) fn completion_section(signals: CompletionSignals, ruled: bo
             }),
         ))
         .key("completion-result");
-    let mut section = full(SpacingStep::Lg);
-    if ruled {
-        section = style::top_rule(section, SpacingStep::Xxl);
-    }
-    widget(section)
+    let idle = |view: &CompletionView| {
+        view.candidates.is_empty() && view.read_note.is_empty() && view.error.is_empty()
+    };
+    widget(full(SpacingStep::Lg))
+        .visible(move || view.with(|view| view.shown && !idle(view)))
+        .children((cards, note, error))
+        .key("completion-found")
+        .into_any()
+}
+
+/// 「补全信息」和它展开以后的几行。
+pub(in crate::shell) fn completion_tools(signals: CompletionSignals) -> AnyView {
+    let open = signals.open;
+    widget(full(SpacingStep::Lg))
         .visible(move || signals.shown())
         .children((
-            cards,
-            note,
-            error,
             widget(style::row(SpacingStep::Xs)).children((style::text_action(
                 "completion-open",
                 move || {
@@ -168,7 +182,7 @@ pub(in crate::shell) fn completion_section(signals: CompletionSignals, ruled: bo
                 .children((lookup_row(signals), more_row(signals), import_form(signals)))
                 .key("completion-tools"),
         ))
-        .key("completion")
+        .key("completion-more-box")
         .into_any()
 }
 

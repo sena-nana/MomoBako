@@ -21,7 +21,7 @@ pub(super) const CORNER_Y: f32 = 18.0;
 
 /// 文件名和所在的文件夹，以及几个按钮能不能点、点了去哪。
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct HeadView {
+pub(in crate::shell) struct HeadView {
     /// 显示标题。目录保留原名，文件只在名称以条目扩展名结尾时去掉。
     pub(super) name: String,
     /// 所在的文件夹名；在资源库最上层时为空。
@@ -90,8 +90,7 @@ pub(super) fn back(head: Signal<HeadView>) -> AnyView {
     widget(place).children((button,)).into_any()
 }
 
-/// 右列顶上靠右的几个图标：全屏、用别的程序打开、更多。素材不在当前列表里（从播放集打开）时没有
-/// 右键菜单可开，「更多」换成「在文件夹里显示」。
+/// 右列顶上靠右的几个图标：全屏、用别的程序打开、更多。
 pub(super) fn actions(head: Signal<HeadView>) -> AnyView {
     let full = action(MAXIMIZE, "全屏", "inspect-full", move || {
         head.with(|view| !view.can_full)
@@ -100,7 +99,23 @@ pub(super) fn actions(head: Signal<HeadView>) -> AnyView {
     .on_cx(|_, _: &Activate, cx| {
         cx.dispatch_program_all(image_message(ImageViewMessage::EnterFull));
     });
-    let open = action(
+    let open = open_action(head);
+    widget(
+        files_style::row(SpacingStep::Xs)
+            .align(AlignSpec::Center)
+            .justify(JustifySpec::End)
+            .width(LengthSpec::Fill)
+            .grow(0.0)
+            .shrink(0.0),
+    )
+    .children((full, open, file_actions(head)))
+    .key("inspect-preview-actions")
+    .into_any()
+}
+
+/// 「用别的程序打开」。
+fn open_action(head: Signal<HeadView>) -> El<IconButton> {
+    action(
         EXTERNAL_LINK,
         "用别的程序打开",
         "inspect-open",
@@ -113,7 +128,11 @@ pub(super) fn actions(head: Signal<HeadView>) -> AnyView {
             path: view.target.clone(),
         });
         cx.dispatch_program_all(ShellMessage::Input(message));
-    });
+    })
+}
+
+/// 这个文件的菜单；不在当前列表里（从播放集打开）时没有菜单可开，换成「在文件夹里显示」。
+pub(in crate::shell) fn file_actions(head: Signal<HeadView>) -> AnyView {
     let reveal = action(
         FOLDER,
         "在文件夹里显示",
@@ -141,13 +160,10 @@ pub(super) fn actions(head: Signal<HeadView>) -> AnyView {
     widget(
         files_style::row(SpacingStep::Xs)
             .align(AlignSpec::Center)
-            .justify(JustifySpec::End)
-            .width(LengthSpec::Fill)
             .grow(0.0)
             .shrink(0.0),
     )
-    .children((full, open, reveal, more))
-    .key("inspect-preview-actions")
+    .children((reveal, more))
     .into_any()
 }
 

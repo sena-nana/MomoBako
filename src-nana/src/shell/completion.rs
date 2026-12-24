@@ -33,7 +33,7 @@ use cover::CoverButton;
 use sources::Source;
 
 pub(super) use card_view::{choice_box, tick};
-pub(super) use view::{CompletionSignals, completion_section};
+pub(super) use view::{CompletionSignals, completion_found, completion_section, completion_tools};
 
 const CANDIDATES_KEY: &str = "providerCandidates";
 

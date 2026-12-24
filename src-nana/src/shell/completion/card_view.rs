@@ -56,7 +56,7 @@ pub(super) fn candidate_card(
 ) -> AnyView {
     let index = card.index;
     if card.brief() {
-        return sentence(card, view, locked);
+        return sentence(card, view, locked, cover_locked);
     }
     let key = |part: &str| format!("completion-candidate-{index}-{part}");
     let mut rows = vec![
@@ -115,29 +115,48 @@ pub(super) fn candidate_card(
         .into_any()
 }
 
-/// 「文件标签 里还写着作者「林屿」」，右边是「记下来」。会动到同组的，下面照样问写不写进整组。
+/// 「文件标签 里还写着作者「林屿」」；两项时写成「DLsite 上平均评分 4.8，场景标签 环境音、睡前」。
+///后面跟着「记下来」，来源给了封面时还有「用作封面」。会动到同组的，下面照样问写不写进整组。
 fn sentence(
     card: CandidateCard,
     view: Signal<CompletionView>,
     locked: impl Fn() -> bool + Copy + Send + 'static,
+    cover_locked: impl Fn() -> bool + Copy + Send + 'static,
 ) -> AnyView {
     let index = card.index;
-    let fields = card
-        .fills
-        .iter()
-        .map(|row| format!("{}「{}」", row.label, row.value))
-        .collect::<Vec<_>>()
-        .join("、");
+    let said = match card.fills.as_slice() {
+        [row] => format!("{} 里还写着{}「{}」", card.source, row.label, row.value),
+        rows => {
+            let fields = rows
+                .iter()
+                .map(|row| format!("{} {}", row.label, row.value))
+                .collect::<Vec<_>>();
+            format!("{} 上{}", card.source, fields.join("，"))
+        }
+    };
     let ready = move || !locked() && pick(view, index, |pick| !pick.waiting && pick.count > 0);
+    // 话说完动作就跟在后面；一行放不下时话折行，动作留在右边。
+    let words = Stack::column(0.0)
+        .min_width(LengthSpec::Px(0.0))
+        .grow(0.0)
+        .shrink(1.0);
+    let mut told = style::wrapping(small(&said, SemanticColorRole::Muted, TextWeight::Regular));
+    Arc::make_mut(&mut told.style.layout).width = None;
+    let cover = card.cover_url.map(|url| {
+        style::text_action(
+            format!("completion-cover-{index}"),
+            || "用作封面".into(),
+            SemanticColorRole::Accent,
+            move || Some(!cover_locked()),
+            move || Some(send(CompletionMessage::SaveCover(url.clone()))),
+        )
+    });
     let mut rows = vec![
         widget(line().align(AlignSpec::Start))
             .children((
-                widget(filling()).children((widget(style::wrapping(small(
-                    &format!("{} 里还写着{fields}", card.source),
-                    SemanticColorRole::Muted,
-                    TextWeight::Regular,
-                )))
-                .key(format!("completion-candidate-{index}-sentence")),)),
+                widget(words).children((
+                    widget(told).key(format!("completion-candidate-{index}-sentence")),
+                )),
                 style::text_action(
                     format!("completion-apply-{index}"),
                     || "记下来".into(),
@@ -145,6 +164,7 @@ fn sentence(
                     move || Some(ready()),
                     move || Some(send(CompletionMessage::Apply(index))),
                 ),
+                cover,
             ))
             .into_any(),
     ];

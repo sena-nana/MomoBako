@@ -28,6 +28,7 @@ pub(crate) mod progress;
 pub(crate) mod sidebar;
 pub(crate) mod sync;
 pub(crate) mod task_guard;
+pub(crate) mod waveform;
 pub(crate) mod workspace;
 
 /// 归约之后：按固定顺序取走各表面的副作用交给领域服务。工作台在前（换仓库会先停播放），文件和检查器在后。
@@ -46,6 +47,7 @@ pub(crate) fn after_reduce(
     library::effects(app, context);
     library_views::effects(app, context);
     group_list::effects(app, context);
+    waveform::effects(app, context);
     progress::effects(app, context);
     lookup::effects(app, context);
 }

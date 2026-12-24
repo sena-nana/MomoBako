@@ -24,7 +24,7 @@ pub(crate) use clip::fulfill_loads;
 pub(crate) use clip::{LoadedItem, StillShow, decode_loaded, decode_media};
 mod stream;
 mod wav_player;
-pub(crate) use stream::{MediaSource, open as open_stream};
+pub(crate) use stream::{MediaSource, merge_peaks, open as open_stream, read_peaks};
 pub use stream::{StreamHandle, StreamParts};
 pub(crate) use support::format_time;
 pub(crate) use support::{

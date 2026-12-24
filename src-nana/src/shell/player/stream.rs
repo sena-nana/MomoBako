@@ -16,6 +16,7 @@ mod decoder;
 #[cfg(windows)]
 mod media_foundation;
 mod output;
+mod peaks;
 // 只有媒体基础给得出要换算的画面，其他平台只在测试里编。
 #[cfg(any(windows, test))]
 mod picture;
@@ -39,6 +40,7 @@ use output::OpenOutput;
 use worker::OpenDecoder;
 
 pub(crate) use decoder::{MediaSource, StreamFrame};
+pub(crate) use peaks::{merge as merge_peaks, read_peaks};
 
 /// 还不知道画面显示多大时按这个尺寸解。
 const DEFAULT_VIEW: (u32, u32) = (1280, 720);

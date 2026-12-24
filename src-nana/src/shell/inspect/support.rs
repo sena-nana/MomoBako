@@ -190,7 +190,6 @@ pub(super) fn begin_media(state: &mut super::InspectState, repo_id: &str, path: 
     state.error.clear();
     state.media_retry = false;
     state.lyrics.clear();
-    state.lyrics_pending = false;
     state.effects.push(super::InspectEffect::LoadMedia {
         repo_id: repo_id.to_string(),
         path: path.to_string(),
@@ -219,10 +218,9 @@ pub(super) fn note_media(
             state.error.clear();
             state.media_retry = false;
             super::bridge::install_video(state, frames);
-            // 播放源就绪、舞台已经画出来以后才读歌词。读的时候先写「读取歌词...」。
+            // 播放源就绪、页面已经画出来以后才读歌词，读到了歌词列才出来。
             if prep.lyrics_pending {
                 state.lyrics.clear();
-                state.lyrics_pending = true;
                 let repo_id = state.repo_id.clone().unwrap_or_default();
                 state.effects.push(super::InspectEffect::LoadLyrics {
                     repo_id,
@@ -231,7 +229,6 @@ pub(super) fn note_media(
                     lyric_path: prep.lyric_path.clone(),
                 });
             } else {
-                state.lyrics_pending = false;
                 state.lyrics = super::super::inspect_lyrics::parse_lrc(&prep.lyric_text);
             }
             state.body = super::PreviewBody::Media(session);
@@ -240,7 +237,6 @@ pub(super) fn note_media(
             eprintln!("Nana 音视频预览失败：{error}");
             super::bridge::install_video(state, None);
             state.lyrics.clear();
-            state.lyrics_pending = false;
             let repo_id = state.repo_id.clone().unwrap_or_default();
             state.body = super::PreviewBody::Media(failed_session(&repo_id, error.clone()));
             state.error = error;
@@ -332,7 +328,6 @@ pub(super) fn note_lyrics(
         eprintln!("Nana 忽略过期的歌词：{path}");
         return;
     }
-    state.lyrics_pending = false;
     state.lyrics = super::super::inspect_lyrics::parse_lrc(&text);
 }
 
@@ -343,8 +338,17 @@ pub(super) fn retry_media(state: &mut super::InspectState) {
         eprintln!("Nana 当前预览没有可以重试的播放源准备");
         return;
     }
+    replay_media(state);
+}
+
+/// 换一个代次把正在预览的音视频重新装一遍，装好以后自己开始放。播放器已经换去放别的时用它换回来。
+pub(super) fn replay_media(state: &mut super::InspectState) {
+    if state.kind != Some(PreviewKind::Media) {
+        eprintln!("Nana 正在预览的不是音视频，不能重新播放");
+        return;
+    }
     let (Some(repo_id), Some(path)) = (state.repo_id.clone(), state.target_path.clone()) else {
-        eprintln!("Nana 重试预览缺少资源库或文件");
+        eprintln!("Nana 重新装载预览缺少资源库或文件");
         return;
     };
     state.generation += 1;
@@ -448,6 +452,11 @@ fn normalize_extension(extension: &str) -> String {
 }
 
 /// 扩展名是不是视频容器。音视频预览失败时按它选标题。
+/// 能放的声音文件。
+pub(crate) fn is_audio_extension(extension: &str) -> bool {
+    AUDIO_EXTENSIONS.contains(&normalize_extension(extension).as_str())
+}
+
 pub(crate) fn is_video_extension(extension: &str) -> bool {
     VIDEO_EXTENSIONS.contains(&normalize_extension(extension).as_str())
 }

@@ -133,18 +133,11 @@ enum ContentRef<'a> {
         cover: bool,
     },
     Audio {
-        name: &'a str,
-        viewport: f32,
         lines: &'a [super::super::inspect_lyrics::LyricLine],
         active: Option<usize>,
-        /// 歌词文件还在读。没有行时写「读取歌词...」。
-        pending: bool,
         caption: super::audio_stage::AudioCaption,
-        /// 本地封面路径。空表示没有可读的图，舞台画封面圆。
+        /// 本地封面路径。空表示没有可读的图，画图标。
         cover_path: Option<&'a str>,
-        /// 下面有同组列表时这一条的高度，舞台改成一行。
-        strip: Option<f32>,
-        accent: nana_ui::theme::ThemeAppearance,
     },
     /// 压缩包：左边名单，右边舞台。`shown` 有值时舞台是这一条；否则标题和说明是空闲、准备、不能内联或失败。
     Archive {
@@ -218,15 +211,11 @@ enum Body {
         cover: bool,
     },
     Audio {
-        viewport: f32,
         lines: Vec<super::super::inspect_lyrics::LyricLine>,
         active: Option<usize>,
-        pending: bool,
         caption: super::audio_stage::AudioCaption,
-        /// 封面 data URL。空表示没有真实像素，舞台画封面圆。
+        /// 封面 data URL。空表示没有真实像素，画图标。
         cover: Option<String>,
-        strip: Option<f32>,
-        accent: nana_ui::theme::ThemeAppearance,
     },
     Archive {
         content: String,
@@ -299,7 +288,7 @@ impl PreviewContent {
     }
 }
 
-/// 不在预览时的身份。
+/// 没有预览框时的身份。
 const IDLE: u64 = 0;
 
 /// 预览框内容的身份和内容。比较只看身份。
@@ -317,12 +306,12 @@ impl PartialEq for PreviewSnapshot {
 
 impl PreviewSnapshot {
     /// 按 ViewModel 取预览框内容；`previous` 的身份没变时原样沿用，不抄大块数据。
-    /// 不在预览时预览页藏着，内容是空的，不抄也不编码任何像素。
+    /// 不在预览时预览页藏着，音频又是整页的作品页：这两种没有预览框，内容是空的，不抄也不编码任何像素。
     pub(in crate::shell) fn project(
         model: &ShellViewModel,
         previous: Option<&PreviewSnapshot>,
     ) -> PreviewSnapshot {
-        if !super::super::files_view::previewing(model) {
+        if !super::super::files_view::previewing(model) || super::super::work_page::shown(model) {
             let idle = PreviewContent {
                 plugin: true,
                 scope: String::new(),

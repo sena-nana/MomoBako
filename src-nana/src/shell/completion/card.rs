@@ -88,7 +88,6 @@ impl CandidateCard {
             && !self.sibling
             && self.swaps.is_empty()
             && self.skipped.is_empty()
-            && self.cover_url.is_none()
             && self.fills.iter().all(|row| row.value.chars().count() <= 24)
     }
 

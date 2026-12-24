@@ -1,13 +1,14 @@
 //! 真实文件的边读边解：和整段解码的结果一致，能跳转，坏文件报错。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::super::super::audio_decode::{
     decode_compressed, fixture_flac, fixture_mp3, fixture_ogg,
     pcm::{fmt_chunk, wav_file},
 };
 use super::super::decoder::{MediaSource, open_decoder};
-use super::super::open;
+use super::super::{merge_peaks, open, read_peaks};
 use super::*;
 
 /// 测试用的临时文件，放掉时删除。
@@ -93,6 +94,26 @@ fn compressed_streams_match_the_whole_file_decode() {
         decoder.seek(3_600_000_000).expect("跳过结尾");
         assert_eq!(drain(decoder.as_mut()), (None, Vec::new()), "{name}");
     }
+}
+
+/// 波形按时间分格：前半段没有声音、后半段最响，读出来就是低和高两截；取消了交回空。
+#[test]
+fn peaks_follow_the_loud_part() {
+    let data: Vec<u8> = (0..4_000u32)
+        .flat_map(|frame| (if frame < 2_000 { 0i16 } else { -8_000 }).to_le_bytes())
+        .collect();
+    let file = TempFile::new(
+        "peaks.wav",
+        &wav_file(&fmt_chunk(1, 1, 1_000, 16, None), &data),
+    );
+    let running = AtomicBool::new(false);
+    let peaks = read_peaks(&file.source(), 8, &running)
+        .expect("读得出")
+        .expect("没有取消");
+    assert_eq!(peaks, [0, 0, 0, 0, 255, 255, 255, 255]);
+    assert_eq!(merge_peaks(&[3, 1, 2], 6), [3, 3, 1, 1, 2, 2]);
+    running.store(true, Ordering::Relaxed);
+    assert_eq!(read_peaks(&file.source(), 8, &running), Ok(None));
 }
 
 /// 压缩音频跳到中间，读出的第一段不晚于目标，而且就在目标附近。

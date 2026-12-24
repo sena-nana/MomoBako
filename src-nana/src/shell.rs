@@ -57,6 +57,8 @@ pub(crate) mod search_collate;
 #[cfg(any(test, feature = "acceptance"))]
 pub use acceptance::gap_models as acceptance_gap_models;
 pub use admin::{AdminMessage, SourceStep, ToolPageEntry};
+#[cfg(any(test, feature = "acceptance"))]
+pub(crate) use inspect_view::follow_active_lyric as acceptance_follow_lyric;
 pub use plugin_ui::{PluginUiMessage, PluginUis};
 pub mod host_events;
 pub(crate) mod input;
@@ -80,6 +82,8 @@ pub(crate) mod repo_operation;
 mod scroll_anchor;
 pub(crate) mod tree_sync;
 mod view_requests;
+pub(crate) mod waveform;
+pub(crate) mod work_page;
 mod workspace;
 pub(crate) mod workspace_refresh;
 pub(crate) use files::ProtocolFolderTree;
@@ -237,6 +241,8 @@ pub enum ShellMessage {
     Completion(completion::CompletionMessage),
     /// 预览页的同组列表，见 `group_list.rs`。
     Group(group_list::GroupMessage),
+    /// 正在放的那一轨的波形，见 `waveform.rs`。
+    Waveform(waveform::WaveMessage),
     /// 预览页里看图的缩放、切换和全屏，见 `image_view.rs`。
     ImageView(image_view::ImageViewMessage),
     /// 「继续」列表和播放进度，见 `continue_list.rs`。
@@ -357,6 +363,10 @@ pub struct ShellViewModel {
     pub inspect: inspect::InspectState,
     /// 预览页里正在看的素材的同组成员，见 `group_list.rs`。
     pub group_list: group_list::GroupListState,
+    /// 作品页上正在放的那一轨的波形，见 `waveform.rs`。
+    pub waveform: waveform::WaveformState,
+    /// 作品页跟着播放器走到哪了，见 `work_page.rs`。
+    pub work_page: work_page::WorkPageState,
     /// 预览页里看图的缩放和全屏，见 `image_view.rs`。
     pub image_view: image_view::ImageViewState,
     /// 素材详情读到第几份。
@@ -420,6 +430,8 @@ impl Default for ShellViewModel {
             library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),
             group_list: group_list::GroupListState::default(),
+            waveform: waveform::WaveformState::default(),
+            work_page: work_page::WorkPageState::default(),
             image_view: image_view::ImageViewState::default(),
             detail_asks: detail_asks::DetailAsks::default(),
             completion: completion::CompletionState::default(),
@@ -533,7 +545,9 @@ impl ShellViewModel {
         self.operation.apply(&mut self.files.operation);
         self.operation.apply(&mut self.sidebar.operation);
         self.operation.apply(&mut self.workspace.operation);
+        work_page::settle(self);
         group_list::settle(self);
+        waveform::settle(self);
         image_view::settle(self);
         kind_view::settle(self);
         plugin_ui::settle(self);

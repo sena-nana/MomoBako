@@ -60,6 +60,9 @@ impl ViewRequests {
 
     /// 正在预览的成员不在同组列表的视口里就滚过去，上面留两行看得到前几项。
     fn reveal_member(&mut self, document: &mut RuntimeDocument, model: &ShellViewModel) -> bool {
+        if super::work_page::shown(model) {
+            return self.reveal_track(document, model);
+        }
         let Some((y, height)) = super::group_list::current_offset(model) else {
             self.member = None;
             self.member_scroll = None;
@@ -92,6 +95,42 @@ impl ViewRequests {
         };
         self.member_scroll = Some((scroll, top));
         scroll_to(document, scroll, top)
+    }
+
+    /// 作品页的曲目和封面在同一个滚动区里。当前这一轨是展开的一行，比别的高，按它自己的布局盒量；
+    /// 已经整行看得见时不动。
+    fn reveal_track(&mut self, document: &mut RuntimeDocument, model: &ShellViewModel) -> bool {
+        self.member_scroll = None;
+        let context = document.context();
+        let world = context.world();
+        let (mut scroll, mut row) = (None, None);
+        for id in world.document_order(document.document()) {
+            let Some(path) = context.assembly_path(id) else {
+                continue;
+            };
+            let key = path.rsplit('/').next().unwrap_or_default();
+            if key.starts_with(super::work_page::SCROLL) {
+                scroll = Some(id);
+            } else if key == super::work_page::CURRENT {
+                row = Some(id);
+            }
+        }
+        let measured = scroll.zip(row).and_then(|(scroll, row)| {
+            let (view, body) = (world.layout_box(scroll)?, world.layout_box(row)?);
+            let offset = world.scroll_offset(scroll).unwrap_or_default().y;
+            (view.height > 0.0 && body.height > 0.0).then_some((scroll, view, body, offset))
+        });
+        // 还没排版，下一帧再看。
+        let Some((scroll, view, body, offset)) = measured else {
+            return false;
+        };
+        self.member = super::group_list::current_member(model).map(str::to_string);
+        let line = super::work_page::ROW;
+        let (top, bottom) = (body.y - view.y - line, body.y - view.y + body.height);
+        if top >= offset && bottom <= offset + view.height {
+            return false;
+        }
+        scroll_to(document, scroll, (top - line * 2.0).max(0.0))
     }
 
     fn reveal_row(&mut self, document: &mut RuntimeDocument, model: &ShellViewModel) -> bool {

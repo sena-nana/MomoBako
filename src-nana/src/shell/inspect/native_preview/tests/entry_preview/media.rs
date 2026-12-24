@@ -45,14 +45,9 @@ fn archive_entry_previews_decoded_audio_without_opening_the_sound_device() {
     assert_eq!(native_text(&state), outer_list, "外层名单还在");
     let harness = mount(state);
     assert!(harness.keyed("inspect-archive-entry").is_some());
-    assert!(
-        harness.keyed("inspect-audio-stage").is_some(),
-        "用现有唱片舞台"
-    );
     assert!(harness.keyed("inspect-player-mount").is_some());
     assert!(harness.find("voice").is_some(), "标题是文件名");
     assert!(harness.find("通用音频").is_some());
-    assert!(harness.find("暂无歌词").is_some());
     assert!(
         harness.keyed("inspect-archive-list").is_some(),
         "打开后名单还在"

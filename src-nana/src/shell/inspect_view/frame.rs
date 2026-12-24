@@ -22,10 +22,13 @@ use super::super::field_bind::StyleField;
 use super::super::files_view::bind::fill_container;
 use super::super::files_view::style as files_style;
 use super::super::group_list::{self, GroupSignals};
+use super::super::hot::HotSignals;
 use super::super::image_view::{ImageViewMessage, PAGE_INSET, image_message};
 use super::super::inspect_library::{self, FactsView};
 use super::super::inspect_metadata_view::{self, MetadataSignals};
+use super::super::player_view::bar::BarSignals;
 use super::super::plugin_ui::{PluginBlock, SurfaceView, UiPlace, plugin_block_list};
+use super::super::work_page::{self, PageParts, Spread, WorkSignals};
 use super::body::{self, PreviewSnapshot};
 use super::image_stage::{ImageSignals, page_position, peeks};
 use super::preview_box::preview_box;
@@ -39,7 +42,8 @@ pub(crate) use facts::*;
 pub(in crate::shell) use head::preview_name;
 #[cfg(test)]
 pub(crate) use head::preview_open_target;
-use head::{CORNER_Y, HeadView, actions, back, head_view, titles};
+use head::{CORNER_Y, actions, back, head_view, titles};
+pub(in crate::shell) use head::{HeadView, file_actions};
 use swatches::displayed_palette;
 pub(in crate::shell) use swatches::swatch_strip;
 
@@ -56,6 +60,8 @@ const STACKED_STAGE: f32 = 520.0;
 struct MainKey {
     previewing: bool,
     stacked: bool,
+    /// 预览的是音频时整页是一部作品，这里是它的排法。
+    work: Option<Spread>,
     scope: String,
 }
 
@@ -75,6 +81,7 @@ pub(crate) struct PreviewSignals {
     /// 预览框的高度；没有值时占满。
     media: Signal<Option<f32>>,
     facts: Signal<FactsView>,
+    work: WorkSignals,
 }
 
 impl PreviewSignals {
@@ -91,6 +98,7 @@ impl PreviewSignals {
             blocks: signal(inspect_metadata_view::viewed_blocks(model)),
             media: signal(group_list::media_height(model)),
             facts: signal(FactsView::project(model)),
+            work: WorkSignals::new(model),
         }
     }
 
@@ -114,31 +122,35 @@ impl PreviewSignals {
         self.media
             .try_set_if_changed(group_list::media_height(model));
         self.facts.try_set_if_changed(FactsView::project(model));
+        self.work.write(model);
     }
 }
 
 fn main_key(model: &ShellViewModel) -> MainKey {
     let previewing = super::super::files_view::previewing(model);
-    let scope = if previewing {
-        body::scope(model)
-    } else {
-        String::new()
+    let work = work_page::shown(model).then(|| Spread::of(model.viewport_width));
+    let scope = match work {
+        Some(_) => work_page::scope(model),
+        None if previewing => body::scope(model),
+        None => String::new(),
     };
     MainKey {
         previewing,
         stacked: model.viewport_width <= STACK_BREAKPOINT,
+        work,
         scope,
     }
 }
 
-/// 预览页。`bar` 是页底的播放条。
+/// 预览页。`bar` 是页底的播放条，`playback` 给作品页里的播放控制用。
 pub(super) fn preview_page(
     signals: PreviewSignals,
     metadata: MetadataSignals,
+    playback: (BarSignals, HotSignals),
     bar: AnyView,
 ) -> AnyView {
     let main = dynamic(signals.main, move |key: &MainKey| {
-        main(key, signals, metadata)
+        main(key, signals, metadata, playback)
     })
     .css(fill_container());
     widget(Stack::column(0.0).style(page_style()))
@@ -161,9 +173,25 @@ fn page_style() -> NodeStyle {
 }
 
 /// 左边正文，右边详情。单列时详情跟在下面，整体滚动。不在预览时没有正文。
-fn main(key: &MainKey, signals: PreviewSignals, metadata: MetadataSignals) -> AnyView {
+fn main(
+    key: &MainKey,
+    signals: PreviewSignals,
+    metadata: MetadataSignals,
+    (bar, hot): (BarSignals, HotSignals),
+) -> AnyView {
     if !key.previewing {
         return ().into_any();
+    }
+    if let Some(spread) = key.work {
+        let parts = PageParts {
+            head: signals.head,
+            blocks: signals.blocks,
+            facts: signals.facts,
+            metadata,
+            bar,
+            hot,
+        };
+        return work_page::page(signals.work, parts, spread, &key.scope);
     }
     let stacked = key.stacked;
     let frame = if stacked {
@@ -293,7 +321,7 @@ fn stats(
         swatch_strip(move || signals.palette.get()),
         facts,
         plugin_block_list(signals.blocks, "preview-plugin"),
-        completion::completion_section(metadata.completion(), true),
+        completion::completion_section(metadata.completion()),
         inspect_metadata_view::metadata_more(metadata),
     ));
     let scroll = widget(ScrollView::new(ScrollAxes::Vertical).with_layout(|layout| {

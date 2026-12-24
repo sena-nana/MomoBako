@@ -578,7 +578,7 @@ fn entry_card(
     );
     parts.push(plugin_block_list(signals.blocks, "file-detail-plugin"));
     if editable {
-        parts.push(completion::completion_section(metadata.completion(), true));
+        parts.push(completion::completion_section(metadata.completion()));
         parts.push(lookup_panel(signals.lookup));
         parts.push(metadata_more(metadata));
     }

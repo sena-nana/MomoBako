@@ -37,7 +37,7 @@ pub mod capability;
 #[cfg(any(test, feature = "acceptance"))]
 pub use acceptance_document::{
     acceptance_document, acceptance_document_at_width, acceptance_document_for,
-    acceptance_document_for_model,
+    acceptance_document_for_model, acceptance_follow_lyric,
 };
 pub mod host_api;
 pub mod services;

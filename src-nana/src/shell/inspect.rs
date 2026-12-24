@@ -275,6 +275,8 @@ pub enum InspectMessage {
     },
     /// 在线条目的播放源准备失败以后，预览框里的「重试」。
     RetryMedia,
+    /// 播放器在放别的，把正在预览的音视频重新装一遍再放。
+    ReplayMedia,
     TurnPage(i32),
     Orbit {
         yaw: f32,
@@ -454,8 +456,6 @@ pub struct InspectState {
     pub(super) archive_notice: Option<ArchiveFileNotice>,
     /// 音频预览的歌词行。空、且不在读取中时舞台写「暂无歌词」。
     pub(super) lyrics: Vec<super::inspect_lyrics::LyricLine>,
-    /// 歌词文件还在读。舞台写「读取歌词...」，晚到的结果按代次丢掉。
-    pub(super) lyrics_pending: bool,
 }
 
 impl Default for InspectState {
@@ -511,7 +511,6 @@ impl Default for InspectState {
             archive_request: None,
             archive_notice: None,
             lyrics: Vec::new(),
-            lyrics_pending: false,
         }
     }
 }
@@ -608,7 +607,6 @@ impl InspectState {
         self.archive_request = None;
         self.archive_notice = None;
         self.lyrics.clear();
-        self.lyrics_pending = false;
         bridge::clear_deck(self);
         self.asset_id = None;
         self.asset_kind = None;
@@ -646,9 +644,13 @@ impl InspectState {
         self.archive_request = None;
         self.archive_notice = None;
         self.lyrics.clear();
-        self.lyrics_pending = false;
         self.timers.clear_metadata();
         bridge::clear_deck(self);
+    }
+
+    /// 在线条目，没有本机文件可读。
+    pub(super) fn is_virtual(&self) -> bool {
+        self.virtual_asset
     }
 
     /// 素材详情已经对上 `path` 时，返回虚拟标记和本机绝对路径。详情还没回来时是 `None`。
@@ -760,6 +762,7 @@ impl InspectState {
                 text,
             } => support::note_lyrics(self, path, generation, text),
             InspectMessage::RetryMedia => support::retry_media(self),
+            InspectMessage::ReplayMedia => support::replay_media(self),
             InspectMessage::TurnPage(delta) => {
                 if !native_preview::turn_archive_pdf(self, delta) {
                     bridge::turn(self, delta);

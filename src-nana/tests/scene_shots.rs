@@ -16,11 +16,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use momobako_nana::acceptance_document_for_model;
 use momobako_nana::appearance::{self, Appearance};
 use momobako_nana::shell::{
     ShellMessage, ShellPage, ShellViewModel, acceptance_gap_models, mount_shell,
 };
+use momobako_nana::{acceptance_document_for_model, acceptance_follow_lyric};
 use nana_ui_devtools::agent::{AgentSession, RuntimeAgentSession, protocol::ThemeName};
 use nana_ui_devtools::offscreen;
 
@@ -109,6 +109,9 @@ fn shoot(
         eprintln!("{stem}：尺寸回报四轮后还没停，视图可能在反复重建");
     }
     settle_motion(&mut session);
+    if acceptance_follow_lyric(session.document_mut()) {
+        session.flush().expect("歌词滚到当前行以后的布局");
+    }
     if let Ok(point) = std::env::var("NANA_HOVER") {
         let (x, y) = point.split_once(',').expect("NANA_HOVER 写成 x,y");
         let (x, y) = (x.trim().parse(), y.trim().parse());

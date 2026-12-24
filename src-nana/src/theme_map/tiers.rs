@@ -114,14 +114,20 @@ pub fn padding_xy(layout: &mut LayoutStyle, x: SpacingStep, y: SpacingStep) {
 /// 照画面排的留白：左右、上、下各是默认主题下的像素，写成页面边距档再加一截，主题换间距刻度时跟着变。
 /// 只给和画面里别的尺寸成套的数用，左右是 0 时不动左右。
 pub fn pad_px(layout: &mut LayoutStyle, x: f32, top: f32, bottom: f32) {
-    let page = |px: f32| space_expr(SpacingStep::Page).offset(px - space_px(SpacingStep::Page));
     if x > 0.0 {
-        padding_by(layout, &Edge::X, page(x));
+        pad_edge_px(layout, Edge::Left, x);
+        pad_edge_px(layout, Edge::Right, x);
     }
-    padding_by(layout, &[Edge::Top], page(top));
+    pad_edge_px(layout, Edge::Top, top);
     if bottom > 0.0 {
-        padding_by(layout, &[Edge::Bottom], page(bottom));
+        pad_edge_px(layout, Edge::Bottom, bottom);
     }
+}
+
+/// [`pad_px`] 的一条边。
+pub fn pad_edge_px(layout: &mut LayoutStyle, edge: Edge, px: f32) {
+    let page = space_expr(SpacingStep::Page).offset(px - space_px(SpacingStep::Page));
+    padding_by(layout, &[edge], page);
 }
 
 /// 外边距：给出的每条边都取这一档。

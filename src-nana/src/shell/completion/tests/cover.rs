@@ -17,7 +17,11 @@ fn click_revealed(harness: &mut ShellHarness, key: &str) {
         .unwrap_or_default();
     let scroll_key = path
         .split('/')
-        .find(|part| part.starts_with("file-detail-scroll-") || part.starts_with("preview-stats-"))
+        .find(|part| {
+            ["file-detail-scroll-", "preview-stats-", "work-scroll-"]
+                .iter()
+                .any(|prefix| part.starts_with(prefix))
+        })
         .unwrap_or_else(|| panic!("按钮不在详情滚动区里：{path}"))
         .to_string();
     let scroll = harness
