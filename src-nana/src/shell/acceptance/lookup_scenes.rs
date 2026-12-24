@@ -7,10 +7,12 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::super::files::{FileRow, FilesMessage};
+use super::super::group_list::{GroupMessage, group_message};
 use super::super::lookup::LookupMessage;
 use super::super::{ShellMessage, ShellViewModel};
 use super::base_scene::{Base, NOW, REPO_ID, settle, tagged_file};
 use super::files_scenes::asset_detail;
+use super::group_scenes::show_group;
 use crate::backend::services::mutsuki_runner::PROTOCOL_METADATA_LOOKUP;
 use crate::backend::services::repository::{
     AssetDetail, LookupOutcome, MetadataLookupItem, MetadataLookupResponse, TaskProgressSnapshot,
@@ -26,6 +28,8 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
         ("lookup-waiting", waiting_scene()),
         ("lookup-found", found_scene(false)),
         ("lookup-found-others", found_scene(true)),
+        ("lookup-group", grouped_scene(true)),
+        ("lookup-group-unread", grouped_scene(false)),
         ("lookup-not-found", settled_scene(LookupOutcome::NotFound)),
         (
             "lookup-network",
@@ -199,6 +203,53 @@ fn found_scene(others: bool) -> ShellViewModel {
     if others {
         send(&mut model, LookupMessage::ToggleOthers);
     }
+    model
+}
+
+/// 专辑里的一首，查到的专辑名和专辑艺术家跟现在的不一样。`read` 是读到了同一专辑的十二个文件。
+fn grouped_scene(read: bool) -> ShellViewModel {
+    let mut model = song_scene();
+    for row in &mut model.files.rows {
+        row.asset_kind = Some("audio".into());
+        row.metadata.insert("album".into(), "夜航集".into());
+        row.metadata.insert("albumArtist".into(), "林间".into());
+    }
+    start(&mut model);
+    finish(&mut model, &[(SONG, LookupOutcome::Found)]);
+    let found = json!([
+        { "source": "音频标签", "fields": { "genre": "民谣" } },
+        { "source": "MusicBrainz", "confidence": 0.96, "fields": {
+            "title": "夜航", "album": "夜航集（十周年版）", "albumArtist": "林间乐队",
+            "year": 2019, "trackNumber": 3
+        } },
+        { "source": "MusicBrainz", "confidence": 0.7, "fields": { "year": 2018 } }
+    ]);
+    load_detail(
+        &mut model,
+        &[("providerCandidates", found)],
+        ShellMessage::RefreshAssetLoaded,
+    );
+    if read {
+        let others = (1..=11).map(|track| format!("{track:02}.flac"));
+        let paths = std::iter::once(SONG.to_string())
+            .chain(others)
+            .collect::<Vec<_>>();
+        let members = paths
+            .iter()
+            .map(|path| (path.as_str(), 240, None))
+            .collect::<Vec<_>>();
+        show_group(&mut model, "专辑", "夜航集", None, &[], &members);
+        return model;
+    }
+    let Some((seq, target)) = model.group_list.take_requests().pop() else {
+        eprintln!("Nana 联网查信息场景没有读同组的文件");
+        return model;
+    };
+    model.reduce(group_message(GroupMessage::Loaded {
+        seq,
+        target,
+        result: Err("库正忙".into()),
+    }));
     model
 }
 

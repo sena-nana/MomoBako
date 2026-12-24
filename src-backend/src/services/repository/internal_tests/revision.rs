@@ -73,6 +73,25 @@ fn metadata_batch_writes_fields_per_asset() {
             .collect(),
         source: None,
     };
+    let candidates = serde_json::json!([{ "source": "s", "fields": { "album": "新专辑" } }]);
+    edit(
+        &state,
+        &repo_id,
+        &ids[0],
+        "providerCandidates",
+        candidates.clone(),
+    );
+    // 第一个文件存着的候选。
+    let stored = || {
+        let detail = state
+            .load_asset_detail(&repo_id, &ids[0])
+            .expect("detail should load");
+        let field = detail
+            .metadata
+            .into_iter()
+            .find(|field| field.key == "providerCandidates");
+        field.map(|field| field.value)
+    };
     let album = || {
         ids.clone().map(|id| {
             let detail = state
@@ -89,6 +108,7 @@ fn metadata_batch_writes_fields_per_asset() {
         serde_json::json!({ "rating": 5 }),
         serde_json::json!({ "comment": "注释" }),
         serde_json::json!({ "album": "" }),
+        serde_json::json!({ "providerCandidates": "不是列表" }),
     ] {
         let mixed = request([serde_json::json!({ "album": "新专辑" }), refused]);
         assert!(state.update_metadata_batch(mixed).is_err());
@@ -96,7 +116,7 @@ fn metadata_batch_writes_fields_per_asset() {
     }
 
     let fields = [
-        serde_json::json!({ "album": "新专辑", "year": 2020 }),
+        serde_json::json!({ "album": "新专辑", "year": 2020, "providerCandidates": [] }),
         serde_json::json!({ "album": "新专辑" }),
     ];
     let written = state
@@ -104,6 +124,7 @@ fn metadata_batch_writes_fields_per_asset() {
         .expect("patches should run");
     assert_eq!(changed(&written), ids);
     assert_eq!(album(), ["新专辑", "新专辑"]);
+    assert_eq!(stored(), Some(serde_json::json!([])), "用完的候选一起拿掉");
     let again = state
         .update_metadata_batch(request(fields))
         .expect("same patches should run");
@@ -115,6 +136,7 @@ fn metadata_batch_writes_fields_per_asset() {
         })
         .expect("batch should undo");
     assert_eq!(album(), ["旧专辑", "旧专辑"]);
+    assert_eq!(stored(), Some(candidates), "撤销时候选也回来");
     let _ = fs::remove_dir_all(root);
 }
 

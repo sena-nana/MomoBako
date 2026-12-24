@@ -223,7 +223,9 @@ pub(super) fn update_metadata_batch(
     let writable = CandidateFields::load(state)?;
     // 先整批查一遍再动手，不留下只写了一半的一批。
     for (key, value) in request.patches.iter().flat_map(|patch| &patch.metadata) {
-        if !writable.allows(key) || !has_content(value) {
+        // 候选列表能一起改：用完的候选跟着字段在同一次修订里拿掉，撤销时一起回来。
+        let candidates = key == CANDIDATES_KEY && value.is_array();
+        if !candidates && (!writable.allows(key) || !has_content(value)) {
             return Err(format!("metadata batch cannot write field: {key}"));
         }
     }

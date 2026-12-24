@@ -3,6 +3,7 @@
 use serde_json::json;
 
 use super::super::ShellMessage;
+use super::super::files::{BatchChange, BatchMessage, BatchOutcome, FilesEffect, FilesMessage};
 use super::*;
 use crate::backend::services::repository::{
     MetadataLookupItem, PluginManifest, TaskProgressSnapshot,
@@ -322,6 +323,8 @@ fn adopting_writes_the_listed_fields_and_drops_the_alternatives() {
     send(&mut model, adopt_message(0, Some("comment")));
     assert!(model.inspect.take_effects().is_empty());
 }
+
+mod group;
 
 #[test]
 fn a_batch_sums_up_until_the_selection_changes() {

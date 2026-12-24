@@ -57,6 +57,8 @@ fn await_inspect_effect<T>(
 
 use base_scene::Base;
 use files_scenes::PAGE_PDF;
+#[cfg(test)]
+pub(super) use files_scenes::asset_detail;
 
 mod admin_scenes;
 mod base_scene;

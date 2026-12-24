@@ -15,6 +15,7 @@ use nana_ui_core::{OverflowSpec, SpacingStep, TextDecorationLine, TextWeight, Wh
 use super::card::{CandidateCard, CardPick, FillRow, SwapRow};
 use super::view::{OUTLINE, bordered, filling, full, line, send};
 use super::{CompletionMessage, CompletionView};
+use crate::shell::ShellMessage;
 use crate::shell::files_view::style::{self, ButtonLook};
 use crate::theme_map::tiers::{self, Edge};
 
@@ -242,10 +243,12 @@ fn swap_row(
         format!("completion-candidate-{index}-replace-{}", row.key),
         ticked.clone(),
         locked,
-        move |on| CompletionMessage::SetReplace {
-            index,
-            key: field.to_string(),
-            on,
+        move |on| {
+            send(CompletionMessage::SetReplace {
+                index,
+                key: field.to_string(),
+                on,
+            })
         },
     );
     widget(line().align(AlignSpec::Start).gap(0.0))
@@ -286,6 +289,30 @@ fn group_box(
             pick.group.as_ref().is_some_and(|group| group.whole)
         })
     };
+    let whole_tick = tick(
+        "写进整组".into(),
+        format!("completion-candidate-{index}-whole-{field}"),
+        whole,
+        locked,
+        move |on| send(CompletionMessage::SetWhole { index, on }),
+    );
+    choice_box(
+        format!("completion-candidate-{index}-group-{field}"),
+        shown,
+        title,
+        note,
+        Some(whole_tick),
+    )
+}
+
+/// 字段下面的一块白底：写进整组的标题、说明和右边的勾选框。没有勾选框时只说明现在的情况。
+pub(in crate::shell) fn choice_box(
+    key: String,
+    shown: impl Fn() -> bool + Send + 'static,
+    title: impl Fn() -> String + Send + 'static,
+    note: impl Fn() -> String + Send + 'static,
+    tick: Option<AnyView>,
+) -> AnyView {
     let frame = line()
         .align(AlignSpec::Start)
         .surface(SemanticColorRole::Background)
@@ -300,29 +327,22 @@ fn group_box(
         widget(style::wrapping(style::small_muted("")))
             .prop::<String, HiddenWhenEmpty<fields::text::value>>(note),
     ));
+    let mut children = vec![texts.into_any()];
+    children.extend(tick);
     widget(tiers::pad_xy(frame, SpacingStep::Lg, SpacingStep::Lg))
         .visible(shown)
-        .children((
-            texts,
-            tick(
-                "写进整组".into(),
-                format!("completion-candidate-{index}-whole-{field}"),
-                whole,
-                locked,
-                move |on| CompletionMessage::SetWhole { index, on },
-            ),
-        ))
-        .key(format!("completion-candidate-{index}-group-{field}"))
+        .children(children)
+        .key(key)
         .into_any()
 }
 
 /// 右边的勾选框，只露出方框；`name` 给读屏用。
-fn tick(
+pub(in crate::shell) fn tick(
     name: String,
     key: String,
     checked: impl Fn() -> bool + Send + 'static,
     locked: impl Fn() -> bool + Send + 'static,
-    message: impl Fn(bool) -> CompletionMessage + Send + 'static,
+    message: impl Fn(bool) -> ShellMessage + Send + 'static,
 ) -> AnyView {
     let clip = style::fixed(Stack::row(0.0), TICK_SIZE, TICK_SIZE)
         .align(AlignSpec::Center)
@@ -347,7 +367,7 @@ fn tick(
             .prop::<bool, fields::checkbox::disabled>(locked)
             .key(key)
             .on_cx(move |_, event: &ToggleChanged, cx| {
-                cx.dispatch_program_all(send(message(event.checked)));
+                cx.dispatch_program_all(message(event.checked));
             }),))
         .into_any()
 }

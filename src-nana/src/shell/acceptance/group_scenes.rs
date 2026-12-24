@@ -108,7 +108,7 @@ fn anime() -> ShellViewModel {
 }
 
 /// 装上内置插件的界面，再答复同组成员的读取。成员的次序号取文件名里的数字。
-fn show_group(
+pub(super) fn show_group(
     model: &mut ShellViewModel,
     label: &str,
     title: &str,

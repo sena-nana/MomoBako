@@ -11,7 +11,7 @@ use crate::services::plugin_error::is_process_backoff;
 /// 插件崩过以后最多等这么久再问，比宿主最长的一次退避（8 秒）多一点。
 const BACKOFF_WAIT: Duration = Duration::from_secs(10);
 const BACKOFF_POLL: Duration = Duration::from_millis(100);
-const CANDIDATES_KEY: &str = "providerCandidates";
+pub(super) const CANDIDATES_KEY: &str = "providerCandidates";
 /// 一次交给插件多少个文件。
 const PARSE_BATCH: usize = 64;
 /// 逐个重读时，连着这么多个文件都让插件没有答复就不再试。

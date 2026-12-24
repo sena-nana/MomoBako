@@ -2,15 +2,17 @@
 //!
 //! 能查什么由插件清单的 `contributes.provider` 决定，限流、缓存和存结果都在后端
 //! （`services/repository/lookup.rs`）；这里只管发起、进度、各素材的结局和采纳。
+//! 采纳会动到分组字段时，离不离组的判断和写法跟候选卡片用同一套（`completion/grouping.rs`）。
 //! - `lookup/view_model.rs`：详情卡上显示什么；
 //! - `lookup/wording.rs`：给用户看的句子，字段名和次数都从清单来。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
 use super::ShellViewModel;
-use super::files::FileContext;
+use super::completion::{self, grouping};
+use super::files::{BatchMessage, FileContext, FilesMessage, NotePlace};
 use super::workspace::WorkspaceEffect;
 use crate::backend::services::repository::{
     LookupOutcome, LookupProvider, MetadataLookupRequest, MetadataLookupResponse,
@@ -20,7 +22,7 @@ use crate::backend::services::repository::{
 mod view_model;
 mod wording;
 
-pub(super) use view_model::{CandidateRow, EntryView, LookupView, ResultView, RunView};
+pub(super) use view_model::{CandidateRow, EntryView, GroupBox, LookupView, ResultView, RunView};
 
 const CANDIDATES_KEY: &str = "providerCandidates";
 
@@ -43,6 +45,14 @@ pub enum LookupMessage {
         plugin_id: String,
         index: usize,
         key: Option<String>,
+    },
+    /// 撤销上一次写进整组的采纳。
+    UndoAdopt,
+    /// 这个结果的分组字段写进整组，还是只写正在看的文件。
+    SetWhole {
+        plugin_id: String,
+        index: usize,
+        on: bool,
     },
 }
 
@@ -70,6 +80,9 @@ struct Settled {
     error: String,
 }
 
+/// 一个结果：素材编号、源的插件编号和序号。
+type ResultKey = (String, String, usize);
+
 /// 联网查信息的界面状态。候选存在素材的元数据里，这里只留这次运行里各素材的结局。
 #[derive(Clone, Debug, Default)]
 pub struct LookupState {
@@ -81,6 +94,10 @@ pub struct LookupState {
     last_batch: Vec<String>,
     /// 展开了另外几个结果的素材。
     expanded: Option<String>,
+    /// 分组字段只写正在看的文件的结果。重查或采纳以后从头来。
+    alone: BTreeSet<ResultKey>,
+    /// 上一次没采纳成的素材和原因。
+    refused: Option<(String, String)>,
     effects: Vec<LookupEffect>,
 }
 
@@ -171,6 +188,28 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: LookupMessage) {
             index,
             key,
         } => adopt(model, &plugin_id, index, key),
+        LookupMessage::UndoAdopt => {
+            model.lookup.refused = None;
+            let undo = FilesMessage::Batch(BatchMessage::Undo);
+            let next = super::files::reduce(model, undo);
+            debug_assert!(next.is_none(), "撤销没有后续消息");
+        }
+        LookupMessage::SetWhole {
+            plugin_id,
+            index,
+            on,
+        } => {
+            let Some(asset_id) = model.inspect.current_asset_id().map(str::to_string) else {
+                eprintln!("Nana 没有正在看的素材，不记写进整组的选择");
+                return;
+            };
+            let key = (asset_id, plugin_id, index);
+            if on {
+                model.lookup.alone.remove(&key);
+            } else {
+                model.lookup.alone.insert(key);
+            }
+        }
     }
 }
 
@@ -193,6 +232,10 @@ fn start(model: &mut ShellViewModel, plugin_id: &str, refresh: bool) {
         eprintln!("Nana 没有 {plugin_id} 能查的文件");
         return;
     }
+    // 查到的候选会给这些素材添一次修订，之前写进整组的就撤不全了。
+    for asset_id in &asset_ids {
+        model.files.retire_fields(asset_id);
+    }
     let state = &mut model.lookup;
     if state.repo_id.as_deref() != Some(repo_id.as_str()) {
         state.settled.clear();
@@ -203,6 +246,8 @@ fn start(model: &mut ShellViewModel, plugin_id: &str, refresh: bool) {
     }
     state.last_batch.clear();
     state.expanded = None;
+    state.alone.clear();
+    state.refused = None;
     state.running = Some(Running {
         plugin_id: plugin_id.to_string(),
         asset_ids: asset_ids.clone(),
@@ -282,7 +327,7 @@ fn finish(
         .push(WorkspaceEffect::LoadSnapshotSilent { repo_id });
 }
 
-/// 采纳一个结果。写的就是卡片上列着的字段；这个结果再没有新东西时，同一来源的几个候选一起拿掉：
+/// 采纳一个结果。会动到分组字段时照用户的选择写进整组或只写这个文件。写的就是卡片上列着的字段；这个结果再没有新东西时，同一来源的几个候选一起拿掉：
 /// 它们说的是同一首歌的不同版本，用了一个，其余的就没有用了。
 fn adopt(model: &mut ShellViewModel, plugin_id: &str, index: usize, key: Option<String>) {
     let Some(asset_id) = model.inspect.current_asset_id().map(str::to_string) else {
@@ -300,7 +345,7 @@ fn adopt(model: &mut ShellViewModel, plugin_id: &str, index: usize, key: Option<
         eprintln!("Nana 联网源已经不在：{plugin_id}");
         return;
     };
-    let metadata = super::inspect_metadata_view::current_card_metadata(model);
+    let metadata = completion::metadata(model);
     let mut left = match view_model::source_candidates(model, &metadata, &provider.label)
         .into_iter()
         .nth(index)
@@ -320,7 +365,9 @@ fn adopt(model: &mut ShellViewModel, plugin_id: &str, index: usize, key: Option<
         eprintln!("Nana 联网查到的结果没有要采纳的字段：{asset_id}");
         return;
     }
-    if left.is_empty() {
+    // 候选列表和字段在同一次修订里改，撤销时一起回来。
+    let used_up = left.is_empty();
+    if used_up {
         let kept = metadata
             .get(CANDIDATES_KEY)
             .and_then(Value::as_array)
@@ -332,11 +379,25 @@ fn adopt(model: &mut ShellViewModel, plugin_id: &str, index: usize, key: Option<
             .cloned()
             .collect::<Vec<_>>();
         patch.insert(CANDIDATES_KEY.to_string(), kept.into());
-        model.lookup.settled.remove(&asset_id);
-        model.lookup.expanded = None;
     }
-    if let Err(error) = model.inspect.apply_metadata_patch(&asset_id, patch) {
-        eprintln!("Nana 采纳联网查到的信息失败：{error}");
+    let result_key = (asset_id.clone(), plugin_id.to_string(), index);
+    let whole = !model.lookup.alone.contains(&result_key);
+    let grouping = grouping::Grouping::new(model, &metadata);
+    let moves = !grouping.moving(&patch).is_empty();
+    let plan = grouping.plan(patch, whole);
+    match grouping::write(model, &asset_id, plan, NotePlace::Lookup) {
+        Ok(()) => {
+            model.lookup.refused = None;
+            // 选择用过了才从头来；采纳别的字段不动它。
+            if moves || used_up {
+                model.lookup.alone.remove(&result_key);
+            }
+            if used_up {
+                model.lookup.settled.remove(&asset_id);
+                model.lookup.expanded = None;
+            }
+        }
+        Err(error) => model.lookup.refused = Some((asset_id, error)),
     }
 }
 
