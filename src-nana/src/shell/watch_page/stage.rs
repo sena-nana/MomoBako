@@ -26,7 +26,9 @@ use crate::shell::files::FilesMessage;
 use crate::shell::files_view::bind::fill_container;
 use crate::shell::files_view::style::{self, row};
 use crate::shell::group_list::{GroupMessage, group_message};
-use crate::shell::image_view::{BACKDROP, ImageViewMessage, cover, dark_colors, image_message};
+use crate::shell::image_view::{
+    BACKDROP, ImageViewMessage, controls_visible, cover, dark_colors, image_message,
+};
 use crate::shell::inspect::InspectMessage;
 use crate::shell::inspect_view::{PreviewSnapshot, circle_path, video_picture};
 use crate::shell::page_track::{
@@ -81,7 +83,7 @@ impl StageView {
             .skip(1)
             .find_map(|row| row.asset_id);
         Self {
-            controls: model.image_view.controls_shown(),
+            controls: controls_visible(model),
             next: next.map(|asset_id| (asset_id, format!("下一{unit}"))),
             can_full: super::can_full(model),
         }

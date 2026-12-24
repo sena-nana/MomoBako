@@ -102,6 +102,8 @@ pub struct ImageViewState {
     path: Option<String>,
     /// 指针停了多久，只在控制会自己隐去时走。
     idle_ms: u64,
+    /// 主键正按在视频画面上。
+    held: bool,
     /// 已经在列表有这么多行时续读过下一页；没读成时不反复读。
     paged_at: Option<usize>,
     /// 系统窗口现在是全屏。
@@ -148,7 +150,12 @@ impl ImageViewState {
 /// 控制会自己隐去：全屏看图，或者视频正在放。暂停、读取和失败时一直露着。
 fn hides(model: &ShellViewModel) -> bool {
     let state = &model.image_view;
-    (state.full && !state.video) || watch_page::rolling(model)
+    (state.full && !state.video) || !state.held && watch_page::rolling(model)
+}
+
+/// 控制露着。播放器停下时不等下一次归约收尾。
+pub(crate) fn controls_visible(model: &ShellViewModel) -> bool {
+    model.image_view.controls_shown() || !hides(model)
 }
 
 /// 时钟走 `step_ms`，返回控制是不是刚隐去。
@@ -374,6 +381,9 @@ pub(super) fn settle(model: &mut ShellViewModel) {
     };
     if model.image_view.full && (failed || !fits) {
         leave_full(model);
+    }
+    if !watch_page::shown(model) {
+        model.image_view.held = false;
     }
     if !hides(model) {
         model.image_view.idle_ms = 0;

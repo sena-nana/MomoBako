@@ -43,8 +43,18 @@ pub(crate) fn note_input(
             let pressed =
                 pointer.phase == PointerPhase::Down && pointer.is_primary && pointer.button == 0;
             if watch_page::shown(model) {
-                let press = pressed.then_some(pointer.click_count);
-                return over_video(model, document, (pointer.x, pointer.y), press);
+                // 按着的时候（拖进度、拖音量）控制一直露着，指针出了画面也一样；松开再重新等。
+                if matches!(pointer.phase, PointerPhase::Up | PointerPhase::Cancel)
+                    && std::mem::take(&mut model.image_view.held)
+                {
+                    model.image_view.wake();
+                    return vec![image_message(ImageViewMessage::Wake)];
+                }
+                // 点画面关掉音量浮层的那一下被浮层用掉，运行时没有记成按下，不开始也不暂停。
+                let world = document.context().world();
+                let landed = world.pointer_press(document.document(), pointer.pointer_id.0);
+                let press = (pressed && landed.is_some()).then_some(pointer.click_count);
+                return over_video(model, document, (pointer.x, pointer.y), pressed, press);
             }
             if model.image_view.full && model.image_view.wake() {
                 return vec![image_message(ImageViewMessage::Wake)];
@@ -79,11 +89,13 @@ fn over_video(
     model: &mut ShellViewModel,
     document: &RuntimeDocument,
     (x, y): (f32, f32),
+    down: bool,
     press: Option<u8>,
 ) -> Vec<ShellMessage> {
     if under(document, x, y, watch_page::STAGE).is_none() {
         return Vec::new();
     }
+    model.image_view.held |= down;
     let mut messages = Vec::new();
     if model.image_view.wake() {
         messages.push(image_message(ImageViewMessage::Wake));

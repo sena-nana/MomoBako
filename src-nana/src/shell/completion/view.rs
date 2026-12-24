@@ -127,7 +127,10 @@ pub(in crate::shell) fn completion_found(signals: CompletionSignals) -> AnyView 
         CandidateCard::clone,
         move |card| candidate_card(card, view, locked, cover_locked),
     )
-    .visible(move || view.with(|view| !view.candidates.is_empty() && view.offers.is_none()));
+    .into_any();
+    let cards = widget(full(SpacingStep::Lg))
+        .visible(move || view.with(|view| !view.candidates.is_empty() && view.offers.is_none()))
+        .children(cards);
     let error = widget(style::wrapping(
         style::small_muted("").color(SemanticColorRole::Danger),
     ))

@@ -2,7 +2,7 @@
 //!
 //! 右列的信息由内置库插件的模板画，补全的来源照内置插件的清单，同组成员经读取结果进来。
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::super::admin::AdminMessage;
 use super::super::completion::{CompletionMessage, completion_message};
@@ -22,7 +22,7 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
     vec![
         ("live-asmr", asmr()),
         ("live-anime", anime()),
-        ("live-anime-replace", anime_replacing()),
+        ("live-anime-cards", anime_cards()),
     ]
 }
 
@@ -91,9 +91,12 @@ fn play_part_way(model: &mut ShellViewModel) {
     }
 }
 
-/// 番剧候选上勾了替换标题：下面出现「标题写进整个系列」。
-fn anime_replacing() -> ShellViewModel {
-    let mut model = anime();
+/// 两条候选分不清写的是哪一条，列成卡片；第一条勾了替换标题，下面出现「标题写进整个系列」。
+fn anime_cards() -> ShellViewModel {
+    let second = json!({ "source": "bangumi", "confidence": "title", "fields": {
+        "title": "潮声车站 第二季", "episodeCount": 10, "airDate": "2027-01-07"
+    } });
+    let mut model = anime_with(&[second]);
     model.reduce(completion_message(CompletionMessage::SetReplace {
         index: 0,
         key: "title".into(),
@@ -104,10 +107,16 @@ fn anime_replacing() -> ShellViewModel {
 
 /// 一季番剧的第三集：缺两集，有一条来源候选，标题和放送日期跟文件上的不一样。
 fn anime() -> ShellViewModel {
+    anime_with(&[])
+}
+
+/// `others` 接在那条候选后面。
+fn anime_with(others: &[Value]) -> ShellViewModel {
     let candidate = json!({ "source": "bangumi", "confidence": "external-id", "fields": {
         "title": "潮声车站", "episodeCount": 12, "airDate": "2026-10-08",
         "cover": "https://lain.bgm.tv/cover.jpg"
     } });
+    let candidates = [&[candidate], others].concat();
     let mut model = preview_scene_with(
         "潮声车站 - 03.mkv",
         734_003_200,
@@ -120,7 +129,7 @@ fn anime() -> ShellViewModel {
             ("fansubGroup", json!("晨光字幕组")),
             ("resolution", json!("1080p")),
             ("bangumiId", json!("412207")),
-            ("providerCandidates", json!([candidate])),
+            ("providerCandidates", json!(candidates)),
         ],
     );
     answer_video(&mut model);

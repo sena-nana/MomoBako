@@ -650,7 +650,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         // 图片幻灯片读不到文件：播放条写「图片无法播放」，停留时长（NanaUI `RangeField`「停留」）照常可调。
         "still-playback" => &["图片无法播放", "停留"],
         // 音频预览解不开：预览框里写失败标题和原因，不再只画唱片。
-        "preview-audio-failed" => &["无法预览该音频", "没有原生解码器"],
+        "preview-audio-failed" => &["voice", "没有原生解码器"],
         // 刷新文件夹树时仓库还在同步：侧栏状态区写第一步和百分比。
         "folder-tree-refresh" => &["扫描文件夹结构", "33%"],
         "filter-bar" => &["格式筛选", "收起更多条件"],
@@ -706,6 +706,14 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "repo-switch-startup" => &["扫描资源库文件", "同步文件变化"],
         // 刷新时同步还没回来：状态区忙碌行和任务弹层的「加载资源库」。
         "repo-refresh-sync" => &["正在同步仓库状态", "加载资源库", "加载资源库摘要"],
+        "live-asmr" => &["雨夜书店", "播放 02 屋檐下的雨，正在播放", "随机播放"],
+        "live-anime" => &[
+            "第 3 集，已看 2 集",
+            "缺第 4–5 集",
+            "蓝字来自 Bangumi 412207。",
+        ],
+        "live-anime-cards" => &["潮声车站 第二季", "标题写进整个系列"],
+        "image-full" => &["适合窗口", "原始大小"],
         // 没有视频播放插件：原因写在画面上。
         "preview-no-player" => &["没有可用于播放此媒体的插件"],
         // Shift 选出一段再 Ctrl 加一项：详情写多选摘要。
@@ -768,10 +776,10 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         ],
         // 下载单曲到其他资源库、有两个候选：弹出选择，列出两个资源库。
         "source-download-target" => &["选择目标资源库", "下载到 第二资源库", "下载到 第三资源库"],
-        // 在线单曲的播放源还在准备：预览框是准备卡，写文件名和「准备音频」。
-        "online-preview-preparing" => &["预览操作", "晴天.mp3", "准备音频"],
-        // 在线单曲的播放源准备失败：预览框写失败标题、插件交回的原话和「重试」。
-        "online-preview-failed" => &["无法预览该音频", "网易云登录已失效，请重新登录", "重试"],
+        // 在线单曲的播放源还在准备：正在放的那一轨写「正在读取…」。
+        "online-preview-preparing" => &["晴天", "正在读取…"],
+        // 在线单曲的播放源准备失败：那一轨写插件交回的原话和「重试」。
+        "online-preview-failed" => &["晴天", "网易云登录已失效，请重新登录", "重试"],
         // 播放集里的在线单曲准备失败：播放条第二行写原话，「播放」可点。
         "online-playback-failed" => &[
             "我喜欢的音乐",
@@ -804,7 +812,7 @@ fn page_labels(page: &ShellPage) -> &'static [&'static str] {
         ShellPage::EmptyRepository => &["还没有可用资源库"],
         ShellPage::Error => &["加载失败"],
         ShellPage::FileList => &["全部"],
-        ShellPage::SelectedFile => &["预览操作"],
+        ShellPage::SelectedFile => &["更多信息", "返回"],
         ShellPage::Playlists => &["选择一个播放集"],
         ShellPage::PluginSettings => &["文件系统与插件"],
         ShellPage::TaskRunning => &["扫描默认资源库"],

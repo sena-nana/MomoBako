@@ -40,7 +40,7 @@ fn assert_wav_preview() {
         let mut session = open(&model, width, height, theme);
         let before = session.accessibility_dump();
         assert!(has(&before, "播放"), "{name} 缺少播放按钮");
-        assert!(has(&before, "audio/tone.wav"), "{name} 缺少预览路径");
+        assert!(has(&before, "tone"), "{name} 缺少文件名");
         let play = before
             .iter()
             .find(|node| node.label.as_deref() == Some("播放"))
@@ -431,7 +431,7 @@ fn assert_preview_owns_the_page(nodes: &[nana_ui_devtools::agent::AccessibilityD
     assert!(
         nodes
             .iter()
-            .any(|node| node.label.as_deref() == Some("预览操作")),
+            .any(|node| node.label.as_deref() == Some("更多信息")),
         "窄屏缺少文件预览"
     );
     assert!(

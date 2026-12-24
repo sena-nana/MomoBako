@@ -93,7 +93,7 @@ pub(super) fn list(model: &ShellViewModel) -> (Option<GroupHead>, Vec<Episode>) 
 }
 
 /// 有编号时号写在名字前面；名字里已经写了这个号时不重复。
-fn caption(row: &GroupRow, unit: Option<&str>) -> String {
+pub(super) fn caption(row: &GroupRow, unit: Option<&str>) -> String {
     let Some(unit) = unit else {
         return row.title.clone();
     };
@@ -104,10 +104,13 @@ fn caption(row: &GroupRow, unit: Option<&str>) -> String {
             None => format!("第 {} {unit}", row.number),
         };
     }
-    let numbered = row
+    // 只认末尾那段数字：「第 2 季 特别篇 3」里的 2 不是集号。
+    let last = row
         .title
         .split(|letter: char| !letter.is_ascii_digit())
-        .any(|part| part.trim_start_matches('0') == row.number);
+        .rfind(|part| !part.is_empty());
+    let value = |text: &str| text.parse::<u64>().ok();
+    let numbered = last.and_then(value).is_some() && last.and_then(value) == value(&row.number);
     if numbered {
         row.title.clone()
     } else {

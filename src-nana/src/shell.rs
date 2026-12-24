@@ -540,6 +540,7 @@ impl ShellViewModel {
         inspect::search::facets::settle(self);
         tree_sync::settle(self);
         library_views::settle(self);
+        watch_page::settle(self);
         // 列表换过或者上一条生成结果回来了：给下一条还没有缩略图的条目排生成或来源封面（`shell/files/ensure.rs`）。
         self.files
             .settle_thumbnail_ensure(self.workspace.active_repo_id.as_deref());

@@ -89,7 +89,13 @@ pub(super) fn finish(
         return;
     }
     match result {
-        Ok(ensured) => model.files.note_cover_saved(&path, ensured),
+        Ok(ensured) => {
+            if let Some(thumbnail) = ensured.thumbnail_path.as_deref() {
+                let group = &mut model.group_list;
+                group.note_thumbnail(&repo_id, &path, Some(thumbnail));
+            }
+            model.files.note_cover_saved(&path, ensured);
+        }
         Err(error) => model.files.note_error(error),
     }
 }

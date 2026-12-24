@@ -69,15 +69,16 @@ pub(super) fn offers(
     })
 }
 
-/// 来源的名字，后面接文件上（没有时接候选里）的编号。
+/// 来源的名字，后面接候选自己的编号；候选没带时用文件上的。
 fn origin(cards: &Cards, card: &CandidateCard, sources: &[Source]) -> String {
     let number = sources
         .iter()
         .find(|source| source.label == card.source)
         .and_then(|source| {
-            let known = wanted_id(&Form::default(), source, cards.metadata());
-            let given = || cards.given(card.index, &source.id_fields);
-            Some(known).filter(|id| !id.is_empty()).or_else(given)
+            let known = || wanted_id(&Form::default(), source, cards.metadata());
+            cards
+                .given(card.index, &source.id_fields)
+                .or_else(|| Some(known()).filter(|id| !id.is_empty()))
         });
     match number {
         Some(number) => format!("{} {number}", card.source),

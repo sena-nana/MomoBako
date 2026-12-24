@@ -64,6 +64,8 @@ pub struct GroupListState {
     requests: Vec<(u64, GroupTarget)>,
     /// 最近一次读取的序号；离开预览也不归零，晚到的旧结果认不成新的。
     seq: u64,
+    /// 给哪一次读到的成员排过缩略图。
+    offered: Option<u64>,
     /// 最近一次读取还没回来。
     loading: bool,
     /// 最近一次没读成。留着的列表可能是旧的，不能照它写。
@@ -97,14 +99,23 @@ impl GroupListState {
         }
     }
 
-    /// 后来生成的缩略图写回成员。
-    pub(super) fn note_thumbnail(&mut self, repo_id: &str, path: &str, thumbnail: &str) {
-        if self.repo_id != repo_id || thumbnail.trim().is_empty() {
+    /// 这一份成员第一次在视频页上用到，要给没有缩略图的排生成。
+    pub(super) fn take_fresh(&mut self) -> bool {
+        let fresh = !self.loading && self.members.is_some() && self.offered != Some(self.seq);
+        if fresh {
+            self.offered = Some(self.seq);
+        }
+        fresh
+    }
+
+    /// 后来生成、另选或清掉的缩略图写回成员。
+    pub(super) fn note_thumbnail(&mut self, repo_id: &str, path: &str, thumbnail: Option<&str>) {
+        if self.repo_id != repo_id {
             return;
         }
         let members = self.members.iter_mut().flat_map(|one| &mut one.members);
         for member in members.filter(|member| member.path == path) {
-            member.thumbnail_path = Some(thumbnail.to_string());
+            member.thumbnail_path = thumbnail.map(str::to_string);
         }
     }
 
@@ -300,10 +311,34 @@ fn loaded(
         Ok(members) => {
             state.repo_id = target.repo_id;
             state.members = members;
-            super::watch_page::want_thumbnails(model);
         }
         // 读过的列表留着，下次换素材或内容变化时再读。
         Err(error) => eprintln!("Nana 读取同组素材失败：{}：{error}", target.asset_id),
+    }
+}
+
+/// 缩略图的结果也写回同组的成员，选集里那一格跟着换。
+pub(super) fn note_thumbnails(model: &mut ShellViewModel, message: &FilesMessage) {
+    let (repo_id, path, thumbnail) = match message {
+        FilesMessage::ThumbnailEnsured {
+            repo_id,
+            path,
+            result: Ok(ensured),
+        } if ensured.thumbnail_path.is_some() => (Some(repo_id), path, &ensured.thumbnail_path),
+        FilesMessage::ThumbnailSaved {
+            path,
+            thumbnail_path,
+            ..
+        } => (
+            model.workspace.active_repo_id.as_ref(),
+            path,
+            thumbnail_path,
+        ),
+        _ => return,
+    };
+    if let Some(repo_id) = repo_id {
+        let state = &mut model.group_list;
+        state.note_thumbnail(repo_id, path, thumbnail.as_deref());
     }
 }
 

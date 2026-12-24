@@ -70,10 +70,7 @@ fn a_short_or_narrow_window_keeps_the_episodes_in_reach() {
 #[test]
 fn clicking_the_picture_plays_and_pauses() {
     let mut harness = ShellHarness::mount(scene("live-anime"));
-    let play = harness.keyed("watch-play").expect("播放钮");
-    let (x, y) = harness.center(play);
-    let messages = harness.click_messages(x, y);
-    harness.settle(messages);
+    click(&mut harness, SURFACE);
     assert_eq!(harness.model.player.session.status, "playing");
     assert!(rolling(&harness.model));
     let skipped = crate::shell::page_track::skip(&harness.model, 1);
@@ -81,10 +78,38 @@ fn clicking_the_picture_plays_and_pauses() {
         skipped,
         Some(ShellMessage::Player(PlayerMessage::Seek(886_000)))
     ));
-    let toggled = crate::shell::page_track::toggle_now(&harness.model).expect("能暂停");
-    harness.apply(toggled);
+    click(&mut harness, SURFACE);
     assert_eq!(harness.model.player.session.status, "paused");
-    assert!(harness.keyed(SURFACE).is_some());
+}
+
+/// 点画面关掉音量浮层的那一下不开始播放。
+#[test]
+fn closing_the_volume_does_not_play() {
+    let mut harness = ShellHarness::mount_at(scene("live-anime"), 1440.0, 900.0);
+    click(&mut harness, "page-volume");
+    harness.finish_motion();
+    assert!(harness.keyed("page-volume-level").is_some(), "浮层开着");
+    click(&mut harness, SURFACE);
+    assert_ne!(harness.model.player.session.status, "playing");
+    harness.finish_motion();
+    click(&mut harness, SURFACE);
+    assert_eq!(harness.model.player.session.status, "playing");
+}
+
+/// 按着进度线时控制不隐去，松开再重新等。
+#[test]
+fn holding_the_progress_keeps_the_controls() {
+    let mut harness = ShellHarness::mount(scene("live-anime"));
+    play(&mut harness, true);
+    let line = harness.keyed("watch-progress").expect("进度线");
+    let (x, y) = harness.center(line);
+    let none = nana_ui::InputModifiers::default();
+    harness.pointer(nana_ui::PointerPhase::Down, x, y, none);
+    assert!(!tick(&mut harness.model, 5_000));
+    harness.pointer(nana_ui::PointerPhase::Up, x, 0.0, none);
+    let messages = harness.take_messages();
+    harness.settle(messages);
+    assert!(tick(&mut harness.model, 2_500));
 }
 
 /// 放着的时候停两秒隐去，暂停就回来；隐去只是看不见，按钮还是原来那个节点。
@@ -152,11 +177,12 @@ fn a_suggestion_replaces_one_field() {
 /// 候选不止一条时分不清写的是哪一条，仍列成卡片。
 #[test]
 fn several_candidates_stay_on_cards() {
-    let candidate = |date: &str| json!({ "source": "bangumi", "confidence": "external-id", "fields": { "airDate": date } });
+    let candidate = |date: &str| json!({ "source": "bangumi", "confidence": "external-id", "fields": { "airDate": date, "bangumiId": "999" } });
     let mounted = |candidates: serde_json::Value| {
         let metadata = Meta::from([
             ("libraryKind".into(), json!("anime")),
             ("airDate".into(), json!("2026-10-22")),
+            ("bangumiId".into(), json!("412207")),
             ("providerCandidates".into(), candidates),
         ]);
         ShellHarness::mount(preview_fixture::scene(
@@ -166,6 +192,8 @@ fn several_candidates_stay_on_cards() {
     };
     let one = mounted(json!([candidate("2026-10-08")]));
     assert!(one.keyed("watch-offer-airDate").is_some());
+    let source = text(&one, "watch-source");
+    assert_eq!(source, "蓝字来自 Bangumi 999。", "写候选自己的编号");
     let two = mounted(json!([candidate("2026-10-08"), candidate("2026-10-09")]));
     assert!(two.keyed("watch-offer-airDate").is_none());
     assert!(two.find("替换放送日期").is_some());
@@ -207,6 +235,29 @@ fn full_view_keeps_the_controls_and_survives_the_next_episode() {
     assert!(shown(&harness.model), "还在预览页");
 }
 
+/// 名字末尾已经写了集号时不重复写；中间的数字不算。
+#[test]
+fn the_number_is_written_once() {
+    let model = scene("live-anime");
+    let (_, rows) = crate::shell::group_list::episode_list(&model);
+    let words = |title: &str, number: &str| {
+        let mut row = rows[0].clone();
+        (row.title, row.number) = (title.into(), number.into());
+        super::episodes::caption(&row, Some("集"))
+    };
+    assert_eq!(words("潮声车站 - 03", "3"), "潮声车站 - 03");
+    assert_eq!(words("潮声车站 - 00", "0"), "潮声车站 - 00");
+    assert_eq!(words("某某 第2季 特别篇 5", "2"), "2 某某 第2季 特别篇 5");
+    assert_eq!(words("潮位表", "4"), "4 潮位表");
+}
+
+/// 同一份成员在归约收尾时排过一次生成，不重复排。
+#[test]
+fn members_are_offered_once() {
+    let mut model = scene("live-anime");
+    assert!(!model.group_list.take_fresh(), "归约收尾时排过了");
+}
+
 /// 选集里没有图的排去生成，生成好了写回那一格。
 #[test]
 fn a_generated_thumbnail_lands_on_its_episode() {
@@ -216,6 +267,6 @@ fn a_generated_thumbnail_lands_on_its_episode() {
     let path = "潮声车站 - 06.mkv";
     model
         .group_list
-        .note_thumbnail(&repo, path, "/缩略图/06.webp");
+        .note_thumbnail(&repo, path, Some("/缩略图/06.webp"));
     assert_eq!(super::pictures(&model), ["/缩略图/06.webp"]);
 }

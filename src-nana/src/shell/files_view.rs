@@ -16,6 +16,7 @@ use nana_ui::runtime::{
 };
 
 use super::hot::HotSignals;
+use super::inspect::support::{is_audio_extension, is_video_extension};
 use super::inspect_metadata_view::MetadataSignals;
 use super::inspect_view::PreviewSignals;
 use super::player_view::bar::{BarSignals, player_bar};
@@ -122,12 +123,22 @@ impl ColumnLook {
         Self {
             previewing: previewing(model),
             bar: previewing(model)
-                && matches!(model.inspect.body, super::inspect::PreviewBody::Media(_))
+                && (matches!(model.inspect.body, super::inspect::PreviewBody::Media(_))
+                    || shows_media(model))
                 && !super::page_track::shown(model),
             stacked: model.viewport_width <= STACKED_VIEWPORT_PX,
             dragging: model.input.dragging_files,
         }
     }
+}
+
+/// 看的是音频或视频文件，读取中的那一会儿也认得出。
+fn shows_media(model: &ShellViewModel) -> bool {
+    let path = model.inspect.open_path();
+    path.and_then(|path| path.rsplit_once('.'))
+        .is_some_and(|(_, extension)| {
+            is_video_extension(extension) || is_audio_extension(extension)
+        })
 }
 
 /// 预览页在屏幕上，而且它底下有播放条。

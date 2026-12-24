@@ -69,7 +69,7 @@ pub(super) fn rolling(model: &ShellViewModel) -> bool {
     model.player.session.status == "playing" && shown(model) && page_track::live(model)
 }
 
-/// 视频能全屏看：没有失败就行，还在读取时先全屏等着。
+/// 视频能全屏看：还在读取时先全屏等着；读不出来时不行。播放中途失败时留在全屏，原因和「重试」写在那里。
 pub(super) fn can_full(model: &ShellViewModel) -> bool {
     shown(model) && !matches!(model.inspect.body, PreviewBody::Failed(_))
 }
@@ -90,9 +90,10 @@ pub(super) fn pictures(model: &ShellViewModel) -> Vec<String> {
     paths
 }
 
-/// 选集里还没有缩略图的，排到生成队列里。它们不一定在当前文件列表里。
-pub(super) fn want_thumbnails(model: &mut ShellViewModel) {
-    if !shown(model) {
+/// 归约收尾：选集里还没有缩略图的，排到生成队列里。它们不一定在当前文件列表里。
+/// 成员可能在打开这一页以前就读好了，所以按「这一份排过没有」认，不在读回来的时候排。
+pub(super) fn settle(model: &mut ShellViewModel) {
+    if !shown(model) || !model.group_list.take_fresh() {
         return;
     }
     let rows = group_list::bare_members(model)
