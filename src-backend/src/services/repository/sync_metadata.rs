@@ -487,6 +487,9 @@ pub(super) fn ensure_default_metadata(
                 ],
             )?;
         }
+        if let Some(title) = plugin_defaults.get("title") {
+            fill_seeded_title(tx, asset_id, filename, title, added_to_library_at)?;
+        }
     }
     let mut defaults = vec![
         (
@@ -707,4 +710,33 @@ pub(super) fn color_distance_sq(left: (u8, u8, u8), right: (u8, u8, u8)) -> i32 
     let dg = left.1 as i32 - right.1 as i32;
     let db = left.2 as i32 - right.2 as i32;
     dr * dr + dg * dg + db * db
+}
+
+/// 入库时标题种的是文件名，插件后来读出真正的标题时换掉它；用户改过的不动。
+/// 认不认空着和采纳候选时一样（[`candidate_field_vacant`]）。
+fn fill_seeded_title(
+    tx: &Transaction<'_>,
+    asset_id: &str,
+    filename: &str,
+    title: &serde_json::Value,
+    now: &str,
+) -> Result<(), rusqlite::Error> {
+    let seeded: Option<String> = tx
+        .query_row(
+            "SELECT value_json FROM metadata WHERE asset_id = ?1 AND key = 'title'",
+            params![asset_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(seeded) = seeded else {
+        return Ok(());
+    };
+    let current = BTreeMap::from([("title".to_string(), parse_json_column(&seeded)?)]);
+    if candidate_field_vacant(&current, filename, "title") {
+        tx.execute(
+            "UPDATE metadata SET value_type = ?2, value_json = ?3, version = version + 1, updated_at = ?4 WHERE asset_id = ?1 AND key = 'title'",
+            params![asset_id, infer_value_type(title), title.to_string(), now],
+        )?;
+    }
+    Ok(())
 }

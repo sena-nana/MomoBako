@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::shell::media_formats;
+
 /// 交给声音输出的格式。样本都是 16 位、交错排列，单声道或双声道。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct AudioFormat {
@@ -123,19 +125,15 @@ pub(crate) struct MediaSource {
     pub extension: String,
 }
 
-/// 媒体基础优先的格式：symphonia 没有开它们，先探测只会白扫一遍文件。
-const SYSTEM_FIRST: &[&str] = &[
-    "mp4", "mov", "mkv", "webm", "avi", "m4v", "m4a", "aac", "opus",
-];
-
 type Opener = fn(&Path) -> Result<Box<dyn StreamDecoder>, String>;
 
 /// 按文件选解码器。
 ///
-/// 开头是 RIFF/WAVE 的用自有解析；mp3、flac、ogg 用 symphonia；其余交给媒体基础（只有 Windows 有）。
+/// 开头是 RIFF/WAVE 的用自有解析；视频和 WMA 只交给媒体基础（只有 Windows 有），symphonia 解不了画面，先探测只会白扫
+/// 一遍；其余音频由 symphonia 解，其中 [`media_formats::SYSTEM_FIRST`] 里的先试媒体基础。
 /// 前一个打不开时换下一个。都打不开时返回第一个的原因，它最贴近这个扩展名。
 pub(super) fn open_decoder(source: &MediaSource) -> Result<Box<dyn StreamDecoder>, String> {
-    let extension = source.extension.trim().to_ascii_lowercase();
+    let extension = source.extension.as_str();
     let compressed: (&str, Opener) = ("symphonia", super::compressed::open);
     #[cfg(windows)]
     let system: Option<(&str, Opener)> = Some(("媒体基础", super::media_foundation::open));
@@ -146,8 +144,13 @@ pub(super) fn open_decoder(source: &MediaSource) -> Result<Box<dyn StreamDecoder
     if super::wav::is_wave(&source.path)? {
         openers.push(("WAV", super::wav::open as Opener));
         openers.extend(system);
-    } else if SYSTEM_FIRST.contains(&extension.as_str()) {
+    } else if media_formats::is_video(extension)
+        || media_formats::listed(media_formats::SYSTEM_AUDIO, extension)
+    {
         openers.extend(system);
+    } else if media_formats::listed(media_formats::SYSTEM_FIRST, extension) {
+        openers.extend(system);
+        openers.push(compressed);
     } else {
         openers.push(compressed);
         openers.extend(system);

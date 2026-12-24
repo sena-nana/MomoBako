@@ -9,9 +9,9 @@ use serde_json::Value;
 
 use super::field_labels::field_text;
 use super::files_view;
-use super::inspect::support::is_audio_extension;
 use super::inspect_metadata_view::current_card_metadata;
 use super::inspect_view::audio_stage::{AudioMeta, audio_caption, cover_file, preview_entry};
+use super::media_formats::is_audio;
 use super::plugin_ui::UiPlace;
 use super::{ShellViewModel, group_list};
 
@@ -61,7 +61,7 @@ pub(super) fn shown(model: &ShellViewModel) -> bool {
             .inspect
             .open_path()
             .and_then(|path| path.rsplit_once('.'))
-            .is_some_and(|(_, extension)| is_audio_extension(extension))
+            .is_some_and(|(_, extension)| is_audio(extension))
 }
 
 /// 作品页除了曲目、歌词和播放状态以外的投影。

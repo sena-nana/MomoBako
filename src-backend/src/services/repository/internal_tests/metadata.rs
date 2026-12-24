@@ -181,13 +181,14 @@ fn plugin_metadata_defaults_preserve_existing_values() {
         Some(&plugin_defaults),
         true,
     )
-    .expect("new asset plugin defaults should merge without replacing host defaults");
+    .expect("new asset plugin defaults should merge");
     tx.commit()
         .expect("second metadata transaction should commit");
     let second_metadata = metadata_for_asset_path(&state, &repo_id, "second.txt");
     assert_eq!(
         second_metadata.get("title"),
-        Some(&serde_json::json!("second.txt"))
+        Some(&serde_json::json!("Plugin Title")),
+        "标题还是入库时种下的文件名，算空着"
     );
     assert_eq!(
         second_metadata.get("pluginDefault"),

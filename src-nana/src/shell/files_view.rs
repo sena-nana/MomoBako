@@ -16,9 +16,9 @@ use nana_ui::runtime::{
 };
 
 use super::hot::HotSignals;
-use super::inspect::support::{is_audio_extension, is_video_extension};
 use super::inspect_metadata_view::MetadataSignals;
 use super::inspect_view::PreviewSignals;
+use super::media_formats::{is_audio, is_video};
 use super::player_view::bar::{BarSignals, player_bar};
 use super::plugin_ui::{self, GridContext, SurfaceView, UiPlace};
 use super::view_part_primary::RouteKey;
@@ -136,9 +136,7 @@ impl ColumnLook {
 fn shows_media(model: &ShellViewModel) -> bool {
     let path = model.inspect.open_path();
     path.and_then(|path| path.rsplit_once('.'))
-        .is_some_and(|(_, extension)| {
-            is_video_extension(extension) || is_audio_extension(extension)
-        })
+        .is_some_and(|(_, extension)| is_video(extension) || is_audio(extension))
 }
 
 /// 预览页在屏幕上，而且它底下有播放条。

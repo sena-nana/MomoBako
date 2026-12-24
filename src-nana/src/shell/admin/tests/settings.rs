@@ -188,11 +188,11 @@ fn audio_card_reads_plugin_players_and_falls_back_to_the_builtin_decoder() {
     assert_eq!(view.selected, "momobako.player.audio");
     assert!(view.selectable && view.notice.is_none());
 
-    // Opus、M4A、AAC 交给媒体基础，只在 Windows 上有；其它平台只有 symphonia 解的 MP3 / FLAC / Ogg。
+    // 只有 WMA 要交给媒体基础，只在 Windows 上有；其余各平台都能解。
     let builtin_label = if cfg!(windows) {
-        "内置解码器 · WAV / MP3 / FLAC / Ogg / Opus / M4A / AAC"
+        "内置解码器 · WAV / MP3 / FLAC / Ogg / Opus / M4A / AAC / AIFF / MKA / WMA"
     } else {
-        "内置解码器 · WAV / MP3 / FLAC / Ogg"
+        "内置解码器 · WAV / MP3 / FLAC / Ogg / Opus / M4A / AAC / AIFF / MKA"
     };
     let none = support::audio_view(&builtin, &[], &BTreeMap::new());
     assert_eq!(audio_labels(&none), [builtin_label]);

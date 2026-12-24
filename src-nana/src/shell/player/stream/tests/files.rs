@@ -96,6 +96,122 @@ fn compressed_streams_match_the_whole_file_decode() {
     }
 }
 
+fn fixture(name: &str) -> MediaSource {
+    source(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name),
+    )
+}
+
+/// 每种格式都从头放到尾：一秒的 440 Hz 正弦波，时长对得上，过零次数也对得上；跳到中间接着是同一个音。
+#[test]
+fn every_playable_format_gives_the_same_tone() {
+    for name in [
+        "tone.m4a",
+        "tone-alac.m4a",
+        "tone.aac",
+        "tone.opus",
+        "tone.mka",
+        "tone.aiff",
+    ] {
+        let mut decoder = open_decoder(&fixture(name)).expect(name);
+        let format = decoder.info().audio.expect("有音轨");
+        let rate = f64::from(format.sample_rate);
+        // AAC 的编码器会在尾部补一小段，允许差 60 毫秒。
+        let pitch = |samples: &[i16]| {
+            let left: Vec<i16> = samples
+                .iter()
+                .step_by(usize::from(format.channels))
+                .copied()
+                .collect();
+            // 从明显的负到明显的正算一个周期，开头结尾近乎无声的抖动不算。
+            let (mut below, mut cycles) = (false, 0.0_f64);
+            for sample in &left {
+                if *sample < -500 {
+                    below = true;
+                } else if *sample > 500 && below {
+                    (below, cycles) = (false, cycles + 1.0);
+                }
+            }
+            (cycles, left.len() as f64 / rate)
+        };
+        let (first, samples) = drain(decoder.as_mut());
+        let (cycles, seconds) = pitch(&samples);
+        assert_eq!(first, Some(0), "{name}");
+        assert!((seconds - 1.0).abs() < 0.06, "{name} 长 {seconds}");
+        assert!((cycles - 440.0).abs() < 12.0, "{name} 有 {cycles} 个周期");
+        if let Some(duration) = decoder.info().duration_us {
+            assert!(duration.abs_diff(1_000_000) < 60_000, "{name} {duration}");
+        }
+        decoder.seek(500_000).expect("跳到中间");
+        let (first, samples) = drain(decoder.as_mut());
+        let (cycles, _) = pitch(&samples);
+        let first = first.expect("跳转后有声音");
+        // 从含目标的那一包开头接。Matroska 的时间标在包之间，会晚一包（20 毫秒）。
+        assert!(first <= 520_000, "{name} 从 {first} 接");
+        let expected = (1.0 - first as f64 / 1_000_000.0) * 440.0;
+        assert!(
+            (cycles - expected).abs() < 16.0,
+            "{name} 剩 {cycles} 个周期"
+        );
+        decoder.seek(3_600_000_000).expect("跳过结尾");
+        assert!(drain(decoder.as_mut()).1.is_empty(), "{name}");
+        decoder.seek(0).expect("从结尾回到开头");
+        let first = drain(decoder.as_mut()).0.expect("又有声音");
+        assert!(first <= 20_000, "{name} 从 {first} 接");
+    }
+}
+
+/// 六声道 Opus 只有左后在响：下混后只有左边有声，说明声道没有排错。
+#[test]
+fn surround_opus_keeps_its_channels_in_place() {
+    let mut decoder = open_decoder(&fixture("rear-left.opus")).expect("5.1");
+    assert_eq!(decoder.info().audio.expect("音轨").channels, 2);
+    let (_, samples) = drain(decoder.as_mut());
+    let loudest = |side: usize| {
+        let side = samples.iter().skip(side).step_by(2);
+        side.map(|sample| sample.unsigned_abs()).max().unwrap_or(0)
+    };
+    assert!(loudest(0) > 3_000, "左 {}", loudest(0));
+    assert!(loudest(1) < loudest(0) / 8, "右 {}", loudest(1));
+}
+
+/// 截断和改坏的文件要么放一部分，要么报原因，不能 panic，也不能没完没了。
+#[test]
+fn damaged_files_never_panic() {
+    for name in [
+        "tone.m4a",
+        "tone-alac.m4a",
+        "tone.aac",
+        "tone.opus",
+        "tone.mka",
+        "tone.aiff",
+    ] {
+        let whole = std::fs::read(fixture(name).path).expect(name);
+        let extension = name.rsplit_once('.').expect("扩展名").1;
+        for step in 1..24 {
+            let mut bytes = whole.clone();
+            if step % 2 == 0 {
+                bytes.truncate(whole.len() * step / 24);
+            } else {
+                for at in (step * 7..bytes.len()).step_by(97) {
+                    bytes[at] ^= 0x5A;
+                }
+            }
+            let file = TempFile::new(&format!("damaged-{step}.{extension}"), &bytes);
+            let Ok(mut decoder) = open_decoder(&file.source()) else {
+                continue;
+            };
+            for _ in 0..500 {
+                if !matches!(decoder.read_audio(), Ok(AudioRead::Chunk(_))) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// 波形按时间分格：前半段没有声音、后半段最响，读出来就是低和高两截；取消了交回空。
 #[test]
 fn peaks_follow_the_loud_part() {

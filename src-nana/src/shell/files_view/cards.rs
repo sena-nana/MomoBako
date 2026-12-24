@@ -31,6 +31,7 @@ use super::super::ShellMessage;
 use super::super::field_labels::field_text;
 use super::super::files::{DisplayMode, FileRow, FilesMessage, SortField, hardlink_label};
 use super::super::input::{DragSample, InputMessage};
+use super::super::media_formats;
 use super::super::pointer_gesture::{ENTRY_DRAG_PX, EntryKind, EntryNode, register_entry};
 use super::bind::StyleField;
 use super::columns;
@@ -962,10 +963,10 @@ pub(super) fn entry_icon(row: &FileRow) -> Icon {
         .to_ascii_lowercase();
     match (row.asset_kind.as_deref(), extension.as_str()) {
         (Some("image"), _) => PHOTO,
-        (Some("video"), _) | (_, "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v") => VIDEO,
-        (Some("audio"), _) | (_, "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "opus") => {
-            FILE_MUSIC
-        }
+        (Some("video"), _) => VIDEO,
+        (Some("audio"), _) => FILE_MUSIC,
+        (_, extension) if media_formats::is_video(extension) => VIDEO,
+        (_, extension) if media_formats::is_audio(extension) => FILE_MUSIC,
         _ => match super::super::inspect::support::classify(&extension) {
             super::super::inspect::PreviewKind::Image => PHOTO,
             _ => FILE,

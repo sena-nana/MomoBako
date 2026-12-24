@@ -31,6 +31,7 @@ use crate::backend::services::mutsuki_host::plugin_decodes;
 use crate::backend::services::repository::{MetadataEntry, PlaybackSessionState};
 
 use super::PreviewKind;
+use crate::shell::media_formats;
 
 const TEXT_BYTE_LIMIT: usize = 768 * 1024;
 
@@ -81,8 +82,6 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "gitignore",
     "gitattributes",
 ];
-const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v"];
-const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus"];
 /// 扩展名分派：先看宿主自己会的（[`classify_builtin`]），都不会时有解码插件认它就是图片，否则认不出。
 pub fn classify(extension: &str) -> PreviewKind {
     match classify_builtin(extension) {
@@ -106,9 +105,7 @@ pub fn classify_builtin(extension: &str) -> PreviewKind {
     if TEXT_EXTENSIONS.contains(&extension.as_str()) {
         return PreviewKind::Text;
     }
-    if VIDEO_EXTENSIONS.contains(&extension.as_str())
-        || AUDIO_EXTENSIONS.contains(&extension.as_str())
-    {
+    if media_formats::is_video(&extension) || media_formats::is_audio(&extension) {
         return PreviewKind::Media;
     }
     if let Some((view_id, label)) = super::native_preview::builtin_view(&extension) {
@@ -460,16 +457,6 @@ fn normalize_extension(extension: &str) -> String {
         .trim()
         .trim_start_matches('.')
         .to_ascii_lowercase()
-}
-
-/// 扩展名是不是视频容器。音视频预览失败时按它选标题。
-/// 能放的声音文件。
-pub(crate) fn is_audio_extension(extension: &str) -> bool {
-    AUDIO_EXTENSIONS.contains(&normalize_extension(extension).as_str())
-}
-
-pub(crate) fn is_video_extension(extension: &str) -> bool {
-    VIDEO_EXTENSIONS.contains(&normalize_extension(extension).as_str())
 }
 
 pub(super) fn metadata_string(metadata: &[MetadataEntry], key: &str) -> Option<String> {

@@ -1,19 +1,40 @@
-//! 把 mp3、flac、ogg/Vorbis 字节解成交错的 16-bit 小端 PCM。三个以上声道下混成立体声。
+//! 把压缩音频（mp3、flac、ogg、opus、m4a、aac、aiff、mka）解成交错的 16-bit 小端 PCM。三个以上声道下混成立体声。
 //!
 //! WAV 仍由 `wav_player` 解析，这里不注册 Wave，也不解视频。样本的位深换算和下混在 `shell/audio_decode/pcm.rs`，
 //! WAV、AVI 音轨和媒体基础的音轨也用它。解码只动内存，不打开声卡。
 
+mod opus;
 pub(crate) mod pcm;
 
 use std::io::Cursor;
+use std::sync::LazyLock;
 
 use symphonia::core::audio::Channels;
-use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error as DecodeError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
+
+/// symphonia 自带的解码器加上 Opus。
+static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
+    let mut codecs = CodecRegistry::new();
+    symphonia::default::register_enabled_codecs(&mut codecs);
+    codecs.register_audio_decoder::<symphonia_opus::OpusDecoder>();
+    codecs
+});
+
+/// 给一条音轨建解码器。整段解码和边读边解都用它。
+pub(crate) fn make_decoder(params: AudioCodecParameters) -> Result<Box<dyn AudioDecoder>, String> {
+    CODECS
+        .make_audio_decoder(
+            &opus::in_buffer_order(params),
+            &AudioDecoderOptions::default(),
+        )
+        .map_err(|error| format!("无法创建解码器：{error}"))
+}
 
 /// 解码结果。`pcm` 是交错的 16-bit 小端样本，一帧包含全部声道各一个样本。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,7 +45,7 @@ pub(crate) struct DecodedPcm {
     pub duration_ms: u64,
 }
 
-/// 识别 mp3、flac 或 ogg/Vorbis。坏文件、空文件和视频返回错误。
+/// 按内容识别并整段解码。坏文件、空文件和带画面的返回错误。
 pub(crate) fn decode_compressed(bytes: &[u8]) -> Result<DecodedPcm, String> {
     match decode_packets(bytes) {
         Ok(decoded) => Ok(decoded),
@@ -52,6 +73,10 @@ fn decode_packets(bytes: &[u8]) -> Result<DecodedPcm, String> {
             MetadataOptions::default(),
         )
         .map_err(|error| format!("无法识别压缩音频：{error}"))?;
+    // 视频也装在 mp4、mkv 里，只解声音会把画面丢掉，让给视频那条路。
+    if reader.default_track(TrackType::Video).is_some() {
+        return Err("带画面，不当音频解".into());
+    }
     let (track_id, params) = {
         let track = reader.default_track(TrackType::Audio).ok_or("没有音频轨")?;
         let params = track
@@ -62,9 +87,7 @@ fn decode_packets(bytes: &[u8]) -> Result<DecodedPcm, String> {
             .ok_or("没有音频参数")?;
         (track.id, params)
     };
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(&params, &AudioDecoderOptions::default())
-        .map_err(|error| format!("无法创建解码器：{error}"))?;
+    let mut decoder = make_decoder(params)?;
     let mut pcm = Vec::new();
     let mut sample_rate = 0u32;
     let mut channels = 0u16;
@@ -152,6 +175,14 @@ pub(crate) fn hint_for(bytes: &[u8]) -> Hint {
         hint.with_extension("flac");
     } else if bytes.starts_with(b"OggS") {
         hint.with_extension("ogg");
+    } else if bytes.starts_with(b"FORM") {
+        hint.with_extension("aiff");
+    } else if bytes.starts_with(b"\x1A\x45\xDF\xA3") {
+        hint.with_extension("mka");
+    } else if bytes.get(4..8) == Some(b"ftyp") {
+        hint.with_extension("m4a");
+    } else if matches!(bytes, [0xFF, second, ..] if second & 0xF6 == 0xF0) {
+        hint.with_extension("aac");
     } else if bytes.starts_with(b"ID3") || bytes.first() == Some(&0xFF) {
         hint.with_extension("mp3");
     }

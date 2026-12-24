@@ -4,7 +4,7 @@ This file records software that is used by MomoBako but is not covered by any li
 
 ## FFmpeg command-line tools
 
-MomoBako invokes the external `ffmpeg` and `ffprobe` command-line programs through the `ffmpeg-sidecar` Rust crate. When no compatible local installation is found, the current implementation may download a platform-specific FFmpeg build at runtime.
+MomoBako invokes the external `ffmpeg` command-line program through the `ffmpeg-sidecar` Rust crate. When no compatible local installation is found, the current implementation may download a platform-specific FFmpeg build at runtime.
 
 FFmpeg is a separate program. Its effective license depends on the configuration of the downloaded build. Builds that enable GPL components such as x264 or x265 are distributed under the GNU General Public License, commonly GPL-3.0-or-later. Other builds may use the LGPL. MomoBako's own license does not sublicense or replace the license of the downloaded FFmpeg programs.
 
@@ -25,6 +25,10 @@ The license reported by the actual downloaded binary is authoritative. Do not de
 ## Image decoder plugin
 
 The bundled `momobako.decoder.image` plugin uses `heic-decoder` (MIT or Apache-2.0) for HEIC, `rav1d` (BSD-2-Clause) for AVIF and `avif-parse` (MPL-2.0) for the AVIF container. HEIC images are HEVC-coded; HEVC is covered by patents in some countries, and the source license of the decoder grants no license to them. A distributor should decide whether to ship this plugin there; the application works without it.
+
+## Audio decoding
+
+Audio is decoded with `symphonia` and `symphonia-opus` (both MPL-2.0); tags, covers and lyrics are read with `lofty` (MIT or Apache-2.0). The desktop now contains its own AAC decoder. Some AAC profiles are covered by patents in some countries, and the source license of the decoder grants no license to them; a distributor should check this before shipping.
 
 ## Other dependencies
 

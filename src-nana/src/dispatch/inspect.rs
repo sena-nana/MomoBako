@@ -9,6 +9,7 @@ use nana_ui::RuntimeProgramContext;
 use serde_json::Value;
 
 use crate::backend::app::RepositoryQueryService;
+use crate::backend::services::audio_tags::embedded_lyrics;
 use crate::backend::services::repository::{
     EntryScope, FacetRequest, FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest,
     RevisionActionRequest, RevisionRestoreRequest, SearchDateFilter, SearchMetadataFilter,
@@ -18,13 +19,14 @@ use crate::dispatch::playback_source::{
     MediaRequest as OpenRequest, Opened, Requester, open_media,
 };
 use crate::dispatch::task_guard::spawn_service;
+use crate::shell::SourcePrep;
 use crate::shell::inspect_lyrics::{self, LyricHint};
+use crate::shell::media_formats::is_video;
 use crate::shell::{
     DateBound, FacetAsk, FacetJob, FinderMessage, HistoryStep, InspectEffect, InspectMessage,
     NumberBound, PREVIEW_MAX_EDGE, PreviewPixels, SearchRequestDraft, SearchRow, ShellMessage,
     load_facets, plugin_preview_pixels,
 };
-use crate::shell::{SourcePrep, is_video_extension};
 use crate::{MomoBakoApplication, decode_preview_pixels, prepare_preview_text};
 
 /// 执行预览和搜索归约留下的请求。
@@ -287,7 +289,7 @@ fn dispatch_media(
                 inspect_lyrics::schedule_lyrics(
                     &mut prep,
                     hint,
-                    result.is_ok() && !is_video_extension(&extension),
+                    result.is_ok() && !is_video(&extension),
                 );
                 match result {
                     Ok(Opened::Stream(parts)) => {
@@ -760,21 +762,31 @@ fn dispatch_lyrics(
         |services| {
             let query = services.repository_query.clone();
             move || {
-                let hint = match lyric_path.clone() {
-                    Some(path) => LyricHint::Local(path),
-                    None => LyricHint::Absent,
-                };
-                let repo_id = repo_id.clone();
-                let text = inspect_lyrics::text_for(hint, &audio_path, |path| {
-                    query.read_file(FileReadRequest {
-                        repo_id: repo_id.clone(),
-                        path: path.to_string(),
-                    })
-                });
+                let hint = lyric_path.map_or(LyricHint::Absent, LyricHint::Local);
+                let text = read_lyrics(&query, &repo_id, &audio_path, hint);
                 lyrics_message(audio_path, generation, text)
             }
         },
     );
+}
+
+/// 读一条音频的歌词：准备播放源时给了文件就用它，再看同级 `.lrc`，最后是音频自带的。
+pub(crate) fn read_lyrics(
+    query: &RepositoryQueryService,
+    repo_id: &str,
+    audio_path: &str,
+    hint: LyricHint,
+) -> String {
+    let file = |path: &str| FileReadRequest {
+        repo_id: repo_id.to_string(),
+        path: path.to_string(),
+    };
+    inspect_lyrics::text_for(
+        hint,
+        audio_path,
+        |path| query.read_file(file(path)),
+        || embedded_lyrics(&query.resolve_file_path(file(audio_path))?),
+    )
 }
 
 fn lyrics_message(path: String, generation: u64, text: String) -> ShellMessage {

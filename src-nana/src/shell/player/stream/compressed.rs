@@ -1,26 +1,27 @@
-//! 边读边解的 mp3、flac、ogg/Vorbis：symphonia 直接从文件流里取包，一次解一包。
+//! 边读边解的压缩音频：symphonia 直接从文件流里取包，一次解一包。
 //!
 //! 声道换算和整段解码一致（`shell/audio_decode.rs`）：单声道保持单声道，其余换成立体声。
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use symphonia::core::audio::Channels;
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::AudioDecoder;
 use symphonia::core::errors::{Error as DecodeError, SeekErrorKind};
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase};
 
-use super::super::super::audio_decode::{hint_for, pcm, positioned_mask};
+use super::super::super::audio_decode::{hint_for, make_decoder, pcm, positioned_mask};
 use super::decoder::{
     AudioChunk, AudioFormat, AudioRead, FrameWanted, MediaInfo, StreamDecoder, VideoRead,
 };
 use super::wav::samples_16;
 
 struct CompressedStream {
+    path: PathBuf,
     reader: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
@@ -34,27 +35,31 @@ struct CompressedStream {
     ended: bool,
 }
 
-/// 打开压缩音频。采样率和声道数以解出的第一包为准。
-pub(super) fn open(path: &Path) -> Result<Box<dyn StreamDecoder>, String> {
+/// 打开文件，认出是哪种容器。
+fn open_reader(path: &Path) -> Result<Box<dyn FormatReader>, String> {
     let mut file = File::open(path).map_err(|error| format!("读取压缩音频失败：{error}"))?;
-    let mut head = Vec::with_capacity(4);
+    let mut head = Vec::with_capacity(8);
     file.by_ref()
-        .take(4)
+        .take(8)
         .read_to_end(&mut head)
         .and_then(|_| file.seek(SeekFrom::Start(0)))
         .map_err(|error| format!("读取压缩音频失败：{error}"))?;
     if head.is_empty() {
         return Err("压缩音频是空的".into());
     }
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
-    let reader = symphonia::default::get_probe()
+    symphonia::default::get_probe()
         .probe(
             &hint_for(&head),
-            stream,
+            MediaSourceStream::new(Box::new(file), Default::default()),
             FormatOptions::default(),
             MetadataOptions::default(),
         )
-        .map_err(|error| format!("无法识别压缩音频：{error}"))?;
+        .map_err(|error| format!("无法识别压缩音频：{error}"))
+}
+
+/// 打开压缩音频。采样率和声道数以解出的第一包为准。
+pub(super) fn open(path: &Path) -> Result<Box<dyn StreamDecoder>, String> {
+    let reader = open_reader(path)?;
     let track = reader.default_track(TrackType::Audio).ok_or("没有音频轨")?;
     let params = track
         .codec_params
@@ -62,12 +67,11 @@ pub(super) fn open(path: &Path) -> Result<Box<dyn StreamDecoder>, String> {
         .and_then(|params| params.audio())
         .cloned()
         .ok_or("没有音频参数")?;
-    let decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(&params, &AudioDecoderOptions::default())
-        .map_err(|error| format!("无法创建解码器：{error}"))?;
+    let sample_rate = params.sample_rate;
+    let decoder = make_decoder(params)?;
     let time_base = track
         .time_base
-        .or_else(|| params.sample_rate.and_then(TimeBase::try_from_recip))
+        .or_else(|| sample_rate.and_then(TimeBase::try_from_recip))
         .ok_or("压缩音频没有时间基准")?;
     let duration_us = track
         .duration
@@ -75,6 +79,7 @@ pub(super) fn open(path: &Path) -> Result<Box<dyn StreamDecoder>, String> {
         .filter(|duration| *duration > 0);
     let track_id = track.id;
     let mut stream = CompressedStream {
+        path: path.to_path_buf(),
         reader,
         decoder,
         track_id,
@@ -189,7 +194,11 @@ impl StreamDecoder for CompressedStream {
     /// 用精确定位：按比例估位置的粗略定位在可变码率的 mp3 上会偏，进度条和声音就对不上了。
     fn seek(&mut self, position_us: u64) -> Result<(), String> {
         self.first = None;
-        self.ended = false;
+        // MP4 的读取器读到过结尾就再也读不出包，所以从结尾往回跳要重新打开。
+        if self.ended {
+            self.reader = open_reader(&self.path)?;
+            self.ended = false;
+        }
         let time = Time::try_from_nanos_u128(u128::from(position_us) * 1_000)
             .ok_or("跳转的位置超出范围")?;
         let target = SeekTo::Time {

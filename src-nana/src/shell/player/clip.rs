@@ -5,16 +5,10 @@
 //! 代次或当前项变了的结果直接丢弃。测试构建的出声仍不打开声卡。
 
 use super::super::inspect::{InspectState, PreviewBody};
+use super::super::media_formats;
 use super::wav_player::{self, Action, Output};
 use super::{PlayerEffect, PlayerState, QueueItem};
 use crate::backend::services::repository::PlaybackSessionState;
-
-const CLIP_EXTENSIONS: &[&str] = &[
-    "mp4", "mov", "mkv", "webm", "avi", "m4v", "m4a", "aac", "opus",
-];
-const SESSION_EXTENSIONS: &[&str] = &[
-    "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "mp4", "mov", "mkv", "webm", "avi", "m4v",
-];
 
 /// 图片幻灯片的当前项。有帧才画；读不到文件时 `frame` 为空，不编造画面。
 #[derive(Clone, Debug)]
@@ -36,9 +30,7 @@ pub enum LoadedItem {
 
 /// 这些扩展名能进预览用的音视频会话。
 pub(super) fn uses_media_session(extension: &str) -> bool {
-    SESSION_EXTENSIONS
-        .iter()
-        .any(|item| item.eq_ignore_ascii_case(extension.trim()))
+    media_formats::is_audio(extension) || media_formats::is_video(extension)
 }
 
 /// 按条目和播放器决定怎么装：音视频、图片、外部条目或缺少插件。
@@ -169,7 +161,7 @@ pub(crate) fn decode_loaded(
     decode_media(repo_id, extension, bytes).map(LoadedItem::Media)
 }
 
-/// 音视频字节解成会话、音轨和画面，播放条和预览页共用。wav、mp3、flac、ogg 解不开时报对应格式的原因
+/// 音视频字节解成会话、音轨和画面，播放条和预览页共用。自己能解的音频解不开时报对应格式的原因
 /// （WAV 头不对、压缩音频解码失败），不拿视频容器的「没有原生解码器」顶替。
 pub(crate) fn decode_media(
     repo_id: &str,
@@ -371,11 +363,11 @@ pub(super) fn outside_session_contract(extension: &str) -> String {
     format!("暂不支持播放 {shown} 文件")
 }
 
+/// 不管有没有登记播放器都直接装：视频，以及交给媒体基础的音频。
 fn is_clip_extension(extension: &str) -> bool {
-    let extension = extension.trim();
-    CLIP_EXTENSIONS
-        .iter()
-        .any(|item| item.eq_ignore_ascii_case(extension))
+    media_formats::is_video(extension)
+        || media_formats::listed(media_formats::SYSTEM_AUDIO, extension)
+        || media_formats::listed(media_formats::SYSTEM_FIRST, extension)
 }
 
 /// 测试里代替 `dispatch::player`：按请求里的路径直接读文件、解码并送回。其它副作用原样放回。

@@ -25,6 +25,7 @@ use super::super::bridge::{
 };
 use super::super::{ArchiveFileNotice, InspectEffect, InspectState, PreviewBody, PreviewKind};
 use super::ARCHIVE_VIEW;
+use crate::shell::media_formats;
 
 mod entry_size;
 mod nested_depth;
@@ -371,10 +372,8 @@ fn previewable(path: &str) -> bool {
 
 /// 现有解码器不靠 ffmpeg、也不靠打开声卡就能试的音频。视频不在这里。
 fn audible(extension: &str) -> bool {
-    matches!(
-        extension.to_ascii_lowercase().as_str(),
-        "wav" | "mp3" | "flac" | "ogg" | "m4a" | "aac" | "opus"
-    )
+    media_formats::is_audio(extension)
+        && !media_formats::listed(media_formats::SYSTEM_AUDIO, extension)
 }
 
 /// 只按扩展名放行去取字节。取出来不是未压缩 AVI 就回到名单，不走系统解码。

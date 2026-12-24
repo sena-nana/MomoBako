@@ -362,7 +362,7 @@ fn preview_play_drives_the_shared_cursor_without_opening_a_device() {
     );
 }
 
-/// 本平台 Nana 自己能解的音频格式都有内置候选认领；没有媒体基础的平台不认领 m4a、aac、opus，
+/// 本平台 Nana 自己能解的音频格式都有内置候选认领；只有 WMA 要靠媒体基础，没有时不认领，
 /// 设置页的内置解码器也只写出真能解的格式。
 #[test]
 fn builtin_candidates_claim_what_the_platform_decodes() {
@@ -370,26 +370,23 @@ fn builtin_candidates_claim_what_the_platform_decodes() {
         let candidates = candidates_for(media_foundation);
         find_player_for_extension(extension, &candidates, &[]).is_some()
     };
-    for extension in ["wav", "mp3", "flac", "ogg"] {
+    for extension in [
+        "wav", "mp3", "flac", "ogg", "opus", "m4a", "aac", "aiff", "aif", "mka",
+    ] {
         assert!(
             claims(true, extension) && claims(false, extension),
             "{extension} 各平台都由内置解码器认领"
         );
     }
-    for extension in ["m4a", "aac", "opus"] {
-        assert!(claims(true, extension), "有媒体基础时认领 {extension}");
-        assert!(
-            !claims(false, extension),
-            "没有媒体基础时不认领 {extension}"
-        );
-    }
+    assert!(claims(true, "wma") && !claims(false, "wma"));
+    assert!(!claims(true, "ape"), "放不了的不认领");
     assert_eq!(
         builtin_audio_formats(&candidates_for(false)).as_deref(),
-        Some("WAV / MP3 / FLAC / Ogg")
+        Some("WAV / MP3 / FLAC / Ogg / Opus / M4A / AAC / AIFF / MKA")
     );
     assert_eq!(
         builtin_audio_formats(&candidates_for(true)).as_deref(),
-        Some("WAV / MP3 / FLAC / Ogg / Opus / M4A / AAC")
+        Some("WAV / MP3 / FLAC / Ogg / Opus / M4A / AAC / AIFF / MKA / WMA")
     );
     assert_eq!(
         builtin_candidates(),
@@ -398,10 +395,10 @@ fn builtin_candidates_claim_what_the_platform_decodes() {
     );
 }
 
-/// 没装音频插件时，m4a 预览解出音轨后由内置候选接管播放条，播放落在同一游标上；
+/// 没装音频插件时，WMA 预览解出音轨后由内置候选接管播放条，播放落在同一游标上；
 /// 没有媒体基础的平台没有候选认领它，预览不接管播放条，写明没有可用的播放器。
 #[test]
-fn m4a_preview_takes_over_the_bar_without_the_audio_plugin() {
+fn wma_preview_takes_over_the_bar_without_the_audio_plugin() {
     // 媒体基础解出的音轨同样是交错 PCM；这里用同形的 WAV 字节代替，测试不依赖系统解码器。
     let bytes = pcm_wav(8_000, 1, 8, &[0, 255, 0, 255, 0, 255, 0, 255]);
     let preview = |media_foundation: bool| {
@@ -410,8 +407,8 @@ fn m4a_preview_takes_over_the_bar_without_the_audio_plugin() {
         model.player.candidates = candidates_for(media_foundation);
         assert!(model.player.contributions.is_empty(), "没装音频插件");
         model.reduce(ShellMessage::AssetDetailLoaded(Ok(asset(
-            "audio/voice.m4a",
-            "m4a",
+            "audio/voice.wma",
+            "wma",
         ))));
         let InspectEffect::LoadMedia {
             path, generation, ..

@@ -1,5 +1,6 @@
 //! Backend service modules.
 
+pub mod audio_tags;
 pub mod child_process;
 pub mod external_tools;
 pub mod host_events;

@@ -1,6 +1,7 @@
 //! 按预览状态构造图片、媒体、原生、压缩包、失败、加载与回退内容引用。
 
 use super::*;
+use crate::shell::media_formats;
 
 /// 预览的正是播放列表当前的图片：画播放器里幻灯片的这一帧，按「适应 / 填充」铺。
 /// 没有帧（读不到或解不开）时交回普通图片预览，由它写失败原因。
@@ -45,8 +46,7 @@ pub(super) fn media_failed_ref<'a>(
     model: &'a ShellViewModel,
     error: Option<&'a str>,
 ) -> ContentRef<'a> {
-    let video =
-        super::super::super::inspect::support::is_video_extension(&model.inspect.facts.extension);
+    let video = media_formats::is_video(&model.inspect.facts.extension);
     let (title, fallback) = if video {
         ("无法预览该媒体", "视频无法播放")
     } else {
@@ -107,7 +107,7 @@ pub(super) fn media_ref(model: &ShellViewModel) -> ContentRef<'_> {
 
 /// 预览的是视频文件（mp4、mov、mkv、webm、avi、m4v）。
 pub(super) fn is_video_file(model: &ShellViewModel) -> bool {
-    super::super::super::inspect::support::is_video_extension(&model.inspect.facts.extension)
+    media_formats::is_video(&model.inspect.facts.extension)
 }
 
 /// PDF 和 Office：顶栏、翻页和整页；压缩包是目录；模型是画面和尺寸标签。
@@ -285,17 +285,13 @@ pub(super) fn loading_ref<'a>(model: &'a ShellViewModel, kind: &'a PreviewKind) 
 /// 缩略图取自当前列表里同一路径的行；不在列表里的文件（例如从搜索打开）只画图标。
 pub(super) fn fallback_ref(model: &ShellViewModel) -> FallbackRef<'_> {
     thumbnail_ref(model).unwrap_or_else(|| {
-        let extension = model
-            .inspect
-            .facts
-            .extension
-            .trim()
-            .trim_start_matches('.')
-            .to_ascii_lowercase();
-        let icon = match extension.as_str() {
-            "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" => icons::FILE_VIDEO,
-            "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "opus" => icons::FILE_AUDIO,
-            _ => icons::FILE_IMAGE,
+        let extension = &model.inspect.facts.extension;
+        let icon = if media_formats::is_video(extension) {
+            icons::FILE_VIDEO
+        } else if media_formats::is_audio(extension) {
+            icons::FILE_AUDIO
+        } else {
+            icons::FILE_IMAGE
         };
         FallbackRef::Icon(icon)
     })

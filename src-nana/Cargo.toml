@@ -9,8 +9,9 @@ publish = false
 serde_json = "1"
 image = "0.25"
 flate2 = "1.1.9"
-# 只开 mp3、flac、ogg/vorbis。关掉默认的 wav/mkv，WAV 仍走自有解析。
-symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "ogg", "vorbis"] }
+# 只开要放的音频。WAV 走自有解析；Opus 由 symphonia-opus 解（声道顺序见 `shell/audio_decode/opus.rs`）。
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "aac", "alac", "isomp4", "aiff", "pcm", "mkv"] }
+symphonia-opus = "0.1.3"
 zip = { version = "8.6", default-features = false, features = ["deflate"] }
 unarc-rs = "0.6.1"
 momobako-backend = { path = "../src-backend" }

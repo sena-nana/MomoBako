@@ -10,8 +10,9 @@ use crate::backend::services::repository::{
     AssetProgress, ContinueEntry, ProgressMarkRequest, ProgressRecordRequest,
 };
 
-use super::inspect::support::{classify, is_video_extension};
+use super::inspect::support::classify;
 use super::inspect::{PreviewKind, SearchRow};
+use super::media_formats::is_video;
 use super::playback_progress::{self, FINISHED};
 use super::player::PlayerMessage;
 use super::status::FailureSource;
@@ -27,7 +28,7 @@ pub(crate) enum ContinueKind {
 
 impl ContinueKind {
     pub(crate) fn of(extension: &str) -> Self {
-        if is_video_extension(extension) {
+        if is_video(extension) {
             Self::Video
         } else if matches!(classify(extension), PreviewKind::Media) {
             Self::Audio

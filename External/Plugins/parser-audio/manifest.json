@@ -7,9 +7,10 @@
   "version": "0.1.0",
   "kind": "parser",
   "category": "parser",
-  "description": "从本地音频文件里读标签、时长、码率、采样率和声道，作为元数据候选。",
+  "description": "从本地音频文件里读标签、时长、码率、采样率、声道和编码；放进来时自动填空着的字段，也能手动读取成候选。",
   "capabilities": [
     "parser",
+    "metadata-defaults",
     "audio-tags",
     "duration",
     "candidate-results"
@@ -31,6 +32,11 @@
   "requires": [],
   "optional": [],
   "contributes": {
+    "metadataDefaults": {
+      "action": "metadata.defaults.batch",
+      "candidateOnly": false,
+      "preserveExisting": true
+    },
     "parser": {
       "action": "metadata.candidates.batch",
       "extensions": [

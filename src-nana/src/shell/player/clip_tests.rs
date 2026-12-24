@@ -106,7 +106,7 @@ fn current_m4a_enters_the_session_without_a_sound_device() {
     );
     assert_eq!(model.player.session.status, "failed");
     let error = model.player.session.error.clone().unwrap_or_default();
-    assert!(error.contains("解码失败"), "{error}");
+    assert!(error.contains("无法识别压缩音频"), "{error}");
     assert!(!error.contains("没有原生解码器"), "{error}");
     assert!(!error.contains(other), "{error}");
     let _ = std::fs::remove_dir_all(dir);
@@ -186,9 +186,9 @@ fn still_png_uses_real_pixels_and_a_missing_file_fails_without_a_frame() {
             .is_some_and(|item| item.path == "pics/missing.png" && item.frame.is_none())
     );
 
-    model.player.contributions[0].supported_extensions = vec!["wma".into()];
-    let mut audio = still_item("side", "notes/side.wma");
-    audio.extension = "wma".into();
+    model.player.contributions[0].supported_extensions = vec!["mid".into()];
+    let mut audio = still_item("side", "notes/side.mid");
+    audio.extension = "mid".into();
     audio.file_class = "audio".into();
     audio.player_type_id = "momobako.playlist.image-slideshow".into();
     model.player.queue = vec![audio];
@@ -201,7 +201,7 @@ fn still_png_uses_real_pixels_and_a_missing_file_fails_without_a_frame() {
     assert!(model.player.still.is_none());
     assert_eq!(model.player.session.duration_ms, None);
     let note = model.player.outside_note.clone().unwrap_or_default();
-    assert!(note.contains("wma"), "{note}");
+    assert!(note.contains("mid"), "{note}");
     assert!(!note.contains("需要升级"), "{note}");
     let _ = std::fs::remove_dir_all(dir);
 }

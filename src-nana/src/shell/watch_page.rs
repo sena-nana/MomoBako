@@ -16,9 +16,9 @@ use super::files::FileRow;
 use super::files_view::{self, style::column};
 use super::group_list::{self, GroupHead};
 use super::inspect::PreviewBody;
-use super::inspect::support::is_video_extension;
 use super::inspect_metadata_view::unlisted_entry;
 use super::inspect_view::PreviewSnapshot;
+use super::media_formats::is_video;
 use super::page_track::{self, PageTrack};
 use super::plugin_ui::UiPlace;
 use super::row_sync::sync_rows;
@@ -61,7 +61,7 @@ pub(super) fn shown(model: &ShellViewModel) -> bool {
             .inspect
             .open_path()
             .and_then(|path| path.rsplit_once('.'))
-            .is_some_and(|(_, extension)| is_video_extension(extension))
+            .is_some_and(|(_, extension)| is_video(extension))
 }
 
 /// 这一页的视频正在放。

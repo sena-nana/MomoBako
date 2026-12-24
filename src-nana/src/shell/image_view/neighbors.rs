@@ -10,7 +10,8 @@ use nana_ui_core::SpacingStep;
 use crate::shell::files::{FileContext, FileRow};
 use crate::shell::files_view::PreviewLook;
 use crate::shell::inspect::PreviewKind;
-use crate::shell::inspect::support::{classify, is_video_extension};
+use crate::shell::inspect::support::classify;
+use crate::shell::media_formats::is_video;
 use crate::shell::{ShellViewModel, files_view};
 
 use super::{PEEK_MAX, PEEK_SHARE};
@@ -37,7 +38,7 @@ impl Badge {
         if row.asset_kind.as_deref() == Some("anime") {
             return Some(Self::Series);
         }
-        if is_video_extension(extension) {
+        if is_video(extension) {
             return Some(Self::Video);
         }
         (classify(extension) == PreviewKind::Media).then_some(Self::Audio)

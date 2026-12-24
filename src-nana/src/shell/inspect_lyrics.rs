@@ -1,6 +1,6 @@
 //! 音频预览的歌词。
 //!
-//! 播放源带回本地歌词路径时读那个文件；没有时读同级 `.lrc`。解析成 LRC 行以后画在唱片右边，
+//! 播放源带回本地歌词路径时读那个文件；没有时读同级 `.lrc`，再没有时用文件标签里自带的歌词。解析成 LRC 行以后画在唱片右边，
 //! 播放头走到的那一行加重。没有文件、读失败或正文空时写「暂无歌词」，不编造歌词。音频舞台出来以后、文件还在读时写「读取歌词...」。
 //! 逐字歌词 `wordLyricPath` 这首预览也不画。
 
@@ -12,7 +12,7 @@ use crate::backend::services::repository::EntryPlaybackSourceResponse;
 pub(crate) enum LyricHint {
     /// 本地歌词文件。
     Local(String),
-    /// 准备结果没带歌词，改读同级 `.lrc`。
+    /// 准备结果没带歌词，改读同级 `.lrc`，再是文件自带的。
     Absent,
 }
 
@@ -65,6 +65,7 @@ pub(crate) fn text_for(
     hint: LyricHint,
     audio_path: &str,
     read_sibling: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+    read_embedded: impl FnOnce() -> Result<Option<String>, String>,
 ) -> String {
     match hint {
         LyricHint::Local(path) => match std::fs::read(&path) {
@@ -76,10 +77,20 @@ pub(crate) fn text_for(
         },
         LyricHint::Absent => {
             let path = sibling_lrc_path(audio_path);
-            match read_sibling(&path) {
+            let beside = match read_sibling(&path) {
                 Ok(bytes) => decode_lyric_bytes(&bytes),
                 Err(error) => {
                     eprintln!("Nana 当前音频没有同级歌词：{path}：{error}");
+                    String::new()
+                }
+            };
+            if !beside.trim().is_empty() {
+                return beside;
+            }
+            match read_embedded() {
+                Ok(text) => text.unwrap_or_default(),
+                Err(error) => {
+                    eprintln!("Nana 读取音频自带的歌词失败：{audio_path}：{error}");
                     String::new()
                 }
             }
@@ -316,6 +327,7 @@ mod tests {
             LyricHint::Local(file.display().to_string()),
             "song.mp3",
             |_| panic!("本地歌词不读同级"),
+            || panic!("本地歌词不读自带的"),
         );
         let _ = std::fs::remove_file(&file);
         assert!(from_file.contains("文件里的一句"));
@@ -323,22 +335,40 @@ mod tests {
             text_for(
                 LyricHint::Local("D:/no/such-momobako.lrc".into()),
                 "song.mp3",
-                |_| panic!("缺文件不读同级")
+                |_| panic!("缺文件不读同级"),
+                || panic!("缺文件不读自带的")
             )
             .is_empty()
         );
         let mut seen = String::new();
-        let from_sibling = text_for(LyricHint::Absent, "music/song.mp3", |path| {
-            seen = path.to_string();
-            Ok("[00:00.00]同级".as_bytes().to_vec())
-        });
+        let from_sibling = text_for(
+            LyricHint::Absent,
+            "music/song.mp3",
+            |path| {
+                seen = path.to_string();
+                Ok("[00:00.00]同级".as_bytes().to_vec())
+            },
+            || panic!("有同级的不读自带的"),
+        );
         assert_eq!(seen, "music/song.lrc");
         assert!(from_sibling.contains("同级"));
         assert!(
-            text_for(LyricHint::Absent, "music/song.mp3", |_| Err(
-                "not found".into()
-            ))
+            text_for(
+                LyricHint::Absent,
+                "music/song.mp3",
+                |_| Err("not found".into()),
+                || Err("标签坏了".into())
+            )
             .is_empty()
+        );
+        assert_eq!(
+            text_for(
+                LyricHint::Absent,
+                "music/song.mp3",
+                |_| Ok(b" ".to_vec()),
+                || Ok(Some("[00:00.00]自带".into()))
+            ),
+            "[00:00.00]自带"
         );
 
         let mut model = scene("preview-audio");

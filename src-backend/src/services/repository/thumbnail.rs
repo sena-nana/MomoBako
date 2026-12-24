@@ -1,20 +1,20 @@
 //! Thumbnail, preview token, hashing, and palette utilities.
 
 use super::*;
-use crate::services::{external_tools, image_codec, mutsuki_host};
+use crate::services::{audio_tags, external_tools, image_codec, mutsuki_host};
 
 /// 解码插件解出的缩略图画面，或者解不开的原因；不归插件解的为空。
 ///
 /// 等插件可能要几十秒，不能占着资源库的写锁等，所以在取锁以前解好（`RepositoryState::prepare_thumbnail`）。
 pub(crate) type PreparedThumbnail = Option<Result<image::DynamicImage, String>>;
 
-/// 能不能为这个文件生成缩略图：仓库能本地读，扩展名是图片、视频或音频（音频取内嵌封面），或者有插件能解。
+/// 能不能为这个文件生成缩略图：仓库能本地读，扩展名是图片、视频或音频（音频取封面，见 `audio_tags`），或者有插件能解。
 fn thumbnail_generator_supports(repo: &RepositoryRecord, file: &DiscoveredFile) -> bool {
     let extension = file.extension.to_lowercase();
     repository_supports_local_read_access(repo)
         && (image_codec::is_image_extension(&extension)
             || is_video_extension(&extension)
-            || is_audio_extension(&extension)
+            || audio_tags::has_cover_support(&extension)
             || mutsuki_host::plugin_decodes(&extension))
 }
 
@@ -38,7 +38,7 @@ fn generated_thumbnail_path(
     )))
 }
 
-/// 从源文件生成缩略图。返回 `Ok(None)` 表示源文件本身没有画面（没有内嵌封面的音频），这时已有的缩略图也删掉。
+/// 从源文件生成缩略图。返回 `Ok(None)` 表示源文件本身没有画面（没有封面的音频），这时已有的缩略图也删掉。
 ///
 /// 先写到同目录的临时文件，成功以后再替换缓存里的那张：生成失败时旧的缩略图原样留着，失败交给调用方决定
 /// 报错还是跳过。只在 [`thumbnail_generator_supports`] 为真时调用。
@@ -56,7 +56,7 @@ fn write_generated_thumbnail(
     let partial_path = thumbnail_path.with_extension("partial.jpg");
     let generated = if image_codec::is_image_extension(&extension) {
         generate_image_thumbnail(&source_path, &partial_path).map(|_| true)
-    } else if is_audio_extension(&extension) {
+    } else if audio_tags::has_cover_support(&extension) {
         generate_audio_thumbnail(&source_path, &partial_path)
     } else if is_video_extension(&extension) {
         generate_video_thumbnail(&source_path, &partial_path).map(|_| true)
@@ -343,6 +343,9 @@ pub fn preview_media_type_for_extension(extension: &str) -> &'static str {
         "ogg" | "opus" => "audio/ogg",
         "flac" => "audio/flac",
         "m4a" | "aac" => "audio/aac",
+        "aif" | "aiff" => "audio/aiff",
+        "wma" => "audio/x-ms-wma",
+        "mka" => "audio/x-matroska",
         "pdf" => "application/pdf",
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "docm" => "application/vnd.ms-word.document.macroenabled.12",
@@ -465,51 +468,15 @@ pub(super) fn generate_video_thumbnail(
     }
 }
 
+/// 音频的缩略图是它的封面；自己没有、文件夹里也没有时交回假。
 pub(super) fn generate_audio_thumbnail(
     source_path: &Path,
     thumbnail_path: &Path,
 ) -> Result<bool, String> {
-    external_tools::ensure_ffmpeg_ready()?;
-
-    if !audio_has_cover_stream(source_path)? {
-        return Ok(false);
+    match audio_tags::cover_image(source_path)? {
+        Some(cover) => write_thumbnail_image(cover, thumbnail_path).map(|_| true),
+        None => Ok(false),
     }
-
-    let status = child_process::command(external_tools::ffmpeg_path())
-        .args(audio_thumbnail_ffmpeg_args(source_path, thumbnail_path))
-        .status()
-        .map_err(|error| format!("ffmpeg unavailable: {error}"))?;
-
-    if status.success() {
-        Ok(true)
-    } else {
-        Err(format!("ffmpeg exited with status: {status}"))
-    }
-}
-
-pub(super) fn audio_has_cover_stream(source_path: &Path) -> Result<bool, String> {
-    let output = match child_process::command(external_tools::ffprobe_path())
-        .args(audio_cover_probe_args(source_path))
-        .output()
-    {
-        Ok(output) => output,
-        Err(_) => return Ok(false),
-    };
-
-    if !output.status.success() {
-        return Err(format!("ffprobe exited with status: {}", output.status));
-    }
-
-    audio_cover_probe_output_has_stream(&output.stdout)
-}
-
-pub(super) fn audio_cover_probe_output_has_stream(output: &[u8]) -> Result<bool, String> {
-    let value: serde_json::Value =
-        serde_json::from_slice(output).map_err(|error| format!("ffprobe output error: {error}"))?;
-    Ok(value
-        .get("streams")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|streams| !streams.is_empty()))
 }
 
 pub(super) fn video_thumbnail_ffmpeg_args(
@@ -532,44 +499,6 @@ pub(super) fn video_thumbnail_ffmpeg_args(
         "-vf".into(),
         format!("scale='min({THUMBNAIL_SIZE},iw)':-1").into(),
         thumbnail_path.as_os_str().to_os_string(),
-    ]
-}
-
-pub(super) fn audio_thumbnail_ffmpeg_args(
-    source_path: &Path,
-    thumbnail_path: &Path,
-) -> Vec<OsString> {
-    vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-y".into(),
-        "-i".into(),
-        source_path.as_os_str().to_os_string(),
-        "-map".into(),
-        "0:v:0".into(),
-        "-frames:v".into(),
-        "1".into(),
-        "-update".into(),
-        "1".into(),
-        "-vf".into(),
-        format!("scale='min({THUMBNAIL_SIZE},iw)':-1").into(),
-        thumbnail_path.as_os_str().to_os_string(),
-    ]
-}
-
-pub(super) fn audio_cover_probe_args(source_path: &Path) -> Vec<OsString> {
-    vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-select_streams".into(),
-        "v".into(),
-        "-show_entries".into(),
-        "stream=index".into(),
-        "-of".into(),
-        "json".into(),
-        source_path.as_os_str().to_os_string(),
     ]
 }
 
@@ -654,11 +583,4 @@ pub(super) fn rounded_channel_average(sum: u64, count: u64) -> u8 {
 
 pub(super) fn is_video_extension(extension: &str) -> bool {
     matches!(extension, "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v")
-}
-
-pub(super) fn is_audio_extension(extension: &str) -> bool {
-    matches!(
-        extension,
-        "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "opus"
-    )
 }

@@ -12,6 +12,7 @@ time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 notify = "8.2"
 tiny_http = "0.12"
 image = "0.25"
+lofty = "0.22"
 ffmpeg-sidecar = "2.5.2"
 sha2 = "0.11"
 sha1 = "0.10"

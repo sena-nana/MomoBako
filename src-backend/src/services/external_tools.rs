@@ -1,4 +1,4 @@
-//! 外部程序（ffmpeg、ffprobe）的位置。
+//! 外部程序（ffmpeg）的位置。
 //!
 //! 宿主启动时用 [`configure`] 交进两个目录：随包带的程序目录（Nana 包是 NanaUI 的 `runtime/tools`，只读）和下载
 //! 程序用的可写目录（Nana 是应用缓存目录下的 `tools`）。找程序的顺序是随包目录、下载目录、可执行文件旁边
@@ -21,7 +21,6 @@ pub struct ToolLocations {
 }
 
 const FFMPEG: &str = "ffmpeg";
-const FFPROBE: &str = "ffprobe";
 
 static LOCATIONS: OnceLock<ToolLocations> = OnceLock::new();
 static FFMPEG_READY: OnceLock<Result<(), String>> = OnceLock::new();
@@ -38,11 +37,6 @@ pub(crate) fn ffmpeg_path() -> PathBuf {
     resolve_tool(FFMPEG, LOCATIONS.get(), sidecar_dir().as_deref())
 }
 
-/// 调用 ffprobe 用的路径。
-pub(crate) fn ffprobe_path() -> PathBuf {
-    resolve_tool(FFPROBE, LOCATIONS.get(), sidecar_dir().as_deref())
-}
-
 /// 确认 ffmpeg 能用，不能用时下载一次。结果在进程里只算一次。
 pub(crate) fn ensure_ffmpeg_ready() -> Result<(), String> {
     FFMPEG_READY
@@ -53,7 +47,7 @@ pub(crate) fn ensure_ffmpeg_ready() -> Result<(), String> {
                     "warn",
                     "tools.ffmpeg",
                     "unavailable",
-                    "ffmpeg 不可用，视频和音频封面缩略图会跳过。",
+                    "ffmpeg 不可用，视频缩略图会跳过。",
                     serde_json::json!({ "error": error })
                 );
             }
