@@ -111,7 +111,7 @@ pub(super) fn listed_facts(model: &ShellViewModel, path: &str) -> Option<ListedF
 }
 
 /// 列表里这条文件。目录不当成预览事实。当前面板先看，再看另外两份列表。
-pub(super) fn list_fact_row<'a>(
+pub(in crate::shell) fn list_fact_row<'a>(
     model: &'a ShellViewModel,
     path: &str,
 ) -> Option<&'a crate::shell::files::FileRow> {

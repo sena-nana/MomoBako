@@ -167,6 +167,7 @@ pub(crate) fn pass_timer_time(shell: &mut ShellViewModel, step_ms: u64) {
     shell.files.tick_prefetch(step_ms);
     shell.sidebar.tick_hover(step_ms);
     shell.operation.pass_time(step_ms);
+    pass_image_view(shell, step_ms);
 }
 
 /// 最早到期的计时器离现在还有多少毫秒，没有在等的计时器时为 `None`：搜索和元数据保存的延时、缩略图和
@@ -177,6 +178,7 @@ pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
         shell.files.prefetch_due_in(),
         shell.operation.due_in(),
         shell.sidebar.hover_due_in(),
+        shell.image_view.due_in(),
     ]
     .into_iter()
     .flatten()
@@ -190,9 +192,17 @@ pub(crate) fn run_timers(shell: &mut ShellViewModel, step_ms: u64) {
     drive_prefetch(shell, step_ms);
     shell.sidebar.tick_hover(step_ms);
     crate::shell::tick_external_folder_hover(shell);
+    pass_image_view(shell, step_ms);
     if shell.operation.tick(step_ms) {
         shell.mark_surface_dirty();
         shell.follow_task_fills();
+    }
+}
+
+/// 全屏看图的浮条：指针停够了就隐去。
+fn pass_image_view(shell: &mut ShellViewModel, step_ms: u64) {
+    if shell.image_view.tick(step_ms) {
+        shell.mark_surface_dirty();
     }
 }
 

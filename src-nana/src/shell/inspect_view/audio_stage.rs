@@ -799,7 +799,7 @@ fn lyric_tone(index: usize, untimed: bool, active: Option<usize>) -> Option<f32>
     }
 }
 
-/// 唱片：窗口宽于 820px 时边长是 `clamp(220px, min(32vw, 48vh), 380px)`，
+/// 唱片：窗口宽于 820px 时边长是 `clamp(140px, min(32vw, 94vh - 573px), 380px)`，
 /// 不宽于 820px 时是 `clamp(140px, min(34vh, 56vw), 230px)`。自绘按较小的一边画正圆。
 /// `art` 有值时铺进中间 58% 的圆，不再写「音频」；没有图时中间仍是封面圆，标签居中。
 fn record(art: Option<&str>, size: LengthSpec) -> AnyView {

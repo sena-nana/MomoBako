@@ -112,7 +112,7 @@
   - Response keeps the existing `SyncResult` counters: `scannedFiles`, `createdAssets`, `updatedAssets`, `deletedAssets`, `createdEvents`, plus `hardlinkCandidates`
   - Desktop UI may expose local sync progress as phased client state (`scanning`, `writing`, `refreshing`, `complete`) without changing this transport contract
   - Sync updates repository indexes only; thumbnail generation is handled by the thumbnail API after content is visible
-  - Newly discovered image assets automatically receive `metadata.color` as the primary `#RRGGBB` color and `metadata.palette` as up to five dominant `#RRGGBB` colors. Palette extraction failures are ignored so imports and syncs can continue.
+  - Newly discovered image assets automatically receive `metadata.thumbnailPalette`, up to five dominant `#RRGGBB` colors, primary first. Palette extraction failures are ignored so imports and syncs can continue.
   - Local filesystem scans store real `sha256:<hex>` content hashes on assets. When a newly discovered file has the same content hash as an existing active asset and is not already in a hardlink group, sync records a pending hardlink candidate instead of auto-linking it.
   - Source backends may attach `status`, `sharedAssetId`, `tags`, and `thumbnailLocalAbsolutePath` to discovered files. The host mirrors them into asset status, alias/shared-asset relations, searchable tags, and entry thumbnail caches.
   - After a source scan, the host may call `filesystem.describeRepositoryState` to refresh source-managed `folder_metadata`, `repository_shortcuts`, `tag_groups`, `smart_folders`, `repository_actions`, and `source_trash_entries`.
@@ -435,7 +435,7 @@
     - `excludeAssetKinds`
     - `minRating`
   - `tags`, `formats` and `assetKinds` match with OR semantics inside each field; different filter fields combine with AND semantics.
-  - `metadataFilters` accepts key/value pairs such as `color` and `shape`; values are matched against metadata text.
+  - `metadataFilters` accepts key/value pairs such as `color` and `shape`; values are matched against metadata text. A `color` value written as `#RRGGBB` matches by closeness instead: an asset matches when any `#RRGGBB` in its `color`, `palette` or `thumbnailPalette` is within an RGB distance of 48. The same rule applies to `excludeMetadataFilters`.
   - `facetFilters` is `{ key, values[] }[]`: the values of one key combine with OR, keys combine with AND, whatever `matchMode` is. A value matches the whole field value (one item of a list), ignoring case, unlike `metadataFilters`.
   - `pathPrefix` limits the search to one folder and its subfolders.
   - `exclude*` filters remove matches after inclusion filters are applied. `excludeQuery` matches against the same text haystack as `query`; `excludePathPrefixes` removes matching repository-relative path prefixes.

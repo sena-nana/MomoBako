@@ -412,7 +412,7 @@ fn preview_detail(path: &str, size_bytes: i64) -> AssetDetail {
 }
 
 /// 取走预览排下的读取请求，找出要回答的那一个。
-fn take_effect<T>(
+pub(super) fn take_effect<T>(
     model: &mut ShellViewModel,
     pick: impl Fn(InspectEffect) -> Option<T>,
 ) -> Option<T> {

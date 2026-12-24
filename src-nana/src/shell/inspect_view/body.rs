@@ -31,6 +31,7 @@ mod content;
 mod refs;
 mod widgets;
 
+pub(in crate::shell) use content::picture;
 pub(super) use content::*;
 use refs::*;
 pub(super) use widgets::*;
@@ -187,7 +188,7 @@ enum ContentRef<'a> {
 
 /// 预览框里的内容和外框样子，身份变了才重建。
 #[derive(Clone, Debug)]
-pub(super) struct PreviewContent {
+pub(in crate::shell) struct PreviewContent {
     /// 插件预览：框顶一圈强调色光晕，否则是 bg 底。
     pub plugin: bool,
     /// 滚动区键里的仓库和路径（`{仓库}-{路径}`），换文件时回到顶部。
@@ -303,7 +304,7 @@ const IDLE: u64 = 0;
 
 /// 预览框内容的身份和内容。比较只看身份。
 #[derive(Clone, Debug)]
-pub(super) struct PreviewSnapshot {
+pub(in crate::shell) struct PreviewSnapshot {
     key: u64,
     pub content: Arc<PreviewContent>,
 }
@@ -317,7 +318,7 @@ impl PartialEq for PreviewSnapshot {
 impl PreviewSnapshot {
     /// 按 ViewModel 取预览框内容；`previous` 的身份没变时原样沿用，不抄大块数据。
     /// 不在预览时预览页藏着，内容是空的，不抄也不编码任何像素。
-    pub(super) fn project(
+    pub(in crate::shell) fn project(
         model: &ShellViewModel,
         previous: Option<&PreviewSnapshot>,
     ) -> PreviewSnapshot {

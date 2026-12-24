@@ -17,12 +17,13 @@ use nana_ui_core::KeyContext;
 use super::files::{
     DisplayMode, FileContext, FileDialog, FilesMessage, MoveStep, NavigationKey, ThumbnailScale,
 };
-use super::files_view::GROUP_CARD;
+use super::files_view::{GROUP_CARD, previewing};
+use super::image_view;
 use super::library_views::LibraryViewMessage;
 use super::sidebar::{ShortcutId, SidebarMessage, parent_path};
 use super::view_part_overlay::OverlayKey;
 use super::workspace::{MainRegion, StartupStatus, WorkspacePanel};
-use super::{InspectMessage, ShellMessage, ShellViewModel};
+use super::{InspectMessage, ShellMessage, ShellViewModel, escape_layer};
 
 /// 放大、缩小缩略图一次改多少。
 const SCALE_STEP: f32 = 0.2;
@@ -372,7 +373,8 @@ pub(crate) fn shortcut_messages(
     let InputPayload::Key(key) = payload else {
         return Vec::new();
     };
-    if key.state != KeyState::Pressed || OverlayKey::of(model).is_some() {
+    let overlay = OverlayKey::of(model);
+    if key.state != KeyState::Pressed || overlay.is_some_and(|key| key != OverlayKey::ImageFull) {
         return Vec::new();
     }
     let context = document
@@ -382,6 +384,19 @@ pub(crate) fn shortcut_messages(
         return Vec::new();
     }
     let typing = context.contains(CONTEXT_TEXT_INPUT);
+    if !typing && !consumed {
+        if let Some(step) = image_view::arrow_step(model, key) {
+            return vec![step];
+        }
+        // 上面没有能关的一层时，Escape 从预览回到列表。
+        let leaves = key.logical.0.as_ref() == "Escape" && !key.repeat;
+        if leaves && previewing(model) && escape_layer(model).is_none() {
+            return vec![ShellMessage::Files(FilesMessage::ExitPreview)];
+        }
+    }
+    if overlay.is_some() {
+        return Vec::new();
+    }
     let place = focus_place(document);
     if let Some(step) = move_step(key) {
         let free = !typing && !consumed && place != FocusPlace::Elsewhere;

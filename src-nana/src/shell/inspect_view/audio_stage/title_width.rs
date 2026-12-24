@@ -4,27 +4,27 @@
 //! `--audio-record-size` 就是唱片直径，没有再减一截。`100%` 是标题所在格子。
 //! 格子不比直径窄时，宽度等于直径。
 //! 这里用唱片已经在用的那条直径，不另写一套夹取。
-//! 直径还没从视口算出来时，这条长度解析不成像素，不改写成 220 或 380。
+//! 直径还没从视口算出来时，这条长度解析不成像素，不改写成 140 或 380。
 
 use nana_ui::runtime::LengthSpec;
 use nana_ui_core::LayoutStyle;
 
 /// 已经算出的唱片直径，拿来当标题宽度。
 ///
-/// 没有直径、非有限或 ≤ 0 时返回 `None` 并记日志，不编成 220 或 380。
+/// 没有直径、非有限或 ≤ 0 时返回 `None` 并记日志，不编成 140 或 380。
 #[cfg(test)]
 pub(super) fn title_width(diameter: Option<f32>) -> Option<f32> {
     match diameter {
         Some(px) if px.is_finite() && px > 0.0 => Some(px),
         other => {
-            eprintln!("Nana 唱片直径还没算出来，标题宽度不编成 220 或 380：{other:?}");
+            eprintln!("Nana 唱片直径还没算出来，标题宽度不编成 140 或 380：{other:?}");
             None
         }
     }
 }
 
 /// 写进标题宽高的长度。和唱片是同一条，窄窗口、宽窗口都跟着它。
-/// 没有视口时解析是 `None`，不落成 220 或 380。
+/// 没有视口时解析是 `None`，不落成 140 或 380。
 pub(super) fn caption_width(narrow: bool) -> LengthSpec {
     super::diameter::record_size(narrow)
 }
@@ -48,8 +48,8 @@ mod tests {
     use crate::shell::view_harness::ShellHarness;
 
     /// 标题宽度用已经算出的唱片直径。
-    /// 直径 220 时标题不超过它，直径 380 时宽度就是 380。
-    /// 直径还没算出来时不把标题说成 220 或 380。
+    /// 直径 140 时标题不超过它，直径 380 时宽度就是 380。
+    /// 直径还没算出来时不把标题说成 140 或 380。
     #[test]
     fn audio_title_width_follows_the_record_diameter() {
         let wide = caption_width(false);
@@ -75,9 +75,9 @@ mod tests {
             );
         }
 
-        // 宽公式下限。1000×400：min(320, 192) 夹到 220。标题不得超过这个直径。
-        assert_eq!(title_width(Some(220.0)), Some(220.0));
-        assert_laid_out(1000.0, 400.0, 220.0, false);
+        // 宽公式下限。1000×400：min(320, 192) 夹到 140。标题不得超过这个直径。
+        assert_eq!(title_width(Some(140.0)), Some(140.0));
+        assert_laid_out(1000.0, 400.0, 140.0, false);
         // 宽公式上限。2000×1600：min(640, 768) 夹到 380。标题就用 380。
         assert_eq!(title_width(Some(380.0)), Some(380.0));
         assert_laid_out(2000.0, 1600.0, 380.0, true);
@@ -119,7 +119,7 @@ mod tests {
         let written = style.layout.width.expect("标题写了宽度");
         assert!(
             written.resolve_with(None, None).is_none(),
-            "写下的宽度不是 220 或 380 的固定像素"
+            "写下的宽度不是 140 或 380 的固定像素"
         );
         assert!(
             !matches!(written, LengthSpec::Px(px) if px > 0.0),

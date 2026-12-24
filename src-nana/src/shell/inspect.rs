@@ -334,6 +334,8 @@ pub enum InspectMessage {
     SetSortDirection(SortDirection),
     ApplyAdvanced,
     ClearFilters,
+    /// 只按这一种颜色找，别的条件清掉。
+    SearchColor(String),
     ApplyShortcut {
         metadata: String,
         sort_field: String,
@@ -570,16 +572,6 @@ impl InspectState {
         &self.draft.link
     }
 
-    /// 已经读回或保存过的注释。编辑器里还没写回的草稿不在这里。
-    pub(super) fn saved_comment(&self) -> &str {
-        &self.baseline.comment
-    }
-
-    /// 已经读回或保存过的链接。编辑器里还没写回的草稿不在这里。
-    pub(super) fn saved_link(&self) -> &str {
-        &self.baseline.link
-    }
-
     pub(super) fn draft_tags(&self) -> &[String] {
         &self.draft.tags
     }
@@ -805,6 +797,7 @@ impl InspectState {
             | InspectMessage::ApplyAdvanced
             | InspectMessage::ClearFilters
             | InspectMessage::ApplyShortcut { .. }
+            | InspectMessage::SearchColor(_)
             | InspectMessage::RunSearch
             | InspectMessage::SearchFinished { .. }
             | InspectMessage::OpenHit { .. }) => self.reduce_search(active_repo, message),

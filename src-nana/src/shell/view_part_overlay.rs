@@ -79,6 +79,8 @@ pub(crate) enum OverlayKey {
     ExportDialog,
     /// 文件页的对话框：重命名、新建、复制、移动、导入和硬链接确认。
     FileDialog,
+    /// 全屏看图。
+    ImageFull,
 }
 
 impl OverlayKey {
@@ -119,6 +121,8 @@ impl OverlayKey {
             Self::ExportDialog
         } else if model.files.dialog != super::files::FileDialog::Closed {
             Self::FileDialog
+        } else if model.image_view.is_full() {
+            Self::ImageFull
         } else {
             return None;
         };
@@ -135,6 +139,7 @@ impl OverlayKey {
                 | Self::FolderMenu
                 | Self::EntryMenu
                 | Self::ContinueMenu
+                | Self::ImageFull
         )
     }
 }
@@ -227,6 +232,7 @@ pub(crate) fn overlay_branch(key: OverlayKey, model: &ShellViewModel) -> Option<
         OverlayKey::ContinueMenu => super::route_continue::menu(model),
         OverlayKey::ExportDialog => super::workspace_dialogs::export_dialog(model),
         OverlayKey::FileDialog => super::workspace_dialogs::file_dialog(model),
+        OverlayKey::ImageFull => super::image_view::image_full(model),
     }
 }
 

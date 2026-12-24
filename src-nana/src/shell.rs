@@ -41,6 +41,7 @@ pub(crate) use files_view::load_more_if_sentinel_near;
 pub(crate) use input::pointer_leave_message;
 pub(crate) mod completion;
 pub(crate) mod group_list;
+pub(crate) mod image_view;
 mod inspect;
 mod inspect_library;
 pub(crate) use completion::CompletionMessage;
@@ -220,6 +221,8 @@ pub enum ShellMessage {
     Completion(completion::CompletionMessage),
     /// 预览页的同组列表，见 `group_list.rs`。
     Group(group_list::GroupMessage),
+    /// 预览页里看图的缩放、切换和全屏，见 `image_view.rs`。
+    ImageView(image_view::ImageViewMessage),
     /// 「继续」列表和播放进度，见 `continue_list.rs`。
     Continue(continue_list::ContinueMessage),
     Lookup(lookup::LookupMessage),
@@ -329,6 +332,8 @@ pub struct ShellViewModel {
     pub inspect: inspect::InspectState,
     /// 预览页里正在看的素材的同组成员，见 `group_list.rs`。
     pub group_list: group_list::GroupListState,
+    /// 预览页里看图的缩放和全屏，见 `image_view.rs`。
+    pub image_view: image_view::ImageViewState,
     pub completion: completion::CompletionState,
     /// 联网查信息。
     pub(crate) lookup: lookup::LookupState,
@@ -388,6 +393,7 @@ impl Default for ShellViewModel {
             library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),
             group_list: group_list::GroupListState::default(),
+            image_view: image_view::ImageViewState::default(),
             completion: completion::CompletionState::default(),
             lookup: lookup::LookupState::default(),
             player: player::PlayerState::default(),
@@ -500,6 +506,7 @@ impl ShellViewModel {
         self.operation.apply(&mut self.sidebar.operation);
         self.operation.apply(&mut self.workspace.operation);
         group_list::settle(self);
+        image_view::settle(self);
         kind_view::settle(self);
         plugin_ui::settle(self);
         self.settle_status(&before, seq, started);

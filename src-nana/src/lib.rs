@@ -336,6 +336,15 @@ impl ApplicationState for MomoBakoApplication {
             }
             None => {}
         }
+        if let Some(window) = windows.get(&id) {
+            for message in shell::image_view::note_input(
+                &mut self.shell,
+                &window.document,
+                &input.event.payload,
+            ) {
+                context.dispatch(message);
+            }
+        }
         if let Some(message) = window_host::escape_message(
             &self.shell,
             &input.event.payload,

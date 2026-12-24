@@ -761,7 +761,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         // 下载单曲到其他资源库、有两个候选：弹出选择，列出两个资源库。
         "source-download-target" => &["选择目标资源库", "下载到 第二资源库", "下载到 第三资源库"],
         // 在线单曲的播放源还在准备：预览框是准备卡，写文件名和「准备音频」。
-        "online-preview-preparing" => &["文件预览", "晴天.mp3", "准备音频"],
+        "online-preview-preparing" => &["预览操作", "晴天.mp3", "准备音频"],
         // 在线单曲的播放源准备失败：预览框写失败标题、插件交回的原话和「重试」。
         "online-preview-failed" => &["无法预览该音频", "网易云登录已失效，请重新登录", "重试"],
         // 播放集里的在线单曲准备失败：播放条第二行写原话，「播放」可点。
@@ -795,7 +795,7 @@ fn page_labels(page: &ShellPage) -> &'static [&'static str] {
         ShellPage::EmptyRepository => &["还没有可用资源库"],
         ShellPage::Error => &["加载失败"],
         ShellPage::FileList => &["根目录"],
-        ShellPage::SelectedFile => &["文件预览"],
+        ShellPage::SelectedFile => &["预览操作"],
         ShellPage::Playlists => &["选择一个播放集"],
         ShellPage::PluginSettings => &["文件系统与插件"],
         ShellPage::TaskRunning => &["扫描默认资源库"],

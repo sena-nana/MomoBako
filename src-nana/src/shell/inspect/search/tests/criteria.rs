@@ -2,6 +2,28 @@
 
 use super::*;
 
+/// 点预览里的颜色块只按这种颜色找：原来的查询和条件都不带上。
+#[test]
+fn a_swatch_searches_by_that_color_only() {
+    let mut state = InspectState::default();
+    state.reduce(Some("repo"), InspectMessage::SetQuery("peach".into()));
+    state.reduce(
+        Some("repo"),
+        InspectMessage::ToggleFilter {
+            key: FilterList::Shapes,
+            value: "square".into(),
+        },
+    );
+    state.reduce(Some("repo"), InspectMessage::SearchColor("#B14248".into()));
+    let request = last_search(&mut state);
+    assert!(request.query.is_empty());
+    assert_eq!(
+        request.metadata_filters,
+        [("color".to_string(), "#B14248".to_string())]
+    );
+    assert!(state.search_ui.reveal_panel, "切到搜索结果");
+}
+
 #[test]
 fn search_criteria_follow_the_filter_rules() {
     let mut state = InspectState::default();

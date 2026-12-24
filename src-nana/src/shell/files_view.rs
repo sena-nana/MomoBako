@@ -40,7 +40,7 @@ pub(crate) use grid::reset_row_click_state;
 mod arrange;
 mod board_lines;
 mod cards;
-pub(super) use cards::PreviewLook;
+pub(super) use cards::{PreviewLook, thumbnail_box};
 pub(super) use style::PreviewPainter;
 mod columns;
 mod segments;
@@ -108,6 +108,8 @@ pub(super) fn entry_menu_card_key(model: &ShellViewModel) -> Option<String> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ColumnLook {
     previewing: bool,
+    /// 预览的是图片：没有在播放的内容时不放播放条。
+    image: bool,
     stacked: bool,
     dragging: bool,
 }
@@ -116,6 +118,7 @@ impl ColumnLook {
     fn of(model: &ShellViewModel) -> Self {
         Self {
             previewing: previewing(model),
+            image: super::image_view::showing_image(model),
             stacked: model.viewport_width <= STACKED_VIEWPORT_PX,
             dragging: model.input.dragging_files,
         }
@@ -194,7 +197,7 @@ pub(super) fn file_column(
             preview,
             metadata,
             when(
-                move || look.with(|look| look.previewing),
+                move || look.with(|look| look.previewing && (!look.image || signals.player.get())),
                 move || player_bar(bar, hot),
             )
             .key("inspect-preview-bar")

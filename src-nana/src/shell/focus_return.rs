@@ -61,7 +61,8 @@ impl Surface {
             OverlayKey::PluginDelete
             | OverlayKey::PluginActions
             | OverlayKey::CommandPalette
-            | OverlayKey::ContinueMenu => Home::Primary,
+            | OverlayKey::ContinueMenu
+            | OverlayKey::ImageFull => Home::Primary,
             OverlayKey::FolderDelete
             | OverlayKey::SmartDelete
             | OverlayKey::RepositoryDelete

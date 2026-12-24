@@ -1,0 +1,324 @@
+//! 看图：预览页里图片的缩放和拖动、同一列表里前后素材的切换，以及全屏。
+//!
+//! 换了素材、进出全屏都回到「适合窗口」。全屏是一层浮层（`OverlayKey::ImageFull`），同时让系统窗口全屏；
+//! 切到不是图片的素材时退出全屏，交给它自己的预览页。
+//! - `image_view/zoom.rs`：缩放和平移的算术；
+//! - `image_view/neighbors.rs`：前后素材是哪些、当前是第几项；
+//! - `image_view/input.rs`：滚轮、双击、小地图和方向键；
+//! - `image_view/full.rs`：全屏的画法。预览页里的画法在 `inspect_view/image_stage.rs`。
+
+use super::files::{FileContext, FilesMessage};
+use super::inspect::PreviewKind;
+use super::inspect::support::classify;
+use super::{ShellMessage, ShellViewModel, files_view};
+
+mod full;
+mod input;
+mod neighbors;
+mod zoom;
+
+pub(crate) use full::image_full;
+pub(crate) use input::{MAP, STAGE, SURFACE, arrow_step, note_input};
+pub(crate) use neighbors::{CELL_GAP_STEP, CELL_WIDTH};
+pub(super) use neighbors::{Neighbor, StripView};
+pub(crate) use zoom::{Area, Extent};
+use zoom::{Frame, Zoom};
+
+/// 预览页里适合窗口时，图片四周留多少。全屏时顶到边。
+const PAGE_INSET: f32 = 16.0;
+/// 全屏时鼠标停这么久，浮条隐去。
+const IDLE_MS: u64 = 2_000;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ImageViewMessage {
+    /// 舞台排版后的宽高。
+    StageSized {
+        full: bool,
+        width: f32,
+        height: f32,
+    },
+    /// 放前后素材的那一排有多宽。
+    StripSized(f32),
+    Enlarge,
+    Shrink,
+    Fit,
+    Actual,
+    /// 滚轮：`x`、`y` 相对舞台。
+    Wheel {
+        delta: f32,
+        pixels: bool,
+        x: f32,
+        y: f32,
+    },
+    /// 双击：`x`、`y` 相对舞台。
+    Toggle {
+        x: f32,
+        y: f32,
+    },
+    Pan {
+        dx: f32,
+        dy: f32,
+    },
+    /// 点小地图：图片上按比例的位置。
+    Center {
+        x: f32,
+        y: f32,
+    },
+    /// 打开前面或后面第几个素材。
+    Step(i32),
+    EnterFull,
+    LeaveFull,
+    /// 全屏里动了指针，浮条露出来。
+    Wake,
+}
+
+pub(crate) fn image_message(message: ImageViewMessage) -> ShellMessage {
+    ShellMessage::ImageView(message)
+}
+
+/// 看图的状态。舞台有两个：预览页里的和全屏的。
+#[derive(Clone, Debug, Default)]
+pub struct ImageViewState {
+    full: bool,
+    zoom: Zoom,
+    page_stage: Extent,
+    full_stage: Extent,
+    strip_width: f32,
+    /// 缩放是替哪个素材记的。
+    path: Option<String>,
+    /// 全屏里指针停了多久。
+    idle_ms: u64,
+    /// 已经在列表有这么多行时续读过下一页；没读成时不反复读。
+    paged_at: Option<usize>,
+}
+
+impl ImageViewState {
+    pub(crate) fn is_full(&self) -> bool {
+        self.full
+    }
+
+    /// 全屏里浮条露着。
+    pub(crate) fn controls_shown(&self) -> bool {
+        self.idle_ms < IDLE_MS
+    }
+
+    /// 时钟走 `step_ms`，返回浮条是不是刚隐去。
+    pub(crate) fn tick(&mut self, step_ms: u64) -> bool {
+        if !self.full {
+            return false;
+        }
+        let shown = self.controls_shown();
+        self.idle_ms = self.idle_ms.saturating_add(step_ms);
+        shown && !self.controls_shown()
+    }
+
+    /// 浮条还有多少毫秒隐去；已经隐去或者不在全屏时没有。
+    pub(crate) fn due_in(&self) -> Option<u64> {
+        (self.full && self.controls_shown()).then(|| IDLE_MS - self.idle_ms)
+    }
+
+    /// 指针动了，重新等。返回浮条是不是藏着、要露出来。
+    fn wake(&mut self) -> bool {
+        let hidden = !self.controls_shown();
+        if !hidden {
+            self.idle_ms = 0;
+        }
+        hidden
+    }
+
+    fn stage(&self, full: bool) -> Extent {
+        if full {
+            self.full_stage
+        } else {
+            self.page_stage
+        }
+    }
+}
+
+/// 舞台和缩放条要画的。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct StageLook {
+    /// 图片画在舞台的哪一块；舞台还没排版时没有，先铺满舞台按比例放。
+    pub area: Option<Area>,
+    pub stage: Extent,
+    pub draggable: bool,
+    pub map: Option<(Extent, Area)>,
+    /// 百分比；还不知道时没有。
+    pub percent: Option<u32>,
+    pub fits: bool,
+    pub actual: bool,
+    pub can_enlarge: bool,
+    pub can_shrink: bool,
+}
+
+impl StageLook {
+    /// `full` 是哪一个舞台。
+    pub(crate) fn of(model: &ShellViewModel, full: bool) -> Self {
+        let state = &model.image_view;
+        let mut look = Self {
+            stage: state.stage(full),
+            fits: state.zoom.fits(),
+            actual: state.zoom.actual(),
+            ..Self::default()
+        };
+        if state.full != full || !showing_image(model) {
+            return look;
+        }
+        let Some(frame) = frame(model) else {
+            return look;
+        };
+        let zoom = state.zoom;
+        look.area = Some(zoom.area(&frame));
+        look.draggable = zoom.overflows(&frame);
+        look.map = zoom.map(&frame);
+        look.percent = Some((zoom.scale(&frame) * 100.0).round() as u32);
+        look.can_enlarge = zoom.can_enlarge(&frame);
+        look.can_shrink = zoom.can_shrink(&frame);
+        look
+    }
+}
+
+/// 正在预览的是图片：看文件的扩展名，换素材读详情的那一会儿也认得出。
+pub(crate) fn showing_image(model: &ShellViewModel) -> bool {
+    files_view::previewing(model)
+        && model
+            .inspect
+            .open_path()
+            .and_then(|path| path.rsplit_once('.'))
+            .is_some_and(|(_, extension)| classify(extension) == PreviewKind::Image)
+}
+
+/// 解出来的图片宽高；还没解出来时没有。
+pub(crate) fn natural(model: &ShellViewModel) -> Option<(u32, u32)> {
+    if !showing_image(model) {
+        return None;
+    }
+    let pixels = model.inspect.preview_pixels.as_ref()?;
+    Some((pixels.width, pixels.height))
+}
+
+/// 图片和现在这个舞台。
+fn frame(model: &ShellViewModel) -> Option<Frame> {
+    let (width, height) = natural(model)?;
+    let full = model.image_view.full;
+    let inset = if full { 0.0 } else { PAGE_INSET };
+    Frame::new(
+        [width as f32, height as f32],
+        model.image_view.stage(full),
+        inset,
+    )
+}
+
+/// 归约一条看图消息。
+pub(super) fn reduce(model: &mut ShellViewModel, message: ImageViewMessage) {
+    match message {
+        ImageViewMessage::StageSized {
+            full,
+            width,
+            height,
+        } => {
+            // 藏起来的舞台量出来是 0，不是新尺寸。
+            if width > 0.0 && height > 0.0 {
+                let state = &mut model.image_view;
+                let stage = if full {
+                    &mut state.full_stage
+                } else {
+                    &mut state.page_stage
+                };
+                *stage = [width, height];
+            }
+        }
+        ImageViewMessage::StripSized(width) => {
+            if width > 0.0 {
+                model.image_view.strip_width = width;
+            }
+        }
+        ImageViewMessage::Step(step) => open_neighbor(model, step),
+        ImageViewMessage::EnterFull => enter_full(model),
+        ImageViewMessage::LeaveFull => leave_full(model),
+        ImageViewMessage::Wake => model.image_view.idle_ms = 0,
+        ImageViewMessage::Fit => model.image_view.zoom = Zoom::default(),
+        zooming => {
+            let Some(frame) = frame(model) else {
+                return;
+            };
+            let zoom = &mut model.image_view.zoom;
+            match zooming {
+                ImageViewMessage::Enlarge => zoom.step(&frame, true),
+                ImageViewMessage::Shrink => zoom.step(&frame, false),
+                ImageViewMessage::Actual => zoom.show_actual(&frame, None),
+                ImageViewMessage::Wheel {
+                    delta,
+                    pixels,
+                    x,
+                    y,
+                } => zoom.wheel(&frame, delta, pixels, [x, y]),
+                ImageViewMessage::Toggle { x, y } => zoom.toggle(&frame, [x, y]),
+                ImageViewMessage::Pan { dx, dy } => zoom.pan(&frame, dx, dy),
+                ImageViewMessage::Center { x, y } => zoom.center_on(&frame, [x, y]),
+                _ => unreachable!("别的消息前面已经处理"),
+            }
+        }
+    }
+}
+
+/// 打开前后的素材，和双击那一行一样。
+fn open_neighbor(model: &mut ShellViewModel, step: i32) {
+    let Some(path) = neighbors::adjacent(model, step) else {
+        return;
+    };
+    let next = super::files::reduce(model, FilesMessage::OpenRow(path));
+    debug_assert!(next.is_none(), "打开文件没有后续消息");
+}
+
+fn enter_full(model: &mut ShellViewModel) {
+    if model.image_view.full || natural(model).is_none() {
+        eprintln!("Nana 没有可以全屏看的图片");
+        return;
+    }
+    let state = &mut model.image_view;
+    state.full = true;
+    state.zoom = Zoom::default();
+    state.idle_ms = 0;
+    model.input.queue_fullscreen(true);
+}
+
+/// 退出全屏，回到预览页。
+pub(super) fn leave_full(model: &mut ShellViewModel) {
+    let state = &mut model.image_view;
+    if !state.full {
+        return;
+    }
+    state.full = false;
+    state.zoom = Zoom::default();
+    model.input.queue_fullscreen(false);
+}
+
+/// 归约收尾：换了素材回到适合窗口；离开预览、切到不是图片的素材或者读不出图片时退出全屏；
+/// 快看到列表末尾时续读下一页。
+pub(super) fn settle(model: &mut ShellViewModel) {
+    let previewing = files_view::previewing(model);
+    let path = previewing
+        .then(|| model.inspect.open_path().map(str::to_string))
+        .flatten();
+    if model.image_view.path != path {
+        model.image_view.zoom = Zoom::default();
+        model.image_view.path = path;
+    }
+    let failed = matches!(model.inspect.body, super::inspect::PreviewBody::Failed(_));
+    if model.image_view.full && (failed || !showing_image(model)) {
+        leave_full(model);
+    }
+    if !previewing {
+        model.image_view.paged_at = None;
+    } else if let Some(rows) = neighbors::wants_more(model) {
+        if model.image_view.paged_at != Some(rows) {
+            model.image_view.paged_at = Some(rows);
+            let context = FileContext::from_model(model);
+            model.files.load_more(&context);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

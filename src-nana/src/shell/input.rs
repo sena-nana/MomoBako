@@ -153,6 +153,8 @@ pub enum PendingHostCommand {
     },
     OpenImportFolderDialog,
     OpenImportArchiveDialog,
+    /// 主窗口进入或退出全屏。
+    Fullscreen(bool),
 }
 
 /// 工作区拖放、外部打开和关闭确认消息。
@@ -609,6 +611,10 @@ impl InputState {
                     id,
                     request: support::import_folder_request(),
                 }),
+                PendingHostCommand::Fullscreen(on) => Some(WindowCommand::SetFullscreen {
+                    id,
+                    fullscreen: on.then(Default::default),
+                }),
                 PendingHostCommand::OpenImportArchiveDialog => {
                     Some(WindowCommand::OpenFileDialog {
                         id,
@@ -617,6 +623,11 @@ impl InputState {
                 }
             })
             .collect()
+    }
+
+    /// 主窗口进入或退出全屏。
+    pub(crate) fn queue_fullscreen(&mut self, on: bool) {
+        self.host_commands.push(PendingHostCommand::Fullscreen(on));
     }
 
     fn finish_internal(&mut self) {

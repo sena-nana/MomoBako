@@ -1,15 +1,14 @@
-//! 预览页头部的测试：说明行停在已保存条目上，标题使用条目名与扩展名。
+//! 预览页头部的测试：标题使用条目名与扩展名，后面写所在的文件夹。
 
 use std::collections::BTreeMap;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::backend::services::repository::{
-    AssetDetail, AssetSummary, FileBrowserEntry, MetadataEntry, PlaylistDetail, PlaylistItem,
-    PlaylistSummary,
+    FileBrowserEntry, PlaylistDetail, PlaylistItem, PlaylistSummary,
 };
 use crate::shell::player::QueueItem;
-use crate::shell::{FileRow, InspectMessage, ShellMessage, ShellViewModel};
+use crate::shell::{FileRow, ShellViewModel};
 
 use super::head_view;
 
@@ -43,113 +42,6 @@ fn entry(path: &str, metadata: BTreeMap<String, Value>) -> FileBrowserEntry {
     }
 }
 
-fn detail(path: &str, comment: &str, link: &str) -> AssetDetail {
-    AssetDetail {
-        asset_kind: None,
-        summary: AssetSummary {
-            added_to_library_at: None,
-            asset_id: "asset".into(),
-            repo_id: "repo".into(),
-            path: path.into(),
-            filename: "a.mp3".into(),
-            extension: "mp3".into(),
-            size_bytes: 12,
-            size_label: "12 B".into(),
-            status: "ready".into(),
-            modified_at: String::new(),
-            last_accessed_at: None,
-            version: 1,
-            tags: Vec::new(),
-            thumbnail_path: None,
-            hardlink_group_id: None,
-            hardlink_state: None,
-            is_virtual: false,
-            provider_id: None,
-            provider_item_id: None,
-            source_payload: None,
-            local_absolute_path: None,
-        },
-        metadata: vec![
-            MetadataEntry {
-                key: "comment".into(),
-                value_type: "string".into(),
-                value: json!(comment),
-                version: 1,
-                updated_at: String::new(),
-            },
-            MetadataEntry {
-                key: "link".into(),
-                value_type: "string".into(),
-                value: json!(link),
-                version: 1,
-                updated_at: String::new(),
-            },
-        ],
-        revisions: Vec::new(),
-        can_undo: false,
-        can_redo: false,
-        progress: None,
-    }
-}
-
-/// 页头注释和链接跟着列表里已经保存的条目走。编辑器草稿变了不提前出现；
-/// 保存写回这一行以后才换。列表里没有这条时用已保存的素材详情，仍不读草稿。
-/// 注释字段是空的时候用 note。
-#[test]
-fn preview_header_lead_stays_on_the_saved_entry_while_the_draft_changes() {
-    let path = "voice/a.mp3";
-    let mut metadata = BTreeMap::new();
-    metadata.insert("note".into(), json!("列表备注"));
-    metadata.insert("link".into(), json!(" https://saved.example "));
-    let mut model = ShellViewModel::default();
-    model.files.rows = vec![FileRow::from_entry(&entry(path, metadata))];
-    model
-        .inspect
-        .note_selected_detail(&detail(path, "详情注释", "https://detail.example"), false);
-    model.reduce(ShellMessage::Inspect(InspectMessage::SetComment(
-        "草稿注释".into(),
-    )));
-    model.reduce(ShellMessage::Inspect(InspectMessage::SetLink(
-        "https://draft.example".into(),
-    )));
-
-    let head = head_view(&model);
-    assert_eq!(
-        head.comment, "列表备注",
-        "空 comment 用列表里的 note，不读草稿或详情"
-    );
-    assert_eq!(
-        head.link, "https://saved.example",
-        "链接用列表里已保存的，去掉首尾空白"
-    );
-    assert_eq!(model.inspect.draft_comment(), "草稿注释");
-
-    model.files.rows[0]
-        .metadata
-        .insert("comment".into(), json!("已写入"));
-    model.files.rows[0]
-        .metadata
-        .insert("link".into(), json!("https://written.example"));
-    let written = head_view(&model);
-    assert_eq!(
-        written.comment, "已写入",
-        "保存写回这一行以后，页头换成已保存的注释"
-    );
-    assert_eq!(written.link, "https://written.example");
-
-    model.files.rows.clear();
-    model.reduce(ShellMessage::Inspect(InspectMessage::SetComment(
-        "还是草稿".into(),
-    )));
-    let fallback = head_view(&model);
-    assert_eq!(
-        fallback.comment, "详情注释",
-        "列表里没有这条时用已保存的详情，不读草稿"
-    );
-    assert_eq!(fallback.link, "https://detail.example");
-    assert_eq!(model.inspect.draft_comment(), "还是草稿");
-}
-
 /// 页头标题按条目的扩展名去掉后缀，不按路径最后一段猜扩展名。
 ///
 /// 当前列表优先：扩展名对不上时保留原名，目录保留带点的名字。列表里没有时用正在播放的播放集；
@@ -161,7 +53,7 @@ fn preview_header_title_uses_the_entry_name_and_extension() {
     model.files.rows = vec![named_row("dir/notes.md", "notes.md", "file", Some("txt"))];
     let listed = head_view(&model);
     assert_eq!(listed.name, "notes.md", "扩展名不是 md，标题保留原名");
-    assert_eq!(listed.path, "dir/notes.md", "路径和名称不同时仍写出路径");
+    assert_eq!(listed.folder, "dir");
 
     model.files.rows = vec![named_row(
         "albums/photos.v2",
@@ -172,7 +64,7 @@ fn preview_header_title_uses_the_entry_name_and_extension() {
     model.inspect.target_path = Some("albums/photos.v2".into());
     let directory = head_view(&model);
     assert_eq!(directory.name, "photos.v2", "目录不去掉扩展名");
-    assert_eq!(directory.path, "albums/photos.v2");
+    assert_eq!(directory.folder, "albums");
 
     model.inspect.target_path = Some("dir/notes.md".into());
     model.files.rows = vec![named_row("dir/notes.md", "列表.md", "file", Some("txt"))];
@@ -188,7 +80,7 @@ fn preview_header_title_uses_the_entry_name_and_extension() {
         page.name, "夜曲",
         "没在播放时用打开着的播放集页，扩展名对得上才去掉"
     );
-    assert_eq!(page.path, "album/track.mp3");
+    assert_eq!(page.folder, "album");
 
     model.player.queue = vec![queue_item("album/track.mp3", "track.mp3", "mp3", true)];
     assert_eq!(

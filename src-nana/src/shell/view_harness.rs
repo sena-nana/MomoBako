@@ -27,6 +27,8 @@ pub(crate) struct ShellHarness {
     viewport: LayoutViewport,
     /// 按 Escape 之前已经排着的消息：不算这次按键发的，留给下一次 [`Self::take_messages`]。
     held: Vec<ShellMessage>,
+    /// 看图从指针和滚轮里认出来的消息，排在控件发的后面。
+    routed: Vec<ShellMessage>,
 }
 
 impl ShellHarness {
@@ -53,6 +55,7 @@ impl ShellHarness {
             shaper: NanaTextShaper::default(),
             viewport: LayoutViewport::new(width, height),
             held: Vec::new(),
+            routed: Vec::new(),
         };
         harness.flush();
         harness
@@ -412,6 +415,14 @@ impl ShellHarness {
             .expect("指针");
         crate::window_host::note_modifiers(&mut self.model, &payload);
         super::note_routed_input(&mut self.model, &self.window.document, &payload);
+        self.route_image_view(&payload);
+    }
+
+    /// 照生产 `input_event` 派发看图认出来的消息，留在队列里。
+    fn route_image_view(&mut self, payload: &nana_ui::InputPayload) {
+        let messages =
+            super::image_view::note_input(&mut self.model, &self.window.document, payload);
+        self.routed.extend(messages);
     }
 
     /// 在 `(x, y)` 按下再松开副键（右键），返回这次点击发出的消息，不归约。之前排着的消息留给调用方。
@@ -450,12 +461,11 @@ impl ShellHarness {
             unit: nana_ui::WheelUnit::Pixels,
             modifiers: nana_ui::InputModifiers::default(),
         };
+        let payload = nana_ui::InputPayload::Wheel(wheel);
         self.input
-            .route(
-                self.window.document.context_mut(),
-                nana_ui::InputPayload::Wheel(wheel),
-            )
+            .route(self.window.document.context_mut(), payload.clone())
             .expect("滚轮");
+        self.route_image_view(&payload);
     }
 
     /// 在 `from` 按下主键，分几步挪到 `to` 再松开，返回这次拖动发出的消息，不归约。之前排着的消息
@@ -571,7 +581,7 @@ impl ShellHarness {
         messages
     }
 
-    /// 文档里排着的程序消息。
+    /// 文档里排着的程序消息，和刚认出来的看图消息。
     fn queued(&mut self) -> Vec<ShellMessage> {
         self.window
             .document
@@ -579,6 +589,7 @@ impl ShellHarness {
             .take_program_messages()
             .into_iter()
             .map(|message| *message.downcast::<ShellMessage>().expect("壳层消息"))
+            .chain(std::mem::take(&mut self.routed))
             .collect()
     }
 

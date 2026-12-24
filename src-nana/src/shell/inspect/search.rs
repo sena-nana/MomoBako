@@ -385,6 +385,12 @@ impl InspectState {
             }
             InspectMessage::ApplyAdvanced => self.apply_advanced(active_repo),
             InspectMessage::ClearFilters => self.clear_filters(active_repo),
+            InspectMessage::SearchColor(color) => {
+                self.search_ui.draft = SearchDraft::default();
+                self.filters = SearchFilters::default();
+                self.query.clear();
+                self.toggle_search_filter(active_repo, FilterList::Colors, &color);
+            }
             InspectMessage::ApplyShortcut {
                 metadata,
                 sort_field,

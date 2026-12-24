@@ -431,7 +431,7 @@ fn assert_preview_owns_the_page(nodes: &[nana_ui_devtools::agent::AccessibilityD
     assert!(
         nodes
             .iter()
-            .any(|node| node.label.as_deref() == Some("文件预览")),
+            .any(|node| node.label.as_deref() == Some("预览操作")),
         "窄屏缺少文件预览"
     );
     assert!(

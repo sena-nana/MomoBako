@@ -16,13 +16,16 @@ mod frame;
 pub(crate) use frame::preview_open_target;
 mod audio_stage;
 mod body;
+pub(in crate::shell) mod image_stage;
 mod page;
 mod preview_box;
 mod preview_paint;
 
 pub(crate) use audio_stage::{LyricFollow, follow_active_lyric};
 pub(crate) use body::wants_preview_texture;
+pub(in crate::shell) use body::{PreviewSnapshot, picture};
 pub(crate) use frame::{PreviewSignals, seed_detail_card_editor, seed_preview_facts};
+pub(in crate::shell) use frame::{STACK_BREAKPOINT, list_fact_row, preview_name};
 
 /// 文件预览页：预览框架铺满文件列，播放条由框架贴在页底。`bar` 是播放条。
 pub(super) fn preview_page(

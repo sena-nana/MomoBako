@@ -441,6 +441,43 @@ pub(in super::super) fn has_active_metadata_filters(filters: &[SearchMetadataFil
         .any(|filter| !filter.key.trim().is_empty() && !filter.value.trim().is_empty())
 }
 
+/// 两种颜色的 RGB 直线距离在这个范围里算同一种颜色。
+const CLOSE_COLOR: i32 = 48;
+
+/// `#RRGGBB` 的三个分量，不分大小写。
+fn hex_rgb(text: &str) -> Option<[i32; 3]> {
+    let hex = text.trim().strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = i32::from_str_radix(hex, 16).ok()?;
+    Some([value >> 16, (value >> 8) & 0xff, value & 0xff])
+}
+
+/// 按颜色找：素材记下的主色和色板里有一种和要找的接近。
+fn has_close_color(metadata: &BTreeMap<String, serde_json::Value>, wanted: &[[i32; 3]]) -> bool {
+    if wanted.is_empty() {
+        return false;
+    }
+    let close = |text: &str| {
+        hex_rgb(text).is_some_and(|color| {
+            wanted.iter().any(|wanted| {
+                let distance: i32 = (0..3).map(|at| (color[at] - wanted[at]).pow(2)).sum();
+                distance <= CLOSE_COLOR.pow(2)
+            })
+        })
+    };
+    ["color", "palette", "thumbnailPalette"]
+        .iter()
+        .filter_map(|key| metadata.get(*key))
+        .any(|value| match value {
+            serde_json::Value::Array(items) => {
+                items.iter().filter_map(|item| item.as_str()).any(close)
+            }
+            value => value.as_str().is_some_and(close),
+        })
+}
+
 pub(in super::super) fn metadata_filters_match_with_mode(
     metadata: &BTreeMap<String, serde_json::Value>,
     filters: &[SearchMetadataFilter],
@@ -448,7 +485,17 @@ pub(in super::super) fn metadata_filters_match_with_mode(
 ) -> bool {
     let grouped_filters = metadata_filter_groups(filters);
 
-    let matcher = |(key, expected_values): (String, Vec<String>)| {
+    let matcher = |(key, mut expected_values): (String, Vec<String>)| {
+        if key == "color" {
+            let colors = expected_values
+                .iter()
+                .filter_map(|value| hex_rgb(value))
+                .collect::<Vec<_>>();
+            if has_close_color(metadata, &colors) {
+                return true;
+            }
+            expected_values.retain(|value| hex_rgb(value).is_none());
+        }
         let Some(actual_value) = metadata.get(&key) else {
             return false;
         };
@@ -584,4 +631,46 @@ pub(in super::super) fn sort_search_hits(results: &mut [SearchHit], sort: Option
             ordering
         }
     });
+}
+
+#[cfg(test)]
+mod color_tests {
+    use super::*;
+
+    fn matches(metadata: serde_json::Value, wanted: &[&str]) -> bool {
+        let metadata = serde_json::from_value(metadata).expect("元数据");
+        let filters = wanted
+            .iter()
+            .map(|value| SearchMetadataFilter {
+                key: "color".into(),
+                value: (*value).into(),
+            })
+            .collect::<Vec<_>>();
+        metadata_filters_match_with_mode(&metadata, &filters, None)
+    }
+
+    /// 写成 `#RRGGBB` 的颜色按接近程度找，主色和两种色板都算；写成字的仍按文字找。
+    #[test]
+    fn a_hex_color_finds_close_colors() {
+        let palette = serde_json::json!({ "thumbnailPalette": ["#101010", "#B3434A"] });
+        assert!(matches(palette.clone(), &["#b04048"]));
+        assert!(!matches(palette.clone(), &["#40b048"]));
+        assert!(!matches(palette.clone(), &["红色"]));
+        assert!(
+            matches(palette, &["红色", "#b3434a"]),
+            "同一个键里有一个对上就算"
+        );
+        assert!(matches(
+            serde_json::json!({ "palette": ["#ffffff"] }),
+            &["#fafafa"]
+        ));
+        assert!(matches(
+            serde_json::json!({ "color": "#336699" }),
+            &["#336699"]
+        ));
+        assert!(matches(
+            serde_json::json!({ "color": "红色" }),
+            &["#336699", "红色"]
+        ));
+    }
 }

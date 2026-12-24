@@ -83,6 +83,9 @@ pub(super) struct CardBox {
     pub look: Option<CardLook>,
 }
 
+/// 小缩略图盒里的类型图标。
+const THUMBNAIL_ICON: f32 = 20.0;
+
 impl CardBox {
     /// 按位比较用的五个数，行的身份里用它。
     pub(super) fn bits(&self) -> [u32; 5] {
@@ -841,6 +844,17 @@ fn title(label: String, list: bool) -> Text {
 
 /// 缩略图盒：已有纹理用 cover 铺满；只有像素时自绘 cover；都没有时按类型画白色图标。
 ///
+/// 别处用的缩略图盒，尺寸固定。
+pub(in crate::shell) fn thumbnail_box(
+    look: impl Fn() -> PreviewLook + Clone + Send + 'static,
+    width: f32,
+    height: f32,
+    radius: RadiusTier,
+    key: &str,
+) -> AnyView {
+    preview_box(look, Some(width), height, THUMBNAIL_ICON, radius, key)
+}
+
 /// 盒子的自绘和纹理节点都绑在 `look` 上：缩略图到达时只换这两样，盒子不重建。没有纹理时纹理节点
 /// 藏着、不占布局。`width` 为空时撑满所在列宽（详情卡片用）。
 pub(super) fn preview_box<F>(

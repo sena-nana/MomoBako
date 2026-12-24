@@ -813,12 +813,12 @@ fn opening_a_preview_keeps_the_resident_column() {
         "打开预览换掉了文件列"
     );
     assert_eq!(harness.route_branch(), branch, "打开预览重挂了主区分支");
-    assert!(harness.find("文件预览").is_some(), "预览页没有露出来");
+    assert!(harness.find("预览操作").is_some(), "预览页没有露出来");
     harness.assert_same_as_fresh_mount();
     harness.apply(ShellMessage::OpenDirectory(String::new()));
     settle(&mut harness);
     assert_eq!(harness.keyed("file-column"), Some(column));
-    assert!(harness.find("文件预览").is_none(), "返回后预览页应藏起来");
+    assert!(harness.find("预览操作").is_none(), "返回后预览页应藏起来");
     harness.assert_same_as_fresh_mount();
 }
 

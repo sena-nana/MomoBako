@@ -235,9 +235,12 @@ pub(crate) fn label_tag_in(
         .into_any()
 }
 
-/// 预览右侧事实卡的四行：类型、大小、硬链接（空时不占位）和修改时间。
+/// 预览右侧的文件信息：尺寸和硬链接没有时不占行。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct FactsView {
+    /// 图片写「图片信息」。
+    pub(super) image: bool,
+    pub(super) dimensions: String,
     pub(super) extension: String,
     pub(super) size: String,
     pub(super) hardlink: String,
@@ -245,7 +248,26 @@ pub(super) struct FactsView {
 }
 
 impl FactsView {
-    /// 从文件事实取四行的文字。
+    /// 正在预览的这一条。尺寸优先用列表里记下的，没有时用解出来的图片宽高。
+    pub(super) fn project(model: &ShellViewModel) -> Self {
+        let recorded = model.inspect.open_path().and_then(|path| {
+            let row = super::inspect_view::list_fact_row(model, path)?;
+            let side = |key: &str| row.metadata.get(key)?.as_u64().filter(|side| *side > 0);
+            Some((side("width")?, side("height")?))
+        });
+        let natural = super::image_view::natural(model)
+            .map(|(width, height)| (u64::from(width), u64::from(height)));
+        Self {
+            image: super::image_view::showing_image(model),
+            dimensions: recorded
+                .or(natural)
+                .map(|(width, height)| format!("{width} × {height}"))
+                .unwrap_or_default(),
+            ..Self::of(&model.inspect.facts)
+        }
+    }
+
+    /// 从文件事实取文字。
     pub(super) fn of(facts: &FileFacts) -> Self {
         Self {
             extension: if facts.extension.trim().is_empty() {
@@ -260,94 +282,91 @@ impl FactsView {
             },
             hardlink: hardlink_label(facts.hardlink_state.as_deref()).to_string(),
             modified: super::files::local_time::format_or(&facts.modified_at, "未记录"),
+            ..Self::default()
         }
     }
 }
 
-/// 预览右侧的类型、大小、硬链接和修改时间。标签在上，数值在下，数值按字段绑定。
-/// 统计没有「文件」标题，页数在翻页控件里，尺寸只留在标签组后面。
+/// 预览右侧的文件信息：一行一条，标签在左，值在右，按字段绑定。
 pub(super) fn fact_column(facts: Signal<FactsView>) -> AnyView {
-    let read = move |pick: fn(&FactsView) -> String| move || facts.with(|view| pick(view));
+    let title = move || {
+        facts.with(|view| {
+            if view.image {
+                "图片信息"
+            } else {
+                "文件信息"
+            }
+            .to_string()
+        })
+    };
     widget(
-        files_style::column(SpacingStep::Xl)
+        files_style::column(SpacingStep::Md)
             .width(LengthSpec::Fill)
             .min_width(LengthSpec::Px(0.0)),
     )
     .children((
-        stacked_value(
-            "类型",
-            read(|view| view.extension.clone()),
-            "inspect-stat-type",
-            false,
-            || true,
-        ),
-        stacked_value(
-            "大小",
-            read(|view| view.size.clone()),
-            "inspect-stat-size",
-            true,
-            || true,
-        ),
-        stacked_value(
-            "硬链接",
-            read(|view| view.hardlink.clone()),
-            "inspect-stat-hardlink",
-            true,
-            move || facts.with(|view| !view.hardlink.is_empty()),
-        ),
-        stacked_value(
-            "修改时间",
-            read(|view| view.modified.clone()),
-            "inspect-stat-modified",
-            true,
-            || true,
-        ),
+        widget(files_style::section_title(&untrack(title)))
+            .prop::<String, fields::text::value>(title),
+        fact_row(facts, "尺寸", "inspect-stat-dimensions", |view| {
+            &view.dimensions
+        }),
+        fact_row(facts, "大小", "inspect-stat-size", |view| &view.size),
+        fact_row(facts, "格式", "inspect-stat-type", |view| &view.extension),
+        fact_row(facts, "硬链接", "inspect-stat-hardlink", |view| {
+            &view.hardlink
+        }),
+        fact_row(facts, "修改", "inspect-stat-modified", |view| {
+            &view.modified
+        }),
     ))
     .key("inspect-file-facts")
     .into_any()
 }
 
-/// 一行统计：标签在上（11px 粗体弱色、字距 0.4），数值在下（14px 正文色，长值随处折行），
-/// 两者间距 `Sm`。`divided` 时行顶一条 border-soft 发丝线，线下留 `Xl`；`shown` 为假时不占位。
-fn stacked_value(
+/// 标签占的宽，和插件画的信息那几行对齐。
+const FACT_LABEL: f32 = 72.0;
+
+/// 一行文件信息。值为空时不占位，长值随处折行。
+fn fact_row(
+    facts: Signal<FactsView>,
     label: &str,
-    value: impl Fn() -> String + Send + Clone + 'static,
     key: &str,
-    divided: bool,
-    shown: impl Fn() -> bool + Send + 'static,
+    pick: fn(&FactsView) -> &String,
 ) -> AnyView {
-    let key = key.to_string();
-    let mut column = files_style::column(SpacingStep::Sm)
-        .width(LengthSpec::Fill)
-        .min_width(LengthSpec::Px(0.0));
-    if divided {
-        column = files_style::top_rule(column, SpacingStep::Xl);
+    let value = move || facts.with(|view| pick(view).clone());
+    let mut name = files_style::small_muted(label).nowrap(true);
+    {
+        let layout = std::sync::Arc::make_mut(&mut name.style.layout);
+        layout.width = Some(LengthSpec::Px(FACT_LABEL));
+        layout.flex_shrink = Some(0.0);
     }
-    // 标签和眉题同一套：11px 粗体弱色、字距 0.4、1.55 倍行高。
-    let name = files_style::row_label(label);
-    let mut text = Text::new(untrack(&value))
-        .color(SemanticColorRole::Text)
-        .role(nana_ui_core::TypeRole::Section);
+    let mut text = files_style::text(
+        untrack(value),
+        13.0,
+        TextWeight::Regular,
+        SemanticColorRole::Text,
+        13.0 * files_style::LINE_BODY,
+    );
     {
         let layout = std::sync::Arc::make_mut(&mut text.style.layout);
-        crate::theme_map::tiers::line_ratio(
-            layout,
-            nana_ui_core::TypeRole::Section,
-            files_style::LINE_BODY,
-        );
         layout.min_width = Some(LengthSpec::Px(0.0));
         layout.text_ext.overflow_wrap = Some(nana_ui_core::OverflowWrapSpec::Anywhere);
     }
-    widget(column)
-        .visible(shown)
-        .key(key.clone())
-        .children((
-            widget(name).key(format!("{key}-label")),
-            widget(text)
-                .prop::<String, fields::text::value>(value)
-                .key(format!("{key}-value")),
-        ))
-        .into_any()
+    widget(
+        files_style::row(SpacingStep::Md)
+            .align(AlignSpec::Center)
+            .width(LengthSpec::Fill)
+            .min_width(LengthSpec::Px(0.0)),
+    )
+    .visible(move || !value().is_empty())
+    .key(key.to_string())
+    .children((
+        widget(name).key(format!("{key}-label")),
+        widget(text)
+            .prop::<String, fields::text::value>(value)
+            .key(format!("{key}-value")),
+    ))
+    .into_any()
 }
 
 /// 1024 以下写 B，其余换成 KB、MB、GB、TB，10 以上取整、以下留一位小数。无效数字记日志并写「未记录」。

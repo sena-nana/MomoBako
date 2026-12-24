@@ -254,6 +254,22 @@ impl ContentRef<'_> {
     }
 }
 
+/// 现在画的是图片时，舞台画它的办法；别的内容没有。
+pub(in crate::shell) fn picture(
+    content: &Arc<PreviewContent>,
+) -> Option<super::super::image_stage::Picture> {
+    if !matches!(content.body, Body::ImageTexture | Body::ImagePixels(_)) {
+        return None;
+    }
+    let content = content.clone();
+    Some(Arc::new(move |key| match &content.body {
+        Body::ImagePixels(pixels) => pixel_image(pixels, false, key),
+        _ => widget(GpuTextureView::new("file-preview").contain())
+            .key(key)
+            .into_any(),
+    }))
+}
+
 /// 预览框里的内容。
 pub(in super::super) fn content_view(content: &PreviewContent) -> AnyView {
     let scope = &content.scope;

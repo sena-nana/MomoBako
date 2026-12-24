@@ -252,6 +252,8 @@ pub enum EscapeLayer {
     /// 文件页的浮层：导出对话框 → 硬链接确认 → 文件对话框，文件操作进行中不关。右键菜单开着时
     /// Escape 由框架交给菜单，不在这里。
     Files(super::super::files::FilesLayer),
+    /// 全屏看图，回到预览页。
+    ImageFull,
 }
 
 /// 现在按 Escape 会关掉哪一层；没有能关的为 `None`。全局 Escape 据此决定要不要发消息。
@@ -273,8 +275,12 @@ pub fn escape_layer(model: &super::super::ShellViewModel) -> Option<EscapeLayer>
         EscapeLayer::DownloadTarget
     } else if sidebar.popover != super::PopoverMode::Closed && sidebar.submitting {
         EscapeLayer::RepositoryPopover
+    } else if let Some(layer) = model.files.escape_layer() {
+        EscapeLayer::Files(layer)
+    } else if model.image_view.is_full() {
+        EscapeLayer::ImageFull
     } else {
-        EscapeLayer::Files(model.files.escape_layer()?)
+        return None;
     };
     Some(layer)
 }
@@ -299,6 +305,7 @@ pub fn dismiss_top(model: &mut super::super::ShellViewModel) -> bool {
         EscapeLayer::DownloadTarget => super::super::admin::source_target::cancel(model),
         EscapeLayer::RepositoryPopover => {}
         EscapeLayer::Files(_) => return model.files.dismiss_overlay(),
+        EscapeLayer::ImageFull => super::super::image_view::leave_full(model),
     }
     true
 }
