@@ -77,7 +77,7 @@ pub struct MetadataBatchRequest {
     pub add_tags: Vec<String>,
     #[serde(default)]
     pub remove_tags: Vec<String>,
-    /// 逐个素材写的字段，和 `assetIds` 那一批互不相干。只收候选能写的字段。
+    /// 逐个素材写的字段，和 `assetIds` 那一批互不相干。只收候选能写的字段，和改过的候选列表 `providerCandidates`。
     #[serde(default)]
     pub patches: Vec<MetadataAssetPatch>,
     #[serde(default)]

@@ -1,11 +1,16 @@
 //! 详情卡上「联网查信息」这一块显示什么：还没查、正在查、查到了，或者没查成。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde_json::Value;
 
 use super::super::ShellViewModel;
+use super::super::completion::{
+    self,
+    grouping::{self, GroupAsk, Grouping},
+};
 use super::super::field_labels::{field_label, field_text, present_value};
+use super::super::files::NotePlace;
 use super::{CANDIDATES_KEY, Settled, targets, wording};
 use crate::backend::services::mutsuki_runner::PROTOCOL_METADATA_LOOKUP;
 use crate::backend::services::repository::{
@@ -16,10 +21,21 @@ use crate::backend::services::repository::{
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::shell) struct LookupView {
     pub run: Option<RunView>,
+    /// 上一次采纳的结果，写在最上面。
+    pub note: NoteView,
     /// 每个能查的源一条，查到的结果排在自己那一条下面。
     pub entries: Vec<EntryView>,
     /// 不能采纳：没读完、虚拟条目、正在保存或有没处理的冲突。
     pub locked: bool,
+    /// 分组字段只写当前文件的结果：源的插件编号和序号。单独放，勾选时不重建整块。
+    pub alone: BTreeSet<(String, usize)>,
+}
+
+/// 采纳写进整组的结果，或者没采纳成的原因。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::shell) struct NoteView {
+    pub text: String,
+    pub can_undo: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,6 +66,21 @@ pub(in crate::shell) struct EntryView {
 pub(in crate::shell) struct ResultView {
     pub title: String,
     pub rows: Vec<CandidateRow>,
+    /// 采纳会动到分组字段时，排在最后一个分组字段下面。
+    pub group: Option<GroupBox>,
+    /// 还在读同组有哪些文件，先不能全部采纳。
+    pub waiting: bool,
+}
+
+/// 分组字段下面的一块：问要不要写进整组，或者说明没读到同组的文件。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::shell) struct GroupBox {
+    /// 排在哪个字段下面。
+    pub below: String,
+    pub title: String,
+    pub note: String,
+    /// 有没有「写进整组」的勾选框。
+    pub asks: bool,
 }
 
 /// 一个能采纳的字段。
@@ -60,6 +91,8 @@ pub(in crate::shell) struct CandidateRow {
     pub value: String,
     /// 采纳会换掉的现有值，空着时是空串。
     pub current: String,
+    /// 分组字段还在等同组的文件，先不能采纳。
+    pub waiting: bool,
 }
 
 /// 一个候选里和素材现在不一样、能写的字段。
@@ -68,9 +101,9 @@ pub(super) struct SourceCandidate {
     pub fields: BTreeMap<String, Value>,
 }
 
-/// 正在看的文件不能写元数据。
+/// 正在看的文件不能写元数据：没读完、虚拟条目、正在保存或批量编辑，或者有没处理的冲突。
 pub(super) fn locked(model: &ShellViewModel) -> bool {
-    !model.inspect.can_edit() || !model.inspect.conflict.is_empty()
+    !model.inspect.can_edit() || !model.inspect.conflict.is_empty() || model.files.batch_busy()
 }
 
 /// 这个来源还有新东西可给的候选，照存着的先后（匹配度高的在前）。
@@ -93,7 +126,7 @@ pub(super) fn source_candidates(
                 .filter(|(key, value)| {
                     writable.contains(key.as_str())
                         && present_value(value)
-                        && metadata.get(*key) != Some(*value)
+                        && !grouping::same(key, metadata.get(*key), value)
                 })
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect::<BTreeMap<_, _>>();
@@ -126,10 +159,16 @@ impl LookupView {
         }
         let single = model.files.selected.len() <= 1;
         let metadata = single
-            .then(|| super::super::inspect_metadata_view::current_card_metadata(model))
+            .then(|| completion::metadata(model))
             .unwrap_or_default();
         Self {
             run: None,
+            note: if single {
+                note(model)
+            } else {
+                NoteView::default()
+            },
+            alone: alone(model),
             entries: providers
                 .iter()
                 .map(|(targets, provider)| match targets.as_slice() {
@@ -140,6 +179,35 @@ impl LookupView {
             locked: locked(model),
         }
     }
+}
+
+/// 上一次采纳的结果；刚才没采纳成时写原因，之前写进整组的仍然能撤销。
+fn note(model: &ShellViewModel) -> NoteView {
+    let Some(asset_id) = model.inspect.current_asset_id() else {
+        return NoteView::default();
+    };
+    let refused = model.lookup.refused.as_ref();
+    // 原因都是还有改动没存好；存好了就收起。没读到同组的写在结果里。
+    let refused = refused.filter(|(refused, _)| refused == asset_id && model.inspect.dirty());
+    let written = model.files.note_place() == NotePlace::Lookup;
+    let text = match refused {
+        Some((_, error)) => error,
+        None if written => model.files.read_note(asset_id),
+        None => "",
+    };
+    NoteView {
+        text: text.to_string(),
+        can_undo: written && model.files.can_undo_fields(asset_id),
+    }
+}
+
+/// 正在看的素材的哪些结果只写当前文件。
+fn alone(model: &ShellViewModel) -> BTreeSet<(String, usize)> {
+    let current = model.inspect.current_asset_id();
+    let keys = model.lookup.alone.iter();
+    keys.filter(|(asset_id, _, _)| Some(asset_id.as_str()) == current)
+        .map(|(_, plugin_id, index)| (plugin_id.clone(), *index))
+        .collect()
 }
 
 /// 进度：句子和比例由后端边查边报，还没报到时先写在查谁。
@@ -213,11 +281,22 @@ fn single_entry(
     }
     let order = field_order(model, provider);
     entry.expanded = model.lookup.expanded.as_deref() == Some(asset_id);
+    let grouping = Grouping::new(model, metadata);
     entry.results = candidates
         .into_iter()
         .enumerate()
         .map(|(index, candidate)| {
             let matched = wording::matched(candidate.confidence);
+            let moving = grouping.moving(&candidate.fields);
+            let ask = grouping.ask(&moving);
+            let waiting = ask == GroupAsk::Waiting;
+            let moves = |key: &str| moving.contains(&key);
+            let mut rows = rows(model, metadata, &candidate.fields, &order);
+            for row in &mut rows {
+                row.waiting = waiting && moves(&row.key);
+            }
+            let below = rows.iter().rfind(|row| moves(&row.key));
+            let group = below.and_then(|row| group_box(&grouping, ask, &moving, &row.key));
             ResultView {
                 title: match (index, matched.is_empty()) {
                     (0, true) => provider.label.clone(),
@@ -225,11 +304,32 @@ fn single_entry(
                     (_, true) => format!("结果 {}", index + 1),
                     (_, false) => matched,
                 },
-                rows: rows(model, metadata, candidate.fields, &order),
+                rows,
+                group,
+                waiting,
             }
         })
         .collect();
     entry
+}
+
+/// 最后一个分组字段下面写什么。
+fn group_box(grouping: &Grouping, ask: GroupAsk, moving: &[&str], below: &str) -> Option<GroupBox> {
+    let (title, note, asks) = match ask {
+        GroupAsk::Free | GroupAsk::Waiting => return None,
+        GroupAsk::Offer { title, note } => (title, note, true),
+        GroupAsk::Unread => (
+            format!("没读到同一{}的文件", grouping.label),
+            format!("{}先不写。再点一次采纳会重读。", grouping::labels(moving)),
+            false,
+        ),
+    };
+    Some(GroupBox {
+        below: below.to_string(),
+        title,
+        note,
+        asks,
+    })
 }
 
 /// 没查成的句子和按钮；查到了而且有候选时没有。
@@ -335,7 +435,7 @@ fn field_order(model: &ShellViewModel, provider: &LookupProvider) -> Vec<String>
 fn rows(
     model: &ShellViewModel,
     metadata: &BTreeMap<String, Value>,
-    fields: BTreeMap<String, Value>,
+    fields: &BTreeMap<String, Value>,
     order: &[String],
 ) -> Vec<CandidateRow> {
     let path = model.inspect.target_path.as_deref().unwrap_or_default();
@@ -355,6 +455,7 @@ fn rows(
                 label: field_label(key).to_string(),
                 value: field_text(key, value),
                 current,
+                waiting: false,
             }
         })
         .collect::<Vec<_>>();

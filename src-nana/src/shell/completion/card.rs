@@ -1,8 +1,7 @@
 //! 候选卡片：一条候选要补什么、能换什么，勾了哪些，要不要写进整组。
 //!
 //! 素材上空着的字段直接补；已经有值的逐项勾选才替换，默认不勾。
-//! 同组的文件靠分组字段（`contributes.libraryKind.group.by`）聚在一起，只改一个文件的分组字段，它就离开这一组，
-//! 所以这次写的字段里有分组字段时，默认把分组字段写给整组，其余字段只写当前文件。
+//! 这次写的字段里有分组字段时，默认把分组字段写给整组（见 `completion/grouping.rs`）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,11 +9,11 @@ use serde_json::Value;
 
 use super::candidate::{self, Candidate};
 use super::cover;
+use super::grouping::{GroupAsk, Grouping, WritePlan, in_order, same};
 use super::sources::Source;
 use crate::backend::services::repository::{PluginManifest, candidate_field_vacant};
 use crate::shell::ShellViewModel;
 use crate::shell::field_labels::{field_label, field_text};
-use crate::shell::group_list::{self, GroupRead};
 
 /// 用户在一张卡片上的选择。候选变了就作废，免得勾选落到别的候选上。
 #[derive(Clone, Debug, PartialEq)]
@@ -110,15 +109,6 @@ pub(super) struct GroupOffer {
     pub whole: bool,
 }
 
-/// 点了「写入」要写什么。
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum WritePlan {
-    /// 只写当前文件。
-    Single(BTreeMap<String, Value>),
-    /// 当前文件写全部，同组其他文件只写分组字段。键是素材编号。
-    Group(BTreeMap<String, BTreeMap<String, Value>>),
-}
-
 /// 一条候选对着现在的元数据分好的字段。
 struct Split {
     fills: BTreeMap<String, Value>,
@@ -165,20 +155,12 @@ fn split(
     split
 }
 
-/// 值一样，或者写出来是同一行字（`12` 和 `"12"`），就没有什么可替换的。写不出字的对象按值比。
-fn same(key: &str, old: Option<&Value>, new: &Value) -> bool {
-    old.is_some_and(|old| {
-        let text = field_text(key, new);
-        old == new || (!text.is_empty() && field_text(key, old) == text)
-    })
-}
-
 /// 当前文件的卡片要用的东西，读一次给所有卡片用。
 pub(super) struct Cards<'a> {
     model: &'a ShellViewModel,
     metadata: &'a BTreeMap<String, Value>,
     filename: String,
-    group_by: Vec<String>,
+    grouping: Grouping<'a>,
 }
 
 impl<'a> Cards<'a> {
@@ -188,7 +170,7 @@ impl<'a> Cards<'a> {
             model,
             metadata,
             filename: path.rsplit('/').next().unwrap_or(path).to_string(),
-            group_by: group_by(model, metadata),
+            grouping: Grouping::new(model, metadata),
         }
     }
 
@@ -265,7 +247,7 @@ impl<'a> Cards<'a> {
 
     fn pick(&self, split: &Split, choice: &Choice) -> CardPick {
         let chosen = self.chosen(split, choice);
-        let moving = self.moving(&chosen);
+        let moving = self.grouping.moving(&chosen);
         let mut pick = CardPick {
             count: chosen.len(),
             replace: self.ticked(split, choice).cloned().collect(),
@@ -279,59 +261,20 @@ impl<'a> Cards<'a> {
         let Some(below) = below else {
             return pick;
         };
-        match group_list::members_of_current(self.model) {
-            GroupRead::Waiting => pick.waiting = true,
-            GroupRead::Failed => pick.unread = true,
-            GroupRead::Members {
-                group,
-                others,
-                companions,
-                online,
-            } if !others.is_empty() => {
-                let names = moving
-                    .iter()
-                    .map(|key| field_label(key))
-                    .collect::<Vec<_>>();
-                let unit = match &group.unit {
-                    Some(unit) if !companions => unit.as_str(),
-                    _ => "个文件",
-                };
-                let this = match &group.unit {
-                    Some(unit) => format!("这一{unit}"),
-                    None => "这个文件".to_string(),
-                };
-                let left = match online {
-                    0 => String::new(),
-                    online => format!(
-                        "另有 {online} 个在线条目改不了，会留在原来的{}。",
-                        group.label
-                    ),
-                };
+        match self.grouping.ask(&moving) {
+            GroupAsk::Free => {}
+            GroupAsk::Waiting => pick.waiting = true,
+            GroupAsk::Unread => pick.unread = true,
+            GroupAsk::Offer { title, note } => {
                 pick.group = Some(GroupOffer {
                     below: below.to_string(),
-                    title: format!("{}写进整个{}", names.join("、"), group.label),
-                    note: format!(
-                        "共 {} {unit}。只改{this}，它会离开现在的{}。{left}",
-                        others.len() + 1,
-                        group.label
-                    ),
+                    title,
+                    note,
                     whole: !choice.alone,
                 });
             }
-            GroupRead::Members { .. } | GroupRead::Alone => {}
         }
         pick
-    }
-
-    /// 要写的字段里会让文件离开现在这一组的分组字段。
-    fn moving<'k>(&self, chosen: &'k BTreeMap<String, Value>) -> Vec<&'k str> {
-        in_order(chosen)
-            .filter(|(key, value)| {
-                self.group_by.contains(key)
-                    && group_text(Some(value)) != group_text(self.metadata.get(*key))
-            })
-            .map(|(key, _)| key.as_str())
-            .collect()
     }
 
     /// 勾了替换、而且旧值还是勾的时候那个。
@@ -356,11 +299,12 @@ impl<'a> Cards<'a> {
 
     /// 有没有候选会动到分组字段，动了就要知道同组有哪些文件。
     pub fn touches_group(&self) -> bool {
-        !self.group_by.is_empty()
-            && self.listed().iter().any(|candidate| {
-                let split = self.split(candidate);
-                !self.moving(&split.fills).is_empty() || !self.moving(&split.swaps).is_empty()
-            })
+        self.listed().iter().any(|candidate| {
+            let split = self.split(candidate);
+            [&split.fills, &split.swaps]
+                .iter()
+                .any(|fields| !self.grouping.moving(fields).is_empty())
+        })
     }
 
     /// 点「写入」要写什么。候选不在了、没有可写的，或者还在等同组成员时返回原因。
@@ -368,36 +312,12 @@ impl<'a> Cards<'a> {
         let candidate = self.candidate(index)?;
         let split = self.split(&candidate);
         let choice = choice(choices, index, &candidate);
-        let pick = self.pick(&split, &choice);
-        if pick.waiting {
-            return Err("正在读取同组的文件，读完再写入".into());
-        }
-        if pick.unread {
-            return Err("没读到同组的文件，已经重读，稍后再写入".into());
-        }
         let mut chosen = self.chosen(&split, &choice);
         if chosen.is_empty() {
             return Err("没有要写入的字段".into());
         }
-        let shared: BTreeMap<String, Value> = self
-            .moving(&chosen)
-            .into_iter()
-            .map(|key| (key.to_string(), chosen[key].clone()))
-            .collect();
         chosen.extend(split.cover);
-        let (Some(true), GroupRead::Members { others, .. }, Some(current)) = (
-            pick.group.map(|group| group.whole),
-            group_list::members_of_current(self.model),
-            self.model.inspect.current_asset_id(),
-        ) else {
-            return Ok(WritePlan::Single(chosen));
-        };
-        let mut patches: BTreeMap<_, _> = others
-            .into_iter()
-            .map(|asset_id| (asset_id, shared.clone()))
-            .collect();
-        patches.insert(current.to_string(), chosen);
-        Ok(WritePlan::Group(patches))
+        self.grouping.plan(chosen, !choice.alone)
     }
 
     /// 在现在的选择上改一处。
@@ -433,48 +353,4 @@ impl<'a> Cards<'a> {
 pub(super) enum Change {
     Replace(String, bool),
     Whole(bool),
-}
-
-/// 按卡片上的先后：标题在前，其余按字段名。
-fn in_order(fields: &BTreeMap<String, Value>) -> impl Iterator<Item = (&String, &Value)> {
-    let heading = |key: &str| matches!(key, "title" | "workTitle");
-    let first = fields.iter().filter(move |(key, _)| heading(key));
-    first.chain(fields.iter().filter(move |(key, _)| !heading(key)))
-}
-
-/// 当前素材这种类型的分组字段。第一个字段没有值就不成组，和后端一样。
-fn group_by(model: &ShellViewModel, metadata: &BTreeMap<String, Value>) -> Vec<String> {
-    let by = declared_group_by(model);
-    let grouped = by
-        .first()
-        .is_some_and(|key| group_text(metadata.get(key)).is_some());
-    if grouped { by } else { Vec::new() }
-}
-
-/// 类型插件声明的分组字段，不看素材上有没有值。
-pub(super) fn declared_group_by(model: &ShellViewModel) -> Vec<String> {
-    let Some(kind) = super::current_kind(model) else {
-        return Vec::new();
-    };
-    let enabled = model.admin.plugins.iter().filter(|plugin| plugin.enabled);
-    let by = enabled
-        .filter_map(|plugin| plugin.contributes.get("libraryKind"))
-        .find(|declared| declared.get("id").and_then(Value::as_str) == Some(&kind))
-        .and_then(|declared| declared.pointer("/group/by"))
-        .and_then(Value::as_array);
-    by.into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect()
-}
-
-/// 归组时比的文字：去掉首尾空白，不分大小写；别的类型和空文字都算没有。
-fn group_text(value: Option<&Value>) -> Option<String> {
-    let text = match value? {
-        Value::String(text) => text.trim().to_lowercase(),
-        Value::Number(number) => number.to_string(),
-        _ => return None,
-    };
-    (!text.is_empty()).then_some(text)
 }

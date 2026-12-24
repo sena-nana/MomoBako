@@ -57,8 +57,8 @@ use browse::{BrowsePending, ImportFollowup};
 use export::ExportDraft;
 use operation::FilesOperation;
 
-pub(super) use batch::write_fields;
 pub use batch::{BatchChange, BatchMessage, BatchOutcome};
+pub(super) use batch::{NotePlace, write_fields};
 pub use display::{DisplayMode, ThumbnailScale, display_mode_path};
 pub use ensure::EnsuredThumbnail;
 pub(in crate::shell) use grouping::{Folded, fold};

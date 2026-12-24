@@ -92,6 +92,11 @@ impl GroupListState {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn members(&self) -> Option<&AssetGroupMembers> {
+        self.members.as_ref()
+    }
+
     fn clear(&mut self) {
         self.members = None;
         self.repo_id.clear();

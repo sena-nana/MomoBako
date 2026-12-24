@@ -1,6 +1,6 @@
 //! 详情卡上的「联网查信息」：入口和说明、带取消的进度、查到的候选，以及没查成时的原因和重试。
 //!
-//! 显示什么由 `shell/lookup/view_model.rs` 投影；进度的文字和比例按字段绑定，其余内容变了整块重建。
+//! 显示什么由 `shell/lookup/view_model.rs` 投影；进度、采纳的结果和「写进整组」的勾选按字段绑定，其余内容变了整块重建。
 
 use nana_ui::icons_tabler::{CHEVRON_DOWN, CHEVRON_UP, SEARCH};
 use nana_ui::runtime::view::{
@@ -11,8 +11,9 @@ use nana_ui::runtime::{
 };
 use nana_ui_core::{Icon, SpacingStep, TextWeight};
 
+use super::super::completion::{choice_box, tick};
 use super::super::lookup::{
-    CandidateRow, EntryView, LookupMessage, LookupView, ResultView, RunView,
+    CandidateRow, EntryView, GroupBox, LookupMessage, LookupView, ResultView, RunView,
 };
 use super::super::{ShellMessage, ShellViewModel};
 use super::style::{self, ButtonLook};
@@ -87,7 +88,7 @@ pub(super) fn lookup_panel(signals: LookupSignals) -> AnyView {
             })
         }),
         |item: &(EntryView, bool)| item.clone(),
-        |(entry, locked)| entry_block(&entry, locked),
+        move |(entry, locked)| entry_block(&entry, locked, view),
     )
     .visible(move || !running());
     let run = dynamic(running, move |shown: &bool| {
@@ -100,9 +101,36 @@ pub(super) fn lookup_panel(signals: LookupSignals) -> AnyView {
     .visible(running);
     widget(full(SpacingStep::Xl))
         .visible(move || view.with(|view| view.run.is_some() || !view.entries.is_empty()))
-        .children((run, entries))
+        .children((run, adopted(view), entries))
         .key("file-lookup")
         .into_any()
+}
+
+/// 上一次采纳写进整组的结果和「撤销这次修改」，或者没采纳成的原因。
+fn adopted(view: Signal<LookupView>) -> AnyView {
+    let text = move || view.with(|view| view.note.text.clone());
+    widget(
+        style::row(SpacingStep::Md)
+            .align(AlignSpec::Center)
+            .justify(JustifySpec::SpaceBetween)
+            .width(LengthSpec::Fill)
+            .min_width(LengthSpec::Px(0.0)),
+    )
+    .visible(move || view.with(|view| !view.note.text.is_empty()))
+    .children((
+        widget(line(""))
+            .prop::<String, fields::text::value>(text)
+            .key("file-lookup-note"),
+        widget(style::styled_button("撤销这次修改", None, FILL))
+            .visible(move || view.with(|view| view.note.can_undo))
+            .prop::<bool, fields::button::disabled>(move || view.with(|view| view.locked))
+            .key("file-lookup-undo")
+            .on_cx(|_, _: &Activate, cx| {
+                cx.dispatch_program_all(send(LookupMessage::UndoAdopt));
+            }),
+    ))
+    .key("file-lookup-adopted")
+    .into_any()
 }
 
 /// 正在查：第几个和「取消」，进度条，为什么慢。
@@ -156,7 +184,7 @@ fn run_block(view: Signal<LookupView>) -> AnyView {
 }
 
 /// 一个源：没查成的原因、入口按钮和说明；有结果时先列结果，重查放在最下面。
-fn entry_block(entry: &EntryView, locked: bool) -> AnyView {
+fn entry_block(entry: &EntryView, locked: bool, view: Signal<LookupView>) -> AnyView {
     let mut rows = Vec::new();
     if !entry.message.is_empty() {
         rows.push(
@@ -177,13 +205,13 @@ fn entry_block(entry: &EntryView, locked: bool) -> AnyView {
         );
     }
     if let Some((first, others)) = entry.results.split_first() {
-        rows.push(result_block(entry, 0, first, locked));
+        rows.push(result_block(entry, 0, first, locked, view));
         if entry.expanded {
             rows.extend(
                 others
                     .iter()
                     .enumerate()
-                    .map(|(index, result)| result_block(entry, index + 1, result, locked)),
+                    .map(|(index, result)| result_block(entry, index + 1, result, locked, view)),
             );
         }
         rows.push(result_foot(entry, others.len()));
@@ -244,8 +272,14 @@ fn result_foot(entry: &EntryView, others: usize) -> AnyView {
     .into_any()
 }
 
-/// 一个结果：来源和匹配度、「全部采纳」，下面逐个字段。
-fn result_block(entry: &EntryView, index: usize, result: &ResultView, locked: bool) -> AnyView {
+/// 一个结果：来源和匹配度、「全部采纳」，下面逐个字段；会离组时最后一个分组字段下面问写不写进整组。
+fn result_block(
+    entry: &EntryView,
+    index: usize,
+    result: &ResultView,
+    locked: bool,
+    view: Signal<LookupView>,
+) -> AnyView {
     let head = widget(
         style::row(SpacingStep::Md)
             .align(AlignSpec::Center)
@@ -267,7 +301,7 @@ fn result_block(entry: &EntryView, index: usize, result: &ResultView, locked: bo
             None,
             "全部采纳",
             PRIMARY,
-            locked,
+            locked || result.waiting,
             format!("file-lookup-adopt-{index}"),
         ),
     ))
@@ -275,7 +309,14 @@ fn result_block(entry: &EntryView, index: usize, result: &ResultView, locked: bo
     let rows = result
         .rows
         .iter()
-        .map(|row| field_row(entry, index, row, locked))
+        .flat_map(|row| {
+            let group = result.group.as_ref().filter(|group| group.below == row.key);
+            [
+                Some(field_row(entry, index, row, locked)),
+                group.map(|group| group_block(entry, index, group, locked, view)),
+            ]
+        })
+        .flatten()
         .collect::<Vec<_>>();
     widget(full(SpacingStep::Lg))
         .children((
@@ -286,6 +327,41 @@ fn result_block(entry: &EntryView, index: usize, result: &ResultView, locked: bo
         ))
         .key(format!("file-lookup-result-{index}"))
         .into_any()
+}
+
+/// 「专辑、专辑艺术家写进整个专辑」，默认勾上；没读到同组的文件时只有说明。
+fn group_block(
+    entry: &EntryView,
+    index: usize,
+    group: &GroupBox,
+    locked: bool,
+    view: Signal<LookupView>,
+) -> AnyView {
+    let result = (entry.plugin_id.clone(), index);
+    let plugin_id = entry.plugin_id.clone();
+    let whole = group.asks.then(|| {
+        tick(
+            "写进整组".into(),
+            format!("file-lookup-whole-{index}"),
+            move || view.with(|view| !view.alone.contains(&result)),
+            move || locked,
+            move |on| {
+                send(LookupMessage::SetWhole {
+                    plugin_id: plugin_id.clone(),
+                    index,
+                    on,
+                })
+            },
+        )
+    });
+    let (title, note) = (group.title.clone(), group.note.clone());
+    choice_box(
+        format!("file-lookup-group-{index}"),
+        || true,
+        move || title.clone(),
+        move || note.clone(),
+        whole,
+    )
 }
 
 /// 一个字段：名字在上、值在下，会换掉现有值时再写一行现在是什么，右边「采纳」。
@@ -328,7 +404,7 @@ fn field_row(entry: &EntryView, index: usize, row: &CandidateRow, locked: bool) 
                 Some(row.key.clone()),
                 "采纳",
                 FILL,
-                locked,
+                locked || row.waiting,
                 format!("{key}-adopt"),
             ),
         ))

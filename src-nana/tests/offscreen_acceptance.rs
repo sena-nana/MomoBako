@@ -683,6 +683,14 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "lookup-waiting" => &["查得太频繁，30 秒后自动继续。"],
         "lookup-found" => &["MusicBrainz · 匹配 96%", "全部采纳", "另外 2 个结果"],
         "lookup-found-others" => &["匹配 81%", "收起另外的结果"],
+        "lookup-group" => &[
+            "专辑、专辑艺术家写进整个专辑",
+            "共 12 个文件。只改这个文件，它会离开现在的专辑。",
+        ],
+        "lookup-group-unread" => &[
+            "没读到同一专辑的文件",
+            "专辑、专辑艺术家先不写。再点一次采纳会重读。",
+        ],
         "lookup-not-found" => &["没有找到匹配的录音。改一下标题或艺术家再试。", "再查一次"],
         "lookup-network" => &["连不上 MusicBrainz。检查网络后重试。", "重试"],
         "lookup-batch-done" => &["在 MusicBrainz 查信息", "12 个项目"],

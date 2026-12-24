@@ -62,6 +62,16 @@ struct BatchUndo {
     fields: bool,
 }
 
+/// 单独给一个素材读候选或写进整组的结果写在详情的哪一块。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) enum NotePlace {
+    /// 「补全」。
+    #[default]
+    Completion,
+    /// 「联网查信息」。
+    Lookup,
+}
+
 /// 改成了名字的文件：资源库，各文件的旧路径和新路径。
 pub(super) type RenamedFiles = (String, Vec<(String, String)>);
 
@@ -78,8 +88,9 @@ pub struct BatchEdit {
     undo: Option<BatchUndo>,
     /// 上一次批量重命名改成了的（资源库，旧路径和新路径），和 `undo` 最多有一个。
     pub(super) renamed: Option<RenamedFiles>,
-    /// 只给这一个素材读候选，或者从它的候选写进整组时，是它的 id，结果写在它的「补全」里。
+    /// 只给这一个素材读候选，或者从它的候选写进整组时，是它的 id，结果写在 `place`。
     single: Option<String>,
+    place: NotePlace,
 }
 
 impl FilesState {
@@ -132,6 +143,23 @@ impl FilesState {
         }
     }
 
+    /// 上一次的结果写在哪一块。
+    pub(in crate::shell) fn note_place(&self) -> NotePlace {
+        self.batch.place
+    }
+
+    /// 这个素材又单独改了：它撤不回那一批以前，只撤别的会把整组拆开，所以收起那一批的说明和撤销。
+    pub(in crate::shell) fn retire_fields(&mut self, asset_id: &str) {
+        let batch = &mut self.batch;
+        let holds = batch.undo.as_ref().is_some_and(|undo| {
+            undo.fields && undo.changes.iter().any(|(changed, _)| changed == asset_id)
+        });
+        if holds && !batch.busy {
+            batch.undo = None;
+            batch.note.clear();
+        }
+    }
+
     /// 上一次从这个素材写进整组的改动还能撤销。
     pub(in crate::shell) fn can_undo_fields(&self, asset_id: &str) -> bool {
         self.batch.single.as_deref() == Some(asset_id)
@@ -171,6 +199,7 @@ impl FilesState {
         }
         self.batch.busy = true;
         self.batch.single = single;
+        self.batch.place = NotePlace::Completion;
         self.batch.note = match change {
             BatchChange::ReadCandidates => format!("正在读取 {} 个文件", asset_ids.len()),
             _ => format!("正在更新 {} 个文件", asset_ids.len()),
@@ -384,11 +413,12 @@ pub(in crate::shell) fn tag_counts(rows: &[&FileRow]) -> Vec<(String, usize)> {
 }
 
 /// 从 `asset_id`（正在看的素材）的候选写进整组：每个素材写自己的那几个字段。
-/// 结果和「撤销」写在它的「补全」里。现在不能写时返回原因。
+/// 结果和「撤销」写在它的 `place`。现在不能写时返回原因。
 pub(in crate::shell) fn write_fields(
     model: &mut ShellViewModel,
     asset_id: &str,
     patches: BTreeMap<String, BTreeMap<String, Value>>,
+    place: NotePlace,
 ) -> Result<(), String> {
     let ctx = FileContext::from_model(model);
     if model.files.batch.busy || ctx.repo_id.is_none() || patches.is_empty() {
@@ -401,6 +431,7 @@ pub(in crate::shell) fn write_fields(
     model
         .files
         .apply_batch(&ctx, BatchChange::Fields(patches), single);
+    model.files.batch.place = place;
     Ok(())
 }
 

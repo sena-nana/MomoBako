@@ -6,6 +6,7 @@
 //! 文件换了就不写，候选不会串到别的文件上。
 //! - `completion/candidate.rs`：一条候选怎么读、能写哪些字段；
 //! - `completion/card.rs`：一条候选补什么、换什么、要不要写进整组；
+//! - `completion/grouping.rs`：写分组字段会不会离组、怎么写进整组，「联网查信息」也用；
 //! - `completion/cover.rs`：把候选或文件自己的封面地址下载成缩略图；
 //! - `completion/view.rs`、`completion/card_view.rs`：界面，候选卡片单独一份。
 
@@ -14,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::admin::{AdminEffect, PluginCallOrigin};
-use super::files::{EnsuredThumbnail, FileContext, FileRow};
+use super::files::{EnsuredThumbnail, FileContext, FileRow, NotePlace};
 use super::inspect::support::display_value;
 use super::{ShellMessage, ShellViewModel};
 
@@ -22,14 +23,16 @@ mod candidate;
 mod card;
 mod card_view;
 mod cover;
+pub(super) mod grouping;
 mod sources;
 mod view;
 
 use candidate::Candidate;
-use card::{CandidateCard, CardPick, Cards, Change, Choices, WritePlan};
+use card::{CandidateCard, CardPick, Cards, Change, Choices};
 use cover::CoverButton;
 use sources::Source;
 
+pub(super) use card_view::{choice_box, tick};
 pub(super) use view::{CompletionSignals, completion_section};
 
 const CANDIDATES_KEY: &str = "providerCandidates";
@@ -148,6 +151,11 @@ impl CompletionView {
             .collect();
         let source = chosen(model, &sources);
         let asset = model.inspect.current_asset_id();
+        // 从「联网查信息」写的，结果写在那一块；预览页没有那一块，照旧写在这里。
+        let noted = asset.filter(|_| {
+            model.files.note_place() == NotePlace::Completion
+                || super::files_view::previewing(model)
+        });
         Self {
             shown: true,
             source: source
@@ -172,10 +180,10 @@ impl CompletionView {
                     state.lookups.contains(&key)
                 }),
             can_read,
-            read_note: asset
+            read_note: noted
                 .map(|asset| model.files.read_note(asset).to_string())
                 .unwrap_or_default(),
-            can_undo: asset.is_some_and(|asset| model.files.can_undo_fields(asset)),
+            can_undo: noted.is_some_and(|asset| model.files.can_undo_fields(asset)),
             locked: editable_asset(model).is_none(),
             import_open: form.import_open,
             import_draft: form.import_draft,
@@ -191,7 +199,7 @@ impl CompletionView {
 /// 正在看的文件有候选会动到分组字段：写之前要知道同组有哪些文件。
 pub(super) fn needs_group(model: &ShellViewModel) -> bool {
     // 每次归约都会问：先看类型会不会成组，多数文件到这里就停，不去合元数据。
-    model.inspect.current_asset_id().is_some() && !card::declared_group_by(model).is_empty() && {
+    model.inspect.current_asset_id().is_some() && grouping::groups(model) && {
         let metadata = metadata(model);
         !candidate::stored(&metadata).is_empty() && Cards::new(model, &metadata).touches_group()
     }
@@ -199,7 +207,7 @@ pub(super) fn needs_group(model: &ShellViewModel) -> bool {
 
 /// 候选读的元数据：列表或播放集条目上的，盖上已经读回的素材详情。不跟未保存的草稿。
 /// 列表上有这一条时，编号对不上的详情不用。
-fn metadata(model: &ShellViewModel) -> BTreeMap<String, Value> {
+pub(super) fn metadata(model: &ShellViewModel) -> BTreeMap<String, Value> {
     let mut metadata = super::inspect_metadata_view::current_card_metadata(model);
     let asset_id = listed_row(model)
         .and_then(|row| row.asset_id)
@@ -462,20 +470,7 @@ fn apply(model: &mut ShellViewModel, index: usize) {
     let metadata = metadata(model);
     let form = model.completion.form_for(model.inspect.open_path());
     let plan = Cards::new(model, &metadata).plan(&form.choices, index);
-    let outcome = plan.and_then(|plan| match plan {
-        WritePlan::Single(patch) => model.inspect.apply_metadata_patch(&asset_id, patch),
-        WritePlan::Group(patches) => super::files::write_fields(model, &asset_id, patches),
-    });
-    if let Err(error) = &outcome {
-        eprintln!("Nana 写入候选失败：{error}");
-        // 上一次没读成同组的文件：重读，读到了再让用户写。
-        if matches!(
-            super::group_list::members_of_current(model),
-            super::group_list::GroupRead::Failed
-        ) {
-            model.group_list.mark_stale();
-        }
-    }
+    let outcome = grouping::write(model, &asset_id, plan, NotePlace::Completion);
     let form = form_mut(model);
     if outcome.is_ok() {
         form.choices.remove(&index);
