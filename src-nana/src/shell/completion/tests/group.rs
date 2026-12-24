@@ -383,20 +383,77 @@ fn a_failed_group_read_blocks_the_write_and_reads_again() {
     assert!(view(&model).error.is_empty());
 }
 
-/// 写整组的时候改了注释：等新的版本号回来再存，不带旧版本号撞冲突。文件不在当前列表里也一样换上新版本。
+/// 写整组的时候编辑器停住，读回新的版本号才放开，之后的保存带新版本号。文件不在当前列表里也一样。
 #[test]
-fn an_edit_during_a_group_write_waits_for_the_new_version() {
+fn the_editor_waits_for_the_new_version() {
     let mut model = writing();
     model.files.rows.clear();
-    comment(&mut model, "刚写的");
-    model.reduce(ShellMessage::Inspect(InspectMessage::SaveMetadata));
-    assert!(sent(&mut model).is_none(), "这一批没写完以前不存");
+    assert!(!model.inspect.can_edit());
+    // 写着的时候查到的候选先放进草稿。
+    let patch = Meta::from([("year".into(), json!(2026))]);
+    let kept = model.inspect.apply_metadata_patch(&asset_id(FILE), patch);
+    assert!(kept.is_ok() && sent(&mut model).is_none());
     model.reduce(finish(false, &["ep-1", "ep-2", &asset_id(FILE)], &[]));
-    model.inspect.take_effects();
+    assert!(!model.inspect.can_edit(), "还没读回新的版本号");
     reloaded(&mut model, 9);
     let (version, metadata) = sent(&mut model).expect("接着保存");
     assert_eq!(version, 9);
-    assert_eq!(json!(metadata), json!({ "comment": "刚写的" }));
+    assert_eq!(json!(metadata), json!({ "year": 2026 }));
+}
+
+/// 没写完就切到同组的另一集：它也在这一批里，同样等新的版本号；读回以后能编辑，切回去也能。
+#[test]
+fn switching_inside_the_group_does_not_get_stuck() {
+    let other = "雾港列车 - 05.mkv";
+    let files = [(FILE, episode()), (other, episode())];
+    let mut model = scene(&files, FILE);
+    tick(&mut model, "title", true);
+    let ids = [asset_id(FILE), asset_id(other)];
+    answer(&mut model, &[&ids[1]]);
+    send(&mut model, CompletionMessage::Apply(0));
+    open(&mut model, &files, other);
+    assert!(!model.inspect.can_edit());
+    model.reduce(finish(false, &[&ids[0], &ids[1]], &[]));
+    let fresh = ShellMessage::RefreshAssetLoaded(Ok(detail(other, &episode(), 5)));
+    model.reduce(fresh);
+    assert!(model.inspect.can_edit());
+    model.inspect.take_effects();
+    comment(&mut model, "第五集");
+    model.reduce(ShellMessage::Inspect(InspectMessage::SaveMetadata));
+    assert_eq!(sent(&mut model).expect("能保存").0, 5);
+    model.reduce(ShellMessage::Inspect(InspectMessage::MetadataSaved(Ok((
+        "success".into(),
+        detail(other, &episode(), 6),
+    )))));
+    open(&mut model, &files, FILE);
+    assert!(model.inspect.can_edit());
+}
+
+/// 等重读的时候换了资源库，或者重读失败两次，都放开编辑器。
+#[test]
+fn the_editor_is_released_when_the_reload_never_comes() {
+    let own = asset_id(FILE);
+    let done = || finish(false, &["ep-1", &own], &[]);
+    let mut moved = writing();
+    moved.reduce(done());
+    moved.workspace.active_repo_id = Some("别的库".into());
+    reloaded(&mut moved, 2);
+    assert!(moved.inspect.can_edit());
+
+    let mut failed = writing();
+    failed.reduce(done());
+    failed.inspect.take_effects();
+    let error = || ShellMessage::RefreshAssetLoaded(Err("库正忙".into()));
+    failed.reduce(error());
+    let again = failed.inspect.take_effects();
+    assert!(
+        matches!(again.as_slice(), [InspectEffect::ReloadAsset { asset_id, .. }] if *asset_id == own),
+        "再读一次：{again:?}"
+    );
+    assert!(!failed.inspect.can_edit());
+    failed.reduce(error());
+    assert!(failed.inspect.can_edit());
+    assert!(failed.inspect.error.contains("没读回最新的信息"));
 }
 
 /// 还有没存好的改动时不撤销整组：先存会让这一集撤不回来，整组就拆开了。

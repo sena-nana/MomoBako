@@ -37,12 +37,12 @@ impl ShellViewModel {
             Ok(detail) => detail,
             Err(error) => {
                 eprintln!("Nana 刷新后重读素材详情失败：{error}");
-                if self.inspect.batch_write == Some(super::BatchWrite::Reloading) {
-                    self.inspect.end_batch_write(false);
-                }
+                let repo_id = self.workspace.active_repo_id.clone();
+                self.inspect.retry_batch_reload(repo_id.as_deref());
                 return;
             }
         };
+        self.inspect.settle_batch_write(&detail);
         if self.workspace.active_repo_id.as_deref() != Some(detail.summary.repo_id.as_str()) {
             eprintln!(
                 "Nana 忽略别的仓库的刷新素材详情：{}",
@@ -53,9 +53,6 @@ impl ShellViewModel {
         self.files.note_detail_metadata(&detail);
         if self.inspect.current_asset_id() == Some(detail.summary.asset_id.as_str()) {
             self.inspect.progress = detail.progress.clone();
-        }
-        if self.inspect.settle_batch_write(&detail) {
-            return;
         }
         self.inspect
             .note_refreshed_detail(&detail, selected_asset_id(&self.files));
@@ -100,7 +97,7 @@ impl InspectState {
 }
 
 /// 当前选中那一行的素材 id。目录、分类和智能文件夹结果都认。
-fn selected_asset_id(files: &super::super::files::FilesState) -> Option<&str> {
+pub(in crate::shell) fn selected_asset_id(files: &super::super::files::FilesState) -> Option<&str> {
     let path = files.primary.as_deref()?;
     files
         .rows

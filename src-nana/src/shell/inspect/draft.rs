@@ -68,58 +68,87 @@ impl InspectState {
             self.draft.custom.insert(key, value);
         }
         self.timers.clear_metadata();
-        if !self.saving {
+        if !self.saving && !self.held() {
             self.save_metadata();
         }
         Ok(())
     }
 
-    /// 正在看的素材要随一批一起写。这一批没写完以前当作正在保存：期间的编辑留在草稿里，等新的版本号回来再存，
-    /// 不带着旧版本号撞出冲突。还有没存好的改动时不开始，返回给用户看的原因。
-    pub(in super::super) fn begin_batch_write(&mut self) -> Result<(), String> {
-        let Some(asset_id) = self.asset_id.clone() else {
-            return Err("没有正在看的素材".into());
-        };
-        if self.saving || self.dirty() || !self.conflict.is_empty() {
+    /// 正在看的素材正随一批一起写。
+    pub(super) fn held(&self) -> bool {
+        let current = self.asset_id.as_ref();
+        self.batch_hold
+            .as_ref()
+            .zip(current)
+            .is_some_and(|(hold, asset_id)| hold.asset_ids.contains(asset_id))
+    }
+
+    /// 这些素材要一起写。写完并读回新的版本号以前，其中哪个打开着都不能编辑，不带着旧版本号撞出冲突；
+    /// 别的素材照常。正在看的这个还有没存好的改动时不开始，返回给用户看的原因。
+    pub(in super::super) fn begin_batch_write(
+        &mut self,
+        asset_ids: BTreeSet<String>,
+    ) -> Result<(), String> {
+        let current = self
+            .asset_id
+            .as_ref()
+            .is_some_and(|id| asset_ids.contains(id));
+        if current && (self.saving || self.dirty() || !self.conflict.is_empty()) {
             return Err("刚才的修改还没存好，存好再试一次".into());
         }
-        self.saving = true;
-        self.batch_write = Some(BatchWrite::Writing);
-        self.in_flight = Some(SaveInFlight {
-            asset_id,
-            sent: self.draft.clone(),
-            tags_written: false,
+        self.batch_hold = Some(BatchHold {
+            asset_ids,
+            reloading: false,
+            retried: false,
         });
         Ok(())
     }
 
-    /// 这一批写完了。`reloading` 是正在看的素材写成了、已经排了重读，要等详情回来才接着保存。
-    pub(in super::super) fn end_batch_write(&mut self, reloading: bool) {
-        if self.batch_write.is_none() {
+    /// 这一批写完了。`reloading` 是正在看的、写成了的素材，已经排了重读，只有它要等详情回来才放开。
+    pub(in super::super) fn end_batch_write(&mut self, reloading: Option<&str>) {
+        let Some(hold) = &mut self.batch_hold else {
+            return;
+        };
+        if let Some(asset_id) = reloading {
+            hold.asset_ids = BTreeSet::from([asset_id.to_string()]);
+            hold.reloading = true;
             return;
         }
-        if reloading {
-            self.batch_write = Some(BatchWrite::Reloading);
-            return;
-        }
-        self.batch_write = None;
-        self.saving = false;
-        self.in_flight = None;
+        self.batch_hold = None;
         self.save_pending();
     }
 
-    /// 等着的重读回来了：和保存成功一样换上服务器的值，留住期间的编辑。不是在等的那次返回假。
-    pub(super) fn settle_batch_write(&mut self, detail: &AssetDetail) -> bool {
-        let waited = self.batch_write == Some(BatchWrite::Reloading)
-            && self
-                .in_flight
-                .as_ref()
-                .is_some_and(|flight| flight.asset_id == detail.summary.asset_id);
-        if waited {
-            self.batch_write = None;
-            self.note_metadata_result("success", detail.clone());
+    /// 等着的重读回来了：放开编辑器。等的时候补进草稿的候选照新的版本号接着存。
+    pub(super) fn settle_batch_write(&mut self, detail: &AssetDetail) {
+        let asset_id = &detail.summary.asset_id;
+        let waited = |hold: &BatchHold| hold.reloading && hold.asset_ids.contains(asset_id);
+        if !self.batch_hold.as_ref().is_some_and(waited) {
+            return;
         }
-        waited
+        self.batch_hold = None;
+        if self.asset_id.as_ref() == Some(asset_id) && self.dirty() {
+            let server = MetadataDraft::from_detail(detail);
+            self.draft = self.draft.rebase(&self.baseline, &server);
+            self.baseline = server;
+            self.expected_version = detail.summary.version;
+            self.history.note(detail);
+            self.save_pending();
+        }
+    }
+
+    /// 重读没读成：再读一次；还不成就放开，说明原因，不拿旧版本号自动保存。
+    pub(super) fn retry_batch_reload(&mut self, repo_id: Option<&str>) {
+        let Some(hold) = self.batch_hold.as_mut().filter(|hold| hold.reloading) else {
+            return;
+        };
+        let asset_id = hold.asset_ids.first().cloned();
+        if let (false, Some(repo_id), Some(asset_id)) = (hold.retried, repo_id, asset_id) {
+            hold.retried = true;
+            self.queue_refresh_asset(repo_id.to_string(), asset_id);
+            return;
+        }
+        self.batch_hold = None;
+        self.error = "写好了，但没读回最新的信息，重新打开这个文件再修改".into();
     }
 
     pub(super) fn adopt_conflict(&mut self) {
@@ -195,9 +224,9 @@ impl InspectState {
     }
 
     /// 上一次保存回来以后，当前素材的草稿里还有没写出去的改动（保存期间补进来的补丁或编辑）时接着保存。
-    /// 冲突没处理时不发，免得带着旧版本号再撞一次。
+    /// 冲突没处理，或者正随一批一起写时不发，免得带着旧版本号再撞一次。
     pub(super) fn save_pending(&mut self) {
-        if self.dirty() && self.conflict.is_empty() {
+        if self.dirty() && self.conflict.is_empty() && !self.held() {
             self.save_metadata();
         }
     }

@@ -1,6 +1,6 @@
 //! 预览、元数据和搜索。按扩展名分派图片、文本、音视频和内置文档，Three.js 不嵌进 Runtime。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -120,11 +120,13 @@ struct MetadataDraft {
     custom: BTreeMap<String, Value>,
 }
 
-/// 随一批写的进度：还在写，或者已经写完、等重读的详情带回新版本号。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BatchWrite {
-    Writing,
-    Reloading,
+/// 正随一批一起写的素材（写进整组或撤销）：它们的版本号会变，写完并读回以前编辑器不能改。
+#[derive(Clone, Debug)]
+struct BatchHold {
+    asset_ids: BTreeSet<String>,
+    /// 写完了，只等正在看的素材重读回来。
+    reloading: bool,
+    retried: bool,
 }
 
 /// 发出去、还没回来的一次保存。同一时刻只有一次（`saving` 挡住第二次），结果按它认是哪个素材的。
@@ -404,8 +406,8 @@ pub struct InspectState {
     conflict_detail: Option<AssetDetail>,
     saving: bool,
     in_flight: Option<SaveInFlight>,
-    /// 正在看的素材随一批一起写（写进整组或撤销），见 [`InspectState::begin_batch_write`]。
-    batch_write: Option<BatchWrite>,
+    /// 见 [`InspectState::begin_batch_write`]。
+    batch_hold: Option<BatchHold>,
     /// 修改历史，见 `inspect/history.rs`。
     pub(super) history: history::History,
     pub(super) query: String,
@@ -471,7 +473,7 @@ impl Default for InspectState {
             draft: MetadataDraft::default(),
             conflict_detail: None,
             saving: false,
-            batch_write: None,
+            batch_hold: None,
             in_flight: None,
             history: history::History::default(),
             query: String::new(),
@@ -531,7 +533,7 @@ impl InspectState {
     }
 
     pub(super) fn can_edit(&self) -> bool {
-        self.asset_id.is_some() && !self.virtual_asset && !self.saving
+        self.asset_id.is_some() && !self.virtual_asset && !self.saving && !self.held()
     }
 
     /// 正在看的素材。
@@ -818,7 +820,7 @@ pub(crate) fn sync_preview_frame(model: &mut ShellViewModel) {
     bridge::show_video_frame(model);
 }
 
-mod refresh_asset;
+pub(in crate::shell) mod refresh_asset;
 
 /// 预览、元数据和搜索消息的归约。
 pub(super) fn reduce(model: &mut ShellViewModel, message: InspectMessage) {

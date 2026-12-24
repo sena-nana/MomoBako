@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::backend::services::repository::PluginManifest;
 
 use super::super::ShellViewModel;
+use super::super::inspect::refresh_asset::selected_asset_id;
 use super::super::inspect::support::{map_rating, map_tags};
 use super::super::workspace::WorkspaceEffect;
 use super::{FileContext, FileRow, FilesEffect, FilesState};
@@ -286,7 +287,7 @@ impl FilesState {
                 eprintln!("Nana 批量编辑有文件没有{verb}：{failure}");
             }
             note.push_str(&format!("，{} 个失败：{first}", outcome.failures.len()));
-            if grouped {
+            if grouped && !changed.is_empty() {
                 note.push_str("。没有一起改的文件会分在另一组");
             }
         }
@@ -393,7 +394,9 @@ pub(in crate::shell) fn write_fields(
     if model.files.batch.busy || ctx.repo_id.is_none() || patches.is_empty() {
         return Err("现在不能写进整组，稍后再试".into());
     }
-    model.inspect.begin_batch_write()?;
+    model
+        .inspect
+        .begin_batch_write(patches.keys().cloned().collect())?;
     let single = Some(asset_id.to_string());
     model
         .files
@@ -401,21 +404,19 @@ pub(in crate::shell) fn write_fields(
     Ok(())
 }
 
-/// 撤销整组的写入以前，正在看的素材也在里面时先把编辑器停住。
+/// 撤销整组的写入以前，先把这些素材的编辑器停住。
 fn hold_for_undo(model: &mut ShellViewModel) -> Result<(), String> {
-    let current = model.inspect.current_asset_id();
-    let undo = model.files.batch.undo.as_ref();
-    let held = undo.is_some_and(|undo| {
-        undo.fields
-            && undo
-                .changes
-                .iter()
-                .any(|(asset_id, _)| Some(asset_id.as_str()) == current)
-    });
-    if held && !model.files.batch.busy {
-        model.inspect.begin_batch_write()?;
-    }
-    Ok(())
+    let batch = &model.files.batch;
+    let undo = batch
+        .undo
+        .as_ref()
+        .filter(|undo| undo.fields && !batch.busy);
+    let Some(undo) = undo else {
+        return Ok(());
+    };
+    let ids = undo.changes.iter().map(|(asset_id, _)| asset_id.clone());
+    let ids = ids.collect();
+    model.inspect.begin_batch_write(ids)
 }
 
 /// 批量编辑的消息。结果回来以后重读摘要（标签计数和筛选候选跟着变），检视里正是改过的素材时重读它的详情，
@@ -448,7 +449,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
             if ctx.repo_id.as_deref() != Some(repo_id.as_str()) {
                 eprintln!("Nana 批量编辑的结果回来时已经换了资源库：{repo_id}");
                 model.files.batch = BatchEdit::default();
-                model.inspect.end_batch_write(false);
+                model.inspect.end_batch_write(None);
                 return;
             }
             let changed = result
@@ -470,10 +471,13 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                     .as_ref()
                     .is_some_and(|undo| undo.fields));
             model.files.finish_batch(&repo_id, undo, result);
-            let current = model.inspect.current_asset_id().map(str::to_string);
+            // 刚换的文件详情还没读回时，照列表上选中的那一行认。
+            let selected = selected_asset_id(&model.files);
+            let current = model.inspect.current_asset_id().or(selected);
+            let current = current.map(str::to_string);
             let current =
                 current.filter(|current| changed.iter().any(|(asset_id, _)| asset_id == current));
-            model.inspect.end_batch_write(current.is_some());
+            model.inspect.end_batch_write(current.as_deref());
             if changed.is_empty() {
                 return;
             }
