@@ -3,6 +3,7 @@
 pub mod child_process;
 pub mod external_tools;
 pub mod host_events;
+pub mod image_codec;
 pub mod logging;
 pub mod mutsuki_host;
 pub mod mutsuki_runner;

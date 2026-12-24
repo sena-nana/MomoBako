@@ -1,4 +1,4 @@
-//! 图片解析器：读尺寸和 EXIF，按路径交回元数据候选。
+//! 图片解析器：读尺寸和 EXIF。同步时填还空着的字段，用户点「读取」时交回候选。
 //!
 //! 尺寸只看文件头，不解码画面。拍摄地点涉及隐私，用户在插件设置里打开后才读。
 
@@ -8,7 +8,7 @@ use std::path::Path;
 
 use exif::{Exif, In, Rational, Reader, Tag, Value as ExifValue};
 use momobako_mutsuki_plugin_sdk::{
-    candidates::{candidates_batch, put_number, put_text},
+    candidates::{candidates_batch, defaults_batch, put_number, put_text, DEFAULTS_BATCH},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
 };
 use serde_json::{Map, Value};
@@ -17,13 +17,17 @@ use serde_json::{Map, Value};
 const SOURCE: &str = "图片信息";
 /// 读 TIFF 的标签要把文件整个读进内存，再大的只报尺寸。
 const MAX_TIFF_BYTES: u64 = 256 * 1024 * 1024;
+/// 同步时读的扩展名。相机 RAW 按 TIFF 读到的是内嵌小图的尺寸，不读。
+const EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "ico", "tif", "tiff", "heic", "heif", "avif",
+];
 /// 插件设置：要不要读拍摄地点。
 const READ_LOCATION: &str = "readLocation";
 
 export_mutsuki_momobako_plugin!(
     "momobako.parser.image",
     "0.1.0",
-    protocols = ["metadata.candidates.batch"],
+    protocols = ["metadata.candidates.batch", "metadata.defaults.batch"],
     requires = [],
     permissions = ["readRepository", "readMetadata", "writeCandidates"],
     handle_call
@@ -31,6 +35,17 @@ export_mutsuki_momobako_plugin!(
 
 fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
     let location = request.runtime.plugin_config.get(READ_LOCATION) == Some(&Value::Bool(true));
+    if request.method == DEFAULTS_BATCH {
+        // 有宽度就是读过了：每次同步都会把全部图片再交来一遍。
+        return defaults_batch(
+            request,
+            |entry| {
+                EXTENSIONS.contains(&entry.extension.to_lowercase().as_str())
+                    && !entry.metadata.contains_key("width")
+            },
+            |path| read_fields(path, location),
+        );
+    }
     candidates_batch(request, SOURCE, |path| read_fields(path, location))
 }
 
@@ -83,7 +98,7 @@ fn read_exif(path: &Path) -> Option<Exif> {
     match exif {
         Ok(exif) => Some(exif),
         // 没有 EXIF，或者是读尺寸的库认得、它不认得的格式。
-        Err(exif::Error::NotFound(_)) => None,
+        Err(exif::Error::NotFound(_) | exif::Error::InvalidFormat("Unknown image format")) => None,
         Err(error) => {
             eprintln!("image parser cannot read EXIF: {error}");
             None
@@ -91,11 +106,11 @@ fn read_exif(path: &Path) -> Option<Exif> {
     }
 }
 
-/// 显示时要不要转 90 度，宽高跟着对调。HEIC 和 AVIF 的旋转写在容器里，读尺寸时已经算过。
+/// 显示时要不要转 90 度，宽高跟着对调。HEIC、HEIF 和 AVIF 的旋转写在容器里，读尺寸时已经算过。
 fn turned(path: &Path, exif: &Exif) -> bool {
     let extension = path.extension().and_then(|value| value.to_str());
     let in_container =
-        extension.is_some_and(|value| ["heic", "avif"].contains(&&*value.to_lowercase()));
+        extension.is_some_and(|value| ["heic", "heif", "avif"].contains(&&*value.to_lowercase()));
     let value = exif
         .get_field(Tag::Orientation, In::PRIMARY)
         .and_then(|field| field.value.get_uint(0));
@@ -266,6 +281,28 @@ mod tests {
             "-35.500000, 139.750000"
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 同步时只读认得的、还没读过的图，地点同样默认不读。
+    #[test]
+    fn defaults_fill_unread_pictures() {
+        let path =
+            std::env::temp_dir().join(format!("momobako-default-{}.jpg", std::process::id()));
+        std::fs::write(&path, photo()).expect("photo");
+        let mut request = batch_request(std::iter::empty());
+        request.method = DEFAULTS_BATCH.into();
+        request.payload = serde_json::json!({ "entries": [
+            { "path": "新.JPG", "absolutePath": path, "extension": "JPG" },
+            { "path": "旧.jpg", "absolutePath": path, "extension": "jpg", "metadata": { "width": 1 } },
+            { "path": "片.mkv", "absolutePath": path, "extension": "mkv" },
+        ] });
+        let answer = handle_call(request);
+        let _ = std::fs::remove_file(&path);
+        let answer = answer.expect("batch");
+        let found = answer["defaultsByPath"].as_object().expect("defaults");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found["新.JPG"]["shotAt"], "2026/12/01 10:20:30");
+        assert!(found["新.JPG"].get("gps").is_none());
     }
 
     /// 末尾指向下一组标签的位置写坏时，前面读到的标签照样用。

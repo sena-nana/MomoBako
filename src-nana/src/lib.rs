@@ -18,6 +18,8 @@ mod dispatch;
 mod drag_out;
 pub(crate) mod frame_clock;
 mod host_bridge;
+#[cfg(test)]
+mod mixed_library_tests;
 mod plugin_host;
 pub mod shell;
 mod task_watch;

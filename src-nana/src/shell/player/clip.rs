@@ -15,7 +15,6 @@ const CLIP_EXTENSIONS: &[&str] = &[
 const SESSION_EXTENSIONS: &[&str] = &[
     "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "mp4", "mov", "mkv", "webm", "avi", "m4v",
 ];
-const STILL_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "svg"];
 
 /// 图片幻灯片的当前项。有帧才画；读不到文件时 `frame` 为空，不编造画面。
 #[derive(Clone, Debug)]
@@ -356,12 +355,9 @@ impl PlayerState {
     }
 }
 
-/// 图片幻灯片扩展名，和媒体预览插件能预览的图片一致。
+/// 图片幻灯片扩展名：能解码的图片都行，和媒体预览插件清单里写的一致。
 pub(super) fn is_still_extension(extension: &str) -> bool {
-    let extension = extension.trim();
-    STILL_EXTENSIONS
-        .iter()
-        .any(|item| item.eq_ignore_ascii_case(extension))
+    crate::backend::services::image_codec::is_image_extension(extension.trim())
 }
 
 /// 不在音视频会话、也不是图片幻灯片时写进播放条的说明。只写一句事实。

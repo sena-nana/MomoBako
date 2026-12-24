@@ -21,7 +21,7 @@
         "playerTypeId": "momobako.playlist.image-slideshow",
         "label": "图片幻灯片",
         "fileClass": "image",
-        "supportedExtensions": ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "svg"],
+        "supportedExtensions": ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "ico", "svg"],
         "supportsSeek": false,
         "supportsVolume": false,
         "supportsPreviewNavigation": true,

@@ -7,9 +7,10 @@
   "version": "0.1.0",
   "kind": "parser",
   "category": "parser",
-  "description": "从图片里读尺寸、方向、拍摄时间、相机和镜头，作为元数据候选。拍摄地点默认不读，可在设置里打开。",
+  "description": "从图片里读尺寸、方向、拍摄时间、相机和镜头：放进来时自动填还空着的字段，手动读取时作为候选。拍摄地点默认不读，可在设置里打开。",
   "capabilities": [
     "parser",
+    "metadata-defaults",
     "exif",
     "candidate-results"
   ],
@@ -30,6 +31,11 @@
   "requires": [],
   "optional": [],
   "contributes": {
+    "metadataDefaults": {
+      "action": "metadata.defaults.batch",
+      "candidateOnly": false,
+      "preserveExisting": true
+    },
     "parser": {
       "action": "metadata.candidates.batch",
       "extensions": [
@@ -38,9 +44,12 @@
         "png",
         "webp",
         "gif",
+        "bmp",
+        "ico",
         "tif",
         "tiff",
         "heic",
+        "heif",
         "avif"
       ],
       "outputs": [
@@ -58,7 +67,7 @@
       "schemaVersion": 1,
       "settingsPage": {
         "label": "图片解析",
-        "description": "从图片文件里读元数据候选。"
+        "description": "放进来时自动填尺寸和拍摄信息，已经填过的不改。"
       },
       "fields": [
         {

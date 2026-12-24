@@ -77,6 +77,7 @@ pub(super) fn sync_repository_changed_paths(
         &files,
         &existing_metadata_by_path,
         &source_metadata_keys,
+        &NeverCancelled,
     )
     .map_err(sync_sql_error)?;
     let mut existing_by_path = existing

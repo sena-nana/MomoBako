@@ -128,6 +128,9 @@ impl FileSystemEntry {
 #[serde(rename_all = "camelCase")]
 pub(super) struct MetadataDefaultsBatchEntry {
     pub(super) path: String,
+    /// 本地文件的绝对路径，读文件的解析器要用；在线条目没有。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) absolute_path: Option<String>,
     pub(super) name: String,
     pub(super) extension: String,
     pub(super) kind: String,

@@ -10,11 +10,17 @@ pub(super) fn metadata_defaults_for_files(
     files: &[DiscoveredFile],
     existing_metadata_by_path: &BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     source_metadata_keys: &[String],
+    cancellation: &dyn CancellationCheck,
 ) -> Result<BTreeMap<String, BTreeMap<String, serde_json::Value>>, String> {
     let entries = files
         .iter()
         .map(|file| MetadataDefaultsBatchEntry {
             path: file.relative_path.clone(),
+            absolute_path: file
+                .absolute_path
+                .as_ref()
+                .filter(|_| !file.is_virtual)
+                .map(|path| path.to_string_lossy().into_owned()),
             name: file.filename.clone(),
             extension: file.extension.clone(),
             kind: "file".to_string(),
@@ -27,7 +33,7 @@ pub(super) fn metadata_defaults_for_files(
             metadata: existing_metadata_by_path.get(&file.relative_path).cloned(),
         })
         .collect::<Vec<_>>();
-    metadata_defaults_for_entries(service_root, entries)
+    metadata_defaults_for_entries(service_root, entries, cancellation)
 }
 
 /// 为分页来源条目计算默认元数据，输入只包含 Source 清单允许公开的来源字段。
@@ -41,6 +47,8 @@ pub(super) fn metadata_defaults_for_file_system_entries(
         .iter()
         .map(|entry| MetadataDefaultsBatchEntry {
             path: entry.path.clone(),
+            // 分页来源的条目都在线上，没有本地文件。
+            absolute_path: None,
             name: entry.name.clone(),
             extension: entry.extension.clone().unwrap_or_default(),
             kind: match entry.kind {
@@ -57,13 +65,17 @@ pub(super) fn metadata_defaults_for_file_system_entries(
             metadata: existing_metadata_by_path.get(&entry.path).cloned(),
         })
         .collect::<Vec<_>>();
-    metadata_defaults_for_entries(service_root, entries)
+    metadata_defaults_for_entries(service_root, entries, &NeverCancelled)
 }
 
-/// 依次合并可用 Parser 的返回值，并丢弃不属于本批次的路径。
+/// 一次交给插件多少个文件。插件可能要逐个打开文件，整个库一次交过去会超过单次调用的时限。
+const DEFAULTS_BATCH: usize = 64;
+
+/// 依次合并可用 Parser 的返回值，并丢弃不属于本批次的路径。每批之间可以取消。
 fn metadata_defaults_for_entries(
     service_root: &Path,
     entries: Vec<MetadataDefaultsBatchEntry>,
+    cancellation: &dyn CancellationCheck,
 ) -> Result<BTreeMap<String, BTreeMap<String, serde_json::Value>>, String> {
     if entries.is_empty() {
         return Ok(BTreeMap::new());
@@ -75,30 +87,31 @@ fn metadata_defaults_for_entries(
         return Ok(BTreeMap::new());
     }
 
-    let known_paths = entries
-        .iter()
-        .map(|entry| entry.path.clone())
-        .collect::<std::collections::BTreeSet<_>>();
-    let payload = serde_json::json!({ "entries": entries });
     let mut defaults_by_path = BTreeMap::<String, BTreeMap<String, serde_json::Value>>::new();
-
     for (plugin_id, action) in providers {
-        let response = match registry.call(&plugin_id, &action, payload.clone()) {
-            Ok(response) => response,
-            // 没有权限的插件只是不提供默认值，不能挡住同步；原因已由权限检查记进日志。
-            Err(error) if is_permission_denied(&error) => continue,
-            Err(error) => return Err(error),
-        };
-        let parsed =
-            serde_json::from_value::<MetadataDefaultsBatchResponse>(response).map_err(|error| {
-                log_metadata_defaults_error(&plugin_id, &action, &error.to_string());
-                json_error(error)
-            })?;
-        for (path, defaults) in parsed.defaults_by_path {
-            if !known_paths.contains(&path) {
-                continue;
+        for batch in entries.chunks(DEFAULTS_BATCH) {
+            cancellation.checkpoint()?;
+            let payload = serde_json::json!({ "entries": batch });
+            let response = match registry.call(&plugin_id, &action, payload) {
+                Ok(response) => response,
+                // 没有权限的插件只是不提供默认值，不能挡住同步；原因已由权限检查记进日志。
+                Err(error) if is_permission_denied(&error) => break,
+                Err(error) => return Err(error),
+            };
+            let parsed = serde_json::from_value::<MetadataDefaultsBatchResponse>(response)
+                .map_err(|error| {
+                    log_metadata_defaults_error(&plugin_id, &action, &error.to_string());
+                    json_error(error)
+                })?;
+            let mut answers = parsed.defaults_by_path;
+            for entry in batch {
+                if let Some(defaults) = answers.remove(&entry.path) {
+                    defaults_by_path
+                        .entry(entry.path.clone())
+                        .or_default()
+                        .extend(defaults);
+                }
             }
-            defaults_by_path.entry(path).or_default().extend(defaults);
         }
     }
 

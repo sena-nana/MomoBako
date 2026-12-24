@@ -38,7 +38,15 @@ fn clip() -> DiscoveredFile {
 fn a_denied_default_provider_does_not_block_sync() {
     let (state, root, _, _) = create_test_state("permission-defaults");
     state.ensure_initialized().unwrap();
-    let defaults = || metadata_defaults_for_files(&state.root, &[clip()], &BTreeMap::new(), &[]);
+    let defaults = || {
+        metadata_defaults_for_files(
+            &state.root,
+            &[clip()],
+            &BTreeMap::new(),
+            &[],
+            &NeverCancelled,
+        )
+    };
 
     install_parser(&state, &["readRepository", "readMetadata"]);
     assert_eq!(defaults(), Ok(BTreeMap::new()), "缺写权限的插件要被跳过");
@@ -50,6 +58,27 @@ fn a_denied_default_provider_does_not_block_sync() {
         defaults().is_err(),
         "声明了权限的插件照常调用，它的错误不能吞掉"
     );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// 取消以后不再调用插件：交回的是取消，不是调用失败。
+#[test]
+fn defaults_stop_before_the_next_batch_when_cancelled() {
+    struct Cancelled;
+    impl CancellationCheck for Cancelled {
+        fn is_cancelled(&self) -> bool {
+            true
+        }
+    }
+    let (state, root, _, _) = create_test_state("cancelled-defaults");
+    state.ensure_initialized().unwrap();
+    install_parser(
+        &state,
+        &["readRepository", "readMetadata", "writeCandidates"],
+    );
+    let stopped =
+        metadata_defaults_for_files(&state.root, &[clip()], &BTreeMap::new(), &[], &Cancelled);
+    assert_eq!(stopped, Err("repository operation cancelled".to_string()));
     let _ = fs::remove_dir_all(root);
 }
 

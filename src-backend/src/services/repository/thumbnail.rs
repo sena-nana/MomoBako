@@ -1,13 +1,13 @@
 //! Thumbnail, preview token, hashing, and palette utilities.
 
 use super::*;
-use crate::services::external_tools;
+use crate::services::{external_tools, image_codec};
 
 /// 能不能为这个文件生成缩略图：仓库能本地读，扩展名是图片、视频或音频（音频取内嵌封面）。
 fn thumbnail_generator_supports(repo: &RepositoryRecord, file: &DiscoveredFile) -> bool {
     let extension = file.extension.to_lowercase();
     repository_supports_local_read_access(repo)
-        && (is_image_extension(&extension)
+        && (image_codec::is_image_extension(&extension)
             || is_video_extension(&extension)
             || is_audio_extension(&extension))
 }
@@ -47,7 +47,7 @@ fn write_generated_thumbnail(
     let thumbnail_path = generated_thumbnail_path(repo, thumbnail_root, file)?;
     // 临时文件仍以 .jpg 结尾，ffmpeg 按扩展名选输出格式。
     let partial_path = thumbnail_path.with_extension("partial.jpg");
-    let generated = if is_image_extension(&extension) {
+    let generated = if image_codec::is_image_extension(&extension) {
         generate_image_thumbnail(&source_path, &partial_path).map(|_| true)
     } else if is_audio_extension(&extension) {
         generate_audio_thumbnail(&source_path, &partial_path)
@@ -254,11 +254,8 @@ fn save_thumbnail_bytes(
         kind,
         source,
     ));
-    let image = decode_oriented_image(image::ImageReader::new(std::io::Cursor::new(bytes)))
-        .map_err(|error| format!("thumbnail image error: {error}"))?;
-    let thumbnail = image.thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE);
-    thumbnail
-        .save_with_format(&thumbnail_path, image::ImageFormat::Jpeg)
+    image_codec::decode_bytes(bytes)
+        .and_then(|image| write_thumbnail_image(image, &thumbnail_path))
         .map_err(|error| format!("thumbnail image error: {error}"))?;
     Ok(thumbnail_path.to_string_lossy().to_string())
 }
@@ -313,6 +310,7 @@ pub fn preview_media_type_for_extension(extension: &str) -> &'static str {
         "bmp" => "image/bmp",
         "tif" | "tiff" => "image/tiff",
         "avif" => "image/avif",
+        "ico" => "image/x-icon",
         "svg" => "image/svg+xml",
         "glb" | "vrm" => "model/gltf-binary",
         "gltf" => "model/gltf+json",
@@ -418,39 +416,18 @@ pub(super) fn generate_image_thumbnail(
     source_path: &Path,
     thumbnail_path: &Path,
 ) -> Result<(), String> {
-    let image = image::ImageReader::open(source_path)
-        .map_err(image::ImageError::IoError)
-        .and_then(decode_oriented_image)
-        .map_err(|error| format!("image thumbnail error: {error}"))?;
-    let thumbnail = image.thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE);
-    thumbnail
-        .save_with_format(thumbnail_path, image::ImageFormat::Jpeg)
+    image_codec::decode_file(source_path, THUMBNAIL_SIZE)
+        .and_then(|image| write_thumbnail_image(image, thumbnail_path))
         .map_err(|error| format!("image thumbnail error: {error}"))
 }
 
-/// 解码图片并按 EXIF 方向摆正。格式按内容认（扩展名不对也能解）；照片的方向写在 EXIF 里，直接解码不会
-/// 应用它，缩略图会横躺或倒置。EXIF 读不出时照原样，不让整张图失败。
-fn decode_oriented_image<R: std::io::BufRead + std::io::Seek>(
-    reader: image::ImageReader<R>,
-) -> image::ImageResult<image::DynamicImage> {
-    use image::ImageDecoder;
-
-    let mut decoder = reader.with_guessed_format()?.into_decoder()?;
-    let orientation = decoder.orientation().unwrap_or_else(|error| {
-        crate::app_log!(
-            "warn",
-            "thumbnail",
-            "orientationUnreadable",
-            "图片的 EXIF 方向读不出，按原样生成缩略图。",
-            serde_json::json!({ "error": error.to_string() })
-        );
-        image::metadata::Orientation::NoTransforms
-    });
-    // 和 `image::open` 一样先按默认上限预留解码缓冲，过大的图报上限错误，不硬分配。
-    image::Limits::default().reserve(decoder.total_bytes())?;
-    let mut image = image::DynamicImage::from_decoder(decoder)?;
-    image.apply_orientation(orientation);
-    Ok(image)
+/// 缩小后存成 JPEG。透明图先垫底色；灰度和 16 位的先换成 8 位彩色，JPEG 存不了。
+fn write_thumbnail_image(image: image::DynamicImage, path: &Path) -> Result<(), String> {
+    image_codec::flatten(image)
+        .thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE)
+        .into_rgb8()
+        .save_with_format(path, image::ImageFormat::Jpeg)
+        .map_err(|error| error.to_string())
 }
 
 pub(super) fn generate_video_thumbnail(
@@ -579,13 +556,6 @@ pub(super) fn audio_cover_probe_args(source_path: &Path) -> Vec<OsString> {
     ]
 }
 
-pub(super) fn is_image_extension(extension: &str) -> bool {
-    matches!(
-        extension,
-        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff"
-    )
-}
-
 #[derive(Debug, Default)]
 pub(super) struct PaletteBucket {
     pub(super) count: u64,
@@ -595,12 +565,22 @@ pub(super) struct PaletteBucket {
 }
 
 pub(super) fn extract_image_palette(source_path: &Path, extension: &str) -> Vec<String> {
-    if !is_image_extension(&extension.to_ascii_lowercase()) {
+    if !image_codec::is_image_extension(extension) {
         return Vec::new();
     }
 
-    let Ok(image) = image::open(source_path) else {
-        return Vec::new();
+    let image = match image_codec::decode_file(source_path, 160) {
+        Ok(image) => image,
+        Err(error) => {
+            crate::app_log!(
+                "warn",
+                "thumbnail",
+                "paletteSkipped",
+                "图片解不开，没有取主色。",
+                serde_json::json!({ "path": source_path.display().to_string(), "error": error })
+            );
+            return Vec::new();
+        }
     };
     let sampled = if image.width().max(image.height()) > 160 {
         image.thumbnail(160, 160)

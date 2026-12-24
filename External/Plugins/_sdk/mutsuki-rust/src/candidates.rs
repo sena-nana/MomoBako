@@ -1,4 +1,5 @@
-//! 元数据解析器共用的批处理：`metadata.candidates.batch` 的输入输出和逐个文件的错误隔离。
+//! 元数据解析器共用的批处理：`metadata.candidates.batch`（用户点「读取」时交回候选）和
+//! `metadata.defaults.batch`（同步时填空字段）的输入输出，以及逐个文件的错误隔离。
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -13,6 +14,9 @@ use crate::PluginCallEnvelope;
 
 /// 解析器动作的方法名，和清单 `contributes.parser.action` 一致。
 pub const CANDIDATES_BATCH: &str = "metadata.candidates.batch";
+
+/// 同步时补默认元数据的方法名，和清单 `contributes.metadataDefaults.action` 一致。
+pub const DEFAULTS_BATCH: &str = "metadata.defaults.batch";
 
 #[derive(Debug, Deserialize)]
 struct BatchPayload {
@@ -62,6 +66,57 @@ pub fn candidates_batch(
         }
     }
     Ok(json!({ "candidatesByPath": candidates, "errorsByPath": errors }))
+}
+
+#[derive(Debug, Deserialize)]
+struct DefaultsPayload {
+    entries: Vec<DefaultsEntry>,
+}
+
+/// 同步时交来的一个文件。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultsEntry {
+    pub path: String,
+    /// 在线条目没有本地文件。
+    pub absolute_path: Option<String>,
+    #[serde(default)]
+    pub extension: String,
+    /// 素材现有的元数据。
+    #[serde(default)]
+    pub metadata: Map<String, Value>,
+}
+
+/// 逐个文件调 `read`，按路径交回默认值；宿主只填素材上还空着的字段。
+///
+/// 每次同步都会把全部文件再交来一遍，`wanted` 说这个文件还要不要读：不认得的扩展名和已经读过的
+/// 不打开，否则每次同步都要把整个库读一遍。读不出来或 panic 的文件只记日志，不影响别的文件和这次同步。
+pub fn defaults_batch(
+    request: PluginCallEnvelope,
+    wanted: impl Fn(&DefaultsEntry) -> bool,
+    read: impl Fn(&Path) -> Result<Map<String, Value>, String>,
+) -> Result<Value, String> {
+    if request.method != DEFAULTS_BATCH {
+        return Err(format!("unsupported method: {}", request.method));
+    }
+    let payload: DefaultsPayload =
+        serde_json::from_value(request.payload).map_err(|error| error.to_string())?;
+    let mut defaults = BTreeMap::new();
+    for entry in payload.entries.into_iter().filter(|entry| wanted(entry)) {
+        let Some(file) = entry.absolute_path.as_deref().map(Path::new) else {
+            continue;
+        };
+        let fields = catch_unwind(AssertUnwindSafe(|| read(file)))
+            .unwrap_or_else(|_| Err("文件内容异常，解析中断".to_string()));
+        match fields {
+            Ok(fields) if fields.is_empty() => {}
+            Ok(fields) => {
+                defaults.insert(entry.path, fields);
+            }
+            Err(error) => eprintln!("metadata defaults skipped {}: {error}", entry.path),
+        }
+    }
+    Ok(json!({ "defaultsByPath": defaults }))
 }
 
 /// 写一个文字字段：去掉首尾的空白和 NUL，中间的照原样，空的不写。
@@ -147,5 +202,31 @@ mod tests {
         assert_eq!(answer["errorsByPath"]["bad"], "坏文件");
         assert!(answer["errorsByPath"]["panic"].is_string());
         assert_eq!(answer["errorsByPath"].as_object().map(Map::len), Some(2));
+    }
+
+    /// 不要的文件不打开，在线条目跳过，坏文件不影响别的。
+    #[test]
+    fn defaults_read_only_the_wanted_files() {
+        let mut request = batch_request(std::iter::empty());
+        request.method = DEFAULTS_BATCH.into();
+        request.payload = json!({ "entries": [
+            { "path": "new", "absolutePath": "new", "extension": "jpg" },
+            { "path": "read", "absolutePath": "read", "metadata": { "width": 1 } },
+            { "path": "online", "absolutePath": null },
+            { "path": "panic", "absolutePath": "panic" },
+        ] });
+        let answer = defaults_batch(
+            request,
+            |entry| !entry.metadata.contains_key("width"),
+            |path| match path.to_str() {
+                Some("new") => Ok(Map::from_iter([("width".to_string(), json!(2))])),
+                Some("panic") => panic!("解码库崩了"),
+                other => panic!("不该打开 {other:?}"),
+            },
+        );
+        assert_eq!(
+            answer.expect("整批有结果"),
+            json!({ "defaultsByPath": { "new": { "width": 2 } } })
+        );
     }
 }

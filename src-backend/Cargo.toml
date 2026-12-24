@@ -12,6 +12,9 @@ time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 notify = "8.2"
 tiny_http = "0.12"
 image = "0.25"
+# AVIF 解码（`image` 只能写不能读）。关掉 rav1d 的默认功能：它的汇编要在构建机上装 nasm。
+avif-parse = "2.1"
+rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 ffmpeg-sidecar = "2.5.2"
 sha2 = "0.11"
 sha1 = "0.10"

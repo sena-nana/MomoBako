@@ -119,7 +119,8 @@ pub use sidebar::{
     SmartFolderResult,
 };
 pub(crate) use thumbs::{
-    ThumbnailFrame, decode_preview_pixels, decode_thumbnail_file, thumbnail_slot,
+    ThumbnailFrame, decode_preview_pixels, decode_thumbnail_file, rasterize_svg_for_thumbnail,
+    thumbnail_slot,
 };
 pub use workspace::{
     DeleteMode, LibraryCategory, MainRegion, StartupStatus, SyncCounts, WorkspaceEffect,

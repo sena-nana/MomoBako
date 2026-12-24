@@ -26,13 +26,13 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use crate::backend::services::image_codec::is_image_extension;
 use crate::backend::services::repository::{MetadataEntry, PlaybackSessionState};
 
 use super::PreviewKind;
 
 const TEXT_BYTE_LIMIT: usize = 768 * 1024;
 
-const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "svg"];
 const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "mdown", "mkd", "mkdn", "mdx"];
 const TEXT_EXTENSIONS: &[&str] = &[
     "txt",
@@ -86,7 +86,7 @@ const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "ogg", "flac", "m4a", "aac", "
 /// 都不是时认不出。
 pub fn classify(extension: &str) -> PreviewKind {
     let extension = normalize_extension(extension);
-    if IMAGE_EXTENSIONS.contains(&extension.as_str()) {
+    if is_image_extension(&extension) {
         return PreviewKind::Image;
     }
     if MARKDOWN_EXTENSIONS.contains(&extension.as_str()) {

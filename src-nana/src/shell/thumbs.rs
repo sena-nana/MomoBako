@@ -1,12 +1,12 @@
 //! 文件缩略图的宽高比和解码，以及预览图片的解码。
 //!
 //! 图片加载后用原始宽高比，并夹到 0.55–2.4；各展示方式的卡片尺寸在 `shell/files_view/cards.rs`。
-//! 解码按 EXIF 方向摆正（照片不横躺、不倒置）。预览里的 SVG 交给 NanaUI 带着的 resvg
+//! 位图的解码在后端 `image_codec`，和生成缩略图用同一份。SVG 交给 NanaUI 带着的 resvg
 //! 光栅（`nana-svg-raster`）；预览图任一边超过宿主纹理上限时按比例缩小，不拒绝长条漫画和全景图。
 
-use std::io::Cursor;
+use image::{DynamicImage, GenericImageView, RgbaImage};
 
-use image::{DynamicImage, GenericImageView, ImageDecoder, ImageReader};
+use crate::backend::services::image_codec;
 
 /// 宽高比夹到 0.55–2.4。
 pub const ASPECT_MIN: f32 = 0.55;
@@ -55,13 +55,21 @@ const PREVIEW_MAX_EDGE: u32 = 8192;
 /// SVG 光栅的最长边：小图标放大到预览框里不发糊，大画布缩下来，一张最多 16 MiB。
 const SVG_EDGE: u32 = 2048;
 
-/// 把预览图解码成 RGBA（直通 alpha）。按 EXIF 方向摆正；认不出格式、内容是 SVG 时交给 resvg 光栅；
+/// 把预览图解码成 RGBA，透明的地方垫上和内容对得开的底色。按 EXIF 方向摆正；内容是 SVG 时交给 resvg 光栅；
 /// 任一边超过 [`PREVIEW_MAX_EDGE`] 时按比例缩小。
 pub fn decode_preview_pixels(bytes: &[u8]) -> Result<super::PreviewPixels, String> {
-    if image::guess_format(bytes).is_err() && looks_like_svg(bytes) {
-        return rasterize_svg(bytes);
+    let mut pixels = decode_transparent_pixels(bytes)?;
+    image_codec::lay_on_backdrop(&mut pixels.rgba);
+    Ok(pixels)
+}
+
+/// 预览图还没垫底色时的像素（直通 alpha）。
+fn decode_transparent_pixels(bytes: &[u8]) -> Result<super::PreviewPixels, String> {
+    if image_codec::looks_like_svg(bytes) {
+        return rasterize_svg(bytes, SVG_EDGE);
     }
-    let mut image = decode_oriented(bytes).map_err(|error| format!("图片解码失败：{error}"))?;
+    let mut image =
+        image_codec::decode_bytes(bytes).map_err(|error| format!("图片解码失败：{error}"))?;
     let (width, height) = image.dimensions();
     let original = (width, height);
     if width == 0 || height == 0 {
@@ -81,57 +89,39 @@ pub fn decode_preview_pixels(bytes: &[u8]) -> Result<super::PreviewPixels, Strin
     })
 }
 
-/// 解码图片并按 EXIF 方向摆正。格式按内容认；EXIF 读不出时照原样，不让整张图失败。
-fn decode_oriented(bytes: &[u8]) -> image::ImageResult<DynamicImage> {
-    let mut decoder = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()?
-        .into_decoder()?;
-    let orientation = decoder.orientation().unwrap_or_else(|error| {
-        eprintln!("Nana 图片的 EXIF 方向读不出，按原样显示：{error}");
-        image::metadata::Orientation::NoTransforms
-    });
-    // 和 `load_from_memory` 一样先按默认上限预留解码缓冲，过大的图报上限错误，不硬分配。
-    image::Limits::default().reserve(decoder.total_bytes())?;
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    image.apply_orientation(orientation);
-    Ok(image)
-}
-
-/// 内容像 SVG：去掉 UTF-8 BOM 和前导空白后以 `<` 开头，开头 4 KiB 里有 `<svg`（允许 XML 声明、注释和 DOCTYPE 在前）。
-fn looks_like_svg(bytes: &[u8]) -> bool {
-    let head = &bytes[..bytes.len().min(4096)];
-    let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
-    let text = String::from_utf8_lossy(head);
-    let text = text.trim_start();
-    text.starts_with('<') && text.contains("<svg")
+/// 后端生成缩略图用的 SVG 画法，启动时交给 [`image_codec::set_svg_rasterizer`]。
+pub(crate) fn rasterize_svg_for_thumbnail(bytes: &[u8], edge: u32) -> Result<DynamicImage, String> {
+    let pixels = rasterize_svg(bytes, edge)?;
+    RgbaImage::from_raw(pixels.width, pixels.height, pixels.rgba)
+        .map(DynamicImage::ImageRgba8)
+        .ok_or_else(|| "SVG 画面尺寸对不上".to_string())
 }
 
 /// 用 resvg 把 SVG 画成直通 alpha 的 RGBA，文字用界面自带的 Noto Sans SC。
 ///
-/// 算法：先按文档尺寸画（最长边超过 [`SVG_EDGE`] 时缩到它以内）；文档比它小时按原比例拉到最长边正好是
-/// [`SVG_EDGE`] 重画一次。拉伸的画法交回预乘的像素，还原成直通 alpha，和别的图片一样由上传那一步再预乘。
-fn rasterize_svg(bytes: &[u8]) -> Result<super::PreviewPixels, String> {
+/// 算法：先按文档尺寸画（最长边超过 `edge` 时缩到它以内）；文档比它小时按原比例拉到最长边正好是
+/// `edge` 重画一次。拉伸的画法交回预乘的像素，还原成直通 alpha，和别的图片一样由上传那一步再预乘。
+fn rasterize_svg(bytes: &[u8], edge: u32) -> Result<super::PreviewPixels, String> {
     let fonts = nana_svg_raster::SvgFonts {
         faces: vec![std::sync::Arc::new(nana_ui_core::fonts::UI_FONT_REGULAR)],
         sans_serif: Some(nana_ui_core::fonts::UI_FONT_FAMILY.into()),
         ..Default::default()
     };
     let font = Some(&fonts);
-    let Some(document) =
-        nana_svg_raster::rasterize_document_capped_with_fonts(bytes, SVG_EDGE, font)
+    let Some(document) = nana_svg_raster::rasterize_document_capped_with_fonts(bytes, edge, font)
     else {
         eprintln!("Nana SVG 解析或绘制失败");
         return Err("SVG 解析或绘制失败".into());
     };
     let longest = document.width.max(document.height).max(1);
-    let enlarged = (longest < SVG_EDGE)
+    let enlarged = (longest < edge)
         .then(|| std::str::from_utf8(bytes).ok())
         .flatten()
         .and_then(|markup| {
-            let scale = SVG_EDGE as f32 / longest as f32;
-            let width = ((document.width as f32 * scale).round() as u32).clamp(1, SVG_EDGE);
-            let height = ((document.height as f32 * scale).round() as u32).clamp(1, SVG_EDGE);
-            nana_svg_raster::rasterize_stretch(markup, width, height, font, SVG_EDGE)
+            let scale = edge as f32 / longest as f32;
+            let width = ((document.width as f32 * scale).round() as u32).clamp(1, edge);
+            let height = ((document.height as f32 * scale).round() as u32).clamp(1, edge);
+            nana_svg_raster::rasterize_stretch(markup, width, height, font, edge)
         });
     let pixels = match enlarged {
         Some(raster) => {
@@ -173,7 +163,8 @@ pub fn decode_thumbnail_file(path: &str) -> Result<ThumbnailFrame, String> {
     if bytes.len() > 20 * 1024 * 1024 {
         return Err(format!("缩略图过大：{} 字节", bytes.len()));
     }
-    let image = decode_oriented(&bytes).map_err(|error| format!("缩略图解码失败：{error}"))?;
+    let image =
+        image_codec::decode_bytes(&bytes).map_err(|error| format!("缩略图解码失败：{error}"))?;
     let (natural_width, natural_height) = image.dimensions();
     if natural_width == 0 || natural_height == 0 {
         return Err("缩略图尺寸为空".into());

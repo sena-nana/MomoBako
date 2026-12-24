@@ -709,6 +709,7 @@ pub(super) fn sync_repository_files(
         &files,
         &existing_metadata_by_path,
         &source_metadata_keys,
+        cancellation,
     )
     .map_err(|error| {
         rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
