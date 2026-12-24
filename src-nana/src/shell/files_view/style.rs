@@ -317,8 +317,7 @@ pub(crate) fn bare_heading_input(input: &mut nana_ui::runtime::TextInput) {
     input.size = ControlSize::Large;
     bare_input(input);
     let layout = std::sync::Arc::make_mut(&mut input.style.layout);
-    layout.font_weight = Some(700);
-    layout.theme.font_weight = None;
+    crate::theme_map::control_weight(layout, TextWeight::Bold);
 }
 
 /// 句子里的一个能点的词：正文色、和正文一样高、不留内边距，下面一条细线（[`Underline`]）。
