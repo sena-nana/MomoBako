@@ -160,11 +160,6 @@ fn filtering_to_one_kind_shows_the_grid_and_its_views() {
     assert_eq!(query["filter"]["assetKinds"], json!(["anime"]));
     assert!(harness.find("缺第 2 集").is_some(), "成组卡片写缺哪一集");
     assert!(harness.find("类型：番剧").is_some());
-    let status = harness.nodes().into_iter().find_map(|node| {
-        let bounds = node.bounds;
-        (node.label.as_deref() == Some("共 3 项")).then_some(bounds.y + bounds.height)
-    });
-    assert!(status.expect("状态条") <= 800.0, "视图把状态条挤出了窗口");
     harness.assert_same_as_fresh_mount();
 
     harness.apply(toggle_kind("anime"));

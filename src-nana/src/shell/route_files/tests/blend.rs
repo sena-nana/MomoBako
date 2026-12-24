@@ -59,6 +59,63 @@ fn the_clicked_card_stays_put_when_the_detail_narrows_the_list() {
     }
 }
 
+/// 滚到中间的列表，返回它的滚动区。
+fn scrolled_list(mode: DisplayMode) -> (ShellHarness, Entity<ScrollView>) {
+    let mut harness = ShellHarness::mount(bulk_model(mode, 2000));
+    settle(&mut harness);
+    let scroll = list_scroll(&harness);
+    harness
+        .window
+        .document
+        .context_mut()
+        .scroll_to(scroll, ScrollOffset { x: 0.0, y: 9_000.0 })
+        .expect("滚动");
+    settle(&mut harness);
+    (harness, scroll)
+}
+
+/// 没有选中时按 Home：滚到第一项，详情出来、列表变窄以后也还露着它，不被拉回原处。
+#[test]
+fn a_keyboard_selection_stays_in_view_when_the_detail_appears() {
+    for mode in [DisplayMode::Grid, DisplayMode::Masonry, DisplayMode::List] {
+        let (mut harness, scroll) = scrolled_list(mode);
+        harness.shortcut("Home", InputModifiers::default());
+        settle(&mut harness);
+        assert!(harness.model.files.primary_path().is_some());
+        assert!(
+            scrolled(&harness, scroll) < 100.0,
+            "{mode:?}：停在 {}",
+            scrolled(&harness, scroll)
+        );
+    }
+}
+
+/// 拖侧栏边时列表宽度每帧都变，看着的那一片不跳走。
+#[test]
+fn dragging_the_list_width_keeps_the_place() {
+    let (mut harness, scroll) = scrolled_list(DisplayMode::Grid);
+    let share = |harness: &ShellHarness| {
+        let slots = crate::shell::pointer_gesture::listed_slots(&harness.model);
+        let top = scrolled(harness, scroll);
+        let index = slots.iter().position(|slot| slot.y + slot.height > top);
+        index.expect("视口里有卡片")
+    };
+    let before = share(&harness);
+    for _ in 0..30 {
+        harness.model.workspace.sidebar_width += 6.0;
+        harness.sync();
+        harness.flush();
+        let messages = harness.take_messages();
+        harness.settle(messages);
+    }
+    settle(&mut harness);
+    let after = share(&harness);
+    assert!(
+        after.abs_diff(before) <= 12,
+        "从第 {before} 张跑到第 {after} 张"
+    );
+}
+
 /// 这个节点画没画出来。
 fn shown(harness: &ShellHarness, key: &str) -> bool {
     let id = harness.keyed(key);

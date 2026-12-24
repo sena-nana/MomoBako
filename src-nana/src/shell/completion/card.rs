@@ -77,12 +77,15 @@ pub(super) struct CandidateCard {
     /// 除了封面还有能写的字段；没有时不出「写入」。
     pub writable: bool,
     pub cover_url: Option<String>,
+    /// 这个来源不止一条候选，要写出作品名才分得清。
+    pub sibling: bool,
 }
 
 impl CandidateCard {
-    /// 只补一两个空字段，一句话说得完。
+    /// 只补一两个空字段，一句话说得完。同一来源还有别的候选时不用一句话，免得分不清是哪部作品。
     pub fn brief(&self) -> bool {
         (1..=2).contains(&self.fills.len())
+            && !self.sibling
             && self.swaps.is_empty()
             && self.skipped.is_empty()
             && self.cover_url.is_none()
@@ -199,16 +202,20 @@ impl<'a> Cards<'a> {
     /// 每张卡片的内容和它现在的选择。
     /// 联网查到的在详情卡上面单独列，这里不重复；序号照整份列表，写入时才认得对。
     pub fn project(&self, sources: &[Source], choices: &Choices) -> Vec<(CandidateCard, CardPick)> {
-        self.listed()
-            .into_iter()
+        let listed = self.listed();
+        let count = |source: &str| listed.iter().filter(|one| one.source == source).count();
+        listed
+            .iter()
             .enumerate()
             .filter(|(_, candidate)| {
                 !crate::shell::lookup::shows_source(self.model, &candidate.source)
             })
             .map(|(index, candidate)| {
-                let split = self.split(&candidate);
-                let pick = self.pick(&split, &choice(choices, index, &candidate));
-                (self.card(index, &candidate, split, sources), pick)
+                let split = self.split(candidate);
+                let pick = self.pick(&split, &choice(choices, index, candidate));
+                let mut card = self.card(index, candidate, split, sources);
+                card.sibling = count(&candidate.source) > 1;
+                (card, pick)
             })
             .collect()
     }
@@ -251,6 +258,7 @@ impl<'a> Cards<'a> {
             skipped: split.skipped,
             writable: split.writable,
             cover_url: split.cover_url,
+            sibling: false,
         }
     }
 

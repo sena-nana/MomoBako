@@ -3,7 +3,7 @@
 //! 只作用于有素材 id 的本地文件；文件夹和在线条目跳过。服务逐个写入并报告结果，成功的行当场换上新值，
 //! 不重读目录，选择和滚动位置不动。结果和「撤销」只跟着发起时的那份选择，换了选择就不再显示。
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
@@ -98,6 +98,12 @@ pub struct BatchEdit {
     /// 只给这一个素材读候选，或者从它的候选写进整组时，是它的 id，结果写在 `place`。
     single: Option<String>,
     place: NotePlace,
+    /// 在卡片上点了、等前一次写完再写的评分：素材 id 和点的那颗星。
+    ratings: VecDeque<(String, i64)>,
+    /// 卡片上的评分在写时，之前那次批量编辑的说明和撤销先放在这里，写完放回去。
+    held: Option<Box<BatchEdit>>,
+    /// 这次卡片上的评分写的正是编辑器里的那个，写之前停住了编辑器。
+    editor_held: bool,
 }
 
 impl FilesState {
@@ -450,6 +456,68 @@ pub(in crate::shell) fn write_fields(
     Ok(())
 }
 
+/// 写下一个在卡片上点的评分。别的批量编辑在途时先等着，它写完再来。
+///
+/// 评分借用批量编辑的写入，但不占它的说明和撤销：之前那次的先收起来，写完由 [`restore_held`] 放回去。
+fn write_next_rating(model: &mut ShellViewModel, ctx: &FileContext) {
+    while !model.files.batch.busy
+        && let Some((asset_id, rating)) = model.files.batch.ratings.pop_front()
+    {
+        // 编辑器里就是它时先停住，免得备注带着旧版本号去存。别的文件不碰：编辑器可能还在等上一次的重读。
+        let current = model.inspect.current_asset_id();
+        let editor_held = current.or(selected_asset_id(&model.files)) == Some(&asset_id);
+        let stopped = if editor_held {
+            let ids = BTreeSet::from([asset_id.clone()]);
+            model.inspect.begin_batch_write(ids)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = stopped {
+            model
+                .player
+                .note_failure(format!("评分没有写进去：{error}"));
+            continue;
+        }
+        let batch = &mut model.files.batch;
+        let mut held = std::mem::take(batch);
+        batch.ratings = std::mem::take(&mut held.ratings);
+        batch.tag_draft.clone_from(&held.tag_draft);
+        batch.held = Some(Box::new(held));
+        model
+            .files
+            .apply_batch(ctx, BatchChange::Rating(rating), Some(asset_id));
+        if model.files.batch.busy {
+            model.files.batch.place = NotePlace::Card;
+            model.files.batch.editor_held = editor_held;
+        } else {
+            restore_held(model, &[]);
+            if editor_held {
+                model.inspect.end_batch_write(None);
+            }
+        }
+    }
+}
+
+/// 卡片上的评分写完了，放回之前那次批量编辑的说明和撤销。`changed` 是评分改了的素材，
+/// 那次的撤销里有它们时已经撤不干净，一起收起来。
+fn restore_held(model: &mut ShellViewModel, changed: &[(String, String)]) {
+    let batch = &mut model.files.batch;
+    if let Some(mut held) = batch.held.take() {
+        held.ratings = std::mem::take(&mut batch.ratings);
+        held.tag_draft = std::mem::take(&mut batch.tag_draft);
+        *batch = *held;
+        let stale = batch.undo.as_ref().is_some_and(|undo| {
+            undo.changes
+                .iter()
+                .any(|(asset_id, _)| changed.iter().any(|(written, _)| written == asset_id))
+        });
+        if stale {
+            batch.undo = None;
+            batch.note.clear();
+        }
+    }
+}
+
 /// 撤销整组的写入以前，先把这些素材的编辑器停住。
 fn hold_for_undo(model: &mut ShellViewModel) -> Result<(), String> {
     let batch = &model.files.batch;
@@ -484,9 +552,11 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                 eprintln!("Nana 这个条目不能打分：{path}");
                 return;
             };
-            let files = &mut model.files;
-            files.apply_batch(&ctx, BatchChange::Rating(rating), Some(asset_id));
-            files.batch.place = NotePlace::Card;
+            // 同一个文件连着点，只写最后一次。
+            let ratings = &mut model.files.batch.ratings;
+            ratings.retain(|(waiting, _)| *waiting != asset_id);
+            ratings.push_back((asset_id, rating));
+            write_next_rating(model, &ctx);
         }
         BatchMessage::ReadCurrent => match model.inspect.current_asset_id().map(str::to_string) {
             Some(asset_id) => {
@@ -545,14 +615,22 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                 }
             }
             model.files.finish_batch(&repo_id, undo, result);
+            let release =
+                model.files.batch.place != NotePlace::Card || model.files.batch.editor_held;
+            if model.files.batch.place == NotePlace::Card {
+                restore_held(model, &changed);
+            }
             // 刚换的文件详情还没读回时，照列表上选中的那一行认。
             let selected = selected_asset_id(&model.files);
             let current = model.inspect.current_asset_id().or(selected);
             let current = current.map(str::to_string);
             let current =
                 current.filter(|current| changed.iter().any(|(asset_id, _)| asset_id == current));
-            model.inspect.end_batch_write(current.as_deref());
+            if release {
+                model.inspect.end_batch_write(current.as_deref());
+            }
             if changed.is_empty() {
+                write_next_rating(model, &ctx);
                 return;
             }
             if reload && !ctx.smart_folder && !model.files.off_directory(&ctx) {
@@ -570,6 +648,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                 .workspace
                 .effects
                 .push(WorkspaceEffect::LoadSnapshotSilent { repo_id });
+            write_next_rating(model, &ctx);
         }
     }
 }

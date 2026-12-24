@@ -553,8 +553,6 @@ mod tests {
             }
         }
         for key in [
-            "file-browser-card",
-            "file-detail",
             "inspect-preview-page",
             "player-card",
             "playlist-page",

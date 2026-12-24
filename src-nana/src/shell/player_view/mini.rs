@@ -32,6 +32,8 @@ pub(crate) struct MiniView {
     label: &'static str,
     cover: Option<String>,
     playing: bool,
+    /// 没能播放的原因，写在曲名的位置。
+    error: Option<String>,
     /// 播放源还没准备好，不能点。
     disabled: bool,
     duration_ms: u64,
@@ -51,9 +53,23 @@ impl MiniView {
             title: display_title(&item.filename, &item.extension),
             label: bar.media_label(),
             cover: item.thumbnail_path.clone(),
+            error: bar.error.clone(),
             playing: bar.playing,
             disabled: !bar.can_play && !bar.retry,
             duration_ms: bar.duration_ms,
+        }
+    }
+
+    /// 曲名；没能播放时是原因，曲名还能从封面和无障碍名认出来。
+    fn line(&self) -> String {
+        self.error.clone().unwrap_or_else(|| self.title.clone())
+    }
+
+    /// 打开预览的无障碍名。
+    fn open_label(&self) -> String {
+        match &self.error {
+            Some(error) => format!("打开没能播放的 {}：{error}", self.title),
+            None => format!("打开正在播放的 {}", self.title),
         }
     }
 
@@ -89,7 +105,6 @@ pub(crate) fn mini_player(
         Place::Sidebar => "mini-player",
         Place::TitleBar => "title-mini-player",
     };
-    let title = move || view.with(|view| view.title.clone());
     let cover = parts::cover(
         COVER,
         format!("{key}-cover"),
@@ -114,10 +129,10 @@ pub(crate) fn mini_player(
         SemanticColorRole::Text,
         LINE,
     ))
-    .prop::<String, fields::text::value>(title)
+    .prop::<String, fields::text::value>(move || view.with(MiniView::line))
     .key(format!("{key}-title"));
     let open = widget(row)
-        .prop::<String, fields::list_item::label>(move || format!("打开正在播放的 {}", title()))
+        .prop::<String, fields::list_item::label>(move || view.with(MiniView::open_label))
         .leading(cover)
         .content(name)
         .key(format!("{key}-open"))

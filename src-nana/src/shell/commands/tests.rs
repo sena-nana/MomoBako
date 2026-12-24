@@ -85,6 +85,9 @@ fn file_shortcuts_follow_the_visible_list() {
     assert_eq!(harness.model.files.dialog, FileDialog::RenameBatch);
     harness.shortcut("Escape", PLAIN);
     assert_eq!(harness.model.files.dialog, FileDialog::Closed);
+    assert_eq!(selected(&harness).len(), 3, "先关对话框，选择留着");
+    harness.shortcut("Escape", PLAIN);
+    assert!(selected(&harness).is_empty(), "再按一次取消选择");
     harness.shortcut("Home", PLAIN);
     harness.shortcut("ArrowDown", PLAIN);
     harness.shortcut("3", CONTROL);

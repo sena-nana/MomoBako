@@ -51,6 +51,8 @@ thread_local! {
     static LAST_ROW_CLICK: RefCell<Option<RowClick>> = const { RefCell::new(None) };
     /// 主键最近一次按下：第几次、在哪。
     static LAST_PRESS: Cell<(u64, f32, f32)> = const { Cell::new((0, 0.0, 0.0)) };
+    /// 点按钮打开的菜单放在哪：鼠标点的是按下的位置，键盘按的是有焦点的控件下沿。
+    static MENU_SPOT: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
 }
 
 /// 列表里点过的一下。
@@ -67,12 +69,17 @@ const SAME_SPOT: f32 = 4.0;
 /// 要靠位置认出是同一处点了两次。
 pub(crate) fn note_press(x: f32, y: f32) {
     LAST_PRESS.with(|press| press.set((press.get().0.wrapping_add(1), x, y)));
+    note_menu_spot(x, y);
 }
 
-/// 主键最近一次按在哪，菜单在那里打开。
-pub(super) fn last_press() -> (f32, f32) {
-    let (_, x, y) = LAST_PRESS.with(Cell::get);
-    (x, y)
+/// 记下按钮打开的菜单该放在哪。
+pub(crate) fn note_menu_spot(x: f32, y: f32) {
+    MENU_SPOT.with(|spot| spot.set((x, y)));
+}
+
+/// 点按钮打开的菜单放在哪。
+pub(super) fn menu_spot() -> (f32, f32) {
+    MENU_SPOT.with(Cell::get)
 }
 
 /// 清掉离屏场景构造期间遗留的点击手势状态，避免一个场景的拖动影响另一个场景。

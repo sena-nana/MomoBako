@@ -261,7 +261,7 @@ fn playback_frames_only_touch_the_bound_bar_fields() {
     std::fs::create_dir_all(&dir).expect("临时目录");
     let path = dir.join("tone.wav");
     std::fs::write(&path, pcm_wav(8_000, &[128u8; 24_000])).expect("写测试音频");
-    let mut model = scene("live-files-plain");
+    let mut model = scene("preview-audio");
     model.player.repo_id = model.workspace.active_repo_id.clone();
     model.player.queue = vec![wav_item(&path)];
     model.reduce(ShellMessage::Player(PlayerMessage::PlayItem {

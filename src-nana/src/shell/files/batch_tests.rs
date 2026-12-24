@@ -120,6 +120,66 @@ fn the_undo_stays_with_its_selection_and_folders_are_skipped() {
     );
 }
 
+/// 卡片上打分不占批量编辑的说明和撤销；连着给几张卡片打分，一个写完再写下一个。
+#[test]
+fn rating_a_card_keeps_the_batch_undo_and_waits_its_turn() {
+    let (mut model, ids) = selected();
+    let ctx = FileContext::from_model(&model);
+    let others = model
+        .files
+        .listed_rows(&ctx)
+        .into_iter()
+        .filter(|row| row.kind == "file" && !row.is_virtual)
+        .filter_map(|row| Some((row.path.clone(), row.asset_id.clone()?)))
+        .collect::<Vec<_>>();
+    let picked = |chosen: bool| {
+        let found = others.iter().find(|(_, id)| ids.contains(id) == chosen);
+        found.cloned().expect("选中的和没选中的都有")
+    };
+    let (other, inside) = (picked(false), picked(true));
+    model.reduce(send(BatchMessage::Apply(BatchChange::AddTag("新".into()))));
+    let rate = |path: &str, rating| {
+        send(BatchMessage::RateRow {
+            path: path.into(),
+            rating,
+        })
+    };
+    model.reduce(rate(&other.0, 2));
+    model.reduce(rate(&other.0, 5));
+    assert_eq!(model.files.take_effects().len(), 1, "标签还在写，评分等着");
+    let done = finished(&model, false, &ids, &[]);
+    model.reduce(done);
+    let written = |model: &mut ShellViewModel| match model.files.take_effects().as_slice() {
+        [
+            FilesEffect::BatchMetadata {
+                asset_ids,
+                change: BatchChange::Rating(rating),
+                ..
+            },
+        ] => (asset_ids.clone(), *rating),
+        effects => panic!("{effects:?}"),
+    };
+    assert_eq!(
+        written(&mut model),
+        (vec![other.1.clone()], 5),
+        "只写最后一次"
+    );
+    let done = finished(&model, false, std::slice::from_ref(&other.1), &[]);
+    model.reduce(done);
+    let (note, undo) = model.files.batch_note();
+    assert!(note.contains(&ids.len().to_string()) && undo, "{note}");
+
+    model.reduce(rate(&inside.0, 1));
+    assert_eq!(written(&mut model), (vec![inside.1.clone()], 1));
+    let done = finished(&model, false, std::slice::from_ref(&inside.1), &[]);
+    model.reduce(done);
+    assert_eq!(
+        model.files.batch_note(),
+        ("", false),
+        "改过的撤不干净，收起来"
+    );
+}
+
 /// 面板上点标签片给其余的也加上，点关闭钮从全部去掉，点星设评分。
 #[test]
 fn the_panel_sends_the_changes() {

@@ -1,7 +1,7 @@
 //! 实况工作区的视觉、点击和输入验收。
 //!
 //! 文档由生产挂载函数建出（`acceptance_document_at_width`，内部是 `mount_shell`），在 1200×800 和
-//! 960×600 的浅深色下截图，再查布局盒：标题栏控件和中文窗口按钮都在，文件列、详情和播放条不互相压住，
+//! 960×600 的浅深色下截图，再查布局盒：标题栏控件和中文窗口按钮都在，布局菜单、工具和任务读数不互相压住，
 //! 底部入口留在侧栏里；读不到像素时失败，不当作通过。另测窗口按钮、启动页、缺失页和智能文件夹对话框的
 //! 点击，重挂以后输入框里的字和光标不丢，以及指针停在滚动区上时 overlay 滚动条画在内容上面。
 
@@ -21,7 +21,7 @@ use nana_ui::runtime::{Entity, StableNodeId, TextInput};
 use nana_ui::theme::{SemanticPalette, ThemeAppearance};
 use nana_ui_devtools::agent::{
     AccessibilityDumpNode, AgentSession, BoundsDump, RuntimeAgentSession,
-    protocol::{HitDump, RectDump, ThemeName},
+    protocol::{RectDump, ThemeName},
 };
 use nana_ui_devtools::offscreen;
 use nana_ui_platform::host::WindowCommand;
@@ -30,16 +30,7 @@ use nana_ui_platform::{InputModifiers, WindowId};
 const NAMES: [&str; 3] = ["photos", "audio", "cover.png"];
 const LAYOUT_TOOLS: [&str; 1] = ["布局"];
 const FOOTER: [&str; 4] = ["设置", "拓展", "任务", "日志"];
-const TOOLBAR: [&str; 2] = ["详情", "添加"];
-const PLAYER: [&str; 7] = [
-    "未选择播放内容",
-    "0:00 / 0:00",
-    "列表循环",
-    "上一首",
-    "下一首",
-    "当前队列",
-    "播放",
-];
+const TOOLBAR: [&str; 1] = ["添加"];
 
 #[test]
 fn live_workspace_title_bar_layout_and_clicks_hold() {
@@ -555,7 +546,7 @@ fn contains(outer: &BoundsDump, inner: &BoundsDump) -> bool {
         && inner.y + inner.height <= outer.y + outer.height + 0.5
 }
 
-/// 宽窗里文件名必须真的露在列表里；最小窗只要求看得到的部分不压在播放条下。
+/// 宽窗里文件名必须真的露在列表里。
 fn assert_file_layout(
     session: &RuntimeAgentSession,
     nodes: &[AccessibilityDumpNode],
@@ -574,21 +565,7 @@ fn assert_file_layout(
             })
             .unwrap_or_else(|| panic!("缺少文件名 {name}"))
     });
-    let player = nodes
-        .iter()
-        .filter(|node| {
-            node.label
-                .as_deref()
-                .is_some_and(|label| PLAYER.contains(&label))
-        })
-        .collect::<Vec<_>>();
-    assert!(!player.is_empty(), "缺少播放条");
-    for node in modes
-        .iter()
-        .chain(tools.iter())
-        .chain(names.iter())
-        .chain(player.iter())
-    {
+    for node in modes.iter().chain(tools.iter()).chain(names.iter()) {
         assert!(
             node.bounds.width > 0.0 && node.bounds.height > 0.0,
             "布局盒为空：{:?}",
@@ -613,26 +590,9 @@ fn assert_file_layout(
     for name in &names {
         let probe = AgentSession::scene_probe(session, name.id)
             .unwrap_or_else(|| panic!("读不到文件名布局盒 {:?}", name.label));
-        // 滚动区外的卡片被裁掉，画面上看不到，不算和播放条重叠。
-        let Some(shown) = visible_part(&name.bounds, &probe.clips) else {
-            continue;
-        };
-        visible_names += 1;
-        for bar in &player {
-            assert!(
-                !intersects(&shown, &bar.bounds),
-                "文件名 {:?} 与播放条 {:?} 相交",
-                name.label,
-                bar.label
-            );
-        }
-        if let Some(hit) = probe.occluded_by {
-            assert!(
-                !is_player(&hit),
-                "播放条遮挡文件名 {:?}: {:?}",
-                name.label,
-                hit.label
-            );
+        // 滚动区外的卡片被裁掉，画面上看不到。
+        if visible_part(&name.bounds, &probe.clips).is_some() {
+            visible_names += 1;
         }
     }
     assert!(
@@ -680,12 +640,6 @@ fn visible_part(bounds: &BoundsDump, clips: &[RectDump]) -> Option<BoundsDump> {
         width: right - left,
         height: bottom - top,
     })
-}
-
-fn is_player(hit: &HitDump) -> bool {
-    hit.label
-        .as_deref()
-        .is_some_and(|label| PLAYER.contains(&label))
 }
 
 /// 按无障碍名找可以点的控件：按钮，或者 NanaUI 原生菜单和弹层的触发器（读屏角色是菜单，如「导入」）。
@@ -748,8 +702,6 @@ fn live_files() -> ShellViewModel {
     let mut model = ShellViewModel::default();
     model.workspace.present_repository(repository("ready"));
     model.reduce(ShellMessage::FileBrowserLoaded(Ok(snapshot())));
-    // 有正在播放的条目，文件页才放播放条；这一条不在播放集里，写「未选择播放内容」。
-    model.player.current_id = Some("gone".into());
     model.reduce(ShellMessage::TaskProgressLoaded(vec![
         running_task("task-1"),
         running_task("task-2"),

@@ -210,7 +210,7 @@ fn tools(cell: &CardCell, item: CardItem, width: f32, directory: bool, plays: bo
     let more = round(DOTS, "更多", ControlSize::Small)
         .key(view_key("file-more", key))
         .on_cx(move |_, _: &Activate, cx| {
-            let (x, y) = grid::last_press();
+            let (x, y) = grid::menu_spot();
             cx.dispatch_program_all(file_message(FilesMessage::OpenEntryMenu {
                 path: path.clone(),
                 x,

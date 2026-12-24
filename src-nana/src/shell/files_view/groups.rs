@@ -198,7 +198,11 @@ fn line_height(card: f32) -> f32 {
 
 /// 全部卡片的位置，键盘移动用，还没建出来的也在里面。`path` 是组的标识。
 pub(in crate::shell) fn slots(model: &ShellViewModel) -> Vec<RowSlot> {
-    let width = super::list_width(model);
+    slots_at(model, super::list_width(model))
+}
+
+/// 列表内容宽是 `width` 时全部卡片的位置。
+pub(in crate::shell) fn slots_at(model: &ShellViewModel, width: f32) -> Vec<RowSlot> {
     let (columns, card) = shape(width, model.files.display_mode.is_list());
     let height = line_height(card);
     model

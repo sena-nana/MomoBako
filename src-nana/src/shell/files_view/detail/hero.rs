@@ -10,7 +10,7 @@ use super::super::super::ShellMessage;
 use super::super::super::files::FilesMessage;
 use super::super::super::input::InputMessage;
 use super::super::cards::{PreviewLook, preview_box, round};
-use super::super::{file_message, grid};
+use super::super::{file_message, grid, style};
 use crate::theme_map::tiers::Hairline;
 
 /// 图高 190，和画板一致。
@@ -63,7 +63,7 @@ pub(super) fn hero(preview: Signal<PreviewLook>, target: Signal<HeroTarget>, key
     let more = round(DOTS, "更多", ControlSize::Medium)
         .key("file-hero-more")
         .on_cx(move |_, _: &Activate, cx| {
-            let (x, y) = grid::last_press();
+            let (x, y) = grid::menu_spot();
             cx.dispatch_program_all(file_message(FilesMessage::OpenEntryMenu {
                 path: path(),
                 x,
@@ -99,6 +99,8 @@ fn frame() -> Stack {
 pub(super) const STACKED: usize = 3;
 const CARD_WIDTH: f32 = 130.0;
 const CARD_HEIGHT: f32 = 160.0;
+/// 这一摞最多占多宽，和右栏里的宽度一样；详情排到列表下面时也不散开。
+const STACK_WIDTH: f32 = 284.0;
 
 /// 选了几项：前三张叠成一摞，第一张在最上面，两边的稍稍转开。
 pub(super) fn stack(looks: Signal<Vec<PreviewLook>>) -> AnyView {
@@ -131,7 +133,12 @@ pub(super) fn stack(looks: Signal<Vec<PreviewLook>>) -> AnyView {
                 &format!("stack-{index}"),
             );
             let card = Hairline::hairline(
-                Stack::column(0.0).radius(RadiusTier::Lg),
+                style::fixed(
+                    Stack::column(0.0).radius(RadiusTier::Lg),
+                    // 图外面再留一圈底色的细边，叠着的几张才分得开。
+                    CARD_WIDTH + 2.0,
+                    CARD_HEIGHT + 2.0,
+                ),
                 SemanticColorRole::Background,
             )
             .with_layout(move |layout| {
@@ -146,7 +153,10 @@ pub(super) fn stack(looks: Signal<Vec<PreviewLook>>) -> AnyView {
                 .into_any()
         },
     );
-    widget(frame().height(LengthSpec::Px(HERO_HEIGHT)))
+    let pile = frame()
+        .height(LengthSpec::Px(HERO_HEIGHT))
+        .with_layout(|layout| layout.max_width = Some(LengthSpec::Px(STACK_WIDTH)));
+    widget(pile)
         .children((cards,))
         .key("file-detail-stack")
         .into_any()

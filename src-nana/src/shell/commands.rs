@@ -163,7 +163,7 @@ impl Command {
             Self::Delete => ("删除选中项", "文件", "Delete"),
             Self::Restore => ("还原选中项", "文件", ""),
             Self::SelectAll => ("全选", "文件", "Ctrl+A"),
-            Self::ClearSelection => ("取消选择", "文件", ""),
+            Self::ClearSelection => ("取消选择", "文件", "Esc"),
             Self::UndoMetadata => ("撤销元数据修改", "元数据", "Ctrl+Z"),
             Self::RedoMetadata => ("重做元数据修改", "元数据", "Ctrl+Shift+Z"),
         }
@@ -331,6 +331,7 @@ impl Command {
             (false, false, "f2") => Self::Rename,
             (false, false, "delete") => Self::Delete,
             (false, false, "enter") => Self::OpenSelected,
+            (false, false, "escape") => Self::ClearSelection,
             (false, false, "backspace") => Self::GoParent,
             _ => return None,
         })
@@ -411,6 +412,10 @@ pub(crate) fn shortcut_messages(
     let Some(command) = Command::from_key(key).filter(|_| !key.repeat) else {
         return Vec::new();
     };
+    // 有能关的一层时 Escape 先关那一层，选择留着。
+    if command == Command::ClearSelection && escape_layer(model).is_some() {
+        return Vec::new();
+    }
     let opens_card = command == Command::OpenSelected && place == FocusPlace::Card;
     if (consumed && !opens_card)
         || (typing && !command.works_while_typing())

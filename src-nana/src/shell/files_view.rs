@@ -36,7 +36,7 @@ mod timeline;
 mod toolbar;
 #[cfg(test)]
 pub(crate) use grid::reset_row_click_state;
-pub(crate) use grid::{load_more_if_sentinel_near, note_press};
+pub(crate) use grid::{load_more_if_sentinel_near, note_menu_spot, note_press};
 mod arrange;
 mod board_lines;
 mod cards;
@@ -48,6 +48,7 @@ mod virtual_rows;
 pub(crate) use board::estimated_list_width;
 pub(super) use groups::{
     GROUP_CARD, card_key as group_card_key, cover_row, next_group, slots as group_slots,
+    slots_at as group_slots_at,
 };
 pub(crate) use virtual_rows::{Packing, RowSlot, row_slots};
 mod board;

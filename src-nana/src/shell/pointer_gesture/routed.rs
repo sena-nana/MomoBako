@@ -83,6 +83,25 @@ fn note_external_folder_drag(
     }
 }
 
+/// 按过键以后，按钮要是接着打开菜单，就放在现在有焦点的那个控件下沿。按下时回车已经送给了控件，
+/// 所以每次按键都记，Tab 走到按钮上时就记好了。
+fn note_key_spot(document: &nana_ui::runtime::RuntimeDocument) {
+    let world = document.context().world();
+    let Some(focused) = world.focused(document.document()) else {
+        return;
+    };
+    let Some(bounds) = world.layout_box(focused) else {
+        return;
+    };
+    let mut y = bounds.y + bounds.height;
+    let mut current = world.parent_id(focused);
+    while let Some(node) = current {
+        y -= world.scroll_offset(node).unwrap_or_default().y;
+        current = world.parent_id(node);
+    }
+    crate::shell::files_view::note_menu_spot(bounds.x, y);
+}
+
 /// 列表空白处的点按：按下时记下，移动时记最远距离，松手时没走出容差、也没按着 Ctrl / Meta 就清空选择。
 /// 走出容差的已经是框选，由列表框的 `PointerDragged` 处理。
 fn note_blank_press(
@@ -90,6 +109,9 @@ fn note_blank_press(
     document: &nana_ui::runtime::RuntimeDocument,
     payload: &InputPayload,
 ) {
+    if matches!(payload, InputPayload::Key(_)) {
+        note_key_spot(document);
+    }
     let InputPayload::Pointer(pointer) = payload else {
         return;
     };
