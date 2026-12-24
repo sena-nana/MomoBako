@@ -8,8 +8,7 @@ use super::{
     SortDirection,
 };
 
-/// 按当前查询和筛选组装请求。只有筛选生效时才把搜索收进当前资源库的当前文件夹，
-/// 只有查询文字时搜全部资源库。
+/// 按当前查询和筛选组装请求，找的范围照 `scope`，空的范围是全部资源库。
 pub(crate) fn build_search_request(
     query: &str,
     filters: &SearchFilters,
@@ -32,10 +31,9 @@ pub(crate) fn build_search_request(
     );
     metadata_filters.extend(parse_metadata(&filters.metadata_filters));
     let sort_field = filters.sort_field.trim();
-    let filtered = filters.has_active_filters();
     SearchRequestDraft {
         query: query.to_string(),
-        repo_id: filtered.then(|| scope.repo_id.clone()).flatten(),
+        repo_id: scope.repo_id.clone(),
         asset_kinds: normalize_values(&filters.asset_kinds),
         exclude_query: nonempty(&filters.exclude_query),
         tags: normalize_values(&filters.tags),
@@ -56,7 +54,7 @@ pub(crate) fn build_search_request(
         limit: filters.limit,
         min_rating: filters.min_rating,
         facet_filters: filters.facets.clone(),
-        path_prefix: filtered.then(|| scope.folder()).flatten(),
+        path_prefix: scope.folder(),
     }
 }
 
@@ -206,7 +204,7 @@ fn parse_paths(value: &str) -> Vec<String> {
 }
 
 impl SearchFilters {
-    /// 排除关键词、排除路径和数值日期排除不单独把搜索收进当前仓库。
+    /// 有没有查询文字以外的条件。
     pub fn has_active_filters(&self) -> bool {
         self.active_count() > 0
     }

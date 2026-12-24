@@ -653,9 +653,13 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "preview-audio-failed" => &["无法预览该音频", "没有原生解码器"],
         // 刷新文件夹树时仓库还在同步：侧栏状态区写第一步和百分比。
         "folder-tree-refresh" => &["扫描文件夹结构", "33%"],
-        "filter-bar" => &["筛选「默认资源库」", "格式筛选"],
-        // 三个条件生效，结果是命中的 cover.png。
-        "filter-bar-active" => &["3 个条件", "默认资源库 / cover.png"],
+        "filter-bar" => &["格式筛选", "收起更多条件"],
+        // 三个条件生效，都写在搜索框里，下面的网格是 cover.png。
+        "filter-bar-active" => &["去掉 png", "去掉 红色", "去掉 三星以上", "cover.png"],
+        // 选了红色，正在打「参」：建议里有标签和照原文找，数量是后端数的。
+        "search-suggest" => &["去掉 红色", "标签 参考", "名字和信息里有「参」", "1 项"],
+        // 标题照条件写。
+        "search-conditions" => &["红色、四星以上的素材", "cover.png"],
         // 查询跑完没有命中：空状态写明全部资源库里没有匹配的文件。
         "search-empty" => &[
             "全部资源库 · 查询「不存在的文件」",
@@ -690,12 +694,12 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         ],
         // 没有资源库：写空状态标题和说明，不写仓库名、命中或查询。
         "search-no-library" => &["搜索结果", "还没有可搜索的资源库"],
-        // 「音乐」文件夹认成音乐库：艺术家先收着，命中按「首」数。
-        "filter-facets" => &["筛选「音乐」", "艺术家筛选", "全部 9 个", "10 首", "3:42"],
-        "filter-facets-expanded" => &["筛选「音乐」", "收起", "旧仓库  1"],
-        "filter-facets-loading" => &["筛选「音乐」", "正在统计可选的取值…"],
+        // 「音乐」文件夹认成音乐库：艺术家先收着。
+        "filter-facets" => &["艺术家筛选", "全部 9 个"],
+        "filter-facets-expanded" => &["收起", "旧仓库  1"],
+        "filter-facets-loading" => &["正在统计可选的取值…"],
         // 统计派发出去时领域服务没起来。
-        "filter-facets-failed" => &["筛选「音乐」", "统计取值失败：领域服务未启动", "重试"],
+        "filter-facets-failed" => &["统计取值失败：领域服务未启动", "重试"],
         // 移动还没回来：文件列写「正在处理文件」，任务弹层的仓库操作行爬到上限。
         "file-operation-progress" => &["正在处理文件", "移动文件", "移动到目标文件夹", "88%"],
         // 换仓库停在启动页第 2 步，侧栏收起。

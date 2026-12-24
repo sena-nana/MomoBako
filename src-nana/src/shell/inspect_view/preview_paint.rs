@@ -289,7 +289,7 @@ impl Painter for VinylRecord {
 ///
 /// 只有一段 `ellipse` 的路径，NanaUI（cd651e9）按圆角收到一半的方块画，主题的圆角形状选「平滑」时
 /// 圆会变成超椭圆。前面多一个不画东西的 `move_to`，走普通路径，形状和主题无关。
-fn circle_path(rect: LayoutBox) -> PaintPath {
+pub(crate) fn circle_path(rect: LayoutBox) -> PaintPath {
     let mut path = PaintPath::new();
     path.move_to(rect.x + rect.width, rect.y + rect.height / 2.0)
         .ellipse(rect);

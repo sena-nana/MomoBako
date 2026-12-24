@@ -239,7 +239,7 @@ impl InspectState {
     }
 
     /// 这条保存结果回来以后要重读哪个仓库的摘要：成功写进了标签组的保存，后端重排了这个素材的索引标签，
-    /// 侧栏「未标签」计数、筛选栏和标签菜单的候选都要跟着变。要在归约这条结果之前问，归约会收掉 `in_flight`。
+    /// 侧栏「未标签」计数、更多条件和标签菜单的候选都要跟着变。要在归约这条结果之前问，归约会收掉 `in_flight`。
     pub(in super::super) fn retagged_repository(&self, message: &InspectMessage) -> Option<String> {
         let InspectMessage::MetadataSaved(Ok((outcome, detail))) = message else {
             return None;

@@ -63,7 +63,7 @@ fn host_failures_show_until_the_next_operation_starts() {
         StatusLine::Failure("定位失败：系统找不到指定的文件。".into())
     );
 
-    // 和操作无关的消息不清：后台日志、缩略图、开合筛选栏。
+    // 和操作无关的消息不清：后台日志、缩略图、开合更多条件。
     model.reduce(ShellMessage::ThumbnailPixels(Vec::new()));
     model.reduce(ShellMessage::Inspect(InspectMessage::ToggleFilterBar));
     assert!(failure(&model).is_some(), "无关的消息不该清掉失败");

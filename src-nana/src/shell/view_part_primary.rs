@@ -14,9 +14,7 @@ use nana_ui::runtime::{
 };
 
 use super::hot::HotSignals;
-use super::inspect_search_view::{
-    FilterBarSignals, FilterBarView, SearchPanelSignals, SearchPanelView,
-};
+use super::inspect_search_view::{SearchPanelSignals, SearchPanelView};
 use super::remount_state;
 use super::route_admin::AdminSignals;
 use super::route_continue::ContinueSignals;
@@ -61,7 +59,7 @@ pub(crate) enum RouteKey {
 impl RouteKey {
     /// 按 ViewModel 取当前路由。有仓库时按面板分：文件、回收站和智能文件夹是文件路由，其余面板各是
     /// 一条路由。还没有资源库时搜索、日志、拓展和动作照样是各自的路由（只有文件和播放集
-    /// 面板要有仓库，筛选栏没有仓库时自己藏起来），其余面板是空库页。页面身份只区分设置页，其余的
+    /// 面板要有仓库），其余面板是空库页。页面身份只区分设置页，其余的
     /// （播放集页、插件设置页、任务页）只给验收场景起名用。
     pub(crate) fn of(model: &ShellViewModel) -> Self {
         let settings_page = matches!(model.page, ShellPage::Settings | ShellPage::SettingsError);
@@ -102,15 +100,15 @@ fn route_view(route: RouteKey, signals: RouteSignals, hot: HotSignals) -> AnyVie
         RouteKey::Startup => super::route_startup::view(signals.startup, hot),
         RouteKey::Missing => super::route_missing::view(signals.missing),
         RouteKey::Empty => super::route_empty::view(signals.empty),
-        RouteKey::Search => super::route_search::view(signals.filter, signals.search),
+        RouteKey::Search => super::route_search::view(signals.search),
         RouteKey::EmptySearch => super::route_search::empty_library(signals.search),
         RouteKey::Settings => super::route_settings::view(signals.admin),
-        RouteKey::Logs => super::route_admin::logs(signals.filter, signals.admin),
-        RouteKey::Extensions => super::route_admin::extensions(signals.filter, signals.admin),
-        RouteKey::Actions => super::route_admin::actions(signals.filter, signals.admin),
-        RouteKey::Files => super::route_files::view(signals.filter, signals.files, hot),
-        RouteKey::Continue => super::route_continue::view(signals.filter, signals.continues),
-        RouteKey::Playlists => super::route_playlists::view(signals.filter, signals.playlists, hot),
+        RouteKey::Logs => super::route_admin::logs(signals.admin),
+        RouteKey::Extensions => super::route_admin::extensions(signals.admin),
+        RouteKey::Actions => super::route_admin::actions(signals.admin),
+        RouteKey::Files => super::route_files::view(signals.files, hot),
+        RouteKey::Continue => super::route_continue::view(signals.continues),
+        RouteKey::Playlists => super::route_playlists::view(signals.playlists, hot),
     }
 }
 
@@ -120,8 +118,6 @@ pub(crate) struct RouteSignals {
     startup: StartupSignals,
     missing: MissingSignals,
     empty: EmptySignals,
-    /// 首页筛选栏：启动页和设置页以外每次同步都写，首页路由用 `resident_filter_bar` 嵌进外框。
-    filter: FilterBarSignals,
     /// 搜索面板，有仓库和没有资源库的两条搜索路由共用。
     search: SearchPanelSignals,
     /// 设置、日志、拓展和动作页。
@@ -137,7 +133,6 @@ impl RouteSignals {
             startup: StartupSignals::new(model),
             missing: MissingSignals::new(model),
             empty: EmptySignals::new(model),
-            filter: FilterBarSignals::new(),
             search: SearchPanelSignals::new(),
             admin: AdminSignals::new(),
             files: FilesRouteSignals::new(model),
@@ -146,7 +141,7 @@ impl RouteSignals {
         }
     }
 
-    /// 只写当前路由的投影：别的路由进来之前会先写一次再建分支。筛选栏属于首页外框，首页各路由都写。
+    /// 只写当前路由的投影：别的路由进来之前会先写一次再建分支。
     fn write(&self, route: RouteKey, model: &ShellViewModel) {
         match route {
             RouteKey::Startup => self.startup.write(StartupView::project(model)),
@@ -162,13 +157,6 @@ impl RouteSignals {
             RouteKey::Files => self.files.write(model),
             RouteKey::Continue => self.continues.write(model),
             RouteKey::Playlists => self.playlists.write(model),
-        }
-        // 筛选栏只在有仓库的首页上出现：启动、设置、缺失和空库页都不写。
-        if !matches!(
-            route,
-            RouteKey::Startup | RouteKey::Settings | RouteKey::Missing | RouteKey::Empty
-        ) {
-            self.filter.write(FilterBarView::project(model));
         }
     }
 }

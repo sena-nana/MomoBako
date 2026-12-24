@@ -36,7 +36,7 @@ fn search_criteria_follow_the_filter_rules() {
     state.reduce(Some("repo"), InspectMessage::RunSearch);
     let request = last_search(&mut state);
     assert_eq!(request.query, "peach");
-    assert!(request.repo_id.is_none(), "只有查询时是全局搜索");
+    assert_eq!(request.repo_id.as_deref(), Some("repo"), "在当前仓库里找");
 
     state.reduce(
         Some("repo"),
@@ -116,7 +116,7 @@ fn search_criteria_follow_the_filter_rules() {
         ["peach"],
         "筛选不写数据，只读仓库也能用"
     );
-    assert!(!read_only.effects.is_empty());
+    assert!(read_only.search_ui.reveal_panel, "看结果");
 }
 
 /// 跑完的带条件搜索哪怕没有命中也记为已搜索；清空条件、筛选缺仓库或切换资源库后回到等条件。
@@ -130,6 +130,7 @@ fn finished_search_without_hits_is_not_waiting_for_criteria() {
         );
     };
     let mut state = InspectState::default();
+    state.search_ui.everywhere = true;
     assert!(!state.searched);
     state.reduce(
         Some("repo"),
@@ -273,7 +274,7 @@ fn color_and_shape_inputs_submit_like_add_and_clear_the_field() {
 }
 
 #[test]
-fn clear_keeps_the_query_and_resets_every_input() {
+fn clear_drops_the_words_and_resets_every_input() {
     let mut state = InspectState::default();
     state.reduce(Some("repo"), InspectMessage::SetQuery("peach".into()));
     state.reduce(Some("repo"), InspectMessage::ToggleFilterBar);
@@ -304,25 +305,16 @@ fn clear_keeps_the_query_and_resets_every_input() {
     );
     state.take_effects();
     state.reduce(Some("repo"), InspectMessage::ClearFilters);
-    assert_eq!(state.query, "peach");
-    assert!(state.filter_bar_open, "清除不收起筛选栏");
+    assert!(state.query.is_empty(), "查询文字也是条件");
+    assert!(state.filter_bar_open, "清除不收起面板");
     assert!(state.filters.tags.is_empty());
     assert_eq!(
         state.search_ui.draft,
         super::super::SearchDraft::default(),
         "清除清空所有输入并把排序方向改回升序"
     );
-    let request = last_search(&mut state);
-    assert_eq!(request.query, "peach");
-    assert!(request.repo_id.is_none());
-
     state.reduce(Some("repo"), InspectMessage::ToggleFilterBar);
     assert!(!state.filter_bar_open);
-    state.reduce(Some("repo"), InspectMessage::ToggleFilterBar);
-    state.reduce(Some("repo"), InspectMessage::CloseFilterBar);
-    assert!(!state.filter_bar_open, "关闭只收起筛选栏");
-    state.reduce(Some("repo"), InspectMessage::CloseFilterBar);
-    assert!(!state.filter_bar_open, "再点关闭不会重新打开");
 }
 
 #[test]
@@ -346,10 +338,6 @@ fn advanced_inputs_parse_and_apply_together() {
     let request = last_search(&mut state);
     assert_eq!(request.exclude_query.as_deref(), Some("nope"));
     assert_eq!(request.exclude_path_prefixes, ["a/b", "c"]);
-    assert!(
-        request.repo_id.is_none(),
-        "排除关键词和排除路径不把搜索收进当前仓库"
-    );
 
     for (field, value) in [
         (AdvancedField::Metadata, "artist=momo, =x, key="),
@@ -463,9 +451,9 @@ fn shortcut_rewrites_metadata_and_sort_and_clears_the_excludes() {
 }
 
 #[test]
-fn active_filter_count_counts_each_active_filter() {
+fn active_count_counts_each_active_filter() {
     let mut state = InspectState::default();
-    assert_eq!(state.active_filter_count(), 0);
+    assert_eq!(state.filters.active_count(), 0);
     state.filters.facets = vec![crate::backend::services::repository::FacetFilter {
         key: "extension".into(),
         values: vec!["png".into()],
@@ -477,20 +465,9 @@ fn active_filter_count_counts_each_active_filter() {
     state.filters.exclude_path_prefixes = "tmp".into();
     state.filters.exclude_number_filters = "width=0..1".into();
     assert_eq!(
-        state.active_filter_count(),
+        state.filters.active_count(),
         5,
         "排除关键词、路径和数值范围不计数"
     );
     assert!(state.filters.has_active_filters());
-}
-
-#[test]
-fn search_query_waits_250ms_before_running() {
-    let mut state = InspectState::default();
-    state.reduce(Some("repo"), InspectMessage::SetQuery("peach".into()));
-    assert!(state.effects.is_empty());
-    assert!(!state.poll_own(249, Some("repo")));
-    assert!(state.effects.is_empty());
-    assert!(state.poll_own(1, Some("repo")));
-    assert_eq!(last_search(&mut state).query, "peach");
 }

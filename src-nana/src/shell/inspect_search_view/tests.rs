@@ -1,4 +1,4 @@
-//! 搜索面板和筛选栏挂到生产壳层后的语义节点：分组名、芯片、输入框名称、禁用态和文案。
+//! 搜索面板和更多条件挂到生产壳层后的语义节点：分组名、芯片、输入框名称、禁用态和文案。
 //! 常驻视图里藏起的块节点还在，布局以后才退出无障碍树，所以都先排一次版再取节点。
 
 use nana_ui::runtime::{AccessibilityNode, AccessibilityRole};
@@ -49,7 +49,6 @@ fn active_filter_bar_lists_groups_candidates_and_inputs() {
         "文件标签筛选",
         "文件颜色筛选",
         "形状筛选",
-        "评分筛选",
         "高级筛选",
     ] {
         assert!(
@@ -61,15 +60,14 @@ fn active_filter_bar_lists_groups_candidates_and_inputs() {
     }
     assert!(!has(&nodes, "库类型筛选"), "没有库类型条目时不显示快捷方式");
     for chip in [
-        "pdf  1", "png  1", "参考", "封面", "文档", "#3fa796", "红色", "横版", "竖版", "全部",
-        "1 星+", "3 星+", "5 星+",
+        "pdf  1", "png  1", "参考", "封面", "文档", "#3fa796", "红色", "横版", "竖版",
     ] {
         button(&nodes, chip);
     }
-    assert!(has(&nodes, "筛选「默认资源库」"));
-    assert!(has(&nodes, "3 个条件"));
-    assert!(!button(&nodes, "清除").disabled, "有条件时可以清除");
-    button(&nodes, "关闭筛选栏");
+    for chosen in ["去掉 png", "去掉 红色", "去掉 三星以上"] {
+        button(&nodes, chosen);
+    }
+    button(&nodes, "清除全部条件");
     button(&nodes, "应用");
     let adds = find(&nodes, "添加");
     assert_eq!(adds.len(), 2, "颜色和形状各一个「添加」");
@@ -102,7 +100,7 @@ fn active_filter_bar_lists_groups_candidates_and_inputs() {
 }
 
 #[test]
-fn plain_filter_bar_hides_empty_groups_and_disables_clear() {
+fn plain_filter_bar_hides_empty_groups() {
     let nodes = nodes("filter-bar");
     assert!(has(&nodes, "格式筛选"), "格式来自统计");
     assert!(!has(&nodes, "文件标签筛选"), "没有标签候选时不显示标签组");
@@ -113,14 +111,8 @@ fn plain_filter_bar_hides_empty_groups_and_disables_clear() {
     assert!(!nodes.iter().any(|node| {
         node.label
             .as_deref()
-            .is_some_and(|label| label.ends_with("个条件"))
+            .is_some_and(|label| label.starts_with("去掉 "))
     }));
-    assert!(
-        button(&nodes, "清除").disabled,
-        "没有条件也没有查询时清除禁用"
-    );
-    assert!(has(&nodes, "等待搜索条件"));
-    assert!(has(&nodes, "搜索结果"), "还没搜时标题不写数量");
 }
 
 #[test]
@@ -128,7 +120,7 @@ fn results_panel_shows_scope_summary_counts_and_hit_context() {
     let nodes = nodes("search-results");
     for label in [
         "1 个文件",
-        "查询「封面」",
+        "全部资源库 · 查询「封面」",
         "存为智能文件夹",
         "默认资源库 / cover.png",
     ] {
@@ -146,7 +138,7 @@ fn results_panel_shows_scope_summary_counts_and_hit_context() {
     assert!(!has(&nodes, "等待搜索条件"));
 }
 
-/// 在离屏会话里点筛选栏：芯片、颜色输入回车、评分和清除都走生产消息链路。
+/// 在离屏会话里点更多条件：芯片、颜色输入回车、评分和清除都走生产消息链路。
 #[test]
 fn clicking_chips_and_submitting_inputs_drive_the_search() {
     use nana_ui_devtools::agent::RuntimeAgentSession;
@@ -187,7 +179,7 @@ fn clicking_chips_and_submitting_inputs_drive_the_search() {
     assert!(session.click_node(png).expect("点 png"));
     pump(&mut session, &mut model, "点 png");
     assert_eq!(model.inspect.filters.facets[0].values, ["png"]);
-    assert!(has(&session_nodes(&session), "1 个条件"));
+    assert!(has(&session_nodes(&session), "去掉 png"));
 
     let color = node_id(&session, "输入文件颜色", "text-input");
     assert!(session.click_node(color).expect("点颜色输入"));
@@ -223,22 +215,11 @@ fn clicking_chips_and_submitting_inputs_drive_the_search() {
             .any(|node| node.label.as_deref() == Some("青色") && node.role == "button")
     );
 
-    let rating = node_id(&session, "4 星+", "button");
-    assert!(session.click_node(rating).expect("点 4 星+"));
-    pump(&mut session, &mut model, "点 4 星+");
-    assert_eq!(model.inspect.filters.min_rating, Some(4.0));
-
-    let clear = node_id(&session, "清除", "button");
+    let clear = node_id(&session, "清除全部条件", "button");
     assert!(session.click_node(clear).expect("点清除"));
     pump(&mut session, &mut model, "点清除");
-    assert_eq!(model.inspect.active_filter_count(), 0);
-    assert!(model.inspect.filter_bar_open, "清除不收起筛选栏");
-
-    let close = node_id(&session, "关闭筛选栏", "button");
-    assert!(session.click_node(close).expect("点关闭"));
-    pump(&mut session, &mut model, "点关闭");
-    assert!(!model.inspect.filter_bar_open);
-    assert!(!has(&session_nodes(&session), "筛选「默认资源库」"));
+    assert_eq!(model.inspect.filters.active_count(), 0);
+    assert!(model.inspect.filter_bar_open, "清除不收起面板");
 }
 
 fn session_nodes(session: &nana_ui_devtools::agent::RuntimeAgentSession) -> Vec<AccessibilityNode> {
@@ -266,7 +247,6 @@ fn search_no_library_draws_the_empty_copy() {
     assert!(!has(&nodes, "还没有可用资源库"), "空库拖入页不该盖住搜索");
     assert!(!has(&nodes, "没有匹配的文件"));
     assert!(!has(&nodes, "等待搜索条件"));
-    assert!(!has(&nodes, "筛选「默认资源库」"));
     assert!(!has(&nodes, "格式筛选"));
     assert!(!has(&nodes, "默认资源库"));
     assert!(!has(&nodes, "cover.png"));
@@ -279,12 +259,11 @@ fn empty_search_keeps_the_filter_bar_closed() {
     assert!(has_empty_state(
         &nodes,
         "没有匹配的文件",
-        "全部资源库里没有符合当前条件的文件。调整关键词、标签或评分条件后再试。"
+        "全部资源库里没有符合当前条件的文件。换几个字再试。"
     ));
     assert!(!has(&nodes, "等待搜索条件"), "搜索已经跑完");
     assert!(has(&nodes, "全部资源库 · 查询「不存在的文件」"));
     assert!(has(&nodes, "0 个文件"));
-    assert!(!has(&nodes, "筛选「默认资源库」"), "筛选栏关闭");
 }
 
 /// 有资源库时搜索失败：错误行是服务没起来交回的原因，不写命中，也不说成没有匹配。
@@ -308,7 +287,6 @@ fn search_failed_scene_shows_only_the_service_error() {
     assert!(!has(&nodes, "没有匹配的文件"));
     assert!(!has(&nodes, "等待搜索条件"));
     assert!(!has(&nodes, "cover.png"));
-    assert!(!has(&nodes, "筛选「默认资源库」"));
 }
 
 /// 搜索失败且没有上一批结果：只写错误，不说成没有命中，也不说成在等条件。

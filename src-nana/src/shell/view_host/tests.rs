@@ -14,8 +14,8 @@ use crate::shell::host_events::HostMessage;
 use crate::shell::player::{PlayerMessage, QueueItem};
 use crate::shell::view_harness::ShellHarness;
 use crate::shell::{
-    GapMessage, InspectMessage, ShellMessage, ShellPage, ShellViewModel, SidebarMessage,
-    ThumbnailFrame,
+    FinderMessage, GapMessage, InspectMessage, ShellMessage, ShellPage, ShellViewModel,
+    SidebarMessage, ThumbnailFrame,
 };
 
 fn scene(name: &str) -> ShellViewModel {
@@ -123,7 +123,7 @@ fn title_bar_search_keeps_its_preedit_through_messages_and_frames() {
     harness.flush();
     assert_eq!(harness.input("全局搜索"), search);
     assert_eq!(harness.value(search), "中");
-    assert_eq!(harness.model.inspect.query, "中");
+    assert_eq!(harness.model.inspect.search_ui.finder.text, "中");
     let dialog = harness.content_roots().0.expect("组合结束后对话框打开");
     let focused = harness.focused().expect("焦点");
     assert!(
@@ -158,7 +158,7 @@ fn search_draft_survives_a_background_message_ahead_of_its_keystroke() {
     }
     harness.flush();
     assert_eq!(harness.value(search), "ab");
-    assert_eq!(harness.model.inspect.query, "ab");
+    assert_eq!(harness.model.inspect.search_ui.finder.text, "ab");
 }
 
 /// 对话框常驻以后，组合中的输入框不再等重挂：后台消息、对话框自己的状态变化和动效帧都只改
@@ -385,9 +385,7 @@ fn mount_shell_tells_live_documents_apart() {
     let mut first = crate::acceptance_document_for_model(model.clone()).expect("第一份文档");
     let second = crate::acceptance_document_for_model(model.clone()).expect("第二份文档");
     let mut changed = model.clone();
-    changed.reduce(ShellMessage::Inspect(InspectMessage::SetQuery(
-        "封面".into(),
-    )));
+    changed.reduce(ShellMessage::Finder(FinderMessage::SetText("封面".into())));
     crate::shell::mount_shell(&mut first, &changed).expect("同步第一份");
     // 同步只写信号，搜索框的值在下一次刷新时落到节点上。
     first

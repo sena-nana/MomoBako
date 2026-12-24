@@ -48,9 +48,13 @@
 - 侧栏收起时留在工作区的资源区里，跟着工作区一起停放，照常写信号；展开时工作区回到 body，侧栏原样回来。
 - 收起和展开的宽度过渡是工作区自己的区域过渡（`render::set_resources_collapsed`，NanaUI 按自己的动画时钟推进）：收起时资源区先在工作区里收到 0，`ShellView::stale` 等过渡走完才报排法变了、换成主区独占；展开时主区先回到工作区，`ShellView::sync` 在放好以后再让资源区从 0 展开。过渡期间工作区每帧重投影，会冲掉 AppShell 给 body 打的布局补丁，`prepare` 经 `ShellView::settle_workspace` 让 AppShell 重新投影补回。减少动态效果（`AppContext::reduced_motion()`）或工作区停放在树外时直接到位。过渡中读回的资源区尺寸不写进侧栏宽度（`window_host::sync_sidebar_resize`）。
 
-### 首页筛选栏
+### 搜索框和更多条件
 
-筛选栏属于首页外框，有仓库的首页路由都可能显示它。信号 `FilterBarSignals` 在 `RouteSignals::filter`，启动、设置、缺失仓库和空库页以外每次同步都写（关着时不算候选和库类型快捷方式）。常驻首页路由（文件、搜索、播放集、日志、拓展和动作页）在外框里嵌 `inspect_search_view::resident_filter_bar(signals.filter)`，显隐跟「有仓库且筛选栏打开」走 `.visible`；文件页的 `FilesRouteSignals` 不另存筛选栏的状态，读的是同一份 `RouteSignals::filter`。首页外框和纵向滚动主体只有一套：`route_home::{home_page, home_scroll}`，缺失仓库和空库页也用它（不嵌筛选栏）；设置和启动页的整页滚动是 `route_home::scroll_route`。日志页和拓展、动作页一样用 `home_scroll`：面板（`admin::style::workbench_panel`）至少撑满主体，日志列表的基准高写定为最矮高度 72（`admin_logs_view::LIST_FLOOR`）、伸展分走页头、工具条和筛选以下的高度，自己滚动，追踪时 `follow_end` 绑在列表上；窗口矮到连 72 都放不下时主体滚动。里层滚动区只把自己的盒子算进外层的滚动范围（NanaUI `941df646d` 起），列表里的日志再多，放得下的主体也不滚。
+搜索框是标题栏里的 NanaUI `Popover`（`finder_view.rs`）：框是触发器，里面有条件和输入框，面板挂在下面，所以面板开合不重建输入框。信号 `FinderSignals` 在标题栏的 `TitleSignals::finder`，其中「更多条件」是 `FilterBarSignals`，收着时不算候选和库类型快捷方式。状态和归约在 `inspect/search/finder.rs`，条件清单和标题在 `conditions.rs`，建议在 `suggest.rs`。条件生效以后 `sidebar::reveal` 按 `SearchRequestDraft` 查出一个没有名字的智能文件夹，文件页照常显示；只有在全部资源库里找才走 `search_assets` 和搜索路由。
+
+### 首页外框
+
+首页外框和纵向滚动主体只有一套：`route_home::{home_page, home_scroll}`，缺失仓库和空库页也用它；设置和启动页的整页滚动是 `route_home::scroll_route`。日志页和拓展、动作页一样用 `home_scroll`：面板（`admin::style::workbench_panel`）至少撑满主体，日志列表的基准高写定为最矮高度 72（`admin_logs_view::LIST_FLOOR`）、伸展分走页头、工具条和筛选以下的高度，自己滚动，追踪时 `follow_end` 绑在列表上；窗口矮到连 72 都放不下时主体滚动。里层滚动区只把自己的盒子算进外层的滚动范围（NanaUI `941df646d` 起），列表里的日志再多，放得下的主体也不滚。
 
 ## 改成常驻的步骤
 

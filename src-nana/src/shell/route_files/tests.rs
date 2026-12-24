@@ -1,5 +1,5 @@
 //! 常驻文件路由的回归：五千条目录里缩略图到达、选中和后台消息只改该改的那一张卡片，别的卡片节点和
-//! 滚动位置都不动；元数据输入框和筛选栏输入框在组合输入中不被别的更新打断；一串更新以后的文档和
+//! 滚动位置都不动；元数据输入框和更多条件输入框在组合输入中不被别的更新打断；一串更新以后的文档和
 //! 同一 ViewModel 新挂的一样（`assert_same_as_fresh_mount` 比无障碍树，也比组装路径、整份样式和选中
 //! 禁用等状态）；外部拖放按归约时的面板决定；列表不因为自己量出的宽度反复重建。
 
@@ -18,7 +18,9 @@ use crate::shell::files::{DisplayMode, FileRow, FilesEffect, FilesMessage};
 use crate::shell::host_events::HostMessage;
 use crate::shell::player::PlayerMessage;
 use crate::shell::view_harness::ShellHarness;
-use crate::shell::{InspectMessage, ShellMessage, ShellViewModel, ThumbnailFrame, WorkspacePanel};
+use crate::shell::{
+    FinderMessage, InspectMessage, ShellMessage, ShellViewModel, ThumbnailFrame, WorkspacePanel,
+};
 use crate::theme_map::tiers;
 
 fn scene(name: &str) -> ShellViewModel {
@@ -472,16 +474,16 @@ fn metadata_draft_survives_a_background_message_ahead_of_its_keystroke() {
     assert_eq!(harness.input_within("inspect-comment"), comment);
 }
 
-/// 文件页上的常驻筛选栏：颜色输入框组合输入中，后台消息、缩略图和音量都不换输入框、不断预编辑，
+/// 文件页上的更多条件：颜色输入框组合输入中，后台消息、缩略图和音量都不换输入框、不断预编辑，
 /// 主区一次都不重挂；提交后字落在原节点上。改筛选条件会切到搜索面板，那是换路由，不在这里。
 #[test]
 fn filter_bar_on_the_files_route_keeps_its_input_through_updates() {
     let mut harness = ShellHarness::mount(scene("live-files-plain"));
     settle(&mut harness);
-    harness.apply(ShellMessage::Inspect(InspectMessage::ToggleFilterBar));
+    harness.apply(ShellMessage::Finder(FinderMessage::OpenMore));
     harness.apply(ShellMessage::Inspect(InspectMessage::ToggleMoreFilters));
     settle(&mut harness);
-    let bar = harness.keyed("workspace-filter-bar").expect("筛选栏");
+    let bar = harness.keyed("workspace-filter-bar").expect("更多条件");
     let input = harness.input("输入文件颜色");
     harness.focus(input);
     harness.compose("hong");
@@ -497,7 +499,7 @@ fn filter_bar_on_the_files_route_keeps_its_input_through_updates() {
         assert_eq!(
             harness.input("输入文件颜色"),
             input,
-            "更新换掉了筛选栏的颜色输入框"
+            "更新换掉了更多条件的颜色输入框"
         );
         assert_eq!(
             harness.preedit(input).as_deref(),
@@ -509,12 +511,12 @@ fn filter_bar_on_the_files_route_keeps_its_input_through_updates() {
     assert_eq!(
         harness.keyed("workspace-filter-bar"),
         Some(bar),
-        "筛选栏不该重建"
+        "更多条件不该重建"
     );
     assert_eq!(
         harness.view_stats().remounts,
         remounts,
-        "常驻筛选栏不该让主区重挂"
+        "更多条件不该让主区重挂"
     );
     harness.commit("红");
     for message in harness.take_messages() {
@@ -536,7 +538,7 @@ enum Step {
     Edit(fn(&mut ShellViewModel)),
 }
 
-/// 一串文件页上的操作：换展示方式、选中、评分、换目录、进回收站、打开预览再返回、编辑元数据、开关筛选栏和
+/// 一串文件页上的操作：换展示方式、选中、评分、换目录、进回收站、打开预览再返回、编辑元数据、开关更多条件和
 /// 导入菜单，以及拖动中的放置态、加载更多和窄窗口这些绑在样式、图标和禁用上的状态。每一步之后
 /// 增量同步的文档都和同一 ViewModel 新挂的一样。
 #[test]
@@ -575,8 +577,8 @@ fn incremental_files_route_matches_a_fresh_mount_step_by_step() {
         ))),
         Step::Message(ShellMessage::Files(FilesMessage::ImportMenuToggled(true))),
         Step::Message(ShellMessage::Files(FilesMessage::ImportMenuToggled(false))),
-        Step::Message(ShellMessage::Inspect(InspectMessage::ToggleFilterBar)),
-        Step::Message(ShellMessage::Inspect(InspectMessage::ToggleFilterBar)),
+        Step::Message(ShellMessage::Finder(FinderMessage::OpenMore)),
+        Step::Message(ShellMessage::Finder(FinderMessage::Close)),
         Step::Edit(|model| {
             model.set_viewport_width(880.0);
         }),

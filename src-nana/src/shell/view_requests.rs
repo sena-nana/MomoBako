@@ -15,6 +15,7 @@ const REVEAL_FRAMES: u8 = 4;
 #[derive(Clone, Debug, Default)]
 pub(super) struct ViewRequests {
     search_focus: u64,
+    search_blur: u64,
     reveal: u64,
     /// 还要等几帧；为 0 时没有在等的行。
     waiting: u8,
@@ -35,6 +36,10 @@ impl ViewRequests {
         if self.search_focus != model.commands.search_focus {
             self.search_focus = model.commands.search_focus;
             changed |= focus_search(document);
+        }
+        if self.search_blur != model.commands.search_blur {
+            self.search_blur = model.commands.search_blur;
+            changed |= leave_search(document);
         }
         if self.reveal != model.files.reveal_seq() {
             self.reveal = model.files.reveal_seq();
@@ -194,6 +199,27 @@ fn focus_search(document: &mut RuntimeDocument) -> bool {
         Some(input) => focus(document, input, "全局搜索框"),
         None => {
             eprintln!("Nana 找不到全局搜索框，焦点不动");
+            false
+        }
+    }
+}
+
+/// 搜索框收起以后焦点还在里面时放掉，方向键和 Enter 才轮到结果。
+fn leave_search(document: &mut RuntimeDocument) -> bool {
+    let context = document.context();
+    let document_id = document.document();
+    let inside = context
+        .world()
+        .focused(document_id)
+        .and_then(|node| context.assembly_path(node))
+        .is_some_and(|path| path.split('/').any(|part| part == super::finder_view::KEY));
+    if !inside {
+        return false;
+    }
+    match document.context_mut().clear_focus(document_id) {
+        Ok(moved) => moved,
+        Err(error) => {
+            eprintln!("Nana 焦点离不开搜索框：{error}");
             false
         }
     }

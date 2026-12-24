@@ -1,7 +1,7 @@
 //! 播放集页的回归：把页面单独挂在一份文档里，信号常驻，照主区块同步的样子写投影：只有当前播放或
 //! 页眉变了时列表不重建、字段原地改；重排和增删时列表和留下的行都不重建，焦点留在原来的按钮上；
 //! 没点开到点开时空框和面板原地互换。每次写完都和同一 ViewModel 新挂的页面按无障碍树比一次。
-//! 整条路由（筛选栏、播放条、不可播放项目、拖动排序和移除）的回归在 `shell/route_playlists/tests.rs`。
+//! 整条路由（更多条件、播放条、不可播放项目、拖动排序和移除）的回归在 `shell/route_playlists/tests.rs`。
 
 use nana_ui::NanaTextShaper;
 use nana_ui::runtime::view::{IntoView, widget};

@@ -1,20 +1,18 @@
 //! 文件页最上面的标题和一句话：「夏日企划」，「128 项，按 添加时间 排成 瀑布流」。
 //!
 //! 排序和布局是句子里的两个词，点了展开菜单；上级目录、清空记录、还原和清空回收站也写在这一句里。
-//! 类型条件跟在后面，点叉去掉。库类型视图的标签和标题排在同一行。放不下时整句换行。
+//! 按条件看时标题照条件写，后面能把条件存成智能文件夹。库类型视图的标签和标题排在同一行。放不下时整句换行。
 //!
 //! 常驻：只建一次，按字段绑定；上级目录是带键的 `each`。
 
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, css, each, signal, widget};
 use nana_ui::runtime::{
-    Activate, AlignSpec, Chip, ChipDismissed, JustifySpec, LengthSpec, SemanticColorRole, Text,
-    Toolbar,
+    Activate, AlignSpec, JustifySpec, LengthSpec, SemanticColorRole, Text, Toolbar,
 };
 use nana_ui_core::{SpacingStep, TextWeight};
 
 use super::super::files::{FileContext, FilesMessage};
-use super::super::inspect::search::FilterList;
 use super::super::library_views::{ViewBody, words};
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::super::{InspectMessage, ShellMessage, ShellViewModel, kind_view};
@@ -47,6 +45,8 @@ struct Sentence {
     sorted: bool,
     /// 库类型视图没读完整，可以再读一次。
     retry: bool,
+    /// 正在按条件看，可以存成智能文件夹。
+    savable: bool,
 }
 
 /// 头部的常驻信号。
@@ -54,8 +54,6 @@ struct Sentence {
 pub(super) struct HeaderSignals {
     sentence: Signal<Sentence>,
     parents: Signal<Vec<Parent>>,
-    /// 筛选里的类型，各一枚能去掉的芯片。
-    kinds: Signal<Vec<(String, String)>>,
     arrange: ArrangeSignals,
     tabs: TabSignals,
 }
@@ -67,7 +65,6 @@ impl HeaderSignals {
         Self {
             sentence: signal(sentence(model, &ctx)),
             parents: signal(parents(model, &ctx)),
-            kinds: signal(kind_view::filter_kinds(model)),
             arrange: ArrangeSignals::new(model, &ctx),
             tabs: TabSignals::new(model),
         }
@@ -78,8 +75,6 @@ impl HeaderSignals {
         let ctx = FileContext::from_model(model);
         self.sentence.try_set_if_changed(sentence(model, &ctx));
         self.parents.try_set_if_changed(parents(model, &ctx));
-        self.kinds
-            .try_set_if_changed(kind_view::filter_kinds(model));
         self.arrange.write(model, &ctx);
         self.tabs.write(model);
     }
@@ -91,6 +86,8 @@ fn sentence(model: &ShellViewModel, ctx: &FileContext) -> Sentence {
         count: count(model, ctx),
         sorted: toolbar::sortable(model, ctx),
         retry: model.library_views.partial_error().is_some(),
+        savable: model.workspace.panel == WorkspacePanel::SmartFolder
+            && model.sidebar.filter_view().is_some(),
     }
 }
 
@@ -98,7 +95,7 @@ fn sentence(model: &ShellViewModel, ctx: &FileContext) -> Sentence {
 fn title(model: &ShellViewModel, ctx: &FileContext) -> String {
     if ctx.is_virtual() {
         if model.workspace.panel == WorkspacePanel::SmartFolder {
-            return model.sidebar.smart_title();
+            return model.smart_view_title();
         }
         return match model.workspace.library_category {
             LibraryCategory::All => "分类视图",
@@ -290,10 +287,15 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
             || Some(file_message(FilesMessage::RetryLibraryView)),
         ),
         toolbar::place_actions(signals.arrange),
-        each(signals.kinds, Clone::clone, kind_chip)
-            .horizontal(tiers::space_px(SpacingStep::Xs))
-            .css(css! { flex-shrink: 0; align-items: center; gap: theme(space-xs); })
-            .key("file-location-kinds"),
+        widget(plain("。"))
+            .visible(move || sentence.with(|view| view.savable))
+            .key("file-sentence-end"),
+        style::word_action(
+            "file-save-search",
+            "存成智能文件夹",
+            move || sentence.with(|view| view.savable.then_some(true)),
+            || Some(ShellMessage::Inspect(InspectMessage::SaveAsSmartFolder)),
+        ),
     ))
     .key("file-toolbar");
     let frame = style::column(SpacingStep::Xs)
@@ -341,21 +343,4 @@ fn parent(parent: Parent) -> AnyView {
                 }),
         ))
         .into_any()
-}
-
-/// 「类型：番剧」，点叉去掉这个条件。
-fn kind_chip((id, label): (String, String)) -> AnyView {
-    widget(
-        Chip::new(format!("类型：{label}"))
-            .dismissible(true)
-            .close_label(format!("不再只看{label}")),
-    )
-    .key(format!("file-location-kind-{}", style::key_part(&id)))
-    .on_cx(move |_, _: &ChipDismissed, cx| {
-        cx.dispatch_program_all(ShellMessage::Inspect(InspectMessage::ToggleFilter {
-            key: FilterList::Kinds,
-            value: id.clone(),
-        }));
-    })
-    .into_any()
 }

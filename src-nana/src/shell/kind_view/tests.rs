@@ -140,9 +140,8 @@ fn filtering_to_one_kind_shows_the_grid_and_its_views() {
     let mut harness = filtered();
     let model = &harness.model;
     assert_eq!(model.workspace.panel, WorkspacePanel::SmartFolder);
-    assert_eq!(model.sidebar.smart_title(), "全部");
+    assert_eq!(model.smart_view_title(), "番剧");
     assert_eq!(filter_subline(model), "2 个系列");
-    assert_eq!(filter_kinds(model), [("anime".into(), "番剧".into())]);
     let menu = ViewMenu::of(model);
     let labels = menu.items.iter().map(|item| item.label.as_str());
     assert_eq!(
@@ -159,7 +158,7 @@ fn filtering_to_one_kind_shows_the_grid_and_its_views() {
     assert_eq!(query["groups"], 2);
     assert_eq!(query["filter"]["assetKinds"], json!(["anime"]));
     assert!(harness.find("缺第 2 集").is_some(), "成组卡片写缺哪一集");
-    assert!(harness.find("类型：番剧").is_some());
+    assert!(harness.find("去掉 番剧").is_some(), "条件在搜索框里");
     harness.assert_same_as_fresh_mount();
 
     harness.apply(toggle_kind("anime"));

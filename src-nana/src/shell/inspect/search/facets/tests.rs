@@ -14,7 +14,7 @@ fn scene(name: &str) -> ShellViewModel {
         .expect("场景")
 }
 
-/// 走完启动、开着筛选栏、停在「音乐」文件夹的模型。
+/// 走完启动、开着更多条件、停在「音乐」文件夹的模型。
 fn music() -> ShellViewModel {
     scene("filter-facets-loading")
 }
@@ -112,9 +112,10 @@ fn facets_follow_the_library_kind_and_reload_after_a_toggle() {
     assert!(queued(&mut model).0.is_none(), "条件没变不重复统计");
 
     pick(&mut model, "artist", "林间");
-    let (Some((_, job)), Some(search)) = queued(&mut model) else {
-        panic!("点芯片以后应重新统计并搜索");
+    let (Some((_, job)), None) = queued(&mut model) else {
+        panic!("点芯片以后应重新统计，结果由网格自己查");
     };
+    let search = &model.sidebar.filter_view().expect("看着结果").request;
     assert_eq!(search.path_prefix.as_deref(), Some("音乐"));
     assert_eq!(search.facet_filters[0].values, ["林间"]);
     answer(job, &asked);
@@ -156,29 +157,27 @@ fn stale_results_are_dropped_and_failures_can_be_retried() {
     assert!(model.inspect.search_ui.filter.error.is_empty());
 }
 
-/// 换文件夹清掉取值条件、留下查询和其余条件，按新文件夹重搜；进出回收站不算。
+/// 看着结果换范围：取值是上一个文件夹里的，清掉；查询和其余条件留着，按新文件夹重看。
+/// 已经离开结果的，条件全都不留；进出回收站不算换文件夹。
 #[test]
-fn changing_folder_clears_facets_and_keeps_the_query() {
+fn changing_folder_clears_facets_and_follows_the_results() {
     let mut model = music();
     model.inspect.query = "雾".into();
     model.inspect.filters.tags = vec!["收藏".into()];
     pick(&mut model, "artist", "林间");
-    model.inspect.take_effects();
-    model.workspace.panel = WorkspacePanel::Trash;
-    settle(&mut model);
-    assert_eq!(model.inspect.filters.facets.len(), 1);
-
-    model.workspace.panel = WorkspacePanel::Files;
+    assert_eq!(model.workspace.panel, WorkspacePanel::SmartFolder);
     model.files.current_path = "图片".into();
     settle(&mut model);
     assert!(model.inspect.filters.facets.is_empty());
     assert_eq!(model.inspect.query, "雾");
     assert_eq!(model.inspect.filters.tags, ["收藏"]);
-    let (Some(_), Some(search)) = queued(&mut model) else {
-        panic!("应按新文件夹重新统计和搜索");
-    };
-    assert_eq!(search.path_prefix.as_deref(), Some("图片"));
-    assert_eq!(model.workspace.panel, WorkspacePanel::Files, "不切面板");
+    let view = model.sidebar.filter_view().expect("还在看结果");
+    assert_eq!(view.request.path_prefix.as_deref(), Some("图片"));
+    assert!(queued(&mut model).0.is_some(), "按新文件夹重新统计");
+
+    model.workspace.panel = WorkspacePanel::Files;
+    settle(&mut model);
+    assert!(model.inspect.query.is_empty() && model.inspect.filters.tags.is_empty());
 }
 
 /// 打开命中换到它所在的文件夹时，条件和范围都留着，回到搜索接着用。
@@ -195,11 +194,16 @@ fn opening_a_hit_keeps_the_scope() {
     assert!(queued(&mut model).0.is_none());
 }
 
-/// 只有查询时搜全部资源库，不带文件夹。
+/// 只有查询时也在当前文件夹里找；明说在全部资源库里找才不带范围，存下来也没有路径。
 #[test]
-fn a_plain_query_is_not_limited_to_the_folder() {
+fn a_plain_query_stays_in_the_folder_unless_everywhere() {
     let mut model = music();
     model.inspect.query = "雾".into();
+    let repo = model.workspace.active_repo_id.clone();
+    let here = model.inspect.search_request(repo.as_deref());
+    assert_eq!(here.repo_id, repo);
+    assert_eq!(here.path_prefix.as_deref(), Some("音乐"));
+    model.inspect.search_ui.everywhere = true;
     send(&mut model, InspectMessage::RunSearch);
     let search = queued(&mut model).1.expect("搜索请求");
     assert_eq!((search.repo_id, search.path_prefix), (None, None));
@@ -220,7 +224,12 @@ fn saving_prefills_every_condition() {
     model.inspect.filters.exclude_path_prefixes = "音乐/旧".into();
     model.inspect.filters.limit = Some(50);
     pick(&mut model, "artist", "林间");
-    let search = queued(&mut model).1.expect("搜索请求");
+    let search = model
+        .sidebar
+        .filter_view()
+        .expect("看着结果")
+        .request
+        .clone();
     send(&mut model, InspectMessage::SaveAsSmartFolder);
     let draft = &model.sidebar.smart_draft;
     assert!(draft.open && draft.name.is_empty());
@@ -240,7 +249,7 @@ fn saving_prefills_every_condition() {
 /// 结果行的封面报给文件表面去解码；没有纹理之前不画。
 #[test]
 fn covers_of_the_results_are_queued_for_decoding() {
-    let mut model = scene("filter-facets");
+    let mut model = scene("search-results");
     let cover = "/缓存/夜航.webp".to_string();
     model.inspect.results[0].thumbnail_path = Some(cover.clone());
     settle(&mut model);

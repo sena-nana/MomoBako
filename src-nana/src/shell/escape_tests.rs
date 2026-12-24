@@ -1,4 +1,4 @@
-//! 全局 Escape 的回归：对话框、弹层、右键菜单和筛选栏上按 Escape，关掉的层和改动前一致。
+//! 全局 Escape 的回归：对话框、弹层、右键菜单和更多条件上按 Escape，关掉的层和改动前一致。
 //!
 //! 改动前 Escape 只登记在按钮和输入框上，这里的用例都把焦点放在这样的控件上（对话框自己的输入框、
 //! 按钮，或标题栏搜索框），两种做法关掉的是同一层。控件自己处理掉的 Escape（下拉框收起选项）
@@ -144,20 +144,17 @@ fn escape_closes_context_menus() {
     harness.assert_same_as_fresh_mount();
 }
 
-/// 筛选栏不归 Escape 管：焦点在筛选输入框里按 Escape，筛选栏和输入都还在。
+/// 焦点在更多条件的输入框里按 Escape：收起搜索框的面板，已经选的条件还在。
 #[test]
-fn escape_in_the_filter_bar_closes_nothing() {
-    let mut harness = ShellHarness::mount(scene("filter-bar"));
-    assert!(harness.model.inspect.filter_bar_open);
+fn escape_in_the_filter_groups_closes_the_panel() {
+    let mut harness = ShellHarness::mount(scene("filter-bar-active"));
+    let conditions = harness.model.inspect.filters.active_count();
     let field = harness.input_within("workspace-filter-bar");
     harness.focus(field);
     harness.press_escape();
-    assert!(
-        harness.model.inspect.filter_bar_open,
-        "Escape 不该关掉筛选栏"
-    );
-    assert!(harness.keyed("workspace-filter-bar").is_some());
-    harness.assert_same_as_fresh_mount();
+    assert!(!harness.model.inspect.filter_bar_open);
+    assert!(!harness.model.inspect.search_ui.finder.open);
+    assert_eq!(harness.model.inspect.filters.active_count(), conditions);
 }
 
 /// 下拉框的选项开着时，Escape 只收起选项：运行时已经处理掉这次按键，开着的任务弹层不跟着关。

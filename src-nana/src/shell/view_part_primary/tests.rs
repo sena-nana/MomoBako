@@ -266,13 +266,19 @@ fn footer_and_title_bar_leave_the_mounted_settings_page() {
     harness.settle(messages);
     assert_eq!(
         RouteKey::of(&harness.model),
-        RouteKey::Search,
-        "在标题栏输入应该切到搜索面板"
+        RouteKey::Settings,
+        "打字只出建议，不换页"
+    );
+    harness.press_key("Enter");
+    assert_eq!(
+        RouteKey::of(&harness.model),
+        RouteKey::Files,
+        "回车看找到的素材"
     );
     assert!(harness.keyed("admin-settings").is_none(), "设置页还在");
 }
 
-/// 没有资源库时也能进「拓展」「日志」和「动作」（这几个面板不要求仓库），没有筛选栏；
+/// 没有资源库时也能进「拓展」「日志」和「动作」（这几个面板不要求仓库），没有更多条件；
 /// 文件、回收站、智能文件夹和播放集面板照旧是空库页。
 #[test]
 fn admin_panels_open_without_a_repository() {
@@ -312,7 +318,7 @@ fn admin_panels_open_without_a_repository() {
                 .is_some_and(|style| style.layout.hidden);
             filter = world.parent_id(node);
         }
-        assert!(hidden, "没有资源库时不该有筛选栏");
+        assert!(hidden, "没有资源库时不该有更多条件");
         harness.assert_same_as_fresh_mount();
     }
 }

@@ -11,6 +11,7 @@ use crate::backend::services::repository::SmartFolderFilter;
 
 use super::super::field_labels::{facet_label, facet_value_text};
 use super::super::files::VirtualQuery;
+use super::super::inspect::search::conditions;
 use super::super::status::FailureSource;
 use super::super::{ShellViewModel, WorkspacePanel};
 use super::smart::format_number;
@@ -18,9 +19,6 @@ use super::{SidebarSmartFolder, SidebarState, smart_ancestor_ids};
 
 /// 没有打开的智能文件夹、也找不到名字时文件页头的标题。
 const FALLBACK_TITLE: &str = "智能文件夹";
-
-/// 按筛选条件看整个资源库时的标题。
-const FILTER_TITLE: &str = "全部";
 
 /// 一次增改删改的是哪个智能文件夹。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,9 +139,6 @@ impl SidebarState {
         let Some(active) = self.active_smart_folder_id.as_deref() else {
             return FALLBACK_TITLE.into();
         };
-        if self.filter_view().is_some() {
-            return FILTER_TITLE.into();
-        }
         find_folder(&self.smart_folders, active)
             .map(|folder| folder.name.clone())
             .or_else(|| {
@@ -172,6 +167,15 @@ impl SidebarState {
 }
 
 impl ShellViewModel {
+    /// 文件页头写的名字：按条件看时照条件写，否则是智能文件夹的名字。
+    pub(crate) fn smart_view_title(&self) -> String {
+        if self.sidebar.filter_view().is_some() {
+            conditions::title(self)
+        } else {
+            self.sidebar.smart_title()
+        }
+    }
+
     /// 新建、编辑、删除的结果。
     /// 换上整棵树、关掉对话框以后：新建的打开它，编辑的重查正在看的结果，
     /// 删除的清掉被删的结果。失败和过期的结果留在对话框里；删除的确认框没有错误行，失败写进状态区。

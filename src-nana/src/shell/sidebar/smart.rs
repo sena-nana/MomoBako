@@ -73,7 +73,7 @@ pub struct SmartFolderDraft {
     /// 素材类型筛选。对话框还没有对应输入，编辑时原样带回，不能丢。
     pub asset_kinds: Option<Vec<String>>,
     pub exclude_asset_kinds: Option<Vec<String>>,
-    /// 筛选栏存过来的精确取值。对话框里不能逐个改，保存时原样写回，免得改个名字就丢了条件。
+    /// 更多条件存过来的精确取值。对话框里不能逐个改，保存时原样写回，免得改个名字就丢了条件。
     pub facets: Vec<FacetFilter>,
     pub mode_edit: bool,
     pub target_id: String,

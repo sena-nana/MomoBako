@@ -1,4 +1,4 @@
-//! 按类型收窄以后的文件网格：把筛选栏现在的条件当成一个没存下来的智能文件夹来看。
+//! 按条件看的文件网格：把搜索框里现在的条件当成一个没存下来的智能文件夹来看。
 //!
 //! 它和智能文件夹共用面板、结果和过期判断，只是编号是临时的，查询按条件发而不是按文件夹发。
 //! 每换一次条件换一个编号，先发出的查询后到时就对不上。
@@ -77,8 +77,8 @@ impl SidebarState {
     }
 }
 
-/// 筛选变了以后该看哪里：条件里有类型时看文件网格，没有类型但还有别的条件时看搜索结果，
-/// 从网格里清掉了最后一个条件就回到文件面板。开着的预览会盖住结果，先收起来。
+/// 条件变了以后该看哪里：有条件就看文件网格，在全部资源库里找时看命中列表，没有资源库时看搜索面板的
+/// 说明，去掉了最后一个条件就回到文件面板。开着的预览会盖住结果，先收起来。
 pub(in crate::shell) fn reveal(model: &mut ShellViewModel) {
     let request = model
         .inspect
@@ -86,7 +86,8 @@ pub(in crate::shell) fn reveal(model: &mut ShellViewModel) {
     if previewing(model) {
         leave_preview(model);
     }
-    if !request.asset_kinds.is_empty() && model.workspace.active_repo_id.is_some() {
+    let in_repository = model.workspace.active_repo_id.is_some();
+    if request.has_criteria() && in_repository && !model.inspect.search_ui.everywhere {
         model.sidebar.show_filter(&mut model.workspace, request);
         return;
     }
@@ -99,8 +100,11 @@ pub(in crate::shell) fn reveal(model: &mut ShellViewModel) {
         model.sidebar.smart_loading = false;
         model.files.set_virtual_rows(Vec::new());
     }
-    if !filtering || request.has_criteria() {
+    if request.has_criteria() || !in_repository {
         model.workspace.panel = WorkspacePanel::Search;
+        return;
+    }
+    if !filtering && model.workspace.panel != WorkspacePanel::Search {
         return;
     }
     model.workspace.panel = WorkspacePanel::Files;

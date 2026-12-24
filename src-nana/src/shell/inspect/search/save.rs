@@ -17,22 +17,22 @@ pub(in crate::shell) fn open(model: &mut ShellViewModel) {
     let draft = draft(
         &inspect.query,
         &inspect.filters,
-        &inspect.search_ui.filter.scope,
+        &if inspect.search_ui.everywhere {
+            FilterScope::default()
+        } else {
+            inspect.search_ui.filter.scope.clone()
+        },
     );
     model.sidebar.open_smart_draft(draft);
 }
 
-/// 条件换成对话框的草稿。文件夹只在有筛选条件时写进去，和搜索的范围一致。
+/// 条件换成对话框的草稿。文件夹和搜索的范围一致。
 fn draft(query: &str, filters: &SearchFilters, scope: &FilterScope) -> SmartFolderDraft {
     let list = |values: &[String]| values.join("，");
     SmartFolderDraft {
         open: true,
         query: query.trim().into(),
-        path_prefix: filters
-            .has_active_filters()
-            .then(|| scope.folder())
-            .flatten()
-            .unwrap_or_default(),
+        path_prefix: scope.folder().unwrap_or_default(),
         tags: list(&filters.tags),
         asset_kinds: (!filters.asset_kinds.is_empty()).then(|| filters.asset_kinds.clone()),
         colors: list(&filters.colors),

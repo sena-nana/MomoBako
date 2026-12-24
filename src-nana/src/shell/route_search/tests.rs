@@ -1,4 +1,4 @@
-//! 常驻搜索路由的回归：筛选栏输入框在组合输入中不被打断、打字不重挂，无关更新一个节点都不换，
+//! 常驻搜索路由的回归：更多条件输入框在组合输入中不被打断、打字不重挂，无关更新一个节点都不换，
 //! 再搜一次只换变了的结果行，芯片的选中态原地改；每一步都和同一 ViewModel 新挂的文档一样。
 
 use nana_ui::runtime::{Chip, Entity, StableNodeId};
@@ -6,7 +6,7 @@ use nana_ui_core::SemanticColorRole;
 
 use crate::shell::inspect::{FilterList, InspectMessage, SearchRow};
 use crate::shell::view_harness::ShellHarness;
-use crate::shell::{InspectEffect, ShellMessage, ShellViewModel, ThumbnailFrame};
+use crate::shell::{FinderMessage, InspectEffect, ShellMessage, ShellViewModel, ThumbnailFrame};
 
 fn scene(name: &str) -> ShellViewModel {
     crate::shell::acceptance_gap_models()
@@ -16,7 +16,7 @@ fn scene(name: &str) -> ShellViewModel {
         .1
 }
 
-/// 和搜索面板、筛选栏无关的消息：缩略图像素、播放音量、任务进度。
+/// 和搜索面板、更多条件无关的消息：缩略图像素、播放音量、任务进度。
 fn unrelated_messages() -> Vec<ShellMessage> {
     vec![
         ShellMessage::ThumbnailPixels(vec![ThumbnailFrame {
@@ -65,7 +65,7 @@ fn chip_state(harness: &ShellHarness, chip: StableNodeId) -> (bool, Option<Seman
     (selected, background)
 }
 
-/// 筛选栏颜色输入框正在组合输入：无关消息和改了筛选条件的消息都不换输入框节点、不断预编辑，
+/// 更多条件颜色输入框正在组合输入：无关消息和改了筛选条件的消息都不换输入框节点、不断预编辑，
 /// 主区一次都不重挂；提交后字落在原节点上。
 #[test]
 fn filter_input_keeps_its_preedit_through_updates() {
@@ -132,7 +132,7 @@ fn typing_in_an_advanced_input_stays_on_the_same_node() {
     harness.assert_same_as_fresh_mount();
 }
 
-/// 一串无关更新：搜索面板、结果行和筛选栏的节点一个都不换，主区分支不重挂。
+/// 一串无关更新：搜索面板、结果行和搜索框的节点一个都不换，主区分支不重挂。
 #[test]
 fn unrelated_updates_keep_every_search_node() {
     let mut harness = ShellHarness::mount(scene("search-results"));
@@ -141,10 +141,7 @@ fn unrelated_updates_keep_every_search_node() {
         "search-workbench-panel",
         "search-workbench-summary",
         "search-hit-acceptance-repo:cover.png",
-        "workspace-filter-bar",
-        "workspace-filter-facet-extension-png",
-        "workspace-filter-color-input",
-        "workspace-filter-sort-direction",
+        "global-search",
     ];
     let nodes = keys.map(|key| {
         harness
@@ -224,30 +221,29 @@ fn toggling_a_chip_restyles_it_in_place() {
         (true, Some(SemanticColorRole::Selected)),
         "选中以后没有换成选中底"
     );
-    assert!(harness.find("4 个条件").is_some());
     harness.assert_same_as_fresh_mount();
 }
 
-/// 关上再打开筛选栏：节点留着、只换显隐，关着时不在无障碍树里，打开后和新挂的一样。
+/// 关上再打开更多条件：节点留着、只换显隐，关着时不在无障碍树里，打开后和新挂的一样。
 #[test]
 fn closing_and_reopening_the_filter_bar_keeps_its_nodes() {
     let mut harness = ShellHarness::mount(scene("filter-bar"));
-    let bar = harness.keyed("workspace-filter-bar").expect("筛选栏");
-    harness.apply(ShellMessage::Inspect(InspectMessage::CloseFilterBar));
+    let bar = harness.keyed("workspace-filter-bar").expect("更多条件");
+    harness.apply(ShellMessage::Finder(FinderMessage::Close));
     harness.flush();
     assert!(
-        harness.find("筛选「默认资源库」").is_none(),
-        "关上以后筛选栏还在无障碍树里"
+        harness.find("格式筛选").is_none(),
+        "关上以后更多条件还在无障碍树里"
     );
     harness.assert_same_as_fresh_mount();
-    harness.apply(ShellMessage::Inspect(InspectMessage::ToggleFilterBar));
+    harness.apply(ShellMessage::Finder(FinderMessage::OpenMore));
     harness.flush();
     assert_eq!(
         harness.keyed("workspace-filter-bar"),
         Some(bar),
-        "重新打开换了筛选栏节点"
+        "重新打开换了更多条件节点"
     );
-    assert!(harness.find("筛选「默认资源库」").is_some());
+    assert!(harness.find("格式筛选").is_some());
     harness.assert_same_as_fresh_mount();
 }
 

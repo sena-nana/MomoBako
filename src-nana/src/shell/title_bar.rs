@@ -1,54 +1,39 @@
 //! 全壳共用的 Nana 标题栏。
 //!
-//! 结构：左侧折叠侧栏按钮，侧栏收起时后面跟着正在播放的一条；中间是全局搜索、筛选开关和命令面板按钮；
-//! 右边是文件页的「添加」（不在文件列表时藏着）。搜索框 `--bg-subtle` 底、无描边、占位文字居中，悬停或聚焦换 `--bg-hover`；
-//! 筛选开关 28×28，筛选栏打开或有筛选条件时 `--accent-soft` 底、强调色，并在右上角显示条件数。
+//! 结构：左侧折叠侧栏按钮，侧栏收起时后面跟着正在播放的一条；中间是搜索框（`finder_view.rs`），
+//! 条件和筛选都在它里面；右边是文件页的「添加」（不在文件列表时藏着）。
 //! 窗口按钮用 `AppTitleBar` 自带的自定义控件：指针点击由 Nana 宿主执行（关闭经 `close_requested`
 //! 走关闭确认），键盘和读屏的激活由这里接到同一套窗口动作。
 
-use nana_ui_core::{
-    ControlHeight, ControlPadding, ControlSize, SpacingStep, SquareSize, TextWeight,
-};
-use std::sync::Arc;
+use nana_ui_core::{ControlSize, SpacingStep, SquareSize};
 
-use crate::theme_map::tiers::{self, Edge, Square};
+use crate::theme_map::tiers::{self, Square};
 
 use nana_ui::Icon;
-use nana_ui::icons_tabler::{
-    ADJUSTMENTS_HORIZONTAL, COMMAND, LAYOUT_SIDEBAR_LEFT_COLLAPSE, LAYOUT_SIDEBAR_LEFT_EXPAND,
-};
-use nana_ui::runtime::view::{
-    AnyView, AppTitleBarSlotsElExt, FieldWrite, IntoView, Signal, fields, widget,
-};
+use nana_ui::icons_tabler::{LAYOUT_SIDEBAR_LEFT_COLLAPSE, LAYOUT_SIDEBAR_LEFT_EXPAND};
+use nana_ui::runtime::view::{AppTitleBarSlotsElExt, FieldWrite, IntoView, Signal, widget};
 use nana_ui::runtime::{
-    Activate, AlignSpec, AppTitleBar, AppTitleBarControls, Entity, IconButton, JustifySpec,
-    LengthSpec, NodeStyle, RadiusTier, RuntimeDocument, SemanticColorRole, SemanticPaint,
-    StableNodeId, Stack, TextChanged, TextHorizontalAlignment, TextInput,
+    Activate, AlignSpec, AppTitleBar, AppTitleBarControls, Entity, IconButton, LengthSpec,
+    RadiusTier, RuntimeDocument, SemanticColorRole, StableNodeId, Stack,
 };
 
-use super::commands::CommandMessage;
+use super::ShellMessage;
 use super::files_view::{self, AddSignals};
-use super::hot::{FilterLook, TitleSignals};
+use super::finder_view;
+use super::hot::TitleSignals;
 use super::player_view::mini::{Place, mini_player};
 use super::sidebar_view::parts;
-use super::workspace::WorkspacePanel;
-use super::{InspectMessage, ShellMessage};
 
-/// 搜索框宽度。
-const SEARCH_WIDTH: f32 = 280.0;
-/// 中间一组的宽度：搜索框、筛选和命令面板两个按钮，各隔 4px。
-const CENTER_WIDTH: f32 = 348.0;
-/// 侧栏开关和筛选开关的边长：和搜索框一样高的小号控件档（默认 28 见方）。
+/// 中间一列两边各有一份主题的 `Xxl` 内边距，按它把搜索框的宽度让出来。
+const CENTER_WIDTH: f32 = finder_view::WIDTH + tiers::space_px(SpacingStep::Xxl) * 2.0;
+/// 侧栏开关的边长：和搜索框一样高的小号控件档（默认 28 见方）。
 const CONTROL_EDGE: Square = Square::Tier(SquareSize::Control(ControlSize::Small));
 
-/// 左侧侧栏开关，中间全局搜索和筛选开关。窗口控件槽保持打开。
+/// 左侧侧栏开关，中间搜索框。窗口控件槽保持打开。
 ///
-/// 标题栏是常驻骨架的一部分：侧栏开关的图标和说明、筛选开关的样子和角标按 `signals` 绑定，
-/// 搜索框用 `.model(query)` 受控，组合输入中更新也不会打断预编辑。事件处理器只发消息，不捕获状态。
+/// 标题栏是常驻骨架的一部分：侧栏开关的图标和说明按 `signals` 绑定。事件处理器只发消息，不捕获状态。
 pub(super) fn title_bar(
     signals: TitleSignals,
-    query: Signal<String>,
-    initial_query: &str,
     position: Signal<f64>,
     add: AddSignals,
 ) -> impl IntoView + use<> {
@@ -77,32 +62,7 @@ pub(super) fn title_bar(
         )),
     )
     .trailing(files_view::add_menu(add))
-    .center(
-        widget(
-            Stack::row(0.0)
-                .gap_step(SpacingStep::Xs)
-                .align(AlignSpec::Center),
-        )
-        .children((
-            widget(search_field(initial_query))
-                .model(query)
-                .key("global-search")
-                .on_cx(|_, event: &TextChanged, cx| {
-                    cx.dispatch_program_all(ShellMessage::SetWorkspacePanel(
-                        WorkspacePanel::Search,
-                    ));
-                    cx.dispatch_program_all(ShellMessage::Inspect(InspectMessage::SetQuery(
-                        event.value.to_string(),
-                    )));
-                }),
-            filter_toggle(signals),
-            widget(chrome_button(COMMAND, "命令面板（Ctrl+K）"))
-                .key("command-palette-toggle")
-                .on_cx(|_, _: &Activate, cx| {
-                    cx.dispatch_program_all(ShellMessage::Command(CommandMessage::OpenPalette));
-                }),
-        )),
-    )
+    .center(finder_view::finder(signals.finder))
 }
 
 /// 侧栏开关的图标和说明：收起时是「展开侧边栏」，展开时是「折叠侧边栏」。
@@ -150,136 +110,6 @@ fn chrome_button(icon: Icon, label: &'static str) -> IconButton {
     button.style =
         parts::icon_button_style(CONTROL_EDGE, RadiusTier::Sm, SemanticColorRole::Muted, None);
     button.colors_from_style()
-}
-
-/// 筛选开关的说明：筛选栏打开时是「隐藏筛选栏」。
-fn filter_label(open: bool) -> &'static str {
-    if open {
-        "隐藏筛选栏"
-    } else {
-        "显示筛选栏"
-    }
-}
-
-/// 筛选开关的样式：平时弱色，悬停和按下强调色；打开或有条件时强调色底。
-fn filter_style(active: bool) -> NodeStyle {
-    let mut style = parts::icon_button_style(
-        CONTROL_EDGE,
-        RadiusTier::Sm,
-        SemanticColorRole::Muted,
-        Some(SemanticColorRole::Subtle),
-    );
-    let accent = SemanticPaint {
-        background: Some(SemanticColorRole::AccentSoft),
-        foreground: Some(SemanticColorRole::Accent),
-        ..SemanticPaint::default()
-    };
-    style.interaction.hovered = accent;
-    style.interaction.pressed = accent;
-    if active {
-        style.set_background(Some(SemanticColorRole::AccentSoft));
-        style.set_foreground(Some(SemanticColorRole::Accent));
-    }
-    style
-}
-
-/// 筛选开关的无障碍名和样式，跟着筛选栏开合和条件数。
-pub(crate) struct FilterLookField;
-
-impl FieldWrite<IconButton, FilterLook> for FilterLookField {
-    const FIELD: &'static str = "IconButton.label+style";
-
-    fn write(target: &mut IconButton, look: FilterLook) {
-        target.label = filter_label(look.open).into();
-        target.style = filter_style(look.active);
-    }
-
-    fn differs(target: &IconButton, look: &FilterLook) -> bool {
-        &*target.label != filter_label(look.open) || target.style != filter_style(look.active)
-    }
-}
-
-/// 筛选开关。打开或有条件时强调色底；条件数大于 0 时右上角 14px 角标。
-/// 角标常驻，没有条件时藏起来。
-fn filter_toggle(signals: TitleSignals) -> AnyView {
-    let mut button = IconButton::new(ADJUSTMENTS_HORIZONTAL, filter_label(false))
-        .size(ControlSize::Large)
-        .with_tooltip("筛选");
-    button.style = filter_style(false);
-    let toggle = widget(button.colors_from_style())
-        .prop::<FilterLook, FilterLookField>(signals.filter)
-        .key("filter-toggle")
-        .on_cx(|_, _: &Activate, cx| {
-            cx.dispatch_program_all(ShellMessage::Inspect(InspectMessage::PressFilter));
-        });
-    let count = signals.count;
-    let badge = widget(
-        Stack::row(0.0)
-            .align(AlignSpec::Center)
-            .justify(JustifySpec::Center)
-            .surface(SemanticColorRole::Accent)
-            .radius(RadiusTier::Full)
-            .with_layout(|layout| {
-                layout.position = nana_ui_core::PositionSpec::Absolute;
-                layout.offset_top = Some(LengthSpec::Px(-4.0));
-                layout.offset_right = Some(LengthSpec::Px(-4.0));
-                layout.min_width = Some(LengthSpec::Px(14.0));
-                layout.height = Some(LengthSpec::Px(14.0));
-                tiers::padding(layout, &Edge::X, SpacingStep::Xs);
-                layout.pointer_events = Some(nana_ui_core::PointerEventsSpec::None);
-            }),
-    )
-    .visible(move || count.get() > 0)
-    .children((widget(crate::theme_map::tiers::text_line_px(
-        parts::label_text(
-            "0",
-            10.0,
-            TextWeight::Bold,
-            Some(SemanticColorRole::Background),
-        ),
-        14.0,
-    ))
-    .prop::<String, fields::text::value>(move || count.get().to_string()),))
-    .key("filter-count");
-    widget(
-        Stack::row(0.0)
-            .with_layout(|layout| layout.position = nana_ui_core::PositionSpec::Relative),
-    )
-    .children((toggle, badge))
-    .into_any()
-}
-
-/// 搜索框：小号控件高（默认 28）、`--bg-subtle` 底、无描边、左右标准控件内边距（默认 10px）、
-/// 文字和占位居中；悬停或聚焦换 `--bg-hover`。
-/// 之后的文字由 `.model` 绑定的信号给；用挂载时的查询建，光标和新建的输入框一样在末尾。
-fn search_field(initial_query: &str) -> TextInput {
-    let field = TextInput::new(initial_query)
-        .label("全局搜索")
-        .placeholder("搜索文件名、标签、元数据")
-        .size(ControlSize::Small);
-    let mut style = field.style.clone();
-    style.set_background(Some(SemanticColorRole::Subtle));
-    style.set_border(None);
-    style.set_radius(Some(RadiusTier::Sm));
-    style.set_control_padding_x(Some(ControlPadding::Standard));
-    style.set_control_height(Some(ControlHeight::Exact(ControlSize::Small)));
-    let hover = SemanticPaint {
-        background: Some(SemanticColorRole::Hover),
-        ..SemanticPaint::default()
-    };
-    style.interaction.hovered = hover;
-    style.interaction.focused = hover;
-    style.text_horizontal_alignment = TextHorizontalAlignment::Center;
-    {
-        let layout = Arc::make_mut(&mut style.layout);
-        layout.width = Some(LengthSpec::Px(SEARCH_WIDTH));
-        layout.min_width = Some(LengthSpec::Px(SEARCH_WIDTH));
-        layout.max_width = Some(LengthSpec::Px(SEARCH_WIDTH));
-        layout.flex_grow = Some(0.0);
-        layout.flex_shrink = Some(0.0);
-        layout.border_width = Some(0.0);
-    }
-    field.style(style)
 }
 
 /// 把标题栏的三个窗口按钮接上窗口动作，供键盘和读屏激活。

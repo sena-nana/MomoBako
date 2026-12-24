@@ -206,7 +206,12 @@ pub enum InspectEffect {
         generation: u64,
         request: SearchRequestDraft,
     },
-    /// 统计筛选栏里各字段的取值。
+    /// 数一数照搜索框里打的字能找到几项。
+    CountText {
+        generation: u64,
+        request: SearchRequestDraft,
+    },
+    /// 统计更多条件里各字段的取值。
     LoadFacets {
         generation: u64,
         job: search::FacetJob,
@@ -295,10 +300,8 @@ pub enum InspectMessage {
         generation: u64,
     },
     SetQuery(String),
+    /// 展开或收起搜索框面板里的更多条件。
     ToggleFilterBar,
-    /// 按了「筛选」：开合筛选栏，并去能看见筛选结果的地方。
-    PressFilter,
-    CloseFilterBar,
     ToggleFilter {
         key: FilterList,
         value: String,
@@ -310,7 +313,7 @@ pub enum InspectMessage {
     },
     /// 展开或收起一个字段的全部取值。
     ToggleFacetValues(String),
-    /// 展开或收起「标签、颜色、形状、评分和高级条件」。
+    /// 展开或收起「标签、颜色、形状和高级条件」。
     ToggleMoreFilters,
     FacetsLoaded {
         generation: u64,
@@ -416,7 +419,7 @@ pub struct InspectState {
     pub(super) history: history::History,
     pub(super) query: String,
     pub(super) filters: SearchFilters,
-    /// 筛选栏草稿、仓库摘要候选和待打开的命中，见 `inspect_search`。
+    /// 更多条件草稿、仓库摘要候选和待打开的命中，见 `inspect_search`。
     pub(super) search_ui: search::SearchUi,
     pub(super) filter_bar_open: bool,
     pub(super) searching: bool,
@@ -783,8 +786,6 @@ impl InspectState {
             InspectMessage::Autoplay { .. } => {}
             message @ (InspectMessage::SetQuery(_)
             | InspectMessage::ToggleFilterBar
-            | InspectMessage::PressFilter
-            | InspectMessage::CloseFilterBar
             | InspectMessage::ToggleFilter { .. }
             | InspectMessage::ToggleFacet { .. }
             | InspectMessage::ToggleFacetValues(_)
@@ -853,7 +854,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: InspectMessage) {
             model.request_entry_access(&repo, &path);
         }
     }
-    // 标签变了：静默重读仓库摘要，侧栏计数、筛选栏和标签菜单的候选跟着换（摘要里这项素材换成新的）。
+    // 标签变了：静默重读仓库摘要，侧栏计数、更多条件和标签菜单的候选跟着换（摘要里这项素材换成新的）。
     // 文件行上的元数据和索引标签由文件表面就地换（`shell/files/reduce.rs`）。
     if let Some(repo_id) = retagged
         .filter(|repo_id| model.workspace.active_repo_id.as_deref() == Some(repo_id.as_str()))

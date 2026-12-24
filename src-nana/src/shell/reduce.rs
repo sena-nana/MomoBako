@@ -29,6 +29,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
     if !matches!(
         message,
         ShellMessage::Command(_)
+            | ShellMessage::Finder(_)
             | ShellMessage::Input(_)
             | ShellMessage::Player(_)
             | ShellMessage::Sidebar(_)
@@ -38,6 +39,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
     }
     match message {
         ShellMessage::Command(message) => commands::reduce(model, message),
+        ShellMessage::Finder(message) => inspect::search::finder::reduce(model, message),
         ShellMessage::Input(message) => input::reduce(model, message),
         ShellMessage::WindowAction(WindowAction::Close) => input::request_close(model),
         // 宿主直接操作窗口，这里没有要改的状态。

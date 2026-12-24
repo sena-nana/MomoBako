@@ -312,7 +312,7 @@ pub(crate) fn bare_input(input: &mut nana_ui::runtime::TextInput) {
     layout.theme.border_width = None;
 }
 
-/// 句子里的一个能点的词：正文色、和正文一样高、不留内边距，下面一条细线（[`underlined`]）。
+/// 句子里的一个能点的词：正文色、和正文一样高、不留内边距，下面一条细线（[`Underline`]）。
 pub(crate) fn word_button(label: impl Into<String>) -> nana_ui::runtime::Button {
     let look = ButtonLook {
         height: Height::Px(WORD_HEIGHT),
@@ -325,16 +325,33 @@ pub(crate) fn word_button(label: impl Into<String>) -> nana_ui::runtime::Button 
         std::sync::Arc::make_mut(&mut button.style.layout),
         TextWeight::Regular,
     );
+    button.style.painter = Some(Underline.into());
     button
-        .style
-        .set_border(Some(SemanticColorRole::BorderStrong));
-    let layout = std::sync::Arc::make_mut(&mut button.style.layout);
-    // 按钮和菜单触发器默认四边都有线，这里只留下边。
-    for edge in [Edge::Top, Edge::Right, Edge::Left] {
-        tiers::border_side(layout, edge, 0);
+}
+
+/// 按钮下面的一条细线。按钮的边只会画成一整圈，所以线自己画。
+#[derive(Clone, Copy, Debug)]
+struct Underline;
+
+impl Painter for Underline {
+    fn paint(&self, cx: &mut PaintContext<'_>) {
+        cx.draw_default();
+        let bounds = cx.bounds();
+        let line = tiers::hairline_px();
+        cx.rounded_rect(
+            LayoutBox {
+                y: bounds.y + bounds.height - line,
+                height: line,
+                ..bounds
+            },
+            0.0,
+            nana_ui::runtime::BoxPaint::fill(SemanticColorRole::BorderStrong),
+        );
     }
-    tiers::border_side(layout, Edge::Bottom, 1);
-    button
+
+    fn paint_key(&self) -> u64 {
+        0
+    }
 }
 
 /// 能点的词的行高：14px 正文行高加一条细线，取整。
@@ -348,6 +365,22 @@ pub(crate) fn underlined() -> Stack {
     style.set_border(Some(SemanticColorRole::BorderStrong));
     tiers::border_side(std::sync::Arc::make_mut(&mut style.layout), Edge::Bottom, 1);
     row(SpacingStep::Xs).style(style)
+}
+
+/// 句子里的一个动作，样子和能点的词一样，下面一条细线。`state` 同 [`text_action`]。
+pub(crate) fn word_action(
+    key: impl Into<String>,
+    label: &'static str,
+    state: impl Fn() -> Option<bool> + Send + Clone + 'static,
+    message: impl Fn() -> Option<crate::shell::ShellMessage> + Send + 'static,
+) -> AnyView {
+    action(
+        word_button(label),
+        key,
+        move || label.into(),
+        state,
+        message,
+    )
 }
 
 /// 句子里或段落末尾的一个动作，像链接一样只有字。`state` 是 `None` 时不占位，否则是能不能点。
@@ -365,8 +398,19 @@ pub(crate) fn text_action(
         radius: RadiusTier::Xs,
         ..ButtonLook::TOOLBAR
     };
+    let button = styled_button(untrack(&label), None, look);
+    action(button, key, label, state, message)
+}
+
+fn action(
+    button: nana_ui::runtime::Button,
+    key: impl Into<String>,
+    label: impl Fn() -> String + Send + Clone + 'static,
+    state: impl Fn() -> Option<bool> + Send + Clone + 'static,
+    message: impl Fn() -> Option<crate::shell::ShellMessage> + Send + 'static,
+) -> AnyView {
     let shown = state.clone();
-    widget(styled_button(untrack(&label), None, look))
+    widget(button)
         .visible(move || shown().is_some())
         .prop::<bool, fields::button::disabled>(move || state() != Some(true))
         .prop::<String, fields::button::label>(label)

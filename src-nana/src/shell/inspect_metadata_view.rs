@@ -81,7 +81,7 @@ struct TagsView {
     /// 仓库的标签分组里还没加进草稿的标签，空的分组不列，不按输入过滤。
     groups: Vec<TagGroupOption>,
     /// 整个资源库（仓库摘要）和搜索结果里用过、还没加进草稿的标签，按 zh-CN 排序、按输入过滤，最多 18 个
-    /// （和筛选栏的标签候选同一批）。
+    /// （和更多条件的标签候选同一批）。
     options: Vec<String>,
     /// 输入的新标签不空、也不重复时才能添加。
     can_create: bool,
@@ -687,7 +687,7 @@ fn repository_tag_groups(
 }
 
 /// 整个资源库用过的标签（仓库摘要里每项素材的索引标签）加上搜索结果的标签，去空白、去重，按 zh-CN 排序。
-/// 和筛选栏的标签候选同一来源，不只看当前目录读到的那一批。
+/// 和更多条件的标签候选同一来源，不只看当前目录读到的那一批。
 pub(super) fn available_tags(model: &ShellViewModel) -> Vec<String> {
     let search = &model.inspect.search_ui;
     let active = model.workspace.active_repo_id.as_deref();

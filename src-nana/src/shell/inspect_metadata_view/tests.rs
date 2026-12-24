@@ -68,6 +68,7 @@ fn tag_menu_offers_repository_groups_and_library_wide_tags() {
         .search_ui
         .facets
         .push(super::super::inspect::AssetFacet {
+            path: String::new(),
             tags: vec!["远处的标签".into(), "动画".into()],
         });
     let group = |id: &str, name: &str, tags: &[&str]| RepositoryTagGroup {

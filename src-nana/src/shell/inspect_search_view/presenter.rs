@@ -1,4 +1,4 @@
-//! 搜索面板和筛选栏的展示数据：候选项、色块颜色、结果芯片、范围和摘要文案、空结果说明、库类型快捷方式。
+//! 搜索面板和更多条件的展示数据：候选项、色块颜色、结果芯片、范围和摘要文案、空结果说明、库类型快捷方式。
 //!
 //! 这里只读状态，不改状态。
 
@@ -16,9 +16,6 @@ use super::super::library_kind;
 use super::super::search_collate as collate;
 use crate::backend::services::repository::{Facet, FacetValue};
 
-/// 评分芯片「1 星+」到「5 星+」。
-pub(crate) const RATING_OPTIONS: [u8; 5] = [1, 2, 3, 4, 5];
-
 /// 一种素材类型的候选：值是类型编号，芯片写插件给的名字。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct KindOption {
@@ -26,7 +23,7 @@ pub(crate) struct KindOption {
     pub label: String,
 }
 
-/// 筛选栏各组候选。类型按插件列表的先后，其余去空白、去重并按 zh-CN 排序。
+/// 更多条件各组候选。类型按插件列表的先后，其余去空白、去重并按 zh-CN 排序。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FilterOptions {
     pub kinds: Vec<KindOption>,
@@ -189,6 +186,7 @@ fn named_color(name: &str) -> Option<[u8; 3]> {
     let hex = match name {
         "red" | "红色" => "#e05252",
         "green" | "绿色" => "#4f9d69",
+        "cyan" | "青色" => "#3fa3a3",
         "blue" | "蓝色" => "#4c7bd9",
         "yellow" | "黄色" => "#d6a93f",
         "purple" | "紫色" => "#8b6bd6",
@@ -256,40 +254,11 @@ fn js_number_text(value: f64) -> String {
     }
 }
 
-/// 当前资源库名。没有活动仓库时用「当前资源库」。
-fn repository_name(model: &ShellViewModel) -> String {
-    model
-        .workspace
-        .active_repository()
-        .map(|item| item.name.clone())
-        .unwrap_or_else(|| "当前资源库".into())
-}
-
-/// 筛选的范围叫什么：文件夹名，根目录是资源库名。
-pub(crate) fn scope_name(model: &ShellViewModel) -> String {
-    let scope = &model.inspect.search_ui.filter.scope;
-    scope
-        .folder_name()
-        .map_or_else(|| repository_name(model), str::to_string)
-}
-
-/// 标题右边的一句话：在哪里搜、搜什么。筛选栏开着时范围写在筛选栏上，这里不重复。
+/// 标题右边的一句话：在哪里搜、搜什么。这个面板只列在全部资源库里找到的。
 pub(crate) fn summary(model: &ShellViewModel) -> String {
-    let inspect = &model.inspect;
-    let query = inspect.query.trim();
-    let filtered = inspect.filters.has_active_filters();
-    let scope = if !filtered {
-        "全部资源库".into()
-    } else if inspect.filter_bar_open {
-        String::new()
-    } else {
-        format!("在「{}」里筛选", scope_name(model))
-    };
-    match (query.is_empty(), scope.is_empty()) {
-        (true, _) if !filtered => String::new(),
-        (true, _) => scope,
-        (false, true) => format!("查询「{query}」"),
-        (false, false) => format!("{scope} · 查询「{query}」"),
+    match model.inspect.query.trim() {
+        "" => String::new(),
+        query => format!("全部资源库 · 查询「{query}」"),
     }
 }
 
@@ -391,8 +360,7 @@ pub(crate) fn result_field(row: &SearchRow, key: &str) -> String {
     facet_value_text(key, &field_text(key, value))
 }
 
-/// 结果区没有结果时的标题和说明。还没有条件时等条件；带条件的搜索跑完没有命中时，按页头同样的范围
-/// 写明哪里没有匹配的文件。搜索失败时返回 `None`：错误行已经写明，不再说成没有命中或等待条件。
+/// 结果区没有结果时的标题和说明。还没有条件时等条件；跑完没有命中时写明没有匹配的文件。搜索失败时返回 `None`：错误行已经写明，不再说成没有命中或等待条件。
 pub(crate) fn empty_result(model: &ShellViewModel) -> Option<(&'static str, String)> {
     let inspect = &model.inspect;
     if !inspect.search_error.is_empty() {
@@ -401,17 +369,12 @@ pub(crate) fn empty_result(model: &ShellViewModel) -> Option<(&'static str, Stri
     if !inspect.searched {
         return Some((
             "等待搜索条件",
-            "输入关键词、标签或评分条件后，这里会展示结果。".into(),
+            "在上面的搜索框里输入名字、标签或颜色，结果会出现在这里。".into(),
         ));
     }
-    let scope = if inspect.filters.has_active_filters() {
-        format!("「{}」", scope_name(model))
-    } else {
-        "全部资源库".into()
-    };
     Some((
         "没有匹配的文件",
-        format!("{scope}里没有符合当前条件的文件。调整关键词、标签或评分条件后再试。"),
+        "全部资源库里没有符合当前条件的文件。换几个字再试。".into(),
     ))
 }
 

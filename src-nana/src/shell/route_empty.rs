@@ -60,10 +60,10 @@ impl EmptySignals {
 
 /// 空库页：首页外框里纵向滚动的一节，内容在可见高度里居中。
 pub(super) fn view(signals: EmptySignals) -> AnyView {
-    super::route_home::home_page(
-        None,
-        super::route_home::home_scroll("workspace-empty-scroll", panel(signals.view)),
-    )
+    super::route_home::home_page(super::route_home::home_scroll(
+        "workspace-empty-scroll",
+        panel(signals.view),
+    ))
 }
 
 /// 拖入引导：NanaUI 的空状态（`empty_state`，文件夹图标、标题和说明）和附加失败的提示条（`callout`）。

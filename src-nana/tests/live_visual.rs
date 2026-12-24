@@ -263,7 +263,7 @@ fn assert_missing() {
 fn assert_clicks() {
     let mut model = live_files();
     let mut session = open_session(model.clone(), 1200, 800, ThemeName::Light);
-    assert_eq!(search_placeholder(&session), "搜索文件名、标签、元数据");
+    assert_eq!(search_placeholder(&session), "搜索名字、标签、颜色");
 
     click_label(&mut session, "折叠侧边栏");
     let _ = pump(&mut session, &mut model);
@@ -328,39 +328,23 @@ fn assert_clicks() {
         .and_then(|node| node.value);
     assert_eq!(value.as_deref(), Some("封面检索"));
 
-    click_label(&mut session, "显示筛选栏");
+    click_label(&mut session, "更多条件");
+    let _ = pump(&mut session, &mut model);
+    assert!(
+        has_label(&session.accessibility_dump(), "收起更多条件"),
+        "没有展开更多条件"
+    );
+    click_label(&mut session, "收起更多条件");
     let _ = pump(&mut session, &mut model);
     let nodes = session.accessibility_dump();
-    assert!(
-        has_label(&nodes, "筛选「动画素材」"),
-        "打开筛选后没有筛选栏"
-    );
-    assert!(
-        nodes
-            .iter()
-            .any(|node| node.role == "button" && node.label.as_deref() == Some("关闭筛选栏")),
-        "筛选栏缺少关闭按钮"
-    );
-
-    click_label(&mut session, "隐藏筛选栏");
-    let _ = pump(&mut session, &mut model);
-    let nodes = session.accessibility_dump();
+    assert!(!has_label(&nodes, "收起更多条件"), "更多条件没有收起");
     assert_eq!(
         nodes
             .iter()
-            .filter(|node| node.label.as_deref() == Some("显示筛选栏"))
+            .filter(|node| node.label.as_deref() == Some("更多条件"))
             .count(),
         1,
-        "筛选开关被重复挂载"
-    );
-    assert!(
-        nodes
-            .iter()
-            .all(|node| node.label.as_deref() != Some("隐藏筛选栏"))
-    );
-    assert!(
-        !has_label(&nodes, "筛选「动画素材」"),
-        "关闭筛选后筛选栏还在"
+        "面板被重复挂载"
     );
 }
 
@@ -455,7 +439,6 @@ fn shot_path(theme: ThemeName, width: u32, height: u32) -> PathBuf {
 fn assert_title_bar(nodes: &[AccessibilityDumpNode]) {
     assert!(has_label(nodes, "折叠侧边栏"), "缺少侧栏开关");
     assert!(has_label(nodes, "全局搜索"), "缺少全局搜索");
-    assert!(has_label(nodes, "显示筛选栏"), "缺少筛选开关");
     // 窗口按钮的名称来自 Nana 的框架文案表，默认中文。
     for control in ["最小化", "最大化", "关闭"] {
         assert!(
@@ -481,15 +464,6 @@ fn assert_title_bar(nodes: &[AccessibilityDumpNode]) {
         .iter()
         .find(|node| node.role == "text-input" && node.label.as_deref() == Some("全局搜索"))
         .expect("全局搜索");
-    let filter = nodes
-        .iter()
-        .find(|node| node.role == "button" && node.label.as_deref() == Some("显示筛选栏"))
-        .expect("显示筛选栏");
-    assert!(
-        filter.bounds.width > 24.0 && filter.bounds.height > 8.0,
-        "筛选开关布局盒为空：{:?}",
-        filter.bounds
-    );
     assert!(
         search.bounds.width > 24.0 && search.bounds.height > 8.0,
         "搜索框布局盒为空：{:?}",
@@ -497,22 +471,10 @@ fn assert_title_bar(nodes: &[AccessibilityDumpNode]) {
     );
     let center = center_slot(nodes, search, title);
     assert!(
-        contains(&title.bounds, &filter.bounds),
-        "筛选开关不在标题栏内 {:?} / {:?}",
-        filter.bounds,
-        title.bounds
-    );
-    assert!(
-        contains(&center.bounds, &filter.bounds),
-        "筛选开关不在标题栏中间槽 {:?} / {:?}",
-        filter.bounds,
+        contains(&center.bounds, &search.bounds),
+        "搜索框不在标题栏中间槽 {:?} / {:?}",
+        search.bounds,
         center.bounds
-    );
-    assert!(
-        !intersects(&filter.bounds, &search.bounds),
-        "筛选开关与搜索框相交 {:?} / {:?}",
-        filter.bounds,
-        search.bounds
     );
 }
 

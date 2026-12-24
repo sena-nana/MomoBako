@@ -5,7 +5,7 @@ use super::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// 插件列表换新：重算筛选栏的库类型快捷方式，再重读插件登记的播放器类型。
+/// 插件列表换新：重算更多条件的库类型快捷方式，再重读插件登记的播放器类型。
 /// 插件列表变了，登记的播放器也可能变，所以每次都重读。
 pub(super) fn publish_plugins(model: &mut ShellViewModel, plugins: &[PluginManifest]) {
     model.inspect.shortcuts =

@@ -1,4 +1,4 @@
-//! 搜索与筛选状态：查询、筛选条件、筛选栏输入草稿、搜索结果和仓库摘要候选。
+//! 搜索与筛选状态：查询、筛选条件、更多条件输入草稿、搜索结果和仓库摘要候选。
 //!
 //! 也管打开搜索命中。切换芯片、提交颜色形状、改评分、
 //! 应用高级条件、库类型快捷方式和清除都会切到搜索面板并重新查询；仓库不可写时这些动作不生效。
@@ -16,14 +16,17 @@ use super::super::workspace_refresh::SilentMessage;
 use super::super::{ShellMessage, ShellPage, ShellViewModel};
 use super::{InspectEffect, InspectMessage, InspectState};
 
+pub(in crate::shell) mod conditions;
 pub(in crate::shell) mod facets;
+pub(in crate::shell) mod finder;
 mod request;
 pub(in crate::shell) mod save;
+pub(in crate::shell) mod suggest;
 pub(crate) use facets::{FacetAsk, FacetState, FilterScope, load as load_facets};
 pub use facets::{FacetBoard, FacetJob};
 pub(crate) use request::{build_search_request, parse_limit, split_list, toggle_filter};
 
-/// 排序方向，对应筛选栏的「升序 / 降序」下拉。
+/// 排序方向，对应更多条件的「升序 / 降序」下拉。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SortDirection {
     #[default]
@@ -59,7 +62,7 @@ impl SortDirection {
 }
 
 /// 高级区的文本输入。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AdvancedField {
     ExcludeQuery,
     ExcludePaths,
@@ -128,7 +131,7 @@ pub struct SearchFilters {
     pub sort_direction: SortDirection,
     pub limit: Option<usize>,
     pub min_rating: Option<f64>,
-    /// 筛选栏里按取值点选的条件，字段和值都原样匹配。
+    /// 更多条件里按取值点选的条件，字段和值都原样匹配。
     pub facets: Vec<FacetFilter>,
 }
 
@@ -207,7 +210,7 @@ pub struct DateBound {
     pub to: Option<String>,
 }
 
-/// 筛选栏输入框的草稿。
+/// 更多条件输入框的草稿。
 /// 只有「添加」「应用」或库类型快捷方式才把草稿写进条件。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SearchDraft {
@@ -283,6 +286,7 @@ impl SearchDraft {
 /// 仓库摘要里一项素材的标签，标签候选从这里取。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AssetFacet {
+    pub path: String,
     pub tags: Vec<String>,
 }
 
@@ -292,6 +296,14 @@ pub struct SearchUi {
     pub draft: SearchDraft,
     /// 按取值筛选。
     pub(crate) filter: FacetState,
+    /// 标题栏的搜索框。
+    pub(crate) finder: finder::FinderState,
+    /// 在全部资源库里找，结果是命中列表。加了别的条件就回到当前资源库。
+    pub(crate) everywhere: bool,
+    /// 上次归约结束时，眼前是按条件找出来的结果。
+    viewing: bool,
+    /// 刚打开一条命中：离开结果时条件留着。
+    opened_hit: bool,
     /// 结果列表在第一批之外多显示了几批。
     extra_batches: usize,
     /// 摘要所属的仓库。和活动仓库不同时不参与候选。
@@ -299,7 +311,7 @@ pub struct SearchUi {
     pub facets: Vec<AssetFacet>,
     /// 摘要里仓库级的标签分组（例如 Eagle 迁过来的分组），元数据标签菜单的「标签分组」用。和 `facets` 同属 `facets_repo`。
     pub tag_groups: Vec<RepositoryTagGroup>,
-    reveal_panel: bool,
+    pub(in crate::shell) reveal_panel: bool,
     reveal_hit: Option<HitReveal>,
     /// 命中在别的仓库：等换仓库走完再读它所在的目录。
     /// 换仓库清空搜索时留着它。
@@ -328,22 +340,12 @@ struct HitReveal {
 }
 
 impl InspectState {
-    /// 标题栏角标和筛选栏「N 个条件」用的条件数。
-    pub(crate) fn active_filter_count(&self) -> usize {
-        self.filters.active_count()
-    }
-
     /// 只归约搜索与筛选消息，不写资源库，只读的资源库也能用。其余消息由 `InspectState::reduce` 自己处理。
     pub(super) fn reduce_search(&mut self, active_repo: Option<&str>, message: InspectMessage) {
         match message {
             InspectMessage::SetQuery(value) => self.query = value,
             InspectMessage::RunSearch => self.run_search(active_repo),
             InspectMessage::ToggleFilterBar => self.filter_bar_open = !self.filter_bar_open,
-            InspectMessage::PressFilter => {
-                self.filter_bar_open = !self.filter_bar_open;
-                self.search_ui.reveal_panel = true;
-            }
-            InspectMessage::CloseFilterBar => self.filter_bar_open = false,
             InspectMessage::ToggleFilter { key, value } => {
                 self.toggle_search_filter(active_repo, key, &value)
             }
@@ -386,6 +388,7 @@ impl InspectState {
             InspectMessage::ApplyAdvanced => self.apply_advanced(active_repo),
             InspectMessage::ClearFilters => self.clear_filters(active_repo),
             InspectMessage::SearchColor(color) => {
+                self.search_ui.everywhere = false;
                 self.search_ui.draft = SearchDraft::default();
                 self.filters = SearchFilters::default();
                 self.query.clear();
@@ -443,8 +446,9 @@ impl InspectState {
         self.run_filtered_search(active_repo);
     }
 
-    /// 清空条件和全部输入框，查询保留。
+    /// 清空全部条件和输入框，查询文字也是条件。
     fn clear_filters(&mut self, active_repo: Option<&str>) {
+        self.query.clear();
         self.filters = SearchFilters::default();
         self.search_ui.draft = SearchDraft::default();
         self.search_ui.reveal_panel = true;
@@ -484,14 +488,16 @@ impl InspectState {
         self.run_filtered_search(active_repo);
     }
 
-    /// 按当前查询和筛选搜索。没有任何条件时清空结果，不发请求，结果区回到等条件。
+    /// 按当前查询和筛选搜索。结果看文件网格时由网格自己查（`sidebar::reveal`），命中列表只用在全部
+    /// 资源库里找的时候。没有任何条件时清空结果，不发请求，结果区回到等条件。
     fn run_search(&mut self, active_repo: Option<&str>) {
         self.search_generation += 1;
         let generation = self.search_generation;
         self.search_ui.filter.searched_query = self.query.clone();
         self.search_ui.extra_batches = 0;
         let request = self.search_request(active_repo);
-        if !request.has_criteria() {
+        let in_grid = active_repo.is_some() && !self.search_ui.everywhere;
+        if in_grid || !request.has_criteria() {
             self.results.clear();
             self.searching = false;
             self.searched = false;
@@ -508,14 +514,15 @@ impl InspectState {
 
     /// 现在的查询和条件拼成的请求。
     pub(crate) fn search_request(&self, active_repo: Option<&str>) -> SearchRequestDraft {
-        build_search_request(
-            &self.query,
-            &self.filters,
-            &FilterScope {
+        let scope = if self.search_ui.everywhere {
+            FilterScope::default()
+        } else {
+            FilterScope {
                 repo_id: active_repo.map(str::to_string),
                 path: self.search_ui.filter.scope.path.clone(),
-            },
-        )
+            }
+        };
+        build_search_request(&self.query, &self.filters, &scope)
     }
 
     /// 有条件可存。
@@ -531,6 +538,7 @@ impl InspectState {
 
     /// 筛选生效却没有活动仓库时只清空结果。
     fn run_filtered_search(&mut self, active_repo: Option<&str>) {
+        self.search_ui.everywhere &= !self.filters.has_active_filters();
         if active_repo.is_none() && self.filters.has_active_filters() {
             eprintln!("Nana 筛选需要活动仓库");
             self.search_generation += 1;
@@ -581,18 +589,25 @@ impl InspectState {
         self.pending_open = Some(row);
     }
 
-    /// 切换资源库时清空查询、结果和条件，收起筛选栏。
-    /// 筛选栏输入框的草稿属于筛选栏，不清。
-    pub(crate) fn reset_search(&mut self) {
+    /// 不再按条件看：查询、条件、草稿和结果都清掉。
+    fn forget_conditions(&mut self) {
         self.search_generation += 1;
         self.query.clear();
         self.search_ui.filter.searched_query.clear();
+        self.search_ui.everywhere = false;
         self.results.clear();
         self.filters = SearchFilters::default();
-        self.filter_bar_open = false;
+        self.search_ui.draft = SearchDraft::default();
         self.searching = false;
         self.searched = false;
         self.search_error.clear();
+    }
+
+    /// 切换资源库时清空查询、结果和条件，收起搜索框的面板。
+    pub(crate) fn reset_search(&mut self) {
+        self.forget_conditions();
+        self.filter_bar_open = false;
+        self.search_ui.finder = finder::FinderState::default();
         self.search_ui.reveal_hit = None;
         self.search_ui.preview_after_browse = false;
     }
@@ -646,6 +661,7 @@ fn note_snapshot(inspect: &mut InspectState, snapshot: &RepositorySnapshot) {
         .assets
         .iter()
         .map(|asset| AssetFacet {
+            path: asset.path.clone(),
             tags: asset.tags.clone(),
         })
         .collect();
@@ -655,6 +671,7 @@ fn note_snapshot(inspect: &mut InspectState, snapshot: &RepositorySnapshot) {
 /// 打开搜索命中：关掉预览、回到全部文件，必要时先切换资源库，再读命中所在目录。
 /// 目录读不了时仍然选中命中、直接读详情。
 pub(in crate::shell) fn open_hit(model: &mut ShellViewModel, row: SearchRow) {
+    model.inspect.search_ui.opened_hit = true;
     model.workspace.library_category = LibraryCategory::All;
     model.workspace.panel = WorkspacePanel::Files;
     model.page = ShellPage::FileList;

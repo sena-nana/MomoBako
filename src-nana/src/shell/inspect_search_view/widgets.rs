@@ -1,16 +1,15 @@
-//! 搜索面板和筛选栏共用的小部件：文字、计数胶囊、筛选芯片、输入胶囊和工具按钮。
+//! 搜索面板和更多条件共用的小部件：文字、计数胶囊、筛选芯片、输入胶囊和工具按钮。
 //!
 //! 筛选芯片是 NanaUI 的 `Chip`，尺寸跟着主题的小号控件。
-//! 输入胶囊和计数胶囊 26px，筛选栏按钮 28px。结果芯片是只显示的 NanaUI 标签，见 `inspect_library.rs`。
+//! 输入胶囊和计数胶囊 26px，更多条件按钮 28px。结果芯片是只显示的 NanaUI 标签，见 `inspect_library.rs`。
 //! 颜色只用语义角色；色块的真实颜色由 `search_paint` 自绘。
 
 use std::sync::Arc;
 
-use nana_ui::icons_tabler::X;
 use nana_ui::runtime::view::{El, InlinePieces, IntoProp, fields, inline_pieces, widget};
 use nana_ui::runtime::{
-    AlignSpec, Button, Chip, Divider, IconButton, LengthSpec, NodePainter, NodeStyle,
-    SemanticColorRole, SemanticPaint, Stack, Text, TextHorizontalAlignment, TextInput,
+    AlignSpec, Button, Chip, Divider, LengthSpec, NodePainter, NodeStyle, SemanticColorRole,
+    SemanticPaint, Stack, Text, TextHorizontalAlignment, TextInput,
 };
 use nana_ui_core::{
     ControlHeight, ControlPadding, ControlSize, LineHeightSpec, LineRole, RadiusTier,
@@ -25,16 +24,14 @@ use crate::theme_map::tiers::{self, Edge, Hairline};
 pub(crate) const LINE_RATIO: f32 = 1.55;
 /// 筛选芯片、输入胶囊、计数胶囊和分组标签的高度 26：控件档里没有这个高度，照写像素。
 pub(crate) const CONTROL_HEIGHT: f32 = 26.0;
-/// 筛选栏「清除」「关闭」「应用」按钮的高度档：小号控件。
+/// 更多条件「清除」「关闭」「应用」按钮的高度档：小号控件。
 const BAR_BUTTON_SIZE: ControlSize = ControlSize::Small;
-/// 筛选栏按钮的高度（默认主题）。
+/// 更多条件按钮的高度（默认主题）。
 pub(crate) const BAR_BUTTON_HEIGHT: f32 = BAR_BUTTON_SIZE.height_in(nana_ui::theme::UI_METRICS);
 /// 色块和芯片文字之间的间距档。
 const CHIP_GAP: SpacingStep = SpacingStep::Sm;
 /// 胶囊里的输入框高：胶囊高减去上下两根发丝边。
 const PILL_INNER_HEIGHT: f32 = CONTROL_HEIGHT - tiers::hairline_px() * 2.0;
-/// 关闭按钮和中号控件一样宽（默认 32）。
-const CLOSE_WIDTH: ControlSize = ControlSize::Medium;
 /// 输入框最窄 86（`minmax(86px, 120px)` 的下限）。
 const INPUT_MIN_WIDTH: f32 = 86.0;
 
@@ -116,8 +113,8 @@ pub(crate) fn swatch_label(content: &str) -> InlinePieces {
         .text(content.to_string())
 }
 
-/// 筛选栏按钮：小号控件高、左右取标准控件内边距档的透明按钮，按钮正文档字号、中等字重、正文色。
-/// 悬停是 `--bg-hover`。禁用时文字按主题的停用不透明度档混进筛选栏底色：不透明度要按 sRGB 合成，
+/// 更多条件按钮：小号控件高、左右取标准控件内边距档的透明按钮，按钮正文档字号、中等字重、正文色。
+/// 悬停是 `--bg-hover`。禁用时文字按主题的停用不透明度档混进更多条件底色：不透明度要按 sRGB 合成，
 /// 直接给半透明文字会被渲染器按线性空间合成得更亮，所以先混成不透明色。
 pub(crate) fn bar_button(content: &str, disabled: bool) -> Button {
     let button = Button::new(content).disabled(disabled);
@@ -154,26 +151,6 @@ pub(crate) fn link_button(content: &str) -> Button {
     button.style.interaction.hovered.foreground = accent;
     button.style.interaction.pressed.foreground = accent;
     button
-}
-
-/// 关闭筛选栏：和工具按钮同高，14px 叉号（两条对角线），正文色。
-pub(crate) fn close_button(name: &str) -> IconButton {
-    let button = IconButton::new(X, name)
-        .size(nana_ui_core::ControlSize::Large)
-        .colors_from_style();
-    let mut style = button.style.clone();
-    {
-        let layout = Arc::make_mut(&mut style.layout);
-        fixed_height(layout, BAR_BUTTON_HEIGHT);
-        tiers::control_width(layout, CLOSE_WIDTH);
-        layout.flex_grow = Some(0.0);
-        layout.flex_shrink = Some(0.0);
-    }
-    style.set_control_padding_x(None);
-    style.set_control_height(Some(ControlHeight::Exact(BAR_BUTTON_SIZE)));
-    style.set_radius(Some(RadiusTier::Sm));
-    ghost_paint(&mut style);
-    button.style(style)
 }
 
 /// 按钮左右内边距：标准控件内边距档（默认 10）。

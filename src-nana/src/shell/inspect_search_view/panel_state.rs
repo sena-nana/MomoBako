@@ -221,7 +221,7 @@ mod tests {
         let model = scene("search-results");
         let view = SearchPanelView::project(&model);
         assert_eq!(view.head.title, "1 个文件");
-        assert_eq!(view.head.summary, "查询「封面」");
+        assert_eq!(view.head.summary, "全部资源库 · 查询「封面」");
         assert!(view.head.can_save && view.head.more.is_empty());
         assert!(view.status.listed && view.status.empty.is_none() && view.status.error.is_empty());
         assert_eq!(view.hits.len(), 1);

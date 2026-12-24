@@ -310,7 +310,7 @@ fn a_patch_made_while_saving_survives_the_result_and_saves_next() {
 }
 
 /// F8：保存成功以后同一素材的文件行换上读回的元数据和索引标签，详情导语不再是旧值；
-/// 写了标签组的保存再静默重读仓库摘要，侧栏「未标签」计数、筛选栏和标签菜单的候选跟着变。只改注释不重读。
+/// 写了标签组的保存再静默重读仓库摘要，侧栏「未标签」计数、更多条件和标签菜单的候选跟着变。只改注释不重读。
 #[test]
 fn saved_metadata_reaches_the_file_row_and_retagging_reloads_the_summary() {
     let mut model = crate::shell::acceptance_gap_models()

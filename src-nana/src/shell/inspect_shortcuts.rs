@@ -1,7 +1,7 @@
 //! 库类型搜索快捷方式。
 //!
 //! 清单里的对象直接登记。ASMR 官方插件的字符串 id 映射成筛选和排序。
-//! 没有筛选内容的字符串不进筛选栏。快捷方式只在当前文件或搜索结果里有该库类型的条目时
+//! 没有筛选内容的字符串不进更多条件。快捷方式只在当前文件或搜索结果里有该库类型的条目时
 //! 才显示，条目按插件的 `matchEntry` 过滤。
 
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use crate::backend::services::repository::PluginManifest;
 
 use super::inspect::SortDirection;
 
-/// 筛选栏上的一个库类型快捷方式。
+/// 更多条件上的一个库类型快捷方式。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchShortcut {
     pub id: String,

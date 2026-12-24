@@ -33,6 +33,7 @@ pub(crate) use pointer_gesture::{note_routed_input, tick_external_folder_hover};
 pub use sidebar_resize::note_sidebar_resize;
 mod files_selection_box;
 mod files_view;
+mod finder_view;
 mod thumbs;
 pub(crate) use context_menu::{
     dismiss_context_menus_on_scroll, focus_loss_messages, window_resize_messages,
@@ -94,6 +95,7 @@ pub(crate) use inspect::native_preview::load as load_native_preview;
 pub(crate) use inspect::native_preview::preview_archive_entry;
 pub(crate) use inspect::poll_timers;
 pub use inspect::search::FacetJob;
+pub use inspect::search::finder::FinderMessage;
 pub(crate) use inspect::search::{FacetAsk, load_facets};
 #[cfg(test)]
 pub(crate) use inspect::support::preview_media_session;
@@ -229,6 +231,8 @@ pub enum ShellMessage {
     Inspect(inspect::InspectMessage),
     /// 命令面板的开合，和命令要视图做的事，见 `commands.rs`。
     Command(commands::CommandMessage),
+    /// 标题栏的搜索框，见 `inspect/search/finder.rs`。
+    Finder(inspect::search::finder::FinderMessage),
     /// 补全候选和封面。具体分支在 `completion` 里归约。
     Completion(completion::CompletionMessage),
     /// 预览页的同组列表，见 `group_list.rs`。
@@ -442,7 +446,7 @@ impl Default for ShellViewModel {
 
 /// 主窗口默认逻辑宽，和窗口描述符的初始尺寸一致。
 pub const DEFAULT_VIEWPORT_PX: f32 = 1200.0;
-/// 筛选栏开着时，窗口宽每变这么多就重算一行放几个取值。
+/// 更多条件开着时，窗口宽每变这么多就重算一行放几个取值。
 const FACET_REFLOW_PX: f32 = 80.0;
 /// 窄屏断点：窗口不超过这个宽度时，播放条改成三行。
 pub const NARROW_VIEWPORT_PX: f32 = 1120.0;
@@ -460,14 +464,14 @@ impl ShellViewModel {
         model
     }
 
-    /// 宿主报告窗口逻辑宽。跨过 1120px 断点、或者开着的筛选栏要重排时标记重建，返回要不要重建。
+    /// 宿主报告窗口逻辑宽。跨过 1120px 断点、或者开着的更多条件要重排时标记重建，返回要不要重建。
     pub fn set_viewport_width(&mut self, width: f32) -> bool {
         if !width.is_finite() || width <= 0.0 {
             eprintln!("Nana 窗口宽度无效，保持 {}：{width}", self.viewport_width);
             return false;
         }
         let crossed = self.narrow_viewport() != (width <= NARROW_VIEWPORT_PX);
-        // 筛选栏一行放几个取值按窗口宽算，宽度每变一档重排一次。
+        // 更多条件一行放几个取值按窗口宽算，宽度每变一档重排一次。
         let step = |width: f32| (width / FACET_REFLOW_PX) as u32;
         let reflow = self.inspect.filter_bar_open && step(width) != step(self.viewport_width);
         self.viewport_width = width;

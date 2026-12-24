@@ -66,11 +66,10 @@ fn send(model: &mut ShellViewModel, message: InspectMessage) {
     model.reduce(ShellMessage::Inspect(message));
 }
 
+/// 现在的条件拼出来的请求：仓库里的结果由文件网格查，不排搜索请求。
 fn last_search(state: &mut InspectState) -> super::SearchRequestDraft {
-    match state.take_effects().pop() {
-        Some(InspectEffect::Search { request, .. }) => request,
-        other => panic!("没有搜索请求：{other:?}"),
-    }
+    state.take_effects();
+    state.search_request(Some("repo"))
 }
 
 fn browser(repo_id: &str, path: &str, files: &[&str]) -> FileBrowserSnapshot {

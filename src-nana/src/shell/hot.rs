@@ -13,6 +13,7 @@ use std::cell::Cell;
 use nana_ui::runtime::view::{Signal, signal};
 
 use super::ShellViewModel;
+use super::finder_view::{FinderSignals, FinderView};
 use super::player_view::mini::MiniView;
 
 /// 这一帧热信号的值。
@@ -65,9 +66,8 @@ impl TaskFills {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TitleBarView {
     pub collapsed: bool,
-    pub filter_open: bool,
-    pub filter_count: usize,
-    pub query: String,
+    /// 搜索框和它下面的面板。
+    pub finder: FinderView,
     /// 正在播放的一条，侧栏收起时放在标题栏左边。
     pub mini: MiniView,
 }
@@ -76,9 +76,7 @@ impl TitleBarView {
     pub(crate) fn project(model: &ShellViewModel) -> Self {
         Self {
             collapsed: model.workspace.sidebar_collapsed,
-            filter_open: model.inspect.filter_bar_open,
-            filter_count: model.inspect.active_filter_count(),
-            query: model.inspect.query.clone(),
+            finder: FinderView::project(model),
             mini: MiniView::project(model),
         }
     }
@@ -122,19 +120,11 @@ impl HotSignals {
     }
 }
 
-/// 筛选开关的样子：打开时的说明文字，以及打开或有条件时的强调底色。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FilterLook {
-    pub open: bool,
-    pub active: bool,
-}
-
-/// 标题栏字段的信号。搜索框的草稿不在这里，见 [`ModelField`]。
+/// 标题栏字段的信号。
 #[derive(Clone, Copy)]
 pub(crate) struct TitleSignals {
     pub collapsed: Signal<bool>,
-    pub filter: Signal<FilterLook>,
-    pub count: Signal<usize>,
+    pub finder: FinderSignals,
     pub mini: Signal<MiniView>,
 }
 
@@ -143,8 +133,7 @@ impl TitleSignals {
     pub(crate) fn new(view: &TitleBarView) -> Self {
         Self {
             collapsed: signal(view.collapsed),
-            filter: signal(filter_look(view)),
-            count: signal(view.filter_count),
+            finder: FinderSignals::new(&view.finder),
             mini: signal(view.mini.clone()),
         }
     }
@@ -152,16 +141,8 @@ impl TitleSignals {
     /// 写入标题栏投影，只写变了的。
     pub(crate) fn write(&self, view: &TitleBarView) {
         self.collapsed.try_set_if_changed(view.collapsed);
-        self.filter.try_set_if_changed(filter_look(view));
-        self.count.try_set_if_changed(view.filter_count);
+        self.finder.write(&view.finder);
         self.mini.try_set_if_changed(view.mini.clone());
-    }
-}
-
-fn filter_look(view: &TitleBarView) -> FilterLook {
-    FilterLook {
-        open: view.filter_open,
-        active: view.filter_open || view.filter_count > 0,
     }
 }
 

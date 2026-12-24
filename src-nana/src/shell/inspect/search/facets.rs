@@ -1,15 +1,14 @@
 //! 按取值筛选（分面）的状态：筛选的是哪个文件夹、它是哪种资源库、各字段的取值和数量，
 //! 以及统计请求什么时候发。
 //!
-//! 算法：筛选栏开着时，每次归约结束都按「仓库、文件夹、全部条件、数据版本、启用的类型插件」拼出现在该有的
+//! 算法：更多条件开着时，每次归约结束都按「仓库、文件夹、全部条件、数据版本、启用的类型插件」拼出现在该有的
 //! 统计请求（[`FacetQuery`]）；和上次问的一样就不发，不一样就换代次重发。所以改条件、换文件夹、摘要重读
 //! 都不用各自记得发请求。只收最近一代的结果。
 //!
 //! 资源库类型只看文件夹本身，不看条件：选了一个艺术家以后，栏里的字段不能跟着变。文件夹和数据都没换时
 //! 沿用上次认出的类型，不再多问一次。
 //!
-//! 换文件夹时清掉取值条件，因为取值是上一个文件夹里的；查询文字和其余条件留着。打开搜索命中也会换文件夹，
-//! 那不是用户要换范围，筛选仍算原来的文件夹，回到搜索时条件还在。
+//! 换文件夹时条件都不留，那是去了别处。打开搜索命中也会换文件夹，但不算去别处，条件仍算原来的文件夹。
 
 use std::collections::BTreeSet;
 
@@ -101,7 +100,7 @@ pub(crate) struct FacetState {
     folder: Option<FolderFacts>,
     /// 展开看全部取值的字段。
     pub expanded: BTreeSet<String>,
-    /// 「标签、颜色、形状、评分和高级条件」展开着。
+    /// 「标签、颜色、形状和高级条件」展开着。
     pub more_open: bool,
     /// 启用的资源库类型和它们的标识，插件变了才重读清单。
     pub kinds: Vec<LibraryKind>,
@@ -177,6 +176,7 @@ pub(super) fn toggle(filters: &mut SearchFilters, key: &str, value: &str) {
 
 /// 归约结束：跟上文件夹，需要时重发统计，并把结果行的封面报给文件表面去解码。
 pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
+    super::finder::settle(model);
     follow_folder(model);
     follow_plugins(model);
     ask(model);
@@ -213,13 +213,12 @@ fn follow_folder(model: &mut ShellViewModel) {
         return;
     }
     state.enter(current);
-    let inspect = &mut model.inspect;
-    let filtered = inspect.filters.has_active_filters();
-    inspect.filters.facets.clear();
-    // 带条件的结果是上一个文件夹里的，按新文件夹重搜；没有条件的搜索不分文件夹，不用动。
-    if filtered && (inspect.searched || inspect.searching) {
-        let repo_id = model.workspace.active_repo_id.clone();
-        inspect.run_filtered_search(repo_id.as_deref());
+    // 眼前就是按条件找的结果时按新范围重看，取值是上一个文件夹里的，不留；已经离开结果时条件全都不留。
+    if super::finder::conditions_on_screen(model) {
+        model.inspect.filters.facets.clear();
+        super::finder::follow_scope(model);
+    } else {
+        model.inspect.forget_conditions();
     }
 }
 

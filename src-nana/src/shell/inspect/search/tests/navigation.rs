@@ -3,19 +3,20 @@
 use super::*;
 
 #[test]
-fn filter_actions_switch_to_the_search_panel_only_when_they_apply() {
+fn filter_actions_switch_to_the_results_only_when_they_apply() {
     let mut model = shell();
     model.workspace.panel = WorkspacePanel::Files;
     send(&mut model, InspectMessage::ToggleFilterBar);
     assert_eq!(
         model.workspace.panel,
         WorkspacePanel::Files,
-        "开关筛选栏本身不切面板，标题栏另发切换"
+        "展开更多条件本身不切面板"
     );
     send(&mut model, InspectMessage::SetMinimumRating(Some(2.0)));
-    assert_eq!(model.workspace.panel, WorkspacePanel::Search);
+    assert_eq!(model.workspace.panel, WorkspacePanel::SmartFolder);
 
     model.workspace.panel = WorkspacePanel::Files;
+    send(&mut model, InspectMessage::ToggleFilterBar);
     send(
         &mut model,
         InspectMessage::SetAdvanced {
@@ -29,7 +30,7 @@ fn filter_actions_switch_to_the_search_panel_only_when_they_apply() {
         "只改输入不切面板"
     );
     send(&mut model, InspectMessage::ApplyAdvanced);
-    assert_eq!(model.workspace.panel, WorkspacePanel::Search);
+    assert_eq!(model.workspace.panel, WorkspacePanel::SmartFolder);
 
     let mut read_only = ShellViewModel::default();
     read_only
@@ -45,7 +46,7 @@ fn filter_actions_switch_to_the_search_panel_only_when_they_apply() {
     );
     assert_eq!(
         read_only.workspace.panel,
-        WorkspacePanel::Search,
+        WorkspacePanel::SmartFolder,
         "只读仓库也能筛选"
     );
     assert_eq!(read_only.inspect.filters.tags, ["png"]);
@@ -54,6 +55,8 @@ fn filter_actions_switch_to_the_search_panel_only_when_they_apply() {
 #[test]
 fn opening_a_hit_browses_its_folder_then_loads_the_asset() {
     let mut model = shell();
+    model.inspect.query = "图".into();
+    model.inspect.search_ui.everywhere = true;
     model.workspace.panel = WorkspacePanel::Search;
     model.workspace.library_category = LibraryCategory::Recent;
     model.page = ShellPage::SelectedFile;
@@ -199,7 +202,7 @@ fn opening_a_hit_in_another_repository_switches_first_and_resets_search() {
     );
     assert_eq!(model.workspace.active_repo_id.as_deref(), Some("other"));
     assert!(model.inspect.query.is_empty(), "切换资源库清空查询");
-    assert!(!model.inspect.filter_bar_open, "切换资源库收起筛选栏");
+    assert!(!model.inspect.filter_bar_open, "切换资源库收起更多条件");
     assert_eq!(
         model.workspace.startup.status,
         super::super::super::super::StartupStatus::Loading,
@@ -433,7 +436,7 @@ fn snapshots_feed_facets_and_switching_repository_resets_search() {
     assert!(model.inspect.filters.facets.is_empty());
     assert!(!model.inspect.filter_bar_open);
     assert_eq!(
-        model.inspect.search_ui.draft.exclude_query, "草稿",
-        "输入框草稿留着"
+        model.inspect.search_ui.draft.exclude_query, "",
+        "条件没了，草稿也不留"
     );
 }

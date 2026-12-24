@@ -19,6 +19,7 @@ use super::files::{
 };
 use super::files_view::{GROUP_CARD, preview_on_screen};
 use super::image_view;
+use super::inspect::search::finder::FinderMessage;
 use super::library_views::LibraryViewMessage;
 use super::sidebar::{ShortcutId, SidebarMessage, parent_path};
 use super::view_part_overlay::OverlayKey;
@@ -34,6 +35,8 @@ pub struct CommandState {
     pub(crate) palette_open: bool,
     /// 要把焦点放进全局搜索框的次数。视图比上次多就放一次（`view_requests.rs`）。
     pub(crate) search_focus: u64,
+    /// 要把焦点从搜索框里放掉的次数。
+    pub(crate) search_blur: u64,
 }
 
 /// 命令自己的消息。别的命令直接发各域已有的消息。
@@ -131,8 +134,8 @@ impl Command {
     pub(crate) fn describe(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Palette => ("打开命令面板", "视图", "Ctrl+K"),
-            Self::Search => ("搜索文件名、标签、元数据", "搜索", "Ctrl+F"),
-            Self::Filter => ("显示或隐藏筛选栏", "搜索", "Ctrl+Shift+F"),
+            Self::Search => ("搜索名字、标签、颜色", "搜索", "Ctrl+F"),
+            Self::Filter => ("更多搜索条件", "搜索", "Ctrl+Shift+F"),
             Self::GoAll => ("前往全部", "前往", ""),
             Self::GoUncategorized => ("前往未分类", "前往", ""),
             Self::GoUntagged => ("前往未标签", "前往", ""),
@@ -215,7 +218,7 @@ impl Command {
         };
         match self {
             Self::Search => command(CommandMessage::FocusSearch),
-            Self::Filter => Some(vec![ShellMessage::Inspect(InspectMessage::PressFilter)]),
+            Self::Filter => Some(vec![ShellMessage::Finder(FinderMessage::OpenMore)]),
             Self::GoAll => shortcut(ShortcutId::All),
             Self::GoUncategorized => shortcut(ShortcutId::Uncategorized),
             Self::GoUntagged => shortcut(ShortcutId::Untagged),
@@ -385,6 +388,9 @@ pub(crate) fn shortcut_messages(
         return Vec::new();
     }
     let typing = context.contains(CONTEXT_TEXT_INPUT);
+    if let Some(message) = finder_key(model, document, key) {
+        return vec![ShellMessage::Finder(message)];
+    }
     if !typing && !consumed {
         if !in_sidebar_tree(document) {
             if let Some(step) = image_view::arrow_step(model, key) {
@@ -424,6 +430,35 @@ pub(crate) fn shortcut_messages(
         return Vec::new();
     }
     command.messages(model).unwrap_or_default()
+}
+
+/// 焦点在搜索框里时，上下键在建议里走，空着按退格去掉最后一条条件。
+///
+/// 按键已经路由完，但输入框刚发的改字消息还没归约，`text` 仍是按下之前的字：删掉最后一个字的那一下
+/// 不会连着去掉条件。按住不放的退格也不算。
+fn finder_key(
+    model: &ShellViewModel,
+    document: &RuntimeDocument,
+    key: &KeyInput,
+) -> Option<FinderMessage> {
+    let modifiers = key.modifiers;
+    let context = document.context();
+    let focused = context.world().focused(document.document())?;
+    let finder = &model.inspect.search_ui.finder;
+    if modifiers.control
+        || modifiers.meta
+        || modifiers.alt
+        || !finder.open
+        || context.assembly_path(focused)?.rsplit('/').next() != Some("global-search")
+    {
+        return None;
+    }
+    match key.logical.0.as_ref() {
+        "ArrowDown" => Some(FinderMessage::Move(1)),
+        "ArrowUp" => Some(FinderMessage::Move(-1)),
+        "Backspace" if finder.text.is_empty() && !key.repeat => Some(FinderMessage::RemoveLast),
+        _ => None,
+    }
 }
 
 /// 方向键、Home 和 End 移动选择；按着 Shift 时归约读到修饰键，扩成一段。

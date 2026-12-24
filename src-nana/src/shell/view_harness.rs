@@ -797,7 +797,7 @@ fn semantic_lines(nodes: &[AccessibilityNode]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::ShellHarness;
-    use crate::shell::{InspectMessage, ShellMessage, ShellPage, ShellViewModel};
+    use crate::shell::{FinderMessage, ShellMessage, ShellPage, ShellViewModel};
 
     /// 支撑自身：输入框能接住预编辑，提交后发出搜索消息；消息归约同步之后，文档和同一 ViewModel
     /// 新挂的文档一致；反复同步不留下信号、副作用和作用域。
@@ -822,7 +822,7 @@ mod tests {
             assert!(
                 messages.iter().any(|message| matches!(
                     message,
-                    ShellMessage::Inspect(InspectMessage::SetQuery(_))
+                    ShellMessage::Finder(FinderMessage::SetText(_))
                 )),
                 "提交组合输入后没有发出搜索消息"
             );
@@ -832,7 +832,7 @@ mod tests {
             harness.flush();
         }
         assert_eq!(harness.value(search), "封面中");
-        assert_eq!(harness.model.inspect.query, "封面中");
+        assert_eq!(harness.model.inspect.search_ui.finder.text, "封面中");
         let settled = ShellHarness::stats();
         for _ in 0..3 {
             harness.apply(ShellMessage::ThumbnailPixels(Vec::new()));

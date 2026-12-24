@@ -1,14 +1,13 @@
-//! 资源筛选栏。
+//! 搜索框面板里展开的「更多条件」。
 //!
-//! 头部是「筛选「音乐」」（根目录写资源库名），右侧是条件数、清除和关闭。下面先是按取值筛选的几行
-//! （`facet_view.rs`），再是默认收着的「标签、颜色、形状、评分和高级条件」，里面按组排：
+//! 先是按取值筛选的几行
+//! （`facet_view.rs`），再是默认收着的「标签、颜色、形状和高级条件」，里面按组排：
 //! 标签只在有候选时出现，是候选芯片；颜色、形状是候选芯片加输入框和「添加」；
-//! 评分是「全部」和 1–5「星+」；库类型快捷方式在有匹配条目时出现；高级区是 12 个输入、
+//! 星级在面板底下那一排，这里不重复；库类型快捷方式在有匹配条目时出现；高级区是 12 个输入、
 //! 排序方向下拉和「应用」，按 `repeat(auto-fit, minmax(132px, 1fr))` 网格排。
 //!
-//! 视图只建一次（[`resident_filter_bar`]），只读 [`FilterBarSignals`]：标题、条件数和按钮状态按字段
-//! 绑定，候选芯片按值做键的 `each`，芯片的选中态绑在已选条件上；输入框 `.model` 受控，组合输入中
-//! 不被打断。放在页面哪里由壳层决定，这里只画筛选栏本身。
+//! 视图只建一次（[`filter_groups`]），只读 [`FilterBarSignals`]：候选芯片按值做键的 `each`，芯片的选中态绑在已选条件上；输入框 `.model` 受控，组合输入中
+//! 不被打断。面板在 `finder_view.rs`。
 
 use std::sync::Arc;
 
@@ -17,7 +16,7 @@ use nana_ui::runtime::view::{
     AnyView, El, InlineStyle, IntoView, Signal, computed, css, each, fields, untrack, widget,
 };
 use nana_ui::runtime::{
-    Activate, AlignSpec, Divider, IconGlyph, JustifySpec, LengthSpec, ListItem, RadiusTier, Select,
+    Activate, AlignSpec, Divider, IconGlyph, LengthSpec, ListItem, RadiusTier, Select,
     SelectChanged, SelectOption, SemanticColorRole, Stack, TextChanged, TextSubmitted, Toolbar,
     TrailingAlign,
 };
@@ -35,9 +34,9 @@ use super::super::inspect::{
 };
 use super::super::inspect_shortcuts::SearchShortcut;
 use super::filter_state::{FilterBarSignals, FilterSelection};
-use super::presenter::{self, KindOption, RATING_OPTIONS};
+use super::presenter::{self, KindOption};
 use super::widgets::{self, CONTROL_HEIGHT, INPUT_WIDTH};
-use crate::theme_map::tiers::{self, Edge, Hairline};
+use crate::theme_map::tiers::{self, Edge};
 use nana_ui_core::SpacingStep;
 
 /// 芯片、评分和高级格子之间的间距档。
@@ -147,27 +146,14 @@ const ADVANCED_INPUTS: [AdvancedInput; 12] = [
     },
 ];
 
-/// 常驻筛选栏：只读 `signals`，不读 ViewModel，别的常驻首页路由直接嵌进首页外框的筛选栏位置。
-/// 显隐跟着 `signals.open`（有仓库且筛选栏打开），藏起时节点留着、不占布局。
-pub(crate) fn resident_filter_bar(signals: FilterBarSignals) -> AnyView {
-    widget(
-        Hairline::hairline(
-            crate::theme_map::tiers::pad_xy(
-                files_style::column(SpacingStep::Lg),
-                SpacingStep::Xxl,
-                SpacingStep::Xl,
-            )
-            .surface(SemanticColorRole::Surface),
-            SemanticColorRole::BorderSoft,
-        )
-        .radius(RadiusTier::Lg)
-        .grow(0.0)
-        .shrink(0.0)
-        .with_layout(|layout| tiers::margin(layout, &[Edge::Bottom], SpacingStep::Xxl)),
-    )
-    .visible(signals.open)
+/// 搜索框面板里展开的「更多条件」：只读 `signals`，不读 ViewModel。显隐由面板决定。
+pub(crate) fn filter_groups(signals: FilterBarSignals) -> AnyView {
+    widget(tiers::pad_xy(
+        files_style::column(SpacingStep::Lg),
+        SpacingStep::Md,
+        SpacingStep::Xs,
+    ))
     .children((
-        head(signals),
         super::facet_view::facet_rows(signals),
         widget(Divider::horizontal()).key("workspace-filter-more-divider"),
         more_header(signals),
@@ -185,7 +171,6 @@ pub(crate) fn resident_filter_bar(signals: FilterBarSignals) -> AnyView {
                 ),
                 metadata_group(MetadataInput::Colors, signals),
                 metadata_group(MetadataInput::Shapes, signals),
-                rating_group(signals.min_rating),
                 shortcut_group(signals.shortcuts),
                 advanced_group(signals),
             ))
@@ -195,7 +180,7 @@ pub(crate) fn resident_filter_bar(signals: FilterBarSignals) -> AnyView {
     .into_any()
 }
 
-/// 「标签、颜色、形状、评分和高级条件」：整行可点，收着时写里面选了几个，免得条件藏起来看不见。
+/// 「标签、颜色、形状和高级条件」：整行可点，收着时写里面选了几个，免得条件藏起来看不见。
 fn more_header(signals: FilterBarSignals) -> AnyView {
     let (open, head) = (signals.more_open, signals.head);
     let chevron = move || {
@@ -205,7 +190,7 @@ fn more_header(signals: FilterBarSignals) -> AnyView {
             CHEVRON_RIGHT
         }
     };
-    let mut item = ListItem::new("标签、颜色、形状、评分和高级条件")
+    let mut item = ListItem::new("标签、颜色、形状和高级条件")
         .auto_height(true)
         .trailing_align(TrailingAlign::Center)
         .gap(tiers::space_px(SpacingStep::Md));
@@ -217,7 +202,7 @@ fn more_header(signals: FilterBarSignals) -> AnyView {
     }
     let row = widget(files_style::row(SpacingStep::Md).align(AlignSpec::Center)).children((
         widget(widgets::label(
-            "标签、颜色、形状、评分和高级条件",
+            "标签、颜色、形状和高级条件",
             13.0,
             TextWeight::Semibold,
             SemanticColorRole::Text,
@@ -249,71 +234,6 @@ fn more_header(signals: FilterBarSignals) -> AnyView {
             cx.dispatch_program_all(message(InspectMessage::ToggleMoreFilters))
         })
         .into_any()
-}
-
-/// 头部：左边写筛选的是哪个文件夹，右边条件数、清除和关闭。
-fn head(signals: FilterBarSignals) -> AnyView {
-    let head = signals.head;
-    let count = widgets::bound(
-        widgets::label(
-            String::new(),
-            13.0,
-            TextWeight::Regular,
-            SemanticColorRole::Muted,
-        ),
-        move || head.with(|head| format!("{} 个条件", head.count)),
-    )
-    .key("workspace-filter-count")
-    .visible(move || head.with(|head| head.count > 0));
-    let clear = widget(widgets::bar_button("清除", false))
-        .prop::<bool, fields::button::disabled>(move || head.with(|head| head.clear_disabled))
-        .key("workspace-filter-clear")
-        .on_cx(|_, _: &Activate, cx| {
-            cx.dispatch_program_all(message(InspectMessage::ClearFilters))
-        });
-    let close = widget(widgets::close_button("关闭筛选栏"))
-        .key("workspace-filter-close")
-        .on_cx(|_, _: &Activate, cx| {
-            cx.dispatch_program_all(message(InspectMessage::CloseFilterBar))
-        });
-    let title = widget(
-        Stack::row(0.0)
-            .align(AlignSpec::Center)
-            .min_width(LengthSpec::Px(0.0))
-            .grow(1.0)
-            .shrink(1.0),
-    )
-    .children((widgets::bound(
-        widgets::label(
-            String::new(),
-            14.0,
-            TextWeight::Bold,
-            SemanticColorRole::Text,
-        ),
-        move || head.with(|head| head.title.clone()),
-    )
-    .key("workspace-filter-title"),));
-    widget(
-        Stack::bar(0.0)
-            .gap_theme(SpacingStep::Xl)
-            .align(AlignSpec::Center)
-            .justify(JustifySpec::SpaceBetween),
-    )
-    .children((
-        title,
-        widget(
-            files_style::row(SpacingStep::Md)
-                .align(AlignSpec::Center)
-                .grow(0.0)
-                .shrink(0.0)
-                .wrap(true)
-                .justify(JustifySpec::End),
-        )
-        .children((count, clear, close))
-        .key("workspace-filter-actions"),
-    ))
-    .key("workspace-filter-head")
-    .into_any()
 }
 
 /// 一组：左边 42px 的组名，隔 `Md` 是内容。组名在 26px 的行盒里垂直居中。
@@ -526,45 +446,6 @@ fn metadata_field(input: MetadataInput, key: &'static str, draft: ModelField) ->
         ))
         .key(format!("workspace-filter-{key}-field"))
         .into_any()
-}
-
-/// 评分：「全部」清掉最低评分，「N 星+」设成 N。芯片固定，选中态绑在最低评分上。
-fn rating_group(min_rating: Signal<Option<f64>>) -> AnyView {
-    let mut chips = vec![
-        widget(widgets::chip("全部", None))
-            .prop::<bool, fields::chip::selected>(move || min_rating.with(Option::is_none))
-            .key("workspace-filter-rating-all")
-            .on_cx(|_, _: &Activate, cx| {
-                cx.dispatch_program_all(message(InspectMessage::SetMinimumRating(None)))
-            })
-            .into_any(),
-    ];
-    for rating in RATING_OPTIONS {
-        let value = f64::from(rating);
-        chips.push(
-            widget(widgets::chip(&format!("{rating} 星+"), None))
-                .prop::<bool, fields::chip::selected>(move || {
-                    min_rating.with(|current| *current == Some(value))
-                })
-                .key(format!("workspace-filter-rating-{rating}"))
-                .on_cx(move |_, _: &Activate, cx| {
-                    cx.dispatch_program_all(message(InspectMessage::SetMinimumRating(Some(value))));
-                })
-                .into_any(),
-        );
-    }
-    let row = widget(
-        files_style::row(OPTION_GAP)
-            .align(AlignSpec::Center)
-            .wrap(true)
-            .width(LengthSpec::Fill)
-            .min_width(LengthSpec::Px(0.0))
-            .grow(1.0)
-            .shrink(1.0),
-    )
-    .children(chips)
-    .key("workspace-filter-rating-options");
-    group("评分", "评分筛选", "rating", row.into_any()).into_any()
 }
 
 /// 一个快捷方式芯片的身份：插件、标识和它带的全部条件。条件变了芯片重建，处理器带的值不会过期。

@@ -108,7 +108,7 @@ fn shoot(
     if !settle_feedback(&mut session, &mut model) {
         eprintln!("{stem}：尺寸回报四轮后还没停，视图可能在反复重建");
     }
-    settle_dialogs(&mut session);
+    settle_motion(&mut session);
     if let Ok(point) = std::env::var("NANA_HOVER") {
         let (x, y) = point.split_once(',').expect("NANA_HOVER 写成 x,y");
         let (x, y) = (x.trim().parse(), y.trim().parse());
@@ -175,14 +175,9 @@ fn settle_feedback(session: &mut RuntimeAgentSession, model: &mut ShellViewModel
         .is_empty()
 }
 
-/// 框架激活的对话框开着时，把它的进场动效走完再截图。离屏会话没有帧时钟，不推进就截到透明度
-/// 为 0 的对话框；没有激活的浮层时什么也不做，别的场景的像素不受影响。
-fn settle_dialogs(session: &mut RuntimeAgentSession) {
-    let document_id = session.document().document();
+/// 把对话框和弹层的进场动效走完再截图。离屏会话没有帧时钟，不推进就截到透明度为 0 的浮层。
+fn settle_motion(session: &mut RuntimeAgentSession) {
     let context = session.document_mut().context_mut();
-    if context.active_runtime_overlay(document_id).is_none() {
-        return;
-    }
     for _ in 0..64 {
         let Some(deadline) = context.next_animation_deadline() else {
             break;

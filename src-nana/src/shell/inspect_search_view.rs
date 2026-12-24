@@ -1,4 +1,4 @@
-//! 搜索结果面板。
+//! 在全部资源库里找时的结果面板。
 //!
 //! 页头左边是结果数量和搜的是什么，右边是「存为智能文件夹」。下面依次是错误行、搜索中提示、
 //! 空状态（NanaUI 的 `EmptyState`：没有资源库 / 等待搜索条件 / 跑完没有命中）和结果列表
@@ -6,7 +6,7 @@
 //!
 //! 视图只建一次（[`resident_search_panel`]），只读 [`SearchPanelSignals`]：文案按字段绑定，状态块用
 //! `.visible` 显隐，结果行是按「仓库 + 素材」做键的 `each`，再搜一次只换变了的行。
-//! 筛选栏的视图在 `shell/inspect_search_view/filter_bar_view.rs`，放在哪里由壳层决定。
+//! 更多条件的视图在 `shell/inspect_search_view/filter_bar_view.rs`，由标题栏的搜索框放进它的浮层。
 
 use std::sync::Arc;
 
@@ -36,11 +36,12 @@ mod panel_state;
 mod presenter;
 mod widgets;
 
-pub(crate) use filter_bar_view::resident_filter_bar;
+pub(crate) use filter_bar_view::filter_groups;
 pub(crate) use filter_state::{FilterBarSignals, FilterBarView};
 use hit_view::result_row;
 use panel_state::{HitRow, SearchHead, SearchStatus};
 pub(crate) use panel_state::{SearchPanelSignals, SearchPanelView};
+pub(crate) use presenter::{SwatchColor, swatch_color};
 
 /// 常驻搜索面板（`--radius-2xl`）：只读 `signals`，高度随内容，内容更高时
 /// 随页面主体一起滚动。

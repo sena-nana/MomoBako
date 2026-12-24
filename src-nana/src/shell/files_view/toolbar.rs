@@ -565,9 +565,8 @@ fn word_trigger(key: &'static str, label: impl Fn() -> String + Send + Copy + 's
 /// 触发器和字一样高，不留内边距；悬停时垫一点底。
 fn trigger_style() -> NodeStyle {
     let mut style = style::word_button("").style;
-    // 菜单触发器的边只会画成一整圈，细线交给里面那一格画。
-    style.set_border(None);
-    tiers::border(std::sync::Arc::make_mut(&mut style.layout), 0);
+    // 触发器里放的是自己的字，细线由那一格画。
+    style.painter = None;
     style
 }
 

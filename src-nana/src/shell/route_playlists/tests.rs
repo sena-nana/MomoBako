@@ -46,7 +46,7 @@ fn listed() -> ShellHarness {
     harness
 }
 
-/// 无关的后台消息和筛选栏开合：分支、条目列表、条目行和播放条一个都不换，也不重挂。
+/// 无关的后台消息和更多条件开合：分支、条目列表、条目行和播放条一个都不换，也不重挂。
 #[test]
 fn unrelated_updates_keep_every_playlist_node() {
     let mut harness = listed();
@@ -56,7 +56,7 @@ fn unrelated_updates_keep_every_playlist_node() {
         "playlist-item-item-01",
         "playlist-remove-item-02",
         "player-title",
-        "workspace-filter-bar",
+        "global-search",
     ];
     let nodes = keys.map(|key| harness.keyed(key).unwrap_or_else(|| panic!("缺少 {key}")));
     let branch = harness.route_branch();

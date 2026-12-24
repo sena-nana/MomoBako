@@ -1,4 +1,4 @@
-//! 筛选栏里按取值筛选的几行：每个字段一行，取值带数量，一行放不下的先收着。
+//! 更多条件里按取值筛选的几行：每个字段一行，取值带数量，一行放不下的先收着。
 
 use nana_ui_core::SpacingStep;
 
@@ -49,7 +49,7 @@ impl FacetPanel {
         let inspect = &model.inspect;
         let state = &inspect.search_ui.filter;
         let facets = state.board.as_ref().map(|board| board.facets.as_slice());
-        let budget = row_budget(model);
+        let budget = row_budget();
         let rows = facets
             .unwrap_or_default()
             .iter()
@@ -152,22 +152,11 @@ impl FacetRow {
     }
 }
 
-/// 芯片区一行有多宽：窗口宽减去侧栏、主区和筛选栏的内边距、字段名那一列。
-fn row_budget(model: &ShellViewModel) -> f32 {
-    let workspace = &model.workspace;
-    let sidebar = if workspace.sidebar_collapsed {
-        0.0
-    } else {
-        workspace.sidebar_width
-    };
-    let padding =
-        tiers::space_px(SpacingStep::Page) * 2.0 + tiers::space_px(SpacingStep::Xxl) * 2.0;
-    (model.viewport_width
-        - sidebar
-        - padding
-        - FACET_CAPTION_WIDTH
-        - tiers::space_px(SpacingStep::Md))
-    .max(MORE_WIDTH)
+/// 芯片区一行有多宽：搜索框面板的宽减去面板和分组的内边距、字段名那一列。
+fn row_budget() -> f32 {
+    let padding = tiers::space_px(SpacingStep::Md) * 4.0;
+    let caption = FACET_CAPTION_WIDTH + tiers::space_px(SpacingStep::Md);
+    crate::shell::finder_view::WIDTH - padding - caption
 }
 
 /// 估算芯片宽：汉字一个 14，其余一个 8，偏宽一点，免得最后一个折到第二行。

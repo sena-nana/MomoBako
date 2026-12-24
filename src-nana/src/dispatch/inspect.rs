@@ -20,8 +20,8 @@ use crate::dispatch::playback_source::{
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::inspect_lyrics::{self, LyricHint};
 use crate::shell::{
-    DateBound, FacetAsk, FacetJob, HistoryStep, InspectEffect, InspectMessage, NumberBound,
-    SearchRequestDraft, SearchRow, ShellMessage, load_facets,
+    DateBound, FacetAsk, FacetJob, FinderMessage, HistoryStep, InspectEffect, InspectMessage,
+    NumberBound, SearchRequestDraft, SearchRow, ShellMessage, load_facets,
 };
 use crate::shell::{SourcePrep, is_video_extension};
 use crate::{MomoBakoApplication, decode_preview_pixels, prepare_preview_text};
@@ -117,6 +117,10 @@ pub(crate) fn effects(
                 generation,
                 request,
             } => dispatch_search(app, context, generation, request),
+            InspectEffect::CountText {
+                generation,
+                request,
+            } => dispatch_text_count(app, context, generation, request),
             InspectEffect::LoadFacets { generation, job } => {
                 dispatch_facets(app, context, generation, job)
             }
@@ -574,7 +578,7 @@ fn to_service_request(request: SearchRequestDraft) -> SearchRequest {
         date_filters: some_dates(request.date_filters),
         formats: None,
         min_rating: request.min_rating,
-        // 筛选栏没有匹配方式开关，多个条件总是全部满足，不传 `matchMode`。
+        // 更多条件没有匹配方式开关，多个条件总是全部满足，不传 `matchMode`。
         match_mode: None,
         sort: request.sort_field.map(|field| SearchSort {
             field,
@@ -586,7 +590,7 @@ fn to_service_request(request: SearchRequestDraft) -> SearchRequest {
     }
 }
 
-/// 筛选栏的条件写成智能文件夹的筛选，查文件网格和统计取值共用。
+/// 更多条件的条件写成智能文件夹的筛选，查文件网格和统计取值共用。
 pub(super) fn to_filter(request: SearchRequestDraft) -> SmartFolderFilter {
     let request = to_service_request(request);
     SmartFolderFilter {
@@ -613,7 +617,7 @@ pub(super) fn to_filter(request: SearchRequestDraft) -> SmartFolderFilter {
     }
 }
 
-/// 统计筛选栏里各字段的取值。
+/// 统计更多条件里各字段的取值。
 fn dispatch_facets(
     app: &MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
@@ -633,6 +637,35 @@ fn dispatch_facets(
                 loaded(load_facets(job, |ask| {
                     query.load_facets(to_facet_request(ask)?)
                 }))
+            }
+        },
+    );
+}
+
+/// 数满足条件的文件，不要取值。
+fn dispatch_text_count(
+    app: &MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    generation: u64,
+    request: SearchRequestDraft,
+) {
+    let counted =
+        move |result| ShellMessage::Finder(FinderMessage::TextCounted { generation, result });
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "数搜索结果",
+        move |error| counted(Err(error)),
+        |services| {
+            let query = services.repository_query.clone();
+            move || {
+                let ask = FacetAsk {
+                    request,
+                    fields: Vec::new(),
+                    limit: None,
+                };
+                let found = to_facet_request(ask).and_then(|request| query.load_facets(request));
+                counted(found.map(|found| found.total))
             }
         },
     );

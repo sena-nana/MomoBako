@@ -37,7 +37,7 @@ use nana_ui::runtime::{
 use super::ShellViewModel;
 use super::files_view::AddSignals;
 use super::focus_return::{Before, FocusReturn, Regions};
-use super::hot::{HotFrame, HotSignals, ModelField, TitleBarView, TitleSignals};
+use super::hot::{HotFrame, HotSignals, TitleBarView, TitleSignals};
 use super::view_part::{BodyMode, PartCx, PartId, ShellPart, Swap, body_mode};
 use super::view_part_overlay::{OverlayPart, OverlaySignals};
 use super::view_part_primary::PrimaryPart;
@@ -68,7 +68,6 @@ pub(crate) struct ShellView {
     workspace: Entity<Workspace>,
     hot: HotSignals,
     title: TitleSignals,
-    query: ModelField,
     /// 标题栏里文件页的「添加」。
     add: AddSignals,
     mode: BodyMode,
@@ -127,7 +126,6 @@ impl ShellView {
             document.context_mut().mount_view_root(document_id, || {
                 let hot = HotSignals::new(hot_frame);
                 let title = TitleSignals::new(&title_view);
-                let query = ModelField::new(&title_view.query);
                 let add = AddSignals::new(model);
                 let sidebar = SidebarPart::signals(model);
                 // 仓库弹层的页由浮层块挂进侧栏仓库头的弹层里，两边共用那一格。
@@ -146,21 +144,14 @@ impl ShellView {
                             .entity_ref(workspace),
                     ),
                     widget(AppShell::new())
-                        .title_bar(super::title_bar::title_bar(
-                            title,
-                            query.signal(),
-                            &title_view.query,
-                            hot.position,
-                            add,
-                        ))
+                        .title_bar(super::title_bar::title_bar(title, hot.position, add))
                         .overlay(super::view_part_overlay::layer(parts.2.layer))
                         .entity_ref(shell),
                 );
-                made = Some((hot, title, query, add, parts));
+                made = Some((hot, title, add, parts));
                 with_refs(view, (shell, workspace, marker))
             })?;
-        let (hot, title, query, add, (sidebar, primary, overlay)) =
-            made.expect("骨架挂载闭包已经运行");
+        let (hot, title, add, (sidebar, primary, overlay)) = made.expect("骨架挂载闭包已经运行");
         super::title_bar::bind_window_controls(document)?;
         let mode = body_mode(model);
         let mut view = Self {
@@ -170,7 +161,6 @@ impl ShellView {
             workspace,
             hot,
             title,
-            query,
             add,
             mode,
             sidebar_width,
@@ -556,7 +546,6 @@ impl ShellView {
         let title = TitleBarView::project(model);
         self.hot.write(HotFrame::project(model));
         self.title.write(&title);
-        self.query.sync(&title.query);
         self.add.write(model);
         self.sync_sidebar_width(document.context_mut(), model.workspace.sidebar_width)
     }

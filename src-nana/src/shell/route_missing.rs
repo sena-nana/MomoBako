@@ -123,10 +123,10 @@ pub(super) fn view(signals: MissingSignals) -> AnyView {
         .children((panel(signals),))
         .key("missing-repository-page")
         .into_any();
-    super::route_home::home_page(
-        None,
-        super::route_home::home_scroll("workspace-missing-scroll", section),
-    )
+    super::route_home::home_page(super::route_home::home_scroll(
+        "workspace-missing-scroll",
+        section,
+    ))
 }
 
 /// 给一个节点套上外边距，用来微调几处间距：上下各取一档，`None` 是不留。

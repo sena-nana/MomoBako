@@ -87,12 +87,17 @@ fn options_merge_snapshot_results_and_folder_metadata() {
     model.inspect.search_ui.facets_repo = Some("repo".into());
     model.inspect.search_ui.facets = vec![
         AssetFacet {
+            path: String::new(),
             tags: vec!["封面".into(), " 参考 ".into()],
         },
         AssetFacet {
+            path: String::new(),
             tags: vec!["文档".into()],
         },
-        AssetFacet { tags: Vec::new() },
+        AssetFacet {
+            path: String::new(),
+            tags: Vec::new(),
+        },
     ];
     model.inspect.results = vec![hit(
         "clip.MP4",
@@ -179,7 +184,6 @@ fn kinds_follow_the_library_and_keep_a_selected_one() {
         ["类型b", "类型a", "d"],
         "没出现的类型不列，选中的留着"
     );
-    assert_eq!(model.inspect.active_filter_count(), 1);
 }
 
 #[test]
@@ -199,7 +203,8 @@ fn swatches_take_hex_then_known_names_then_the_accent() {
         SwatchColor::Accent,
         "三位色值不是 #RRGGBB"
     );
-    assert_eq!(swatch_color("青色"), SwatchColor::Accent);
+    assert_eq!(swatch_color("青色"), SwatchColor::Rgb([0x3f, 0xa3, 0xa3]));
+    assert_eq!(swatch_color("茶色"), SwatchColor::Accent);
 }
 
 #[test]
@@ -233,21 +238,13 @@ fn result_context_lists_format_tags_color_shape_and_rating() {
     assert_eq!(result_context(&zero), ["txt"]);
 }
 
-/// 只有查询时搜全部资源库；有筛选时只在当前文件夹里，筛选栏开着就不再写一遍范围。
+/// 命中列表只用在全部资源库里找的时候，写明在哪里找、找什么。
 #[test]
 fn summary_names_the_scope_and_the_query() {
     let mut model = shell();
     assert_eq!(summary(&model), "");
     model.inspect.query = "封面".into();
     assert_eq!(summary(&model), "全部资源库 · 查询「封面」");
-    model.inspect.filters.tags = vec!["参考".into()];
-    assert_eq!(summary(&model), "在「默认资源库」里筛选 · 查询「封面」");
-    model.inspect.search_ui.filter.scope.path = "图片/海报".into();
-    assert_eq!(summary(&model), "在「海报」里筛选 · 查询「封面」");
-    model.inspect.filter_bar_open = true;
-    assert_eq!(summary(&model), "查询「封面」");
-    model.inspect.query = "  ".into();
-    assert_eq!(summary(&model), "");
 }
 
 /// 音乐结果按「首」数，并带上有值的前两个字段和时长；混进别的文件就按「个文件」数。
@@ -294,7 +291,7 @@ fn empty_result_tells_waiting_from_no_match_and_names_the_scope() {
         empty_result(&model),
         Some((
             "等待搜索条件",
-            "输入关键词、标签或评分条件后，这里会展示结果。".to_string()
+            "在上面的搜索框里输入名字、标签或颜色，结果会出现在这里。".to_string()
         ))
     );
     model.inspect.query = "封面".into();
@@ -303,16 +300,7 @@ fn empty_result_tells_waiting_from_no_match_and_names_the_scope() {
         empty_result(&model),
         Some((
             "没有匹配的文件",
-            "全部资源库里没有符合当前条件的文件。调整关键词、标签或评分条件后再试。".to_string()
-        ))
-    );
-    model.inspect.filters.tags = vec!["参考".into()];
-    assert_eq!(
-        empty_result(&model),
-        Some((
-            "没有匹配的文件",
-            "「默认资源库」里没有符合当前条件的文件。调整关键词、标签或评分条件后再试。"
-                .to_string()
+            "全部资源库里没有符合当前条件的文件。换几个字再试。".to_string()
         ))
     );
     model.inspect.search_error = "搜索失败：索引损坏".into();

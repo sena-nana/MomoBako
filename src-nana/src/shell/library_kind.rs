@@ -1,7 +1,7 @@
 //! 文件夹是哪一种资源库，以及这种资源库声明的视图和筛选字段。
 //!
 //! 资源库类型插件在 `contributes.libraryKind` 里写 `match`、`views` 和 `facets`
-//! （见 `docs/api-design.md`）。这里只读清单和统计结果，不碰状态，视图标签和筛选栏共用。
+//! （见 `docs/api-design.md`）。这里只读清单和统计结果，不碰状态，视图标签和更多条件共用。
 
 use serde_json::Value;
 

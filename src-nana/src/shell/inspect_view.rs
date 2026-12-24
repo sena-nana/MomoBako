@@ -20,6 +20,7 @@ pub(in crate::shell) mod image_stage;
 mod page;
 mod preview_box;
 mod preview_paint;
+pub(crate) use preview_paint::circle_path;
 
 pub(crate) use audio_stage::{LyricFollow, follow_active_lyric};
 pub(crate) use body::wants_preview_texture;
