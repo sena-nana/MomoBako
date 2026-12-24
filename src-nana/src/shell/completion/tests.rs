@@ -140,6 +140,9 @@ fn a_lookup_is_stored_on_the_file_and_replaces_the_same_source() {
     assert!(view(&model).looking_up);
     send(&mut model, CompletionMessage::Lookup);
     assert!(calls(&mut model).is_empty(), "还在查时不再发");
+    send(&mut model, CompletionMessage::Import);
+    assert!(saved(&mut model).is_none(), "还在查时不能导入");
+    assert!(view(&model).error.contains("查完再导入"));
 
     let candidate = json!({ "source": "dlsite", "confidence": "external-id", "fields": { "workTitle": "夜曲", "price": 1320 } });
     let payload = json!({ "provider": "dlsite", "id": "RJ01234567", "candidate": candidate });

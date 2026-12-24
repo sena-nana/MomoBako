@@ -16,6 +16,7 @@ use crate::backend::services::repository::{
 mod projection;
 mod view;
 
+use projection::listed;
 pub(super) use projection::{media_height, missing_label};
 pub(super) use view::{GroupSignals, group_card};
 
@@ -28,8 +29,9 @@ pub struct GroupTarget {
 
 #[derive(Clone, Debug)]
 pub enum GroupMessage {
-    /// 成员读回来了。`target` 不是现在等着的那个时丢掉。
+    /// 成员读回来了。`seq` 不是最近发出的那一次时丢掉。
     Loaded {
+        seq: u64,
         target: GroupTarget,
         result: Result<Option<AssetGroupMembers>, String>,
     },
@@ -54,11 +56,15 @@ pub struct GroupListState {
     stale: bool,
     repo_id: String,
     members: Option<AssetGroupMembers>,
-    requests: Vec<GroupTarget>,
+    requests: Vec<(u64, GroupTarget)>,
+    /// 最近一次读取的序号；离开预览也不归零，晚到的旧结果认不成新的。
+    seq: u64,
+    /// 最近一次读取还没回来。
+    loading: bool,
 }
 
 impl GroupListState {
-    pub(crate) fn take_requests(&mut self) -> Vec<GroupTarget> {
+    pub(crate) fn take_requests(&mut self) -> Vec<(u64, GroupTarget)> {
         std::mem::take(&mut self.requests)
     }
 
@@ -75,6 +81,8 @@ impl GroupListState {
             .flat_map(|members| &mut members.members)
             .find(|member| member.asset_id == asset_id)
         {
+            // 正在路上的结果读的是写入以前的进度，回来以后再读一次。
+            self.stale |= self.loading;
             member.progress = progress.cloned();
             if member.duration_ms.is_none() {
                 member.duration_ms = progress.and_then(|progress| progress.duration_ms);
@@ -100,8 +108,10 @@ impl GroupListState {
 pub(super) fn current_member(model: &ShellViewModel) -> Option<&str> {
     let path = model.inspect.open_path()?;
     let members = model.group_list.members.as_ref()?;
-    let mut members = members.members.iter();
-    members.any(|member| member.path == path).then_some(path)
+    listed(members)
+        .iter()
+        .any(|member| member.path == path)
+        .then_some(path)
 }
 
 /// 正在预览的那一行离列表顶多远，和一行多高。
@@ -117,7 +127,10 @@ pub(super) fn current_offset(model: &ShellViewModel) -> Option<(f32, f32)> {
 pub(super) fn settle(model: &mut ShellViewModel) {
     if !files_view::previewing(model) {
         if model.group_list.asked.is_some() || model.group_list.members.is_some() {
-            model.group_list = GroupListState::default();
+            model.group_list = GroupListState {
+                seq: model.group_list.seq,
+                ..GroupListState::default()
+            };
         }
         return;
     }
@@ -147,12 +160,18 @@ pub(super) fn settle(model: &mut ShellViewModel) {
     }
     state.stale = false;
     state.asked = Some(target.clone());
-    state.requests = vec![target];
+    state.seq += 1;
+    state.loading = true;
+    state.requests = vec![(state.seq, target)];
 }
 
 pub(super) fn reduce(model: &mut ShellViewModel, message: GroupMessage) {
     match message {
-        GroupMessage::Loaded { target, result } => loaded(model, target, result),
+        GroupMessage::Loaded {
+            seq,
+            target,
+            result,
+        } => loaded(model, seq, target, result),
         GroupMessage::Open(asset_id) => open(model, &asset_id),
         GroupMessage::Shuffle => shuffle(model),
         GroupMessage::AddTo(playlist_id) => add_to(model, playlist_id),
@@ -161,13 +180,15 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: GroupMessage) {
 
 fn loaded(
     model: &mut ShellViewModel,
+    seq: u64,
     target: GroupTarget,
     result: Result<Option<AssetGroupMembers>, String>,
 ) {
     let state = &mut model.group_list;
-    if state.asked.as_ref() != Some(&target) {
+    if state.seq != seq || state.asked.as_ref() != Some(&target) {
         return;
     }
+    state.loading = false;
     match result {
         Ok(members) => {
             state.repo_id = target.repo_id;
@@ -217,9 +238,8 @@ fn shuffle(model: &mut ShellViewModel) {
         return;
     };
     let repo_id = state.repo_id.clone();
-    let tracks = members
-        .members
-        .iter()
+    let tracks = listed(members)
+        .into_iter()
         .map(|member| GroupTrack {
             path: member.path.clone(),
             extension: member.extension.clone(),
@@ -243,9 +263,8 @@ fn add_to(model: &mut ShellViewModel, playlist_id: String) {
         eprintln!("Nana 现在不能把同组素材加进播放集：{playlist_id}");
         return;
     };
-    let paths = members
-        .members
-        .iter()
+    let paths = listed(members)
+        .into_iter()
         .map(|member| member.path.clone())
         .collect();
     model

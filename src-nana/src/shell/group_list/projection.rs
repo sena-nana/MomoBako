@@ -100,27 +100,39 @@ pub(in crate::shell) fn media_height(model: &ShellViewModel) -> Option<f32> {
     }
 }
 
+/// 列出来的成员：组里有声音或画面时只列它们，同一作品里的歌词、封面和说明书不算一轨；都不能播放时全列。
+pub(super) fn listed(members: &AssetGroupMembers) -> Vec<&AssetGroupMember> {
+    let playable =
+        |member: &&AssetGroupMember| ContinueKind::of(&member.extension) != ContinueKind::Book;
+    let tracks = members.members.iter().filter(playable).collect::<Vec<_>>();
+    if tracks.is_empty() {
+        members.members.iter().collect()
+    } else {
+        tracks
+    }
+}
+
 fn head(model: &ShellViewModel, members: &AssetGroupMembers) -> GroupHead {
+    let listed = listed(members);
     let kinds = |kind: ContinueKind| {
-        members
-            .members
+        listed
             .iter()
             .all(|member| ContinueKind::of(&member.extension) == kind)
     };
     let (noun, verb) = if kinds(ContinueKind::Audio) {
         ("轨", "已听")
-    } else if kinds(ContinueKind::Video) {
-        ("项", "已看")
-    } else {
+    } else if kinds(ContinueKind::Book) {
         ("项", "已读")
+    } else {
+        ("项", "已看")
     };
     let writable = crate::shell::files::FileContext::from_model(model).writable;
     GroupHead {
         label: members.group.label.clone(),
-        count: count(members, noun, verb),
+        count: count(&members.group, &listed, noun, verb),
         shuffle: verb == "已听",
         playlists: if writable {
-            playlists(model, &members.members)
+            playlists(model, &listed)
         } else {
             Vec::new()
         },
@@ -128,17 +140,17 @@ fn head(model: &ShellViewModel, members: &AssetGroupMembers) -> GroupHead {
 }
 
 /// 数量和看过多少，缺号接在后面。
-fn count(members: &AssetGroupMembers, noun: &str, verb: &str) -> String {
-    let total = members.members.len();
-    let started = members.members.iter().any(|item| item.progress.is_some());
-    let done = members.members.iter().filter(|item| finished(item)).count();
-    let base = match &members.group.unit {
+fn count(group: &AssetGroup, listed: &[&AssetGroupMember], noun: &str, verb: &str) -> String {
+    let total = listed.len();
+    let started = listed.iter().any(|item| item.progress.is_some());
+    let done = listed.iter().filter(|item| finished(item)).count();
+    let base = match &group.unit {
         Some(unit) if started => format!("{verb} {done} / {total} {unit}"),
         Some(unit) => format!("{total} {unit}"),
         None if done > 0 => format!("{total} {noun}，{verb} {done} {noun}"),
         None => format!("{total} {noun}"),
     };
-    match missing_label(&members.group) {
+    match missing_label(group) {
         Some(missing) => format!("{base}，{missing}"),
         None => base,
     }
@@ -167,7 +179,7 @@ fn finished(member: &AssetGroupMember) -> bool {
 }
 
 /// 放得下每一个成员的播放集。
-fn playlists(model: &ShellViewModel, members: &[AssetGroupMember]) -> Vec<(String, String)> {
+fn playlists(model: &ShellViewModel, members: &[&AssetGroupMember]) -> Vec<(String, String)> {
     let mut extensions = members
         .iter()
         .map(|member| member.extension.as_str())
@@ -193,8 +205,9 @@ fn playlists(model: &ShellViewModel, members: &[AssetGroupMember]) -> Vec<(Strin
 fn rows(members: &AssetGroupMembers, current: &str, playing: Option<&str>) -> Vec<GroupRow> {
     let unit = members.group.unit.as_deref().unwrap_or("集");
     let mut gaps = runs(&members.group.missing).into_iter().peekable();
-    let mut rows = Vec::with_capacity(members.members.len());
-    for (index, member) in members.members.iter().enumerate() {
+    let listed = listed(members);
+    let mut rows = Vec::with_capacity(listed.len());
+    for (index, member) in listed.into_iter().enumerate() {
         if let Some(number) = member.number {
             while let Some((from, to)) = gaps.next_if(|(from, _)| *from < number) {
                 rows.push(gap_row(from, to, unit));

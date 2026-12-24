@@ -12,10 +12,11 @@ pub(crate) fn effects(
     app: &mut MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
 ) {
-    for target in app.shell.group_list.take_requests() {
+    for (seq, target) in app.shell.group_list.take_requests() {
         let (repo_id, asset_id) = (target.repo_id.clone(), target.asset_id.clone());
         let done = move |result| {
             group_message(GroupMessage::Loaded {
+                seq,
                 target: target.clone(),
                 result,
             })

@@ -67,8 +67,11 @@ fn fetched_at() -> Option<String> {
 
 /// 从「412207」或「https://bgm.tv/subject/412207」取出编号。
 fn subject_id(text: &str) -> Option<&str> {
-    let text = text.trim().trim_end_matches('/');
-    let id = text.rsplit('/').next()?;
+    let text = text.trim();
+    let id = match text.split_once("/subject/") {
+        Some((_, rest)) => rest.split(['/', '?', '#']).next()?,
+        None => text,
+    };
     (!id.is_empty() && id.len() <= 10 && id.bytes().all(|byte| byte.is_ascii_digit())).then_some(id)
 }
 
@@ -94,7 +97,8 @@ fn fields(id: &str, subject: &Value) -> Map<String, Value> {
     put("airDate", date.map(Value::from));
     let year = date.and_then(|date| date.get(..4)?.parse::<u32>().ok());
     put("year", year.filter(|year| *year > 0).map(Value::from));
-    let episodes = ["total_episodes", "eps"]
+    // `total_episodes` 是收录的章节数，可能把片头片尾和特典也算进去，只在没有正片集数时用。
+    let episodes = ["eps", "total_episodes"]
         .into_iter()
         .filter_map(|key| subject.get(key).and_then(Value::as_u64))
         .find(|count| *count > 0);

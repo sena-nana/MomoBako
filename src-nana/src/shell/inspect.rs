@@ -50,7 +50,7 @@ const EDITABLE_METADATA: &[&str] = &["rating", "comment", "note", "link", "tagGr
 
 /// 后端给每个素材种下、编辑器不单独画的系统字段（`sync_metadata.rs::ensure_default_metadata` 和 Eagle 导入种子）：
 /// 标题是文件名，类型是扩展名，主色是调色板第一色，收藏是 Eagle 的旧标记。插件补全仍可写入，只是不另起一行。
-const SEEDED_METADATA: &[&str] = &["title", "type", "favorite", "color"];
+const SEEDED_METADATA: &[&str] = &["title", "type", "favorite", "color", "asmrEntryKind"];
 
 /// 「补全候选」自己画的键，不当普通字段列出原始 JSON。
 const CANDIDATE_METADATA: &[&str] = &["providerCandidates", "asmrProviderCandidates"];

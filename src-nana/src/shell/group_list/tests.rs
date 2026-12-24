@@ -82,7 +82,12 @@ fn answer(
         repo_id: REPO.into(),
         asset_id: asset_id(path),
     };
-    model.reduce(group_message(GroupMessage::Loaded { target, result }));
+    let seq = model.group_list.seq;
+    model.reduce(group_message(GroupMessage::Loaded {
+        seq,
+        target,
+        result,
+    }));
 }
 
 fn count(model: &ShellViewModel) -> Option<String> {
@@ -95,7 +100,7 @@ fn members_follow_the_previewed_asset() {
     let mut model = scene(&files(), "a/1.mp3");
     let asked = model.group_list.take_requests();
     assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].asset_id, asset_id("a/1.mp3"));
+    assert_eq!(asked[0].1.asset_id, asset_id("a/1.mp3"));
 
     open(&mut model, &files(), "a/2.mp3");
     assert_eq!(model.group_list.take_requests().len(), 1);
@@ -317,4 +322,64 @@ fn the_record_fits_above_the_list() {
     assert!(record.y >= frame.y && record.y + record.height <= frame.y + frame.height);
     assert!(record.width > 100.0 && record.width == record.height);
     assert!(harness.keyed("inspect-audio-caption").is_none());
+}
+
+/// 作品目录里的歌词、封面和说明书也在组里，但不算一轨：列表、随机播放和加入播放集都只管声音。
+#[test]
+fn companions_are_not_tracks() {
+    let mut model = tracks();
+    let members = vec![
+        member("a/1.mp3", None, None),
+        member("a/1.lrc", None, None),
+        member("a/2.mp3", None, None),
+        member("a/cover.jpg", None, None),
+        member("a/readme.pdf", None, None),
+    ];
+    answer(&mut model, "a/1.mp3", Ok(Some(group(None, &[], members))));
+    let view = GroupView::project(&model);
+    let head = view.head.expect("有同组列表");
+    assert_eq!(head.count, "2 轨");
+    assert!(head.shuffle);
+    let titles = view
+        .rows
+        .iter()
+        .map(|row| row.title.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(titles, ["1.mp3", "2.mp3"]);
+    model.player.take_effects();
+    model.reduce(group_message(GroupMessage::AddTo("pl".into())));
+    let Some(PlayerEffect::AddByPaths(request)) = model.player.take_effects().pop() else {
+        panic!("应当发出加入播放集的请求");
+    };
+    assert_eq!(request.paths, ["a/1.mp3", "a/2.mp3"]);
+    model.reduce(group_message(GroupMessage::Shuffle));
+    assert_eq!(model.player.queue.len(), 2);
+}
+
+/// 同一个素材先后读两次，先发的后到时不要；读的时候落下的进度，回来以后再读一次。
+#[test]
+fn only_the_latest_reload_counts() {
+    let mut model = tracks();
+    let first = model.group_list.seq;
+    model.group_list.mark_stale();
+    model.reduce(group_message(GroupMessage::Open("没有".into())));
+    assert_eq!(model.group_list.seq, first + 1);
+    model.group_list.take_requests();
+    model.reduce(group_message(GroupMessage::Loaded {
+        seq: first,
+        target: GroupTarget {
+            repo_id: REPO.into(),
+            asset_id: asset_id("a/1.mp3"),
+        },
+        result: Ok(None),
+    }));
+    assert!(count(&model).is_some(), "先发的那次不作数");
+    crate::shell::playback_progress::land(
+        &mut model,
+        REPO,
+        &asset_id("a/2.mp3"),
+        Some(&progress("finished", 100.0)),
+    );
+    model.reduce(group_message(GroupMessage::Open("没有".into())));
+    assert_eq!(model.group_list.take_requests().len(), 1);
 }

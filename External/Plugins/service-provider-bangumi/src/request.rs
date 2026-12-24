@@ -68,10 +68,9 @@ pub(crate) fn fetch(endpoint: &Endpoint, id: &str) -> Result<Vec<u8>, String> {
     if !status.is_success() {
         eprintln!("Bangumi answered with {status}");
         return Err(match status {
-            StatusCode::NOT_FOUND => "Bangumi 上没有这个编号".into(),
-            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
-                "Bangumi 现在限制了查询次数，过一会儿再试".into()
-            }
+            StatusCode::NOT_FOUND => "Bangumi 上没有这个编号，或者要登录才能看".into(),
+            StatusCode::TOO_MANY_REQUESTS => "Bangumi 现在限制了查询次数，过一会儿再试".into(),
+            StatusCode::SERVICE_UNAVAILABLE => "Bangumi 暂时不能用，过一会儿再试".into(),
             _ => format!("Bangumi 答复了 {status}"),
         });
     }

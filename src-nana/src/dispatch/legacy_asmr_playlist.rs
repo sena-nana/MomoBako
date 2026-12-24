@@ -28,7 +28,7 @@ pub(super) fn migrate(interaction: &RepositoryInteractionService, repo_id: &str)
     let moved = move_entries(&path, repo_id, |paths| add(interaction, repo_id, paths));
     match moved {
         Ok(0) => {}
-        Ok(count) => eprintln!("Nana 旧的 ASMR 播放列表已转成播放集：{repo_id}，{count} 条"),
+        Ok(count) => eprintln!("Nana 旧的 ASMR 播放列表已转成播放集：{repo_id}，处理了 {count} 条"),
         Err(error) => eprintln!("Nana 旧的 ASMR 播放列表没有转成播放集：{repo_id}：{error}"),
     }
 }
@@ -52,13 +52,19 @@ fn add(
             player_type_id: PLAYER_TYPE.into(),
         })?;
     }
-    interaction
-        .add_playlist_items_by_paths(PlaylistItemsByPathsAddRequest {
-            repo_id: repo_id.to_string(),
-            playlist_id,
-            paths,
-        })
-        .map(|_| ())
+    let detail = interaction.add_playlist_items_by_paths(PlaylistItemsByPathsAddRequest {
+        repo_id: repo_id.to_string(),
+        playlist_id,
+        paths: paths.clone(),
+    })?;
+    for path in &paths {
+        if !detail.items.iter().any(|item| item.path == *path) {
+            eprintln!(
+                "Nana 旧的 ASMR 播放列表有一条没转：{repo_id} 里没有 {path}，或者播放集放不了它；备份里还有"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// 取出这个资源库的条目交给 `add`，成功后把其余的写回；一条不剩时删掉文件。返回转了几条。

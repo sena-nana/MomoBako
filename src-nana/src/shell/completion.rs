@@ -422,6 +422,16 @@ fn import(model: &mut ShellViewModel) {
         eprintln!("Nana 当前文件不能导入候选");
         return;
     };
+    // 查到的结果会接在读回的那份候选后面整份写回，两边同时存会丢掉一边。
+    if model
+        .completion
+        .lookups
+        .iter()
+        .any(|(_, looking)| *looking == asset_id)
+    {
+        form_mut(model).error = "正在查找，查完再导入".into();
+        return;
+    }
     let draft = form_mut(model).import_draft.clone();
     let outcome = Candidate::imported(&draft).and_then(|candidate| {
         let stored = candidate::stored(&metadata(model));

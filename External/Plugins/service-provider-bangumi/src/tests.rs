@@ -42,10 +42,10 @@ fn ask(id: Value, status: &str, body: &str) -> (Result<Value, String>, String) {
 fn a_subject_becomes_a_candidate() {
     let subject = json!({
         "id": 412207, "type": 2, "name": "潮鳴りの駅", "name_cn": "潮声车站",
-        "date": "2026-10-08", "eps": 12, "total_episodes": 12, "nsfw": false,
+        "date": "2026-10-08", "eps": 12, "total_episodes": 15, "nsfw": false,
         "images": { "large": "https://lain.bgm.tv/l/a.jpg", "common": "https://lain.bgm.tv/c/a.jpg" }
     });
-    let page = json!(" https://bgm.tv/subject/412207/ ");
+    let page = json!(" https://bgm.tv/subject/412207/?from=search#top ");
     let (result, request) = ask(page, "200 OK", &subject.to_string());
     let result = result.expect("answer");
     assert_eq!(result["sourceUrl"], "https://bgm.tv/subject/412207");
@@ -86,7 +86,13 @@ fn missing_facts_are_left_out() {
 #[test]
 fn failures_say_why() {
     let nobody = Endpoint::local("127.0.0.1:1".parse().expect("address"));
-    for id in [json!(null), json!(""), json!("RJ123456"), json!("../me")] {
+    for id in [
+        json!(null),
+        json!(""),
+        json!("RJ123456"),
+        json!("../me"),
+        json!("https://bgm.tv/ep/123"),
+    ] {
         let error = lookup(&json!({ "id": id }), &nobody).expect_err("不是编号");
         assert!(error.contains("一串数字"), "{error}");
     }
@@ -94,6 +100,7 @@ fn failures_say_why() {
     assert!(error.contains("连不上"), "{error}");
     for (status, body, reason) in [
         ("404 Not Found", "{}", "没有这个编号"),
+        ("503 Service Unavailable", "", "暂时不能用"),
         ("429 Too Many Requests", "", "过一会儿再试"),
         ("500 Internal Server Error", "", "500"),
         ("200 OK", "<html>", "读不懂"),

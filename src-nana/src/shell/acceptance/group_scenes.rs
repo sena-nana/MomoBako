@@ -5,10 +5,10 @@
 use serde_json::json;
 
 use super::super::admin::AdminMessage;
-use super::super::group_list::{GroupMessage, GroupTarget, group_message};
+use super::super::group_list::{GroupMessage, group_message};
 use super::super::plugin_ui::PluginUis;
 use super::super::{ShellMessage, ShellViewModel};
-use super::base_scene::{NOW, REPO_ID};
+use super::base_scene::NOW;
 use super::player_scenes::{TONE_MP3, answer_media, preview_scene_with};
 use super::plugin_fixtures::ui_bundles;
 use crate::backend::services::repository::{
@@ -120,15 +120,13 @@ fn show_group(
         unit: unit.map(str::to_string),
         missing: missing.to_vec(),
     };
-    let target = GroupTarget {
-        repo_id: REPO_ID.into(),
-        asset_id: model
-            .inspect
-            .current_asset_id()
-            .unwrap_or_default()
-            .to_string(),
-    };
+    let (seq, target) = model
+        .group_list
+        .take_requests()
+        .pop()
+        .expect("打开预览就读成员");
     model.reduce(group_message(GroupMessage::Loaded {
+        seq,
         target,
         result: Ok(Some(AssetGroupMembers { group, members })),
     }));
