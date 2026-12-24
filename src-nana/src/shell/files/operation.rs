@@ -168,6 +168,7 @@ impl FilesState {
         self.rows_stale = false;
         self.error.clear();
         self.selected.clear();
+        self.drop_waiting_group();
         self.batch = Default::default();
         self.rename_batch = Default::default();
         self.reset_organize();

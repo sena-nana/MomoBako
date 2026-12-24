@@ -389,6 +389,97 @@ fn restoring_a_revision_is_an_undoable_edit() {
     fs::remove_dir_all(root).expect("test root should be removed");
 }
 
+/// 把一个素材放进同一个别名组。
+fn join_alias(state: &RepositoryState, repo_id: &str, asset_id: &str, path: &str) {
+    let repo = state
+        .load_repository_record(repo_id)
+        .expect("repository record should load");
+    let connection = state
+        .open_repository_connection(
+            &repo.summary.repo_id,
+            &repo.summary.path,
+            &repo.backend_record,
+        )
+        .expect("repository connection should open");
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO asset_alias_groups (alias_group_id, repo_id, source, created_at, updated_at) VALUES ('group', ?1, 'test', ?2, ?2)",
+            params![repo_id, now_rfc3339()],
+        )
+        .expect("alias group should be inserted");
+    connection
+        .execute(
+            "INSERT INTO asset_alias_members (alias_group_id, repo_id, asset_id, path, role, created_at) VALUES ('group', ?1, ?2, ?3, 'alias', ?4)",
+            params![repo_id, asset_id, path, now_rfc3339()],
+        )
+        .expect("alias member should be inserted");
+}
+
+/// 别名算同一个文件：换组时不会被当成旧组里剩下的那个清掉，只剩别名的组也散掉，撤得回来。
+#[test]
+fn aliases_count_as_one_file_in_a_manual_group() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("manual-group-alias");
+    for name in ["a1.txt", "a2.txt", "b.txt", "c.txt"] {
+        fs::write(repo_root.join(name), name).expect("test file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let id = |name: &str| asset_id_for_test_path(&state, &repo_id, name);
+    for name in ["a1.txt", "a2.txt"] {
+        join_alias(&state, &repo_id, &id(name), name);
+    }
+    let change = |names: &[&str], title: Option<&str>| {
+        state.update_metadata_batch(MetadataBatchRequest {
+            repo_id: repo_id.clone(),
+            asset_ids: names.iter().map(|name| id(name)).collect(),
+            rating: None,
+            adopt_candidates: false,
+            add_tags: Vec::new(),
+            remove_tags: Vec::new(),
+            patches: Vec::new(),
+            group: Some(ManualGroupChange {
+                id: None,
+                title: title.map(str::to_string),
+            }),
+            source: None,
+        })
+    };
+    let title = |name: &str| {
+        let metadata = metadata_for_asset_path(&state, &repo_id, name);
+        let title = metadata
+            .get("manualGroup")
+            .and_then(|group| group.get("title"));
+        title.and_then(|title| title.as_str().map(str::to_string))
+    };
+    let titles = || ["a1.txt", "a2.txt", "b.txt", "c.txt"].map(title);
+    let named = |text: &str| Some(text.to_string());
+    let undo = |changes| {
+        let request = MetadataBatchUndoRequest {
+            repo_id: repo_id.clone(),
+            changes,
+        };
+        let undone = state.undo_metadata_batch(request).expect("undo");
+        assert!(undone.failures.is_empty());
+    };
+    assert!(change(&["a1.txt", "a2.txt"], Some("同一个")).is_err());
+
+    change(&["a1.txt", "b.txt"], Some("旧")).expect("group");
+    let old = [named("旧"), named("旧"), named("旧"), None];
+    assert_eq!(titles(), old);
+    let moved = change(&["a1.txt", "c.txt"], Some("新")).expect("move");
+    assert_eq!(titles(), [named("新"), named("新"), None, named("新")]);
+    undo(moved.updated);
+    assert_eq!(titles(), old);
+
+    for name in ["a1.txt", "b.txt"] {
+        let left = change(&[name], None).expect("leave");
+        assert_eq!(titles(), [None, None, None, None], "拿出 {name}");
+        undo(left.updated);
+        assert_eq!(titles(), old);
+    }
+    drop(state);
+    fs::remove_dir_all(root).expect("test root should be removed");
+}
+
 /// 多归属组共用一条历史：在一个成员上撤销以后，换到另一个成员接着撤销、重做，步子对得上；
 /// 晚于修改才进组的成员没有对应的修订，不能从它这里撤销。
 #[test]
@@ -401,30 +492,7 @@ fn alias_members_share_one_history() {
     let a = asset_id_for_test_path(&state, &repo_id, "a.txt");
     let b = asset_id_for_test_path(&state, &repo_id, "b.txt");
     let late = asset_id_for_test_path(&state, &repo_id, "late.txt");
-    let join = |asset_id: &str, path: &str| {
-        let repo = state
-            .load_repository_record(&repo_id)
-            .expect("repository record should load");
-        let connection = state
-            .open_repository_connection(
-                &repo.summary.repo_id,
-                &repo.summary.path,
-                &repo.backend_record,
-            )
-            .expect("repository connection should open");
-        connection
-            .execute(
-                "INSERT OR IGNORE INTO asset_alias_groups (alias_group_id, repo_id, source, created_at, updated_at) VALUES ('group', ?1, 'test', ?2, ?2)",
-                params![repo_id, now_rfc3339()],
-            )
-            .expect("alias group should be inserted");
-        connection
-            .execute(
-                "INSERT INTO asset_alias_members (alias_group_id, repo_id, asset_id, path, role, created_at) VALUES ('group', ?1, ?2, ?3, 'alias', ?4)",
-                params![repo_id, asset_id, path, now_rfc3339()],
-            )
-            .expect("alias member should be inserted");
-    };
+    let join = |asset_id: &str, path: &str| join_alias(&state, &repo_id, asset_id, path);
     join(&a, "a.txt");
     join(&b, "b.txt");
     for value in [1, 2, 3] {

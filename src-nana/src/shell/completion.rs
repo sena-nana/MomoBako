@@ -142,7 +142,7 @@ struct CompletionView {
 }
 
 impl CompletionView {
-    /// 没有候选、也没有办法得到候选的文件整块不占位。
+    /// 没有候选、也没有办法得到候选的文件只剩上一次的说明，没有说明时整块不占位。
     fn project(model: &ShellViewModel) -> Self {
         let metadata = metadata(model);
         let sources = current_sources(model);
@@ -152,8 +152,25 @@ impl CompletionView {
         let reader = Cards::new(model, &metadata);
         let cards = reader.project(&sources, &form.choices);
         let cover = cover::offer(model, &metadata);
+        let asset = model.inspect.current_asset_id();
+        // 从「联网查信息」写的，结果写在那一块；预览页没有那一块，照旧写在这里。
+        let noted = asset.filter(|_| {
+            model.files.note_place() == NotePlace::Completion
+                || super::files_view::previewing(model)
+        });
+        let read_note = noted
+            .map(|asset| model.files.read_note(asset).to_string())
+            .unwrap_or_default();
+        let can_undo = noted.is_some_and(|asset| model.files.can_undo_fields(asset));
+        let locked = editable_asset(model).is_none();
         if sources.is_empty() && !can_read && cards.is_empty() && cover.is_none() {
-            return Self::default();
+            // 没有可补的，从组里拿出来的说明和撤销仍写在这里。
+            return Self {
+                read_note,
+                can_undo,
+                locked,
+                ..Self::default()
+            };
         }
         let (listed, picks): (Vec<_>, Vec<_>) = cards.into_iter().unzip();
         let offers = inline::offers(model, &reader, &listed, &sources);
@@ -163,12 +180,6 @@ impl CompletionView {
             .map(|(card, pick)| (card.index, pick))
             .collect();
         let source = chosen(model, &sources);
-        let asset = model.inspect.current_asset_id();
-        // 从「联网查信息」写的，结果写在那一块；预览页没有那一块，照旧写在这里。
-        let noted = asset.filter(|_| {
-            model.files.note_place() == NotePlace::Completion
-                || super::files_view::previewing(model)
-        });
         Self {
             shown: true,
             source: source
@@ -193,11 +204,9 @@ impl CompletionView {
                     state.lookups.contains(&key)
                 }),
             can_read,
-            read_note: noted
-                .map(|asset| model.files.read_note(asset).to_string())
-                .unwrap_or_default(),
-            can_undo: noted.is_some_and(|asset| model.files.can_undo_fields(asset)),
-            locked: editable_asset(model).is_none(),
+            read_note,
+            can_undo,
+            locked,
             import_open: form.import_open,
             import_draft: form.import_draft,
             error: form.error,

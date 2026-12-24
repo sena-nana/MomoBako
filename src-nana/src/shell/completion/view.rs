@@ -111,7 +111,7 @@ pub(super) fn bordered(mut button: Button) -> Button {
 /// 「补全」整块，上面一条细线和前一块隔开。
 pub(in crate::shell) fn completion_section(signals: CompletionSignals) -> AnyView {
     widget(style::top_rule(full(SpacingStep::Lg), SpacingStep::Xxl))
-        .visible(move || signals.shown())
+        .visible(move || signals.shown() || signals.view.with(|view| !view.read_note.is_empty()))
         .children((completion_found(signals), completion_tools(signals)))
         .key("completion")
         .into_any()
@@ -168,7 +168,7 @@ pub(in crate::shell) fn completion_found(signals: CompletionSignals) -> AnyView 
             && view.error.is_empty()
     };
     widget(full(SpacingStep::Lg))
-        .visible(move || view.with(|view| view.shown && !idle(view)))
+        .visible(move || view.with(|view| !idle(view)))
         .children((cards, note, error))
         .key("completion-found")
         .into_any()

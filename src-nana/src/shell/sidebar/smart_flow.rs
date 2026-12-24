@@ -248,7 +248,7 @@ impl ShellViewModel {
     }
 
     /// 查询结果：仓库或正在看的文件夹已经换了的不写；写下摘要，把行交给文件列表。
-    /// 还停在智能文件夹面板时清掉选择。失败不把文件列换成错误，原因留在侧栏状态区。
+    /// 还停在智能文件夹面板时清掉选择，写入以后的重查除外。失败不把文件列换成错误，原因留在侧栏状态区。
     pub(crate) fn apply_smart_query(
         &mut self,
         repo_id: &str,
@@ -266,7 +266,8 @@ impl ShellViewModel {
         {
             self.files
                 .set_virtual_rows(result.map(|result| result.query.rows).unwrap_or_default());
-            if succeeded && self.workspace.panel == WorkspacePanel::SmartFolder {
+            let quiet = std::mem::take(&mut self.sidebar.smart_quiet);
+            if succeeded && !quiet && self.workspace.panel == WorkspacePanel::SmartFolder {
                 self.files.drop_smart_selection();
             }
         }

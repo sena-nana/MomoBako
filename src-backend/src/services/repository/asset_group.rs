@@ -48,16 +48,22 @@ impl ManualGroupWrite {
                 .ok_or_else(|| format!("manual group not found: {id}"))?;
             asset_ids.extend(members);
         }
-        let moved = asset_ids.iter().cloned().collect::<HashSet<_>>();
+        // 写一个多归属成员会连着写它的全部别名，所以都按文件数，别名算同一个。
+        let aliases = load_alias_groups(connection, repo_id).map_err(db_error)?;
+        let file = |asset_id: &String| aliases.get(asset_id).unwrap_or(asset_id).clone();
+        let moved = asset_ids.iter().map(file).collect::<HashSet<_>>();
         let mut alone = HashSet::new();
         for members in groups.into_values() {
-            let count = members.len();
+            let leaving = members
+                .iter()
+                .any(|asset_id| moved.contains(&file(asset_id)));
             let mut left = members
                 .into_iter()
-                .filter(|asset_id| !moved.contains(asset_id))
-                .collect::<Vec<_>>();
-            if left.len() == 1 && count > 1 {
-                alone.extend(left.pop());
+                .map(|asset_id| (file(&asset_id), asset_id))
+                .filter(|(file, _)| !moved.contains(file))
+                .collect::<BTreeMap<_, _>>();
+            if leaving && left.len() == 1 {
+                alone.extend(left.pop_first().map(|(_, asset_id)| asset_id));
             }
         }
         let Some(title) = title else {
@@ -698,6 +704,17 @@ fn field_text(field: &str, value: &serde_json::Value) -> Option<String> {
         return value.get("id").and_then(text_of);
     }
     text_of(value)
+}
+
+/// 多归属成员各自的别名组编号，没有别名的不在里面。
+fn load_alias_groups(
+    connection: &Connection,
+    repo_id: &str,
+) -> Result<HashMap<String, String>, rusqlite::Error> {
+    let mut stmt = connection
+        .prepare("SELECT asset_id, alias_group_id FROM asset_alias_members WHERE repo_id = ?1")?;
+    let rows = stmt.query_map(params![repo_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect()
 }
 
 /// 某个元数据字段的一个值：素材编号、路径、扩展名、值、是不是在线条目。

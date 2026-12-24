@@ -104,6 +104,8 @@ pub struct BatchEdit {
     /// 在途的改动；撤销在途时是 `None` 而 `busy` 为真。
     pub(super) pending: Option<BatchChange>,
     pub(super) busy: bool,
+    /// 这一批交出去几个素材；后端跟着改的不算。
+    sent: usize,
     note: String,
     /// 发起时的选择，结果和撤销只在它没变时显示。
     selection: Vec<String>,
@@ -255,6 +257,7 @@ impl FilesState {
         self.batch.renamed = None;
         self.batch.selection = self.selected.clone();
         self.batch.pending = Some(change.clone());
+        self.batch.sent = asset_ids.len();
         self.effects.push(FilesEffect::BatchMetadata {
             repo_id,
             asset_ids,
@@ -327,7 +330,8 @@ impl FilesState {
                 Some(BatchChange::Fields(_) | BatchChange::Group { .. })
             );
         // 改名写成了，草稿没有再动过就收起来。
-        if let Some(BatchChange::Group { title, .. }) = &pending
+        if !changed.is_empty()
+            && let Some(BatchChange::Group { title, .. }) = &pending
             && self
                 .batch
                 .group_draft
@@ -370,7 +374,8 @@ impl FilesState {
                 format!("{count} 个文件读到新的信息，确认后采纳")
             }
             (count, Some(BatchChange::Group { id, title })) if count > 0 => {
-                manual_group::done_note(id.as_deref(), title.as_deref(), count)
+                let sent = self.batch.sent.saturating_sub(outcome.failures.len());
+                manual_group::done_note(id.as_deref(), title.as_deref(), count, sent)
             }
             (0, _) if outcome.failures.is_empty() => "选中的文件已经是这样".to_string(),
             (0, _) => format!("没有{verb}任何文件"),
@@ -638,6 +643,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
         } => {
             if ctx.repo_id.as_deref() != Some(repo_id.as_str()) {
                 eprintln!("Nana 批量编辑的结果回来时已经换了资源库：{repo_id}");
+                model.files.drop_waiting_group();
                 model.files.batch = BatchEdit::default();
                 model.inspect.end_batch_write(None);
                 return;
@@ -700,7 +706,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                 model.files.note_rows_stale();
                 // 智能文件夹和筛选结果是查出来的，摘要重读不会带回新的。
                 if ctx.smart_folder {
-                    model.sidebar.query_active_smart_folder();
+                    model.sidebar.requery_quietly();
                 }
             }
             // 分组字段可能变了，不等摘要回来就重读同组。

@@ -310,6 +310,8 @@ pub struct SidebarState {
     pub(super) filter: Option<filter_view::FilterView>,
     filter_seq: u64,
     pub smart_loading: bool,
+    /// 在途的是写入以后的重查：列表留在原处，结果回来也不清选择。
+    smart_quiet: bool,
     pub smart_error: String,
     pub smart_draft: SmartFolderDraft,
     /// 最近一次智能文件夹查询的结果摘要，文件页头的标题和摘要行读它。
@@ -379,6 +381,7 @@ impl Default for SidebarState {
             filter: None,
             filter_seq: 0,
             smart_loading: false,
+            smart_quiet: false,
             smart_error: String::new(),
             smart_draft: SmartFolderDraft::default(),
             smart_result: None,
@@ -658,6 +661,15 @@ impl SidebarState {
         if let Some(repo_id) = self.bound_repo_id.clone() {
             self.query_active(&repo_id);
         }
+    }
+
+    /// 在智能文件夹或筛选结果里改过素材以后重查：列表不换成读取中，选择和说明都留着。
+    /// 正好还在查时照平常的来，那次的列表还没出来。
+    pub(in crate::shell) fn requery_quietly(&mut self) {
+        let loading = self.smart_loading;
+        self.query_active_smart_folder();
+        self.smart_loading = loading;
+        self.smart_quiet = !loading;
     }
 
     /// 移走或删掉可见文件夹以后另读一次目录树。

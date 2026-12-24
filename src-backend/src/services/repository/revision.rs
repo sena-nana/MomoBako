@@ -278,7 +278,11 @@ pub(super) fn update_metadata_batch(
                 if next != tags {
                     patch.insert("tagGroups".to_string(), serde_json::json!(next));
                 }
-                patch.extend(group.as_ref().and_then(|group| group.patch(&asset_id, current)));
+                patch.extend(
+                    group
+                        .as_ref()
+                        .and_then(|group| group.patch(&asset_id, current)),
+                );
                 patch
             },
         );

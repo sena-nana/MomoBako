@@ -73,6 +73,13 @@ impl FilesState {
         Some((group_id(row)?.to_string(), title))
     }
 
+    /// 换资源库时等着的改组不再写，记下丢了哪一个。
+    pub(super) fn drop_waiting_group(&mut self) {
+        if let Some(change) = self.batch.group_waiting.take() {
+            eprintln!("Nana 换了资源库，等着写的改组没有写：{change:?}");
+        }
+    }
+
     /// 点了那一行动作要写什么。
     fn group_change(&self, ctx: &FileContext) -> Option<BatchChange> {
         let rows = self.batch_rows(ctx);
@@ -214,13 +221,24 @@ pub(in crate::shell) fn is_manual_key(key: &str) -> bool {
     key.starts_with(r#"["manual",""#)
 }
 
-/// 组改完以后的说明。
-pub(super) fn done_note(id: Option<&str>, title: Option<&str>, count: usize) -> String {
+/// 组改完以后的说明。`changed` 是改了几个，`sent` 是交出去的里改成了几个：多出来的是原来的组只剩一个文件，
+/// 后端让它也离开了。
+pub(super) fn done_note(
+    id: Option<&str>,
+    title: Option<&str>,
+    changed: usize,
+    sent: usize,
+) -> String {
+    let scattered = if id.is_none() && changed > sent {
+        "，只剩一个文件的组也散了"
+    } else {
+        ""
+    };
     match (id, title) {
-        (None, Some(title)) => format!("{count} 个文件合成了「{title}」"),
+        (None, Some(title)) => format!("{sent} 个文件合成了「{title}」{scattered}"),
         (Some(_), Some(title)) => format!("组名改成了「{title}」"),
-        (Some(_), None) => format!("已拆开，{count} 个文件各自单独显示"),
-        (None, None) => format!("{count} 个文件离开了这一组"),
+        (Some(_), None) => format!("已拆开，{changed} 个文件各自单独显示"),
+        (None, None) => format!("{sent} 个文件离开了这一组{scattered}"),
     }
 }
 

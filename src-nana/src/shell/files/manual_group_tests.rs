@@ -2,9 +2,10 @@
 
 use serde_json::json;
 
-use super::super::super::{ShellMessage, ShellViewModel};
+use super::super::super::sidebar::SmartFolderResult;
+use super::super::super::{ShellMessage, ShellViewModel, SidebarMessage};
 use super::super::batch::BatchMessage;
-use super::super::{BatchOutcome, FilesEffect, FilesMessage};
+use super::super::{BatchOutcome, FilesEffect, FilesMessage, VirtualQuery};
 use super::*;
 
 fn scene(name: &str) -> ShellViewModel {
@@ -80,6 +81,18 @@ fn mixed_files_become_one_group_and_can_be_undone() {
 }
 
 #[test]
+fn the_note_counts_what_was_chosen() {
+    assert_eq!(
+        done_note(None, Some("新组"), 2, 2),
+        "2 个文件合成了「新组」"
+    );
+    assert_eq!(
+        done_note(None, None, 2, 1),
+        "1 个文件离开了这一组，只剩一个文件的组也散了"
+    );
+}
+
+#[test]
 fn a_whole_group_comes_apart_and_is_renamed_as_one() {
     let mut model = scene("files-manual-group");
     assert_eq!(offer(&model), Some(GroupOffer::Apart));
@@ -89,6 +102,9 @@ fn a_whole_group_comes_apart_and_is_renamed_as_one() {
     );
     send(&mut model, BatchMessage::RenameGroup);
     let (_, id, title) = change(&mut model).expect("改名");
+    let kept = model.files.batch.group_draft.clone();
+    finish(&mut model, &[]);
+    assert_eq!(model.files.batch.group_draft, kept, "没写成就留着草稿");
     assert_eq!((id, title), (Some("g1".into()), Some("盛夏".into())));
 
     let mut model = scene("files-manual-group");
@@ -223,12 +239,12 @@ fn a_single_file_can_leave_its_group() {
     assert_eq!(model.files.group_offer(&ctx), None);
 }
 
-/// 智能文件夹里合成以后要重查，摘要重读不会带回新的组。
+/// 智能文件夹里合成以后要重查，摘要重读不会带回新的组；重查时列表、选择和撤销都留着。
 #[test]
 fn a_smart_folder_is_queried_again() {
     let rows = scene("files-multi-select").files.rows.to_vec();
     let mut model = scene("smart-folder");
-    model.files.virtual_rows = rows.into();
+    model.files.virtual_rows = rows.clone().into();
     model.sidebar.active_smart_folder_id = Some("参考".into());
     model.sidebar.take_effects();
     let paths = model
@@ -253,4 +269,29 @@ fn a_smart_folder_is_queried_again() {
             .iter()
             .any(|effect| matches!(effect, crate::shell::SidebarEffect::QuerySmartFolder { .. }))
     );
+    assert!(!model.sidebar.smart_loading);
+
+    let selected = model.files.selected.clone();
+    let mut answer = || {
+        let repo_id = model.workspace.active_repo_id.clone().expect("仓库");
+        let query = VirtualQuery {
+            count: rows.len(),
+            rows: rows.clone(),
+        };
+        let result = Ok(SmartFolderResult {
+            name: "参考".into(),
+            filter: Default::default(),
+            query,
+        });
+        model.reduce(ShellMessage::Sidebar(
+            SidebarMessage::SidebarSmartFolderQueried {
+                repo_id,
+                smart_folder_id: "参考".into(),
+                result,
+            },
+        ));
+        (model.files.selected.clone(), model.files.batch_note().1)
+    };
+    assert_eq!(answer(), (selected, true));
+    assert!(answer().0.is_empty(), "平常的查询照旧清掉选择");
 }
