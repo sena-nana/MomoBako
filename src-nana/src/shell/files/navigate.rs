@@ -143,6 +143,11 @@ impl FilesState {
     }
 
     /// 键盘移动过几次选择。视图比上次多就把主选中项露出来。
+    /// 布局回报的列表内容宽，还没回报时为 `None`。
+    pub(in crate::shell) fn list_width(&self) -> Option<f32> {
+        self.list_width
+    }
+
     pub(in crate::shell) fn reveal_seq(&self) -> u64 {
         self.reveal_seq
     }

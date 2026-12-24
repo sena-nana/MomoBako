@@ -364,6 +364,7 @@ fn picked_paths(files: &FilesState) -> HashSet<&str> {
 struct FaceMaker<'a> {
     /// ASMR 资源库插件开着时，ASMR 文件的卡片多一行摘要；它跟着元数据变，算进卡片指纹。
     asmr: bool,
+    trash: bool,
     mode: DisplayMode,
     fields: &'a [String],
     uis: &'a PluginUis,
@@ -374,6 +375,7 @@ impl<'a> FaceMaker<'a> {
     fn of(model: &'a ShellViewModel, fields: &'a [String]) -> Self {
         Self {
             asmr: super::super::inspect_library::asmr_enabled(&model.admin.plugins),
+            trash: FileContext::from_model(model).trash,
             mode: model.files.layout(),
             fields,
             uis: &model.admin.plugin_uis,
@@ -387,6 +389,7 @@ impl<'a> FaceMaker<'a> {
             .with_library(library_line(row, self.asmr))
             .with_fields(row, self.fields)
             .with_group(card)
+            .with_tools(row, card.grouped(), self.trash)
             .with_tile(row, self.uis, self.chosen)
             .with_collected(virtual_rows::collected_day(row, self.mode))
     }
@@ -418,6 +421,11 @@ impl<'a> FaceMaker<'a> {
             key.hash(&mut hasher);
             row.metadata.get(key).hash(&mut hasher);
         }
+        self.trash.hash(&mut hasher);
+        for key in ["rating", "durationMs"] {
+            row.metadata.get(key).hash(&mut hasher);
+        }
+        row.asset_id.hash(&mut hasher);
         library_line(row, self.asmr).hash(&mut hasher);
         hash_row(row, &mut hasher);
         hasher.finish()
@@ -438,7 +446,7 @@ fn hash_row(row: &FileRow, hasher: &mut DefaultHasher) {
     row.pixel_height.hash(hasher);
 }
 
-/// 还没有布局回报时，按窗口宽估算列表内容宽：减去侧栏、主区左右各一档 `Page`、详情 300 和两列间距、
+/// 还没有布局回报时，按窗口宽估算列表内容宽：减去侧栏、主区左右各一档 `Page`、详情 300 和两列间距（选中了东西详情才在）、
 /// 卡片两侧的发丝边和列表左右内边距。窗口不超过 900 时详情排到下面，不再减详情宽。
 pub(crate) fn estimated_list_width(model: &ShellViewModel) -> f32 {
     let workspace = &model.workspace;
@@ -447,12 +455,12 @@ pub(crate) fn estimated_list_width(model: &ShellViewModel) -> f32 {
     } else {
         workspace.sidebar_width
     };
-    let detail = if model.files.detail_hidden || model.viewport_width <= super::STACKED_VIEWPORT_PX
-    {
-        0.0
-    } else {
-        super::DETAIL_WIDTH + super::DETAIL_GAP
-    };
+    let detail =
+        if !super::detail::shown(model) || model.viewport_width <= super::STACKED_VIEWPORT_PX {
+            0.0
+        } else {
+            super::DETAIL_WIDTH + super::DETAIL_GAP
+        };
     let main_padding = tiers::space_px(SpacingStep::Page) * 2.0;
     let card_border = tiers::hairline_px() * 2.0;
     (model.viewport_width

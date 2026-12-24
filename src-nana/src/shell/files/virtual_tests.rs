@@ -276,7 +276,11 @@ fn an_unrelated_update_keeps_the_scroll_position_and_the_visible_rows() {
     settle(&mut window);
     let before_viewport = viewport;
     let (scroll, viewport) = list_scroll(&window);
-    assert_eq!(viewport, before_viewport, "选中以后列表高度不变");
+    assert_eq!(
+        (viewport.y, viewport.height),
+        (before_viewport.y, before_viewport.height),
+        "选中以后列表高度不变"
+    );
     let after_offset = scrolled(&window, scroll);
     let after = visible(&built_cards(&window), viewport, after_offset);
     assert!(

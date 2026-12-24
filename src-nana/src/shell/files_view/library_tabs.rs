@@ -1,15 +1,13 @@
-//! 文件卡片最上面一行的视图标签：「文件」和这种资源库声明的视图。没认出类型时整行不占位。
+//! 标题右边的视图标签：「文件」和这种资源库声明的视图。没认出类型时不占位。
 
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, each, signal, widget};
 use nana_ui::runtime::{
     LengthSpec, SegmentedControl, SegmentedOption, SegmentedOptionChosen, SelectionChrome, Stack,
 };
-use nana_ui_core::SpacingStep;
 
 use super::super::library_views::LibraryViewMessage;
 use super::super::{ShellMessage, ShellViewModel};
 use super::style;
-use crate::theme_map::tiers::{self, Edge};
 
 /// 一枚标签：视图编号（「文件」是 `None`）和名字。
 type Tab = (Option<String>, String);
@@ -57,7 +55,6 @@ pub(super) fn library_tabs(signals: TabSignals) -> AnyView {
     strip.style.set_control_height(None);
     {
         let layout = std::sync::Arc::make_mut(&mut strip.style.layout);
-        layout.width = Some(LengthSpec::Fill);
         layout.min_width = Some(LengthSpec::Px(0.0));
         // 视图多、列窄时换行，不截断标签。
         layout.flex_wrap = nana_ui_core::FlexWrap::Wrap;
@@ -74,19 +71,14 @@ pub(super) fn library_tabs(signals: TabSignals) -> AnyView {
                 )));
             })
     });
-    // 单独占文件卡片最上面一行，左右和列表对齐，下边一条发丝线。
-    let row = Stack::row(0.0)
-        .width(LengthSpec::Fill)
-        .min_width(LengthSpec::Px(0.0))
-        .grow(0.0)
-        .shrink(0.0)
-        .with_layout(|layout| {
-            tiers::padding(layout, &Edge::X, SpacingStep::PageTight);
-            tiers::padding(layout, &[Edge::Top], SpacingStep::Md);
-        });
-    widget(style::bottom_rule(row))
-        .visible(move || tabs.with(|tabs| !tabs.is_empty()))
-        .children((widget(strip).children((options,)).key("library-tabs"),))
-        .key("library-tabs-row")
-        .into_any()
+    widget(
+        Stack::row(0.0)
+            .min_width(LengthSpec::Px(0.0))
+            .grow(0.0)
+            .shrink(1.0),
+    )
+    .visible(move || tabs.with(|tabs| !tabs.is_empty()))
+    .children((widget(strip).children((options,)).key("library-tabs"),))
+    .key("library-tabs-row")
+    .into_any()
 }

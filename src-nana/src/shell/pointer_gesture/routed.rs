@@ -98,7 +98,11 @@ fn note_blank_press(
     }
     match pointer.phase {
         PointerPhase::Down => {
-            let blank = pointer.is_primary && pointer.button == 0 && pressed_blank(document);
+            let primary = pointer.is_primary && pointer.button == 0;
+            if primary {
+                crate::shell::files_view::note_press(pointer.x, pointer.y);
+            }
+            let blank = primary && pressed_blank(document);
             model.input.blank_press = blank.then_some(BlankPress {
                 x: pointer.x,
                 y: pointer.y,

@@ -54,18 +54,13 @@ fn smart_folder_results_stay_empty_without_a_fixture_folder() {
     assert!(model.staged_browses.is_empty());
 
     let labels = labels(&model);
-    for label in [
-        "智能文件夹",
-        "选择一个文件或文件夹",
-        "在中间列表中选择目标查看详情。",
-        "还没有智能文件夹。",
-    ] {
+    for label in ["智能文件夹", "还没有智能文件夹。"] {
         assert!(
             labels.iter().any(|item| item == label),
             "结果页缺少「{label}」"
         );
     }
-    for label in ["cover.png", "page.pdf", "0 条结果", "直属文件"] {
+    for label in ["cover.png", "page.pdf", "0 条结果", "选择一个文件或文件夹"] {
         assert!(
             !labels.iter().any(|item| item == label),
             "结果页不该出现「{label}」"

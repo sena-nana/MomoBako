@@ -9,11 +9,16 @@ use crate::shell::ShellMessage;
 use crate::shell::view_harness::ShellHarness;
 
 fn scene() -> crate::shell::ShellViewModel {
-    crate::shell::acceptance_gap_models()
+    let mut model = crate::shell::acceptance_gap_models()
         .into_iter()
         .find(|(name, _)| *name == "files-multi-select")
         .expect("没有 files-multi-select")
-        .1
+        .1;
+    model.reduce(crate::shell::ShellMessage::SelectFile {
+        path: "notes/page.pdf".into(),
+        asset_id: None,
+    });
+    model
 }
 
 fn settle(harness: &mut ShellHarness) {
@@ -126,7 +131,7 @@ fn dragging_the_volume_slider_sets_volume_before_release() {
 
     let slots = transport_slots(&harness);
     let trigger = bounds_of(&harness, slots.volume_menu.expect("音量弹层"));
-    let card = bounds(&harness, "file-player-slot");
+    let card = bounds(&harness, "player-card");
     assert!(
         trigger.0 >= card.0 && trigger.0 + trigger.2 <= card.0 + card.2 + 1.0,
         "音量按钮落在卡片里：按钮 {trigger:?} 卡片 {card:?}"
@@ -221,7 +226,7 @@ fn dragging_the_duration_slider_sets_duration_before_release() {
     harness.flush();
 
     let slider = bounds(&harness, "player-duration");
-    let card = bounds(&harness, "file-player-slot");
+    let card = bounds(&harness, "player-card");
     assert!(slider.2 > 40.0, "停留时长滑杆宽 {}", slider.2);
     assert!(
         slider.0 >= card.0 && slider.0 + slider.2 <= card.0 + card.2 + 1.0,

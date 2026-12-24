@@ -33,7 +33,7 @@ const QUEUE_WIDTH: f32 = 360.0;
 const QUEUE_LIST_MAX_HEIGHT: f32 = 260.0;
 
 /// 单行文字：给定字号档、字重档、颜色和行高倍数（按字号档），超长省略。
-pub(super) fn line(
+pub(in crate::shell::player_view) fn line(
     label: impl Into<String>,
     size: TypeRole,
     weight: TextWeight,
@@ -53,7 +53,7 @@ pub(super) fn line(
 }
 
 /// 停用时整行的淡化：（盖在哪种底色上，不透明度）。
-pub(super) type Dim = Option<(SemanticColorRole, f32)>;
+pub(in crate::shell::player_view) type Dim = Option<(SemanticColorRole, f32)>;
 
 /// 停用的行按主题停用档在 `base` 上淡化，可用时不淡。
 pub(super) fn dim_on(base: SemanticColorRole, disabled: bool) -> Dim {
@@ -94,7 +94,7 @@ impl FieldWrite<Text, TextLook> for TextLookWrite {
 /// 封面方块：条目的路径指向可读本地图片时按 `object-fit: cover` 铺满，否则居中写类型字。
 ///
 /// 路径变了才重新读图。方块不接收点击，点下去是所在的那一行。有图时整格按 `dim` 淡一次，写字时字和底色各自淡化。
-pub(super) fn cover(
+pub(in crate::shell::player_view) fn cover(
     size: f32,
     key: String,
     place: &'static str,

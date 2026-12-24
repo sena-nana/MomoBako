@@ -1,4 +1,4 @@
-//! 多选详情里的批量编辑：评分、标签片、加标签的输入和结果说明。
+//! 选了几项时的批量编辑：评分、标签片、像文字一样的「给 3 项加标签」，读取文件里的信息和结果说明。
 //!
 //! 常驻，按字段绑定；标签片和候选是带键的 `each`。标签片写着有几个选中的文件带着它，点一下给其余的也加上，
 //! 片尾的关闭钮从全部选中的文件去掉。没有可编辑的文件时整块不占位。
@@ -13,8 +13,8 @@ use nana_ui::runtime::{
 use nana_ui_core::{SpacingStep, TextWeight};
 
 use super::super::files::batch::{common_rating, parser_reads, tag_counts};
-use super::super::files::{BatchChange, BatchMessage, FileContext, FilesMessage, OrganizeMessage};
-use super::super::inspect_metadata_view::{available_tags, stars};
+use super::super::files::{BatchChange, BatchMessage, FileContext, FilesMessage};
+use super::super::inspect_metadata_view::{StarLook, available_tags, stars};
 use super::super::{ShellMessage, ShellViewModel};
 use super::bind::DraftField;
 use super::file_message;
@@ -41,8 +41,6 @@ struct BatchView {
     busy: bool,
     note: String,
     can_undo: bool,
-    /// 能按模板整理。
-    organize: bool,
     /// 有文件能读出信息，或已经有等确认的候选。
     candidates: bool,
 }
@@ -86,7 +84,6 @@ impl BatchView {
             busy: files.batch_busy(),
             note: note.to_string(),
             can_undo,
-            organize: files.can_organize(model),
             candidates: rows.iter().any(|row| {
                 let waiting = row.metadata.get("providerCandidates");
                 waiting.is_some_and(|list| list.as_array().is_some_and(|list| !list.is_empty()))
@@ -129,42 +126,33 @@ pub(super) fn batch_panel(signals: BatchSignals) -> AnyView {
     let BatchSignals { view, draft } = signals;
     let locked = move || view.with(|view| view.busy);
     let read = move |pick: fn(&BatchView) -> String| move || view.with(|view| pick(view));
-    let label = |text: fn(&BatchView) -> String, key: &'static str| {
-        widget(style::row_label(&view.with_untracked(text)))
-            .prop::<String, fields::text::value>(read(text))
-            .key(key)
-    };
-    let rating = widget(style::meta_row(true))
+    let rating = widget(style::row(SpacingStep::Md).align(AlignSpec::Center))
         .children((
-            label(
-                |view| match view.rating {
-                    Some(_) => "评分".into(),
-                    None => "评分（不一致）".into(),
-                },
-                "file-batch-rating-label",
-            ),
-            widget(style::row(SpacingStep::Xs).align(AlignSpec::Center))
+            widget(style::row(SpacingStep::Xxs).align(AlignSpec::Center))
                 .children(stars(
                     move || view.with(|view| view.rating.unwrap_or(0)),
                     locked,
                     "file-batch-rate",
+                    StarLook::DETAIL,
                     |value| batch(BatchMessage::Apply(BatchChange::Rating(value))),
                 ))
                 .key("file-batch-stars"),
+            widget(style::small_muted("评分不一致"))
+                .visible(move || view.with(|view| view.rating.is_none()))
+                .key("file-batch-rating-mixed"),
         ))
         .key("file-batch-rating");
     // 再点当前这一颗是清掉评分，和单个文件一样；换算在归约里做，这里只报点了第几颗。
     let input = {
+        let text = move || view.with(|view| format!("给 {} 项加标签", view.editable));
         let mut input = TextInput::new(draft.current())
-            .placeholder("输入标签，回车加到全部")
+            .placeholder(nana_ui::runtime::view::untrack(text))
             .disabled(view.with_untracked(|view| view.busy));
-        let layout = std::sync::Arc::make_mut(&mut input.style.layout);
-        layout.width = Some(LengthSpec::Fill);
-        layout.min_width = Some(LengthSpec::Px(0.0));
-        tiers::min_height(layout, style::TOOLBAR_HEIGHT);
+        style::bare_input(&mut input);
         widget(input)
             .model(draft.signal())
             .prop::<bool, fields::text_input::disabled>(locked)
+            .prop::<std::sync::Arc<str>, fields::text_input::placeholder>(move || text().into())
             .key("file-batch-tag-draft")
             .on_cx(|_, event: &TextChanged, cx| {
                 cx.dispatch_program_all(batch(BatchMessage::SetTagDraft(event.value.to_string())))
@@ -212,52 +200,39 @@ pub(super) fn batch_panel(signals: BatchSignals) -> AnyView {
     .css(wrap())
     .visible(move || view.with(|view| !view.options.is_empty()))
     .key("file-batch-options");
-    let tag_row = widget(style::meta_row(false))
-        .children((
-            widget(style::row_label("标签")).key("file-batch-tags-label"),
-            input,
-            options,
-            tags,
-        ))
-        .key("file-batch-tags-row");
-    let action = |text: &str, key: &'static str, change: BatchChange| {
-        widget(style::styled_button(text, None, ButtonLook::TOOLBAR))
-            .prop::<bool, fields::button::disabled>(locked)
-            .key(key)
-            .on_cx(move |_, _: &Activate, cx| {
-                cx.dispatch_program_all(batch(BatchMessage::Apply(change.clone())))
-            })
+    let tag_row = widget(
+        style::column(SpacingStep::Sm)
+            .width(LengthSpec::Fill)
+            .min_width(LengthSpec::Px(0.0)),
+    )
+    .children((tags, input, options))
+    .key("file-batch-tags-row");
+    let action = |text: &'static str, key: &'static str, change: BatchChange| {
+        style::text_action(
+            key,
+            move || text.to_string(),
+            SemanticColorRole::Accent,
+            move || Some(!locked()),
+            move || Some(batch(BatchMessage::Apply(change.clone()))),
+        )
     };
     // 先读、看过再采纳：读出来的只是候选，采纳也只填空着的字段。
-    let candidates = widget(style::meta_row(false))
-        .visible(move || view.with(|view| view.candidates))
-        .children((
-            widget(style::row_label("文件里的信息")).key("file-batch-candidates-label"),
-            widget(style::row(SpacingStep::Md)).children((
-                action("读取", "file-batch-read", BatchChange::ReadCandidates),
-                action(
-                    "采纳到空字段",
-                    "file-batch-adopt",
-                    BatchChange::AdoptCandidates,
-                ),
-            )),
-        ))
-        .key("file-batch-candidates");
-    let organize = widget(style::meta_row(false))
-        .visible(move || view.with(|view| view.organize))
-        .children((
-            widget(style::row_label("位置")).key("file-batch-organize-label"),
-            widget(style::row(SpacingStep::Md)).children((widget(style::styled_button(
-                "按模板整理...",
-                None,
-                ButtonLook::TOOLBAR,
-            ))
-            .key("file-batch-organize-open")
-            .on_cx(|_, _: &Activate, cx| {
-                cx.dispatch_program_all(file_message(FilesMessage::Organize(OrganizeMessage::Open)))
-            }),)),
-        ))
-        .key("file-batch-organize");
+    let candidates = widget(
+        style::row(SpacingStep::Xs)
+            .wrap(true)
+            .align(AlignSpec::Center),
+    )
+    .visible(move || view.with(|view| view.candidates))
+    .children((
+        widget(style::row_label("文件里的信息")).key("file-batch-candidates-label"),
+        action("读取", "file-batch-read", BatchChange::ReadCandidates),
+        action(
+            "采纳到空字段",
+            "file-batch-adopt",
+            BatchChange::AdoptCandidates,
+        ),
+    ))
+    .key("file-batch-candidates");
     let note = widget(
         style::row(SpacingStep::Md)
             .align(AlignSpec::Center)
@@ -298,18 +273,7 @@ pub(super) fn batch_panel(signals: BatchSignals) -> AnyView {
             .min_width(LengthSpec::Px(0.0)),
     )
     .visible(move || view.with(|view| view.editable > 0))
-    .children((
-        label(
-            |view| format!("批量编辑 {} 个文件", view.editable),
-            "file-batch-title",
-        ),
-        rating,
-        tag_row,
-        candidates,
-        organize,
-        note,
-        skipped,
-    ))
+    .children((rating, tag_row, candidates, note, skipped))
     .key("file-batch")
     .into_any()
 }

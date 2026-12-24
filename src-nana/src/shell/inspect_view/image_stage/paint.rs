@@ -8,7 +8,7 @@ use crate::theme_map::tiers;
 
 /// 小地图和小标压在画面上，深浅主题都用固定的颜色。
 pub(super) const SHADE: PaintColor = PaintColor::srgb([0.078, 0.086, 0.11, 0.5]);
-pub(super) const BADGE_FILL: PaintColor = PaintColor::srgb([0.078, 0.086, 0.11, 0.85]);
+pub(super) use crate::theme_map::MEDIA_CHIP as BADGE_FILL;
 pub(super) const WHITE: PaintColor = PaintColor::srgb([1.0, 1.0, 1.0, 1.0]);
 
 /// 小地图上看得到的那一块留亮、描白边，四周压暗。

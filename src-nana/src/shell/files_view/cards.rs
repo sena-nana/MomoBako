@@ -17,12 +17,13 @@ use nana_ui::TextureSlotName;
 use nana_ui::icons_tabler::{FILE, FILE_MUSIC, FOLDER, PHOTO, VIDEO};
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{
-    AnyView, IntoView, Item, NodeRef, Store, StoreList, StorePath, node_ref, untrack, widget,
+    AnyView, IntoView, Item, NodeRef, Store, StoreList, StorePath, node_ref, signal, untrack,
+    widget,
 };
 use nana_ui::runtime::{
     Activate, AlignSpec, ContentFit, JustifySpec, LengthSpec, ListItem, NodeStyle,
-    PointerDragPhase, PointerDragged, RadiusTier, SecondaryPress, SemanticColorRole, SemanticPaint,
-    Stack, Text, Thumbnail,
+    PointerDragPhase, PointerDragged, PointerHoverChanged, RadiusTier, SecondaryPress,
+    SemanticColorRole, SemanticPaint, Stack, Text, Thumbnail,
 };
 use nana_ui_core::{Icon, SemanticColorMix, SpacingStep, TextWeight};
 
@@ -37,9 +38,11 @@ use super::file_message;
 use super::style::{self, PreviewPainter, Tone};
 use crate::theme_map::tiers;
 
+mod hover;
 mod photo;
 mod plugin;
 mod tiles;
+pub(super) use hover::{CardTools, round};
 pub(super) use photo::photo_tile;
 pub(super) use plugin::TileFace;
 pub(super) use tiles::{CAPTION_HEIGHT, CardLook, GroupFace, RING};
@@ -202,6 +205,8 @@ pub(super) struct CardFace {
     pub collected: Option<i64>,
     /// 折在一起的一组：标题、说明和成员。
     pub group: Option<GroupFace>,
+    /// 悬停时能做的事、评分和时长。
+    pub tools: CardTools,
     /// 插件画的画面和给它的数据；没有时宿主自己画。
     pub tile: Option<TileFace>,
 }
@@ -239,6 +244,7 @@ impl CardFace {
             type_icon: entry_icon(row),
             collected: None,
             group: None,
+            tools: CardTools::default(),
             tile: None,
         }
     }
@@ -435,12 +441,13 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
     let current = current(cell, item);
     let list = mode.is_list();
     let geometry = cell.geometry;
+    let hover = signal(false);
     let content = if let Some(look) = geometry.look {
-        tiles::content(cell, look, item, &current)
+        tiles::content(cell, look, item, &current, hover)
     } else if list {
         list_content(cell, item, &current)
     } else {
-        tile_content(cell, mode, item, &current)
+        tile_content(cell, mode, item, &current, hover)
     };
     let entry = entry_item(cell, item, &current, content, move |drop_target| {
         card_style(mode, geometry, drop_target)
@@ -463,7 +470,12 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
     } else if !mode.is_list() && mode != DisplayMode::Masonry {
         frame = frame.with_layout(|layout| layout.align_self = Some(AlignSpec::Start));
     }
-    widget(frame).children((entry,)).into_any()
+    widget(frame)
+        .on(move |event: &PointerHoverChanged| {
+            hover.try_set_if_changed(event.hovered);
+        })
+        .children((entry,))
+        .into_any()
 }
 
 /// 没有固定尺寸的卡片表面：组卡片用，悬停和选中的样子同条目卡片。
@@ -585,6 +597,7 @@ fn placeholder(cell: &CardCell) -> CardView {
         type_icon: FILE,
         collected: None,
         group: None,
+        tools: CardTools::default(),
         tile: None,
     };
     CardView {
@@ -665,7 +678,13 @@ fn card_style(mode: DisplayMode, geometry: CardBox, drop_target: bool) -> NodeSt
 }
 
 /// 网格、自适应和瀑布流：缩略图在上，标题居中在下；文件有硬链接状态时标题下多一行。
-fn tile_content(cell: &CardCell, mode: DisplayMode, item: CardItem, current: &CardView) -> AnyView {
+fn tile_content(
+    cell: &CardCell,
+    mode: DisplayMode,
+    item: CardItem,
+    current: &CardView,
+    hover: hover::Hover,
+) -> AnyView {
     let face = &current.face;
     let geometry = cell.geometry;
     let mut lines = vec![
@@ -729,6 +748,7 @@ fn tile_content(cell: &CardCell, mode: DisplayMode, item: CardItem, current: &Ca
             &cell.key,
         )
     });
+    let preview = hover::dressed(preview, cell, item, current, hover);
     widget(column).children((preview, body)).into_any()
 }
 

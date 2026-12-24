@@ -1,12 +1,12 @@
 //! 文件页工作区：文件卡片、播放条和详情卡片。
 //!
-//! 左列竖排文件卡片和播放条（间距 `PageTight`），
-//! 右列是 300px 宽的详情卡片。双击或「预览」打开预览页时，整块换成预览页，播放条在预览页底部。
+//! 左边是标题、一句话和素材列表，选中了东西右边才出现 300px 宽的详情，两列都直接铺在主区白底上。
+//!双击或「预览」打开预览页时，整块换成预览页，播放条在预览页底部。
 //! 外边距由壳层主区统一给，这里只负责两列本身；面板固定高度，列表和详情各自滚动。
 //!
 //! 常驻：文件列只建一次。工作台和预览页都留着，按「是否在预览」`.visible` 显隐；排法（窄窗口上下排）
-//! 和外部文件拖入的描边按字段绑定，卡片圆角是主题的 2xl 档，跟着设置里的圆角半径变。播放条在
-//! 工作台左列底下和预览页底部各一处，露出来的那一处才建；文件对话框和右键菜单在浮层里。外部文件拖放的处理器只发意图消息，当时能不能放、
+//! 和外部文件拖入的描边按字段绑定。播放条只在预览页底部，工作台上正在放什么写在侧栏最下面
+//! （`player_view/mini.rs`）；文件对话框和右键菜单在浮层里。外部文件拖放的处理器只发意图消息，当时能不能放、
 //! 放到哪由归约按当时的 ViewModel 决定。
 
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, node_ref, provide, signal, when, widget};
@@ -31,13 +31,12 @@ mod groups;
 mod header;
 mod library_tabs;
 mod lookup;
-mod status_bar;
 pub(super) mod style;
 mod timeline;
 mod toolbar;
-pub(crate) use grid::load_more_if_sentinel_near;
 #[cfg(test)]
 pub(crate) use grid::reset_row_click_state;
+pub(crate) use grid::{load_more_if_sentinel_near, note_press};
 mod arrange;
 mod board_lines;
 mod cards;
@@ -55,11 +54,11 @@ mod board;
 mod detail;
 pub(in crate::shell) use detail::plugin_blocks;
 mod menu;
-pub(super) use header::{HeaderSignals, location, tools};
 #[cfg(any(test, feature = "acceptance"))]
 pub(crate) use menu::EntryMenuView;
 #[cfg(test)]
 pub(crate) use menu::open_and_reveal_targets;
+pub(super) use toolbar::{AddSignals, add_menu};
 pub(super) use virtual_rows::collected_day;
 
 use crate::theme_map::tiers::{self, Edge, Hairline};
@@ -68,8 +67,8 @@ use nana_ui_core::{SpacingStep, TextWeight};
 
 /// 详情卡片宽。
 const DETAIL_WIDTH: f32 = 300.0;
-/// 两列之间、文件卡片和播放条之间的间距档。
-const DETAIL_GAP_STEP: SpacingStep = SpacingStep::PageTight;
+/// 两列之间的间距档。列表和详情自己还各留一档边距。
+const DETAIL_GAP_STEP: SpacingStep = SpacingStep::Lg;
 /// 两列之间的间距（默认主题），估算列表宽度用。
 const DETAIL_GAP: f32 = tiers::space_px(DETAIL_GAP_STEP);
 /// 窗口窄于 900 时详情排到文件卡片下面。
@@ -143,14 +142,12 @@ pub(crate) fn preview_on_screen(model: &ShellViewModel) -> bool {
 #[derive(Clone, Copy)]
 pub(super) struct ColumnSignals {
     look: Signal<ColumnLook>,
-    /// 工作台左列底下有播放条。
+    /// 有可放的东西。
     player: Signal<bool>,
     list: grid::ListSignals,
-    /// 库类型视图的标签，在文件卡片最上面一行。
-    tabs: library_tabs::TabSignals,
+    header: header::HeaderSignals,
     /// 只看一种类型时由插件画的视图；没有时是宿主的网格。
     view: Signal<Option<SurfaceView>>,
-    status: status_bar::StatusSignals,
     detail: detail::DetailSignals,
 }
 
@@ -161,9 +158,8 @@ impl ColumnSignals {
             look: signal(ColumnLook::of(model)),
             player: signal(model.workbench_player_visible()),
             list: grid::ListSignals::new(model),
-            tabs: library_tabs::TabSignals::new(model),
+            header: header::HeaderSignals::new(model),
             view: signal(model.plugin_ui.surface(&UiPlace::View)),
-            status: status_bar::StatusSignals::new(model),
             detail: detail::DetailSignals::new(model),
         }
     }
@@ -174,10 +170,9 @@ impl ColumnSignals {
         self.player
             .try_set_if_changed(model.workbench_player_visible());
         self.list.write(model);
-        self.tabs.write(model);
+        self.header.write(model);
         self.view
             .try_set_if_changed(model.plugin_ui.surface(&UiPlace::View));
-        self.status.write(model);
         self.detail.write(model);
     }
 }
@@ -195,7 +190,7 @@ pub(super) fn file_column(
     super::input::accept_file_drops(drop);
     let workbench = widget(fill())
         .visible(move || look.with(|look| !look.previewing))
-        .children((workbench(signals, metadata, bar, hot),))
+        .children((workbench(signals, metadata, hot),))
         .key("file-workbench");
     let preview_page = widget(fill())
         .visible(move || look.with(|look| look.previewing))
@@ -229,36 +224,16 @@ fn fill() -> Stack {
         .min_height(LengthSpec::Px(0.0))
 }
 
-/// 工作台：文件卡片列和详情卡片列。窄窗口里详情排到下面。
-fn workbench(
-    signals: ColumnSignals,
-    metadata: MetadataSignals,
-    bar: BarSignals,
-    hot: HotSignals,
-) -> AnyView {
+/// 工作台：文件列和详情。窄窗口里详情排到下面。
+fn workbench(signals: ColumnSignals, metadata: MetadataSignals, hot: HotSignals) -> AnyView {
     let look = signals.look;
-    let shown = move || signals.player.get() && look.with(|look| !look.previewing);
     let main = widget(
         Stack::fill_column(0.0)
-            .gap_theme(DETAIL_GAP_STEP)
             .min_width(LengthSpec::Px(0.0))
             .min_height(LengthSpec::Px(0.0))
             .with_layout(|layout| layout.flex_basis = Some(LengthSpec::Px(0.0))),
     )
-    .children((
-        browser_card(signals, hot),
-        // 播放条不随内容伸缩，宽度跟着左列。
-        widget(
-            Stack::column(0.0)
-                .grow(0.0)
-                .shrink(0.0)
-                .width(LengthSpec::Fill)
-                .min_width(LengthSpec::Px(0.0)),
-        )
-        .visible(signals.player)
-        .children((when(shown, move || player_bar(bar, hot)),))
-        .key("file-player-slot"),
-    ))
+    .children((browser_card(signals, hot),))
     .key("file-workbench-main")
     .into_any();
     let initial = look.get_untracked();
@@ -283,20 +258,18 @@ fn workbench_style(stacked: bool) -> NodeStyle {
         .node_style()
 }
 
-/// 文件卡片：抬升底色、`--radius-2xl` 的大卡片。外部文件拖进来时描强调色发丝边，
+/// 文件列：标题和句子在上，列表占满下面，直接铺在主区白底上。外部文件拖进来时描强调色发丝边，
 /// 平时四边先留一根发丝边宽的内边距。
 ///
-/// 卡片自己不裁内容：裁的话导入菜单也会被裁掉，窗口矮时下面几项点不到。
-/// 列表的滚动区自己裁内容，留在卡片里的内容都在圆角以内，导入菜单可以伸出卡片。
+/// 这一列自己不裁内容，列表的滚动区自己裁，句子里的菜单可以伸出去。
 fn browser_card(signals: ColumnSignals, hot: HotSignals) -> AnyView {
     let look = signals.look;
     let initial = look.get_untracked();
     widget(Stack::column(0.0).style(card_style(initial)))
         .prop::<NodeStyle, StyleField>(move || card_style(look.get()))
         .children((
-            library_tabs::library_tabs(signals.tabs),
+            header::header(signals.header),
             content(signals, hot),
-            status_bar::status_bar(signals.status),
             drop_hint(look),
         ))
         .key("file-browser-card")
@@ -319,8 +292,7 @@ fn card_style(look: ColumnLook) -> NodeStyle {
         .with_layout(|layout| {
             tiers::padding_by(layout, &Edge::ALL, tiers::hairline_expr(1.0));
         })
-        .surface(SemanticColorRole::Surface)
-        .radius(RadiusTier::Xxl)
+        .radius(RadiusTier::Lg)
         .with_layout(|layout| layout.position = PositionSpec::Relative);
     if look.dragging {
         card = Hairline::hairline(card, SemanticColorRole::Accent);

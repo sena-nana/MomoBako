@@ -287,9 +287,7 @@ fn recorded_rows_follow_the_detail_overlay_and_the_preview_list() {
         matched.file_modified, detail_modified,
         "详情里的文件修改时间盖住条目修改时间"
     );
-    assert_eq!(matched.dimensions, "1920 × 1080");
     assert_eq!(matched.original, "2.0 KB");
-    assert_eq!(matched.palette, ["#AABBCC"]);
     assert_eq!(matched.source_url, "https://detail.example/a");
     assert_eq!(matched.origin_title, "详情标题");
 
@@ -335,7 +333,6 @@ fn recorded_rows_follow_the_detail_overlay_and_the_preview_list() {
         from_item.file_modified, "未记录",
         "播放集条目没有修改时间，详情不补"
     );
-    assert_eq!(from_item.dimensions, "未记录");
     assert_eq!(from_item.original, "未记录");
     assert!(from_item.origin_title.is_empty());
 }
@@ -560,9 +557,7 @@ fn assert_list_recorded(
         rows.file_modified, modified,
         "没有文件修改时间时用这一条自己的修改时间"
     );
-    assert_eq!(rows.dimensions, "100 × 50");
     assert_eq!(rows.original, "未记录");
-    assert_eq!(rows.palette, ["#112233"]);
     assert_eq!(rows.source_url, "https://list.example/a");
     assert!(rows.origin_title.is_empty());
 }

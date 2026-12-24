@@ -19,6 +19,7 @@ use super::super::super::field_labels::field_text;
 use super::super::super::files::{FileRow, Folded, progress};
 use super::super::super::group_list::missing_label;
 use super::super::style;
+use super::hover::Hover;
 use super::{CardBox, CardCell, CardFace, CardItem, CardView, PreviewLook, preview_box, view_key};
 use crate::backend::services::repository::AssetGroup;
 use crate::theme_map::tiers;
@@ -199,17 +200,18 @@ pub(super) fn content(
     look: CardLook,
     item: CardItem,
     current: &CardView,
+    hover: Hover,
 ) -> AnyView {
     match look {
         CardLook::Captioned => widget(filling(Stack::column(0.0)))
             .children((
-                picture(cell, item, current, false),
+                picture(cell, item, current, false, hover),
                 caption(cell, item, current),
             ))
             .into_any(),
-        CardLook::Bare => picture(cell, item, current, true),
+        CardLook::Bare => picture(cell, item, current, true, hover),
         CardLook::Bar => bar(cell, item, current),
-        CardLook::Panel => panel(cell, item, current),
+        CardLook::Panel => panel(cell, item, current, hover),
     }
 }
 
@@ -245,7 +247,13 @@ fn line(text: String, size: f32, weight: TextWeight, role: SemanticColorRole) ->
 }
 
 /// 图，成组的右下角带成员数。`named` 时没有画面的卡片在底部写名字。
-fn picture(cell: &CardCell, item: CardItem, current: &CardView, named: bool) -> AnyView {
+fn picture(
+    cell: &CardCell,
+    item: CardItem,
+    current: &CardView,
+    named: bool,
+    hover: Hover,
+) -> AnyView {
     let geometry = cell.geometry;
     let look = move || {
         item.try_with(|card| card.face.preview.clone())
@@ -276,7 +284,7 @@ fn picture(cell: &CardCell, item: CardItem, current: &CardView, named: bool) -> 
                 .surface(SemanticColorRole::Surface),
             if named { Pin::TopEnd } else { Pin::BottomEnd },
         ))
-        .visible(move || !badge().is_empty())
+        .visible(move || !hover.get() && !badge().is_empty())
         .children((widget(line(
             untrack(badge),
             12.0,
@@ -314,7 +322,12 @@ fn picture(cell: &CardCell, item: CardItem, current: &CardView, named: bool) -> 
         geometry.preview_width,
         geometry.preview_height,
     ))
-    .children((preview, name, badge))
+    .children((
+        preview,
+        name,
+        badge,
+        super::hover::layers(cell, item, current, hover),
+    ))
     .into_any()
 }
 
@@ -427,7 +440,7 @@ fn bar(cell: &CardCell, item: CardItem, current: &CardView) -> AnyView {
 }
 
 /// 成组：封面，右边标题、说明，底部几个成员。放不下的成员不画。
-fn panel(cell: &CardCell, item: CardItem, current: &CardView) -> AnyView {
+fn panel(cell: &CardCell, item: CardItem, current: &CardView, hover: Hover) -> AnyView {
     let room = ((cell.geometry.preview_height - PANEL_HEAD) / MEMBER_LINE).max(0.0) as usize;
     let members = (0..PANEL_MEMBERS.min(room))
         .map(|index| {
@@ -513,7 +526,7 @@ fn panel(cell: &CardCell, item: CardItem, current: &CardView) -> AnyView {
     Arc::make_mut(&mut cover.face).group = None;
     widget(filling(Stack::row(0.0)))
         .children((
-            picture(cell, item, &cover, false),
+            picture(cell, item, &cover, false, hover),
             widget(side).children((head, list)),
         ))
         .into_any()

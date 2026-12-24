@@ -63,6 +63,7 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
         ("files-list-music", music_list_scene()),
         ("files-adaptive", mode_scene(DisplayMode::Adaptive)),
         ("files-masonry", mode_scene(DisplayMode::Masonry)),
+        ("files-mixed", mixed_scene()),
         ("file-operation-progress", file_operation_progress_scene()),
         ("files-multi-select", multi_select_scene()),
         ("rename-batch-dialog", rename_batch_scene()),
@@ -401,6 +402,37 @@ fn mode_scene(mode: DisplayMode) -> ShellViewModel {
     model
 }
 
+/// 图片、音频、视频和文档混在一起的瀑布流：图上叠着播放按钮和时长。
+fn mixed_scene() -> ShellViewModel {
+    let entry = |path: &str, kind: &str, metadata: &[(&str, serde_json::Value)]| {
+        let metadata = metadata
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.clone()))
+            .collect();
+        let mut entry = tagged_file(path, 2_400_000, &[], metadata);
+        entry.asset_kind = Some(kind.into());
+        entry
+    };
+    let mut base = Base::default();
+    base.entries = vec![
+        entry(
+            "海边.png",
+            "image",
+            &[
+                ("rating", 3.into()),
+                ("width", 900.into()),
+                ("height", 1200.into()),
+            ],
+        ),
+        entry("夜航.mp3", "audio", &[("durationMs", 245_000.into())]),
+        entry("片段.mp4", "video", &[("durationMs", 83_000.into())]),
+        entry("说明.pdf", "document", &[]),
+    ];
+    let mut model = base.model();
+    model.files.display_mode = DisplayMode::Masonry;
+    model
+}
+
 /// 音乐目录的列表：音频资源库插件声明的字段排成列，按专辑降序排。
 fn music_list_scene() -> ShellViewModel {
     let song = |path: &str, artist: &str, album: &str, track: i64, ms: i64| {
@@ -718,9 +750,7 @@ fn open_loaded_smart_folder(model: &mut ShellViewModel, folder: SidebarSmartFold
 
 /// `assets-directory`：侧栏打开夹具目录树里的 assets，再交回这一层真实存在的子项。
 ///
-/// 页头眉题是「当前目录」，面包屑是「根目录」加上路径段。
-/// 没有选中、又不是回收站或分类视图时，右侧是目录摘要：目录名、路径、直属文件、直属子文件夹、
-/// 当前视图总条目。列表没有条目时不另写一句空文案，两组卡片都不出现。
+/// 标题是这一层的名字，下面写有几项。没有选中时右侧没有详情。
 /// 子项只从夹具目录树和根目录条目里取。
 fn assets_directory_scene() -> ShellViewModel {
     let base = Base::default();
@@ -743,9 +773,7 @@ fn assets_directory_scene() -> ShellViewModel {
 /// `covers-directory`：从夹具目录树进入 assets/covers，只画这一层真实存在的子项。
 ///
 /// 夹具树里 covers 没有子文件夹，根目录条目也没有路径正好落在这一层的文件，所以列表是空的。
-/// 普通目录没有条目时不另写空文案，两组卡片都不出现；没有选中、
-/// 又不是回收站或分类视图时，右侧仍是目录摘要（目录名、路径、直属计数）。面包屑是「根目录」
-/// 加上 assets、covers。侧栏停在 covers。
+/// 标题是 covers，句子里带着上级 assets。侧栏停在 covers。
 fn covers_directory_scene() -> ShellViewModel {
     let base = Base::default();
     let entries = fixture_directory_entries(&base, "assets/covers");

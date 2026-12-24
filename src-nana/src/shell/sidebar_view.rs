@@ -30,6 +30,7 @@ use super::SidebarMessage;
 use super::hot::HotSignals;
 use super::input::InputMessage;
 use super::player_view::key_part;
+use super::player_view::mini::{Place, mini_player};
 use super::sidebar::ShortcutId;
 use super::status::StatusLine;
 use super::view_part_sidebar::project::{
@@ -95,11 +96,12 @@ pub(crate) fn sidebar(signals: SidebarSignals, hot: HotSignals) -> AnyView {
     widget(sidebar_frame())
         .top(sidebar_switcher(&signals))
         .body(sidebar_sections(signals))
-        .footer(sidebar_footer(
-            signals.footer,
-            signals.tasks,
-            hot.footer_hover,
-        ))
+        .footer(
+            widget(Stack::column(0.0).width(LengthSpec::Fill)).children((
+                mini_player(signals.mini, hot.position, Place::Sidebar, || true),
+                sidebar_footer(signals.footer, signals.tasks, hot.footer_hover),
+            )),
+        )
         .into_any()
 }
 

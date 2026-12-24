@@ -453,6 +453,10 @@ mod tests {
     }
 }
 
+/// 压在图上的小片的底色：很深的灰，留一点透明。深浅主题一样，图本来就不跟主题变。
+pub(crate) const MEDIA_CHIP: nana_ui_core::PaintColor =
+    nana_ui_core::PaintColor::srgb([0.078, 0.086, 0.11, 0.85]);
+
 #[cfg(test)]
 mod button_tests;
 pub mod tiers;

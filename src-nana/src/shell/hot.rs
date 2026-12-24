@@ -13,6 +13,7 @@ use std::cell::Cell;
 use nana_ui::runtime::view::{Signal, signal};
 
 use super::ShellViewModel;
+use super::player_view::mini::MiniView;
 
 /// 这一帧热信号的值。
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +68,8 @@ pub(crate) struct TitleBarView {
     pub filter_open: bool,
     pub filter_count: usize,
     pub query: String,
+    /// 正在播放的一条，侧栏收起时放在标题栏左边。
+    pub mini: MiniView,
 }
 
 impl TitleBarView {
@@ -76,6 +79,7 @@ impl TitleBarView {
             filter_open: model.inspect.filter_bar_open,
             filter_count: model.inspect.active_filter_count(),
             query: model.inspect.query.clone(),
+            mini: MiniView::project(model),
         }
     }
 }
@@ -131,6 +135,7 @@ pub(crate) struct TitleSignals {
     pub collapsed: Signal<bool>,
     pub filter: Signal<FilterLook>,
     pub count: Signal<usize>,
+    pub mini: Signal<MiniView>,
 }
 
 impl TitleSignals {
@@ -140,6 +145,7 @@ impl TitleSignals {
             collapsed: signal(view.collapsed),
             filter: signal(filter_look(view)),
             count: signal(view.filter_count),
+            mini: signal(view.mini.clone()),
         }
     }
 
@@ -148,6 +154,7 @@ impl TitleSignals {
         self.collapsed.try_set_if_changed(view.collapsed);
         self.filter.try_set_if_changed(filter_look(view));
         self.count.try_set_if_changed(view.filter_count);
+        self.mini.try_set_if_changed(view.mini.clone());
     }
 }
 

@@ -108,30 +108,27 @@ fn masonry_columns_follow_css_column_width() {
     assert_eq!(masonry_columns(10.0, 1.0).0, 1);
 }
 
+/// 相邻的条目落在相邻的列里，次序从左往右；后来的条目不挪动前面的。
 #[test]
-fn balanced_columns_keep_order_and_minimize_the_tallest() {
-    assert_eq!(balanced_columns(&[100.0, 100.0], 2), vec![1, 2]);
-    assert_eq!(balanced_columns(&[100.0], 3), vec![1]);
-    assert_eq!(balanced_columns(&[50.0, 50.0, 100.0], 2), vec![2, 3]);
-    assert_eq!(balanced_columns(&[10.0, 10.0, 10.0], 2), vec![2, 3]);
-    assert!(balanced_columns(&[], 2).is_empty());
-}
-
-#[test]
-fn balancing_two_thousand_cards_stays_fast_and_ordered() {
+fn the_next_card_goes_to_the_shortest_column() {
+    assert_eq!(
+        shortest_columns(&[100.0, 100.0, 100.0, 100.0], 3),
+        [vec![0, 3], vec![1], vec![2]]
+    );
+    assert_eq!(
+        shortest_columns(&[50.0, 200.0, 50.0, 50.0], 2),
+        [vec![0, 2, 3], vec![1]]
+    );
+    assert_eq!(shortest_columns(&[100.0], 3), [vec![0]]);
+    assert!(shortest_columns(&[], 2).is_empty());
     let heights = (0..2000)
         .map(|index| 180.0 + (index % 7) as f32 * 23.5)
         .collect::<Vec<_>>();
-    let started = std::time::Instant::now();
-    let split = balanced_columns(&heights, 3);
-    assert!(
-        started.elapsed().as_millis() < 200,
-        "两千条分列不能卡住：{:?}",
-        started.elapsed()
-    );
-    assert_eq!(split.len(), 3);
-    assert_eq!(*split.last().unwrap(), heights.len());
-    assert!(split.windows(2).all(|pair| pair[0] < pair[1]));
+    let all = shortest_columns(&heights, 3);
+    let page = shortest_columns(&heights[..500], 3);
+    for (all, page) in all.iter().zip(&page) {
+        assert!(all.starts_with(page), "读到下一页时前面的不动");
+    }
 }
 
 #[test]

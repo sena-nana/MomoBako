@@ -146,6 +146,7 @@ fn save_cover_downloads_the_https_cover_and_writes_the_thumbnail() {
     let _ = model.files.take_effects();
 
     let mut harness = ShellHarness::mount(model);
+    click_revealed(&mut harness, "completion-open");
     click_revealed(&mut harness, "completion-save-cover");
     assert_eq!(
         cover_saves(&mut harness.model),

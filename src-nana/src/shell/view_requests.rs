@@ -139,9 +139,7 @@ impl ViewRequests {
             self.waiting = 0;
             return focus(document, card, "选中的一组");
         }
-        let Some(scroll) = find(crate::component_type::<ScrollView>(), &|part| {
-            part.starts_with("files-scroll-")
-        }) else {
+        let Some(scroll) = files_scroll(document) else {
             return false;
         };
         let slot = super::files_view::group_slots(model)
@@ -151,7 +149,22 @@ impl ViewRequests {
     }
 }
 
-fn scroll_to(document: &mut RuntimeDocument, scroll: StableNodeId, y: f32) -> bool {
+/// 文件列表的滚动区。列表在读取、预览藏着列表时也可能没有。
+pub(super) fn files_scroll(document: &RuntimeDocument) -> Option<StableNodeId> {
+    let context = document.context();
+    context
+        .world()
+        .nodes_of_component(document.document(), crate::component_type::<ScrollView>())
+        .find(|id| {
+            context.assembly_path(*id).is_some_and(|path| {
+                path.rsplit('/')
+                    .next()
+                    .is_some_and(|key| key.starts_with("files-scroll-"))
+            })
+        })
+}
+
+pub(super) fn scroll_to(document: &mut RuntimeDocument, scroll: StableNodeId, y: f32) -> bool {
     match document.context_mut().scroll_to(
         Entity::<ScrollView>::from_stable_id(scroll),
         ScrollOffset { x: 0.0, y },

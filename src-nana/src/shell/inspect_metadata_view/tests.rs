@@ -130,11 +130,9 @@ fn selected_metadata_lists_each_reserved_field_once() {
         row.metadata.insert(key.into(), Value::String(value.into()));
     }
     row.metadata.insert("favorite".into(), Value::Bool(false));
-    let document = crate::acceptance_document_for_model(model).expect("生产文档");
-    let nodes = document
-        .context()
-        .world()
-        .project_accessibility_in_viewport(document.document());
+    let mut harness = ShellHarness::mount_at(model, 1200.0, 2000.0);
+    open_more(&mut harness);
+    let nodes = harness.nodes();
     let labelled = |label: &str| {
         nodes
             .iter()
@@ -157,8 +155,6 @@ fn selected_metadata_lists_each_reserved_field_once() {
     ] {
         assert_eq!(labelled(key), 0, "保留字段 {key} 不该按原始键名再列一行");
     }
-    assert_eq!(labelled("尺寸"), 1);
-    assert_eq!(labelled("1920 × 1080"), 1);
     assert_eq!(labelled("艺术家"), 1, "真正的自定义字段用中文名列出");
     assert_eq!(labelled("Momo"), 1);
 }
@@ -201,8 +197,9 @@ fn alias_locations_follow_the_list_entry_not_the_latest_directory_page() {
 fn source_link_buttons_show_titles_and_open_or_copy() {
     let https = source_link_model("https://example.com/cover");
     let mut harness = ShellHarness::mount_at(https, 1200.0, 2000.0);
-    let open = harness.node("打开链接");
-    let copy = harness.node("复制链接");
+    open_more(&mut harness);
+    let open = harness.keyed("inspect-source-open").expect("打开链接");
+    let copy = harness.keyed("inspect-source-copy").expect("复制链接");
     assert_eq!(tooltip(&harness, open).as_deref(), Some("打开链接"));
     assert_eq!(tooltip(&harness, copy).as_deref(), Some("复制链接"));
     assert!(
@@ -234,7 +231,8 @@ fn source_link_buttons_show_titles_and_open_or_copy() {
 
     let mut blocked =
         ShellHarness::mount_at(source_link_model("javascript:alert(1)"), 1200.0, 2000.0);
-    let open = blocked.node("打开链接");
+    open_more(&mut blocked);
+    let open = blocked.keyed("inspect-source-open").expect("打开链接");
     assert!(disabled(&blocked, open), "javascript: 不能打开");
     assert_eq!(tooltip(&blocked, open).as_deref(), Some("打开链接"));
     let (x, y) = blocked.center(open);
@@ -247,7 +245,7 @@ fn source_link_buttons_show_titles_and_open_or_copy() {
         "停用的打开链接不应发出打开，实际 {} 条消息",
         messages.len()
     );
-    let copy = blocked.node("复制链接");
+    let copy = blocked.keyed("inspect-source-copy").expect("复制链接");
     assert!(!disabled(&blocked, copy), "复制不受协议限制");
     let (x, y) = blocked.center(copy);
     let messages = blocked.click_messages(x, y);
@@ -259,6 +257,14 @@ fn source_link_buttons_show_titles_and_open_or_copy() {
         "打不开的链接仍可复制，实际 {} 条消息",
         messages.len()
     );
+}
+
+/// 展开「更多信息」。
+fn open_more(harness: &mut ShellHarness) {
+    let id = harness.keyed("inspect-more-toggle").expect("更多信息");
+    let (x, y) = harness.center(id);
+    harness.click_messages(x, y);
+    harness.flush();
 }
 
 fn source_link_model(url: &str) -> crate::shell::ShellViewModel {

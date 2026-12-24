@@ -7,6 +7,8 @@
 //!   cargo test -p momobako-nana --test scene_shots -- --nocapture
 //! ```
 //!
+//! 再给 `NANA_HOVER=x,y` 时，截图前把指针停在那里。
+//!
 //! 输出到 `src-nana/target/nana-scene-shots/<场景>-<主题>-<宽>x<高>.png`，旁边的
 //! `.nodes.txt` 列出每个语义节点的角色、名称和布局盒，方便量尺寸。没给场景名时不出图。
 
@@ -107,6 +109,14 @@ fn shoot(
         eprintln!("{stem}：尺寸回报四轮后还没停，视图可能在反复重建");
     }
     settle_dialogs(&mut session);
+    if let Ok(point) = std::env::var("NANA_HOVER") {
+        let (x, y) = point.split_once(',').expect("NANA_HOVER 写成 x,y");
+        let (x, y) = (x.trim().parse(), y.trim().parse());
+        session
+            .hover_xy(x.expect("横坐标"), y.expect("纵坐标"))
+            .expect("悬停");
+        session.flush().expect("悬停后的布局");
+    }
     write_png(&mut session, &dir.join(format!("{stem}.png")));
     let nodes = session
         .accessibility_dump()

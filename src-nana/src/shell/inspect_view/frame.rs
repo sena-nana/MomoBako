@@ -38,7 +38,8 @@ pub(in crate::shell) use head::preview_name;
 #[cfg(test)]
 pub(crate) use head::preview_open_target;
 use head::{HeadView, head_view, header};
-use swatches::{displayed_palette, swatch_section};
+use swatches::displayed_palette;
+pub(in crate::shell) use swatches::swatch_strip;
 
 /// 窗口不宽于 900px 时，正文和页头改成单列。
 pub(in crate::shell) const STACK_BREAKPOINT: f32 = 900.0;
@@ -281,8 +282,10 @@ fn stats(signals: PreviewSignals, metadata: MetadataSignals, key: &MainKey) -> A
         // 别的类型常要先补全信息；图片先看尺寸和颜色，补全放到最后。
         (!image).then(fill_in),
         inspect_library::fact_column(signals.facts),
-        swatch_section(signals.palette),
-        inspect_metadata_view::metadata_panel(metadata),
+        inspect_metadata_view::metadata_link(metadata),
+        swatch_strip(move || signals.palette.get()),
+        inspect_metadata_view::metadata_words(metadata),
+        inspect_metadata_view::metadata_more(metadata),
         image.then(fill_in_last),
     ));
     let card = ScrollView::new(ScrollAxes::Vertical).with_layout(move |layout| {

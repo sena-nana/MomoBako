@@ -76,6 +76,7 @@ pub(crate) mod continue_list;
 mod focus_return;
 mod menu_focus;
 pub(crate) mod repo_operation;
+mod scroll_anchor;
 pub(crate) mod tree_sync;
 mod view_requests;
 mod workspace;

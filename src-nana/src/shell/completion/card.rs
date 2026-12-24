@@ -80,6 +80,15 @@ pub(super) struct CandidateCard {
 }
 
 impl CandidateCard {
+    /// 只补一两个空字段，一句话说得完。
+    pub fn brief(&self) -> bool {
+        (1..=2).contains(&self.fills.len())
+            && self.swaps.is_empty()
+            && self.skipped.is_empty()
+            && self.cover_url.is_none()
+            && self.fills.iter().all(|row| row.value.chars().count() <= 24)
+    }
+
     /// 能写的字段文件上都已经是这些值。
     pub fn applied(&self) -> bool {
         self.fills.is_empty() && self.swaps.is_empty()

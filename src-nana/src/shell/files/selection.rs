@@ -258,14 +258,6 @@ impl FilesState {
         self.list_width = Some(width);
     }
 
-    /// 标签组是否展开：用户在这个文件上点过就照点的来，否则有标签才展开。
-    pub(in crate::shell) fn tags_expanded(&self, path: &str, has_tags: bool) -> bool {
-        match &self.tags_open {
-            Some((open_path, open)) if open_path == path => *open,
-            _ => has_tags,
-        }
-    }
-
     /// 播放条或播放集显式打开预览，并选中这一条。
     ///
     /// 预览页立刻换上，不等这次素材详情回来。单击选中的同一条也要打开：清掉「只在右侧详情里看」

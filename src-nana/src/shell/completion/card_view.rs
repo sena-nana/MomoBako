@@ -1,4 +1,4 @@
-//! 候选卡片的界面：标题和来源，「补上空着的」，「已经有值，勾选后替换」，写进整组的选择，下面是按钮。
+//! 候选的界面。只补空字段、一两项就说完的写成一句话，右边「记下来」；其余的是卡片：标题和来源，「补上空着的」，「已经有值，勾选后替换」，写进整组的选择，下面是按钮。
 //!
 //! 卡片按不随勾选变的内容建一次；勾选只改信号，旧值的删除线、新值的粗细、按钮上的数目跟着变，焦点不丢。
 
@@ -55,6 +55,9 @@ pub(super) fn candidate_card(
     cover_locked: impl Fn() -> bool + Copy + Send + 'static,
 ) -> AnyView {
     let index = card.index;
+    if card.brief() {
+        return sentence(card, view, locked);
+    }
     let key = |part: &str| format!("completion-candidate-{index}-{part}");
     let mut rows = vec![
         widget(full(SpacingStep::Xxs))
@@ -107,6 +110,50 @@ pub(super) fn candidate_card(
         .surface(SemanticColorRole::Subtle)
         .radius(RadiusTier::Lg);
     widget(tiers::pad_xy(frame, SpacingStep::Xl, SpacingStep::Xl))
+        .children(rows)
+        .key(format!("completion-candidate-{index}"))
+        .into_any()
+}
+
+/// 「文件标签 里还写着作者「林屿」」，右边是「记下来」。会动到同组的，下面照样问写不写进整组。
+fn sentence(
+    card: CandidateCard,
+    view: Signal<CompletionView>,
+    locked: impl Fn() -> bool + Copy + Send + 'static,
+) -> AnyView {
+    let index = card.index;
+    let fields = card
+        .fills
+        .iter()
+        .map(|row| format!("{}「{}」", row.label, row.value))
+        .collect::<Vec<_>>()
+        .join("、");
+    let ready = move || !locked() && pick(view, index, |pick| !pick.waiting && pick.count > 0);
+    let mut rows = vec![
+        widget(line().align(AlignSpec::Start))
+            .children((
+                widget(filling()).children((widget(style::wrapping(small(
+                    &format!("{} 里还写着{fields}", card.source),
+                    SemanticColorRole::Muted,
+                    TextWeight::Regular,
+                )))
+                .key(format!("completion-candidate-{index}-sentence")),)),
+                style::text_action(
+                    format!("completion-apply-{index}"),
+                    || "记下来".into(),
+                    SemanticColorRole::Accent,
+                    move || Some(ready()),
+                    move || Some(send(CompletionMessage::Apply(index))),
+                ),
+            ))
+            .into_any(),
+    ];
+    rows.extend(
+        card.fills
+            .iter()
+            .map(|row| group_box(index, &row.key, view, locked)),
+    );
+    widget(full(SpacingStep::Md))
         .children(rows)
         .key(format!("completion-candidate-{index}"))
         .into_any()

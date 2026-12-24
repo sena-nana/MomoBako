@@ -1,7 +1,7 @@
 //! 全壳共用的 Nana 标题栏。
 //!
-//! 结构：左侧折叠侧栏按钮和文件页的位置，中间是全局搜索、筛选开关和命令面板按钮，右边是文件页的工具条
-//! （后两者见 `files_view/header.rs`，不在文件列表时藏着）。搜索框 `--bg-subtle` 底、无描边、占位文字居中，悬停或聚焦换 `--bg-hover`；
+//! 结构：左侧折叠侧栏按钮，侧栏收起时后面跟着正在播放的一条；中间是全局搜索、筛选开关和命令面板按钮；
+//! 右边是文件页的「添加」（不在文件列表时藏着）。搜索框 `--bg-subtle` 底、无描边、占位文字居中，悬停或聚焦换 `--bg-hover`；
 //! 筛选开关 28×28，筛选栏打开或有筛选条件时 `--accent-soft` 底、强调色，并在右上角显示条件数。
 //! 窗口按钮用 `AppTitleBar` 自带的自定义控件：指针点击由 Nana 宿主执行（关闭经 `close_requested`
 //! 走关闭确认），键盘和读屏的激活由这里接到同一套窗口动作。
@@ -27,8 +27,9 @@ use nana_ui::runtime::{
 };
 
 use super::commands::CommandMessage;
-use super::files_view::{self, HeaderSignals};
+use super::files_view::{self, AddSignals};
 use super::hot::{FilterLook, TitleSignals};
+use super::player_view::mini::{Place, mini_player};
 use super::sidebar_view::parts;
 use super::workspace::WorkspacePanel;
 use super::{InspectMessage, ShellMessage};
@@ -36,11 +37,7 @@ use super::{InspectMessage, ShellMessage};
 /// 搜索框宽度。
 const SEARCH_WIDTH: f32 = 280.0;
 /// 中间一组的宽度：搜索框、筛选和命令面板两个按钮，各隔 4px。
-pub(super) const CENTER_WIDTH: f32 = 348.0;
-/// 右边三个窗口按钮占的宽度。
-pub(super) const CONTROLS_WIDTH: f32 = 138.0;
-/// 左边侧栏开关占的宽度，后面的位置据此和主区左边对齐。
-pub(super) const TOGGLE_ROOM: f32 = 24.0;
+const CENTER_WIDTH: f32 = 348.0;
 /// 侧栏开关和筛选开关的边长：和搜索框一样高的小号控件档（默认 28 见方）。
 const CONTROL_EDGE: Square = Square::Tier(SquareSize::Control(ControlSize::Small));
 
@@ -52,7 +49,8 @@ pub(super) fn title_bar(
     signals: TitleSignals,
     query: Signal<String>,
     initial_query: &str,
-    files: HeaderSignals,
+    position: Signal<f64>,
+    add: AddSignals,
 ) -> impl IntoView + use<> {
     widget(
         AppTitleBar::new("MomoBako")
@@ -73,10 +71,12 @@ pub(super) fn title_bar(
                 .on_cx(|_, _: &Activate, cx| {
                     cx.dispatch_program_all(ShellMessage::ToggleSidebar);
                 }),
-            files_view::location(files),
+            mini_player(signals.mini, position, Place::TitleBar, move || {
+                signals.collapsed.get()
+            }),
         )),
     )
-    .trailing(files_view::tools(files))
+    .trailing(files_view::add_menu(add))
     .center(
         widget(
             Stack::row(0.0)

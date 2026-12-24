@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use nana_ui::runtime::{Entity, ScrollOffset, ScrollView, StableNodeId};
 use nana_ui::{FileDragInput, FileDragKind, HeadlessInput, InputModifiers, InputPayload};
+use nana_ui_core::SpacingStep;
 
 use crate::backend::services::repository::{
     FileBrowserEntry, SystemLogLocation, SystemLogRecord, SystemLogSource,
@@ -18,6 +19,7 @@ use crate::shell::host_events::HostMessage;
 use crate::shell::player::PlayerMessage;
 use crate::shell::view_harness::ShellHarness;
 use crate::shell::{InspectMessage, ShellMessage, ShellViewModel, ThumbnailFrame, WorkspacePanel};
+use crate::theme_map::tiers;
 
 fn scene(name: &str) -> ShellViewModel {
     crate::shell::acceptance_gap_models()
@@ -247,6 +249,11 @@ fn uncategorized_cards_show_the_decoded_thumbnail() {
 #[test]
 fn five_thousand_rows_keep_their_nodes_and_scroll_through_updates() {
     let mut harness = ShellHarness::mount(bulk_model(DisplayMode::Grid, 5000));
+    settle(&mut harness);
+    // 先选着一项：详情已经在右边，后面换选中的不会改列数。
+    harness.apply(ShellMessage::Files(FilesMessage::ActivateRow(
+        "file-00000.png".into(),
+    )));
     settle(&mut harness);
     let scroll = list_scroll(&harness);
     harness
@@ -597,6 +604,15 @@ fn incremental_files_route_matches_a_fresh_mount_step_by_step() {
             }
         }
         settle(&mut harness);
+        // 滚动位置是界面状态，新挂的文档在顶上。
+        if !crate::shell::files_view::previewing(&harness.model) {
+            let scroll = list_scroll(&harness);
+            let context = harness.window.document.context_mut();
+            context
+                .scroll_to(scroll, ScrollOffset { x: 0.0, y: 0.0 })
+                .expect("滚回顶上");
+            settle(&mut harness);
+        }
         eprintln!("Nana 逐步对照第 {index} 步");
         harness.assert_same_as_fresh_mount();
     }
@@ -834,73 +850,8 @@ fn bounds(harness: &ShellHarness, key: &str) -> (f32, f32, f32, f32) {
     (bounds.x, bounds.y, bounds.width, bounds.height)
 }
 
-/// 1200×800 的文件页（侧栏和右侧详情都在）：播放条卡片宽 556（两列间距是 `PageTight`），窗口宽于 1120，不拆三行：媒体行在上，
-/// 传输按钮和音量在下面同一行，都留在卡片里；文件列表仍露得出第二行卡片。1180 同样不拆三行。
-/// 三行只在窗口不宽于 1120 时出现。
-#[test]
-fn the_player_bar_stays_on_one_row_in_the_standard_files_page() {
-    let playing = || {
-        let mut model = scene("files-multi-select");
-        model.player.current_id = Some("gone".into());
-        model
-    };
-    let mut harness = ShellHarness::mount(playing());
-    settle(&mut harness);
-    let card = bounds(&harness, "player-card");
-    assert!((card.2 - 556.0).abs() < 1.0, "卡片宽 {}", card.2);
-    let list = bounds(&harness, "file-browser-card");
-    assert!(
-        list.1 + list.3 >= LIST_BOTTOM,
-        "文件列表到 {LIST_BOTTOM} 以下：{list:?}"
-    );
-    for width in [1200.0, 1180.0] {
-        let mut harness = ShellHarness::mount_at(playing(), width, 800.0);
-        settle(&mut harness);
-        assert!(harness.model.viewport_width > 1120.0);
-        let card = bounds(&harness, "file-player-slot");
-        let media = bounds(&harness, "player-media");
-        let play = bounds(&harness, "player-play");
-        let volume = volume_trigger(&harness);
-        let centre = |(_, y, _, h): (f32, f32, f32, f32)| y + h / 2.0;
-        assert!(
-            play.1 >= media.1 + media.3 - 1.0 && (centre(play) - centre(volume)).abs() < 8.0,
-            "{width}：媒体行下面一行传输：媒体 {media:?} 播放 {play:?} 音量 {volume:?}"
-        );
-        assert!(
-            volume.0 + volume.2 <= card.0 + card.2 + 0.5,
-            "{width}：音量留在卡片里：音量 {volume:?} 卡片 {card:?}"
-        );
-    }
-}
-
-/// 播放条卡片改成媒体行加传输条以后，1200×800 文件列表的下沿（约 601，比一行高的播放卡片矮约 36）。
-const LIST_BOTTOM: f32 = 595.0;
-
-/// 传输条的音量弹层触发器。
-fn volume_trigger(harness: &ShellHarness) -> (f32, f32, f32, f32) {
-    let bar = harness
-        .keyed("player-transport-bar")
-        .expect("没有 player-transport-bar");
-    let id = harness
-        .document()
-        .context()
-        .read(
-            Entity::<nana_ui::runtime::MediaTransportBar>::from_stable_id(bar),
-            |bar| bar.slots().volume_menu,
-        )
-        .expect("读得到传输条")
-        .expect("音量弹层");
-    let bounds = harness
-        .document()
-        .context()
-        .world()
-        .layout_box(id)
-        .expect("音量弹层的布局盒");
-    (bounds.x, bounds.y, bounds.width, bounds.height)
-}
-
 /// 文件列的状态框（「正在处理文件」）和侧栏的忙碌行（「正在同步仓库状态」）撑满所在的列：
-/// 两处都是纵向容器的子项，被拉满宽度。状态框左右各留 20，忙碌行占满侧栏内容宽。
+/// 两处都是纵向容器的子项，被拉满宽度。状态框左右和网格对齐，忙碌行占满侧栏内容宽。
 #[test]
 fn state_rows_fill_their_column() {
     let mut harness = ShellHarness::mount(scene("file-operation-progress"));
@@ -908,12 +859,13 @@ fn state_rows_fill_their_column() {
     let browser = bounds(&harness, "file-browser-card");
     let state = bounds(&harness, "file-state");
     assert!(
-        (state.0 - (browser.0 + 21.0)).abs() <= 1.0,
-        "状态框左边留 20：{state:?} / {browser:?}"
+        (state.0 - browser.0 - tiers::space_px(SpacingStep::Md)).abs() <= 1.0,
+        "状态框左边和网格对齐：{state:?} / {browser:?}"
     );
     assert!(
-        (state.0 + state.2 - (browser.0 + browser.2 - 21.0)).abs() <= 1.0,
-        "状态框右边也留 20：{state:?} / {browser:?}"
+        (state.0 + state.2 - (browser.0 + browser.2 - tiers::space_px(SpacingStep::Md))).abs()
+            <= 1.0,
+        "状态框右边也对齐：{state:?} / {browser:?}"
     );
 
     let mut harness = ShellHarness::mount(scene("repo-refresh-sync"));
@@ -979,3 +931,5 @@ fn the_create_file_dialog_submits_once_and_keeps_the_name() {
     );
     assert_eq!(harness.model.files.create_name, "next.txt");
 }
+
+mod blend;

@@ -87,16 +87,31 @@ fn extend_virtual_rows(
 
 /// 列表里全部条目的位置，包括还没建出来的行。
 pub(crate) fn listed_slots(model: &ShellViewModel) -> Vec<super::super::files_view::RowSlot> {
-    if let Some(slots) = super::super::files_view::timeline_slots(model) {
-        return slots;
+    super::super::files_view::timeline_slots(model).unwrap_or_else(|| packed_slots(model, None))
+}
+
+/// 列表内容宽是 `width` 时全部条目的位置。时间线不按这个宽度排，返回空。
+pub(crate) fn listed_slots_at(
+    model: &ShellViewModel,
+    width: f32,
+) -> Vec<super::super::files_view::RowSlot> {
+    if super::super::files_view::timeline_slots(model).is_some() {
+        return Vec::new();
     }
+    packed_slots(model, Some(width))
+}
+
+fn packed_slots(
+    model: &ShellViewModel,
+    width: Option<f32>,
+) -> Vec<super::super::files_view::RowSlot> {
     let ctx = super::super::files::FileContext::from_model(model);
     let rows = super::super::files::fold(model.files.listed_rows(&ctx), model.files.folds_groups());
-    super::super::files_view::row_slots(
-        &rows,
-        &super::super::files_view::Packing::of(model, &ctx),
-        !ctx.is_virtual(),
-    )
+    let mut packing = super::super::files_view::Packing::of(model, &ctx);
+    if let Some(width) = width {
+        packing.set_width(width);
+    }
+    super::super::files_view::row_slots(&rows, &packing, !ctx.is_virtual())
 }
 
 /// 列表滚动区，和把 `path` 那一行滚到视口顶上要的偏移。没有挂着的卡片可对齐时为 `None`。

@@ -1,13 +1,13 @@
-//! 元数据编辑区里可以折叠的几块：标签组和修改历史。
+//! 元数据编辑区里的标签、「更多信息」和修改历史。
 //!
 //! 标签片和可加的标签都是 NanaUI 的 `Chip`。
 //!
-//! 都常驻：展开和菜单按 `.visible` 显隐；标签片、标签分组和已有标签是带键的 `each`，
+//! 都常驻：折叠和菜单按 `.visible` 显隐；标签片、标签分组和已有标签是带键的 `each`，
 //! 只有变了的那一片重建；输入框受控，处理器只发消息，要用到当前值时现读信号。
 
 use std::sync::Arc;
 
-use nana_ui::icons_tabler::{CHEVRON_DOWN, CHEVRON_RIGHT, PLUS};
+use nana_ui::icons_tabler::{CHEVRON_DOWN, CHEVRON_RIGHT};
 use nana_ui::runtime::view::fields;
 use nana_ui::runtime::view::{
     AnyView, FieldWrite, IntoView, Signal, computed, css, each, untrack, widget,
@@ -35,42 +35,41 @@ enum TagChip {
     Add,
 }
 
-/// 标签组：一整条可点的标题行（「标签组」在左，数量和箭头在右），展开后是标签和添加入口。
-pub(super) fn tags_row(signals: MetadataSignals) -> AnyView {
-    let tags = signals.tags;
-    let meta = move || {
-        tags.with(|view| {
-            if view.tags.is_empty() {
-                "暂无标签".to_string()
-            } else {
-                format!("{} 个标签", view.tags.len())
-            }
-        })
-    };
-    let expanded = move || tags.with(|view| view.expanded);
-    let collapse = fold_header(
-        "标签组",
-        "inspect-tag-group",
-        meta,
-        expanded,
-        move || {
-            let (path, expanded) = tags.with_untracked(|view| (view.path.clone(), view.expanded));
-            ShellMessage::Files(FilesMessage::ToggleTags { path, expanded })
-        },
-    );
-    widget(style::meta_row(false))
-        .key("inspect-tags-row")
-        .children((collapse, tag_panel(signals)))
+/// 收起来的「更多信息」：时间、位置、来源，最后是修改历史。
+pub(super) fn more_section(signals: MetadataSignals) -> AnyView {
+    let open = signals.more_open;
+    let expanded = move || open.get();
+    widget(super::block(SpacingStep::Md))
+        .children((
+            fold_header(
+                "更多信息",
+                "inspect-more-toggle",
+                String::new,
+                expanded,
+                move || {
+                    open.update(|open| *open = !*open);
+                    None
+                },
+            ),
+            widget(super::block(SpacingStep::Md))
+                .visible(expanded)
+                .children((
+                    super::recorded::recorded_rows_view(signals.recorded),
+                    history_section(signals),
+                ))
+                .key("inspect-more-panel"),
+        ))
         .into_any()
 }
 
-/// 可折叠一组的标题行：组名在左，说明和箭头在右，整行可点。标签组和修改历史共用。
+/// 可折叠一组的标题行：组名在左，说明和箭头在右，整行可点。更多信息和修改历史共用。
+/// `toggle` 自己记开合时返回 `None`。
 fn fold_header(
     label: &'static str,
     key: &'static str,
     meta: impl Fn() -> String + Send + Copy + 'static,
     expanded: impl Fn() -> bool + Send + Copy + 'static,
-    toggle: impl Fn() -> ShellMessage + Send + Sync + 'static,
+    toggle: impl Fn() -> Option<ShellMessage> + Send + Sync + 'static,
 ) -> AnyView {
     let chevron = move || {
         if expanded() {
@@ -102,10 +101,10 @@ fn fold_header(
             widget(header).children((
                 widget(style::text(
                     label,
-                    14.0,
+                    13.0,
                     TextWeight::Medium,
-                    SemanticColorRole::Text,
-                    21.7,
+                    SemanticColorRole::Muted,
+                    13.0 * style::LINE_BODY,
                 ))
                 .key(format!("{key}-label")),
                 widget(style::row(SpacingStep::Sm).align(AlignSpec::Center)).children((
@@ -129,13 +128,17 @@ fn fold_header(
             )),
         )
         .key(key)
-        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(toggle()))
+        .on_cx(move |_, _: &Activate, cx| {
+            if let Some(message) = toggle() {
+                cx.dispatch_program_all(message);
+            }
+        })
         .into_any()
 }
 
 /// 修改历史：默认收起，展开后按时间倒序列出最近的修订，每一行能恢复到那次之后的样子。
 /// 没有修订时整块不占位。
-pub(super) fn history_section(signals: MetadataSignals) -> AnyView {
+fn history_section(signals: MetadataSignals) -> AnyView {
     let history = signals.history;
     let meta = move || history.with(|view| format!("{} 次", view.rows.len()));
     let expanded = move || history.with(|view| view.open);
@@ -155,7 +158,7 @@ pub(super) fn history_section(signals: MetadataSignals) -> AnyView {
     .css(css! { gap: theme(space-md); })
     .visible(expanded)
     .key("inspect-revisions");
-    widget(style::meta_row(false))
+    widget(super::block(SpacingStep::Sm))
         .visible(move || history.with(|view| !view.rows.is_empty()))
         .children((
             fold_header(
@@ -163,7 +166,7 @@ pub(super) fn history_section(signals: MetadataSignals) -> AnyView {
                 "inspect-revision-group",
                 meta,
                 expanded,
-                || inspect_message(InspectMessage::ToggleHistory),
+                || Some(inspect_message(InspectMessage::ToggleHistory)),
             ),
             rows,
         ))
@@ -214,8 +217,8 @@ fn revision_row(row: RevisionRow, history: Signal<HistoryView>) -> AnyView {
     .into_any()
 }
 
-/// 展开后的标签区：标签片，末尾是打开标签菜单的触发器（没有标签时写「添加标签」，有标签时是一枚「+」）。
-fn tag_panel(signals: MetadataSignals) -> AnyView {
+/// 标签片，末尾是「加标签」。
+pub(super) fn tag_panel(signals: MetadataSignals) -> AnyView {
     let tags = signals.tags;
     let locked = signals.locked();
     let chips = computed(move || {
@@ -238,9 +241,8 @@ fn tag_panel(signals: MetadataSignals) -> AnyView {
         TagChip::Add => tag_menu(signals),
     })
     .horizontal(tiers::space_px(SpacingStep::Md))
-    .css(css! { flex-wrap: wrap; gap: theme(space-md); })
+    .css(css! { flex-wrap: wrap; align-items: center; gap: theme(space-md); })
     .key("inspect-tags")
-    .visible(move || tags.with(|view| view.expanded))
     .into_any()
 }
 /// 标签片：NanaUI 的可关闭 `Chip`，关闭钮由框架装在片尾，点它发 [`ChipDismissed`]，换成 `RemoveTag`。
@@ -264,7 +266,7 @@ fn tag_chip(
         .into_any()
 }
 
-/// 标签菜单：NanaUI 的 `Popover`，触发器是标签片末尾的「+」（没有标签时写「添加标签」）。面板里是新建标签
+/// 标签菜单：NanaUI 的 `Popover`，触发器是标签片末尾的「加标签」。面板里是新建标签
 /// 输入和「添加“…”」，下面是标签分组和已有标签；点外面、Escape 和再点触发器收起，焦点回到触发器，都由
 /// 框架负责。框架开合时发 [`PopoverToggled`]，换成 `TagMenuToggled` 写回 ViewModel；ViewModel 不让开
 /// （没有素材、虚拟素材、保存中）时 `open` 写回假，面板随即收起。
@@ -362,34 +364,21 @@ fn tag_menu(signals: MetadataSignals) -> AnyView {
     let body = widget(style::column(SpacingStep::Lg).width(LengthSpec::Fill))
         .children((draft_group, create, grouped, existing))
         .key("inspect-tag-menu-panel");
-    let empty = move || tags.with(|view| view.tags.is_empty());
-    let trigger = widget(style::row(SpacingStep::Sm).align(AlignSpec::Center))
-        .children((
-            widget(
-                IconGlyph::new(PLUS)
-                    .size(TAG_ICON)
-                    .role(SemanticColorRole::Muted),
-            )
-            .key("inspect-tag-menu-icon"),
-            widget(
-                style::text(
-                    "添加标签",
-                    14.0,
-                    TextWeight::Medium,
-                    SemanticColorRole::Text,
-                    21.7,
-                )
-                .nowrap(true),
-            )
-            .visible(empty)
-            .key("inspect-tag-menu-text"),
-        ))
+    let word = style::text(
+        "加标签",
+        13.0,
+        TextWeight::Regular,
+        SemanticColorRole::Muted,
+        13.0 * style::LINE_BODY,
+    );
+    let trigger = widget(style::row(SpacingStep::Xs).align(AlignSpec::Center))
+        .children((widget(word.nowrap(true)),))
         .key("inspect-tag-menu-trigger");
     let popover = Popover::new()
-        .trigger("添加标签")
+        .trigger("加标签")
         .bare_trigger(true)
         .alignment(PopoverAlignment::Start)
-        .width(320.0)
+        .width(300.0)
         .trigger_style(tag_trigger_style());
     widget(popover)
         .prop::<bool, TagMenuOpen>(move || tags.with(|view| view.menu_open))
@@ -404,25 +393,17 @@ fn tag_menu(signals: MetadataSignals) -> AnyView {
         .into_any()
 }
 
-/// 标签菜单触发器上的加号 18px。主题没有图标尺寸档，照写像素。
-const TAG_ICON: f32 = 18.0;
-/// 触发器的高度和最小宽度 30：控件档里没有这个高度，照写像素。
-const TAG_TRIGGER: f32 = 30.0;
-
-/// 触发器：30 高的药丸，左右 `Sm`，弱化色，悬停 `--bg-active` 底。
+/// 触发器：和标签片一样高的一个词，悬停 `--bg-active` 底。
 fn tag_trigger_style() -> NodeStyle {
     let look = ButtonLook {
-        height: Height::Px(TAG_TRIGGER),
+        height: Height::Control(ControlSize::Small),
         padding_x: Inset::Step(SpacingStep::Sm),
         foreground: SemanticColorRole::Muted,
         hover: Some(SemanticColorRole::Active),
-        icon_size: TAG_ICON,
         radius: RadiusTier::Full,
         ..ButtonLook::TOOLBAR
     };
-    let mut style = style::styled_button("", Some(PLUS), look).style;
-    Arc::make_mut(&mut style.layout).min_width = Some(LengthSpec::Px(TAG_TRIGGER));
-    style
+    style::styled_button("", None, look).style
 }
 
 /// 标签菜单开没开着。

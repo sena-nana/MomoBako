@@ -10,6 +10,7 @@ use crate::shell::admin::TaskPopoverView;
 use crate::shell::sidebar_view::RepositoryPopoverView;
 use nana_ui::runtime::view::{NodeRef, Signal, Store, node_ref, signal, store};
 
+use super::super::player_view::mini::MiniView;
 use super::super::row_sync::sync_rows;
 use super::super::sidebar::{SidebarFolder, SidebarSmartFolder};
 use super::super::status::StatusLine;
@@ -30,6 +31,8 @@ pub(crate) struct SidebarView {
     pub smart: SmartGroup,
     pub smart_rows: Vec<SmartRow>,
     pub footer: FooterView,
+    /// 最下面正在播放的一条。
+    pub mini: MiniView,
     /// 「任务」弹层：开没开着和各行。
     pub tasks: TaskPopoverView,
     /// 仓库弹层：开没开着、提交中和面板宽。
@@ -290,6 +293,7 @@ impl SidebarView {
                 tasks_open: model.admin.popover_open,
                 tasks: model.task_rows().len(),
             },
+            mini: MiniView::project(model),
             tasks: TaskPopoverView::project(model),
             repository: RepositoryPopoverView::project(model),
         }
@@ -442,6 +446,7 @@ pub(crate) struct SidebarSignals {
     pub smart: Signal<SmartGroup>,
     pub smart_rows: Store<Vec<SmartRow>>,
     pub footer: Signal<FooterView>,
+    pub mini: Signal<MiniView>,
     pub tasks: Signal<TaskPopoverView>,
     pub repository: Signal<RepositoryPopoverView>,
     /// 仓库弹层面板里的那一格：浮层块把仓库弹层当前这一页挂进去（`view_part_overlay.rs`）。
@@ -463,6 +468,7 @@ impl SidebarSignals {
             smart: signal(view.smart),
             smart_rows: store(view.smart_rows),
             footer: signal(view.footer),
+            mini: signal(view.mini),
             tasks: signal(view.tasks),
             repository: signal(view.repository),
             popover_slot: node_ref(),
@@ -491,6 +497,7 @@ impl SidebarSignals {
         self.smart.try_set_if_changed(view.smart);
         sync_rows(self.smart_rows, smart_key, view.smart_rows);
         self.footer.try_set_if_changed(view.footer);
+        self.mini.try_set_if_changed(view.mini);
         self.tasks.try_set_if_changed(view.tasks);
         // 仓库弹层每次同步都重申（`set` 总会通知）：框架自己开合了而 ViewModel 没跟（提交中点了仓库头），
         // `open` 照 ViewModel 写回去；和弹层现在一样时绑定的 `differs` 拦下，不重投影。

@@ -35,7 +35,7 @@ use nana_ui::runtime::{
 };
 
 use super::ShellViewModel;
-use super::files_view::HeaderSignals;
+use super::files_view::AddSignals;
 use super::focus_return::{Before, FocusReturn, Regions};
 use super::hot::{HotFrame, HotSignals, ModelField, TitleBarView, TitleSignals};
 use super::view_part::{BodyMode, PartCx, PartId, ShellPart, Swap, body_mode};
@@ -69,8 +69,8 @@ pub(crate) struct ShellView {
     hot: HotSignals,
     title: TitleSignals,
     query: ModelField,
-    /// 标题栏里文件页的位置和工具条。
-    files: HeaderSignals,
+    /// 标题栏里文件页的「添加」。
+    add: AddSignals,
     mode: BodyMode,
     /// 最近写进工作区资源区的侧栏宽度。
     sidebar_width: f32,
@@ -93,6 +93,8 @@ pub(crate) struct ShellView {
     lyric_follow: Option<super::inspect_view::LyricFollow>,
     /// 搜索框聚焦和键盘选中行露出来的请求照办到哪了。
     requests: super::view_requests::ViewRequests,
+    /// 列表重新分列时留住正在看的卡片。
+    anchor: super::scroll_anchor::ScrollAnchor,
     stats: ViewStats,
 }
 
@@ -126,7 +128,7 @@ impl ShellView {
                 let hot = HotSignals::new(hot_frame);
                 let title = TitleSignals::new(&title_view);
                 let query = ModelField::new(&title_view.query);
-                let files = HeaderSignals::new(model);
+                let add = AddSignals::new(model);
                 let sidebar = SidebarPart::signals(model);
                 // 仓库弹层的页由浮层块挂进侧栏仓库头的弹层里，两边共用那一格。
                 let overlay = OverlaySignals {
@@ -148,15 +150,16 @@ impl ShellView {
                             title,
                             query.signal(),
                             &title_view.query,
-                            files,
+                            hot.position,
+                            add,
                         ))
                         .overlay(super::view_part_overlay::layer(parts.2.layer))
                         .entity_ref(shell),
                 );
-                made = Some((hot, title, query, files, parts));
+                made = Some((hot, title, query, add, parts));
                 with_refs(view, (shell, workspace, marker))
             })?;
-        let (hot, title, query, files, (sidebar, primary, overlay)) =
+        let (hot, title, query, add, (sidebar, primary, overlay)) =
             made.expect("骨架挂载闭包已经运行");
         super::title_bar::bind_window_controls(document)?;
         let mode = body_mode(model);
@@ -168,7 +171,7 @@ impl ShellView {
             hot,
             title,
             query,
-            files,
+            add,
             mode,
             sidebar_width,
             collapsed,
@@ -182,6 +185,7 @@ impl ShellView {
             thumbnails_scanned: None,
             lyric_follow: None,
             requests: super::view_requests::ViewRequests::default(),
+            anchor: super::scroll_anchor::ScrollAnchor::default(),
             stats: ViewStats::default(),
         };
         let mut swap = Swap::default();
@@ -417,7 +421,8 @@ impl ShellView {
             self.lyric_follow = None;
             false
         };
-        let requested = self.requests.settle(document, model);
+        let anchored = self.anchor.settle(document, model);
+        let requested = self.requests.settle(document, model) || anchored;
         document.context().world().focused(document_id) != before || lyric || requested
     }
 
@@ -552,7 +557,7 @@ impl ShellView {
         self.hot.write(HotFrame::project(model));
         self.title.write(&title);
         self.query.sync(&title.query);
-        self.files.write(model);
+        self.add.write(model);
         self.sync_sidebar_width(document.context_mut(), model.workspace.sidebar_width)
     }
 

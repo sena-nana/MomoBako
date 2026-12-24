@@ -65,16 +65,7 @@ fn covers_directory_shows_the_empty_folder() {
     assert!(covers.active, "当前目录是 covers");
 
     let harness = ShellHarness::mount(model);
-    for label in [
-        "根目录",
-        "assets",
-        "covers",
-        "assets/covers",
-        "直属文件",
-        "直属子文件夹",
-        "当前视图总条目",
-        "0",
-    ] {
+    for label in ["covers", "assets", "0 项，按"] {
         assert!(harness.find(label).is_some(), "目录页缺少「{label}」");
     }
     for label in ["cover.png", "page.pdf", "选择一个文件或文件夹"] {

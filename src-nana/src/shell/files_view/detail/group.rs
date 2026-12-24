@@ -10,6 +10,7 @@ use super::super::batch::{BatchSignals, batch_panel};
 use super::super::cards::{GroupFace, preview_box, view_key};
 use super::super::lookup::{LookupSignals, lookup_panel};
 use super::super::{file_message, style};
+use super::actions::{ActionSignals, action_list};
 use super::{PreviewLook, SummaryView, card, section};
 
 /// 成员列表的一行。
@@ -50,7 +51,6 @@ pub(super) fn project(card: &Folded<'_>) -> Option<(SummaryView, PreviewLook, Ve
     let summary = SummaryView {
         title: face.title,
         subline: face.subtitle,
-        ..SummaryView::default()
     };
     Some((summary, GroupFace::cover(card), members))
 }
@@ -62,6 +62,7 @@ pub(super) fn group_card(
     members: Signal<Vec<Member>>,
     batch: BatchSignals,
     lookup: LookupSignals,
+    actions: ActionSignals,
     key: &str,
 ) -> AnyView {
     let cover = widget(
@@ -72,9 +73,9 @@ pub(super) fn group_card(
     .children((preview_box(
         move || preview.get(),
         None,
-        160.0,
+        190.0,
         34.0,
-        RadiusTier::Xl,
+        RadiusTier::Lg,
         key,
     ),))
     .key("file-detail-preview")
@@ -82,7 +83,6 @@ pub(super) fn group_card(
     let head = section(
         move || summary.with(|view| view.title.clone()),
         move || summary.with(|view| view.subline.clone()),
-        None,
         "file-detail-group",
     );
     let list = widget(
@@ -94,7 +94,14 @@ pub(super) fn group_card(
     .key("file-detail-members")
     .into_any();
     card(
-        vec![cover, head, list, lookup_panel(lookup), batch_panel(batch)],
+        vec![
+            cover,
+            head,
+            list,
+            batch_panel(batch),
+            action_list(actions),
+            lookup_panel(lookup),
+        ],
         "file-detail-card",
     )
 }

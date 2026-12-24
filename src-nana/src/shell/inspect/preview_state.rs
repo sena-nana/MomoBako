@@ -38,6 +38,7 @@ impl InspectState {
             self.draft = draft;
         }
         self.settle_reopened(detail);
+        self.settle_tag_menu();
         self.palette = super::super::palette::from_metadata_entries(&detail.metadata);
         self.facts = FileFacts {
             extension: extension.clone(),

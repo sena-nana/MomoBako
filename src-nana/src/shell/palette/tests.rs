@@ -104,12 +104,8 @@ fn sampled_thumbnail_palette_shows_under_the_preview_and_not_in_metadata() {
 
     let mut harness = ShellHarness::mount(model);
     assert!(
-        harness.keyed("file-detail-palette-0-FF0000").is_some(),
-        "详情预览下应该有取样出的红"
-    );
-    assert!(
-        harness.find("调色板").is_none(),
-        "元数据「调色板」不显示取样颜色"
+        harness.keyed("inspect-color-FF0000").is_some(),
+        "详情里应该有取样出的红"
     );
 
     let cover = harness
@@ -123,15 +119,11 @@ fn sampled_thumbnail_palette_shows_under_the_preview_and_not_in_metadata() {
     harness.sync();
     harness.flush();
     assert!(
-        harness.keyed("file-detail-palette-0-112233").is_some(),
+        harness.keyed("inspect-color-112233").is_some(),
         "有元数据色板时画元数据的颜色"
     );
     assert!(
-        harness.keyed("file-detail-palette-0-FF0000").is_none(),
+        harness.keyed("inspect-color-FF0000").is_none(),
         "取样的红让位给元数据色板"
-    );
-    assert!(
-        harness.find("调色板").is_some(),
-        "元数据色板写进「调色板」一行"
     );
 }

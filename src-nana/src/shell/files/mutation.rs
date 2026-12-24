@@ -165,9 +165,9 @@ impl FilesState {
                 }
                 self.create_name.clear();
             }
-            FileDialog::Copy => {
+            FileDialog::Copy | FileDialog::Move => {
                 if !self.can_transfer(ctx) {
-                    eprintln!("Nana 当前选择不能复制");
+                    eprintln!("Nana 当前选择不能复制或移动");
                     return false;
                 }
                 self.copy_sources = self.selected.clone();
@@ -258,7 +258,7 @@ impl FilesState {
         match self.dialog {
             FileDialog::CreateFile => self.create_name = value,
             FileDialog::Rename => self.name_draft = value,
-            FileDialog::Copy => self.target_draft = value,
+            FileDialog::Copy | FileDialog::Move => self.target_draft = value,
             FileDialog::Import | FileDialog::ImportArchive | FileDialog::ImportEagle => {
                 self.import_draft = value
             }
@@ -281,6 +281,7 @@ impl FilesState {
             FileDialog::RenameBatch => self.submit_rename_batch(ctx),
             FileDialog::Organize => self.submit_organize(ctx),
             FileDialog::Copy => self.submit_copy(ctx),
+            FileDialog::Move => self.submit_move(ctx),
             FileDialog::Import => self.submit_import(ctx),
             FileDialog::ImportArchive => self.submit_archive(ctx),
             FileDialog::ImportEagle => self.submit_eagle(ctx),
@@ -336,6 +337,18 @@ impl FilesState {
             sources,
             parent,
         });
+        true
+    }
+
+    /// 把打开对话框时选中的移到写着的文件夹，和拖到侧栏文件夹是同一个请求。
+    fn submit_move(&mut self, ctx: &FileContext) -> bool {
+        if self.copy_sources.is_empty() || !self.can_transfer(ctx) {
+            eprintln!("Nana 当前选择不能移动");
+            return false;
+        }
+        let parent = parent_path(&normalize_path(&self.target_draft)).unwrap_or_default();
+        let repo_id = ctx.repo_id.clone().unwrap_or_default();
+        self.enqueue_move(repo_id, self.copy_sources.clone(), parent);
         true
     }
 

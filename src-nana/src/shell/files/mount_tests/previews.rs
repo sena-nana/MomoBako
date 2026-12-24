@@ -76,7 +76,7 @@ fn conflict_notice_sits_above_the_fields_and_adopts_the_server_version() {
     let mut model = ShellViewModel::for_page(ShellPage::Conflict);
     let mut window = laid_out(&model);
     let (_, notice_y) = labeled_center(&window, "版本冲突，未写入");
-    let comment_y = keyed_bounds(&window, "inspect-comment-field").y;
+    let comment_y = keyed_bounds(&window, "inspect-comment").y;
     assert!(
         notice_y < comment_y && notice_y < 800.0,
         "冲突说明应在注释前面、在窗口里：{notice_y} / {comment_y}"
@@ -419,8 +419,8 @@ fn opening_a_library_shortcut_keeps_the_list_and_the_selection() {
         "子目录里的文件不进未分类"
     );
     assert!(
-        harness.find("选择一个文件或文件夹").is_some(),
-        "不在这一类里，详情是空的"
+        harness.keyed("file-detail-entry").is_none(),
+        "不在这一类里，没有详情"
     );
     assert_eq!(
         harness.model.files.selected_paths(),

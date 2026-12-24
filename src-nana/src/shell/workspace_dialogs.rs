@@ -10,7 +10,7 @@ use crate::theme_map::tiers;
 use nana_ui_core::SpacingStep;
 use std::sync::Arc;
 
-use nana_ui::icons_tabler::{ARCHIVE, COPY, FILE_PLUS, FOLDER_OPEN, PENCIL};
+use nana_ui::icons_tabler::{ARCHIVE, COPY, FILE_PLUS, FOLDER_OPEN, FOLDER_SYMLINK, PENCIL};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, fields, signal, widget};
 use nana_ui::runtime::{LengthSpec, RadiusTier, SemanticColorRole, Stack};
 use nana_ui::{ButtonKind, DialogSize, Icon};
@@ -125,6 +125,15 @@ fn text_dialog_spec(dialog: FileDialog) -> Option<TextDialog> {
             "复制",
             target_draft,
         ),
+        FileDialog::Move => spec(
+            Title::Fixed("移到别的文件夹"),
+            MODAL_CARD,
+            FOLDER_SYMLINK,
+            "目标目录",
+            "留空表示根目录",
+            "移动",
+            target_draft,
+        ),
         FileDialog::Import => spec(
             Title::Fixed("从文件夹导入"),
             MODAL_CARD,
@@ -210,7 +219,7 @@ fn text_dialog(model: &ShellViewModel, dialog: FileDialog) -> Option<AnyView> {
         (model.files.dialog == dialog).then(|| read(&model.files).to_string())
     });
     let busy = move || view.with(|view| view.busy);
-    let lock_input = dialog != FileDialog::Copy;
+    let lock_input = !matches!(dialog, FileDialog::Copy | FileDialog::Move);
     let submit = || file_message(FilesMessage::SubmitDialog);
     let close = || file_message(FilesMessage::CloseDialog);
     let body = text_field(

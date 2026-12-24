@@ -197,7 +197,6 @@ impl FilesState {
         self.skipped_hardlinks.clear();
         self.forget_hardlink_reads();
         self.tag_draft.clear();
-        self.tags_open = None;
         self.detail_asset_id.clear();
         self.detail_metadata.clear();
         if self.operation_kind.take().is_some() {

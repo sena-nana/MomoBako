@@ -1,24 +1,12 @@
 //! 缩略图色板。
 //!
 //! 元数据里的 `thumbnailPalette` 或 `palette` 优先，最多五枚 `#RRGGBB`。都没有时，缩略图解码出像素以后
-//! 从画面里取最多五种（`sample_rgba`），画在详情预览和预览页的
-//! 色板槽上。元数据「调色板」一行仍只认元数据，不把取样结果写进去。
-//! 画法：详情预览下面是 34×12 的药丸，元数据一行是右对齐的 14×14 小方块。
+//! 从画面里取最多五种（`sample_rgba`），画在文件详情和预览页，不写进元数据。
+//! 画法见 `inspect_view/frame/swatches.rs`：连成一条的色带。
 
 use std::collections::BTreeMap;
 
-use nana_ui::runtime::view::{AnyView, IntoView, widget};
-use nana_ui::runtime::{AlignSpec, JustifySpec, RadiusTier, SemanticColorRole, Stack};
-use nana_ui_core::SpacingStep;
 use serde_json::Value;
-
-use super::files_view::style as files_style;
-use crate::theme_map::tiers::{self, Hairline};
-
-/// 色板药丸的宽高 34×12、元数据小方块的边长 14：色块尺寸不是间距，没有对应的档，照写像素。
-const PILL_WIDTH: f32 = 34.0;
-const PILL_HEIGHT: f32 = 12.0;
-const CHIP_SIDE: f32 = 14.0;
 
 use crate::backend::services::repository::MetadataEntry;
 
@@ -176,89 +164,6 @@ fn color_distance(hex: &str, rgb: (u8, u8, u8)) -> f64 {
     let dg = left.1 - f64::from(rgb.1);
     let db = left.2 - f64::from(rgb.2);
     (dr * dr + dg * dg + db * db).sqrt()
-}
-
-/// 一排 34×12 的药丸，行列间距 `Md`，带 `--border-soft` 发丝边。没有合法颜色时不占一行。
-pub(super) fn swatches(colors: &[String], prefix: &str) -> Option<AnyView> {
-    let chips: Vec<AnyView> = colors
-        .iter()
-        .enumerate()
-        .filter_map(|(index, color)| {
-            let key = format!(
-                "{prefix}-{index}-{}",
-                color.trim_start_matches('#').to_ascii_uppercase()
-            );
-            swatch(color, PILL_WIDTH, PILL_HEIGHT, None, &key)
-        })
-        .collect();
-    if chips.is_empty() {
-        return None;
-    }
-    Some(
-        widget(
-            files_style::row(SpacingStep::Md)
-                .wrap(true)
-                .align(AlignSpec::Center)
-                .with_layout(|layout| tiers::row_gap(layout, SpacingStep::Md)),
-        )
-        .children(chips)
-        .key(format!("{prefix}-row"))
-        .into_any(),
-    )
-}
-
-/// 元数据「调色板」一行的值：右对齐的 14×14 小方块，间距 `Xs`，`Xs` 圆角。
-pub(super) fn metadata_chips(colors: &[String], prefix: &str) -> Option<AnyView> {
-    let chips: Vec<AnyView> = colors
-        .iter()
-        .enumerate()
-        .filter_map(|(index, color)| {
-            swatch(
-                color,
-                CHIP_SIDE,
-                CHIP_SIDE,
-                Some(RadiusTier::Xs),
-                &format!("{prefix}-{index}"),
-            )
-        })
-        .collect();
-    if chips.is_empty() {
-        return None;
-    }
-    Some(
-        widget(
-            Stack::bar(0.0)
-                .gap_theme(SpacingStep::Xs)
-                .justify(JustifySpec::End)
-                .align(AlignSpec::Center),
-        )
-        .children(chips)
-        .key(format!("{prefix}-row"))
-        .into_any(),
-    )
-}
-
-/// 一枚色块：底色就是元数据里的颜色，描一圈 `--border-soft` 发丝边。`radius` 为空时画成药丸。
-fn swatch(
-    color: &str,
-    width: f32,
-    height: f32,
-    radius: Option<RadiusTier>,
-    key: &str,
-) -> Option<AnyView> {
-    let Some(rgba) = files_style::hex_rgba(color) else {
-        eprintln!("Nana 色板颜色无效，跳过：{color}");
-        return None;
-    };
-    let frame = Hairline::hairline(
-        files_style::fixed(Stack::row(0.0), width, height),
-        SemanticColorRole::BorderSoft,
-    )
-    .radius(radius.unwrap_or(RadiusTier::Full));
-    let frame = frame.with_layout(move |layout| {
-        layout.paint_colors.background = Some(nana_ui_core::PaintColor::srgb(rgba))
-    });
-    Some(widget(frame).key(key.to_string()).into_any())
 }
 
 fn hex_colors(value: Option<&Value>) -> Vec<String> {

@@ -41,6 +41,11 @@ pub struct BatchOutcome {
 pub enum BatchMessage {
     SetTagDraft(String),
     Apply(BatchChange),
+    /// 在卡片上给这一个文件打分，不用先选中。
+    RateRow {
+        path: String,
+        rating: i64,
+    },
     /// 给正在看的这一个文件读候选。
     ReadCurrent,
     Undo,
@@ -70,6 +75,8 @@ pub(in crate::shell) enum NotePlace {
     Completion,
     /// 「联网查信息」。
     Lookup,
+    /// 不写在详情里：在卡片上打的分，结果就在卡片上。
+    Card,
 }
 
 /// 改成了名字的文件：资源库，各文件的旧路径和新路径。
@@ -168,13 +175,22 @@ impl FilesState {
     }
 
     fn apply_batch(&mut self, ctx: &FileContext, change: BatchChange, single: Option<String>) {
+        // 只改一个素材时按它自己算，不看选中了哪些。
+        let targets = match &single {
+            Some(asset_id) => self
+                .listed_rows(ctx)
+                .into_iter()
+                .filter(|row| row.asset_id.as_ref() == Some(asset_id))
+                .collect(),
+            None => self.batch_rows(ctx),
+        };
         let change = match change {
             BatchChange::AddTag(tag) | BatchChange::RemoveTag(tag) if tag.trim().is_empty() => {
                 return;
             }
             BatchChange::AddTag(tag) => BatchChange::AddTag(tag.trim().to_string()),
             // 再点当前这一颗星是清掉评分，和单个文件的星级一样。
-            BatchChange::Rating(rating) if common_rating(&self.batch_rows(ctx)) == Some(rating) => {
+            BatchChange::Rating(rating) if common_rating(&targets) == Some(rating) => {
                 BatchChange::Rating(0)
             }
             change => change,
@@ -182,8 +198,7 @@ impl FilesState {
         let asset_ids = match (&change, &single) {
             (BatchChange::Fields(patches), _) => patches.keys().cloned().collect(),
             (_, Some(asset_id)) => vec![asset_id.clone()],
-            (_, None) => self
-                .batch_rows(ctx)
+            (_, None) => targets
                 .iter()
                 .filter_map(|row| row.asset_id.clone())
                 .collect::<Vec<_>>(),
@@ -457,6 +472,22 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
     match message {
         BatchMessage::SetTagDraft(value) => model.files.batch.tag_draft = value,
         BatchMessage::Apply(change) => model.files.apply_batch(&ctx, change, None),
+        BatchMessage::RateRow { path, rating } => {
+            let asset_id = model
+                .files
+                .listed_rows(&ctx)
+                .into_iter()
+                .find(|row| row.path == path && row.kind == "file" && !row.is_virtual)
+                .and_then(|row| row.asset_id.clone())
+                .filter(|_| !ctx.trash);
+            let Some(asset_id) = asset_id else {
+                eprintln!("Nana 这个条目不能打分：{path}");
+                return;
+            };
+            let files = &mut model.files;
+            files.apply_batch(&ctx, BatchChange::Rating(rating), Some(asset_id));
+            files.batch.place = NotePlace::Card;
+        }
         BatchMessage::ReadCurrent => match model.inspect.current_asset_id().map(str::to_string) {
             Some(asset_id) => {
                 model
@@ -501,6 +532,18 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
                     .undo
                     .as_ref()
                     .is_some_and(|undo| undo.fields));
+            // 在卡片上打的分没有地方写说明，没写成就交给状态区。
+            if model.files.batch.place == NotePlace::Card {
+                let failure = match &result {
+                    Ok(outcome) => outcome.failures.first(),
+                    Err(error) => Some(error),
+                };
+                if let Some(error) = failure {
+                    model
+                        .player
+                        .note_failure(format!("评分没有写进去：{error}"));
+                }
+            }
             model.files.finish_batch(&repo_id, undo, result);
             // 刚换的文件详情还没读回时，照列表上选中的那一行认。
             let selected = selected_asset_id(&model.files);

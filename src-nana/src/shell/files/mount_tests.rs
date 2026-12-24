@@ -27,18 +27,23 @@ fn input_paths(model: &ShellViewModel) -> Vec<String> {
     let document = crate::acceptance_document_for_model(model.clone()).expect("挂载壳层");
     let document_id = document.document();
     let context = document.context();
-    let mut paths = context
-        .world()
-        .nodes_of_component(
-            document_id,
-            crate::component_type::<nana_ui::runtime::TextInput>(),
-        )
-        .map(|node| {
-            context
-                .assembly_path(node)
-                .unwrap_or_else(|| panic!("输入框 {node:?} 没有键路径"))
-        })
-        .collect::<Vec<_>>();
+    let mut paths = [
+        crate::component_type::<nana_ui::runtime::TextInput>(),
+        crate::component_type::<nana_ui::runtime::TextArea>(),
+    ]
+    .into_iter()
+    .flat_map(|component| {
+        context
+            .world()
+            .nodes_of_component(document_id, component)
+            .collect::<Vec<_>>()
+    })
+    .map(|node| {
+        context
+            .assembly_path(node)
+            .unwrap_or_else(|| panic!("输入框 {node:?} 没有键路径"))
+    })
+    .collect::<Vec<_>>();
     paths.sort();
     paths
 }

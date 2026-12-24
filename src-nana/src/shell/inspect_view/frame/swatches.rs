@@ -1,15 +1,15 @@
-//! 右列的颜色：这个素材的主要颜色排成一排，点一个就找带这种颜色的素材。
+//! 素材的主要颜色连成一条，点一段就找带这种颜色的素材。文件详情和预览页共用。
 
-use nana_ui::runtime::view::{AnyView, IntoView, Signal, dynamic, widget};
+use nana_ui::runtime::view::{AnyView, IntoView, dynamic, widget};
 use nana_ui::runtime::{Activate, Button, LengthSpec, RadiusTier, SemanticColorRole, Stack};
 use nana_ui_core::{PaintColor, SpacingStep};
 
 use super::super::super::files_view::style as files_style;
 use super::super::super::{InspectMessage, ShellMessage, ShellViewModel};
-use crate::theme_map::tiers;
+use crate::theme_map::tiers::Hairline;
 
-/// 色块的高度。
-const SWATCH_HEIGHT: f32 = 30.0;
+/// 色块的高度，加上下发丝边一共 22。
+const SWATCH_HEIGHT: f32 = 20.0;
 
 /// 预览页色板。元数据里的颜色优先；没有时用这条缩略图解码后取出的颜色。
 pub(super) fn displayed_palette(model: &ShellViewModel) -> Vec<String> {
@@ -67,25 +67,37 @@ fn preview_thumbnail(model: &ShellViewModel) -> Option<&str> {
         })
 }
 
-/// 「颜色」和一排等宽的色块。没有颜色时整段不占位。
-pub(super) fn swatch_section(palette: Signal<Vec<String>>) -> AnyView {
+/// 连在一起的一条色带，每段等宽。没有颜色时不占位。
+pub(in crate::shell) fn swatch_strip(
+    palette: impl Fn() -> Vec<String> + Send + Clone + 'static,
+) -> AnyView {
+    let shown = palette.clone();
     widget(
         files_style::column(SpacingStep::Sm)
             .width(LengthSpec::Fill)
             .min_width(LengthSpec::Px(0.0)),
     )
-    .visible(move || palette.with(|colors| files_style::any_color(colors)))
-    .children((
-        widget(files_style::small_muted("颜色")),
-        dynamic(palette, |colors: &Vec<String>| {
-            let swatches = colors
-                .iter()
-                .filter_map(|color| Some(swatch(color, files_style::hex_rgba(color)?)))
-                .take(5)
-                .collect::<Vec<_>>();
-            widget(files_style::row(SpacingStep::Md).width(LengthSpec::Fill)).children(swatches)
-        }),
-    ))
+    .visible(move || files_style::any_color(&shown()))
+    .children((dynamic(palette, |colors: &Vec<String>| {
+        // 同一个颜色大小写写了两遍的只画一段。
+        let mut seen = std::collections::HashSet::new();
+        let swatches = colors
+            .iter()
+            .filter(|color| seen.insert(color.to_ascii_lowercase()))
+            .filter_map(|color| Some(swatch(color, files_style::hex_rgba(color)?)))
+            .take(5)
+            .collect::<Vec<_>>();
+        let strip = Hairline::hairline(
+            Stack::row(0.0).width(LengthSpec::Fill),
+            SemanticColorRole::BorderSoft,
+        )
+        .radius(RadiusTier::Md)
+        .with_layout(|layout| {
+            layout.overflow_x = nana_ui_core::OverflowSpec::Hidden;
+            layout.overflow_y = nana_ui_core::OverflowSpec::Hidden;
+        });
+        widget(strip).children(swatches)
+    }),))
     .key("inspect-colors")
     .into_any()
 }
@@ -94,7 +106,6 @@ pub(super) fn swatch_section(palette: Signal<Vec<String>>) -> AnyView {
 fn swatch(color: &str, rgba: [f32; 4]) -> AnyView {
     let mut button = Button::new("").accessible_name(format!("找 {color} 的素材"));
     button.style = Stack::row(0.0)
-        .radius(RadiusTier::Sm)
         .grow(1.0)
         .shrink(1.0)
         .min_width(LengthSpec::Px(0.0))
@@ -102,10 +113,8 @@ fn swatch(color: &str, rgba: [f32; 4]) -> AnyView {
         .with_layout(|layout| {
             layout.flex_basis = Some(LengthSpec::Px(0.0));
             layout.paint_colors.background = Some(PaintColor::srgb(rgba));
-            tiers::border(layout, 1);
         })
         .node_style();
-    button.style.set_border(Some(SemanticColorRole::BorderSoft));
     let value = color.to_string();
     widget(button)
         .key(format!("inspect-color-{}", color.trim_start_matches('#')))

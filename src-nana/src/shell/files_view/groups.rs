@@ -342,14 +342,12 @@ fn card(id: &Arc<str>, width: f32, cards: GroupCards) -> AnyView {
     )
     .key(card_key(id))
     .on_cx(move |_, _: &Activate, cx| {
-        let group_id = activated.clone();
-        let message = if super::grid::second_click(&format!("group:{group_id}")) {
-            LibraryViewMessage::OpenGroup {
+        let message = match super::grid::second_click(&activated) {
+            Some(group_id) => LibraryViewMessage::OpenGroup {
                 group_id,
                 select_all: false,
-            }
-        } else {
-            LibraryViewMessage::SelectGroup(group_id)
+            },
+            None => LibraryViewMessage::SelectGroup(activated.clone()),
         };
         cx.dispatch_program_all(ShellMessage::LibraryView(message));
     });

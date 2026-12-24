@@ -32,7 +32,7 @@ use super::super::row_sync::sync_rows;
 use super::super::{ShellMessage, ShellViewModel};
 use super::icons;
 
-mod parts;
+pub(super) mod parts;
 
 use parts::{QueueRow, TextLook, TextLookWrite};
 

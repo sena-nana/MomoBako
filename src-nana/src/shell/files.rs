@@ -303,6 +303,8 @@ pub enum FileDialog {
     /// 整理没做完要问、做完了要说。
     OrganizePlan,
     Copy,
+    /// 移到别的文件夹，路径的写法和复制一样。
+    Move,
     Import,
     ImportArchive,
     ImportEagle,
@@ -557,6 +559,10 @@ pub enum FilesMessage {
     ClearSelection,
     /// 状态条和 Delete 键的删除：回收站里的彻底删除第一次只等确认。
     RequestDelete,
+    /// 从卡片上给这一个文件加标签：选中它，详情里打开标签菜单。
+    TagEntry(String),
+    /// 从卡片上直接播放；一组时依次放组里的。
+    PlayEntry(String),
     /// 多选时的批量编辑。
     Batch(BatchMessage),
     /// 批量重命名，见 `shell/files/rename_batch.rs`。
@@ -587,11 +593,6 @@ pub enum FilesMessage {
     ListResized(f32),
     /// 选一个类型视图（「插件/界面」的编号）。
     SetView(String),
-    /// 展开或收起元数据里的标签组。`expanded` 是点之前画出来的状态。
-    ToggleTags {
-        path: String,
-        expanded: bool,
-    },
     /// 打开或关上标签菜单。
     ToggleTagMenu,
     /// 标签菜单开了或关了（框架发的 `PopoverToggled`）。
@@ -817,8 +818,6 @@ pub struct FilesState {
     pub(super) list_width: Option<f32>,
     /// 元数据编辑里「新建标签」的输入草稿。
     pub(super) tag_draft: String,
-    /// 用户手动展开或收起标签组的那个文件。别的文件按「有标签就展开」。
-    pub(super) tags_open: Option<(String, bool)>,
     /// 已经读回的素材详情的素材 id。空字符串表示还没有。详情卡只在和条目的素材 id 相同
     /// 时叠下面那份元数据，不改列表行。
     detail_asset_id: String,

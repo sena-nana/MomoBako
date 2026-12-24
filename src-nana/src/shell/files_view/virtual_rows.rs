@@ -177,6 +177,11 @@ impl Packing {
         }
     }
 
+    /// 换成另一个内容宽。
+    pub(crate) fn set_width(&mut self, width: f32) {
+        self.width = width.max(1.0);
+    }
+
     /// 文件夹那一组：段落和版面只管素材，文件夹按自适应排。
     fn directories(&self) -> Self {
         let mode = match self.mode {
@@ -303,7 +308,7 @@ fn wrap_lines(
     rows.into_iter().map(CardLine::new).collect()
 }
 
-/// 瀑布流：和 CSS `column-width: 164px; column-gap: 14px` 一样定列数和列宽，条目按顺序装进各列。
+/// 瀑布流：和 CSS `column-width: 164px; column-gap: 14px` 一样定列数和列宽，条目按顺序放进最矮的一列。
 /// 卡片下面留 14，最后一张也留。每列的估计行高是这一列的平均高。
 fn masonry(faces: &[Arc<CardFace>], width: f32, scale: f32) -> (GroupShape, GroupLines) {
     let (count, column_width) = masonry_columns(width, scale);
@@ -311,17 +316,15 @@ fn masonry(faces: &[Arc<CardFace>], width: f32, scale: f32) -> (GroupShape, Grou
         .iter()
         .map(|face| board_lines::masonry_box(face.ratio(), column_width).height + GAP)
         .collect::<Vec<_>>();
-    let split = balanced_columns(&heights, count);
     let mut group = GroupLines::default();
-    let mut start = 0;
-    for end in split {
-        group
-            .estimates
-            .push(heights[start..end].iter().sum::<f32>() / (end - start).max(1) as f32);
+    for column in shortest_columns(&heights, count) {
+        let total = column.iter().map(|&index| heights[index]).sum::<f32>();
+        group.estimates.push(total / column.len().max(1) as f32);
         group.columns.push(
-            faces[start..end]
+            column
                 .iter()
-                .map(|face| {
+                .map(|&index| {
+                    let face = &faces[index];
                     CardLine::new(vec![cell(
                         face,
                         board_lines::masonry_box(face.ratio(), column_width),
@@ -329,7 +332,6 @@ fn masonry(faces: &[Arc<CardFace>], width: f32, scale: f32) -> (GroupShape, Grou
                 })
                 .collect(),
         );
-        start = end;
     }
     let shape = GroupShape {
         mode: DisplayMode::Masonry,
@@ -569,40 +571,27 @@ pub(super) fn masonry_columns(width: f32, scale: f32) -> (usize, f32) {
     (count, column)
 }
 
-/// 按顺序把条目切成至多 `count` 列，让最高的一列尽量矮（CSS 多列的列平衡）。返回每列的结束下标。
+/// 按顺序把每个条目放进当时最矮的一列，一样矮时靠左。返回每列的条目下标，没有条目的列不返回。
 ///
-/// 算法：列高上限越大越容易装下，「能否在 `count` 列内顺序装完」对上限单调。最矮的上限
-/// 落在「最高的单条」和「总高」之间，二分到 0.01px 以内，再按这个上限顺序装填。
-/// 每次装填 O(n)，二分至多 48 次；总高很大时 f32 的间隔会大于 0.01，所以次数要封顶。
-pub(super) fn balanced_columns(heights: &[f32], count: usize) -> Vec<usize> {
-    if heights.is_empty() {
-        return Vec::new();
-    }
-    let count = count.max(1);
-    let tallest = heights.iter().copied().fold(0.0_f32, f32::max);
-    let total = heights.iter().sum::<f32>().max(tallest);
-    if let Some(split) = pack_columns(heights, count, tallest) {
-        return split;
-    }
-    let (mut low, mut high) = (tallest, total);
-    for _ in 0..48 {
-        if high - low <= 0.01 {
-            break;
+/// 相邻的条目因此总在相近的高度上：排序从左往右、从上往下看得出来，读到下一页时前面的条目不动。
+pub(super) fn shortest_columns(heights: &[f32], count: usize) -> Vec<Vec<usize>> {
+    let mut columns = vec![(0.0_f32, Vec::new()); count.max(1)];
+    for (index, height) in heights.iter().enumerate() {
+        let mut shortest = 0;
+        for column in 1..columns.len() {
+            // 差不到百分之一像素算一样矮，免得浮点误差打乱左右次序。
+            if columns[column].0 + 0.01 < columns[shortest].0 {
+                shortest = column;
+            }
         }
-        let middle = low + (high - low) / 2.0;
-        if pack_columns(heights, count, middle).is_some() {
-            high = middle;
-        } else {
-            low = middle;
-        }
+        columns[shortest].0 += height;
+        columns[shortest].1.push(index);
     }
-    pack_columns(heights, count, high).unwrap_or_else(|| {
-        eprintln!(
-            "Nana 瀑布流分列没有找到可行高度，退回单列：{} 条",
-            heights.len()
-        );
-        vec![heights.len()]
-    })
+    columns
+        .into_iter()
+        .map(|(_, items)| items)
+        .filter(|items| !items.is_empty())
+        .collect()
 }
 
 /// 一条卡片在列表内容里的位置。坐标相对这组内容的左上角，不含列表内边距；
@@ -784,24 +773,6 @@ fn slot_height(cell: &cards::CardCell, mode: DisplayMode) -> f32 {
         return cell.geometry.height;
     }
     cards::tile_height(cell.geometry.preview_height, cell.lines)
-}
-
-/// 在 `limit` 高度内顺序装填，装得下就返回各列结束下标。
-fn pack_columns(heights: &[f32], count: usize, limit: f32) -> Option<Vec<usize>> {
-    let mut split = Vec::new();
-    let mut used = 0.0;
-    for (index, height) in heights.iter().enumerate() {
-        if used > 0.0 && used + height > limit + 0.01 {
-            split.push(index);
-            used = 0.0;
-            if split.len() >= count {
-                return None;
-            }
-        }
-        used += height;
-    }
-    split.push(heights.len());
-    Some(split)
 }
 
 #[cfg(test)]

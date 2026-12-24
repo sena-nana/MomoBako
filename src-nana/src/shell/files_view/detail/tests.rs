@@ -1,4 +1,4 @@
-//! 文件详情区的测试：详情卡说明行叠加匹配资源的元数据，编辑器跟随说明行。
+//! 文件详情区的测试：删除时间和编辑器叠加对得上的素材元数据，事实行只读列表。
 
 use std::collections::BTreeMap;
 
@@ -14,21 +14,17 @@ use super::Projection;
 
 const WHEN: &str = "2026-03-04T05:06:07Z";
 
-/// 单击选中的详情卡：素材 id 对得上时，注释、链接和删除时间叠上详情元数据；
-/// 列表行的元数据和四行事实不改，编辑器草稿不写进导语。对不上的素材不叠。
+/// 回收站里的一项：素材 id 对得上时，删除时间以详情为准；大小、格式、硬链接和修改时间只读列表行，
+/// 列表行自己的元数据不改。
 #[test]
-fn detail_card_lead_overlays_the_matching_asset_metadata() {
+fn facts_read_the_row_and_the_deleted_time_reads_the_matching_detail() {
     let path = "voice/a.mp3";
-    let mut listed = click_selected(
-        path,
-        "asset",
-        list_metadata("列表注释", " https://list.example ", "列表备注", "列表时间"),
-    );
+    let mut listed = click_selected(path, "asset", list_metadata("", "", "", "列表时间"));
     listed.workspace.panel = WorkspacePanel::Trash;
+    let modified = local_time::format_or(WHEN, "");
     let before = Projection::of(&listed).entry;
-    assert_eq!(before.comment, "列表注释", "详情还没回来时导语用列表");
-    assert_eq!(before.link, "https://list.example");
-    assert_eq!(before.deleted, "列表时间");
+    assert_eq!(before.dates, format!("{modified} 修改，列表时间 删除"));
+    assert_eq!(before.subline, "voice", "写所在的文件夹");
 
     listed.reduce(ShellMessage::AssetDetailLoaded(Ok(asset_detail(
         path,
@@ -37,89 +33,40 @@ fn detail_card_lead_overlays_the_matching_asset_metadata() {
         "99 KB",
         "1999-01-01T00:00:00Z",
         Some("broken"),
-        vec![
-            meta("comment", json!("详情注释")),
-            meta("link", json!("https://detail.example")),
-            meta("deletedAt", json!("详情时间")),
-        ],
+        vec![meta("deletedAt", json!("详情时间"))],
     ))));
     let after = Projection::of(&listed).entry;
-    assert_eq!(after.comment, "详情注释", "同键以详情为准");
-    assert_eq!(after.link, "https://detail.example");
-    assert_eq!(after.deleted, "详情时间", "回收站删除时间也叠详情");
-    assert_eq!(after.type_label, "mp3");
-    assert_eq!(after.size, "4 KB");
+    assert_eq!(after.dates, format!("{modified} 修改，详情时间 删除"));
+    assert_eq!(after.facts, "4 KB，MP3");
     assert_eq!(after.hardlink, "硬链接关联");
-    assert_eq!(after.modified, local_time::format_or(WHEN, "未记录"));
-    let row = &listed.files.rows[0];
-    assert_eq!(
-        row.metadata.get("comment").and_then(Value::as_str),
-        Some("列表注释"),
-        "列表行元数据不改"
-    );
-    assert_eq!(row.extension.as_deref(), Some("mp3"));
-    assert_eq!(row.size_label, "4 KB");
-    assert_eq!(row.hardlink_state.as_deref(), Some("linked"));
-    assert_eq!(row.modified_at, WHEN);
-
-    listed.reduce(ShellMessage::Inspect(InspectMessage::SetComment(
-        "草稿注释".into(),
-    )));
-    assert_eq!(
-        Projection::of(&listed).entry.comment,
-        "详情注释",
-        "编辑器草稿不写进导语"
-    );
-
-    let mut blank_comment = click_selected(
-        path,
-        "asset",
-        list_metadata("列表注释", "https://list.example", "列表备注", "列表时间"),
-    );
-    blank_comment.reduce(ShellMessage::AssetDetailLoaded(Ok(asset_detail(
-        path,
-        "asset",
-        "mp3",
-        "4 KB",
-        WHEN,
-        Some("linked"),
-        vec![meta("comment", json!(""))],
-    ))));
-    assert_eq!(
-        Projection::of(&blank_comment).entry.comment,
-        "列表备注",
-        "空 comment 退回列表里的 note"
-    );
-
-    let mut other = click_selected(
-        path,
-        "asset",
-        list_metadata("列表注释", "https://list.example", "列表备注", "列表时间"),
-    );
-    other.reduce(ShellMessage::AssetDetailLoaded(Ok(asset_detail(
-        path,
-        "other",
-        "bin",
-        "99 KB",
-        WHEN,
-        Some("broken"),
-        vec![
-            meta("comment", json!("别人的注释")),
-            meta("link", json!("https://other.example")),
-        ],
-    ))));
-    let skipped = Projection::of(&other).entry;
-    assert_eq!(skipped.comment, "列表注释", "素材 id 对不上不叠");
-    assert_eq!(skipped.link, "https://list.example");
-    assert_eq!(skipped.size, "4 KB");
+    let deleted = listed.files.rows[0].metadata.get("deletedAt");
+    assert_eq!(deleted.and_then(Value::as_str), Some("列表时间"));
 }
 
-/// 单击选中时，详情卡编辑器的四个输入跟导语同一套叠层，不按原始素材详情填。
+/// 没有选择时详情不出现，列表估宽时也不留它的地方；选中以后才出现，Ctrl+I 收起。
+#[test]
+fn the_detail_only_appears_with_a_selection() {
+    let mut model = click_selected("a.mp3", "asset", BTreeMap::new());
+    assert!(super::shown(&model));
+    model.reduce(ShellMessage::Files(
+        crate::shell::files::FilesMessage::ToggleDetail,
+    ));
+    assert!(!super::shown(&model), "收起了");
+    model.reduce(ShellMessage::Files(
+        crate::shell::files::FilesMessage::ToggleDetail,
+    ));
+    model.reduce(ShellMessage::Files(
+        crate::shell::files::FilesMessage::ClearSelection,
+    ));
+    assert!(!super::shown(&model), "没有选中");
+}
+
+/// 单击选中时，星级、备注、链接和标签叠上对得上的素材详情，不按原始素材详情填。
 ///
 /// 详情还没到时用列表。编号对得上时同键以详情为准，详情没有的键留着列表的；空 comment 退回 note。
-/// 不退回素材摘要上的索引标签。编号对不上不叠。正在输入时这一次详情不盖草稿，导语仍不读草稿。
+/// 不退回素材摘要上的索引标签。编号对不上不叠。正在输入时这一次详情不盖草稿。
 #[test]
-fn detail_card_editor_follows_the_lead_overlay() {
+fn the_editor_overlays_the_matching_detail() {
     let path = "voice/a.mp3";
     let mut listed = activate(path, editor_list());
     assert_eq!(
@@ -155,11 +102,6 @@ fn detail_card_editor_follows_the_lead_overlay() {
         "没有标签组时不退回索引标签"
     );
     assert_eq!(
-        Projection::of(&listed).entry.comment,
-        "详情注释",
-        "导语和编辑器读同一套叠层"
-    );
-    assert_eq!(
         listed.files.rows[0]
             .metadata
             .get("comment")
@@ -180,7 +122,6 @@ fn detail_card_editor_follows_the_lead_overlay() {
         "列表备注",
         "空 comment 退回列表里的 note"
     );
-    assert_eq!(Projection::of(&blank).entry.comment, "列表备注");
 
     let mut other = activate(path, editor_list());
     other.reduce(ShellMessage::AssetDetailLoaded(Ok(editor_detail(
@@ -202,7 +143,6 @@ fn detail_card_editor_follows_the_lead_overlay() {
     assert_eq!(other.inspect.draft_link(), " https://list.example ");
     assert_eq!(other.inspect.draft_rating(), 2);
     assert_eq!(other.inspect.draft_tags(), ["列表".to_string()]);
-    assert_eq!(Projection::of(&other).entry.comment, "列表备注");
 
     let mut typing = activate(path, editor_list());
     typing.reduce(ShellMessage::Inspect(InspectMessage::SetComment(
@@ -226,11 +166,6 @@ fn detail_card_editor_follows_the_lead_overlay() {
     );
     assert_eq!(typing.inspect.draft_link(), " https://list.example ");
     assert_eq!(typing.inspect.draft_rating(), 2);
-    assert_eq!(
-        Projection::of(&typing).entry.comment,
-        "详情注释",
-        "导语不读未保存草稿"
-    );
 }
 
 /// 单击选中一条带编辑器元数据的文件，详情还没回来。
@@ -412,7 +347,7 @@ fn a_selected_group_lists_its_members_and_opens_them() {
     assert_eq!(paths.collect::<Vec<_>>(), ["a.mp3", "b.mp3"]);
 
     model.files.selected.push("x.png".into());
-    assert_eq!(Projection::of(&model).summary.title, "3 个项目");
+    assert_eq!(Projection::of(&model).summary.title, "选了 3 项");
 
     model.reduce(ShellMessage::Files(FilesMessage::OpenRow("a.mp3".into())));
     assert!(model.files.preview_open(Some("a.mp3")));

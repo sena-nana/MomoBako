@@ -428,6 +428,8 @@ pub struct InspectState {
     effects: Vec<InspectEffect>,
     pending_open: Option<SearchRow>,
     pub(super) tag_menu: bool,
+    /// 从卡片上点了「加标签」的素材：它的详情读回来时打开标签菜单。
+    tag_menu_for: Option<String>,
     pub(super) palette: Vec<String>,
     pub(super) facts: FileFacts,
     pub(super) shortcuts: Vec<super::inspect_shortcuts::SearchShortcut>,
@@ -492,6 +494,7 @@ impl Default for InspectState {
             effects: Vec::new(),
             pending_open: None,
             tag_menu: false,
+            tag_menu_for: None,
             palette: Vec::new(),
             facts: FileFacts::default(),
             shortcuts: Vec::new(),

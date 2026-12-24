@@ -8,6 +8,7 @@ use super::super::files_view;
 use super::super::input;
 use super::super::inspect::InspectMessage;
 use super::super::library_views::{LibraryViewMessage, ViewBody};
+use super::super::player::PlayerMessage;
 use super::super::player::yield_files;
 use super::super::sidebar::{GapMessage, SidebarMessage};
 use super::super::workspace::{WorkspaceEffect, WorkspacePanel};
@@ -69,12 +70,13 @@ impl FilesState {
             FilesMessage::ExitPreview => {
                 eprintln!("Nana 预览返回要由壳层按正在看的文件收起");
             }
-            FilesMessage::ToggleTags { path, expanded } => self.tags_open = Some((path, !expanded)),
             FilesMessage::SetTagDraft(value) => self.tag_draft = value,
             // 这两条要改检视草稿，在 `reduce` 里转成检视消息。
             FilesMessage::ToggleTagMenu
             | FilesMessage::TagMenuToggled(_)
             | FilesMessage::SubmitTagDraft(_) => {}
+            // 选中以后还要打开检视的标签菜单，播放归播放器管，都在 `reduce` 里处理。
+            FilesMessage::TagEntry(_) | FilesMessage::PlayEntry(_) => {}
             FilesMessage::CopyText(text) => {
                 if text.is_empty() {
                     eprintln!("Nana 没有可复制的文字");
@@ -250,6 +252,26 @@ pub(in crate::shell) fn note_saved(model: &mut ShellViewModel, message: &Inspect
         model.files.note_saved_asset(detail);
         model.files.refresh_detail_metadata(detail);
     }
+}
+
+/// 从卡片上播放：一组时依次放组里的，别的只放这一个。
+fn play_entry(model: &ShellViewModel, path: &str) -> Option<ShellMessage> {
+    let context = FileContext::from_model(model);
+    let rows = super::grouping::fold(
+        model.files.listed_rows(&context),
+        model.files.folds_groups(),
+    )
+    .into_iter()
+    .find(|card| card.lead.path == path)
+    .map(|card| card.members.into_iter().cloned().collect::<Vec<_>>());
+    let (Some(repo_id), Some(rows)) = (context.repo_id, rows) else {
+        eprintln!("Nana 找不到要播放的文件：{path}");
+        return None;
+    };
+    Some(ShellMessage::Player(PlayerMessage::PlayFiles {
+        repo_id,
+        rows,
+    }))
 }
 
 /// 看着库类型视图时，排序、方向键和「回到当前文件夹」由视图接走。没接走时为 `None`。
@@ -438,6 +460,7 @@ pub(in crate::shell) fn reduce(
             };
             return Some(ShellMessage::Inspect(next));
         }
+        FilesMessage::PlayEntry(path) => return play_entry(model, path),
         FilesMessage::SubmitTagDraft(value) => {
             let tag = value.trim().to_string();
             if tag.is_empty() {
@@ -494,6 +517,23 @@ pub(in crate::shell) fn reduce(
             model
                 .files
                 .activate_row(&context, &path, model.input.modifiers.selection_mode())
+        }
+        FilesMessage::TagEntry(path) => {
+            let follow = model
+                .files
+                .activate_row(&context, &path, SelectionMode::Replace);
+            let asset_id = follow.as_ref().and_then(|path| {
+                let rows = model.files.listed_rows(&context);
+                let row = rows.into_iter().find(|row| &row.path == path)?;
+                row.asset_id.clone()
+            });
+            model.files.detail_hidden = false;
+            model.files.tag_draft.clear();
+            match asset_id {
+                Some(asset_id) => model.inspect.open_tag_menu_for(asset_id),
+                None => eprintln!("Nana 这个条目不能加标签：{path}"),
+            }
+            follow
         }
         FilesMessage::MoveSelection(step) => super::navigate::target(model, step.direction)
             .and_then(|path| {

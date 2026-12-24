@@ -299,15 +299,19 @@ fn the_summary_lists_the_inherited_conditions() {
 /// 继承来的条件，换到另一个、新的还没查回来时不写上一个的摘要。
 #[test]
 fn the_header_names_nested_folders_and_summarises_the_result() {
-    /// 页头面包屑上的标题（虚拟视图只有这一枚）。
-    fn title(harness: &ShellHarness) -> Option<String> {
-        let id = harness.keyed("file-crumb-root")?;
+    /// 页头一处的字：标题或者那一句话。
+    fn text(harness: &ShellHarness, key: &str) -> Option<String> {
+        let id = harness.keyed(key)?;
         harness
             .nodes()
             .into_iter()
             .find(|node| node.id == id)
             .and_then(|node| node.label.map(|label| label.to_string()))
     }
+    let title = |harness: &ShellHarness| text(harness, "file-heading");
+    let summarised = |harness: &ShellHarness| {
+        text(harness, "file-sentence").is_some_and(|text| text.starts_with("2 条结果 · 格式 psd"))
+    };
     let mut harness = ShellHarness::mount(with_tree());
     harness.apply(ShellMessage::Sidebar(SidebarMessage::OpenSmartFolder(
         "child".into(),
@@ -332,10 +336,7 @@ fn the_header_names_nested_folders_and_summarises_the_result() {
     queried(&mut harness.model, "child", result("子级", 2, filter));
     harness.sync();
     harness.flush();
-    assert!(
-        harness.find("2 条结果 · 格式 psd").is_some(),
-        "页头没有写摘要行"
-    );
+    assert!(summarised(&harness), "页头没有写摘要行");
     harness.assert_same_as_fresh_mount();
 
     harness.apply(ShellMessage::Sidebar(SidebarMessage::OpenSmartFolder(
@@ -343,10 +344,7 @@ fn the_header_names_nested_folders_and_summarises_the_result() {
     )));
     harness.flush();
     assert_eq!(title(&harness).as_deref(), Some("别的"));
-    assert!(
-        harness.find("2 条结果 · 格式 psd").is_none(),
-        "换了文件夹还写着上一个的摘要"
-    );
+    assert!(!summarised(&harness), "换了文件夹还写着上一个的摘要");
 }
 
 /// 列表里还有没有文件卡片。读取中整块换成状态框，卡片不该还挂着。
@@ -445,8 +443,8 @@ fn opening_a_smart_folder_shows_the_directory_loading_state() {
         "查回来以后清掉选择，即使这一条还在结果里"
     );
     assert!(
-        harness.find("选择一个文件或文件夹").is_some(),
-        "清掉选择以后详情回到空提示"
+        harness.keyed("file-detail-entry").is_none(),
+        "清掉选择以后没有详情"
     );
     assert!(harness.find("hit-0").is_some());
     assert!(

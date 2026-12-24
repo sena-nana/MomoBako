@@ -1,12 +1,11 @@
 //! 已选文件的元数据编辑。
 //!
-//! 顺序：注释、链接两行带图标的输入，评分五颗星，可折叠的标签组和修改历史，然后是
-//! 添加到资源库、创建时间、文件修改时间、尺寸、原始大小、调色板、索引标签、多归属位置、
-//! 来源标题和来源链接。详情卡这几行：素材编号对得上才把详情叠到列表上。
-//! 自定义行跟这几行同一份元数据，不跟编辑器里还没保存的草稿。
+//! 分三段，中间插着颜色和文件事实：[`metadata_words`] 是星级、备注和标签，都像正文一样直接点了改；
+//! [`metadata_link`] 是「来自 链接」；[`metadata_more`] 是自定义字段，和收在「更多信息」里的时间、位置、来源和修改历史。
+//! 详情卡：素材编号对得上才把详情叠到列表上。自定义行跟这几行同一份元数据，不跟编辑器里还没保存的草稿。
 //! 预览页只读预览条目，不拿素材详情补列表里没有的值。索引标签和多归属位置仍只读列表条目。
 //! 改动先进草稿，260ms 后自动保存；画面上不放保存按钮。
-//! 自动保存撞上服务器的新版本时，注释前面先写出冲突和「采用服务器版本」，草稿留在输入框里。
+//! 自动保存撞上服务器的新版本时，最前面先写出冲突和「采用服务器版本」，草稿留在输入框里。
 //! 文件详情和预览页共用这一块。
 //!
 //! 常驻：信号（[`MetadataSignals`]）在主区块的常驻作用域里，详情和预览页各建一份视图、读同一组信号。
@@ -17,27 +16,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use nana_ui::icons_tabler::{
-    ARROW_BACK_UP, ARROW_FORWARD_UP, COPY, EXTERNAL_LINK, LINK, MESSAGE, STAR,
-};
+use nana_ui::icons_tabler::{ARROW_BACK_UP, ARROW_FORWARD_UP, COPY, EXTERNAL_LINK, STAR};
 use nana_ui::runtime::view::{
-    AnyView, El, IntoView, Signal, css, dynamic, each, fields, signal, untrack, widget,
+    AnyView, El, IntoView, Signal, css, each, fields, signal, untrack, widget,
 };
 use nana_ui::runtime::{
-    Activate, AlignSpec, IconButton, IconGlyph, JustifySpec, LengthSpec, ListItem, NodeStyle,
-    PaintContext, Painter, RadiusTier, SemanticColorRole, SemanticPaint, Stack, TextChanged,
-    TextInput, ValidationIntent, ValidationMessage,
+    Activate, AlignSpec, IconButton, JustifySpec, LengthSpec, ListItem, NodeStyle, PaintContext,
+    Painter, RadiusTier, SemanticColorRole, SemanticPaint, Stack, TextArea, TextChanged, TextInput,
+    ValidationIntent, ValidationMessage,
 };
-use nana_ui_core::{ControlSize, Icon, SpacingStep};
+use nana_ui_core::{ControlSize, Icon, IconData, IconPathCommand, IconShape, SpacingStep};
 use serde_json::Value;
 
-use crate::theme_map::tiers::{self, Edge, Hairline};
+use crate::theme_map::tiers;
 
 use crate::host_api::openable_url;
 
 use super::completion::CompletionSignals;
 use super::files::{FileContext, FileRow, FilesMessage, local_time};
-use super::files_view::bind::{DraftField, StyleField, ValidationTextField, fact_row};
+use super::files_view::bind::{DraftField, StyleField, ValidationTextField};
 use super::files_view::style::{self, ButtonLook};
 use super::input::InputMessage;
 use super::inspect::InspectMessage;
@@ -55,8 +52,8 @@ pub(super) use recorded::{current_card_metadata, viewed_blocks};
 const STAR_GOLD: SemanticColorRole = SemanticColorRole::Warning;
 /// 星形图标 18px。主题没有图标尺寸档，照写像素。
 const STAR_ICON: f32 = 18.0;
-/// 一颗星的外框边长 34：控件档里没有这个高度，照写像素。
-const STAR_BOX: f32 = 34.0;
+/// 一颗星的外框边长。控件档里没有这个高度，照写像素。
+const STAR_BOX: f32 = 24.0;
 
 /// 冲突说明、能不能编辑，以及能不能撤销和重做。
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -76,12 +73,10 @@ struct HistoryView {
     locked: bool,
 }
 
-/// 标签组：路径、草稿里的标签、展开和菜单的状态，以及菜单里的候选。
+/// 标签：草稿里的标签、菜单开没开着，以及菜单里的候选。
 #[derive(Clone, Debug, Default, PartialEq)]
 struct TagsView {
-    path: String,
     tags: Vec<String>,
-    expanded: bool,
     menu_open: bool,
     /// 仓库的标签分组里还没加进草稿的标签，空的分组不列，不按输入过滤。
     groups: Vec<TagGroupOption>,
@@ -94,16 +89,13 @@ struct TagsView {
     add_label: String,
 }
 
-/// 添加到资源库到来源链接的只读行。空字符串的行不占位。
+/// 「更多信息」里的只读行。空字符串的行不占位。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct RecordedView {
     pub(super) added: String,
     pub(super) created: String,
     pub(super) file_modified: String,
-    pub(super) dimensions: String,
     pub(super) original: String,
-    /// 色板颜色，原样保留：建色块时跳过不合法的并记日志，一个合法的都没有时整行不占位。
-    pub(super) palette: Vec<String>,
     pub(super) indexed_tags: String,
     pub(super) aliases: String,
     pub(super) origin_title: String,
@@ -125,6 +117,8 @@ pub(super) struct MetadataSignals {
     comment: DraftField,
     link: DraftField,
     tag_draft: DraftField,
+    /// 「更多信息」展开没有。换一个素材也照着上次的。
+    more_open: Signal<bool>,
 }
 
 /// 元数据区的全部投影。
@@ -188,6 +182,7 @@ impl MetadataSignals {
             comment: DraftField::new(&view.comment),
             link: DraftField::new(&view.link),
             tag_draft: DraftField::new(&view.tag_draft),
+            more_open: signal(false),
         }
     }
 
@@ -217,66 +212,51 @@ impl MetadataSignals {
     }
 }
 
-/// 元数据编辑块：上边一条发丝线，块内各行间距 12。
-pub(super) fn metadata_panel(signals: MetadataSignals) -> AnyView {
-    let custom = signals.custom;
-    let rows = (
-        history_row(signals.head),
-        conflict_notice(signals.head),
-        inline_field(
-            "注释",
-            MESSAGE,
-            "inspect-comment",
-            signals.comment,
-            "记录这个文件的用途、状态或上下文。",
-            true,
-            signals,
-            InspectMessage::SetComment,
-        ),
-        inline_field(
-            "链接",
-            LINK,
-            "inspect-link",
-            signals.link,
-            "https://example.com",
-            false,
-            signals,
-            InspectMessage::SetLink,
-        ),
-        rating_row(signals),
-        parts::tags_row(signals),
-        parts::history_section(signals),
-        recorded_grid(signals.recorded),
-        each(
-            custom,
-            |(key, value): &(String, String)| (key.clone(), value.clone()),
-            |(key, value)| {
-                fact(
-                    super::field_labels::field_label(&key),
-                    value,
-                    &format!("inspect-custom-{}", style::key_part(&key)),
-                    false,
-                )
-            },
-        )
-        .css(css! { gap: theme(space-xl); })
-        .key("inspect-custom")
-        .visible(move || custom.with(|rows| !rows.is_empty())),
-    );
-    let panel = style::top_rule(
-        style::column(SpacingStep::Xl)
-            .width(LengthSpec::Fill)
-            .min_width(LengthSpec::Px(0.0)),
-        SpacingStep::Xl,
-    );
-    widget(panel)
-        .children(rows)
+/// 整列宽、各行隔 `step` 的一块。
+fn block(step: SpacingStep) -> Stack {
+    style::column(step)
+        .width(LengthSpec::Fill)
+        .min_width(LengthSpec::Px(0.0))
+}
+
+/// 星级、备注和标签，直接在上面改。撞上别的修改时，最前面写出冲突。
+pub(super) fn metadata_words(signals: MetadataSignals) -> AnyView {
+    widget(block(SpacingStep::Xl))
+        .children((
+            conflict_notice(signals.head),
+            rating_row(signals),
+            comment_field(signals),
+            parts::tag_panel(signals),
+        ))
         .key("inspect-metadata")
         .into_any()
 }
 
-/// 编辑块的标题行：左边「元数据」，右边撤销和重做。改动自动保存，改错了从这里退回去。
-fn history_row(head: Signal<HeadView>) -> AnyView {
+/// 自定义字段，和收起来的「更多信息」。
+pub(super) fn metadata_more(signals: MetadataSignals) -> AnyView {
+    let custom = signals.custom;
+    let custom_rows = each(
+        custom,
+        |(key, value): &(String, String)| (key.clone(), value.clone()),
+        |(key, value)| {
+            fact(
+                super::field_labels::field_label(&key),
+                value,
+                &format!("inspect-custom-{}", style::key_part(&key)),
+            )
+        },
+    )
+    .css(css! { gap: theme(space-md); })
+    .key("inspect-custom")
+    .visible(move || custom.with(|rows| !rows.is_empty()));
+    widget(block(SpacingStep::Lg))
+        .children((custom_rows, parts::more_section(signals)))
+        .key("inspect-more")
+        .into_any()
+}
+
+/// 撤销和重做。改动自动保存，改错了从这里退回去；没有可退的时候不占位。
+fn history_steps(head: Signal<HeadView>) -> AnyView {
     let step = |icon,
                 label: &'static str,
                 key: &'static str,
@@ -292,15 +272,9 @@ fn history_row(head: Signal<HeadView>) -> AnyView {
         .key(key)
         .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(inspect_message(message())))
     };
-    widget(
-        style::row(SpacingStep::Md)
-            .align(AlignSpec::Center)
-            .justify(JustifySpec::SpaceBetween)
-            .width(LengthSpec::Fill),
-    )
-    .children((
-        widget(style::row_label("元数据")),
-        widget(style::row(SpacingStep::Xs)).children((
+    widget(style::row(SpacingStep::Xs))
+        .visible(move || head.with(|head| head.can_undo || head.can_redo))
+        .children((
             step(
                 ARROW_BACK_UP,
                 "撤销元数据修改",
@@ -315,10 +289,9 @@ fn history_row(head: Signal<HeadView>) -> AnyView {
                 |head| head.can_redo,
                 || InspectMessage::RedoMetadata,
             ),
-        )),
-    ))
-    .key("inspect-history")
-    .into_any()
+        ))
+        .key("inspect-history")
+        .into_any()
 }
 
 /// 自定义行：键和值的文字。编辑器自己画的、后端种下的，以及插件信息块已经画出来的（`drawn`）不重复列，没填的不列。
@@ -337,7 +310,7 @@ fn custom_fields(
 }
 
 /// 自动保存撞上服务器的新版本：警告色写明冲突，右边是「采用服务器版本」。没有冲突时不占位。
-/// 放在注释前面，紧挨着被拒绝写入的字段，不沉到只读事实下面（DESIGN.md：冲突必须靠近字段出现）。
+/// 放在星级和备注前面，紧挨着被拒绝写入的字段，不沉到只读事实下面（DESIGN.md：冲突必须靠近字段出现）。
 fn conflict_notice(head: Signal<HeadView>) -> AnyView {
     let conflict = head.with_untracked(|head| head.conflict.clone());
     let notice = Stack::bar(0.0)
@@ -391,98 +364,103 @@ fn target_row(model: &ShellViewModel) -> Option<&FileRow> {
         .find(|row| row.path == path)
 }
 
-/// 注释 / 链接：小标签在上；下面是 34 高的描边框，左边 14px 图标，右边不带边的输入。
-#[allow(clippy::too_many_arguments)]
-fn inline_field(
-    label: &'static str,
-    icon: Icon,
-    key: &'static str,
-    draft: DraftField,
-    placeholder: &'static str,
-    first: bool,
-    signals: MetadataSignals,
-    map: fn(String) -> InspectMessage,
-) -> AnyView {
+/// 备注：和正文一样的字，点了就能改，写几行就占几行。
+fn comment_field(signals: MetadataSignals) -> AnyView {
     let locked = signals.locked();
-    let mut input = TextInput::new(draft.current())
-        .placeholder(placeholder)
+    let mut area = TextArea::new(signals.comment.current())
+        .placeholder("写点备注")
+        .label("备注")
+        .auto_grow(1, COMMENT_ROWS)
+        .bare(true)
         .disabled(untrack(&locked));
-    input.style.set_border(None);
-    input.style.set_background(None);
-    input.style.set_radius(None);
-    input.style.set_control_height(None);
-    input.style.set_control_padding_x(None);
-    input.style.interaction.hovered.border = None;
-    input.style.interaction.focused.border = None;
-    input.style.interaction.hovered.background = None;
-    input.style.interaction.focused.background = None;
-    input.style.interaction.disabled.background = None;
-    input.style.interaction.disabled.border = None;
-    let layout = Arc::make_mut(&mut input.style.layout);
-    layout.flex_grow = Some(1.0);
-    layout.flex_shrink = Some(1.0);
-    layout.min_width = Some(LengthSpec::Px(0.0));
-    layout.width = Some(LengthSpec::Fill);
-    tiers::height(layout, style::TOOLBAR_INNER);
-    tiers::padding(layout, &Edge::X, SpacingStep::Lg);
-    layout.border_width = Some(0.0);
-    layout.theme.border_width = None;
-    let frame = Hairline::hairline(
-        style::row(SpacingStep::Md)
-            .align(AlignSpec::Center)
-            .width(LengthSpec::Fill)
-            .min_width(LengthSpec::Px(0.0))
-            .with_layout(|layout| {
-                tiers::padding(layout, &Edge::X, SpacingStep::Lg);
-                layout.padding_top = Some(LengthSpec::Px(0.0));
-                layout.padding_bottom = Some(LengthSpec::Px(0.0));
-                tiers::min_height(layout, style::TOOLBAR_HEIGHT);
-            })
-            .surface(SemanticColorRole::Background),
-        SemanticColorRole::BorderSoft,
-    )
-    .radius(RadiusTier::Lg);
-    widget(style::meta_row(first))
-        .key(format!("{key}-row"))
-        .children((
-            widget(style::row_label(label)).key(format!("{key}-label")),
-            widget(frame).key(format!("{key}-field")).children((
-                widget(
-                    IconGlyph::new(icon)
-                        .size(style::TOOLBAR_ICON)
-                        .role(SemanticColorRole::Muted),
-                )
-                .key(format!("{key}-icon")),
-                widget(input)
-                    .model(draft.signal())
-                    .prop::<bool, fields::text_input::disabled>(locked)
-                    .key(key)
-                    .on_cx(move |_, event: &TextChanged, cx| {
-                        cx.dispatch_program_all(inspect_message(map(event.value.to_string())));
-                    }),
-            )),
-        ))
+    Arc::make_mut(&mut area.style.layout).width = Some(LengthSpec::Fill);
+    widget(area)
+        .model(signals.comment.signal())
+        .prop::<bool, fields::text_area::disabled>(locked)
+        .key("inspect-comment")
+        .on_cx(|_, event: &TextChanged, cx| {
+            cx.dispatch_program_all(inspect_message(InspectMessage::SetComment(
+                event.value.to_string(),
+            )));
+        })
         .into_any()
 }
 
-/// 评分：五颗 34 方的星，间距 `Xs`。到达当前分数的星是金色、浅强调底。再点同一颗回到 0。
+/// 备注最多占几行，再长在里面滚动。
+const COMMENT_ROWS: usize = 8;
+
+/// 链接：「来自」后面跟着地址，点了就能改；能打开的地址右边有「打开链接」。
+pub(super) fn metadata_link(signals: MetadataSignals) -> AnyView {
+    let locked = signals.locked();
+    let link = signals.link.signal();
+    let mut input = TextInput::new(signals.link.current())
+        .placeholder("加链接")
+        .label("链接")
+        .disabled(untrack(&locked));
+    style::bare_input(&mut input);
+    input.style.set_foreground(Some(SemanticColorRole::Accent));
+    let row = style::row(SpacingStep::Sm)
+        .align(AlignSpec::Center)
+        .width(LengthSpec::Fill)
+        .min_width(LengthSpec::Px(0.0));
+    widget(row)
+        .children((
+            widget(style::row_label("来自"))
+                .visible(move || link.with(|link| !link.trim().is_empty()))
+                .key("inspect-link-label"),
+            widget(input)
+                .model(link)
+                .prop::<bool, fields::text_input::disabled>(locked)
+                .key("inspect-link")
+                .on_cx(|_, event: &TextChanged, cx| {
+                    cx.dispatch_program_all(inspect_message(InspectMessage::SetLink(
+                        event.value.to_string(),
+                    )));
+                }),
+            widget(
+                IconButton::new(EXTERNAL_LINK, "打开链接")
+                    .size(ControlSize::Small)
+                    .with_tooltip("打开链接"),
+            )
+            .visible(move || link.with(|link| openable_url(link.trim())))
+            .key("inspect-link-open")
+            .on_cx(move |_, _: &Activate, cx| {
+                let url = link.with_untracked(|link| link.trim().to_string());
+                cx.dispatch_program_all(ShellMessage::Input(InputMessage::OpenExternalUrl { url }));
+            }),
+        ))
+        .key("inspect-link-row")
+        .into_any()
+}
+
+/// 五颗星，右边是撤销和重做。再点同一颗回到 0。
 fn rating_row(signals: MetadataSignals) -> AnyView {
     let rating = signals.rating;
     let stars = stars(
         move || rating.get(),
         signals.locked(),
         "inspect-rate",
+        StarLook::DETAIL,
         |value| inspect_message(InspectMessage::SetRating(value)),
     );
-    widget(style::meta_row(false))
-        .key("inspect-rating-row")
-        .children((
-            widget(style::row_label("评分")).key("inspect-rating"),
-            widget(style::row(SpacingStep::Xs).align(AlignSpec::Center))
-                .key("inspect-rating-stars")
-                .children(stars),
-        ))
-        .into_any()
+    widget(
+        style::row(SpacingStep::Md)
+            .align(AlignSpec::Center)
+            .justify(JustifySpec::SpaceBetween)
+            .width(LengthSpec::Fill)
+            .with_layout(|layout| {
+                // 撤销出来时这一行不变高。
+                tiers::min_height(layout, style::Height::Control(ControlSize::Small));
+            }),
+    )
+    .key("inspect-rating-row")
+    .children((
+        widget(style::row(SpacingStep::Xxs).align(AlignSpec::Center))
+            .key("inspect-rating-stars")
+            .children(stars),
+        history_steps(signals.head),
+    ))
+    .into_any()
 }
 
 /// 五颗可以点的星。`rating` 是现在点亮到第几颗，`send` 把点的那一颗换成消息；批量编辑也用它。
@@ -490,27 +468,27 @@ pub(super) fn stars(
     rating: impl Fn() -> i64 + Send + Clone + 'static,
     locked: impl Fn() -> bool + Send + Clone + 'static,
     key: &str,
-    send: fn(i64) -> ShellMessage,
+    look: StarLook,
+    send: impl Fn(i64) -> ShellMessage + Clone + Send + 'static,
 ) -> Vec<AnyView> {
     let (rating_now, locked_now) = (untrack(&rating), untrack(&locked));
     (1_i64..=5)
         .map(|value| {
-            let rating = rating.clone();
-            let active = move || rating() >= value;
-            let glyph_active = active.clone();
+            let (rating, send) = (rating.clone(), send.clone());
+            let glyph_active = move || rating() >= value;
             let style_locked = locked.clone();
             let active_now = rating_now >= value;
-            let glyph = Stack::column(0.0).style(star_glyph_style(active_now));
+            let glyph = Stack::column(0.0).style(star_glyph_style(active_now, look));
             widget(
                 ListItem::new(format!("{value} 星"))
                     .disabled(locked_now)
-                    .style(star_style(active_now, locked_now)),
+                    .style(star_style(locked_now, look)),
             )
             .prop::<bool, fields::list_item::disabled>(locked.clone())
-            .prop::<NodeStyle, StyleField>(move || star_style(active(), style_locked()))
+            .prop::<NodeStyle, StyleField>(move || star_style(style_locked(), look))
             .content(
                 widget(glyph)
-                    .prop::<NodeStyle, StyleField>(move || star_glyph_style(glyph_active())),
+                    .prop::<NodeStyle, StyleField>(move || star_glyph_style(glyph_active(), look)),
             )
             .key(format!("{key}-{value}"))
             .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(send(value)))
@@ -519,13 +497,12 @@ pub(super) fn stars(
         .collect()
 }
 
-/// 一颗星的外框：34 方的圆，到达分数时浅强调底；不能编辑时淡到主题的停用档。
-fn star_style(active: bool, locked: bool) -> NodeStyle {
+/// 一颗星的外框：圆，悬停时浅强调底；不能编辑时淡到主题的停用档。
+fn star_style(locked: bool, look: StarLook) -> NodeStyle {
     let mut style = NodeStyle::default();
     style.set_radius(None);
-    style.set_background(active.then_some(SemanticColorRole::AccentSoft));
     style.interaction.hovered = SemanticPaint {
-        background: Some(SemanticColorRole::AccentSoft),
+        background: look.hover,
         ..SemanticPaint::default()
     };
     style.interaction.pressed = style.interaction.hovered;
@@ -537,7 +514,7 @@ fn star_style(active: bool, locked: bool) -> NodeStyle {
         &mut layout.min_width,
         &mut layout.min_height,
     ] {
-        *edge = Some(LengthSpec::Px(STAR_BOX));
+        *edge = Some(LengthSpec::Px(look.side));
     }
     layout.flex_grow = Some(0.0);
     layout.flex_shrink = Some(0.0);
@@ -552,35 +529,82 @@ fn star_style(active: bool, locked: bool) -> NodeStyle {
 }
 
 /// 星形图标所在的一层：铺满外框，自绘星形。
-fn star_glyph_style(active: bool) -> NodeStyle {
+fn star_glyph_style(active: bool, look: StarLook) -> NodeStyle {
     Stack::column(0.0)
         .width(LengthSpec::Fill)
         .height(LengthSpec::Fill)
-        .painter(StarPainter { active })
+        .painter(StarPainter { active, look })
         .node_style()
 }
 
-/// 星形图标：18px 描边星，到达分数时警告色（金色），否则弱化色。
+/// 实心星。Tabler 目录里只有描边的，用同一条轮廓填满。
+static STAR_FILLED: IconData = IconData {
+    name: "star-filled",
+    shapes: &[IconShape::Fill(&[
+        IconPathCommand::MoveTo([12.0, 17.75]),
+        IconPathCommand::LineTo([5.828, 20.995]),
+        IconPathCommand::LineTo([7.007, 14.122]),
+        IconPathCommand::LineTo([2.007, 9.255]),
+        IconPathCommand::LineTo([8.907, 8.255]),
+        IconPathCommand::LineTo([11.993, 2.002]),
+        IconPathCommand::LineTo([15.079, 8.255]),
+        IconPathCommand::LineTo([21.979, 9.255]),
+        IconPathCommand::LineTo([16.979, 14.122]),
+        IconPathCommand::LineTo([18.158, 20.995]),
+        IconPathCommand::LineTo([12.0, 17.75]),
+    ])],
+    svg: "",
+};
+
+/// 星星画多大、没点亮的用什么颜色、悬停垫不垫底。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StarLook {
+    side: f32,
+    glyph: f32,
+    idle: SemanticColorRole,
+    hover: Option<SemanticColorRole>,
+}
+
+impl StarLook {
+    /// 详情里的一排。
+    pub(super) const DETAIL: Self = Self {
+        side: STAR_BOX,
+        glyph: STAR_ICON,
+        idle: SemanticColorRole::Faint,
+        hover: Some(SemanticColorRole::AccentSoft),
+    };
+    /// 叠在卡片图上的一排，后面是压暗的图。
+    pub(super) const ON_MEDIA: Self = Self {
+        side: 16.0,
+        glyph: 14.0,
+        idle: SemanticColorRole::OnMedia,
+        hover: None,
+    };
+}
+
+/// 星形图标：到达分数时是警告色（金色）的实心星，否则是描边星。
 #[derive(Clone, Copy, Debug)]
 struct StarPainter {
     active: bool,
+    look: StarLook,
 }
 
 impl Painter for StarPainter {
     fn paint(&self, cx: &mut PaintContext<'_>) {
         let bounds = cx.bounds();
+        let side = self.look.glyph;
         let rect = nana_ui::runtime::LayoutBox {
-            x: bounds.x + (bounds.width - STAR_ICON) / 2.0,
-            y: bounds.y + (bounds.height - STAR_ICON) / 2.0,
-            width: STAR_ICON,
-            height: STAR_ICON,
+            x: bounds.x + (bounds.width - side) / 2.0,
+            y: bounds.y + (bounds.height - side) / 2.0,
+            width: side,
+            height: side,
         };
-        let color = if self.active {
-            STAR_GOLD
+        let (icon, color) = if self.active {
+            (Icon::from_data(&STAR_FILLED), STAR_GOLD)
         } else {
-            SemanticColorRole::Muted
+            (STAR, self.look.idle)
         };
-        cx.icon(rect, STAR, color);
+        cx.icon(rect, icon, color);
     }
 
     fn paint_key(&self) -> u64 {
@@ -596,12 +620,10 @@ struct TagGroupOption {
     tags: Vec<String>,
 }
 
-/// 标签组的投影：展开状态按用户点过的来；菜单里先列仓库的标签分组，再列已有标签（按输入过滤）。
+/// 标签的投影：菜单里先列仓库的标签分组，再列已有标签（按输入过滤）。
 fn tags_view(model: &ShellViewModel) -> TagsView {
     let inspect = &model.inspect;
     let tags = inspect.draft_tags().to_vec();
-    let path = inspect.target_path.clone().unwrap_or_default();
-    let expanded = model.files.tags_expanded(&path, !tags.is_empty());
     let trimmed = model.files.tag_draft.trim().to_string();
     let keyword = trimmed.to_lowercase();
     let menu_open = inspect.tag_menu_open();
@@ -642,8 +664,6 @@ fn tags_view(model: &ShellViewModel) -> TagsView {
         }
     );
     TagsView {
-        path,
-        expanded,
         menu_open,
         groups,
         options,
@@ -685,14 +705,6 @@ pub(super) fn available_tags(model: &ShellViewModel) -> Vec<String> {
     let mut tags = unique.into_iter().map(str::to_string).collect::<Vec<_>>();
     tags.sort_by(|left, right| super::search_collate::compare_zh(left, right));
     tags
-}
-
-fn plain(value: f64) -> String {
-    if value.fract() == 0.0 {
-        format!("{value:.0}")
-    } else {
-        value.to_string()
-    }
 }
 
 fn inspect_message(message: InspectMessage) -> ShellMessage {
