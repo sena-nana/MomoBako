@@ -3,7 +3,7 @@
 //! 尺寸只看文件头，不解码画面。拍摄地点涉及隐私，用户在插件设置里打开后才读。
 
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::Path;
 
 use exif::{Exif, In, Rational, Reader, Tag, Value as ExifValue};
@@ -15,6 +15,8 @@ use serde_json::{Map, Value};
 
 /// 候选的来源名。同一来源再读一次会换掉上一次的候选。
 const SOURCE: &str = "图片信息";
+/// JPEG 的标签写在画面数据前面，只看开头这么多。没有标签的 JPEG 整个交给读标签的库，它会一直找到文件末尾。
+const JPEG_HEAD_BYTES: u64 = 1024 * 1024;
 /// 除了 JPEG，找标签可能要读完整个文件（TIFF 还要整个放进内存），再大的只报尺寸。
 const MAX_TAGGED_BYTES: u64 = 256 * 1024 * 1024;
 /// 同步时一次交来几十个文件，要在单次调用的时限里读完，上限低得多。想要大文件的标签可以手动「读取」。
@@ -86,25 +88,37 @@ fn read_exif(path: &Path, limit: u64) -> Option<Exif> {
     let size = file.metadata().map_or(0, |file| file.len());
     let mut file = BufReader::new(file);
     let head = file.fill_buf().unwrap_or_default();
-    // JPEG 的标签在最前面，不受文件大小影响。
     let jpeg = head.starts_with(&[0xFF, 0xD8]);
     if !jpeg && size > limit {
         eprintln!("image parser skips the tags of a {size} byte file");
         return None;
     }
     // 有一处写坏时，其他标签照样读。
-    let exif = Reader::new()
-        .continue_on_error(true)
-        .read_from_container(&mut file)
-        .or_else(|error| {
-            error.distill_partial_result(|errors| {
-                eprintln!("image parser skipped damaged EXIF tags: {errors:?}");
-            })
-        });
+    let mut reader = Reader::new();
+    reader.continue_on_error(true);
+    let exif = if jpeg {
+        let mut head = Vec::new();
+        if let Err(error) = file.take(JPEG_HEAD_BYTES).read_to_end(&mut head) {
+            eprintln!("image parser cannot read the head of a JPEG: {error}");
+            return None;
+        }
+        reader.read_from_container(&mut Cursor::new(head))
+    } else {
+        reader.read_from_container(&mut file)
+    };
+    let exif = exif.or_else(|error| {
+        error.distill_partial_result(|errors| {
+            eprintln!("image parser skipped damaged EXIF tags: {errors:?}");
+        })
+    });
     match exif {
         Ok(exif) => Some(exif),
-        // 没有 EXIF，或者是读尺寸的库认得、它不认得的格式。
-        Err(exif::Error::NotFound(_) | exif::Error::InvalidFormat("Unknown image format")) => None,
+        // 没有 EXIF（JPEG 只给了开头一段，没有时报的是 Broken JPEG file），或者是读尺寸的库认得、
+        // 它不认得的格式。
+        Err(
+            exif::Error::NotFound(_)
+            | exif::Error::InvalidFormat("Unknown image format" | "Broken JPEG file"),
+        ) => None,
         Err(error) => {
             eprintln!("image parser cannot read EXIF: {error}");
             None
@@ -310,6 +324,24 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found["新.JPG"]["shotAt"], "2026/12/01 10:20:30");
         assert!(found["新.JPG"].get("gps").is_none());
+    }
+
+    /// 没有标签的 JPEG 只看开头，照样有尺寸，不当成坏文件。
+    #[test]
+    fn a_large_jpeg_without_tags_keeps_its_size() {
+        let mut bytes = vec![
+            0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 200, 1, 44, 1, 1, 0x11, 0,
+        ];
+        bytes.extend([0xFF, 0xDA, 0, 2]);
+        bytes.resize(3 * JPEG_HEAD_BYTES as usize, 0);
+        let path = std::env::temp_dir().join(format!("momobako-plain-{}.jpg", std::process::id()));
+        std::fs::write(&path, bytes).expect("photo");
+        let fields = read_fields(&path, false, MAX_SYNC_BYTES);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            Value::Object(fields.expect("fields")),
+            serde_json::json!({ "width": 300, "height": 200, "orientation": "横向" })
+        );
     }
 
     /// 末尾指向下一组标签的位置写坏时，前面读到的标签照样用。

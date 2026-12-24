@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     panic::{catch_unwind, AssertUnwindSafe},
     path::Path,
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
@@ -68,6 +69,10 @@ pub fn candidates_batch(
     Ok(json!({ "candidatesByPath": candidates, "errorsByPath": errors }))
 }
 
+/// 一批最多读这么久。宿主单次调用限 30 秒，超时的话整批都白读，下次又停在同一批；先交回读完的，
+/// 剩下的下次同步再读。
+const DEFAULTS_BUDGET: Duration = Duration::from_secs(20);
+
 #[derive(Debug, Deserialize)]
 struct DefaultsPayload {
     entries: Vec<DefaultsEntry>,
@@ -96,6 +101,16 @@ pub fn defaults_batch(
     wanted: impl Fn(&DefaultsEntry) -> bool,
     read: impl Fn(&Path) -> Result<Map<String, Value>, String>,
 ) -> Result<Value, String> {
+    defaults_within(DEFAULTS_BUDGET, request, wanted, read)
+}
+
+fn defaults_within(
+    budget: Duration,
+    request: PluginCallEnvelope,
+    wanted: impl Fn(&DefaultsEntry) -> bool,
+    read: impl Fn(&Path) -> Result<Map<String, Value>, String>,
+) -> Result<Value, String> {
+    let started = Instant::now();
     if request.method != DEFAULTS_BATCH {
         return Err(format!("unsupported method: {}", request.method));
     }
@@ -106,6 +121,10 @@ pub fn defaults_batch(
         let Some(file) = entry.absolute_path.as_deref().map(Path::new) else {
             continue;
         };
+        if started.elapsed() >= budget {
+            eprintln!("metadata defaults ran out of time, the rest waits for the next sync");
+            break;
+        }
         let fields = catch_unwind(AssertUnwindSafe(|| read(file)))
             .unwrap_or_else(|_| Err("文件内容异常，解析中断".to_string()));
         match fields {
@@ -227,6 +246,26 @@ mod tests {
         assert_eq!(
             answer.expect("整批有结果"),
             json!({ "defaultsByPath": { "new": { "width": 2 } } })
+        );
+    }
+
+    /// 时间用完时交回已经读完的，不再打开后面的。
+    #[test]
+    fn defaults_hand_back_what_was_read_in_time() {
+        let mut request = batch_request(["a", "b"].map(|name| (name, Path::new(name))));
+        request.method = DEFAULTS_BATCH.into();
+        let answer = defaults_within(
+            Duration::from_millis(20),
+            request,
+            |_| true,
+            |_| {
+                std::thread::sleep(Duration::from_millis(30));
+                Ok(Map::from_iter([("width".to_string(), json!(1))]))
+            },
+        );
+        assert_eq!(
+            answer.expect("有结果"),
+            json!({ "defaultsByPath": { "a": { "width": 1 } } })
         );
     }
 }
