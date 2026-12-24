@@ -255,6 +255,12 @@ impl ShellViewModel {
         smart_folder_id: &str,
         result: Result<SmartFolderResult, String>,
     ) {
+        let expected = self.sidebar.bound_repo_id() == Some(repo_id)
+            && self.sidebar.active_smart_folder_id.as_deref() == Some(smart_folder_id);
+        let quiet = expected && self.sidebar.smart_quiet;
+        if quiet && !self.sidebar.settle_quiet(result.as_ref().err()) {
+            return;
+        }
         let succeeded = result.is_ok();
         let summary = match &result {
             Ok(result) => Ok(SmartResultSummary::of(smart_folder_id, result)),
@@ -266,9 +272,12 @@ impl ShellViewModel {
         {
             self.files
                 .set_virtual_rows(result.map(|result| result.query.rows).unwrap_or_default());
-            let quiet = std::mem::take(&mut self.sidebar.smart_quiet);
             if succeeded && !quiet && self.workspace.panel == WorkspacePanel::SmartFolder {
                 self.files.drop_smart_selection();
+            }
+            // 平常的查询在途时改过素材，这份结果可能是改之前的。
+            if std::mem::take(&mut self.sidebar.smart_again) {
+                self.sidebar.requery_quietly();
             }
         }
     }

@@ -62,6 +62,7 @@ impl SidebarState {
         };
         self.smart_loading = true;
         self.smart_quiet = false;
+        self.smart_again = false;
         self.smart_error.clear();
         let repo_id = repo_id.to_string();
         self.effects.push(if self.filter_view().is_some() {

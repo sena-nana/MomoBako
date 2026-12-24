@@ -270,28 +270,49 @@ fn a_smart_folder_is_queried_again() {
             .any(|effect| matches!(effect, crate::shell::SidebarEffect::QuerySmartFolder { .. }))
     );
     assert!(!model.sidebar.smart_loading);
+    let ctx = FileContext::from_model(&model);
 
     let selected = model.files.selected.clone();
-    let mut answer = || {
-        let repo_id = model.workspace.active_repo_id.clone().expect("仓库");
-        let query = VirtualQuery {
+    // 又改了一次，前一次的结果不用，回来再查一次；两次都不动选择和撤销。
+    model.sidebar.requery_quietly();
+    assert!(model.sidebar.take_effects().is_empty(), "同时只查一次");
+    answer(&mut model, Ok(Vec::new()));
+    assert_eq!(model.files.listed_rows(&ctx).len(), rows.len());
+    assert_eq!(model.sidebar.take_effects().len(), 1);
+    answer(&mut model, Ok(rows.clone()));
+    assert_eq!(model.files.selected, selected);
+    assert!(model.files.batch_note().1);
+
+    model.sidebar.requery_quietly();
+    answer(&mut model, Err("断了".into()));
+    assert_eq!(
+        model.files.listed_rows(&ctx).len(),
+        rows.len(),
+        "没查到留着原来的"
+    );
+    assert_eq!(model.files.selected, selected);
+
+    model.sidebar.query_active_smart_folder();
+    answer(&mut model, Ok(rows));
+    assert!(model.files.selected.is_empty(), "平常的查询照旧清掉选择");
+}
+
+/// 交回智能文件夹「参考」的查询结果。
+fn answer(model: &mut ShellViewModel, rows: Result<Vec<FileRow>, String>) {
+    let repo_id = model.workspace.active_repo_id.clone().expect("仓库");
+    let result = rows.map(|rows| SmartFolderResult {
+        name: "参考".into(),
+        filter: Default::default(),
+        query: VirtualQuery {
             count: rows.len(),
-            rows: rows.clone(),
-        };
-        let result = Ok(SmartFolderResult {
-            name: "参考".into(),
-            filter: Default::default(),
-            query,
-        });
-        model.reduce(ShellMessage::Sidebar(
-            SidebarMessage::SidebarSmartFolderQueried {
-                repo_id,
-                smart_folder_id: "参考".into(),
-                result,
-            },
-        ));
-        (model.files.selected.clone(), model.files.batch_note().1)
-    };
-    assert_eq!(answer(), (selected, true));
-    assert!(answer().0.is_empty(), "平常的查询照旧清掉选择");
+            rows,
+        },
+    });
+    model.reduce(ShellMessage::Sidebar(
+        SidebarMessage::SidebarSmartFolderQueried {
+            repo_id,
+            smart_folder_id: "参考".into(),
+            result,
+        },
+    ));
 }
