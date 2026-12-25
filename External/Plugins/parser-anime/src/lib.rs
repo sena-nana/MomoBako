@@ -49,11 +49,15 @@ struct Entry {
 }
 
 fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
-    if request.method != "metadata.defaults.batch" {
-        return Err(format!("unsupported method: {}", request.method));
+    match request.method.as_str() {
+        "metadata.defaults.batch" => defaults_batch(request.payload),
+        method => Err(format!("unsupported method: {method}")),
     }
-    let payload: Payload =
-        serde_json::from_value(request.payload).map_err(|error| error.to_string())?;
+}
+
+/// 一批文件各自要填的字段，不像番剧的不在里面。
+fn defaults_batch(payload: Value) -> Result<Value, String> {
+    let payload: Payload = serde_json::from_value(payload).map_err(|error| error.to_string())?;
     let defaults: BTreeMap<_, _> = payload
         .entries
         .into_iter()

@@ -25,6 +25,7 @@ pub struct Extra {
     pub label: Option<String>,
 }
 
+/// 哪里来的视频都可能写的：分辨率、编码、片源和字幕格式。
 const WEAK: &[&str] = &[
     "480p",
     "540p",
@@ -40,46 +41,49 @@ const WEAK: &[&str] = &[
     "avc",
     "hevc",
     "h265",
+    "x265",
     "aac",
     "ac3",
+    "flac",
     "mp4",
     "mkv",
     "avi",
     "1280x720",
     "1920x1080",
     "3840x2160",
+    "bd",
+    "bluray",
+    "bdmv",
+    "bdremux",
+    "web",
+    "webdl",
+    "webrip",
+    "cr",
+    "sub",
+    "subs",
+    "ass",
+    "srt",
+    "pgs",
+    "jp",
+    "jpn",
 ];
+/// 基本只有番剧发布才写的。
 const STRONG: &[&str] = &[
     "10bit",
     "8bit",
     "hi10p",
     "ma10p",
     "ma444",
-    "x265",
-    "flac",
     "bdrip",
-    "bdremux",
-    "bdmv",
-    "bd",
-    "bluray",
-    "webrip",
-    "web",
-    "webdl",
     "dvdrip",
     "tvrip",
     "baha",
     "bahamut",
     "bilibili",
     "crunchyroll",
-    "cr",
     "multisub",
     "srtx2",
     "assx2",
-    "sub",
-    "subs",
-    "ass",
-    "srt",
-    "pgs",
 ];
 /// 字幕语言的写法。一个标签可以写几种，如 `GB_JP`、`CHS&JPN`。
 const LANGUAGES: &[(&str, &[&str])] = &[
@@ -120,7 +124,7 @@ const CHINESE: &[(&str, &[&str])] = &[
 const NUMBERED: &[&str] = &["sp", "ova", "oad", "ona"];
 /// 其余特典，不编进集数。
 const BONUS: &[&str] = &[
-    "ncop", "nced", "pv", "cm", "menu", "trailer", "teaser", "preview", "iv", "mv",
+    "ncop", "nced", "pv", "cm", "menu", "trailer", "teaser", "preview",
 ];
 
 /// 发布标签；不是标签时为空。纯十六进制的校验码也算标签。
@@ -143,7 +147,7 @@ pub fn tag(text: &str) -> Option<Tag> {
             .map(|(_, languages)| *languages);
         if languages.is_some() || STRONG.contains(&word) {
             let tag = found.get_or_insert_default();
-            tag.strong = true;
+            tag.strong |= !WEAK.contains(&word);
             tag.languages.extend(languages.unwrap_or_default());
         } else if WEAK.contains(&word) {
             found.get_or_insert_default();
@@ -157,12 +161,22 @@ pub fn tag(text: &str) -> Option<Tag> {
     found
 }
 
+/// 开头那个括号是不是标签。字幕组的名字里也会有标签词，如 `Sakurato.Sub`、「简体字幕组」，全是标签词才算。
+pub fn is_leading_tag(text: &str) -> bool {
+    !text.contains(['组', '組', '社'])
+        && text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .all(|word| tag(word).is_some())
+}
+
 /// 标题以外、也不是字幕组的分类词，例如「★10月新番★」。
 pub fn is_noise(text: &str) -> bool {
     let label = ["新番", "国漫", "连载", "合集", "全集"]
         .iter()
         .any(|word| text.contains(word));
-    (label && text.chars().count() <= 8) || range(text)
+    let finished = ["end", "fin", "完", "完结"].contains(&text.trim().to_lowercase().as_str());
+    (label && text.chars().count() <= 8) || finished || range(text)
 }
 
 /// 「01-12」这样一整季的范围。
@@ -214,7 +228,7 @@ fn after_number(rest: &str) -> &str {
     rest
 }
 
-/// 从一段文字的开头读集数，交回剩下的。`plain` 时允许光写数字（最多三位）。
+/// 从一段文字的开头读集数，交回剩下的。`plain` 时允许光写数字，年份除外。
 ///
 /// 认「第04话」「EP04」「E04」「#04」「04v2」「04 END」「12.5」。数字后面要断开，`1080p`、`3D` 不算。
 pub fn episode(text: &str, plain: bool) -> Option<(Episode, &str)> {
@@ -241,7 +255,8 @@ pub fn episode(text: &str, plain: bool) -> Option<(Episode, &str)> {
         None => return None,
     };
     let (number, rest) = leading_number(digits)?;
-    if marked.is_none() && digits.bytes().take_while(u8::is_ascii_digit).count() > 3 {
+    let whole = digits.bytes().take_while(u8::is_ascii_digit).count();
+    if marked.is_none() && year(&digits[..whole]).is_some() {
         return None;
     }
     let rest = after_number(rest);
@@ -253,6 +268,11 @@ pub fn episode(text: &str, plain: bool) -> Option<(Episode, &str)> {
         },
         rest,
     ))
+}
+
+/// 光写数字的分辨率，写在括号里时不当集数。
+pub fn is_resolution(text: &str) -> bool {
+    ["480", "720", "1080", "1440", "2160"].contains(&text.trim())
 }
 
 /// 从一段文字的开头读「S02E04」，交回季、集数和剩下的。

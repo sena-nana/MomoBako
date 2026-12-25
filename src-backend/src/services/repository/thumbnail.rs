@@ -460,20 +460,26 @@ pub(super) fn generate_video_thumbnail(
     let duration_us = media_probe::probe(source_path)
         .ok()
         .and_then(|probe| probe.duration_us);
-    let status = child_process::command(external_tools::ffmpeg_path())
-        .args(video_thumbnail_ffmpeg_args(
-            source_path,
-            thumbnail_path,
-            duration_us,
-        ))
-        .status()
-        .map_err(|error| format!("ffmpeg unavailable: {error}"))?;
-
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("ffmpeg exited with status: {status}"))
+    // 上次半途留下的不能当成这次的结果。
+    let _ = fs::remove_file(thumbnail_path);
+    let mut failure = "视频里取不出画面".to_string();
+    // 没下完的文件、画面比声音短的文件，中间没有画面，这时 ffmpeg 照样算成功，只是不写文件。退回开头再取。
+    for second in [thumbnail_second(duration_us), 1.0, 0.0] {
+        let status = child_process::command(external_tools::ffmpeg_path())
+            .args(video_thumbnail_ffmpeg_args(
+                source_path,
+                thumbnail_path,
+                second,
+            ))
+            .status()
+            .map_err(|error| format!("ffmpeg unavailable: {error}"))?;
+        if !status.success() {
+            failure = format!("ffmpeg exited with status: {status}");
+        } else if thumbnail_path.is_file() {
+            return Ok(());
+        }
     }
+    Err(failure)
 }
 
 /// 音频的缩略图是它的封面；自己没有、文件夹里也没有时交回假。
@@ -488,7 +494,7 @@ pub(super) fn generate_audio_thumbnail(
 }
 
 /// 从哪一秒取画面：全长的五分之一处。片头常是黑场、标志或同一段片头曲，每一集看上去都一样。
-fn thumbnail_second(duration_us: Option<u64>) -> f64 {
+pub(super) fn thumbnail_second(duration_us: Option<u64>) -> f64 {
     duration_us.map_or(1.0, |duration| duration as f64 / 5_000_000.0)
 }
 
@@ -496,15 +502,18 @@ fn thumbnail_second(duration_us: Option<u64>) -> f64 {
 pub(super) fn video_thumbnail_ffmpeg_args(
     source_path: &Path,
     thumbnail_path: &Path,
-    duration_us: Option<u64>,
+    second: f64,
 ) -> Vec<OsString> {
-    vec![
+    // 从头取时不写位置：没下完的 MKV 没有索引，跳到零秒会一下跳到文件尾。
+    let mut args: Vec<OsString> = Vec::new();
+    if second > 0.0 {
+        args.extend(["-ss".into(), format!("{second:.3}").into()]);
+    }
+    args.extend([
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),
         "-y".into(),
-        "-ss".into(),
-        format!("{:.3}", thumbnail_second(duration_us)).into(),
         "-i".into(),
         source_path.as_os_str().to_os_string(),
         "-frames:v".into(),
@@ -514,7 +523,8 @@ pub(super) fn video_thumbnail_ffmpeg_args(
         "-vf".into(),
         format!("thumbnail=24,scale='min({THUMBNAIL_SIZE},iw)':-1").into(),
         thumbnail_path.as_os_str().to_os_string(),
-    ]
+    ]);
+    args
 }
 
 #[derive(Debug, Default)]

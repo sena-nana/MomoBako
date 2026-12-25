@@ -26,7 +26,7 @@ const SHELVES: &[&str] = &[
 ///
 /// 算法：文件名自己够用就只看它；缺字幕组或标题时往上看两层文件夹，跳过「Season 2」「SPs」这种只分季和
 /// 特典的。普通视频也会叫「xx - 02」，所以要有番剧才有的写法才认：
-/// - 有字幕组，并且既有集数又有发布标签，或者有番剧发布才写的标签；
+/// - 有字幕组，并且有番剧发布才写的标签；字幕组和集数都写在文件名里时，有普通的发布标签也算；
 /// - 没有字幕组，但写的是「第几话」，或者集数单独在方括号里又带标签。这时要写明类型，
 ///   因为类型规则只看字幕组和 Bangumi 编号。
 pub fn defaults(path: &str) -> Option<Map<String, Value>> {
@@ -35,8 +35,11 @@ pub fn defaults(path: &str) -> Option<Map<String, Value>> {
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     let mut release = read(stem, true);
     let mut bonus = release.extra.is_some();
+    let own_group = release.group.is_some();
     for folder in folders.into_iter().rev().take(2) {
-        if release.group.is_some() && release.title.is_some() {
+        // 名字已经够用，再往上只看季。
+        let complete = release.group.is_some() && release.title.is_some();
+        if complete && release.season.is_some() {
             break;
         }
         if words::is_extras_folder(folder) {
@@ -51,12 +54,22 @@ pub fn defaults(path: &str) -> Option<Map<String, Value>> {
         if SHELVES.contains(&folder.to_lowercase().as_str()) {
             break;
         }
-        adopt(&mut release, above);
+        if above.title == release.title {
+            release.season = release.season.or(above.season);
+        }
+        if !complete {
+            adopt(&mut release, above);
+        }
         break;
     }
     let title = release.title.clone()?;
-    let numbered = release.episode.is_some() || bonus;
-    let fansub = release.group.is_some() && ((numbered && release.tagged) || release.strong);
+    let numbered = release.episode.is_some()
+        || release
+            .extra
+            .as_ref()
+            .is_some_and(|extra| extra.label.is_none());
+    let fansub =
+        release.group.is_some() && ((own_group && numbered && release.tagged) || release.strong);
     let talk = release.episode.is_some_and(|episode| episode.talk);
     if !fansub && !talk && !(release.bracketed && release.tagged) {
         return None;

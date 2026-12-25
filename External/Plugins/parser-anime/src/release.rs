@@ -64,10 +64,31 @@ pub fn read(name: &str, episodes: bool) -> Release {
     let mut release = Release::default();
     let mut unknown: Vec<(usize, &str)> = Vec::new();
     let mut text = String::new();
+    // 上一个当成集数的括号。
+    let mut numbered = None;
     for (index, part) in parts(name).into_iter().enumerate() {
         match part {
             Part::Bracket(inside, round) => {
-                if !release.classify(inside, episodes) {
+                let squared = episodes && !round;
+                // 字幕组的名字里带着标签词。
+                if index == 0 && !round && words::tag(inside).is_some() {
+                    if !words::is_leading_tag(inside) {
+                        unknown.push((index, inside));
+                        continue;
+                    }
+                }
+                // 「[组][86][03]」：还没有标题又来一个数字，前一个就是标题。
+                let number = squared && is_number(inside);
+                if let Some(earlier) = numbered.filter(|_| number) {
+                    if text.trim().is_empty() && unknown.len() < 2 {
+                        unknown.push(earlier);
+                        release.episode = None;
+                    }
+                }
+                if number {
+                    numbered = Some((index, inside));
+                }
+                if !release.classify(inside, squared) {
                     if round {
                         text.push_str(&format!("({inside})"));
                     } else {
@@ -109,6 +130,12 @@ pub fn read(name: &str, episodes: bool) -> Release {
     release
 }
 
+/// 括号里只有一个集数。
+fn is_number(inside: &str) -> bool {
+    !words::is_resolution(inside)
+        && words::episode(inside, true).is_some_and(|(_, rest)| words::trim(rest).is_empty())
+}
+
 impl Release {
     /// 给一个括号归类，认不出时返回假。
     fn classify(&mut self, inside: &str, episodes: bool) -> bool {
@@ -118,12 +145,10 @@ impl Release {
                 self.episode = Some(episode);
                 return true;
             }
-            if let Some((episode, rest)) = words::episode(inside, true) {
-                if words::trim(rest).is_empty() && self.episode.is_none() {
-                    self.episode = Some(episode);
-                    self.bracketed = true;
-                    return true;
-                }
+            if is_number(inside) && self.episode.is_none() {
+                self.episode = words::episode(inside, true).map(|(episode, _)| episode);
+                self.bracketed = true;
+                return true;
             }
             if let Some(extra) = words::extra(inside) {
                 self.extra = Some(extra);
@@ -132,6 +157,10 @@ impl Release {
         }
         if let Some(year) = words::year(inside) {
             self.year = Some(year);
+            return true;
+        }
+        if words::is_resolution(inside) {
+            self.tagged = true;
             return true;
         }
         if let Some(tag) = words::tag(inside) {
@@ -160,7 +189,14 @@ impl Release {
         if let Some((at, season, episode, rest)) = found {
             self.season = season.or(self.season);
             self.episode = self.episode.or(Some(episode));
-            self.episode_title = some(rest);
+            // 「01-02」两集合成一个文件：按第一集排，标题写明是哪几集。
+            let joined = rest
+                .strip_prefix(['-', '~'])
+                .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+            self.episode_title = match joined {
+                Some(last) => some(&format!("{:02}-{last}", episode.number)),
+                None => some(rest),
+            };
             return some(&text[..at]);
         }
         // 「标题 NCOP」「标题 - OVA2」：特典写在最后一个词。
@@ -204,16 +240,24 @@ fn find_episode(text: &str, plain: bool) -> Option<(usize, Option<u32>, Episode,
     let dashes = text.char_indices().rev().filter(|(at, c)| {
         matches!(c, '-' | '–') && text[..*at].ends_with(|c: char| c.is_whitespace())
     });
-    let after_dash = dashes
+    let mut after_dash: Vec<_> = dashes
         .filter_map(|(at, dash)| {
             let (episode, rest) = words::episode(&text[at + dash.len_utf8()..], true)?;
             Some((at, None, episode, rest))
         })
-        .last();
+        .collect();
+    // 从右往左数的。后面什么都没有的那个最像集数，如「Harbor - 3 Sisters - 05」；都有时取最左边的。
+    let alone = after_dash
+        .iter()
+        .position(|found| words::trim(found.3).is_empty());
+    let after_dash = match alone {
+        Some(at) => Some(after_dash.swap_remove(at)),
+        None => after_dash.pop(),
+    };
     // 整个名字就是集数，如「04.mkv」「04 - 潮位表.mkv」。
     after_dash.or_else(|| {
         let (episode, rest) = words::episode(text, true)?;
-        let alone = rest.trim().is_empty() || rest.trim_start().starts_with(['-', '–']);
-        alone.then_some((0, None, episode, rest))
+        let whole = rest.trim().is_empty() || rest.trim_start().starts_with(['-', '–']);
+        whole.then_some((0, None, episode, rest))
     })
 }

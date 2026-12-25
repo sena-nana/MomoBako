@@ -83,6 +83,16 @@ fn simplified_chinese_comes_first() {
         picked(vec![track(0, "eng", ""), track(1, "fre", "")], "jpn"),
         text(0)
     );
+    // 「GB」在英语轨道上是英国。
+    let british = vec![track(0, "en-GB", "English (GB)"), track(1, "chi", "繁體")];
+    assert_eq!(picked(british, "en-GB"), text(1));
+    assert_eq!(
+        picked(
+            vec![track(0, "eng", "简体中文"), track(1, "chi", "")],
+            "jpn"
+        ),
+        text(0)
+    );
     // 中文配音只显示文件标成默认的。
     assert_eq!(picked(vec![track(0, "chi", "")], "chi"), None);
     assert_eq!(picked(vec![default], "chi"), text(0));
@@ -371,8 +381,15 @@ fn a_real_episode_plays_with_its_subtitles() {
         &folder,
         &[&graphic[..], &["-c:s", "copy", "pgs.mkv"]].concat(),
     );
-    let mut stream = FfmpegStream::open(&folder.0.join("pgs.mkv")).expect("打开");
+    let pgs = folder.0.join("pgs.mkv");
+    let whole = fs::read(&pgs).expect("读样本");
+    let mut stream = FfmpegStream::open(&pgs).expect("打开");
     assert_shown_on_time(&frames(&mut stream, 0, (320, 320)), '绿');
+
+    // 没下完的照样能放有的那部分。
+    let cut = folder.write("cut.mkv", &whole[..whole.len() / 2]);
+    let mut half = FfmpegStream::open(&cut).expect("打开");
+    assert!(frames(&mut half, 0, (320, 320)).len() > 10);
 
     // 放掉以后进程都结束了，文件能改名，临时文件夹也没了。
     let dir = stream.workspace.file("");

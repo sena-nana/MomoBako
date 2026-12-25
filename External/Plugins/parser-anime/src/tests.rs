@@ -42,10 +42,83 @@ fn names_with_a_plain_title() {
     );
     assert_eq!(read("[Group] 86 - 03 [1080p].mkv")["title"], "86");
     assert_eq!(
-        read("[Group] Harbor/04 - 潮位表 [1080p].mkv")["episodeTitle"],
+        read("[Group] Harbor [BDRip]/04 - 潮位表 [1080p].mkv")["episodeTitle"],
         "潮位表"
     );
     assert_eq!(read("[Group] Harbor 07 [1080p].mkv")["episodeNumber"], 7);
+}
+
+/// 评审里找出来的写法。
+#[test]
+fn tricky_names() {
+    let four = |path: &str| {
+        let fields = read(path);
+        let text = |key: &str| fields[key].as_str().unwrap_or_default().to_string();
+        (
+            text("title"),
+            text("seasonTitle"),
+            fields["episodeNumber"].as_u64(),
+            text("episodeTitle"),
+        )
+    };
+    let of = |title: &str, season: &str, number: u64, episode: &str| {
+        (
+            title.to_string(),
+            season.to_string(),
+            Some(number),
+            episode.to_string(),
+        )
+    };
+    for (path, wanted) in [
+        (
+            "[SubsPlease] Long Voyage - 1122 (1080p) [3FA8C21B].mkv",
+            of("Long Voyage", "", 1122, ""),
+        ),
+        (
+            "[组][长途航行][1080][1080P][CHS].mp4",
+            ("长途航行".into(), String::new(), None, String::new()),
+        ),
+        (
+            "[组][长途航行][1122][1080P][CHS].mp4",
+            of("长途航行", "", 1122, ""),
+        ),
+        (
+            "[Group] Harbor IV [03][1080p].mkv",
+            of("Harbor IV", "", 3, ""),
+        ),
+        (
+            "[Group] Harbor - 3 Sisters - 05 [1080p].mkv",
+            of("Harbor - 3 Sisters", "", 5, ""),
+        ),
+        ("[Group][86][03][1080P].mp4", of("86", "", 3, "")),
+        ("[雾港列车][04][END][1080P].mp4", of("雾港列车", "", 4, "")),
+        (
+            "[Group] Harbor - 01-02 [1080p].mkv",
+            of("Harbor", "", 1, "01-02"),
+        ),
+        (
+            "[Group] Harbor S2 [BDRip]/[Group] Harbor - 04 [1080p].mkv",
+            of("Harbor", "第二季", 4, ""),
+        ),
+        (
+            "[Group] Harbor S2 [BDRip]/Harbor - 04.mkv",
+            of("Harbor", "第二季", 4, ""),
+        ),
+        (
+            "[Sakurato.Sub] Harbor - 04 [1080p].mkv",
+            of("Harbor", "", 4, ""),
+        ),
+    ] {
+        assert_eq!(four(path), wanted, "{path}");
+    }
+    assert_eq!(
+        read("[Sakurato.Sub] Harbor - 04 [1080p].mkv")["fansubGroup"],
+        "Sakurato.Sub"
+    );
+    assert_eq!(
+        read("[雾港列车][04][END][1080P].mp4")["libraryKind"],
+        "anime"
+    );
 }
 
 /// 全用括号写的。
@@ -123,6 +196,13 @@ fn ordinary_videos_are_left_alone() {
         "[客户] 成片 - 02.mp4",
         "[客户] 成片 [1080p].mp4",
         "课程/第04集.mp4",
+        "[客户] 成片 [web].mp4",
+        "[客户] 宣传片 [JP].mp4",
+        "[客户] 素材 [4K]/02.mp4",
+        "【电影天堂】某片[BD-1080p][国语中字].mp4",
+        "标题 (1) [1080p].mp4",
+        "[歌手] 歌名 MV [1080p].mp4",
+        "[歌手] 歌名 PV [1080p].mp4",
         "The.Show.S01E02.1080p.WEB-DL.x264-GRP.mkv",
         "2024-05-01 12.30.10.mp4",
         "clip.avi",

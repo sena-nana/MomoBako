@@ -38,6 +38,8 @@ const DEFAULT_RATE: f64 = 30.0;
 const MAX_RATE: f64 = 60.0;
 /// 拖着窗口改大小时，隔这么久才按新尺寸重起一次。
 const RESIZE_EVERY: Duration = Duration::from_millis(500);
+/// 比全长短这么多才算提前结束。声音和画面本来就可能差一点。
+const EARLY_END_US: u64 = 10_000_000;
 /// 内封字幕取出来之前最多等这么久再开始放。小文件一下就好，不用中途再换画面。
 const SUBTITLE_WAIT: Duration = Duration::from_millis(300);
 
@@ -85,7 +87,20 @@ pub(super) fn better_than_system(path: &Path) -> bool {
         .picture
         .as_ref()
         .is_some_and(|picture| picture.codec == "h264" && picture.pixels.contains("p10"));
-    deep || subtitles::pick(path, &probe).is_some()
+    (deep || subtitles::pick(path, &probe).is_some()) && decodes(path)
+}
+
+/// 真的解一帧和一小段声音试试。列得出流不等于解得开，本机的 ffmpeg 可能缺解码器，这时该留给系统。
+fn decodes(path: &Path) -> bool {
+    let tried = Workspace::create().and_then(|workspace| {
+        let args = ["-frames:v", "1", "-t", "0.2", "-f", "null"];
+        workspace
+            .decode(&external_tools::input_path(path), 0, &args, "try.log")?
+            .outcome()
+    });
+    tried
+        .inspect_err(|error| eprintln!("Nana ffmpeg 解不了 {}：{error}", path.display()))
+        .is_ok()
 }
 
 /// 打开。没有 ffmpeg 时会等它下载完。
@@ -203,12 +218,6 @@ impl FfmpegStream {
         }
     }
 
-    fn frame_us(&self, count: u64) -> u64 {
-        let (top, bottom) = self.rate;
-        let us = u128::from(count) * 1_000_000 * u128::from(bottom) / u128::from(top);
-        u64::try_from(us).unwrap_or(u64::MAX)
-    }
-
     /// 按 `size` 从 [`Self::video_from`] 起画面进程。
     fn start_video(&mut self, picture: &MediaPicture, size: (u32, u32)) -> Result<(), String> {
         let graph = video_graph(
@@ -245,7 +254,7 @@ impl FfmpegStream {
     /// 从还没读的那一帧起重新开始，换尺寸或换字幕时用。
     fn restart_video(&mut self) {
         if let Some(frames) = self.video.take() {
-            self.video_from = frames.from_us + self.frame_us(frames.count);
+            self.video_from = frames.from_us + frame_us(self.rate, frames.count);
         }
     }
 
@@ -255,6 +264,9 @@ impl FfmpegStream {
             return Ok(VideoRead::End);
         };
         if frames.count > 0 {
+            let outcome = frames.pipe.outcome();
+            let at = frames.from_us + frame_us(self.rate, frames.count);
+            log_early_end("画面", outcome, at, self.info.duration_us);
             return Ok(VideoRead::End);
         }
         let Err(error) = frames.pipe.outcome() else {
@@ -305,8 +317,12 @@ impl StreamDecoder for FfmpegStream {
         };
         let bytes = sound.pipe.read(AUDIO_BYTES)?;
         if bytes.len() < 4 {
+            let outcome = sound.pipe.outcome();
             if sound.frames == 0 {
-                sound.pipe.outcome()?;
+                outcome?;
+            } else {
+                let at = sound.from_us + AUDIO.frames_to_us(sound.frames);
+                log_early_end("声音", outcome, at, self.info.duration_us);
             }
             return Ok(AudioRead::End);
         }
@@ -351,8 +367,8 @@ impl StreamDecoder for FfmpegStream {
         }
         let (from, count) = (frames.from_us, frames.count);
         frames.count += 1;
-        let start_us = from + self.frame_us(count);
-        let end_us = from + self.frame_us(count + 1);
+        let start_us = from + frame_us(self.rate, count);
+        let end_us = from + frame_us(self.rate, count + 1);
         if end_us <= wanted.from_us {
             return Ok(VideoRead::Skipped);
         }
@@ -371,6 +387,21 @@ impl StreamDecoder for FfmpegStream {
         self.video_from = position_us;
         self.audio_from = position_us;
         Ok(())
+    }
+}
+
+/// 第 `count` 帧离开头多远。
+fn frame_us((top, bottom): (u32, u32), count: u64) -> u64 {
+    let us = u128::from(count) * 1_000_000 * u128::from(bottom) / u128::from(top);
+    u64::try_from(us).unwrap_or(u64::MAX)
+}
+
+/// 离片尾还远就读完了，多半是文件不完整或 ffmpeg 中途退出，记下来。已经放出来的照样算数。
+fn log_early_end(what: &str, outcome: Result<(), String>, at: u64, duration: Option<u64>) {
+    if let Err(error) = outcome {
+        eprintln!("Nana {what}在 {at} 微秒处中断：{error}");
+    } else if let Some(duration) = duration.filter(|duration| at + EARLY_END_US < *duration) {
+        eprintln!("Nana {what}只到 {at} 微秒，全长 {duration} 微秒，文件可能不完整");
     }
 }
 

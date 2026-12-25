@@ -7,9 +7,39 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use crate::backend::services::{child_process, external_tools};
+
+const PREFIX: &str = "momobako-stream-";
+/// 隔了这么久没动的临时文件夹是退出程序时没来得及删的。
+const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// 删掉以前留下的。别的窗口可能正在用新的，所以只删旧的。
+fn sweep(temp: &Path) {
+    let entries = match fs::read_dir(temp) {
+        Ok(entries) => entries,
+        Err(error) => {
+            eprintln!("Nana 看不了临时目录 {}：{error}", temp.display());
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let mine = entry.file_name().to_string_lossy().starts_with(PREFIX);
+        let age = || entry.metadata().ok()?.modified().ok()?.elapsed().ok();
+        if mine
+            && age().is_some_and(|age| age > LEFT_BEHIND)
+            && let Err(error) = fs::remove_dir_all(entry.path())
+        {
+            eprintln!(
+                "Nana 删不掉旧的临时文件夹 {}：{error}",
+                entry.path().display()
+            );
+        }
+    }
+}
 
 /// 一次播放用的临时文件夹，放掉时删除。
 pub(super) struct Workspace {
@@ -20,11 +50,16 @@ impl Workspace {
     pub(super) fn create() -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = format!(
-            "momobako-stream-{}-{}",
+            "{PREFIX}{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let dir = std::env::temp_dir().join(name);
+        let temp = std::env::temp_dir();
+        static SWEPT: Once = Once::new();
+        SWEPT.call_once(|| sweep(&temp));
+        let dir = temp.join(name);
+        // 进程号会重用，不能混进别人留下的字体。
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("fonts"))
             .map_err(|error| format!("建不了播放用的临时文件夹：{error}"))?;
         Ok(Self { dir })
@@ -56,9 +91,13 @@ impl Workspace {
         output: &[&str],
         log: &str,
     ) -> Result<Pipe, String> {
-        let mut child = self
-            .ffmpeg(log)?
-            .args(["-ss", &format!("{:.6}", from_us as f64 / 1_000_000.0), "-i"])
+        let mut command = self.ffmpeg(log)?;
+        // 从头开始时不写：没下完的 MKV 没有索引，跳到零秒会一下跳到文件尾。
+        if from_us > 0 {
+            command.args(["-ss", &format!("{:.6}", from_us as f64 / 1_000_000.0)]);
+        }
+        let mut child = command
+            .arg("-i")
             .arg(input)
             .args(output)
             .arg("pipe:1")

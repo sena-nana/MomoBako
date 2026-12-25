@@ -42,7 +42,9 @@ pub(super) enum Place {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Subtitle {
     pub place: Place,
-    /// 语言代码、轨道名或文件名里视频名之后的部分，合在一起找语言。
+    /// 视频里写的语言代码，旁边的文件没有。
+    language: String,
+    /// 轨道名，或者文件名里视频名之后的部分。
     words: String,
     default: bool,
     forced: bool,
@@ -70,7 +72,8 @@ pub(super) fn list(path: &Path, probe: &MediaProbe) -> Vec<Subtitle> {
         };
         Some(Subtitle {
             place,
-            words: format!("{} {}", track.language, track.title),
+            language: track.language.clone(),
+            words: track.title.clone(),
             default: track.default,
             forced: track.forced,
         })
@@ -104,6 +107,7 @@ fn beside(path: &Path) -> Vec<Subtitle> {
             let known = FILES.contains(&extension.to_lowercase().as_str());
             known.then(|| Subtitle {
                 place: Place::File(entry.path()),
+                language: String::new(),
                 words: words.to_string(),
                 default: false,
                 forced: false,
@@ -115,22 +119,34 @@ fn beside(path: &Path) -> Vec<Subtitle> {
     found
 }
 
-/// 从语言代码和轨道名认中文。
-fn chinese(words: &str) -> Option<Chinese> {
-    let lower = words.to_lowercase();
-    let tokens: Vec<&str> = lower
+/// 从语言代码和轨道名认中文。名字里写着汉字的最可信，其次看语言代码：写明是别的语言的，
+/// 名字里的 `GB`、`SC` 就是别的意思，如「English (GB)」。
+fn chinese(language: &str, words: &str) -> Option<Chinese> {
+    let (language, words) = (language.to_lowercase(), words.to_lowercase());
+    let says = |marks: &[&str]| marks.iter().any(|mark| words.contains(mark));
+    if says(&["简", "簡"]) {
+        return Some(Chinese::Simplified);
+    } else if says(&["繁"]) {
+        return Some(Chinese::Traditional);
+    }
+    let said = !language.is_empty() && language != "und";
+    let spoken = ["zh", "chi", "cmn", "chs", "cht"];
+    if said && !spoken.iter().any(|code| language.starts_with(code)) {
+        return says(&["中文", "中字"]).then_some(Chinese::Unsaid);
+    }
+    let all = format!("{language} {words}");
+    let tokens: Vec<&str> = all
         .split(|c: char| !c.is_alphanumeric())
         .filter(|token| !token.is_empty())
         .collect();
     let has = |names: &[&str]| tokens.iter().any(|token| names.contains(token));
-    let says = |marks: &[&str]| marks.iter().any(|mark| lower.contains(mark));
-    if says(&["简", "簡", "zh-hans", "zh-cn"]) || has(&["chs", "sc", "gb", "jpsc", "scjp"]) {
-        Some(Chinese::Simplified)
-    } else if says(&["繁", "zh-hant", "zh-tw", "zh-hk"])
-        || has(&["cht", "tc", "big5", "jptc", "tcjp"])
+    if has(&["hans", "cn", "chs", "sc", "jpsc", "scjp"])
+        || (has(&["gb"]) && !has(&["en", "eng", "english"]))
     {
+        Some(Chinese::Simplified)
+    } else if has(&["hant", "tw", "hk", "cht", "tc", "big5", "jptc", "tcjp"]) {
         Some(Chinese::Traditional)
-    } else if says(&["中文", "中字", "中英", "中日"]) || has(&["chi", "zho", "zh"]) {
+    } else if says(&["中文", "中字", "中英", "中日"]) || has(&["chi", "zho", "zh", "cmn"]) {
         Some(Chinese::Unsaid)
     } else {
         None
@@ -149,13 +165,13 @@ pub(super) fn pick(path: &Path, probe: &MediaProbe) -> Option<Subtitle> {
 fn dubbed(probe: &MediaProbe) -> bool {
     let track = probe.audio.iter().find(|track| track.default);
     let track = track.or(probe.audio.first());
-    track.is_some_and(|track| chinese(&format!("{} {}", track.language, track.title)).is_some())
+    track.is_some_and(|track| chinese(&track.language, &track.title).is_some())
 }
 
 pub(super) fn choose(subtitles: Vec<Subtitle>, dubbed: bool) -> Option<Subtitle> {
     let score = |subtitle: &Subtitle| {
         let file = matches!(subtitle.place, Place::File(_));
-        let language = match chinese(&subtitle.words) {
+        let language = match chinese(&subtitle.language, &subtitle.words) {
             Some(Chinese::Simplified) => 40,
             Some(Chinese::Unsaid) => 30,
             Some(Chinese::Traditional) => 20,
@@ -193,7 +209,7 @@ pub(super) fn prepare(
     subtitle: Subtitle,
     workspace: &Workspace,
 ) -> Result<(Option<Burn>, Option<Extraction>), String> {
-    let traditional = chinese(&subtitle.words) == Some(Chinese::Traditional);
+    let traditional = chinese(&subtitle.language, &subtitle.words) == Some(Chinese::Traditional);
     match subtitle.place {
         Place::Picture(track) => Ok((Some(Burn::Picture(track)), None)),
         Place::File(file) => {
