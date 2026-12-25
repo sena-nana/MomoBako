@@ -98,26 +98,39 @@ thread_local! {
 }
 
 pub fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
-    if request.method == "metadata.defaults.batch" {
-        return defaults_batch_with_entry(request, wanted, |entry, path| fields(&entry.path, path));
+    match request.method.as_str() {
+        "metadata.defaults.batch" => {
+            defaults_batch_with_entry(request, wanted, |entry, path| fields(&entry.path, path))
+        }
+        "text.file" => save_file(payload(request)?),
+        _ => {
+            let method = request.method.clone();
+            read(&method, payload(request)?)
+        }
     }
-    let method = request.method;
-    let request: Request =
-        serde_json::from_value(request.payload).map_err(|error| error.to_string())?;
+}
+
+fn payload(request: PluginCallEnvelope) -> Result<Request, String> {
+    serde_json::from_value(request.payload).map_err(|error| error.to_string())
+}
+
+/// 把书里的一张图或一个字体原样写到宿主给的位置。
+fn save_file(request: Request) -> Result<Value, String> {
     let path = &request.absolute_path;
-    if method == "text.file" {
-        let bytes = match Format::of(path) {
-            Some(Format::Epub) => epub::file(path, &request.name),
-            Some(Format::Mobi) => mobi::file(path, &request.name),
-            Some(Format::Fb2) => fb2::file(path, &request.name),
-            _ => Err("这种书里没有单独的文件".into()),
-        }?;
-        std::fs::write(&request.output_path, bytes)
-            .map_err(|error| format!("写不出来（{error}）"))?;
-        return Ok(json!({}));
-    }
+    let bytes = match Format::of(path) {
+        Some(Format::Epub) => epub::file(path, &request.name),
+        Some(Format::Mobi) => mobi::file(path, &request.name),
+        Some(Format::Fb2) => fb2::file(path, &request.name),
+        _ => Err("这种书里没有单独的文件".into()),
+    }?;
+    std::fs::write(&request.output_path, bytes).map_err(|error| format!("写不出来（{error}）"))?;
+    Ok(json!({}))
+}
+
+/// 要先把书打开的几个方法。
+fn read(method: &str, request: Request) -> Result<Value, String> {
     let edge = request.max_edge.unwrap_or(u32::MAX).max(16);
-    match (method.as_str(), &*opened(path)?) {
+    match (method, &*opened(&request.absolute_path)?) {
         ("book.list", Book::Pdf(book)) => Ok(pdf::list(book)),
         ("book.list", Book::Djvu(book)) => Ok(djvu::list(book)),
         ("book.extract", Book::Pdf(book)) => {

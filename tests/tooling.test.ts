@@ -67,7 +67,7 @@ describe("MomoBako 工具链", () => {
       "test:backend": "cargo test -p momobako-backend --locked",
       "nana:build": "cargo build -p momobako-nana --bin momobako-nana --profile dist --locked",
       "nana:package": "node scripts/nana-package.ts",
-      verify: "yarn typecheck:node-scripts && yarn test && cargo check -p momobako-backend -p momobako-nana --all-targets --locked",
+      verify: "yarn typecheck:node-scripts && yarn test && cargo check -p momobako-nana --bins --locked && cargo check -p momobako-backend -p momobako-nana --all-targets --locked",
     });
     expect(pkg.dependencies).toBeUndefined();
     expect(Object.keys(deps).sort()).toEqual(["@types/node", "typescript", "vitepress", "vitest"]);

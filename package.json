@@ -17,7 +17,7 @@
     "deps:check-git": "node scripts/check-git-deps.ts",
     "icons:generate": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/generate-icon.ps1",
     "typecheck:node-scripts": "tsc --project tsconfig.node-scripts.json",
-    "verify": "yarn typecheck:node-scripts && yarn test && cargo check -p momobako-backend -p momobako-nana --all-targets --locked",
+    "verify": "yarn typecheck:node-scripts && yarn test && cargo check -p momobako-nana --bins --locked && cargo check -p momobako-backend -p momobako-nana --all-targets --locked",
     "test:nana:offscreen": "bash scripts/run-nana-offscreen-acceptance.sh"
   },
   "devDependencies": {

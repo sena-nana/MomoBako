@@ -59,8 +59,9 @@ pub(crate) mod search_collate;
 #[cfg(any(test, feature = "acceptance"))]
 pub use acceptance::gap_models as acceptance_gap_models;
 pub use admin::{AdminMessage, SourceStep, ToolPageEntry};
+pub use plugin_ui::PluginUiMessage;
 #[cfg(any(test, feature = "acceptance"))]
-pub use plugin_ui::{PluginUiMessage, PluginUis};
+pub use plugin_ui::PluginUis;
 pub mod host_events;
 pub(crate) mod input;
 pub(crate) mod library;
@@ -655,6 +656,7 @@ pub use interaction::commit_interaction;
 pub(crate) use interaction::window_action_commands;
 pub(crate) use view_host::ShellView;
 pub use view_host::mount_shell;
+#[cfg(any(test, feature = "acceptance"))]
 pub(crate) use view_host::settle_registered;
 
 #[cfg(test)]

@@ -170,7 +170,7 @@ pub(super) fn check(library: &Library) {
             path: path.clone(),
         };
         let pages = query.list_book_pages(file(), false).expect("列页");
-        assert_eq!(pages.len(), 3, "{path}");
+        assert_eq!(pages.pages.len(), 3, "{path}");
         let taken = query.read_book_pages(file(), &[0, 2, 7], 40, false);
         let colors: Vec<_> = taken
             .iter()
@@ -190,7 +190,7 @@ pub(super) fn check(library: &Library) {
         },
         false,
     );
-    assert!(broken.is_err() || broken.is_ok_and(|pages| pages.is_empty()));
+    assert!(broken.is_err() || broken.is_ok_and(|pages| pages.pages.is_empty()));
 
     // 6 进度：看到第 2 页进「继续」，带着第几页；读完就不在了。
     let mut progress = ProgressRecordRequest {
