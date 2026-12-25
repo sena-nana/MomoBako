@@ -233,6 +233,23 @@ fn tricky_names() {
         ),
         ("Harbor.S01E01E02.1080p.mkv", "Harbor", 1, 1, "01-02"),
         ("Harbor.S01E01-E03.1080p.mkv", "Harbor", 1, 1, "01-03"),
+        ("Harbor/Season 1/Episode 5 (2020).mkv", "Harbor", 1, 5, ""),
+        (
+            "Harbor/Season 1/Harbor Episode 6 2020 1080p.mkv",
+            "Harbor",
+            1,
+            6,
+            "",
+        ),
+        ("Harbor.S01E02.REPACK.WEB.H264-GRP.mkv", "Harbor", 1, 2, ""),
+        (
+            "Harbor.S01E02.iNTERNAL.1080p.WEB.H264-GRP.mkv",
+            "Harbor",
+            1,
+            2,
+            "",
+        ),
+        ("灯塔/第一季/07.2023.1080p.WEB-DL.mp4", "灯塔", 1, 7, ""),
         ("灯塔 第二十集.mp4", "灯塔", 1, 20, ""),
         ("灯塔 第二十三集.mp4", "灯塔", 1, 23, ""),
         // 电影，99 是没有季和集。
@@ -255,6 +272,8 @@ fn tricky_names() {
         let wanted = (title.to_string(), season, episode, name.to_string());
         assert_eq!(five(path), wanted, "{path}");
     }
+    let extra = read("The Quiet Harbor (2019)/Featurettes/Making.Of.1080p.BluRay.x264.mkv");
+    assert_eq!(extra["title"], "The Quiet Harbor");
     let extra = read("The Quiet Harbor (2019)/海边 花絮.mp4");
     assert_eq!(
         (&extra["episodeTitle"], &extra["year"]),

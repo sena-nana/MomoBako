@@ -17,7 +17,8 @@ const TECHNICAL: &[&str] = &[
 ];
 /// 重发和平台的记号，写在标签前面。都是大写，后面跟着标签才算，不然可能是标题里的词。
 const REISSUES: &[&str] = &[
-    "PROPER", "REPACK", "RERIP", "INTERNAL", "NF", "AMZN", "DSNP", "HMAX", "ATVP", "HULU", "PCOK",
+    "PROPER", "REPACK", "RERIP", "INTERNAL", "iNTERNAL", "NF", "AMZN", "DSNP", "HMAX", "ATVP",
+    "HULU", "PCOK",
 ];
 /// 中文发布写的标签，常常直接接在片名后面。
 const CHINESE: &[&str] = &[
@@ -102,19 +103,19 @@ enum Piece {
     Stop,
 }
 
-/// 拆一个名字。`file` 为假时是文件夹。
+/// 拆一个名字。`film` 为真时可能是电影：没有放在分季文件夹里的文件；文件夹和分季放好的为假。
 ///
 /// 算法：先按括号、空白和点号切成小段，逐段认出是集数、季、标签还是普通的字；再定年份：括号里的优先，
 /// 否则取第一个集数或标签之前最靠后的那个，所以「2012.2009.1080p」是 2009 年的《2012》。
 /// 年份、季、集数和标签里最先出现的那个以前是片名，集数和后面的标签之间是这一集的标题。
-pub fn read(name: &str, file: bool) -> Scene {
+pub fn read(name: &str, film: bool) -> Scene {
     let (name, bonus) = split_bonus(name);
     let mut scene = Scene {
         bonus,
         ..Scene::default()
     };
     let (label, body) = leading_bracket(name);
-    let mut pieces = settle_spelled(scene.pieces(&spaced(body)), file);
+    let mut pieces = settle_spelled(scene.pieces(&spaced(body)), film);
     if let Some(label) = label {
         // 「[电影天堂][1080p]片名」：前面括号里的标签也算数。
         scene.tags_in(label);
@@ -191,7 +192,7 @@ pub fn read(name: &str, file: bool) -> Scene {
 ///
 /// 文件名里没有别的集数、后面又写了年份的是电影：「Open Season 2 (2008)」，
 /// 「Harbor Episode 1 The Storm 1999」。文件夹「Harbor Season 2 (2020)」仍是第二季。
-fn settle_spelled(pieces: Vec<Piece>, file: bool) -> Vec<Piece> {
+fn settle_spelled(pieces: Vec<Piece>, film: bool) -> Vec<Piece> {
     let marked = pieces
         .iter()
         .any(|piece| matches!(piece, Piece::Episode(_) | Piece::Season(_)));
@@ -205,7 +206,7 @@ fn settle_spelled(pieces: Vec<Piece>, file: bool) -> Vec<Piece> {
         .iter()
         .rposition(|piece| matches!(piece, Piece::Year(_) | Piece::DatedYear(_)));
     let mut settled = Vec::with_capacity(pieces.len());
-    let film = |at: usize| file && !marked && !both && last_year.is_some_and(|year| year > at);
+    let film = |at: usize| film && !marked && !both && last_year.is_some_and(|year| year > at);
     for (at, piece) in pieces.into_iter().enumerate() {
         match piece {
             Piece::SpelledSeason(number) if film(at) => {
@@ -420,12 +421,19 @@ fn head(word: &str) -> String {
 
 /// 重发和平台的记号，再往后是标签。
 fn is_reissue(word: &str, rest: &[&str]) -> bool {
-    let after = rest.iter().find(|next| !REISSUES.contains(*next));
+    let mut rest = rest.iter().skip_while(|next| REISSUES.contains(*next));
+    let after = rest.next();
     REISSUES.contains(&word)
         && after.is_some_and(|next| {
-            let next = head(next);
-            SOURCES.contains(&next.as_str()) || TECHNICAL.contains(&next.as_str())
+            is_source(next, rest.next().copied()) || TECHNICAL.contains(&&*head(next))
         })
+}
+
+/// 说明片源的标签。单独的「web」是常用词，后面跟着编码才是。
+fn is_source(word: &str, next: Option<&str>) -> bool {
+    let codec = |next: &str| ["h264", "x264", "h265", "x265", "hevc"].contains(&&*head(next));
+    let word = head(word);
+    SOURCES.contains(&word.as_str()) || word == "web" && next.is_some_and(codec)
 }
 
 /// 去掉两头的空白和连接符，拼成一句。
@@ -544,11 +552,8 @@ impl Scene {
 
     /// 是不是标签。`x264-GRP` 后面跟着小组名。
     fn tag(&mut self, word: &str, next: Option<&str>) -> bool {
-        let word = head(word);
-        // 单独的「web」是常用词，后面跟着编码才是片源。
-        let codec = |next: &str| ["h264", "x264", "h265", "x265", "hevc"].contains(&&*head(next));
-        let source = SOURCES.contains(&word.as_str()) || word == "web" && next.is_some_and(codec);
-        let technical = TECHNICAL.contains(&word.as_str());
+        let source = is_source(word, next);
+        let technical = TECHNICAL.contains(&&*head(word));
         self.sourced |= source;
         self.tagged |= source || technical;
         source || technical
