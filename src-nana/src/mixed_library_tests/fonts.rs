@@ -68,7 +68,8 @@ pub(super) fn check(library: &Library) {
     // 3 信息：放进来就有。
     let metadata = &listed[FACES[0]].metadata;
     assert_eq!(metadata["family"], family.as_str());
-    assert!(metadata["glyphCoverage"].as_u64() > Some(10_000));
+    // 用 fonttools 数出来的。
+    assert_eq!(metadata["glyphCoverage"], 8_329);
     assert_eq!(metadata["variable"], true);
     assert_eq!(listed[FACES[1]].metadata["style"], "Display");
 

@@ -59,6 +59,7 @@ impl AcceptanceModelHost {
         let size = shot.as_ref().map_or([1, 1], |shot| {
             [shot.stage.0, shot.stage.1].map(|side| side.round().max(1.0) as u32)
         });
-        self.0.draw(shot.as_ref(), gpu, textures, size);
+        let undrawn = self.0.draw(shot.as_ref(), gpu, textures, size);
+        assert_eq!(undrawn, None, "模型没有画出来");
     }
 }

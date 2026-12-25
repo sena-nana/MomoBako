@@ -203,7 +203,7 @@ pub(super) fn shown(model: &ShellViewModel) -> bool {
 
 /// 字体页上已经看得到的字段：标题、各档字重和收了几个字，右栏不再重复列。
 pub(super) fn drawn_fields(model: &ShellViewModel) -> &'static [&'static str] {
-    if shown(model) {
+    if can_full(model) {
         &["family", "style", "weight", "variable", "glyphCoverage"]
     } else {
         &[]

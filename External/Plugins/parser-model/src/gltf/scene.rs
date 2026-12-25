@@ -103,6 +103,23 @@ impl Scene {
         }
         scene
     }
+
+    /// 走一遍要看多少个图元、形变权重和骨头。很多节点可以指着同一个很大的网格，读几何以前先算。
+    pub fn work(&self, json: &Value) -> usize {
+        let meshes = list(json, "meshes").iter();
+        let meshes = meshes
+            .map(|mesh| 1 + list(mesh, "primitives").len() + list(mesh, "weights").len())
+            .collect::<Vec<_>>();
+        let skins = list(json, "skins").iter();
+        let skins = skins
+            .map(|skin| list(skin, "joints").len())
+            .collect::<Vec<_>>();
+        let each = self.instances.iter().map(|instance| {
+            let bones = instance.skin.and_then(|at| skins.get(at));
+            meshes.get(instance.mesh).unwrap_or(&1) + bones.unwrap_or(&0)
+        });
+        each.fold(0, usize::saturating_add)
+    }
 }
 
 /// 形变的默认权重，全是零时为空。

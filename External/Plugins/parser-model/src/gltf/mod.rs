@@ -4,6 +4,7 @@
 //! 材质，不认识也能画。取数在 `accessor.rs`，节点和骨骼在 `scene.rs`，材质和贴图在 `material.rs`。
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -14,7 +15,7 @@ use serde_json::Value;
 
 use crate::files::{self, Folder, MAX_BYTES};
 use crate::math::{Affine, Bounds, V3};
-use crate::model::{Facts, Model, Up, MAX_TRIANGLES, TOO_BIG};
+use crate::model::{Facts, Model, Up, MAX_TRIANGLES, TOO_BIG, TOO_MANY};
 
 mod accessor;
 mod material;
@@ -32,6 +33,8 @@ const KNOWN: [&str; 4] = [
     "EXT_texture_webp",
 ];
 /// 名字和许可最多留这么多字。
+/// 场景走一遍最多看这么多图元、权重和骨头。
+const MAX_WORK: usize = 2_000_000;
 const MAX_WORDS: usize = 200;
 
 /// 拆开的一份：JSON，和 GLB 里那块二进制（只读资料时不读）。
@@ -121,9 +124,12 @@ impl Document {
     }
 
     /// 只看 JSON 数出来的资料。大小在不用读几何就准的时候才有。
-    pub fn facts(&self) -> Facts {
+    pub fn facts(&self) -> Result<Facts, String> {
         let json = &self.json;
         let scene = scene::Scene::of(json);
+        if scene.work(json) > MAX_WORK {
+            return Err(TOO_MANY.into());
+        }
         let accessors = list(json, "accessors");
         let count = |at: Option<usize>| {
             let accessor = at.and_then(|at| accessors.get(at));
@@ -141,7 +147,7 @@ impl Document {
                 && instance.world.keeps_boxes()
                 && scene::weights(json, instance).is_empty();
             // 同一个网格的几个图元常常共用一份顶点，只算一次。
-            let mut counted = Vec::new();
+            let mut counted = HashSet::new();
             for primitive in list(mesh, "primitives") {
                 let position = index(&primitive["attributes"], "POSITION");
                 let corners = match index(primitive, "indices") {
@@ -154,9 +160,8 @@ impl Document {
                     _ => continue,
                 };
                 triangles = triangles.saturating_add(drawn);
-                if !counted.contains(&position) {
+                if counted.insert(position) {
                     vertices = vertices.saturating_add(count(position));
-                    counted.push(position);
                 }
                 let corners = position
                     .and_then(|at| accessors.get(at))
@@ -183,7 +188,7 @@ impl Document {
             .iter()
             .filter_map(|animation| animation["name"].as_str());
         let (title, license) = words(json);
-        Facts {
+        Ok(Facts {
             title,
             license,
             triangles,
@@ -198,7 +203,7 @@ impl Document {
             metres: Some(1.0),
             unit: "米",
             size: bounds.and_then(|bounds| bounds.size()),
-        }
+        })
     }
 
     /// 连几何一起读。`edge` 是贴图的长边，为空时不读贴图。
@@ -214,7 +219,7 @@ impl Document {
                 eprintln!("gltf requires {name}, drawn without it");
             }
         }
-        let mut model = Model::new(self.facts());
+        let mut model = Model::new(self.facts()?);
         if model.facts.triangles > MAX_TRIANGLES as u64 {
             return Err(TOO_BIG.into());
         }

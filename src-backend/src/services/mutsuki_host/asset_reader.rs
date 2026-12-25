@@ -17,6 +17,8 @@ use super::work_folder::{check_file, path_text, remove_folder, WorkFolder};
 use crate::services::image_codec;
 use crate::services::repository::{asset_reader_of, plugin_data_dir, NativePluginSpec};
 
+/// 一款字体最多这么多根轴。
+const MAX_AXES: usize = 64;
 /// 一个集合里最多认这么多款字体。
 const MAX_FACES: usize = 256;
 /// 一个模型最多列这么多张贴图。
@@ -72,6 +74,8 @@ pub struct FontFace {
     pub family: String,
     pub style: String,
     pub weight: u16,
+    /// 字宽是普通的百分之几，没说时是 0。
+    pub width: f32,
     pub italic: bool,
     /// 收了多少个字。
     pub glyphs: usize,
@@ -312,6 +316,12 @@ pub fn open_font(path: &Path, extension: &str) -> Result<FontFile, String> {
         if faces.is_empty() {
             return Err("里面没有字体".into());
         }
+        for face in &mut faces {
+            face.axes.truncate(MAX_AXES);
+            face.axes.retain(|axis| {
+                axis.min.is_finite() && axis.max.is_finite() && axis.default.is_finite()
+            });
+        }
         let source = if output.exists() { output } else { path };
         let bytes = read_bytes(source, "字体")?;
         Ok(FontFile { faces, bytes })
@@ -325,6 +335,10 @@ pub fn open_model(path: &Path, extension: &str) -> Result<ModelFile, String> {
             return Err("模型的尺寸不对".into());
         }
         info.textures.truncate(MAX_TEXTURES);
+        // 一个单位是零米、负的或无穷大时，写出来的尺寸是错的，当成没说。
+        info.metres = info
+            .metres
+            .filter(|metres| metres.is_finite() && *metres > 0.0);
         let glb = read_bytes(output, "模型")?;
         Ok(ModelFile { info, glb })
     })

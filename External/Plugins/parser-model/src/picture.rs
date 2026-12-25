@@ -14,6 +14,8 @@ const MAX_SOURCE_EDGE: u32 = 16_384;
 const MAX_DECODED_BYTES: u64 = 300 * 1024 * 1024;
 /// 原文件不超过这么大才照原样放进去，再大就重新压。
 const MAX_KEPT_BYTES: usize = 4 * 1024 * 1024;
+/// 一个模型的贴图总共最多留这么多字节，超过的不要。
+const MAX_HELD: usize = 512 * 1024 * 1024;
 /// 同时解这么多张。
 const WORKERS: usize = 4;
 
@@ -56,6 +58,7 @@ pub fn load(jobs: &[Job], edge: u32, deadline: Instant) -> Vec<Option<Picture>> 
     };
     let next = AtomicUsize::new(0);
     let done = Mutex::new(vec![None; jobs.len()]);
+    let held = AtomicUsize::new(0);
     let work = || {
         while let Some((at, job)) = {
             let at = next.fetch_add(1, Ordering::Relaxed);
@@ -65,10 +68,15 @@ pub fn load(jobs: &[Job], edge: u32, deadline: Instant) -> Vec<Option<Picture>> 
                 eprintln!("model texture {at} skipped, out of time");
                 continue;
             }
+            if held.load(Ordering::Relaxed) > MAX_HELD {
+                eprintln!("model textures from {at} on skipped, too many of them");
+                break;
+            }
             // 解码库遇到坏图可能中断，只算这一张没解开。
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.read(edge)));
             match read.unwrap_or_else(|_| Err("图片内容异常".into())) {
                 Ok(picture) => {
+                    held.fetch_add(picture.bytes(), Ordering::Relaxed);
                     if let Ok(mut done) = done.lock() {
                         done[at] = Some(picture);
                     }
@@ -138,6 +146,11 @@ impl Job<'_> {
 }
 
 impl Picture {
+    /// 占多少内存。
+    fn bytes(&self) -> usize {
+        self.image.len() + self.original.as_ref().map_or(0, |(_, bytes)| bytes.len())
+    }
+
     /// 一种颜色一个像素的调色板，放在一张正方形的图里。
     pub fn palette(colors: &[[u8; 3]]) -> Self {
         let edge = palette_edge(colors.len());
@@ -153,8 +166,20 @@ impl Picture {
         }
     }
 
-    /// 写成 glTF 收的格式：不透明的大图用 JPEG，有透明的、小图和调色板用 PNG。
-    pub fn encoded(&self) -> Result<(&'static str, Cow<'_, [u8]>), String> {
+    /// 写成 glTF 收的格式：不透明的大图用 JPEG，有透明的、小图和调色板用 PNG。长边先除以 `shrink`，
+    /// 调色板缩了颜色就错了，不缩。
+    pub fn encoded(&self, shrink: u32) -> Result<(&'static str, Cow<'_, [u8]>), String> {
+        if shrink > 1 && !self.exact {
+            let (width, height) = self.image.dimensions();
+            let (width, height) = ((width / shrink).max(1), (height / shrink).max(1));
+            let smaller = Self {
+                image: image::imageops::thumbnail(&self.image, width, height),
+                original: None,
+                exact: false,
+            };
+            let (kind, bytes) = smaller.encoded(1)?;
+            return Ok((kind, Cow::Owned(bytes.into_owned())));
+        }
         if let Some((kind, bytes)) = &self.original {
             return Ok((kind, Cow::Borrowed(bytes)));
         }

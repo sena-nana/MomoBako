@@ -27,6 +27,8 @@ pub struct FaceReport {
     pub family: String,
     pub style: String,
     pub weight: u16,
+    /// 字宽是普通的百分之几。
+    pub width: f32,
     pub italic: bool,
     pub glyphs: u32,
     pub axes: Vec<Axis>,
@@ -74,12 +76,19 @@ pub fn read(file: &FontFile) -> Result<Report, String> {
     }
 }
 
+/// `OS/2` 里的字宽档位换成百分比，按 OpenType 规范里的对照。
+fn width(face: &Face) -> f32 {
+    [50.0, 62.5, 75.0, 87.5, 100.0, 112.5, 125.0, 150.0, 200.0]
+        [usize::from(face.width().to_number().clamp(1, 9)) - 1]
+}
+
 fn face_report(face: &Face, family: String, ranges: &mut usize) -> FaceReport {
     let charset = Charset::read(face);
     FaceReport {
         family,
         style: names::style(face).unwrap_or_default(),
         weight: face.weight().to_number().clamp(1, 1000),
+        width: width(face),
         italic: slanted(face),
         glyphs: charset.len(),
         axes: axes(face),

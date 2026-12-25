@@ -1,8 +1,8 @@
 //! OBJ 和它的 MTL。OBJ 不写单位、朝向和单双面，按习惯当 Y 朝上、双面。
 
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use image::ImageFormat;
@@ -70,6 +70,9 @@ struct Reader {
     /// 每种材质对应 MTL 里的哪一条。
     looks: Vec<Described>,
     textures: Vec<Texture>,
+    /// 记过的贴图名字，和读过的材质库：同一个可以写很多遍。
+    listed: HashSet<(String, Option<PathBuf>)>,
+    libraries: HashSet<String>,
     material: Option<usize>,
     positions: Vec<V3>,
     colors: Vec<[u8; 3]>,
@@ -95,6 +98,8 @@ impl Reader {
             used: HashMap::new(),
             looks: Vec::new(),
             textures: Vec::new(),
+            listed: HashSet::new(),
+            libraries: HashSet::new(),
             material: None,
             positions: Vec::new(),
             colors: Vec::new(),
@@ -237,6 +242,9 @@ impl Reader {
     /// 读一个 MTL。名字里可以有空格，整行找不到时再当成几个名字。
     fn library(&mut self, names: &str) {
         let names = names.trim();
+        if !self.libraries.insert(names.to_string()) {
+            return;
+        }
         let found = match self.folder.find(names) {
             Some(path) => vec![(names, path)],
             None => {
@@ -305,7 +313,8 @@ impl Reader {
         } else {
             beside
         };
-        if !self.textures.contains(&texture) {
+        let key = (texture.name.clone(), texture.path.clone());
+        if self.listed.insert(key) {
             self.textures.push(texture.clone());
         }
         texture
@@ -314,6 +323,7 @@ impl Reader {
     /// 收尾：材质换成模型的写法，要用的贴图交出去等着解。
     fn done(mut self) -> (Model, Vec<(Texture, Alpha)>) {
         let mut wanted = Vec::new();
+        let mut known = HashMap::new();
         for look in &self.looks {
             // 写着全透明的多半是导出软件把意思弄反了，照不透明画。
             let opacity = look
@@ -333,14 +343,11 @@ impl Reader {
                 .clone()
                 .filter(|picture| picture.path.is_some());
             let picture = picture.map(|picture| {
-                let wanted_one = (picture, alpha);
-                wanted
-                    .iter()
-                    .position(|known| *known == wanted_one)
-                    .unwrap_or_else(|| {
-                        wanted.push(wanted_one);
-                        wanted.len() - 1
-                    })
+                let key = (picture.path.clone(), alpha);
+                *known.entry(key).or_insert_with(|| {
+                    wanted.push((picture, alpha));
+                    wanted.len() - 1
+                })
             });
             let [r, g, b] = match look.color {
                 Some(color) => color.map(|value| to_linear(value.clamp(0.0, 1.0))),

@@ -10,7 +10,7 @@ use ttf_parser::{
     Face, GlyphId, RgbaColor,
 };
 
-use crate::glyph;
+use crate::{color_cost, glyph};
 
 /// 一个字最多画这么多步，图层和裁剪最多叠这么深。层可以互相引用，坏文件能写出画不完的字。
 const MAX_STEPS: u32 = 2_000;
@@ -22,6 +22,10 @@ pub fn paint(face: &Face, glyph: GlyphId, canvas: &mut PixmapMut, place: Transfo
     let Some(sheet) = Pixmap::new(canvas.width(), canvas.height()) else {
         return;
     };
+    if !color_cost::affordable(face, glyph) {
+        eprintln!("color glyph refers to too many layers, giving up on the file");
+        std::panic::resume_unwind(Box::new(()));
+    }
     let mut painter = Painter {
         face,
         place,

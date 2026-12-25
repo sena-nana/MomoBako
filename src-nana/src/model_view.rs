@@ -3,6 +3,8 @@
 //!
 //! 摆正以后朝上总是 +Y、正面朝 +Z，包围盒的中心在原点，盒子的半条对角线长 1，所以相机和灯不用管源文件的单位。
 
+mod weigh;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -45,6 +47,7 @@ impl LoadedModel {
     /// 读插件写好的 GLB。大模型要一会儿，在任务线程里调用。
     pub(crate) fn read(file: ModelFile) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        weigh::weigh(&file.glb)?;
         let mut meshes = load_glb_bytes(&file.glb).map_err(|error| {
             eprintln!("Nana 读不了插件写的 GLB：{error}");
             "这个模型里没有能画的面".to_string()

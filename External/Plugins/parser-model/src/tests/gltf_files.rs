@@ -336,7 +336,7 @@ fn compressed_geometry_is_named() {
     assert_eq!(
         fields(&path),
         json!({
-            "format": "GLB", "polygonCount": 1000, "vertexCount": 900, "rigged": false,
+            "format": "glTF 2.0", "polygonCount": 1000, "vertexCount": 900, "rigged": false,
             "unit": "米", "license": "某人", "dimensions": "77 × 85 × 95 厘米",
         })
     );

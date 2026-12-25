@@ -12,7 +12,9 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 
 use crate::math::{to_linear, Affine, V3};
-use crate::model::{Collector, Facts, Material, Model, Up, Vertex, MAX_TRIANGLES, TOO_BIG};
+use crate::model::{
+    Collector, Facts, Material, Model, Up, Vertex, MAX_TRIANGLES, MAX_VERTICES, TOO_BIG, TOO_MANY,
+};
 
 /// 一个压缩包里总共最多解出这么多。
 const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
@@ -20,8 +22,30 @@ const MAX_FILES: usize = 4096;
 /// 物体最多套这么深、总共摆这么多次。
 const MAX_DEPTH: usize = 32;
 const MAX_PLACED: usize = 100_000;
+/// 物体、颜色组和贴图总共这么多，颜色总共这么多。
+const MAX_THINGS: usize = 1_000_000;
+const MAX_COLORS: usize = MAX_TRIANGLES;
 const MAX_WORDS: usize = 200;
 const NO_GROUP: u32 = u32::MAX;
+
+/// 几个文件合起来读到了多少，读的时候就查，超过了不接着往内存里放。
+#[derive(Default)]
+pub(crate) struct Tally {
+    vertices: usize,
+    triangles: usize,
+    placed: usize,
+    colors: usize,
+    things: usize,
+}
+
+/// 多一个，超过 `most` 就说 `why`。
+fn more(count: &mut usize, most: usize, why: &str) -> Result<(), String> {
+    *count += 1;
+    if *count > most {
+        return Err(why.into());
+    }
+    Ok(())
+}
 
 /// 引用的一个物体：在哪个文件、编号、怎么摆。
 #[derive(Clone)]
@@ -127,7 +151,7 @@ impl Package {
         found.unwrap_or_else(|| "3D/3dmodel.model".into())
     }
 
-    pub(crate) fn sheet(&mut self, name: &str, total: &mut usize) -> Result<Sheet, String> {
+    pub(crate) fn sheet(&mut self, name: &str, tally: &mut Tally) -> Result<Sheet, String> {
         let mut sheet = Sheet::default();
         let mut current: Option<(u32, Object)> = None;
         // 物体自己的默认颜色，没单独写颜色的三角形用它。
@@ -173,6 +197,7 @@ impl Package {
             match tag.local_name().as_ref() {
                 b"vertex" => {
                     if let Some((_, object)) = &mut current {
+                        more(&mut tally.vertices, MAX_VERTICES, TOO_BIG)?;
                         let mut position = [f32::NAN; 3];
                         each_value(tag, |key, value| {
                             let axis = match key {
@@ -188,14 +213,12 @@ impl Package {
                 }
                 b"triangle" => {
                     if let Some((_, object)) = &mut current {
-                        *total += 1;
-                        if *total > MAX_TRIANGLES {
-                            return Err(TOO_BIG.into());
-                        }
+                        more(&mut tally.triangles, MAX_TRIANGLES, TOO_BIG)?;
                         object.triangles.push(triangle(tag, paint));
                     }
                 }
                 b"object" => {
+                    more(&mut tally.things, MAX_THINGS, TOO_MANY)?;
                     let number = |key| value(tag, key).and_then(|value| value.parse().ok());
                     paint = (
                         number(b"pid").unwrap_or(NO_GROUP),
@@ -210,11 +233,16 @@ impl Package {
                 }
                 b"component" => {
                     if let (Some((_, object)), Some(placed)) = (&mut current, placed(tag)) {
+                        more(&mut tally.placed, MAX_PLACED, TOO_MANY)?;
                         object.parts.push(placed);
                     }
                 }
-                b"item" => sheet.build.extend(placed(tag)),
+                b"item" => {
+                    more(&mut tally.placed, MAX_PLACED, TOO_MANY)?;
+                    sheet.build.extend(placed(tag));
+                }
                 b"basematerials" | b"colorgroup" => {
+                    more(&mut tally.things, MAX_THINGS, TOO_MANY)?;
                     group = value(tag, b"id")
                         .and_then(|id| id.parse().ok())
                         .unwrap_or(NO_GROUP);
@@ -230,6 +258,7 @@ impl Package {
                     };
                     let color = value(tag, key).and_then(|text| color(&text));
                     if let Some(group) = sheet.groups.get_mut(&group) {
+                        more(&mut tally.colors, MAX_COLORS, TOO_BIG)?;
                         group.colors.push(color.unwrap_or([255; 4]));
                     }
                 }
@@ -272,12 +301,14 @@ pub fn read(path: &Path) -> Result<Model, String> {
     let mut sheets = HashMap::new();
     let mut waiting = VecDeque::from([main.clone()]);
     let mut asked = HashSet::from([main.clone()]);
-    let mut total = 0;
+    let mut tally = Tally::default();
     while let Some(name) = waiting.pop_front() {
-        let sheet = match package.sheet(&name, &mut total) {
+        let sheet = match package.sheet(&name, &mut tally) {
             Ok(sheet) => sheet,
             // 少一个零件还能画其余的；主文件和太大不行。
-            Err(error) if name != main && package.left > 0 && error != TOO_BIG => {
+            Err(error)
+                if name != main && package.left > 0 && error != TOO_BIG && error != TOO_MANY =>
+            {
                 eprintln!("3mf part {name} not read: {error}");
                 continue;
             }
@@ -340,12 +371,8 @@ fn place(
         ));
     }
     let mut painter = Painter::default();
-    let mut placed = 0;
+    let mut placed = stack.len();
     while let Some((file, id, at, depth)) = stack.pop() {
-        placed += 1;
-        if placed > MAX_PLACED {
-            return Err("摆放的零件太多".into());
-        }
         let Some(sheet) = sheets.get(file) else {
             continue;
         };
@@ -354,6 +381,11 @@ fn place(
         };
         if depth >= MAX_DEPTH {
             return Err("零件套得太深，或者绕成了圈".into());
+        }
+        // 放进栈以前就算上，套几层、每层都很多时栈不会先撑爆。
+        placed += object.parts.len();
+        if placed > MAX_PLACED {
+            return Err(TOO_MANY.into());
         }
         for part in object.parts.iter().rev() {
             let file = part.file.as_deref().unwrap_or(file);

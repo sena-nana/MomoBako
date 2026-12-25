@@ -24,6 +24,7 @@ impl Model {
 
     /// 收拾成可以写出或画的样子，交回有没有抽稀。
     pub fn prepare(&mut self, most: usize) -> bool {
+        self.merge_materials();
         if self.sides_unknown && self.written() > most {
             for material in &mut self.materials {
                 material.double_sided = false;

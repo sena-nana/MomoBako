@@ -170,6 +170,20 @@ fn a_model_that_fails_says_why() {
     ));
 }
 
+/// 显卡画不出来时也写明，能重试；说的不是现在这个模型就不管。
+#[test]
+fn a_model_the_card_cannot_draw_says_so() {
+    let mut model = scene("live-model");
+    let id = super::shot(&model).expect("shot").model.id();
+    let undrawn = |model| model_message(ModelMessage::Undrawn { model });
+    model.reduce(undrawn(id + 1));
+    assert!(super::can_full(&model));
+    model.reduce(undrawn(id));
+    assert!(super::shot(&model).is_none());
+    let harness = ShellHarness::mount_at(model, 1440.0, 900.0);
+    assert!(harness.find("这台电脑的显卡画不出这个模型").is_some());
+}
+
 /// 认得类型但没有插件能打开的格式，图标下面写明打不开；认不出的类型只画图标。
 #[test]
 fn a_format_nobody_reads_says_so() {

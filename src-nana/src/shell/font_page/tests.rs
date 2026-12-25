@@ -6,7 +6,7 @@ use crate::shell::acceptance::{answer_fonts, family_scene};
 use crate::shell::image_view::{ImageViewMessage, image_message};
 use crate::shell::inspect::search::finder::FinderMessage;
 use crate::shell::view_harness::ShellHarness;
-use crate::shell::{ShellMessage, ShellViewModel, acceptance_gap_models};
+use crate::shell::{ShellViewModel, acceptance_gap_models};
 
 fn scene(name: &str) -> ShellViewModel {
     let scenes = acceptance_gap_models();

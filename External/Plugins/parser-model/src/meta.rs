@@ -1,7 +1,9 @@
 //! 同步时填的资料：数出来的情况换成元数据字段。
 
-use std::path::Path;
-use std::time::Instant;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Instant, SystemTime};
 
 use momobako_mutsuki_plugin_sdk::candidates::{put_list, put_number, put_text};
 use serde_json::{json, Map, Value};
@@ -12,8 +14,26 @@ use crate::{gltf, obj, ply, stl, threemf, Format};
 /// 为了量大小去读几何的文件最多这么大，再大的不写大小。
 const MAX_MEASURED_BYTES: u64 = 64 * 1024 * 1024;
 
-/// 读一份文件的资料。能只读头的只读头。
+/// 读一份文件的资料。读不了的记住原因，文件没变时不再读：每次同步都会再问一遍，大文件读一遍要好几秒。
+/// 插件重启后会再试一次。
 pub fn read(format: Format, path: &Path) -> Result<Map<String, Value>, String> {
+    type Refused = HashMap<(PathBuf, u64, Option<SystemTime>), String>;
+    static REFUSED: LazyLock<Mutex<Refused>> = LazyLock::new(Mutex::default);
+    let info = std::fs::metadata(path).map_err(|error| format!("读不出文件（{error}）"))?;
+    let key = (path.to_path_buf(), info.len(), info.modified().ok());
+    let refused = || REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(reason) = refused().get(&key) {
+        return Err(reason.clone());
+    }
+    let read = read_file(format, path);
+    if let Err(reason) = &read {
+        refused().insert(key, reason.clone());
+    }
+    read
+}
+
+/// 能只读头的只读头。
+fn read_file(format: Format, path: &Path) -> Result<Map<String, Value>, String> {
     let now = Instant::now();
     let facts = match format {
         Format::Gltf | Format::Glb | Format::Vrm => scene_facts(path)?,
@@ -27,7 +47,7 @@ pub fn read(format: Format, path: &Path) -> Result<Map<String, Value>, String> {
 
 /// glTF 一家只读 JSON。有骨骼或斜着放的网格，只看包围盒量不准，文件不大时再读一遍几何来量。
 fn scene_facts(path: &Path) -> Result<Facts, String> {
-    let mut facts = gltf::Document::read(path, false)?.facts();
+    let mut facts = gltf::Document::read(path, false)?.facts()?;
     let small = std::fs::metadata(path).is_ok_and(|info| info.len() <= MAX_MEASURED_BYTES);
     if facts.size.is_none() && facts.triangles > 0 && small {
         let measured = gltf::Document::read(path, true)

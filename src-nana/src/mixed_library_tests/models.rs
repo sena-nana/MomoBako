@@ -48,7 +48,8 @@ pub(super) fn write_samples(root: &Path) {
     write(
         DRACO,
         br#"{"asset":{"version":"2.0"},"extensionsUsed":["KHR_draco_mesh_compression"],
-        "extensionsRequired":["KHR_draco_mesh_compression"],"meshes":[{"primitives":[{"attributes":{}}]}]}"#,
+        "extensionsRequired":["KHR_draco_mesh_compression"],"meshes":[{"primitives":[{"attributes":{},
+        "extensions":{"KHR_draco_mesh_compression":{"bufferView":0,"attributes":{}}}}]}]}"#,
     );
     write(FBX, b"Kaydara FBX Binary  \0");
 }

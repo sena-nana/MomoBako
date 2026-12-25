@@ -36,6 +36,8 @@ pub(super) struct LoadedFace {
     /// 收了的码位，从小到大不重叠。
     covered: Vec<(u32, u32)>,
     pub guides: Guides,
+    /// 按族名找这一款时还要报的字宽，单独登记的不用。
+    width: Option<f32>,
 }
 
 /// 大字下面的两条线，都是离基线多少个字号；`middle` 是一行字正中间在基线上面多高。
@@ -63,6 +65,8 @@ pub(super) struct Cut {
     italic: bool,
     /// 字重由可变字体的轴定。
     varies: bool,
+    /// 集合里同一族同一档字重可能又有普通的又有窄的，要说清要哪一个。
+    width: Option<f32>,
 }
 
 impl Cut {
@@ -70,12 +74,13 @@ impl Cut {
         layout.text_ext.font_family = Some(self.family.to_string());
         face_weight(layout, self.weight.round().clamp(1.0, 1000.0) as u16);
         layout.font_italic = Some(self.italic);
-        layout.text_ext.font_variation_settings = self.varies.then(|| {
-            vec![FontVariationSetting {
-                tag: *b"wght",
-                value: self.weight,
-            }]
-        });
+        let weight = self.varies.then_some((*b"wght", self.weight));
+        let width = self.width.map(|width| (*b"wdth", width));
+        let settings = weight.into_iter().chain(width);
+        let settings = settings
+            .map(|(tag, value)| FontVariationSetting { tag, value })
+            .collect::<Vec<_>>();
+        layout.text_ext.font_variation_settings = (!settings.is_empty()).then_some(settings);
     }
 }
 
@@ -105,6 +110,7 @@ impl LoadedFont {
                     .unwrap_or_else(|| Arc::from(about.family.as_str())),
                 covered: covered(&about.sets),
                 guides,
+                width: (own.is_none() && about.width > 0.0).then_some(about.width),
                 about,
             };
             // 排版引擎把中日韩字体摆在字身框的正中间，不看 `hhea`。
@@ -177,6 +183,7 @@ impl LoadedFace {
             weight,
             italic: self.about.italic,
             varies: self.weights().is_some(),
+            width: self.width,
         }
     }
 }
@@ -264,7 +271,15 @@ mod tests {
             family: Arc::from("甲"),
             covered,
             guides: Guides::default(),
+            width: Some(75.0),
         };
+        // 集合里的窄体按字宽找，不能调字重时也要报。
+        let mut layout = LayoutStyle::default();
+        face.cut(400.0).apply(&mut layout);
+        let settings = layout.text_ext.font_variation_settings.as_deref();
+        let settings = settings.expect("width");
+        assert_eq!((settings.len(), &settings[0].tag), (1, b"wdth"));
+        assert_eq!(settings[0].value, 75.0);
         assert!(face.covers('A') && face.covers('_') && face.covers('z'));
         assert!(!face.covers('`') && !face.covers('{') && !face.covers('0'));
         assert_eq!(face.lacks("Az 灯塔 灯"), ['灯', '塔']);

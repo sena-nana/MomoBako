@@ -95,8 +95,8 @@ impl Format {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Gltf => "glTF",
-            Self::Glb => "GLB",
+            // 1.0 的打不开，走到这里的都是 2.0；装成一个文件的也是同一种格式。
+            Self::Gltf | Self::Glb => "glTF 2.0",
             Self::Vrm => "VRM",
             Self::Obj => "OBJ",
             Self::Stl => "STL",

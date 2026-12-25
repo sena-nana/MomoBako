@@ -1,5 +1,7 @@
 //! 读出来的模型：按材质分好的三角形，加上文件里数得出来的情况。各格式的读取都往这里放。
 
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::math::{bits, face, unit, Bounds, QuickMap, V2, V3};
@@ -7,13 +9,15 @@ use crate::picture::Picture;
 
 /// 源文件最多这么多三角形，再多一次调用里读不完。
 pub const MAX_TRIANGLES: usize = 12_000_000;
-const MAX_VERTICES: usize = MAX_TRIANGLES * 3;
+pub const MAX_VERTICES: usize = MAX_TRIANGLES * 3;
 /// 坐标超过它就当是坏数据：平方以后会溢出。
 const MAX_POSITION: f32 = 1e15;
 /// 角比它多的多边形不找凹角，直接按扇形切。
 const MAX_CLIPPED_CORNERS: usize = 128;
 
 pub const TOO_BIG: &str = "模型太大，超过 1200 万个三角形";
+
+pub const TOO_MANY: &str = "摆放的零件太多";
 
 /// 朝上的轴。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -116,6 +120,17 @@ impl Part {
         at
     }
 
+    /// 接上另一批，两批要一样有没有法线、顶点色。
+    fn append(&mut self, mut other: Part) {
+        let shift = self.positions.len() as u32;
+        self.positions.append(&mut other.positions);
+        self.normals.append(&mut other.normals);
+        self.uvs.append(&mut other.uvs);
+        self.colors.append(&mut other.colors);
+        let indices = other.indices.iter().map(|index| index + shift);
+        self.indices.extend(indices);
+    }
+
     pub fn corners(&self, triangle: usize) -> [usize; 3] {
         [0, 1, 2].map(|corner| self.indices[triangle * 3 + corner] as usize)
     }
@@ -191,6 +206,30 @@ impl Model {
             return Err(TOO_BIG.into());
         }
         Ok(())
+    }
+
+    /// 看着一样的材质并成一种，三角形放到一起。
+    ///
+    /// 宿主给每批三角形各放一份贴图，几百种材质共用一张图集的模型不并就要占几个 GB。
+    pub fn merge_materials(&mut self) {
+        let mut same = HashMap::<_, usize>::new();
+        let mut parts: Vec<Part> = Vec::with_capacity(self.parts.len());
+        for part in self.parts.drain(..) {
+            let look = &self.materials[part.material];
+            let key = (
+                look.color.map(f32::to_bits),
+                (look.picture, look.double_sided, look.see_through),
+                (part.normals.is_empty(), part.colors.is_empty()),
+            );
+            match same.entry(key) {
+                Entry::Occupied(at) => parts[*at.get()].append(part),
+                Entry::Vacant(place) => {
+                    place.insert(parts.len());
+                    parts.push(part);
+                }
+            }
+        }
+        self.parts = parts;
     }
 
     /// 读完以后：去掉空的部分，量大小。一个三角形都没有的画不出来。

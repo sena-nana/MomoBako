@@ -22,6 +22,7 @@ use ttf_parser::name_id;
 mod blocks;
 mod charset;
 mod color;
+mod color_cost;
 mod glyph;
 mod license;
 mod names;

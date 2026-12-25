@@ -13,7 +13,7 @@ use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_host::UpAxis;
 use crate::model_view::LoadedModel;
 use crate::shell::ShellMessage;
-use crate::shell::model_page::{SLOT, Shot, Show, shot};
+use crate::shell::model_page::{ModelMessage, SLOT, Shot, Show, shot};
 
 /// 白模和线框的颜色（线性）。
 const PLAIN: [f32; 4] = [0.66, 0.65, 0.63, 1.0];
@@ -55,20 +55,20 @@ pub(crate) struct ModelHost {
 }
 
 impl ModelHost {
-    /// 照 `shot` 画一帧；没有要画的就都放掉。`fallback` 是还没排过版时的大小。
+    /// 照 `shot` 画一帧；没有要画的就都放掉。`fallback` 是还没排过版时的大小。画不出来时交回是哪个模型。
     pub(crate) fn draw(
         &mut self,
         shot: Option<&Shot>,
         gpu: &GpuContext,
         textures: &HostTextureRegistry,
         fallback: [u32; 2],
-    ) {
+    ) -> Option<u64> {
         let Some(shot) = shot else {
             if self.slot.take().is_some() {
                 *self = Self::default();
                 textures.remove(SLOT);
             }
-            return;
+            return None;
         };
         let camera = shot.camera;
         let width = match shot.show {
@@ -91,15 +91,13 @@ impl ModelHost {
             device: gpu.generation(),
         };
         if self.drawn == Some(drawn) {
-            return;
+            return None;
         }
         if self.built != Some(built) {
             self.scene = Some(scene(&shot.model, built));
             self.built = Some(built);
         }
-        let Some(scene) = &mut self.scene else {
-            return;
-        };
+        let scene = self.scene.as_mut()?;
         scene.lights = shot.lights;
         let placed = shot.model.placed(shot.up);
         for one in scene.instances_mut() {
@@ -109,17 +107,14 @@ impl ModelHost {
             }
         }
         let slot = self.slot.get_or_insert_with(|| textures.slot(SLOT));
-        match self
+        // 画不出来时同样的一帧也不再试。
+        self.drawn = Some(drawn);
+        let painted = self
             .renderer
-            .render_to_slot(gpu, textures, slot, drawn.size, &camera, scene)
-        {
-            Ok(_) => self.drawn = Some(drawn),
-            Err(error) => {
-                eprintln!("Nana 画不出 3D 模型：{error}");
-                // 同样的一帧不再试，换了视角或大小再画。
-                self.drawn = Some(drawn);
-            }
-        }
+            .render_to_slot(gpu, textures, slot, drawn.size, &camera, scene);
+        let error = painted.err()?;
+        eprintln!("Nana 画不出 3D 模型：{error}");
+        Some(built.model)
     }
 
     /// 画的时候和现在排出来的大小不一样，要再画一帧。
@@ -143,10 +138,13 @@ fn scene(model: &LoadedModel, built: Built) -> Scene3d {
     for (at, mesh) in model.meshes().iter().enumerate() {
         let mesh = match built.show {
             Show::Full => mesh.clone(),
+            // 逐个字段抄，免得把用不上的贴图也抄一遍。
             Show::Plain => MeshData {
+                vertices: mesh.vertices.clone(),
+                indices: mesh.indices.clone(),
                 base_color: PLAIN,
                 albedo_rgba: None,
-                ..mesh.clone()
+                bounds: mesh.bounds,
             },
             Show::Wire => wires(mesh, built.width / scale.0.x, step),
         };
@@ -238,8 +236,12 @@ impl MomoBakoApplication {
             let scale = context.geometry().scale_factor.max(1.0);
             [shot.stage.0, shot.stage.1].map(|side| (side * scale).round().max(1.0) as u32)
         });
-        self.model
+        let undrawn = self
+            .model
             .draw(shot.as_ref(), context.gpu(), &window.textures, fallback);
+        if let Some(model) = undrawn {
+            context.dispatch(ShellMessage::Model(ModelMessage::Undrawn { model }));
+        }
     }
 }
 

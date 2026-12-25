@@ -11,7 +11,8 @@ use image::ImageFormat;
 use crate::files::{self, Folder, MAX_BYTES, MAX_PICTURE_BYTES};
 use crate::math::{V2, V3};
 use crate::model::{
-    is_position, triangulate, Facts, Material, Model, Part, Up, Vertex, MAX_TRIANGLES, TOO_BIG,
+    is_position, triangulate, Facts, Material, Model, Part, Up, Vertex, MAX_TRIANGLES,
+    MAX_VERTICES, TOO_BIG,
 };
 use crate::picture::{self, Alpha, Job};
 
@@ -291,8 +292,11 @@ pub fn read(
         }
         match element.name.as_str() {
             "vertex" => {
+                if element.count > MAX_VERTICES {
+                    return Err(TOO_BIG.into());
+                }
                 model.facts.vertices = element.count as u64;
-                read_vertices(&mut data, element, &mut vertices)?;
+                read_vertices(&mut data, element, &mut vertices, geometry)?;
             }
             "face" => read_faces(&mut data, element, &vertices, &mut model, geometry)?,
             _ => {
@@ -313,7 +317,13 @@ pub fn read(
     Ok(model)
 }
 
-fn read_vertices(data: &mut Data, element: &Element, out: &mut Part) -> Result<(), String> {
+/// 读顶点。`keep` 为假时只走过去，不留下。
+fn read_vertices(
+    data: &mut Data,
+    element: &Element,
+    out: &mut Part,
+    keep: bool,
+) -> Result<(), String> {
     let slots = element
         .properties
         .iter()
@@ -342,6 +352,9 @@ fn read_vertices(data: &mut Data, element: &Element, out: &mut Part) -> Result<(
                 }
                 Slot::Skipped => {}
             }
+        }
+        if !keep {
+            continue;
         }
         out.put(Vertex {
             position,

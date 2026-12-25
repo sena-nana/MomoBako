@@ -186,7 +186,7 @@ fn zip_bombs_are_cut_off() {
     let mut package = crate::threemf::Package::open(&path).expect("zip");
     package.left = 1024 * 1024;
     let error = package
-        .sheet("3D/3dmodel.model", &mut 0)
+        .sheet("3D/3dmodel.model", &mut Default::default())
         .err()
         .expect("refused");
     assert!(error.contains("太大"), "{error}");
@@ -230,4 +230,65 @@ fn unknown_requests_are_named() {
     assert!(opened(&path).is_err_and(|error| error.contains("不认得")));
     assert_eq!(fields(&path), json!(null));
     assert!(call("model.close", &path, json!({})).is_err_and(|error| error.contains("model.close")));
+}
+
+/// 写着很多、占得很少的文件：读的时候就查个数，不等撑满内存或跑满时限。
+#[test]
+fn small_files_cannot_ask_for_much() {
+    let folder = Folder::new("counts");
+    let refused = |path: &std::path::Path| {
+        let error = opened(path).err().expect("refused");
+        assert!(error.contains("太多") || error.contains("太大"), "{error}");
+        assert_eq!(fields(path)["polygonCount"], json!(null));
+    };
+    let mut ply =
+        b"ply\nformat binary_little_endian 1.0\nelement vertex 40000000\nproperty uchar q\nend_header\n"
+            .to_vec();
+    ply.resize(ply.len() + 40_000_000, 0);
+    refused(&folder.put("a.ply", ply));
+
+    let parts = "<component objectid=\"1\"/>".repeat(100_001);
+    let model = format!(
+        "<model><resources><object id=\"1\"><mesh/></object><object id=\"2\"><components>{parts}\
+         </components></object></resources><build><item objectid=\"2\"/></build></model>"
+    );
+    refused(&folder.put("a.3mf", zipped(&[("3D/3dmodel.model", &model)])));
+
+    // 三万个节点都指着一个有一千个图元的网格。
+    let file = single(|file| {
+        let one = file.json["meshes"][0]["primitives"][0].clone();
+        file.json["meshes"][0]["primitives"] = json!(vec![one; 1000]);
+        file.json["nodes"] = json!(vec![json!({ "mesh": 0 }); 30_000]);
+        file.json["scenes"] = json!([{ "nodes": (0..30_000).collect::<Vec<_>>() }]);
+    });
+    refused(&folder.put("a.glb", file.glb()));
+}
+
+/// 几百种材质指着同一张图：一样的并成一批，不一样的把图缩小，解开以后都放得下。
+#[test]
+fn shared_textures_stay_within_the_budget() {
+    let folder = Folder::new("shared");
+    for (name, tinted, count) in [("same.obj", false, 1), ("tinted.obj", true, 600)] {
+        let picture = image::RgbImage::from_fn(1024, 1024, |x, y| {
+            image::Rgb([x as u8, y as u8, (x / 4) as u8])
+        });
+        picture.save(folder.0.join("wood.png")).expect("save");
+        let mut mtl = String::new();
+        let mut obj = String::from("mtllib a.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\n");
+        for at in 0..600 {
+            let clear = if tinted {
+                0.3 + at as f32 / 1000.0
+            } else {
+                1.0
+            };
+            mtl.push_str(&format!("newmtl m{at}\nd {clear}\nmap_Kd wood.png\n"));
+            obj.push_str(&format!("usemtl m{at}\nf 1 2 3\n"));
+        }
+        folder.put("a.mtl", mtl);
+        let (_, parts) = opened(&folder.put(name, obj)).expect("open");
+        assert_eq!(parts.len(), count, "{name}");
+        let held = parts.iter().filter_map(|part| part.picture.as_ref());
+        let held = held.map(|picture| u64::from(picture.width) * u64::from(picture.height) * 4);
+        assert!(held.sum::<u64>() <= 256 * 1024 * 1024, "{name}");
+    }
 }

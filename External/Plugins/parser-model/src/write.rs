@@ -14,6 +14,10 @@ use crate::model::{Model, Part};
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 /// 贴图以外留给 JSON 的。
 const JSON_ROOM: usize = 4 * 1024 * 1024;
+/// 宿主把贴图解开以后总共最多占这么多，几批三角形用同一张要各算一份。
+const MAX_OPEN_PICTURES: u64 = 256 * 1024 * 1024;
+/// 最多写这么多批，一批在宿主里是一次绘制。
+const MAX_PARTS: usize = 4096;
 const FLOAT: u32 = 5126;
 const WHOLE: u32 = 5125;
 
@@ -100,8 +104,32 @@ impl Binary {
     }
 }
 
+/// 贴图的长边要除以几，解开以后才放得下。
+fn shrink(model: &Model) -> u32 {
+    let used = model.parts.iter();
+    let used = used.filter_map(|part| model.materials[part.material].picture);
+    let sizes = used
+        .map(|at| model.pictures[at].image.dimensions())
+        .collect::<Vec<_>>();
+    let open = |by: u32| {
+        let bytes = sizes.iter().map(|(width, height)| {
+            u64::from((width / by).max(1)) * u64::from((height / by).max(1)) * 4
+        });
+        bytes.sum::<u64>()
+    };
+    let mut by = 1;
+    while by < 4096 && open(by) > MAX_OPEN_PICTURES {
+        by *= 2;
+    }
+    by
+}
+
 /// 写到宿主给的位置。
 pub fn write(model: &Model, path: &Path) -> Result<(), String> {
+    if model.parts.len() > MAX_PARTS {
+        return Err("材质的种类太多，画不出来".into());
+    }
+    let shrink = shrink(model);
     let mut binary = Binary::default();
     let mut primitives = Vec::new();
     for part in &model.parts {
@@ -116,7 +144,7 @@ pub fn write(model: &Model, path: &Path) -> Result<(), String> {
     for picture in &model.pictures {
         // 写不出来的和放不下的不要，用它的材质只剩颜色。
         let room = (MAX_BYTES - JSON_ROOM).saturating_sub(binary.bytes.len());
-        let encoded = picture.encoded().and_then(|(kind, bytes)| {
+        let encoded = picture.encoded(shrink).and_then(|(kind, bytes)| {
             if bytes.len() > room {
                 return Err("放进去预览就太大了".into());
             }

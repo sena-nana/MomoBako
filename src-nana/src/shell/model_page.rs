@@ -50,6 +50,10 @@ pub enum ModelMessage {
         result: Result<LoadedModel, String>,
     },
     Retry,
+    /// 显卡没画出来，`model` 是哪一次打开的。
+    Undrawn {
+        model: u64,
+    },
     /// 拖了这么多。
     Turn {
         dx: f32,
@@ -264,7 +268,7 @@ pub(super) fn can_full(model: &ShellViewModel) -> bool {
 /// 模型页上已经写了的字段，右栏不再重复列。
 pub(super) fn drawn_fields(model: &ShellViewModel) -> &'static [&'static str] {
     if can_full(model) {
-        &["dimensions", "unit", "textures", "vertexCount", "format"]
+        &["dimensions", "unit", "textures", "format"]
     } else {
         &[]
     }
@@ -316,6 +320,11 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ModelMessage) {
         ModelMessage::Retry => {
             if matches!(state.opening, Some(Opening::Failed(_))) {
                 state.ask(true);
+            }
+        }
+        ModelMessage::Undrawn { model } => {
+            if state.model().is_some_and(|loaded| loaded.id() == model) {
+                state.opening = Some(Opening::Failed("这台电脑的显卡画不出这个模型".into()));
             }
         }
         ModelMessage::Turn { dx, dy } => state.view.turn(dx, dy),

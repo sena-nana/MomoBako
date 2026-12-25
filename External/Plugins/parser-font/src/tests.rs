@@ -308,6 +308,7 @@ fn a_collection_lists_every_face() {
     let families = families.map(Option::unwrap).collect::<Vec<_>>();
     assert_eq!(families, ["Boxes One", "Boxes Two"]);
     assert_eq!(families, host_families(COLLECTION));
+    assert_eq!(faces[0]["width"], 100.0);
     assert_eq!(faces[0]["sample"], "ABab");
     assert_eq!(faces[1]["sample"], "\u{e001}\u{e002}\u{e003}");
     assert_eq!(
