@@ -8,6 +8,14 @@ use crate::services::{audio_tags, external_tools, image_codec, media_probe, muts
 /// 等插件可能要几十秒，不能占着资源库的写锁等，所以在取锁以前解好（`RepositoryState::prepare_thumbnail`）。
 pub(crate) type PreparedThumbnail = Option<Result<image::DynamicImage, String>>;
 
+/// 生成缩略图时除了源文件还要用到的。
+#[derive(Default)]
+pub(super) struct ThumbnailSource {
+    pub prepared: PreparedThumbnail,
+    /// 音频找封面能往上看几层文件夹，见 [`cover_climb`]。
+    pub climb: usize,
+}
+
 /// 能不能为这个文件生成缩略图：仓库能本地读，扩展名是图片、视频或音频（音频取封面，见 `audio_tags`），或者有插件能解。
 fn thumbnail_generator_supports(repo: &RepositoryRecord, file: &DiscoveredFile) -> bool {
     let extension = file.extension.to_lowercase();
@@ -47,7 +55,7 @@ fn write_generated_thumbnail(
     repo_root: &Path,
     thumbnail_root: &Path,
     file: &DiscoveredFile,
-    prepared: PreparedThumbnail,
+    source: ThumbnailSource,
 ) -> Result<Option<String>, String> {
     let extension = file.extension.to_lowercase();
     let source_path = resolve_repository_relative_path(repo_root, &file.relative_path)?;
@@ -57,13 +65,13 @@ fn write_generated_thumbnail(
     let generated = if image_codec::is_image_extension(&extension) {
         generate_image_thumbnail(&source_path, &partial_path).map(|_| true)
     } else if audio_tags::has_cover_support(&extension) {
-        let climb = cover_climb(&file.relative_path);
-        generate_audio_thumbnail(&source_path, &partial_path, climb)
+        generate_audio_thumbnail(&source_path, &partial_path, source.climb)
     } else if is_video_extension(&extension) {
         generate_video_thumbnail(&source_path, &partial_path).map(|_| true)
     } else {
         // 取锁以前没解：那时还有缩略图，或者解码插件刚装上。下次再来。
-        prepared
+        source
+            .prepared
             .unwrap_or_else(|| Err("解码插件还没有解这张图".to_string()))
             .and_then(|image| write_thumbnail_image(image, &partial_path))
             .map(|_| true)
@@ -94,12 +102,12 @@ fn generate_thumbnail_for_file(
     repo_root: &Path,
     thumbnail_root: &Path,
     file: &DiscoveredFile,
-    prepared: PreparedThumbnail,
+    source: ThumbnailSource,
 ) -> Result<Option<String>, String> {
     if !thumbnail_generator_supports(repo, file) {
         return Ok(None);
     }
-    match write_generated_thumbnail(repo, repo_root, thumbnail_root, file, prepared) {
+    match write_generated_thumbnail(repo, repo_root, thumbnail_root, file, source) {
         Ok(path) => Ok(path),
         Err(error) => {
             crate::app_log!(
@@ -129,7 +137,7 @@ pub(super) fn ensure_thumbnail_for_file(
     file: &DiscoveredFile,
     existing_thumbnail_path: Option<String>,
     refresh: bool,
-    prepared: PreparedThumbnail,
+    source: ThumbnailSource,
 ) -> Result<Option<String>, String> {
     let expected_dir = thumbnail_root.join(thumbnail_repository_dir_name(
         &repo.summary.repo_id,
@@ -141,12 +149,12 @@ pub(super) fn ensure_thumbnail_for_file(
         if existing.is_some() {
             return Ok(existing);
         }
-        return generate_thumbnail_for_file(repo, repo_root, thumbnail_root, file, prepared);
+        return generate_thumbnail_for_file(repo, repo_root, thumbnail_root, file, source);
     }
     if !thumbnail_generator_supports(repo, file) {
         return Ok(existing);
     }
-    write_generated_thumbnail(repo, repo_root, thumbnail_root, file, prepared).map_err(|error| {
+    write_generated_thumbnail(repo, repo_root, thumbnail_root, file, source).map_err(|error| {
         crate::app_log!(
             "warn",
             "thumbnail",
@@ -483,10 +491,27 @@ pub(super) fn generate_video_thumbnail(
     Err(failure)
 }
 
-/// 找封面最多往上看几层文件夹。资源库最外面那一层不看：那里的封面图不属于任何一张专辑。
-fn cover_climb(relative_path: &str) -> usize {
-    let folders = relative_path.matches('/').count();
-    folders.saturating_sub(1).min(2)
+/// 音频自己和同一个文件夹里都没有封面时，能往上看几层文件夹。
+///
+/// 再往上可能就是别的专辑或歌手的图了，所以只到元数据 `workRoot` 写的作品文件夹为止；没有写的只认
+/// `CD1`、`Disc 2` 这样分碟的文件夹，看它外面一层，而且不看资源库最外面那层。
+pub(super) fn cover_climb(relative_path: &str, work_root: Option<&str>) -> usize {
+    let inside = work_root
+        .filter(|root| !root.is_empty())
+        .and_then(|root| relative_path.strip_prefix(root)?.strip_prefix('/'));
+    if let Some(inside) = inside {
+        return inside.matches('/').count();
+    }
+    let mut folders = relative_path.rsplit('/').skip(1);
+    let is_disc = folders.next().is_some_and(|folder| {
+        let folder = folder.to_lowercase();
+        ["disc", "disk", "cd"]
+            .iter()
+            .find_map(|word| folder.strip_prefix(word))
+            .map(|rest| rest.trim_start_matches([' ', '_', '-', '.']))
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    });
+    usize::from(is_disc && folders.next().is_some())
 }
 
 /// 音频的缩略图是它的封面；自己没有、文件夹里也没有时交回假。
@@ -619,4 +644,27 @@ pub(super) fn is_video_extension(extension: &str) -> bool {
         extension,
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "wmv" | "flv" | "m2ts" | "mpg" | "mpeg"
     )
+}
+
+#[cfg(test)]
+mod cover_climb_tests {
+    use super::cover_climb;
+
+    /// 只到作品文件夹或分碟的专辑为止，别的文件夹不往上看。
+    #[test]
+    fn covers_never_come_from_another_work() {
+        for (path, root, climb) in [
+            ("音声/作品/mp3/本篇/01.mp3", Some("音声/作品"), 2),
+            ("音声/作品/01.mp3", Some("音声/作品"), 0),
+            ("音声/作品二/a/01.mp3", Some("音声/作品"), 0),
+            ("作品.mp3", Some("作品.mp3"), 0),
+            ("歌手/专辑/01.mp3", None, 0),
+            ("专辑/CD2/01.mp3", None, 1),
+            ("歌手/专辑/Disc 1 本篇/01.mp3", None, 1),
+            ("歌手/cdefg/01.mp3", None, 0),
+            ("cd1/01.mp3", None, 0),
+        ] {
+            assert_eq!(cover_climb(path, root), climb, "{path}");
+        }
+    }
 }

@@ -210,6 +210,19 @@ impl RepositoryState {
             tags: None,
             thumbnail_local_absolute_path: None,
         };
+        let work_root = connection
+            .query_row(
+                "SELECT value_json FROM metadata WHERE asset_id = ?1 AND key = 'workRoot'",
+                [&asset_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(db_error)?
+            .and_then(|json| serde_json::from_str::<String>(&json).ok());
+        let source = ThumbnailSource {
+            prepared,
+            climb: cover_climb(&entry_path, work_root.as_deref()),
+        };
         let existing_record =
             load_entry_thumbnail_record(&connection, &request.repo_id, &entry_path, kind)
                 .map_err(db_error)?;
@@ -235,7 +248,7 @@ impl RepositoryState {
                             &file,
                             existing_thumbnail_path,
                             false,
-                            prepared,
+                            source,
                         )?,
                         false,
                     )
@@ -250,7 +263,7 @@ impl RepositoryState {
                     &file,
                     existing_thumbnail_path,
                     true,
-                    prepared,
+                    source,
                 )?;
                 match custom_record {
                     Some(record) => (Some(record.path), true),

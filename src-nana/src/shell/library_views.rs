@@ -329,6 +329,7 @@ impl LibraryViewsState {
             let request = GroupRequest {
                 scope: self.scope(),
                 group_by: view.group_by.clone(),
+                title: view.title.clone(),
                 subtitle: view.subtitle.clone(),
                 sort: Some(crate::backend::services::repository::SearchSort {
                     field,

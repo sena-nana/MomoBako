@@ -28,6 +28,8 @@ pub(super) struct LibraryView {
     pub id: String,
     pub label: String,
     pub group_by: Vec<String>,
+    /// 组名取哪个字段，空着时是第一个分组字段。
+    pub title: Option<String>,
     pub subtitle: Vec<String>,
     /// 组的顺序；没有分组时是文件的顺序。
     pub sort: Option<SearchSort>,
@@ -154,6 +156,7 @@ fn parse_view(view: &Value) -> Option<LibraryView> {
         id: text(view, "id")?,
         label: text(view, "label")?,
         group_by,
+        title: text(view, "title"),
         subtitle: texts(view, "subtitle"),
         sort,
         item_sort: texts(view, "itemSort")

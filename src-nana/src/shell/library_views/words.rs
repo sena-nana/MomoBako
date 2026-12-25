@@ -25,7 +25,7 @@ pub(in crate::shell) fn files(kind: &str, count: usize) -> String {
 /// 几组：`17 张专辑`。
 fn groups(key: &str, count: usize) -> String {
     let unit = match key {
-        "title" | "workTitle" => return format!("{count} 部作品"),
+        "title" | "workId" => return format!("{count} 部作品"),
         "album" => "张",
         "artist" | "albumArtist" | "author" | "authors" => "位",
         "camera" | "lens" => "台",

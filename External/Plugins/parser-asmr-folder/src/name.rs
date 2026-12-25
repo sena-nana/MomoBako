@@ -1,36 +1,62 @@
 //! 作品文件夹的名字怎么拆：`[社团] 标题 (CV.甲、乙) [RJ01234567]` 这类写法，次序不限。
 
-/// 方括号里写这些的不是社团。
-const NOT_CIRCLES: &[&str] = &[
+/// 开头括号里的格式、语言和类别词，既不是社团也不是标题。
+const LABELS: &[&str] = &[
     "asmr",
     "mp3",
     "wav",
     "flac",
     "ogg",
+    "opus",
     "m4a",
     "mp4",
-    "hi-res",
+    "aac",
+    "hi",
+    "res",
     "hires",
+    "320k",
+    "320kbps",
+    "24bit",
+    "96khz",
+    "48khz",
     "dlsite",
+    "dl",
+    "同人",
     "同人音声",
+    "同人音聲",
     "音声",
+    "音聲",
+    "音声作品",
+    "ボイス",
     "汉化",
     "漢化",
     "中文",
     "中文字幕",
     "中文音声",
+    "简体",
+    "繁体",
     "简体中文",
     "繁体中文",
     "繁體中文",
+    "简中",
+    "簡中",
+    "繁中",
+    "中日",
+    "双语",
+    "雙語",
     "日文",
     "日语",
     "日語",
+    "日本語",
+    "英文",
     "中字",
     "字幕",
     "全年龄",
     "全年齢",
     "r18",
-    "r-18",
+    "r",
+    "18",
+    "无修正",
 ];
 const PAIRS: &[(char, char)] = &[
     ('[', ']'),
@@ -70,7 +96,7 @@ fn code_span(name: &str) -> Option<(usize, usize)> {
 
 /// 拆一个文件夹名。拆完什么都不剩时用作品编号当标题。
 ///
-/// 先去掉编号，再取走写着 CV 的括号，最后看开头的方括号：日期和格式丢掉，第一个别的是社团。
+/// 先去掉编号，再取走写着 CV 的括号，最后看开头的括号：日期、格式和类别丢掉，第一个别的方括号是社团。
 /// `【】` 是标题常用的装饰，留在标题里。
 pub fn read(name: &str, code: &str) -> Work {
     let mut work = Work::default();
@@ -79,16 +105,14 @@ pub fn read(name: &str, code: &str) -> Work {
         work.voices.extend(voices(&inside).unwrap_or_default());
         left.replace_range(start..end, " ");
     }
-    while let Some((inside, rest)) = leading_square(&left) {
+    while let Some((square, inside, rest)) = leading_bracket(&left) {
         let plain = inside.trim();
-        let noise = plain.is_empty()
-            || plain
-                .chars()
-                .all(|c| c.is_ascii_digit() || "-./".contains(c))
-            || NOT_CIRCLES.contains(&plain.to_lowercase().as_str());
-        if !noise {
-            // 后面没有别的字：括起来的就是标题。
-            if tidy(rest).is_empty() || work.circle.is_some() {
+        if !is_label(plain) {
+            // 圆括号是标题的一部分。第二个方括号后面没有别的字：括起来的就是标题。
+            if !square {
+                break;
+            }
+            if work.circle.is_some() {
                 if tidy(rest).is_empty() {
                     left = plain.to_string();
                 }
@@ -121,15 +145,26 @@ fn without_code(name: &str) -> String {
     format!("{} {}", &name[..start], &name[end..])
 }
 
-/// 第一对里面合条件的括号：起止位置和里面的字。
+/// 第一对里面合条件的括号：起止位置和里面的字。里面又套了同种括号时，配到最外面那个。
 fn bracket_with(text: &str, wanted: impl Fn(&str) -> bool) -> Option<(usize, usize, String)> {
     text.char_indices().find_map(|(start, open)| {
         let (_, close) = PAIRS.iter().find(|(left, _)| *left == open)?;
         let from = start + open.len_utf8();
-        let to = from + text[from..].find(*close)?;
+        let mut depth = 1;
+        let to = text[from..].char_indices().find_map(|(at, letter)| {
+            depth += i32::from(letter == open) - i32::from(letter == *close);
+            (depth == 0).then_some(from + at)
+        })?;
         let inside = &text[from..to];
         wanted(inside).then(|| (start, to + close.len_utf8(), inside.to_string()))
     })
+}
+
+/// 日期，或者拆开以后每一段都是 [`LABELS`] 里的词：`261003`、`MP3+WAV`、`简中`。空的也算。
+fn is_label(text: &str) -> bool {
+    text.to_lowercase()
+        .split(|c: char| c.is_whitespace() || "+,，、/／&＆_-.・".contains(c))
+        .all(|word| word.chars().all(|c| c.is_ascii_digit()) || LABELS.contains(&word))
 }
 
 /// `CV.甲、乙`、`CV：甲/乙`。没有写 CV，或者 CV 后面没有名字的为空。
@@ -148,13 +183,15 @@ fn voices(text: &str) -> Option<Vec<String>> {
     (!names.is_empty()).then_some(names)
 }
 
-/// 开头的方括号里写了什么，和后面剩下的。
-fn leading_square(text: &str) -> Option<(&str, &str)> {
+/// 开头的方括号或圆括号：是不是方的、里面写了什么、后面剩下的。
+fn leading_bracket(text: &str) -> Option<(bool, &str, &str)> {
     let text = text.trim_start();
-    let (open, close) = PAIRS[..2]
+    let (at, (open, close)) = PAIRS
         .iter()
-        .find(|(open, _)| text.starts_with(*open))?;
-    text[open.len_utf8()..].split_once(*close)
+        .enumerate()
+        .find(|(at, (open, _))| *at != 2 && text.starts_with(*open))?;
+    let (inside, rest) = text[open.len_utf8()..].split_once(*close)?;
+    Some((at < 2, inside, rest))
 }
 
 /// 去掉两头的空白和连接符，中间连着的空白合成一个。

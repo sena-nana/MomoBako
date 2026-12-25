@@ -70,6 +70,9 @@ pub struct GroupRequest {
     pub scope: EntryScope,
     /// 第一个字段决定分组，没有值的文件算进 `missing`；后面的字段只用来分开同名的组。
     pub group_by: Vec<String>,
+    /// 组名取哪个字段里最常见的值；空着或组里都没有时用第一个分组字段。
+    #[serde(default)]
+    pub title: Option<String>,
     /// 每组还要带上哪些字段。
     #[serde(default)]
     pub subtitle: Vec<String>,

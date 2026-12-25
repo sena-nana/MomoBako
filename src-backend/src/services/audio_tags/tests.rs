@@ -99,12 +99,14 @@ fn broken_covers_fall_back_or_say_why() {
 #[test]
 fn covers_are_found_above_the_disc_folder() {
     let root = folder("above");
-    let song = root.join("作品/mp3/本篇/歌.flac");
+    let song = root.join("作品 RJ01234567/mp3/本篇/歌.flac");
     fs::create_dir_all(song.parent().expect("文件夹")).expect("目录");
     fs::write(&song, TONE).expect("歌");
     fs::write(root.join("cover.png"), png([9, 9, 9])).expect("图");
-    let store = root.join("作品/RJ01234567_img_main.png");
-    fs::write(store, png([0, 255, 0])).expect("图");
+    let work = root.join("作品 RJ01234567");
+    let store = |code: &str| work.join(format!("{code}_img_main.png"));
+    fs::write(store("RJ00000001"), png([9, 9, 9])).expect("图");
+    fs::write(store("RJ01234567"), png([0, 255, 0])).expect("图");
     let above = |climb| {
         cover_image(&song, climb)
             .expect("封面")
@@ -112,7 +114,7 @@ fn covers_are_found_above_the_disc_folder() {
     };
     assert_eq!((above(0), above(1)), (None, None));
     assert_eq!(above(2), Some([0, 255, 0]));
-    fs::write(root.join("作品/mp3/Jacket.png"), png([0, 0, 255])).expect("图");
+    fs::write(work.join("mp3/Jacket.png"), png([0, 0, 255])).expect("图");
     assert_eq!(above(2), Some([0, 0, 255]));
     let _ = fs::remove_dir_all(root);
 }

@@ -472,3 +472,42 @@ fn ten_thousand_files_group_quickly() {
     assert!(grouped.as_secs() < 10 && counted.as_secs() < 10);
     fs::remove_dir_all(root).expect("cleanup");
 }
+
+/// 按编号分组、组名取标题：标题改过一部分的仍是一组，都没有标题的写编号。
+#[test]
+fn a_group_can_be_named_by_another_field() {
+    let (state, root, repo_id, _) = library(
+        "group-title",
+        &[
+            (
+                "a.mp3",
+                serde_json::json!({"workId": "RJ1", "workTitle": "雨夜书店"}),
+            ),
+            (
+                "b.mp3",
+                serde_json::json!({"workId": "RJ1", "workTitle": "雨夜书店"}),
+            ),
+            (
+                "c.mp3",
+                serde_json::json!({"workId": "RJ1", "workTitle": "RJ1 雨夜书店"}),
+            ),
+            ("d.mp3", serde_json::json!({"workId": "RJ2"})),
+        ],
+    );
+    let found = state
+        .load_groups(GroupRequest {
+            scope: scope(&repo_id, "", &[]),
+            group_by: vec!["workId".into()],
+            title: Some("workTitle".into()),
+            ..Default::default()
+        })
+        .expect("分组");
+    let mut labels = found
+        .groups
+        .iter()
+        .map(|group| (group.label.as_str(), group.count))
+        .collect::<Vec<_>>();
+    labels.sort_unstable();
+    assert_eq!(labels, [("RJ2", 1), ("雨夜书店", 3)]);
+    let _ = std::fs::remove_dir_all(root);
+}

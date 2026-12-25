@@ -125,6 +125,7 @@ pub(super) fn check(library: &Library) {
         let found = query.load_groups(GroupRequest {
             scope: scope(),
             group_by: names(&view["groupBy"]),
+            title: view["title"].as_str().map(str::to_string),
             subtitle: names(&view["subtitle"]),
             ..Default::default()
         });

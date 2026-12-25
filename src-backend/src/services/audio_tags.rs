@@ -33,7 +33,8 @@ const FOLDER_COVERS: &[&str] = &[
     "封面",
     "ジャケット",
 ];
-/// 商店下载的作品自带的主图：`RJ01234567_img_main.jpg`。没有上面那些名字时才用。
+/// 商店下载的作品自带的主图：`RJ01234567_img_main.jpg`。没有上面那些名字、前面的编号又写在音频的路径里时才用，
+/// 几部作品平铺在一个文件夹里也不会用错。
 const STORE_COVER_SUFFIX: &str = "_img_main";
 
 /// 这种音频能不能有封面，扩展名大小写都行。
@@ -61,7 +62,7 @@ pub(crate) fn cover_image(
         .ancestors()
         .skip(1)
         .take(climb + 1)
-        .find_map(folder_cover);
+        .find_map(|folder| folder_cover(folder, path));
     let Some(beside) = beside else {
         return embedded;
     };
@@ -123,7 +124,8 @@ fn read_tags(path: &Path) -> Result<Option<TaggedFile>, String> {
 }
 
 /// 一个文件夹里的封面图，名字按 [`FOLDER_COVERS`] 的先后，大小写都行。
-fn folder_cover(folder: &Path) -> Option<PathBuf> {
+fn folder_cover(folder: &Path, audio: &Path) -> Option<PathBuf> {
+    let audio = audio.to_string_lossy().to_lowercase();
     fs::read_dir(folder)
         .ok()?
         .flatten()
@@ -134,8 +136,8 @@ fn folder_cover(folder: &Path) -> Option<PathBuf> {
                 .iter()
                 .position(|name| *name == stem)
                 .or_else(|| {
-                    stem.ends_with(STORE_COVER_SUFFIX)
-                        .then_some(FOLDER_COVERS.len())
+                    let code = stem.strip_suffix(STORE_COVER_SUFFIX)?;
+                    (!code.is_empty() && audio.contains(code)).then_some(FOLDER_COVERS.len())
                 })?;
             let extension = path.extension()?.to_str()?;
             (image_codec::is_image_extension(extension) && path.is_file()).then_some((rank, path))

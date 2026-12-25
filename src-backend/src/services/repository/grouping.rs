@@ -279,6 +279,7 @@ pub(super) fn load_groups(
     let group_by = checked_group_by(&request.group_by)?;
     let mut fields = group_by.iter().map(String::as_str).collect::<Vec<_>>();
     fields.extend(request.subtitle.iter().map(String::as_str));
+    fields.extend(request.title.as_deref());
     fields.push("durationMs");
     let items = context.load_matching(&fields)?;
 
@@ -297,7 +298,9 @@ pub(super) fn load_groups(
     }
     let mut groups = drafts
         .into_iter()
-        .map(|(group_id, draft)| finish_group(group_id, draft, &request.subtitle))
+        .map(|(group_id, draft)| {
+            finish_group(group_id, draft, request.title.as_deref(), &request.subtitle)
+        })
         .collect::<Vec<_>>();
     sort_groups(&mut groups, request.sort.as_ref())?;
     let total_groups = groups.len();
@@ -337,27 +340,33 @@ pub(super) fn load_groups(
     })
 }
 
-fn finish_group(group_id: String, draft: GroupDraft<'_>, subtitle: &[String]) -> EntryGroup {
+/// 组里一个字段最常见的值，和一共有几种。都没有值时为空。
+fn common_value(items: &[&ScopeItem], field: &str) -> Option<GroupFieldValue> {
+    let mut tallies = BTreeMap::<String, Tally>::new();
+    for item in items {
+        for value in field_values(&item.asset, &item.metadata, field) {
+            tallies.entry(value.key.clone()).or_default().add(value);
+        }
+    }
+    let most = tallies.values().map(|tally| tally.count).max()?;
+    let value = tallies.values().find(|tally| tally.count == most)?.label();
+    Some(GroupFieldValue {
+        value,
+        distinct: tallies.len(),
+    })
+}
+
+fn finish_group(
+    group_id: String,
+    draft: GroupDraft<'_>,
+    title: Option<&str>,
+    subtitle: &[String],
+) -> EntryGroup {
     let fields = subtitle
         .iter()
-        .filter_map(|field| {
-            let mut tallies = BTreeMap::<String, Tally>::new();
-            for item in &draft.items {
-                for value in field_values(&item.asset, &item.metadata, field) {
-                    tallies.entry(value.key.clone()).or_default().add(value);
-                }
-            }
-            let most = tallies.values().map(|tally| tally.count).max()?;
-            let value = tallies.values().find(|tally| tally.count == most)?.label();
-            Some((
-                field.clone(),
-                GroupFieldValue {
-                    value,
-                    distinct: tallies.len(),
-                },
-            ))
-        })
+        .filter_map(|field| Some((field.clone(), common_value(&draft.items, field)?)))
         .collect();
+    let title = title.and_then(|field| common_value(&draft.items, field));
     // 有缩略图的先当封面，再按路径，保证每次都是同一个。
     let cover = draft
         .items
@@ -365,7 +374,7 @@ fn finish_group(group_id: String, draft: GroupDraft<'_>, subtitle: &[String]) ->
         .min_by_key(|item| (item.asset.thumbnail_path.is_none(), &item.asset.path));
     EntryGroup {
         group_id,
-        label: draft.label.label(),
+        label: title.map_or_else(|| draft.label.label(), |title| title.value),
         count: draft.items.len(),
         total_duration_ms: draft
             .items
