@@ -55,6 +55,8 @@ pub(super) struct LibraryKind {
     pub extensions: Vec<String>,
     pub views: Vec<LibraryView>,
     pub facets: Vec<String>,
+    /// 给同组的文件连续编号的字段：`episodeNumber`。没有声明 `group.unit` 的类型不编号。
+    pub number: Option<String>,
 }
 
 /// 启用的插件声明的全部资源库类型。清单写错的视图跳过并记日志。
@@ -122,6 +124,10 @@ fn parse_kind(kind: &Value) -> Option<LibraryKind> {
         extensions: match_extensions(kind),
         views,
         facets: texts(kind, "facets"),
+        number: kind
+            .get("group")
+            .filter(|group| text(group, "unit").is_some())
+            .and_then(|group| texts(group, "order").into_iter().next()),
         id,
     })
 }

@@ -454,39 +454,47 @@ fn settle_all(harness: &mut ShellHarness) {
     harness.flush();
 }
 
-/// 按集编号的一组里的视频写成一集，单个的视频和有编号的别的文件不算。
+/// 类型声明了编号、文件也有编号的视频写成一集；没有编号的、类型不编号的和不是视频的不算。
 #[test]
 fn a_numbered_episode_has_its_own_badge() {
     let mut model = scene();
-    let group = |unit: Option<&str>| crate::backend::services::repository::AssetGroup {
-        key: "g".into(),
-        label: "系列".into(),
-        title: "剧".into(),
-        subtitle: None,
-        count: 2,
-        position: 1,
-        unit: unit.map(str::to_string),
-        missing: Vec::new(),
-    };
-    let metadata = BTreeMap::new();
+    model.admin.plugins = ["library-anime", "library-video", "library-manga"]
+        .map(|name| {
+            let root = env!("CARGO_MANIFEST_DIR");
+            let path = format!("{root}/../External/Plugins/{name}/manifest.json");
+            serde_json::from_str(&std::fs::read_to_string(path).expect("清单")).expect("清单 JSON")
+        })
+        .to_vec();
     let cases = [
-        ("1.mkv", Some("集")),
-        ("2.mkv", None),
-        ("3.cbz", Some("话")),
+        (
+            "1.mkv",
+            "anime",
+            "episodeNumber",
+            Some(neighbors::Badge::Series),
+        ),
+        (
+            "2.mkv",
+            "video",
+            "episodeNumber",
+            Some(neighbors::Badge::Series),
+        ),
+        ("3.mkv", "video", "year", Some(neighbors::Badge::Video)),
+        (
+            "4.mkv",
+            "别的",
+            "episodeNumber",
+            Some(neighbors::Badge::Video),
+        ),
+        ("5.cbz", "manga", "chapterNumber", None),
     ];
-    for (path, unit) in cases {
+    for (path, kind, field, _) in cases {
+        let metadata = BTreeMap::from([(field.to_string(), 1.into())]);
         let mut episode = row(path, &metadata);
-        episode.asset_group = Some(group(unit));
+        episode.asset_kind = Some(kind.into());
         model.files.rows.push(episode);
     }
     let strip = StripView::of(&model);
-    let badges = strip.items[4..].iter().map(|item| item.badge);
-    assert_eq!(
-        badges.collect::<Vec<_>>(),
-        [
-            Some(neighbors::Badge::Series),
-            Some(neighbors::Badge::Video),
-            None
-        ]
-    );
+    for (item, (path, _, _, badge)) in strip.items[4..].iter().zip(cases) {
+        assert_eq!(item.badge, badge, "{path}");
+    }
 }

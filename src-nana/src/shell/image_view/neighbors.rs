@@ -7,10 +7,12 @@ use nana_ui::Icon;
 use nana_ui::icons_tabler::{DEVICE_TV, MUSIC, PLAYER_PLAY};
 use nana_ui_core::SpacingStep;
 
+use crate::shell::field_labels::present_value;
 use crate::shell::files::{FileContext, FileRow};
 use crate::shell::files_view::PreviewLook;
 use crate::shell::inspect::PreviewKind;
 use crate::shell::inspect::support::classify;
+use crate::shell::library_kind::{LibraryKind, library_kinds};
 use crate::shell::media_formats::is_video;
 use crate::shell::{ShellViewModel, files_view};
 
@@ -29,16 +31,20 @@ const PAGE_AHEAD: usize = 12;
 pub(crate) enum Badge {
     Audio,
     Video,
-    /// 按集编号的一组里的一集。
+    /// 有编号的一集。
     Series,
 }
 
 impl Badge {
-    fn of(row: &FileRow) -> Option<Self> {
+    /// `kinds` 是启用的类型。编号看文件自己的字段，从哪种列表打开都一样。
+    fn of(row: &FileRow, kinds: &[LibraryKind]) -> Option<Self> {
         let extension = row.extension.as_deref().unwrap_or("");
         if is_video(extension) {
-            // 组有量词就是连续编号的，见 `AssetGroup::unit`。
-            let numbered = row.asset_group.as_ref().is_some_and(|g| g.unit.is_some());
+            let numbered = kinds
+                .iter()
+                .find(|kind| Some(&kind.id) == row.asset_kind.as_ref())
+                .and_then(|kind| row.metadata.get(kind.number.as_ref()?))
+                .is_some_and(present_value);
             return Some(if numbered { Self::Series } else { Self::Video });
         }
         (classify(extension) == PreviewKind::Media).then_some(Self::Audio)
@@ -80,12 +86,13 @@ impl StripView {
         let Some((rows, index)) = listed(model) else {
             return Self::default();
         };
+        let kinds = library_kinds(&model.admin.plugins);
         let neighbor = |at: usize| {
             rows.get(at).map(|row| Neighbor {
                 path: row.path.clone(),
                 name: row.display_title(),
                 look: PreviewLook::of(row),
-                badge: Badge::of(row),
+                badge: Badge::of(row, &kinds),
                 current: at == index,
             })
         };

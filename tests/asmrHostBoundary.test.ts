@@ -12,7 +12,7 @@ const forbiddenPatterns = [
   /lookup_asmr/i,
 ];
 
-/** 不认类型名的宿主文件：能不能播放和图标看文件格式，角标看分组，量词、封面文件夹和查询结果的叫法由清单声明。 */
+/** 不认类型名的宿主文件：能不能播放和图标看文件格式，量词、编号字段、封面文件夹和查询结果的叫法由清单声明。 */
 const kindNeutralFiles = [
   "src-nana/src/shell/files_view/cards.rs",
   "src-nana/src/shell/files_view/group_detail.rs",
@@ -36,8 +36,8 @@ const kindNeutralFiles = [
 /** 只有某一种类型才有的元数据字段，不管写在哪种引号里。 */
 const kindFields = /\b(work(Root|Id|Title)|circle|voiceActors|asmrEntryKind|lyricStatus|fansubGroup|bangumiId)\b/;
 
-/** 写死的量词：`"首"`、`"{count} 首"`、`"{count} 部作品"`。「本地」「首页」「位置」这些不算。 */
-const countingWords = /["}]\s*[首张位台套部本集话](?![地页分次置身周])/;
+/** 写死的量词：`"首"`、`"张专辑"`、`"{count} 首"`、`"{count} 部作品"`。「本机」「集合」「位置」这些不算。 */
+const countingWords = /["'][首张位台套部本集话轨卷册](["']|作品|专辑|系列)|\}\s*[首张位台套部本集话轨卷册](?![地机页分次置身周件合数题])/;
 
 /** 写在文件末尾的测试拿真的清单当样本，不算实现。 */
 function implementation(file: string): string {
@@ -87,12 +87,17 @@ describe("library kind host boundary", () => {
     for (const sample of [
       'matches!(kind, "audio" | "asmr")',
       'format!("{count} 首")',
+      'format!("{count}轨")',
+      '=> "张专辑"',
       'return format!("{count} 部作品")',
       '"camera" | "lens" => "台"',
       "AND key = 'workRoot'",
       'work_text("workId")',
     ]) {
       expect(patterns.some((pattern) => pattern.test(sample)), sample).toBe(true);
+    }
+    for (const sample of ['"集合"', '"本机"', '"首页"', 'format!("{name} 位置")']) {
+      expect(countingWords.test(sample), sample).toBe(false);
     }
     expect(violations(kindNeutralFiles.map((file) => resolve(file)), patterns)).toEqual([]);
   });

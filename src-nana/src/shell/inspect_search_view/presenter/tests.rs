@@ -255,6 +255,7 @@ fn audio_results_are_counted_and_described_as_songs() {
     model.inspect.search_ui.filter.kinds = vec![LibraryKind {
         id: "audio".into(),
         unit: "首".into(),
+        number: None,
         extensions: vec!["flac".into()],
         views: Vec::new(),
         facets: ["artist", "album", "genre", "year"]
