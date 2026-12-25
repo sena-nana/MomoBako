@@ -85,6 +85,7 @@ pub(super) fn open(path: &Path) -> Result<Box<dyn StreamDecoder>, String> {
             duration_us: Some(output.frames_to_us(frames)),
             audio: Some(output),
             video: false,
+            ..MediaInfo::default()
         },
         format,
         output,

@@ -270,3 +270,74 @@ fn a_generated_thumbnail_lands_on_its_episode() {
         .note_thumbnail(&repo, path, Some("/缩略图/06.webp"));
     assert_eq!(super::pictures(&model), ["/缩略图/06.webp"]);
 }
+
+/// 控制条上写着现在的字幕；点开选一条，单子留着，放着的时候控制不隐去；Escape 收起再重新等。
+#[test]
+fn subtitles_and_sounds_switch_from_the_controls() {
+    let mut harness = ShellHarness::mount_at(scene("live-anime"), 1440.0, 900.0);
+    assert_eq!(text(&harness, "watch-tracks-now"), "简体中文");
+    play(&mut harness, true);
+    click(&mut harness, "watch-tracks");
+    harness.finish_motion();
+    assert!(harness.keyed("watch-sound-2").is_some(), "单子开着");
+    assert!(!tick(&mut harness.model, 5_000), "开着时不隐去");
+    click(&mut harness, "watch-subtitle-1");
+    assert_eq!(harness.model.player.tracks().subtitle, Some(1));
+    assert_eq!(text(&harness, "watch-tracks-now"), "繁体中文");
+    click(&mut harness, "watch-sound-1");
+    assert_eq!(harness.model.player.tracks().sound, 1);
+    click(&mut harness, "watch-subtitle-none");
+    assert_eq!(text(&harness, "watch-tracks-now"), "不显示字幕");
+    assert_eq!(harness.model.player.session.status, "playing");
+    assert!(harness.press_escape());
+    harness.finish_motion();
+    assert!(harness.keyed("watch-sound-2").is_none(), "收起了");
+    assert!(shown(&harness.model), "还在预览页");
+    assert!(tick(&mut harness.model, 2_500));
+}
+
+/// 全屏里同一个单子，Escape 先收起它；进出全屏、换一集时收起。
+#[test]
+fn the_track_list_works_in_full_view() {
+    let mut harness = ShellHarness::mount_at(scene("live-anime"), 1440.0, 900.0);
+    click(&mut harness, "watch-tracks");
+    harness.apply(image_message(ImageViewMessage::EnterFull));
+    harness.finish_motion();
+    assert!(harness.keyed("watch-subtitle-1").is_none(), "进全屏时收起");
+    harness.apply(image_message(ImageViewMessage::MenuToggled(true)));
+    harness.finish_motion();
+    let full = |harness: &ShellHarness| {
+        let nodes = harness.nodes();
+        let rows = nodes.iter().filter(|node| {
+            let label = node.label.as_deref();
+            label.is_some_and(|label| label.starts_with("繁体中文"))
+        });
+        rows.count()
+    };
+    assert_eq!(full(&harness), 1, "只开看得见的那一张");
+    assert!(harness.press_escape());
+    assert!(harness.model.image_view.is_full(), "先收起单子");
+    assert!(!harness.model.image_view.menu_open());
+    harness.apply(image_message(ImageViewMessage::MenuToggled(true)));
+    let next = asset_id("潮声车站 - 06.mkv");
+    harness.apply(group_message(GroupMessage::Open(next)));
+    assert!(!harness.model.image_view.menu_open());
+}
+
+/// 没有字幕：两条音轨时写音轨，只有一条时不出现。
+#[test]
+fn nothing_to_switch_means_no_button() {
+    let mut model = scene("live-anime");
+    let mut tracks = model.player.tracks().clone();
+    tracks.subtitles.clear();
+    tracks.subtitle = None;
+    model.player.show_tracks(tracks.clone());
+    let mut harness = ShellHarness::mount_at(model, 1440.0, 900.0);
+    assert_eq!(text(&harness, "watch-tracks-now"), "日语");
+    tracks.sounds.truncate(1);
+    harness.model.player.show_tracks(tracks);
+    harness.sync();
+    harness.flush();
+    assert!(!super::switchable(&harness.model));
+    assert_eq!(text(&harness, "watch-tracks-now"), "");
+}

@@ -1,4 +1,4 @@
-//! 视频画面和叠在上面的控制：左上角返回，底下一条深色带里是进度、暂停、下一集、时间，右边是铺法、音量和全屏。
+//! 视频画面和叠在上面的控制：左上角返回，底下一条深色带里是进度、暂停、下一集、时间，右边是字幕和音轨、铺法、音量和全屏。
 //! 读取中、没能播放时原因和「重试」也写在画面上。页面和全屏共用。
 //!
 //! 压在画面上的东西深浅主题一样，这一片里的控件从看图全屏那套深色取色。
@@ -21,6 +21,7 @@ use nana_ui_core::{
 };
 
 use super::WatchSignals;
+use super::tracks::{self, TracksView};
 use crate::shell::field_bind::StyleField;
 use crate::shell::files::FilesMessage;
 use crate::shell::files_view::bind::fill_container;
@@ -68,6 +69,7 @@ pub(super) struct StageView {
     /// 后面那一集：素材编号，和按钮上怎么说。
     next: Option<(String, String)>,
     can_full: bool,
+    pub(super) tracks: TracksView,
 }
 
 impl StageView {
@@ -86,6 +88,7 @@ impl StageView {
             controls: controls_visible(model),
             next: next.map(|asset_id| (asset_id, format!("下一{unit}"))),
             can_full: super::can_full(model),
+            tracks: TracksView::project(model),
         }
     }
 }
@@ -340,6 +343,7 @@ fn band(signals: WatchSignals, playback: Playback, full: bool, play: Option<Node
             clock.into_any(),
         ]),
         group(vec![
+            tracks::menu(stage, full),
             fit.into_any(),
             volume(bar, SemanticColorRole::OnMedia),
             screen.into_any(),

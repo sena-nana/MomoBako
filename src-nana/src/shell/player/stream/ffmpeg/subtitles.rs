@@ -43,16 +43,16 @@ pub(super) enum Place {
 pub(super) struct Subtitle {
     pub place: Place,
     /// 视频里写的语言代码，旁边的文件没有。
-    language: String,
+    pub language: String,
     /// 轨道名，或者文件名里视频名之后的部分。
-    words: String,
+    pub words: String,
     default: bool,
-    forced: bool,
+    pub forced: bool,
 }
 
 /// 字幕是哪种中文。
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Chinese {
+pub(super) enum Chinese {
     Simplified,
     Traditional,
     /// 写了中文，没说简繁。
@@ -123,7 +123,7 @@ fn beside(path: &Path) -> Vec<Subtitle> {
 ///
 /// 名字里没有歧义的写法最可信：MKV 没写语言时 ffmpeg 按规范报成英语，这时只有名字说得清。`GB`、`SC` 这种
 /// 两个字母的可能是别的意思，如「English (GB)」，语言代码写明是别的语言时不算。
-fn chinese(language: &str, words: &str) -> Option<Chinese> {
+pub(super) fn chinese(language: &str, words: &str) -> Option<Chinese> {
     let (language, words) = (language.to_lowercase(), words.to_lowercase());
     let all = format!("{language} {words}");
     let tokens: Vec<&str> = all
@@ -161,18 +161,9 @@ fn chinese(language: &str, words: &str) -> Option<Chinese> {
 ///
 /// 算法：简体中文最先，然后是没说简繁的中文、繁体，再是文件标成默认的，最后才是第一条；只翻译招牌的（forced）
 /// 排在最后。同一种语言时旁边的文件优先，那是用户自己放的；没写语言的旁边文件也当作中文。一样时取前面的。
-pub(super) fn pick(path: &Path, probe: &MediaProbe) -> Option<Subtitle> {
-    choose(list(path, probe), dubbed(probe))
-}
-
-/// 默认的音轨是中文。
-fn dubbed(probe: &MediaProbe) -> bool {
-    let track = probe.audio.iter().find(|track| track.default);
-    let track = track.or(probe.audio.first());
-    track.is_some_and(|track| chinese(&track.language, &track.title).is_some())
-}
-
-pub(super) fn choose(subtitles: Vec<Subtitle>, dubbed: bool) -> Option<Subtitle> {
+///
+/// `dubbed` 是默认的音轨是不是中文。返回在 `subtitles` 里排第几。
+pub(super) fn choose(subtitles: &[Subtitle], dubbed: bool) -> Option<usize> {
     let score = |subtitle: &Subtitle| {
         let file = matches!(subtitle.place, Place::File(_));
         let language = match chinese(&subtitle.language, &subtitle.words) {
@@ -186,16 +177,29 @@ pub(super) fn choose(subtitles: Vec<Subtitle>, dubbed: bool) -> Option<Subtitle>
             - i32::from(subtitle.forced) * 100
     };
     subtitles
-        .into_iter()
-        .filter(|subtitle| !dubbed || subtitle.default || matches!(subtitle.place, Place::File(_)))
+        .iter()
+        .enumerate()
+        .filter(|(_, subtitle)| {
+            !dubbed || subtitle.default || matches!(subtitle.place, Place::File(_))
+        })
         .rev()
-        .max_by_key(score)
+        .max_by_key(|(_, subtitle)| score(subtitle))
+        .map(|(index, _)| index)
+}
+
+/// 默认的音轨是中文。
+pub(super) fn dubbed(probe: &MediaProbe) -> bool {
+    let track = probe.audio.iter().find(|track| track.default);
+    let track = track.or(probe.audio.first());
+    track.is_some_and(|track| chinese(&track.language, &track.title).is_some())
 }
 
 /// 正在从视频里取字幕和字体。
 pub(super) struct Extraction {
     process: Process,
     burn: Burn,
+    /// 取的是第几条。
+    pub track: usize,
 }
 
 impl Extraction {
@@ -206,26 +210,34 @@ impl Extraction {
     }
 }
 
-/// 把选中的字幕变成能画的。旁边的文件和图形字幕马上能用，内封的文字字幕要等取出来。
+/// 视频里已经取出来的，换回来时不用再读一遍整个文件。
+#[derive(Debug, Default)]
+pub(super) struct Extracted {
+    /// 取好的是哪几条字幕。
+    pub tracks: Vec<usize>,
+}
+
+/// 把选中的字幕变成能画的。旁边的文件和图形字幕马上能用，内封的文字字幕没取过的要等取出来。
 pub(super) fn prepare(
     path: &Path,
     probe: &MediaProbe,
-    subtitle: Subtitle,
+    subtitle: &Subtitle,
+    extracted: &Extracted,
     workspace: &Workspace,
 ) -> Result<(Option<Burn>, Option<Extraction>), String> {
     let traditional = chinese(&subtitle.language, &subtitle.words) == Some(Chinese::Traditional);
-    match subtitle.place {
-        Place::Picture(track) => Ok((Some(Burn::Picture(track)), None)),
+    match &subtitle.place {
+        Place::Picture(track) => Ok((Some(Burn::Picture(*track)), None)),
         Place::File(file) => {
             let extension = file.extension().and_then(|name| name.to_str());
             let name = format!("side.{}", extension.unwrap_or("ass").to_lowercase());
-            let size = fs::metadata(&file)
+            let size = fs::metadata(file)
                 .map_err(|error| format!("读不了字幕文件 {}：{error}", file.display()))?
                 .len();
             if size > MAX_FILE {
                 return Err(format!("{} 太大，不像字幕", file.display()));
             }
-            let bytes = fs::read(&file)
+            let bytes = fs::read(file)
                 .map_err(|error| format!("读不了字幕文件 {}：{error}", file.display()))?;
             fs::write(workspace.file(&name), decode(&bytes, traditional))
                 .map_err(|error| format!("写不了字幕的临时文件：{error}"))?;
@@ -235,10 +247,20 @@ pub(super) fn prepare(
             };
             Ok((Some(burn), None))
         }
-        Place::Text(track) => {
+        &Place::Text(track) => {
+            let name = format!("inside-{track}.ass");
+            let burn = Burn::Text {
+                file: name.clone(),
+                fonts: !probe.fonts.is_empty(),
+            };
+            if extracted.tracks.contains(&track) {
+                return Ok((Some(burn), None));
+            }
             let log = "subtitle.log";
             let mut command = workspace.ffmpeg(log)?;
-            for (index, font) in probe.fonts.iter().enumerate() {
+            // 字体各条共用，取过一次就都有了。
+            let fonts = probe.fonts.iter().filter(|_| extracted.tracks.is_empty());
+            for (index, font) in fonts.enumerate() {
                 // 文件里写的名字不可信，可能带上级目录，用自己的编号。
                 let extension = match font.name.rsplit_once('.') {
                     Some((_, end)) if end.eq_ignore_ascii_case("otf") => "otf",
@@ -260,13 +282,16 @@ pub(super) fn prepare(
                 .arg("-i")
                 .arg(path)
                 .args(["-map", &format!("0:s:{track}"), "-c:s", encoder])
-                .args(["-f", "ass", "inside.ass"]);
-            let burn = Burn::Text {
-                file: "inside.ass".into(),
-                fonts: !probe.fonts.is_empty(),
-            };
+                .args(["-f", "ass", &name]);
             let process = Process::start(command, workspace.file(log))?;
-            Ok((None, Some(Extraction { process, burn })))
+            Ok((
+                None,
+                Some(Extraction {
+                    process,
+                    burn,
+                    track,
+                }),
+            ))
         }
     }
 }

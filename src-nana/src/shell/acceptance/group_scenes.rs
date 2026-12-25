@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 use super::super::admin::AdminMessage;
 use super::super::completion::{CompletionMessage, completion_message};
 use super::super::group_list::{GroupMessage, group_message};
+use super::super::image_view::{ImageViewMessage, image_message};
 use super::super::inspect_lyrics::parse_lrc;
+use super::super::player::{TrackName, Tracks};
 use super::super::plugin_ui::PluginUis;
 use super::super::waveform::{BUCKETS, WaveMessage};
 use super::super::{ShellMessage, ShellViewModel};
@@ -23,6 +25,7 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
         ("live-asmr", asmr()),
         ("live-anime", anime()),
         ("live-anime-cards", anime_cards()),
+        ("live-anime-tracks", anime_tracks()),
     ]
 }
 
@@ -110,6 +113,13 @@ fn anime() -> ShellViewModel {
     anime_with(&[])
 }
 
+/// 字幕和音轨的单子开着。
+fn anime_tracks() -> ShellViewModel {
+    let mut model = anime();
+    model.reduce(image_message(ImageViewMessage::MenuToggled(true)));
+    model
+}
+
 /// `others` 接在那条候选后面。
 fn anime_with(others: &[Value]) -> ShellViewModel {
     let candidate = json!({ "source": "bangumi", "confidence": "external-id", "fields": {
@@ -134,6 +144,7 @@ fn anime_with(others: &[Value]) -> ShellViewModel {
     );
     answer_video(&mut model);
     set_clock(&mut model, 1_420_000, 881_000);
+    model.player.show_tracks(tracks());
     // 视频夹具只有纯色，换一张有内容的，看得出控制带压在画面上。
     match super::super::decode_preview_pixels(COVER_PNG) {
         Ok(pixels) => model.inspect.preview_pixels = Some(pixels),
@@ -154,6 +165,29 @@ fn anime_with(others: &[Value]) -> ShellViewModel {
         &members,
     );
     model
+}
+
+/// 四条字幕、三条音轨，其中一条字幕是旁边的文件。
+fn tracks() -> Tracks {
+    let names = |rows: &[(&str, &str)]| {
+        rows.iter()
+            .map(|(name, note)| TrackName {
+                name: name.to_string(),
+                note: note.to_string(),
+            })
+            .collect()
+    };
+    Tracks {
+        subtitles: names(&[
+            ("简体中文", ""),
+            ("繁体中文", ""),
+            ("简体和日语", ""),
+            ("英语", "外挂文件"),
+        ]),
+        sounds: names(&[("日语", ""), ("国语", ""), ("日语", "评论音轨")]),
+        subtitle: Some(0),
+        sound: 0,
+    }
 }
 
 /// 装上内置插件的界面，再答复同组成员的读取。成员的次序号取文件名里的数字。

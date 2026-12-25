@@ -141,6 +141,7 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) {
             model.player.settings.object_fit_cover = cover;
             model.player.effects.push(PlayerEffect::PersistSettings);
         }
+        PlayerMessage::PickTrack(pick) => model.player.pick_track(pick),
         PlayerMessage::ToggleQueue => model.player.queue_open = !model.player.queue_open,
         PlayerMessage::QueueToggled(open) => model.player.queue_open = open,
         PlayerMessage::Stop {

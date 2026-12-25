@@ -8,9 +8,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::process::Workspace;
-use super::subtitles::{Burn, Place, Subtitle, choose, decode, list, pick};
+use super::subtitles::{Burn, Place, choose, decode, dubbed, list};
 use super::*;
 use crate::backend::services::media_probe::MediaTrack;
+use crate::shell::player::TrackName;
 
 fn track(index: usize, language: &str, title: &str) -> MediaTrack {
     MediaTrack {
@@ -64,7 +65,8 @@ fn simplified_chinese_comes_first() {
             subtitles,
             ..Default::default()
         };
-        pick(nowhere, &probe).map(|subtitle| subtitle.place)
+        let mut found = list(nowhere, &probe);
+        choose(&found, dubbed(&probe)).map(|index| found.swap_remove(index).place)
     };
     let text = |index| Some(Place::Text(index));
     let mut default = track(0, "eng", "");
@@ -132,8 +134,69 @@ fn files_beside_the_video_count() {
     };
     let found = list(&video, &probe);
     assert_eq!(found.len(), 3);
-    let first = choose(found, false).map(|subtitle: Subtitle| subtitle.place);
-    assert_eq!(first, Some(Place::File(folder.0.join("某番 01.SC.ASS"))));
+    let first = choose(&found, false).map(|index| &found[index].place);
+    assert_eq!(first, Some(&Place::File(folder.0.join("某番 01.SC.ASS"))));
+}
+
+/// 菜单里叫什么：语言、双语、外挂、评论，认不出和重名的也分得开。
+#[test]
+fn tracks_are_named_by_language() {
+    let folder = Folder::new("names");
+    let video = folder.write("某番 01.mkv", "");
+    folder.write("某番 01.en.srt", "");
+    let mut signs = track(5, "chi", "简体");
+    signs.forced = true;
+    let probe = MediaProbe {
+        subtitles: vec![
+            track(0, "chi", "CHS"),
+            track(1, "chi", "繁體中文"),
+            track(2, "chi", "简日双语"),
+            track(3, "eng", ""),
+            track(4, "", "晨光字幕组"),
+            signs,
+            track(6, "zho", "CHT&JPN"),
+        ],
+        ..Default::default()
+    };
+    let words = |tracks: Vec<TrackName>| -> Vec<String> {
+        let line = |track: TrackName| format!("{} {}", track.name, track.note);
+        let lines = tracks.into_iter().map(line);
+        lines.map(|line| line.trim().to_string()).collect()
+    };
+    assert_eq!(
+        words(names::subtitles(&list(&video, &probe))),
+        [
+            "简体中文",
+            "繁体中文",
+            "简体和日语",
+            "英语",
+            "晨光字幕组",
+            "简体中文 只有招牌",
+            "繁体和日语",
+            "英语 外挂文件",
+        ]
+    );
+    let sounds = [
+        track(0, "jpn", ""),
+        track(1, "chi", "国语"),
+        track(2, "jpn", "Staff Commentary"),
+        track(3, "yue", ""),
+        track(4, "", ""),
+        track(5, "jpn", "5.1ch"),
+        track(6, "jpn", ""),
+    ];
+    assert_eq!(
+        words(names::sounds(&sounds)),
+        [
+            "日语",
+            "国语",
+            "日语 评论音轨",
+            "粤语",
+            "音轨 5",
+            "日语 5.1ch",
+            "日语 第 7 条",
+        ]
+    );
 }
 
 #[test]
@@ -360,6 +423,32 @@ fn a_real_episode_plays_with_its_subtitles() {
     stream.seek(5_999_000).expect("跳到结尾");
     assert!(frames(&mut stream, 5_999_000, (320, 320)).len() <= 1);
 
+    // 换成繁体要现取，取好以前照旧；换回来不用再取；关掉就什么都没有。
+    let mut tracks = stream.info().tracks.clone();
+    let named: Vec<&str> = tracks.subtitles.iter().map(|it| it.name.as_str()).collect();
+    assert_eq!(named, ["繁体中文", "简体中文"]);
+    assert_eq!(tracks.subtitle, Some(1));
+    let mut change = |to: Option<usize>, color: char, kept: bool| {
+        tracks.subtitle = to;
+        stream.select(&tracks);
+        let mut state = stream.subtitle();
+        assert!(!kept || state == SubtitleState::Ready, "{state:?}");
+        while state == SubtitleState::Preparing {
+            std::thread::sleep(Duration::from_millis(5));
+            state = stream.subtitle();
+        }
+        assert_eq!(state, SubtitleState::Ready);
+        assert_eq!(stream.subtitle(), SubtitleState::Settled);
+        stream.restart_picture(1_000_000);
+        let rest = frames(&mut stream, 1_000_000, (320, 320));
+        assert_eq!(rest[0].start_us, 1_000_000);
+        assert_shown_on_time(&rest, color);
+    };
+    change(Some(0), '红', false);
+    change(Some(1), '绿', true);
+    change(None, '蓝', true);
+    drop(stream);
+
     // 旁边放一个 GBK 编码的同名字幕，用它。
     let side = ass(RED).replace("[Events]", "; 潮位表\n[Events]");
     folder.write(
@@ -391,6 +480,41 @@ fn a_real_episode_plays_with_its_subtitles() {
         &folder,
         &[&graphic[..], &["-c:s", "copy", "pgs.mkv"]].concat(),
     );
+    // 两条音轨，第二条从头就有声音。
+    let two = [
+        &PICTURE[..],
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=1000:d=6",
+            "-map",
+            "0",
+            "-map",
+            "1",
+        ],
+        &["-map", "2", "-metadata:s:a:1", "title=评论", "two.mkv"],
+    ];
+    run(&folder, &two.concat());
+    let two = folder.0.join("two.mkv");
+    assert!(better_than_system(&two));
+    let mut stream = FfmpegStream::open(&two).expect("打开");
+    let mut tracks = stream.info().tracks.clone();
+    assert_eq!((tracks.sounds.len(), tracks.sound), (2, 0));
+    let mut noisy = |stream: &mut FfmpegStream| {
+        stream.seek(1_000_000).expect("重新定位");
+        match stream.read_audio().expect("读声音") {
+            AudioRead::Chunk(chunk) => chunk.samples.iter().any(|sample| sample.abs() > 1_000),
+            _ => false,
+        }
+    };
+    assert!(!noisy(&mut stream));
+    tracks.sound = 1;
+    stream.select(&tracks);
+    assert!(noisy(&mut stream));
+    assert_eq!(stream.subtitle(), SubtitleState::Settled);
+    drop(stream);
+
     let pgs = folder.0.join("pgs.mkv");
     let whole = fs::read(&pgs).expect("读样本");
     let mut stream = FfmpegStream::open(&pgs).expect("打开");

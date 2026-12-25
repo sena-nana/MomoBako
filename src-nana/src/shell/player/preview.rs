@@ -90,6 +90,7 @@ impl PlayerState {
     /// 放掉当前项的声音和画面来源：流式会话的线程随句柄收尾，内存游标停声清空。
     pub(super) fn release_media(&mut self) {
         self.stream = None;
+        self.sync_tracks();
         self.wav.clear();
     }
 
@@ -97,6 +98,7 @@ impl PlayerState {
     pub(super) fn attach_stream(&mut self, stream: StreamHandle) {
         self.cursor_item = self.current_id.clone().filter(|_| stream.has_audio());
         self.stream = Some(stream);
+        self.adopt_tracks();
         self.apply_cursor_volume();
     }
 

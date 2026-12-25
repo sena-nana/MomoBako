@@ -12,15 +12,16 @@ use super::buffer::{
 };
 use super::decoder::{
     AudioChunk, AudioFormat, AudioRead, FrameWanted, MediaInfo, StreamDecoder, StreamFrame,
-    VideoRead,
+    SubtitleState, VideoRead,
 };
 use super::output::{AudioOutput, OpenOutput};
-use super::{StreamHandle, StreamParts};
+use super::{StreamHandle, StreamParts, TrackName, TrackPick, Tracks};
 use crate::host_api::PlaybackMediaPlugin;
 
 mod files;
 mod session;
 mod shell;
+mod switching;
 
 const FORMAT: AudioFormat = AudioFormat {
     sample_rate: 1_000,
@@ -53,6 +54,12 @@ struct Script {
     /// 为真时跳转停在里面不返回，模拟慢速磁盘。
     hold_seek: AtomicBool,
     seeks: Mutex<Vec<u64>>,
+    /// 画面单独重来过的位置。
+    repaints: Mutex<Vec<u64>>,
+    /// 选中的字幕的情况，选了以后才报。
+    subtitle: Mutex<Option<SubtitleState>>,
+    tracks: Tracks,
+    selected: Mutex<Vec<Tracks>>,
     audio_reads: AtomicU32,
 }
 
@@ -82,6 +89,7 @@ impl FakeDecoder {
                 duration_us: Some(script.length_us),
                 audio: script.audio.then_some(FORMAT),
                 video: script.video,
+                tracks: script.tracks.clone(),
             },
             script,
             audio_at: 0,
@@ -146,6 +154,27 @@ impl StreamDecoder for FakeDecoder {
         self.audio_at = position_us / CHUNK_US * CHUNK_US;
         self.video_at = position_us / 1_000_000 * 1_000_000;
         Ok(())
+    }
+
+    fn select(&mut self, tracks: &Tracks) {
+        let mut selected = self.script.selected.lock().expect("记录");
+        selected.push(tracks.clone());
+    }
+
+    fn subtitle(&mut self) -> SubtitleState {
+        if self.script.selected.lock().expect("记录").is_empty() {
+            return SubtitleState::Settled;
+        }
+        let mut subtitle = self.script.subtitle.lock().expect("状态");
+        match *subtitle {
+            Some(SubtitleState::Preparing) => SubtitleState::Preparing,
+            _ => subtitle.take().unwrap_or(SubtitleState::Settled),
+        }
+    }
+
+    fn restart_picture(&mut self, position_us: u64) {
+        self.script.repaints.lock().expect("记录").push(position_us);
+        self.video_at = position_us / FRAME_US * FRAME_US;
     }
 }
 

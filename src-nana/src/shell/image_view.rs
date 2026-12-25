@@ -82,6 +82,8 @@ pub enum ImageViewMessage {
     LeaveFull,
     /// 动了指针，隐去的控制露出来。
     Wake,
+    /// 视频画面上字幕和音轨的菜单开了或关了。
+    MenuToggled(bool),
 }
 
 pub(crate) fn image_message(message: ImageViewMessage) -> ShellMessage {
@@ -104,6 +106,8 @@ pub struct ImageViewState {
     idle_ms: u64,
     /// 主键正按在视频画面上。
     held: bool,
+    /// 字幕和音轨的菜单开着。
+    menu: bool,
     /// 已经在列表有这么多行时续读过下一页；没读成时不反复读。
     paged_at: Option<usize>,
     /// 系统窗口现在是全屏。
@@ -122,6 +126,11 @@ impl ImageViewState {
     /// 全屏的是视频，不是图片。
     pub(crate) fn plays_video(&self) -> bool {
         self.video
+    }
+
+    /// 字幕和音轨的菜单开着。
+    pub(crate) fn menu_open(&self) -> bool {
+        self.menu
     }
 
     /// 控制露着。
@@ -147,10 +156,10 @@ impl ImageViewState {
     }
 }
 
-/// 控制会自己隐去：全屏看图，或者视频正在放。暂停、读取和失败时一直露着。
+/// 控制会自己隐去：全屏看图，或者视频正在放。暂停、读取、失败和开着菜单时一直露着。
 fn hides(model: &ShellViewModel) -> bool {
     let state = &model.image_view;
-    (state.full && !state.video) || !state.held && watch_page::rolling(model)
+    (state.full && !state.video) || !state.held && !state.menu && watch_page::rolling(model)
 }
 
 /// 控制露着。播放器停下时不等下一次归约收尾。
@@ -277,6 +286,10 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ImageViewMessage) {
         ImageViewMessage::EnterFull => enter_full(model),
         ImageViewMessage::LeaveFull => leave_full(model),
         ImageViewMessage::Wake => model.image_view.idle_ms = 0,
+        ImageViewMessage::MenuToggled(open) => {
+            model.image_view.menu = open;
+            model.image_view.idle_ms = 0;
+        }
         ImageViewMessage::Fit => model.image_view.zoom = Zoom::default(),
         zooming => {
             let Some(frame) = frame(model) else {
@@ -319,6 +332,7 @@ fn enter_full(model: &mut ShellViewModel) {
     }
     let state = &mut model.image_view;
     state.full = true;
+    state.menu = false;
     state.video = video;
     state.zoom = Zoom::default();
     state.idle_ms = 0;
@@ -337,6 +351,7 @@ pub(super) fn leave_full(model: &mut ShellViewModel) {
         return;
     }
     state.full = false;
+    state.menu = false;
     state.zoom = Zoom::default();
     if std::mem::take(&mut state.owns_window) {
         state.window_asked = Some(false);
@@ -372,6 +387,7 @@ pub(super) fn settle(model: &mut ShellViewModel) {
     if model.image_view.path != path {
         model.image_view.zoom = Zoom::default();
         model.image_view.path = path;
+        model.image_view.menu = false;
     }
     let failed = matches!(model.inspect.body, super::inspect::PreviewBody::Failed(_));
     let fits = if model.image_view.video {
@@ -384,6 +400,9 @@ pub(super) fn settle(model: &mut ShellViewModel) {
     }
     if !watch_page::shown(model) {
         model.image_view.held = false;
+    }
+    if !watch_page::switchable(model) {
+        model.image_view.menu = false;
     }
     if !hides(model) {
         model.image_view.idle_ms = 0;

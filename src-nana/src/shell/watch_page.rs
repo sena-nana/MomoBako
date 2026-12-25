@@ -4,6 +4,7 @@
 //! 放着的时候指针停两秒，画面上的控制隐去（`image_view.rs` 记时）；点画面开始或暂停，双击进出全屏。
 //! 全屏（`watch_page/full.rs`）和页面用同一套画面和控制。插件自己画预览的素材不用这一页。
 //! - `watch_page/stage.rs`：画面和叠在上面的控制；
+//! - `watch_page/tracks.rs`：控制条上的字幕和音轨；
 //! - `watch_page/episodes.rs`：名字那一行和选集；
 //! - `watch_page/aside.rs`：右边一栏。
 
@@ -29,6 +30,7 @@ mod aside;
 mod episodes;
 mod full;
 mod stage;
+mod tracks;
 
 use aside::AsideView;
 use episodes::{Episode, NameView};
@@ -72,6 +74,11 @@ pub(super) fn rolling(model: &ShellViewModel) -> bool {
 /// 视频能全屏看：还在读取时先全屏等着；读不出来时不行。播放中途失败时留在全屏，原因和「重试」写在那里。
 pub(super) fn can_full(model: &ShellViewModel) -> bool {
     shown(model) && !matches!(model.inspect.body, PreviewBody::Failed(_))
+}
+
+/// 正在放的这个视频有字幕或音轨可换。
+pub(super) fn switchable(model: &ShellViewModel) -> bool {
+    shown(model) && page_track::live(model) && model.player.tracks().any()
 }
 
 /// 选集和系列封面要解码的图。

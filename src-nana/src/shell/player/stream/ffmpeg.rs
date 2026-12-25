@@ -13,17 +13,19 @@ use crate::backend::services::media_probe::{MediaPicture, MediaProbe, probe};
 
 use super::decoder::{
     AudioChunk, AudioFormat, AudioRead, FrameWanted, MediaInfo, StreamDecoder, StreamFrame,
-    VideoRead,
+    SubtitleState, VideoRead,
 };
 use super::picture::{Crop, fitted};
+use super::tracks::Tracks;
 
+mod names;
 mod process;
 mod subtitles;
 #[cfg(test)]
 mod tests;
 
 use process::{Pipe, Workspace};
-use subtitles::{Burn, Extraction};
+use subtitles::{Burn, Extracted, Extraction, Subtitle};
 
 /// 声音统一换成这个格式，声卡和时钟不用管原来是几个声道。
 const AUDIO: AudioFormat = AudioFormat {
@@ -74,7 +76,7 @@ pub(super) fn fetch_for_next_time() {
     }
 }
 
-/// 这个视频该直接用 ffmpeg：有要显示的字幕，或者是媒体基础解不了的 10 位 H.264。
+/// 这个视频该直接用 ffmpeg：有字幕或不止一条音轨可换，或者是媒体基础解不了的 10 位 H.264。
 pub(super) fn better_than_system(path: &Path) -> bool {
     let probe = match probe(&external_tools::input_path(path)) {
         Ok(probe) => probe,
@@ -87,7 +89,8 @@ pub(super) fn better_than_system(path: &Path) -> bool {
         .picture
         .as_ref()
         .is_some_and(|picture| picture.codec == "h264" && picture.pixels.contains("p10"));
-    (deep || subtitles::pick(path, &probe).is_some()) && decodes(path)
+    let choices = probe.audio.len() > 1 || !subtitles::list(path, &probe).is_empty();
+    (deep || choices) && decodes(path)
 }
 
 /// 真的解一帧和一小段声音试试。列得出流不等于解得开，本机的 ffmpeg 可能缺解码器，这时该留给系统。
@@ -116,6 +119,9 @@ pub(super) fn open(path: &Path) -> Result<Box<dyn StreamDecoder>, String> {
 struct FfmpegStream {
     path: PathBuf,
     info: MediaInfo,
+    probe: MediaProbe,
+    /// 能显示的字幕，和 `info.tracks` 里的一一对应。
+    subtitles: Vec<Subtitle>,
     picture: Option<MediaPicture>,
     /// 放哪一条音轨。
     sound: Option<usize>,
@@ -123,6 +129,9 @@ struct FfmpegStream {
     /// 字幕画什么。内封的取出来以前是空的。
     burn: Option<Burn>,
     extraction: Option<Extraction>,
+    extracted: Extracted,
+    /// 换字幕的结果，等解码线程来问。
+    news: Option<SubtitleState>,
     video: Option<Frames>,
     /// 下一次起画面进程时从哪里开始。
     video_from: u64,
@@ -156,18 +165,37 @@ impl FfmpegStream {
         if probe.picture.is_none() && sound.is_none() {
             return Err("没有可解的画面或音轨".into());
         }
+        let subtitles = match probe.picture {
+            Some(_) => subtitles::list(&path, &probe),
+            None => Vec::new(),
+        };
+        let shown = subtitles::choose(&subtitles, subtitles::dubbed(&probe));
         let workspace = Workspace::create()?;
         let mut stream = Self {
             info: MediaInfo {
                 duration_us: probe.duration_us,
                 audio: sound.map(|_| AUDIO),
                 video: probe.picture.is_some(),
+                tracks: Tracks {
+                    subtitles: names::subtitles(&subtitles),
+                    sounds: names::sounds(&probe.audio),
+                    subtitle: shown,
+                    sound: probe
+                        .audio
+                        .iter()
+                        .position(|track| Some(track.index) == sound)
+                        .unwrap_or(0),
+                },
             },
             rate: rational(probe.picture.as_ref().and_then(|picture| picture.rate)),
             picture: probe.picture.clone(),
+            probe,
+            subtitles,
             sound,
             burn: None,
             extraction: None,
+            extracted: Extracted::default(),
+            news: None,
             video: None,
             video_from: 0,
             resized: None,
@@ -176,46 +204,75 @@ impl FfmpegStream {
             workspace,
             path,
         };
-        stream.prepare_subtitle(&probe);
+        stream.prepare_first(shown);
         Ok(stream)
     }
 
-    /// 准备要显示的字幕。拿不出来时只记日志，画面照放。
-    fn prepare_subtitle(&mut self, probe: &MediaProbe) {
-        let Some(choice) = subtitles::pick(&self.path, probe).filter(|_| self.picture.is_some())
-        else {
+    /// 开始放之前准备默认的字幕，稍等一下，来得及的第一帧就带上。
+    fn prepare_first(&mut self, shown: Option<usize>) {
+        if shown.is_none() {
             return;
-        };
-        match subtitles::prepare(&self.path, probe, choice, &self.workspace) {
-            Ok((burn, extraction)) => {
-                self.burn = burn;
-                self.extraction = extraction;
-            }
-            Err(error) => eprintln!("Nana 准备不了字幕，不显示：{error}"),
         }
+        self.show(shown);
         let deadline = Instant::now() + SUBTITLE_WAIT;
         while self.extraction.is_some() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
             self.collect_subtitle();
         }
+        // 画面还没开始，用不着重来。
+        self.news = self.news.filter(|news| *news != SubtitleState::Ready);
     }
 
-    /// 内封字幕取好了没有。取好时返回真，之后的画面带字幕。
-    fn collect_subtitle(&mut self) -> bool {
-        let Some(result) = self.extraction.as_mut().and_then(Extraction::finished) else {
-            return false;
+    /// 换成第几条字幕，为空时不显示。要从视频里取的先照旧画，取好再换；拿不出来的改成不带字幕。
+    fn show(&mut self, subtitle: Option<usize>) {
+        self.extraction = None;
+        let Some(subtitle) = subtitle.and_then(|index| self.subtitles.get(index)) else {
+            self.burn = None;
+            self.news = Some(SubtitleState::Ready);
+            return;
         };
+        self.news = None;
+        let prepared = subtitles::prepare(
+            &self.path,
+            &self.probe,
+            subtitle,
+            &self.extracted,
+            &self.workspace,
+        );
+        match prepared {
+            Ok((Some(burn), _)) => {
+                self.burn = Some(burn);
+                self.news = Some(SubtitleState::Ready);
+            }
+            Ok((None, extraction)) => self.extraction = extraction,
+            Err(error) => self.lose_subtitle(&error),
+        }
+    }
+
+    /// 内封字幕取好了就换上。
+    fn collect_subtitle(&mut self) {
+        let Some(extraction) = &mut self.extraction else {
+            return;
+        };
+        let Some(result) = extraction.finished() else {
+            return;
+        };
+        let track = extraction.track;
         self.extraction = None;
         match result {
             Ok(burn) => {
+                self.extracted.tracks.push(track);
                 self.burn = Some(burn);
-                true
+                self.news = Some(SubtitleState::Ready);
             }
-            Err(error) => {
-                eprintln!("Nana 取不出内封字幕，不显示：{error}");
-                false
-            }
+            Err(error) => self.lose_subtitle(&error),
         }
+    }
+
+    fn lose_subtitle(&mut self, error: &str) {
+        eprintln!("Nana 字幕用不了，改成不显示：{error}");
+        self.burn = None;
+        self.news = Some(SubtitleState::Failed);
     }
 
     /// 按 `size` 从 [`Self::video_from`] 起画面进程。
@@ -251,7 +308,7 @@ impl FfmpegStream {
         Ok(())
     }
 
-    /// 从还没读的那一帧起重新开始，换尺寸或换字幕时用。
+    /// 从还没读的那一帧起重新开始，换尺寸时用。
     fn restart_video(&mut self) {
         if let Some(frames) = self.video.take() {
             self.video_from = frames.from_us + frame_us(self.rate, frames.count);
@@ -273,8 +330,8 @@ impl FfmpegStream {
             return Ok(VideoRead::End);
         };
         let from_us = frames.from_us;
-        if self.burn.take().is_some() {
-            eprintln!("Nana 字幕画不上去，改成不带字幕：{error}");
+        if self.burn.is_some() {
+            self.lose_subtitle(&error);
             self.video = None;
             return Ok(VideoRead::Nothing);
         }
@@ -339,9 +396,6 @@ impl StreamDecoder for FfmpegStream {
         let Some(picture) = self.picture.clone() else {
             return Ok(VideoRead::End);
         };
-        if self.collect_subtitle() {
-            self.restart_video();
-        }
         let size = frame_size(&picture, wanted.fit);
         let settled = self
             .resized
@@ -387,6 +441,33 @@ impl StreamDecoder for FfmpegStream {
         self.video_from = position_us;
         self.audio_from = position_us;
         Ok(())
+    }
+
+    fn select(&mut self, tracks: &Tracks) {
+        let sound = self.probe.audio.get(tracks.sound);
+        self.sound = sound.map(|track| track.index);
+        if self.info.tracks.subtitle != tracks.subtitle {
+            self.show(tracks.subtitle);
+        }
+        self.info.tracks = tracks.clone();
+    }
+
+    fn subtitle(&mut self) -> SubtitleState {
+        self.collect_subtitle();
+        match self.news.take() {
+            Some(SubtitleState::Failed) => {
+                self.info.tracks.drop_subtitle();
+                SubtitleState::Failed
+            }
+            Some(news) => news,
+            None if self.extraction.is_some() => SubtitleState::Preparing,
+            None => SubtitleState::Settled,
+        }
+    }
+
+    fn restart_picture(&mut self, position_us: u64) {
+        self.video = None;
+        self.video_from = position_us;
     }
 }
 

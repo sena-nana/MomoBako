@@ -232,6 +232,12 @@ pub(super) struct State {
     pub shown: Option<Arc<StreamFrame>>,
     /// 画面显示的尺寸（设备像素）。
     pub view: (u32, u32),
+    /// 换过几次字幕或音轨。解码线程据此知道又选了别的。
+    pub choice: u64,
+    /// 选中的字幕还没画上去。
+    pub switching: bool,
+    /// 换字幕以后画面重来，第一帧还没给出去。
+    pub repaint: bool,
 }
 
 impl State {
@@ -256,6 +262,9 @@ impl State {
             frame_shown: false,
             shown: None,
             view: super::DEFAULT_VIEW,
+            choice: 0,
+            switching: false,
+            repaint: false,
             info,
         }
     }
@@ -277,6 +286,18 @@ impl State {
         self.video_done = false;
         self.ended_reading = false;
         self.frame_shown = false;
+        self.repaint = false;
+    }
+
+    /// 换了字幕：丢掉解好的画面，返回该从哪里重来。声音和时钟照走，屏幕上留着旧的一帧，直到新的解出来。
+    pub(super) fn repaint(&mut self, now: Instant) -> u64 {
+        let position = self.position(now);
+        self.video.clear();
+        self.video_done = false;
+        self.ended_reading = false;
+        self.repaint = true;
+        self.switching = false;
+        position
     }
 
     /// 新位置的数据够开始放了。有画面时先等第一帧，免得声音先跑出去。
@@ -331,10 +352,11 @@ impl State {
     pub(super) fn take_frame(&mut self, now: Instant) -> Option<Arc<StreamFrame>> {
         let position = self.position(now);
         self.video.drop_replaced(position);
-        if !self.video.due(position, !self.frame_shown) {
+        if !self.video.due(position, !self.frame_shown || self.repaint) {
             return None;
         }
         self.frame_shown = true;
+        self.repaint = false;
         self.shown = self.video.pop();
         self.shown.clone()
     }

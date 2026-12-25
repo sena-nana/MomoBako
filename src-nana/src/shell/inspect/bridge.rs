@@ -548,6 +548,7 @@ pub(crate) fn awaiting_stream_frame(model: &ShellViewModel) -> bool {
 /// 从流式会话取现在该显示的画面。没到换画面的时候，预览上已经是这个文件的画面就不动，否则（离开后又回来）
 /// 换上最近那一帧。跳转以后的新画面还没解出来时，旧画面留着，不闪黑。
 fn show_stream_frame(model: &mut ShellViewModel, stream: &StreamHandle) {
+    model.player.sync_tracks();
     let path = model.inspect.target_path.clone().unwrap_or_default();
     let next = stream.next_frame().or_else(|| {
         let shown = model.inspect.preview_pixels.is_some()

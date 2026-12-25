@@ -21,6 +21,7 @@ mod peaks;
 mod picture;
 #[cfg(test)]
 mod tests;
+mod tracks;
 #[cfg(all(windows, not(test)))]
 mod wasapi;
 mod wav;
@@ -42,6 +43,8 @@ pub(crate) use decoder::{MediaSource, StreamFrame};
 #[cfg(test)]
 pub(crate) use ffmpeg::allow_in_tests as allow_ffmpeg_in_tests;
 pub(crate) use peaks::{merge as merge_peaks, read_peaks};
+pub use tracks::TrackPick;
+pub(crate) use tracks::{TrackName, Tracks};
 
 /// 还不知道画面显示多大时按这个尺寸解。
 const DEFAULT_VIEW: (u32, u32) = (1280, 720);
@@ -190,6 +193,21 @@ impl StreamHandle {
         }
     }
 
+    /// 能换的字幕和音轨。
+    pub(crate) fn tracks(&self) -> Tracks {
+        self.session.shared.lock().info.tracks.clone()
+    }
+
+    /// 换字幕或音轨，从现在的位置接着放。
+    pub(crate) fn pick(&self, pick: TrackPick) {
+        self.session.shared.update(|state| {
+            if state.info.tracks.pick(pick) {
+                state.choice = state.choice.wrapping_add(1);
+                state.switching = state.info.video;
+            }
+        });
+    }
+
     /// 到了换画面的时候给出新的一帧，没到时为空。
     pub(crate) fn next_frame(&self) -> Option<Arc<StreamFrame>> {
         let frame = self.session.shared.lock().take_frame(Instant::now());
@@ -204,11 +222,12 @@ impl StreamHandle {
         self.session.shared.lock().shown.clone()
     }
 
-    /// 跳转以后（或者刚打开）的第一帧还没给出去。暂停时宿主据此接着要帧，等到新画面为止。
+    /// 跳转、换字幕以后（或者刚打开）的第一帧还没给出去。暂停时宿主据此接着要帧，等到新画面为止。
     pub(crate) fn awaiting_frame(&self) -> bool {
         let state = self.session.shared.lock();
         let none_left = state.video_done && state.video.is_empty();
-        state.info.video && !state.frame_shown && !none_left
+        let none_yet = !state.frame_shown || state.repaint;
+        state.info.video && (state.switching || none_yet && !none_left)
     }
 
     /// 画面显示的尺寸（设备像素）。之后解出的画面按它缩小。

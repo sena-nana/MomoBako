@@ -27,7 +27,8 @@ mod wav_player;
 #[cfg(test)]
 pub(crate) use stream::allow_ffmpeg_in_tests;
 pub(crate) use stream::{MediaSource, merge_peaks, open as open_stream, read_peaks};
-pub use stream::{StreamHandle, StreamParts};
+pub use stream::{StreamHandle, StreamParts, TrackPick};
+pub(crate) use stream::{TrackName, Tracks};
 pub(crate) use support::format_time;
 pub(crate) use support::{
     AUDIO_CAPABILITY, AUDIO_SEQUENCE_TYPE, builtin_audio_formats, capability_id, resolution_notice,
@@ -45,6 +46,7 @@ pub(crate) use wav_player::pcm_from_bytes;
 #[cfg(test)]
 pub(crate) use wav_player::sound_device_compiled_in;
 
+mod tracks;
 mod transport;
 pub(in crate::shell) mod yield_files;
 
@@ -135,6 +137,8 @@ pub enum PlayerMessage {
     SetObjectFit {
         cover: bool,
     },
+    /// 换字幕或音轨。
+    PickTrack(TrackPick),
     ToggleQueue,
     /// 当前队列开了或关了（队列 `Popover` 发的 `PopoverToggled`）。
     QueueToggled(bool),
@@ -246,6 +250,9 @@ pub struct PlayerState {
     wav: wav_player::WavPlayer,
     /// 当前项的流式播放会话。为空时当前项走旧的内存游标、只走时钟，或者还没装好。
     stream: Option<stream::StreamHandle>,
+    /// 流式会话的字幕和音轨，界面看这一份（`player/tracks.rs`）。
+    tracks: Tracks,
+    taste: tracks::Taste,
     /// 预览页刚接管当前项时是它的路径；离开预览页后清空，临时条目留作当前项。
     preview_path: String,
     /// 当前项解出的画面。没有当前项或不是视频时为空，不保留整队画面。
@@ -308,6 +315,8 @@ impl Default for PlayerState {
             failures: Vec::new(),
             wav: wav_player::WavPlayer::default(),
             stream: None,
+            tracks: Tracks::default(),
+            taste: tracks::Taste::default(),
             preview_path: String::new(),
             clip_frames: None,
             clip_owned: false,

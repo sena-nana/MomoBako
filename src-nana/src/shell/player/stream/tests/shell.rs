@@ -380,3 +380,64 @@ fn renaming_the_playing_file_lets_go_of_it_first() {
 fn tick_reduce(model: &mut ShellViewModel) {
     send(model, PlayerMessage::SetVolume(0.5));
 }
+
+/// 选过的字幕和音轨在同一个文件夹里接着用，没有一样的就用默认的；别的文件夹不受影响。
+#[test]
+fn picked_tracks_carry_to_the_next_episode() {
+    let stream = |subtitles: &[&str]| {
+        let named = |name: &&str| TrackName {
+            name: name.to_string(),
+            note: String::new(),
+        };
+        let tracks = Tracks {
+            subtitles: subtitles.iter().map(named).collect(),
+            sounds: ["日语", "国语"].iter().map(named).collect(),
+            subtitle: Some(0),
+            sound: 0,
+        };
+        let script = Script {
+            tracks,
+            ..Script::new(60_000, true, true)
+        };
+        start(&Arc::new(script), None)
+    };
+    let item = |id: &str, folder: &str| QueueItem {
+        path: format!("{folder}/{id}.mkv"),
+        ..queue_item(id, "mkv")
+    };
+    let mut model = model_with(vec![
+        item("a", "季一"),
+        item("b", "季一"),
+        item("c", "季一"),
+        item("d", "季二"),
+    ]);
+    let chosen = |model: &ShellViewModel| {
+        let tracks = model.player.tracks();
+        (tracks.subtitle, tracks.sound)
+    };
+
+    load(&mut model, "a", &stream(&["简体中文", "繁体中文"]));
+    assert_eq!(chosen(&model), (Some(0), 0));
+    let picks = [TrackPick::Subtitle(Some(1)), TrackPick::Sound(1)];
+    for pick in picks {
+        send(&mut model, PlayerMessage::PickTrack(pick));
+    }
+    assert_eq!(chosen(&model), (Some(1), 1));
+
+    // 次序不同也认得出；会话真的换了，不只是界面上。
+    let next = stream(&["繁体中文", "简体中文", "英语"]);
+    load(&mut model, "b", &next);
+    assert_eq!(chosen(&model), (Some(0), 1));
+    assert_eq!(next.tracks().sound, 1);
+    load(&mut model, "c", &stream(&["英语"]));
+    assert_eq!(chosen(&model), (Some(0), 1));
+    load(&mut model, "d", &stream(&["简体中文", "繁体中文"]));
+    assert_eq!(chosen(&model), (Some(0), 0));
+
+    send(
+        &mut model,
+        PlayerMessage::PickTrack(TrackPick::Subtitle(None)),
+    );
+    load(&mut model, "a", &stream(&["简体中文"]));
+    assert_eq!(chosen(&model), (Some(0), 0), "只记最近这个文件夹");
+}

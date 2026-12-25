@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use super::buffer::{Shared, State};
 use super::decoder::{
     AudioChunk, AudioFormat, AudioRead, FrameWanted, MediaInfo, StreamDecoder, StreamFrame,
-    VideoRead,
+    SubtitleState, VideoRead,
 };
 use super::output::{AudioOutput, OpenOutput};
+use super::tracks::Tracks;
 
 /// 声音少于这么多时先解声音，画面等一等。
 const AUDIO_FIRST_US: u64 = 500_000;
@@ -96,6 +97,7 @@ fn decode(shared: &Shared, open: OpenDecoder, opened: &Opened) {
 /// 下一步读什么。
 enum Next {
     Seek(u64),
+    Select(Tracks),
     Audio,
     Video(FrameWanted),
     Finish,
@@ -116,6 +118,11 @@ struct Reader<'a> {
     any_video: bool,
     late: u32,
     empty: u32,
+    /// 正在用的是第几次选的，和哪一条音轨。
+    choice: u64,
+    sound: usize,
+    /// 选中的字幕还在准备。
+    preparing: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -133,6 +140,9 @@ impl<'a> Reader<'a> {
             any_video: false,
             late: 0,
             empty: 0,
+            choice: state.choice,
+            sound: state.info.tracks.sound,
+            preparing: false,
         }
     }
 
@@ -163,6 +173,11 @@ impl<'a> Reader<'a> {
 
     /// 走一步。返回假表示会话已经停止。
     fn step(&mut self, decoder: &mut dyn StreamDecoder) -> bool {
+        let subtitle = decoder.subtitle();
+        self.preparing = subtitle == SubtitleState::Preparing;
+        if matches!(subtitle, SubtitleState::Ready | SubtitleState::Failed) {
+            self.repaint(decoder, subtitle == SubtitleState::Failed);
+        }
         let next = {
             let mut state = self.shared.lock();
             if state.stop {
@@ -170,7 +185,7 @@ impl<'a> Reader<'a> {
             }
             let next = self.next(&mut state);
             if matches!(next, Next::Wait) {
-                let limit = state.playing.then_some(FULL_POLL);
+                let limit = (state.playing || self.preparing).then_some(FULL_POLL);
                 drop(self.shared.wait(state, limit));
                 return true;
             }
@@ -178,6 +193,7 @@ impl<'a> Reader<'a> {
         };
         match next {
             Next::Seek(target) => self.seek(decoder, target),
+            Next::Select(tracks) => self.select(decoder, &tracks),
             Next::Audio => self.read_audio(decoder),
             Next::Video(wanted) => self.read_video(decoder, wanted),
             Next::Finish => self.finish(),
@@ -188,10 +204,15 @@ impl<'a> Reader<'a> {
 
     /// 决定下一步读什么。
     ///
-    /// 算法：先看代次，换了就去定位。再把手上放不下的内容试着放进缓冲。两条轨都要读时，声音不到
+    /// 算法：先看有没有换字幕或音轨，再看代次，换了就去定位。再把手上放不下的内容试着放进缓冲。两条轨都要读时，声音不到
     /// [`AUDIO_FIRST_US`] 先读声音，否则谁的缓冲短先读谁；两条轨的读取位置始终靠近，容器里交错存放的另一条轨
     /// 不会在解码器里越积越多。
     fn next(&mut self, state: &mut State) -> Next {
+        if state.choice != self.choice {
+            self.choice = state.choice;
+            return Next::Select(state.info.tracks.clone());
+        }
+        state.switching = self.preparing;
         if state.generation != self.generation {
             self.generation = state.generation;
             self.target_us = state.target_us;
@@ -256,6 +277,42 @@ impl<'a> Reader<'a> {
         if changed {
             self.shared.notify();
         }
+    }
+
+    /// 换字幕或音轨。换音轨从现在的位置重新定位；字幕等准备好了只重来画面。
+    fn select(&mut self, decoder: &mut dyn StreamDecoder, tracks: &Tracks) {
+        decoder.select(tracks);
+        if self.sound == tracks.sound {
+            return;
+        }
+        self.sound = tracks.sound;
+        self.shared.update(|state| {
+            // 正好又跳转了的，那一次定位就会用上新的音轨。
+            if state.generation == self.generation {
+                let position = state.position(Instant::now());
+                state.seek(position);
+            }
+        });
+    }
+
+    /// 字幕换好了（或者显示不了，改成不带）：画面从现在的位置重来。
+    fn repaint(&mut self, decoder: &mut dyn StreamDecoder, failed: bool) {
+        let from = self.shared.update(|state| {
+            if failed && state.choice == self.choice {
+                state.info.tracks.drop_subtitle();
+            }
+            // 正好又跳转了的，接下来的定位会重来。
+            (state.info.video && state.generation == self.generation)
+                .then(|| state.repaint(Instant::now()))
+        });
+        let Some(from) = from else {
+            return;
+        };
+        self.target_us = from;
+        self.video = None;
+        self.video_done = false;
+        self.late = 0;
+        decoder.restart_picture(from);
     }
 
     fn seek(&mut self, decoder: &mut dyn StreamDecoder, target: u64) {

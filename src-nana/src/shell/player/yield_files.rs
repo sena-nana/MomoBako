@@ -193,6 +193,7 @@ impl PlayerState {
         if !stream.close(CLOSE_LIMIT) {
             eprintln!("Nana 播放中的文件还没关上，变更可能会失败");
         }
+        self.sync_tracks();
         self.cursor_item = None;
         self.loaded_item = None;
         self.wants_playing = false;

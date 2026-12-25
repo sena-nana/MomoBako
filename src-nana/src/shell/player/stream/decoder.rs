@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::shell::media_formats;
 
+use super::tracks::Tracks;
+
 /// 交给声音输出的格式。样本都是 16 位、交错排列，单声道或双声道。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct AudioFormat {
@@ -46,6 +48,7 @@ pub(super) struct MediaInfo {
     pub duration_us: Option<u64>,
     pub audio: Option<AudioFormat>,
     pub video: bool,
+    pub tracks: Tracks,
 }
 
 /// 一段连续的声音。
@@ -109,6 +112,19 @@ pub(super) enum VideoRead {
     End,
 }
 
+/// 选中的字幕准备得怎样了。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SubtitleState {
+    /// 没有新情况。
+    Settled,
+    /// 还在从视频里取，画面先照旧。
+    Preparing,
+    /// 好了，画面该重来一遍。只报一次。
+    Ready,
+    /// 显示不了，已经改成不带字幕。只报一次。
+    Failed,
+}
+
 /// 边读边解的解码器。
 pub(super) trait StreamDecoder {
     fn info(&self) -> &MediaInfo;
@@ -116,6 +132,13 @@ pub(super) trait StreamDecoder {
     fn read_video(&mut self, wanted: FrameWanted) -> Result<VideoRead, String>;
     /// 定位到不晚于 `position_us` 的地方。超过结尾时停在结尾，之后读出的都是结束。
     fn seek(&mut self, position_us: u64) -> Result<(), String>;
+    /// 换成 `tracks` 里选中的字幕和音轨。音轨从下一次定位起换，字幕好了由 [`Self::subtitle`] 报。
+    fn select(&mut self, _tracks: &Tracks) {}
+    fn subtitle(&mut self) -> SubtitleState {
+        SubtitleState::Settled
+    }
+    /// 只让画面从 `position_us` 重来，声音不动。
+    fn restart_picture(&mut self, _position_us: u64) {}
 }
 
 /// 要放的本地文件。扩展名取资源库里的，在线条目的缓存文件名不一定带。
@@ -170,7 +193,7 @@ fn system() -> Option<(&'static str, Opener)> {
 
 /// 视频由媒体基础还是 ffmpeg 解。
 ///
-/// 媒体基础能用显卡，也不用等下载，能放的先给它；它不画字幕，也解不了 10 位 H.264 这类，这些给 ffmpeg。
+/// 媒体基础能用显卡，也不用等下载，能放的先给它；它不画字幕、不换音轨，也解不了 10 位 H.264 这类，这些给 ffmpeg。
 /// ffmpeg 还没下载时先用媒体基础放着，在后台下载，下次打开就有字幕；媒体基础放不了的才等下载。
 /// 媒体基础只解得出声音时也换 ffmpeg，它也不行再退回只放声音。
 fn open_video(path: &Path) -> Result<Box<dyn StreamDecoder>, String> {
