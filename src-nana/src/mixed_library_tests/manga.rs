@@ -171,7 +171,7 @@ pub(super) fn check(library: &Library) {
         };
         let pages = query.list_book_pages(file(), false).expect("列页");
         assert_eq!(pages.len(), 3, "{path}");
-        let taken = query.read_book_pages(file(), &[0, 2, 7], 40);
+        let taken = query.read_book_pages(file(), &[0, 2, 7], 40, false);
         let colors: Vec<_> = taken
             .iter()
             .filter_map(|(index, page)| Some((*index, page.as_ref().ok()?)))

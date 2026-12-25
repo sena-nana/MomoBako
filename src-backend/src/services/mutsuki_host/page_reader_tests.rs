@@ -36,8 +36,17 @@ fn request(library: &Library, path: &str) -> FileReadRequest {
 
 /// 每一页成没成；没成的是原因。
 fn read(library: &Library, path: &str, indexes: &[usize]) -> Vec<(usize, Result<u32, String>)> {
+    read_again(library, path, indexes, false)
+}
+
+fn read_again(
+    library: &Library,
+    path: &str,
+    indexes: &[usize],
+    retry: bool,
+) -> Vec<(usize, Result<u32, String>)> {
     RepositoryQueryService::new(library.fixture.runtime.clone())
-        .read_book_pages(request(library, path), indexes, 8192)
+        .read_book_pages(request(library, path), indexes, 8192, retry)
         .into_iter()
         .map(|(index, page)| (index, page.map(|page| page.width)))
         .collect()
@@ -90,6 +99,18 @@ fn pages_are_taken_once_and_kept_while_the_book_is_open() {
     fs::write(library.folder.join("a.cbq"), "p.png\np.png").unwrap();
     assert_eq!(list(&library, "a.cbq", false).unwrap().len(), 2);
     assert_eq!(folders(&library), 2);
+}
+
+/// 没成的页只在要求重试时再取，取好的那些不重取。
+#[test]
+fn a_page_that_failed_is_taken_again_only_on_retry() {
+    let library = library("pages-again", &[("a.cbq", "p.png\n!p.png")]);
+    read(&library, "a.cbq", &[0, 1]);
+    read(&library, "a.cbq", &[0, 1]);
+    assert_eq!(library.calls(), ["list a.cbq", "0,1 a.cbq"]);
+    let pages = read_again(&library, "a.cbq", &[0, 1], true);
+    assert!(pages[0].1.is_ok() && pages[1].1.is_err(), "{pages:?}");
+    assert_eq!(library.calls().last().unwrap(), "1 a.cbq");
 }
 
 #[test]

@@ -48,7 +48,7 @@ const CARD_GAP: f32 = 4.0;
 /// 摊开的一页：哪张画面、多大。
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Leaf {
-    pub name: String,
+    pub slot: PageSlot,
     pub size: (f32, f32),
     pub face: Face,
 }
@@ -110,7 +110,7 @@ impl StageView {
                 .map(|(index, slot, face)| Card {
                     index,
                     leaf: Leaf {
-                        name: slot.name(),
+                        slot,
                         size: mini_size(state, slot),
                         face,
                     },
@@ -174,7 +174,7 @@ fn leaves(state: &ReadState) -> Vec<Leaf> {
         .map(|(index, size)| {
             let slot = pages::slot(book.serial, index);
             Leaf {
-                name: slot.name(),
+                slot,
                 size,
                 face: state.shelf.face(slot),
             }
@@ -357,12 +357,29 @@ pub(super) fn leaf(leaf: &Leaf) -> AnyView {
             .with_layout(|layout| layout.paint_colors.background = paper)
     };
     match &leaf.face {
-        Face::Texture => widget(frame(None))
-            .children((
-                widget(GpuTextureView::new(leaf.name.clone()).contain()).css(fill_container()),
-            ))
-            .key(leaf.name.clone())
-            .into_any(),
+        // 一般只有一段；很长的条漫页一段接一段往下排，后一段压住前一段多带的那一行。
+        Face::Texture(rows) => {
+            let scale = height / (*rows).max(1) as f32;
+            let parts = pages::pieces(*rows)
+                .enumerate()
+                .map(|(piece, (top, tall))| {
+                    let place = style::fixed(Stack::column(0.0), width, tall as f32 * scale)
+                        .with_layout(|layout| {
+                            layout.position = PositionSpec::Absolute;
+                            layout.offset_left = Some(LengthSpec::Px(0.0));
+                            layout.offset_top = Some(LengthSpec::Px(top as f32 * scale));
+                        });
+                    let name = leaf.slot.piece(piece);
+                    widget(place)
+                        .children((widget(GpuTextureView::new(name)).css(fill_container()),))
+                        .into_any()
+                })
+                .collect::<Vec<_>>();
+            widget(frame(None).with_layout(|layout| layout.position = PositionSpec::Relative))
+                .children(parts)
+                .key(leaf.slot.name())
+                .into_any()
+        }
         Face::Pixels(pixels) => {
             let url = rgba_png_data_url(pixels.width, pixels.height, &pixels.rgba);
             if url.is_none() {
@@ -378,11 +395,11 @@ pub(super) fn leaf(leaf: &Leaf) -> AnyView {
                 sampling: nana_ui_core::ImageSampling::Resample,
             });
             widget(frame(None).with_layout(|layout| layout.paint.content_image = image))
-                .key(leaf.name.clone())
+                .key(leaf.slot.name())
                 .into_any()
         }
         Face::Blank | Face::Failed(_) => {
-            widget(frame(Some(PAPER))).key(leaf.name.clone()).into_any()
+            widget(frame(Some(PAPER))).key(leaf.slot.name()).into_any()
         }
     }
 }
@@ -416,6 +433,8 @@ fn controls_band(signals: ReadSignals, focus: Option<NodeRef>) -> AnyView {
 /// 进度线，指针停在上面时有那一页的小图卡。松手才翻过去。
 fn progress(stage: Signal<StageView>) -> AnyView {
     let drag: Signal<Option<usize>> = signal(None);
+    // 指针按着线，不是按键。
+    let held = signal(false);
     let width = signal(0.0_f32);
     let played = move || {
         stage.with(|stage| match drag.get() {
@@ -451,9 +470,19 @@ fn progress(stage: Signal<StageView>) -> AnyView {
         .on_cx(move |_, event: &RangeInput, _| drag.set(Some(page_at(event.value))))
         .on_cx(move |_, event: &RangeChanged, cx| {
             drag.set(None);
-            cx.dispatch_program_all(read_message(ReadMessage::Go(page_at(event.value))));
+            let page = page_at(event.value);
+            // 双页时线停在这一开的后一页，按键往回一格还在这一开里，要翻到前一开。
+            let (first, last) = stage.with_untracked(|stage| stage.showing);
+            let back = !held.get_untracked() && first < last && page == first;
+            let message = if back {
+                ReadMessage::Step(-1)
+            } else {
+                ReadMessage::Go(page)
+            };
+            cx.dispatch_program_all(read_message(message));
         })
         .on_cx(move |_, event: &RangeDragging, _| {
+            held.set(event.dragging);
             if !event.dragging {
                 drag.set(None);
             }

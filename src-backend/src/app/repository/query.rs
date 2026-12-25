@@ -178,15 +178,17 @@ impl RepositoryQueryService {
     }
 
     /// 取出书里的几页，每一页各有成败。`max_edge` 是要多大的画面，只有交给解码插件的格式用得上。
+    /// `retry` 忘掉以前没成的，重新取。
     pub fn read_book_pages(
         &self,
         request: FileReadRequest,
         indexes: &[usize],
         max_edge: u32,
+        retry: bool,
     ) -> Vec<(usize, Result<PluginImage, String>)> {
         let extension = extension_of(&request.path);
         match self.resolve_file_path(request) {
-            Ok(path) => mutsuki_host::read_book_pages(&path, &extension, indexes, max_edge),
+            Ok(path) => mutsuki_host::read_book_pages(&path, &extension, indexes, max_edge, retry),
             Err(error) => indexes
                 .iter()
                 .map(|index| (*index, Err(error.clone())))

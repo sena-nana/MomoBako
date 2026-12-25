@@ -9,13 +9,14 @@ use nana_ui::{ApplicationWindow, HostTexture, RuntimeProgramContext};
 
 use crate::MomoBakoApplication;
 use crate::shell::ShellMessage;
-use crate::shell::read_page::{PageSlot, ReadMessage, ReadState};
+use crate::shell::read_page::{PageSlot, ReadMessage, ReadState, pieces};
 use crate::thumbnail_host::{PendingThumb, TextureTable, premultiply_srgb, upload_texture};
 
 /// 等上传的和已经登记的书页。
 pub(crate) struct BookHost<T> {
-    pending: Vec<(PageSlot, PendingThumb)>,
-    held: BTreeMap<PageSlot, T>,
+    /// 一页一般是一张，很长的条漫页切成几张。
+    pending: Vec<(PageSlot, Vec<PendingThumb>)>,
+    held: BTreeMap<PageSlot, Vec<T>>,
 }
 
 impl<T> Default for BookHost<T> {
@@ -46,13 +47,8 @@ impl<T> BookHost<T> {
                 continue;
             }
             premultiply_srgb(&mut rgba);
-            let thumb = PendingThumb {
-                path: slot.name(),
-                width: frame.width,
-                height: frame.height,
-                rgba,
-            };
-            self.pending.push((slot, thumb));
+            self.pending
+                .push((slot, cut(slot, frame.width, frame.height, rgba)));
         }
     }
 
@@ -68,26 +64,59 @@ impl<T> BookHost<T> {
             if !state.keeps(&slot) {
                 continue;
             }
-            match upload(&page) {
-                Ok(texture) => {
-                    table.register(&page.path, &texture, page.width, page.height);
-                    self.held.insert(slot, texture);
+            let before = self.held.get(&slot).map_or(0, Vec::len);
+            // 几张都传成了才换上。
+            match page.iter().map(&mut upload).collect::<Result<Vec<_>, _>>() {
+                Ok(textures) => {
+                    for (piece, texture) in page.iter().zip(&textures) {
+                        table.register(&piece.path, texture, piece.width, piece.height);
+                    }
+                    for piece in textures.len()..before {
+                        table.remove(&slot.piece(piece));
+                    }
+                    self.held.insert(slot, textures);
                 }
                 Err(error) => {
-                    eprintln!("Nana 书页纹理上传失败：{}：{error}", page.path);
-                    failed.push(slot);
+                    eprintln!("Nana 书页纹理上传失败：{}：{error}", slot.name());
+                    // 切法一样的旧画面还在槽里，接着用它。
+                    if before != page.len() {
+                        failed.push(slot);
+                    }
                 }
             }
         }
-        self.held.retain(|slot, _| {
+        self.held.retain(|slot, textures| {
             let kept = state.keeps(slot);
             if !kept {
-                table.remove(&slot.name());
+                for piece in 0..textures.len() {
+                    table.remove(&slot.piece(piece));
+                }
             }
             kept
         });
         failed
     }
+}
+
+/// 照 [`pieces`] 切成几张。只有一张时不复制像素。
+fn cut(slot: PageSlot, width: u32, height: u32, rgba: Vec<u8>) -> Vec<PendingThumb> {
+    let thumb = |piece: usize, height: u32, rgba: Vec<u8>| PendingThumb {
+        path: slot.piece(piece),
+        width,
+        height,
+        rgba,
+    };
+    if pieces(height).count() == 1 {
+        return vec![thumb(0, height, rgba)];
+    }
+    let row = width as usize * 4;
+    pieces(height)
+        .enumerate()
+        .map(|(piece, (top, tall))| {
+            let part = &rgba[top as usize * row..(top + tall) as usize * row];
+            thumb(piece, tall, part.to_vec())
+        })
+        .collect()
 }
 
 impl MomoBakoApplication {
@@ -109,3 +138,67 @@ impl MomoBakoApplication {
 
 /// 产品里用的那一份。
 pub(crate) type HostedBook = BookHost<HostTexture>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::acceptance_gap_models;
+    use crate::shell::read_page::{PageFrame, ReadEffect, read_message};
+
+    /// 记下登记着哪些槽。
+    #[derive(Default)]
+    struct Table(BTreeMap<String, u32>);
+
+    impl TextureTable<()> for Table {
+        fn register(&mut self, slot: &str, _: &(), _: u32, height: u32) {
+            self.0.insert(slot.to_string(), height);
+        }
+
+        fn remove(&mut self, slot: &str) {
+            self.0.remove(slot);
+        }
+    }
+
+    /// 很长的页切成几张登记；传不进去时说出来；书关了几张都卸掉。
+    #[test]
+    fn a_very_tall_page_is_uploaded_in_pieces() {
+        let mut model = acceptance_gap_models()
+            .into_iter()
+            .find(|(scene, _)| *scene == "live-manga")
+            .expect("看书的场景")
+            .1;
+        model.read.take_effects();
+        model.reduce(read_message(ReadMessage::Go(100)));
+        let asked = model.read.take_effects();
+        let ask = asked.iter().find_map(|effect| match effect {
+            ReadEffect::Take { ask, .. } => Some(ask.clone()),
+            _ => None,
+        });
+        let ask = ask.expect("翻过去要取页");
+        let frame = |height: u32| PageFrame {
+            width: 2,
+            height,
+            natural: (2, height),
+            rgba: vec![0xff; 2 * height as usize * 4],
+        };
+        let pages = ask
+            .pages
+            .iter()
+            .map(|(index, _)| (*index, Ok(frame(10_000))));
+        let mut message = ReadMessage::Taken {
+            ask: ask.id,
+            pages: pages.collect(),
+        };
+        let mut host = BookHost::default();
+        host.queue(&model.read, &mut message);
+        model.reduce(read_message(message));
+        let mut table = Table::default();
+        let failed = host.publish(&model.read, &mut table, |_| Ok(()));
+        assert!(failed.is_empty());
+        assert_eq!(table.0.len(), 2 * ask.pages.len());
+        let heights = table.0.values().copied().take(2).collect::<Vec<_>>();
+        assert_eq!(heights, [8192, 10_000 - 8191]);
+        host.publish(&ReadState::default(), &mut table, |_| Ok(()));
+        assert!(table.0.is_empty());
+    }
+}

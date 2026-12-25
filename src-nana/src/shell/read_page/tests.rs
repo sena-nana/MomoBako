@@ -1,5 +1,6 @@
 //! 书的预览页：摊开的两页、翻页和换卷、进度线上的小图、连着往下读，以及全屏。
 
+use super::pages::pieces;
 use super::place::{open, record};
 use super::ways::Direction;
 use super::{Layout, Pick, ReadEffect, ReadMessage, SURFACE, read_message, shown, turning};
@@ -23,6 +24,17 @@ fn mounted(name: &str) -> ShellHarness {
     let mut harness = ShellHarness::mount_at(scene(name), 1440.0, 900.0);
     settle(&mut harness);
     harness
+}
+
+/// 和 [`settle`] 一样，只是不答复取页：场景的画面都一样大，会把测试定的宽高改掉。
+fn still(harness: &mut ShellHarness) {
+    for _ in 0..4 {
+        let messages = harness.take_messages();
+        harness.settle(messages);
+        harness.model.read.take_effects();
+        harness.frame();
+        harness.follow_book();
+    }
 }
 
 /// 归约视图报来的尺寸，答复取页，再画两帧：像产品里那样滚到位、读回滚到哪。
@@ -363,4 +375,126 @@ fn choosing_a_way_is_remembered() {
     ))));
     let asked = model.read.take_effects();
     assert!(asked.contains(&ReadEffect::PersistWays));
+}
+
+/// 记下的进度，只要最后一条。
+fn recorded(model: &mut ShellViewModel) -> Option<(f64, bool)> {
+    let effects = model.continues.take_effects().into_iter();
+    effects.fold(None, |last, effect| match effect {
+        ProgressEffect::Record(request) => Some((request.percent, request.finished)),
+        _ => last,
+    })
+}
+
+/// 双页时点过进度线再按方向键：往回翻到前一开，不会停在这一开里。
+#[test]
+fn keys_on_the_line_turn_back_a_whole_spread() {
+    let mut harness = mounted("live-manga");
+    let line = place(&harness, "read-line");
+    let messages = harness.click_messages(line.x + line.width * 0.5, line.y + line.height / 2.0);
+    harness.settle(messages);
+    settle(&mut harness);
+    let (first, last) = harness.model.read.showing();
+    assert_eq!(last, first + 1);
+    // 从右往左读，右边是前一开。
+    for turned in 1..=3 {
+        harness.shortcut("ArrowRight", nana_ui::InputModifiers::default());
+        settle(&mut harness);
+        assert_eq!(harness.model.read.showing().0, first - 2 * turned);
+    }
+    harness.shortcut("ArrowLeft", nana_ui::InputModifiers::default());
+    settle(&mut harness);
+    assert_eq!(harness.model.read.showing().0, first - 4);
+}
+
+/// 连着往下读：很长的最后一页露出开头不算读完，滚到它的底边才算。
+#[test]
+fn a_long_last_page_is_read_only_at_its_end() {
+    let mut model = scene("live-manga-end");
+    let state = &mut model.read;
+    state.books.truncate(1);
+    let sizes = vec![Some((800, 1200)), Some((800, 10_000))];
+    state.books[0].pages = Some(Ok(sizes));
+    state.page = 0;
+    model.reduce(read_message(ReadMessage::Go(1)));
+    model.acceptance_scene = false;
+    recorded(&mut model);
+    let mut harness = ShellHarness::mount_at(model, 1440.0, 900.0);
+    still(&mut harness);
+    harness.wheel(720.0, 300.0, -600.0);
+    still(&mut harness);
+    assert_eq!(harness.model.read.page, 1);
+    let finished = recorded(&mut harness.model).is_some_and(|(_, finished)| finished);
+    assert!(!finished, "才看了开头");
+    for _ in 0..20 {
+        harness.wheel(720.0, 300.0, -1000.0);
+        still(&mut harness);
+    }
+    let finished = recorded(&mut harness.model).is_some_and(|(_, finished)| finished);
+    assert!(finished, "滚到了底边");
+}
+
+/// 点重试时，这本书没取成的页都再取一次，并且叫后端忘掉以前的失败；手上有小图的重取失败时接着用小图。
+#[test]
+fn a_failed_page_is_taken_again() {
+    let mut model = scene("live-manga");
+    let serial = model.read.book().expect("开着的书").serial;
+    let slot = super::pages::slot(serial, 47);
+    model.read.shelf.fail(slot, "写不出来".into());
+    model.read.take_effects();
+    model.reduce(read_message(ReadMessage::Retry));
+    let asked = model.read.take_effects();
+    let [ReadEffect::Take { ask, .. }] = asked.as_slice() else {
+        panic!("{asked:?}");
+    };
+    assert!(ask.retry && ask.pages[0].0 == 47);
+    let id = ask.id;
+    model.reduce(read_message(ReadMessage::Taken {
+        ask: id,
+        pages: vec![(47, Err("还是写不出来".into()))],
+    }));
+    assert!(matches!(
+        model.read.shelf.face(slot),
+        super::pages::Face::Failed(_)
+    ));
+}
+
+/// 进全屏要更大的图没取成，手上的小图接着用。
+#[test]
+fn a_page_in_hand_survives_a_failed_retake() {
+    let mut model = scene("live-manga");
+    let serial = model.read.book().expect("开着的书").serial;
+    let slot = super::pages::slot(serial, 47);
+    let shown = model.read.shelf.face(slot);
+    assert!(matches!(shown, super::pages::Face::Pixels(_)));
+    super::pages::expect(&mut model.read, 900, slot);
+    super::pages::taken(&mut model.read, 900, vec![(47, Err("解不开".into()))]);
+    assert!(model.read.shelf.face(slot) == shown);
+}
+
+/// 下一卷打不开时，两卷之间那一条写上原因。
+#[test]
+fn a_next_volume_that_fails_says_why() {
+    let mut model = scene("live-manga-end");
+    let next = model.read.books[1].serial;
+    model.reduce(read_message(ReadMessage::Listed {
+        book: next,
+        result: Err("需要密码".into()),
+    }));
+    let harness = {
+        let mut harness = ShellHarness::mount_at(model, 1440.0, 900.0);
+        settle(&mut harness);
+        harness
+    };
+    assert_eq!(text(&harness, "read-next"), "第 3 卷打不开");
+    assert_eq!(text(&harness, "read-next-reason"), "需要密码");
+}
+
+/// 一般的页是一整张；超过纹理上限的切开，每段多带一行，合起来正好是整张。
+#[test]
+fn a_very_tall_page_is_cut_into_pieces() {
+    assert_eq!(pieces(1183).collect::<Vec<_>>(), [(0, 1183)]);
+    let cut = pieces(20_250).collect::<Vec<_>>();
+    assert_eq!(cut, [(0, 8192), (8191, 8192), (16_382, 3868)]);
+    assert_eq!(pieces(8192).collect::<Vec<_>>(), [(0, 8192), (8191, 1)]);
 }

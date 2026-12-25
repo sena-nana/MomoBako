@@ -287,6 +287,23 @@ impl PageReaderTable {
         })
     }
 
+    /// 用户要求再取没成的页：忘掉失败，取好的留着。
+    fn forget_pages(&self, path: &Path) {
+        self.failed.forget(path);
+        let Ok(open) = self.open.lock() else {
+            return;
+        };
+        let book = open.iter().find(|book| book.mark.0 == path).cloned();
+        drop(open);
+        let Some(book) = book else {
+            return;
+        };
+        let taken = book.taken.lock();
+        if let Ok(mut taken) = taken {
+            taken.retain(|_, state| state.is_ok());
+        }
+    }
+
     /// 用户要求重试：忘掉失败，书也重新打开。
     fn forget(&self, path: &Path) {
         self.failed.forget(path);
@@ -430,15 +447,22 @@ pub fn list_book_pages(path: &Path, extension: &str) -> Result<Vec<BookPage>, St
     active_host()?.page_readers().pages(path, extension)
 }
 
-/// 取出几页的画面，每一页各有成败。超出页数的不在结果里。
+/// 取出几页的画面，每一页各有成败。超出页数的不在结果里。没成的页不会自己再取，`retry` 忘掉以前的失败。
 pub fn read_book_pages(
     path: &Path,
     extension: &str,
     indexes: &[usize],
     edge: u32,
+    retry: bool,
 ) -> Vec<(usize, Result<PluginImage, String>)> {
     match active_host() {
-        Ok(host) => host.page_readers().images(path, extension, indexes, edge),
+        Ok(host) => {
+            let readers = host.page_readers();
+            if retry {
+                readers.forget_pages(path);
+            }
+            readers.images(path, extension, indexes, edge)
+        }
         Err(error) => indexes
             .iter()
             .map(|index| (*index, Err(error.clone())))

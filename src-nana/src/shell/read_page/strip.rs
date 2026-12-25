@@ -43,6 +43,8 @@ enum Content {
     Between {
         done: String,
         next: String,
+        /// 下一本打不开的原因。
+        reason: Option<String>,
         look: PreviewLook,
     },
 }
@@ -86,7 +88,7 @@ pub(super) fn lines(model: &ShellViewModel) -> Vec<Line> {
                 y: start,
                 size,
                 content: Content::Page(Leaf {
-                    name: slot.name(),
+                    slot,
                     size,
                     face: state.shelf.face(slot),
                 }),
@@ -109,7 +111,14 @@ pub(super) fn lines(model: &ShellViewModel) -> Vec<Line> {
                         true => "这一本读完了".into(),
                         false => format!("{}读完了", book.name),
                     },
-                    next: format!("往下是{}", next.name),
+                    next: match &next.pages {
+                        Some(Err(_)) => format!("{}打不开", next.name),
+                        _ => format!("往下是{}", next.name),
+                    },
+                    reason: match &next.pages {
+                        Some(Err(reason)) => Some(reason.clone()),
+                        _ => None,
+                    },
                     look,
                 },
             }
@@ -177,7 +186,12 @@ fn line(item: Cell) -> AnyView {
     let content = computed(move || item.try_with(|line| line.content.clone()));
     let content = dynamic(content, |content: &Option<Content>| match content {
         Some(Content::Page(page)) => leaf(page),
-        Some(Content::Between { done, next, look }) => between(done, next, look),
+        Some(Content::Between {
+            done,
+            next,
+            reason,
+            look,
+        }) => between(done, next, reason.as_deref(), look),
         None => ().into_any(),
     });
     widget(Stack::column(0.0).style(untrack(place)))
@@ -187,8 +201,8 @@ fn line(item: Cell) -> AnyView {
         .into_any()
 }
 
-/// 两本之间的一条：下一本的封面，旁边写读完了哪一本、往下是哪一本。
-fn between(done: &str, next: &str, look: &PreviewLook) -> AnyView {
+/// 两本之间的一条：下一本的封面，旁边写读完了哪一本、往下是哪一本；下一本打不开时写原因。
+fn between(done: &str, next: &str, reason: Option<&str>, look: &PreviewLook) -> AnyView {
     let text = |words: &str, size: f32, weight, opacity: f32| {
         let mut text = style::text(
             words,
@@ -219,6 +233,7 @@ fn between(done: &str, next: &str, look: &PreviewLook) -> AnyView {
     .children((
         text(done, 13.0, TextWeight::Regular, 0.7).key("read-done"),
         text(next, 22.0, TextWeight::Bold, 1.0).key("read-next"),
+        reason.map(|reason| text(reason, 13.0, TextWeight::Regular, 0.7).key("read-next-reason")),
     ));
     widget(
         row(SpacingStep::PageTight)

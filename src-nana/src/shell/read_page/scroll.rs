@@ -154,13 +154,14 @@ pub(crate) fn follow(
     state.spot = spread::spot_at(heights, offset.y);
     let at_end = offset.y > 0.0 && offset.y + view + 1.0 >= metrics.content_height;
     let (at, page) = seen(state, at_end);
+    let ended = ended(state, view);
     // 正在改字段或开着菜单时先不换到下一本，不然每一帧都要再换一次。
     let turned = at != state.at && !held || at == state.at && page != state.page;
-    if !turned && (offset.y - state.noted).abs() <= view * 0.5 {
+    if !turned && ended == state.ended && (offset.y - state.noted).abs() <= view * 0.5 {
         return None;
     }
     state.noted = offset.y;
-    Some(read_message(ReadMessage::Scrolled { at_end }))
+    Some(read_message(ReadMessage::Scrolled { at_end, ended }))
 }
 
 /// 视线落在哪一本的第几页。滚到底时是最后一页，哪怕它太矮够不到视线；刚好停在一页的顶上时就是那一页。
@@ -183,6 +184,20 @@ fn seen(state: &ReadState, at_end: bool) -> (usize, usize) {
     (row.book, row.index.min(last))
 }
 
+/// 正在看的这一本的最后一页露出了底边。很长的条漫页要滚完才算读完；还不知道多高的不算。
+fn ended(state: &ReadState, view: f32) -> bool {
+    let sizes = state.sizes();
+    let Some(Some(_)) = sizes.last() else {
+        return false;
+    };
+    let heights = heights(state);
+    let end = Spot {
+        within: 1.0,
+        ..spot_of(state, sizes.len() - 1)
+    };
+    spread::offset_of(&heights, end) <= spread::offset_of(&heights, state.spot) + view + 1.0
+}
+
 /// 往前翻一页到哪里：停在一页中间时先回到它的顶上。落在正在看的这一本以外时没有。
 pub(super) fn above(state: &ReadState) -> Option<usize> {
     let rows = rows(state);
@@ -196,18 +211,22 @@ pub(super) fn above(state: &ReadState) -> Option<usize> {
     (row.book == state.at).then_some(row.index)
 }
 
-/// 换了页：记下，滚到下一本时换过去。
-pub(super) fn scrolled(model: &mut ShellViewModel, at_end: bool) {
-    let state = &model.read;
+/// 换了页或者看到了末尾：记下，滚到下一本时换过去。
+pub(super) fn scrolled(model: &mut ShellViewModel, at_end: bool, ended: bool) {
+    let state = &mut model.read;
     if state.laid.is_none() {
         return;
     }
     let (at, page) = seen(state, at_end);
     if at != state.at {
         place::follow(model, at, page);
-    } else if page != state.page {
-        model.read.page = page;
-        place::record(model, at, false);
+        return;
+    }
+    let (turned, finished) = (page != state.page, ended && !state.ended);
+    state.page = page;
+    state.ended = ended;
+    if turned || finished {
+        place::record(model, at, ended);
     }
 }
 

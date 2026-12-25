@@ -32,6 +32,7 @@ mod strip;
 mod ways;
 
 pub(super) use full::book_full;
+pub(crate) use pages::pieces;
 pub(crate) use pages::{PageAsk, ReadEffect};
 pub use pages::{PageFrame, PageSlot};
 pub(super) use place::{arrow, clicked, wheel};
@@ -79,6 +80,8 @@ pub enum ReadMessage {
     /// 连着往下读时滚到了别处。
     Scrolled {
         at_end: bool,
+        /// 这一本的最后一页露出了底边。
+        ended: bool,
     },
     Pick(Pick),
     Retry,
@@ -140,6 +143,8 @@ pub struct ReadState {
     spot: Spot,
     /// 上次报告滚动时离顶上多远。
     noted: f32,
+    /// 连着往下读时，这一本已经看到了末尾。
+    ended: bool,
     /// 第几次要求滚到 `spot`，和上次要求时的排法。
     scroll_seq: u64,
     laid: Option<scroll::Laid>,
@@ -331,7 +336,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ReadMessage) {
         ReadMessage::Step(step) => place::step(model, step),
         ReadMessage::Go(page) => place::go(model, page),
         ReadMessage::Hover(page) => model.read.hover = page,
-        ReadMessage::Scrolled { at_end } => scroll::scrolled(model, at_end),
+        ReadMessage::Scrolled { at_end, ended } => scroll::scrolled(model, at_end, ended),
         ReadMessage::Pick(pick) => {
             let state = &mut model.read;
             if state.ways.pick(&state.series, pick) {
@@ -387,6 +392,7 @@ impl ReadState {
         self.hover = None;
         self.laid = None;
         self.turned = 0.0;
+        self.ended = false;
         self.effects
             .retain(|effect| matches!(effect, ReadEffect::PersistWays));
     }

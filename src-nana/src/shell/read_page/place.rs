@@ -157,6 +157,7 @@ fn land(state: &mut ReadState, page: usize) {
     state.page = state.showing().0;
     state.spot = super::scroll::spot_of(state, state.page);
     state.scroll_seq += 1;
+    state.ended = false;
 }
 
 /// 翻一开。翻过头时换到前后一本。
@@ -217,7 +218,7 @@ pub(super) fn go(model: &mut ShellViewModel, page: usize) {
     }
 }
 
-/// 记下看到第几页。`done` 是整本翻过去了。
+/// 记下看到第几页。`done` 是整本看完了；连着往下读时，光露出最后一页的开头不算。
 pub(super) fn record(model: &mut ShellViewModel, at: usize, done: bool) {
     let state = &model.read;
     let Some(book) = state.books.get(at) else {
@@ -232,7 +233,7 @@ pub(super) fn record(model: &mut ShellViewModel, at: usize, done: bool) {
     } else {
         (count - 1, count - 1)
     };
-    let finished = done || last + 1 >= count;
+    let finished = done || last + 1 >= count && state.way.layout != Layout::Strip;
     let percent = (last + 1) as f64 / count as f64 * 100.0;
     let request = ProgressRecordRequest {
         repo_id: state.repo_id.clone(),
@@ -291,6 +292,7 @@ pub(super) fn follow(model: &mut ShellViewModel, at: usize, page: usize) {
     }
     model.read.following = Some(path);
     model.read.page = page;
+    model.read.ended = false;
     group_list::open(model, &asset_id);
     let state = &mut model.read;
     if state.following.as_deref() != model.inspect.open_path() {

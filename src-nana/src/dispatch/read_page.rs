@@ -7,11 +7,12 @@ use image::imageops::FilterType;
 use nana_ui::RuntimeProgramContext;
 
 use crate::MomoBakoApplication;
+use crate::backend::services::image_codec::lay_on_backdrop;
 use crate::backend::services::mutsuki_host::PluginImage;
 use crate::backend::services::repository::FileReadRequest;
 use crate::dispatch::task_guard::spawn_service;
+use crate::shell::ShellMessage;
 use crate::shell::read_page::{PageAsk, PageFrame, ReadEffect, ReadMessage, ways_path};
-use crate::shell::{ShellMessage, plugin_preview_pixels};
 
 /// 执行归约留下的请求。
 pub(crate) fn effects(
@@ -64,7 +65,7 @@ fn take(
     ask: PageAsk,
     request: FileReadRequest,
 ) {
-    let id = ask.id;
+    let (id, retry) = (ask.id, ask.retry);
     let done = move |pages| ShellMessage::Read(ReadMessage::Taken { ask: id, pages });
     let indexes = ask
         .pages
@@ -95,7 +96,7 @@ fn take(
             move || {
                 let longest = wanted.iter().map(|(_, (width, height))| *width.max(height));
                 let edge = longest.max().unwrap_or(1);
-                let pages = query.read_book_pages(request, &indexes, edge);
+                let pages = query.read_book_pages(request, &indexes, edge, retry);
                 let frames = pages.into_iter().map(|(index, page)| {
                     let size = wanted.iter().find(|(one, _)| *one == index);
                     let size = size.map_or((1, 1), |(_, size)| *size);
@@ -107,9 +108,15 @@ fn take(
     );
 }
 
-/// 缩到要显示的大小，垫上底色。比要的小的不放大。
+/// 一页最多缩成这么高，再长的条漫切几段也太占显存。
+const TALLEST: u32 = 32_000;
+/// 宽度的上限，也是一张纹理的上限。
+const WIDEST: u32 = 8192;
+
+/// 缩到要显示的大小，垫上底色。比要的小的不放大。超过一张纹理的由宿主切开上传。
 fn frame(page: PluginImage, (width, height): (u32, u32)) -> Result<PageFrame, String> {
     let natural = (page.width, page.height);
+    let (width, height) = (width.min(WIDEST), height.min(TALLEST));
     let image: DynamicImage = page.image;
     let image = if image.width() > width || image.height() > height {
         // 网点纸缩小时用面积平均的滤波，免得起摩尔纹。
@@ -117,11 +124,16 @@ fn frame(page: PluginImage, (width, height): (u32, u32)) -> Result<PageFrame, St
     } else {
         image
     };
-    let pixels = plugin_preview_pixels(image, natural)?;
+    let (width, height) = (image.width(), image.height());
+    if width == 0 || height == 0 {
+        return Err(format!("图片尺寸不受支持：{width}x{height}"));
+    }
+    let mut rgba = image.into_rgba8().into_raw();
+    lay_on_backdrop(&mut rgba);
     Ok(PageFrame {
-        width: pixels.width,
-        height: pixels.height,
+        width,
+        height,
         natural,
-        rgba: pixels.rgba,
+        rgba,
     })
 }
