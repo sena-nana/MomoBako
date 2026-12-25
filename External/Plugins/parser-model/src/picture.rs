@@ -146,6 +146,11 @@ impl Job<'_> {
 }
 
 impl Picture {
+    /// 是顶点色换成的调色板，不能缩。
+    pub fn is_palette(&self) -> bool {
+        self.exact
+    }
+
     /// 占多少内存。
     fn bytes(&self) -> usize {
         self.image.len() + self.original.as_ref().map_or(0, |(_, bytes)| bytes.len())

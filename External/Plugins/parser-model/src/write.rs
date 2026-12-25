@@ -104,24 +104,29 @@ impl Binary {
     }
 }
 
-/// 贴图的长边要除以几，解开以后才放得下。
-fn shrink(model: &Model) -> u32 {
+/// 贴图的长边要除以几，解开以后才放得下；和放不放得下调色板。调色板不能缩，光是它就太多时不要，
+/// 免得别的贴图被缩没了还是放不下。
+fn shrink(model: &Model) -> (u32, bool) {
     let used = model.parts.iter();
     let used = used.filter_map(|part| model.materials[part.material].picture);
-    let sizes = used
-        .map(|at| model.pictures[at].image.dimensions())
-        .collect::<Vec<_>>();
-    let open = |by: u32| {
-        let bytes = sizes.iter().map(|(width, height)| {
+    let (palettes, pictures) = used
+        .map(|at| &model.pictures[at])
+        .partition::<Vec<_>, _>(|picture| picture.is_palette());
+    let open = |pictures: &[&crate::picture::Picture], by: u32| {
+        let bytes = pictures.iter().map(|picture| {
+            let (width, height) = picture.image.dimensions();
             u64::from((width / by).max(1)) * u64::from((height / by).max(1)) * 4
         });
         bytes.sum::<u64>()
     };
+    let colored = open(&palettes, 1);
+    let fits = colored <= MAX_OPEN_PICTURES / 2;
+    let room = MAX_OPEN_PICTURES - if fits { colored } else { 0 };
     let mut by = 1;
-    while by < 4096 && open(by) > MAX_OPEN_PICTURES {
+    while by < 4096 && open(&pictures, by) > room {
         by *= 2;
     }
-    by
+    (by, fits)
 }
 
 /// 写到宿主给的位置。
@@ -129,7 +134,7 @@ pub fn write(model: &Model, path: &Path) -> Result<(), String> {
     if model.parts.len() > MAX_PARTS {
         return Err("材质的种类太多，画不出来".into());
     }
-    let shrink = shrink(model);
+    let (shrink, palettes_fit) = shrink(model);
     let mut binary = Binary::default();
     let mut primitives = Vec::new();
     for part in &model.parts {
@@ -145,6 +150,9 @@ pub fn write(model: &Model, path: &Path) -> Result<(), String> {
         // 写不出来的和放不下的不要，用它的材质只剩颜色。
         let room = (MAX_BYTES - JSON_ROOM).saturating_sub(binary.bytes.len());
         let encoded = picture.encoded(shrink).and_then(|(kind, bytes)| {
+            if picture.is_palette() && !palettes_fit {
+                return Err("用顶点色的材质太多，解开以后放不下".into());
+            }
             if bytes.len() > room {
                 return Err("放进去预览就太大了".into());
             }

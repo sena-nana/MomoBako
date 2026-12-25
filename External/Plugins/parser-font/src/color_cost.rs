@@ -47,17 +47,18 @@ impl Table<'_> {
             return None;
         }
         let list = self.number(14, 4).filter(|at| *at != 0)?;
-        let (mut low, mut high) = (0, self.number(list, 4)?.min(self.0.len() / 6));
-        while low < high {
-            let middle = (low + high) / 2;
-            let record = list + 4 + middle * 6;
-            match self.number(record, 2)?.cmp(&usize::from(glyph)) {
-                std::cmp::Ordering::Less => low = middle + 1,
-                std::cmp::Ordering::Greater => high = middle,
-                std::cmp::Ordering::Equal => return Some(list + self.number(record + 2, 4)?),
+        // 和解析库一样地找：坏字体里同一个字形可以有好几条，两边要找到同一条。
+        let (mut base, mut size) = (0, self.number(list, 4)?);
+        while size > 1 {
+            let middle = base + size / 2;
+            if self.number(list + 4 + middle * 6, 2)? <= usize::from(glyph) {
+                base = middle;
             }
+            size -= size / 2;
         }
-        None
+        let record = list + 4 + base * 6;
+        let found = self.number(record, 2)? == usize::from(glyph);
+        found.then_some(list + self.number(record + 2, 4)?)
     }
 
     /// 一层引用的别的层。
@@ -149,6 +150,15 @@ mod tests {
             let known = HashMap::new();
             Walk { table, known }.cost(top, 0)
         };
+        // 同一个字形有三条时，和解析库一样取最后一条。
+        let mut twice = nested(0);
+        twice.truncate(34);
+        twice.extend(3_u32.to_be_bytes());
+        for offset in [100_u32, 200, 300] {
+            twice.extend(7_u16.to_be_bytes());
+            twice.extend(offset.to_be_bytes());
+        }
+        assert_eq!(Table(&twice).top(7), Some(34 + 300));
         assert_eq!(cost(1), 256);
         assert_eq!(cost(2), 1 + 255 * 256);
         assert_eq!(cost(40), u64::MAX);

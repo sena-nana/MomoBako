@@ -8,6 +8,8 @@
 mod asset_reader;
 #[cfg(test)]
 mod asset_reader_tests;
+#[cfg(test)]
+mod defaults_tests;
 mod file_call;
 mod image_decoder;
 #[cfg(test)]

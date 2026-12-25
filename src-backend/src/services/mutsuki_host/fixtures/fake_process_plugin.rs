@@ -142,6 +142,17 @@ fn asset(line: &str, method: &str) -> Result<String, String> {
     }
 }
 
+/// 默认元数据：一批里有名字带 `crash` 的就退出，别的都填上标题。
+fn defaults(line: &str) -> String {
+    let paths = line.split("\"path\":\"").skip(1);
+    let paths = paths.map(|rest| rest.split('"').next().unwrap()).collect::<Vec<_>>();
+    if paths.iter().any(|path| path.contains("crash")) {
+        std::process::exit(6);
+    }
+    let filled = paths.iter().map(|path| format!("\"{path}\":{{\"artist\":\"插件填的\"}}"));
+    format!("{{\"defaultsByPath\":{{{}}}}}", filled.collect::<Vec<_>>().join(","))
+}
+
 fn main() {
     let mut out = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
@@ -164,6 +175,10 @@ fn main() {
         };
         if value(&line, "method") == Some("image.decode") {
             reply(format!("\"ok\":true,\"output\":{}", decode(&line)));
+            continue;
+        }
+        if value(&line, "method") == Some("metadata.defaults.batch") {
+            reply(format!("\"ok\":true,\"output\":{}", defaults(&line)));
             continue;
         }
         if let Some(method @ ("book.list" | "book.extract")) = value(&line, "method") {

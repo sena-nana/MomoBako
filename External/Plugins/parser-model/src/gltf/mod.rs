@@ -32,9 +32,9 @@ const KNOWN: [&str; 4] = [
     "KHR_materials_pbrSpecularGlossiness",
     "EXT_texture_webp",
 ];
-/// 名字和许可最多留这么多字。
 /// 场景走一遍最多看这么多图元、权重和骨头。
 const MAX_WORK: usize = 2_000_000;
+/// 名字和许可最多留这么多字。
 const MAX_WORDS: usize = 200;
 
 /// 拆开的一份：JSON，和 GLB 里那块二进制（只读资料时不读）。

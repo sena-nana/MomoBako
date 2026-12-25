@@ -11,6 +11,8 @@ use serde_json::{json, Map, Value};
 use crate::model::{Facts, Up};
 use crate::{gltf, obj, ply, stl, threemf, Format};
 
+/// 文件读不出来时说的，`files.rs` 用的也是这几个字开头。
+const UNREADABLE: &str = "读不出文件";
 /// 为了量大小去读几何的文件最多这么大，再大的不写大小。
 const MAX_MEASURED_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -19,14 +21,19 @@ const MAX_MEASURED_BYTES: u64 = 64 * 1024 * 1024;
 pub fn read(format: Format, path: &Path) -> Result<Map<String, Value>, String> {
     type Refused = HashMap<(PathBuf, u64, Option<SystemTime>), String>;
     static REFUSED: LazyLock<Mutex<Refused>> = LazyLock::new(Mutex::default);
-    let info = std::fs::metadata(path).map_err(|error| format!("读不出文件（{error}）"))?;
+    let info = std::fs::metadata(path).map_err(|error| format!("{UNREADABLE}（{error}）"))?;
     let key = (path.to_path_buf(), info.len(), info.modified().ok());
     let refused = || REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(reason) = refused().get(&key) {
         return Err(reason.clone());
     }
     let read = read_file(format, path);
-    if let Err(reason) = &read {
+    // 被别的程序占着、没有权限这些过一会儿就好，不记。
+    if let Some(reason) = read
+        .as_ref()
+        .err()
+        .filter(|reason| !reason.starts_with(UNREADABLE))
+    {
         refused().insert(key, reason.clone());
     }
     read

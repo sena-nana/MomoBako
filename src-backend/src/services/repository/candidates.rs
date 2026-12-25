@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::services::plugin_error::is_process_backoff;
+use crate::services::plugin_error::was_not_sent;
 
 /// 插件崩过以后最多等这么久再问，比宿主最长的一次退避（8 秒）多一点。
 const BACKOFF_WAIT: Duration = Duration::from_secs(10);
@@ -259,11 +259,11 @@ fn ask_parser<'a>(
 /// 上一个文件弄崩了插件，重新启动前要等的时间不能算到下一个文件头上：等到能启动再问。
 ///
 /// 只在后台线程里等，还没拿写锁。退避最长 8 秒，插件放弃重启后返回的是别的错误码，不会一直等。
-fn wait_out_backoff<T>(call: impl Fn() -> Result<T, String>) -> Result<T, String> {
+pub(super) fn wait_out_backoff<T>(call: impl Fn() -> Result<T, String>) -> Result<T, String> {
     let started = Instant::now();
     loop {
         match call() {
-            Err(error) if is_process_backoff(&error) && started.elapsed() < BACKOFF_WAIT => {
+            Err(error) if was_not_sent(&error) && started.elapsed() < BACKOFF_WAIT => {
                 std::thread::sleep(BACKOFF_POLL);
             }
             answer => return answer,
