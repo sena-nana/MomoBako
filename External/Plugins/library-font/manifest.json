@@ -7,7 +7,7 @@
   "version": "0.1.0",
   "kind": "library-kind",
   "category": "library-kind",
-  "description": "为字体文件声明字族、字重、字形覆盖、授权和预览字段。",
+  "description": "为字体文件声明字族、字重、收字、授权和按字族浏览的视图。",
   "capabilities": [
     "library-kind",
     "metadata-schema",
@@ -31,13 +31,21 @@
     "momobako.parser.font"
   ],
   "contributes": {
+    "ui": {
+      "version": 1,
+      "items": [
+        { "id": "font-inspector", "slot": "inspector", "kinds": ["font"], "entry": "ui/inspector.vue", "label": "字体信息" }
+      ]
+    },
     "libraryKind": {
       "id": "font",
       "label": "字体",
+      "unit": "款",
       "match": [
-        { "extensions": ["ttf", "otf", "ttc", "woff", "woff2"] }
+        { "extensions": ["ttf", "otf", "ttc", "otc", "woff", "woff2"] }
       ],
-      "group": { "label": "字族", "by": ["family"], "title": "family", "subtitle": "foundry", "order": ["weight", "style"] },
+      "group": { "label": "字族", "by": ["family"], "title": "family", "subtitle": "foundry", "memberTitle": "style", "order": ["weight", "style"] },
+      "summary": ["style"],
       "fields": [
         "family",
         "style",
@@ -47,6 +55,7 @@
         "version",
         "license",
         "foundry",
+        "variable",
         "sourceUrl"
       ],
       "facets": [
@@ -54,7 +63,9 @@
         "style",
         "weight",
         "scripts",
-        "license"
+        "license",
+        "foundry",
+        "variable"
       ],
       "sortFields": [
         "family",
@@ -68,6 +79,7 @@
           "groupBy": [
             "family"
           ],
+          "unit": "个字族",
           "subtitle": [
             "foundry",
             "license"
@@ -76,6 +88,15 @@
             "weight"
           ],
           "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
         },
         {
           "id": "missingMetadata",
