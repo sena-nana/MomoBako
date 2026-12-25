@@ -228,7 +228,7 @@ fn after_number(rest: &str) -> &str {
     rest
 }
 
-/// 从一段文字的开头读集数，交回剩下的。`plain` 时允许光写数字，年份除外。
+/// 从一段文字的开头读集数，交回剩下的。`plain` 时允许光写数字，年份和「0501」这样的日期除外。
 ///
 /// 认「第04话」「EP04」「E04」「#04」「04v2」「04 END」「12.5」。数字后面要断开，`1080p`、`3D` 不算。
 pub fn episode(text: &str, plain: bool) -> Option<(Episode, &str)> {
@@ -256,7 +256,8 @@ pub fn episode(text: &str, plain: bool) -> Option<(Episode, &str)> {
     };
     let (number, rest) = leading_number(digits)?;
     let whole = digits.bytes().take_while(u8::is_ascii_digit).count();
-    if marked.is_none() && year(&digits[..whole]).is_some() {
+    let date = whole == 4 && digits.starts_with('0');
+    if marked.is_none() && (date || year(&digits[..whole]).is_some()) {
         return None;
     }
     let rest = after_number(rest);
@@ -273,6 +274,14 @@ pub fn episode(text: &str, plain: bool) -> Option<(Episode, &str)> {
 /// 光写数字的分辨率，写在括号里时不当集数。
 pub fn is_resolution(text: &str) -> bool {
     ["480", "720", "1080", "1440", "2160"].contains(&text.trim())
+}
+
+/// 写了「1080p」这样的分辨率。
+pub fn has_resolution(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    ["480p", "720p", "1080p", "1440p", "2160p"]
+        .iter()
+        .any(|size| lower.contains(size))
 }
 
 /// 从一段文字的开头读「S02E04」，交回季、集数和剩下的。
@@ -327,6 +336,14 @@ pub fn extra(text: &str) -> Option<Extra> {
         number: None,
         label: Some(text.to_string()),
     })
+}
+
+/// 只有番剧才有的特典：没有字幕的片头片尾和光盘菜单。预告、广告什么视频都有。
+pub fn is_anime_only(label: &str) -> bool {
+    let label = label.to_lowercase();
+    ["ncop", "nced", "menu"]
+        .iter()
+        .any(|word| label.starts_with(word))
 }
 
 /// 特典归到的季名。

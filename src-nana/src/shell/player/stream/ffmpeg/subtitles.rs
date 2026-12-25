@@ -119,37 +119,41 @@ fn beside(path: &Path) -> Vec<Subtitle> {
     found
 }
 
-/// 从语言代码和轨道名认中文。名字里写着汉字的最可信，其次看语言代码：写明是别的语言的，
-/// 名字里的 `GB`、`SC` 就是别的意思，如「English (GB)」。
+/// 从语言代码和轨道名认中文。
+///
+/// 名字里没有歧义的写法最可信：MKV 没写语言时 ffmpeg 按规范报成英语，这时只有名字说得清。`GB`、`SC` 这种
+/// 两个字母的可能是别的意思，如「English (GB)」，语言代码写明是别的语言时不算。
 fn chinese(language: &str, words: &str) -> Option<Chinese> {
     let (language, words) = (language.to_lowercase(), words.to_lowercase());
-    let says = |marks: &[&str]| marks.iter().any(|mark| words.contains(mark));
-    if says(&["简", "簡"]) {
-        return Some(Chinese::Simplified);
-    } else if says(&["繁"]) {
-        return Some(Chinese::Traditional);
-    }
-    let said = !language.is_empty() && language != "und";
-    let spoken = ["zh", "chi", "cmn", "chs", "cht"];
-    if said && !spoken.iter().any(|code| language.starts_with(code)) {
-        return says(&["中文", "中字"]).then_some(Chinese::Unsaid);
-    }
     let all = format!("{language} {words}");
     let tokens: Vec<&str> = all
         .split(|c: char| !c.is_alphanumeric())
         .filter(|token| !token.is_empty())
         .collect();
     let has = |names: &[&str]| tokens.iter().any(|token| names.contains(token));
-    if has(&["hans", "cn", "chs", "sc", "jpsc", "scjp"])
-        || (has(&["gb"]) && !has(&["en", "eng", "english"]))
-    {
+    let says = |marks: &[&str]| marks.iter().any(|mark| words.contains(mark));
+    if says(&["简", "簡"]) || has(&["chs", "hans", "jpsc", "scjp", "simplified"]) {
+        return Some(Chinese::Simplified);
+    }
+    let traditional = ["cht", "hant", "big5", "jptc", "tcjp", "traditional"];
+    if says(&["繁", "正體"]) || has(&traditional) {
+        return Some(Chinese::Traditional);
+    }
+    let unsaid = says(&["中文", "中字", "中英", "中日"]).then_some(Chinese::Unsaid);
+    let spoken = ["zh", "chi", "cmn"];
+    let foreign = !["", "und"].contains(&language.as_str())
+        && !spoken.iter().any(|code| language.starts_with(code));
+    if foreign || has(&["en", "eng", "english"]) {
+        return unsaid;
+    }
+    if has(&["cn", "sc", "gb"]) {
         Some(Chinese::Simplified)
-    } else if has(&["hant", "tw", "hk", "cht", "tc", "big5", "jptc", "tcjp"]) {
+    } else if has(&["tw", "hk", "tc"]) {
         Some(Chinese::Traditional)
-    } else if says(&["中文", "中字", "中英", "中日"]) || has(&["chi", "zho", "zh", "cmn"]) {
+    } else if has(&["chi", "zho", "zh", "cmn", "chinese"]) {
         Some(Chinese::Unsaid)
     } else {
-        None
+        unsaid
     }
 }
 

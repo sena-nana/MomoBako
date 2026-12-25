@@ -76,7 +76,20 @@ fn tricky_names() {
         ),
         (
             "[组][长途航行][1080][1080P][CHS].mp4",
+            of("长途航行", "", 1080, ""),
+        ),
+        (
+            "[组][长途航行][720][CHS].mp4",
             ("长途航行".into(), String::new(), None, String::new()),
+        ),
+        ("雾港列车（第04话）.mp4", of("雾港列车", "", 4, "")),
+        (
+            "[组] 雾港列车 (EP04) [1080p].mkv",
+            of("雾港列车", "", 4, ""),
+        ),
+        (
+            "[组] 雾港列车 (S02E04) [1080p].mkv",
+            of("雾港列车", "第二季", 4, ""),
         ),
         (
             "[组][长途航行][1122][1080P][CHS].mp4",
@@ -188,6 +201,14 @@ fn extras_and_films_stay_out_of_the_season() {
     );
 }
 
+/// 片头片尾和菜单也归到番剧。
+#[test]
+fn creditless_openings_belong_to_the_show() {
+    let opening = "[Group] Harbor [NCOP1][BD 1080p HEVC FLAC].mkv";
+    assert_eq!(read(opening)["fansubGroup"], "Group");
+    assert_eq!(read(opening)["seasonTitle"], "特典");
+}
+
 /// 普通视频不碰。
 #[test]
 fn ordinary_videos_are_left_alone() {
@@ -201,6 +222,7 @@ fn ordinary_videos_are_left_alone() {
         "[客户] 素材 [4K]/02.mp4",
         "【电影天堂】某片[BD-1080p][国语中字].mp4",
         "标题 (1) [1080p].mp4",
+        "家庭录像 [0501][1080p].mp4",
         "[歌手] 歌名 MV [1080p].mp4",
         "[歌手] 歌名 PV [1080p].mp4",
         "The.Show.S01E02.1080p.WEB-DL.x264-GRP.mkv",

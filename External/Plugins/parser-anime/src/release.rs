@@ -64,6 +64,8 @@ pub fn read(name: &str, episodes: bool) -> Release {
     let mut release = Release::default();
     let mut unknown: Vec<(usize, &str)> = Vec::new();
     let mut text = String::new();
+    // 名字里写了「1080p」，单独的「[720]」就是集数，不是分辨率。
+    let sized = words::has_resolution(name);
     // 上一个当成集数的括号。
     let mut numbered = None;
     for (index, part) in parts(name).into_iter().enumerate() {
@@ -78,7 +80,7 @@ pub fn read(name: &str, episodes: bool) -> Release {
                     }
                 }
                 // 「[组][86][03]」：还没有标题又来一个数字，前一个就是标题。
-                let number = squared && is_number(inside);
+                let number = squared && is_number(inside, sized);
                 if let Some(earlier) = numbered.filter(|_| number) {
                     if text.trim().is_empty() && unknown.len() < 2 {
                         unknown.push(earlier);
@@ -88,7 +90,8 @@ pub fn read(name: &str, episodes: bool) -> Release {
                 if number {
                     numbered = Some((index, inside));
                 }
-                if !release.classify(inside, squared) {
+                let numbers = episodes.then_some(Numbers { round, sized });
+                if !release.classify(inside, numbers) {
                     if round {
                         text.push_str(&format!("({inside})"));
                     } else {
@@ -130,24 +133,36 @@ pub fn read(name: &str, episodes: bool) -> Release {
     release
 }
 
+/// 在括号里找集数的条件。
+#[derive(Clone, Copy)]
+struct Numbers {
+    /// 圆括号里光写数字的是重名的副本，如「标题 (1)」，只认写明是第几话的。
+    round: bool,
+    /// 名字里另外写了分辨率。
+    sized: bool,
+}
+
 /// 括号里只有一个集数。
-fn is_number(inside: &str) -> bool {
-    !words::is_resolution(inside)
+fn is_number(inside: &str, sized: bool) -> bool {
+    (sized || !words::is_resolution(inside))
         && words::episode(inside, true).is_some_and(|(_, rest)| words::trim(rest).is_empty())
 }
 
 impl Release {
     /// 给一个括号归类，认不出时返回假。
-    fn classify(&mut self, inside: &str, episodes: bool) -> bool {
-        if episodes && self.extra.is_none() {
+    fn classify(&mut self, inside: &str, numbers: Option<Numbers>) -> bool {
+        if let Some(numbers) = numbers.filter(|_| self.extra.is_none()) {
             if let Some((season, episode, "")) = words::season_episode(inside.trim()) {
                 self.season = Some(season);
                 self.episode = Some(episode);
                 return true;
             }
-            if is_number(inside) && self.episode.is_none() {
+            let marked =
+                words::episode(inside, false).is_some_and(|(_, rest)| words::trim(rest).is_empty());
+            let plain = !numbers.round && is_number(inside, numbers.sized);
+            if (marked || plain) && self.episode.is_none() {
                 self.episode = words::episode(inside, true).map(|(episode, _)| episode);
-                self.bracketed = true;
+                self.bracketed = !numbers.round;
                 return true;
             }
             if let Some(extra) = words::extra(inside) {

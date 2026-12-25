@@ -198,6 +198,7 @@ fn languages_have_one_spelling() {
     assert_eq!(read("zh-CN", "繁體"), some("zh-Hans"));
     assert_eq!(read("chi", "简体中文&日本語"), some("zh-Hans"));
     assert_eq!(read("zho", "CHT"), some("zh-Hant"));
+    assert_eq!(read("chi", "Chinese (Traditional)"), some("zh-Hant"));
     assert_eq!(read("chi", "简繁"), some("zh"));
     assert_eq!(read("ita", ""), some("ita"));
 }

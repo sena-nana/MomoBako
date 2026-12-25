@@ -93,6 +93,16 @@ fn simplified_chinese_comes_first() {
         ),
         text(0)
     );
+    // 没写语言的 MKV 会报成英语，看名字。
+    assert_eq!(
+        picked(vec![track(0, "eng", "CHT"), track(1, "eng", "CHS")], "jpn"),
+        text(1)
+    );
+    let english = [
+        track(0, "chi", "Chinese (Traditional)"),
+        track(1, "chi", "Chinese (Simplified)"),
+    ];
+    assert_eq!(picked(english.to_vec(), "jpn"), text(1));
     // 中文配音只显示文件标成默认的。
     assert_eq!(picked(vec![track(0, "chi", "")], "chi"), None);
     assert_eq!(picked(vec![default], "chi"), text(0));

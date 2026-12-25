@@ -35,6 +35,7 @@ pub fn defaults(path: &str) -> Option<Map<String, Value>> {
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     let mut release = read(stem, true);
     let mut bonus = release.extra.is_some();
+    let mut extras_folder = false;
     let own_group = release.group.is_some();
     for folder in folders.into_iter().rev().take(2) {
         // 名字已经够用，再往上只看季。
@@ -44,6 +45,7 @@ pub fn defaults(path: &str) -> Option<Map<String, Value>> {
         }
         if words::is_extras_folder(folder) {
             bonus = true;
+            extras_folder = true;
             continue;
         }
         let above = read(folder, false);
@@ -63,11 +65,11 @@ pub fn defaults(path: &str) -> Option<Map<String, Value>> {
         break;
     }
     let title = release.title.clone()?;
-    let numbered = release.episode.is_some()
-        || release
-            .extra
-            .as_ref()
-            .is_some_and(|extra| extra.label.is_none());
+    let extra = release.extra.as_ref().is_some_and(|extra| {
+        let label = extra.label.as_deref();
+        label.is_none_or(words::is_anime_only)
+    });
+    let numbered = release.episode.is_some() || extra || extras_folder;
     let fansub =
         release.group.is_some() && ((own_group && numbered && release.tagged) || release.strong);
     let talk = release.episode.is_some_and(|episode| episode.talk);

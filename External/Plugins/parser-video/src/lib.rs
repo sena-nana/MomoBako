@@ -124,8 +124,11 @@ fn language(code: &str, name: &str) -> Option<String> {
         "zh-hant" | "zh-tw" | "zh-hk" | "cht" => "zh-Hant",
         "zh" | "chi" | "zho" | "cmn" => {
             let name = name.to_lowercase();
-            let says = |words: [&str; 3]| words.iter().any(|word| name.contains(word));
-            match (says(["简", "簡", "chs"]), says(["繁", "cht", "正體"])) {
+            let says = |words: [&str; 4]| words.iter().any(|word| name.contains(word));
+            match (
+                says(["简", "簡", "chs", "simplified"]),
+                says(["繁", "cht", "正體", "traditional"]),
+            ) {
                 (true, false) => "zh-Hans",
                 (false, true) => "zh-Hant",
                 _ => "zh",
