@@ -30,6 +30,7 @@ fn row(repo_id: &str, asset_id: &str, path: &str) -> SearchRow {
         repo_name: "图库".into(),
         tags: Vec::new(),
         metadata: BTreeMap::new(),
+        asset_kind: None,
         thumbnail_path: None,
     }
 }

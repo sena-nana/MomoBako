@@ -19,7 +19,7 @@ fn png(color: [u8; 3]) -> Vec<u8> {
 }
 
 fn color(path: &Path) -> Option<[u8; 3]> {
-    cover_image(path)
+    cover_image(path, 0)
         .expect("封面")
         .map(|image| image.to_rgb8().get_pixel(4, 4).0)
 }
@@ -85,12 +85,34 @@ fn broken_covers_fall_back_or_say_why() {
     ));
     tag.save_to_path(&song, WriteOptions::default())
         .expect("写标签");
-    assert!(cover_image(&song).is_err());
+    assert!(cover_image(&song, 0).is_err());
     let cut = root.join("断.flac");
     fs::write(&cut, &TONE[..20]).expect("歌");
-    assert!(cover_image(&cut).is_err());
+    assert!(cover_image(&cut, 0).is_err());
     fs::write(root.join("cover.png"), png([0, 255, 0])).expect("图");
     assert_eq!(color(&song), Some([0, 255, 0]));
     assert_eq!(color(&cut), Some([0, 255, 0]));
+    let _ = fs::remove_dir_all(root);
+}
+
+/// 音轨分在子文件夹里时用外面的封面，近的优先；只往上看给定的层数。
+#[test]
+fn covers_are_found_above_the_disc_folder() {
+    let root = folder("above");
+    let song = root.join("作品/mp3/本篇/歌.flac");
+    fs::create_dir_all(song.parent().expect("文件夹")).expect("目录");
+    fs::write(&song, TONE).expect("歌");
+    fs::write(root.join("cover.png"), png([9, 9, 9])).expect("图");
+    let store = root.join("作品/RJ01234567_img_main.png");
+    fs::write(store, png([0, 255, 0])).expect("图");
+    let above = |climb| {
+        cover_image(&song, climb)
+            .expect("封面")
+            .map(|image| image.to_rgb8().get_pixel(4, 4).0)
+    };
+    assert_eq!((above(0), above(1)), (None, None));
+    assert_eq!(above(2), Some([0, 255, 0]));
+    fs::write(root.join("作品/mp3/Jacket.png"), png([0, 0, 255])).expect("图");
+    assert_eq!(above(2), Some([0, 0, 255]));
     let _ = fs::remove_dir_all(root);
 }

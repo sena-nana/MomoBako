@@ -195,7 +195,7 @@ pub(super) struct CardFace {
     pub size: String,
     /// 修改时间，没有记录时写「未记录」。
     pub modified: String,
-    /// 资源库扩展的一行摘要（ASMR 的 RJ 号、作品名、收听状态这些），没有时为空。
+    /// 类型声明的一行摘要，见 `library_summary.rs`；没有时为空。
     pub library: String,
     /// 资源库类型的字段和写成的字，列表模式按它画列。
     pub fields: Vec<(String, String)>,

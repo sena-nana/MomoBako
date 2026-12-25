@@ -9,7 +9,7 @@ use super::first_key;
 /// 一个文件用什么量词。
 fn unit(kind: &str) -> &'static str {
     match kind {
-        "audio" | "asmr" => "首",
+        "audio" => "首",
         "image" => "张",
         "ebook" | "manga" => "本",
         "video" | "anime" => "部",
@@ -25,6 +25,7 @@ pub(in crate::shell) fn files(kind: &str, count: usize) -> String {
 /// 几组：`17 张专辑`。
 fn groups(key: &str, count: usize) -> String {
     let unit = match key {
+        "title" | "workTitle" => return format!("{count} 部作品"),
         "album" => "张",
         "artist" | "albumArtist" | "author" | "authors" => "位",
         "camera" | "lens" => "台",

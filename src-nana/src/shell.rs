@@ -616,6 +616,7 @@ mod hot;
 mod interaction;
 mod kind_view;
 mod library_fields;
+mod library_summary;
 pub(crate) mod lookup;
 mod reduce;
 mod remount_state;

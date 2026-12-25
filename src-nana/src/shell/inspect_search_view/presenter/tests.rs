@@ -46,6 +46,7 @@ fn hit(filename: &str, tags: &[&str], metadata: BTreeMap<String, Value>) -> Sear
         repo_name: "默认资源库".into(),
         tags: tags.iter().map(|tag| tag.to_string()).collect(),
         metadata,
+        asset_kind: None,
         thumbnail_path: None,
     }
 }
@@ -321,16 +322,11 @@ fn shortcuts_show_only_when_entries_or_results_belong_to_the_library() {
     }];
     model.files.rows = vec![file("cover.png", BTreeMap::new())];
     assert!(active_shortcuts(&model).is_empty());
-    model.inspect.results = vec![hit(
-        "voice.mp3",
-        &[],
-        meta(&[("workId", Value::from("RJ01"))]),
-    )];
+    model.inspect.results = vec![hit("voice.mp3", &[], BTreeMap::new())];
+    model.inspect.results[0].asset_kind = Some("asmr".into());
     assert_eq!(active_shortcuts(&model).len(), 1);
     model.inspect.results.clear();
-    model.files.rows = vec![file(
-        "voice.mp3",
-        meta(&[("libraryKind", Value::from("asmr"))]),
-    )];
+    model.files.rows = vec![file("voice.mp3", BTreeMap::new())];
+    model.files.rows[0].asset_kind = Some("asmr".into());
     assert_eq!(active_shortcuts(&model).len(), 1);
 }

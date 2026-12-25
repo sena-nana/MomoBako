@@ -554,7 +554,9 @@ fn asmr_shortcuts_publish_onto_the_filter_bar() {
     let mut model = ShellViewModel::default();
     let mut manifest = plugin("momobako.library.asmr", "builtin", "library-kind", "asmr");
     manifest.contributes = json!({
-        "libraryExtension": { "libraryKind": "asmr", "searchShortcuts": ["works", "missing"] }
+        "libraryExtension": { "libraryKind": "asmr", "searchShortcuts": [
+            { "id": "works", "label": "ASMR 作品", "metadataFilters": "libraryKind=asmr" }, "missing"
+        ] }
     });
     load_bundle(&mut model, vec![manifest]);
     assert_eq!(model.inspect.shortcuts.len(), 1);

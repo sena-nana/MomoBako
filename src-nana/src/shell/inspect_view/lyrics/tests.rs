@@ -5,7 +5,7 @@ use nana_ui_core::ScrollEdgeFade;
 
 use super::{ACTIVE, FADE_BOTTOM, FADE_TOP, SCROLL};
 use crate::shell::ShellViewModel;
-use crate::shell::inspect_lyrics::parse_lrc;
+use crate::shell::inspect_lyrics::parse_lyrics;
 use crate::shell::view_harness::ShellHarness;
 
 /// 有时间的歌词行点一下，播放头跳到这一行；没有时间的行只是文字。暂停着的会话不被点成播放。
@@ -19,7 +19,7 @@ fn timed_lyric_click_seeks_playback_and_untimed_lines_do_not() {
     let target = (duration / 2).max(1).min(duration);
     assert_ne!(target, 0);
     let lrc = format!("[00:00.00]开头\n{}中段\n作词：桃", lrc_tag(target));
-    model.inspect.lyrics = parse_lrc(&lrc);
+    model.inspect.lyrics = parse_lyrics(&lrc);
     let mut harness = show(&model);
     assert_eq!(node_text(&harness, ACTIVE), "开头");
     assert_eq!(
@@ -66,7 +66,7 @@ fn the_sung_line_stays_centered() {
     }));
 
     let mut waiting = scene("preview-audio");
-    waiting.inspect.lyrics = parse_lrc("[00:05.00]以后\n没有时间");
+    waiting.inspect.lyrics = parse_lyrics("[00:05.00]以后\n没有时间");
     let waiting = show(&waiting);
     assert!(waiting.keyed(ACTIVE).is_none(), "还没到第一行时没有当前行");
     assert_eq!(lyric_scroll(&waiting), 0.0);
@@ -121,7 +121,7 @@ fn long_song() -> ShellViewModel {
         .map(|index| format!("{}第{index}行", lrc_tag(index)))
         .collect::<Vec<_>>();
     lines.push("没有时间".into());
-    model.inspect.lyrics = parse_lrc(&lines.join("\n"));
+    model.inspect.lyrics = parse_lyrics(&lines.join("\n"));
     model
 }
 

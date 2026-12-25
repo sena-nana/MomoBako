@@ -19,6 +19,7 @@ use super::super::files::{
     DisplayMode, FileContext, FileRow, FilesState, Folded, LibraryRows, SortField, fold,
 };
 use super::super::library_fields::library_fields;
+use super::super::library_summary::Summaries;
 use super::super::plugin_ui::{PluginUis, Preferences};
 use super::cards::{CardFace, CardView, Cards, card_key};
 use super::columns::{self, HeaderLook};
@@ -341,15 +342,6 @@ impl BoardSignals {
     }
 }
 
-/// ASMR 文件的卡片多出的一行摘要，别的是空的。
-fn library_line(row: &FileRow, asmr: bool) -> String {
-    if asmr {
-        super::super::inspect_library::file_summary(row)
-    } else {
-        String::new()
-    }
-}
-
 /// 多选路径加主选。主选不在多选里时也算选中。
 fn picked_paths(files: &FilesState) -> HashSet<&str> {
     files
@@ -362,8 +354,8 @@ fn picked_paths(files: &FilesState) -> HashSet<&str> {
 
 /// 由文件行算出卡片要用到的东西。整份投影和只改几张走同一份，免得画出来的不一样。
 struct FaceMaker<'a> {
-    /// ASMR 资源库插件开着时，ASMR 文件的卡片多一行摘要；它跟着元数据变，算进卡片指纹。
-    asmr: bool,
+    /// 类型声明了摘要的，卡片多一行；它跟着元数据变，算进卡片指纹。
+    summaries: Summaries,
     trash: bool,
     mode: DisplayMode,
     fields: &'a [String],
@@ -374,7 +366,7 @@ struct FaceMaker<'a> {
 impl<'a> FaceMaker<'a> {
     fn of(model: &'a ShellViewModel, fields: &'a [String]) -> Self {
         Self {
-            asmr: super::super::inspect_library::asmr_enabled(&model.admin.plugins),
+            summaries: Summaries::of(&model.admin.plugins),
             trash: FileContext::from_model(model).trash,
             mode: model.files.layout(),
             fields,
@@ -386,7 +378,7 @@ impl<'a> FaceMaker<'a> {
     fn face(&self, card: &Folded<'_>) -> CardFace {
         let row = card.lead;
         CardFace::of(row)
-            .with_library(library_line(row, self.asmr))
+            .with_library(self.summaries.line(row))
             .with_fields(row, self.fields)
             .with_group(card)
             .with_tools(row, card.grouped(), self.trash)
@@ -426,7 +418,7 @@ impl<'a> FaceMaker<'a> {
             row.metadata.get(key).hash(&mut hasher);
         }
         row.asset_id.hash(&mut hasher);
-        library_line(row, self.asmr).hash(&mut hasher);
+        self.summaries.line(row).hash(&mut hasher);
         hash_row(row, &mut hasher);
         hasher.finish()
     }

@@ -267,6 +267,7 @@ fn cover_hit(model: &ShellViewModel) -> SearchRow {
         repo_name: model.repository_name.clone(),
         tags: vec!["封面".into(), "参考".into()],
         metadata,
+        asset_kind: None,
         thumbnail_path: None,
     }
 }

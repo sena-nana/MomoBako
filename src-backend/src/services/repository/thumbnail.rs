@@ -57,7 +57,8 @@ fn write_generated_thumbnail(
     let generated = if image_codec::is_image_extension(&extension) {
         generate_image_thumbnail(&source_path, &partial_path).map(|_| true)
     } else if audio_tags::has_cover_support(&extension) {
-        generate_audio_thumbnail(&source_path, &partial_path)
+        let climb = cover_climb(&file.relative_path);
+        generate_audio_thumbnail(&source_path, &partial_path, climb)
     } else if is_video_extension(&extension) {
         generate_video_thumbnail(&source_path, &partial_path).map(|_| true)
     } else {
@@ -482,12 +483,19 @@ pub(super) fn generate_video_thumbnail(
     Err(failure)
 }
 
+/// 找封面最多往上看几层文件夹。资源库最外面那一层不看：那里的封面图不属于任何一张专辑。
+fn cover_climb(relative_path: &str) -> usize {
+    let folders = relative_path.matches('/').count();
+    folders.saturating_sub(1).min(2)
+}
+
 /// 音频的缩略图是它的封面；自己没有、文件夹里也没有时交回假。
 pub(super) fn generate_audio_thumbnail(
     source_path: &Path,
     thumbnail_path: &Path,
+    climb: usize,
 ) -> Result<bool, String> {
-    match audio_tags::cover_image(source_path)? {
+    match audio_tags::cover_image(source_path, climb)? {
         Some(cover) => write_thumbnail_image(cover, thumbnail_path).map(|_| true),
         None => Ok(false),
     }

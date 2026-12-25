@@ -23,17 +23,32 @@ const COVER_EXTENSIONS: &[&str] = &[
     "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "ape", "wv", "aiff", "aif", "wma", "mka",
 ];
 /// 文件夹里的封面图叫什么（小写，不含扩展名），排在前面的优先。
-const FOLDER_COVERS: &[&str] = &["cover", "folder", "front", "albumart", "album"];
+const FOLDER_COVERS: &[&str] = &[
+    "cover",
+    "folder",
+    "front",
+    "albumart",
+    "album",
+    "jacket",
+    "封面",
+    "ジャケット",
+];
+/// 商店下载的作品自带的主图：`RJ01234567_img_main.jpg`。没有上面那些名字时才用。
+const STORE_COVER_SUFFIX: &str = "_img_main";
 
 /// 这种音频能不能有封面，扩展名大小写都行。
 pub fn has_cover_support(extension: &str) -> bool {
     COVER_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
 }
 
-/// 找一个音频的封面图：先用文件自带的，没有时用同一个文件夹里的封面图；都没有时为空。
+/// 找一个音频的封面图：先用文件自带的，没有时用文件夹里的封面图；都没有时为空。
 ///
+/// 同一个文件夹里没有就往上找 `climb` 层：作品常把音轨分在 `Disc 1`、`mp3` 里，封面放在外面。
 /// 自带的那张坏了也接着找文件夹里的；什么都没找到时才把坏掉的原因交回去。
-pub(crate) fn cover_image(path: &Path) -> Result<Option<image::DynamicImage>, String> {
+pub(crate) fn cover_image(
+    path: &Path,
+    climb: usize,
+) -> Result<Option<image::DynamicImage>, String> {
     let embedded = embedded_cover(path).and_then(|bytes| {
         bytes
             .map(|bytes| image_codec::decode_bytes(&bytes))
@@ -42,7 +57,12 @@ pub(crate) fn cover_image(path: &Path) -> Result<Option<image::DynamicImage>, St
     if let Ok(Some(image)) = embedded {
         return Ok(Some(image));
     }
-    let Some(beside) = folder_cover(path) else {
+    let beside = path
+        .ancestors()
+        .skip(1)
+        .take(climb + 1)
+        .find_map(folder_cover);
+    let Some(beside) = beside else {
         return embedded;
     };
     if let Err(error) = &embedded {
@@ -102,15 +122,21 @@ fn read_tags(path: &Path) -> Result<Option<TaggedFile>, String> {
     }
 }
 
-/// 同一个文件夹里的封面图，名字按 [`FOLDER_COVERS`] 的先后，大小写都行。
-fn folder_cover(path: &Path) -> Option<PathBuf> {
-    let folder = fs::read_dir(path.parent()?).ok()?;
-    folder
+/// 一个文件夹里的封面图，名字按 [`FOLDER_COVERS`] 的先后，大小写都行。
+fn folder_cover(folder: &Path) -> Option<PathBuf> {
+    fs::read_dir(folder)
+        .ok()?
         .flatten()
         .map(|entry| entry.path())
         .filter_map(|path| {
             let stem = path.file_stem()?.to_str()?.to_lowercase();
-            let rank = FOLDER_COVERS.iter().position(|name| *name == stem)?;
+            let rank = FOLDER_COVERS
+                .iter()
+                .position(|name| *name == stem)
+                .or_else(|| {
+                    stem.ends_with(STORE_COVER_SUFFIX)
+                        .then_some(FOLDER_COVERS.len())
+                })?;
             let extension = path.extension()?.to_str()?;
             (image_codec::is_image_extension(extension) && path.is_file()).then_some((rank, path))
         })

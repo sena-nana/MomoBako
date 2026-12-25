@@ -34,6 +34,7 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
         ("totalExpandedSize", Some(bytes)) if bytes >= 0.0 => {
             return super::admin::human_bytes(bytes as u64);
         }
+        ("progressPercent", Some(percent)) => return format!("{}%", percent.round()),
         ("bitrate", Some(rate)) => return format!("{rate} kbps"),
         ("sampleRate", Some(rate)) => return format!("{} kHz", rate / 1000.0),
         _ => {}
@@ -46,6 +47,9 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
             if let Some(language) = is_language(key).then(|| language_name(text)).flatten() {
                 return language.to_string();
             }
+            if let Some(word) = value_word(key, text) {
+                return word.to_string();
+            }
             super::files::local_time::format(text).unwrap_or_else(|| text.to_string())
         }
         Value::Array(items) => items
@@ -56,6 +60,19 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
             .join("、"),
         Value::Null | Value::Object(_) => String::new(),
     }
+}
+
+/// 状态这类固定取值的中文；不认得的为空，照原样显示。
+fn value_word(key: &str, value: &str) -> Option<&'static str> {
+    Some(match (key, value) {
+        ("progressStatus", "inProgress") => "未完成",
+        ("progressStatus", "finished") => "已完成",
+        ("listeningStatus", "unlistened") => "未收听",
+        ("listeningStatus", "listening") => "收听中",
+        ("listeningStatus", "listened") => "已听完",
+        ("lyricStatus", "local") => "有歌词",
+        _ => return None,
+    })
 }
 
 fn is_language(key: &str) -> bool {
@@ -90,12 +107,10 @@ pub(super) fn facet_value_text(key: &str, value: &str) -> String {
     if let Some(language) = is_language(key).then(|| language_name(value)).flatten() {
         return language.to_string();
     }
-    match (key, value) {
-        ("progressStatus", "inProgress") => "未完成",
-        ("progressStatus", "finished") => "已完成",
-        (_, "true") => "是",
-        (_, "false") => "否",
-        _ => value,
+    match value {
+        "true" => "是",
+        "false" => "否",
+        _ => value_word(key, value).unwrap_or(value),
     }
     .to_string()
 }
@@ -164,6 +179,8 @@ pub(super) fn field_label(key: &str) -> &str {
         "listeningStatus" => "收听状态",
         "listeningProgress" => "收听进度",
         "lastListenedAt" => "最近收听",
+        "lastOpenedAt" => "最近打开",
+        "progressPercent" => "进度",
         "comment" => "注释",
         "note" => "注释",
         "link" => "链接",

@@ -237,7 +237,7 @@ pub(super) fn note_media(
                     lyric_path: prep.lyric_path.clone(),
                 });
             } else {
-                state.lyrics = super::super::inspect_lyrics::parse_lrc(&prep.lyric_text);
+                state.lyrics = super::super::inspect_lyrics::parse_lyrics(&prep.lyric_text);
             }
             state.body = super::PreviewBody::Media(session);
         }
@@ -336,7 +336,7 @@ pub(super) fn note_lyrics(
         eprintln!("Nana 忽略过期的歌词：{path}");
         return;
     }
-    state.lyrics = super::super::inspect_lyrics::parse_lrc(&text);
+    state.lyrics = super::super::inspect_lyrics::parse_lyrics(&text);
 }
 
 /// 预览框里的「重试」：在线条目的播放源准备失败以后，换一个代次重新准备，上一次晚到的结果丢掉。

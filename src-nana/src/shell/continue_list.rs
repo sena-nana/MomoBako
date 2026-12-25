@@ -397,6 +397,7 @@ fn open_entry(model: &mut ShellViewModel, item: &ContinueEntry) {
             repo_name: model.repository_name.clone(),
             tags: entry.tags.clone(),
             metadata: entry.metadata.clone(),
+            asset_kind: entry.asset_kind.clone(),
             thumbnail_path: entry.thumbnail_path.clone(),
         },
     );

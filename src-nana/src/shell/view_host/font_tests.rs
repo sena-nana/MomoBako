@@ -30,7 +30,7 @@ fn scenes() -> Vec<(&'static str, ShellViewModel)> {
         .map(|(_, model)| model.clone())
         .expect("有音频预览场景");
     lyrics.inspect.lyrics =
-        crate::shell::inspect_lyrics::parse_lrc("[00:00.00]开头\n[00:01.00]中段\n作词：桃");
+        crate::shell::inspect_lyrics::parse_lyrics("[00:00.00]开头\n[00:01.00]中段\n作词：桃");
     scenes.push(("timed-lyrics", lyrics));
     scenes
 }

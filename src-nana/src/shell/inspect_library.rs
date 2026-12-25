@@ -19,9 +19,6 @@ use nana_ui::runtime::{
     SemanticColorRole, Stack, Text, TextHorizontalAlignment,
 };
 use nana_ui_core::{TextWeight, TypeRole};
-use serde_json::Value;
-
-use crate::backend::services::repository::PluginManifest;
 
 use super::inspect::{ArchiveFileNotice, FileFacts, InspectState};
 use super::{InspectMessage, ShellMessage, ShellViewModel};
@@ -70,21 +67,6 @@ pub(super) fn directory_double_click(
 const MODEL_VIEW: &str = "momobako.preview.model";
 const PDF_VIEW: &str = "momobako.preview.pdf";
 const OFFICE_VIEW: &str = "momobako.preview.office";
-
-/// ASMR 资源库扩展开着没有：有启用、状态可用、声明了 `libraryExtension.libraryKind = "asmr"` 的插件。
-/// 停用插件以后文件列表上的摘要不出现。
-pub(super) fn asmr_enabled(plugins: &[PluginManifest]) -> bool {
-    plugins.iter().any(|plugin| {
-        plugin.enabled
-            && !matches!(plugin.status.as_str(), "disabled" | "unavailable" | "error")
-            && plugin
-                .contributes
-                .get("libraryExtension")
-                .and_then(|extension| extension.get("libraryKind"))
-                .and_then(Value::as_str)
-                == Some("asmr")
-    })
-}
 
 /// 压缩包视图改成目录列表。其它 view 仍走原来的文本。
 pub(super) fn is_archive(view_id: &str) -> bool {
@@ -385,66 +367,6 @@ fn plain_number(value: f64) -> String {
         format!("{value:.0}")
     } else {
         value.to_string()
-    }
-}
-
-/// 文件列表上一行的 ASMR 摘要：RJ 号（没有时是作品 ID）、作品名（没有时是标题）、
-/// 收听状态、进度、有歌词状态时「歌词」，用「 · 」连起来。不是 ASMR 条目时是空串；扩展插件开没开由调用方看。
-///
-/// 标题和文件名一样时不算作品名：后端给每个素材种下的 `title` 就是文件名，卡片上已经有了，不再重复一遍。
-pub(super) fn file_summary(row: &super::files::FileRow) -> String {
-    if row.kind == "directory" || !super::inspect_shortcuts::matches_entry("asmr", &row.metadata) {
-        return String::new();
-    }
-    let text = |key: &str| match row.metadata.get(key) {
-        Some(Value::String(text)) => text.trim().to_string(),
-        Some(Value::Number(number)) => number.to_string(),
-        Some(Value::Bool(flag)) => flag.to_string(),
-        _ => String::new(),
-    };
-    let first = |keys: &[&str]| {
-        keys.iter()
-            .map(|key| text(key))
-            .find(|value| !value.is_empty())
-            .unwrap_or_default()
-    };
-    let title = Some(text("title"))
-        .filter(|title| *title != row.name)
-        .unwrap_or_default();
-    let work = Some(text("workTitle"))
-        .filter(|work| !work.is_empty())
-        .unwrap_or(title);
-    // 进度表里有这一条时用它，没有时用旧的收听字段。
-    let progress = first(&["progressPercent", "listeningProgress"])
-        .parse::<f64>()
-        .ok()
-        .filter(|progress| progress.is_finite())
-        .map(|progress| format!("{}%", progress.round()));
-    let lyric = if text("lyricStatus").is_empty() {
-        String::new()
-    } else {
-        "歌词".to_string()
-    };
-    [
-        first(&["rjCode", "workId"]),
-        work,
-        listening_label(&super::playback_progress::listening_status(&row.metadata)),
-        progress.unwrap_or_default(),
-        lyric,
-    ]
-    .into_iter()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join(" · ")
-}
-
-/// 收听状态的标签：认得的三种翻成中文，别的原样。
-pub(super) fn listening_label(status: &str) -> String {
-    match status {
-        "unlistened" => "未收听".into(),
-        "listening" => "收听中".into(),
-        "listened" => "已听完".into(),
-        other => other.into(),
     }
 }
 

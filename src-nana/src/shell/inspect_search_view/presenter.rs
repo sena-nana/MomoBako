@@ -10,7 +10,7 @@ use super::super::ShellViewModel;
 use super::super::field_labels::{facet_value_text, field_text, present_value};
 use super::super::files::FileContext;
 use super::super::inspect::SearchRow;
-use super::super::inspect_shortcuts::{SearchShortcut, matches_entry};
+use super::super::inspect_shortcuts::SearchShortcut;
 
 use super::super::library_kind;
 use super::super::search_collate as collate;
@@ -405,12 +405,12 @@ pub(crate) fn active_shortcuts(model: &ShellViewModel) -> Vec<SearchShortcut> {
                     entries
                         .iter()
                         .filter(|row| row.kind != "directory")
-                        .any(|row| matches_entry(kind, &row.metadata))
+                        .any(|row| row.asset_kind.as_deref() == Some(kind))
                         || model
                             .inspect
                             .results
                             .iter()
-                            .any(|row| matches_entry(kind, &row.metadata))
+                            .any(|row| row.asset_kind.as_deref() == Some(kind))
                 })
         })
         .cloned()

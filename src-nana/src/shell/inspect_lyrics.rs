@@ -1,6 +1,6 @@
 //! 音频预览的歌词。
 //!
-//! 播放源带回本地歌词路径时读那个文件；没有时读同级 `.lrc`，再没有时用文件标签里自带的歌词。解析成 LRC 行以后画在唱片右边，
+//! 播放源带回本地歌词路径时读那个文件；没有时读旁边的 `.lrc`、`.vtt` 或 `.srt`，再没有时用文件标签里自带的歌词。解析成行以后画在唱片右边，
 //! 播放头走到的那一行加重。没有文件、读失败或正文空时写「暂无歌词」，不编造歌词。音频舞台出来以后、文件还在读时写「读取歌词...」。
 //! 逐字歌词 `wordLyricPath` 这首预览也不画。
 
@@ -12,18 +12,18 @@ use crate::backend::services::repository::EntryPlaybackSourceResponse;
 pub(crate) enum LyricHint {
     /// 本地歌词文件。
     Local(String),
-    /// 准备结果没带歌词，改读同级 `.lrc`，再是文件自带的。
+    /// 准备结果没带歌词，改读旁边的歌词文件，再是文件自带的。
     Absent,
 }
 
 /// 一行歌词。`time_ms` 为空是没有时间标签的行，不跟着播放头亮。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct LyricLine {
+pub(crate) struct LyricLine {
     pub text: String,
     pub time_ms: Option<u64>,
 }
 
-/// 从准备结果里取歌词位置：有本地歌词路径就用它，没有时读同级 `.lrc`。
+/// 从准备结果里取歌词位置：有本地歌词路径就用它，没有时读旁边的歌词文件。
 pub(crate) fn hint_from_prepare(response: &EntryPlaybackSourceResponse) -> LyricHint {
     response
         .lyric_path
@@ -34,12 +34,22 @@ pub(crate) fn hint_from_prepare(response: &EntryPlaybackSourceResponse) -> Lyric
         .unwrap_or(LyricHint::Absent)
 }
 
-/// 同级歌词路径。`song.mp3` 得到 `song.lrc`，没有点时在末尾加 `.lrc`。
-pub(crate) fn sibling_lrc_path(path: &str) -> String {
-    match path.rfind('.') {
-        Some(index) => format!("{}.lrc", &path[..index]),
-        None => format!("{path}.lrc"),
+/// 旁边的歌词文件可能叫什么，按先后：`song.mp3` 先找 `song.lrc`，再找 `song.mp3.lrc`，然后是 `.vtt` 和 `.srt`。
+fn sibling_paths(path: &str) -> Vec<String> {
+    let (folder, name) = path.rsplit_once('/').map_or(("", path), |_| {
+        path.split_at(path.rfind('/').unwrap_or(0) + 1)
+    });
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let mut paths = Vec::new();
+    for extension in ["lrc", "vtt", "srt"] {
+        for name in [stem, name] {
+            let sibling = format!("{folder}{name}.{extension}");
+            if !paths.contains(&sibling) {
+                paths.push(sibling);
+            }
+        }
     }
+    paths
 }
 
 /// 音频解出来以后记下还要读的歌词。舞台先出来，读的时候写「读取歌词...」。
@@ -64,7 +74,7 @@ pub(crate) fn schedule_lyrics(prep: &mut SourcePrep, hint: LyricHint, playable_a
 pub(crate) fn text_for(
     hint: LyricHint,
     audio_path: &str,
-    read_sibling: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+    read_sibling: impl FnMut(&str) -> Result<Vec<u8>, String>,
     read_embedded: impl FnOnce() -> Result<Option<String>, String>,
 ) -> String {
     match hint {
@@ -76,15 +86,7 @@ pub(crate) fn text_for(
             }
         },
         LyricHint::Absent => {
-            let path = sibling_lrc_path(audio_path);
-            let beside = match read_sibling(&path) {
-                Ok(bytes) => decode_lyric_bytes(&bytes),
-                Err(error) => {
-                    eprintln!("Nana 当前音频没有同级歌词：{path}：{error}");
-                    String::new()
-                }
-            };
-            if !beside.trim().is_empty() {
+            if let Some(beside) = beside(audio_path, read_sibling) {
                 return beside;
             }
             match read_embedded() {
@@ -96,6 +98,23 @@ pub(crate) fn text_for(
             }
         }
     }
+}
+
+/// 旁边第一个有内容的歌词文件。都没有时记一条日志，写最后一次的原因。
+fn beside(
+    audio_path: &str,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Option<String> {
+    let mut failure = String::from("歌词文件是空的");
+    for path in sibling_paths(audio_path) {
+        match read(&path).map(|bytes| decode_lyric_bytes(&bytes)) {
+            Ok(text) if !text.trim().is_empty() => return Some(text),
+            Ok(_) => {}
+            Err(error) => failure = error,
+        }
+    }
+    eprintln!("Nana 当前音频旁边没有歌词文件：{audio_path}：{failure}");
+    None
 }
 
 /// UTF-8 歌词。开头的 BOM 丢掉；不是合法 UTF-8 时按替换字符解码并记日志。
@@ -110,9 +129,14 @@ pub(crate) fn decode_lyric_bytes(bytes: &[u8]) -> String {
     }
 }
 
-/// 把 LRC 展开成按时间排序的行。一行里多个时间标签各占一行；没有时间标签的行排在最后。
-pub(super) fn parse_lrc(text: &str) -> Vec<LyricLine> {
+/// 把歌词展开成按时间排序的行：写着 `-->` 的是 WebVTT 或 SRT，其余按 LRC。
+/// LRC 一行里多个时间标签各占一行；没有时间标签的行排在最后。
+pub(crate) fn parse_lyrics(text: &str) -> Vec<LyricLine> {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let cues = parse_cues(&normalized);
+    if !cues.is_empty() {
+        return cues;
+    }
     let mut parsed = Vec::new();
     for raw in normalized.split('\n') {
         let raw = raw.trim();
@@ -149,6 +173,63 @@ pub(super) fn parse_lrc(text: &str) -> Vec<LyricLine> {
         (Some(left), Some(right)) => left.cmp(&right),
     });
     parsed
+}
+
+/// WebVTT 和 SRT：时间行下面到空行为止是一句，多行拼成一行，去掉 `<v 名字>` 这类标记。没有时间行时为空。
+fn parse_cues(text: &str) -> Vec<LyricLine> {
+    let mut lines = text.split('\n').map(str::trim);
+    let mut cues = Vec::new();
+    while let Some(line) = lines.next() {
+        let Some(time_ms) = line
+            .split_once("-->")
+            .and_then(|(start, _)| cue_time(start.trim()))
+        else {
+            continue;
+        };
+        let said = lines
+            .by_ref()
+            .take_while(|line| !line.is_empty())
+            .map(without_tags)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let said = said.trim();
+        if !said.is_empty() {
+            cues.push(LyricLine {
+                text: said.to_string(),
+                time_ms: Some(time_ms),
+            });
+        }
+    }
+    cues.sort_by_key(|cue| cue.time_ms);
+    cues
+}
+
+/// `01:02:03.450`、`02:03,450`，小时可以没有。
+fn cue_time(text: &str) -> Option<u64> {
+    let (clock, fraction) = text.split_once(['.', ',']).unwrap_or((text, "0"));
+    let mut seconds = 0_u64;
+    for part in clock.split(':') {
+        let part = part.parse::<u32>().ok()?;
+        seconds = seconds.checked_mul(60)?.checked_add(part.into())?;
+    }
+    fraction
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| timestamp_to_ms(0, seconds, Some(fraction)))
+}
+
+/// 去掉尖括号里的标记；没有合上的 `<` 是正文。
+fn without_tags(line: &str) -> String {
+    let mut plain = String::new();
+    let mut rest = line;
+    while let Some((before, tag)) = rest.split_once('<') {
+        let Some((_, after)) = tag.split_once('>') else {
+            break;
+        };
+        plain.push_str(before);
+        rest = after;
+    }
+    plain + rest
 }
 
 /// 播放头已经走到的最后一行。没有时间标签的行不算。还没到第一行时是 `None`。
@@ -203,7 +284,8 @@ fn parse_tag(line: &str, start: usize) -> Option<(u64, usize)> {
         return None;
     }
     let mut index = start + 1;
-    let minutes = read_digits(bytes, &mut index, 1, 2)?;
+    // 一百分钟以上的长音轨写成 `[100:00.00]`。
+    let minutes = read_digits(bytes, &mut index, 1, 3)?;
     if bytes.get(index) != Some(&b':') {
         return None;
     }
@@ -270,12 +352,15 @@ mod tests {
     /// 没有歌词、过期结果和预览失败都回到「暂无歌词」，不留下上一份正文。
     #[test]
     fn sibling_lrc_shows_on_the_audio_stage_and_follows_playback() {
-        assert_eq!(sibling_lrc_path("music/song.mp3"), "music/song.lrc");
-        assert_eq!(sibling_lrc_path("song"), "song.lrc");
-        assert_eq!(sibling_lrc_path("folder.name/song"), "folder.lrc");
+        assert_eq!(
+            sibling_paths("music/song.mp3")[..3],
+            ["music/song.lrc", "music/song.mp3.lrc", "music/song.vtt"]
+        );
+        assert_eq!(sibling_paths("song"), ["song.lrc", "song.vtt", "song.srt"]);
+        assert_eq!(sibling_paths("folder.name/song")[0], "folder.name/song.lrc");
 
         let lrc = "[00:03.00][00:01.00]重唱\r\n[00:00.50]半秒\n作词：桃\n[00:02] \n";
-        let lines = parse_lrc(lrc);
+        let lines = parse_lyrics(lrc);
         assert_eq!(
             lines
                 .iter()
@@ -299,7 +384,7 @@ mod tests {
             bytes.extend("[00:01.5]五百".as_bytes());
             decode_lyric_bytes(&bytes)
         };
-        assert_eq!(parse_lrc(&bom)[0].time_ms, Some(1500));
+        assert_eq!(parse_lyrics(&bom)[0].time_ms, Some(1500));
 
         let response = |lyric_path: Option<&str>| EntryPlaybackSourceResponse {
             repo_id: "repo".into(),
@@ -340,17 +425,20 @@ mod tests {
             )
             .is_empty()
         );
-        let mut seen = String::new();
+        let mut seen = Vec::new();
         let from_sibling = text_for(
             LyricHint::Absent,
             "music/song.mp3",
             |path| {
-                seen = path.to_string();
-                Ok("[00:00.00]同级".as_bytes().to_vec())
+                seen.push(path.to_string());
+                match path.ends_with(".mp3.vtt") {
+                    true => Ok("[00:00.00]同级".as_bytes().to_vec()),
+                    false => Err("not found".into()),
+                }
             },
             || panic!("有同级的不读自带的"),
         );
-        assert_eq!(seen, "music/song.lrc");
+        assert_eq!(seen, sibling_paths("music/song.mp3")[..4]);
         assert!(from_sibling.contains("同级"));
         assert!(
             text_for(
@@ -426,6 +514,37 @@ mod tests {
         assert!(model.inspect.lyrics.is_empty(), "预览失败清掉歌词");
         assert!(failed.find("解码失败").is_some());
         assert!(failed.find("第一句").is_none());
+    }
+
+    /// WebVTT 和 SRT 也展开成行：多行拼一行，去掉标记，编号和说明不算；长音轨的 LRC 分钟有三位。
+    #[test]
+    fn subtitle_files_read_as_lyrics() {
+        let read = |text: &str| {
+            parse_lyrics(text)
+                .into_iter()
+                .map(|line| (line.time_ms.unwrap_or(0), line.text))
+                .collect::<Vec<_>>()
+        };
+        let vtt = "WEBVTT\r\n\r\nNOTE 说明\r\n\r\n1\r\n00:01.500 --> 00:03.000 align:start\r\n\
+                   <v 林屿>晚安</v>\r\n做个好梦\r\n\r\n01:00:02.000 --> 01:00:03.000\r\n1 < 2\r\n";
+        assert_eq!(
+            read(vtt),
+            [
+                (1500, "晚安 做个好梦".to_string()),
+                (3_602_000, "1 < 2".to_string())
+            ]
+        );
+        let srt =
+            "1\n00:00:01,000 --> 00:00:03,000\n第一句\n\n2\n00:00:04,000 --> 00:00:05,000\n\n";
+        assert_eq!(read(srt), [(1000, "第一句".to_string())]);
+        assert_eq!(
+            read("[100:01.00]很晚了"),
+            [(6_001_000, "很晚了".to_string())]
+        );
+        assert_eq!(
+            read("[00:01.00]左 --> 右"),
+            [(1000, "左 --> 右".to_string())]
+        );
     }
 
     /// 音频先装好，歌词文件单独再读，读到了才有歌词。过期结果和预览失败都不留歌词。

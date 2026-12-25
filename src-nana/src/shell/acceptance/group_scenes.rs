@@ -8,7 +8,7 @@ use super::super::admin::AdminMessage;
 use super::super::completion::{CompletionMessage, completion_message};
 use super::super::group_list::{GroupMessage, group_message};
 use super::super::image_view::{ImageViewMessage, image_message};
-use super::super::inspect_lyrics::parse_lrc;
+use super::super::inspect_lyrics::parse_lyrics;
 use super::super::player::{TrackName, Tracks};
 use super::super::plugin_ui::PluginUis;
 use super::super::waveform::{BUCKETS, WaveMessage};
@@ -79,7 +79,7 @@ fn set_clock(model: &mut ShellViewModel, duration_ms: u64, position_ms: u64) {
 /// 夹具音频只有一瞬间，换成一轨二十来分钟、停在八分多钟的样子，配上歌词和波形。
 fn play_part_way(model: &mut ShellViewModel) {
     set_clock(model, 1_300_000, 494_000);
-    model.inspect.lyrics = parse_lrc(
+    model.inspect.lyrics = parse_lyrics(
         "[07:52.00]门口的风铃响了一声\n[08:03.00]雨点落在屋檐上\n[08:12.00]灯还亮着，再坐一会儿吧\n\
          [08:21.00]远处的钟声响了一下\n[08:30.00]书页被风翻过去\n[08:44.00]你听，雨小一点了",
     );

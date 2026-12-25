@@ -1,6 +1,6 @@
-//! 混放验收：图片、音频、影视和番剧放在同一个文件夹里，按 `docs/product.md` 的六条标准逐个类型走一遍。
-//! 图片在 `pictures.rs`，音频在 `audio.rs`，番剧在 `anime.rs`，
-//! 影视在 `film.rs`。
+//! 混放验收：图片、音频、ASMR、影视和番剧放在同一个文件夹里，按 `docs/product.md` 的六条标准逐个类型走一遍。
+//! 图片在 `pictures.rs`，音频在 `audio.rs`，ASMR 在 `asmr.rs`，
+//! 番剧在 `anime.rs`，影视在 `film.rs`。
 //!
 //! 用真的插件包、插件宿主、同步、缩略图和预览解码，不用替身，所以要先打好插件包，本机还要有 ffmpeg：
 //!
@@ -13,6 +13,7 @@
 //! 里面的文件也放进去，并逐个打印结果。
 
 mod anime;
+mod asmr;
 mod audio;
 mod film;
 mod pictures;
@@ -109,6 +110,7 @@ fn mixed_kinds_meet_the_six_criteria() {
     }
     pictures::write_samples(&folder);
     audio::write_samples(&folder);
+    asmr::write_samples(&folder);
     anime::write_samples(&folder);
     film::write_samples(&folder);
     fs::copy(format!("{FIXTURES}/clip.avi"), folder.join("clip.avi")).expect("放视频");
@@ -145,6 +147,7 @@ fn mixed_kinds_meet_the_six_criteria() {
 
     pictures::check(&library);
     audio::check(&library);
+    asmr::check(&library);
     anime::check(&library);
     film::check(&library);
 

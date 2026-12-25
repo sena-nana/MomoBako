@@ -260,7 +260,7 @@ fn the_spread_follows_the_window() {
 
     let mut model = scene("live-asmr");
     model.inspect.lyrics =
-        crate::shell::inspect_lyrics::parse_lrc("[00:00.00]雨落下来\n[00:03.00]灯还亮着");
+        crate::shell::inspect_lyrics::parse_lyrics("[00:00.00]雨落下来\n[00:03.00]灯还亮着");
     let wide = ShellHarness::mount_at(model.clone(), 1440.0, 900.0);
     let (list, words) = (place(&wide, "work-tracks"), place(&wide, "work-lyrics"));
     assert!(words.x >= list.x + list.width, "歌词在右边");

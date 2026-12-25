@@ -52,10 +52,10 @@
     "libraryExtension": {
       "libraryKind": "asmr",
       "searchShortcuts": [
-        "works",
-        "lyrics",
-        "continue",
-        "random"
+        { "id": "works", "label": "ASMR 作品", "metadataFilters": "libraryKind=asmr", "sort": { "field": "metadata.workId" } },
+        { "id": "lyrics", "label": "有歌词", "metadataFilters": "libraryKind=asmr\nlyricStatus=local" },
+        { "id": "continue", "label": "继续收听", "metadataFilters": "libraryKind=asmr\nprogressStatus=inProgress", "sort": { "field": "metadata.lastOpenedAt", "direction": "desc" } },
+        { "id": "random", "label": "随机一首", "metadataFilters": "libraryKind=asmr", "sort": { "field": "random" } }
       ]
     },
     "libraryKind": {
@@ -65,6 +65,7 @@
         { "extensions": ["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "ape", "wv", "aiff", "aif", "wma", "mid", "midi", "mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg"], "fields": ["workId", "rjCode"] }
       ],
       "group": { "label": "作品", "by": ["workId"], "title": "workTitle", "subtitle": "circle", "memberTitle": "trackTitle", "order": ["trackPath"] },
+      "summary": ["rjCode", "workTitle", "listeningStatus", "progressPercent", "lyricStatus"],
       "recognition": {
         "folderPattern": "(?i)RJ\\d{6,8}",
         "scope": "folder",
@@ -73,13 +74,13 @@
       },
       "fields": [
         "libraryKind",
-        "workId",
         "rjCode",
         "title",
         "workTitle",
         "circle",
-        "creator",
         "voiceActors",
+        "workId",
+        "creator",
         "characters",
         "series",
         "scenarioTags",
@@ -119,9 +120,9 @@
         "scenarioTags",
         "audioTraits",
         "language",
-        "nsfw",
+        "ageRating",
         "lyricStatus",
-        "listeningStatus"
+        "progressStatus"
       ],
       "sortFields": [
         "releaseDate",
@@ -131,11 +132,27 @@
         "reviewCount",
         "rating",
         "addedToLibraryAt",
-        "lastListenedAt",
+        "lastOpenedAt",
         "durationMs",
         "trackCount"
       ],
       "views": [
+        {
+          "id": "works",
+          "label": "作品",
+          "groupBy": [
+            "workTitle",
+            "workId"
+          ],
+          "subtitle": [
+            "circle",
+            "voiceActors"
+          ],
+          "itemSort": [
+            "trackPath"
+          ],
+          "layout": "cards"
+        },
         {
           "id": "circles",
           "label": "社团",

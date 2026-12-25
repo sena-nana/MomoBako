@@ -145,6 +145,8 @@ pub struct SearchRow {
     pub repo_name: String,
     pub tags: Vec<String>,
     pub metadata: BTreeMap<String, Value>,
+    /// 主类型，见 `FileRow::asset_kind`。
+    pub asset_kind: Option<String>,
     /// 封面的缩略图文件。
     pub thumbnail_path: Option<String>,
 }
@@ -160,6 +162,7 @@ impl SearchRow {
             repo_name: hit.repo_name,
             tags: hit.tags,
             metadata: hit.metadata,
+            asset_kind: hit.asset_kind,
             thumbnail_path: hit
                 .thumbnail_path
                 .map(|path| path.trim().to_string())
