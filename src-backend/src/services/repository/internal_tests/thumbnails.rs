@@ -660,8 +660,10 @@ fn thumbnail_cache_names_differ_for_different_paths() {
 fn video_thumbnail_ffmpeg_args_write_a_single_image() {
     let source_path = Path::new("C:/Assets/video.mp4");
     let thumbnail_path = Path::new("C:/Cache/thumbnail.jpg");
-    let args = video_thumbnail_ffmpeg_args(source_path, thumbnail_path);
+    let args = video_thumbnail_ffmpeg_args(source_path, thumbnail_path, Some(1_440_000_000));
 
+    // 24 分钟的一集从第 288 秒取，不取片头。
+    assert!(args.windows(2).any(|items| items == ["-ss", "288.000"]));
     assert!(args.windows(2).any(|items| items == ["-frames:v", "1"]));
     assert!(args.windows(2).any(|items| items == ["-update", "1"]));
 

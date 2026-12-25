@@ -7,13 +7,14 @@
   "version": "0.1.0",
   "kind": "parser",
   "category": "parser",
-  "description": "从 MP4、MOV、MKV、WebM 和 AVI 里读时长、分辨率、编码、音轨和字幕语言，作为元数据候选。",
+  "description": "从 MP4、MOV、MKV、WebM 和 AVI 里读时长、分辨率、编码、音轨和字幕语言。放进来时填进空字段，已有的作为候选。",
   "capabilities": [
     "parser",
     "video-streams",
     "subtitles",
     "duration",
-    "candidate-results"
+    "candidate-results",
+    "metadata-defaults"
   ],
   "enabled": true,
   "sdk": "backend",
@@ -32,6 +33,11 @@
   "requires": [],
   "optional": [],
   "contributes": {
+    "metadataDefaults": {
+      "action": "metadata.defaults.batch",
+      "candidateOnly": false,
+      "preserveExisting": true
+    },
     "parser": {
       "action": "metadata.candidates.batch",
       "extensions": [

@@ -1,6 +1,7 @@
-//! 把解码器给的 BGRA 画面缩到显示尺寸，换成界面纹理用的 RGBA。
+//! 把解码器给的 BGRA 画面缩到显示尺寸，换成界面纹理用的 RGBA。像素换算只有媒体基础用得上。
 
 /// 一帧原始画面：每行 `stride` 字节，`bottom_up` 时第一行在最下面。只取左上角偏移后的可见区域。
+#[cfg(any(windows, test))]
 pub(super) struct Picture<'a> {
     pub bytes: &'a [u8],
     pub stride: usize,
@@ -34,6 +35,7 @@ pub(super) fn fitted(crop: Crop, aspect: (u32, u32), fit: (u32, u32)) -> (u32, u
 }
 
 /// 一个方向上的取样：左右（或上下）两个源像素和后一个的权重（0–256）。
+#[cfg(any(windows, test))]
 fn taps(source: usize, target: usize) -> Vec<(usize, usize, u32)> {
     let step = source as f64 / target as f64;
     (0..target)
@@ -50,6 +52,7 @@ fn taps(source: usize, target: usize) -> Vec<(usize, usize, u32)> {
 ///
 /// 算法：尺寸不变时逐行交换红蓝；要缩放时按双线性取样，横纵两个方向的取样位置和权重各算一次，全帧复用，
 /// 每个通道用 8 位定点数插值。缓冲不够整帧时报错，不画半帧。
+#[cfg(any(windows, test))]
 pub(super) fn to_rgba(picture: &Picture<'_>, size: (u32, u32)) -> Result<Vec<u8>, String> {
     let crop = picture.crop;
     let inside = crop.width > 0

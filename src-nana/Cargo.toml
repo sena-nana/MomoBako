@@ -7,6 +7,8 @@ publish = false
 
 [dependencies]
 serde_json = "1"
+# 同名的字幕文件常是 GBK 或 Big5 编码。
+encoding_rs = "0.8"
 image = "0.25"
 flate2 = "1.1.9"
 # 只开要放的音频。WAV 走自有解析；Opus 由 symphonia-opus 解（声道顺序见 `shell/audio_decode/opus.rs`）。

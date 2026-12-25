@@ -3,8 +3,10 @@
 //! 认不认成「音频」这种素材由库类型插件的清单决定；这里只管能不能放。清单认、这里没有的（APE、WavPack、
 //! MIDI）能收进来、能看信息，放不了。
 
-/// 视频，只交给系统的媒体基础（只有 Windows 有）。
-pub(crate) const VIDEO: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v"];
+/// 视频，由系统的媒体基础（只有 Windows 有）和 ffmpeg 解。`ts` 和 TypeScript 源码同名，不在里面。
+pub(crate) const VIDEO: &[&str] = &[
+    "mp4", "mov", "mkv", "webm", "avi", "m4v", "wmv", "flv", "m2ts", "mpg", "mpeg",
+];
 /// 自己能解的压缩音频，各平台都能放。WAV 另有解析。
 pub(crate) const COMPRESSED_AUDIO: &[&str] = &[
     "mp3", "flac", "ogg", "opus", "m4a", "aac", "aiff", "aif", "mka",

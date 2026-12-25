@@ -31,7 +31,7 @@
         "playerTypeId": "momobako.playlist.video-sequence",
         "label": "视频顺序播放",
         "fileClass": "video",
-        "supportedExtensions": ["mp4", "mov", "mkv", "webm", "avi", "m4v"],
+        "supportedExtensions": ["mp4", "mov", "mkv", "webm", "avi", "m4v", "wmv", "flv", "m2ts", "mpg", "mpeg"],
         "supportsSeek": true,
         "supportsVolume": true,
         "supportsPreviewNavigation": true,

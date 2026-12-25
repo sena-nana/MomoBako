@@ -1,0 +1,8 @@
+{
+  "pluginId": "momobako.parser.anime",
+  "build": {
+    "type": "cargo-native",
+    "sourceDir": "src",
+    "outputDir": ".dist/parser-anime"
+  }
+}

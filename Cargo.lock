@@ -3362,6 +3362,7 @@ version = "0.1.0"
 dependencies = [
  "drag",
  "embed-resource",
+ "encoding_rs",
  "flate2",
  "image",
  "momobako-backend",
@@ -3423,6 +3424,15 @@ dependencies = [
 
 [[package]]
 name = "momobako_netease_parser"
+version = "0.1.0"
+dependencies = [
+ "momobako_mutsuki_plugin_sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "momobako_parser_anime"
 version = "0.1.0"
 dependencies = [
  "momobako_mutsuki_plugin_sdk",

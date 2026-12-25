@@ -43,6 +43,9 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
         Value::Number(number) => number.to_string(),
         Value::String(text) => {
             let text = text.trim();
+            if let Some(language) = is_language(key).then(|| language_name(text)).flatten() {
+                return language.to_string();
+            }
             super::files::local_time::format(text).unwrap_or_else(|| text.to_string())
         }
         Value::Array(items) => items
@@ -55,13 +58,37 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
     }
 }
 
+fn is_language(key: &str) -> bool {
+    matches!(key, "subtitleLanguages" | "audioLanguages" | "language")
+}
+
+/// 语言代码的中文名，两字母和三字母的写法都认。认不出时为空。
+pub(super) fn language_name(code: &str) -> Option<&'static str> {
+    Some(match code.to_ascii_lowercase().as_str() {
+        "zh-hans" | "zh-cn" => "简体中文",
+        "zh-hant" | "zh-tw" | "zh-hk" => "繁体中文",
+        "zh" | "chi" | "zho" => "中文",
+        "ja" | "jpn" => "日语",
+        "en" | "eng" => "英语",
+        "ko" | "kor" => "韩语",
+        "fr" | "fre" | "fra" => "法语",
+        "de" | "ger" | "deu" => "德语",
+        "es" | "spa" => "西班牙语",
+        "ru" | "rus" => "俄语",
+        _ => return None,
+    })
+}
+
 /// 分面字段的名字。`shotAt:year` 这样按年、按月归并的字段按原字段叫。
 pub(super) fn facet_label(key: &str) -> &str {
     field_label(key.split(':').next().unwrap_or(key))
 }
 
-/// 分面取值显示成什么：进度状态和是否写成中文，其余原样。
+/// 分面取值显示成什么：进度状态、语言和是否写成中文，其余原样。
 pub(super) fn facet_value_text(key: &str, value: &str) -> String {
+    if let Some(language) = is_language(key).then(|| language_name(value)).flatten() {
+        return language.to_string();
+    }
     match (key, value) {
         ("progressStatus", "inProgress") => "未完成",
         ("progressStatus", "finished") => "已完成",
@@ -276,11 +303,19 @@ mod tests {
             ("bitrate", json!(320), "320 kbps"),
             ("sampleRate", json!(44_100), "44.1 kHz"),
             ("voiceActors", json!(["甲", "", "乙"]), "甲、乙"),
+            (
+                "audioLanguages",
+                json!(["ja", "chi", "ita"]),
+                "日语、中文、ita",
+            ),
+            ("title", json!("en"), "en"),
             ("year", json!(2020), "2020"),
             ("releaseDate", json!("2020-05-01"), "2020-05-01"),
             ("album", json!(null), ""),
         ] {
             assert_eq!(field_text(key, &value), text, "{key} {value}");
         }
+        assert_eq!(facet_value_text("subtitleLanguages", "zh-Hans"), "简体中文");
+        assert_eq!(facet_value_text("artist", "ja"), "ja");
     }
 }

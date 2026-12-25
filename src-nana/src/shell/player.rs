@@ -24,6 +24,8 @@ pub(crate) use clip::fulfill_loads;
 pub(crate) use clip::{LoadedItem, StillShow, decode_loaded, decode_media};
 mod stream;
 mod wav_player;
+#[cfg(test)]
+pub(crate) use stream::allow_ffmpeg_in_tests;
 pub(crate) use stream::{MediaSource, merge_peaks, open as open_stream, read_peaks};
 pub use stream::{StreamHandle, StreamParts};
 pub(crate) use support::format_time;

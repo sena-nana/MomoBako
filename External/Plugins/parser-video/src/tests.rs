@@ -149,7 +149,7 @@ fn reads_every_container_and_reports_broken_files() {
         json!({
             "container": "MP4", "durationMs": 90_500, "resolution": "1920x1080",
             "videoCodec": "H.265", "audioCodec": "AAC",
-            "audioLanguages": ["jpn", "eng"], "subtitleLanguages": ["zho"],
+            "audioLanguages": ["ja", "en"], "subtitleLanguages": ["zh"],
         })
     );
     assert_eq!(
@@ -157,7 +157,7 @@ fn reads_every_container_and_reports_broken_files() {
         json!({
             "container": "WebM", "durationMs": 12_345, "resolution": "1280x720",
             "videoCodec": "VP9", "audioCodec": "Opus",
-            "audioLanguages": ["jpn"], "subtitleLanguages": ["zh-Hans"],
+            "audioLanguages": ["ja"], "subtitleLanguages": ["zh-Hans"],
         })
     );
     assert_eq!(
@@ -169,7 +169,37 @@ fn reads_every_container_and_reports_broken_files() {
     );
     assert!(answer["errorsByPath"]["d.mp4"].is_string());
     assert!(answer["errorsByPath"]["e.mkv"].is_string());
+
+    // 同步时：没读过的照样填，有容器名的不再打开。
+    let entry = |name: &str, metadata| json!({ "path": name, "absolutePath": root.join(name), "extension": "mp4", "metadata": metadata });
+    let request = PluginCallEnvelope {
+        method: "metadata.defaults.batch".into(),
+        payload: json!({ "entries": [
+            entry("a.mp4", json!({ "title": "a.mp4" })),
+            entry("d.mp4", json!({ "container": "MP4" })),
+        ] }),
+        runtime: Default::default(),
+    };
+    let answer = handle_call(request).expect("defaults");
+    assert_eq!(
+        answer,
+        json!({ "defaultsByPath": { "a.mp4": fields("a.mp4") } })
+    );
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// 同一种语言只有一种写法；只写「中文」时从轨道名分简繁。
+#[test]
+fn languages_have_one_spelling() {
+    let read = |code, name| language(code, name);
+    let some = |code: &str| Some(code.to_string());
+    assert_eq!(read("und", "简体"), None);
+    assert_eq!(read(" jpn\0", ""), some("ja"));
+    assert_eq!(read("zh-CN", "繁體"), some("zh-Hans"));
+    assert_eq!(read("chi", "简体中文&日本語"), some("zh-Hans"));
+    assert_eq!(read("zho", "CHT"), some("zh-Hant"));
+    assert_eq!(read("chi", "简繁"), some("zh"));
+    assert_eq!(read("ita", ""), some("ita"));
 }
 
 /// 截断到任意长度、任意一个字节改成 0 或 255，都只会报错或少读字段，不会崩溃或卡住。

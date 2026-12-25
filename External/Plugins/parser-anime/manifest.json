@@ -1,0 +1,57 @@
+{
+  "pluginId": "momobako.parser.anime",
+  "name": "Anime Name Parser",
+  "version": "0.1.0",
+  "kind": "parser",
+  "category": "parser",
+  "description": "从番剧的文件名和文件夹名认出字幕组、标题、季、集数和字幕语言，放进来时填进空字段。",
+  "capabilities": [
+    "parser",
+    "anime",
+    "file-name",
+    "episode-number"
+  ],
+  "enabled": true,
+  "sdk": "backend",
+  "entry": {
+    "backend": {
+      "library": "momobako_parser_anime"
+    }
+  },
+  "source": "builtin",
+  "runtime": "native-dylib",
+  "permissions": [
+    "readRepository",
+    "readMetadata",
+    "writeCandidates"
+  ],
+  "requires": [],
+  "optional": [],
+  "contributes": {
+    "apiTests": [
+      {
+        "method": "metadata.defaults.batch",
+        "summary": "从番剧文件名生成元数据默认值。",
+        "payload": {
+          "entries": [
+            {
+              "path": "[晨光字幕组] 雾港列车 第二季 - 04 [1080p][简日双语].mkv",
+              "name": "[晨光字幕组] 雾港列车 第二季 - 04 [1080p][简日双语].mkv",
+              "extension": "mkv",
+              "kind": "file"
+            }
+          ]
+        }
+      }
+    ],
+    "metadataDefaults": {
+      "action": "metadata.defaults.batch",
+      "candidateOnly": false,
+      "preserveExisting": true
+    }
+  },
+  "compat": {
+    "sdkVersion": "1"
+  },
+  "status": "ready"
+}

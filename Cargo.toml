@@ -9,6 +9,7 @@ members = [
   "External/Plugins/office-convert",
   "External/Plugins/office-convert/helper",
   "External/Plugins/parser-archive",
+  "External/Plugins/parser-anime",
   "External/Plugins/parser-asmr-folder",
   "External/Plugins/parser-audio",
   "External/Plugins/parser-ebook",

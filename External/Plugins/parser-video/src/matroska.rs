@@ -15,6 +15,7 @@ const TRACKS: u32 = 0x1654_AE6B;
 const TRACK: u32 = 0xAE;
 const TRACK_TYPE: u32 = 0x83;
 const CODEC: u32 = 0x86;
+const NAME: u32 = 0x536E;
 const LANGUAGE: u32 = 0x22_B59C;
 const LANGUAGE_TAG: u32 = 0x22_B59D;
 const VIDEO: u32 = 0xE0;
@@ -170,13 +171,14 @@ fn duration_ms(body: &[u8]) -> u64 {
 /// 没写语言的按规范是英语，实际多半只是没填，当作不知道。
 fn add_track(track: &[u8], info: &mut VideoInfo) {
     let (mut kind, mut codec, mut size) = (0, String::new(), None);
-    let (mut old_language, mut new_language) = (None, None);
+    let (mut old_language, mut new_language, mut name) = (None, None, String::new());
     for (id, value) in elements(track) {
         match id {
             TRACK_TYPE => kind = unsigned(value),
             CODEC => codec = codec_name(&text(value)),
-            LANGUAGE => old_language = language(&text(value)),
-            LANGUAGE_TAG => new_language = language(&text(value)),
+            LANGUAGE => old_language = Some(text(value)),
+            LANGUAGE_TAG => new_language = Some(text(value)),
+            NAME => name = text(value),
             VIDEO => {
                 let side = |wanted| {
                     let mut found = elements(value).filter(|(id, _)| *id == wanted);
@@ -187,7 +189,8 @@ fn add_track(track: &[u8], info: &mut VideoInfo) {
             _ => {}
         }
     }
-    let language = new_language.or(old_language);
+    let read = |code: Option<String>| language(&code?, &name);
+    let language = read(new_language).or_else(|| read(old_language));
     match kind {
         1 if info.video_codec.is_none() => {
             info.video_codec = Some(codec);

@@ -1,7 +1,7 @@
 //! Thumbnail, preview token, hashing, and palette utilities.
 
 use super::*;
-use crate::services::{audio_tags, external_tools, image_codec, mutsuki_host};
+use crate::services::{audio_tags, external_tools, image_codec, media_probe, mutsuki_host};
 
 /// 解码插件解出的缩略图画面，或者解不开的原因；不归插件解的为空。
 ///
@@ -456,8 +456,16 @@ pub(super) fn generate_video_thumbnail(
 ) -> Result<(), String> {
     external_tools::ensure_ffmpeg_ready()?;
 
+    // 读不出时长的从开头附近取，ffmpeg 自己会说明打不开的原因。
+    let duration_us = media_probe::probe(source_path)
+        .ok()
+        .and_then(|probe| probe.duration_us);
     let status = child_process::command(external_tools::ffmpeg_path())
-        .args(video_thumbnail_ffmpeg_args(source_path, thumbnail_path))
+        .args(video_thumbnail_ffmpeg_args(
+            source_path,
+            thumbnail_path,
+            duration_us,
+        ))
         .status()
         .map_err(|error| format!("ffmpeg unavailable: {error}"))?;
 
@@ -479,9 +487,16 @@ pub(super) fn generate_audio_thumbnail(
     }
 }
 
+/// 从哪一秒取画面：全长的五分之一处。片头常是黑场、标志或同一段片头曲，每一集看上去都一样。
+fn thumbnail_second(duration_us: Option<u64>) -> f64 {
+    duration_us.map_or(1.0, |duration| duration as f64 / 5_000_000.0)
+}
+
+/// 取一帧画面的参数。在取的位置之后看 24 帧，`thumbnail` 滤镜从里面挑最有代表性的，避开转场的黑帧。
 pub(super) fn video_thumbnail_ffmpeg_args(
     source_path: &Path,
     thumbnail_path: &Path,
+    duration_us: Option<u64>,
 ) -> Vec<OsString> {
     vec![
         "-hide_banner".into(),
@@ -489,7 +504,7 @@ pub(super) fn video_thumbnail_ffmpeg_args(
         "error".into(),
         "-y".into(),
         "-ss".into(),
-        "00:00:01".into(),
+        format!("{:.3}", thumbnail_second(duration_us)).into(),
         "-i".into(),
         source_path.as_os_str().to_os_string(),
         "-frames:v".into(),
@@ -497,7 +512,7 @@ pub(super) fn video_thumbnail_ffmpeg_args(
         "-update".into(),
         "1".into(),
         "-vf".into(),
-        format!("scale='min({THUMBNAIL_SIZE},iw)':-1").into(),
+        format!("thumbnail=24,scale='min({THUMBNAIL_SIZE},iw)':-1").into(),
         thumbnail_path.as_os_str().to_os_string(),
     ]
 }
@@ -582,5 +597,8 @@ pub(super) fn rounded_channel_average(sum: u64, count: u64) -> u8 {
 }
 
 pub(super) fn is_video_extension(extension: &str) -> bool {
-    matches!(extension, "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v")
+    matches!(
+        extension,
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "wmv" | "flv" | "m2ts" | "mpg" | "mpeg"
+    )
 }

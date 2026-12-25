@@ -1,7 +1,7 @@
 //! 混放验收：图片、音频、视频和番剧放在同一个文件夹里，按 `docs/product.md` 的六条标准逐个类型走一遍。
-//! 图片在 `pictures.rs`，音频在 `audio.rs`。
+//! 图片在 `pictures.rs`，音频在 `audio.rs`，番剧在 `anime.rs`。
 //!
-//! 用真的插件包、插件宿主、同步、缩略图和预览解码，不用替身，所以要先打好插件包：
+//! 用真的插件包、插件宿主、同步、缩略图和预览解码，不用替身，所以要先打好插件包，本机还要有 ffmpeg：
 //!
 //! ```text
 //! yarn plugins:build:dev && yarn plugins:package
@@ -11,6 +11,7 @@
 //! 会改当前目录、装上进程里唯一的插件宿主，只能单独跑，平时跳过。`MOMOBAKO_SAMPLE_DIR` 可以另给一个样本文件夹，
 //! 里面的文件也放进去，并逐个打印结果。
 
+mod anime;
 mod audio;
 mod pictures;
 
@@ -90,7 +91,7 @@ fn names(list: &serde_json::Value) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "要先打好插件包，见文件注释"]
+#[ignore = "要先打好插件包、要有 ffmpeg，见文件注释"]
 fn mixed_kinds_meet_the_six_criteria() {
     let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../External/Plugins/.packages");
     let root = std::env::temp_dir().join(format!("momobako-mixed-{}", std::process::id()));
@@ -106,8 +107,8 @@ fn mixed_kinds_meet_the_six_criteria() {
     }
     pictures::write_samples(&folder);
     audio::write_samples(&folder);
+    anime::write_samples(&folder);
     fs::copy(format!("{FIXTURES}/clip.avi"), folder.join("clip.avi")).expect("放视频");
-    fs::write(folder.join("[组] 某番 - 01 [1080p].mkv"), b"episode").expect("放番剧");
     let extra = std::env::var_os("MOMOBAKO_SAMPLE_DIR");
     for sample in extra
         .iter()
@@ -137,13 +138,11 @@ fn mixed_kinds_meet_the_six_criteria() {
     };
 
     let listed = library.entries("");
-    let kind = |path: &str| listed[path].asset_kind.as_deref();
-    assert_eq!(kind("clip.avi"), Some("video"));
-    // 番剧要有 Bangumi 编号或字幕组才认得出，刚放进来时按视频算。
-    assert_eq!(kind("[组] 某番 - 01 [1080p].mkv"), Some("video"));
+    assert_eq!(listed["clip.avi"].asset_kind.as_deref(), Some("video"));
 
     pictures::check(&library);
     audio::check(&library);
+    anime::check(&library);
 
     drop(library);
     let _ = fs::remove_dir_all(root);

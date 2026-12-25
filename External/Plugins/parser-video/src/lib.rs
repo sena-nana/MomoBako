@@ -7,7 +7,7 @@ use std::io::{BufReader, Read};
 use std::path::Path;
 
 use momobako_mutsuki_plugin_sdk::{
-    candidates::{candidates_batch, put_list, put_number, put_text},
+    candidates::{candidates_batch, defaults_batch, put_list, put_number, put_text},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
 };
 use serde_json::{Map, Value};
@@ -18,6 +18,8 @@ mod mp4;
 
 /// 候选的来源名。同一来源再读一次会换掉上一次的候选。
 const SOURCE: &str = "视频信息";
+/// 同步时读的扩展名，和清单里 `parser.extensions` 一致。
+const EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "mkv", "webm", "avi"];
 /// 一次最多读进内存的描述信息。几小时的影片也只有几 MB，再大多半是坏文件。
 const MAX_HEADER_BYTES: u64 = 64 * 1024 * 1024;
 /// 最外层最多看这么多块。正常文件的描述信息排在最前或最后，块数远到不了；防的是塞满空块的文件。
@@ -26,7 +28,7 @@ const MAX_TOP_LEVEL: usize = 200_000;
 export_mutsuki_momobako_plugin!(
     "momobako.parser.video",
     "0.1.0",
-    protocols = ["metadata.candidates.batch"],
+    protocols = ["metadata.candidates.batch", "metadata.defaults.batch"],
     requires = [],
     permissions = ["readRepository", "readMetadata", "writeCandidates"],
     handle_call
@@ -45,7 +47,18 @@ struct VideoInfo {
 }
 
 fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
-    candidates_batch(request, SOURCE, read_fields)
+    match request.method.as_str() {
+        // 有容器名就是读过了：每次同步都会把全部文件再交来一遍。
+        "metadata.defaults.batch" => defaults_batch(
+            request,
+            |entry| {
+                EXTENSIONS.contains(&entry.extension.to_lowercase().as_str())
+                    && !entry.metadata.contains_key("container")
+            },
+            read_fields,
+        ),
+        _ => candidates_batch(request, SOURCE, read_fields),
+    }
 }
 
 /// 按文件头认容器，扩展名写错也读得出。
@@ -97,10 +110,37 @@ fn read_fields(path: &Path) -> Result<Map<String, Value>, String> {
     Ok(fields)
 }
 
-/// 语言代码。`und` 是没写语言。
-fn language(code: &str) -> Option<String> {
+/// 语言代码，换成同一种写法，筛选时才不会把一种语言分成几个。`und` 是没写语言。
+///
+/// 容器里有三字母的旧代码（中文还有 `chi`、`zho` 两种），也有 `zh-CN` 这样带地区的。中文按简繁写，
+/// 只写了「中文」的从轨道名 `name` 里找简繁。认不出的照原样。
+fn language(code: &str, name: &str) -> Option<String> {
     let code = code.trim_matches(|c: char| c == '\0' || c.is_whitespace());
-    (!code.is_empty() && code != "und").then(|| code.to_string())
+    if code.is_empty() || code.eq_ignore_ascii_case("und") {
+        return None;
+    }
+    let known = match code.to_ascii_lowercase().as_str() {
+        "zh-hans" | "zh-cn" | "zh-sg" | "chs" => "zh-Hans",
+        "zh-hant" | "zh-tw" | "zh-hk" | "cht" => "zh-Hant",
+        "zh" | "chi" | "zho" | "cmn" => {
+            let name = name.to_lowercase();
+            let says = |words: [&str; 3]| words.iter().any(|word| name.contains(word));
+            match (says(["简", "簡", "chs"]), says(["繁", "cht", "正體"])) {
+                (true, false) => "zh-Hans",
+                (false, true) => "zh-Hant",
+                _ => "zh",
+            }
+        }
+        "ja" | "jpn" => "ja",
+        "en" | "eng" => "en",
+        "ko" | "kor" => "ko",
+        "fr" | "fre" | "fra" => "fr",
+        "de" | "ger" | "deu" => "de",
+        "es" | "spa" => "es",
+        "ru" | "rus" => "ru",
+        _ => code,
+    };
+    Some(known.to_string())
 }
 
 /// 从 `bytes` 的 `at` 处读 `N` 个字节，越界是 `None`。

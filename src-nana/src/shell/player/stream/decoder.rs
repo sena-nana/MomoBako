@@ -97,14 +97,14 @@ pub(super) struct FrameWanted {
     pub fit: (u32, u32),
 }
 
-/// 读一次画面的结果。有画面的解码器目前只有媒体基础。
+/// 读一次画面的结果。
 #[derive(Debug)]
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) enum VideoRead {
     Frame(StreamFrame),
     /// 读到的一帧太早，没有要它。
     Skipped,
     /// 这一次没有画面，但还没到结尾。
+    #[cfg_attr(not(windows), allow(dead_code))]
     Nothing,
     End,
 }
@@ -129,24 +129,20 @@ type Opener = fn(&Path) -> Result<Box<dyn StreamDecoder>, String>;
 
 /// 按文件选解码器。
 ///
-/// 开头是 RIFF/WAVE 的用自有解析；视频和 WMA 只交给媒体基础（只有 Windows 有），symphonia 解不了画面，先探测只会白扫
-/// 一遍；其余音频由 symphonia 解，其中 [`media_formats::SYSTEM_FIRST`] 里的先试媒体基础。
+/// 开头是 RIFF/WAVE 的用自有解析；视频见 [`open_video`]；WMA 只交给媒体基础（只有 Windows 有），symphonia 先探测只会
+/// 白扫一遍；其余音频由 symphonia 解，其中 [`media_formats::SYSTEM_FIRST`] 里的先试媒体基础。
 /// 前一个打不开时换下一个。都打不开时返回第一个的原因，它最贴近这个扩展名。
 pub(super) fn open_decoder(source: &MediaSource) -> Result<Box<dyn StreamDecoder>, String> {
     let extension = source.extension.as_str();
     let compressed: (&str, Opener) = ("symphonia", super::compressed::open);
-    #[cfg(windows)]
-    let system: Option<(&str, Opener)> = Some(("媒体基础", super::media_foundation::open));
-    #[cfg(not(windows))]
-    let system: Option<(&str, Opener)> = None;
-
+    let system = system();
     let mut openers = Vec::new();
     if super::wav::is_wave(&source.path)? {
         openers.push(("WAV", super::wav::open as Opener));
         openers.extend(system);
-    } else if media_formats::is_video(extension)
-        || media_formats::listed(media_formats::SYSTEM_AUDIO, extension)
-    {
+    } else if media_formats::is_video(extension) {
+        return open_video(&source.path);
+    } else if media_formats::listed(media_formats::SYSTEM_AUDIO, extension) {
         openers.extend(system);
     } else if media_formats::listed(media_formats::SYSTEM_FIRST, extension) {
         openers.extend(system);
@@ -155,18 +151,80 @@ pub(super) fn open_decoder(source: &MediaSource) -> Result<Box<dyn StreamDecoder
         openers.push(compressed);
         openers.extend(system);
     }
-    let mut first_error = None;
-    for (name, open) in openers {
-        match open(&source.path) {
-            Ok(decoder) => return Ok(decoder),
-            Err(error) => {
-                eprintln!(
-                    "Nana 流式解码器 {name} 打不开 {}：{error}",
-                    source.path.display()
-                );
-                first_error.get_or_insert(error);
-            }
+    let mut tries = Tries::new(&source.path);
+    for opener in openers {
+        if let Some(decoder) = tries.open(opener) {
+            return Ok(decoder);
         }
     }
-    Err(first_error.unwrap_or_else(|| "当前构建没有能边读边解这种文件的解码器".into()))
+    Err(tries.reason())
+}
+
+/// 系统自带的解码器，只有 Windows 有。
+fn system() -> Option<(&'static str, Opener)> {
+    #[cfg(windows)]
+    return Some(("媒体基础", super::media_foundation::open));
+    #[cfg(not(windows))]
+    None
+}
+
+/// 视频由媒体基础还是 ffmpeg 解。
+///
+/// 媒体基础能用显卡，也不用等下载，能放的先给它；它不画字幕，也解不了 10 位 H.264 这类，这些给 ffmpeg。
+/// ffmpeg 还没下载时先用媒体基础放着，在后台下载，下次打开就有字幕；媒体基础放不了的才等下载。
+/// 媒体基础只解得出声音时也换 ffmpeg，它也不行再退回只放声音。
+fn open_video(path: &Path) -> Result<Box<dyn StreamDecoder>, String> {
+    let ffmpeg: (&str, Opener) = ("ffmpeg", super::ffmpeg::open);
+    let mut tries = Tries::new(path);
+    let Some(system) = system() else {
+        return tries.open(ffmpeg).ok_or_else(|| tries.reason());
+    };
+    let at_hand = super::ffmpeg::at_hand();
+    let better = at_hand && super::ffmpeg::better_than_system(path);
+    if better && let Some(decoder) = tries.open(ffmpeg) {
+        return Ok(decoder);
+    }
+    let played = tries.open(system);
+    if played.as_ref().is_some_and(|decoder| decoder.info().video) {
+        if !at_hand {
+            super::ffmpeg::fetch_for_next_time();
+        }
+        return played.ok_or_else(|| tries.reason());
+    }
+    if !better && let Some(decoder) = tries.open(ffmpeg) {
+        return Ok(decoder);
+    }
+    played.ok_or_else(|| tries.reason())
+}
+
+/// 挨个试解码器，记下第一个打不开的原因。
+struct Tries<'a> {
+    path: &'a Path,
+    first_error: Option<String>,
+}
+
+impl<'a> Tries<'a> {
+    fn new(path: &'a Path) -> Self {
+        Self {
+            path,
+            first_error: None,
+        }
+    }
+
+    fn open(&mut self, (name, open): (&str, Opener)) -> Option<Box<dyn StreamDecoder>> {
+        open(self.path)
+            .inspect_err(|error| {
+                eprintln!(
+                    "Nana 流式解码器 {name} 打不开 {}：{error}",
+                    self.path.display()
+                );
+                self.first_error.get_or_insert_with(|| error.clone());
+            })
+            .ok()
+    }
+
+    fn reason(self) -> String {
+        self.first_error
+            .unwrap_or_else(|| "当前构建没有能边读边解这种文件的解码器".into())
+    }
 }
