@@ -30,6 +30,10 @@ The bundled `momobako.decoder.image` plugin uses `heic-decoder` (MIT or Apache-2
 
 The bundled `momobako.parser.ebook` plugin renders PDF with `hayro` (MIT or Apache-2.0) and DJVU with `djvu-rs` (MIT), reads XHTML with `html5ever` (MIT or Apache-2.0) and XML with `roxmltree` (MIT or Apache-2.0). DRM-protected books are not decrypted.
 
+## Font plugin
+
+The bundled `momobako.parser.font` plugin reads fonts with `ttf-parser` (MIT or Apache-2.0), unpacks WOFF and WOFF2 with `wuff` (MIT) and `brotli-decompressor` (BSD-3-Clause and MIT), draws thumbnails with `tiny-skia` (BSD-3-Clause), decodes old Mac names with `encoding_rs` (Apache-2.0 or MIT, and BSD-3-Clause) and maps files with `memmap2` (MIT or Apache-2.0). Its tests use a small subset of Noto Sans SC under the SIL Open Font License 1.1, kept beside the subset in `External/Plugins/parser-font/src/samples`; it is not part of the shipped plugin.
+
 ## Audio decoding
 
 Audio is decoded with `symphonia` and `symphonia-opus` (both MPL-2.0); tags, covers and lyrics are read with `lofty` (MIT or Apache-2.0). The desktop now contains its own AAC decoder. Some AAC profiles are covered by patents in some countries, and the source license of the decoder grants no license to them; a distributor should check this before shipping.
