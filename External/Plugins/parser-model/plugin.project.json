@@ -1,0 +1,11 @@
+{
+  "pluginId": "momobako.parser.model",
+  "build": {
+    "type": "cargo-process",
+    "sourceDir": "src",
+    "manifestPath": "Cargo.toml",
+    "outputDir": ".dist/parser-model",
+    "binaryName": "momobako_parser_model_runner",
+    "artifactPath": "momobako_parser_model_runner.exe"
+  }
+}
