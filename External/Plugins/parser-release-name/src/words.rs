@@ -190,6 +190,53 @@ fn range(text: &str) -> bool {
         .is_some_and(|(from, to)| digits(from) && digits(to))
 }
 
+/// 归类用的文件夹，名字不会是片名。
+pub fn is_shelf(folder: &str) -> bool {
+    const SHELVES: &[&str] = &[
+        "下载",
+        "downloads",
+        "download",
+        "番剧",
+        "动画",
+        "anime",
+        "视频",
+        "video",
+        "videos",
+        "影片",
+        "新建文件夹",
+        "未分类",
+        "temp",
+        "电影",
+        "movie",
+        "movies",
+        "film",
+        "films",
+        "影视",
+        "剧集",
+        "电视剧",
+        "连续剧",
+        "tv",
+        "tv shows",
+        "tvshows",
+        "tv series",
+        "series",
+        "shows",
+        "美剧",
+        "英剧",
+        "日剧",
+        "韩剧",
+        "国产剧",
+        "港剧",
+        "台剧",
+        "纪录片",
+        "综艺",
+        "documentary",
+        "documentaries",
+        "课程",
+    ];
+    SHELVES.contains(&folder.trim().to_lowercase().as_str())
+}
+
 /// 四位年份。
 pub fn year(text: &str) -> Option<u32> {
     let text = text.trim();
@@ -400,7 +447,7 @@ pub fn split_season(title: &str) -> (&str, Option<u32>) {
 }
 
 /// 一到三十的季号，阿拉伯数字或中文数字。
-fn season_number(text: &str) -> Option<u32> {
+pub fn season_number(text: &str) -> Option<u32> {
     let one = |c: char| "一二三四五六七八九".chars().position(|digit| digit == c);
     let mut letters = text.chars();
     let number = match (letters.next(), letters.next(), letters.next()) {

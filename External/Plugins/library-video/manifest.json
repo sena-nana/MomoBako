@@ -32,16 +32,23 @@
   "requires": [],
   "optional": [
     "momobako.parser.video",
+    "momobako.parser.release-name",
     "momobako.service.provider.tmdb"
   ],
   "contributes": {
+    "ui": {
+      "version": 1,
+      "items": [
+        { "id": "video-inspector", "slot": "inspector", "kinds": ["video"], "entry": "ui/inspector.vue", "label": "影视信息" }
+      ]
+    },
     "libraryKind": {
       "id": "video",
       "label": "视频",
       "match": [
         { "extensions": ["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "m2ts", "mpg", "mpeg"] }
       ],
-      "group": { "label": "系列", "by": ["title", "seasonNumber"], "title": "title", "subtitle": "seasonTitle", "memberTitle": "episodeTitle", "order": ["episodeNumber"], "unit": "集" },
+      "group": { "label": "系列", "by": ["seasonNumber", "title"], "title": "title", "subtitle": "seasonTitle", "memberTitle": "episodeTitle", "order": ["episodeNumber"], "unit": "集" },
       "fields": [
         "title",
         "originalTitle",
@@ -78,11 +85,14 @@
       "views": [
         {
           "id": "seasons",
-          "label": "剧集",
+          "label": "作品",
           "groupBy": [
-            "seasonTitle"
+            "title",
+            "seasonNumber",
+            "year"
           ],
           "subtitle": [
+            "seasonTitle",
             "year"
           ],
           "itemSort": [

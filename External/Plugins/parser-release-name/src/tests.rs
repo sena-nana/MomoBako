@@ -3,7 +3,7 @@
 use momobako_mutsuki_plugin_sdk::PluginCallEnvelope;
 use serde_json::{json, Value};
 
-use crate::{handle_call, path::defaults};
+use crate::{anime::defaults, handle_call};
 
 fn read(path: &str) -> Value {
     defaults(path).map_or(Value::Null, Value::Object)

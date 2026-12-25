@@ -1,13 +1,14 @@
 {
-  "pluginId": "momobako.parser.anime",
-  "name": "Anime Name Parser",
+  "pluginId": "momobako.parser.release-name",
+  "name": "Release Name Parser",
   "version": "0.1.0",
   "kind": "parser",
   "category": "parser",
-  "description": "从番剧的文件名和文件夹名认出字幕组、标题、季、集数和字幕语言，放进来时填进空字段。",
+  "description": "从番剧和影视的文件名、文件夹名认出标题、年份、季、集数、字幕组和字幕语言，放进来时填进空字段。",
   "capabilities": [
     "parser",
     "anime",
+    "video",
     "file-name",
     "episode-number"
   ],
@@ -15,7 +16,7 @@
   "sdk": "backend",
   "entry": {
     "backend": {
-      "library": "momobako_parser_anime"
+      "library": "momobako_parser_release_name"
     }
   },
   "source": "builtin",
@@ -31,12 +32,18 @@
     "apiTests": [
       {
         "method": "metadata.defaults.batch",
-        "summary": "从番剧文件名生成元数据默认值。",
+        "summary": "从番剧和影视的文件名生成元数据默认值。",
         "payload": {
           "entries": [
             {
               "path": "[晨光字幕组] 雾港列车 第二季 - 04 [1080p][简日双语].mkv",
               "name": "[晨光字幕组] 雾港列车 第二季 - 04 [1080p][简日双语].mkv",
+              "extension": "mkv",
+              "kind": "file"
+            },
+            {
+              "path": "静港.The.Quiet.Harbor.2019.1080p.BluRay.x264.mkv",
+              "name": "静港.The.Quiet.Harbor.2019.1080p.BluRay.x264.mkv",
               "extension": "mkv",
               "kind": "file"
             }

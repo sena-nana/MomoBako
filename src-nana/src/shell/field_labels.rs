@@ -68,6 +68,7 @@ pub(super) fn language_name(code: &str) -> Option<&'static str> {
         "zh-hans" | "zh-cn" => "简体中文",
         "zh-hant" | "zh-tw" | "zh-hk" => "繁体中文",
         "zh" | "chi" | "zho" => "中文",
+        "yue" => "粤语",
         "ja" | "jpn" => "日语",
         "en" | "eng" => "英语",
         "ko" | "kor" => "韩语",

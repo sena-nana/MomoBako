@@ -393,7 +393,7 @@ impl AssetKinds {
 
     /// 给目录的一页条目写上所属的组，总数和次序按整个目录算。
     ///
-    /// 算法：只取这一页出现过的组。先按各类型的首个分组字段在库里挑出目录直属文件的候选，
+    /// 算法：只取这一页出现过的组。先按各类型的查找字段在库里挑出目录直属文件的候选，
     /// 再读候选的全部元数据判定类型和组，避免每翻一页都把整个目录的元数据读一遍。
     pub(super) fn attach_directory_groups(
         &self,
@@ -463,7 +463,7 @@ impl AssetKinds {
             return Ok(None);
         };
         let wanted = self
-            .first_value(kind.as_deref(), &metadata)
+            .lookup_value(kind.as_deref(), &metadata)
             .map(|(field, value)| (field, HashSet::from([value])))
             .into_iter()
             .collect::<BTreeMap<_, _>>();
@@ -521,8 +521,11 @@ impl AssetKinds {
             .as_ref()
     }
 
-    /// 决定这个素材在哪一组的首个字段和它小写的值；手动合成的组看 `manualGroup`。
-    fn first_value(
+    /// 在库里找同组素材用的字段和它小写的值；手动合成的组看 `manualGroup`。
+    ///
+    /// 用分组字段里当标题的那个，它最能分开：影视先看季，按「第 1 季」找会把所有剧的第一季都读出来。
+    /// 它没有值时退回首个分组字段。同组的素材这些字段都相等，所以各自选出来的是同一个。
+    fn lookup_value(
         &self,
         kind: Option<&str>,
         metadata: &BTreeMap<String, serde_json::Value>,
@@ -534,18 +537,23 @@ impl AssetKinds {
         if let Some(id) = value(MANUAL_GROUP_KEY) {
             return Some((MANUAL_GROUP_KEY, id));
         }
-        let field = self.rule(kind)?.by[0].as_str();
-        value(field).map(|value| (field, value))
+        let rule = self.rule(kind)?;
+        let first = value(&rule.by[0])?;
+        let titled = rule.by.contains(&rule.title).then_some(&rule.title);
+        titled
+            .and_then(|field| Some((field.as_str(), value(field)?)))
+            .or(Some((rule.by[0].as_str(), first)))
     }
 
-    /// 这些条目的首个分组字段出现过哪些值，按字段名收集。
+    /// 这些条目的查找字段出现过哪些值，按字段名收集。
     fn group_values<'a, T: Groupable + 'a>(
         &self,
         items: impl Iterator<Item = &'a T>,
     ) -> BTreeMap<&str, HashSet<String>> {
         let mut wanted: BTreeMap<&str, HashSet<String>> = BTreeMap::new();
         for item in items {
-            if let Some((field, value)) = self.first_value(item.group_kind(), item.group_metadata())
+            if let Some((field, value)) =
+                self.lookup_value(item.group_kind(), item.group_metadata())
             {
                 wanted.entry(field).or_default().insert(value);
             }
@@ -553,7 +561,7 @@ impl AssetKinds {
         wanted
     }
 
-    /// 从库里读出首个分组字段是这些值的组员。`directory` 为空时找整个资源库。
+    /// 从库里读出查找字段是这些值的组员。`directory` 为空时找整个资源库。
     fn load_members(
         &self,
         connection: &Connection,
@@ -571,7 +579,7 @@ impl AssetKinds {
             .collect())
     }
 
-    /// 首个分组字段是这些值的素材，带判定好的类型和全部元数据。
+    /// 查找字段是这些值的素材，带判定好的类型和全部元数据。
     fn load_group_assets(
         &self,
         connection: &Connection,
@@ -867,6 +875,30 @@ mod tests {
             Vec::<i64>::new()
         );
         assert_eq!(missing(Some("集"), &[json!(0), json!(9_000)]).len(), 100);
+    }
+
+    #[test]
+    fn members_are_looked_up_by_the_title() {
+        let video = json!({ "id": "video", "group": {
+            "label": "系列", "by": ["seasonNumber", "title"], "title": "title",
+        } });
+        let kinds = AssetKinds::declared_by([("video", &video)].into_iter());
+        let lookup = |metadata: serde_json::Value| {
+            let metadata = serde_json::from_value(metadata).expect("元数据");
+            kinds
+                .lookup_value(Some("video"), &metadata)
+                .map(|(field, value)| (field.to_string(), value))
+        };
+        let of = |field: &str, value: &str| Some((field.to_string(), value.to_string()));
+        assert_eq!(
+            lookup(json!({ "seasonNumber": 1, "title": "Harbor" })),
+            of("title", "harbor")
+        );
+        assert_eq!(
+            lookup(json!({ "seasonNumber": 1 })),
+            of("seasonNumber", "1")
+        );
+        assert_eq!(lookup(json!({ "title": "Harbor" })), None, "电影不成组");
     }
 
     #[test]

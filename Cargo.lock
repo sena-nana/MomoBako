@@ -3432,15 +3432,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "momobako_parser_anime"
-version = "0.1.0"
-dependencies = [
- "momobako_mutsuki_plugin_sdk",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "momobako_parser_archive"
 version = "0.1.0"
 dependencies = [
@@ -3498,6 +3489,15 @@ dependencies = [
  "imagesize",
  "kamadak-exif",
  "momobako_mutsuki_plugin_sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "momobako_parser_release_name"
+version = "0.1.0"
+dependencies = [
+ "momobako_mutsuki_plugin_sdk",
+ "serde",
  "serde_json",
 ]
 

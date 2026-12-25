@@ -1,26 +1,9 @@
-//! 把文件名和上层文件夹合起来，判断是不是番剧，写出要填的字段。
+//! 番剧：把文件名和上层文件夹合起来，判断是不是番剧，写出要填的字段。
 
 use serde_json::{json, Map, Value};
 
 use crate::release::{read, Release};
 use crate::words::{self, BONUS_SEASON};
-
-/// 归类用的文件夹，名字不会是片名。
-const SHELVES: &[&str] = &[
-    "下载",
-    "downloads",
-    "download",
-    "番剧",
-    "动画",
-    "anime",
-    "视频",
-    "video",
-    "videos",
-    "影片",
-    "新建文件夹",
-    "未分类",
-    "temp",
-];
 
 /// 一个文件要填的字段。不像番剧时为空，什么都不填。
 ///
@@ -53,7 +36,7 @@ pub fn defaults(path: &str) -> Option<Map<String, Value>> {
             release.season = release.season.or(above.season);
             continue;
         }
-        if SHELVES.contains(&folder.to_lowercase().as_str()) {
+        if words::is_shelf(folder) {
             break;
         }
         if above.title == release.title {
