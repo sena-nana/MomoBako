@@ -184,6 +184,8 @@ fn tracks_are_named_by_language() {
         track(4, "", ""),
         track(5, "jpn", "5.1ch"),
         track(6, "jpn", ""),
+        track(7, "spa", "Audio en Español"),
+        track(8, "eng", "Japanese"),
     ];
     assert_eq!(
         words(names::sounds(&sounds)),
@@ -195,6 +197,8 @@ fn tracks_are_named_by_language() {
             "音轨 5",
             "日语 5.1ch",
             "日语 第 7 条",
+            "西班牙语",
+            "日语 Japanese",
         ]
     );
 }

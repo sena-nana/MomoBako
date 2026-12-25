@@ -92,9 +92,14 @@ fn sound_language(language: &str, words: &str) -> Option<String> {
     spoken(language, words).map(str::to_string)
 }
 
-/// 名字里写的语言比代码可信：MKV 没写语言时会报成英语。
+/// 代码写明了就用代码：`en`、`de` 在别的语言的轨道名里是常用词。没写或写着英语时先看名字，
+/// MKV 没写语言会报成英语。
 fn spoken(language: &str, words: &str) -> Option<&'static str> {
-    named(words).or_else(|| language_name(language))
+    let stated = language_name(language);
+    if stated.is_some_and(|name| name != "英语") {
+        return stated;
+    }
+    named(words).or(stated)
 }
 
 /// 名字里写了哪种语言，中文不算（见 [`chinese`]）。

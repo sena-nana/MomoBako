@@ -427,6 +427,7 @@ impl StreamDecoder for FfmpegStream {
             return Ok(VideoRead::Skipped);
         }
         Ok(VideoRead::Frame(StreamFrame {
+            edition: 0,
             start_us,
             end_us,
             width,

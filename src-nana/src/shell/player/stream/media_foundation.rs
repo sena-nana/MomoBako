@@ -469,6 +469,7 @@ impl StreamDecoder for SystemStream {
             })
         }?;
         Ok(VideoRead::Frame(StreamFrame {
+            edition: 0,
             start_us,
             end_us,
             width,

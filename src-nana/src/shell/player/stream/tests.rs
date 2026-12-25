@@ -142,7 +142,10 @@ impl StreamDecoder for FakeDecoder {
         if end_us <= wanted.from_us {
             return Ok(VideoRead::Skipped);
         }
-        Ok(VideoRead::Frame(frame(start_us, 8)))
+        let mut frame = frame(start_us, 8);
+        // 第二个字节是选过几次，认得出画面换没换。
+        frame.rgba[1] = self.script.selected.lock().expect("记录").len() as u8;
+        Ok(VideoRead::Frame(frame))
     }
 
     fn seek(&mut self, position_us: u64) -> Result<(), String> {
@@ -184,6 +187,7 @@ fn frame(start_us: u64, bytes: usize) -> StreamFrame {
         *first = (start_us / FRAME_US % 256) as u8;
     }
     StreamFrame {
+        edition: 0,
         start_us,
         end_us: start_us + FRAME_US,
         width: 2,

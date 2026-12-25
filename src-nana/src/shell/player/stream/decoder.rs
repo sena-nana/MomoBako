@@ -61,6 +61,8 @@ pub(super) struct AudioChunk {
 /// 一帧画面，像素是 RGBA。
 #[derive(Clone, PartialEq)]
 pub(crate) struct StreamFrame {
+    /// 换过几次字幕以后的画面，由解码线程填。停着换字幕时时刻没变，界面靠它认出是新画面。
+    pub edition: u32,
     pub start_us: u64,
     pub end_us: u64,
     pub width: u32,

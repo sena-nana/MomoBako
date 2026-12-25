@@ -562,7 +562,7 @@ fn show_stream_frame(model: &mut ShellViewModel, stream: &StreamHandle) {
     if let Some(frame) = next {
         put_frame(
             model,
-            frame.start_us / 1_000,
+            (frame.start_us / 1_000, frame.edition),
             (frame.width, frame.height),
             &frame.rgba,
         );
@@ -601,13 +601,21 @@ pub(super) fn show_video_frame(model: &mut ShellViewModel) {
         (frame.width, frame.height),
         frame.rgba.clone(),
     );
-    put_frame(model, time_ms, size, &rgba);
+    put_frame(model, (time_ms, 0), size, &rgba);
 }
 
-/// 把一帧画面放上预览。记号没变就是同一帧，不动。
-fn put_frame(model: &mut ShellViewModel, time_ms: u64, size: (u32, u32), rgba: &[u8]) {
+/// 把一帧画面放上预览。记号没变就是同一帧，不动。同一时刻换过字幕的画面用 `edition` 分开。
+fn put_frame(
+    model: &mut ShellViewModel,
+    (time_ms, edition): (u64, u32),
+    size: (u32, u32),
+    rgba: &[u8],
+) {
     let path = model.inspect.target_path.clone().unwrap_or_default();
-    let token = format!("video:{path}:{time_ms}:{}", size.0);
+    let mut token = format!("video:{path}:{time_ms}:{}", size.0);
+    if edition > 0 {
+        token.push_str(&format!(":{edition}"));
+    }
     if model.inspect.preview_token.as_deref() == Some(token.as_str()) {
         return;
     }

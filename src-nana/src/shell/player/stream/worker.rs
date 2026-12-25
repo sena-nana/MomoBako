@@ -123,6 +123,8 @@ struct Reader<'a> {
     sound: usize,
     /// 选中的字幕还在准备。
     preparing: bool,
+    /// 换字幕重来过几次画面。
+    edition: u32,
 }
 
 impl<'a> Reader<'a> {
@@ -143,6 +145,7 @@ impl<'a> Reader<'a> {
             choice: state.choice,
             sound: state.info.tracks.sound,
             preparing: false,
+            edition: 0,
         }
     }
 
@@ -305,6 +308,7 @@ impl<'a> Reader<'a> {
             (state.info.video && state.generation == self.generation)
                 .then(|| state.repaint(Instant::now()))
         });
+        self.edition = self.edition.wrapping_add(1);
         let Some(from) = from else {
             return;
         };
@@ -358,7 +362,8 @@ impl<'a> Reader<'a> {
 
     fn read_video(&mut self, decoder: &mut dyn StreamDecoder, wanted: FrameWanted) {
         match decoder.read_video(wanted) {
-            Ok(VideoRead::Frame(frame)) => {
+            Ok(VideoRead::Frame(mut frame)) => {
+                frame.edition = self.edition;
                 self.empty = 0;
                 self.late = 0;
                 self.any_video = true;

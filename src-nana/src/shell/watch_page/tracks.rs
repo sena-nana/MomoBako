@@ -297,7 +297,9 @@ fn entry(view: Computed<TracksView>, track: &TrackName, pick: TrackPick) -> AnyV
     let look = move || name_style(picked());
     let mut name = Text::new(track.name.clone());
     name.style = untrack(look);
-    let note = style::text(
+    // 整行已经有读屏名。
+    name.decorative = true;
+    let mut note = style::text(
         track.note.clone(),
         12.0,
         TextWeight::Regular,
@@ -307,6 +309,7 @@ fn entry(view: Computed<TracksView>, track: &TrackName, pick: TrackPick) -> AnyV
     .nowrap(true)
     .ellipsis(true)
     .max_width(LengthSpec::Px(NOTE));
+    note.decorative = true;
     let content = widget(
         row(SpacingStep::Md)
             .align(AlignSpec::Center)
