@@ -5,8 +5,11 @@
 use serde_json::json;
 
 use super::super::image_view::{ImageViewMessage, image_message};
-use super::super::read_page::{Layout, PageFrame, Pick, ReadEffect, ReadMessage, read_message};
+use super::super::read_page::{
+    Layout, Listing, PageFrame, Pick, ReadEffect, ReadMessage, read_message,
+};
 use super::super::{ShellMessage, ShellViewModel};
+use super::ebook_scenes;
 use super::group_scenes::show_group;
 use super::player_scenes::preview_scene_with;
 
@@ -74,7 +77,7 @@ fn book(messages: Vec<ShellMessage>) -> ShellViewModel {
     model
 }
 
-/// 答复取页插件的请求，直到没有新的。
+/// 答复取页和文字书插件的请求，直到没有新的。
 pub(crate) fn answer_pages(model: &mut ShellViewModel) {
     for _ in 0..40 {
         let effects = model.read.take_effects();
@@ -83,10 +86,29 @@ pub(crate) fn answer_pages(model: &mut ShellViewModel) {
         }
         for effect in effects {
             let message = match effect {
-                ReadEffect::List { book, .. } => ReadMessage::Listed {
+                ReadEffect::List {
+                    book, path, text, ..
+                } => ebook_scenes::opened(book, &path, text).unwrap_or(ReadMessage::Listed {
                     book,
-                    result: Ok(vec![Some((836, 1183)); PAGES]),
-                },
+                    result: Ok(Listing {
+                        pages: vec![Some((836, 1183)); PAGES],
+                        ..Listing::default()
+                    }),
+                }),
+                ReadEffect::Set {
+                    book,
+                    contents,
+                    setting,
+                } => ebook_scenes::set(book, contents, setting),
+                ReadEffect::Take {
+                    ask,
+                    path,
+                    sheet: Some(sheet),
+                    ..
+                } => ebook_scenes::taken(&ask, &path, Some(&sheet)),
+                ReadEffect::Take { ask, path, .. } if path.ends_with(".pdf") => {
+                    ebook_scenes::taken(&ask, &path, None)
+                }
                 ReadEffect::Take { ask, .. } => ReadMessage::Taken {
                     ask: ask.id,
                     pages: ask

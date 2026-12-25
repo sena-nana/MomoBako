@@ -1,7 +1,7 @@
 //! 怎么翻页：双页、单页还是连着往下读，从哪边往哪边，第一页要不要单独放。
 //!
 //! 翻页方式对所有书都算，记在 `reader.json` 里；方向一套书记一份，没有选过时照文件上写的，文件上也没写时
-//! 从右往左。
+//! 从右往左。文字书另记一份：字体、字号（页面上和全屏各一个）、行距、纸色和翻法。
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::book_text::{Leading, Typeface};
 use crate::settings;
 use crate::shell::media_page::menu::{Choice, Section};
 
@@ -56,9 +57,25 @@ impl Direction {
     }
 }
 
-/// 单子里选了哪一行。
+/// 文字书的纸。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaperPick {
+    /// 跟主题。
+    #[default]
+    Theme,
+    Cream,
+    Gray,
+    Dark,
+}
+
+/// 单子里选了哪一项。文字书的翻法和别的书分开记，归约时按正在看的是哪种书分。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
+    Face(Typeface),
+    /// 字号，页面上和全屏各记各的。
+    Size(u8),
+    Leading(Leading),
+    Paper(PaperPick),
     Layout(Layout),
     Direction(Direction),
     /// 「第一页单独放」开或关。
@@ -82,9 +99,113 @@ pub(super) fn pick_of(key: &str) -> Option<Pick> {
         .map(|(_, pick)| *pick)
 }
 
+/// 文字书的字号能选多小、多大。
+pub(super) const SIZES: (u8, u8) = (12, 30);
+
+/// 文字书怎么排。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TextWays {
+    pub face: Typeface,
+    /// 页面上和全屏的字号。
+    sizes: [u8; 2],
+    pub leading: Leading,
+    pub paper: PaperPick,
+    pub layout: Layout,
+}
+
+impl Default for TextWays {
+    fn default() -> Self {
+        Self {
+            face: Typeface::default(),
+            sizes: [16, 20],
+            leading: Leading::default(),
+            paper: PaperPick::default(),
+            layout: Layout::Double,
+        }
+    }
+}
+
+const FACES: [(&str, Typeface); 3] = [
+    ("serif", Typeface::Serif),
+    ("sans", Typeface::Sans),
+    ("own", Typeface::Own),
+];
+const LEADINGS: [(&str, Leading); 3] = [
+    ("tight", Leading::Tight),
+    ("normal", Leading::Normal),
+    ("loose", Leading::Loose),
+];
+const PAPERS: [(&str, PaperPick); 4] = [
+    ("theme", PaperPick::Theme),
+    ("cream", PaperPick::Cream),
+    ("gray", PaperPick::Gray),
+    ("dark", PaperPick::Dark),
+];
+
+/// 名字对应的那一项。
+fn named<T: Copy>(all: &[(&str, T)], value: &Value) -> Option<T> {
+    let name = value.as_str()?;
+    let found = all.iter().find(|(known, _)| *known == name);
+    found.map(|(_, one)| *one)
+}
+
+/// 这一项的名字。
+fn name_of<T: PartialEq>(all: &[(&'static str, T)], one: &T) -> Option<&'static str> {
+    all.iter()
+        .find(|(_, known)| known == one)
+        .map(|(name, _)| *name)
+}
+
+impl TextWays {
+    pub(super) fn size(&self, full: bool) -> u8 {
+        self.sizes[usize::from(full)]
+    }
+
+    fn from_value(value: &Value) -> Self {
+        let mut ways = Self::default();
+        ways.face = named(&FACES, &value["face"]).unwrap_or(ways.face);
+        ways.leading = named(&LEADINGS, &value["leading"]).unwrap_or(ways.leading);
+        ways.paper = named(&PAPERS, &value["paper"]).unwrap_or(ways.paper);
+        ways.layout = named(&Layout::NAMES, &value["layout"]).unwrap_or(ways.layout);
+        for (size, key) in ways.sizes.iter_mut().zip(["size", "fullSize"]) {
+            if let Some(written) = value[key].as_u64() {
+                *size = written.clamp(SIZES.0.into(), SIZES.1.into()) as u8;
+            }
+        }
+        ways
+    }
+
+    fn to_value(self) -> Value {
+        json!({
+            "face": name_of(&FACES, &self.face),
+            "size": self.sizes[0],
+            "fullSize": self.sizes[1],
+            "leading": name_of(&LEADINGS, &self.leading),
+            "paper": name_of(&PAPERS, &self.paper),
+            "layout": name_of(&Layout::NAMES, &self.layout),
+        })
+    }
+
+    /// 按钮上的字：「宋体，16，双页」。书里没有带字体时选了「书里的」也是宋体。
+    pub(super) fn words(&self, full: bool, own: bool) -> String {
+        let face = match self.face {
+            Typeface::Sans => "黑体",
+            Typeface::Own if own => "书里的字体",
+            Typeface::Serif | Typeface::Own => "宋体",
+        };
+        let layout = match self.layout {
+            Layout::Double => "双页",
+            Layout::Single => "单页",
+            Layout::Strip => "往下读",
+        };
+        format!("{face}，{}，{layout}", self.size(full))
+    }
+}
+
 /// 记住的翻页方式。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Ways {
+    pub(super) text: TextWays,
     pub(super) layout: Layout,
     pub(super) cover_alone: bool,
     /// 选过方向的书，按一套书的身份。
@@ -94,6 +215,7 @@ pub(crate) struct Ways {
 impl Default for Ways {
     fn default() -> Self {
         Self {
+            text: TextWays::default(),
             layout: Layout::Double,
             cover_alone: true,
             directions: BTreeMap::new(),
@@ -130,10 +252,8 @@ impl Ways {
     /// 缺了或者不认得的那几项用默认。
     fn from_value(value: &Value) -> Self {
         let mut ways = Self::default();
-        let layout = value["layout"].as_str();
-        if let Some((_, layout)) = Layout::NAMES.iter().find(|(name, _)| Some(*name) == layout) {
-            ways.layout = *layout;
-        }
+        ways.text = TextWays::from_value(&value["text"]);
+        ways.layout = named(&Layout::NAMES, &value["layout"]).unwrap_or(ways.layout);
         if let Some(alone) = value["coverAlone"].as_bool() {
             ways.cover_alone = alone;
         }
@@ -149,10 +269,10 @@ impl Ways {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        let layout = Layout::NAMES.iter().find(|(_, one)| *one == self.layout);
         let directions = self.directions.iter();
         let body = json!({
-            "layout": layout.map(|(name, _)| name),
+            "text": self.text.to_value(),
+            "layout": name_of(&Layout::NAMES, &self.layout),
             "coverAlone": self.cover_alone,
             "directions": directions
                 .map(|(series, one)| (series.clone(), json!(one.name())))
@@ -165,10 +285,17 @@ impl Ways {
         self.directions.get(series).copied()
     }
 
-    /// 选了一项，返回有没有变。
-    pub(super) fn pick(&mut self, series: &str, pick: Pick) -> bool {
+    /// 选了一项，返回有没有变。`text` 是正在看文字书，`full` 是全屏。
+    pub(super) fn pick(&mut self, series: &str, pick: Pick, text: bool, full: bool) -> bool {
         let before = self.clone();
         match pick {
+            Pick::Face(face) => self.text.face = face,
+            Pick::Size(size) => {
+                self.text.sizes[usize::from(full)] = size.clamp(SIZES.0, SIZES.1);
+            }
+            Pick::Leading(leading) => self.text.leading = leading,
+            Pick::Paper(paper) => self.text.paper = paper,
+            Pick::Layout(layout) if text => self.text.layout = layout,
             Pick::Layout(layout) => self.layout = layout,
             Pick::Direction(direction) => {
                 self.directions.insert(series.to_string(), direction);
@@ -193,6 +320,8 @@ impl Way {
             Pick::Layout(layout) => self.layout == layout,
             Pick::Direction(direction) => self.direction == direction,
             Pick::CoverAlone => self.cover_alone,
+            // 文字书的单子另有一份（`type_menu.rs`）。
+            Pick::Face(_) | Pick::Size(_) | Pick::Leading(_) | Pick::Paper(_) => false,
         }
     }
 
@@ -269,9 +398,15 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("momobako-reader-{}", std::process::id()));
         let path = folder.join("reader.json");
         let mut ways = Ways::default();
-        assert!(ways.pick("甲", Pick::Direction(Direction::Ltr)));
-        assert!(ways.pick("甲", Pick::Layout(Layout::Single)));
-        assert!(!ways.pick("甲", Pick::Layout(Layout::Single)));
+        assert!(ways.pick("甲", Pick::Direction(Direction::Ltr), false, false));
+        assert!(ways.pick("甲", Pick::Layout(Layout::Single), false, false));
+        assert!(!ways.pick("甲", Pick::Layout(Layout::Single), false, false));
+        assert!(ways.pick("甲", Pick::Layout(Layout::Strip), true, false));
+        assert!(ways.pick("甲", Pick::Size(99), true, true));
+        assert!(ways.pick("甲", Pick::Paper(PaperPick::Cream), true, true));
+        assert_eq!(ways.layout, Layout::Single, "文字书的翻法另记");
+        assert_eq!(ways.text.words(false, false), "宋体，16，往下读");
+        assert_eq!(ways.text.size(true), SIZES.1);
         ways.save(&path).expect("写下去");
         let read = Ways::load(&path);
         assert_eq!(read, ways);

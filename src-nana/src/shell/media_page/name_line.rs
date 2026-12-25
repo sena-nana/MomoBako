@@ -11,6 +11,7 @@ use crate::shell::ShellViewModel;
 use crate::shell::files_view::style::{self, column, row};
 use crate::shell::group_list::{self, playlist_menu};
 use crate::shell::inspect_view::{file_actions, preview_folder, preview_name};
+use crate::shell::read_page;
 use crate::shell::work_page::{PageParts, plain, plus_mark};
 
 /// 叫什么、第几个。
@@ -26,6 +27,10 @@ impl NameView {
         let Some(medium) = super::medium(model) else {
             return Self::default();
         };
+        // 文字书和有目录的书写自己的名字、读了多少。
+        if let Some((title, line)) = read_page::headline(model) {
+            return Self { title, line };
+        }
         if medium == Medium::Book
             && let Some((title, line)) = group_list::volume_heading(model)
         {

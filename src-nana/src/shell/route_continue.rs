@@ -125,6 +125,8 @@ fn position_label(progress: &AssetProgress) -> String {
         .as_deref()
         .map(str::trim)
         .filter(|label| !label.is_empty())
+        // 「第 3 节第 12 段第 40 字」是给机器接着读用的，人看百分比。
+        .filter(|label| crate::book_text::Place::parse(label).is_none())
     {
         return label.to_string();
     }

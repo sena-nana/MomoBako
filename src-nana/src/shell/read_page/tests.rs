@@ -10,7 +10,7 @@ use crate::shell::image_view::{ImageViewMessage, image_message, tick};
 use crate::shell::view_harness::ShellHarness;
 use crate::shell::{ShellMessage, ShellViewModel, acceptance_gap_models};
 
-fn scene(name: &str) -> ShellViewModel {
+pub(super) fn scene(name: &str) -> ShellViewModel {
     let mut model = acceptance_gap_models()
         .into_iter()
         .find(|(scene, _)| *scene == name)
@@ -20,7 +20,7 @@ fn scene(name: &str) -> ShellViewModel {
     model
 }
 
-fn mounted(name: &str) -> ShellHarness {
+pub(super) fn mounted(name: &str) -> ShellHarness {
     let mut harness = ShellHarness::mount_at(scene(name), 1440.0, 900.0);
     settle(&mut harness);
     harness
@@ -38,7 +38,7 @@ fn still(harness: &mut ShellHarness) {
 }
 
 /// 归约视图报来的尺寸，答复取页，再画两帧：像产品里那样滚到位、读回滚到哪。
-fn settle(harness: &mut ShellHarness) {
+pub(super) fn settle(harness: &mut ShellHarness) {
     for _ in 0..4 {
         let messages = harness.take_messages();
         harness.settle(messages);
@@ -51,7 +51,7 @@ fn settle(harness: &mut ShellHarness) {
 }
 
 /// 看得见的那一份里键为 `key` 的节点：全屏时页面那一份还在底下，要的是浮层里的。
-fn found(harness: &ShellHarness, key: &str) -> Option<nana_ui::runtime::StableNodeId> {
+pub(super) fn found(harness: &ShellHarness, key: &str) -> Option<nana_ui::runtime::StableNodeId> {
     let context = harness.document().context();
     let full = harness.model.image_view.is_full();
     let world = context.world();
@@ -63,7 +63,7 @@ fn found(harness: &ShellHarness, key: &str) -> Option<nana_ui::runtime::StableNo
     })
 }
 
-fn place(harness: &ShellHarness, key: &str) -> nana_ui::runtime::LayoutBox {
+pub(super) fn place(harness: &ShellHarness, key: &str) -> nana_ui::runtime::LayoutBox {
     let id = found(harness, key).unwrap_or_else(|| panic!("没有 {key}"));
     let world = harness.document().context().world();
     let mut place = world.layout_box(id).expect("排版");
@@ -83,13 +83,13 @@ fn scrolled(harness: &ShellHarness, id: nana_ui::runtime::StableNodeId) -> f32 {
     context.world().scroll_offset(strip).unwrap_or_default().y
 }
 
-fn text(harness: &ShellHarness, key: &str) -> String {
+pub(super) fn text(harness: &ShellHarness, key: &str) -> String {
     let id = found(harness, key).unwrap_or_else(|| panic!("没有 {key}"));
     let world = harness.document().context().world();
     world.text(id).unwrap_or_default().to_string()
 }
 
-fn send(harness: &mut ShellHarness, message: ReadMessage) {
+pub(super) fn send(harness: &mut ShellHarness, message: ReadMessage) {
     harness.apply(read_message(message));
     settle(harness);
 }
@@ -328,16 +328,9 @@ fn a_book_that_cannot_be_opened_says_why() {
 fn progress_is_kept_by_page() {
     let mut model = scene("live-manga");
     model.acceptance_scene = false;
-    let sent = |model: &mut ShellViewModel| {
-        let effects = model.continues.take_effects().into_iter();
-        effects.fold(None, |_, effect| match effect {
-            ProgressEffect::Record(request) => Some(request),
-            _ => None,
-        })
-    };
-    sent(&mut model);
+    recorded_request(&mut model);
     model.reduce(read_message(ReadMessage::Go(183)));
-    let request = sent(&mut model).expect("翻页就记");
+    let request = recorded_request(&mut model).expect("翻页就记");
     assert_eq!(request.position_label.as_deref(), Some("第 184 页"));
     assert!(request.percent < 95.0 && !request.finished);
     let id = request.asset_id.clone();
@@ -375,6 +368,17 @@ fn choosing_a_way_is_remembered() {
     ))));
     let asked = model.read.take_effects();
     assert!(asked.contains(&ReadEffect::PersistWays));
+}
+
+/// 记下的最后一条进度。
+pub(super) fn recorded_request(
+    model: &mut ShellViewModel,
+) -> Option<crate::backend::services::repository::ProgressRecordRequest> {
+    let effects = model.continues.take_effects().into_iter();
+    effects.fold(None, |_, effect| match effect {
+        ProgressEffect::Record(request) => Some(request),
+        _ => None,
+    })
 }
 
 /// 记下的进度，只要最后一条。

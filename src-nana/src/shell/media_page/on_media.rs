@@ -12,7 +12,8 @@ use nana_ui::runtime::{
     PaintColor, PaintContext, Painter, RadiusTier, RangeField, SemanticColorRole, Stack,
 };
 use nana_ui_core::{
-    ControlSize, PositionSpec, SemanticColorMix, SpacingStep, SquareSize, TextWeight,
+    ControlSize, PaintColor as BaseColor, PositionSpec, SemanticColorMix, SpacingStep, SquareSize,
+    TextWeight,
 };
 
 use crate::shell::ShellMessage;
@@ -32,10 +33,13 @@ const CORNER: SpacingStep = SpacingStep::Xxl;
 pub(in crate::shell) const LINE: f32 = 4.0;
 const KNOB: f32 = 12.0;
 
-/// 左上角的「返回」。
-pub(in crate::shell) fn back() -> AnyView {
+/// 左上角的「返回」，圆底用 `base` 给的颜色。
+pub(in crate::shell) fn back(base: impl Fn() -> BaseColor + Copy + Send + 'static) -> AnyView {
+    let mut button = on_picture(CHEVRON_LEFT, "返回");
+    button.style = untrack(move || disc_style(base()));
     corner(
-        widget(on_picture(CHEVRON_LEFT, "返回"))
+        widget(button.colors_from_style())
+            .prop::<NodeStyle, StyleField>(move || disc_style(base()))
             .key("inspect-back")
             .on_cx(|_, _: &Activate, cx| {
                 cx.dispatch_program_all(ShellMessage::Files(FilesMessage::ExitPreview));
@@ -55,31 +59,36 @@ fn corner(button: El<IconButton>) -> AnyView {
 
 /// 压在画面上的圆钮。
 fn on_picture(icon: Icon, label: &'static str) -> IconButton {
-    let mut button = IconButton::new(icon, label)
+    IconButton::new(icon, label)
         .size(ControlSize::Large)
-        .with_tooltip(label);
-    button.style = icon_button_style(
+        .with_tooltip(label)
+}
+
+fn disc_style(base: BaseColor) -> NodeStyle {
+    let mut style = icon_button_style(
         Square::Tier(SquareSize::Control(ControlSize::Large)),
         RadiusTier::Full,
         SemanticColorRole::OnMedia,
         None,
     );
-    button.style.interaction.hovered = Default::default();
-    button.style.interaction.pressed = Default::default();
-    button.style.interaction.focused = Default::default();
-    button.style.painter = Some(Disc.into());
-    button.colors_from_style()
+    style.interaction.hovered = Default::default();
+    style.interaction.pressed = Default::default();
+    style.interaction.focused = Default::default();
+    style.painter = Some(Disc { base }.into());
+    style
 }
 
-/// 圆钮的底：深色正圆，悬停浅一档，键盘焦点描一圈。
+/// 圆钮的底：正圆，悬停浅一档，键盘焦点描一圈。
 #[derive(Clone, Copy, Debug)]
-struct Disc;
+struct Disc {
+    base: BaseColor,
+}
 
 impl Painter for Disc {
     fn paint(&self, cx: &mut PaintContext<'_>) {
         let state = cx.state();
         let disc = circle_path(cx.bounds());
-        cx.fill_path(&disc, MEDIA_CHIP);
+        cx.fill_path(&disc, self.base);
         if state.hovered || state.pressed {
             cx.fill_path(&disc, faded(0.18));
         }
@@ -91,8 +100,16 @@ impl Painter for Disc {
     }
 
     fn paint_key(&self) -> u64 {
-        2
+        painted(&self.base)
     }
+}
+
+/// 颜色的身份，画的内容按它认变没变。
+fn painted(color: &BaseColor) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    format!("{color:?}").hash(&mut hasher);
+    hasher.finish()
 }
 
 /// 淡下来的画面字色。
@@ -134,8 +151,14 @@ pub(in crate::shell) fn screen(
     button.into_any()
 }
 
-/// 画面底下的深色带：上面一条进度线，下面左右各一组。
+/// 视频和图片上控件垫的深色。
+pub(in crate::shell) fn chip() -> BaseColor {
+    MEDIA_CHIP
+}
+
+/// 画面底下的带子：上面一条进度线，下面左右各一组，底色用 `base` 给的。
 pub(in crate::shell) fn band(
+    base: impl Fn() -> BaseColor + Copy + Send + 'static,
     progress: AnyView,
     left: Vec<AnyView>,
     right: Vec<AnyView>,
@@ -157,7 +180,7 @@ pub(in crate::shell) fn band(
             .min_width(LengthSpec::Px(0.0)),
     )
     .children((group(left), group(right)));
-    widget(
+    let look = move || {
         Stack::column(0.0)
             .hittable()
             .gap_theme(SpacingStep::Xs)
@@ -166,15 +189,18 @@ pub(in crate::shell) fn band(
                 layout.position = PositionSpec::Absolute;
                 layout.offset_left = Some(LengthSpec::Px(0.0));
                 layout.offset_bottom = Some(LengthSpec::Px(0.0));
-                layout.paint_colors.background = Some(MEDIA_CHIP);
+                layout.paint_colors.background = Some(base());
                 tiers::padding(layout, &Edge::X, SpacingStep::Xxxl);
                 tiers::padding(layout, &[Edge::Top], SpacingStep::Sm);
                 tiers::padding(layout, &[Edge::Bottom], SpacingStep::Md);
-            }),
-    )
-    .children((progress, tools))
-    .key("watch-band")
-    .into_any()
+            })
+            .node_style()
+    };
+    widget(Stack::column(0.0).hittable().style(untrack(look)))
+        .prop::<NodeStyle, StyleField>(look)
+        .children((progress, tools))
+        .key("watch-band")
+        .into_any()
 }
 
 /// 带子里的一句字：放到哪里、第几页。
@@ -213,8 +239,9 @@ pub(in crate::shell) fn controls(
 }
 
 /// 画面上的一句话，`stuck` 时在正中间（读不出来的原因），否则靠上不挡画面。`retry` 是「重试」现在给不给，
-/// 点了发 `again`。
+/// 点了发 `again`，底色用 `base` 给的。
 pub(in crate::shell) fn notice(
+    base: impl Fn() -> BaseColor + Copy + Send + 'static,
     words: impl Fn() -> String + Copy + Send + 'static,
     stuck: impl Fn() -> bool + Copy + Send + 'static,
     retry: impl Fn() -> bool + Copy + Send + 'static,
@@ -236,7 +263,7 @@ pub(in crate::shell) fn notice(
         move || retry().then_some(true),
         move || Some(again()),
     );
-    let pill = widget(
+    let look = move || {
         row(SpacingStep::Lg)
             .align(AlignSpec::Center)
             .grow(0.0)
@@ -245,11 +272,14 @@ pub(in crate::shell) fn notice(
             .radius(RadiusTier::Lg)
             .with_layout(|layout| {
                 layout.max_width = Some(LengthSpec::Percent(80.0));
-                layout.paint_colors.background = Some(MEDIA_CHIP);
+                layout.paint_colors.background = Some(base());
                 tiers::padding_xy(layout, SpacingStep::Xxl, SpacingStep::Md);
-            }),
-    )
-    .children((text, retry));
+            })
+            .node_style()
+    };
+    let pill = widget(Stack::row(0.0).style(untrack(look)))
+        .prop::<NodeStyle, StyleField>(look)
+        .children((text, retry));
     let place = move || {
         cover()
             .align(AlignSpec::Center)
@@ -271,6 +301,29 @@ pub(in crate::shell) fn notice(
 
 /// 进度线：过了的是实的，其余淡下来，`from_right` 时从右边填起；悬停、拖动或键盘焦点时当前位置多一个圆点。
 pub(in crate::shell) fn line_style(played: f32, from_right: bool) -> NodeStyle {
+    line_look(LineLook {
+        played,
+        from_right,
+        ..LineLook::default()
+    })
+}
+
+/// 一条线怎么画。
+#[derive(Clone, Debug, Default)]
+pub(in crate::shell) struct LineLook {
+    /// 过了多少，0 到 1。
+    pub played: f32,
+    pub from_right: bool,
+    /// 在这几处断开（0 到 1，从左数），露出底下的颜色。
+    pub ticks: Arc<[f32]>,
+    /// 圆点一直画着。
+    pub knob: bool,
+}
+
+/// 线上断开的缝有多宽。
+const CUT: f32 = 2.0;
+
+pub(in crate::shell) fn line_look(line: LineLook) -> NodeStyle {
     let mut look = RangeField::new(0.0, 0.0, 1.0, 1.0).style;
     let layout = Arc::make_mut(&mut look.layout);
     tiers::height(layout, Height::Control(ControlSize::Small));
@@ -279,55 +332,72 @@ pub(in crate::shell) fn line_style(played: f32, from_right: bool) -> NodeStyle {
     layout.flex_grow = Some(0.0);
     layout.flex_shrink = Some(0.0);
     look.painter = Some(
-        Line {
-            played: played.clamp(0.0, 1.0),
-            from_right,
+        LineLook {
+            played: line.played.clamp(0.0, 1.0),
+            ..line
         }
         .into(),
     );
     look
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Line {
-    played: f32,
-    from_right: bool,
+impl LineLook {
+    /// 一段从 `from` 到 `to` 的线（离左头多远），遇到断开的地方分成几截。
+    fn pieces(&self, from: f32, to: f32, width: f32) -> Vec<(f32, f32)> {
+        let mut pieces = Vec::new();
+        let mut start = from;
+        for tick in self.ticks.iter() {
+            let cut = tick * width - CUT / 2.0;
+            if cut >= to {
+                break;
+            }
+            if cut > start {
+                pieces.push((start, cut));
+            }
+            start = start.max(cut + CUT);
+        }
+        if to > start {
+            pieces.push((start, to));
+        }
+        pieces
+    }
 }
 
-impl Painter for Line {
+impl Painter for LineLook {
     fn paint(&self, cx: &mut PaintContext<'_>) {
         let bounds = cx.bounds();
         if bounds.width <= 0.0 || bounds.height <= 0.0 {
             return;
         }
         let state = cx.state();
-        let done = bounds.width * self.played;
+        let width = bounds.width;
+        let done = width * self.played;
         let middle = bounds.y + bounds.height / 2.0;
-        let mut bar = |width: f32, color: PaintColor| {
-            let rect = LayoutBox {
-                x: if self.from_right {
-                    bounds.x + bounds.width - width
-                } else {
-                    bounds.x
-                },
-                y: middle - LINE / 2.0,
-                width,
-                height: LINE,
-            };
-            cx.rounded_rect(rect, LINE / 2.0, BoxPaint::fill(color));
+        let mut bar = |from: f32, to: f32, color: PaintColor| {
+            for (start, end) in self.pieces(from, to, width) {
+                let rect = LayoutBox {
+                    x: bounds.x + start,
+                    y: middle - LINE / 2.0,
+                    width: end - start,
+                    height: LINE,
+                };
+                cx.rounded_rect(rect, LINE / 2.0, BoxPaint::fill(color));
+            }
         };
-        bar(bounds.width, faded(0.32));
+        bar(0.0, width, faded(0.32));
         if done > 0.0 {
-            bar(done.max(LINE), PaintColor::Role(SemanticColorRole::OnMedia));
-        }
-        if !state.disabled && (state.hovered || state.pressed || state.focused) {
-            let at = if self.from_right {
-                bounds.width - done
-            } else {
-                done
+            let done = done.max(LINE);
+            let (from, to) = match self.from_right {
+                true => (width - done, width),
+                false => (0.0, done),
             };
+            bar(from, to, PaintColor::Role(SemanticColorRole::OnMedia));
+        }
+        let active = state.hovered || state.pressed || state.focused;
+        if !state.disabled && (self.knob || active) {
+            let at = if self.from_right { width - done } else { done };
             let x = (bounds.x + at - KNOB / 2.0)
-                .clamp(bounds.x, (bounds.x + bounds.width - KNOB).max(bounds.x));
+                .clamp(bounds.x, (bounds.x + width - KNOB).max(bounds.x));
             let knob = circle_path(LayoutBox {
                 x,
                 y: middle - KNOB / 2.0,
@@ -339,6 +409,31 @@ impl Painter for Line {
     }
 
     fn paint_key(&self) -> u64 {
-        u64::from(self.played.to_bits()) << 1 | u64::from(self.from_right)
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        let ticks = self.ticks.iter().map(|tick| tick.to_bits());
+        (self.played.to_bits(), self.from_right, self.knob).hash(&mut hasher);
+        ticks.collect::<Vec<_>>().hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 线在章界断开两个点，断口正好在头上时不留空段。
+    #[test]
+    fn a_line_breaks_at_the_ticks() {
+        let line = LineLook {
+            ticks: Arc::from([0.5, 0.75]),
+            ..LineLook::default()
+        };
+        assert_eq!(
+            line.pieces(0.0, 100.0, 100.0),
+            [(0.0, 49.0), (51.0, 74.0), (76.0, 100.0)]
+        );
+        assert_eq!(line.pieces(0.0, 50.0, 100.0), [(0.0, 49.0)]);
+        assert_eq!(line.pieces(0.0, 20.0, 100.0), [(0.0, 20.0)]);
     }
 }

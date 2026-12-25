@@ -57,7 +57,9 @@ pub(crate) mod media_formats;
 pub(crate) mod player;
 pub(crate) mod search_collate;
 #[cfg(any(test, feature = "acceptance"))]
-pub use acceptance::gap_models as acceptance_gap_models;
+pub use acceptance::{
+    answer_books as acceptance_answer_books, gap_models as acceptance_gap_models,
+};
 pub use admin::{AdminMessage, SourceStep, ToolPageEntry};
 pub use plugin_ui::PluginUiMessage;
 #[cfg(any(test, feature = "acceptance"))]

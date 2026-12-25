@@ -8,7 +8,7 @@
 //!
 //! 名字那一行、选集和右边一栏和阅读页共用，见 `media_page.rs`。
 
-use nana_ui::runtime::view::{AnyView, Signal, signal};
+use nana_ui::runtime::view::{AnyView, IntoView, Signal, signal};
 
 use super::ShellViewModel;
 use super::files_view;
@@ -106,7 +106,7 @@ pub(super) fn page(
         scope,
     };
     let stage = stage::framed(signals, content, playback, tallest);
-    media_page::page(page, stage, room, parts, frame)
+    media_page::page(page, stage, ().into_any(), room, parts, frame)
 }
 
 #[cfg(test)]

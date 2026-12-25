@@ -6,6 +6,7 @@ use nana_ui::runtime::view::{AnyView, IntoView, Signal, computed, dynamic, each,
 use nana_ui::runtime::{Activate, AlignSpec, LengthSpec, RadiusTier, SemanticColorRole, Stack};
 use nana_ui_core::{SpacingStep, TextWeight};
 
+use super::strip::strip;
 use super::{Medium, PageSignals};
 use crate::shell::ShellViewModel;
 use crate::shell::completion::{
@@ -18,6 +19,7 @@ use crate::shell::files_view::{PreviewLook, thumbnail_box};
 use crate::shell::inspect_library;
 use crate::shell::inspect_metadata_view::{self, current_card_metadata};
 use crate::shell::plugin_ui::plugin_block_list;
+use crate::shell::read_page;
 use crate::shell::work_page::PageParts;
 
 /// 字段名那一列的宽，放得下四个字。
@@ -46,8 +48,10 @@ struct Fact {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct AsideView {
     cover: Option<PreviewLook>,
-    /// 系列名；不成组时没有。
+    /// 系列名；不成组时没有。照一本书写时是这一本的名字。
     heading: String,
+    /// 照一本书写时，下面那排同系列的几本叫什么系列。
+    series: String,
     /// 宿主自己排的字段；`None` 时照插件的信息块画。
     facts: Option<Vec<Fact>>,
 }
@@ -64,23 +68,32 @@ impl AsideView {
             look.slot = Some(path);
             look
         });
+        let series = crate::shell::group_list::shown_heading(model)
+            .map(|(title, _)| title)
+            .unwrap_or_default();
+        let (heading, series) = if read_page::bookish(model) {
+            (read_page::own_title(model), series)
+        } else {
+            (series, String::new())
+        };
         Self {
             cover,
-            heading: crate::shell::group_list::shown_heading(model)
-                .map(|(title, _)| title)
-                .unwrap_or_default(),
+            heading,
+            series,
             facts: facts(model, medium),
         }
     }
 }
 
 /// 系列封面。视频是给这个文件另选过的缩略图：没有选过时缩略图就是它自己的一帧，画面上已经有了，不再放一遍。
-/// 书是这一套第一本的封面，不成套时是它自己的。
+/// 书是这一套第一本的封面，不成套或者照一本书写时是它自己的。
 pub(super) fn cover(model: &ShellViewModel) -> Option<String> {
     let path = model.inspect.open_path()?;
     if super::medium(model) == Some(Medium::Book) {
         let (_, rows) = crate::shell::group_list::episode_list(model);
-        if let Some(first) = rows.into_iter().find(|row| row.asset_id.is_some()) {
+        let own = read_page::bookish(model);
+        let mut rows = rows.into_iter().filter(|row| row.asset_id.is_some());
+        if let Some(first) = rows.find(|row| !own || row.current) {
             return first.thumbnail;
         }
     }
@@ -94,28 +107,47 @@ pub(super) fn cover(model: &ShellViewModel) -> Option<String> {
 /// 字段照类型声明的次序，名字那一行写了的不再写。书不成套时那一行只有文件名，字段全写；成套的末尾写有几本。
 fn facts(model: &ShellViewModel, medium: Medium) -> Option<Vec<Fact>> {
     let grouped = crate::shell::group_list::shown_heading(model).is_some();
-    let named = medium == Medium::Video || grouped;
-    let tally = crate::shell::group_list::tally(model).filter(|_| medium == Medium::Book);
+    let bookish = read_page::bookish(model);
+    let named = medium == Medium::Video || grouped || bookish;
+    // 同系列的几本就列在下面，不用再写有几本。
+    let tally =
+        crate::shell::group_list::tally(model).filter(|_| medium == Medium::Book && !bookish);
     let kind = completion::current_kind(model);
-    let keys = model.admin.plugin_uis.plain_fields(kind.as_deref())?;
+    let mut keys = model.admin.plugin_uis.plain_fields(kind.as_deref())?;
+    // 系列名写在下面那排同系列的上面。
+    keys.retain(|key| !(bookish && grouped && *key == "series"));
     let metadata = current_card_metadata(model);
-    Some(
-        keys.into_iter()
-            .filter(|key| !(named && IN_NAME.contains(key)))
-            .filter_map(|key| Some((key, field_text(key, metadata.get(key)?))))
-            .filter(|(_, value)| !value.is_empty())
-            .map(|(key, value)| Fact {
-                key: key.into(),
-                label: field_label(key).into(),
-                value,
-            })
-            .chain(tally.map(|(label, value)| Fact {
-                key: "group-count".into(),
-                label,
-                value,
-            }))
-            .collect(),
-    )
+    let mut facts = keys
+        .into_iter()
+        .filter(|key| !(named && IN_NAME.contains(key)))
+        .filter_map(|key| Some((key, field_text(key, metadata.get(key)?))))
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(key, value)| Fact {
+            key: key.into(),
+            label: field_label(key).into(),
+            value,
+        })
+        .chain(tally.map(|(label, value)| Fact {
+            key: "group-count".into(),
+            label,
+            value,
+        }))
+        .collect::<Vec<_>>();
+    if bookish {
+        join_published(&mut facts);
+    }
+    Some(facts)
+}
+
+/// 出版社和日期写成一行：「出版　海雾文库，2021 年 4 月」。
+fn join_published(facts: &mut Vec<Fact>) {
+    let find = |key: &str| facts.iter().position(|fact| fact.key == key);
+    if let (Some(publisher), Some(date)) = (find("publisher"), find("publishedAt")) {
+        facts[publisher].label = "出版".into();
+        let date = facts[date].value.clone();
+        facts[publisher].value.push_str(&format!("，{date}"));
+        facts.retain(|fact| fact.key != "publishedAt");
+    }
 }
 
 /// 一行字段，后面可能跟着候选。
@@ -206,6 +238,15 @@ pub(super) fn aside(signals: PageSignals, parts: PageParts, medium: Medium) -> A
         inspect_library::fact_column(parts.facts),
         inspect_metadata_view::metadata_link(metadata),
     ));
+    let bookish = signals.bookish;
+    let others = widget(full(SpacingStep::Lg))
+        .visible(move || view.with(|view| !view.series.is_empty()))
+        .children((
+            widget(style::wrapping(style::small_muted("")))
+                .prop::<String, fields::text::value>(move || view.with(|view| view.series.clone()))
+                .key("read-series"),
+            strip(signals, medium.small_cell(), move || bookish.get()),
+        ));
     widget(full(SpacingStep::Xxl))
         .children((
             cover_box(view, medium),
@@ -215,6 +256,7 @@ pub(super) fn aside(signals: PageSignals, parts: PageParts, medium: Medium) -> A
             widget(full(SpacingStep::Lg)).children((rows, plugin, source(found))),
             completion::completion_found(found),
             inspect_metadata_view::metadata_words(metadata),
+            others,
             facts,
             completion::completion_tools(found),
             inspect_metadata_view::metadata_more(metadata),

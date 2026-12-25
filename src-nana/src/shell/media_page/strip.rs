@@ -93,13 +93,17 @@ pub(super) fn caption(row: &GroupRow, medium: Medium) -> String {
 
 type Cell = Item<Store<Vec<Episode>>, String, Episode>;
 
-/// 选集，放不下时换行。
-pub(in crate::shell) fn strip(signals: PageSignals, medium: Medium) -> AnyView {
+/// 选集，放不下时换行。每一格 `size` 大，`here` 是现在该不该在这里出现。
+pub(in crate::shell) fn strip(
+    signals: PageSignals,
+    size: (f32, f32),
+    here: impl Fn() -> bool + Copy + Send + 'static,
+) -> AnyView {
     let group = signals.group;
     signals
         .episodes
         .keyed(id)
-        .each(move |item| cell(item, medium))
+        .each(move |item| cell(item, size))
         .container(
             widget(
                 row(SpacingStep::PageTight)
@@ -110,14 +114,13 @@ pub(in crate::shell) fn strip(signals: PageSignals, medium: Medium) -> AnyView {
                     .grow(0.0)
                     .shrink(0.0),
             )
-            .visible(move || group.with(Option::is_some))
+            .visible(move || group.with(Option::is_some) && here())
             .key("watch-episodes"),
         )
         .into_any()
 }
 
-fn cell(item: Cell, medium: Medium) -> AnyView {
-    let (width, height) = medium.cell();
+fn cell(item: Cell, (width, height): (f32, f32)) -> AnyView {
     let first = item.get_untracked();
     let key = style::key_part(&first.row.key);
     let missing = first.row.asset_id.is_none();

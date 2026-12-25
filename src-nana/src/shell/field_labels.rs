@@ -37,9 +37,17 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
         ("progressPercent", Some(percent)) => return format!("{}%", percent.round()),
         ("bitrate", Some(rate)) => return format!("{rate} kbps"),
         ("sampleRate", Some(rate)) => return format!("{} kHz", rate / 1000.0),
+        ("wordCount", Some(count)) if count >= 10_000.0 => {
+            return format!("{} 万", (count / 1000.0).round() / 10.0);
+        }
         _ => {}
     }
     match (key, value.as_str()) {
+        ("publishedAt", Some(text)) => {
+            if let Some(date) = written_date(text.trim()) {
+                return date;
+            }
+        }
         ("readingDirection", Some("rtl")) => return "从右往左".into(),
         ("readingDirection", Some("ltr")) => return "从左往右".into(),
         _ => {}
@@ -65,6 +73,24 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
             .join("、"),
         Value::Null | Value::Object(_) => String::new(),
     }
+}
+
+/// 「2021-04-08」「2021-04」「2021」写成「2021 年 4 月 8 日」；带时刻的和别的写法没有。
+fn written_date(text: &str) -> Option<String> {
+    let mut words = String::new();
+    let mut parts = text.split('-');
+    for (unit, most) in [("年", 9999), ("月", 12), ("日", 31)] {
+        let Some(part) = parts.next() else {
+            break;
+        };
+        let number = part.parse::<u32>().ok()?;
+        if number == 0 || number > most || unit == "年" && part.len() != 4 {
+            return None;
+        }
+        let space = if words.is_empty() { "" } else { " " };
+        words.push_str(&format!("{space}{number} {unit}"));
+    }
+    parts.next().is_none().then_some(words)
 }
 
 /// 状态这类固定取值的中文；不认得的为空，照原样显示。

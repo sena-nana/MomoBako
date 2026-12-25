@@ -24,7 +24,7 @@ use crate::shell::image_view::{BACKDROP, controls_visible, cover, dark_colors};
 use crate::shell::inspect::InspectMessage;
 use crate::shell::inspect_view::{PreviewSnapshot, video_picture};
 use crate::shell::media_page::on_media::{
-    LINE, back, band, clock, controls, line_style, notice, screen, tool,
+    LINE, back, band, chip, clock, controls, line_style, notice, screen, tool,
 };
 use crate::shell::page_track::{
     Playhead, TrackState, blocked, note, playing, retryable, toggle, volume,
@@ -104,7 +104,7 @@ pub(super) fn framed(
     widget(Stack::column(0.0).style(untrack(look)))
         .prop::<NodeStyle, StyleField>(look)
         .theme_colors(dark_colors())
-        .children(layers(signals, content, playback, false, back(), None))
+        .children(layers(signals, content, playback, false, back(chip), None))
         .key(STAGE)
         .into_any()
 }
@@ -203,6 +203,7 @@ fn controls_band(
             }));
         });
     band(
+        chip,
         progress,
         vec![
             toggle_button.into_any(),
@@ -222,6 +223,7 @@ fn controls_band(
 fn said(signals: WatchSignals, playback: Playback) -> AnyView {
     let (track, bar) = (signals.track, playback.bar);
     notice(
+        chip,
         move || note(track, bar),
         move || track.with(|track| track.state != TrackState::Ready),
         move || retryable(track),

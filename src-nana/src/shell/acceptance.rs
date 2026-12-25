@@ -63,9 +63,9 @@ pub(super) use files_scenes::asset_detail;
 mod admin_scenes;
 mod base_scene;
 mod book_scenes;
-#[cfg(test)]
 pub(crate) use book_scenes::answer_pages;
 pub(super) mod continue_scenes;
+mod ebook_scenes;
 mod facet_scenes;
 mod files_scenes;
 mod group_scenes;
@@ -77,6 +77,15 @@ mod plugin_fixtures;
 mod search_scenes;
 mod shell_scenes;
 mod source_scenes;
+
+/// 离屏会话换主题、量到舞台大小以后，书的页照新的样子再排再画。产品里这些由后台任务做。
+pub fn answer_books(model: &mut ShellViewModel, dark: bool) {
+    if model.read.dark() != dark {
+        let message = super::read_page::ReadMessage::Dark(dark);
+        model.reduce(super::read_page::read_message(message));
+    }
+    answer_pages(model);
+}
 
 /// 补上的表面，给离屏验收出画面。数字和像素都不编造。
 /// 各面板的对照场景放在各自的 `acceptance_*.rs` 里，这里只汇总。
@@ -92,6 +101,7 @@ pub fn gap_models() -> Vec<(&'static str, ShellViewModel)> {
     scenes.extend(group_scenes::models());
     scenes.extend(image_scenes::models());
     scenes.extend(book_scenes::models());
+    scenes.extend(ebook_scenes::models());
     scenes.extend(admin_scenes::models());
     scenes.extend(search_scenes::models());
     scenes.extend(facet_scenes::models());

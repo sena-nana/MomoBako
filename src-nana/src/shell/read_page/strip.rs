@@ -9,7 +9,7 @@ use nana_ui::runtime::{
     AlignSpec, JustifySpec, LengthSpec, NodeStyle, RadiusTier, ScrollAxes, ScrollView,
     SemanticColorRole, Stack,
 };
-use nana_ui_core::{PositionSpec, SpacingStep, TextWeight};
+use nana_ui_core::{PaintColor, PositionSpec, SpacingStep, TextWeight};
 
 use super::Layout;
 use super::ReadState;
@@ -131,6 +131,7 @@ pub(super) fn lines(model: &ShellViewModel) -> Vec<Line> {
 /// 滚动区和里面的一列。
 pub(super) fn view(signals: ReadSignals, full: bool) -> AnyView {
     let stage = signals.stage;
+    let blank = move || stage.with(|stage| stage.look.blank());
     let look = move || {
         let (width, height) = stage.with(|stage| stage.column).unwrap_or_default();
         Stack::column(0.0)
@@ -143,9 +144,13 @@ pub(super) fn view(signals: ReadSignals, full: bool) -> AnyView {
             })
             .node_style()
     };
-    let list = signals.lines.keyed(id).each(line).container(
-        widget(Stack::column(0.0).style(untrack(look))).prop::<NodeStyle, StyleField>(look),
-    );
+    let list = signals
+        .lines
+        .keyed(id)
+        .each(move |item| line(item, blank))
+        .container(
+            widget(Stack::column(0.0).style(untrack(look))).prop::<NodeStyle, StyleField>(look),
+        );
     let centred = widget(
         Stack::column(0.0)
             .width(LengthSpec::Fill)
@@ -169,7 +174,7 @@ pub(super) fn view(signals: ReadSignals, full: bool) -> AnyView {
 type Cell = Item<Store<Vec<Line>>, String, Line>;
 
 /// 一行，照它的位置放；画面换了只重建里面。
-fn line(item: Cell) -> AnyView {
+fn line(item: Cell, blank: impl Fn() -> PaintColor + Copy + Send + Sync + 'static) -> AnyView {
     let place = move || {
         let (y, (width, height)) = item
             .try_with(|line| (line.y, line.size))
@@ -184,8 +189,8 @@ fn line(item: Cell) -> AnyView {
     };
     let key = id(&item.get_untracked());
     let content = computed(move || item.try_with(|line| line.content.clone()));
-    let content = dynamic(content, |content: &Option<Content>| match content {
-        Some(Content::Page(page)) => leaf(page),
+    let content = dynamic(content, move |content: &Option<Content>| match content {
+        Some(Content::Page(page)) => leaf(page, untrack(blank)),
         Some(Content::Between {
             done,
             next,

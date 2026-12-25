@@ -6,8 +6,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::outline::Mark;
 use super::spread::{self, Size};
+use super::text::{self, Sheet};
+use super::ways::Direction;
 use super::{Layout, ReadState, scroll};
+use crate::book_text::{Contents, Setting};
 use crate::shell::PreviewPixels;
 
 /// 一批最多几页：双页的一开。
@@ -71,13 +75,23 @@ pub(crate) enum ReadEffect {
         book: u64,
         repo_id: String,
         path: String,
+        /// 文字书：读出整本的内容，不是列页。
+        text: bool,
         /// 忘掉上次的失败，重新打开。
         retry: bool,
+    },
+    /// 给文字书分页。
+    Set {
+        book: u64,
+        contents: Arc<Contents>,
+        setting: Setting,
     },
     Take {
         ask: PageAsk,
         repo_id: String,
         path: String,
+        /// 文字书的页自己画。
+        sheet: Option<Sheet>,
     },
     /// 记下翻页方式。
     PersistWays,
@@ -205,14 +219,40 @@ pub(super) fn hovered(state: &ReadState) -> Option<(usize, PageSlot, Face)> {
     }
 }
 
-pub(super) fn listed(state: &mut ReadState, serial: u64, result: Result<Vec<Size>, String>) {
-    let Some(book) = state.books.iter_mut().find(|book| book.serial == serial) else {
+/// 列出来的一本。
+#[derive(Clone, Debug, Default)]
+pub struct Listing {
+    pub(crate) pages: Vec<Size>,
+    /// 目录：叫什么、第几层、第几页。
+    pub(crate) outline: Vec<(String, u8, usize)>,
+    /// 书自己写的从哪边翻，`rtl` 或 `ltr`。
+    pub(crate) direction: Option<String>,
+}
+
+pub(super) fn listed(state: &mut ReadState, id: u64, result: Result<Listing, String>) {
+    let Some(book) = state.books.iter_mut().find(|book| book.id == id) else {
         eprintln!("Nana 这本书已经不看了，页的清单不用了");
         return;
     };
-    let result = result.and_then(|pages| match pages.is_empty() {
-        true => Err("里面没有能看的页".to_string()),
-        false => Ok(pages),
+    let result = result.and_then(|listing| {
+        let count = listing.pages.len();
+        if count == 0 {
+            return Err("里面没有能看的页".to_string());
+        }
+        let outline = listing.outline.into_iter();
+        let marks = outline.map(|(title, level, page)| {
+            let page = page.min(count - 1);
+            Mark {
+                title,
+                level,
+                page,
+                place: None,
+                percent: text::percent(page as f32 / count as f32),
+            }
+        });
+        book.outline = Arc::new(marks.collect());
+        book.direction = listing.direction.as_deref().and_then(Direction::parse);
+        Ok(listing.pages)
     });
     if let Err(error) = &result {
         eprintln!("Nana 列不出书里的页：{}：{error}", book.path);
@@ -298,10 +338,12 @@ pub(super) fn retry(state: &mut ReadState) {
     };
     if matches!(book.pages, Some(Err(_))) {
         book.pages = None;
+        book.text = book.text.is_some().then(Default::default);
         state.effects.push(ReadEffect::List {
-            book: book.serial,
+            book: book.id,
             repo_id,
             path: book.path.clone(),
+            text: book.text.is_some(),
             retry: true,
         });
         return;
@@ -361,6 +403,7 @@ fn ask(state: &mut ReadState, small: bool, lacking: Vec<(PageSlot, (f32, f32))>)
         return;
     };
     let (path, repo_id) = (book.path.clone(), state.repo_id.clone());
+    let sheet = book.sheet();
     let ask = PageAsk {
         id: state.next_serial(),
         book: serial,
@@ -374,7 +417,12 @@ fn ask(state: &mut ReadState, small: bool, lacking: Vec<(PageSlot, (f32, f32))>)
             .collect(),
     };
     state.shelf.sent[usize::from(small)] = Some(ask.clone());
-    state.effects.push(ReadEffect::Take { ask, repo_id, path });
+    state.effects.push(ReadEffect::Take {
+        ask,
+        repo_id,
+        path,
+        sheet,
+    });
 }
 
 /// 该在手上的页和各显示多大，要紧的在前。
@@ -401,21 +449,33 @@ fn wanted(state: &ReadState) -> Vec<(PageSlot, (f32, f32))> {
     .into_iter()
     .flatten()
     .filter_map(|index| all.get(index))
-    .flat_map(|spread| fitted(book.sizes(), *spread, state.stage()))
+    .flat_map(|spread| fitted(book.sizes(), *spread, state.stage(), book.text.is_some()))
     .map(|(index, size)| (slot(book.serial, index), size))
     .collect()
 }
 
-/// 一开里的几页，各显示多大。
+/// 一开里的几页，各显示多大。`exact` 时不放大：文字书的页照舞台排的，差一两个点就会把字拉糊。
 pub(super) fn fitted(
     sizes: &[Size],
     (first, second): spread::Spread,
     room: (f32, f32),
+    exact: bool,
 ) -> Vec<(usize, (f32, f32))> {
     let pages = [Some(first), second]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
+    if exact {
+        let own = pages.iter().filter_map(|index| {
+            let (width, height) = sizes.get(*index).copied().flatten()?;
+            Some((*index, (width as f32, height as f32)))
+        });
+        let own = own.collect::<Vec<_>>();
+        let width = own.iter().map(|(_, size)| size.0).sum::<f32>();
+        if own.len() == pages.len() && width <= room.0 && own.iter().all(|one| one.1.1 <= room.1) {
+            return own;
+        }
+    }
     let aspects = pages
         .iter()
         .map(|index| spread::aspect(sizes.get(*index).copied().flatten()))

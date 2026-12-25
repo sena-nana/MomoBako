@@ -36,7 +36,7 @@ pub(super) struct Laid {
 
 /// 栏宽。
 pub(super) fn width(state: &ReadState) -> f32 {
-    state.stage().0.min(WIDEST)
+    state.stage().0.min(WIDEST).floor()
 }
 
 /// 每一行和它的高。后面接着下一本时，中间有一条。
@@ -151,7 +151,12 @@ pub(crate) fn follow(
     let view = world.layout_box(node)?.height;
     let state = &mut model.read;
     let heights = &state.laid.as_ref()?.heights;
+    let before = spread::offset_of(heights, state.spot);
     state.spot = spread::spot_at(heights, offset.y);
+    // 停下时差不到一个点的不算滚过：文字书的位置重排多少次都不走样。
+    if (offset.y - before).abs() > 1.0 {
+        state.note_place();
+    }
     let at_end = offset.y > 0.0 && offset.y + view + 1.0 >= metrics.content_height;
     let (at, page) = seen(state, at_end);
     let ended = ended(state, view);

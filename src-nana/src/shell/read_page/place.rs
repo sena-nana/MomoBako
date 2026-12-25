@@ -1,13 +1,15 @@
 //! 看到哪一本的第几页：打开和换卷、翻页、记进度。
 //!
 //! 记到第几页写在进度的 `positionLabel` 里（「第 48 页」），再打开时从那一页接着看。看到最后一页才算读完：
-//! 后端过了百分之九十五就算完成，所以在那以前最多记到差一点点。
+//! 后端过了百分之九十五就算完成，所以在那以前最多记到差一点点。文字书换了字号页数就变，记的是书里的位置
+//! （「第 3 节第 12 段第 40 字」）。
 
 use nana_ui::KeyInput;
 
 use super::spread;
-use super::{Book, Layout, ReadMessage, ReadState, Start, read_message, readable};
+use super::{Book, Layout, ReadMessage, ReadState, Start, read_message, readable, text_book};
 use crate::backend::services::repository::ProgressRecordRequest;
+use crate::book_text::Place;
 use crate::shell::group_list::{self, Beside};
 use crate::shell::playback_progress::{self, IN_PROGRESS};
 use crate::shell::{ShellMessage, ShellViewModel, page_track};
@@ -36,6 +38,7 @@ pub(super) fn open(model: &mut ShellViewModel) {
         asset_id.to_string(),
         model.inspect.facts.modified_at.clone(),
     );
+    let text = text_book(model, &path);
     let state = &mut model.read;
     state.series = series;
     let same = state.repo_id == repo_id && state.book().is_some_and(|book| book.path == path);
@@ -43,7 +46,10 @@ pub(super) fn open(model: &mut ShellViewModel) {
         let followed = state.following.take() == Some(path.clone()) && state.repo_id == repo_id;
         let known = state.books.iter().position(|book| book.path == path);
         match known.filter(|_| followed) {
-            Some(at) => state.at = at,
+            Some(at) => {
+                state.at = at;
+                state.note_place();
+            }
             None => {
                 let start = state.start.take().filter(|start| *start == Start::Last);
                 state.close();
@@ -52,7 +58,8 @@ pub(super) fn open(model: &mut ShellViewModel) {
                 state.page = 0;
                 state.spot = Default::default();
                 state.start = Some(start.unwrap_or(Start::Resume));
-                push(state, path, String::new(), String::new(), None);
+                state.place = None;
+                push(state, path, String::new(), String::new(), None, text);
             }
         }
         state.stamp.clear();
@@ -74,11 +81,12 @@ pub(super) fn open(model: &mut ShellViewModel) {
         // 文件在外面改过，重新打开，还停在这一页。
         let (path, page) = (state.books[at].path.clone(), state.page);
         let asset_id = state.books[at].asset_id.clone();
+        let start = state.place.map_or(Start::At(page), Start::Place);
         state.close();
         state.at = 0;
         state.stamp = stamp;
-        state.start = Some(Start::At(page));
-        push(state, path, asset_id, String::new(), None);
+        state.start = Some(start);
+        push(state, path, asset_id, String::new(), None, text);
     }
 }
 
@@ -89,21 +97,27 @@ fn push(
     asset_id: String,
     name: String,
     thumbnail: Option<String>,
+    text: bool,
 ) {
     let serial = state.next_serial();
     state.effects.push(super::ReadEffect::List {
         book: serial,
         repo_id: state.repo_id.clone(),
         path: path.clone(),
+        text,
         retry: false,
     });
     state.books.push(Book {
+        id: serial,
         serial,
         path,
         asset_id,
         name,
         thumbnail,
         pages: None,
+        outline: Default::default(),
+        direction: None,
+        text: text.then(Default::default),
     });
 }
 
@@ -121,13 +135,34 @@ pub(super) fn begin(model: &mut ShellViewModel) {
         return;
     };
     let page = match start {
-        Start::Resume => resumed(model, count),
+        Start::Resume => match resumed_place(model) {
+            Some(place) => return begin_at(&mut model.read, place),
+            None => resumed(model, count),
+        },
         Start::Last => count - 1,
         Start::At(page) => page.min(count - 1),
+        Start::Place(place) => return begin_at(&mut model.read, place),
     };
     let state = &mut model.read;
     state.start = None;
     land(state, page);
+}
+
+/// 文字书从这个位置看起。
+fn begin_at(state: &mut ReadState, place: Place) {
+    state.start = None;
+    state.settle_on(place);
+    state.scroll_seq += 1;
+    state.ended = false;
+}
+
+/// 文字书上次看到的位置。
+fn resumed_place(model: &ShellViewModel) -> Option<Place> {
+    let state = &model.read;
+    let book = state.book().filter(|book| book.text.is_some())?;
+    let progress = playback_progress::latest(model, &state.repo_id, &book.asset_id)
+        .filter(|progress| progress.status == IN_PROGRESS)?;
+    Place::parse(progress.position_label.as_deref()?)
 }
 
 /// 上次看到的那一页。
@@ -147,7 +182,10 @@ fn resumed(model: &ShellViewModel, count: usize) -> usize {
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|number| number.parse::<usize>().ok());
     // 别处写下的进度没有页，照百分比估。
-    let guess = || (progress.percent / 100.0 * count as f64).round() as usize;
+    let guess = || match state.book().and_then(Book::typeset) {
+        Some(set) => set.page_at(progress.percent / 100.0) + 1,
+        None => (progress.percent / 100.0 * count as f64).round() as usize,
+    };
     page.unwrap_or_else(guess).clamp(1, count) - 1
 }
 
@@ -158,6 +196,26 @@ fn land(state: &mut ReadState, page: usize) {
     state.spot = super::scroll::spot_of(state, state.page);
     state.scroll_seq += 1;
     state.ended = false;
+    state.note_place();
+}
+
+/// 到目录里的这一条，收起目录。
+pub(super) fn jump(model: &mut ShellViewModel, index: usize) {
+    if model.read.outline_open {
+        super::open_outline(model, false);
+    }
+    let state = &mut model.read;
+    let outline = state.outline();
+    let Some(mark) = outline.get(index) else {
+        eprintln!("Nana 目录里没有第 {} 条", index + 1);
+        return;
+    };
+    go(model, mark.page);
+    // 连着往下读时停在标题那一行，不是那一页的顶上。
+    let state = &mut model.read;
+    if let Some(place) = mark.place {
+        state.settle_on(place);
+    }
 }
 
 /// 翻一开。翻过头时换到前后一本。
@@ -234,14 +292,22 @@ pub(super) fn record(model: &mut ShellViewModel, at: usize, done: bool) {
         (count - 1, count - 1)
     };
     let finished = done || last + 1 >= count && state.way.layout != Layout::Strip;
-    let percent = (last + 1) as f64 / count as f64 * 100.0;
+    let set = book.typeset();
+    let percent = match set {
+        Some(set) => f64::from(set.fraction(last + 1)) * 100.0,
+        None => (last + 1) as f64 / count as f64 * 100.0,
+    };
+    let label = || match (set, state.place) {
+        (Some(_), Some(place)) => place.label(),
+        _ => format!("第 {} 页", first + 1),
+    };
     let request = ProgressRecordRequest {
         repo_id: state.repo_id.clone(),
         asset_id: book.asset_id.clone(),
         percent: if finished { 100.0 } else { percent.min(ALMOST) },
         position_ms: None,
         duration_ms: None,
-        position_label: (!finished).then(|| format!("第 {} 页", first + 1)),
+        position_label: (!finished).then(label),
         finished,
     };
     playback_progress::record(model, request);
@@ -268,12 +334,14 @@ pub(super) fn reach_on(model: &mut ShellViewModel) {
         return;
     }
     if let Some(next) = beside(model, &last.path.clone(), 1) {
+        let text = text_book(model, &next.path);
         push(
             &mut model.read,
             next.path,
             next.asset_id,
             next.name,
             next.thumbnail,
+            text,
         );
     }
 }

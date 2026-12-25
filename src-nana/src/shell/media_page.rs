@@ -69,6 +69,14 @@ impl Medium {
         }
     }
 
+    /// 选集放在右边一栏时一格的宽高，一行放得下三格。
+    fn small_cell(self) -> (f32, f32) {
+        match self {
+            Self::Video => self.cell(),
+            Self::Book => (64.0, 90.0),
+        }
+    }
+
     /// 右栏系列封面的宽高。
     fn cover(self) -> (f32, f32) {
         match self {
@@ -127,6 +135,8 @@ pub(super) struct PageSignals {
     group: Signal<Option<GroupHead>>,
     episodes: Store<Vec<Episode>>,
     aside: Signal<AsideView>,
+    /// 照一本书来写：选集不在画面下面，在右边一栏。
+    bookish: Signal<bool>,
 }
 
 impl PageSignals {
@@ -137,6 +147,7 @@ impl PageSignals {
             group: signal(group),
             episodes: store(episodes),
             aside: signal(AsideView::project(model)),
+            bookish: signal(read_page::bookish(model)),
         }
     }
 
@@ -147,6 +158,7 @@ impl PageSignals {
         self.group.try_set_if_changed(group);
         sync_rows(self.episodes, strip::id, episodes);
         self.aside.try_set_if_changed(AsideView::project(model));
+        self.bookish.try_set_if_changed(read_page::bookish(model));
     }
 }
 
@@ -159,10 +171,11 @@ pub(super) struct Frame<'a> {
     pub scope: &'a str,
 }
 
-/// 整页。`stage` 是画面；`room` 收这一页有多高，窗口矮的时候画面照它让一让。
+/// 整页。`stage` 是画面；`below` 接在名字那一行下面（书的章节）；`room` 收这一页有多高，窗口矮的时候画面照它让一让。
 pub(super) fn page(
     signals: PageSignals,
     stage: AnyView,
+    below: AnyView,
     room: Signal<f32>,
     parts: PageParts,
     frame: Frame<'_>,
@@ -172,7 +185,9 @@ pub(super) fn page(
         stacked,
         scope,
     } = frame;
-    let main = vec![stage, name_line(signals, parts), strip(signals, medium)];
+    let bookish = signals.bookish;
+    let episodes = strip(signals, medium.cell(), move || !bookish.get());
+    let main = vec![stage, name_line(signals, parts), below, episodes];
     let aside = aside::aside(signals, parts, medium);
     let body = if stacked {
         let mut all = main;

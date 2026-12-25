@@ -14,6 +14,7 @@ use nana_ui_platform::ApplicationPaths;
 mod app_icon;
 mod app_paths;
 mod book_host;
+mod book_text;
 mod component_type;
 mod dispatch;
 mod drag_out;
@@ -250,6 +251,14 @@ impl ApplicationState for MomoBakoApplication {
         self.publish_thumbnails(window, context);
         self.publish_book(window, context);
         appearance::sync(self, &mut window.document);
+        // 书「跟主题」的纸跟着深浅换。
+        let dark = self
+            .applied_appearance
+            .map(|appearance| theme_map::is_dark(appearance.mode));
+        if let Some(dark) = dark.filter(|dark| *dark != self.shell.read.dark()) {
+            let message = shell::read_page::ReadMessage::Dark(dark);
+            context.dispatch(ShellMessage::Read(message));
+        }
     }
 
     /// 一帧画完以后：对话框在这一帧的刷新里才关上、控件也可能刚卸掉，照焦点归还的规则补还焦点；

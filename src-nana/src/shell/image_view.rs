@@ -137,6 +137,12 @@ impl ImageViewState {
         self.showing
     }
 
+    /// 开或关画面上的单子，控制跟着露出来。
+    pub(super) fn open_menu(&mut self, open: bool) {
+        self.menu = open;
+        self.idle_ms = 0;
+    }
+
     /// 画面上的单子开着。
     pub(crate) fn menu_open(&self) -> bool {
         self.menu
@@ -298,8 +304,9 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ImageViewMessage) {
         ImageViewMessage::LeaveFull => leave_full(model),
         ImageViewMessage::Wake => model.image_view.idle_ms = 0,
         ImageViewMessage::MenuToggled(open) => {
-            model.image_view.menu = open;
-            model.image_view.idle_ms = 0;
+            if read_page::menu_toggled(model, open) {
+                model.image_view.open_menu(open);
+            }
         }
         ImageViewMessage::Fit => model.image_view.zoom = Zoom::default(),
         zooming => {

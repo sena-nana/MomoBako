@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use momobako_nana::appearance::{self, Appearance};
 use momobako_nana::shell::{
-    ShellMessage, ShellPage, ShellViewModel, acceptance_gap_models, mount_shell,
+    ShellMessage, ShellPage, ShellViewModel, acceptance_answer_books, acceptance_gap_models,
+    mount_shell,
 };
 use momobako_nana::{acceptance_document_for_model, acceptance_presented};
 use nana_ui_devtools::agent::{AgentSession, RuntimeAgentSession, protocol::ThemeName};
@@ -97,6 +98,7 @@ fn shoot(
 ) {
     let appearance = Appearance::for_mode(&model, mode_of(theme));
     model.set_viewport_width(width as f32);
+    acceptance_answer_books(&mut model, theme == ThemeName::Dark);
     let document = acceptance_document_for_model(model.clone()).expect("文档");
     let mut session = RuntimeAgentSession::new(document, width, height).expect("会话");
     session.set_theme(theme).expect("主题");
@@ -105,7 +107,7 @@ fn shoot(
         "外观安装失败"
     );
     session.flush().expect("布局");
-    if !settle_feedback(&mut session, &mut model) {
+    if !settle_feedback(&mut session, &mut model, theme == ThemeName::Dark) {
         eprintln!("{stem}：尺寸回报四轮后还没停，视图可能在反复重建");
     }
     settle_motion(&mut session);
@@ -159,7 +161,11 @@ fn write_png(session: &mut RuntimeAgentSession, path: &std::path::Path) {
 
 /// 视图量到自己的尺寸后发给程序的消息（播放条宽、文件列表宽）在真窗口里下一帧就归约、重排；
 /// 离屏会话没有程序循环，这里照样归约、同步几轮，截到的是稳定以后的画面。回报停下来时返回真。
-fn settle_feedback(session: &mut RuntimeAgentSession, model: &mut ShellViewModel) -> bool {
+fn settle_feedback(
+    session: &mut RuntimeAgentSession,
+    model: &mut ShellViewModel,
+    dark: bool,
+) -> bool {
     for _ in 0..4 {
         let queued = session.document_mut().context_mut().take_program_messages();
         if queued.is_empty() {
@@ -168,6 +174,7 @@ fn settle_feedback(session: &mut RuntimeAgentSession, model: &mut ShellViewModel
         for message in queued {
             model.reduce(*message.downcast::<ShellMessage>().expect("壳层消息"));
         }
+        acceptance_answer_books(model, dark);
         mount_shell(session.document_mut(), model).expect("同步");
         session.flush().expect("回报后的布局");
     }

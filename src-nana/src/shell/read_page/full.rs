@@ -6,7 +6,7 @@ use nana_ui_core::{OverflowSpec, PaintColor, PositionSpec};
 
 use super::stage::{self, ReadSignals};
 use crate::shell::ShellViewModel;
-use crate::shell::image_view::{BACKDROP, cover, dark_colors, grab_focus};
+use crate::shell::image_view::{BACKDROP, cover, grab_focus};
 use crate::shell::view_part_overlay::session::{OverlaySession, register};
 
 /// 浮层块的内容。
@@ -18,6 +18,7 @@ pub(in crate::shell) fn book_full(model: &ShellViewModel) -> AnyView {
         exit,
         focused: false,
     });
+    let look = move || signals.stage.with(|stage| stage.look);
     // 浮层块的根没有自己的键，舞台放在里面一层，指针才认得出来。
     let stage = widget(cover().hittable())
         .children(stage::layers(signals, ().into_any(), Some(exit)))
@@ -34,7 +35,7 @@ pub(in crate::shell) fn book_full(model: &ShellViewModel) -> AnyView {
                 layout.paint_colors.background = Some(PaintColor::srgb(BACKDROP.as_rgba_array()));
             }),
     )
-    .theme_colors(dark_colors())
+    .theme_colors(move || look().colors())
     .children((stage,))
     .into_any()
 }

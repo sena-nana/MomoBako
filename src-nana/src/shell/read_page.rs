@@ -3,43 +3,65 @@
 //! 页由取页插件给（清单 `contributes.pageReader`）：先列出有哪几页，再要哪几页取哪几页。这里管开着哪一本、
 //! 看到第几页、怎么翻，画面以外的部分和视频页共用（`media_page.rs`）。插件自己画预览的素材不用这一页。
 //!
+//! 文字书（清单 `contributes.textReader`）的插件给的是一节节段落，宿主排成页（`book_text.rs`），以后就和别的
+//! 书一样翻。
+//!
 //! 连着往下读时，一本完了下面接着下一本：看到下一本的页时，这一页才换到那个素材，画面不动。
 //! - `read_page/spread.rs`：摊开和位置的算术；
 //! - `read_page/ways.rs`：翻页方式；
+//! - `read_page/text.rs`：文字书的排版和纸色；
+//! - `read_page/outline.rs`：目录，现在在哪一章；
 //! - `read_page/pages.rs`：要取哪几页、取回来的画面留哪几张；
 //! - `read_page/place.rs`：翻页、换卷和记到第几页；
 //! - `read_page/scroll.rs`：连着往下读时滚到哪了；
 //! - `read_page/stage.rs`：画面和叠在上面的控制；
+//! - `read_page/looks.rs`：画面上的颜色，文字书跟着纸走；
+//! - `read_page/type_menu.rs`：文字书的字体、字号、行距、纸色和翻法；
+//! - `read_page/outline_menu.rs`、`read_page/chapters.rs`：目录的单子和舞台下面的几章；
 //! - `read_page/strip.rs`：连着往下读的那一列；
 //! - `read_page/full.rs`：全屏。
+
+use std::sync::Arc;
 
 use nana_ui::runtime::view::{AnyView, Signal, signal};
 
 use crate::backend::services::repository::AssetDetail;
+use crate::book_text::{Contents, Place, Typeset};
 
 use super::media_page::{self, Frame, Medium, PageSignals, TOP};
 use super::plugin_ui::UiPlace;
 use super::work_page::PageParts;
 use super::{ShellMessage, ShellViewModel, files_view};
 
+mod chapters;
 mod full;
+mod looks;
+mod outline;
+mod outline_menu;
 mod pages;
 mod place;
 mod scroll;
 mod spread;
 mod stage;
 mod strip;
+mod text;
+mod type_menu;
 mod ways;
 
 pub(super) use full::book_full;
+use outline::Mark;
+pub(super) use outline::{bookish, headline, own_title};
 pub(crate) use pages::pieces;
+pub use pages::{Listing, PageFrame, PageSlot};
 pub(crate) use pages::{PageAsk, ReadEffect};
-pub use pages::{PageFrame, PageSlot};
 pub(super) use place::{arrow, clicked, wheel};
 pub(crate) use scroll::follow;
 pub(super) use scroll::{strip as strip_node, target as scroll_target};
 use spread::{Size, Spot, Spread};
 pub(super) use stage::{ReadSignals, STAGE, SURFACE};
+pub(crate) use text::Sheet;
+#[cfg(any(test, feature = "acceptance"))]
+pub(crate) use ways::PaperPick;
 use ways::{Direction, Way};
 pub use ways::{Layout, Pick};
 pub(crate) use ways::{Ways, ways_path};
@@ -56,8 +78,26 @@ pub enum ReadMessage {
     /// 列好了一本有哪几页。
     Listed {
         book: u64,
-        result: Result<Vec<Size>, String>,
+        result: Result<Listing, String>,
     },
+    /// 读出了一本文字书的内容。
+    #[doc(hidden)]
+    Opened {
+        book: u64,
+        result: Result<TextContents, String>,
+    },
+    /// 文字书分好了页。
+    #[doc(hidden)]
+    Set {
+        book: u64,
+        result: Result<TextPages, String>,
+    },
+    /// 主题换成了深色或浅色，「跟主题」的纸跟着变。
+    Dark(bool),
+    /// 目录开或关。
+    Outline(bool),
+    /// 到目录里的第几条。
+    Jump(usize),
     /// 取回了几页，每一页各有成败。
     Taken {
         ask: u64,
@@ -87,6 +127,12 @@ pub enum ReadMessage {
     Retry,
 }
 
+/// 一本文字书的内容，和分好的页。模块外面只转交。
+#[derive(Clone, Debug)]
+pub struct TextContents(pub(crate) Arc<Contents>);
+#[derive(Clone, Debug)]
+pub struct TextPages(pub(crate) Arc<Typeset>);
+
 pub(crate) fn read_message(message: ReadMessage) -> ShellMessage {
     ShellMessage::Read(message)
 }
@@ -94,7 +140,9 @@ pub(crate) fn read_message(message: ReadMessage) -> ShellMessage {
 /// 开着的一本。
 #[derive(Clone, Debug)]
 struct Book {
-    /// 每打开一次一个新号，旧的结果和画面按它认出来。
+    /// 每打开一次一个新号，旧的结果按它认出来。
+    id: u64,
+    /// 这一批画面的号。文字书重新排过、换了纸就换一个，旧画面不会当成新的。
     serial: u64,
     path: String,
     /// 素材编号，读到详情以前是空的。
@@ -104,6 +152,11 @@ struct Book {
     thumbnail: Option<String>,
     /// 每一页的宽高，还没列好时没有。
     pages: Option<Result<Vec<Size>, String>>,
+    outline: Arc<Vec<Mark>>,
+    /// 书自己写的从哪边翻。
+    direction: Option<Direction>,
+    /// 文字书才有。
+    text: Option<text::Text>,
 }
 
 impl Book {
@@ -131,6 +184,12 @@ pub struct ReadState {
     stamp: String,
     /// 正在看的那一页。双页时是这一开的第一页。
     page: usize,
+    /// 文字书看到了哪里，重新排过以后停回这里。
+    place: Option<Place>,
+    /// 现在是深色主题。
+    dark: bool,
+    /// 开着的单子是目录，不是翻页方式。
+    outline_open: bool,
     /// 从哪一页看起还没定：要等列出有几页，也等素材详情里的进度。
     start: Option<Start>,
     /// 连着往下读时自己换到的下一本，换过去时画面不动。
@@ -163,6 +222,8 @@ enum Start {
     Last,
     /// 文件变过，还停在这一页。
     At(usize),
+    /// 文字书的文件变过，还停在这里。
+    Place(Place),
 }
 
 impl ReadState {
@@ -192,6 +253,11 @@ impl ReadState {
     pub(super) fn rest_at(&mut self, within: f32) {
         self.spot.within = within;
         self.scroll_seq += 1;
+    }
+
+    /// 归约知道的主题深浅。
+    pub(crate) fn dark(&self) -> bool {
+        self.dark
     }
 
     fn book(&self) -> Option<&Book> {
@@ -235,14 +301,25 @@ impl ReadState {
     }
 }
 
-/// 取页插件把这种文件当书读。普通压缩包要元数据里有页数才算。
+/// 取页插件或文字书插件读这种文件。普通压缩包要元数据里有页数才算。
 fn readable(model: &ShellViewModel, extension: &str, counted: bool) -> bool {
+    declares(model, "pageReader", extension, counted)
+        || declares(model, "textReader", extension, false)
+}
+
+/// 这个文件由文字书插件读。
+fn text_book(model: &ShellViewModel, path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, extension)| declares(model, "textReader", extension, false))
+}
+
+fn declares(model: &ShellViewModel, reader: &str, extension: &str, counted: bool) -> bool {
     model
         .admin
         .plugins
         .iter()
         .filter(|plugin| plugin.enabled)
-        .filter_map(|plugin| plugin.contributes.get("pageReader"))
+        .filter_map(|plugin| plugin.contributes.get(reader))
         .any(|reader| {
             let lists = |key: &str| {
                 let listed = reader.get(key).and_then(serde_json::Value::as_array);
@@ -317,6 +394,15 @@ pub(super) fn can_full(model: &ShellViewModel) -> bool {
 pub(super) fn reduce(model: &mut ShellViewModel, message: ReadMessage) {
     match message {
         ReadMessage::Listed { book, result } => pages::listed(&mut model.read, book, result),
+        ReadMessage::Opened { book, result } => {
+            text::opened(&mut model.read, book, result.map(|contents| contents.0));
+        }
+        ReadMessage::Set { book, result } => {
+            text::set(&mut model.read, book, result.map(|pages| pages.0));
+        }
+        ReadMessage::Dark(dark) => model.read.dark = dark,
+        ReadMessage::Outline(open) => open_outline(model, open),
+        ReadMessage::Jump(index) => place::jump(model, index),
         ReadMessage::Taken { ask, pages } => pages::taken(&mut model.read, ask, pages),
         ReadMessage::Unusable(slots) => {
             for slot in slots {
@@ -339,12 +425,31 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ReadMessage) {
         ReadMessage::Scrolled { at_end, ended } => scroll::scrolled(model, at_end, ended),
         ReadMessage::Pick(pick) => {
             let state = &mut model.read;
-            if state.ways.pick(&state.series, pick) {
+            let (text, full) = (state.is_text(), state.full);
+            if state.ways.pick(&state.series, pick, text, full) {
                 state.effects.push(ReadEffect::PersistWays);
             }
         }
         ReadMessage::Retry => pages::retry(&mut model.read),
     }
+}
+
+/// 目录和翻页方式的单子只开一个。先开后关的两条消息次序不定，关的只管自己那一个。
+fn open_outline(model: &mut ShellViewModel, open: bool) {
+    if !open && !model.read.outline_open {
+        return;
+    }
+    model.read.outline_open = open;
+    model.image_view.open_menu(open);
+}
+
+/// 翻页方式的单子要开或关：目录开着时，关的消息不是给它的。返回照不照办。
+pub(super) fn menu_toggled(model: &mut ShellViewModel, open: bool) -> bool {
+    if !open && model.read.outline_open {
+        return false;
+    }
+    model.read.outline_open = false;
+    true
 }
 
 /// 归约收尾：换了书重新打开，定下从哪一页看起，排下要取的页。
@@ -358,6 +463,10 @@ pub(super) fn settle(model: &mut ShellViewModel) {
     place::open(model);
     model.read.way = way(model);
     model.read.full = model.image_view.is_full();
+    if !model.image_view.menu_open() {
+        model.read.outline_open = false;
+    }
+    text::arrange(&mut model.read);
     place::begin(model);
     place::reach_on(model);
     scroll::relaid(&mut model.read);
@@ -367,6 +476,14 @@ pub(super) fn settle(model: &mut ShellViewModel) {
 /// 选过的方向在先，再看文件上写的。
 fn way(model: &ShellViewModel) -> Way {
     let state = &model.read;
+    if state.is_text() {
+        // 竖排的书也排成了横的，都从左往右。
+        return Way {
+            layout: state.ways.text.layout,
+            cover_alone: false,
+            direction: Direction::Ltr,
+        };
+    }
     let written = || {
         let metadata = super::inspect_metadata_view::current_card_metadata(model);
         Direction::parse(metadata.get("readingDirection")?.as_str()?)
@@ -378,6 +495,7 @@ fn way(model: &ShellViewModel) -> Way {
             .ways
             .direction(&state.series)
             .or_else(written)
+            .or_else(|| state.book()?.direction)
             .unwrap_or_default(),
     }
 }
@@ -389,6 +507,8 @@ impl ReadState {
         self.shelf = pages::Shelf::default();
         self.start = None;
         self.following = None;
+        self.place = None;
+        self.outline_open = false;
         self.hover = None;
         self.laid = None;
         self.turned = 0.0;
@@ -417,8 +537,12 @@ pub(super) fn page(
         stacked,
         scope,
     };
-    media_page::page(page, stage::framed(signals, tallest), room, parts, frame)
+    let stage = stage::framed(signals, tallest);
+    let below = chapters::chapters(signals);
+    media_page::page(page, stage, below, room, parts, frame)
 }
 
+#[cfg(test)]
+mod book_tests;
 #[cfg(test)]
 mod tests;
