@@ -34,6 +34,7 @@ fn member(path: &str, number: Option<i64>, progress: Option<AssetProgress>) -> A
         thumbnail_path: None,
         title: path.rsplit('/').next().unwrap_or(path).into(),
         number,
+        unit: number.map(|_| "集".into()),
         duration_ms: progress.is_none().then_some(1_300_000),
         progress,
     }

@@ -1,6 +1,6 @@
 //! 测试用的假进程插件，只用标准库，由 `test_plugin.rs` 在测试时现编。
 //!
-//! 图片解码（`image.decode`）按文件名决定行为，别的按请求里的 `mode`；请求有 `log` 时先把 `tag` 追加到那个文件，
+//! 图片解码（`image.decode`）按文件名决定行为，取页（`book.list`、`book.extract`）按书的内容，别的按请求里的 `mode`；请求有 `log` 时先把 `tag` 追加到那个文件，
 //! 测试靠它核对调用有没有被重放。
 
 use std::io::{BufRead, Write};
@@ -21,12 +21,7 @@ fn decode(line: &str) -> &'static str {
     let source = path("absolutePath");
     let source = std::path::Path::new(&source);
     let name = source.file_name().unwrap().to_string_lossy();
-    let mut calls = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(source.with_file_name("calls"))
-        .unwrap();
-    writeln!(calls, "{name}").unwrap();
+    note_call(source, &name);
     if name.contains("exit") {
         std::process::exit(5);
     }
@@ -34,6 +29,50 @@ fn decode(line: &str) -> &'static str {
         std::fs::copy(source, path("outputPath")).unwrap();
     }
     r#"{"width":4000,"height":3000}"#
+}
+
+/// 在源文件同目录的 `calls` 里记一行。
+fn note_call(source: &std::path::Path, text: &str) {
+    let mut calls = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(source.with_file_name("calls"))
+        .unwrap();
+    writeln!(calls, "{text}").unwrap();
+}
+
+/// 假的书是一份文字，每行是同目录里当作一页的文件名；`!` 开头的那页取不出来。
+/// 列页时记一行「list 书名」，取页时记「页号,页号 书名」。
+fn book(line: &str, listing: bool) -> String {
+    let source = value(line, "absolutePath").unwrap().replace("\\\\", "\\");
+    let source = std::path::Path::new(&source);
+    let name = source.file_name().unwrap().to_string_lossy();
+    let text = std::fs::read_to_string(source).unwrap();
+    let pages = text.lines().collect::<Vec<_>>();
+    if listing {
+        note_call(source, &format!("list {name}"));
+        let pages = pages
+            .iter()
+            .map(|page| format!("{{\"name\":\"{page}\",\"width\":400,\"height\":300}}"))
+            .collect::<Vec<_>>();
+        return format!("{{\"pages\":[{}]}}", pages.join(","));
+    }
+    let mut asked = Vec::new();
+    let mut replies = Vec::new();
+    for part in line.split("\"index\":").skip(1) {
+        let index = part.split([',', '}']).next().unwrap();
+        let output = value(part, "outputPath").unwrap().replace("\\\\", "\\");
+        let page = pages[index.parse::<usize>().unwrap()];
+        asked.push(index);
+        if page.starts_with('!') {
+            replies.push(format!("{{\"index\":{index},\"error\":\"这一页坏了\"}}"));
+            continue;
+        }
+        std::fs::copy(source.with_file_name(page), output).unwrap();
+        replies.push(format!("{{\"index\":{index},\"name\":\"{page}\"}}"));
+    }
+    note_call(source, &format!("{} {name}", asked.join(",")));
+    format!("{{\"pages\":[{}]}}", replies.join(","))
 }
 
 fn main() {
@@ -58,6 +97,11 @@ fn main() {
         };
         if value(&line, "method") == Some("image.decode") {
             reply(format!("\"ok\":true,\"output\":{}", decode(&line)));
+            continue;
+        }
+        if let Some(method @ ("book.list" | "book.extract")) = value(&line, "method") {
+            let output = book(&line, method == "book.list");
+            reply(format!("\"ok\":true,\"output\":{output}"));
             continue;
         }
         let request = line.replace('\\', "\\\\").replace('"', "\\\"");

@@ -2,11 +2,16 @@
 //!
 //! 包发现、依赖解析、artifact 校验和 staging 由 Momo 负责；ABI 生命周期、有限队列和
 //! wire 请求由 mutsuki-plugin-host 负责。这里仅维护产品 generation、调用计数和协议路由；进程插件的
-//! 协议和重启在 `process.rs`，界面调用的通道在 `ui_lane.rs`，图片解码在 `image_decoder.rs`。
+//! 协议和重启在 `process.rs`，界面调用的通道在 `ui_lane.rs`，图片解码在 `image_decoder.rs`，
+//! 漫画取页在 `page_reader.rs`。
 
+mod file_call;
 mod image_decoder;
 #[cfg(test)]
 mod image_decoder_tests;
+mod page_reader;
+#[cfg(test)]
+mod page_reader_tests;
 mod process;
 mod restart;
 #[cfg(test)]
@@ -36,6 +41,11 @@ use sha2::{Digest, Sha256};
 pub(crate) use self::image_decoder::retry_image_decode;
 use self::image_decoder::DecoderTable;
 pub use self::image_decoder::{decode_image_with_plugin, plugin_decodes, PluginImage};
+pub(crate) use self::page_reader::book_cover;
+use self::page_reader::PageReaderTable;
+pub use self::page_reader::{
+    list_book_pages, plugin_reads_pages, read_book_pages, retry_book, BookPage,
+};
 use self::process::{ProcessLaunch, ProcessPolicy, ProcessSupervisor};
 use self::restart::RestartPolicy;
 pub use self::ui_lane::PluginUiCancellation;
@@ -68,6 +78,7 @@ pub struct MomoPluginRuntime {
     slots: RwLock<BTreeMap<String, Arc<PluginSlot>>>,
     /// 这一代里能解图片的插件，跟着 `slots` 一起换。
     decoders: RwLock<Arc<DecoderTable>>,
+    page_readers: RwLock<Arc<PageReaderTable>>,
     generation: AtomicU64,
     next_invocation: AtomicU64,
 }
@@ -101,6 +112,7 @@ impl MomoPluginRuntime {
             task_runtime,
             slots: RwLock::new(BTreeMap::new()),
             decoders: RwLock::default(),
+            page_readers: RwLock::default(),
             generation: AtomicU64::new(0),
             next_invocation: AtomicU64::new(1),
         }
@@ -113,8 +125,10 @@ impl MomoPluginRuntime {
         let specs = native_plugin_specs(&service_root);
         let next = self.load_slots(generation, &specs)?;
         let decoders = Arc::new(DecoderTable::new(&service_root, &specs));
+        let page_readers = Arc::new(PageReaderTable::new(&service_root, &specs));
         if generation == 1 {
             decoders.clear_leftovers();
+            page_readers.clear_leftovers();
         }
         let previous = {
             let mut slots = self
@@ -129,6 +143,10 @@ impl MomoPluginRuntime {
                 .decoders
                 .write()
                 .map_err(|_| "Momo 图片解码插件表的锁已损坏。".to_string())? = decoders;
+            *self
+                .page_readers
+                .write()
+                .map_err(|_| "Momo 取页插件表的锁已损坏。".to_string())? = page_readers;
             previous
         };
         drain_slots(previous);
@@ -137,6 +155,13 @@ impl MomoPluginRuntime {
 
     fn decoders(&self) -> Arc<DecoderTable> {
         self.decoders
+            .read()
+            .map(|table| table.clone())
+            .unwrap_or_default()
+    }
+
+    fn page_readers(&self) -> Arc<PageReaderTable> {
+        self.page_readers
             .read()
             .map(|table| table.clone())
             .unwrap_or_default()

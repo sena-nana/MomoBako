@@ -1,6 +1,6 @@
 //! Read-heavy repository orchestration for snapshots, search, metadata, and file preview.
 
-use crate::services::mutsuki_host::{self, PluginImage};
+use crate::services::mutsuki_host::{self, BookPage, PluginImage};
 use crate::services::repository::{
     AssetDetail, AssetGroupMembers, AssetProgress, CacheSnapshot, ContinueEntry,
     ContinueListRequest, FacetRequest, FacetResponse, FileBrowserSnapshot,
@@ -163,6 +163,37 @@ impl RepositoryQueryService {
         )
     }
 
+    /// 一本书有哪几页，按阅读次序。`retry` 时忘掉上次的失败，重新打开。
+    pub fn list_book_pages(
+        &self,
+        request: FileReadRequest,
+        retry: bool,
+    ) -> Result<Vec<BookPage>, String> {
+        let extension = extension_of(&request.path);
+        let path = self.resolve_file_path(request)?;
+        if retry {
+            mutsuki_host::retry_book(&path);
+        }
+        mutsuki_host::list_book_pages(&path, &extension)
+    }
+
+    /// 取出书里的几页，每一页各有成败。`max_edge` 是要多大的画面，只有交给解码插件的格式用得上。
+    pub fn read_book_pages(
+        &self,
+        request: FileReadRequest,
+        indexes: &[usize],
+        max_edge: u32,
+    ) -> Vec<(usize, Result<PluginImage, String>)> {
+        let extension = extension_of(&request.path);
+        match self.resolve_file_path(request) {
+            Ok(path) => mutsuki_host::read_book_pages(&path, &extension, indexes, max_edge),
+            Err(error) => indexes
+                .iter()
+                .map(|index| (*index, Err(error.clone())))
+                .collect(),
+        }
+    }
+
     /// 本地文件的绝对路径，给边读边解的播放用。检查和 `read_file` 相同，不记访问。
     pub fn resolve_file_path(
         &self,
@@ -185,4 +216,12 @@ impl RepositoryQueryService {
         self.runtime
             .read(move |state| state.get_cache_snapshot(&repo_id))
     }
+}
+
+fn extension_of(path: &str) -> String {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_string()
 }

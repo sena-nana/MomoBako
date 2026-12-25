@@ -103,7 +103,6 @@ use self::pathing::*;
 pub(crate) use self::playback::download_playlist_with_progress;
 pub(crate) use self::playback::download_playlist_with_progress_cancellable;
 pub(crate) use self::plugin::extract_zip_plugin;
-pub(crate) use self::plugin::image_decoder_of;
 pub(crate) use self::plugin::plugin_data_dir;
 pub(crate) use self::plugin::runtime_plugins_dir;
 use self::plugin::{
@@ -113,6 +112,7 @@ use self::plugin::{
     parser_block_reason, plugin_legacy_ids, read_plugin_manifest_from_archive,
     resolve_plugin_manifest_dependencies, shutdown_helper_state_dir,
 };
+pub(crate) use self::plugin::{image_decoder_of, page_reader_of};
 #[cfg(test)]
 use self::plugin::{is_repository_backend_plugin, parse_plugin_manifest};
 pub use self::plugin::{PLUGIN_UI_CALL_TIMEOUT, PLUGIN_UI_REQUEST_LIMIT};

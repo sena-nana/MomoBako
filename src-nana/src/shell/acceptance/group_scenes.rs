@@ -253,6 +253,7 @@ fn member(
         thumbnail_path: None,
         title: title.into(),
         number,
+        unit: number.map(|_| "集".into()),
         duration_ms: Some(duration_ms),
         progress: progress.map(|(status, percent)| AssetProgress {
             status: status.into(),

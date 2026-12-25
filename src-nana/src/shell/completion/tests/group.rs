@@ -48,6 +48,7 @@ fn answer(model: &mut ShellViewModel, others: &[&str]) {
             title: id.into(),
             extension: id.rsplit_once('.').map_or("mkv", |(_, end)| end).into(),
             number: None,
+            unit: None,
             duration_ms: None,
             thumbnail_path: None,
             is_virtual: id == "online",

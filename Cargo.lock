@@ -3532,6 +3532,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "momobako_reader_comic"
+version = "0.1.0"
+dependencies = [
+ "imagesize",
+ "momobako_mutsuki_plugin_sdk",
+ "roxmltree 0.21.1",
+ "serde",
+ "serde_json",
+ "sevenz-rust2",
+ "tar",
+ "unrar",
+ "zip 8.6.0",
+]
+
+[[package]]
 name = "momobako_service_archive_preview"
 version = "0.1.0"
 dependencies = [
@@ -6413,6 +6428,7 @@ dependencies = [
  "bzip2",
  "cbc 0.2.1",
  "crc32fast",
+ "flate2",
  "getrandom 0.4.3",
  "js-sys",
  "lzma-rust2 0.18.1",

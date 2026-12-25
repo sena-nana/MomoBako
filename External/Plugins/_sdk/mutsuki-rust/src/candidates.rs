@@ -101,6 +101,15 @@ pub fn defaults_batch(
     wanted: impl Fn(&DefaultsEntry) -> bool,
     read: impl Fn(&Path) -> Result<Map<String, Value>, String>,
 ) -> Result<Value, String> {
+    defaults_batch_with_entry(request, wanted, |_, path| read(path))
+}
+
+/// 和 [`defaults_batch`] 一样，`read` 还要看资源库里的路径或扩展名时用它。
+pub fn defaults_batch_with_entry(
+    request: PluginCallEnvelope,
+    wanted: impl Fn(&DefaultsEntry) -> bool,
+    read: impl Fn(&DefaultsEntry, &Path) -> Result<Map<String, Value>, String>,
+) -> Result<Value, String> {
     defaults_within(DEFAULTS_BUDGET, request, wanted, read)
 }
 
@@ -108,7 +117,7 @@ fn defaults_within(
     budget: Duration,
     request: PluginCallEnvelope,
     wanted: impl Fn(&DefaultsEntry) -> bool,
-    read: impl Fn(&Path) -> Result<Map<String, Value>, String>,
+    read: impl Fn(&DefaultsEntry, &Path) -> Result<Map<String, Value>, String>,
 ) -> Result<Value, String> {
     let started = Instant::now();
     if request.method != DEFAULTS_BATCH {
@@ -125,7 +134,7 @@ fn defaults_within(
             eprintln!("metadata defaults ran out of time, the rest waits for the next sync");
             break;
         }
-        let fields = catch_unwind(AssertUnwindSafe(|| read(file)))
+        let fields = catch_unwind(AssertUnwindSafe(|| read(&entry, file)))
             .unwrap_or_else(|_| Err("文件内容异常，解析中断".to_string()));
         match fields {
             Ok(fields) if fields.is_empty() => {}
@@ -258,7 +267,7 @@ mod tests {
             Duration::from_millis(20),
             request,
             |_| true,
-            |_| {
+            |_, _| {
                 std::thread::sleep(Duration::from_millis(30));
                 Ok(Map::from_iter([("width".to_string(), json!(1))]))
             },

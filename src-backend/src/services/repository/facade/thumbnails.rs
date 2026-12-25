@@ -5,7 +5,7 @@ use crate::services::mutsuki_host;
 use crate::services::repository::progress::overlay_asset_progress;
 
 impl RepositoryState {
-    /// 归解码插件解的图，在取写锁以前先解好画面。已经有缩略图、不归插件解或不是要生成的，什么都不做。
+    /// 归插件解的图和漫画的封面，在取写锁以前先解好画面。已经有缩略图、不归插件解或不是要生成的，什么都不做。
     pub(crate) fn prepare_thumbnail(&self, request: &ThumbnailRequest) -> PreparedThumbnail {
         let refresh = match request.action.as_deref() {
             None | Some("ensure") => false,
@@ -13,7 +13,8 @@ impl RepositoryState {
             Some(_) => return None,
         };
         let extension = Path::new(&request.path).extension()?.to_str()?;
-        if !mutsuki_host::plugin_decodes(extension) {
+        let book = self.reads_as_book(request, extension);
+        if !book && !mutsuki_host::plugin_decodes(extension) {
             return None;
         }
         if !refresh && self.has_thumbnail(request).unwrap_or(false) {
@@ -24,12 +25,53 @@ impl RepositoryState {
             path: request.path.clone(),
         });
         Some(path.and_then(|path| {
+            if book {
+                if refresh {
+                    mutsuki_host::retry_book(&path);
+                }
+                return mutsuki_host::book_cover(&path, extension, THUMBNAIL_SIZE)
+                    .map(|page| page.image);
+            }
             if refresh {
                 mutsuki_host::retry_image_decode(&path);
             }
             mutsuki_host::decode_image_with_plugin(&path, extension, THUMBNAIL_SIZE)
                 .map(|decoded| decoded.image)
         }))
+    }
+
+    /// 这个文件能不能一页一页读。普通压缩包要看元数据里有没有页数，查不出来时当成没有。
+    fn reads_as_book(&self, request: &ThumbnailRequest, extension: &str) -> bool {
+        if !mutsuki_host::plugin_reads_pages(extension, true) {
+            return false;
+        }
+        if mutsuki_host::plugin_reads_pages(extension, false) {
+            return true;
+        }
+        self.metadata_of_file(request)
+            .is_ok_and(|metadata| has_page_count(&metadata))
+    }
+
+    fn metadata_of_file(
+        &self,
+        request: &ThumbnailRequest,
+    ) -> Result<BTreeMap<String, serde_json::Value>, String> {
+        self.ensure_initialized()?;
+        let repo = self.load_repository_record(&request.repo_id)?;
+        let entry_path = normalize_entry_path(&request.path)?;
+        let connection = self.open_repository_connection(
+            &repo.summary.repo_id,
+            &repo.summary.path,
+            &repo.backend_record,
+        )?;
+        let asset_id = connection
+            .query_row(
+                "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'",
+                params![&request.repo_id, &entry_path],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(db_error)?;
+        load_metadata_map(&connection, &asset_id).map_err(db_error)
     }
 
     /// 这个文件现在有没有能用的缩略图，自定义的也算。只看，不改。
@@ -215,6 +257,7 @@ impl RepositoryState {
             AssetKinds::load(self).cover_folder(&file.extension, &metadata);
         let source = ThumbnailSource {
             prepared,
+            paged: has_page_count(&metadata),
             climb: cover_climb(&entry_path, cover_path.as_deref(), cover_name.as_deref()),
         };
         let existing_record =

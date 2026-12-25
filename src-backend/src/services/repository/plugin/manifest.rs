@@ -100,31 +100,88 @@ pub(crate) struct ImageDecoderContribution {
     pub(crate) extensions: Vec<String>,
 }
 
+/// 清单 `contributes.pageReader` 的内容，扩展名同样规整过。
+pub(crate) struct PageReaderContribution {
+    pub(crate) list_action: String,
+    pub(crate) extract_action: String,
+    /// 总是当书读的。
+    pub(crate) extensions: Vec<String>,
+    /// 普通压缩包：元数据里有 `pageCount` 时才当书读。
+    pub(crate) archives: Vec<String>,
+}
+
 /// 读图片解码的声明。没有声明时为空；不合规则时说明为什么不用它。
-///
-/// 只收独立进程：解码要处理来路不明的文件，坏文件最多让插件重启，不能带倒宿主。
 pub(crate) fn image_decoder_of(
     manifest: &PluginManifest,
 ) -> Option<Result<ImageDecoderContribution, String>> {
     let declared = manifest.contributes.get("imageDecoder")?;
-    let refuse = |reason: &str| {
-        Some(Err(format!(
-            "「{}」声明了图片解码，但{reason}，没有用它。",
-            manifest.name
-        )))
+    let action = declared_text(declared, "action");
+    let extensions = declared_extensions(declared, "extensions");
+    let missing = action.is_empty() || extensions.is_empty();
+    let checked = check_file_handler(
+        manifest,
+        "图片解码",
+        missing.then_some("action 或 extensions"),
+    );
+    Some(checked.map(|()| ImageDecoderContribution { action, extensions }))
+}
+
+/// 读取页的声明，规矩和图片解码一样。
+pub(crate) fn page_reader_of(
+    manifest: &PluginManifest,
+) -> Option<Result<PageReaderContribution, String>> {
+    let declared = manifest.contributes.get("pageReader")?;
+    let list_action = declared_text(declared, "listAction");
+    let extract_action = declared_text(declared, "extractAction");
+    let extensions = declared_extensions(declared, "extensions");
+    let missing = list_action.is_empty() || extract_action.is_empty() || extensions.is_empty();
+    let checked = check_file_handler(
+        manifest,
+        "取页",
+        missing.then_some("listAction、extractAction 或 extensions"),
+    );
+    Some(checked.map(|()| PageReaderContribution {
+        list_action,
+        extract_action,
+        extensions,
+        archives: declared_extensions(declared, "archives"),
+    }))
+}
+
+/// 替宿主打开文件的插件要守的规矩，不合时说明原因。
+///
+/// 只收独立进程：要处理来路不明的文件，坏文件最多让插件重启，不能带倒宿主。
+fn check_file_handler(
+    manifest: &PluginManifest,
+    ability: &str,
+    missing: Option<&str>,
+) -> Result<(), String> {
+    let reason = if manifest.runtime != "process" {
+        "不是独立进程插件".to_string()
+    } else if !plugin_declares_repository_read(manifest) {
+        "没有声明读取资源库文件的权限（readRepository）".to_string()
+    } else if let Some(missing) = missing {
+        format!("没有写 {missing}")
+    } else {
+        return Ok(());
     };
-    if manifest.runtime != "process" {
-        return refuse("不是独立进程插件");
-    }
-    if !plugin_declares_repository_read(manifest) {
-        return refuse("没有声明读取资源库文件的权限（readRepository）");
-    }
-    let action = declared
-        .get("action")
-        .and_then(|action| action.as_str())
-        .map_or("", str::trim);
-    let extensions = declared
-        .get("extensions")
+    Err(format!(
+        "「{}」声明了{ability}，但{reason}，没有用它。",
+        manifest.name
+    ))
+}
+
+fn declared_text(declared: &serde_json::Value, key: &str) -> String {
+    declared
+        .get(key)
+        .and_then(|text| text.as_str())
+        .map_or("", str::trim)
+        .to_string()
+}
+
+fn declared_extensions(declared: &serde_json::Value, key: &str) -> Vec<String> {
+    declared
+        .get(key)
         .and_then(|extensions| extensions.as_array())
         .into_iter()
         .flatten()
@@ -136,14 +193,7 @@ pub(crate) fn image_decoder_of(
                 .to_ascii_lowercase()
         })
         .filter(|extension| !extension.is_empty())
-        .collect::<Vec<_>>();
-    if action.is_empty() || extensions.is_empty() {
-        return refuse("没有写 action 或 extensions");
-    }
-    Some(Ok(ImageDecoderContribution {
-        action: action.to_string(),
-        extensions,
-    }))
+        .collect()
 }
 
 pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [PluginManifest]) {
@@ -215,9 +265,11 @@ pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [Pl
             None
         };
         let decoder_reason = image_decoder_of(manifest).and_then(Result::err);
+        let reader_reason = page_reader_of(manifest).and_then(Result::err);
         for reason in parser_block_reason(manifest)
             .into_iter()
             .chain(decoder_reason)
+            .chain(reader_reason)
         {
             manifest.degraded = true;
             manifest.degradation_reason = Some(match manifest.degradation_reason.take() {

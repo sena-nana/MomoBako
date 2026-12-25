@@ -12,18 +12,33 @@ pub(crate) type PreparedThumbnail = Option<Result<image::DynamicImage, String>>;
 #[derive(Default)]
 pub(super) struct ThumbnailSource {
     pub prepared: PreparedThumbnail,
+    /// 元数据里有页数：普通压缩包这时才当书读，封面是第一页。
+    pub paged: bool,
     /// 音频找封面能往上看几层文件夹，见 [`cover_climb`]。
     pub climb: usize,
 }
 
-/// 能不能为这个文件生成缩略图：仓库能本地读，扩展名是图片、视频或音频（音频取封面，见 `audio_tags`），或者有插件能解。
-fn thumbnail_generator_supports(repo: &RepositoryRecord, file: &DiscoveredFile) -> bool {
+/// 能不能为这个文件生成缩略图：仓库能本地读，扩展名是图片、视频或音频（音频取封面，见 `audio_tags`），或者有插件能解、能取页。
+fn thumbnail_generator_supports(
+    repo: &RepositoryRecord,
+    file: &DiscoveredFile,
+    paged: bool,
+) -> bool {
     let extension = file.extension.to_lowercase();
     repository_supports_local_read_access(repo)
         && (image_codec::is_image_extension(&extension)
             || is_video_extension(&extension)
             || audio_tags::has_cover_support(&extension)
-            || mutsuki_host::plugin_decodes(&extension))
+            || mutsuki_host::plugin_decodes(&extension)
+            || mutsuki_host::plugin_reads_pages(&extension, paged))
+}
+
+/// 元数据里有没有页数。取页插件认出普通压缩包是书时写下它。
+pub(super) fn has_page_count(metadata: &BTreeMap<String, serde_json::Value>) -> bool {
+    metadata
+        .get("pageCount")
+        .and_then(serde_json::Value::as_f64)
+        .is_some_and(|count| count > 0.0)
 }
 
 /// 这个文件生成的缩略图写在哪：仓库缩略图目录下，按仓库、路径和「generated」取 sha256 文件名。
@@ -104,7 +119,7 @@ fn generate_thumbnail_for_file(
     file: &DiscoveredFile,
     source: ThumbnailSource,
 ) -> Result<Option<String>, String> {
-    if !thumbnail_generator_supports(repo, file) {
+    if !thumbnail_generator_supports(repo, file, source.paged) {
         return Ok(None);
     }
     match write_generated_thumbnail(repo, repo_root, thumbnail_root, file, source) {
@@ -151,7 +166,7 @@ pub(super) fn ensure_thumbnail_for_file(
         }
         return generate_thumbnail_for_file(repo, repo_root, thumbnail_root, file, source);
     }
-    if !thumbnail_generator_supports(repo, file) {
+    if !thumbnail_generator_supports(repo, file, source.paged) {
         return Ok(existing);
     }
     write_generated_thumbnail(repo, repo_root, thumbnail_root, file, source).map_err(|error| {

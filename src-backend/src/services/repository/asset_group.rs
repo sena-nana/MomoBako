@@ -4,113 +4,21 @@
 //! 每个文件仍是独立素材，所以移动、改元数据和撤销都不需要为组另做一套。
 //! 用户手动合成的组写在元数据 `manualGroup` 里，不限类型，优先于插件的规则。
 
-use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use super::progress::load_shown_progress;
 use super::*;
 
+mod manual;
+mod order;
+
+pub(super) use manual::ManualGroupWrite;
+use order::{compare_order, natural_cmp, OrderValue};
+
 /// 手动合成的组：`{ id, title }`，编号相同就是同组。
 pub(super) const MANUAL_GROUP_KEY: &str = "manualGroup";
 /// 手动合成的组的叫法。
 const MANUAL_GROUP_LABEL: &str = "组";
-
-/// 算好的一次手动组改动：写给每个素材的值，空是离开现在的组。
-pub(super) struct ManualGroupWrite {
-    value: serde_json::Value,
-    /// 同组的都走了、只剩自己的素材：一起离开，不留下看不见又拆不掉的组。
-    alone: HashSet<String>,
-}
-
-impl ManualGroupWrite {
-    /// 查清楚要改哪些素材、写什么。给了 `id` 时把它在整个资源库里的成员都加进 `asset_ids`。
-    pub(super) fn resolve(
-        connection: &Connection,
-        repo_id: &str,
-        change: ManualGroupChange,
-        asset_ids: &mut Vec<String>,
-    ) -> Result<Self, String> {
-        let title = match change.title.as_deref().map(str::trim) {
-            Some("") => return Err("组名不能为空".to_string()),
-            title => title.map(str::to_string),
-        };
-        let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (asset_id, _, _, value, _) in
-            load_field_values(connection, repo_id, None, MANUAL_GROUP_KEY).map_err(db_error)?
-        {
-            if let Some(id) = field_text(MANUAL_GROUP_KEY, &value) {
-                groups.entry(id).or_default().push(asset_id);
-            }
-        }
-        if let Some(id) = &change.id {
-            let members = groups
-                .remove(id)
-                .ok_or_else(|| format!("manual group not found: {id}"))?;
-            asset_ids.extend(members);
-        }
-        // 写一个多归属成员会连着写它的全部别名，所以都按文件数，别名算同一个。
-        let aliases = load_alias_groups(connection, repo_id).map_err(db_error)?;
-        let file = |asset_id: &String| aliases.get(asset_id).unwrap_or(asset_id).clone();
-        let moved = asset_ids.iter().map(file).collect::<HashSet<_>>();
-        let mut alone = HashSet::new();
-        for members in groups.into_values() {
-            let leaving = members
-                .iter()
-                .any(|asset_id| moved.contains(&file(asset_id)));
-            let mut left = members
-                .into_iter()
-                .map(|asset_id| (file(&asset_id), asset_id))
-                .filter(|(file, _)| !moved.contains(file))
-                .collect::<BTreeMap<_, _>>();
-            if leaving && left.len() == 1 {
-                alone.extend(left.pop_first().map(|(_, asset_id)| asset_id));
-            }
-        }
-        let Some(title) = title else {
-            asset_ids.extend(alone.iter().cloned());
-            return Ok(Self {
-                value: serde_json::Value::Null,
-                alone,
-            });
-        };
-        let id = match change.id {
-            Some(id) => id,
-            None if moved.len() < 2 => {
-                return Err("至少要两个文件才能合成一组".to_string());
-            }
-            None => new_group_id()?,
-        };
-        asset_ids.extend(alone.iter().cloned());
-        Ok(Self {
-            value: serde_json::json!({ "id": id, "title": title }),
-            alone,
-        })
-    }
-
-    /// 和现状一样时没有要写的。
-    pub(super) fn patch(
-        &self,
-        asset_id: &str,
-        current: &BTreeMap<String, serde_json::Value>,
-    ) -> Option<(String, serde_json::Value)> {
-        let value = if self.alone.contains(asset_id) {
-            &serde_json::Value::Null
-        } else {
-            &self.value
-        };
-        let now = current
-            .get(MANUAL_GROUP_KEY)
-            .unwrap_or(&serde_json::Value::Null);
-        (now != value).then(|| (MANUAL_GROUP_KEY.to_string(), value.clone()))
-    }
-}
-
-/// 新组的编号：16 个随机字节。
-fn new_group_id() -> Result<String, String> {
-    let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes).map_err(|error| format!("组的编号没有生成：{error}"))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-}
 
 /// `contributes.libraryKind.group`。除 `label` 和 `unit` 外都是元数据字段名。
 #[derive(Debug, Deserialize)]
@@ -127,9 +35,26 @@ pub(super) struct GroupRule {
     /// 列出成员时用哪个字段当成员的标题，没写或没有值时用文件名。
     #[serde(default)]
     member_title: Option<String>,
-    /// 写了量词，就是说第一个排序字段给成员连续编号。
+    /// 写了量词，就是说排序字段给成员连续编号。
     #[serde(default)]
-    unit: Option<String>,
+    unit: Option<Units>,
+}
+
+/// 编号的量词：一个词说的是第一个排序字段，几个词依次对应前几个排序字段。
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Units {
+    One(String),
+    Each(Vec<String>),
+}
+
+impl Units {
+    fn words(&self) -> Vec<String> {
+        match self {
+            Self::One(word) => vec![word.clone()],
+            Self::Each(words) => words.clone(),
+        }
+    }
 }
 
 impl GroupRule {
@@ -159,85 +84,47 @@ struct Seed {
     title: String,
     subtitle: Option<String>,
     order: Vec<Option<OrderValue>>,
-    unit: Option<String>,
+    /// 前几个排序字段各自的量词；没有声明连续编号时是空的。
+    units: Vec<String>,
 }
 
-/// 组内排序用的值。数字和 `3/12` 这样的序号按数字比，排在文字前面；文字按自然序比。
-#[derive(Debug, PartialEq)]
-enum OrderValue {
-    Number(f64),
-    Text(String),
-}
-
-impl OrderValue {
-    fn read(value: &serde_json::Value) -> Option<Self> {
-        let text = text_of(value)?;
-        Some(match serial_number(&text) {
-            Some(number) => Self::Number(number),
-            None => Self::Text(text.to_lowercase()),
-        })
+impl Seed {
+    /// 这个成员按哪个字段编号：有值的里面最靠后的一个。既写了第 2 卷又写了第 9 话的是第 9 话。
+    fn numbered_by(&self) -> Option<(&str, &OrderValue)> {
+        self.units
+            .iter()
+            .zip(&self.order)
+            .rev()
+            .find_map(|(unit, value)| Some((unit.as_str(), value.as_ref()?)))
     }
 
-    fn compare(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Number(left), Self::Number(right)) => left.total_cmp(right),
-            (Self::Number(_), Self::Text(_)) => Ordering::Less,
-            (Self::Text(_), Self::Number(_)) => Ordering::Greater,
-            (Self::Text(left), Self::Text(right)) => natural_cmp(left, right),
+    /// 编号和它的量词，不是整数时没有。
+    fn number(&self) -> Option<(i64, &str)> {
+        match self.numbered_by()? {
+            (unit, OrderValue::Number(number)) if number.fract() == 0.0 && number.abs() < 1e9 => {
+                Some((*number as i64, unit))
+            }
+            _ => None,
         }
     }
 }
 
-/// 数字，或者 `3/12` 这样的「第几个 / 总数」。`1/序章.mp3` 是路径，不算序号。
-fn serial_number(text: &str) -> Option<f64> {
-    let number = |part: &str| {
-        part.trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|number| number.is_finite())
-    };
-    match text.split_once('/') {
-        Some((position, total)) => number(total).and(number(position)),
-        None => number(text),
-    }
-}
-
-/// 自然序：连着的数字按大小比，`2.mp3` 排在 `10.mp3` 前面；其余按字符比。
-fn natural_cmp(left: &str, right: &str) -> Ordering {
-    let (mut left_rest, mut right_rest) = (left, right);
-    while !left_rest.is_empty() && !right_rest.is_empty() {
-        let (left_part, left_next) = split_segment(left_rest);
-        let (right_part, right_next) = split_segment(right_rest);
-        let digits = |part: &str| part.starts_with(|character: char| character.is_ascii_digit());
-        let order = if digits(left_part) && digits(right_part) {
-            // 去掉前导零以后，位数多的大，一样多的按字符比，多长的数字都不会溢出。
-            let left_part = left_part.trim_start_matches('0');
-            let right_part = right_part.trim_start_matches('0');
-            left_part
-                .len()
-                .cmp(&right_part.len())
-                .then_with(|| left_part.cmp(right_part))
-        } else {
-            left_part.cmp(right_part)
+/// 整组的量词。只声明了一个时就是它；声明了几个时，有编号的成员用的都是同一个才算，卷和话混着的没有。
+fn group_unit<'a>(members: impl Iterator<Item = &'a Seed>) -> Option<String> {
+    let mut shared: Option<&str> = None;
+    for seed in members {
+        if let [only] = seed.units.as_slice() {
+            return Some(only.clone());
+        }
+        let Some((unit, _)) = seed.numbered_by() else {
+            continue;
         };
-        if order.is_ne() {
-            return order;
+        if shared.is_some_and(|shared| shared != unit) {
+            return None;
         }
-        (left_rest, right_rest) = (left_next, right_next);
+        shared = Some(unit);
     }
-    left_rest
-        .len()
-        .cmp(&right_rest.len())
-        .then_with(|| left.cmp(right))
-}
-
-/// 开头连着的一段数字或一段非数字，和剩下的部分。
-fn split_segment(text: &str) -> (&str, &str) {
-    let digits = text.starts_with(|character: char| character.is_ascii_digit());
-    let end = text
-        .find(|character: char| character.is_ascii_digit() != digits)
-        .unwrap_or(text.len());
-    text.split_at(end)
+    shared.map(str::to_string)
 }
 
 /// 能归组的条目：目录和智能文件夹的行、搜索命中。
@@ -287,7 +174,7 @@ impl GroupAsset {
     fn into_member(
         self,
         rule: Option<&GroupRule>,
-        number: Option<i64>,
+        number: Option<(i64, String)>,
         progress: &mut HashMap<String, AssetProgress>,
     ) -> AssetGroupMember {
         let filename = self.path.rsplit('/').next().unwrap_or_default();
@@ -304,9 +191,11 @@ impl GroupAsset {
             .filter_map(|key| self.metadata.get(*key))
             .find_map(positive_ms);
         let progress = progress.remove(&self.asset_id);
+        let (number, unit) = number.unzip();
         AssetGroupMember {
             title,
             number,
+            unit,
             duration_ms: duration_ms
                 .or_else(|| progress.as_ref().and_then(|progress| progress.duration_ms)),
             progress,
@@ -346,7 +235,7 @@ impl AssetKinds {
                 title: group.get("title").and_then(text_of).unwrap_or_default(),
                 subtitle: None,
                 order: Vec::new(),
-                unit: None,
+                units: Vec::new(),
             });
         }
         let rule = self.rule(kind)?;
@@ -371,7 +260,7 @@ impl AssetKinds {
                 .iter()
                 .map(|field| metadata.get(field).and_then(OrderValue::read))
                 .collect(),
-            unit: rule.unit.clone(),
+            units: rule.unit.as_ref().map(Units::words).unwrap_or_default(),
         })
     }
 
@@ -499,7 +388,7 @@ impl AssetKinds {
             subtitle: own.subtitle,
             count: seeds.len(),
             position,
-            unit: own.unit,
+            unit: group_unit(seeds.iter()),
             missing: missing_numbers(&seeds),
         };
         let members = seeds
@@ -507,7 +396,10 @@ impl AssetKinds {
             .zip(assets)
             .map(|(seed, asset)| {
                 let rule = self.rule(asset.kind.as_deref());
-                asset.into_member(rule, whole_number(seed), &mut progress)
+                let number = seed
+                    .number()
+                    .map(|(number, unit)| (number, unit.to_string()));
+                asset.into_member(rule, number, &mut progress)
             })
             .collect();
         Ok(Some(AssetGroupMembers { group, members }))
@@ -634,6 +526,7 @@ fn number_members(members: Vec<Member>) -> HashMap<String, AssetGroup> {
                 .then_with(|| natural_cmp(left_path, right_path))
         });
         let count = members.len();
+        let unit = group_unit(members.iter().map(|(_, seed)| seed));
         for (index, (path, seed)) in members.into_iter().enumerate() {
             groups.insert(
                 path,
@@ -644,7 +537,7 @@ fn number_members(members: Vec<Member>) -> HashMap<String, AssetGroup> {
                     subtitle: seed.subtitle,
                     count,
                     position: index + 1,
-                    unit: seed.unit,
+                    unit: unit.clone(),
                     missing: Vec::new(),
                 },
             );
@@ -653,23 +546,14 @@ fn number_members(members: Vec<Member>) -> HashMap<String, AssetGroup> {
     groups
 }
 
-/// 连续编号的组里这个成员的编号，不是整数时没有。
-fn whole_number(seed: &Seed) -> Option<i64> {
-    match seed.order.first() {
-        Some(Some(OrderValue::Number(number)))
-            if seed.unit.is_some() && number.fract() == 0.0 && number.abs() < 1e9 =>
-        {
-            Some(*number as i64)
-        }
-        _ => None,
-    }
-}
-
-/// 连续编号的组在最小和最大编号之间缺哪些号。有成员没有整数编号时不下结论。
+/// 连续编号的组在最小和最大编号之间缺哪些号。有成员没有整数编号、或者编号不是同一种时不下结论。
 fn missing_numbers(members: &[Seed]) -> Vec<i64> {
+    if group_unit(members.iter()).is_none() {
+        return Vec::new();
+    }
     let numbers = members
         .iter()
-        .map(whole_number)
+        .map(|seed| seed.number().map(|(number, _)| number))
         .collect::<Option<BTreeSet<_>>>();
     let Some(numbers) = numbers else {
         return Vec::new();
@@ -680,20 +564,6 @@ fn missing_numbers(members: &[Seed]) -> Vec<i64> {
         missing.extend((left + 1..*right).take(room));
     }
     missing
-}
-
-/// 逐个字段比，没有值的排在后面。
-fn compare_order(left: &[Option<OrderValue>], right: &[Option<OrderValue>]) -> Ordering {
-    left.iter()
-        .zip(right)
-        .map(|pair| match pair {
-            (Some(left), Some(right)) => left.compare(right),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
-        })
-        .find(|order| order.is_ne())
-        .unwrap_or(Ordering::Equal)
 }
 
 /// 文字和数字取成去掉首尾空白的文字，其他类型不能用来分组。
@@ -712,17 +582,6 @@ fn field_text(field: &str, value: &serde_json::Value) -> Option<String> {
         return value.get("id").and_then(text_of);
     }
     text_of(value)
-}
-
-/// 多归属成员各自的别名组编号，没有别名的不在里面。
-fn load_alias_groups(
-    connection: &Connection,
-    repo_id: &str,
-) -> Result<HashMap<String, String>, rusqlite::Error> {
-    let mut stmt = connection
-        .prepare("SELECT asset_id, alias_group_id FROM asset_alias_members WHERE repo_id = ?1")?;
-    let rows = stmt.query_map(params![repo_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    rows.collect()
 }
 
 /// 某个元数据字段的一个值：素材编号、路径、扩展名、值、是不是在线条目。
@@ -766,165 +625,4 @@ fn load_field_values(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    struct Item {
-        path: String,
-        kind: Option<String>,
-        metadata: BTreeMap<String, serde_json::Value>,
-        group: Option<AssetGroup>,
-    }
-
-    impl Groupable for Item {
-        fn group_path(&self) -> &str {
-            &self.path
-        }
-        fn group_kind(&self) -> Option<&str> {
-            self.kind.as_deref()
-        }
-        fn group_metadata(&self) -> &BTreeMap<String, serde_json::Value> {
-            &self.metadata
-        }
-        fn group_mut(&mut self) -> &mut Option<AssetGroup> {
-            &mut self.group
-        }
-    }
-
-    fn item(path: &str, kind: &str, metadata: serde_json::Value) -> Item {
-        Item {
-            path: path.to_string(),
-            kind: Some(kind.to_string()),
-            metadata: serde_json::from_value(metadata).unwrap(),
-            group: None,
-        }
-    }
-
-    fn grouped(mut items: Vec<Item>) -> Vec<Option<(String, usize, usize)>> {
-        let audio = json!({ "id": "audio", "group": {
-            "label": "专辑", "by": ["album", "albumArtist"], "title": "album",
-            "subtitle": "albumArtist", "order": ["discNumber", "trackNumber"]
-        } });
-        let broken = json!({ "id": "video", "group": { "label": "x", "by": [], "title": "y" } });
-        let kinds = AssetKinds::declared_by([("audio", &audio), ("video", &broken)].into_iter());
-        kinds.attach_groups(&mut items);
-        items
-            .into_iter()
-            .map(|item| {
-                item.group
-                    .map(|group| (group.title, group.count, group.position))
-            })
-            .collect()
-    }
-
-    #[test]
-    fn members_are_numbered_by_the_declared_order() {
-        let result = grouped(vec![
-            item(
-                "a.mp3",
-                "audio",
-                json!({ "album": "Night", "trackNumber": "10/12" }),
-            ),
-            item(
-                "b.mp3",
-                "audio",
-                json!({ "album": " night ", "trackNumber": 2 }),
-            ),
-            item("c.mp3", "audio", json!({ "album": "Night" })),
-        ]);
-        assert_eq!(result[0], Some(("Night".to_string(), 3, 2)));
-        assert_eq!(result[1].as_ref().unwrap().2, 1);
-        assert_eq!(result[2].as_ref().unwrap().2, 3, "没有序号的排最后");
-    }
-
-    #[test]
-    fn a_numbered_group_reports_the_gaps() {
-        let missing = |unit: Option<&str>, numbers: &[serde_json::Value]| {
-            let kind = json!({ "id": "anime", "group": {
-                "label": "系列", "by": ["title"], "title": "title",
-                "order": ["episodeNumber"], "unit": unit
-            } });
-            let kinds = AssetKinds::declared_by([("anime", &kind)].into_iter());
-            let seeds = numbers
-                .iter()
-                .map(|number| {
-                    let metadata = json!({ "title": "A", "episodeNumber": number });
-                    let metadata = serde_json::from_value(metadata).unwrap();
-                    kinds.seed(Some("anime"), &metadata).expect("成组")
-                })
-                .collect::<Vec<_>>();
-            missing_numbers(&seeds)
-        };
-        assert_eq!(
-            missing(Some("集"), &[json!(6), json!(3), json!("4")]),
-            [5],
-            "从最小的编号算起"
-        );
-        assert_eq!(
-            missing(Some("集"), &[json!(1), json!(1), json!(2)]),
-            Vec::<i64>::new()
-        );
-        assert_eq!(
-            missing(None, &[json!(1), json!(5)]),
-            Vec::<i64>::new(),
-            "没声明连续编号"
-        );
-        assert_eq!(
-            missing(Some("集"), &[json!(1), json!(5), json!("OVA")]),
-            Vec::<i64>::new()
-        );
-        assert_eq!(missing(Some("集"), &[json!(0), json!(9_000)]).len(), 100);
-    }
-
-    #[test]
-    fn members_are_looked_up_by_the_title() {
-        let video = json!({ "id": "video", "group": {
-            "label": "系列", "by": ["seasonNumber", "title"], "title": "title",
-        } });
-        let kinds = AssetKinds::declared_by([("video", &video)].into_iter());
-        let lookup = |metadata: serde_json::Value| {
-            let metadata = serde_json::from_value(metadata).expect("元数据");
-            kinds
-                .lookup_value(Some("video"), &metadata)
-                .map(|(field, value)| (field.to_string(), value))
-        };
-        let of = |field: &str, value: &str| Some((field.to_string(), value.to_string()));
-        assert_eq!(
-            lookup(json!({ "seasonNumber": 1, "title": "Harbor" })),
-            of("title", "harbor")
-        );
-        assert_eq!(
-            lookup(json!({ "seasonNumber": 1 })),
-            of("seasonNumber", "1")
-        );
-        assert_eq!(lookup(json!({ "title": "Harbor" })), None, "电影不成组");
-    }
-
-    #[test]
-    fn unrelated_assets_are_left_alone() {
-        let result = grouped(vec![
-            item(
-                "a.mp3",
-                "audio",
-                json!({ "album": "Night", "albumArtist": "A" }),
-            ),
-            item(
-                "b.mp3",
-                "audio",
-                json!({ "album": "Night", "albumArtist": "B" }),
-            ),
-            item("c.mp3", "audio", json!({ "albumArtist": "A" })),
-            item(
-                "d.mkv",
-                "video",
-                json!({ "album": "Night", "albumArtist": "A" }),
-            ),
-        ]);
-        assert_eq!(
-            result,
-            [None, None, None, None],
-            "只有一个成员或别的类型都不成组"
-        );
-    }
-}
+mod tests;

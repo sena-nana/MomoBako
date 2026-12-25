@@ -132,6 +132,7 @@ pub(super) fn field_label(key: &str) -> &str {
         "subtitleLanguages" => "字幕语言",
         "audioLanguages" => "音频语言",
         "fansubGroup" => "字幕组",
+        "scanlationGroup" => "汉化组",
         "bangumiId" => "Bangumi ID",
         "watchStatus" => "观看状态",
         "archiveFormat" => "压缩格式",

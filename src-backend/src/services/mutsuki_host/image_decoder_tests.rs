@@ -16,7 +16,7 @@ fn decoder(extensions: &[&str]) -> Value {
 }
 
 /// 左红右蓝的 PNG，假插件把它当解出的图原样交回。
-fn picture() -> Vec<u8> {
+pub(super) fn picture() -> Vec<u8> {
     let image = image::RgbImage::from_fn(400, 300, |x, _| {
         image::Rgb(if x < 200 {
             [220, 30, 30]
@@ -34,14 +34,18 @@ fn picture() -> Vec<u8> {
     bytes
 }
 
-struct Library {
-    fixture: Fixture,
-    folder: PathBuf,
+pub(super) struct Library {
+    pub(super) fixture: Fixture,
+    pub(super) folder: PathBuf,
 }
 
 impl Library {
     fn new(label: &str, files: &[(&str, &[u8])]) -> Self {
-        let fixture = Fixture::with_manifest(label, &decoder(&[".ARQ", "png"]));
+        Self::with_plugin(label, &decoder(&[".ARQ", "png"]), files)
+    }
+
+    pub(super) fn with_plugin(label: &str, plugin: &Value, files: &[(&str, &[u8])]) -> Self {
+        let fixture = Fixture::with_manifest(label, plugin);
         let snapshot = fixture
             .runtime
             .repository_state
@@ -61,7 +65,7 @@ impl Library {
         Self { fixture, folder }
     }
 
-    fn thumbnail(&self, path: &str, action: &str) -> Result<Option<String>, String> {
+    pub(super) fn thumbnail(&self, path: &str, action: &str) -> Result<Option<String>, String> {
         self.fixture
             .runtime
             .repository_state
@@ -88,7 +92,7 @@ impl Library {
     }
 
     /// 插件收到过哪些文件。
-    fn calls(&self) -> Vec<String> {
+    pub(super) fn calls(&self) -> Vec<String> {
         test_plugin::logged(&self.folder.join("calls"))
     }
 }

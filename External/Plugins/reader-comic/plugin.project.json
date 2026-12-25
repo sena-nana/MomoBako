@@ -1,0 +1,11 @@
+{
+  "pluginId": "momobako.reader.comic",
+  "build": {
+    "type": "cargo-process",
+    "sourceDir": "src",
+    "manifestPath": "Cargo.toml",
+    "outputDir": ".dist/reader-comic",
+    "binaryName": "momobako_reader_comic_runner",
+    "artifactPath": "momobako_reader_comic_runner.exe"
+  }
+}

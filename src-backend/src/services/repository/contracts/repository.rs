@@ -267,6 +267,8 @@ pub struct AssetGroupMember {
     pub title: String,
     /// 连续编号的组里这个成员的编号，不是整数时没有。
     pub number: Option<i64>,
+    /// 这个编号的量词：同一组里可能有的是「卷」有的是「话」。没有编号时没有。
+    pub unit: Option<String>,
     pub duration_ms: Option<u64>,
     /// 缩略图的绝对路径，自定义的优先，没有时为空。
     pub thumbnail_path: Option<String>,
