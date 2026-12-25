@@ -37,7 +37,7 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
         ("progressPercent", Some(percent)) => return format!("{}%", percent.round()),
         ("bitrate", Some(rate)) => return format!("{rate} kbps"),
         ("sampleRate", Some(rate)) => return format!("{} kHz", rate / 1000.0),
-        ("wordCount", Some(count)) if count >= 10_000.0 => {
+        ("wordCount" | "polygonCount" | "vertexCount", Some(count)) if count >= 10_000.0 => {
             return format!("{} 万", (count / 1000.0).round() / 10.0);
         }
         _ => {}
@@ -284,6 +284,8 @@ pub(super) fn field_label(key: &str) -> &str {
         "readingDirection" => "阅读方向",
         "format" => "格式",
         "polygonCount" => "面数",
+        "vertexCount" => "顶点数",
+        "dimensions" => "尺寸",
         "materials" => "材质",
         "textures" => "贴图",
         "rigged" => "骨骼绑定",
@@ -364,6 +366,7 @@ mod tests {
             ("album", json!(null), ""),
             ("wordCount", json!(123_600), "12.4 万"),
             ("wordCount", json!(3_214), "3214"),
+            ("polygonCount", json!(1_204_000), "120.4 万"),
             ("publishedAt", json!("2021-04"), "2021 年 4 月"),
         ] {
             assert_eq!(field_text(key, &value), text, "{key} {value}");

@@ -7,7 +7,7 @@
   "version": "0.1.0",
   "kind": "library-kind",
   "category": "library-kind",
-  "description": "为 3D 模型声明格式、材质、贴图、骨骼、动画和引擎兼容性。",
+  "description": "为 3D 模型声明格式、尺寸、面数、材质、贴图、骨骼、动画和引擎兼容性。",
   "capabilities": [
     "library-kind",
     "metadata-schema",
@@ -27,18 +27,30 @@
     "suggestMove"
   ],
   "requires": [],
-  "optional": [],
+  "optional": [
+    "momobako.parser.model"
+  ],
   "contributes": {
+    "ui": {
+      "version": 1,
+      "items": [
+        { "id": "model3d-inspector", "slot": "inspector", "kinds": ["model3d"], "entry": "ui/inspector.vue", "label": "模型信息" }
+      ]
+    },
     "libraryKind": {
       "id": "model3d",
       "label": "3D 模型",
+      "unit": "个",
+      "summary": ["format", "dimensions"],
       "match": [
         { "extensions": ["glb", "gltf", "obj", "fbx", "stl", "3mf", "ply", "dae", "usd", "usda", "usdc", "usdz", "blend", "c4d", "max", "ma", "mb", "step", "stp", "vrm"] }
       ],
       "fields": [
         "title",
         "format",
+        "dimensions",
         "polygonCount",
+        "vertexCount",
         "materials",
         "textures",
         "rigged",
@@ -58,6 +70,38 @@
         "format",
         "polygonCount",
         "updatedAt"
+      ],
+      "views": [
+        {
+          "id": "formats",
+          "label": "格式",
+          "groupBy": [
+            "format"
+          ],
+          "unit": "种格式",
+          "itemSort": [
+            "title"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "polygonCount"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.preview.three-model"

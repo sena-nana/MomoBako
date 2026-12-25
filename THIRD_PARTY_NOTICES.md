@@ -30,6 +30,10 @@ The bundled `momobako.decoder.image` plugin uses `heic-decoder` (MIT or Apache-2
 
 The bundled `momobako.parser.ebook` plugin renders PDF with `hayro` (MIT or Apache-2.0) and DJVU with `djvu-rs` (MIT), reads XHTML with `html5ever` (MIT or Apache-2.0) and XML with `roxmltree` (MIT or Apache-2.0). DRM-protected books are not decrypted.
 
+## 3D model plugin
+
+The bundled `momobako.parser.model` plugin reads glTF, OBJ, STL, PLY and 3MF with its own code. It decodes textures with `image` (MIT or Apache-2.0), reads the XML inside 3MF with `quick-xml` (MIT), unpacks 3MF with `zip` (MIT) and reads old MTL files with `encoding_rs` ((Apache-2.0 or MIT) and BSD-3-Clause). Its tests check the written files with `gltf` (MIT or Apache-2.0), which is not shipped with the plugin.
+
 ## Audio decoding
 
 Audio is decoded with `symphonia` and `symphonia-opus` (both MPL-2.0); tags, covers and lyrics are read with `lofty` (MIT or Apache-2.0). The desktop now contains its own AAC decoder. Some AAC profiles are covered by patents in some countries, and the source license of the decoder grants no license to them; a distributor should check this before shipping.
