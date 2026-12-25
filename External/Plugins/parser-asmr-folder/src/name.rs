@@ -100,6 +100,11 @@ fn code_span(name: &str) -> Option<(usize, usize)> {
 /// `【】` 是标题常用的装饰，留在标题里。
 pub fn read(name: &str, code: &str) -> Work {
     let mut work = Work::default();
+    // 编号和标题一起括在一对括号里：先去掉外面这对，不然标题会当成社团。
+    let name = match leading_bracket(name) {
+        Some((_, inside, rest)) if rest.trim().is_empty() && code_span(inside).is_some() => inside,
+        _ => name,
+    };
     let mut left = without_code(name);
     while let Some((start, end, inside)) = bracket_with(&left, |inside| voices(inside).is_some()) {
         work.voices.extend(voices(&inside).unwrap_or_default());

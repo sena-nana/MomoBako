@@ -73,6 +73,7 @@ fn folder_names() {
             "",
         ),
         ("RJ01234567 [MP3+WAV] 雨夜书店", "雨夜书店", "", ""),
+        ("[RJ01234567 雨夜书店]", "雨夜书店", "", ""),
         ("RJ01234567 (雨夜)书店", "(雨夜)书店", "", ""),
         (
             "雨夜书店 (CV.林屿(特别出演)) [RJ01234567]",
@@ -178,6 +179,7 @@ fn looks_inside_the_work() {
             json!({ "workId": "RJ111111", "lyricStatus": null })
         ),
     ]));
-    assert_eq!(again, json!({ work[0]: { "lyricStatus": "local" } }));
+    let missing = json!({ "asmrEntryKind": "audio", "lyricStatus": "local" });
+    assert_eq!(again, json!({ work[0]: missing }));
     let _ = fs::remove_dir_all(root);
 }

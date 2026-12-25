@@ -80,6 +80,10 @@ fn fields(entry: &Entry, works: &mut HashMap<PathBuf, bool>) -> Option<Map<Strin
         metadata.is_some_and(|metadata| metadata.contains_key(key))
     };
     if known(PARSED) {
+        // 以前的版本只给一部分格式写了是音轨还是附件，筛「有歌词」要用，一起补上。
+        if !known("asmrEntryKind") && !fields.is_empty() {
+            fields.insert("asmrEntryKind".into(), json!(role.id()));
+        }
         return (!fields.is_empty() && !known("lyricStatus")).then_some(fields);
     }
     let parts: Vec<&str> = entry
