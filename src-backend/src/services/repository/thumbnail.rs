@@ -30,7 +30,8 @@ fn thumbnail_generator_supports(
             || is_video_extension(&extension)
             || audio_tags::has_cover_support(&extension)
             || mutsuki_host::plugin_decodes(&extension)
-            || mutsuki_host::plugin_reads_pages(&extension, paged))
+            || mutsuki_host::plugin_reads_pages(&extension, paged)
+            || mutsuki_host::plugin_reads_text(&extension))
 }
 
 /// 元数据里有没有页数。取页插件认出普通压缩包是书时写下它。

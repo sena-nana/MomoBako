@@ -1,320 +1,204 @@
-//! 电子书解析器：从 EPUB 的包文档里读书名、作者、出版社、语言、ISBN、系列和出版日期，按路径交回元数据候选。
+//! 电子书插件：打开 PDF、DjVu、EPUB、MOBI、AZW3 和 FB2，同步时把书里写着的资料填进元数据。
+//!
+//! PDF 和 DjVu 一页一页画出来（`pdf.rs`、`djvu.rs`，共用的在 `pages.rs`）。其余的由文字排成：各自拆包
+//! （`epub.rs`、`mobi/`、`fb2.rs`），用 `markup.rs` 换成段落（`text.rs`），怎么排版是宿主的事。资料怎么变成字段
+//! 在 `meta.rs`。
+//!
+//! 宿主一次只问一件事，一节一节地要，所以手上留着最近打开的那一本。
 
-use std::fs::File;
-use std::io::{BufReader, Read, Seek};
-use std::path::Path;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::SystemTime;
 
 use momobako_mutsuki_plugin_sdk::{
-    candidates::{candidates_batch, put_text},
+    candidates::{defaults_batch_with_entry, DefaultsEntry},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
 };
-use roxmltree::{Document, Node};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use zip::ZipArchive;
 
-/// 候选的来源名。同一来源再读一次会换掉上一次的候选。
-const SOURCE: &str = "电子书信息";
-/// 包文档的上限。正常的只有几十 KB，再大多半是有意撑爆内存的文件。
-const MAX_XML_BYTES: u64 = 8 * 1024 * 1024;
-/// 标签最多套这么多层。解析库逐层递归，套得太深会用光栈，整个应用跟着退出。
-const MAX_DEPTH: usize = 200;
-/// 一个标签连同属性最长这么多字节。解析库查重名属性要两两比较，属性多到几十万个会卡住很多分钟。
-const MAX_TAG_BYTES: usize = 64 * 1024;
+mod css;
+mod djvu;
+mod epub;
+mod fb2;
+mod markup;
+mod meta;
+mod mobi;
+mod pages;
+mod pdf;
+#[cfg(test)]
+mod tests;
+mod text;
+mod xml;
+
+use meta::Size;
+use text::TextBook;
+
+/// 整个读进内存的文件最多这么大。
+const MAX_BOOK_BYTES: u64 = 1024 * 1024 * 1024;
+/// 书里的一个文件最多这么大，和宿主的上限一样。
+const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_FONT_BYTES: u64 = 8 * 1024 * 1024;
 
 export_mutsuki_momobako_plugin!(
     "momobako.parser.ebook",
     "0.1.0",
-    protocols = ["metadata.candidates.batch"],
+    protocols = [
+        "metadata.defaults.batch",
+        "book.list",
+        "book.extract",
+        "text.open",
+        "text.read",
+        "text.file",
+    ],
     requires = [],
     permissions = ["readRepository", "readMetadata", "writeCandidates"],
     handle_call
 );
 
-fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
-    candidates_batch(request, SOURCE, read_fields)
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Request {
+    absolute_path: PathBuf,
+    #[serde(default)]
+    outputs: Vec<pages::Output>,
+    max_edge: Option<u32>,
+    #[serde(default)]
+    section: usize,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    output_path: String,
 }
 
-fn read_fields(path: &Path) -> Result<Map<String, Value>, String> {
-    let file = File::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
-    let mut book = ZipArchive::new(BufReader::new(file))
-        .map_err(|error| format!("不是能识别的 EPUB 文件（{error}）"))?;
-    let container = entry_text(&mut book, "META-INF/container.xml")?;
-    let container = checked(&container)?;
-    let package = parse(&container)?
-        .descendants()
-        .find(|node| node.tag_name().name() == "rootfile")
-        .and_then(|node| node.attribute("full-path"))
-        .ok_or("EPUB 没有写包文档的位置")?
-        .to_string();
-    let package = entry_text(&mut book, &package)?;
-    let package = checked(&package)?;
-    Ok(package_fields(&parse(&package)?))
+/// 哪一类书，按扩展名分。
+#[derive(Clone, Copy, PartialEq)]
+enum Format {
+    Pdf,
+    Djvu,
+    Epub,
+    Mobi,
+    Fb2,
 }
 
-fn entry_text<R: Read + Seek>(book: &mut ZipArchive<R>, name: &str) -> Result<String, String> {
-    let entry = book
-        .by_name(name)
-        .map_err(|error| format!("EPUB 缺少 {name}（{error}）"))?;
-    let mut bytes = Vec::new();
-    entry
-        .take(MAX_XML_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("读不出 {name}（{error}）"))?;
-    if bytes.len() as u64 > MAX_XML_BYTES {
-        return Err(format!("{name} 太大"));
+/// 打开的一本。
+enum Book {
+    Pdf(hayro::hayro_syntax::Pdf),
+    Djvu(Box<djvu_rs::DjVuDocument>),
+    Text(Box<TextBook>),
+}
+
+/// 认一份文件用的：路径、大小、修改时间。
+type Mark = (PathBuf, u64, Option<SystemTime>);
+
+thread_local! {
+    /// 最近打开的一本。
+    static OPEN: RefCell<Option<(Mark, Rc<Book>)>> = const { RefCell::new(None) };
+}
+
+pub fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
+    if request.method == "metadata.defaults.batch" {
+        return defaults_batch_with_entry(request, wanted, |entry, path| fields(&entry.path, path));
     }
-    let text = String::from_utf8(bytes).map_err(|_| format!("{name} 不是 UTF-8"))?;
-    Ok(text.trim_start_matches('\u{feff}').to_string())
-}
-
-/// 交给解析库以前先收拾一遍，挡住有意撑爆内存或栈的文件。
-///
-/// 旧书带的 DOCTYPE 删掉。里面自带实体定义的删不干净，解析库不认 DOCTYPE，会报错，所以实体展开不了。
-/// 再从头扫一遍标签数层数：注释、CDATA 和处理指令里的不算，属性值里可以有 `>`。
-fn checked(text: &str) -> Result<String, String> {
-    let mut text = text.to_string();
-    if let Some(start) = text.find("<!DOCTYPE") {
-        if let Some(length) = text[start..].find('>') {
-            text.replace_range(start..=start + length, "");
-        }
+    let method = request.method;
+    let request: Request =
+        serde_json::from_value(request.payload).map_err(|error| error.to_string())?;
+    let path = &request.absolute_path;
+    if method == "text.file" {
+        let bytes = match Format::of(path) {
+            Some(Format::Epub) => epub::file(path, &request.name),
+            Some(Format::Mobi) => mobi::file(path, &request.name),
+            Some(Format::Fb2) => fb2::file(path, &request.name),
+            _ => Err("这种书里没有单独的文件".into()),
+        }?;
+        std::fs::write(&request.output_path, bytes)
+            .map_err(|error| format!("写不出来（{error}）"))?;
+        return Ok(json!({}));
     }
-    let mut depth = 0_usize;
-    let mut rest = text.as_str();
-    while let Some(start) = rest.find('<') {
-        rest = &rest[start..];
-        let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
-            .into_iter()
-            .find(|(open, _)| rest.starts_with(open));
-        if let Some((open, close)) = skipped {
-            let Some(end) = rest[open.len()..].find(close) else {
-                break;
-            };
-            rest = &rest[open.len() + end + close.len()..];
-            continue;
+    let edge = request.max_edge.unwrap_or(u32::MAX).max(16);
+    match (method.as_str(), &*opened(path)?) {
+        ("book.list", Book::Pdf(book)) => Ok(pdf::list(book)),
+        ("book.list", Book::Djvu(book)) => Ok(djvu::list(book)),
+        ("book.extract", Book::Pdf(book)) => {
+            Ok(json!({ "pages": pdf::draw(book, &request.outputs, edge) }))
         }
-        let mut quote = None;
-        let end = rest.bytes().position(|byte| match quote {
-            Some(open) => {
-                if byte == open {
-                    quote = None;
-                }
-                false
-            }
-            None => {
-                if matches!(byte, b'"' | b'\'') {
-                    quote = Some(byte);
-                }
-                byte == b'>'
-            }
-        });
-        let Some(end) = end else {
-            break;
-        };
-        if end > MAX_TAG_BYTES {
-            return Err("XML 里有特别长的标签".into());
+        ("book.extract", Book::Djvu(book)) => {
+            Ok(json!({ "pages": djvu::draw(book, &request.outputs, edge) }))
         }
-        if rest.starts_with("</") {
-            depth = depth.saturating_sub(1);
-        } else if !rest[..end].ends_with('/') {
-            depth += 1;
+        ("text.open", Book::Text(book)) => Ok(book.opened()),
+        ("text.read", Book::Text(book)) => {
+            let section = book.sections.get(request.section).ok_or("没有这一节")?;
+            Ok(json!({ "blocks": section.blocks }))
         }
-        if depth > MAX_DEPTH {
-            return Err("XML 套得太深".into());
-        }
-        rest = &rest[end + 1..];
+        (method, _) => Err(format!("unsupported method for this file: {method}")),
     }
-    Ok(text)
 }
 
-fn parse(text: &str) -> Result<Document<'_>, String> {
-    Document::parse(text).map_err(|error| format!("XML 有错（{error}）"))
-}
-
-fn text_of(node: &Node) -> String {
-    let text = node
-        .descendants()
-        .filter_map(|node| node.is_text().then(|| node.text()).flatten());
-    let text = text.collect::<String>();
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// 从包文档的 `metadata` 取字段。系列先认 EPUB 3 的 `belongs-to-collection`，再认 calibre 的写法。
-fn package_fields(document: &Document) -> Map<String, Value> {
-    let mut fields = Map::new();
-    let Some(metadata) = document
-        .descendants()
-        .find(|node| node.tag_name().name() == "metadata")
-    else {
-        return fields;
-    };
-    let all = |name: &'static str| {
-        metadata
-            .descendants()
-            .filter(move |node| node.tag_name().name() == name)
-            .map(|node| (node, text_of(&node)))
-            .filter(|(_, text)| !text.is_empty())
-    };
-    let first = |name| all(name).next().map(|(_, text)| text);
-    let property = |name: &str| {
-        all("meta")
-            .find(|(node, _)| node.attribute("property") == Some(name))
-            .map(|(_, text)| text)
-    };
-    let named = |name: &str| {
-        metadata
-            .descendants()
-            .find(|node| node.attribute("name") == Some(name))
-            .and_then(|node| node.attribute("content"))
-            .map(str::to_string)
-    };
-    let authors = all("creator").map(|(_, text)| text).collect::<Vec<_>>();
-    let isbn = all("identifier").find_map(|(_, text)| isbn(&text));
-    let texts = [
-        ("title", first("title")),
-        ("author", Some(authors.join("、"))),
-        ("publisher", first("publisher")),
-        ("language", first("language")),
-        ("isbn", isbn),
-        (
-            "series",
-            property("belongs-to-collection").or_else(|| named("calibre:series")),
-        ),
-        ("publishedAt", first("date").map(|text| day(&text))),
-    ];
-    for (key, value) in texts {
-        put_text(&mut fields, key, &value.unwrap_or_default());
-    }
-    let volume = property("group-position").or_else(|| named("calibre:series_index"));
-    if let Some(volume) = volume.and_then(|text| text.trim().parse::<f64>().ok()) {
-        if volume > 0.0 && volume.fract() == 0.0 {
-            fields.insert("volumeNumber".into(), json!(volume as u64));
-        } else if volume > 0.0 && volume.is_finite() {
-            fields.insert("volumeNumber".into(), json!(volume));
-        }
-    }
-    fields
-}
-
-/// `2026-12-01T00:00:00+00:00` 只留日期，免得界面按时区换算到前一天。
-fn day(text: &str) -> String {
-    text.split('T').next().unwrap_or(text).to_string()
-}
-
-/// 是 ISBN 的话去掉前缀和连字符交回。标识符里还会有 UUID 和书店编号，靠长度和校验位分辨。
-fn isbn(text: &str) -> Option<String> {
-    let text = text.to_uppercase();
-    let text = text.trim_start_matches("URN:").trim_start_matches("ISBN");
-    let text = text.trim_start_matches(':').replace(['-', ' '], "");
-    let digits = text
-        .chars()
-        .enumerate()
-        .map(|(index, c)| match c {
-            'X' if index == 9 => Some(10),
-            _ => c.to_digit(10),
+impl Format {
+    fn of(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        Some(match extension.as_str() {
+            "pdf" => Self::Pdf,
+            "djvu" | "djv" => Self::Djvu,
+            "epub" => Self::Epub,
+            "mobi" | "azw" | "azw3" | "prc" => Self::Mobi,
+            "fb2" | "fbz" => Self::Fb2,
+            _ => return None,
         })
-        .collect::<Option<Vec<_>>>()?;
-    let valid = match digits.len() {
-        10 => {
-            let sum = digits.iter().zip((1..=10).rev()).map(|(d, w)| d * w);
-            sum.sum::<u32>() % 11 == 0
-        }
-        13 => {
-            let sum = digits.iter().zip([1, 3].into_iter().cycle());
-            let book = text.starts_with("978") || text.starts_with("979");
-            book && sum.map(|(d, w)| d * w).sum::<u32>() % 10 == 0
-        }
-        _ => false,
-    };
-    valid.then_some(text)
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use momobako_mutsuki_plugin_sdk::candidates::batch_request;
-    use std::io::Write;
-
-    const CONTAINER: &str = r#"<?xml version="1.0"?>
-<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>
-<rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/>
-</rootfiles></container>"#;
-    const PACKAGE: &str = r#"<?xml version="1.0"?>
-<package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-<dc:identifier>urn:uuid:12345678-1234-1234-1234-123456789012</dc:identifier>
-<dc:identifier>urn:isbn:978-7-02-000220-7</dc:identifier>
-<dc:title>红楼梦
-  上册</dc:title><dc:creator>曹雪芹</dc:creator><dc:creator>高鹗</dc:creator>
-<dc:language>zh-CN</dc:language><dc:date>2008-07-01T00:00:00+00:00</dc:date>
-<meta name="calibre:series" content="四大名著"/><meta name="calibre:series_index" content="1.0"/>
-</metadata></package>"#;
-
-    fn epub(path: &Path, entries: &[(&str, &str)]) {
-        let mut writer = zip::ZipWriter::new(File::create(path).expect("epub"));
-        for (name, text) in entries {
-            writer
-                .start_file(*name, zip::write::SimpleFileOptions::default())
-                .expect("entry");
-            writer.write_all(text.as_bytes()).expect("entry body");
-        }
-        writer.finish().expect("epub");
+fn load(path: &Path) -> Result<Book, String> {
+    let text = |book: TextBook| Book::Text(Box::new(book));
+    match Format::of(path).ok_or("不认得这种书")? {
+        Format::Pdf => pdf::open(path).map(Book::Pdf),
+        Format::Djvu => djvu::open(path).map(|book| Book::Djvu(Box::new(book))),
+        Format::Epub => epub::open(path).map(text),
+        Format::Mobi => mobi::open(path).map(text),
+        Format::Fb2 => fb2::open(path).map(text),
     }
+}
 
-    #[test]
-    fn reads_the_package_document_and_reports_broken_books() {
-        let root = std::env::temp_dir().join(format!("momobako-ebook-{}", std::process::id()));
-        std::fs::create_dir_all(&root).expect("temp dir");
-        let files = ["a.epub", "b.epub", "c.epub"].map(|name| root.join(name));
-        let entries = [
-            ("META-INF/container.xml", CONTAINER),
-            ("OPS/book.opf", PACKAGE),
-        ];
-        epub(&files[0], &entries);
-        epub(&files[1], &entries[..1]);
-        std::fs::write(&files[2], b"not a book").expect("bad file");
-        let request = batch_request(
-            ["a", "b", "c"]
-                .into_iter()
-                .zip(files.iter().map(|file| file.as_path())),
-        );
-        let answer = handle_call(request).expect("batch");
-        assert_eq!(
-            answer["candidatesByPath"]["a"]["fields"],
-            json!({
-                "title": "红楼梦 上册", "author": "曹雪芹、高鹗", "language": "zh-CN",
-                "isbn": "9787020002207", "series": "四大名著", "volumeNumber": 1,
-                "publishedAt": "2008-07-01",
-            })
-        );
-        assert!(answer["errorsByPath"]["b"].is_string());
-        assert!(answer["errorsByPath"]["c"].is_string());
-        let _ = std::fs::remove_dir_all(root);
+/// 打开一本；还是上次那本而且文件没变时接着用。
+fn opened(path: &Path) -> Result<Rc<Book>, String> {
+    let info = std::fs::metadata(path).map_err(|error| format!("读不出文件（{error}）"))?;
+    let mark = (path.to_path_buf(), info.len(), info.modified().ok());
+    let known = OPEN.with_borrow(|open| {
+        let (known, book) = open.as_ref()?;
+        (*known == mark).then(|| book.clone())
+    });
+    if let Some(book) = known {
+        return Ok(book);
     }
+    // 先放掉上一本，两本大书不同时占着内存。
+    OPEN.set(None);
+    let book = Rc::new(load(path)?);
+    OPEN.set(Some((mark, book.clone())));
+    Ok(book)
+}
 
-    /// 套得太深和自带实体的都报错；带普通 DOCTYPE 的照常读。
-    #[test]
-    fn hostile_xml_is_refused_before_parsing() {
-        let read = |text: &str| checked(text).and_then(|text| parse(&text).map(|_| ()));
-        assert!(read(&"<a>".repeat(500_000)).is_err());
-        let deep = format!("{}{}", "<a b='/>'>".repeat(300), "</a>".repeat(300));
-        assert!(read(&deep).is_err_and(|error| error.contains("太深")));
-        let hidden = format!("<r><!-- {} -->{}</r>", "</a>".repeat(300), &deep);
-        assert!(read(&hidden).is_err_and(|error| error.contains("太深")));
-        assert!(read("<!DOCTYPE a [<!ENTITY e \"x\">]><a>&e;</a>").is_err());
-        assert!(read("<!DOCTYPE a [<!ELEMENT a \"<!--\">]><a/>").is_err());
-        assert!(read("<!DOCTYPE package PUBLIC \"x\" \"y\"><package/>").is_ok());
-        let attributes = (0..50_000)
-            .map(|at| format!(" a{at}=\"\""))
-            .collect::<String>();
-        assert!(read(&format!("<r{attributes}/>")).is_err_and(|error| error.contains("特别长")));
-        let flat = format!("<r>{}</r>", "<a/><b>1</b>".repeat(1000));
-        assert!(read(&flat).is_ok());
+fn read_whole(path: &Path) -> Result<Vec<u8>, String> {
+    let size = std::fs::metadata(path).map(|info| info.len());
+    if size.is_ok_and(|size| size > MAX_BOOK_BYTES) {
+        return Err("文件太大".into());
     }
+    std::fs::read(path).map_err(|error| format!("读不出文件（{error}）"))
+}
 
-    #[test]
-    fn isbn_needs_a_valid_check_digit() {
-        assert_eq!(isbn("0-8044-2957-X").as_deref(), Some("080442957X"));
-        assert_eq!(isbn("ISBN:9787020002207").as_deref(), Some("9787020002207"));
-        assert_eq!(isbn("9787020002208"), None);
-        assert_eq!(isbn("1234567890123"), None);
-    }
+/// 有页数或字数就是读过了：每次同步都会把全部文件再交来一遍。
+fn wanted(entry: &DefaultsEntry) -> bool {
+    let known = ["pageCount", "wordCount"];
+    let name = format!("a.{}", entry.extension);
+    !known.iter().any(|key| entry.metadata.contains_key(*key))
+        && Format::of(Path::new(&name)).is_some()
+}
+
+fn fields(path: &str, file: &Path) -> Result<Map<String, Value>, String> {
+    let (info, size) = match load(file)? {
+        Book::Pdf(book) => (pdf::info(&book), Size::Pages(book.pages().len())),
+        Book::Djvu(book) => (djvu::info(&book), Size::Pages(book.page_count())),
+        Book::Text(book) => (book.info.clone(), Size::Words(book.words().max(1))),
+    };
+    Ok(meta::fields(info, path, size))
 }

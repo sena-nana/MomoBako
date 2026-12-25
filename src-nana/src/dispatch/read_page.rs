@@ -39,7 +39,7 @@ pub(crate) fn effects(
                             let request = FileReadRequest { repo_id, path };
                             let pages = query.list_book_pages(request, retry);
                             done(pages.map(|pages| {
-                                let size = pages.into_iter();
+                                let size = pages.pages.into_iter();
                                 size.map(|page| page.width.zip(page.height)).collect()
                             }))
                         }

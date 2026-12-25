@@ -40,8 +40,11 @@ impl RepositoryState {
         }))
     }
 
-    /// 这个文件能不能一页一页读。普通压缩包要看元数据里有没有页数，查不出来时当成没有。
+    /// 这个文件能不能当书读。普通压缩包要看元数据里有没有页数，查不出来时当成没有。
     fn reads_as_book(&self, request: &ThumbnailRequest, extension: &str) -> bool {
+        if mutsuki_host::plugin_reads_text(extension) {
+            return true;
+        }
         if !mutsuki_host::plugin_reads_pages(extension, true) {
             return false;
         }

@@ -1,6 +1,6 @@
 //! 测试用的假进程插件，只用标准库，由 `test_plugin.rs` 在测试时现编。
 //!
-//! 图片解码（`image.decode`）按文件名决定行为，取页（`book.list`、`book.extract`）按书的内容，别的按请求里的 `mode`；请求有 `log` 时先把 `tag` 追加到那个文件，
+//! 图片解码（`image.decode`）按文件名决定行为，取页（`book.list`、`book.extract`）和文字书（`text.*`）按书的内容，别的按请求里的 `mode`；请求有 `log` 时先把 `tag` 追加到那个文件，
 //! 测试靠它核对调用有没有被重放。
 
 use std::io::{BufRead, Write};
@@ -55,7 +55,11 @@ fn book(line: &str, listing: bool) -> String {
             .iter()
             .map(|page| format!("{{\"name\":\"{page}\",\"width\":400,\"height\":300}}"))
             .collect::<Vec<_>>();
-        return format!("{{\"pages\":[{}]}}", pages.join(","));
+        // 第二条指到书外面去了。
+        return format!(
+            "{{\"pages\":[{}],\"direction\":\"ltr\",\"outline\":[{{\"title\":\"第一章\",\"level\":1,\"page\":0}},{{\"title\":\"没有\",\"level\":1,\"page\":99}}]}}",
+            pages.join(",")
+        );
     }
     let mut asked = Vec::new();
     let mut replies = Vec::new();
@@ -71,8 +75,46 @@ fn book(line: &str, listing: bool) -> String {
         std::fs::copy(source.with_file_name(page), output).unwrap();
         replies.push(format!("{{\"index\":{index},\"name\":\"{page}\"}}"));
     }
-    note_call(source, &format!("{} {name}", asked.join(",")));
+    let edge = value(line, "maxEdge").map_or(String::new(), |edge| format!("@{edge}"));
+    note_call(source, &format!("{}{edge} {name}", asked.join(",")));
     format!("{{\"pages\":[{}]}}", replies.join(","))
+}
+
+/// 假的文字书也是一份文字，一行是一节；第一行写着 `cover` 时有封面，写着 `locked` 时打不开。
+fn text(line: &str, method: &str) -> Result<String, String> {
+    let source = value(line, "absolutePath").unwrap().replace("\\\\", "\\");
+    let source = std::path::Path::new(&source);
+    let text = std::fs::read_to_string(source).unwrap();
+    let lines = text.lines().collect::<Vec<_>>();
+    note_call(source, method);
+    match method {
+        "text.open" if lines[0] == "locked" => Err("这本书有版权保护".into()),
+        "text.open" => {
+            let sections = lines
+                .iter()
+                .map(|line| format!("{{\"chars\":{}}}", line.chars().count()))
+                .collect::<Vec<_>>();
+            let cover = if lines[0] == "cover" { "\"p.png\"" } else { "null" };
+            Ok(format!(
+                "{{\"sections\":[{}],\"cover\":{cover},\"outline\":[{{\"title\":\"一\",\"level\":1,\"section\":0,\"block\":0}},{{\"title\":\"没有\",\"level\":1,\"section\":99,\"block\":0}}]}}",
+                sections.join(",")
+            ))
+        }
+        "text.read" => {
+            let section = value(line, "section").unwrap().parse::<usize>().unwrap();
+            let line = lines.get(section).ok_or("没有这一节")?;
+            Ok(format!(
+                "{{\"blocks\":[{{\"kind\":\"heading\",\"level\":1,\"spans\":[{{\"text\":\"{line}\",\"bold\":true}}]}},{{\"kind\":\"奇怪的\"}}]}}"
+            ))
+        }
+        _ => {
+            let name = value(line, "name").unwrap();
+            let output = value(line, "outputPath").unwrap().replace("\\\\", "\\");
+            std::fs::copy(source.with_file_name(name), output)
+                .map(|_| "{}".to_string())
+                .map_err(|_| "书里没有这个文件".to_string())
+        }
+    }
 }
 
 fn main() {
@@ -102,6 +144,13 @@ fn main() {
         if let Some(method @ ("book.list" | "book.extract")) = value(&line, "method") {
             let output = book(&line, method == "book.list");
             reply(format!("\"ok\":true,\"output\":{output}"));
+            continue;
+        }
+        if let Some(method) = value(&line, "method").filter(|method| method.starts_with("text.")) {
+            reply(match text(&line, method) {
+                Ok(output) => format!("\"ok\":true,\"output\":{output}"),
+                Err(error) => format!("\"ok\":false,\"error\":\"{error}\""),
+            });
             continue;
         }
         let request = line.replace('\\', "\\\\").replace('"', "\\\"");

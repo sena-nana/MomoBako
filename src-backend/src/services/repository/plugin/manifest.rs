@@ -108,6 +108,16 @@ pub(crate) struct PageReaderContribution {
     pub(crate) extensions: Vec<String>,
     /// 普通压缩包：元数据里有 `pageCount` 时才当书读。
     pub(crate) archives: Vec<String>,
+    /// 页是照要的大小现画的。
+    pub(crate) scalable: bool,
+}
+
+/// 清单 `contributes.textReader` 的内容，扩展名同样规整过。
+pub(crate) struct TextReaderContribution {
+    pub(crate) open_action: String,
+    pub(crate) read_action: String,
+    pub(crate) file_action: String,
+    pub(crate) extensions: Vec<String>,
 }
 
 /// 读图片解码的声明。没有声明时为空；不合规则时说明为什么不用它。
@@ -145,7 +155,33 @@ pub(crate) fn page_reader_of(
         extract_action,
         extensions,
         archives: declared_extensions(declared, "archives"),
+        scalable: declared.get("scalable") == Some(&serde_json::Value::Bool(true)),
     }))
+}
+
+/// 读文字书的声明，规矩也一样。
+pub(crate) fn text_reader_of(
+    manifest: &PluginManifest,
+) -> Option<Result<TextReaderContribution, String>> {
+    let declared = manifest.contributes.get("textReader")?;
+    let reader = TextReaderContribution {
+        open_action: declared_text(declared, "openAction"),
+        read_action: declared_text(declared, "readAction"),
+        file_action: declared_text(declared, "fileAction"),
+        extensions: declared_extensions(declared, "extensions"),
+    };
+    let actions = [
+        &reader.open_action,
+        &reader.read_action,
+        &reader.file_action,
+    ];
+    let missing = actions.iter().any(|action| action.is_empty()) || reader.extensions.is_empty();
+    let checked = check_file_handler(
+        manifest,
+        "打开文字书",
+        missing.then_some("openAction、readAction、fileAction 或 extensions"),
+    );
+    Some(checked.map(|()| reader))
 }
 
 /// 替宿主打开文件的插件要守的规矩，不合时说明原因。
@@ -266,10 +302,12 @@ pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [Pl
         };
         let decoder_reason = image_decoder_of(manifest).and_then(Result::err);
         let reader_reason = page_reader_of(manifest).and_then(Result::err);
+        let text_reason = text_reader_of(manifest).and_then(Result::err);
         for reason in parser_block_reason(manifest)
             .into_iter()
             .chain(decoder_reason)
             .chain(reader_reason)
+            .chain(text_reason)
         {
             manifest.degraded = true;
             manifest.degradation_reason = Some(match manifest.degradation_reason.take() {

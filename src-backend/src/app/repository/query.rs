@@ -1,6 +1,6 @@
 //! Read-heavy repository orchestration for snapshots, search, metadata, and file preview.
 
-use crate::services::mutsuki_host::{self, BookPage, PluginImage};
+use crate::services::mutsuki_host::{self, BookPages, PluginImage, TextBlock, TextBook};
 use crate::services::repository::{
     AssetDetail, AssetGroupMembers, AssetProgress, CacheSnapshot, ContinueEntry,
     ContinueListRequest, FacetRequest, FacetResponse, FileBrowserSnapshot,
@@ -168,7 +168,7 @@ impl RepositoryQueryService {
         &self,
         request: FileReadRequest,
         retry: bool,
-    ) -> Result<Vec<BookPage>, String> {
+    ) -> Result<BookPages, String> {
         let extension = extension_of(&request.path);
         let path = self.resolve_file_path(request)?;
         if retry {
@@ -177,7 +177,7 @@ impl RepositoryQueryService {
         mutsuki_host::list_book_pages(&path, &extension)
     }
 
-    /// 取出书里的几页，每一页各有成败。`max_edge` 是要多大的画面，只有交给解码插件的格式用得上。
+    /// 取出书里的几页，每一页各有成败。`max_edge` 是要多大的画面，现画的页和交给解码插件的格式照它来。
     /// `retry` 忘掉以前没成的，重新取。
     pub fn read_book_pages(
         &self,
@@ -194,6 +194,50 @@ impl RepositoryQueryService {
                 .map(|index| (*index, Err(error.clone())))
                 .collect(),
         }
+    }
+
+    /// 打开一本文字书：目录、有哪几节、封面和字体叫什么。`retry` 忘掉以前的失败。
+    pub fn open_text_book(
+        &self,
+        request: FileReadRequest,
+        retry: bool,
+    ) -> Result<TextBook, String> {
+        let extension = extension_of(&request.path);
+        let path = self.resolve_file_path(request)?;
+        if retry {
+            mutsuki_host::retry_book(&path);
+        }
+        mutsuki_host::open_text_book(&path, &extension)
+    }
+
+    /// 文字书第 `section` 节的全部段落。
+    pub fn read_text_section(
+        &self,
+        request: FileReadRequest,
+        section: usize,
+    ) -> Result<Vec<TextBlock>, String> {
+        let extension = extension_of(&request.path);
+        let path = self.resolve_file_path(request)?;
+        mutsuki_host::read_text_section(&path, &extension, section)
+    }
+
+    /// 文字书里的一张图。
+    pub fn read_text_picture(
+        &self,
+        request: FileReadRequest,
+        name: &str,
+        max_edge: u32,
+    ) -> Result<PluginImage, String> {
+        let extension = extension_of(&request.path);
+        let path = self.resolve_file_path(request)?;
+        mutsuki_host::read_text_picture(&path, &extension, name, max_edge)
+    }
+
+    /// 文字书自带的字体。
+    pub fn read_text_font(&self, request: FileReadRequest, name: &str) -> Result<Vec<u8>, String> {
+        let extension = extension_of(&request.path);
+        let path = self.resolve_file_path(request)?;
+        mutsuki_host::read_text_font(&path, &extension, name)
     }
 
     /// 本地文件的绝对路径，给边读边解的播放用。检查和 `read_file` 相同，不记访问。

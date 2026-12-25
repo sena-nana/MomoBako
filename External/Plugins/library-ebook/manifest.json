@@ -32,13 +32,20 @@
     "momobako.parser.ebook"
   ],
   "contributes": {
+    "ui": {
+      "version": 1,
+      "items": [
+        { "id": "ebook-inspector", "slot": "inspector", "kinds": ["ebook"], "entry": "ui/inspector.vue", "label": "图书信息" }
+      ]
+    },
     "libraryKind": {
       "id": "ebook",
       "label": "电子书",
       "unit": "本",
       "match": [
-        { "extensions": ["epub", "mobi", "azw", "azw3", "fb2", "pdf", "djvu"] }
+        { "extensions": ["epub", "mobi", "azw", "azw3", "prc", "fb2", "fbz", "pdf", "djvu", "djv"] }
       ],
+      "group": { "label": "系列", "by": ["series"], "title": "series", "subtitle": "author", "memberTitle": "title", "order": ["volumeNumber"], "unit": ["本"] },
       "fields": [
         "title",
         "author",

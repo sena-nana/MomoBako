@@ -52,7 +52,7 @@ fn read_again(
         .collect()
 }
 
-fn list(library: &Library, path: &str, retry: bool) -> Result<Vec<BookPage>, String> {
+fn list(library: &Library, path: &str, retry: bool) -> Result<BookPages, String> {
     RepositoryQueryService::new(library.fixture.runtime.clone())
         .list_book_pages(request(library, path), retry)
 }
@@ -74,9 +74,11 @@ fn pages_are_taken_once_and_kept_while_the_book_is_open() {
             ("c.cbq", "p.png"),
         ],
     );
-    let pages = list(&library, "a.cbq", false).unwrap();
-    assert_eq!(pages.len(), 4);
-    assert_eq!(pages[0].width, Some(400));
+    let book = list(&library, "a.cbq", false).unwrap();
+    assert_eq!(book.pages.len(), 4);
+    assert_eq!(book.pages[0].width, Some(400));
+    assert_eq!(book.outline.len(), 1, "指到书外面的不要");
+    assert_eq!(book.direction.as_deref(), Some("ltr"));
 
     let bad = Err("这一页坏了".to_string());
     assert_eq!(
@@ -97,8 +99,27 @@ fn pages_are_taken_once_and_kept_while_the_book_is_open() {
 
     // 文件换过以后重新打开。
     fs::write(library.folder.join("a.cbq"), "p.png\np.png").unwrap();
-    assert_eq!(list(&library, "a.cbq", false).unwrap().len(), 2);
+    assert_eq!(list(&library, "a.cbq", false).unwrap().pages.len(), 2);
     assert_eq!(folders(&library), 2);
+}
+
+/// 现画的页照要的大小画，要得更大时再画，画过更大的接着用；宽高说的是最大能画多大。
+#[test]
+fn a_scalable_page_is_drawn_again_only_when_wanted_larger() {
+    let mut manifest = reader();
+    manifest["contributes"]["pageReader"]["scalable"] = json!(true);
+    let picture = picture();
+    let files: [(&str, &[u8]); 2] = [("p.png", &picture), ("a.cbq", b"p.png\n!p.png")];
+    let library = Library::with_plugin("pages-drawn", &manifest, &files);
+    let query = RepositoryQueryService::new(library.fixture.runtime.clone());
+    let draw = |edge| {
+        let mut pages = query.read_book_pages(request(&library, "a.cbq"), &[0, 1], edge, false);
+        let page = pages.remove(0).1.unwrap();
+        (page.width, page.height)
+    };
+    assert_eq!([200, 100, 300, 9000, 9000].map(draw), [(400, 300); 5]);
+    let calls = ["list a.cbq", "0,1@200 a.cbq", "0@300 a.cbq", "0@9000 a.cbq"];
+    assert_eq!(library.calls(), calls);
 }
 
 /// 没成的页只在要求重试时再取，取好的那些不重取。

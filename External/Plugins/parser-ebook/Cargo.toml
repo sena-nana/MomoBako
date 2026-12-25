@@ -2,12 +2,24 @@
 name = "momobako_parser_ebook"
 version = "0.1.0"
 edition = "2021"
+build = "build.rs"
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "momobako_parser_ebook_runner"
+path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
+djvu-rs = "=1.0.0-rc.3"
+encoding_rs = "0.8"
+hayro = "0.10"
+html5ever = "0.40"
+imagesize = "0.15"
 momobako_mutsuki_plugin_sdk = { path = "../_sdk/mutsuki-rust" }
-serde_json = "1"
 roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 zip = { version = "8.6", default-features = false, features = ["deflate"] }

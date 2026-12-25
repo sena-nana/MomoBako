@@ -16,9 +16,13 @@ mod process;
 mod restart;
 #[cfg(test)]
 mod test_plugin;
+mod text_reader;
+#[cfg(test)]
+mod text_reader_tests;
 #[cfg(test)]
 mod ui_call_tests;
 mod ui_lane;
+mod work_folder;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -44,10 +48,16 @@ pub use self::image_decoder::{decode_image_with_plugin, plugin_decodes, PluginIm
 pub(crate) use self::page_reader::book_cover;
 use self::page_reader::PageReaderTable;
 pub use self::page_reader::{
-    list_book_pages, plugin_reads_pages, read_book_pages, retry_book, BookPage,
+    list_book_pages, plugin_reads_pages, read_book_pages, retry_book, BookPage, BookPages,
+    PageHeading,
 };
 use self::process::{ProcessLaunch, ProcessPolicy, ProcessSupervisor};
 use self::restart::RestartPolicy;
+use self::text_reader::TextReaderTable;
+pub use self::text_reader::{
+    open_text_book, plugin_reads_text, read_text_font, read_text_picture, read_text_section,
+    BlockAlign, BlockKind, TextBlock, TextBook, TextHeading, TextPicture, TextSection, TextSpan,
+};
 pub use self::ui_lane::PluginUiCancellation;
 use self::ui_lane::{SessionBackend, SessionFactory, SessionFailure, UiBackend, UiLane};
 use crate::services::mutsuki_runner::MomoTaskRuntime;
@@ -79,6 +89,7 @@ pub struct MomoPluginRuntime {
     /// 这一代里能解图片的插件，跟着 `slots` 一起换。
     decoders: RwLock<Arc<DecoderTable>>,
     page_readers: RwLock<Arc<PageReaderTable>>,
+    text_readers: RwLock<Arc<TextReaderTable>>,
     generation: AtomicU64,
     next_invocation: AtomicU64,
 }
@@ -113,6 +124,7 @@ impl MomoPluginRuntime {
             slots: RwLock::new(BTreeMap::new()),
             decoders: RwLock::default(),
             page_readers: RwLock::default(),
+            text_readers: RwLock::default(),
             generation: AtomicU64::new(0),
             next_invocation: AtomicU64::new(1),
         }
@@ -126,9 +138,11 @@ impl MomoPluginRuntime {
         let next = self.load_slots(generation, &specs)?;
         let decoders = Arc::new(DecoderTable::new(&service_root, &specs));
         let page_readers = Arc::new(PageReaderTable::new(&service_root, &specs));
+        let text_readers = Arc::new(TextReaderTable::new(&service_root, &specs));
         if generation == 1 {
             decoders.clear_leftovers();
             page_readers.clear_leftovers();
+            text_readers.clear_leftovers();
         }
         let previous = {
             let mut slots = self
@@ -147,6 +161,10 @@ impl MomoPluginRuntime {
                 .page_readers
                 .write()
                 .map_err(|_| "Momo 取页插件表的锁已损坏。".to_string())? = page_readers;
+            *self
+                .text_readers
+                .write()
+                .map_err(|_| "Momo 文字书插件表的锁已损坏。".to_string())? = text_readers;
             previous
         };
         drain_slots(previous);
@@ -162,6 +180,13 @@ impl MomoPluginRuntime {
 
     fn page_readers(&self) -> Arc<PageReaderTable> {
         self.page_readers
+            .read()
+            .map(|table| table.clone())
+            .unwrap_or_default()
+    }
+
+    fn text_readers(&self) -> Arc<TextReaderTable> {
+        self.text_readers
             .read()
             .map(|table| table.clone())
             .unwrap_or_default()
