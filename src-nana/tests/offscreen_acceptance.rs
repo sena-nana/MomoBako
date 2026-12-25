@@ -8,10 +8,14 @@ use momobako_nana::backend::services::repository::{
 };
 use momobako_nana::theme_map::clear_matches_background;
 use momobako_nana::{
-    acceptance_document_at_width, acceptance_document_for,
+    AcceptanceModelHost, acceptance_document_at_width, acceptance_document_for,
     shell::{ShellMessage, ShellPage, ShellViewModel},
 };
-use nana_ui_devtools::agent::{AgentSession, RuntimeAgentSession, protocol::ThemeName};
+use nana_ui_devtools::agent::{
+    AgentSession, RuntimeAgentSession,
+    pixels::pixel_stats,
+    protocol::{PixelStats, ThemeName},
+};
 use nana_ui_devtools::offscreen;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -92,11 +96,7 @@ fn generates_versioned_offscreen_evidence() {
                     &root,
                     page_slug(&page),
                     page.clone(),
-                    acceptance_document_at_width(
-                        ShellViewModel::for_page(page.clone()),
-                        viewport.width as f32,
-                    )
-                    .map_err(|e| e.to_string()),
+                    &ShellViewModel::for_page(page.clone()),
                     viewport,
                 )
             })) {
@@ -116,9 +116,7 @@ fn generates_versioned_offscreen_evidence() {
         for viewport in VIEWPORTS {
             let page = model.page.clone();
             match catch_unwind(AssertUnwindSafe(|| {
-                let document = acceptance_document_at_width(model.clone(), viewport.width as f32)
-                    .map_err(|e| e.to_string());
-                render_case(&root, scene_id, page.clone(), document, viewport)
+                render_case(&root, scene_id, page.clone(), &model, viewport)
             })) {
                 Ok(Ok(scene)) => scenes.push(scene),
                 Ok(Err(error)) => failures.push(format!("{scene_id} {}: {error}", viewport.name)),
@@ -212,6 +210,34 @@ fn every_scene_names_what_it_shows() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// 3D 模型的纹理只在画它的那台设备上有，所以先画模型，再用同一台画整张图。
+fn screenshot_with_model(
+    session: &mut RuntimeAgentSession,
+    model: &ShellViewModel,
+    png: &Path,
+    viewport: Viewport,
+) -> Result<PixelStats, String> {
+    let mut painter = offscreen::OffscreenSnapshots::new().map_err(|e| e.to_string())?;
+    let mut host = AcceptanceModelHost::default();
+    host.draw(model, &painter.gpu, session.host_textures());
+    let clear = session.clear_color();
+    let scene = session.document_mut().scene().clone();
+    let size = offscreen::Size::new(viewport.width, viewport.height);
+    let renderers = painter.default_gpu_renderers();
+    let pixels = painter
+        .paint_layers_scaled(
+            &[(&scene, true)],
+            size,
+            1.0,
+            clear,
+            Some(session.host_textures()),
+            Some(&renderers),
+        )
+        .map_err(|e| e.to_string())?;
+    offscreen::write_painter_png(png, size, &pixels).map_err(|e| e.to_string())?;
+    Ok(pixel_stats(size, &pixels, clear))
+}
+
 /// 这个宽度下场景该有的字。
 fn expected_labels(scene_id: &str, page: &ShellPage, width: u32) -> &'static [&'static str] {
     match scene_id {
@@ -225,11 +251,12 @@ fn render_case(
     root: &Path,
     scene_id: &str,
     page: ShellPage,
-    document: Result<nana_ui::runtime::RuntimeDocument, String>,
+    model: &ShellViewModel,
     viewport: Viewport,
 ) -> Result<serde_json::Value, String> {
     let stem = format!("{}-{}", scene_id, viewport.name);
-    let document = document?;
+    let document = acceptance_document_at_width(model.clone(), viewport.width as f32)
+        .map_err(|e| e.to_string())?;
     let mut session = RuntimeAgentSession::new(document, viewport.width, viewport.height)
         .map_err(|e| e.to_string())?;
     session
@@ -274,7 +301,11 @@ fn render_case(
     let hits = session.hit_test(20.0, 20.0);
     settle_dialogs(&mut session)?;
     let png = root.join(format!("{stem}.png"));
-    let stats = session.screenshot_png(&png).map_err(|e| e.to_string())?;
+    let stats = if scene_id.starts_with("live-model") {
+        screenshot_with_model(&mut session, model, &png, viewport)?
+    } else {
+        session.screenshot_png(&png).map_err(|e| e.to_string())?
+    };
     if stats.width != viewport.width
         || stats.height != viewport.height
         || stats.nonclear_ratio <= 0.0
@@ -531,6 +562,8 @@ fn assert_no_unsaved_stamp(
 fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
     match scene_id {
         "extensions" => &["文件系统与插件"],
+        // 字表开着时右栏列的是哪一类字，不是素材的信息。
+        "live-font-glyphs" => &["思源黑体", "看哪一类字"],
         // 拓展页的文件导入工具页：夹具仓库和根目录，对话框没开。
         "file-import" => &[
             "文件导入",

@@ -325,7 +325,7 @@ fn row(view: Signal<FontView>, row: &FontRow) -> AnyView {
     line.decorative = true;
     let layout = Arc::make_mut(&mut line.style.layout);
     layout.font_size = Some(ROW_SIZE);
-    layout.line_height = Some(LineHeightSpec::Absolute(ROW));
+    tiers::line_px(layout, ROW_SIZE, ROW);
     layout.min_width = Some(LengthSpec::Px(0.0));
     layout.flex_shrink = Some(1.0);
     if let Some(cut) = &cut {

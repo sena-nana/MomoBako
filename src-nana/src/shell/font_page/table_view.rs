@@ -12,7 +12,7 @@ use nana_ui::runtime::{
     NodeStyle, RadiusTier, RovingFocusGroup, ScrollAxes, ScrollView, SemanticColorRole,
     SizeChanged, Stack, Text,
 };
-use nana_ui_core::{ControlSize, LineHeightSpec, PositionSpec, SpacingStep, TextWeight};
+use nana_ui_core::{ControlSize, PositionSpec, SpacingStep, TextWeight};
 
 use super::look::{FontSignals, FontView, TableView, listed};
 use super::rows::{FontRow, RowKey};
@@ -288,7 +288,7 @@ fn glyph_style(view: &FontView, size: f32, line: f32) -> NodeStyle {
     look.text_horizontal_alignment = nana_ui::runtime::TextHorizontalAlignment::Center;
     let layout = Arc::make_mut(&mut look.layout);
     layout.font_size = Some(size);
-    layout.line_height = Some(LineHeightSpec::Absolute(line));
+    tiers::line_px(layout, size, line);
     if let Some(cut) = &view.cut {
         cut.apply(layout);
     }
@@ -576,7 +576,7 @@ fn weight(view: Signal<FontView>, row: &FontRow) -> AnyView {
     text.decorative = true;
     let layout = Arc::make_mut(&mut text.style.layout);
     layout.font_size = Some(24.0);
-    layout.line_height = Some(LineHeightSpec::Absolute(32.0));
+    tiers::line_px(layout, 24.0, 32.0);
     if let Some((_, cut)) = &row.line {
         cut.apply(layout);
     }

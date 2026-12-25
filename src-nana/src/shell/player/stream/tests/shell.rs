@@ -456,6 +456,7 @@ fn a_paused_preview_repaints_for_every_subtitle() {
         note: String::new(),
     };
     let script = Arc::new(Script {
+        ready_at_once: true,
         tracks: Tracks {
             subtitles: vec![named("简体中文"), named("繁体中文")],
             subtitle: Some(0),
@@ -476,7 +477,6 @@ fn a_paused_preview_repaints_for_every_subtitle() {
     });
     send(&mut model, PlayerMessage::SetPlaying(false));
     for (times, pick) in [(1, Some(1)), (2, None), (3, Some(0))] {
-        *script.subtitle.lock().expect("状态") = Some(SubtitleState::Ready);
         send(
             &mut model,
             PlayerMessage::PickTrack(TrackPick::Subtitle(pick)),

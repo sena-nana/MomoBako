@@ -58,6 +58,8 @@ struct Script {
     repaints: Mutex<Vec<u64>>,
     /// 选中的字幕的情况，选了以后才报。
     subtitle: Mutex<Option<SubtitleState>>,
+    /// 一换字幕就报好了。先写进 `subtitle` 的话，可能在换以前就被取走。
+    ready_at_once: bool,
     tracks: Tracks,
     selected: Mutex<Vec<Tracks>>,
     audio_reads: AtomicU32,
@@ -162,6 +164,9 @@ impl StreamDecoder for FakeDecoder {
     fn select(&mut self, tracks: &Tracks) {
         let mut selected = self.script.selected.lock().expect("记录");
         selected.push(tracks.clone());
+        if self.script.ready_at_once {
+            *self.script.subtitle.lock().expect("状态") = Some(SubtitleState::Ready);
+        }
     }
 
     fn subtitle(&mut self) -> SubtitleState {
