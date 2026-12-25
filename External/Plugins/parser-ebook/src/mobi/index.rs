@@ -32,6 +32,8 @@ struct Column {
 }
 
 const MAX_ENTRIES: usize = 200_000;
+/// 全部标题合起来最多这么多字节：坏文件的每一项可以指着同一条很长的字。
+const MAX_LABELS: usize = 16 * 1024 * 1024;
 
 pub fn read(header: &Header, first: usize) -> Result<Vec<Entry>, String> {
     read_parts(header, first).ok_or_else(|| "索引记录不完整".into())
@@ -88,11 +90,13 @@ fn read_parts(header: &Header, first: usize) -> Option<Vec<Entry>> {
     }
     // 标题：高位是第几条字记录，低十六位是在里面的位置。
     let words = first + count + 1;
+    let mut left = MAX_LABELS;
     for entry in &mut entries {
         let label = entry.first(3).and_then(|at| {
             let part = header.part(words + (at >> 16) as usize)?;
             let mut rest = part.get((at & 0xffff) as usize..)?;
             let length = number(&mut rest)? as usize;
+            left = left.checked_sub(length)?;
             Some(header.decode(rest.get(..length)?))
         });
         entry.label = label

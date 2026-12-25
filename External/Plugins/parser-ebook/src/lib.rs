@@ -92,9 +92,12 @@ enum Book {
 /// 认一份文件用的：路径、大小、修改时间。
 type Mark = (PathBuf, u64, Option<SystemTime>);
 
+/// 手上的几本合起来最多这么大，超过就只留最近的一本。
+const MAX_KEPT_BYTES: u64 = 128 * 1024 * 1024;
+
 thread_local! {
-    /// 最近打开的一本。
-    static OPEN: RefCell<Option<(Mark, Rc<Book>)>> = const { RefCell::new(None) };
+    /// 最近打开的两本：一本在读，另一本在生成封面，轮着要的时候不用每次重新拆。
+    static OPEN: RefCell<Vec<(Mark, Rc<Book>)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
@@ -173,21 +176,27 @@ fn load(path: &Path) -> Result<Book, String> {
     }
 }
 
-/// 打开一本；还是上次那本而且文件没变时接着用。
+/// 打开一本；还在手上而且文件没变时接着用。
 fn opened(path: &Path) -> Result<Rc<Book>, String> {
     let info = std::fs::metadata(path).map_err(|error| format!("读不出文件（{error}）"))?;
     let mark = (path.to_path_buf(), info.len(), info.modified().ok());
-    let known = OPEN.with_borrow(|open| {
-        let (known, book) = open.as_ref()?;
-        (*known == mark).then(|| book.clone())
+    let known = OPEN.with_borrow_mut(|open| {
+        let at = open.iter().position(|(known, _)| *known == mark)?;
+        open[at..].rotate_left(1);
+        open.last().map(|(_, book)| book.clone())
     });
     if let Some(book) = known {
         return Ok(book);
     }
-    // 先放掉上一本，两本大书不同时占着内存。
-    OPEN.set(None);
+    // 先放掉旧的，大书不同时占着内存。
+    OPEN.with_borrow_mut(|open| {
+        open.retain(|(known, _)| known.0 != mark.0);
+        let kept = open.last().map_or(0, |(known, _)| known.1);
+        let keep = usize::from(kept + mark.1 <= MAX_KEPT_BYTES);
+        open.drain(..open.len().saturating_sub(keep));
+    });
     let book = Rc::new(load(path)?);
-    OPEN.set(Some((mark, book.clone())));
+    OPEN.with_borrow_mut(|open| open.push((mark, book.clone())));
     Ok(book)
 }
 

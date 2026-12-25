@@ -13,7 +13,7 @@ use zip::ZipArchive;
 use crate::css::Sheet;
 use crate::markup::{self, Source};
 use crate::meta::{isbn, Info};
-use crate::text::{measure, Anchors, Heading, Kind, Picture, Section, TextBook, HEAD_BYTES};
+use crate::text::{measure, Anchors, Heading, Kind, Picture, Room, Section, TextBook, HEAD_BYTES};
 use crate::xml::{self, text_of};
 
 /// 一份章节的上限。
@@ -86,6 +86,7 @@ pub fn open(path: &Path) -> Result<TextBook, String> {
         .filter(|item| item.media.contains("html") || item.media.contains("xml"));
     let mut broken = Vec::new();
     let mut sizes = HashMap::new();
+    let mut room = Room::default();
     for item in spine {
         // 一章坏了接着读别的，全坏了才算打不开。
         let text = match package.text(&item.path, MAX_CHAPTER_BYTES) {
@@ -102,6 +103,7 @@ pub fn open(path: &Path) -> Result<TextBook, String> {
             text: &text,
             fb2: false,
             sheet: &sheet,
+            room: &mut room,
         };
         markup::read(
             source,
@@ -121,6 +123,7 @@ pub fn open(path: &Path) -> Result<TextBook, String> {
             },
         );
     }
+    room.check()?;
     if let (true, Some(error)) = (
         book.sections
             .iter()

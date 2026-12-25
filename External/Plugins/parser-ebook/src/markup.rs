@@ -13,7 +13,9 @@ use html5ever::tokenizer::{
 };
 
 use crate::css::Sheet;
-use crate::text::{Align, Anchors, Block, Kind, Look, Pictures, Section, Span};
+use crate::text::{
+    Align, Anchors, Block, Kind, Look, Pictures, Room, Section, Span, PARAGRAPH_CHARS,
+};
 
 /// 标签最多记这么多层，再深的不管样子，照样出字。
 const MAX_DEPTH: usize = 200;
@@ -26,6 +28,8 @@ pub struct Source<'a> {
     /// 按 FB2 的标签认。
     pub fb2: bool,
     pub sheet: &'a Sheet,
+    /// 整本书共用一份，用完了后面的都不读，调用方最后要 [`Room::check`]。
+    pub room: &'a mut Room,
 }
 
 /// 换成段落接在 `sections` 最后一节后面，锚点的位置记进 `anchors`，名字前面加上 `file`。
@@ -41,6 +45,7 @@ pub fn read(
     let reader = RefCell::new(Reader {
         fb2: source.fb2,
         sheet: source.sheet,
+        room: source.room,
         file,
         sections,
         anchors,
@@ -48,6 +53,7 @@ pub fn read(
         open: Vec::new(),
         deep: 0,
         spans: Vec::new(),
+        written: 0,
         space: Space::None,
         waiting: Vec::new(),
         ruby: None,
@@ -69,6 +75,7 @@ pub fn plain(text: &str) -> String {
             text,
             fb2: false,
             sheet: &Sheet::default(),
+            room: &mut Room::default(),
         },
         "",
         &mut sections,
@@ -103,6 +110,7 @@ enum Space {
 struct Reader<'a, 'p> {
     fb2: bool,
     sheet: &'a Sheet,
+    room: &'a mut Room,
     file: &'a str,
     sections: &'a mut Vec<Section>,
     anchors: &'a mut Anchors,
@@ -111,6 +119,8 @@ struct Reader<'a, 'p> {
     /// 超出 [`MAX_DEPTH`] 的有几层。
     deep: usize,
     spans: Vec<Span>,
+    /// 手上这一段有多少字节了。
+    written: usize,
     space: Space,
     /// 等下一段出来才知道位置的锚点。
     waiting: Vec<String>,
@@ -127,6 +137,9 @@ impl TokenSink for Sink<'_, '_> {
 
     fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
         let mut reader = self.0.borrow_mut();
+        if reader.room.is_full() {
+            return TokenSinkResult::Continue;
+        }
         match token {
             Token::CharacterTokens(text) => reader.text(&text),
             Token::TagToken(tag) => {
@@ -213,6 +226,42 @@ fn is_block(name: &str) -> bool {
     )
 }
 
+/// 太长的一段切成几段，尽量切在后半截最后一个句末。
+fn parts(spans: Vec<Span>) -> Vec<Vec<Span>> {
+    let ends = |c: char| matches!(c, '\n' | '。' | '！' | '？' | '”' | '」' | '.' | '!' | '?');
+    let mut all = vec![Vec::new()];
+    let mut left = PARAGRAPH_CHARS;
+    for mut span in spans {
+        // 带注音的一截很短，不从中间切。
+        while let Some((end, _)) = span.text.char_indices().nth(left) {
+            if span.ruby.is_some() {
+                break;
+            }
+            let near = span.text[..end].char_indices().rev().take(left / 2);
+            let mut near = near.filter(|(_, c)| ends(*c));
+            let cut = near.next().map_or(end, |(at, c)| at + c.len_utf8());
+            let rest = span.text.split_off(cut);
+            let text = std::mem::replace(&mut span.text, rest);
+            let part = Span {
+                text,
+                look: span.look,
+                ruby: None,
+            };
+            if let Some(last) = all.last_mut() {
+                last.push(part);
+            }
+            all.push(Vec::new());
+            left = PARAGRAPH_CHARS;
+        }
+        left = left.saturating_sub(span.text.chars().count()).max(1);
+        if let Some(last) = all.last_mut() {
+            last.push(span);
+        }
+    }
+    all.retain(|spans| spans.iter().any(|span| !span.text.is_empty()));
+    all
+}
+
 impl Reader<'_, '_> {
     fn start(&mut self, tag: &Tag, name: &str) {
         let attribute = |wanted: &str| {
@@ -231,13 +280,22 @@ impl Reader<'_, '_> {
             self.flush();
         }
         for anchor in ["id", "name"].into_iter().filter_map(attribute) {
-            self.waiting.push(format!("{}#{anchor}", self.file));
+            let anchor = format!("{}#{anchor}", self.file);
+            self.room.take(anchor.len());
+            self.waiting.push(anchor);
         }
         let hidden = self.hidden();
         match name {
             "br" if !hidden => {
                 self.trim_end();
-                self.push("\n");
+                // 整章只用换行分段的书：连着两个换行，或者已经很长了，就是一段完了。
+                let long = self.written > PARAGRAPH_CHARS;
+                let prose = matches!(self.kind().0, Kind::Paragraph | Kind::Quote);
+                if prose && self.ruby.is_none() && (long || self.last() == Some('\n')) {
+                    self.flush();
+                } else {
+                    self.push("\n");
+                }
             }
             "hr" if !hidden => self.block(Block {
                 kind: Kind::Rule,
@@ -256,7 +314,12 @@ impl Reader<'_, '_> {
             }
             // 一格一格的字用全角空格隔开。
             "td" | "th" if !self.spans.is_empty() => self.push("\u{3000}"),
-            "rt" => self.ruby = Some(String::new()),
+            // 套得太深、记不下的 `rt` 等不到结束，里面的字当正文。
+            "rt" if self.open.len() < MAX_DEPTH => {
+                self.annotate();
+                self.ruby = Some(String::new());
+            }
+            "rp" | "rb" => self.annotate(),
             _ => {}
         }
         if is_void(name) {
@@ -297,7 +360,7 @@ impl Reader<'_, '_> {
         look.italic = rule.italic.unwrap_or(look.italic);
         align = rule.align.unwrap_or(align);
         let hidden = hidden
-            || rule.hidden
+            || rule.hidden == Some(true)
             || match name {
                 "head" | "script" | "style" | "rp" | "rtc" | "noscript" | "template" => true,
                 "title" => !self.fb2,
@@ -333,11 +396,12 @@ impl Reader<'_, '_> {
         let Some(at) = self.open.iter().rposition(|open| open.name == name) else {
             return;
         };
+        // 结束标签可以省，外面的关了，里面的注音也就完了。
+        if self.open[at..].iter().any(|open| open.name == "rt") {
+            self.annotate();
+        }
         if is_block(name) {
             self.flush();
-        }
-        if name == "rt" {
-            self.annotate();
         }
         self.open.truncate(at);
     }
@@ -370,6 +434,7 @@ impl Reader<'_, '_> {
             return;
         }
         if let Some(ruby) = &mut self.ruby {
+            self.room.take(text.len());
             ruby.push_str(text);
             return;
         }
@@ -420,6 +485,8 @@ impl Reader<'_, '_> {
     }
 
     fn push(&mut self, text: &str) {
+        self.room.take(text.len());
+        self.written += text.len();
         let look = self.open.last().map(|open| open.look).unwrap_or_default();
         let ruby = self.inside("ruby");
         match self.spans.last_mut() {
@@ -464,12 +531,15 @@ impl Reader<'_, '_> {
         for anchor in self.waiting.drain(..) {
             self.anchors.entry(anchor).or_insert(place);
         }
+        self.room.take(0);
         self.sections[section].blocks.push(block);
     }
 
     /// 把手上的字收成一段。只有空白的不要。
     fn flush(&mut self) {
+        self.annotate();
         self.space = Space::None;
+        self.written = 0;
         let mut spans = std::mem::take(&mut self.spans);
         let pre = self.inside("pre");
         // 开头的全角空格是手打的缩进，宿主自己会缩进。
@@ -503,13 +573,15 @@ impl Reader<'_, '_> {
                 );
             }
         }
-        self.block(Block {
-            kind,
-            level,
-            align,
-            spans,
-            picture: None,
-        });
+        for spans in parts(spans) {
+            self.block(Block {
+                kind,
+                level,
+                align,
+                spans,
+                picture: None,
+            });
+        }
     }
 
     /// 手上这一段是什么，看它套在哪些标签里，里面的先算。

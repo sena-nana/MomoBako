@@ -11,6 +11,10 @@ use crate::meta::Info;
 const SECTION_CHARS: usize = 30_000;
 /// 一节最多这么多段：没有字的图片页可能一张接一张。
 const SECTION_BLOCKS: usize = 2_000;
+/// 一段最多这么多字，再长的切开：宿主画一页要把整段重新排一遍。
+pub const PARAGRAPH_CHARS: usize = 4_000;
+/// 拆出来的一整本大约最多占这么多内存。压缩过的坏书能展开成几十 GB。
+const MAX_ROOM: usize = 256 * 1024 * 1024;
 /// 图片的宽高写在开头这一段里。
 pub const HEAD_BYTES: usize = 256 * 1024;
 
@@ -91,6 +95,33 @@ impl Block {
 
     pub fn text(&self) -> String {
         self.spans.iter().map(|span| span.text.as_str()).collect()
+    }
+}
+
+/// 一本书还能拆出多少东西。每拆出一样记一笔，用完了就不再往下拆，整本当作打不开。
+pub struct Room(usize);
+
+impl Default for Room {
+    fn default() -> Self {
+        Self(MAX_ROOM)
+    }
+}
+
+impl Room {
+    /// 记一样东西：文字的字节数，加上装它的结构。
+    pub fn take(&mut self, bytes: usize) {
+        self.0 = self.0.saturating_sub(bytes + 128);
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        match self.is_full() {
+            true => Err("书里的内容太多，打不开".into()),
+            false => Ok(()),
+        }
     }
 }
 

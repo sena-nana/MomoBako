@@ -276,6 +276,14 @@ impl ReadState {
 
     fn spreads(&self) -> Vec<Spread> {
         let paired = self.way.layout == Layout::Double;
+        if self.is_text() {
+            // 每一页都一样大，照左右页排好了，宽过高也不是横着印的一整开。
+            return spread::spreads(
+                &vec![None; self.sizes().len()],
+                paired,
+                self.way.cover_alone,
+            );
+        }
         spread::spreads(self.sizes(), paired, self.way.cover_alone)
     }
 

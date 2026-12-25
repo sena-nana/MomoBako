@@ -31,9 +31,11 @@ pub(super) struct Mark {
     pub percent: u32,
 }
 
-/// 哪一条是现在这一章：眼前最后一页以前最近的一条。
+/// 哪一条是现在这一章：眼前最后一页以前最近的一条，同一页有几条时取后面的。目录不一定照页码排。
 pub(super) fn current(marks: &[Mark], last: usize) -> Option<usize> {
-    marks.iter().rposition(|mark| mark.page <= last)
+    let before = marks.iter().enumerate();
+    let before = before.filter(|(_, mark)| mark.page <= last);
+    before.max_by_key(|(_, mark)| mark.page).map(|(at, _)| at)
 }
 
 /// 当作「章」的那几条（下标）：最外层；最外层只有一条（整本书的名字）时连里面一层也算。
@@ -187,9 +189,10 @@ impl ChapterList {
             return Self::default();
         }
         let last = state.showing().1;
-        let at = chapters
-            .iter()
-            .rposition(|index| outline[*index].page <= last);
+        let before = chapters.iter().enumerate();
+        let before = before.filter(|(_, index)| outline[**index].page <= last);
+        let at = before.max_by_key(|(_, index)| outline[**index].page);
+        let at = at.map(|(at, _)| at);
         let from = match chapters.len() > LISTED {
             true => at.unwrap_or(0) / LISTED * LISTED,
             false => 0,

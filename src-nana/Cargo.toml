@@ -46,6 +46,7 @@ embed-resource = "3.0.11"
 acceptance = []
 
 [dev-dependencies]
+base64 = "0.22"
 # 离屏验收给证据文件算哈希。
 sha2 = "0.10"
 momobako-nana = { path = ".", features = ["acceptance"] }

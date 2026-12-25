@@ -54,7 +54,7 @@ pub(super) fn write_samples(root: &Path) {
     fs::write(folder.join(BACKUP), zipped(&backup)).expect("写备份");
 }
 
-fn zipped(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+pub(super) fn zipped(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, bytes) in files {
         let options = zip::write::SimpleFileOptions::default();

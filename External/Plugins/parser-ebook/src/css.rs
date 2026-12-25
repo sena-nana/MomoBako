@@ -16,7 +16,7 @@ pub struct Rule {
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub align: Option<Align>,
-    pub hidden: bool,
+    pub hidden: Option<bool>,
     family: Option<String>,
 }
 
@@ -36,9 +36,12 @@ impl Sheet {
         let mut rest = text.as_str();
         while let Some((selector, after)) = rest.split_once('{') {
             let selector = selector.rsplit([';', '}']).next().unwrap_or("").trim();
-            // `@media` 里面还有一层，直接进去接着读里面的规则。
+            // `@media` 里面还有一层：是给屏幕看的就进去接着读里面的规则，给打印和 Kindle 旧机器的整块跳过。
             if selector.starts_with('@') && !selector.eq_ignore_ascii_case("@font-face") {
-                rest = after;
+                rest = match for_screen(selector) {
+                    true => after,
+                    false => after_block(after),
+                };
                 continue;
             }
             let (body, after) = after.split_once('}').unwrap_or((after, ""));
@@ -133,7 +136,7 @@ impl Rule {
         self.bold = other.bold.or(self.bold);
         self.italic = other.italic.or(self.italic);
         self.align = other.align.or(self.align);
-        self.hidden |= other.hidden;
+        self.hidden = other.hidden.or(self.hidden);
         if other.family.is_some() {
             self.family.clone_from(&other.family);
         }
@@ -153,12 +156,43 @@ fn rule(body: &str) -> Rule {
                     _ => Some(Align::Start),
                 }
             }
-            "display" => rule.hidden = value.starts_with("none"),
+            "display" => rule.hidden = Some(value.starts_with("none")),
             "font-family" => rule.family = Some(value.to_string()),
             _ => {}
         }
     }
     rule
+}
+
+/// `@media` 的条件里有没有一条说的是屏幕。别的 `@` 块都算。
+fn for_screen(selector: &str) -> bool {
+    let selector = selector.to_ascii_lowercase();
+    let Some(queries) = selector.strip_prefix("@media") else {
+        return true;
+    };
+    queries.split(',').any(|query| {
+        let mut words = query.split_whitespace().peekable();
+        let negated = words.next_if_eq(&"not").is_some();
+        let kind = words.find(|word| *word != "only").unwrap_or("all");
+        let other = matches!(kind, "print" | "speech") || kind.starts_with("amzn-");
+        other == negated
+    })
+}
+
+/// 跳过一整块，`text` 从左花括号后面开始。
+fn after_block(text: &str) -> &str {
+    let mut depth = 1;
+    for (at, byte) in text.bytes().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return &text[at + 1..];
+        }
+    }
+    ""
 }
 
 fn declarations(body: &str) -> impl Iterator<Item = (String, &str)> {

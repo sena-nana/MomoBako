@@ -91,8 +91,11 @@ pub(super) fn relaid(state: &mut ReadState) {
         .is_some_and(|old| old.full == laid.full && laid.heights.starts_with(&old.heights));
     if !kept {
         if state.laid.is_none() {
-            // 刚换成这种翻法，从正在看的那一页开始。
-            state.spot = spot_of(state, state.page);
+            // 刚换成这种翻法，从正在看的那一页开始。文字书打开时已经停在那一页里的某一行，不动它。
+            let top = spot_of(state, state.page);
+            if state.spot.row != top.row {
+                state.spot = top;
+            }
         }
         state.scroll_seq += 1;
     }
@@ -152,9 +155,9 @@ pub(crate) fn follow(
     let state = &mut model.read;
     let heights = &state.laid.as_ref()?.heights;
     let before = spread::offset_of(heights, state.spot);
-    state.spot = spread::spot_at(heights, offset.y);
-    // 停下时差不到一个点的不算滚过：文字书的位置重排多少次都不走样。
+    // 停下时差不到一个点的不算滚过，文字书的位置重排多少次都不走样。慢慢滚的攒够一个点再算。
     if (offset.y - before).abs() > 1.0 {
+        state.spot = spread::spot_at(heights, offset.y);
         state.note_place();
     }
     let at_end = offset.y > 0.0 && offset.y + view + 1.0 >= metrics.content_height;
@@ -202,7 +205,7 @@ fn ended(state: &ReadState, view: f32) -> bool {
         within: 1.0,
         ..spot_of(state, sizes.len() - 1)
     };
-    spread::offset_of(&heights, end) <= spread::offset_of(&heights, state.spot) + view + 1.0
+    spread::offset_of(&heights, end) <= spread::offset_of(&heights, state.spot) + view + 2.0
 }
 
 /// 往前翻一页到哪里：停在一页中间时先回到它的顶上。落在正在看的这一本以外时没有。

@@ -362,6 +362,9 @@ mod tests {
             ("year", json!(2020), "2020"),
             ("releaseDate", json!("2020-05-01"), "2020-05-01"),
             ("album", json!(null), ""),
+            ("wordCount", json!(123_600), "12.4 万"),
+            ("wordCount", json!(3_214), "3214"),
+            ("publishedAt", json!("2021-04"), "2021 年 4 月"),
         ] {
             assert_eq!(field_text(key, &value), text, "{key} {value}");
         }

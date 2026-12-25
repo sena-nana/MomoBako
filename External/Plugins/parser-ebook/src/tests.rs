@@ -217,6 +217,72 @@ fn broken_and_protected_epubs_say_why() {
     assert!(error.contains("DRM"), "{error}");
 }
 
+/// 只有一章的书，正文是 `body`。
+fn one_chapter(style: &str, body: &str) -> Vec<u8> {
+    let package = r#"<package xmlns="http://www.idpf.org/2007/opf"><manifest>
+<item id="s" href="s.css" media-type="text/css"/>
+<item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="a"/></spine></package>"#;
+    let chapter = format!("<html><body>{body}</body></html>");
+    pack(&[
+        ("META-INF/container.xml", CONTAINER.as_bytes()),
+        ("OPS/book.opf", package.as_bytes()),
+        ("OPS/s.css", style.as_bytes()),
+        ("OPS/a.xhtml", chapter.as_bytes()),
+    ])
+}
+
+/// 整章只用换行分段的，连着两个换行是一段；一大段切开，字一个不少。
+#[test]
+fn line_breaks_make_paragraphs_and_long_ones_are_cut() {
+    let folder = Folder::new("breaks");
+    let body = "<div>第一段<br/><br/>第二段<br/>接着<br/><br/><br/>第三段</div>";
+    let file = folder.put("a.epub", &one_chapter("", body));
+    assert_eq!(words(&file), ["第一段\n第二段\n接着\n第三段"]);
+    let blocks = call("text.read", &file, json!({ "section": 0 })).expect("read");
+    assert_eq!(blocks["blocks"].as_array().map(Vec::len), Some(3));
+
+    let line = "潮水退得很远。".repeat(3_000);
+    let file = folder.put("b.epub", &one_chapter("", &format!("<p>{line}</p>")));
+    let blocks = call("text.read", &file, json!({ "section": 0 })).expect("read");
+    let texts = blocks["blocks"].as_array().expect("blocks").iter();
+    let texts = texts.map(|block| block["spans"][0]["text"].as_str().expect("text"));
+    let texts = texts.collect::<Vec<_>>();
+    assert!(texts.len() > 5, "{}", texts.len());
+    assert!(texts.iter().all(|text| text.ends_with('。')));
+    assert_eq!(texts.concat(), line);
+}
+
+/// 后写的 `display` 盖过先写的；给打印和 Kindle 旧机器的那些不认。
+#[test]
+fn hiding_rules_follow_their_order_and_medium() {
+    let folder = Folder::new("hidden");
+    let style = ".kf8{display:block} .mobi{display:none} .shown{display:none} .shown{display:block}
+@media amzn-mobi{.kf8{display:none} .mobi{display:block}} @media print{.kf8{display:none}}
+@media not amzn-mobi{.late{display:none}}";
+    let body = r#"<p class="kf8">新的</p><p class="mobi">旧的</p><p class="shown">看得见</p><p class="late">没有</p>"#;
+    let file = folder.put("a.epub", &one_chapter(style, body));
+    assert_eq!(words(&file), ["新的\n看得见"]);
+}
+
+/// `</rt>` 可以不写，后面的字还是正文。
+#[test]
+fn an_unclosed_reading_ends_with_its_ruby() {
+    let folder = Folder::new("ruby");
+    let body = "<p><ruby>漢<rt>かん</ruby>の本文</p><p><ruby>字<rt>じ</p><p>次の段</p>";
+    let file = folder.put("a.epub", &one_chapter("", body));
+    assert_eq!(words(&file), ["漢の本文\n字\n次の段"]);
+}
+
+/// 压得很小、展开成几百万段的书不拆到底，说明原因。
+#[test]
+fn a_book_that_unfolds_without_end_is_refused() {
+    let folder = Folder::new("bomb");
+    let file = folder.put("a.epub", &one_chapter("", &"<p>a</p>".repeat(3_000_000)));
+    let error = call("text.open", &file, json!({})).expect_err("refused");
+    assert!(error.contains("太多"), "{error}");
+}
+
 /// 两代 MOBI 读出来一样；有保护的不开。
 #[test]
 fn both_generations_of_mobi_open() {

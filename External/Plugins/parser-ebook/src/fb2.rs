@@ -12,7 +12,7 @@ use zip::ZipArchive;
 use crate::css::Sheet;
 use crate::markup::{self, Source};
 use crate::meta::Info;
-use crate::text::{measure, Anchors, Kind, Picture, Section, TextBook, HEAD_BYTES};
+use crate::text::{measure, Anchors, Kind, Picture, Room, Section, TextBook, HEAD_BYTES};
 use crate::xml::{self, text_of};
 
 pub fn open(path: &Path) -> Result<TextBook, String> {
@@ -34,11 +34,13 @@ pub fn open(path: &Path) -> Result<TextBook, String> {
     // 图片在正文后面，一起切标签太慢。
     let body = text.find("<binary").map_or(text.as_str(), |at| &text[..at]);
     book.sections.push(Section::default());
+    let mut room = Room::default();
     markup::read(
         Source {
             text: body,
             fb2: true,
             sheet: &Sheet::default(),
+            room: &mut room,
         },
         "",
         &mut book.sections,
@@ -54,6 +56,7 @@ pub fn open(path: &Path) -> Result<TextBook, String> {
             })
         },
     );
+    room.check()?;
     // 一级标题各起一节，换章时另起一页。
     let blocks = book.sections.drain(..).flat_map(|section| section.blocks);
     let mut sections = vec![Section::default()];
@@ -90,7 +93,7 @@ fn read(path: &Path) -> Result<String, String> {
     let file = File::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
     let mut reader = BufReader::new(file);
     let mut bytes = Vec::new();
-    let limit = crate::MAX_BOOK_BYTES + 1;
+    let limit = crate::MAX_FILE_BYTES + 1;
     if &head == b"PK" {
         let mut zip =
             ZipArchive::new(reader).map_err(|error| format!("压缩包打不开（{error}）"))?;

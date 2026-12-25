@@ -3666,6 +3666,7 @@ dependencies = [
 name = "momobako-nana"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "drag",
  "embed-resource",
  "encoding_rs",

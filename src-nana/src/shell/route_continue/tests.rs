@@ -6,7 +6,7 @@ use crate::shell::view_part_primary::RouteKey;
 use crate::shell::view_part_sidebar::project::SidebarView;
 use crate::shell::{ShellMessage, ShellViewModel};
 
-use super::{ContinueView, clock, stem};
+use super::{AssetProgress, ContinueView, clock, stem};
 
 fn scene(name: &str) -> ShellViewModel {
     crate::shell::acceptance_gap_models()
@@ -155,4 +155,24 @@ fn the_sidebar_count_is_painted() {
         })
         .any(|primitive| format!("{:?}", primitive.kind).starts_with("Text { content: \"4\""));
     assert!(painted, "计数在画面上");
+}
+
+/// 文字书的位置是给机器接着读用的，写百分比；页码和时间照旧。
+#[test]
+fn a_machine_place_reads_as_a_percentage() {
+    let progress = |label: &str| AssetProgress {
+        status: "inProgress".into(),
+        percent: 26.4,
+        position_ms: None,
+        duration_ms: None,
+        position_label: Some(label.into()),
+        last_opened_at: String::new(),
+    };
+    let place = crate::book_text::Place {
+        section: 2,
+        block: 11,
+        char: 39,
+    };
+    assert_eq!(super::position_label(&progress(&place.label())), "26%");
+    assert_eq!(super::position_label(&progress("第 48 页")), "第 48 页");
 }

@@ -116,11 +116,13 @@ impl ReadState {
             return;
         }
         let first = spot_of(self, 0).row;
-        let row = self.spot.row.checked_sub(first);
-        // 滚到了别的一本或两本之间时留着原来的。
-        if let Some(row) = row.filter(|row| *row < self.sizes().len()) {
-            self.place = Some(set.place(row, self.spot.within));
-        }
+        let count = self.sizes().len();
+        // 视口顶上还在前一本或两本之间时，算这一本的开头；已经到了后面时算末尾那一页。
+        self.place = Some(match self.spot.row.checked_sub(first) {
+            None => set.place(0, 0.0),
+            Some(row) if row < count => set.place(row, self.spot.within),
+            Some(_) => set.place(count.saturating_sub(1), 0.0),
+        });
     }
 
     /// 停到书里的这个位置。图片书和还没排好的不动。

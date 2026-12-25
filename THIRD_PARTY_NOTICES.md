@@ -26,6 +26,10 @@ The license reported by the actual downloaded binary is authoritative. Do not de
 
 The bundled `momobako.decoder.image` plugin uses `heic-decoder` (MIT or Apache-2.0) for HEIC, `rav1d` (BSD-2-Clause) for AVIF and `avif-parse` (MPL-2.0) for the AVIF container. HEIC images are HEVC-coded; HEVC is covered by patents in some countries, and the source license of the decoder grants no license to them. A distributor should decide whether to ship this plugin there; the application works without it.
 
+## E-book plugin
+
+The bundled `momobako.parser.ebook` plugin renders PDF with `hayro` (MIT or Apache-2.0) and DJVU with `djvu-rs` (MIT), reads XHTML with `html5ever` (MIT or Apache-2.0) and XML with `roxmltree` (MIT or Apache-2.0). DRM-protected books are not decrypted.
+
 ## Audio decoding
 
 Audio is decoded with `symphonia` and `symphonia-opus` (both MPL-2.0); tags, covers and lyrics are read with `lofty` (MIT or Apache-2.0). The desktop now contains its own AAC decoder. Some AAC profiles are covered by patents in some countries, and the source license of the decoder grants no license to them; a distributor should check this before shipping.

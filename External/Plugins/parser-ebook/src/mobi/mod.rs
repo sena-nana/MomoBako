@@ -4,6 +4,8 @@
 //! `kf8.rs`。有的文件两代都带，读新的。索引记录的读法在 `index.rs`，压缩在 `unpack.rs`。照公开的格式说明写的。
 
 use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
@@ -11,7 +13,7 @@ use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 use crate::css::Sheet;
 use crate::markup::{self, Source};
 use crate::meta::Info;
-use crate::text::{measure, Anchors, Heading, Kind, Picture, Section, TextBook, HEAD_BYTES};
+use crate::text::{measure, Anchors, Heading, Kind, Picture, Room, Section, TextBook, HEAD_BYTES};
 
 mod index;
 mod kf8;
@@ -62,7 +64,7 @@ pub fn open(path: &Path) -> Result<TextBook, String> {
     if header.version >= 8 {
         kf8::read(header, &text, &images, &mut book)?;
     } else {
-        read_old(header, text, &images, &mut book);
+        read_old(header, text, &images, &mut book)?;
     }
     let cover = [&old, header]
         .iter()
@@ -82,10 +84,31 @@ pub fn open(path: &Path) -> Result<TextBook, String> {
 
 /// 图片叫「第几条记录.扩展名」。
 pub fn file(path: &Path, name: &str) -> Result<Vec<u8>, String> {
-    let database = Database::read(path)?;
     let record = name.split('.').next().and_then(|text| text.parse().ok());
-    let bytes = record.and_then(|record| database.record(record));
-    Ok(bytes.ok_or("书里没有这个文件")?.to_vec())
+    let bytes = one_record(path, record.ok_or("书里没有这个文件")?);
+    let bytes = bytes.map_err(|error| format!("读不出文件（{error}）"))?;
+    bytes.ok_or_else(|| "书里没有这个文件".into())
+}
+
+/// 只读一条记录：插图多的书有几百 MB，不为一张图把整本读一遍。
+fn one_record(path: &Path, record: usize) -> std::io::Result<Option<Vec<u8>>> {
+    let mut file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut head = [0; 78];
+    file.read_exact(&mut head)?;
+    let count = short_at(&head, 76).unwrap_or(0) as usize;
+    let mut table = vec![0; count * 8];
+    file.read_exact(&mut table)?;
+    let start = |at: usize| long_at(&table, at * 8).map(u64::from);
+    let Some(from) = start(record) else {
+        return Ok(None);
+    };
+    let to = start(record + 1).unwrap_or(size);
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(from))?;
+    file.take(to.saturating_sub(from).min(crate::MAX_FILE_BYTES))
+        .read_to_end(&mut bytes)?;
+    Ok((!bytes.is_empty()).then_some(bytes))
 }
 
 impl Database {
@@ -315,7 +338,12 @@ impl<'a> Images<'a> {
 /// 旧的一代：整本是一份 HTML，`mbp:pagebreak` 分章，目录和链接写着字节位置。
 ///
 /// 位置要在换编码以前用，所以先在那些地方插进锚点，再照普通 HTML 读。
-fn read_old(header: &Header, text: Vec<u8>, images: &Images, book: &mut TextBook) {
+fn read_old(
+    header: &Header,
+    text: Vec<u8>,
+    images: &Images,
+    book: &mut TextBook,
+) -> Result<(), String> {
     let entries = header.contents();
     let mut places = entries
         .iter()
@@ -326,17 +354,20 @@ fn read_old(header: &Header, text: Vec<u8>, images: &Images, book: &mut TextBook
     let text = marked(&text, &mut places);
     let text = header.decode(&text);
     book.sections.push(Section::default());
+    let mut room = Room::default();
     markup::read(
         Source {
             text: &text,
             fb2: false,
             sheet: &Sheet::default(),
+            room: &mut room,
         },
         "",
         &mut book.sections,
         &mut anchors,
         &mut |number| images.at(number.parse().ok()?),
     );
+    room.check()?;
     book.outline = entries
         .iter()
         .filter_map(|entry| {
@@ -347,6 +378,7 @@ fn read_old(header: &Header, text: Vec<u8>, images: &Images, book: &mut TextBook
             })
         })
         .collect();
+    Ok(())
 }
 
 /// 在这些字节位置插进 `<a id="at位置">`。落在标签中间的挪到标签前面。

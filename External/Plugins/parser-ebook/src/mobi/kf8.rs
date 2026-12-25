@@ -3,7 +3,7 @@
 use super::{index, long_at, marked, Header, Images, NONE};
 use crate::css::Sheet;
 use crate::markup::{self, Source};
-use crate::text::{Anchors, Heading, Section, TextBook};
+use crate::text::{Anchors, Heading, Room, Section, TextBook};
 
 /// 一块碎片插在拼好的正文的哪里。
 struct Fragment {
@@ -38,7 +38,7 @@ pub fn read(
 
     let mut sheet = Sheet::default();
     for flow in flows.iter().skip(1) {
-        let flow = header.decode(flow);
+        let flow = header.decode(&flow[..flow.len().min(crate::css::MAX_BYTES)]);
         if !flow.trim_start().starts_with('<') {
             sheet.read(&flow, &|_| None);
         }
@@ -54,6 +54,7 @@ pub fn read(
         })
         .collect::<Vec<_>>();
     let mut anchors = Anchors::new();
+    let mut room = Room::default();
     for (start, file) in files {
         let inside = |place: &usize| (start..start + file.len()).contains(place);
         let near = places.iter().flatten().copied().filter(inside);
@@ -65,6 +66,7 @@ pub fn read(
                 text: &text,
                 fb2: false,
                 sheet: &sheet,
+                room: &mut room,
             },
             &start.to_string(),
             &mut book.sections,
@@ -77,6 +79,7 @@ pub fn read(
             }
         }
     }
+    room.check()?;
     book.outline = entries
         .iter()
         .zip(&places)
@@ -126,6 +129,7 @@ fn files(
         return Some(vec![(0, main.to_vec())]);
     }
     let mut files = Vec::new();
+    let mut total = 0;
     let mut fragments = fragments.iter();
     for skeleton in skeletons {
         let count = skeleton.first(1)? as usize;
@@ -134,6 +138,11 @@ fn files(
             skeleton.value(6, 1)? as usize,
         );
         let mut at = start.checked_add(length)?;
+        // 坏文件的很多副骨架可以指着同一大块正文。
+        total += length;
+        if total > super::MAX_TEXT_BYTES {
+            return None;
+        }
         let mut file = main.get(start..at)?.to_vec();
         for fragment in fragments.by_ref().take(count) {
             let end = at.checked_add(fragment.length)?;
