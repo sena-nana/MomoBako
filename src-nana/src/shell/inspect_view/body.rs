@@ -82,11 +82,11 @@ impl PixelsRef<'_> {
     }
 }
 
-/// 没有预览插件时画的东西：列表里同一路径的缩略图纹理，或者类型图标。
-#[derive(Clone, Copy, Debug)]
+/// 没有预览插件时画的东西：列表里同一路径的缩略图纹理，或者类型图标。认得类型却没有插件能打开的，图标下面写明。
+#[derive(Clone, Debug)]
 enum FallbackRef<'a> {
     Texture(&'a str),
-    Icon(Icon),
+    Icon(Icon, String),
 }
 
 /// 读取中的状态。
@@ -261,7 +261,7 @@ enum Body {
         video: bool,
     },
     FallbackTexture(String),
-    FallbackIcon(Icon),
+    FallbackIcon(Icon, String),
     Pending,
 }
 
@@ -282,7 +282,7 @@ impl PreviewContent {
             | Body::ArchiveLoading { .. }
             | Body::MediaLoading { .. }
             | Body::FallbackTexture(_)
-            | Body::FallbackIcon(_)
+            | Body::FallbackIcon(..)
             | Body::Pending => true,
         }
     }

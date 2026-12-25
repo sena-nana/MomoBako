@@ -8,7 +8,10 @@ use nana_ui::runtime::{RuntimeDocument, StableNodeId};
 use nana_ui::{InputPayload, KeyInput, PointerPhase, WheelUnit};
 
 use super::{ImageViewMessage, image_message};
-use crate::shell::{ShellMessage, ShellViewModel, files_view, page_track, read_page, watch_page};
+use crate::shell::model_page::{ModelMessage, model_message};
+use crate::shell::{
+    ShellMessage, ShellViewModel, files_view, model_page, page_track, read_page, watch_page,
+};
 
 /// 舞台、舞台里能拖的画面和小地图的键。
 pub(crate) const STAGE: &str = "image-stage";
@@ -43,6 +46,16 @@ pub(crate) fn note_input(
             if scrolls_page && !wheel.modifiers.control && !wheel.modifiers.meta {
                 return Vec::new();
             }
+            if model_page::shown(model) {
+                let on = under(document, wheel.x, wheel.y, model_page::SURFACE);
+                let zoomed = on.map(|(x, y, size)| ModelMessage::Wheel {
+                    delta: wheel.delta_y,
+                    pixels: wheel.unit == WheelUnit::Pixels,
+                    x: x / size.0,
+                    y: y / size.1,
+                });
+                return zoomed.map(model_message).into_iter().collect();
+            }
             under(document, wheel.x, wheel.y, STAGE).map(|(x, y, _)| ImageViewMessage::Wheel {
                 delta: wheel.delta_y,
                 pixels: wheel.unit == WheelUnit::Pixels,
@@ -66,6 +79,15 @@ pub(crate) fn note_input(
                 let landed = world.pointer_press(document.document(), pointer.pointer_id.0);
                 let press = (pressed && landed.is_some()).then_some(pointer.click_count);
                 return over_media(model, document, (pointer.x, pointer.y), pressed, press);
+            }
+            if model_page::shown(model) {
+                // 连点两下回到刚打开时的样子。
+                let twice = pressed && pointer.click_count == 2;
+                let on = twice
+                    .then(|| under(document, pointer.x, pointer.y, model_page::SURFACE))
+                    .flatten();
+                let home = on.map(|_| model_message(ModelMessage::Home));
+                return home.into_iter().collect();
             }
             if model.image_view.full && model.image_view.wake() {
                 return vec![image_message(ImageViewMessage::Wake)];

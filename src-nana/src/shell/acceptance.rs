@@ -75,7 +75,12 @@ mod group_scenes;
 mod image_scenes;
 pub(super) mod library_scenes;
 mod lookup_scenes;
+mod model_scenes;
+#[cfg(test)]
+pub(super) use model_scenes::answer_models;
 mod player_scenes;
+#[cfg(test)]
+pub(super) use player_scenes::preview_scene_with;
 mod plugin_fixtures;
 mod search_scenes;
 mod shell_scenes;
@@ -106,6 +111,7 @@ pub fn gap_models() -> Vec<(&'static str, ShellViewModel)> {
     scenes.extend(book_scenes::models());
     scenes.extend(ebook_scenes::models());
     scenes.extend(font_scenes::models());
+    scenes.extend(model_scenes::models());
     scenes.extend(admin_scenes::models());
     scenes.extend(search_scenes::models());
     scenes.extend(facet_scenes::models());

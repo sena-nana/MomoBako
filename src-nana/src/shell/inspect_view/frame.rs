@@ -28,6 +28,7 @@ use super::super::image_view::{ImageViewMessage, PAGE_INSET, image_message};
 use super::super::inspect_library::{self, FactsView};
 use super::super::inspect_metadata_view::{self, MetadataSignals};
 use super::super::media_page::{self, Medium, PageSignals};
+use super::super::model_page::{self, ModelSignals};
 use super::super::page_track;
 use super::super::player_view::bar::BarSignals;
 use super::super::plugin_ui::{PluginBlock, SurfaceView, UiPlace, plugin_block_list};
@@ -48,7 +49,7 @@ pub(crate) use facts::*;
 pub(crate) use head::preview_open_target;
 use head::{CORNER_Y, actions, back, head_view, titles};
 pub(in crate::shell) use head::{HeadView, file_actions};
-pub(in crate::shell) use head::{preview_folder, preview_name};
+pub(in crate::shell) use head::{preview_folder, preview_name, preview_title};
 use swatches::displayed_palette;
 pub(in crate::shell) use swatches::swatch_strip;
 
@@ -73,6 +74,8 @@ struct MainKey {
     read: bool,
     /// 预览的是字体：样张，或者（`true`）字表。
     font: Option<bool>,
+    /// 预览的是 3D 模型：能拖着转的画面。
+    model: bool,
     scope: String,
 }
 
@@ -98,6 +101,7 @@ pub(crate) struct PreviewSignals {
     watch: WatchSignals,
     read: ReadSignals,
     font: FontSignals,
+    model: ModelSignals,
 }
 
 impl PreviewSignals {
@@ -119,6 +123,7 @@ impl PreviewSignals {
             watch: WatchSignals::new(model),
             read: ReadSignals::new(model, false),
             font: FontSignals::new(model, false),
+            model: ModelSignals::new(model, false),
         }
     }
 
@@ -147,6 +152,7 @@ impl PreviewSignals {
         self.watch.write(model);
         self.read.write(model);
         self.font.write(model);
+        self.model.write(model);
     }
 }
 
@@ -155,7 +161,8 @@ fn main_key(model: &ShellViewModel) -> MainKey {
     let work = work_page::shown(model).then(|| Spread::of(model.viewport_width));
     let medium = media_page::medium(model);
     let font = font_page::shown(model).then(|| font_page::table_open(model));
-    let scope = if work.is_some() || medium.is_some() || font.is_some() {
+    let solid = model_page::shown(model);
+    let scope = if work.is_some() || medium.is_some() || font.is_some() || solid {
         page_track::scope(model)
     } else if previewing {
         body::scope(model)
@@ -169,6 +176,7 @@ fn main_key(model: &ShellViewModel) -> MainKey {
         watch: medium == Some(Medium::Video),
         read: medium == Some(Medium::Book),
         font,
+        model: solid,
         scope,
     }
 }
@@ -188,10 +196,12 @@ pub(super) fn preview_page(
         .children((
             main,
             bar,
-            // 视频页和书的返回在画面上，字表从右边的叉回去。
+            // 视频页、书和 3D 模型的返回在画面上，字表从右边的叉回去。
             widget(Stack::column(0.0))
                 .visible(move || {
-                    let shown = |key: &MainKey| !key.watch && !key.read && key.font != Some(true);
+                    let shown = |key: &MainKey| {
+                        !key.watch && !key.read && !key.model && key.font != Some(true)
+                    };
                     signals.main.with(shown)
                 })
                 .children((back(signals.head),)),
@@ -261,6 +271,7 @@ fn main(
     });
     let left = match key.font {
         Some(_) => font_page::page(signals.font, stacked),
+        None if key.model => model_page::page(signals.model, stacked),
         None => preview_shell(signals, stacked),
     };
     let right = match key.font {
@@ -384,6 +395,16 @@ fn stats(
                 plugin_block_list(signals.blocks, "preview-plugin"),
                 widget(files_style::column(SpacingStep::Xxs).width(LengthSpec::Fill))
                     .children((font_page::counted(signals.font), facts)),
+            )
+                .into_any(),
+            // 多大由宿主按现在朝上的轴写，贴图是资源库里的图片。
+            None if key.model => (
+                widget(files_style::column(SpacingStep::Xs).width(LengthSpec::Fill)).children((
+                    model_page::sides(signals.model),
+                    plugin_block_list(signals.blocks, "preview-plugin"),
+                )),
+                facts,
+                model_page::picture_list(signals.model),
             )
                 .into_any(),
             None => (facts, plugin_block_list(signals.blocks, "preview-plugin")).into_any(),

@@ -21,9 +21,9 @@ use momobako_nana::shell::{
     ShellMessage, ShellPage, ShellViewModel, acceptance_answer_books, acceptance_gap_models,
     mount_shell,
 };
-use momobako_nana::{acceptance_document_for_model, acceptance_presented};
+use momobako_nana::{AcceptanceModelHost, acceptance_document_for_model, acceptance_presented};
 use nana_ui_devtools::agent::{AgentSession, RuntimeAgentSession, protocol::ThemeName};
-use nana_ui_devtools::offscreen;
+use nana_ui_devtools::offscreen::{self, Size};
 
 const PAGES: [(&str, ShellPage); 15] = [
     ("loading", ShellPage::Loading),
@@ -122,7 +122,15 @@ fn shoot(
             .expect("悬停");
         session.flush().expect("悬停后的布局");
     }
-    write_png(&mut session, &dir.join(format!("{stem}.png")));
+    let mut host = AcceptanceModelHost::default();
+    let mut painter = offscreen::OffscreenSnapshots::new().expect("显卡");
+    host.draw(&model, &painter.gpu, session.host_textures());
+    write_png(
+        &mut session,
+        &mut painter,
+        &dir.join(format!("{stem}.png")),
+        Size::new(width, height),
+    );
     let nodes = session
         .accessibility_dump()
         .into_iter()
@@ -147,9 +155,28 @@ fn shoot(
 
 /// 写出截图。别的进程同时占着显卡时偶尔读不回像素、写出空文件：重新布局再截，三次都空就失败，
 /// 不让空图混进对照。
-fn write_png(session: &mut RuntimeAgentSession, path: &std::path::Path) {
+fn write_png(
+    session: &mut RuntimeAgentSession,
+    painter: &mut offscreen::OffscreenSnapshots,
+    path: &std::path::Path,
+    size: Size<u32>,
+) {
     for attempt in 1..=3 {
-        session.screenshot_png(path.to_path_buf()).expect("截图");
+        // 3D 模型的纹理只在画它的那台设备上有，所以整张图也用同一台画。
+        let clear = session.clear_color();
+        let scene = session.document_mut().scene().clone();
+        let renderers = painter.default_gpu_renderers();
+        let pixels = painter
+            .paint_layers_scaled(
+                &[(&scene, true)],
+                size,
+                1.0,
+                clear,
+                Some(session.host_textures()),
+                Some(&renderers),
+            )
+            .expect("截图");
+        offscreen::write_painter_png(path, size, &pixels).expect("写截图");
         if fs::metadata(path).is_ok_and(|meta| meta.len() > 0) {
             return;
         }

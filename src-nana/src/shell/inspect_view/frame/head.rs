@@ -10,11 +10,11 @@ use nana_ui_core::{ControlSize, PositionSpec, SpacingStep};
 use super::super::super::files::{FileContext, FileRow, FilesMessage, entry_display_title};
 use super::super::super::files_view::style as files_style;
 use super::super::super::files_view::{menu_spot, round};
-use super::super::super::font_page;
 use super::super::super::image_view::{ImageViewMessage, image_message, natural, showing_image};
 use super::super::super::input::{InputMessage, resolve_entry_absolute};
 use super::super::super::player_view::bar::display_title;
 use super::super::super::{ShellMessage, ShellViewModel};
+use super::super::super::{font_page, model_page};
 
 /// 「返回」离正文左上角多远：圆心和右列顶上的图标在同一条线上。
 const CORNER_X: f32 = 20.0;
@@ -36,7 +36,7 @@ pub(in crate::shell) struct HeadView {
     pub(super) absolute: String,
     /// 目标在仓库里的相对路径，「打开」时记访问用。
     target: String,
-    /// 图片和字体有「全屏」，解出来以后才能点。
+    /// 图片、字体和 3D 模型有「全屏」，解出来以后才能点。
     image: bool,
     can_full: bool,
     /// 在当前列表里，能打开右键菜单。
@@ -57,8 +57,10 @@ pub(super) fn head_view(model: &ShellViewModel) -> HeadView {
         can_reveal: can_open && !FileContext::from_model(model).trash,
         has_repo: model.workspace.active_repository().is_some(),
         absolute,
-        image: showing_image(model) || font_page::shown(model),
-        can_full: natural(model).is_some() || font_page::can_full(model),
+        image: showing_image(model) || font_page::shown(model) || model_page::shown(model),
+        can_full: natural(model).is_some()
+            || font_page::can_full(model)
+            || model_page::can_full(model),
         listed: listed_row(model, &path).is_some(),
         target: path,
     }
@@ -221,7 +223,7 @@ fn folder_name(path: &str) -> String {
 /// 当前列表里的这条优先（目录保留原名，文件只在名称以条目扩展名结尾时去掉）。
 /// 列表里没有时，正在播放的播放集里有这条就用它的文件名和扩展名，预览临时插进去的条目不算。
 /// 播放集是空的再用打开着的播放集页。都没有时才按路径最后一段去掉扩展名。
-fn preview_title(model: &ShellViewModel, path: &str) -> String {
+pub(in crate::shell) fn preview_title(model: &ShellViewModel, path: &str) -> String {
     listed_title(model, path).unwrap_or_else(|| {
         let name = file_name(path);
         display_title(&name, &extension_of(&name))

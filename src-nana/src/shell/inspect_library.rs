@@ -227,6 +227,8 @@ pub(super) struct FactsView {
     pub(super) size: String,
     pub(super) hardlink: String,
     pub(super) modified: String,
+    /// 插件写的格式，写了就不列扩展名。
+    format: String,
 }
 
 /// 没有扩展名、不知道大小、没记修改时间时的占位。
@@ -250,6 +252,10 @@ impl FactsView {
             let total = format_original_size(Some(total as f64));
             facts.size = format!("{count} 个文件，共 {total}");
         }
+        // 打开着的 3D 模型写「glTF 2.0，18.4 MB」，格式比扩展名说得清楚。
+        if let Some(format) = super::model_page::format(model) {
+            facts.format = format;
+        }
         Self {
             dimensions: recorded
                 .or(natural)
@@ -261,6 +267,9 @@ impl FactsView {
 
     /// 「1600 × 2000，2.3 MB，PNG」。没有大小、没有扩展名的不写。
     fn summary(&self) -> String {
+        if !self.format.is_empty() {
+            return format!("{}，{}", self.format, self.size);
+        }
         let size = if self.size == UNKNOWN_SIZE {
             ""
         } else {

@@ -20,6 +20,7 @@ use crate::backend::services::repository::PluginUiGrid;
 
 mod actions;
 mod allow;
+pub(super) use allow::grouped;
 mod asset;
 mod blocks;
 mod load;

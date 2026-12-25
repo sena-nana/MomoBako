@@ -1,6 +1,7 @@
-//! 混放验收：图片、音频、ASMR、影视、番剧、漫画和电子书放在同一个文件夹里，按 `docs/product.md` 的六条标准逐个类型走一遍。
+//! 混放验收：图片、音频、ASMR、影视、番剧、漫画、电子书、字体和 3D 模型放在同一个文件夹里，按 `docs/product.md` 的六条标准逐个类型走一遍。
 //! 图片在 `pictures.rs`，音频在 `audio.rs`，ASMR 在 `asmr.rs`，
-//! 番剧在 `anime.rs`，影视在 `film.rs`，漫画在 `manga.rs`，电子书在 `ebooks.rs`。
+//! 番剧在 `anime.rs`，影视在 `film.rs`，漫画在 `manga.rs`，电子书在 `ebooks.rs`，
+//! 字体在 `fonts.rs`，3D 模型在 `models.rs`。
 //!
 //! 用真的插件包、插件宿主、同步、缩略图和预览解码，不用替身，所以要先打好插件包，本机还要有 ffmpeg：
 //!
@@ -17,7 +18,9 @@ mod asmr;
 mod audio;
 mod ebooks;
 mod film;
+mod fonts;
 mod manga;
+mod models;
 mod pictures;
 
 use std::collections::BTreeMap;
@@ -117,6 +120,8 @@ fn mixed_kinds_meet_the_six_criteria() {
     film::write_samples(&folder);
     manga::write_samples(&folder);
     ebooks::write_samples(&folder);
+    fonts::write_samples(&folder);
+    models::write_samples(&folder);
     fs::copy(format!("{FIXTURES}/clip.avi"), folder.join("clip.avi")).expect("放视频");
     let extra = std::env::var_os("MOMOBAKO_SAMPLE_DIR");
     for sample in extra
@@ -156,6 +161,8 @@ fn mixed_kinds_meet_the_six_criteria() {
     film::check(&library);
     manga::check(&library);
     ebooks::check(&library);
+    fonts::check(&library);
+    models::check(&library);
 
     drop(library);
     let _ = fs::remove_dir_all(root);

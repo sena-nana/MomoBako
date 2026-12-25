@@ -42,3 +42,23 @@ pub fn acceptance_presented(
 ) -> bool {
     crate::shell::settle_registered(document, model)
 }
+
+/// 离屏截图时画 3D 模型，和产品每帧准备时用同一个宿主。截完图以前要留着。
+#[derive(Default)]
+pub struct AcceptanceModelHost(crate::model_host::ModelHost);
+
+impl AcceptanceModelHost {
+    /// 照现在的样子画一帧，画面大小按一倍缩放。
+    pub fn draw(
+        &mut self,
+        model: &ShellViewModel,
+        gpu: &nana_ui::GpuContext,
+        textures: &nana_ui::HostTextureRegistry,
+    ) {
+        let shot = crate::shell::model_page::shot(model);
+        let size = shot.as_ref().map_or([1, 1], |shot| {
+            [shot.stage.0, shot.stage.1].map(|side| side.round().max(1.0) as u32)
+        });
+        self.0.draw(shot.as_ref(), gpu, textures, size);
+    }
+}

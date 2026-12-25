@@ -40,7 +40,13 @@ pub(in crate::shell) fn bundled(name: &str) -> (PluginManifest, PluginUiBundle) 
 fn bundled_templates_load_and_read_only_declared_fields() {
     let mut plugins = Vec::new();
     let mut bundles = Vec::new();
-    for name in ["library-anime", "library-asmr", "library-audio"] {
+    for name in [
+        "library-anime",
+        "library-asmr",
+        "library-audio",
+        "library-font",
+        "library-model3d",
+    ] {
         let (manifest, bundle) = bundled(name);
         plugins.push(manifest);
         bundles.push(bundle);
@@ -50,11 +56,12 @@ fn bundled_templates_load_and_read_only_declared_fields() {
         assert_eq!(uis.problem(&bundle.plugin_id), None);
     }
     let none = Preferences::new();
-    for kind in ["anime", "audio"] {
-        let tile = uis.tile(Some(kind), &none).expect("卡片");
-        let inspector = &uis.inspectors(Some(kind))[0];
+    for kind in ["anime", "audio", "font", "model3d"] {
+        let tile = uis.tile(Some(kind), &none);
+        assert_eq!(tile.is_some(), !["font", "model3d"].contains(&kind));
+        let inspector = uis.inspectors(Some(kind)).first();
         let views = uis.views(kind).iter().map(KindSource::ui);
-        for ui in [tile, inspector].into_iter().chain(views) {
+        for ui in tile.into_iter().chain(inspector).chain(views) {
             for field in ui.reads.fields() {
                 assert!(
                     uis.0.fields[kind].iter().any(|known| known == field),

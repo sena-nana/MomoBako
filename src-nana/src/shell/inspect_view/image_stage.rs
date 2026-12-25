@@ -104,7 +104,9 @@ pub(in crate::shell) fn stage(look: Signal<StageLook>, full: bool, picture: Pict
     .prop::<NodeStyle, StyleField>(move || look.with(surface_style))
     .children((image,))
     .key(SURFACE)
-    .on_cx(drag(|dx, dy, _| ImageViewMessage::Pan { dx, dy }, look));
+    .on_cx(drag(|dx, dy| {
+        Some(image_message(ImageViewMessage::Pan { dx, dy }))
+    }));
     widget(fill())
         .children((surface, minimap(look, picture)))
         .key(STAGE)
@@ -162,9 +164,8 @@ fn picture_style(look: &StageLook) -> NodeStyle {
 }
 
 /// 拖动换成一次次位移。NanaUI 报的是从按下点起的总位移，这里取两次之间的差。
-fn drag(
-    message: impl Fn(f32, f32, &StageLook) -> ImageViewMessage + 'static,
-    look: Signal<StageLook>,
+pub(in crate::shell) fn drag(
+    message: impl Fn(f32, f32) -> Option<ShellMessage> + 'static,
 ) -> impl FnMut(&mut Stack, &PointerDragged, &mut ViewContext<'_, Stack>) + 'static {
     let mut last = (0.0_f32, 0.0_f32);
     move |_, event, cx| match event.phase {
@@ -172,9 +173,9 @@ fn drag(
         PointerDragPhase::Moved | PointerDragPhase::Ended => {
             let (dx, dy) = (event.dx - last.0, event.dy - last.1);
             last = (event.dx, event.dy);
-            if dx != 0.0 || dy != 0.0 {
-                let message = look.with_untracked(|look| message(dx, dy, look));
-                cx.dispatch_program_all(image_message(message));
+            let moved = dx != 0.0 || dy != 0.0;
+            if let Some(message) = moved.then(|| message(dx, dy)).flatten() {
+                cx.dispatch_program_all(message);
             }
         }
         PointerDragPhase::Cancelled => {}
@@ -210,20 +211,17 @@ fn map_card(look: Signal<StageLook>, picture: AnyView) -> AnyView {
     .prop::<NodeStyle, StyleField>(move || look.with(map_style))
     .children((picture, marker))
     .key(MAP)
-    .on_cx(drag(
-        |dx, dy, look| {
-            // 小地图上走一格，画面往反方向走放大以后的那么多。
-            let ratio = match (look.map, look.area) {
-                (Some((map, _)), Some(area)) if map[0] > 0.0 => area.width / map[0],
-                _ => 0.0,
-            };
-            ImageViewMessage::Pan {
-                dx: -dx * ratio,
-                dy: -dy * ratio,
-            }
-        },
-        look,
-    ));
+    .on_cx(drag(move |dx, dy| {
+        // 小地图上走一格，画面往反方向走放大以后的那么多。
+        let ratio = look.with_untracked(|look| match (look.map, look.area) {
+            (Some((map, _)), Some(area)) if map[0] > 0.0 => area.width / map[0],
+            _ => 0.0,
+        });
+        Some(image_message(ImageViewMessage::Pan {
+            dx: -dx * ratio,
+            dy: -dy * ratio,
+        }))
+    }));
     // 外面一圈白边，在深色画面上也看得出边界。
     widget(
         Stack::column(0.0)

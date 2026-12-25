@@ -1,6 +1,7 @@
 //! 按预览状态构造图片、媒体、原生、压缩包、失败、加载与回退内容引用。
 
 use super::*;
+use crate::shell::library_kind::library_kinds;
 use crate::shell::media_formats;
 
 /// 预览的正是播放列表当前的图片：画播放器里幻灯片的这一帧，按「适应 / 填充」铺。
@@ -143,6 +144,10 @@ pub(super) fn native_ref<'a>(
             height,
             rgba,
         });
+    if inspect_library::is_model(view_id) && !inspect.has_mesh() {
+        // FBX 和 BLEND 只读得出文件头，没有能看的画面。
+        return ContentRef::Fallback(fallback_ref(model));
+    }
     if inspect_library::is_model(view_id) {
         return ContentRef::Model {
             extension: &inspect.facts.extension,
@@ -293,8 +298,26 @@ pub(super) fn fallback_ref(model: &ShellViewModel) -> FallbackRef<'_> {
         } else {
             icons::FILE_IMAGE
         };
-        FallbackRef::Icon(icon)
+        FallbackRef::Icon(icon, closed_note(model))
     })
+}
+
+/// 认得类型、但没有插件能打开的格式，说明为什么这里只有一个图标。
+fn closed_note(model: &ShellViewModel) -> String {
+    let extension = model.inspect.facts.extension.to_lowercase();
+    let known = match (&model.inspect.body, &model.inspect.kind) {
+        (PreviewBody::Native { view_id, .. }, _) => inspect_library::is_model(view_id),
+        (_, Some(PreviewKind::Unsupported)) => library_kinds(&model.admin.plugins)
+            .iter()
+            .any(|kind| kind.extensions.contains(&extension)),
+        _ => false,
+    };
+    if known {
+        let name = extension.to_uppercase();
+        format!("这里还打不开 {name}，可以用别的软件打开。")
+    } else {
+        String::new()
+    }
 }
 
 pub(super) fn thumbnail_ref(model: &ShellViewModel) -> Option<FallbackRef<'_>> {

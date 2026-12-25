@@ -1,51 +1,16 @@
 <template>
   <Column class="facts">
-    <Row v-if="asset.fields.format" class="row">
-      <Text class="label">格式</Text>
-      <Text class="value">{{ text(asset.fields.format) }}</Text>
-    </Row>
-    <Row v-if="asset.fields.dimensions" class="row">
-      <Text class="label">尺寸</Text>
-      <Text class="value">{{ text(asset.fields.dimensions) }}</Text>
-    </Row>
-    <Row v-if="asset.fields.polygonCount" class="row">
-      <Text class="label">面数</Text>
-      <Text class="value">{{ count(asset.fields.polygonCount) }}</Text>
-    </Row>
-    <Row v-if="asset.fields.vertexCount" class="row">
-      <Text class="label">顶点</Text>
-      <Text class="value">{{ count(asset.fields.vertexCount) }}</Text>
-    </Row>
-    <Row v-if="asset.fields.materials" class="row">
-      <Text class="label">材质</Text>
-      <Text class="value">{{ text(asset.fields.materials) }}</Text>
-    </Row>
-    <Row v-if="asset.fields.textures" class="row">
-      <Text class="label">贴图</Text>
-      <Text class="value">{{ text(asset.fields.textures) }}</Text>
-    </Row>
-    <Row v-if="asset.fields.rigged" class="row">
-      <Text class="label">骨骼</Text>
-      <Text class="value">有</Text>
-    </Row>
-    <Row v-if="asset.fields.animations" class="row">
-      <Text class="label">动画</Text>
-      <Text class="value">{{ text(asset.fields.animations) }}</Text>
-    </Row>
-    <Row v-if="asset.fields.unit" class="row">
-      <Text class="label">单位</Text>
-      <Text class="value">{{ text(asset.fields.unit) }}</Text>
-    </Row>
-    <Row v-if="asset.fields.license" class="row">
-      <Text class="label">许可</Text>
-      <Text class="value">{{ text(asset.fields.license) }}</Text>
-    </Row>
+    <Text v-if="asset.fields.polygonCount && asset.fields.materials" class="line">{{ count(asset.fields.polygonCount) }} 个面，{{ count(asset.fields.materials) }} 种材质</Text>
+    <Text v-else-if="asset.fields.polygonCount" class="line">{{ count(asset.fields.polygonCount) }} 个面</Text>
+    <Text v-if="asset.fields.rigged && asset.fields.animations" class="line">有骨骼，动画：{{ text(asset.fields.animations) }}</Text>
+    <Text v-else-if="asset.fields.rigged" class="line">有骨骼，没有动画</Text>
+    <Text v-else-if="asset.fields.animations" class="line">没有骨骼，动画：{{ text(asset.fields.animations) }}</Text>
+    <Text v-else-if="asset.fields.rigged === false" class="line">没有骨骼和动画</Text>
+    <Text v-if="asset.fields.license" class="line">{{ text(asset.fields.license) }}</Text>
   </Column>
 </template>
 
 <style>
-.facts { width: 100%; gap: var(--space-sm); }
-.row { width: 100%; gap: var(--space-md); }
-.label { width: 72px; flex-shrink: 0; color: var(--text-muted); font-size: 13px; }
-.value { flex-grow: 1; flex-shrink: 1; flex-basis: 0; min-width: 0; color: var(--text); font-size: 13px; }
+.facts { width: 100%; gap: var(--space-xs); }
+.line { width: 100%; color: var(--text-muted); font-size: 13px; }
 </style>

@@ -76,6 +76,7 @@ pub(crate) fn image_full(model: &ShellViewModel) -> Option<AnyView> {
         Showing::Video => return Some(crate::shell::watch_page::video_full(model)),
         Showing::Book => return Some(crate::shell::read_page::book_full(model)),
         Showing::Font => return Some(crate::shell::font_page::font_full(model)),
+        Showing::Model => return Some(crate::shell::model_page::model_full(model)),
         Showing::Picture => {}
     }
     let signals = FullSignals {

@@ -82,6 +82,7 @@ mod focus_return;
 pub(crate) mod font_page;
 pub(crate) mod inspect_lyrics;
 mod menu_focus;
+pub(crate) mod model_page;
 mod playback_progress;
 pub(crate) mod read_page;
 pub(crate) mod repo_operation;
@@ -257,6 +258,8 @@ pub enum ShellMessage {
     Read(read_page::ReadMessage),
     /// 字体的预览页：打开字体、样张和字表，见 `font_page.rs`。
     Font(font_page::FontMessage),
+    /// 3D 模型的预览页：打开、转动和放大，见 `model_page.rs`。
+    Model(model_page::ModelMessage),
     /// 「继续」列表和播放进度，见 `continue_list.rs`。
     Continue(continue_list::ContinueMessage),
     Lookup(lookup::LookupMessage),
@@ -385,6 +388,8 @@ pub struct ShellViewModel {
     pub read: read_page::ReadState,
     /// 字体的预览页，见 `font_page.rs`。
     pub fonts: font_page::FontState,
+    /// 3D 模型的预览页，见 `model_page.rs`。
+    pub models: model_page::ModelState,
     /// 素材详情读到第几份。
     pub(crate) detail_asks: detail_asks::DetailAsks,
     pub completion: completion::CompletionState,
@@ -451,6 +456,7 @@ impl Default for ShellViewModel {
             image_view: image_view::ImageViewState::default(),
             read: read_page::ReadState::default(),
             fonts: font_page::FontState::default(),
+            models: model_page::ModelState::default(),
             detail_asks: detail_asks::DetailAsks::default(),
             completion: completion::CompletionState::default(),
             lookup: lookup::LookupState::default(),
@@ -570,6 +576,7 @@ impl ShellViewModel {
         image_view::settle(self);
         read_page::settle(self);
         font_page::settle(self);
+        model_page::settle(self);
         kind_view::settle(self);
         plugin_ui::settle(self);
         self.settle_status(&before, seq, started);

@@ -1,6 +1,7 @@
 //! 内容引用的视图构建、预览内容区与文本插件视图。
 
 use super::*;
+use crate::shell::files_view::style;
 use crate::theme_map::tiers::Hairline;
 
 impl ContentRef<'_> {
@@ -115,7 +116,7 @@ impl ContentRef<'_> {
             },
             Self::Fallback(fallback) => match fallback {
                 FallbackRef::Texture(slot) => slot.hash(hasher),
-                FallbackRef::Icon(icon) => (icon.as_ptr() as usize).hash(hasher),
+                FallbackRef::Icon(icon, note) => (icon.as_ptr() as usize, note).hash(hasher),
             },
         }
     }
@@ -229,7 +230,7 @@ impl ContentRef<'_> {
                 video,
             },
             Self::Fallback(FallbackRef::Texture(slot)) => Body::FallbackTexture(slot.to_string()),
-            Self::Fallback(FallbackRef::Icon(icon)) => Body::FallbackIcon(icon),
+            Self::Fallback(FallbackRef::Icon(icon, note)) => Body::FallbackIcon(icon, note),
             Self::Pending => Body::Pending,
         }
     }
@@ -379,17 +380,24 @@ pub(in super::super) fn content_view(content: &PreviewContent) -> AnyView {
                 .key("inspect-thumbnail")
                 .into_any()
         }
-        Body::FallbackIcon(icon) => widget(
+        Body::FallbackIcon(icon, note) => widget(
             Stack::fill_column(0.0)
+                .gap_theme(nana_ui_core::SpacingStep::Lg)
                 .align(AlignSpec::Center)
                 .justify(JustifySpec::Center),
         )
-        .children((widget(
-            IconGlyph::new(*icon)
-                .size(54.0)
-                .role(SemanticColorRole::Faint),
-        )
-        .key("inspect-fallback-icon"),))
+        .children((
+            widget(
+                IconGlyph::new(*icon)
+                    .size(54.0)
+                    .role(SemanticColorRole::Faint),
+            )
+            .key("inspect-fallback-icon"),
+            (!note.is_empty()).then(|| {
+                let note = style::body(note.clone()).color(SemanticColorRole::Muted);
+                widget(note).key("inspect-fallback-note")
+            }),
+        ))
         .key("inspect-fallback")
         .into_any(),
         Body::Pending => widget(Stack::fill_column(0.0))

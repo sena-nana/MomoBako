@@ -317,7 +317,7 @@ fn loaded(
     }
 }
 
-/// 缩略图的结果也写回同组的成员，选集里那一格跟着换。
+/// 缩略图的结果也写回同组的成员和模型的贴图，那一格跟着换。
 pub(super) fn note_thumbnails(model: &mut ShellViewModel, message: &FilesMessage) {
     let (repo_id, path, thumbnail) = match message {
         FilesMessage::ThumbnailEnsured {
@@ -336,9 +336,10 @@ pub(super) fn note_thumbnails(model: &mut ShellViewModel, message: &FilesMessage
         ),
         _ => return,
     };
-    if let Some(repo_id) = repo_id {
+    if let Some(repo_id) = repo_id.cloned() {
         let state = &mut model.group_list;
-        state.note_thumbnail(repo_id, path, thumbnail.as_deref());
+        state.note_thumbnail(&repo_id, path, thumbnail.as_deref());
+        super::model_page::note_cover(model, &repo_id, path, thumbnail.as_deref());
     }
 }
 

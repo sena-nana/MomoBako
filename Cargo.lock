@@ -2397,6 +2397,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.30.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
+
+[[package]]
 name = "glib"
 version = "0.18.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3737,6 +3743,7 @@ dependencies = [
  "embed-resource",
  "encoding_rs",
  "flate2",
+ "glam",
  "image",
  "momobako-backend",
  "momobako-nana",
@@ -3746,6 +3753,7 @@ dependencies = [
  "nana-ui-devtools",
  "nana-ui-platform",
  "nana-ui-template",
+ "nana-ui-viewport3d",
  "raw-window-handle",
  "serde_json",
  "sha2 0.10.9",
@@ -4217,6 +4225,7 @@ dependencies = [
  "serde",
  "spirv",
  "thiserror 2.0.20",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -4610,6 +4619,22 @@ dependencies = [
 name = "nana-ui-view-schema"
 version = "0.1.0-alpha.1"
 source = "git+https://github.com/sena-nana/NanaUI.git?rev=2c450e53a99c5152b9005f39c52b5338424dd328#2c450e53a99c5152b9005f39c52b5338424dd328"
+
+[[package]]
+name = "nana-ui-viewport3d"
+version = "0.1.0-alpha.1"
+source = "git+https://github.com/sena-nana/NanaUI.git?rev=2c450e53a99c5152b9005f39c52b5338424dd328#2c450e53a99c5152b9005f39c52b5338424dd328"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "gltf",
+ "image",
+ "nana-gpu",
+ "nana-ui-core",
+ "nana-ui-renderer",
+ "nana-ui-runtime",
+ "nana-wgpu",
+]
 
 [[package]]
 name = "nana-ui-widgets"

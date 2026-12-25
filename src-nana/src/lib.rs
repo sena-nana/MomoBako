@@ -22,6 +22,8 @@ pub(crate) mod frame_clock;
 mod host_bridge;
 #[cfg(test)]
 mod mixed_library_tests;
+mod model_host;
+mod model_view;
 mod plugin_host;
 pub mod shell;
 mod task_watch;
@@ -40,8 +42,8 @@ mod acceptance_document;
 pub mod capability;
 #[cfg(any(test, feature = "acceptance"))]
 pub use acceptance_document::{
-    acceptance_document, acceptance_document_at_width, acceptance_document_for,
-    acceptance_document_for_model, acceptance_presented,
+    AcceptanceModelHost, acceptance_document, acceptance_document_at_width,
+    acceptance_document_for, acceptance_document_for_model, acceptance_presented,
 };
 pub mod host_api;
 pub mod services;
@@ -67,6 +69,8 @@ pub struct MomoBakoApplication {
     pub(crate) thumbnails: ThumbnailHost<HostTexture>,
     /// 书页的纹理，见 `book_host.rs`。
     pub(crate) book: book_host::HostedBook,
+    /// 正在看的 3D 模型，见 `model_host.rs`。
+    pub(crate) model: model_host::ModelHost,
     host: window_host::HostSession,
     /// 宿主报告的系统深浅色，「跟随系统」时用。
     system_appearance: Option<nana_ui_platform::SystemAppearance>,
@@ -95,6 +99,7 @@ impl Default for MomoBakoApplication {
             preview_gpu: None,
             thumbnails: ThumbnailHost::default(),
             book: book_host::HostedBook::default(),
+            model: model_host::ModelHost::default(),
             host: window_host::HostSession::default(),
             system_appearance: None,
             applied_appearance: None,
@@ -163,6 +168,9 @@ impl ApplicationState for MomoBakoApplication {
         shell
             .fonts
             .load_ways(shell::font_page::Ways::load(&shell::font_page::ways_path()));
+        shell.models.load_ways(shell::model_page::Ways::load(
+            &shell::model_page::ways_path(),
+        ));
         shell.player.load_default_files();
         shell.admin.load_default_file();
         let system_appearance = context.system_appearance();
@@ -177,6 +185,7 @@ impl ApplicationState for MomoBakoApplication {
             preview_gpu: None,
             thumbnails: ThumbnailHost::default(),
             book: book_host::HostedBook::default(),
+            model: model_host::ModelHost::default(),
             host: window_host::HostSession::default(),
             system_appearance,
             applied_appearance: None,
@@ -253,6 +262,7 @@ impl ApplicationState for MomoBakoApplication {
         thumbnail_host::publish_preview(self, window, context);
         self.publish_thumbnails(window, context);
         self.publish_book(window, context);
+        self.publish_model(window, context);
         appearance::sync(self, &mut window.document);
         // 书和字体「跟主题」的纸跟着深浅换。
         let dark = self
@@ -265,7 +275,7 @@ impl ApplicationState for MomoBakoApplication {
     }
 
     /// 一帧画完以后：对话框在这一帧的刷新里才关上、控件也可能刚卸掉，照焦点归还的规则补还焦点；
-    /// 焦点动了再画一帧，焦点环跟着显示。
+    /// 焦点动了再画一帧，焦点环跟着显示。模型画面排出来的大小变了也再画一帧。
     fn presented(
         &mut self,
         window: &mut ApplicationWindow,
@@ -278,7 +288,8 @@ impl ApplicationState for MomoBakoApplication {
         else {
             return RuntimeProgramUpdate::default();
         };
-        if view.settle_focus(&mut window.document, &self.shell) {
+        let moved = view.settle_focus(&mut window.document, &self.shell);
+        if moved || self.model.resized(&window.textures) {
             RuntimeProgramUpdate::redraw(context.window_id())
         } else {
             RuntimeProgramUpdate::default()

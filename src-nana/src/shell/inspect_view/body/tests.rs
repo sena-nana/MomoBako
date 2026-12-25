@@ -77,6 +77,9 @@ const TRIANGLE_OBJ: &[u8] = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
 /// 打开模型预览并装上解析结果。扩展名写进文件事实，左下角标签才有字。
 fn previewing_model(path: &str, extension: &str, bytes: &[u8]) -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::SelectedFile);
+    // 没有插件认这种格式时才用宿主自己的小读取器。
+    let plugins = &mut model.admin.plugins;
+    plugins.retain(|plugin| plugin.contributes.get("modelReader").is_none());
     let repo_id = model.workspace.active_repo_id.clone().unwrap_or_default();
     model.inspect.begin_selection(path);
     model.inspect.facts.extension = extension.to_string();
@@ -97,7 +100,7 @@ fn previewing_model(path: &str, extension: &str, bytes: &[u8]) -> ShellViewModel
     model
 }
 
-/// 有网格时左下角写出包围盒三轴尺寸；没有网格的 FBX 只留扩展名，不编尺寸。
+/// 有网格时左下角写出包围盒三轴尺寸；没有网格的 FBX 写明打不开，不编尺寸。
 #[test]
 fn model_hud_shows_the_mesh_bounding_box() {
     let harness = ShellHarness::mount(previewing_model("models/tri.obj", "obj", TRIANGLE_OBJ));
@@ -113,7 +116,12 @@ fn model_hud_shows_the_mesh_bounding_box() {
         "fbx",
         b"; FBX 7.4\nModel: \"Cube\"",
     ));
-    assert!(header.find("FBX").is_some(), "没有网格时仍写扩展名");
+    assert!(
+        header
+            .find("这里还打不开 FBX，可以用别的软件打开。")
+            .is_some(),
+        "没有网格时写明打不开"
+    );
     assert!(
         header.keyed("inspect-model-hud-size").is_none(),
         "没有网格不编尺寸"
@@ -140,7 +148,12 @@ fn model_size_label_uses_its_fill() {
         "fbx",
         b"; FBX 7.4\nModel: \"Cube\"",
     ));
-    assert!(header.find("FBX").is_some(), "没有网格时仍写扩展名");
+    assert!(
+        header
+            .find("这里还打不开 FBX，可以用别的软件打开。")
+            .is_some(),
+        "没有网格时写明打不开"
+    );
     assert!(
         header.keyed("inspect-model-hud-size").is_none(),
         "没有尺寸不画空标签"

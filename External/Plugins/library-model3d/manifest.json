@@ -34,7 +34,7 @@
     "ui": {
       "version": 1,
       "items": [
-        { "id": "model3d-inspector", "slot": "inspector", "kinds": ["model3d"], "entry": "ui/inspector.vue", "label": "模型信息" }
+        { "id": "model3d-inspector", "slot": "inspector", "kinds": ["model3d"], "entry": "ui/inspector.vue", "label": "" }
       ]
     },
     "libraryKind": {

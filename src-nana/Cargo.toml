@@ -25,6 +25,9 @@ nana-ui-core = { git = "https://github.com/sena-nana/NanaUI.git", rev = "2c450e5
 # 运行时装载插件包里的 `.vue` 模板。
 nana-ui-template = { git = "https://github.com/sena-nana/NanaUI.git", rev = "2c450e53a99c5152b9005f39c52b5338424dd328" }
 nana-ui-platform = { git = "https://github.com/sena-nana/NanaUI.git", rev = "2c450e53a99c5152b9005f39c52b5338424dd328" }
+# 3D 模型的画面：读 GLB、相机和画到宿主纹理上的渲染器。glam 要和它用同一版。
+nana-ui-viewport3d = { git = "https://github.com/sena-nana/NanaUI.git", rev = "2c450e53a99c5152b9005f39c52b5338424dd328" }
+glam = "0.30"
 # 预览里的 SVG 用 NanaUI 已经带着的 resvg 光栅（和 NanaUI 画 SVG 图片同一份），不另引第三方库。
 nana-svg-raster = { git = "https://github.com/sena-nana/NanaUI.git", rev = "2c450e53a99c5152b9005f39c52b5338424dd328" }
 

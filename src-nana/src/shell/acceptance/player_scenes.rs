@@ -334,7 +334,7 @@ fn preview_scene(path: &str, size_bytes: i64) -> ShellViewModel {
 }
 
 /// 同上，文件条目和素材详情都带上给定的元数据，`libraryKind` 是主类型。
-pub(super) fn preview_scene_with(
+pub(in crate::shell) fn preview_scene_with(
     path: &str,
     size_bytes: i64,
     metadata: &[(&str, Value)],
