@@ -121,7 +121,7 @@
 - File browser requests may include optional `offset` and `limit` for incremental directory loading. Desktop首屏默认先请求首批结构，后续滚动再追加更多条目。
 - File browser requests may include optional `sort: { field, direction }`. `field` is `name`, `modifiedAt`, `sizeBytes`, `extension` or `metadata.<key>`; `direction` is `asc` or `desc`. An unknown field or direction is an error.
   - Sorting runs before `offset`/`limit`, so every page of one listing must send the same `sort`. Directories always come before files; ties fall back to the name; entries without a value stay last in both directions. Metadata values compare as numbers when they are numbers (also when stored as text), then as timestamps, then as text; empty text, empty lists and `null` count as no value.
-  - Without `sort` the listing keeps its default order (directories, then files, by name). Directories paged by the source plugin (`filesystem.listDirectoryPage`) ignore `sort`.
+  - Without `sort` the listing keeps its default order (directories, then files, by name). Names compare case-insensitively with runs of digits by value, so `2.jpg` comes before `10.jpg`. Directories paged by the source plugin (`filesystem.listDirectoryPage`) ignore `sort`.
   - The response echoes the order it used as `sort` (`null` for the default order), so a client can drop a page requested before the user changed the order.
 - File browser responses include `totalEntries`, `loadedCount`, optional `nextOffset`, and `hasMore` so the UI can append later batches without losing current selection or tree state.
 - 网易云歌单目录在请求携带 `offset/limit` 时优先走分页链路：源插件内部方法 `filesystem.listDirectoryPage` 返回 `{ entries, totalEntries }`，仓库层继续输出既有 `FileBrowserSnapshot`。

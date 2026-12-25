@@ -13,7 +13,8 @@ mod manual;
 mod order;
 
 pub(super) use manual::ManualGroupWrite;
-use order::{compare_order, natural_cmp, OrderValue};
+pub(super) use order::natural_cmp;
+use order::{compare_order, OrderValue};
 
 /// 手动合成的组：`{ id, title }`，编号相同就是同组。
 pub(super) const MANUAL_GROUP_KEY: &str = "manualGroup";

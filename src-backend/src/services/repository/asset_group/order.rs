@@ -45,7 +45,7 @@ fn serial_number(text: &str) -> Option<f64> {
 }
 
 /// 自然序：连着的数字按大小比，`2.mp3` 排在 `10.mp3` 前面；其余按字符比。
-pub(super) fn natural_cmp(left: &str, right: &str) -> Ordering {
+pub(in super::super) fn natural_cmp(left: &str, right: &str) -> Ordering {
     let (mut left_rest, mut right_rest) = (left, right);
     while !left_rest.is_empty() && !right_rest.is_empty() {
         let (left_part, left_next) = split_segment(left_rest);

@@ -687,3 +687,39 @@ fn batch_rename_swaps_names_and_never_overwrites() {
     drop(state);
     fs::remove_dir_all(root).expect("test root should be removed");
 }
+
+/// 一页一张的散图照页码走：数字按大小比，不管补没补零，也不管指没指定按名称排；分页前就排好。
+#[test]
+fn numbered_pictures_are_listed_in_page_order() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("browser-pages");
+    for name in ["10.jpg", "2.jpg", "1.jpg", "003.jpg", "P11.jpg", "p4.jpg"] {
+        fs::write(repo_root.join(name), b"x").expect("test file should be written");
+    }
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let names = |sort: Option<&str>, offset: usize, limit: usize| {
+        let request = FileBrowserRequest {
+            repo_id: repo_id.clone(),
+            directory_path: None,
+            include_tree: Some(false),
+            special_location: None,
+            offset: Some(offset),
+            limit: Some(limit),
+            sort: sort.map(|direction| SearchSort {
+                field: "name".into(),
+                direction: direction.into(),
+            }),
+        };
+        let page = state
+            .load_file_browser(request)
+            .expect("listing should load");
+        let entries = page.entries.into_iter();
+        entries.map(|entry| entry.name).collect::<Vec<_>>()
+    };
+    let pages = ["1.jpg", "2.jpg", "003.jpg", "10.jpg", "p4.jpg", "P11.jpg"];
+    assert_eq!(names(None, 0, 10), pages);
+    assert_eq!(names(Some("asc"), 0, 10), pages);
+    assert_eq!(names(None, 2, 2), pages[2..4], "先排序再分页");
+    assert_eq!(names(Some("desc"), 0, 1), ["P11.jpg"]);
+
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}

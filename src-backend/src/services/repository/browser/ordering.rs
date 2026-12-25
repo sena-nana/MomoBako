@@ -5,6 +5,7 @@
 use std::cmp::Ordering;
 
 use super::*;
+use crate::services::repository::asset_group::natural_cmp;
 use crate::services::repository::progress::{
     load_all, overlay_progress, related_metadata_keys, RESTARTED,
 };
@@ -91,8 +92,8 @@ pub(in super::super) fn sort_entries_by(entries: &mut [FileBrowserEntry], sorts:
             .map(|(sort, values)| compare_field(left, right, sort, values))
             .find(|order| order.is_ne())
             .unwrap_or_else(|| {
-                folded(&left.path)
-                    .cmp(&folded(&right.path))
+                NameKey::new(&left.path)
+                    .cmp(&NameKey::new(&right.path))
                     .then_with(|| left.path.cmp(&right.path))
             })
     });
@@ -312,19 +313,19 @@ pub(super) fn sort_directory_entries<T: SortableEntry>(
             .is_directory()
             .cmp(&left.is_directory())
             .then_with(|| compare_field(left, right, sort, values))
-            .then_with(|| folded(left.name()).cmp(&folded(right.name())))
+            .then_with(|| NameKey::new(left.name()).cmp(&NameKey::new(right.name())))
             .then_with(|| left.path().cmp(right.path()))
     };
     entries.sort_by(&mut order);
 }
 
-/// 没有指定排序时一页内的默认次序：文件夹在前，再按路径。
-pub(super) fn sort_page_by_path(entries: &mut [FileSystemEntry]) {
+/// 没有指定排序时的默认次序：文件夹在前，再按路径。
+pub(super) fn sort_by_path(entries: &mut [FileSystemEntry]) {
     entries.sort_by(|left, right| {
         right
             .is_directory()
             .cmp(&left.is_directory())
-            .then_with(|| folded(&left.path).cmp(&folded(&right.path)))
+            .then_with(|| NameKey::new(&left.path).cmp(&NameKey::new(&right.path)))
     });
 }
 
@@ -336,8 +337,8 @@ fn compare_field<T: SortableEntry>(
 ) -> Ordering {
     match &sort.field {
         SortField::Name => directed(
-            Some(folded(left.name())),
-            Some(folded(right.name())),
+            Some(NameKey::new(left.name())),
+            Some(NameKey::new(right.name())),
             sort.descending,
         ),
         SortField::ModifiedAt => directed(
@@ -369,6 +370,28 @@ fn directed<K: Ord>(left: Option<K>, right: Option<K>, descending: bool) -> Orde
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,
+    }
+}
+
+/// 名字和路径的比较键：不分大小写，连着的数字按大小比，`2.jpg` 在 `10.jpg` 前面，一页一张的图翻起来才接得上。
+#[derive(PartialEq, Eq)]
+struct NameKey(String);
+
+impl NameKey {
+    fn new(text: &str) -> Self {
+        Self(folded(text))
+    }
+}
+
+impl PartialOrd for NameKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for NameKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        natural_cmp(&self.0, &other.0)
     }
 }
 

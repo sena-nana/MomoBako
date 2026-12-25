@@ -1,6 +1,6 @@
 //! 目录缓存快照、网易云目录分页与文件浏览、仓库目录树的读取。
 
-use super::ordering::{sort_directory_entries, sort_page_by_path, DirectorySort, MetadataValues};
+use super::ordering::{sort_by_path, sort_directory_entries, DirectorySort, MetadataValues};
 use super::*;
 
 pub(super) const NETEASE_DIRECTORY_CACHE_TTL_SECS: i64 = 24 * 60 * 60;
@@ -492,7 +492,11 @@ pub(in super::super) fn load_file_browser(
             if repository_supports_local_root_access(&repo) {
                 let mut entries =
                     load_cached_directory_entries(&connection, &request.repo_id, &current_path)?;
-                sort_directory_entries(&mut entries, sort.as_ref(), &sort_values);
+                match &sort {
+                    Some(_) => sort_directory_entries(&mut entries, sort.as_ref(), &sort_values),
+                    // 先排整个目录再分页，各页才接得上。
+                    None => sort_by_path(&mut entries),
+                }
                 paginate_listed_entries(entries, offset, limit)
             } else if repo.backend_record.plugin_id == NETEASE_CLOUD_MUSIC_PLUGIN_ID
                 && limit.is_some()
@@ -530,11 +534,15 @@ pub(in super::super) fn load_file_browser(
                     &current_path,
                     &repo.backend_record.config,
                 )?;
-                sort_directory_entries(&mut entries, sort.as_ref(), &sort_values);
+                match &sort {
+                    Some(_) => sort_directory_entries(&mut entries, sort.as_ref(), &sort_values),
+                    // 先排整个目录再分页，各页才接得上。
+                    None => sort_by_path(&mut entries),
+                }
                 paginate_listed_entries(entries, offset, limit)
             };
         if applied_sort.is_none() {
-            sort_page_by_path(&mut listed_entries);
+            sort_by_path(&mut listed_entries);
         }
         let entry_paths = listed_entries
             .iter()
