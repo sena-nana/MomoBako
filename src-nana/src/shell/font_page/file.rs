@@ -80,13 +80,13 @@ impl Cut {
 }
 
 impl LoadedFont {
-    /// 登记一个文件里的字体。只有一款时起一个不会重的名字，同一款字装在系统里也不会用错。
+    /// 登记一个文件里的字体。单款文件起一个不会重的名字（集合文件只能整份登记），同一款字装在系统里也不会用错。
     pub(crate) fn register(file: FontFile) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let bytes = file.bytes.len();
         let guides = guides(&file.bytes).unwrap_or_default();
         let mut scope = HostFontScope::new();
-        let own = (file.faces.len() == 1).then(|| {
+        let own = (file.faces.len() == 1 && !file.bytes.starts_with(b"ttcf")).then(|| {
             let number = NEXT.fetch_add(1, Ordering::Relaxed);
             Arc::<str>::from(format!("momobako-font-{number}"))
         });

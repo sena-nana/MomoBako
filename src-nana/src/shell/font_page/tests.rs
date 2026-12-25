@@ -5,7 +5,6 @@ use super::{FontEffect, FontMessage, PaperPick, SAMPLE, font_message};
 use crate::shell::acceptance::{answer_fonts, family_scene};
 use crate::shell::image_view::{ImageViewMessage, image_message};
 use crate::shell::inspect::search::finder::FinderMessage;
-use crate::shell::sidebar::gap::{EscapeLayer, escape_layer};
 use crate::shell::view_harness::ShellHarness;
 use crate::shell::{ShellMessage, ShellViewModel, acceptance_gap_models};
 
@@ -31,10 +30,15 @@ fn settle(harness: &mut ShellHarness) {
 }
 
 fn click(harness: &mut ShellHarness, name: &str) {
-    let node = harness.find(name).unwrap_or_else(|| panic!("找不到 {name}"));
+    let node = harness
+        .find(name)
+        .unwrap_or_else(|| panic!("找不到 {name}"));
     let bounds = harness.document().context().world().layout_box(node);
     let bounds = bounds.expect("排过版");
-    let (x, y) = (bounds.x + bounds.width / 2.0, bounds.y + bounds.height / 2.0);
+    let (x, y) = (
+        bounds.x + bounds.width / 2.0,
+        bounds.y + bounds.height / 2.0,
+    );
     let messages = harness.click_messages(x, y);
     harness.settle(messages);
     settle(harness);
@@ -50,13 +54,15 @@ fn a_weight_and_a_glyph_can_be_picked() {
     click(&mut harness, "21,284 个字");
     assert!(super::table_open(&harness.model));
     assert!(harness.find("样张，可以改").is_none());
-    assert_eq!(escape_layer(&harness.model), Some(EscapeLayer::FontTable));
     harness.apply(font_message(FontMessage::Set("汉字".into())));
     settle(&mut harness);
     click(&mut harness, "万，U+4E07");
     let table = harness.model.fonts.table.as_ref().expect("开着");
     assert_eq!(table.at, Some('万'));
     assert!(harness.find("复制这个字").is_some());
+    assert!(harness.press_escape());
+    settle(&mut harness);
+    assert!(harness.find("样张，可以改").is_some());
 }
 
 /// 样张输入框排字和画字用同一个字号，铺满撑高它的那一段。
@@ -70,6 +76,16 @@ fn the_sample_is_drawn_at_its_size() {
     let style = world.computed_style(node).expect("有样式");
     assert_eq!(style.inherited.font_size, 64.0);
     assert_eq!(world.node_theme(node).typography().body, 64.0);
+    // 只换字重、行距时也要落到输入框上。
+    let before = style.inherited.line_height;
+    harness.apply(font_message(FontMessage::Leading(
+        crate::book_text::Leading::Loose,
+    )));
+    settle(&mut harness);
+    let world = harness.document().context().world();
+    let style = world.computed_style(node).expect("有样式");
+    assert_eq!(style.inherited.font_size, 64.0);
+    assert_ne!(style.inherited.line_height, before);
     harness.apply(font_message(FontMessage::Size(9_999)));
     assert_eq!(harness.model.fonts.ways.sizes[0], SIZES.1);
 }
@@ -79,7 +95,11 @@ fn the_sample_is_drawn_at_its_size() {
 fn the_finder_looks_inside_the_font() {
     let mut model = scene("live-font");
     model.reduce(font_message(FontMessage::Table(true)));
-    assert!(!super::found(&mut model, &FinderMessage::SetText("U+4E08 潮😀".into())));
+    assert!(!super::found(
+        &mut model,
+        &FinderMessage::SetText("U+4E08 潮😀".into())
+    ));
+    super::settle(&mut model);
     let table = model.fonts.table.as_ref().expect("开着");
     assert_eq!(*table.glyphs, vec!['丈', '潮']);
     assert_eq!(table.lacks, ['😀']);

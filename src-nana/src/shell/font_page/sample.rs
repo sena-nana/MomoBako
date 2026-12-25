@@ -15,13 +15,14 @@ use nana_ui_core::{
     TypographyPatch, WhiteSpaceSpec, WritingModeSpec,
 };
 
-use super::look::{FontSignals, FontView, grouped, listed};
+use super::look::{FontSignals, FontView, listed};
 use super::rows::{FontRow, RowKey};
 use super::{FontMessage, font_message, sheet, table_view, ways};
 use crate::shell::field_bind::StyleField;
 use crate::shell::files_view::style;
 use crate::shell::image_view::cover;
 use crate::shell::page_track::control_style;
+use crate::shell::plugin_ui::grouped;
 use crate::theme_map::tiers::{self, Edge};
 
 /// 左边这一栏内容离两边和顶上多远：顶上让开返回按钮。
@@ -191,6 +192,7 @@ pub(super) fn editor(signals: FontSignals) -> AnyView {
         let layout = Arc::make_mut(&mut look.layout);
         layout.height = Some(LengthSpec::Fill);
         layout.min_height = Some(LengthSpec::Px(0.0));
+        tiers::follow_body_size(layout);
         look
     };
     let area = TextArea::new(signals.words.signal().get_untracked())
@@ -210,7 +212,8 @@ pub(super) fn editor(signals: FontSignals) -> AnyView {
                 cx.dispatch_program_all(font_message(FontMessage::Written));
             }
         });
-    // 输入框排字用样式里的字号，画字用主题的正文字号，两处要一样大。
+    // 输入框画字用主题的正文字号，所以字号只在这里给，样式里跟着它走。样式里另写一份的话，两处一起变时
+    // NanaUI 会拿变之前的样式再投影一遍，排字就停在旧字号上。
     let scope = move || ThemePatch {
         typography: Some(TypographyPatch {
             body: Some(view.with(|view| f32::from(view.size))),
@@ -394,7 +397,7 @@ pub(in crate::shell) fn counted(signals: FontSignals) -> AnyView {
             )),
             style::text_action(
                 "font-table",
-                move || format!("{} 个字", grouped(count())),
+                move || format!("{} 个字", grouped(count().into())),
                 SemanticColorRole::Accent,
                 move || Some(count() > 0),
                 || Some(font_message(FontMessage::Table(true))),

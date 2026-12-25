@@ -14,7 +14,7 @@ use nana_ui::runtime::{
 };
 use nana_ui_core::{ControlSize, LineHeightSpec, PositionSpec, SpacingStep, TextWeight};
 
-use super::look::{FontSignals, FontView, TableView, grouped, listed};
+use super::look::{FontSignals, FontView, TableView, listed};
 use super::rows::{FontRow, RowKey};
 use super::table::{CELL, GAP, INSET};
 use super::{FontMessage, font_message};
@@ -24,6 +24,7 @@ use crate::shell::files::FilesMessage;
 use crate::shell::files_view::style;
 use crate::shell::files_view::{ItemChecked, round, trigger_style, word_trigger};
 use crate::shell::page_track::control_style;
+use crate::shell::plugin_ui::grouped;
 use crate::theme_map::tiers::{self, Edge};
 
 /// 格子里的字多大。
@@ -126,8 +127,8 @@ fn heading(view: Signal<FontView>) -> AnyView {
         )
     };
     let count = table_words(view, |table| match table.finding {
-        true => format!("找到 {} 个字", grouped(table.glyphs.len() as u32)),
-        false => format!("{} 个字，在看", grouped(table.total)),
+        true => format!("找到 {} 个字", grouped(table.glyphs.len() as i64)),
+        false => format!("{} 个字，在看", grouped(table.total.into())),
     });
     let finding = move || view.with(|view| view.table.as_ref().is_some_and(|table| table.finding));
     let lacks = table_words(view, |table| match table.lacks.as_slice() {

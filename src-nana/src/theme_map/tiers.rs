@@ -232,6 +232,12 @@ pub fn line(layout: &mut LayoutStyle, role: LineRole) {
     layout.theme.line_height = Some(ThemeToken::Line(role).into());
 }
 
+/// 字号跟着主题的正文档走，给在外面用 `theme_scope` 换正文字号的地方用。
+pub(crate) fn follow_body_size(layout: &mut LayoutStyle) {
+    layout.font_size = None;
+    layout.theme.font_size = Some(ThemeToken::Type(TypeRole::Body).into());
+}
+
 /// 行高取字号档的倍数，例如正文 1.55 倍。主题换字阶时行高跟着字号一起变，比例不变。
 pub fn line_ratio(layout: &mut LayoutStyle, role: TypeRole, ratio: f32) {
     layout.line_height = Some(LineHeightSpec::Absolute(

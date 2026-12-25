@@ -216,19 +216,6 @@ impl FontSignals {
     }
 }
 
-/// 30,924。
-pub(super) fn grouped(number: u32) -> String {
-    let digits = number.to_string();
-    let mut words = String::with_capacity(digits.len() + digits.len() / 3);
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            words.push(',');
-        }
-        words.push(digit);
-    }
-    words
-}
-
 /// 列出几个字，多了省掉：「灯塔」、「灯塔海边的又…」。
 pub(super) fn listed(all: &[char]) -> String {
     let mut words = all.iter().take(8).collect::<String>();
@@ -243,11 +230,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbers_are_grouped_by_thousands() {
-        assert_eq!(
-            [7, 999, 1000, 30_924, 1_234_567].map(grouped),
-            ["7", "999", "1,000", "30,924", "1,234,567"]
-        );
+    fn many_letters_are_cut_short() {
         assert_eq!(listed(&['灯', '塔']), "灯塔");
         assert_eq!(listed(&['灯'; 9]), "灯灯灯灯灯灯灯灯…");
     }
