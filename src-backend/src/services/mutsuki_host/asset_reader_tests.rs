@@ -75,7 +75,8 @@ fn a_model_comes_with_its_glb_and_textures() {
         panic!("{:?}", model.info.textures);
     };
     assert_eq!(found.path.as_deref(), Some("p.png"));
-    assert!(lost.missing && lost.path.is_none());
+    assert!(found.asset_id.is_some(), "点开贴图要知道是哪个素材");
+    assert!(lost.missing && lost.path.is_none() && lost.asset_id.is_none());
 }
 
 /// 模型的缩略图记颜色，字体的样张不记；打不开的文件不反复问插件。

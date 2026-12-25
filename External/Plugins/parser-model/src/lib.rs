@@ -156,6 +156,9 @@ fn open(request: &Request) -> Result<Value, String> {
     let simplified = model.prepare(MOST_DRAWN);
     write::write(&model, &request.output_path)?;
     let mut reply = described(&model.facts);
+    if model.faces_back {
+        reply["front"] = json!("-z");
+    }
     if simplified {
         reply["simplified"] = json!(true);
     }

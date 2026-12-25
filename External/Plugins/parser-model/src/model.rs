@@ -137,7 +137,7 @@ pub struct Model {
     pub pictures: Vec<Picture>,
     /// 格式没说单面双面，按双面处理；面数放不下时可以退回单面。
     pub sides_unknown: bool,
-    /// 正面朝 -Z 的老 VRM，画缩略图时要转过来。
+    /// 正面朝 -Z 的老 VRM，画的时候要转过来。
     pub faces_back: bool,
     found: QuickMap<(usize, bool, bool), usize>,
     vertices: usize,

@@ -205,6 +205,15 @@ impl RepositoryState {
         query::resolve_file_path(self, request)
     }
 
+    /// 这几个路径上各是哪个素材，没有同步进来的不在里面。
+    pub fn asset_ids_at(
+        &self,
+        repo_id: &str,
+        paths: &[String],
+    ) -> Result<BTreeMap<String, String>, String> {
+        query::asset_ids_at(self, repo_id, paths)
+    }
+
     pub fn record_entry_access(
         &self,
         request: EntryAccessRecordRequest,

@@ -151,6 +151,37 @@ pub(super) fn resolve_file_path(
     Ok(file_path)
 }
 
+/// 这几个路径上各是哪个素材。
+pub(super) fn asset_ids_at(
+    state: &RepositoryState,
+    repo_id: &str,
+    paths: &[String],
+) -> Result<BTreeMap<String, String>, String> {
+    state.ensure_initialized()?;
+    let repo = state.load_repository_record(repo_id)?;
+    let connection = state.open_repository_connection(
+        &repo.summary.repo_id,
+        &repo.summary.path,
+        &repo.backend_record,
+    )?;
+    let mut statement = connection
+        .prepare(
+            "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'",
+        )
+        .map_err(db_error)?;
+    let mut known = BTreeMap::new();
+    for path in paths {
+        let found = statement
+            .query_row(params![repo.summary.repo_id, path], |row| row.get(0))
+            .optional()
+            .map_err(db_error)?;
+        if let Some(asset_id) = found {
+            known.insert(path.clone(), asset_id);
+        }
+    }
+    Ok(known)
+}
+
 pub(super) fn prepare_preview_file_source(
     state: &RepositoryState,
     request: FileReadRequest,

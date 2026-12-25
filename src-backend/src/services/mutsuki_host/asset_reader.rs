@@ -135,6 +135,8 @@ pub struct ModelInfo {
     pub up: UpAxis,
     /// 一个单位是多少米；文件没说时没有。
     pub metres: Option<f64>,
+    /// 正面朝哪边，`-z` 是背对着通常的方向（老 VRM）；没写时朝 +Z。
+    pub front: Option<String>,
     pub textures: Vec<ModelTexture>,
     /// 装在文件里的贴图有几张。
     pub embedded_textures: usize,
@@ -160,6 +162,9 @@ pub struct ModelTexture {
     /// 插件交回的是绝对路径，[`RepositoryQueryService::open_model`](crate::app::repository::RepositoryQueryService::open_model) 交出去的是资源库里的路径。
     pub path: Option<String>,
     pub missing: bool,
+    /// 资源库里的哪个素材，由宿主填；还没同步进来的没有。
+    #[serde(skip)]
+    pub asset_id: Option<String>,
 }
 
 #[derive(Deserialize)]

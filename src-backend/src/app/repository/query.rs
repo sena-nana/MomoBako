@@ -252,13 +252,14 @@ impl RepositoryQueryService {
         mutsuki_host::open_font(&path, &extension)
     }
 
-    /// 打开一个 3D 模型。贴图的路径换成资源库里的，不在资源库里的当成没有路径。
+    /// 打开一个 3D 模型。贴图的路径换成资源库里的，填上是哪个素材；不在资源库里的当成没有路径。
     pub fn open_model(&self, request: FileReadRequest, retry: bool) -> Result<ModelFile, String> {
         let extension = extension_of(&request.path);
         let folder = match request.path.rsplit_once('/') {
             Some((folder, _)) => format!("{folder}/"),
             None => String::new(),
         };
+        let repo_id = request.repo_id.clone();
         let path = self.resolve_file_path(request)?;
         if retry {
             mutsuki_host::retry_open(ReaderKind::Model, &path);
@@ -271,6 +272,18 @@ impl RepositoryQueryService {
                 let inside = found.strip_prefix(root.as_ref()?).ok()?;
                 Some(format!("{folder}{}", inside.to_str()?.replace('\\', "/")))
             });
+        }
+        let textures = &mut model.info.textures;
+        let paths = textures.iter().filter_map(|one| one.path.clone());
+        let paths = paths.collect::<Vec<_>>();
+        if !paths.is_empty() {
+            let known = self
+                .runtime
+                .read(move |state| state.asset_ids_at(&repo_id, &paths))?;
+            for texture in textures {
+                let path = texture.path.as_ref();
+                texture.asset_id = path.and_then(|path| known.get(path).cloned());
+            }
         }
         Ok(model)
     }
