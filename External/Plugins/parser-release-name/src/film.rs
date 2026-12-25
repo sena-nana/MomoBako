@@ -43,7 +43,7 @@ fn folder(name: &str) -> Folder {
     if words::is_extras_folder(name) || bonus.contains(&lower.as_str()) {
         return Folder::Bonus;
     }
-    let scene = read(name);
+    let scene = read(name, false);
     let short = lower.strip_prefix('s').and_then(|rest| number(rest, 2));
     match scene.season.or(short) {
         Some(season) if scene.title.is_none() || short.is_some() => Folder::Season(season),
@@ -63,7 +63,7 @@ pub fn defaults(path: &str) -> Option<Map<String, Value>> {
     let mut folders: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     let file = folders.pop()?;
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    let mut scene = read(stem);
+    let mut scene = read(stem, true);
     let (mut season, mut work) = (None, None);
     for name in folders.into_iter().rev().take(3) {
         match folder(name) {
@@ -81,7 +81,7 @@ pub fn defaults(path: &str) -> Option<Map<String, Value>> {
     let work = work.unwrap_or_default();
     let in_season = season.is_some() || work.season.is_some();
     if scene.mark.is_none() && scene.bonus.is_none() && (in_season || work.sourced) {
-        bare_number(&mut scene, stem, &work);
+        bare_number(&mut scene, &work, in_season);
     }
     if scene.mark.is_some_and(|mark| mark.loose)
         && !(scene.tagged || scene.year.is_some() || in_season || work.sourced)
@@ -90,8 +90,14 @@ pub fn defaults(path: &str) -> Option<Map<String, Value>> {
     }
     let same = scene.title.is_some() && scene.title == work.title;
     if scene.bonus.is_some() && !film(&scene) && film(&work) {
-        // 花絮有自己的名字，算在文件夹写的那部片子下面。
+        // 花絮有自己的名字，算在文件夹写的那部片子下面，自己的名字整个留作这一段的标题。
+        let lower = |title: &Option<String>| title.as_ref().map(|title| title.to_lowercase());
+        if lower(&scene.title) != lower(&work.title) {
+            scene.bonus = Some(stem.to_string());
+        }
         scene.title = work.title.clone();
+        scene.original = work.original.clone();
+        scene.year = scene.year.or(work.year);
     } else if scene.title.is_none() && scene.mark.is_some() {
         scene.title = work.title.clone();
         scene.original = work.original.clone();
@@ -116,12 +122,14 @@ fn film(scene: &Scene) -> bool {
 }
 
 /// 「01.mp4」「01 - 潮位表.mp4」「剧名 01.mp4」：编号没有别的记号，靠所在的文件夹才知道是集数。
-fn bare_number(scene: &mut Scene, stem: &str, work: &Scene) {
+fn bare_number(scene: &mut Scene, work: &Scene, in_season: bool) {
     let Some(title) = scene.title.clone() else {
         return;
     };
-    // 片名本身以数字开头，如「300 (2006)/300.mkv」。
-    if Some(&title) == work.title.as_ref() || film(scene) && number(stem, 3).is_none() {
+    // 片名本身以数字开头，如「300 (2006)/300.mkv」；自己写了年份的是一套电影里的一部。
+    // 片源标签剧集也写，只有不在分季的文件夹里、又不光是编号时才算电影。
+    let own = !in_season && scene.sourced && number(&title, 3).is_none();
+    if Some(&title) == work.title.as_ref() || scene.year.is_some() || own {
         return;
     }
     let digits = title.bytes().take_while(u8::is_ascii_digit).count();
@@ -148,6 +156,7 @@ fn loose(number: u32) -> Mark {
     Mark {
         season: None,
         number,
+        last: None,
         loose: true,
     }
 }

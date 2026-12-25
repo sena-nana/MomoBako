@@ -104,14 +104,14 @@ fn episodes() {
         ),
         (
             "Harbor.Lights.S01.1080p.BluRay/Harbor.Lights.S01E01E02.1080p.mkv",
-            ("Harbor Lights", 1, 1, ""),
+            ("Harbor Lights", 1, 1, "01-02"),
         ),
         (
             "Harbor.Lights.2019.S01E03.720p.HDTV.mkv",
             ("Harbor Lights", 1, 3, ""),
         ),
         (
-            "Harbor Lights 1x05 High Water.avi",
+            "Harbor Lights/Season 1/Harbor Lights 1x05 High Water.avi",
             ("Harbor Lights", 1, 5, "High Water"),
         ),
         ("Harbor Lights/S1/E06.mkv", ("Harbor Lights", 1, 6, "")),
@@ -184,6 +184,84 @@ fn bonus_material_has_no_number() {
     }
 }
 
+/// 评审里找出来的写法。
+#[test]
+fn tricky_names() {
+    let five = |path: &str| {
+        let fields = read(path);
+        let text = |key: &str| fields[key].as_str().unwrap_or_default().to_string();
+        let count = |key: &str| fields[key].as_u64().unwrap_or(99);
+        (
+            text("title"),
+            count("seasonNumber"),
+            count("episodeNumber"),
+            text("episodeTitle"),
+        )
+    };
+    for (path, title, season, episode, name) in [
+        ("灯塔 (2023)/第一季/01.1080p.WEB-DL.mp4", "灯塔", 1, 1, ""),
+        ("灯塔 (2023)/第一季/02.国语中字.mp4", "灯塔", 1, 2, ""),
+        (
+            "Harbor (2019)/Season 1/01.Pilot.1080p.WEB-DL.mkv",
+            "Harbor",
+            1,
+            1,
+            "Pilot",
+        ),
+        (
+            "灯塔.2023.1080p.WEB-DL/03.1080p.WEB-DL.mp4",
+            "灯塔",
+            1,
+            3,
+            "",
+        ),
+        ("Harbor Season 2 (2020)/04.mkv", "Harbor", 2, 4, ""),
+        ("Harbor Season 2 Episode 5.mkv", "Harbor", 2, 5, ""),
+        (
+            "Harbor.S01E02.PROPER.720p.HDTV.x264-GRP.mkv",
+            "Harbor",
+            1,
+            2,
+            "",
+        ),
+        (
+            "Harbor.S01E02.Low.Tide.REPACK.NF.WEB-DL.1080p.mkv",
+            "Harbor",
+            1,
+            2,
+            "Low Tide",
+        ),
+        ("Harbor.S01E01E02.1080p.mkv", "Harbor", 1, 1, "01-02"),
+        ("Harbor.S01E01-E03.1080p.mkv", "Harbor", 1, 1, "01-03"),
+        ("灯塔 第二十集.mp4", "灯塔", 1, 20, ""),
+        ("灯塔 第二十三集.mp4", "灯塔", 1, 23, ""),
+        // 电影，99 是没有季和集。
+        ("Open Season 2 (2008).mkv", "Open Season 2", 99, 99, ""),
+        (
+            "Harbor.Episode.1.The.Storm.1999.1080p.BluRay.mkv",
+            "Harbor Episode 1 The Storm",
+            99,
+            99,
+            "",
+        ),
+        (
+            "合集 1080p BluRay/01.Harbor.2001.1080p.mkv",
+            "01 Harbor",
+            99,
+            99,
+            "",
+        ),
+    ] {
+        let wanted = (title.to_string(), season, episode, name.to_string());
+        assert_eq!(five(path), wanted, "{path}");
+    }
+    let extra = read("The Quiet Harbor (2019)/海边 花絮.mp4");
+    assert_eq!(
+        (&extra["episodeTitle"], &extra["year"]),
+        (&json!("海边 花絮"), &json!(2019))
+    );
+}
+
 /// 普通视频不碰。
 #[test]
 fn ordinary_videos_are_left_alone() {
@@ -194,6 +272,12 @@ fn ordinary_videos_are_left_alone() {
         "[客户] 宣传片 [JP].mp4",
         "课程/第04集.mp4",
         "宣传片 9x16.mp4",
+        "校运会 4x100 接力.mp4",
+        "海报 10x15.mp4",
+        "广告 1x30.mp4",
+        "航拍 UHD.mp4",
+        "采访 国语.mp4",
+        "小学国语.mp4",
         "家庭录像 [0501][1080p].mp4",
         "录屏 1080p.mp4",
         "海边 2019.mp4",

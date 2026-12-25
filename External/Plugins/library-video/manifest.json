@@ -88,8 +88,7 @@
           "label": "作品",
           "groupBy": [
             "title",
-            "seasonNumber",
-            "year"
+            "seasonNumber"
           ],
           "subtitle": [
             "seasonTitle",

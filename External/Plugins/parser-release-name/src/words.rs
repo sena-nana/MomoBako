@@ -447,19 +447,32 @@ pub fn split_season(title: &str) -> (&str, Option<u32>) {
 }
 
 /// 一到三十的季号，阿拉伯数字或中文数字。
-pub fn season_number(text: &str) -> Option<u32> {
-    let one = |c: char| "一二三四五六七八九".chars().position(|digit| digit == c);
-    let mut letters = text.chars();
-    let number = match (letters.next(), letters.next(), letters.next()) {
-        (Some('十'), None, _) => 10,
-        (Some('十'), Some(low), None) => 11 + one(low)? as u32,
-        (Some(only), None, _) if one(only).is_some() => 1 + one(only)? as u32,
-        _ if text.len() <= 2 && text.bytes().all(|byte| byte.is_ascii_digit()) => {
-            text.parse().ok()?
-        }
-        _ => return None,
+fn season_number(text: &str) -> Option<u32> {
+    let digits = text.len() <= 2 && text.bytes().all(|byte| byte.is_ascii_digit());
+    let number = if digits {
+        text.parse().ok()?
+    } else {
+        chinese_number(text)?
     };
     (1..=30).contains(&number).then_some(number)
+}
+
+/// 一到九十九的中文数字：「八」「十二」「二十」「二十三」。
+pub fn chinese_number(text: &str) -> Option<u32> {
+    let one = |text: &str| {
+        let mut letters = text.chars();
+        let letter = letters.next().filter(|_| letters.next().is_none())?;
+        let at = "一二三四五六七八九"
+            .chars()
+            .position(|digit| digit == letter)?;
+        Some(at as u32 + 1)
+    };
+    let Some((tens, low)) = text.split_once('十') else {
+        return one(text);
+    };
+    let tens = if tens.is_empty() { 1 } else { one(tens)? };
+    let low = if low.is_empty() { 0 } else { one(low)? };
+    Some(tens * 10 + low)
 }
 
 /// 季的统一写法，十以内用中文数字，这样「S2」和「第二季」是同一季。
