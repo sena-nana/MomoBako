@@ -217,6 +217,8 @@ fn screenshot_with_model(
     png: &Path,
     viewport: Viewport,
 ) -> Result<PixelStats, String> {
+    // 刚装上的外观要排过一遍才进场景。
+    session.flush().map_err(|e| e.to_string())?;
     let mut painter = offscreen::OffscreenSnapshots::new().map_err(|e| e.to_string())?;
     let mut host = AcceptanceModelHost::default();
     host.draw(model, &painter.gpu, session.host_textures());
