@@ -358,11 +358,11 @@ fn archive_open_file_keeps_the_list_beside_this_entry() {
 #[test]
 fn archive_breadcrumb_root_is_the_archive_filename() {
     let zip = sample_zip(&[("photos/", b""), ("a.txt", b"hi")]);
-    let mut state = opened_archive(&zip, "Books/volume.cbz");
+    let mut state = opened_archive(&zip, "Books/volume.zip");
     let root = mount_archive(&state);
     assert_eq!(
         crumb_text(&root, "inspect-archive-crumb-root"),
-        "volume.cbz",
+        "volume.zip",
         "第一段是带扩展名的文件名"
     );
 
@@ -370,7 +370,7 @@ fn archive_breadcrumb_root_is_the_archive_filename() {
     let mut inside = mount_archive(&state);
     assert_eq!(
         crumb_text(&inside, "inspect-archive-crumb-root"),
-        "volume.cbz",
+        "volume.zip",
         "进入下一层后第一段仍是压缩包文件名"
     );
     assert_eq!(
@@ -400,7 +400,7 @@ fn archive_breadcrumb_root_is_the_archive_filename() {
     );
     assert_eq!(
         crumb_text(&inside, "inspect-archive-crumb-root"),
-        "volume.cbz"
+        "volume.zip"
     );
 
     state.target_path = Some(String::new());
@@ -416,10 +416,10 @@ fn archive_breadcrumb_root_is_the_archive_filename() {
         "后面的目录段不变"
     );
 
-    state.target_path = Some(r"D:\Books\volume.cbz".into());
+    state.target_path = Some(r"D:\Books\volume.zip".into());
     assert_eq!(
         crumb_text(&mount_archive(&state), "inspect-archive-crumb-root"),
-        "volume.cbz",
+        "volume.zip",
         "反斜杠路径也取最后一段"
     );
     state.target_path = Some("Books/".into());
