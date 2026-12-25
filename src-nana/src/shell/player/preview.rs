@@ -379,6 +379,11 @@ impl PlayerState {
         ))
     }
 
+    /// 这个扩展名的文件能不能放。
+    pub(in crate::shell) fn plays(&self, extension: &str) -> bool {
+        self.entry_player(extension).is_some()
+    }
+
     /// 能放这个扩展名的音视频播放器：插件登记的贡献优先，其次是内置候选。
     pub(super) fn entry_player(&self, extension: &str) -> Option<(String, String, String)> {
         match find_player_for_extension(extension, &self.candidates, &self.contributions)? {

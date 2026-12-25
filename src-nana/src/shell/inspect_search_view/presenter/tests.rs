@@ -254,6 +254,7 @@ fn audio_results_are_counted_and_described_as_songs() {
     let mut model = shell();
     model.inspect.search_ui.filter.kinds = vec![LibraryKind {
         id: "audio".into(),
+        unit: "首".into(),
         extensions: vec!["flac".into()],
         views: Vec::new(),
         facets: ["artist", "album", "genre", "year"]
@@ -273,6 +274,9 @@ fn audio_results_are_counted_and_described_as_songs() {
         ),
         hit("b.flac", &[], meta(&[("genre", Value::from("民谣"))])),
     ];
+    for row in &mut model.inspect.results {
+        row.asset_kind = Some("audio".into());
+    }
     assert_eq!(result_title(&model), "2 首");
     let fields = result_fields(&model);
     assert_eq!(fields, ["artist", "genre", "durationMs"]);

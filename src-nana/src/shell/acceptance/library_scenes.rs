@@ -260,6 +260,12 @@ fn groups(entries: &[FileBrowserEntry], request: &GroupRequest) -> GroupResponse
                 .iter()
                 .filter_map(|key| Some((key.clone(), field(&members, key)?)))
                 .collect(),
+            extensions: members
+                .iter()
+                .filter_map(|entry| entry.extension.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect(),
             cover_path: members[0].path.clone(),
             cover_thumbnail_path: None,
         })

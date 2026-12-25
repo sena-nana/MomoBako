@@ -367,6 +367,11 @@ fn finish_group(
         .filter_map(|field| Some((field.clone(), common_value(&draft.items, field)?)))
         .collect();
     let title = title.and_then(|field| common_value(&draft.items, field));
+    let extensions = draft
+        .items
+        .iter()
+        .map(|item| item.asset.extension.to_lowercase())
+        .collect::<std::collections::BTreeSet<_>>();
     // 有缩略图的先当封面，再按路径，保证每次都是同一个。
     let cover = draft
         .items
@@ -384,6 +389,7 @@ fn finish_group(
             .map(|duration| duration as u64)
             .fold(0, u64::saturating_add),
         fields,
+        extensions: extensions.into_iter().collect(),
         cover_path: cover
             .map(|item| item.asset.path.clone())
             .unwrap_or_default(),
@@ -645,6 +651,7 @@ mod tests {
                     group_id: index.to_string(),
                     count: 1,
                     total_duration_ms: 0,
+                    extensions: Vec::new(),
                     fields: BTreeMap::from([(
                         "year".to_string(),
                         GroupFieldValue {

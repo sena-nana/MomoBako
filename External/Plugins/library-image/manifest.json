@@ -34,6 +34,7 @@
     "libraryKind": {
       "id": "image",
       "label": "图片",
+      "unit": "张",
       "match": [
         { "extensions": ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg", "ico", "raw", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf"] }
       ],
@@ -83,6 +84,7 @@
           "groupBy": [
             "camera"
           ],
+          "unit": "台相机",
           "subtitle": [
             "lens"
           ],

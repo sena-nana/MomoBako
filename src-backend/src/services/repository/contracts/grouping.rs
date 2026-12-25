@@ -103,6 +103,8 @@ pub struct EntryGroup {
     /// 组里各文件 `durationMs` 的和，都没有时长时为 0。
     pub total_duration_ms: u64,
     pub fields: BTreeMap<String, GroupFieldValue>,
+    /// 组里有哪些扩展名，小写、不重复。
+    pub extensions: Vec<String>,
     /// 代表文件：有缩略图的排在前面。
     pub cover_path: String,
     pub cover_thumbnail_path: Option<String>,

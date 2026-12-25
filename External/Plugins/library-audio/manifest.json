@@ -44,6 +44,7 @@
     "libraryKind": {
       "id": "audio",
       "label": "音频",
+      "unit": "首",
       "match": [
         { "extensions": ["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "ape", "wv", "aiff", "aif", "wma", "mid", "midi", "mka"] }
       ],
@@ -88,6 +89,7 @@
             "album",
             "albumArtist"
           ],
+          "unit": "张专辑",
           "subtitle": [
             "artist",
             "year"
@@ -108,6 +110,7 @@
           "groupBy": [
             "artist"
           ],
+          "unit": "位艺术家",
           "subtitle": [
             "genre"
           ],

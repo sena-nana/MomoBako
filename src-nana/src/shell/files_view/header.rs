@@ -188,12 +188,12 @@ fn count(model: &ShellViewModel, ctx: &FileContext) -> String {
 fn library_text(model: &ShellViewModel) -> Option<String> {
     let views = &model.library_views;
     let (body, view) = (views.body()?, views.view()?);
-    let kind = views.kind_id();
+    let unit = views.unit();
     if views.partial_error().is_some() {
         let shown = model.files.category_rows.len();
         let unread = shown < views.rows_total() && !matches!(body, ViewBody::Groups(_));
         return Some(if unread {
-            let total = words::files(kind, views.rows_total());
+            let total = words::files(unit, views.rows_total());
             format!("只读出 {shown} / {total}")
         } else {
             "没能更新，显示的是上次的内容".into()
@@ -201,9 +201,9 @@ fn library_text(model: &ShellViewModel) -> Option<String> {
     }
     Some(match body {
         ViewBody::Loading | ViewBody::Failed(_) => String::new(),
-        ViewBody::Groups(groups) => words::footer(view, kind, Some(groups.len()), views.counts()),
-        ViewBody::Timeline => words::footer(view, kind, None, views.counts()),
-        ViewBody::Files => words::files(kind, views.rows_total()),
+        ViewBody::Groups(groups) => words::footer(view, unit, Some(groups.len()), views.counts()),
+        ViewBody::Timeline => words::footer(view, unit, None, views.counts()),
+        ViewBody::Files => words::files(unit, views.rows_total()),
     })
 }
 

@@ -49,6 +49,7 @@
     "libraryKind": {
       "id": "anime",
       "label": "番剧",
+      "unit": "部",
       "match": [
         { "extensions": ["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg"], "fields": ["bangumiId", "fansubGroup"] }
       ],
@@ -87,6 +88,7 @@
           "groupBy": [
             "title"
           ],
+          "unit": "部作品",
           "subtitle": [
             "year",
             "fansubGroup"

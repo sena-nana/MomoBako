@@ -16,7 +16,7 @@ use crate::backend::services::repository::{
 use super::ShellViewModel;
 use super::files::{FileContext, FileRow, FileSort, LibraryRows, SortField};
 use super::library_kind::{
-    LibraryKind, LibraryView, ViewLayout, entry_sort, library_kinds, recognize,
+    DEFAULT_UNIT, LibraryKind, LibraryView, ViewLayout, entry_sort, library_kinds, recognize,
 };
 use super::workspace::{LibraryCategory, WorkspacePanel};
 
@@ -171,8 +171,9 @@ impl LibraryViewsState {
             .find(|view| view.id == active)
     }
 
-    pub(super) fn kind_id(&self) -> &str {
-        self.kind.as_ref().map_or("", |kind| &kind.id)
+    /// 数文件用的量词，由类型的清单声明。
+    pub(super) fn unit(&self) -> &str {
+        self.kind.as_ref().map_or(DEFAULT_UNIT, |kind| &kind.unit)
     }
 
     /// 列表现在画什么。

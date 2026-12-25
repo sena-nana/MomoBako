@@ -509,5 +509,6 @@ fn a_group_can_be_named_by_another_field() {
         .collect::<Vec<_>>();
     labels.sort_unstable();
     assert_eq!(labels, [("RJ2", 1), ("雨夜书店", 3)]);
+    assert_eq!(found.groups[0].extensions, ["mp3"]);
     let _ = std::fs::remove_dir_all(root);
 }

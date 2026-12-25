@@ -35,6 +35,7 @@
     "libraryKind": {
       "id": "ebook",
       "label": "电子书",
+      "unit": "本",
       "match": [
         { "extensions": ["epub", "mobi", "azw", "azw3", "fb2", "pdf", "djvu"] }
       ],
@@ -71,6 +72,7 @@
           "groupBy": [
             "author"
           ],
+          "unit": "位作者",
           "subtitle": [
             "language"
           ],
@@ -86,6 +88,7 @@
           "groupBy": [
             "series"
           ],
+          "unit": "套系列",
           "subtitle": [
             "author"
           ],

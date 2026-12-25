@@ -269,25 +269,27 @@ pub(crate) fn summary(model: &ShellViewModel) -> String {
     }
 }
 
-/// 结果区的标题：跑完以后写数量，全是音乐时按「首」数。
+/// 结果区的标题：跑完以后写数量。全是同一种类型时用它声明的量词：`2 首`。
 pub(crate) fn result_title(model: &ShellViewModel) -> String {
     let inspect = &model.inspect;
     let count = inspect.results.len();
     if count == 0 && !inspect.searched {
         return "搜索结果".into();
     }
-    let audio = |row: &SearchRow| {
-        inspect
-            .search_ui
-            .filter
-            .kinds
-            .iter()
-            .any(|kind| kind.id == "audio" && kind.extensions.contains(&result_format(row)))
-    };
-    if count > 0 && inspect.results.iter().all(audio) {
-        format!("{count} 首")
-    } else {
-        format!("{count} 个文件")
+    let kind = inspect
+        .results
+        .first()
+        .and_then(|row| row.asset_kind.as_deref())
+        .filter(|kind| {
+            let mut rows = inspect.results.iter();
+            rows.all(|row| row.asset_kind.as_deref() == Some(kind))
+        });
+    let mut kinds = inspect.search_ui.filter.kinds.iter();
+    match kinds.find(|known| Some(known.id.as_str()) == kind) {
+        Some(known) if known.unit != library_kind::DEFAULT_UNIT => {
+            format!("{count} {}", known.unit)
+        }
+        _ => format!("{count} 个文件"),
     }
 }
 

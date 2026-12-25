@@ -493,30 +493,27 @@ pub(super) fn generate_video_thumbnail(
 
 /// 音频自己和同一个文件夹里都没有封面时，能往上看几层文件夹。
 ///
-/// 再往上可能就是别的专辑或歌手的图了，所以只到元数据 `workRoot` 写的作品文件夹为止；改名或移动后
-/// 对不上了，就找路径里名字带着 `workId` 的那一层。都没有的只认 `CD1`、`Disc 2` 这样分碟的文件夹，看它外面一层，而且不看资源库最外面那层。
-pub(super) fn cover_climb(
-    relative_path: &str,
-    work_root: Option<&str>,
-    work_id: Option<&str>,
-) -> usize {
-    let inside = work_root
-        .filter(|root| !root.is_empty())
-        .and_then(|root| relative_path.strip_prefix(root)?.strip_prefix('/'));
+/// 再往上可能就是别的专辑或歌手的图了，所以只到类型声明的那个文件夹为止（见 [`CoverFolder`]）：`folder` 是
+/// 它的路径，改名或移动后对不上时找名字里带着 `name` 的那一层。没有声明或都对不上的，只认 `CD1`、`Disc 2`
+/// 这样分碟的文件夹，看它外面一层，而且不看资源库最外面那层。
+pub(super) fn cover_climb(relative_path: &str, folder: Option<&str>, name: Option<&str>) -> usize {
+    let inside = folder
+        .filter(|folder| !folder.is_empty())
+        .and_then(|folder| relative_path.strip_prefix(folder)?.strip_prefix('/'));
     if let Some(inside) = inside {
         return inside.matches('/').count();
     }
-    let folders = relative_path.split('/').collect::<Vec<_>>();
-    let work = work_id
+    let parts = relative_path.split('/').collect::<Vec<_>>();
+    let named = name
         .map(str::to_lowercase)
-        .filter(|id| !id.is_empty())
-        .and_then(|id| {
-            folders
+        .filter(|name| !name.is_empty())
+        .and_then(|name| {
+            parts
                 .iter()
-                .position(|name| name.to_lowercase().contains(&id))
+                .position(|part| part.to_lowercase().contains(&name))
         });
-    if let Some(at) = work {
-        return folders.len().saturating_sub(at + 2);
+    if let Some(at) = named {
+        return parts.len().saturating_sub(at + 2);
     }
     let mut folders = relative_path.rsplit('/').skip(1);
     let is_disc = folders.next().is_some_and(|folder| {

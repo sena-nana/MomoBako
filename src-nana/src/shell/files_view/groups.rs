@@ -116,7 +116,7 @@ fn project(model: &ShellViewModel) -> Vec<GroupCard> {
         .iter()
         .enumerate()
         .map(|(index, group)| {
-            let (lead, tail) = words::card_lines(view, views.kind_id(), group);
+            let (lead, tail) = words::card_lines(view, views.unit(), group);
             GroupCard {
                 id: group.group_id.as_str().into(),
                 label: group.label.clone(),

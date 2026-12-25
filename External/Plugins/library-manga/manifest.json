@@ -37,6 +37,7 @@
     "libraryKind": {
       "id": "manga",
       "label": "漫画",
+      "unit": "本",
       "match": [
         { "extensions": ["cbz", "cbr", "cb7", "cbt"] },
         { "extensions": ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg", "ico", "raw", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst", "pdf", "epub"], "fields": ["chapterNumber", "chapterTitle", "readingDirection"] }
@@ -75,6 +76,7 @@
           "groupBy": [
             "series"
           ],
+          "unit": "套系列",
           "subtitle": [
             "author"
           ],
@@ -90,6 +92,7 @@
           "groupBy": [
             "author"
           ],
+          "unit": "位作者",
           "subtitle": [
             "publisher"
           ],

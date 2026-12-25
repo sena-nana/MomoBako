@@ -21,12 +21,44 @@ struct MatchRule {
     fields: Vec<String>,
 }
 
+/// `contributes.libraryKind.coverFolder`：音频找封面时能一直看到哪个文件夹，两项都是元数据字段名。
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(super) struct CoverFolder {
+    /// 写着那个文件夹在资源库里的路径。
+    #[serde(default)]
+    path: Option<String>,
+    /// 路径对不上（改名或移动过）时，文件夹名里带着这个字段的值的就是。
+    #[serde(default)]
+    name: Option<String>,
+}
+
+impl CoverFolder {
+    fn parse(plugin_id: &str, raw: Option<&serde_json::Value>) -> Option<Self> {
+        match serde_json::from_value::<Self>(raw?.clone()) {
+            Ok(folder) if folder.path.is_none() && folder.name.is_none() => {
+                report_bad_declaration(&format!(
+                    "插件 {plugin_id} 的 libraryKind.coverFolder 没有写 path 或 name，忽略"
+                ));
+                None
+            }
+            Ok(folder) => Some(folder),
+            Err(error) => {
+                report_bad_declaration(&format!(
+                    "插件 {plugin_id} 的 libraryKind.coverFolder 读不出来：{error}"
+                ));
+                None
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct KindRules {
     pub(super) id: String,
     rules: Vec<MatchRule>,
     /// 这个类型怎么成组；没有声明时不成组。
     pub(super) group: Option<GroupRule>,
+    cover_folder: Option<CoverFolder>,
 }
 
 /// 启用的素材类型和它们的判定规则，按插件列表的先后排。
@@ -80,6 +112,7 @@ impl AssetKinds {
                 id: id.to_string(),
                 rules: parse_rules(plugin_id, kind.get("match")),
                 group: GroupRule::parse(plugin_id, kind.get("group")),
+                cover_folder: CoverFolder::parse(plugin_id, kind.get("coverFolder")),
             });
         }
         Self { kinds }
@@ -118,6 +151,26 @@ impl AssetKinds {
             }
         }
         best.map(|(_, id)| id.to_string())
+    }
+
+    /// 这个文件的类型声明的封面文件夹：两个字段在它身上的值，`(路径, 名字)`。
+    pub(super) fn cover_folder(
+        &self,
+        extension: &str,
+        metadata: &BTreeMap<String, serde_json::Value>,
+    ) -> (Option<String>, Option<String>) {
+        let id = self.resolve(extension, metadata);
+        let folder = self
+            .kinds
+            .iter()
+            .find(|kind| Some(&kind.id) == id.as_ref())
+            .and_then(|kind| kind.cover_folder.clone())
+            .unwrap_or_default();
+        let value = |key: Option<String>| {
+            let text = metadata.get(&key?)?.as_str()?.trim();
+            (!text.is_empty()).then(|| text.to_string())
+        };
+        (value(folder.path), value(folder.name))
     }
 
     /// 给文件浏览条目写上主类型。文件夹没有类型。
@@ -372,5 +425,21 @@ mod tests {
         assert_eq!(kinds.resolve("mkv", &anime).as_deref(), Some("anime"));
         let page = meta(&[("chapterNumber", json!(1))]);
         assert_eq!(kinds.resolve("jpg", &page).as_deref(), Some("manga"));
+    }
+
+    /// 封面文件夹取自己类型声明的两个字段；没有声明、写坏了或没有类型的都是空的。
+    #[test]
+    fn cover_folder_follows_the_kind_of_the_file() {
+        let book = json!({ "id": "drama", "match": [{ "extensions": ["mp3"], "fields": ["dramaId"] }],
+            "coverFolder": { "path": "dramaFolder", "name": "dramaId" } });
+        let song = json!({ "id": "song", "match": [{ "extensions": ["mp3"] }], "coverFolder": {} });
+        let kinds = AssetKinds::declared_by([("a", &book), ("b", &song)].into_iter());
+        let values = [("dramaId", json!("D1")), ("dramaFolder", json!("剧/D1"))];
+        assert_eq!(
+            kinds.cover_folder("mp3", &meta(&values)),
+            (Some("剧/D1".into()), Some("D1".into()))
+        );
+        assert_eq!(kinds.cover_folder("mp3", &meta(&values[1..])), (None, None));
+        assert_eq!(kinds.cover_folder("txt", &meta(&values)), (None, None));
     }
 }

@@ -61,6 +61,10 @@
     "libraryKind": {
       "id": "asmr",
       "label": "ASMR",
+      "coverFolder": {
+        "path": "workRoot",
+        "name": "workId"
+      },
       "match": [
         { "extensions": ["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "ape", "wv", "aiff", "aif", "wma", "mid", "midi", "mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg"], "fields": ["workId", "rjCode"] }
       ],
@@ -145,6 +149,7 @@
             "workId"
           ],
           "title": "workTitle",
+          "unit": "部作品",
           "subtitle": [
             "circle",
             "voiceActors"
@@ -187,6 +192,7 @@
           "groupBy": [
             "series"
           ],
+          "unit": "套系列",
           "subtitle": [
             "circle"
           ],

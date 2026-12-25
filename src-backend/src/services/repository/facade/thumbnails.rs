@@ -210,21 +210,12 @@ impl RepositoryState {
             tags: None,
             thumbnail_local_absolute_path: None,
         };
-        let work_text = |key: &str| {
-            connection
-                .query_row(
-                    "SELECT value_json FROM metadata WHERE asset_id = ?1 AND key = ?2",
-                    [asset_id.as_str(), key],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(db_error)
-                .map(|json| json.and_then(|json| serde_json::from_str::<String>(&json).ok()))
-        };
-        let (work_root, work_id) = (work_text("workRoot")?, work_text("workId")?);
+        let metadata = load_metadata_map(&connection, &asset_id).map_err(db_error)?;
+        let (cover_path, cover_name) =
+            AssetKinds::load(self).cover_folder(&file.extension, &metadata);
         let source = ThumbnailSource {
             prepared,
-            climb: cover_climb(&entry_path, work_root.as_deref(), work_id.as_deref()),
+            climb: cover_climb(&entry_path, cover_path.as_deref(), cover_name.as_deref()),
         };
         let existing_record =
             load_entry_thumbnail_record(&connection, &request.repo_id, &entry_path, kind)

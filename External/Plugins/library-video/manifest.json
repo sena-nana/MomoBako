@@ -45,6 +45,7 @@
     "libraryKind": {
       "id": "video",
       "label": "视频",
+      "unit": "部",
       "match": [
         { "extensions": ["mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "flv", "m2ts", "mpg", "mpeg"] }
       ],
@@ -90,6 +91,7 @@
             "title",
             "seasonNumber"
           ],
+          "unit": "部作品",
           "subtitle": [
             "seasonTitle",
             "year"

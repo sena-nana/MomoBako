@@ -32,7 +32,7 @@ pub(super) struct GroupDetailView {
     id: String,
     title: String,
     line: String,
-    /// 音视频的组才能播放。
+    /// 组里有能放的文件才有「播放」。
     playable: bool,
     edit: String,
     tracks: Vec<Track>,
@@ -46,7 +46,7 @@ impl GroupDetailView {
     pub(super) fn of(model: &ShellViewModel) -> Option<Self> {
         let views = &model.library_views;
         let (group, view) = (views.selected_group()?, views.view()?);
-        let kind = views.kind_id();
+        let unit = views.unit();
         let index = views
             .groups()
             .iter()
@@ -73,11 +73,14 @@ impl GroupDetailView {
         Some(Self {
             id: group.group_id.clone(),
             title: group.label.clone(),
-            line: words::detail_line(view, kind, group),
-            playable: matches!(kind, "audio" | "asmr" | "video" | "anime"),
-            edit: format!("编辑 {}", words::files(kind, group.count)),
+            line: words::detail_line(view, unit, group),
+            playable: group
+                .extensions
+                .iter()
+                .any(|extension| model.player.plays(extension)),
+            edit: format!("编辑 {}", words::files(unit, group.count)),
             more: if rest > 0 && !tracks.is_empty() {
-                format!("还有 {}", words::files(kind, rest))
+                format!("还有 {}", words::files(unit, rest))
             } else {
                 String::new()
             },
@@ -244,4 +247,30 @@ fn track_row(index: usize, track: &Track) -> AnyView {
         ))
         .key(format!("group-track-{index}"))
         .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::ShellMessage;
+    use crate::shell::acceptance::library_scenes::{music, photos, scene};
+    use crate::shell::files::{FilesMessage, MoveStep, NavigationKey};
+
+    /// 有没有「播放」看组里的文件能不能放，和是哪种资源库无关。
+    #[test]
+    fn a_group_can_be_played_when_it_holds_something_playable() {
+        let mut shots = photos();
+        for shot in &mut shots {
+            shot.metadata.insert("camera".into(), "X100V".into());
+        }
+        for (entries, view, playable) in [(music(), "albums", true), (shots, "camera", false)] {
+            let mut model = scene(entries, view);
+            model.reduce(ShellMessage::Files(FilesMessage::MoveSelection(MoveStep {
+                direction: NavigationKey::Right,
+                extend: false,
+            })));
+            let detail = GroupDetailView::of(&model).expect("选中了一组");
+            assert_eq!(detail.playable, playable, "{view}");
+        }
+    }
 }
