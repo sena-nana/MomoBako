@@ -125,7 +125,7 @@ fn a_plugin_decodes_thumbnails_and_previews() {
 }
 
 impl Library {
-    fn thumbnail_colors(&self, path: &str) -> Value {
+    pub(super) fn thumbnail_colors(&self, path: &str) -> Value {
         let response = self
             .fixture
             .runtime

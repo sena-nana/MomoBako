@@ -1,7 +1,8 @@
 //! Thumbnail, preview token, hashing, and palette utilities.
 
 use super::*;
-use crate::services::{audio_tags, external_tools, image_codec, media_probe, mutsuki_host};
+use crate::services::mutsuki_host::{self, ReaderKind};
+use crate::services::{audio_tags, external_tools, image_codec, media_probe};
 
 /// 解码插件解出的缩略图画面，或者解不开的原因；不归插件解的为空。
 ///
@@ -31,7 +32,9 @@ fn thumbnail_generator_supports(
             || audio_tags::has_cover_support(&extension)
             || mutsuki_host::plugin_decodes(&extension)
             || mutsuki_host::plugin_reads_pages(&extension, paged)
-            || mutsuki_host::plugin_reads_text(&extension))
+            || mutsuki_host::plugin_reads_text(&extension)
+            || mutsuki_host::plugin_opens(ReaderKind::Font, &extension)
+            || mutsuki_host::plugin_opens(ReaderKind::Model, &extension))
 }
 
 /// 元数据里有没有页数。取页插件认出普通压缩包是书时写下它。

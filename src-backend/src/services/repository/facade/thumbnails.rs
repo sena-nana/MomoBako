@@ -1,11 +1,11 @@
 //! 仓库状态的缩略图生成入口。
 
 use super::*;
-use crate::services::mutsuki_host;
+use crate::services::mutsuki_host::{self, ReaderKind};
 use crate::services::repository::progress::overlay_asset_progress;
 
 impl RepositoryState {
-    /// 归插件解的图和漫画的封面，在取写锁以前先解好画面。已经有缩略图、不归插件解或不是要生成的，什么都不做。
+    /// 归插件解的图、书的封面、字体的样张和模型的样子，在取写锁以前先准备好画面。已经有缩略图、不归插件解或不是要生成的，什么都不做。
     pub(crate) fn prepare_thumbnail(&self, request: &ThumbnailRequest) -> PreparedThumbnail {
         let refresh = match request.action.as_deref() {
             None | Some("ensure") => false,
@@ -14,7 +14,10 @@ impl RepositoryState {
         };
         let extension = Path::new(&request.path).extension()?.to_str()?;
         let book = self.reads_as_book(request, extension);
-        if !book && !mutsuki_host::plugin_decodes(extension) {
+        let opened = [ReaderKind::Font, ReaderKind::Model]
+            .into_iter()
+            .find(|kind| mutsuki_host::plugin_opens(*kind, extension));
+        if !book && opened.is_none() && !mutsuki_host::plugin_decodes(extension) {
             return None;
         }
         if !refresh && self.has_thumbnail(request).unwrap_or(false) {
@@ -31,6 +34,13 @@ impl RepositoryState {
                 }
                 return mutsuki_host::book_cover(&path, extension, THUMBNAIL_SIZE)
                     .map(|page| page.image);
+            }
+            if let Some(kind) = opened {
+                if refresh {
+                    mutsuki_host::retry_open(kind, &path);
+                }
+                return mutsuki_host::reader_thumbnail(kind, &path, extension, THUMBNAIL_SIZE)
+                    .map(|drawn| drawn.image);
             }
             if refresh {
                 mutsuki_host::retry_image_decode(&path);
@@ -345,8 +355,14 @@ impl RepositoryState {
             )
             .map_err(db_error)?;
         }
-        sync_thumbnail_palette_metadata(&connection, &asset_id, thumbnail_path.as_deref())
-            .map_err(db_error)?;
+        // 字体的样张是白纸黑字，记下来会混进按颜色找。用户自己换的图照记。
+        let specimen = !thumbnail_custom
+            && Path::new(&entry_path)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| mutsuki_host::plugin_opens(ReaderKind::Font, extension));
+        let colours = thumbnail_path.as_deref().filter(|_| !specimen);
+        sync_thumbnail_palette_metadata(&connection, &asset_id, colours).map_err(db_error)?;
         // 界面会拿这份元数据整行替换，要和列表一样叠上进度。
         let mut metadata = load_metadata_map(&connection, &asset_id).map_err(db_error)?;
         overlay_asset_progress(&connection, &asset_id, &mut metadata).map_err(db_error)?;

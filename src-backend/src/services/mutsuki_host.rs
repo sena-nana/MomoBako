@@ -3,8 +3,11 @@
 //! 包发现、依赖解析、artifact 校验和 staging 由 Momo 负责；ABI 生命周期、有限队列和
 //! wire 请求由 mutsuki-plugin-host 负责。这里仅维护产品 generation、调用计数和协议路由；进程插件的
 //! 协议和重启在 `process.rs`，界面调用的通道在 `ui_lane.rs`，图片解码在 `image_decoder.rs`，
-//! 漫画取页在 `page_reader.rs`。
+//! 漫画取页在 `page_reader.rs`，字体和 3D 模型在 `asset_reader.rs`。
 
+mod asset_reader;
+#[cfg(test)]
+mod asset_reader_tests;
 mod file_call;
 mod image_decoder;
 #[cfg(test)]
@@ -42,6 +45,12 @@ use mutsuki_runtime_contracts::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub(crate) use self::asset_reader::reader_thumbnail;
+use self::asset_reader::AssetReaderTable;
+pub use self::asset_reader::{
+    open_font, open_model, plugin_opens, retry_open, FontAxis, FontFace, FontFile, FontInstance,
+    GlyphBlock, GlyphSet, ModelFile, ModelInfo, ModelTexture, ReaderKind, UpAxis,
+};
 pub(crate) use self::image_decoder::retry_image_decode;
 use self::image_decoder::DecoderTable;
 pub use self::image_decoder::{decode_image_with_plugin, plugin_decodes, PluginImage};
@@ -90,6 +99,8 @@ pub struct MomoPluginRuntime {
     decoders: RwLock<Arc<DecoderTable>>,
     page_readers: RwLock<Arc<PageReaderTable>>,
     text_readers: RwLock<Arc<TextReaderTable>>,
+    font_readers: RwLock<Arc<AssetReaderTable>>,
+    model_readers: RwLock<Arc<AssetReaderTable>>,
     generation: AtomicU64,
     next_invocation: AtomicU64,
 }
@@ -125,6 +136,8 @@ impl MomoPluginRuntime {
             decoders: RwLock::default(),
             page_readers: RwLock::default(),
             text_readers: RwLock::default(),
+            font_readers: RwLock::default(),
+            model_readers: RwLock::default(),
             generation: AtomicU64::new(0),
             next_invocation: AtomicU64::new(1),
         }
@@ -139,10 +152,15 @@ impl MomoPluginRuntime {
         let decoders = Arc::new(DecoderTable::new(&service_root, &specs));
         let page_readers = Arc::new(PageReaderTable::new(&service_root, &specs));
         let text_readers = Arc::new(TextReaderTable::new(&service_root, &specs));
+        let asset_table = |kind| Arc::new(AssetReaderTable::new(kind, &service_root, &specs));
+        let font_readers = asset_table(ReaderKind::Font);
+        let model_readers = asset_table(ReaderKind::Model);
         if generation == 1 {
             decoders.clear_leftovers();
             page_readers.clear_leftovers();
             text_readers.clear_leftovers();
+            font_readers.clear_leftovers();
+            model_readers.clear_leftovers();
         }
         let previous = {
             let mut slots = self
@@ -165,6 +183,14 @@ impl MomoPluginRuntime {
                 .text_readers
                 .write()
                 .map_err(|_| "Momo 文字书插件表的锁已损坏。".to_string())? = text_readers;
+            for (table, next) in [
+                (&self.font_readers, font_readers),
+                (&self.model_readers, model_readers),
+            ] {
+                *table
+                    .write()
+                    .map_err(|_| "Momo 打开文件的插件表的锁已损坏。".to_string())? = next;
+            }
             previous
         };
         drain_slots(previous);
@@ -190,6 +216,14 @@ impl MomoPluginRuntime {
             .read()
             .map(|table| table.clone())
             .unwrap_or_default()
+    }
+
+    fn asset_readers(&self, kind: ReaderKind) -> Arc<AssetReaderTable> {
+        let table = match kind {
+            ReaderKind::Font => &self.font_readers,
+            ReaderKind::Model => &self.model_readers,
+        };
+        table.read().map(|table| table.clone()).unwrap_or_default()
     }
 
     fn load_slots(

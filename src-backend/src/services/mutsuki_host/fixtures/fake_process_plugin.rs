@@ -1,6 +1,6 @@
 //! 测试用的假进程插件，只用标准库，由 `test_plugin.rs` 在测试时现编。
 //!
-//! 图片解码（`image.decode`）按文件名决定行为，取页（`book.list`、`book.extract`）和文字书（`text.*`）按书的内容，别的按请求里的 `mode`；请求有 `log` 时先把 `tag` 追加到那个文件，
+//! 图片解码（`image.decode`）按文件名决定行为，取页（`book.list`、`book.extract`）和文字书（`text.*`）按书的内容，字体和模型（`asset.*`）按文件的内容，别的按请求里的 `mode`；请求有 `log` 时先把 `tag` 追加到那个文件，
 //! 测试靠它核对调用有没有被重放。
 
 use std::io::{BufRead, Write};
@@ -117,6 +117,31 @@ fn text(line: &str, method: &str) -> Result<String, String> {
     }
 }
 
+/// 假的字体和模型：内容写着 `locked` 时打不开，`font` 不另写文件，`packed` 另写一份，别的当模型。
+fn asset(line: &str, method: &str) -> Result<String, String> {
+    let source = value(line, "absolutePath").unwrap().replace("\\\\", "\\");
+    let source = std::path::Path::new(&source);
+    let output = value(line, "outputPath").unwrap().replace("\\\\", "\\");
+    let text = std::fs::read_to_string(source).unwrap();
+    note_call(source, method);
+    if method == "asset.draw" {
+        let copied = std::fs::copy(source.with_file_name("p.png"), output);
+        return copied.map(|_| "{}".into()).map_err(|_| "画不出来".into());
+    }
+    if text == "packed" || text == "model" {
+        std::fs::write(output, format!("{text}解开的")).unwrap();
+    }
+    match text.as_str() {
+        "locked" => Err("这个文件坏了".into()),
+        "font" | "packed" => Ok("{\"faces\":[{\"family\":\"Test Serif\",\"weight\":700,\"glyphs\":2,\"axes\":[{\"tag\":\"wght\",\"min\":200,\"default\":400,\"max\":900}],\"sets\":[{\"title\":\"汉字\",\"blocks\":[{\"title\":\"基本\",\"ranges\":[[28526,28527]]}]}]}]}".into()),
+        _ => {
+            let beside = source.with_file_name("p.png");
+            let beside = beside.to_str().unwrap().replace('\\', "\\\\");
+            Ok(format!("{{\"triangles\":12,\"size\":[1,2,3],\"up\":\"z\",\"metres\":0.001,\"textures\":[{{\"name\":\"p.png\",\"path\":\"{beside}\"}},{{\"name\":\"q.png\",\"missing\":true}}]}}"))
+        }
+    }
+}
+
 fn main() {
     let mut out = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
@@ -148,6 +173,13 @@ fn main() {
         }
         if let Some(method) = value(&line, "method").filter(|method| method.starts_with("text.")) {
             reply(match text(&line, method) {
+                Ok(output) => format!("\"ok\":true,\"output\":{output}"),
+                Err(error) => format!("\"ok\":false,\"error\":\"{error}\""),
+            });
+            continue;
+        }
+        if let Some(method) = value(&line, "method").filter(|method| method.starts_with("asset.")) {
+            reply(match asset(&line, method) {
                 Ok(output) => format!("\"ok\":true,\"output\":{output}"),
                 Err(error) => format!("\"ok\":false,\"error\":\"{error}\""),
             });

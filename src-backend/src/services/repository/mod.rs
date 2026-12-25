@@ -112,7 +112,7 @@ use self::plugin::{
     parser_block_reason, plugin_legacy_ids, read_plugin_manifest_from_archive,
     resolve_plugin_manifest_dependencies, shutdown_helper_state_dir,
 };
-pub(crate) use self::plugin::{image_decoder_of, page_reader_of, text_reader_of};
+pub(crate) use self::plugin::{asset_reader_of, image_decoder_of, page_reader_of, text_reader_of};
 #[cfg(test)]
 use self::plugin::{is_repository_backend_plugin, parse_plugin_manifest};
 pub use self::plugin::{PLUGIN_UI_CALL_TIMEOUT, PLUGIN_UI_REQUEST_LIMIT};

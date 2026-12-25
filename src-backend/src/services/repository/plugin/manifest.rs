@@ -1,6 +1,7 @@
 //! 插件清单解析、后端形态校验、依赖解析与插件分类判断。
 
 use super::*;
+use crate::services::mutsuki_host::ReaderKind;
 use crate::services::plugin_permissions::REPOSITORY_READ;
 
 #[allow(dead_code)]
@@ -120,6 +121,13 @@ pub(crate) struct TextReaderContribution {
     pub(crate) extensions: Vec<String>,
 }
 
+/// 清单 `contributes.fontReader` 或 `contributes.modelReader` 的内容，扩展名同样规整过。
+pub(crate) struct AssetReaderContribution {
+    pub(crate) open_action: String,
+    pub(crate) thumbnail_action: String,
+    pub(crate) extensions: Vec<String>,
+}
+
 /// 读图片解码的声明。没有声明时为空；不合规则时说明为什么不用它。
 pub(crate) fn image_decoder_of(
     manifest: &PluginManifest,
@@ -180,6 +188,28 @@ pub(crate) fn text_reader_of(
         manifest,
         "打开文字书",
         missing.then_some("openAction、readAction、fileAction 或 extensions"),
+    );
+    Some(checked.map(|()| reader))
+}
+
+/// 读打开字体或模型的声明，规矩也一样。
+pub(crate) fn asset_reader_of(
+    manifest: &PluginManifest,
+    kind: ReaderKind,
+) -> Option<Result<AssetReaderContribution, String>> {
+    let declared = manifest.contributes.get(kind.key())?;
+    let reader = AssetReaderContribution {
+        open_action: declared_text(declared, "openAction"),
+        thumbnail_action: declared_text(declared, "thumbnailAction"),
+        extensions: declared_extensions(declared, "extensions"),
+    };
+    let missing = reader.open_action.is_empty()
+        || reader.thumbnail_action.is_empty()
+        || reader.extensions.is_empty();
+    let checked = check_file_handler(
+        manifest,
+        kind.label(),
+        missing.then_some("openAction、thumbnailAction 或 extensions"),
     );
     Some(checked.map(|()| reader))
 }
@@ -303,11 +333,16 @@ pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [Pl
         let decoder_reason = image_decoder_of(manifest).and_then(Result::err);
         let reader_reason = page_reader_of(manifest).and_then(Result::err);
         let text_reason = text_reader_of(manifest).and_then(Result::err);
+        let asset_reasons = [ReaderKind::Font, ReaderKind::Model]
+            .into_iter()
+            .filter_map(|kind| asset_reader_of(manifest, kind).and_then(Result::err))
+            .collect::<Vec<_>>();
         for reason in parser_block_reason(manifest)
             .into_iter()
             .chain(decoder_reason)
             .chain(reader_reason)
             .chain(text_reason)
+            .chain(asset_reasons)
         {
             manifest.degraded = true;
             manifest.degradation_reason = Some(match manifest.degradation_reason.take() {

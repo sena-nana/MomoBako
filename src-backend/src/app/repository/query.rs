@@ -1,6 +1,8 @@
 //! Read-heavy repository orchestration for snapshots, search, metadata, and file preview.
 
-use crate::services::mutsuki_host::{self, BookPages, PluginImage, TextBlock, TextBook};
+use crate::services::mutsuki_host::{
+    self, BookPages, FontFile, ModelFile, PluginImage, ReaderKind, TextBlock, TextBook,
+};
 use crate::services::repository::{
     AssetDetail, AssetGroupMembers, AssetProgress, CacheSnapshot, ContinueEntry,
     ContinueListRequest, FacetRequest, FacetResponse, FileBrowserSnapshot,
@@ -238,6 +240,39 @@ impl RepositoryQueryService {
         let extension = extension_of(&request.path);
         let path = self.resolve_file_path(request)?;
         mutsuki_host::read_text_font(&path, &extension, name)
+    }
+
+    /// 打开一个字体文件：每一款是什么、收了哪些字，和能直接排字的字节。`retry` 忘掉以前的失败。
+    pub fn open_font(&self, request: FileReadRequest, retry: bool) -> Result<FontFile, String> {
+        let extension = extension_of(&request.path);
+        let path = self.resolve_file_path(request)?;
+        if retry {
+            mutsuki_host::retry_open(ReaderKind::Font, &path);
+        }
+        mutsuki_host::open_font(&path, &extension)
+    }
+
+    /// 打开一个 3D 模型。贴图的路径换成资源库里的，不在资源库里的当成没有路径。
+    pub fn open_model(&self, request: FileReadRequest, retry: bool) -> Result<ModelFile, String> {
+        let extension = extension_of(&request.path);
+        let folder = match request.path.rsplit_once('/') {
+            Some((folder, _)) => format!("{folder}/"),
+            None => String::new(),
+        };
+        let path = self.resolve_file_path(request)?;
+        if retry {
+            mutsuki_host::retry_open(ReaderKind::Model, &path);
+        }
+        let mut model = mutsuki_host::open_model(&path, &extension)?;
+        let root = path.parent().and_then(|root| root.canonicalize().ok());
+        for texture in &mut model.info.textures {
+            texture.path = texture.path.take().and_then(|found| {
+                let found = std::path::Path::new(&found).canonicalize().ok()?;
+                let inside = found.strip_prefix(root.as_ref()?).ok()?;
+                Some(format!("{folder}{}", inside.to_str()?.replace('\\', "/")))
+            });
+        }
+        Ok(model)
     }
 
     /// 本地文件的绝对路径，给边读边解的播放用。检查和 `read_file` 相同，不记访问。
