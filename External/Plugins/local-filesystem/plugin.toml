@@ -6,7 +6,7 @@ requires = []
 
 [artifact]
 artifact_type = "abi"
-path = "momobako_builtin_local_filesystem.dll"
+path = "libmomobako_builtin_local_filesystem.so"
 sha256 = "sha256:build"
 
 [provides]

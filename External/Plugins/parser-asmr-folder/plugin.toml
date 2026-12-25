@@ -6,7 +6,7 @@ requires = []
 
 [artifact]
 artifact_type = "abi"
-path = "momobako_parser_asmr_folder.dll"
+path = "libmomobako_parser_asmr_folder.so"
 sha256 = "sha256:build"
 
 [provides]

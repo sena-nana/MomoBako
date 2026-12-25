@@ -226,40 +226,52 @@ fn is_block(name: &str) -> bool {
     )
 }
 
-/// 太长的一段切成几段，尽量切在后半截最后一个句末。
+/// 太长的一段切成几段：切在后半截最后一个句末，这一截里没有句末就从这一截起另起一段，整截都太长才硬切。
+/// 带注音的一截不从中间切。
 fn parts(spans: Vec<Span>) -> Vec<Vec<Span>> {
     let ends = |c: char| matches!(c, '\n' | '。' | '！' | '？' | '”' | '」' | '.' | '!' | '?');
-    let mut all = vec![Vec::new()];
-    let mut left = PARAGRAPH_CHARS;
-    for mut span in spans {
-        // 带注音的一截很短，不从中间切。
-        while let Some((end, _)) = span.text.char_indices().nth(left) {
-            if span.ruby.is_some() {
-                break;
-            }
-            let near = span.text[..end].char_indices().rev().take(left / 2);
-            let mut near = near.filter(|(_, c)| ends(*c));
-            let cut = near.next().map_or(end, |(at, c)| at + c.len_utf8());
-            let rest = span.text.split_off(cut);
-            let text = std::mem::replace(&mut span.text, rest);
-            let part = Span {
-                text,
-                look: span.look,
-                ruby: None,
-            };
-            if let Some(last) = all.last_mut() {
-                last.push(part);
-            }
-            all.push(Vec::new());
-            left = PARAGRAPH_CHARS;
+    let mut done = Vec::new();
+    let mut part = Vec::new();
+    let mut used = 0;
+    for span in spans {
+        if used >= PARAGRAPH_CHARS {
+            done.push(std::mem::take(&mut part));
+            used = 0;
         }
-        left = left.saturating_sub(span.text.chars().count()).max(1);
-        if let Some(last) = all.last_mut() {
-            last.push(span);
+        let mut rest = span.text.as_str();
+        while span.ruby.is_none() {
+            let Some((end, _)) = rest.char_indices().nth(PARAGRAPH_CHARS - used) else {
+                break;
+            };
+            let near = rest[..end].char_indices().rev().take(PARAGRAPH_CHARS / 2);
+            let sentence = near.into_iter().find(|(_, c)| ends(*c));
+            let cut = match sentence {
+                Some((at, c)) => at + c.len_utf8(),
+                None if used > 0 => 0,
+                None => end,
+            };
+            if cut > 0 {
+                part.push(Span {
+                    text: rest[..cut].to_string(),
+                    look: span.look,
+                    ruby: None,
+                });
+            }
+            rest = rest[cut..].trim_start_matches(' ');
+            done.push(std::mem::take(&mut part));
+            used = 0;
+        }
+        used += rest.chars().count();
+        if !rest.is_empty() {
+            part.push(Span {
+                text: rest.to_string(),
+                ..span
+            });
         }
     }
-    all.retain(|spans| spans.iter().any(|span| !span.text.is_empty()));
-    all
+    done.push(part);
+    done.retain(|spans| !spans.is_empty());
+    done
 }
 
 impl Reader<'_, '_> {

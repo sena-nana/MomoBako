@@ -92,7 +92,7 @@ enum Book {
 /// 认一份文件用的：路径、大小、修改时间。
 type Mark = (PathBuf, u64, Option<SystemTime>);
 
-/// 手上的几本合起来最多这么大，超过就只留最近的一本。
+/// 手上的几本合起来最多这么大，超过就只留最近的一本。文字书的图片不留在内存里，不照文件大小算。
 const MAX_KEPT_BYTES: u64 = 128 * 1024 * 1024;
 
 thread_local! {
@@ -191,8 +191,12 @@ fn opened(path: &Path) -> Result<Rc<Book>, String> {
     // 先放掉旧的，大书不同时占着内存。
     OPEN.with_borrow_mut(|open| {
         open.retain(|(known, _)| known.0 != mark.0);
-        let kept = open.last().map_or(0, |(known, _)| known.1);
-        let keep = usize::from(kept + mark.1 <= MAX_KEPT_BYTES);
+        let weight = |mark: &Mark| match Format::of(&mark.0) {
+            Some(Format::Pdf | Format::Djvu) => mark.1,
+            _ => mark.1.min(MAX_KEPT_BYTES / 2),
+        };
+        let kept = open.last().map_or(0, |(known, _)| weight(known));
+        let keep = usize::from(kept + weight(&mark) <= MAX_KEPT_BYTES);
         open.drain(..open.len().saturating_sub(keep));
     });
     let book = Rc::new(load(path)?);

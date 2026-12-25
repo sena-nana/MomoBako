@@ -138,7 +138,7 @@ fn files(
             skeleton.value(6, 1)? as usize,
         );
         let mut at = start.checked_add(length)?;
-        // 坏文件的很多副骨架可以指着同一大块正文。
+        // 坏文件的很多副骨架和碎片可以指着同一大块正文。
         total += length;
         if total > super::MAX_TEXT_BYTES {
             return None;
@@ -147,6 +147,10 @@ fn files(
         for fragment in fragments.by_ref().take(count) {
             let end = at.checked_add(fragment.length)?;
             let body = main.get(at..end)?;
+            total += fragment.length;
+            if total > super::MAX_TEXT_BYTES {
+                return None;
+            }
             let into = fragment.at.checked_sub(start)?.min(file.len());
             file.splice(into..into, body.iter().copied());
             at = end;
@@ -160,4 +164,33 @@ fn files(
 fn embedded(link: &str) -> Option<usize> {
     let number = link.strip_prefix("kindle:embed:")?.split('?').next()?;
     usize::from_str_radix(number, 32).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 每副空骨架都配一块指着整份正文的碎片：加起来太多就当作拼不起来。
+    #[test]
+    fn overlapping_fragments_are_refused() {
+        let main = vec![b'a'; 1024 * 1024];
+        let skeletons = (0..1_000)
+            .map(|_| index::Entry {
+                key: Vec::new(),
+                tags: [(1, vec![1]), (6, vec![0, 0])].into(),
+                label: String::new(),
+            })
+            .collect::<Vec<_>>();
+        let fragments = (0..1_000)
+            .map(|_| Fragment {
+                at: 0,
+                length: main.len(),
+            })
+            .collect::<Vec<_>>();
+        assert!(files(&main, &skeletons, &fragments).is_none());
+        assert_eq!(
+            files(&main, &skeletons[..3], &fragments).map(|all| all.len()),
+            Some(3)
+        );
+    }
 }

@@ -251,6 +251,22 @@ fn line_breaks_make_paragraphs_and_long_ones_are_cut() {
     assert!(texts.len() > 5, "{}", texts.len());
     assert!(texts.iter().all(|text| text.ends_with('。')));
     assert_eq!(texts.concat(), line);
+
+    // 很多小截拼成的一段也切得开；夹着斜体的长句不从词中间断。
+    let ruby = "<ruby>潮<rt>ch</rt></ruby>".repeat(9_000);
+    let words = format!("{} <i>italic</i> word", "a".repeat(3_998));
+    let body = format!("<p>{ruby}</p><p>{words}</p>");
+    let file = folder.put("c.epub", &one_chapter("", &body));
+    let blocks = call("text.read", &file, json!({ "section": 0 })).expect("read");
+    let blocks = blocks["blocks"].as_array().expect("blocks");
+    let counts = blocks[..3]
+        .iter()
+        .map(|block| block["spans"].as_array().map(Vec::len));
+    assert_eq!(
+        counts.collect::<Vec<_>>(),
+        [Some(4_000), Some(4_000), Some(1_000)]
+    );
+    assert_eq!(blocks[4]["spans"][0]["text"], "italic");
 }
 
 /// 后写的 `display` 盖过先写的；给打印和 Kindle 旧机器的那些不认。
