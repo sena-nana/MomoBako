@@ -34,6 +34,7 @@
     "provider": {
       "action": "provider.searchCandidates",
       "label": "MusicBrainz",
+      "resultName": "录音",
       "libraryKinds": [
         "audio"
       ],

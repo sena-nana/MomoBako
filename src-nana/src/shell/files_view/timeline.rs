@@ -53,6 +53,8 @@ enum LineKey {
     Month {
         bucket: Option<Arc<str>>,
         count: usize,
+        /// 量词，见 `LibraryViewsState::unit`。
+        unit: Arc<str>,
         first: bool,
     },
     Tiles {
@@ -93,6 +95,8 @@ struct Input {
     shots: Vec<Shot>,
     counts: Vec<(String, usize)>,
     missing: usize,
+    /// 数文件用的量词。
+    unit: Arc<str>,
     width: f32,
     /// 右边放不放年份列。
     years: bool,
@@ -208,6 +212,7 @@ impl Layout {
             && self.input.width == width
             && self.input.years == years
             && self.input.missing == views.counts().1
+            && *self.input.unit == *views.unit()
             && self.input.counts.len() == views.groups().len()
             && self
                 .input
@@ -261,6 +266,7 @@ fn input(model: &ShellViewModel, view: &LibraryView) -> Input {
             .map(|group| (group.label.clone(), group.count))
             .collect(),
         missing: model.library_views.counts().1,
+        unit: model.library_views.unit().into(),
         width,
         years,
     }
@@ -320,6 +326,7 @@ fn pack(input: &Input) -> Vec<Line> {
         lines.push(Arc::new(LineKey::Month {
             bucket,
             count: known.max(shots.len()),
+            unit: input.unit.clone(),
             first: index == 0,
         }));
         lines.extend(tile_lines(&shots, input.width));
@@ -496,8 +503,9 @@ fn line_view(line: &LineKey, cards: Cards) -> AnyView {
         LineKey::Month {
             bucket,
             count,
+            unit,
             first,
-        } => month_view(bucket.as_deref(), *count, *first),
+        } => month_view(bucket.as_deref(), words::files(unit, *count), *first),
         LineKey::Tiles { height, tiles } => {
             let height = f32::from_bits(*height);
             let views = tiles
@@ -518,7 +526,7 @@ fn line_view(line: &LineKey, cards: Cards) -> AnyView {
     }
 }
 
-fn month_view(bucket: Option<&str>, count: usize, first: bool) -> AnyView {
+fn month_view(bucket: Option<&str>, amount: String, first: bool) -> AnyView {
     widget(
         style::row(SpacingStep::Md)
             .align(AlignSpec::Center)
@@ -540,7 +548,7 @@ fn month_view(bucket: Option<&str>, count: usize, first: bool) -> AnyView {
             )
             .nowrap(true),
         ),
-        widget(style::small_muted(format!("{count} 张")).nowrap(true)),
+        widget(style::small_muted(amount).nowrap(true)),
     ))
     .into_any()
 }

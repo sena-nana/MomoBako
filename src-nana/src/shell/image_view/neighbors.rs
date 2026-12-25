@@ -29,17 +29,17 @@ const PAGE_AHEAD: usize = 12;
 pub(crate) enum Badge {
     Audio,
     Video,
+    /// 按集编号的一组里的一集。
     Series,
 }
 
 impl Badge {
     fn of(row: &FileRow) -> Option<Self> {
         let extension = row.extension.as_deref().unwrap_or("");
-        if row.asset_kind.as_deref() == Some("anime") {
-            return Some(Self::Series);
-        }
         if is_video(extension) {
-            return Some(Self::Video);
+            // 组有量词就是连续编号的，见 `AssetGroup::unit`。
+            let numbered = row.asset_group.as_ref().is_some_and(|g| g.unit.is_some());
+            return Some(if numbered { Self::Series } else { Self::Video });
         }
         (classify(extension) == PreviewKind::Media).then_some(Self::Audio)
     }

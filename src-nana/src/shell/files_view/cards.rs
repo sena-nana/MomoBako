@@ -950,27 +950,20 @@ fn preview_frame_style(
         .node_style()
 }
 
-/// 类型图标：先看素材类型，没有时按扩展名；认不出的画文件图标。
+/// 类型图标，按文件格式画，不管归哪种素材类型；认不出的画文件图标。
 pub(super) fn entry_icon(row: &FileRow) -> Icon {
     if row.kind == "directory" {
         return FOLDER;
     }
-    let extension = row
-        .extension
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    match (row.asset_kind.as_deref(), extension.as_str()) {
-        (Some("image"), _) => PHOTO,
-        (Some("video"), _) => VIDEO,
-        (Some("audio"), _) => FILE_MUSIC,
-        (_, extension) if media_formats::is_video(extension) => VIDEO,
-        (_, extension) if media_formats::is_audio(extension) => FILE_MUSIC,
-        _ => match super::super::inspect::support::classify(&extension) {
-            super::super::inspect::PreviewKind::Image => PHOTO,
-            _ => FILE,
-        },
+    let extension = row.extension.as_deref().unwrap_or("");
+    if media_formats::is_video(extension) {
+        VIDEO
+    } else if media_formats::is_sound(extension) {
+        FILE_MUSIC
+    } else if media_formats::is_picture(extension) {
+        PHOTO
+    } else {
+        FILE
     }
 }
 

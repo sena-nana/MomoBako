@@ -21,6 +21,8 @@ pub struct LookupProvider {
     /// 给用户看的服务名，也是它的候选的 `source`。
     pub label: String,
     pub action: String,
+    /// 查的是什么，写进「没有找到匹配的……」：`录音`。
+    pub result_name: Option<String>,
     pub library_kinds: Vec<String>,
     /// 会发给服务的字段。
     pub query_fields: Vec<String>,
@@ -37,6 +39,8 @@ struct ProviderContribution {
     action: String,
     #[serde(default)]
     label: Option<String>,
+    #[serde(default)]
+    result_name: Option<String>,
     library_kinds: Vec<String>,
     query_fields: Vec<String>,
     #[serde(default)]
@@ -108,6 +112,10 @@ fn read_provider(manifest: &PluginManifest) -> Result<Option<LookupProvider>, St
         plugin_id: manifest.plugin_id.clone(),
         label,
         action: provider.action,
+        result_name: provider
+            .result_name
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty()),
         library_kinds: provider.library_kinds,
         query_fields: provider.query_fields,
         required_fields: provider.required_fields,
@@ -194,7 +202,7 @@ mod tests {
             "enabled": true, "sdk": "backend", "entry": {}, "source": "user", "runtime": "process",
             "permissions": ["network"], "compat": { "sdkVersion": "1" }, "status": "ready",
             "contributes": { "provider": {
-                "action": "provider.searchCandidates", "label": "查查",
+                "action": "provider.searchCandidates", "label": "查查", "resultName": " 录音 ",
                 "libraryKinds": ["audio"], "queryFields": ["title", "artist"],
                 "requiredFields": ["title"], "matchFields": ["durationMs"], "requestsPerSecond": 1
             } }
@@ -217,6 +225,7 @@ mod tests {
             .expect("should be accepted")
             .expect("should be a provider");
         assert_eq!(provider.label, "查查");
+        assert_eq!(provider.result_name.as_deref(), Some("录音"));
         assert_eq!(provider.query_fields, ["title", "artist"]);
         assert_eq!(provider.requests_per_second, 1.0);
     }
