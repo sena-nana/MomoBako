@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use nana_ui_core::SpacingStep;
+
 use super::text::percent;
 use super::{Book, ReadState};
 use crate::book_text::Place;
@@ -9,6 +11,7 @@ use crate::shell::ShellViewModel;
 use crate::shell::group_list;
 use crate::shell::inspect_metadata_view::current_card_metadata;
 use crate::shell::inspect_view::preview_name;
+use crate::theme_map::tiers;
 
 /// 舞台下面最多列这么多章，再多的只列现在这一段。
 const LISTED: usize = 60;
@@ -179,7 +182,7 @@ pub(super) struct ChapterList {
 
 /// 一栏最窄这么宽，和栏间的空。
 const COLUMN: f32 = 220.0;
-pub(super) const COLUMN_GAP: f32 = 16.0;
+pub(super) const COLUMN_GAP: SpacingStep = SpacingStep::Xxxl;
 
 impl ChapterList {
     pub(super) fn project(state: &ReadState) -> Self {
@@ -210,7 +213,8 @@ impl ChapterList {
             }
         });
         let width = state.stages[0].map_or(super::STAGE_SIZE.0, |stage| stage.0);
-        let columns = ((width + COLUMN_GAP) / (COLUMN + COLUMN_GAP)).floor();
+        let gap = tiers::space_px(COLUMN_GAP);
+        let columns = ((width + gap) / (COLUMN + gap)).floor();
         Self {
             rows: rows.collect(),
             all: match chapters.len() > LISTED {

@@ -46,7 +46,8 @@ pub(super) fn chapters(signals: ReadSignals) -> AnyView {
                 parts.push(widget(share(Stack::column(0.0))).into_any());
             }
             widget(
-                Stack::row(COLUMN_GAP)
+                Stack::row(0.0)
+                    .gap_step(COLUMN_GAP)
                     .align(AlignSpec::Start)
                     .width(LengthSpec::Fill)
                     .min_width(LengthSpec::Px(0.0)),
@@ -69,9 +70,8 @@ pub(super) fn chapters(signals: ReadSignals) -> AnyView {
             .shrink(0.0)
             // 行里的字和上面的标题对齐，垫的底往外多出一点。
             .with_layout(|layout| {
-                let out = -tiers::space_px(SpacingStep::Md);
-                layout.margin_left = Some(LengthSpec::Px(out));
-                layout.margin_right = Some(LengthSpec::Px(out));
+                let out = tiers::space_out_expr(SpacingStep::Md);
+                tiers::margin_by(layout, &tiers::Edge::X, out);
                 layout.width = None;
             }),
     )

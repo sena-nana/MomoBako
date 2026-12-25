@@ -13,6 +13,11 @@ const PATH: &str = "notes/page.pdf";
 /// 预览页打开着这份 PDF（照验收场景 `live-preview` 的做法装进解析结果）。
 fn previewing(pdf: &[u8]) -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::SelectedFile);
+    // PDF 平时由电子书插件打开；这里看的是没装它时宿主自己的预览。
+    model
+        .admin
+        .plugins
+        .retain(|plugin| plugin.plugin_id != "momobako.parser.ebook");
     let repo_id = model.workspace.active_repo_id.clone().unwrap_or_default();
     model.inspect.begin_selection(PATH);
     native_preview::begin(

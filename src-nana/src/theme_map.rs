@@ -178,6 +178,11 @@ pub fn control_weight(layout: &mut LayoutStyle, weight: TextWeight) {
     layout.theme.font_weight = Some(ThemeToken::Weight(weight).into());
 }
 
+/// 自己排版的字（电子书的页面）用的字重，取主题的四档，按默认主题的数值写。
+pub fn page_weight(style: &mut nana_ui::nana_text::TextStyle, weight: TextWeight) {
+    style.font_weight = TypographyTokens::DEFAULT.weight(weight);
+}
+
 /// 停用控件的字色：禁用不透明度（[`tiers::DISABLED_OPACITY`]）整体盖在不透明底色 `base` 上的结果。
 ///
 /// `SemanticColorMix::new` 在 sRGB 通道里按比例混（带预乘透明度，两种颜色都不透明时就是逐通道线性插值），

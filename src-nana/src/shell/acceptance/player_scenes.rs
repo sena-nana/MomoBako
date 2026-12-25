@@ -290,6 +290,11 @@ fn item(index: usize, path: &str) -> PlaylistItem {
 /// 页位图从解码结果编成内容图画进预览框，不经宿主纹理槽，离屏会话也画得出来。
 fn live_preview_scene() -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::SelectedFile);
+    // PDF 平时由电子书插件打开；这里看的是没装它时宿主自己的预览。
+    model
+        .admin
+        .plugins
+        .retain(|plugin| plugin.plugin_id != "momobako.parser.ebook");
     model.files.display_mode = super::super::files::DisplayMode::List;
     let path = "notes/page.pdf";
     model.inspect.begin_selection(path);

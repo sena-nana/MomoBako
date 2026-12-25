@@ -7,12 +7,14 @@ use std::sync::Arc;
 use nana_ui::nana_text::font::LanguageTag;
 use nana_ui::nana_text::{RubySpan, TextConstraints, TextSource, TextSpan, TextStyle};
 use nana_ui_core::{
-    LineHeightSpec, TextAlignSpec, TextAutospaceSpec, TextSpacingTrimSpec, TextWrapBreak,
+    LineHeightSpec, TextAlignSpec, TextAutospaceSpec, TextSpacingTrimSpec, TextWeight,
+    TextWrapBreak,
 };
 
 use super::engine::{MONO, family};
 use super::{Contents, Setting};
 use crate::backend::services::mutsuki_host::{BlockAlign, BlockKind, TextBlock};
+use crate::theme_map::page_weight;
 
 /// 小字是正文的几成。
 const SMALL: f32 = 0.8;
@@ -82,18 +84,22 @@ pub(super) fn compose(
     } else {
         contents.language.as_deref().and_then(LanguageTag::new)
     };
-    let style = TextStyle {
+    let mut style = TextStyle {
         font_family: Some(if pre {
             Arc::from(MONO)
         } else {
             family(contents, setting.face)
         }),
         font_size_px: size,
-        font_weight: if heading.is_some() { 700 } else { 400 },
         line_height: Some(LineHeightSpec::Absolute(line)),
         language,
         ..TextStyle::default()
     };
+    let weight = match heading {
+        Some(_) => TextWeight::Bold,
+        None => TextWeight::Regular,
+    };
+    page_weight(&mut style, weight);
     let inset = match block.kind {
         BlockKind::Quote => setting.size * 2.0,
         BlockKind::Item => setting.size * f32::from(block.level.clamp(1, 4)),
@@ -170,7 +176,7 @@ fn spans(
         if span.bold || span.italic || span.small {
             let mut style = base.clone();
             if span.bold {
-                style.font_weight = 700;
+                page_weight(&mut style, TextWeight::Bold);
             }
             style.italic = span.italic;
             if span.small {

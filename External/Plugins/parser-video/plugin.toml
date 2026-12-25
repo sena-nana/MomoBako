@@ -6,7 +6,7 @@ requires = []
 
 [artifact]
 artifact_type = "abi"
-path = "libmomobako_parser_video.so"
+path = "momobako_parser_video.dll"
 sha256 = "sha256:build"
 
 [provides]

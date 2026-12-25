@@ -63,6 +63,14 @@ pub fn space_expr(step: SpacingStep) -> ThemeExpr {
     ThemeToken::Space(step).into()
 }
 
+/// 负的一档间距：往外多出一档的负外边距用。
+pub fn space_out_expr(step: SpacingStep) -> ThemeExpr {
+    ThemeExpr {
+        constant: 0.0,
+        terms: vec![(ThemeToken::Space(step), -1.0)],
+    }
+}
+
 /// 盒子四边上的一类长度。
 #[derive(Clone, Copy)]
 enum Side {
