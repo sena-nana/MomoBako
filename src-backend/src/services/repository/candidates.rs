@@ -260,10 +260,14 @@ fn ask_parser<'a>(
 ///
 /// 只在后台线程里等，还没拿写锁。退避最长 8 秒，插件放弃重启后返回的是别的错误码，不会一直等。
 pub(super) fn wait_out_backoff<T>(call: impl Fn() -> Result<T, String>) -> Result<T, String> {
-    let started = Instant::now();
+    // 排队可能很久，从第一次被退回开始算。
+    let mut returned_at = None;
     loop {
         match call() {
-            Err(error) if was_not_sent(&error) && started.elapsed() < BACKOFF_WAIT => {
+            Err(error)
+                if was_not_sent(&error)
+                    && returned_at.get_or_insert_with(Instant::now).elapsed() < BACKOFF_WAIT =>
+            {
                 std::thread::sleep(BACKOFF_POLL);
             }
             answer => return answer,

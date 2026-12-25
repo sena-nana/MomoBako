@@ -46,7 +46,7 @@ impl Table<'_> {
         if self.number(0, 2)? == 0 {
             return None;
         }
-        let list = self.number(14, 4).filter(|at| *at != 0)?;
+        let list = self.number(14, 4)?;
         // 和解析库一样地找：坏字体里同一个字形可以有好几条，两边要找到同一条。
         let (mut base, mut size) = (0, self.number(list, 4)?);
         while size > 1 {

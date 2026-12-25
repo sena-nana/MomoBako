@@ -1,6 +1,6 @@
 //! Parser 默认元数据批处理与来源字段安全投影。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -75,15 +75,35 @@ pub(super) fn metadata_defaults_for_file_system_entries(
 /// 一次交给插件多少个文件。插件可能要逐个打开文件，整个库一次交过去会超过单次调用的时限。
 const DEFAULTS_BATCH: usize = 64;
 
-/// 十分钟里同一个插件最多被这么多个文件弄坏。每个要算两次失败（整批一次、单个一次），宿主在十分钟里
-/// 第六次失败就不再重启它，打开文件和缩略图也跟着用不了，所以给它留余量。
-const MAX_BROKEN_FILES: usize = 2;
-const BROKEN_WINDOW: Duration = Duration::from_secs(600);
+/// 十分钟里同步最多让同一个插件的进程结束这么多次，整批的和单个的都算。宿主在十分钟里第六次失败就不再
+/// 重启它，打开文件和缩略图也跟着用不了，所以要给它们留余量。
+const MAX_ENDED: usize = 3;
+const ENDED_WINDOW: Duration = Duration::from_secs(600);
 
-/// 让插件超时或崩溃的文件：插件、绝对路径、大小和修改时间，和什么时候弄坏的。文件没变时不再交给它，
-/// 应用重启后再试一次。
+/// 让插件超时或崩溃的文件：插件、绝对路径、大小和修改时间。
 type BrokenFile = (String, String, u64, Option<SystemTime>);
-static BROKEN_FILES: LazyLock<Mutex<HashMap<BrokenFile, Instant>>> = LazyLock::new(Mutex::default);
+
+/// 同步弄坏插件的记录，应用重启后清空。
+#[derive(Default)]
+struct Trouble {
+    /// 文件没变时不再交给那个插件。
+    files: HashSet<BrokenFile>,
+    /// 每个插件的进程什么时候结束过。
+    ended: HashMap<String, Vec<Instant>>,
+}
+
+static TROUBLE: LazyLock<Mutex<Trouble>> = LazyLock::new(Mutex::default);
+
+fn trouble() -> MutexGuard<'static, Trouble> {
+    TROUBLE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 最近让这个插件的进程结束得太多了，先不问它。
+fn worn_out(plugin_id: &str) -> bool {
+    let trouble = trouble();
+    let ended = trouble.ended.get(plugin_id).into_iter().flatten();
+    ended.filter(|at| at.elapsed() < ENDED_WINDOW).count() >= MAX_ENDED
+}
 
 /// 依次合并可用 Parser 的返回值，并丢弃不属于本批次的路径。每批之间可以取消。
 ///
@@ -109,6 +129,12 @@ fn metadata_defaults_for_entries(
                     .map_err(|error| error.to_string())
             });
             answer.inspect_err(|error| {
+                if ends_process(error) {
+                    let mut trouble = trouble();
+                    let ended = trouble.ended.entry(plugin_id.clone()).or_default();
+                    ended.retain(|at| at.elapsed() < ENDED_WINDOW);
+                    ended.push(Instant::now());
+                }
                 // 没有权限的插件只是不提供默认值，不能挡住同步；原因已由权限检查记进日志。
                 if !is_permission_denied(error) {
                     log_metadata_defaults_error(&plugin_id, &action, error);
@@ -118,17 +144,22 @@ fn metadata_defaults_for_entries(
         let entries = entries.iter();
         let entries = entries.filter(|entry| !is_broken_file(&plugin_id, entry));
         let entries = entries.collect::<Vec<_>>();
-        let left = MAX_BROKEN_FILES.saturating_sub(lately_broken(&plugin_id));
-        if left == 0 {
-            let reason = "刚连着被几个文件弄坏，这次同步先不问它";
-            log_metadata_defaults_error(&plugin_id, &action, reason);
+        let worn_out = || {
+            let worn_out = worn_out(&plugin_id);
+            if worn_out {
+                let reason = "刚连着超时或崩溃了几次，这次同步剩下的文件先不问它";
+                log_metadata_defaults_error(&plugin_id, &action, reason);
+            }
+            worn_out
+        };
+        if worn_out() {
             continue;
         }
         let broken = |entry: &_| remember_broken_file(&plugin_id, entry);
         ask_in_batches(
             &entries,
-            left,
             ask,
+            worn_out,
             broken,
             cancellation,
             &mut defaults_by_path,
@@ -139,13 +170,13 @@ fn metadata_defaults_for_entries(
 
 /// 分批问一个插件，让它超时或崩溃的文件一查出来就交给 `broken`，中途取消也不会白查。
 ///
-/// 算法：一批出错多半是里面某个文件的事，这一批改成一个一个问，其余文件照样拿到资料；单个也出错的就是
-/// 那个文件，出错满 `most` 个时停下，剩下的等下次同步。宿主自己拒绝的（没有权限、已经放弃重启、正在重载）
-/// 和文件无关，直接停。
+/// 算法：一批出错多半是里面某个文件的事，这一批改成一个一个问，其余文件照样拿到资料；单个也让插件的
+/// 进程结束的就是那个文件。出错以后 `worn_out` 说够了就停，剩下的等下次同步。宿主自己拒绝的（没有权限、
+/// 已经放弃重启）和文件无关，直接停；一批里没有一个答得上来的，是插件自己不行，也停。
 fn ask_in_batches(
     entries: &[&MetadataDefaultsBatchEntry],
-    most: usize,
     ask: impl Fn(&[&MetadataDefaultsBatchEntry]) -> Result<MetadataDefaultsBatchResponse, String>,
+    worn_out: impl Fn() -> bool,
     broken: impl Fn(&MetadataDefaultsBatchEntry),
     cancellation: &dyn CancellationCheck,
     defaults_by_path: &mut BTreeMap<String, BTreeMap<String, serde_json::Value>>,
@@ -162,7 +193,6 @@ fn ask_in_batches(
             }
         }
     };
-    let mut failed = 0;
     for batch in entries.chunks(DEFAULTS_BATCH) {
         cancellation.checkpoint()?;
         match ask(batch) {
@@ -170,44 +200,32 @@ fn ask_in_batches(
                 merge(batch, answer);
                 continue;
             }
-            Err(error) if refused(&error) => return Ok(()),
+            Err(error) if refused(&error) || worn_out() => return Ok(()),
             Err(_) => {}
         }
+        let mut answered = false;
         for entry in batch {
             cancellation.checkpoint()?;
             let error = match ask(&[*entry]) {
                 Ok(answer) => {
                     merge(&[*entry], answer);
+                    answered = true;
                     continue;
                 }
                 Err(error) => error,
             };
-            if refused(&error) {
-                return Ok(());
-            }
             if ends_process(&error) {
                 broken(entry);
             }
-            failed += 1;
-            if failed >= most {
+            if refused(&error) || worn_out() {
                 return Ok(());
             }
         }
+        if !answered {
+            return Ok(());
+        }
     }
     Ok(())
-}
-
-/// 这个插件最近被几个文件弄坏过。
-fn lately_broken(plugin_id: &str) -> usize {
-    let known = broken_files();
-    let recent = known
-        .iter()
-        .filter(|(key, at)| key.0 == plugin_id && at.elapsed() < BROKEN_WINDOW);
-    recent.count()
-}
-
-fn broken_files() -> MutexGuard<'static, HashMap<BrokenFile, Instant>> {
-    BROKEN_FILES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn broken_file_key(plugin_id: &str, entry: &MetadataDefaultsBatchEntry) -> Option<BrokenFile> {
@@ -222,17 +240,16 @@ fn broken_file_key(plugin_id: &str, entry: &MetadataDefaultsBatchEntry) -> Optio
 }
 
 fn is_broken_file(plugin_id: &str, entry: &MetadataDefaultsBatchEntry) -> bool {
-    let known = broken_files();
+    let known = &trouble().files;
     // 没有坏文件时不去看每个文件的大小和时间。
-    !known.is_empty()
-        && broken_file_key(plugin_id, entry).is_some_and(|key| known.contains_key(&key))
+    !known.is_empty() && broken_file_key(plugin_id, entry).is_some_and(|key| known.contains(&key))
 }
 
 fn remember_broken_file(plugin_id: &str, entry: &MetadataDefaultsBatchEntry) {
     let reason = format!("读 {} 时插件超时或崩溃，文件没变时不再读", entry.path);
     log_metadata_defaults_error(plugin_id, "metadata.defaults", &reason);
     if let Some(key) = broken_file_key(plugin_id, entry) {
-        broken_files().insert(key, Instant::now());
+        trouble().files.insert(key);
     }
 }
 
@@ -302,15 +319,15 @@ mod tests {
     fn ask(bad: &[&str], error: &str) -> (usize, Vec<String>, usize) {
         let entries = (0..200).map(entry).collect::<Vec<_>>();
         let entries = entries.iter().collect::<Vec<_>>();
-        let asked = std::cell::Cell::new(0);
+        let (asked, ended) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
         let broken = std::cell::RefCell::new(Vec::new());
         let mut found = BTreeMap::new();
         ask_in_batches(
             &entries,
-            2,
             |batch| {
                 asked.set(asked.get() + 1);
                 if batch.iter().any(|entry| bad.contains(&entry.path.as_str())) {
+                    ended.set(ended.get() + usize::from(ends_process(error)));
                     return Err(error.to_string());
                 }
                 let known = BTreeMap::from([("format".to_string(), serde_json::json!("GLB"))]);
@@ -321,6 +338,7 @@ mod tests {
                     defaults_by_path: answers.collect(),
                 })
             },
+            || ended.get() >= MAX_ENDED,
             |entry| broken.borrow_mut().push(entry.path.clone()),
             &NeverCancelled,
             &mut found,
@@ -335,11 +353,18 @@ mod tests {
         assert_eq!(ask(&[], &crashed), (200, vec![], 4));
         let one = vec!["70.glb".to_string()];
         assert_eq!(ask(&["70.glb"], &crashed), (199, one, 4 + 64));
-        // 坏得太多时停下，前面的照样留着。
+        // 坏得太多时停下，前面的照样留着：整批一次、单个两次，或者两批各一次加上单个一次。
         let (found, broken, _) = ask(&["70.glb", "71.glb", "72.glb"], &crashed);
         assert_eq!((found, broken.len()), (64 + 6, 2));
-        // 插件自己说读不了的不算弄坏它；宿主拒绝的和文件无关，直接停。
-        assert_eq!(ask(&["70.glb"], "读不了"), (199, vec![], 4 + 64));
+        let (found, broken, _) = ask(&["70.glb", "130.glb"], &crashed);
+        assert_eq!((found, broken.len()), (64 + 63, 1));
+        // 插件自己说读不了的不算弄坏它，后面的照样问；一批全读不了才停。
+        let unread = ["70.glb", "71.glb", "72.glb", "130.glb"];
+        assert_eq!(ask(&unread, "读不了"), (196, vec![], 4 + 128));
+        let whole = (64..128).map(|at| format!("{at}.glb")).collect::<Vec<_>>();
+        let whole = whole.iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(ask(&whole, "读不了"), (64, vec![], 2 + 64));
+        // 宿主拒绝的和文件无关，直接停。
         for code in [PROCESS_UNAVAILABLE, PERMISSION_DENIED] {
             let refused = PluginCallError::new(code, "不行").to_string();
             assert_eq!(ask(&["70.glb"], &refused), (64, vec![], 2));
