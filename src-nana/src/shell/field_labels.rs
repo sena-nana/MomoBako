@@ -39,6 +39,11 @@ pub(super) fn field_text(key: &str, value: &Value) -> String {
         ("sampleRate", Some(rate)) => return format!("{} kHz", rate / 1000.0),
         _ => {}
     }
+    match (key, value.as_str()) {
+        ("readingDirection", Some("rtl")) => return "从右往左".into(),
+        ("readingDirection", Some("ltr")) => return "从左往右".into(),
+        _ => {}
+    }
     match value {
         Value::Bool(flag) => if *flag { "是" } else { "否" }.to_string(),
         Value::Number(number) => number.to_string(),

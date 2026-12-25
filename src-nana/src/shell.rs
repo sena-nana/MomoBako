@@ -60,13 +60,13 @@ pub(crate) mod search_collate;
 pub use acceptance::gap_models as acceptance_gap_models;
 pub use admin::{AdminMessage, SourceStep, ToolPageEntry};
 #[cfg(any(test, feature = "acceptance"))]
-pub(crate) use inspect_view::follow_active_lyric as acceptance_follow_lyric;
 pub use plugin_ui::{PluginUiMessage, PluginUis};
 pub mod host_events;
 pub(crate) mod input;
 pub(crate) mod library;
 mod library_kind;
 pub(crate) mod library_views;
+pub(crate) mod media_page;
 mod playback_prep;
 mod player_view;
 pub(crate) mod plugin_ui;
@@ -79,6 +79,7 @@ mod focus_return;
 pub(crate) mod inspect_lyrics;
 mod menu_focus;
 mod playback_progress;
+pub(crate) mod read_page;
 pub(crate) mod repo_operation;
 mod scroll_anchor;
 pub(crate) mod tree_sync;
@@ -248,6 +249,8 @@ pub enum ShellMessage {
     Waveform(waveform::WaveMessage),
     /// 预览页里看图的缩放、切换和全屏，见 `image_view.rs`。
     ImageView(image_view::ImageViewMessage),
+    /// 书的预览页：列页、取页、翻页，见 `read_page.rs`。
+    Read(read_page::ReadMessage),
     /// 「继续」列表和播放进度，见 `continue_list.rs`。
     Continue(continue_list::ContinueMessage),
     Lookup(lookup::LookupMessage),
@@ -372,6 +375,8 @@ pub struct ShellViewModel {
     pub page_track: page_track::PageTrackState,
     /// 预览页里看图的缩放和全屏，见 `image_view.rs`。
     pub image_view: image_view::ImageViewState,
+    /// 书的预览页开着哪一本、看到第几页，见 `read_page.rs`。
+    pub read: read_page::ReadState,
     /// 素材详情读到第几份。
     pub(crate) detail_asks: detail_asks::DetailAsks,
     pub completion: completion::CompletionState,
@@ -436,6 +441,7 @@ impl Default for ShellViewModel {
             waveform: waveform::WaveformState::default(),
             page_track: page_track::PageTrackState::default(),
             image_view: image_view::ImageViewState::default(),
+            read: read_page::ReadState::default(),
             detail_asks: detail_asks::DetailAsks::default(),
             completion: completion::CompletionState::default(),
             lookup: lookup::LookupState::default(),
@@ -541,7 +547,7 @@ impl ShellViewModel {
         inspect::search::facets::settle(self);
         tree_sync::settle(self);
         library_views::settle(self);
-        watch_page::settle(self);
+        media_page::settle(self);
         // 列表换过或者上一条生成结果回来了：给下一条还没有缩略图的条目排生成或来源封面（`shell/files/ensure.rs`）。
         self.files
             .settle_thumbnail_ensure(self.workspace.active_repo_id.as_deref());
@@ -553,6 +559,7 @@ impl ShellViewModel {
         group_list::settle(self);
         waveform::settle(self);
         image_view::settle(self);
+        read_page::settle(self);
         kind_view::settle(self);
         plugin_ui::settle(self);
         self.settle_status(&before, seq, started);
@@ -648,6 +655,7 @@ pub use interaction::commit_interaction;
 pub(crate) use interaction::window_action_commands;
 pub(crate) use view_host::ShellView;
 pub use view_host::mount_shell;
+pub(crate) use view_host::settle_registered;
 
 #[cfg(test)]
 mod data_load_tests;

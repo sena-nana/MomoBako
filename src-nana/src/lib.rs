@@ -13,6 +13,7 @@ use nana_ui_platform::ApplicationPaths;
 
 mod app_icon;
 mod app_paths;
+mod book_host;
 mod component_type;
 mod dispatch;
 mod drag_out;
@@ -39,7 +40,7 @@ pub mod capability;
 #[cfg(any(test, feature = "acceptance"))]
 pub use acceptance_document::{
     acceptance_document, acceptance_document_at_width, acceptance_document_for,
-    acceptance_document_for_model, acceptance_follow_lyric,
+    acceptance_document_for_model, acceptance_presented,
 };
 pub mod host_api;
 pub mod services;
@@ -63,6 +64,8 @@ pub struct MomoBakoApplication {
     preview_gpu: Option<NativePreviewGpu>,
     /// 缩略图纹理：等上传的像素和已经登记的纹理，见 `thumbnail_host.rs`。
     pub(crate) thumbnails: ThumbnailHost<HostTexture>,
+    /// 书页的纹理，见 `book_host.rs`。
+    pub(crate) book: book_host::HostedBook,
     host: window_host::HostSession,
     /// 宿主报告的系统深浅色，「跟随系统」时用。
     system_appearance: Option<nana_ui_platform::SystemAppearance>,
@@ -90,6 +93,7 @@ impl Default for MomoBakoApplication {
             repositories_load_scheduled: false,
             preview_gpu: None,
             thumbnails: ThumbnailHost::default(),
+            book: book_host::HostedBook::default(),
             host: window_host::HostSession::default(),
             system_appearance: None,
             applied_appearance: None,
@@ -152,6 +156,9 @@ impl ApplicationState for MomoBakoApplication {
             .workspace
             .load_last_repository_file(&last_repository_path());
         shell.files.load_display_mode_file(&display_mode_path());
+        shell
+            .read
+            .load_ways(shell::read_page::Ways::load(&shell::read_page::ways_path()));
         shell.player.load_default_files();
         shell.admin.load_default_file();
         let system_appearance = context.system_appearance();
@@ -165,6 +172,7 @@ impl ApplicationState for MomoBakoApplication {
             repositories_load_scheduled: false,
             preview_gpu: None,
             thumbnails: ThumbnailHost::default(),
+            book: book_host::HostedBook::default(),
             host: window_host::HostSession::default(),
             system_appearance,
             applied_appearance: None,
@@ -224,6 +232,12 @@ impl ApplicationState for MomoBakoApplication {
         {
             context.dispatch(message);
         }
+        let scrolled = self.view.as_ref().map(ShellView::read_scrolled);
+        if let Some(message) = scrolled
+            .and_then(|done| shell::read_page::follow(&mut self.shell, &window.document, done))
+        {
+            context.dispatch(message);
+        }
         // 右键菜单开着时，列表或侧栏一滚就收起，任何一个滚动区都算。
         for message in shell::dismiss_context_menus_on_scroll(&mut self.shell, &window.document) {
             context.dispatch(message);
@@ -234,6 +248,7 @@ impl ApplicationState for MomoBakoApplication {
         }
         thumbnail_host::publish_preview(self, window, context);
         self.publish_thumbnails(window, context);
+        self.publish_book(window, context);
         appearance::sync(self, &mut window.document);
     }
 
@@ -267,6 +282,9 @@ impl ApplicationState for MomoBakoApplication {
         window_host::sync_timers(self);
         if let ShellMessage::ThumbnailPixels(frames) = &mut message {
             self.queue_thumbnail_frames(frames);
+        }
+        if let ShellMessage::Read(message) = &mut message {
+            self.book.queue(&self.shell.read, message);
         }
         if let ShellMessage::Tray(action) = message {
             window_host::on_tray(context, action);

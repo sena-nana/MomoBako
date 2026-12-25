@@ -16,7 +16,7 @@ use nana_ui_core::{
     SpacingStep, TextWeight,
 };
 
-use super::{ImageViewMessage, image_message};
+use super::{ImageViewMessage, Showing, image_message};
 use crate::shell::ShellViewModel;
 use crate::shell::field_bind::StyleField;
 use crate::shell::files_view::style::{self as files_style, ButtonLook, Height};
@@ -72,8 +72,10 @@ pub(crate) fn image_full(model: &ShellViewModel) -> Option<AnyView> {
     if !model.image_view.is_full() {
         return None;
     }
-    if model.image_view.plays_video() {
-        return Some(crate::shell::watch_page::video_full(model));
+    match model.image_view.showing() {
+        Showing::Video => return Some(crate::shell::watch_page::video_full(model)),
+        Showing::Book => return Some(crate::shell::read_page::book_full(model)),
+        Showing::Picture => {}
     }
     let signals = FullSignals {
         image: ImageSignals::new(model, true),

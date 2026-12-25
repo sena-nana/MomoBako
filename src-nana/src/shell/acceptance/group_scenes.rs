@@ -207,7 +207,7 @@ pub(super) fn show_group(
     }));
     let members = members
         .iter()
-        .map(|(path, seconds, progress)| member(path, *seconds, *progress, unit.is_some()))
+        .map(|(path, seconds, progress)| member(path, *seconds, *progress, unit))
         .collect::<Vec<_>>();
     let group = AssetGroup {
         key: title.into(),
@@ -236,13 +236,13 @@ fn member(
     path: &str,
     seconds: u64,
     progress: Option<(&str, f64)>,
-    numbered: bool,
+    unit: Option<&str>,
 ) -> AssetGroupMember {
     let (title, extension) = path.rsplit_once('.').unwrap_or((path, ""));
     let number = title
         .rsplit(' ')
         .next()
-        .filter(|_| numbered)
+        .filter(|_| unit.is_some())
         .and_then(|number| number.parse().ok());
     let duration_ms = seconds * 1_000;
     AssetGroupMember {
@@ -253,7 +253,7 @@ fn member(
         thumbnail_path: None,
         title: title.into(),
         number,
-        unit: number.map(|_| "集".into()),
+        unit: number.and(unit).map(str::to_string),
         duration_ms: Some(duration_ms),
         progress: progress.map(|(status, percent)| AssetProgress {
             status: status.into(),

@@ -1,4 +1,4 @@
-//! 看图：预览页里图片的缩放和拖动、同一列表里前后素材的切换，以及全屏。视频页的全屏和控制的隐去也走这里。
+//! 看图：预览页里图片的缩放和拖动、同一列表里前后素材的切换，以及全屏。视频页和阅读页的全屏、控制的隐去也走这里。
 //!
 //! 换了素材、进出全屏都回到「适合窗口」。全屏是一层浮层（`OverlayKey::ImageFull`），同时让系统窗口全屏；
 //! 切到不是图片的素材时退出全屏，交给它自己的预览页。
@@ -10,7 +10,7 @@
 use super::files::{FileContext, FilesMessage};
 use super::inspect::PreviewKind;
 use super::inspect::support::classify;
-use super::{ShellMessage, ShellViewModel, files_view, watch_page};
+use super::{ShellMessage, ShellViewModel, files_view, read_page, watch_page};
 
 mod full;
 mod input;
@@ -82,7 +82,7 @@ pub enum ImageViewMessage {
     LeaveFull,
     /// 动了指针，隐去的控制露出来。
     Wake,
-    /// 视频画面上字幕和音轨的菜单开了或关了。
+    /// 画面上的单子（字幕和音轨、翻页方式）开了或关了。
     MenuToggled(bool),
 }
 
@@ -90,12 +90,21 @@ pub(crate) fn image_message(message: ImageViewMessage) -> ShellMessage {
     ShellMessage::ImageView(message)
 }
 
+/// 全屏看的是什么。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Showing {
+    #[default]
+    Picture,
+    Video,
+    Book,
+}
+
 /// 看图的状态。舞台有两个：预览页里的和全屏的。
 #[derive(Clone, Debug, Default)]
 pub struct ImageViewState {
     full: bool,
-    /// 全屏的是视频；进全屏时记下，切到另一种内容时退出。
-    video: bool,
+    /// 全屏的是什么；进全屏时记下，切到另一种内容时退出。
+    showing: Showing,
     zoom: Zoom,
     page_stage: Extent,
     full_stage: Extent,
@@ -104,9 +113,9 @@ pub struct ImageViewState {
     path: Option<String>,
     /// 指针停了多久，只在控制会自己隐去时走。
     idle_ms: u64,
-    /// 主键正按在视频画面上。
+    /// 主键正按在视频或书的画面上。
     held: bool,
-    /// 字幕和音轨的菜单开着。
+    /// 画面上的单子开着。
     menu: bool,
     /// 已经在列表有这么多行时续读过下一页；没读成时不反复读。
     paged_at: Option<usize>,
@@ -123,12 +132,12 @@ impl ImageViewState {
         self.full
     }
 
-    /// 全屏的是视频，不是图片。
-    pub(crate) fn plays_video(&self) -> bool {
-        self.video
+    /// 全屏的是什么。
+    pub(crate) fn showing(&self) -> Showing {
+        self.showing
     }
 
-    /// 字幕和音轨的菜单开着。
+    /// 画面上的单子开着。
     pub(crate) fn menu_open(&self) -> bool {
         self.menu
     }
@@ -156,10 +165,12 @@ impl ImageViewState {
     }
 }
 
-/// 控制会自己隐去：全屏看图，或者视频正在放。暂停、读取、失败和开着菜单时一直露着。
+/// 控制会自己隐去：全屏看图，视频正在放，或者书有页可看。暂停、读取、失败和开着单子时一直露着。
 fn hides(model: &ShellViewModel) -> bool {
     let state = &model.image_view;
-    (state.full && !state.video) || !state.held && !state.menu && watch_page::rolling(model)
+    let picture = state.full && state.showing == Showing::Picture;
+    let busy = || watch_page::rolling(model) || read_page::turning(model);
+    picture || !state.held && !state.menu && busy()
 }
 
 /// 控制露着。播放器停下时不等下一次归约收尾。
@@ -325,15 +336,21 @@ fn open_neighbor(model: &mut ShellViewModel, step: i32) {
 }
 
 fn enter_full(model: &mut ShellViewModel) {
-    let video = watch_page::can_full(model);
-    if model.image_view.full || !video && natural(model).is_none() {
-        eprintln!("Nana 没有可以全屏看的图片或视频");
+    let showing = if watch_page::can_full(model) {
+        Some(Showing::Video)
+    } else if read_page::can_full(model) {
+        Some(Showing::Book)
+    } else {
+        natural(model).map(|_| Showing::Picture)
+    };
+    let Some(showing) = showing.filter(|_| !model.image_view.full) else {
+        eprintln!("Nana 没有可以全屏看的内容");
         return;
-    }
+    };
     let state = &mut model.image_view;
     state.full = true;
     state.menu = false;
-    state.video = video;
+    state.showing = showing;
     state.zoom = Zoom::default();
     state.idle_ms = 0;
     // 窗口本来就是系统全屏时不动它，退出看图也不还原。
@@ -377,7 +394,7 @@ pub(crate) fn note_window_full(model: &mut ShellViewModel, full: bool) {
     }
 }
 
-/// 归约收尾：换了素材回到适合窗口；离开预览、从图片切到别的（或从视频切到别的）、读不出来时退出全屏；
+/// 归约收尾：换了素材回到适合窗口；离开预览、切到另一种内容、读不出来时退出全屏；
 /// 快看到列表末尾时续读下一页。
 pub(super) fn settle(model: &mut ShellViewModel) {
     let previewing = files_view::previewing(model);
@@ -390,18 +407,18 @@ pub(super) fn settle(model: &mut ShellViewModel) {
         model.image_view.menu = false;
     }
     let failed = matches!(model.inspect.body, super::inspect::PreviewBody::Failed(_));
-    let fits = if model.image_view.video {
-        watch_page::shown(model)
-    } else {
-        showing_image(model)
+    let fits = match model.image_view.showing {
+        Showing::Picture => showing_image(model),
+        Showing::Video => watch_page::shown(model),
+        Showing::Book => read_page::shown(model),
     };
     if model.image_view.full && (failed || !fits) {
         leave_full(model);
     }
-    if !watch_page::shown(model) {
+    if !watch_page::shown(model) && !read_page::shown(model) {
         model.image_view.held = false;
     }
-    if !watch_page::switchable(model) {
+    if !watch_page::switchable(model) && !read_page::turning(model) {
         model.image_view.menu = false;
     }
     if !hides(model) {

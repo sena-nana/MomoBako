@@ -6,7 +6,7 @@ use nana_ui::runtime::view::{AnyView, IntoView, Signal, computed, dynamic, each,
 use nana_ui::runtime::{Activate, AlignSpec, LengthSpec, RadiusTier, SemanticColorRole, Stack};
 use nana_ui_core::{SpacingStep, TextWeight};
 
-use super::{ASIDE, WatchSignals};
+use super::{Medium, PageSignals};
 use crate::shell::ShellViewModel;
 use crate::shell::completion::{
     self, CompletionMessage, CompletionSignals, FieldOffer, FieldOffers, completion_message,
@@ -20,12 +20,17 @@ use crate::shell::inspect_metadata_view::{self, current_card_metadata};
 use crate::shell::plugin_ui::plugin_block_list;
 use crate::shell::work_page::PageParts;
 
-/// 系列封面的高。
-const COVER: f32 = 200.0;
 /// 字段名那一列的宽，放得下四个字。
 const LABEL: f32 = 54.0;
 /// 名字那一行已经写了的字段。
-const IN_NAME: [&str; 3] = ["title", "episodeNumber", "episodeTitle"];
+const IN_NAME: [&str; 6] = [
+    "title",
+    "episodeNumber",
+    "episodeTitle",
+    "volumeNumber",
+    "chapterNumber",
+    "chapterTitle",
+];
 /// 当作系列名字的字段。
 const HEADING: [&str; 2] = ["title", "workTitle"];
 
@@ -49,13 +54,13 @@ pub(super) struct AsideView {
 
 impl AsideView {
     pub(super) fn project(model: &ShellViewModel) -> Self {
-        if !super::shown(model) {
+        let Some(medium) = super::medium(model) else {
             return Self::default();
-        }
+        };
         let cover = cover(model).map(|path| {
             let mut look = PreviewLook::default();
             look.texture = Some(path.clone()).filter(|path| model.files.cover_ready(path));
-            look.icon = Some(super::PLACEHOLDER);
+            look.icon = Some(medium.icon());
             look.slot = Some(path);
             look
         });
@@ -64,27 +69,39 @@ impl AsideView {
             heading: crate::shell::group_list::shown_heading(model)
                 .map(|(title, _)| title)
                 .unwrap_or_default(),
-            facts: facts(model),
+            facts: facts(model, medium),
         }
     }
 }
 
-/// 系列封面：给这个文件另选过的缩略图。没有选过时缩略图就是它自己的一帧，画面上已经有了，不再放一遍。
+/// 系列封面。视频是给这个文件另选过的缩略图：没有选过时缩略图就是它自己的一帧，画面上已经有了，不再放一遍。
+/// 书是这一套第一本的封面，不成套时是它自己的。
 pub(super) fn cover(model: &ShellViewModel) -> Option<String> {
     let path = model.inspect.open_path()?;
+    if super::medium(model) == Some(Medium::Book) {
+        let (_, rows) = crate::shell::group_list::episode_list(model);
+        if let Some(first) = rows.into_iter().find(|row| row.asset_id.is_some()) {
+            return first.thumbnail;
+        }
+    }
     let context = FileContext::from_model(model);
     let rows = model.files.listed_rows(&context);
     let row = rows.iter().find(|row| row.path == path)?;
-    row.thumbnail_path.clone().filter(|_| row.thumbnail_custom)
+    let own = row.thumbnail_custom || super::medium(model) == Some(Medium::Book);
+    row.thumbnail_path.clone().filter(|_| own)
 }
 
-fn facts(model: &ShellViewModel) -> Option<Vec<Fact>> {
+/// 字段照类型声明的次序，名字那一行写了的不再写。书不成套时那一行只有文件名，字段全写；成套的末尾写有几本。
+fn facts(model: &ShellViewModel, medium: Medium) -> Option<Vec<Fact>> {
+    let grouped = crate::shell::group_list::shown_heading(model).is_some();
+    let named = medium == Medium::Video || grouped;
+    let tally = crate::shell::group_list::tally(model).filter(|_| medium == Medium::Book);
     let kind = completion::current_kind(model);
     let keys = model.admin.plugin_uis.plain_fields(kind.as_deref())?;
     let metadata = current_card_metadata(model);
     Some(
         keys.into_iter()
-            .filter(|key| !IN_NAME.contains(key))
+            .filter(|key| !(named && IN_NAME.contains(key)))
             .filter_map(|key| Some((key, field_text(key, metadata.get(key)?))))
             .filter(|(_, value)| !value.is_empty())
             .map(|(key, value)| Fact {
@@ -92,6 +109,11 @@ fn facts(model: &ShellViewModel) -> Option<Vec<Fact>> {
                 label: field_label(key).into(),
                 value,
             })
+            .chain(tally.map(|(label, value)| Fact {
+                key: "group-count".into(),
+                label,
+                value,
+            }))
             .collect(),
     )
 }
@@ -129,7 +151,7 @@ fn lines(facts: &[Fact], offers: Option<FieldOffers>, headed: bool) -> Vec<Line>
     lines
 }
 
-pub(super) fn aside(signals: WatchSignals, parts: PageParts) -> AnyView {
+pub(super) fn aside(signals: PageSignals, parts: PageParts, medium: Medium) -> AnyView {
     let (view, metadata) = (signals.aside, parts.metadata);
     let found = metadata.completion();
     let headed = move || view.with(|view| !view.heading.is_empty());
@@ -186,7 +208,7 @@ pub(super) fn aside(signals: WatchSignals, parts: PageParts) -> AnyView {
     ));
     widget(full(SpacingStep::Xxl))
         .children((
-            cover_box(view),
+            cover_box(view, medium),
             widget(full(SpacingStep::Xs))
                 .visible(headed)
                 .children((title, renamed)),
@@ -209,14 +231,15 @@ fn full(step: SpacingStep) -> Stack {
         .shrink(0.0)
 }
 
-fn cover_box(view: Signal<AsideView>) -> AnyView {
+fn cover_box(view: Signal<AsideView>, medium: Medium) -> AnyView {
+    let (width, height) = medium.cover();
     let look = move || view.with(|view| view.cover.clone()).unwrap_or_default();
     widget(Stack::row(0.0).grow(0.0).shrink(0.0))
         .visible(move || view.with(|view| view.cover.is_some()))
         .children((thumbnail_box(
             look,
-            ASIDE,
-            COVER,
+            width,
+            height,
             RadiusTier::Lg,
             "watch-cover",
         ),))

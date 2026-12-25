@@ -44,6 +44,8 @@ pub(in crate::shell) struct GroupRow {
     /// 缺号没有素材。
     pub asset_id: Option<String>,
     pub number: String,
+    /// 编号的量词；一组里可以既有卷又有话。
+    pub unit: Option<String>,
     pub title: String,
     /// 看到一半的百分比；没打开过、看完了和缺号没有。
     pub percent: Option<f64>,
@@ -104,6 +106,7 @@ pub(in crate::shell) fn track_list(model: &ShellViewModel) -> (Option<GroupHead>
         key: "alone".into(),
         asset_id: None,
         number: String::new(),
+        unit: None,
         title: crate::shell::inspect_view::preview_name(model),
         percent: None,
         mark: RowMark::None,
@@ -138,6 +141,93 @@ pub(in crate::shell) fn episode_line(model: &ShellViewModel) -> Option<String> {
         done => format!("已看 {done} {unit}"),
     };
     Some(format!("第 {number} {unit}，{rest}"))
+}
+
+/// 正在看的这一本在一套里叫什么：「第 2 卷」，和下面一行。没有编号时没有。
+///
+/// 下面一行先写它自己的标题（只是文件名时不写），再写读过几本：只读完一本时说是哪一本。
+pub(in crate::shell) fn volume_heading(model: &ShellViewModel) -> Option<(String, String)> {
+    let members = model.group_list.members.as_ref()?;
+    let listed = listed(members);
+    let path = model.inspect.open_path()?;
+    let current = listed.iter().find(|member| member.path == path)?;
+    let name = |member: &AssetGroupMember| Some((member.number?, member.unit.clone()?));
+    let (number, unit) = name(current)?;
+    let done = listed
+        .iter()
+        .filter(|member| finished(member))
+        .collect::<Vec<_>>();
+    let read = match done.as_slice() {
+        [] => format!("共 {}", total(&listed)),
+        [only] => match name(only) {
+            Some((number, unit)) => format!("第 {number} {unit}已读完"),
+            None => "已读完 1 本".into(),
+        },
+        many => format!(
+            "已读 {}",
+            total(&many.iter().map(|one| **one).collect::<Vec<_>>())
+        ),
+    };
+    let stem = path.rsplit('/').next().unwrap_or(path);
+    let stem = stem.rsplit_once('.').map_or(stem, |(stem, _)| stem);
+    let title = current.title.trim();
+    let line = if title.is_empty() || title == stem {
+        read
+    } else {
+        format!("{title}，{read}")
+    };
+    Some((format!("第 {number} {unit}"), line))
+}
+
+/// 「5 卷」；量词不止一种时各写各的：「3 卷 12 话」。
+fn total(members: &[&AssetGroupMember]) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for member in members {
+        let unit = member.unit.as_deref().unwrap_or("本");
+        match counts.iter_mut().find(|(known, _)| *known == unit) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((unit, 1)),
+        }
+    }
+    let words = counts.iter().map(|(unit, count)| format!("{count} {unit}"));
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// 一套有几本：「卷数」和「5」。量词不止一种时没有。
+pub(in crate::shell) fn tally(model: &ShellViewModel) -> Option<(String, String)> {
+    let members = model.group_list.members.as_ref()?;
+    let unit = members.group.unit.as_deref()?;
+    Some((format!("{unit}数"), listed(members).len().to_string()))
+}
+
+/// 正在看的这一本后面（`step` 为正）或前面那一本：素材编号和路径。
+pub(in crate::shell) fn beside(model: &ShellViewModel, path: &str, step: i32) -> Option<Beside> {
+    let members = model.group_list.members.as_ref()?;
+    let listed = listed(members);
+    let at = listed.iter().position(|member| member.path == path)?;
+    let at = usize::try_from(i64::try_from(at).ok()? + i64::from(step)).ok()?;
+    let member = listed.get(at)?;
+    Some(Beside {
+        asset_id: member.asset_id.clone(),
+        path: member.path.clone(),
+        extension: member.extension.clone(),
+        name: match (member.number, &member.unit) {
+            (Some(number), Some(unit)) => format!("第 {number} {unit}"),
+            _ => member.title.clone(),
+        },
+        thumbnail: member.thumbnail_path.clone(),
+    })
+}
+
+/// 同一组里相邻的一本。
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::shell) struct Beside {
+    pub asset_id: String,
+    pub path: String,
+    pub extension: String,
+    /// 「第 3 卷」，没有编号时是标题。
+    pub name: String,
+    pub thumbnail: Option<String>,
 }
 
 /// 选集用的量词；没有声明时没有。
@@ -292,6 +382,7 @@ fn gap_row(from: i64, to: i64, unit: &str) -> GroupRow {
         key: format!("gap-{from}"),
         asset_id: None,
         number: from.to_string(),
+        unit: Some(unit.into()),
         title: if from == to {
             format!("缺这一{unit}")
         } else {
@@ -318,6 +409,7 @@ fn member_row(
         number: member
             .number
             .map_or_else(|| (index + 1).to_string(), |number| number.to_string()),
+        unit: member.number.and(member.unit.clone()),
         title: member.title.clone(),
         percent: progress
             .filter(|progress| progress.status == IN_PROGRESS)

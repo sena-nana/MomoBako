@@ -195,7 +195,7 @@ impl MomoBakoApplication {
 }
 
 /// 建一张可采样的纹理并写入像素。
-fn upload_texture(
+pub(crate) fn upload_texture(
     context: &RuntimeProgramContext<ShellMessage>,
     thumb: &PendingThumb,
 ) -> Result<HostTexture, String> {
@@ -320,7 +320,7 @@ fn premultiplied(rgba: &[u8]) -> Cow<'_, [u8]> {
 /// 算法：纹理是 sRGB 格式，采样时颜色先解成线性值，宿主按预乘的线性值混合（NanaUI 在线性空间混合）。所以半透明
 /// 像素的颜色先解成线性、乘上 alpha，再编回 sRGB；不透明的不变，全透明的清成 0。直接把直通 alpha 当预乘上传时，
 /// 半透明边缘的颜色没有乘 alpha，叠在底色上偏亮。
-fn premultiply_srgb(rgba: &mut [u8]) {
+pub(crate) fn premultiply_srgb(rgba: &mut [u8]) {
     let linear = srgb_to_linear();
     for pixel in rgba.chunks_exact_mut(4) {
         match pixel[3] {

@@ -1,0 +1,568 @@
+//! 书的画面和叠在上面的控制：底下的深色带里是进度线、第几页、翻页方式和全屏。页面和全屏共用。
+//!
+//! 双页时两页在中缝贴着、整体居中；从右往左读的先看右边一页，进度线也从右边填起。指针停在进度线上时出现
+//! 那一页的小图卡。压在画面上的东西深浅主题一样。
+
+use nana_ui::runtime::view::{
+    AnyView, FieldWrite, IntoView, NodeRef, Signal, Store, computed, dynamic, fields, signal,
+    store, untrack, widget,
+};
+use nana_ui::runtime::{
+    AlignSpec, GpuTextureView, JustifySpec, LengthSpec, NodeStyle, PointerHoverChanged,
+    PointerMoved, RadiusTier, RangeChanged, RangeDragging, RangeField, RangeInput,
+    SemanticColorRole, SizeChanged, Stack, ViewContext,
+};
+use nana_ui_core::{OverflowSpec, PaintColor, PositionSpec, SpacingStep, TextWeight};
+
+use super::pages::{self, Face, MINI, PageSlot};
+use super::strip::{self, Line};
+use super::ways::{Way, pick_of};
+use super::{Layout, ReadMessage, ReadState, read_message};
+use crate::shell::ShellViewModel;
+use crate::shell::field_bind::StyleField;
+use crate::shell::files_view::bind::fill_container;
+use crate::shell::files_view::style;
+use crate::shell::image_view::{controls_visible, cover, dark_colors};
+use crate::shell::inspect::{PreviewBody, rgba_png_data_url};
+use crate::shell::media_page::menu;
+use crate::shell::media_page::on_media::{
+    LINE, back, band, clock, controls, line_style, notice, screen,
+};
+use crate::shell::row_sync::sync_rows;
+use crate::theme_map::tiers::{self, Edge};
+
+/// 整块画面和能点的那一层的键，指针在不在上面按它们认（`image_view/input.rs`）。
+pub(in crate::shell) const STAGE: &str = "read-stage";
+pub(in crate::shell) const SURFACE: &str = "read-surface";
+/// 画面的宽高比：放得下摊开的两页，左右留一点。
+const RATIO: f32 = 832.0 / 576.0;
+/// 翻页时的底色，和连着往下读时的底色。
+const DESK: PaintColor = PaintColor::srgb([0.137, 0.145, 0.173, 1.0]);
+const WELL: PaintColor = PaintColor::srgb([0.078, 0.082, 0.106, 1.0]);
+/// 还没取到的页先垫这个颜色。
+const PAPER: PaintColor = PaintColor::srgb([0.2, 0.21, 0.24, 1.0]);
+/// 小图卡的宽，和它离进度线多远。
+const CARD: f32 = 104.0;
+const CARD_GAP: f32 = 4.0;
+
+/// 摊开的一页：哪张画面、多大。
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Leaf {
+    pub name: String,
+    pub size: (f32, f32),
+    pub face: Face,
+}
+
+/// 小图卡：第几页（从 0 数）和它的画面。
+#[derive(Clone, Debug, PartialEq)]
+struct Card {
+    index: usize,
+    leaf: Leaf,
+}
+
+/// 画面和控制要知道的。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct StageView {
+    /// 控制露着。
+    controls: bool,
+    can_full: bool,
+    way: Way,
+    /// 翻页方式的单子开着。
+    menu: bool,
+    /// 眼前的几页，从左到右。连着往下读时是空的。
+    leaves: Vec<Leaf>,
+    /// 连着往下读时整列多宽多高。
+    pub(super) column: Option<(f32, f32)>,
+    /// 眼前是第几页到第几页，共几页。
+    showing: (usize, usize),
+    count: usize,
+    card: Option<Card>,
+    note: String,
+    /// 整本都还看不到。
+    stuck: bool,
+    retry: bool,
+}
+
+impl StageView {
+    fn project(model: &ShellViewModel) -> Self {
+        if !super::shown(model) {
+            return Self::default();
+        }
+        let state = &model.read;
+        let ready = state.ready();
+        let strip = state.way.layout == Layout::Strip;
+        let (note, stuck, retry) = note(model);
+        Self {
+            controls: controls_visible(model),
+            can_full: super::can_full(model),
+            way: state.way,
+            menu: model.image_view.menu_open(),
+            leaves: if ready && !strip {
+                leaves(state)
+            } else {
+                Vec::new()
+            },
+            column: (ready && strip).then(|| strip::column_size(state)),
+            showing: state.showing(),
+            count: if ready { state.sizes().len() } else { 0 },
+            card: pages::hovered(state)
+                .filter(|_| ready)
+                .map(|(index, slot, face)| Card {
+                    index,
+                    leaf: Leaf {
+                        name: slot.name(),
+                        size: mini_size(state, slot),
+                        face,
+                    },
+                }),
+            note,
+            stuck,
+            retry,
+        }
+    }
+
+    /// 「第 48、49 页，共 186 页」。
+    fn words(&self) -> String {
+        let (first, last) = (self.showing.0 + 1, self.showing.1 + 1);
+        match self.count {
+            0 => String::new(),
+            count if first == last => format!("第 {first} 页，共 {count} 页"),
+            count => format!("第 {first}、{last} 页，共 {count} 页"),
+        }
+    }
+
+    /// 最后一页的下标。
+    fn last(&self) -> usize {
+        self.count.saturating_sub(1)
+    }
+
+    /// 读过多少，0 到 1。
+    fn played(&self) -> f32 {
+        match self.last() {
+            0 => f32::from(u8::from(self.count > 0)),
+            last => self.showing.1 as f32 / last as f32,
+        }
+    }
+
+    /// 进度线上的位置和第几页互相换：从右往左读时线是反的。
+    fn mirrored(&self, at: usize) -> usize {
+        if self.way.leftward() {
+            self.last().saturating_sub(at)
+        } else {
+            at
+        }
+    }
+}
+
+/// 小图放进卡里有多大。
+fn mini_size(state: &ReadState, slot: PageSlot) -> (f32, f32) {
+    let page = (slot.index, None);
+    pages::fitted(state.sizes(), page, MINI)
+        .first()
+        .map_or(MINI, |(_, size)| *size)
+}
+
+/// 眼前的几页，照从左到右的次序。
+fn leaves(state: &ReadState) -> Vec<Leaf> {
+    let Some(book) = state.book() else {
+        return Vec::new();
+    };
+    let (first, last) = state.showing();
+    let second = (last != first).then_some(last);
+    let mut all = pages::fitted(book.sizes(), (first, second), state.stage())
+        .into_iter()
+        .map(|(index, size)| {
+            let slot = pages::slot(book.serial, index);
+            Leaf {
+                name: slot.name(),
+                size,
+                face: state.shelf.face(slot),
+            }
+        })
+        .collect::<Vec<_>>();
+    if state.way.leftward() {
+        all.reverse();
+    }
+    all
+}
+
+/// 画面上的一句话，整本是不是都还看不到，能不能重试。
+fn note(model: &ShellViewModel) -> (String, bool, bool) {
+    let state = &model.read;
+    let Some(book) = state.book() else {
+        return Default::default();
+    };
+    match (&book.pages, &model.inspect.body) {
+        (Some(Err(reason)), _) => return (reason.clone(), true, true),
+        (_, PreviewBody::Failed(reason)) if book.asset_id.is_empty() => {
+            return (reason.clone(), true, false);
+        }
+        _ if !state.ready() => return ("正在读取…".into(), true, false),
+        _ => {}
+    }
+    let (first, last) = state.showing();
+    let failed =
+        (first..=last).find_map(
+            |index| match state.shelf.face(pages::slot(book.serial, index)) {
+                Face::Failed(reason) => Some(format!("第 {} 页看不了：{reason}", index + 1)),
+                _ => None,
+            },
+        );
+    let retry = failed.is_some();
+    (failed.unwrap_or_default(), false, retry)
+}
+
+/// 画面和控制的常驻信号。
+#[derive(Clone, Copy)]
+pub(in crate::shell) struct ReadSignals {
+    pub(super) stage: Signal<StageView>,
+    pub(super) lines: Store<Vec<Line>>,
+    full: bool,
+}
+
+impl ReadSignals {
+    /// `full` 是全屏里的那一份。
+    pub(in crate::shell) fn new(model: &ShellViewModel, full: bool) -> Self {
+        // 看不见的那一份先空着，看得见时 `write` 会写上。
+        let seen = model.image_view.is_full() == full;
+        let (stage, lines) = seen
+            .then(|| (StageView::project(model), strip::lines(model)))
+            .unwrap_or_default();
+        Self {
+            stage: signal(stage),
+            lines: store(lines),
+            full,
+        }
+    }
+
+    /// 写入投影，只写变了的。两份里只有看得见的那一份跟着变，另一份停在原来的样子。
+    pub(in crate::shell) fn write(&self, model: &ShellViewModel) {
+        if model.image_view.is_full() != self.full {
+            return;
+        }
+        self.stage.try_set_if_changed(StageView::project(model));
+        sync_rows(self.lines, strip::id, strip::lines(model));
+    }
+}
+
+/// 页面上的画面：占满左边一栏，窗口矮时不高过 `tallest`。
+pub(super) fn framed(
+    signals: ReadSignals,
+    tallest: impl Fn() -> Option<f32> + Copy + Send + 'static,
+) -> AnyView {
+    let look = move || {
+        Stack::column(0.0)
+            .width(LengthSpec::Fill)
+            .min_width(LengthSpec::Px(0.0))
+            .grow(0.0)
+            .shrink(0.0)
+            .radius(RadiusTier::Xl)
+            .with_layout(|layout| {
+                layout.aspect_ratio = Some(RATIO);
+                layout.max_height = tallest().map(LengthSpec::Px);
+                layout.position = PositionSpec::Relative;
+                layout.overflow_x = OverflowSpec::Hidden;
+                layout.overflow_y = OverflowSpec::Hidden;
+            })
+            .node_style()
+    };
+    widget(Stack::column(0.0).style(untrack(look)))
+        .prop::<NodeStyle, StyleField>(look)
+        .theme_colors(dark_colors())
+        .children(layers(signals, back(), None))
+        .key(STAGE)
+        .on_cx(sized(false))
+        .into_any()
+}
+
+/// 舞台排版以后报它多大。
+pub(super) fn sized(
+    full: bool,
+) -> impl FnMut(&mut Stack, &SizeChanged, &mut ViewContext<'_, Stack>) + Send + 'static {
+    move |_, event, cx| {
+        cx.dispatch_program_all(read_message(ReadMessage::Sized {
+            full,
+            width: event.width,
+            height: event.height,
+        }));
+    }
+}
+
+/// 从下往上：能点的一层（里面是页），说明，控制。`screen` 给全屏钮，全屏打开时拿焦点。
+pub(super) fn layers(
+    signals: ReadSignals,
+    top: AnyView,
+    focus: Option<NodeRef>,
+) -> (AnyView, AnyView, AnyView) {
+    let stage = signals.stage;
+    let scrolls = computed(move || stage.with(|stage| stage.way.layout == Layout::Strip));
+    let canvas = dynamic(scrolls, move |scrolls: &bool| {
+        if *scrolls {
+            strip::view(signals, signals.full)
+        } else {
+            spread(stage)
+        }
+    })
+    .css(fill_container());
+    let look = move || {
+        let desk = if scrolls.get() { WELL } else { DESK };
+        cover()
+            .hittable()
+            .align(AlignSpec::Stretch)
+            .with_layout(|layout| layout.paint_colors.background = Some(desk))
+            .node_style()
+    };
+    let surface = widget(Stack::column(0.0).hittable().style(untrack(look)))
+        .prop::<NodeStyle, StyleField>(look)
+        .children((canvas,))
+        .key(SURFACE)
+        .into_any();
+    let said = notice(
+        move || stage.with(|stage| stage.note.clone()),
+        move || stage.with(|stage| stage.stuck),
+        move || stage.with(|stage| stage.retry),
+        || read_message(ReadMessage::Retry),
+    );
+    let controls = controls(
+        move || stage.with(|stage| stage.controls),
+        vec![top, controls_band(signals, focus)],
+    );
+    (surface, said, controls)
+}
+
+/// 摊开的一开，在画面正中。
+fn spread(stage: Signal<StageView>) -> AnyView {
+    let leaves = computed(move || stage.with(|stage| stage.leaves.clone()));
+    let pages = dynamic(leaves, |leaves: &Vec<Leaf>| {
+        let pages = leaves.iter().map(leaf).collect::<Vec<_>>();
+        widget(Stack::row(0.0).align(AlignSpec::Center))
+            .children(pages)
+            .key("read-spread")
+            .into_any()
+    });
+    widget(
+        Stack::fill_column(0.0)
+            .align(AlignSpec::Center)
+            .justify(JustifySpec::Center),
+    )
+    .children((pages,))
+    .into_any()
+}
+
+/// 一页：取到了画它，没取到先垫一块。
+pub(super) fn leaf(leaf: &Leaf) -> AnyView {
+    let (width, height) = leaf.size;
+    let frame = |paper: Option<PaintColor>| {
+        style::fixed(Stack::column(0.0), width, height)
+            .with_layout(|layout| layout.paint_colors.background = paper)
+    };
+    match &leaf.face {
+        Face::Texture => widget(frame(None))
+            .children((
+                widget(GpuTextureView::new(leaf.name.clone()).contain()).css(fill_container()),
+            ))
+            .key(leaf.name.clone())
+            .into_any(),
+        Face::Pixels(pixels) => {
+            let url = rgba_png_data_url(pixels.width, pixels.height, &pixels.rgba);
+            if url.is_none() {
+                eprintln!("Nana 书页编码失败：{}x{}", pixels.width, pixels.height);
+            }
+            let image = url.map(|url| nana_ui_core::BackgroundImage::Url {
+                url,
+                fit: nana_ui_core::BackgroundImageFit::Contain,
+                size_width: None,
+                size_height: None,
+                position: nana_ui_core::BackgroundPosition::center(),
+                repeat: nana_ui_core::BackgroundRepeat::NoRepeat,
+                sampling: nana_ui_core::ImageSampling::Resample,
+            });
+            widget(frame(None).with_layout(|layout| layout.paint.content_image = image))
+                .key(leaf.name.clone())
+                .into_any()
+        }
+        Face::Blank | Face::Failed(_) => {
+            widget(frame(Some(PAPER))).key(leaf.name.clone()).into_any()
+        }
+    }
+}
+
+/// 画面底下的深色带。
+fn controls_band(signals: ReadSignals, focus: Option<NodeRef>) -> AnyView {
+    let (stage, full) = (signals.stage, signals.full);
+    let way = menu::menu(
+        "read-way",
+        "翻页方式",
+        move || {
+            stage.with(|stage| match stage.count {
+                0 => String::new(),
+                _ => stage.way.words(),
+            })
+        },
+        move || stage.with(|stage| stage.menu.then(|| stage.way.sections())),
+        move |key| stage.with(|stage| pick_of(key).is_some_and(|pick| stage.way.picked(pick))),
+        |key| pick_of(key).map(|pick| read_message(ReadMessage::Pick(pick))),
+    );
+    band(
+        progress(stage),
+        vec![clock(move || stage.with(StageView::words))],
+        vec![
+            way,
+            screen(full, move || stage.with(|stage| stage.can_full), focus),
+        ],
+    )
+}
+
+/// 进度线，指针停在上面时有那一页的小图卡。松手才翻过去。
+fn progress(stage: Signal<StageView>) -> AnyView {
+    let drag: Signal<Option<usize>> = signal(None);
+    let width = signal(0.0_f32);
+    let played = move || {
+        stage.with(|stage| match drag.get() {
+            Some(page) if stage.last() > 0 => page as f32 / stage.last() as f32,
+            _ => stage.played(),
+        })
+    };
+    let look = move || line_style(played(), stage.with(|stage| stage.way.leftward()));
+    let mut range = RangeField::new(0.0, 0.0, 1.0, 1.0)
+        .flush_track(true)
+        .rail(LINE)
+        .show_label(false)
+        .show_value(false)
+        .label("第几页")
+        .page_step(10.0);
+    range.style = untrack(look);
+    let value = move || {
+        stage.with(|stage| {
+            let page = drag.get().unwrap_or(stage.showing.1);
+            stage.mirrored(page) as f64
+        })
+    };
+    let page_at = move |value: f64| {
+        stage.with_untracked(|stage| stage.mirrored(value.max(0.0).round() as usize))
+    };
+    let line = widget(range)
+        .prop::<NodeStyle, StyleField>(look)
+        .prop::<(f64, bool), Limits>(move || {
+            stage.with(|stage| (stage.last().max(1) as f64, stage.count < 2))
+        })
+        .prop::<f64, fields::slider::value>(value)
+        .key("read-progress")
+        .on_cx(move |_, event: &RangeInput, _| drag.set(Some(page_at(event.value))))
+        .on_cx(move |_, event: &RangeChanged, cx| {
+            drag.set(None);
+            cx.dispatch_program_all(read_message(ReadMessage::Go(page_at(event.value))));
+        })
+        .on_cx(move |_, event: &RangeDragging, _| {
+            if !event.dragging {
+                drag.set(None);
+            }
+        });
+    let hover: Signal<Option<usize>> = signal(None);
+    let point = move |page: Option<usize>| {
+        (hover.get_untracked() != page).then(|| {
+            hover.set(page);
+            read_message(ReadMessage::Hover(page))
+        })
+    };
+    widget(
+        Stack::column(0.0)
+            .width(LengthSpec::Fill)
+            .min_width(LengthSpec::Px(0.0))
+            .with_layout(|layout| layout.position = PositionSpec::Relative),
+    )
+    .children((line, card(stage, width)))
+    .key("read-line")
+    .on_cx(move |_, event: &SizeChanged, _| {
+        width.set_if_changed(event.width);
+    })
+    .on_cx(move |_, event: &PointerMoved, cx| {
+        let wide = width.get_untracked().max(1.0);
+        let last = stage.with_untracked(StageView::last) as f32;
+        let page = page_at(f64::from((event.x / wide).clamp(0.0, 1.0) * last));
+        let some = stage.with_untracked(|stage| stage.count > 0);
+        if let Some(message) = point(some.then_some(page)) {
+            cx.dispatch_program_all(message);
+        }
+    })
+    .on_cx(move |_, event: &PointerHoverChanged, cx| {
+        if !event.hovered
+            && let Some(message) = point(None)
+        {
+            cx.dispatch_program_all(message);
+        }
+    })
+    .into_any()
+}
+
+/// 小图卡：在那一页的上方，底边落在进度线上面，不出画面。
+fn card(stage: Signal<StageView>, width: Signal<f32>) -> AnyView {
+    let shown = computed(move || stage.with(|stage| stage.card.clone()));
+    let content = dynamic(shown, |card: &Option<Card>| {
+        let Some(card) = card else {
+            return ().into_any();
+        };
+        let words = style::text(
+            format!("第 {} 页", card.index + 1),
+            12.0,
+            TextWeight::Regular,
+            SemanticColorRole::OnMedia,
+            12.0 * style::LINE_BODY,
+        )
+        .nowrap(true);
+        widget(
+            Stack::column(0.0)
+                .gap_theme(SpacingStep::Xs)
+                .align(AlignSpec::Center)
+                .width(LengthSpec::Px(CARD)),
+        )
+        .children((leaf(&card.leaf), widget(words).key("read-card-words")))
+        .into_any()
+    });
+    // 那一页在线上的位置。
+    let at = move || {
+        stage.with(|stage| {
+            let page = stage.card.as_ref().map_or(0, |card| card.index);
+            width.get() * stage.mirrored(page) as f32 / stage.last().max(1) as f32
+        })
+    };
+    let look = move || {
+        Stack::column(0.0)
+            .radius(RadiusTier::Md)
+            .with_layout(|layout| {
+                layout.position = PositionSpec::Absolute;
+                let left = (at() - CARD / 2.0).clamp(0.0, (width.get() - CARD).max(0.0));
+                layout.offset_left = Some(LengthSpec::Px(left));
+                layout.offset_bottom = Some(LengthSpec::Px(tiers::control_px(LINE_BOX) + CARD_GAP));
+                layout.width = Some(LengthSpec::Px(CARD));
+                layout.paint_colors.background = Some(menu::PANEL);
+                tiers::padding(layout, &[Edge::Top, Edge::Bottom], SpacingStep::Sm);
+            })
+            .node_style()
+    };
+    widget(Stack::column(0.0).style(untrack(look)))
+        .prop::<NodeStyle, StyleField>(look)
+        .visible(move || shown.with(Option::is_some))
+        .children((content,))
+        .key("read-card")
+        .into_any()
+}
+
+/// 进度线占的高，见 `on_media::line_style`。
+const LINE_BOX: nana_ui_core::ControlSize = nana_ui_core::ControlSize::Small;
+
+/// 滑杆最后一页的下标和能不能拖。
+struct Limits;
+
+impl FieldWrite<RangeField, (f64, bool)> for Limits {
+    const FIELD: &'static str = "RangeField.max+disabled";
+
+    fn write(target: &mut RangeField, (max, disabled): (f64, bool)) {
+        target.maximum = max;
+        target.disabled = disabled;
+    }
+
+    fn differs(target: &RangeField, (max, disabled): &(f64, bool)) -> bool {
+        target.maximum != *max || target.disabled != *disabled
+    }
+}

@@ -6,54 +6,39 @@
 use std::sync::Arc;
 
 use nana_ui::Icon;
-use nana_ui::icons_tabler::{
-    ARROWS_DIAGONAL, ARROWS_DIAGONAL_MINIMIZE, ASPECT_RATIO, CHEVRON_LEFT,
-};
+use nana_ui::icons_tabler::ASPECT_RATIO;
 use nana_ui::runtime::view::{
-    AnyView, El, IntoView, NodeRef, Signal, computed, dynamic, fields, untrack, widget,
+    AnyView, IntoView, NodeRef, Signal, computed, dynamic, fields, untrack, widget,
 };
 use nana_ui::runtime::{
-    Activate, AlignSpec, BoxPaint, IconButton, JustifySpec, LayoutBox, LengthSpec, NodeStyle,
-    PaintColor, PaintContext, Painter, RadiusTier, RangeField, SemanticColorRole, Stack,
+    Activate, AlignSpec, LengthSpec, NodeStyle, RadiusTier, SemanticColorRole, Stack,
 };
-use nana_ui_core::{
-    ControlSize, OverflowSpec, PositionSpec, SemanticColorMix, SpacingStep, SquareSize, TextWeight,
-};
+use nana_ui_core::{OverflowSpec, PositionSpec};
 
 use super::WatchSignals;
 use super::tracks::{self, TracksView};
 use crate::shell::field_bind::StyleField;
-use crate::shell::files::FilesMessage;
 use crate::shell::files_view::bind::fill_container;
-use crate::shell::files_view::style::{self, row};
 use crate::shell::group_list::{GroupMessage, group_message};
-use crate::shell::image_view::{
-    BACKDROP, ImageViewMessage, controls_visible, cover, dark_colors, image_message,
-};
+use crate::shell::image_view::{BACKDROP, controls_visible, cover, dark_colors};
 use crate::shell::inspect::InspectMessage;
-use crate::shell::inspect_view::{PreviewSnapshot, circle_path, video_picture};
+use crate::shell::inspect_view::{PreviewSnapshot, video_picture};
+use crate::shell::media_page::on_media::{
+    LINE, back, band, clock, controls, line_style, notice, screen, tool,
+};
 use crate::shell::page_track::{
-    Playhead, TrackState, blocked, control_style, note, playing, retryable, toggle, volume,
+    Playhead, TrackState, blocked, note, playing, retryable, toggle, volume,
 };
 use crate::shell::player::{PlayerMessage, format_time};
 use crate::shell::player_view::bar::BarProps;
 use crate::shell::player_view::icons;
-use crate::shell::sidebar_view::parts::icon_button_style;
 use crate::shell::{ShellMessage, ShellViewModel};
-use crate::theme_map::MEDIA_CHIP;
-use crate::theme_map::tiers::{self, Edge, Height, Square};
 
 /// 整块画面和点了就开始或暂停的那一层的键，指针在不在上面按它们认（`image_view/input.rs`）。
 pub(in crate::shell) const STAGE: &str = "watch-stage";
 pub(in crate::shell) const SURFACE: &str = "watch-surface";
 /// 画面的宽高比。片子大多是这个比例，别的比例两边留黑。
 const RATIO: f32 = 16.0 / 9.0;
-/// 返回按钮离画面左上角多远。
-const CORNER: SpacingStep = SpacingStep::Xxl;
-/// 进度线的粗细，和拖动时那个圆点的直径。
-const LINE: f32 = 4.0;
-const KNOB: f32 = 12.0;
-
 /// 播放器的状态和这一刻的毫秒。
 #[derive(Clone, Copy)]
 pub(super) struct Playback {
@@ -116,17 +101,10 @@ pub(super) fn framed(
             })
             .node_style()
     };
-    let back = corner(
-        widget(on_picture(CHEVRON_LEFT, "返回"))
-            .key("inspect-back")
-            .on_cx(|_, _: &Activate, cx| {
-                cx.dispatch_program_all(ShellMessage::Files(FilesMessage::ExitPreview));
-            }),
-    );
     widget(Stack::column(0.0).style(untrack(look)))
         .prop::<NodeStyle, StyleField>(look)
         .theme_colors(dark_colors())
-        .children(layers(signals, content, playback, false, back, None))
+        .children(layers(signals, content, playback, false, back(), None))
         .key(STAGE)
         .into_any()
 }
@@ -152,95 +130,26 @@ pub(super) fn layers(
     .into_any();
     let surface = widget(cover().hittable()).key(SURFACE).into_any();
     let stage = signals.stage;
-    // 隐去时只是看不见：按钮还在，键盘焦点不丢。
-    let look = move || {
-        let shown = stage.with(|stage| stage.controls);
-        cover()
-            .with_layout(|layout| layout.opacity = Some(if shown { 1.0 } else { 0.0 }))
-            .node_style()
-    };
-    let controls = widget(Stack::column(0.0).style(untrack(look)))
-        .prop::<NodeStyle, StyleField>(look)
-        .children((top, band(signals, playback, full, play)))
-        .key("watch-controls")
-        .into_any();
-    (picture, surface, notice(signals, playback), controls)
-}
-
-/// 画面左上角。
-fn corner(button: El<IconButton>) -> AnyView {
-    widget(Stack::row(0.0).with_layout(|layout| {
-        layout.position = PositionSpec::Absolute;
-        tiers::offset(layout, &[Edge::Left, Edge::Top], CORNER);
-    }))
-    .children((button,))
-    .into_any()
-}
-
-/// 压在画面上的圆钮。
-fn on_picture(icon: Icon, label: &'static str) -> IconButton {
-    let mut button = IconButton::new(icon, label)
-        .size(ControlSize::Large)
-        .with_tooltip(label);
-    button.style = icon_button_style(
-        Square::Tier(SquareSize::Control(ControlSize::Large)),
-        RadiusTier::Full,
-        SemanticColorRole::OnMedia,
-        None,
+    let controls = controls(
+        move || stage.with(|stage| stage.controls),
+        vec![top, controls_band(signals, playback, full, play)],
     );
-    button.style.interaction.hovered = Default::default();
-    button.style.interaction.pressed = Default::default();
-    button.style.interaction.focused = Default::default();
-    button.style.painter = Some(Disc.into());
-    button.colors_from_style()
-}
-
-/// 圆钮的底：深色正圆，悬停浅一档，键盘焦点描一圈。
-#[derive(Clone, Copy, Debug)]
-struct Disc;
-
-impl Painter for Disc {
-    fn paint(&self, cx: &mut PaintContext<'_>) {
-        let state = cx.state();
-        let disc = circle_path(cx.bounds());
-        cx.fill_path(&disc, MEDIA_CHIP);
-        if state.hovered || state.pressed {
-            cx.fill_path(&disc, faded(0.18));
-        }
-        if state.focused {
-            let width = cx.metrics().focus_ring.width;
-            cx.stroke_path(&disc, width, SemanticColorRole::OnMedia);
-        }
-        cx.draw_default();
-    }
-
-    fn paint_key(&self) -> u64 {
-        2
-    }
-}
-
-/// 淡下来的画面字色。
-fn faded(alpha: f32) -> PaintColor {
-    PaintColor::Mix(SemanticColorMix::alpha(SemanticColorRole::OnMedia, alpha))
-}
-
-/// 控制条里的图标钮。
-fn tool(icon: Icon, label: &str) -> IconButton {
-    let mut button = IconButton::new(icon, label.to_string())
-        .with_tooltip(label.to_string())
-        .icon_size(16.0);
-    button.style = control_style(SemanticColorRole::OnMedia);
-    button.colors_from_style()
+    (picture, surface, said(signals, playback), controls)
 }
 
 /// 画面底下的深色带。
-fn band(signals: WatchSignals, playback: Playback, full: bool, play: Option<NodeRef>) -> AnyView {
+fn controls_band(
+    signals: WatchSignals,
+    playback: Playback,
+    full: bool,
+    play: Option<NodeRef>,
+) -> AnyView {
     let (track, stage, bar) = (signals.track, signals.stage, playback.bar);
     let head = Playhead::new(bar, playback.position, track);
     let progress = head.range("watch-progress", LINE, move || {
         let total = head.duration();
         let played = if total > 0.0 { head.now() / total } else { 0.0 };
-        line_style(played as f32)
+        line_style(played as f32, false)
     });
     let look = move || {
         if playing(track, bar) {
@@ -270,25 +179,13 @@ fn band(signals: WatchSignals, playback: Playback, full: bool, play: Option<Node
                 cx.dispatch_program_all(group_message(GroupMessage::Open(asset_id)));
             }
         });
-    let clock = computed(move || {
+    let words = computed(move || {
         let now = format_time(head.now().max(0.0) as u64);
         match head.duration() {
             total if total > 0.0 => format!("{now} / {}", format_time(total as u64)),
             _ => String::new(),
         }
     });
-    let clock = widget(
-        style::text(
-            "",
-            13.0,
-            TextWeight::Regular,
-            SemanticColorRole::OnMedia,
-            13.0 * style::LINE_BODY,
-        )
-        .nowrap(true),
-    )
-    .prop::<String, fields::text::value>(move || clock.get())
-    .key("watch-clock");
     let fills = move || bar.with(|bar| bar.cover);
     let fit_label = move || {
         if fills() {
@@ -305,184 +202,29 @@ fn band(signals: WatchSignals, playback: Playback, full: bool, play: Option<Node
                 cover: !untrack(fills),
             }));
         });
-    let (icon, label, message) = if full {
-        (
-            ARROWS_DIAGONAL_MINIMIZE,
-            "退出全屏",
-            ImageViewMessage::LeaveFull,
-        )
-    } else {
-        (ARROWS_DIAGONAL, "全屏", ImageViewMessage::EnterFull)
-    };
-    let screen = widget(tool(icon, label))
-        .prop::<bool, fields::icon_button::disabled>(move || {
-            !full && !stage.with(|stage| stage.can_full)
-        })
-        .key("watch-full")
-        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(image_message(message)));
-    let group = |children: Vec<AnyView>| {
-        widget(
-            row(SpacingStep::Xs)
-                .align(AlignSpec::Center)
-                .grow(0.0)
-                .shrink(0.0),
-        )
-        .children(children)
-    };
-    let tools = widget(
-        row(SpacingStep::Md)
-            .align(AlignSpec::Center)
-            .justify(JustifySpec::SpaceBetween)
-            .width(LengthSpec::Fill)
-            .min_width(LengthSpec::Px(0.0)),
-    )
-    .children((
-        group(vec![
+    band(
+        progress,
+        vec![
             toggle_button.into_any(),
             next_button.into_any(),
-            clock.into_any(),
-        ]),
-        group(vec![
+            clock(move || words.get()),
+        ],
+        vec![
             tracks::menu(stage, full),
             fit.into_any(),
             volume(bar, SemanticColorRole::OnMedia),
-            screen.into_any(),
-        ]),
-    ));
-    widget(
-        Stack::column(0.0)
-            .hittable()
-            .gap_theme(SpacingStep::Xs)
-            .width(LengthSpec::Percent(100.0))
-            .with_layout(|layout| {
-                layout.position = PositionSpec::Absolute;
-                layout.offset_left = Some(LengthSpec::Px(0.0));
-                layout.offset_bottom = Some(LengthSpec::Px(0.0));
-                layout.paint_colors.background = Some(MEDIA_CHIP);
-                tiers::padding(layout, &Edge::X, SpacingStep::Xxxl);
-                tiers::padding(layout, &[Edge::Top], SpacingStep::Sm);
-                tiers::padding(layout, &[Edge::Bottom], SpacingStep::Md);
-            }),
+            screen(full, move || stage.with(|stage| stage.can_full), None),
+        ],
     )
-    .children((progress, tools))
-    .key("watch-band")
-    .into_any()
-}
-
-/// 进度线：放过的是实的，其余淡下来；悬停、拖动或键盘焦点时当前位置多一个圆点。
-fn line_style(played: f32) -> NodeStyle {
-    let mut look = RangeField::new(0.0, 0.0, 1.0, 1.0).style;
-    let layout = Arc::make_mut(&mut look.layout);
-    tiers::height(layout, Height::Control(ControlSize::Small));
-    layout.width = Some(LengthSpec::Fill);
-    layout.min_width = Some(LengthSpec::Px(0.0));
-    layout.flex_grow = Some(0.0);
-    layout.flex_shrink = Some(0.0);
-    look.painter = Some(
-        Line {
-            played: played.clamp(0.0, 1.0),
-        }
-        .into(),
-    );
-    look
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Line {
-    played: f32,
-}
-
-impl Painter for Line {
-    fn paint(&self, cx: &mut PaintContext<'_>) {
-        let bounds = cx.bounds();
-        if bounds.width <= 0.0 || bounds.height <= 0.0 {
-            return;
-        }
-        let state = cx.state();
-        let done = bounds.width * self.played;
-        let middle = bounds.y + bounds.height / 2.0;
-        let mut bar = |width: f32, color: PaintColor| {
-            let rect = LayoutBox {
-                x: bounds.x,
-                y: middle - LINE / 2.0,
-                width,
-                height: LINE,
-            };
-            cx.rounded_rect(rect, LINE / 2.0, BoxPaint::fill(color));
-        };
-        bar(bounds.width, faded(0.32));
-        if done > 0.0 {
-            bar(done.max(LINE), PaintColor::Role(SemanticColorRole::OnMedia));
-        }
-        if !state.disabled && (state.hovered || state.pressed || state.focused) {
-            let x = (bounds.x + done - KNOB / 2.0)
-                .clamp(bounds.x, (bounds.x + bounds.width - KNOB).max(bounds.x));
-            let knob = circle_path(LayoutBox {
-                x,
-                y: middle - KNOB / 2.0,
-                width: KNOB,
-                height: KNOB,
-            });
-            cx.fill_path(&knob, SemanticColorRole::OnMedia);
-        }
-    }
-
-    fn paint_key(&self) -> u64 {
-        u64::from(self.played.to_bits())
-    }
 }
 
 /// 画面中间的一句话：还在读取、没能播放（能再试时带「重试」），或者接着上次放。
-fn notice(signals: WatchSignals, playback: Playback) -> AnyView {
+fn said(signals: WatchSignals, playback: Playback) -> AnyView {
     let (track, bar) = (signals.track, playback.bar);
-    let words = move || note(track, bar);
-    let stuck = move || track.with(|track| track.state != TrackState::Ready);
-    let text = widget(style::text(
-        "",
-        14.0,
-        TextWeight::Regular,
-        SemanticColorRole::OnMedia,
-        14.0 * style::LINE_BODY,
-    ))
-    .prop::<String, fields::text::value>(words)
-    .key("watch-note");
-    let retry = style::text_action(
-        "watch-retry",
-        || "重试".into(),
-        SemanticColorRole::Accent,
-        move || retryable(track).then_some(true),
-        || Some(ShellMessage::Inspect(InspectMessage::RetryMedia)),
-    );
-    let pill = widget(
-        row(SpacingStep::Lg)
-            .align(AlignSpec::Center)
-            .grow(0.0)
-            .shrink(1.0)
-            .min_width(LengthSpec::Px(0.0))
-            .radius(RadiusTier::Lg)
-            .with_layout(|layout| {
-                layout.max_width = Some(LengthSpec::Percent(80.0));
-                layout.paint_colors.background = Some(MEDIA_CHIP);
-                tiers::padding_xy(layout, SpacingStep::Xxl, SpacingStep::Md);
-            }),
+    notice(
+        move || note(track, bar),
+        move || track.with(|track| track.state != TrackState::Ready),
+        move || retryable(track),
+        || ShellMessage::Inspect(InspectMessage::RetryMedia),
     )
-    .children((text, retry));
-    // 接着上次放只说一声，靠上不挡画面；放不了的原因在正中间。
-    let place = move || {
-        cover()
-            .align(AlignSpec::Center)
-            .justify(if stuck() {
-                JustifySpec::Center
-            } else {
-                JustifySpec::Start
-            })
-            .with_layout(|layout| tiers::padding(layout, &[Edge::Top], CORNER))
-            .node_style()
-    };
-    widget(Stack::column(0.0).style(untrack(place)))
-        .prop::<NodeStyle, StyleField>(place)
-        .visible(move || !words().is_empty())
-        .children((pill,))
-        .key("watch-notice")
-        .into_any()
 }

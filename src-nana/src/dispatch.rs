@@ -25,6 +25,7 @@ pub(crate) mod playback_source;
 pub(crate) mod player;
 pub(crate) mod plugin_ui;
 pub(crate) mod progress;
+pub(crate) mod read_page;
 pub(crate) mod sidebar;
 pub(crate) mod sync;
 pub(crate) mod task_guard;
@@ -48,6 +49,7 @@ pub(crate) fn after_reduce(
     library_views::effects(app, context);
     group_list::effects(app, context);
     waveform::effects(app, context);
+    read_page::effects(app, context);
     progress::effects(app, context);
     lookup::effects(app, context);
 }

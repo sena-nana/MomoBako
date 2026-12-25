@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use super::{SURFACE, aside::AsideView, rolling, shown};
+use super::{SURFACE, rolling, shown};
 use crate::shell::completion::CompletionMessage;
 use crate::shell::group_list::{GroupMessage, group_message};
 use crate::shell::image_view::{ImageViewMessage, image_message, tick};
@@ -199,16 +199,6 @@ fn several_candidates_stay_on_cards() {
     assert!(two.find("替换放送日期").is_some());
 }
 
-/// 没有另选过封面时不重复放这一帧。
-#[test]
-fn the_series_cover_is_only_a_chosen_one() {
-    let model = scene("live-anime");
-    assert!(shown(&model));
-    assert_eq!(super::aside::cover(&model), None);
-    let view = AsideView::project(&model);
-    assert_ne!(view, AsideView::default());
-}
-
 /// 没有播放插件：原因在画面上，没有「重试」；单个文件没有选集。
 #[test]
 fn failures_are_told_on_the_picture() {
@@ -235,22 +225,6 @@ fn full_view_keeps_the_controls_and_survives_the_next_episode() {
     assert!(shown(&harness.model), "还在预览页");
 }
 
-/// 名字末尾已经写了集号时不重复写；中间的数字不算。
-#[test]
-fn the_number_is_written_once() {
-    let model = scene("live-anime");
-    let (_, rows) = crate::shell::group_list::episode_list(&model);
-    let words = |title: &str, number: &str| {
-        let mut row = rows[0].clone();
-        (row.title, row.number) = (title.into(), number.into());
-        super::episodes::caption(&row, Some("集"))
-    };
-    assert_eq!(words("潮声车站 - 03", "3"), "潮声车站 - 03");
-    assert_eq!(words("潮声车站 - 00", "0"), "潮声车站 - 00");
-    assert_eq!(words("某某 第2季 特别篇 5", "2"), "2 某某 第2季 特别篇 5");
-    assert_eq!(words("潮位表", "4"), "4 潮位表");
-}
-
 /// 同一份成员在归约收尾时排过一次生成，不重复排。
 #[test]
 fn members_are_offered_once() {
@@ -263,12 +237,15 @@ fn members_are_offered_once() {
 fn a_generated_thumbnail_lands_on_its_episode() {
     let mut model = scene("live-anime");
     let repo = model.inspect.current_repo_id().expect("资源库").to_string();
-    assert!(super::pictures(&model).is_empty());
+    assert!(crate::shell::media_page::pictures(&model).is_empty());
     let path = "潮声车站 - 06.mkv";
     model
         .group_list
         .note_thumbnail(&repo, path, Some("/缩略图/06.webp"));
-    assert_eq!(super::pictures(&model), ["/缩略图/06.webp"]);
+    assert_eq!(
+        crate::shell::media_page::pictures(&model),
+        ["/缩略图/06.webp"]
+    );
 }
 
 /// 控制条上写着现在的字幕；点开选一条，单子留着，放着的时候控制不隐去；Escape 收起再重新等。

@@ -10,6 +10,8 @@ use super::ShellViewModel;
 
 /// 目标行最多等几帧。滚到位以后下一帧就会建出来，多留两帧给跨段的估算误差。
 const REVEAL_FRAMES: u8 = 4;
+/// 连着往下读的那一列最多主动等几帧；再往后跟着别的刷新接着看，不自己空转。
+const STRIP_FRAMES: u8 = 8;
 
 /// 已经照办到第几次。
 #[derive(Clone, Debug, Default)]
@@ -23,6 +25,10 @@ pub(super) struct ViewRequests {
     member: Option<String>,
     /// 同组列表的滚动区和它滚到的位置。换成员时整页正文重建，新的滚动区从这个位置接着。
     member_scroll: Option<(StableNodeId, f32)>,
+    /// 连着往下读的那一列滚到位的最后一次要求。
+    read: u64,
+    /// 正在等哪一次要求的那一列排好，还等几帧。
+    strip: (u64, u8),
 }
 
 impl ViewRequests {
@@ -45,6 +51,7 @@ impl ViewRequests {
             self.reveal = model.files.reveal_seq();
             self.waiting = REVEAL_FRAMES;
         }
+        changed |= self.place_strip(document, model);
         if self.waiting > 0 {
             changed |= self.reveal_row(document, model);
         }
@@ -58,12 +65,42 @@ impl ViewRequests {
         changed
     }
 
+    /// 连着往下读的那一列已经照办到第几次要求。
+    pub(super) fn read_done(&self) -> u64 {
+        self.read
+    }
+
+    /// 连着往下读的那一列滚到要求的地方。内容还没排到那么高时下一帧再滚。
+    fn place_strip(&mut self, document: &mut RuntimeDocument, model: &ShellViewModel) -> bool {
+        let Some(target) = super::read_page::scroll_target(model) else {
+            return false;
+        };
+        if target.seq == self.read {
+            return false;
+        }
+        let world = document.context().world();
+        let strip = super::read_page::strip_node(document, target.key).filter(|id| {
+            let laid = world.scroll_metrics(*id);
+            laid.is_some_and(|laid| (laid.content_height - target.total).abs() < 2.0)
+        });
+        let Some(strip) = strip else {
+            if self.strip.0 != target.seq {
+                self.strip = (target.seq, STRIP_FRAMES);
+            }
+            let waits = self.strip.1 > 0;
+            self.strip.1 = self.strip.1.saturating_sub(1);
+            return waits;
+        };
+        self.read = target.seq;
+        scroll_to(document, strip, target.y)
+    }
+
     /// 正在预览的成员不在同组列表的视口里就滚过去，上面留两行看得到前几项。
     fn reveal_member(&mut self, document: &mut RuntimeDocument, model: &ShellViewModel) -> bool {
         if super::work_page::shown(model) {
             return self.reveal_track(document, model);
         }
-        if super::watch_page::shown(model) {
+        if super::media_page::medium(model).is_some() {
             return self.reveal_picture(document, model);
         }
         let Some((y, height)) = super::group_list::current_offset(model) else {
@@ -146,7 +183,7 @@ impl ViewRequests {
             .find(|id| {
                 context.assembly_path(*id).is_some_and(|path| {
                     let key = path.rsplit('/').next().unwrap_or_default();
-                    key.starts_with(super::watch_page::SCROLL)
+                    key.starts_with(super::media_page::SCROLL)
                 })
             });
         let Some(scroll) = scroll else {

@@ -12,7 +12,8 @@ use super::{
     FilesEffect, InspectEffect, PreviewPixels, ShellMessage, ShellPage, ShellViewModel,
     SidebarMessage, WindowAction, admin, commands, completion, continue_list, files, files_view,
     group_list, host_events, image_view, input, inspect, inspect_view, library_views, lookup,
-    player, plugin_ui, search_collate, sidebar, status, tree_sync, waveform, workspace_refresh,
+    player, plugin_ui, read_page, search_collate, sidebar, status, tree_sync, waveform,
+    workspace_refresh,
 };
 
 /// 派发一条壳层消息和它引出的后续消息。
@@ -67,6 +68,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         ShellMessage::Group(message) => group_list::reduce(model, message),
         ShellMessage::Waveform(message) => waveform::reduce(model, message),
         ShellMessage::ImageView(message) => image_view::reduce(model, message),
+        ShellMessage::Read(message) => read_page::reduce(model, message),
         ShellMessage::Continue(message) => continue_list::reduce(model, message),
         ShellMessage::Completion(message) => completion::reduce(model, message),
         ShellMessage::Lookup(message) => lookup::reduce(model, message),
@@ -273,7 +275,9 @@ fn asset_detail_loaded(model: &mut ShellViewModel, result: Result<AssetDetail, S
     model.page = ShellPage::SelectedFile;
     // 单击只在右侧详情里看：不读预览内容，不准备播放源，也不记访问。
     let preview = model.files.preview_open(Some(detail.summary.path.as_str()));
-    model.inspect.note_selected_detail(&detail, preview);
+    // 书的页另外取（`read_page.rs`），不按压缩包读目录。
+    let content = preview && !read_page::is_book_detail(model, &detail);
+    model.inspect.note_selected_detail(&detail, content);
     // 预览页头的四行读预览中的条目，不读当前素材详情。
     // 详情可以写下缩略图和元数据，类型、大小、硬链接和修改时间仍按列表或播放集条目填回去。
     let path = detail.summary.path.clone();

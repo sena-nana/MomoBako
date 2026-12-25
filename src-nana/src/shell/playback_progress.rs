@@ -133,13 +133,18 @@ fn write(model: &mut ShellViewModel, moment: Moment, clip: &PlayingClip, current
         return;
     }
     model.progress_gate.marks.insert(
-        key.clone(),
+        key,
         Mark {
             saved_at_ms: now_ms,
             saved_second: (current_ms / 1000) as i64,
         },
     );
-    let request = record_request(moment, clip, current_ms);
+    record(model, record_request(moment, clip, current_ms));
+}
+
+/// 排一笔写入。同一个素材上一笔还在路上时先等着，只留最新的一笔。
+pub(super) fn record(model: &mut ShellViewModel, request: ProgressRecordRequest) {
+    let key = (request.repo_id.clone(), request.asset_id.clone());
     if model.progress_gate.sending.contains(&key) {
         model.progress_gate.waiting.insert(key, request);
         return;
@@ -314,7 +319,7 @@ pub(crate) fn resume_opened(model: &mut ShellViewModel) {
     model.player.note_resumed(Some(position));
 }
 
-/// 上次停下的位置。「继续」列表和素材详情里各有一份时用后打开的那一份。
+/// 上次停下的位置。
 ///
 /// 只有看到一半的才有；打开以后还没过半个百分点的也算，免得重开时丢了刚才那几秒。
 pub(crate) fn resume_position(
@@ -322,6 +327,19 @@ pub(crate) fn resume_position(
     repo_id: &str,
     asset_id: &str,
 ) -> Option<u64> {
+    let latest = latest(model, repo_id, asset_id)?;
+    (latest.status == IN_PROGRESS)
+        .then_some(latest.position_ms)
+        .flatten()
+        .filter(|position| *position > 0)
+}
+
+/// 手上最新的一份进度。「继续」列表和素材详情里各有一份时用后打开的那一份。
+pub(super) fn latest<'a>(
+    model: &'a ShellViewModel,
+    repo_id: &str,
+    asset_id: &str,
+) -> Option<&'a AssetProgress> {
     if asset_id.is_empty() || model.workspace.active_repo_id.as_deref() != Some(repo_id) {
         return None;
     }
@@ -329,14 +347,10 @@ pub(crate) fn resume_position(
         .then_some(model.inspect.progress.as_ref())
         .flatten();
     let listed = model.continues.progress(asset_id);
-    let latest = [opened, listed]
+    [opened, listed]
         .into_iter()
         .flatten()
-        .max_by(|left, right| left.last_opened_at.cmp(&right.last_opened_at))?;
-    (latest.status == IN_PROGRESS)
-        .then_some(latest.position_ms)
-        .flatten()
-        .filter(|position| *position > 0)
+        .max_by(|left, right| left.last_opened_at.cmp(&right.last_opened_at))
 }
 
 #[cfg(test)]

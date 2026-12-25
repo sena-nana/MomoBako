@@ -30,7 +30,7 @@ pub(in crate::shell) struct FieldOffers {
     pub fields: Vec<FieldOffer>,
 }
 
-/// 只有一条候选、又在视频页上时，它写在字段旁边。
+/// 只有一条候选、又在视频页或阅读页上时，它写在字段旁边。
 pub(super) fn offers(
     model: &ShellViewModel,
     cards: &Cards,
@@ -40,7 +40,7 @@ pub(super) fn offers(
     let [card] = listed else {
         return None;
     };
-    if !crate::shell::watch_page::shown(model) {
+    if crate::shell::media_page::medium(model).is_none() {
         return None;
     }
     let fills = card

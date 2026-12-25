@@ -35,6 +35,12 @@
     "momobako.parser.image"
   ],
   "contributes": {
+    "ui": {
+      "version": 1,
+      "items": [
+        { "id": "manga-inspector", "slot": "inspector", "kinds": ["manga"], "entry": "ui/inspector.vue", "label": "漫画信息" }
+      ]
+    },
     "libraryKind": {
       "id": "manga",
       "label": "漫画",

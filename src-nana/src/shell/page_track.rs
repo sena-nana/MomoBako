@@ -168,7 +168,7 @@ pub(super) fn settle(model: &mut ShellViewModel) {
 
 /// 现在不能自己换页：不在屏幕上，正在写或者还没存好，开着菜单或对话框，或者文件变更进行中。
 /// 过后 [`settle`] 再跟，菜单和改名框管的一直是打开它们时的那个文件。
-fn held(model: &ShellViewModel) -> bool {
+pub(super) fn held(model: &ShellViewModel) -> bool {
     let files = &model.files;
     !files_view::preview_on_screen(model)
         || model.inspect.being_edited()

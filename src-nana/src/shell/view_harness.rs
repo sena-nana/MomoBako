@@ -101,6 +101,16 @@ impl ShellHarness {
         self.flush();
     }
 
+    /// 产品里每帧准备时读连着往下读的那一列滚到了哪，见 `read_page/scroll.rs`。
+    pub fn follow_book(&mut self) {
+        let done = self.view.read_scrolled();
+        if let Some(message) =
+            super::read_page::follow(&mut self.model, &self.window.document, done)
+        {
+            self.apply(message);
+        }
+    }
+
     /// 跑一帧：刷新绑定、排版、布局，再照生产画完一帧以后（`presented`）那样补还焦点。
     pub fn flush(&mut self) {
         self.lay_out();

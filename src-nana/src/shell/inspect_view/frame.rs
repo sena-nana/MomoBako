@@ -26,9 +26,11 @@ use super::super::hot::HotSignals;
 use super::super::image_view::{ImageViewMessage, PAGE_INSET, image_message};
 use super::super::inspect_library::{self, FactsView};
 use super::super::inspect_metadata_view::{self, MetadataSignals};
+use super::super::media_page::{self, Medium, PageSignals};
 use super::super::page_track;
 use super::super::player_view::bar::BarSignals;
 use super::super::plugin_ui::{PluginBlock, SurfaceView, UiPlace, plugin_block_list};
+use super::super::read_page::{self, ReadSignals};
 use super::super::watch_page::{self, WatchSignals};
 use super::super::work_page::{self, PageParts, Spread, WorkSignals};
 use super::body::{self, PreviewSnapshot};
@@ -66,6 +68,8 @@ struct MainKey {
     work: Option<Spread>,
     /// 预览的是视频：画面、选集和右边一栏。
     watch: bool,
+    /// 预览的是书：一页一页的画面、各卷和右边一栏。
+    read: bool,
     scope: String,
 }
 
@@ -86,7 +90,10 @@ pub(crate) struct PreviewSignals {
     media: Signal<Option<f32>>,
     facts: Signal<FactsView>,
     work: WorkSignals,
+    /// 视频页和书的预览页画面以外的部分。
+    page: PageSignals,
     watch: WatchSignals,
+    read: ReadSignals,
 }
 
 impl PreviewSignals {
@@ -104,7 +111,9 @@ impl PreviewSignals {
             media: signal(group_list::media_height(model)),
             facts: signal(FactsView::project(model)),
             work: WorkSignals::new(model),
+            page: PageSignals::new(model),
             watch: WatchSignals::new(model),
+            read: ReadSignals::new(model, false),
         }
     }
 
@@ -129,15 +138,17 @@ impl PreviewSignals {
             .try_set_if_changed(group_list::media_height(model));
         self.facts.try_set_if_changed(FactsView::project(model));
         self.work.write(model);
+        self.page.write(model);
         self.watch.write(model);
+        self.read.write(model);
     }
 }
 
 fn main_key(model: &ShellViewModel) -> MainKey {
     let previewing = super::super::files_view::previewing(model);
     let work = work_page::shown(model).then(|| Spread::of(model.viewport_width));
-    let watch = watch_page::shown(model);
-    let scope = if work.is_some() || watch {
+    let medium = media_page::medium(model);
+    let scope = if work.is_some() || medium.is_some() {
         page_track::scope(model)
     } else if previewing {
         body::scope(model)
@@ -148,7 +159,8 @@ fn main_key(model: &ShellViewModel) -> MainKey {
         previewing,
         stacked: model.viewport_width <= STACK_BREAKPOINT,
         work,
-        watch,
+        watch: medium == Some(Medium::Video),
+        read: medium == Some(Medium::Book),
         scope,
     }
 }
@@ -168,9 +180,9 @@ pub(super) fn preview_page(
         .children((
             main,
             bar,
-            // 视频页的返回在画面上。
+            // 视频页和书的返回在画面上。
             widget(Stack::column(0.0))
-                .visible(move || signals.main.with(|key| !key.watch))
+                .visible(move || signals.main.with(|key| !key.watch && !key.read))
                 .children((back(signals.head),)),
         ))
         .key("inspect-preview-page")
@@ -200,7 +212,7 @@ fn main(
     if !key.previewing {
         return ().into_any();
     }
-    if key.watch || key.work.is_some() {
+    if key.watch || key.read || key.work.is_some() {
         let parts = PageParts {
             head: signals.head,
             blocks: signals.blocks,
@@ -211,8 +223,12 @@ fn main(
         };
         return match key.work {
             Some(spread) => work_page::page(signals.work, parts, spread, &key.scope),
+            None if key.read => {
+                read_page::page(signals.read, signals.page, parts, key.stacked, &key.scope)
+            }
             None => watch_page::page(
                 signals.watch,
+                signals.page,
                 signals.content,
                 parts,
                 key.stacked,

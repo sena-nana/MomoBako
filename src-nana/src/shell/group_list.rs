@@ -18,8 +18,8 @@ mod view;
 
 use projection::listed;
 pub(super) use projection::{
-    GroupHead, GroupRow, RowMark, episode_line, episode_list, media_height, missing_label,
-    track_list, unit,
+    Beside, GroupHead, GroupRow, RowMark, beside, episode_line, episode_list, media_height,
+    missing_label, tally, track_list, unit, volume_heading,
 };
 pub(super) use view::{
     GroupSignals, cell, filling, group_card, playlist_menu, row_mark, row_progress,
@@ -60,7 +60,7 @@ pub struct GroupListState {
     /// 元数据或文件变过，读到的成员可能不准了。
     stale: bool,
     repo_id: String,
-    members: Option<AssetGroupMembers>,
+    pub(super) members: Option<AssetGroupMembers>,
     requests: Vec<(u64, GroupTarget)>,
     /// 最近一次读取的序号；离开预览也不归零，晚到的旧结果认不成新的。
     seq: u64,

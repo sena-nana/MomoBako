@@ -1,7 +1,6 @@
-//! 画面下面：这一集的名字、第几集和动作排在一行，再下面是一排能换行的缩略图选集。
+//! 画面下面一排能换行的缩略图：一季的各集，或一套书的各卷。正在看的描一圈，底边是看过多少，缺的是虚线框。
 
-use nana_ui::icons_tabler::PLUS;
-use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
+use nana_ui::runtime::view::fields;
 use nana_ui::runtime::view::{
     AnyView, IntoView, Item, Store, StoreList, StorePath, untrack, widget,
 };
@@ -11,53 +10,24 @@ use nana_ui::runtime::{
 };
 use nana_ui_core::{CursorSpec, OverflowSpec, PositionSpec, SpacingStep, TextWeight};
 
-use super::WatchSignals;
+use super::{Medium, PageSignals};
 use crate::shell::ShellViewModel;
 use crate::shell::field_bind::StyleField;
 use crate::shell::files_view::style::{self, column, row};
 use crate::shell::files_view::{PreviewLook, thumbnail_box};
-use crate::shell::group_list::{
-    self, GroupHead, GroupMessage, GroupRow, RowMark, group_message, playlist_menu,
-};
+use crate::shell::group_list::{self, GroupHead, GroupMessage, GroupRow, RowMark, group_message};
 use crate::shell::inspect_view::image_stage::CurrentRing;
-use crate::shell::inspect_view::{file_actions, preview_folder, preview_name};
-use crate::shell::work_page::{PageParts, plain, plus_mark};
 use crate::theme_map::tiers::{self, Edge};
 
-/// 一格缩略图的宽高。
-const WIDTH: f32 = 122.0;
-const HEIGHT: f32 = 69.0;
 /// 看过多少的那条线。
 const LINE: f32 = 3.0;
 
-/// 这一集叫什么、第几集。
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct NameView {
-    title: String,
-    /// 「第 4 集，已看 3 集」；没有组时是所在的文件夹。
-    line: String,
-}
-
-impl NameView {
-    pub(super) fn project(model: &ShellViewModel) -> Self {
-        if !super::shown(model) {
-            return Self::default();
-        }
-        let (_, rows) = group_list::episode_list(model);
-        let title = rows.into_iter().find(|row| row.current);
-        Self {
-            title: title.map_or_else(|| preview_name(model), |row| row.title),
-            line: group_list::episode_line(model).unwrap_or_else(|| preview_folder(model)),
-        }
-    }
-}
-
 /// 选集的一格。
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Episode {
+pub(in crate::shell) struct Episode {
     row: GroupRow,
     look: PreviewLook,
-    /// 图下面的字：「4 潮位表」；缺的写「第 5 集」。
+    /// 图下面的字：「4 潮位表」「第 4 卷」；缺的写「第 5 集」。
     caption: String,
 }
 
@@ -67,11 +37,11 @@ pub(super) fn id(episode: &Episode) -> String {
 
 /// 选集的头和每一格。只有一个文件时没有选集。
 pub(super) fn list(model: &ShellViewModel) -> (Option<GroupHead>, Vec<Episode>) {
-    if !super::shown(model) {
+    let Some(medium) = super::medium(model) else {
         return Default::default();
-    }
+    };
     let (head, rows) = group_list::episode_list(model);
-    let unit = group_list::unit(model);
+
     let episodes = rows
         .into_iter()
         .map(|row| {
@@ -81,9 +51,9 @@ pub(super) fn list(model: &ShellViewModel) -> (Option<GroupHead>, Vec<Episode>) 
                 .thumbnail
                 .clone()
                 .filter(|path| model.files.cover_ready(path));
-            look.icon = row.asset_id.is_some().then_some(super::PLACEHOLDER);
+            look.icon = row.asset_id.is_some().then_some(medium.icon());
             Episode {
-                caption: caption(&row, unit),
+                caption: caption(&row, medium),
                 look,
                 row,
             }
@@ -92,9 +62,9 @@ pub(super) fn list(model: &ShellViewModel) -> (Option<GroupHead>, Vec<Episode>) 
     (head, episodes)
 }
 
-/// 有编号时号写在名字前面；名字里已经写了这个号时不重复。
-pub(super) fn caption(row: &GroupRow, unit: Option<&str>) -> String {
-    let Some(unit) = unit else {
+/// 有编号时号写在名字前面；名字里已经写了这个号时不重复。书的封面窄，只写第几卷、第几话。
+pub(super) fn caption(row: &GroupRow, medium: Medium) -> String {
+    let Some(unit) = row.unit.as_deref() else {
         return row.title.clone();
     };
     if row.asset_id.is_none() {
@@ -103,6 +73,9 @@ pub(super) fn caption(row: &GroupRow, unit: Option<&str>) -> String {
             Some(span) => format!("第 {span}"),
             None => format!("第 {} {unit}", row.number),
         };
+    }
+    if medium == Medium::Book {
+        return format!("第 {} {unit}", row.number);
     }
     // 只认末尾那段数字：「第 2 季 特别篇 3」里的 2 不是集号。
     let last = row
@@ -118,62 +91,15 @@ pub(super) fn caption(row: &GroupRow, unit: Option<&str>) -> String {
     }
 }
 
-/// 名字和第几集在左，加入播放集和这个文件的菜单在右。
-pub(super) fn name_line(signals: WatchSignals, parts: PageParts) -> AnyView {
-    let (name, group) = (signals.name, signals.group);
-    let title = style::wrapping(style::text(
-        "",
-        22.0,
-        TextWeight::Bold,
-        SemanticColorRole::Text,
-        22.0 * 1.35,
-    ));
-    let words = widget(
-        column(SpacingStep::Xs)
-            .min_width(LengthSpec::Px(0.0))
-            .grow(1.0)
-            .shrink(1.0)
-            .with_layout(|layout| layout.flex_basis = Some(LengthSpec::Px(0.0))),
-    )
-    .children((
-        widget(title)
-            .prop::<String, fields::text::value>(move || name.with(|name| name.title.clone()))
-            .key("watch-title"),
-        widget(style::subline(""))
-            .prop::<String, HiddenWhenEmpty<fields::text::value>>(move || {
-                name.with(|name| name.line.clone())
-            })
-            .key("watch-line"),
-    ));
-    let add = widget(row(SpacingStep::Xs).grow(0.0).shrink(0.0))
-        .visible(move || group.with(Option::is_some))
-        .children((playlist_menu(
-            group,
-            plain(PLUS, "加入播放集").style,
-            plus_mark(),
-        ),));
-    widget(
-        row(SpacingStep::Md)
-            .align(AlignSpec::Start)
-            .width(LengthSpec::Fill)
-            .min_width(LengthSpec::Px(0.0))
-            .grow(0.0)
-            .shrink(0.0),
-    )
-    .children((words, add, file_actions(parts.head)))
-    .key("watch-name")
-    .into_any()
-}
-
 type Cell = Item<Store<Vec<Episode>>, String, Episode>;
 
 /// 选集，放不下时换行。
-pub(super) fn strip(signals: WatchSignals) -> AnyView {
+pub(in crate::shell) fn strip(signals: PageSignals, medium: Medium) -> AnyView {
     let group = signals.group;
     signals
         .episodes
         .keyed(id)
-        .each(cell)
+        .each(move |item| cell(item, medium))
         .container(
             widget(
                 row(SpacingStep::PageTight)
@@ -190,7 +116,8 @@ pub(super) fn strip(signals: WatchSignals) -> AnyView {
         .into_any()
 }
 
-fn cell(item: Cell) -> AnyView {
+fn cell(item: Cell, medium: Medium) -> AnyView {
+    let (width, height) = medium.cell();
     let first = item.get_untracked();
     let key = style::key_part(&first.row.key);
     let missing = first.row.asset_id.is_none();
@@ -212,8 +139,8 @@ fn cell(item: Cell) -> AnyView {
         let look = move || item.try_with(|one| one.look.clone()).unwrap_or_default();
         thumbnail_box(
             look,
-            WIDTH,
-            HEIGHT,
+            width,
+            height,
             RadiusTier::Lg,
             &format!("episode-{key}"),
         )
@@ -226,7 +153,7 @@ fn cell(item: Cell) -> AnyView {
                 layout.position = PositionSpec::Absolute;
                 layout.offset_left = Some(LengthSpec::Px(0.0));
                 layout.offset_bottom = Some(LengthSpec::Px(0.0));
-                layout.width = Some(LengthSpec::Px(WIDTH * seen()));
+                layout.width = Some(LengthSpec::Px(width * seen()));
             })
             .node_style()
     };
@@ -235,7 +162,7 @@ fn cell(item: Cell) -> AnyView {
         .visible(move || seen() > 0.0)
         .key(format!("watch-seen-{key}"));
     let face = widget(
-        style::fixed(Stack::column(0.0), WIDTH, HEIGHT)
+        style::fixed(Stack::column(0.0), width, height)
             .align(AlignSpec::Center)
             .justify(JustifySpec::Center)
             .with_layout(|layout| {
@@ -246,7 +173,7 @@ fn cell(item: Cell) -> AnyView {
     )
     .children((inside, line));
     let frame = move || {
-        let frame = style::fixed(Stack::column(0.0), WIDTH, HEIGHT).radius(RadiusTier::Lg);
+        let frame = style::fixed(Stack::column(0.0), width, height).radius(RadiusTier::Lg);
         let frame = if missing {
             frame.painter(Gap)
         } else {
@@ -294,8 +221,8 @@ fn cell(item: Cell) -> AnyView {
         };
         let mut text = style::text("", 13.0, weight, role, 13.0 * style::LINE_BODY).truncating();
         let layout = std::sync::Arc::make_mut(&mut text.style.layout);
-        layout.width = Some(LengthSpec::Px(WIDTH));
-        layout.max_width = Some(LengthSpec::Px(WIDTH));
+        layout.width = Some(LengthSpec::Px(width));
+        layout.max_width = Some(LengthSpec::Px(width));
         text
     };
     let caption = widget(untrack(caption_look))
@@ -305,8 +232,8 @@ fn cell(item: Cell) -> AnyView {
         .prop::<NodeStyle, StyleField>(move || caption_look().style)
         .key(format!("watch-caption-{key}"));
     widget(column(SpacingStep::Sm).with_layout(|layout| {
-        layout.width = Some(LengthSpec::Px(WIDTH));
-        layout.min_width = Some(LengthSpec::Px(WIDTH));
+        layout.width = Some(LengthSpec::Px(width));
+        layout.min_width = Some(LengthSpec::Px(width));
         layout.flex_grow = Some(0.0);
         layout.flex_shrink = Some(0.0);
         // 当前那一格的描边在格子外面。

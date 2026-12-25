@@ -1,0 +1,392 @@
+//! 要取哪几页，取回来的画面留哪几张。
+//!
+//! 一次只有一批在路上，眼前的在先，再是前后几开；翻得快时中间的那些不会排队。画面照要显示的大小缩好，
+//! 进全屏变大了再取一次，取到以前先画小的。离得远的画面丢掉。
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::spread::{self, Size};
+use super::{Layout, ReadState, scroll};
+use crate::shell::PreviewPixels;
+
+/// 一批最多几页：双页的一开。
+const BATCH: usize = 2;
+/// 悬停小图最多留几张。
+const MINIS: usize = 60;
+/// 悬停小图最大多大。
+pub(super) const MINI: (f32, f32) = (92.0, 130.0);
+/// 要的比手上的大出这么多才重取。
+const GROWN: f32 = 1.15;
+
+/// 一张画面：哪一本的第几页，是不是悬停用的小图。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PageSlot {
+    pub(crate) book: u64,
+    pub(crate) index: usize,
+    pub(crate) small: bool,
+}
+
+impl PageSlot {
+    /// 宿主纹理槽的名字。
+    pub(crate) fn name(&self) -> String {
+        let size = if self.small { "mini" } else { "page" };
+        format!("book-{size}:{}:{}", self.book, self.index)
+    }
+}
+
+/// 取回来的一页，已经缩好。产品里像素在归约以前被宿主拿走上传，留在状态里的只有离屏场景。
+#[derive(Clone, Debug)]
+pub struct PageFrame {
+    pub width: u32,
+    pub height: u32,
+    /// 缩小以前的宽高。
+    pub natural: (u32, u32),
+    pub rgba: Vec<u8>,
+}
+
+/// 要后台做的事。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ReadEffect {
+    List {
+        book: u64,
+        repo_id: String,
+        path: String,
+        /// 忘掉上次的失败，重新打开。
+        retry: bool,
+    },
+    Take {
+        ask: PageAsk,
+        repo_id: String,
+        path: String,
+    },
+    /// 记下翻页方式。
+    PersistWays,
+}
+
+/// 一批要取的页。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PageAsk {
+    pub id: u64,
+    pub book: u64,
+    pub small: bool,
+    /// 第几页，和在界面上显示多大。
+    pub pages: Vec<(usize, (f32, f32))>,
+}
+
+/// 一页画什么。
+#[derive(Clone, Debug, Default)]
+pub(super) enum Face {
+    #[default]
+    Blank,
+    /// 宿主纹理槽里有。
+    Texture,
+    Pixels(Arc<PreviewPixels>),
+    Failed(String),
+}
+
+impl PartialEq for Face {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Blank, Self::Blank) | (Self::Texture, Self::Texture) => true,
+            (Self::Pixels(left), Self::Pixels(right)) => Arc::ptr_eq(left, right),
+            (Self::Failed(left), Self::Failed(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Kept {
+    face: Face,
+    /// 照这么大取的，和原图还有没有更细的。
+    size: (f32, f32),
+    finer: bool,
+}
+
+/// 手上的画面和在路上的那两批（整页一批，小图一批）。
+#[derive(Clone, Debug, Default)]
+pub(super) struct Shelf {
+    kept: BTreeMap<PageSlot, Kept>,
+    sent: [Option<PageAsk>; 2],
+}
+
+impl Shelf {
+    pub(super) fn keeps(&self, slot: &PageSlot) -> bool {
+        self.kept
+            .get(slot)
+            .is_some_and(|kept| matches!(kept.face, Face::Texture))
+    }
+
+    pub(super) fn asked(&self, id: u64, index: usize) -> Option<PageSlot> {
+        let sent = self.sent.iter().flatten().find(|ask| ask.id == id)?;
+        sent.pages.iter().find(|(one, _)| *one == index)?;
+        Some(PageSlot {
+            book: sent.book,
+            index,
+            small: sent.small,
+        })
+    }
+
+    /// 现在能画的。
+    pub(super) fn face(&self, slot: PageSlot) -> Face {
+        self.kept
+            .get(&slot)
+            .map_or(Face::Blank, |kept| kept.face.clone())
+    }
+
+    pub(super) fn fail(&mut self, slot: PageSlot, reason: String) {
+        if let Some(kept) = self.kept.get_mut(&slot) {
+            kept.face = Face::Failed(reason);
+            kept.finer = false;
+        }
+    }
+
+    /// 还没有，或者要显示得更大了。
+    fn lacks(&self, slot: PageSlot, size: (f32, f32)) -> bool {
+        match self.kept.get(&slot) {
+            None => true,
+            Some(kept) => kept.finer && size.1 > kept.size.1 * GROWN,
+        }
+    }
+}
+
+/// 一页在哪张纹理上。
+pub(super) fn slot(book: u64, index: usize) -> PageSlot {
+    PageSlot {
+        book,
+        index,
+        small: false,
+    }
+}
+
+fn mini(book: u64, index: usize) -> PageSlot {
+    PageSlot {
+        small: true,
+        ..slot(book, index)
+    }
+}
+
+/// 悬停的那一页画什么：整页的在手上时用它。
+pub(super) fn hovered(state: &ReadState) -> Option<(usize, PageSlot, Face)> {
+    let index = state.hover?;
+    let book = state.book()?.serial;
+    let whole = slot(book, index);
+    match state.shelf.face(whole) {
+        face @ (Face::Texture | Face::Pixels(_)) => Some((index, whole, face)),
+        _ => {
+            let small = mini(book, index);
+            Some((index, small, state.shelf.face(small)))
+        }
+    }
+}
+
+pub(super) fn listed(state: &mut ReadState, serial: u64, result: Result<Vec<Size>, String>) {
+    let Some(book) = state.books.iter_mut().find(|book| book.serial == serial) else {
+        eprintln!("Nana 这本书已经不看了，页的清单不用了");
+        return;
+    };
+    let result = result.and_then(|pages| match pages.is_empty() {
+        true => Err("里面没有能看的页".to_string()),
+        false => Ok(pages),
+    });
+    if let Err(error) = &result {
+        eprintln!("Nana 列不出书里的页：{}：{error}", book.path);
+    }
+    book.pages = Some(result);
+}
+
+pub(super) fn taken(
+    state: &mut ReadState,
+    id: u64,
+    pages: Vec<(usize, Result<PageFrame, String>)>,
+) {
+    let sent = state.shelf.sent.iter_mut();
+    let Some(ask) = sent
+        .filter(|sent| sent.as_ref().is_some_and(|ask| ask.id == id))
+        .find_map(Option::take)
+    else {
+        eprintln!("Nana 这几页已经不看了，画面不用了");
+        return;
+    };
+    for (index, size) in ask.pages {
+        let slot = PageSlot {
+            book: ask.book,
+            index,
+            small: ask.small,
+        };
+        let result = pages.iter().find(|(one, _)| *one == index);
+        let (face, finer) = match result.map(|(_, result)| result) {
+            Some(Ok(frame)) => {
+                measured(state, ask.book, index, frame.natural);
+                let finer = frame.natural.1 > frame.height;
+                (face_of(frame), finer)
+            }
+            failed => {
+                let reason = match failed {
+                    Some(Err(error)) => error.clone(),
+                    _ => "没有这一页".to_string(),
+                };
+                eprintln!("Nana 第 {} 页取不出来：{reason}", index + 1);
+                (Face::Failed(reason), false)
+            }
+        };
+        state.shelf.kept.insert(slot, Kept { face, size, finer });
+    }
+}
+
+/// 像素被宿主拿走的画在纹理上。
+fn face_of(frame: &PageFrame) -> Face {
+    if frame.rgba.is_empty() {
+        return Face::Texture;
+    }
+    Face::Pixels(Arc::new(PreviewPixels {
+        width: frame.width,
+        height: frame.height,
+        rgba: frame.rgba.clone(),
+        natural: None,
+    }))
+}
+
+/// 真的宽高到了，以它为准。
+fn measured(state: &mut ReadState, serial: u64, index: usize, natural: (u32, u32)) {
+    let book = state.books.iter_mut().find(|book| book.serial == serial);
+    let Some(Ok(pages)) = book.and_then(|book| book.pages.as_mut()) else {
+        return;
+    };
+    if let Some(size) = pages.get_mut(index) {
+        *size = Some(natural);
+    }
+}
+
+/// 整本读不出来时重新列；只是眼前几页取不出来时再取一次。
+pub(super) fn retry(state: &mut ReadState) {
+    let (first, last) = state.showing();
+    let repo_id = state.repo_id.clone();
+    let Some(book) = state.books.get_mut(state.at) else {
+        return;
+    };
+    if matches!(book.pages, Some(Err(_))) {
+        book.pages = None;
+        state.effects.push(ReadEffect::List {
+            book: book.serial,
+            repo_id,
+            path: book.path.clone(),
+            retry: true,
+        });
+        return;
+    }
+    let serial = book.serial;
+    state.shelf.kept.retain(|slot, kept| {
+        let here = slot.book == serial && (first..=last).contains(&slot.index);
+        !(here && matches!(kept.face, Face::Failed(_)))
+    });
+}
+
+/// 丢掉离得远的画面，没有在路上的就排下一批。
+pub(super) fn schedule(state: &mut ReadState) {
+    let wanted = wanted(state);
+    let sent = state.shelf.sent[0].clone();
+    state.shelf.kept.retain(|slot, _| {
+        slot.small
+            || wanted.iter().any(|(one, _)| one == slot)
+            || sent.as_ref().is_some_and(|ask| {
+                ask.book == slot.book && ask.pages.iter().any(|(index, _)| *index == slot.index)
+            })
+    });
+    drop_minis(state);
+    if state.shelf.sent[0].is_none() {
+        let lacking = wanted
+            .into_iter()
+            .filter(|(slot, size)| state.shelf.lacks(*slot, *size))
+            .collect::<Vec<_>>();
+        ask(state, false, lacking);
+    }
+    let hovered = hovered(state).filter(|(_, slot, _)| slot.small);
+    if let (None, Some((_, slot, Face::Blank))) = (&state.shelf.sent[1], hovered) {
+        ask(state, true, vec![(slot, MINI)]);
+    }
+}
+
+/// 小图留得下最近这几十张，多了丢掉离指针最远的。
+fn drop_minis(state: &mut ReadState) {
+    let near = state.hover.unwrap_or_default();
+    let minis = state.shelf.kept.keys().filter(|slot| slot.small);
+    let mut minis = minis.copied().collect::<Vec<_>>();
+    if minis.len() > MINIS {
+        minis.sort_unstable_by_key(|slot| slot.index.abs_diff(near));
+        for slot in minis.drain(MINIS..) {
+            state.shelf.kept.remove(&slot);
+        }
+    }
+}
+
+/// 排一批：同一本里最要紧的几页。
+fn ask(state: &mut ReadState, small: bool, lacking: Vec<(PageSlot, (f32, f32))>) {
+    let Some(serial) = lacking.first().map(|(slot, _)| slot.book) else {
+        return;
+    };
+    let Some(book) = state.books.iter().find(|book| book.serial == serial) else {
+        return;
+    };
+    let (path, repo_id) = (book.path.clone(), state.repo_id.clone());
+    let ask = PageAsk {
+        id: state.next_serial(),
+        book: serial,
+        small,
+        pages: lacking
+            .into_iter()
+            .filter(|(slot, _)| slot.book == serial)
+            .take(BATCH)
+            .map(|(slot, size)| (slot.index, size))
+            .collect(),
+    };
+    state.shelf.sent[usize::from(small)] = Some(ask.clone());
+    state.effects.push(ReadEffect::Take { ask, repo_id, path });
+}
+
+/// 该在手上的页和各显示多大，要紧的在前。
+fn wanted(state: &ReadState) -> Vec<(PageSlot, (f32, f32))> {
+    if !state.ready() {
+        return Vec::new();
+    }
+    if state.way.layout == Layout::Strip {
+        return scroll::wanted(state);
+    }
+    let Some(book) = state.book() else {
+        return Vec::new();
+    };
+    let all = state.spreads();
+    let at = spread::spread_at(&all, state.page);
+    // 眼前、后一开、前一开，再往后两开。
+    [
+        Some(at),
+        Some(at + 1),
+        at.checked_sub(1),
+        Some(at + 2),
+        Some(at + 3),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|index| all.get(index))
+    .flat_map(|spread| fitted(book.sizes(), *spread, state.stage()))
+    .map(|(index, size)| (slot(book.serial, index), size))
+    .collect()
+}
+
+/// 一开里的几页，各显示多大。
+pub(super) fn fitted(
+    sizes: &[Size],
+    (first, second): spread::Spread,
+    room: (f32, f32),
+) -> Vec<(usize, (f32, f32))> {
+    let pages = [Some(first), second]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let aspects = pages
+        .iter()
+        .map(|index| spread::aspect(sizes.get(*index).copied().flatten()))
+        .collect::<Vec<_>>();
+    pages.into_iter().zip(spread::fit(&aspects, room)).collect()
+}

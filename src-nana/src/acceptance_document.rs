@@ -35,7 +35,10 @@ pub fn acceptance_document_for_model(
     Ok(document)
 }
 
-/// 把歌词滚到唱到的那一行，和生产画完一帧以后做的一样。滚动了返回真，调用方再排一次版。
-pub fn acceptance_follow_lyric(document: &mut nana_ui::runtime::RuntimeDocument) -> bool {
-    crate::shell::acceptance_follow_lyric(document, &mut None)
+/// 做生产画完一帧以后做的事：歌词滚到唱到的那一行，书滚到正在看的那一页。动了返回真，调用方再排一次版。
+pub fn acceptance_presented(
+    document: &mut nana_ui::runtime::RuntimeDocument,
+    model: &ShellViewModel,
+) -> bool {
+    crate::shell::settle_registered(document, model)
 }

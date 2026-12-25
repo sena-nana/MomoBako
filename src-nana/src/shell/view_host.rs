@@ -390,6 +390,11 @@ impl ShellView {
         }
     }
 
+    /// 连着往下读的那一列滚到位的最后一次要求，见 `read_page/scroll.rs`。
+    pub(crate) fn read_scrolled(&self) -> u64 {
+        self.requests.read_done()
+    }
+
     /// 一帧刷新以后：对话框在刷新时才真正关上，控件也可能在刷新时才卸掉。这时照焦点归还的规则补还
     /// 焦点（`focus_return.rs`），焦点动了返回真，调用方再画一帧。
     pub(crate) fn settle_focus(
@@ -726,6 +731,15 @@ pub fn mount_shell(
         let view = ShellView::mount(document, model)?;
         views.push(view);
         Ok(())
+    })
+}
+
+/// 验收文档画完一帧以后，照生产那样补还焦点、滚到该在的地方。动了返回真。
+pub(crate) fn settle_registered(document: &mut RuntimeDocument, model: &ShellViewModel) -> bool {
+    REGISTERED.with(|views| {
+        let mut views = views.borrow_mut();
+        let view = views.iter_mut().find(|view| view.owns(document));
+        view.is_some_and(|view| view.settle_focus(document, model))
     })
 }
 

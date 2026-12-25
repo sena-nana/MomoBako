@@ -202,7 +202,7 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
             .collect()
     } else {
         // 选集和系列封面也不一定在文件列表里，走同一条解码的路。
-        crate::shell::watch_page::pictures(model)
+        crate::shell::media_page::pictures(model)
     };
     model.files.set_search_covers(covers);
 }
