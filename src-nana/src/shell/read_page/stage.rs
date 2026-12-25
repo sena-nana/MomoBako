@@ -44,6 +44,8 @@ const PAPER: PaintColor = PaintColor::srgb([0.2, 0.21, 0.24, 1.0]);
 /// 小图卡的宽，和它离进度线多远。
 const CARD: f32 = 104.0;
 const CARD_GAP: f32 = 4.0;
+/// 画面里除了小图，进度线那一带和卡里的字、边距占的高。
+const CARD_ROOM: f32 = 124.0;
 
 /// 摊开的一页：哪张画面、多大。
 #[derive(Clone, Debug, PartialEq)]
@@ -154,10 +156,11 @@ impl StageView {
     }
 }
 
-/// 小图放进卡里有多大。
+/// 小图放进卡里有多大。画面矮时缩小，卡不超出画面的顶。
 fn mini_size(state: &ReadState, slot: PageSlot) -> (f32, f32) {
     let page = (slot.index, None);
-    pages::fitted(state.sizes(), page, MINI)
+    let tall = (state.stage().1 - CARD_ROOM).clamp(40.0, MINI.1);
+    pages::fitted(state.sizes(), page, (MINI.0, tall))
         .first()
         .map_or(MINI, |(_, size)| *size)
 }
@@ -473,7 +476,7 @@ fn progress(stage: Signal<StageView>) -> AnyView {
             let page = page_at(event.value);
             // 双页时线停在这一开的后一页，按键往回一格还在这一开里，要翻到前一开。
             let (first, last) = stage.with_untracked(|stage| stage.showing);
-            let back = !held.get_untracked() && first < last && page == first;
+            let back = !held.get_untracked() && 0 < first && first < last && page == first;
             let message = if back {
                 ReadMessage::Step(-1)
             } else {

@@ -498,3 +498,14 @@ fn a_very_tall_page_is_cut_into_pieces() {
     assert_eq!(cut, [(0, 8192), (8191, 8192), (16_382, 3868)]);
     assert_eq!(pieces(8192).collect::<Vec<_>>(), [(0, 8192), (8191, 1)]);
 }
+
+/// 窗口窄、画面矮时小图缩小，卡的顶不出画面。
+#[test]
+fn the_card_stays_inside_a_short_stage() {
+    let mut harness = ShellHarness::mount_at(scene("live-manga"), 960.0, 700.0);
+    settle(&mut harness);
+    send(&mut harness, ReadMessage::Hover(Some(61)));
+    let (card, stage) = (place(&harness, "read-card"), place(&harness, super::STAGE));
+    assert!(stage.height < 260.0, "{stage:?}");
+    assert!(card.y >= stage.y, "{card:?} {stage:?}");
+}

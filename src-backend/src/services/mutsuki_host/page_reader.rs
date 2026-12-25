@@ -17,7 +17,9 @@ use serde::Deserialize;
 
 use super::active_host;
 use super::file_call::{call_for_file, file_mark, FailedFor, FileFailure, FileFailures, FileMark};
-use super::image_decoder::{decode_image_with_plugin, plugin_decodes, PluginImage};
+use super::image_decoder::{
+    decode_image_with_plugin, plugin_decodes, retry_image_decode, PluginImage,
+};
 use crate::services::image_codec;
 use crate::services::repository::{page_reader_of, plugin_data_dir, NativePluginSpec};
 
@@ -301,6 +303,10 @@ impl PageReaderTable {
         let taken = book.taken.lock();
         if let Ok(mut taken) = taken {
             taken.retain(|_, state| state.is_ok());
+            // 页取出来了，图片解码插件没解开的，它那边也忘掉。
+            for index in taken.keys() {
+                retry_image_decode(&book.folder.page(*index));
+            }
         }
     }
 

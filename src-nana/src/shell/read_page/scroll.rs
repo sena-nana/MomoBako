@@ -157,7 +157,9 @@ pub(crate) fn follow(
     let ended = ended(state, view);
     // 正在改字段或开着菜单时先不换到下一本，不然每一帧都要再换一次。
     let turned = at != state.at && !held || at == state.at && page != state.page;
-    if !turned && ended == state.ended && (offset.y - state.noted).abs() <= view * 0.5 {
+    // 看到末尾只说正在看的这一本；换不过去时不能每帧都报。
+    let ended_changed = at == state.at && ended != state.ended;
+    if !turned && !ended_changed && (offset.y - state.noted).abs() <= view * 0.5 {
         return None;
     }
     state.noted = offset.y;

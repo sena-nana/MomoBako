@@ -9,7 +9,7 @@ const SHEET: f32 = 2.0 / 3.0;
 pub(super) fn aspect(size: Size) -> f32 {
     match size {
         Some((width, height)) if width > 0 && height > 0 => {
-            (width as f32 / height as f32).clamp(0.02, 20.0)
+            (width as f32 / height as f32).clamp(0.01, 20.0)
         }
         _ => SHEET,
     }

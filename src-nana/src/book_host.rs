@@ -16,7 +16,7 @@ use crate::thumbnail_host::{PendingThumb, TextureTable, premultiply_srgb, upload
 pub(crate) struct BookHost<T> {
     /// 一页一般是一张，很长的条漫页切成几张。
     pending: Vec<(PageSlot, Vec<PendingThumb>)>,
-    held: BTreeMap<PageSlot, Vec<T>>,
+    held: BTreeMap<PageSlot, Vec<(u32, T)>>,
 }
 
 impl<T> Default for BookHost<T> {
@@ -64,22 +64,27 @@ impl<T> BookHost<T> {
             if !state.keeps(&slot) {
                 continue;
             }
-            let before = self.held.get(&slot).map_or(0, Vec::len);
             // 几张都传成了才换上。
             match page.iter().map(&mut upload).collect::<Result<Vec<_>, _>>() {
                 Ok(textures) => {
                     for (piece, texture) in page.iter().zip(&textures) {
                         table.register(&piece.path, texture, piece.width, piece.height);
                     }
-                    for piece in textures.len()..before {
+                    let count = textures.len();
+                    let heights = page.iter().map(|piece| piece.height);
+                    let before = self.held.insert(slot, heights.zip(textures).collect());
+                    for piece in count..before.map_or(0, |before| before.len()) {
                         table.remove(&slot.piece(piece));
                     }
-                    self.held.insert(slot, textures);
                 }
                 Err(error) => {
                     eprintln!("Nana 书页纹理上传失败：{}：{error}", slot.name());
-                    // 切法一样的旧画面还在槽里，接着用它。
-                    if before != page.len() {
+                    // 旧画面还在槽里，接着用它；切成几张而且切法不一样的，拼起来会错位。
+                    let fits = self.held.get(&slot).is_some_and(|held| {
+                        let same = held.iter().zip(&page).all(|(one, two)| one.0 == two.height);
+                        held.len() == page.len() && (held.len() == 1 || same)
+                    });
+                    if !fits {
                         failed.push(slot);
                     }
                 }
