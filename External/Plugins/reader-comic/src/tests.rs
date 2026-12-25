@@ -306,7 +306,7 @@ fn defaults(folder: &Folder, entries: &[(&str, Vec<u8>, Value)]) -> Value {
             })
         })
         .collect::<Vec<_>>();
-    call(DEFAULTS_BATCH, json!({ "entries": entries })).unwrap()["defaultsByPath"].take()
+    call("metadata.defaults.batch", json!({ "entries": entries })).unwrap()["defaultsByPath"].take()
 }
 
 #[test]
