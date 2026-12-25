@@ -25,6 +25,7 @@ use super::admin::style::key_part;
 use super::commands::CommandMessage;
 use super::field_bind::StyleField;
 use super::files_view::style::{self, ButtonLook, Height, Inset};
+use super::font_page;
 use super::hot::ModelField;
 use super::inspect::search::FilterList;
 use super::inspect::search::conditions::{self, Condition, ConditionLabel};
@@ -66,6 +67,8 @@ const INPUT_MIN: f32 = 72.0;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FinderView {
     shown: bool,
+    /// 空着时写的字。
+    hint: &'static str,
     text: String,
     pills: Vec<ConditionLabel>,
     /// 没摆出来的条件数。
@@ -87,6 +90,20 @@ struct Row {
 
 impl FinderView {
     pub(crate) fn project(model: &ShellViewModel) -> Self {
+        if let Some(query) = font_page::finding(model) {
+            return Self {
+                shown: false,
+                hint: "在这款字里找：打字、粘贴一段话，或写 U+6F6E",
+                text: query.to_string(),
+                pills: Vec::new(),
+                folded: 0,
+                rows: Vec::new(),
+                highlighted: None,
+                colors: Vec::new(),
+                rating: 0,
+                filter: FilterBarView::project(model),
+            };
+        }
         let shown = FinderState::shown(model);
         let filter = FilterBarView::project(model);
         let finder = &model.inspect.search_ui.finder;
@@ -103,6 +120,11 @@ impl FinderView {
         let filters = &model.inspect.filters;
         Self {
             shown,
+            hint: if pills.is_empty() {
+                "搜索名字、标签、颜色"
+            } else {
+                ""
+            },
             text: finder.text.clone(),
             pills,
             folded,
@@ -123,6 +145,7 @@ impl FinderView {
 #[derive(Clone, Copy)]
 pub(crate) struct FinderSignals {
     shown: Signal<bool>,
+    hint: Signal<&'static str>,
     text: ModelField,
     pills: Signal<Vec<ConditionLabel>>,
     folded: Signal<usize>,
@@ -138,6 +161,7 @@ impl FinderSignals {
     pub(crate) fn new(view: &FinderView) -> Self {
         Self {
             shown: signal(view.shown),
+            hint: signal(view.hint),
             text: ModelField::new(&view.text),
             pills: signal(view.pills.clone()),
             folded: signal(view.folded),
@@ -152,6 +176,7 @@ impl FinderSignals {
     /// 写入投影，只写变了的。
     pub(crate) fn write(&self, view: &FinderView) {
         self.shown.try_set_if_changed(view.shown);
+        self.hint.try_set_if_changed(view.hint);
         self.text.sync(&view.text);
         self.pills.try_set_if_changed(view.pills.clone());
         self.folded.try_set_if_changed(view.folded);
@@ -236,15 +261,7 @@ fn field(signals: FinderSignals) -> AnyView {
         .key("finder-conditions");
     let input = widget(input(&signals.text.signal().get_untracked()))
         .model(signals.text.signal())
-        .prop::<String, Placeholder>(move || {
-            let empty = signals.pills.with(Vec::is_empty);
-            if empty {
-                "搜索名字、标签、颜色"
-            } else {
-                ""
-            }
-            .into()
-        })
+        .prop::<String, Placeholder>(move || signals.hint.get().into())
         .key("global-search")
         .on_cx(|_, event: &TextChanged, cx| {
             cx.dispatch_program_all(message(FinderMessage::SetText(event.value.to_string())))

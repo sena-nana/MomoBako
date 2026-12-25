@@ -22,7 +22,7 @@ impl ManualGroupWrite {
             title => title.map(str::to_string),
         };
         let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (asset_id, _, _, value, _) in
+        for (asset_id, _, value) in
             load_field_values(connection, repo_id, None, MANUAL_GROUP_KEY).map_err(db_error)?
         {
             if let Some(id) = field_text(MANUAL_GROUP_KEY, &value) {

@@ -31,6 +31,7 @@ fn member(path: &str, number: Option<i64>, progress: Option<AssetProgress>) -> A
             .unwrap_or("")
             .into(),
         is_virtual: false,
+        size_bytes: 0,
         thumbnail_path: None,
         title: path.rsplit('/').next().unwrap_or(path).into(),
         number,

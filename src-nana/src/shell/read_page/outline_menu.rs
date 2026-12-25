@@ -50,6 +50,7 @@ pub(super) fn menu(stage: Signal<StageView>, marks: Signal<Arc<Vec<Mark>>>) -> A
             alignment: PopoverAlignment::Start,
             width: WIDTH,
             words: 420.0,
+            gap: menu::GAP,
         },
         words,
         move || format!("目录，现在是{}", words()),

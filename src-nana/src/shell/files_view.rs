@@ -61,7 +61,7 @@ mod menu;
 pub(crate) use menu::EntryMenuView;
 #[cfg(test)]
 pub(crate) use menu::open_and_reveal_targets;
-pub(super) use toolbar::{AddSignals, ItemChecked, add_menu};
+pub(super) use toolbar::{AddSignals, ItemChecked, add_menu, trigger_style, word_trigger};
 pub(super) use virtual_rows::collected_day;
 
 use super::render::{PRIMARY_INSET_X, PRIMARY_INSET_Y};

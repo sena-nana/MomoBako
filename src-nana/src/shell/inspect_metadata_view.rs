@@ -144,6 +144,8 @@ impl MetadataView {
         let kind = row
             .and_then(|row| row.asset_kind.as_deref())
             .or(inspect.current_asset_kind());
+        let mut drawn = model.admin.plugin_uis.drawn_fields(kind);
+        drawn.extend(super::font_page::drawn_fields(model));
         Self {
             head: HeadView {
                 conflict: inspect.conflict.clone(),
@@ -159,7 +161,7 @@ impl MetadataView {
             rating: inspect.draft_rating(),
             tags: tags_view(model),
             recorded: recorded_view(model, row),
-            custom: custom_fields(&shown, &model.admin.plugin_uis.drawn_fields(kind)),
+            custom: custom_fields(&shown, &drawn),
             comment: inspect.draft_comment().to_string(),
             link: inspect.draft_link().to_string(),
             tag_draft: model.files.tag_draft.clone(),

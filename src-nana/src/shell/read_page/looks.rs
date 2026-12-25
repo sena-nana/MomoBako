@@ -18,7 +18,7 @@ const VEIL: f32 = 0.94;
 
 /// 画面用哪套颜色。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Look {
+pub(in crate::shell) struct Look {
     /// 文字书的纸。
     pub paper: Option<Paper>,
     pub strip: bool,
@@ -26,7 +26,7 @@ pub(super) struct Look {
 
 impl Look {
     /// 这一片里控件取的颜色。
-    pub(super) fn colors(&self) -> ColorOverrides {
+    pub(in crate::shell) fn colors(&self) -> ColorOverrides {
         let Some(paper) = self.paper else {
             return dark_colors();
         };
@@ -64,7 +64,7 @@ impl Look {
     }
 
     /// 页后面的底色。
-    pub(super) fn desk(&self) -> PaintColor {
+    pub(in crate::shell) fn desk(&self) -> PaintColor {
         match self.paper {
             Some(paper) => paint(paper.paper, 1.0),
             None if self.strip => WELL,
@@ -78,7 +78,7 @@ impl Look {
     }
 
     /// 控件底下垫的：翻页时字不会到那里，纸上直接写。
-    pub(super) fn band(&self) -> PaintColor {
+    pub(in crate::shell) fn band(&self) -> PaintColor {
         match self.paper {
             Some(paper) => paint(paper.paper, if self.strip { VEIL } else { 0.0 }),
             None if self.strip => SHADE,
@@ -116,7 +116,7 @@ fn rgb8([red, green, blue]: [u8; 3]) -> SemanticColor {
     SemanticColor::rgb8(red, green, blue)
 }
 
-pub(super) fn paint([red, green, blue]: [u8; 3], alpha: f32) -> PaintColor {
+pub(in crate::shell) fn paint([red, green, blue]: [u8; 3], alpha: f32) -> PaintColor {
     let part = |value: u8| f32::from(value) / 255.0;
     PaintColor::srgb([part(red), part(green), part(blue), alpha])
 }

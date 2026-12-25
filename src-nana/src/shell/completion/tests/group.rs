@@ -52,6 +52,7 @@ fn answer(model: &mut ShellViewModel, others: &[&str]) {
             duration_ms: None,
             thumbnail_path: None,
             is_virtual: id == "online",
+            size_bytes: 0,
             progress: None,
         })
         .collect();

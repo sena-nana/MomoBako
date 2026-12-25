@@ -36,6 +36,7 @@ use super::{ShellMessage, ShellViewModel, files_view};
 mod chapters;
 mod full;
 mod looks;
+pub(super) use looks::{Look, paint};
 mod outline;
 mod outline_menu;
 mod pages;
@@ -321,7 +322,13 @@ fn text_book(model: &ShellViewModel, path: &str) -> bool {
         .is_some_and(|(_, extension)| declares(model, "textReader", extension, false))
 }
 
-fn declares(model: &ShellViewModel, reader: &str, extension: &str, counted: bool) -> bool {
+/// 开着的插件有没有在清单的 `reader` 里写着这种扩展名。`counted` 时压缩包也算。
+pub(super) fn declares(
+    model: &ShellViewModel,
+    reader: &str,
+    extension: &str,
+    counted: bool,
+) -> bool {
     model
         .admin
         .plugins

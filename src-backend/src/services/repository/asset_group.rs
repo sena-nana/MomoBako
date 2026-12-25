@@ -167,6 +167,7 @@ struct GroupAsset {
     path: String,
     extension: String,
     is_virtual: bool,
+    size_bytes: u64,
     kind: Option<String>,
     metadata: BTreeMap<String, serde_json::Value>,
 }
@@ -206,6 +207,7 @@ impl GroupAsset {
             path: self.path,
             extension: self.extension,
             is_virtual: self.is_virtual,
+            size_bytes: self.size_bytes,
         }
     }
 }
@@ -483,15 +485,14 @@ impl AssetKinds {
         if wanted.is_empty() {
             return Ok(Vec::new());
         }
-        let mut candidates: BTreeMap<String, (String, String, bool)> = BTreeMap::new();
+        let mut candidates = BTreeMap::new();
         for (field, values) in wanted {
-            for (asset_id, path, extension, value, is_virtual) in
-                load_field_values(connection, repo_id, directory, field)?
+            for (asset_id, file, value) in load_field_values(connection, repo_id, directory, field)?
             {
                 if field_text(field, &value)
                     .is_some_and(|text| values.contains(&text.to_lowercase()))
                 {
-                    candidates.insert(asset_id, (path, extension, is_virtual));
+                    candidates.insert(asset_id, file);
                 }
             }
         }
@@ -499,14 +500,15 @@ impl AssetKinds {
         let mut metadata_by_asset = load_metadata_maps_for_assets(connection, &ids)?;
         Ok(candidates
             .into_iter()
-            .map(|(asset_id, (path, extension, is_virtual))| {
+            .map(|(asset_id, file)| {
                 let metadata = metadata_by_asset.remove(&asset_id).unwrap_or_default();
                 GroupAsset {
-                    kind: self.resolve(&extension, &metadata),
+                    kind: self.resolve(&file.extension, &metadata),
                     asset_id,
-                    path,
-                    extension,
-                    is_virtual,
+                    path: file.path,
+                    extension: file.extension,
+                    is_virtual: file.is_virtual,
+                    size_bytes: file.size_bytes,
                     metadata,
                 }
             })
@@ -585,8 +587,17 @@ fn field_text(field: &str, value: &serde_json::Value) -> Option<String> {
     text_of(value)
 }
 
-/// 某个元数据字段的一个值：素材编号、路径、扩展名、值、是不是在线条目。
-type FieldValue = (String, String, String, serde_json::Value, bool);
+/// 值所在的文件。
+struct ValuedFile {
+    path: String,
+    extension: String,
+    /// 在线条目。
+    is_virtual: bool,
+    size_bytes: u64,
+}
+
+/// 某个元数据字段的一个值：素材编号、文件和值。
+type FieldValue = (String, ValuedFile, serde_json::Value);
 
 /// 某个元数据字段的全部值。给了目录时只看它直属的文件。
 fn load_field_values(
@@ -601,7 +612,7 @@ fn load_field_values(
     });
     let mut stmt = connection.prepare(
         r#"
-        SELECT a.asset_id, a.path, a.extension, m.value_json, a.is_virtual
+        SELECT a.asset_id, a.path, a.extension, m.value_json, a.is_virtual, a.size_bytes
         FROM assets a
         JOIN metadata m ON m.asset_id = a.asset_id AND m.key = ?3
         WHERE a.repo_id = ?1
@@ -616,10 +627,13 @@ fn load_field_values(
         let value_json: String = row.get(3)?;
         Ok((
             row.get(0)?,
-            row.get(1)?,
-            row.get(2)?,
+            ValuedFile {
+                path: row.get(1)?,
+                extension: row.get(2)?,
+                is_virtual: row.get::<_, i64>(4)? != 0,
+                size_bytes: row.get::<_, i64>(5)?.try_into().unwrap_or_default(),
+            },
             parse_json_column(&value_json)?,
-            row.get::<_, i64>(4)? != 0,
         ))
     })?;
     rows.collect()

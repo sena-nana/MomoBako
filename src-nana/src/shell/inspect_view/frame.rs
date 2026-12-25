@@ -21,6 +21,7 @@ use super::super::completion;
 use super::super::field_bind::StyleField;
 use super::super::files_view::bind::fill_container;
 use super::super::files_view::style as files_style;
+use super::super::font_page::{self, FontSignals};
 use super::super::group_list::{self, GroupSignals};
 use super::super::hot::HotSignals;
 use super::super::image_view::{ImageViewMessage, PAGE_INSET, image_message};
@@ -70,6 +71,8 @@ struct MainKey {
     watch: bool,
     /// 预览的是书：一页一页的画面、各卷和右边一栏。
     read: bool,
+    /// 预览的是字体：样张，或者（`true`）字表。
+    font: Option<bool>,
     scope: String,
 }
 
@@ -94,6 +97,7 @@ pub(crate) struct PreviewSignals {
     page: PageSignals,
     watch: WatchSignals,
     read: ReadSignals,
+    font: FontSignals,
 }
 
 impl PreviewSignals {
@@ -114,6 +118,7 @@ impl PreviewSignals {
             page: PageSignals::new(model),
             watch: WatchSignals::new(model),
             read: ReadSignals::new(model, false),
+            font: FontSignals::new(model, false),
         }
     }
 
@@ -141,6 +146,7 @@ impl PreviewSignals {
         self.page.write(model);
         self.watch.write(model);
         self.read.write(model);
+        self.font.write(model);
     }
 }
 
@@ -148,7 +154,8 @@ fn main_key(model: &ShellViewModel) -> MainKey {
     let previewing = super::super::files_view::previewing(model);
     let work = work_page::shown(model).then(|| Spread::of(model.viewport_width));
     let medium = media_page::medium(model);
-    let scope = if work.is_some() || medium.is_some() {
+    let font = font_page::shown(model).then(|| font_page::table_open(model));
+    let scope = if work.is_some() || medium.is_some() || font.is_some() {
         page_track::scope(model)
     } else if previewing {
         body::scope(model)
@@ -161,6 +168,7 @@ fn main_key(model: &ShellViewModel) -> MainKey {
         work,
         watch: medium == Some(Medium::Video),
         read: medium == Some(Medium::Book),
+        font,
         scope,
     }
 }
@@ -180,9 +188,12 @@ pub(super) fn preview_page(
         .children((
             main,
             bar,
-            // 视频页和书的返回在画面上。
+            // 视频页和书的返回在画面上，字表从右边的叉回去。
             widget(Stack::column(0.0))
-                .visible(move || signals.main.with(|key| !key.watch && !key.read))
+                .visible(move || {
+                    let shown = |key: &MainKey| !key.watch && !key.read && key.font != Some(true);
+                    signals.main.with(shown)
+                })
                 .children((back(signals.head),)),
         ))
         .key("inspect-preview-page")
@@ -248,11 +259,16 @@ fn main(
         layout.flex_shrink = Some(1.0);
         layout.height = Some(LengthSpec::Fill);
     });
+    let left = match key.font {
+        Some(_) => font_page::page(signals.font, stacked),
+        None => preview_shell(signals, stacked),
+    };
+    let right = match key.font {
+        Some(true) => font_page::one_glyph(signals.font, stacked),
+        _ => stats(signals, metadata, stacked, key),
+    };
     let content = widget(frame)
-        .children((
-            preview_shell(signals, stacked),
-            stats(signals, metadata, stacked, &key.scope),
-        ))
+        .children((left, right))
         .key("inspect-preview-body")
         .into_any();
     if !stacked {
@@ -337,7 +353,7 @@ fn stats(
     signals: PreviewSignals,
     metadata: MetadataSignals,
     stacked: bool,
-    scope: &str,
+    key: &MainKey,
 ) -> AnyView {
     let facts = widget(
         files_style::column(SpacingStep::Xxs)
@@ -362,8 +378,16 @@ fn stats(
         titles(signals.head),
         inspect_metadata_view::metadata_words(metadata),
         swatch_strip(move || signals.palette.get()),
-        facts,
-        plugin_block_list(signals.blocks, "preview-plugin"),
+        // 字体自己写的那几行在前，收了多少字和文件多大接在后面。
+        match key.font {
+            Some(_) => (
+                plugin_block_list(signals.blocks, "preview-plugin"),
+                widget(files_style::column(SpacingStep::Xxs).width(LengthSpec::Fill))
+                    .children((font_page::counted(signals.font), facts)),
+            )
+                .into_any(),
+            None => (facts, plugin_block_list(signals.blocks, "preview-plugin")).into_any(),
+        },
         completion::completion_section(metadata.completion()),
         inspect_metadata_view::metadata_more(metadata),
     ));
@@ -375,7 +399,7 @@ fn stats(
         layout.flex_basis = (!stacked).then_some(LengthSpec::Px(0.0));
     }))
     .children((rows,))
-    .key(format!("preview-stats-{scope}"));
+    .key(format!("preview-stats-{}", key.scope));
     let top = widget(
         Stack::column(0.0)
             .width(LengthSpec::Fill)

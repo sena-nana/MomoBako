@@ -542,6 +542,7 @@ fn progress(stage: Signal<StageView>) -> AnyView {
         stage.with(|stage| {
             let last = stage.last().max(1) as f32;
             line_look(LineLook {
+                marks: Default::default(),
                 played,
                 from_right: stage.way.leftward(),
                 ticks: stage.ticks.iter().map(|page| *page as f32 / last).collect(),

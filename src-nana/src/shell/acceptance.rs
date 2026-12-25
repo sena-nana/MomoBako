@@ -68,6 +68,9 @@ pub(super) mod continue_scenes;
 mod ebook_scenes;
 mod facet_scenes;
 mod files_scenes;
+mod font_scenes;
+#[cfg(test)]
+pub(super) use font_scenes::{answer_fonts, family_scene};
 mod group_scenes;
 mod image_scenes;
 pub(super) mod library_scenes;
@@ -102,6 +105,7 @@ pub fn gap_models() -> Vec<(&'static str, ShellViewModel)> {
     scenes.extend(image_scenes::models());
     scenes.extend(book_scenes::models());
     scenes.extend(ebook_scenes::models());
+    scenes.extend(font_scenes::models());
     scenes.extend(admin_scenes::models());
     scenes.extend(search_scenes::models());
     scenes.extend(facet_scenes::models());

@@ -29,7 +29,7 @@ const ROW: (f32, f32) = (208.0, 36.0);
 /// 单子四周留的边。
 const EDGE: SpacingStep = SpacingStep::Md;
 /// 单子离按钮多远：让开进度线，落在深色带上面。
-const GAP: f32 = 52.0;
+pub(in crate::shell) const GAP: f32 = 52.0;
 /// 单子最高这么多，再长在里面滚动。
 const TALLEST: f32 = 400.0;
 /// 行尾说明最宽这么多，轨道原名可能很长。
@@ -55,13 +55,15 @@ pub(in crate::shell) struct Section {
     pub rows: Vec<Choice>,
 }
 
-/// 一个弹出的单子：键，和按钮哪边对齐，里面多宽，按钮上的字最宽多少。
+/// 一个弹出的单子：键，和按钮哪边对齐，里面多宽，按钮上的字最宽多少，离按钮多远。
 #[derive(Clone, Copy)]
 pub(in crate::shell) struct Drop {
     pub key: &'static str,
     pub alignment: PopoverAlignment,
     pub width: f32,
     pub words: f32,
+    /// 单子离按钮多远，画面底下的用 [`GAP`]。
+    pub gap: f32,
 }
 
 /// 按钮和它的单子。`words` 是按钮上的字，空着时整个不出现；`spoken` 接上它是读屏名；`sections` 有值时单子开着。
@@ -85,6 +87,7 @@ pub(in crate::shell) fn menu(
         alignment: PopoverAlignment::Center,
         width: ROW.0,
         words: WORDS,
+        gap: GAP,
     };
     drop(
         at,
@@ -125,7 +128,7 @@ pub(in crate::shell) fn drop(
         .trigger_style(trigger_style(false))
         .placement(PopoverPlacement::Top)
         .alignment(at.alignment)
-        .gap(GAP)
+        .gap(at.gap)
         .bare_surface(true)
         .padding(0.0)
         .width(at.width + 2.0 * tiers::space_px(EDGE))

@@ -244,12 +244,18 @@ impl FactsView {
         });
         let natural = super::image_view::natural(model)
             .map(|(width, height)| (u64::from(width), u64::from(height)));
+        let mut facts = Self::of(&model.inspect.facts);
+        // 一族字体看的是整族，写总共多大。
+        if let Some((count, total)) = super::font_page::family_size(model) {
+            let total = format_original_size(Some(total as f64));
+            facts.size = format!("{count} 个文件，共 {total}");
+        }
         Self {
             dimensions: recorded
                 .or(natural)
                 .map(|(width, height)| format!("{width} × {height}"))
                 .unwrap_or_default(),
-            ..Self::of(&model.inspect.facts)
+            ..facts
         }
     }
 

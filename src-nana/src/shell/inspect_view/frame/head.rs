@@ -10,6 +10,7 @@ use nana_ui_core::{ControlSize, PositionSpec, SpacingStep};
 use super::super::super::files::{FileContext, FileRow, FilesMessage, entry_display_title};
 use super::super::super::files_view::style as files_style;
 use super::super::super::files_view::{menu_spot, round};
+use super::super::super::font_page;
 use super::super::super::image_view::{ImageViewMessage, image_message, natural, showing_image};
 use super::super::super::input::{InputMessage, resolve_entry_absolute};
 use super::super::super::player_view::bar::display_title;
@@ -35,7 +36,7 @@ pub(in crate::shell) struct HeadView {
     pub(super) absolute: String,
     /// 目标在仓库里的相对路径，「打开」时记访问用。
     target: String,
-    /// 图片才有「全屏」，解出来以后才能点。
+    /// 图片和字体有「全屏」，解出来以后才能点。
     image: bool,
     can_full: bool,
     /// 在当前列表里，能打开右键菜单。
@@ -47,15 +48,17 @@ pub(super) fn head_view(model: &ShellViewModel) -> HeadView {
     let absolute = resolve_entry_absolute(model, &path);
     let can_open = !path.is_empty() && !absolute.trim().is_empty();
     HeadView {
-        name: preview_title(model, &path),
+        name: font_page::name(model)
+            .filter(|_| font_page::shown(model))
+            .unwrap_or_else(|| preview_title(model, &path)),
         folder: folder_name(&path),
         empty: path.is_empty(),
         can_open,
         can_reveal: can_open && !FileContext::from_model(model).trash,
         has_repo: model.workspace.active_repository().is_some(),
         absolute,
-        image: showing_image(model),
-        can_full: natural(model).is_some(),
+        image: showing_image(model) || font_page::shown(model),
+        can_full: natural(model).is_some() || font_page::can_full(model),
         listed: listed_row(model, &path).is_some(),
         target: path,
     }

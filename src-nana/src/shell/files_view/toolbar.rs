@@ -554,7 +554,10 @@ pub(in crate::shell) fn add_menu(signals: AddSignals) -> AnyView {
 }
 
 /// 句子里打开菜单的词：正文色，下面一条细线。
-fn word_trigger(key: &'static str, label: impl Fn() -> String + Send + Copy + 'static) -> AnyView {
+pub(in crate::shell) fn word_trigger(
+    key: &'static str,
+    label: impl Fn() -> String + Send + Copy + 'static,
+) -> AnyView {
     widget(style::underlined())
         .children((widget(style::body(untrack(label)).nowrap(true))
             .prop::<String, fields::text::value>(label),))
@@ -563,7 +566,7 @@ fn word_trigger(key: &'static str, label: impl Fn() -> String + Send + Copy + 's
 }
 
 /// 触发器和字一样高，不留内边距；悬停时垫一点底。
-fn trigger_style() -> NodeStyle {
+pub(in crate::shell) fn trigger_style() -> NodeStyle {
     let mut style = style::word_button("").style;
     // 触发器里放的是自己的字，细线由那一格画。
     style.painter = None;

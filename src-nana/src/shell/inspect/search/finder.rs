@@ -3,6 +3,7 @@
 //! 打字只改建议，选一条或回车才成为条件；条件生效以后结果就是文件网格，没有单独的结果页。
 //! 「照原文找」有几项由后端回答：停下打字 250 毫秒以后按现有条件加上这几个字问一次，只收最近一次的答复。
 
+use super::super::super::font_page;
 use super::super::super::sidebar::reveal;
 use super::super::super::workspace::MainRegion;
 use super::super::super::{ShellMessage, ShellViewModel};
@@ -72,6 +73,10 @@ impl FinderState {
 
 /// 搜索框的归约。
 pub(in crate::shell) fn reduce(model: &mut ShellViewModel, message: FinderMessage) {
+    // 开着字表时搜索框是在这款字里找字。
+    if font_page::finding(model).is_some() && !font_page::found(model, &message) {
+        return;
+    }
     match message {
         FinderMessage::Open => {
             model.inspect.search_ui.finder.open = true;

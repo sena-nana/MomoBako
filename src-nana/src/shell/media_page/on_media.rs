@@ -105,7 +105,7 @@ impl Painter for Disc {
 }
 
 /// 颜色的身份，画的内容按它认变没变。
-fn painted(color: &BaseColor) -> u64 {
+pub(super) fn painted(color: &impl std::fmt::Debug) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher = DefaultHasher::new();
     format!("{color:?}").hash(&mut hasher);
@@ -316,12 +316,16 @@ pub(in crate::shell) struct LineLook {
     pub from_right: bool,
     /// 在这几处断开（0 到 1，从左数），露出底下的颜色。
     pub ticks: Arc<[f32]>,
+    /// 在这几处竖着画一道短线，标出有名字的几档。
+    pub marks: Arc<[f32]>,
     /// 圆点一直画着。
     pub knob: bool,
 }
 
 /// 线上断开的缝有多宽。
 const CUT: f32 = 2.0;
+/// 标出一档的短竖线多宽多高。
+const MARK: (f32, f32) = (1.5, 10.0);
 
 pub(in crate::shell) fn line_look(line: LineLook) -> NodeStyle {
     let mut look = RangeField::new(0.0, 0.0, 1.0, 1.0).style;
@@ -393,6 +397,15 @@ impl Painter for LineLook {
             };
             bar(from, to, PaintColor::Role(SemanticColorRole::OnMedia));
         }
+        for mark in self.marks.iter() {
+            let rect = LayoutBox {
+                x: bounds.x + mark * width - MARK.0 / 2.0,
+                y: middle - MARK.1 / 2.0,
+                width: MARK.0,
+                height: MARK.1,
+            };
+            cx.rounded_rect(rect, 0.0, BoxPaint::fill(faded(0.6)));
+        }
         let active = state.hovered || state.pressed || state.focused;
         if !state.disabled && (self.knob || active) {
             let at = if self.from_right { width - done } else { done };
@@ -411,8 +424,15 @@ impl Painter for LineLook {
     fn paint_key(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hasher = DefaultHasher::new();
-        let ticks = self.ticks.iter().map(|tick| tick.to_bits());
-        (self.played.to_bits(), self.from_right, self.knob).hash(&mut hasher);
+        let ticks = self.ticks.iter().chain(self.marks.iter());
+        let ticks = ticks.map(|tick| tick.to_bits());
+        (
+            self.played.to_bits(),
+            self.from_right,
+            self.knob,
+            self.marks.len(),
+        )
+            .hash(&mut hasher);
         ticks.collect::<Vec<_>>().hash(&mut hasher);
         hasher.finish()
     }

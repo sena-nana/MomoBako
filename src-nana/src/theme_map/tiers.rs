@@ -101,6 +101,13 @@ fn write_side(layout: &mut LayoutStyle, side: Side, edge: Edge, expr: &ThemeExpr
     *token = Some(expr.clone());
 }
 
+/// 控件自带的内边距都去掉，内容自己居中的小格子用。
+pub fn no_padding(layout: &mut LayoutStyle) {
+    for edge in Edge::ALL {
+        pad_edge_px(layout, edge, 0.0);
+    }
+}
+
 /// 内边距：给出的每条边都取这一档。
 pub fn padding(layout: &mut LayoutStyle, edges: &[Edge], step: SpacingStep) {
     padding_by(layout, edges, space_expr(step));

@@ -467,6 +467,8 @@ fn group_members_follow_natural_order_with_titles_and_progress() {
         .map(|member| member.thumbnail_path.is_some())
         .collect::<Vec<_>>();
     assert_eq!(pictures, [false, true, false], "缩略图跟着成员回来");
+    let sizes = listed.members.iter().map(|member| member.size_bytes);
+    assert_eq!(sizes.collect::<Vec<_>>(), [9, 9, 10], "每个文件多大");
     assert_eq!(listed.group.position, 3);
     assert_eq!(members("alone.mp3"), None, "只有自己不成组");
     assert_eq!(

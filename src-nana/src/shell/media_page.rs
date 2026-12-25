@@ -25,6 +25,7 @@ use super::{read_page, watch_page};
 use crate::theme_map::tiers::{self, Edge};
 
 mod aside;
+pub(super) mod controls;
 pub(super) mod menu;
 mod name_line;
 pub(super) mod on_media;

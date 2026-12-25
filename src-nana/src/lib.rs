@@ -160,6 +160,9 @@ impl ApplicationState for MomoBakoApplication {
         shell
             .read
             .load_ways(shell::read_page::Ways::load(&shell::read_page::ways_path()));
+        shell
+            .fonts
+            .load_ways(shell::font_page::Ways::load(&shell::font_page::ways_path()));
         shell.player.load_default_files();
         shell.admin.load_default_file();
         let system_appearance = context.system_appearance();
@@ -251,7 +254,7 @@ impl ApplicationState for MomoBakoApplication {
         self.publish_thumbnails(window, context);
         self.publish_book(window, context);
         appearance::sync(self, &mut window.document);
-        // 书「跟主题」的纸跟着深浅换。
+        // 书和字体「跟主题」的纸跟着深浅换。
         let dark = self
             .applied_appearance
             .map(|appearance| theme_map::is_dark(appearance.mode));

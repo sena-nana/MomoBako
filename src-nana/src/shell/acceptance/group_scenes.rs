@@ -199,12 +199,7 @@ pub(super) fn show_group(
     missing: &[i64],
     members: &[(&str, u64, Option<(&str, f64)>)],
 ) {
-    let plugins = &model.admin.plugins;
-    let uis = PluginUis::load(&ui_bundles(plugins), plugins, &PluginUis::default());
-    model.reduce(ShellMessage::Admin(AdminMessage::PluginUisLoaded {
-        request: model.admin.plugin_uis_request,
-        result: Ok(uis),
-    }));
+    load_plugin_uis(model);
     let members = members
         .iter()
         .map(|(path, seconds, progress)| member(path, *seconds, *progress, unit))
@@ -232,6 +227,16 @@ pub(super) fn show_group(
     }));
 }
 
+/// 装上插件自带的界面。
+pub(super) fn load_plugin_uis(model: &mut ShellViewModel) {
+    let plugins = &model.admin.plugins;
+    let uis = PluginUis::load(&ui_bundles(plugins), plugins, &PluginUis::default());
+    model.reduce(ShellMessage::Admin(AdminMessage::PluginUisLoaded {
+        request: model.admin.plugin_uis_request,
+        result: Ok(uis),
+    }));
+}
+
 fn member(
     path: &str,
     seconds: u64,
@@ -250,6 +255,7 @@ fn member(
         path: path.into(),
         extension: extension.into(),
         is_virtual: false,
+        size_bytes: 0,
         thumbnail_path: None,
         title: title.into(),
         number,

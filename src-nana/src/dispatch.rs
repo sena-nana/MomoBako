@@ -15,6 +15,7 @@ use crate::shell::ShellMessage;
 pub(crate) mod admin;
 pub(crate) mod download;
 pub(crate) mod files;
+pub(crate) mod font_page;
 pub(crate) mod group_list;
 pub(crate) mod inspect;
 mod legacy_asmr_playlist;
@@ -50,6 +51,7 @@ pub(crate) fn after_reduce(
     group_list::effects(app, context);
     waveform::effects(app, context);
     read_page::effects(app, context);
+    font_page::effects(app, context);
     progress::effects(app, context);
     lookup::effects(app, context);
 }

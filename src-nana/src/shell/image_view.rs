@@ -10,7 +10,7 @@
 use super::files::{FileContext, FilesMessage};
 use super::inspect::PreviewKind;
 use super::inspect::support::classify;
-use super::{ShellMessage, ShellViewModel, files_view, read_page, watch_page};
+use super::{ShellMessage, ShellViewModel, files_view, font_page, read_page, watch_page};
 
 mod full;
 mod input;
@@ -97,6 +97,7 @@ pub(crate) enum Showing {
     Picture,
     Video,
     Book,
+    Font,
 }
 
 /// 看图的状态。舞台有两个：预览页里的和全屏的。
@@ -347,6 +348,8 @@ fn enter_full(model: &mut ShellViewModel) {
         Some(Showing::Video)
     } else if read_page::can_full(model) {
         Some(Showing::Book)
+    } else if font_page::can_full(model) {
+        Some(Showing::Font)
     } else {
         natural(model).map(|_| Showing::Picture)
     };
@@ -418,6 +421,7 @@ pub(super) fn settle(model: &mut ShellViewModel) {
         Showing::Picture => showing_image(model),
         Showing::Video => watch_page::shown(model),
         Showing::Book => read_page::shown(model),
+        Showing::Font => font_page::shown(model),
     };
     if model.image_view.full && (failed || !fits) {
         leave_full(model);
@@ -425,7 +429,9 @@ pub(super) fn settle(model: &mut ShellViewModel) {
     if !watch_page::shown(model) && !read_page::shown(model) {
         model.image_view.held = false;
     }
-    if !watch_page::switchable(model) && !read_page::turning(model) {
+    let menus =
+        watch_page::switchable(model) || read_page::turning(model) || font_page::shown(model);
+    if !menus {
         model.image_view.menu = false;
     }
     if !hides(model) {

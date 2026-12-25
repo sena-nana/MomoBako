@@ -183,6 +183,12 @@ pub fn page_weight(style: &mut nana_ui::nana_text::TextStyle, weight: TextWeight
     style.font_weight = TypographyTokens::DEFAULT.weight(weight);
 }
 
+/// 拿一款字体排样张时用它自己的字重，不是界面的四档，主题的字重令牌不参与。
+pub fn face_weight(layout: &mut LayoutStyle, weight: u16) {
+    layout.font_weight = Some(weight);
+    layout.theme.font_weight = None;
+}
+
 /// 停用控件的字色：禁用不透明度（[`tiers::DISABLED_OPACITY`]）整体盖在不透明底色 `base` 上的结果。
 ///
 /// `SemanticColorMix::new` 在 sRGB 通道里按比例混（带预乘透明度，两种颜色都不透明时就是逐通道线性插值），

@@ -254,6 +254,8 @@ pub enum EscapeLayer {
     Files(super::super::files::FilesLayer),
     /// 全屏看图，回到预览页。
     ImageFull,
+    /// 字表，回到样张。
+    FontTable,
 }
 
 /// 现在按 Escape 会关掉哪一层；没有能关的为 `None`。全局 Escape 据此决定要不要发消息。
@@ -279,6 +281,8 @@ pub fn escape_layer(model: &super::super::ShellViewModel) -> Option<EscapeLayer>
         EscapeLayer::Files(layer)
     } else if model.image_view.is_full() {
         EscapeLayer::ImageFull
+    } else if super::super::font_page::table_open(model) {
+        EscapeLayer::FontTable
     } else {
         return None;
     };
@@ -306,6 +310,7 @@ pub fn dismiss_top(model: &mut super::super::ShellViewModel) -> bool {
         EscapeLayer::RepositoryPopover => {}
         EscapeLayer::Files(_) => return model.files.dismiss_overlay(),
         EscapeLayer::ImageFull => super::super::image_view::leave_full(model),
+        EscapeLayer::FontTable => super::super::font_page::close_table(model),
     }
     true
 }
