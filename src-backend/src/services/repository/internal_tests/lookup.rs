@@ -476,6 +476,28 @@ fn a_title_recognised_on_import_can_be_asked_for() {
     assert_eq!(host.calls()[0].1["query"]["title"], "夜航");
 }
 
+/// 同样的扩展名，有字段认出是别的类型的不归这个来源。
+#[test]
+fn only_files_of_the_served_kind_are_asked_about() {
+    let fixture = Fixture::new("lookup-kind", &["a.flac", "b.flac"]);
+    for index in 0..2 {
+        fixture.write(index, "title", serde_json::json!("夜航"));
+    }
+    fixture.write(1, "rjCode", serde_json::json!("RJ01234567"));
+    let mut host = FakeHost::new(|_| status("notFound"));
+    let voice = serde_json::json!({ "contributes": { "libraryKind": {
+        "id": "voice", "match": [{ "extensions": ["flac"], "fields": ["rjCode"] }]
+    } } });
+    let voice = test_plugin_manifest_json("user.voice-kind", "user.voice-kind", voice);
+    host.manifests
+        .push(serde_json::from_value(voice).expect("manifest"));
+    let (response, _) = fixture.run(&host, false, &NeverCancelled);
+    assert_eq!(
+        outcomes(&response),
+        [LookupOutcome::NotFound, LookupOutcome::Unsupported]
+    );
+}
+
 /// 插件给的值类型不对或太长时不采用，其余照收。
 #[test]
 fn malformed_candidate_values_are_dropped() {

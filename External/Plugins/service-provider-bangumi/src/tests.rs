@@ -230,3 +230,32 @@ fn search_failures_are_told_apart() {
         .expect_err("500")
         .contains("500"));
 }
+
+/// 特典、OVA 不当成正片：带着说明搜，正片打折，也不拿第一季顶第二季。
+#[test]
+fn extras_do_not_pass_for_the_season_itself() {
+    let body = page(&[
+        subject(10, "潮鳴りの駅", "潮声车站", "2024-04-06"),
+        subject(11, "潮鳴りの駅 第2期", "潮声车站 第二季", "2026-10-08"),
+        subject(13, "潮鳴りの駅 OVA", "潮声车站 OVA", "2025-01-01"),
+    ]);
+    for (season, keyword, expected) in [
+        ("OVA", "潮声车站 OVA", vec![("13", 1.0), ("10", 0.7)]),
+        (
+            "第二季 特典",
+            "潮声车站 第二季 特典",
+            vec![("11", 0.75), ("10", 0.52)],
+        ),
+    ] {
+        let query = json!({ "title": "潮声车站", "seasonTitle": season });
+        let (result, request) = find(query, "200 OK", &body);
+        assert!(request.contains(&format!("\"keyword\":\"{keyword}\"")));
+        let answer = result.expect("answer");
+        let candidates = answer["candidates"].as_array().expect("candidates");
+        let found = candidates.iter().map(|item| {
+            let id = item["fields"]["bangumiId"].as_str().expect("id");
+            (id, item["confidence"].as_f64().expect("confidence"))
+        });
+        assert_eq!(found.collect::<Vec<_>>(), expected, "{season}");
+    }
+}

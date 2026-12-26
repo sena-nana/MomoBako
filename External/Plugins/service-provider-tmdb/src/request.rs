@@ -10,6 +10,7 @@ use std::{
 use reqwest::{
     blocking::{Client, Response},
     header::{ACCEPT, RETRY_AFTER},
+    redirect::Policy,
     StatusCode,
 };
 use serde::de::DeserializeOwned;
@@ -68,6 +69,8 @@ impl Endpoint {
         let client = Client::builder()
             .user_agent(USER_AGENT)
             .connect_timeout(CONNECT_TIMEOUT)
+            // 短密钥写在网址里，不能随跳转带到别处；接口正常时也不跳转。
+            .redirect(Policy::none())
             .https_only(self.https_only);
         // 本机的假服务不能走系统代理。
         let client = if self.https_only {

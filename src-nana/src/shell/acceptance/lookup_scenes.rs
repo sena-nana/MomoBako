@@ -37,6 +37,7 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
             settled_scene(LookupOutcome::NetworkFailed),
         ),
         ("lookup-batch-done", batch_done_scene()),
+        ("lookup-anime", anime_scene()),
     ]
 }
 
@@ -80,6 +81,37 @@ fn song_scene() -> ShellViewModel {
     let mut model = base.model();
     model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(SONG.into())));
     load_detail(&mut model, &[], ShellMessage::AssetDetailLoaded);
+    model
+}
+
+/// 选中一集番剧：Bangumi 能按标题查，也能按编号查，两个入口在同一张卡上。
+fn anime_scene() -> ShellViewModel {
+    const EPISODE: &str = "潮声车站 - 03.mkv";
+    let mut entry = tagged_file(
+        EPISODE,
+        734_003_200,
+        &[],
+        BTreeMap::from([
+            ("title".to_string(), "潮声车站".into()),
+            ("seasonTitle".to_string(), "第一季".into()),
+            ("episodeNumber".to_string(), 3.into()),
+            ("fansubGroup".to_string(), "晨光字幕组".into()),
+        ]),
+    );
+    entry.asset_kind = Some("anime".into());
+    let mut base = Base::default();
+    base.entries = vec![entry];
+    let mut model = base.model();
+    model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(
+        EPISODE.into(),
+    )));
+    let row = model.files.rows.first().cloned();
+    if let Some(row) = row {
+        model.reduce(ShellMessage::AssetDetailLoaded(Ok(asset_detail(&row))));
+        settle(&mut model);
+    } else {
+        eprintln!("Nana 联网查信息场景找不到 {EPISODE}");
+    }
     model
 }
 

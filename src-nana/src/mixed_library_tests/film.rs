@@ -10,7 +10,7 @@ use crate::backend::services::external_tools::ffmpeg_path;
 use crate::backend::services::mutsuki_runner::MetadataLookup;
 use crate::backend::services::repository::{
     EntryScope, FacetRequest, GroupRequest, LookupOutcome, MetadataLookupRequest,
-    ProgressRecordRequest, SmartFolderFilter,
+    PluginConfigSetRequest, ProgressRecordRequest, SmartFolderFilter,
 };
 use crate::dispatch::playback_source::{MediaRequest, Opened, Requester, open_media};
 use crate::shell::player::allow_ffmpeg_in_tests;
@@ -114,19 +114,34 @@ pub(super) fn check(library: &Library) {
     assert_eq!(listed[NEXT_SEASON].metadata["seasonNumber"], 2);
 
     // 联网补信息：标题是文件名里认出来的，够拿去查；没填密钥时不联网，说清到哪里填。
-    let asked = library
+    // 填了的密钥送得到插件：写错的在本机就认得出，也不联网。
+    let plugin_id = || "momobako.service.provider.tmdb".to_string();
+    let refused = |expected: &str| {
+        let asked = library
+            .services
+            .tasks
+            .run::<MetadataLookup>(MetadataLookupRequest {
+                repo_id: repo_id.clone(),
+                plugin_id: plugin_id(),
+                asset_ids: vec![id(FILM)],
+                refresh: false,
+            });
+        let asked = asked.expect("联网查询").result.items.remove(0);
+        assert_eq!(asked.outcome, LookupOutcome::Failed);
+        let reason = asked.error.expect("原因");
+        assert!(reason.contains(expected), "{reason}");
+    };
+    refused("还没有填");
+    library
         .services
-        .tasks
-        .run::<MetadataLookup>(MetadataLookupRequest {
-            repo_id: repo_id.clone(),
-            plugin_id: "momobako.service.provider.tmdb".into(),
-            asset_ids: vec![id(FILM)],
-            refresh: false,
-        });
-    let asked = asked.expect("联网查询").result.items.remove(0);
-    assert_eq!(asked.outcome, LookupOutcome::Failed);
-    let reason = asked.error.expect("原因");
-    assert!(reason.contains("插件管理"), "{reason}");
+        .plugin
+        .set_plugin_config_value(PluginConfigSetRequest {
+            plugin_id: plugin_id(),
+            key: "apiKey".into(),
+            value: "写错 的密钥".into(),
+        })
+        .expect("填密钥");
+    refused("有空格");
 
     // 4 视图和筛选：用 `library-video` 清单里声明的那些。
     let declared = library_kind("library-video");
