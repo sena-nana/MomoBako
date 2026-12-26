@@ -77,9 +77,11 @@ mod font_scenes;
 pub(super) use font_scenes::{answer_fonts, family_scene};
 mod group_scenes;
 mod image_scenes;
+pub(super) mod launch_scenes;
 pub(super) mod library_scenes;
 mod lookup_scenes;
 mod model_scenes;
+pub(super) mod studio_wall_scene;
 #[cfg(test)]
 pub(super) use model_scenes::answer_models;
 mod player_scenes;
@@ -117,6 +119,8 @@ pub fn gap_models() -> Vec<(&'static str, ShellViewModel)> {
     scenes.extend(font_scenes::models());
     scenes.extend(model_scenes::models());
     scenes.extend(design_scenes::models());
+    scenes.extend(launch_scenes::models());
+    scenes.extend(studio_wall_scene::models());
     scenes.extend(archive_scenes::models());
     scenes.extend(admin_scenes::models());
     scenes.extend(search_scenes::models());

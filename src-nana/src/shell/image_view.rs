@@ -11,8 +11,8 @@ use super::files::{FileContext, FilesMessage};
 use super::inspect::PreviewKind;
 use super::inspect::support::classify;
 use super::{
-    ShellMessage, ShellViewModel, design_page, files_view, font_page, model_page, read_page,
-    watch_page,
+    ShellMessage, ShellViewModel, design_page, files_view, font_page, launch_page, model_page,
+    read_page, watch_page,
 };
 
 mod full;
@@ -252,8 +252,11 @@ impl StageLook {
     }
 }
 
-/// 正在预览的是图片：看文件的扩展名，换素材读详情的那一会儿也认得出。
+/// 正在预览的是图片：看文件的扩展名，换素材读详情的那一会儿也认得出。全屏看着的游戏截图也算。
 pub(crate) fn showing_image(model: &ShellViewModel) -> bool {
+    if launch_page::staged(model) {
+        return true;
+    }
     files_view::previewing(model)
         && model
             .inspect
@@ -359,6 +362,9 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ImageViewMessage) {
 
 /// 打开前后的素材，和双击那一行一样。
 fn open_neighbor(model: &mut ShellViewModel, step: i32) {
+    if launch_page::step(model, step) {
+        return;
+    }
     let Some(path) = neighbors::adjacent(model, step) else {
         return;
     };
@@ -375,6 +381,9 @@ fn enter_full(model: &mut ShellViewModel) {
         Some(Showing::Font)
     } else if model_page::can_full(model) {
         Some(Showing::Model)
+    } else if launch_page::can_full(model) && !launch_page::staged(model) {
+        // 截图要先按原来的大小解，解好了由那一页再叫 [`show_picture`]。
+        return launch_page::enter_full(model);
     } else {
         natural(model).map(|_| Showing::Picture)
     };
@@ -393,6 +402,15 @@ fn enter_full(model: &mut ShellViewModel) {
         state.owns_window = true;
         state.window_asked = Some(true);
         model.input.queue_fullscreen(true);
+    }
+}
+
+/// 舞台上换了一张截图：没在全屏时打开，已经全屏时只把缩放放回适合窗口。
+pub(super) fn show_picture(model: &mut ShellViewModel) {
+    if model.image_view.full {
+        model.image_view.zoom = Zoom::default();
+    } else {
+        enter_full(model);
     }
 }
 

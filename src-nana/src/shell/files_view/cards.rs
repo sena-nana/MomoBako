@@ -197,6 +197,8 @@ pub(super) struct CardFace {
     pub modified: String,
     /// 类型声明的一行摘要，见 `library_summary.rs`；没有时为空。
     pub library: String,
+    /// 图右下角的角标，见 `library_badge.rs`；没有时为空。
+    pub badge: String,
     /// 资源库类型的字段和写成的字，列表模式按它画列。
     pub fields: Vec<(String, String)>,
     /// 缩略图盒；宽高比也在这里，自适应和瀑布流按它算卡片尺寸。
@@ -249,6 +251,7 @@ impl CardFace {
             size,
             modified: super::super::files::local_time::format_or(&row.modified_at, "未记录"),
             library: String::new(),
+            badge: String::new(),
             fields: Vec::new(),
             preview: PreviewLook::of(row),
             type_icon: entry_icon(row),
@@ -264,6 +267,11 @@ impl CardFace {
         if !self.directory() {
             self.library = library;
         }
+        self
+    }
+
+    pub(super) fn with_badge(mut self, badge: String) -> Self {
+        self.badge = badge;
         self
     }
 
@@ -602,6 +610,7 @@ fn placeholder(cell: &CardCell) -> CardView {
         size: String::new(),
         modified: String::new(),
         library: String::new(),
+        badge: String::new(),
         fields: Vec::new(),
         preview: PreviewLook::default(),
         type_icon: FILE,

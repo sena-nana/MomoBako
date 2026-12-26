@@ -12,8 +12,8 @@ use super::{
     FilesEffect, InspectEffect, PreviewPixels, ShellMessage, ShellPage, ShellViewModel,
     SidebarMessage, WindowAction, admin, archive_page, commands, completion, continue_list,
     design_page, files, files_view, font_page, group_list, host_events, image_view, input, inspect,
-    inspect_view, library_views, lookup, model_page, player, plugin_ui, read_page, search_collate,
-    sidebar, status, tree_sync, waveform, workspace_refresh,
+    inspect_view, launch_page, library_views, lookup, model_page, player, plugin_ui, read_page,
+    search_collate, sidebar, status, tree_sync, waveform, workspace_refresh,
 };
 
 /// 派发一条壳层消息和它引出的后续消息。
@@ -72,6 +72,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         ShellMessage::Font(message) => font_page::reduce(model, message),
         ShellMessage::Model(message) => model_page::reduce(model, message),
         ShellMessage::Design(message) => design_page::reduce(model, message),
+        ShellMessage::Launch(message) => launch_page::reduce(model, message),
         ShellMessage::Archive(message) => archive_page::reduce(model, message),
         ShellMessage::Continue(message) => continue_list::reduce(model, message),
         ShellMessage::Completion(message) => completion::reduce(model, message),
@@ -283,7 +284,8 @@ fn asset_detail_loaded(model: &mut ShellViewModel, result: Result<AssetDetail, S
     // 字体和 3D 模型也由自己的页打开（`font_page.rs`、`model_page.rs`）。
     let own = read_page::is_book_detail(model, &detail)
         || font_page::shown(model)
-        || model_page::shown(model);
+        || model_page::shown(model)
+        || launch_page::shown(model);
     let content = preview && !own;
     model.inspect.note_selected_detail(&detail, content);
     // 预览页头的四行读预览中的条目，不读当前素材详情。

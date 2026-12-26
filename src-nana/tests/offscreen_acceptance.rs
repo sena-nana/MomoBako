@@ -737,6 +737,32 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         // 没有资源库：写空状态标题和说明，不写仓库名、命中或查询。
         "search-no-library" => &["搜索结果", "还没有可搜索的资源库"],
         // 「音乐」文件夹认成音乐库：艺术家先收着。
+        "live-game" => &[
+            "开始玩",
+            "现在算",
+            "NightKeeper.exe",
+            "原声带",
+            "看完整说明",
+        ],
+        "live-game-full" => &["2 / 7"],
+        "live-game-text" => &["收起", "手柄也能用"],
+        "live-game-broken" => &["里面有什么看不了", "重试"],
+        "live-software" => &["安装 3.2.1", "2.9.4", "旧的两版共", "NSIS 安装包"],
+        "live-project" => &[
+            "打开项目",
+            "VS Code",
+            "Rust 71%",
+            "先跑起来",
+            "最近一次提交",
+        ],
+        "live-studio-wall" => &[
+            "6 个画板",
+            "在玩",
+            "便携版",
+            "3 个版本",
+            "2 稿",
+            "桌面上的一只钟",
+        ],
         "live-design" => &["这是第 3 稿，", "看前两稿", "正片叠底", "库里没找到"],
         "live-design-layer" => &["只看着「落日」，", "看整张", "收起"],
         "live-design-boards" => &["三稿", "手提袋", "旁边导出的图"],

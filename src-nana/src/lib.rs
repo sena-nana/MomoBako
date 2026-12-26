@@ -18,6 +18,7 @@ mod book_text;
 mod component_type;
 mod dispatch;
 mod drag_out;
+mod editors;
 pub(crate) mod frame_clock;
 mod host_bridge;
 #[cfg(test)]

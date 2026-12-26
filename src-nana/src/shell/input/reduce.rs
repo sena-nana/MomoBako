@@ -5,6 +5,7 @@
 use crate::host_api::openable_url;
 use crate::shell::admin::AdminMessage;
 use crate::shell::archive_page;
+use crate::shell::launch_page;
 
 use super::support::{
     DIALOG_ATTACH_ID, DIALOG_DOWNLOAD_ID, DIALOG_EAGLE_LIBRARY_ID, DIALOG_EXPORT_ID,
@@ -743,8 +744,15 @@ fn open_entry(model: &mut ShellViewModel, has_repo: bool, absolute_path: &str, p
         archive_page::hand_out(model, vec![path.to_string()], false);
         return;
     }
+    let repo_id = model.workspace.active_repo_id.clone();
+    // 游戏、软件和项目从自己的启动项启动，起来以后再记访问。
+    if let Some(repo_id) = &repo_id
+        && launch_page::open_directly(model, repo_id, path)
+    {
+        return;
+    }
     model.input.remember_external(absolute_path, false);
-    match model.workspace.active_repo_id.clone() {
+    match repo_id {
         Some(repo_id) => model.request_entry_access(&repo_id, path),
         None => eprintln!("Nana 打开条目时没有活动资源库，不记访问：{path}"),
     }

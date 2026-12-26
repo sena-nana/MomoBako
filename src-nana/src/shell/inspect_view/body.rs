@@ -337,6 +337,10 @@ fn resolve(model: &ShellViewModel) -> (ContentRef<'_>, bool) {
     if let Some(still) = current_still(model) {
         return (still, false);
     }
+    // 全屏看着的游戏截图，和图片一样画。
+    if super::super::launch_page::staged(model) {
+        return (image_ref(model), true);
+    }
     let inspect = &model.inspect;
     let kind = inspect.kind.as_ref();
     match &inspect.body {

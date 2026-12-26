@@ -6,7 +6,7 @@
 //! 记日志并返回失败，不把「打开目录」当成已经定位成功。拖出和托盘沿用已有的 `HostInputRequest`。
 //! 失败时保留系统返回的错误。
 
-use crate::host_api::{ExternalOpenRequest, HostInputRequest, HostRequest};
+use crate::host_api::{ExternalOpenRequest, HostInputRequest, HostRequest, LaunchRequest};
 use crate::shell::ShellViewModel;
 use crate::shell::status::FailureSource;
 
@@ -16,6 +16,18 @@ use std::cell::RefCell;
 #[cfg(test)]
 thread_local! {
     static COPIED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// 测试里不真的启动程序：记下请求，照 `Err` 里的话装作失败。
+    static LAUNCHED: RefCell<(Vec<LaunchRequest>, Option<String>)> = const { RefCell::new((Vec::new(), None)) };
+}
+
+/// 取出测试里要启动的程序。`fail` 有值时后面的启动都失败。
+#[cfg(test)]
+pub(crate) fn take_launched(fail: Option<&str>) -> Vec<LaunchRequest> {
+    LAUNCHED.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        slot.1 = fail.map(str::to_string);
+        std::mem::take(&mut slot.0)
+    })
 }
 
 /// 写入剪贴板。测试用进程内记录，正式窗口用系统剪贴板。
@@ -87,6 +99,15 @@ pub fn perform(
                         .fail(FailureSource::Host, format!("{what}：{error}"));
                 }
             }
+            HostRequest::Launch(request) => match launch(&request) {
+                Ok(()) => crate::shell::launch_page::started(shell, &request.asset),
+                Err(error) => {
+                    eprintln!("Nana 启动不了：{}：{error}", request.program);
+                    shell
+                        .status
+                        .fail(FailureSource::Host, format!("启动不了：{error}"));
+                }
+            },
             HostRequest::Input(HostInputRequest::DragOut { paths }) => {
                 if let Err(error) = drag(&paths) {
                     eprintln!("Nana 文件拖出失败：{error}");
@@ -130,6 +151,78 @@ pub fn perform_live(
             }
         },
     );
+}
+
+#[cfg(test)]
+fn launch(request: &LaunchRequest) -> Result<(), String> {
+    LAUNCHED.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        slot.0.push(request.clone());
+        slot.1.clone().map_or(Ok(()), Err)
+    })
+}
+
+/// 启动一个文件：参数和工作目录原样交给系统，不经过 `cmd` 或 shell。
+///
+/// 安装包要管理员权限，Windows 上只有 `ShellExecuteW` 会弹出那个询问，直接建进程会失败。
+#[cfg(all(target_os = "windows", not(test)))]
+fn launch(request: &LaunchRequest) -> Result<(), String> {
+    if !std::path::Path::new(&request.program).is_file() {
+        return Err("文件不存在".into());
+    }
+    if request.arguments.is_empty() {
+        return shell_execute(&request.program, Some(&request.folder));
+    }
+    std::process::Command::new(&request.program)
+        .args(&request.arguments)
+        .current_dir(&request.folder)
+        .spawn()
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+/// 启动一个文件：能运行的在它自己的文件夹里运行，别的（另一个平台的安装包、没有运行权限的）交给系统默认程序。
+#[cfg(all(not(target_os = "windows"), not(test)))]
+fn launch(request: &LaunchRequest) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let facts = std::fs::metadata(&request.program).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => "文件不存在".to_string(),
+        _ => error.to_string(),
+    })?;
+    if !facts.is_file() || facts.permissions().mode() & 0o111 == 0 {
+        return open_with_default_program(&request.program);
+    }
+    let started = std::process::Command::new(&request.program)
+        .args(&request.arguments)
+        .current_dir(&request.folder)
+        .spawn();
+    match started {
+        Ok(child) => {
+            reap(child);
+            Ok(())
+        }
+        // 有运行权限却不是这个平台的程序，比如从 NTFS 盘上来的 exe。
+        Err(error) if error.raw_os_error() == Some(8) && request.arguments.is_empty() => {
+            open_with_default_program(&request.program)
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// 程序退出以后收掉它，不留僵尸进程。
+#[cfg(all(not(target_os = "windows"), not(test)))]
+fn reap(mut child: std::process::Child) {
+    let waiting = std::thread::Builder::new()
+        .name("launched".into())
+        .spawn(move || {
+            if let Err(error) = child.wait() {
+                eprintln!("Nana 等不到启动的程序退出：{error}");
+            }
+        });
+    if let Err(error) = waiting {
+        eprintln!("Nana 不能等启动的程序退出：{error}");
+    }
 }
 
 /// 用系统程序打开，或者在文件管理器里定位。文件交给 NanaUI；文件夹在上一级里选中。
@@ -214,11 +307,21 @@ fn select_directory(path: &std::path::Path) -> Result<(), String> {
 /// 当成命令分隔符，`https://x/?a=1&calc` 这样的链接会多执行一条命令。
 #[cfg(target_os = "windows")]
 fn open_with_default_program(target: &str) -> Result<(), String> {
+    shell_execute(target, None)
+}
+
+/// 交给外壳打开。`folder` 是程序的工作目录。
+#[cfg(target_os = "windows")]
+fn shell_execute(target: &str, folder: Option<&str>) -> Result<(), String> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, PCWSTR, w};
 
     let file = HSTRING::from(target);
+    let folder = folder.map(HSTRING::from);
+    let place = folder
+        .as_ref()
+        .map_or(PCWSTR::null(), |folder| PCWSTR(folder.as_ptr()));
     // SAFETY: 参数都是有效的以零结尾的宽字符串或空指针，不传窗口句柄。
     let instance = unsafe {
         ShellExecuteW(
@@ -226,7 +329,7 @@ fn open_with_default_program(target: &str) -> Result<(), String> {
             w!("open"),
             &file,
             PCWSTR::null(),
-            PCWSTR::null(),
+            place,
             SW_SHOWNORMAL,
         )
     };

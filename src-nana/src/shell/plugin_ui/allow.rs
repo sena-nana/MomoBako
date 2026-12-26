@@ -135,6 +135,11 @@ pub(super) fn list(item: &PluginUiItem) -> Result<AllowList, AllowError> {
             .attr(Attr::one_of("fit", ["cover", "contain"]))
             .nodes(2),
     )?;
+    allow.component(
+        Component::new("ShareBar", super::super::share_bar::share_bar)
+            .attr(Attr::json("parts"))
+            .nodes(8),
+    )?;
     Ok(allow)
 }
 

@@ -66,6 +66,7 @@ pub use plugin_ui::PluginUiMessage;
 pub use plugin_ui::PluginUis;
 pub mod host_events;
 pub(crate) mod input;
+pub(crate) mod launch_page;
 pub(crate) mod library;
 mod library_kind;
 pub(crate) mod library_views;
@@ -264,6 +265,8 @@ pub enum ShellMessage {
     Model(model_page::ModelMessage),
     /// 设计稿的图层、画板、字体和前几稿，见 `design_page.rs`。
     Design(design_page::DesignMessage),
+    /// 游戏、软件和项目的那一页，见 `launch_page.rs`。
+    Launch(launch_page::LaunchMessage),
     /// 打开压缩包看里面、输密码、取出来，见 `archive_page.rs`。
     Archive(archive_page::ArchiveMessage),
     /// 「继续」列表和播放进度，见 `continue_list.rs`。
@@ -400,6 +403,8 @@ pub struct ShellViewModel {
     pub(crate) beside: beside::BesideState,
     /// 正在看的设计稿，见 `design_page.rs`。
     pub designs: design_page::DesignState,
+    /// 正在看的游戏、软件或项目，见 `launch_page.rs`。
+    pub launch: launch_page::LaunchState,
     /// 正在看的压缩包，见 `archive_page.rs`。
     pub archives: archive_page::ArchiveState,
     /// 素材详情读到第几份。
@@ -471,6 +476,7 @@ impl Default for ShellViewModel {
             models: model_page::ModelState::default(),
             beside: beside::BesideState::default(),
             designs: design_page::DesignState::default(),
+            launch: launch_page::LaunchState::default(),
             archives: archive_page::ArchiveState::default(),
             detail_asks: detail_asks::DetailAsks::default(),
             completion: completion::CompletionState::default(),
@@ -594,6 +600,7 @@ impl ShellViewModel {
         font_page::settle(self);
         model_page::settle(self);
         design_page::settle(self);
+        launch_page::settle(self);
         kind_view::settle(self);
         plugin_ui::settle(self);
         self.settle_status(&before, seq, started);
@@ -656,6 +663,7 @@ mod field_labels;
 mod hot;
 mod interaction;
 mod kind_view;
+mod library_badge;
 mod library_fields;
 mod library_summary;
 pub(crate) mod lookup;
@@ -673,6 +681,7 @@ mod route_search;
 mod route_settings;
 mod route_startup;
 mod row_sync;
+mod share_bar;
 mod shell_tint;
 mod startup_view;
 pub(crate) mod status;

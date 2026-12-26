@@ -14,7 +14,7 @@ use crate::shell::inspect::PreviewKind;
 use crate::shell::inspect::support::classify;
 use crate::shell::library_kind::{LibraryKind, library_kinds};
 use crate::shell::media_formats::is_video;
-use crate::shell::{ShellViewModel, files_view};
+use crate::shell::{ShellViewModel, beside, files_view, launch_page};
 
 use super::{PEEK_MAX, PEEK_SHARE};
 
@@ -67,6 +67,8 @@ pub(in crate::shell) struct Neighbor {
     pub look: PreviewLook,
     pub badge: Option<Badge>,
     pub current: bool,
+    /// 是同一件素材里的另一张截图，点了不离开这一件。
+    pub inner: bool,
 }
 
 /// 前后素材的投影：全屏里的一排，和预览页两边露出来的两张。
@@ -83,6 +85,9 @@ pub(in crate::shell) struct StripView {
 
 impl StripView {
     pub(crate) fn of(model: &ShellViewModel) -> Self {
+        if let Some((pictures, index)) = launch_page::strip(model) {
+            return Self::inside(model, pictures, index);
+        }
         let Some((rows, index)) = listed(model) else {
             return Self::default();
         };
@@ -94,6 +99,7 @@ impl StripView {
                 look: PreviewLook::of(row),
                 badge: Badge::of(row, &kinds),
                 current: at == index,
+                inner: false,
             })
         };
         let start = window_start(index, rows.len(), CELLS);
@@ -105,6 +111,30 @@ impl StripView {
             peek: (model.image_view.page_height * PEEK_SHARE)
                 .min(PEEK_MAX)
                 .round(),
+        }
+    }
+}
+
+impl StripView {
+    /// 全屏看一件游戏的截图时，前后是它别的截图。
+    fn inside(model: &ShellViewModel, pictures: &[String], index: usize) -> Self {
+        let neighbor = |at: usize| {
+            pictures.get(at).map(|path| Neighbor {
+                path: path.clone(),
+                name: format!("第 {} 张", at + 1),
+                look: beside::look(model, path),
+                badge: None,
+                current: at == index,
+                inner: true,
+            })
+        };
+        let start = window_start(index, pictures.len(), CELLS);
+        Self {
+            items: (start..start + CELLS).map_while(neighbor).collect(),
+            position: format!("{} / {}", index + 1, pictures.len()),
+            previous: index.checked_sub(1).and_then(neighbor),
+            next: neighbor(index + 1),
+            peek: 0.0,
         }
     }
 }

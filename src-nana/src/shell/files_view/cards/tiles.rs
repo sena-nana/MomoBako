@@ -68,7 +68,7 @@ impl GroupFace {
     pub(in crate::shell::files_view) fn of(card: &Folded<'_>) -> Option<Self> {
         let group = card.lead.asset_group.as_ref().filter(|_| card.grouped())?;
         let total = Self::total(card, group);
-        let badge = missing_label(group).unwrap_or_else(|| format!("{} 项", group.count));
+        let badge = missing_label(group).unwrap_or_else(|| Self::counted(card, group));
         let subtitle = [Some(group.label.as_str()), group.subtitle.as_deref()]
             .into_iter()
             .flatten()
@@ -95,18 +95,37 @@ impl GroupFace {
         })
     }
 
+    /// 角标上的成员数：「3 稿」「4 个版本」，看过几集的写「8 / 12 集」。
+    fn counted(card: &Folded<'_>, group: &AssetGroup) -> String {
+        let unit = Self::unit(group);
+        match Self::watched(card, group) {
+            Some(done) if done > 0 => format!("{done} / {} {unit}", group.count),
+            _ => format!("{} {unit}", group.count),
+        }
+    }
+
+    fn unit(group: &AssetGroup) -> &str {
+        let unit = group.unit.as_deref().or(group.noun.as_deref());
+        unit.unwrap_or("项")
+    }
+
+    /// 连续编号的组看完了几个。成员没读全时数不准，没有放过的也不说。
+    fn watched(card: &Folded<'_>, group: &AssetGroup) -> Option<usize> {
+        group.unit.as_ref()?;
+        let watched = card.members.iter().filter_map(|row| progress(row));
+        if card.members.len() < group.count || watched.clone().next().is_none() {
+            return None;
+        }
+        Some(watched.filter(|at| *at >= 100.0).count())
+    }
+
     /// 成员数。连续编号的组用自己的量词，播过的写看完了几个。
     fn total(card: &Folded<'_>, group: &AssetGroup) -> String {
-        let Some(unit) = &group.unit else {
-            return format!("{} 项", group.count);
-        };
-        let watched = card.members.iter().filter_map(|row| progress(row));
-        // 成员没读全时数不准，只写总数。
-        if card.members.len() < group.count || watched.clone().next().is_none() {
-            return format!("{} {unit}", group.count);
+        let unit = Self::unit(group);
+        match Self::watched(card, group) {
+            Some(done) => format!("已看 {done} / {} {unit}", group.count),
+            None => format!("{} {unit}", group.count),
         }
-        let done = watched.filter(|at| *at >= 100.0).count();
-        format!("已看 {done} / {} {unit}", group.count)
     }
 
     /// 成员的时长；没有时为空。
@@ -138,6 +157,12 @@ impl CardFace {
         self.title.clone_from(&group.title);
         // 网格和自适应没有角标，成员数写在标题下面那一行。
         self.library.clone_from(&group.badge);
+        // 缺的集数先说；领头的文件自己有角标时用它的，不然写有几个。
+        let own = card.lead.asset_group.as_ref();
+        let missing = own.and_then(missing_label).is_some();
+        if missing || self.badge.is_empty() {
+            self.badge.clone_from(&group.badge);
+        }
         self.group = Some(group);
         self
     }
@@ -284,15 +309,16 @@ fn picture(
     let listing = file_list(cell, item);
     // 成员可能后读到，数目也会变，跟着卡片仓走。
     let badge = move || {
-        item.try_with(|card| card.face.group.as_ref().map(|group| group.badge.clone()))
-            .flatten()
+        item.try_with(|card| card.face.badge.clone())
             .unwrap_or_default()
     };
     let badge = {
         widget(pinned(
             crate::theme_map::tiers::pad_xy(Stack::row(0.0), SpacingStep::Sm, SpacingStep::Xxs)
                 .radius(RadiusTier::Full)
-                .surface(SemanticColorRole::Surface),
+                .with_layout(|layout| {
+                    layout.paint_colors.background = Some(crate::theme_map::MEDIA_CHIP);
+                }),
             if named { Pin::TopEnd } else { Pin::BottomEnd },
         ))
         .visible(move || !hover.get() && !badge().is_empty())
@@ -300,7 +326,7 @@ fn picture(
             untrack(badge),
             12.0,
             TextWeight::Medium,
-            SemanticColorRole::Text,
+            SemanticColorRole::OnMedia,
         ))
         .prop::<String, fields::text::value>(badge),))
         .key(view_key("file-badge", &cell.key))

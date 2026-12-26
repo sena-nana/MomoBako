@@ -28,6 +28,7 @@ use super::super::hot::HotSignals;
 use super::super::image_view::{ImageViewMessage, PAGE_INSET, image_message};
 use super::super::inspect_library::{self, FactsView};
 use super::super::inspect_metadata_view::{self, MetadataSignals};
+use super::super::launch_page::{self, LaunchSignals};
 use super::super::media_page::{self, Medium, PageSignals};
 use super::super::model_page::{self, ModelSignals};
 use super::super::page_track;
@@ -77,6 +78,8 @@ struct MainKey {
     font: Option<bool>,
     /// 预览的是 3D 模型：能拖着转的画面。
     model: bool,
+    /// 预览的是游戏、软件或项目：截图、版本或说明，右边能启动。
+    launch: bool,
     scope: String,
 }
 
@@ -104,6 +107,7 @@ pub(crate) struct PreviewSignals {
     font: FontSignals,
     model: ModelSignals,
     design: DesignSignals,
+    launch: LaunchSignals,
 }
 
 impl PreviewSignals {
@@ -127,6 +131,7 @@ impl PreviewSignals {
             font: FontSignals::new(model, false),
             model: ModelSignals::new(model, false),
             design: DesignSignals::new(model),
+            launch: LaunchSignals::new(model),
         }
     }
 
@@ -157,6 +162,7 @@ impl PreviewSignals {
         self.font.write(model);
         self.model.write(model);
         self.design.write(model);
+        self.launch.write(model);
     }
 }
 
@@ -166,7 +172,8 @@ fn main_key(model: &ShellViewModel) -> MainKey {
     let medium = media_page::medium(model);
     let font = font_page::shown(model).then(|| font_page::table_open(model));
     let solid = model_page::shown(model);
-    let scope = if work.is_some() || medium.is_some() || font.is_some() || solid {
+    let launch = launch_page::shown(model);
+    let scope = if work.is_some() || medium.is_some() || font.is_some() || solid || launch {
         page_track::scope(model)
     } else if previewing {
         body::scope(model)
@@ -181,6 +188,7 @@ fn main_key(model: &ShellViewModel) -> MainKey {
         read: medium == Some(Medium::Book),
         font,
         model: solid,
+        launch,
         scope,
     }
 }
@@ -208,7 +216,7 @@ pub(super) fn preview_page(
                     };
                     signals.main.with(shown)
                 })
-                .children((back(signals.head),)),
+                .children((back(signals.head, move || signals.launch.pictured()),)),
         ))
         .key("inspect-preview-page")
         .into_any()
@@ -276,6 +284,7 @@ fn main(
     let left = match key.font {
         Some(_) => font_page::page(signals.font, stacked),
         None if key.model => model_page::page(signals.model, stacked),
+        None if key.launch => launch_page::page(signals.launch, stacked),
         None => preview_shell(signals, stacked),
     };
     let right = match key.font {
@@ -396,8 +405,14 @@ fn stats(
     )
     .children((
         titles(signals.head),
-        inspect_metadata_view::metadata_words(metadata),
-        swatch_strip(move || signals.palette.get()),
+        match key.launch {
+            true => {
+                inspect_metadata_view::words_around(metadata, launch_page::buttons(signals.launch))
+            }
+            false => inspect_metadata_view::metadata_words(metadata),
+        },
+        // 图标的配色没有用处。
+        (!key.launch).then(|| swatch_strip(move || signals.palette.get())),
         // 字体自己写的那几行在前，收了多少字和文件多大接在后面。
         match key.font {
             Some(_) => (
@@ -414,6 +429,12 @@ fn stats(
                 )),
                 facts,
                 model_page::picture_list(signals.model),
+            )
+                .into_any(),
+            None if key.launch => (
+                launch_page::aside(signals.launch),
+                plugin_block_list(signals.blocks, "preview-plugin"),
+                inspect_metadata_view::metadata_link(metadata),
             )
                 .into_any(),
             None => (

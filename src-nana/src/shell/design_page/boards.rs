@@ -3,7 +3,7 @@
 //! 插件把所有画板画在一张透明底的图上，位置就是文件里的位置。这一层跟着图一起放大和移动，所以都按整张
 //! 宽高的比例放。
 
-use nana_ui::runtime::view::{AnyView, IntoView, dynamic, widget};
+use nana_ui::runtime::view::{IntoView, dynamic, widget};
 use nana_ui::runtime::{LengthSpec, NodeStyle, Stack};
 use nana_ui_core::{PaintColor, PositionSpec};
 

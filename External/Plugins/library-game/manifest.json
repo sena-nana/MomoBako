@@ -44,6 +44,12 @@
       "badge": [
         { "field": "playStatus" }
       ],
+      "launch": {
+        "verb": "开始玩",
+        "icon": "play",
+        "last": "上次玩是",
+        "state": { "field": "playStatus", "options": ["想玩", "在玩", "玩完了", "搁着"] }
+      },
       "wholeFolder": true,
       "match": [
         { "extensions": ["nes", "sfc", "smc", "gb", "gbc", "gba", "nds", "3ds", "cia", "n64", "z64", "cso", "chd", "nsp", "xci", "wbfs", "rvz"] },

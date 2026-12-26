@@ -228,6 +228,18 @@ pub(crate) fn load_image_preview(
     }
 }
 
+/// 把资源库里的一张图解成像素，不经过预览框。游戏的截图和说明里的图用它。
+pub(crate) fn load_preview_pixels(
+    query: RepositoryQueryService,
+    request: FileReadRequest,
+) -> Result<PreviewPixels, String> {
+    let source = QueryImageSource { query };
+    match load_image_preview(&source, request.repo_id, request.path) {
+        ShellMessage::PreviewPixelsLoaded { pixels, .. } => pixels,
+        _ => Err("图片没有解出来".into()),
+    }
+}
+
 /// 一次音视频预览读取。`virtual_entry` 是在线条目，先准备播放源。
 struct MediaRequest {
     repo_id: String,

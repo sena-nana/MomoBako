@@ -44,6 +44,11 @@
       "badge": [
         { "field": "installerType", "only": ["便携版"] }
       ],
+      "launch": {
+        "verb": "打开",
+        "icon": "play",
+        "install": { "field": "installerType", "except": ["便携版", "AppImage"], "verb": "安装 {version}" }
+      },
       "wholeFolder": true,
       "group": {
         "label": "版本",
@@ -58,7 +63,8 @@
         "memberNote": [
           "platform",
           "architecture",
-          "installerType"
+          "installerType",
+          "comment"
         ],
         "order": [
           "version",

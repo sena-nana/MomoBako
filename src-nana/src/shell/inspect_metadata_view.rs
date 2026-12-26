@@ -152,6 +152,7 @@ impl MetadataView {
         drawn.extend(super::font_page::drawn_fields(model));
         drawn.extend(super::model_page::drawn_fields(model));
         drawn.extend(super::design_page::drawn_fields(model));
+        drawn.extend(super::launch_page::drawn_fields(model));
         Self {
             head: HeadView {
                 conflict: inspect.conflict.clone(),
@@ -244,12 +245,18 @@ fn block(step: SpacingStep) -> Stack {
 
 /// 星级、备注和标签，直接在上面改。撞上别的修改时，最前面写出冲突。
 pub(super) fn metadata_words(signals: MetadataSignals) -> AnyView {
+    words_around(signals, ().into_any())
+}
+
+/// 同上，`between` 放在星级和备注之间。
+pub(super) fn words_around(signals: MetadataSignals, between: AnyView) -> AnyView {
     let packed = signals.packed;
     widget(block(SpacingStep::Xl))
         .visible(move || !packed.get())
         .children((
             conflict_notice(signals.head),
             rating_row(signals),
+            between,
             comment_field(signals),
             parts::tag_panel(signals),
         ))

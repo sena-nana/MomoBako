@@ -299,12 +299,12 @@ fn shares(bytes: BTreeMap<&'static str, (u64, &'static str)>) -> Vec<Language> {
     languages
 }
 
-/// 几个文件夹一共多大。数不完时交回数到的。
-pub fn weigh(folders: impl IntoIterator<Item = std::path::PathBuf>) -> u64 {
+/// 几个文件夹一共多大、有几个文件。数不完时交回数到的。
+pub fn weigh(folders: impl IntoIterator<Item = std::path::PathBuf>) -> (u64, usize) {
     const MAX_COUNTED: usize = 300_000;
     let started = Instant::now();
     let mut waiting: Vec<_> = folders.into_iter().collect();
-    let (mut bytes, mut seen) = (0u64, 0usize);
+    let (mut bytes, mut files, mut seen) = (0u64, 0usize, 0usize);
     while let Some(folder) = waiting.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else {
             continue;
@@ -313,16 +313,17 @@ pub fn weigh(folders: impl IntoIterator<Item = std::path::PathBuf>) -> u64 {
             seen += 1;
             if seen > MAX_COUNTED || started.elapsed() > MAX_TIME {
                 eprintln!("generated folders too large to count in full");
-                return bytes;
+                return (bytes, files);
             }
             match entry.file_type() {
                 Ok(kind) if kind.is_dir() => waiting.push(entry.path()),
                 Ok(kind) if kind.is_file() => {
+                    files += 1;
                     bytes += entry.metadata().map_or(0, |info| info.len());
                 }
                 _ => {}
             }
         }
     }
-    bytes
+    (bytes, files)
 }

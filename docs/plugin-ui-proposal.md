@@ -126,7 +126,7 @@ NanaUI 的 `dist` 配置遇到 panic 会终止进程，MomoBako 的 `dist` 保�
 - 表达式：取字段、下标、字面量、`!`、比较、`&&`、`||`、`? :` 和加减乘除。没有赋值、函数定义和任意调用；格式化只用宿主给的 `date`、`size`、`duration`、`count` 和 `text`（把几个值用「、」连成一行）。
 - 字段没有值时得到空值，不报错；类型对不上时该属性用默认值，并记一次日志。
 - 带 `<script>` 的文件拒绝装载，写明原因和行号。
-- 第一期开放的控件：`Column`、`Row`、`Inline`（里面只能放文字和 `Text`）、`Text`、进度条，以及宿主组件 `AssetImage`。允许清单精确到属性，图标这类不能由 JSON 得到的值由宿主按名字提供。
+- 第一期开放的控件：`Column`、`Row`、`Inline`（里面只能放文字和 `Text`）、`Text`、进度条，以及宿主组件 `AssetImage` 和 `ShareBar`（一条占比条，`:parts` 是 `[{ name, percent, color }]`，小的并进最后一段）。允许清单精确到属性，图标这类不能由 JSON 得到的值由宿主按名字提供。
 - 第二期的控件：`Button`、`TextInput`、`TextArea`、`Switch`、`Select`、`Segmented`、`Slider`、`Scroll`、`VirtualList` 和 `Table`，属性见 [NanaUI 的说明](https://github.com/sena-nana/NanaUI/blob/claude/admiring-hypatia-ngneav/crates/nana-ui-template/README.zh-CN.md)。前七个 `tile` 不能用。`Button` 的 `icon` 可以写 `check`、`chevron-left`、`chevron-right`、`close`、`download`、`edit`、`external-link`、`folder-open`、`grid`、`heart`、`list`、`play`、`playlist-add`、`plus`、`refresh`、`search`、`star`、`trash`。
 - 第二期的宿主组件：`ImageViewport`、`MediaPlayer`、`AssetGrid`、`ModelViewport`。前两个和 `ModelViewport` 只在 `preview` 里能用，占满所在的框，画宿主原来的图片、音视频和模型；读取中和失败也由它们写。素材的内容不归这个组件画时空着。`AssetGrid` 只在 `view` 里能用，见下面「`view` 的规则」。
 - 样式只作用于本文件。首版支持布局、间距、文字、颜色、边框和圆角；不支持过渡、动画、`@media`、`@import`、自带字体、外部网址和 `position: fixed`。

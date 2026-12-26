@@ -31,6 +31,12 @@
     "momobako.parser.program"
   ],
   "contributes": {
+    "ui": {
+      "version": 1,
+      "items": [
+        { "id": "project-tile", "slot": "tile", "kinds": ["project"], "capabilityId": "ui.tile.project", "entry": "ui/tile.vue", "aspect": "6:5" }
+      ]
+    },
     "libraryKind": {
       "id": "project",
       "label": "工程",
@@ -39,6 +45,13 @@
         "language",
         "framework"
       ],
+      "launch": {
+        "verb": "打开项目",
+        "icon": "code",
+        "editor": true,
+        "readme": true,
+        "documents": "先看这些"
+      },
       "wholeFolder": true,
       "match": [
         { "extensions": ["sln", "csproj", "vcxproj", "xcodeproj", "uproject", "unitypackage", "code-workspace"] }
@@ -52,7 +65,8 @@
         "packageManager",
         "license",
         "version",
-        "sourceUrl"
+        "sourceUrl",
+        "entryPoint"
       ],
       "facets": [
         "language",

@@ -20,6 +20,7 @@ pub(crate) mod files;
 pub(crate) mod font_page;
 pub(crate) mod group_list;
 pub(crate) mod inspect;
+pub(crate) mod launch_page;
 mod legacy_asmr_playlist;
 pub(crate) mod library;
 pub(crate) mod library_views;
@@ -57,6 +58,7 @@ pub(crate) fn after_reduce(
     font_page::effects(app, context);
     model_page::effects(app, context);
     design_page::effects(app, context);
+    launch_page::effects(app, context);
     archive_page::effects(app, context);
     progress::effects(app, context);
     lookup::effects(app, context);

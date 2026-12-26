@@ -29,6 +29,7 @@ use super::super::image_view::{
     Badge, CELL_GAP_STEP, CELL_WIDTH, ImageViewMessage, MAP, Neighbor, PAGE_INSET, PEEK, STAGE,
     SURFACE, StageLook, StripView, image_message, showing_image,
 };
+use super::super::launch_page::{LaunchMessage, launch_message};
 use super::super::plugin_ui::UiPlace;
 use super::super::{ShellMessage, ShellViewModel, files::FilesMessage};
 use crate::theme_map::tiers::{self, Edge};
@@ -766,7 +767,7 @@ fn cell(item: &Neighbor) -> AnyView {
         .radius(RadiusTier::Sm)
         .painter(CurrentRing { current })
         .node_style();
-    let path = item.path.clone();
+    let (path, inner) = (item.path.clone(), item.inner);
     widget(entry)
         .content(
             widget(
@@ -778,7 +779,10 @@ fn cell(item: &Neighbor) -> AnyView {
         .key(format!("image-neighbor-{key}"))
         .on_cx(move |_, _: &Activate, cx| {
             if !current {
-                cx.dispatch_program_all(ShellMessage::Files(FilesMessage::OpenRow(path.clone())));
+                cx.dispatch_program_all(match inner {
+                    true => launch_message(LaunchMessage::Stage(path.clone())),
+                    false => ShellMessage::Files(FilesMessage::OpenRow(path.clone())),
+                });
             }
         })
         .into_any()

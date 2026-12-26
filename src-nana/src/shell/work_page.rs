@@ -123,7 +123,7 @@ fn people(metadata: &std::collections::BTreeMap<String, Value>, owner: &str) -> 
 }
 
 /// 发售日期写成「2026 年 10 月」；只有年份时写「2026 年」，认不出来时不写。
-fn year_month(value: &Value) -> String {
+pub(super) fn year_month(value: &Value) -> String {
     let text = match value {
         Value::String(text) => text.trim().to_string(),
         Value::Number(number) => number.to_string(),

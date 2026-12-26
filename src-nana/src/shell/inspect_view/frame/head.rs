@@ -3,11 +3,14 @@
 use nana_ui::Icon;
 use nana_ui::icons_tabler::{CHEVRON_LEFT, DOTS, EXTERNAL_LINK, FOLDER, MAXIMIZE};
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
-use nana_ui::runtime::view::{AnyView, El, IntoView, Signal, widget};
-use nana_ui::runtime::{Activate, AlignSpec, IconButton, JustifySpec, LengthSpec, Stack};
+use nana_ui::runtime::view::{AnyView, El, IntoView, Signal, untrack, widget};
+use nana_ui::runtime::{
+    Activate, AlignSpec, IconButton, JustifySpec, LengthSpec, NodeStyle, Stack,
+};
 use nana_ui_core::{ControlSize, PositionSpec, SpacingStep};
 
 use super::super::super::archive_page::{self, Whereabouts, whereabouts_line};
+use super::super::super::field_bind::StyleField;
 use super::super::super::files::{FileContext, FileRow, FilesMessage, entry_display_title};
 use super::super::super::files_view::style as files_style;
 use super::super::super::files_view::{menu_spot, round};
@@ -15,11 +18,13 @@ use super::super::super::image_view::{ImageViewMessage, image_message, natural, 
 use super::super::super::input::{InputMessage, resolve_entry_absolute};
 use super::super::super::player_view::bar::display_title;
 use super::super::super::{ShellMessage, ShellViewModel};
-use super::super::super::{font_page, model_page};
+use super::super::super::{font_page, launch_page, model_page};
 
 /// 「返回」离正文左上角多远：圆心和右列顶上的图标在同一条线上。
 const CORNER_X: f32 = 20.0;
 pub(super) const CORNER_Y: f32 = 18.0;
+/// 压在大图上时再往里让多少。
+const OVER_PICTURE: f32 = 20.0;
 
 /// 文件名和所在的文件夹，以及几个按钮能不能点、点了去哪。
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,18 +58,23 @@ pub(super) fn head_view(model: &ShellViewModel) -> HeadView {
     HeadView {
         name: font_page::name(model)
             .filter(|_| font_page::shown(model))
+            .or_else(|| launch_page::title(model))
             .unwrap_or_else(|| preview_title(model, &path)),
-        folder: folder_name(&path),
+        folder: launch_page::subtitle(model).unwrap_or_else(|| folder_name(&path)),
         place: Whereabouts::of(&path),
         empty: path.is_empty(),
         can_open,
         can_reveal: can_open && !FileContext::from_model(model).trash,
         has_repo: model.workspace.active_repository().is_some(),
         absolute,
-        image: showing_image(model) || font_page::shown(model) || model_page::shown(model),
+        image: showing_image(model)
+            || font_page::shown(model)
+            || model_page::shown(model)
+            || launch_page::can_full(model),
         can_full: natural(model).is_some()
             || font_page::can_full(model)
-            || model_page::can_full(model),
+            || model_page::can_full(model)
+            || launch_page::can_full(model),
         listed: listed_row(model, &path).is_some(),
         target: path,
     }
@@ -79,24 +89,38 @@ pub(crate) fn preview_open_target(model: &ShellViewModel) -> (bool, bool, String
 
 /// 正在预览的这一条的标题。全屏时左上角也写它。
 pub(in crate::shell) fn preview_name(model: &ShellViewModel) -> String {
-    preview_title(model, model.inspect.open_path().unwrap_or("").trim())
+    launch_page::title(model)
+        .unwrap_or_else(|| preview_title(model, model.inspect.open_path().unwrap_or("").trim()))
 }
 
 /// 左上角的「返回」：压在正文左边留出来的空里，窄窗口整页滚动时也留在原处。
-pub(super) fn back(head: Signal<HeadView>) -> AnyView {
+///
+/// `over` 时正文左上角是一张大图，再往里让一点，整个压在图上。
+pub(super) fn back(
+    head: Signal<HeadView>,
+    over: impl Fn() -> bool + Send + Copy + 'static,
+) -> AnyView {
     let button = round(CHEVRON_LEFT, "返回", ControlSize::Large)
         .prop::<bool, fields::icon_button::disabled>(move || head.with(|view| view.empty))
         .key("inspect-back")
         .on_cx(|_, _: &Activate, cx| {
             cx.dispatch_program_all(ShellMessage::Files(FilesMessage::ExitPreview));
         });
-    let place = Stack::row(0.0).with_layout(|layout| {
-        layout.position = PositionSpec::Absolute;
-        layout.offset_left = Some(LengthSpec::Px(CORNER_X));
-        layout.offset_top = Some(LengthSpec::Px(CORNER_Y));
-        layout.z_index = Some(2);
-    });
-    widget(place).children((button,)).into_any()
+    let place = move || {
+        let inset = if over() { OVER_PICTURE } else { 0.0 };
+        Stack::row(0.0)
+            .with_layout(|layout| {
+                layout.position = PositionSpec::Absolute;
+                layout.offset_left = Some(LengthSpec::Px(CORNER_X + inset));
+                layout.offset_top = Some(LengthSpec::Px(CORNER_Y + inset));
+                layout.z_index = Some(2);
+            })
+            .node_style()
+    };
+    widget(Stack::row(0.0).style(untrack(place)))
+        .prop::<NodeStyle, StyleField>(place)
+        .children((button,))
+        .into_any()
 }
 
 /// 右列顶上靠右的几个图标：全屏、用别的程序打开、更多。

@@ -77,8 +77,9 @@ pub(super) struct GroupView {
 
 impl GroupView {
     pub(super) fn project(model: &ShellViewModel) -> Self {
-        // 设计稿的前几稿写在右栏里（`design_page.rs`），不在画面下面再列一遍。
-        let listed = !crate::shell::design_page::shown(model);
+        // 设计稿的前几稿写在右栏里（`design_page.rs`），软件的各个版本写在正文里（`launch_page.rs`），不再列一遍。
+        let listed =
+            !crate::shell::design_page::shown(model) && !crate::shell::launch_page::shown(model);
         let Some(members) = model.group_list.members.as_ref().filter(|_| listed) else {
             return Self::default();
         };

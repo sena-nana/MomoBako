@@ -18,6 +18,7 @@ use super::super::ShellViewModel;
 use super::super::files::{
     DisplayMode, FileContext, FileRow, FilesState, Folded, LibraryRows, SortField, fold,
 };
+use super::super::library_badge::Badges;
 use super::super::library_fields::library_fields;
 use super::super::library_summary::Summaries;
 use super::super::plugin_ui::{PluginUis, Preferences};
@@ -356,6 +357,7 @@ fn picked_paths(files: &FilesState) -> HashSet<&str> {
 struct FaceMaker<'a> {
     /// 类型声明了摘要的，卡片多一行；它跟着元数据变，算进卡片指纹。
     summaries: Summaries,
+    badges: Badges,
     trash: bool,
     mode: DisplayMode,
     fields: &'a [String],
@@ -367,6 +369,7 @@ impl<'a> FaceMaker<'a> {
     fn of(model: &'a ShellViewModel, fields: &'a [String]) -> Self {
         Self {
             summaries: Summaries::of(&model.admin.plugins),
+            badges: Badges::of(&model.admin.plugins),
             trash: FileContext::from_model(model).trash,
             mode: model.files.layout(),
             fields,
@@ -379,6 +382,7 @@ impl<'a> FaceMaker<'a> {
         let row = card.lead;
         CardFace::of(row)
             .with_library(self.summaries.line(row))
+            .with_badge(self.badges.line(row))
             .with_fields(row, self.fields)
             .with_group(card)
             .with_tools(row, card.grouped(), self.trash)
@@ -419,6 +423,7 @@ impl<'a> FaceMaker<'a> {
         }
         row.asset_id.hash(&mut hasher);
         self.summaries.line(row).hash(&mut hasher);
+        self.badges.line(row).hash(&mut hasher);
         hash_row(row, &mut hasher);
         hasher.finish()
     }

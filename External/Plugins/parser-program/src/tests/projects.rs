@@ -208,7 +208,7 @@ fn generated_folders_are_skipped_and_weighed() {
     let opened = library.open("p/Cargo.toml", Some("p"));
     assert_eq!(
         opened["skipped"],
-        json!({ "names": ["target", "node_modules"], "bytes": 5700 })
+        json!({ "names": ["target", "node_modules"], "bytes": 5700, "files": 2 })
     );
     let shares: Vec<_> = opened["languages"]
         .as_array()

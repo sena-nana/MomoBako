@@ -98,6 +98,7 @@ pub struct WorkCommit {
 pub struct WorkSkipped {
     pub names: Vec<String>,
     pub bytes: u64,
+    pub files: usize,
 }
 
 #[derive(Clone)]
