@@ -22,6 +22,7 @@ mod progress;
 mod registry_storage;
 mod revision;
 mod search;
+mod search_scale;
 mod storage_safety;
 mod sync;
 mod thumbnails;
