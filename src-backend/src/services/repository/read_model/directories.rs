@@ -105,52 +105,6 @@ pub(in super::super) fn latest_directory_indexed_at(
         .map(|value| value.flatten())
 }
 
-pub(in super::super) fn replace_directory_records(
-    tx: &Transaction<'_>,
-    repo_id: &str,
-    directories: &[DirectoryRecord],
-) -> Result<(), rusqlite::Error> {
-    tx.execute("DELETE FROM directories WHERE repo_id = ?1", [repo_id])?;
-    let mut stmt = tx.prepare(
-        r#"
-        INSERT INTO directories (repo_id, path, parent_path, name, updated_at)
-        VALUES (?1, ?2, ?3, ?4, ?5)
-        "#,
-    )?;
-    for directory in directories {
-        stmt.execute(params![
-            repo_id,
-            directory.path,
-            directory.parent_path,
-            directory.name,
-            directory.updated_at
-        ])?;
-    }
-    Ok(())
-}
-
-pub(in super::super) fn upsert_directory_record(
-    connection: &Connection,
-    repo_id: &str,
-    path: &str,
-    parent_path: &str,
-    name: &str,
-) -> Result<(), rusqlite::Error> {
-    connection.execute(
-        r#"
-        INSERT INTO directories (repo_id, path, parent_path, name, updated_at)
-        VALUES (?1, ?2, ?3, ?4, ?5)
-        ON CONFLICT(repo_id, path)
-        DO UPDATE SET
-          parent_path = excluded.parent_path,
-          name = excluded.name,
-          updated_at = excluded.updated_at
-        "#,
-        params![repo_id, path, parent_path, name, now_rfc3339()],
-    )?;
-    Ok(())
-}
-
 pub(in super::super) fn load_netease_directory_cache(
     connection: &Connection,
     repo_id: &str,

@@ -601,6 +601,7 @@ pub(super) fn organize_crash_point(point: &str) {
 }
 
 /// 测试里直接改一项元数据，不留修订。
+#[cfg(test)]
 pub(super) fn put_test_metadata(
     connection: &Connection,
     asset_id: &str,

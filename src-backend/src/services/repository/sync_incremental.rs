@@ -59,21 +59,13 @@ pub(super) fn sync_repository_changed_paths(
         .iter()
         .map(|file| file.relative_path.clone())
         .collect::<std::collections::BTreeSet<_>>();
-    let existing = load_existing_asset_records(tx, &repo.summary.repo_id)?;
-    let existing_asset_ids = existing
-        .iter()
-        .map(|(_asset_id, _path, record)| record.asset_id.clone())
-        .collect::<Vec<_>>();
-    let existing_metadata_by_asset_id = load_metadata_maps_for_assets(tx, &existing_asset_ids)?;
-    let existing_metadata_by_path = existing
-        .iter()
-        .filter_map(|(_asset_id, path, record)| {
-            existing_metadata_by_asset_id
-                .get(&record.asset_id)
-                .cloned()
-                .map(|metadata| (path.clone(), metadata))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let mut existing_by_path = load_existing_asset_records(tx, &repo.summary.repo_id)?;
+    adopt_moved_files(tx, repo, &files, &mut existing_by_path, |path| {
+        missing_paths
+            .iter()
+            .any(|missing| path_matches_changed_root(path, missing))
+    })?;
+    let existing_metadata_by_path = load_metadata_by_path(tx, &existing_by_path)?;
     let source_metadata_keys =
         source_metadata_mirror_keys(service_root, &repo.backend_record.plugin_id);
     let plugin_defaults_by_path = metadata_defaults_for_files(
@@ -84,10 +76,6 @@ pub(super) fn sync_repository_changed_paths(
         &NeverCancelled,
     )
     .map_err(sync_sql_error)?;
-    let mut existing_by_path = existing
-        .into_iter()
-        .map(|(_asset_id, path, record)| (path, record))
-        .collect::<BTreeMap<_, _>>();
 
     let now = now_rfc3339();
     let mut created_assets = 0_i64;
@@ -122,7 +110,7 @@ pub(super) fn sync_repository_changed_paths(
         let deletion = mark_changed_path_assets_deleted(tx, &repo.summary, path, &now, "watcher")?;
         deleted_assets += deletion.deleted_assets;
         created_events += deletion.created_events;
-        delete_changed_directory_records(tx, &repo.summary.repo_id, path)?;
+        forget_directory_tree(tx, &repo.summary.repo_id, path)?;
     }
 
     upsert_changed_directory_records(
@@ -205,7 +193,7 @@ fn mark_changed_path_assets_deleted(
     let assets = active_assets_for_missing_path(tx, &repo.repo_id, path)?;
     let mut result = AssetDeletionResult::default();
     for (asset_id, asset_path) in assets {
-        asset_store::mark_asset_deleted(tx, &asset_id, now)?;
+        asset_store::mark_asset_missing(tx, &asset_id, now)?;
         mark_hardlink_member_missing(tx, &repo.repo_id, &asset_id)?;
         insert_event(
             tx,
@@ -221,19 +209,6 @@ fn mark_changed_path_assets_deleted(
         result.created_events += 1;
     }
     Ok(result)
-}
-
-fn delete_changed_directory_records(
-    tx: &Transaction<'_>,
-    repo_id: &str,
-    path: &str,
-) -> Result<(), rusqlite::Error> {
-    let prefix = format!("{path}/%");
-    tx.execute(
-        "DELETE FROM directories WHERE repo_id = ?1 AND (path = ?2 OR path LIKE ?3)",
-        params![repo_id, path, prefix],
-    )?;
-    Ok(())
 }
 
 fn collect_directory_records_for_path(
@@ -278,24 +253,7 @@ pub(super) fn upsert_changed_directory_records(
     }
 
     for directory in directory_records_from_map(directories).map_err(sync_sql_error)? {
-        tx.execute(
-            r#"
-            INSERT INTO directories (repo_id, path, parent_path, name, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5)
-            ON CONFLICT(repo_id, path)
-            DO UPDATE SET
-              parent_path = excluded.parent_path,
-              name = excluded.name,
-              updated_at = excluded.updated_at
-            "#,
-            params![
-                repo_id,
-                directory.path,
-                directory.parent_path,
-                directory.name,
-                directory.updated_at
-            ],
-        )?;
+        upsert_directory_record(tx, repo_id, &directory)?;
     }
     Ok(())
 }

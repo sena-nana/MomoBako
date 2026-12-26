@@ -180,10 +180,11 @@ fn write_sync_log(
     });
 }
 
+/// 库里已有的素材记录，按路径找。删掉的也在里面，文件回来时接着用。
 pub(super) fn load_existing_asset_records(
     tx: &Transaction<'_>,
     repo_id: &str,
-) -> Result<Vec<(String, String, ExistingAssetRecord)>, rusqlite::Error> {
+) -> Result<BTreeMap<String, ExistingAssetRecord>, rusqlite::Error> {
     let mut existing_stmt = tx.prepare(
         r#"
         SELECT
@@ -199,14 +200,14 @@ pub(super) fn load_existing_asset_records(
           provider_id,
           provider_item_id,
           source_payload_json,
-          local_absolute_path
+          local_absolute_path,
+          missing_since
         FROM assets
         WHERE repo_id = ?1
         "#,
     )?;
     let existing_rows = existing_stmt.query_map([repo_id], |row| {
         Ok((
-            row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
             ExistingAssetRecord {
                 asset_id: row.get::<_, String>(0)?,
@@ -221,10 +222,27 @@ pub(super) fn load_existing_asset_records(
                 provider_item_id: row.get::<_, Option<String>>(10)?,
                 source_payload: parse_json_column_nullable(row.get::<_, Option<String>>(11)?)?,
                 local_absolute_path: row.get::<_, Option<String>>(12)?,
+                missing_since: row.get::<_, Option<String>>(13)?,
             },
         ))
     })?;
-    existing_rows.collect::<Result<Vec<_>, _>>()
+    existing_rows.collect()
+}
+
+/// 已有素材的元数据，按路径找，给插件算默认值时参考。
+pub(super) fn load_metadata_by_path(
+    tx: &Transaction<'_>,
+    existing: &BTreeMap<String, ExistingAssetRecord>,
+) -> Result<BTreeMap<String, BTreeMap<String, serde_json::Value>>, rusqlite::Error> {
+    let asset_ids = existing
+        .values()
+        .map(|record| record.asset_id.clone())
+        .collect::<Vec<_>>();
+    let mut by_asset_id = load_metadata_maps_for_assets(tx, &asset_ids)?;
+    Ok(existing
+        .iter()
+        .filter_map(|(path, record)| Some((path.clone(), by_asset_id.remove(&record.asset_id)?)))
+        .collect())
 }
 
 fn discovered_file_absolute_path(file: &DiscoveredFile) -> Result<&Path, rusqlite::Error> {
@@ -655,21 +673,9 @@ pub(super) fn sync_repository_files(
         }),
     );
 
-    let existing = load_existing_asset_records(tx, &repo.summary.repo_id)?;
-    let existing_asset_ids = existing
-        .iter()
-        .map(|(_asset_id, _path, record)| record.asset_id.clone())
-        .collect::<Vec<_>>();
-    let existing_metadata_by_asset_id = load_metadata_maps_for_assets(tx, &existing_asset_ids)?;
-    let existing_metadata_by_path = existing
-        .iter()
-        .filter_map(|(_asset_id, path, record)| {
-            existing_metadata_by_asset_id
-                .get(&record.asset_id)
-                .cloned()
-                .map(|metadata| (path.clone(), metadata))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let mut existing_by_path = load_existing_asset_records(tx, &repo.summary.repo_id)?;
+    adopt_moved_files(tx, repo, &files, &mut existing_by_path, |_| true)?;
+    let existing_metadata_by_path = load_metadata_by_path(tx, &existing_by_path)?;
     write_sync_log(
         &repo.summary.repo_id,
         "info",
@@ -705,10 +711,6 @@ pub(super) fn sync_repository_files(
             "defaultPathCount": plugin_defaults_by_path.len(),
         }),
     );
-    let mut existing_by_path = existing
-        .into_iter()
-        .map(|(_asset_id, path, record)| (path, record))
-        .collect::<BTreeMap<_, _>>();
     let tree = list_backend_tree(service_root, repo, &repo_root).map_err(|error| {
         rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
             std::io::ErrorKind::Other,
@@ -763,7 +765,7 @@ pub(super) fn sync_repository_files(
         if record.status == "deleted" {
             continue;
         }
-        asset_store::mark_asset_deleted(tx, &record.asset_id, &now)?;
+        asset_store::mark_asset_missing(tx, &record.asset_id, &now)?;
         mark_hardlink_member_missing(tx, &repo.summary.repo_id, &record.asset_id)?;
         insert_event(
             tx,

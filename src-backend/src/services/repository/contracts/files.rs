@@ -379,6 +379,8 @@ pub(in super::super) struct ExistingAssetRecord {
     pub(in super::super) provider_item_id: Option<String>,
     pub(in super::super) source_payload: Option<serde_json::Value>,
     pub(in super::super) local_absolute_path: Option<String>,
+    /// 同步什么时候发现它不见了；在程序里删掉的没有。
+    pub(in super::super) missing_since: Option<String>,
 }
 
 #[derive(Debug, Clone)]

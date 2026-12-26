@@ -12,6 +12,7 @@ mod grouping;
 mod lifecycle;
 mod lookup;
 mod metadata;
+mod moved_files;
 mod netease_playlists;
 mod organize;
 mod permissions;

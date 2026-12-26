@@ -1,0 +1,221 @@
+//! 文件夹记录和文件夹编号，两张表只在这里改。
+//!
+//! `directories` 是扫描结果，每次全量同步都整份重写。说明、规则、条件、顺序这些用户加上去的东西不能
+//! 跟着丢，所以认 `folder_ids` 里的编号，不认路径。在程序里改名、移动，或者同步器认出整个文件夹
+//! 换了地方时，编号跟着走；文件夹不见了，编号留着并记下时间，同一条路径回来时还是它。
+
+use super::*;
+
+/// 用扫描结果整份换掉文件夹记录，再对一遍编号。
+pub(super) fn replace_directory_records(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    directories: &[DirectoryRecord],
+) -> Result<(), rusqlite::Error> {
+    tx.execute("DELETE FROM directories WHERE repo_id = ?1", [repo_id])?;
+    for directory in directories {
+        write_directory(tx, repo_id, directory)?;
+    }
+    reconcile_folder_ids(tx, repo_id)
+}
+
+/// 记下一个文件夹，没有编号的给一个。
+pub(super) fn upsert_directory_record(
+    connection: &Connection,
+    repo_id: &str,
+    directory: &DirectoryRecord,
+) -> Result<(), rusqlite::Error> {
+    write_directory(connection, repo_id, directory)?;
+    ensure_folder_id(connection, repo_id, &directory.path)?;
+    Ok(())
+}
+
+fn write_directory(
+    connection: &Connection,
+    repo_id: &str,
+    directory: &DirectoryRecord,
+) -> Result<(), rusqlite::Error> {
+    connection
+        .prepare_cached(
+            r#"
+            INSERT INTO directories (repo_id, path, parent_path, name, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(repo_id, path)
+            DO UPDATE SET
+              parent_path = excluded.parent_path,
+              name = excluded.name,
+              updated_at = excluded.updated_at
+            "#,
+        )?
+        .execute([
+            repo_id,
+            &directory.path,
+            &directory.parent_path,
+            &directory.name,
+            &directory.updated_at,
+        ])?;
+    Ok(())
+}
+
+/// 文件夹没了，连同里面的。编号留着，等它回来。
+pub(super) fn forget_directory_tree(
+    connection: &Connection,
+    repo_id: &str,
+    path: &str,
+) -> Result<(), rusqlite::Error> {
+    let (from, to) = below(path);
+    connection.execute(
+        "DELETE FROM directories WHERE repo_id = ?1 AND (path = ?2 OR (path >= ?3 AND path < ?4))",
+        [repo_id, path, &from, &to],
+    )?;
+    connection.execute(
+        r#"
+        UPDATE folder_ids SET missing_since = ?5
+        WHERE repo_id = ?1 AND missing_since IS NULL
+          AND (path = ?2 OR (path >= ?3 AND path < ?4))
+        "#,
+        [repo_id, path, &from, &to, &now_rfc3339()],
+    )?;
+    Ok(())
+}
+
+/// 整个文件夹从 `source` 到了 `target`：编号、里面各级文件夹的编号和自定义封面跟过去。
+pub(super) fn relocate_folder(
+    connection: &Connection,
+    repo_id: &str,
+    source: &str,
+    target: &str,
+) -> Result<(), rusqlite::Error> {
+    if source == target {
+        return Ok(());
+    }
+    let (from, to) = below(source);
+    let moving = connection
+        .prepare_cached(
+            r#"
+            SELECT folder_id, path FROM folder_ids
+            WHERE repo_id = ?1 AND missing_since IS NULL
+              AND (path = ?2 OR (path >= ?3 AND path < ?4))
+            "#,
+        )?
+        .query_map([repo_id, source, &from, &to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let now = now_rfc3339();
+    for (folder_id, path) in moving {
+        let path = format!("{target}{}", &path[source.len()..]);
+        // 那里已经有编号的话是新建时给的，搬过来的这个才是用户认得的。
+        connection.execute(
+            r#"
+            UPDATE folder_ids SET missing_since = ?3
+            WHERE repo_id = ?1 AND path = ?2 AND missing_since IS NULL
+            "#,
+            [repo_id, &path, &now],
+        )?;
+        connection.execute(
+            "UPDATE folder_ids SET path = ?2, last_seen_at = ?3 WHERE folder_id = ?1",
+            [&folder_id, &path, &now],
+        )?;
+    }
+    connection.execute(
+        r#"
+        UPDATE OR REPLACE entry_thumbnails
+        SET path = ?5 || substr(path, length(?2) + 1)
+        WHERE repo_id = ?1 AND (path = ?2 OR (path >= ?3 AND path < ?4))
+        "#,
+        [repo_id, source, &from, &to, target],
+    )?;
+    Ok(())
+}
+
+/// 这条路径现在的编号，没有时给一个。以前在这里不见了的文件夹回来了，还用原来的编号。
+pub(super) fn ensure_folder_id(
+    connection: &Connection,
+    repo_id: &str,
+    path: &str,
+) -> Result<Option<String>, rusqlite::Error> {
+    if path.is_empty() {
+        return Ok(None);
+    }
+    if let Some(folder_id) = folder_id_at(connection, repo_id, path)? {
+        return Ok(Some(folder_id));
+    }
+    let now = now_rfc3339();
+    let returned = connection
+        .prepare_cached(
+            r#"
+            UPDATE folder_ids SET missing_since = NULL, last_seen_at = ?3
+            WHERE folder_id = (
+              SELECT folder_id FROM folder_ids
+              WHERE repo_id = ?1 AND path = ?2 AND missing_since IS NOT NULL
+              ORDER BY missing_since DESC LIMIT 1
+            )
+            RETURNING folder_id
+            "#,
+        )?
+        .query_row([repo_id, path, &now], |row| row.get::<_, String>(0))
+        .optional()?;
+    if returned.is_some() {
+        return Ok(returned);
+    }
+    let digest = sha256_hex(&[repo_id.as_bytes(), path.as_bytes(), now.as_bytes()]);
+    let folder_id = format!("fld-{}", safe_prefix(&digest, 24));
+    connection
+        .prepare_cached(
+            "INSERT INTO folder_ids (folder_id, repo_id, path, last_seen_at) VALUES (?1, ?2, ?3, ?4)",
+        )?
+        .execute([&folder_id, repo_id, path, &now])?;
+    Ok(Some(folder_id))
+}
+
+/// 这条路径现在的编号。
+pub(super) fn folder_id_at(
+    connection: &Connection,
+    repo_id: &str,
+    path: &str,
+) -> Result<Option<String>, rusqlite::Error> {
+    connection
+        .prepare_cached(
+            "SELECT folder_id FROM folder_ids WHERE repo_id = ?1 AND path = ?2 AND missing_since IS NULL",
+        )?
+        .query_row([repo_id, path], |row| row.get(0))
+        .optional()
+}
+
+/// 让编号和 `directories` 对上：没见过的给编号，不见了的记下时间。
+pub(super) fn reconcile_folder_ids(
+    connection: &Connection,
+    repo_id: &str,
+) -> Result<(), rusqlite::Error> {
+    connection.execute(
+        r#"
+        UPDATE folder_ids SET missing_since = ?2
+        WHERE repo_id = ?1 AND missing_since IS NULL AND NOT EXISTS (
+          SELECT 1 FROM directories d WHERE d.repo_id = ?1 AND d.path = folder_ids.path
+        )
+        "#,
+        [repo_id, &now_rfc3339()],
+    )?;
+    let unnumbered = connection
+        .prepare(
+            r#"
+            SELECT path FROM directories d
+            WHERE repo_id = ?1 AND path != '' AND NOT EXISTS (
+              SELECT 1 FROM folder_ids f
+              WHERE f.repo_id = ?1 AND f.path = d.path AND f.missing_since IS NULL
+            )
+            "#,
+        )?
+        .query_map([repo_id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for path in unnumbered {
+        ensure_folder_id(connection, repo_id, &path)?;
+    }
+    Ok(())
+}
+
+/// 文件夹里面的路径落在这个区间。写成区间能用上索引，名字里有 `%`、`_` 也不会认错。
+pub(super) fn below(path: &str) -> (String, String) {
+    (format!("{path}/"), format!("{path}0"))
+}

@@ -30,7 +30,8 @@ pub(super) struct AssetLocation<'a> {
     pub(super) path: &'a str,
     pub(super) filename: &'a str,
     pub(super) extension: &'a str,
-    pub(super) modified_at: &'a str,
+    /// 文件自己的修改时间；整个文件夹改名时里面的文件没有动过，留空。
+    pub(super) modified_at: Option<&'a str>,
 }
 
 /// 撞上已有记录时怎么办。
@@ -96,7 +97,7 @@ pub(super) fn update_scanned_asset(
             r#"
             UPDATE assets
             SET filename = ?3, extension = ?4, size_bytes = ?5, modified_at = ?6, hash = ?7,
-                status = ?8, updated_at = ?9, thumbnail_path = ?10, is_virtual = ?11,
+                status = ?8, missing_since = NULL, updated_at = ?9, thumbnail_path = ?10, is_virtual = ?11,
                 provider_id = ?12, provider_item_id = ?13, source_payload_json = ?14,
                 local_absolute_path = ?15
             WHERE repo_id = ?1 AND asset_id = ?2
@@ -167,7 +168,8 @@ pub(super) fn relocate_asset(
         .prepare_cached(
             r#"
             UPDATE assets
-            SET path = ?2, filename = ?3, extension = ?4, modified_at = ?5, updated_at = ?5
+            SET path = ?2, filename = ?3, extension = ?4,
+                modified_at = COALESCE(?5, modified_at), updated_at = ?6
             WHERE asset_id = ?1
             "#,
         )?
@@ -176,7 +178,8 @@ pub(super) fn relocate_asset(
             location.path,
             location.filename,
             location.extension,
-            location.modified_at
+            location.modified_at,
+            now_rfc3339()
         ])?;
     Ok(())
 }
@@ -194,7 +197,7 @@ pub(super) fn park_asset(
     Ok(())
 }
 
-/// 文件没了。记录留着，标签和历史等它回来还能用。
+/// 在程序里删掉的。记录留着，还原以后标签和历史还能用。
 pub(super) fn mark_asset_deleted(
     connection: &Connection,
     asset_id: &str,
@@ -202,7 +205,27 @@ pub(super) fn mark_asset_deleted(
 ) -> Result<(), rusqlite::Error> {
     connection
         .prepare_cached(
-            "UPDATE assets SET status = 'deleted', updated_at = ?2 WHERE asset_id = ?1",
+            r#"
+            UPDATE assets SET status = 'deleted', missing_since = NULL, updated_at = ?2
+            WHERE asset_id = ?1
+            "#,
+        )?
+        .execute([asset_id, now])?;
+    Ok(())
+}
+
+/// 同步时发现文件不见了。也许是在程序外搬走的，记下时间，过一会儿在别处出现时还认得（`sync_moves`）。
+pub(super) fn mark_asset_missing(
+    connection: &Connection,
+    asset_id: &str,
+    now: &str,
+) -> Result<(), rusqlite::Error> {
+    connection
+        .prepare_cached(
+            r#"
+            UPDATE assets SET status = 'deleted', missing_since = ?2, updated_at = ?2
+            WHERE asset_id = ?1
+            "#,
         )?
         .execute([asset_id, now])?;
     Ok(())
@@ -219,6 +242,7 @@ pub(super) fn confirm_asset_present(
         r#"
         UPDATE assets
         SET status = CASE status WHEN 'deleted' THEN 'synced' ELSE status END,
+            missing_since = NULL,
             local_absolute_path = CASE WHEN local_absolute_path IS NULL THEN NULL ELSE ?3 END
         WHERE asset_id = ?1 AND path = ?2
         "#,
@@ -240,7 +264,7 @@ pub(super) fn set_asset_thumbnail(
     Ok(())
 }
 
-/// 改过元数据：版本加一，返回新版本。
+/// 改过元数据：版本加一，返回新版本。文件本身没动，修改时间不变。
 pub(super) fn bump_asset_version(
     connection: &Connection,
     asset_id: &str,
@@ -248,7 +272,7 @@ pub(super) fn bump_asset_version(
 ) -> Result<i64, rusqlite::Error> {
     connection.query_row(
         r#"
-        UPDATE assets SET version = version + 1, updated_at = ?2, modified_at = ?2
+        UPDATE assets SET version = version + 1, updated_at = ?2
         WHERE asset_id = ?1 RETURNING version
         "#,
         [asset_id, now],

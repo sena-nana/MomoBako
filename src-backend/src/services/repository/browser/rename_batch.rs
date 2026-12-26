@@ -152,10 +152,13 @@ fn rename_one(
             &tx,
             &repo.summary.repo_id,
             source,
-            &target,
-            name,
-            &renamed.extension.unwrap_or_default(),
-            &renamed.modified_at.unwrap_or_else(now_rfc3339),
+            &asset_store::AssetLocation {
+                path: &target,
+                filename: name,
+                extension: &renamed.extension.unwrap_or_default(),
+                modified_at: Some(&renamed.modified_at.unwrap_or_else(now_rfc3339)),
+            },
+            source,
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;

@@ -7,7 +7,7 @@ pub(super) const REPO_TRASH_DIR: &str = "trash";
 pub(super) const REPO_TRASH_MANIFEST_FILE_NAME: &str = "trash.json";
 pub(super) const REPO_METADATA_FILE_NAME: &str = "repository.json";
 pub(super) const REPO_DB_FILE_NAME: &str = "metadata.db";
-pub(super) const REPO_SCHEMA_VERSION: i64 = 5;
+pub(super) const REPO_SCHEMA_VERSION: i64 = 6;
 pub(super) const THUMBNAIL_SIZE: u32 = 256;
 pub(super) const MAX_REMOTE_THUMBNAIL_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -75,8 +75,24 @@ CREATE TABLE IF NOT EXISTS assets (
   provider_item_id TEXT,
   source_payload_json TEXT,
   local_absolute_path TEXT,
+  -- 同步什么时候发现文件不见了；在程序里删掉的没有。认搬家要用（sync_moves）。
+  missing_since TEXT,
   FOREIGN KEY(repo_id) REFERENCES repositories(repo_id)
 );
+
+-- 文件夹编号：说明、规则、条件认它，不认路径。directories 是扫描结果，会整份重写。
+CREATE TABLE IF NOT EXISTS folder_ids (
+  folder_id TEXT PRIMARY KEY,
+  repo_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  missing_since TEXT,
+  FOREIGN KEY(repo_id) REFERENCES repositories(repo_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_folder_ids_present
+ON folder_ids(repo_id, path) WHERE missing_since IS NULL;
+CREATE INDEX IF NOT EXISTS idx_folder_ids_path ON folder_ids(repo_id, path);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_assets_repo_path ON assets(repo_id, path);
 CREATE INDEX IF NOT EXISTS idx_assets_repo_filename ON assets(repo_id, filename);

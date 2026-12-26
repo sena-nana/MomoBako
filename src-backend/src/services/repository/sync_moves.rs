@@ -1,0 +1,249 @@
+//! 认出在程序外改了名或换了位置的文件。
+//!
+//! 扫描只看得到「旧路径没了、新路径多出来」。照删除加新增处理的话，标签、评分、历史都留在旧记录上，
+//! 所以先按大小和内容哈希对一遍：恰好一对一就当作搬家，素材编号不变；认不准的一律不认。
+//!
+//! 1. 不见了的文件和没见过的文件，只在大小相同时才读内容算哈希。
+//! 2. 同一份内容只有一个旧的、一个新的，就是它搬过去了。
+//! 3. 一个文件夹里过半的文件都到了同一个没见过的文件夹，就是整个文件夹搬了：编号跟过去，
+//!    里面剩下的按相对路径认，小文件和重复的文件也就不会丢。
+
+use super::*;
+
+/// 比这小的文件内容一样也说明不了是同一个（空文件、`desktop.ini` 之类）。
+const SMALLEST_TELLING_SIZE: i64 = 4096;
+
+/// 改名的两半可能分两批报来：同步标成不见以后，这么久以内仍参与认搬家。
+const MISSING_GRACE: time::Duration = time::Duration::minutes(10);
+
+type Existing = BTreeMap<String, ExistingAssetRecord>;
+
+/// 把搬了家的素材记录换到新路径，`existing` 跟着更新。`is_missing` 说一条路径这次扫描是不是确实没了。
+pub(super) fn adopt_moved_files(
+    tx: &Transaction<'_>,
+    repo: &RepositoryRecord,
+    files: &[DiscoveredFile],
+    existing: &mut Existing,
+    is_missing: impl Fn(&str) -> bool,
+) -> Result<(), rusqlite::Error> {
+    let repo_id = &repo.summary.repo_id;
+    let arrived = files
+        .iter()
+        .filter(|file| !file.is_virtual && !existing.contains_key(&file.relative_path))
+        .collect::<Vec<_>>();
+    if arrived.is_empty() {
+        return Ok(());
+    }
+    let found = files
+        .iter()
+        .map(|file| file.relative_path.as_str())
+        .collect::<HashSet<_>>();
+    let now = OffsetDateTime::now_utc();
+    let gone = existing
+        .iter()
+        .filter(|(path, record)| {
+            !record.is_virtual
+                && !found.contains(path.as_str())
+                && record.hash.as_deref().is_some_and(is_content_hash)
+                && if record.status == "deleted" {
+                    record.missing_since.as_deref().is_some_and(|at| {
+                        parse_rfc3339_timestamp(at).is_some_and(|at| now - at <= MISSING_GRACE)
+                    })
+                } else {
+                    is_missing(path)
+                }
+        })
+        .map(|(path, record)| (path.clone(), record.clone()))
+        .collect::<BTreeMap<_, _>>();
+    if gone.is_empty() {
+        return Ok(());
+    }
+
+    let mut hashes = ArrivedHashes::default();
+    let mut moves = pair_by_content(&gone, &arrived, &mut hashes);
+    let folders = moved_folders(tx, repo, &gone, &arrived, &mut hashes, &mut moves)?;
+    if moves.is_empty() {
+        return Ok(());
+    }
+
+    for (source, file) in &moves {
+        // 最外面的那个才是真正动了的，作品文件夹要看它在不在里面。
+        let along = folders
+            .iter()
+            .filter(|(folder, _)| is_below(source, folder))
+            .map(|(folder, _)| folder.as_str())
+            .min_by_key(|folder| folder.len())
+            .unwrap_or(source);
+        rename_file_asset_record(
+            tx,
+            repo_id,
+            source,
+            &asset_store::AssetLocation {
+                path: &file.relative_path,
+                filename: &file.filename,
+                extension: &file.extension,
+                modified_at: Some(&file.modified_at),
+            },
+            along,
+        )?;
+        let Some(mut record) = existing.remove(source) else {
+            continue;
+        };
+        // 内容核对过了，后面写入时不用再算一遍。
+        record.modified_at = file.modified_at.clone();
+        existing.insert(file.relative_path.clone(), record);
+    }
+    // 从外到里，里层的编号已经跟着外层走了，再搬就找不到，不会搬两次。
+    for (source, target) in &folders {
+        folders::relocate_folder(tx, repo_id, source, target)?;
+    }
+    crate::app_log!(
+        "info",
+        "repository.sync",
+        "movedFilesRecognized",
+        "认出在程序外改名或移动的文件，标签和历史跟过去了。",
+        serde_json::json!({
+            "repoId": repo_id,
+            "files": moves.len(),
+            "folders": folders,
+            "samples": moves.iter().take(12)
+                .map(|(source, file)| [source.as_str(), file.relative_path.as_str()])
+                .collect::<Vec<_>>(),
+        })
+    );
+    Ok(())
+}
+
+/// 没见过的文件的内容哈希，每个最多读一次；读不了的当作认不出，写入时会照常报错。
+#[derive(Default)]
+struct ArrivedHashes(HashMap<String, Option<String>>);
+
+impl ArrivedHashes {
+    fn of(&mut self, file: &DiscoveredFile) -> Option<&str> {
+        self.0
+            .entry(file.relative_path.clone())
+            .or_insert_with(|| {
+                let path = file.absolute_path.as_deref()?;
+                file_sha256_hash(path)
+                    .inspect_err(|error| {
+                        crate::app_log!(
+                            "warn",
+                            "repository.sync",
+                            "hashArrivedFileFailed",
+                            "新文件读不了，没法认它是不是从别处搬来的。",
+                            serde_json::json!({ "path": file.relative_path, "error": error })
+                        );
+                    })
+                    .ok()
+            })
+            .as_deref()
+    }
+}
+
+/// 同一份内容恰好一旧一新的，配成一对。
+fn pair_by_content<'a>(
+    gone: &Existing,
+    arrived: &[&'a DiscoveredFile],
+    hashes: &mut ArrivedHashes,
+) -> BTreeMap<String, &'a DiscoveredFile> {
+    let telling = |size: i64| size >= SMALLEST_TELLING_SIZE;
+    let sizes = gone
+        .values()
+        .map(|record| record.size_bytes)
+        .filter(|size| telling(*size))
+        .collect::<HashSet<_>>();
+    let mut old = HashMap::<&str, Vec<&str>>::new();
+    for (path, record) in gone.iter().filter(|(_, record)| telling(record.size_bytes)) {
+        let hash = record.hash.as_deref().unwrap_or_default();
+        old.entry(hash).or_default().push(path);
+    }
+    let mut new = HashMap::<String, Vec<&DiscoveredFile>>::new();
+    for file in arrived
+        .iter()
+        .filter(|file| sizes.contains(&file.size_bytes))
+    {
+        if let Some(hash) = hashes.of(file) {
+            new.entry(hash.to_string()).or_default().push(file);
+        }
+    }
+    old.into_iter()
+        .filter_map(
+            |(hash, sources)| match (&sources[..], new.get(hash)?.as_slice()) {
+                ([source], [file]) => Some((source.to_string(), *file)),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// 整个搬走的文件夹，由外到里排，里面剩下的文件一起认进 `moves`。
+///
+/// 已经认出来的文件只用来提候选：两边路径从文件往上退，剩下的部分一样长就算一对文件夹。原来的确实
+/// 不在了、新的以前没见过，再逐个核对里面的文件，过半到了同一个相对位置才算。
+fn moved_folders<'a>(
+    tx: &Transaction<'_>,
+    repo: &RepositoryRecord,
+    gone: &Existing,
+    arrived: &[&'a DiscoveredFile],
+    hashes: &mut ArrivedHashes,
+    moves: &mut BTreeMap<String, &'a DiscoveredFile>,
+) -> Result<Vec<(String, String)>, rusqlite::Error> {
+    let mut candidates = std::collections::BTreeSet::<(String, String)>::new();
+    for (source, file) in moves.iter() {
+        let mut pair = (
+            parent_relative_path(source),
+            parent_relative_path(&file.relative_path),
+        );
+        while !pair.0.is_empty() && !pair.1.is_empty() && pair.0 != pair.1 {
+            candidates.insert(pair.clone());
+            if name_of(&pair.0) != name_of(&pair.1) {
+                break;
+            }
+            pair = (parent_relative_path(&pair.0), parent_relative_path(&pair.1));
+        }
+    }
+    let root = Path::new(&repo.summary.path);
+    let by_path = arrived
+        .iter()
+        .map(|file| (file.relative_path.as_str(), *file))
+        .collect::<HashMap<_, _>>();
+    let mut folders = Vec::new();
+    for (source, target) in candidates {
+        if root.join(&source).exists()
+            || folders::folder_id_at(tx, &repo.summary.repo_id, &target)?.is_some()
+        {
+            continue;
+        }
+        let inside = gone.iter().filter(|(path, _)| is_below(path, &source));
+        let (mut total, mut there, mut found) = (0, 0, Vec::new());
+        for (path, record) in inside {
+            total += 1;
+            if let Some(file) = moves.get(path) {
+                there += usize::from(is_below(&file.relative_path, &target));
+                continue;
+            }
+            let landed = format!("{target}{}", &path[source.len()..]);
+            let same = by_path.get(landed.as_str()).filter(|file| {
+                file.size_bytes == record.size_bytes && hashes.of(file) == record.hash.as_deref()
+            });
+            if let Some(file) = same {
+                there += 1;
+                found.push((path.clone(), *file));
+            }
+        }
+        if there * 2 > total {
+            moves.extend(found);
+            folders.push((source, target));
+        }
+    }
+    Ok(folders)
+}
+
+fn is_below(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn name_of(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}

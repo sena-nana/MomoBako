@@ -42,6 +42,7 @@ mod facade;
 mod field_values;
 mod file_transfer;
 mod filesystem_backend;
+mod folders;
 mod grouping;
 mod importing;
 #[cfg(test)]
@@ -71,6 +72,7 @@ mod sync_engine;
 mod sync_hardlink;
 mod sync_incremental;
 mod sync_metadata;
+mod sync_moves;
 #[cfg(test)]
 mod test_plugin;
 pub(crate) mod test_support;
@@ -105,6 +107,7 @@ pub(crate) use self::file_transfer::{
     backend_summary_supports_local_root_access, backend_summary_supports_local_write_access,
 };
 use self::filesystem_backend::*;
+use self::folders::*;
 pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider};
 pub(crate) use self::lookup::{Lookup, PluginLookupHost};
 use self::pathing::*;
@@ -154,6 +157,7 @@ use self::sync_incremental::{
     upsert_changed_directory_records,
 };
 use self::sync_metadata::*;
+use self::sync_moves::*;
 #[cfg(test)]
 pub(crate) use self::test_plugin::{
     call_local_filesystem, disable_local_filesystem_adapter, enable_local_filesystem_adapter,

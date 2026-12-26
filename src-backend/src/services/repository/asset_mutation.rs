@@ -61,32 +61,23 @@ fn restore_displaced_record(
 }
 
 /// 文件改名或换位置以后，把它的素材记录、缩略图、硬链接关联和待确认的硬链接都换到新路径。
+/// `moved` 是这次整个动了的那个文件或文件夹。
 pub(super) fn rename_file_asset_record(
     tx: &Transaction<'_>,
     repo_id: &str,
     source_path: &str,
-    target_path: &str,
-    new_name: &str,
-    new_extension: &str,
-    modified_at: &str,
+    location: &asset_store::AssetLocation<'_>,
+    moved: &str,
 ) -> Result<(), rusqlite::Error> {
+    let target_path = location.path;
     let Some(asset_id) = asset_id_at(tx, repo_id, source_path)? else {
         return Ok(());
     };
-    whole_folder::forget_left_folder(tx, &asset_id, source_path, target_path, source_path)?;
+    whole_folder::forget_left_folder(tx, &asset_id, source_path, target_path, moved)?;
     if source_path != target_path {
         displace_record_at(tx, repo_id, target_path)?;
     }
-    asset_store::relocate_asset(
-        tx,
-        &asset_id,
-        &asset_store::AssetLocation {
-            path: target_path,
-            filename: new_name,
-            extension: new_extension,
-            modified_at,
-        },
-    )?;
+    asset_store::relocate_asset(tx, &asset_id, location)?;
 
     tx.execute(
         r#"
@@ -177,6 +168,10 @@ pub(super) fn rename_directory_asset_records(
             .map(|value| value.to_string_lossy().to_string())
             .unwrap_or_default();
         whole_folder::forget_left_folder(tx, &asset_id, &old_path, &new_path, source_path)?;
+        if new_path != old_path {
+            // 目标那里可能留着以前删掉的同名文件的记录。
+            displace_record_at(tx, repo_id, &new_path)?;
+        }
 
         asset_store::relocate_asset(
             tx,
@@ -185,7 +180,7 @@ pub(super) fn rename_directory_asset_records(
                 path: &new_path,
                 filename: &filename,
                 extension: &extension,
-                modified_at: &now,
+                modified_at: None,
             },
         )?;
         tx.execute(
@@ -198,7 +193,7 @@ pub(super) fn rename_directory_asset_records(
         )?;
     }
 
-    Ok(())
+    folders::relocate_folder(tx, repo_id, source_path, target_path)
 }
 
 pub(super) fn move_directory_contents_to_parent(
@@ -301,7 +296,7 @@ pub(super) fn rename_directory_move_asset_records(
                 path: target_path,
                 filename: &filename,
                 extension: &extension,
-                modified_at: &now,
+                modified_at: None,
             },
         )?;
         tx.execute(

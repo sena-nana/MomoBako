@@ -19,8 +19,13 @@ pub(in super::super) fn create_directory(
             &repo.backend_record,
         )?;
         let path = join_relative_path(&parent_path, &name);
-        upsert_directory_record(&connection, &request.repo_id, &path, &parent_path, &name)
-            .map_err(db_error)?;
+        let directory = DirectoryRecord {
+            path,
+            parent_path: parent_path.clone(),
+            name,
+            updated_at: now_rfc3339(),
+        };
+        upsert_directory_record(&connection, &request.repo_id, &directory).map_err(db_error)?;
     } else {
         let _ = state.sync_repository(SyncRequest {
             repo_id: request.repo_id.clone(),
@@ -235,10 +240,13 @@ pub(in super::super) fn move_entries_cancellable(
                 &tx,
                 &request.repo_id,
                 &entry.source_relative_path,
-                &entry.target_relative_path,
-                &entry.target_name,
-                &extension,
-                &modified_at,
+                &asset_store::AssetLocation {
+                    path: &entry.target_relative_path,
+                    filename: &entry.target_name,
+                    extension: &extension,
+                    modified_at: Some(&modified_at),
+                },
+                &entry.source_relative_path,
             )
             .map_err(db_error)?;
         }
@@ -310,10 +318,13 @@ pub(in super::super) fn rename_entry(
             &tx,
             &request.repo_id,
             &source_path,
-            &target_path,
-            &new_name,
-            &extension,
-            &modified_at,
+            &asset_store::AssetLocation {
+                path: &target_path,
+                filename: &new_name,
+                extension: &extension,
+                modified_at: Some(&modified_at),
+            },
+            &source_path,
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;

@@ -247,6 +247,9 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
     if !columns.iter().any(|column| column == "last_accessed_at") {
         connection.execute("ALTER TABLE assets ADD COLUMN last_accessed_at TEXT", [])?;
     }
+    if !columns.iter().any(|column| column == "missing_since") {
+        connection.execute("ALTER TABLE assets ADD COLUMN missing_since TEXT", [])?;
+    }
     connection.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS directories (
@@ -551,6 +554,15 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
     )?;
     if previous_version < 5 {
         migrate_listening_progress(connection)?;
+    }
+    if previous_version < 6 {
+        let repo_ids = connection
+            .prepare("SELECT repo_id FROM repositories")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for repo_id in repo_ids {
+            folders::reconcile_folder_ids(connection, &repo_id)?;
+        }
     }
     connection.execute(
         r#"

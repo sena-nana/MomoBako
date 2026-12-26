@@ -575,11 +575,7 @@ impl<'a> Runner<'a> {
                         // 不是空的，留着。
                         Err(_) => continue,
                     }
-                    self.connection
-                        .execute(
-                            "DELETE FROM directories WHERE repo_id = ?1 AND path = ?2",
-                            params![self.repo_id, step.to],
-                        )
+                    forget_directory_tree(&self.connection, &self.repo_id, &step.to)
                         .map_err(db_error)?;
                     self.mark(index, StepStatus::Undone, None)?;
                 }
@@ -768,8 +764,13 @@ fn record_location(
         .map(|value| value.to_string_lossy().to_string())
         .unwrap_or_default();
     if asset_path(tx, asset_id)?.as_deref() == Some(from) {
-        rename_file_asset_record(tx, repo_id, from, to, name, &extension, &modified_at)
-            .map_err(db_error)?;
+        let location = asset_store::AssetLocation {
+            path: to,
+            filename: name,
+            extension: &extension,
+            modified_at: Some(&modified_at),
+        };
+        rename_file_asset_record(tx, repo_id, from, &location, from).map_err(db_error)?;
     }
     // 断电以后先跑过一次同步的，这个素材可能已经被记成删除。
     asset_store::confirm_asset_present(tx, asset_id, to, &absolute.to_string_lossy())

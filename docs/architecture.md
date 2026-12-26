@@ -35,10 +35,14 @@
 
 - 数据库结构版本比程序认识的新时拒绝打开，文件一个字节都不改；资源库仍留在列表里，提示先更新程序。
 
+- `assets`、`metadata`、`tags` 只由 `asset_store` 写，`directories` 和 `folder_ids` 只由 `folders` 写。`directories` 是扫描结果，会整份重写；用户给文件夹加的东西认 `folder_ids` 里的编号
+- 素材的 `modified_at` 是文件自己的修改时间，改元数据只动 `updated_at` 和版本
+
 ## Sync Model
 
 - Full scan walks repository files excluding `.momo`
 - Existing asset paths are reconciled against disk
+- 旧路径没了、新路径多出来时先认搬家（`sync_moves`）：大小和内容哈希恰好一对一的，素材编号不变；过半文件到了同一个新文件夹的，算整个文件夹搬走，文件夹编号和里面的小文件一起跟过去。改名的两半分两批报来时，十分钟内仍认得。在程序里删掉的不参与
 - Missing files are marked `deleted`
 - New files create:
   - asset row
