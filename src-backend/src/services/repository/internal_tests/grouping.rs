@@ -334,7 +334,7 @@ fn progress_stays_out_of_history_and_drives_continue() {
 pub(super) fn downgrade(connection: &Connection) {
     connection
         .execute_batch(
-            "DROP TABLE asset_progress; DROP TABLE organize_steps; DROP TABLE organize_plans;
+            "DROP TABLE asset_progress; DROP TABLE operation_items; DROP TABLE operations;
              UPDATE schema_version SET version = 4 WHERE component = 'repository';",
         )
         .expect("downgrade");
@@ -487,7 +487,7 @@ fn failed_upgrade_keeps_the_old_database() {
     downgrade(&connection);
     // 用一个同名视图挡住建表。
     connection
-        .execute_batch("CREATE VIEW organize_steps AS SELECT 1 AS plan_id; CREATE TABLE asset_progress (wrong INTEGER);")
+        .execute_batch("CREATE VIEW operations AS SELECT 1 AS operation_id; CREATE TABLE asset_progress (wrong INTEGER);")
         .expect("obstacle");
     drop(connection);
 

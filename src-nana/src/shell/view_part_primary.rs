@@ -15,6 +15,7 @@ use nana_ui::runtime::{
 
 use super::hot::HotSignals;
 use super::inspect_search_view::{SearchPanelSignals, SearchPanelView};
+use super::operations::view::OperationSignals;
 use super::remount_state;
 use super::route_admin::AdminSignals;
 use super::route_continue::ContinueSignals;
@@ -38,6 +39,8 @@ pub(crate) enum RouteKey {
     Files,
     /// 没看完、没听完、没读完的条目。
     Continue,
+    /// 最近做过的事。
+    Operations,
     /// 有仓库时的搜索结果。
     Search,
     /// 还没有资源库时的搜索面板。
@@ -76,6 +79,7 @@ impl RouteKey {
                 WorkspacePanel::Files
                 | WorkspacePanel::Trash
                 | WorkspacePanel::Continue
+                | WorkspacePanel::Operations
                 | WorkspacePanel::SmartFolder
                 | WorkspacePanel::Playlist => Self::Empty,
             },
@@ -84,6 +88,7 @@ impl RouteKey {
                     Self::Files
                 }
                 WorkspacePanel::Continue => Self::Continue,
+                WorkspacePanel::Operations => Self::Operations,
                 WorkspacePanel::Playlist => Self::Playlists,
                 WorkspacePanel::Logs => Self::Logs,
                 WorkspacePanel::Extensions => Self::Extensions,
@@ -108,6 +113,7 @@ fn route_view(route: RouteKey, signals: RouteSignals, hot: HotSignals) -> AnyVie
         RouteKey::Actions => super::route_admin::actions(signals.admin),
         RouteKey::Files => super::route_files::view(signals.files, hot),
         RouteKey::Continue => super::route_continue::view(signals.continues),
+        RouteKey::Operations => super::operations::view::view(signals.operations),
         RouteKey::Playlists => super::route_playlists::view(signals.playlists, hot),
     }
 }
@@ -124,6 +130,7 @@ pub(crate) struct RouteSignals {
     admin: AdminSignals,
     files: FilesRouteSignals,
     continues: ContinueSignals,
+    operations: OperationSignals,
     playlists: PlaylistRouteSignals,
 }
 
@@ -137,6 +144,7 @@ impl RouteSignals {
             admin: AdminSignals::new(),
             files: FilesRouteSignals::new(model),
             continues: ContinueSignals::new(model),
+            operations: OperationSignals::new(model),
             playlists: PlaylistRouteSignals::new(model),
         }
     }
@@ -156,6 +164,7 @@ impl RouteSignals {
             RouteKey::Actions => self.admin.write_actions(model),
             RouteKey::Files => self.files.write(model),
             RouteKey::Continue => self.continues.write(model),
+            RouteKey::Operations => self.operations.write(model),
             RouteKey::Playlists => self.playlists.write(model),
         }
     }

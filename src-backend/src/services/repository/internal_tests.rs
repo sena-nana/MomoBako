@@ -14,6 +14,8 @@ mod lookup;
 mod metadata;
 mod moved_files;
 mod netease_playlists;
+mod operation;
+mod operation_recovery;
 mod organize;
 mod permissions;
 mod plugin_ui_actions;

@@ -52,6 +52,8 @@ impl Extraction<'_> {
             return Err("里面没有文件".to_string());
         }
         let mut layout = Layout::new(&target, &request.entries);
+        let name = operation::entry_name(&request.archive_path).to_string();
+        let mut operation = self.begin(&request.repo_id, name)?;
         let sizes = wanted.iter().map(|index| place.archive.files[*index].size);
         let total_bytes = sum_sizes(sizes);
         let placed = std::cell::RefCell::new(Vec::<String>::new());
@@ -69,10 +71,16 @@ impl Extraction<'_> {
             .hand_out(&wanted, &stop, &report, &mut |index, file| {
                 let path = &place.archive.files[index].path;
                 (self.locked)(&mut || {
-                    let relative = layout.settle(path, file)?;
-                    placed
-                        .borrow_mut()
-                        .push(join_relative_path(&target_path, &relative));
+                    let relative = layout.place(path);
+                    let full = join_relative_path(&target_path, &relative);
+                    operation.resume()?;
+                    let new = std::iter::once((full.as_str(), false));
+                    let put = operation
+                        .expect(&Expected::outermost_new(&repo_root, new))
+                        .and_then(|()| layout.put(&relative, file));
+                    operation.pause();
+                    put?;
+                    placed.borrow_mut().push(full);
                     Ok(())
                 })
             });
@@ -83,9 +91,13 @@ impl Extraction<'_> {
                 state.sync_repository(SyncRequest {
                     repo_id: request.repo_id.clone(),
                 })?;
-                remember_source(state, &repo, &paths, &request.archive_path)
+                remember_source(state, &repo, &paths, &request.archive_path)?;
+                operation.resume()?;
+                operation.settle()
             })?;
         }
+        // 半路停下时，放好的也能一次撤掉。
+        operation.finish(None)?;
         let failed = handed?;
         for (index, reason) in &failed {
             let path = &place.archive.files[*index].path;
@@ -100,6 +112,28 @@ impl Extraction<'_> {
             paths,
             failed: failures(&place.archive, failed),
         })
+    }
+}
+
+impl<'a> Extraction<'a> {
+    /// 登记成一件事。解压要很久，两次移动之间把恢复锁让出来。
+    fn begin(&self, repo_id: &str, archive: String) -> Result<Operation<'a>, String> {
+        let state = self.state;
+        let mut begun = None;
+        (self.locked)(&mut || {
+            let archive = archive.clone();
+            let mut operation = Operation::begin(
+                state,
+                repo_id,
+                state.desktop_origin(),
+                OperationKind::Import,
+                move |count| format!("从「{archive}」里取出来 {count} 项"),
+            )?;
+            operation.pause();
+            begun = Some(operation);
+            Ok(())
+        })?;
+        begun.ok_or_else(|| "没能开始解压".to_string())
     }
 }
 
@@ -128,8 +162,8 @@ impl<'a> Layout<'a> {
         }
     }
 
-    /// 把一个取好的文件移过去，交回它在目标文件夹里的相对路径。
-    fn settle(&mut self, path: &str, file: &Path) -> Result<String, String> {
+    /// 包里的一个文件放在目标文件夹里的哪儿，交回相对路径。
+    fn place(&mut self, path: &str) -> String {
         // 选中的那一项自己放在目标文件夹里，它在包里的上级不带。
         let chosen = self.chosen.iter().find(|chosen| {
             path.strip_prefix(chosen.as_str())
@@ -149,10 +183,14 @@ impl<'a> Layout<'a> {
                 name
             }
         };
-        let relative = match rest {
+        match rest {
             Some(rest) => format!("{name}/{rest}"),
             None => name,
-        };
+        }
+    }
+
+    /// 把取好的文件移到 `relative`。
+    fn put(&self, relative: &str, file: &Path) -> Result<(), String> {
         let mut place = self.target.to_path_buf();
         place.extend(relative.split('/'));
         if place.exists() {
@@ -161,8 +199,7 @@ impl<'a> Layout<'a> {
         if let Some(parent) = place.parent() {
             fs::create_dir_all(parent).map_err(io_error)?;
         }
-        move_file(file, &place)?;
-        Ok(relative)
+        move_file(file, &place)
     }
 
     /// 目标文件夹里还没有的名字：`a.png` 有了就叫 `a (2).png`。

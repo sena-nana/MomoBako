@@ -183,14 +183,10 @@ fn undoing_other_fields_does_not_bring_the_chosen_status_back() {
             source: None,
         })
         .expect("rating");
-    let undone = state
-        .undo_last_revision(RevisionActionRequest {
-            repo_id: repo_id.clone(),
-            asset_id: asset_id.clone(),
-        })
-        .expect("undo");
-    let status = undone
-        .asset
+    super::operation::undo(&state, &repo_id);
+    let status = state
+        .load_asset_detail(&repo_id, asset_id)
+        .expect("asset detail should load")
         .metadata
         .iter()
         .find(|entry| entry.key == "listeningStatus")

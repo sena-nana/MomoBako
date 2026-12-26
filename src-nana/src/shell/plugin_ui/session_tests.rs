@@ -7,8 +7,9 @@ use serde_json::json;
 use super::*;
 use crate::backend::services::repository::{
     PluginConfigSnapshot, PluginManifest, PluginUiActionKind, PluginUiActionsResult,
-    PluginUiBundle, PluginUiChange,
+    PluginUiBundle, PluginUiChange, PluginUiDone,
 };
+use crate::shell::operations::tests::answer_moved;
 use crate::shell::plugin_ui::PluginUis;
 use crate::shell::view_harness::ShellHarness;
 use crate::shell::{FileRow, WorkspacePanel, admin::AdminEffect};
@@ -342,13 +343,9 @@ fn proposed_changes_run_only_after_the_user_agrees_and_can_be_undone() {
         action: rename("第一集"),
         asset_id: "a1".into(),
         path: "第一集.mkv".into(),
-        revision_id: None,
     };
-    let back = PluginUiDone {
-        path: "a1.mkv".into(),
-        ..done.clone()
-    };
-    let finished = |done| PluginUiActionsResult {
+    let finished = PluginUiActionsResult {
+        operation_id: Some("op-1".into()),
         done: vec![done],
         failures: Vec::new(),
     };
@@ -356,23 +353,19 @@ fn proposed_changes_run_only_after_the_user_agrees_and_can_be_undone() {
         &mut model,
         ActionsMessage::Applied {
             repo_id: REPO.into(),
-            result: Ok(finished(done)),
+            result: Ok(finished),
         },
     );
     assert_eq!(model.inspect.target_path.as_deref(), Some("第一集.mkv"));
     assert_eq!(model.files.rows[0].path, "第一集.mkv");
+    let detail = crate::shell::acceptance::asset_detail(&model.files.rows[0]);
+    model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail)));
 
     actions(&mut model, ActionsMessage::Undo);
-    let effects = model.plugin_ui.take_effects();
-    let undos = |effect: &&UiEffect| matches!(effect, UiEffect::Undo { .. });
-    assert_eq!(effects.iter().filter(undos).count(), 1);
-    actions(
-        &mut model,
-        ActionsMessage::Undone {
-            repo_id: REPO.into(),
-            result: Ok(finished(back)),
-        },
-    );
+    actions(&mut model, ActionsMessage::Close);
+    assert!(actions::confirming(&model), "撤销中不能关");
+    let moved = [("第一集.mkv", "a1.mkv")];
+    assert_eq!(answer_moved(&mut model, &moved), "op-1");
     assert_eq!(model.inspect.target_path.as_deref(), Some("a1.mkv"));
     actions(&mut model, ActionsMessage::Close);
     assert!(!actions::confirming(&model));
@@ -527,9 +520,9 @@ fn rows_and_the_open_file_follow_every_step() {
         action: step(id),
         asset_id: format!("{id}-new"),
         path: path.into(),
-        revision_id: None,
     };
     let applied = PluginUiActionsResult {
+        operation_id: Some("op-1".into()),
         done: vec![
             done("a1", "a2.mkv"),
             done("a2", "a1.mkv"),

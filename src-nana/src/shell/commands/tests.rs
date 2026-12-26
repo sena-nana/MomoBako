@@ -192,7 +192,10 @@ fn listed_commands_are_available_and_unique() {
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(ids.len(), entries.len());
     assert!(!ids.contains(&Command::Rename.id()), "没有选择时不列重命名");
-    assert!(!ids.contains(&Command::UndoMetadata.id()));
+    assert!(
+        ids.contains(&Command::Undo.id()),
+        "有没有可撤的由操作记录说"
+    );
     let shortcuts = Command::ALL
         .into_iter()
         .map(|command| command.describe().2)

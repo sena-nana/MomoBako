@@ -2,10 +2,10 @@
 //!
 //! - `template`：解析模板，把字段值拼成安全的相对路径；
 //! - `preview`：给一批文件分类，只读；
-//! - `plan`：把确认的移动排成先后不打架的步骤；
-//! - `store`：`organize_plans`、`organize_steps` 两张表；
-//! - `execute`：照步骤移动、恢复和退回；
-//! - `disk`：不覆盖的改名和磁盘上的实际情况。
+//! - `execute`：把确认的移动登记成一件操作去做，继续和退回；
+//! - `disk`：目标文件夹里现在有什么。
+//!
+//! 一步步移动、断电恢复和退回都是 `operation` 的，整理计划就是其中一种操作。
 //!
 //! 只支持本地文件夹资源库：恢复要靠磁盘上的实际情况判断走到了哪一步，远端来源给不了这个保证。
 
@@ -13,19 +13,11 @@ use super::*;
 
 mod disk;
 mod execute;
-mod plan;
 mod preview;
-mod store;
 mod template;
 
-pub(super) use execute::{run_organize, run_organize_plan, settle_interrupted_steps};
+pub(super) use execute::{list_organize_plans, run_organize, run_organize_plan};
 pub(super) use preview::preview_organize;
-pub(super) use store::list_organize_plans;
-
-/// 目标位置被占时的说法，预览和执行共用。
-const TARGET_TAKEN: &str = "目标位置已有同名文件";
-/// 源文件不见了时的说法。
-const SOURCE_GONE: &str = "文件不在原处了";
 
 /// 打开一个可以整理的资源库。
 fn open_organizable(

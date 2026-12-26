@@ -45,13 +45,6 @@ pub struct SyncResult {
     pub hardlink_candidates: i64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RevisionActionRequest {
-    pub repo_id: String,
-    pub asset_id: String,
-}
-
 /// 恢复到某一次修订之后的样子。
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,14 +116,6 @@ pub struct MetadataBatchChange {
     pub revision_id: String,
 }
 
-/// 撤销一次批量编辑。之后又改过的素材不动，逐个报出来。
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MetadataBatchUndoRequest {
-    pub repo_id: String,
-    pub changes: Vec<MetadataBatchChange>,
-}
-
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct MetadataBatchFailure {
@@ -146,6 +131,9 @@ pub struct MetadataBatchResponse {
     pub updated: Vec<MetadataBatchChange>,
     pub unchanged_asset_ids: Vec<String>,
     pub failures: Vec<MetadataBatchFailure>,
+    /// 这一批在操作记录里的编号，撤销用；一个也没改，或者只存了候选时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

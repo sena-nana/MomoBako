@@ -630,7 +630,7 @@ pub(super) fn sync_repository_files(
 ) -> Result<SyncResult, rusqlite::Error> {
     cancellation.checkpoint().map_err(cancellation_sql_error)?;
     let repo_root = PathBuf::from(&repo.summary.path);
-    organize::settle_interrupted_steps(tx, repo).map_err(sync_sql_error)?;
+    operation::settle_interrupted_steps(tx, service_root, repo).map_err(sync_sql_error)?;
     write_sync_log(
         &repo.summary.repo_id,
         "info",

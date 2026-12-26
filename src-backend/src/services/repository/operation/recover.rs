@@ -1,0 +1,201 @@
+//! 上次断掉的事怎么收拾。
+//!
+//! 整理计划停在半路要问用户继续还是退回，这里只补记移到一半的那一步。其余的按状态走完：做到一半的做完，
+//! 退到一半的退完。收进来的断在一半时，写成了的留下，没写成的划掉。
+
+use super::*;
+
+/// 这个进程里正在做的事。让出写锁的那几段时间里，不能把它们当成上次断掉的。
+static ALIVE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn alive() -> std::sync::MutexGuard<'static, Vec<String>> {
+    ALIVE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(super) fn keep_alive(operation_id: &str) {
+    alive().push(operation_id.to_string());
+}
+
+pub(super) fn let_go(operation_id: &str) {
+    alive().retain(|known| known != operation_id);
+}
+
+pub(super) fn is_alive(operation_id: &str) -> bool {
+    alive().iter().any(|known| known == operation_id)
+}
+
+/// 打开资源库时收拾上次断掉的。别的进程正在动这个库时由它负责，这里不等。
+pub(in super::super) fn recover_operations(
+    state: &RepositoryState,
+    repo_id: &str,
+) -> Result<(), String> {
+    let (repo, mut connection) = open_repository(state, repo_id)?;
+    match OperationLock::try_acquire(&state.root, &repo)? {
+        Some(_lock) => recover(state, &repo, &mut connection),
+        None => Ok(()),
+    }
+}
+
+/// 拿着恢复锁调用。绝大多数时候一件也没有，只查一次表。
+pub(super) fn recover(
+    state: &RepositoryState,
+    repo: &RepositoryRecord,
+    connection: &mut Connection,
+) -> Result<(), String> {
+    let repo_id = &repo.summary.repo_id;
+    let unfinished = find_headers(
+        connection,
+        "repo_id = ?1 AND state IN ('running', 'undoing') ORDER BY sequence",
+        &[repo_id],
+    )
+    .map_err(db_error)?;
+    if unfinished.is_empty() {
+        return Ok(());
+    }
+    let tx = connection.transaction().map_err(db_error)?;
+    settle(&tx, &state.root, repo)?;
+    tx.commit().map_err(db_error)?;
+    for mut header in unfinished {
+        if header.kind == OperationKind::Organize || is_alive(&header.operation_id) {
+            continue;
+        }
+        if let Err(error) = finish_interrupted(state, repo, connection, &mut header) {
+            // 收拾不了的不能挡住别的事，留着下次再试。
+            log_operation(
+                "error",
+                "recoverFailed",
+                "上次断掉的一件事没能收拾好。",
+                repo_id,
+                serde_json::json!({ "operationId": header.operation_id, "error": error }),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn finish_interrupted(
+    state: &RepositoryState,
+    repo: &RepositoryRecord,
+    connection: &mut Connection,
+    header: &mut Header,
+) -> Result<(), String> {
+    let mut items = load_items(connection, &header.operation_id)?;
+    let added = items
+        .iter()
+        .any(|item| item.is_entry() && item.before.is_none() && item.state == ItemState::Pending);
+    if added {
+        // 收进来的素材要先进索引，才记得下编号。
+        state.sync_repository(SyncRequest {
+            repo_id: header.repo_id.clone(),
+        })?;
+    }
+    let direction = match header.state {
+        OperationState::Undoing => Direction::Back,
+        _ => Direction::Forward,
+    };
+    let site = Site::new(&state.root, repo)?;
+    let mut quiet = |_: usize, _: usize| Ok(());
+    let mut runner = Runner::new(
+        &site,
+        connection,
+        &mut items,
+        false,
+        &NeverCancelled,
+        &mut quiet,
+    )?;
+    match direction {
+        Direction::Forward => runner.forward()?,
+        Direction::Back => runner.back()?,
+    }
+    if direction == Direction::Forward {
+        header.note = interruption_note(&items, added).or(header.note.take());
+    }
+    undo::conclude(connection, header, &items, direction)?;
+    if undo::needs_sync(&site, &items) {
+        state.sync_repository(SyncRequest {
+            repo_id: header.repo_id.clone(),
+        })?;
+    }
+    log_operation(
+        "warn",
+        "recovered",
+        "上次断掉的一件事已经收拾好了。",
+        &header.repo_id,
+        serde_json::json!({
+            "operationId": header.operation_id, "kind": header.kind, "state": header.state,
+        }),
+    );
+    Ok(())
+}
+
+/// 断过以后和原来那句话对不上的地方：少做了几项，或者收进来的文件夹可能不全。
+fn interruption_note(items: &[Item], added: bool) -> Option<String> {
+    let done = counted(items.iter().filter(|item| !item.came_to_nothing()));
+    if done < counted(items.iter()) {
+        return Some(format!("中途断过，只做成了 {done} 项"));
+    }
+    let folder = added && items.iter().any(|item| item.what == What::Folder);
+    folder.then(|| "收到一半断过，里面可能不全".to_string())
+}
+
+/// 同步索引以前先把上次断掉的那一步补记上。
+///
+/// 移了没记的文件，同步会当成「旧的删了、来了个新的」，标签、播放集就跟不过来了。这里只改库，不动资源库里的
+/// 文件。拿不到恢复锁，说明有人正在动，那边自己会记。
+pub(in super::super) fn settle_interrupted_steps(
+    tx: &Transaction<'_>,
+    service_root: &Path,
+    repo: &RepositoryRecord,
+) -> Result<(), String> {
+    if !repository_supports_local_root_access(repo)
+        || load_unsettled_items(tx, &repo.summary.repo_id)?.is_empty()
+    {
+        return Ok(());
+    }
+    match OperationLock::try_acquire(service_root, repo)? {
+        Some(_lock) => settle(tx, service_root, repo),
+        None => Ok(()),
+    }
+}
+
+/// 拿着恢复锁补记。
+fn settle(
+    tx: &Transaction<'_>,
+    service_root: &Path,
+    repo: &RepositoryRecord,
+) -> Result<(), String> {
+    let site = Site::new(service_root, repo)?;
+    if !site.is_local() {
+        return Ok(());
+    }
+    for mut item in load_unsettled_items(tx, &repo.summary.repo_id)? {
+        if is_alive(&item.operation_id) {
+            continue;
+        }
+        let (Some(before), Some(after)) = (item.before.clone(), item.after.clone()) else {
+            continue;
+        };
+        let (from, to, settled) = if item.state == ItemState::Undoing {
+            (after, before, ItemState::Undone)
+        } else {
+            (before, after, ItemState::Done)
+        };
+        if site.whereabouts(tx, &item, &from, &to)? != Whereabouts::Arrived {
+            continue;
+        }
+        site.record(tx, &item, &from, &to)?;
+        item.state = settled;
+        item.error = None;
+        save_item(tx, &item).map_err(db_error)?;
+        log_operation(
+            "warn",
+            "interruptedStepSettled",
+            "上次断在移动以后，已补记文件的新位置。",
+            &repo.summary.repo_id,
+            serde_json::json!({ "operationId": item.operation_id, "from": from, "to": to }),
+        );
+    }
+    Ok(())
+}

@@ -432,27 +432,38 @@ CREATE TABLE IF NOT EXISTS asset_progress (
 CREATE INDEX IF NOT EXISTS idx_asset_progress_repo_opened
 ON asset_progress(repo_id, status, last_opened_at DESC);
 
--- 整理计划：先存好每个文件从哪到哪，执行时逐项改状态，中断后据此继续或退回。
-CREATE TABLE IF NOT EXISTS organize_plans (
-  plan_id TEXT PRIMARY KEY,
+-- 操作记录：先登记要做什么，执行时逐项改状态，中断后据此做完或退回，做完的能整件撤销、重做。
+-- undone_sequence：空的是没撤过，0 是撤过但不能再重做，其余越大越晚撤。
+CREATE TABLE IF NOT EXISTS operations (
+  operation_id TEXT PRIMARY KEY,
   repo_id TEXT NOT NULL,
-  template TEXT NOT NULL,
-  status TEXT NOT NULL,
+  sequence INTEGER NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  note TEXT,
+  detail TEXT,
+  actor TEXT NOT NULL,
+  session_id TEXT,
+  state TEXT NOT NULL,
+  undone_sequence INTEGER,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   FOREIGN KEY(repo_id) REFERENCES repositories(repo_id)
 );
 
-CREATE TABLE IF NOT EXISTS organize_steps (
-  plan_id TEXT NOT NULL,
-  step_index INTEGER NOT NULL,
-  asset_id TEXT NOT NULL,
-  from_path TEXT NOT NULL,
-  to_path TEXT NOT NULL,
-  status TEXT NOT NULL,
+CREATE INDEX IF NOT EXISTS idx_operations_state ON operations(repo_id, state, sequence DESC);
+
+CREATE TABLE IF NOT EXISTS operation_items (
+  operation_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  what TEXT NOT NULL,
+  target TEXT NOT NULL,
+  before_json TEXT,
+  after_json TEXT,
+  state TEXT NOT NULL,
   error TEXT,
-  PRIMARY KEY(plan_id, step_index),
-  FOREIGN KEY(plan_id) REFERENCES organize_plans(plan_id) ON DELETE CASCADE
+  PRIMARY KEY(operation_id, position),
+  FOREIGN KEY(operation_id) REFERENCES operations(operation_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS tags (
@@ -479,18 +490,6 @@ CREATE TABLE IF NOT EXISTS revisions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_revisions_asset_time ON revisions(asset_id, timestamp DESC);
-
--- The cursor separates the current revision from the append-only audit trail.
--- This keeps undo/redo deterministic after an action creates its own audit row.
-CREATE TABLE IF NOT EXISTS revision_cursors (
-  repo_id TEXT NOT NULL,
-  asset_id TEXT NOT NULL,
-  current_revision_id TEXT,
-  redo_revision_id TEXT,
-  PRIMARY KEY(repo_id, asset_id),
-  FOREIGN KEY(repo_id) REFERENCES repositories(repo_id),
-  FOREIGN KEY(asset_id) REFERENCES assets(asset_id)
-);
 
 CREATE TABLE IF NOT EXISTS events (
   event_id TEXT PRIMARY KEY,

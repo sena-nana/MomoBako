@@ -72,7 +72,7 @@ pub struct PluginUiAction {
     pub changes: Vec<PluginUiChange>,
 }
 
-/// 执行成功的一个动作。撤销时原样交回来。
+/// 执行成功的一个动作。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginUiDone {
@@ -80,17 +80,18 @@ pub struct PluginUiDone {
     /// 做完以后素材的编号和路径。非本地资源库改路径会换编号。
     pub asset_id: String,
     pub path: String,
-    /// 改元数据写下的修订。
-    pub revision_id: Option<String>,
 }
 
-/// 执行或撤销一批动作的结果。撤销时 `done` 是退回去了的。
+/// 执行一批动作的结果。
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginUiActionsResult {
     pub done: Vec<PluginUiDone>,
     /// 没做成的：素材名和原因。
     pub failures: Vec<String>,
+    /// 这一批在操作记录里的编号，撤销用；一个也没做成时没有。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

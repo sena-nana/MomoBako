@@ -337,6 +337,7 @@ impl ShellViewModel {
         super::admin::forget_file_import(self);
         self.library.clear();
         self.continues.clear();
+        self.operations.clear();
         self.inspect.clear();
         self.detail_asks.void();
         self.inspect.reset_search();

@@ -1,5 +1,6 @@
 //! 批量编辑：范围、列表行当场换新值、失败说明、撤销，和换了选择以后不再给撤销。
 
+use super::super::super::operations::tests::answer;
 use super::super::super::view_harness::ShellHarness;
 use super::super::super::{ShellMessage, ShellViewModel};
 use super::super::{FilesEffect, FilesMessage};
@@ -22,13 +23,12 @@ fn send(message: BatchMessage) -> ShellMessage {
     ShellMessage::Files(FilesMessage::Batch(message))
 }
 
-fn finished(model: &ShellViewModel, undo: bool, ids: &[String], failures: &[&str]) -> ShellMessage {
-    let changes = ids.iter().map(|id| (id.clone(), format!("rev-{id}")));
+fn finished(model: &ShellViewModel, ids: &[String], failures: &[&str]) -> ShellMessage {
     send(BatchMessage::Finished {
         repo_id: model.workspace.active_repo_id.clone().expect("仓库"),
-        undo,
         result: Ok(BatchOutcome {
-            changes: changes.collect(),
+            operation_id: Some("op-1".into()),
+            changed: ids.to_vec(),
             failures: failures.iter().map(|text| text.to_string()).collect(),
         }),
     })
@@ -42,7 +42,6 @@ fn tags(model: &ShellViewModel) -> Vec<(String, usize)> {
 fn a_batch_updates_the_rows_in_place_and_can_be_undone() {
     let (mut model, ids) = selected();
     assert!(ids.len() >= 2);
-    let before = tags(&model);
     model.reduce(send(BatchMessage::Apply(BatchChange::AddTag(
         " 新标签 ".into(),
     ))));
@@ -62,29 +61,27 @@ fn a_batch_updates_the_rows_in_place_and_can_be_undone() {
         (&ids, &BatchChange::AddTag("新标签".into()))
     );
 
-    let done = finished(&model, false, &ids[1..], &["磁盘只读"]);
+    let done = finished(&model, &ids[1..], &["磁盘只读"]);
     model.reduce(done);
     assert!(tags(&model).contains(&("新标签".into(), ids.len() - 1)));
     let (note, can_undo) = model.files.batch_note();
     assert!(note.contains("1 个失败：磁盘只读") && can_undo, "{note}");
 
     model.reduce(send(BatchMessage::Undo));
+    let changed = ids[1..].iter().map(String::as_str).collect::<Vec<_>>();
+    assert_eq!(answer(&mut model, &changed, &[]), "op-1");
+    let note = format!("已撤销 {} 个文件", ids.len() - 1);
+    assert_eq!(model.files.batch_note(), (note.as_str(), false));
     let effects = model.files.take_effects();
-    let [FilesEffect::UndoBatchMetadata { changes, .. }] = effects.as_slice() else {
-        panic!("应当排一次撤销：{effects:?}");
-    };
-    assert_eq!(changes.len(), ids.len() - 1);
-    let undone = finished(&model, true, &ids[1..], &[]);
-    model.reduce(undone);
-    assert_eq!(tags(&model), before);
-    assert!(!model.files.batch_note().1, "撤销过的不能再撤销");
+    let read = |effect: &FilesEffect| matches!(effect, FilesEffect::Browse { .. });
+    assert!(effects.iter().any(read), "旧的值要重读：{effects:?}");
 }
 
 #[test]
 fn the_undo_stays_with_its_selection_and_folders_are_skipped() {
     let (mut model, ids) = selected();
     model.reduce(send(BatchMessage::Apply(BatchChange::Rating(4))));
-    let done = finished(&model, false, &ids, &[]);
+    let done = finished(&model, &ids, &[]);
     model.reduce(done);
     let rows_rating = |model: &ShellViewModel| {
         common_rating(&model.files.batch_rows(&FileContext::from_model(model)))
@@ -100,7 +97,7 @@ fn the_undo_stays_with_its_selection_and_folders_are_skipped() {
             ..
         }]
     ));
-    let done = finished(&model, false, &ids, &[]);
+    let done = finished(&model, &ids, &[]);
     model.reduce(done);
     let mut paths = model.files.selected_paths().to_vec();
     paths.push("assets".into());
@@ -143,7 +140,7 @@ fn rating_a_card_keeps_the_batch_undo_and_waits_its_turn() {
     model.reduce(rate(&other.0, 2));
     model.reduce(rate(&other.0, 5));
     assert_eq!(model.files.take_effects().len(), 1, "标签还在写，评分等着");
-    let done = finished(&model, false, &ids, &[]);
+    let done = finished(&model, &ids, &[]);
     model.reduce(done);
     let written = |model: &mut ShellViewModel| match model.files.take_effects().as_slice() {
         [
@@ -160,14 +157,14 @@ fn rating_a_card_keeps_the_batch_undo_and_waits_its_turn() {
         (vec![other.1.clone()], 5),
         "只写最后一次"
     );
-    let done = finished(&model, false, std::slice::from_ref(&other.1), &[]);
+    let done = finished(&model, std::slice::from_ref(&other.1), &[]);
     model.reduce(done);
     let (note, undo) = model.files.batch_note();
     assert!(note.contains(&ids.len().to_string()) && undo, "{note}");
 
     model.reduce(rate(&inside.0, 1));
     assert_eq!(written(&mut model), (vec![inside.1.clone()], 1));
-    let done = finished(&model, false, std::slice::from_ref(&inside.1), &[]);
+    let done = finished(&model, std::slice::from_ref(&inside.1), &[]);
     model.reduce(done);
     assert_eq!(
         model.files.batch_note(),

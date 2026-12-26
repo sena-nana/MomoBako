@@ -20,11 +20,12 @@ pub(super) fn directory_of(path: &str) -> &str {
 
 /// 移动一个文件到已有的文件夹。
 pub(super) fn move_asset(
-    state: &RepositoryState,
+    operation: &mut Operation<'_>,
     repo_id: &str,
     place: &Place,
     changes: &[PluginUiChange],
 ) -> Result<Place, String> {
+    let state = operation.state();
     let summary = current_asset(state, repo_id, place)?;
     let directory = confirmed(changes, directory_of(&summary.path))?;
     let file = summary.path.rsplit('/').next().unwrap_or(&summary.path);
@@ -33,8 +34,9 @@ pub(super) fn move_asset(
     } else {
         format!("{directory}/{file}")
     };
-    state.move_entries_cancellable(
-        FileMoveRequest {
+    browser::move_into(
+        operation,
+        &FileMoveRequest {
             repo_id: repo_id.to_string(),
             source_paths: vec![summary.path.clone()],
             parent_path: directory,
@@ -46,10 +48,11 @@ pub(super) fn move_asset(
 
 /// 一次改几个文件的名字，结果和 `items` 一一对应。名字互相占着时由批量改名排次序。
 pub(super) fn rename_assets(
-    state: &RepositoryState,
+    operation: &mut Operation<'_>,
     repo_id: &str,
     items: &[(&Place, &[PluginUiChange])],
 ) -> Vec<Result<Place, String>> {
+    let state = operation.state();
     let mut targets = BTreeSet::new();
     let planned = items
         .iter()
@@ -83,10 +86,7 @@ pub(super) fn rename_assets(
             .map(|item| item.and_then(|_| Err("没有要改的文件".to_string())))
             .collect();
     }
-    let response = state.rename_entries(FileBatchRenameRequest {
-        repo_id: repo_id.to_string(),
-        items: requested,
-    });
+    let response = browser::rename_into(operation, &requested);
     planned
         .into_iter()
         .map(|item| {

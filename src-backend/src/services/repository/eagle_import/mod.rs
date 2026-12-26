@@ -18,13 +18,14 @@ pub mod source_adapter;
 const EAGLE_IMPORTER_PLUGIN_SOURCE: &str = "eagle-importer";
 
 /// 直接把 EagleLibrary 合并写入当前仓库，不再依赖临时转换仓库。
-/// 由长任务 `momobako.eagle.import`（`importing.rs`）调用；校验仓库、目标目录和资源库结构后执行转换计划。
+/// 由长任务 `momobako.eagle.import`（`importing.rs`）调用；校验仓库、目标目录和资源库结构后执行转换计划，
+/// 写哪些文件先登记在调用方开的那件事上；标签组、智能文件夹这些不归操作记录管。
 pub(in crate::services::repository) fn import_eagle_library(
-    state: &RepositoryState,
+    operation: &mut Operation<'_>,
     request: EagleLibraryImportRequest,
 ) -> Result<EagleLibraryPluginImportResponse, String> {
-    state.ensure_initialized()?;
-    let repo = state.load_repository_record(&request.repo_id)?;
+    let state = operation.state();
+    let repo = operation.repo().clone();
     ensure_repository_supports_local_write_access(&repo, "importing Eagle libraries")?;
 
     let repo_root = PathBuf::from(&repo.summary.path);
@@ -39,20 +40,24 @@ pub(in crate::services::repository) fn import_eagle_library(
     let mode = normalize_eagle_import_mode(&request.mode)?;
 
     let mut plan = build_conversion_plan(&library_root, &repo.summary.repo_id, &parent_path)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
     validate_conversion_plan(
-        &connection,
+        operation.connection(),
         &repo,
         &repo_root,
         state.repository_thumbnail_root(&repo)?,
         &plan,
     )?;
+    let folders = flatten_folder_nodes(&plan.folder_nodes);
+    let files = plan
+        .assets
+        .iter()
+        .filter(|asset| !asset.is_deleted)
+        .flat_map(|asset| &asset.memberships)
+        .map(|membership| (membership.target_relative_path.as_str(), false));
+    let targets = files.chain(folders.iter().map(|folder| (folder.path.as_str(), true)));
+    operation.expect(&Expected::outermost_new(&repo_root, targets))?;
     execute_conversion_plan(
-        &mut connection,
+        operation.connection(),
         &repo,
         &repo_root,
         state.repository_thumbnail_root(&repo)?,

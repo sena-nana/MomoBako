@@ -39,6 +39,7 @@ use super::files_view::bind::{DraftField, StyleField, ValidationTextField};
 use super::files_view::style::{self, ButtonLook};
 use super::input::InputMessage;
 use super::inspect::InspectMessage;
+use super::operations::{OperationMessage, operation_message};
 use super::{ShellMessage, ShellViewModel};
 
 mod parts;
@@ -295,7 +296,7 @@ fn history_steps(head: Signal<HeadView>) -> AnyView {
                 label: &'static str,
                 key: &'static str,
                 enabled: fn(&HeadView) -> bool,
-                message: fn() -> InspectMessage| {
+                message: fn() -> OperationMessage| {
         widget(
             IconButton::new(icon, label)
                 .size(ControlSize::Small)
@@ -304,24 +305,24 @@ fn history_steps(head: Signal<HeadView>) -> AnyView {
         )
         .prop::<bool, fields::icon_button::disabled>(move || !head.with(enabled))
         .key(key)
-        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(inspect_message(message())))
+        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(operation_message(message())))
     };
     widget(style::row(SpacingStep::Xs))
         .visible(move || head.with(|head| head.can_undo || head.can_redo))
         .children((
             step(
                 ARROW_BACK_UP,
-                "撤销元数据修改",
+                "撤销",
                 "inspect-undo",
                 |head| head.can_undo,
-                || InspectMessage::UndoMetadata,
+                || OperationMessage::Undo,
             ),
             step(
                 ARROW_FORWARD_UP,
-                "重做元数据修改",
+                "重做",
                 "inspect-redo",
                 |head| head.can_redo,
-                || InspectMessage::RedoMetadata,
+                || OperationMessage::Redo,
             ),
         ))
         .key("inspect-history")

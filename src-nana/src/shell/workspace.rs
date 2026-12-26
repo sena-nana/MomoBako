@@ -39,6 +39,8 @@ pub enum WorkspacePanel {
     Trash,
     /// 没看完、没听完、没读完的条目。
     Continue,
+    /// 最近做过的事，能逐件撤销。
+    Operations,
     Search,
     SmartFolder,
     Playlist,

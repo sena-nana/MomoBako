@@ -2,9 +2,9 @@
 
 use crate::services::repository::{
     is_archive_path, FileBatchRenameRequest, FileBatchRenameResponse, FileBrowserRequest,
-    FileBrowserSnapshot, FileCreateRequest, FileRenameRequest, OrganizePlanSummary,
-    OrganizePreviewRequest, OrganizePreviewResponse, RepositoryTreeSnapshot, ThumbnailRequest,
-    ThumbnailResponse, TrashMutationRequest,
+    FileBrowserSnapshot, FileCreateRequest, FileRenameRequest, OperationAction, OperationSummary,
+    OrganizePlanSummary, OrganizePreviewRequest, OrganizePreviewResponse, RepositoryTreeSnapshot,
+    ThumbnailRequest, ThumbnailResponse, TrashMutationRequest,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -66,9 +66,29 @@ impl FileBrowserService {
     }
 
     /// 列出整理计划，新的在前；没做完的要问用户继续还是退回。
+    /// 界面打开资源库时问这一次，顺带收拾上次断掉的事。
     pub fn list_organize_plans(&self, repo_id: String) -> Result<Vec<OrganizePlanSummary>, String> {
+        let opened = repo_id.clone();
+        self.runtime
+            .write(move |state| state.recover_operations(&opened))?;
         self.runtime
             .read(move |state| state.list_organize_plans(&repo_id))
+    }
+
+    /// 这个窗口接下来会撤销或重做哪一件，不动手；没有时为空。
+    pub fn peek_operation(
+        &self,
+        repo_id: String,
+        action: OperationAction,
+    ) -> Result<Option<OperationSummary>, String> {
+        self.runtime
+            .read(move |state| state.peek_operation(&repo_id, action))
+    }
+
+    /// 「最近做过的事」，新的在前。撤销和重做走任务协议 `OperationApply`。
+    pub fn list_operations(&self, repo_id: String) -> Result<Vec<OperationSummary>, String> {
+        self.runtime
+            .read(move |state| state.list_operations(&repo_id))
     }
 
     pub fn mutate_trash(

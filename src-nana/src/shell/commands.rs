@@ -22,10 +22,11 @@ use super::files_view::{GROUP_CARD, preview_on_screen};
 use super::image_view;
 use super::inspect::search::finder::FinderMessage;
 use super::library_views::LibraryViewMessage;
+use super::operations::{OperationMessage, operation_message};
 use super::sidebar::{ShortcutId, SidebarMessage, parent_path};
 use super::view_part_overlay::OverlayKey;
 use super::workspace::{MainRegion, StartupStatus, WorkspacePanel};
-use super::{InspectMessage, ShellMessage, ShellViewModel, escape_layer};
+use super::{ShellMessage, ShellViewModel, escape_layer};
 
 /// 放大、缩小缩略图一次改多少。
 const SCALE_STEP: f32 = 0.2;
@@ -61,6 +62,7 @@ pub(crate) enum Command {
     GoRecent,
     GoContinue,
     GoTrash,
+    GoOperations,
     GoParent,
     GoActions,
     GoExtensions,
@@ -86,13 +88,13 @@ pub(crate) enum Command {
     Restore,
     SelectAll,
     ClearSelection,
-    UndoMetadata,
-    RedoMetadata,
+    Undo,
+    Redo,
 }
 
 impl Command {
     /// 面板里的先后：常用的在前，跳转其次，视图和其余在后。
-    pub(crate) const ALL: [Self; 36] = [
+    pub(crate) const ALL: [Self; 37] = [
         Self::Palette,
         Self::Search,
         Self::Filter,
@@ -103,8 +105,8 @@ impl Command {
         Self::Restore,
         Self::SelectAll,
         Self::ClearSelection,
-        Self::UndoMetadata,
-        Self::RedoMetadata,
+        Self::Undo,
+        Self::Redo,
         Self::CreateFile,
         Self::CreateFolder,
         Self::Refresh,
@@ -115,6 +117,7 @@ impl Command {
         Self::GoRecent,
         Self::GoContinue,
         Self::GoTrash,
+        Self::GoOperations,
         Self::GoActions,
         Self::GoExtensions,
         Self::GoLogs,
@@ -143,6 +146,7 @@ impl Command {
             Self::GoRecent => ("前往最近使用", "前往", ""),
             Self::GoContinue => ("前往继续", "前往", ""),
             Self::GoTrash => ("前往回收站", "前往", ""),
+            Self::GoOperations => ("前往最近做过的事", "前往", ""),
             Self::GoParent => ("前往上级目录", "前往", "Backspace"),
             Self::GoActions => ("前往仓库动作", "前往", ""),
             Self::GoExtensions => ("前往拓展", "前往", ""),
@@ -168,8 +172,8 @@ impl Command {
             Self::Restore => ("还原选中项", "文件", ""),
             Self::SelectAll => ("全选", "文件", "Ctrl+A"),
             Self::ClearSelection => ("取消选择", "文件", "Esc"),
-            Self::UndoMetadata => ("撤销元数据修改", "元数据", "Ctrl+Z"),
-            Self::RedoMetadata => ("重做元数据修改", "元数据", "Ctrl+Shift+Z"),
+            Self::Undo => ("撤销", "资源库", "Ctrl+Z"),
+            Self::Redo => ("重做", "资源库", "Ctrl+Shift+Z"),
         }
     }
 
@@ -208,6 +212,10 @@ impl Command {
         let file = |message| vec![ShellMessage::Files(message)];
         let sidebar = |message| vec![ShellMessage::Sidebar(message)];
         let shortcut = |id| Some(sidebar(SidebarMessage::SelectShortcut(id)));
+        let operation = |message| {
+            let idle = model.operations.idle() && !files.mutating && !files.batch_busy();
+            idle.then(|| vec![operation_message(message)])
+        };
         let display = |mode| browsing.then(|| file(FilesMessage::SetDisplayMode(mode)));
         let scale = |step| {
             let next = ThumbnailScale::new(files.thumbnail_scale.get() + step);
@@ -236,6 +244,9 @@ impl Command {
             }
             Self::GoParent => (browsing && !ctx.is_virtual() && !files.current_path.is_empty())
                 .then(|| file(FilesMessage::OpenPath(parent_path(&files.current_path)))),
+            Self::GoOperations => Some(vec![ShellMessage::SetWorkspacePanel(
+                WorkspacePanel::Operations,
+            )]),
             Self::GoActions => Some(vec![ShellMessage::SetWorkspacePanel(
                 WorkspacePanel::Actions,
             )]),
@@ -278,14 +289,8 @@ impl Command {
                 .then(|| file(FilesMessage::SelectAll)),
             Self::ClearSelection => (browsing && !files.selected_paths().is_empty())
                 .then(|| file(FilesMessage::ClearSelection)),
-            Self::UndoMetadata => model
-                .inspect
-                .can_undo()
-                .then(|| vec![ShellMessage::Inspect(InspectMessage::UndoMetadata)]),
-            Self::RedoMetadata => model
-                .inspect
-                .can_redo()
-                .then(|| vec![ShellMessage::Inspect(InspectMessage::RedoMetadata)]),
+            Self::Undo => operation(OperationMessage::Undo),
+            Self::Redo => operation(OperationMessage::Redo),
             _ => None,
         }
     }
@@ -332,8 +337,8 @@ impl Command {
             (true, false, "n") => Self::CreateFile,
             (true, true, "n") => Self::CreateFolder,
             (true, false, "a") => Self::SelectAll,
-            (true, false, "z") => Self::UndoMetadata,
-            (true, true, "z") | (true, false, "y") => Self::RedoMetadata,
+            (true, false, "z") => Self::Undo,
+            (true, true, "z") | (true, false, "y") => Self::Redo,
             (false, false, "f5") => Self::Refresh,
             (false, false, "f2") => Self::Rename,
             (false, false, "delete") => Self::Delete,
