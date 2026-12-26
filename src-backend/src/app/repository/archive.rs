@@ -41,6 +41,11 @@ impl FileBrowserService {
         unlock_archive(&outer, &request.archive_path, &request.password)
     }
 
+    /// 离开压缩包了：关掉有密码的，密码和解开的内容不留着。正在取进资源库的照样取完。
+    pub fn close_locked_archives(&self) -> Result<(), String> {
+        crate::services::mutsuki_host::close_secret_archives()
+    }
+
     pub(super) fn archive_thumbnail(
         &self,
         request: ThumbnailRequest,
@@ -52,6 +57,7 @@ impl FileBrowserService {
 
 impl RepositoryQueryService {
     /// 本地文件的绝对路径，给边读边解的播放用。检查和 `read_file` 相同，不记访问。压缩包里的先取到临时目录，
+    /// 文件夹连同下级一起取，
     /// 包关了以后这个路径就没了。
     pub fn resolve_file_path(&self, request: FileReadRequest) -> Result<PathBuf, String> {
         if !is_archive_path(&request.path) {

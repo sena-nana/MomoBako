@@ -52,7 +52,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use self::archive_reader::ArchiveReaderTable;
-pub(crate) use self::archive_reader::{open_archive, peek_archive, Stop};
+pub(crate) use self::archive_reader::{
+    close_all_archives, close_secret_archives, open_archive, peek_archive, sum_sizes, Stop,
+};
 pub use self::archive_reader::{
     plugin_opens_archive, ArchiveFile, ArchiveLock, OpenArchive, Opened,
 };

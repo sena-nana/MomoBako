@@ -47,6 +47,7 @@ pub(super) fn unique_paths<'a>(entries: impl Iterator<Item = (&'a str, bool)>) -
     }
     let known = |folder: &str| folders.get(&folder.to_lowercase()).cloned();
     let mut used = HashSet::new();
+    let mut next = HashMap::<String, usize>::new();
     cleaned
         .into_iter()
         .map(|(path, directory)| {
@@ -60,12 +61,13 @@ pub(super) fn unique_paths<'a>(entries: impl Iterator<Item = (&'a str, bool)>) -
                 None => (name, ""),
             };
             let mut unique = format!("{folder}{name}");
-            let mut number = 2;
+            // 从这个名字上次编到的号接着往下数，几十万个同名的也不慢。
+            let number = next.entry(unique.to_lowercase()).or_insert(2);
             while folders.contains_key(&unique.to_lowercase())
                 || !used.insert(unique.to_lowercase())
             {
                 unique = format!("{folder}{stem} ({number}){end}");
-                number += 1;
+                *number += 1;
             }
             unique
         })
@@ -170,6 +172,9 @@ mod tests {
                 "尾巴",
             ]
         );
+        // 二十万个同名的也很快编完。
+        let same = unique_paths((0..200_000).map(|_| ("x.txt", false)));
+        assert_eq!(same.last().map(String::as_str), Some("x (200000).txt"));
         let long = clean_name(&format!("{}.png", "长".repeat(200)));
         assert!(long.len() <= MAX_NAME_BYTES && long.ends_with("长.png"));
     }

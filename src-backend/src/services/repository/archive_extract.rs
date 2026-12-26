@@ -4,7 +4,7 @@
 //! 是从哪个包取的（`extractedFrom`）。已有的文件不覆盖，重名的加编号。中途取消时放好的留着。
 
 use super::*;
-use crate::services::mutsuki_host::OpenArchive;
+use crate::services::mutsuki_host::{sum_sizes, OpenArchive};
 
 /// 新素材记着来自哪个包的字段，值是包在资源库里的路径。
 const EXTRACTED_FROM: &str = "extractedFrom";
@@ -53,7 +53,7 @@ impl Extraction<'_> {
         }
         let mut layout = Layout::new(&target, &request.entries);
         let sizes = wanted.iter().map(|index| place.archive.files[*index].size);
-        let total_bytes = sizes.sum::<Option<u64>>();
+        let total_bytes = sum_sizes(sizes);
         let placed = std::cell::RefCell::new(Vec::<String>::new());
         let report = |bytes: u64| {
             (self.report)(ArchiveExtractProgress {

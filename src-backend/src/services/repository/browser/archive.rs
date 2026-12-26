@@ -71,10 +71,13 @@ fn entry_index(archive: &OpenArchive, inside: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("包里没有这个文件：{inside}"))
 }
 
-/// 包里的一个文件，取到临时目录里，交回绝对路径。
+/// 包里的一个文件，或一个文件夹连同下级，取到临时目录里，交回绝对路径。
 pub(crate) fn archive_file(outer_file: &Path, path: &str) -> Result<PathBuf, String> {
     let stop = || Ok(());
     match locate(outer_file, path, &stop)? {
+        Ok(place) if place.archive.folders.contains_key(&place.inside) => {
+            place.archive.folder(&place.inside, &stop)
+        }
         Ok(place) => {
             let index = entry_index(&place.archive, &place.inside)?;
             place.archive.file(index, &stop)

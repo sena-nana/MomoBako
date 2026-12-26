@@ -65,6 +65,14 @@ impl Library {
         })
     }
 
+    fn place(&self, path: &str) -> Result<std::path::PathBuf, String> {
+        let query = RepositoryQueryService::new(self.fixture.runtime.clone());
+        query.resolve_file_path(FileReadRequest {
+            repo_id: self.fixture.repo_id.clone(),
+            path: path.to_string(),
+        })
+    }
+
     fn draw(&self, path: &str) -> Result<ThumbnailResponse, String> {
         self.browser().ensure_thumbnail(ThumbnailRequest {
             repo_id: self.fixture.repo_id.clone(),
@@ -224,7 +232,13 @@ fn an_archive_inside_an_archive_opens_too() {
 
 #[test]
 fn a_password_opens_it_until_it_is_closed() {
-    let library = library("pack-locked", &[("a.pak", "密码 kouling\nx.txt|秘密")]);
+    let library = library(
+        "pack-locked",
+        &[
+            ("a.pak", "密码 kouling\nx.txt|秘密"),
+            ("b.pak", "y.txt|明的"),
+        ],
+    );
     let locked = library.look(at("a.pak//")).unwrap();
     assert_eq!(locked.locked, Some(ArchiveLockState::default()));
     assert!(locked.snapshot.entries.is_empty());
@@ -234,6 +248,26 @@ fn a_password_opens_it_until_it_is_closed() {
     assert_eq!(library.unlock("a.pak", "kouling"), None);
     assert_eq!(library.names(at("a.pak//")), ["x.txt"]);
     assert_eq!(library.read("a.pak//x.txt").unwrap(), "秘密".as_bytes());
+
+    // 离开以后不留密码，也不留解开的内容；没有密码的包不受影响。
+    library.names(at("b.pak//"));
+    let taken = library.place("a.pak//x.txt").unwrap();
+    let plain = library.place("b.pak//y.txt").unwrap();
+    library.browser().close_locked_archives().unwrap();
+    assert!(!taken.exists() && plain.exists());
+    assert!(library.look(at("a.pak//")).unwrap().locked.is_some());
+    // 退出时全清掉。
+    close_all_archives();
+    assert!(!plain.exists());
+}
+
+/// 拖出去的文件夹连同下级一起取；里面有坏的就说原因。
+#[test]
+fn a_folder_is_taken_out_whole() {
+    let library = library("pack-folder", &[("a.pak", PACK)]);
+    let folder = library.place("a.pak//图").unwrap();
+    assert!(folder.join("1.png").is_file() && folder.join("深/说明.txt").is_file());
+    assert!(library.place("a.pak//空").unwrap().is_dir());
 }
 
 /// 整包一起压的一次全取出来；模型连同旁边的一起取。

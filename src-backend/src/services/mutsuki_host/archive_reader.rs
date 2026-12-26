@@ -4,7 +4,8 @@
 //! 的包也不会超过一次调用的时限，还能取消。宿主把取出来的文件按包里的文件夹摆在临时目录里，图片、字体、模型、书
 //! 照普通文件打开；关包时整个删掉。
 //!
-//! 最近打开的留 [`KEPT_ARCHIVES`] 个。密码只跟着打开的包留在内存里，包一关就没了，不写进日志和磁盘。
+//! 最近打开的留 [`KEPT_ARCHIVES`] 个，有密码的离开时就关。密码只跟着打开的包留在内存里，包一关就没了，不写进日志和
+//! 磁盘。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -136,7 +137,7 @@ pub struct OpenArchive {
     changed: Condvar,
     closed: AtomicBool,
     /// 套在外面的包。它的临时目录里放着这个包自己，不能先删。
-    _outer: Option<Arc<OpenArchive>>,
+    outer: Option<Arc<OpenArchive>>,
 }
 
 /// 一个文件取出来没有。
@@ -245,14 +246,14 @@ impl ArchiveReaderTable {
         if !kept {
             return Ok(Opened::Open(archive));
         }
-        // 列内容期间别处可能已经打开了同一个。
-        if let Some(known) = self.known(&archive.mark) {
-            return Ok(Opened::Open(known));
-        }
         let mut open = self
             .open
             .lock()
             .map_err(|_| "打开的压缩包的锁已损坏".to_string())?;
+        // 列内容期间别处可能已经打开了同一个。
+        if let Some(known) = open.iter().find(|other| other.mark == archive.mark) {
+            return Ok(Opened::Open(known.clone()));
+        }
         open.retain(|other| {
             let same = other.mark.0 == archive.mark.0;
             if same {
@@ -267,7 +268,22 @@ impl ArchiveReaderTable {
         Ok(Opened::Open(archive))
     }
 
-    /// 清掉上次运行留下的临时文件。只在启动、还没有调用时做。
+    /// 关掉打开着的包。`secret` 为真时只关有密码的和套在里面的，密码和解开的内容跟着没了。
+    fn close(&self, secret: bool) {
+        let Ok(mut open) = self.open.lock() else {
+            eprintln!("打开的压缩包的锁已损坏，关不了包");
+            return;
+        };
+        open.retain(|archive| {
+            let closing = !secret || archive.secret();
+            if closing {
+                archive.close();
+            }
+            !closing
+        });
+    }
+
+    /// 清掉留下的临时文件。只在启动、还没有调用时，和退出、包都关了以后做。
     pub(super) fn clear_leftovers(&self) {
         for reader in self.readers.values() {
             remove_folder(&reader.folder);
@@ -372,8 +388,13 @@ impl OpenArchive {
             taken: Mutex::default(),
             changed: Condvar::new(),
             closed: AtomicBool::new(false),
-            _outer: outer,
+            outer,
         })
+    }
+
+    /// 自己或者外面哪一层是用密码打开的。
+    fn secret(&self) -> bool {
+        self.password.is_some() || self.outer.as_ref().is_some_and(|outer| outer.secret())
     }
 
     /// 不再要了：正在取的停下。临时文件等最后一个用它的人放手时删。
@@ -384,9 +405,7 @@ impl OpenArchive {
 
     /// 解开后一共多大；有一个没写大小就说不出来。
     pub fn total_size(&self) -> Option<u64> {
-        self.files
-            .iter()
-            .try_fold(0_u64, |sum, file| Some(sum.saturating_add(file.size?)))
+        sum_sizes(self.files.iter().map(|file| file.size))
     }
 
     /// 这个路径是第几个文件。
@@ -442,12 +461,43 @@ impl OpenArchive {
             }
         };
         drop(taken);
+        self.fetch(&wanted, stop)?;
+        match self.slots()?.get(&index) {
+            Some(Taken::Done) => Ok(self.place(index)),
+            Some(Taken::Failed(reason)) => Err(reason.clone()),
+            _ => Err("插件没有交回这个文件".to_string()),
+        }
+    }
 
+    /// 把一个文件夹连同下级取出来，交回它在哪。有一个没取成就算没取成。
+    pub(crate) fn folder(&self, path: &str, stop: Stop) -> Result<PathBuf, String> {
+        let files = self.files_under(&[path.to_string()]);
+        let mut wanted = files.clone();
+        {
+            let mut taken = self.slots()?;
+            self.still_open()?;
+            wanted.retain(|index| !taken.contains_key(index));
+            taken.extend(wanted.iter().map(|index| (*index, Taken::Working)));
+        }
+        if !wanted.is_empty() {
+            self.fetch(&wanted, stop)?;
+        }
+        for index in files {
+            self.file(index, stop)?;
+        }
+        let mut place = self.folder.file("files");
+        place.extend(path.split('/'));
+        fs::create_dir_all(&place).map_err(|error| format!("临时目录建不了：{error}"))?;
+        Ok(place)
+    }
+
+    /// 取出标成正在取的这几个，记下成没成，叫醒等着的。
+    fn fetch(&self, wanted: &[usize], stop: Stop) -> Result<(), String> {
         let stop = || self.still_open().and_then(|()| stop());
         let outputs = wanted.iter().map(|index| (*index, self.place(*index)));
         let result = self.extract(&outputs.collect::<Vec<_>>(), PREVIEW_BYTES, &stop, &|_| {});
         let mut taken = self.slots()?;
-        for index in &wanted {
+        for index in wanted {
             taken.remove(index);
         }
         let result =
@@ -457,12 +507,7 @@ impl OpenArchive {
                 }));
             });
         self.changed.notify_all();
-        result?;
-        match taken.get(&index) {
-            Some(Taken::Done) => Ok(self.place(index)),
-            Some(Taken::Failed(reason)) => Err(reason.clone()),
-            _ => Err("插件没有交回这个文件".to_string()),
-        }
+        result
     }
 
     fn still_open(&self) -> Result<(), String> {
@@ -553,7 +598,7 @@ impl OpenArchive {
         let states = outputs.iter().map(|(index, output)| {
             let state = match replies.remove(&self.slots[*index]) {
                 Some(Some(error)) => Err(error),
-                Some(None) if output.is_file() => Ok(self.keep_time(*index, output)),
+                Some(None) if real_file(output) => Ok(self.keep_time(*index, output)),
                 _ => Err("插件没有交回这个文件".to_string()),
             };
             (*index, state)
@@ -586,21 +631,23 @@ impl OpenArchive {
         place: &mut dyn FnMut(usize, &Path) -> Result<(), String>,
     ) -> Result<Vec<(usize, String)>, String> {
         let mut failed = Vec::new();
-        let mut before = 0;
+        let mut before = 0_u64;
         for batch in self.batches(indexes) {
             let folder = WorkFolder::create(&self.reader.folder)?;
             let outputs = batch.iter().map(|index| (*index, folder.file(index)));
             let sizes = batch.iter().map(|index| self.files[*index].size);
-            let size = sizes.sum::<Option<u64>>();
+            let size = sum_sizes(sizes);
             let limit = size.map_or(UNKNOWN_BYTES, |size| size.saturating_add(1 << 20));
             let outputs = outputs.collect::<Vec<_>>();
-            let states = self.extract(&outputs, limit, stop, &|bytes| progress(before + bytes))?;
+            let states = self.extract(&outputs, limit, stop, &|bytes| {
+                progress(before.saturating_add(bytes))
+            })?;
             for ((index, state), (_, output)) in states.into_iter().zip(&outputs) {
                 if let Err(reason) = state.and_then(|()| place(index, output)) {
                     failed.push((index, reason));
                 }
             }
-            before += size.unwrap_or(0);
+            before = before.saturating_add(size.unwrap_or(0));
             progress(before);
         }
         Ok(failed)
@@ -608,17 +655,18 @@ impl OpenArchive {
 
     fn batches(&self, indexes: &[usize]) -> Vec<Vec<usize>> {
         let mut batches = Vec::<Vec<usize>>::new();
-        let mut bytes = 0;
+        let mut bytes = 0_u64;
         for index in indexes {
             let size = self.files[*index].size.unwrap_or(0);
             let full = |batch: &Vec<usize>| {
-                !self.solid && (batch.len() >= BATCH_FILES || bytes + size > BATCH_BYTES)
+                !self.solid
+                    && (batch.len() >= BATCH_FILES || bytes.saturating_add(size) > BATCH_BYTES)
             };
             if batches.last().is_none_or(full) {
                 batches.push(Vec::new());
                 bytes = 0;
             }
-            bytes += size;
+            bytes = bytes.saturating_add(size);
             if let Some(batch) = batches.last_mut() {
                 batch.push(*index);
             }
@@ -651,6 +699,26 @@ impl OpenArchive {
     }
 }
 
+/// 插件写出来的是不是真的文件。包里的符号链接能指到任何地方，建成了链接的删掉。
+fn real_file(output: &Path) -> bool {
+    match fs::symlink_metadata(output) {
+        Ok(found) if found.is_file() => true,
+        Ok(found) if found.is_symlink() => {
+            eprintln!("压缩包插件写出了一个链接，不要：{}", output.display());
+            if let Err(error) = fs::remove_file(output) {
+                eprintln!("删不掉压缩包里的链接：{error}");
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// 合起来多大；有一个没写大小就说不出来。包里能假报大小，加满为止。
+pub(crate) fn sum_sizes(mut sizes: impl Iterator<Item = Option<u64>>) -> Option<u64> {
+    sizes.try_fold(0_u64, |sum, size| Some(sum.saturating_add(size?)))
+}
+
 /// 这个文件名能不能当压缩包打开，认得分卷。
 pub fn plugin_opens_archive(name: &str) -> bool {
     active_host().is_ok_and(|host| host.archive_readers().reader(name).is_ok())
@@ -673,4 +741,20 @@ pub(crate) fn peek_archive(path: &Path, stop: Stop) -> Result<Opened, String> {
     active_host()?
         .archive_readers()
         .open(path, None, None, false, stop)
+}
+
+/// 离开压缩包以后关掉有密码的：密码和解开的内容不留着。
+pub(crate) fn close_secret_archives() -> Result<(), String> {
+    active_host()?.archive_readers().close(true);
+    Ok(())
+}
+
+/// 退出前关掉全部的包，清掉临时文件。
+pub(crate) fn close_all_archives() {
+    // 没有插件宿主时也没有打开的包。
+    if let Ok(host) = active_host() {
+        let readers = host.archive_readers();
+        readers.close(false);
+        readers.clear_leftovers();
+    }
 }

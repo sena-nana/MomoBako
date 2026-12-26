@@ -85,6 +85,8 @@ impl RepositoryRuntime {
 
     /// Performs best-effort cleanup for long-lived helper processes before app shutdown.
     pub fn shutdown_helpers(&self) {
+        // 加密包解开的内容不留在磁盘上。
+        crate::services::mutsuki_host::close_all_archives();
         let _ = self
             .repository_state
             .shutdown_runtime_helpers()
