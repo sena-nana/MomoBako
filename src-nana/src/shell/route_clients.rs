@@ -48,6 +48,9 @@ const COPY: ButtonLook = ButtonLook {
 pub(crate) struct ClientSignals {
     /// 正开着的配对码，没有时是空的。
     code: Signal<String>,
+    copied: Signal<bool>,
+    /// 连不了新的时为什么。
+    blocked: Signal<Option<&'static str>>,
     rows: Store<Vec<ClientRow>>,
 }
 
@@ -59,12 +62,16 @@ impl ClientSignals {
     pub(crate) fn new(model: &ShellViewModel) -> Self {
         Self {
             code: signal(code(model)),
+            copied: signal(model.clients.copied()),
+            blocked: signal(model.clients.blocked()),
             rows: store(rows(model)),
         }
     }
 
     pub(crate) fn write(&self, model: &ShellViewModel) {
         self.code.try_set_if_changed(code(model));
+        self.copied.try_set_if_changed(model.clients.copied());
+        self.blocked.try_set_if_changed(model.clients.blocked());
         sync_rows(self.rows, row_id, rows(model));
     }
 }
@@ -96,14 +103,18 @@ pub(super) fn view(signals: ClientSignals) -> AnyView {
         )
         .with_layout(|layout| layout.max_width = Some(LengthSpec::Px(CONTENT_WIDTH + 16.0))),
     )
-    .children((header(), code_card(signals.code), list))
+    .children((
+        header(signals.blocked),
+        code_card(signals.code, signals.copied),
+        list,
+    ))
     .key("clients-page")
     .into_any();
     home_page(home_scroll("workspace-page-scroll-Clients", content))
 }
 
-/// 标题和一句话，「连一个新的」写在话的末尾。
-fn header() -> AnyView {
+/// 标题和一句话，「连一个新的」写在话的末尾。连不了新的时，这句话说原因。
+fn header(blocked: Signal<Option<&'static str>>) -> AnyView {
     let title = style::text(
         "连着的程序",
         TITLE_SIZE,
@@ -112,14 +123,18 @@ fn header() -> AnyView {
         TITLE_LINE,
     );
     let line = widget(Stack::row(0.0).wrap(true).align(AlignSpec::Center)).children((
-        widget(muted(
-            "只有这台电脑上的程序能连，断开不影响收过的东西。",
-            14.0,
-        )),
+        widget(muted("", 14.0))
+            .prop::<String, fields::text::value>(move || {
+                blocked
+                    .get()
+                    .unwrap_or("只有这台电脑上的程序能连，断开不影响收过的东西。")
+                    .into()
+            })
+            .key("clients-says"),
         style::word_action(
             "clients-pair",
             "连一个新的",
-            || Some(true),
+            move || blocked.get().is_none().then_some(true),
             || Some(clients_message(ClientsMessage::BeginPairing)),
         ),
     ));
@@ -165,7 +180,7 @@ fn words() -> Stack {
 }
 
 /// 配对码：开着的时候才有。用掉、过期都由后端通知，卡片自己收起。
-fn code_card(code: Signal<String>) -> AnyView {
+fn code_card(code: Signal<String>, copied: Signal<bool>) -> AnyView {
     const RADIUS: RadiusTier = RadiusTier::Xxl;
     let card = tiers::pad_xy(
         style::row(SpacingStep::Xxxl).align(AlignSpec::Center),
@@ -178,6 +193,9 @@ fn code_card(code: Signal<String>) -> AnyView {
     .radius(RADIUS)
     .painter(Elevated::rounded(ElevationRole::Surface, RADIUS));
     let copy = widget(style::styled_button("复制", None, COPY))
+        .prop::<String, fields::button::label>(move || {
+            if copied.get() { "已复制" } else { "复制" }.into()
+        })
         .key("clients-copy")
         .on_cx(|_, _: &Activate, cx| {
             cx.dispatch_program_all(clients_message(ClientsMessage::CopyCode));

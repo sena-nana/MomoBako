@@ -10,7 +10,10 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 notify = "8.2"
-tiny_http = "0.12"
+# 外部接口的小服务：只要 HTTP/1 的服务端，不带框架。
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
 image = "0.25"
 lofty = "0.22"
 ffmpeg-sidecar = "2.5.2"
@@ -24,7 +27,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 mutsuki-runtime-contracts = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
 mutsuki-plugin-api = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
 mutsuki-plugin-host = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
-tokio = { version = "1", features = ["rt", "sync"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 toml = "0.8"
 
 [target.'cfg(unix)'.dependencies]

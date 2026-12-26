@@ -104,12 +104,24 @@ fn a_code_can_be_made_copied_and_goes_away_once_used() {
         }),
         ..Default::default()
     };
-    loaded(&mut model, code);
+    loaded(&mut model, code.clone());
+    assert!(!model.clients.copied());
     model.reduce(clients_message(ClientsMessage::CopyCode));
+    assert!(model.clients.copied());
     assert!(matches!(
         model.admin.take_effects().as_slice(),
         [AdminEffect::CopyText(text)] if text == "momo-1"
     ));
+    // 换了新码，「已复制」变回来；剪贴板写不进去也不算复制过。
+    model.reduce(clients_message(ClientsMessage::BeginPairing));
+    model.clients.take_effects();
+    let mut renewed = code;
+    renewed.code.as_mut().expect("code").code = "momo-2".into();
+    loaded(&mut model, renewed);
+    assert!(!model.clients.copied());
+    model.reduce(clients_message(ClientsMessage::CopyCode));
+    model.clients.copy_failed();
+    assert!(!model.clients.copied());
     // 扩展连上了：后端说变了，重读，码收起。
     model.reduce(ShellMessage::Host(HostMessage::from_event(
         HostEvent::ExternalClientsChanged,
@@ -148,4 +160,60 @@ fn a_late_answer_does_not_undo_a_disconnect() {
     model.reduce(clients_message(failed));
     let failure = model.status.failure().expect("failure shown");
     assert_eq!(failure.message, "连着的程序：名单写不进去");
+}
+
+/// 出码以后后端说变了、又重读一次：出码的回答先到后到都要采用，最后再读一次定下来。
+#[test]
+fn a_later_read_does_not_swallow_the_answer_of_an_action() {
+    let code = ExternalClientsSnapshot {
+        code: Some(PairingCode {
+            code: "momo-1".into(),
+            expires_at: NOW.into(),
+        }),
+        ..Default::default()
+    };
+    for read_first in [true, false] {
+        let mut model = ShellViewModel::default();
+        model.reduce(clients_message(ClientsMessage::BeginPairing));
+        model.clients.reload();
+        let sent = model.clients.take_effects();
+        let mut answers = [(sent[0].0, code.clone()), (sent[1].0, Default::default())];
+        if read_first {
+            answers.reverse();
+        }
+        for (generation, snapshot) in answers {
+            model.reduce(clients_message(ClientsMessage::Loaded {
+                generation,
+                result: Ok(snapshot),
+            }));
+        }
+        assert_eq!(model.clients.code(), Some("momo-1"));
+        let again = model.clients.take_effects();
+        assert!(matches!(again.as_slice(), [(_, ClientsRequest::Read)]));
+    }
+}
+
+#[test]
+fn the_page_says_why_nothing_new_can_connect() {
+    let mut model = ShellViewModel::default();
+    assert!(model.clients.blocked().is_none());
+    for (service, said) in [
+        (ExternalService::OtherInstance, "另一个"),
+        (ExternalService::Unavailable, "端口"),
+    ] {
+        model.clients.reload();
+        loaded(
+            &mut model,
+            ExternalClientsSnapshot {
+                service,
+                ..Default::default()
+            },
+        );
+        assert!(
+            model
+                .clients
+                .blocked()
+                .is_some_and(|text| text.contains(said))
+        );
+    }
 }

@@ -4,6 +4,7 @@
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 pub(super) const KEY_HEADER: &str = "X-Momo-Key";
 pub(super) const TIME_HEADER: &str = "X-Momo-Time";
@@ -131,16 +132,26 @@ impl Key {
     }
 }
 
-/// 用过的随机数，时间窗以内不许再来一次。只记签名对的，别人塞不满它。
+/// 随机数平时记多久。时间窗一过本来就不收了，多记的一天防的是时钟往回调：旧请求的时间又落回窗里。
+const NONCE_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+/// 记到这么多就只留时间窗用得着的，免得一个程序不停地发把内存占满。
+const NONCE_ROOM: usize = 100_000;
+
+/// 用过的随机数，不许再来一次。只记签名对的，别人塞不进来。
 #[derive(Default)]
-pub(super) struct NonceLog(HashMap<(String, String), i64>);
+pub(super) struct NonceLog(HashMap<(String, String), Instant>);
 
 impl NonceLog {
     /// 第一次见到时记下并返回真。
-    pub(super) fn first_time(&mut self, key_id: &str, nonce: &str, now: i64) -> bool {
-        self.0.retain(|_, seen| now - *seen <= 2 * TIME_WINDOW_MS);
+    pub(super) fn first_time(&mut self, key_id: &str, nonce: &str) -> bool {
+        let keep = if self.0.len() < NONCE_ROOM {
+            NONCE_KEEP
+        } else {
+            Duration::from_millis(2 * TIME_WINDOW_MS.unsigned_abs())
+        };
+        self.0.retain(|_, seen| seen.elapsed() <= keep);
         self.0
-            .insert((key_id.to_string(), nonce.to_string()), now)
+            .insert((key_id.to_string(), nonce.to_string()), Instant::now())
             .is_none()
     }
 }
@@ -216,10 +227,10 @@ mod tests {
     }
 
     #[test]
-    fn a_nonce_counts_once_within_the_window() {
+    fn a_nonce_counts_once_per_key() {
         let mut log = NonceLog::default();
-        assert!(log.first_time("a", "1", 0));
-        assert!(!log.first_time("a", "1", TIME_WINDOW_MS));
-        assert!(log.first_time("b", "1", 0));
+        assert!(log.first_time("a", "1"));
+        assert!(!log.first_time("a", "1"));
+        assert!(log.first_time("b", "1"));
     }
 }

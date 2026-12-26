@@ -70,6 +70,7 @@ fn dispatch_one(
         AdminEffect::CopyText(text) => {
             if !crate::host_bridge::copy_text(&text) {
                 eprintln!("Nana 宿主剪贴板写入失败");
+                app.shell.clients.copy_failed();
                 app.shell
                     .status
                     .fail(FailureSource::Settings, "复制失败：系统剪贴板写不进去");

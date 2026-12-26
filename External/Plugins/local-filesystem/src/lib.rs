@@ -761,10 +761,11 @@ fn join_relative_path(parent: &str, name: &str) -> String {
 /// 不列出、不收进库的名字：宿主自己的数据，和版本库、装依赖带来的文件夹。只是不列出，磁盘上的不动。
 /// 子模块和工作树里的 `.git` 是文件，所以只看名字。宿主按路径同步和监听时用同一套规则。
 fn is_unlisted(name: &str) -> bool {
-    matches!(name, ".momo" | ".meta")
-        || [".git", "node_modules"]
-            .iter()
-            .any(|one| name.eq_ignore_ascii_case(one))
+    let is = |name: &str, one: &&str| name.eq_ignore_ascii_case(one);
+    // Windows 上末尾的点和空格不算名字的一部分。
+    let folder = name.trim_end_matches(['.', ' ']);
+    [".momo", ".meta"].iter().any(|one| is(folder, one))
+        || [".git", "node_modules"].iter().any(|one| is(name, one))
 }
 
 fn system_time_to_rfc3339(value: std::time::SystemTime) -> Result<String, String> {

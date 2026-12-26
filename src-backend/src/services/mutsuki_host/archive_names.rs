@@ -1,5 +1,6 @@
 //! 压缩包里的文件名：分卷算哪种格式，包里写的路径怎么变成能放进任何系统的文件名。
 
+use crate::services::repository::is_internal_repository_dir;
 use std::collections::{HashMap, HashSet};
 
 /// 一个名字最多这么多字节，比各系统的上限小一点，留给改名用。
@@ -107,16 +108,12 @@ fn clean_name(name: &str) -> String {
         .is_some_and(|number| {
             number.len() == 1 && number.bytes().all(|byte| byte.is_ascii_digit())
         });
-    let taken = RESERVED.contains(&&*base) || port || is_library_folder(name);
+    let taken = RESERVED.contains(&&*base) || port || is_internal_repository_dir(name);
     format!(
         "{}{}{end}",
         if name.is_empty() || taken { "_" } else { "" },
         &stem[..room]
     )
-}
-
-fn is_library_folder(name: &str) -> bool {
-    crate::services::repository::is_internal_repository_dir(&name.to_lowercase())
 }
 
 #[cfg(test)]

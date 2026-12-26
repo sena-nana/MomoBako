@@ -103,4 +103,39 @@ describe("web collector client", () => {
     await expect(client.pair("momo-1234")).rejects.toThrow("不完整");
     expect(bodies).toEqual([]);
   });
+
+  it("keeps the chosen library while it is away instead of switching", () => {
+    const listed = [{ repoId: "a" }, { repoId: "b" }];
+    expect(client.chooseRepository(listed, "b")).toEqual({ selected: "b", missing: false });
+    expect(client.chooseRepository(listed, "gone")).toEqual({ selected: "gone", missing: true });
+    expect(client.chooseRepository(listed, undefined)).toEqual({ selected: "a", missing: false });
+    expect(client.chooseRepository([], undefined)).toEqual({ selected: "", missing: false });
+  });
+
+  it("stops an address MomoBako cannot download before asking it", async () => {
+    listen(47630, genuine(47630));
+    for (const url of ["data:image/png;base64,AA", "blob:https://example.com/1", "file:///a.png"]) {
+      await expect(client.collect([{ url }])).rejects.toThrow("没有网址");
+    }
+    expect(bodies).toEqual([]);
+  });
+
+  it("explains refusals that carry no signature", async () => {
+    const health = genuine(47630);
+    for (const [status, said] of [[413, "太大"], [408, "太慢"], [502, "没有 MomoBako 的签名"]] as const) {
+      listen(47630, health);
+      const answer = globalThis.fetch;
+      vi.stubGlobal("fetch", (url: string, init: never) =>
+        url.endsWith("assets:add") ? Promise.resolve(new Response("{}", { status })) : answer(url, init),
+      );
+      await expect(client.collect([{ url: "https://example.com/a.png" }])).rejects.toThrow(said);
+    }
+  });
+
+  it("says the code can be used again when pairing got no answer", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new DOMException("timed out", "TimeoutError");
+    });
+    await expect(client.pair(vectors.code)).rejects.toThrow("再点一次");
+  });
 });

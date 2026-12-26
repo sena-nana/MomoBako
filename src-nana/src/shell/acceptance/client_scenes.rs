@@ -1,7 +1,8 @@
 //! 「连着的程序」的对照场景：开着配对码、下面两个程序；和一个都没有。名单是手写的后端应答，时间按固定的「现在」。
 
 use crate::backend::services::runtime::{
-    ExternalClient, ExternalClientsSnapshot, ExternalCollection, ExternalScope, PairingCode,
+    ExternalClient, ExternalClientsSnapshot, ExternalCollection, ExternalScope, ExternalService,
+    PairingCode,
 };
 
 use super::super::clients::{ClientsMessage, clients_message};
@@ -15,6 +16,18 @@ const NOW: &str = "2026-12-23T12:00:00Z";
 
 pub(super) const SCENES: &[Scene] = &[
     ("clients", || page(connected())),
+    ("clients-other", || {
+        page(ExternalClientsSnapshot {
+            service: ExternalService::OtherInstance,
+            code: None,
+            ..connected()
+        })
+    }),
+    ("clients-copied", || {
+        let mut model = page(connected());
+        model.reduce(clients_message(ClientsMessage::CopyCode));
+        model
+    }),
     ("clients-empty", || page(ExternalClientsSnapshot::default())),
 ];
 
@@ -34,6 +47,7 @@ fn client(id: &str, app: &str, used: Option<&str>) -> ExternalClient {
 fn connected() -> ExternalClientsSnapshot {
     let today = "2026-12-23T11:20:00Z";
     ExternalClientsSnapshot {
+        service: ExternalService::Listening,
         clients: vec![
             client("chrome", "Chrome", None),
             client("edge", "Edge", Some("2026-10-02T09:00:00Z")),

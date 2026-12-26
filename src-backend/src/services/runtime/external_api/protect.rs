@@ -22,7 +22,8 @@ pub(super) fn write(path: &Path, plain: &[u8]) -> io::Result<()> {
     fs::rename(&staged, path)
 }
 
-/// 解开的内容；解不开（换了用户、文件坏了）和读不到是两回事，前者返回 `InvalidData`。
+/// 解开的内容。读不到和解不开（登录状态还没好、换了用户）都可能过后又好，不返回 `InvalidData`；
+/// 那一种留给解开以后内容不对的。
 pub(super) fn read(path: &Path) -> io::Result<Vec<u8>> {
     open(fs::read(path)?)
 }
@@ -44,8 +45,7 @@ fn seal(plain: &[u8]) -> io::Result<Vec<u8>> {
 
 #[cfg(windows)]
 fn open(sealed: Vec<u8>) -> io::Result<Vec<u8>> {
-    data_protection(&sealed, false)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    data_protection(&sealed, false).map_err(|error| io::Error::other(format!("解不开：{error}")))
 }
 
 /// 调系统的数据保护：钥匙跟着 Windows 用户走，别的用户和别的电脑解不开。

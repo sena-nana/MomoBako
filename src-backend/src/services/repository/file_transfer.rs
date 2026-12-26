@@ -438,11 +438,12 @@ pub(super) fn external_metadata_source(client: Option<&ExternalAddAssetClient>) 
         .unwrap_or_else(|| "external".to_string())
 }
 
+/// 外部导入整批做不了的原因。
 #[derive(Debug)]
-pub(super) struct ExternalRequestError {
-    pub(super) code: &'static str,
-    pub(super) message: String,
-    pub(super) retryable: bool,
+pub(crate) struct ExternalRequestError {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
+    pub(crate) retryable: bool,
 }
 
 #[derive(Debug)]
@@ -509,6 +510,7 @@ pub(super) fn stage_external_asset_item(
     item: &ExternalAddAssetItem,
     context: &ExternalAssetImportContext,
     planned_targets: &mut HashSet<String>,
+    limit: u64,
 ) -> Result<PlannedExternalAsset, ExternalAddAssetFailure> {
     if item.kind != "remoteUrl" {
         return Err(external_failure(
@@ -557,12 +559,12 @@ pub(super) fn stage_external_asset_item(
     }
 
     let staged_path = context.staging_root.join(&filename);
-    download_remote_asset(url, item.headers.as_ref(), &staged_path).map_err(|error| {
+    download_remote_asset(url, item.headers.as_ref(), &staged_path, limit).map_err(|error| {
         external_failure(
             item_index,
-            "downloadFailed",
-            error,
-            true,
+            error.code,
+            error.message,
+            error.retryable,
             Some(serde_json::json!({ "url": url })),
         )
     })?;
@@ -594,19 +596,28 @@ pub(super) fn sanitize_external_component(value: &str) -> String {
     }
 }
 
+/// 下载到 `output_path`，最多 `limit` 字节：写明超了的不下，没写明的下到超出为止。
 pub(super) fn download_remote_asset(
     url: &str,
     headers: Option<&BTreeMap<String, String>>,
     output_path: &Path,
-) -> Result<(), String> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("remoteUrl only supports http and https URLs".to_string());
-    }
+    limit: u64,
+) -> Result<(), ExternalRequestError> {
+    let failed = |message: String| ExternalRequestError {
+        code: "downloadFailed",
+        message,
+        retryable: true,
+    };
+    let too_large = || ExternalRequestError {
+        code: "assetTooLarge",
+        message: format!("file is larger than {limit} bytes"),
+        retryable: false,
+    };
     let client = reqwest::blocking::Client::builder()
         .user_agent("MomoBakoExternalImport/1")
         .timeout(Duration::from_secs(60))
         .build()
-        .map_err(|error| format!("download client error: {error}"))?;
+        .map_err(|error| failed(format!("download client error: {error}")))?;
     let mut request = client.get(url);
     if let Some(headers) = headers {
         for (name, value) in headers {
@@ -617,19 +628,27 @@ pub(super) fn download_remote_asset(
     }
     let response = request
         .send()
-        .map_err(|error| format!("download request failed: {error}"))?;
+        .map_err(|error| failed(format!("download request failed: {error}")))?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("download returned HTTP {status}"));
+        return Err(failed(format!("download returned HTTP {status}")));
+    }
+    if response.content_length().is_some_and(|size| size > limit) {
+        return Err(too_large());
     }
     if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent).map_err(io_error)?;
+        fs::create_dir_all(parent)
+            .map_err(io_error)
+            .map_err(failed)?;
     }
-    let mut file = File::create(output_path).map_err(io_error)?;
-    let mut response = response;
-    response
-        .copy_to(&mut file)
-        .map_err(|error| format!("download body error: {error}"))?;
+    let mut file = File::create(output_path)
+        .map_err(io_error)
+        .map_err(failed)?;
+    let size = std::io::copy(&mut response.take(limit + 1), &mut file)
+        .map_err(|error| failed(format!("download body error: {error}")))?;
+    if size > limit {
+        return Err(too_large());
+    }
     Ok(())
 }
 

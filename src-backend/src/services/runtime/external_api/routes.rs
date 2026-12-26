@@ -5,10 +5,12 @@
 use super::clients::{Scope, StoredClient};
 use super::{Shared, API_VERSION};
 use crate::services::repository::{
-    backend_summary_supports_local_write_access, ExternalAddAssetRequest, RepositorySummary,
+    backend_summary_supports_local_write_access, ExternalAddAssetRequest, ExternalRequestError,
+    RepositorySummary,
 };
 use serde::Serialize;
 use std::path::Path;
+use std::sync::{MutexGuard, PoisonError};
 
 /// 所有接口都用这个方法：浏览器不给扩展发的 GET 带来源，用 GET 就没法核对钥匙是不是原来那个扩展在用。
 pub(crate) const METHOD: &str = "POST";
@@ -187,6 +189,41 @@ fn add_assets_template() -> serde_json::Value {
     })
 }
 
+/// 下载完、要入库了：拿到写锁，再看一眼这个程序还连着没有。
+///
+/// 下载可能很久，中间可能断开了。断开要拿 `importing`，所以凭据还在时断不开，断开以后也拿不到凭据。
+fn admit<'a>(
+    call: &Call<'a>,
+) -> Result<(MutexGuard<'a, ()>, MutexGuard<'a, ()>), ExternalRequestError> {
+    let not_ready = |message| ExternalRequestError {
+        code: "notReady",
+        message,
+        retryable: true,
+    };
+    let writing = call
+        .shared
+        .write_lock
+        .lock()
+        .map_err(|_| not_ready("repository write lock poisoned".to_string()))?;
+    let importing = call
+        .shared
+        .importing
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(client) = call.client {
+        let book = call.shared.book.read().map_err(not_ready)?;
+        let connected = |one: &StoredClient| one.client_id == client.client_id;
+        if !book.clients.iter().any(connected) {
+            return Err(ExternalRequestError {
+                code: "clientDisconnected",
+                message: "disconnected while downloading".to_string(),
+                retryable: false,
+            });
+        }
+    }
+    Ok((writing, importing))
+}
+
 fn add_assets(call: &Call<'_>) -> Answer {
     let payload = match serde_json::from_slice::<ExternalAddAssetRequest>(call.body) {
         Ok(payload) => payload,
@@ -203,13 +240,10 @@ fn add_assets(call: &Call<'_>) -> Answer {
         Ok(nonce) => format!("external-{}-{}", super::now_unix_millis(), &nonce[..16]),
         Err(error) => return Answer::error(503, "notReady", &error, true),
     };
-    let Ok(_guard) = call.shared.write_lock.lock() else {
-        return Answer::error(503, "notReady", "repository write lock poisoned", true);
-    };
     let response = call
         .shared
         .repository_state
-        .add_external_assets(request_id, payload);
+        .add_external_assets(request_id, payload, || admit(call));
     if !response.failed.is_empty() {
         super::log(
             "assetsAddFailed",

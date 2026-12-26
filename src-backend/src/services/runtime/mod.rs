@@ -15,7 +15,7 @@ use std::{
 
 pub use external_api::{
     ExternalApiConnectionStatus, ExternalClient, ExternalClientsSnapshot, ExternalCollection,
-    PairingCode, Scope as ExternalScope,
+    ExternalService, PairingCode, Scope as ExternalScope,
 };
 pub(crate) use watcher::{start_structure_refresh_worker, sync_watched_paths, RepositoryWatcher};
 

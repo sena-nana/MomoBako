@@ -42,12 +42,15 @@ impl RepositoryState {
         importing::import_eagle_library_cancellable(self, request, cancellation)
     }
 
-    pub fn add_external_assets(
+    /// 把外部程序给的地址下载好、收进库。下载不占写锁；下载完调一次 `admit`，它拿到写锁、
+    /// 确认还能收才放行，交回的凭据留到入库结束。
+    pub(crate) fn add_external_assets<Permit>(
         &self,
         request_id: String,
         request: ExternalAddAssetRequest,
+        admit: impl FnOnce() -> Result<Permit, ExternalRequestError>,
     ) -> ExternalAddAssetResponse {
-        external_assets::add_external_assets(self, request_id, request)
+        external_assets::add_external_assets(self, request_id, request, admit)
     }
 
     pub(crate) fn copy_entries_cancellable(

@@ -34,6 +34,7 @@ fn add_external_assets_imports_remote_url_and_metadata() {
                 )])),
             }],
         },
+        || Ok(()),
     );
 
     assert_eq!(response.status, "success", "{:?}", response.failed);
@@ -87,6 +88,7 @@ fn add_external_assets_reports_partial_and_duplicate_failures() {
                 },
             ],
         },
+        || Ok(()),
     );
 
     assert_eq!(response.status, "partial");
@@ -121,6 +123,7 @@ fn add_external_assets_rejects_invalid_target_path() {
                 metadata: None,
             }],
         },
+        || Ok(()),
     );
 
     assert_eq!(response.status, "failed");

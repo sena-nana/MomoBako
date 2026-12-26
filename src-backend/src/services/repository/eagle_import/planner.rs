@@ -850,8 +850,7 @@ fn sanitize_segment(value: &str, fallback: &str) -> String {
     if sanitized.is_empty() {
         sanitized = fallback.to_string();
     }
-    if sanitized == REPO_META_DIR
-        || sanitized == LEGACY_REPO_META_DIR
+    if is_internal_repository_dir(&sanitized)
         || WINDOWS_RESERVED_NAMES.contains(&sanitized.to_ascii_uppercase().as_str())
     {
         sanitized = format!("_{sanitized}");

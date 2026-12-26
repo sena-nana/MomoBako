@@ -1,6 +1,5 @@
 //! 外部接口的安全测试：真的起服务，用裸 TCP 发请求，头由测试说了算。
 
-use super::clients::CODE_ATTEMPTS;
 use super::signing::{self, Key, SignedParts};
 use super::*;
 use crate::services::repository::test_support::{
@@ -11,6 +10,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
+
+mod robust;
 
 const EXTENSION: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 const HEALTH: &str = "/external/v1/health";
@@ -373,7 +374,9 @@ fn web_pages_cannot_pose_as_the_extension() {
 fn a_pairing_code_works_once() {
     let fixture = Fixture::new("external-once");
     let code = fixture.code();
-    assert_eq!(fixture.try_pair(&code, Some(EXTENSION)).0.status, 200);
+    let (_, key) = fixture.try_pair(&code, Some(EXTENSION));
+    assert!(fixture.api().clients().expect("clients").code.is_none());
+    assert_eq!(fixture.status(&key.expect("key")), 200);
     assert_eq!(fixture.try_pair(&code, Some(EXTENSION)).0.status, 401);
     assert_eq!(fixture.status(&code), 401, "码不能当钥匙用");
     assert_eq!(fixture.api().clients().expect("clients").clients.len(), 1);
@@ -395,15 +398,32 @@ fn a_pairing_code_expires() {
 }
 
 #[test]
-fn guessing_the_code_voids_it() {
+fn wrong_codes_do_not_void_the_open_one() {
     let fixture = Fixture::new("external-guess");
     let code = fixture.code();
-    for _ in 0..CODE_ATTEMPTS {
+    for _ in 0..20 {
         let guess = Key::random().expect("key");
         assert_eq!(fixture.try_pair(&guess, Some(EXTENSION)).0.status, 401);
     }
-    assert!(fixture.api().clients().expect("clients").code.is_none());
+    assert_eq!(fixture.try_pair(&code, Some(EXTENSION)).0.status, 200);
+}
+
+/// 回答没送到时同一串码再来一次：换一把钥匙，名单上还是一个。用过钥匙、换了来源都不行。
+#[test]
+fn a_lost_pairing_answer_can_be_retried() {
+    let fixture = Fixture::new("external-retry");
+    let code = fixture.code();
+    let (_, unheard) = fixture.try_pair(&code, Some(EXTENSION));
+    let other = Some("chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba");
+    assert_eq!(fixture.try_pair(&code, other).0.status, 401);
+    let (reply, key) = fixture.try_pair(&code, Some(EXTENSION));
+    assert_eq!(reply.status, 200);
+    let key = key.expect("key");
+    assert_eq!(fixture.api().clients().expect("clients").clients.len(), 1);
+    assert_eq!(fixture.status(&unheard.expect("first key")), 401);
+    assert_eq!(fixture.status(&key), 200);
     assert_eq!(fixture.try_pair(&code, Some(EXTENSION)).0.status, 401);
+    assert_eq!(fixture.status(&key), 200);
 }
 
 #[test]
@@ -497,6 +517,10 @@ fn a_second_instance_takes_over_when_the_first_exits() {
     std::thread::sleep(Duration::from_millis(200));
     assert!(second.port().is_none(), "同一个服务目录只有一个在听");
     assert!(!second.status().ready);
+    let shown = second.clients().expect("clients");
+    assert_eq!(shown.service, ExternalService::OtherInstance);
+    assert_eq!(shown.clients.len(), 1);
+    assert!(second.begin_pairing().is_err(), "码给了也连不到这个窗口");
     fixture.api = None;
     wait_for_port(&second);
     fixture.api = Some(second);
@@ -526,6 +550,19 @@ fn a_taken_port_moves_on_to_the_next() {
     .expect("start");
     wait_for_port(&api);
     assert_eq!(api.port(), Some(next));
+    // 都占着时说用不了，不给码。
+    let third = fixture.root.join("third");
+    fs::create_dir_all(&third).expect("third root");
+    let blocked = ExternalApi::start(
+        &third,
+        fixture.state.clone(),
+        Arc::default(),
+        next - 1..=next,
+    )
+    .expect("start");
+    let shown = blocked.clients().expect("clients");
+    assert_eq!(shown.service, ExternalService::Unavailable);
+    assert!(blocked.begin_pairing().is_err());
     drop(taken);
 }
 
@@ -554,10 +591,50 @@ fn an_unreadable_book_is_set_aside() {
         let mode = fs::metadata(&file).expect("metadata").permissions().mode();
         assert_eq!(mode & 0o077, 0, "别的用户读不到钥匙");
     }
-    fs::write(&file, b"broken").expect("break");
-    assert_eq!(fixture.status(&key), 401);
-    assert!(file.with_extension("unreadable").exists());
+    for kept in 1..=2 {
+        fs::write(&file, b"broken").expect("break");
+        assert_eq!(fixture.status(&key), 401);
+        let aside = fs::read_dir(&fixture.root).expect("root").flatten();
+        let aside = aside.filter(|one| one.path().extension() == Some("unreadable".as_ref()));
+        assert_eq!(aside.count(), kept, "后一份不盖掉前一份");
+    }
     fixture.pair();
+}
+
+/// 暂时读不到（占着、解不开）不算坏：不挪走，说清楚，好了接着用。
+#[test]
+fn a_book_that_cannot_be_read_for_now_is_left_alone() {
+    let fixture = Fixture::new("external-sealed");
+    let key = fixture.pair();
+    let file = fixture.root.join("external-clients.dat");
+    let away = fixture.root.join("away");
+    fs::rename(&file, &away).expect("move");
+    fs::create_dir(&file).expect("something that cannot be read");
+    assert_eq!(fixture.send(Sent::new(&key, LIST)).code(), "notReady");
+    assert!(fixture.api().clients().is_err());
+    fs::remove_dir(&file).expect("still there");
+    fs::rename(&away, &file).expect("move back");
+    assert_eq!(fixture.status(&key), 200);
+}
+
+/// 更新的版本写的范围这里不认识：只忽略那一项，改写名单时也不丢。
+#[test]
+fn an_unknown_scope_is_ignored_and_kept() {
+    let fixture = Fixture::new("external-scope");
+    let key = fixture.pair();
+    let file = fixture.root.join("external-clients.dat");
+    let mut stored: Value =
+        serde_json::from_slice(&protect::read(&file).expect("read")).expect("JSON");
+    stored["clients"][0]["scopes"] = json!(["collect", "annotate"]);
+    protect::write(&file, stored.to_string().as_bytes()).expect("write");
+    let health = fixture.send(Sent::new(&key, HEALTH)).json();
+    assert_eq!(health["scopes"], json!(["collect"]));
+    let stored: Value = serde_json::from_slice(&protect::read(&file).expect("read")).expect("JSON");
+    assert_eq!(
+        stored["clients"][0]["scopes"],
+        json!(["collect", "annotate"])
+    );
+    assert!(stored["clients"][0]["lastUsedAt"].is_string(), "名单改写过");
 }
 
 /// 内置调试页的签名只对自己的地址有效。

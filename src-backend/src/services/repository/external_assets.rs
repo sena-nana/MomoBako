@@ -12,33 +12,45 @@ fn log_external_assets(action: &str, message: &str, context: serde_json::Value) 
     );
 }
 
-pub(super) fn add_external_assets(
+/// 一次最多收几件。
+pub(super) const MAX_EXTERNAL_ITEMS: usize = 100;
+/// 一件最大多少字节。
+const MAX_EXTERNAL_ASSET_BYTES: u64 = 512 * 1024 * 1024;
+
+/// 先把每一件下载到临时目录，再经 `admit` 放行一起入库。
+///
+/// 下载可能很久，写锁由 `admit` 在下载完以后才拿；它不放行时下载好的全部作废。
+pub(super) fn add_external_assets<Permit>(
     state: &RepositoryState,
     request_id: String,
     request: ExternalAddAssetRequest,
+    admit: impl FnOnce() -> Result<Permit, ExternalRequestError>,
 ) -> ExternalAddAssetResponse {
     let total = request.items.len();
     let mut imported = Vec::new();
     let mut failed = Vec::new();
 
-    if request.items.is_empty() {
-        failed.push(external_failure(
-            0,
-            "invalidInput",
-            "items cannot be empty".to_string(),
-            false,
-            None,
-        ));
+    let refused = match total {
+        0 => Some(("invalidInput", "items cannot be empty".to_string())),
+        total if total > MAX_EXTERNAL_ITEMS => Some((
+            "tooManyItems",
+            format!("at most {MAX_EXTERNAL_ITEMS} items per request"),
+        )),
+        _ => None,
+    };
+    if let Some((code, message)) = refused {
         log_external_assets(
             "importRejected",
             "外部资源导入请求被拒绝。",
             serde_json::json!({
                 "requestId": request_id.as_str(),
                 "repoId": request.repo_id.as_str(),
-                "code": "invalidInput",
-                "message": "items cannot be empty",
+                "code": code,
+                "message": message.as_str(),
+                "total": total,
             }),
         );
+        failed.push(external_failure(0, code, message, false, None));
         return external_add_asset_response(request_id, imported, failed, total);
     }
 
@@ -74,13 +86,39 @@ pub(super) fn add_external_assets(
     let mut planned_targets = HashSet::<String>::new();
 
     for (item_index, item) in request.items.iter().enumerate() {
-        match stage_external_asset_item(item_index, item, &context, &mut planned_targets) {
+        let staged = stage_external_asset_item(
+            item_index,
+            item,
+            &context,
+            &mut planned_targets,
+            MAX_EXTERNAL_ASSET_BYTES,
+        );
+        match staged {
             Ok(staged) => staged_assets.push(staged),
             Err(failure) => failed.push(failure),
         }
     }
 
-    if !staged_assets.is_empty() {
+    let permit = if staged_assets.is_empty() {
+        None
+    } else {
+        match admit() {
+            Ok(permit) => Some(permit),
+            Err(error) => {
+                failed.extend(staged_assets.drain(..).map(|asset| {
+                    external_failure(
+                        asset.item_index,
+                        error.code,
+                        error.message.clone(),
+                        error.retryable,
+                        None,
+                    )
+                }));
+                None
+            }
+        }
+    };
+    if permit.is_some() {
         let source_paths = staged_assets
             .iter()
             .map(|asset| asset.source_path.clone())
@@ -135,6 +173,8 @@ pub(super) fn add_external_assets(
             }
         }
     }
+
+    drop(permit);
 
     if let Err(error) = fs::remove_dir_all(&context.staging_root) {
         log_external_assets(

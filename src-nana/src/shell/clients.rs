@@ -1,9 +1,11 @@
 //! 连着的程序：谁配过对、能做什么、上次什么时候用，和正开着的配对码。
 //!
 //! 名单在后端的服务目录里，这里只留一份读回来的。打开这一页、打开设置、后端说变了，都重读一次；
-//! 出新码和断开的回答就是新的名单，不用再读。
+//! 出新码和断开的回答就是新的名单，一定采用；那之后又发过别的请求时，次序说不准，再读一次定下来。
 
-use crate::backend::services::runtime::{ExternalClient, ExternalClientsSnapshot, ExternalScope};
+use crate::backend::services::runtime::{
+    ExternalClient, ExternalClientsSnapshot, ExternalScope, ExternalService,
+};
 
 use super::admin::AdminEffect;
 use super::files::local_time;
@@ -35,20 +37,57 @@ pub(crate) enum ClientsRequest {
 #[derive(Clone, Debug, Default)]
 pub struct ClientsState {
     snapshot: ExternalClientsSnapshot,
-    /// 最近一次请求的编号。先发的后到时不拿旧的盖掉新的。
+    /// 最近一次请求的编号。先发的重读后到时，不拿旧的盖掉新的。
     generation: u64,
+    /// 还没回答的出码和断开。
+    acting: Vec<u64>,
+    /// 采用过的出码和断开里最大的编号。
+    acted: u64,
+    /// 复制过的那串码。
+    copied: Option<String>,
     effects: Vec<(u64, ClientsRequest)>,
 }
 
 impl ClientsState {
     fn request(&mut self, request: ClientsRequest) {
         self.generation += 1;
+        if request != ClientsRequest::Read {
+            self.acting.push(self.generation);
+        }
         self.effects.push((self.generation, request));
     }
 
     /// 重读一次名单。
     pub(crate) fn reload(&mut self) {
         self.request(ClientsRequest::Read);
+    }
+
+    /// 收下一份回答。失败的把原因交回去。
+    fn answer(
+        &mut self,
+        generation: u64,
+        result: Result<ExternalClientsSnapshot, String>,
+    ) -> Result<(), String> {
+        let action = self.acting.iter().position(|one| *one == generation);
+        if let Some(index) = action {
+            self.acting.swap_remove(index);
+        }
+        let current = match action {
+            Some(_) => generation > self.acted,
+            None => generation == self.generation,
+        };
+        // 动作失败了，或者它以后还发过请求，手里的都不一定是最后的样子。
+        if action.is_some() && (result.is_err() || generation != self.generation) {
+            self.reload();
+        }
+        let snapshot = result?;
+        if current {
+            self.snapshot = snapshot;
+            if action.is_some() {
+                self.acted = generation;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn take_effects(&mut self) -> Vec<(u64, ClientsRequest)> {
@@ -58,6 +97,29 @@ impl ClientsState {
     /// 正开着的配对码。
     pub(crate) fn code(&self) -> Option<&str> {
         Some(self.snapshot.code.as_ref()?.code.as_str())
+    }
+
+    /// 开着的这串码复制过没有。换了新码就又是没有。
+    pub(crate) fn copied(&self) -> bool {
+        self.copied.is_some() && self.copied.as_deref() == self.code()
+    }
+
+    /// 剪贴板没写进去，收回「已复制」。
+    pub(crate) fn copy_failed(&mut self) {
+        self.copied = None;
+    }
+
+    /// 现在连不了新的时为什么。
+    pub(crate) fn blocked(&self) -> Option<&'static str> {
+        match self.snapshot.service {
+            ExternalService::Listening => None,
+            ExternalService::OtherInstance => {
+                Some("这些程序由另一个开着的 MomoBako 在管，要连新的到那个窗口里连。")
+            }
+            ExternalService::Unavailable => {
+                Some("现在连不上：接外部程序的端口都用不了，能用了会自己接上。")
+            }
+        }
     }
 
     /// 设置页那一行的说明：旧扩展要更新时先说这个，否则说谁连着。
@@ -162,22 +224,19 @@ fn last_use(client: &ExternalClient, now: i64) -> String {
 /// 归约一条消息。
 pub(crate) fn reduce(model: &mut ShellViewModel, message: ClientsMessage) {
     match message {
-        ClientsMessage::Loaded { generation, result } => match result {
-            Ok(snapshot) if generation == model.clients.generation => {
-                model.clients.snapshot = snapshot;
-            }
-            Ok(_) => {}
-            Err(error) => {
+        ClientsMessage::Loaded { generation, result } => {
+            if let Err(error) = model.clients.answer(generation, result) {
                 eprintln!("Nana 连着的程序读取或修改失败：{error}");
                 model
                     .status
                     .fail(FailureSource::Settings, format!("连着的程序：{error}"));
             }
-        },
+        }
         ClientsMessage::BeginPairing => model.clients.request(ClientsRequest::BeginPairing),
         ClientsMessage::CopyCode => {
             if let Some(code) = model.clients.code() {
                 let code = code.to_string();
+                model.clients.copied = Some(code.clone());
                 model.admin.push_effect(AdminEffect::CopyText(code));
             }
         }

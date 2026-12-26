@@ -16,8 +16,6 @@ const BOOK_FILE: &str = "external-clients.dat";
 const LOCK_FILE: &str = "external-clients.lock";
 /// 码多久没用上就作废。
 pub(super) const CODE_LIFETIME_MS: i64 = 10 * 60 * 1000;
-/// 码开着时试错几次就作废。
-pub(super) const CODE_ATTEMPTS: u32 = 5;
 /// 「上次使用」最多隔这么久记一次，免得每个请求都写盘。
 const USE_RECORD_GAP_MS: i64 = 60_000;
 /// 收进来的件数留多久，够界面算「今天收了几项」。
@@ -40,6 +38,18 @@ pub enum Scope {
 pub struct ExternalCollection {
     pub at: String,
     pub count: usize,
+}
+
+/// 这个进程的服务在不在。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExternalService {
+    #[default]
+    Listening,
+    /// 同一个服务目录由另一个 MomoBako 在管。
+    OtherInstance,
+    /// 端口都用不了，会接着试。
+    Unavailable,
 }
 
 /// 给界面看的一个程序，没有钥匙。
@@ -68,6 +78,7 @@ pub struct PairingCode {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalClientsSnapshot {
+    pub service: ExternalService,
     pub clients: Vec<ExternalClient>,
     pub code: Option<PairingCode>,
     /// 从旧版本升级上来，还没有扩展用新的方式连过。
@@ -83,7 +94,8 @@ pub(super) struct StoredClient {
     app: String,
     /// 配对时扩展的来源，本机程序没有。
     pub(super) origin: Option<String>,
-    pub(super) scopes: Vec<Scope>,
+    /// 照原样存着：更新的版本写的、这里还不认识的范围不算数，但也不丢。
+    scopes: Vec<String>,
     paired_at: String,
     last_used_at: Option<String>,
     #[serde(default)]
@@ -94,6 +106,31 @@ impl StoredClient {
     pub(super) fn key(&self) -> Option<Key> {
         Key::from_hex(&self.key)
     }
+
+    /// 认识的范围。
+    pub(super) fn scopes(&self) -> Vec<Scope> {
+        self.scopes
+            .iter()
+            .filter_map(|name| Scope::known(name))
+            .collect()
+    }
+
+    fn used(&self) -> bool {
+        self.last_used_at.is_some()
+    }
+}
+
+impl Scope {
+    fn known(name: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::from(name)).ok()
+    }
+
+    fn name(self) -> String {
+        serde_json::to_value(self)
+            .ok()
+            .and_then(|name| name.as_str().map(str::to_string))
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -101,7 +138,9 @@ impl StoredClient {
 struct StoredCode {
     key: String,
     expires_at_ms: i64,
-    failures: u32,
+    /// 已经用它配出来的程序。
+    #[serde(default)]
+    paired: Option<String>,
 }
 
 /// 文件里的全部内容。
@@ -114,14 +153,31 @@ pub(super) struct Book {
 }
 
 impl Book {
-    /// 还开着的码。
+    /// 还没用过的码，给界面看。
     pub(super) fn open_code(&self) -> Option<Key> {
-        Key::from_hex(&self.code.as_ref()?.key)
+        let code = self.code.as_ref().filter(|code| code.paired.is_none())?;
+        Key::from_hex(&code.key)
     }
 
+    /// 能拿来配对的码。用过的也算，只要配出来的程序还一次没用过它的钥匙：
+    /// 回答可能没送到，那边只能拿同一串码再来。
+    pub(super) fn pairing_key(&self) -> Option<Key> {
+        let code = self.code.as_ref()?;
+        let retry = |id: &String| {
+            let made = self.clients.iter().find(|client| &client.client_id == id);
+            made.is_some_and(|client| !client.used())
+        };
+        code.paired
+            .as_ref()
+            .is_none_or(retry)
+            .then(|| Key::from_hex(&code.key))?
+    }
+
+    /// 过期的码。时钟往回调过，剩的时间比有效期还长的也算。
     fn drop_stale_code(&mut self, now: i64) {
+        let longest = CODE_LIFETIME_MS + signing::TIME_WINDOW_MS;
         self.code
-            .take_if(|code| now >= code.expires_at_ms || code.failures >= CODE_ATTEMPTS);
+            .take_if(|code| !(1..=longest).contains(&(code.expires_at_ms - now)));
     }
 }
 
@@ -149,7 +205,8 @@ impl ClientBook {
         file.map_err(|error| format!("外部程序名单锁不上：{error}"))
     }
 
-    /// 解不开的文件挪到旁边，从空的开始：钥匙没了只需要重新配对，不能让整个接口停摆。
+    /// 内容坏了的文件挪到旁边，从空的开始：钥匙没了只需要重新配对，不能让整个接口停摆。
+    /// 暂时读不到、解不开的不动它，报错等下次。
     fn load(&self) -> Result<Book, String> {
         let parsed = protect::read(&self.path).and_then(|bytes| {
             serde_json::from_slice::<Book>(&bytes)
@@ -159,7 +216,7 @@ impl ClientBook {
             Ok(book) => book,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Book::default(),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                let aside = self.path.with_extension("unreadable");
+                let aside = self.aside();
                 log(
                     "clientBookUnreadable",
                     "外部程序的名单解不开，已挪到旁边；要用的程序得重新配对。",
@@ -169,10 +226,27 @@ impl ClientBook {
                     .map_err(|error| format!("外部程序名单挪不走：{error}"))?;
                 Book::default()
             }
-            Err(error) => return Err(format!("外部程序名单读不出来：{error}")),
+            Err(error) => {
+                return Err(format!(
+                    "连着的程序的名单暂时读不出来（{}）：{error}",
+                    self.path.display()
+                ))
+            }
         };
         book.drop_stale_code(now_unix_millis());
         Ok(book)
+    }
+
+    /// 坏名单挪去哪：带上时刻，不盖掉上一份。
+    fn aside(&self) -> PathBuf {
+        let now = now_unix_millis();
+        (0..)
+            .map(|step| {
+                self.path
+                    .with_extension(format!("{}.unreadable", now + step))
+            })
+            .find(|path| !path.exists())
+            .unwrap_or_else(|| self.path.with_extension("unreadable"))
     }
 
     pub(super) fn read(&self) -> Result<Book, String> {
@@ -195,6 +269,7 @@ impl ClientBook {
         let book = self.read()?;
         let code = book.open_code().zip(book.code.as_ref());
         Ok(ExternalClientsSnapshot {
+            service: ExternalService::default(),
             code: code.map(|(key, code)| PairingCode {
                 code: key.code(),
                 expires_at: rfc3339(code.expires_at_ms),
@@ -204,10 +279,10 @@ impl ClientBook {
                 .clients
                 .into_iter()
                 .map(|client| ExternalClient {
+                    scopes: client.scopes(),
                     client_id: client.client_id,
                     app: client.app,
                     browser_extension: client.origin.is_some(),
-                    scopes: client.scopes,
                     paired_at: client.paired_at,
                     last_used_at: client.last_used_at,
                     recent_collections: client.recent_collections,
@@ -222,7 +297,7 @@ impl ClientBook {
             book.code = Some(StoredCode {
                 key,
                 expires_at_ms: now_unix_millis() + CODE_LIFETIME_MS,
-                failures: 0,
+                paired: None,
             });
         })
     }
@@ -238,21 +313,9 @@ impl ClientBook {
             .ok_or_else(|| "这个程序已经断开了".to_string())
     }
 
-    /// 有人拿错的码来配对。没有码开着时不写盘，返回名单有没有变。
-    pub(super) fn note_wrong_code(&self) -> Result<bool, String> {
-        if self.read()?.code.is_none() {
-            return Ok(false);
-        }
-        self.update(|book| {
-            if let Some(code) = &mut book.code {
-                code.failures += 1;
-            }
-            book.drop_stale_code(now_unix_millis());
-            book.code.is_none()
-        })
-    }
-
-    /// 用掉码，记下新程序。码已经被别处用掉或换掉时返回 `None`。
+    /// 用掉码，记下新程序。码已经用过或换掉时返回 `None`。
+    ///
+    /// 上次的回答没送到、同一处拿同一串码再来时，换掉上次配出来的那个，不多留一条。
     pub(super) fn pair(
         &self,
         code: &Key,
@@ -267,13 +330,21 @@ impl ClientBook {
             key: key.to_hex(),
             app: app.to_string(),
             origin: origin.map(str::to_string),
-            scopes: vec![Scope::Collect],
+            scopes: vec![Scope::Collect.name()],
             paired_at: rfc3339(now_unix_millis()),
             last_used_at: None,
             recent_collections: Vec::new(),
         };
         self.update(|book| {
-            book.code.take_if(|open| open.key == code.to_hex())?;
+            book.pairing_key().filter(|open| open.id() == code.id())?;
+            let open = book.code.as_mut()?;
+            if let Some(unheard) = &open.paired {
+                let same =
+                    |one: &StoredClient| &one.client_id == unheard && one.origin == client.origin;
+                let index = book.clients.iter().position(same)?;
+                book.clients.remove(index);
+            }
+            open.paired = Some(client.client_id.clone());
             book.clients.push(client.clone());
             book.extension_outdated &= client.origin.is_none();
             Some((client, salt))

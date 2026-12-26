@@ -1,6 +1,6 @@
 // 弹窗：没连上时贴码，连上以后选收进哪个资源库和文件夹。改了就存，没有保存按钮。
 
-import { getConnection, listRepositories, pair } from "./client.js";
+import { chooseRepository, getConnection, listRepositories, pair } from "./client.js";
 
 const at = (id) => document.getElementById(id);
 const say = (text) => (at("status").textContent = text);
@@ -22,12 +22,16 @@ async function open() {
   at("parentPath").value = parentPath ?? "";
   try {
     const repositories = await listRepositories();
+    const { selected, missing } = chooseRepository(repositories, repoId);
+    // 原来选的暂时不在名单里：留着它，不悄悄换成别的。
+    const options = missing ? [{ repoId, name: "原来选的（现在用不了）" }, ...repositories] : repositories;
     at("repositories").replaceChildren(
-      ...repositories.map(({ repoId: id, name }) => new Option(name, id, false, id === repoId)),
+      ...options.map(({ repoId: id, name }) => new Option(name, id, false, id === selected)),
     );
     show(true);
-    await chrome.storage.local.set({ repoId: at("repositories").value });
-    say(repositories.length ? (lastResult ?? "") : "MomoBako 里还没有能收东西的资源库。");
+    if (selected && selected !== repoId) await chrome.storage.local.set({ repoId: selected });
+    if (missing) say("原来选的资源库现在用不了，等它恢复，或者换一个。");
+    else say(repositories.length ? (lastResult ?? "") : "MomoBako 里还没有能收东西的资源库。");
   } catch (error) {
     show(!error.reconnect);
     say(error.message);
