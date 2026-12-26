@@ -309,7 +309,10 @@
   are `theme`, `thumbnailCacheLimitMb`, `defaultPlaylistPlayerTypeId`, `closeBehavior`,
   and `shortcuts`. `shortcuts` maps a command id (`src-nana/src/shell/commands/table.rs`) to its
   keys, written `Ctrl+Alt+Shift+Key`. It holds only the commands the user changed; an empty list
-  means the command has no key. Unknown ids are kept and ignored.
+  means the command has no key. `Key` is the key itself, not the character it types: `Ctrl+Shift+1`,
+  not `Ctrl+Shift+!`. Unknown ids and unreadable keys are kept and ignored; a list with no readable
+  key falls back to the defaults. A key two commands claim goes to the first in table order, with a
+  diagnostic log.
   Settings writes are atomic and a corrupt file falls back to defaults with a diagnostic log.
 ## Managed Cache Layout
 

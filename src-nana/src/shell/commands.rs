@@ -20,12 +20,12 @@ mod keys;
 pub(crate) mod keys_page;
 mod table;
 
-pub(crate) use bindings::{cancel_capture, capturing, key_text, report_unknown};
+pub(crate) use bindings::{cancel_capture, escape_cancels, key_text, report_problems};
 pub use keys::KeyCombo;
 pub use table::Command;
 pub(crate) use table::TABLE;
 
-use bindings::Capture;
+use bindings::{Capture, capturing};
 use table::Scope;
 
 use super::archive_page::{self, ArchiveMessage};
@@ -242,9 +242,15 @@ pub(crate) fn shortcut_messages(
     }
     let typing = context.contains(CONTEXT_TEXT_INPUT);
     // 等着按新的键时，按下的都拿来当新的键，不触发它原来的命令；焦点去了输入框就让它打字。
-    if !typing && capturing(model).is_some() {
+    if let Some(capture) = capturing(model).filter(|_| !typing) {
+        // 控件吃掉的键是在用那个控件，例如用 Tab 走到另一条再按回车。正在等的这一条自己的按钮例外：
+        // 焦点本来就在它上面，回车对它没有别的意思，默认用回车的命令才换得回来。
+        if consumed && !keys_page::on_key(document, capture.command) {
+            return Vec::new();
+        }
         return KeyCombo::of(key)
-            .filter(|combo| !key.repeat && !combo.is_tab() && !combo.is_escape())
+            .filter(|combo| !key.repeat && !combo.is_tab())
+            .filter(|combo| !combo.is_escape() || !escape_cancels(model))
             .map(|combo| ShellMessage::Command(CommandMessage::KeyPressed(combo)))
             .into_iter()
             .collect();

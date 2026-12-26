@@ -47,6 +47,8 @@ pub(crate) struct Entry {
     /// 存进设置文件的编号。
     pub id: &'static str,
     pub label: &'static str,
+    /// 命令面板里也搜得到的别的叫法，空格隔开，界面上不显示。
+    pub aliases: &'static str,
     pub section: Section,
     /// 默认按键，第一个写在界面上，后面的是同样管用的别名。
     pub keys: &'static [&'static str],
@@ -67,10 +69,18 @@ const fn entry(
         command,
         id,
         label,
+        aliases: "",
         section,
         keys,
         scope,
         listed: true,
+    }
+}
+
+impl Entry {
+    /// 加上别的叫法。
+    const fn known_as(self, aliases: &'static str) -> Self {
+        Self { aliases, ..self }
     }
 }
 
@@ -133,7 +143,8 @@ pub(crate) const TABLE: [Entry; 37] = [
         Section::Gather,
         &["Ctrl+N"],
         Scope::App,
-    ),
+    )
+    .known_as("创建文件"),
     entry(
         Command::CreateFolder,
         "folder.create",
@@ -141,7 +152,8 @@ pub(crate) const TABLE: [Entry; 37] = [
         Section::Gather,
         &["Ctrl+Shift+N"],
         Scope::App,
-    ),
+    )
+    .known_as("新建目录 创建文件夹"),
     entry(
         Command::Undo,
         "edit.undo",
@@ -173,7 +185,8 @@ pub(crate) const TABLE: [Entry; 37] = [
         Section::Arrange,
         &["Esc"],
         Scope::App,
-    ),
+    )
+    .known_as("取消全选"),
     entry(
         Command::Rename,
         "file.rename",
@@ -181,7 +194,8 @@ pub(crate) const TABLE: [Entry; 37] = [
         Section::Arrange,
         &["F2"],
         Scope::List,
-    ),
+    )
+    .known_as("重命名 批量重命名"),
     entry(
         Command::CopyTo,
         "file.copy-to",
@@ -189,7 +203,8 @@ pub(crate) const TABLE: [Entry; 37] = [
         Section::Arrange,
         &[],
         Scope::List,
-    ),
+    )
+    .known_as("拷贝"),
     entry(
         Command::Restore,
         "file.restore",
@@ -205,7 +220,8 @@ pub(crate) const TABLE: [Entry; 37] = [
         Section::Arrange,
         &["Delete"],
         Scope::List,
-    ),
+    )
+    .known_as("删除 移入回收站 放进回收站"),
     entry(
         Command::Search,
         "go.search",
@@ -221,7 +237,8 @@ pub(crate) const TABLE: [Entry; 37] = [
         Section::Go,
         &["Ctrl+Shift+F"],
         Scope::Typing,
-    ),
+    )
+    .known_as("筛选 过滤"),
     entry(
         Command::GoParent,
         "go.parent",
@@ -229,7 +246,8 @@ pub(crate) const TABLE: [Entry; 37] = [
         Section::Go,
         &["Backspace"],
         Scope::List,
-    ),
+    )
+    .known_as("上级目录 返回上一级"),
     entry(
         Command::Palette,
         "go.palette",
@@ -245,8 +263,9 @@ pub(crate) const TABLE: [Entry; 37] = [
         Section::Go,
         &["Ctrl+,"],
         Scope::Typing,
-    ),
-    palette_only(Command::GoKeys, "go.keys", "快捷键"),
+    )
+    .known_as("偏好设置 首选项 选项"),
+    palette_only(Command::GoKeys, "go.keys", "快捷键").known_as("按键 键盘"),
     palette_only(Command::GoAll, "go.all", "前往全部"),
     palette_only(Command::GoUncategorized, "go.uncategorized", "前往未分类"),
     palette_only(Command::GoUntagged, "go.untagged", "前往未标签"),
@@ -254,7 +273,7 @@ pub(crate) const TABLE: [Entry; 37] = [
     palette_only(Command::GoContinue, "go.continue", "前往继续"),
     palette_only(Command::GoTrash, "go.trash", "前往回收站"),
     palette_only(Command::GoActions, "go.actions", "前往仓库动作"),
-    palette_only(Command::GoExtensions, "go.extensions", "前往拓展"),
+    palette_only(Command::GoExtensions, "go.extensions", "前往拓展").known_as("插件 扩展"),
     palette_only(Command::GoLogs, "go.logs", "前往日志"),
     entry(
         Command::OpenSelected,

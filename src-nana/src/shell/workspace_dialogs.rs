@@ -84,7 +84,7 @@ const RENAME_DIALOG: DialogSize = DialogSize::capped(460.0, 92.0);
 
 /// 文本对话框的配置。硬链接确认和关着的时候是 `None`。
 ///
-/// 宽度和标题图标：重命名是 `PencilLine`、460 宽，复制是 `Copy`，其余是默认宽。三种导入的
+/// 宽度和标题图标：改名是 `PencilLine`、460 宽，复制是 `Copy`，其余是默认宽。三种导入的
 /// 图标按动作取，和文件页别的对话框一样
 /// 标题前都有图标。
 fn text_dialog_spec(dialog: FileDialog) -> Option<TextDialog> {
@@ -108,12 +108,12 @@ fn text_dialog_spec(dialog: FileDialog) -> Option<TextDialog> {
             create_name,
         ),
         FileDialog::Rename => spec(
-            Title::Fixed("重命名文件"),
+            Title::Fixed("改名"),
             RENAME_DIALOG,
             PENCIL,
             "新名称",
             "输入新的文件名",
-            "保存",
+            "改名",
             name_draft,
         ),
         FileDialog::Copy => spec(

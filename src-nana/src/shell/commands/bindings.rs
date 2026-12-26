@@ -39,10 +39,12 @@ impl Trouble {
     }
 }
 
-/// 用户给这条命令设的按键；没改过时为 `None`。认不出的写法跳过。
+/// 用户给这条命令设的按键；没改过、或者写了却一个都读不懂时为 `None`，用默认的。
 fn chosen(settings: &ApplicationSettings, command: Command) -> Option<Vec<KeyCombo>> {
-    let keys = settings.shortcuts.get(command.entry().id)?;
-    Some(keys.iter().filter_map(|key| KeyCombo::parse(key)).collect())
+    let written = settings.shortcuts.get(command.entry().id)?;
+    let keys = written.iter().filter_map(|key| KeyCombo::parse(key));
+    let keys = keys.collect::<Vec<_>>();
+    (written.is_empty() || !keys.is_empty()).then_some(keys)
 }
 
 /// 表里写的默认按键。
@@ -99,12 +101,15 @@ pub(crate) fn key_text(settings: &ApplicationSettings, command: Command) -> Stri
 
 /// 改过几条命令的按键。
 pub(super) fn changed(settings: &ApplicationSettings) -> usize {
-    let known = |entry: &&super::table::Entry| settings.shortcuts.contains_key(entry.id);
-    TABLE.iter().filter(known).count()
+    let differs = |entry: &&super::table::Entry| {
+        chosen(settings, entry.command).is_some_and(|keys| keys != defaults(entry.command))
+    };
+    TABLE.iter().filter(differs).count()
 }
 
-/// 设置文件读进来以后，把认不出的编号和按键写进日志。编号留着不动：可能是新一点的版本写的。
-pub(crate) fn report_unknown(settings: &ApplicationSettings) {
+/// 设置文件读进来以后，把用不上的写进日志：认不出的编号和按键、两条命令写了同一个键。
+/// 原文都留着不动，可能是新一点的版本写的。
+pub(crate) fn report_problems(settings: &ApplicationSettings) {
     for (id, keys) in &settings.shortcuts {
         if !TABLE.iter().any(|entry| entry.id == id) {
             eprintln!("Nana 设置里的快捷键编号 {id} 不认识，留着不用");
@@ -113,12 +118,38 @@ pub(crate) fn report_unknown(settings: &ApplicationSettings) {
             eprintln!("Nana 设置里 {id} 的按键「{key}」读不懂，不用它");
         }
     }
+    for (key, winner, loser) in clashes(settings) {
+        let (winner, loser) = (winner.entry().id, loser.entry().id);
+        eprintln!("Nana 设置里 {winner} 和 {loser} 都写了 {key}，归 {winner}");
+    }
+}
+
+/// 两条改过的命令写了同一个键：这个键、归到它的命令、没归到的命令。
+pub(super) fn clashes(settings: &ApplicationSettings) -> Vec<(KeyCombo, Command, Command)> {
+    let mut owners = Vec::<(KeyCombo, Command)>::new();
+    let mut found = Vec::new();
+    for entry in &TABLE {
+        for key in chosen(settings, entry.command).unwrap_or_default() {
+            match owners.iter().find(|(taken, _)| *taken == key) {
+                Some((_, owner)) if *owner == entry.command => {}
+                Some((_, owner)) => found.push((key, *owner, entry.command)),
+                None => owners.push((key, entry.command)),
+            }
+        }
+    }
+    found
 }
 
 /// 正在换哪条命令的按键。只在快捷键页上算数。
 pub(crate) fn capturing(model: &ShellViewModel) -> Option<&Capture> {
     let capture = model.commands.capture.as_ref();
     capture.filter(|_| model.page == ShellPage::Keys)
+}
+
+/// 等着的时候按 Esc 是不是不换了。默认就用 Esc 的命令把它收成新的键，不然换掉以后换不回来。
+pub(crate) fn escape_cancels(model: &ShellViewModel) -> bool {
+    capturing(model)
+        .is_some_and(|capture| !defaults(capture.command).iter().any(KeyCombo::is_escape))
 }
 
 /// 不换了。
@@ -186,25 +217,30 @@ fn assign(settings: &mut ApplicationSettings, command: Command, combo: KeyCombo)
     write(settings, command, keys);
 }
 
-/// 写进设置，和默认一样时不留。
+/// 写进设置，和默认一样时不留。原来读不懂的写法接在后面，不丢；只剩它们时照样用默认的。
 fn write(settings: &mut ApplicationSettings, command: Command, keys: Vec<KeyCombo>) {
     let id = command.entry().id;
-    if keys == defaults(command) {
-        settings.shortcuts.remove(id);
-    } else {
-        let keys = keys.iter().map(ToString::to_string).collect();
-        settings.shortcuts.insert(id.to_string(), keys);
+    let restored = keys == defaults(command);
+    let mut unread = settings.shortcuts.remove(id).unwrap_or_default();
+    unread.retain(|key| KeyCombo::parse(key).is_none());
+    let mut written = Vec::new();
+    if !restored {
+        written.extend(keys.iter().map(ToString::to_string));
+    }
+    written.append(&mut unread);
+    if !restored || !written.is_empty() {
+        settings.shortcuts.insert(id.to_string(), written);
     }
 }
 
-/// 全部恢复原样。认不出的编号不动。
+/// 全部恢复原样。认不出的编号和写法不动。
 pub(super) fn restore(model: &mut ShellViewModel) {
     cancel_capture(model);
     if changed(&model.settings) == 0 {
         return;
     }
     for entry in &TABLE {
-        model.settings.shortcuts.remove(entry.id);
+        write(&mut model.settings, entry.command, defaults(entry.command));
     }
     settings_changed(model);
 }

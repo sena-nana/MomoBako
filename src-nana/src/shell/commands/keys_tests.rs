@@ -8,7 +8,7 @@ use super::super::ShellPage;
 use super::super::admin::AdminEffect;
 use super::super::context_menu::MenuEntry;
 use super::super::view_harness::ShellHarness;
-use super::bindings::{Trouble, bindings, capturing, command_for};
+use super::bindings::{Trouble, bindings, capturing, changed, clashes, command_for};
 use super::table::Command;
 use super::*;
 
@@ -164,7 +164,7 @@ fn a_taken_key_names_its_command_before_moving() {
     assert_eq!(saves(&mut harness), 1, "第一次在写，后面的等它写完");
 }
 
-/// 单按字母不行，Esc 不换了，用键盘点的按钮也能收回车。
+/// 单按字母不行，Esc 不换了，用键盘点的按钮也能收回车。别的条目的按钮不行，见下一条。
 #[test]
 fn typing_keys_are_refused_and_escape_gives_up() {
     let mut harness = keys_page();
@@ -237,7 +237,9 @@ fn hand_written_settings_never_give_one_key_to_two_commands() {
     assert_eq!(holder, Some(Command::CopyTo));
     assert_eq!(command_for(&model.settings, &combo("Ctrl+9")), None);
     model.reduce(ShellMessage::Command(CommandMessage::RestoreKeys));
-    assert_eq!(model.settings.shortcuts.len(), 1);
+    let left = &model.settings.shortcuts;
+    assert_eq!(left.len(), 2, "不认识的编号和读不懂的写法留着");
+    assert_eq!(left["file.copy-to"], ["Hyper+Q"]);
 }
 
 /// 输入框里：能用的那几条换成会改字的键以后，在输入框里不触发。
@@ -299,5 +301,115 @@ fn columns_never_overlap() {
                 "三列等宽：{edges:?}"
             );
         }
+    }
+}
+
+/// 「取消选择」和「打开」默认用 Esc 和回车：换掉以后按原来的键，单独就换得回来。
+#[test]
+fn escape_and_enter_can_be_given_back() {
+    let mut harness = keys_page();
+    for (command, key) in [
+        (Command::ClearSelection, "Escape"),
+        (Command::OpenSelected, "Enter"),
+    ] {
+        click_key(&mut harness, command);
+        harness.shortcut("u", CONTROL);
+        assert_eq!(key_text(&harness.model.settings, command), "Ctrl+U");
+        click_key(&mut harness, command);
+        harness.shortcut(key, PLAIN);
+        assert!(capturing(&harness.model).is_none(), "{key} 收下了");
+        assert!(harness.model.settings.shortcuts.is_empty(), "回到默认");
+    }
+}
+
+/// 正在等一条时用 Tab 走到另一条按回车：换成等那一条，这一下回车不当成谁的新键。
+#[test]
+fn pressing_another_key_button_only_moves_the_wait() {
+    let mut harness = keys_page();
+    for key in ["Enter", " "] {
+        click_key(&mut harness, Command::Undo);
+        harness.shortcut("Tab", PLAIN);
+        assert_eq!(harness.focused(), harness.keyed("keys-key-edit.redo"));
+        harness.shortcut(key, PLAIN);
+        let capture = capturing(&harness.model).expect("还在等");
+        assert_eq!((capture.command, &capture.trouble), (Command::Redo, &None));
+    }
+    assert!(harness.model.settings.shortcuts.is_empty());
+}
+
+/// 写了却一个都读不懂的用默认的；换键和恢复原样时原文留着；两条写了同一个键找得出来。
+#[test]
+fn unreadable_keys_fall_back_and_stay_written() {
+    let mut model = crate::shell::acceptance_scene("files-list-mode");
+    let send = |model: &mut ShellViewModel, message| {
+        model.reduce(ShellMessage::Command(message));
+    };
+    let shortcuts = &mut model.settings.shortcuts;
+    shortcuts.insert("file.rename".into(), vec!["Hyper+R".into()]);
+    shortcuts.insert("view.detail".into(), Vec::new());
+    shortcuts.insert("view.enlarge".into(), vec!["F5".into()]);
+    shortcuts.insert("view.shrink".into(), vec!["F5".into()]);
+    assert_eq!(key_text(&model.settings, Command::Rename), "F2");
+    assert_eq!(key_text(&model.settings, Command::ToggleDetail), "");
+    assert_eq!(changed(&model.settings), 3, "读不懂的不算改过");
+    assert_eq!(
+        clashes(&model.settings),
+        [(
+            combo("F5"),
+            Command::EnlargeThumbnails,
+            Command::ShrinkThumbnails
+        )]
+    );
+
+    send(&mut model, CommandMessage::OpenKeys);
+    for (key, written) in [
+        ("Ctrl+R", vec!["Ctrl+R", "Hyper+R"]),
+        ("F2", vec!["Hyper+R"]),
+    ] {
+        send(&mut model, CommandMessage::CaptureKey(Command::Rename));
+        send(&mut model, CommandMessage::KeyPressed(combo(key)));
+        assert_eq!(model.settings.shortcuts["file.rename"], written);
+        assert_eq!(key_text(&model.settings, Command::Rename), key);
+    }
+    send(&mut model, CommandMessage::RestoreKeys);
+    assert_eq!(model.settings.shortcuts.len(), 1);
+    assert_eq!(changed(&model.settings), 0);
+}
+
+/// 记的是键不是打出来的字：Shift、Option 和别的文字的键盘布局不改变它。
+#[test]
+fn combos_name_the_key_not_the_character() {
+    let shift = InputModifiers {
+        shift: true,
+        ..CONTROL
+    };
+    let option = InputModifiers { alt: true, ..PLAIN };
+    for (physical, logical, modifiers, written) in [
+        ("Digit1", "!", shift, "Ctrl+Shift+1"),
+        ("Digit1", "&", CONTROL, "Ctrl+1"),
+        ("Equal", "=", CONTROL, "Ctrl+="),
+        ("Equal", "+", shift, "Ctrl+="),
+        ("NumpadAdd", "+", CONTROL, "Ctrl+="),
+        ("Minus", "_", shift, "Ctrl+Shift+-"),
+        ("Comma", "<", shift, "Ctrl+Shift+,"),
+        ("KeyQ", "a", CONTROL, "Ctrl+A"),
+        ("KeyW", ",", CONTROL, "Ctrl+,"),
+        ("KeyA", "ф", CONTROL, "Ctrl+A"),
+        ("KeyA", "å", option, "Alt+A"),
+        ("KeyE", "Dead", option, "Alt+E"),
+        ("Digit2", "™", option, "Alt+2"),
+        ("Space", "\u{a0}", option, "Alt+Space"),
+        ("ArrowUp", "ArrowUp", option, "Alt+Up"),
+        ("Unidentified", "!", shift, "Ctrl+Shift+!"),
+    ] {
+        let input = KeyInput {
+            physical: nana_ui_platform::PhysicalKey(physical.into()),
+            logical: nana_ui_platform::LogicalKey(logical.into()),
+            state: KeyState::Pressed,
+            repeat: false,
+            modifiers,
+        };
+        let read = KeyCombo::of(&input).map(|combo| combo.to_string());
+        assert_eq!(read.as_deref(), Some(written), "{physical} 打出 {logical}");
     }
 }

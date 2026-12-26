@@ -221,7 +221,11 @@ fn the_menu_key_on_a_folder_row_drives_the_folder_menu() {
     );
     assert_eq!(focused(&harness).as_deref(), Some("打开"), "焦点落在首项");
     press(&mut harness, "ArrowUp");
-    assert_eq!(focused(&harness).as_deref(), Some("删除"), "越过首项到末项");
+    assert_eq!(
+        focused(&harness).as_deref(),
+        Some("删除文件夹"),
+        "越过首项到末项"
+    );
     press(&mut harness, "ArrowDown");
     assert_eq!(
         focused(&harness).as_deref(),

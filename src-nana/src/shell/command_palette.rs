@@ -27,7 +27,9 @@ pub(super) fn entries(model: &ShellViewModel) -> Vec<Entry> {
         .filter(|entry| entry.command != Command::Palette)
         .filter_map(|entry| {
             let messages = entry.command.messages(model)?;
-            let mut item = CommandPaletteItem::new(entry.id, entry.command.label(model))
+            // 框架按名字、分类和条目编号过滤，编号不画出来：别的叫法接在编号后面，搜得到也看不见。
+            let action = format!("{} {}", entry.id, entry.aliases);
+            let mut item = CommandPaletteItem::new(action, entry.command.label(model))
                 .category(entry.section.label());
             let shortcut = key_text(&model.settings, entry.command);
             if !shortcut.is_empty() {

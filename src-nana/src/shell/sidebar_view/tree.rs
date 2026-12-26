@@ -509,7 +509,7 @@ const FOLDER_MENU: MenuChrome = MenuChrome {
 pub(crate) struct FolderMenuView;
 
 impl FolderMenuView {
-    /// 文件夹右键菜单：打开、新建子文件夹、重命名和删除，
+    /// 文件夹右键菜单：打开、新建子文件夹、改名和删除文件夹，
     /// 文件服务处理中时后三项禁用。
     pub(crate) fn project(model: &ShellViewModel) -> Option<MenuView> {
         let menu = model.sidebar.folder_menu.as_ref()?;
@@ -527,7 +527,7 @@ impl FolderMenuView {
                     path: path.clone(),
                     label: label.clone(),
                 })),
-            MenuEntry::new("delete", "删除", Some(TRASH))
+            MenuEntry::new("delete", "删除文件夹", Some(TRASH))
                 .disabled(mutating)
                 .danger()
                 .message(MenuAction::Gap(GapMessage::OpenFolderDelete {

@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, fields, signal, untrack, widget};
 use nana_ui::runtime::{
-    Activate, AlignSpec, Button, LengthSpec, NodeStyle, RadiusTier, SemanticColorRole, Stack, Text,
+    Activate, AlignSpec, Button, LengthSpec, NodeStyle, RadiusTier, RuntimeDocument,
+    SemanticColorRole, Stack, Text,
 };
 use nana_ui_core::{
     ControlSize, DisplaySpec, GridRepeatAuto, GridTrack, GridTrackListUnsupported, SpacingStep,
@@ -17,7 +18,7 @@ use nana_ui_core::{
 use super::super::field_bind::StyleField;
 use super::super::files_view::style;
 use super::super::{ShellMessage, ShellViewModel};
-use super::table::{Entry, Section, TABLE};
+use super::table::{Command, Entry, Section, TABLE};
 use super::{CommandMessage, bindings};
 use crate::theme_map::tiers;
 
@@ -169,6 +170,19 @@ fn section(section: Section, rows: Signal<Vec<Row>>) -> AnyView {
         .into_any()
 }
 
+/// 一条命令的按键按钮的键。
+fn key_id(command: Command) -> String {
+    format!("keys-key-{}", command.entry().id)
+}
+
+/// 焦点在不在这条命令的按键上。
+pub(super) fn on_key(document: &RuntimeDocument, command: Command) -> bool {
+    let context = document.context();
+    let focused = context.world().focused(document.document());
+    let path = focused.and_then(|node| context.assembly_path(node));
+    path.is_some_and(|path| path.split('/').any(|part| part == key_id(command)))
+}
+
 /// 一条命令：名字，下面是没换上的原因，右边是按键。
 fn row(index: usize, entry: &'static Entry, rows: Signal<Vec<Row>>) -> AnyView {
     let read = move |rows: &Vec<Row>| rows.get(index).cloned().unwrap_or_default();
@@ -192,7 +206,7 @@ fn row(index: usize, entry: &'static Entry, rows: Signal<Vec<Row>>) -> AnyView {
     let button = widget(key_button(false))
         .prop::<NodeStyle, StyleField>(look)
         .prop::<String, fields::button::label>(key)
-        .key(format!("keys-key-{}", entry.id))
+        .key(key_id(command))
         .on_cx(move |_, _: &Activate, cx| {
             cx.dispatch_program_all(ShellMessage::Command(CommandMessage::CaptureKey(command)));
         });

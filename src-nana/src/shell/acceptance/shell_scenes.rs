@@ -216,7 +216,7 @@ fn folder_create_dialog() -> ShellViewModel {
     model
 }
 
-/// `folder-rename-dialog`：目录树里的 assets 打开「重命名文件夹」。
+/// `folder-rename-dialog`：目录树里的 assets 打开「文件夹改名」。
 ///
 /// 摘要和输入都是夹具里的显示名，不提交，目录还叫 assets。树里没有这个文件夹就不打开。
 fn folder_rename_dialog() -> ShellViewModel {
@@ -482,9 +482,9 @@ mod fixture_dialog_scene_tests {
             ),
             ("assets", "assets", "assets")
         );
-        assert_eq!(dialog.title(), "重命名文件夹");
-        assert_eq!(dialog.action_label(), "保存");
-        assert_eq!(dialog.summary(), "正在重命名 assets。");
+        assert_eq!(dialog.title(), "文件夹改名");
+        assert_eq!(dialog.action_label(), "改名");
+        assert_eq!(dialog.summary(), "正在给 assets 改名。");
         assert!(!dialog.submitting, "没有提交重命名");
         assert!(
             model.sidebar.take_folder_mutation().is_none(),
@@ -497,11 +497,11 @@ mod fixture_dialog_scene_tests {
 
         let harness = ShellHarness::mount(model);
         for label in [
-            "重命名文件夹",
-            "正在重命名 assets。",
+            "文件夹改名",
+            "正在给 assets 改名。",
             "文件夹名称",
             "取消",
-            "保存",
+            "改名",
         ] {
             assert!(harness.find(label).is_some(), "重命名文件夹缺少「{label}」");
         }
@@ -545,7 +545,7 @@ mod fixture_dialog_scene_tests {
             "将处理文件夹“assets”。请选择内部内容的处理方式。",
             "转移到上级目录",
             "保留内部文件和子文件夹，只删除当前这一层目录。",
-            "移入回收站",
+            "删到回收站",
             "将该目录及其全部内容移入回收站，可在回收站中还原。",
             "取消",
         ] {

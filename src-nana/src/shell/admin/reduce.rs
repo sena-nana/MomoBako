@@ -97,7 +97,7 @@ pub(crate) fn settings_loaded(
                 eprintln!("Nana {diagnostic}");
             }
             if current {
-                crate::shell::commands::report_unknown(&settings);
+                crate::shell::commands::report_problems(&settings);
                 model.settings = settings;
             } else {
                 eprintln!("Nana 读设置文件的这段时间里改过设置，读到的旧内容不换上");

@@ -289,14 +289,14 @@ fn a_deleted_folder_hands_focus_to_its_tree() {
     harness.focus(covers);
     harness.press_key("ContextMenu");
     harness.press_key("ArrowUp");
-    assert_eq!(harness.focused_label().as_deref(), Some("删除"));
+    assert_eq!(harness.focused_label().as_deref(), Some("删除文件夹"));
     harness.press_key("Enter");
     harness.finish_motion();
     assert!(
         harness.model.sidebar.folder_delete_open(),
         "处理文件夹的对话框打开"
     );
-    harness.click_label("移入回收站");
+    harness.click_label("删到回收站");
     assert!(harness.model.files.mutating, "交给文件服务删除");
     harness.apply(ShellMessage::Files(FilesMessage::MutationSnapshot {
         repo_id: REPO.into(),
@@ -345,7 +345,10 @@ fn a_renamed_entry_hands_focus_to_the_file_list() {
     harness.apply(ShellMessage::Files(FilesMessage::DraftChanged(
         "poster.png".into(),
     )));
-    harness.click_label("保存");
+    let submit = harness.keyed("file-dialog-submit").expect("改名按钮");
+    let (x, y) = harness.center(submit);
+    let clicks = harness.click_messages(x, y);
+    harness.settle(clicks);
     assert!(harness.model.files.mutating, "交给文件服务改名");
     let mut renamed = root_snapshot();
     renamed.entries = vec![

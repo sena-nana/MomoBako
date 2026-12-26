@@ -2,6 +2,9 @@
 //!
 //! 写法固定是「Ctrl+Alt+Shift+键」，设置文件、快捷键页、菜单和命令面板都写同一串字。Command 当成 Ctrl。
 //! 加号键就是等号键：`Ctrl+Shift+=`、小键盘的 `Ctrl++` 都算 `Ctrl+=`，所以加号只做分隔符。
+//!
+//! 写的是键，不是打出来的字：按着 Shift 或 Option 时系统给的是「!」「å」，记成 `Ctrl+Shift+1`、
+//! `Alt+A`，换了键盘布局还认得。见 [`key_name`]。
 
 use std::fmt;
 
@@ -32,8 +35,59 @@ const NAMES: [(&str, &str); 6] = [
     ("ArrowLeft", "Left"),
     ("ArrowRight", "Right"),
 ];
+/// 字母和数字以外会打出字的键：物理键名和不按修饰键时的字。
+const SYMBOLS: [(&str, &str); 12] = [
+    ("Minus", "-"),
+    ("Equal", "="),
+    ("BracketLeft", "["),
+    ("BracketRight", "]"),
+    ("Backslash", "\\"),
+    ("Semicolon", ";"),
+    ("Quote", "'"),
+    ("Backquote", "`"),
+    ("Comma", ","),
+    ("Period", "."),
+    ("Slash", "/"),
+    ("Space", " "),
+];
 /// 不配 Ctrl 或 Alt 时留给移动选择的键。
 const MOVES: [&str; 6] = ["Up", "Down", "Left", "Right", "Home", "End"];
+
+/// 物理键上的字，按标准键盘算；不是打字的键时为 `None`。
+fn physical_name(physical: &str) -> Option<&str> {
+    physical
+        .strip_prefix("Key")
+        .filter(|letter| letter.len() == 1)
+        .or_else(|| {
+            let symbol = SYMBOLS.iter().find(|(name, _)| *name == physical);
+            symbol.map(|(_, key)| *key)
+        })
+}
+
+/// 按下的是哪个键，尽量不受修饰键和键盘布局影响：
+///
+/// 1. 主键盘的数字键一律写数字，按没按 Shift、法语布局要不要按 Shift 都一样。
+/// 2. 打出拉丁字母的写那个字母，跟着用户的布局走。
+/// 3. 没按 Shift 和 Alt 时打出来的符号就是这个键；加号总归等号键。
+/// 4. 剩下的是修饰键改过的字、死键和别的文字，退回物理键；认不出物理键时照系统给的写。
+fn key_name(input: &KeyInput) -> &str {
+    let (physical, logical) = (input.physical.0.as_ref(), input.logical.0.as_ref());
+    if let Some(digit) = physical.strip_prefix("Digit") {
+        return digit;
+    }
+    let mut chars = logical.chars();
+    let typed = chars.next().filter(|_| chars.next().is_none());
+    let held = input.modifiers.shift || input.modifiers.alt;
+    let settled = match typed {
+        Some(typed) => typed.is_ascii_alphabetic() || typed == '+' || (typed.is_ascii() && !held),
+        None => logical != "Dead",
+    };
+    if settled {
+        logical
+    } else {
+        physical_name(physical).unwrap_or(logical)
+    }
+}
 
 /// 一个按键组合。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +121,7 @@ impl KeyCombo {
 
     /// 按下的键。只按着修饰键、或者系统没认出来时为 `None`。
     pub(crate) fn of(input: &KeyInput) -> Option<Self> {
-        let (held, key) = (input.modifiers, input.logical.0.as_ref());
+        let (held, key) = (input.modifiers, key_name(input));
         (!key.is_empty() && !NOT_KEYS.contains(&key))
             .then(|| Self::new(held.control || held.meta, held.alt, held.shift, key))
     }
@@ -107,7 +161,7 @@ impl KeyCombo {
         self.key == "Tab"
     }
 
-    /// 是 Esc：先关开着的一层，不收成快捷键。
+    /// 是 Esc：先关开着的一层，只有默认就用它的命令能收成快捷键。
     pub(crate) fn is_escape(&self) -> bool {
         self.key == "Esc"
     }
