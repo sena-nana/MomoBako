@@ -788,6 +788,11 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         ],
         "lookup-not-found" => &["没有找到匹配的录音。改一下标题或艺术家再试。", "再查一次"],
         "lookup-network" => &["连不上 MusicBrainz。检查网络后重试。", "重试"],
+        "lookup-anime" => &[
+            "补全信息",
+            "在 Bangumi 查信息",
+            "会发送标题和季标题，不发送文件名和路径。",
+        ],
         "lookup-batch-done" => &["在 MusicBrainz 查信息", "选了 12 项"],
         // 1200 宽的窗口里列表放不下「专辑」列，让给大小和修改时间。
         "files-list-music" => &["艺术家", "山谷合唱团", "修改时间"],

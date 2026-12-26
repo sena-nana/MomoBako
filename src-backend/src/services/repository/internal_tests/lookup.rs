@@ -483,10 +483,10 @@ fn only_files_of_the_served_kind_are_asked_about() {
     for index in 0..2 {
         fixture.write(index, "title", serde_json::json!("夜航"));
     }
-    fixture.write(1, "rjCode", serde_json::json!("RJ01234567"));
+    fixture.write(1, "narrator", serde_json::json!("林屿"));
     let mut host = FakeHost::new(|_| status("notFound"));
     let voice = serde_json::json!({ "contributes": { "libraryKind": {
-        "id": "voice", "match": [{ "extensions": ["flac"], "fields": ["rjCode"] }]
+        "id": "voice", "match": [{ "extensions": ["flac"], "fields": ["narrator"] }]
     } } });
     let voice = test_plugin_manifest_json("user.voice-kind", "user.voice-kind", voice);
     host.manifests
