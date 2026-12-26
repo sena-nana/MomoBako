@@ -248,7 +248,7 @@ impl RepositoryState {
             .collect())
     }
 
-    /// 列表里的资源数。后端插件未注册、或者存储要重建却没建成时只列出不打开，资源数记 0，
+    /// 列表里的资源数。后端插件未注册、存储要重建却没建成、或者库是更新版本升级过的时只列出不打开，资源数记 0，
     /// 免得一个资源库拖垮整张列表。
     fn listed_asset_count(&self, repo: &RepositoryRecord) -> Result<i64, String> {
         if repo.summary.status == "missing" {
@@ -268,7 +268,7 @@ impl RepositoryState {
                 self.track_listing_degraded(repo, None);
                 load_active_asset_count(&connection).map_err(db_error)
             }
-            RepositoryStorage::RebuildPending(reason) => {
+            RepositoryStorage::RebuildPending(reason) | RepositoryStorage::NewerVersion(reason) => {
                 self.track_listing_degraded(repo, Some(&reason));
                 Ok(0)
             }

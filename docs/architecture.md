@@ -33,6 +33,8 @@
   - `events`
   - `schema_version`
 
+- 数据库结构版本比程序认识的新时拒绝打开，文件一个字节都不改；资源库仍留在列表里，提示先更新程序。
+
 ## Sync Model
 
 - Full scan walks repository files excluding `.momo`

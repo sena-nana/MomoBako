@@ -9,6 +9,10 @@ use super::*;
 /// 升级失败的错误都以这句开头。
 const SCHEMA_UPGRADE_FAILED: &str = "repository schema upgrade failed";
 
+/// 库是更新版本升级过的，界面原样显示这句。
+const NEWER_DATABASE: &str =
+    "这个资源库被更新版本的 MomoBako 打开过，当前版本打不开。请先更新 MomoBako，库里的内容没有改动。";
+
 /// 打开资源库数据库的错误。保留 SQLite 的错误码，调用方据此分清「损坏」和「暂时打不开」。
 #[derive(Debug)]
 pub(in super::super) enum DatabaseOpenError {
@@ -18,6 +22,8 @@ pub(in super::super) enum DatabaseOpenError {
     Upgrade(String),
     /// 库是空的，而调用方不让建表。
     Empty,
+    /// 更新版本的程序升级过这个库（记着库里的版本号）。用旧写法改它会弄坏数据，所以不打开。
+    Newer(i64),
 }
 
 impl DatabaseOpenError {
@@ -46,6 +52,7 @@ impl From<DatabaseOpenError> for String {
             DatabaseOpenError::Sqlite(error) => db_error(error),
             DatabaseOpenError::Upgrade(message) => message,
             DatabaseOpenError::Empty => "repository database is empty".to_string(),
+            DatabaseOpenError::Newer(_) => NEWER_DATABASE.to_string(),
         }
     }
 }
@@ -70,6 +77,8 @@ pub(in super::super) fn ensure_repository_schema(
     {
         return Err(DatabaseOpenError::Empty);
     }
+    // 在换日志模式以前看：不认识的库一个字节都不能动。
+    refuse_newer_database(connection)?;
     configure_repository_connection(connection)?;
     if !repository_schema_needs_migration(connection)? {
         return Ok(false);
@@ -77,7 +86,7 @@ pub(in super::super) fn ensure_repository_schema(
     let version = repository_schema_version(connection)?;
     // 早期的库没有记版本号，读出来也是 0；有没有内容要看素材表在不在。
     if version == 0 && !sqlite_table_exists(connection, "assets")? {
-        return Ok(upgrade_in_transaction(connection)?);
+        return upgrade_in_transaction(connection);
     }
     let failed = |step: &str, error: String| {
         crate::app_log!(
@@ -90,20 +99,61 @@ pub(in super::super) fn ensure_repository_schema(
         DatabaseOpenError::Upgrade(format!("{SCHEMA_UPGRADE_FAILED} ({step}): {error}"))
     };
     backup_database(connection, version).map_err(|error| failed("backup", error))?;
-    upgrade_in_transaction(connection).map_err(|error| failed("migrate", db_error(error)))?;
+    upgrade_in_transaction(connection).map_err(|error| match error {
+        DatabaseOpenError::Newer(_) => error,
+        error => failed("migrate", error.into()),
+    })?;
     Ok(false)
 }
 
 /// 在写事务里升级，返回这次有没有真的动手。拿到写锁以后再看一次版本：别的连接可能刚升完。
-fn upgrade_in_transaction(connection: &Connection) -> Result<bool, rusqlite::Error> {
+fn upgrade_in_transaction(connection: &Connection) -> Result<bool, DatabaseOpenError> {
     let transaction =
         Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+    // 等锁的时候可能有更新版本的程序刚升完，那就不能再动。
+    refuse_newer_database(&transaction)?;
     let needed = repository_schema_needs_migration(&transaction)?;
     if needed {
         migrate_repository_schema(&transaction)?;
     }
     transaction.commit()?;
     Ok(needed)
+}
+
+/// 库的结构版本比这个程序认识的新时拒绝。
+pub(in super::super) fn refuse_newer_database(
+    connection: &Connection,
+) -> Result<(), DatabaseOpenError> {
+    let version = repository_schema_version(connection)?;
+    if version > REPO_SCHEMA_VERSION {
+        return Err(DatabaseOpenError::Newer(version));
+    }
+    Ok(())
+}
+
+/// 登记一个已有的库以前先看版本。只在读得出版本时把关，别的毛病留给打开时处理。
+pub(in super::super) fn refuse_newer_database_file(database: &Path) -> Result<(), String> {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let checked = Connection::open_with_flags(database, flags)
+        .map_err(DatabaseOpenError::from)
+        .and_then(|connection| refuse_newer_database(&connection));
+    match checked {
+        Err(error @ DatabaseOpenError::Newer(_)) => Err(error.into()),
+        Err(error) => {
+            crate::app_log!(
+                "warn",
+                "repository.storage",
+                "readDatabaseVersionFailed",
+                "登记资源库以前没读出数据库版本，留给打开时处理。",
+                serde_json::json!({
+                    "path": database.to_string_lossy(),
+                    "error": String::from(error),
+                })
+            );
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
 }
 
 /// 把升级前的库整份存到同一文件夹的 `backups/metadata-v<版本>.db`。

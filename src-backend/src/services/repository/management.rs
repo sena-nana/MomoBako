@@ -114,6 +114,11 @@ pub(super) fn import_repository(
         true,
     )?;
     migrate_legacy_meta_dir_if_needed(&repo_root, &requested_backend.plugin_id)?;
+    // 更新版本升级过的库不登记，也不改它的元数据文件。
+    let existing_database = repository_meta_dir(&repo_root).join(REPO_DB_FILE_NAME);
+    if existing_database.is_file() {
+        refuse_newer_database_file(&existing_database)?;
+    }
     let metadata_path = repository_meta_dir(&repo_root).join(REPO_METADATA_FILE_NAME);
     let imported_metadata = if metadata_path.exists() {
         let raw = fs::read_to_string(&metadata_path).map_err(io_error)?;

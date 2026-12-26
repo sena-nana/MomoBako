@@ -15,6 +15,8 @@ pub(super) enum RepositoryStorage {
     Ready(Connection),
     /// 存储缺失或损坏、要从后端重建，但这次没建成（后端调不了或同步失败），下次打开会再试。
     RebuildPending(String),
+    /// 更新版本的程序升级过这个库，要先更新程序才能打开。
+    NewerVersion(String),
 }
 
 /// 打开时看到的磁盘状态，决定要不要从后端重建。
@@ -64,7 +66,9 @@ impl RepositoryState {
     ) -> Result<Connection, String> {
         match self.open_repository_storage(repo_id, repo_path, backend_record)? {
             RepositoryStorage::Ready(connection) => Ok(connection),
-            RepositoryStorage::RebuildPending(error) => Err(error),
+            RepositoryStorage::RebuildPending(error) | RepositoryStorage::NewerVersion(error) => {
+                Err(error)
+            }
         }
     }
 
@@ -88,18 +92,16 @@ impl RepositoryState {
         let lock = storage_lock(&storage_paths.database_path);
         {
             let _shared = lock.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(connection) =
-                self.open_intact_storage(repo_id, repo_root, &storage_paths)?
-            {
-                return Ok(RepositoryStorage::Ready(connection));
+            if let Some(storage) = self.open_intact_storage(repo_id, repo_root, &storage_paths)? {
+                return Ok(storage);
             }
         }
         let _exclusive = lock
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         // 等锁的时候别的线程可能已经重建好了，刚才的结论作废，重新打开一次再说。
-        if let Some(connection) = self.open_intact_storage(repo_id, repo_root, &storage_paths)? {
-            return Ok(RepositoryStorage::Ready(connection));
+        if let Some(storage) = self.open_intact_storage(repo_id, repo_root, &storage_paths)? {
+            return Ok(storage);
         }
         self.rebuild_repository_storage(repo_id, repo_root, &storage_paths, backend_record)
     }
@@ -110,7 +112,7 @@ impl RepositoryState {
         repo_id: &str,
         repo_root: &Path,
         storage_paths: &RepositoryStoragePaths,
-    ) -> Result<Option<Connection>, String> {
+    ) -> Result<Option<RepositoryStorage>, String> {
         let condition = StorageCondition::observe(storage_paths);
         if condition.needs_rebuild() {
             return Ok(None);
@@ -119,6 +121,9 @@ impl RepositoryState {
             Ok((connection, _)) => connection,
             Err(DatabaseOpenError::Empty) => return Ok(None),
             Err(error) if error.is_damaged() => return Ok(None),
+            Err(error @ DatabaseOpenError::Newer(_)) => {
+                return Ok(Some(RepositoryStorage::NewerVersion(error.into())));
+            }
             // 磁盘满、没有权限、被占用、升级没成功都不是损坏：库原样留着，把错误交出去。
             Err(error) => {
                 return Err(log_open_failure(
@@ -135,7 +140,7 @@ impl RepositoryState {
             storage_paths,
             condition,
         )?;
-        Ok(Some(connection))
+        Ok(Some(RepositoryStorage::Ready(connection)))
     }
 
     /// 从后端重建存储。调用方要拿着这个库的写锁。

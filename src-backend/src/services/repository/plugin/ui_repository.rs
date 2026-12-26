@@ -62,12 +62,18 @@ pub(super) fn read_repository<T>(
         )));
     }
     read_database(&storage.database_path, limit, |tx| {
-        if repository_schema_needs_migration(tx)? {
-            return Ok(None);
+        // 版本更新的库也不读：表的意思可能已经变了。
+        match refuse_newer_database(tx) {
+            Ok(()) => {}
+            Err(DatabaseOpenError::Sqlite(error)) => return Err(error),
+            Err(error) => return Ok(Err(String::from(error))),
         }
-        read(tx).map(Some)
+        if repository_schema_needs_migration(tx)? {
+            return Ok(Err(format!("资源库 {repo_id} 的数据库版本旧，要先升级")));
+        }
+        read(tx).map(Ok)
     })?
-    .ok_or_else(|| unavailable(format!("资源库 {repo_id} 的数据库版本旧，要先升级")))
+    .map_err(unavailable)
 }
 
 /// 从登记表读资源库的路径和来源插件，没登记过就是请求写错了。
