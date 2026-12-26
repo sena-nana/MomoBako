@@ -68,6 +68,9 @@ stored_text!(OperationKind, "种类",
     "copy" => Self::Copy, "metadata" => Self::Metadata, "organize" => Self::Organize,
     "plugin" => Self::Plugin);
 
+/// 文件的大小和修改时间。
+pub(super) type Stamp = (i64, String);
+
 /// 文件在哪，或者元数据是哪一次修订。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -76,10 +79,14 @@ pub(in super::super) enum Place {
     Path {
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        stamp: Option<(i64, String)>,
+        stamp: Option<Stamp>,
     },
-    /// 回收站里的相对路径；空的是还没放进去，动手前才定。
-    Trash { path: String },
+    /// 回收站里的相对路径；空的是还没放进去，动手前才定。文件带上放进去时的大小和修改时间，拿出来前核对。
+    Trash {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stamp: Option<Stamp>,
+    },
     /// 修订号。
     Revision { id: String },
 }
@@ -88,6 +95,14 @@ impl Place {
     pub(in super::super) fn path(path: impl Into<String>) -> Self {
         Self::Path {
             path: path.into(),
+            stamp: None,
+        }
+    }
+
+    /// 回收站，具体放哪动手前才定。
+    pub(super) fn trash() -> Self {
+        Self::Trash {
+            path: String::new(),
             stamp: None,
         }
     }
@@ -141,6 +156,24 @@ impl Item {
             self.before.as_ref()?.library_path()?,
             self.after.as_ref()?.library_path()?,
         ))
+    }
+
+    /// 在资源库里的那一头：在回收站里的是原来的位置。
+    pub(super) fn home(&self) -> Option<&str> {
+        [&self.before, &self.after]
+            .into_iter()
+            .flatten()
+            .find_map(Place::library_path)
+    }
+
+    /// 要写进来或新建的，做之前没有。
+    pub(super) fn is_new_entry(&self) -> bool {
+        self.is_entry() && self.before.is_none()
+    }
+
+    /// 移到一半没能记下、也没能放回的，要看磁盘才知道到哪了。
+    pub(super) fn is_stuck(&self) -> bool {
+        matches!(self.state, ItemState::Moving | ItemState::Undoing)
     }
 
     /// 动的是文件或整个文件夹，不是元数据，也不是路上顺手建的空文件夹。
@@ -353,12 +386,13 @@ pub(super) fn save_item(connection: &Connection, item: &Item) -> Result<(), rusq
     connection
         .prepare_cached(
             "UPDATE operation_items
-             SET target = ?3, before_json = ?4, after_json = ?5, state = ?6, error = ?7
+             SET what = ?3, target = ?4, before_json = ?5, after_json = ?6, state = ?7, error = ?8
              WHERE operation_id = ?1 AND position = ?2",
         )?
         .execute(params![
             item.operation_id,
             item.position,
+            item.what.as_str(),
             item.target,
             place_text(&item.before)?,
             place_text(&item.after)?,
@@ -368,42 +402,59 @@ pub(super) fn save_item(connection: &Connection, item: &Item) -> Result<(), rusq
         .map(|_| ())
 }
 
-fn read_items(
-    connection: &Connection,
-    condition: &str,
-    value: &str,
-) -> Result<Vec<Item>, rusqlite::Error> {
-    let mut statement = connection.prepare_cached(&format!(
-        "SELECT item.operation_id, item.position, item.what, item.target, item.before_json,
-                item.after_json, item.state, item.error
-         FROM operation_items item JOIN operations operation USING (operation_id)
-         WHERE {condition} ORDER BY operation.sequence, item.position"
-    ))?;
+const ITEM_COLUMNS: &str = "item.operation_id, item.position, item.what, item.target,
+     item.before_json, item.after_json, item.state, item.error";
+
+fn read_item(row: &rusqlite::Row<'_>) -> Result<Item, rusqlite::Error> {
     let place = |text: Option<String>| {
         text.map(|text| serde_json::from_str::<Place>(&text))
             .transpose()
             .map_err(|error| invalid(error.to_string()))
     };
-    let rows = statement.query_map([value], |row| {
-        Ok(Item {
-            operation_id: row.get(0)?,
-            position: row.get(1)?,
-            what: What::parse(&row.get::<_, String>(2)?).map_err(invalid)?,
-            target: row.get(3)?,
-            before: place(row.get(4)?)?,
-            after: place(row.get(5)?)?,
-            state: ItemState::parse(&row.get::<_, String>(6)?).map_err(invalid)?,
-            error: row.get(7)?,
-        })
-    })?;
-    rows.collect()
+    Ok(Item {
+        operation_id: row.get(0)?,
+        position: row.get(1)?,
+        what: What::parse(&row.get::<_, String>(2)?).map_err(invalid)?,
+        target: row.get(3)?,
+        before: place(row.get(4)?)?,
+        after: place(row.get(5)?)?,
+        state: ItemState::parse(&row.get::<_, String>(6)?).map_err(invalid)?,
+        error: row.get(7)?,
+    })
+}
+
+/// 按次序看一件事里符合条件的几项，`visit` 交回假就不再往下读。一件事可能有十万项，只要头几项时用它。
+pub(super) fn visit_items(
+    connection: &Connection,
+    operation_id: &str,
+    condition: &str,
+    mut visit: impl FnMut(Item) -> Result<bool, String>,
+) -> Result<(), String> {
+    let mut statement = connection
+        .prepare_cached(&format!(
+            "SELECT {ITEM_COLUMNS} FROM operation_items item
+             WHERE item.operation_id = ?1 AND {condition} ORDER BY item.position"
+        ))
+        .map_err(db_error)?;
+    let mut rows = statement.query([operation_id]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        if !visit(read_item(row).map_err(db_error)?)? {
+            break;
+        }
+    }
+    Ok(())
 }
 
 pub(in super::super) fn load_items(
     connection: &Connection,
     operation_id: &str,
 ) -> Result<Vec<Item>, String> {
-    read_items(connection, "item.operation_id = ?1", operation_id).map_err(db_error)
+    let mut items = Vec::new();
+    visit_items(connection, operation_id, "TRUE", |item| {
+        items.push(item);
+        Ok(true)
+    })?;
+    Ok(items)
 }
 
 /// 没做完的事里，还没有定论的文件和文件夹。绝大多数时候一条也没有。
@@ -411,13 +462,20 @@ pub(super) fn load_unsettled_items(
     connection: &Connection,
     repo_id: &str,
 ) -> Result<Vec<Item>, String> {
-    read_items(
-        connection,
-        "operation.repo_id = ?1 AND operation.state IN ('running', 'undoing')
-         AND item.what IN ('file', 'folder') AND item.state IN ('pending', 'moving', 'undoing')",
-        repo_id,
-    )
-    .map_err(db_error)
+    connection
+        .prepare_cached(&format!(
+            "SELECT {ITEM_COLUMNS}
+             FROM operation_items item JOIN operations operation USING (operation_id)
+             WHERE operation.repo_id = ?1 AND operation.state IN ('running', 'undoing')
+               AND item.what IN ('file', 'folder')
+               AND item.state IN ('pending', 'moving', 'undoing')
+             ORDER BY operation.sequence, item.position"
+        ))
+        .and_then(|mut statement| {
+            let rows = statement.query_map([repo_id], read_item)?;
+            rows.collect()
+        })
+        .map_err(db_error)
 }
 
 /// 清掉太旧的记录，只删记录不动文件。没做完的，和做完还能退回的整理计划不清。

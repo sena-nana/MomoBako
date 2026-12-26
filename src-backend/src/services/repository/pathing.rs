@@ -181,51 +181,42 @@ pub(super) fn normalize_trash_relative_path(
     }
 }
 
+/// 文件名的字节数上限。
+const LONGEST_NAME: usize = 255;
+
+/// 给要进回收站的东西定一个位置。名字后面带一段唯一标识，用过的位置永不再用：操作记录靠位置认东西，
+/// 同名文件先后删两次也不能认混。给人看的名字从清单里原来的路径取。
+///
+/// 上级照原来的摆；上级正好在另一个删掉的文件夹里面时放最外层，免得跟着它一起被放回去。
 pub(super) fn unique_trash_target_path(
     trash_root: &Path,
+    manifest: &TrashManifest,
     entry_path: &str,
 ) -> Result<PathBuf, String> {
     let entry = Path::new(entry_path);
-    let name = entry
-        .file_name()
-        .map(|value| value.to_string_lossy().to_string())
-        .ok_or_else(|| format!("invalid entry path: {entry_path}"))?;
-
-    let parent_path = parent_relative_path(entry_path);
-    let target_parent = resolve_trash_relative_path(trash_root, &parent_path)?;
-    fs::create_dir_all(&target_parent).map_err(io_error)?;
-
-    let mut target = target_parent.join(&name);
-    if !target.exists() {
-        return Ok(target);
-    }
-
     let stem = entry
         .file_stem()
         .map(|value| value.to_string_lossy().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| name.clone());
+        .ok_or_else(|| format!("invalid entry path: {entry_path}"))?;
     let extension = entry
         .extension()
-        .map(|value| value.to_string_lossy().to_string());
-    let timestamp = trash_timestamp_suffix();
-    let mut suffix = 1;
-    while target.exists() {
-        let candidate_name = match &extension {
-            Some(extension) => format!("{stem} (deleted-{timestamp}-{suffix}).{extension}"),
-            None => format!("{stem} (deleted-{timestamp}-{suffix})"),
-        };
-        target = target_parent.join(candidate_name);
-        suffix += 1;
+        .map(|value| format!(".{}", value.to_string_lossy()))
+        .unwrap_or_default();
+    let parent = parent_relative_path(entry_path);
+    let target_parent = match find_trash_manifest_entry(manifest, &parent) {
+        Some(_) => trash_root.to_path_buf(),
+        None => resolve_trash_relative_path(trash_root, &parent)?,
+    };
+    fs::create_dir_all(&target_parent).map_err(io_error)?;
+    let ending = format!(
+        "~{}{extension}",
+        &operation::unique_suffix(entry_path)[..16]
+    );
+    let mut kept = stem.len().min(LONGEST_NAME.saturating_sub(ending.len()));
+    while !stem.is_char_boundary(kept) {
+        kept -= 1;
     }
-    Ok(target)
-}
-
-pub(super) fn trash_timestamp_suffix() -> String {
-    now_rfc3339()
-        .replace(':', "")
-        .replace('.', "-")
-        .replace('Z', "z")
+    Ok(target_parent.join(format!("{}{ending}", &stem[..kept])))
 }
 
 pub(super) fn trash_relative_path_for_target(

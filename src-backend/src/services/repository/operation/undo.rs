@@ -1,15 +1,10 @@
-//! 撤销、重做，以及「最近做过的事」。
+//! 撤销和重做。
 //!
 //! Ctrl+Z 只管用户自己在这个窗口里做的：从最近一件往回，撤过的跳过。每撤一件记下撤销的次序，Ctrl+Y 从最晚撤的
 //! 开始重做；中间做了新的事，没重做的就作废（[`store::insert_header`]）。列表里可以撤任何一件，只退当时动过、
 //! 后来没再变的，其余逐件说明。
 
 use super::*;
-
-/// 列表最多给这么多件。
-const LISTED: i64 = 300;
-/// 一行最多几张缩略图。
-const SAMPLES: usize = 3;
 
 /// 还能用 Ctrl+Z 撤的：没撤过、没有全撤完。停在半路的整理计划也算，撤它就是退回。
 const UNDOABLE: &str = "repo_id = ?1 AND actor = 'ui' AND session_id = ?2
@@ -19,7 +14,7 @@ const UNDOABLE: &str = "repo_id = ?1 AND actor = 'ui' AND session_id = ?2
 const REDOABLE: &str = "repo_id = ?1 AND actor = 'ui' AND session_id = ?2
      AND undone_sequence > 0 ORDER BY undone_sequence DESC LIMIT 1";
 
-fn next_in_line(
+pub(super) fn next_in_line(
     connection: &Connection,
     repo_id: &str,
     session_id: &str,
@@ -55,23 +50,6 @@ pub(in super::super) fn load_asset_availability(
     ))
 }
 
-/// Ctrl+Z、Ctrl+Y 接下来会动哪一件，不动手。界面按它决定要不要先放开正在用的文件。
-pub(in super::super) fn peek_operation(
-    state: &RepositoryState,
-    repo_id: &str,
-    action: OperationAction,
-) -> Result<Option<OperationSummary>, String> {
-    let (repo, connection) = open_repository(state, repo_id)?;
-    let Some(header) =
-        next_in_line(&connection, repo_id, &state.session_id, action).map_err(db_error)?
-    else {
-        return Ok(None);
-    };
-    let items = load_items(&connection, &header.operation_id)?;
-    let site = Site::new(&state.root, &repo)?;
-    summarize(state, &site, &connection, &header, &items).map(Some)
-}
-
 /// 撤销或重做一件事。没有可撤、可重做的时交回空的结果。
 pub(in super::super) fn apply_operation(
     state: &RepositoryState,
@@ -104,7 +82,7 @@ pub(in super::super) fn apply_operation(
     let Some(mut header) = header else {
         return Ok(outcome);
     };
-    if is_alive(&header.operation_id) {
+    if is_alive(&state.root, &repo, &header.operation_id)? {
         return Err("这件事还没做完，等它做完再撤".to_string());
     }
     let mut items = load_items(&connection, &header.operation_id)?;
@@ -122,7 +100,7 @@ pub(in super::super) fn apply_operation(
         OperationAction::Undo => ("undo", "正在撤销"),
         OperationAction::Redo => ("redo", "正在重做"),
     };
-    let before = items.clone();
+    let before = items.iter().map(|item| item.state).collect::<Vec<_>>();
     run_stored(
         state,
         &repo,
@@ -137,9 +115,9 @@ pub(in super::super) fn apply_operation(
     let landed = landed(direction);
     let changed = items
         .iter()
-        .zip(&before)
-        .filter(|(now, before)| now.state == landed && before.state != landed)
-        .map(|(now, _)| now)
+        .enumerate()
+        .filter(|(index, now)| now.state == landed && before.get(*index) != Some(&landed))
+        .map(|(_, now)| now)
         .collect::<Vec<_>>();
     outcome.changed = counted(changed.iter().copied());
     outcome.files_changed = changed.iter().any(|item| item.what != What::Metadata);
@@ -161,7 +139,7 @@ pub(in super::super) fn apply_operation(
         })
         .filter_map(|item| {
             Some(OperationFailure {
-                path: shown_path(&connection, item).ok()?,
+                path: summary::shown_path(&connection, item).ok()?,
                 error: item.error.clone()?,
             })
         })
@@ -180,12 +158,11 @@ pub(in super::super) fn apply_operation(
             "failures": outcome.failures,
         }),
     );
-    outcome.operation = Some(summarize(
+    outcome.operation = Some(summary::summarize(
         state,
         &Site::new(&state.root, &repo)?,
         &connection,
         &header,
-        &items,
     )?);
     Ok(outcome)
 }
@@ -243,7 +220,7 @@ fn run_stored(
     repo: &RepositoryRecord,
     connection: &mut Connection,
     header: &mut Header,
-    items: &mut [Item],
+    items: &mut Vec<Item>,
     direction: Direction,
     cancellation: &dyn CancellationCheck,
     emit: run::Emit<'_>,
@@ -275,7 +252,7 @@ fn replay(
     site: &Site<'_>,
     connection: &mut Connection,
     header: &mut Header,
-    items: &mut [Item],
+    items: &mut Vec<Item>,
     direction: Direction,
     cancellation: &dyn CancellationCheck,
     emit: run::Emit<'_>,
@@ -286,6 +263,10 @@ fn replay(
         Direction::Forward => OperationState::Running,
         Direction::Back => OperationState::Undoing,
     };
+    if redo {
+        // 开始重做就不再排在「能重做的」里：半路停下以后 Ctrl+Z 退的是它，Ctrl+Y 接着做别的。
+        header.undone_sequence = None;
+    }
     let tx = connection.transaction().map_err(db_error)?;
     for item in items.iter_mut() {
         let again = redo && item.state == ItemState::Undone;
@@ -296,6 +277,9 @@ fn replay(
             }
             save_item(&tx, item).map_err(db_error)?;
         }
+    }
+    if direction == Direction::Back {
+        split_changed_folders(site, &tx, items)?;
     }
     save_header(&tx, header)?;
     tx.commit().map_err(db_error)?;
@@ -328,6 +312,10 @@ pub(super) fn conclude(
             item.state = ItemState::Undone;
             save_item(connection, &item).map_err(db_error)?;
         }
+    }
+    if items.iter().any(Item::is_stuck) {
+        // 有一步移了却没能记下，照磁盘补记以前不算完，下次打开时接着收。
+        return save_header(connection, header);
     }
     let own_folders = !items.iter().any(Item::is_entry);
     // 路上顺手建的文件夹里还有别的东西，留着不影响这件事算撤完了。
@@ -371,158 +359,4 @@ pub(super) fn needs_sync(site: &Site<'_>, items: &[Item]) -> bool {
                 What::Metadata => false,
             }
     })
-}
-
-/// 给人看的路径。元数据那一项要查素材现在在哪。
-fn shown_path(connection: &Connection, item: &Item) -> Result<String, String> {
-    if item.what != What::Metadata {
-        return Ok(item.shown_path().to_string());
-    }
-    connection
-        .query_row(
-            "SELECT path FROM assets WHERE asset_id = ?1",
-            [&item.target],
-            |row| row.get(0),
-        )
-        .map_err(db_error)
-}
-
-/// 「最近做过的事」，新的在前。全部撤销了的不在里面。
-pub(in super::super) fn list_operations(
-    state: &RepositoryState,
-    repo_id: &str,
-) -> Result<Vec<OperationSummary>, String> {
-    let (repo, connection) = open_repository(state, repo_id)?;
-    let site = Site::new(&state.root, &repo)?;
-    find_headers(
-        &connection,
-        "repo_id = ?1 AND (state = 'done' OR (kind = 'organize' AND state != 'undone'))
-         ORDER BY sequence DESC LIMIT ?2",
-        &[&repo_id, &LISTED],
-    )
-    .map_err(db_error)?
-    .iter()
-    .map(|header| {
-        let items = load_items(&connection, &header.operation_id)?;
-        summarize(state, &site, &connection, header, &items)
-    })
-    .collect()
-}
-
-fn summarize(
-    state: &RepositoryState,
-    site: &Site<'_>,
-    connection: &Connection,
-    header: &Header,
-    items: &[Item],
-) -> Result<OperationSummary, String> {
-    // 只有空文件夹时它自己算一项，否则路上建的不算。
-    let only_folders = items.iter().all(|item| item.what == What::EmptyFolder);
-    let shown = items
-        .iter()
-        .filter(|item| only_folders || (item.what != What::EmptyFolder && !item.borrows_name()))
-        .collect::<Vec<_>>();
-    let standing = shown
-        .iter()
-        .filter(|item| matches!(item.state, ItemState::Done | ItemState::Undoing))
-        .collect::<Vec<_>>();
-    let gone = standing
-        .iter()
-        .filter(
-            |item| matches!(&item.after, Some(place @ Place::Trash { .. }) if !site.holds(place)),
-        )
-        .count();
-    let mut notes = Vec::from_iter(header.note.clone());
-    if gone > 0 && gone == standing.len() {
-        notes.push(GONE_FOR_GOOD.to_string());
-    } else if gone > 0 {
-        notes.push(format!("其中 {gone} 项{GONE_FOR_GOOD}"));
-    }
-    // 彻底删掉的上面已经说了。
-    let stuck = standing
-        .iter()
-        .filter_map(|item| item.error.as_deref())
-        .filter(|error| *error != GONE_FOR_GOOD)
-        .collect::<Vec<_>>();
-    if let Some(error) = stuck.first() {
-        notes.push(format!("{} 项没有退回：{error}", stuck.len()));
-    }
-    let mut samples = Vec::new();
-    let mut seen = HashSet::new();
-    for item in &shown {
-        if samples.len() == SAMPLES {
-            break;
-        }
-        let path = shown_path(connection, item)?;
-        if seen.insert(path.clone()) {
-            samples.push(OperationSample {
-                path,
-                is_folder: matches!(item.what, What::Folder | What::EmptyFolder),
-                thumbnail_path: None,
-            });
-        }
-    }
-    attach_thumbnails(state, site, connection, &mut samples)?;
-    Ok(OperationSummary {
-        repo_id: header.repo_id.clone(),
-        operation_id: header.operation_id.clone(),
-        kind: header.kind,
-        actor: header.actor.clone(),
-        own: header.actor == Origin::UI
-            && header.session_id.as_deref() == Some(state.session_id.as_str()),
-        summary: header.summary.clone(),
-        note: (!notes.is_empty()).then(|| notes.join("，")),
-        state: header.state,
-        can_undo: standing.len() > gone
-            || matches!(
-                header.state,
-                OperationState::Running | OperationState::Undoing
-            ),
-        // 没做成的不算动过。
-        total: counted(items.iter().filter(|item| !item.came_to_nothing())),
-        samples,
-        created_at: header.created_at.clone(),
-    })
-}
-
-/// 素材自己的缩略图，有自定义封面的用封面。
-fn attach_thumbnails(
-    state: &RepositoryState,
-    site: &Site<'_>,
-    connection: &Connection,
-    samples: &mut [OperationSample],
-) -> Result<(), String> {
-    let entries = samples
-        .iter()
-        .map(|sample| {
-            let kind = if sample.is_folder {
-                "directory"
-            } else {
-                "file"
-            };
-            (sample.path.clone(), kind.to_string())
-        })
-        .collect::<Vec<_>>();
-    let covers = normalize_entry_thumbnail_map(
-        connection,
-        &site.repo,
-        &state.repository_thumbnail_root(&site.repo)?,
-        load_entry_thumbnail_map_for_paths(connection, site.repo_id(), &entries)
-            .map_err(db_error)?,
-    )?;
-    for (sample, entry) in samples.iter_mut().zip(&entries) {
-        sample.thumbnail_path = match covers.get(entry) {
-            Some(cover) => Some(cover.path.clone()),
-            None => connection
-                .query_row(
-                    "SELECT thumbnail_path FROM assets WHERE repo_id = ?1 AND path = ?2",
-                    params![site.repo_id(), sample.path],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .optional()
-                .map_err(db_error)?
-                .flatten(),
-        };
-    }
-    Ok(())
 }

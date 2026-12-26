@@ -17,6 +17,11 @@ pub(super) fn asset_id_at(
         .optional()
 }
 
+/// 让位以后的记录停在哪条路径上。
+pub(super) fn displaced_path(asset_id: &str, path: &str) -> String {
+    format!("{DISPLACED_PREFIX}{asset_id}/{path}")
+}
+
 /// 文件要搬进 `target_path`：那里可能还留着以前删掉的文件的记录，路径不能重复，先把旧记录挪开。
 /// 旧记录不删，标签和历史还在，等位置空出来再放回去（见 [`restore_displaced_record`]）。
 fn displace_record_at(
@@ -25,7 +30,7 @@ fn displace_record_at(
     target_path: &str,
 ) -> Result<(), rusqlite::Error> {
     if let Some(asset_id) = asset_id_at(tx, repo_id, target_path)? {
-        let parked = format!("{DISPLACED_PREFIX}{asset_id}/{target_path}");
+        let parked = displaced_path(&asset_id, target_path);
         asset_store::park_asset(tx, &asset_id, &parked)?;
     }
     tx.execute(

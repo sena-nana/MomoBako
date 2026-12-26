@@ -5,27 +5,6 @@
 
 use super::*;
 
-/// 这个进程里正在做的事。让出写锁的那几段时间里，不能把它们当成上次断掉的。
-static ALIVE: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-fn alive() -> std::sync::MutexGuard<'static, Vec<String>> {
-    ALIVE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-pub(super) fn keep_alive(operation_id: &str) {
-    alive().push(operation_id.to_string());
-}
-
-pub(super) fn let_go(operation_id: &str) {
-    alive().retain(|known| known != operation_id);
-}
-
-pub(super) fn is_alive(operation_id: &str) -> bool {
-    alive().iter().any(|known| known == operation_id)
-}
-
 /// 打开资源库时收拾上次断掉的。别的进程正在动这个库时由它负责，这里不等。
 pub(in super::super) fn recover_operations(
     state: &RepositoryState,
@@ -58,10 +37,16 @@ pub(super) fn recover(
     settle(&tx, &state.root, repo)?;
     tx.commit().map_err(db_error)?;
     for mut header in unfinished {
-        if header.kind == OperationKind::Organize || is_alive(&header.operation_id) {
+        if header.kind == OperationKind::Organize {
             continue;
         }
-        if let Err(error) = finish_interrupted(state, repo, connection, &mut header) {
+        let finished = is_alive(&state.root, repo, &header.operation_id).and_then(|alive| {
+            if alive {
+                return Ok(());
+            }
+            finish_interrupted(state, repo, connection, &mut header)
+        });
+        if let Err(error) = finished {
             // 收拾不了的不能挡住别的事，留着下次再试。
             log_operation(
                 "error",
@@ -84,7 +69,7 @@ fn finish_interrupted(
     let mut items = load_items(connection, &header.operation_id)?;
     let added = items
         .iter()
-        .any(|item| item.is_entry() && item.before.is_none() && item.state == ItemState::Pending);
+        .any(|item| item.is_new_entry() && item.state == ItemState::Pending);
     if added {
         // 收进来的素材要先进索引，才记得下编号。
         state.sync_repository(SyncRequest {
@@ -96,6 +81,11 @@ fn finish_interrupted(
         _ => Direction::Forward,
     };
     let site = Site::new(&state.root, repo)?;
+    if direction == Direction::Back {
+        let tx = connection.transaction().map_err(db_error)?;
+        split_changed_folders(&site, &tx, &mut items)?;
+        tx.commit().map_err(db_error)?;
+    }
     let mut quiet = |_: usize, _: usize| Ok(());
     let mut runner = Runner::new(
         &site,
@@ -170,8 +160,14 @@ fn settle(
     if !site.is_local() {
         return Ok(());
     }
+    // 一件事的几项挨在一起，每件只问一次。
+    let mut asked = (String::new(), false);
     for mut item in load_unsettled_items(tx, &repo.summary.repo_id)? {
-        if is_alive(&item.operation_id) {
+        if asked.0 != item.operation_id {
+            let alive = is_alive(service_root, repo, &item.operation_id)?;
+            asked = (item.operation_id.clone(), alive);
+        }
+        if asked.1 {
             continue;
         }
         let (Some(before), Some(after)) = (item.before.clone(), item.after.clone()) else {

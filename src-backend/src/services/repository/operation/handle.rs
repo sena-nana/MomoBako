@@ -59,6 +59,14 @@ pub(in super::super) struct Operation<'a> {
     /// 库里已经有这一件了。
     recorded: bool,
     items: Vec<Item>,
+    /// 说好要写到哪几处 → 第几项。
+    added: HashMap<String, usize>,
+    /// 改过元数据的素材 → 第几项。
+    edited: HashMap<String, usize>,
+    /// 往第几项的文件夹里放好了哪些，还没核对。
+    placed: HashMap<usize, Contents>,
+    /// 让出过恢复锁的，一直拿着自己的锁。先于恢复锁放下。
+    alive: Option<AliveMark>,
     lock: Option<OperationLock>,
     closed: bool,
 }
@@ -77,7 +85,6 @@ impl<'a> Operation<'a> {
         recover::recover(state, &repo, &mut connection)?;
         let now = now_rfc3339();
         let operation_id = format!("operation-{}", unique_suffix(repo_id));
-        recover::keep_alive(&operation_id);
         Ok(Self {
             state,
             site: Site::new(&state.root, &repo)?,
@@ -99,6 +106,10 @@ impl<'a> Operation<'a> {
             describe: Box::new(describe),
             recorded: false,
             items: Vec::new(),
+            added: HashMap::new(),
+            edited: HashMap::new(),
+            placed: HashMap::new(),
+            alive: None,
             lock: Some(lock),
             closed: false,
         })
@@ -155,6 +166,11 @@ impl<'a> Operation<'a> {
         set_durable(&self.connection, false)?;
         saved?;
         self.recorded = true;
+        for (offset, item) in items.iter().enumerate() {
+            if let (true, Some(path)) = (item.is_new_entry(), item.home()) {
+                self.added.insert(path.to_string(), start + offset);
+            }
+        }
         self.items.append(&mut items);
         Ok(start..end)
     }
@@ -251,9 +267,7 @@ impl<'a> Operation<'a> {
                 if is_folder { What::Folder } else { What::File },
                 self.site.target_at(&self.connection, path, is_folder)?,
                 Some(Place::path(path)),
-                Some(Place::Trash {
-                    path: String::new(),
-                }),
+                Some(Place::trash()),
             ));
         }
         self.each(steps, cancellation)
@@ -267,20 +281,30 @@ impl<'a> Operation<'a> {
     ) -> Result<Vec<Result<(), String>>, String> {
         let mut steps = Vec::with_capacity(entries.len());
         for (trash_path, original) in entries {
-            let place = Place::Trash {
+            let mut place = Place::Trash {
                 path: trash_path.clone(),
+                stamp: None,
             };
             let is_folder = self.site.absolute(&place).is_dir();
-            // 素材记录还停在原来的路径上，标着已删除。
-            let target = match is_folder {
-                true => String::new(),
-                false => self.site.target_at(&self.connection, original, false)?,
-            };
+            let what = if is_folder { What::Folder } else { What::File };
+            if let Place::Trash { stamp, .. } = &mut place {
+                *stamp = file_stamp(&repository_trash_dir(&self.site.root).join(trash_path)).ok();
+            }
+            // 素材记录还停在原来的路径上，标着已删除。没标着的是别的文件的，随后的同步会重新认。
+            let mut target = String::new();
+            if !is_folder {
+                let known = self.site.target_at(&self.connection, original, false)?;
+                if place::asset_record(&self.connection, &known)?
+                    .is_some_and(|(_, deleted)| deleted)
+                {
+                    target = known;
+                }
+            }
             if let Some(parent) = self.site.root.join(original).parent() {
                 fs::create_dir_all(parent).map_err(io_error)?;
             }
             steps.push(Item::new(
-                if is_folder { What::Folder } else { What::File },
+                what,
                 target,
                 Some(place),
                 Some(Place::path(original)),
@@ -324,20 +348,11 @@ impl<'a> Operation<'a> {
     /// 说好接下来要往哪几处写东西。已经有东西的位置不接受：撤销时会把别人的文件收走。
     /// 写在这件事自己新添的文件夹里的不用再记，撤的时候跟着文件夹一起走。
     pub(in super::super) fn expect(&mut self, entries: &[Expected]) -> Result<(), String> {
-        let added = self
-            .items
-            .iter()
-            .filter(|item| item.what == What::Folder && item.before.is_none())
-            .filter_map(|item| match &item.after {
-                Some(Place::Path { path, .. }) => Some(path.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
         let entries = entries
             .iter()
             .filter(|entry| {
-                let inside = |folder: &String| Path::new(&entry.path).starts_with(folder);
-                !added.iter().any(inside)
+                let inside = self.added_at(&entry.path);
+                !inside.is_some_and(|index| self.items[index].what == What::Folder)
             })
             .collect::<Vec<_>>();
         for entry in &entries {
@@ -359,24 +374,60 @@ impl<'a> Operation<'a> {
         self.register(items).map(|_| ())
     }
 
-    /// 核对说好的那些写成了没有，要在同步索引以后做。
+    /// 这条路径是说好要写的第几项：它自己，或者它在里面的那个文件夹。
+    fn added_at(&self, path: &str) -> Option<usize> {
+        std::iter::successors(Some(path), |path| path.rfind('/').map(|end| &path[..end]))
+            .find_map(|path| self.added.get(path).copied())
+    }
+
+    /// 一个文件写好了：当场记下大小和修改时间，之后用户再改，撤的时候认得出来。
+    ///
+    /// 放在这次新添的文件夹里的，攒到个数翻倍才写一次库，一万个文件也只写十几次；中间断了，没写进去的
+    /// 按打开时的样子补。
+    pub(in super::super) fn placed(&mut self, path: &str) -> Result<(), String> {
+        let Some(index) = self.added_at(path) else {
+            return Ok(());
+        };
+        let stamp = Some(file_stamp(&self.site.root.join(path))?);
+        let item = &mut self.items[index];
+        let folder = item.home().unwrap_or_default();
+        let relative = relative_suffix(path, folder).unwrap_or_default();
+        if relative.is_empty() {
+            let path = path.to_string();
+            item.after = Some(Place::Path { path, stamp });
+            return save_item(&self.connection, item).map_err(db_error);
+        }
+        let contents = self.placed.entry(index).or_default();
+        let before = contents.len();
+        // 路上的文件夹也是这次建的。
+        for (end, _) in relative.match_indices('/') {
+            contents.insert(relative[..end].to_string(), None);
+        }
+        contents.insert(relative, stamp);
+        if contents.len().leading_zeros() < before.leading_zeros() {
+            save_contents(&self.connection, item, Some(contents))?;
+        }
+        Ok(())
+    }
+
+    /// 核对说好的那些写成了没有。同步索引以后做，才记得下素材编号；没做的收尾时照样会核对。
     pub(in super::super) fn settle(&mut self) -> Result<(), String> {
         for index in 0..self.items.len() {
-            let mut item = self.items[index].clone();
-            if item.state != ItemState::Pending || item.before.is_some() {
+            let item = &mut self.items[index];
+            if item.state != ItemState::Pending || !item.is_new_entry() {
                 continue;
             }
-            if item
+            let written = item
                 .after
                 .as_ref()
-                .is_some_and(|place| self.site.holds(place))
-            {
-                note_added(&self.site, &self.connection, &mut item)?;
+                .is_some_and(|place| self.site.holds(place));
+            if written {
+                let placed = self.placed.remove(&index);
+                note_added(&self.site, &self.connection, item, placed)?;
             } else {
                 item.state = ItemState::Skipped;
-                save_item(&self.connection, &item).map_err(db_error)?;
+                save_item(&self.connection, item).map_err(db_error)?;
             }
-            self.items[index] = item;
         }
         Ok(())
     }
@@ -391,7 +442,12 @@ impl<'a> Operation<'a> {
         if !self.recorded {
             self.header.summary = (self.describe)(1);
         }
-        let ledger = Ledger::new(&self.header, &self.items, self.recorded);
+        let ledger = Ledger {
+            header: &self.header,
+            items: &self.items,
+            edited: &self.edited,
+            recorded: self.recorded,
+        };
         let (result, item) = revision::change_metadata(
             self.site.service_root,
             &self.site.repo,
@@ -418,7 +474,12 @@ impl<'a> Operation<'a> {
         if !self.recorded {
             self.header.summary = (self.describe)(asset_ids.len());
         }
-        let ledger = Ledger::new(&self.header, &self.items, self.recorded);
+        let ledger = Ledger {
+            header: &self.header,
+            items: &self.items,
+            edited: &self.edited,
+            recorded: self.recorded,
+        };
         let tx = self.connection.transaction().map_err(db_error)?;
         let mark = metadata::latest_revision_mark(&tx)?;
         let result = change(&tx)?;
@@ -433,6 +494,8 @@ impl<'a> Operation<'a> {
     fn keep(&mut self, items: Vec<Item>) {
         for item in items {
             self.recorded = true;
+            self.edited
+                .insert(item.target.clone(), item.position as usize);
             match self.items.get_mut(item.position as usize) {
                 Some(known) => *known = item,
                 None => self.items.push(item),
@@ -466,8 +529,25 @@ impl<'a> Operation<'a> {
         Ok(())
     }
 
-    /// 要放开写锁一会儿时先放开恢复锁。这期间别的事可以做，这一件不会被当成断掉的。
+    /// 要放开写锁一会儿时先放开恢复锁。这期间别的事、别的进程都可以做，这一件不会被当成断掉的。
     pub(in super::super) fn pause(&mut self) {
+        if self.alive.is_none() {
+            let operation_id = &self.header.operation_id;
+            match AliveMark::hold(self.site.service_root, &self.site.repo, operation_id) {
+                Ok(mark) => self.alive = Some(mark),
+                Err(error) => {
+                    // 让不出来就一直占着，别的事等一等，总比被当成断掉的强。
+                    log_operation(
+                        "warn",
+                        "pauseFailed",
+                        "没能记下这件事还在做，不让出恢复锁。",
+                        &self.header.repo_id,
+                        serde_json::json!({ "operationId": operation_id, "error": error }),
+                    );
+                    return;
+                }
+            }
+        }
         self.lock = None;
     }
 
@@ -493,11 +573,14 @@ impl<'a> Operation<'a> {
         self.close()
     }
 
+    /// 收尾。写没写成都看磁盘，不靠前面有没有 `settle`：文件写好了、随后同步出错的也要能撤。
     fn close(&mut self) -> Result<Option<String>, String> {
         self.closed = true;
         if !self.recorded {
             return Ok(None);
         }
+        self.resume()?;
+        self.settle()?;
         for item in &mut self.items {
             // 取消了、没轮到的。
             if item.state == ItemState::Pending {
@@ -505,26 +588,30 @@ impl<'a> Operation<'a> {
                 save_item(&self.connection, item).map_err(db_error)?;
             }
         }
+        let operation_id = &self.header.operation_id;
         let done = self
             .items
             .iter()
-            .filter(|item| item.state == ItemState::Done);
+            .filter(|item| item.state == ItemState::Done || item.is_stuck());
         if done.clone().next().is_none() {
-            delete_operation(&self.connection, &self.header.operation_id).map_err(db_error)?;
+            delete_operation(&self.connection, operation_id).map_err(db_error)?;
             return Ok(None);
         }
         self.header.summary = (self.describe)(counted(done));
-        self.header.state = OperationState::Done;
+        // 有一步移了却没能记下，这件事就还没完，下次照磁盘补记以后再收。
+        self.header.state = match self.items.iter().any(Item::is_stuck) {
+            true => OperationState::Running,
+            false => OperationState::Done,
+        };
         save_header(&self.connection, &self.header)?;
         prune(&self.connection, &self.header.repo_id)?;
-        Ok(Some(self.header.operation_id.clone()))
+        Ok(Some(operation_id.clone()))
     }
 }
 
 impl Drop for Operation<'_> {
     /// 半路出错返回的也收尾：做成的照样能撤。崩溃时不收，留给下次恢复。
     fn drop(&mut self) {
-        recover::let_go(&self.header.operation_id);
         if self.closed || thread::panicking() {
             return;
         }
@@ -544,18 +631,11 @@ impl Drop for Operation<'_> {
 struct Ledger<'l> {
     header: &'l Header,
     items: &'l [Item],
+    edited: &'l HashMap<String, usize>,
     recorded: bool,
 }
 
-impl<'l> Ledger<'l> {
-    fn new(header: &'l Header, items: &'l [Item], recorded: bool) -> Self {
-        Self {
-            header,
-            items,
-            recorded,
-        }
-    }
-
+impl Ledger<'_> {
     /// 把 `mark` 以后这些素材写下的修订登记上。同一个素材改了几次算一项，后面的接在它上面。
     fn record(
         &self,
@@ -571,12 +651,8 @@ impl<'l> Ledger<'l> {
                 continue;
             };
             let last = Some(Place::Revision { id: last });
-            let known = self
-                .items
-                .iter()
-                .find(|item| item.what == What::Metadata && item.target == *asset_id);
-            if let Some(known) = known {
-                let mut item = known.clone();
+            if let Some(known) = self.edited.get(*asset_id) {
+                let mut item = self.items[*known].clone();
                 item.after = last;
                 save_item(tx, &item).map_err(db_error)?;
                 items.push(item);

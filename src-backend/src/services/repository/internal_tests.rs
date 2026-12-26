@@ -15,7 +15,9 @@ mod metadata;
 mod moved_files;
 mod netease_playlists;
 mod operation;
+mod operation_changes;
 mod operation_recovery;
+mod operation_scale;
 mod organize;
 mod permissions;
 mod plugin_ui_actions;
@@ -783,6 +785,16 @@ fn asset_id_for_test_path(state: &RepositoryState, repo_id: &str, path: &str) ->
         .expect("asset should exist")
         .asset_id
         .clone()
+}
+
+/// 原来在 `original` 的那一项，现在放在回收站里的哪里；同名删过几次时取最后一次。
+fn trash_path_of(repo_root: &Path, original: &str) -> String {
+    let manifest = load_trash_manifest(repo_root).expect("trash manifest should load");
+    let mut entries = manifest.entries.into_iter().rev();
+    entries
+        .find(|entry| entry.original_path == original)
+        .unwrap_or_else(|| panic!("回收站里没有 {original}"))
+        .trash_path
 }
 
 fn count_files(path: &Path) -> usize {

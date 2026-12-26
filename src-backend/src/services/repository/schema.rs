@@ -462,6 +462,7 @@ CREATE TABLE IF NOT EXISTS operation_items (
   after_json TEXT,
   state TEXT NOT NULL,
   error TEXT,
+  contents_json TEXT,
   PRIMARY KEY(operation_id, position),
   FOREIGN KEY(operation_id) REFERENCES operations(operation_id) ON DELETE CASCADE
 );

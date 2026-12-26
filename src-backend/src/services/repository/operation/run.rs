@@ -278,16 +278,14 @@ impl<'a, 'b> Runner<'a, 'b> {
         if !here {
             return self.mark(index, ItemState::Skipped, None);
         }
-        note_added(self.site, self.connection, &mut self.items[index])
+        note_added(self.site, self.connection, &mut self.items[index], None)
     }
 
     /// 移动一个文件或文件夹：记录、动磁盘、改库。上次已经移到了的只补库。
     fn relocate(&mut self, index: usize, direction: Direction) -> Result<(), String> {
         if direction == Direction::Back && self.items[index].before.is_none() {
             // 撤「收进来」是移到回收站，不是彻底删。
-            self.items[index].before = Some(Place::Trash {
-                path: String::new(),
-            });
+            self.items[index].before = Some(Place::trash());
         }
         let item = self.items[index].clone();
         let (from, to) = ends(&item, direction)?;
@@ -340,33 +338,32 @@ impl<'a, 'b> Runner<'a, 'b> {
         Err(format!("没能记进资源库，文件已放回原处：{error}"))
     }
 
-    /// 核对终点是空的。回收站里的位置动手前才定，原来定的被占了就换一个。
+    /// 核对终点是空的。进回收站的每次都另定一个没用过的位置。
     fn settle_target(
         &mut self,
         index: usize,
         direction: Direction,
         to: Place,
     ) -> Result<Place, String> {
-        let taken = self.site.holds(&to);
-        match &to {
-            Place::Trash { path } if taken || path.is_empty() => {
-                let item = &mut self.items[index];
-                let (from, end) = match direction {
-                    Direction::Forward => (&item.before, &mut item.after),
-                    Direction::Back => (&item.after, &mut item.before),
-                };
-                let original = from.as_ref().and_then(Place::library_path);
-                let place = self.site.free_trash_place(original.unwrap_or_default())?;
-                *end = Some(place.clone());
-                Ok(place)
-            }
-            _ if taken => Err(match direction {
+        if let Place::Trash { .. } = to {
+            let item = &mut self.items[index];
+            let (from, _) = ends(item, direction)?;
+            let place = self.site.free_trash_place(item, &from)?;
+            let end = match direction {
+                Direction::Forward => &mut item.after,
+                Direction::Back => &mut item.before,
+            };
+            *end = Some(place.clone());
+            return Ok(place);
+        }
+        if self.site.holds(&to) {
+            return Err(match direction {
                 Direction::Forward => TARGET_TAKEN,
                 Direction::Back => "原来的位置已有同名文件",
             }
-            .to_string()),
-            _ => Ok(to),
+            .to_string());
         }
+        Ok(to)
     }
 
     /// 终点的上级文件夹可能已经被删了。往前做时要用的文件夹都单独登记过，不在就是真的没了。
@@ -558,22 +555,39 @@ fn ends(item: &Item, direction: Direction) -> Result<(Place, Place), String> {
     }
 }
 
-/// 收进来的东西已经在了：记下它的编号、大小和修改时间，撤销前要核对。
+/// 收进来的东西已经在了：记下它的编号和里面各样的大小、修改时间，撤销前要核对。
+///
+/// `placed` 是收的时候一个个报过来的（见 [`Operation::placed`]），有就只认它们，收的途中别人放进去的不算；
+/// 没有就看现在里面有什么。
 pub(super) fn note_added(
     site: &Site<'_>,
     connection: &Connection,
     item: &mut Item,
+    placed: Option<Contents>,
 ) -> Result<(), String> {
-    let Some(path) = item.after.as_ref().and_then(Place::library_path) else {
+    let Some(Place::Path { path, stamp }) = item.after.clone() else {
         return Ok(());
     };
-    let path = path.to_string();
     let is_folder = item.what == What::Folder;
     item.target = site.target_at(connection, &path, is_folder)?;
-    let stamp = (!is_folder)
-        .then(|| file_stamp(&site.root.join(&path)))
-        .transpose()?;
-    item.after = Some(Place::Path { path, stamp });
+    let absolute = site.root.join(&path);
+    if is_folder {
+        let contents = match placed {
+            Some(placed) => placed,
+            None => {
+                let mut contents = contents_of(&absolute)?;
+                // 断电以前报过一部分的，那些以当时的为准。
+                contents.extend(load_contents(connection, item)?.unwrap_or_default());
+                contents
+            }
+        };
+        save_contents(connection, item, Some(&contents))?;
+    } else if stamp.is_none() {
+        item.after = Some(Place::Path {
+            stamp: Some(file_stamp(&absolute)?),
+            path,
+        });
+    }
     item.state = ItemState::Done;
     item.error = None;
     save_item(connection, item).map_err(db_error)

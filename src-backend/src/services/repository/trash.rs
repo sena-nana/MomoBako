@@ -81,7 +81,7 @@ pub(super) fn prune_empty_trash_parents(
 }
 
 /// 东西已经不在回收站里的，清单也去掉。
-pub(super) fn drop_missing_manifest_entries(repo_root: &Path) -> Result<(), String> {
+fn drop_missing_manifest_entries(repo_root: &Path) -> Result<(), String> {
     let trash_root = repository_trash_dir(repo_root);
     let mut manifest = load_trash_manifest(repo_root)?;
     let before = manifest.entries.len();
@@ -94,13 +94,36 @@ pub(super) fn drop_missing_manifest_entries(repo_root: &Path) -> Result<(), Stri
     save_trash_manifest(repo_root, &manifest)
 }
 
-/// 要放回去的每一项：回收站里的路径和原来的路径。给了 `only` 就只放那一项，它可以是删掉的文件夹里面的。
+/// 从回收站放回去怎么放。
+#[derive(Default)]
+pub(super) struct RestorePlan {
+    /// 要搬的每一项：回收站里的路径和原来的路径。
+    pub(super) moves: Vec<(String, String)>,
+    /// 原处已有同名文件夹、合并进去的文件夹，回收站里的路径，外层在前。里面的搬完就只剩空壳。
+    merged: Vec<String>,
+}
+
+/// 合并掉的文件夹搬空以后，连同回收站清单里的那一项一起清掉。还有没搬成的就留着。
+pub(super) fn clear_merged_folders(repo_root: &Path, plan: &RestorePlan) -> Result<(), String> {
+    let trash_root = repository_trash_dir(repo_root);
+    for folder in plan.merged.iter().rev() {
+        let path = resolve_trash_relative_path(&trash_root, folder)?;
+        // 最后一项搬走时，空了的上级已经跟着清过。
+        if path.exists() && fs::read_dir(&path).map_err(io_error)?.next().is_none() {
+            fs::remove_dir(&path).map_err(io_error)?;
+            prune_empty_trash_parents(&trash_root, folder)?;
+        }
+    }
+    drop_missing_manifest_entries(repo_root)
+}
+
+/// 要放回去的每一项。给了 `only` 就只放那一项，它可以是删掉的文件夹里面的。
 ///
 /// 原来的位置已经有同名文件夹时合并进去：把它拆成里面的一项一项。有一个文件的位置被占就整批不动。
 pub(super) fn trash_restore_plan(
     repo_root: &Path,
     only: Option<&str>,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<RestorePlan, String> {
     let trash_root = repository_trash_dir(repo_root);
     let manifest = load_trash_manifest(repo_root)?;
     let mut wanted = match only {
@@ -133,7 +156,7 @@ pub(super) fn trash_restore_plan(
         }
         !inside
     });
-    let mut plan = Vec::new();
+    let mut plan = RestorePlan::default();
     for (trash_path, original) in wanted {
         plan_restore(repo_root, &trash_root, trash_path, original, &mut plan)?;
     }
@@ -145,7 +168,7 @@ fn plan_restore(
     trash_root: &Path,
     trash_path: String,
     original: String,
-    plan: &mut Vec<(String, String)>,
+    plan: &mut RestorePlan,
 ) -> Result<(), String> {
     let source = resolve_trash_relative_path(trash_root, &trash_path)?;
     if !source.exists() {
@@ -153,12 +176,13 @@ fn plan_restore(
     }
     let target = resolve_repository_relative_path(repo_root, &original)?;
     if !target.exists() {
-        plan.push((trash_path, original));
+        plan.moves.push((trash_path, original));
         return Ok(());
     }
     if !(source.is_dir() && target.is_dir()) {
         return Err(format!("target already exists: {original}"));
     }
+    plan.merged.push(trash_path.clone());
     for entry in fs::read_dir(&source).map_err(io_error)? {
         let name = entry
             .map_err(io_error)?

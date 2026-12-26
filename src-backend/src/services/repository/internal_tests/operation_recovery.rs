@@ -3,7 +3,7 @@
 use super::grouping::open;
 use super::operation::{undo_operation, Bench, ACTS};
 use super::*;
-use crate::services::repository::test_support::set_operation_crash;
+use crate::services::repository::test_support::{interrupt_operation, set_operation_crash};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// 模拟进程死在里面。
@@ -219,4 +219,140 @@ fn saved_organize_plans_survive_the_upgrade() {
     }
     assert_eq!(bench.files(), before);
     bench.assert_consistent("升级以后退回");
+}
+
+/// 文件写好了、随后出错返回，没有核对过也要能撤：收尾时自己看磁盘。
+#[test]
+fn what_was_written_before_a_failure_can_be_undone() {
+    let bench = Bench::new("operation-dropped");
+    let before = bench.files();
+    let fails = || -> Result<(), String> {
+        let mut operation = Operation::begin(
+            &bench.state,
+            &bench.repo_id,
+            bench.state.desktop_origin(),
+            OperationKind::Import,
+            |count| format!("收进来 {count} 项"),
+        )?;
+        operation.expect(&[
+            Expected::file("别处/一.png"),
+            Expected::file("别处/二.png"),
+            Expected::new("整个", true),
+        ])?;
+        fs::write(bench.folder.join("别处/一.png"), "一").map_err(io_error)?;
+        fs::create_dir_all(bench.folder.join("整个")).map_err(io_error)?;
+        fs::write(bench.folder.join("整个/三.png"), "三").map_err(io_error)?;
+        Err("同步出错".to_string())
+    };
+    fails().expect_err("出错");
+    let listed = bench.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].summary.as_str(), listed[0].total),
+        ("收进来 2 项", 2)
+    );
+    assert_eq!(bench.undo().failures, []);
+    assert_eq!(bench.files(), before);
+}
+
+/// 移了却记不进库、原处又被占了放不回去：这一步留着，下次补记，记录不能删也不能当成做完了。
+#[test]
+fn a_move_that_could_not_be_recorded_is_settled_next_time() {
+    for undoing in [false, true] {
+        let bench = Bench::new("operation-stuck");
+        if undoing {
+            bench.relocate(&["图/a.png"], "别处").expect("move");
+        }
+        let connection = open(&bench.state, &bench.repo_id);
+        connection
+            .execute_batch(
+                "CREATE TRIGGER broken BEFORE UPDATE OF path ON assets
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .expect("trigger");
+        let source = bench
+            .folder
+            .join(if undoing { "别处/a.png" } else { "图/a.png" });
+        let taken = source.clone();
+        interrupt_operation(move || fs::write(taken, "占住原处").expect("write"));
+        if undoing {
+            assert_eq!(bench.undo().failures.len(), 1);
+        } else {
+            let error = bench.relocate(&["图/a.png"], "别处").expect_err("记不进库");
+            assert!(error.contains("下次打开时会补记"), "{error}");
+        }
+        let state = || {
+            connection
+                .query_row("SELECT state FROM operations", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .expect("记录还在")
+        };
+        assert_eq!(state(), if undoing { "undoing" } else { "running" });
+
+        connection
+            .execute_batch("DROP TRIGGER broken")
+            .expect("好了");
+        fs::remove_file(source).expect("让开");
+        bench
+            .state
+            .recover_operations(&bench.repo_id)
+            .expect("recover");
+        assert_eq!(state(), if undoing { "undone" } else { "done" });
+        bench.assert_consistent("补记以后");
+        if !undoing {
+            assert_eq!(bench.undo().failures, []);
+        }
+        assert_eq!(bench.files()["图/a.png"], "图/a.png");
+        bench.assert_consistent("退回以后");
+    }
+}
+
+/// 让出恢复锁的时候，这件事自己的锁一直拿着，别的进程看得出它还在做；进程没了，锁也就没了。
+#[test]
+fn a_paused_operation_is_seen_as_alive_from_outside() {
+    let bench = Bench::new("operation-alive");
+    let mut operation = Operation::begin(
+        &bench.state,
+        &bench.repo_id,
+        bench.state.desktop_origin(),
+        OperationKind::Import,
+        |count| format!("收进来 {count} 项"),
+    )
+    .expect("begin");
+    operation
+        .expect(&[Expected::file("别处/一.png")])
+        .expect("expect");
+    fs::write(bench.folder.join("别处/一.png"), "一").expect("write");
+    operation.pause();
+    let connection = open(&bench.state, &bench.repo_id);
+    let database = PathBuf::from(connection.path().expect("path"));
+    let mark = database.with_file_name(format!("{}.lock", operation.id()));
+    let outside = File::open(&mark).expect("标记在库旁边");
+    assert!(outside.try_lock().is_err(), "别的进程拿不到");
+    let state = || {
+        connection
+            .query_row("SELECT state FROM operations", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .expect("state")
+    };
+    let recover = || {
+        bench
+            .state
+            .recover_operations(&bench.repo_id)
+            .expect("recover")
+    };
+    recover();
+    assert_eq!(state(), "running");
+
+    assert!(crashes(move || {
+        let _operation = operation;
+        panic!("断电");
+    }));
+    // 真断电时文件还在，只是没有人拿着。
+    File::create(&mark).expect("留下的空文件");
+    recover();
+    assert_eq!(state(), "done");
+    assert!(!mark.exists());
 }

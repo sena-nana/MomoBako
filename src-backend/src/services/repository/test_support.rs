@@ -582,6 +582,21 @@ thread_local! {
     static OPERATION_CRASH: std::cell::Cell<OperationCrash> = const { std::cell::Cell::new(None) };
 }
 
+/// 下一次移完、还没记进库时要插进来做的事。
+#[cfg(test)]
+type OperationInterruption = Option<Box<dyn FnOnce()>>;
+
+#[cfg(test)]
+thread_local! {
+    static OPERATION_INTERRUPTION: std::cell::RefCell<OperationInterruption> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn interrupt_operation(interruption: impl FnOnce() + 'static) {
+    OPERATION_INTERRUPTION.with(|cell| *cell.borrow_mut() = Some(Box::new(interruption)));
+}
+
 /// 让操作在第 `after + 1` 次走到 `point` 时 panic，相当于进程当场没了。
 #[cfg(test)]
 pub(crate) fn set_operation_crash(crash: OperationCrash) {
@@ -590,6 +605,11 @@ pub(crate) fn set_operation_crash(crash: OperationCrash) {
 
 #[cfg(test)]
 pub(super) fn operation_crash_point(point: &str) {
+    if point == "moved" {
+        if let Some(interruption) = OPERATION_INTERRUPTION.with(|cell| cell.borrow_mut().take()) {
+            interruption();
+        }
+    }
     OPERATION_CRASH.with(|cell| match cell.get() {
         Some((wanted, 0)) if wanted == point => {
             cell.set(None);

@@ -405,10 +405,14 @@ pub(in super::super) fn delete_entries(
                 .map(|(path, _)| path)
                 .collect::<Vec<_>>()
         };
-        flatten_folders(state, repo_id, &repo_root, &names(folders), cancellation)?;
-        if !files.is_empty() {
-            trash_entries(state, repo_id, &names(files), cancellation)?;
-        }
+        flatten_folders(
+            state,
+            repo_id,
+            &repo_root,
+            &names(folders),
+            &names(files),
+            cancellation,
+        )?;
     } else {
         trash_entries(state, repo_id, &paths, cancellation)?;
     }
@@ -434,18 +438,22 @@ fn trash_entries(
     all_done("删除", deleted?)
 }
 
-/// 去掉一层文件夹，里面的移到上一级。
+/// 去掉一层文件夹，里面的移到上一级；一起选中的文件进回收站。算一件事。
 fn flatten_folders(
     state: &RepositoryState,
     repo_id: &str,
     repo_root: &Path,
     folders: &[String],
+    files: &[String],
     cancellation: &dyn CancellationCheck,
 ) -> Result<(), String> {
-    let sentence = match folders {
+    let mut sentence = match folders {
         [folder] => format!("去掉了文件夹「{}」", operation::entry_name(folder)),
         _ => format!("去掉了 {} 个文件夹", folders.len()),
     };
+    if !files.is_empty() {
+        sentence += &format!("，删了{}到回收站", things(files)(files.len()));
+    }
     let mut operation = Operation::begin(
         state,
         repo_id,
@@ -453,13 +461,19 @@ fn flatten_folders(
         OperationKind::Move,
         move |_| sentence.clone(),
     )?;
-    let moved = folders.iter().try_for_each(|folder| {
-        let moves = contents_to_parent(repo_root, folder)?;
-        all_done("移动", operation.relocate(&moves, cancellation)?)?;
-        operation.empty_folder(folder, false)
-    });
+    let done = folders
+        .iter()
+        .try_for_each(|folder| {
+            let moves = contents_to_parent(repo_root, folder)?;
+            all_done("移动", operation.relocate(&moves, cancellation)?)?;
+            operation.empty_folder(folder, false)
+        })
+        .and_then(|()| match files {
+            [] => Ok(()),
+            _ => all_done("删除", operation.trash(files, cancellation)?),
+        });
     operation.finish(Some("里面的移到了上一级".to_string()))?;
-    moved
+    done
 }
 
 /// 从回收站里彻底删掉。
@@ -514,30 +528,28 @@ fn restore_from_trash(
     repo_root: &Path,
     only: Option<&str>,
 ) -> Result<(), String> {
-    let entries = trash_restore_plan(repo_root, only)?;
-    if entries.is_empty() {
-        return Ok(());
+    let plan = trash_restore_plan(repo_root, only)?;
+    let entries = &plan.moves;
+    if !entries.is_empty() {
+        let what = things(&match only {
+            Some(_) => vec![entries[0].1.clone()],
+            None => entries
+                .iter()
+                .map(|(_, original)| original.clone())
+                .collect(),
+        });
+        let mut operation = Operation::begin(
+            state,
+            repo_id,
+            state.desktop_origin(),
+            OperationKind::Restore,
+            move |count| format!("从回收站放回{}", what(count)),
+        )?;
+        let restored = operation.restore(entries, &NeverCancelled);
+        operation.finish(None)?;
+        all_done("放回", restored?)?;
     }
-    let what = things(&match only {
-        Some(_) => vec![entries[0].1.clone()],
-        None => entries
-            .iter()
-            .map(|(_, original)| original.clone())
-            .collect(),
-    });
-    let mut operation = Operation::begin(
-        state,
-        repo_id,
-        state.desktop_origin(),
-        OperationKind::Restore,
-        move |count| format!("从回收站放回{}", what(count)),
-    )?;
-    let restored = operation.restore(&entries, &NeverCancelled);
-    operation.finish(None)?;
-    all_done("放回", restored?)?;
-    clean_empty_trash_directories(&repository_trash_dir(repo_root))?;
-    // 合并进已有文件夹的，里面的一项项放回以后，那个文件夹自己的清单也不用留了。
-    drop_missing_manifest_entries(repo_root)
+    clear_merged_folders(repo_root, &plan)
 }
 
 pub(in super::super) fn mutate_trash(

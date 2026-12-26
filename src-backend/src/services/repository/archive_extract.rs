@@ -77,7 +77,8 @@ impl Extraction<'_> {
                     let new = std::iter::once((full.as_str(), false));
                     let put = operation
                         .expect(&Expected::outermost_new(&repo_root, new))
-                        .and_then(|()| layout.put(&relative, file));
+                        .and_then(|()| layout.put(&relative, file))
+                        .and_then(|()| operation.placed(&full));
                     operation.pause();
                     put?;
                     placed.borrow_mut().push(full);

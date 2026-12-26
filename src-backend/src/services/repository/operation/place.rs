@@ -47,7 +47,7 @@ impl<'a> Site<'a> {
     pub(super) fn absolute(&self, place: &Place) -> PathBuf {
         match place {
             Place::Path { path, .. } => self.root.join(path),
-            Place::Trash { path } => repository_trash_dir(&self.root).join(path),
+            Place::Trash { path, .. } => repository_trash_dir(&self.root).join(path),
             Place::Revision { .. } => PathBuf::new(),
         }
     }
@@ -55,7 +55,7 @@ impl<'a> Site<'a> {
     /// 这个位置上有没有东西。
     pub(super) fn holds(&self, place: &Place) -> bool {
         match place {
-            Place::Trash { path } if path.is_empty() => false,
+            Place::Trash { path, .. } if path.is_empty() => false,
             Place::Path { path, .. } if !self.is_local() => {
                 stat_backend_entry(self.service_root, &self.repo, &self.root, path).is_ok()
             }
@@ -75,7 +75,7 @@ impl<'a> Site<'a> {
         from: &Place,
         to: &Place,
     ) -> Result<Whereabouts, String> {
-        if matches!(to, Place::Trash { path } if path.is_empty()) {
+        if matches!(to, Place::Trash { path, .. } if path.is_empty()) {
             return Ok(Whereabouts::Waiting);
         }
         let here = |place: &Place| match self.is_local() {
@@ -133,12 +133,11 @@ impl<'a> Site<'a> {
         item: &Item,
         from: &Place,
     ) -> Result<(), String> {
+        if let Place::Trash { stamp, .. } = from {
+            return self.check_in_trash(connection, item, from, stamp.as_ref());
+        }
         if !self.holds(from) {
-            return Err(match from {
-                Place::Trash { .. } => GONE_FOR_GOOD,
-                _ => SOURCE_GONE,
-            }
-            .to_string());
+            return Err(SOURCE_GONE.to_string());
         }
         let Place::Path { path, stamp } = from else {
             return Ok(());
@@ -161,6 +160,48 @@ impl<'a> Site<'a> {
             if file_stamp(&self.absolute(from))? != *stamp {
                 return Err("收进来以后内容又改过，没有动它".to_string());
             }
+        }
+        Ok(())
+    }
+
+    /// 回收站里这个位置上的还是当时放进去的那一个，而且素材记录也还停在「已删除」、没去别处。
+    ///
+    /// 记录要核对：文件从回收站放回、改了名以后，记录跟着它走了，不能再拿来配另一个文件。
+    fn check_in_trash(
+        &self,
+        connection: &Connection,
+        item: &Item,
+        place: &Place,
+        stamp: Option<&Stamp>,
+    ) -> Result<(), String> {
+        let home = item.home().unwrap_or_default();
+        let record = match item.what {
+            What::File => asset_record(connection, &item.target)?,
+            _ => None,
+        };
+        let live = record.as_ref().is_some_and(|(_, deleted)| !deleted);
+        if !self.holds(place) {
+            let returned = live || (item.what == What::Folder && self.holds(&Place::path(home)));
+            return Err(if returned { LEFT_TRASH } else { GONE_FOR_GOOD }.to_string());
+        }
+        let absolute = self.absolute(place);
+        let same = match (item.what, stamp) {
+            (What::Folder, _) => absolute.is_dir(),
+            (_, Some(stamp)) => file_stamp(&absolute).is_ok_and(|now| now == *stamp),
+            _ => true,
+        };
+        if !same {
+            return Err("回收站里的已经不是当时那一个，没有动它".to_string());
+        }
+        let Some((path, _)) = record else {
+            return Ok(());
+        };
+        if live && path == home {
+            return Err(TARGET_TAKEN.to_string());
+        }
+        // 原来的位置后来给了别的文件时，记录会挪开等着。
+        if live || (path != home && path != displaced_path(&item.target, home)) {
+            return Err("它的记录后来到了别处，没有动它".to_string());
         }
         Ok(())
     }
@@ -286,13 +327,13 @@ impl<'a> Site<'a> {
         to: &Place,
     ) -> Result<(), String> {
         let trash_root = repository_trash_dir(&self.root);
-        if let Place::Trash { path } = from {
+        if let Place::Trash { path, .. } = from {
             let mut manifest = load_trash_manifest(&self.root)?;
             remove_manifest_paths(&mut manifest, path);
             save_trash_manifest(&self.root, &manifest)?;
             prune_empty_trash_parents(&trash_root, path)?;
         }
-        if let (Place::Trash { path }, Some(original)) = (to, from.library_path()) {
+        if let (Place::Trash { path, .. }, Some(original)) = (to, from.library_path()) {
             let mut manifest = load_trash_manifest(&self.root)?;
             remove_manifest_paths(&mut manifest, path);
             manifest.entries.push(TrashManifestEntry {
@@ -310,14 +351,26 @@ impl<'a> Site<'a> {
         Ok(())
     }
 
-    /// 给要进回收站的东西定一个空着的位置。
-    pub(super) fn free_trash_place(&self, original: &str) -> Result<Place, String> {
+    /// 给要进回收站的 `from` 定一个没用过的位置，并记下它现在的样子，拿出来以前核对。
+    pub(super) fn free_trash_place(&self, item: &Item, from: &Place) -> Result<Place, String> {
         let trash_root = repository_trash_dir(&self.root);
         fs::create_dir_all(&trash_root).map_err(io_error)?;
-        let target = unique_trash_target_path(&trash_root, original)?;
+        let manifest = load_trash_manifest(&self.root)?;
+        let original = from.library_path().unwrap_or_default();
+        let target = unique_trash_target_path(&trash_root, &manifest, original)?;
         Ok(Place::Trash {
             path: trash_relative_path_for_target(&trash_root, &target)?,
+            stamp: self.stamp_of(item.what, from),
         })
+    }
+
+    /// 文件的大小和修改时间；文件夹没有，靠不重复的位置认。
+    pub(super) fn stamp_of(&self, what: What, place: &Place) -> Option<Stamp> {
+        match what {
+            // 断掉的链接读不出来，不核对。
+            What::File => file_stamp(&self.absolute(place)).ok(),
+            _ => None,
+        }
     }
 
     /// 这条路径现在的素材编号或文件夹编号，没有索引过的是空的。
@@ -337,9 +390,21 @@ impl<'a> Site<'a> {
 }
 
 fn asset_path(connection: &Connection, asset_id: &str) -> Result<Option<String>, String> {
+    Ok(asset_record(connection, asset_id)?.map(|(path, _)| path))
+}
+
+/// 素材记录在哪条路径上、是不是标着已删除。没有索引过的没有。
+pub(super) fn asset_record(
+    connection: &Connection,
+    asset_id: &str,
+) -> Result<Option<(String, bool)>, String> {
     connection
-        .prepare_cached("SELECT path FROM assets WHERE asset_id = ?1")
-        .and_then(|mut statement| statement.query_row([asset_id], |row| row.get(0)).optional())
+        .prepare_cached("SELECT path, status = 'deleted' FROM assets WHERE asset_id = ?1")
+        .and_then(|mut statement| {
+            statement
+                .query_row([asset_id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
         .map_err(db_error)
 }
 

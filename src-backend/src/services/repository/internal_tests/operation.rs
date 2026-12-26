@@ -5,7 +5,7 @@ use super::*;
 use serde_json::json;
 use std::collections::BTreeSet;
 
-fn apply(
+pub(super) fn apply(
     state: &RepositoryState,
     repo_id: &str,
     action: OperationAction,
@@ -189,7 +189,7 @@ impl Bench {
         self.state.mutate_trash(request).map(|_| ())
     }
 
-    fn copy(&self, paths: &[&str], parent: &str) {
+    pub(super) fn copy(&self, paths: &[&str], parent: &str) {
         let request = FileCopyRequest {
             repo_id: self.repo_id.clone(),
             source_paths: paths.iter().map(|path| path.to_string()).collect(),
@@ -199,6 +199,11 @@ impl Bench {
         self.state
             .copy_entries_cancellable(request, &NeverCancelled)
             .expect("copy");
+    }
+
+    /// 从 `original` 删掉的东西在回收站里的哪儿，最近删的那个。
+    pub(super) fn in_trash(&self, original: &str) -> String {
+        trash_path_of(&self.folder, original)
     }
 
     /// 从资源库外面收进来：两个文件和一个装着文件的文件夹。
@@ -416,7 +421,7 @@ fn what_left_the_trash_for_good_cannot_come_back() {
         .delete(&["图/a.png", "图/b.png"], None)
         .expect("delete");
     bench
-        .delete(&["图/a.png"], Some("permanentDelete"))
+        .delete(&[&bench.in_trash("图/a.png")], Some("permanentDelete"))
         .expect("delete for good");
     let listed = bench.list();
     assert_eq!(listed.len(), 1, "彻底删除不是能撤的事");

@@ -2,10 +2,12 @@
 //!
 //! - `store`：`operations`、`operation_items` 两张表；
 //! - `arrange`：把一批移动排成先后不打架的步骤；
+//! - `contents`：收进来的文件夹里当时有什么，后来变过的怎么只收一部分；
 //! - `place`：东西现在在哪、怎么搬、搬完怎么记进资源库；
 //! - `run`：照步骤做、退回、断掉以后接着做；
 //! - `metadata`：元数据的恢复；
-//! - `undo`：撤销、重做和「最近做过的事」；
+//! - `undo`：撤销、重做；
+//! - `summary`：「最近做过的事」怎么说；
 //! - `recover`：上次断掉的怎么收拾；
 //! - `lock`：同一个资源库同时只有一个进程在动；
 //! - `disk`：不覆盖的改名和磁盘上的实际情况；
@@ -22,20 +24,24 @@
 //! })?;
 //! // 1. 写文件以前先说要写到哪。都得是现在还没有的位置，文件夹整个算一项。
 //! operation.expect(&[Expected::file("收集/a.png"), Expected::new("收集/b", true)])?;
-//! // 2. 把文件写进去：先写临时文件，写完整了再改成正式名字，然后同步索引。
-//! // 3. 核对哪些真的写成了，没写成的划掉。写到一半出错也要做这一步。
+//! // 2. 把文件写进去：先写临时文件，写完整了再改成正式名字。收得久、中间会让出写锁的，每写好一个报一声，
+//! //    之后用户改了它也认得出；一口气写完的不用报。
+//! operation.placed("收集/a.png")?;
+//! // 3. 同步索引以后核对哪些真的写成了，记下素材编号。
 //! operation.settle()?;
 //! // 4. 收尾。没有做成任何一项时不留记录，交回空的。
 //! let operation_id = operation.finish(Some("来自 example.com".to_string()))?;
 //! ```
 //!
 //! 移动、改名用 [`Operation::relocate`]，进出回收站用 [`Operation::trash`]、[`Operation::restore`]，改元数据用
-//! [`Operation::change_metadata`]、[`Operation::patch_asset`]，都不用自己登记。`finish` 以前出错返回也不要紧：
-//! 放下 `Operation` 时做成的照样留在记录里。放文件要分几段拿写锁的，两段之间用 [`Operation::pause`] 让一下。
+//! [`Operation::change_metadata`]、[`Operation::patch_asset`]，都不用自己登记。哪一步出错返回都不要紧：放下
+//! `Operation` 时照磁盘上的实际情况收尾，写成了的留在记录里能撤，没写成的划掉，不用记得先 `settle`。放文件要
+//! 分几段拿写锁的，两段之间用 [`Operation::pause`] 让一下，回来先 [`Operation::resume`]。
 
 use super::*;
 
 mod arrange;
+mod contents;
 mod disk;
 mod handle;
 mod lock;
@@ -44,6 +50,7 @@ mod place;
 mod recover;
 mod run;
 mod store;
+mod summary;
 mod undo;
 mod upgrade;
 
@@ -53,21 +60,20 @@ pub(super) use self::handle::{journeys, Expected, Operation};
 pub(super) use self::metadata::latest_revision;
 pub(super) use self::recover::{recover_operations, settle_interrupted_steps};
 pub(super) use self::store::{find_headers, load_items, Header, Item, ItemState, Place, What};
-pub(super) use self::undo::{
-    apply_operation, carry_on, list_operations, load_asset_availability, peek_operation, progress,
-};
+pub(super) use self::summary::{list_operations, peek_operation};
+pub(super) use self::undo::{apply_operation, carry_on, load_asset_availability, progress};
 pub(super) use self::upgrade::convert_organize_plans;
 
+use self::contents::{contents_of, load_contents, save_contents, split_changed_folders, Contents};
 use self::disk::{flush_folders, occupied_as_spelled, rename_without_replacing, same_content};
 use self::handle::counted;
-use self::lock::OperationLock;
+use self::lock::{is_alive, AliveMark, OperationLock};
 use self::place::{write_folder_record, Site, Whereabouts};
-use self::recover::is_alive;
 pub(super) use self::run::Direction;
 use self::run::{note_added, set_durable, Runner};
 use self::store::{
     delete_operation, insert_header, insert_item, load_header, load_unsettled_items,
-    next_undone_sequence, prune, save_header, save_item,
+    next_undone_sequence, prune, save_header, save_item, visit_items, Stamp,
 };
 
 /// 目标位置被占时的说法，预览和执行共用。
@@ -76,6 +82,8 @@ pub(super) const TARGET_TAKEN: &str = "目标位置已有同名文件";
 pub(super) const SOURCE_GONE: &str = "文件不在原处了";
 /// 回收站里也没有了。
 const GONE_FOR_GOOD: &str = "已经彻底删掉，回不来";
+/// 从回收站放回去过了，不归这件事管了。
+const LEFT_TRASH: &str = "已经不在回收站里了";
 
 /// 一件事是谁做的。
 #[derive(Debug, Clone, PartialEq, Eq)]
