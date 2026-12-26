@@ -303,6 +303,48 @@ fn mark_all(
 }
 
 /// 从文件往上数第几层的文件夹。数到资源库最外层或更外面时没有。
+/// 素材换了位置以后，它还代不代表原来那个文件夹。`moved` 是这次整个动了的那个文件或文件夹。
+///
+/// `folderLevels` 只说往上几层，主文件单独离开以后会把新的位置认成一件，所以离开了就忘掉它；
+/// 修改记录里的也一起去掉，撤销别的字段时才不会带回来。整个文件夹一起动、在里面改名时留着。
+pub(super) fn forget_left_folder(
+    tx: &Transaction<'_>,
+    asset_id: &str,
+    old_path: &str,
+    new_path: &str,
+    moved: &str,
+) -> Result<(), rusqlite::Error> {
+    let levels = tx
+        .query_row(
+            "SELECT value_json FROM metadata WHERE asset_id = ?1 AND key = ?2",
+            params![asset_id, FOLDER_LEVELS_KEY],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    let Some(levels) = levels else {
+        return Ok(());
+    };
+    // 用户改回普通文件夹的写成负数，绝对值才是层数。
+    let levels = parse_json_column(&levels)?.as_i64().map(i64::unsigned_abs);
+    let above = |path| levels.and_then(|levels| folder_above(path, levels));
+    let old = above(old_path);
+    let along = old.is_some_and(|folder| folder == moved || is_below(folder, moved));
+    if along || (old.is_some() && old == above(new_path)) {
+        return Ok(());
+    }
+    delete_metadata_value(tx, asset_id, FOLDER_LEVELS_KEY)?;
+    tx.execute(
+        r#"
+        UPDATE revisions
+        SET before_json = json_remove(before_json, '$.folderLevels'),
+            after_json = json_remove(after_json, '$.folderLevels')
+        WHERE asset_id = ?1
+        "#,
+        [asset_id],
+    )?;
+    Ok(())
+}
+
 fn folder_above(path: &str, levels: u64) -> Option<&str> {
     let above = usize::try_from(levels).ok()?.checked_sub(1)?;
     ancestors(path).nth(above)

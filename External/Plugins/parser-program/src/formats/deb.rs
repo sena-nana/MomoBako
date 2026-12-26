@@ -145,7 +145,8 @@ fn find_icon(source: &Source) -> Option<image::RgbaImage> {
     let stream = unpacked(&name, source.stream(at).ok()?.take(size)).ok()?;
     let mut files = tar::Archive::new(BufReader::new(stream.take(MAX_SCANNED)));
     let mut best: Option<(u32, Vec<u8>)> = None;
-    for entry in files.entries().ok()?.take(MAX_FILES) {
+    // 照原样一条条看：超长文件名会整段读进内存，图标用不着那么长的名字。
+    for entry in files.entries().ok()?.raw(true).take(MAX_FILES) {
         if Instant::now() > deadline {
             eprintln!("package icon search ran out of time");
             break;

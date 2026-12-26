@@ -17,6 +17,9 @@ use crate::source::{read_capped, u16_le, u32_le, u64_le, Source};
 const MAX_TABLE: u64 = 32 * 1024 * 1024;
 const MAX_ICON: u64 = 32 * 1024 * 1024;
 const MAX_ROWS: usize = 100_000;
+/// 一段文字和一张表里的文字最多取这么多字节。几万行能指着同一段长文字。
+const MAX_TEXT: usize = 8 * 1024;
+const MAX_TEXTS: usize = 32 * 1024 * 1024;
 /// 表的名字前面有这个记号。
 const TABLE_MARK: char = '\u{4840}';
 const SUMMARY: &str = "\u{5}SummaryInformation";
@@ -123,10 +126,16 @@ impl Package {
                 .iter()
                 .rev()
                 .fold(0, |id, byte| id << 8 | usize::from(*byte));
-            self.strings.get(id).cloned()
+            let text = self.strings.get(id)?;
+            Some(if text.len() > MAX_TEXT { "" } else { text }.to_string())
         };
+        let mut left = MAX_TEXTS;
         (0..rows.min(MAX_ROWS))
             .filter_map(|row| Some((text(row)?, text(rows + row)?)))
+            .take_while(|(name, value)| {
+                left = left.saturating_sub(name.len() + value.len());
+                left > 0
+            })
             .collect()
     }
 }

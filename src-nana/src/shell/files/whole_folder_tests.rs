@@ -52,7 +52,12 @@ fn set(model: &mut ShellViewModel, whole: bool) -> Option<i64> {
 fn a_whole_folder_moves_and_deletes_as_the_folder() {
     let mut model = model();
     let mixed = [PATH.to_string(), "cover.png".to_string()];
-    assert_eq!(model.files.disk_paths(&mixed), [FOLDER, "cover.png"]);
+    assert_eq!(
+        model
+            .files
+            .disk_paths(&FileContext::from_model(&model), &mixed),
+        [FOLDER, "cover.png"]
+    );
 
     let ctx = FileContext::from_model(&model);
     assert!(model.files.delete_selected(&ctx));

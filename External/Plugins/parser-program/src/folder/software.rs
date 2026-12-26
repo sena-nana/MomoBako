@@ -235,6 +235,11 @@ fn holds_library(look: &Look, folder: &str, depth: usize) -> bool {
             .any(|name| holds_library(look, &join(folder, name), depth + 1)))
 }
 
+/// 图片、音视频和文档。
+pub fn is_media_kind(kind: &str) -> bool {
+    MEDIA.contains(&kind) || PICTURES.contains(&kind)
+}
+
 /// 里面主要是用户自己的图片、视频和文档。
 fn is_media(look: &Look, list: &Listing, main: &Program) -> bool {
     let known = |name: &str| {

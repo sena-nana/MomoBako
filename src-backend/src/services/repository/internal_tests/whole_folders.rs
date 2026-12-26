@@ -252,3 +252,124 @@ fn whole_folders_group_with_files_and_never_reach_the_top() {
     drop(connection);
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
+
+/// 主文件单独移走以后只是普通文件，不能把新的位置认成一件；整个文件夹一起动照旧。
+#[test]
+fn a_main_file_that_leaves_its_folder_is_plain_again() {
+    let (state, root, repo_id, connection) = library("whole-folder-left");
+    let lead = "games/Night/bin.exe";
+    set_metadata(&connection, &repo_id, lead, "folderLevels", "1");
+    let repo = state.load_repository_record(&repo_id).unwrap();
+    let repo_root = PathBuf::from(&repo.summary.path);
+    let (asset_id, version) = connection
+        .query_row(
+            "SELECT asset_id, version FROM assets WHERE path = ?1",
+            [lead],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .unwrap();
+    state
+        .update_asset_metadata(MetadataUpdateRequest {
+            repo_id: repo_id.clone(),
+            asset_id: asset_id.clone(),
+            expected_version: version,
+            metadata: BTreeMap::from([("rating".to_string(), serde_json::json!(4))]),
+            source: Some("test".to_string()),
+        })
+        .expect("rating should be saved");
+    for folder in ["moved", "downloads"] {
+        fs::create_dir_all(repo_root.join(folder)).unwrap();
+        fs::write(repo_root.join(folder).join("mine.txt"), b"x").unwrap();
+    }
+    let step = |source: &str, target: &str| {
+        let request = FileMoveRequest {
+            repo_id: repo_id.clone(),
+            source_paths: vec![source.to_string()],
+            parent_path: target.to_string(),
+        };
+        state
+            .move_entries_cancellable(request, &NeverCancelled)
+            .expect("move should succeed");
+    };
+    let whole = |directory: &str| {
+        let listed = browse(&state, &repo_id, directory, None).entries;
+        let mut found = listed.iter().filter_map(|entry| entry.work_folder.as_ref());
+        found.next().map(|folder| folder.path.clone())
+    };
+    step("games/Night", "moved");
+    assert_eq!(whole("moved").as_deref(), Some("moved/Night"));
+    step("moved/Night/bin.exe", "downloads");
+    assert_eq!(whole(""), None);
+    assert_eq!(whole("downloads"), None);
+    let listed = browse(&state, &repo_id, "downloads", None);
+    assert!(names(&listed.entries).contains(&"bin.exe"));
+    let kept: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM revisions WHERE asset_id = ?1
+             AND (before_json LIKE '%folderLevels%' OR after_json LIKE '%folderLevels%')",
+            [&asset_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 0, "撤销评分时不能带回来");
+    drop(connection);
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
+/// 互为别名的素材共用评分，代表哪个文件夹各是各的。
+#[test]
+fn aliases_do_not_share_the_folder_they_stand_for() {
+    let (state, root, repo_id, connection) = library("whole-folder-aliases");
+    let (lead, copy) = ("games/Night/bin.exe", "games/Day.exe");
+    connection
+        .execute(
+            "INSERT INTO asset_alias_groups (alias_group_id, repo_id, source, created_at, updated_at)
+             VALUES ('pair', ?1, 'test', '', '')",
+            [&repo_id],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO asset_alias_members (alias_group_id, repo_id, asset_id, path, role, created_at)
+             SELECT 'pair', repo_id, asset_id, path, 'member', '' FROM assets WHERE path IN (?1, ?2)",
+            [lead, copy],
+        )
+        .unwrap();
+    set_metadata(&connection, &repo_id, lead, "folderLevels", "1");
+    let value = |path: &str, key: &str| {
+        connection
+            .query_row(
+                "SELECT value_json FROM metadata JOIN assets USING (asset_id)
+                 WHERE path = ?1 AND key = ?2",
+                [path, key],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+    };
+    for (path, rating) in [(lead, 4), (copy, 2)] {
+        let (asset_id, version) = connection
+            .query_row(
+                "SELECT asset_id, version FROM assets WHERE path = ?1",
+                [path],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap();
+        state
+            .update_asset_metadata(MetadataUpdateRequest {
+                repo_id: repo_id.clone(),
+                asset_id,
+                expected_version: version,
+                metadata: BTreeMap::from([("rating".to_string(), serde_json::json!(rating))]),
+                source: Some("test".to_string()),
+            })
+            .expect("rating should be saved");
+        for path in [lead, copy] {
+            let saved = value(path, "rating");
+            assert_eq!(saved, Some(rating.to_string()), "{path}");
+        }
+        assert_eq!(value(lead, "folderLevels").as_deref(), Some("1"));
+        assert_eq!(value(copy, "folderLevels"), None);
+    }
+    drop(connection);
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}

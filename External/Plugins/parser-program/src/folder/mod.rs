@@ -15,7 +15,7 @@ mod engine;
 pub mod game;
 pub mod look;
 pub mod programs;
-mod software;
+pub mod software;
 pub use software::program_facts as software_facts;
 pub mod web;
 

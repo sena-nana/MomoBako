@@ -8,6 +8,9 @@ const RESOURCE_IDS: u16 = 0x0180;
 const START_TAG: u16 = 0x0102;
 const MAX_STRINGS: usize = 500_000;
 const MAX_TAGS: usize = 100_000;
+/// 一段文字最长多少字节，更长的当没写；全部标签的文字加起来最多多少。
+const MAX_TEXT: usize = 8 * 1024;
+const MAX_TEXTS: usize = 32 * 1024 * 1024;
 
 /// 一段数据的头：类型、头长、总长。
 pub fn chunk(bytes: &[u8], at: usize) -> Option<(u16, usize, &[u8])> {
@@ -48,11 +51,11 @@ impl<'a> Strings<'a> {
         if self.utf8 {
             // 先是按字数的长度，再是按字节的，各占一到两个字节。
             let (_, at) = self.length(at, 1)?;
-            let (len, at) = self.length(at, 1)?;
+            let (len, at) = self.length(at, 1).filter(|(len, _)| *len <= MAX_TEXT)?;
             let text = self.bytes.get(at..at.checked_add(len)?)?;
             return Some(String::from_utf8_lossy(text).into_owned());
         }
-        let (len, at) = self.length(at, 2)?;
+        let (len, at) = self.length(at, 2).filter(|(len, _)| *len <= MAX_TEXT)?;
         let text = self.bytes.get(at..at.checked_add(len * 2)?)?;
         Some(utf16(text))
     }
@@ -123,6 +126,7 @@ pub fn tags(bytes: &[u8]) -> Result<Vec<Tag>, String> {
     let mut strings = None;
     let mut ids = Vec::new();
     let mut tags = Vec::new();
+    let mut left = MAX_TEXTS;
     while let Some((kind, head, body)) = chunk(bytes, at) {
         match kind {
             STRING_POOL if strings.is_none() => strings = Strings::read(body),
@@ -135,8 +139,8 @@ pub fn tags(bytes: &[u8]) -> Result<Vec<Tag>, String> {
             }
             START_TAG => {
                 let strings = strings.as_ref().ok_or(bad)?;
-                tags.push(tag(body, head, strings, &ids).ok_or(bad)?);
-                if tags.len() > MAX_TAGS {
+                tags.push(tag(body, head, strings, &ids, &mut left).ok_or(bad)?);
+                if tags.len() > MAX_TAGS || left == 0 {
                     return Err(bad.into());
                 }
             }
@@ -147,18 +151,25 @@ pub fn tags(bytes: &[u8]) -> Result<Vec<Tag>, String> {
     Ok(tags)
 }
 
-fn tag(body: &[u8], head: usize, strings: &Strings, ids: &[u32]) -> Option<Tag> {
+/// `left` 是还能取多少文字，几十万个属性能指着同一段。
+fn tag(body: &[u8], head: usize, strings: &Strings, ids: &[u32], left: &mut usize) -> Option<Tag> {
     let start = head + usize::from(u16_le(body, head + 8)?);
     let step = usize::from(u16_le(body, head + 10)?).max(20);
     let count = usize::from(u16_le(body, head + 12)?);
     let attributes = (0..count).map_while(|index| {
         let at = start + index * step;
         let name = u32_le(body, at + 4)?;
-        Some(Attribute {
+        let own = Attribute {
             id: ids.get(name as usize).copied().unwrap_or(0),
             name: strings.get(name).unwrap_or_default(),
             value: value(body, at + 12, strings).unwrap_or(Value::Number(0)),
-        })
+        };
+        let text = match &own.value {
+            Value::Text(text) => text.len(),
+            _ => 0,
+        };
+        *left = left.saturating_sub(own.name.len() + text + 20);
+        (*left > 0).then_some(own)
     });
     Some(Tag {
         name: strings.get(u32_le(body, head + 4)?)?,

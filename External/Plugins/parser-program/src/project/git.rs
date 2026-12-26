@@ -36,6 +36,16 @@ fn line(path: &Path) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// `written` 是仓库里写的位置。网络共享和设备路径一碰就会连出去，不跟。
+pub fn beside(base: &Path, written: &str) -> Option<PathBuf> {
+    let slash = |at: usize| matches!(written.as_bytes().get(at), Some(b'/' | b'\\'));
+    if written.is_empty() || (slash(0) && slash(1)) {
+        eprintln!("git location skipped: {written}");
+        return None;
+    }
+    Some(base.join(written))
+}
+
 impl Repository {
     /// 子模块和附加工作区的 `.git` 是一个文件，写着真正的位置。
     fn open(root: &Path) -> Option<Self> {
@@ -44,9 +54,12 @@ impl Repository {
             place
         } else {
             let to = line(&place)?;
-            root.join(to.strip_prefix("gitdir:")?.trim())
+            beside(root, to.strip_prefix("gitdir:")?.trim())?
         };
-        let shared = line(&own.join("commondir")).map(|to| own.join(to));
+        let shared = match line(&own.join("commondir")) {
+            Some(to) => Some(beside(&own, &to)?),
+            None => None,
+        };
         Some(Self {
             shared: shared.unwrap_or_else(|| own.clone()),
             own,
@@ -86,7 +99,8 @@ impl Repository {
     fn stores(&self) -> Vec<PathBuf> {
         let own = self.shared.join("objects");
         let borrowed = line(&own.join("info/alternates")).unwrap_or_default();
-        let borrowed = borrowed.lines().take(8).map(|path| own.join(path.trim()));
+        let borrowed = borrowed.lines().take(8);
+        let borrowed = borrowed.filter_map(|path| beside(&own, path.trim()));
         std::iter::once(own.clone()).chain(borrowed).collect()
     }
 

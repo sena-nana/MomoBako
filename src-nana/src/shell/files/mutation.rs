@@ -156,7 +156,7 @@ impl FilesState {
                 }
                 let path = self.primary.clone().unwrap_or_default();
                 self.name_draft = self.row_name(&path);
-                self.rename_path = self.disk_paths(&[path]).pop();
+                self.rename_path = self.disk_paths(ctx, &[path]).pop();
             }
             FileDialog::CreateFile => {
                 if !self.can_create(ctx) {
@@ -170,7 +170,7 @@ impl FilesState {
                     eprintln!("Nana 当前选择不能复制或移动");
                     return false;
                 }
-                self.copy_sources = self.disk_paths(&self.selected);
+                self.copy_sources = self.disk_paths(ctx, &self.selected);
                 self.target_draft = self.current_path.clone();
             }
             FileDialog::Import | FileDialog::ImportArchive | FileDialog::ImportEagle => {
@@ -523,7 +523,7 @@ impl FilesState {
             return false;
         }
         let repo_id = ctx.repo_id.clone().unwrap_or_default();
-        let paths = self.disk_paths(&self.selected);
+        let paths = self.disk_paths(ctx, &self.selected);
         let mode = if ctx.trash {
             Some("permanentDelete".to_string())
         } else {

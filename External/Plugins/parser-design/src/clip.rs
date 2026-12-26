@@ -42,6 +42,12 @@ fn database(path: &Path) -> Result<Connection, String> {
             opened
                 .deserialize_read_exact("main", bytes.as_slice(), size, true)
                 .map_err(failed)?;
+            // 真的文件里只有表。视图能写成永远查不完的。
+            let views = "SELECT count(*) FROM sqlite_master WHERE type NOT IN ('table', 'index')";
+            let views = opened.query_row(views, [], |row| row.get::<_, i64>(0));
+            if views.map_err(failed)? > 0 {
+                return Err("文件里的数据库不像是 Clip Studio Paint 存的".into());
+            }
             return Ok(opened);
         }
         at = start + length;

@@ -30,6 +30,14 @@ pub(super) fn apply_revision_state(
             "DELETE FROM metadata WHERE asset_id = ?1",
             [&target_asset_id],
         )?;
+        // 代表哪个文件夹要看文件在哪，互为别名的几个素材各写各的。
+        let mut target_map = target_map.clone();
+        if target_asset_id != asset_id {
+            target_map.remove(whole_folder::FOLDER_LEVELS_KEY);
+            if let Some((levels, _)) = changed_at.get(whole_folder::FOLDER_LEVELS_KEY) {
+                target_map.insert(whole_folder::FOLDER_LEVELS_KEY.into(), levels.clone());
+            }
+        }
         for (key, value) in &target_map {
             let updated_at = changed_at
                 .get(key)

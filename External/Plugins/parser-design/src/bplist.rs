@@ -2,6 +2,9 @@
 
 use crate::bytes::SHORT;
 
+/// 一个字典最多几个键，一份归档最多看几项。两样相乘就是要比较的次数。
+const MAX_KEYS: usize = 1024;
+const MAX_LISTED: usize = 50_000;
 /// 表里最多这么多项。
 const MAX_OBJECTS: usize = 2_000_000;
 
@@ -77,7 +80,7 @@ impl<'a> Table<'a> {
     /// 字典里一个键的值是第几项。
     fn value(&self, index: usize, key: &str) -> Option<usize> {
         let (kind, count, at) = self.head(index)?;
-        if kind != 13 {
+        if kind != 13 || count > MAX_KEYS {
             return None;
         }
         let mut keys = self.items(at, count)?;
@@ -92,7 +95,8 @@ pub fn canvas_size(bytes: &[u8]) -> Result<(u32, u32), String> {
     let root = number(&bytes[bytes.len() - 16..bytes.len() - 8]);
     let objects = table.value(root, "$objects").ok_or("属性表里没有内容")?;
     let (_, count, at) = table.head(objects).ok_or(SHORT)?;
-    let objects = table.items(at, count).ok_or(SHORT)?.collect::<Vec<_>>();
+    let objects = table.items(at, count).ok_or(SHORT)?;
+    let objects = objects.take(MAX_LISTED).collect::<Vec<_>>();
     let found = objects.iter().find_map(|item| {
         let (kind, length, at) = table.head(table.value(*item, "size")?)?;
         // 归档里的引用是编号，指着第几项。

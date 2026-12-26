@@ -176,3 +176,24 @@ fn the_pages_say_what_the_boards_say() {
         ],
     );
 }
+
+/// 点了「打开」、还在等插件回答时换了资源库：另一个库里同名的程序不能启动。
+#[test]
+fn switching_library_drops_a_pending_launch() {
+    for switched in [false, true] {
+        take_launched(None);
+        let mut model = game(Vec::new());
+        let repo_id = model.launch.repo_id.clone();
+        model.inspect = Default::default();
+        assert!(open_directly(&mut model, &repo_id, GAME));
+        if switched {
+            let repositories = &mut model.workspace.repositories;
+            repositories
+                .iter_mut()
+                .for_each(|repo| repo.repo_id += "-other");
+            model.workspace.active_repo_id = Some(repositories[0].repo_id.clone());
+        }
+        answer_launch(&mut model, false);
+        assert_eq!(launched(&mut model).is_empty(), switched);
+    }
+}

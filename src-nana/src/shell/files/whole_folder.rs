@@ -29,12 +29,12 @@ impl FileRow {
 
 impl FilesState {
     /// 磁盘上要动的路径：代表整个文件夹的换成那个文件夹，别的照旧。
-    pub(in crate::shell) fn disk_paths(&self, paths: &[String]) -> Vec<String> {
+    ///
+    /// 同一个文件走进去以后只是普通文件，所以只看现在画着的列表，别的列表里留着的不算。
+    pub(in crate::shell) fn disk_paths(&self, ctx: &FileContext, paths: &[String]) -> Vec<String> {
         let whole = self
-            .rows
-            .iter()
-            .chain(self.virtual_rows.iter())
-            .chain(self.category_rows.iter())
+            .listed_rows(ctx)
+            .into_iter()
             .filter_map(|row| Some((row.path.as_str(), row.work_folder.as_ref()?)))
             .collect::<BTreeMap<_, _>>();
         paths

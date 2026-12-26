@@ -8,6 +8,8 @@ use crate::source::{read_capped, u32_be, u64_be, Source};
 const MAX_PACKS: usize = 2_000;
 /// 差别套差别最多这么多层，git 自己默认 50。
 const MAX_CHAIN: usize = 300;
+/// 一串差别同时留在内存里的总量。
+const MAX_HELD: u64 = 64 * 1024 * 1024;
 const COMMIT: u8 = 1;
 
 /// 每个包都找一遍；哪个包里都没有时是 `None`。
@@ -29,7 +31,7 @@ pub fn find(folder: &Path, id: &str) -> Result<Option<Vec<u8>>, String> {
     for index in indexes {
         let pack = Pack::open(&index, id.len());
         let found = pack.and_then(|pack| match pack.place(&id)? {
-            Some(at) => pack.object(at, 0).map(Some),
+            Some(at) => pack.object(at, 0, 0).map(Some),
             None => Ok(None),
         });
         match found {
@@ -107,8 +109,8 @@ impl Pack {
         u64_be(&self.index.read(long, 8)?, 0).ok_or_else(|| "索引不完整".into())
     }
 
-    /// 一个对象的类型和内容。
-    fn object(&self, at: u64, depth: usize) -> Result<(u8, Vec<u8>), String> {
+    /// 一个对象的类型和内容。`held` 是前面几层还留着的差别有多大。
+    fn object(&self, at: u64, depth: usize, held: u64) -> Result<(u8, Vec<u8>), String> {
         const OFFSET_DELTA: u8 = 6;
         const NAMED_DELTA: u8 = 7;
         let bad = || "包里的对象不完整".to_string();
@@ -131,7 +133,8 @@ impl Pack {
             shift += 7;
             next += 1;
         }
-        if size > MAX_OBJECT {
+        let held = held + size;
+        if size > MAX_OBJECT || held > MAX_HELD {
             return Err("提交太大".into());
         }
         let base = match kind {
@@ -157,7 +160,7 @@ impl Pack {
         let Some(base) = base else {
             return Ok((kind, plain));
         };
-        let (kind, base) = self.object(base, depth + 1)?;
+        let (kind, base) = self.object(base, depth + 1, held)?;
         apply(&base, &plain)
             .map(|whole| (kind, whole))
             .ok_or_else(bad)

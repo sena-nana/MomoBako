@@ -38,17 +38,25 @@ struct Painting {
     picture: Option<Vec<u8>>,
 }
 
+/// 文件头有 DOCTYPE 的 XML。自己定义实体的不读：几百 KB 能展开成几百 GB。
+fn parse(text: &str) -> Result<Xml<'_>, String> {
+    if text.contains("<!ENTITY") {
+        return Err("里面定义了实体".into());
+    }
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    Xml::parse_with_options(text, options).map_err(|error| error.to_string())
+}
+
 fn load(path: &Path, kra: bool) -> Result<Painting, String> {
     let mut package = Package::open(path)?;
     let list = if kra { "maindoc.xml" } else { "stack.xml" };
     let xml = package.find(list, MAX_TEXT)?;
     let xml = xml.ok_or_else(|| format!("文件里没有 {list}，打不开"))?;
     let text = String::from_utf8_lossy(&xml).into_owned();
-    let options = roxmltree::ParsingOptions {
-        allow_dtd: true,
-        ..Default::default()
-    };
-    let xml = Xml::parse_with_options(&text, options);
+    let xml = parse(&text);
     let xml = xml.map_err(|error| format!("{list} 损坏（{error}）"))?;
     let tag = if kra { "IMAGE" } else { "image" };
     let image = xml.descendants().find(|node| node.tag_name().name() == tag);
@@ -232,11 +240,7 @@ impl Painting {
                 }
             };
             let text = String::from_utf8_lossy(&svg);
-            let options = roxmltree::ParsingOptions {
-                allow_dtd: true,
-                ..Default::default()
-            };
-            let svg = match Xml::parse_with_options(&text, options) {
+            let svg = match parse(&text) {
                 Ok(svg) => svg,
                 Err(error) => {
                     eprintln!("design shape layer skipped: {error}");

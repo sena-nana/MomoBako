@@ -61,11 +61,16 @@ pub(super) fn rename_file_asset_record(
     modified_at: &str,
 ) -> Result<(), rusqlite::Error> {
     let known = tx
-        .prepare_cached("SELECT 1 FROM assets WHERE repo_id = ?1 AND path = ?2")?
-        .exists(params![repo_id, source_path])?;
-    if !known {
+        .query_row(
+            "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2",
+            params![repo_id, source_path],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    let Some(asset_id) = known else {
         return Ok(());
-    }
+    };
+    whole_folder::forget_left_folder(tx, &asset_id, source_path, target_path, source_path)?;
     if source_path != target_path {
         displace_record_at(tx, repo_id, target_path)?;
     }
@@ -173,6 +178,7 @@ pub(super) fn rename_directory_asset_records(
             .extension()
             .map(|value| value.to_string_lossy().to_string())
             .unwrap_or_default();
+        whole_folder::forget_left_folder(tx, &asset_id, &old_path, &new_path, source_path)?;
 
         tx.execute(
             r#"
@@ -273,17 +279,18 @@ pub(super) fn rename_directory_move_asset_records(
     let existing = tx
         .query_row(
             r#"
-            SELECT 1
+            SELECT asset_id
             FROM assets
             WHERE repo_id = ?1 AND path = ?2
             LIMIT 1
             "#,
             params![repo_id, source_path],
-            |_| Ok(()),
+            |row| row.get::<_, String>(0),
         )
         .optional()?;
 
-    if existing.is_some() {
+    if let Some(asset_id) = existing {
+        whole_folder::forget_left_folder(tx, &asset_id, source_path, target_path, source_path)?;
         let filename = Path::new(target_path)
             .file_name()
             .map(|name| name.to_string_lossy().to_string())

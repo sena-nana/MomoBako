@@ -311,3 +311,30 @@ fn a_damaged_repository_only_loses_the_commit() {
     library.put("r/.git/objects/pack/pack-x.pack", "PACK");
     assert_eq!(commit(&library), Value::Null);
 }
+
+/// 没有版本库的素材文件夹里留着一个 package.json，不能整个藏起来。
+#[test]
+fn pictures_beside_a_manifest_are_not_a_project() {
+    let library = Library::new("material");
+    library.put("素材/夏天/package.json", "{\"dependencies\":{}}");
+    let pictures = (0..20).map(|at| format!("素材/夏天/{at}.png"));
+    let pictures = pictures.collect::<Vec<_>>();
+    library.touch(&pictures.iter().map(String::as_str).collect::<Vec<_>>());
+    library.touch(&["素材/夏天/node_modules/a/index.js"]);
+    let found = library.sync();
+    assert_eq!(found, json!({}));
+}
+
+/// `.git` 写着网络共享时不能跟过去。
+#[test]
+fn a_repository_never_leads_to_a_network_share() {
+    use crate::project::git::beside;
+    let base = std::path::Path::new("库/项目");
+    for share in ["\\\\host\\share", "//host/share", "\\/host", ""] {
+        assert!(beside(base, share).is_none(), "{share}");
+    }
+    assert_eq!(
+        beside(base, "../.git/modules/x"),
+        Some(base.join("../.git/modules/x"))
+    );
+}

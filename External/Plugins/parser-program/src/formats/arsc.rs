@@ -1,5 +1,7 @@
 //! 安卓包的资源表 `resources.arsc`：按编号查出文字和图片的路径，同一编号按语言和屏幕密度各有一份。
 
+use std::collections::HashSet;
+
 use super::axml::{chunk, value, Strings, Value};
 use crate::source::{u16_le, u32_le};
 
@@ -7,6 +9,9 @@ const PACKAGE: u16 = 0x0200;
 const TYPE: u16 = 0x0201;
 /// 引用套引用最多跟这么多层。
 const MAX_HOPS: usize = 8;
+/// 一次查询最多看这么多个编号，交回这么多份取值。
+const MAX_IDS: usize = 256;
+const MAX_CHOICES: usize = 1024;
 
 /// 一份取值和它适用的情况。
 #[derive(Debug)]
@@ -36,15 +41,19 @@ impl<'a> Table<'a> {
     /// 一个编号的全部取值，指向别的编号的一直跟到底。
     pub fn choices(&self, id: u32) -> Vec<Choice> {
         let mut found = Vec::new();
-        self.follow(id, MAX_HOPS, &mut found);
+        self.follow(id, MAX_HOPS, &mut HashSet::new(), &mut found);
         found
     }
 
-    fn follow(&self, id: u32, hops: usize, found: &mut Vec<Choice>) {
+    fn follow(&self, id: u32, hops: usize, seen: &mut HashSet<u32>, found: &mut Vec<Choice>) {
+        // 看过的不再看：每个编号都能指着好几个别的，不去重就是指数级的。
+        if seen.len() >= MAX_IDS || found.len() >= MAX_CHOICES || !seen.insert(id) {
+            return;
+        }
         for choice in self.direct(id) {
             match choice.value {
-                Value::Reference(next) if hops > 0 && next != id && found.len() < 256 => {
-                    self.follow(next, hops - 1, found);
+                Value::Reference(next) if hops > 0 => {
+                    self.follow(next, hops - 1, seen, found);
                 }
                 Value::Reference(_) => {}
                 _ => found.push(choice),
@@ -65,7 +74,7 @@ impl<'a> Table<'a> {
             while let Some((kind, head, body)) = chunk(package, inner) {
                 inner += body.len();
                 let ours = body.get(8).map(|own| u32::from(*own)) == Some(id >> 16 & 0xFF);
-                if kind == TYPE && ours {
+                if kind == TYPE && ours && found.len() < MAX_CHOICES {
                     found.extend(self.entry(body, head, id as usize & 0xFFFF));
                 }
             }

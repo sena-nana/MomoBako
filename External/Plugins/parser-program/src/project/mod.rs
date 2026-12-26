@@ -4,6 +4,7 @@ use momobako_mutsuki_plugin_sdk::candidates::put_text;
 use serde_json::{json, Map, Value};
 
 use crate::folder::look::{extension, join, Listing, Look};
+use crate::folder::software::is_media_kind;
 use crate::text::{one_line, short};
 
 pub mod git;
@@ -67,7 +68,10 @@ pub fn is_one(look: &Look, list: &Listing) -> bool {
         || unity(look, list)
         || xcode(list).is_some()
         || (WEAK.iter().any(|name| list.file(name).is_some()) && has_code(look, list));
-    marked && !is_shelf(look, list) && !is_program(list)
+    marked
+        && !is_shelf(look, list)
+        && !is_program(list)
+        && (unity(look, list) || xcode(list).is_some() || !is_material(look))
 }
 
 /// 放项目的地方：自己没有版本库，里面有两个以上各自有。随手装过一次依赖就会在这种地方留下 package.json。
@@ -81,6 +85,36 @@ fn is_shelf(look: &Look, list: &Listing) -> bool {
         .iter()
         .filter(|name| !name.starts_with('.') && *name != "node_modules");
     folders.take(200).filter(own).take(2).count() == 2
+}
+
+/// 主要放着图片和视频，源文件没几个的，是素材文件夹。装依赖带来的不看。
+fn is_material(look: &Look) -> bool {
+    const ENOUGH: usize = 10;
+    const MOST: usize = 3_000;
+    let (mut media, mut code, mut seen) = (0, 0, 0);
+    let mut folders = vec![(String::new(), 0)];
+    while let Some((folder, depth)) = folders.pop() {
+        let Some(list) = look.list(&folder) else {
+            continue;
+        };
+        for name in &list.files {
+            seen += 1;
+            let kind = extension(name);
+            media += usize::from(is_media_kind(&kind));
+            code += usize::from(language::of(name).is_some());
+        }
+        if seen > MOST {
+            break;
+        }
+        let inner = list
+            .folders
+            .iter()
+            .filter(|name| !name.starts_with('.') && *name != "node_modules");
+        if depth < 4 {
+            folders.extend(inner.map(|name| (join(&folder, name), depth + 1)));
+        }
+    }
+    media >= ENOUGH && media > code * 5
 }
 
 /// 打包好的 NW.js 程序也带着 package.json。

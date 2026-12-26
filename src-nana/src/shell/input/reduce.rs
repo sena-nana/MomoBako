@@ -5,6 +5,7 @@
 use crate::host_api::openable_url;
 use crate::shell::admin::AdminMessage;
 use crate::shell::archive_page;
+use crate::shell::files::FileContext;
 use crate::shell::launch_page;
 
 use super::support::{
@@ -290,7 +291,7 @@ fn begin_drag(
             Some(path.to_string()),
         );
         // 成组素材折成一张卡片时，整组一起拖。
-        let context = crate::shell::files::FileContext::from_model(model);
+        let context = FileContext::from_model(model);
         model.files.complete_groups(&context);
         model.files.selected_paths().to_vec()
     };
@@ -368,6 +369,10 @@ fn delegate(model: &mut ShellViewModel, session: &InternalSession) {
         archive_page::hand_out(model, paths, true);
         return;
     }
+    // 代表整个文件夹的，拖出去的也是整个文件夹。
+    let paths = model
+        .files
+        .disk_paths(&FileContext::from_model(model), &paths);
     start_external_drag(&mut model.input, &paths, false, &backend_kind, &repo_root);
 }
 
@@ -399,7 +404,9 @@ fn drag_end(
 }
 
 fn move_paths(model: &mut ShellViewModel, target: &str) {
-    let dragged = model.files.disk_paths(&model.input.dragged_paths);
+    let dragged = model
+        .files
+        .disk_paths(&FileContext::from_model(model), &model.input.dragged_paths);
     let sources = normalize_move_paths(&dragged, target);
     let trash = model.workspace.panel == WorkspacePanel::Trash;
     model.input.finish_internal();
@@ -715,7 +722,7 @@ fn box_select(model: &mut ShellViewModel, paths: &[String], append: bool) {
         model
             .files
             .set_drag_selection(next, primary.clone(), primary);
-        let context = crate::shell::files::FileContext::from_model(model);
+        let context = FileContext::from_model(model);
         model.files.complete_groups(&context);
         return;
     }
@@ -727,7 +734,7 @@ fn box_select(model: &mut ShellViewModel, paths: &[String], append: bool) {
     model
         .files
         .set_drag_selection(paths.to_vec(), primary.clone(), primary);
-    let context = crate::shell::files::FileContext::from_model(model);
+    let context = FileContext::from_model(model);
     model.files.complete_groups(&context);
 }
 
@@ -921,7 +928,7 @@ fn complete_dialog(
             crate::shell::admin::drop_tool_file_import(model);
             return;
         };
-        let ctx = crate::shell::files::FileContext::from_model(model);
+        let ctx = FileContext::from_model(model);
         let submitted = if folder {
             model.files.import_picked_sources(&ctx, vec![path])
         } else {

@@ -7,6 +7,11 @@ use crate::source::{u32_be, u32_le, Source};
 
 /// `Info.plist` 里的一项文字。二进制写法的读不了，当作没写。
 fn property(text: &str, wanted: &str) -> Option<String> {
+    // 只要文件头的 DOCTYPE。自己定义实体的能让几百 KB 展开成几百 GB。
+    if text.contains("<!ENTITY") {
+        eprintln!("app bundle property list skipped: it declares entities");
+        return None;
+    }
     let options = roxmltree::ParsingOptions {
         allow_dtd: true,
         ..roxmltree::ParsingOptions::default()

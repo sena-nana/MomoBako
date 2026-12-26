@@ -639,6 +639,13 @@ fn opened(
     let state = &mut model.launch;
     state.editors = editors;
     if let Some(direct) = state.direct.take_if(|direct| direct.ask == ask) {
+        // 等的时候换了资源库：同样的路径在那边是另一个文件，不能启动。
+        let active = model.workspace.active_repository();
+        if active.is_none_or(|repo| repo.repo_id != direct.repo_id) {
+            eprintln!("Nana 已经换了资源库，不启动 {path}");
+            return;
+        }
+        let state = &mut model.launch;
         let work = result
             .inspect_err(|error| eprintln!("Nana 没看出 {path} 里有什么，启动它自己：{error}"))
             .ok();
@@ -737,7 +744,12 @@ fn open_save(model: &mut ShellViewModel) {
     let Some(save) = save else {
         return;
     };
-    if std::path::Path::new(&save.path).is_dir() {
+    let folder = std::path::Path::new(&save.path);
+    // macOS 上的 `.app` 也是文件夹，打开它就是启动。
+    let program = folder
+        .extension()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("app"));
+    if folder.is_dir() && !program {
         model.input.remember_external(&save.path, false);
     } else {
         eprintln!("Nana 存档的文件夹不在：{}", save.path);
