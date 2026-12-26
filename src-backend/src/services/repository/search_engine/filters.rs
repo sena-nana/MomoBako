@@ -447,13 +447,19 @@ pub(in super::super) fn has_active_metadata_filters(filters: &[SearchMetadataFil
 const CLOSE_COLOR: i32 = 48;
 
 /// `#RRGGBB` 的三个分量，不分大小写。
-fn hex_rgb(text: &str) -> Option<[i32; 3]> {
+pub(in super::super) fn hex_rgb(text: &str) -> Option<[i32; 3]> {
     let hex = text.trim().strip_prefix('#')?;
     if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let value = i32::from_str_radix(hex, 16).ok()?;
     Some([value >> 16, (value >> 8) & 0xff, value & 0xff])
+}
+
+/// 两种颜色算不算同一种。
+pub(in super::super) fn close_color(left: [i32; 3], right: [i32; 3]) -> bool {
+    let distance: i32 = (0..3).map(|at| (left[at] - right[at]).pow(2)).sum();
+    distance <= CLOSE_COLOR.pow(2)
 }
 
 /// 按颜色找：素材记下的主色和色板里有一种和要找的接近。
@@ -469,10 +475,7 @@ fn has_close_color(
     let close = |text: &str| {
         hex_rgb(text).is_some_and(|color| {
             families.contains(&color_family::family(color))
-                || wanted.iter().any(|wanted| {
-                    let distance: i32 = (0..3).map(|at| (color[at] - wanted[at]).pow(2)).sum();
-                    distance <= CLOSE_COLOR.pow(2)
-                })
+                || wanted.iter().any(|wanted| close_color(color, *wanted))
         })
     };
     ["color", "palette", "thumbnailPalette"]

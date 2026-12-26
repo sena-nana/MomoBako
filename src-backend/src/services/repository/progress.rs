@@ -29,6 +29,13 @@ pub(super) struct StoredProgress {
     own_status: bool,
 }
 
+impl StoredProgress {
+    /// 现在的进度；标过「从头开始」的没有。
+    pub(super) fn current(&self) -> Option<&AssetProgress> {
+        (self.progress.status != RESTARTED).then_some(&self.progress)
+    }
+}
+
 /// 旧的收听状态（JSON 原文）是不是用户自己选的。
 fn is_own_status(status_json: &str) -> bool {
     !PLAYBACK_STATUS_JSON.contains(&status_json)

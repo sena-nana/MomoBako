@@ -3,7 +3,7 @@
 /// `[r, g, b]` 属于哪个色系，名字和筛选条件里写的一样。
 ///
 /// 算法：先按明暗和饱和度分出黑、白、灰，剩下的按色相分段；偏亮的红算粉色。
-pub(super) fn family([red, green, blue]: [i32; 3]) -> &'static str {
+pub(in super::super) fn family([red, green, blue]: [i32; 3]) -> &'static str {
     let max = red.max(green).max(blue);
     let min = red.min(green).min(blue);
     let spread = max - min;
@@ -46,7 +46,7 @@ pub(super) fn family([red, green, blue]: [i32; 3]) -> &'static str {
 }
 
 /// 条件里写的颜色名指的是哪个色系；不认得的名字只按文字找。
-pub(super) fn named(name: &str) -> Option<&'static str> {
+pub(in super::super) fn named(name: &str) -> Option<&'static str> {
     Some(match name.trim() {
         "红色" | "红" | "red" => "红色",
         "橙色" | "橙" | "orange" => "橙色",
