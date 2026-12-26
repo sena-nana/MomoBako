@@ -11,6 +11,7 @@ use crate::handle_call;
 mod attacks;
 mod builder;
 mod drawing;
+mod fbx_files;
 mod formats;
 mod gltf_files;
 

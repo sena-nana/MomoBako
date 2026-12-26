@@ -226,7 +226,7 @@ fn huge_pictures_are_left_out() {
 #[test]
 fn unknown_requests_are_named() {
     let folder = Folder::new("unknown");
-    let path = folder.put("a.fbx", b"Kaydara FBX Binary");
+    let path = folder.put("a.blend", b"BLENDER");
     assert!(opened(&path).is_err_and(|error| error.contains("不认得")));
     assert_eq!(fields(&path), json!(null));
     assert!(call("model.close", &path, json!({})).is_err_and(|error| error.contains("model.close")));

@@ -9,7 +9,7 @@ use momobako_mutsuki_plugin_sdk::candidates::{put_list, put_number, put_text};
 use serde_json::{json, Map, Value};
 
 use crate::model::{Facts, Up};
-use crate::{gltf, obj, ply, stl, threemf, Format};
+use crate::{fbx, gltf, obj, ply, stl, threemf, Format};
 
 /// 文件读不出来时说的，`files.rs` 用的也是这几个字开头。
 const UNREADABLE: &str = "读不出文件";
@@ -44,6 +44,7 @@ fn read_file(format: Format, path: &Path) -> Result<Map<String, Value>, String> 
     let now = Instant::now();
     let facts = match format {
         Format::Gltf | Format::Glb | Format::Vrm => scene_facts(path)?,
+        Format::Fbx => fbx::read(path, None, now)?.facts,
         Format::Obj => obj::read(path, false, None, now)?.facts,
         Format::Stl => stl::count(path)?,
         Format::Ply => ply::read(path, false, None, now)?.facts,

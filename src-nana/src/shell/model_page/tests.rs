@@ -187,10 +187,10 @@ fn a_model_the_card_cannot_draw_says_so() {
 /// 认得类型但没有插件能打开的格式，图标下面写明打不开；认不出的类型只画图标。
 #[test]
 fn a_format_nobody_reads_says_so() {
-    for (path, said) in [("城堡.fbx", true), ("城堡.xyz", false)] {
+    for (path, said) in [("城堡.blend", true), ("城堡.xyz", false)] {
         let model = preview_scene_with(path, 100, &[]);
         let harness = ShellHarness::mount_at(model, 1440.0, 900.0);
-        let words = "这里还打不开 FBX，可以用别的软件打开。";
+        let words = "这里还打不开 BLEND，可以用别的软件打开。";
         assert_eq!(harness.find(words).is_some(), said, "{path}");
     }
 }

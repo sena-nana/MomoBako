@@ -36,7 +36,7 @@ The bundled `momobako.parser.font` plugin reads fonts with `ttf-parser` (MIT or 
 
 ## 3D model plugin
 
-The bundled `momobako.parser.model` plugin reads glTF, OBJ, STL, PLY and 3MF with its own code. It decodes textures with `image` (MIT or Apache-2.0), reads the XML inside 3MF with `quick-xml` (MIT), unpacks 3MF with `zip` (MIT) and reads old MTL files with `encoding_rs` ((Apache-2.0 or MIT) and BSD-3-Clause). Its tests check the written files with `gltf` (MIT or Apache-2.0), which is not shipped with the plugin.
+The bundled `momobako.parser.model` plugin reads glTF, OBJ, STL, PLY and 3MF with its own code, and FBX with `ufbx` (MIT or public domain). It decodes textures with `image` (MIT or Apache-2.0), reads the XML inside 3MF with `quick-xml` (MIT), unpacks 3MF with `zip` (MIT) and reads old MTL files with `encoding_rs` ((Apache-2.0 or MIT) and BSD-3-Clause). Its tests check the written files with `gltf` (MIT or Apache-2.0), which is not shipped with the plugin.
 
 ## Audio decoding
 

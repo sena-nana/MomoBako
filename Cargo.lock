@@ -3898,6 +3898,7 @@ dependencies = [
  "quick-xml",
  "serde",
  "serde_json",
+ "ufbx",
  "zip 8.6.0",
 ]
 
@@ -8059,6 +8060,15 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ufbx"
+version = "0.11.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57c3d27f38be3c988016adb527b782f326ec92aa528fbc1c730412cf64ea21db"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "kind": "service",
   "category": "service",
-  "description": "打开 glTF、GLB、VRM、OBJ、STL、PLY 和 3MF，画出缩略图，读出面数、材质、贴图、骨骼、动画、尺寸和许可。",
+  "description": "打开 glTF、GLB、VRM、FBX、OBJ、STL、PLY 和 3MF，画出缩略图，读出面数、材质、贴图、骨骼、动画、尺寸和许可。",
   "capabilities": [
     "model-reader",
     "metadata-defaults"
@@ -33,6 +33,7 @@
         "glb",
         "gltf",
         "vrm",
+        "fbx",
         "obj",
         "stl",
         "ply",

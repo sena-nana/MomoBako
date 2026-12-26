@@ -1,4 +1,4 @@
-//! 3D 模型插件：把 glTF、GLB、VRM、OBJ、STL、PLY 和 3MF 换成宿主画得了的样子，画缩略图，同步时填资料。
+//! 3D 模型插件：把 glTF、GLB、VRM、FBX、OBJ、STL、PLY 和 3MF 换成宿主画得了的样子，画缩略图，同步时填资料。
 //!
 //! 各格式各自读成一批批按材质分好的三角形（`model.rs`），`prepare.rs` 收拾一遍，再由 `write.rs` 写成 GLB
 //! 或由 `draw.rs` 画成图。旁边的文件只经过 `files.rs` 读，出不了模型所在的文件夹。
@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 mod draw;
+mod fbx;
 mod files;
 mod gltf;
 mod math;
@@ -66,6 +67,7 @@ pub(crate) enum Format {
     Gltf,
     Glb,
     Vrm,
+    Fbx,
     Obj,
     Stl,
     Ply,
@@ -78,6 +80,7 @@ impl Format {
             "gltf" => Self::Gltf,
             "glb" => Self::Glb,
             "vrm" => Self::Vrm,
+            "fbx" => Self::Fbx,
             "obj" => Self::Obj,
             "stl" => Self::Stl,
             "ply" => Self::Ply,
@@ -98,6 +101,7 @@ impl Format {
             // 1.0 的打不开，走到这里的都是 2.0；装成一个文件的也是同一种格式。
             Self::Gltf | Self::Glb => "glTF 2.0",
             Self::Vrm => "VRM",
+            Self::Fbx => "FBX",
             Self::Obj => "OBJ",
             Self::Stl => "STL",
             Self::Ply => "PLY",
@@ -143,6 +147,7 @@ fn load(path: &Path, edge: u32) -> Result<Model, String> {
         Format::Gltf | Format::Glb | Format::Vrm => {
             gltf::Document::read(path, true)?.model(Some(edge), deadline)
         }
+        Format::Fbx => fbx::read(path, Some(edge), deadline),
         Format::Obj => obj::read(path, true, Some(edge), deadline),
         Format::Stl => stl::read(path),
         Format::Ply => ply::read(path, true, Some(edge), deadline),
