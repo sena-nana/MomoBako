@@ -103,6 +103,18 @@ fn fill(connection: &mut Connection, repo_id: &str) {
     tx.commit().expect("commit");
 }
 
+/// 索引几张表一共占多少。
+fn index_megabytes(connection: &Connection) -> i64 {
+    connection
+        .query_row(
+            "SELECT COALESCE(SUM(pgsize), 0) / 1048576 FROM dbstat
+             WHERE name IN ('asset_index', 'asset_terms', 'asset_numbers', 'asset_text')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(-1)
+}
+
 #[test]
 #[ignore = "造十万件素材，很慢"]
 fn changing_one_condition_answers_within_the_target() {
@@ -123,14 +135,74 @@ fn changing_one_condition_answers_within_the_target() {
         println!("  {name}：{count}，{:?}", started.elapsed());
     };
     step("读全部素材", &|| {
-        super::super::whole_folder::load_scope_assets(&connection, &repo_id, &kinds, "")
+        super::super::whole_folder::marked_assets(&connection, &repo_id, &kinds)
             .expect("assets")
             .len()
     });
     step("读全部元数据", &|| {
-        super::super::read_model::load_repository_metadata(&connection, &repo_id, None)
+        super::super::read_model::load_repository_metadata(&connection, &repo_id, None, None)
             .expect("metadata")
             .len()
+    });
+    let search = |condition: &Condition| {
+        search_assets(
+            &state,
+            SearchRequest {
+                repo_id: Some(repo_id.clone()),
+                query: EntryQuery::of(condition.clone()),
+            },
+        )
+        .expect("search")
+        .results
+        .len()
+    };
+    // 第一次查询开始建索引，建好以前照常有结果。
+    let started = Instant::now();
+    let first = search(&Condition::field("rating", "is", serde_json::json!(5)));
+    println!("还没有索引时：{first} 件，{:?}", started.elapsed());
+    let waiting = || {
+        connection
+            .query_row("SELECT COUNT(*) FROM asset_index_queue", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .expect("queue")
+    };
+    while waiting() > 0 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    println!("建完索引 {:?}", started.elapsed());
+    println!("索引占 {} MB", index_megabytes(&connection));
+    // 命中很多时，时间花在查索引还是花在读命中的内容。
+    let landscape = Condition::field("media.shape", "is", serde_json::json!(["landscape"]));
+    let summary = &repo.summary;
+    let found = std::cell::RefCell::new(Vec::new());
+    step("横的：查索引", &|| {
+        let ids = super::super::search_index::candidates(&connection, summary, &kinds, &landscape)
+            .expect("candidates")
+            .expect("narrowed");
+        *found.borrow_mut() = ids;
+        found.borrow().len()
+    });
+    step("横的：读素材", &|| {
+        super::super::read_model::load_assets(&connection, &repo_id, Some(&found.borrow()))
+            .expect("assets")
+            .len()
+    });
+    step("横的：读元数据", &|| {
+        let only = found.borrow();
+        super::super::read_model::load_repository_metadata(&connection, &repo_id, None, Some(&only))
+            .expect("metadata")
+            .len()
+    });
+    step("横的：读、判断、排序一共", &|| {
+        select_assets(
+            &connection,
+            summary,
+            &kinds,
+            &EntryQuery::of(landscape.clone()),
+        )
+        .expect("selected")
+        .len()
     });
     drop(connection);
 
@@ -185,24 +257,24 @@ fn changing_one_condition_answers_within_the_target() {
     ];
     let mut slow = Vec::new();
     for (name, condition) in cases {
-        let query = EntryQuery::of(condition.clone());
-        let mut best = Duration::MAX;
-        let mut count = 0;
-        for _ in 0..3 {
-            let started = Instant::now();
-            count = search_assets(
-                &state,
-                SearchRequest {
-                    repo_id: Some(repo_id.clone()),
-                    query: query.clone(),
-                },
-            )
-            .expect("search")
-            .results
-            .len();
-            best = best.min(started.elapsed());
-        }
-        println!("{name}：{count} 件，{best:?}");
+        let timed = |run: &dyn Fn() -> usize| {
+            (0..3)
+                .map(|_| {
+                    let started = Instant::now();
+                    (run(), started.elapsed())
+                })
+                .min_by_key(|(_, elapsed)| *elapsed)
+                .expect("three runs")
+        };
+        let (count, best) = timed(&|| search(&condition));
+        let (_, page) = timed(&|| {
+            state
+                .query_entries(&repo_id, EntryQuery::of(condition.clone()))
+                .expect("entries")
+                .results
+                .len()
+        });
+        println!("{name}：{count} 件，搜索 {best:?}，列成文件页 {page:?}");
         if best > TARGET {
             slow.push(name);
         }
@@ -221,7 +293,7 @@ fn changing_one_condition_answers_within_the_target() {
         })
         .expect("facets");
     println!(
-        "四个字段的数量：{} 组，{:?}",
+        "整个库四个字段的数量：{} 组，{:?}",
         facets.facets.len(),
         started.elapsed()
     );

@@ -420,7 +420,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
   - `progress.status`, `progress.percent`, `progress.lastOpenedAt`
 - Operators
   - `is`: the whole value (one item of a list) equals one of the given values, ignoring case. `contains`: the text contains one of them.
-  - `gt`, `gte`, `lt`, `lte`, `between` (`[from, to]`, both ends included): numbers or dates. `withinDays`: the last N days.
+  - `gt`, `gte`, `lt`, `lte`, `between` (`[from, to]`, both ends included): numbers or dates. A date without a time is that whole day in the time zone of this computer, so in UTC+8 `2026-03-05` starts at `2026-03-04T16:00:00Z`; a stored value that is also only a date is compared by its date, whatever the time zone. `withinDays`: the last N days.
   - `empty`, `present`: take no value.
   - `within`: `asset.folder` only, the folder and everything below it, case-sensitive. An empty path is the whole repository.
   - `near`: `media.color` only. `#RRGGBB` matches an RGB distance up to 48 to any color in `color`, `palette` or `thumbnailPalette`; a hue name (`红色 橙色 黄色 绿色 青色 蓝色 紫色 粉色 黑色 白色 灰色`, their one-character forms or the English names) matches colors of that hue family.

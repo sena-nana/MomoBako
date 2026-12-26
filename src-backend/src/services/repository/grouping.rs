@@ -36,13 +36,13 @@ impl ScopeContext {
         })
     }
 
-    /// 条件可能命中的文件。`fields` 是条件以外还要读的字段。
-    fn candidates(&self, fields: &[&str]) -> Result<Candidates, String> {
+    /// 一个条件可能命中的文件。`fields` 是条件以外还要读的字段。
+    fn candidates(&self, condition: &Condition, fields: &[&str]) -> Result<Candidates, String> {
         Candidates::load(
             &self.connection,
             &self.repo.summary,
             &self.kinds,
-            &self.condition,
+            condition,
             Wanted::Fields(fields),
         )
         .map_err(db_error)
@@ -50,7 +50,9 @@ impl ScopeContext {
 
     /// 满足全部条件的文件。
     fn matching(&self, fields: &[&str]) -> Result<Vec<Selected>, String> {
-        Ok(self.candidates(fields)?.matching(&self.condition))
+        Ok(self
+            .candidates(&self.condition, fields)?
+            .matching(&self.condition))
     }
 }
 
@@ -71,6 +73,31 @@ fn split_facets(condition: &Condition) -> (Condition, Vec<&FieldCondition>) {
         }
     }
     (Condition::all(rest), own)
+}
+
+/// 数这些字段要看哪些文件：满足剩下的条件，按取值选的最多只差正在数的那一个字段。
+fn counted(rest: &Condition, own: &[&FieldCondition], fields: &[&str]) -> Condition {
+    let without = |skipped: Option<&str>| {
+        Condition::all(
+            own.iter()
+                .filter(|leaf| Some(canonical_field(leaf.field.trim())) != skipped)
+                .map(|leaf| Condition::Field((**leaf).clone())),
+        )
+    };
+    let keys = fields
+        .iter()
+        .map(|field| canonical_field(field))
+        .filter(|key| {
+            own.iter()
+                .any(|leaf| canonical_field(leaf.field.trim()) == *key)
+        })
+        .collect::<HashSet<_>>();
+    if keys.is_empty() {
+        return rest.clone().and(without(None));
+    }
+    rest.clone().and(Condition::any(
+        keys.into_iter().map(|key| without(Some(key))),
+    ))
 }
 
 /// 同一个取值可能有几种大小写，用最常见的那种显示，一样多时用排在前面的。
@@ -125,7 +152,7 @@ pub(super) fn load_facets(
         .filter(|field| !field.is_empty())
         .collect::<Vec<_>>();
     let (rest, own) = split_facets(&context.condition);
-    let mut candidates = context.candidates(&fields)?;
+    let mut candidates = context.candidates(&counted(&rest, &own, &fields), &fields)?;
     let mut items = std::mem::take(&mut candidates.items);
     items.retain(|item| candidates.verdict(&rest, item) == Verdict::Yes);
     // 每个文件不满足哪几个字段的条件；只差自己这一个字段的，仍算进这个字段的统计。

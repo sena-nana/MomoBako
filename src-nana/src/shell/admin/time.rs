@@ -1,9 +1,10 @@
 //! 日志和插件执行记录的时间显示。
 //!
 //! 按本机时区显示 `MM/DD HH:mm:ss`。这里把 RFC 3339 时间
-//! 解析成 UTC 秒，再用 C 运行库的 `localtime` 取本机时区偏移（含夏令时）。
+//! 解析成 UTC 秒，再加上本机时区的偏移。
 //! 解析不了的时间原样返回。
 
+use momobako_backend::services::local_zone::offset_seconds;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 日志卡片右上角的时间：`MM/DD HH:mm:ss`，本机时区。
@@ -48,11 +49,7 @@ struct Parts {
 
 fn local_parts(timestamp: &str) -> Option<Parts> {
     let utc = parse_rfc3339(timestamp)?;
-    let offset = local_offset_seconds(utc).unwrap_or_else(|| {
-        eprintln!("Nana 读不到本机时区，按 UTC 显示时间");
-        0
-    });
-    Some(civil_from_epoch(utc + offset))
+    Some(civil_from_epoch(utc + offset_seconds(utc)))
 }
 
 /// 解析 `YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`，返回 UTC 秒。
@@ -159,59 +156,6 @@ fn civil_from_epoch(seconds: i64) -> Parts {
         minute: ((secs % 3600) / 60) as u32,
         second: (secs % 60) as u32,
     }
-}
-
-/// C 运行库 `struct tm`。只读前六个字段。
-#[repr(C)]
-#[derive(Default)]
-struct Tm {
-    tm_sec: i32,
-    tm_min: i32,
-    tm_hour: i32,
-    tm_mday: i32,
-    tm_mon: i32,
-    tm_year: i32,
-    tm_wday: i32,
-    tm_yday: i32,
-    tm_isdst: i32,
-    /// glibc 和 BSD 在 `tm_isdst` 后还有 `tm_gmtoff`、`tm_zone`，这里留足空间。
-    #[cfg(not(windows))]
-    tm_gmtoff: i64,
-    #[cfg(not(windows))]
-    tm_zone: usize,
-}
-
-#[cfg(windows)]
-unsafe extern "C" {
-    fn _localtime64_s(tm: *mut Tm, time: *const i64) -> i32;
-}
-
-#[cfg(not(windows))]
-unsafe extern "C" {
-    fn localtime_r(time: *const i64, tm: *mut Tm) -> *mut Tm;
-}
-
-/// 某个 UTC 时刻的本机时区偏移（秒）。拿不到时返回 `None`。
-fn local_offset_seconds(utc: i64) -> Option<i64> {
-    let mut tm = Tm::default();
-    #[cfg(windows)]
-    // SAFETY: `tm` 和 `utc` 都是本函数里的有效内存，函数只写 `tm`。
-    let ok = unsafe { _localtime64_s(&mut tm, &utc) } == 0;
-    #[cfg(not(windows))]
-    // SAFETY: 同上；`localtime_r` 是线程安全版本，只写 `tm`。
-    let ok = unsafe { !localtime_r(&utc, &mut tm).is_null() };
-    if !ok {
-        return None;
-    }
-    let local = days_from_civil(
-        i64::from(tm.tm_year) + 1900,
-        (tm.tm_mon + 1) as u32,
-        tm.tm_mday as u32,
-    ) * 86_400
-        + i64::from(tm.tm_hour) * 3600
-        + i64::from(tm.tm_min) * 60
-        + i64::from(tm.tm_sec);
-    Some(local - utc)
 }
 
 #[cfg(test)]

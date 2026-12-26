@@ -16,7 +16,7 @@ pub(in super::super) fn load_field_profile(
     let context = ScopeContext::open(state, request.scope)?;
     let field = canonical_field(request.field.trim()).to_string();
     let kind = field_type(&field).ok_or_else(|| format!("unknown field: {field}"))?;
-    let mut candidates = context.candidates(&[&field])?;
+    let mut candidates = context.candidates(&context.condition, &[&field])?;
     let mut items = std::mem::take(&mut candidates.items);
     items.retain(|item| candidates.verdict(&context.condition, item) == Verdict::Yes);
 
