@@ -2,7 +2,7 @@
 //!
 //! 排序在分页以前做，同一个目录各页才接得上。普通目录和回收站的条目类型不同，共用同一套比较规则。
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 
 use super::*;
 use crate::services::repository::asset_group::natural_cmp;
@@ -96,18 +96,79 @@ impl DirectorySorts {
 
 /// 按几个字段依次比较；都分不出先后时按路径。
 pub(in super::super) fn sort_selected(items: &mut [Selected], sorts: &DirectorySorts) {
-    items.sort_by(|left, right| {
-        sorts
+    items.sort_by_cached_key(|item| RowKey {
+        directory: Reverse(false),
+        fields: sorts
             .0
             .iter()
-            .map(|(sort, values)| compare_field(left, right, sort, values))
-            .find(|order| order.is_ne())
-            .unwrap_or_else(|| {
-                NameKey::new(left.path())
-                    .cmp(&NameKey::new(right.path()))
-                    .then_with(|| left.path().cmp(right.path()))
-            })
+            .map(|(sort, values)| FieldKey::of(item, sort, values))
+            .collect(),
+        name: NameKey::new(item.path()),
+        path: item.path().to_string(),
     });
+}
+
+/// 一行的比较键，每行只算一次：文件夹在前，再依次比各字段、名字、路径。
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct RowKey<'a> {
+    directory: Reverse<bool>,
+    fields: Vec<FieldKey<'a>>,
+    name: NameKey,
+    path: String,
+}
+
+/// 一行在一个排序字段上的值，没有值的不论方向都排在最后。
+#[derive(Eq, PartialEq)]
+struct FieldKey<'a> {
+    value: Option<FieldValue<'a>>,
+    descending: bool,
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum FieldValue<'a> {
+    Name(NameKey),
+    Text(String),
+    Time(OffsetDateTime),
+    Size(i64),
+    Shuffled(u64),
+    Metadata(&'a MetadataValue),
+}
+
+impl<'a> FieldKey<'a> {
+    fn of<T: SortableEntry>(entry: &T, sort: &DirectorySort, values: &'a MetadataValues) -> Self {
+        let value = match &sort.field {
+            SortField::Name => Some(FieldValue::Name(NameKey::new(entry.name()))),
+            SortField::Path => Some(FieldValue::Name(NameKey::new(entry.path()))),
+            SortField::Random(seed) => Some(FieldValue::Shuffled(shuffled(*seed, entry.path()))),
+            SortField::ModifiedAt => entry
+                .modified_at()
+                .and_then(parse_rfc3339_timestamp)
+                .map(FieldValue::Time),
+            SortField::SizeBytes => entry.size_bytes().map(FieldValue::Size),
+            SortField::Extension => entry.extension().map(folded).map(FieldValue::Text),
+            SortField::Metadata(_) => match entry.asset_id() {
+                Some(asset_id) => values.by_asset.get(asset_id),
+                None => values.by_path.get(entry.path()),
+            }
+            .map(FieldValue::Metadata),
+        };
+        Self {
+            value,
+            descending: sort.descending && !matches!(sort.field, SortField::Random(_)),
+        }
+    }
+}
+
+impl PartialOrd for FieldKey<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for FieldKey<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        directed(self.value.as_ref(), other.value.as_ref(), self.descending)
+    }
 }
 
 /// 元数据值的比较键。不同类型混在一个键里时，数字在前、时间其次、文字最后，次序始终一致。
@@ -349,15 +410,12 @@ pub(super) fn sort_directory_entries<T: SortableEntry>(
     let Some(sort) = sort else {
         return;
     };
-    let mut order = |left: &T, right: &T| {
-        right
-            .is_directory()
-            .cmp(&left.is_directory())
-            .then_with(|| compare_field(left, right, sort, values))
-            .then_with(|| NameKey::new(left.name()).cmp(&NameKey::new(right.name())))
-            .then_with(|| left.path().cmp(right.path()))
-    };
-    entries.sort_by(&mut order);
+    entries.sort_by_cached_key(|entry| RowKey {
+        directory: Reverse(entry.is_directory()),
+        fields: vec![FieldKey::of(entry, sort, values)],
+        name: NameKey::new(entry.name()),
+        path: entry.path().to_string(),
+    });
 }
 
 /// 没有指定排序时的默认次序：文件夹在前，再按路径。
@@ -368,45 +426,6 @@ pub(super) fn sort_by_path(entries: &mut [FileSystemEntry]) {
             .cmp(&left.is_directory())
             .then_with(|| NameKey::new(&left.path).cmp(&NameKey::new(&right.path)))
     });
-}
-
-fn compare_field<T: SortableEntry>(
-    left: &T,
-    right: &T,
-    sort: &DirectorySort,
-    values: &MetadataValues,
-) -> Ordering {
-    match &sort.field {
-        SortField::Name => directed(
-            Some(NameKey::new(left.name())),
-            Some(NameKey::new(right.name())),
-            sort.descending,
-        ),
-        SortField::Path => directed(
-            Some(NameKey::new(left.path())),
-            Some(NameKey::new(right.path())),
-            sort.descending,
-        ),
-        SortField::Random(seed) => shuffled(*seed, left.path()).cmp(&shuffled(*seed, right.path())),
-        SortField::ModifiedAt => directed(
-            left.modified_at().and_then(parse_rfc3339_timestamp),
-            right.modified_at().and_then(parse_rfc3339_timestamp),
-            sort.descending,
-        ),
-        SortField::SizeBytes => directed(left.size_bytes(), right.size_bytes(), sort.descending),
-        SortField::Extension => directed(
-            left.extension().map(folded),
-            right.extension().map(folded),
-            sort.descending,
-        ),
-        SortField::Metadata(_) => {
-            let value = |entry: &T| match entry.asset_id() {
-                Some(asset_id) => values.by_asset.get(asset_id),
-                None => values.by_path.get(entry.path()),
-            };
-            directed(value(left), value(right), sort.descending)
-        }
-    }
 }
 
 fn shuffled(seed: u64, path: &str) -> u64 {

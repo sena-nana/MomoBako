@@ -411,3 +411,15 @@ fn opening_a_smart_folder_shows_the_directory_loading_state() {
         "回到结果页也不把目录错误画回文件列"
     );
 }
+
+/// 有条件认不出来时，条数后面写明是哪一条。
+#[test]
+fn an_unread_condition_is_named_next_to_the_count() {
+    let mut summary = crate::shell::sidebar::SmartResultSummary::default();
+    assert_eq!(summary.unread_note(), "");
+    summary.unread = vec!["rating isPrime null".into()];
+    assert_eq!(
+        summary.unread_note(),
+        "，有条件认不出来：rating isPrime null"
+    );
+}

@@ -7,6 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use momobako_backend::services::repository::{Condition, EntryQuery, SmartFolder};
 use serde_json::{json, Value};
 
 use super::{
@@ -146,9 +147,9 @@ fn write_repository_state_updates_top_level_json_files() {
             {
                 "smartFolderId": "smart-docs",
                 "name": "Docs",
-                "filter": {
-                    "tags": ["doc"]
-                },
+                "query": { "version": 1, "where": { "all": [] }, "sort": [], "limit": null },
+                "inherits": true,
+                "detachedByUpgrade": false,
                 "sortOrder": 0
             }
         ],
@@ -205,6 +206,68 @@ fn write_repository_state_updates_top_level_json_files() {
     assert_eq!(
         actions[0].get("enabled").and_then(Value::as_bool),
         Some(false)
+    );
+}
+
+/// 宿主写出来的智能文件夹原样读得回来：编号、上一级、条件树、顺序都不变，也不会变成两份。
+#[test]
+fn smart_folders_survive_a_round_trip() {
+    let repo_root = copy_fixture_library("EagleLibraryRichSample.library");
+    let folder = |id: &str, parent: Option<&str>, condition: Condition| SmartFolder {
+        smart_folder_id: id.into(),
+        repo_id: "repo".into(),
+        parent_id: parent.map(str::to_string),
+        name: format!("名字 {id}"),
+        query: EntryQuery::of(condition),
+        inherits: parent.is_none(),
+        detached_by_upgrade: parent.is_some(),
+        sort_order: 3,
+        created_at: "2026-01-01T00:00:00Z".into(),
+        updated_at: "2026-01-01T00:00:00Z".into(),
+    };
+    let nested = Condition::all([
+        Condition::none([Condition::field("tags", "is", vec!["旧"])]),
+        Condition::any([
+            Condition::field("rating", "gte", 4),
+            Condition::Unread(json!({ "以后才有": true })),
+        ]),
+    ]);
+    let written = [
+        folder("smart-a", None, Condition::default()),
+        folder("smart-b", Some("smart-a"), nested),
+    ];
+    let payload: PluginPayload = serde_json::from_value(json!({
+        "repoRoot": repo_root,
+        "smartFolders": written,
+    }))
+    .unwrap();
+    // Eagle 自己的、我们读不懂的那一个写回以后还在。
+    let odd = json!({ "id": "odd", "name": "怪", "以后才有": 1 });
+    let metadata_path = repo_root.join("metadata.json");
+    let mut metadata = load_json_or_default(&metadata_path, json!({})).unwrap();
+    metadata["smartFolders"] = json!([odd]);
+    fs::write(&metadata_path, metadata.to_string()).unwrap();
+    for _ in 0..2 {
+        write_repository_state(&repo_root, &payload).unwrap();
+    }
+    let metadata = load_json_or_default(&metadata_path, json!({})).unwrap();
+    let kept = metadata["smartFolders"].as_array().unwrap();
+    assert_eq!((kept.len(), &kept[2]), (3, &odd));
+
+    let read = load_snapshot(&repo_root)
+        .unwrap()
+        .repository_state
+        .smart_folders;
+    let shape = |folder: &SmartFolder| {
+        let mut value = serde_json::to_value(folder).unwrap();
+        for own in ["repoId", "createdAt", "updatedAt"] {
+            value.as_object_mut().unwrap().remove(own);
+        }
+        value
+    };
+    assert_eq!(
+        read.iter().map(shape).collect::<Vec<_>>(),
+        written.iter().map(shape).collect::<Vec<_>>()
     );
 }
 

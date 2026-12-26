@@ -34,7 +34,8 @@ impl SidebarState {
             return;
         }
         match result {
-            Ok(folders) => {
+            Ok(mut folders) => {
+                self.smart_saving.restore(repo_id, &mut folders);
                 self.smart_folders = folders;
                 let valid = smart_ids(&self.smart_folders);
                 self.expanded_smart_folders.retain(|id| valid.contains(id));

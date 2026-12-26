@@ -111,6 +111,9 @@ pub(super) struct SmartFolderPlan {
     pub(super) source_id: String,
     pub(super) name: String,
     pub(super) query: EntryQuery,
+    pub(super) parent_id: Option<String>,
+    pub(super) inherits: bool,
+    pub(super) detached_by_upgrade: bool,
     pub(super) sort_order: i64,
 }
 
@@ -197,7 +200,8 @@ pub(super) fn build_conversion_plan(
         &folder_index,
         parent_path,
         &mut warnings,
-    )?;
+    )
+    .plans;
     let quick_access = build_quick_access_plans(
         repo_id,
         library_metadata.get("quickAccess"),
@@ -225,6 +229,31 @@ pub(super) fn build_conversion_plan(
         smart_folders,
         warnings,
     })
+}
+
+/// Eagle 库里没能读进来的智能文件夹原文：`metadata.json` 的 `smartFolders` 和 `saved-filters.json` 各一份。
+/// 写回时要把它们留在原处，不能因为 MomoBako 认不出就从用户的库里删掉。
+pub fn unread_eagle_smart_folders(library_root: &Path) -> Result<[Vec<Value>; 2], String> {
+    let metadata = load_json_value(&library_root.join("metadata.json"))?;
+    let saved_filters = load_json_value_or(
+        &library_root.join("saved-filters.json"),
+        Value::Array(vec![]),
+    )?;
+    let mut folder_index = BTreeMap::new();
+    build_folder_index(
+        metadata.get("folders").and_then(Value::as_array),
+        "",
+        &mut folder_index,
+    )?;
+    let found = build_smart_folder_plans(
+        "",
+        metadata.get("smartFolders"),
+        Some(&saved_filters),
+        &folder_index,
+        "",
+        &mut Vec::new(),
+    );
+    Ok(found.unread)
 }
 
 fn load_json_value(path: &Path) -> Result<Value, String> {

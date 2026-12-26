@@ -63,18 +63,27 @@ pub(super) struct Chart {
     pub high: f64,
     pub from: Option<f64>,
     pub to: Option<f64>,
+    /// 一格一个整数：停在右边那条线上是「到前一个数为止」。
+    pub one_by_one: bool,
 }
 
 impl Chart {
     fn of(spread: &NumberSpread, from: Option<f64>, to: Option<f64>) -> Self {
         let end = spread.counts.len() as f64;
+        let upper = |to: f64| {
+            step_of(
+                &spread.bounds,
+                if spread.one_by_one { to + 1.0 } else { to },
+            )
+        };
         Self {
             low: from.map_or(0.0, |from| step_of(&spread.bounds, from)),
-            high: to.map_or(end, |to| step_of(&spread.bounds, to)),
+            high: to.map_or(end, upper),
             bounds: spread.bounds.clone(),
             counts: spread.counts.clone(),
             from,
             to,
+            one_by_one: spread.one_by_one,
         }
     }
 
@@ -89,14 +98,29 @@ impl Chart {
         let from = if same(low, self.low) {
             self.from
         } else {
-            bound(low).filter(|_| low >= 0.5)
+            let last = if self.one_by_one {
+                self.steps() as f64 - 1.0
+            } else {
+                low
+            };
+            bound(low.min(last)).filter(|_| low >= 0.5)
         };
         let to = if same(high, self.high) {
             self.to
         } else {
-            bound(high).filter(|_| high < self.steps() as f64 - 0.5)
+            // 一格一个数时，至少留下第一格的那个数。
+            let step = if self.one_by_one {
+                (high - 1.0).max(0.0)
+            } else {
+                high
+            };
+            bound(step).filter(|_| high < self.steps() as f64 - 0.5)
         };
-        (from, to)
+        // 一格一个数时两个滑块停在同一条线上，就只剩那一个数。
+        match (from, to) {
+            (Some(low), Some(high)) if low > high => (from, from),
+            both => both,
+        }
     }
 }
 
@@ -380,6 +404,7 @@ mod tests {
         let spread = NumberSpread {
             bounds: vec![0.0, 1.0, 10.0, 100.0],
             counts: vec![1, 2, 3],
+            one_by_one: false,
             min: 0.5,
             max: 90.0,
         };
@@ -391,5 +416,26 @@ mod tests {
         let whole = Chart::of(&spread, None, Some(500.0));
         assert_eq!((whole.low, whole.high), (0.0, 3.0));
         assert_eq!(whole.picked(2.0, 3.0), (Some(10.0), Some(500.0)));
+    }
+
+    /// 一格一个整数：框住哪几格就是哪几个数，不多出下一格的。
+    #[test]
+    fn whole_number_buckets_do_not_reach_into_the_next() {
+        let stars = NumberSpread {
+            bounds: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            counts: vec![1, 0, 1, 0, 2],
+            one_by_one: true,
+            min: 1.0,
+            max: 5.0,
+        };
+        let chart = Chart::of(&stars, None, Some(3.0));
+        assert_eq!((chart.low, chart.high), (0.0, 3.0));
+        assert_eq!(chart.picked(0.0, 2.0), (None, Some(2.0)));
+        assert_eq!(chart.picked(0.0, 0.0), (None, Some(1.0)));
+        assert_eq!(chart.picked(2.0, 5.0), (Some(3.0), None));
+        assert_eq!(chart.picked(5.0, 5.0), (Some(5.0), None));
+        // 两个滑块停在同一条线上时只剩那一个数。
+        let chart = Chart::of(&stars, None, None);
+        assert_eq!(chart.picked(3.0, 3.0), (Some(4.0), Some(4.0)));
     }
 }
