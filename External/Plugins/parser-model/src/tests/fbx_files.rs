@@ -174,7 +174,7 @@ fn z_up_files_stand_up() {
     assert_eq!(fields(&path)["dimensions"], "20 × 0 × 50 厘米");
 }
 
-/// 藏起来的和它下面的不画，几档精细度只画第一档；全藏着时照样画。
+/// 藏起来的和它下面的不画，几档精细度只画最细的；全藏着时照样画。
 #[test]
 fn hidden_and_coarser_ones_are_left_out() {
     let folder = Folder::new("fbx-shown");
@@ -188,8 +188,11 @@ fn hidden_and_coarser_ones_are_left_out() {
         node(22, "below", "Mesh", ""),
         node(23, "levels", "LodGroup", ""),
         group.to_string(),
-        node(24, "fine", "Mesh", &moved(0, 10, 0)),
         node(25, "coarse", "Mesh", &moved(0, 200, 0)),
+        sheet(11, [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]]),
+        node(24, "fine", "Null", ""),
+        node(26, "left", "Mesh", &moved(0, 10, 0)),
+        node(27, "right", "Mesh", &moved(1, 10, 0)),
     ]
     .concat();
     let pairs = [
@@ -203,15 +206,18 @@ fn hidden_and_coarser_ones_are_left_out() {
         (10, 20),
         (10, 21),
         (10, 22),
-        (10, 24),
         (10, 25),
+        (26, 24),
+        (27, 24),
+        (11, 26),
+        (11, 27),
     ];
     let path = folder.put(
         "a.fbx",
         fbx(&settings(false, 1.0), &objects, &links(&pairs)),
     );
     let (reply, parts) = opened(&path).expect("open");
-    assert_eq!(reply["triangles"], 4);
+    assert_eq!(reply["triangles"], 6);
     let far = parts[0]
         .positions
         .iter()
@@ -226,6 +232,64 @@ fn hidden_and_coarser_ones_are_left_out() {
     );
     let (reply, _) = opened(&folder.put("b.fbx", file)).expect("open");
     assert_eq!(reply["triangles"], 2);
+}
+
+/// Blender 的半透明材质：透明色里写的是基础色，不透明度看单独写的那个。
+#[test]
+fn see_through_materials_keep_their_opacity() {
+    let folder = Folder::new("fbx-glass");
+    let glass = "P: \"DiffuseColor\", \"Color\", \"\", \"A\",0,0,0\n\
+        P: \"TransparentColor\", \"Color\", \"\", \"A\",0,0,0\n\
+        P: \"TransparencyFactor\", \"Number\", \"\", \"A\",0.75\n\
+        P: \"Opacity\", \"Number\", \"\", \"A\",0.25";
+    let objects = [front(10), node(20, "a", "Mesh", ""), material(30, glass)].concat();
+    let joined = links(&[(20, 0), (10, 20), (30, 20)]);
+    let file = fbx(&settings(false, 1.0), &objects, &joined);
+    let (_, parts) = opened(&folder.put("a.fbx", file)).expect("open");
+    assert!(
+        close(parts[0].color, [0.0, 0.0, 0.0, 0.25]),
+        "{:?}",
+        parts[0].color
+    );
+    assert!(parts[0].see_through);
+}
+
+/// 角特别多的面不会切到超时。
+#[test]
+fn huge_polygons_do_not_stall() {
+    let folder = Folder::new("fbx-comb");
+    let count = 200_000;
+    // 一排又长又斜的平行锯齿，齿根排在一条线上。
+    let mut points = String::from("0,-1000,0,");
+    for at in 0..count {
+        points += &format!(
+            "{},{},0,",
+            at + if at % 2 == 0 { 0 } else { 90_000 },
+            (at % 2) * 90_000
+        );
+    }
+    points += &format!("{count},-1000,0");
+    let order = (0..=count)
+        .map(|at| at.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let geometry = format!(
+        "Geometry: 10, \"Geometry::\", \"Mesh\" {{\n Vertices: *{} {{\n a: {points}\n }}\n\
+         PolygonVertexIndex: *{} {{\n a: {order},{}\n }}\n}}\n",
+        (count + 2) * 3,
+        count + 2,
+        -(count + 2),
+    );
+    let objects = geometry + &node(20, "a", "Mesh", "");
+    let file = fbx(
+        &settings(false, 1.0),
+        &objects,
+        &links(&[(20, 0), (10, 20)]),
+    );
+    let path = folder.put("a.fbx", file);
+    let begun = std::time::Instant::now();
+    assert_eq!(fields(&path)["polygonCount"], count);
+    assert!(begun.elapsed().as_secs() < 10, "{:?}", begun.elapsed());
 }
 
 /// 贴图：写着作者电脑上的路径，图在旁边的 `Textures` 里；包在文件里的直接用；找不到的写出名字。

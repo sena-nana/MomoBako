@@ -17,8 +17,13 @@ use crate::math::{to_linear, unit, Affine, V2, V3};
 use crate::model::{is_position, Facts, Material, Model, Part, Texture, Up, Vertex, TOO_BIG};
 use crate::picture::{self, Alpha, Job};
 
-/// 解文件最多这么久，宿主单次调用限 30 秒，还要留时间换算和写出来。
-const PARSE_TIME: Duration = Duration::from_secs(15);
+/// 读文件最多到这时候，摆网格最多到这时候。宿主单次调用限 30 秒，还要留时间写出来。
+/// 解开以后算骨骼和形变那一步停不下来，不在里面。
+const PARSE_TIME: Duration = Duration::from_secs(12);
+const PLACE_TIME: Duration = Duration::from_secs(18);
+/// 读得再慢，贴图也有这么久可解，免得大模型一张都没有。
+const LEAST_PICTURE_TIME: Duration = Duration::from_secs(4);
+const TOO_SLOW: &str = "模型太大，读得太久";
 /// 解开以后和解的过程中各最多占这么多内存：压缩过的数据能胀到几百倍。
 const MAX_HELD: usize = 2 * 1024 * 1024 * 1024;
 /// 贴图常放在模型旁边的这些文件夹里，文件里写的却是作者电脑上的路径。
@@ -33,21 +38,27 @@ const PICTURE_FOLDERS: [&str; 7] = [
 ];
 /// 找一样的顶点时一个点上最多看这么多个：几十万个面挤在一个点上时不会慢成平方。
 const MOST_LINKS: usize = 64;
+/// 角比它多的面不找凹角，直接按扇形切：形状刁钻的切起来是平方级的，中途停不下来。
+const MAX_CLIPPED_CORNERS: u32 = 4096;
+/// 最多找这么多张图，再多的只记名字。
+const MAX_SOUGHT: usize = 4096;
 /// 链表的末尾。
 const NONE: u32 = u32::MAX;
 
 /// 读 FBX。`edge` 是贴图的长边，没有时不解贴图、只为了量大小和数数，里面没有面也不算错。
 pub fn read(path: &Path, edge: Option<u32>, deadline: Instant) -> Result<Model, String> {
+    let begun = Instant::now();
     let bytes = files::read(path, MAX_BYTES)?;
-    let scene = parse(&bytes)?;
+    let scene = parse(&bytes, begun + PARSE_TIME)?;
     drop(bytes);
     let folder = Pictures::of(path);
     let shown = shown(&scene);
-    let mut model = Model::new(facts(&scene, &shown, &folder));
+    let pictures = folder.find_all(&scene);
+    let mut model = Model::new(facts(&scene, &shown, &pictures));
     model.sides_unknown = true;
     let looks = materials(&scene, &mut model);
     for node in &shown {
-        place(node, &looks, &mut model)?;
+        place(node, &looks, &mut model, begun + PLACE_TIME)?;
     }
     let empty = model.parts.iter().all(|part| part.indices.is_empty());
     let Some(edge) = edge else {
@@ -59,12 +70,12 @@ pub fn read(path: &Path, edge: Option<u32>, deadline: Instant) -> Result<Model, 
     if empty && !scene.bones.is_empty() {
         return Err("里面只有骨骼和动画，没有能画的面".into());
     }
-    load_pictures(&looks, &folder, &mut model, edge, deadline);
+    let deadline = deadline.max(Instant::now() + LEAST_PICTURE_TIME);
+    load_pictures(&looks, &pictures, &mut model, edge, deadline);
     model.finish()
 }
 
-fn parse(bytes: &[u8]) -> Result<ufbx::SceneRoot, String> {
-    let until = Instant::now() + PARSE_TIME;
+fn parse(bytes: &[u8], until: Instant) -> Result<ufbx::SceneRoot, String> {
     let watch = move |_: &ufbx::Progress| {
         if Instant::now() > until {
             ProgressResult::Cancel
@@ -85,7 +96,7 @@ fn parse(bytes: &[u8]) -> Result<ufbx::SceneRoot, String> {
         ErrorType::MemoryLimit | ErrorType::AllocationLimit | ErrorType::OutOfMemory => {
             TOO_BIG.into()
         }
-        ErrorType::Cancelled => "模型太大，读得太久".into(),
+        ErrorType::Cancelled => TOO_SLOW.into(),
         ErrorType::UnsupportedVersion => "这个版本的 FBX 太老，打不开".into(),
         ErrorType::UnrecognizedFileFormat | ErrorType::EmptyFile => "不是 FBX 文件".into(),
         ErrorType::TruncatedFile => "文件不完整".into(),
@@ -102,6 +113,18 @@ fn parse(bytes: &[u8]) -> Result<ufbx::SceneRoot, String> {
 fn shown(scene: &ufbx::Scene) -> Vec<&ufbx::Node> {
     let mut hidden = vec![false; scene.nodes.len()];
     let mut coarse = vec![false; scene.nodes.len()];
+    // 每个节点连同下面的一共多少面。
+    let mut under = vec![0_u64; scene.nodes.len()];
+    for node in scene.nodes.iter().rev() {
+        let at = node.element.typed_id as usize;
+        under[at] += node
+            .mesh
+            .as_ref()
+            .map_or(0, |mesh| mesh.num_triangles as u64);
+        if let Some(parent) = &node.parent {
+            under[parent.element.typed_id as usize] += under[at];
+        }
+    }
     // 上一级总排在前面。
     for node in scene.nodes.iter() {
         let at = node.element.typed_id as usize;
@@ -112,9 +135,15 @@ fn shown(scene: &ufbx::Scene) -> Vec<&ufbx::Node> {
         hidden[at] = !node.visible || above(&hidden);
         coarse[at] = coarse[at] || above(&coarse);
         if node.attrib_type == ufbx::ElementType::LodGroup {
-            for child in node.children.iter().skip(1) {
-                coarse[child.element.typed_id as usize] = true;
-            }
+            // 几档的先后不一定照精细度排，留面最多的。
+            let levels = node
+                .children
+                .iter()
+                .map(|child| child.element.typed_id as usize);
+            let finest = levels.clone().rev().max_by_key(|level| under[*level]);
+            levels
+                .filter(|level| Some(*level) != finest)
+                .for_each(|level| coarse[level] = true);
         }
     }
     let drawn = |hides: bool| {
@@ -133,7 +162,7 @@ fn shown(scene: &ufbx::Scene) -> Vec<&ufbx::Node> {
     }
 }
 
-fn facts(scene: &ufbx::Scene, shown: &[&ufbx::Node], folder: &Pictures) -> Facts {
+fn facts(scene: &ufbx::Scene, shown: &[&ufbx::Node], pictures: &[Texture]) -> Facts {
     let mut facts = Facts {
         materials: scene.materials.len(),
         rigged: Some(!scene.bones.is_empty() || !scene.skin_deformers.is_empty()),
@@ -144,13 +173,9 @@ fn facts(scene: &ufbx::Scene, shown: &[&ufbx::Node], folder: &Pictures) -> Facts
         facts.triangles += mesh.num_triangles as u64;
         facts.vertices += mesh.num_vertices as u64;
     }
-    for file in scene.texture_files.iter() {
+    for (file, found) in scene.texture_files.iter().zip(pictures) {
         if file.content.is_empty() {
-            facts.textures.push(folder.find(&[
-                &file.raw_relative_filename,
-                &file.raw_filename,
-                &file.raw_absolute_filename,
-            ]));
+            facts.textures.push(found.clone());
         } else {
             facts.embedded_textures += 1;
         }
@@ -281,8 +306,14 @@ fn opacity(material: &ufbx::Material) -> f32 {
         &material.fbx.transparency_color,
         &material.fbx.transparency_factor,
     );
+    // Blender 把基础色也写进透明色，照透明色算会偏；它和 FBX SDK 都另写一个算好的 `Opacity`。
+    let mut written = material.element.props.props.iter();
+    let written = written.find(|prop| &*prop.name == "Opacity");
+    let written = written.map(|prop| prop.value_vec4.x);
     let value = if opacity.has_value {
         opacity.value_vec4.x
+    } else if let Some(written) = written.filter(|value| *value > 0.0 && *value < 1.0) {
+        written
     } else if color.has_value {
         let by = if factor.has_value {
             factor.value_vec4.x
@@ -305,7 +336,15 @@ fn opacity(material: &ufbx::Material) -> f32 {
 ///
 /// 位置、法线、贴图坐标和颜色在 FBX 里各有各的序号，同一个点在不同的面上可以不一样。
 /// 每个点挂一条链，串着用它放过的顶点，几样都相同的就共用。
-fn place(node: &ufbx::Node, looks: &[Look], model: &mut Model) -> Result<(), String> {
+fn place(
+    node: &ufbx::Node,
+    looks: &[Look],
+    model: &mut Model,
+    until: Instant,
+) -> Result<(), String> {
+    if Instant::now() > until {
+        return Err(TOO_SLOW.into());
+    }
     let Some(mesh) = node.mesh.as_ref() else {
         return Ok(());
     };
@@ -329,17 +368,28 @@ fn place(node: &ufbx::Node, looks: &[Look], model: &mut Model) -> Result<(), Str
     // 放过的顶点：在哪种材质里、第几个、同一个点上的下一个。
     let mut links = Vec::<(u32, u32, u32)>::new();
     let mut cut = vec![0_u32; mesh.max_face_triangles * 3];
-    let slots = slots(node, mesh, looks);
-    let bare = slots.last().ok_or("材质不对")?;
+    let mut slots = HashMap::new();
     for (at, face) in mesh.faces.iter().enumerate() {
         if face.num_indices < 3 {
             continue;
         }
-        let slot = mesh.face_material.get(at).copied();
-        let slot = slot.and_then(|slot| slots[..slots.len() - 1].get(slot as usize));
-        let slot = slot.unwrap_or(bare);
+        if (at % 1024 == 0 || face.num_indices > 256) && Instant::now() > until {
+            return Err(TOO_SLOW.into());
+        }
+        let slot = mesh.face_material.get(at).copied().unwrap_or(NONE);
+        let slot = slots
+            .entry(slot)
+            .or_insert_with(|| Slot::of(node, mesh, looks, slot));
         let part = model.part(slot.material, normals.exists, mesh.vertex_color.exists);
-        let count = ufbx::triangulate_face(&mut cut, mesh, *face) as usize;
+        let count = if face.num_indices > MAX_CLIPPED_CORNERS {
+            let corners = (1..face.num_indices - 1).flat_map(|at| [0, at, at + 1]);
+            for (place, corner) in cut.iter_mut().zip(corners) {
+                *place = face.index_begin + corner;
+            }
+            face.num_indices as usize - 2
+        } else {
+            ufbx::triangulate_face(&mut cut, mesh, *face) as usize
+        };
         for corners in cut[..count * 3].chunks_exact(3) {
             let mut placed = [NONE; 3];
             for (placed, corner) in placed.iter_mut().zip(corners) {
@@ -412,7 +462,31 @@ struct Slot<'a> {
     turn: Option<ufbx::Matrix>,
 }
 
-impl Slot<'_> {
+impl<'a> Slot<'a> {
+    /// 这个节点上网格的第 `at` 种材质。同一个网格放在几个节点上时材质可以各不相同。
+    fn of(node: &ufbx::Node, mesh: &'a ufbx::Mesh, looks: &[Look], at: u32) -> Self {
+        let own = node.materials.get(at as usize);
+        let own = own.or(mesh.materials.get(at as usize));
+        let material = own.map_or(looks.len() - 1, |own| own.element.typed_id as usize);
+        let texture = looks[material].texture;
+        let set = texture.filter(|texture| !texture.uv_set.is_empty());
+        let set = set.and_then(|texture| {
+            let mut sets = mesh.uv_sets.iter();
+            sets.find(|set| *set.name == *texture.uv_set)
+        });
+        let first = mesh.vertex_uv.exists.then_some(&mesh.vertex_uv);
+        // 压扁成一条线的变换没有意义，会让整个面只剩一个颜色。
+        let turn = texture
+            .filter(|texture| texture.has_uv_transform)
+            .map(|texture| texture.uv_to_texture)
+            .filter(|turn| turn.m00 * turn.m11 != turn.m01 * turn.m10);
+        Self {
+            material,
+            uvs: set.map(|set| &set.vertex_uv).or(first),
+            turn,
+        }
+    }
+
     /// FBX 的贴图坐标从左下角算，glTF 从左上角算。
     fn uv(&self, corner: usize) -> V2 {
         let value = self.uvs.and_then(|uvs| {
@@ -431,35 +505,6 @@ impl Slot<'_> {
         }
         [u as f32, (1.0 - v) as f32]
     }
-}
-
-/// 这个节点上的网格用的材质，最后一种给没有材质的面。同一个网格放在几个节点上时材质可以各不相同。
-fn slots<'a>(node: &'a ufbx::Node, mesh: &'a ufbx::Mesh, looks: &[Look]) -> Vec<Slot<'a>> {
-    let first = mesh.vertex_uv.exists.then_some(&mesh.vertex_uv);
-    let count = node.materials.len().max(mesh.materials.len());
-    let named = (0..count).map(|at| {
-        let own = node.materials.get(at).or(mesh.materials.get(at));
-        let material = own.map_or(looks.len() - 1, |own| own.element.typed_id as usize);
-        let texture = looks[material].texture;
-        let set = texture.filter(|texture| !texture.uv_set.is_empty());
-        let set = set.and_then(|texture| {
-            let mut sets = mesh.uv_sets.iter();
-            sets.find(|set| *set.name == *texture.uv_set)
-        });
-        Slot {
-            material,
-            uvs: set.map(|set| &set.vertex_uv).or(first),
-            turn: texture
-                .filter(|texture| texture.has_uv_transform)
-                .map(|texture| texture.uv_to_texture),
-        }
-    });
-    let bare = Slot {
-        material: looks.len() - 1,
-        uvs: None,
-        turn: None,
-    };
-    named.chain([bare]).collect()
 }
 
 fn affine(matrix: &ufbx::Matrix) -> Affine {
@@ -492,7 +537,7 @@ fn tint(mesh: &ufbx::Mesh, corner: usize) -> [u8; 3] {
 /// 解贴图：包在文件里的直接解，没包的到旁边找。解开了的不再乘基础色。
 fn load_pictures(
     looks: &[Look],
-    folder: &Pictures,
+    pictures: &[Texture],
     model: &mut Model,
     edge: u32,
     deadline: Instant,
@@ -506,7 +551,7 @@ fn load_pictures(
         let place = known
             .entry((texture.file_index, look.alpha))
             .or_insert_with(|| {
-                jobs.push(job(texture, look.alpha, folder)?);
+                jobs.push(job(texture, look.alpha, pictures)?);
                 Some(jobs.len() - 1)
             });
         material.picture = *place;
@@ -519,7 +564,7 @@ fn load_pictures(
     }
 }
 
-fn job<'a>(texture: &'a ufbx::Texture, alpha: Alpha, folder: &Pictures) -> Option<Job<'a>> {
+fn job<'a>(texture: &'a ufbx::Texture, alpha: Alpha, pictures: &[Texture]) -> Option<Job<'a>> {
     let mut content: &'a [u8] = &texture.content;
     if let (true, Some(video)) = (content.is_empty(), &texture.video) {
         content = &video.content;
@@ -531,13 +576,7 @@ fn job<'a>(texture: &'a ufbx::Texture, alpha: Alpha, folder: &Pictures) -> Optio
             alpha,
         });
     }
-    let path = folder
-        .find(&[
-            &texture.raw_relative_filename,
-            &texture.raw_filename,
-            &texture.raw_absolute_filename,
-        ])
-        .path?;
+    let path = pictures.get(texture.file_index as usize)?.path.clone()?;
     Some(Job {
         hint: ImageFormat::from_path(&path).ok(),
         bytes: Box::new(move || files::read(&path, MAX_PICTURE_BYTES).map(Cow::Owned)),
@@ -548,8 +587,8 @@ fn job<'a>(texture: &'a ufbx::Texture, alpha: Alpha, folder: &Pictures) -> Optio
 /// 到哪里找贴图：模型旁边，和旁边几个常放贴图的文件夹。
 struct Pictures {
     beside: Folder,
-    /// 真的有的那几个，照磁盘上的大小写。
-    inside: Vec<String>,
+    /// 那几个文件夹里的图：小写的文件名和从模型算起的路径，照磁盘上的大小写。
+    inside: HashMap<String, String>,
 }
 
 impl Pictures {
@@ -557,54 +596,79 @@ impl Pictures {
         // 解包工具把包在里面的贴图放进「模型名.fbm」。
         let own = model.file_stem().unwrap_or_default().to_string_lossy();
         let own = format!("{own}.fbm").to_lowercase();
-        let entries = model.parent().and_then(|folder| {
-            let folder = if folder.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                folder
-            };
-            std::fs::read_dir(folder).ok()
+        let beside = match model.parent() {
+            Some(folder) if !folder.as_os_str().is_empty() => folder,
+            _ => Path::new("."),
+        };
+        let mut folders = names(beside);
+        folders.retain(|name| {
+            let name = name.to_lowercase();
+            name == own || PICTURE_FOLDERS.contains(&name.as_str())
         });
-        let names = entries
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.ok()?.file_name().into_string().ok());
-        let mut inside = names
-            .filter(|name| {
-                let name = name.to_lowercase();
-                name == own || PICTURE_FOLDERS.contains(&name.as_str())
-            })
-            .collect::<Vec<_>>();
-        inside.sort();
+        let mut inside = HashMap::new();
+        for folder in folders {
+            for name in names(&beside.join(&folder)) {
+                let path = format!("{folder}/{name}");
+                inside.entry(name.to_lowercase()).or_insert(path);
+            }
+        }
         Self {
             beside: Folder::of(model),
             inside,
         }
     }
 
+    /// 文件里提到的每张图，和 `texture_files` 一一对应。
+    fn find_all(&self, scene: &ufbx::Scene) -> Vec<Texture> {
+        let files = scene.texture_files.iter().enumerate();
+        files
+            .map(|(at, file)| {
+                let written = [
+                    &file.raw_relative_filename,
+                    &file.raw_filename,
+                    &file.raw_absolute_filename,
+                ];
+                let written = written.iter().map(|name| files::decode(name));
+                let written = written.filter(|name| !name.trim().is_empty());
+                self.find(
+                    written.collect(),
+                    at < MAX_SOUGHT && file.content.is_empty(),
+                )
+            })
+            .collect()
+    }
+
     /// 找一张图。文件里写了相对路径和作者电脑上的路径，依次试；都没有时拿文件名到贴图文件夹里找。
-    fn find(&self, written: &[&[u8]]) -> Texture {
-        let written = written.iter().map(|name| files::decode(name));
-        let written = written.filter(|name| !name.trim().is_empty());
-        let written = written.collect::<Vec<_>>();
-        let tried = written.iter().map(|name| self.beside.texture(name));
-        if let Some(found) = tried.clone().find(|texture| texture.path.is_some()) {
-            return found;
-        }
-        for name in &written {
+    /// 找不到的只留文件名。
+    fn find(&self, written: Vec<String>, sought: bool) -> Texture {
+        let last = |name: &str| {
             let name = name.trim().replace('\\', "/");
-            let last = name.rsplit('/').next().unwrap_or_default();
-            for folder in &self.inside {
-                let found = self.beside.texture(&format!("{folder}/{last}"));
-                if found.path.is_some() {
-                    return found;
-                }
-            }
+            name.rsplit('/').next().unwrap_or_default().to_string()
+        };
+        let mut found = None;
+        if sought {
+            let mut beside = written.iter().map(|name| self.beside.texture(name));
+            found = beside.find(|texture| texture.path.is_some());
         }
-        let missing = tried.into_iter().next();
-        missing.unwrap_or_else(|| Texture {
-            name: String::new(),
+        if let (None, true) = (&found, sought) {
+            let mut inside = written.iter().filter_map(|name| {
+                let path = self.inside.get(&last(name).to_lowercase())?;
+                Some(self.beside.texture(path))
+            });
+            found = inside.find(|texture| texture.path.is_some());
+        }
+        found.unwrap_or_else(|| Texture {
+            name: written.first().map(|name| last(name)).unwrap_or_default(),
             path: None,
         })
     }
+}
+
+/// 文件夹里的名字，排好序；读不了的当没有。
+fn names(folder: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten();
+    let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+    let mut names = names.collect::<Vec<_>>();
+    names.sort();
+    names
 }
