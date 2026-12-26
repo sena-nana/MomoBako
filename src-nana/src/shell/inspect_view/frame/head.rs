@@ -7,6 +7,7 @@ use nana_ui::runtime::view::{AnyView, El, IntoView, Signal, widget};
 use nana_ui::runtime::{Activate, AlignSpec, IconButton, JustifySpec, LengthSpec, Stack};
 use nana_ui_core::{ControlSize, PositionSpec, SpacingStep};
 
+use super::super::super::archive_page::{self, Whereabouts, whereabouts_line};
 use super::super::super::files::{FileContext, FileRow, FilesMessage, entry_display_title};
 use super::super::super::files_view::style as files_style;
 use super::super::super::files_view::{menu_spot, round};
@@ -14,7 +15,7 @@ use super::super::super::image_view::{ImageViewMessage, image_message, natural, 
 use super::super::super::input::{InputMessage, resolve_entry_absolute};
 use super::super::super::player_view::bar::display_title;
 use super::super::super::{ShellMessage, ShellViewModel};
-use super::super::super::{archive_page, font_page, model_page};
+use super::super::super::{font_page, model_page};
 
 /// 「返回」离正文左上角多远：圆心和右列顶上的图标在同一条线上。
 const CORNER_X: f32 = 20.0;
@@ -27,6 +28,8 @@ pub(in crate::shell) struct HeadView {
     pub(super) name: String,
     /// 所在的文件夹名；在资源库最上层时为空。
     pub(super) folder: String,
+    /// 在压缩包里时，它在包的哪里。
+    place: Whereabouts,
     /// 没有预览目标：按钮都点不了。
     empty: bool,
     pub(super) can_open: bool,
@@ -52,6 +55,7 @@ pub(super) fn head_view(model: &ShellViewModel) -> HeadView {
             .filter(|_| font_page::shown(model))
             .unwrap_or_else(|| preview_title(model, &path)),
         folder: folder_name(&path),
+        place: Whereabouts::of(&path),
         empty: path.is_empty(),
         can_open,
         can_reveal: can_open && !FileContext::from_model(model).trash,
@@ -185,9 +189,13 @@ pub(super) fn titles(head: Signal<HeadView>) -> AnyView {
             .key("inspect-preview-name"),
         widget(files_style::subline(""))
             .prop::<String, HiddenWhenEmpty<fields::text::value>>(move || {
-                head.with(|view| view.folder.clone())
+                head.with(|view| match view.place.is_empty() {
+                    true => view.folder.clone(),
+                    false => String::new(),
+                })
             })
             .key("inspect-preview-folder"),
+        whereabouts_line(move || head.with(|view| view.place.clone())),
     ))
     .key("inspect-preview-titles")
     .into_any()

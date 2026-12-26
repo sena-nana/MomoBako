@@ -21,7 +21,7 @@ use nana_ui::runtime::{
 };
 
 use super::super::ShellViewModel;
-use super::super::archive_page::{self, take_section};
+use super::super::archive_page::{self, VolumeSignals, take_section, volume_list};
 use super::super::completion;
 use super::super::files::{FileContext, FileRow, hardlink_label, local_time};
 use super::super::inspect_library::format_original_size;
@@ -134,6 +134,7 @@ pub(super) struct DetailSignals {
     library_group: Signal<GroupDetailView>,
     batch: BatchSignals,
     lookup: LookupSignals,
+    volumes: VolumeSignals,
 }
 
 impl DetailSignals {
@@ -155,6 +156,7 @@ impl DetailSignals {
             library_group: group_detail::view_signal(model),
             batch: BatchSignals::new(model),
             lookup: LookupSignals::new(model),
+            volumes: VolumeSignals::new(model),
         }
     }
 
@@ -176,6 +178,7 @@ impl DetailSignals {
         }
         self.batch.write(model);
         self.lookup.write(model);
+        self.volumes.write(model);
         self.key.try_set_if_changed(projected.key);
     }
 }
@@ -601,16 +604,20 @@ fn entry_card(signals: DetailSignals, key: &str, kind: Card, metadata: MetadataS
             .into_any(),
     );
     parts.push(plugin_block_list(signals.blocks, "file-detail-plugin"));
+    if kind == Card::Pack {
+        parts.push(volume_list(signals.volumes));
+    }
+    // 压缩包的「取出来」紧跟着里面有什么；别的文件夹没有这一段。
+    if kind != Card::Trash {
+        parts.push(take_section(metadata.take()));
+    }
     if editable {
         parts.push(completion::completion_section(metadata.completion()));
         parts.push(lookup_panel(signals.lookup));
         parts.push(metadata_more(metadata));
     }
-    match kind {
-        Card::Trash => parts.push(action_list(signals.actions)),
-        // 压缩包里的文件夹也能取出来，别的文件夹没有这一段。
-        Card::Folder => parts.push(take_section(metadata.take())),
-        Card::File | Card::Pack => {}
+    if kind == Card::Trash {
+        parts.push(action_list(signals.actions));
     }
     card(parts, "file-detail-entry")
 }

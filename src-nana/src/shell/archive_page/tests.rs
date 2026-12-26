@@ -2,11 +2,13 @@
 
 use super::super::ShellPage;
 use super::super::acceptance::archive_scenes::{
-    LOCKED, PACK, PASSWORD, SHORE, answer_archives, names, open, opened, wall,
+    LOCKED, PACK, PASSWORD, SHORE, SPLIT, answer_archives, home_listed, names, open, opened, wall,
 };
 use super::super::files::{FileDialog, FilesMessage};
+use super::super::files_view;
 use super::super::inspect::search::finder::FinderMessage;
 use super::*;
+use crate::backend::services::repository::ArchiveExtractFailure;
 
 fn files(model: &mut ShellViewModel, message: FilesMessage) {
     model.reduce(ShellMessage::Files(message));
@@ -47,7 +49,7 @@ fn an_archive_opens_like_a_folder_and_back_selects_it() {
     let mut model = wall();
     open(&mut model, PACK);
     assert_eq!(model.files.current_path, format!("{PACK}//"));
-    assert_eq!(model.page, ShellPage::FileList);
+    assert!(!files_view::previewing(&model));
     assert_eq!(count_text(&model).as_deref(), Some("46 个文件"));
     // 没选东西时右栏写包自己。
     assert_eq!(model.inspect.target_path.as_deref(), Some(PACK));
@@ -126,6 +128,39 @@ fn a_password_opens_the_archive_and_is_forgotten() {
     assert!(!locked(&model));
     assert!(!names(&model).is_empty());
     assert!(model.archives.password.0.is_empty());
+
+    // 在里面翻不算离开；回到外面才请后端把它关掉。
+    model.archives.take_effects();
+    model.reduce(archive_message(ArchiveMessage::Back));
+    model.files.take_effects();
+    model.reduce(home_listed());
+    assert_eq!(model.files.current_path, "");
+    assert_eq!(model.archives.take_effects(), [ArchiveEffect::Leave]);
+}
+
+/// 取到一半离开了，没取成的也要说。
+#[test]
+fn files_that_failed_are_told_after_leaving() {
+    let mut model = wall();
+    let failed = ArchiveExtractFailure {
+        path: "图/坏.png".into(),
+        reason: "解不开".into(),
+    };
+    let response = ArchiveExtractResponse {
+        repo_id: model.workspace.active_repo_id.clone().unwrap(),
+        target_path: "图".into(),
+        paths: vec!["图/好.png".into()],
+        failed: vec![failed],
+    };
+    let repo_id = response.repo_id.clone();
+    let taken = ArchiveMessage::Taken {
+        repo_id,
+        archive_path: PACK.into(),
+        result: Ok(response),
+    };
+    model.reduce(archive_message(taken));
+    let failure = model.status.failure().expect("写在状态区");
+    assert!(failure.message.contains("坏.png 没取出来"));
 }
 
 #[test]
@@ -211,4 +246,28 @@ fn finish(model: &mut ShellViewModel, folder: &str, count: usize) {
             result: Ok(response),
         },
     );
+}
+
+#[test]
+fn the_volumes_of_a_split_archive_are_listed() {
+    let volumes = |path: &str| {
+        let shown = aside::current(&opened(path));
+        let (summary, count) = shown.written();
+        (summary.to_string(), count)
+    };
+    assert_eq!(volumes(SPLIT), ("分成 4 卷，都在".into(), 4));
+    let short = ("分成 3 卷，缺第 3 卷".into(), 3);
+    assert_eq!(volumes("laoxiangji.7z.001"), short);
+    assert_eq!(volumes(PACK), (String::new(), 0));
+}
+
+#[test]
+fn the_name_of_the_archive_leads_back_to_it() {
+    let mut model = opened(PACK);
+    files(&mut model, FilesMessage::OpenPath(format!("{PACK}//贴图")));
+    open(&mut model, &format!("{PACK}//贴图/砖墙.png"));
+    assert_eq!(model.page, ShellPage::SelectedFile);
+    send(&mut model, ArchiveMessage::ShowPack(PACK.into()));
+    assert!(!files_view::previewing(&model));
+    assert_eq!(model.files.current_path, format!("{PACK}//"));
 }

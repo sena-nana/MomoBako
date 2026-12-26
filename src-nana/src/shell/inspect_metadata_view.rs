@@ -32,7 +32,7 @@ use crate::theme_map::tiers;
 
 use crate::host_api::openable_url;
 
-use super::archive_page::{TakeSignals, take_section};
+use super::archive_page::TakeSignals;
 use super::completion::CompletionSignals;
 use super::files::{FileContext, FileRow, FilesMessage, local_time};
 use super::files_view::bind::{DraftField, StyleField, ValidationTextField};
@@ -274,12 +274,9 @@ pub(super) fn metadata_more(signals: MetadataSignals) -> AnyView {
     .key("inspect-custom")
     .visible(move || custom.with(|rows| !rows.is_empty()));
     let packed = signals.packed;
-    let more = widget(block(SpacingStep::Lg))
+    widget(block(SpacingStep::Lg))
         .visible(move || !packed.get())
         .children((custom_rows, parts::more_section(signals)))
-        .key("inspect-more-fields");
-    widget(block(SpacingStep::Xxl))
-        .children((take_section(signals.take), more))
         .key("inspect-more")
         .into_any()
 }

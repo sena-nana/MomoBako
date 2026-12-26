@@ -187,8 +187,8 @@ pub(super) fn taken(
     };
     if model.archives.at == archive_path {
         model.archives.taken = Some(done);
-    } else if done.count == 0 {
-        // 已经不在看这个包了，失败写在状态区。
+    } else if !done.trouble.is_empty() {
+        // 已经不在看这个包了，没取成的写在状态区。
         model.status.fail(FailureSource::Host, done.trouble);
     }
 }

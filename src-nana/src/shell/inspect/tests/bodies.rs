@@ -28,10 +28,7 @@ fn extension_dispatch_prefers_markdown_and_native_preview() {
     );
     assert_eq!(
         super::super::support::classify("zip"),
-        PreviewKind::Native {
-            view_id: "momobako.preview.archive".into(),
-            label: "压缩包".into()
-        }
+        PreviewKind::Unsupported
     );
     assert_eq!(
         super::super::support::classify("bin"),

@@ -111,7 +111,7 @@ pub(super) fn is_video_file(model: &ShellViewModel) -> bool {
     media_formats::is_video(&model.inspect.facts.extension)
 }
 
-/// PDF 和 Office：顶栏、翻页和整页；压缩包是目录；模型是画面和尺寸标签。
+/// PDF 和 Office：顶栏、翻页和整页；模型是画面和尺寸标签。
 pub(super) fn native_ref<'a>(
     model: &'a ShellViewModel,
     view_id: &str,
@@ -119,24 +119,6 @@ pub(super) fn native_ref<'a>(
     content: &'a str,
 ) -> ContentRef<'a> {
     let inspect = &model.inspect;
-    if inspect_library::is_archive(view_id) {
-        let picked = inspect.archive_selected.as_deref();
-        let (stage_title, stage_detail, stage_failed) = inspect_library::archive_stage(inspect);
-        let listing = inspect
-            .archive_nests
-            .last()
-            .map(|nest| nest.text.as_str())
-            .unwrap_or(content);
-        return ContentRef::Archive {
-            content: listing,
-            picked,
-            stage_title,
-            stage_detail,
-            stage_failed,
-            name: target_name(model),
-            shown: archive_shown(model),
-        };
-    }
     let raster = inspect
         .raster_frame()
         .map(|(width, height, rgba)| PixelsRef {
@@ -168,27 +150,6 @@ pub(super) fn native_ref<'a>(
     }
 }
 
-/// 包内文件已经取出、并且没有更新的取出在路上时，舞台画这一条。正在取下一条时先让出舞台。
-/// 音频舞台跟窗口宽走，和单独打开音频时同一套。
-pub(super) fn archive_shown(model: &ShellViewModel) -> Option<ArchiveShown<'_>> {
-    if model.inspect.archive_request.is_some() {
-        return None;
-    }
-    let entry = model.inspect.archive_entry.as_ref()?;
-    let host_video = model
-        .inspect
-        .preview_token
-        .as_deref()
-        .is_some_and(|token| token.starts_with("video:"))
-        && model.inspect.preview_pixels.is_some();
-    archive_entry::shown(
-        &entry.path,
-        &entry.kind,
-        host_video,
-        model.player.settings.object_fit_cover,
-    )
-}
-
 /// PDF 和 Office 才有种类、扩展名和页数这条顶栏；别的插件视图没有。
 pub(super) fn document_toolbar(
     model: &ShellViewModel,
@@ -210,9 +171,6 @@ pub(super) fn failed_ref<'a>(
     let (title, toolbar, document) = match kind {
         PreviewKind::Markdown | PreviewKind::Text => ("无法预览该文本", None, false),
         PreviewKind::Image | PreviewKind::Media => ("无法预览该媒体", None, false),
-        PreviewKind::Native { view_id, .. } if inspect_library::is_archive(view_id) => {
-            ("无法预览该压缩包", None, false)
-        }
         PreviewKind::Native { view_id, .. } if inspect_library::is_model(view_id) => {
             ("无法预览该模型", None, false)
         }
@@ -259,11 +217,6 @@ pub(super) fn loading_ref<'a>(model: &'a ShellViewModel, kind: &'a PreviewKind) 
             name: target_name(model),
             video: is_video_file(model),
         }),
-        PreviewKind::Native { view_id, .. } if inspect_library::is_archive(view_id) => {
-            ContentRef::Loading(LoadingRef::Archive {
-                detail: sized("准备内部目录"),
-            })
-        }
         PreviewKind::Native { view_id, .. } if inspect_library::is_model(view_id) => {
             pill("读取模型", "准备读取文件".to_string(), false, None)
         }

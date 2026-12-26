@@ -57,26 +57,6 @@ impl ContentRef<'_> {
                     line.time_ms.hash(hasher);
                 }
             }
-            Self::Archive {
-                content,
-                picked,
-                stage_title,
-                stage_detail,
-                stage_failed,
-                name,
-                shown,
-            } => {
-                (
-                    content,
-                    picked,
-                    stage_title,
-                    stage_detail,
-                    stage_failed,
-                    name,
-                )
-                    .hash(hasher);
-                shown.iter().for_each(|shown| shown.identity(hasher));
-            }
             Self::Model {
                 extension,
                 raster,
@@ -111,7 +91,6 @@ impl ContentRef<'_> {
                     progress,
                     toolbar,
                 } => (0u8, title, detail, progress, toolbar).hash(hasher),
-                LoadingRef::Archive { detail } => (1u8, detail).hash(hasher),
                 LoadingRef::Media { name, video } => (2u8, name, video).hash(hasher),
             },
             Self::Fallback(fallback) => match fallback {
@@ -156,23 +135,6 @@ impl ContentRef<'_> {
                 active,
                 caption,
                 cover: cover_path.and_then(super::super::audio_stage::cover_data_url),
-            },
-            Self::Archive {
-                content,
-                picked,
-                stage_title,
-                stage_detail,
-                stage_failed,
-                name,
-                shown,
-            } => Body::Archive {
-                content: content.to_string(),
-                picked: picked.map(str::to_string),
-                stage_title: stage_title.to_string(),
-                stage_detail: stage_detail.to_string(),
-                stage_failed,
-                name: name.to_string(),
-                shown: shown.map(ArchiveShown::to_owned),
             },
             Self::Model {
                 extension,
@@ -224,7 +186,6 @@ impl ContentRef<'_> {
                 progress,
                 toolbar,
             },
-            Self::Loading(LoadingRef::Archive { detail }) => Body::ArchiveLoading { detail },
             Self::Loading(LoadingRef::Media { name, video }) => Body::MediaLoading {
                 name: name.to_string(),
                 video,
@@ -289,30 +250,6 @@ pub(in super::super) fn content_view(content: &PreviewContent) -> AnyView {
             caption,
             cover,
         } => super::super::audio_stage::audio_card(caption, cover.as_deref(), lines, *active),
-        Body::Archive {
-            content,
-            picked,
-            stage_title,
-            stage_detail,
-            stage_failed,
-            name,
-            shown,
-        } => {
-            let opened = shown
-                .as_ref()
-                .map(|shown| archive_entry::view(shown, scope));
-            inspect_library::archive_list(
-                content,
-                picked.as_deref(),
-                inspect_library::ArchiveStage {
-                    title: stage_title,
-                    detail: stage_detail,
-                    failed: *stage_failed,
-                },
-                name,
-                opened,
-            )
-        }
         Body::Model {
             extension,
             raster,
@@ -365,7 +302,6 @@ pub(in super::super) fn content_view(content: &PreviewContent) -> AnyView {
             status_pill(title, detail, *progress),
             toolbar.as_ref().map(inspect_library::document_toolbar_view),
         ),
-        Body::ArchiveLoading { detail } => centered_status("读取压缩包", detail),
         Body::MediaLoading { name, video } => super::super::audio_stage::loading_card(name, *video),
         Body::FallbackTexture(slot) => {
             let mut thumb = Thumbnail::new(super::super::super::thumbs::thumbnail_slot(slot))

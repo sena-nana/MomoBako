@@ -570,7 +570,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "archive-open" => &["海雾素材包", "封面.png", "全部取出来"],
         "archive-pick" => &["海雾素材包", "取出来"],
         "archive-entry" => &["说明.txt", "取出来"],
-        "archive-locked" => &["旧相机样片", "这个包有密码", "密码不对，再试一次。"],
+        "archive-locked" => &["胶片扫描.7z.004", "这个包有密码", "密码不对，再试一次。"],
         "live-font-glyphs" => &["思源黑体", "看哪一类字"],
         // 拓展页的文件导入工具页：夹具仓库和根目录，对话框没开。
         "file-import" => &[

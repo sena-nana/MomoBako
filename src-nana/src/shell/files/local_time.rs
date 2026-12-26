@@ -17,8 +17,7 @@ struct Civil {
 
 /// 把时间戳写成本机时间。空串或解析不了时返回 `None`。
 pub(crate) fn format(raw: &str) -> Option<String> {
-    let seconds = parse_epoch_seconds(raw.trim())?;
-    let local = to_local(seconds);
+    let local = wall_time(raw)?;
     Some(format!(
         "{}/{}/{} {:02}:{:02}:{:02}",
         local.year, local.month, local.day, local.hour, local.minute, local.second
@@ -37,9 +36,25 @@ pub(crate) fn format_or(raw: &str, fallback: &str) -> String {
     })
 }
 
+/// 时间戳在本机时区里是几点。
+///
+/// `T` 隔开又没写时区的本来就是当地时间（ZIP、RAR 里的文件只记当地时间），不再换算；空格隔开的是数据库写的 UTC。
+fn wall_time(raw: &str) -> Option<Civil> {
+    let raw = raw.trim();
+    let seconds = parse_epoch_seconds(raw)?;
+    let local = raw
+        .split_once('T')
+        .is_some_and(|(_, clock)| !clock.ends_with(['Z', 'z']) && !clock.contains(['+', '-']));
+    Some(if local {
+        civil_from_seconds(seconds)
+    } else {
+        to_local(seconds)
+    })
+}
+
 /// 时间戳在本机时区里的那一天，数成 1970-01-01 起的天数。空串或解析不了时返回 `None`。
 pub(crate) fn local_day(raw: &str) -> Option<i64> {
-    let local = to_local(parse_epoch_seconds(raw.trim())?);
+    let local = wall_time(raw)?;
     Some(days_from_civil(local.year, local.month, local.day))
 }
 
@@ -61,7 +76,7 @@ pub(crate) fn year_month(day: i64) -> (i64, u32) {
 /// 离 `now`（Unix 秒）多近就写多细：当天写「今天 21:14」，前一天写「昨天 23:50」，同一年写「12 月 20 日」，
 /// 更早的带上年份。按本机日期比，不按过了几个小时比。解析不了时返回 `None`。
 pub(crate) fn format_recent(raw: &str, now: i64) -> Option<String> {
-    let then = to_local(parse_epoch_seconds(raw.trim())?);
+    let then = wall_time(raw)?;
     let today = to_local(now);
     let day = |civil: &Civil| days_from_civil(civil.year, civil.month, civil.day);
     Some(match day(&today) - day(&then) {
@@ -287,6 +302,14 @@ mod tests {
         assert_eq!(parse_epoch_seconds("2026-13-01T00:00:00Z"), None);
         assert_eq!(format_or("", "未记录"), "未记录");
         assert_eq!(format_or("昨天", "未记录"), "昨天");
+    }
+
+    #[test]
+    fn a_time_without_a_zone_is_already_local() {
+        assert_eq!(
+            format("2026-08-14T10:20:30").as_deref(),
+            Some("2026/8/14 10:20:30")
+        );
     }
 
     #[test]

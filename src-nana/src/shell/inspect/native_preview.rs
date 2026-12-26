@@ -1,17 +1,12 @@
-//! 内置原生预览。压缩包列文件，PDF 画页面，Office 抽文本，模型能解析的网格会光栅化。
+//! 内置原生预览。PDF 画页面，Office 抽文本，模型能解析的网格会光栅化。
 //!
-//! 扩展名到预览视图的对应在 [`builtin_view`]：原来由 `preview-archive`、`office-preview`、
-//! `three-model-preview` 插件前端绘制的扩展名都在这里。插件不带预览，清单里的预览声明宿主不读。
-//! PDF 按页树数页、翻页（`native_preview_pdf*.rs`）。解不开的滤镜记成该页失败，不假装成空白成功。
-//! zip、cbz 和 7z 只显示当前层的真实名字，下一层仍用已经解出的名字（`native_preview_archive`）。
-//! 点开名单里已经取出的一条时，文本、图片、PDF、Office 和模型走现有预览。
-//! Office 只抽文本；能光栅的模型用现有软件光栅，FBX 与 BLEND 只留文件头。
-//! 现有解码器能在内存里解开的音频走唱片舞台，不打开声卡。
-//! 未压缩 AVI 用纯 Rust 解码画出真实帧，PCM 丢掉，播放条不接管。其它视频和必须另找解码器的格式停在名单上。
-//! 取出的 PDF 用自绘页；取出的 zip、cbz 和 7z 再用当前层真实名字列这一层。rar 和 cbr 不进入子目录，也不打开包内文件。
-//! Open XML 仍走 zip。二进制 Office 只刮取连续的 UTF-16LE 文本，不还原版式。不嵌 pdf.js。
+//! 扩展名到预览视图的对应在 [`builtin_view`]：原来由 `office-preview`、`three-model-preview`
+//! 插件前端绘制的扩展名都在这里。插件不带预览，清单里的预览声明宿主不读。
+//! PDF 按页树数页、翻页（`native_preview/pdf.rs`）。解不开的滤镜记成该页失败，不假装成空白成功。
+//! Open XML 走 zip。二进制 Office 只刮取连续的 UTF-16LE 文本，不还原版式。不嵌 pdf.js。
 //! OBJ、STL、glTF/GLB、3MF、VRM 能取出三角形就软件光栅成页图，编码成 PNG 画进预览框。
 //! FBX 与 BLEND 只看文件头。不嵌入 Three.js，也不调用 ffmpeg。
+//! 压缩包不在这里：装了读它的插件时当文件夹打开（`shell/archive_page.rs`）。
 
 use std::io::{Cursor, Read};
 
@@ -20,12 +15,9 @@ use zip::ZipArchive;
 use super::bridge::{MeshData, NativeLoad, PageFrame};
 use super::{InspectEffect, InspectState, PreviewBody};
 
-mod archive;
-
 mod mesh;
 mod pdf;
 
-const ARCHIVE_VIEW: &str = "momobako.preview.archive";
 const PDF_VIEW: &str = "momobako.preview.pdf";
 const OFFICE_VIEW: &str = "momobako.preview.office";
 const MODEL_VIEW: &str = "momobako.preview.model";
@@ -33,7 +25,7 @@ const TEXT_LIMIT: usize = 24_000;
 const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const OLE_MIN_CHARS: usize = 2;
 
-/// 扩展名有内置绘制时返回它的视图和种类名：压缩包、PDF、Office 和模型。不分大小写，前导的点去掉。
+/// 扩展名有内置绘制时返回它的视图和种类名：PDF、Office 和模型。不分大小写，前导的点去掉。
 /// Office 的种类名给顶栏第一枚芯片用。
 pub fn builtin_view(extension: &str) -> Option<(&'static str, &'static str)> {
     let extension = extension
@@ -42,9 +34,6 @@ pub fn builtin_view(extension: &str) -> Option<(&'static str, &'static str)> {
         .to_ascii_lowercase();
     if extension == "pdf" {
         return Some((PDF_VIEW, "PDF"));
-    }
-    if matches!(extension.as_str(), "zip" | "cbz" | "7z" | "rar" | "cbr") {
-        return Some((ARCHIVE_VIEW, "压缩包"));
     }
     if let Some(label) = office_kind_label(&extension) {
         return Some((OFFICE_VIEW, label));
@@ -81,13 +70,6 @@ fn office_kind_label(extension: &str) -> Option<&'static str> {
 pub fn begin(state: &mut InspectState, repo_id: &str, path: &str, view_id: String, label: String) {
     state.error.clear();
     state.loading = true;
-    state.archive = None;
-    state.archive_directory.clear();
-    state.archive_selected = None;
-    state.archive_nests.clear();
-    state.archive_entry = None;
-    state.archive_request = None;
-    state.archive_notice = None;
     state.body = PreviewBody::Native {
         view_id: view_id.clone(),
         label,
@@ -110,7 +92,6 @@ pub fn read(view_id: &str, bytes: &[u8]) -> Result<String, String> {
 /// 文本、PDF 页面和可选网格一次读出。
 pub fn load(view_id: &str, bytes: &[u8]) -> Result<NativeLoad, String> {
     match view_id {
-        ARCHIVE_VIEW => archive::list(bytes),
         PDF_VIEW => pdf::load(bytes),
         OFFICE_VIEW => read_office(bytes).map(NativeLoad::text_only),
         MODEL_VIEW => mesh::load(bytes),
@@ -148,75 +129,15 @@ pub fn note_loaded(
             if let PreviewBody::Native { content: slot, .. } = &mut state.body {
                 *slot = loaded.text;
             }
-            state.archive = loaded.archive;
-            state.archive_directory.clear();
-            state.archive_selected = None;
-            state.archive_nests.clear();
-            state.archive_entry = None;
-            state.archive_request = None;
-            state.archive_notice = None;
             super::bridge::install(state, loaded.frames, loaded.mesh, loaded.paged);
             state.error.clear();
         }
         Err(error) => {
             eprintln!("Nana 原生预览失败：{error}");
-            state.archive = None;
-            state.archive_directory.clear();
-            state.archive_selected = None;
-            state.archive_nests.clear();
-            state.archive_entry = None;
-            state.archive_request = None;
-            state.archive_notice = None;
             state.body = PreviewBody::Failed(error.clone());
             state.error = error;
         }
     }
-}
-
-/// 选中 zip/7z 当前层已经列出的目录。不进入，不重新打开压缩包。
-pub(super) fn select_directory(state: &mut InspectState, path: &str) {
-    archive::select(state, path);
-}
-
-/// 进入 zip/7z 里已经解出的下一层。不重新读取压缩包。
-pub(super) fn enter_directory(state: &mut InspectState, path: &str) {
-    archive::enter(state, path);
-}
-
-/// 打开名单里的一个文件。这里只校验名字和类型，字节由副作用读取。
-pub(super) fn open_archive_file(state: &mut InspectState, path: &str) {
-    archive::request_file(state, path);
-}
-
-/// 包内文件读完以后画进预览。过期或取不出时仍停在当前名单上。
-pub(super) fn note_archive_entry(
-    state: &mut InspectState,
-    path: String,
-    entry: String,
-    through: Vec<String>,
-    generation: u64,
-    result: Result<super::bridge::ArchiveEntryPreview, String>,
-) {
-    archive::note_entry(state, path, entry, through, generation, result);
-}
-
-/// 包内 PDF 翻页。不是包内 PDF 时交给原来的页甲板。
-pub(super) fn turn_archive_pdf(state: &mut InspectState, delta: i32) -> bool {
-    archive::turn_pdf(state, delta)
-}
-
-/// 包内模型的旋转和缩放。不是这种预览时交给原来的网格。
-pub(super) fn orbit_archive_model(state: &mut InspectState, yaw: f32, zoom: f32) -> bool {
-    archive::orbit_model(state, yaw, zoom)
-}
-
-/// 从压缩包字节里只取出已经列出的那一条。`through` 是先取出的嵌套 zip/7z。
-pub(crate) fn preview_archive_entry(
-    bytes: &[u8],
-    through: &[String],
-    entry: &str,
-) -> Result<super::bridge::ArchiveEntryPreview, String> {
-    archive::preview_chain(bytes, through, entry)
 }
 
 /// Open XML 仍按 zip 抽文本。OLE 头先刮 UTF-16LE，避免被当成打不开的压缩包。

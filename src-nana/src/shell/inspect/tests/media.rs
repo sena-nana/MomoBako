@@ -312,7 +312,6 @@ fn native_pages_never_reach_the_preview_texture() {
             frames: vec![page(10), page(20)],
             mesh: None,
             paged: true,
-            archive: None,
         }),
     }));
     assert!(
@@ -355,7 +354,6 @@ fn native_pages_never_reach_the_preview_texture() {
             frames: Vec::new(),
             mesh: Some(mesh),
             paged: false,
-            archive: None,
         }),
     }));
     model.reduce(ShellMessage::Inspect(InspectMessage::Orbit {

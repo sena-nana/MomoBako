@@ -1,6 +1,6 @@
 //! 预览扩展名分派、文本字节上限和可解码音频的预览会话。搜索条件解析在 `shell/inspect/search/request.rs`。
 //!
-//! Markdown 先于普通文本。压缩包、PDF、文档和模型走内置绘制（`shell/inspect/native_preview.rs`）。插件清单声明的预览
+//! Markdown 先于普通文本。PDF、文档和模型走内置绘制（`shell/inspect/native_preview.rs`）。插件清单声明的预览
 //! 贡献要运行插件的前端组件，Nana 不运行；随附插件声明的扩展名都已经在这几张表里。
 //! 认不出的扩展名不预览：显示缩略图或类型图标，不写字。
 //! 能解出的 WAV、mp3、flac、ogg 同时带上 PCM，供预览和播放条共用同一出声游标。
@@ -8,10 +8,6 @@
 mod video_preview;
 pub(crate) use video_preview::VideoFrame;
 
-/// 包内预览：只接受纯 Rust 能解的未压缩 AVI，返回画面。不是这类返回 `Ok(None)`。不返回 PCM。
-pub(super) fn uncompressed_avi_frames(bytes: &[u8]) -> Result<Option<Vec<VideoFrame>>, String> {
-    video_preview::uncompressed_avi_frames(bytes)
-}
 #[cfg(test)]
 pub(super) fn sample_uncompressed() -> Vec<u8> {
     video_preview::sample_uncompressed()
@@ -92,8 +88,7 @@ pub fn classify(extension: &str) -> PreviewKind {
     }
 }
 
-/// 宿主自己会预览的扩展名：图片、Markdown（先于普通文本）、文本、音视频，再是内置的压缩包、PDF、文档和模型。
-/// 压缩包里的文件只有内存里的字节，用不了解码插件，按这个分派。
+/// 宿主自己会预览的扩展名：图片、Markdown（先于普通文本）、文本、音视频，再是内置的 PDF、文档和模型。
 pub fn classify_builtin(extension: &str) -> PreviewKind {
     let extension = normalize_extension(extension);
     if is_image_extension(&extension) {

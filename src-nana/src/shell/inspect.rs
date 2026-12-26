@@ -10,11 +10,8 @@ use super::ShellViewModel;
 
 mod bridge;
 pub(super) mod native_preview;
-pub(super) use bridge::ArchiveEntryKind;
 pub use bridge::NativeLoad;
-pub(super) use bridge::PageFrame;
 pub(crate) use bridge::awaiting_stream_frame;
-pub(crate) use bridge::frame_at;
 pub(crate) use bridge::orbit_drag;
 pub(super) use bridge::rgba_png_data_url;
 
@@ -77,7 +74,7 @@ pub(super) fn is_reserved_metadata(key: &str) -> bool {
         || key == KIND_METADATA
 }
 
-/// 预览分派结果。`Native` 是内置的压缩包、PDF、文档和模型视图（`native_preview::builtin_view`）。
+/// 预览分派结果。`Native` 是内置的 PDF、文档和模型视图（`native_preview::builtin_view`）。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreviewKind {
     Image,
@@ -165,14 +162,6 @@ pub enum InspectEffect {
         repo_id: String,
         path: String,
         view_id: String,
-        generation: u64,
-    },
-    /// 从已经列出的压缩包里只取这一条的字节。`path` 是最外层压缩包，`through` 是先取出的嵌套 zip/7z，`entry` 是最内层里的路径。
-    LoadArchiveEntry {
-        repo_id: String,
-        path: String,
-        entry: String,
-        through: Vec<String>,
         generation: u64,
     },
     /// 读音视频。`virtual_entry` 是在线条目：先经 `momobako.playback.prepare` 准备播放源，再读准备好的本地文件。
@@ -292,20 +281,6 @@ pub enum InspectMessage {
         yaw: f32,
         zoom: f32,
     },
-    /// 选中压缩包当前层里已经列出的目录。不进入，也不再读压缩包。
-    SelectArchive(String),
-    /// 进入压缩包当前层里已经解出的目录。空路径回到根。不再读压缩包。
-    EnterArchive(String),
-    /// 打开 zip/7z 名单里的一个文件。取不出或不支持时停在名单上。
-    OpenArchiveFile(String),
-    /// 包内这一条的预览。取不出时仍停在当前名单上。
-    ArchiveEntryLoaded {
-        path: String,
-        entry: String,
-        through: Vec<String>,
-        generation: u64,
-        result: Result<bridge::ArchiveEntryPreview, String>,
-    },
     /// 宿主派发的自动播放。代次或文件对不上就不动。
     Autoplay {
         path: String,
@@ -387,15 +362,6 @@ pub(super) struct FileFacts {
     pub original_size_bytes: Option<f64>,
 }
 
-/// 压缩包名单还在时，旁边那一块内部文件提示。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ArchiveFileNotice {
-    /// 扩展名不能在名单旁画出来。里面是文件名。
-    Inline(String),
-    /// 取出或解码失败。里面是原因。
-    Failed(String),
-}
-
 #[derive(Clone, Debug)]
 pub struct InspectState {
     /// 正在看的图片或视频画面：宿主纹理的记号，和还没上传（或离屏直接画）的像素。
@@ -454,20 +420,6 @@ pub struct InspectState {
     pub(super) shortcuts: Vec<super::inspect_shortcuts::SearchShortcut>,
     timers: tags::LiveTimers,
     deck: bridge::Deck,
-    /// zip/7z 已经读出的条目名。点进下一层只用它，不再打开压缩包。
-    pub(super) archive: Option<bridge::ArchiveCatalog>,
-    /// 压缩包预览当前停在的内部目录。空字符串是根。
-    pub(super) archive_directory: String,
-    /// 单击选中、还没进入的目录。路径从压缩包根算起，和进入时用的是同一套。
-    pub(super) archive_selected: Option<String>,
-    /// 从外到内已经点开的嵌套 zip/7z。最外层磁盘压缩包仍在 [`Self::archive`]。
-    pub(super) archive_nests: Vec<bridge::ArchiveNest>,
-    /// 正在看的包内文件。没有时画当前层名单。
-    pub(super) archive_entry: Option<bridge::ArchiveEntryPreview>,
-    /// 已经发出去、还没回来的包内路径。对不上的结果丢掉。
-    pub(super) archive_request: Option<String>,
-    /// 名单还在、没有在途读取时旁边写的提示。空的时候写「选择内部文件进行预览」。
-    pub(super) archive_notice: Option<ArchiveFileNotice>,
     /// 音频预览的歌词行。空、且不在读取中时舞台写「暂无歌词」。
     pub(super) lyrics: Vec<super::inspect_lyrics::LyricLine>,
 }
@@ -519,13 +471,6 @@ impl Default for InspectState {
             shortcuts: Vec::new(),
             timers: tags::LiveTimers::default(),
             deck: bridge::Deck::default(),
-            archive: None,
-            archive_directory: String::new(),
-            archive_selected: None,
-            archive_nests: Vec::new(),
-            archive_entry: None,
-            archive_request: None,
-            archive_notice: None,
             lyrics: Vec::new(),
         }
     }
@@ -629,13 +574,6 @@ impl InspectState {
         self.body = PreviewBody::Empty;
         self.loading = true;
         self.error.clear();
-        self.archive = None;
-        self.archive_directory.clear();
-        self.archive_selected = None;
-        self.archive_nests.clear();
-        self.archive_entry = None;
-        self.archive_request = None;
-        self.archive_notice = None;
         self.lyrics.clear();
         bridge::clear_deck(self);
         self.asset_id = None;
@@ -668,13 +606,6 @@ impl InspectState {
         self.local_absolute_path = None;
         self.palette.clear();
         self.facts = FileFacts::default();
-        self.archive = None;
-        self.archive_directory.clear();
-        self.archive_selected = None;
-        self.archive_nests.clear();
-        self.archive_entry = None;
-        self.archive_request = None;
-        self.archive_notice = None;
         self.lyrics.clear();
         self.timers.clear_metadata();
         bridge::clear_deck(self);
@@ -796,28 +727,8 @@ impl InspectState {
             } => support::note_lyrics(self, path, generation, text),
             InspectMessage::RetryMedia => support::retry_media(self),
             InspectMessage::ReplayMedia => support::replay_media(self),
-            InspectMessage::TurnPage(delta) => {
-                if !native_preview::turn_archive_pdf(self, delta) {
-                    bridge::turn(self, delta);
-                }
-            }
-            InspectMessage::Orbit { yaw, zoom } => {
-                if !native_preview::orbit_archive_model(self, yaw, zoom) {
-                    bridge::orbit(self, yaw, zoom);
-                }
-            }
-            InspectMessage::SelectArchive(path) => native_preview::select_directory(self, &path),
-            InspectMessage::EnterArchive(path) => native_preview::enter_directory(self, &path),
-            InspectMessage::OpenArchiveFile(path) => native_preview::open_archive_file(self, &path),
-            InspectMessage::ArchiveEntryLoaded {
-                path,
-                entry,
-                through,
-                generation,
-                result,
-            } => {
-                native_preview::note_archive_entry(self, path, entry, through, generation, result);
-            }
+            InspectMessage::TurnPage(delta) => bridge::turn(self, delta),
+            InspectMessage::Orbit { yaw, zoom } => bridge::orbit(self, yaw, zoom),
             // 播放归播放器管，由 `bridge::apply` 交过去；预览状态本身不变。
             InspectMessage::Autoplay { .. } => {}
             message @ (InspectMessage::SetQuery(_)
@@ -907,23 +818,6 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: InspectMessage) {
 pub(super) mod support;
 pub(in crate::shell) use support::classify;
 pub use support::prepare_text;
-
-/// 包内文件读完以后的消息。类型留在这个模块里，派发侧不用单独点开预览结构。
-pub(crate) fn archive_entry_loaded(
-    path: String,
-    entry: String,
-    through: Vec<String>,
-    generation: u64,
-    result: Result<bridge::ArchiveEntryPreview, String>,
-) -> InspectMessage {
-    InspectMessage::ArchiveEntryLoaded {
-        path,
-        entry,
-        through,
-        generation,
-        result,
-    }
-}
 
 #[cfg(test)]
 mod tests;

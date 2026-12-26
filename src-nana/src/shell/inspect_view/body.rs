@@ -1,4 +1,4 @@
-//! 预览框里的内容：文本、图片、音视频、PDF / Office、压缩包、3D 模型，以及读取中、失败和不支持。
+//! 预览框里的内容：文本、图片、音视频、PDF / Office、3D 模型，以及读取中、失败和不支持。
 //!
 //! 外框常驻，框里按身份整块换。同步时先取出借用 ViewModel 的 [`ContentRef`] 算身份，变了才抄成
 //! [`PreviewContent`]。播放推进只换纹理；歌词当前行、标题、艺人、专辑、封面或主题变了才重画舞台。
@@ -22,10 +22,6 @@ use super::super::player_view::icons;
 use super::super::plugin_ui::HostBody;
 use super::super::{ShellMessage, ShellViewModel};
 use super::frame::text;
-
-mod archive_entry;
-
-use archive_entry::{ArchiveShown, ArchiveShownOwned};
 
 mod content;
 mod refs;
@@ -99,8 +95,6 @@ enum LoadingRef<'a> {
         progress: bool,
         toolbar: Option<DocumentBar>,
     },
-    /// 压缩包：居中的两行。
-    Archive { detail: String },
     /// 音视频：居中的准备卡，写文件名。
     /// 音视频的准备卡。`video` 时写「准备媒体」，否则写「准备音频」。
     Media { name: &'a str, video: bool },
@@ -138,16 +132,6 @@ enum ContentRef<'a> {
         caption: super::audio_stage::AudioCaption,
         /// 本地封面路径。空表示没有可读的图，画图标。
         cover_path: Option<&'a str>,
-    },
-    /// 压缩包：左边名单，右边舞台。`shown` 有值时舞台是这一条；否则标题和说明是空闲、准备、不能内联或失败。
-    Archive {
-        content: &'a str,
-        picked: Option<&'a str>,
-        stage_title: &'a str,
-        stage_detail: &'a str,
-        stage_failed: bool,
-        name: &'a str,
-        shown: Option<ArchiveShown<'a>>,
     },
     Model {
         extension: &'a str,
@@ -217,15 +201,6 @@ enum Body {
         /// 封面 data URL。空表示没有真实像素，画图标。
         cover: Option<String>,
     },
-    Archive {
-        content: String,
-        picked: Option<String>,
-        stage_title: String,
-        stage_detail: String,
-        stage_failed: bool,
-        name: String,
-        shown: Option<ArchiveShownOwned>,
-    },
     Model {
         extension: String,
         raster: Option<Pixels>,
@@ -253,9 +228,6 @@ enum Body {
         progress: bool,
         toolbar: Option<DocumentBar>,
     },
-    ArchiveLoading {
-        detail: String,
-    },
     MediaLoading {
         name: String,
         video: bool,
@@ -276,10 +248,9 @@ impl PreviewContent {
                 host == HostBody::Media
             }
             Body::Model { .. } => host == HostBody::Model,
-            Body::Text { .. } | Body::Archive { .. } | Body::Document { .. } => false,
+            Body::Text { .. } | Body::Document { .. } => false,
             Body::Failed { .. }
             | Body::Pill { .. }
-            | Body::ArchiveLoading { .. }
             | Body::MediaLoading { .. }
             | Body::FallbackTexture(_)
             | Body::FallbackIcon(..)
@@ -427,9 +398,6 @@ pub(crate) fn wants_preview_texture(model: &ShellViewModel) -> bool {
     }
     match resolve(model).0 {
         ContentRef::ImageTexture | ContentRef::Video { .. } => true,
-        ContentRef::Archive {
-            shown: Some(shown), ..
-        } if shown.uses_host_video() => true,
         _ => false,
     }
 }

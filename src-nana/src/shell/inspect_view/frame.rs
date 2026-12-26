@@ -409,6 +409,8 @@ fn stats(
                 .into_any(),
             None => (facts, plugin_block_list(signals.blocks, "preview-plugin")).into_any(),
         },
+        // 压缩包里的文件：取出来，放在哪。
+        super::super::archive_page::take_section(metadata.take()),
         completion::completion_section(metadata.completion()),
         inspect_metadata_view::metadata_more(metadata),
     ));

@@ -26,7 +26,6 @@ pub(super) fn load(bytes: &[u8]) -> Result<NativeLoad, String> {
         frames,
         mesh,
         paged: false,
-        archive: None,
     })
 }
 

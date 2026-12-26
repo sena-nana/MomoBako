@@ -102,10 +102,8 @@ pub use files::{
     VirtualQuery, display_mode_path,
 };
 pub(crate) use inspect::NativeLoad;
-pub(crate) use inspect::archive_entry_loaded;
 pub(crate) use inspect::awaiting_stream_frame;
 pub(crate) use inspect::native_preview::load as load_native_preview;
-pub(crate) use inspect::native_preview::preview_archive_entry;
 pub(crate) use inspect::poll_timers;
 pub use inspect::search::FacetJob;
 pub use inspect::search::finder::FinderMessage;

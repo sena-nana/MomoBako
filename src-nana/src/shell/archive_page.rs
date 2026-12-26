@@ -5,7 +5,10 @@
 //! 找什么、取出来放在哪。
 //! - `archive_page/entry.rs`：打开、返回，和右栏该写包还是包里的哪一个；
 //! - `archive_page/take.rs`：取出来放进资源库，或者交给别的程序；
-//! - `archive_page/lock.rs`：输密码的那一页。
+//! - `archive_page/lock.rs`：输密码的那一页；
+//! - `archive_page/aside.rs`：右栏里各卷的清单，和回到包的那一行。
+
+use std::collections::BTreeMap;
 
 use super::files::{FileContext, FileRow};
 use super::inspect::search::finder::FinderMessage;
@@ -16,11 +19,13 @@ use crate::backend::services::repository::{
     ArchiveBrowseResponse, ArchiveExtractResponse, ArchiveLockState,
 };
 
+mod aside;
 mod entry;
 mod lock;
 mod place;
 mod take;
 
+pub(super) use aside::{VolumeSignals, Volumes, Whereabouts, volume_list, whereabouts_line};
 pub(super) use entry::{enter, pack_row, show_entry, steps_up};
 pub(super) use lock::{LockSignals, lock_page};
 pub(super) use place::{Step, steps};
@@ -55,6 +60,8 @@ pub enum ArchiveMessage {
     },
     /// 上一级；在包的最外层时回到打开它的地方。
     Back,
+    /// 从预览里去看这个包。
+    ShowPack(String),
     SetPassword(Secret),
     RevealPassword,
     Unlock,
@@ -78,6 +85,8 @@ pub enum ArchiveMessage {
         drag: bool,
         result: Result<Vec<String>, String>,
     },
+    /// 离开以后有密码的包关了没有。
+    Left(Result<(), String>),
 }
 
 pub(crate) fn archive_message(message: ArchiveMessage) -> ShellMessage {
@@ -104,6 +113,8 @@ pub(crate) enum ArchiveEffect {
         paths: Vec<String>,
         drag: bool,
     },
+    /// 离开包了，有密码的关掉。
+    Leave,
 }
 
 /// 打开的包的概况。
@@ -141,8 +152,12 @@ pub struct ArchiveState {
     /// 正在看的文件夹，换了就不再接着找。
     folder: String,
     origin: Origin,
+    /// 正在看的最外面那个包。切到别的面板时还留着。
+    entered: String,
     /// 打开过的包自己那一行，从外到里。
     trail: Vec<FileRow>,
+    /// 打开过的包分成了哪几卷。
+    volumes: BTreeMap<String, Volumes>,
     overview: Option<Overview>,
     /// 在包里找的字。
     query: String,
@@ -267,6 +282,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ArchiveMessage) {
     match message {
         ArchiveMessage::Listed { asked, result } => listed(model, asked, result),
         ArchiveMessage::Back => entry::back(model),
+        ArchiveMessage::ShowPack(archive) => aside::show_pack(model, &archive),
         ArchiveMessage::SetPassword(password) => {
             // 又在打字了，上一次的不对先收起来。
             if let Some(lock) = model
@@ -295,6 +311,8 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ArchiveMessage) {
         } => take::taken(model, &repo_id, &archive_path, result),
         ArchiveMessage::ShowTaken => take::show_taken(model),
         ArchiveMessage::Ready { drag, result } => take::ready(model, drag, result),
+        ArchiveMessage::Left(Ok(())) => {}
+        ArchiveMessage::Left(Err(error)) => eprintln!("Nana 关不了有密码的压缩包：{error}"),
     }
 }
 
@@ -366,12 +384,12 @@ fn unlocked(
     result: Result<Option<ArchiveLockState>, String>,
 ) {
     let state = &mut model.archives;
-    let current = state
-        .overview
-        .as_ref()
-        .is_some_and(|overview| overview.archive_path == archive_path);
-    if !current {
+    if state.at != archive_path {
         eprintln!("Nana 输密码的结果回来时已经离开了：{archive_path}");
+        // 这时才打开的，照离开那样关掉，不留着密码。
+        if result == Ok(None) {
+            state.effects.push(ArchiveEffect::Leave);
+        }
         return;
     }
     state.unlocking = false;
@@ -421,6 +439,13 @@ pub(super) fn settle(model: &mut ShellViewModel) {
             .archives
             .trail
             .retain(|row| still == row.path || still.starts_with(&format!("{}//", row.path)));
+        let outer = place::outer(still);
+        if model.archives.entered != outer {
+            let before = std::mem::replace(&mut model.archives.entered, outer.to_string());
+            if !before.is_empty() {
+                model.archives.effects.push(ArchiveEffect::Leave);
+            }
+        }
     }
     if folder.is_empty() {
         entry::open_previewed(model);

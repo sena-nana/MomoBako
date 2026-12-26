@@ -116,23 +116,6 @@ fn clock(ms: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-/// 包内预览只用这条：未压缩 AVI 的画面。不是这一类返回 `Ok(None)`。
-/// 不交给系统媒体基础。解出来的 PCM 在这里丢掉，不返回给播放条。
-pub(super) fn uncompressed_avi_frames(bytes: &[u8]) -> Result<Option<Vec<VideoFrame>>, String> {
-    match avi::try_decode_uncompressed(bytes) {
-        Ok(Some(clip)) if !clip.frames.is_empty() => Ok(Some(clip.frames)),
-        Ok(Some(_)) => {
-            eprintln!("Nana 未压缩 AVI 没有画面");
-            Ok(None)
-        }
-        Ok(None) => Ok(None),
-        Err(error) => {
-            eprintln!("Nana 未压缩 AVI 解码失败：{error}");
-            Err(error)
-        }
-    }
-}
-
 fn decode(bytes: &[u8]) -> Result<DecodedClip, String> {
     let avi_error = match avi::try_decode(bytes) {
         Ok(Some(clip)) => return Ok(clip),

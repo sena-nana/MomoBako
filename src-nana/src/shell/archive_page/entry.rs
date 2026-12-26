@@ -7,7 +7,7 @@ use super::super::{
     FilesEffect, ShellPage, ShellViewModel, files_view, font_page, inspect, inspect_view,
     model_page, read_page,
 };
-use super::{Origin, inside, opens, place};
+use super::{Origin, Volumes, inside, opens, place};
 
 /// 打开列表里的一个压缩包。不是包、或者现在换不了目录时不动。
 pub(in crate::shell) fn enter(model: &mut ShellViewModel, path: &str) -> bool {
@@ -16,15 +16,17 @@ pub(in crate::shell) fn enter(model: &mut ShellViewModel, path: &str) -> bool {
         return false;
     }
     let rows = model.files.listed_rows(&ctx);
-    let Some(row) = rows.into_iter().find(|row| row.path == path) else {
+    let Some(row) = rows.iter().copied().find(|row| row.path == path) else {
         return false;
     };
     if !opens(model, row) {
         return false;
     }
+    let volumes = Volumes::of(row, &rows);
     let row = row.clone();
     if inside(model).is_none() {
         model.archives.trail.clear();
+        model.archives.volumes.clear();
         model.archives.origin = origin(model);
     }
     if model.archives.origin == Origin::Conditions && inside(model).is_none() {
@@ -41,6 +43,7 @@ pub(in crate::shell) fn enter(model: &mut ShellViewModel, path: &str) -> bool {
     }
     model.archives.landing = None;
     model.archives.trail.push(row);
+    model.archives.volumes.insert(path.to_string(), volumes);
     model.files.leave_aside();
     model.files.request_browse(&ctx, &format!("{path}//"))
 }
@@ -87,6 +90,8 @@ pub(super) fn back(model: &mut ShellViewModel) {
             Origin::Folder => {}
         }
     }
+    // 回的是列表：右栏还写着这个包时不算在预览它，不然列表一到又把它打开了。
+    model.page = ShellPage::FileList;
     let ctx = FileContext::from_model(model);
     model.files.leave_aside();
     model.files.request_browse(&ctx, &above);

@@ -1,84 +1,28 @@
-//! 压缩包列表、文件事实和文件列表上的 ASMR 摘要。
-//!
-//! 列表来自已经读出的压缩包条目。目录单击只选中，400 毫秒内再点同一目录才进入下一层，用的仍是这些名字。
-//! 文件单击仍打开这一条。行首种类：目录写 DIR，文件用扩展名前四位大写，没有扩展名写 FILE。
-//! 点开文件以后名单留在左边，右边舞台用现有预览画这一条。再点另一条，舞台换成那一条。
-//! 没打开文件时舞台写提示：没在取文件时写当前目录和「选择内部文件进行预览」；正在取写「准备内部文件」；
-//! 不能内联写文件名和「无法内联预览该文件类型」；取出失败写「无法预览内部文件」和原因。
-//! 没有条目时工具条仍写「0 项」，列表里只写「空目录」。
+//! 预览上方的种类条、文件事实和芯片：PDF 与 Office 的种类、扩展名和页数，收录时间、大小和硬链接状态。
 
-use std::cell::RefCell;
-use std::time::Instant;
-
-use nana_ui::ButtonKind;
 use nana_ui::runtime::view::{
-    AnyView, IntoView, Signal, fields, fields::HiddenWhenEmpty, tag_frame, text, widget,
+    AnyView, IntoView, Signal, fields, fields::HiddenWhenEmpty, tag_frame, widget,
 };
-use nana_ui::runtime::{
-    Activate, AlignSpec, Button, EmptyState, JustifySpec, LengthSpec, List, ListItem, ListItemRole,
-    SemanticColorRole, Stack, Text, TextHorizontalAlignment,
-};
+use nana_ui::runtime::{AlignSpec, LengthSpec, SemanticColorRole, Stack, Text};
 use nana_ui_core::{TextWeight, TypeRole};
 
-use super::inspect::{ArchiveFileNotice, FileFacts, InspectState};
-use super::{InspectMessage, ShellMessage, ShellViewModel};
+use super::ShellViewModel;
+use super::inspect::FileFacts;
 
 use super::files::hardlink_label;
 use super::files_view::style as files_style;
 use nana_ui_core::SpacingStep;
 
-mod archive;
-
-pub(super) use archive::*;
-
-const ARCHIVE_VIEW: &str = "momobako.preview.archive";
-/// 和文件列表 `row_activation` 一样：间隔严格小于 400 毫秒才算连点。
-const ARCHIVE_DOUBLE_CLICK_MS: u128 = 400;
-
-thread_local! {
-    /// 上一次点过的压缩包目录和时刻，认连点用。
-    static LAST_ARCHIVE_DIR: RefCell<Option<(String, Instant)>> = const { RefCell::new(None) };
-}
-
-/// 压缩包目录的一次 Activate。第一次只选中；同一目录、间隔严格小于 400 毫秒的第二次才进入。
-pub(super) fn archive_directory_activation(path: &str) -> InspectMessage {
-    let open = LAST_ARCHIVE_DIR
-        .with(|slot| directory_double_click(&mut slot.borrow_mut(), path, Instant::now()));
-    if open {
-        InspectMessage::EnterArchive(path.to_string())
-    } else {
-        InspectMessage::SelectArchive(path.to_string())
-    }
-}
-
-/// 这次是不是连点。记下这一次的路径和时刻；凑成连点以后也记下，下一次按与这一次的间隔算。
-pub(super) fn directory_double_click(
-    slot: &mut Option<(String, Instant)>,
-    path: &str,
-    now: Instant,
-) -> bool {
-    let open = slot.as_ref().is_some_and(|(previous, at)| {
-        previous == path && now.duration_since(*at).as_millis() < ARCHIVE_DOUBLE_CLICK_MS
-    });
-    *slot = Some((path.to_string(), now));
-    open
-}
-
 const MODEL_VIEW: &str = "momobako.preview.model";
 const PDF_VIEW: &str = "momobako.preview.pdf";
 const OFFICE_VIEW: &str = "momobako.preview.office";
-
-/// 压缩包视图改成目录列表。其它 view 仍走原来的文本。
-pub(super) fn is_archive(view_id: &str) -> bool {
-    view_id == ARCHIVE_VIEW
-}
 
 /// 模型视图在画面上补扩展名，旋转和缩放按钮不在这里。
 pub(super) fn is_model(view_id: &str) -> bool {
     view_id == MODEL_VIEW
 }
 
-/// Office 和 PDF 走同一条预览工具条。压缩包和模型没有这条。
+/// Office 和 PDF 走同一条预览工具条。模型没有这条。
 pub(super) fn is_office_pdf(view_id: &str) -> bool {
     view_id == PDF_VIEW || view_id == OFFICE_VIEW
 }

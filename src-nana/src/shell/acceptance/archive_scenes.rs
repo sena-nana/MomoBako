@@ -22,6 +22,8 @@ use crate::backend::services::repository::{
 pub(in crate::shell) const PACK: &str = "海雾素材包.zip";
 pub(in crate::shell) const SHORE: &str = "海雾素材包.zip//岸线.zip";
 pub(in crate::shell) const LOCKED: &str = "旧相机样片.7z";
+/// 有密码、分成四卷都在的一套，打开的是第一卷。
+pub(in crate::shell) const SPLIT: &str = "胶片扫描.7z.001";
 const NOTE: &str = "海雾素材包 2.1\n\n贴图可以商用，署名就行。\n模型的单位是米，朝上的轴是 Y。\n字体只收了标题用到的字。\n";
 /// 锁着的包用这个密码打开。
 pub(in crate::shell) const PASSWORD: &str = "潮位";
@@ -35,7 +37,7 @@ pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
             .files
             .activate_row(&ctx, &path, SelectionMode::Toggle);
     }
-    let mut wrong = opened(LOCKED);
+    let mut wrong = opened(SPLIT);
     for message in [
         ArchiveMessage::SetPassword(Secret("不对".into())),
         ArchiveMessage::Unlock,
@@ -120,9 +122,13 @@ fn home() -> Vec<FileBrowserEntry> {
                 ("packingDetails", json!(["9 个", "1.2 MB", "2 KB"])),
             ],
         ),
-        volume(1, 734_003_200),
-        volume(2, 734_003_200),
-        volume(4, 222_298_112),
+        volume("laoxiangji.7z", 1, 3, &[3], false),
+        volume("laoxiangji.7z", 2, 3, &[3], false),
+        volume("laoxiangji.7z", 4, 3, &[3], false),
+        volume("胶片扫描.7z", 1, 4, &[], true),
+        volume("胶片扫描.7z", 2, 4, &[], true),
+        volume("胶片扫描.7z", 3, 4, &[], true),
+        volume("胶片扫描.7z", 4, 4, &[], true),
         archive(
             LOCKED,
             2_469_606_195,
@@ -143,26 +149,35 @@ fn archive(path: &str, size: i64, fields: &[(&str, Value)]) -> FileBrowserEntry 
     }
 }
 
-/// 缺第 3 卷的一套。
-fn volume(number: i64, size: i64) -> FileBrowserEntry {
-    let set = "laoxiangji.7z";
+/// 一套分卷里的一卷，每卷 700 MB，最后一卷小一些。
+fn volume(set: &str, number: i64, count: usize, missing: &[i64], locked: bool) -> FileBrowserEntry {
+    let last = number == 4;
+    let mut fields = vec![("splitSet", json!(set)), ("splitNumber", json!(number))];
+    if locked {
+        fields.extend([("archiveFormat", json!("7z")), ("hasPassword", json!(true))]);
+    }
     FileBrowserEntry {
         asset_group: Some(AssetGroup {
             key: set.into(),
             label: "压缩包".into(),
             title: set.into(),
             subtitle: None,
-            count: 3,
-            position: if number == 4 { 2 } else { number as usize - 1 },
+            count,
+            position: if last { count - 1 } else { number as usize - 1 },
             unit: Some("卷".into()),
-            missing: vec![3],
+            missing: missing.to_vec(),
         }),
         ..archive(
             &format!("{set}.{number:03}"),
-            size,
-            &[("splitSet", json!(set)), ("splitNumber", json!(number))],
+            if last { 222_298_112 } else { 734_003_200 },
+            &fields,
         )
     }
+}
+
+/// 外面的文件夹列好了。
+pub(in crate::shell) fn home_listed() -> ShellMessage {
+    ShellMessage::FileBrowserLoaded(Ok(browser(home())))
 }
 
 /// 替后台列目录、试密码。
@@ -195,7 +210,7 @@ pub(in crate::shell) fn answer_archives(model: &mut ShellViewModel) {
                 };
                 messages.push(archive_message(ArchiveMessage::Listed { asked, result }));
             } else {
-                messages.push(ShellMessage::FileBrowserLoaded(Ok(browser(home()))));
+                messages.push(home_listed());
             }
         }
         for effect in model.archives.take_effects() {
@@ -267,10 +282,11 @@ fn detail(asset_id: &str) -> Option<ShellMessage> {
 
 fn list(path: &str, query: &str, unlocked: bool) -> ArchiveBrowseResponse {
     let (archive_path, _) = path.rsplit_once("//").expect("包里的路径");
-    let locked = (archive_path == LOCKED && !unlocked).then_some(ArchiveLockState {
-        wrong_password: false,
-        names_hidden: true,
-    });
+    let locked =
+        ([LOCKED, SPLIT].contains(&archive_path) && !unlocked).then_some(ArchiveLockState {
+            wrong_password: false,
+            names_hidden: true,
+        });
     let folder = |name: &str, count: u64| {
         let mut entry = dir(&format!("{path}{name}"));
         entry.metadata.insert("fileCount".into(), json!(count));

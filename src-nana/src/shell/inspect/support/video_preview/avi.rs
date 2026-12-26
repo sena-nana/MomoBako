@@ -10,19 +10,6 @@ use super::{DecodedClip, VideoFrame};
 
 /// 能解就返回画面。认不出或不是这两种编码时返回 `Ok(None)`，让调用方继续试系统解码。
 pub(super) fn try_decode(bytes: &[u8]) -> Result<Option<DecodedClip>, String> {
-    decode_avi(bytes, supported_video)
-}
-
-/// 只解未压缩 BI_RGB（compression 为 0），和夹具 `clip.avi` 同一类。MJPEG 和其它压缩返回 `Ok(None)`。
-pub(super) fn try_decode_uncompressed(bytes: &[u8]) -> Result<Option<DecodedClip>, String> {
-    decode_avi(bytes, |stream| stream.compression == 0)
-}
-
-/// `accept` 为假时不解码帧，返回 `Ok(None)`。后面的帧循环和音轨换算与原来相同。
-fn decode_avi(
-    bytes: &[u8],
-    accept: impl Fn(&Stream) -> bool,
-) -> Result<Option<DecodedClip>, String> {
     let Some(avi) = parse(bytes) else {
         return Ok(None);
     };
@@ -34,7 +21,7 @@ fn decode_avi(
     else {
         return Ok(None);
     };
-    if !accept(video.1) {
+    if !supported_video(video.1) {
         return Ok(None);
     }
     let (index, stream) = video;

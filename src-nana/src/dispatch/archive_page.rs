@@ -49,6 +49,16 @@ pub(crate) fn effects(
                     },
                 );
             }
+            ArchiveEffect::Leave => spawn_service(
+                app.services.as_ref(),
+                context,
+                "关掉有密码的压缩包",
+                |error| archive_message(ArchiveMessage::Left(Err(error))),
+                |services| {
+                    let browser = services.file_browser.clone();
+                    move || archive_message(ArchiveMessage::Left(browser.close_locked_archives()))
+                },
+            ),
             ArchiveEffect::Take {
                 repo_id,
                 archive_path,

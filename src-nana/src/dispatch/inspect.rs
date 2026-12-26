@@ -55,15 +55,6 @@ pub(crate) fn effects(
             } => {
                 dispatch_native(app, context, repo_id, path, view_id, generation);
             }
-            InspectEffect::LoadArchiveEntry {
-                repo_id,
-                path,
-                entry,
-                through,
-                generation,
-            } => {
-                dispatch_archive_entry(app, context, repo_id, path, entry, through, generation);
-            }
             InspectEffect::Autoplay { path, generation } => {
                 app.shell
                     .reduce(ShellMessage::Inspect(InspectMessage::Autoplay {
@@ -371,55 +362,6 @@ fn dispatch_native(
                     })
                     .and_then(|bytes| crate::shell::load_native_preview(&view_id, &bytes));
                 native_message(path, generation, result)
-            }
-        },
-    );
-}
-
-/// 再读一次压缩包容器，只解开已经点开的那一条，然后丢掉容器字节。
-fn dispatch_archive_entry(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    repo_id: String,
-    path: String,
-    entry: String,
-    through: Vec<String>,
-    generation: u64,
-) {
-    let fail_path = path.clone();
-    let fail_entry = entry.clone();
-    let fail_through = through.clone();
-    let failed = move |error| {
-        ShellMessage::Inspect(crate::shell::archive_entry_loaded(
-            fail_path.clone(),
-            fail_entry.clone(),
-            fail_through.clone(),
-            generation,
-            Err(error),
-        ))
-    };
-    spawn_service(
-        app.services.as_ref(),
-        context,
-        "包内文件",
-        failed,
-        |services| {
-            let query = services.repository_query.clone();
-            move || {
-                let result = query
-                    .read_file(FileReadRequest {
-                        repo_id,
-                        path: path.clone(),
-                    })
-                    .and_then(|bytes| {
-                        crate::shell::preview_archive_entry(&bytes, &through, &entry)
-                    });
-                if let Err(error) = &result {
-                    eprintln!("Nana 读取包内文件失败：{path} 里的 {entry}：{error}");
-                }
-                ShellMessage::Inspect(crate::shell::archive_entry_loaded(
-                    path, entry, through, generation, result,
-                ))
             }
         },
     );
