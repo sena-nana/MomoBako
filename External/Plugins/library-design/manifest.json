@@ -7,7 +7,7 @@
   "version": "0.1.0",
   "kind": "library-kind",
   "category": "library-kind",
-  "description": "为设计源文件、导出图和工程素材声明画板、版本、依赖字体和链接资源。",
+  "description": "为设计稿声明软件、尺寸、色彩、画板和依赖字体，把同一张稿的几稿放在一起。",
   "capabilities": [
     "library-kind",
     "metadata-schema",
@@ -28,42 +28,84 @@
   ],
   "requires": [],
   "optional": [
-    "momobako.parser.image",
+    "momobako.parser.design",
     "momobako.parser.font"
   ],
   "contributes": {
     "libraryKind": {
       "id": "design",
       "label": "设计稿",
+      "unit": "稿",
+      "summary": ["tool", "format"],
       "match": [
-        { "extensions": ["psd", "psb", "ai", "eps", "sketch", "fig", "xd", "indd", "afdesign", "afphoto", "afpub", "kra", "clip", "procreate", "xcf", "aep", "prproj"] }
+        { "extensions": ["psd", "psb", "ai", "eps", "sketch", "fig", "xd", "indd", "afdesign", "afphoto", "afpub", "kra", "ora", "clip", "procreate", "xcf", "aep", "prproj"] }
       ],
       "fields": [
         "title",
         "project",
         "tool",
-        "version",
+        "format",
+        "width",
+        "height",
+        "colorMode",
         "artboards",
-        "exportFormats",
-        "linkedAssets",
         "requiredFonts",
+        "draftTitle",
+        "draftNumber",
         "license",
         "sourceUrl"
       ],
       "facets": [
-        "project",
         "tool",
-        "exportFormats",
+        "format",
+        "colorMode",
+        "requiredFonts",
+        "project",
         "license"
       ],
       "sortFields": [
+        "tool",
         "project",
-        "updatedAt",
-        "version"
+        "updatedAt"
       ],
-      "preview": [
-        "momobako.preview.media",
-        "momobako.preview.office"
+      "group": {
+        "label": "几稿",
+        "by": ["draftTitle"],
+        "title": "draftTitle",
+        "order": ["draftNumber"],
+        "sameFolder": true
+      },
+      "views": [
+        {
+          "id": "tools",
+          "label": "软件",
+          "groupBy": [
+            "tool"
+          ],
+          "unit": "种软件",
+          "itemSort": [
+            "title"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "tool"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ]
     }
   },

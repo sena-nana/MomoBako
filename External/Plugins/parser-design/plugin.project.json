@@ -1,0 +1,11 @@
+{
+  "pluginId": "momobako.parser.design",
+  "build": {
+    "type": "cargo-process",
+    "sourceDir": "src",
+    "manifestPath": "Cargo.toml",
+    "outputDir": ".dist/parser-design",
+    "binaryName": "momobako_parser_design_runner",
+    "artifactPath": "momobako_parser_design_runner.exe"
+  }
+}
