@@ -39,7 +39,7 @@ impl Candidates {
         wanted: Wanted<'_>,
     ) -> Result<Self, rusqlite::Error> {
         let whole = WholeFolders::load(connection, &repo.repo_id, kinds)?;
-        let mut only = search_index::candidates(connection, repo, kinds, condition)?;
+        let mut only = search_index::candidates(connection, repo, kinds, condition);
         if let Some(only) = &mut only {
             // 主文件对外的名字和大小是整个文件夹的，索引里没有，总要看一眼。
             only.extend(whole.lead_ids().cloned());

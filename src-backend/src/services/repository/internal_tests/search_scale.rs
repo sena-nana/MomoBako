@@ -178,7 +178,6 @@ fn changing_one_condition_answers_within_the_target() {
     let found = std::cell::RefCell::new(Vec::new());
     step("横的：查索引", &|| {
         let ids = super::super::search_index::candidates(&connection, summary, &kinds, &landscape)
-            .expect("candidates")
             .expect("narrowed");
         *found.borrow_mut() = ids;
         found.borrow().len()

@@ -11,8 +11,10 @@ mod docs;
 mod lookup;
 #[cfg(test)]
 mod tests;
+mod worker;
 
 pub(super) use lookup::candidates;
+pub(super) use worker::pause;
 
 /// 索引写法的版本，改了取值或存法就加一，旧的会自动重建。
 const INDEX_FORMAT: u32 = 1;
@@ -127,6 +129,56 @@ END;
 pub(super) fn create_tables(connection: &Connection) -> Result<(), rusqlite::Error> {
     connection.execute_batch(TABLES_SQL)?;
     connection.execute_batch(QUEUE_SQL)
+}
+
+/// 表或触发器缺了就补建，并让索引整个重建：缺着的时候改过什么已经不知道了。
+///
+/// 每次打开库都查一次。队列表不在时触发器会让写素材也失败，所以不能等到搜索时再补。
+/// 补不上只记日志，库照样能用。
+pub(super) fn repair_tables(connection: &Connection) {
+    let repaired = is_complete(connection).and_then(|complete| {
+        if complete {
+            return Ok(false);
+        }
+        build::write(connection, |tx| {
+            // 等锁的时候别的线程可能补好了。
+            if is_complete(tx)? {
+                return Ok(false);
+            }
+            create_tables(tx)?;
+            tx.execute("DELETE FROM asset_index_info", [])?;
+            Ok(true)
+        })
+    });
+    let (level, message, error) = match repaired {
+        Ok(false) => return,
+        Ok(true) => ("info", "搜索索引缺了表，已经补建，下次查询时重建。", None),
+        Err(error) => (
+            "warn",
+            "搜索索引的表没能补建，搜索先整库看。",
+            Some(error.to_string()),
+        ),
+    };
+    crate::app_log!(
+        level,
+        "repository.search",
+        "repairIndexTables",
+        message,
+        serde_json::json!({ "path": connection.path(), "error": error })
+    );
+}
+
+/// 上面两段建表语句里的表和触发器是不是都在。
+fn is_complete(connection: &Connection) -> Result<bool, rusqlite::Error> {
+    let present = connection
+        .prepare_cached("SELECT name FROM sqlite_schema WHERE type IN ('table', 'trigger')")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<HashSet<_>, _>>()?;
+    Ok([TABLES_SQL, QUEUE_SQL]
+        .iter()
+        .flat_map(|sql| sql.split("IF NOT EXISTS ").skip(1))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .all(|name| present.contains(name)))
 }
 
 /// 只写到日的日期存成从 1970 年起的天数，不带时区；换了时区不用重建。

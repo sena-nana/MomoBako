@@ -76,6 +76,7 @@
   - `mode: "recordOnly"` only removes the registry entry and keeps the repository folder, `.momo`, and any app-managed state.
   - `mode: "deleteMetadata"` removes the registry entry and deletes the repository metadata directory. Local-root repositories delete `.momo` and legacy `.meta`; managed repositories delete the service-side metadata directory for that repo.
   - `mode: "deleteFolder"` removes the registry entry and recursively deletes the repository folder. Any extra app-managed state directory for the repo is also removed.
+  - The last two modes first stop the background search indexing of that repository. If it does not stop within 15 seconds the call fails and nothing is deleted.
 - `POST /repositories/{repoId}:relocate`
   - Repair a missing local filesystem repository by pointing the existing `repoId` at a new local folder.
   - Request includes `repoId` and `path`.

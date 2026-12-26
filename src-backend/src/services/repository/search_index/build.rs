@@ -6,40 +6,46 @@ use crate::services::repository::conditions::{
 };
 use crate::services::repository::field_values::field_values;
 use crate::services::repository::progress::load_progress_for_assets;
-use std::sync::PoisonError;
 
 /// 查询以前当场补多少件；再多就交给后台，这些先当成可能命中。
 const INLINE_LIMIT: usize = 500;
 /// 还差这么多件没索引到时，用索引反而比整库读慢。
 const PENDING_LIMIT: usize = 10_000;
-/// 后台一次补多少件，补完一次就让别的写入先走。
-const BATCH: usize = 1_000;
 /// 查询时最多等别的写入这么久，等不到就先不补。
 const WRITE_WAIT: Duration = Duration::from_millis(50);
 /// 换下来的旧编号超过这么多、又比有效的一半还多时清一次。
 const STALE_FLOOR: i64 = 2_000;
 
-/// 查询以前调用：索引和类型清单对得上、又补得差不多时返回真。补不上只记日志，查询照常整库看。
+/// 查询以前调用：先补一小批，剩下的和要清的旧行交给后台。外面已有事务时不能补，直接返回。
 pub(super) fn catch_up(
     connection: &Connection,
     repo_id: &str,
     kinds: &Arc<AssetKinds>,
-) -> Result<bool, rusqlite::Error> {
-    let current = is_current(connection, kinds)?;
-    let mut pending = pending_count(connection)?;
-    if (!current || pending > 0) && connection.is_autocommit() {
+) -> Result<(), rusqlite::Error> {
+    if !connection.is_autocommit() {
+        return Ok(());
+    }
+    if !is_current(connection, kinds)? || pending_count(connection)? > 0 {
         connection.busy_timeout(WRITE_WAIT)?;
         let result = settle(connection, repo_id, kinds);
         connection.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
         if let Err(error) = result {
             log_failure("catchUpFailed", repo_id, &error);
         }
-        pending = pending_count(connection)?;
-        if pending > 0 || too_stale(connection)? {
-            spawn(connection, repo_id, kinds);
-        }
     }
-    Ok(pending <= PENDING_LIMIT && is_current(connection, kinds)?)
+    // 上次没清成的旧行，没有新改动时也要再清。
+    if pending_count(connection)? > 0 || too_stale(connection)? {
+        worker::spawn(connection, repo_id, kinds);
+    }
+    Ok(())
+}
+
+/// 索引和类型清单对得上，又补得差不多了。要和查索引在同一个读事务里问。
+pub(super) fn is_ready(
+    connection: &Connection,
+    kinds: &AssetKinds,
+) -> Result<bool, rusqlite::Error> {
+    Ok(is_current(connection, kinds)? && pending_count(connection)? <= PENDING_LIMIT)
 }
 
 /// 清单变了先重新登记全部素材，再当场补一小批。
@@ -64,7 +70,7 @@ fn settle(
     Ok(())
 }
 
-fn write<T>(
+pub(super) fn write<T>(
     connection: &Connection,
     run: impl FnOnce(&Connection) -> Result<T, rusqlite::Error>,
 ) -> Result<T, rusqlite::Error> {
@@ -74,81 +80,28 @@ fn write<T>(
     Ok(result)
 }
 
-/// 正在后台补的库，一个库一次只有一个线程。
-fn running() -> std::sync::MutexGuard<'static, HashSet<PathBuf>> {
-    static RUNNING: std::sync::LazyLock<Mutex<HashSet<PathBuf>>> =
-        std::sync::LazyLock::new(Mutex::default);
-    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// 后台把剩下的补完，再清掉旧编号留下的行。
-fn spawn(connection: &Connection, repo_id: &str, kinds: &Arc<AssetKinds>) {
-    let Some(path) = connection.path().filter(|path| !path.is_empty()) else {
-        return;
-    };
-    let path = PathBuf::from(path);
-    if !running().insert(path.clone()) {
-        return;
+/// 换下来的旧编号太多时，把它们留在取值表里的行一起清掉。
+pub(super) fn clean_stale(connection: &Connection) -> Result<(), rusqlite::Error> {
+    if !too_stale(connection)? {
+        return Ok(());
     }
-    let (repo_id, kinds, database) = (repo_id.to_string(), kinds.clone(), path.clone());
-    let started = thread::Builder::new()
-        .name("search-index".to_string())
-        .spawn(move || {
-            if let Err(error) = finish(&database, &repo_id, &kinds) {
-                log_failure("backgroundBuildFailed", &repo_id, &error);
-            }
-            running().remove(&database);
-        });
-    if let Err(error) = started {
-        running().remove(&path);
-        crate::app_log!(
-            "warn",
-            "repository.search",
-            "startIndexThreadFailed",
-            "没能启动补搜索索引的线程，下次查询再试。",
-            serde_json::json!({ "error": error.to_string() })
-        );
-    }
-}
-
-fn finish(database: &Path, repo_id: &str, kinds: &AssetKinds) -> Result<(), rusqlite::Error> {
-    // 库可能刚被移走，不能顺手建一个空的。
-    let connection =
-        Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    configure_repository_connection(&connection)?;
-    loop {
-        let done = write(&connection, |tx| {
-            // 别的进程换过清单就让它去补，免得两边来回重建。
-            if !is_current(tx, kinds)? {
-                return Ok(0);
-            }
-            index_batch(tx, repo_id, kinds, BATCH)
-        })?;
-        if done == 0 {
-            break;
+    write(connection, |tx| {
+        for table in ["asset_terms", "asset_numbers"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE doc NOT IN (SELECT doc FROM asset_index)"),
+                [],
+            )?;
         }
-        thread::sleep(Duration::from_millis(5));
-    }
-    if too_stale(&connection)? {
-        write(&connection, |tx| {
-            for table in ["asset_terms", "asset_numbers"] {
-                tx.execute(
-                    &format!("DELETE FROM {table} WHERE doc NOT IN (SELECT doc FROM asset_index)"),
-                    [],
-                )?;
-            }
-            put_info(tx, "stale", "0")
-        })?;
-    }
-    Ok(())
+        put_info(tx, "stale", "0")
+    })
 }
 
-fn log_failure(action: &str, repo_id: &str, error: &rusqlite::Error) {
+pub(super) fn log_failure(action: &str, repo_id: &str, error: &rusqlite::Error) {
     crate::app_log!(
         "warn",
         "repository.search",
         action,
-        "搜索索引没有补完，这次先整库看，下次查询再补。",
+        "搜索索引这次没补完或者用不了，先整库看，下次查询再试。",
         serde_json::json!({ "repoId": repo_id, "error": error.to_string() })
     );
 }
@@ -162,7 +115,10 @@ fn signature(kinds: &AssetKinds) -> String {
         .collect()
 }
 
-fn is_current(connection: &Connection, kinds: &AssetKinds) -> Result<bool, rusqlite::Error> {
+pub(super) fn is_current(
+    connection: &Connection,
+    kinds: &AssetKinds,
+) -> Result<bool, rusqlite::Error> {
     Ok(info(connection, "signature")?.as_deref() == Some(signature(kinds).as_str()))
 }
 
@@ -173,7 +129,11 @@ fn info(connection: &Connection, key: &str) -> Result<Option<String>, rusqlite::
         .optional()
 }
 
-fn put_info(connection: &Connection, key: &str, value: &str) -> Result<(), rusqlite::Error> {
+pub(super) fn put_info(
+    connection: &Connection,
+    key: &str,
+    value: &str,
+) -> Result<(), rusqlite::Error> {
     connection.execute(
         "INSERT OR REPLACE INTO asset_index_info (key, value) VALUES (?1, ?2)",
         [key, value],
@@ -206,7 +166,7 @@ fn too_stale(connection: &Connection) -> Result<bool, rusqlite::Error> {
 }
 
 /// 清空索引，把全部素材重新登记。
-fn reset(tx: &Connection, kinds: &AssetKinds) -> Result<(), rusqlite::Error> {
+pub(super) fn reset(tx: &Connection, kinds: &AssetKinds) -> Result<(), rusqlite::Error> {
     for table in [
         "asset_index",
         "asset_index_fields",
@@ -231,7 +191,7 @@ fn reset(tx: &Connection, kinds: &AssetKinds) -> Result<(), rusqlite::Error> {
 ///
 /// 改过的素材换一个新编号：旧编号从 `asset_index` 里去掉就算作废，它留在取值表里的行以后一起清，
 /// 不用为了找到它们再多建一份索引。
-fn index_batch(
+pub(super) fn index_batch(
     tx: &Connection,
     repo_id: &str,
     kinds: &AssetKinds,

@@ -413,7 +413,6 @@ fn exact_conditions_only_touch_what_matches() {
             &fixture.kinds,
             &condition,
         )
-        .expect("candidates")
         .map(|ids| ids.len())
     };
     let poster = Condition::field("tags", "is", json!("海报"));
@@ -431,5 +430,180 @@ fn exact_conditions_only_touch_what_matches() {
             Some(FieldType::Text | FieldType::Number | FieldType::Time)
         ));
     }
+    fs::remove_dir_all(&fixture.root).ok();
+}
+
+/// 查到一半时后台提交了一批，或者整个重建了一遍：不能漏，也不能对到别的素材上。
+#[test]
+fn a_commit_in_the_middle_of_a_lookup_changes_nothing() {
+    let fixture = Fixture::new("index-snapshot");
+    let connection = &fixture.connection;
+    let repo_id = &fixture.repo.repo_id;
+    let poster = Condition::field("tags", "is", json!("海报"));
+    let mut expected = [fixture.id("海报/夏日 A.JPG"), fixture.id("海报/秋.png")];
+    expected.sort();
+    fixture.found(&poster, true);
+    let other = Connection::open(connection.path().expect("path")).expect("second connection");
+    let looked_up = |after_leaves: &dyn Fn()| {
+        let mut ids = lookup::narrowed(
+            connection,
+            &fixture.repo,
+            &fixture.kinds,
+            &poster,
+            after_leaves,
+        )
+        .expect("lookup")
+        .expect("narrowed");
+        ids.sort();
+        ids
+    };
+    let one_batch = || {
+        let done = build::write(&other, |tx| {
+            build::index_batch(tx, repo_id, &fixture.kinds, 1_000)
+        });
+        assert!(done.expect("batch") > 0);
+    };
+    let ids = looked_up(&|| {
+        asset_store::put_metadata(&other, &expected[0], "note", &json!("改过"), NOW).expect("note");
+        one_batch();
+    });
+    assert_eq!(ids, expected);
+    // 倒着重新编号，每个编号都换了素材。
+    let ids = looked_up(&|| {
+        build::write(&other, |tx| build::reset(tx, &fixture.kinds)).expect("reset");
+        let mut queued = other
+            .prepare("SELECT asset_id FROM asset_index_queue ORDER BY asset_id DESC")
+            .expect("queue");
+        let queued = queued
+            .query_map([], |row| row.get::<_, String>(0))
+            .expect("rows")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("ids");
+        other
+            .execute("DELETE FROM asset_index_queue", [])
+            .expect("clear");
+        for id in queued {
+            other
+                .execute("INSERT INTO asset_index_queue VALUES (?1)", [id])
+                .expect("requeue");
+            one_batch();
+        }
+    });
+    assert_eq!(ids, expected);
+    assert_eq!(looked_up(&|| {}), expected);
+    drop(other);
+    fs::remove_dir_all(&fixture.root).ok();
+}
+
+/// 索引的表没了或者坏了，搜索照样整库看；再打开时补建，素材也照常能改。
+#[test]
+fn a_broken_index_never_fails_a_search() {
+    let fixture = Fixture::new("index-broken");
+    let connection = &fixture.connection;
+    let poster = Condition::field("tags", "is", json!("海报"));
+    let expected = fixture.found(&poster, true);
+    let narrowed = || candidates(connection, &fixture.repo, &fixture.kinds, &poster);
+    for damage in [
+        "DROP TABLE asset_index_queue",
+        "DROP TABLE asset_terms",
+        "DROP TABLE asset_terms; CREATE TABLE asset_terms (wrong TEXT)",
+        "DROP TABLE asset_index_info; DROP TABLE asset_index; DROP TABLE asset_text",
+    ] {
+        connection.execute_batch(damage).expect(damage);
+        assert_eq!(narrowed(), None, "{damage}");
+        assert_eq!(fixture.found(&poster, true), expected, "{damage}");
+        connection
+            .execute_batch("DROP TABLE IF EXISTS asset_terms")
+            .expect("drop");
+        repair_tables(connection);
+        assert_eq!(fixture.found(&poster, true), expected, "{damage}");
+        assert_eq!(narrowed().map(|ids| ids.len()), Some(2), "{damage}");
+    }
+    // 触发器缺着的时候改的，补建以后也找得到。
+    connection
+        .execute_batch("DROP TRIGGER index_tag_insert")
+        .expect("trigger");
+    let id = fixture.id("没有元数据.txt");
+    asset_store::replace_tags(connection, &id, &["海报".to_string()]).expect("tags");
+    super::super::registry_store::ensure_repository_schema_current(connection).expect("reopen");
+    assert_eq!(fixture.found(&poster, true).len(), 3);
+    fs::remove_dir_all(&fixture.root).ok();
+}
+
+/// 要动库文件的操作叫停后台、等它退出；等不到就报错；占着的时候后台不再开始。
+#[test]
+fn the_background_worker_steps_aside() {
+    let fixture = Fixture::new("index-pause");
+    let connection = &fixture.connection;
+    fixture.found(&Condition::field("rating", "present", json!(null)), true);
+    let touch = || {
+        let id = fixture.id("没有元数据.txt");
+        asset_store::put_metadata(connection, &id, "rating", &json!(1), NOW).expect("rate");
+    };
+    let waiting = || {
+        connection
+            .query_row("SELECT COUNT(*) FROM asset_index_queue", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .expect("queue")
+    };
+    let folder = Path::new(&fixture.repo.path);
+    let database = PathBuf::from(connection.path().expect("path"));
+    // 后台一直不退出，叫停等不到。
+    let working = worker::Working::claim(&database).expect("claimed");
+    assert!(worker::Working::claim(&database).is_none());
+    assert!(worker::pause_within(folder, Duration::from_millis(50)).is_err());
+    assert!(working.stop.load(std::sync::atomic::Ordering::Relaxed));
+    // 崩溃了也会让出来。
+    let crashed = thread::spawn(move || {
+        let _working = working;
+        panic!("后台崩溃");
+    });
+    assert!(crashed.join().is_err());
+    let paused = pause(folder).expect("paused");
+    touch();
+    worker::spawn(connection, &fixture.repo.repo_id, &fixture.kinds);
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(waiting(), 1);
+    drop(paused);
+    worker::spawn(connection, &fixture.repo.repo_id, &fixture.kinds);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while waiting() > 0 && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(waiting(), 0);
+    drop(pause(folder).expect("finished"));
+    fs::remove_dir_all(&fixture.root).ok();
+}
+
+/// 上次没清成的旧行，没有新改动时查一次也会再清。
+#[test]
+fn leftovers_are_cleaned_without_new_changes() {
+    let fixture = Fixture::new("index-stale");
+    let any = Condition::field("rating", "present", json!(null));
+    fixture.found(&any, true);
+    fixture
+        .connection
+        .execute_batch(
+            "INSERT INTO asset_numbers VALUES (1, 1.0, 999999);
+             INSERT OR REPLACE INTO asset_index_info VALUES ('stale', '5000');",
+        )
+        .expect("leftovers");
+    fixture.found(&any, true);
+    let left = || {
+        fixture
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM asset_numbers WHERE doc = 999999",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("count")
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while left() > 0 && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(left(), 0);
     fs::remove_dir_all(&fixture.root).ok();
 }

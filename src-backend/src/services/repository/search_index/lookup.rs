@@ -6,6 +6,7 @@ use crate::services::local_zone::day_start;
 use crate::services::repository::conditions::{field_type, FieldType, Moment, Test};
 use crate::services::repository::field_values::{canonical_field, split_field};
 use crate::services::repository::search_engine::color_family::CLOSE_COLOR;
+use rusqlite::TransactionBehavior;
 use std::cell::OnceCell;
 
 /// 时间存成浮点秒数会丢掉最后几位，两头各放宽这么多秒。
@@ -14,17 +15,42 @@ const TIME_SLACK: f64 = 0.001;
 const NOW_SLACK: f64 = 60.0;
 
 /// 可能命中的素材编号，不带代表整个文件夹的那些主文件。`None` 是没法缩小，要看整个库。
+///
+/// 索引只为了快，它出什么错都不能让搜索失败：记下来，照样整库看。
 pub(in super::super) fn candidates(
     connection: &Connection,
     repo: &RepositorySummary,
     kinds: &Arc<AssetKinds>,
     condition: &Condition,
-) -> Result<Option<Vec<String>>, rusqlite::Error> {
+) -> Option<Vec<String>> {
     if !narrows(condition) {
-        return Ok(None);
+        return None;
     }
-    let ready = build::catch_up(connection, &repo.repo_id, kinds)?;
-    if !ready {
+    build::catch_up(connection, &repo.repo_id, kinds)
+        .and_then(|()| narrowed(connection, repo, kinds, condition, &|| {}))
+        .unwrap_or_else(|error| {
+            build::log_failure("lookupFailed", &repo.repo_id, &error);
+            None
+        })
+}
+
+/// 在一个读事务里查完。后台随时会提交一批：查叶子、换成素材编号、读队列要是各看各的，
+/// 刚换了编号又出了队列的素材就两头都没有；中途重建还会让编号对到别的素材上。
+///
+/// `after_leaves` 在查完叶子以后调用，测试用来插进一次提交。
+pub(super) fn narrowed(
+    connection: &Connection,
+    repo: &RepositorySummary,
+    kinds: &AssetKinds,
+    condition: &Condition,
+    after_leaves: &dyn Fn(),
+) -> Result<Option<Vec<String>>, rusqlite::Error> {
+    // 延迟事务从第一次读开始定住，下面全部的读都在它里面。外面已有事务就用那一个。
+    let _snapshot = connection
+        .is_autocommit()
+        .then(|| Transaction::new_unchecked(connection, TransactionBehavior::Deferred))
+        .transpose()?;
+    if !build::is_ready(connection, kinds)? {
         return Ok(None);
     }
     let lookup = Lookup {
@@ -35,6 +61,7 @@ pub(in super::super) fn candidates(
     let Reach::Docs(docs) = lookup.sides(condition)?.yes else {
         return Ok(None);
     };
+    after_leaves();
     let mut ids = lookup.asset_ids(&docs)?;
     // 排着队还没索引到的不知道命不命中，都带上。
     let mut pending = connection.prepare_cached("SELECT asset_id FROM asset_index_queue")?;
