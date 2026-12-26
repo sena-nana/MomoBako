@@ -32,7 +32,7 @@
 | `thumbnail` | 文件卡片、预览兜底和播放条封面（`src-nana/src/shell/files_view/cards.rs`、`src-nana/src/shell/inspect_view/body.rs`、`src-nana/src/shell/player_view/bar.rs`） |
 | `gpu-texture-view` | 图片预览，纹理槽 `file-preview`（`src-nana/src/shell/inspect_view/body.rs`） |
 | `qr-code` | 来源插件扫码登录（`src-nana/src/shell/admin/source_page.rs`） |
-| `empty-state`、`labeled-value` | 压缩包空目录和资源库扩展信息（`inspect_library.rs`）；插件、日志、动作页和任务弹层的空状态；设置页、下载服务和 Office 转换状态卡里的只读键值（`src-nana/src/shell/admin/marks.rs`、`src-nana/src/shell/admin/settings_view.rs`） |
+| `empty-state`、`labeled-value` | 资源库扩展信息（`inspect_library.rs`）；插件、日志、动作页和任务弹层的空状态；设置页、下载服务和 Office 转换状态卡里的只读键值（`src-nana/src/shell/admin/marks.rs`、`src-nana/src/shell/admin/settings_view.rs`） |
 | `settings`（`settings_group`、`settings_row`）、`segmented-control` | 设置页的每张卡和可调的项，主题和圆角样式是分段（`src-nana/src/shell/admin/settings_view.rs`） |
 | `status-badge` | 插件状态、依赖和执行结果、日志级别、外部接入的服务状态（`src-nana/src/shell/admin/plugin_card.rs`、`src-nana/src/shell/admin/logs_view.rs`） |
 | `card` | 插件卡片、插件设置区里下载服务和 Office 转换的状态卡、导入工具页的目标卡 |
@@ -93,7 +93,7 @@
 
 ## 没有现成组件的部分
 
-- 视频画面、PDF 页面和 3D 模型。视频帧解码后放进宿主纹理槽 `file-preview`，由 `Video` 显示；PDF 页和压缩包里的模型软件光栅成 RGBA 帧，预览框把帧编码成 PNG 画出来（`src-nana/src/shell/inspect_view/page.rs`）。3D 模型页用 `nana-ui-viewport3d` 的渲染器画到宿主纹理槽 `model-view`，由 `GpuTextureView` 显示（`src-nana/src/model_host.rs`）；线框是宿主把三角形换成细边画的，尺寸线是盖在上面的自绘。压缩包、Office 文本和 FBX、BLEND 文件头由内置预览读出（`src-nana/src/shell/inspect/native_preview.rs`）。
+- 视频画面、PDF 页面和 3D 模型。视频帧解码后放进宿主纹理槽 `file-preview`，由 `Video` 显示；PDF 页和内置预览里的模型软件光栅成 RGBA 帧，预览框把帧编码成 PNG 画出来（`src-nana/src/shell/inspect_view/page.rs`）。3D 模型页用 `nana-ui-viewport3d` 的渲染器画到宿主纹理槽 `model-view`，由 `GpuTextureView` 显示（`src-nana/src/model_host.rs`）；线框是宿主把三角形换成细边画的，尺寸线是盖在上面的自绘。Office 文本和 FBX、BLEND 文件头由内置预览读出（`src-nana/src/shell/inspect/native_preview.rs`）。
 - 系统托盘、拖出、窗口几何和系统媒体传输控件。托盘用 NanaUI 的 `install_tray`（`tray.rs`）；拖出和媒体控件由宿主用 `drag`、`windows` crate 实现（`drag_out.rs`、`system_media.rs`）；窗口几何用 NanaUI 自带的 `persist_key` 持久化（`window_state.rs` 只给描述符和存储）。系统文件对话框和文件拖入用 Nana 平台的 `WindowCommand::OpenFileDialog` 和 `FileDropEvent`。测试只断言排出的请求和命令，真效果记在 `nana-device-matrix.md`。
 - 全局快捷键：没有实现。
 - 代码高亮：没开 `syntax-highlighting`。文本预览和 Vue `text-preview` 一样显示等宽原文，不着色。

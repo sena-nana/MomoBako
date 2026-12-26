@@ -50,4 +50,4 @@
 
 ## 通过以后
 
-删掉旧的内存播放器：`src-nana/src/shell/player/wav_player.rs` 里的游标和 `PlaySoundW`、`src-nana/src/shell/inspect/support/video_preview*`（压缩包内预览还在用 `avi.rs`，留下）、`src-nana/src/dispatch/playback_source.rs` 的后备分支，以及「只解出前一段」的说明。WAV 和压缩音频的样本换算（`src-nana/src/shell/audio_decode/pcm.rs`）仍在用，留下。
+删掉旧的内存播放器：`src-nana/src/shell/player/wav_player.rs` 里的游标和 `PlaySoundW`、`src-nana/src/shell/inspect/support/video_preview*`、`src-nana/src/dispatch/playback_source.rs` 的后备分支，以及「只解出前一段」的说明。WAV 和压缩音频的样本换算（`src-nana/src/shell/audio_decode/pcm.rs`）仍在用，留下。
