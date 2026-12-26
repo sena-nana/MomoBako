@@ -17,6 +17,7 @@ const REPO: &str = "repo";
 
 fn entry(path: &str, kind: &str, thumbnail: Option<&str>) -> FileBrowserEntry {
     FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,

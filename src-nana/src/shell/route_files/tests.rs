@@ -35,6 +35,7 @@ fn scene(name: &str) -> ShellViewModel {
 fn numbered_file(index: usize) -> FileRow {
     let name = format!("file-{index:05}.png");
     FileRow::from_entry(&FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,

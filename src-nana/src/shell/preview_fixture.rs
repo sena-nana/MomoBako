@@ -46,6 +46,7 @@ pub(crate) fn asset_id(path: &str) -> String {
 pub(crate) fn row(path: &str, metadata: &Meta) -> FileRow {
     let name = path.rsplit('/').next().unwrap_or(path).to_string();
     FileRow {
+        work_folder: None,
         asset_kind: kind(metadata),
         asset_group: None,
         path: path.into(),
@@ -82,6 +83,8 @@ pub(crate) fn detail(path: &str, metadata: &Meta, version: i64) -> AssetDetail {
     AssetDetail {
         asset_kind: kind(metadata),
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: asset_id(path),
             repo_id: REPO.into(),

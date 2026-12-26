@@ -49,6 +49,11 @@ pub enum BatchMessage {
     Apply(BatchChange),
     /// 把选中的合成一组、拆开或拿出来，按现在选中的算。
     ToggleGroup,
+    /// 把这一条代表的文件夹改回普通文件夹，或者（`true`）改回一件。
+    WholeFolder {
+        path: String,
+        whole: bool,
+    },
     /// 正在改的组名：哪一组，写成了什么。
     SetGroupTitle(String, String),
     /// 把改好的组名写给整组。
@@ -599,6 +604,9 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
         BatchMessage::SetTagDraft(value) => model.files.batch.tag_draft = value,
         BatchMessage::Apply(change) => model.files.apply_batch(&ctx, change, None),
         BatchMessage::ToggleGroup => manual_group::toggle(model),
+        BatchMessage::WholeFolder { path, whole } => {
+            super::whole_folder::set_whole(model, &ctx, &path, whole);
+        }
         BatchMessage::SetGroupTitle(id, title) => {
             model.files.batch.group_draft = Some((id, title));
         }

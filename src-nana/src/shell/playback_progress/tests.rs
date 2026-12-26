@@ -233,6 +233,7 @@ fn preview(progress: Option<AssetProgress>) -> ShellViewModel {
 
 fn file_row() -> crate::shell::FileRow {
     crate::shell::FileRow {
+        work_folder: None,
         asset_kind: None,
         asset_group: None,
         size_bytes: 0,
@@ -266,6 +267,8 @@ fn detail(progress: Option<AssetProgress>) -> AssetDetail {
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: ASSET.into(),
             repo_id: "acceptance-repo".into(),

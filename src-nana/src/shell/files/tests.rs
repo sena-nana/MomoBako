@@ -18,6 +18,7 @@ mod reselect;
 
 fn entry(path: &str, name: &str, kind: &str) -> FileBrowserEntry {
     FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,

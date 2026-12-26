@@ -27,6 +27,8 @@ fn online_detail(row: &FileRow) -> AssetDetail {
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: row.asset_id.clone().unwrap_or_default(),
             repo_id: REPO.into(),

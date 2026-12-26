@@ -236,6 +236,7 @@ fn meta(key: &str, value: Value) -> MetadataEntry {
 
 fn file_entry(path: &str, asset_id: &str, metadata: BTreeMap<String, Value>) -> FileBrowserEntry {
     FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,
@@ -276,6 +277,8 @@ fn asset_detail(
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: asset_id.into(),
             repo_id: "repo".into(),

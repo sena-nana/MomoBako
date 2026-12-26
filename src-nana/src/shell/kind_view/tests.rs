@@ -255,6 +255,8 @@ fn selected(open: bool) -> ShellViewModel {
         progress: None,
         asset_kind: row.asset_kind.clone(),
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             asset_id: row.asset_id.clone().unwrap_or_default(),
             repo_id: REPO.into(),
             path,

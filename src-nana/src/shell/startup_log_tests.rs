@@ -14,6 +14,8 @@ const REPO: &str = "repo-a";
 
 fn asset(path: &str) -> AssetSummary {
     AssetSummary {
+        work_folder: None,
+        within_work: false,
         added_to_library_at: None,
         asset_id: format!("asset-{path}"),
         repo_id: REPO.into(),

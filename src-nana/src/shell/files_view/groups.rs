@@ -148,6 +148,7 @@ pub(in crate::shell) fn cover_row(group: &EntryGroup) -> FileRow {
         .unwrap_or(&group.cover_path)
         .to_string();
     FileRow::from_entry(&FileBrowserEntry {
+        work_folder: None,
         path: group.cover_path.clone(),
         extension: name
             .rsplit_once('.')

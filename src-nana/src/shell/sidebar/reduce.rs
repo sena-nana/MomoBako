@@ -9,15 +9,18 @@ pub(super) fn count_shortcuts(assets: &[ShortcutAsset], trash_count: i64) -> Sho
         ..ShortcutCounts::default()
     };
     for asset in assets.iter().filter(|asset| !asset.deleted) {
+        if asset.accessed {
+            counts.recent += 1;
+        }
+        if asset.within {
+            continue;
+        }
         counts.all += 1;
         if !asset.path.contains('/') {
             counts.uncategorized += 1;
         }
         if asset.untagged {
             counts.untagged += 1;
-        }
-        if asset.accessed {
-            counts.recent += 1;
         }
     }
     counts

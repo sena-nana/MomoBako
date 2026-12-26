@@ -34,6 +34,8 @@ pub enum LibraryEffect {
 pub struct LibraryAssets {
     repo_id: Option<String>,
     assets: Vec<AssetSummary>,
+    /// 换过几次摘要。
+    revision: u64,
     effects: Vec<LibraryEffect>,
 }
 
@@ -46,12 +48,25 @@ impl LibraryAssets {
     pub(super) fn replace(&mut self, snapshot: &RepositorySnapshot) {
         self.repo_id = Some(snapshot.repository.repo_id.clone());
         self.assets = snapshot.assets.clone();
+        self.revision += 1;
     }
 
     /// 换仓库或列表空了：上一个仓库的素材不留。
     pub(super) fn clear(&mut self) {
         self.repo_id = None;
         self.assets.clear();
+    }
+
+    /// 换过几次摘要。
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// 这个仓库里没删的素材；换过仓库时没有。
+    pub(super) fn assets_of(&self, repo_id: &str) -> impl Iterator<Item = &AssetSummary> {
+        let same = self.repo_id.as_deref() == Some(repo_id);
+        let assets = self.assets.iter().filter(move |_| same);
+        assets.filter(|asset| asset.status != "deleted")
     }
 
     /// 记下一次访问：别的仓库、摘要里没有这一条（或已经删掉）时不动；
@@ -92,10 +107,14 @@ impl LibraryAssets {
             .assets
             .iter()
             .filter(|asset| asset.status != "deleted")
+            // 整件东西里面的文件不单独列；单独打开过的仍在最近使用里。
+            .filter(|asset| !asset.within_work || category == LibraryCategory::Recent)
             .collect();
         match category {
             LibraryCategory::All => {}
-            LibraryCategory::Uncategorized => assets.retain(|asset| !asset.path.contains('/')),
+            LibraryCategory::Uncategorized => {
+                assets.retain(|asset| !placed_path(asset).contains('/'))
+            }
             LibraryCategory::Untagged => assets.retain(|asset| asset.tags.is_empty()),
             LibraryCategory::Recent => {
                 assets.retain(|asset| accessed(asset));
@@ -110,7 +129,8 @@ impl LibraryAssets {
         self.assets
             .iter()
             .map(|asset| ShortcutAsset {
-                path: asset.path.clone(),
+                path: placed_path(asset).to_string(),
+                within: asset.within_work,
                 untagged: asset.tags.is_empty(),
                 accessed: accessed(asset),
                 deleted: asset.status == "deleted",
@@ -132,6 +152,12 @@ impl LibraryAssets {
             self.assets[index].last_accessed_at = None;
         }
     }
+}
+
+/// 它放在哪：代表整个文件夹的是那个文件夹。
+fn placed_path(asset: &AssetSummary) -> &str {
+    let folder = asset.work_folder.as_ref();
+    folder.map_or(&asset.path, |folder| &folder.path)
 }
 
 fn accessed(asset: &AssetSummary) -> bool {

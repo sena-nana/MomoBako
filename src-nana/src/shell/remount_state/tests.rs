@@ -58,6 +58,7 @@ fn snapshot(count: usize) -> FileBrowserSnapshot {
         .map(|index| {
             let name = format!("file-{index:03}.txt");
             FileBrowserEntry {
+                work_folder: None,
                 thumbnail_size: None,
                 asset_kind: None,
                 asset_group: None,

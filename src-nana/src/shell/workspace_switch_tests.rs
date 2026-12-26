@@ -81,6 +81,7 @@ fn directory(repo_id: &str, path: &str, files: &[&str]) -> FileBrowserSnapshot {
     snapshot.entries = files
         .iter()
         .map(|file| FileBrowserEntry {
+            work_folder: None,
             thumbnail_size: None,
             asset_kind: None,
             asset_group: None,
@@ -894,6 +895,8 @@ fn snapshot_with(assets: Vec<AssetSummary>) -> RepositorySnapshot {
 
 fn asset_of(asset_id: &str, path: &str, version: i64) -> AssetSummary {
     AssetSummary {
+        work_folder: None,
+        within_work: false,
         added_to_library_at: None,
         asset_id: asset_id.into(),
         repo_id: ALPHA.into(),

@@ -10,6 +10,7 @@ fn workspace_with(repo_id: &str) -> WorkspaceState {
 
 fn asset(path: &str, untagged: bool, accessed: bool, deleted: bool) -> ShortcutAsset {
     ShortcutAsset {
+        within: false,
         path: path.into(),
         untagged,
         accessed,
@@ -34,13 +35,18 @@ fn shortcut_counts_skip_deleted_assets_and_use_trash_overview() {
             asset("root.png", true, true, false),
             asset("photos/cat.png", false, false, false),
             asset("gone.png", true, true, true),
+            // 整件东西里面的文件只算最近使用。
+            ShortcutAsset {
+                within: true,
+                ..asset("game.png", true, true, false)
+            },
         ],
         4,
     );
     assert_eq!(counts.all, 2);
     assert_eq!(counts.uncategorized, 1);
     assert_eq!(counts.untagged, 1);
-    assert_eq!(counts.recent, 1);
+    assert_eq!(counts.recent, 2);
     assert_eq!(counts.trash, 4);
 }
 
@@ -485,6 +491,7 @@ fn quick_access_file_is_selected_when_the_parent_directory_arrives() {
 
 fn listed_file(path: &str) -> crate::backend::services::repository::FileBrowserEntry {
     crate::backend::services::repository::FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,

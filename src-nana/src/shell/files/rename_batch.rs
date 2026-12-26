@@ -81,6 +81,8 @@ impl FilesState {
         let sources = self
             .batch_rows(ctx)
             .into_iter()
+            // 整个文件夹一次改一个，不和文件一起套模板。
+            .filter(|row| row.work_folder.is_none())
             .map(Source::of)
             .collect::<Vec<_>>();
         let taken = self

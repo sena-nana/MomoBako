@@ -15,6 +15,7 @@
 //! - `shell/files/ensure.rs`：浏览时逐条请后端生成还没有的缩略图；
 //! - `shell/files/virtual_prefetch.rs`：来源目录还有下一页时，空闲后再读下一页，只生成缩略图、不画进列表；
 //! - `shell/files/display.rs`：素材展示方式和它的持久化；
+//! - `shell/files/whole_folder.rs`：代表整个文件夹的条目按文件夹移动、改名和删除，以及改回普通文件夹；
 //! - `shell/files/sort.rs`：排序字段、方向和换排序以后的重读；
 //! - `shell/files/operation.rs`：任务弹层「仓库操作」行上属于文件表面的部分。
 //!
@@ -22,7 +23,7 @@
 
 use crate::backend::services::repository::{
     AssetGroup, AssetSummary, EagleLibraryImportSummary, FileBrowserEntry, FileBrowserSnapshot,
-    FileTreeNode,
+    FileTreeNode, WorkFolder,
 };
 
 use super::repo_operation::OperationRequests;
@@ -51,6 +52,7 @@ mod selection;
 mod sort;
 mod thumbnail;
 mod virtual_prefetch;
+mod whole_folder;
 
 pub(crate) mod local_time;
 
@@ -93,6 +95,8 @@ pub struct FileRow {
     pub asset_kind: Option<String>,
     /// 成组素材的归属：专辑、系列这些。同组成员的 `key` 相同。
     pub asset_group: Option<AssetGroup>,
+    /// 这一条代表的整个文件夹。`path` 是里面的主文件，移动、改名和删除用文件夹的路径。
+    pub work_folder: Option<WorkFolder>,
     pub asset_id: Option<String>,
     pub is_virtual: bool,
     /// 来源条目已经落在本机的文件。打开和定位优先用它，不拼仓库根。
@@ -170,6 +174,7 @@ impl FileRow {
             kind: entry.kind.clone(),
             asset_kind: entry.asset_kind.clone(),
             asset_group: entry.asset_group.clone(),
+            work_folder: entry.work_folder.clone(),
             asset_id: entry.asset_id.clone(),
             is_virtual: entry.is_virtual,
             local_absolute_path: entry.local_absolute_path.clone(),
@@ -201,6 +206,7 @@ impl FileRow {
             (!extension.is_empty()).then(|| extension.to_ascii_lowercase())
         };
         Self::from_entry(&FileBrowserEntry {
+            work_folder: asset.work_folder.clone(),
             thumbnail_size: None,
             asset_kind: None,
             asset_group: None,
@@ -239,9 +245,9 @@ impl FileRow {
     }
 
     /// 显示标题：文件去掉末尾的扩展名（不分大小写），目录保留原名。
-    /// 压缩包里的写全名，什么格式都有，一眼看得出来。
+    /// 压缩包里的写全名，什么格式都有，一眼看得出来；代表整个文件夹的写文件夹的名字。
     pub fn display_title(&self) -> String {
-        if super::archive_page::is_inside(&self.path) {
+        if self.work_folder.is_some() || super::archive_page::is_inside(&self.path) {
             return self.name.clone();
         }
         entry_display_title(&self.kind, &self.name, self.extension.as_deref())

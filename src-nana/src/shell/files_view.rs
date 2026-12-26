@@ -56,7 +56,7 @@ pub(crate) use virtual_rows::{Packing, RowSlot, row_slots};
 mod board;
 mod detail;
 pub(in crate::shell) use detail::plugin_blocks;
-mod menu;
+pub(crate) mod menu;
 #[cfg(any(test, feature = "acceptance"))]
 pub(crate) use menu::EntryMenuView;
 #[cfg(test)]

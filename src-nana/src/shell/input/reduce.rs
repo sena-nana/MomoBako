@@ -398,7 +398,8 @@ fn drag_end(
 }
 
 fn move_paths(model: &mut ShellViewModel, target: &str) {
-    let sources = normalize_move_paths(&model.input.dragged_paths, target);
+    let dragged = model.files.disk_paths(&model.input.dragged_paths);
+    let sources = normalize_move_paths(&dragged, target);
     let trash = model.workspace.panel == WorkspacePanel::Trash;
     model.input.finish_internal();
     if sources.is_empty() || trash {

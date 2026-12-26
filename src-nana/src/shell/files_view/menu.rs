@@ -6,8 +6,8 @@
 //! 点两次才出现的确认文字：禁用的按钮点不了，那样原因永远显示不出来）。
 
 use nana_ui::icons_tabler::{
-    CIRCLES_RELATION, CLIPBOARD, EYE, FILES, FOLDER_OPEN, FOLDER_SYMLINK, PENCIL, PHOTO, PHOTO_OFF,
-    PHOTO_PLUS, REFRESH, ROTATE, TRASH, UPLOAD,
+    CIRCLES_RELATION, CLIPBOARD, EYE, FILES, FOLDER, FOLDER_OPEN, FOLDER_SYMLINK, PENCIL, PHOTO,
+    PHOTO_OFF, PHOTO_PLUS, REFRESH, ROTATE, TRASH, UPLOAD,
 };
 use nana_ui::runtime::view::{AnyView, signal};
 
@@ -86,6 +86,16 @@ pub(super) fn entry_menu(model: &ShellViewModel) -> Option<AnyView> {
     let view = signal(initial);
     Projected::register(view, EntryMenuView::project);
     Some(context_menu(view, menu.x, menu.y, CHROME))
+}
+
+/// 右键菜单里各项的编号，测试用。
+#[cfg(test)]
+pub(crate) fn entry_ids(model: &ShellViewModel, path: &str) -> Vec<String> {
+    let ctx = FileContext::from_model(model);
+    let rows = model.files.listed_rows(&ctx);
+    let row = rows.into_iter().find(|row| row.path == path);
+    let entries = row.map(|row| menu_entries(model, row)).unwrap_or_default();
+    entries.iter().map(|entry| entry.id.to_string()).collect()
 }
 
 /// 右键菜单里「打开」和「定位」现在要交给系统的绝对路径。测试用来核对菜单和 `resolve_entry_absolute` 是同一条。
@@ -225,6 +235,9 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
     );
     entries.extend(leave);
     if !trash && !multiple {
+        entries.extend(whole_folder_entries(model, row));
+    }
+    if !trash && !multiple {
         let playlists = playlist_entries(model, row);
         if !playlists.is_empty() {
             let label = if row.kind == "directory" {
@@ -288,6 +301,29 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
     delete.confirm_label = trash.then_some("确认彻底删除？再点一次");
     entries.push(delete);
     entries
+}
+
+/// 代表整个文件夹的条目：进去看里面，改回普通文件夹。改回去的在它的主文件上能再改回来。
+fn whole_folder_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
+    let set = |id, label, whole| {
+        MenuEntry::new(id, label, Some(FOLDER))
+            .disabled(model.files.batch_busy())
+            .message(files(FilesMessage::Batch(BatchMessage::WholeFolder {
+                path: row.path.clone(),
+                whole,
+            })))
+    };
+    if let Some(folder) = &row.work_folder {
+        return vec![
+            MenuEntry::new("folder-inside", "打开文件夹看里面", Some(FOLDER_OPEN))
+                .message(files(FilesMessage::OpenPath(folder.path.clone()))),
+            set("folder-plain", "改回普通文件夹", false),
+        ];
+    }
+    if row.was_whole() {
+        return vec![set("folder-whole", "把整个文件夹当成一件", true)];
+    }
+    Vec::new()
 }
 
 /// 兼容的播放列表：名字前面打勾表示已经在里面。文件切换成员，目录和虚拟条目按路径加入。

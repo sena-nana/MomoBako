@@ -39,6 +39,8 @@ impl ShortcutId {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ShortcutAsset {
     pub path: String,
+    /// 在一件整个文件夹的东西里面，不单独数；单独打开过的仍算最近使用。
+    pub within: bool,
     pub untagged: bool,
     pub accessed: bool,
     pub deleted: bool,
