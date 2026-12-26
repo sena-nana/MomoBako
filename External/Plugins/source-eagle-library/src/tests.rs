@@ -241,7 +241,18 @@ fn smart_folders_survive_a_round_trip() {
         "smartFolders": written,
     }))
     .unwrap();
-    write_repository_state(&repo_root, &payload).unwrap();
+    // Eagle 自己的、我们读不懂的那一个写回以后还在。
+    let odd = json!({ "id": "odd", "name": "怪", "以后才有": 1 });
+    let metadata_path = repo_root.join("metadata.json");
+    let mut metadata = load_json_or_default(&metadata_path, json!({})).unwrap();
+    metadata["smartFolders"] = json!([odd]);
+    fs::write(&metadata_path, metadata.to_string()).unwrap();
+    for _ in 0..2 {
+        write_repository_state(&repo_root, &payload).unwrap();
+    }
+    let metadata = load_json_or_default(&metadata_path, json!({})).unwrap();
+    let kept = metadata["smartFolders"].as_array().unwrap();
+    assert_eq!((kept.len(), &kept[2]), (3, &odd));
 
     let read = load_snapshot(&repo_root)
         .unwrap()

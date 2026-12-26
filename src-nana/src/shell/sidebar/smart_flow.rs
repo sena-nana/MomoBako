@@ -9,6 +9,7 @@
 
 use crate::backend::services::repository::EntryQuery;
 
+use super::super::conditions::words::cut;
 use super::super::conditions::{self, items_of};
 use super::super::files::VirtualQuery;
 use super::super::inspect::search::pills;
@@ -73,7 +74,10 @@ impl SmartResultSummary {
     pub(crate) fn unread_note(&self) -> String {
         match self.unread.as_slice() {
             [] => String::new(),
-            unread => format!("，有条件认不出来：{}", unread.join("；")),
+            unread => {
+                let named = unread.iter().map(|text| cut(text)).collect::<Vec<_>>();
+                format!("，有条件认不出来：{}", named.join("；"))
+            }
         }
     }
 

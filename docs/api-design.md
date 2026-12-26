@@ -434,7 +434,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
   - numbers stored as text can be compared;
   - a date without a time counts as that whole day, where it used to have no effect;
   - a date that cannot be read used to be ignored and is now an unread condition;
-  - a folder that has both `sort` and `limit` may keep other files among those that tie at the limit;
+  - a folder that has both `sort` and `limit` may keep other files: names now sort by the numbers in them, files without the sorted field come last, and ties are broken by path;
   - below a parent whose old filter cannot be read a child keeps inheriting, so it lists nothing instead of more than before.
 
 ## Search API
@@ -494,7 +494,8 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
   - Response: `{ repoId, smartFolder, query, unread, results }`; `query` is the whole condition including the parents.
   - With `inherits` a file must match the parent, which may inherit in turn, and then the folder's own conditions; `sort` and `limit` come from the nearest folder that sets them.
   - `detachedByUpgrade` marks a folder that inherited under the old rules in a way the tree cannot express (the parent's formats were widened, or the child's match mode covered the parent). It was converted to its full condition with `inherits: false`, so it lists what it listed before. Saving the folder clears the mark.
-  - A smart folder saved in a mounted Eagle library is written back with its id, `parentId`, `query`, `inherits` and `detachedByUpgrade`, and read back unchanged.
+  - A smart folder saved in a mounted Eagle library is written back with its id, `parentId`, `query`, `inherits` and `detachedByUpgrade`, and read back unchanged. Eagle's own smart folders that MomoBako cannot read stay in the files as they are.
+  - Smart folders from a Source may come in any order. One whose parent is missing moves to the top level and, if it inherited, gets an unread condition in place of the parent's.
   - Eagle smart folders are converted rule by rule: rule groups, `match` and `boolean` become `all`, `any` and `none`. A folder with a rule that cannot be converted is skipped and listed in the import report with the rule.
 - `POST /repositories/{repoId}/entries:query`
   - Runs a query that is not saved: the body is `{ query }`, the response `{ repoId, query, unread, results }` with the same file-list entries. Desktop uses it to show a filtered library in the file grid.

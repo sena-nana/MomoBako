@@ -179,7 +179,7 @@ impl SidebarState {
         draft.error.clear();
         draft.busy = true;
         let (repo_id, parent_id) = (repo_id.to_string(), draft.parent());
-        let (mut query, inherits) = (draft.query.clone(), draft.inherits);
+        let (mut query, mut inherits) = (draft.query.clone(), draft.inherits);
         if !draft.mode_edit {
             self.effects.push(SidebarEffect::CreateSmartFolder(
                 SmartFolderMutationRequest {
@@ -197,6 +197,7 @@ impl SidebarState {
         // 对话框开着时那句话里的条件可能改过，照最新的存。
         if let Some(folder) = find_folder(&self.smart_folders, &smart_folder_id) {
             query.clone_from(&folder.query);
+            inherits = folder.inherits;
         }
         self.effects
             .push(SidebarEffect::UpdateSmartFolder(SmartFolderUpdateRequest {
@@ -217,6 +218,16 @@ impl SidebarState {
         result: Result<Vec<SidebarSmartFolder>, String>,
     ) -> bool {
         self.smart_draft.busy = false;
+        let done = self.apply_smart_saved_tree(repo_id, result);
+        self.save_next_smart();
+        done
+    }
+
+    fn apply_smart_saved_tree(
+        &mut self,
+        repo_id: &str,
+        result: Result<Vec<SidebarSmartFolder>, String>,
+    ) -> bool {
         if self.bound_repo_id.as_deref() != Some(repo_id) {
             eprintln!("Nana 忽略过期的智能文件夹创建结果：{repo_id}");
             self.smart_draft.error = "智能文件夹结果已过期".into();
@@ -298,7 +309,28 @@ impl SidebarState {
         self.save_next_smart();
     }
 
+    /// 接着存等着的。对话框正在存时先不发，等它的结果回来：名字和上一级照树上最新的写，
+    /// 已经删掉的不再存。
     fn save_next_smart(&mut self) {
+        if self.smart_draft.busy {
+            return;
+        }
+        let (bound, folders) = (self.bound_repo_id.as_deref(), &self.smart_folders);
+        self.smart_saving.waiting.retain_mut(|request| {
+            if bound != Some(request.repo_id.as_str()) || folders.is_empty() {
+                return true;
+            }
+            let Some(folder) = find_folder(folders, &request.smart_folder_id) else {
+                eprintln!(
+                    "Nana 智能文件夹已经删掉，不再存它的条件：{}",
+                    request.smart_folder_id
+                );
+                return false;
+            };
+            request.name.clone_from(&folder.name);
+            request.parent_id.clone_from(&folder.parent_id);
+            true
+        });
         if let Some(request) = self.smart_saving.send() {
             self.effects.push(SidebarEffect::SaveSmartQuery(request));
         }
@@ -318,10 +350,24 @@ impl SidebarState {
             let mut waiting = self.smart_saving.waiting.iter();
             waiting.any(|next| same_folder(next, &sent))
         });
+        let saved = self.apply_smart_query_tree(repo_id, smart_folder_id, again, result);
         self.save_next_smart();
+        saved
+    }
+
+    fn apply_smart_query_tree(
+        &mut self,
+        repo_id: &str,
+        smart_folder_id: &str,
+        again: bool,
+        result: Result<Vec<SidebarSmartFolder>, String>,
+    ) -> Result<Option<String>, String> {
         if self.bound_repo_id.as_deref() != Some(repo_id) {
-            eprintln!("Nana 忽略过期的智能文件夹条件：{repo_id}");
-            return Ok(None);
+            eprintln!("Nana 智能文件夹条件存好时已经换了资源库：{repo_id}");
+            return match result {
+                Err(error) if !again => Err(format!("上一个资源库里的，{error}")),
+                _ => Ok(None),
+            };
         }
         match result {
             Ok(folders) => {

@@ -78,6 +78,14 @@ struct Places<'a> {
     parent: &'a str,
 }
 
+/// 读出来的智能文件夹，和没读进来的原文。
+#[derive(Default)]
+pub(super) struct SmartFolderPlans {
+    pub(super) plans: Vec<SmartFolderPlan>,
+    /// `metadata.json` 的 `smartFolders` 和 `saved-filters.json` 里各有哪些没读进来，写回时要留着。
+    pub(super) unread: [Vec<Value>; 2],
+}
+
 pub(super) fn build_smart_folder_plans(
     repo_id: &str,
     library_smart_folders: Option<&Value>,
@@ -85,17 +93,21 @@ pub(super) fn build_smart_folder_plans(
     folder_index: &BTreeMap<String, String>,
     parent_path: &str,
     warnings: &mut Vec<EagleLibraryImportWarning>,
-) -> Result<Vec<SmartFolderPlan>, String> {
+) -> SmartFolderPlans {
     let places = Places {
         folders: folder_index,
         parent: parent_path,
     };
-    let mut plans = Vec::<SmartFolderPlan>::new();
+    let mut found = SmartFolderPlans::default();
+    let SmartFolderPlans { plans, unread } = &mut found;
     let mut used_ids = BTreeSet::new();
-    for (source, entries) in [
+    for ((source, entries), unread) in [
         ("smartFolders", library_smart_folders),
         ("saved-filters", saved_filters),
-    ] {
+    ]
+    .into_iter()
+    .zip(unread)
+    {
         let mut skip = |reason: &str, details: Value| {
             warnings.push(
                 warning("skippedSmartFolder")
@@ -111,8 +123,9 @@ pub(super) fn build_smart_folder_plans(
             skip("source is not a list", json!({ "source": source }));
             continue;
         };
-        for entry in entries {
-            let Some(entry) = entry.as_object() else {
+        for original in entries {
+            let Some(entry) = original.as_object() else {
+                unread.push(original.clone());
                 skip("entry is not an object", json!({ "source": source }));
                 continue;
             };
@@ -121,11 +134,14 @@ pub(super) fn build_smart_folder_plans(
                     .find_map(|key| normalize_non_empty_string(entry.get(*key)?))
             };
             if let Some(written) = entry.get("query").filter(|query| query.is_object()) {
-                match written_back(entry, written, plans.len() as i64) {
+                match written_back(entry, written, &places, plans.len() as i64) {
                     // 写回时两个文件里各有一份。
                     Ok(plan) if used_ids.insert(plan.smart_folder_id.clone()) => plans.push(plan),
                     Ok(_) => {}
-                    Err(reason) => skip(&reason, json!({ "source": source, "conditions": entry })),
+                    Err(reason) => {
+                        unread.push(original.clone());
+                        skip(&reason, json!({ "source": source, "conditions": entry }));
+                    }
                 }
                 continue;
             }
@@ -138,55 +154,97 @@ pub(super) fn build_smart_folder_plans(
             let details = json!({
                 "source": source, "sourceId": source_id, "name": name, "conditions": entry,
             });
-            if entry
+            let children = entry
                 .get("children")
-                .and_then(Value::as_array)
-                .is_some_and(|children| !children.is_empty())
-            {
+                .filter(|children| children.as_array().is_some_and(|items| !items.is_empty()));
+            if children.is_some() {
                 skip("nested smart folders are not imported", details.clone());
             }
             match convert(entry, &places) {
                 Ok(query) if query.condition.is_empty() => {
+                    unread.push(original.clone());
                     skip("smart folder has no conditions", details);
                 }
-                Ok(query) => plans.push(SmartFolderPlan {
-                    smart_folder_id: unique_smart_folder_id(
-                        repo_id,
-                        source,
-                        &source_id,
-                        &name,
-                        &mut used_ids,
-                    ),
-                    source_id,
-                    name,
-                    query,
-                    parent_id: None,
-                    inherits: true,
-                    detached_by_upgrade: false,
-                    sort_order: plans.len() as i64,
-                }),
-                Err(reason) => skip(&reason, details),
+                Ok(query) => {
+                    if let Some(children) = children {
+                        // 这一个自己读进来了，里面的没有：留一个没有条件的壳装着它们。
+                        unread.push(json!({ "id": source_id, "name": name, "children": children }));
+                    }
+                    plans.push(SmartFolderPlan {
+                        smart_folder_id: unique_smart_folder_id(
+                            repo_id,
+                            source,
+                            &source_id,
+                            &name,
+                            &mut used_ids,
+                        ),
+                        source_id,
+                        name,
+                        query,
+                        parent_id: None,
+                        inherits: true,
+                        detached_by_upgrade: false,
+                        sort_order: plans.len() as i64,
+                    });
+                }
+                Err(reason) => {
+                    unread.push(original.clone());
+                    skip(&reason, details);
+                }
             }
         }
     }
-    Ok(plans)
+    found
+}
+
+/// 条件里写的位置挪到导入的那个文件夹下面。
+fn relocated(condition: Condition, parent: &str) -> Condition {
+    let every = |items: Vec<Condition>| {
+        let items = items.into_iter();
+        items.map(|item| relocated(item, parent)).collect()
+    };
+    match condition {
+        Condition::All(AllOf { all }) => Condition::All(AllOf { all: every(all) }),
+        Condition::Any(AnyOf { any }) => Condition::Any(AnyOf { any: every(any) }),
+        Condition::None(NoneOf { none }) => Condition::None(NoneOf { none: every(none) }),
+        Condition::Field(mut leaf)
+            if leaf.field == "asset.folder" || (leaf.field == "asset.path" && leaf.op == "is") =>
+        {
+            let moved = |value: &mut Value| {
+                if let Value::String(path) = value {
+                    *path = prefix_relative_path(parent, path);
+                }
+            };
+            match &mut leaf.value {
+                Value::Array(values) => values.iter_mut().for_each(moved),
+                value => moved(value),
+            }
+            Condition::Field(leaf)
+        }
+        other => other,
+    }
 }
 
 /// 本程序写回 Eagle 库里的智能文件夹：编号、上一级和条件树原样读回。
 fn written_back(
     entry: &Map<String, Value>,
     query: &Value,
+    places: &Places<'_>,
     order: i64,
 ) -> Result<SmartFolderPlan, String> {
     let text = |key: &str| normalize_non_empty_string(entry.get(key)?);
     let flag = |key: &str, default| entry.get(key).and_then(Value::as_bool).unwrap_or(default);
     let id = text("id").ok_or("smart folder has no id")?;
+    let mut query =
+        EntryQuery::deserialize(query).map_err(|error| format!("unreadable query: {error}"))?;
+    if !places.parent.is_empty() {
+        query.condition = relocated(query.condition, places.parent);
+    }
     Ok(SmartFolderPlan {
         name: text("name").unwrap_or_else(|| id.clone()),
         smart_folder_id: id.clone(),
         source_id: id,
-        query: EntryQuery::deserialize(query)
-            .map_err(|error| format!("unreadable query: {error}"))?,
+        query,
         parent_id: text("parentId"),
         inherits: flag("inherits", true),
         detached_by_upgrade: flag("detachedByUpgrade", false),
@@ -640,6 +698,56 @@ mod tests {
         };
         let entry = entry.as_object().unwrap();
         convert(entry, &places).map(|query| serde_json::to_value(query).unwrap())
+    }
+
+    /// 没读进来的留着原文；本程序写回的条件导入到别处时，位置跟着挪。
+    #[test]
+    fn unread_entries_are_kept_and_places_move_along() {
+        let strange = json!({ "id": "odd", "name": "怪", "conditions": [{ "rules": [
+            { "property": "以后才有", "method": "is", "value": 1 },
+        ] }] });
+        let inner = json!([{ "id": "in", "tags": ["甲"] }]);
+        let outer = json!({ "id": "out", "name": "外", "tags": ["乙"], "children": inner });
+        let ours = json!({ "id": "smart-1", "name": "我们的", "query": { "version": 1, "where": {
+            "none": [{ "field": "asset.folder", "op": "within", "value": "角色" },
+                     { "field": "asset.path", "op": "is", "value": ["a.png"] }]
+        } } });
+        let entries = json!([strange, outer, ours]);
+        let found = build_smart_folder_plans(
+            "repo",
+            Some(&entries),
+            None,
+            &BTreeMap::new(),
+            "导入",
+            &mut Vec::new(),
+        );
+        assert_eq!(
+            found.unread[0],
+            [
+                strange,
+                json!({ "id": "out", "name": "外", "children": inner })
+            ]
+        );
+        assert_eq!(found.plans.len(), 2);
+        assert_eq!(
+            found.plans[1].query.condition,
+            Condition::none([
+                Condition::field("asset.folder", "within", "导入/角色"),
+                Condition::field("asset.path", "is", vec!["导入/a.png"]),
+            ])
+        );
+        // 留下来的再读一遍还是读不进来，不会越留越多。
+        let kept = Value::Array(found.unread[0].clone());
+        let again = build_smart_folder_plans(
+            "repo",
+            Some(&kept),
+            None,
+            &BTreeMap::new(),
+            "",
+            &mut Vec::new(),
+        );
+        assert!(again.plans.is_empty());
+        assert_eq!(again.unread[0], found.unread[0]);
     }
 
     fn leaf(field: &str, op: &str, value: Value) -> Value {

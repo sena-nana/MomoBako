@@ -170,7 +170,7 @@ fn range(leaf: &FieldCondition, label: &str, style: Style) -> Option<String> {
 }
 
 /// 太长的原文只留开头。
-fn cut(text: &str) -> String {
+pub(crate) fn cut(text: &str) -> String {
     const MOST: usize = 40;
     match text.char_indices().nth(MOST) {
         Some((end, _)) => format!("{}…", &text[..end]),

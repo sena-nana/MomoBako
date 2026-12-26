@@ -490,10 +490,8 @@ fn write_smart_folders(
     smart_folders: &[planner::SmartFolderPlan],
     now: &str,
 ) -> Result<(), String> {
-    for smart_folder in smart_folders {
-        save_smart_folder(tx, &smart_folder.record(repo_id, now)).map_err(db_error)?;
-    }
-    Ok(())
+    let folders = smart_folders.iter().map(|plan| plan.record(repo_id, now));
+    save_smart_folders(tx, folders.collect()).map_err(db_error)
 }
 
 /// 写入素材、metadata、alias、hardlink、缩略图与事件。
