@@ -354,22 +354,20 @@ fn assert_smart_folder_dialog() {
     click_label(&mut session, "新建智能文件夹");
     let _ = pump(&mut session, &mut model);
     let nodes = session.accessibility_dump();
-    for label in ["新建智能文件夹", "名称", "父级", "匹配方式", "取消", "创建"] {
+    for label in ["新建智能文件夹", "名称", "放在", "取消", "创建"] {
         assert!(has_label(&nodes, label), "新建智能文件夹缺少 {label}");
     }
     // 下拉框由字段名命名，值是当前选项。
-    for (label, value) in [("父级", "顶层智能文件夹"), ("匹配方式", "全部匹配")] {
-        let combo = nodes
-            .iter()
-            .find(|node| node.role == "combo-box" && node.label.as_deref() == Some(label))
-            .unwrap_or_else(|| panic!("下拉框 {label} 没有字段名"));
-        assert_eq!(
-            combo.value.as_deref(),
-            Some(value),
-            "下拉框 {label} 的当前值"
-        );
-    }
-    assert_eq!(input_placeholder(&session, "名称"), "例如 高评分 PSD");
+    let place = nodes
+        .iter()
+        .find(|node| node.role == "combo-box" && node.label.as_deref() == Some("放在"))
+        .expect("下拉框「放在」没有字段名");
+    assert_eq!(
+        place.value.as_deref(),
+        Some("顶层智能文件夹"),
+        "默认放在最上层"
+    );
+    assert_eq!(input_placeholder(&session, "名称"), "例如 高评分参考");
     let dialog_shot = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target/nana-live-visual/smart-folder-dialog.png");
     session

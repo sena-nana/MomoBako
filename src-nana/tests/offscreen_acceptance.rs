@@ -697,19 +697,19 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "folder-tree-refresh" => &["扫描文件夹结构", "33%"],
         "filter-bar" => &["格式筛选", "收起更多条件"],
         // 三个条件生效，都写在搜索框里，下面的网格是 cover.png。
-        "filter-bar-active" => &["去掉 png", "去掉 红色", "去掉 三星以上", "cover.png"],
+        "filter-bar-active" => &["去掉 png", "去掉 红色", "去掉 3 星以上", "cover.png"],
         // 选了红色，正在打「参」：建议里有标签和照原文找，数量是后端数的。
         "search-suggest" => &["去掉 红色", "标签 参考", "名字和信息里有「参」", "1 项"],
         // 标题照条件写。
-        "search-conditions" => &["红色、四星以上的素材", "cover.png"],
+        "search-conditions" => &["红色、评分 4 星以上的素材", "cover.png"],
         // 查询跑完没有命中：空状态写明全部资源库里没有匹配的文件。
         "search-empty" => &[
-            "全部资源库 · 查询「不存在的文件」",
+            "全部资源库 · 「不存在的文件」",
             "0 个文件",
             "没有匹配的文件",
         ],
         // 有资源库，搜索派发出去时领域服务没起来：只画交回的失败原因，不写命中。
-        "search-failed" => &["全部资源库 · 查询「封面」", "领域服务未启动"],
+        "search-failed" => &["全部资源库 · 「封面」", "领域服务未启动"],
         // 没有资源库时的日志：历史答空，写空文案（说明由 `scene_values` 检查），不写四条夹具日志。
         "logs-no-library" => &[
             "系统日志",
