@@ -338,3 +338,19 @@ fn a_repository_never_leads_to_a_network_share() {
         Some(base.join("../.git/modules/x"))
     );
 }
+
+/// 游戏引擎的项目素材比脚本多得多，照样是项目。
+#[test]
+fn a_game_engine_project_may_be_mostly_pictures() {
+    let library = Library::new("engine");
+    library.put(
+        "小游戏/project.godot",
+        "[application]\nconfig/name=\"灯塔\"\n",
+    );
+    library.touch(&["小游戏/main.gd"]);
+    for at in 0..30 {
+        library.put(&format!("小游戏/art/{at}.png"), "");
+    }
+    let (_, fields) = library.only();
+    assert_eq!(fields["title"], "灯塔", "{fields}");
+}

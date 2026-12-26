@@ -21,6 +21,10 @@ pub(in super::super) fn update_metadata_for_asset_in_transaction(
     for target_asset_id in target_asset_ids {
         let before_map = load_metadata_map_from_transaction(tx, &target_asset_id)?;
         for (key, value) in metadata {
+            // 代表哪个文件夹要看文件在哪，不写给别名。
+            if key == whole_folder::FOLDER_LEVELS_KEY && target_asset_id != asset_id {
+                continue;
+            }
             let value_type = infer_value_type(value);
             tx.execute(
                 r#"

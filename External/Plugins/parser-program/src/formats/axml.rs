@@ -171,8 +171,8 @@ fn tag(body: &[u8], head: usize, strings: &Strings, ids: &[u32], left: &mut usiz
         *left = left.saturating_sub(own.name.len() + text + 20);
         (*left > 0).then_some(own)
     });
-    Some(Tag {
-        name: strings.get(u32_le(body, head + 4)?)?,
-        attributes: attributes.collect(),
-    })
+    let attributes = attributes.collect();
+    let name = strings.get(u32_le(body, head + 4)?)?;
+    *left = left.saturating_sub(name.len());
+    Some(Tag { name, attributes })
 }

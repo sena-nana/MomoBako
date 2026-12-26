@@ -466,14 +466,14 @@ pub(super) fn settle(model: &mut ShellViewModel) {
     }
     if !stamp.is_empty() && state.stamp != stamp {
         if !state.stamp.is_empty() {
-            // 文件改过了：画面由看图重新解，图层重新读。
-            state.opening = None;
-            state.solo = None;
-            state.kept = None;
-            state.thumbs.clear();
+            // 文件改过了：先换回整张，画面由看图重新解，图层重新读。
+            show_whole(model);
+            model.designs.opening = None;
+            model.designs.thumbs.clear();
         }
-        state.stamp = stamp;
+        model.designs.stamp = stamp;
     }
+    let state = &mut model.designs;
     if state.opening.is_none() {
         state.ask(false);
     }

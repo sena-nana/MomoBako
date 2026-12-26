@@ -302,7 +302,6 @@ fn mark_all(
     Ok(assets)
 }
 
-/// 从文件往上数第几层的文件夹。数到资源库最外层或更外面时没有。
 /// 素材换了位置以后，它还代不代表原来那个文件夹。`moved` 是这次整个动了的那个文件或文件夹。
 ///
 /// `folderLevels` 只说往上几层，主文件单独离开以后会把新的位置认成一件，所以离开了就忘掉它；
@@ -345,6 +344,7 @@ pub(super) fn forget_left_folder(
     Ok(())
 }
 
+/// 从文件往上数第几层的文件夹。数到资源库最外层或更外面时没有。
 fn folder_above(path: &str, levels: u64) -> Option<&str> {
     let above = usize::try_from(levels).ok()?.checked_sub(1)?;
     ancestors(path).nth(above)

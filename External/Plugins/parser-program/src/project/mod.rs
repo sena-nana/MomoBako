@@ -71,7 +71,7 @@ pub fn is_one(look: &Look, list: &Listing) -> bool {
     marked
         && !is_shelf(look, list)
         && !is_program(list)
-        && (unity(look, list) || xcode(list).is_some() || !is_material(look))
+        && (is_engine(look, list) || xcode(list).is_some() || !is_material(look))
 }
 
 /// 放项目的地方：自己没有版本库，里面有两个以上各自有。随手装过一次依赖就会在这种地方留下 package.json。
@@ -85,6 +85,15 @@ fn is_shelf(look: &Look, list: &Listing) -> bool {
         .iter()
         .filter(|name| !name.starts_with('.') && *name != "node_modules");
     folders.take(200).filter(own).take(2).count() == 2
+}
+
+/// 游戏引擎的项目，素材比源文件多得多也正常。
+fn is_engine(look: &Look, list: &Listing) -> bool {
+    unity(look, list)
+        || list.files.iter().any(|name| {
+            let name = name.to_lowercase();
+            name == "project.godot" || name.ends_with(".uproject")
+        })
 }
 
 /// 主要放着图片和视频，源文件没几个的，是素材文件夹。装依赖带来的不看。

@@ -32,6 +32,14 @@ fn recognise(text: &str) -> Option<&'static str> {
             .into_iter()
             .find(|number| near.contains(&format!("version {number}")))
     };
+    // 全文里列着能一起用的几种 GPL，要先认它。
+    if text
+        .find("mozilla public license")
+        .is_some_and(|at| at < 200)
+        && has("2.0")
+    {
+        return Some("MPL-2.0");
+    }
     if has("gnu affero general public license")
         && !has("gnu general public license version 2")
         && version("gnu affero general public license") == Some("3")
@@ -47,9 +55,6 @@ fn recognise(text: &str) -> Option<&'static str> {
     }
     if let Some(number) = version("gnu general public license") {
         return Some(if number == "3" { "GPL-3.0" } else { "GPL-2.0" });
-    }
-    if has("mozilla public license") && has("2.0") {
-        return Some("MPL-2.0");
     }
     if has("apache license") && has("version 2.0") {
         return Some("Apache-2.0");
@@ -80,4 +85,21 @@ fn recognise(text: &str) -> Option<&'static str> {
         return Some("Zlib");
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::recognise;
+
+    /// MPL 全文的 1.12 节列着三种 GPL，不能认成它们。
+    #[test]
+    fn mozilla_text_that_lists_the_gpl_is_still_mozilla() {
+        let text = "Mozilla Public License Version 2.0\n==================\n\n1. Definitions\n\n\
+            1.12. \"Secondary License\"\n    means either the GNU General Public License, \
+            Version 2.0, the GNU Lesser General Public License, Version 2.1, the GNU Affero \
+            General Public License, Version 3.0, or any later versions of those licenses.";
+        assert_eq!(recognise(text), Some("MPL-2.0"));
+        let agpl = "GNU AFFERO GENERAL PUBLIC LICENSE\n Version 3, 19 November 2007";
+        assert_eq!(recognise(agpl), Some("AGPL-3.0"));
+    }
 }

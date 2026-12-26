@@ -335,7 +335,6 @@ fn aliases_do_not_share_the_folder_they_stand_for() {
             [lead, copy],
         )
         .unwrap();
-    set_metadata(&connection, &repo_id, lead, "folderLevels", "1");
     let value = |path: &str, key: &str| {
         connection
             .query_row(
@@ -347,6 +346,10 @@ fn aliases_do_not_share_the_folder_they_stand_for() {
             .ok()
     };
     for (path, rating) in [(lead, 4), (copy, 2)] {
+        let mut metadata = BTreeMap::from([("rating".to_string(), serde_json::json!(rating))]);
+        if path == lead {
+            metadata.insert("folderLevels".into(), serde_json::json!(1));
+        }
         let (asset_id, version) = connection
             .query_row(
                 "SELECT asset_id, version FROM assets WHERE path = ?1",
@@ -359,7 +362,7 @@ fn aliases_do_not_share_the_folder_they_stand_for() {
                 repo_id: repo_id.clone(),
                 asset_id,
                 expected_version: version,
-                metadata: BTreeMap::from([("rating".to_string(), serde_json::json!(rating))]),
+                metadata,
                 source: Some("test".to_string()),
             })
             .expect("rating should be saved");

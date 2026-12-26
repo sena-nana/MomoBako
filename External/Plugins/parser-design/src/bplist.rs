@@ -77,6 +77,12 @@ impl<'a> Table<'a> {
         Some(self.bytes.get(at..end)?.chunks_exact(self.wide).map(number))
     }
 
+    /// 这一项是不是这个词。先比长度，免得一遍遍解开很长的文字。
+    fn is(&self, index: usize, word: &str) -> bool {
+        let same = self.head(index).is_some_and(|head| head.1 == word.len());
+        same && self.text(index).as_deref() == Some(word)
+    }
+
     /// 字典里一个键的值是第几项。
     fn value(&self, index: usize, key: &str) -> Option<usize> {
         let (kind, count, at) = self.head(index)?;
@@ -84,7 +90,7 @@ impl<'a> Table<'a> {
             return None;
         }
         let mut keys = self.items(at, count)?;
-        let place = keys.position(|item| self.text(item).as_deref() == Some(key))?;
+        let place = keys.position(|item| self.is(item, key))?;
         self.items(at + count * self.wide, count)?.nth(place)
     }
 }
