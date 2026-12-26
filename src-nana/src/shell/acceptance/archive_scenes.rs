@@ -160,6 +160,7 @@ fn volume(set: &str, number: i64, count: usize, missing: &[i64], locked: bool) -
     FileBrowserEntry {
         work_folder: None,
         asset_group: Some(AssetGroup {
+            noun: None,
             key: set.into(),
             label: "压缩包".into(),
             title: set.into(),

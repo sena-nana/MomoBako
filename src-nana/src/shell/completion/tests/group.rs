@@ -43,6 +43,8 @@ fn answer(model: &mut ShellViewModel, others: &[&str]) {
     let ids = std::iter::once(target.asset_id.as_str()).chain(others.iter().copied());
     let members = ids
         .map(|id| AssetGroupMember {
+            note: Vec::new(),
+            modified_at: String::new(),
             asset_id: id.into(),
             path: id.into(),
             title: id.into(),
@@ -57,6 +59,7 @@ fn answer(model: &mut ShellViewModel, others: &[&str]) {
         })
         .collect();
     let group = AssetGroup {
+        noun: None,
         key: "k".into(),
         label: "系列".into(),
         title: "Mist Harbor Express".into(),

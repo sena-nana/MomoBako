@@ -177,6 +177,12 @@ impl RepositoryQueryService {
         Ok(WorkFile { folder, info })
     }
 
+    /// 文件内容的 SHA-256，小写十六进制。要把整个文件读一遍。
+    pub fn file_checksum(&self, request: FileReadRequest) -> Result<String, String> {
+        let path = self.resolve_file_path(request)?;
+        crate::services::repository::file_sha256(&path)
+    }
+
     /// 用户点了启动、程序也开起来以后，记一次。
     pub fn record_launch(&self, request: FileReadRequest) -> Result<(), String> {
         self.runtime

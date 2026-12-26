@@ -36,6 +36,12 @@ pub(super) struct GroupRule {
     /// 列出成员时用哪个字段当成员的标题，没写或没有值时用文件名。
     #[serde(default)]
     member_title: Option<String>,
+    /// 列出成员时还要写的几个字段，比如平台和安装方式。
+    #[serde(default)]
+    member_note: Vec<String>,
+    /// 说有几个成员时用的词，例如「个版本」。
+    #[serde(default)]
+    noun: Option<String>,
     /// 写了量词，就是说排序字段给成员连续编号。
     #[serde(default)]
     unit: Option<Units>,
@@ -90,6 +96,7 @@ struct Seed {
     order: Vec<Option<OrderValue>>,
     /// 前几个排序字段各自的量词；没有声明连续编号时是空的。
     units: Vec<String>,
+    noun: Option<String>,
 }
 
 impl Seed {
@@ -173,6 +180,7 @@ struct GroupAsset {
     extension: String,
     is_virtual: bool,
     size_bytes: u64,
+    modified_at: String,
     kind: Option<String>,
     metadata: BTreeMap<String, serde_json::Value>,
 }
@@ -194,6 +202,12 @@ impl GroupAsset {
             // 扫描时种下的标题就是文件名，不当成用户写的。
             .filter(|title| title != filename)
             .unwrap_or_else(|| stem.to_string());
+        let noted = rule.into_iter().flat_map(|rule| &rule.member_note);
+        let noted = noted.filter_map(|field| {
+            let value = self.metadata.get(field)?;
+            Some((field.clone(), value.clone()))
+        });
+        let note = noted.collect();
         let duration_ms = ["durationMs", "trackDurationMs"]
             .iter()
             .filter_map(|key| self.metadata.get(*key))
@@ -202,6 +216,8 @@ impl GroupAsset {
         let (number, unit) = number.unzip();
         AssetGroupMember {
             title,
+            note,
+            modified_at: self.modified_at,
             number,
             unit,
             duration_ms: duration_ms
@@ -246,6 +262,7 @@ impl AssetKinds {
                 subtitle: None,
                 order: Vec::new(),
                 units: Vec::new(),
+                noun: None,
             });
         }
         let rule = self.rule(kind)?;
@@ -277,6 +294,7 @@ impl AssetKinds {
                 .map(|field| metadata.get(field).and_then(OrderValue::read))
                 .collect(),
             units: rule.unit.as_ref().map(Units::words).unwrap_or_default(),
+            noun: rule.noun.clone(),
         })
     }
 
@@ -405,9 +423,12 @@ impl AssetKinds {
             .map_or(0, |index| index + 1);
         let (seeds, mut assets): (Vec<_>, Vec<_>) = found.into_iter().unzip();
         for asset in &mut assets {
-            if let Some((name, size)) = whole.name_and_size(connection, repo_id, &asset.path)? {
+            if let Some((name, totals)) = whole.name_and_totals(connection, repo_id, &asset.path)? {
                 asset.folder_name = Some(name);
-                asset.size_bytes = size.try_into().unwrap_or_default();
+                asset.size_bytes = totals.size_bytes.try_into().unwrap_or_default();
+                if let Some(modified_at) = totals.modified_at {
+                    asset.modified_at = modified_at;
+                }
             }
         }
         let group = AssetGroup {
@@ -418,6 +439,7 @@ impl AssetKinds {
             count: seeds.len(),
             position,
             unit: group_unit(seeds.iter()),
+            noun: own.noun,
             missing: missing_numbers(&seeds),
         };
         let members = seeds
@@ -548,6 +570,7 @@ impl AssetKinds {
                     extension: file.extension,
                     is_virtual: file.is_virtual,
                     size_bytes: file.size_bytes,
+                    modified_at: file.modified_at,
                     metadata,
                 }
             })
@@ -580,6 +603,7 @@ fn number_members(members: Vec<Member>) -> HashMap<String, AssetGroup> {
                     count,
                     position: index + 1,
                     unit: unit.clone(),
+                    noun: seed.noun,
                     missing: Vec::new(),
                 },
             );
@@ -633,6 +657,7 @@ struct ValuedFile {
     /// 在线条目。
     is_virtual: bool,
     size_bytes: u64,
+    modified_at: String,
 }
 
 /// 某个元数据字段的一个值：素材编号、文件和值。
@@ -651,7 +676,8 @@ fn load_field_values(
     });
     let mut stmt = connection.prepare(
         r#"
-        SELECT a.asset_id, a.path, a.extension, m.value_json, a.is_virtual, a.size_bytes
+        SELECT a.asset_id, a.path, a.extension, m.value_json, a.is_virtual, a.size_bytes,
+               a.modified_at
         FROM assets a
         JOIN metadata m ON m.asset_id = a.asset_id AND m.key = ?3
         WHERE a.repo_id = ?1
@@ -671,6 +697,7 @@ fn load_field_values(
                 extension: row.get(2)?,
                 is_virtual: row.get::<_, i64>(4)? != 0,
                 size_bytes: row.get::<_, i64>(5)?.try_into().unwrap_or_default(),
+                modified_at: row.get(6)?,
             },
             parse_json_column(&value_json)?,
         ))

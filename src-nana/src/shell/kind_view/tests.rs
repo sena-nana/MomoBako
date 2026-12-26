@@ -46,6 +46,7 @@ fn episodes(model: &ShellViewModel) -> Vec<FileRow> {
             asset_id: Some(format!("{title}{number}")),
             asset_kind: Some("anime".into()),
             asset_group: Some(AssetGroup {
+                noun: None,
                 key: title.into(),
                 label: "系列".into(),
                 title: title.into(),

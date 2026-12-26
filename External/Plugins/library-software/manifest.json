@@ -41,9 +41,13 @@
         "version",
         "platform"
       ],
+      "badge": [
+        { "field": "installerType", "only": ["便携版"] }
+      ],
       "wholeFolder": true,
       "group": {
         "label": "版本",
+        "noun": "个版本",
         "by": [
           "title",
           "vendor"
@@ -51,6 +55,11 @@
         "title": "title",
         "subtitle": "vendor",
         "memberTitle": "version",
+        "memberNote": [
+          "platform",
+          "architecture",
+          "installerType"
+        ],
         "order": [
           "version",
           "platform"

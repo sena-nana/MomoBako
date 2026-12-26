@@ -544,6 +544,7 @@ fn manual_group_scene() -> ShellViewModel {
                 BTreeMap::from([("manualGroup".into(), group)]),
             );
             entry.asset_group = Some(AssetGroup {
+                noun: None,
                 key: "g1".into(),
                 label: "组".into(),
                 title: "夏日企划".into(),

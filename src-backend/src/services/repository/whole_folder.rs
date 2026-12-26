@@ -35,10 +35,10 @@ enum Place<'a> {
 }
 
 /// 整个文件夹的合计。
-struct Totals {
-    size_bytes: i64,
+pub(super) struct Totals {
+    pub(super) size_bytes: i64,
     file_count: usize,
-    modified_at: Option<String>,
+    pub(super) modified_at: Option<String>,
 }
 
 impl WholeFolders {
@@ -194,18 +194,18 @@ impl WholeFolders {
         Ok(())
     }
 
-    /// 这个文件代表的整个文件夹的名字和大小。
-    pub(super) fn name_and_size(
+    /// 这个文件代表的整个文件夹的名字和合计。
+    pub(super) fn name_and_totals(
         &self,
         connection: &Connection,
         repo_id: &str,
         path: &str,
-    ) -> Result<Option<(String, i64)>, rusqlite::Error> {
+    ) -> Result<Option<(String, Totals)>, rusqlite::Error> {
         let Place::Lead(folder) = self.place(path, "") else {
             return Ok(None);
         };
         let totals = totals_of(connection, repo_id, folder)?;
-        Ok(Some((name_of(folder).to_string(), totals.size_bytes)))
+        Ok(Some((name_of(folder).to_string(), totals)))
     }
 
     /// 目录列表里把当成一件的子文件夹换成它的主文件。要在排序和分页之前调用。

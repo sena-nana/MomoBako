@@ -140,6 +140,7 @@ mod tests {
     fn row(path: &str, group: Option<(&str, usize, usize)>) -> FileRow {
         FileRow {
             asset_group: group.map(|(key, position, count)| AssetGroup {
+                noun: None,
                 key: key.into(),
                 label: "专辑".into(),
                 title: key.into(),

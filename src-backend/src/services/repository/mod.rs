@@ -158,6 +158,7 @@ pub(crate) use self::test_plugin::{
     call_local_filesystem, disable_local_filesystem_adapter, enable_local_filesystem_adapter,
     local_filesystem_adapter_enabled,
 };
+pub(crate) use self::thumbnail::file_sha256;
 pub use self::thumbnail::preview_media_type_for_extension;
 use self::thumbnail::*;
 use self::thumbnail_size::*;

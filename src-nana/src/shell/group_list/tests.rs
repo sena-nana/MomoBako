@@ -23,6 +23,8 @@ fn progress(status: &str, percent: f64) -> AssetProgress {
 
 fn member(path: &str, number: Option<i64>, progress: Option<AssetProgress>) -> AssetGroupMember {
     AssetGroupMember {
+        note: Vec::new(),
+        modified_at: String::new(),
         asset_id: asset_id(path),
         path: path.into(),
         extension: path
@@ -44,6 +46,7 @@ fn member(path: &str, number: Option<i64>, progress: Option<AssetProgress>) -> A
 fn group(unit: Option<&str>, missing: &[i64], members: Vec<AssetGroupMember>) -> AssetGroupMembers {
     AssetGroupMembers {
         group: AssetGroup {
+            noun: None,
             key: "k".into(),
             label: "作品".into(),
             title: "雨夜书店".into(),

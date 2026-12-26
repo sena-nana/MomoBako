@@ -317,6 +317,7 @@ fn a_selected_group_lists_its_members_and_opens_them() {
     let mut model = click_selected("b.mp3", "b", BTreeMap::new());
     let group = |position| {
         Some(AssetGroup {
+            noun: None,
             key: "专辑".into(),
             label: "专辑".into(),
             title: "雨声".into(),

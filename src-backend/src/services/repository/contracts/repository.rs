@@ -272,6 +272,10 @@ pub struct AssetGroupMember {
     pub size_bytes: u64,
     /// 组规则的 `memberTitle` 字段，没有时是去掉扩展名的文件名。
     pub title: String,
+    /// 组规则的 `memberNote` 各字段原来的值，没有值的不列。
+    pub note: Vec<(String, serde_json::Value)>,
+    /// 修改时间，代表整个文件夹时是里面最近改过的那个。
+    pub modified_at: String,
     /// 连续编号的组里这个成员的编号，不是整数时没有。
     pub number: Option<i64>,
     /// 这个编号的量词：同一组里可能有的是「卷」有的是「话」。没有编号时没有。
@@ -299,6 +303,9 @@ pub struct AssetGroup {
     pub position: usize,
     /// 连续编号的组用的量词，例如「集」。
     pub unit: Option<String>,
+    /// 说有几个成员时用的词，例如「个版本」；没有声明时用 `unit`。
+    #[serde(default)]
+    pub noun: Option<String>,
     /// 最小和最大编号之间缺的号，按整个资源库算，最多 [`Self::MAX_MISSING`] 个。
     pub missing: Vec<i64>,
 }

@@ -143,6 +143,7 @@ mod tests {
         let mut row = super::super::tests::row(path, path, "file");
         row.asset_id = Some(path.into());
         row.asset_group = Some(AssetGroup {
+            noun: None,
             key: "甲".into(),
             label: "系列".into(),
             title: "甲".into(),

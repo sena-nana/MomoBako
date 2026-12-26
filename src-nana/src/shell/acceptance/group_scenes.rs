@@ -205,6 +205,7 @@ pub(super) fn show_group(
         .map(|(path, seconds, progress)| member(path, *seconds, *progress, unit))
         .collect::<Vec<_>>();
     let group = AssetGroup {
+        noun: None,
         key: title.into(),
         label: label.into(),
         title: title.into(),
@@ -251,6 +252,8 @@ fn member(
         .and_then(|number| number.trim_start_matches('v').parse().ok());
     let duration_ms = seconds * 1_000;
     AssetGroupMember {
+        note: Vec::new(),
+        modified_at: String::new(),
         asset_id: path.into(),
         path: path.into(),
         extension: extension.into(),

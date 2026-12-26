@@ -374,7 +374,8 @@ fn group_members_follow_natural_order_with_titles_and_progress() {
             "match": [{ "extensions": ["mp3"] }],
             "group": {
                 "label": "作品", "by": ["workId"], "title": "workTitle",
-                "memberTitle": "trackTitle", "order": ["trackPath"]
+                "memberTitle": "trackTitle", "order": ["trackPath"],
+                "memberNote": ["durationMs", "bitrate"], "noun": "轨"
             }
         }),
     );
@@ -467,6 +468,15 @@ fn group_members_follow_natural_order_with_titles_and_progress() {
         .map(|member| member.thumbnail_path.is_some())
         .collect::<Vec<_>>();
     assert_eq!(pictures, [false, true, false], "缩略图跟着成员回来");
+    assert_eq!(listed.group.noun.as_deref(), Some("轨"));
+    let notes = listed.members.iter().map(|member| member.note.clone());
+    let noted = vec![("durationMs".to_string(), serde_json::json!(90000))];
+    assert_eq!(
+        notes.collect::<Vec<_>>(),
+        [vec![], noted, vec![]],
+        "只列有值的字段"
+    );
+    assert!(listed.members.iter().all(|one| !one.modified_at.is_empty()));
     let sizes = listed.members.iter().map(|member| member.size_bytes);
     assert_eq!(sizes.collect::<Vec<_>>(), [9, 9, 10], "每个文件多大");
     assert_eq!(listed.group.position, 3);
