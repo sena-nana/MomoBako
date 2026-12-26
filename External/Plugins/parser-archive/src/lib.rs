@@ -19,6 +19,7 @@ mod fields;
 mod iso;
 mod job;
 mod names;
+mod rar;
 mod split_zip;
 mod stamp;
 #[cfg(test)]

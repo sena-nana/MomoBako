@@ -36,13 +36,10 @@ pub fn volume_name(name: &str) -> Option<VolumeName> {
     let last = last.to_ascii_lowercase();
     let of = |style, set: String, number| Some(VolumeName { style, set, number });
     if last.len() >= 3 && last.bytes().all(|byte| byte.is_ascii_digit()) {
-        // `合同.2024` 不是分卷：前面还得是压缩包的扩展名。
+        // `合同.2024` 不是分卷：前面还得是压缩包的扩展名。RAR 的库接不了原样切开的，不认。
         let known = stem.rsplit_once('.').is_some_and(|(_, inner)| {
             let inner = inner.to_ascii_lowercase();
-            [
-                "7z", "zip", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso",
-            ]
-            .contains(&inner.as_str())
+            ["7z", "zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso"].contains(&inner.as_str())
         });
         let number = last.parse().ok().filter(|number| *number > 0)?;
         return known.then(|| of(Style::Numbered, stem.to_string(), number))?;

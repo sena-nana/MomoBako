@@ -12,6 +12,7 @@ use crate::directory::{self, RawEntry, TarWalk};
 use crate::iso::{self, Extents};
 use crate::job::{Ticket, Watched};
 use crate::names;
+use crate::rar::{self, Fault, Rar};
 use crate::split_zip;
 use crate::stamp;
 use crate::volumes::{volumes_of, Joined, VolumeSet};
@@ -95,6 +96,8 @@ pub struct Container {
     /// 只能从头往后解。
     pub solid: bool,
     format: Format,
+    /// RAR 里和别的条目相同的文件，取的时候换成那一个。
+    same_as: BTreeMap<usize, usize>,
     /// 对得上的密码，按包里用的编码。
     password: Option<Vec<u8>>,
 }
@@ -155,6 +158,7 @@ impl Container {
         let mut source = open_source(parts)?;
         let filled = fill(&mut source, &mut head).map_err(read_reason)?;
         let packing = packing_of(&head);
+        let mut same_as = BTreeMap::new();
         let (format, raw, solid) = if head.starts_with(b"PK") {
             (Format::Zip, zip_entries(parts)?, false)
         } else if head.starts_with(b"7z\xBC\xAF\x27\x1C") {
@@ -162,8 +166,9 @@ impl Container {
             let solid = archive.is_solid;
             (Format::Seven(Box::new(archive)), entries, solid)
         } else if head.starts_with(b"Rar!\x1A\x07") {
-            let (entries, solid) = rar_entries(&parts[0], password, ticket)?;
-            (Format::Rar, entries, solid)
+            let listing = rar::list(&parts[0], password, ticket)?;
+            same_as = listing.same_as;
+            (Format::Rar, listing.items, listing.solid)
         } else if filled == head.len() && directory::tar_header(&head) {
             (
                 Format::Tar(Packing::Plain),
@@ -208,6 +213,7 @@ impl Container {
             entries,
             solid,
             format,
+            same_as,
             password: None,
         })
     }
@@ -236,7 +242,9 @@ impl Container {
 
     /// 有加密的文件时试密码。整包一起压的从头解，所以试最前面的；别的试最小的。
     fn unlock(&mut self, password: Option<&str>, ticket: &Ticket) -> Result<(), Refusal> {
-        let locked = |(_, entry): &(usize, &Entry)| entry.encrypted && entry.size > Some(0);
+        let locked = |(index, entry): &(usize, &Entry)| {
+            entry.encrypted && entry.size > Some(0) && !self.same_as.contains_key(index)
+        };
         let mut locked = self.entries.iter().enumerate().filter(locked);
         let probe = match self.solid {
             true => locked.next(),
@@ -287,19 +295,57 @@ impl Container {
         limit: u64,
         ticket: &Ticket,
     ) -> BTreeMap<usize, Result<(), String>> {
+        if self.same_as.is_empty() {
+            return self.write_all(outputs, limit, ticket);
+        }
+        // 相同的几个只解一次，其余的照着抄。
+        let source = |index: &usize| self.same_as.get(index).copied().unwrap_or(*index);
+        let mut written = BTreeMap::new();
+        for (index, output) in outputs {
+            let place = written.entry(source(index));
+            place.or_insert_with(|| output.clone());
+        }
+        let results = self.write_all(&written, limit, ticket);
+        let size = |index: &usize| self.entries[*index].size.unwrap_or(0);
+        let done = results.iter().filter(|(_, result)| result.is_ok());
+        let done = done.fold(0, |sum: u64, (index, _)| sum.saturating_add(size(index)));
+        let mut left = limit.saturating_sub(done);
+        let copies = outputs.iter().map(|(index, output)| {
+            let (source, from) = (source(index), &written[&source(index)]);
+            let mut result = results[&source].clone();
+            if from != output && result.is_ok() {
+                result = ticket.check().and_then(|()| {
+                    left = left
+                        .checked_sub(size(&source))
+                        .ok_or_else(|| "解开后太大".to_string())?;
+                    std::fs::copy(from, output).map(drop).map_err(write_reason)
+                });
+            }
+            (*index, result)
+        });
+        copies.collect()
+    }
+
+    fn write_all(
+        &self,
+        outputs: &BTreeMap<usize, PathBuf>,
+        limit: u64,
+        ticket: &Ticket,
+    ) -> BTreeMap<usize, Result<(), String>> {
         let mut results = BTreeMap::new();
         let mut left = limit;
         let mut wanted = BTreeSet::new();
         for (index, output) in outputs {
-            match self.entries.get(*index) {
-                Some(entry) if entry.size == Some(0) && !entry.directory => {
+            let entry = self.entries.get(*index);
+            match entry.filter(|entry| !entry.directory && !entry.path.is_empty()) {
+                Some(entry) if entry.size == Some(0) => {
                     let made = File::create(output).map(drop).map_err(write_reason);
                     results.insert(*index, made);
                 }
-                Some(entry) if !entry.directory && !entry.path.is_empty() => {
+                Some(_) => {
                     wanted.insert(*index);
                 }
-                _ => {
+                None => {
                     results.insert(*index, Err("包里没有这个文件".into()));
                 }
             }
@@ -446,50 +492,59 @@ impl Container {
         Ok(())
     }
 
-    /// RAR 的库自己写文件，进度只能写完一个加一次。
+    /// RAR 的库自己写文件，进度由它边写边报。解坏了一个以后这个库接不下去，不是整包一起压的重新打开，从
+    /// 下一个接着来。
     fn visit_rar(
         &self,
         wanted: &BTreeSet<usize>,
         ticket: &Ticket,
         each: &mut Visit,
     ) -> Result<(), String> {
-        let archive = match &self.password {
-            Some(password) => unrar::Archive::with_password(&self.parts[0], password),
-            None => unrar::Archive::new(&self.parts[0]),
-        };
-        let mut archive = archive
-            .open_for_processing()
-            .map_err(|error| rar_reason(&error))?;
-        for index in 0..=wanted.last().copied().unwrap_or_default() {
-            ticket.check()?;
-            let Some(entry) = archive.read_header().map_err(|error| rar_reason(&error))? else {
-                break;
-            };
-            if !wanted.contains(&index) {
-                archive = entry.skip().map_err(|error| rar_reason(&error))?;
-                continue;
+        let last = wanted.last().copied().unwrap_or_default();
+        let mut start = 0;
+        while wanted.range(start..).next().is_some() {
+            let password = self.password.as_deref().map(String::from_utf8_lossy);
+            let rar = Rar::extracting(&self.parts[0], password.as_deref(), ticket);
+            let mut rar = rar.map_err(Fault::reason)?;
+            let mut broken = None;
+            for index in 0..=last {
+                ticket.check()?;
+                if !rar.advance().map_err(Fault::reason)? {
+                    return Ok(());
+                }
+                if index < start || !wanted.contains(&index) {
+                    rar.skip().map_err(Fault::reason)?;
+                    continue;
+                }
+                let mut state = None;
+                let more = each(
+                    index,
+                    Content::Rar(&mut |output| {
+                        let done = match output {
+                            Some(output) => rar.write(output),
+                            None => rar.test(),
+                        };
+                        state = Some(done.is_ok());
+                        done.map_err(Fault::reason)
+                    }),
+                );
+                if !more {
+                    return Ok(());
+                }
+                match state {
+                    Some(true) => {}
+                    // 没去读的接着跳过。
+                    None => rar.skip().map_err(Fault::reason)?,
+                    Some(false) => {
+                        broken = Some(index);
+                        break;
+                    }
+                }
             }
-            let (mut entry, mut after) = (Some(entry), None);
-            let more = each(
-                index,
-                Content::Rar(&mut |output| {
-                    let entry = entry.take().ok_or("已经读过了")?;
-                    let done = match output {
-                        Some(output) => entry.extract_to(output),
-                        None => entry.test(),
-                    };
-                    after = Some(done.map_err(|error| rar_reason(&error))?);
-                    Ok(())
-                }),
-            );
-            // 没去读的接着跳过；读坏了的这个库接不下去。
-            archive = match (after, entry) {
-                (Some(archive), _) => archive,
-                (None, Some(entry)) => entry.skip().map_err(|error| rar_reason(&error))?,
-                (None, None) => return Err("RAR 已损坏".into()),
-            };
-            if !more {
-                break;
+            match broken {
+                Some(index) if !self.solid => start = index + 1,
+                Some(_) => return Err("RAR 已损坏".into()),
+                None => return Ok(()),
             }
         }
         Ok(())
@@ -543,9 +598,12 @@ fn write_out(content: Content, output: &Path, size: u64, ticket: &Ticket) -> Res
         Content::Failed(reason) => return Err(reason),
         Content::Rar(next) => {
             next(Some(output))?;
-            let written = std::fs::metadata(output).map_err(write_reason)?.len();
-            ticket.add(written);
-            return Ok(written);
+            // 库会照着包里写的建链接，这里只要真的文件。
+            let written = std::fs::symlink_metadata(output).map_err(write_reason)?;
+            if !written.is_file() {
+                return Err("这是链接，不取".into());
+            }
+            return Ok(written.len());
         }
         Content::Reader(reader) => reader,
     };
@@ -685,56 +743,6 @@ fn seven_entries(
     Ok((archive, entries))
 }
 
-fn rar_entries(
-    path: &Path,
-    password: Option<&str>,
-    ticket: &Ticket,
-) -> Result<(Vec<RawEntry>, bool), Refusal> {
-    let refusal = |error: unrar::error::UnrarError| match error.code {
-        unrar::error::Code::MissingPassword | unrar::error::Code::BadPassword => {
-            Refusal::Password {
-                wrong: password.is_some(),
-                names_hidden: true,
-            }
-        }
-        _ => Refusal::Failed(rar_reason(&error)),
-    };
-    let archive = match password {
-        Some(password) => unrar::Archive::with_password(path, password),
-        None => unrar::Archive::new(path),
-    };
-    let list = archive.open_for_listing().map_err(refusal)?;
-    let (solid, hidden) = (list.is_solid(), list.has_encrypted_headers());
-    let mut listing = directory::Listing::default();
-    for entry in list {
-        ticket.check()?;
-        let entry = match entry {
-            // 文件名加了密又给错密码时，老格式解出来是乱的，报成「已损坏」。
-            Err(_) if hidden && password.is_some() => {
-                return Err(Refusal::Password {
-                    wrong: true,
-                    names_hidden: true,
-                })
-            }
-            entry => entry.map_err(refusal)?,
-        };
-        let time = entry.file_time;
-        let item = RawEntry {
-            name: entry.filename.to_string_lossy().into_owned().into_bytes(),
-            size: entry.unpacked_size,
-            directory: entry.is_directory(),
-            encrypted: entry.is_encrypted(),
-            modified: stamp::dos((time >> 16) as u16, time as u16),
-        };
-        listing.push(item).map_err(read_reason)?;
-    }
-    // 坏文件也会被库当成空包列出来，不报错。
-    if listing.items.is_empty() {
-        return Err(Refusal::Failed("没有读到任何文件，可能已损坏".into()));
-    }
-    Ok((listing.items, solid))
-}
-
 /// 走 TAR 时用得到的两件事，不管外面有没有压缩。
 trait Walk {
     fn advance(&mut self) -> io::Result<Option<RawEntry>>;
@@ -860,16 +868,6 @@ fn zip_reason(error: &zip::result::ZipError) -> String {
 
 fn seven_reason(error: &sevenz_rust2::Error) -> String {
     format!("7z 已损坏或用了不支持的压缩方式（{error}）")
-}
-
-fn rar_reason(error: &unrar::error::UnrarError) -> String {
-    match error.code {
-        unrar::error::Code::EOpen => "RAR 后面还有卷不在".into(),
-        unrar::error::Code::ECreate | unrar::error::Code::EWrite => {
-            format!("写不出文件（{error}）")
-        }
-        _ => format!("RAR 已损坏（{error}）"),
-    }
 }
 
 fn tar_reason(error: io::Error) -> String {

@@ -389,6 +389,7 @@ fn a_password_is_asked_for_and_checked() {
         (seven.clone(), "mist", true),
         (fixtures.join("crypted.rar"), "unrar", false),
         (fixtures.join("hidden-names.rar"), "password", true),
+        (fixtures.join("chinese-password.rar"), "潮位2026", false),
     ] {
         let list = |password: Option<&str>| {
             let asked = json!({ "absolutePath": path, "password": password });
@@ -674,3 +675,6 @@ fn long_jobs_report_and_stop() {
     let broken = job::run("broken", |_| panic!("解码库崩了"));
     assert!(broken.is_err());
 }
+
+#[path = "rar_tests.rs"]
+mod rar_tests;
