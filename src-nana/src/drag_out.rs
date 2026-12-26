@@ -58,6 +58,8 @@ fn queue_windows(
     window: &nana_ui::WindowHandle,
     files: Vec<std::path::PathBuf>,
 ) -> Result<(), String> {
+    use nana_ui::DesktopWindowHandleExt;
+
     let redraw = window.clone();
     let mut request = window.with_native_handle(move |handle| {
         let result = drag::start_drag(

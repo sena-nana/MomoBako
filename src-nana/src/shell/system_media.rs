@@ -218,6 +218,7 @@ fn file_thumbnail(shell: &ShellViewModel) -> Option<String> {
 mod host {
     use std::sync::Mutex;
 
+    use nana_ui::DesktopWindowHandleExt;
     use raw_window_handle::RawWindowHandle;
     use windows::Foundation::{TimeSpan, TypedEventHandler};
     use windows::Media::{
