@@ -158,7 +158,10 @@ fn read_office(bytes: &[u8]) -> Result<String, String> {
         let file = archive
             .by_index(index)
             .map_err(|error| format!("无法读取文档条目：{error}"))?;
-        let name = file.name().replace('\\', "/");
+        let name = file
+            .name()
+            .map_err(|error| format!("无法读取文档条目名：{error}"))?
+            .replace('\\', "/");
         if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
             slides.push(name);
         }
@@ -260,7 +263,11 @@ fn zip_text(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Optio
         let mut file = archive
             .by_index(index)
             .map_err(|error| format!("无法读取文档条目：{error}"))?;
-        if file.name().replace('\\', "/") != name {
+        let entry_name = file
+            .name()
+            .map_err(|error| format!("无法读取文档条目名：{error}"))?
+            .replace('\\', "/");
+        if entry_name != name {
             continue;
         }
         let mut text = String::new();
@@ -426,7 +433,11 @@ fn summarize_3mf(bytes: &[u8]) -> Result<String, String> {
             eprintln!("Nana 3MF 条目读取失败：{error}");
             format!("无法读取 3MF 条目：{error}")
         })?;
-        names.push(file.name().replace('\\', "/"));
+        let name = file.name().map_err(|error| {
+            eprintln!("Nana 3MF 条目名读取失败：{error}");
+            format!("无法读取 3MF 条目名：{error}")
+        })?;
+        names.push(name.replace('\\', "/"));
     }
     let model_name = names
         .iter()

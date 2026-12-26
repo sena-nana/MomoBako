@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.39", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 notify = "8.2"
 tiny_http = "0.12"
@@ -18,7 +18,7 @@ sha2 = "0.11"
 sha1 = "0.10"
 hex = "0.4"
 getrandom = "0.3"
-zip = { version = "8.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 mutsuki-runtime-contracts = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }
 mutsuki-plugin-api = { git = "https://github.com/sena-nana/Mutsuki.git", rev = "3effdec3c2114198758b9c0c7619efc151a71b56" }

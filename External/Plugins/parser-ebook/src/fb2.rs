@@ -99,6 +99,7 @@ fn read(path: &Path) -> Result<String, String> {
             ZipArchive::new(reader).map_err(|error| format!("压缩包打不开（{error}）"))?;
         let name = zip
             .file_names()
+            .flatten()
             .find(|name| name.to_lowercase().ends_with(".fb2"));
         let name = name.ok_or("压缩包里没有 FB2")?.to_string();
         let entry = zip

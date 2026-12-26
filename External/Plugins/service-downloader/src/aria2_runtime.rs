@@ -477,7 +477,10 @@ fn extract_aria2_archive(archive_path: &Path, runtime_dir: &Path) -> Result<(), 
     };
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
-        let entry_name = entry.name().replace('\\', "/");
+        let entry_name = entry
+            .name()
+            .map_err(|error| error.to_string())?
+            .replace('\\', "/");
         if !entry_name.ends_with(expected_name) {
             continue;
         }

@@ -1,5 +1,6 @@
 //! 打成 zip 的几种：Sketch、XD、Figma、Procreate、Krita、OpenRaster。取文件都有大小上限。
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
@@ -31,7 +32,11 @@ impl Package {
     }
 
     pub fn names(&self) -> Vec<String> {
-        self.archive.file_names().map(String::from).collect()
+        self.archive
+            .file_names()
+            .flatten()
+            .map(Cow::into_owned)
+            .collect()
     }
 
     /// 取一个文件；没有的是 `None`，解开超过 `most` 的报错。

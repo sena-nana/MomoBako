@@ -120,7 +120,11 @@ impl Package {
         let mut buffer = Vec::new();
         loop {
             let event = reader.read_event_into(&mut buffer);
-            match event.map_err(|error| format!("里面的 XML 有错（{error}）"))? {
+            let event = event.map_err(|error| match error {
+                quick_xml::Error::Io(error) => format!("解不开 {name}（{error}）"),
+                error => format!("里面的 XML 有错（{error}）"),
+            });
+            match event? {
                 Event::Eof => break,
                 event => each(&event)?,
             }

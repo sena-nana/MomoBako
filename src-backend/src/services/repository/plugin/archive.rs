@@ -76,6 +76,7 @@ pub(super) fn find_zip_plugin_manifest<R: Read + std::io::Seek>(
             .by_index(index)
             .map_err(|error| error.to_string())?
             .name()
+            .map_err(|error| error.to_string())?
             .replace('\\', "/")
             .trim_start_matches('/')
             .to_string();
@@ -262,6 +263,7 @@ pub(crate) fn extract_zip_plugin<R: Read + std::io::Seek>(
         let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
         let entry_name = entry
             .name()
+            .map_err(|error| error.to_string())?
             .replace('\\', "/")
             .trim_start_matches('/')
             .to_string();

@@ -132,7 +132,10 @@ fn plan_archive_import(
         let entry = archive
             .by_index(index)
             .map_err(|error| format!("failed to read zip entry: {error}"))?;
-        let archive_name = entry.name().to_string();
+        let archive_name = entry
+            .name()
+            .map_err(|error| format!("failed to read zip entry name: {error}"))?
+            .into_owned();
         let normalized = normalize_archive_entry_path(&archive_name)?;
         if normalized.is_empty() {
             continue;

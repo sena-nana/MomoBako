@@ -171,26 +171,30 @@ fn copies_are_counted_before_they_are_made() {
     assert!(opened(&path).is_err_and(|error| error.contains("绕成了圈")));
 }
 
-/// 压缩包写着很小、解出来很大的，按真正解出来的算。
+/// 解出来超过额度的停在额度上；写着很小、解出来很大的，停在它自己写的大小上。
 #[test]
 fn zip_bombs_are_cut_off() {
     let folder = Folder::new("bomb");
     let mut bytes = zipped(&[("3D/3dmodel.model", &" ".repeat(8 * 1024 * 1024))]);
+    let refused = |path: &std::path::Path| {
+        let mut package = crate::threemf::Package::open(path).expect("zip");
+        package.left = 1024 * 1024;
+        let sheet = package.sheet("3D/3dmodel.model", &mut Default::default());
+        (sheet.err().expect("refused"), package.left)
+    };
+    let (error, left) = refused(&folder.put("a.3mf", bytes.clone()));
+    assert!(error.contains("太大"), "{error}");
+    assert_eq!(left, 0);
+
     // 把目录里写着的解压大小改成 100。
     let entry = bytes
         .windows(4)
         .rposition(|four| four == b"PK\x01\x02")
         .expect("directory");
     bytes[entry + 24..entry + 28].copy_from_slice(&100_u32.to_le_bytes());
-    let path = folder.put("a.3mf", bytes);
-    let mut package = crate::threemf::Package::open(&path).expect("zip");
-    package.left = 1024 * 1024;
-    let error = package
-        .sheet("3D/3dmodel.model", &mut Default::default())
-        .err()
-        .expect("refused");
-    assert!(error.contains("太大"), "{error}");
-    assert_eq!(package.left, 0);
+    let path = folder.put("b.3mf", bytes);
+    let (error, _) = refused(&path);
+    assert!(error.contains("解不开"), "{error}");
     assert!(opened(&path).is_err());
 }
 

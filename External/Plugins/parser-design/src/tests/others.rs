@@ -20,7 +20,7 @@ fn chunk(name: &[u8; 4], bytes: &[u8]) -> Vec<u8> {
 #[test]
 fn clip_studio_reads_its_database() {
     let folder = Folder::new("clip");
-    let database = Connection::open_in_memory().expect("database");
+    let mut database = Connection::open_in_memory().expect("database");
     database
         .execute_batch(
             "CREATE TABLE Canvas(CanvasWidth REAL, CanvasHeight REAL, CanvasResolution REAL,

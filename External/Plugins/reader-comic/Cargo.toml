@@ -20,7 +20,7 @@ serde_json = "1"
 sevenz-rust2 = { version = "0.21", default-features = false, features = ["bzip2", "deflate", "ppmd"] }
 tar = { version = "0.4", default-features = false }
 unrar = "0.5"
-zip = { version = "8.6", default-features = false, features = ["bzip2", "deflate", "deflate64", "lzma"] }
+zip = { version = "9.10", default-features = false, features = ["bzip2", "deflate", "deflate64", "lzma"] }
 
 # 测试里现造 7z。
 [dev-dependencies]

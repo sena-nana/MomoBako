@@ -1,5 +1,6 @@
 //! MSIX 和 APPX：ZIP 里的 `AppxManifest.xml` 写着名字、版本、架构和图标。
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::path::Path;
 
@@ -140,6 +141,7 @@ fn picture(zip: &mut Zip, logo: &str) -> Option<image::RgbaImage> {
     let (stem, extension) = logo.rsplit_once('.')?;
     let names: Vec<String> = zip
         .file_names()
+        .flatten()
         .filter(|name| {
             let name = name.to_ascii_lowercase();
             let rest = name
@@ -147,7 +149,7 @@ fn picture(zip: &mut Zip, logo: &str) -> Option<image::RgbaImage> {
                 .and_then(|rest| rest.strip_suffix(extension));
             rest.is_some_and(|rest| rest.starts_with('.') && !rest.contains("contrast"))
         })
-        .map(String::from)
+        .map(Cow::into_owned)
         .collect();
     let sized = names.into_iter().filter_map(|name| {
         let size = zip.by_name(&name).ok()?.size();

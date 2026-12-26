@@ -82,7 +82,7 @@ impl Page {
                 let zip = open_zip(&look.opened(file)).ok()?;
                 let found = SIGNS
                     .iter()
-                    .find(|(sign, _)| zip.file_names().any(|name| name.ends_with(sign)));
+                    .find(|(sign, _)| zip.file_names().flatten().any(|name| name.ends_with(sign)));
                 found.map(|(_, engine)| *engine)
             }
         }

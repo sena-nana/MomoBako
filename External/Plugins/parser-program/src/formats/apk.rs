@@ -79,8 +79,9 @@ fn label(choices: Vec<Choice>) -> Option<String> {
 
 /// 装着哪几种机器的本机代码。没有本机代码的哪种都能用。
 fn architecture(zip: &Zip) -> Option<&'static str> {
-    let mut found: Vec<&str> = zip
-        .file_names()
+    let names: Vec<_> = zip.file_names().flatten().collect();
+    let mut found: Vec<&str> = names
+        .iter()
         .filter_map(|name| {
             name.strip_prefix("lib/")?
                 .split_once('/')
@@ -99,13 +100,13 @@ fn architecture(zip: &Zip) -> Option<&'static str> {
 }
 
 fn signer(zip: &mut Zip) -> Option<signature::Signature> {
-    let name = zip.file_names().find(|name| {
+    let name = zip.file_names().flatten().find(|name| {
         name.starts_with("META-INF/")
             && [".RSA", ".DSA", ".EC"]
                 .iter()
                 .any(|end| name.ends_with(end))
     })?;
-    let name = name.to_string();
+    let name = name.into_owned();
     signature::read(&entry(zip, &name, MAX_MANIFEST)?)
 }
 

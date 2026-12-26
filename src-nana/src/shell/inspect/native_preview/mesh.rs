@@ -387,7 +387,7 @@ fn mesh_from_3mf(bytes: &[u8]) -> Option<MeshData> {
     let mut xml = String::new();
     for index in 0..archive.len() {
         let mut file = archive.by_index(index).ok()?;
-        let name = file.name().replace('\\', "/");
+        let name = file.name().ok()?.replace('\\', "/");
         if name.to_ascii_lowercase().ends_with("3dmodel.model") {
             use std::io::Read;
             file.read_to_string(&mut xml).ok()?;

@@ -242,8 +242,9 @@ fn zip_items(path: &Path) -> Result<Vec<Item>, String> {
     }
     Ok((0..archive.len())
         .map(|index| match archive.by_index_raw(index) {
+            // 名字解不出来的按空名字算，编号照占。
             Ok(file) if file.is_file() => Item {
-                name: file.name().replace('\\', "/"),
+                name: file.name().unwrap_or_default().replace('\\', "/"),
                 size: file.size(),
             },
             _ => Item {

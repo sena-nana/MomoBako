@@ -2,6 +2,7 @@
 //!
 //! 整本一次换成段落。有版权保护的不拆，说明原因；只有字体被混淆的照常读，不用那几个字体。
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read};
@@ -157,10 +158,10 @@ fn find(book: &ZipArchive<BufReader<File>>, name: &str) -> Option<String> {
     if book.index_for_name(name).is_some() {
         return Some(name.to_string());
     }
-    let mut names = book.file_names();
+    let mut names = book.file_names().flatten();
     names
         .find(|other| other.eq_ignore_ascii_case(name))
-        .map(str::to_string)
+        .map(Cow::into_owned)
 }
 
 fn read_entry(
