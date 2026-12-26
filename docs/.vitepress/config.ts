@@ -28,6 +28,7 @@ export default defineConfig({
           { text: "整体检查", link: "/project-review" },
           { text: "接下来的方案", link: "/next-plan" },
           { text: "接下来的架构变更", link: "/next-architecture" },
+          { text: "补齐 Eagle 差距的方案", link: "/eagle-gap-plan" },
         ],
       },
     ],
