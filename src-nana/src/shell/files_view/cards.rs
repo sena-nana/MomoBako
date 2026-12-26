@@ -21,9 +21,9 @@ use nana_ui::runtime::view::{
     widget,
 };
 use nana_ui::runtime::{
-    Activate, AlignSpec, ContentFit, JustifySpec, LengthSpec, ListItem, NodeStyle,
-    PointerDragPhase, PointerDragged, PointerHoverChanged, RadiusTier, SecondaryPress,
-    SemanticColorRole, SemanticPaint, Stack, Text, Thumbnail,
+    Activate, AlignSpec, JustifySpec, LengthSpec, ListItem, NodeStyle, PointerDragPhase,
+    PointerDragged, PointerHoverChanged, RadiusTier, SecondaryPress, SemanticColorRole,
+    SemanticPaint, Stack, Text,
 };
 use nana_ui_core::{Icon, SemanticColorMix, SpacingStep, TextWeight};
 
@@ -36,7 +36,7 @@ use super::super::pointer_gesture::{ENTRY_DRAG_PX, EntryKind, EntryNode, registe
 use super::bind::StyleField;
 use super::columns;
 use super::file_message;
-use super::style::{self, PreviewPainter, Tone};
+use super::style::{self, Tone};
 use crate::theme_map::tiers;
 
 mod hover;
