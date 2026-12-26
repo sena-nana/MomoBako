@@ -21,6 +21,7 @@ use nana_ui::runtime::{
 };
 
 use super::super::ShellViewModel;
+use super::super::archive_page::{self, take_section};
 use super::super::completion;
 use super::super::files::{FileContext, FileRow, hardlink_label, local_time};
 use super::super::inspect_library::format_original_size;
@@ -58,6 +59,8 @@ enum DetailKind {
         metadata: bool,
         trash: bool,
     },
+    /// 打开着的压缩包自己：不画图，它的内容就在左边。套着的包没有素材可改。
+    Pack { key: String },
     /// 封面视图里选中的一组。
     LibraryGroup,
     /// 没有选择，或者预览页打开着：详情不建，元数据编辑区只在预览页里有一份。
@@ -301,6 +304,16 @@ impl Projection {
             };
             return;
         }
+        if let Some(row) = archive_page::inside(model).and(archive_page::pack_row(model)) {
+            self.entry = entry_view(model, ctx, row);
+            self.hero = hero_target(model, ctx, row);
+            self.blocks = plugin_blocks_for(model, row);
+            self.key = DetailKey {
+                kind: DetailKind::Pack { key: row.key() },
+                scroll: format!("pack-{}", row.key()),
+            };
+            return;
+        }
         if let Some(group) = GroupDetailView::of(model) {
             self.key = DetailKey {
                 kind: DetailKind::LibraryGroup,
@@ -380,11 +393,10 @@ fn entry_view(model: &ShellViewModel, ctx: &FileContext, row: &FileRow) -> Entry
     }
     EntryView {
         title: row.display_title(),
-        subline: row
-            .path
-            .rsplit_once('/')
-            .map(|(parent, _)| parent.replace('/', " / "))
-            .unwrap_or_default(),
+        subline: archive_page::whereabouts(&row.path).unwrap_or_else(|| {
+            let parent = row.path.rsplit_once('/');
+            parent.map_or_else(String::new, |(parent, _)| parent.replace('/', " / "))
+        }),
         facts,
         dates,
         hardlink: hardlink_label(row.hardlink_state.as_deref()).to_string(),
@@ -451,7 +463,8 @@ fn frame_style(look: FrameLook) -> NodeStyle {
 fn scroller(key: &DetailKey, signals: DetailSignals, metadata: MetadataSignals) -> AnyView {
     let body = match &key.kind {
         DetailKind::Idle => return ().into_any(),
-        DetailKind::Multi => multi_card(signals),
+        DetailKind::Multi => multi_card(signals, metadata),
+        DetailKind::Pack { key } => entry_card(signals, key, Card::Pack, metadata),
         DetailKind::Group(key) => group::group_card(
             signals.summary,
             signals.preview,
@@ -466,7 +479,14 @@ fn scroller(key: &DetailKey, signals: DetailSignals, metadata: MetadataSignals) 
             key: entry,
             metadata: editable,
             trash,
-        } => entry_card(signals, entry, *editable, *trash, metadata),
+        } => {
+            let card = match (*editable, *trash) {
+                (true, _) => Card::File,
+                (false, true) => Card::Trash,
+                (false, false) => Card::Folder,
+            };
+            entry_card(signals, entry, card, metadata)
+        }
         DetailKind::LibraryGroup => group_detail::group_card(signals.library_group),
     };
     let content = tiers::pad_xy(
@@ -511,7 +531,7 @@ fn section(
 }
 
 /// 选了几项：叠成一摞的图、项数和总大小、批量编辑，再是一列动作。
-fn multi_card(signals: DetailSignals) -> AnyView {
+fn multi_card(signals: DetailSignals, metadata: MetadataSignals) -> AnyView {
     let summary = signals.summary;
     card(
         vec![
@@ -523,6 +543,7 @@ fn multi_card(signals: DetailSignals) -> AnyView {
             ),
             batch_panel(signals.batch),
             action_list(signals.actions),
+            take_section(metadata.take()),
             lookup_panel(signals.lookup),
         ],
         "file-detail-card",
@@ -531,13 +552,8 @@ fn multi_card(signals: DetailSignals) -> AnyView {
 
 /// 选了一项。文件（不在回收站里）能直接改星级、备注、标签和链接，后面是能补上的信息；
 /// 回收站里最下面是还原和彻底删除。
-fn entry_card(
-    signals: DetailSignals,
-    key: &str,
-    editable: bool,
-    trash: bool,
-    metadata: MetadataSignals,
-) -> AnyView {
+fn entry_card(signals: DetailSignals, key: &str, kind: Card, metadata: MetadataSignals) -> AnyView {
+    let editable = matches!(kind, Card::File | Card::Pack);
     let entry = signals.entry;
     let read = move |pick: fn(&EntryView) -> &String| move || entry.with(|view| pick(view).clone());
     let fact = |key: &'static str, pick: fn(&EntryView) -> &String| {
@@ -560,8 +576,12 @@ fn entry_card(
     if editable {
         facts.push(metadata_link(metadata));
     }
+    let picture = match kind {
+        Card::Pack => hero::pack_actions(signals.hero),
+        _ => hero::hero(signals.preview, signals.hero, key),
+    };
     let mut parts = vec![
-        hero::hero(signals.preview, signals.hero, key),
+        picture,
         section(
             read(|view| &view.title),
             read(|view| &view.subline),
@@ -586,10 +606,23 @@ fn entry_card(
         parts.push(lookup_panel(signals.lookup));
         parts.push(metadata_more(metadata));
     }
-    if trash {
-        parts.push(action_list(signals.actions));
+    match kind {
+        Card::Trash => parts.push(action_list(signals.actions)),
+        // 压缩包里的文件夹也能取出来，别的文件夹没有这一段。
+        Card::Folder => parts.push(take_section(metadata.take())),
+        Card::File | Card::Pack => {}
     }
     card(parts, "file-detail-entry")
+}
+
+/// 单个条目的卡片写哪些。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Card {
+    File,
+    Folder,
+    /// 打开着的压缩包，顶上只有几个图标。
+    Pack,
+    Trash,
 }
 
 /// 整列宽、各行隔 `step` 的一块。

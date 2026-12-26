@@ -55,6 +55,9 @@ const SEEDED_METADATA: &[&str] = &["title", "type", "favorite", "color", "asmrEn
 /// 手动合成的组：在组的卡片上看和改，不当普通字段列出原始 JSON。
 const GROUP_METADATA: &str = "manualGroup";
 
+/// 压缩包插件写给卡片用的：拼图取哪几张、装箱单的名字和大小。
+const PACKING_METADATA: &[&str] = &["previewEntries", "packingNames", "packingDetails"];
+
 /// 「补全候选」自己画的键，不当普通字段列出原始 JSON。
 const CANDIDATE_METADATA: &[&str] = &["providerCandidates", "asmrProviderCandidates"];
 
@@ -68,6 +71,7 @@ pub(super) fn is_reserved_metadata(key: &str) -> bool {
     EDITOR_METADATA.contains(&key)
         || SEEDED_METADATA.contains(&key)
         || key == GROUP_METADATA
+        || PACKING_METADATA.contains(&key)
         || CANDIDATE_METADATA.contains(&key)
         || PROGRESS_KEYS.contains(&key)
         || key == KIND_METADATA
@@ -901,6 +905,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: InspectMessage) {
 }
 
 pub(super) mod support;
+pub(in crate::shell) use support::classify;
 pub use support::prepare_text;
 
 /// 包内文件读完以后的消息。类型留在这个模块里，派发侧不用单独点开预览结构。

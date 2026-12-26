@@ -10,10 +10,10 @@ use crate::backend::services::repository::{
 use super::workspace_refresh::SilentMessage;
 use super::{
     FilesEffect, InspectEffect, PreviewPixels, ShellMessage, ShellPage, ShellViewModel,
-    SidebarMessage, WindowAction, admin, commands, completion, continue_list, files, files_view,
-    font_page, group_list, host_events, image_view, input, inspect, inspect_view, library_views,
-    lookup, model_page, player, plugin_ui, read_page, search_collate, sidebar, status, tree_sync,
-    waveform, workspace_refresh,
+    SidebarMessage, WindowAction, admin, archive_page, commands, completion, continue_list, files,
+    files_view, font_page, group_list, host_events, image_view, input, inspect, inspect_view,
+    library_views, lookup, model_page, player, plugin_ui, read_page, search_collate, sidebar,
+    status, tree_sync, waveform, workspace_refresh,
 };
 
 /// 派发一条壳层消息和它引出的后续消息。
@@ -71,6 +71,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         ShellMessage::Read(message) => read_page::reduce(model, message),
         ShellMessage::Font(message) => font_page::reduce(model, message),
         ShellMessage::Model(message) => model_page::reduce(model, message),
+        ShellMessage::Archive(message) => archive_page::reduce(model, message),
         ShellMessage::Continue(message) => continue_list::reduce(model, message),
         ShellMessage::Completion(message) => completion::reduce(model, message),
         ShellMessage::Lookup(message) => lookup::reduce(model, message),

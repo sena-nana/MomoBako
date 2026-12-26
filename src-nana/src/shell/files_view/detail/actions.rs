@@ -35,7 +35,8 @@ impl ActionsView {
     fn project(model: &ShellViewModel) -> Self {
         let (files, ctx) = (&model.files, FileContext::from_model(model));
         let many = files.selected.len() > 1;
-        let editable = many && !ctx.trash && !ctx.smart_folder;
+        let packed = super::super::super::archive_page::inside(model).is_some();
+        let editable = many && !ctx.trash && !ctx.smart_folder && !packed;
         Self {
             transfer: (editable && !ctx.category_virtual).then(|| files.can_transfer(&ctx)),
             group: files

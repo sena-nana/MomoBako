@@ -1,6 +1,7 @@
 //! 详情与像素回写、开始预览、预览内容回写、共享媒体会话与播放集条目打开。
 
 use super::*;
+use crate::shell::files::FileRow;
 
 impl InspectState {
     /// 测试用：按扩展名打开预览，并用水合后的元数据草稿替换上一份（等于双击打开）。
@@ -52,6 +53,32 @@ impl InspectState {
         self.timers.clear_metadata();
         if preview {
             self.start_preview(&detail.summary.repo_id, &detail.summary.path, kind);
+        } else {
+            self.loading = false;
+            self.body = PreviewBody::Empty;
+        }
+    }
+
+    /// 压缩包里的文件没有素材：照列表那一行写事实，`preview` 时再按扩展名读内容。
+    pub(in super::super) fn note_loose(&mut self, repo_id: &str, row: &FileRow, preview: bool) {
+        let extension = row.extension.as_deref().unwrap_or_default();
+        let extension = support::extension_of(extension, &row.name);
+        let kind = support::classify(&extension);
+        self.generation += 1;
+        self.target_path = Some(row.path.clone());
+        self.repo_id = Some(repo_id.to_string());
+        self.asset_kind = row.asset_kind.clone();
+        self.kind = Some(kind.clone());
+        self.error.clear();
+        self.facts = FileFacts {
+            extension,
+            size_label: row.size_label.clone(),
+            modified_at: row.modified_at.clone(),
+            thumbnail_path: row.thumbnail_path.clone(),
+            ..FileFacts::default()
+        };
+        if preview {
+            self.start_preview(repo_id, &row.path, kind);
         } else {
             self.loading = false;
             self.body = PreviewBody::Empty;

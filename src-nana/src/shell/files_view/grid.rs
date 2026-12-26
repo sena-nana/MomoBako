@@ -24,6 +24,7 @@ use nana_ui::runtime::{
 };
 use nana_ui_core::{Icon, SpacingStep, StatusTone, TextWeight};
 
+use super::super::archive_page::{self, LockSignals};
 use super::super::field_bind::ButtonIcon;
 use super::super::files::{FileContext, FilesMessage};
 use super::super::hot::HotSignals;
@@ -134,6 +135,8 @@ enum ListFrame {
     Groups { scroll: String },
     /// 时间线视图。
     Timeline { scroll: String },
+    /// 要密码的压缩包。
+    Locked,
 }
 
 /// 列表里各段有没有，以及「滚动继续加载」的样子。
@@ -158,6 +161,7 @@ pub(super) struct ListSignals {
     board: BoardSignals,
     groups: GroupSignals,
     timeline: TimelineSignals,
+    lock: LockSignals,
 }
 
 impl ListSignals {
@@ -171,6 +175,7 @@ impl ListSignals {
             board,
             groups: GroupSignals::new(model),
             timeline: TimelineSignals::new(model),
+            lock: LockSignals::new(model),
         }
     }
 
@@ -179,6 +184,7 @@ impl ListSignals {
         let groups = self.board.write(model);
         self.groups.write(model);
         self.timeline.write(model);
+        self.lock.write(model);
         self.frame.try_set_if_changed(frame(model));
         self.sections.try_set_if_changed(sections(model, groups));
     }
@@ -223,6 +229,9 @@ fn frame(model: &ShellViewModel) -> ListFrame {
             spinner: true,
             retry: false,
         };
+    }
+    if archive_page::locked(model) {
+        return ListFrame::Locked;
     }
     let scroll = list_scroll_key(model);
     match model.library_views.body() {
@@ -318,6 +327,7 @@ pub(super) fn body(signals: ListSignals, hot: HotSignals) -> AnyView {
             .into_any()
         }
         ListFrame::Timeline { scroll } => timeline_frame(scroll, signals, hot),
+        ListFrame::Locked => archive_page::lock_page(signals.lock),
     })
     .css(fill_container())
     .into_any()

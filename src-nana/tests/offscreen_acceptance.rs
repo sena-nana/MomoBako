@@ -24,7 +24,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const NANA_REVISION: &str = "2c450e53a99c5152b9005f39c52b5338424dd328";
+const NANA_REVISION: &str = "8ea7dcea659af0648069610e77d5dda5a0f32f65";
 const EVIDENCE_SCHEMA: &str = "momobako.nana.offscreen/v1";
 
 #[derive(Debug, Clone, Copy)]
@@ -565,6 +565,12 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
     match scene_id {
         "extensions" => &["文件系统与插件"],
         // 字表开着时右栏列的是哪一类字，不是素材的信息。
+        // 压缩包：墙上写装箱单和缺哪一卷，打开以后当文件夹看，要密码的先问密码。
+        "archive-wall" => &["laoxiangji.7z", "授权说明.pdf"],
+        "archive-open" => &["海雾素材包", "封面.png", "全部取出来"],
+        "archive-pick" => &["海雾素材包", "取出来"],
+        "archive-entry" => &["说明.txt", "取出来"],
+        "archive-locked" => &["旧相机样片", "这个包有密码", "密码不对，再试一次。"],
         "live-font-glyphs" => &["思源黑体", "看哪一类字"],
         // 拓展页的文件导入工具页：夹具仓库和根目录，对话框没开。
         "file-import" => &[

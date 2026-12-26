@@ -61,6 +61,7 @@ use files_scenes::PAGE_PDF;
 pub(super) use files_scenes::asset_detail;
 
 mod admin_scenes;
+pub(super) mod archive_scenes;
 mod base_scene;
 mod book_scenes;
 pub(crate) use book_scenes::answer_pages;
@@ -112,6 +113,7 @@ pub fn gap_models() -> Vec<(&'static str, ShellViewModel)> {
     scenes.extend(ebook_scenes::models());
     scenes.extend(font_scenes::models());
     scenes.extend(model_scenes::models());
+    scenes.extend(archive_scenes::models());
     scenes.extend(admin_scenes::models());
     scenes.extend(search_scenes::models());
     scenes.extend(facet_scenes::models());

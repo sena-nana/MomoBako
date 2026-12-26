@@ -76,6 +76,7 @@ pub(crate) mod plugin_ui;
 mod sidebar;
 mod sidebar_view;
 pub use playback_prep::SourcePrep;
+pub(crate) mod archive_page;
 mod context_menu;
 pub(crate) mod continue_list;
 mod focus_return;
@@ -260,6 +261,8 @@ pub enum ShellMessage {
     Font(font_page::FontMessage),
     /// 3D 模型的预览页：打开、转动和放大，见 `model_page.rs`。
     Model(model_page::ModelMessage),
+    /// 打开压缩包看里面、输密码、取出来，见 `archive_page.rs`。
+    Archive(archive_page::ArchiveMessage),
     /// 「继续」列表和播放进度，见 `continue_list.rs`。
     Continue(continue_list::ContinueMessage),
     Lookup(lookup::LookupMessage),
@@ -390,6 +393,8 @@ pub struct ShellViewModel {
     pub fonts: font_page::FontState,
     /// 3D 模型的预览页，见 `model_page.rs`。
     pub models: model_page::ModelState,
+    /// 正在看的压缩包，见 `archive_page.rs`。
+    pub archives: archive_page::ArchiveState,
     /// 素材详情读到第几份。
     pub(crate) detail_asks: detail_asks::DetailAsks,
     pub completion: completion::CompletionState,
@@ -457,6 +462,7 @@ impl Default for ShellViewModel {
             read: read_page::ReadState::default(),
             fonts: font_page::FontState::default(),
             models: model_page::ModelState::default(),
+            archives: archive_page::ArchiveState::default(),
             detail_asks: detail_asks::DetailAsks::default(),
             completion: completion::CompletionState::default(),
             lookup: lookup::LookupState::default(),
@@ -563,6 +569,7 @@ impl ShellViewModel {
         tree_sync::settle(self);
         library_views::settle(self);
         media_page::settle(self);
+        archive_page::settle(self);
         // 列表换过或者上一条生成结果回来了：给下一条还没有缩略图的条目排生成或来源封面（`shell/files/ensure.rs`）。
         self.files
             .settle_thumbnail_ensure(self.workspace.active_repo_id.as_deref());

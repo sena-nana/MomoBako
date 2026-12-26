@@ -22,6 +22,7 @@ use nana_ui::runtime::{
 use nana_ui_core::{ControlSize, SpacingStep, TextWeight};
 
 use super::admin::style::key_part;
+use super::archive_page;
 use super::commands::CommandMessage;
 use super::field_bind::StyleField;
 use super::files_view::style::{self, ButtonLook, Height, Inset};
@@ -90,10 +91,13 @@ struct Row {
 
 impl FinderView {
     pub(crate) fn project(model: &ShellViewModel) -> Self {
-        if let Some(query) = font_page::finding(model) {
+        let inside = font_page::finding(model)
+            .map(|query| (query, "在这款字里找：打字、粘贴一段话，或写 U+6F6E"))
+            .or_else(|| Some((archive_page::finding(model)?, "在这个包里找")));
+        if let Some((query, hint)) = inside {
             return Self {
                 shown: false,
-                hint: "在这款字里找：打字、粘贴一段话，或写 U+6F6E",
+                hint,
                 text: query.to_string(),
                 pills: Vec::new(),
                 folded: 0,

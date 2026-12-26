@@ -5,7 +5,9 @@
 
 use crate::backend::services::repository::FileBrowserSnapshot;
 
-use super::{FileContext, FileRow, FilesEffect, FilesState, ReadProgress, normalize_path};
+use super::{
+    FileContext, FileRow, FilesEffect, FilesState, ReadProgress, directory_path, normalize_path,
+};
 
 /// 首屏分页，对应 `FILE_BROWSER_INITIAL_PAGE_SIZE`。
 pub(super) const INITIAL_PAGE_SIZE: usize = 80;
@@ -138,7 +140,7 @@ impl FilesState {
         };
         if let Some(pending) = &self.pending {
             let same = pending.repo_id == snapshot.repo_id
-                && pending.path == normalize_path(&snapshot.current_path)
+                && pending.path == directory_path(&snapshot.current_path)
                 && pending.trash == (snapshot.special_location.as_deref() == Some("trash"));
             if !same {
                 if pending.select_after.is_some() {
@@ -168,7 +170,7 @@ impl FilesState {
             self.prune_decode_requests();
             self.scroll_page_armed = false;
         }
-        self.current_path = normalize_path(&snapshot.current_path);
+        self.current_path = directory_path(&snapshot.current_path);
         self.trash = snapshot.special_location.as_deref() == Some("trash");
         self.shown_directory = Some((self.current_path.clone(), self.trash));
         self.shown_sort = snapshot.sort.clone();
@@ -262,6 +264,26 @@ impl FilesState {
         true
     }
 
+    /// 压缩包打不开：照样停在它上面，由列表写出原因。等的不是它时返回 false；重读失败时留着原来的列表。
+    pub(in crate::shell) fn land_failed(&mut self, repo_id: &str, path: &str) -> bool {
+        let Some(pending) = &self.pending else {
+            return false;
+        };
+        if pending.repo_id != repo_id || pending.path != path {
+            return false;
+        }
+        if !pending.silent {
+            self.current_path = path.to_string();
+            self.trash = false;
+            self.rows.clear();
+            self.total_entries = 0;
+            self.has_more = false;
+            // 再点一次要当成重新打开，不当成静默重读。
+            self.shown_directory = None;
+        }
+        true
+    }
+
     pub(in crate::shell) fn set_virtual_rows(&mut self, mut rows: Vec<FileRow>) {
         self.carry_thumbnails(&mut rows);
         self.virtual_rows = rows;
@@ -293,7 +315,7 @@ impl FilesState {
             eprintln!("Nana 目录浏览没有活动仓库");
             return false;
         };
-        let path = normalize_path(path);
+        let path = directory_path(path);
         let trash = ctx.trash;
         // 静默重读已经显示的这一层时，列表和选择留着，
         // 不换成「正在读取目录」。面包屑点当前这一级、侧栏再点正在看的文件夹都是这种。
@@ -345,7 +367,7 @@ impl FilesState {
     /// 侧栏再点已经显示的这一层：只记下静默重读，请求由侧栏自己发出。
     /// 列表不换成「正在读取目录」，选择留着；失败走 `pending.silent`，只记日志。
     pub(in crate::shell) fn arm_shown_reread(&mut self, repo_id: String, path: &str, trash: bool) {
-        let path = normalize_path(path);
+        let path = directory_path(path);
         if !self.shows_directory(&path, trash) {
             eprintln!("Nana 要静默重读的不是正在显示的目录：{path}");
             return;

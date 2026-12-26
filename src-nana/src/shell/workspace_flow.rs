@@ -229,8 +229,13 @@ impl ShellViewModel {
             self.sidebar
                 .apply_tree(&browser.repo_id, Ok(super::SidebarTree::from_nodes(tree)));
         }
+        // 在压缩包里时，侧栏亮着包所在的文件夹。
+        let folder = match super::archive_page::is_inside(&browser.current_path) {
+            true => super::sidebar::parent_path(super::archive_page::outer(&browser.current_path)),
+            false => browser.current_path.clone(),
+        };
         self.sidebar.note_directory(
-            &browser.current_path,
+            &folder,
             browser.special_location.as_deref() == Some("trash"),
         );
         self.land_quick_file();

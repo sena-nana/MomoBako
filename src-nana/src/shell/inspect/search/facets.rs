@@ -209,6 +209,20 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
     model.files.set_search_covers(covers);
 }
 
+fn folder_of(path: &str) -> String {
+    use crate::shell::archive_page::{is_inside, outer};
+    let folder = |archive: &str| {
+        archive
+            .rsplit_once('/')
+            .map(|(folder, _)| folder.to_string())
+    };
+    if is_inside(path) {
+        folder(outer(path)).unwrap_or_default()
+    } else {
+        path.to_string()
+    }
+}
+
 fn follow_folder(model: &mut ShellViewModel) {
     // 回收站不是资源库里的文件夹，进出回收站不算换范围。
     if model.workspace.panel == WorkspacePanel::Trash || model.files.trash {
@@ -216,7 +230,8 @@ fn follow_folder(model: &mut ShellViewModel) {
     }
     let current = FilterScope {
         repo_id: model.workspace.active_repo_id.clone(),
-        path: normalize_path(&model.files.current_path),
+        // 压缩包里不能按条件找，范围还是包所在的文件夹。
+        path: folder_of(&normalize_path(&model.files.current_path)),
     };
     let state = &mut model.inspect.search_ui.filter;
     if state.seen == current {

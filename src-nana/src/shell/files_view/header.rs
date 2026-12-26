@@ -5,21 +5,23 @@
 //!
 //! 常驻：只建一次，按字段绑定；上级目录是带键的 `each`。
 
+use nana_ui::icons_tabler::CHEVRON_LEFT;
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, css, each, signal, widget};
 use nana_ui::runtime::{
     Activate, AlignSpec, JustifySpec, LengthSpec, SemanticColorRole, Text, Toolbar,
 };
-use nana_ui_core::{SpacingStep, TextWeight};
+use nana_ui_core::{ControlSize, SpacingStep, TextWeight};
 
+use super::super::archive_page::{self, ArchiveMessage, Step, archive_message};
 use super::super::files::{FileContext, FilesMessage};
 use super::super::library_views::{ViewBody, words};
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::super::{InspectMessage, ShellMessage, ShellViewModel, kind_view};
-use super::file_message;
 use super::library_tabs::{self, TabSignals};
 use super::style;
 use super::toolbar::{self, ArrangeSignals};
+use super::{file_message, round};
 use crate::theme_map::tiers::{self, Edge};
 
 /// 标题 26px，行高 34px。主题没有这一档，照写像素。
@@ -47,6 +49,10 @@ struct Sentence {
     retry: bool,
     /// 正在按条件看，可以存成智能文件夹。
     savable: bool,
+    /// 在压缩包里，左边有「返回」。
+    packed: bool,
+    /// 停在密码页，只留「返回」。
+    locked: bool,
 }
 
 /// 头部的常驻信号。
@@ -54,6 +60,8 @@ struct Sentence {
 pub(super) struct HeaderSignals {
     sentence: Signal<Sentence>,
     parents: Signal<Vec<Parent>>,
+    /// 压缩包里标题前面的几级。
+    steps: Signal<Vec<Step>>,
     arrange: ArrangeSignals,
     tabs: TabSignals,
 }
@@ -65,6 +73,7 @@ impl HeaderSignals {
         Self {
             sentence: signal(sentence(model, &ctx)),
             parents: signal(parents(model, &ctx)),
+            steps: signal(steps(model)),
             arrange: ArrangeSignals::new(model, &ctx),
             tabs: TabSignals::new(model),
         }
@@ -75,6 +84,7 @@ impl HeaderSignals {
         let ctx = FileContext::from_model(model);
         self.sentence.try_set_if_changed(sentence(model, &ctx));
         self.parents.try_set_if_changed(parents(model, &ctx));
+        self.steps.try_set_if_changed(steps(model));
         self.arrange.write(model, &ctx);
         self.tabs.write(model);
     }
@@ -88,7 +98,16 @@ fn sentence(model: &ShellViewModel, ctx: &FileContext) -> Sentence {
         retry: model.library_views.partial_error().is_some(),
         savable: model.workspace.panel == WorkspacePanel::SmartFolder
             && model.sidebar.filter_view().is_some(),
+        packed: archive_page::inside(model).is_some(),
+        locked: archive_page::locked(model),
     }
+}
+
+/// 压缩包里标题前面的几级：包名和上面的文件夹。
+fn steps(model: &ShellViewModel) -> Vec<Step> {
+    let mut steps = archive_page::inside(model).map_or_else(Vec::new, archive_page::steps);
+    steps.pop();
+    steps
 }
 
 /// 现在在哪：打开的一组、智能文件夹、分类或文件夹的名字。
@@ -108,6 +127,10 @@ fn title(model: &ShellViewModel, ctx: &FileContext) -> String {
     if let Some(group) = model.library_views.opened() {
         return group.label.clone();
     }
+    if let Some(path) = archive_page::inside(model) {
+        let last = archive_page::steps(path).pop();
+        return last.map(|step| step.label).unwrap_or_default();
+    }
     let folder = model.files.current_path.rsplit('/').next();
     folder
         .filter(|name| !name.is_empty())
@@ -120,7 +143,8 @@ fn root_name(ctx: &FileContext) -> &'static str {
 
 /// 上面几级目录。顶层文件夹的上一级就在侧栏里，不写；打开一组时，所在的文件夹也算上一级。
 fn parents(model: &ShellViewModel, ctx: &FileContext) -> Vec<Parent> {
-    if ctx.is_virtual() {
+    // 压缩包里的几级写在标题上。
+    if ctx.is_virtual() || archive_page::inside(model).is_some() {
         return Vec::new();
     }
     let segments = model
@@ -170,6 +194,9 @@ fn count(model: &ShellViewModel, ctx: &FileContext) -> String {
     }
     if files.loading || !files.error.is_empty() {
         return String::new();
+    }
+    if let Some(text) = archive_page::count_text(model) {
+        return text;
     }
     if let Some(text) = library_text(model) {
         return text;
@@ -232,9 +259,21 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
             .min_width(LengthSpec::Px(0.0)),
     )
     .children((
-        widget(title)
-            .prop::<String, fields::text::value>(read(|view| view.title.clone()))
-            .key("file-heading"),
+        widget(
+            style::row(SpacingStep::Md)
+                .align(AlignSpec::Center)
+                .min_width(LengthSpec::Px(0.0)),
+        )
+        .children((
+            each(signals.steps, Step::clone, step)
+                .horizontal(tiers::space_px(SpacingStep::Md))
+                .css(css! { align-items: center; gap: theme(space-md); })
+                .visible(move || signals.steps.with(|steps| !steps.is_empty()))
+                .key("archive-steps"),
+            widget(title)
+                .prop::<String, fields::text::value>(read(|view| view.title.clone()))
+                .key("file-heading"),
+        )),
         library_tabs::library_tabs(signals.tabs),
     ));
     let parents = signals.parents;
@@ -298,7 +337,21 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
         ),
     ))
     .key("file-toolbar");
-    let frame = style::column(SpacingStep::Xs)
+    let shown = move || sentence.with(|view| !view.locked);
+    let words = widget(
+        style::column(SpacingStep::Xs)
+            .min_width(LengthSpec::Px(0.0))
+            .grow(1.0),
+    )
+    .visible(shown)
+    .children((first, line));
+    let back = round(CHEVRON_LEFT, "返回", ControlSize::Large)
+        .visible(move || sentence.with(|view| view.packed))
+        .key("archive-back")
+        .on_cx(|_, _: &Activate, cx| {
+            cx.dispatch_program_all(archive_message(ArchiveMessage::Back));
+        });
+    let frame = style::row(SpacingStep::Xl)
         .width(LengthSpec::Fill)
         .min_width(LengthSpec::Px(0.0))
         .grow(0.0)
@@ -308,7 +361,7 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
             tiers::padding(layout, &[Edge::Top], SpacingStep::Md);
         });
     widget(frame)
-        .children((first, line))
+        .children((back, words))
         .key("file-header")
         .into_any()
 }
@@ -323,6 +376,40 @@ fn plain(text: &str) -> Text {
         14.0 * style::LINE_BODY,
     )
     .nowrap(true)
+}
+
+/// 压缩包里标题前面的一级：灰字，和标题一样大，点了去那里。
+fn step(step: Step) -> AnyView {
+    let look = style::ButtonLook {
+        height: style::Height::Px(TITLE_LINE),
+        padding_x: style::Inset::None,
+        foreground: SemanticColorRole::Muted,
+        hover: None,
+        ..style::ButtonLook::TOOLBAR
+    };
+    let mut button = style::styled_button(step.label, None, look);
+    let layout = std::sync::Arc::make_mut(&mut button.style.layout);
+    layout.font_size = Some(TITLE_SIZE);
+    layout.theme.font_size = None;
+    crate::theme_map::control_weight(layout, TextWeight::Regular);
+    let slash = style::text(
+        "/",
+        TITLE_SIZE,
+        TextWeight::Regular,
+        SemanticColorRole::Muted,
+        TITLE_LINE,
+    );
+    let target = step.target;
+    widget(style::row(SpacingStep::Md).align(AlignSpec::Center))
+        .children((
+            widget(button)
+                .key(format!("archive-step-{}", style::key_part(&target)))
+                .on_cx(move |_, _: &Activate, cx| {
+                    cx.dispatch_program_all(file_message(FilesMessage::OpenPath(target.clone())))
+                }),
+            widget(slash),
+        ))
+        .into_any()
 }
 
 /// 一个上级目录，后面几级前面带斜线。

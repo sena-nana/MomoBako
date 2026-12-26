@@ -134,6 +134,15 @@ fn text_dialog_spec(dialog: FileDialog) -> Option<TextDialog> {
             "移动",
             target_draft,
         ),
+        FileDialog::TakeTo => spec(
+            Title::Fixed("取出来放在哪"),
+            MODAL_CARD,
+            FOLDER_OPEN,
+            "目标目录",
+            "留空表示根目录",
+            "好",
+            target_draft,
+        ),
         FileDialog::Import => spec(
             Title::Fixed("从文件夹导入"),
             MODAL_CARD,

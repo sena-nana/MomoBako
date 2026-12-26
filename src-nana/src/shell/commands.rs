@@ -14,6 +14,7 @@ use nana_ui::runtime::{
 use nana_ui::{InputPayload, KeyInput, KeyState};
 use nana_ui_core::KeyContext;
 
+use super::archive_page::{self, ArchiveMessage};
 use super::files::{
     DisplayMode, FileContext, FileDialog, FilesMessage, MoveStep, NavigationKey, ThumbnailScale,
 };
@@ -229,6 +230,9 @@ impl Command {
                 Some(vec![ShellMessage::LibraryView(
                     LibraryViewMessage::CloseGroup,
                 )])
+            }
+            Self::GoParent if browsing && archive_page::steps_up(model) => {
+                Some(vec![archive_page::archive_message(ArchiveMessage::Back)])
             }
             Self::GoParent => (browsing && !ctx.is_virtual() && !files.current_path.is_empty())
                 .then(|| file(FilesMessage::OpenPath(parent_path(&files.current_path)))),

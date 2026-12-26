@@ -4,9 +4,11 @@ use nana_ui::RuntimeProgramContext;
 
 use crate::MomoBakoApplication;
 use crate::backend::services::repository::{
-    FileBrowserRequest, FileCreateRequest, FileRenameRequest, ThumbnailRequest,
+    ArchiveBrowseRequest, FileBrowserRequest, FileCreateRequest, FileRenameRequest,
+    ThumbnailRequest,
 };
 use crate::dispatch::task_guard::{settle, spawn, spawn_service};
+use crate::shell::archive_page::{ArchiveMessage, Asked, archive_message, is_inside, query_for};
 use crate::shell::{CompletionMessage, EnsuredThumbnail, FilesMessage, ShellMessage};
 
 use super::{files_message, snapshot_message};
@@ -225,6 +227,10 @@ pub(super) fn dispatch_browse(
     offset: usize,
     limit: usize,
 ) {
+    if is_inside(&path) {
+        dispatch_archive(app, context, repo_id, path, offset, limit);
+        return;
+    }
     let request = FileBrowserRequest {
         repo_id,
         directory_path: if trash || path.is_empty() {
@@ -256,6 +262,49 @@ pub(super) fn dispatch_browse(
     );
 }
 
+/// 压缩包里的一层。请插件列目录要一会儿，边打字边找时先发的会后到，结果带着当时找的字。
+fn dispatch_archive(
+    app: &MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    repo_id: String,
+    path: String,
+    offset: usize,
+    limit: usize,
+) {
+    let query = query_for(&app.shell, &path).to_string();
+    let request = ArchiveBrowseRequest {
+        repo_id: repo_id.clone(),
+        path: path.clone(),
+        query: Some(query.clone()),
+        sort: app.shell.browse_sort(),
+        offset: Some(offset),
+        limit: Some(limit),
+    };
+    let asked = Asked {
+        repo_id,
+        path,
+        query,
+        append: offset > 0,
+    };
+    let done = move |result| {
+        archive_message(ArchiveMessage::Listed {
+            asked: asked.clone(),
+            result,
+        })
+    };
+    let failed = done.clone();
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "打开压缩包",
+        move |error| failed(Err(error)),
+        |services| {
+            let browser = services.file_browser.clone();
+            move || done(browser.browse_archive(request))
+        },
+    );
+}
+
 /// 下一页只为生成缩略图。结果走 `VirtualThumbnailPage`，不进会改列表的 `FileBrowserLoaded`。
 pub(super) fn dispatch_virtual_page(
     app: &MomoBakoApplication,
@@ -279,6 +328,7 @@ pub(super) fn dispatch_virtual_page(
         limit: Some(limit),
         sort: app.shell.browse_sort(),
     };
+    let request_query = query_for(&app.shell, &path).to_string();
     let failed_repo = repo_id.clone();
     let failed_path = path.clone();
     let failed = move |error| ShellMessage::VirtualThumbnailPage {
@@ -295,12 +345,28 @@ pub(super) fn dispatch_virtual_page(
         failed,
         |services| {
             let browser = services.file_browser.clone();
-            move || ShellMessage::VirtualThumbnailPage {
-                repo_id,
-                path,
-                trash,
-                offset,
-                result: browser.get_file_browser(request),
+            let query = request_query;
+            move || {
+                let result = if is_inside(&path) {
+                    let page = browser.browse_archive(ArchiveBrowseRequest {
+                        repo_id: repo_id.clone(),
+                        path: path.clone(),
+                        query: Some(query),
+                        sort: request.sort,
+                        offset: request.offset,
+                        limit: request.limit,
+                    });
+                    page.map(|page| page.snapshot)
+                } else {
+                    browser.get_file_browser(request)
+                };
+                ShellMessage::VirtualThumbnailPage {
+                    repo_id,
+                    path,
+                    trash,
+                    offset,
+                    result,
+                }
             }
         },
     );

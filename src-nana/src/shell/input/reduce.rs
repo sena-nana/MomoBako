@@ -2,8 +2,9 @@
 //!
 //! 服务请求只进入已有的移动、导入和附加效果。系统动作记到宿主请求里。
 
-use crate::host_api::{HostInputRequest, HostRequest, openable_url};
+use crate::host_api::openable_url;
 use crate::shell::admin::AdminMessage;
+use crate::shell::archive_page;
 
 use super::support::{
     DIALOG_ATTACH_ID, DIALOG_DOWNLOAD_ID, DIALOG_EAGLE_LIBRARY_ID, DIALOG_EXPORT_ID,
@@ -362,6 +363,10 @@ fn delegate(model: &mut ShellViewModel, session: &InternalSession) {
     let repo_root = session.repo_root.clone();
     let backend_kind = session.backend_kind.clone();
     model.input.finish_internal();
+    if paths.iter().any(|path| archive_page::is_inside(path)) {
+        archive_page::hand_out(model, paths, true);
+        return;
+    }
     start_external_drag(&mut model.input, &paths, false, &backend_kind, &repo_root);
 }
 
@@ -397,6 +402,17 @@ fn move_paths(model: &mut ShellViewModel, target: &str) {
     let trash = model.workspace.panel == WorkspacePanel::Trash;
     model.input.finish_internal();
     if sources.is_empty() || trash {
+        return;
+    }
+    // 从压缩包里拖出来是取一份，包里面不能放东西。
+    if sources.iter().any(|path| archive_page::is_inside(path)) {
+        if !archive_page::is_inside(target) {
+            archive_page::take_to(model, &sources, target.to_string());
+        }
+        return;
+    }
+    if archive_page::is_inside(target) {
+        eprintln!("Nana 压缩包里不能放东西：{target}");
         return;
     }
     let repo_id = model.workspace.active_repo_id.clone().unwrap_or_default();
@@ -722,6 +738,10 @@ fn open_entry(model: &mut ShellViewModel, has_repo: bool, absolute_path: &str, p
         }
         return;
     }
+    if archive_page::is_inside(path) {
+        archive_page::hand_out(model, vec![path.to_string()], false);
+        return;
+    }
     model.input.remember_external(absolute_path, false);
     match model.workspace.active_repo_id.clone() {
         Some(repo_id) => model.request_entry_access(&repo_id, path),
@@ -767,12 +787,7 @@ fn start_external_drag(
         input.external_drag_result = Some(false);
         return;
     }
-    input.external_drag_result = None;
-    input
-        .host_requests
-        .push(HostRequest::Input(HostInputRequest::DragOut {
-            paths: absolute,
-        }));
+    input.drag_out(absolute);
 }
 
 fn complete_dialog(

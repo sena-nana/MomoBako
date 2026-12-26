@@ -75,7 +75,10 @@ pub use navigate::{MoveStep, NavigationKey};
 pub(super) use operation::{FileOperation, ReadProgress};
 pub use organize::{OrganizeEffect, OrganizeMessage};
 pub use reduce::FilesLayer;
-pub(super) use reduce::{leave_preview, note_detail, note_saved, reduce};
+pub(super) use reduce::{
+    follow_selection, leave_preview, note_detail, note_saved, queue_snapshot_after_file_change,
+    reduce,
+};
 pub use rename_batch::{RenameMessage, RenameOutcome};
 pub(super) use row_list::RowList;
 pub use sort::{FileSort, SortField};
@@ -236,7 +239,11 @@ impl FileRow {
     }
 
     /// 显示标题：文件去掉末尾的扩展名（不分大小写），目录保留原名。
+    /// 压缩包里的写全名，什么格式都有，一眼看得出来。
     pub fn display_title(&self) -> String {
+        if super::archive_page::is_inside(&self.path) {
+            return self.name.clone();
+        }
         entry_display_title(&self.kind, &self.name, self.extension.as_deref())
     }
 }
@@ -307,6 +314,8 @@ pub enum FileDialog {
     Copy,
     /// 移到别的文件夹，路径的写法和复制一样。
     Move,
+    /// 从压缩包里取出来放在哪，写法同上。
+    TakeTo,
     Import,
     ImportArchive,
     ImportEagle,
@@ -331,8 +340,10 @@ impl FileContext {
         let repository = model.workspace.active_repository();
         Self {
             repo_id: model.workspace.active_repo_id.clone(),
-            writable: repository
-                .is_some_and(|item| repository_is_writable(&item.status, &item.capabilities)),
+            // 压缩包里的东西不能改，只能取出来。
+            writable: super::archive_page::inside(model).is_none()
+                && repository
+                    .is_some_and(|item| repository_is_writable(&item.status, &item.capabilities)),
             missing: model.navigation_locked(),
             trash: model.workspace.panel == WorkspacePanel::Trash,
             smart_folder: model.workspace.panel == WorkspacePanel::SmartFolder,
@@ -900,13 +911,26 @@ pub(in crate::shell) fn normalize_path(path: &str) -> String {
     path.trim().replace('\\', "/").trim_matches('/').to_string()
 }
 
+/// 要读的目录：同 [`normalize_path`]，留着压缩包最外层末尾的 `//`。
+pub(in crate::shell) fn directory_path(path: &str) -> String {
+    match path.trim().strip_suffix("//") {
+        Some(archive) => format!("{}//", normalize_path(archive)),
+        None => normalize_path(path),
+    }
+}
+
 impl FilesState {
+    /// 列表滚到选中的那一条。
+    pub(in crate::shell) fn bring_into_view(&mut self) {
+        self.reveal_seq += 1;
+    }
+
     /// 列表上已经是这个目录（回收站和普通目录分开认）。还没有快照时不是。
     pub(crate) fn shows_directory(&self, path: &str, trash: bool) -> bool {
         self.shown_directory
             .as_ref()
             .is_some_and(|(shown, shown_trash)| {
-                *shown_trash == trash && shown == &normalize_path(path)
+                *shown_trash == trash && shown == &directory_path(path)
             })
     }
 

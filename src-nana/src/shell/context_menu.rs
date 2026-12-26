@@ -45,6 +45,7 @@ use nana_ui_core::{
 use crate::theme_map::tiers::{self, Edge};
 
 use super::admin::AdminMessage;
+use super::archive_page::{ArchiveMessage, archive_message};
 use super::continue_list::{ContinueMessage, continue_message};
 use super::files::{BranchSource, FilesMessage};
 use super::input::InputMessage;
@@ -111,6 +112,7 @@ pub(crate) enum MenuAction {
     Files(FilesMessage),
     Input(InputMessage),
     Admin(AdminMessage),
+    Archive(ArchiveMessage),
     /// 切换播放列表成员。
     Membership {
         playlist_id: String,
@@ -135,6 +137,7 @@ impl MenuAction {
             Self::Files(message) => ShellMessage::Files(message),
             Self::Input(message) => ShellMessage::Input(message),
             Self::Admin(message) => ShellMessage::Admin(message),
+            Self::Archive(message) => archive_message(message),
             Self::Membership {
                 playlist_id,
                 kind,

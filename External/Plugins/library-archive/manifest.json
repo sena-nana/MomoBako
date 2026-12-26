@@ -7,7 +7,7 @@
   "version": "0.1.0",
   "kind": "library-kind",
   "category": "library-kind",
-  "description": "为压缩包和容器资源声明内部清单、入口文件、封面候选和重复线索。",
+  "description": "为压缩包声明格式、里面有什么、分卷和密码，画装箱单。",
   "capabilities": [
     "library-kind",
     "metadata-schema",
@@ -30,12 +30,23 @@
     "momobako.parser.archive"
   ],
   "contributes": {
+    "ui": {
+      "version": 1,
+      "items": [
+        { "id": "archive-tile", "slot": "tile", "kinds": ["archive"], "capabilityId": "ui.tile.archive", "entry": "ui/tile.vue" },
+        { "id": "archive-inspector", "slot": "inspector", "kinds": ["archive"], "entry": "ui/inspector.vue", "label": "" }
+      ]
+    },
     "libraryKind": {
       "id": "archive",
       "label": "压缩包",
+      "unit": "个",
+      "summary": ["archiveFormat", "totalExpandedSize"],
       "match": [
-        { "extensions": ["iso", "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst"] }
+        { "extensions": ["iso", "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst"] },
+        { "fields": ["splitNumber"] }
       ],
+      "group": { "label": "压缩包", "by": ["splitSet"], "title": "splitSet", "order": ["splitNumber"], "unit": "卷" },
       "fields": [
         "title",
         "archiveFormat",
@@ -44,17 +55,50 @@
         "mainEntry",
         "coverCandidate",
         "containsExtensions",
+        "contentKinds",
+        "contents",
+        "hasPassword",
+        "previewEntries",
+        "packingNames",
+        "packingDetails",
+        "splitSet",
+        "splitNumber",
         "checksum",
         "createdAt"
       ],
       "facets": [
         "archiveFormat",
+        "contentKinds",
+        "hasPassword",
         "containsExtensions"
       ],
       "sortFields": [
         "entryCount",
         "totalExpandedSize",
         "createdAt"
+      ],
+      "views": [
+        {
+          "id": "formats",
+          "label": "格式",
+          "groupBy": ["archiveFormat"],
+          "unit": "种格式",
+          "itemSort": ["title"],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": { "field": "modifiedAt", "direction": "desc" },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "打不开的",
+          "groupBy": ["archiveFormat"],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.preview.text"

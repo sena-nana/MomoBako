@@ -7,12 +7,13 @@
 
 use nana_ui::icons_tabler::{
     CIRCLES_RELATION, CLIPBOARD, EYE, FILES, FOLDER_OPEN, FOLDER_SYMLINK, PENCIL, PHOTO, PHOTO_OFF,
-    PHOTO_PLUS, REFRESH, ROTATE, TRASH,
+    PHOTO_PLUS, REFRESH, ROTATE, TRASH, UPLOAD,
 };
 use nana_ui::runtime::view::{AnyView, signal};
 
 use super::super::admin::AdminMessage;
 use super::super::admin::source_target::{self, RepositoryDownload};
+use super::super::archive_page::{self, ArchiveMessage};
 use super::super::context_menu::{MenuAction, MenuChrome, MenuEntry, MenuView, context_menu};
 use super::super::entry_actions::{self, FilePluginAction, FilePluginDispatch, SourceContext};
 use super::super::files::{
@@ -115,6 +116,40 @@ pub(crate) fn open_and_reveal_targets(
     Some((absolute("open")?, absolute("reveal")?))
 }
 
+/// 压缩包里的条目：能看、能交给别的程序、能取出来，改不了。
+fn packed_entries(
+    model: &ShellViewModel,
+    row: &FileRow,
+    preview: MenuAction,
+    open: MenuAction,
+    reveal: MenuAction,
+) -> Vec<MenuEntry> {
+    let multiple = model.files.selected.len() > 1;
+    let mut entries = if row.kind == "directory" {
+        vec![
+            MenuEntry::new("open", "进入", Some(EYE))
+                .disabled(multiple)
+                .message(files(FilesMessage::OpenPath(row.path.clone()))),
+        ]
+    } else {
+        vec![
+            MenuEntry::new("preview", "预览", Some(EYE))
+                .disabled(multiple)
+                .message(preview),
+            MenuEntry::new("open", "打开", Some(EYE))
+                .disabled(multiple)
+                .message(open),
+        ]
+    };
+    entries.push(
+        MenuEntry::new("take", "取出来", Some(UPLOAD))
+            .disabled(!archive_page::can_take(model))
+            .message(MenuAction::Archive(ArchiveMessage::Take)),
+    );
+    entries.push(MenuEntry::new("reveal", "定位", Some(FOLDER_OPEN)).message(reveal));
+    entries
+}
+
 /// 文件右键菜单的条目、顺序和禁用规则。
 fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
     let repository = model.workspace.active_repository();
@@ -142,6 +177,9 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
             .disabled(model.files.batch_busy())
             .message(files(FilesMessage::Batch(BatchMessage::ToggleGroup)))
     });
+    if archive_page::is_inside(&row.path) {
+        return packed_entries(model, row, preview(), open, reveal);
+    }
     if smart {
         let mut entries = vec![
             MenuEntry::new("preview", "预览", Some(EYE))

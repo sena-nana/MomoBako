@@ -14,7 +14,7 @@ use super::super::super::image_view::{ImageViewMessage, image_message, natural, 
 use super::super::super::input::{InputMessage, resolve_entry_absolute};
 use super::super::super::player_view::bar::display_title;
 use super::super::super::{ShellMessage, ShellViewModel};
-use super::super::super::{font_page, model_page};
+use super::super::super::{archive_page, font_page, model_page};
 
 /// 「返回」离正文左上角多远：圆心和右列顶上的图标在同一条线上。
 const CORNER_X: f32 = 20.0;
@@ -212,6 +212,9 @@ pub(in crate::shell) fn preview_folder(model: &ShellViewModel) -> String {
 
 /// 路径里文件所在的那一层文件夹。
 fn folder_name(path: &str) -> String {
+    if let Some(place) = archive_page::whereabouts(path) {
+        return place;
+    }
     path.rsplit(['/', '\\'])
         .nth(1)
         .unwrap_or_default()

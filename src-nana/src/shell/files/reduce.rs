@@ -4,6 +4,7 @@
 //! 壳层入口先处理要读整个 ViewModel 的消息（外部拖放、导出的保存位置、标签菜单和新标签），再按当前
 //! 仓库和面板算出 `FileContext` 交给文件状态；单击、双击和右键以后右侧详情跟去的文件也在这里换。
 
+use super::super::archive_page;
 use super::super::files_view;
 use super::super::input;
 use super::super::inspect::InspectMessage;
@@ -488,6 +489,12 @@ pub(in crate::shell) fn reduce(
             leave_preview(model);
             return None;
         }
+        // 压缩包当文件夹打开。
+        FilesMessage::OpenRow(path) if archive_page::enter(model, path) => return None,
+        FilesMessage::SubmitDialog if model.files.dialog == FileDialog::TakeTo => {
+            archive_page::set_place(model);
+            return None;
+        }
         _ => {}
     }
     let context = FileContext::from_model(model);
@@ -575,23 +582,7 @@ pub(in crate::shell) fn reduce(
         model.input.queue_eagle_menu_import(mode);
     }
     if let Some(path) = preview_path {
-        let file = model
-            .files
-            .listed_rows(&context)
-            .into_iter()
-            .find(|row| row.path == path && row.kind != "directory");
-        if let Some(row) = file {
-            let path = row.path.clone();
-            if model.inspect.target_path.as_deref() != Some(path.as_str()) {
-                model.inspect.begin_selection(&path);
-                if !super::super::files_view::previewing(model) {
-                    super::super::inspect_view::seed_detail_card_editor(model, &path);
-                }
-            }
-            // 即使重复选中当前条目也要同步列表元数据，避免旧预览色板泄漏到新的取样色板。
-            // 预览页可能已经开着；详情还没回来时，右侧事实先用这一条列表上的事实。
-            super::super::inspect_view::seed_preview_facts(model, &path);
-        }
+        follow_selection(model, &context, &path);
     }
     if let Some(succeeded) = tool_file_import {
         super::super::admin::note_file_import_settled(model, succeeded);
@@ -602,12 +593,40 @@ pub(in crate::shell) fn reduce(
     None
 }
 
+/// 单击、双击或右键选中了 `path`：右侧详情和预览换到它。文件夹没有详情，不换。
+pub(in crate::shell) fn follow_selection(
+    model: &mut ShellViewModel,
+    context: &FileContext,
+    path: &str,
+) {
+    let listed = model.files.listed_rows(context);
+    let file = listed
+        .into_iter()
+        .find(|row| row.path == path && row.kind != "directory");
+    let Some(row) = file.cloned() else {
+        return;
+    };
+    if model.inspect.target_path.as_deref() != Some(path) {
+        model.inspect.begin_selection(path);
+        if !files_view::previewing(model) {
+            super::super::inspect_view::seed_detail_card_editor(model, path);
+        }
+    }
+    // 即使重复选中当前条目也要同步列表元数据，避免旧预览色板泄漏到新的取样色板。
+    // 预览页可能已经开着；详情还没回来时，右侧事实先用这一条列表上的事实。
+    super::super::inspect_view::seed_preview_facts(model, path);
+    archive_page::show_entry(model, &row);
+}
+
 /// 文件变更成功以后静默重读仓库摘要。
 ///
 /// 侧栏「回收站」和分类计数都读这份摘要。`also_list` 时再静默重读仓库列表：还原、全部还原和清空
 /// 会带 `repositorySummary`，删除、复制、移动、导入、新建和重命名不带。失败不读。没有活动仓库或
 /// 工作区还没读好时只记日志。
-pub(super) fn queue_snapshot_after_file_change(model: &mut ShellViewModel, also_list: bool) {
+pub(in crate::shell) fn queue_snapshot_after_file_change(
+    model: &mut ShellViewModel,
+    also_list: bool,
+) {
     let Some(repo_id) = model.workspace.active_repo_id.clone() else {
         eprintln!("Nana 文件变更完成时没有活动仓库，不重读摘要");
         return;

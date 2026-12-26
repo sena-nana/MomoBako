@@ -1,9 +1,11 @@
 //! 详情最上面的图：选了一项时是大图，右上角叠着「打开预览」「在文件夹里显示」「更多」；
 //! 选了几项时把前三张叠成一摞。
 
-use nana_ui::icons_tabler::{ARROWS_MAXIMIZE, DOTS, FOLDER};
+use nana_ui::icons_tabler::{ARROWS_MAXIMIZE, DOTS, EXTERNAL_LINK, FOLDER};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, computed, each, widget};
-use nana_ui::runtime::{Activate, LengthSpec, PositionSpec, RadiusTier, SemanticColorRole, Stack};
+use nana_ui::runtime::{
+    Activate, JustifySpec, LengthSpec, PositionSpec, RadiusTier, SemanticColorRole, Stack,
+};
 use nana_ui_core::{ControlSize, PaintTransform, SpacingStep};
 
 use super::super::super::ShellMessage;
@@ -86,6 +88,42 @@ pub(super) fn hero(preview: Signal<PreviewLook>, target: Signal<HeroTarget>, key
         ))
         .key("file-detail-preview")
         .into_any()
+}
+
+/// 打开着的压缩包顶上靠右的几个图标：用别的程序打开、在文件夹里显示、更多。
+pub(super) fn pack_actions(target: Signal<HeroTarget>) -> AnyView {
+    let reveal = move || target.with_untracked(|target| target.reveal.clone());
+    let there = move || target.with(|target| target.reveal.is_some());
+    let open = round(EXTERNAL_LINK, "用别的程序打开", ControlSize::Large)
+        .key("archive-open")
+        .visible(there)
+        .on_cx(move |_, _: &Activate, cx| {
+            if let Some(absolute_path) = reveal() {
+                cx.dispatch_program_all(ShellMessage::Input(InputMessage::OpenEntry {
+                    has_repo: true,
+                    absolute_path,
+                    path: target.with_untracked(|target| target.path.clone()),
+                }));
+            }
+        });
+    let place = round(FOLDER, "在文件夹里显示", ControlSize::Large)
+        .key("archive-reveal")
+        .visible(there)
+        .on_cx(move |_, _: &Activate, cx| {
+            if let Some(absolute_path) = reveal() {
+                cx.dispatch_program_all(ShellMessage::Input(InputMessage::RevealEntry {
+                    absolute_path,
+                }));
+            }
+        });
+    widget(
+        style::row(SpacingStep::Xs)
+            .justify(JustifySpec::End)
+            .width(LengthSpec::Fill),
+    )
+    .children((open, place))
+    .key("archive-actions")
+    .into_any()
 }
 
 fn frame() -> Stack {

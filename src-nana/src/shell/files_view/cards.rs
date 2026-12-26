@@ -226,7 +226,15 @@ impl CardFace {
                 .unwrap_or_else(|| "文件".into())
         };
         let size = match (row.size_label.trim().is_empty(), directory) {
-            (true, true) => "目录项".to_string(),
+            // 压缩包里的文件夹知道连同下级一共几个文件。
+            (true, true) => match row
+                .metadata
+                .get("fileCount")
+                .and_then(|count| count.as_u64())
+            {
+                Some(count) => format!("{count} 个"),
+                None => "目录项".to_string(),
+            },
             (true, false) => "未知".to_string(),
             (false, _) => row.size_label.clone(),
         };
@@ -720,6 +728,9 @@ fn tile_content(
                 .into_any(),
         );
     }
+    if mode == DisplayMode::Grid && face.directory() && face.size.ends_with('个') {
+        lines.push(widget(style::centered(style::small_muted(face.size.clone()))).into_any());
+    }
     let body = widget(
         style::column(LINE_GAP_STEP)
             .width(LengthSpec::Fill)
@@ -750,6 +761,15 @@ fn tile_content(
             &cell.key,
         )
     });
+    let listed = tiles::file_list(cell, item);
+    let preview = widget(style::fixed(
+        Stack::column(0.0)
+            .with_layout(|layout| layout.position = nana_ui_core::PositionSpec::Relative),
+        geometry.preview_width,
+        geometry.preview_height,
+    ))
+    .children((preview, listed))
+    .into_any();
     let preview = hover::dressed(preview, cell, item, current, hover);
     widget(column).children((preview, body)).into_any()
 }

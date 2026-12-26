@@ -14,6 +14,7 @@ use crate::backend::services::repository::{
 };
 
 use super::ShellViewModel;
+use super::archive_page;
 use super::files::{FileContext, FileRow, FileSort, LibraryRows, SortField};
 use super::library_kind::{
     DEFAULT_UNIT, LibraryKind, LibraryView, ViewLayout, entry_sort, library_kinds, recognize,
@@ -478,7 +479,8 @@ fn place_of(model: &ShellViewModel, previous: Option<&Place>) -> Option<Place> {
     let showing = model.workspace.panel == WorkspacePanel::Files
         && model.workspace.library_category == LibraryCategory::All
         && ctx.sortable
-        && !ctx.missing;
+        && !ctx.missing
+        && archive_page::inside(model).is_none();
     let repo_id = ctx.repo_id.filter(|_| showing)?;
     // 目录还没读回来：先留在原来的地方，不为一路点过去的文件夹各统计一次。
     if model.files.loading || !model.files.error.is_empty() {

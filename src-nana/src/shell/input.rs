@@ -35,6 +35,8 @@ pub(super) fn repository_absolute(root: &str, relative: &str) -> String {
 /// 不把仓库根拼到虚拟路径上，打开和定位都不发出。列表、播放集、播放队列和已经读回的素材详情
 /// 按这个顺序认这条；都没有，而且仓库是本地文件系统时，才拼仓库根。
 pub(crate) fn resolve_entry_absolute(model: &super::ShellViewModel, path: &str) -> String {
+    // 压缩包里的东西在磁盘上就是那个包。
+    let path = super::archive_page::outer(path);
     let facts = entry_host_facts(model, path);
     if let Some(local) = facts
         .local
@@ -646,7 +648,14 @@ impl InputState {
         self.drop_effect.clear();
     }
 
-    fn remember_external(&mut self, target: &str, reveal: bool) {
+    /// 把本机上的这些文件拖给别的程序。
+    pub(super) fn drag_out(&mut self, paths: Vec<String>) {
+        self.external_drag_result = None;
+        self.host_requests
+            .push(HostRequest::Input(HostInputRequest::DragOut { paths }));
+    }
+
+    pub(super) fn remember_external(&mut self, target: &str, reveal: bool) {
         self.host_requests
             .push(HostRequest::OpenExternal(ExternalOpenRequest {
                 target: target.to_string(),

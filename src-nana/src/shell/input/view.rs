@@ -27,9 +27,10 @@ pub(crate) fn file_drop_flags(model: &ShellViewModel) -> FileDropFlags {
     FileDropFlags {
         has_repository: model.workspace.active_repo_id.is_some(),
         missing_repository: model.navigation_locked(),
-        writable: repository.as_ref().is_some_and(|item| {
-            crate::shell::files::repository_is_writable(&item.status, &item.capabilities)
-        }),
+        writable: super::super::archive_page::inside(model).is_none()
+            && repository.as_ref().is_some_and(|item| {
+                crate::shell::files::repository_is_writable(&item.status, &item.capabilities)
+            }),
         files_panel: model.workspace.panel == WorkspacePanel::Files,
         has_snapshot: model.workspace.main_region() == MainRegion::HasRepository,
         repo_root: repository.map(|item| item.path.clone()).unwrap_or_default(),

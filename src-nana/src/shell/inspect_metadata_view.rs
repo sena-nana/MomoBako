@@ -32,6 +32,7 @@ use crate::theme_map::tiers;
 
 use crate::host_api::openable_url;
 
+use super::archive_page::{TakeSignals, take_section};
 use super::completion::CompletionSignals;
 use super::files::{FileContext, FileRow, FilesMessage, local_time};
 use super::files_view::bind::{DraftField, StyleField, ValidationTextField};
@@ -119,6 +120,9 @@ pub(super) struct MetadataSignals {
     tag_draft: DraftField,
     /// 「更多信息」展开没有。换一个素材也照着上次的。
     more_open: Signal<bool>,
+    /// 还在压缩包里的文件，没有素材可改。
+    packed: Signal<bool>,
+    take: TakeSignals,
 }
 
 /// 元数据区的全部投影。
@@ -186,6 +190,8 @@ impl MetadataSignals {
             link: DraftField::new(&view.link),
             tag_draft: DraftField::new(&view.tag_draft),
             more_open: signal(false),
+            packed: signal(packed(model)),
+            take: TakeSignals::new(model),
         }
     }
 
@@ -202,6 +208,13 @@ impl MetadataSignals {
         self.comment.sync(&view.comment);
         self.link.sync(&view.link);
         self.tag_draft.sync(&view.tag_draft);
+        self.packed.try_set_if_changed(packed(model));
+        self.take.write(model);
+    }
+
+    /// 从压缩包里取出来的那一段。
+    pub(super) fn take(&self) -> TakeSignals {
+        self.take
     }
 
     pub(super) fn completion(&self) -> CompletionSignals {
@@ -215,6 +228,12 @@ impl MetadataSignals {
     }
 }
 
+/// 正在看的是压缩包里的文件，还不是素材。
+fn packed(model: &ShellViewModel) -> bool {
+    let path = model.inspect.target_path.as_deref();
+    path.is_some_and(super::archive_page::is_inside)
+}
+
 /// 整列宽、各行隔 `step` 的一块。
 fn block(step: SpacingStep) -> Stack {
     style::column(step)
@@ -224,7 +243,9 @@ fn block(step: SpacingStep) -> Stack {
 
 /// 星级、备注和标签，直接在上面改。撞上别的修改时，最前面写出冲突。
 pub(super) fn metadata_words(signals: MetadataSignals) -> AnyView {
+    let packed = signals.packed;
     widget(block(SpacingStep::Xl))
+        .visible(move || !packed.get())
         .children((
             conflict_notice(signals.head),
             rating_row(signals),
@@ -252,8 +273,13 @@ pub(super) fn metadata_more(signals: MetadataSignals) -> AnyView {
     .css(css! { gap: theme(space-md); })
     .key("inspect-custom")
     .visible(move || custom.with(|rows| !rows.is_empty()));
-    widget(block(SpacingStep::Lg))
+    let packed = signals.packed;
+    let more = widget(block(SpacingStep::Lg))
+        .visible(move || !packed.get())
         .children((custom_rows, parts::more_section(signals)))
+        .key("inspect-more-fields");
+    widget(block(SpacingStep::Xxl))
+        .children((take_section(signals.take), more))
         .key("inspect-more")
         .into_any()
 }
@@ -360,6 +386,10 @@ fn target_row(model: &ShellViewModel) -> Option<&FileRow> {
     if ctx.smart_folder {
         return None;
     }
+    // 打开着的压缩包自己不在它里面的列表上。
+    if let Some(row) = super::archive_page::pack_row(model).filter(|row| row.path == path) {
+        return Some(row);
+    }
     files
         .rows
         .iter()
@@ -409,7 +439,9 @@ pub(super) fn metadata_link(signals: MetadataSignals) -> AnyView {
         .align(AlignSpec::Center)
         .width(LengthSpec::Fill)
         .min_width(LengthSpec::Px(0.0));
+    let packed = signals.packed;
     widget(row)
+        .visible(move || !packed.get())
         .children((
             widget(style::row_label("来自"))
                 .visible(move || link.with(|link| !link.trim().is_empty()))

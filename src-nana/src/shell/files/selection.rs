@@ -186,8 +186,24 @@ impl FilesState {
         if !file {
             return;
         }
+        self.look_aside(path);
+    }
+
+    /// 列表以外的一个文件（打开着的压缩包自己）写在右侧详情里，不打开预览。
+    pub(in crate::shell) fn look_aside(&mut self, path: &str) {
         self.select_only = Some(path.to_string());
         self.click_load = self.select_only.clone();
+    }
+
+    /// 没有素材可读，不用等详情回来。
+    pub(in crate::shell) fn read_aside(&mut self) {
+        self.click_load = None;
+    }
+
+    /// 换到别处去看：不再只在右侧看原来那一个。
+    pub(in crate::shell) fn leave_aside(&mut self) {
+        self.select_only = None;
+        self.click_load = None;
     }
 
     /// 素材详情到达。单击发起的那次读取只在右侧详情里看；双击和外部打开这些别处发起的读取回来就进入预览。

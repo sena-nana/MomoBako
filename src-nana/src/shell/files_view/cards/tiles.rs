@@ -32,6 +32,8 @@ pub(in crate::shell::files_view) const CAPTION_HEIGHT: f32 = 26.0;
 const NAMED_HEIGHT: f32 = 90.0;
 /// 成组卡片最多列几个成员。
 const PANEL_MEMBERS: usize = 3;
+/// 一张图都没有的组画成清单，最多列几个。
+const LISTED_FILES: usize = 5;
 /// 成组卡片里成员一行的高度，和标题、说明占的高度。
 const MEMBER_LINE: f32 = 23.0;
 const PANEL_HEAD: f32 = 76.0;
@@ -58,6 +60,8 @@ pub(in crate::shell::files_view) struct GroupFace {
     pub badge: String,
     /// 前几个成员的名字和时长。
     pub members: Vec<(String, String)>,
+    /// 前几个成员的全名和大小，一张图都没有时画它。
+    pub files: Vec<(String, String)>,
 }
 
 impl GroupFace {
@@ -81,6 +85,12 @@ impl GroupFace {
                 .iter()
                 .take(PANEL_MEMBERS)
                 .map(|row| (row.display_title(), Self::length(row)))
+                .collect(),
+            files: card
+                .members
+                .iter()
+                .take(LISTED_FILES)
+                .map(|row| (row.name.clone(), row.size_label.clone()))
                 .collect(),
         })
     }
@@ -271,6 +281,7 @@ fn picture(
             &cell.key,
         )
     });
+    let listing = file_list(cell, item);
     // 成员可能后读到，数目也会变，跟着卡片仓走。
     let badge = move || {
         item.try_with(|card| card.face.group.as_ref().map(|group| group.badge.clone()))
@@ -301,8 +312,10 @@ fn picture(
             Pin::Bottom,
         ))
         .visible(move || {
-            item.try_with(|card| card.face.preview.texture.is_none())
-                .unwrap_or(false)
+            item.try_with(|card| {
+                card.face.preview.texture.is_none() && files_of(&card.face).is_empty()
+            })
+            .unwrap_or(false)
         })
         .children((bound(
             style::centered(line(
@@ -324,10 +337,78 @@ fn picture(
     ))
     .children((
         preview,
+        listing,
         name,
         badge,
         super::hover::layers(cell, item, current, hover),
     ))
+    .into_any()
+}
+
+/// 折起来的一组一张图都没有时，要列出来的文件。
+fn files_of(face: &CardFace) -> &[(String, String)] {
+    let group = face.group.as_ref().filter(|_| face.preview.slot.is_none());
+    group.map_or(&[], |group| &group.files)
+}
+
+/// 没有图的一组：盖在占位底色上的清单，名字在左、大小在右。
+pub(super) fn file_list(cell: &CardCell, item: CardItem) -> AnyView {
+    let count = move || {
+        item.try_with(|card| files_of(&card.face).len())
+            .unwrap_or_default()
+    };
+    let muted = SemanticColorRole::Muted;
+    widget(
+        filling(Stack::column(0.0).gap_theme(SpacingStep::Sm))
+            .surface(SemanticColorRole::Subtle)
+            .radius(RadiusTier::Md)
+            .with_layout(|layout| {
+                tiers::padding(layout, &tiers::Edge::X, SpacingStep::Xl);
+                tiers::padding(layout, &tiers::Edge::Y, SpacingStep::Xl);
+                layout.position = PositionSpec::Absolute;
+                layout.offset_left = Some(LengthSpec::Px(0.0));
+                layout.offset_top = Some(LengthSpec::Px(0.0));
+                layout.overflow_y = OverflowSpec::Hidden;
+                layout.pointer_events = Some(PointerEventsSpec::None);
+            }),
+    )
+    .visible(move || count() > 0)
+    .children(
+        (0..LISTED_FILES)
+            .map(|at| {
+                let text = move |pick: fn(&(String, String)) -> &String| {
+                    move || {
+                        item.try_with(|card| {
+                            files_of(&card.face).get(at).map(|file| pick(file).clone())
+                        })
+                        .flatten()
+                        .unwrap_or_default()
+                    }
+                };
+                let mut name = line(
+                    String::new(),
+                    12.0,
+                    TextWeight::Regular,
+                    SemanticColorRole::Text,
+                );
+                Arc::make_mut(&mut name.style.layout).flex_grow = Some(1.0);
+                let size = line(String::new(), 12.0, TextWeight::Regular, muted);
+                widget(
+                    style::row(SpacingStep::Md)
+                        .align(AlignSpec::Center)
+                        .width(LengthSpec::Fill)
+                        .min_width(LengthSpec::Px(0.0)),
+                )
+                .visible(move || count() > at)
+                .children((
+                    widget(name).prop::<String, fields::text::value>(text(|file| &file.0)),
+                    widget(size).prop::<String, fields::text::value>(text(|file| &file.1)),
+                ))
+                .into_any()
+            })
+            .collect::<Vec<_>>(),
+    )
+    .key(view_key("file-listing", &cell.key))
     .into_any()
 }
 

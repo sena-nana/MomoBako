@@ -715,6 +715,17 @@ pub(in crate::shell) fn open_hit(model: &mut ShellViewModel, row: SearchRow) {
     reveal_in_current(model, row);
 }
 
+/// 从按条件找出来的结果里打开了一个压缩包：条件留着，回来接着看。`folder` 是包所在的文件夹。
+pub(in crate::shell) fn keep_conditions(model: &mut ShellViewModel, folder: &str) {
+    model.inspect.search_ui.opened_hit = true;
+    model.inspect.search_ui.filter.hit_folder = Some(folder.to_string());
+}
+
+/// 从压缩包回到结果。
+pub(in crate::shell) fn resume(model: &mut ShellViewModel) {
+    crate::shell::sidebar::reveal(model);
+}
+
 /// 换仓库走完：命中还在这个仓库时接着读它所在的目录。目标缺失时目录读不了，命中不再打开。
 pub(in crate::shell) fn resume_after_switch(model: &mut ShellViewModel) {
     let Some(row) = model.inspect.search_ui.after_switch.take() else {

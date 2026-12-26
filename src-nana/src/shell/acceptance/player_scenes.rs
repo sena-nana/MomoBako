@@ -377,7 +377,7 @@ pub(in crate::shell) fn preview_scene_with(
 }
 
 /// 素材详情和夹具的文件条目、素材同一组字段：大小写成「N B」，修改时间是 NOW。
-fn preview_detail(path: &str, size_bytes: i64) -> AssetDetail {
+pub(super) fn preview_detail(path: &str, size_bytes: i64) -> AssetDetail {
     let filename = path.rsplit('/').next().unwrap_or(path).to_string();
     let extension = filename
         .rsplit_once('.')

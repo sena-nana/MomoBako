@@ -186,7 +186,8 @@ impl FilesState {
             | FileDialog::Hardlink
             | FileDialog::RenameBatch
             | FileDialog::Organize
-            | FileDialog::OrganizePlan => return false,
+            | FileDialog::OrganizePlan
+            | FileDialog::TakeTo => return false,
         }
         self.dialog = dialog;
         true
@@ -258,7 +259,7 @@ impl FilesState {
         match self.dialog {
             FileDialog::CreateFile => self.create_name = value,
             FileDialog::Rename => self.name_draft = value,
-            FileDialog::Copy | FileDialog::Move => self.target_draft = value,
+            FileDialog::Copy | FileDialog::Move | FileDialog::TakeTo => self.target_draft = value,
             FileDialog::Import | FileDialog::ImportArchive | FileDialog::ImportEagle => {
                 self.import_draft = value
             }
@@ -286,7 +287,7 @@ impl FilesState {
             FileDialog::ImportArchive => self.submit_archive(ctx),
             FileDialog::ImportEagle => self.submit_eagle(ctx),
             FileDialog::Hardlink => self.confirm_hardlink(ctx),
-            FileDialog::Closed | FileDialog::OrganizePlan => false,
+            FileDialog::Closed | FileDialog::OrganizePlan | FileDialog::TakeTo => false,
         }
     }
 
