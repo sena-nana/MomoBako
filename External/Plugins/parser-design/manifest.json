@@ -1,0 +1,63 @@
+{
+  "pluginId": "momobako.parser.design",
+  "name": "设计稿",
+  "version": "0.1.0",
+  "kind": "service",
+  "category": "service",
+  "description": "打开 PSD、PSB、AI、EPS、Sketch、XD、Figma、Affinity、Clip Studio、Procreate、Krita、OpenRaster、GIMP 和 InDesign 的源文件，画出画面、单个画板和单个图层，列出图层、字体和链接的文件；同步时填尺寸、软件、色彩、画板数、字体和第几稿。",
+  "capabilities": [
+    "design-reader",
+    "metadata-defaults"
+  ],
+  "enabled": true,
+  "sdk": "backend",
+  "entry": {
+    "backend": {
+      "executable": "momobako_parser_design_runner.exe"
+    }
+  },
+  "source": "builtin",
+  "runtime": "process",
+  "permissions": [
+    "readRepository",
+    "readMetadata",
+    "writeCandidates"
+  ],
+  "requires": [],
+  "optional": [],
+  "contributes": {
+    "designReader": {
+      "openAction": "design.open",
+      "drawAction": "design.draw",
+      "extensions": [
+        "psd",
+        "psb",
+        "ai",
+        "eps",
+        "sketch",
+        "xd",
+        "fig",
+        "afdesign",
+        "afphoto",
+        "afpub",
+        "clip",
+        "procreate",
+        "kra",
+        "ora",
+        "xcf",
+        "indd",
+        "aep",
+        "prproj"
+      ]
+    },
+    "metadataDefaults": {
+      "action": "metadata.defaults.batch",
+      "candidateOnly": false,
+      "preserveExisting": true
+    }
+  },
+  "compat": {
+    "sdkVersion": "1"
+  },
+  "status": "ready"
+}

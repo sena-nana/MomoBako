@@ -99,6 +99,7 @@ jobs:
           -p momobako_decoder_image
           -p momobako_parser_archive
           -p momobako_parser_audio
+          -p momobako_parser_design
           -p momobako_parser_ebook
           -p momobako_parser_font
           -p momobako_parser_image

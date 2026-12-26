@@ -12,6 +12,7 @@ members = [
   "External/Plugins/parser-release-name",
   "External/Plugins/parser-asmr-folder",
   "External/Plugins/parser-audio",
+  "External/Plugins/parser-design",
   "External/Plugins/parser-ebook",
   "External/Plugins/parser-font",
   "External/Plugins/parser-image",

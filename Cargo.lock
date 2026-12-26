@@ -3853,6 +3853,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "momobako_parser_design"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "encoding_rs",
+ "flate2",
+ "hayro",
+ "image",
+ "memchr",
+ "momobako_mutsuki_plugin_sdk",
+ "moxcms",
+ "png",
+ "quick-xml",
+ "roxmltree 0.21.1",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "zip 8.6.0",
+]
+
+[[package]]
 name = "momobako_parser_ebook"
 version = "0.1.0"
 dependencies = [
