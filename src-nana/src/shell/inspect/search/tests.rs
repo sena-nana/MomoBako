@@ -7,16 +7,17 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::backend::services::repository::{
-    AssetSummary, FileBrowserEntry, FileBrowserSnapshot, RepositoryBackendSummary,
+    AssetSummary, Condition, FileBrowserEntry, FileBrowserSnapshot, RepositoryBackendSummary,
     RepositoryOverview, RepositorySnapshot, RepositoryStructureCacheState, RepositorySummary,
 };
 
+use super::super::super::conditions::{fields, items_of};
 use super::super::super::files::FilesMessage;
 use super::super::super::files_view::previewing;
 use super::super::super::workspace::{LibraryCategory, WorkspacePanel, WorkspaceRepository};
 use super::super::super::{FilesEffect, ShellMessage, ShellPage, ShellViewModel};
 use super::super::{InspectEffect, InspectMessage, InspectState};
-use super::{AdvancedField, FilterList, MetadataInput, SearchRow, SortDirection};
+use super::SearchRow;
 
 mod criteria;
 mod navigation;
@@ -63,14 +64,24 @@ fn shell() -> ShellViewModel {
     model
 }
 
+fn words(text: &str) -> Condition {
+    Condition::field(fields::TEXT, "contains", text)
+}
+
+fn color(name: &str) -> Condition {
+    Condition::field(fields::COLOR, "near", vec![name])
+}
+
 fn send(model: &mut ShellViewModel, message: InspectMessage) {
     model.reduce(ShellMessage::Inspect(message));
 }
 
-/// 现在的条件拼出来的请求：仓库里的结果由文件网格查，不排搜索请求。
-fn last_search(state: &mut InspectState) -> super::SearchRequestDraft {
+/// 现在的条件拼出来的请求里要满足的几条：仓库里的结果由文件网格查，不排搜索请求。
+fn last_search(state: &mut InspectState) -> Vec<Condition> {
     state.take_effects();
-    state.search_request(Some("repo"))
+    let request = state.search_request(Some("repo"));
+    assert_eq!(request.repo_id.as_deref(), Some("repo"), "在当前仓库里找");
+    items_of(request.query.condition)
 }
 
 fn browser(repo_id: &str, path: &str, files: &[&str]) -> FileBrowserSnapshot {

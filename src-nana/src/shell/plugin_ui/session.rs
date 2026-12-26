@@ -18,8 +18,8 @@ use super::{LoadedUi, surface::SurfaceView};
 use crate::backend::services::mutsuki_host::PluginUiCancellation;
 use crate::backend::services::plugin_error::{self, PluginCallError};
 use crate::backend::services::repository::{
-    PluginUiAction, PluginUiCallKind, PluginUiCallRequest, PluginUiCallResponse, PluginUiDone,
-    PluginUiEvent,
+    Condition, PluginUiAction, PluginUiCallKind, PluginUiCallRequest, PluginUiCallResponse,
+    PluginUiDone, PluginUiEvent,
 };
 use crate::shell::files::{FileContext, FileRow, FilesMessage};
 use crate::shell::playback_progress::PROGRESS_KEYS;
@@ -706,15 +706,9 @@ fn handle_event(model: &mut ShellViewModel, event: UiEvent) -> Option<ShellMessa
                 eprintln!("Nana 插件 {} 的 filter 要有字段和值", ui.plugin_id);
                 return None;
             };
-            // 条件串按逗号和换行分开，值里带着的话会变成别的条件。
-            if format!("{field}{value}").contains([',', '，', '\n', '=']) {
-                eprintln!("Nana 插件 {} 的筛选条件写不进搜索：{field}", ui.plugin_id);
-                return None;
-            }
             return Some(ShellMessage::Inspect(InspectMessage::ApplyShortcut {
-                metadata: format!("{field}={value}"),
-                sort_field: String::new(),
-                sort_direction: Default::default(),
+                conditions: vec![Condition::field(&field, "is", vec![value.to_string()])],
+                sort: Vec::new(),
             }));
         }
         "refresh" => {

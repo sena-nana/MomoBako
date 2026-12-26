@@ -15,11 +15,7 @@ const REPO: &str = "acceptance-repo";
 const TRACK: &str = "晴天.mp3";
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 在线单曲的素材详情：虚拟条目，本地没有文件。

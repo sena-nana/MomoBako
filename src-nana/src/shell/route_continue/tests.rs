@@ -9,11 +9,7 @@ use crate::shell::{ShellMessage, ShellViewModel};
 use super::{AssetProgress, ContinueView, clock, stem};
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .map(|(_, model)| model)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
+    crate::shell::acceptance_scene(name)
 }
 
 #[test]

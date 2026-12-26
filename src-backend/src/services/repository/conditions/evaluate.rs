@@ -111,10 +111,16 @@ impl Test {
         }
         match (kind, leaf.op.as_str()) {
             (FieldType::Folder, "within") => {
-                let folders = texts(&leaf.value)?
+                // 文件夹分大小写；空的是最上层，等于整个库。
+                let folders = match &leaf.value {
+                    serde_json::Value::Array(items) => items.as_slice(),
+                    value => std::slice::from_ref(value),
+                };
+                let folders = folders
                     .iter()
-                    .map(|folder| normalize_directory_path(folder).ok())
-                    .collect::<Option<Vec<_>>>()?;
+                    .map(|folder| normalize_directory_path(folder.as_str()?).ok())
+                    .collect::<Option<Vec<_>>>()
+                    .filter(|folders| !folders.is_empty())?;
                 Some(Self::Within(folders))
             }
             (FieldType::Color, "near") => {
@@ -254,6 +260,14 @@ impl Subject<'_> {
         self.values(field)
             .into_iter()
             .filter_map(|value| time_of(value.as_str()?, false))
+    }
+
+    /// 素材有哪几个色系，不重复。
+    pub(in super::super) fn color_families(&self) -> Vec<&'static str> {
+        let mut families = self.colors().map(color_family::family).collect::<Vec<_>>();
+        families.sort_unstable();
+        families.dedup();
+        families
     }
 
     /// 素材记下的主色和两种色板。

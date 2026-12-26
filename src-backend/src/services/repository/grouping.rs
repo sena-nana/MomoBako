@@ -3,24 +3,18 @@
 //! 元数据按「文件、字段、值」一行一条存着，这里一次读出要用的几个字段，在内存里筛和数，
 //! 每个文件不再单独查一次库。
 
-use super::browser::{sort_entries_by, DirectorySorts};
+use super::browser::{sort_selected, DirectorySorts};
 use super::field_values::*;
 use super::*;
 
-/// 范围里的一个文件，带着这次要用的字段。
-struct ScopeItem {
-    asset: AssetSummary,
-    metadata: BTreeMap<String, serde_json::Value>,
-}
+mod profile;
+pub(super) use profile::load_field_profile;
 
-/// 准备好的范围：打开的库和资源库记录。
+/// 准备好的范围：打开的库、条件和启用的类型。
 struct ScopeContext {
     repo: RepositoryRecord,
     connection: Connection,
-    /// 筛选条件，不含文件夹：文件夹是范围，条件之间取「或」时也要满足。
-    filter: SmartFolderFilter,
-    folder: String,
-    extensions: Option<Vec<String>>,
+    condition: Condition,
     /// 启用的素材类型，按类型筛选和给条目写类型时用。
     kinds: Arc<AssetKinds>,
 }
@@ -34,104 +28,49 @@ impl ScopeContext {
             &repo.summary.path,
             &repo.backend_record,
         )?;
-        let mut filter = scope.filter;
-        let folder = normalize_directory_path(&filter.path_prefix.take().unwrap_or_default())?;
         Ok(Self {
             repo,
             connection,
-            filter: normalize_smart_folder_filter(filter),
-            folder,
-            extensions: normalize_optional_values(scope.extensions)
-                .map(|items| items.iter().map(|item| item.to_lowercase()).collect()),
+            condition: scope.condition,
             kinds: AssetKinds::load(state),
         })
     }
 
-    /// 范围里满足除分面以外全部条件的文件。`fields` 是筛选以外还要读的字段。
-    fn load(&self, fields: &[&str]) -> Result<Vec<ScopeItem>, String> {
-        let repo_id = &self.repo.summary.repo_id;
-        let keys = needed_keys(&self.filter, fields);
-        let mut metadata =
-            load_repository_metadata(&self.connection, repo_id, keys.as_ref()).map_err(db_error)?;
-        Ok(
-            load_scope_assets(&self.connection, repo_id, &self.kinds, &self.folder)
-                .map_err(db_error)?
-                .into_iter()
-                .filter(|asset| {
-                    self.folder.is_empty()
-                        || asset
-                            .path
-                            .strip_prefix(&self.folder)
-                            .is_some_and(|rest| rest.starts_with('/'))
-                })
-                .filter(|asset| {
-                    self.extensions
-                        .as_ref()
-                        .is_none_or(|wanted| wanted.contains(&asset.extension.to_lowercase()))
-                })
-                .filter_map(|asset| {
-                    let metadata = metadata.remove(&asset.asset_id).unwrap_or_default();
-                    let asset_kind = self.kinds.resolve(&asset.extension, &metadata);
-                    smart_folder_filter_matches_without_facets(
-                        &self.repo.summary,
-                        &asset,
-                        &metadata,
-                        asset_kind.as_deref(),
-                        &self.filter,
-                    )
-                    .then_some(ScopeItem { asset, metadata })
-                })
-                .collect(),
+    /// 条件可能命中的文件。`fields` 是条件以外还要读的字段。
+    fn candidates(&self, fields: &[&str]) -> Result<Candidates, String> {
+        Candidates::load(
+            &self.connection,
+            &self.repo.summary,
+            &self.kinds,
+            &self.condition,
+            Wanted::Fields(fields),
         )
+        .map_err(db_error)
     }
 
-    fn facet_filters(&self) -> &[FacetFilter] {
-        self.filter.facet_filters.as_deref().unwrap_or_default()
-    }
-
-    /// 满足全部分面条件的文件。
-    fn load_matching(&self, fields: &[&str]) -> Result<Vec<ScopeItem>, String> {
-        let mut items = self.load(fields)?;
-        items.retain(|item| {
-            facet_filters_match(
-                &item.asset,
-                &item.metadata,
-                self.filter.facet_filters.as_ref(),
-            )
-        });
-        Ok(items)
+    /// 满足全部条件的文件。
+    fn matching(&self, fields: &[&str]) -> Result<Vec<Selected>, String> {
+        Ok(self.candidates(fields)?.matching(&self.condition))
     }
 }
 
-/// 这次要读的元数据键；全文条件要看所有字段，类型要看各插件的判定字段，都返回 `None`。
-fn needed_keys(filter: &SmartFolderFilter, fields: &[&str]) -> Option<HashSet<String>> {
-    let by_kind = active_kinds(filter.asset_kinds.as_ref()).is_some()
-        || active_kinds(filter.exclude_asset_kinds.as_ref()).is_some();
-    if filter.query.is_some() || filter.exclude_query.is_some() || by_kind {
-        return None;
+/// 把条件分成两份：一份是最外层里按取值选的，每条管一个字段；一份是剩下的。
+///
+/// 数一个字段时只拿掉它自己最外层的条件；套在 `any`、`none` 里的留着，拿掉会改变意思。
+fn split_facets(condition: &Condition) -> (Condition, Vec<&FieldCondition>) {
+    let items = match condition {
+        Condition::All(items) => items.all.as_slice(),
+        single => std::slice::from_ref(single),
+    };
+    let mut own = Vec::new();
+    let mut rest = Vec::new();
+    for item in items {
+        match item {
+            Condition::Field(leaf) if leaf.op == "is" => own.push(leaf),
+            item => rest.push(item.clone()),
+        }
     }
-    let mut keys = HashSet::from(["rating".to_string(), "libraryKind".to_string()]);
-    keys.extend(fields.iter().map(|field| split_field(field).0.to_string()));
-    keys.extend(
-        smart_folder_filter_metadata_filters(filter)
-            .into_iter()
-            .chain(filter.exclude_metadata_filters.clone().unwrap_or_default())
-            .map(|item| item.key),
-    );
-    for numbers in [&filter.number_filters, &filter.exclude_number_filters] {
-        keys.extend(numbers.iter().flatten().map(|item| item.key.clone()));
-    }
-    for dates in [&filter.date_filters, &filter.exclude_date_filters] {
-        keys.extend(dates.iter().flatten().map(|item| item.key.clone()));
-    }
-    keys.extend(
-        filter
-            .facet_filters
-            .iter()
-            .flatten()
-            .map(|item| split_field(&item.key).0.to_string()),
-    );
-    Some(keys)
+    (Condition::all(rest), own)
 }
 
 /// 同一个取值可能有几种大小写，用最常见的那种显示，一样多时用排在前面的。
@@ -158,6 +97,19 @@ impl Tally {
     }
 }
 
+/// 数好的取值，数量多的在前；一样多时按取值，稳定排序保持 `BTreeMap` 的次序。
+fn finish(tallies: BTreeMap<String, Tally>) -> Vec<FacetValue> {
+    let mut values = tallies
+        .into_values()
+        .map(|tally| FacetValue {
+            value: tally.label(),
+            count: tally.count,
+        })
+        .collect::<Vec<_>>();
+    values.sort_by_key(|value| std::cmp::Reverse(value.count));
+    values
+}
+
 /// 统计各字段的取值和数量。
 ///
 /// 每个字段只算别的字段的条件：选了「林间」以后，艺术家一栏仍列出其他人，年份一栏只剩林间的。
@@ -172,16 +124,20 @@ pub(super) fn load_facets(
         .map(|field| field.trim())
         .filter(|field| !field.is_empty())
         .collect::<Vec<_>>();
-    let items = context.load(&fields)?;
-    let filters = context.facet_filters();
+    let (rest, own) = split_facets(&context.condition);
+    let mut candidates = context.candidates(&fields)?;
+    let mut items = std::mem::take(&mut candidates.items);
+    items.retain(|item| candidates.verdict(&rest, item) == Verdict::Yes);
     // 每个文件不满足哪几个字段的条件；只差自己这一个字段的，仍算进这个字段的统计。
     let failing = items
         .iter()
         .map(|item| {
-            filters
-                .iter()
-                .filter(|filter| !facet_filter_matches(&item.asset, &item.metadata, filter))
-                .map(|filter| filter.key.as_str())
+            own.iter()
+                .filter(|leaf| {
+                    let leaf = Condition::Field((**leaf).clone());
+                    candidates.verdict(&leaf, item) != Verdict::Yes
+                })
+                .map(|leaf| canonical_field(leaf.field.trim()))
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
@@ -191,7 +147,7 @@ pub(super) fn load_facets(
             let mut tallies = BTreeMap::<String, Tally>::new();
             let mut missing = 0;
             for (item, failing) in items.iter().zip(&failing) {
-                if failing.iter().any(|key| *key != field) {
+                if failing.iter().any(|key| *key != canonical_field(field)) {
                     continue;
                 }
                 let values = field_values(&item.asset, &item.metadata, field);
@@ -203,15 +159,7 @@ pub(super) fn load_facets(
                 }
             }
             let distinct = tallies.len();
-            let mut values = tallies
-                .into_values()
-                .map(|tally| FacetValue {
-                    value: tally.label(),
-                    count: tally.count,
-                })
-                .collect::<Vec<_>>();
-            // 数量多的在前；一样多时按取值，稳定排序保持 `BTreeMap` 的次序。
-            values.sort_by(|left, right| right.count.cmp(&left.count));
+            let mut values = finish(tallies);
             if let Some(limit) = request.limit.filter(|limit| *limit > 0) {
                 values.truncate(limit);
             }
@@ -231,7 +179,7 @@ pub(super) fn load_facets(
 }
 
 /// 一个文件属于哪几组。第一个字段有几个值就进几组；后面的字段没有值时留空，照样成组。
-fn group_keys(item: &ScopeItem, group_by: &[String]) -> Vec<(String, FieldValue)> {
+fn group_keys(item: &Selected, group_by: &[String]) -> Vec<(String, FieldValue)> {
     let Some((first, rest)) = group_by.split_first() else {
         return Vec::new();
     };
@@ -269,7 +217,7 @@ fn checked_group_by(group_by: &[String]) -> Result<Vec<String>, String> {
 #[derive(Default)]
 struct GroupDraft<'a> {
     label: Tally,
-    items: Vec<&'a ScopeItem>,
+    items: Vec<&'a Selected>,
 }
 
 /// 按字段分组，给出每组的名称、数量、附带字段和代表文件。
@@ -283,7 +231,7 @@ pub(super) fn load_groups(
     fields.extend(request.subtitle.iter().map(String::as_str));
     fields.extend(request.title.as_deref());
     fields.push("durationMs");
-    let items = context.load_matching(&fields)?;
+    let items = context.matching(&fields)?;
 
     let mut drafts = BTreeMap::<String, GroupDraft<'_>>::new();
     let mut missing = 0;
@@ -343,7 +291,7 @@ pub(super) fn load_groups(
 }
 
 /// 组里一个字段最常见的值，和一共有几种。都没有值时为空。
-fn common_value(items: &[&ScopeItem], field: &str) -> Option<GroupFieldValue> {
+fn common_value(items: &[&Selected], field: &str) -> Option<GroupFieldValue> {
     let mut tallies = BTreeMap::<String, Tally>::new();
     for item in items {
         for value in field_values(&item.asset, &item.metadata, field) {
@@ -461,7 +409,7 @@ pub(super) fn browse_scope(
         .iter()
         .flat_map(|(fields, _)| fields.iter().map(String::as_str))
         .collect::<Vec<_>>();
-    let mut items = context.load_matching(&fields)?;
+    let mut items = context.matching(&fields)?;
     if let Some((group_by, group_id)) = &group {
         items.retain(|item| {
             let keys = group_keys(item, group_by);
@@ -476,11 +424,11 @@ pub(super) fn browse_scope(
         &context.repo.summary.repo_id,
         &request.sort,
     )?;
+    sort_selected(&mut items, &sorts);
     let mut entries = items
         .into_iter()
-        .map(|item| scope_entry(item.asset))
+        .map(FileBrowserEntry::from)
         .collect::<Vec<_>>();
-    sort_entries_by(&mut entries, &sorts);
 
     let total_entries = entries.len();
     let offset = request.offset.unwrap_or(0).min(total_entries);
@@ -503,7 +451,7 @@ pub(super) fn browse_scope(
         backend_kind: context.repo.summary.backend.kind.clone(),
         cache_state: RepositoryStructureCacheState::Ready,
         indexed_at: None,
-        current_path: context.folder.clone(),
+        current_path: scope_folder(&context.condition),
         total_entries,
         loaded_count,
         next_offset: has_more.then_some(loaded_count),
@@ -527,44 +475,11 @@ fn attach_scope_thumbnails(
         .collect::<Vec<_>>();
     let mut found = file_thumbnails(state, &context.repo, &context.connection, &paths)?;
     for entry in entries {
-        if let Some((path, custom)) = found.remove(&entry.path) {
-            entry.thumbnail_path = Some(path);
-            entry.thumbnail_custom = custom;
-        }
+        let found = found.remove(&entry.path);
+        entry.thumbnail_custom = found.as_ref().is_some_and(|(_, custom)| *custom);
+        entry.thumbnail_path = found.map(|(path, _)| path);
     }
     Ok(())
-}
-
-/// 素材换成文件条目；元数据、标签和缩略图由后面几步补上。
-fn scope_entry(asset: AssetSummary) -> FileBrowserEntry {
-    FileBrowserEntry {
-        path: asset.path,
-        name: asset.filename,
-        kind: "file".to_string(),
-        asset_kind: None,
-        asset_group: None,
-        work_folder: asset.work_folder,
-        thumbnail_size: None,
-        extension: Some(asset.extension),
-        size_bytes: Some(asset.size_bytes),
-        size_label: Some(asset.size_label),
-        modified_at: Some(asset.modified_at),
-        asset_id: Some(asset.asset_id),
-        status: Some(asset.status),
-        thumbnail_path: None,
-        thumbnail_custom: false,
-        hardlink_group_id: asset.hardlink_group_id,
-        hardlink_state: asset.hardlink_state,
-        tags: asset.tags,
-        alias_paths: Vec::new(),
-        folder_metadata: None,
-        metadata: BTreeMap::new(),
-        is_virtual: asset.is_virtual,
-        provider_id: asset.provider_id,
-        provider_item_id: asset.provider_item_id,
-        source_payload: asset.source_payload,
-        local_absolute_path: asset.local_absolute_path,
-    }
 }
 
 /// 「继续」列表默认给几个。每个都要查素材和缩略图，不设上限时听过很多文件的库会很慢。
@@ -595,7 +510,7 @@ pub(super) fn list_continue_entries(
         if let Some(asset) =
             load_asset_summary(&context.connection, repo_id, &asset_id).map_err(db_error)?
         {
-            entries.push(scope_entry(asset));
+            entries.push(FileBrowserEntry::from(asset));
             progresses.push(progress);
         }
     }

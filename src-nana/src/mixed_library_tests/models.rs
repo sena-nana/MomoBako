@@ -6,7 +6,7 @@ use std::path::Path;
 use super::{FIXTURES, Library, library_kind, names};
 use crate::backend::services::mutsuki_host::UpAxis;
 use crate::backend::services::repository::{
-    EntryScope, FacetRequest, FileReadRequest, GroupRequest, SmartFolderFilter,
+    Condition, EntryScope, FacetRequest, FileReadRequest, GroupRequest,
 };
 use crate::model_view::LoadedModel;
 
@@ -144,11 +144,7 @@ pub(super) fn check(library: &Library) {
     let declared = library_kind("library-model3d");
     let scope = || EntryScope {
         repo_id: repo_id.clone(),
-        filter: SmartFolderFilter {
-            asset_kinds: Some(vec!["model3d".into()]),
-            ..Default::default()
-        },
-        extensions: None,
+        condition: Condition::field("asset.kind", "is", vec!["model3d"]),
     };
     let views = declared["views"].as_array().expect("声明的视图");
     let found = query.load_groups(GroupRequest {

@@ -1,0 +1,114 @@
+//! 智能文件夹的条件当场改、排队存：存着的时候又改过，只接着存最后一份；没存上时重读整棵树。
+
+use super::*;
+
+const REPO: &str = "repo";
+
+fn folder(id: &str, parent: Option<&str>, tag: &str) -> SidebarSmartFolder {
+    SidebarSmartFolder {
+        id: id.into(),
+        parent_id: parent.map(str::to_string),
+        name: id.into(),
+        query: EntryQuery::of(Condition::field("tags", "is", vec![tag])),
+        inherits: true,
+        detached_by_upgrade: true,
+        children: Vec::new(),
+    }
+}
+
+/// 「外」→「中」→「里」三层。
+fn sidebar() -> SidebarState {
+    let mut middle = folder("中", Some("外"), "乙");
+    middle.children = vec![folder("里", Some("中"), "丙")];
+    let mut outer = folder("外", None, "甲");
+    outer.children = vec![middle];
+    let mut sidebar = SidebarState::default();
+    sidebar.bind_repository(Some(REPO), false);
+    sidebar.apply_smart_folders(REPO, Ok(vec![outer]));
+    sidebar.take_effects();
+    sidebar
+}
+
+fn saves(sidebar: &mut SidebarState) -> Vec<SmartFolderUpdateRequest> {
+    let effects = sidebar.take_effects().into_iter();
+    effects
+        .filter_map(|effect| match effect {
+            SidebarEffect::SaveSmartQuery(request) => Some(request),
+            _ => None,
+        })
+        .collect()
+}
+
+fn tag(name: &str) -> Condition {
+    Condition::field("tags", "is", vec![name])
+}
+
+#[test]
+fn quick_changes_are_saved_one_after_another() {
+    let mut sidebar = sidebar();
+    for name in ["一", "二", "三"] {
+        sidebar.set_smart_condition("里", tag(name));
+    }
+    let first = saves(&mut sidebar);
+    assert_eq!(first.len(), 1, "先存的还没回来");
+    assert_eq!(first[0].query.condition, tag("一"));
+    let folder = sidebar.smart_folder("里").expect("里");
+    assert_eq!(folder.query.condition, tag("三"), "界面不等");
+
+    let stale = sidebar.smart_folders.clone();
+    let done = sidebar.note_smart_query_saved(REPO, "里", Ok(stale));
+    assert_eq!(done, Ok(None), "还有没存的，先不重查");
+    let last = saves(&mut sidebar);
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].query.condition, tag("三"), "中间那份不用存");
+    let tree = sidebar.smart_folders.clone();
+    let done = sidebar.note_smart_query_saved(REPO, "里", Ok(tree));
+    assert_eq!(done, Ok(Some("里".into())));
+}
+
+#[test]
+fn a_failed_save_reads_the_tree_again() {
+    let mut sidebar = sidebar();
+    sidebar.set_smart_condition("里", tag("一"));
+    sidebar.take_effects();
+    let failed = sidebar.note_smart_query_saved(REPO, "里", Err("磁盘满了".into()));
+    assert_eq!(failed, Err("磁盘满了".into()));
+    let reread = sidebar.take_effects();
+    assert!(
+        reread
+            .iter()
+            .any(|effect| matches!(effect, SidebarEffect::LoadSmartFolders { .. })),
+        "{reread:?}"
+    );
+}
+
+/// 条件一层层带下来，到不沿用上一级的那层为止。
+#[test]
+fn conditions_come_down_until_a_level_opts_out() {
+    let mut sidebar = sidebar();
+    assert_eq!(sidebar.inherited_conditions("里"), [tag("乙"), tag("甲")]);
+    sidebar.set_smart_inherits("中", false);
+    assert_eq!(sidebar.inherited_conditions("里"), [tag("乙")]);
+    let middle = sidebar.smart_folder("中").expect("中");
+    assert!(!middle.detached_by_upgrade, "自己改过就不再提升级");
+    assert!(!saves(&mut sidebar)[0].inherits);
+}
+
+/// 改名对话框开着的时候条件又改过：改名存的是最新的条件。
+#[test]
+fn renaming_keeps_conditions_changed_meanwhile() {
+    let mut sidebar = sidebar();
+    let folder = sidebar.smart_folder("里").expect("里").clone();
+    sidebar.open_smart_draft(SmartFolderDraft::from_folder(&folder));
+    sidebar.set_smart_condition("里", tag("新"));
+    sidebar.set_smart_field(SmartFolderField::Name, "换个名".into());
+    sidebar.submit_smart_folder(Some(REPO));
+    let effects = sidebar.take_effects().into_iter();
+    let request = effects.into_iter().find_map(|effect| match effect {
+        SidebarEffect::UpdateSmartFolder(request) => Some(request),
+        _ => None,
+    });
+    let request = request.expect("改名请求");
+    assert_eq!(request.name, "换个名");
+    assert_eq!(request.query.condition, tag("新"));
+}

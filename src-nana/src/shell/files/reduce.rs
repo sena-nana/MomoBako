@@ -282,7 +282,8 @@ fn by_library_view(
 ) -> Option<Option<ShellMessage>> {
     let taken = match message {
         FilesMessage::SetSort(sort) => {
-            return model.library_views.set_sort(sort.clone()).then_some(None);
+            let taken = model.set_found_sort(sort) || model.library_views.set_sort(sort.clone());
+            return taken.then_some(None);
         }
         FilesMessage::RetryLibraryView => LibraryViewMessage::Retry,
         FilesMessage::OpenPath(path)

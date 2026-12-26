@@ -65,6 +65,7 @@ pub(super) mod archive_scenes;
 mod base_scene;
 mod book_scenes;
 pub(crate) use book_scenes::answer_pages;
+mod condition_scenes;
 pub(super) mod continue_scenes;
 mod design_scenes;
 #[cfg(test)]
@@ -106,28 +107,53 @@ pub fn answer_books(model: &mut ShellViewModel, dark: bool) {
 pub fn gap_models() -> Vec<(&'static str, ShellViewModel)> {
     #[cfg(test)]
     super::files_view::reset_row_click_state();
-    let mut scenes = Vec::new();
-    scenes.extend(shell_scenes::models());
-    scenes.extend(files_scenes::models());
-    scenes.extend(library_scenes::models());
-    scenes.extend(lookup_scenes::models());
-    scenes.extend(player_scenes::models());
-    scenes.extend(group_scenes::models());
-    scenes.extend(image_scenes::models());
-    scenes.extend(book_scenes::models());
-    scenes.extend(ebook_scenes::models());
-    scenes.extend(font_scenes::models());
-    scenes.extend(model_scenes::models());
-    scenes.extend(design_scenes::models());
-    scenes.extend(launch_scenes::models());
-    scenes.extend(studio_wall_scene::models());
-    scenes.extend(archive_scenes::models());
-    scenes.extend(admin_scenes::models());
-    scenes.extend(search_scenes::models());
-    scenes.extend(facet_scenes::models());
-    scenes.extend(source_scenes::models());
-    scenes.extend(continue_scenes::models());
+    let scenes = all().map(|(name, build)| (name, build())).collect();
     #[cfg(test)]
     super::files_view::reset_row_click_state();
     scenes
+}
+
+/// 只搭这一个。单测要用几百次，每次把全部场景搭一遍太慢。
+#[cfg(test)]
+pub fn scene(name: &str) -> ShellViewModel {
+    let (_, build) = all()
+        .find(|(scene, _)| *scene == name)
+        .unwrap_or_else(|| panic!("没有场景 {name}"));
+    super::files_view::reset_row_click_state();
+    let model = build();
+    super::files_view::reset_row_click_state();
+    model
+}
+
+/// 一个场景：名字和怎么搭。
+pub(super) type Scene = (&'static str, fn() -> ShellViewModel);
+
+fn all() -> impl Iterator<Item = Scene> {
+    [
+        shell_scenes::SCENES,
+        files_scenes::SCENES,
+        files_scenes::organize_scenes::SCENES,
+        library_scenes::SCENES,
+        lookup_scenes::SCENES,
+        player_scenes::SCENES,
+        group_scenes::SCENES,
+        image_scenes::SCENES,
+        book_scenes::SCENES,
+        ebook_scenes::SCENES,
+        font_scenes::SCENES,
+        model_scenes::SCENES,
+        design_scenes::SCENES,
+        launch_scenes::SCENES,
+        studio_wall_scene::SCENES,
+        archive_scenes::SCENES,
+        admin_scenes::SCENES,
+        search_scenes::SCENES,
+        condition_scenes::SCENES,
+        facet_scenes::SCENES,
+        source_scenes::SCENES,
+        continue_scenes::SCENES,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
 }

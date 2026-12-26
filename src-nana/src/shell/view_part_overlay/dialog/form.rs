@@ -11,7 +11,7 @@ use std::sync::Arc;
 use nana_ui::runtime::view::{AnyView, IntoProp, IntoView, Signal, fields, widget};
 use nana_ui::runtime::{
     AlignSpec, FormField, LengthSpec, RadiusTier, Select, SelectChanged, SelectOption, Stack,
-    TextArea, TextChanged, TextInput, TextSubmitted,
+    TextChanged, TextInput, TextSubmitted,
 };
 use nana_ui_core::{ControlHeight, ControlSize, SpacingStep};
 
@@ -64,37 +64,6 @@ pub(crate) fn text_field(
     if let Some(submit) = on_submit {
         control = control.on_cx(move |_, _: &TextSubmitted, cx| cx.dispatch_program_all(submit()));
     }
-    form_field(label, key, control)
-}
-
-/// 多行输入字段：`rows` 行高，每行 20px 加上下内边距。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn text_area_field(
-    label: &'static str,
-    key: &'static str,
-    draft: Signal<String>,
-    placeholder: &'static str,
-    rows: f32,
-    disabled: impl IntoProp<bool>,
-    on_change: impl Fn(String) -> ShellMessage + Send + Sync + 'static,
-) -> AnyView {
-    let mut area = TextArea::new(draft.get_untracked())
-        .label(label)
-        .placeholder(placeholder)
-        .height(rows * 20.0 + 14.0);
-    area.style.set_radius(Some(RadiusTier::Sm));
-    {
-        let layout = Arc::make_mut(&mut area.style.layout);
-        layout.width = Some(LengthSpec::Fill);
-        layout.min_width = Some(LengthSpec::Px(0.0));
-    }
-    let control = widget(area)
-        .model(draft)
-        .key(key)
-        .prop::<bool, fields::text_area::disabled>(disabled)
-        .on_cx(move |_, event: &TextChanged, cx| {
-            cx.dispatch_program_all(on_change(event.value.to_string()))
-        });
     form_field(label, key, control)
 }
 

@@ -6,11 +6,7 @@ use crate::backend::services::repository::FileRenamed;
 use crate::shell::ShellMessage;
 
 fn scene(name: &str) -> ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .map(|(_, model)| model)
-        .expect("整理场景");
+    let mut model = crate::shell::acceptance_scene(name);
     model.files.take_effects();
     model
 }

@@ -13,7 +13,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) mod planner;
 pub(super) mod repository_objects;
 pub(super) mod smart_folder;
-pub(super) mod smart_folder_fields;
 pub mod source_adapter;
 
 const EAGLE_IMPORTER_PLUGIN_SOURCE: &str = "eagle-importer";
@@ -492,24 +491,7 @@ fn write_smart_folders(
     now: &str,
 ) -> Result<(), String> {
     for smart_folder in smart_folders {
-        tx.execute(
-            r#"
-            INSERT OR REPLACE INTO smart_folders (
-              smart_folder_id, repo_id, parent_id, name, filter_json, sort_order, created_at, updated_at
-            )
-            VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7)
-            "#,
-            params![
-                smart_folder.smart_folder_id,
-                repo_id,
-                smart_folder.name,
-                serde_json::to_string(&smart_folder.filter).map_err(json_error)?,
-                smart_folder.sort_order,
-                now,
-                now
-            ],
-        )
-        .map_err(db_error)?;
+        save_smart_folder(tx, &smart_folder.record(repo_id, now)).map_err(db_error)?;
     }
     Ok(())
 }

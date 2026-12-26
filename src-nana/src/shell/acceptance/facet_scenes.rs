@@ -6,10 +6,12 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use super::super::conditions::fields::EXTENSION;
 use super::super::inspect::InspectMessage;
 use super::super::{
     FileRow, FinderMessage, InspectEffect, ShellMessage, ShellViewModel, load_facets,
 };
+use super::Scene;
 use super::base_scene::{Base, REPO_ID};
 use super::search_scenes::answer_filter;
 use crate::backend::services::repository::{Facet, FacetResponse, FacetValue};
@@ -39,25 +41,23 @@ const MUSIC: &[FacetFixture] = &[
     ),
     ("genre", &[("民谣", 14), ("氛围", 6), ("器乐", 5)]),
     ("codec", &[("flac", 18), ("mp3", 12)]),
-    ("extension", &[("flac", 18), ("mp3", 12)]),
+    (EXTENSION, &[("flac", 18), ("mp3", 12)]),
 ];
 
 /// 按取值筛选的离屏对照场景。
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("filter-facets", music_scene(MUSIC, false)),
-        ("filter-facets-expanded", music_scene(MUSIC, true)),
-        ("filter-facets-loading", loading_scene()),
-        ("filter-facets-failed", failed_scene()),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("filter-facets", || music_scene(MUSIC, false)),
+    ("filter-facets-expanded", || music_scene(MUSIC, true)),
+    ("filter-facets-loading", loading_scene),
+    ("filter-facets-failed", failed_scene),
+];
 
 /// 选了「林间」和「2024」「2023」，命中十首。`expanded` 时展开全部艺术家。
 fn music_scene(facets: &[FacetFixture], expanded: bool) -> ShellViewModel {
     let mut model = music_folder();
     for (key, value) in [("artist", "林间"), ("year", "2024"), ("year", "2023")] {
-        model.reduce(ShellMessage::Inspect(InspectMessage::ToggleFacet {
-            key: key.into(),
+        model.reduce(ShellMessage::Inspect(InspectMessage::ToggleValue {
+            field: key.into(),
             value: value.into(),
         }));
     }

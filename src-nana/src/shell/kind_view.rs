@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::ShellViewModel;
+use super::conditions::{items_of, only_kind};
 use super::files::{FileContext, fold};
 use super::plugin_ui::{KindSource, LoadedUi};
 use super::workspace::WorkspacePanel;
@@ -87,7 +88,7 @@ pub(super) fn active(model: &ShellViewModel) -> Option<(Arc<LoadedUi>, Option<Va
                 "name": model.smart_view_title(),
                 "count": rows.len(),
                 "groups": fold(rows, true).len(),
-                "filter": result.filter,
+                "query": result.query,
             })
         });
     Some((ui, query))
@@ -99,12 +100,9 @@ fn single_kind(model: &ShellViewModel) -> Option<String> {
         return None;
     }
     if let Some(view) = model.sidebar.filter_view() {
-        return match view.request.asset_kinds.as_slice() {
-            [kind] => Some(kind.clone()),
-            _ => None,
-        };
+        return only_kind(&items_of(view.request.query.condition.clone()));
     }
-    model.sidebar.shown_result()?.kind.clone()
+    model.sidebar.shown_result()?.only_kind()
 }
 
 /// 这种类型现在用的视图：用户选过的，没选过或选的已经卸载时是官方的第一个。

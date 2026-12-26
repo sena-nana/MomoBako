@@ -110,7 +110,7 @@ pub(super) struct SmartFolderPlan {
     pub(super) smart_folder_id: String,
     pub(super) source_id: String,
     pub(super) name: String,
-    pub(super) filter: Value,
+    pub(super) query: EntryQuery,
     pub(super) sort_order: i64,
 }
 

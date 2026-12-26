@@ -9,12 +9,13 @@
 //! 旧结果回来直接丢掉。文件一页一页读完，第一页到了就能看；已经在看的内容重读时一次读回同样多，不闪也不跳。
 
 use crate::backend::services::repository::{
-    EntryGroup, EntryScope, Facet, FacetRequest, FacetResponse, FileBrowserSnapshot, GroupRequest,
-    GroupResponse, GroupSelection, ScopeEntriesRequest, SmartFolderFilter,
+    Condition, EntryGroup, EntryScope, Facet, FacetRequest, FacetResponse, FileBrowserSnapshot,
+    GroupRequest, GroupResponse, GroupSelection, ScopeEntriesRequest,
 };
 
 use super::ShellViewModel;
 use super::archive_page;
+use super::conditions::fields;
 use super::files::{FileContext, FileRow, FileSort, LibraryRows, SortField};
 use super::library_kind::{
     DEFAULT_UNIT, LibraryKind, LibraryView, ViewLayout, entry_sort, library_kinds, recognize,
@@ -277,15 +278,12 @@ impl LibraryViewsState {
         };
         EntryScope {
             repo_id: place.repo_id.clone(),
-            filter: SmartFolderFilter {
-                path_prefix: (!place.path.is_empty()).then(|| place.path.clone()),
-                ..SmartFolderFilter::default()
-            },
-            extensions: self
-                .kind
-                .as_ref()
-                .map(|kind| kind.extensions.clone())
-                .filter(|extensions| !extensions.is_empty()),
+            condition: within(&place.path).and(match &self.kind {
+                Some(kind) if !kind.extensions.is_empty() => {
+                    Condition::field(fields::EXTENSION, "is", kind.extensions.clone())
+                }
+                _ => Condition::default(),
+            }),
         }
     }
 
@@ -299,13 +297,9 @@ impl LibraryViewsState {
         let request = FacetRequest {
             scope: EntryScope {
                 repo_id: place.repo_id,
-                filter: SmartFolderFilter {
-                    path_prefix: (!place.path.is_empty()).then_some(place.path),
-                    ..SmartFolderFilter::default()
-                },
-                extensions: None,
+                condition: within(&place.path),
             },
-            fields: vec!["libraryKind".into(), "extension".into()],
+            fields: vec!["libraryKind".into(), fields::EXTENSION.into()],
             limit: None,
         };
         self.effects.push(LibraryViewEffect::Recognize {
@@ -537,6 +531,15 @@ pub(super) fn settle(model: &mut ShellViewModel) {
     model.files.reread_stale_rows(&ctx);
 }
 
+/// 只看这个文件夹里的；根目录时不限。
+fn within(path: &str) -> Condition {
+    if path.is_empty() {
+        Condition::default()
+    } else {
+        Condition::field(fields::FOLDER, "within", path)
+    }
+}
+
 fn enabled_plugins(model: &ShellViewModel) -> Vec<String> {
     model
         .admin
@@ -552,7 +555,7 @@ fn apply_kind(model: &mut ShellViewModel) {
     let kinds = library_kinds(&model.admin.plugins);
     let views = &mut model.library_views;
     let facet = |key: &str| views.facets.iter().find(|facet| facet.key == key);
-    let kind = recognize(&kinds, facet("libraryKind"), facet("extension")).cloned();
+    let kind = recognize(&kinds, facet("libraryKind"), facet(fields::EXTENSION)).cloned();
     let same = kind == views.kind && !views.recognizing;
     views.kind = kind;
     views.recognizing = false;

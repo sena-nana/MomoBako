@@ -1,20 +1,19 @@
 //! 智能文件夹增改删和查询的结果落到壳层上。
 //!
 //! 新建以后打开新建的那个，编辑以后重查正在看的结果，删掉正在看的（连同它的
-//! 祖先）以后回到文件面板。查询结果记下文件夹名、和祖先合并以后的筛选与条数，文件页头据此写标题和摘要行。
+//! 祖先）以后回到文件面板。查询结果记下文件夹名、和祖先合并以后的筛选与条数，文件页头据此写标题和那句话。
 //!
 //! 编辑了正在看的文件夹的祖先（继承的条件跟着变）或者把它挪了位置
 //! 也重查；只在智能文件夹面板开着时重查，不把在别的面板上的用户拉回来；删除以后只有正在看的被删了才回文件
 //! 面板，没打开智能文件夹时删掉任何一个都不切面板。
 
-use crate::backend::services::repository::SmartFolderFilter;
+use crate::backend::services::repository::EntryQuery;
 
-use super::super::field_labels::{facet_label, facet_value_text};
+use super::super::conditions::{self, items_of};
 use super::super::files::VirtualQuery;
-use super::super::inspect::search::conditions;
+use super::super::inspect::search::pills;
 use super::super::status::FailureSource;
 use super::super::{ShellViewModel, WorkspacePanel};
-use super::smart::format_number;
 use super::{SidebarSmartFolder, SidebarState, smart_ancestor_ids};
 
 /// 没有打开的智能文件夹、也找不到名字时文件页头的标题。
@@ -36,26 +35,26 @@ pub struct SmartFolderOutcome {
     pub change: SmartFolderChange,
 }
 
-/// 一次查询的结果：交给文件列表的只读行，加上文件夹名和与祖先合并以后的筛选（服务 `inheritedFilter`）。
+/// 一次查询的结果。
 #[derive(Clone, Debug)]
 pub struct SmartFolderResult {
     pub name: String,
-    pub filter: SmartFolderFilter,
-    pub query: VirtualQuery,
+    /// 连同父级一起的条件。
+    pub query: EntryQuery,
+    /// 认不出来的条件，写给用户看。
+    pub unread: Vec<String>,
+    /// 交给文件列表的只读行。
+    pub found: VirtualQuery,
 }
 
-/// 最近一次查询结果的摘要，文件页头按它写标题和摘要行。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// 最近一次查询的情况，文件页头照它写条数。
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SmartResultSummary {
     pub smart_folder_id: String,
     pub name: String,
     pub count: usize,
-    /// 「 · 关键词 … · 格式 …」，见 [`conditions_text`]。
-    pub conditions: String,
-    /// 只收一种类型时是哪种。
-    pub kind: Option<String>,
-    /// 合并以后的条件，交给插件界面。
-    pub filter: serde_json::Value,
+    pub query: EntryQuery,
+    pub unread: Vec<String>,
 }
 
 impl SmartResultSummary {
@@ -64,72 +63,16 @@ impl SmartResultSummary {
         Self {
             smart_folder_id: smart_folder_id.to_string(),
             name: result.name.clone(),
-            count: result.query.count,
-            conditions: conditions_text(&result.filter),
-            kind: only_kind(&result.filter),
-            filter: serde_json::to_value(&result.filter).unwrap_or_default(),
+            count: result.found.count,
+            query: result.query.clone(),
+            unread: result.unread.clone(),
         }
     }
-}
 
-/// 条件只收一种类型时是哪种。任一条件满足就算的文件夹里会有别的类型。
-fn only_kind(filter: &SmartFolderFilter) -> Option<String> {
-    if filter.match_mode.as_deref() == Some("or") {
-        return None;
+    /// 只收一种类型时是哪种。
+    pub(crate) fn only_kind(&self) -> Option<String> {
+        conditions::only_kind(&items_of(self.query.condition.clone()))
     }
-    match filter.asset_kinds.as_deref() {
-        Some([kind]) => Some(kind.clone()),
-        _ => None,
-    }
-}
-
-/// 摘要行「N 条结果」后面的条件：按关键词、路径、格式、标签、颜色、形状、最低评分、
-/// 元数据条件的顺序接上有值的几项，用「 · 」隔开。祖先和自己的关键词、路径合在一起时是多行，用「 + 」连。
-fn conditions_text(filter: &SmartFolderFilter) -> String {
-    let text = |value: &Option<String>| {
-        value
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .map(|value| value.replace('\n', " + "))
-    };
-    let list = |values: &Option<Vec<String>>| {
-        values
-            .as_ref()
-            .filter(|values| !values.is_empty())
-            .map(|values| values.join(" / "))
-    };
-    let parts = [
-        text(&filter.query).map(|value| format!("关键词 {value}")),
-        text(&filter.path_prefix).map(|value| format!("路径 {value}")),
-        list(&filter.formats).map(|value| format!("格式 {value}")),
-        list(&filter.tags).map(|value| format!("标签 {value}")),
-        list(&filter.colors).map(|value| format!("颜色 {value}")),
-        list(&filter.shapes).map(|value| format!("形状 {value}")),
-        filter
-            .min_rating
-            .filter(|rating| rating.is_finite() && *rating > 0.0)
-            .map(|rating| format!("{} 星+", format_number(rating))),
-        filter
-            .metadata_filters
-            .as_ref()
-            .map(Vec::len)
-            .filter(|count| *count > 0)
-            .map(|count| format!("{count} 个元数据条件")),
-    ];
-    let facets = filter.facet_filters.iter().flatten().map(|facet| {
-        let values = facet
-            .values
-            .iter()
-            .map(|value| facet_value_text(&facet.key, value))
-            .collect::<Vec<_>>();
-        format!("{} {}", facet_label(&facet.key), values.join(" / "))
-    });
-    let mut summary = String::new();
-    for part in parts.into_iter().flatten().chain(facets) {
-        summary.push_str(" · ");
-        summary.push_str(&part);
-    }
-    summary
 }
 
 impl SidebarState {
@@ -150,13 +93,6 @@ impl SidebarState {
             .unwrap_or_else(|| FALLBACK_TITLE.into())
     }
 
-    /// 文件页头的摘要行：正在看的这一个查回来以后才有；换了文件夹、新的还没查回来时为空，不写上一个的。
-    pub fn smart_summary(&self) -> String {
-        self.shown_result()
-            .map(|summary| format!("{} 条结果{}", summary.count, summary.conditions))
-            .unwrap_or_default()
-    }
-
     /// 正在看的这一个的查询结果；换了、新的还没查回来时为 `None`。
     pub(crate) fn shown_result(&self) -> Option<&SmartResultSummary> {
         let active = self.active_smart_folder_id.as_deref();
@@ -170,7 +106,7 @@ impl ShellViewModel {
     /// 文件页头写的名字：按条件看时照条件写，否则是智能文件夹的名字。
     pub(crate) fn smart_view_title(&self) -> String {
         if self.sidebar.filter_view().is_some() {
-            conditions::title(self)
+            pills::title(self)
         } else {
             self.sidebar.smart_title()
         }
@@ -204,6 +140,26 @@ impl ShellViewModel {
             Some(SmartFolderChange::Updated(id)) => self.requery_edited_smart(repo_id, &id),
             Some(SmartFolderChange::Deleted(id)) => self.leave_deleted_smart(&id),
             None => {}
+        }
+    }
+
+    /// 那句话里改的条件存好了：重查受影响的结果。没存上时写进状态区。
+    pub(crate) fn apply_smart_query_saved(
+        &mut self,
+        repo_id: &str,
+        smart_folder_id: &str,
+        result: Result<Vec<SidebarSmartFolder>, String>,
+    ) {
+        match self
+            .sidebar
+            .note_smart_query_saved(repo_id, smart_folder_id, result)
+        {
+            Ok(Some(id)) => self.requery_edited_smart(repo_id, &id),
+            Ok(None) => {}
+            Err(error) => {
+                let failure = format!("智能文件夹的条件没存上：{error}");
+                self.status.fail(FailureSource::SmartFolder, failure);
+            }
         }
     }
 
@@ -271,7 +227,7 @@ impl ShellViewModel {
             .note_smart_query(repo_id, smart_folder_id, summary)
         {
             self.files
-                .set_virtual_rows(result.map(|result| result.query.rows).unwrap_or_default());
+                .set_virtual_rows(result.map(|result| result.found.rows).unwrap_or_default());
             if succeeded && !quiet && self.workspace.panel == WorkspacePanel::SmartFolder {
                 self.files.drop_smart_selection();
             }
@@ -284,7 +240,10 @@ impl ShellViewModel {
 }
 
 /// 在整棵智能文件夹树里按标识找。
-fn find_folder<'a>(folders: &'a [SidebarSmartFolder], id: &str) -> Option<&'a SidebarSmartFolder> {
+pub(super) fn find_folder<'a>(
+    folders: &'a [SidebarSmartFolder],
+    id: &str,
+) -> Option<&'a SidebarSmartFolder> {
     folders.iter().find_map(|folder| {
         if folder.id == id {
             Some(folder)

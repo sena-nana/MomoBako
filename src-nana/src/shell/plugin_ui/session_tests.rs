@@ -87,11 +87,7 @@ fn package(manifest: &PluginManifest, hash: &str) -> PluginUis {
 
 /// 文件页里两集番剧，插件已经装好。
 fn model() -> ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files-plain")
-        .expect("文件页场景")
-        .1;
+    let mut model = crate::shell::acceptance_scene("live-files-plain");
     let file = model
         .files
         .rows
@@ -280,17 +276,15 @@ fn built_in_events_stay_in_the_host_and_others_go_to_the_plugin() {
 }
 
 #[test]
-fn a_filter_that_would_become_another_condition_is_refused() {
-    let mut model = model();
-    open(&mut model, "a1");
-    send(
-        &mut model,
-        "filter",
-        vec![json!("studio"), json!("A,rating=5")],
-    );
-    assert!(model.inspect.filters.metadata_filters.is_empty());
-    send(&mut model, "filter", vec![json!("studio"), json!("京阿尼")]);
-    assert_eq!(model.inspect.filters.metadata_filters, "studio=京阿尼");
+fn a_filter_becomes_one_condition() {
+    // 取值里有符号也只是一个取值。
+    for studio in ["京阿尼", "A,rating=5"] {
+        let mut model = model();
+        open(&mut model, "a1");
+        send(&mut model, "filter", vec![json!("studio"), json!(studio)]);
+        assert_eq!(model.inspect.criteria.items.len(), 1);
+        assert_eq!(model.inspect.criteria.chosen("studio"), [studio]);
+    }
 }
 
 fn rename(after: &str) -> PluginUiAction {

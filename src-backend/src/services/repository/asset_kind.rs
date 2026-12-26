@@ -7,8 +7,8 @@ use super::*;
 
 /// 元数据里写明类型的键。
 const STATED_KIND_KEY: &str = "libraryKind";
-/// 父子类型筛选没有交集时的占位，不会有插件用这个编号。
-const NO_SHARED_KIND: &str = "-";
+/// 类型没有声明时，宽和高写在这两个字段。
+const DIMENSIONS: (&str, &str) = ("width", "height");
 
 /// `contributes.libraryKind.match[]` 里的一条规则。两个条件都写时要同时满足。
 #[derive(Debug, Deserialize)]
@@ -59,6 +59,8 @@ pub(super) struct KindRules {
     /// 这个类型怎么成组；没有声明时不成组。
     pub(super) group: Option<GroupRule>,
     cover_folder: Option<CoverFolder>,
+    /// 宽和高写在哪两个字段，形状由它们算；没有声明时用 [`DIMENSIONS`]。
+    dimensions: Option<(String, String)>,
     /// 这个类型的文件可以代表它所在的整个文件夹，见 `whole_folder`。
     pub(super) whole_folder: bool,
 }
@@ -115,6 +117,7 @@ impl AssetKinds {
                 rules: parse_rules(plugin_id, kind.get("match")),
                 group: GroupRule::parse(plugin_id, kind.get("group")),
                 cover_folder: CoverFolder::parse(plugin_id, kind.get("coverFolder")),
+                dimensions: parse_dimensions(plugin_id, kind.get("dimensions")),
                 whole_folder: kind
                     .get("wholeFolder")
                     .and_then(serde_json::Value::as_bool)
@@ -179,6 +182,15 @@ impl AssetKinds {
         (value(folder.path), value(folder.name))
     }
 
+    /// 这个类型的宽和高写在哪两个元数据字段。
+    pub(super) fn dimensions(&self, kind: Option<&str>) -> (&str, &str) {
+        self.kinds
+            .iter()
+            .find(|rules| Some(rules.id.as_str()) == kind)
+            .and_then(|rules| rules.dimensions.as_ref())
+            .map_or(DIMENSIONS, |(width, height)| (width, height))
+    }
+
     /// 给文件浏览条目写上主类型。文件夹没有类型。
     pub(super) fn attach(&self, entries: &mut [FileBrowserEntry]) {
         for entry in entries.iter_mut().filter(|entry| entry.kind == "file") {
@@ -228,25 +240,17 @@ pub(super) fn report_bad_declaration(message: &str) {
     crate::app_log!("warn", "plugin", "libraryKind.invalid", message);
 }
 
-/// 父子智能文件夹的类型筛选取交集，子级只能收窄。没有交集时用不存在的类型表示「没有结果」，
-/// 不能留空，留空等于没有筛选。
-pub(super) fn intersect_kinds(
-    parent: Option<Vec<String>>,
-    child: Option<Vec<String>>,
-) -> Option<Vec<String>> {
-    match (parent, child) {
-        (Some(parent), Some(child)) => {
-            let shared = child
-                .into_iter()
-                .filter(|kind| asset_kind_in(Some(kind.trim()), &parent))
-                .collect::<Vec<_>>();
-            Some(if shared.is_empty() {
-                vec![NO_SHARED_KIND.to_string()]
-            } else {
-                shared
-            })
+/// `contributes.libraryKind.dimensions`：两个字段名，先宽后高。
+fn parse_dimensions(plugin_id: &str, raw: Option<&serde_json::Value>) -> Option<(String, String)> {
+    let raw = raw?;
+    match serde_json::from_value::<(String, String)>(raw.clone()) {
+        Ok(dimensions) => Some(dimensions),
+        Err(error) => {
+            report_bad_declaration(&format!(
+                "插件 {plugin_id} 的 libraryKind.dimensions 要写两个字段名：{error}"
+            ));
+            None
         }
-        (parent, child) => parent.or(child),
     }
 }
 
@@ -287,20 +291,6 @@ fn parse_rules(plugin_id: &str, raw: Option<&serde_json::Value>) -> Vec<MatchRul
         .collect()
 }
 
-/// 素材的主类型是否在给定的类型里。没有类型的素材不属于任何一个。
-pub(super) fn asset_kind_in(asset_kind: Option<&str>, kinds: &[String]) -> bool {
-    asset_kind.is_some_and(|kind| {
-        kinds
-            .iter()
-            .any(|item| item.trim().eq_ignore_ascii_case(kind))
-    })
-}
-
-/// 去掉空项后的类型筛选；全空等于没有筛选。
-pub(super) fn active_kinds(kinds: Option<&Vec<String>>) -> Option<&Vec<String>> {
-    kinds.filter(|items| items.iter().any(|item| !item.trim().is_empty()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,20 +326,15 @@ mod tests {
         assert_eq!(kinds.resolve("txt", &episode), None);
     }
 
+    /// 宽高写在哪两个字段由清单说；没说的、写错的用默认的两个。
     #[test]
-    fn a_child_filter_only_narrows_the_parent() {
-        let list = |items: &[&str]| Some(items.iter().map(|item| item.to_string()).collect());
-        assert_eq!(
-            intersect_kinds(list(&["image", "video"]), list(&["image"])),
-            list(&["image"])
-        );
-        assert_eq!(intersect_kinds(list(&["image"]), None), list(&["image"]));
-        let none = intersect_kinds(list(&["video"]), list(&["audio"])).unwrap();
-        assert!(
-            active_kinds(Some(&none)).is_some(),
-            "没有交集不能变成没有筛选"
-        );
-        assert!(!asset_kind_in(Some("video"), &none) && !asset_kind_in(Some("audio"), &none));
+    fn dimension_fields_come_from_the_manifest() {
+        let stated = json!({ "id": "paper", "dimensions": ["trimWidth", "trimHeight"] });
+        let wrong = json!({ "id": "wrong", "dimensions": "width" });
+        let kinds = AssetKinds::declared_by([("paper", &stated), ("wrong", &wrong)].into_iter());
+        assert_eq!(kinds.dimensions(Some("paper")), ("trimWidth", "trimHeight"));
+        assert_eq!(kinds.dimensions(Some("wrong")), DIMENSIONS);
+        assert_eq!(kinds.dimensions(None), DIMENSIONS);
     }
 
     #[test]

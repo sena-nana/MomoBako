@@ -323,116 +323,38 @@ pub(super) fn search_assets(
 ) -> Result<SearchResponse, String> {
     state.ensure_initialized()?;
 
-    let normalized_query = request.query.trim().to_lowercase();
-    if normalized_query.is_empty()
-        && request.tag.is_none()
-        && request
-            .tags
-            .as_ref()
-            .map(|items| items.iter().all(|item| item.trim().is_empty()))
-            .unwrap_or(true)
-        && request.metadata_key.is_none()
-        && request
-            .exclude_query
-            .as_ref()
-            .map(|item| item.trim().is_empty())
-            .unwrap_or(true)
-        && request
-            .exclude_path_prefixes
-            .as_ref()
-            .map(|items| items.iter().all(|item| item.trim().is_empty()))
-            .unwrap_or(true)
-        && request
-            .exclude_tags
-            .as_ref()
-            .map(|items| items.iter().all(|item| item.trim().is_empty()))
-            .unwrap_or(true)
-        && request
-            .exclude_formats
-            .as_ref()
-            .map(|items| items.iter().all(|item| item.trim().is_empty()))
-            .unwrap_or(true)
-        && request
-            .exclude_metadata_filters
-            .as_ref()
-            .map(|items| {
-                items
-                    .iter()
-                    .all(|item| item.key.trim().is_empty() || item.value.trim().is_empty())
-            })
-            .unwrap_or(true)
-        && request
-            .exclude_number_filters
-            .as_ref()
-            .map(|items| {
-                items.iter().all(|item| {
-                    item.key.trim().is_empty() || (item.min.is_none() && item.max.is_none())
-                })
-            })
-            .unwrap_or(true)
-        && request
-            .exclude_date_filters
-            .as_ref()
-            .map(|items| {
-                items.iter().all(|item| {
-                    item.key.trim().is_empty() || (item.from.is_none() && item.to.is_none())
-                })
-            })
-            .unwrap_or(true)
-        && request
-            .metadata_filters
-            .as_ref()
-            .map(|items| {
-                items
-                    .iter()
-                    .all(|item| item.key.trim().is_empty() || item.value.trim().is_empty())
-            })
-            .unwrap_or(true)
-        && request
-            .formats
-            .as_ref()
-            .map(|items| items.iter().all(|item| item.trim().is_empty()))
-            .unwrap_or(true)
-        && active_kinds(request.asset_kinds.as_ref()).is_none()
-        && active_kinds(request.exclude_asset_kinds.as_ref()).is_none()
-        && request.min_rating.is_none()
-        && field_values::normalize_facet_filters(request.facet_filters.clone()).is_none()
-    {
+    let query = request.query;
+    let mut results = Vec::new();
+    if query.is_empty() {
         return Ok(SearchResponse {
-            query: request.query,
-            results: Vec::new(),
+            unread: Vec::new(),
+            results,
         });
     }
-
-    let repositories = state.load_repository_records()?;
     let kinds = AssetKinds::load(state);
-    let mut results = Vec::new();
-
-    for repo in repositories {
-        if let Some(filter_repo_id) = &request.repo_id {
-            if &repo.summary.repo_id != filter_repo_id {
-                continue;
-            }
+    for repo in state.load_repository_records()? {
+        let repo_id = &repo.summary.repo_id;
+        if request.repo_id.as_ref().is_some_and(|only| only != repo_id) {
+            continue;
         }
-        let connection = state.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
-        let mut repo_results = search_repository_assets(
-            &connection,
-            &repo.summary,
-            &normalized_query,
-            &request,
-            &kinds,
-        )
-        .map_err(db_error)?;
-        apply_custom_covers(state, &connection, &repo, &mut repo_results)?;
-        results.extend(repo_results);
+        let connection =
+            state.open_repository_connection(repo_id, &repo.summary.path, &repo.backend_record)?;
+        let mut hits = select_assets(&connection, &repo.summary, &kinds, &query)?
+            .into_iter()
+            .map(|item| item.into_hit(&repo.summary))
+            .collect::<Vec<_>>();
+        kinds.attach_groups(&mut hits);
+        kinds
+            .attach_library_gaps(&connection, repo_id, &mut hits)
+            .map_err(db_error)?;
+        if let Some(limit) = query.limit.filter(|limit| *limit > 0) {
+            hits.truncate(limit);
+        }
+        apply_custom_covers(state, &connection, &repo, &mut hits)?;
+        results.extend(hits);
     }
-
     Ok(SearchResponse {
-        query: request.query,
+        unread: unread_conditions(&query.condition),
         results,
     })
 }

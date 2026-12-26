@@ -102,7 +102,9 @@ fn a_failed_later_page_keeps_the_rows_and_can_be_retried() {
     refresh(&mut model);
     let mut later = None;
     while later.is_none() {
-        for effect in model.library_views.take_effects() {
+        let effects = model.library_views.take_effects();
+        assert!(!effects.is_empty(), "没有再要第二页");
+        for effect in effects {
             if matches!(
                 &effect,
                 LibraryViewEffect::Entries {

@@ -206,14 +206,10 @@ impl SearchPanelSignals {
 #[cfg(test)]
 mod tests {
     use super::SearchPanelView;
-    use crate::shell::{InspectMessage, ShellMessage, acceptance_gap_models};
+    use crate::shell::{InspectMessage, ShellMessage, acceptance_scene};
 
     fn scene(name: &str) -> crate::shell::ShellViewModel {
-        acceptance_gap_models()
-            .into_iter()
-            .find(|(scene, _)| *scene == name)
-            .map(|(_, model)| model)
-            .expect("场景")
+        acceptance_scene(name)
     }
 
     #[test]
@@ -221,7 +217,7 @@ mod tests {
         let model = scene("search-results");
         let view = SearchPanelView::project(&model);
         assert_eq!(view.head.title, "1 个文件");
-        assert_eq!(view.head.summary, "全部资源库 · 查询「封面」");
+        assert_eq!(view.head.summary, "全部资源库 · 「封面」");
         assert!(view.head.can_save && view.head.more.is_empty());
         assert!(view.status.listed && view.status.empty.is_none() && view.status.error.is_empty());
         assert_eq!(view.hits.len(), 1);
@@ -252,7 +248,7 @@ mod tests {
             model.workspace.repositories.is_empty(),
             "场景里不该有资源库"
         );
-        assert!(model.inspect.query.is_empty() && model.inspect.results.is_empty());
+        assert!(model.inspect.criteria.is_empty() && model.inspect.results.is_empty());
         assert!(!model.inspect.searched && !model.inspect.searching);
         let view = SearchPanelView::project(&model);
         assert_eq!(view.head.title, "搜索结果");

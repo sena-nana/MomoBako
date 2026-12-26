@@ -1,14 +1,14 @@
 //! Orchestration for repository interactions such as playlists, smart folders, and revisions.
 
 use crate::services::repository::{
-    EntryAccessRecordRequest, EntryAccessRecordResponse, FilteredEntriesSnapshot,
+    EntryAccessRecordRequest, EntryAccessRecordResponse, EntryQuery, FilteredEntriesSnapshot,
     HardlinkCandidateResponse, HardlinkConfirmRequest, HardlinkConfirmResponse, PlaylistDetail,
     PlaylistItemRemoveRequest, PlaylistItemsByPathsAddRequest, PlaylistItemsOrderRequest,
     PlaylistMembershipIndex, PlaylistMembershipRequest, PlaylistMembershipSnapshot,
     PlaylistMutationRequest, PlaylistMutationResponse, PlaylistSummary,
     RecentAccessHistoryClearRequest, RecentAccessHistoryClearResponse, RepositoryAction,
     RepositoryActionEnabledRequest, RepositoryActionMutationResponse, RevisionActionRequest,
-    RevisionActionResponse, RevisionRestoreRequest, SmartFolderFilter, SmartFolderMutationRequest,
+    RevisionActionResponse, RevisionRestoreRequest, SmartFolderMutationRequest,
     SmartFolderMutationResponse, SmartFolderResultSnapshot, SmartFolderTreeNode,
     SmartFolderUpdateRequest,
 };
@@ -66,10 +66,10 @@ impl RepositoryInteractionService {
     pub fn query_entries(
         &self,
         repo_id: String,
-        filter: SmartFolderFilter,
+        query: EntryQuery,
     ) -> Result<FilteredEntriesSnapshot, String> {
         self.runtime
-            .read(move |state| state.query_entries(&repo_id, filter))
+            .read(move |state| state.query_entries(&repo_id, query))
     }
 
     pub fn list_playlists(&self, repo_id: String) -> Result<Vec<PlaylistSummary>, String> {

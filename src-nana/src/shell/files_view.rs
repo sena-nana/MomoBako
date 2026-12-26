@@ -46,6 +46,7 @@ pub(super) use cards::{PreviewLook, round, thumbnail_box};
 pub(super) use style::PreviewPainter;
 mod columns;
 mod segments;
+mod smart_sentence;
 mod virtual_rows;
 pub(crate) use board::estimated_list_width;
 pub(super) use groups::{

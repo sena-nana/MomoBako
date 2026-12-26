@@ -17,11 +17,7 @@ use super::result_paths;
 const TRACK: &str = "晴天.mp3";
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 登录正常、列表里还有第二、第三资源库的网易云资源库，选目标的对话框已经取消、右键菜单打开着。

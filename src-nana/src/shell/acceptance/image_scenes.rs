@@ -9,6 +9,7 @@ use serde_json::json;
 use super::super::files::FileRow;
 use super::super::image_view::{ImageViewMessage, image_message};
 use super::super::{InspectEffect, PreviewPixels, ShellMessage, ShellViewModel};
+use super::Scene;
 use super::base_scene::{NOW, tagged_file};
 use super::player_scenes::{preview_scene_with, take_effect};
 use crate::backend::services::repository::FilePreviewSourceResponse;
@@ -17,23 +18,22 @@ const PATH: &str = "人物参考 04.png";
 const WIDTH: u32 = 800;
 const HEIGHT: u32 = 1000;
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    let zoomed = [
-        // 先给一个舞台，点「原始大小」才有得算；截图时换成真的尺寸。
-        ImageViewMessage::StageSized {
-            full: false,
-            width: 754.0,
-            height: 600.0,
-        },
-        ImageViewMessage::Actual,
-        ImageViewMessage::Center { x: 0.5, y: 0.3 },
-    ];
-    vec![
-        ("image-fit", image(&[])),
-        ("image-zoom", image(&zoomed)),
-        ("image-full", image(&[ImageViewMessage::EnterFull])),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("image-fit", || image(&[])),
+    ("image-zoom", || {
+        image(&[
+            // 先给一个舞台，点「原始大小」才有得算；截图时换成真的尺寸。
+            ImageViewMessage::StageSized {
+                full: false,
+                width: 754.0,
+                height: 600.0,
+            },
+            ImageViewMessage::Actual,
+            ImageViewMessage::Center { x: 0.5, y: 0.3 },
+        ])
+    }),
+    ("image-full", || image(&[ImageViewMessage::EnterFull])),
+];
 
 fn image(messages: &[ImageViewMessage]) -> ShellViewModel {
     let mut model = preview_scene_with(

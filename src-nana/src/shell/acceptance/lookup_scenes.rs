@@ -10,6 +10,7 @@ use super::super::files::{FileRow, FilesMessage};
 use super::super::group_list::{GroupMessage, group_message};
 use super::super::lookup::LookupMessage;
 use super::super::{ShellMessage, ShellViewModel};
+use super::Scene;
 use super::base_scene::{Base, NOW, REPO_ID, settle, tagged_file};
 use super::files_scenes::asset_detail;
 use super::group_scenes::show_group;
@@ -22,24 +23,23 @@ use crate::backend::services::repository::{
 const PLUGIN: &str = "momobako.service.provider.musicbrainz";
 const SONG: &str = "夜航.flac";
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("lookup-idle", song_scene()),
-        ("lookup-running", running_scene()),
-        ("lookup-waiting", waiting_scene()),
-        ("lookup-found", found_scene(false)),
-        ("lookup-found-others", found_scene(true)),
-        ("lookup-group", grouped_scene(true)),
-        ("lookup-group-unread", grouped_scene(false)),
-        ("lookup-not-found", settled_scene(LookupOutcome::NotFound)),
-        (
-            "lookup-network",
-            settled_scene(LookupOutcome::NetworkFailed),
-        ),
-        ("lookup-batch-done", batch_done_scene()),
-        ("lookup-anime", anime_scene()),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("lookup-idle", song_scene),
+    ("lookup-running", running_scene),
+    ("lookup-waiting", waiting_scene),
+    ("lookup-found", || found_scene(false)),
+    ("lookup-found-others", || found_scene(true)),
+    ("lookup-group", || grouped_scene(true)),
+    ("lookup-group-unread", || grouped_scene(false)),
+    ("lookup-not-found", || {
+        settled_scene(LookupOutcome::NotFound)
+    }),
+    ("lookup-network", || {
+        settled_scene(LookupOutcome::NetworkFailed)
+    }),
+    ("lookup-batch-done", batch_done_scene),
+    ("lookup-anime", anime_scene),
+];
 
 fn send(model: &mut ShellViewModel, message: LookupMessage) {
     model.reduce(ShellMessage::Lookup(message));

@@ -50,11 +50,7 @@ fn numbered_file(index: usize) -> FileRow {
 
 /// 文件页场景换成 `count` 个文件的目录，导入菜单收起，按 `mode` 展示。
 fn bulk_model(mode: DisplayMode, count: usize) -> ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files")
-        .expect("文件页场景")
-        .1;
+    let mut model = crate::shell::acceptance_scene("live-files");
     model.files.import_open = false;
     model.files.eagle_open = false;
     model.files.display_mode = mode;

@@ -6,9 +6,9 @@
 use super::super::ShellViewModel;
 use super::super::files::{FileContext, leave_preview};
 use super::super::files_view::previewing;
-use super::super::inspect::search::SearchRequestDraft;
 use super::super::workspace::{WorkspacePanel, WorkspaceState};
 use super::{SidebarEffect, SidebarState};
+use crate::backend::services::repository::SearchRequest;
 
 /// 临时编号的前缀。真正的智能文件夹编号里没有斜杠。
 const ID_PREFIX: &str = "filter/";
@@ -17,7 +17,7 @@ const ID_PREFIX: &str = "filter/";
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilterView {
     pub id: String,
-    pub request: SearchRequestDraft,
+    pub request: SearchRequest,
 }
 
 impl SidebarState {
@@ -30,11 +30,7 @@ impl SidebarState {
     }
 
     /// 用这些条件看网格。条件没变、网格就在眼前、上次也没查失败时不重查。
-    pub(crate) fn show_filter(
-        &mut self,
-        workspace: &mut WorkspaceState,
-        request: SearchRequestDraft,
-    ) {
+    pub(crate) fn show_filter(&mut self, workspace: &mut WorkspaceState, request: SearchRequest) {
         let Some(repo_id) = workspace.active_repo_id.clone() else {
             eprintln!("Nana 没有活动仓库，不按条件看网格");
             return;
@@ -85,11 +81,12 @@ pub(in crate::shell) fn reveal(model: &mut ShellViewModel) {
     let request = model
         .inspect
         .search_request(model.workspace.active_repo_id.as_deref());
+    let has_conditions = !model.inspect.criteria.is_empty();
     if previewing(model) {
         leave_preview(model);
     }
     let in_repository = model.workspace.active_repo_id.is_some();
-    if request.has_criteria() && in_repository && !model.inspect.search_ui.everywhere {
+    if has_conditions && in_repository && !model.inspect.search_ui.everywhere {
         model.sidebar.show_filter(&mut model.workspace, request);
         return;
     }
@@ -102,7 +99,7 @@ pub(in crate::shell) fn reveal(model: &mut ShellViewModel) {
         model.sidebar.smart_loading = false;
         model.files.set_virtual_rows(Vec::new());
     }
-    if request.has_criteria() || !in_repository {
+    if has_conditions || !in_repository {
         model.workspace.panel = WorkspacePanel::Search;
         return;
     }

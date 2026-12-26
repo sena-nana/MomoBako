@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::{FIXTURES, Library, library_kind, names};
 use crate::backend::services::repository::{
-    EntryScope, FacetRequest, FileReadRequest, GroupRequest, SmartFolderFilter,
+    Condition, EntryScope, FacetRequest, FileReadRequest, GroupRequest,
 };
 
 const FOLDER: &str = "作品";
@@ -146,11 +146,7 @@ pub(super) fn check(library: &Library) {
         let declared = library_kind(plugin);
         let scope = || EntryScope {
             repo_id: repo_id.clone(),
-            filter: SmartFolderFilter {
-                asset_kinds: Some(vec![kind.into()]),
-                ..Default::default()
-            },
-            extensions: None,
+            condition: Condition::field("asset.kind", "is", vec![kind]),
         };
         let views = declared["views"].as_array().expect("声明的视图");
         let found = query.load_groups(GroupRequest {

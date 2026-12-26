@@ -302,6 +302,10 @@ impl CardFace {
                 .find(|(field, _)| field == key)
                 .map(|(_, text)| text.clone())
                 .unwrap_or_default(),
+            // 这几种只用来排，没有自己的一列。
+            SortField::AddedAt | SortField::Rating | SortField::Path | SortField::Random => {
+                String::new()
+            }
         }
     }
 

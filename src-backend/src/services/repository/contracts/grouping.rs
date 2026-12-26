@@ -5,28 +5,17 @@
 
 use super::*;
 
-/// 按取值精确匹配的条件。同一个字段的几个值是「或」，不同字段之间是「且」。
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct FacetFilter {
-    pub key: String,
-    pub values: Vec<String>,
-}
-
 /// 一次统计或列出的范围：连同子文件夹里的文件，不含文件夹和回收站。
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryScope {
     pub repo_id: String,
-    /// 筛选条件，和智能文件夹同一套；文件夹写在 `pathPrefix`。
-    #[serde(default)]
-    pub filter: SmartFolderFilter,
-    /// 只看这些扩展名。库类型用它限定自己的文件，不受 `matchMode` 影响。
-    #[serde(default)]
-    pub extensions: Option<Vec<String>>,
+    /// 筛选条件。最外层写 `asset.folder within` 就是只看那个文件夹。
+    #[serde(default, rename = "where")]
+    pub condition: Condition,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FacetRequest {
     pub scope: EntryScope,
@@ -62,6 +51,44 @@ pub struct FacetResponse {
     /// 满足全部条件的文件数。
     pub total: usize,
     pub facets: Vec<Facet>,
+}
+
+/// 看一个字段：条件编辑时列取值、画分布。`scope` 里不带正在编辑的那一条。
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldProfileRequest {
+    pub scope: EntryScope,
+    /// 条件里写的字段名，保留字段和元数据键都行。
+    pub field: String,
+    /// 最多给几个取值，空着时全给。
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldProfile {
+    pub repo_id: String,
+    pub field: String,
+    /// 范围里的文件数。
+    pub total: usize,
+    /// 取值从多到少；数值和时间的保留字段没有。
+    pub values: Vec<FacetValue>,
+    pub distinct: usize,
+    /// 没有这个字段的文件数。
+    pub missing: usize,
+    /// 数值的分布；不是数值、或只有一种数时没有。
+    pub spread: Option<NumberSpread>,
+}
+
+/// 数值分成几段，`counts[i]` 是 `bounds[i]` 到 `bounds[i + 1]` 之间的文件数。
+#[derive(Debug, Serialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberSpread {
+    pub bounds: Vec<f64>,
+    pub counts: Vec<usize>,
+    pub min: f64,
+    pub max: f64,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]

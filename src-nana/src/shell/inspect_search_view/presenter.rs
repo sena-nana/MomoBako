@@ -12,9 +12,10 @@ use super::super::files::FileContext;
 use super::super::inspect::SearchRow;
 use super::super::inspect_shortcuts::SearchShortcut;
 
+use super::super::conditions::fields;
+use super::super::conditions::words::Words;
 use super::super::library_kind;
-use super::super::search_collate as collate;
-use crate::backend::services::repository::{Facet, FacetValue};
+use crate::backend::services::repository::{Condition, Facet, FacetValue};
 
 /// 一种素材类型的候选：值是类型编号，芯片写插件给的名字。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -23,56 +24,10 @@ pub(crate) struct KindOption {
     pub label: String,
 }
 
-/// 更多条件各组候选。类型按插件列表的先后，其余去空白、去重并按 zh-CN 排序。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct FilterOptions {
-    pub kinds: Vec<KindOption>,
-    pub tags: Vec<String>,
-    pub colors: Vec<String>,
-    pub shapes: Vec<String>,
-}
-
-/// 筛选候选：标签来自当前仓库摘要的素材和搜索结果，
-/// 颜色和形状来自搜索结果和当前目录条目的元数据。
-///
-/// 已选的值也并进候选：只从数据里取候选的话，手动「添加」一个数据里没有的颜色或形状后
-/// 条件生效却没有芯片，只能整体清除。DESIGN.md 要求筛选可撤销，这里让每个已选条件都能单独点掉。
-pub(crate) fn filter_options(model: &ShellViewModel) -> FilterOptions {
-    let inspect = &model.inspect;
-    let mut tags = Vec::new();
-    let mut colors = Vec::new();
-    let mut shapes = Vec::new();
-    let active_repo = model.workspace.active_repo_id.as_deref();
-    if active_repo.is_some() && inspect.search_ui.facets_repo.as_deref() == active_repo {
-        for facet in &inspect.search_ui.facets {
-            tags.extend(facet.tags.iter().cloned());
-        }
-    }
-    for row in &inspect.results {
-        tags.extend(row.tags.iter().cloned());
-        colors.push(metadata_text(&row.metadata, "color"));
-        shapes.push(metadata_text(&row.metadata, "shape"));
-    }
-    for row in &model.files.rows {
-        colors.push(metadata_text(&row.metadata, "color"));
-        shapes.push(metadata_text(&row.metadata, "shape"));
-    }
-    let filters = &inspect.filters;
-    tags.extend(filters.tags.iter().cloned());
-    colors.extend(filters.colors.iter().cloned());
-    shapes.extend(filters.shapes.iter().cloned());
-    FilterOptions {
-        kinds: kind_options(model),
-        tags: unique_sorted(tags),
-        colors: unique_sorted(colors),
-        shapes: unique_sorted(shapes),
-    }
-}
-
 /// 这个资源库可能有的素材类型：启用插件声明的类型里，已经选中的、当前目录里有的，
 /// 或者认领的扩展名在资源库里出现过的。选中的类型插件停用后仍列出，好单独点掉。
 pub(crate) fn kind_options(model: &ShellViewModel) -> Vec<KindOption> {
-    let selected = &model.inspect.filters.asset_kinds;
+    let selected = &model.inspect.criteria.chosen(fields::KIND);
     let extensions = present_extensions(model);
     let listed: HashSet<&str> = model
         .files
@@ -145,20 +100,6 @@ fn present_extensions(model: &ShellViewModel) -> HashSet<String> {
         .chain(library)
         .chain(inspect.results.iter().map(result_format))
         .collect()
-}
-
-/// 去空白、去重，再按 zh-CN 排序。
-pub(crate) fn unique_sorted(values: Vec<String>) -> Vec<String> {
-    let mut unique: Vec<String> = Vec::new();
-    for value in values {
-        let value = value.trim();
-        if value.is_empty() || unique.iter().any(|item| item == value) {
-            continue;
-        }
-        unique.push(value.to_string());
-    }
-    unique.sort_by(|left, right| collate::compare_zh(left, right));
-    unique
 }
 
 /// 色块颜色：`#RRGGBB` 原样用，认得的颜色名映射到固定颜色，其余用主题强调色。
@@ -263,10 +204,12 @@ fn js_number_text(value: f64) -> String {
 
 /// 标题右边的一句话：在哪里搜、搜什么。这个面板只列在全部资源库里找到的。
 pub(crate) fn summary(model: &ShellViewModel) -> String {
-    match model.inspect.query.trim() {
-        "" => String::new(),
-        query => format!("全部资源库 · 查询「{query}」"),
+    let criteria = &model.inspect.criteria;
+    if criteria.is_empty() {
+        return String::new();
     }
+    let said = Words::of(model).short(&Condition::all(criteria.items.clone()));
+    format!("全部资源库 · {said}")
 }
 
 /// 结果区的标题：跑完以后写数量。全是同一种类型时用它声明的量词：`2 首`。

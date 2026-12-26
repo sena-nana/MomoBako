@@ -14,11 +14,7 @@ use crate::shell::{ShellPage, ShellViewModel, SidebarPlaylist, WorkspacePanel};
 use crate::theme_map::tiers::DISABLED_OPACITY;
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 fn opacity(harness: &ShellHarness, id: StableNodeId) -> Option<f32> {

@@ -7,6 +7,7 @@ use serde_json::json;
 use super::super::image_view::{ImageViewMessage, image_message};
 use super::super::model_page::{ModelEffect, ModelMessage, Show, model_message};
 use super::super::{ShellMessage, ShellViewModel};
+use super::Scene;
 use super::group_scenes::load_plugin_uis;
 use super::player_scenes::preview_scene_with;
 use crate::backend::services::mutsuki_host::{ModelFile, ModelInfo, ModelTexture};
@@ -16,23 +17,23 @@ const CHAIR: &[u8] = include_bytes!("../../../tests/fixtures/chair.glb");
 /// 找到了的贴图，都在模型旁边。
 const TEXTURES: [&str; 3] = ["木纹.png", "坐垫.png", "坐垫凹凸.png"];
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    let full = vec![
-        model_message(ModelMessage::Show(Show::Plain)),
-        model_message(ModelMessage::Sides(true)),
-        image_message(ImageViewMessage::EnterFull),
-        image_message(ImageViewMessage::MenuToggled(true)),
-    ];
-    let wires = vec![
-        model_message(ModelMessage::Show(Show::Wire)),
-        image_message(ImageViewMessage::EnterFull),
-    ];
-    vec![
-        ("live-model", scene(Vec::new())),
-        ("live-model-full", scene(full)),
-        ("live-model-wires", scene(wires)),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("live-model", || scene(Vec::new())),
+    ("live-model-full", || {
+        scene(vec![
+            model_message(ModelMessage::Show(Show::Plain)),
+            model_message(ModelMessage::Sides(true)),
+            image_message(ImageViewMessage::EnterFull),
+            image_message(ImageViewMessage::MenuToggled(true)),
+        ])
+    }),
+    ("live-model-wires", || {
+        scene(vec![
+            model_message(ModelMessage::Show(Show::Wire)),
+            image_message(ImageViewMessage::EnterFull),
+        ])
+    }),
+];
 
 fn scene(messages: Vec<ShellMessage>) -> ShellViewModel {
     let mut model = preview_scene_with(

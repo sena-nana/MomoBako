@@ -1,5 +1,5 @@
 //! 智能文件夹对话框在真实视图里的回归：名称框按回车提交。
-//! 保存进行中名称和筛选仍可改，「创建」和「取消」禁用，回车不再另发一次。
+//! 保存进行中名称和父级仍可改，「创建」和「取消」禁用，回车不再另发一次。
 
 use nana_ui::runtime::StableNodeId;
 
@@ -11,11 +11,7 @@ use crate::shell::{ShellMessage, ShellViewModel, SidebarMessage};
 const REPO: &str = "acceptance-repo";
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 归约这段时间里视图发出的消息。
@@ -44,7 +40,7 @@ fn enter_in_the_name_field_submits_the_dialog() {
     harness.press_key("Enter");
     let effects = harness.model.sidebar.take_effects();
     assert!(
-        effects.iter().any(|effect| matches!(effect, SidebarEffect::CreateSmartFolder { repo_id } if repo_id == REPO)),
+        effects.iter().any(|effect| matches!(effect, SidebarEffect::CreateSmartFolder(request) if request.repo_id == REPO)),
         "回车应该提交新建：{effects:?}"
     );
     assert!(
@@ -66,8 +62,8 @@ fn settle_typed(harness: &mut ShellHarness) {
     harness.settle(typed);
 }
 
-/// 「创建」已经发出、服务还没回来时，名称和关键词仍可改。
-/// 「创建」和「取消」禁用；再按回车或再点「创建」不另发一次，已经发出的请求仍用提交当时的名字。
+/// 「创建」已经发出、服务还没回来时，名称仍可改。
+/// 「创建」和「取消」禁用；再按回车或再点「创建」不另发一次。
 #[test]
 fn smart_folder_name_stays_editable_while_the_save_is_in_flight() {
     let mut harness = ShellHarness::mount(scene("smart-folder-dialog"));
@@ -79,18 +75,12 @@ fn smart_folder_name_stays_editable_while_the_save_is_in_flight() {
     harness.press_key("Enter");
     let first = harness.model.sidebar.take_effects();
     assert!(
-        first.iter().any(|effect| matches!(effect, SidebarEffect::CreateSmartFolder { repo_id } if repo_id == REPO)),
+        first.iter().any(|effect| matches!(effect, SidebarEffect::CreateSmartFolder(request) if request.repo_id == REPO && request.name == "高评分")),
         "第一次创建应交给侧栏：{first:?}"
-    );
-    assert_eq!(
-        harness.model.sidebar.smart_create_request(REPO).name,
-        "高评分"
     );
     assert!(harness.model.sidebar.smart_draft.busy, "创建已经交给服务");
 
     assert!(!node_disabled(&harness, name), "保存中名称输入框仍可改");
-    let query = harness.input("关键词");
-    assert!(!node_disabled(&harness, query), "保存中关键词输入框仍可改");
     let parent = harness.keyed("smart-field-parent").expect("父级");
     assert!(!node_disabled(&harness, parent), "保存中父级下拉仍可改");
     let save = harness.keyed("smart-create-submit").expect("创建");
@@ -107,32 +97,9 @@ fn smart_folder_name_stays_editable_while_the_save_is_in_flight() {
         "打进去的字应留在名称框：{edited}"
     );
     assert_eq!(harness.model.sidebar.smart_draft.name, edited);
-    assert_eq!(
-        harness.model.sidebar.smart_create_request(REPO).name,
-        "高评分",
-        "已经发出的请求仍用提交当时的名字"
-    );
     assert!(
         harness.model.sidebar.take_effects().is_empty(),
         "打字不应另发创建"
-    );
-
-    harness.focus(query);
-    harness.type_text("封面");
-    settle_typed(&mut harness);
-    assert_eq!(
-        harness.model.sidebar.smart_draft.query, "封面",
-        "关键词也应写进草稿"
-    );
-    assert!(
-        harness
-            .model
-            .sidebar
-            .smart_create_request(REPO)
-            .filter
-            .query
-            .is_none(),
-        "已经发出的请求不应带上后来填的关键词"
     );
 
     harness.focus(name);

@@ -85,6 +85,11 @@ impl RepositoryState {
         grouping::load_facets(self, request)
     }
 
+    /// 一个字段有哪些取值、数值怎么分布。
+    pub fn load_field_profile(&self, request: FieldProfileRequest) -> Result<FieldProfile, String> {
+        grouping::load_field_profile(self, request)
+    }
+
     /// 按字段分组。
     pub fn load_groups(&self, request: GroupRequest) -> Result<GroupResponse, String> {
         grouping::load_groups(self, request)
@@ -369,9 +374,9 @@ impl RepositoryState {
     pub fn query_entries(
         &self,
         repo_id: &str,
-        filter: SmartFolderFilter,
+        query: EntryQuery,
     ) -> Result<FilteredEntriesSnapshot, String> {
-        smart_folder::query_entries(self, repo_id, filter)
+        smart_folder::query_entries(self, repo_id, query)
     }
 
     pub fn list_repository_actions(&self, repo_id: &str) -> Result<Vec<RepositoryAction>, String> {

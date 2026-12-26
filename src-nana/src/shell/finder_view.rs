@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use nana_ui::icons_tabler::{FOLDER, LAYOUT_GRID, PALETTE, SEARCH, TAG, WORLD, X};
 use nana_ui::runtime::view::{
-    AnyView, FieldWrite, IntoView, Signal, css, each, fields, signal, widget,
+    AnyView, FieldWrite, IntoView, Signal, css, each, fields, signal, untrack, widget,
 };
 use nana_ui::runtime::{
     Activate, AlignSpec, Divider, FocusWithinChanged, IconButton, IconGlyph, JustifySpec,
@@ -24,13 +24,16 @@ use nana_ui_core::{ControlSize, SpacingStep, TextWeight};
 use super::admin::style::key_part;
 use super::archive_page;
 use super::commands::CommandMessage;
+use super::conditions::editor::Place;
+use super::conditions::editor_state::{EditorSignals, EditorView};
+use super::conditions::editor_view;
+use super::conditions::fields::{COLOR, Unit};
 use super::field_bind::StyleField;
 use super::files_view::style::{self, ButtonLook, Height, Inset};
 use super::font_page;
 use super::hot::ModelField;
-use super::inspect::search::FilterList;
-use super::inspect::search::conditions::{self, Condition, ConditionLabel};
 use super::inspect::search::finder::{FinderMessage, FinderState};
+use super::inspect::search::pills::{self, Pill, PillKind};
 use super::inspect::search::suggest::{self, Pick, Suggestion};
 use super::inspect_metadata_view::{StarLook, stars};
 use super::inspect_search_view::{
@@ -55,6 +58,8 @@ const RING_LINE: f32 = 1.5;
 /// 条件里色点的直径，和去掉它的叉的边长。
 const PILL_DOT: f32 = 10.0;
 const PILL_CLOSE: f32 = 16.0;
+/// 小片里的字和它外面一圈一共 24px，放得进 28px 的搜索框。主题没有这一档，照写像素。
+const PILL_WORDS: f32 = 20.0;
 /// 展开更多条件时面板最高这么多，再多在里面滚动。
 const MORE_HEIGHT: f32 = 460.0;
 /// 框里最多摆几枚条件，再多只写还有几条，给输入留出地方。
@@ -71,7 +76,7 @@ pub(crate) struct FinderView {
     /// 空着时写的字。
     hint: &'static str,
     text: String,
-    pills: Vec<ConditionLabel>,
+    pills: Vec<Pill>,
     /// 没摆出来的条件数。
     folded: usize,
     rows: Vec<Row>,
@@ -80,6 +85,7 @@ pub(crate) struct FinderView {
     /// 最低几星，没有这条条件时是 0。
     rating: i64,
     filter: FilterBarView,
+    editor: EditorView,
 }
 
 /// 面板里的一条建议和它的次序。
@@ -106,22 +112,19 @@ impl FinderView {
                 colors: Vec::new(),
                 rating: 0,
                 filter: FilterBarView::project(model),
+                editor: EditorView::default(),
             };
         }
         let shown = FinderState::shown(model);
         let filter = FilterBarView::project(model);
         let finder = &model.inspect.search_ui.finder;
-        let mut pills = conditions::list(model);
-        let folded = pills.len().saturating_sub(PILLS);
-        // 新加的在后面，留着它们；文件夹说的是在哪里找，一直露着。
-        let kept = usize::from(folded > 0 && pills[0].condition == Condition::Folder);
-        pills.drain(kept..kept + folded);
+        let (pills, folded) = shown_pills(model);
         let rows = if shown && !filter.open {
             suggest::list(model)
         } else {
             Vec::new()
         };
-        let filters = &model.inspect.filters;
+        let criteria = &model.inspect.criteria;
         Self {
             shown,
             hint: if pills.is_empty() {
@@ -138,11 +141,31 @@ impl FinderView {
                 .map(|(index, suggestion)| Row { index, suggestion })
                 .collect(),
             highlighted: finder.highlighted,
-            colors: filters.colors.clone(),
-            rating: filters.min_rating.map_or(0, |rating| rating.ceil() as i64),
+            colors: criteria.chosen(COLOR),
+            rating: criteria.rating().ceil() as i64,
             filter,
+            editor: EditorView::project(model, |place| *place == Place::Search),
         }
     }
+}
+
+/// 摆出来的几枚条件，和没摆出来的有几条。
+///
+/// 新加的在后面，留着它们；文件夹说的是在哪里找，正在改的那一枚下面开着浮层，这两种一直露着。
+fn shown_pills(model: &ShellViewModel) -> (Vec<Pill>, usize) {
+    let mut pills = pills::list(model);
+    let folded = pills.len().saturating_sub(PILLS);
+    let editing = model.conditions.editing.as_ref();
+    let editing = editing.filter(|editing| editing.place == Place::Search);
+    let editing = editing.map(|editing| PillKind::Item(editing.path[0]));
+    let mut left = folded;
+    pills.retain(|pill| {
+        let kept =
+            left == 0 || pill.kind == PillKind::Folder || Some(&pill.kind) == editing.as_ref();
+        left -= usize::from(!kept);
+        kept
+    });
+    (pills, folded)
 }
 
 /// 搜索框的常驻信号。
@@ -151,13 +174,14 @@ pub(crate) struct FinderSignals {
     shown: Signal<bool>,
     hint: Signal<&'static str>,
     text: ModelField,
-    pills: Signal<Vec<ConditionLabel>>,
+    pills: Signal<Vec<Pill>>,
     folded: Signal<usize>,
     rows: Signal<Vec<Row>>,
     highlighted: Signal<Option<usize>>,
     colors: Signal<Vec<String>>,
     rating: Signal<i64>,
     filter: FilterBarSignals,
+    editor: EditorSignals,
 }
 
 impl FinderSignals {
@@ -174,6 +198,7 @@ impl FinderSignals {
             colors: signal(view.colors.clone()),
             rating: signal(view.rating),
             filter: FilterBarSignals::of(view.filter.clone()),
+            editor: EditorSignals::new(view.editor.clone()),
         }
     }
 
@@ -189,6 +214,7 @@ impl FinderSignals {
         self.colors.try_set_if_changed(view.colors.clone());
         self.rating.try_set_if_changed(view.rating);
         self.filter.write(view.filter.clone());
+        self.editor.write(view.editor.clone());
     }
 }
 
@@ -259,7 +285,8 @@ fn field(signals: FinderSignals) -> AnyView {
         .prop::<String, fields::text::value>(move || format!("还有 {} 条", folded.get()))
         .visible(move || folded.get() > 0)
         .key("finder-folded");
-    let pills = each(pills, ConditionLabel::clone, pill)
+    let kind = |pill: &Pill| pill.kind.clone();
+    let pills = each(pills, kind, move |item: Pill| pill(item.kind, signals))
         .horizontal(tiers::space_px(SpacingStep::Xs))
         .css(css! { flex-shrink: 0; align-items: center; gap: theme(space-xs); })
         .key("finder-conditions");
@@ -296,47 +323,115 @@ fn field(signals: FinderSignals) -> AnyView {
     .into_any()
 }
 
-/// 框里的一枚条件，颜色前面有色点，点叉去掉。
-fn pill(item: ConditionLabel) -> AnyView {
-    let ConditionLabel { condition, label } = item;
-    let color = match &condition {
-        Condition::Color(color) => Some(widget(dot(swatch_color(color), PILL_DOT, None))),
-        _ => None,
+/// 框里的一枚条件，颜色前面有色点。点字改它，点叉去掉。
+///
+/// 字、颜色和在不在改都按这一枚绑定，改条件时小片和它下面的浮层不重建。
+fn pill(kind: PillKind, signals: FinderSignals) -> AnyView {
+    let (pills, editor) = (signals.pills, signals.editor);
+    let found = {
+        let kind = kind.clone();
+        move || pills.with(|pills| pills.iter().find(|pill| pill.kind == kind).cloned())
     };
-    let mut close = IconButton::new(X, format!("去掉 {label}")).size(ControlSize::Small);
+    let label = {
+        let found = found.clone();
+        move || found().map(|pill| pill.label).unwrap_or_default()
+    };
+    let color = move || found().and_then(|pill| pill.color);
+    let shown = color.clone();
+    let paint = move || dot(swatch_color(&color().unwrap_or_default()), PILL_DOT, None);
+    let name = untrack(&label);
+    let words = widget(
+        style::row(SpacingStep::Xs)
+            .align(AlignSpec::Center)
+            .min_width(LengthSpec::Px(0.0)),
+    )
+    .children((
+        widget(untrack(&paint))
+            .prop::<NodeStyle, StyleField>(move || paint().node_style())
+            .visible(move || shown().is_some()),
+        widget(shrinking(
+            style::small_muted("").color(SemanticColorRole::Text),
+        ))
+        .prop::<String, fields::text::value>(label.clone()),
+    ))
+    .into_any();
+    let key = format!("finder-condition-{}", key_part(&format!("{kind:?}")));
+    let (words, editing) = match kind {
+        PillKind::Folder => (words, None),
+        PillKind::Item(index) => {
+            // 点的地方就是这几个字：不加自己的底和内边距，小片不因此变高变宽。
+            let mut trigger = Stack::row(0.0)
+                .align(AlignSpec::Center)
+                .surface(SemanticColorRole::Background)
+                .min_width(LengthSpec::Px(0.0))
+                .shrink(1.0)
+                .radius(RadiusTier::Full)
+                .with_layout(|layout| {
+                    tiers::no_padding(layout);
+                    tiers::height(layout, Height::Px(PILL_WORDS));
+                })
+                .node_style();
+            trigger.painter = Some(
+                super::focus_ring::ItemFocusRing {
+                    radius: RadiusTier::Full,
+                }
+                .into(),
+            );
+            let words = editor_view::anchored(
+                format!("{key}-edit"),
+                label.clone(),
+                (Place::Search, vec![index]),
+                editor,
+                words,
+                trigger,
+            );
+            (words, Some(index))
+        }
+    };
+    let look = move || {
+        let on = editing.is_some_and(|index| editor.editing(&Place::Search, &[index]));
+        let mut look = pill_look().node_style();
+        look.set_border(on.then_some(SemanticColorRole::Accent));
+        look
+    };
+    let mut close = IconButton::new(X, format!("去掉 {name}")).size(ControlSize::Small);
     close.style = parts::icon_button_style(
         Square::Px(PILL_CLOSE),
         RadiusTier::Full,
         SemanticColorRole::Muted,
         None,
     );
-    let key = format!("finder-condition-{}", key_part(&format!("{condition:?}")));
-    widget(
-        style::row(SpacingStep::Xs)
-            .align(AlignSpec::Center)
-            .surface(SemanticColorRole::Background)
-            .radius(RadiusTier::Full)
-            .grow(0.0)
-            .shrink(0.0)
-            .with_layout(|layout| {
-                layout.max_width = Some(LengthSpec::Px(PILL_WIDTH));
-                tiers::padding(layout, &[Edge::Left], SpacingStep::Md);
-                tiers::padding(layout, &[Edge::Right], SpacingStep::Xxs);
-            }),
-    )
-    .children((
-        color,
-        widget(shrinking(
-            style::small_muted(label).color(SemanticColorRole::Text),
-        )),
-        widget(close.colors_from_style())
-            .key(format!("{key}-remove"))
-            .on_cx(move |_, _: &Activate, cx| {
-                cx.dispatch_program_all(message(FinderMessage::Remove(condition.clone())))
-            }),
-    ))
-    .key(key)
-    .into_any()
+    widget(Stack::row(0.0).style(untrack(look)))
+        .prop::<NodeStyle, StyleField>(look)
+        .children((
+            words,
+            widget(close.colors_from_style())
+                .prop::<Arc<str>, fields::icon_button::label>(move || {
+                    format!("去掉 {}", label()).into()
+                })
+                .key(format!("{key}-remove"))
+                .on_cx(move |_, _: &Activate, cx| {
+                    cx.dispatch_program_all(message(FinderMessage::Remove(kind.clone())))
+                }),
+        ))
+        .key(key)
+        .into_any()
+}
+
+/// 小片的底和内边距。描边一直留着位置，正在改时才上色。
+fn pill_look() -> Stack {
+    style::row(SpacingStep::Xs)
+        .align(AlignSpec::Center)
+        .surface(SemanticColorRole::Background)
+        .radius(RadiusTier::Full)
+        .grow(0.0)
+        .shrink(0.0)
+        .with_layout(|layout| {
+            layout.max_width = Some(LengthSpec::Px(PILL_WIDTH));
+            tiers::border(layout, 2);
+            tiers::padding(layout, &[Edge::Left], SpacingStep::Md);
+            tiers::padding(layout, &[Edge::Right], SpacingStep::Xxs);
+        })
 }
 
 /// 放不下时截断的字。
@@ -495,7 +590,7 @@ fn quick_row(signals: FinderSignals) -> AnyView {
     let label = widget(style::small_muted(""))
         .prop::<String, fields::text::value>(move || match rating.get() {
             0 => "不限星级".into(),
-            value => conditions::rating_label(value as f64),
+            value => Unit::Stars.range(Some(value as f64), None),
         })
         .key("finder-rating-label");
     widget(
@@ -543,8 +638,8 @@ fn color_dot(name: &'static str, selected: Signal<Vec<String>>) -> AnyView {
         )
         .key(format!("finder-color-{name}"))
         .on_cx(move |_, _: &Activate, cx| {
-            cx.dispatch_program_all(ShellMessage::Inspect(InspectMessage::ToggleFilter {
-                key: FilterList::Colors,
+            cx.dispatch_program_all(ShellMessage::Inspect(InspectMessage::ToggleValue {
+                field: COLOR.into(),
                 value: name.into(),
             }))
         })
@@ -552,7 +647,7 @@ fn color_dot(name: &'static str, selected: Signal<Vec<String>>) -> AnyView {
 }
 
 /// 一个色点。`ring` 有值时四周留出一圈的地方，为真时画上强调色的圈。
-fn dot(color: SwatchColor, size: f32, ring: Option<bool>) -> Stack {
+pub(super) fn dot(color: SwatchColor, size: f32, ring: Option<bool>) -> Stack {
     let side = if ring.is_some() { DOT_RING } else { size };
     let painter = DotPainter {
         color,
@@ -620,7 +715,7 @@ impl Painter for DotPainter {
 
 /// 面板最后一行的两个词：展开更多条件，去掉全部条件。
 fn words(signals: FinderSignals) -> AnyView {
-    let (open, head) = (signals.filter.open, signals.filter.head);
+    let (open, clearable) = (signals.filter.open, signals.filter.clearable);
     widget(
         style::row(SpacingStep::Md)
             .align(AlignSpec::Center)
@@ -647,7 +742,7 @@ fn words(signals: FinderSignals) -> AnyView {
             "finder-clear",
             || "清除全部条件".into(),
             SemanticColorRole::Muted,
-            move || head.with(|head| (!head.clear_disabled).then_some(true)),
+            move || clearable.get().then_some(true),
             || Some(ShellMessage::Inspect(InspectMessage::ClearFilters)),
         ),
     ))

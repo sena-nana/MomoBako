@@ -9,11 +9,7 @@ use super::super::{BatchOutcome, FilesEffect, FilesMessage, VirtualQuery};
 use super::*;
 
 fn scene(name: &str) -> ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .map(|(_, model)| model)
-        .expect("场景");
+    let mut model = crate::shell::acceptance_scene(name);
     model.files.take_effects();
     model
 }
@@ -302,8 +298,9 @@ fn answer(model: &mut ShellViewModel, rows: Result<Vec<FileRow>, String>) {
     let repo_id = model.workspace.active_repo_id.clone().expect("仓库");
     let result = rows.map(|rows| SmartFolderResult {
         name: "参考".into(),
-        filter: Default::default(),
-        query: VirtualQuery {
+        query: Default::default(),
+        unread: Vec::new(),
+        found: VirtualQuery {
             count: rows.len(),
             rows,
         },

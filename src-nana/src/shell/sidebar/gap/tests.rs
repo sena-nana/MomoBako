@@ -235,7 +235,9 @@ fn smart_edit_delete_and_playlist_play_from_the_sidebar() {
             id: "sf".into(),
             parent_id: None,
             name: "高评分".into(),
-            filter: Default::default(),
+            query: Default::default(),
+            inherits: true,
+            detached_by_upgrade: false,
             children: Vec::new(),
         }]),
     );

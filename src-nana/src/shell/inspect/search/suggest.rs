@@ -5,10 +5,11 @@
 
 use std::collections::BTreeMap;
 
+use super::super::super::conditions::fields;
 use super::super::super::inspect_search_view::kind_options;
 use super::super::super::sidebar::SidebarFolder;
 use super::super::super::{ShellViewModel, kind_view};
-use super::conditions;
+use super::pills;
 
 /// 打了字时最多列几个标签、文件夹和类型。
 const TAGS: usize = 4;
@@ -92,12 +93,13 @@ pub(crate) fn list(model: &ShellViewModel) -> Vec<Suggestion> {
     let finder = &inspect.search_ui.finder;
     let typed = finder.text.trim();
     // 有了别的条件，本地数的就不是选了以后剩下的数量。
-    let counted = conditions::list(model).is_empty();
+    let counted = pills::list(model).is_empty();
     let count = |value: usize| counted.then_some(value);
-    let filters = &inspect.filters;
+    let chosen = |field: &str| inspect.criteria.chosen(field);
+    let chosen_tags = chosen(fields::TAGS);
     let mut tags = tag_counts(model)
         .into_iter()
-        .filter(|(tag, _)| !filters.tags.contains(tag))
+        .filter(|(tag, _)| !chosen_tags.contains(tag))
         .collect::<Vec<_>>();
     if typed.is_empty() {
         tags.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
@@ -113,7 +115,7 @@ pub(crate) fn list(model: &ShellViewModel) -> Vec<Suggestion> {
         .into_iter()
         .chain(MORE_COLORS)
         .find(|name| *name == typed || name.trim_end_matches('色') == typed)
-        .filter(|name| !filters.colors.iter().any(|color| color == name));
+        .filter(|name| !chosen(fields::COLOR).iter().any(|color| color == name));
     if let Some(name) = color {
         found.push(Suggestion::new(Pick::Color(name.into()), name, typed, None));
     }
@@ -135,13 +137,14 @@ pub(crate) fn list(model: &ShellViewModel) -> Vec<Suggestion> {
         Suggestion::new(pick, &folder.label, typed, uses.filter(|_| counted))
     }));
     let offered = kind_options(model);
+    let chosen_kinds = chosen(fields::KIND);
     found.extend(
         inspect
             .search_ui
             .filter
             .kinds
             .iter()
-            .filter(|kind| !filters.asset_kinds.contains(&kind.id))
+            .filter(|kind| !chosen_kinds.contains(&kind.id))
             .map(|kind| {
                 let label = kind_view::kind_label(&model.admin.plugins, &kind.id);
                 (kind.id.clone(), label)

@@ -33,7 +33,7 @@ mod filter_state;
 mod hit_view;
 mod paint;
 mod panel_state;
-mod presenter;
+pub(super) mod presenter;
 mod widgets;
 
 pub(crate) use filter_bar_view::filter_groups;

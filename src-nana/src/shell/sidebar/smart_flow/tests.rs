@@ -1,10 +1,8 @@
 //! 智能文件夹增改删和查询的结果落到壳层上：新建以后打开新建的那个，编辑以后
 //! 重查正在看的（它或它的祖先被改了），删掉正在看的以后回到文件面板；文件页头写正在看的文件夹的名字（子级
-//! 也认得）和查询结果的摘要。
+//! 也认得）和查询结果的条数。
 
-use crate::backend::services::repository::{
-    FileBrowserEntry, SearchMetadataFilter, SmartFolderFilter,
-};
+use crate::backend::services::repository::{Condition, EntryQuery, FileBrowserEntry};
 use crate::shell::files::{FileRow, VirtualQuery};
 use crate::shell::sidebar::{
     SidebarEffect, SidebarSmartFolder, SmartFolderChange, SmartFolderOutcome, SmartFolderResult,
@@ -18,11 +16,7 @@ use crate::shell::{
 const REPO: &str = "acceptance-repo";
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 fn folder(
@@ -35,7 +29,9 @@ fn folder(
         id: id.into(),
         parent_id: parent.map(str::to_string),
         name: name.into(),
-        filter: Default::default(),
+        query: Default::default(),
+        inherits: true,
+        detached_by_upgrade: false,
         children,
     }
 }
@@ -120,12 +116,13 @@ fn hit(index: usize) -> FileRow {
     })
 }
 
-/// 查询结果：`count` 行，继承来的筛选是 `filter`。
-fn result(name: &str, count: usize, filter: SmartFolderFilter) -> SmartFolderResult {
+/// 查询结果：`count` 行，连同父级的条件是 `query`。
+fn result(name: &str, count: usize, query: EntryQuery) -> SmartFolderResult {
     SmartFolderResult {
         name: name.into(),
-        filter,
-        query: VirtualQuery {
+        query,
+        unread: Vec::new(),
+        found: VirtualQuery {
             count,
             rows: (0..count).map(hit).collect(),
         },
@@ -209,7 +206,7 @@ fn deleting_the_folder_on_screen_returns_to_files() {
     queried(
         &mut model,
         "child",
-        result("子级", 2, SmartFolderFilter::default()),
+        result("子级", 2, EntryQuery::default()),
     );
     assert_eq!(model.files.virtual_rows.len(), 2);
 
@@ -266,40 +263,10 @@ fn deleting_elsewhere_keeps_the_panel() {
     assert_eq!(model.sidebar.active_smart_folder_id, None);
 }
 
-/// 摘要行：条数打头，后面按顺序接上有值的条件。
+/// 文件页头：打开子级时标题是它自己的名字（原来只在顶层找，写成「智能文件夹」）；查回来以后写
+/// 条数，换到另一个、新的还没查回来时不写上一个的。
 #[test]
-fn the_summary_lists_the_inherited_conditions() {
-    let filter = SmartFolderFilter {
-        query: Some("cover\nposter".into()),
-        path_prefix: Some("Campaigns".into()),
-        formats: Some(vec!["psd".into(), "png".into()]),
-        tags: Some(vec!["封面".into()]),
-        colors: Some(vec!["红色".into()]),
-        shapes: Some(vec!["方形".into()]),
-        min_rating: Some(4.0),
-        metadata_filters: Some(vec![
-            SearchMetadataFilter {
-                key: "artist".into(),
-                value: "demo".into(),
-            },
-            SearchMetadataFilter {
-                key: "source".into(),
-                value: "web".into(),
-            },
-        ]),
-        ..SmartFolderFilter::default()
-    };
-    assert_eq!(
-        super::conditions_text(&filter),
-        " · 关键词 cover + poster · 路径 Campaigns · 格式 psd / png · 标签 封面 · 颜色 红色 · 形状 方形 · 4 星+ · 2 个元数据条件"
-    );
-    assert_eq!(super::conditions_text(&SmartFolderFilter::default()), "");
-}
-
-/// 文件页头：打开子级时标题是它自己的名字（原来只在顶层找，写成「智能文件夹」）；查回来以后摘要行写条数和
-/// 继承来的条件，换到另一个、新的还没查回来时不写上一个的摘要。
-#[test]
-fn the_header_names_nested_folders_and_summarises_the_result() {
+fn the_header_names_nested_folders_and_counts_the_result() {
     /// 页头一处的字：标题或者那一句话。
     fn text(harness: &ShellHarness, key: &str) -> Option<String> {
         let id = harness.keyed(key)?;
@@ -311,7 +278,7 @@ fn the_header_names_nested_folders_and_summarises_the_result() {
     }
     let title = |harness: &ShellHarness| text(harness, "file-heading");
     let summarised = |harness: &ShellHarness| {
-        text(harness, "file-sentence").is_some_and(|text| text.starts_with("2 条结果 · 格式 psd"))
+        text(harness, "file-sentence").is_some_and(|text| text.starts_with("现在有 2 项"))
     };
     let mut harness = ShellHarness::mount(with_tree());
     harness.apply(ShellMessage::Sidebar(SidebarMessage::OpenSmartFolder(
@@ -323,21 +290,12 @@ fn the_header_names_nested_folders_and_summarises_the_result() {
         Some("子级"),
         "页头标题应该是子级自己的名字"
     );
-    assert_eq!(
-        harness.model.sidebar.smart_summary(),
-        "",
-        "还没查回来时不写摘要"
-    );
-
-    let filter = SmartFolderFilter {
-        formats: Some(vec!["psd".into()]),
-        match_mode: Some("or".into()),
-        ..SmartFolderFilter::default()
-    };
-    queried(&mut harness.model, "child", result("子级", 2, filter));
+    assert!(!summarised(&harness), "还没查回来时不写条数");
+    let query = EntryQuery::of(Condition::field("asset.extension", "is", vec!["psd"]));
+    queried(&mut harness.model, "child", result("子级", 2, query));
     harness.sync();
     harness.flush();
-    assert!(summarised(&harness), "页头没有写摘要行");
+    assert!(summarised(&harness), "页头没有写条数");
     harness.assert_same_as_fresh_mount();
 
     harness.apply(ShellMessage::Sidebar(SidebarMessage::OpenSmartFolder(
@@ -345,7 +303,7 @@ fn the_header_names_nested_folders_and_summarises_the_result() {
     )));
     harness.flush();
     assert_eq!(title(&harness).as_deref(), Some("别的"));
-    assert!(!summarised(&harness), "换了文件夹还写着上一个的摘要");
+    assert!(!summarised(&harness), "换了文件夹还写着上一个的条数");
 }
 
 /// 列表里还有没有文件卡片。读取中整块换成状态框，卡片不该还挂着。
@@ -398,7 +356,7 @@ fn opening_a_smart_folder_shows_the_directory_loading_state() {
     queried(
         &mut harness.model,
         "child",
-        result("子级", 1, SmartFolderFilter::default()),
+        result("子级", 1, EntryQuery::default()),
     );
     harness.sync();
     harness.flush();
@@ -435,7 +393,7 @@ fn opening_a_smart_folder_shows_the_directory_loading_state() {
     queried(
         &mut harness.model,
         "child",
-        result("子级", 1, SmartFolderFilter::default()),
+        result("子级", 1, EntryQuery::default()),
     );
     harness.sync();
     harness.flush();

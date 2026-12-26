@@ -2,15 +2,12 @@
 
 use super::super::AssetFacet;
 use super::*;
-use crate::shell::acceptance_gap_models;
+use crate::backend::services::repository::Condition;
+use crate::shell::acceptance_scene;
 
 /// 三个标签，两个文件夹，默认一个资源库。
 fn model(typed: &str) -> ShellViewModel {
-    let mut model = acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files-plain")
-        .expect("场景")
-        .1;
+    let mut model = acceptance_scene("live-files-plain");
     let search = &mut model.inspect.search_ui;
     search.facets_repo = model.workspace.active_repo_id.clone();
     let asset = |path: &str, tags: &[&str]| AssetFacet {
@@ -74,7 +71,7 @@ fn tags_come_first_then_folders_then_the_words_themselves() {
         ]
     );
     model.inspect.search_ui.finder.count = Some(31);
-    model.inspect.filters.tags = vec!["人物".into()];
+    model.inspect.criteria.items = vec![Condition::field("tags", "is", vec!["人物"])];
     assert_eq!(
         names(&model),
         [
@@ -124,6 +121,6 @@ fn everywhere_needs_several_repositories_and_no_conditions() {
     other.repo_id = "other".into();
     model.workspace.repositories.push(other);
     assert!(has(&model));
-    model.inspect.filters.colors = vec!["红色".into()];
+    model.inspect.criteria.items = vec![Condition::field("media.color", "near", vec!["红色"])];
     assert!(!has(&model));
 }

@@ -11,9 +11,8 @@ use serde_json::Value;
 use crate::backend::app::RepositoryQueryService;
 use crate::backend::services::audio_tags::embedded_lyrics;
 use crate::backend::services::repository::{
-    EntryScope, FacetRequest, FilePreviewSourceResponse, FileReadRequest, MetadataUpdateRequest,
-    RevisionActionRequest, RevisionRestoreRequest, SearchDateFilter, SearchMetadataFilter,
-    SearchNumberFilter, SearchRequest, SearchSort, SmartFolderFilter,
+    EntryScope, FacetRequest, FieldProfileRequest, FilePreviewSourceResponse, FileReadRequest,
+    MetadataUpdateRequest, RevisionActionRequest, RevisionRestoreRequest, SearchRequest,
 };
 use crate::dispatch::playback_source::{
     MediaRequest as OpenRequest, Opened, Requester, open_media,
@@ -23,9 +22,9 @@ use crate::shell::SourcePrep;
 use crate::shell::inspect_lyrics::{self, LyricHint};
 use crate::shell::media_formats::is_video;
 use crate::shell::{
-    DateBound, FacetAsk, FacetJob, FinderMessage, HistoryStep, InspectEffect, InspectMessage,
-    NumberBound, PREVIEW_MAX_EDGE, PreviewPixels, SearchRequestDraft, SearchRow, ShellMessage,
-    fit_texture, load_facets, plugin_preview_pixels,
+    EditorMessage, FacetJob, FinderMessage, HistoryStep, InspectEffect, InspectMessage,
+    PREVIEW_MAX_EDGE, PreviewPixels, SearchRow, ShellMessage, fit_texture, load_facets,
+    plugin_preview_pixels,
 };
 use crate::{MomoBakoApplication, decode_preview_pixels, prepare_preview_text};
 
@@ -118,6 +117,10 @@ pub(crate) fn effects(
             InspectEffect::LoadFacets { generation, job } => {
                 dispatch_facets(app, context, generation, job)
             }
+            InspectEffect::LoadFieldProfile {
+                generation,
+                request,
+            } => dispatch_field_profile(app, context, generation, request),
         }
     }
 }
@@ -507,9 +510,8 @@ fn dispatch_search(
     app: &MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
     generation: u64,
-    request: SearchRequestDraft,
+    request: SearchRequest,
 ) {
-    let service_request = to_service_request(request);
     let failed = move |error| search_message(generation, Err(error));
     spawn_service(
         app.services.as_ref(),
@@ -519,7 +521,7 @@ fn dispatch_search(
         |services| {
             let query = services.repository_query.clone();
             move || {
-                let result = query.search_assets(service_request).map(|response| {
+                let result = query.search_assets(request).map(|response| {
                     response
                         .results
                         .into_iter()
@@ -530,67 +532,6 @@ fn dispatch_search(
             }
         },
     );
-}
-
-fn to_service_request(request: SearchRequestDraft) -> SearchRequest {
-    SearchRequest {
-        asset_kinds: some_list(request.asset_kinds),
-        exclude_asset_kinds: None,
-        query: request.query,
-        repo_id: request.repo_id,
-        exclude_query: request.exclude_query,
-        metadata_key: None,
-        metadata_value: None,
-        tag: None,
-        tags: some_list(request.tags),
-        metadata_filters: some_metadata(request.metadata_filters),
-        exclude_tags: some_list(request.exclude_tags),
-        exclude_formats: some_list(request.exclude_formats),
-        exclude_metadata_filters: some_metadata(request.exclude_metadata_filters),
-        exclude_path_prefixes: some_list(request.exclude_path_prefixes),
-        exclude_number_filters: some_numbers(request.exclude_number_filters),
-        exclude_date_filters: some_dates(request.exclude_date_filters),
-        number_filters: some_numbers(request.number_filters),
-        date_filters: some_dates(request.date_filters),
-        formats: None,
-        min_rating: request.min_rating,
-        // 更多条件没有匹配方式开关，多个条件总是全部满足，不传 `matchMode`。
-        match_mode: None,
-        sort: request.sort_field.map(|field| SearchSort {
-            field,
-            direction: request.sort_direction.unwrap_or_else(|| "asc".into()),
-        }),
-        limit: request.limit,
-        facet_filters: (!request.facet_filters.is_empty()).then_some(request.facet_filters),
-        path_prefix: request.path_prefix,
-    }
-}
-
-/// 更多条件的条件写成智能文件夹的筛选，查文件网格和统计取值共用。
-pub(super) fn to_filter(request: SearchRequestDraft) -> SmartFolderFilter {
-    let request = to_service_request(request);
-    SmartFolderFilter {
-        query: Some(request.query).filter(|query| !query.trim().is_empty()),
-        path_prefix: request.path_prefix,
-        exclude_query: request.exclude_query,
-        exclude_path_prefixes: request.exclude_path_prefixes,
-        tags: request.tags,
-        formats: request.formats,
-        asset_kinds: request.asset_kinds,
-        metadata_filters: request.metadata_filters,
-        facet_filters: request.facet_filters,
-        exclude_tags: request.exclude_tags,
-        exclude_formats: request.exclude_formats,
-        exclude_metadata_filters: request.exclude_metadata_filters,
-        exclude_number_filters: request.exclude_number_filters,
-        exclude_date_filters: request.exclude_date_filters,
-        number_filters: request.number_filters,
-        date_filters: request.date_filters,
-        min_rating: request.min_rating,
-        sort: request.sort,
-        limit: request.limit,
-        ..SmartFolderFilter::default()
-    }
 }
 
 /// 统计更多条件里各字段的取值。
@@ -609,11 +550,28 @@ fn dispatch_facets(
         move |error| loaded(Err(error)),
         |services| {
             let query = services.repository_query.clone();
-            move || {
-                loaded(load_facets(job, |ask| {
-                    query.load_facets(to_facet_request(ask)?)
-                }))
-            }
+            move || loaded(load_facets(job, |request| query.load_facets(request)))
+        },
+    );
+}
+
+/// 统计正在改的字段有哪些取值、数值怎么分布。
+fn dispatch_field_profile(
+    app: &MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    generation: u64,
+    request: FieldProfileRequest,
+) {
+    let loaded =
+        move |result| ShellMessage::Conditions(EditorMessage::Loaded { generation, result });
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "统计字段取值",
+        move |error| loaded(Err(error)),
+        |services| {
+            let query = services.repository_query.clone();
+            move || loaded(query.load_field_profile(request))
         },
     );
 }
@@ -623,7 +581,7 @@ fn dispatch_text_count(
     app: &MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
     generation: u64,
-    request: SearchRequestDraft,
+    request: SearchRequest,
 ) {
     let counted =
         move |result| ShellMessage::Finder(FinderMessage::TextCounted { generation, result });
@@ -635,69 +593,23 @@ fn dispatch_text_count(
         |services| {
             let query = services.repository_query.clone();
             move || {
-                let ask = FacetAsk {
-                    request,
-                    fields: Vec::new(),
-                    limit: None,
-                };
-                let found = to_facet_request(ask).and_then(|request| query.load_facets(request));
+                let found = request
+                    .repo_id
+                    .ok_or_else(|| "没有打开的资源库".to_string())
+                    .and_then(|repo_id| {
+                        query.load_facets(FacetRequest {
+                            scope: EntryScope {
+                                repo_id,
+                                condition: request.query.condition,
+                            },
+                            fields: Vec::new(),
+                            limit: None,
+                        })
+                    });
                 counted(found.map(|found| found.total))
             }
         },
     );
-}
-
-/// 筛选条件和智能文件夹是同一套，写进统计的范围里。
-fn to_facet_request(ask: FacetAsk) -> Result<FacetRequest, String> {
-    let request = ask.request;
-    Ok(FacetRequest {
-        scope: EntryScope {
-            repo_id: request.repo_id.clone().ok_or("没有打开的资源库")?,
-            filter: to_filter(request),
-            extensions: None,
-        },
-        fields: ask.fields,
-        limit: ask.limit,
-    })
-}
-
-fn some_list(values: Vec<String>) -> Option<Vec<String>> {
-    (!values.is_empty()).then_some(values)
-}
-
-fn some_metadata(values: Vec<(String, String)>) -> Option<Vec<SearchMetadataFilter>> {
-    (!values.is_empty()).then(|| {
-        values
-            .into_iter()
-            .map(|(key, value)| SearchMetadataFilter { key, value })
-            .collect()
-    })
-}
-
-fn some_numbers(values: Vec<NumberBound>) -> Option<Vec<SearchNumberFilter>> {
-    (!values.is_empty()).then(|| {
-        values
-            .into_iter()
-            .map(|bound| SearchNumberFilter {
-                key: bound.key,
-                min: bound.min.and_then(|value| value.parse().ok()),
-                max: bound.max.and_then(|value| value.parse().ok()),
-            })
-            .collect()
-    })
-}
-
-fn some_dates(values: Vec<DateBound>) -> Option<Vec<SearchDateFilter>> {
-    (!values.is_empty()).then(|| {
-        values
-            .into_iter()
-            .map(|bound| SearchDateFilter {
-                key: bound.key,
-                from: bound.from,
-                to: bound.to,
-            })
-            .collect()
-    })
 }
 
 /// 音频舞台出来以后读歌词。本地路径直接读文件；没有路径时读同级 `.lrc`。

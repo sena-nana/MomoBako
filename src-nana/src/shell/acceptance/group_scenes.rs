@@ -13,6 +13,7 @@ use super::super::player::{TrackName, Tracks};
 use super::super::plugin_ui::PluginUis;
 use super::super::waveform::{BUCKETS, WaveMessage};
 use super::super::{ShellMessage, ShellViewModel};
+use super::Scene;
 use super::base_scene::NOW;
 use super::player_scenes::{COVER_PNG, TONE_MP3, answer_media, answer_video, preview_scene_with};
 use super::plugin_fixtures::ui_bundles;
@@ -20,14 +21,12 @@ use crate::backend::services::repository::{
     AssetGroup, AssetGroupMember, AssetGroupMembers, AssetProgress,
 };
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("live-asmr", asmr()),
-        ("live-anime", anime()),
-        ("live-anime-cards", anime_cards()),
-        ("live-anime-tracks", anime_tracks()),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("live-asmr", asmr),
+    ("live-anime", anime),
+    ("live-anime-cards", anime_cards),
+    ("live-anime-tracks", anime_tracks),
+];
 
 /// 一部音声作品的第二轨：听完一轨，这一轨听到一半，有一条来源候选。
 fn asmr() -> ShellViewModel {

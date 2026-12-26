@@ -57,11 +57,7 @@ fn custom_rows_skip_reserved_and_seeded_keys() {
 fn tag_menu_offers_repository_groups_and_library_wide_tags() {
     use crate::backend::services::repository::RepositoryTagGroup;
     use crate::shell::{FilesMessage, ShellMessage};
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "files-selected-metadata")
-        .map(|(_, model)| model)
-        .expect("files-selected-metadata 场景");
+    let mut model = crate::shell::acceptance_scene("files-selected-metadata");
     assert_eq!(model.inspect.draft_tags(), ["封面", "参考"]);
     model
         .inspect
@@ -111,11 +107,7 @@ fn tag_menu_offers_repository_groups_and_library_wide_tags() {
 /// 后端种下的标题、类型、收藏和主色也不出现，真正的自定义字段照常列出。
 #[test]
 fn selected_metadata_lists_each_reserved_field_once() {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "files-selected-metadata")
-        .map(|(_, model)| model)
-        .expect("files-selected-metadata 场景");
+    let mut model = crate::shell::acceptance_scene("files-selected-metadata");
     let row = model
         .files
         .rows
@@ -164,11 +156,7 @@ fn selected_metadata_lists_each_reserved_field_once() {
 /// 位置要从查询结果这一行读。
 #[test]
 fn alias_locations_follow_the_list_entry_not_the_latest_directory_page() {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "files-selected-metadata")
-        .map(|(_, model)| model)
-        .expect("files-selected-metadata 场景");
+    let mut model = crate::shell::acceptance_scene("files-selected-metadata");
     let mut entry = model
         .files
         .rows
@@ -269,11 +257,7 @@ fn open_more(harness: &mut ShellHarness) {
 }
 
 fn source_link_model(url: &str) -> crate::shell::ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "files-selected-metadata")
-        .map(|(_, model)| model)
-        .expect("files-selected-metadata 场景");
+    let mut model = crate::shell::acceptance_scene("files-selected-metadata");
     let row = model
         .files
         .rows

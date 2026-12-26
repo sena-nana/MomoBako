@@ -3,7 +3,7 @@
 use serde_json::json;
 
 use super::{Spread, WorkView, year_month};
-use crate::shell::acceptance_gap_models;
+use crate::shell::acceptance_scene;
 use crate::shell::group_list::{GroupMessage, group_message};
 use crate::shell::page_track::{PageTrack, TrackState};
 use crate::shell::player::PlayerMessage;
@@ -12,11 +12,7 @@ use crate::shell::view_harness::ShellHarness;
 use crate::shell::{ShellMessage, ShellViewModel};
 
 fn scene(name: &str) -> ShellViewModel {
-    acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    acceptance_scene(name)
 }
 
 fn place(harness: &ShellHarness, key: &str) -> nana_ui::runtime::LayoutBox {

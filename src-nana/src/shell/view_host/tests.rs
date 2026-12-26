@@ -19,11 +19,7 @@ use crate::shell::{
 };
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 不改输入框所在内容的后台消息：日志广播、缩略图、任务进度、播放音量。
@@ -321,7 +317,7 @@ fn playback_frames_only_touch_the_bound_bar_fields() {
 fn incremental_sync_matches_a_fresh_mount_step_by_step() {
     let mut harness = ShellHarness::mount(scene("live-files-plain"));
     let steps = [
-        ShellMessage::Inspect(InspectMessage::SetQuery("封面".into())),
+        ShellMessage::Inspect(InspectMessage::ToggleFacetValues("封面".into())),
         ShellMessage::Inspect(InspectMessage::ToggleFilterBar),
         ShellMessage::Sidebar(SidebarMessage::Gap(GapMessage::OpenFolderCreate(
             String::new(),

@@ -76,22 +76,13 @@ fn music() -> Vec<(&'static str, serde_json::Value)> {
 }
 
 pub(super) fn scope(repo_id: &str, folder: &str, facets: &[(&str, &str)]) -> EntryScope {
+    let folder = Condition::field("asset.folder", "within", folder);
+    let facets = facets
+        .iter()
+        .map(|(key, value)| Condition::field(key, "is", *value));
     EntryScope {
         repo_id: repo_id.to_string(),
-        filter: SmartFolderFilter {
-            path_prefix: Some(folder.to_string()),
-            facet_filters: Some(
-                facets
-                    .iter()
-                    .map(|(key, value)| FacetFilter {
-                        key: key.to_string(),
-                        values: vec![value.to_string()],
-                    })
-                    .collect(),
-            ),
-            ..SmartFolderFilter::default()
-        },
-        extensions: None,
+        condition: Condition::all(std::iter::once(folder).chain(facets)),
     }
 }
 
@@ -103,6 +94,45 @@ pub(super) fn values(facet: &Facet) -> Vec<(&str, usize)> {
 }
 
 /// 取值合并大小写、拆开列表；统计某个字段时不算它自己的条件；同名开头的文件夹不混进来。
+/// 条件编辑看一个字段：保留字段和元数据键都能看，数值给分布，文件夹连上级一起数。
+#[test]
+fn a_field_profile_lists_values_and_spreads_numbers() {
+    let (state, root, repo_id, _) = library("field-profile", &music());
+    let profile = |field: &str, facets: &[(&str, &str)]| {
+        state.load_field_profile(FieldProfileRequest {
+            scope: scope(&repo_id, "音乐", facets),
+            field: field.into(),
+            limit: Some(2),
+        })
+    };
+    let artists = profile("artist", &[]).expect("artist");
+    assert_eq!(
+        (artists.total, artists.distinct, artists.missing),
+        (6, 3, 0)
+    );
+    assert_eq!(artists.values.len(), 2);
+    assert_eq!(artists.values[0].count, 3);
+    assert_eq!(artists.spread, None);
+
+    let years = profile("year", &[]).expect("year");
+    assert_eq!(years.missing, 3);
+    let spread = years.spread.expect("years are numbers");
+    assert_eq!((spread.min, spread.max), (2021.0, 2024.0));
+    assert_eq!(spread.counts, [1, 0, 0, 2]);
+
+    let kinds = profile("asset.extension", &[("artist", "林间")]).expect("extension");
+    assert_eq!((kinds.total, kinds.distinct), (2, 2));
+    let folders = profile("asset.folder", &[]).expect("folder");
+    assert_eq!(folders.values[0].value, "音乐");
+    assert_eq!(folders.values[0].count, 6);
+    assert!(profile("asset.sizeBytes", &[])
+        .expect("size")
+        .values
+        .is_empty());
+    assert!(profile("asset.nothing", &[]).is_err());
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
 #[test]
 fn facets_ignore_their_own_filter() {
     let (state, root, repo_id, _) = library("facets", &music());
@@ -134,12 +164,7 @@ fn facets_ignore_their_own_filter() {
     let search = |value: &str| {
         let request = SearchRequest {
             repo_id: Some(repo_id.clone()),
-            path_prefix: Some("音乐".into()),
-            facet_filters: Some(vec![FacetFilter {
-                key: "album".into(),
-                values: vec![value.into()],
-            }]),
-            ..SearchRequest::default()
+            query: EntryQuery::of(scope(&repo_id, "音乐", &[("album", value)]).condition),
         };
         state.search_assets(request).expect("search").results.len()
     };
@@ -374,6 +399,79 @@ fn upgrade_backs_up_and_moves_listening_progress() {
         .expect("backup assets");
     assert_eq!(assets, 3);
     drop(backup);
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 第 5 版的智能文件夹升级成条件树：列出的东西不变，父子规则对不上的写成不继承，存过一次就不再提示。
+#[test]
+fn upgrade_converts_smart_folders_without_changing_results() {
+    use serde_json::json;
+    let (state, root, repo_id, _) = library(
+        "upgrade-smart-folders",
+        &[
+            ("a/x.mp3", json!({})),
+            ("a/y.flac", json!({})),
+            ("z.mp3", json!({})),
+        ],
+    );
+    let connection = open(&state, &repo_id);
+    connection
+        .execute_batch(
+            "ALTER TABLE smart_folders DROP COLUMN query_json;
+             ALTER TABLE smart_folders DROP COLUMN inherits;
+             ALTER TABLE smart_folders DROP COLUMN detached_by_upgrade;
+             UPDATE schema_version SET version = 5 WHERE component = 'repository';",
+        )
+        .expect("old layout");
+    for (id, parent, filter) in [
+        ("top", None, json!({ "formats": ["mp3"] })),
+        ("narrow", Some("top"), json!({ "pathPrefix": "a" })),
+        ("wide", Some("top"), json!({ "formats": ["flac"] })),
+        ("broken", None, json!({ "formats": 3 })),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO smart_folders (smart_folder_id, repo_id, parent_id, name, filter_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?1, ?4, '', '')",
+                params![id, repo_id, parent, filter.to_string()],
+            )
+            .expect("old folder");
+    }
+    drop(connection);
+
+    let paths = |id: &str| {
+        let found = state.query_smart_folder(&repo_id, id).expect("query");
+        let paths = found.results.into_iter().map(|entry| entry.path);
+        (
+            paths.collect::<Vec<_>>(),
+            found.smart_folder,
+            found.unread.len(),
+        )
+    };
+    let (top, folder, _) = paths("top");
+    assert_eq!(top, ["a/x.mp3", "z.mp3"]);
+    assert!(!folder.detached_by_upgrade);
+    let (narrow, folder, _) = paths("narrow");
+    assert_eq!(narrow, ["a/x.mp3"]);
+    assert!(folder.inherits);
+    // 以前父子的格式合起来是「或」。
+    let (wide, folder, _) = paths("wide");
+    assert_eq!(wide, ["a/x.mp3", "a/y.flac", "z.mp3"]);
+    assert_eq!((folder.inherits, folder.detached_by_upgrade), (false, true));
+    let (broken, _, unread) = paths("broken");
+    assert_eq!((broken.len(), unread), (0, 1));
+
+    let saved = state
+        .update_smart_folder(SmartFolderUpdateRequest {
+            repo_id: repo_id.clone(),
+            smart_folder_id: "wide".into(),
+            parent_id: folder.parent_id,
+            name: folder.name,
+            query: folder.query,
+            inherits: false,
+        })
+        .expect("save");
+    assert!(!saved.smart_folder.expect("saved").detached_by_upgrade);
     fs::remove_dir_all(root).expect("cleanup");
 }
 

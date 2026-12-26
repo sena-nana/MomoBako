@@ -20,6 +20,11 @@ pub enum SortField {
     ModifiedAt,
     SizeBytes,
     Extension,
+    /// 收进来的时间、评分、位置和随机只有按条件看的结果能用。
+    AddedAt,
+    Rating,
+    Path,
+    Random,
     /// 元数据里的一个键，由资源库类型插件声明（`shell/library_fields.rs`）。
     Metadata(String),
 }
@@ -33,12 +38,28 @@ impl SortField {
         Self::Extension,
     ];
 
+    /// 按条件看的结果能用的字段。
+    pub const FOUND: [Self; 8] = [
+        Self::AddedAt,
+        Self::Name,
+        Self::ModifiedAt,
+        Self::SizeBytes,
+        Self::Extension,
+        Self::Rating,
+        Self::Path,
+        Self::Random,
+    ];
+
     pub fn label(&self) -> &str {
         match self {
             Self::Name => "名称",
             Self::ModifiedAt => "修改时间",
             Self::SizeBytes => "大小",
             Self::Extension => "类型",
+            Self::AddedAt => "添加时间",
+            Self::Rating => "评分",
+            Self::Path => "位置",
+            Self::Random => "随机",
             Self::Metadata(key) => field_label(key),
         }
     }
@@ -50,6 +71,10 @@ impl SortField {
             Self::ModifiedAt => "modifiedAt".into(),
             Self::SizeBytes => "sizeBytes".into(),
             Self::Extension => "extension".into(),
+            Self::AddedAt => "asset.addedAt".into(),
+            Self::Rating => "rating".into(),
+            Self::Path => "path".into(),
+            Self::Random => "random".into(),
             Self::Metadata(key) => format!("{METADATA_PREFIX}{key}"),
         }
     }
@@ -58,7 +83,7 @@ impl SortField {
         match raw.strip_prefix(METADATA_PREFIX) {
             Some("") => None,
             Some(key) => Some(Self::Metadata(key.to_string())),
-            None => Self::ALL.into_iter().find(|field| field.value() == raw),
+            None => Self::FOUND.into_iter().find(|field| field.value() == raw),
         }
     }
 }
@@ -99,12 +124,51 @@ impl FileSort {
         }
     }
 
-    /// 请求里的 `sort`；默认顺序不带。
-    pub fn request(&self) -> Option<SearchSort> {
-        (*self != Self::default()).then(|| SearchSort {
+    /// 条件里写的顺序。没写时后端按位置排。
+    pub fn of_query(sort: &[SearchSort]) -> Self {
+        let by_path = Self {
+            field: SortField::Path,
+            descending: false,
+        };
+        let Some(sort) = sort.first() else {
+            return by_path;
+        };
+        let Some(field) = SortField::parse(&sort.field) else {
+            eprintln!("Nana 条件里的顺序认不出，按位置写：{}", sort.field);
+            return by_path;
+        };
+        Self {
+            field,
+            descending: sort.direction == "desc",
+        }
+    }
+
+    /// 写进条件里。
+    pub fn query(&self) -> SearchSort {
+        SearchSort {
             field: self.field.value(),
             direction: self.direction().into(),
-        })
+        }
+    }
+
+    /// 方向在句子里怎么说：「从高到低」。
+    pub fn direction_text(&self) -> &'static str {
+        match (&self.field, self.descending) {
+            (SortField::Random, _) => "",
+            (SortField::Rating, true) => "从高到低",
+            (SortField::Rating, false) => "从低到高",
+            (SortField::SizeBytes, true) => "从大到小",
+            (SortField::SizeBytes, false) => "从小到大",
+            (SortField::AddedAt | SortField::ModifiedAt, true) => "从新到旧",
+            (SortField::AddedAt | SortField::ModifiedAt, false) => "从旧到新",
+            (_, true) => "倒序",
+            (_, false) => "",
+        }
+    }
+
+    /// 请求里的 `sort`；默认顺序不带。
+    pub fn request(&self) -> Option<SearchSort> {
+        (*self != Self::default()).then(|| self.query())
     }
 }
 

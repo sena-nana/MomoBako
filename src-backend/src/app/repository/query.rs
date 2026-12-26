@@ -6,11 +6,12 @@ use crate::services::mutsuki_host::{
 };
 use crate::services::repository::{
     is_archive_path, AssetDetail, AssetGroupMembers, AssetProgress, CacheSnapshot, ContinueEntry,
-    ContinueListRequest, FacetRequest, FacetResponse, FileBrowserSnapshot,
-    FilePreviewSourceResponse, FileReadRequest, GroupRequest, GroupResponse, MetadataBatchRequest,
-    MetadataBatchResponse, MetadataBatchUndoRequest, MetadataCandidatesRequest,
-    MetadataUpdateRequest, MetadataUpdateResponse, ProgressMarkRequest, ProgressRecordRequest,
-    RepositorySnapshot, RepositorySummary, ScopeEntriesRequest, SearchRequest, SearchResponse,
+    ContinueListRequest, FacetRequest, FacetResponse, FieldProfile, FieldProfileRequest,
+    FileBrowserSnapshot, FilePreviewSourceResponse, FileReadRequest, GroupRequest, GroupResponse,
+    MetadataBatchRequest, MetadataBatchResponse, MetadataBatchUndoRequest,
+    MetadataCandidatesRequest, MetadataUpdateRequest, MetadataUpdateResponse, ProgressMarkRequest,
+    ProgressRecordRequest, RepositorySnapshot, RepositorySummary, ScopeEntriesRequest,
+    SearchRequest, SearchResponse,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -59,6 +60,12 @@ impl RepositoryQueryService {
     /// 统计范围里各字段的取值和数量。
     pub fn load_facets(&self, request: FacetRequest) -> Result<FacetResponse, String> {
         self.runtime.read(move |state| state.load_facets(request))
+    }
+
+    /// 一个字段有哪些取值、数值怎么分布。
+    pub fn load_field_profile(&self, request: FieldProfileRequest) -> Result<FieldProfile, String> {
+        self.runtime
+            .read(move |state| state.load_field_profile(request))
     }
 
     /// 按字段分组。

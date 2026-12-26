@@ -75,7 +75,7 @@ impl Subject<'_> {
     }
 
     /// 宿主字段的值；元数据的键直接取元数据。没有值时是空的。
-    pub(super) fn values(&self, field: &str) -> Vec<serde_json::Value> {
+    pub(in super::super) fn values(&self, field: &str) -> Vec<serde_json::Value> {
         use serde_json::json;
         let asset = self.asset;
         let progress = self.progress.and_then(StoredProgress::current);

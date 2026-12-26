@@ -7,11 +7,7 @@ use crate::shell::ShellViewModel;
 use crate::shell::view_harness::ShellHarness;
 
 fn scene(name: &str) -> ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1;
+    let mut model = crate::shell::acceptance_scene(name);
     crate::shell::preview_fixture::with_full_bar(&mut model);
     model.player.current_id = Some("gone".into());
     model

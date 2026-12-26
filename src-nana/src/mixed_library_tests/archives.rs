@@ -8,7 +8,7 @@ use super::{FIXTURES, Library, library_kind, names};
 use crate::backend::services::mutsuki_runner::ArchiveExtract;
 use crate::backend::services::repository::{
     ArchiveBrowseRequest, ArchiveBrowseResponse, ArchiveExtractRequest, ArchiveUnlockRequest,
-    EntryScope, FacetRequest, FileReadRequest, GroupRequest, SmartFolderFilter,
+    Condition, EntryScope, FacetRequest, FileReadRequest, GroupRequest,
 };
 
 const FOLDER: &str = "压缩包";
@@ -133,11 +133,7 @@ pub(super) fn check(library: &Library) {
     let declared = library_kind("library-archive");
     let scope = || EntryScope {
         repo_id: repo_id.clone(),
-        filter: SmartFolderFilter {
-            asset_kinds: Some(vec!["archive".into()]),
-            ..Default::default()
-        },
-        extensions: None,
+        condition: Condition::field("asset.kind", "is", vec!["archive"]),
     };
     let views = declared["views"].as_array().expect("声明的视图");
     let found = query.load_groups(GroupRequest {

@@ -128,6 +128,14 @@ pub(in super::super) fn reduce(model: &mut super::super::ShellViewModel, message
                 .sidebar
                 .submit_smart_folder(model.workspace.active_repo_id.as_deref());
         }
+        SidebarMessage::SetSmartInherits { id, inherits } => {
+            model.sidebar.set_smart_inherits(&id, inherits)
+        }
+        SidebarMessage::SmartQuerySaved {
+            repo_id,
+            smart_folder_id,
+            result,
+        } => model.apply_smart_query_saved(&repo_id, &smart_folder_id, result),
         SidebarMessage::SmartFolderSaved { repo_id, result } => {
             model.apply_smart_saved(&repo_id, result)
         }

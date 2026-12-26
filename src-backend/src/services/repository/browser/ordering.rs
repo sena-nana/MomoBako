@@ -14,6 +14,9 @@ use crate::services::repository::progress::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum SortField {
     Name,
+    Path,
+    /// 每次查询换一个种子，同一次里次序固定。
+    Random(u64),
     ModifiedAt,
     SizeBytes,
     Extension,
@@ -32,10 +35,18 @@ impl DirectorySort {
     /// 解析请求里的排序。字段或方向不认识时报错，不悄悄换成默认顺序。
     pub(super) fn parse(sort: &SearchSort) -> Result<Self, String> {
         let field = match sort.field.trim() {
-            "name" => SortField::Name,
-            "modifiedAt" => SortField::ModifiedAt,
-            "sizeBytes" => SortField::SizeBytes,
-            "extension" => SortField::Extension,
+            "name" | "asset.name" => SortField::Name,
+            "path" | "asset.path" => SortField::Path,
+            "modifiedAt" | "asset.modifiedAt" => SortField::ModifiedAt,
+            "sizeBytes" | "asset.sizeBytes" => SortField::SizeBytes,
+            "extension" | "asset.extension" => SortField::Extension,
+            "asset.addedAt" => SortField::Metadata("addedToLibraryAt".to_string()),
+            "rating" => SortField::Metadata("rating".to_string()),
+            "random" => SortField::Random(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |now| now.as_nanos() as u64),
+            ),
             other => match metadata_sort_field_key(other) {
                 Some(key) => SortField::Metadata(key.to_string()),
                 None => return Err(format!("unsupported file browser sort field: {other}")),
@@ -84,17 +95,17 @@ impl DirectorySorts {
 }
 
 /// 按几个字段依次比较；都分不出先后时按路径。
-pub(in super::super) fn sort_entries_by(entries: &mut [FileBrowserEntry], sorts: &DirectorySorts) {
-    entries.sort_by(|left, right| {
+pub(in super::super) fn sort_selected(items: &mut [Selected], sorts: &DirectorySorts) {
+    items.sort_by(|left, right| {
         sorts
             .0
             .iter()
             .map(|(sort, values)| compare_field(left, right, sort, values))
             .find(|order| order.is_ne())
             .unwrap_or_else(|| {
-                NameKey::new(&left.path)
-                    .cmp(&NameKey::new(&right.path))
-                    .then_with(|| left.path.cmp(&right.path))
+                NameKey::new(left.path())
+                    .cmp(&NameKey::new(right.path()))
+                    .then_with(|| left.path().cmp(right.path()))
             })
     });
 }
@@ -296,6 +307,36 @@ sortable_entry!(
     (|entry| entry.asset_id.as_deref()) as fn(&FileBrowserEntry) -> Option<&str>
 );
 
+impl SortableEntry for Selected {
+    fn is_directory(&self) -> bool {
+        false
+    }
+
+    fn name(&self) -> &str {
+        &self.asset.filename
+    }
+
+    fn path(&self) -> &str {
+        &self.asset.path
+    }
+
+    fn modified_at(&self) -> Option<&str> {
+        Some(&self.asset.modified_at)
+    }
+
+    fn size_bytes(&self) -> Option<i64> {
+        Some(self.asset.size_bytes)
+    }
+
+    fn extension(&self) -> Option<&str> {
+        Some(&self.asset.extension)
+    }
+
+    fn asset_id(&self) -> Option<&str> {
+        Some(&self.asset.asset_id)
+    }
+}
+
 /// 按 `sort` 排目录条目；没有排序时保持原来的顺序。
 ///
 /// 比较分三步：文件夹始终在文件前面；再比所选字段，方向只作用在这一步，没有值的两个方向都排在最后；
@@ -341,6 +382,12 @@ fn compare_field<T: SortableEntry>(
             Some(NameKey::new(right.name())),
             sort.descending,
         ),
+        SortField::Path => directed(
+            Some(NameKey::new(left.path())),
+            Some(NameKey::new(right.path())),
+            sort.descending,
+        ),
+        SortField::Random(seed) => shuffled(*seed, left.path()).cmp(&shuffled(*seed, right.path())),
         SortField::ModifiedAt => directed(
             left.modified_at().and_then(parse_rfc3339_timestamp),
             right.modified_at().and_then(parse_rfc3339_timestamp),
@@ -360,6 +407,12 @@ fn compare_field<T: SortableEntry>(
             directed(value(left), value(right), sort.descending)
         }
     }
+}
+
+fn shuffled(seed: u64, path: &str) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (seed, path).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// 有值的按方向比，没有值的总在后面。

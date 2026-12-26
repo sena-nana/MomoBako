@@ -6,11 +6,7 @@ use super::*;
 
 /// 多选了 cover.png、notes/page.pdf 之类几个文件，并打开批量重命名。
 fn opened() -> ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == "files-multi-select")
-        .map(|(_, model)| model)
-        .expect("多选场景");
+    let mut model = crate::shell::acceptance_scene("files-multi-select");
     model.files.take_effects();
     model.reduce(ShellMessage::Files(FilesMessage::OpenDialog(
         FileDialog::Rename,

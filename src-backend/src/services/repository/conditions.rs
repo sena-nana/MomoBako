@@ -10,7 +10,9 @@ mod parse;
 
 pub(super) use self::evaluate::{evaluate, unread_conditions, Subject, Verdict};
 pub(super) use self::fields::{field_type, FieldType};
-pub(super) use self::legacy::{convert_folders, LegacyFilter, LegacyFolder};
+pub(super) use self::legacy::{
+    convert_filter, convert_folders, read_smart_folders, LegacyFilter, LegacyFolder,
+};
 pub use self::parse::parse_query;
 
 use super::*;

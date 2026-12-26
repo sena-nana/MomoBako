@@ -6,8 +6,7 @@ use std::path::Path;
 
 use super::{FIXTURES, Library, library_kind, names};
 use crate::backend::services::repository::{
-    EntryScope, FacetRequest, FileBrowserEntry, GroupRequest, ProgressRecordRequest,
-    SmartFolderFilter,
+    Condition, EntryScope, FacetRequest, FileBrowserEntry, GroupRequest, ProgressRecordRequest,
 };
 use crate::dispatch::inspect::read_lyrics;
 use crate::dispatch::playback_source::{MediaRequest, Opened, Requester, open_media};
@@ -113,11 +112,7 @@ pub(super) fn check(library: &Library) {
     let declared = library_kind("library-asmr");
     let scope = || EntryScope {
         repo_id: repo_id.clone(),
-        filter: SmartFolderFilter {
-            asset_kinds: Some(vec!["asmr".into()]),
-            ..Default::default()
-        },
-        extensions: None,
+        condition: Condition::field("asset.kind", "is", vec!["asmr"]),
     };
     let view = |id: &str| {
         let views = declared["views"].as_array().expect("声明的视图");

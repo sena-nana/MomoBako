@@ -439,11 +439,7 @@ fn partial_reads_agree_with_search() {
         let searched = state
             .search_assets(SearchRequest {
                 repo_id: Some(repo_id.clone()),
-                facet_filters: Some(vec![FacetFilter {
-                    key: key.into(),
-                    values: vec![value.into()],
-                }]),
-                ..SearchRequest::default()
+                query: EntryQuery::of(Condition::field(key, "is", value)),
             })
             .expect("search")
             .results

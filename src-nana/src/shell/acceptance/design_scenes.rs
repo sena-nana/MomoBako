@@ -10,6 +10,7 @@ use super::super::design_page::{DesignEffect, DesignMessage, design_message};
 use super::super::font_page::LoadedFont;
 use super::super::image_view::{ImageViewMessage, image_message};
 use super::super::{PreviewPixels, ShellMessage, ShellViewModel, rgba_png_data_url};
+use super::Scene;
 use super::base_scene::{NOW, REPO_ID, tagged_file};
 use super::font_scenes::sample_font;
 use super::group_scenes::show_group;
@@ -40,27 +41,24 @@ const BOARDS: [(&str, [f32; 4], [u8; 4]); 6] = [
     ("吊牌", [644.0, 552.0, 156.0, 274.0], MAROON),
 ];
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    let solo = || {
-        vec![
+pub(super) const SCENES: &[Scene] = &[
+    ("live-design", || poster(Vec::new())),
+    ("live-design-layer", || {
+        poster(vec![
             design_message(DesignMessage::Layer("2".into())),
             design_message(DesignMessage::Drafts),
-        ]
-    };
-    let full = vec![
-        design_message(DesignMessage::Pick { x: 0.5, y: 0.2 }),
-        image_message(ImageViewMessage::EnterFull),
-    ];
-    vec![
-        ("live-design", poster(Vec::new())),
-        ("live-design-layer", poster(solo())),
-        (
-            "live-design-boards",
-            pack(vec![design_message(DesignMessage::Pick { x: 0.1, y: 0.8 })]),
-        ),
-        ("live-design-boards-full", pack(full)),
-    ]
-}
+        ])
+    }),
+    ("live-design-boards", || {
+        pack(vec![design_message(DesignMessage::Pick { x: 0.1, y: 0.8 })])
+    }),
+    ("live-design-boards-full", || {
+        pack(vec![
+            design_message(DesignMessage::Pick { x: 0.5, y: 0.2 }),
+            image_message(ImageViewMessage::EnterFull),
+        ])
+    }),
+];
 
 fn dated(path: &str, day: &str) -> FileBrowserEntry {
     let mut entry = tagged_file(path, 1_200_000, &[], Default::default());

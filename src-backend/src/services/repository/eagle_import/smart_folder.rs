@@ -1,21 +1,82 @@
-//! Eagle Smart Folder 转换器。
+//! Eagle 智能文件夹转成条件树。
 //!
-//! 该模块把 Eagle 的 smartFolders 与 saved-filters 条件映射为 MomoBako
-//! 当前可落盘的 smart folder filter 结构。
+//! Eagle 的条件分几组，组内的规则按 `match` 取「且」或「或」，`boolean` 为假时整组反过来。
+//! 有一条规则认不出来就整个跳过并写进导入报告，不悄悄少一个条件：那样会列出不该列的东西。
 
 use super::super::*;
 use super::planner::{
-    dedupe_preserve_order, normalize_non_empty_string, normalize_text_values, warning,
+    normalize_non_empty_string, normalize_text_values, prefix_relative_path, warning,
     SmartFolderPlan,
 };
-use super::smart_folder_fields::{
-    add_direct_range_filter, condition_field, condition_operator, condition_values,
-    date_filter_key, dedupe_metadata_filters, dedupe_range_filters, direct_limit,
-    direct_match_mode, direct_min_rating, direct_sort, normalize_format_values,
-    normalize_path_values, numeric_filter_key, range_filter_from_condition, rating_from_condition,
-};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
+
+/// 写在智能文件夹自己身上、不是条件的键。
+const OWN_KEYS: &[&str] = &[
+    "id",
+    "uuid",
+    "smartFolderId",
+    "name",
+    "title",
+    "label",
+    "icon",
+    "iconColor",
+    "description",
+    "sortOrder",
+    "order",
+    "sort",
+    "sortBy",
+    "orderBy",
+    "sortDirection",
+    "orderDirection",
+    "direction",
+    "limit",
+    "maxResults",
+    "maxCount",
+    "match",
+    "matchMode",
+    "logic",
+    "join",
+    "combinator",
+    "boolean",
+    "conditions",
+    "rules",
+    "filters",
+    "filter",
+    "children",
+    "parent",
+    "parentId",
+    "modificationTime",
+    "imagesMappings",
+    "isExpand",
+    "orderByFolder",
+];
+
+impl SmartFolderPlan {
+    /// 存进资源库的样子。
+    pub(super) fn record(&self, repo_id: &str, now: &str) -> SmartFolder {
+        SmartFolder {
+            smart_folder_id: self.smart_folder_id.clone(),
+            repo_id: repo_id.to_string(),
+            parent_id: None,
+            name: self.name.clone(),
+            query: self.query.clone(),
+            inherits: true,
+            detached_by_upgrade: false,
+            sort_order: self.sort_order,
+            created_at: now.to_string(),
+            updated_at: now.to_string(),
+        }
+    }
+}
+
+/// 转换规则要用的位置信息。
+struct Places<'a> {
+    /// Eagle 文件夹编号对应的路径。
+    folders: &'a BTreeMap<String, String>,
+    /// 导入到资源库的哪个文件夹下面。
+    parent: &'a str,
+}
 
 pub(super) fn build_smart_folder_plans(
     repo_id: &str,
@@ -25,680 +86,492 @@ pub(super) fn build_smart_folder_plans(
     parent_path: &str,
     warnings: &mut Vec<EagleLibraryImportWarning>,
 ) -> Result<Vec<SmartFolderPlan>, String> {
-    let mut plans = Vec::new();
+    let places = Places {
+        folders: folder_index,
+        parent: parent_path,
+    };
+    let mut plans = Vec::<SmartFolderPlan>::new();
     let mut used_ids = BTreeSet::new();
-    for (source, entries_value) in [
+    for (source, entries) in [
         ("smartFolders", library_smart_folders),
         ("saved-filters", saved_filters),
     ] {
-        let Some(entries_value) = entries_value else {
-            continue;
-        };
-        let Some(entries) = entries_value.as_array() else {
+        let mut skip = |reason: &str, details: Value| {
             warnings.push(
                 warning("skippedSmartFolder")
-                    .with_reason("source is not a list")
-                    .with_details(serde_json::json!({ "source": source }))
+                    .with_reason(reason)
+                    .with_details(details)
                     .into(),
             );
+        };
+        let Some(entries) = entries else {
+            continue;
+        };
+        let Some(entries) = entries.as_array() else {
+            skip("source is not a list", json!({ "source": source }));
             continue;
         };
         for entry in entries {
             let Some(entry) = entry.as_object() else {
-                warnings.push(
-                    warning("skippedSmartFolder")
-                        .with_reason("entry is not an object")
-                        .with_details(serde_json::json!({ "source": source }))
-                        .into(),
-                );
+                skip("entry is not an object", json!({ "source": source }));
                 continue;
             };
-            let source_id = smart_folder_source_id(entry, source, plans.len());
-            let name = smart_folder_name(entry, &source_id);
-            match convert_eagle_smart_folder_filter(entry, folder_index, parent_path) {
-                Ok(filter) if !filter.is_null() => {
-                    plans.push(SmartFolderPlan {
-                        smart_folder_id: unique_smart_folder_id(
-                            repo_id,
-                            source,
-                            &source_id,
-                            &name,
-                            &mut used_ids,
-                        ),
-                        source_id,
-                        name,
-                        filter,
-                        sort_order: plans.len() as i64,
-                    });
+            let named = |keys: &[&str]| {
+                keys.iter()
+                    .find_map(|key| normalize_non_empty_string(entry.get(*key)?))
+            };
+            let source_id = named(&["id", "uuid", "smartFolderId"])
+                .unwrap_or_else(|| format!("{source}-{}", plans.len()));
+            let name = named(&["name", "title", "label"]).unwrap_or_else(|| {
+                let short = source_id.chars().take(8).collect::<String>();
+                format!("Smart Folder {short}")
+            });
+            let details = json!({
+                "source": source, "sourceId": source_id, "name": name, "conditions": entry,
+            });
+            if entry
+                .get("children")
+                .and_then(Value::as_array)
+                .is_some_and(|children| !children.is_empty())
+            {
+                skip("nested smart folders are not imported", details.clone());
+            }
+            match convert(entry, &places) {
+                Ok(query) if query.condition.is_empty() => {
+                    skip("smart folder has no conditions", details);
                 }
-                Ok(_) => {
-                    warnings.push(
-                        warning("skippedSmartFolder")
-                            .with_reason("no equivalent MomoBako smart folder filter fields")
-                            .with_details(serde_json::json!({
-                                "source": source,
-                                "sourceId": source_id,
-                                "name": name,
-                            }))
-                            .into(),
-                    );
-                }
-                Err(reason) => {
-                    warnings.push(
-                        warning("skippedSmartFolder")
-                            .with_reason(&reason)
-                            .with_details(serde_json::json!({
-                                "source": source,
-                                "sourceId": source_id,
-                                "name": name,
-                                "conditions": entry,
-                            }))
-                            .into(),
-                    );
-                }
+                Ok(query) => plans.push(SmartFolderPlan {
+                    smart_folder_id: unique_smart_folder_id(
+                        repo_id,
+                        source,
+                        &source_id,
+                        &name,
+                        &mut used_ids,
+                    ),
+                    source_id,
+                    name,
+                    query,
+                    sort_order: plans.len() as i64,
+                }),
+                Err(reason) => skip(&reason, details),
             }
         }
     }
     Ok(plans)
 }
 
-fn smart_folder_source_id(entry: &Map<String, Value>, source: &str, index: usize) -> String {
-    normalize_non_empty_string(
-        entry
-            .get("id")
-            .or_else(|| entry.get("uuid"))
-            .or_else(|| entry.get("smartFolderId"))
-            .unwrap_or(&Value::Null),
-    )
-    .unwrap_or_else(|| format!("{source}-{index}"))
-}
-
-fn smart_folder_name(entry: &Map<String, Value>, source_id: &str) -> String {
-    normalize_non_empty_string(
-        entry
-            .get("name")
-            .or_else(|| entry.get("title"))
-            .or_else(|| entry.get("label"))
-            .unwrap_or(&Value::Null),
-    )
-    .unwrap_or_else(|| {
-        format!(
-            "Smart Folder {}",
-            &source_id.chars().take(8).collect::<String>()
-        )
-    })
-}
-
-fn convert_eagle_smart_folder_filter(
-    entry: &Map<String, Value>,
-    folder_index: &BTreeMap<String, String>,
-    parent_path: &str,
-) -> Result<Value, String> {
-    let filter_root = entry
+fn convert(entry: &Map<String, Value>, places: &Places<'_>) -> Result<EntryQuery, String> {
+    let root = entry
         .get("filter")
         .and_then(Value::as_object)
         .unwrap_or(entry);
-    if filter_root.keys().any(|key| {
-        matches!(
-            key.as_str(),
-            "query"
-                | "pathPrefix"
-                | "excludeQuery"
-                | "excludePathPrefixes"
-                | "tags"
-                | "formats"
-                | "colors"
-                | "shapes"
-                | "metadataFilters"
-                | "excludeTags"
-                | "excludeFormats"
-                | "excludeMetadataFilters"
-                | "excludeNumberFilters"
-                | "excludeDateFilters"
-                | "numberFilters"
-                | "dateFilters"
-                | "minRating"
-                | "matchMode"
-                | "sort"
-                | "limit"
-        )
-    }) {
-        return Ok(Value::Object(filter_root.clone()));
+    // 本程序以前写进 Eagle 库里的平铺筛选。
+    if root.contains_key("matchMode") {
+        let filter = serde_json::from_value(Value::Object(root.clone()))
+            .map_err(|error| format!("unreadable filter: {error}"))?;
+        return Ok(convert_filter(&filter));
     }
-    let conditions = extract_smart_folder_conditions(filter_root)?;
-    let mut query_values = Vec::new();
-    let mut tag_values = Vec::new();
-    let mut format_values = Vec::new();
-    let mut path_values = Vec::new();
-    let mut exclude_query_values = Vec::new();
-    let mut exclude_path_values = Vec::new();
-    let mut metadata_filters = Vec::<Value>::new();
-    let mut exclude_tag_values = Vec::new();
-    let mut exclude_format_values = Vec::new();
-    let mut exclude_metadata_filters = Vec::<Value>::new();
-    let mut exclude_number_filters = Vec::<Value>::new();
-    let mut exclude_date_filters = Vec::<Value>::new();
-    let mut number_filters = Vec::<Value>::new();
-    let mut date_filters = Vec::<Value>::new();
-    let mut min_rating = None::<f64>;
+    let mut items = Vec::new();
+    for (key, value) in root {
+        if !OWN_KEYS.contains(&key.as_str()) {
+            items.extend(direct(key, value, places)?);
+        }
+    }
+    items.extend(rules_of(root, places)?);
+    let mut query = EntryQuery::of(joined(root, items)?);
+    query.sort = sort_of(root).into_iter().collect();
+    query.limit = ["limit", "maxResults", "maxCount"]
+        .iter()
+        .find_map(|key| json_value_to_f64(root.get(*key)?))
+        .filter(|limit| *limit >= 1.0)
+        .map(|limit| limit as usize);
+    Ok(query)
+}
 
-    apply_direct_smart_folder_fields(
-        filter_root,
-        folder_index,
-        parent_path,
-        &mut query_values,
-        &mut tag_values,
-        &mut format_values,
-        &mut path_values,
-        &mut exclude_query_values,
-        &mut exclude_path_values,
-        &mut metadata_filters,
-        &mut exclude_tag_values,
-        &mut exclude_format_values,
-        &mut exclude_metadata_filters,
-        &mut exclude_number_filters,
-        &mut exclude_date_filters,
-        &mut number_filters,
-        &mut date_filters,
-    )?;
+/// 一组规则按 `match` 合起来，`boolean` 为假时反过来。
+fn joined(group: &Map<String, Value>, items: Vec<Condition>) -> Result<Condition, String> {
+    let any = ["match", "logic", "join", "combinator"]
+        .iter()
+        .find_map(|key| normalize_non_empty_string(group.get(*key)?))
+        .is_some_and(|mode| matches!(mode.to_lowercase().as_str(), "or" | "any" | "some"));
+    let negated = match group.get("boolean") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(positive)) => !positive,
+        Some(Value::String(text)) if text.eq_ignore_ascii_case("true") => false,
+        Some(Value::String(text)) if text.eq_ignore_ascii_case("false") => true,
+        Some(other) => return Err(format!("unsupported boolean: {other}")),
+    };
+    let items = items
+        .into_iter()
+        .filter(|item| !item.is_empty())
+        .collect::<Vec<_>>();
+    let condition = if any && items.len() > 1 {
+        Condition::all([Condition::any(items)])
+    } else {
+        items.into_iter().fold(Condition::default(), Condition::and)
+    };
+    Ok(if negated && !condition.is_empty() {
+        Condition::all([Condition::none([condition])])
+    } else {
+        condition
+    })
+}
 
-    for condition in conditions {
-        let Some(condition) = condition.as_object() else {
-            return Err("filter condition is not an object".to_string());
+/// 一层里的规则，里面可以再分组。
+fn rules_of(root: &Map<String, Value>, places: &Places<'_>) -> Result<Vec<Condition>, String> {
+    let Some(rules) = ["conditions", "rules", "filters"]
+        .iter()
+        .find_map(|key| root.get(*key))
+    else {
+        return Ok(Vec::new());
+    };
+    let rules = rules
+        .as_array()
+        .ok_or("filter conditions are not a supported shape")?;
+    let mut items = Vec::new();
+    for item in rules {
+        let item = item
+            .as_object()
+            .ok_or("filter condition is not an object")?;
+        if ["conditions", "rules", "filters"]
+            .iter()
+            .any(|key| item.contains_key(*key))
+        {
+            let inner = rules_of(item, places)?;
+            items.push(joined(item, inner)?);
+            continue;
+        }
+        let text = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|key| normalize_non_empty_string(item.get(*key)?))
+                .unwrap_or_default()
         };
-        apply_smart_folder_condition(
-            condition,
-            folder_index,
-            parent_path,
-            &mut query_values,
-            &mut tag_values,
-            &mut format_values,
-            &mut path_values,
-            &mut exclude_query_values,
-            &mut exclude_path_values,
-            &mut metadata_filters,
-            &mut exclude_tag_values,
-            &mut exclude_format_values,
-            &mut exclude_metadata_filters,
-            &mut exclude_number_filters,
-            &mut exclude_date_filters,
-            &mut number_filters,
-            &mut date_filters,
-        )?;
-        if let Some(rating) = rating_from_condition(condition)? {
-            min_rating = Some(min_rating.unwrap_or(0.0).max(rating));
-        }
+        let value = [
+            "value",
+            "values",
+            "keyword",
+            "keywords",
+            "text",
+            "folderId",
+            "folderIds",
+        ]
+        .iter()
+        .find_map(|key| item.get(*key))
+        .cloned()
+        .unwrap_or_default();
+        items.push(rule(
+            &simplified(&text(&["property", "field", "key", "type", "name"])),
+            &simplified(&text(&["method", "operator", "op", "matcher"])),
+            &value,
+            item.get("unit"),
+            places,
+        )?);
     }
-    if let Some(rating) = direct_min_rating(filter_root)? {
-        min_rating = Some(min_rating.unwrap_or(0.0).max(rating));
-    }
-
-    let mut filter_value = Map::new();
-    if !query_values.is_empty() {
-        filter_value.insert(
-            "query".to_string(),
-            Value::String(dedupe_preserve_order(query_values).join("\n")),
-        );
-    }
-    if !path_values.is_empty() {
-        filter_value.insert(
-            "pathPrefix".to_string(),
-            Value::String(dedupe_preserve_order(path_values).join("\n")),
-        );
-    }
-    if !exclude_query_values.is_empty() {
-        filter_value.insert(
-            "excludeQuery".to_string(),
-            Value::String(dedupe_preserve_order(exclude_query_values).join("\n")),
-        );
-    }
-    if !exclude_path_values.is_empty() {
-        filter_value.insert(
-            "excludePathPrefixes".to_string(),
-            Value::Array(
-                dedupe_preserve_order(exclude_path_values)
-                    .into_iter()
-                    .map(Value::String)
-                    .collect(),
-            ),
-        );
-    }
-    if !tag_values.is_empty() {
-        filter_value.insert(
-            "tags".to_string(),
-            Value::Array(
-                dedupe_preserve_order(tag_values)
-                    .into_iter()
-                    .map(Value::String)
-                    .collect(),
-            ),
-        );
-    }
-    if !format_values.is_empty() {
-        filter_value.insert(
-            "formats".to_string(),
-            Value::Array(
-                dedupe_preserve_order(format_values)
-                    .into_iter()
-                    .map(Value::String)
-                    .collect(),
-            ),
-        );
-    }
-    if !metadata_filters.is_empty() {
-        filter_value.insert(
-            "metadataFilters".to_string(),
-            Value::Array(dedupe_metadata_filters(metadata_filters)),
-        );
-    }
-    if !exclude_tag_values.is_empty() {
-        filter_value.insert(
-            "excludeTags".to_string(),
-            Value::Array(
-                dedupe_preserve_order(exclude_tag_values)
-                    .into_iter()
-                    .map(Value::String)
-                    .collect(),
-            ),
-        );
-    }
-    if !exclude_format_values.is_empty() {
-        filter_value.insert(
-            "excludeFormats".to_string(),
-            Value::Array(
-                dedupe_preserve_order(exclude_format_values)
-                    .into_iter()
-                    .map(Value::String)
-                    .collect(),
-            ),
-        );
-    }
-    if !exclude_metadata_filters.is_empty() {
-        filter_value.insert(
-            "excludeMetadataFilters".to_string(),
-            Value::Array(dedupe_metadata_filters(exclude_metadata_filters)),
-        );
-    }
-    if !exclude_number_filters.is_empty() {
-        filter_value.insert(
-            "excludeNumberFilters".to_string(),
-            Value::Array(dedupe_range_filters(exclude_number_filters)),
-        );
-    }
-    if !exclude_date_filters.is_empty() {
-        filter_value.insert(
-            "excludeDateFilters".to_string(),
-            Value::Array(dedupe_range_filters(exclude_date_filters)),
-        );
-    }
-    if !number_filters.is_empty() {
-        filter_value.insert(
-            "numberFilters".to_string(),
-            Value::Array(dedupe_range_filters(number_filters)),
-        );
-    }
-    if !date_filters.is_empty() {
-        filter_value.insert(
-            "dateFilters".to_string(),
-            Value::Array(dedupe_range_filters(date_filters)),
-        );
-    }
-    if let Some(min_rating) = min_rating {
-        filter_value.insert("minRating".to_string(), serde_json::json!(min_rating));
-    }
-    if let Some(match_mode) = direct_match_mode(filter_root) {
-        filter_value.insert("matchMode".to_string(), Value::String(match_mode));
-    }
-    if let Some(sort) = direct_sort(filter_root) {
-        filter_value.insert("sort".to_string(), sort);
-    }
-    if let Some(limit) = direct_limit(filter_root) {
-        filter_value.insert("limit".to_string(), Value::Number(limit.into()));
-    }
-    if filter_value.is_empty() {
-        return Ok(Value::Null);
-    }
-    Ok(Value::Object(filter_value))
+    Ok(items)
 }
 
-fn extract_smart_folder_conditions(filter_root: &Map<String, Value>) -> Result<Vec<Value>, String> {
-    for key in ["conditions", "rules", "filters"] {
-        if let Some(value) = filter_root.get(key) {
-            return value
-                .as_array()
-                .cloned()
-                .ok_or_else(|| "filter conditions are not a supported shape".to_string());
-        }
+/// 直接写在智能文件夹上的条件，例如 `tags: [...]`、`minWidth: 100`、`excludeTags: [...]`。
+fn direct(key: &str, value: &Value, places: &Places<'_>) -> Result<Option<Condition>, String> {
+    if value.is_null() {
+        return Ok(None);
     }
-    Ok(Vec::new())
+    let key = simplified(key);
+    let (key, negated) = match key
+        .strip_prefix("excluded")
+        .or_else(|| key.strip_prefix("exclude"))
+    {
+        Some(rest) => (rest, true),
+        None => (key.as_str(), false),
+    };
+    let (key, method) = match (key.strip_prefix("min"), key.strip_prefix("max")) {
+        (Some(rest), _) => (rest, "gte"),
+        (_, Some(rest)) => (rest, "lte"),
+        _ => (key, ""),
+    };
+    let condition = rule(key, method, value, None, places)?;
+    Ok(Some(if negated {
+        Condition::none([condition])
+    } else {
+        condition
+    }))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_direct_smart_folder_fields(
-    filter_root: &Map<String, Value>,
-    folder_index: &BTreeMap<String, String>,
-    parent_path: &str,
-    query_values: &mut Vec<String>,
-    tag_values: &mut Vec<String>,
-    format_values: &mut Vec<String>,
-    path_values: &mut Vec<String>,
-    exclude_query_values: &mut Vec<String>,
-    exclude_path_values: &mut Vec<String>,
-    metadata_filters: &mut Vec<Value>,
-    exclude_tag_values: &mut Vec<String>,
-    exclude_format_values: &mut Vec<String>,
-    exclude_metadata_filters: &mut Vec<Value>,
-    exclude_number_filters: &mut Vec<Value>,
-    exclude_date_filters: &mut Vec<Value>,
-    number_filters: &mut Vec<Value>,
-    date_filters: &mut Vec<Value>,
-) -> Result<(), String> {
-    for key in ["query", "keyword", "keywords", "text"] {
-        query_values.extend(normalize_text_values(filter_root.get(key)));
-    }
-    for key in ["tags", "tag"] {
-        tag_values.extend(normalize_text_values(filter_root.get(key)));
-    }
-    for key in ["formats", "format", "ext", "extensions"] {
-        format_values.extend(normalize_format_values(filter_root.get(key)));
-    }
-    for key in ["folderId", "folderIds", "folders"] {
-        for folder_id in normalize_text_values(filter_root.get(key)) {
-            let Some(path) = folder_index.get(&folder_id) else {
-                return Err(format!("unknown folder id: {folder_id}"));
-            };
-            path_values.push(path.clone());
-        }
-    }
-    for key in ["pathPrefix", "path", "folderPath"] {
-        path_values.extend(normalize_path_values(filter_root.get(key), parent_path));
-    }
-    let color_values = normalize_text_values(filter_root.get("colors"))
-        .into_iter()
-        .chain(normalize_text_values(filter_root.get("color")))
-        .collect::<Vec<_>>();
-    let shape_values = normalize_text_values(filter_root.get("shapes"))
-        .into_iter()
-        .chain(normalize_text_values(filter_root.get("shape")))
-        .collect::<Vec<_>>();
-    metadata_filters.extend(
-        color_values
-            .into_iter()
-            .map(|value| serde_json::json!({ "key": "color", "value": value })),
-    );
-    metadata_filters.extend(
-        shape_values
-            .into_iter()
-            .map(|value| serde_json::json!({ "key": "shape", "value": value })),
-    );
-    exclude_tag_values.extend(normalize_text_values(
-        filter_root
-            .get("excludeTags")
-            .or_else(|| filter_root.get("excludedTags")),
-    ));
-    exclude_format_values.extend(normalize_format_values(
-        filter_root
-            .get("excludeFormats")
-            .or_else(|| filter_root.get("excludedFormats")),
-    ));
-    exclude_query_values.extend(normalize_text_values(
-        filter_root
-            .get("excludeQuery")
-            .or_else(|| filter_root.get("excludedQuery"))
-            .or_else(|| filter_root.get("excludeKeyword"))
-            .or_else(|| filter_root.get("excludedKeyword"))
-            .or_else(|| filter_root.get("excludeText"))
-            .or_else(|| filter_root.get("excludedText")),
-    ));
-    exclude_path_values.extend(normalize_path_values(
-        filter_root
-            .get("excludePathPrefixes")
-            .or_else(|| filter_root.get("excludedPathPrefixes"))
-            .or_else(|| filter_root.get("excludePath"))
-            .or_else(|| filter_root.get("excludedPath"))
-            .or_else(|| filter_root.get("excludeFolderPath"))
-            .or_else(|| filter_root.get("excludedFolderPath")),
-        parent_path,
-    ));
-    for key in [
-        "excludeFolderIds",
-        "excludedFolderIds",
-        "excludeFolders",
-        "excludedFolders",
-    ] {
-        for folder_id in normalize_text_values(filter_root.get(key)) {
-            let Some(path) = folder_index.get(&folder_id) else {
-                return Err(format!("unknown folder id: {folder_id}"));
-            };
-            exclude_path_values.push(path.clone());
-        }
-    }
-    for key in ["excludeColors", "excludedColors"] {
-        exclude_metadata_filters.extend(
-            normalize_text_values(filter_root.get(key))
-                .into_iter()
-                .map(|value| serde_json::json!({ "key": "color", "value": value })),
-        );
-    }
-    for key in ["excludeShapes", "excludedShapes"] {
-        exclude_metadata_filters.extend(
-            normalize_text_values(filter_root.get(key))
-                .into_iter()
-                .map(|value| serde_json::json!({ "key": "shape", "value": value })),
-        );
-    }
-    add_direct_range_filter(filter_root, number_filters, "width", "width");
-    add_direct_range_filter(filter_root, number_filters, "height", "height");
-    add_direct_range_filter(filter_root, number_filters, "size", "originalSizeBytes");
-    add_direct_range_filter(filter_root, date_filters, "createdAt", "fileCreatedAt");
-    add_direct_range_filter(filter_root, date_filters, "modifiedAt", "fileModifiedAt");
-    add_direct_range_filter(filter_root, date_filters, "importedAt", "addedToLibraryAt");
-    add_direct_range_filter(filter_root, exclude_number_filters, "excludeWidth", "width");
-    add_direct_range_filter(
-        filter_root,
-        exclude_number_filters,
-        "excludedWidth",
-        "width",
-    );
-    add_direct_range_filter(
-        filter_root,
-        exclude_number_filters,
-        "excludeHeight",
-        "height",
-    );
-    add_direct_range_filter(
-        filter_root,
-        exclude_number_filters,
-        "excludedHeight",
-        "height",
-    );
-    add_direct_range_filter(
-        filter_root,
-        exclude_number_filters,
-        "excludeSize",
-        "originalSizeBytes",
-    );
-    add_direct_range_filter(
-        filter_root,
-        exclude_number_filters,
-        "excludedSize",
-        "originalSizeBytes",
-    );
-    add_direct_range_filter(
-        filter_root,
-        exclude_date_filters,
-        "excludeCreatedAt",
-        "fileCreatedAt",
-    );
-    add_direct_range_filter(
-        filter_root,
-        exclude_date_filters,
-        "excludedCreatedAt",
-        "fileCreatedAt",
-    );
-    add_direct_range_filter(
-        filter_root,
-        exclude_date_filters,
-        "excludeModifiedAt",
-        "fileModifiedAt",
-    );
-    add_direct_range_filter(
-        filter_root,
-        exclude_date_filters,
-        "excludedModifiedAt",
-        "fileModifiedAt",
-    );
-    add_direct_range_filter(
-        filter_root,
-        exclude_date_filters,
-        "excludeImportedAt",
-        "addedToLibraryAt",
-    );
-    add_direct_range_filter(
-        filter_root,
-        exclude_date_filters,
-        "excludedImportedAt",
-        "addedToLibraryAt",
-    );
-    Ok(())
+/// 规则管的是哪个字段。
+enum Target {
+    Text(&'static str),
+    Everything,
+    Folder,
+    Path,
+    Color,
+    Shape,
+    Number(&'static str),
+    Time(&'static str),
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_smart_folder_condition(
-    condition: &Map<String, Value>,
-    folder_index: &BTreeMap<String, String>,
-    parent_path: &str,
-    query_values: &mut Vec<String>,
-    tag_values: &mut Vec<String>,
-    format_values: &mut Vec<String>,
-    path_values: &mut Vec<String>,
-    exclude_query_values: &mut Vec<String>,
-    exclude_path_values: &mut Vec<String>,
-    metadata_filters: &mut Vec<Value>,
-    exclude_tag_values: &mut Vec<String>,
-    exclude_format_values: &mut Vec<String>,
-    exclude_metadata_filters: &mut Vec<Value>,
-    exclude_number_filters: &mut Vec<Value>,
-    exclude_date_filters: &mut Vec<Value>,
-    number_filters: &mut Vec<Value>,
-    date_filters: &mut Vec<Value>,
-) -> Result<(), String> {
-    let operator = condition_operator(condition);
-    let field_name = condition_field(condition);
-    let values = condition_values(condition);
-    if field_name.is_empty() || values.is_null() {
-        return Ok(());
-    }
-    let negative = matches!(
-        operator.as_str(),
-        "not" | "notcontains" | "doesnotcontain" | "ne" | "neq" | "notequals" | "exclude"
-    );
-    match field_name.as_str() {
-        "keyword" | "keywords" | "query" | "text" | "name" | "filename" => {
-            (if negative {
-                exclude_query_values
-            } else {
-                query_values
-            })
-            .extend(normalize_text_values(Some(&values)));
-            Ok(())
+fn target(property: &str) -> Option<Target> {
+    Some(match property {
+        "keyword" | "keywords" | "query" | "text" | "all" => Target::Everything,
+        "name" | "filename" => Target::Text("asset.name"),
+        "tag" | "tags" => Target::Text("tags"),
+        "format" | "formats" | "ext" | "extension" | "extensions" | "type" | "filetype"
+        | "filetypes" => Target::Text("asset.extension"),
+        "annotation" | "note" | "notes" | "comment" | "comments" => Target::Text("comment"),
+        "url" | "link" | "website" => Target::Text("link"),
+        "folder" | "folders" | "folderid" | "folderids" => Target::Folder,
+        "path" | "paths" | "pathprefix" | "pathprefixes" | "folderpath" => Target::Path,
+        "color" | "colors" => Target::Color,
+        "shape" | "shapes" => Target::Shape,
+        "rating" | "score" | "star" => Target::Number("rating"),
+        "width" => Target::Number("width"),
+        "height" => Target::Number("height"),
+        "size" | "filesize" | "originalsizebytes" => Target::Number("asset.sizeBytes"),
+        "createdat" | "created" | "btime" => Target::Time("fileCreatedAt"),
+        "modifiedat" | "mtime" | "updatedat" => Target::Time("fileModifiedAt"),
+        "importedat" | "addedat" | "createtime" | "modificationtime" => {
+            Target::Time("asset.addedAt")
         }
-        "tag" | "tags" => {
-            (if negative {
-                exclude_tag_values
-            } else {
-                tag_values
-            })
-            .extend(normalize_text_values(Some(&values)));
-            Ok(())
+        _ => return None,
+    })
+}
+
+/// 一条规则。`method` 已经去掉符号、转成小写。
+fn rule(
+    property: &str,
+    method: &str,
+    value: &Value,
+    unit: Option<&Value>,
+    places: &Places<'_>,
+) -> Result<Condition, String> {
+    let target = target(property).ok_or_else(|| format!("unsupported field: {property}"))?;
+    let unsupported = || format!("unsupported operator: {property} {method}");
+    // 反过来的写法先还原成正的，最后包一层 `none`。
+    let (method, negated) = match method {
+        "not" | "ne" | "neq" | "notequals" | "unequal" | "exclude" => ("", true),
+        "notcontains" | "doesnotcontain" | "uncontain" => ("contain", true),
+        "notempty" => ("empty", true),
+        method => (method, false),
+    };
+    let texts = normalize_text_values(Some(value));
+    let condition = match (target, method) {
+        (Target::Text(field), "empty") => Condition::field(field, "empty", Value::Null),
+        (Target::Folder, "empty") => Condition::field("asset.folder", "empty", Value::Null),
+        (_, _) if texts.is_empty() => {
+            return Err(format!("condition has no value: {property}"));
         }
-        "format" | "formats" | "ext" | "extension" | "extensions" | "filetype" | "filetypes" => {
-            (if negative {
-                exclude_format_values
-            } else {
-                format_values
-            })
-            .extend(normalize_format_values(Some(&values)));
-            Ok(())
+        // 标签写了几个时默认要全有，`union` 是有一个就行。
+        (Target::Text("tags"), "intersection" | "") => all_of(
+            "tags",
+            if method.is_empty() { "contains" } else { "is" },
+            texts,
+        ),
+        (Target::Text("tags"), "union" | "contain" | "contains") => {
+            Condition::field("tags", "is", texts)
         }
-        "folder" | "folders" | "folderid" | "folderids" => {
-            for folder_id in normalize_text_values(Some(&values)) {
-                let Some(path) = folder_index.get(&folder_id) else {
-                    return Err(format!("unknown folder id: {folder_id}"));
-                };
-                if negative {
-                    exclude_path_values.push(path.clone());
-                } else {
-                    path_values.push(path.clone());
-                }
-            }
-            Ok(())
+        (Target::Text("asset.extension"), "" | "equal" | "equals" | "is" | "eq" | "in") => {
+            let formats = texts
+                .iter()
+                .map(|format| format.trim_start_matches('.').to_lowercase())
+                .collect::<Vec<_>>();
+            Condition::field("asset.extension", "is", formats)
         }
-        "path" | "pathprefix" | "folderpath" => {
-            (if negative {
-                exclude_path_values
-            } else {
-                path_values
-            })
-            .extend(normalize_path_values(Some(&values), parent_path));
-            Ok(())
+        (Target::Text(field), "equal" | "equals" | "is" | "eq") => {
+            Condition::field(field, "is", texts)
         }
-        "color" | "colors" => {
-            let target = if negative {
-                exclude_metadata_filters
-            } else {
-                metadata_filters
-            };
-            target.extend(
-                normalize_text_values(Some(&values))
-                    .into_iter()
-                    .map(|value| serde_json::json!({ "key": "color", "value": value })),
-            );
-            Ok(())
+        (Target::Text(field), "" | "contain" | "contains") => {
+            Condition::field(field, "contains", texts)
         }
-        "shape" | "shapes" => {
-            let target = if negative {
-                exclude_metadata_filters
-            } else {
-                metadata_filters
-            };
-            target.extend(
-                normalize_text_values(Some(&values))
-                    .into_iter()
-                    .map(|value| serde_json::json!({ "key": "shape", "value": value })),
-            );
-            Ok(())
+        (Target::Everything, "" | "contain" | "contains") => {
+            all_of("asset.text", "contains", texts)
         }
-        "rating" | "score" => Ok(()),
-        "width" | "height" | "size" | "filesize" | "originalsizebytes" => {
-            if let Some(number_filter) =
-                range_filter_from_condition(condition, numeric_filter_key(&field_name))?
-            {
-                (if negative {
-                    exclude_number_filters
-                } else {
-                    number_filters
+        (Target::Folder, "" | "union" | "intersection" | "equal" | "is" | "in" | "contain") => {
+            let folders = texts
+                .iter()
+                .map(|id| {
+                    places
+                        .folders
+                        .get(id)
+                        .cloned()
+                        .ok_or_else(|| format!("unknown folder id: {id}"))
                 })
-                .push(number_filter);
+                .collect::<Result<Vec<_>, _>>()?;
+            if method == "intersection" {
+                all_of("asset.folder", "within", folders)
+            } else {
+                Condition::field("asset.folder", "within", folders)
             }
-            Ok(())
         }
-        "createdat" | "created" | "btime" | "modifiedat" | "mtime" | "updatedat" | "importedat"
-        | "addedat" => {
-            if let Some(date_filter) =
-                range_filter_from_condition(condition, date_filter_key(&field_name))?
-            {
-                (if negative {
-                    exclude_date_filters
-                } else {
-                    date_filters
+        (Target::Path, "" | "is" | "contain" | "contains" | "equal") => {
+            let folders = texts
+                .iter()
+                .map(|path| {
+                    prefix_relative_path(places.parent, path.replace('\\', "/").trim_matches('/'))
                 })
-                .push(date_filter);
-            }
-            Ok(())
+                .collect::<Vec<_>>();
+            Condition::field("asset.folder", "within", folders)
         }
-        _ => Err(format!("unsupported field: {field_name}")),
+        (Target::Color, "" | "similar" | "accuracy" | "is" | "equal" | "contain") => {
+            if texts.iter().any(|color| hex_rgb(color).is_none()) {
+                Condition::field("color", "contains", texts)
+            } else {
+                Condition::field("media.color", "near", texts)
+            }
+        }
+        (Target::Shape, "" | "is" | "equal" | "contain" | "union") => {
+            let shapes = texts
+                .iter()
+                .map(|shape| match simplified(shape).as_str() {
+                    shape @ ("landscape" | "portrait" | "square") => Ok(shape.to_string()),
+                    shape if shape.starts_with("panorami") || shape == "panorama" => {
+                        Ok("panorama".to_string())
+                    }
+                    _ => Err(format!("unsupported shape: {shape}")),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Condition::field("media.shape", "is", shapes)
+        }
+        (Target::Number(field), method) => {
+            let factor = match unit.and_then(normalize_non_empty_string) {
+                Some(unit) if field == "asset.sizeBytes" => match unit.to_lowercase().as_str() {
+                    "b" => 1.0,
+                    "kb" => 1024.0,
+                    "mb" => 1024.0 * 1024.0,
+                    "gb" => 1024.0 * 1024.0 * 1024.0,
+                    _ => return Err(format!("unsupported unit: {unit}")),
+                },
+                _ => 1.0,
+            };
+            let bounds = texts
+                .iter()
+                .map(|text| text.parse::<f64>().map(|number| json!(number * factor)))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| format!("value is not numeric: {property}"))?;
+            // 评分只写一个数时是「至少几星」，其余字段是正好。
+            let method = match (field, method) {
+                ("rating", "") => "gte",
+                (_, method) => method,
+            };
+            range(field, method, bounds).ok_or_else(unsupported)?
+        }
+        (Target::Time(field), "within") => {
+            let days = texts[0]
+                .parse::<f64>()
+                .map_err(|_| format!("value is not numeric: {property}"))?;
+            Condition::field(field, "withinDays", days)
+        }
+        (Target::Time(field), method) => {
+            let bounds = texts
+                .iter()
+                .map(|text| time(text).map(Value::String))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| format!("value is not a date: {property}"))?;
+            range(field, method, bounds).ok_or_else(unsupported)?
+        }
+        _ => return Err(unsupported()),
+    };
+    Ok(if negated {
+        Condition::none([condition])
+    } else {
+        condition
+    })
+}
+
+/// 每个值都要满足。
+fn all_of(field: &str, op: &str, values: Vec<String>) -> Condition {
+    Condition::all(
+        values
+            .into_iter()
+            .map(|value| Condition::field(field, op, value)),
+    )
+}
+
+/// 数和时间的比较。
+fn range(field: &str, method: &str, mut bounds: Vec<Value>) -> Option<Condition> {
+    let op = match method {
+        "gte" | "min" | "atleast" | ">=" => "gte",
+        "lte" | "max" | "atmost" | "<=" => "lte",
+        "gt" | "greaterthan" | "after" | ">" => "gt",
+        "lt" | "lessthan" | "before" | "<" => "lt",
+        "between" | "range" if bounds.len() == 2 => "between",
+        "" | "is" | "eq" | "equal" | "equals" | "on" | "=" => {
+            if bounds.len() == 1 {
+                bounds.push(bounds[0].clone());
+            }
+            "between"
+        }
+        _ => return None,
+    };
+    Some(if op == "between" {
+        Condition::field(field, op, bounds)
+    } else {
+        Condition::field(field, op, bounds.swap_remove(0))
+    })
+}
+
+/// 日期、完整时间，或 Eagle 存的毫秒、秒时间戳。
+fn time(text: &str) -> Option<String> {
+    if let Ok(number) = text.parse::<f64>() {
+        let seconds = if number > 10_000_000_000.0 {
+            number / 1000.0
+        } else {
+            number
+        };
+        return (seconds > 0.0)
+            .then(|| OffsetDateTime::from_unix_timestamp(seconds as i64).ok())??
+            .format(&Rfc3339)
+            .ok();
     }
+    let day = text.get(..10)?.replace('/', "-");
+    parse_rfc3339_timestamp(&format!("{day}T00:00:00Z"))?;
+    Some(if parse_rfc3339_timestamp(text).is_some() {
+        text.to_string()
+    } else {
+        day
+    })
+}
+
+fn sort_of(root: &Map<String, Value>) -> Option<SearchSort> {
+    let sort = ["sort", "sortBy", "orderBy", "order"]
+        .iter()
+        .find_map(|key| root.get(*key))?;
+    let inner = sort.as_object();
+    let field = match inner {
+        Some(sort) => normalize_non_empty_string(sort.get("field").or_else(|| sort.get("key"))?)?,
+        None => normalize_non_empty_string(sort)?,
+    };
+    let field = match simplified(&field).as_str() {
+        "name" | "filename" => "name",
+        "path" | "folderpath" => "path",
+        "rating" => "rating",
+        "size" | "filesize" | "originalsizebytes" => "sizeBytes",
+        "modifiedat" | "updatedat" | "mtime" => "modifiedAt",
+        "width" => "metadata.width",
+        "height" => "metadata.height",
+        "createdat" | "filecreatedat" | "btime" => "metadata.fileCreatedAt",
+        "importedat" | "addedtolibraryat" => "asset.addedAt",
+        "random" => "random",
+        _ => return None,
+    };
+    let direction = ["sortDirection", "direction", "orderDirection"]
+        .iter()
+        .find_map(|key| root.get(*key))
+        .or_else(|| inner?.get("direction"))
+        .and_then(normalize_non_empty_string);
+    let descending = direction.is_some_and(|direction| direction.eq_ignore_ascii_case("desc"));
+    Some(SearchSort {
+        field: field.to_string(),
+        direction: if descending { "desc" } else { "asc" }.to_string(),
+    })
+}
+
+/// 去掉大小写和分隔符的差别；只有符号的比较（`>=`）原样留着。
+fn simplified(text: &str) -> String {
+    if !text.chars().any(|ch| ch.is_ascii_alphanumeric()) {
+        return text.trim().to_string();
+    }
+    text.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn unique_smart_folder_id(
@@ -709,15 +582,107 @@ fn unique_smart_folder_id(
     used_ids: &mut BTreeSet<String>,
 ) -> String {
     let base = slugify_ascii_component(&format!("smart-{repo_id}-{source}-{source_id}-{name}"));
-    if used_ids.insert(base.clone()) {
-        return base;
-    }
+    let mut candidate = base.clone();
     let mut index = 2;
-    loop {
-        let candidate = format!("{base}-{index}");
-        if used_ids.insert(candidate.clone()) {
-            return candidate;
-        }
+    while !used_ids.insert(candidate.clone()) {
+        candidate = format!("{base}-{index}");
         index += 1;
+    }
+    candidate
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn converted(entry: Value) -> Result<Value, String> {
+        let folders = BTreeMap::from([("F1".to_string(), "导入/海报".to_string())]);
+        let places = Places {
+            folders: &folders,
+            parent: "导入",
+        };
+        let entry = entry.as_object().unwrap();
+        convert(entry, &places).map(|query| serde_json::to_value(query).unwrap())
+    }
+
+    fn leaf(field: &str, op: &str, value: Value) -> Value {
+        json!({ "field": field, "op": op, "value": value })
+    }
+
+    /// 几组规则、组内取或、整组反过来，都照原样变成一棵树。
+    #[test]
+    fn grouped_rules_become_a_tree() {
+        let query = converted(json!({
+            "id": "S1", "name": "大图", "conditions": [
+                { "match": "OR", "boolean": "TRUE", "rules": [
+                    { "property": "tags", "method": "union", "value": ["海报", "封面"] },
+                    { "property": "folders", "method": "union", "value": ["F1"] }
+                ] },
+                { "match": "AND", "boolean": "FALSE", "rules": [
+                    { "property": "name", "method": "contain", "value": "草稿" }
+                ] },
+                { "rules": [
+                    { "property": "fileSize", "method": ">=", "value": [5], "unit": "MB" },
+                    { "property": "btime", "method": "within", "value": "7" }
+                ] }
+            ],
+            "sort": { "field": "importedAt", "direction": "desc" }, "limit": 20
+        }))
+        .unwrap();
+        assert_eq!(
+            query["where"],
+            json!({ "all": [
+                { "any": [
+                    leaf("tags", "is", json!(["海报", "封面"])),
+                    leaf("asset.folder", "within", json!(["导入/海报"])),
+                ] },
+                { "none": [{ "all": [leaf("asset.name", "contains", json!(["草稿"]))] }] },
+                leaf("asset.sizeBytes", "gte", json!(5242880.0)),
+                leaf("fileCreatedAt", "withinDays", json!(7.0)),
+            ] })
+        );
+        assert_eq!(
+            query["sort"],
+            json!([{ "field": "asset.addedAt", "direction": "desc" }])
+        );
+        assert_eq!(query["limit"], 20);
+    }
+
+    #[test]
+    fn conditions_written_on_the_folder_itself_are_read() {
+        let query = converted(json!({
+            "name": "x", "formats": [".PNG"], "excludeTags": ["旧"], "maxWidth": 100,
+            "path": "a\\b", "rating": 3, "shape": "panoramic-landscape"
+        }))
+        .unwrap();
+        let mut items = query["where"]["all"].as_array().unwrap().clone();
+        items.sort_by_key(ToString::to_string);
+        let mut expected = vec![
+            leaf("asset.extension", "is", json!(["png"])),
+            json!({ "none": [{ "all": [leaf("tags", "contains", json!("旧"))] }] }),
+            leaf("width", "lte", json!(100.0)),
+            leaf("asset.folder", "within", json!(["导入/a/b"])),
+            leaf("rating", "gte", json!(3.0)),
+            leaf("media.shape", "is", json!(["panorama"])),
+        ];
+        expected.sort_by_key(ToString::to_string);
+        assert_eq!(items, expected);
+    }
+
+    /// 少一个条件会多列出东西，所以认不出来就整个跳过。
+    #[test]
+    fn anything_unrecognized_skips_the_folder() {
+        for rule in [
+            json!({ "property": "bpm", "method": "equal", "value": 90 }),
+            json!({ "property": "name", "method": "regex", "value": "a.*" }),
+            json!({ "property": "folders", "value": ["不存在"] }),
+            json!({ "property": "width", "method": ">=", "value": "很宽" }),
+            json!({ "property": "tags", "value": [] }),
+        ] {
+            assert!(
+                converted(json!({ "conditions": [rule] })).is_err(),
+                "{rule}"
+            );
+        }
     }
 }

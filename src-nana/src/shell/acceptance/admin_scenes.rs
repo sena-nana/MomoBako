@@ -20,6 +20,7 @@ use super::super::input::InputMessage;
 use super::super::{
     ShellMessage, ShellPage, ShellViewModel, ShortcutId, SidebarMessage, WorkspacePanel,
 };
+use super::Scene;
 use super::base_scene::{Base, NOW, REPO_ID, REPO_NAME, REPO_PATH, settle, summary};
 use super::plugin_fixtures::{bundle_failed, bundle_loaded, bundled_plugins, players_of};
 use super::seed_base;
@@ -33,25 +34,23 @@ const NETEASE: &str = "momobako.netease.source";
 const NETEASE_REPO_ID: &str = "netease-cloud-music-10086";
 
 /// 本面板的离屏对照场景。和 `ShellPage` 同名的场景在 `seed_*` 里，由 `acceptance::seed` 调用。
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("logs-paused", logs_paused_scene()),
-        ("extensions", extensions_scene()),
-        ("file-import", file_import_scene()),
-        ("eagle-import", eagle_import_scene()),
-        ("eagle-import-busy", eagle_import_busy_scene()),
-        ("eagle-import-blocked", eagle_import_blocked_scene()),
-        ("downloader-settings", plugin_settings_scene(DOWNLOADER)),
-        ("office-convert", plugin_settings_scene(OFFICE_CONVERT)),
-        ("source-auth-gap", plugin_settings_scene(NETEASE)),
-        ("source-auth-methods", source_auth_methods_scene()),
-        ("foreign-tool", foreign_tool_scene()),
-        ("repository-actions", repository_actions_scene()),
-        ("logs-no-library", logs_no_library_scene()),
-        ("extensions-no-library", extensions_no_library_scene()),
-        ("actions-no-library", actions_no_library_scene()),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("logs-paused", logs_paused_scene),
+    ("extensions", extensions_scene),
+    ("file-import", file_import_scene),
+    ("eagle-import", eagle_import_scene),
+    ("eagle-import-busy", eagle_import_busy_scene),
+    ("eagle-import-blocked", eagle_import_blocked_scene),
+    ("downloader-settings", || plugin_settings_scene(DOWNLOADER)),
+    ("office-convert", || plugin_settings_scene(OFFICE_CONVERT)),
+    ("source-auth-gap", || plugin_settings_scene(NETEASE)),
+    ("source-auth-methods", source_auth_methods_scene),
+    ("foreign-tool", foreign_tool_scene),
+    ("repository-actions", repository_actions_scene),
+    ("logs-no-library", logs_no_library_scene),
+    ("extensions-no-library", extensions_no_library_scene),
+    ("actions-no-library", actions_no_library_scene),
+];
 
 /// `settings`：设置页，全部内置插件，缓存、API 设计和外部连接都读到。
 pub(super) fn seed_settings(model: &mut ShellViewModel) {

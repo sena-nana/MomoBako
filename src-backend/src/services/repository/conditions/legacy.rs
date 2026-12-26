@@ -60,6 +60,22 @@ pub(in super::super) struct LegacyFacet {
     values: Vec<String>,
 }
 
+impl LegacyFilter {
+    /// 读一份存着的旧筛选。读不出来时原样留成认不出的条件：什么也不列，但内容不丢。
+    pub(in super::super) fn read(text: &str) -> Result<Self, serde_json::Value> {
+        serde_json::from_str(text).map_err(|error| {
+            crate::app_log!(
+                "warn",
+                "repository.migration",
+                "legacyFilterUnreadable",
+                "旧智能文件夹的条件读不出来，转换后不会列出东西。",
+                serde_json::json!({ "error": error.to_string(), "filter": text })
+            );
+            serde_json::from_str(text).unwrap_or_else(|_| serde_json::json!(text))
+        })
+    }
+}
+
 /// 一份旧筛选的转换结果，自己这一层的。
 pub(in super::super) fn convert_filter(filter: &LegacyFilter) -> EntryQuery {
     let list = |values: &Option<Vec<String>>| filled(values.iter().flatten());
@@ -161,8 +177,8 @@ pub(in super::super) fn convert_filter(filter: &LegacyFilter) -> EntryQuery {
     let mut query = EntryQuery::of(condition);
     query.sort = filter
         .sort
-        .clone()
-        .filter(|sort| !sort.field.trim().is_empty())
+        .as_ref()
+        .and_then(convert_sort)
         .into_iter()
         .collect();
     query.limit = filter.limit.filter(|limit| *limit > 0);
@@ -173,14 +189,24 @@ pub(in super::super) fn convert_filter(filter: &LegacyFilter) -> EntryQuery {
 pub(in super::super) struct LegacyFolder {
     pub(in super::super) id: String,
     pub(in super::super) parent_id: Option<String>,
-    pub(in super::super) filter: LegacyFilter,
+    /// 读不出来的留着原文。
+    pub(in super::super) filter: Result<LegacyFilter, serde_json::Value>,
 }
 
-/// 转换整棵树，返回每个文件夹的查询和要不要继承父级，次序和传入的一样。
+/// 转换好的一个智能文件夹。
+#[derive(Debug, Clone, Default)]
+pub(in super::super) struct ConvertedFolder {
+    pub(in super::super) query: EntryQuery,
+    pub(in super::super) inherits: bool,
+    /// 有父级，但为了结果不变写成了不继承。
+    pub(in super::super) detached: bool,
+}
+
+/// 转换整棵树，次序和传入的一样。
 ///
 /// 旧规则把父子的字段合到一起再算，同一个字段是「或」；新规则是先满足父、再满足子。两种规则会列出
 /// 不同东西的，把合并好的完整条件写在它自己身上，不再继承，结果就不变。
-pub(in super::super) fn convert_folders(folders: &[LegacyFolder]) -> Vec<(EntryQuery, bool)> {
+pub(in super::super) fn convert_folders(folders: &[LegacyFolder]) -> Vec<ConvertedFolder> {
     let find = |id: &str| folders.iter().find(|folder| folder.id == id);
     let mut converted = Vec::new();
     for folder in folders {
@@ -196,10 +222,23 @@ pub(in super::super) fn convert_folders(folders: &[LegacyFolder]) -> Vec<(EntryQ
         chain.reverse();
         let mut merged = LegacyFilter::default();
         let mut effective = Condition::default();
-        let mut result = (EntryQuery::default(), false);
+        let mut result = ConvertedFolder::default();
         for (depth, level) in chain.iter().enumerate() {
-            let own = convert_filter(&level.filter);
-            merged = merge(merged, &level.filter);
+            let filter = match &level.filter {
+                Ok(filter) => filter,
+                Err(raw) => {
+                    let unread = Condition::all([Condition::Unread(raw.clone())]);
+                    effective = effective.and(unread.clone());
+                    result = ConvertedFolder {
+                        query: EntryQuery::of(unread),
+                        inherits: true,
+                        detached: false,
+                    };
+                    continue;
+                }
+            };
+            let own = convert_filter(filter);
+            merged = merge(merged, filter);
             let whole = convert_filter(&merged);
             let stepwise = effective.and(own.condition.clone());
             let same = conjuncts(&stepwise) == conjuncts(&whole.condition);
@@ -208,10 +247,10 @@ pub(in super::super) fn convert_folders(folders: &[LegacyFolder]) -> Vec<(EntryQ
             } else {
                 whole.condition.clone()
             };
-            result = if same {
-                (own, depth > 0)
-            } else {
-                (whole, false)
+            result = ConvertedFolder {
+                query: if same { own } else { whole },
+                inherits: same,
+                detached: !same && depth > 0,
             };
         }
         converted.push(result);
@@ -360,6 +399,65 @@ fn filled<T: AsRef<str>>(values: impl IntoIterator<Item = T>) -> Vec<String> {
         }
     }
     kept
+}
+
+/// 旧排序字段换成现在的名字；不认识的以前等于按路径，不写就是。
+fn convert_sort(sort: &SearchSort) -> Option<SearchSort> {
+    let field = sort.field.trim();
+    let field = match field.to_lowercase().as_str() {
+        "filename" | "name" => "name",
+        "path" => "path",
+        "size" | "sizebytes" => "sizeBytes",
+        "modified" | "modifiedat" => "modifiedAt",
+        "rating" => "rating",
+        "random" => "random",
+        lower if lower.starts_with("metadata.") => field,
+        _ => return None,
+    };
+    let descending = sort.direction.trim().eq_ignore_ascii_case("desc");
+    Some(SearchSort {
+        field: field.to_string(),
+        direction: if descending { "desc" } else { "asc" }.to_string(),
+    })
+}
+
+/// 读来源里存的智能文件夹，旧写法一起转换。
+pub(in super::super) fn read_smart_folders<'de, D: serde::Deserializer<'de>>(
+    source: D,
+) -> Result<Vec<SmartFolder>, D::Error> {
+    use serde::de::Error;
+    let mut items = Vec::<serde_json::Value>::deserialize(source)?;
+    let legacy = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.get("query").is_none())
+        .filter_map(|(index, item)| {
+            let id = item.get("smartFolderId")?.as_str()?.to_string();
+            let parent_id = item.get("parentId").and_then(serde_json::Value::as_str);
+            let filter = item
+                .get("filter")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            Some((
+                index,
+                LegacyFolder {
+                    id,
+                    parent_id: parent_id.map(str::to_string),
+                    filter: LegacyFilter::read(&filter.to_string()),
+                },
+            ))
+        })
+        .collect::<Vec<_>>();
+    let (indexes, folders): (Vec<_>, Vec<_>) = legacy.into_iter().unzip();
+    for (index, converted) in indexes.into_iter().zip(convert_folders(&folders)) {
+        items[index]["query"] = serde_json::to_value(&converted.query).map_err(D::Error::custom)?;
+        items[index]["inherits"] = converted.inherits.into();
+        items[index]["detachedByUpgrade"] = converted.detached.into();
+    }
+    items
+        .into_iter()
+        .map(|item| serde_json::from_value(item).map_err(D::Error::custom))
+        .collect()
 }
 
 /// 只有一项时不多包一层。

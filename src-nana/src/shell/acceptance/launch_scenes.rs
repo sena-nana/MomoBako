@@ -11,6 +11,7 @@ use super::super::group_list::{GroupMessage, group_message};
 use super::super::image_view::{ImageViewMessage, image_message};
 use super::super::launch_page::{LaunchEffect, LaunchMessage, launch_message};
 use super::super::{PreviewPixels, ShellMessage, ShellViewModel, rgba_png_data_url};
+use super::Scene;
 use super::player_scenes::preview_scene_among;
 use crate::backend::app::repository::WorkFile;
 use crate::backend::services::mutsuki_host::{
@@ -35,23 +36,21 @@ const MANUAL: &str = "==============\n\n你是岛上最后一个守灯人。白�
     每一次点灯都要用油，油不够的时候，得自己决定先照亮哪一边。\n\n\
     方向键走动，空格点灯。睡觉时自动存档。\n\n手柄也能用，在设置里换键位。\n";
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    let shot = || launch_message(LaunchMessage::Stage("夜航灯塔/shots/2.png".into()));
-    vec![
-        ("live-game", game(Vec::new())),
-        (
-            "live-game-full",
-            game(vec![image_message(ImageViewMessage::EnterFull), shot()]),
-        ),
-        (
-            "live-game-text",
-            game(vec![launch_message(LaunchMessage::Whole)]),
-        ),
-        ("live-software", software()),
-        ("live-project", project()),
-        ("live-game-broken", broken()),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("live-game", || game(Vec::new())),
+    ("live-game-full", || {
+        game(vec![
+            image_message(ImageViewMessage::EnterFull),
+            launch_message(LaunchMessage::Stage("夜航灯塔/shots/2.png".into())),
+        ])
+    }),
+    ("live-game-text", || {
+        game(vec![launch_message(LaunchMessage::Whole)])
+    }),
+    ("live-software", software),
+    ("live-project", project),
+    ("live-game-broken", broken),
+];
 
 /// 打开一件文件夹素材。
 fn whole(path: &str, files: usize, bytes: i64, metadata: &[(&str, Value)]) -> ShellViewModel {

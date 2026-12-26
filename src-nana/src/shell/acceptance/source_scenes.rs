@@ -16,6 +16,7 @@ use super::super::files_view::EntryMenuView;
 use super::super::inspect::InspectMessage;
 use super::super::player::{PlayerEffect, PlayerMessage};
 use super::super::{InspectEffect, ShellMessage, ShellPage, ShellViewModel, SourcePrep};
+use super::Scene;
 use super::base_scene::{Base, NOW, REPO_ID, SourceState, file, playlist_players, settle, summary};
 use super::files_scenes::asset_detail;
 use super::player_scenes::{open_playlist, play_first};
@@ -29,15 +30,13 @@ const LOGIN_EXPIRED: &str = "网易云登录已失效，请重新登录";
 const TIMEOUT: &str = "网易云接口请求超时，请检查网络后重试";
 
 /// 本面板的离屏对照场景。
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("source-menu-unavailable", unavailable_menu()),
-        ("source-download-target", download_target()),
-        ("online-preview-preparing", online_preview_preparing()),
-        ("online-preview-failed", online_preview_failed()),
-        ("online-playback-failed", online_playback_failed()),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("source-menu-unavailable", unavailable_menu),
+    ("source-download-target", download_target),
+    ("online-preview-preparing", online_preview_preparing),
+    ("online-preview-failed", online_preview_failed),
+    ("online-playback-failed", online_playback_failed),
+];
 
 /// 网易云的单曲：来源载荷带条目种类和歌曲标识。
 fn track() -> FileBrowserEntry {

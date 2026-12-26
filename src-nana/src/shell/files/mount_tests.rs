@@ -49,11 +49,7 @@ fn input_paths(model: &ShellViewModel) -> Vec<String> {
 }
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 fn has_input(paths: &[String], key: &str) -> bool {

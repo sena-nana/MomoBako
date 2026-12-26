@@ -24,11 +24,7 @@ const HEADER: &str = "资源库 · 默认资源库";
 const FORM_BACKEND: &str = "WebDAV 测试";
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 焦点放到无障碍名是 `label` 的控件上，按一下 `key`。
@@ -442,7 +438,9 @@ fn smart(names: &[&str]) -> Vec<SidebarSmartFolder> {
             id: name.to_string(),
             parent_id: None,
             name: name.to_string(),
-            filter: Default::default(),
+            query: Default::default(),
+            inherits: true,
+            detached_by_upgrade: false,
             children: Vec::new(),
         })
         .collect()

@@ -15,11 +15,7 @@ fn solid(width: u32, height: u32, pixel: [u8; 4]) -> Vec<u8> {
 }
 
 fn scene() -> crate::shell::ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files")
-        .map(|(_, model)| model)
-        .expect("没有 live-files 场景")
+    crate::shell::acceptance_scene("live-files")
 }
 
 fn red_frame(path: &str) -> ThumbnailFrame {

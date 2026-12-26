@@ -6,7 +6,7 @@ use std::path::Path;
 use super::{FIXTURES, Library, library_kind, names};
 use crate::backend::services::mutsuki_host::DesignPart;
 use crate::backend::services::repository::{
-    EntryScope, FacetRequest, FileReadRequest, GroupRequest, SmartFolderFilter,
+    Condition, EntryScope, FacetRequest, FileReadRequest, GroupRequest,
 };
 
 const FOLDER: &str = "设计稿";
@@ -63,11 +63,7 @@ pub(super) fn check(library: &Library) {
     let declared = library_kind("library-design");
     let scope = || EntryScope {
         repo_id: repo_id.clone(),
-        filter: SmartFolderFilter {
-            asset_kinds: Some(vec!["design".into()]),
-            ..Default::default()
-        },
-        extensions: None,
+        condition: Condition::field("asset.kind", "is", vec!["design"]),
     };
     let views = declared["views"].as_array().expect("声明的视图");
     let found = query.load_groups(GroupRequest {

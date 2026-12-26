@@ -14,6 +14,7 @@ use super::super::read_page::{
     TextPages, read_message,
 };
 use super::super::{ShellMessage, ShellViewModel};
+use super::Scene;
 use super::book_scenes::answer_pages;
 use super::group_scenes::show_group;
 use super::player_scenes::preview_scene_with;
@@ -55,24 +56,24 @@ const REPORT_PAGES: usize = 48;
 /// PDF 一页的宽高。
 const SHEET: (u32, u32) = (720, 1018);
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    let full = [
-        read_message(ReadMessage::Pick(Pick::Paper(PaperPick::Cream))),
-        image_message(ImageViewMessage::EnterFull),
-        image_message(ImageViewMessage::MenuToggled(true)),
-    ];
-    let outline = [
-        image_message(ImageViewMessage::EnterFull),
-        read_message(ReadMessage::Pick(Pick::Layout(Layout::Strip))),
-        read_message(ReadMessage::Go(11)),
-        read_message(ReadMessage::Outline(true)),
-    ];
-    vec![
-        ("live-ebook", novel(Vec::new())),
-        ("live-ebook-full", novel(Vec::from(full))),
-        ("live-pdf", report(Vec::from(outline))),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("live-ebook", || novel(Vec::new())),
+    ("live-ebook-full", || {
+        novel(vec![
+            read_message(ReadMessage::Pick(Pick::Paper(PaperPick::Cream))),
+            image_message(ImageViewMessage::EnterFull),
+            image_message(ImageViewMessage::MenuToggled(true)),
+        ])
+    }),
+    ("live-pdf", || {
+        report(vec![
+            image_message(ImageViewMessage::EnterFull),
+            read_message(ReadMessage::Pick(Pick::Layout(Layout::Strip))),
+            read_message(ReadMessage::Go(11)),
+            read_message(ReadMessage::Outline(true)),
+        ])
+    }),
+];
 
 /// 三部曲的第一本，翻到第三章，再依次发这几条消息。
 fn novel(messages: Vec<ShellMessage>) -> ShellViewModel {

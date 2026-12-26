@@ -15,22 +15,21 @@ use crate::backend::services::repository::{
 use super::super::files::DisplayMode;
 use super::super::library_views::{LibraryViewEffect, LibraryViewMessage};
 use super::super::{ShellMessage, ShellViewModel};
+use super::Scene;
 use super::base_scene::{Base, REPO_ID, browser, settle, tagged_file};
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("library-albums", albums_scene(None)),
-        ("library-albums-list", {
-            let mut model = albums_scene(None);
-            model.files.display_mode = DisplayMode::List;
-            model
-        }),
-        ("library-album-open", albums_scene(Some("夜航"))),
-        ("library-timeline", timeline_scene()),
-        ("library-failed", failed_scene(albums_scene(None), true)),
-        ("library-partial", failed_scene(timeline_scene(), false)),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("library-albums", || albums_scene(None)),
+    ("library-albums-list", || {
+        let mut model = albums_scene(None);
+        model.files.display_mode = DisplayMode::List;
+        model
+    }),
+    ("library-album-open", || albums_scene(Some("夜航"))),
+    ("library-timeline", timeline_scene),
+    ("library-failed", || failed_scene(albums_scene(None), true)),
+    ("library-partial", || failed_scene(timeline_scene(), false)),
+];
 
 /// 读取失败：`blank` 时一点内容都没有，否则是后台重读失败、原来的内容还在。
 fn failed_scene(mut model: ShellViewModel, blank: bool) -> ShellViewModel {
@@ -145,7 +144,7 @@ pub(in crate::shell) fn reply(
                     repo_id: REPO_ID.into(),
                     total: entries.len(),
                     facets: vec![Facet {
-                        key: "extension".into(),
+                        key: "asset.extension".into(),
                         distinct: counts.len(),
                         values: counts
                             .into_iter()

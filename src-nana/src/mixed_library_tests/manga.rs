@@ -7,8 +7,8 @@ use std::path::Path;
 
 use super::{Library, library_kind, names};
 use crate::backend::services::repository::{
-    EntryScope, FacetRequest, FileBrowserEntry, FileReadRequest, GroupRequest,
-    ProgressRecordRequest, SmartFolderFilter,
+    Condition, EntryScope, FacetRequest, FileBrowserEntry, FileReadRequest, GroupRequest,
+    ProgressRecordRequest,
 };
 
 const FOLDER: &str = "漫画";
@@ -143,11 +143,7 @@ pub(super) fn check(library: &Library) {
     let declared = library_kind("library-manga");
     let scope = || EntryScope {
         repo_id: repo_id.clone(),
-        filter: SmartFolderFilter {
-            asset_kinds: Some(vec!["manga".into()]),
-            ..Default::default()
-        },
-        extensions: None,
+        condition: Condition::field("asset.kind", "is", vec!["manga"]),
     };
     for (id, label) in [("series", "潮汐邮局"), ("authors", "林屿")] {
         let views = declared["views"].as_array().expect("声明的视图");

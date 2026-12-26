@@ -3,18 +3,17 @@
 //! 写了什么、按什么筛和排都由插件在清单里声明，没有筛选内容的跳过。
 //! 当前文件或搜索结果里有这种类型的条目时才显示。
 
-use crate::backend::services::repository::PluginManifest;
+use crate::backend::services::repository::{Condition, PluginManifest, SearchSort};
 
-use super::inspect::SortDirection;
+use super::conditions::fields;
 
 /// 更多条件上的一个库类型快捷方式。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SearchShortcut {
     pub id: String,
     pub label: String,
-    pub metadata: String,
-    pub sort_field: String,
-    pub sort_direction: SortDirection,
+    pub conditions: Vec<Condition>,
+    pub sort: Vec<SearchSort>,
     /// 贡献它的 `libraryExtension.libraryKind`，用来判断条目是否属于这个库类型。
     pub library_kind: String,
     /// 贡献它的插件，和 id 一起区分同名快捷方式。
@@ -58,29 +57,39 @@ pub fn shortcuts_from_plugins(plugins: &[PluginManifest]) -> Vec<SearchShortcut>
 fn parse_shortcut(kind: &str, item: &serde_json::Value) -> Option<SearchShortcut> {
     let id = text(item, "id")?;
     let label = text(item, "label").unwrap_or_else(|| id.clone());
-    let metadata = text(item, "metadataFilters").or_else(|| text(item, "metadata"))?;
-    let sort = item.get("sort");
-    let sort_field = sort
-        .and_then(|value| text(value, "field"))
-        .unwrap_or_default();
-    let sort_direction = if sort
-        .and_then(|value| value.get("direction"))
-        .and_then(|value| value.as_str())
-        == Some("desc")
-    {
-        SortDirection::Desc
-    } else {
-        SortDirection::Asc
-    };
+    let written = text(item, "metadataFilters").or_else(|| text(item, "metadata"))?;
+    let conditions = written.lines().filter_map(condition).collect::<Vec<_>>();
+    if conditions.is_empty() {
+        return None;
+    }
+    let sort = item.get("sort").and_then(|sort| {
+        let direction = text(sort, "direction").filter(|direction| direction == "desc");
+        Some(SearchSort {
+            field: text(sort, "field")?,
+            direction: direction.unwrap_or_else(|| "asc".into()),
+        })
+    });
     Some(SearchShortcut {
         id,
         label,
-        metadata,
-        sort_field,
-        sort_direction,
+        conditions,
+        sort: sort.into_iter().collect(),
         library_kind: kind.to_string(),
         plugin_id: String::new(),
     })
+}
+
+/// 清单里的一行「字段=值」。
+fn condition(line: &str) -> Option<Condition> {
+    let (field, value) = line.split_once('=')?;
+    let (field, value) = (field.trim(), value.trim());
+    let field = if field == "libraryKind" {
+        fields::KIND
+    } else {
+        field
+    };
+    (!field.is_empty() && !value.is_empty())
+        .then(|| Condition::field(field, "is", vec![value.to_string()]))
 }
 
 fn text(value: &serde_json::Value, key: &str) -> Option<String> {
@@ -146,12 +155,13 @@ mod tests {
         let shortcuts = shortcuts_from_plugins(&[manifest, plugin(serde_json::json!(["works"]))]);
         assert_eq!(shortcuts.len(), 4);
         assert_eq!(shortcuts[0].label, "ASMR 作品");
-        assert_eq!(shortcuts[0].metadata, "libraryKind=asmr");
-        assert_eq!(shortcuts[0].sort_field, "metadata.workId");
+        let asmr = Condition::field("asset.kind", "is", vec!["asmr".to_string()]);
+        assert_eq!(shortcuts[0].conditions, [asmr]);
+        assert_eq!(shortcuts[0].sort[0].field, "metadata.workId");
         assert_eq!(shortcuts[0].library_kind, "asmr");
         assert_eq!(shortcuts[0].plugin_id, "momobako.library.asmr");
-        assert_eq!(shortcuts[2].sort_direction, SortDirection::Desc);
-        assert_eq!(shortcuts[3].sort_field, "random");
+        assert_eq!(shortcuts[2].sort[0].direction, "desc");
+        assert_eq!(shortcuts[3].sort[0].field, "random");
     }
 
     #[test]
@@ -163,7 +173,9 @@ mod tests {
             "sort": { "field": "metadata.circle", "direction": "desc" }
         }]))]);
         assert_eq!(shortcuts.len(), 1);
-        assert_eq!(shortcuts[0].metadata, "libraryKind=asmr\ncircle=test");
-        assert_eq!(shortcuts[0].sort_direction, SortDirection::Desc);
+        assert_eq!(shortcuts[0].conditions.len(), 2);
+        let circle = Condition::field("circle", "is", vec!["test".to_string()]);
+        assert_eq!(shortcuts[0].conditions[1], circle);
+        assert_eq!(shortcuts[0].sort[0].direction, "desc");
     }
 }

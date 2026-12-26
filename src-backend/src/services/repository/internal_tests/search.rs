@@ -86,39 +86,17 @@ fn search_assets_filters_current_repository_metadata_and_formats() {
 
     let response = state
         .search_assets(SearchRequest {
-            asset_kinds: None,
-            exclude_asset_kinds: None,
-            query: String::new(),
             repo_id: Some(repo_id.clone()),
-            exclude_query: None,
-            metadata_key: None,
-            metadata_value: None,
-            tag: None,
-            tags: Some(vec!["封面".to_string()]),
-            metadata_filters: Some(vec![
-                SearchMetadataFilter {
-                    key: "color".to_string(),
-                    value: "红色".to_string(),
-                },
-                SearchMetadataFilter {
-                    key: "shape".to_string(),
-                    value: "方形".to_string(),
-                },
-            ]),
-            formats: Some(vec!["psd".to_string(), "jpg".to_string()]),
-            min_rating: Some(4.0),
-            exclude_tags: None,
-            exclude_formats: None,
-            exclude_metadata_filters: None,
-            exclude_path_prefixes: None,
-            exclude_number_filters: None,
-            exclude_date_filters: None,
-            number_filters: None,
-            date_filters: None,
-            match_mode: None,
-            sort: None,
-            limit: None,
-            ..SearchRequest::default()
+            query: EntryQuery {
+                condition: Condition::all([
+                    Condition::field("tags", "is", "封面"),
+                    Condition::field("color", "contains", "红色"),
+                    Condition::field("shape", "contains", "方形"),
+                    Condition::field("asset.extension", "is", vec!["psd", "jpg"]),
+                    Condition::field("rating", "gte", 4.0),
+                ]),
+                ..EntryQuery::default()
+            },
         })
         .expect("filtered search should complete");
 
@@ -174,30 +152,14 @@ fn search_assets_preserves_virtual_entry_markers() {
 
     let response = state
         .search_assets(SearchRequest {
-            asset_kinds: None,
-            exclude_asset_kinds: None,
-            query: "virtual-track".to_string(),
             repo_id: Some(repo_id.clone()),
-            exclude_query: None,
-            metadata_key: None,
-            metadata_value: None,
-            tag: None,
-            tags: None,
-            metadata_filters: None,
-            formats: Some(vec!["mp3".to_string()]),
-            min_rating: None,
-            exclude_tags: None,
-            exclude_formats: None,
-            exclude_metadata_filters: None,
-            exclude_path_prefixes: None,
-            exclude_number_filters: None,
-            exclude_date_filters: None,
-            number_filters: None,
-            date_filters: None,
-            match_mode: None,
-            sort: None,
-            limit: None,
-            ..SearchRequest::default()
+            query: EntryQuery {
+                condition: Condition::all([
+                    Condition::field("asset.text", "contains", "virtual-track"),
+                    Condition::field("asset.extension", "is", "mp3"),
+                ]),
+                ..EntryQuery::default()
+            },
         })
         .expect("virtual search should complete");
 
@@ -437,40 +399,24 @@ fn search_and_smart_folders_apply_exclude_filters_after_include_filters() {
     }
     drop(connection);
 
+    let query = EntryQuery::of(Condition::all([
+        Condition::field("asset.text", "contains", "hero"),
+        Condition::field("asset.extension", "is", "png"),
+        Condition::none([
+            Condition::field("asset.text", "contains", "draft"),
+            Condition::field("asset.folder", "within", "Archive"),
+            Condition::field("width", "lte", 640.0),
+            Condition::field(
+                "fileCreatedAt",
+                "between",
+                vec!["2024-01-01T00:00:00Z", "2024-01-31T00:00:00Z"],
+            ),
+        ]),
+    ]));
     let response = state
         .search_assets(SearchRequest {
-            asset_kinds: None,
-            exclude_asset_kinds: None,
-            query: "hero".to_string(),
             repo_id: Some(repo_id.clone()),
-            exclude_query: Some("draft".to_string()),
-            metadata_key: None,
-            metadata_value: None,
-            tag: None,
-            tags: None,
-            metadata_filters: None,
-            exclude_tags: None,
-            exclude_formats: None,
-            exclude_metadata_filters: None,
-            exclude_path_prefixes: Some(vec!["Archive".to_string()]),
-            exclude_number_filters: Some(vec![SearchNumberFilter {
-                key: "width".to_string(),
-                min: None,
-                max: Some(640.0),
-            }]),
-            exclude_date_filters: Some(vec![SearchDateFilter {
-                key: "fileCreatedAt".to_string(),
-                from: Some("2024-01-01T00:00:00Z".to_string()),
-                to: Some("2024-01-31T00:00:00Z".to_string()),
-            }]),
-            number_filters: None,
-            date_filters: None,
-            formats: Some(vec!["png".to_string()]),
-            min_rating: None,
-            match_mode: None,
-            sort: None,
-            limit: None,
-            ..SearchRequest::default()
+            query: query.clone(),
         })
         .expect("exclude search should complete");
     assert_eq!(
@@ -488,23 +434,8 @@ fn search_and_smart_folders_apply_exclude_filters_after_include_filters() {
             smart_folder_id: Some("smart-hero".to_string()),
             parent_id: None,
             name: "Hero".to_string(),
-            filter: SmartFolderFilter {
-                query: Some("hero".to_string()),
-                formats: Some(vec!["png".to_string()]),
-                exclude_query: Some("draft".to_string()),
-                exclude_path_prefixes: Some(vec!["Archive".to_string()]),
-                exclude_number_filters: Some(vec![SearchNumberFilter {
-                    key: "width".to_string(),
-                    min: None,
-                    max: Some(640.0),
-                }]),
-                exclude_date_filters: Some(vec![SearchDateFilter {
-                    key: "fileCreatedAt".to_string(),
-                    from: Some("2024-01-01T00:00:00Z".to_string()),
-                    to: Some("2024-01-31T00:00:00Z".to_string()),
-                }]),
-                ..SmartFolderFilter::default()
-            },
+            query,
+            inherits: true,
         })
         .expect("smart folder should be created");
     let smart_result = state
@@ -557,7 +488,7 @@ fn plugin_manifest_infers_category_for_legacy_kind() {
 }
 
 #[test]
-fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed() {
+fn search_assets_any_spans_fields_spans_filter_families_and_metadata_sort_is_typed() {
     let (state, root, repo_root, _thumbnail_root) = create_test_state("search-or-sort");
     fs::write(repo_root.join("tag-only.png"), b"tag").expect("tag-only file should be written");
     fs::write(repo_root.join("metadata-only.png"), b"metadata")
@@ -641,36 +572,18 @@ fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed(
 
     let or_response = state
         .search_assets(SearchRequest {
-            asset_kinds: None,
-            exclude_asset_kinds: None,
-            query: String::new(),
             repo_id: Some(repo_id.clone()),
-            exclude_query: None,
-            metadata_key: None,
-            metadata_value: None,
-            tag: None,
-            tags: Some(vec!["Poster".to_string()]),
-            metadata_filters: Some(vec![SearchMetadataFilter {
-                key: "width".to_string(),
-                value: "1920".to_string(),
-            }]),
-            exclude_tags: None,
-            exclude_formats: None,
-            exclude_metadata_filters: None,
-            exclude_path_prefixes: None,
-            exclude_number_filters: None,
-            exclude_date_filters: None,
-            number_filters: None,
-            date_filters: None,
-            formats: None,
-            min_rating: None,
-            match_mode: Some("or".to_string()),
-            sort: Some(SearchSort {
-                field: "metadata.fileCreatedAt".to_string(),
-                direction: "asc".to_string(),
-            }),
-            limit: None,
-            ..SearchRequest::default()
+            query: EntryQuery {
+                condition: Condition::any([
+                    Condition::field("tags", "is", "Poster"),
+                    Condition::field("width", "is", 1920),
+                ]),
+                sort: vec![SearchSort {
+                    field: "metadata.fileCreatedAt".into(),
+                    direction: "asc".into(),
+                }],
+                ..EntryQuery::default()
+            },
         })
         .expect("or search should complete");
 
@@ -686,33 +599,15 @@ fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed(
 
     let width_sorted = state
         .search_assets(SearchRequest {
-            asset_kinds: None,
-            exclude_asset_kinds: None,
-            query: String::new(),
             repo_id: Some(repo_id.clone()),
-            exclude_query: None,
-            metadata_key: None,
-            metadata_value: None,
-            tag: None,
-            tags: None,
-            metadata_filters: None,
-            exclude_tags: None,
-            exclude_formats: None,
-            exclude_metadata_filters: None,
-            exclude_path_prefixes: None,
-            exclude_number_filters: None,
-            exclude_date_filters: None,
-            number_filters: None,
-            date_filters: None,
-            formats: Some(vec!["png".to_string()]),
-            min_rating: None,
-            match_mode: None,
-            sort: Some(SearchSort {
-                field: "metadata.width".to_string(),
-                direction: "asc".to_string(),
-            }),
-            limit: None,
-            ..SearchRequest::default()
+            query: EntryQuery {
+                condition: Condition::field("asset.extension", "is", "png"),
+                sort: vec![SearchSort {
+                    field: "metadata.width".into(),
+                    direction: "asc".into(),
+                }],
+                ..EntryQuery::default()
+            },
         })
         .expect("metadata width sort should complete");
 
@@ -733,36 +628,15 @@ fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed(
 
     let date_sorted = state
         .search_assets(SearchRequest {
-            asset_kinds: None,
-            exclude_asset_kinds: None,
-            query: String::new(),
             repo_id: Some(repo_id.clone()),
-            exclude_query: None,
-            metadata_key: None,
-            metadata_value: None,
-            tag: None,
-            tags: None,
-            metadata_filters: Some(vec![SearchMetadataFilter {
-                key: "width".to_string(),
-                value: "1920".to_string(),
-            }]),
-            exclude_tags: None,
-            exclude_formats: None,
-            exclude_metadata_filters: None,
-            exclude_path_prefixes: None,
-            exclude_number_filters: None,
-            exclude_date_filters: None,
-            number_filters: None,
-            date_filters: None,
-            formats: None,
-            min_rating: None,
-            match_mode: None,
-            sort: Some(SearchSort {
-                field: "metadata.fileCreatedAt".to_string(),
-                direction: "asc".to_string(),
-            }),
-            limit: None,
-            ..SearchRequest::default()
+            query: EntryQuery {
+                condition: Condition::field("width", "is", 1920),
+                sort: vec![SearchSort {
+                    field: "metadata.fileCreatedAt".into(),
+                    direction: "asc".into(),
+                }],
+                ..EntryQuery::default()
+            },
         })
         .expect("metadata date sort should complete");
     let date_paths = date_sorted
@@ -774,33 +648,15 @@ fn search_assets_match_mode_or_spans_filter_families_and_metadata_sort_is_typed(
 
     let random_sorted = state
         .search_assets(SearchRequest {
-            asset_kinds: None,
-            exclude_asset_kinds: None,
-            query: String::new(),
-            repo_id: Some(repo_id),
-            exclude_query: None,
-            metadata_key: None,
-            metadata_value: None,
-            tag: None,
-            tags: None,
-            metadata_filters: None,
-            exclude_tags: None,
-            exclude_formats: None,
-            exclude_metadata_filters: None,
-            exclude_path_prefixes: None,
-            exclude_number_filters: None,
-            exclude_date_filters: None,
-            number_filters: None,
-            date_filters: None,
-            formats: Some(vec!["png".to_string()]),
-            min_rating: None,
-            match_mode: None,
-            sort: Some(SearchSort {
-                field: "random".to_string(),
-                direction: "asc".to_string(),
-            }),
-            limit: None,
-            ..SearchRequest::default()
+            repo_id: Some(repo_id.clone()),
+            query: EntryQuery {
+                condition: Condition::field("asset.extension", "is", "png"),
+                sort: vec![SearchSort {
+                    field: "random".into(),
+                    direction: "asc".into(),
+                }],
+                ..EntryQuery::default()
+            },
         })
         .expect("core random sort should complete");
     let random_paths = random_sorted
@@ -835,10 +691,11 @@ fn folder_scope_keeps_case_and_hits_carry_covers() {
     let search = |folder: &str| {
         let mut paths = state
             .search_assets(SearchRequest {
-                query: "mp3".into(),
                 repo_id: Some(repo_id.clone()),
-                path_prefix: Some(folder.into()),
-                ..SearchRequest::default()
+                query: EntryQuery::of(Condition::all([
+                    Condition::field("asset.text", "contains", "mp3"),
+                    Condition::field("asset.folder", "within", folder),
+                ])),
             })
             .expect("search")
             .results
@@ -851,27 +708,23 @@ fn folder_scope_keeps_case_and_hits_carry_covers() {
     let music = ["Music/Live/a.mp3", "Music/b.mp3"];
     assert_eq!(search("Music"), music);
     assert_eq!(search("/Music/"), music);
-    assert_eq!(search("Music\nMusic/Live"), ["Music/Live/a.mp3"]);
     assert_eq!(search("music2/"), ["music2/c.mp3"]);
     assert_eq!(search("/").len(), 4, "根目录不限制");
     assert!(search("../Music").is_empty(), "仓库外没有文件");
 
-    let folder = SmartFolderFilter {
-        path_prefix: Some("Music/".into()),
-        ..SmartFolderFilter::default()
-    };
+    let matched = state
+        .query_entries(
+            &repo_id,
+            EntryQuery::of(Condition::field("asset.folder", "within", "Music/")),
+        )
+        .expect("entries")
+        .results
+        .len();
+    assert_eq!(matched, 2);
     let repo = state.load_repository_record(&repo_id).expect("record");
     let connection = state
         .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
         .expect("connection");
-    let matched = load_assets(&connection, &repo_id)
-        .expect("assets")
-        .iter()
-        .filter(|asset| {
-            smart_folder_filter_matches(&repo.summary, asset, &BTreeMap::new(), None, &folder)
-        })
-        .count();
-    assert_eq!(matched, 2);
 
     let covers = state.repository_thumbnail_root(&repo).expect("covers");
     fs::create_dir_all(&covers).expect("covers folder");
@@ -891,9 +744,8 @@ fn folder_scope_keeps_case_and_hits_carry_covers() {
         .expect("custom");
     let hits = state
         .search_assets(SearchRequest {
-            query: "mp3".into(),
             repo_id: Some(repo_id.clone()),
-            ..SearchRequest::default()
+            query: EntryQuery::of(Condition::field("asset.text", "contains", "mp3")),
         })
         .expect("search")
         .results;

@@ -147,7 +147,7 @@ pub(crate) type HostedBook = BookHost<HostTexture>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::acceptance_gap_models;
+    use crate::shell::acceptance_scene;
     use crate::shell::read_page::{PageFrame, ReadEffect, read_message};
 
     /// 记下登记着哪些槽。
@@ -167,11 +167,7 @@ mod tests {
     /// 很长的页切成几张登记；传不进去时说出来；书关了几张都卸掉。
     #[test]
     fn a_very_tall_page_is_uploaded_in_pieces() {
-        let mut model = acceptance_gap_models()
-            .into_iter()
-            .find(|(scene, _)| *scene == "live-manga")
-            .expect("看书的场景")
-            .1;
+        let mut model = acceptance_scene("live-manga");
         model.read.take_effects();
         model.reduce(read_message(ReadMessage::Go(100)));
         let asked = model.read.take_effects();

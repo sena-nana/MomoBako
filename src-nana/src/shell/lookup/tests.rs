@@ -13,11 +13,7 @@ use crate::shell::inspect::InspectEffect;
 const PLUGIN: &str = "momobako.service.provider.musicbrainz";
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .map(|(_, model)| model)
-        .expect("联网查信息场景")
+    crate::shell::acceptance_scene(name)
 }
 
 fn send(model: &mut ShellViewModel, message: LookupMessage) {

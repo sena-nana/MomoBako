@@ -561,7 +561,11 @@ fn asmr_shortcuts_publish_onto_the_filter_bar() {
     load_bundle(&mut model, vec![manifest]);
     assert_eq!(model.inspect.shortcuts.len(), 1);
     assert_eq!(model.inspect.shortcuts[0].label, "ASMR 作品");
-    assert_eq!(model.inspect.shortcuts[0].metadata, "libraryKind=asmr");
+    let kind = crate::backend::services::repository::Condition::field;
+    assert_eq!(
+        model.inspect.shortcuts[0].conditions,
+        [kind("asset.kind", "is", vec!["asmr"])]
+    );
 }
 
 /// 选中的勾选框（API 调试页的鉴权勾选框用 NanaUI 默认配色）：「✓」用主题勾选框配方的选中字色，

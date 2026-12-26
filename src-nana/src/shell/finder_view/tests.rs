@@ -3,15 +3,16 @@
 use nana_ui::InputModifiers;
 
 use super::KEY;
+use crate::backend::services::repository::{FacetValue, FieldProfile, NumberSpread};
+use crate::shell::conditions::editor::{EditorMessage, Place};
+use crate::shell::conditions::fields::{COLOR, EXTENSION};
 use crate::shell::view_harness::ShellHarness;
-use crate::shell::{ShellViewModel, WorkspacePanel, acceptance_gap_models};
+use crate::shell::{
+    InspectEffect, InspectMessage, ShellMessage, ShellViewModel, WorkspacePanel, acceptance_scene,
+};
 
 fn scene(name: &str) -> ShellViewModel {
-    acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    acceptance_scene(name)
 }
 
 /// 把视图发出来的消息归约完。
@@ -56,7 +57,7 @@ fn typing_and_enter_pick_a_suggestion() {
     harness.assert_same_as_fresh_mount();
     harness.press_key("Enter");
     drain(&mut harness);
-    assert_eq!(harness.model.inspect.filters.colors, ["红色"]);
+    assert_eq!(harness.model.inspect.criteria.chosen(COLOR), ["红色"]);
     assert_eq!(harness.model.workspace.panel, WorkspacePanel::SmartFolder);
     assert!(!harness.model.inspect.search_ui.finder.open);
     assert_eq!(harness.value(input), "");
@@ -71,11 +72,11 @@ fn dots_and_pills_work_inside_the_field() {
     click(&mut harness, input);
     let dot = harness.node("蓝色");
     click(&mut harness, dot);
-    assert_eq!(harness.model.inspect.filters.colors, ["蓝色"]);
+    assert_eq!(harness.model.inspect.criteria.chosen(COLOR), ["蓝色"]);
     assert!(harness.model.inspect.search_ui.finder.open, "还能接着点");
     let remove = harness.node("去掉 蓝色");
     click(&mut harness, remove);
-    assert!(harness.model.inspect.filters.colors.is_empty());
+    assert!(harness.model.inspect.criteria.chosen(COLOR).is_empty());
     harness.finish_motion();
     let messages = harness.click_messages(1000.0, 700.0);
     for message in messages {
@@ -126,10 +127,10 @@ fn keys_walk_the_list_and_backspace_drops_a_condition() {
     harness.shortcut("Backspace", InputModifiers::default());
     drain(&mut harness);
     assert_eq!(harness.model.inspect.search_ui.finder.text, "");
-    assert_eq!(harness.model.inspect.filters.colors, ["红色"]);
+    assert_eq!(harness.model.inspect.criteria.chosen(COLOR), ["红色"]);
     harness.shortcut("Backspace", InputModifiers::default());
     drain(&mut harness);
-    assert!(harness.model.inspect.filters.colors.is_empty());
+    assert!(harness.model.inspect.criteria.chosen(COLOR).is_empty());
 }
 
 /// Escape 收起面板，没提交的字不留，焦点离开输入框。
@@ -144,5 +145,119 @@ fn escape_closes_the_panel_and_clears_the_draft() {
     assert!(!harness.model.inspect.search_ui.finder.open);
     assert_eq!(harness.value(input), "");
     assert_ne!(harness.focused(), Some(input));
-    assert_eq!(harness.model.inspect.filters.colors, ["红色"], "条件还在");
+    assert_eq!(
+        harness.model.inspect.criteria.chosen(COLOR),
+        ["红色"],
+        "条件还在"
+    );
+}
+
+/// 在条件里点开的那一枚；交回取值，再归约完。
+fn answer_values(harness: &mut ShellHarness, profile: FieldProfile) {
+    let effects = harness.model.inspect.take_effects().into_iter().rev();
+    let generation = effects.into_iter().find_map(|effect| match effect {
+        InspectEffect::LoadFieldProfile { generation, .. } => Some(generation),
+        _ => None,
+    });
+    harness.apply(ShellMessage::Conditions(EditorMessage::Loaded {
+        generation: generation.expect("问取值"),
+        result: Ok(profile),
+    }));
+    harness.flush();
+    drain(harness);
+}
+
+fn profile(field: &str, values: &[&str]) -> FieldProfile {
+    FieldProfile {
+        repo_id: "acceptance-repo".into(),
+        field: field.into(),
+        total: 12,
+        values: values
+            .iter()
+            .map(|value| FacetValue {
+                value: value.to_string(),
+                count: 3,
+            })
+            .collect(),
+        distinct: values.len(),
+        missing: 0,
+        spread: None,
+    }
+}
+
+/// 点小片在它下面改：挑一个取值马上生效，浮层和小片都还是原来的节点；Escape 收起，条件留着。
+#[test]
+fn a_pill_opens_its_editor_and_changes_apply_at_once() {
+    let mut model = scene("live-files-plain");
+    for (field, value) in [(EXTENSION, "png"), (COLOR, "红色")] {
+        model.reduce(ShellMessage::Inspect(InspectMessage::ToggleValue {
+            field: field.into(),
+            value: value.into(),
+        }));
+    }
+    let mut harness = ShellHarness::mount(model);
+    let pill = harness.node("改 png");
+    click(&mut harness, pill);
+    answer_values(&mut harness, profile(EXTENSION, &["png", "psd"]));
+    harness.assert_same_as_fresh_mount();
+    let psd = harness.keyed("condition-value-psd").expect("psd 一行");
+    click(&mut harness, psd);
+    assert_eq!(
+        harness.model.inspect.criteria.chosen(EXTENSION),
+        ["png", "psd"]
+    );
+    assert_eq!(harness.keyed("condition-value-psd"), Some(psd));
+    assert_eq!(harness.node("改 png 或 psd"), pill, "字变了，小片不重建");
+    harness.assert_same_as_fresh_mount();
+
+    // 点浮层外面先收起，再点另一枚换过去。
+    let red = harness.node("改 红色");
+    click(&mut harness, red);
+    assert!(harness.model.conditions.editing.is_none());
+    click(&mut harness, red);
+    let editing = harness.model.conditions.editing.as_ref().expect("换到颜色");
+    assert_eq!(editing.path, [1]);
+    answer_values(&mut harness, profile(COLOR, &["红色", "蓝色"]));
+    harness.assert_same_as_fresh_mount();
+    harness.press_escape();
+    drain(&mut harness);
+    assert!(harness.model.conditions.editing.is_none());
+    assert_eq!(harness.model.inspect.criteria.chosen(COLOR), ["红色"]);
+    harness.assert_same_as_fresh_mount();
+}
+
+/// 数值用两头的滑块和输入框：打一个数按回车就算，拖着的时候节点不换。
+#[test]
+fn a_number_is_changed_by_typing_or_a_preset() {
+    let mut harness = ShellHarness::mount(scene("live-files-plain"));
+    harness.apply(ShellMessage::Conditions(EditorMessage::Add {
+        place: Place::Search,
+        field: "asset.sizeBytes".into(),
+    }));
+    harness.flush();
+    let spread = NumberSpread {
+        bounds: vec![0.0, 1_048_576.0, 10_485_760.0, 104_857_600.0],
+        counts: vec![4, 6, 2],
+        min: 0.0,
+        max: 104_857_600.0,
+    };
+    let sizes = FieldProfile {
+        spread: Some(spread),
+        ..profile("asset.sizeBytes", &[])
+    };
+    answer_values(&mut harness, sizes);
+    harness.assert_same_as_fresh_mount();
+    let slider = harness.keyed("condition-slider").expect("滑块");
+    let from = harness.input("最小");
+    harness.focus(from);
+    harness.type_text("5");
+    drain(&mut harness);
+    assert!(harness.model.inspect.criteria.is_empty(), "还没打完");
+    harness.press_key("Enter");
+    drain(&mut harness);
+    let leaf = harness.model.inspect.criteria.leaf("asset.sizeBytes");
+    assert_eq!(leaf.and_then(|leaf| leaf.value.as_f64()), Some(5_242_880.0));
+    assert_eq!(harness.keyed("condition-slider"), Some(slider));
+    assert_eq!(harness.input("最小"), from);
+    harness.assert_same_as_fresh_mount();
 }

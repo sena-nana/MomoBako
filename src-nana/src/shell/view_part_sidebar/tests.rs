@@ -11,11 +11,7 @@ use crate::shell::view_harness::ShellHarness;
 use crate::shell::{ShellMessage, ShellViewModel, SidebarMessage, ThumbnailFrame};
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 fn sidebar(message: SidebarMessage) -> ShellMessage {
@@ -139,7 +135,9 @@ fn routine_updates_keep_every_sidebar_node() {
             rgba: vec![255; 16],
         }]),
         ShellMessage::Player(crate::shell::player::PlayerMessage::SetVolume(0.5)),
-        ShellMessage::Inspect(crate::shell::InspectMessage::SetQuery("封面".into())),
+        ShellMessage::Inspect(crate::shell::InspectMessage::ToggleFacetValues(
+            "封面".into(),
+        )),
         // 侧栏点「全部」离开设置页。
         sidebar(SidebarMessage::SelectShortcut(
             crate::shell::ShortcutId::All,
@@ -327,7 +325,9 @@ fn load_smart_folders(harness: &mut ShellHarness) {
         id: id.into(),
         parent_id: None,
         name: name.into(),
-        filter: Default::default(),
+        query: Default::default(),
+        inherits: true,
+        detached_by_upgrade: false,
         children,
     };
     let tree = vec![folder(

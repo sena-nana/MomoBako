@@ -360,10 +360,7 @@ fn companions_are_written_but_not_counted_as_episodes() {
 /// 真的点勾选框：卡片不重建、焦点还在框上，「写进整个系列」跟着出现和收起，按钮上的数目跟着变。
 #[test]
 fn clicking_a_tick_keeps_the_card_and_its_focus() {
-    let (_, mut model) = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-anime")
-        .expect("场景");
+    let mut model = crate::shell::acceptance_scene("live-anime");
     // 视频页把唯一的候选写在字段旁边；插件画预览时仍是卡片。
     crate::shell::preview_fixture::drawn_by_plugin(&mut model);
     let mut harness = ShellHarness::mount_at(model, 1440.0, 1300.0);

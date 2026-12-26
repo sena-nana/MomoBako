@@ -1,15 +1,11 @@
 //! 搜索框归约的测试：选建议变成条件、数量只认最近一次、去别处条件不留、打开命中条件留着。
 
 use super::*;
-use crate::shell::acceptance_gap_models;
+use crate::shell::acceptance_scene;
 use crate::shell::workspace::WorkspacePanel;
 
 fn model() -> ShellViewModel {
-    let mut model = acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files-plain")
-        .expect("场景")
-        .1;
+    let mut model = acceptance_scene("live-files-plain");
     model.reduce(ShellMessage::Finder(FinderMessage::Close));
     model
 }
@@ -30,6 +26,19 @@ fn text_row(model: &ShellViewModel) -> usize {
         .expect("照原文找")
 }
 
+/// 按打的字找的那几条。
+fn words(model: &ShellViewModel) -> Vec<String> {
+    let mut found = Vec::new();
+    for item in &model.inspect.criteria.items {
+        item.each_field(&mut |leaf| {
+            if leaf.field == fields::TEXT {
+                found.extend(fields::values(leaf));
+            }
+        });
+    }
+    found
+}
+
 fn viewing(model: &ShellViewModel) -> bool {
     model.workspace.panel == WorkspacePanel::SmartFolder && model.sidebar.filter_view().is_some()
 }
@@ -39,12 +48,12 @@ fn viewing(model: &ShellViewModel) -> bool {
 fn words_become_a_condition_only_when_picked() {
     let mut model = model();
     typed(&mut model, "海 ");
-    assert_eq!(model.inspect.query, "");
+    assert!(model.inspect.criteria.is_empty());
     assert_eq!(model.workspace.panel, WorkspacePanel::Files);
     let index = text_row(&model);
     send(&mut model, FinderMessage::Pick(index));
     assert!(viewing(&model));
-    assert_eq!(model.inspect.query, "海");
+    assert_eq!(words(&model), ["海"]);
     assert!(!model.inspect.search_ui.finder.open, "选了就收起");
     assert_eq!(model.inspect.search_ui.finder.text, "");
     assert!(
@@ -58,9 +67,11 @@ fn words_become_a_condition_only_when_picked() {
     typed(&mut model, "山");
     let index = text_row(&model);
     send(&mut model, FinderMessage::Pick(index));
-    assert_eq!(model.inspect.query, "海 山");
+    assert_eq!(words(&model), ["海", "山"]);
     send(&mut model, FinderMessage::RemoveLast);
-    assert_eq!(model.inspect.query, "");
+    assert_eq!(words(&model), ["海"], "一次去掉一条");
+    send(&mut model, FinderMessage::RemoveLast);
+    assert!(model.inspect.criteria.is_empty());
     assert_eq!(model.workspace.panel, WorkspacePanel::Files);
 }
 
@@ -82,7 +93,7 @@ fn arrows_move_and_enter_picks() {
     assert_eq!(model.inspect.search_ui.finder.highlighted, Some(last));
     typed(&mut model, "红");
     send(&mut model, FinderMessage::Submit);
-    assert_eq!(model.inspect.filters.colors, ["红色"]);
+    assert_eq!(model.inspect.criteria.chosen(fields::COLOR), ["红色"]);
     assert!(viewing(&model));
 }
 
@@ -90,7 +101,7 @@ fn arrows_move_and_enter_picks() {
 #[test]
 fn only_the_latest_count_is_kept() {
     let mut model = model();
-    model.inspect.filters.colors = vec!["红色".into()];
+    model.inspect.criteria.items = vec![Condition::field(fields::COLOR, "near", vec!["红色"])];
     let mut counted = Vec::new();
     for text in ["海", "海边"] {
         typed(&mut model, text);
@@ -105,12 +116,12 @@ fn only_the_latest_count_is_kept() {
             } = effect
             {
                 assert!(format!("{request:?}").contains("红色"), "带着现有条件");
-                counted.push((generation, request.query));
+                counted.push((generation, format!("{request:?}")));
             }
         }
     }
-    let queries = counted.iter().map(|(_, query)| query.as_str());
-    assert_eq!(queries.collect::<Vec<_>>(), ["海", "海边"]);
+    assert_eq!(counted.len(), 2);
+    assert!(!counted[0].1.contains("海边") && counted[1].1.contains("海边"));
     let answer = |generation, count| FinderMessage::TextCounted {
         generation,
         result: Ok(count),
@@ -144,9 +155,9 @@ fn picking_a_folder_opens_it_or_narrows_the_search() {
     send(&mut model, FinderMessage::Pick(index(&rows)));
     assert!(viewing(&model));
     assert_eq!(model.inspect.search_ui.filter.scope.path, folder.path);
-    let conditions = conditions::list(&model);
-    assert_eq!(conditions[0].condition, Condition::Folder);
-    send(&mut model, FinderMessage::Remove(Condition::Folder));
+    let conditions = pills::list(&model);
+    assert_eq!(conditions[0].kind, PillKind::Folder);
+    send(&mut model, FinderMessage::Remove(PillKind::Folder));
     assert_eq!(model.inspect.search_ui.filter.scope.path, "");
     assert!(viewing(&model), "还有红色");
 }
@@ -173,7 +184,7 @@ fn leaving_the_results_drops_the_conditions() {
         red(&mut model);
         model.reduce(away);
         assert!(
-            conditions::list(&model).is_empty() && !viewing(&model),
+            pills::list(&model).is_empty() && !viewing(&model),
             "{shown}"
         );
     }
@@ -181,10 +192,10 @@ fn leaving_the_results_drops_the_conditions() {
     red(&mut model);
     model.apply_open_folder("assets".into());
     model.reduce(ShellMessage::ToggleSidebar);
-    assert!(conditions::list(&model).is_empty(), "去了文件夹");
+    assert!(pills::list(&model).is_empty(), "去了文件夹");
     red(&mut model);
     model.reduce(ShellMessage::ToggleSidebar);
-    assert_eq!(model.inspect.filters.colors, ["红色"]);
+    assert_eq!(model.inspect.criteria.chosen(fields::COLOR), ["红色"]);
 }
 
 /// 更多条件的快捷键：展开、再按收起；打字时先让出地方给建议。
@@ -213,10 +224,10 @@ fn the_scope_returns_with_the_folder() {
     };
     red(&mut model);
     assert_eq!(model.inspect.search_ui.filter.scope.path, "assets");
-    send(&mut model, FinderMessage::Remove(Condition::Folder));
+    send(&mut model, FinderMessage::Remove(PillKind::Folder));
     assert_eq!(model.inspect.search_ui.filter.scope.path, "");
     send(&mut model, FinderMessage::RemoveLast);
-    assert!(conditions::list(&model).is_empty());
+    assert!(pills::list(&model).is_empty());
     red(&mut model);
     assert_eq!(model.inspect.search_ui.filter.scope.path, "assets");
 }
@@ -229,15 +240,15 @@ fn hidden_suggestions_cannot_be_picked() {
     send(&mut model, FinderMessage::Move(1));
     assert_eq!(model.inspect.search_ui.finder.highlighted, None);
     send(&mut model, FinderMessage::Submit);
-    assert!(conditions::list(&model).is_empty());
+    assert!(pills::list(&model).is_empty());
 
     typed(&mut model, "红色");
     send(&mut model, FinderMessage::OpenMore);
     send(&mut model, FinderMessage::Submit);
-    assert!(conditions::list(&model).is_empty() && !model.inspect.filter_bar_open);
+    assert!(pills::list(&model).is_empty() && !model.inspect.filter_bar_open);
     assert_eq!(model.inspect.search_ui.finder.text, "红色");
     send(&mut model, FinderMessage::Submit);
-    assert_eq!(model.inspect.filters.colors, ["红色"]);
+    assert_eq!(model.inspect.criteria.chosen(fields::COLOR), ["红色"]);
 }
 
 /// 打着字再点颜色：先前数的不算了，按新的条件重数。
@@ -263,7 +274,7 @@ fn a_new_condition_counts_again() {
             .expect("问数量")
     };
     // 正看着全部资源库的结果时也按当前资源库数。
-    model.inspect.query = "图".into();
+    model.inspect.criteria.items = items_of(parse_query("图"));
     model.inspect.search_ui.everywhere = true;
     typed(&mut model, "人");
     let (first, request) = count(&mut model);
@@ -274,8 +285,8 @@ fn a_new_condition_counts_again() {
     };
     send(&mut model, answer(first));
     assert_eq!(model.inspect.search_ui.finder.count, Some(31));
-    model.reduce(ShellMessage::Inspect(InspectMessage::ToggleFilter {
-        key: FilterList::Colors,
+    model.reduce(ShellMessage::Inspect(InspectMessage::ToggleValue {
+        field: "media.color".into(),
         value: "红色".into(),
     }));
     assert_eq!(model.inspect.search_ui.finder.count, None);
@@ -289,7 +300,7 @@ fn a_new_condition_counts_again() {
 #[test]
 fn a_folder_ends_searching_everywhere() {
     let mut model = model();
-    model.inspect.query = "图".into();
+    model.inspect.criteria.items = items_of(parse_query("图"));
     model.inspect.search_ui.everywhere = true;
     let folder = model.sidebar.folders[0].clone();
     typed(&mut model, &folder.label);
@@ -300,14 +311,14 @@ fn a_folder_ends_searching_everywhere() {
         .expect("文件夹建议");
     send(&mut model, FinderMessage::Pick(index));
     assert!(!model.inspect.search_ui.everywhere && viewing(&model));
-    assert_eq!(conditions::list(&model)[0].condition, Condition::Folder);
+    assert_eq!(pills::list(&model)[0].kind, PillKind::Folder);
 }
 
 /// 从结果打开一条以后条件留着；再去别的页面就不留。
 #[test]
 fn conditions_stay_with_an_opened_hit_only() {
     let mut model = model();
-    model.inspect.query = "图".into();
+    model.inspect.criteria.items = items_of(parse_query("图"));
     model.inspect.search_ui.everywhere = true;
     model.workspace.panel = WorkspacePanel::Search;
     model.reduce(ShellMessage::ToggleSidebar);
@@ -320,7 +331,7 @@ fn conditions_stay_with_an_opened_hit_only() {
     super::super::open_hit(&mut model, row);
     model.reduce(ShellMessage::ToggleSidebar);
     assert_eq!(model.workspace.panel, WorkspacePanel::Files);
-    assert_eq!(model.inspect.query, "图");
+    assert_eq!(words(&model), ["图"]);
     model.reduce(ShellMessage::SetWorkspacePanel(WorkspacePanel::Logs));
-    assert!(conditions::list(&model).is_empty());
+    assert!(pills::list(&model).is_empty());
 }

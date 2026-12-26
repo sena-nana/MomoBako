@@ -23,11 +23,7 @@ const SHIFT: InputModifiers = InputModifiers {
 
 /// 列表模式的文件页：assets 文件夹、cover.png 和 notes/page.pdf，没有选择。
 fn list_page() -> ShellHarness {
-    let model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == "files-list-mode")
-        .map(|(_, model)| model)
-        .expect("列表模式的文件页场景");
+    let model = crate::shell::acceptance_scene("files-list-mode");
     ShellHarness::mount(model)
 }
 

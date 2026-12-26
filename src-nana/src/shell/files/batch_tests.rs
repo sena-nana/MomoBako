@@ -7,11 +7,7 @@ use super::*;
 
 /// 多选了几个文件的场景，选中的行按路径排出素材 id。
 fn selected() -> (ShellViewModel, Vec<String>) {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == "files-multi-select")
-        .map(|(_, model)| model)
-        .expect("多选场景");
+    let mut model = crate::shell::acceptance_scene("files-multi-select");
     model.files.take_effects();
     let ids = model
         .files

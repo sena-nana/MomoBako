@@ -171,12 +171,16 @@ fn smart_folder_query_ignores_stale_results_and_expands_ancestors() {
             id: "root".into(),
             parent_id: None,
             name: "根".into(),
-            filter: Default::default(),
+            query: Default::default(),
+            inherits: true,
+            detached_by_upgrade: false,
             children: vec![SidebarSmartFolder {
                 id: "child".into(),
                 parent_id: Some("root".into()),
                 name: "子".into(),
-                filter: Default::default(),
+                query: Default::default(),
+                inherits: true,
+                detached_by_upgrade: false,
                 children: Vec::new(),
             }],
         }]),
@@ -305,30 +309,30 @@ fn smart_folder_create_requires_a_name_and_replaces_the_tree() {
 
     set_field(&mut model, SmartFolderField::Name, " 高评分 ");
     set_field(&mut model, SmartFolderField::Parent, "parent");
-    set_field(&mut model, SmartFolderField::Formats, "psd，png");
-    set_field(&mut model, SmartFolderField::Match, "or");
     model.reduce(super::super::ShellMessage::Sidebar(
         SidebarMessage::SubmitSmartFolder,
     ));
     assert!(model.sidebar.smart_draft.busy);
-    assert!(model.sidebar.effects.iter().any(|effect| matches!(
-        effect,
-        SidebarEffect::CreateSmartFolder { repo_id } if repo_id == "repo"
-    )));
-    let request = model.sidebar.smart_create_request("repo");
+    let created = |model: &super::super::ShellViewModel| {
+        let requests = model.sidebar.effects.iter();
+        let mut requests = requests.filter_map(|effect| match effect {
+            SidebarEffect::CreateSmartFolder(request) => Some(request.clone()),
+            _ => None,
+        });
+        requests.next_back().expect("新建请求")
+    };
+    let request = created(&model);
+    assert_eq!(request.repo_id, "repo");
     assert_eq!(request.name, "高评分");
     assert_eq!(request.parent_id.as_deref(), Some("parent"));
     assert_eq!(request.smart_folder_id, None);
-    assert_eq!(
-        request.filter.formats.unwrap(),
-        ["psd".to_string(), "png".to_string()]
-    );
-    assert_eq!(request.filter.match_mode.as_deref(), Some("or"));
+    assert!(request.query.condition.is_empty(), "条件建好以后再加");
+    assert!(request.inherits, "新建的沿用上一级");
 
     set_field(&mut model, SmartFolderField::Name, "忽略");
     assert_eq!(model.sidebar.smart_draft.name, "忽略", "保存中名称仍可改");
     assert_eq!(
-        model.sidebar.smart_create_request("repo").name,
+        created(&model).name,
         "高评分",
         "已经发出的请求仍用提交当时的名字"
     );
@@ -370,12 +374,16 @@ fn smart_folder_create_requires_a_name_and_replaces_the_tree() {
                     id: "parent".into(),
                     parent_id: None,
                     name: "父级".into(),
-                    filter: Default::default(),
+                    query: Default::default(),
+                    inherits: true,
+                    detached_by_upgrade: false,
                     children: vec![SidebarSmartFolder {
                         id: "child".into(),
                         parent_id: Some("parent".into()),
                         name: "高评分".into(),
-                        filter: Default::default(),
+                        query: Default::default(),
+                        inherits: true,
+                        detached_by_upgrade: false,
                         children: Vec::new(),
                     }],
                 }],

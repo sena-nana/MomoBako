@@ -344,7 +344,8 @@ pub struct SearchHit {
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResponse {
-    pub query: String,
+    /// 认不出来的条件，写给用户看。
+    pub unread: Vec<String>,
     pub results: Vec<SearchHit>,
 }
 

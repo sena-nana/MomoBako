@@ -12,11 +12,7 @@ use crate::shell::view_harness::ShellHarness;
 const NETEASE: &str = "momobako.netease.source";
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 归约视图这段时间发出的消息。

@@ -4,14 +4,16 @@
 //! 「照原文找」有几项由后端回答：停下打字 250 毫秒以后按现有条件加上这几个字问一次，只收最近一次的答复。
 
 use super::super::super::archive_page;
+use super::super::super::conditions::editor::{self, EditorMessage, Place};
+use super::super::super::conditions::{fields, items_of};
 use super::super::super::font_page;
 use super::super::super::sidebar::reveal;
 use super::super::super::workspace::MainRegion;
 use super::super::super::{ShellMessage, ShellViewModel};
 use super::super::{InspectEffect, InspectMessage, InspectState};
-use super::conditions::{self, Condition};
+use super::pills::{self, PillKind};
 use super::suggest::{self, Pick};
-use super::{FilterList, SearchRequestDraft};
+use crate::backend::services::repository::{Condition, SearchRequest, parse_query};
 
 /// 搜索框的状态。没提交的字不算条件。
 #[derive(Clone, Debug, Default)]
@@ -24,7 +26,7 @@ pub(crate) struct FinderState {
     pub count: Option<usize>,
     generation: u64,
     /// 数量是按哪些条件数的，条件变了要重数。
-    counted_for: Option<SearchRequestDraft>,
+    counted_for: Option<SearchRequest>,
 }
 
 /// 搜索框的动作。
@@ -47,7 +49,7 @@ pub enum FinderMessage {
     Submit,
     /// 点了一条建议。
     Pick(usize),
-    Remove(Condition),
+    Remove(PillKind),
     /// 空着按退格：去掉最后一条条件。
     RemoveLast,
     TextCounted {
@@ -131,10 +133,10 @@ pub(in crate::shell) fn reduce(model: &mut ShellViewModel, message: FinderMessag
         }
         FinderMessage::Submit => submit(model),
         FinderMessage::Pick(index) => pick(model, index),
-        FinderMessage::Remove(condition) => remove(model, &condition),
+        FinderMessage::Remove(pill) => remove(model, pill),
         FinderMessage::RemoveLast => {
-            if let Some(last) = conditions::list(model).pop() {
-                remove(model, &last.condition);
+            if let Some(last) = pills::list(model).pop() {
+                remove(model, last.kind);
             }
         }
         FinderMessage::TextCounted { generation, result } => {
@@ -151,13 +153,18 @@ pub(in crate::shell) fn reduce(model: &mut ShellViewModel, message: FinderMessag
     }
 }
 
-/// 收起面板，没提交的字不留。
-fn close(model: &mut ShellViewModel) {
+/// 收起面板，没提交的字不留。返回原来是不是开着。
+pub(in crate::shell) fn hide_panel(model: &mut ShellViewModel) -> bool {
     let finder = &mut model.inspect.search_ui.finder;
     let was_open = std::mem::take(&mut finder.open);
     finder.set_text(String::new());
     model.inspect.filter_bar_open = false;
-    if was_open {
+    was_open
+}
+
+/// 收起面板，搜索框也不再等着打字。
+fn close(model: &mut ShellViewModel) {
+    if hide_panel(model) {
         model.commands.search_blur += 1;
     }
 }
@@ -173,7 +180,7 @@ fn submit(model: &mut ShellViewModel) {
     if let Some(index) = finder.highlighted {
         return pick(model, index);
     }
-    let resumes = !conditions::list(model).is_empty();
+    let resumes = !pills::list(model).is_empty();
     close(model);
     if resumes {
         rerun(model);
@@ -186,17 +193,22 @@ fn pick(model: &mut ShellViewModel, index: usize) {
         .get(index)
         .map(|item| item.pick.clone());
     let typed = model.inspect.search_ui.finder.text.trim().to_string();
-    let alone = conditions::list(model).is_empty();
+    let alone = pills::list(model).is_empty();
     let Some(picked) = picked else {
         eprintln!("Nana 搜索建议已经换了，第 {index} 条不在");
         return;
     };
     close(model);
-    let toggle = |key, value| ShellMessage::Inspect(InspectMessage::ToggleFilter { key, value });
+    let toggle = |field: &str, value| {
+        ShellMessage::Inspect(InspectMessage::ToggleValue {
+            field: field.into(),
+            value,
+        })
+    };
     match picked {
-        Pick::Color(name) => model.reduce(toggle(FilterList::Colors, name)),
-        Pick::Tag(tag) => model.reduce(toggle(FilterList::Tags, tag)),
-        Pick::Kind(kind) => model.reduce(toggle(FilterList::Kinds, kind)),
+        Pick::Color(name) => model.reduce(toggle(fields::COLOR, name)),
+        Pick::Tag(tag) => model.reduce(toggle(fields::TAGS, tag)),
+        Pick::Kind(kind) => model.reduce(toggle(fields::KIND, kind)),
         // 没有别的条件时就是去那个文件夹，有条件时在那个文件夹里找。
         Pick::Folder(path) if alone => model.apply_open_folder(path),
         Pick::Folder(path) => {
@@ -207,31 +219,33 @@ fn pick(model: &mut ShellViewModel, index: usize) {
         }
         Pick::Text | Pick::Everywhere => {
             model.inspect.search_ui.everywhere = picked == Pick::Everywhere;
-            let query = join_words(&model.inspect.query, &typed);
-            model.reduce(ShellMessage::Inspect(InspectMessage::SetQuery(query)));
+            let typed = items_of(parse_query(&typed));
+            model.inspect.criteria.items.extend(typed);
             rerun(model);
         }
     }
 }
 
-fn remove(model: &mut ShellViewModel, condition: &Condition) {
-    conditions::remove(&mut model.inspect, condition);
-    rerun(model);
+fn remove(model: &mut ShellViewModel, pill: PillKind) {
+    match pill {
+        PillKind::Folder => {
+            model.inspect.search_ui.filter.narrow(String::new());
+            rerun(model);
+        }
+        PillKind::Item(index) => editor::reduce(
+            model,
+            EditorMessage::RemoveAt {
+                place: Place::Search,
+                path: vec![index],
+            },
+        ),
+    }
 }
 
 /// 条件换了以后重新看结果。
-fn rerun(model: &mut ShellViewModel) {
+pub(in crate::shell) fn rerun(model: &mut ShellViewModel) {
     model.inspect.search_ui.reveal_panel = true;
     model.reduce(ShellMessage::Inspect(InspectMessage::RunSearch));
-}
-
-/// 几次提交的字用空格接起来，后端要求每个词都有。
-fn join_words(before: &str, typed: &str) -> String {
-    [before.trim(), typed.trim()]
-        .into_iter()
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 impl InspectState {
@@ -261,10 +275,11 @@ impl InspectState {
             return;
         }
         let generation = finder.generation;
-        let request = SearchRequestDraft {
-            query: join_words(&self.query, &finder.text),
-            ..self.local_request(active_repo)
-        };
+        let typed = parse_query(&finder.text);
+        let mut request = self.local_request(active_repo);
+        let condition = std::mem::take(&mut request.query.condition);
+        request.query.condition =
+            Condition::all(items_of(condition).into_iter().chain(items_of(typed)));
         self.effects.push(InspectEffect::CountText {
             generation,
             request,
@@ -305,7 +320,7 @@ pub(super) fn follow_scope(model: &mut ShellViewModel) {
         return;
     }
     let repo_id = model.workspace.active_repo_id.clone();
-    model.inspect.run_filtered_search(repo_id.as_deref());
+    model.inspect.run_search(repo_id.as_deref());
     reveal(model);
 }
 

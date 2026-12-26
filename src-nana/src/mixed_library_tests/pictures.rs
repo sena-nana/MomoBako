@@ -9,8 +9,7 @@ use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, Rgba, Rg
 use super::{Library, library_kind, names};
 use crate::backend::services::mutsuki_runner::RepositorySync;
 use crate::backend::services::repository::{
-    EntryScope, FacetFilter, FacetRequest, GroupRequest, MetadataUpdateRequest, SmartFolderFilter,
-    SyncRequest,
+    Condition, EntryScope, FacetRequest, GroupRequest, MetadataUpdateRequest, SyncRequest,
 };
 use crate::dispatch::inspect::{QueryImageSource, load_image_preview};
 use crate::shell::ShellMessage;
@@ -229,17 +228,11 @@ pub(super) fn check(library: &Library) {
     let declared = library_kind("library-image");
     let scope = |camera: Option<&str>| EntryScope {
         repo_id: repo_id.clone(),
-        filter: SmartFolderFilter {
-            asset_kinds: Some(vec!["image".into()]),
-            facet_filters: camera.map(|camera| {
-                vec![FacetFilter {
-                    key: "camera".into(),
-                    values: vec![camera.into()],
-                }]
-            }),
-            ..Default::default()
-        },
-        extensions: None,
+        condition: Condition::all(
+            [Condition::field("asset.kind", "is", vec!["image"])]
+                .into_iter()
+                .chain(camera.map(|camera| Condition::field("camera", "is", vec![camera]))),
+        ),
     };
     let mut grouped = 0;
     for view in declared["views"].as_array().expect("声明的视图") {

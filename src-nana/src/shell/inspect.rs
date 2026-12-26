@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::backend::services::repository::{AssetDetail, PlaybackSessionState};
+use crate::backend::services::repository::{
+    AssetDetail, Condition, FieldProfileRequest, PlaybackSessionState, SearchRequest, SearchSort,
+};
 
 use super::ShellViewModel;
 
@@ -109,10 +111,7 @@ pub(super) mod search;
 /// 搜索候选只从仓库摘要算出，测试直接造候选时用它。
 #[cfg(test)]
 pub(crate) use search::AssetFacet;
-pub use search::{
-    AdvancedField, DateBound, FilterList, MetadataInput, NumberBound, SearchFilters,
-    SearchRequestDraft, SearchRow, SortDirection,
-};
+pub use search::{Criteria, SearchRow};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct MetadataDraft {
@@ -201,17 +200,22 @@ pub enum InspectEffect {
     },
     Search {
         generation: u64,
-        request: SearchRequestDraft,
+        request: SearchRequest,
     },
     /// 数一数照搜索框里打的字能找到几项。
     CountText {
         generation: u64,
-        request: SearchRequestDraft,
+        request: SearchRequest,
     },
     /// 统计更多条件里各字段的取值。
     LoadFacets {
         generation: u64,
         job: search::FacetJob,
+    },
+    /// 正在改的条件有哪些取值，见 `conditions/editor.rs`。
+    LoadFieldProfile {
+        generation: u64,
+        request: FieldProfileRequest,
     },
     /// 预览的音视频接管了播放条，宿主派发后开始播放（预览页一打开就播放）。
     Autoplay {
@@ -286,22 +290,17 @@ pub enum InspectMessage {
         path: String,
         generation: u64,
     },
-    SetQuery(String),
     /// 展开或收起搜索框面板里的更多条件。
     ToggleFilterBar,
-    ToggleFilter {
-        key: FilterList,
-        value: String,
-    },
     /// 点选或去掉一个字段的取值。
-    ToggleFacet {
-        key: String,
+    ToggleValue {
+        field: String,
         value: String,
     },
+    /// 按条件看的结果怎么排。
+    SetSort(Vec<SearchSort>),
     /// 展开或收起一个字段的全部取值。
     ToggleFacetValues(String),
-    /// 展开或收起「标签、颜色、形状和高级条件」。
-    ToggleMoreFilters,
     FacetsLoaded {
         generation: u64,
         result: Result<search::FacetBoard, String>,
@@ -312,24 +311,12 @@ pub enum InspectMessage {
     /// 结果列表再多显示一批。
     ShowMoreHits,
     SetMinimumRating(Option<f64>),
-    SetMetadataInput {
-        key: MetadataInput,
-        value: String,
-    },
-    SubmitMetadataInput(MetadataInput),
-    SetAdvanced {
-        field: AdvancedField,
-        value: String,
-    },
-    SetSortDirection(SortDirection),
-    ApplyAdvanced,
     ClearFilters,
     /// 只按这一种颜色找，别的条件清掉。
     SearchColor(String),
     ApplyShortcut {
-        metadata: String,
-        sort_field: String,
-        sort_direction: SortDirection,
+        conditions: Vec<Condition>,
+        sort: Vec<SearchSort>,
     },
     RunSearch,
     SearchFinished {
@@ -399,9 +386,8 @@ pub struct InspectState {
     batch_hold: Option<BatchHold>,
     /// 修改历史，见 `inspect/history.rs`。
     pub(super) history: history::History,
-    pub(super) query: String,
-    pub(super) filters: SearchFilters,
-    /// 更多条件草稿、仓库摘要候选和待打开的命中，见 `inspect_search`。
+    pub(super) criteria: Criteria,
+    /// 仓库摘要候选和待打开的命中，见 `inspect_search`。
     pub(super) search_ui: search::SearchUi,
     pub(super) filter_bar_open: bool,
     pub(super) searching: bool,
@@ -453,8 +439,7 @@ impl Default for InspectState {
             batch_hold: None,
             in_flight: None,
             history: history::History::default(),
-            query: String::new(),
-            filters: SearchFilters::default(),
+            criteria: Criteria::default(),
             search_ui: search::SearchUi::default(),
             filter_bar_open: false,
             searching: false,
@@ -731,21 +716,14 @@ impl InspectState {
             InspectMessage::Orbit { yaw, zoom } => bridge::orbit(self, yaw, zoom),
             // 播放归播放器管，由 `bridge::apply` 交过去；预览状态本身不变。
             InspectMessage::Autoplay { .. } => {}
-            message @ (InspectMessage::SetQuery(_)
-            | InspectMessage::ToggleFilterBar
-            | InspectMessage::ToggleFilter { .. }
-            | InspectMessage::ToggleFacet { .. }
+            message @ (InspectMessage::ToggleFilterBar
+            | InspectMessage::ToggleValue { .. }
+            | InspectMessage::SetSort(_)
             | InspectMessage::ToggleFacetValues(_)
-            | InspectMessage::ToggleMoreFilters
             | InspectMessage::FacetsLoaded { .. }
             | InspectMessage::RetryFacets
             | InspectMessage::ShowMoreHits
             | InspectMessage::SetMinimumRating(_)
-            | InspectMessage::SetMetadataInput { .. }
-            | InspectMessage::SubmitMetadataInput(_)
-            | InspectMessage::SetAdvanced { .. }
-            | InspectMessage::SetSortDirection(_)
-            | InspectMessage::ApplyAdvanced
             | InspectMessage::ClearFilters
             | InspectMessage::ApplyShortcut { .. }
             | InspectMessage::SearchColor(_)

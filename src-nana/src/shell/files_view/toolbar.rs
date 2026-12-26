@@ -147,11 +147,10 @@ fn scale(model: &ShellViewModel) -> f64 {
     f64::from(model.files.thumbnail_scale.get())
 }
 
-/// 现在的排序：库类型视图有自己的一份。
-fn sort(model: &ShellViewModel) -> FileSort {
+/// 现在的排序：库类型视图和条件的结果各有自己的一份。
+pub(super) fn sort(model: &ShellViewModel) -> FileSort {
     model
-        .library_views
-        .sorting()
+        .view_sorting()
         .map_or_else(|| model.files.sort.clone(), |(sort, _)| sort)
 }
 
@@ -179,7 +178,7 @@ fn offered(two_modes: Signal<bool>, mode: DisplayMode) -> bool {
 /// 排序菜单列哪些字段：每个目录都有的几个，再加这个目录认出的资源库类型声明的。
 /// 现在按着的字段一直在里面，换到没有这个字段的目录也看得见、换得掉。
 fn sort_fields(model: &ShellViewModel, ctx: &FileContext) -> Vec<SortField> {
-    if let Some((_, fields)) = model.library_views.sorting() {
+    if let Some((_, fields)) = model.view_sorting() {
         return fields;
     }
     let library = library_fields(&model.admin.plugins, model.files.listed_rows(ctx));
@@ -207,7 +206,7 @@ fn tools(model: &ShellViewModel, ctx: &FileContext) -> Tools {
     });
     let trash = ctx.trash.then(|| files.can_empty_trash(ctx));
     // 段落布局按收集的那一天排，没有排序可换。
-    let sort = match model.library_views.sorting() {
+    let sort = match model.view_sorting() {
         _ if mode(model) == DisplayMode::Timeline => None,
         Some((_, fields)) => (!fields.is_empty()).then_some(true),
         None => (ctx.sortable && !ctx.is_virtual()).then(|| files.can_sort(ctx)),
@@ -310,6 +309,10 @@ fn sort_field_key(field: &SortField) -> String {
         SortField::ModifiedAt => "file-sort-modified".into(),
         SortField::SizeBytes => "file-sort-size".into(),
         SortField::Extension => "file-sort-extension".into(),
+        SortField::AddedAt => "file-sort-added".into(),
+        SortField::Rating => "file-sort-rating".into(),
+        SortField::Path => "file-sort-path".into(),
+        SortField::Random => "file-sort-random".into(),
         SortField::Metadata(key) => format!("file-sort-field-{}", style::key_part(key)),
     }
 }

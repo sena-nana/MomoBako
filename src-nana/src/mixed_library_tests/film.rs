@@ -9,8 +9,8 @@ use super::{Library, library_kind, names};
 use crate::backend::services::external_tools::ffmpeg_path;
 use crate::backend::services::mutsuki_runner::MetadataLookup;
 use crate::backend::services::repository::{
-    EntryScope, FacetRequest, GroupRequest, LookupOutcome, MetadataLookupRequest,
-    PluginConfigSetRequest, ProgressRecordRequest, SmartFolderFilter,
+    Condition, EntryScope, FacetRequest, GroupRequest, LookupOutcome, MetadataLookupRequest,
+    PluginConfigSetRequest, ProgressRecordRequest,
 };
 use crate::dispatch::playback_source::{MediaRequest, Opened, Requester, open_media};
 use crate::shell::player::allow_ffmpeg_in_tests;
@@ -147,11 +147,7 @@ pub(super) fn check(library: &Library) {
     let declared = library_kind("library-video");
     let scope = || EntryScope {
         repo_id: repo_id.clone(),
-        filter: SmartFolderFilter {
-            asset_kinds: Some(vec!["video".into()]),
-            ..Default::default()
-        },
-        extensions: None,
+        condition: Condition::field("asset.kind", "is", vec!["video"]),
     };
     let view = &declared["views"][0];
     let found = query

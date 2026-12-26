@@ -6,15 +6,16 @@ use serde_json::{Value, json};
 
 use super::super::ShellViewModel;
 use super::super::files::DisplayMode;
+use super::Scene;
 use super::base_scene::{Base, settle, tagged_file};
 use super::group_scenes::load_plugin_uis;
 use crate::backend::services::repository::{AssetGroup, FileBrowserEntry, WorkFolder};
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
+pub(super) const SCENES: &[Scene] = &[("live-studio-wall", || {
     let mut model = wall();
     settle(&mut model);
-    vec![("live-studio-wall", model)]
-}
+    model
+})];
 
 /// 根目录里混着的东西。
 pub(in crate::shell) fn wall() -> ShellViewModel {

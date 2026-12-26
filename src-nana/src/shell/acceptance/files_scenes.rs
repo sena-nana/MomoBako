@@ -26,9 +26,10 @@ use super::super::{
     InspectEffect, ShellMessage, ShellPage, ShellViewModel, ShortcutId, SidebarEffect,
     SidebarMessage, SidebarSmartFolder, WorkspacePanel,
 };
+use super::Scene;
 use super::base_scene::{Base, NOW, REPO_ID, REPO_PATH, dir, file, settle, tagged_file};
 
-mod organize_scenes;
+pub(super) mod organize_scenes;
 
 /// 右键菜单的落点。
 const MENU_POINT: (f32, f32) = (400.0, 470.0);
@@ -43,42 +44,40 @@ const SERVER_COMMENT: &str = "封面定稿，沿用冷色版本。";
 pub(super) const PAGE_PDF: &[u8] = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 14 >>\nstream\n(MomoBako) Tj\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
 
 /// 本面板的离屏对照场景。
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    let mut scenes = vec![
-        ("live-files", live_files_scene()),
-        ("live-files-selected", selected_scene("notes/page.pdf")),
-        ("files-selected-metadata", metadata_scene()),
-        ("files-history", history_scene()),
-        ("files-selected-folder", selected_scene("assets")),
-        ("live-menu", live_menu_scene()),
-        ("copy-dialog", copy_dialog_scene()),
-        ("rename-dialog", rename_dialog_scene()),
-        ("import-folder-dialog", import_folder_dialog_scene()),
-        ("import-zip-dialog", import_zip_dialog_scene()),
-        ("import-eagle-dialog", import_eagle_dialog_scene()),
-        ("import-eagle-move-dialog", import_eagle_move_dialog_scene()),
-        ("hardlink-dialog", hardlink_dialog_scene()),
-        ("export-dialog", export_dialog_scene()),
-        ("files-list-mode", mode_scene(DisplayMode::List)),
-        ("files-list-music", music_list_scene()),
-        ("files-adaptive", mode_scene(DisplayMode::Adaptive)),
-        ("files-masonry", mode_scene(DisplayMode::Masonry)),
-        ("files-mixed", mixed_scene()),
-        ("file-operation-progress", file_operation_progress_scene()),
-        ("files-multi-select", multi_select_scene()),
-        ("files-manual-group", manual_group_scene()),
-        ("rename-batch-dialog", rename_batch_scene()),
-        ("trash", trash_scene()),
-        ("uncategorized", category_scene(ShortcutId::Uncategorized)),
-        ("untagged", category_scene(ShortcutId::Untagged)),
-        ("recent", category_scene(ShortcutId::Recent)),
-        ("smart-folder", smart_folder_scene()),
-        ("assets-directory", assets_directory_scene()),
-        ("covers-directory", covers_directory_scene()),
-    ];
-    scenes.extend(organize_scenes::models());
-    scenes
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("live-files", live_files_scene),
+    ("live-files-selected", || selected_scene("notes/page.pdf")),
+    ("files-selected-metadata", metadata_scene),
+    ("files-history", history_scene),
+    ("files-selected-folder", || selected_scene("assets")),
+    ("live-menu", live_menu_scene),
+    ("copy-dialog", copy_dialog_scene),
+    ("rename-dialog", rename_dialog_scene),
+    ("import-folder-dialog", import_folder_dialog_scene),
+    ("import-zip-dialog", import_zip_dialog_scene),
+    ("import-eagle-dialog", import_eagle_dialog_scene),
+    ("import-eagle-move-dialog", import_eagle_move_dialog_scene),
+    ("hardlink-dialog", hardlink_dialog_scene),
+    ("export-dialog", export_dialog_scene),
+    ("files-list-mode", || mode_scene(DisplayMode::List)),
+    ("files-list-music", music_list_scene),
+    ("files-adaptive", || mode_scene(DisplayMode::Adaptive)),
+    ("files-masonry", || mode_scene(DisplayMode::Masonry)),
+    ("files-mixed", mixed_scene),
+    ("file-operation-progress", file_operation_progress_scene),
+    ("files-multi-select", multi_select_scene),
+    ("files-manual-group", manual_group_scene),
+    ("rename-batch-dialog", rename_batch_scene),
+    ("trash", trash_scene),
+    ("uncategorized", || {
+        category_scene(ShortcutId::Uncategorized)
+    }),
+    ("untagged", || category_scene(ShortcutId::Untagged)),
+    ("recent", || category_scene(ShortcutId::Recent)),
+    ("smart-folder", smart_folder_scene),
+    ("assets-directory", assets_directory_scene),
+    ("covers-directory", covers_directory_scene),
+];
 
 /// 共用底子的文件页：网格、根目录、没有选择。
 fn files_base_scene() -> ShellViewModel {

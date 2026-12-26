@@ -6,11 +6,7 @@ use crate::shell::workspace::DeleteMode;
 use crate::shell::{GapMessage, ShellMessage, ShellViewModel, SidebarMessage};
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 不改侧栏对话框的消息：播放音量和标题栏搜索。
@@ -19,7 +15,7 @@ fn unrelated(model: &mut ShellViewModel) {
         crate::shell::player::PlayerMessage::SetVolume(0.2),
     ));
     model.reduce(ShellMessage::Inspect(
-        crate::shell::InspectMessage::SetQuery("封面".into()),
+        crate::shell::InspectMessage::ToggleFacetValues("封面".into()),
     ));
 }
 
@@ -103,10 +99,6 @@ fn playlist_and_smart_dialog_projections_follow_their_drafts() {
     assert_eq!(
         view.parents.first().map(|(_, name)| name.as_str()),
         Some("顶层智能文件夹")
-    );
-    assert_eq!(
-        (view.match_mode.as_str(), view.sort_direction.as_str()),
-        ("and", "asc")
     );
     assert!(view.blocked);
     unrelated(&mut model);

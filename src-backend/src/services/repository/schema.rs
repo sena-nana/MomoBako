@@ -286,7 +286,11 @@ CREATE TABLE IF NOT EXISTS smart_folders (
   repo_id TEXT NOT NULL,
   parent_id TEXT,
   name TEXT NOT NULL,
+  -- 旧写法的条件，只在升级时留下来备查；现在用的是 query_json。
   filter_json TEXT NOT NULL,
+  query_json TEXT NOT NULL DEFAULT '{"version":2}',
+  inherits INTEGER NOT NULL DEFAULT 1,
+  detached_by_upgrade INTEGER NOT NULL DEFAULT 0,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,

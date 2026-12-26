@@ -504,10 +504,7 @@ fn bare_detail(path: &str) -> AssetDetail {
 
 #[test]
 fn a_search_hit_on_the_clicked_file_still_opens_the_preview() {
-    let (_, mut model) = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files-selected")
-        .expect("单击选中 notes/page.pdf 的场景");
+    let mut model = crate::shell::acceptance_scene("live-files-selected");
     assert_eq!(model.page, ShellPage::SelectedFile);
     assert!(
         !model
@@ -529,10 +526,7 @@ fn a_search_hit_on_the_clicked_file_still_opens_the_preview() {
 /// 单击文件以后再单击文件夹，列表不换成那个文件的预览页；文件的详情还没读回来时点文件夹也一样。
 #[test]
 fn clicking_a_folder_after_a_file_keeps_the_list() {
-    let (_, mut model) = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files-selected")
-        .expect("单击选中 notes/page.pdf 的场景");
+    let mut model = crate::shell::acceptance_scene("live-files-selected");
     model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(
         "assets".into(),
     )));

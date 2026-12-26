@@ -56,6 +56,8 @@ mod inspect_view;
 pub(crate) mod media_formats;
 pub(crate) mod player;
 pub(crate) mod search_collate;
+#[cfg(test)]
+pub(crate) use acceptance::scene as acceptance_scene;
 #[cfg(any(test, feature = "acceptance"))]
 pub use acceptance::{
     answer_books as acceptance_answer_books, gap_models as acceptance_gap_models,
@@ -98,6 +100,7 @@ pub(crate) mod waveform;
 pub(crate) mod work_page;
 mod workspace;
 pub(crate) mod workspace_refresh;
+pub use conditions::editor::EditorMessage;
 pub(crate) use files::ProtocolFolderTree;
 pub use files::{
     BatchChange, BatchMessage, BatchOutcome, DisplayMode, EnsuredThumbnail, FileRow, FilesEffect,
@@ -111,14 +114,11 @@ pub(crate) use inspect::poll_timers;
 pub(crate) use inspect::rgba_png_data_url;
 pub use inspect::search::FacetJob;
 pub use inspect::search::finder::FinderMessage;
-pub(crate) use inspect::search::{FacetAsk, load_facets};
+pub(crate) use inspect::search::load_facets;
 #[cfg(test)]
 pub(crate) use inspect::support::preview_media_session;
 pub(crate) use inspect::support::{MediaParts, preview_media_parts};
-pub use inspect::{
-    DateBound, HistoryStep, InspectEffect, InspectMessage, NumberBound, SearchRequestDraft,
-    SearchRow, prepare_text,
-};
+pub use inspect::{HistoryStep, InspectEffect, InspectMessage, SearchRow, prepare_text};
 pub(crate) use inspect_view::wants_preview_texture;
 pub use player::PreviewPcm;
 pub(crate) use sidebar::escape_layer;
@@ -249,6 +249,8 @@ pub enum ShellMessage {
     Command(commands::CommandMessage),
     /// 标题栏的搜索框，见 `inspect/search/finder.rs`。
     Finder(inspect::search::finder::FinderMessage),
+    /// 改一条条件，搜索框和智能文件夹共用。
+    Conditions(conditions::editor::EditorMessage),
     /// 补全候选和封面。具体分支在 `completion` 里归约。
     Completion(completion::CompletionMessage),
     /// 预览页的同组列表，见 `group_list.rs`。
@@ -385,6 +387,8 @@ pub struct ShellViewModel {
     /// 按库类型浏览当前文件夹：专辑、时间线这些，见 `library_views.rs`。
     pub library_views: library_views::LibraryViewsState,
     pub inspect: inspect::InspectState,
+    /// 正在改的那一条条件。
+    pub conditions: conditions::editor::EditorState,
     /// 预览页里正在看的素材的同组成员，见 `group_list.rs`。
     pub group_list: group_list::GroupListState,
     /// 作品页上正在放的那一轨的波形，见 `waveform.rs`。
@@ -467,6 +471,7 @@ impl Default for ShellViewModel {
             files: files::FilesState::default(),
             library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),
+            conditions: conditions::editor::EditorState::default(),
             group_list: group_list::GroupListState::default(),
             waveform: waveform::WaveformState::default(),
             page_track: page_track::PageTrackState::default(),
@@ -581,6 +586,7 @@ impl ShellViewModel {
         player::yield_files::settle(self);
         self.settle_sidebar_dialogs();
         inspect::search::facets::settle(self);
+        conditions::editor::settle(self);
         tree_sync::settle(self);
         library_views::settle(self);
         media_page::settle(self);
@@ -658,6 +664,7 @@ impl ShellViewModel {
     }
 }
 
+mod conditions;
 mod field_bind;
 mod field_labels;
 mod hot;

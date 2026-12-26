@@ -26,11 +26,7 @@ const NOTICE: &str = "下载歌单「夜曲」有 2 项失败，原因见「日�
 /// 登录正常、列表里还有第二、第三资源库的网易云资源库，根目录多一个歌单目录「夜曲」（照来源目录的载荷：条目种类、
 /// 歌单标识和歌单名）。选目标的对话框已经取消。
 fn netease() -> ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == "source-download-target")
-        .map(|(_, model)| model)
-        .expect("场景 source-download-target");
+    let mut model = crate::shell::acceptance_scene("source-download-target");
     model.reduce(ShellMessage::Admin(AdminMessage::CancelDownloadRepository));
     let mut folder = model
         .files

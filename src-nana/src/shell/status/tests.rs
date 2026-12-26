@@ -11,11 +11,7 @@ use crate::shell::{InspectMessage, ShellMessage, ShellPage, ShellViewModel, Work
 use super::{Activity, FailureSource, StatusLine};
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 状态区现在的失败：来源和文案。

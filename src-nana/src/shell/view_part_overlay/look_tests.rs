@@ -4,8 +4,7 @@
 
 use nana_ui::icons_tabler::{ALERT_TRIANGLE, COPY, DOWNLOAD, PENCIL};
 use nana_ui::runtime::{
-    AccessibilityRole, ConfirmDialog, Dialog, Entity, IconGlyph, LengthAtom, LengthSpec,
-    ModalSurface, StableNodeId, ViewportAxis,
+    AccessibilityRole, ConfirmDialog, Dialog, Entity, IconGlyph, ModalSurface, StableNodeId,
 };
 use nana_ui::theme::ThemeAppearance;
 use nana_ui::{DialogSize, Icon};
@@ -22,18 +21,6 @@ struct Look {
     size: DialogSize,
     danger: bool,
     icon: Option<Icon>,
-}
-
-/// 智能文件夹对话框宽 `min(720px, calc(100vw - 40px))`。
-fn smart_folder() -> DialogSize {
-    DialogSize::Width(LengthSpec::min2(
-        LengthAtom::Px(720.0),
-        LengthAtom::CalcViewport {
-            axis: ViewportAxis::Width,
-            value: 100.0,
-            offset_px: -40.0,
-        },
-    ))
 }
 
 /// 各对话框的期望：默认 520，导出 560，智能文件夹 720；处理文件夹、删除
@@ -65,7 +52,7 @@ fn expected_look(name: &str) -> Look {
             danger: false,
             icon: Some(DOWNLOAD),
         },
-        "smart-folder-dialog" => plain(smart_folder()),
+        "smart-folder-dialog" => plain(DialogSize::capped(460.0, 92.0)),
         "folder-create-dialog" | "playlist-create-dialog" | "close-confirm" => plain(MODAL_CARD),
         other => panic!("没写 {other} 的样子"),
     }
@@ -170,7 +157,7 @@ fn dialog_cards_stand_at_12vh_and_give_way_to_narrow_windows() {
         // 场景、1200 宽、700 宽：92vw 是 644，100vw - 40 是 660。
         ("copy-dialog", 520.0, 520.0),
         ("export-dialog", 560.0, 560.0),
-        ("smart-folder-dialog", 720.0, 660.0),
+        ("smart-folder-dialog", 460.0, 460.0),
         ("folder-create-dialog", 520.0, 520.0),
     ];
     for (name, wide, narrow) in widths {

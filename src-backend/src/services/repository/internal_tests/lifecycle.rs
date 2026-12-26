@@ -285,10 +285,8 @@ fn relocate_repository_updates_path_and_preserves_repo_id() {
             smart_folder_id: Some("sf-reference".to_string()),
             parent_id: None,
             name: "Reference".to_string(),
-            filter: SmartFolderFilter {
-                path_prefix: Some("Reference".to_string()),
-                ..SmartFolderFilter::default()
-            },
+            query: EntryQuery::of(Condition::field("asset.folder", "within", "Reference")),
+            inherits: true,
         })
         .expect("smart folder should be created before relocation");
     let relocated_root = root.join("relocated-repo");
@@ -341,8 +339,8 @@ fn relocate_repository_updates_path_and_preserves_repo_id() {
     assert_eq!(smart_folders.len(), 1);
     assert_eq!(smart_folders[0].folder.smart_folder_id, "sf-reference");
     assert_eq!(
-        smart_folders[0].folder.filter.path_prefix.as_deref(),
-        Some("Reference")
+        smart_folders[0].folder.query,
+        EntryQuery::of(Condition::field("asset.folder", "within", "Reference"))
     );
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }

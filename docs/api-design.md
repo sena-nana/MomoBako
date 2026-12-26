@@ -408,46 +408,39 @@
   - Assets that belong to the same Eagle alias group propagate metadata updates together so duplicate paths stay behaviorally aligned.
   - Outcomes: `success`, `conflict`, `merged`
 
+## Conditions
+
+Search, smart folders, groups, facets and scope lists all take the same condition tree and evaluate it with the same code.
+
+- `EntryQuery` is `{ version: 2, where?, sort?: [{ field, direction }], limit? }`. Without `where` everything matches. `sort` is compared in order; ties fall back to the path. `limit` cuts after sorting; missing or 0 means no limit.
+- A condition is one of `{ all: [...] }`, `{ any: [...] }`, `{ none: [...] }` or `{ field, op, value }`, nested freely. An empty `all`, `any` or `none` is no condition.
+- Fields. Names starting with `asset.`, `media.` or `progress.` are reserved and listed here; `tags` is the tags; every other name is a metadata key. A date key may end in `:year` or `:month`.
+  - `asset.text` (name, path, tags, repository name and all metadata as one lower-case text), `asset.name`, `asset.path`, `asset.extension`, `asset.status`, `asset.kind`, `asset.sizeBytes`, `asset.addedAt`, `asset.modifiedAt`, `asset.folder`
+  - `media.color`, `media.shape` (`landscape`, `portrait`, `square`, `panorama`), `media.ratio` (width divided by height)
+  - `progress.status`, `progress.percent`, `progress.lastOpenedAt`
+- Operators
+  - `is`: the whole value (one item of a list) equals one of the given values, ignoring case. `contains`: the text contains one of them.
+  - `gt`, `gte`, `lt`, `lte`, `between` (`[from, to]`, both ends included): numbers or dates. `withinDays`: the last N days.
+  - `empty`, `present`: take no value.
+  - `within`: `asset.folder` only, the folder and everything below it, case-sensitive. An empty path is the whole repository.
+  - `near`: `media.color` only. `#RRGGBB` matches an RGB distance up to 48 to any color in `color`, `palette` or `thumbnailPalette`; a hue name (`红色 橙色 黄色 绿色 青色 蓝色 紫色 粉色 黑色 白色 灰色`, their one-character forms or the English names) matches colors of that hue family.
+- Several values in one leaf are alternatives. To require all of them write several leaves in `all`.
+- A leaf the host cannot read (unknown reserved field, operator that does not fit the field, value of the wrong kind) is *unknown*, not false: `none` of unknown is unknown as well, and only assets that certainly match are returned. It is kept as written and returned in `unread`, so the user sees that the condition had no effect instead of getting a longer list.
+- A missing number or date does not match a comparison, so `none: [{ field: "width", op: "lte", value: 640 }]` keeps files without a width.
+- The folder being looked at is the innermost `asset.folder within` in the outermost `all`. Inside a folder that is shown as one asset the files are listed one by one; seen from above they are not.
+- The fields that hold width and height come from the kind: `contributes.libraryKind.dimensions: [width, height]`, default `["width", "height"]`.
+- Repositories up to schema 5 stored flat filters. They are converted once when the repository is upgraded (schema 6); the old text stays in `smart_folders.filter_json`. Sources that still return `filter` are converted when read. The converted query lists the same files, except where the old rule ignored what was written:
+  - shapes also look at width and height, not only at the metadata text;
+  - numbers stored as text can be compared;
+  - a date without a time counts as that whole day, where it used to have no effect;
+  - a date that cannot be read used to be ignored and is now an unread condition.
+
 ## Search API
 
 - `POST /search`
-  - Supports:
-    - free text query
-    - `repoId`
-    - `tag`
-    - `tags`
-    - `metadataKey`
-    - `metadataValue`
-    - `metadataFilters`
-    - `facetFilters`
-    - `pathPrefix`
-    - `excludeQuery`
-    - `excludePathPrefixes`
-    - `excludeTags`
-    - `excludeFormats`
-    - `excludeMetadataFilters`
-    - `excludeNumberFilters`
-    - `excludeDateFilters`
-    - `numberFilters`
-    - `dateFilters`
-    - `matchMode`
-    - `sort`
-    - `limit`
-    - `formats`
-    - `assetKinds`
-    - `excludeAssetKinds`
-    - `minRating`
-  - `tags`, `formats` and `assetKinds` match with OR semantics inside each field; different filter fields combine with AND semantics.
-  - `metadataFilters` accepts key/value pairs such as `color` and `shape`; values are matched against metadata text. A `color` value written as `#RRGGBB` matches by closeness instead: an asset matches when any `#RRGGBB` in its `color`, `palette` or `thumbnailPalette` is within an RGB distance of 48. A `color` value that names a hue (`红色 橙色 黄色 绿色 青色 蓝色 紫色 粉色 黑色 白色 灰色`, their one-character forms, or the English names) matches an asset when any of those colors falls into that hue family, and also matches metadata text as before. The same rule applies to `excludeMetadataFilters`.
-  - `facetFilters` is `{ key, values[] }[]`: the values of one key combine with OR, keys combine with AND, whatever `matchMode` is. A value matches the whole field value (one item of a list), ignoring case, unlike `metadataFilters`.
-  - `pathPrefix` limits the search to one folder and its subfolders.
-  - `exclude*` filters remove matches after inclusion filters are applied. `excludeQuery` matches against the same text haystack as `query`; `excludePathPrefixes` removes matching repository-relative path prefixes.
-  - `numberFilters` support numeric ranges such as `width=1024..4096` or `originalSizeBytes=..10485760`.
-  - `dateFilters` support ISO timestamp ranges such as `fileCreatedAt=2024-01-01T00:00:00Z..2024-12-31T23:59:59Z`.
-  - `matchMode: "or"` allows smart-folder-style any-match logic across populated include filters; the default remains AND semantics.
-  - `sort.field` accepts core fields such as `filename`, `path`, `rating`, `sizeBytes`, `modifiedAt`, and `random`, plus metadata fields such as `metadata.width`, `metadata.fileCreatedAt`, and `metadata.addedToLibraryAt`.
-  - `limit` truncates the result set after sorting.
-  - Desktop resource filtering sends the current `repoId` and folder (`pathPrefix`) and may search with an empty free text query. A query without filters searches every repository.
+  - Request shape: `{ repoId?, query: EntryQuery }`. Without `repoId` every repository is searched. A query without conditions, sort and limit returns nothing.
+  - Response: `{ unread: string[], results }`. Sorting and `limit` apply to each repository.
+  - `sort.field` accepts `name`, `path`, `extension`, `sizeBytes`, `modifiedAt`, `asset.addedAt`, `rating`, `random`, or `metadata.<key>` such as `metadata.width`. File lists accept the same fields.
   - Search results may include the same virtual-entry fields used by file browser and playlists:
     - `isVirtual`
     - `providerId`
@@ -459,9 +452,12 @@
 ## Browse By Metadata API
 
 - These calls power the library-kind views and the search filter chips. A field is a metadata key or the built-in `extension` or `tags`; a date field may add `:year` or `:month` (`shotAt:month` groups as `2026-10`). List values count once for each item, and values that differ only in case are one value.
-- `scope` is `{ repoId, filter, extensions? }`. `filter` has the smart-folder shape; its `pathPrefix` is the folder and always applies, whatever `matchMode` is. Subfolders are included, folders and trashed files are not.
+- `scope` is `{ repoId, where }` with a condition tree (see Conditions). Folders and trashed files are never listed.
 - `RepositoryQueryService::load_facets({ scope, fields, limit? })`
-  - Returns `{ repoId, total, facets }`; each facet is `{ key, values: [{ value, count }], distinct, missing }`. A facet is counted without its own condition, so another value can still be chosen.
+  - Returns `{ repoId, total, facets }`; each facet is `{ key, values: [{ value, count }], distinct, missing }`. A facet is counted without its own `is` conditions in the outermost `all`, so another value can still be chosen; conditions nested deeper always count. `extension` and `asset.extension` are the same field.
+- `RepositoryQueryService::load_field_profile({ scope, field, limit? })`
+  - Describes one field for the condition editor. `field` is written as in a condition, so the reserved fields work too. Leave the condition being edited out of `scope`, or only its own values are seen.
+  - Returns `{ repoId, field, total, values: [{ value, count }], distinct, missing, spread? }`. `values` are what `is`, `near` (hue families) and `within` (every ancestor folder) compare with, most common first; reserved number and date fields have none. `spread` is `{ bounds, counts, min, max }` for numbers: `counts[i]` files lie between `bounds[i]` and `bounds[i + 1]`. The steps are equal, or equal ratios when the largest is at least 50 times the smallest, or one per whole number when there are few. A metadata field gets a spread when at least 90% of its values are numbers. Unknown reserved fields are an error.
 - `RepositoryQueryService::load_groups({ scope, groupBy, title?, subtitle?, sort?, offset?, limit? })`
   - The first `groupBy` field makes the groups; files without it are counted in `missing`. The other fields only keep same-named groups apart (two albums called 精选 by different album artists). `title` names each group after the most common value of another field, so groups can be made by a stable id; without a value the first `groupBy` field is used.
   - Returns `{ repoId, groups, totalGroups, total, missing }`; each group is `{ groupId, label, count, totalDurationMs, fields, extensions, coverPath, coverThumbnailPath }`. `extensions` are the distinct lower-case extensions in the group; the desktop app offers to play a group when it can play one of them. `fields` holds the most common value of each `subtitle` field and how many distinct values it has. `sort.field` is `name`, `count` or one of `subtitle`.
@@ -486,18 +482,19 @@
 - `GET /repositories/{repoId}/smart-folders`
   - Returns nested `SmartFolderTreeNode[]` ordered by parent and `sortOrder`.
 - `POST /repositories/{repoId}/smart-folders`
-  - Creates a smart folder with `name`, optional `parentId`, and `filter`.
+  - Creates a smart folder with `name`, optional `parentId`, `query` (an `EntryQuery`) and `inherits` (default true).
 - `PATCH /repositories/{repoId}/smart-folders/{smartFolderId}`
-  - Updates name, parent and filter.
+  - Updates name, parent, `query` and `inherits`.
 - `DELETE /repositories/{repoId}/smart-folders/{smartFolderId}`
   - Deletes the selected template and child templates only; repository files are untouched.
 - `POST /repositories/{repoId}/smart-folders/{smartFolderId}:query`
   - Returns file-list entries for the selected smart folder.
-  - Child smart folders inherit parent filters with AND semantics. `assetKinds` of parent and child are intersected; with nothing in common the child has no results.
-  - Supported filters: `query`, `pathPrefix`, `excludeQuery`, `excludePathPrefixes`, `tags`, `formats`, `assetKinds`, `excludeAssetKinds`, `colors`, `shapes`, `metadataFilters`, `facetFilters`, `excludeTags`, `excludeFormats`, `excludeMetadataFilters`, `excludeNumberFilters`, `excludeDateFilters`, `numberFilters`, `dateFilters`, `matchMode`, `sort`, `limit`, and `minRating`.
-  - Eagle smart folders now map OR logic, exclusion rules, date ranges, numeric ranges, sort order, and result limits without being silently skipped.
+  - Response: `{ repoId, smartFolder, query, unread, results }`; `query` is the whole condition including the parents.
+  - With `inherits` a file must match the parent, which may inherit in turn, and then the folder's own conditions; `sort` and `limit` come from the nearest folder that sets them.
+  - `detachedByUpgrade` marks a folder that inherited under the old rules in a way the tree cannot express (the parent's formats were widened, or the child's match mode covered the parent). It was converted to its full condition with `inherits: false`, so it lists what it listed before. Saving the folder clears the mark.
+  - Eagle smart folders are converted rule by rule: rule groups, `match` and `boolean` become `all`, `any` and `none`. A folder with a rule that cannot be converted is skipped and listed in the import report with the rule.
 - `POST /repositories/{repoId}/entries:query`
-  - Runs a filter that is not saved: the body is `{ filter }` with the same fields as a smart folder's `filter`, the response `{ repoId, filter, results }` with the same file-list entries. Desktop uses it to show a filtered library in the file grid.
+  - Runs a query that is not saved: the body is `{ query }`, the response `{ repoId, query, unread, results }` with the same file-list entries. Desktop uses it to show a filtered library in the file grid.
 
 ## Eagle Import Notes
 
@@ -567,7 +564,7 @@
     - `entry` is a `.vue` file listed in `momobako.package.json` `artifacts` with role `ui`. Images the templates use have role `ui-asset` (png, jpg, jpeg, webp, svg). The packaging script registers `contributes.ui` entries and everything else below `ui/`.
     - Limits: 256 KB per template and 2 MB for all templates, 2 MB per image, 16 MB of images and 32 items per plugin. A package that breaks these rules is rejected when read. An unknown `version` does not reject the package: the plugin works without its UI and the reason is reported.
     - The host reads the UI files of enabled plugins in one pass and hashes the bytes it hands to the template loader, so nothing is read from the package a second time. A plugin is official when the host-written `provenance` is `bundled` and `trustLevel` is `trusted`.
-  - `library-kind` plugins are `manifest-only` declarations of content fields, facets, view presets and organization rules for content types (`contributes.libraryKind`). Each asset has one primary kind (`assetKind`, see Asset API), decided per asset by `contributes.libraryKind.match[]`: `{ extensions?, fields? }`, where a rule matches when the extension is listed (if `extensions` is given) and at least one of `fields` has a value (if `fields` is given). `contributes.libraryKind.label` is the name shown to users for the kind, such as in the type filter; without it the host shows the id. A rule with neither is ignored and logged. Two bundled kinds must not claim the same extension without `fields`. `fields` with a value become list columns (first four) and `sortFields` with a value become sort choices, both in declared order. `facets` are the fields offered as filter chips. A folder that states no `libraryKind` is shown as the kind most of its files belong to, counted by the extensions of the `match` rules without `fields`. `preview` is declared but not read by the host yet.
+  - `library-kind` plugins are `manifest-only` declarations of content fields, facets, view presets and organization rules for content types (`contributes.libraryKind`). Each asset has one primary kind (`assetKind`, see Asset API), decided per asset by `contributes.libraryKind.match[]`: `{ extensions?, fields? }`, where a rule matches when the extension is listed (if `extensions` is given) and at least one of `fields` has a value (if `fields` is given). `contributes.libraryKind.label` is the name shown to users for the kind, such as in the type filter; without it the host shows the id. A rule with neither is ignored and logged. Two bundled kinds must not claim the same extension without `fields`. `fields` with a value become list columns (first four) and `sortFields` with a value become sort choices, both in declared order. `facets` are the fields offered as filter chips. A folder that states no `libraryKind` is shown as the kind most of its files belong to, counted by the extensions of the `match` rules without `fields`. `dimensions: [width, height]` names the two metadata fields that hold width and height for `media.shape` and `media.ratio`, default `["width", "height"]`. `preview` is declared but not read by the host yet.
     - `summary` lists the metadata fields written on one line under the name of a file card of that kind, in order, joined with ` · `; empty fields are skipped. The host writes the values the way list columns show them. `listeningStatus` follows the playback progress when there is one. A kind without `summary` has no such line.
     - `badge` lists what the corner of a tile of that kind says, as `[{ field, suffix?, only[]? }]`: the first entry whose field has a value is written the way list columns show it, followed by `suffix`; with `only`, other values are passed over. A number of 1 or less with a `suffix` says nothing. A tile that stands for a group says how many members it has instead, unless the lead's badge says something.
     - `unit` is the counting word for files of the kind, such as `首` (default `个`); `views[].unit` is what follows the number of groups, such as `张专辑` (default: `个` and the name of the first `groupBy` field). The host has no counting words of its own.

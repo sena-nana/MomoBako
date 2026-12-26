@@ -84,6 +84,7 @@ fn every_comparison_reads_its_field() {
         ("asset.extension", "is", json!(["png", "jpg"])),
         ("asset.kind", "is", json!("image")),
         ("asset.folder", "within", json!("海报")),
+        ("asset.folder", "within", json!("")),
         (
             "asset.modifiedAt",
             "between",

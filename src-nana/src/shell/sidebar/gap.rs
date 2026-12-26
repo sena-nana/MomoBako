@@ -4,7 +4,7 @@
 //! 后端表单字段、拖放悬停和全局 Escape。
 //! 文件夹变更交给文件服务后对话框保持打开，等文件服务回报成功才关，失败把错误写在对话框里。
 
-use super::{SidebarEffect, SidebarSmartFolder, SidebarState};
+use super::{SidebarEffect, SidebarState};
 
 pub const FOLDER_CREATE_TITLE: &str = "新建文件夹";
 pub const FOLDER_RENAME_TITLE: &str = "重命名文件夹";
@@ -252,6 +252,8 @@ pub enum EscapeLayer {
     /// 文件页的浮层：导出对话框 → 硬链接确认 → 文件对话框，文件操作进行中不关。右键菜单开着时
     /// Escape 由框架交给菜单，不在这里。
     Files(super::super::files::FilesLayer),
+    /// 正在改的一条条件，见 `conditions/editor.rs`。
+    Condition,
     /// 全屏看图，回到预览页。
     ImageFull,
     /// 字表，回到样张。
@@ -279,6 +281,8 @@ pub fn escape_layer(model: &super::super::ShellViewModel) -> Option<EscapeLayer>
         EscapeLayer::RepositoryPopover
     } else if let Some(layer) = model.files.escape_layer() {
         EscapeLayer::Files(layer)
+    } else if model.conditions.editing.is_some() {
+        EscapeLayer::Condition
     } else if model.image_view.is_full() {
         EscapeLayer::ImageFull
     } else if super::super::font_page::table_open(model) {
@@ -309,6 +313,7 @@ pub fn dismiss_top(model: &mut super::super::ShellViewModel) -> bool {
         EscapeLayer::DownloadTarget => super::super::admin::source_target::cancel(model),
         EscapeLayer::RepositoryPopover => {}
         EscapeLayer::Files(_) => return model.files.dismiss_overlay(),
+        EscapeLayer::Condition => model.conditions.editing = None,
         EscapeLayer::ImageFull => super::super::image_view::leave_full(model),
         EscapeLayer::FontTable => super::super::font_page::close_table(model),
     }
@@ -508,7 +513,7 @@ impl SidebarState {
         if locked {
             return;
         }
-        let Some(folder) = find_smart(&self.smart_folders, id).cloned() else {
+        let Some(folder) = self.smart_folder(id).cloned() else {
             eprintln!("Nana 找不到要编辑的智能文件夹：{id}");
             return;
         };
@@ -580,18 +585,6 @@ impl SidebarState {
             playlist_id: id,
         });
     }
-}
-
-fn find_smart<'a>(folders: &'a [SidebarSmartFolder], id: &str) -> Option<&'a SidebarSmartFolder> {
-    for folder in folders {
-        if folder.id == id {
-            return Some(folder);
-        }
-        if let Some(found) = find_smart(&folder.children, id) {
-            return Some(found);
-        }
-    }
-    None
 }
 
 // 文件夹变更先记在侧栏，归约结束时由壳层挪进文件效果，避免两个模块互相持有私有字段。

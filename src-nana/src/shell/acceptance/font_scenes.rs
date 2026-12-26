@@ -7,6 +7,7 @@ use serde_json::json;
 use super::super::font_page::{FontEffect, FontMessage, LoadedFont, PaperPick, font_message};
 use super::super::image_view::{ImageViewMessage, image_message};
 use super::super::{ShellMessage, ShellViewModel};
+use super::Scene;
 use super::group_scenes::load_plugin_uis;
 #[cfg(test)]
 use super::group_scenes::show_group;
@@ -25,26 +26,26 @@ const FAMILY: [(&str, &str, u16); 3] = [
 /// 全屏时写的样张。
 const LETTER: &str = "信写给守灯的人\nLighthouse 1938\n潮水退了去吧";
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    let full = vec![
-        font_message(FontMessage::Write(LETTER.into())),
-        font_message(FontMessage::Paper(PaperPick::Brick)),
-        font_message(FontMessage::Weight(600.0)),
-        image_message(ImageViewMessage::EnterFull),
-        image_message(ImageViewMessage::MenuToggled(true)),
-    ];
-    let table = vec![
-        font_message(FontMessage::Weight(700.0)),
-        font_message(FontMessage::Table(true)),
-        font_message(FontMessage::Set("汉字".into())),
-        font_message(FontMessage::Glyph('丈')),
-    ];
-    vec![
-        ("live-font", scene(Vec::new())),
-        ("live-font-full", scene(full)),
-        ("live-font-glyphs", scene(table)),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("live-font", || scene(Vec::new())),
+    ("live-font-full", || {
+        scene(vec![
+            font_message(FontMessage::Write(LETTER.into())),
+            font_message(FontMessage::Paper(PaperPick::Brick)),
+            font_message(FontMessage::Weight(600.0)),
+            image_message(ImageViewMessage::EnterFull),
+            image_message(ImageViewMessage::MenuToggled(true)),
+        ])
+    }),
+    ("live-font-glyphs", || {
+        scene(vec![
+            font_message(FontMessage::Weight(700.0)),
+            font_message(FontMessage::Table(true)),
+            font_message(FontMessage::Set("汉字".into())),
+            font_message(FontMessage::Glyph('丈')),
+        ])
+    }),
+];
 
 fn scene(messages: Vec<ShellMessage>) -> ShellViewModel {
     let mut model = preview_scene_with(

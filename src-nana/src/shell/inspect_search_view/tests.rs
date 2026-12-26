@@ -3,16 +3,12 @@
 
 use nana_ui::runtime::{AccessibilityNode, AccessibilityRole};
 
-use super::super::acceptance_gap_models;
+use super::super::acceptance_scene;
 use super::super::view_harness::ShellHarness;
 
 /// 挂载同名对照场景并排版，取出全部语义节点。
 fn nodes(scene: &str) -> Vec<AccessibilityNode> {
-    let model = acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == scene)
-        .map(|(_, model)| model)
-        .unwrap_or_else(|| panic!("没有对照场景 {scene}"));
+    let model = acceptance_scene(scene);
     ShellHarness::mount(model).nodes()
 }
 
@@ -42,15 +38,9 @@ fn button<'a>(nodes: &'a [AccessibilityNode], label: &str) -> &'a AccessibilityN
 }
 
 #[test]
-fn active_filter_bar_lists_groups_candidates_and_inputs() {
+fn active_filter_bar_lists_groups_and_candidates() {
     let nodes = nodes("filter-bar-active");
-    for group in [
-        "格式筛选",
-        "文件标签筛选",
-        "文件颜色筛选",
-        "形状筛选",
-        "高级筛选",
-    ] {
+    for group in ["格式筛选", "形状筛选", "再加一条条件"] {
         assert!(
             find(&nodes, group)
                 .iter()
@@ -60,54 +50,30 @@ fn active_filter_bar_lists_groups_candidates_and_inputs() {
     }
     assert!(!has(&nodes, "库类型筛选"), "没有库类型条目时不显示快捷方式");
     for chip in [
-        "pdf  1", "png  1", "参考", "封面", "文档", "#3fa796", "红色", "横版", "竖版",
+        "pdf  1",
+        "png  1",
+        "横图",
+        "竖图",
+        "方图",
+        "全景",
+        "标签",
+        "大小",
+        "添加时间",
     ] {
         button(&nodes, chip);
     }
-    for chosen in ["去掉 png", "去掉 红色", "去掉 三星以上"] {
+    for chosen in ["去掉 png", "去掉 红色", "去掉 3 星以上"] {
         button(&nodes, chosen);
     }
     button(&nodes, "清除全部条件");
-    button(&nodes, "应用");
-    let adds = find(&nodes, "添加");
-    assert_eq!(adds.len(), 2, "颜色和形状各一个「添加」");
-    assert!(
-        adds.iter().all(|node| node.disabled),
-        "输入为空时「添加」禁用"
-    );
-    for input in [
-        "输入文件颜色",
-        "输入形状",
-        "排除关键词",
-        "排除路径",
-        "排除标签",
-        "排除格式",
-        "元数据",
-        "排除元数据",
-        "排除数值范围",
-        "排除日期范围",
-        "数值范围",
-        "日期范围",
-        "排序字段",
-        "结果数量",
-    ] {
-        assert!(
-            find(&nodes, input).iter().any(|node| node.editable),
-            "缺少输入框 {input}"
-        );
-    }
-    assert!(!has(&nodes, "加入筛选"), "没有「加入筛选」");
 }
 
 #[test]
 fn plain_filter_bar_hides_empty_groups() {
     let nodes = nodes("filter-bar");
     assert!(has(&nodes, "格式筛选"), "格式来自统计");
-    assert!(!has(&nodes, "文件标签筛选"), "没有标签候选时不显示标签组");
-    assert!(
-        has(&nodes, "文件颜色筛选") && has(&nodes, "形状筛选"),
-        "颜色和形状组总在"
-    );
+    assert!(has(&nodes, "素材类型筛选"), "类型来自统计");
+    assert!(has(&nodes, "形状筛选"), "形状组总在");
     assert!(!nodes.iter().any(|node| {
         node.label
             .as_deref()
@@ -120,7 +86,7 @@ fn results_panel_shows_scope_summary_counts_and_hit_context() {
     let nodes = nodes("search-results");
     for label in [
         "1 个文件",
-        "全部资源库 · 查询「封面」",
+        "全部资源库 · 「封面」",
         "存为智能文件夹",
         "默认资源库 / cover.png",
     ] {
@@ -138,16 +104,12 @@ fn results_panel_shows_scope_summary_counts_and_hit_context() {
     assert!(!has(&nodes, "等待搜索条件"));
 }
 
-/// 在离屏会话里点更多条件：芯片、颜色输入回车、评分和清除都走生产消息链路。
+/// 在离屏会话里点更多条件：芯片和清除都走生产消息链路。
 #[test]
-fn clicking_chips_and_submitting_inputs_drive_the_search() {
+fn clicking_chips_drives_the_search() {
     use nana_ui_devtools::agent::RuntimeAgentSession;
 
-    let mut model = acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "filter-bar")
-        .map(|(_, model)| model)
-        .expect("filter-bar 场景");
+    let mut model = acceptance_scene("filter-bar");
     let document = crate::acceptance_document_for_model(model.clone()).expect("生产文档");
     let mut session = RuntimeAgentSession::new(document, 1200, 800).expect("离屏会话");
     session.flush().expect("布局");
@@ -178,47 +140,18 @@ fn clicking_chips_and_submitting_inputs_drive_the_search() {
     let png = node_id(&session, "png  1", "button");
     assert!(session.click_node(png).expect("点 png"));
     pump(&mut session, &mut model, "点 png");
-    assert_eq!(model.inspect.filters.facets[0].values, ["png"]);
+    assert_eq!(model.inspect.criteria.chosen("asset.extension"), ["png"]);
     assert!(has(&session_nodes(&session), "去掉 png"));
 
-    let color = node_id(&session, "输入文件颜色", "text-input");
-    assert!(session.click_node(color).expect("点颜色输入"));
-    session.type_text("青色").expect("输入颜色");
-    pump(&mut session, &mut model, "输入颜色");
-    assert_eq!(model.inspect.search_ui.draft.color, "青色");
-    // mount_shell 重挂后按键路径恢复焦点，回车直接落在颜色输入框上。
-    let color = node_id(&session, "输入文件颜色", "text-input");
-    assert!(
-        session
-            .accessibility_dump()
-            .iter()
-            .any(|node| node.id == color && node.focused),
-        "重挂后颜色输入框应保持焦点"
-    );
-    session
-        .key_press("Enter", "Enter", Default::default())
-        .expect("回车提交");
-    pump(&mut session, &mut model, "回车提交");
-    assert_eq!(
-        model.inspect.filters.colors,
-        ["青色"],
-        "回车按「添加」提交颜色"
-    );
-    assert!(
-        model.inspect.search_ui.draft.color.is_empty(),
-        "提交后清空输入"
-    );
-    assert!(
-        session
-            .accessibility_dump()
-            .iter()
-            .any(|node| node.label.as_deref() == Some("青色") && node.role == "button")
-    );
+    let portrait = node_id(&session, "竖图", "button");
+    assert!(session.click_node(portrait).expect("点竖图"));
+    pump(&mut session, &mut model, "点竖图");
+    assert_eq!(model.inspect.criteria.chosen("media.shape"), ["portrait"]);
 
     let clear = node_id(&session, "清除全部条件", "button");
     assert!(session.click_node(clear).expect("点清除"));
     pump(&mut session, &mut model, "点清除");
-    assert_eq!(model.inspect.filters.active_count(), 0);
+    assert_eq!(model.inspect.criteria.items, []);
     assert!(model.inspect.filter_bar_open, "清除不收起面板");
 }
 
@@ -262,18 +195,14 @@ fn empty_search_keeps_the_filter_bar_closed() {
         "全部资源库里没有符合当前条件的文件。换几个字再试。"
     ));
     assert!(!has(&nodes, "等待搜索条件"), "搜索已经跑完");
-    assert!(has(&nodes, "全部资源库 · 查询「不存在的文件」"));
+    assert!(has(&nodes, "全部资源库 · 「不存在的文件」"));
     assert!(has(&nodes, "0 个文件"));
 }
 
 /// 有资源库时搜索失败：错误行是服务没起来交回的原因，不写命中，也不说成没有匹配。
 #[test]
 fn search_failed_scene_shows_only_the_service_error() {
-    let model = acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "search-failed")
-        .map(|(_, model)| model)
-        .expect("search-failed 场景");
+    let model = acceptance_scene("search-failed");
     assert!(!model.workspace.repositories.is_empty(), "场景里应有资源库");
     assert!(model.inspect.results.is_empty(), "失败不该编造命中");
     let error = crate::dispatch::task_guard::failure_when_services_missing("搜索")
@@ -282,7 +211,7 @@ fn search_failed_scene_shows_only_the_service_error() {
     assert_eq!(error, "领域服务未启动");
     let nodes = ShellHarness::mount(model).nodes();
     assert!(has(&nodes, &error));
-    assert!(has(&nodes, "全部资源库 · 查询「封面」"));
+    assert!(has(&nodes, "全部资源库 · 「封面」"));
     assert!(has(&nodes, "默认资源库"));
     assert!(!has(&nodes, "没有匹配的文件"));
     assert!(!has(&nodes, "等待搜索条件"));
@@ -292,11 +221,7 @@ fn search_failed_scene_shows_only_the_service_error() {
 /// 搜索失败且没有上一批结果：只写错误，不说成没有命中，也不说成在等条件。
 #[test]
 fn failed_search_shows_only_the_error() {
-    let mut model = acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "search-empty")
-        .map(|(_, model)| model)
-        .expect("search-empty 场景");
+    let mut model = acceptance_scene("search-empty");
     model.reduce(super::super::ShellMessage::Inspect(
         super::super::inspect::InspectMessage::RunSearch,
     ));

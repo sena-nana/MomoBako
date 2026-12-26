@@ -8,14 +8,10 @@ use crate::shell::acceptance::answer_pages;
 use crate::shell::continue_list::ProgressEffect;
 use crate::shell::image_view::{ImageViewMessage, image_message, tick};
 use crate::shell::view_harness::ShellHarness;
-use crate::shell::{ShellMessage, ShellViewModel, acceptance_gap_models};
+use crate::shell::{ShellMessage, ShellViewModel, acceptance_scene};
 
 pub(super) fn scene(name: &str) -> ShellViewModel {
-    let mut model = acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1;
+    let mut model = acceptance_scene(name);
     model.reduce(read_message(ReadMessage::Hover(None)));
     model
 }

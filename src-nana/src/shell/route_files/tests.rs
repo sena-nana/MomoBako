@@ -24,11 +24,7 @@ use crate::shell::{
 use crate::theme_map::tiers;
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// `index` 号文件，带一张还没解码的缩略图。名字带五位序号。
@@ -475,17 +471,16 @@ fn metadata_draft_survives_a_background_message_ahead_of_its_keystroke() {
     assert_eq!(harness.input_within("inspect-comment"), comment);
 }
 
-/// 文件页上的更多条件：颜色输入框组合输入中，后台消息、缩略图和音量都不换输入框、不断预编辑，
+/// 文件页上开着更多条件：搜索框组合输入中，后台消息、缩略图和音量都不换输入框、不断预编辑，
 /// 主区一次都不重挂；提交后字落在原节点上。改筛选条件会切到搜索面板，那是换路由，不在这里。
 #[test]
 fn filter_bar_on_the_files_route_keeps_its_input_through_updates() {
     let mut harness = ShellHarness::mount(scene("live-files-plain"));
     settle(&mut harness);
     harness.apply(ShellMessage::Finder(FinderMessage::OpenMore));
-    harness.apply(ShellMessage::Inspect(InspectMessage::ToggleMoreFilters));
     settle(&mut harness);
     let bar = harness.keyed("workspace-filter-bar").expect("更多条件");
-    let input = harness.input("输入文件颜色");
+    let input = harness.input("全局搜索");
     harness.focus(input);
     harness.compose("hong");
     let remounts = harness.view_stats().remounts;
@@ -497,17 +492,13 @@ fn filter_bar_on_the_files_route_keeps_its_input_through_updates() {
     for message in updates {
         harness.apply(message);
         harness.flush();
-        assert_eq!(
-            harness.input("输入文件颜色"),
-            input,
-            "更新换掉了更多条件的颜色输入框"
-        );
+        assert_eq!(harness.input("全局搜索"), input, "更新换掉了搜索框");
         assert_eq!(
             harness.preedit(input).as_deref(),
             Some("hong"),
             "更新打断了预编辑"
         );
-        assert_eq!(harness.focused(), Some(input), "更新让颜色输入框失焦");
+        assert_eq!(harness.focused(), Some(input), "更新让搜索框失焦");
     }
     assert_eq!(
         harness.keyed("workspace-filter-bar"),
@@ -528,7 +519,7 @@ fn filter_bar_on_the_files_route_keeps_its_input_through_updates() {
         crate::shell::view_part_primary::RouteKey::of(&harness.model),
         crate::shell::view_part_primary::RouteKey::Files
     );
-    assert_eq!(harness.input("输入文件颜色"), input);
+    assert_eq!(harness.input("全局搜索"), input);
     assert_eq!(harness.value(input), "红");
     harness.assert_same_as_fresh_mount();
 }

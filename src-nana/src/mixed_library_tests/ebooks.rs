@@ -10,8 +10,8 @@ use base64::Engine;
 use super::manga::zipped;
 use super::{Library, library_kind, names};
 use crate::backend::services::repository::{
-    EntryScope, FacetRequest, FileBrowserEntry, FileReadRequest, GroupRequest,
-    ProgressRecordRequest, SmartFolderFilter,
+    Condition, EntryScope, FacetRequest, FileBrowserEntry, FileReadRequest, GroupRequest,
+    ProgressRecordRequest,
 };
 use crate::book_text::{Contents, Flow, Leading, Place, Setting, Typeface, Typeset};
 
@@ -227,11 +227,7 @@ pub(super) fn check(library: &Library) {
     let declared = library_kind("library-ebook");
     let scope = || EntryScope {
         repo_id: repo_id.clone(),
-        filter: SmartFolderFilter {
-            asset_kinds: Some(vec!["ebook".into()]),
-            ..Default::default()
-        },
-        extensions: None,
+        condition: Condition::field("asset.kind", "is", vec!["ebook"]),
     };
     for (id, label) in [("series", "海雾三部曲"), ("authors", "林屿")] {
         let views = declared["views"].as_array().expect("声明的视图");

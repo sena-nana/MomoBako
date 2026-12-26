@@ -155,29 +155,6 @@ pub struct RevisionActionResponse {
     pub asset: AssetDetail,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchMetadataFilter {
-    pub key: String,
-    pub value: String,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchNumberFilter {
-    pub key: String,
-    pub min: Option<f64>,
-    pub max: Option<f64>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchDateFilter {
-    pub key: String,
-    pub from: Option<String>,
-    pub to: Option<String>,
-}
-
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchSort {
@@ -185,74 +162,15 @@ pub struct SearchSort {
     pub direction: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, Default)]
+/// 搜索一个或全部资源库。没有写任何条件、排序和条数时不搜，返回空的。
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchRequest {
-    pub query: String,
+    /// 空着时搜全部资源库。
+    #[serde(default)]
     pub repo_id: Option<String>,
-    pub exclude_query: Option<String>,
-    pub metadata_key: Option<String>,
-    pub metadata_value: Option<String>,
-    pub tag: Option<String>,
-    pub tags: Option<Vec<String>>,
-    pub metadata_filters: Option<Vec<SearchMetadataFilter>>,
-    pub exclude_tags: Option<Vec<String>>,
-    pub exclude_formats: Option<Vec<String>>,
     #[serde(default)]
-    pub exclude_asset_kinds: Option<Vec<String>>,
-    pub exclude_metadata_filters: Option<Vec<SearchMetadataFilter>>,
-    pub exclude_path_prefixes: Option<Vec<String>>,
-    pub exclude_number_filters: Option<Vec<SearchNumberFilter>>,
-    pub exclude_date_filters: Option<Vec<SearchDateFilter>>,
-    pub number_filters: Option<Vec<SearchNumberFilter>>,
-    pub date_filters: Option<Vec<SearchDateFilter>>,
-    pub formats: Option<Vec<String>>,
-    /// 素材主类型，多个之间是或。
-    #[serde(default)]
-    pub asset_kinds: Option<Vec<String>>,
-    pub min_rating: Option<f64>,
-    pub match_mode: Option<String>,
-    pub sort: Option<SearchSort>,
-    pub limit: Option<usize>,
-    /// 按取值精确匹配，始终是「且」，不受 `matchMode` 影响。
-    #[serde(default)]
-    pub facet_filters: Option<Vec<FacetFilter>>,
-    /// 只搜这个文件夹（连同子文件夹）。
-    #[serde(default)]
-    pub path_prefix: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct SmartFolderFilter {
-    pub query: Option<String>,
-    pub path_prefix: Option<String>,
-    pub exclude_query: Option<String>,
-    pub exclude_path_prefixes: Option<Vec<String>>,
-    pub tags: Option<Vec<String>>,
-    pub formats: Option<Vec<String>>,
-    /// 素材主类型，多个之间是或。
-    #[serde(default)]
-    pub asset_kinds: Option<Vec<String>>,
-    pub colors: Option<Vec<String>>,
-    pub shapes: Option<Vec<String>>,
-    pub metadata_filters: Option<Vec<SearchMetadataFilter>>,
-    pub exclude_tags: Option<Vec<String>>,
-    pub exclude_formats: Option<Vec<String>>,
-    #[serde(default)]
-    pub exclude_asset_kinds: Option<Vec<String>>,
-    pub exclude_metadata_filters: Option<Vec<SearchMetadataFilter>>,
-    pub exclude_number_filters: Option<Vec<SearchNumberFilter>>,
-    pub exclude_date_filters: Option<Vec<SearchDateFilter>>,
-    pub number_filters: Option<Vec<SearchNumberFilter>>,
-    pub date_filters: Option<Vec<SearchDateFilter>>,
-    pub min_rating: Option<f64>,
-    pub match_mode: Option<String>,
-    pub sort: Option<SearchSort>,
-    pub limit: Option<usize>,
-    /// 按取值精确匹配，始终是「且」，不受 `matchMode` 影响。
-    #[serde(default)]
-    pub facet_filters: Option<Vec<FacetFilter>>,
+    pub query: EntryQuery,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -262,10 +180,21 @@ pub struct SmartFolder {
     pub repo_id: String,
     pub parent_id: Option<String>,
     pub name: String,
-    pub filter: SmartFolderFilter,
+    /// 自己这一层的条件；要列出什么还得看父级，见 `inherits`。
+    pub query: EntryQuery,
+    /// 先满足父级再满足自己；排序和条数自己没写时也用父级的。
+    #[serde(default = "inherits_by_default")]
+    pub inherits: bool,
+    /// 升级旧库时为了结果不变写成不继承的，等用户决定要不要改成继承。
+    #[serde(default)]
+    pub detached_by_upgrade: bool,
     pub sort_order: i64,
     pub created_at: String,
     pub updated_at: String,
+}
+
+fn inherits_by_default() -> bool {
+    true
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -281,7 +210,10 @@ pub struct SmartFolderTreeNode {
 pub struct SmartFolderResultSnapshot {
     pub repo_id: String,
     pub smart_folder: SmartFolder,
-    pub inherited_filter: SmartFolderFilter,
+    /// 连同父级一起的完整条件。
+    pub query: EntryQuery,
+    /// 认不出来的条件，写给用户看。
+    pub unread: Vec<String>,
     pub results: Vec<FileBrowserEntry>,
 }
 
@@ -290,28 +222,34 @@ pub struct SmartFolderResultSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct FilteredEntriesSnapshot {
     pub repo_id: String,
-    pub filter: SmartFolderFilter,
+    pub query: EntryQuery,
+    /// 认不出来的条件，写给用户看。
+    pub unread: Vec<String>,
     pub results: Vec<FileBrowserEntry>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SmartFolderMutationRequest {
     pub repo_id: String,
     pub smart_folder_id: Option<String>,
     pub parent_id: Option<String>,
     pub name: String,
-    pub filter: SmartFolderFilter,
+    pub query: EntryQuery,
+    #[serde(default = "inherits_by_default")]
+    pub inherits: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SmartFolderUpdateRequest {
     pub repo_id: String,
     pub smart_folder_id: String,
     pub parent_id: Option<String>,
     pub name: String,
-    pub filter: SmartFolderFilter,
+    pub query: EntryQuery,
+    #[serde(default = "inherits_by_default")]
+    pub inherits: bool,
 }
 
 #[derive(Debug, Serialize)]

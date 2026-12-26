@@ -3,15 +3,12 @@
 use std::sync::atomic::Ordering;
 
 use super::WaveMessage;
-use crate::shell::acceptance_gap_models;
+use crate::shell::acceptance_scene;
 use crate::shell::group_list::{GroupMessage, group_message};
 use crate::shell::{ShellMessage, ShellViewModel};
 
 fn work() -> ShellViewModel {
-    let (_, mut model) = acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-asmr")
-        .expect("场景");
+    let mut model = acceptance_scene("live-asmr");
     model.waveform = Default::default();
     // 随便归约一条消息，收尾时发现还没读过。
     model.reduce(group_message(GroupMessage::Open("没有".into())));

@@ -3,14 +3,10 @@
 use super::aside::{self, AsideView};
 use super::strip::caption;
 use super::{Medium, medium};
-use crate::shell::{ShellViewModel, acceptance_gap_models};
+use crate::shell::{ShellViewModel, acceptance_scene};
 
 fn scene(name: &str) -> ShellViewModel {
-    acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    acceptance_scene(name)
 }
 
 /// 没有另选过封面时不重复放这一帧。

@@ -9,11 +9,7 @@ use crate::shell::ShellMessage;
 use crate::shell::view_harness::ShellHarness;
 
 fn scene() -> crate::shell::ShellViewModel {
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "files-multi-select")
-        .expect("没有 files-multi-select")
-        .1;
+    let mut model = crate::shell::acceptance_scene("files-multi-select");
     crate::shell::preview_fixture::with_full_bar(&mut model);
     model
 }

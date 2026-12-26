@@ -12,19 +12,21 @@
 
 use std::collections::BTreeSet;
 
-use crate::backend::services::repository::{Facet, FacetFilter, FacetResponse};
+use crate::backend::services::repository::{
+    Condition, EntryScope, Facet, FacetRequest, FacetResponse,
+};
 
+use super::super::super::conditions::fields;
 use super::super::super::files::normalize_path;
 use super::super::super::library_kind::{self, LibraryKind};
 use super::super::super::workspace::{MainRegion, WorkspacePanel};
 use super::super::super::{InspectEffect, ShellViewModel};
 use super::super::InspectState;
-use super::{SearchFilters, SearchRequestDraft, build_search_request};
 
 /// 每个字段最多要几个取值，再多就不适合点选了。
 pub(crate) const FACET_LIMIT: usize = 60;
 /// 文件格式，每种文件夹都有的一栏。
-pub(crate) const EXTENSION: &str = "extension";
+pub(crate) const EXTENSION: &str = fields::EXTENSION;
 /// 文件自己写明的资源库类型，只用来认类型，不成一栏。
 const STATED_KIND: &str = "libraryKind";
 
@@ -39,7 +41,10 @@ pub(crate) struct FilterScope {
 /// 一次统计问的是什么，相等就不用再问。
 #[derive(Clone, Debug, PartialEq)]
 pub struct FacetQuery {
-    request: SearchRequestDraft,
+    /// 文件夹里满足现在条件的。
+    scope: EntryScope,
+    /// 只看文件夹，不看条件。
+    folder: EntryScope,
     /// 仓库摘要重读过几次。
     version: u64,
     /// 启用的资源库类型插件，`标识@版本`。
@@ -64,13 +69,6 @@ pub(crate) struct FolderFacts {
     pub(crate) extensions: Vec<String>,
 }
 
-/// 统计用到的一次后端请求，由派发侧转成 `FacetRequest`。
-pub(crate) struct FacetAsk {
-    pub request: SearchRequestDraft,
-    pub fields: Vec<String>,
-    pub limit: Option<usize>,
-}
-
 /// 统计结果。
 #[derive(Clone, Debug, Default)]
 pub struct FacetBoard {
@@ -87,8 +85,6 @@ pub(crate) struct FacetState {
     seen: FilterScope,
     /// 正在为搜索命中打开的文件夹。
     pub hit_folder: Option<String>,
-    /// 上一次搜索用的查询文字。输入中的字等搜索延时到了才算数。
-    pub searched_query: String,
     version: u64,
     asked: Option<FacetQuery>,
     generation: u64,
@@ -100,8 +96,6 @@ pub(crate) struct FacetState {
     folder: Option<FolderFacts>,
     /// 展开看全部取值的字段。
     pub expanded: BTreeSet<String>,
-    /// 「标签、颜色、形状和高级条件」展开着。
-    pub more_open: bool,
     /// 启用的资源库类型和它们的标识，插件变了才重读清单。
     pub kinds: Vec<LibraryKind>,
     plugins: Vec<String>,
@@ -161,29 +155,6 @@ impl FacetState {
         self.loading = false;
         self.error.clear();
         self.expanded.clear();
-    }
-}
-
-/// 点一个取值：没选就加上，选了就去掉。字段的取值都去掉以后不留空条件。
-pub(super) fn toggle(filters: &mut SearchFilters, key: &str, value: &str) {
-    let Some(index) = filters.facets.iter().position(|facet| facet.key == key) else {
-        filters.facets.push(FacetFilter {
-            key: key.into(),
-            values: vec![value.into()],
-        });
-        return;
-    };
-    let values = &mut filters.facets[index].values;
-    // 统计把大小写不同的归成一个取值，显示哪种写法会变，选没选中也不分大小写。
-    let same = |item: &String| item.to_lowercase() == value.to_lowercase();
-    match values.iter().position(same) {
-        Some(position) => {
-            values.remove(position);
-            if values.is_empty() {
-                filters.facets.remove(index);
-            }
-        }
-        None => values.push(value.into()),
     }
 }
 
@@ -251,7 +222,7 @@ fn follow_folder(model: &mut ShellViewModel) {
     }
     // 眼前就是按条件找的结果时按新范围重看，取值是上一个文件夹里的，不留；已经离开结果时条件全都不留。
     if super::finder::conditions_on_screen(model) {
-        model.inspect.filters.facets.clear();
+        model.inspect.criteria.drop_values();
         super::finder::follow_scope(model);
     } else {
         model.inspect.forget_conditions();
@@ -280,7 +251,7 @@ fn ask(model: &mut ShellViewModel) {
         return;
     }
     let InspectState {
-        filters,
+        criteria,
         search_ui,
         effects,
         ..
@@ -289,15 +260,19 @@ fn ask(model: &mut ShellViewModel) {
     let Some(repo_id) = state.scope.repo_id.clone() else {
         return;
     };
-    let mut request = build_search_request(&state.searched_query, filters, &state.scope);
-    request.repo_id = Some(repo_id);
-    request.path_prefix = state.scope.folder();
-    // 顺序和条数不影响统计。
-    request.sort_field = None;
-    request.sort_direction = None;
-    request.limit = None;
+    let scope = |condition: Condition| EntryScope {
+        repo_id: repo_id.clone(),
+        condition,
+    };
     let query = FacetQuery {
-        request,
+        // 顺序和条数不影响统计，只取条件。
+        scope: scope(criteria.request(&state.scope).query.condition),
+        folder: scope(
+            super::Criteria::default()
+                .request(&state.scope)
+                .query
+                .condition,
+        ),
         version: state.version,
         plugins: state.plugins.clone(),
     };
@@ -341,21 +316,14 @@ impl FilterScope {
 /// 在后台线程里统计：先认类型（认过就跳过），再按这种类型声明的字段加上格式去问。
 pub(crate) fn load(
     job: FacetJob,
-    fetch: impl Fn(FacetAsk) -> Result<FacetResponse, String>,
+    fetch: impl Fn(FacetRequest) -> Result<FacetResponse, String>,
 ) -> Result<FacetBoard, String> {
-    let request = job.query.request;
+    let FacetQuery { scope, folder, .. } = job.query;
     let folder = match job.known {
-        Some(folder) => folder,
+        Some(known) => known,
         None => {
-            let folder = FilterScope {
-                repo_id: request.repo_id.clone(),
-                path: request.path_prefix.clone().unwrap_or_default(),
-            };
-            let mut whole = build_search_request("", &SearchFilters::default(), &folder);
-            whole.repo_id = folder.repo_id.clone();
-            whole.path_prefix = folder.folder();
-            let found = fetch(FacetAsk {
-                request: whole,
+            let found = fetch(FacetRequest {
+                scope: folder,
                 fields: vec![STATED_KIND.into(), EXTENSION.into()],
                 limit: None,
             })?;
@@ -375,11 +343,11 @@ pub(crate) fn load(
         .kind
         .iter()
         .flat_map(|kind| kind.facets.clone())
-        .filter(|field| field != EXTENSION)
+        .filter(|field| !matches!(field.as_str(), "extension" | EXTENSION))
         .collect::<Vec<_>>();
     fields.push(EXTENSION.into());
-    let response = fetch(FacetAsk {
-        request,
+    let response = fetch(FacetRequest {
+        scope,
         fields,
         limit: Some(FACET_LIMIT),
     })?;

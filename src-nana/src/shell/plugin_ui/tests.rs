@@ -174,11 +174,7 @@ fn cards_already_on_screen_follow_the_loaded_plugins() {
     use crate::shell::admin::AdminMessage;
     use crate::shell::{DisplayMode, ShellMessage, ShellViewModel};
 
-    let mut model = crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(name, _)| *name == "live-files")
-        .expect("文件页场景")
-        .1;
+    let mut model = crate::shell::acceptance_scene("live-files");
     let mut row = model.files.rows[..]
         .iter()
         .find(|row| row.kind == "file")

@@ -6,11 +6,7 @@ use crate::shell::files::{FileDialog, FilesMessage, HardlinkPrompt};
 use crate::shell::{ShellMessage, ShellViewModel};
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 不改文件页对话框的消息：播放音量和标题栏搜索。
@@ -19,7 +15,7 @@ fn unrelated(model: &mut ShellViewModel) {
         crate::shell::player::PlayerMessage::SetVolume(0.2),
     ));
     model.reduce(ShellMessage::Inspect(
-        crate::shell::InspectMessage::SetQuery("封面".into()),
+        crate::shell::InspectMessage::ToggleFacetValues("封面".into()),
     ));
 }
 

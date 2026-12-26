@@ -11,29 +11,28 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use super::super::conditions::{fields, items_of};
 use super::super::files::VirtualQuery;
-use super::super::inspect::search::FilterList;
 use super::super::inspect::{InspectMessage, SearchRow, search};
 use super::super::sidebar::{SidebarEffect, SmartFolderResult};
 use super::super::{FileRow, FinderMessage, SidebarMessage};
 use super::super::{InspectEffect, ShellMessage, ShellPage, ShellViewModel, WorkspacePanel};
+use super::Scene;
 use super::base_scene::{Base, REPO_ID, dir, tagged_file};
 use super::facet_scenes::answer;
-use crate::backend::services::repository::FacetFilter;
+use crate::backend::services::repository::{Condition, parse_query};
 
 /// 本面板的离屏对照场景。
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("filter-bar", filter_bar_scene()),
-        ("filter-bar-active", filter_bar_active_scene()),
-        ("search-suggest", search_suggest_scene()),
-        ("search-conditions", search_conditions_scene()),
-        ("search-results", search_results_scene()),
-        ("search-empty", search_empty_scene()),
-        ("search-failed", search_failed_scene()),
-        ("search-no-library", search_no_library_scene()),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("filter-bar", filter_bar_scene),
+    ("filter-bar-active", filter_bar_active_scene),
+    ("search-suggest", search_suggest_scene),
+    ("search-conditions", search_conditions_scene),
+    ("search-results", search_results_scene),
+    ("search-empty", search_empty_scene),
+    ("search-failed", search_failed_scene),
+    ("search-no-library", search_no_library_scene),
+];
 
 /// 打开搜索框面板并展开更多条件：只有格式能按取值选，没有标签、颜色和形状候选。
 fn filter_bar_scene() -> ShellViewModel {
@@ -45,8 +44,10 @@ fn filter_bar_scene() -> ShellViewModel {
 /// 已选 png、红色和 3 星+，候选里有标签、颜色和形状。
 fn filter_bar_active_scene() -> ShellViewModel {
     let mut model = search_page(true);
-    model.inspect.filters.facets = png_only();
-    model.inspect.filters.colors = vec!["红色".into()];
+    model.inspect.criteria.items = vec![
+        Condition::field(fields::EXTENSION, "is", vec!["png".to_string()]),
+        red(),
+    ];
     model.reduce(ShellMessage::Inspect(InspectMessage::SetMinimumRating(
         Some(3.0),
     )));
@@ -58,8 +59,8 @@ fn filter_bar_active_scene() -> ShellViewModel {
 /// 已经选了红色，正在打「参」：建议里有标签和照原文找，数量已经数回来。
 fn search_suggest_scene() -> ShellViewModel {
     let mut model = search_page(true);
-    model.reduce(ShellMessage::Inspect(InspectMessage::ToggleFilter {
-        key: FilterList::Colors,
+    model.reduce(ShellMessage::Inspect(InspectMessage::ToggleValue {
+        field: fields::COLOR.into(),
         value: "红色".into(),
     }));
     answer_grid(&mut model, &["cover.png"]);
@@ -81,7 +82,7 @@ fn search_suggest_scene() -> ShellViewModel {
 /// 按条件看的网格：红色、四星以上，标题照条件写。
 fn search_conditions_scene() -> ShellViewModel {
     let mut model = search_page(true);
-    model.inspect.filters.colors = vec!["红色".into()];
+    model.inspect.criteria.items = vec![red()];
     model.reduce(ShellMessage::Inspect(InspectMessage::SetMinimumRating(
         Some(4.0),
     )));
@@ -111,14 +112,29 @@ fn answer_grid(model: &mut ShellViewModel, paths: &[&str]) {
 
 /// 答好按条件的查询。
 pub(super) fn answer_filter(model: &mut ShellViewModel, rows: Vec<FileRow>) {
-    let asked = model.sidebar.take_effects().into_iter().rev();
-    let asked = asked
-        .filter_map(|effect| match effect {
-            SidebarEffect::QueryFilter { view_id, .. } => Some(view_id),
-            _ => None,
-        })
-        .next();
-    let Some(view_id) = asked else {
+    answer_view(model, rows, |effect| match effect {
+        SidebarEffect::QueryFilter { view_id, .. } => Some(view_id),
+        _ => None,
+    });
+}
+
+/// 答好打开智能文件夹的查询。
+pub(super) fn answer_smart_folder(model: &mut ShellViewModel, rows: Vec<FileRow>) {
+    answer_view(model, rows, |effect| match effect {
+        SidebarEffect::QuerySmartFolder {
+            smart_folder_id, ..
+        } => Some(smart_folder_id),
+        _ => None,
+    });
+}
+
+fn answer_view(
+    model: &mut ShellViewModel,
+    rows: Vec<FileRow>,
+    asked: impl Fn(SidebarEffect) -> Option<String>,
+) {
+    let effects = model.sidebar.take_effects().into_iter().rev();
+    let Some(view_id) = effects.into_iter().find_map(asked) else {
         eprintln!("Nana 搜索场景没有等到按条件的查询");
         return;
     };
@@ -128,8 +144,9 @@ pub(super) fn answer_filter(model: &mut ShellViewModel, rows: Vec<FileRow>) {
             smart_folder_id: view_id,
             result: Ok(SmartFolderResult {
                 name: String::new(),
-                filter: Default::default(),
-                query: VirtualQuery {
+                query: Default::default(),
+                unread: Vec::new(),
+                found: VirtualQuery {
                     count: rows.len(),
                     rows,
                 },
@@ -146,7 +163,7 @@ fn search_everywhere(
 ) {
     model.inspect.search_ui.everywhere = true;
     model.inspect.search_ui.reveal_panel = true;
-    model.reduce(ShellMessage::Inspect(InspectMessage::SetQuery(text.into())));
+    model.inspect.criteria.items = items_of(parse_query(text));
     model.reduce(ShellMessage::Inspect(InspectMessage::RunSearch));
     let asked = model.inspect.take_effects().into_iter();
     let asked = asked
@@ -174,14 +191,14 @@ fn search_no_library_scene() -> ShellViewModel {
     model.reduce(ShellMessage::SetWorkspacePanel(WorkspacePanel::Search));
     if !model.workspace.repositories.is_empty()
         || model.workspace.panel != WorkspacePanel::Search
-        || !model.inspect.query.is_empty()
+        || !model.inspect.criteria.is_empty()
         || !model.inspect.results.is_empty()
     {
         eprintln!(
-            "Nana 无资源库搜索场景状态不对：仓库 {} 个，面板 {:?}，查询 {:?}，结果 {} 条",
+            "Nana 无资源库搜索场景状态不对：仓库 {} 个，面板 {:?}，条件 {:?}，结果 {} 条",
             model.workspace.repositories.len(),
             model.workspace.panel,
-            model.inspect.query,
+            model.inspect.criteria,
             model.inspect.results.len(),
         );
     }
@@ -211,20 +228,15 @@ fn search_empty_scene() -> ShellViewModel {
     model
 }
 
-/// 只看 png。
-fn png_only() -> Vec<FacetFilter> {
-    vec![FacetFilter {
-        key: "extension".into(),
-        values: vec!["png".into()],
-    }]
+fn red() -> Condition {
+    Condition::field(fields::COLOR, "near", vec!["红色".to_string()])
 }
 
 /// 打开搜索框的面板、展开全部条件，并答好格式的统计。根目录里一张图片一份文档，认不出资源库类型。
 fn open_filters(model: &mut ShellViewModel) {
     model.reduce(ShellMessage::Finder(FinderMessage::OpenMore));
-    model.inspect.search_ui.filter.more_open = true;
     search::facets::settle(model);
-    answer(model, &[("extension", &[("pdf", 1), ("png", 1)])]);
+    answer(model, &[(fields::EXTENSION, &[("pdf", 1), ("png", 1)])]);
 }
 
 /// 文件列表页。`tagged` 时用带标签的夹具，标签、颜色和形状经仓库摘要和根目录

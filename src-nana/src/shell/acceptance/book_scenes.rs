@@ -9,6 +9,7 @@ use super::super::read_page::{
     Layout, Listing, PageFrame, Pick, ReadEffect, ReadMessage, read_message,
 };
 use super::super::{ShellMessage, ShellViewModel};
+use super::Scene;
 use super::ebook_scenes;
 use super::group_scenes::show_group;
 use super::player_scenes::preview_scene_with;
@@ -17,26 +18,26 @@ use super::player_scenes::preview_scene_with;
 const PAGE: (u32, u32) = (400, 566);
 const PAGES: usize = 186;
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    let menu = [
-        image_message(ImageViewMessage::EnterFull),
-        image_message(ImageViewMessage::MenuToggled(true)),
-    ];
-    let mut end = book(vec![
-        image_message(ImageViewMessage::EnterFull),
-        read_message(ReadMessage::Pick(Pick::Layout(Layout::Strip))),
-        read_message(ReadMessage::Go(PAGES - 1)),
-    ]);
-    end.read.rest_at(0.65);
-    vec![
-        (
-            "live-manga",
-            book(vec![read_message(ReadMessage::Hover(Some(61)))]),
-        ),
-        ("live-manga-full", book(Vec::from(menu))),
-        ("live-manga-end", end),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("live-manga", || {
+        book(vec![read_message(ReadMessage::Hover(Some(61)))])
+    }),
+    ("live-manga-full", || {
+        book(vec![
+            image_message(ImageViewMessage::EnterFull),
+            image_message(ImageViewMessage::MenuToggled(true)),
+        ])
+    }),
+    ("live-manga-end", || {
+        let mut end = book(vec![
+            image_message(ImageViewMessage::EnterFull),
+            read_message(ReadMessage::Pick(Pick::Layout(Layout::Strip))),
+            read_message(ReadMessage::Go(PAGES - 1)),
+        ]);
+        end.read.rest_at(0.65);
+        end
+    }),
+];
 
 /// 第二卷看到第 48 页，再依次发这几条消息。
 fn book(messages: Vec<ShellMessage>) -> ShellViewModel {

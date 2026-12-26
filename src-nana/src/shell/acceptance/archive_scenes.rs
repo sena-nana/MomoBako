@@ -12,6 +12,7 @@ use super::super::archive_page::{
 use super::super::files::{FileContext, FilesEffect, FilesMessage, SelectionMode};
 use super::super::inspect::prepare_text;
 use super::super::{InspectEffect, InspectMessage, ShellMessage, ShellViewModel};
+use super::Scene;
 use super::base_scene::{Base, NOW, browser, dir, file, settle, tagged_file};
 use super::group_scenes::load_plugin_uis;
 use super::player_scenes::preview_detail;
@@ -28,41 +29,40 @@ const NOTE: &str = "海雾素材包 2.1\n\n贴图可以商用，署名就行。\
 /// 锁着的包用这个密码打开。
 pub(in crate::shell) const PASSWORD: &str = "潮位";
 
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    let mut picked = opened(PACK);
-    for name in ["封面.png", "灯塔.glb", "说明.txt"] {
-        let path = format!("{PACK}//{name}");
-        let ctx = FileContext::from_model(&picked);
-        picked
-            .files
-            .activate_row(&ctx, &path, SelectionMode::Toggle);
-    }
-    let mut wrong = opened(SPLIT);
-    for message in [
-        ArchiveMessage::SetPassword(Secret("不对".into())),
-        ArchiveMessage::Unlock,
-    ] {
-        wrong.reduce(archive_message(message));
-    }
-    answer_archives(&mut wrong);
-    let scenes = vec![
-        ("archive-wall", wall()),
-        ("archive-open", opened(PACK)),
-        ("archive-pick", picked),
-        ("archive-entry", {
-            let mut model = opened(PACK);
-            open(&mut model, &format!("{PACK}//说明.txt"));
-            model
-        }),
-        ("archive-locked", wrong),
-    ];
-    scenes
-        .into_iter()
-        .map(|(name, mut model)| {
-            settle(&mut model);
-            (name, model)
-        })
-        .collect()
+pub(super) const SCENES: &[Scene] = &[
+    ("archive-wall", || settled(wall())),
+    ("archive-open", || settled(opened(PACK))),
+    ("archive-pick", || {
+        let mut model = opened(PACK);
+        for name in ["封面.png", "灯塔.glb", "说明.txt"] {
+            let path = format!("{PACK}//{name}");
+            let ctx = FileContext::from_model(&model);
+            model.files.activate_row(&ctx, &path, SelectionMode::Toggle);
+        }
+        settled(model)
+    }),
+    ("archive-entry", || {
+        let mut model = opened(PACK);
+        open(&mut model, &format!("{PACK}//说明.txt"));
+        settled(model)
+    }),
+    ("archive-locked", || {
+        let mut model = opened(SPLIT);
+        for message in [
+            ArchiveMessage::SetPassword(Secret("不对".into())),
+            ArchiveMessage::Unlock,
+        ] {
+            model.reduce(archive_message(message));
+        }
+        answer_archives(&mut model);
+        settled(model)
+    }),
+];
+
+/// 排好版面、答好封面再交出去。
+fn settled(mut model: ShellViewModel) -> ShellViewModel {
+    settle(&mut model);
+    model
 }
 
 /// 双击。

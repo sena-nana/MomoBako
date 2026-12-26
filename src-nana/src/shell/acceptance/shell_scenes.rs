@@ -15,6 +15,7 @@ use super::super::input::InputMessage;
 use super::super::sidebar::GapMessage;
 use super::super::workspace::{WorkspaceEffect, WorkspaceRepository};
 use super::super::{ShellMessage, ShellViewModel, SidebarMessage};
+use super::Scene;
 use super::base_scene::{
     Base, REPO_ID, REPO_NAME, REPO_PATH, acceptance_model, answer_admin_reads, dir, file,
     playlist_players, settle, summary,
@@ -29,26 +30,24 @@ const SECOND_REPO_ID: &str = "second-repo";
 const SECOND_REPO_NAME: &str = "第二资源库";
 
 /// 本面板的离屏对照场景。加载、空库和启动失败三页由 `acceptance::seed` 调下面的 `seed_*`。
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("live-files-plain", live_files_plain()),
-        ("command-palette", command_palette()),
-        ("live-visual", live_visual()),
-        ("missing", missing()),
-        ("missing-source-cache", missing_source_cache()),
-        ("repo-switcher", repo_switcher()),
-        ("repo-delete-dialog", repo_delete_dialog()),
-        ("folder-create-dialog", folder_create_dialog()),
-        ("folder-rename-dialog", folder_rename_dialog()),
-        ("folder-delete-dialog", folder_delete_dialog()),
-        ("smart-folder-dialog", smart_folder_dialog()),
-        ("playlist-create-dialog", playlist_create_dialog()),
-        ("status-error", status_error()),
-        ("folder-tree-refresh", folder_tree_refresh()),
-        ("repo-switch-startup", repo_switch_startup()),
-        ("repo-refresh-sync", repo_refresh_sync()),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("live-files-plain", live_files_plain),
+    ("command-palette", command_palette),
+    ("live-visual", live_visual),
+    ("missing", missing),
+    ("missing-source-cache", missing_source_cache),
+    ("repo-switcher", repo_switcher),
+    ("repo-delete-dialog", repo_delete_dialog),
+    ("folder-create-dialog", folder_create_dialog),
+    ("folder-rename-dialog", folder_rename_dialog),
+    ("folder-delete-dialog", folder_delete_dialog),
+    ("smart-folder-dialog", smart_folder_dialog),
+    ("playlist-create-dialog", playlist_create_dialog),
+    ("status-error", status_error),
+    ("folder-tree-refresh", folder_tree_refresh),
+    ("repo-switch-startup", repo_switch_startup),
+    ("repo-refresh-sync", repo_refresh_sync),
+];
 
 /// 加载页：读完资源库列表、选中「默认资源库」，停在第 2 步同步文件变化。
 pub(super) fn seed_loading(model: &mut ShellViewModel) {

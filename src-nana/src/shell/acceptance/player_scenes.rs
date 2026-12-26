@@ -20,6 +20,7 @@ use super::super::InspectEffect;
 use super::super::inspect::InspectMessage;
 use super::super::player::{PlayerEffect, PlayerMessage};
 use super::super::{ShellMessage, ShellPage, ShellViewModel, SidebarMessage, SourcePrep};
+use super::Scene;
 use super::base_scene::{Base, NOW, REPO_ID, playlist_players, tagged_file};
 
 const PLAYLIST_ID: &str = "playlist-demo";
@@ -45,20 +46,18 @@ const CLIP_AVI: &[u8] = include_bytes!(concat!(
 const COVER_SIZE: i64 = 2_400_000;
 
 /// 本面板的离屏对照场景。和 15 页同名的「playlists」「playback-running」不在这里登记。
-pub(super) fn models() -> Vec<(&'static str, ShellViewModel)> {
-    vec![
-        ("playlist-open", playlist_open_scene()),
-        ("playback-queue", playback_queue_scene()),
-        ("still-playback", still_playback_scene()),
-        ("outside-playback", outside_playback_scene()),
-        ("live-preview", live_preview_scene()),
-        ("preview-text", preview_text_scene()),
-        ("preview-image", preview_image_scene()),
-        ("preview-audio", preview_audio_scene()),
-        ("preview-audio-failed", preview_audio_failed_scene()),
-        ("preview-no-player", preview_no_player_scene()),
-    ]
-}
+pub(super) const SCENES: &[Scene] = &[
+    ("playlist-open", playlist_open_scene),
+    ("playback-queue", playback_queue_scene),
+    ("still-playback", still_playback_scene),
+    ("outside-playback", outside_playback_scene),
+    ("live-preview", live_preview_scene),
+    ("preview-text", preview_text_scene),
+    ("preview-image", preview_image_scene),
+    ("preview-audio", preview_audio_scene),
+    ("preview-audio-failed", preview_audio_failed_scene),
+    ("preview-no-player", preview_no_player_scene),
+];
 
 /// 15 页的播放集：点开了演示播放列表，详情还在读取，主区停在「选择一个播放集」。
 pub(super) fn seed_playlists(model: &mut ShellViewModel) {

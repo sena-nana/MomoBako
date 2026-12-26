@@ -9,11 +9,7 @@ use crate::shell::view_harness::ShellHarness;
 use crate::shell::{FilesMessage, GapMessage, ShellMessage, ShellViewModel, SidebarMessage};
 
 fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 消息的种类，断言按键发了什么用。

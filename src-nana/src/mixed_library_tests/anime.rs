@@ -8,7 +8,7 @@ use std::process::Command;
 use super::{FIXTURES, Library, library_kind, names};
 use crate::backend::services::external_tools::ffmpeg_path;
 use crate::backend::services::repository::{
-    EntryScope, FacetRequest, GroupRequest, ProgressRecordRequest, SmartFolderFilter,
+    Condition, EntryScope, FacetRequest, GroupRequest, ProgressRecordRequest,
 };
 use crate::dispatch::playback_source::{MediaRequest, Opened, Requester, open_media};
 use crate::shell::player::allow_ffmpeg_in_tests;
@@ -107,11 +107,7 @@ pub(super) fn check(library: &Library) {
     let declared = library_kind("library-anime");
     let scope = || EntryScope {
         repo_id: repo_id.clone(),
-        filter: SmartFolderFilter {
-            asset_kinds: Some(vec!["anime".into()]),
-            ..Default::default()
-        },
-        extensions: None,
+        condition: Condition::field("asset.kind", "is", vec!["anime"]),
     };
     let mut grouped = 0;
     for view in declared["views"].as_array().expect("声明的视图") {

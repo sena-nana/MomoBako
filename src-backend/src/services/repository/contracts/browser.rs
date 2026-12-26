@@ -167,7 +167,8 @@ pub struct SourceRepositoryStateSnapshot {
     pub quick_access: Vec<RepositoryShortcut>,
     #[serde(default)]
     pub tag_groups: Vec<RepositoryTagGroup>,
-    #[serde(default)]
+    /// 来源里存的可能还是旧写法，读的时候转换。
+    #[serde(default, deserialize_with = "read_smart_folders")]
     pub smart_folders: Vec<SmartFolder>,
     #[serde(default)]
     pub repository_actions: Vec<RepositoryAction>,

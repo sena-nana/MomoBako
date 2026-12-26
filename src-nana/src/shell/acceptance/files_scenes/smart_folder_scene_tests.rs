@@ -39,7 +39,7 @@ fn smart_folder_results_stay_empty_without_a_fixture_folder() {
         "没有文件夹就不编一个 id"
     );
     assert!(model.sidebar.smart_result.is_none(), "没有查询就不写命中数");
-    assert!(model.sidebar.smart_summary().is_empty(), "摘要行留空");
+    assert!(model.sidebar.shown_result().is_none(), "不写条数");
     assert_eq!(model.sidebar.smart_title(), "智能文件夹");
     assert!(paths(&model).is_empty(), "结果列表不拿目录里的文件充数");
     assert!(

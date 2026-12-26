@@ -6,8 +6,8 @@ use std::sync::atomic::AtomicBool;
 
 use super::{FIXTURES, Library, library_kind, names};
 use crate::backend::services::repository::{
-    EntryScope, FacetRequest, FileReadRequest, GroupRequest, PlaylistItemsByPathsAddRequest,
-    PlaylistMutationRequest, ProgressRecordRequest, SmartFolderFilter,
+    Condition, EntryScope, FacetRequest, FileReadRequest, GroupRequest,
+    PlaylistItemsByPathsAddRequest, PlaylistMutationRequest, ProgressRecordRequest,
 };
 use crate::dispatch::inspect::read_lyrics;
 use crate::dispatch::playback_source::{MediaRequest, Opened, Requester, open_media};
@@ -90,11 +90,7 @@ pub(super) fn check(library: &Library) {
     let declared = library_kind("library-audio");
     let scope = || EntryScope {
         repo_id: repo_id.clone(),
-        filter: SmartFolderFilter {
-            asset_kinds: Some(vec!["audio".into()]),
-            ..Default::default()
-        },
-        extensions: None,
+        condition: Condition::field("asset.kind", "is", vec!["audio"]),
     };
     let mut grouped = 0;
     for view in declared["views"].as_array().expect("声明的视图") {

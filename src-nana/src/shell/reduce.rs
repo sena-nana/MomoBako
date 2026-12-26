@@ -10,10 +10,10 @@ use crate::backend::services::repository::{
 use super::workspace_refresh::SilentMessage;
 use super::{
     FilesEffect, InspectEffect, PreviewPixels, ShellMessage, ShellPage, ShellViewModel,
-    SidebarMessage, WindowAction, admin, archive_page, commands, completion, continue_list,
-    design_page, files, files_view, font_page, group_list, host_events, image_view, input, inspect,
-    inspect_view, launch_page, library_views, lookup, model_page, player, plugin_ui, read_page,
-    search_collate, sidebar, status, tree_sync, waveform, workspace_refresh,
+    SidebarMessage, WindowAction, admin, archive_page, commands, completion, conditions,
+    continue_list, design_page, files, files_view, font_page, group_list, host_events, image_view,
+    input, inspect, inspect_view, launch_page, library_views, lookup, model_page, player,
+    plugin_ui, read_page, search_collate, sidebar, status, tree_sync, waveform, workspace_refresh,
 };
 
 /// 派发一条壳层消息和它引出的后续消息。
@@ -31,6 +31,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         message,
         ShellMessage::Command(_)
             | ShellMessage::Finder(_)
+            | ShellMessage::Conditions(_)
             | ShellMessage::Input(_)
             | ShellMessage::Player(_)
             | ShellMessage::Sidebar(_)
@@ -40,6 +41,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
     }
     match message {
         ShellMessage::Command(message) => commands::reduce(model, message),
+        ShellMessage::Conditions(message) => conditions::editor::reduce(model, message),
         ShellMessage::Finder(message) => inspect::search::finder::reduce(model, message),
         ShellMessage::Input(message) => input::reduce(model, message),
         ShellMessage::WindowAction(WindowAction::Close) => input::request_close(model),

@@ -9,14 +9,10 @@ use crate::shell::image_view::{ImageViewMessage, image_message, tick};
 use crate::shell::player::PlayerMessage;
 use crate::shell::preview_fixture::{self, Meta, asset_id};
 use crate::shell::view_harness::ShellHarness;
-use crate::shell::{ShellMessage, ShellViewModel, acceptance_gap_models};
+use crate::shell::{ShellMessage, ShellViewModel, acceptance_scene};
 
 fn scene(name: &str) -> ShellViewModel {
-    acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    acceptance_scene(name)
 }
 
 fn place(harness: &ShellHarness, key: &str) -> nana_ui::runtime::LayoutBox {

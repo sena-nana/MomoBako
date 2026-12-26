@@ -94,3 +94,22 @@ mod tests {
         assert_eq!(named("暖色"), None);
     }
 }
+
+/// 两种颜色的 RGB 直线距离在这个范围里算同一种颜色。
+const CLOSE_COLOR: i32 = 48;
+
+/// `#RRGGBB` 的三个分量，不分大小写。
+pub(in super::super) fn hex_rgb(text: &str) -> Option<[i32; 3]> {
+    let hex = text.trim().strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = i32::from_str_radix(hex, 16).ok()?;
+    Some([value >> 16, (value >> 8) & 0xff, value & 0xff])
+}
+
+/// 两种颜色算不算同一种。
+pub(in super::super) fn close_color(left: [i32; 3], right: [i32; 3]) -> bool {
+    let distance: i32 = (0..3).map(|at| (left[at] - right[at]).pow(2)).sum();
+    distance <= CLOSE_COLOR.pow(2)
+}

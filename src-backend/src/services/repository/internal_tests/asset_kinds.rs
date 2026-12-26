@@ -34,12 +34,9 @@ fn browse(state: &RepositoryState, repo_id: &str) -> BTreeMap<String, Option<Str
         .collect()
 }
 
-fn search(state: &RepositoryState, repo_id: &str, filter: serde_json::Value) -> Vec<String> {
-    let mut request = serde_json::json!({ "query": "", "repoId": repo_id });
-    request
-        .as_object_mut()
-        .unwrap()
-        .extend(filter.as_object().unwrap().clone());
+fn search(state: &RepositoryState, repo_id: &str, condition: serde_json::Value) -> Vec<String> {
+    let request =
+        serde_json::json!({ "repoId": repo_id, "query": { "version": 2, "where": condition } });
     let mut paths = state
         .search_assets(serde_json::from_value(request).expect("request should parse"))
         .expect("search should complete")
@@ -104,17 +101,19 @@ fn mixed_folder_gets_a_kind_per_asset_and_filters_by_it() {
 
     let by = |filter| search(&state, &repo_id, filter);
     assert_eq!(
-        by(serde_json::json!({ "assetKinds": ["image", "anime"] })),
+        by(serde_json::json!({ "field": "asset.kind", "op": "is", "value": ["image", "anime"] })),
         ["cover.png", "episode.mkv"]
     );
     assert_eq!(
-        by(serde_json::json!({ "excludeAssetKinds": ["video"] })),
+        by(
+            serde_json::json!({ "none": [{ "field": "asset.kind", "op": "is", "value": "video" }] })
+        ),
         ["cover.png", "episode.mkv", "notes.txt"]
     );
     assert_eq!(
-        by(serde_json::json!({ "assetKinds": [" "] })),
+        by(serde_json::json!({ "all": [] })),
         Vec::<String>::new(),
-        "只有空项等于没有条件，空搜索不返回全部"
+        "没有条件的搜索不返回全部"
     );
 
     state
@@ -123,10 +122,8 @@ fn mixed_folder_gets_a_kind_per_asset_and_filters_by_it() {
             smart_folder_id: Some("smart-anime".to_string()),
             parent_id: None,
             name: "Anime".to_string(),
-            filter: SmartFolderFilter {
-                asset_kinds: Some(vec!["anime".to_string()]),
-                ..SmartFolderFilter::default()
-            },
+            query: EntryQuery::of(Condition::field("asset.kind", "is", "anime")),
+            inherits: true,
         })
         .expect("smart folder should be created");
     let results = state
@@ -139,15 +136,12 @@ fn mixed_folder_gets_a_kind_per_asset_and_filters_by_it() {
     let queried = state
         .query_entries(
             &repo_id,
-            SmartFolderFilter {
-                asset_kinds: Some(vec![" anime ".to_string()]),
-                ..SmartFolderFilter::default()
-            },
+            EntryQuery::of(Condition::field("asset.kind", "is", "anime")),
         )
         .expect("unsaved filter should query");
     assert_eq!(queried.results[0].path, "episode.mkv");
     assert_eq!(queried.results.len(), 1);
-    assert_eq!(queried.filter.asset_kinds, Some(vec!["anime".to_string()]));
+    assert!(queried.unread.is_empty());
 
     // 用户写明的类型优先于规则，下一次读取就生效。
     set_metadata(
@@ -289,12 +283,9 @@ fn gaps_are_counted_over_the_whole_library() {
         let group = group.expect("episodes should be grouped");
         (group.count, group.missing)
     };
-    let filter = SmartFolderFilter {
-        formats: Some(vec!["mkv".to_string()]),
-        ..SmartFolderFilter::default()
-    };
+    let query = EntryQuery::of(Condition::field("asset.extension", "is", "mkv"));
     let narrowed = state
-        .query_entries(&repo_id, filter)
+        .query_entries(&repo_id, query)
         .expect("filter should query");
     assert_eq!(
         gaps(narrowed.results),

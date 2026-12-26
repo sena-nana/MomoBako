@@ -563,6 +563,7 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
         for repo_id in repo_ids {
             folders::reconcile_folder_ids(connection, &repo_id)?;
         }
+        convert_smart_folders(connection)?;
     }
     connection.execute(
         r#"
@@ -572,6 +573,57 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
         "#,
         [REPO_SCHEMA_VERSION],
     )?;
+    Ok(())
+}
+
+/// 旧智能文件夹转成条件树。原来的 `filter_json` 留着备查。
+fn convert_smart_folders(connection: &Connection) -> Result<(), rusqlite::Error> {
+    let columns = connection
+        .prepare("PRAGMA table_info(smart_folders)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (column, definition) in [
+        ("query_json", r#"TEXT NOT NULL DEFAULT '{"version":2}'"#),
+        ("inherits", "INTEGER NOT NULL DEFAULT 1"),
+        ("detached_by_upgrade", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !columns.iter().any(|known| known == column) {
+            connection.execute(
+                &format!("ALTER TABLE smart_folders ADD COLUMN {column} {definition}"),
+                [],
+            )?;
+        }
+    }
+    let folders = connection
+        .prepare("SELECT smart_folder_id, parent_id, filter_json FROM smart_folders")?
+        .query_map([], |row| {
+            Ok(LegacyFolder {
+                id: row.get(0)?,
+                parent_id: row.get(1)?,
+                filter: LegacyFilter::read(&row.get::<_, String>(2)?),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (folder, converted) in folders.iter().zip(convert_folders(&folders)) {
+        let query = serde_json::to_string(&converted.query)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        connection.execute(
+            r#"
+            UPDATE smart_folders SET query_json = ?2, inherits = ?3, detached_by_upgrade = ?4
+            WHERE smart_folder_id = ?1
+            "#,
+            params![folder.id, query, converted.inherits, converted.detached],
+        )?;
+        if converted.detached {
+            crate::app_log!(
+                "info",
+                "repository.migration",
+                "smartFolderDetached",
+                "这个智能文件夹改成不继承父级，列出来的东西和以前一样。",
+                serde_json::json!({ "smartFolderId": folder.id })
+            );
+        }
+    }
     Ok(())
 }
 

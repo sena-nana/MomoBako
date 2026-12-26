@@ -19,17 +19,14 @@ fn filter_actions_switch_to_the_results_only_when_they_apply() {
     send(&mut model, InspectMessage::ToggleFilterBar);
     send(
         &mut model,
-        InspectMessage::SetAdvanced {
-            field: AdvancedField::Metadata,
-            value: "a=b".into(),
-        },
+        InspectMessage::ToggleFacetValues("artist".into()),
     );
     assert_eq!(
         model.workspace.panel,
         WorkspacePanel::Files,
-        "只改输入不切面板"
+        "展开取值不切面板"
     );
-    send(&mut model, InspectMessage::ApplyAdvanced);
+    send(&mut model, InspectMessage::SetMinimumRating(Some(3.0)));
     assert_eq!(model.workspace.panel, WorkspacePanel::SmartFolder);
 
     let mut read_only = ShellViewModel::default();
@@ -39,8 +36,8 @@ fn filter_actions_switch_to_the_results_only_when_they_apply() {
     read_only.workspace.panel = WorkspacePanel::Files;
     send(
         &mut read_only,
-        InspectMessage::ToggleFilter {
-            key: FilterList::Tags,
+        InspectMessage::ToggleValue {
+            field: "tags".into(),
             value: "png".into(),
         },
     );
@@ -49,13 +46,13 @@ fn filter_actions_switch_to_the_results_only_when_they_apply() {
         WorkspacePanel::SmartFolder,
         "只读仓库也能筛选"
     );
-    assert_eq!(read_only.inspect.filters.tags, ["png"]);
+    assert_eq!(read_only.inspect.criteria.chosen(fields::TAGS), ["png"]);
 }
 
 #[test]
 fn opening_a_hit_browses_its_folder_then_loads_the_asset() {
     let mut model = shell();
-    model.inspect.query = "图".into();
+    model.inspect.criteria.items = vec![words("图")];
     model.inspect.search_ui.everywhere = true;
     model.workspace.panel = WorkspacePanel::Search;
     model.workspace.library_category = LibraryCategory::Recent;
@@ -191,7 +188,7 @@ fn opening_a_hit_in_another_repository_switches_first_and_keeps_the_search() {
     model.workspace.repositories.push(repository("other", true));
     model.workspace.panel = WorkspacePanel::Search;
     model.inspect.filter_bar_open = true;
-    model.inspect.query = "封面".into();
+    model.inspect.criteria.items = vec![words("封面")];
     model.inspect.search_ui.everywhere = true;
     model.inspect.results = vec![row("other", "asset-9", "pics/cover.png")];
     send(
@@ -202,7 +199,11 @@ fn opening_a_hit_in_another_repository_switches_first_and_keeps_the_search() {
         },
     );
     assert_eq!(model.workspace.active_repo_id.as_deref(), Some("other"));
-    assert_eq!(model.inspect.query, "封面", "返回还能接着看");
+    assert_eq!(
+        model.inspect.criteria.items,
+        [words("封面")],
+        "返回还能接着看"
+    );
     assert!(!model.inspect.filter_bar_open, "切换资源库收起更多条件");
     assert_eq!(
         model.workspace.startup.status,
@@ -270,7 +271,11 @@ fn opening_a_hit_in_another_repository_switches_first_and_keeps_the_search() {
         "目录到达后选中命中"
     );
     assert!(previewing(&model), "换完仓库、目录到达后立刻打开预览");
-    assert_eq!(model.inspect.query, "封面", "看着命中时条件还在");
+    assert_eq!(
+        model.inspect.criteria.items,
+        [words("封面")],
+        "看着命中时条件还在"
+    );
     assert!(model.inspect.search_ui.everywhere);
     assert!(matches!(
         model.inspect.effects.last(),
@@ -352,7 +357,7 @@ fn a_superseded_folder_read_drops_the_pending_hit() {
     );
     // 文件列的点击在搜索归约之前就被消费，这里直接模拟另一处目录已经读完。
     model.files.loading = false;
-    send(&mut model, InspectMessage::SetQuery("x".into()));
+    send(&mut model, InspectMessage::RunSearch);
     model.inspect.take_effects();
     model.reduce(ShellMessage::FileBrowserLoaded(Ok(browser(
         "repo",
@@ -425,21 +430,15 @@ fn snapshots_feed_facets_and_switching_repository_resets_search() {
     assert_eq!(model.inspect.search_ui.facets.len(), 1);
     assert_eq!(model.inspect.search_ui.facets[0].tags, ["封面"]);
 
-    model.inspect.query = "封面".into();
-    model.inspect.filters.facets = vec![crate::backend::services::repository::FacetFilter {
-        key: "extension".into(),
-        values: vec!["png".into()],
-    }];
+    model.inspect.criteria.items = vec![words("封面")];
     model.inspect.filter_bar_open = true;
-    model.inspect.search_ui.draft.exclude_query = "草稿".into();
     model.reduce(ShellMessage::SelectWorkspaceRepository("repo".into()));
-    assert_eq!(model.inspect.query, "封面", "选同一个仓库不清空");
-    model.reduce(ShellMessage::SelectWorkspaceRepository("other".into()));
-    assert!(model.inspect.query.is_empty());
-    assert!(model.inspect.filters.facets.is_empty());
-    assert!(!model.inspect.filter_bar_open);
     assert_eq!(
-        model.inspect.search_ui.draft.exclude_query, "",
-        "条件没了，草稿也不留"
+        model.inspect.criteria.items,
+        [words("封面")],
+        "选同一个仓库不清空"
     );
+    model.reduce(ShellMessage::SelectWorkspaceRepository("other".into()));
+    assert!(model.inspect.criteria.is_empty());
+    assert!(!model.inspect.filter_bar_open);
 }

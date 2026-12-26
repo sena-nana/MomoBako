@@ -20,11 +20,7 @@ use crate::shell::{
 };
 
 pub(super) fn scene(name: &str) -> ShellViewModel {
-    crate::shell::acceptance_gap_models()
-        .into_iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("没有场景 {name}"))
-        .1
+    crate::shell::acceptance_scene(name)
 }
 
 /// 和对话框无关的后台消息：日志广播、缩略图、任务进度、播放音量和标题栏搜索。
@@ -67,7 +63,7 @@ fn background_messages() -> Vec<ShellMessage> {
             updated_at: "now".into(),
         }]),
         ShellMessage::Player(PlayerMessage::SetVolume(0.5)),
-        ShellMessage::Inspect(InspectMessage::SetQuery("封面".into())),
+        ShellMessage::Inspect(InspectMessage::ToggleFacetValues("封面".into())),
     ]
 }
 

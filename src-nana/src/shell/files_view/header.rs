@@ -1,7 +1,8 @@
 //! 文件页最上面的标题和一句话：「夏日企划」，「128 项，按 添加时间 排成 瀑布流」。
 //!
 //! 排序和布局是句子里的两个词，点了展开菜单；上级目录、清空记录、还原和清空回收站也写在这一句里。
-//! 按条件看时标题照条件写，后面能把条件存成智能文件夹。库类型视图的标签和标题排在同一行。放不下时整句换行。
+//! 按条件看时标题照条件写，后面能把条件存成智能文件夹；
+//! 打开智能文件夹时标题下先是它收什么（`smart_sentence.rs`）。库类型视图的标签和标题排在同一行。放不下时整句换行。
 //!
 //! 常驻：只建一次，按字段绑定；上级目录是带键的 `each`。
 
@@ -19,6 +20,7 @@ use super::super::library_views::{ViewBody, words};
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::super::{InspectMessage, ShellMessage, ShellViewModel, kind_view};
 use super::library_tabs::{self, TabSignals};
+use super::smart_sentence::{self, SmartSignals};
 use super::style;
 use super::toolbar::{self, ArrangeSignals};
 use super::{file_message, round};
@@ -45,6 +47,8 @@ struct Sentence {
     count: String,
     /// 能换排序时写「按 名称 排成」，不能换时直接写「排成」。
     sorted: bool,
+    /// 顺序的方向，写在「排成」前面。只有智能文件夹写出来。
+    direction: &'static str,
     /// 库类型视图没读完整，可以再读一次。
     retry: bool,
     /// 正在按条件看，可以存成智能文件夹。
@@ -64,6 +68,7 @@ pub(super) struct HeaderSignals {
     steps: Signal<Vec<Step>>,
     arrange: ArrangeSignals,
     tabs: TabSignals,
+    smart: SmartSignals,
 }
 
 impl HeaderSignals {
@@ -76,6 +81,7 @@ impl HeaderSignals {
             steps: signal(steps(model)),
             arrange: ArrangeSignals::new(model, &ctx),
             tabs: TabSignals::new(model),
+            smart: SmartSignals::new(model),
         }
     }
 
@@ -87,6 +93,7 @@ impl HeaderSignals {
         self.steps.try_set_if_changed(steps(model));
         self.arrange.write(model, &ctx);
         self.tabs.write(model);
+        self.smart.write(model);
     }
 }
 
@@ -95,6 +102,11 @@ fn sentence(model: &ShellViewModel, ctx: &FileContext) -> Sentence {
         title: title(model, ctx),
         count: count(model, ctx),
         sorted: toolbar::sortable(model, ctx),
+        direction: if smart_sentence::shown(model).is_some() {
+            toolbar::sort(model).direction_text()
+        } else {
+            ""
+        },
         retry: model.library_views.partial_error().is_some(),
         savable: model.workspace.panel == WorkspacePanel::SmartFolder
             && model.sidebar.filter_view().is_some(),
@@ -180,17 +192,19 @@ fn parents(model: &ShellViewModel, ctx: &FileContext) -> Vec<Parent> {
     parents
 }
 
-/// 有多少项。智能文件夹带着条件，库类型视图写自己的一句，读取中为空。
+/// 有多少项。库类型视图写自己的一句，读取中为空。
 fn count(model: &ShellViewModel, ctx: &FileContext) -> String {
     let files = &model.files;
+    if smart_sentence::shown(model).is_some() {
+        // 改条件时照旧写上一次的，数出来再换。
+        let result = model.sidebar.shown_result();
+        return result.map_or_else(String::new, |result| format!("现在有 {} 项", result.count));
+    }
     if model.workspace.panel == WorkspacePanel::SmartFolder {
         if model.sidebar.smart_loading {
             return String::new();
         }
-        if model.sidebar.filter_view().is_some() {
-            return kind_view::filter_subline(model);
-        }
-        return model.sidebar.smart_summary();
+        return kind_view::filter_subline(model);
     }
     if files.loading || !files.error.is_empty() {
         return String::new();
@@ -315,6 +329,7 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
             .key("file-sentence"),
         toolbar::sort_menu(signals.arrange),
         widget(plain("排成"))
+            .prop::<String, fields::text::value>(read(|view| format!("{}排成", view.direction)))
             .visible(move || sentence.with(|view| view.sorted))
             .key("file-sentence-layout"),
         toolbar::layout_menu(signals.arrange),
@@ -344,7 +359,7 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
             .grow(1.0),
     )
     .visible(shown)
-    .children((first, line));
+    .children((first, smart_sentence::smart_sentence(signals.smart), line));
     let back = round(CHEVRON_LEFT, "返回", ControlSize::Large)
         .visible(move || sentence.with(|view| view.packed))
         .key("archive-back")
