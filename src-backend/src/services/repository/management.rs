@@ -47,7 +47,6 @@ pub(super) fn create_repository(
         name: &request.name,
         root_path: "",
         status: "ready",
-        assets: &[],
     };
     initialize_repository_directory(&state.root, &repo_root, &seed, &backend)?;
 
@@ -156,7 +155,6 @@ pub(super) fn import_repository(
         name: &repo_name,
         root_path: "",
         status: "ready",
-        assets: &[],
     };
 
     if !repository_meta_dir(&repo_root).exists() && !legacy_repository_meta_dir(&repo_root).exists()

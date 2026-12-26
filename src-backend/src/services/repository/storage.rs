@@ -121,7 +121,7 @@ impl RepositoryState {
             Ok((connection, _)) => connection,
             Err(DatabaseOpenError::Empty) => return Ok(None),
             Err(error) if error.is_damaged() => return Ok(None),
-            Err(error @ DatabaseOpenError::Newer(_)) => {
+            Err(error @ DatabaseOpenError::Newer) => {
                 return Ok(Some(RepositoryStorage::NewerVersion(error.into())));
             }
             // 磁盘满、没有权限、被占用、升级没成功都不是损坏：库原样留着，把错误交出去。

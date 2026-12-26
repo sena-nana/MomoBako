@@ -324,23 +324,6 @@ pub(in super::super) fn remove_entry_thumbnail_record(
     Ok(())
 }
 
-pub(in super::super) fn update_asset_thumbnail_path(
-    connection: &Connection,
-    repo_id: &str,
-    asset_id: &str,
-    thumbnail_path: Option<&str>,
-) -> Result<(), rusqlite::Error> {
-    connection.execute(
-        r#"
-        UPDATE assets
-        SET thumbnail_path = ?3, updated_at = ?4
-        WHERE repo_id = ?1 AND asset_id = ?2
-        "#,
-        params![repo_id, asset_id, thumbnail_path, now_rfc3339()],
-    )?;
-    Ok(())
-}
-
 pub(in super::super) fn normalize_asset_summaries(
     connection: &Connection,
     repo: &RepositoryRecord,
@@ -404,13 +387,8 @@ pub(in super::super) fn normalize_asset_thumbnail_path(
         thumbnail_path,
     )?;
     if normalized != original_path {
-        update_asset_thumbnail_path(
-            connection,
-            &repo.summary.repo_id,
-            asset_id,
-            normalized.as_deref(),
-        )
-        .map_err(db_error)?;
+        asset_store::set_asset_thumbnail(connection, asset_id, normalized.as_deref())
+            .map_err(db_error)?;
     }
     Ok(normalized)
 }

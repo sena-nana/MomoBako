@@ -26,10 +26,6 @@ pub(super) fn apply_revision_state(
             .into_iter()
             .map(|entry| (entry.key, (entry.value, entry.updated_at)))
             .collect::<HashMap<_, _>>();
-        tx.execute(
-            "DELETE FROM metadata WHERE asset_id = ?1",
-            [&target_asset_id],
-        )?;
         // 代表哪个文件夹要看文件在哪，互为别名的几个素材各写各的。
         let mut target_map = target_map.clone();
         if target_asset_id != asset_id {
@@ -38,43 +34,26 @@ pub(super) fn apply_revision_state(
                 target_map.insert(whole_folder::FOLDER_LEVELS_KEY.into(), levels.clone());
             }
         }
-        for (key, value) in &target_map {
-            let updated_at = changed_at
-                .get(key)
-                .filter(|(before, _)| before == value)
-                .map_or(&now, |(_, updated_at)| updated_at);
-            tx.execute(
-                r#"
-                INSERT INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-                VALUES (?1, ?2, ?3, ?4, 1, ?5)
-                "#,
-                params![
-                    target_asset_id,
-                    key,
-                    infer_value_type(value),
-                    value.to_string(),
-                    updated_at
-                ],
-            )?;
-        }
+        asset_store::replace_metadata(
+            tx,
+            &target_asset_id,
+            target_map.iter().map(|(key, value)| {
+                let updated_at = changed_at
+                    .get(key)
+                    .filter(|(before, _)| before == value)
+                    .map_or(&now, |(_, updated_at)| updated_at);
+                (key, value, updated_at.as_str())
+            }),
+        )?;
         if target_map.contains_key("tagGroups") {
-            replace_asset_tags(
+            asset_store::replace_tags(
                 tx,
                 &target_asset_id,
                 &metadata_tags_from_tag_groups(target_map.get("tagGroups")),
             )?;
         }
 
-        let next_version: i64 = tx.query_row(
-            "SELECT version + 1 FROM assets WHERE repo_id = ?1 AND asset_id = ?2",
-            params![repo_id, target_asset_id],
-            |row| row.get(0),
-        )?;
-
-        tx.execute(
-            "UPDATE assets SET version = ?3, updated_at = ?4, modified_at = ?4 WHERE repo_id = ?1 AND asset_id = ?2",
-            params![repo_id, target_asset_id, next_version, now],
-        )?;
+        let next_version = asset_store::bump_asset_version(tx, &target_asset_id, &now)?;
         let revision_id = format!("rev-{}-{}", target_asset_id, next_version);
         tx.execute(
             r#"
@@ -133,7 +112,7 @@ pub(super) fn sync_mirrored_source_metadata(
     };
     for key in metadata_keys {
         if let Some(value) = source_payload.get(key).cloned() {
-            upsert_metadata_value(connection, asset_id, key, &value)?;
+            asset_store::put_metadata(connection, asset_id, key, &value, &now_rfc3339())?;
         }
     }
     Ok(())
@@ -489,19 +468,7 @@ pub(super) fn ensure_default_metadata(
             } else {
                 value
             };
-            tx.execute(
-                r#"
-                INSERT OR IGNORE INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-                VALUES (?1, ?2, ?3, ?4, 1, ?5)
-                "#,
-                params![
-                    asset_id,
-                    key,
-                    infer_value_type(value),
-                    value.to_string(),
-                    added_to_library_at
-                ],
-            )?;
+            asset_store::seed_metadata(tx, asset_id, key, value, added_to_library_at)?;
         }
         if let Some(title) = plugin_defaults.get("title") {
             fill_seeded_title(tx, asset_id, filename, title, added_to_library_at)?;
@@ -546,76 +513,11 @@ pub(super) fn ensure_default_metadata(
         if overwrite_existing
             && !plugin_defaults.is_some_and(|defaults| defaults.contains_key(&key))
         {
-            tx.execute(
-                r#"
-                INSERT OR REPLACE INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-                VALUES (?1, ?2, ?3, ?4, 1, ?5)
-                "#,
-                params![
-                    asset_id,
-                    key,
-                    infer_value_type(&value),
-                    value.to_string(),
-                    added_to_library_at
-                ],
-            )?;
+            asset_store::reset_metadata(tx, asset_id, &key, &value, added_to_library_at)?;
         } else {
-            tx.execute(
-                r#"
-                INSERT OR IGNORE INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-                VALUES (?1, ?2, ?3, ?4, 1, ?5)
-                "#,
-                params![
-                    asset_id,
-                    key,
-                    infer_value_type(&value),
-                    value.to_string(),
-                    added_to_library_at
-                ],
-            )?;
+            asset_store::seed_metadata(tx, asset_id, &key, &value, added_to_library_at)?;
         }
     }
-    Ok(())
-}
-
-pub(super) fn upsert_metadata_value(
-    connection: &Connection,
-    asset_id: &str,
-    key: &str,
-    value: &serde_json::Value,
-) -> Result<(), rusqlite::Error> {
-    let now = now_rfc3339();
-    connection.execute(
-        r#"
-        INSERT INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-        VALUES (?1, ?2, ?3, ?4, 1, ?5)
-        ON CONFLICT(asset_id, key)
-        DO UPDATE SET
-          value_type = excluded.value_type,
-          value_json = excluded.value_json,
-          version = metadata.version + 1,
-          updated_at = excluded.updated_at
-        "#,
-        params![
-            asset_id,
-            key,
-            infer_value_type(value),
-            value.to_string(),
-            now
-        ],
-    )?;
-    Ok(())
-}
-
-pub(super) fn delete_metadata_value(
-    connection: &Connection,
-    asset_id: &str,
-    key: &str,
-) -> Result<(), rusqlite::Error> {
-    connection.execute(
-        "DELETE FROM metadata WHERE asset_id = ?1 AND key = ?2",
-        params![asset_id, key],
-    )?;
     Ok(())
 }
 
@@ -625,7 +527,7 @@ pub(super) fn sync_thumbnail_palette_metadata(
     thumbnail_path: Option<&str>,
 ) -> Result<(), rusqlite::Error> {
     let Some(thumbnail_path) = thumbnail_path else {
-        return delete_metadata_value(connection, asset_id, "thumbnailPalette");
+        return asset_store::remove_metadata(connection, asset_id, "thumbnailPalette");
     };
 
     let colors = extract_thumbnail_palette(Path::new(thumbnail_path)).map_err(|error| {
@@ -635,14 +537,15 @@ pub(super) fn sync_thumbnail_palette_metadata(
         )))
     })?;
     if colors.is_empty() {
-        return delete_metadata_value(connection, asset_id, "thumbnailPalette");
+        return asset_store::remove_metadata(connection, asset_id, "thumbnailPalette");
     }
 
-    upsert_metadata_value(
+    asset_store::put_metadata(
         connection,
         asset_id,
         "thumbnailPalette",
         &serde_json::json!(colors),
+        &now_rfc3339(),
     )
 }
 
@@ -749,10 +652,7 @@ fn fill_seeded_title(
     };
     let current = BTreeMap::from([("title".to_string(), parse_json_column(&seeded)?)]);
     if candidate_field_vacant(&current, filename, "title") {
-        tx.execute(
-            "UPDATE metadata SET value_type = ?2, value_json = ?3, version = version + 1, updated_at = ?4 WHERE asset_id = ?1 AND key = 'title'",
-            params![asset_id, infer_value_type(title), title.to_string(), now],
-        )?;
+        asset_store::put_metadata(tx, asset_id, "title", title, now)?;
     }
     Ok(())
 }

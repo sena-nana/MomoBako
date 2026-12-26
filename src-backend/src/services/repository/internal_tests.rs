@@ -1,7 +1,7 @@
 //! 仓库服务内部测试：共享的测试工作区、插件包构造与仓库夹具，按主题拆到子模块。
 
 use super::browser::mirror_netease_entries_to_assets;
-use super::test_support::playback_test_lock;
+use super::test_support::{playback_test_lock, put_test_metadata};
 use super::*;
 use std::net::TcpListener;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -579,7 +579,6 @@ fn create_repository_without_initial_sync(state: &RepositoryState, repo_root: &P
         name: "Test Repo",
         root_path: "",
         status: "ready",
-        assets: &[],
     };
     initialize_repository_directory(&state.root, repo_root, &seed, &backend)
         .expect("repository files should be prepared");
@@ -675,7 +674,6 @@ fn create_netease_repository_without_initial_sync(
         name: "Netease Test Repo",
         root_path: "",
         status: "ready",
-        assets: &[],
     };
     initialize_repository_directory(&state.root, repo_root, &seed, &backend)
         .expect("repository files should be prepared");

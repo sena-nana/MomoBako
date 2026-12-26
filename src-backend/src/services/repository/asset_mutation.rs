@@ -5,6 +5,18 @@ use super::*;
 /// 让出来的旧素材记录放在哪。`.momo` 里的路径不会被当成资源库的文件。
 const DISPLACED_PREFIX: &str = ".momo/displaced/";
 
+/// 这条路径上的素材，删掉的也算。
+pub(super) fn asset_id_at(
+    connection: &Connection,
+    repo_id: &str,
+    path: &str,
+) -> Result<Option<String>, rusqlite::Error> {
+    connection
+        .prepare_cached("SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2")?
+        .query_row([repo_id, path], |row| row.get(0))
+        .optional()
+}
+
 /// 文件要搬进 `target_path`：那里可能还留着以前删掉的文件的记录，路径不能重复，先把旧记录挪开。
 /// 旧记录不删，标签和历史还在，等位置空出来再放回去（见 [`restore_displaced_record`]）。
 fn displace_record_at(
@@ -12,14 +24,10 @@ fn displace_record_at(
     repo_id: &str,
     target_path: &str,
 ) -> Result<(), rusqlite::Error> {
-    tx.execute(
-        r#"
-        UPDATE assets
-        SET path = ?3 || asset_id || '/' || path, status = 'deleted'
-        WHERE repo_id = ?1 AND path = ?2
-        "#,
-        params![repo_id, target_path, DISPLACED_PREFIX],
-    )?;
+    if let Some(asset_id) = asset_id_at(tx, repo_id, target_path)? {
+        let parked = format!("{DISPLACED_PREFIX}{asset_id}/{target_path}");
+        asset_store::park_asset(tx, &asset_id, &parked)?;
+    }
     tx.execute(
         "DELETE FROM entry_thumbnails WHERE repo_id = ?1 AND path = ?2 AND kind = 'file'",
         params![repo_id, target_path],
@@ -34,20 +42,22 @@ fn restore_displaced_record(
     path: &str,
 ) -> Result<(), rusqlite::Error> {
     // 写成区间才能用上路径索引，不然每移一个文件都要扫全表。
-    tx.execute(
-        r#"
-        UPDATE assets
-        SET path = ?2
-        WHERE asset_id = (
-          SELECT asset_id FROM assets
-          WHERE repo_id = ?1 AND path >= ?3 AND path < ?4 AND status = 'deleted'
-            AND path = ?3 || asset_id || '/' || ?2
-          ORDER BY updated_at DESC LIMIT 1
+    let displaced = tx
+        .query_row(
+            r#"
+            SELECT asset_id FROM assets
+            WHERE repo_id = ?1 AND path >= ?3 AND path < ?4 AND status = 'deleted'
+              AND path = ?3 || asset_id || '/' || ?2
+            ORDER BY updated_at DESC LIMIT 1
+            "#,
+            params![repo_id, path, DISPLACED_PREFIX, ".momo/displaced0"],
+            |row| row.get::<_, String>(0),
         )
-        "#,
-        params![repo_id, path, DISPLACED_PREFIX, ".momo/displaced0"],
-    )?;
-    Ok(())
+        .optional()?;
+    match displaced {
+        Some(asset_id) => asset_store::park_asset(tx, &asset_id, path),
+        None => Ok(()),
+    }
 }
 
 /// 文件改名或换位置以后，把它的素材记录、缩略图、硬链接关联和待确认的硬链接都换到新路径。
@@ -60,34 +70,22 @@ pub(super) fn rename_file_asset_record(
     new_extension: &str,
     modified_at: &str,
 ) -> Result<(), rusqlite::Error> {
-    let known = tx
-        .query_row(
-            "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2",
-            params![repo_id, source_path],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-    let Some(asset_id) = known else {
+    let Some(asset_id) = asset_id_at(tx, repo_id, source_path)? else {
         return Ok(());
     };
     whole_folder::forget_left_folder(tx, &asset_id, source_path, target_path, source_path)?;
     if source_path != target_path {
         displace_record_at(tx, repo_id, target_path)?;
     }
-    tx.execute(
-        r#"
-        UPDATE assets
-        SET path = ?3, filename = ?4, extension = ?5, modified_at = ?6, updated_at = ?6
-        WHERE repo_id = ?1 AND path = ?2
-        "#,
-        params![
-            repo_id,
-            source_path,
-            target_path,
-            new_name,
-            new_extension,
-            modified_at
-        ],
+    asset_store::relocate_asset(
+        tx,
+        &asset_id,
+        &asset_store::AssetLocation {
+            path: target_path,
+            filename: new_name,
+            extension: new_extension,
+            modified_at,
+        },
     )?;
 
     tx.execute(
@@ -180,13 +178,15 @@ pub(super) fn rename_directory_asset_records(
             .unwrap_or_default();
         whole_folder::forget_left_folder(tx, &asset_id, &old_path, &new_path, source_path)?;
 
-        tx.execute(
-            r#"
-            UPDATE assets
-            SET path = ?3, filename = ?4, extension = ?5, updated_at = ?6, modified_at = ?6
-            WHERE repo_id = ?1 AND asset_id = ?2
-            "#,
-            params![repo_id, asset_id, new_path, filename, extension, now],
+        asset_store::relocate_asset(
+            tx,
+            &asset_id,
+            &asset_store::AssetLocation {
+                path: &new_path,
+                filename: &filename,
+                extension: &extension,
+                modified_at: &now,
+            },
         )?;
         tx.execute(
             r#"
@@ -282,20 +282,7 @@ pub(super) fn rename_directory_move_asset_records(
     source_path: &str,
     target_path: &str,
 ) -> Result<(), rusqlite::Error> {
-    let existing = tx
-        .query_row(
-            r#"
-            SELECT asset_id
-            FROM assets
-            WHERE repo_id = ?1 AND path = ?2
-            LIMIT 1
-            "#,
-            params![repo_id, source_path],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-
-    if let Some(asset_id) = existing {
+    if let Some(asset_id) = asset_id_at(tx, repo_id, source_path)? {
         whole_folder::forget_left_folder(tx, &asset_id, source_path, target_path, source_path)?;
         let filename = Path::new(target_path)
             .file_name()
@@ -307,13 +294,15 @@ pub(super) fn rename_directory_move_asset_records(
             .unwrap_or_default();
         let now = now_rfc3339();
 
-        tx.execute(
-            r#"
-            UPDATE assets
-            SET path = ?3, filename = ?4, extension = ?5, updated_at = ?6, modified_at = ?6
-            WHERE repo_id = ?1 AND path = ?2
-            "#,
-            params![repo_id, source_path, target_path, filename, extension, now],
+        asset_store::relocate_asset(
+            tx,
+            &asset_id,
+            &asset_store::AssetLocation {
+                path: target_path,
+                filename: &filename,
+                extension: &extension,
+                modified_at: &now,
+            },
         )?;
         tx.execute(
             r#"
@@ -336,22 +325,8 @@ pub(super) fn mark_file_asset_deleted(
     repo_id: &str,
     path: &str,
 ) -> Result<(), rusqlite::Error> {
-    let asset_id = tx
-        .query_row(
-            "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2",
-            params![repo_id, path],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-    tx.execute(
-        r#"
-        UPDATE assets
-        SET status = 'deleted', updated_at = ?3
-        WHERE repo_id = ?1 AND path = ?2
-        "#,
-        params![repo_id, path, now_rfc3339()],
-    )?;
-    if let Some(asset_id) = asset_id {
+    if let Some(asset_id) = asset_id_at(tx, repo_id, path)? {
+        asset_store::mark_asset_deleted(tx, &asset_id, &now_rfc3339())?;
         mark_hardlink_member_missing(tx, repo_id, &asset_id)?;
     }
     Ok(())
@@ -374,15 +349,9 @@ pub(super) fn mark_directory_assets_deleted(
         row.get::<_, String>(0)
     })?;
     let asset_ids = asset_rows.collect::<Result<Vec<_>, _>>()?;
-    tx.execute(
-        r#"
-        UPDATE assets
-        SET status = 'deleted', updated_at = ?4
-        WHERE repo_id = ?1 AND (path = ?2 OR path LIKE ?3)
-        "#,
-        params![repo_id, path, prefix, now_rfc3339()],
-    )?;
+    let now = now_rfc3339();
     for asset_id in asset_ids {
+        asset_store::mark_asset_deleted(tx, &asset_id, &now)?;
         mark_hardlink_member_missing(tx, repo_id, &asset_id)?;
     }
     Ok(())

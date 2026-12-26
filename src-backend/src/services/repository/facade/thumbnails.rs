@@ -361,16 +361,10 @@ impl RepositoryState {
         };
 
         if thumbnail_custom {
-            update_asset_thumbnail_path(&connection, &request.repo_id, &asset_id, None)
-                .map_err(db_error)?;
+            asset_store::set_asset_thumbnail(&connection, &asset_id, None).map_err(db_error)?;
         } else {
-            update_asset_thumbnail_path(
-                &connection,
-                &request.repo_id,
-                &asset_id,
-                thumbnail_path.as_deref(),
-            )
-            .map_err(db_error)?;
+            asset_store::set_asset_thumbnail(&connection, &asset_id, thumbnail_path.as_deref())
+                .map_err(db_error)?;
         }
         // 字体的样张是白纸黑字，记下来会混进按颜色找。用户自己换的图照记。
         let specimen = !thumbnail_custom

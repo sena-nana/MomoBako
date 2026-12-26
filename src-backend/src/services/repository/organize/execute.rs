@@ -772,15 +772,8 @@ fn record_location(
             .map_err(db_error)?;
     }
     // 断电以后先跑过一次同步的，这个素材可能已经被记成删除。
-    tx.execute(
-        "UPDATE assets
-         SET status = CASE status WHEN 'deleted' THEN 'synced' ELSE status END,
-             local_absolute_path = CASE WHEN local_absolute_path IS NULL THEN NULL ELSE ?3 END
-         WHERE asset_id = ?1 AND path = ?2",
-        params![asset_id, to, absolute.to_string_lossy().to_string()],
-    )
-    .map_err(db_error)?;
-    Ok(())
+    asset_store::confirm_asset_present(tx, asset_id, to, &absolute.to_string_lossy())
+        .map_err(db_error)
 }
 
 /// 新文件夹写进目录索引，文件夹树不用等下一次同步。

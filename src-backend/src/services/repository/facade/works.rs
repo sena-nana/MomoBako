@@ -86,7 +86,8 @@ impl RepositoryState {
             (LAUNCH_COUNT, count.into()),
             (LAST_LAUNCHED, now_rfc3339().into()),
         ] {
-            upsert_metadata_value(&connection, &asset_id, key, &value).map_err(db_error)?;
+            asset_store::put_metadata(&connection, &asset_id, key, &value, &now_rfc3339())
+                .map_err(db_error)?;
         }
         Ok(())
     }

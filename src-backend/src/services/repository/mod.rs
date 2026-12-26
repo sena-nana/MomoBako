@@ -27,6 +27,7 @@ mod archive_extract;
 mod asset_group;
 mod asset_kind;
 mod asset_mutation;
+mod asset_store;
 mod atomic_io;
 mod browser;
 mod cache_usage;

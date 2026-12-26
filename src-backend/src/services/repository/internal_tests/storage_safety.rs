@@ -236,7 +236,7 @@ fn concurrent_opens_rebuild_a_damaged_database_once() {
                     let asset_id: String = connection
                         .query_row("SELECT asset_id FROM assets", [], |row| row.get(0))
                         .expect("asset should be visible right after opening");
-                    upsert_metadata_value(
+                    put_test_metadata(
                         &connection,
                         &asset_id,
                         &format!("writer-{writer}"),

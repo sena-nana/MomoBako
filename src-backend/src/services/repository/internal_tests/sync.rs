@@ -518,7 +518,7 @@ fn sync_mirrored_source_metadata_uses_plugin_manifest_rules_without_touching_use
         false,
     )
     .expect("default metadata should seed");
-    upsert_metadata_value(&tx, &asset_id, "rating", &serde_json::json!(4))
+    put_test_metadata(&tx, &asset_id, "rating", &serde_json::json!(4))
         .expect("user rating should update");
     let metadata_keys = source_metadata_mirror_keys(&state.root, &repo.backend_record.plugin_id);
     sync_mirrored_source_metadata(
@@ -653,7 +653,7 @@ fn netease_page_asset_hydration_applies_parser_defaults_without_overwriting_user
         .transaction()
         .expect("second transaction should start");
     let asset_id = asset_id_for_path(&repo_id, path);
-    upsert_metadata_value(&tx, &asset_id, "title", &serde_json::json!("用户标题"))
+    put_test_metadata(&tx, &asset_id, "title", &serde_json::json!("用户标题"))
         .expect("user title should update");
     mirror_netease_entries_to_assets(
         &tx,

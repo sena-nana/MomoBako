@@ -103,7 +103,7 @@ fn chosen_status_is_not_covered_by_progress() {
     assert_eq!(continues(&state, &repo_id), ["after.wav"]);
 
     let postpone = |path: &str| {
-        upsert_metadata_value(
+        put_test_metadata(
             &open(&state, &repo_id),
             &ids[path],
             "listeningStatus",

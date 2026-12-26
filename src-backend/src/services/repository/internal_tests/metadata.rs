@@ -108,7 +108,7 @@ fn plugin_metadata_defaults_preserve_existing_values() {
             |row| row.get::<_, String>(0),
         )
         .expect("asset should exist");
-    upsert_metadata_value(&tx, &asset_id, "title", &serde_json::json!("User Title"))
+    put_test_metadata(&tx, &asset_id, "title", &serde_json::json!("User Title"))
         .expect("existing title should update");
     let plugin_defaults = BTreeMap::from([
         ("title".to_string(), serde_json::json!("Plugin Title")),

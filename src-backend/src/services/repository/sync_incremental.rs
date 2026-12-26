@@ -205,14 +205,7 @@ fn mark_changed_path_assets_deleted(
     let assets = active_assets_for_missing_path(tx, &repo.repo_id, path)?;
     let mut result = AssetDeletionResult::default();
     for (asset_id, asset_path) in assets {
-        tx.execute(
-            r#"
-            UPDATE assets
-            SET status = 'deleted', updated_at = ?3
-            WHERE repo_id = ?1 AND asset_id = ?2
-            "#,
-            params![repo.repo_id, asset_id, now],
-        )?;
+        asset_store::mark_asset_deleted(tx, &asset_id, now)?;
         mark_hardlink_member_missing(tx, &repo.repo_id, &asset_id)?;
         insert_event(
             tx,

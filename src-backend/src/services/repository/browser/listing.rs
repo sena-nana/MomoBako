@@ -205,44 +205,27 @@ pub(in super::super) fn mirror_netease_entries_to_assets(
             .modified_at
             .clone()
             .unwrap_or_else(|| synced_at.to_string());
-        tx.execute(
-            r#"
-            INSERT INTO assets (
-              asset_id, repo_id, path, filename, extension, size_bytes,
-              created_at, modified_at, hash, status, version, updated_at, thumbnail_path,
-              is_virtual, provider_id, provider_item_id, source_payload_json, local_absolute_path
-            )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 'synced', 1, ?9, NULL, ?10, ?11, ?12, ?13, ?14)
-            ON CONFLICT(repo_id, path)
-            DO UPDATE SET
-              filename = excluded.filename,
-              extension = excluded.extension,
-              size_bytes = excluded.size_bytes,
-              modified_at = excluded.modified_at,
-              status = 'synced',
-              updated_at = excluded.updated_at,
-              is_virtual = excluded.is_virtual,
-              provider_id = excluded.provider_id,
-              provider_item_id = excluded.provider_item_id,
-              source_payload_json = excluded.source_payload_json,
-              local_absolute_path = excluded.local_absolute_path
-            "#,
-            params![
-                asset_id,
+        // 以前记过的条目可能不是按路径算出来的编号，后面都用查到的那个。
+        let asset_id = asset_store::upsert_listed_asset(
+            tx,
+            &asset_store::AssetRow {
+                asset_id: &asset_id,
                 repo_id,
-                entry.path,
-                entry.name,
-                extension,
-                entry.size_bytes.unwrap_or(0),
-                synced_at,
-                modified_at,
-                synced_at,
-                if entry.is_virtual { 1 } else { 0 },
-                entry.provider_id,
-                entry.provider_item_id,
-                entry.source_payload.as_ref().map(|value| value.to_string()),
-                entry.local_absolute_path
-            ],
+                path: &entry.path,
+                filename: &entry.name,
+                extension: &extension,
+                size_bytes: entry.size_bytes.unwrap_or(0),
+                modified_at: &modified_at,
+                hash: None,
+                status: "synced",
+                thumbnail_path: None,
+                is_virtual: entry.is_virtual,
+                provider_id: entry.provider_id.as_deref(),
+                provider_item_id: entry.provider_item_id.as_deref(),
+                source_payload: entry.source_payload.as_ref(),
+                local_absolute_path: entry.local_absolute_path.as_deref(),
+            },
+            synced_at,
         )?;
         ensure_default_metadata(
             tx,

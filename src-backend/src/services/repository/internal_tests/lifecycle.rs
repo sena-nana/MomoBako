@@ -428,7 +428,6 @@ fn delete_repository_delete_metadata_removes_managed_state_dir_for_uri_repo() {
         name: "网易云删除元数据",
         root_path: "",
         status: "ready",
-        assets: &[],
     };
     upsert_registry_entry(
         &registry,

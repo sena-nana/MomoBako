@@ -300,16 +300,8 @@ pub(super) fn clear_recent_access_history(
         &repo.summary.path,
         &repo.backend_record,
     )?;
-    let cleared_count = connection
-        .execute(
-            r#"
-            UPDATE assets
-            SET last_accessed_at = NULL
-            WHERE repo_id = ?1 AND last_accessed_at IS NOT NULL
-            "#,
-            [&request.repo_id],
-        )
-        .map_err(db_error)?;
+    let cleared_count =
+        asset_store::clear_asset_access(&connection, &request.repo_id).map_err(db_error)?;
 
     Ok(RecentAccessHistoryClearResponse {
         repo_id: request.repo_id,
@@ -795,29 +787,12 @@ fn record_entry_access_in_connection(
     entry_path: &str,
 ) -> Result<String, rusqlite::Error> {
     let recorded_at = now_rfc3339();
-    connection.execute(
-        r#"
-        UPDATE assets
-        SET last_accessed_at = ?3
-        WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'
-        "#,
-        params![repo_id, entry_path, recorded_at],
-    )?;
-    connection.execute(
-        r#"
-        UPDATE assets
-        SET last_accessed_at = NULL
-        WHERE repo_id = ?1
-          AND asset_id NOT IN (
-            SELECT asset_id
-            FROM assets
-            WHERE repo_id = ?1 AND last_accessed_at IS NOT NULL
-            ORDER BY last_accessed_at DESC, path COLLATE NOCASE
-            LIMIT ?2
-          )
-          AND last_accessed_at IS NOT NULL
-        "#,
-        params![repo_id, MAX_RECENT_ACCESS_ENTRIES],
+    asset_store::record_asset_access(
+        connection,
+        repo_id,
+        entry_path,
+        &recorded_at,
+        MAX_RECENT_ACCESS_ENTRIES as i64,
     )?;
     Ok(recorded_at)
 }

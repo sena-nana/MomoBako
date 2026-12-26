@@ -25,37 +25,12 @@ pub(in super::super) fn update_metadata_for_asset_in_transaction(
             if key == whole_folder::FOLDER_LEVELS_KEY && target_asset_id != asset_id {
                 continue;
             }
-            let value_type = infer_value_type(value);
-            tx.execute(
-                r#"
-                INSERT INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-                VALUES (?1, ?2, ?3, ?4, 1, ?5)
-                ON CONFLICT(asset_id, key)
-                DO UPDATE SET
-                  value_type = excluded.value_type,
-                  value_json = excluded.value_json,
-                  version = metadata.version + 1,
-                  updated_at = excluded.updated_at
-                "#,
-                params![target_asset_id, key, value_type, value.to_string(), now],
-            )?;
+            asset_store::put_metadata(tx, &target_asset_id, key, value, &now)?;
         }
         if sync_tags {
-            replace_asset_tags(tx, &target_asset_id, &synced_tags)?;
+            asset_store::replace_tags(tx, &target_asset_id, &synced_tags)?;
         }
-        let target_version: i64 = tx.query_row(
-            "SELECT version + 1 FROM assets WHERE repo_id = ?1 AND asset_id = ?2",
-            params![repo_id, target_asset_id],
-            |row| row.get(0),
-        )?;
-        tx.execute(
-            r#"
-            UPDATE assets
-            SET version = ?3, updated_at = ?4, modified_at = ?4
-            WHERE repo_id = ?1 AND asset_id = ?2
-            "#,
-            params![repo_id, target_asset_id, target_version, now],
-        )?;
+        let target_version = asset_store::bump_asset_version(tx, &target_asset_id, &now)?;
         let after_map = load_metadata_map_from_transaction(tx, &target_asset_id)?;
         let revision_id = format!("rev-{}-{}", target_asset_id, target_version);
         tx.execute(
@@ -637,22 +612,4 @@ pub(in super::super) fn collect_metadata_tags(value: &serde_json::Value, tags: &
         }
         _ => {}
     }
-}
-
-pub(in super::super) fn replace_asset_tags(
-    tx: &Transaction<'_>,
-    asset_id: &str,
-    tags: &[String],
-) -> Result<(), rusqlite::Error> {
-    tx.execute("DELETE FROM tags WHERE asset_id = ?1", [asset_id])?;
-    for tag in tags {
-        tx.execute(
-            r#"
-            INSERT OR REPLACE INTO tags (asset_id, tag, normalized_tag)
-            VALUES (?1, ?2, ?3)
-            "#,
-            params![asset_id, tag, tag.to_lowercase()],
-        )?;
-    }
-    Ok(())
 }

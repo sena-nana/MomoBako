@@ -213,7 +213,8 @@ fn remember_source(
     let tx = connection.transaction().map_err(db_error)?;
     let source = serde_json::json!(archive_path);
     for asset_id in assets.values() {
-        upsert_metadata_value(&tx, asset_id, EXTRACTED_FROM, &source).map_err(db_error)?;
+        asset_store::put_metadata(&tx, asset_id, EXTRACTED_FROM, &source, &now_rfc3339())
+            .map_err(db_error)?;
     }
     tx.commit().map_err(db_error)
 }

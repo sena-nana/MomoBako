@@ -162,7 +162,6 @@ pub(crate) fn create_repository_without_initial_sync(
         name: "Test Repo",
         root_path: "",
         status: "ready",
-        assets: &[],
     };
     initialize_repository_directory(&state.root, repo_root, &seed, &backend)
         .expect("repository files should be prepared");
@@ -271,7 +270,6 @@ pub(crate) fn create_local_repository_record_for_external_tests(
             name: "External Test Repo",
             root_path: "",
             status: "ready",
-            assets: &[],
         },
         &now,
     )
@@ -600,4 +598,14 @@ pub(super) fn organize_crash_point(point: &str) {
         Some((wanted, left)) if wanted == point => cell.set(Some((wanted, left - 1))),
         _ => {}
     });
+}
+
+/// 测试里直接改一项元数据，不留修订。
+pub(super) fn put_test_metadata(
+    connection: &Connection,
+    asset_id: &str,
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<(), rusqlite::Error> {
+    asset_store::put_metadata(connection, asset_id, key, value, &now_rfc3339())
 }

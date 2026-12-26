@@ -331,7 +331,7 @@ pub(super) fn forget_left_folder(
     if along || (old.is_some() && old == above(new_path)) {
         return Ok(());
     }
-    delete_metadata_value(tx, asset_id, FOLDER_LEVELS_KEY)?;
+    asset_store::remove_metadata(tx, asset_id, FOLDER_LEVELS_KEY)?;
     tx.execute(
         r#"
         UPDATE revisions

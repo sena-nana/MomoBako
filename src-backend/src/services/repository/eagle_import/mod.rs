@@ -610,34 +610,42 @@ fn write_asset_records(
                 .then(|| primary_thumbnail_path.clone())
                 .flatten();
 
-            tx.execute(
-                r#"
-                INSERT OR REPLACE INTO assets (
-                  asset_id, repo_id, path, filename, extension, size_bytes, created_at, modified_at, hash,
-                  status, version, updated_at, last_accessed_at, thumbnail_path, is_virtual, provider_id,
-                  provider_item_id, source_payload_json, local_absolute_path
-                )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, NULL, ?12, 0, NULL, NULL, NULL, NULL)
-                "#,
-                params![
-                    asset_id,
-                    repo.summary.repo_id,
-                    membership.target_relative_path,
-                    membership.target_filename,
-                    asset.extension,
-                    member_size,
-                    now,
-                    modified_at,
-                    file_hash,
-                    if asset.is_deleted { "deleted" } else { "synced" },
-                    now,
-                    thumbnail_path
-                ],
+            asset_store::insert_asset(
+                tx,
+                &asset_store::AssetRow {
+                    asset_id: &asset_id,
+                    repo_id: &repo.summary.repo_id,
+                    path: &membership.target_relative_path,
+                    filename: &membership.target_filename,
+                    extension: &asset.extension,
+                    size_bytes: member_size,
+                    modified_at: &modified_at,
+                    hash: Some(&file_hash),
+                    status: if asset.is_deleted {
+                        "deleted"
+                    } else {
+                        "synced"
+                    },
+                    thumbnail_path: thumbnail_path.as_deref(),
+                    is_virtual: false,
+                    provider_id: None,
+                    provider_item_id: None,
+                    source_payload: None,
+                    local_absolute_path: None,
+                },
+                now,
+                asset_store::OnExisting::Replace,
             )
             .map_err(db_error)?;
-
-            replace_seeded_asset_metadata(tx, &asset_id, &metadata_entries, now)?;
-            replace_seeded_asset_tags(tx, &asset_id, &asset.tags, now)?;
+            asset_store::replace_metadata(
+                tx,
+                &asset_id,
+                metadata_entries
+                    .iter()
+                    .map(|(key, value)| (key, value, now)),
+            )
+            .map_err(db_error)?;
+            asset_store::replace_tags(tx, &asset_id, &asset.tags).map_err(db_error)?;
 
             if let Some(thumbnail_path) = thumbnail_path.as_deref() {
                 tx.execute(
@@ -793,56 +801,6 @@ fn seed_asset_metadata_entries(asset: &AssetPlan) -> BTreeMap<String, serde_json
         );
     }
     metadata_entries
-}
-
-/// 覆盖写入素材 metadata。
-fn replace_seeded_asset_metadata(
-    tx: &Transaction<'_>,
-    asset_id: &str,
-    metadata_entries: &BTreeMap<String, serde_json::Value>,
-    now: &str,
-) -> Result<(), String> {
-    tx.execute("DELETE FROM metadata WHERE asset_id = ?1", [asset_id])
-        .map_err(db_error)?;
-    for (key, value) in metadata_entries {
-        tx.execute(
-            r#"
-            INSERT OR REPLACE INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-            VALUES (?1, ?2, ?3, ?4, 1, ?5)
-            "#,
-            params![
-                asset_id,
-                key,
-                infer_value_type(value),
-                serde_json::to_string(value).map_err(json_error)?,
-                now
-            ],
-        )
-        .map_err(db_error)?;
-    }
-    Ok(())
-}
-
-/// 覆盖写入素材 tags。
-fn replace_seeded_asset_tags(
-    tx: &Transaction<'_>,
-    asset_id: &str,
-    tags: &[String],
-    _now: &str,
-) -> Result<(), String> {
-    tx.execute("DELETE FROM tags WHERE asset_id = ?1", [asset_id])
-        .map_err(db_error)?;
-    for tag in tags {
-        tx.execute(
-            r#"
-            INSERT OR REPLACE INTO tags (asset_id, tag, normalized_tag)
-            VALUES (?1, ?2, ?3)
-            "#,
-            params![asset_id, tag, tag.to_lowercase()],
-        )
-        .map_err(db_error)?;
-    }
-    Ok(())
 }
 
 /// 追加回收站 manifest。

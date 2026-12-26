@@ -25,7 +25,6 @@ fn find_existing_repository_for_backend_matches_netease_account_id() {
         name: "网易云 A",
         root_path: "",
         status: "ready",
-        assets: &[],
     };
     upsert_registry_entry(
         &registry,
@@ -72,7 +71,6 @@ fn find_existing_repository_for_backend_matches_numeric_netease_account_id() {
         name: "网易云 A",
         root_path: "",
         status: "ready",
-        assets: &[],
     };
     upsert_registry_entry(
         &registry,
@@ -140,7 +138,6 @@ fn list_repositories_reports_netease_local_cache_statuses() {
             name,
             root_path: "",
             status: "ready",
-            assets: &[],
         };
         upsert_registry_entry(&registry, Path::new(&path), &seed, &backend)
             .expect("registry entry should be stored");
@@ -216,7 +213,6 @@ fn configure_netease_repository_cache_updates_registry_metadata_and_moves_state(
         name: "网易云 A",
         root_path: "",
         status: "ready",
-        assets: &[],
     };
     upsert_registry_entry(
         &registry,

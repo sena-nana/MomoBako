@@ -25,7 +25,7 @@ pub(super) fn library(
             )
             .expect("asset");
         for (key, value) in metadata.as_object().expect("metadata") {
-            upsert_metadata_value(&connection, &asset_id, key, value).expect("metadata");
+            put_test_metadata(&connection, &asset_id, key, value).expect("metadata");
         }
         ids.insert(path.to_string(), asset_id);
     }
@@ -439,7 +439,7 @@ fn ten_thousand_files_group_quickly() {
             ("codec", serde_json::json!("MP3")),
             ("durationMs", serde_json::json!(200_000 + index)),
         ] {
-            upsert_metadata_value(&tx, &asset_id, key, &value).expect("metadata");
+            put_test_metadata(&tx, &asset_id, key, &value).expect("metadata");
         }
     }
     tx.commit().expect("commit");

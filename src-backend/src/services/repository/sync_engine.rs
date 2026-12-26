@@ -277,17 +277,6 @@ fn merged_discovered_source_payload(
     Some(serde_json::Value::Object(map))
 }
 
-fn replace_discovered_asset_tags(
-    connection: &Transaction<'_>,
-    asset_id: &str,
-    tags: Option<&[String]>,
-) -> Result<(), rusqlite::Error> {
-    let Some(tags) = tags else {
-        return Ok(());
-    };
-    replace_asset_tags(connection, asset_id, tags)
-}
-
 fn sync_discovered_entry_thumbnail(
     connection: &Connection,
     repo_id: &str,
@@ -305,12 +294,12 @@ fn sync_discovered_entry_thumbnail(
             thumbnail_path,
             false,
         )?;
-        update_asset_thumbnail_path(connection, repo_id, asset_id, Some(thumbnail_path))?;
+        asset_store::set_asset_thumbnail(connection, asset_id, Some(thumbnail_path))?;
         return Ok(());
     }
     if managed_by_source {
         remove_entry_thumbnail_record(connection, repo_id, relative_path, "file")?;
-        update_asset_thumbnail_path(connection, repo_id, asset_id, None)?;
+        asset_store::set_asset_thumbnail(connection, asset_id, None)?;
     }
     Ok(())
 }
@@ -452,6 +441,7 @@ pub(super) fn upsert_discovered_asset(
             .as_ref()
             .and_then(|record| record.thumbnail_path.clone())
     });
+    let local_absolute_path = file.local_absolute_path.as_deref();
     let source_manages_thumbnail =
         file.thumbnail_local_absolute_path.is_some() || file.shared_asset_id.is_some();
 
@@ -459,31 +449,26 @@ pub(super) fn upsert_discovered_asset(
         let asset_id = existing_record.asset_id.clone();
         let asset_created_at = existing_record.created_at.clone();
         let content_hash = discovered_file_content_hash(file, Some(&existing_record))?;
-        tx.execute(
-            r#"
-            UPDATE assets
-            SET filename = ?3, extension = ?4, size_bytes = ?5, modified_at = ?6, hash = ?7,
-                status = ?15, updated_at = ?8, thumbnail_path = ?9, is_virtual = ?10,
-                provider_id = ?11, provider_item_id = ?12, source_payload_json = ?13, local_absolute_path = ?14
-            WHERE repo_id = ?1 AND asset_id = ?2
-            "#,
-            params![
-                repo.summary.repo_id,
-                asset_id,
-                file.filename,
-                file.extension,
-                file.size_bytes,
-                file.modified_at,
-                if content_hash.is_empty() { None } else { Some(content_hash.as_str()) },
-                now,
-                thumbnail_path,
-                if file.is_virtual { 1 } else { 0 },
-                file.provider_id,
-                file.provider_item_id,
-                source_payload.as_ref().map(|value| value.to_string()),
-                file.local_absolute_path,
+        asset_store::update_scanned_asset(
+            tx,
+            &asset_store::AssetRow {
+                asset_id: &asset_id,
+                repo_id: &repo.summary.repo_id,
+                path: &file.relative_path,
+                filename: &file.filename,
+                extension: &file.extension,
+                size_bytes: file.size_bytes,
+                modified_at: &file.modified_at,
+                hash: Some(content_hash.as_str()).filter(|hash| !hash.is_empty()),
                 status,
-            ],
+                thumbnail_path: thumbnail_path.as_deref(),
+                is_virtual: file.is_virtual,
+                provider_id: file.provider_id.as_deref(),
+                provider_item_id: file.provider_item_id.as_deref(),
+                source_payload: source_payload.as_ref(),
+                local_absolute_path,
+            },
+            now,
         )?;
         if !file.is_virtual && !content_hash.is_empty() {
             update_hardlink_member_verification(
@@ -512,7 +497,9 @@ pub(super) fn upsert_discovered_asset(
             source_payload.as_ref(),
             source_metadata_keys,
         )?;
-        replace_discovered_asset_tags(tx, &asset_id, file.tags.as_deref())?;
+        if let Some(tags) = &file.tags {
+            asset_store::replace_tags(tx, &asset_id, tags)?;
+        }
         sync_discovered_entry_thumbnail(
             tx,
             &repo.summary.repo_id,
@@ -540,38 +527,27 @@ pub(super) fn upsert_discovered_asset(
 
     let asset_id = unused_asset_id(tx, &repo.summary.repo_id, &file.relative_path)?;
     let content_hash = discovered_file_content_hash(file, None)?;
-    tx.execute(
-        r#"
-        INSERT INTO assets (
-          asset_id, repo_id, path, filename, extension, size_bytes,
-          created_at, modified_at, hash, status, version, updated_at, thumbnail_path,
-          is_virtual, provider_id, provider_item_id, source_payload_json, local_absolute_path
-        )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-        "#,
-        params![
-            asset_id,
-            repo.summary.repo_id,
-            file.relative_path,
-            file.filename,
-            file.extension,
-            file.size_bytes,
-            now,
-            file.modified_at,
-            if content_hash.is_empty() {
-                None
-            } else {
-                Some(content_hash.as_str())
-            },
+    asset_store::insert_asset(
+        tx,
+        &asset_store::AssetRow {
+            asset_id: &asset_id,
+            repo_id: &repo.summary.repo_id,
+            path: &file.relative_path,
+            filename: &file.filename,
+            extension: &file.extension,
+            size_bytes: file.size_bytes,
+            modified_at: &file.modified_at,
+            hash: Some(content_hash.as_str()).filter(|hash| !hash.is_empty()),
             status,
-            now,
-            thumbnail_path,
-            if file.is_virtual { 1 } else { 0 },
-            file.provider_id,
-            file.provider_item_id,
-            source_payload.as_ref().map(|value| value.to_string()),
-            file.local_absolute_path
-        ],
+            thumbnail_path: thumbnail_path.as_deref(),
+            is_virtual: file.is_virtual,
+            provider_id: file.provider_id.as_deref(),
+            provider_item_id: file.provider_item_id.as_deref(),
+            source_payload: source_payload.as_ref(),
+            local_absolute_path,
+        },
+        now,
+        asset_store::OnExisting::Fail,
     )?;
     if !file.is_virtual && !skip_hardlink_candidate {
         record_hardlink_candidate_for_new_asset(
@@ -600,7 +576,9 @@ pub(super) fn upsert_discovered_asset(
         plugin_defaults,
     )?;
     sync_mirrored_source_metadata(tx, &asset_id, source_payload.as_ref(), source_metadata_keys)?;
-    replace_discovered_asset_tags(tx, &asset_id, file.tags.as_deref())?;
+    if let Some(tags) = &file.tags {
+        asset_store::replace_tags(tx, &asset_id, tags)?;
+    }
     sync_discovered_entry_thumbnail(
         tx,
         &repo.summary.repo_id,
@@ -785,14 +763,7 @@ pub(super) fn sync_repository_files(
         if record.status == "deleted" {
             continue;
         }
-        tx.execute(
-            r#"
-            UPDATE assets
-            SET status = 'deleted', updated_at = ?3
-            WHERE repo_id = ?1 AND asset_id = ?2
-            "#,
-            params![repo.summary.repo_id, record.asset_id, now],
-        )?;
+        asset_store::mark_asset_deleted(tx, &record.asset_id, &now)?;
         mark_hardlink_member_missing(tx, &repo.summary.repo_id, &record.asset_id)?;
         insert_event(
             tx,

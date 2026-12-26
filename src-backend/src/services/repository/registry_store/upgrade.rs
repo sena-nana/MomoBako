@@ -22,8 +22,8 @@ pub(in super::super) enum DatabaseOpenError {
     Upgrade(String),
     /// 库是空的，而调用方不让建表。
     Empty,
-    /// 更新版本的程序升级过这个库（记着库里的版本号）。用旧写法改它会弄坏数据，所以不打开。
-    Newer(i64),
+    /// 更新版本的程序升级过这个库。用旧写法改它会弄坏数据，所以不打开。
+    Newer,
 }
 
 impl DatabaseOpenError {
@@ -52,7 +52,7 @@ impl From<DatabaseOpenError> for String {
             DatabaseOpenError::Sqlite(error) => db_error(error),
             DatabaseOpenError::Upgrade(message) => message,
             DatabaseOpenError::Empty => "repository database is empty".to_string(),
-            DatabaseOpenError::Newer(_) => NEWER_DATABASE.to_string(),
+            DatabaseOpenError::Newer => NEWER_DATABASE.to_string(),
         }
     }
 }
@@ -100,7 +100,7 @@ pub(in super::super) fn ensure_repository_schema(
     };
     backup_database(connection, version).map_err(|error| failed("backup", error))?;
     upgrade_in_transaction(connection).map_err(|error| match error {
-        DatabaseOpenError::Newer(_) => error,
+        DatabaseOpenError::Newer => error,
         error => failed("migrate", error.into()),
     })?;
     Ok(false)
@@ -126,7 +126,7 @@ pub(in super::super) fn refuse_newer_database(
 ) -> Result<(), DatabaseOpenError> {
     let version = repository_schema_version(connection)?;
     if version > REPO_SCHEMA_VERSION {
-        return Err(DatabaseOpenError::Newer(version));
+        return Err(DatabaseOpenError::Newer);
     }
     Ok(())
 }
@@ -138,7 +138,7 @@ pub(in super::super) fn refuse_newer_database_file(database: &Path) -> Result<()
         .map_err(DatabaseOpenError::from)
         .and_then(|connection| refuse_newer_database(&connection));
     match checked {
-        Err(error @ DatabaseOpenError::Newer(_)) => Err(error.into()),
+        Err(error @ DatabaseOpenError::Newer) => Err(error.into()),
         Err(error) => {
             crate::app_log!(
                 "warn",
