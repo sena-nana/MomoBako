@@ -345,7 +345,7 @@ fn row_view(view: Signal<OperationsView>, id: String) -> AnyView {
     widget(style::bottom_rule(tiers::pad(
         line,
         &Edge::Y,
-        SpacingStep::Xs,
+        SpacingStep::Xl,
     )))
     .children((time, pictures, words, undo))
     .key(format!("operation-row-{key}"))
