@@ -60,7 +60,7 @@ const VIEWPORTS: [Viewport; 4] = [
         name: "dark-960x600",
     },
 ];
-const PAGES: [ShellPage; 15] = [
+const PAGES: [ShellPage; 16] = [
     ShellPage::Loading,
     ShellPage::EmptyRepository,
     ShellPage::Error,
@@ -75,6 +75,7 @@ const PAGES: [ShellPage; 15] = [
     ShellPage::UnsavedEdit,
     ShellPage::Settings,
     ShellPage::SettingsError,
+    ShellPage::Keys,
     ShellPage::Logs,
 ];
 
@@ -656,13 +657,13 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "live-files-selected" => &["notes", "1820 B，PDF"],
         // 右侧详情读回 cover.png 的标签，注释和链接由 `scene_values` 检查。
         "files-selected-metadata" => &["移除标签“封面”", "打开链接"],
-        // 右键菜单开在 cover.png 上，带复制和重命名。
-        "live-menu" => &["复制到…", "重命名"],
+        // 右键菜单开在 cover.png 上，带复制和改名。
+        "live-menu" => &["复制到", "改名"],
         // 选中一个文件以后打开的命令面板。
         "command-palette" => &["命令面板"],
         "copy-dialog" => &["复制到文件夹", "目标目录"],
         // 单击 cover.png 后打开重命名：标题、字段和按钮，草稿仍是原来的文件名。
-        "rename-dialog" => &["重命名文件", "新名称", "取消", "保存"],
+        "rename-dialog" => &["改名", "新名称", "取消"],
         // 从文件夹导入：对话框打开，路径留空，不提交，不编造成功。
         "import-folder-dialog" => &["从文件夹导入", "多个路径用分号分隔", "取消", "导入"],
         // 从 ZIP 导入：对话框打开，路径留空，不提交，不编造成功。
@@ -673,11 +674,11 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "import-eagle-move-dialog" => &["从 Eagle 剪切导入", "Eagle 资源库路径", "取消", "导入"],
         // 目录树里的 assets 打开重命名，不提交。
         "folder-rename-dialog" => &[
-            "重命名文件夹",
-            "正在重命名 assets。",
+            "文件夹改名",
+            "正在给 assets 改名。",
             "文件夹名称",
             "取消",
-            "保存",
+            "改名",
         ],
         // 目录树里的 assets 打开处理确认：两个选项和取消，不写成已经删除。
         "folder-delete-dialog" => &[
@@ -685,7 +686,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
             "将处理文件夹“assets”。请选择内部内容的处理方式。",
             "转移到上级目录",
             "保留内部文件和子文件夹，只删除当前这一层目录。",
-            "移入回收站",
+            "删到回收站",
             "将该目录及其全部内容移入回收站，可在回收站中还原。",
             "取消",
         ],
@@ -794,7 +795,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         // 没有视频播放插件：原因写在画面上。
         "preview-no-player" => &["没有可用于播放此媒体的插件"],
         // Shift 选出一段再 Ctrl 加一项：详情写多选摘要。
-        "rename-batch-dialog" => &["批量重命名", "名称模板", "2 个名称不能用"],
+        "rename-batch-dialog" => &["批量改名", "名称模板", "2 个名称不能用"],
         "continue-list"
         | "continue-books-empty"
         | "continue-empty"
@@ -809,7 +810,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
             "选了 4 项",
             "共 2.3 MB，按 Esc 取消",
             "合成一组",
-            "批量重命名",
+            "批量改名",
         ],
         "files-manual-group" => &["组 · 3 项", "拆开这一组"],
         "lookup-idle" => &[
@@ -912,6 +913,7 @@ fn page_labels(page: &ShellPage) -> &'static [&'static str] {
         ShellPage::UnsavedEdit => &["notes", "1820 B，PDF"],
         ShellPage::Settings => &["管理仓库服务、插件、缓存与 API 契约。"],
         ShellPage::SettingsError => &["读取插件目录失败：拒绝访问。 (os error 5)"],
+        ShellPage::Keys => &["快捷键", "Ctrl+I 是「显示或隐藏详情」，再按一次就换过来"],
         ShellPage::Logs => &["系统日志"],
     }
 }
@@ -931,6 +933,7 @@ fn page_slug(page: &ShellPage) -> &'static str {
         ShellPage::UnsavedEdit => "unsaved-edit",
         ShellPage::Settings => "settings",
         ShellPage::SettingsError => "settings-error",
+        ShellPage::Keys => "keys",
         ShellPage::Logs => "logs",
     }
 }

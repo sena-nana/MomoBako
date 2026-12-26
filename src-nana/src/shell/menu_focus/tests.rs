@@ -170,7 +170,11 @@ fn the_menu_key_on_a_card_opens_its_menu_onto_the_first_item() {
     );
     assert_eq!(focused(&harness).as_deref(), Some("预览"));
     press(&mut harness, "ArrowUp");
-    assert_eq!(focused(&harness).as_deref(), Some("删除"), "越过首项到末项");
+    assert_eq!(
+        focused(&harness).as_deref(),
+        Some("删到回收站"),
+        "越过首项到末项"
+    );
     press(&mut harness, "ArrowUp");
     press(&mut harness, "ArrowUp");
     assert_eq!(focused(&harness).as_deref(), Some("缩略图"), "分组也是一项");
@@ -180,7 +184,7 @@ fn the_menu_key_on_a_card_opens_its_menu_onto_the_first_item() {
         "焦点走到分组上子菜单就展开"
     );
     press(&mut harness, "ArrowUp");
-    assert_eq!(focused(&harness).as_deref(), Some("复制到…"));
+    assert_eq!(focused(&harness).as_deref(), Some("复制到"));
     harness.press_escape();
     assert!(harness.model.files.entry_menu.is_none());
     assert_eq!(
@@ -217,7 +221,11 @@ fn the_menu_key_on_a_folder_row_drives_the_folder_menu() {
     );
     assert_eq!(focused(&harness).as_deref(), Some("打开"), "焦点落在首项");
     press(&mut harness, "ArrowUp");
-    assert_eq!(focused(&harness).as_deref(), Some("删除"), "越过首项到末项");
+    assert_eq!(
+        focused(&harness).as_deref(),
+        Some("删除文件夹"),
+        "越过首项到末项"
+    );
     press(&mut harness, "ArrowDown");
     assert_eq!(
         focused(&harness).as_deref(),

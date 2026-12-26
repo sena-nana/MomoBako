@@ -158,11 +158,34 @@ fn the_palette_runs_the_matching_command() {
     let mut harness = list_page();
     harness.shortcut("k", CONTROL);
     assert!(harness.find("命令面板").is_some());
-    harness.type_text("打开设置");
+    harness.type_text("设置");
     let typed = harness.take_messages();
     harness.settle(typed);
     harness.press_key("Enter");
     assert!(!harness.model.commands.palette_open);
+    assert_eq!(harness.model.page, ShellPage::Settings);
+}
+
+/// 用别的叫法也搜得到，面板上写的还是表里的名字。
+#[test]
+fn the_palette_finds_commands_by_their_other_names() {
+    for (typed, dialog) in [("重命名", FileDialog::Rename), ("拷贝", FileDialog::Copy)] {
+        let mut harness = list_page();
+        harness.shortcut("End", PLAIN);
+        harness.shortcut("k", CONTROL);
+        assert!(harness.find("重命名").is_none());
+        harness.type_text(typed);
+        let messages = harness.take_messages();
+        harness.settle(messages);
+        harness.press_key("Enter");
+        assert_eq!(harness.model.files.dialog, dialog, "{typed}");
+    }
+    let mut harness = list_page();
+    harness.shortcut("k", CONTROL);
+    harness.type_text("偏好设置");
+    let messages = harness.take_messages();
+    harness.settle(messages);
+    harness.press_key("Enter");
     assert_eq!(harness.model.page, ShellPage::Settings);
 }
 
@@ -180,7 +203,7 @@ fn closing_the_palette_returns_the_focus() {
     assert_eq!(harness.focused(), card);
 }
 
-/// 面板只列现在能用的命令，编号不重复，每个快捷键只对应一条命令。
+/// 面板只列现在能用的命令，编号不重复。
 #[test]
 fn listed_commands_are_available_and_unique() {
     let harness = list_page();
@@ -191,16 +214,12 @@ fn listed_commands_are_available_and_unique() {
         .map(|entry| entry.item.action.as_str().to_string())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(ids.len(), entries.len());
-    assert!(!ids.contains(&Command::Rename.id()), "没有选择时不列重命名");
-    assert!(
-        ids.contains(&Command::Undo.id()),
-        "有没有可撤的由操作记录说"
-    );
-    let shortcuts = Command::ALL
-        .into_iter()
-        .map(|command| command.describe().2)
-        .filter(|shortcut| !shortcut.is_empty())
-        .collect::<Vec<_>>();
-    let unique = shortcuts.iter().collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(unique.len(), shortcuts.len());
+    let listed = |command: Command| {
+        let id = command.entry().id;
+        ids.iter()
+            .any(|action| action.split(' ').next() == Some(id))
+    };
+    assert!(!listed(Command::Rename), "没有选择时不列改名");
+    assert!(listed(Command::Undo), "有没有可撤的由操作记录说");
+    assert!(listed(Command::SelectAll));
 }

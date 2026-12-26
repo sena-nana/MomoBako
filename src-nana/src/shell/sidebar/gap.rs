@@ -7,7 +7,7 @@
 use super::{SidebarEffect, SidebarState};
 
 pub const FOLDER_CREATE_TITLE: &str = "新建文件夹";
-pub const FOLDER_RENAME_TITLE: &str = "重命名文件夹";
+pub const FOLDER_RENAME_TITLE: &str = "文件夹改名";
 pub const FOLDER_DELETE_TITLE: &str = "处理文件夹";
 pub const SMART_EDIT_TITLE: &str = "编辑智能文件夹";
 pub const SMART_DELETE_TITLE: &str = "删除智能文件夹";
@@ -38,9 +38,9 @@ impl FolderDialog {
         }
     }
 
-    /// 主按钮文案：新建是「创建」，重命名是「保存」。
+    /// 主按钮文案：新建是「创建」，改名是「改名」。
     pub fn action_label(&self) -> &'static str {
-        if self.rename { "保存" } else { "创建" }
+        if self.rename { "改名" } else { "创建" }
     }
 
     pub fn placeholder(&self) -> &'static str {
@@ -54,7 +54,7 @@ impl FolderDialog {
     /// 对话框里的说明句。
     pub fn summary(&self) -> String {
         if self.rename {
-            format!("正在重命名 {}。", self.label)
+            format!("正在给 {} 改名。", self.label)
         } else {
             let parent = if self.parent.is_empty() {
                 "根目录"
@@ -258,6 +258,8 @@ pub enum EscapeLayer {
     ImageFull,
     /// 字表，回到样张。
     FontTable,
+    /// 快捷键页上等着按新的键，不换了。
+    KeyCapture,
 }
 
 /// 现在按 Escape 会关掉哪一层；没有能关的为 `None`。全局 Escape 据此决定要不要发消息。
@@ -287,6 +289,8 @@ pub fn escape_layer(model: &super::super::ShellViewModel) -> Option<EscapeLayer>
         EscapeLayer::ImageFull
     } else if super::super::font_page::table_open(model) {
         EscapeLayer::FontTable
+    } else if super::super::commands::escape_cancels(model) {
+        EscapeLayer::KeyCapture
     } else {
         return None;
     };
@@ -316,6 +320,7 @@ pub fn dismiss_top(model: &mut super::super::ShellViewModel) -> bool {
         EscapeLayer::Condition => model.conditions.editing = None,
         EscapeLayer::ImageFull => super::super::image_view::leave_full(model),
         EscapeLayer::FontTable => super::super::font_page::close_table(model),
+        EscapeLayer::KeyCapture => super::super::commands::cancel_capture(model),
     }
     true
 }

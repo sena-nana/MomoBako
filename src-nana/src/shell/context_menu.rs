@@ -46,6 +46,7 @@ use crate::theme_map::tiers::{self, Edge};
 
 use super::admin::AdminMessage;
 use super::archive_page::{ArchiveMessage, archive_message};
+use super::commands::{Command, key_text};
 use super::continue_list::{ContinueMessage, continue_message};
 use super::files::{BranchSource, FilesMessage};
 use super::input::InputMessage;
@@ -172,6 +173,8 @@ pub(crate) struct MenuEntry {
     pub id: String,
     pub label: String,
     pub icon: Option<Icon>,
+    /// 写在右边的按键，没有时为空串。
+    pub key: String,
     pub checked: bool,
     pub disabled: bool,
     pub danger: bool,
@@ -191,6 +194,7 @@ impl MenuEntry {
             id: id.to_string(),
             label: label.into(),
             icon,
+            key: String::new(),
             checked: false,
             disabled: false,
             danger: false,
@@ -199,6 +203,19 @@ impl MenuEntry {
             note: false,
             action: None,
             children: Vec::new(),
+        }
+    }
+
+    /// 命令表里的一条：名字和现在的按键都从表里取。
+    pub(crate) fn command(
+        id: &str,
+        command: Command,
+        model: &ShellViewModel,
+        icon: Option<Icon>,
+    ) -> Self {
+        Self {
+            key: key_text(&model.settings, command),
+            ..Self::new(id, command.label(model), icon)
         }
     }
 
@@ -733,6 +750,8 @@ fn item(
     let mut item = ActionMenuItem::new(entry.shown_label()).danger(entry.danger);
     if group {
         item = item.hint(BRANCH_MARK);
+    } else if !entry.key.is_empty() {
+        item = item.hint(entry.key.clone());
     }
     if entry.checked {
         item = item.check(true).leading(CHECK);

@@ -111,7 +111,7 @@ fn renamed_files_keep_the_selection_and_can_be_undone() {
             .iter()
             .all(|(_, new_path)| model.files.selected.contains(new_path))
     );
-    assert_eq!(model.files.batch_note(), ("已重命名 4 个文件", true));
+    assert_eq!(model.files.batch_note(), ("已改名 4 个文件", true));
     assert!(
         model
             .files

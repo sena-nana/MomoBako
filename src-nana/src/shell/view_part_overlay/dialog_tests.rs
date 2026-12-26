@@ -644,8 +644,8 @@ fn node_disabled(harness: &ShellHarness, id: StableNodeId) -> bool {
         .any(|node| node.id == id && node.disabled)
 }
 
-/// 重命名文件夹的「保存」已经发出、文件服务还没回来时，名称输入框仍可改。
-/// 「保存」和「取消」禁用；再按回车或再点「保存」不另发一次重命名，改过的名字留在输入框里。
+/// 重命名文件夹的「改名」已经发出、文件服务还没回来时，名称输入框仍可改。
+/// 「改名」和「取消」禁用；再按回车或再点「改名」不另发一次重命名，改过的名字留在输入框里。
 #[test]
 fn folder_rename_name_stays_editable_while_the_save_is_in_flight() {
     let mut model = scene("folder-rename-dialog");
@@ -671,9 +671,9 @@ fn folder_rename_name_stays_editable_while_the_save_is_in_flight() {
         !node_disabled(&harness, field),
         "变更中文件夹名称输入框仍可改"
     );
-    let save = within_dialog(&harness, "保存");
+    let save = within_dialog(&harness, "改名");
     let cancel = within_dialog(&harness, "取消");
-    assert!(node_disabled(&harness, save), "变更中「保存」应禁用");
+    assert!(node_disabled(&harness, save), "变更中「改名」应禁用");
     assert!(node_disabled(&harness, cancel), "变更中「取消」应禁用");
 
     harness.focus(field);
@@ -705,12 +705,12 @@ fn folder_rename_name_stays_editable_while_the_save_is_in_flight() {
         "没提交成，名字留着"
     );
 
-    let (x, y) = harness.center(within_dialog(&harness, "保存"));
+    let (x, y) = harness.center(within_dialog(&harness, "改名"));
     let clicks = harness.click_messages(x, y);
     harness.settle(clicks);
     assert!(
         harness.model.files.take_effects().is_empty(),
-        "变更中再点「保存」不应另发重命名"
+        "变更中再点「改名」不应另发重命名"
     );
     assert_eq!(harness.value(field), edited);
     assert!(harness.model.files.mutating && harness.model.sidebar.folder_dialog.submitting);

@@ -329,7 +329,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: RenameMessage) {
             files.dialog = FileDialog::Closed;
             files.rename_batch = RenameBatch::default();
             files.move_renamed(&outcome.renamed);
-            let mut note = format!("已重命名 {} 个文件", outcome.renamed.len());
+            let mut note = format!("已改名 {} 个文件", outcome.renamed.len());
             if let Some(first) = outcome.failures.first() {
                 for failure in &outcome.failures {
                     eprintln!("Nana 批量重命名有文件没改成：{failure}");

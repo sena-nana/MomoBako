@@ -16,7 +16,7 @@ yarn test:nana:offscreen
 
 `src-nana/tests/offscreen_acceptance.rs` 出 128 个场景，每个场景出 4 个视口（1200×800、960×600，浅色、深色），共 512 组证据：
 
-- 15 页：`ShellPage` 的每一种，经 `ShellViewModel::for_page` → `acceptance::seed` 铺数据。
+- 16 页：`ShellPage` 的每一种，经 `ShellViewModel::for_page` → `acceptance::seed` 铺数据。
 - 109 个补充场景：`acceptance_gap_models()`，定义在 `src-nana/src/shell/acceptance_*.rs` 各自的 `models()`。
 - 4 个压力场景，只在这个测试里：`long-content` 根目录读回一个超长文件名，`empty-list` 根目录读回空列表，`disabled-feedback` 在设置错误页上保存设置被拒（状态区写原因），`dense-list` 任务弹层里 12 个运行中任务。都经真实消息归约。
 
@@ -24,7 +24,7 @@ yarn test:nana:offscreen
 
 | 来源 | 场景 |
 | --- | --- |
-| 15 页（`ShellPage`） | `loading`、`empty-repository`、`error`、`file-list`、`selected-file`、`playlists`、`plugin-settings`、`task-running`、`playback-running`、`task-cancelling`、`conflict`、`unsaved-edit`、`settings`、`settings-error`、`logs` |
+| 16 页（`ShellPage`） | `loading`、`empty-repository`、`error`、`file-list`、`selected-file`、`playlists`、`plugin-settings`、`task-running`、`playback-running`、`task-cancelling`、`conflict`、`unsaved-edit`、`settings`、`settings-error`、`keys`、`logs` |
 | `src-nana/src/shell/acceptance/shell_scenes.rs` | `live-files-plain`、`command-palette`、`live-visual`、`missing`、`missing-source-cache`、`repo-switcher`、`repo-delete-dialog`、`folder-create-dialog`、`folder-rename-dialog`、`folder-delete-dialog`、`smart-folder-dialog`、`playlist-create-dialog`、`status-error`、`folder-tree-refresh`、`repo-switch-startup`、`repo-refresh-sync` |
 | `src-nana/src/shell/acceptance/files_scenes.rs` | `live-files`、`live-files-selected`、`files-selected-metadata`、`files-history`、`files-selected-folder`、`live-menu`、`copy-dialog`、`rename-dialog`、`import-folder-dialog`、`import-zip-dialog`、`import-eagle-dialog`、`import-eagle-move-dialog`、`hardlink-dialog`、`export-dialog`、`files-list-mode`、`files-list-music`、`files-adaptive`、`files-masonry`、`file-operation-progress`、`files-multi-select`、`rename-batch-dialog`、`trash`、`uncategorized`、`untagged`、`recent`、`smart-folder`、`assets-directory`、`covers-directory` |
 | `src-nana/src/shell/acceptance/files_scenes/organize_scenes.rs` | `organize-selected`、`organize-dialog`、`organize-unfinished`、`organize-finished` |
@@ -62,7 +62,7 @@ NANA_SCENES=live-files,settings NANA_SIZES=1200x800,960x600 NANA_THEMES=light,da
   cargo test -p momobako-nana --test scene_shots -- --nocapture
 ```
 
-`src-nana/tests/scene_shots.rs` 只渲染 `NANA_SCENES` 点名的场景，可选的是 15 页和 109 个补充场景，共 124 个，不含压力场景。`NANA_SIZES` 默认 `1200x800`，`NANA_THEMES` 默认 `light`。没给 `NANA_SCENES` 时不出图；名字不认识时测试失败，并列出可选的场景。
+`src-nana/tests/scene_shots.rs` 只渲染 `NANA_SCENES` 点名的场景，可选的是 16 页和 109 个补充场景，共 125 个，不含压力场景。`NANA_SIZES` 默认 `1200x800`，`NANA_THEMES` 默认 `light`。没给 `NANA_SCENES` 时不出图；名字不认识时测试失败，并列出可选的场景。
 
 - 截图前先把视图量到尺寸后发回的程序消息（文件列表宽）归约、同步，最多四轮，截到的是稳定以后的画面；四轮后还有消息就打印一行提示。
 - 有激活的对话框时同样先走完进场动效。

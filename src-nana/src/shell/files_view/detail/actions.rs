@@ -118,7 +118,7 @@ pub(super) fn action_list(signals: ActionSignals) -> AnyView {
             view,
             "rename",
             PENCIL,
-            |_| "批量重命名",
+            |_| "批量改名",
             |view| view.rename,
             move || dialog(FileDialog::Rename),
         ),
@@ -135,7 +135,7 @@ pub(super) fn action_list(signals: ActionSignals) -> AnyView {
             "delete",
             TRASH,
             |view| match (view.trash, view.armed) {
-                (false, _) => "放进回收站",
+                (false, _) => "删到回收站",
                 (true, false) => "彻底删除",
                 (true, true) => "确认彻底删除？",
             },

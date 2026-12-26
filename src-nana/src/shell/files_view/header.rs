@@ -9,9 +9,7 @@
 use nana_ui::icons_tabler::CHEVRON_LEFT;
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, css, each, signal, widget};
-use nana_ui::runtime::{
-    Activate, AlignSpec, JustifySpec, LengthSpec, SemanticColorRole, Text, Toolbar,
-};
+use nana_ui::runtime::{Activate, AlignSpec, JustifySpec, LengthSpec, SemanticColorRole, Toolbar};
 use nana_ui_core::{ControlSize, SpacingStep, TextWeight};
 
 use super::super::archive_page::{self, ArchiveMessage, Step, archive_message};
@@ -25,10 +23,6 @@ use super::style;
 use super::toolbar::{self, ArrangeSignals};
 use super::{file_message, round};
 use crate::theme_map::tiers::{self, Edge};
-
-/// 标题 26px，行高 34px。主题没有这一档，照写像素。
-const TITLE_SIZE: f32 = 26.0;
-const TITLE_LINE: f32 = 34.0;
 
 /// 句子里的一个上级目录。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -256,14 +250,8 @@ fn library_text(model: &ShellViewModel) -> Option<String> {
 pub(super) fn header(signals: HeaderSignals) -> AnyView {
     let sentence = signals.sentence;
     let read = move |pick: fn(&Sentence) -> String| move || sentence.with(pick);
-    let mut title = style::text(
-        sentence.with_untracked(|view| view.title.clone()),
-        TITLE_SIZE,
-        TextWeight::Bold,
-        SemanticColorRole::Text,
-        TITLE_LINE,
-    )
-    .truncating();
+    let mut title =
+        style::page_title(sentence.with_untracked(|view| view.title.clone())).truncating();
     {
         let layout = std::sync::Arc::make_mut(&mut title.style.layout);
         layout.min_width = Some(LengthSpec::Px(0.0));
@@ -299,12 +287,12 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
     let place = widget(style::row(SpacingStep::Xs).align(AlignSpec::Center))
         .visible(nested)
         .children((
-            widget(plain("在")),
+            widget(style::sentence("在")),
             each(parents, Parent::clone, parent)
                 .horizontal(tiers::space_px(SpacingStep::Xs))
                 .css(css! { flex-wrap: wrap; align-items: center; gap: theme(space-xs); })
                 .key("file-breadcrumbs"),
-            widget(plain("里，")),
+            widget(style::sentence("里，")),
         ))
         .key("file-place");
     let before = |view: &Sentence| match (view.count.is_empty(), view.sorted) {
@@ -328,11 +316,11 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
     )
     .children((
         place,
-        widget(plain(""))
+        widget(style::sentence(""))
             .prop::<String, HiddenWhenEmpty<fields::text::value>>(read(before))
             .key("file-sentence"),
         toolbar::sort_menu(signals.arrange),
-        widget(plain("排成"))
+        widget(style::sentence("排成"))
             .prop::<String, fields::text::value>(read(|view| format!("{}排成", view.direction)))
             .visible(move || sentence.with(|view| view.sorted))
             .key("file-sentence-layout"),
@@ -345,7 +333,7 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
             || Some(file_message(FilesMessage::RetryLibraryView)),
         ),
         toolbar::place_actions(signals.arrange),
-        widget(plain("。"))
+        widget(style::sentence("。"))
             .visible(move || sentence.with(|view| view.savable))
             .key("file-sentence-end"),
         style::word_action(
@@ -385,22 +373,10 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
         .into_any()
 }
 
-/// 句子里不能点的字：14px 弱化色，单行。
-fn plain(text: &str) -> Text {
-    style::text(
-        text,
-        14.0,
-        TextWeight::Regular,
-        SemanticColorRole::Muted,
-        14.0 * style::LINE_BODY,
-    )
-    .nowrap(true)
-}
-
 /// 压缩包里标题前面的一级：灰字，和标题一样大，点了去那里。
 fn step(step: Step) -> AnyView {
     let look = style::ButtonLook {
-        height: style::Height::Px(TITLE_LINE),
+        height: style::Height::Px(style::TITLE_LINE),
         padding_x: style::Inset::None,
         foreground: SemanticColorRole::Muted,
         hover: None,
@@ -408,15 +384,15 @@ fn step(step: Step) -> AnyView {
     };
     let mut button = style::styled_button(step.label, None, look);
     let layout = std::sync::Arc::make_mut(&mut button.style.layout);
-    layout.font_size = Some(TITLE_SIZE);
+    layout.font_size = Some(style::TITLE_SIZE);
     layout.theme.font_size = None;
     crate::theme_map::control_weight(layout, TextWeight::Regular);
     let slash = style::text(
         "/",
-        TITLE_SIZE,
+        style::TITLE_SIZE,
         TextWeight::Regular,
         SemanticColorRole::Muted,
-        TITLE_LINE,
+        style::TITLE_LINE,
     );
     let target = step.target;
     widget(style::row(SpacingStep::Md).align(AlignSpec::Center))
@@ -441,7 +417,7 @@ fn parent(parent: Parent) -> AnyView {
     } = parent;
     widget(style::row(SpacingStep::Xs).align(AlignSpec::Center))
         .children((
-            (!first).then(|| widget(plain("/"))),
+            (!first).then(|| widget(style::sentence("/"))),
             widget(style::word_button(label))
                 .key(key)
                 .on_cx(move |_, _: &Activate, cx| {
