@@ -1,4 +1,4 @@
-//! 最小 docx 生成、过期状态清理、进程管理、路径与脚本生成以及命令辅助函数。
+//! 最小 docx 生成、过期文件清理、结束进程、路径、Microsoft Office 脚本以及命令辅助函数。
 
 use super::*;
 
@@ -49,33 +49,6 @@ pub(super) const WORD_DOCUMENT_XML: &str = r#"<?xml version="1.0" encoding="UTF-
   </w:body>
 </w:document>"#;
 
-pub(super) fn cleanup_stale_libreoffice_state(
-    plugin_data_dir: &Path,
-    host_runtime: &PluginRuntimeContext,
-) -> Result<(), String> {
-    let helper_dir = plugin_data_dir.join("helpers").join("libreoffice");
-    let pid_path = helper_dir.join("pid.txt");
-    let status_path = helper_dir.join("status.json");
-    if let Some(pid) = read_pid(&pid_path)? {
-        if process_is_running(pid) {
-            return Ok(());
-        }
-    }
-    remove_stale_file_with_log(
-        host_runtime,
-        &pid_path,
-        "daemonStateCleanupFailed",
-        "LibreOffice 过期 PID 文件清理失败。",
-    );
-    remove_stale_file_with_log(
-        host_runtime,
-        &status_path,
-        "daemonStateCleanupFailed",
-        "LibreOffice 过期状态文件清理失败。",
-    );
-    Ok(())
-}
-
 pub(super) fn remove_stale_file_with_log(
     host_runtime: &PluginRuntimeContext,
     path: &Path,
@@ -99,46 +72,14 @@ pub(super) fn remove_stale_file_with_log(
     }
 }
 
-pub(super) fn read_pid(path: &Path) -> Result<Option<u32>, String> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let raw = fs::read_to_string(path).map_err(io_error)?;
-    Ok(raw.trim().parse::<u32>().ok())
-}
-
-pub(super) fn process_is_running(pid: u32) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        let output = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .output();
-        let Ok(output) = output else {
-            return false;
-        };
-        if !output.status.success() {
-            return false;
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        stdout.contains(&format!(",\"{pid}\"")) || stdout.contains(&pid.to_string())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
-    }
-}
-
+/// 结束一个进程；Windows 上连它起的进程一起。
 pub(super) fn stop_process(pid: u32) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let output = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .output()
-            .map_err(|error| format!("failed to stop LibreOffice daemon: {error}"))?;
+        let output =
+            with_no_window(Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]))
+                .output()
+                .map_err(|error| format!("failed to stop LibreOffice daemon: {error}"))?;
         if output.status.success() {
             return Ok(());
         }
@@ -257,101 +198,9 @@ pub(super) fn libreoffice_helper_dir(runtime: &RuntimeContext) -> PathBuf {
     runtime.plugin_data_dir.join("helpers").join("libreoffice")
 }
 
-pub(super) fn libreoffice_profile_dir(runtime: &RuntimeContext) -> PathBuf {
-    libreoffice_helper_dir(runtime).join("profile")
-}
-
-pub(super) fn libreoffice_profile_uri(path: &Path) -> String {
-    format!("file:///{}", path.to_string_lossy().replace('\\', "/"))
-}
-
-#[cfg(target_os = "windows")]
-pub(super) fn libreoffice_helper_script() -> &'static str {
-    r#"
-param(
-  [Parameter(Mandatory = $true)][string]$SofficePath,
-  [Parameter(Mandatory = $true)][int]$Port,
-  [Parameter(Mandatory = $true)][string]$ProfileUri
-)
-
-Add-Type -AssemblyName System.Net
-Add-Type -AssemblyName System.Web
-
-$listener = [System.Net.HttpListener]::new()
-$listener.Prefixes.Add("http://127.0.0.1:$Port/")
-$listener.Start()
-
-function Write-JsonResponse {
-  param(
-    [Parameter(Mandatory = $true)]$Context,
-    [Parameter(Mandatory = $true)][int]$StatusCode,
-    [Parameter(Mandatory = $true)]$Body
-  )
-  $json = [System.Text.Json.JsonSerializer]::Serialize($Body)
-  $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-  $Context.Response.StatusCode = $StatusCode
-  $Context.Response.ContentType = "application/json; charset=utf-8"
-  $Context.Response.OutputStream.Write($bytes, 0, $bytes.Length)
-  $Context.Response.Close()
-}
-
-while ($listener.IsListening) {
-  try {
-    $context = $listener.GetContext()
-    $path = $context.Request.Url.AbsolutePath
-    if ($path -eq "/health") {
-      Write-JsonResponse -Context $context -StatusCode 200 -Body @{
-        ok = $true
-        runtime = "libreoffice-helper"
-      }
-      continue
-    }
-    if ($path -eq "/shutdown") {
-      Write-JsonResponse -Context $context -StatusCode 200 -Body @{
-        ok = $true
-        stopped = $true
-      }
-      $listener.Stop()
-      break
-    }
-    if ($path -eq "/convert") {
-      $reader = New-Object System.IO.StreamReader($context.Request.InputStream, $context.Request.ContentEncoding)
-      $body = $reader.ReadToEnd()
-      $payload = [System.Text.Json.JsonSerializer]::Deserialize($body, [System.Collections.Generic.Dictionary[string, object]])
-      $sourcePath = [string]$payload["sourcePath"]
-      $outputDir = [string]$payload["outputDir"]
-      $process = Start-Process -FilePath $SofficePath -ArgumentList @(
-        "--headless",
-        "--nologo",
-        "--nofirststartwizard",
-        "--convert-to", "pdf",
-        "--outdir", $outputDir,
-        $sourcePath,
-        "-env:UserInstallation=$ProfileUri"
-      ) -Wait -PassThru -WindowStyle Hidden
-      if ($process.ExitCode -eq 0) {
-        Write-JsonResponse -Context $context -StatusCode 200 -Body @{ ok = $true }
-      } else {
-        Write-JsonResponse -Context $context -StatusCode 500 -Body @{
-          ok = $false
-          error = "LibreOffice convert exited with code $($process.ExitCode)"
-        }
-      }
-      continue
-    }
-    Write-JsonResponse -Context $context -StatusCode 404 -Body @{ ok = $false; error = "Not Found" }
-  } catch {
-    try {
-      if ($context) {
-        Write-JsonResponse -Context $context -StatusCode 500 -Body @{
-          ok = $false
-          error = $_.Exception.Message
-        }
-      }
-    } catch {}
-  }
-}
-"#
+/// 转换结果先写到这里的子目录，辅助进程不能写到别处。
+pub(super) fn office_temp_dir(runtime: &RuntimeContext) -> PathBuf {
+    runtime.plugin_data_dir.join("temp").join("office-convert")
 }
 
 #[cfg(target_os = "windows")]

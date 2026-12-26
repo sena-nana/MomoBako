@@ -111,15 +111,13 @@ fn status_rows_use_the_payload_and_missing_fields_use_fallbacks() {
                 "pid": 99,
                 "sofficeReady": true,
                 "updatedAt": "2026-10-13T00:00:00Z",
-                "helperType": "bundled",
-                "port": 18181,
-                "baseUrl": "http://127.0.0.1:18181",
+                "helperType": "native-stdio",
                 "healthy": true,
                 "sofficePid": 100,
                 "unoAvailable": true,
                 "pythonValid": false,
                 "pythonPath": "C:/lo/python.exe",
-                "control": { "health": "http-local", "shutdown": "plugin-call" },
+                "control": { "health": "stdio", "shutdown": "plugin-call" },
                 "lastConvert": { "phase": "completed", "conversionMode": "uno", "sourcePath": "a.docx", "updatedAt": "2026-10-13T00:01:00Z" },
                 "lastSelfCheck": {
                     "ok": true,
@@ -162,9 +160,7 @@ fn status_rows_use_the_payload_and_missing_fields_use_fallbacks() {
                 "守护进程".into(),
                 "PID 99 | Soffice 已就绪 | 更新于 2026-10-13T00:00:00Z".into()
             ),
-            ("Helper 类型".into(), "bundled".into()),
-            ("Helper 端口".into(), "18181".into()),
-            ("Helper 地址".into(), "http://127.0.0.1:18181".into()),
+            ("Helper 类型".into(), "native-stdio".into()),
             ("健康检查".into(), "通过".into()),
             ("Soffice 就绪".into(), "已就绪".into()),
             ("Soffice PID".into(), "100".into()),
@@ -173,7 +169,7 @@ fn status_rows_use_the_payload_and_missing_fields_use_fallbacks() {
             ("Python 路径".into(), "C:/lo/python.exe".into()),
             (
                 "控制方式".into(),
-                "health=http-local | shutdown=plugin-call".into()
+                "health=stdio | shutdown=plugin-call".into()
             ),
             (
                 "最近转换".into(),

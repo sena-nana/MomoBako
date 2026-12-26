@@ -4,7 +4,6 @@
 
 use std::{
     fs,
-    net::TcpListener,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     thread,
@@ -28,12 +27,16 @@ mod detect;
 mod helper;
 mod libreoffice;
 mod preview;
+mod retired;
+mod status;
 mod support;
 
 use detect::*;
 use helper::*;
 use libreoffice::*;
 use preview::*;
+use retired::*;
+use status::*;
 use support::*;
 
 const REGISTRY_FILE_NAME: &str = "repositories.db";
@@ -43,8 +46,6 @@ const DEFAULT_LIBREOFFICE_VERSION: &str = "25.8.3";
 const DEFAULT_LIBREOFFICE_DOWNLOAD_URL: &str =
     "https://download.documentfoundation.org/libreoffice/stable/25.8.3/win/x86_64/LibreOffice_25.8.3_Win_x86-64.msi";
 const OFFICE_CONVERT_PLUGIN_ID: &str = "momobako.service.office-convert";
-const LIBREOFFICE_HELPER_HEALTH_TIMEOUT_SECS: u64 = 3;
-const LIBREOFFICE_HELPER_STARTUP_RETRIES: usize = 20;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -101,6 +102,13 @@ struct EnsurePreviewPdfPayload {
     source_path: Option<String>,
     source_modified_at: Option<String>,
     source_size_bytes: Option<i64>,
+}
+
+/// 要转换的文档和它所在的资源库。库在网络共享上时，文档也只能在那个库里。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SourceFile {
+    path: PathBuf,
+    root: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -173,9 +181,10 @@ fn runtime_context(runtime: PluginRuntimeContext) -> Result<RuntimeContext, Stri
     let service_root_dir =
         normalize_service_root_dir(runtime.service_root_dir.clone(), plugin_data_dir.as_path())?;
     let plugin_runtime_dir = PathBuf::from(runtime.plugin_runtime_dir.clone());
-    fs::create_dir_all(plugin_data_dir.join("helpers").join("libreoffice")).map_err(io_error)?;
+    let helper_dir = plugin_data_dir.join("helpers").join("libreoffice");
+    fs::create_dir_all(&helper_dir).map_err(io_error)?;
     fs::create_dir_all(plugin_data_dir.join("downloads")).map_err(io_error)?;
-    cleanup_stale_libreoffice_state(&plugin_data_dir, &runtime)?;
+    retire_old_helper(&helper_dir, &runtime);
     let config = PluginConfig {
         converter_mode: ConverterMode::from_config(
             runtime
@@ -220,23 +229,6 @@ fn write_runtime_warning<T: Serialize>(
         message,
         context,
     );
-}
-
-fn remove_file_with_warning(runtime: &RuntimeContext, path: &Path, action: &str, message: &str) {
-    if !path.is_file() {
-        return;
-    }
-    if let Err(error) = fs::remove_file(path) {
-        write_runtime_warning(
-            runtime,
-            action,
-            message,
-            serde_json::json!({
-                "path": path.to_string_lossy().to_string(),
-                "error": error.to_string(),
-            }),
-        );
-    }
 }
 
 fn remove_dir_all_with_warning(runtime: &RuntimeContext, path: &Path, action: &str, message: &str) {

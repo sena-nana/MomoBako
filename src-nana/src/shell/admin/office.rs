@@ -430,15 +430,6 @@ fn status_rows(status: &Value) -> Vec<(String, String)> {
                 .unwrap_or_else(|| "未声明".into()),
         ),
         (
-            "Helper 端口".into(),
-            truthy_token(daemon.and_then(|item| item.get("port")))
-                .unwrap_or_else(|| "未分配".into()),
-        ),
-        (
-            "Helper 地址".into(),
-            text_of(daemon.and_then(|item| item.get("baseUrl"))).unwrap_or_else(|| "未生成".into()),
-        ),
-        (
             "健康检查".into(),
             if flag(daemon.and_then(|item| item.get("healthy"))) {
                 "通过".into()

@@ -756,12 +756,15 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
       - Converts Office files to PDF, stores the result under `{repoRoot}/.momo/cache/office-preview`, and returns the cached PDF file path.
     - `officeConvert.getRuntimeStatus`
       - Response: `{ converterMode, microsoftOffice, libreofficeSystem, libreofficeBundle, daemon, autoDownloadLibreOffice, bundledDownloadUrl }`
-      - `daemon` currently includes `running`, `healthy`, `helperType`, `port`, `baseUrl`, `pid`, `sofficeReady`, `sofficePid`, `unoAvailable`, `pythonValid`, `pythonPath`, `path`, `updatedAt`, `error`, `control`, and optional `lastConvert`.
+      - `daemon` currently includes `running`, `healthy`, `helperType` (`native-stdio` or `cli`), `pid`, `sofficeReady`, `sofficePid`, `unoAvailable`, `pythonValid`, `pythonPath`, `path`, `updatedAt`, `error`, `control`, and optional `lastConvert`.
       - `daemon.lastConvert` may include `conversionMode`, so the host settings page can distinguish `uno` and `cli-fallback` conversion paths.
       - `daemon.lastSelfCheck` may include `durationMs`, `converterPath`, `converterVersion`, `samplePath`, and `pdfSizeBytes` for runtime diagnostics.
-      - Windows helper control currently uses a local HTTP control plane for `health` and `convert`, while shutdown remains exposed through the plugin call.
-      - Bundled helper health now also reports whether the managed background Headless LibreOffice process is ready and exposes its process id when available.
-      - Windows bundled helper now prefers using LibreOffice Python + UNO to connect to the managed pipe session for conversion, selects PDF export filters by Office family, and keeps `soffice --convert-to` as a fallback path.
+      - The bundled helper talks to the plugin only over its own stdin/stdout, one JSON line each way (at most 64 KiB); it opens no port, so no other program or web page can reach it. The plugin keeps one helper for as long as the host runs. Without a bundled helper every conversion starts LibreOffice once from the command line.
+      - `ensurePreviewPdf` source rule: an absolute path to an existing local file. A file on a network share is accepted only when the repository named by `repoId` contains it, checked again on the resolved path. LibreOffice writes only into a subdirectory of the plugin's own `temp/office-convert`; the plugin then copies the PDF into the repository cache.
+      - One LibreOffice conversion may take 26 seconds (the host stops waiting for a plugin after 30); after that it is stopped and reported as failed.
+      - The managed Headless LibreOffice ends with the helper: when the plugin closes the pipe or its process dies, when a reloaded plugin starts a new helper, after ten idle minutes, or on `shutdownDaemon`. On Windows a job object enforces this even if the helper crashes.
+      - On its first call after an upgrade the plugin stops the older helper that listened on a local port (found through its `pid.txt`/`port.txt`) before anything else.
+      - Windows bundled helper prefers LibreOffice Python + UNO over a pipe name chosen anew for every start, selects PDF export filters by Office family, and keeps `soffice --convert-to` as a fallback path.
       - Reports current converter selection mode, converter probes, bundled LibreOffice status, and helper daemon state.
     - `officeConvert.clearPreviewCache`
       - Request: `{ repoId }`

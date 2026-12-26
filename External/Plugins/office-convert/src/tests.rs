@@ -313,7 +313,10 @@ fn resolve_preview_source_path_falls_back_to_repo_relative_entry_path() {
 
     assert_eq!(
         resolve_preview_source_path(&runtime, &payload).expect("source path should resolve"),
-        source_path
+        SourceFile {
+            path: source_path,
+            root: Some(repo_root),
+        }
     );
 }
 
@@ -680,7 +683,7 @@ fn bundled_helper_path_prefers_runtime_sidecar_when_present() {
 }
 
 #[test]
-fn helper_type_label_reports_native_http_when_bundled_helper_exists() {
+fn helper_type_label_reports_stdio_when_bundled_helper_exists() {
     let workspace = TestWorkspace::new("helper-type-native");
     let helper_name = if cfg!(target_os = "windows") {
         "office-convert-helper.exe"
@@ -698,11 +701,7 @@ fn helper_type_label_reports_native_http_when_bundled_helper_exists() {
         },
     };
 
-    if cfg!(target_os = "windows") {
-        assert_eq!(helper_type_label(&runtime), "native-http");
-    } else {
-        assert_eq!(helper_type_label(&runtime), "native-cli-fallback");
-    }
+    assert_eq!(helper_type_label(&runtime), "native-stdio");
 }
 
 #[test]
@@ -718,57 +717,7 @@ fn helper_type_label_reports_fallback_without_bundled_helper() {
         },
     };
 
-    if cfg!(target_os = "windows") {
-        assert_eq!(helper_type_label(&runtime), "powershell-http");
-    } else {
-        assert_eq!(helper_type_label(&runtime), "native-cli-fallback");
-    }
-}
-
-#[test]
-fn helper_runtime_status_reads_soffice_fields() {
-    let payload = serde_json::json!({
-        "ok": true,
-        "runtime": "office-convert-helper",
-        "sofficeReady": true,
-        "sofficePid": 4567,
-        "unoAvailable": true,
-        "pythonValid": true,
-        "pythonPath": "C:/LibreOffice/program/python.exe"
-    });
-    let status = HelperRuntimeStatus {
-        healthy: true,
-        soffice_ready: payload
-            .get("sofficeReady")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
-        soffice_pid: payload
-            .get("sofficePid")
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|value| u32::try_from(value).ok()),
-        uno_available: payload
-            .get("unoAvailable")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
-        python_valid: payload
-            .get("pythonValid")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
-        python_path: payload
-            .get("pythonPath")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string),
-    };
-
-    assert!(status.healthy);
-    assert!(status.soffice_ready);
-    assert_eq!(status.soffice_pid, Some(4567));
-    assert!(status.uno_available);
-    assert!(status.python_valid);
-    assert_eq!(
-        status.python_path.as_deref(),
-        Some("C:/LibreOffice/program/python.exe")
-    );
+    assert_eq!(helper_type_label(&runtime), "cli");
 }
 
 #[test]
@@ -869,4 +818,84 @@ fn write_libreoffice_status_keeps_existing_diagnostics() {
         Some(&serde_json::json!(true))
     );
     assert_eq!(merged.get("pid"), Some(&serde_json::json!(123)));
+}
+
+/// 按辅助进程的一问一答格式说话的脚本。文档名带 `slow` 时不回答，带 `bad` 时说明原因。
+#[cfg(unix)]
+const STDIO_HELPER: &str = r#"#!/bin/sh
+echo start >> "$(dirname "$0")/starts"
+while read -r line; do
+  case "$line" in
+    *slow*) exec sleep 60 ;;
+    *bad*) echo '{"ok":false,"error":"转不了"}' ;;
+    *convert*)
+      dir=$(echo "$line" | sed 's/.*"outputDir":"\([^"]*\)".*/\1/')
+      echo pdf > "$dir/demo.pdf"
+      echo '{"ok":true,"conversionMode":"uno"}' ;;
+    *shutdown*) echo '{"ok":true}'; exit ;;
+    *) echo '{"ok":true,"sofficePid":7,"unoAvailable":true}' ;;
+  esac
+done
+"#;
+
+/// 辅助进程常驻、出错后还能用、不回答就换一个，关闭后状态归零。只有这个测试会启动辅助进程，它是全局唯一的。
+#[cfg(unix)]
+#[test]
+fn conversions_share_one_helper_over_its_pipes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let workspace = TestWorkspace::new("stdio-helper");
+    let runtime = runtime_for_converter_test(&workspace, ConverterMode::LibreOffice);
+    fs::create_dir_all(&runtime.plugin_runtime_dir).expect("runtime dir should be created");
+    let binary = runtime.plugin_runtime_dir.join("office-convert-helper");
+    fs::write(&binary, STDIO_HELPER).expect("helper should be written");
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).expect("helper should run");
+    let starts = || {
+        fs::read_to_string(runtime.plugin_runtime_dir.join("starts"))
+            .map_or(0, |text| text.lines().count())
+    };
+    let source = |name: &str| SourceFile {
+        path: workspace.path(name),
+        root: None,
+    };
+    let converter = SelectedConverter {
+        kind: ConverterKind::LibreOfficeSystem,
+        family: OfficeFamily::Word,
+        executable_path: PathBuf::from("/opt/soffice"),
+        version: None,
+    };
+    let pdf = workspace.path("result.pdf");
+    let convert = |name: &str| convert_with_libreoffice(&runtime, &converter, &source(name), &pdf);
+
+    convert("demo.docx").expect("first conversion should work");
+    assert!(pdf.is_file());
+    assert_eq!(latest_conversion_mode(&runtime).as_deref(), Some("uno"));
+    let error = convert("bad.docx").expect_err("the helper's reason should come back");
+    assert!(error.contains("转不了"), "{error}");
+    convert("demo.docx").expect("a refusal should not end the helper");
+    assert_eq!(starts(), 1);
+
+    let status = current_libreoffice_daemon_status(&runtime).expect("status should resolve");
+    assert_eq!(status["running"], true);
+    assert_eq!(status["helperType"], "native-stdio");
+    assert_eq!(status["sofficePid"], 7);
+    assert!(status.get("port").is_none());
+
+    let stuck = helper_convert(
+        &runtime,
+        &binary,
+        &converter.executable_path,
+        &source("slow.docx"),
+        &office_temp_dir(&runtime),
+        Duration::from_millis(300),
+    );
+    assert!(stuck.is_err());
+    convert("demo.docx").expect("a stuck helper should be replaced");
+    assert_eq!(starts(), 2);
+
+    let stopped = shutdown_libreoffice_daemon(&runtime).expect("shutdown should work");
+    assert_eq!(stopped["stopped"], true);
+    let status = current_libreoffice_daemon_status(&runtime).expect("status should resolve");
+    assert_eq!(status["running"], false);
+    assert_eq!(status["pid"], serde_json::Value::Null);
 }
