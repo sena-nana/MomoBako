@@ -133,6 +133,16 @@
 - 选集借同组列表的行（`group_list::episode_list`），缩略图是成员合同里的 `thumbnailPath`，不要求文件在当前列表里。没有图的经 `FilesState::want_thumbnails` 排生成，好了由 `note_thumbnail` 写回那一行；要解码的图从 `watch_page::pictures` 交给搜索封面那条路；
 - 右栏的字段：自带插件只写字段的信息块由宿主排行（`PluginUis::plain_fields`），第三方插件的信息块照画；候选来自 `completion/inline.rs`，点一下发 `CompletionMessage::ApplyField`，只写这一个字段。
 
+### 动图
+
+看图页和列表里会动的图都归 `motion.rs`：
+
+- `MotionState` 最多开两段：看图页的一段，指针底下那张卡片的一段；归约收尾的 `settle` 决定开和放。每段一个解码线程（`dispatch/motion.rs`），句柄 `Session` 放掉、窗口看不见时停下；所有线程合起来同时最多解两帧；
+- 解好的帧放在按字节封顶的缓存里（看图页 96 MB，卡片 32 MB），放不下时只留播放头前后一段，往回看时把前面几帧一起解回来（`motion/session.rs`）；
+- 播放头（`motion/play.rs`）按每帧时长走宿主的计时器，到点才画一帧。没解好时停着等，解好的消息叫醒它；
+- 画面写进已经登记的宿主纹理（`frame_host.rs`，看图、视频和动图共用），尺寸不变时只换像素；帧号走热信号 `HotSignals::motion`，换帧不整体同步；
+- 帧数和时长来自 `parser-image` 写的 `frameCount`、`durationMs`。没有这两个字段的旧素材，格式能动就在指针移上去时直接试。
+
 ### 测试
 
 - 投影的单测：取值、相等性，以及哪些消息改投影、哪些不改（侧栏的在 `src-nana/src/shell/view_part_sidebar/project/tests.rs`）。

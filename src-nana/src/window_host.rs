@@ -61,12 +61,16 @@ pub(crate) fn install_tray(
 
 /// 托盘菜单选中的动作：显示窗口或退出。
 pub(crate) fn on_tray(
+    shell: &mut ShellViewModel,
     context: &RuntimeProgramContext<ShellMessage>,
     action: crate::tray::TrayAction,
 ) {
     let window = context.window();
     match action {
-        crate::tray::TrayAction::Show => crate::tray::show(&window),
+        crate::tray::TrayAction::Show => {
+            crate::tray::show(&window);
+            shell.motion.set_hidden(false);
+        }
         crate::tray::TrayAction::Quit => crate::tray::quit(&window),
     }
 }
@@ -167,11 +171,12 @@ pub(crate) fn pass_timer_time(shell: &mut ShellViewModel, step_ms: u64) {
     shell.files.tick_prefetch(step_ms);
     shell.sidebar.tick_hover(step_ms);
     shell.operation.pass_time(step_ms);
+    shell.motion.pass_time(step_ms);
     pass_image_view(shell, step_ms);
 }
 
 /// 最早到期的计时器离现在还有多少毫秒，没有在等的计时器时为 `None`：搜索和元数据保存的延时、缩略图和
-/// 下一页的空闲预取、仓库操作行的爬升和收起、拖放停在文件夹上的展开。宿主据此要 NanaUI 到点叫醒。
+/// 下一页的空闲预取、仓库操作行的爬升和收起、拖放停在文件夹上的展开、动图的下一帧。宿主据此要 NanaUI 到点叫醒。
 pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
     [
         shell.inspect.timer_due_in(),
@@ -179,6 +184,7 @@ pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
         shell.operation.due_in(),
         shell.sidebar.hover_due_in(),
         crate::shell::image_view::due_in(shell),
+        shell.motion.due_in(),
     ]
     .into_iter()
     .flatten()
@@ -193,6 +199,7 @@ pub(crate) fn run_timers(shell: &mut ShellViewModel, step_ms: u64) {
     shell.sidebar.tick_hover(step_ms);
     crate::shell::tick_external_folder_hover(shell);
     pass_image_view(shell, step_ms);
+    crate::shell::motion::tick(shell, step_ms);
     if shell.operation.tick(step_ms) {
         shell.mark_surface_dirty();
         shell.follow_task_fills();
@@ -358,6 +365,11 @@ pub(crate) fn on_window_event(
         }
         nana_ui_platform::WindowEvent::ModeChanged { id, mode } => {
             crate::shell::image_view::note_window_full(&mut app.shell, mode.fullscreen.is_some());
+            RuntimeProgramUpdate::redraw(*id)
+        }
+        // 最小化或者整个被盖住时动图停着不解，露出来接着放。
+        nana_ui_platform::WindowEvent::VisibilityChanged { id, hidden } => {
+            app.shell.motion.set_hidden(*hidden);
             RuntimeProgramUpdate::redraw(*id)
         }
         nana_ui_platform::WindowEvent::FileDialogCompleted { id, result } => {

@@ -215,6 +215,7 @@ pub(super) fn field_label(key: &str) -> &str {
         "trackCount" => "音轨数",
         "trackDurationMs" => "音轨时长",
         "durationMs" => "时长",
+        "frameCount" => "帧数",
         "lyricStatus" => "歌词状态",
         "listeningStatus" => "收听状态",
         "listeningProgress" => "收听进度",

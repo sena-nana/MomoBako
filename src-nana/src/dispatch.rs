@@ -26,6 +26,7 @@ pub(crate) mod library;
 pub(crate) mod library_views;
 pub(crate) mod lookup;
 pub(crate) mod model_page;
+pub(crate) mod motion;
 pub(crate) mod playback_source;
 pub(crate) mod player;
 pub(crate) mod plugin_ui;
@@ -57,6 +58,7 @@ pub(crate) fn after_reduce(
     read_page::effects(app, context);
     font_page::effects(app, context);
     model_page::effects(app, context);
+    motion::effects(app, context);
     design_page::effects(app, context);
     launch_page::effects(app, context);
     archive_page::effects(app, context);

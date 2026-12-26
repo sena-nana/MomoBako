@@ -175,6 +175,8 @@ pub(super) struct FactsView {
     format: String,
     /// 设计稿画面有多大、什么颜色，写在大小前面单独一行。
     picture: String,
+    /// 动图有几帧、每帧多久、放几遍。
+    motion: String,
 }
 
 /// 没有扩展名、不知道大小、没记修改时间时的占位。
@@ -218,7 +220,17 @@ impl FactsView {
                 .or(natural)
                 .map(|(width, height)| format!("{width} × {height}"))
                 .unwrap_or_default(),
+            motion: super::motion::words(model).unwrap_or_default(),
             ..facts
+        }
+    }
+
+    /// 动图停住以后怎么看。
+    fn hint(&self) -> String {
+        if self.motion.is_empty() {
+            String::new()
+        } else {
+            "停住以后按左右键一帧一帧看".into()
         }
     }
 
@@ -282,12 +294,18 @@ pub(super) fn fact_column(facts: Signal<FactsView>) -> AnyView {
     )
     .children((
         fact_line(facts, "inspect-stat-picture", |view| view.picture.clone()),
+        fact_line(facts, "inspect-stat-motion", |view| view.motion.clone()),
         fact_line(facts, "inspect-stat-facts", FactsView::summary),
         fact_line(facts, "inspect-stat-modified", FactsView::dates),
         fact_line(facts, "inspect-stat-hardlink", |view| view.hardlink.clone()),
     ))
     .key("inspect-file-facts")
     .into_any()
+}
+
+/// 动图底下的一句提示，不是动图时不占位。
+pub(super) fn motion_hint(facts: Signal<FactsView>) -> AnyView {
+    fact_line(facts, "inspect-motion-hint", FactsView::hint)
 }
 
 /// 一行事实。空的不占位，长的随处折行。

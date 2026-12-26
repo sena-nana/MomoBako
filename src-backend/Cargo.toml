@@ -12,6 +12,10 @@ time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 notify = "8.2"
 tiny_http = "0.12"
 image = "0.25"
+# 动图逐帧解码，版本跟着 image 用的走。
+gif = "0.14"
+png = "0.18"
+momobako-motion = { path = "../src-motion" }
 lofty = "0.22"
 ffmpeg-sidecar = "2.5.2"
 sha2 = "0.11"

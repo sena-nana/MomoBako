@@ -190,6 +190,72 @@ fn a_bad_result_is_reported() {
     }
 }
 
+/// 声明了逐帧读取的扩展名一批一批地要，用到哪一批才要；没声明的照静态图显示。
+#[test]
+fn a_plugin_hands_over_frames_in_batches() {
+    use crate::services::image_codec::samples::{gif, After, Patch, BLUE, GREEN, RED};
+
+    let batch = |colors: &[[u8; 4]]| {
+        let frames = colors
+            .iter()
+            .map(|color| Patch::filled((0, 0), (4, 2), *color, After::Keep))
+            .collect::<Vec<_>>();
+        gif((4, 2), None, &frames)
+    };
+    let mut plugin = decoder(&["arq", "still"]);
+    plugin["contributes"]["imageDecoder"]["frames"] =
+        json!({ "action": "image.frames", "extensions": [".ARQ"] });
+    let library = Library::with_plugin(
+        "decoder-frames",
+        &plugin,
+        &[
+            ("动.arq", b"5"),
+            ("坏.arq", b"9"),
+            ("一张.arq", b"1"),
+            ("别的.still", b"5"),
+            ("0-4", &batch(&[RED, GREEN, BLUE, RED])),
+            ("4-1", &batch(&[GREEN])),
+            ("0-5", &batch(&[RED, GREEN, BLUE, RED])),
+        ],
+    );
+    let query = RepositoryQueryService::new(library.fixture.runtime.clone());
+    let open = |path: &str| {
+        query.open_animation(
+            FileReadRequest {
+                repo_id: library.fixture.repo_id.clone(),
+                path: path.to_string(),
+            },
+            8192,
+        )
+    };
+    assert!(open("别的.still").unwrap().is_none());
+    assert!(open("一张.arq").unwrap().is_none());
+
+    let mut frames = open("动.arq").unwrap().expect("会动");
+    let info = frames.info().clone();
+    assert_eq!((info.frames, info.plays), (5, Some(2)));
+    assert_eq!((info.width, info.height), (4000, 2000));
+    let color = |frames: &mut Box<dyn crate::services::image_codec::FrameReader>, index| {
+        let frame = frames.read(index).unwrap();
+        (frame.image.get_pixel(0, 0).0, frame.delay_ms)
+    };
+    let before = library.calls().len();
+    assert_eq!(color(&mut frames, 1), (GREEN, 100));
+    assert_eq!(library.calls().len(), before, "手上这一批里有");
+    assert_eq!(color(&mut frames, 4), (GREEN, 40));
+    assert_eq!(color(&mut frames, 0), (RED, 40));
+    assert_eq!(library.calls()[before..], ["4-1", "0-5"]);
+
+    // 第二批插件没写出来：前面的照放，到这里说原因。
+    let mut frames = open("坏.arq").unwrap().expect("会动");
+    assert!(frames.read(3).is_ok());
+    assert!(frames.read(4).err().unwrap().contains("没有写出图片"));
+
+    plugin["contributes"]["imageDecoder"]["frames"] = json!({ "action": "image.frames" });
+    library.fixture.replace_plugin(&plugin, "user");
+    assert!(!plugin_decodes("arq"), "写了一半的声明整个不用");
+}
+
 /// 宿主自己会解的不交出去；不合规则的声明不用；插件换掉以后马上跟着变。
 #[test]
 fn only_well_formed_declarations_are_used() {

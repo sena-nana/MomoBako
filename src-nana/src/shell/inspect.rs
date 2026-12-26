@@ -24,7 +24,8 @@ mod preview_state;
 
 /// 元数据编辑器自己画的通用字段，覆盖 `docs/api-design.md` 的
 /// Generic file metadata keys：评分、注释（含旧键 note）、链接和标签组四个输入，以及入库、创建、修改时间、
-/// 尺寸、原始大小、调色板、来源标题和来源链接的只读行。自定义行不再重复画这些键。
+/// 尺寸、原始大小、调色板、来源标题和来源链接的只读行。动图的帧数写在文件信息里，
+/// 静态图的「1 帧」不用说。自定义行不再重复画这些键。
 const EDITOR_METADATA: &[&str] = &[
     "rating",
     "comment",
@@ -41,6 +42,7 @@ const EDITOR_METADATA: &[&str] = &[
     "palette",
     "originTitle",
     "sourceUrl",
+    "frameCount",
 ];
 
 /// 编辑器的四个输入（评分、注释和旧键 note、链接、标签组）。草稿单独存它们；元数据补丁不写这几个键，

@@ -1,4 +1,4 @@
-//! 每帧会变的显示值：进度条填充、底部入口的悬停、播放进度和框选矩形，以及标题栏随状态变的字段。
+//! 每帧会变的显示值：进度条填充、底部入口的悬停、播放进度、动图的帧号和框选矩形，以及标题栏随状态变的字段。
 //!
 //! 投影是从 ViewModel 算出的纯值（实现 `PartialEq`），`ShellView` 同步时只在值变了才写进信号。
 //! 槽位里的现有视图函数挂载期间经 [`prop`] 拿到这些信号，绑到节点自己的字段上：填充过渡、悬停和播放推进
@@ -9,11 +9,13 @@
 //! 绑定，逐帧重投影会把补丁冲掉。
 
 use std::cell::Cell;
+use std::sync::Arc;
 
 use nana_ui::runtime::view::{Signal, signal};
 
 use super::ShellViewModel;
 use super::finder_view::{FinderSignals, FinderView};
+use super::motion::MotionLook;
 use super::player_view::mini::MiniView;
 
 /// 这一帧热信号的值。
@@ -29,6 +31,10 @@ pub(crate) struct HotFrame {
     pub position: f64,
     /// 文件列表框选矩形。
     pub selection_box: super::files_selection_box::SelectionBox,
+    /// 看图页的动图放到第几帧。
+    pub motion: Option<MotionLook>,
+    /// 正在放动图的卡片。
+    pub motion_card: Option<Arc<str>>,
 }
 
 impl HotFrame {
@@ -43,6 +49,8 @@ impl HotFrame {
                 session.duration_ms.unwrap_or(0),
             ),
             selection_box: model.input.selection_box,
+            motion: model.motion.look(),
+            motion_card: model.motion.card_path(),
         }
     }
 }
@@ -91,6 +99,8 @@ pub(crate) struct HotSignals {
     pub position: Signal<f64>,
     /// 文件列表框选矩形。拖动中每帧更新，列表不重挂。
     pub selection_box: Signal<super::files_selection_box::SelectionBox>,
+    pub motion: Signal<Option<MotionLook>>,
+    pub motion_card: Signal<Option<Arc<str>>>,
 }
 
 impl HotSignals {
@@ -102,6 +112,8 @@ impl HotSignals {
             footer_hover: signal(frame.footer_hover),
             position: signal(frame.position),
             selection_box: signal(frame.selection_box),
+            motion: signal(frame.motion),
+            motion_card: signal(frame.motion_card),
         }
     }
 
@@ -117,6 +129,8 @@ impl HotSignals {
         self.footer_hover.try_set_if_changed(frame.footer_hover);
         self.position.try_set_if_changed(frame.position);
         self.selection_box.try_set_if_changed(frame.selection_box);
+        self.motion.try_set_if_changed(frame.motion);
+        self.motion_card.try_set_if_changed(frame.motion_card);
     }
 }
 

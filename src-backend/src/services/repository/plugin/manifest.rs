@@ -99,6 +99,9 @@ pub(in super::super) fn parser_block_reason(manifest: &PluginManifest) -> Option
 pub(crate) struct ImageDecoderContribution {
     pub(crate) action: String,
     pub(crate) extensions: Vec<String>,
+    /// 逐帧读取用的动作和能这么读的扩展名，没有声明时是空的。
+    pub(crate) frame_action: String,
+    pub(crate) frame_extensions: Vec<String>,
 }
 
 /// 清单 `contributes.pageReader` 的内容，扩展名同样规整过。
@@ -157,13 +160,29 @@ pub(crate) fn image_decoder_of(
     let declared = manifest.contributes.get("imageDecoder")?;
     let action = declared_text(declared, "action");
     let extensions = declared_extensions(declared, "extensions");
-    let missing = action.is_empty() || extensions.is_empty();
-    let checked = check_file_handler(
-        manifest,
-        "图片解码",
-        missing.then_some("action 或 extensions"),
-    );
-    Some(checked.map(|()| ImageDecoderContribution { action, extensions }))
+    let (frame_action, frame_extensions) = declared
+        .get("frames")
+        .map(|frames| {
+            (
+                declared_text(frames, "action"),
+                declared_extensions(frames, "extensions"),
+            )
+        })
+        .unwrap_or_default();
+    let half_frames = declared.get("frames").is_some()
+        && (frame_action.is_empty() || frame_extensions.is_empty());
+    let missing = if action.is_empty() || extensions.is_empty() {
+        Some("action 或 extensions")
+    } else {
+        half_frames.then_some("frames 的 action 或 extensions")
+    };
+    let checked = check_file_handler(manifest, "图片解码", missing);
+    Some(checked.map(|()| ImageDecoderContribution {
+        action,
+        extensions,
+        frame_action,
+        frame_extensions,
+    }))
 }
 
 /// 读取页的声明，规矩和图片解码一样。

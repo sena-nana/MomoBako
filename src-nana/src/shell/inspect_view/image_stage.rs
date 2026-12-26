@@ -25,11 +25,13 @@ use super::super::field_bind::StyleField;
 use super::super::files_view::style::{self as files_style, ButtonLook};
 use super::super::files_view::{ItemChecked, thumbnail_box};
 use super::super::group_list::GroupSignals;
+use super::super::hot;
 use super::super::image_view::{
     Badge, CELL_GAP_STEP, CELL_WIDTH, ImageViewMessage, MAP, Neighbor, PAGE_INSET, PEEK, STAGE,
-    SURFACE, StageLook, StripView, image_message, showing_image,
+    SURFACE, StageLook, StripView, controls_visible, image_message, showing_image,
 };
 use super::super::launch_page::{LaunchMessage, launch_message};
+use super::super::motion::{MotionLook, on_picture};
 use super::super::plugin_ui::UiPlace;
 use super::super::{ShellMessage, ShellViewModel, files::FilesMessage};
 use crate::theme_map::tiers::{self, Edge};
@@ -69,6 +71,10 @@ pub(in crate::shell) struct ImageSignals {
     pub image: Signal<bool>,
     /// 设计稿铺开的画板。
     pub boards: Signal<BoardsView>,
+    /// 动图放到第几帧；不是动图时没有。
+    pub motion: Signal<Option<MotionLook>>,
+    /// 动图的控制露着。
+    pub controls: Signal<bool>,
 }
 
 impl ImageSignals {
@@ -79,7 +85,17 @@ impl ImageSignals {
             strip: signal(StripView::of(model)),
             image: signal(on_stage(model, full)),
             boards: signal(BoardsView::project(model)),
+            motion: signal(model.motion.look()),
+            controls: signal(controls_visible(model)),
         }
+    }
+
+    /// 挂载时换上逐帧更新的帧号：动图换帧时不整体同步，只写热信号。
+    pub(in crate::shell) fn live(mut self) -> Self {
+        if let Some(motion) = hot::current(|hot| hot.motion) {
+            self.motion = motion;
+        }
+        self
     }
 
     pub(in crate::shell) fn write(&self, model: &ShellViewModel, full: bool) {
@@ -87,6 +103,8 @@ impl ImageSignals {
         self.strip.try_set_if_changed(StripView::of(model));
         self.image.try_set_if_changed(on_stage(model, full));
         self.boards.try_set_if_changed(BoardsView::project(model));
+        self.motion.try_set_if_changed(model.motion.look());
+        self.controls.try_set_if_changed(controls_visible(model));
     }
 }
 
@@ -117,8 +135,10 @@ pub(in crate::shell) fn stage(signals: ImageSignals, full: bool, picture: Pictur
     .on_cx(drag(|dx, dy| {
         Some(image_message(ImageViewMessage::Pan { dx, dy }))
     }));
+    // 全屏时动图的控制在底部的浮条里。
+    let controls = (!full).then(|| on_picture(signals.motion, look, signals.controls));
     widget(fill())
-        .children((surface, minimap(look, picture)))
+        .children((surface, controls, minimap(look, picture)))
         .key(STAGE)
         .on_cx(move |_, event: &SizeChanged, cx| {
             cx.dispatch_program_all(image_message(ImageViewMessage::StageSized {

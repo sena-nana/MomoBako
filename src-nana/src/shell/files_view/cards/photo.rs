@@ -1,13 +1,13 @@
-//! 时间线里的图片格：只有图，没有卡片底和文字。
+//! 时间线里的图片格：只有图，没有卡片底和文字。指针移到动图上时同样会放。
 
 use std::sync::Arc;
 
-use nana_ui::runtime::view::{AnyView, IntoView, StorePath, widget};
+use nana_ui::runtime::view::{AnyView, IntoView, StorePath, signal, widget};
 use nana_ui::runtime::{
-    LengthSpec, NodeStyle, RadiusTier, SemanticColorRole, SemanticPaint, Stack,
+    LengthSpec, NodeStyle, PointerHoverChanged, RadiusTier, SemanticColorRole, SemanticPaint, Stack,
 };
 
-use super::{CardBox, CardCell, Cards, card_item, current, entry_item, preview_box};
+use super::{CardBox, CardCell, Cards, card_item, current, entry_item, hover, preview_box};
 use crate::theme_map::tiers;
 
 /// 时间线里的一张图：没有文字，选中时描一圈强调色。
@@ -49,13 +49,35 @@ pub(in crate::shell::files_view) fn photo_tile(
         RadiusTier::Sm,
         key,
     );
-    let entry = entry_item(&cell, item, &current, preview, move |_| photo_style(height));
+    let hover = signal(false);
+    let moving = current
+        .face
+        .tools
+        .moving
+        .then(|| hover::motion_layers(&cell, item, RadiusTier::Sm, hover).into_iter());
+    let mut layers = vec![preview];
+    layers.extend(moving.into_iter().flatten());
+    let framed = widget(
+        Stack::column(0.0)
+            .width(LengthSpec::Fill)
+            .with_layout(|layout| layout.position = nana_ui_core::PositionSpec::Relative),
+    )
+    .children(layers)
+    .into_any();
+    let entry = entry_item(&cell, item, &current, framed, move |_| photo_style(height));
+    let path = path.clone();
     widget(
         Stack::column(0.0)
             .grow(0.0)
             .shrink(0.0)
             .width(LengthSpec::Px(width)),
     )
+    .on_cx(move |_, event: &PointerHoverChanged, cx| {
+        hover.try_set_if_changed(event.hovered);
+        if let Some(message) = hover::hover_motion(&path, item, event.hovered) {
+            cx.dispatch_program_all(message);
+        }
+    })
     .children((entry,))
     .into_any()
 }

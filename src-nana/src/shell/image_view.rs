@@ -176,11 +176,11 @@ impl ImageViewState {
     }
 }
 
-/// 控制会自己隐去：全屏看图，视频正在放，或者书有页可看。暂停、读取、失败和开着单子时一直露着。
+/// 控制会自己隐去：全屏看图，动图或视频正在放，或者书有页可看。暂停、读取、失败和开着单子时一直露着。
 fn hides(model: &ShellViewModel) -> bool {
     let state = &model.image_view;
     let picture = state.full && state.showing == Showing::Picture;
-    let busy = || watch_page::rolling(model) || read_page::turning(model);
+    let busy = || watch_page::rolling(model) || read_page::turning(model) || model.motion.rolling();
     picture || !state.held && !state.menu && busy()
 }
 
@@ -495,4 +495,4 @@ pub(super) fn settle(model: &mut ShellViewModel) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

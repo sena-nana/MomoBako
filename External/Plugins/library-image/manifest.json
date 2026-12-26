@@ -47,6 +47,8 @@
         "width",
         "height",
         "orientation",
+        "frameCount",
+        "durationMs",
         "color",
         "palette",
         "perceptualHash",
@@ -64,6 +66,8 @@
         "shotAt",
         "width",
         "height",
+        "frameCount",
+        "durationMs",
         "originalSizeBytes"
       ],
       "views": [

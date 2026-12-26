@@ -12,7 +12,7 @@ use super::{
     FilesEffect, InspectEffect, PreviewPixels, ShellMessage, ShellPage, ShellViewModel,
     SidebarMessage, WindowAction, admin, archive_page, commands, completion, conditions,
     continue_list, design_page, files, files_view, font_page, group_list, host_events, image_view,
-    input, inspect, inspect_view, launch_page, library_views, lookup, model_page, player,
+    input, inspect, inspect_view, launch_page, library_views, lookup, model_page, motion, player,
     plugin_ui, read_page, search_collate, sidebar, status, tree_sync, waveform, workspace_refresh,
 };
 
@@ -70,6 +70,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         ShellMessage::Group(message) => group_list::reduce(model, message),
         ShellMessage::Waveform(message) => waveform::reduce(model, message),
         ShellMessage::ImageView(message) => image_view::reduce(model, message),
+        ShellMessage::Motion(message) => motion::reduce(model, message),
         ShellMessage::Read(message) => read_page::reduce(model, message),
         ShellMessage::Font(message) => font_page::reduce(model, message),
         ShellMessage::Model(message) => model_page::reduce(model, message),

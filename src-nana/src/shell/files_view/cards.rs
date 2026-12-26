@@ -495,9 +495,13 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
     } else if !mode.is_list() && mode != DisplayMode::Masonry {
         frame = frame.with_layout(|layout| layout.align_self = Some(AlignSpec::Start));
     }
+    let path = cell.path.clone();
     widget(frame)
-        .on(move |event: &PointerHoverChanged| {
+        .on_cx(move |_, event: &PointerHoverChanged, cx| {
             hover.try_set_if_changed(event.hovered);
+            if let Some(message) = hover::hover_motion(&path, item, event.hovered) {
+                cx.dispatch_program_all(message);
+            }
         })
         .children((entry,))
         .into_any()
