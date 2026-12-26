@@ -12,7 +12,7 @@ use nana_ui_core::{BackgroundImage, BackgroundImageFit, OverflowSpec, SpacingSte
 
 use super::look::{LaunchSignals, Shot, StageView, size};
 use super::near::Version;
-use super::{LaunchMessage, launch_message, prose};
+use super::{LaunchMessage, launch_message, picture_name, prose};
 use crate::shell::ShellMessage;
 use crate::shell::files::FilesMessage;
 use crate::shell::files_view::style::{self, column, row};
@@ -175,7 +175,7 @@ fn shot((at, shot): (usize, &Shot)) -> AnyView {
     let look = shot.look.clone();
     let (width, height) = SHOT;
     let key = format!("launch-shot-{}", style::key_part(&shot.path));
-    let mut entry = ListItem::new(String::new()).accessible_name(format!("第 {} 张截图", at + 1));
+    let mut entry = ListItem::new(String::new()).accessible_name(picture_name(at));
     entry.style = style::fixed(Stack::column(0.0), width, height)
         .radius(RadiusTier::Lg)
         .painter(CurrentRing {
@@ -273,7 +273,9 @@ fn versions(view: Signal<StageView>) -> AnyView {
             .children((
                 widget(list).children(versions.iter().map(version).collect::<Vec<_>>()),
                 (!newest.is_empty()).then(|| {
-                    let line = style::wrapping(muted(newest));
+                    let mut line = style::wrapping(muted(newest));
+                    // 别处没有这句话，读屏要读得到。
+                    line.decorative = false;
                     widget(row(SpacingStep::Md).with_layout(|layout| {
                         tiers::padding(layout, &Edge::X, SpacingStep::Lg);
                     }))

@@ -121,7 +121,7 @@ impl StripView {
         let neighbor = |at: usize| {
             pictures.get(at).map(|path| Neighbor {
                 path: path.clone(),
-                name: format!("第 {} 张", at + 1),
+                name: launch_page::picture_name(at),
                 look: beside::look(model, path),
                 badge: None,
                 current: at == index,

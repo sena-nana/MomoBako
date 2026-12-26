@@ -354,6 +354,11 @@ pub(super) fn strip(model: &ShellViewModel) -> Option<(&[String], usize)> {
     Some((pictures, at))
 }
 
+/// 一排截图里第几张的名字，读屏和全屏时前后翻的提示都用它。
+pub(super) fn picture_name(at: usize) -> String {
+    format!("第 {} 张截图", at + 1)
+}
+
 /// 去看全屏里前面或后面的截图；没有在全屏看截图时是假的。
 pub(super) fn step(model: &mut ShellViewModel, step: i32) -> bool {
     let Some((pictures, at)) = strip(model) else {

@@ -52,10 +52,15 @@ struct Request {
 
 /// 处理宿主的一次调用。
 pub fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
-    let method = request.method.clone();
-    if method == "metadata.defaults.batch" {
-        return defaults(request);
+    match request.method.as_str() {
+        "metadata.defaults.batch" => defaults(request),
+        _ => read(request),
     }
+}
+
+/// 读一件素材：打开它，或给它出缩略图。
+fn read(request: PluginCallEnvelope) -> Result<Value, String> {
+    let method = request.method;
     let request: Request =
         serde_json::from_value(request.payload).map_err(|error| error.to_string())?;
     let folder = request.folder.as_deref();
