@@ -3,7 +3,7 @@
 use super::*;
 use rusqlite::config::DbConfig;
 
-const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
+pub(super) const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 
 pub(super) fn system_time_to_rfc3339(value: SystemTime) -> Result<String, time::error::Format> {
     let datetime: OffsetDateTime = value.into();

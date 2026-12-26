@@ -42,8 +42,9 @@ pub(super) fn preview_items(
         .into_iter()
         .map(|field| field_values::split_field(field).0.to_string())
         .collect::<HashSet<_>>();
-    let metadata = load_repository_metadata(connection, repo_id, Some(&keys)).map_err(db_error)?;
-    let assets = load_assets(connection, repo_id)
+    let metadata =
+        load_repository_metadata(connection, repo_id, Some(&keys), None).map_err(db_error)?;
+    let assets = load_assets(connection, repo_id, None)
         .map_err(db_error)?
         .into_iter()
         .map(|asset| (asset.path.clone(), asset))

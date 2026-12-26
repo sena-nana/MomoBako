@@ -8,8 +8,10 @@ mod fields;
 mod legacy;
 mod parse;
 
-pub(super) use self::evaluate::{evaluate, unread_conditions, Subject, Verdict};
-pub(super) use self::fields::{field_type, FieldType};
+pub(super) use self::evaluate::{
+    evaluate, is_blank, time_value, unread_conditions, Moment, Subject, Test, Verdict,
+};
+pub(super) use self::fields::{field_type, FieldType, HOST_FIELDS};
 pub(super) use self::legacy::{
     convert_filter, convert_folders, read_smart_folders, LegacyFilter, LegacyFolder,
 };
