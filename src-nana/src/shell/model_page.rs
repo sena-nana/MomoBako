@@ -10,14 +10,11 @@
 //! - `model_page/pictures.rs`：用到的贴图；
 //! - `model_page/full.rs`：全屏。
 
-use std::collections::BTreeMap;
-
 use nana_ui_viewport3d::{LightRig, OrbitCamera};
 
-use super::files::{FileContext, FileRow, FilesMessage};
-use super::inspect_metadata_view::unlisted_entry;
+use super::beside::{self, Beside};
 use super::plugin_ui::UiPlace;
-use super::{ShellMessage, ShellPage, ShellViewModel, files_view, inspect_view, read_page};
+use super::{ShellMessage, ShellViewModel, files_view, inspect_view, read_page};
 use crate::backend::services::mutsuki_host::UpAxis;
 use crate::model_view::{LoadedModel, View};
 
@@ -30,7 +27,7 @@ mod ways;
 
 pub(super) use full::model_full;
 pub(super) use look::ModelSignals;
-pub(super) use pictures::{covers, pictures as picture_list, sides};
+pub(super) use pictures::{pictures as picture_list, sides};
 pub(super) use stage::{SURFACE, page};
 use ways::Back;
 pub(crate) use ways::Show;
@@ -122,8 +119,6 @@ pub struct ModelState {
     up: Option<UpAxis>,
     /// 页面上和全屏的画面多大。
     stages: [(f32, f32); 2],
-    /// 贴图的缩略图文件，键是资源库里的路径。
-    covers: BTreeMap<String, Option<String>>,
     asks: u64,
     effects: Vec<ModelEffect>,
 }
@@ -283,21 +278,6 @@ pub(super) fn format(model: &ShellViewModel) -> Option<String> {
     Some(row.metadata.get("format")?.as_str()?.to_string())
 }
 
-/// 缩略图的结果写回贴图。
-pub(super) fn note_cover(
-    model: &mut ShellViewModel,
-    repo_id: &str,
-    path: &str,
-    cover: Option<&str>,
-) {
-    if model.models.repo_id != repo_id {
-        return;
-    }
-    if let Some(known) = model.models.covers.get_mut(path) {
-        *known = cover.map(str::to_string);
-    }
-}
-
 pub(super) fn reduce(model: &mut ShellViewModel, message: ModelMessage) {
     let full = model.image_view.is_full();
     let state = &mut model.models;
@@ -374,61 +354,32 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ModelMessage) {
     }
 }
 
-/// 贴图多半不在当前列表里：先记下来，再像选集那样请它们排缩略图。
+/// 贴图多半不在当前列表里，请它们排缩略图。
 fn want_covers(model: &mut ShellViewModel) {
     let Some(loaded) = model.models.model() else {
         return;
     };
-    let found = loaded.info().textures.iter();
-    let context = FileContext::from_model(model);
-    let listed = model.files.listed_rows(&context);
-    let mut covers = BTreeMap::new();
-    let mut rows = Vec::new();
-    for texture in found {
-        let Some((path, asset_id)) = texture.path.as_ref().zip(texture.asset_id.as_ref()) else {
-            continue;
-        };
-        let row = listed.iter().find(|row| row.path == *path);
-        let cover = row.and_then(|row| row.thumbnail_path.clone());
-        if cover.is_none() {
-            let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
-            rows.push(FileRow::from_entry(&unlisted_entry(
-                path, extension, asset_id,
-            )));
-        }
-        covers.insert(path.clone(), cover);
-    }
-    model.models.covers = covers;
-    model.files.want_thumbnails(rows);
+    let textures = loaded.info().textures.iter().filter_map(|texture| {
+        Some(Beside {
+            path: texture.path.clone()?,
+            asset_id: texture.asset_id.clone(),
+            cover: None,
+        })
+    });
+    let textures = textures.collect::<Vec<_>>();
+    let repo_id = model.models.repo_id.clone();
+    beside::want(model, &repo_id, &textures);
 }
 
-/// 打开一张贴图：在当前列表里就像双击那一行，不在时只换预览。
+/// 打开一张贴图。
 fn open_texture(model: &mut ShellViewModel, path: &str) {
-    let context = FileContext::from_model(model);
-    let rows = model.files.listed_rows(&context);
-    if rows.iter().any(|row| row.path == path) {
-        let next = super::files::reduce(model, FilesMessage::OpenRow(path.to_string()));
-        debug_assert!(next.is_none(), "打开文件没有后续消息");
-        return;
-    }
     let repo_id = model.models.repo_id.clone();
     let known = model.models.model().and_then(|loaded| {
         let mut textures = loaded.info().textures.iter();
-        textures
-            .find(|texture| texture.path.as_deref() == Some(path))?
-            .asset_id
-            .clone()
+        let texture = textures.find(|texture| texture.path.as_deref() == Some(path))?;
+        texture.asset_id.clone()
     });
-    let Some(asset_id) = known else {
-        eprintln!("Nana 贴图还没有同步进来，打不开：{path}");
-        return;
-    };
-    model.player.disarm_preview_audio();
-    model.detail_asks.void();
-    model.inspect.open_playlist_item(path, &repo_id, &asset_id);
-    model.files.reveal_explicit_preview(path);
-    model.page = ShellPage::SelectedFile;
-    inspect_view::seed_preview_facts(model, path);
+    beside::open(model, &repo_id, path, known.as_deref());
 }
 
 /// 归约收尾：换了文件就打开，离开就放掉。
@@ -436,6 +387,7 @@ pub(super) fn settle(model: &mut ShellViewModel) {
     if !shown(model) {
         if !model.models.path.is_empty() {
             model.models.close();
+            beside::clear(model);
         }
         return;
     }

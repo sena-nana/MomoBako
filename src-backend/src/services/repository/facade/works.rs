@@ -92,6 +92,103 @@ impl RepositoryState {
     }
 }
 
+/// 资源库里的一个字体，名字都只留字母和数字、小写。
+struct KnownFont {
+    file: String,
+    family: String,
+    style: String,
+    found: mutsuki_host::FoundFont,
+}
+
+impl RepositoryState {
+    /// 这些字体各是资源库里的哪个文件，没有的为空。
+    ///
+    /// 算法：设计稿里写的多半是 PostScript 名（`SourceHanSerifSC-Heavy`），字体文件也常这么叫，先按文件名认；
+    /// 认不出再按元数据里的字体族和字重名，两边都写了字重名时要一样，免得拿常规体顶替粗体。
+    pub(crate) fn fonts_named(
+        &self,
+        repo_id: &str,
+        names: &[mutsuki_host::DesignFont],
+    ) -> Result<Vec<Option<mutsuki_host::FoundFont>>, String> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let repo = self.load_repository_record(repo_id)?;
+        let connection = self.open_repository_connection(
+            &repo.summary.repo_id,
+            &repo.summary.path,
+            &repo.backend_record,
+        )?;
+        let known = known_fonts(&connection, repo_id).map_err(db_error)?;
+        Ok(names
+            .iter()
+            .map(|font| {
+                let (name, family) = (bare_name(&font.name), bare_name(&font.family));
+                let style = bare_style(font.style.as_deref().unwrap_or_default());
+                let by_file = known
+                    .iter()
+                    .find(|one| !name.is_empty() && one.file == name);
+                let by_family = || {
+                    known.iter().find(|one| {
+                        !family.is_empty() && one.family == family && one.style == style
+                    })
+                };
+                let found = by_file.or_else(by_family)?;
+                Some(found.found.clone())
+            })
+            .collect())
+    }
+}
+
+fn known_fonts(connection: &Connection, repo_id: &str) -> Result<Vec<KnownFont>, rusqlite::Error> {
+    let mut statement = connection.prepare(
+        r#"
+        SELECT asset_id, path,
+          (SELECT value_json FROM metadata WHERE metadata.asset_id = assets.asset_id AND key = 'family'),
+          (SELECT value_json FROM metadata WHERE metadata.asset_id = assets.asset_id AND key = 'style')
+        FROM assets
+        WHERE repo_id = ?1 AND status != 'deleted'
+          AND LOWER(extension) IN ('ttf', 'otf', 'ttc', 'otc', 'woff', 'woff2')
+        ORDER BY path
+        "#,
+    )?;
+    let text = |json: Option<String>| {
+        let value = json.and_then(|json| serde_json::from_str::<String>(&json).ok());
+        value.unwrap_or_default()
+    };
+    let rows = statement.query_map([repo_id], |row| {
+        let path = row.get::<_, String>(1)?;
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        Ok(KnownFont {
+            file: bare_name(name.rsplit_once('.').map_or(name, |(stem, _)| stem)),
+            family: bare_name(&text(row.get(2)?)),
+            style: bare_style(&text(row.get(3)?)),
+            found: mutsuki_host::FoundFont {
+                asset_id: row.get(0)?,
+                path,
+            },
+        })
+    })?;
+    rows.collect()
+}
+
+fn bare_name(name: &str) -> String {
+    name.chars()
+        .filter(|letter| letter.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// 常规体有写 `Regular` 的，也有不写的。
+fn bare_style(style: &str) -> String {
+    let style = bare_name(style);
+    if style == "regular" {
+        String::new()
+    } else {
+        style
+    }
+}
+
 fn asset_id_at(connection: &Connection, repo_id: &str, path: &str) -> Result<String, String> {
     connection
         .query_row(

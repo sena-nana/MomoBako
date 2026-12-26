@@ -94,6 +94,16 @@ pub struct DesignFont {
     pub name: String,
     pub family: String,
     pub style: Option<String>,
+    /// 资源库里的这个字体，由宿主填；库里没有时为空。
+    #[serde(skip)]
+    pub found: Option<FoundFont>,
+}
+
+/// 资源库里的一个字体文件。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FoundFont {
+    pub asset_id: String,
+    pub path: String,
 }
 
 /// 引用的一个旁边的文件。

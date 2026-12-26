@@ -18,6 +18,7 @@ use nana_ui_core::{OverflowSpec, PositionSpec, SpacingStep, TextWeight};
 
 use super::super::ShellViewModel;
 use super::super::completion;
+use super::super::design_page::{self, BoardsView, DesignSignals};
 use super::super::field_bind::StyleField;
 use super::super::files_view::bind::fill_container;
 use super::super::files_view::style as files_style;
@@ -102,6 +103,7 @@ pub(crate) struct PreviewSignals {
     read: ReadSignals,
     font: FontSignals,
     model: ModelSignals,
+    design: DesignSignals,
 }
 
 impl PreviewSignals {
@@ -124,6 +126,7 @@ impl PreviewSignals {
             read: ReadSignals::new(model, false),
             font: FontSignals::new(model, false),
             model: ModelSignals::new(model, false),
+            design: DesignSignals::new(model),
         }
     }
 
@@ -153,6 +156,7 @@ impl PreviewSignals {
         self.read.write(model);
         self.font.write(model);
         self.model.write(model);
+        self.design.write(model);
     }
 }
 
@@ -204,7 +208,7 @@ pub(super) fn preview_page(
                     };
                     signals.main.with(shown)
                 })
-                .children((back(signals.head),)),
+                .children((back(signals.head, signals.image.boards),)),
         ))
         .key("inspect-preview-page")
         .into_any()
@@ -300,7 +304,12 @@ fn main(
 /// 正文这一栏：预览框和同组列表，两边露出前后素材，底下写第几项。没有同组列表时预览框铺满。
 fn preview_shell(signals: PreviewSignals, stacked: bool) -> AnyView {
     let (group, image) = (signals.group, signals.image);
-    let style = move || shell_style(stacked, image.image.get(), group.shown());
+    let style = move || {
+        let spread = image.boards.with(BoardsView::is_spread);
+        let mut style = shell_style(stacked, image.image.get(), group.shown());
+        style.set_background(spread.then_some(SemanticColorRole::Subtle));
+        style
+    };
     let (previous, next) = peeks(image, group);
     widget(Stack::column(0.0).style(untrack(style)))
         .prop::<NodeStyle, StyleField>(style)
@@ -407,7 +416,12 @@ fn stats(
                 model_page::picture_list(signals.model),
             )
                 .into_any(),
-            None => (facts, plugin_block_list(signals.blocks, "preview-plugin")).into_any(),
+            None => (
+                facts,
+                plugin_block_list(signals.blocks, "preview-plugin"),
+                design_page::aside(signals.design),
+            )
+                .into_any(),
         },
         // 压缩包里的文件：取出来，放在哪。
         super::super::archive_page::take_section(metadata.take()),

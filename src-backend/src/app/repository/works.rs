@@ -77,12 +77,48 @@ impl RepositoryQueryService {
             link.path = found.and_then(|found| inside.library_path(&found));
         }
         let paths = design.links.iter().filter_map(|link| link.path.clone());
-        let known = self.known_assets(repo_id, paths.collect())?;
+        let known = self.known_assets(repo_id.clone(), paths.collect())?;
         for link in &mut design.links {
             let path = link.path.as_ref();
             link.asset_id = path.and_then(|path| known.get(path).cloned());
         }
+        // 找不到字体不影响看图：记下来，照没找到写。
+        let names = design.fonts.clone();
+        let found = self
+            .runtime
+            .read(move |state| state.fonts_named(&repo_id, &names));
+        match found {
+            Ok(found) => {
+                for (font, found) in design.fonts.iter_mut().zip(found) {
+                    font.found = found;
+                }
+            }
+            Err(error) => crate::app_log!(
+                "warn",
+                "repository",
+                "designFontsNotLooked",
+                "没能在资源库里找设计稿用的字体。",
+                serde_json::json!({ "error": error })
+            ),
+        }
         Ok(design)
+    }
+
+    /// 设计稿里有几块画板。不是设计稿、打不开时是 0。
+    pub fn design_boards(&self, request: FileReadRequest) -> usize {
+        let extension = extension_of(&request.path);
+        if !mutsuki_host::plugin_opens_design(&extension) {
+            return 0;
+        }
+        let path = self.resolve_file_path(request);
+        let design = path.and_then(|path| mutsuki_host::open_design(&path, &extension));
+        match design {
+            Ok(design) if design.picture == mutsuki_host::DesignPicture::Full => {
+                design.boards.len()
+            }
+            // 画面照样能看，图层那边会写原因。
+            Ok(_) | Err(_) => 0,
+        }
     }
 
     /// 画设计稿的一部分：一块画板，或者单独一层。整张走 `decode_image`。

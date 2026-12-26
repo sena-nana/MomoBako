@@ -77,6 +77,11 @@ impl GroupListState {
         std::mem::take(&mut self.requests)
     }
 
+    /// 最近读到的是第几次；还在读时没有变。
+    pub(super) fn revision(&self) -> u64 {
+        if self.loading { 0 } else { self.seq }
+    }
+
     /// 分组用的字段、文件或类型插件变过：下一次归约收尾时重读。
     pub(super) fn mark_stale(&mut self) {
         self.stale = true;
@@ -217,6 +222,26 @@ pub(super) fn shown_heading(model: &ShellViewModel) -> Option<(String, String)> 
     })
 }
 
+/// 和这个文件同组的成员，按组内次序，带上组的量词和标题。它不在组里时都是空的。
+pub(super) fn members_around(
+    model: &ShellViewModel,
+    path: &str,
+) -> (Option<String>, String, Vec<AssetGroupMember>) {
+    let Some(members) = &model.group_list.members else {
+        return Default::default();
+    };
+    let listed = listed(members);
+    if !listed.iter().any(|member| member.path == path) {
+        return Default::default();
+    }
+    let group = &members.group;
+    (
+        group.unit.clone(),
+        group.title.trim().to_string(),
+        listed.into_iter().cloned().collect(),
+    )
+}
+
 /// 列出来的成员里这个路径是哪个素材。
 pub(super) fn member_at(model: &ShellViewModel, repo_id: &str, path: &str) -> Option<String> {
     let state = &model.group_list;
@@ -339,7 +364,7 @@ pub(super) fn note_thumbnails(model: &mut ShellViewModel, message: &FilesMessage
     if let Some(repo_id) = repo_id.cloned() {
         let state = &mut model.group_list;
         state.note_thumbnail(&repo_id, path, thumbnail.as_deref());
-        super::model_page::note_cover(model, &repo_id, path, thumbnail.as_deref());
+        super::beside::note_cover(model, &repo_id, path, thumbnail.as_deref());
     }
 }
 

@@ -7,7 +7,8 @@
 use nana_ui::runtime::{RuntimeDocument, StableNodeId};
 use nana_ui::{InputPayload, KeyInput, PointerPhase, WheelUnit};
 
-use super::{ImageViewMessage, image_message};
+use super::{ImageViewMessage, StageLook, image_message};
+use crate::shell::design_page::{self, DesignMessage, design_message};
 use crate::shell::model_page::{ModelMessage, model_message};
 use crate::shell::{
     ShellMessage, ShellViewModel, files_view, model_page, page_track, read_page, watch_page,
@@ -101,12 +102,15 @@ pub(crate) fn note_input(
                     y: y / size.1,
                 }
             });
-            map.or_else(|| {
-                (pointer.click_count == 2)
-                    .then(|| under(document, pointer.x, pointer.y, SURFACE))
-                    .flatten()
-                    .map(|(x, y, _)| ImageViewMessage::Toggle { x, y })
-            })
+            if map.is_none()
+                && let Some((x, y, _)) = under(document, pointer.x, pointer.y, SURFACE)
+            {
+                if pointer.click_count == 2 {
+                    return vec![image_message(ImageViewMessage::Toggle { x, y })];
+                }
+                return picked(model, x, y).into_iter().collect();
+            }
+            map
         }
         // 用键盘时控制也要看得见。
         InputPayload::Key(key) => {
@@ -118,6 +122,18 @@ pub(crate) fn note_input(
         _ => None,
     };
     message.map(image_message).into_iter().collect()
+}
+
+/// 点了铺开的设计稿：`x`、`y` 相对舞台，换成整张上的比例。
+fn picked(model: &ShellViewModel, x: f32, y: f32) -> Option<ShellMessage> {
+    if !design_page::spread_out(model) {
+        return None;
+    }
+    let area = StageLook::of(model, model.image_view.full).area?;
+    Some(design_message(DesignMessage::Pick {
+        x: (x - area.x) / area.width,
+        y: (y - area.y) / area.height,
+    }))
 }
 
 /// 指针在视频或书的画面上：控制露出来。视频点一下开始或暂停，连点两下进出全屏（第二下把第一下的暂停还回去）；

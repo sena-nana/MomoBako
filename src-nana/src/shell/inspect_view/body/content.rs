@@ -206,7 +206,7 @@ pub(in crate::shell) fn picture(
     }
     let content = content.clone();
     Some(Arc::new(move |key| match &content.body {
-        Body::ImagePixels(pixels) => pixel_image(pixels, false, key),
+        Body::ImagePixels(pixels) => stage_image(pixels, key),
         _ => widget(GpuTextureView::new("file-preview").contain())
             .key(key)
             .into_any(),

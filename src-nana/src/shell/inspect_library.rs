@@ -173,6 +173,8 @@ pub(super) struct FactsView {
     pub(super) modified: String,
     /// 插件写的格式，写了就不列扩展名。
     format: String,
+    /// 设计稿画面有多大、什么颜色，写在大小前面单独一行。
+    picture: String,
 }
 
 /// 没有扩展名、不知道大小、没记修改时间时的占位。
@@ -199,6 +201,17 @@ impl FactsView {
         // 打开着的 3D 模型写「glTF 2.0，18.4 MB」，格式比扩展名说得清楚。
         if let Some(format) = super::model_page::format(model) {
             facts.format = format;
+        }
+        // 打开着的设计稿：「3000 × 4110，CMYK，300 dpi」一行，「PSD，184 MB」一行。
+        if let Some((picture, format)) = super::design_page::facts(model) {
+            facts.picture = picture;
+            facts.dimensions.clear();
+            // 格式已经写在上一行时，第二行只剩大小。
+            if format.is_empty() {
+                facts.extension = NO_EXTENSION.into();
+            }
+            facts.format = format;
+            return facts;
         }
         Self {
             dimensions: recorded
@@ -268,6 +281,7 @@ pub(super) fn fact_column(facts: Signal<FactsView>) -> AnyView {
             .min_width(LengthSpec::Px(0.0)),
     )
     .children((
+        fact_line(facts, "inspect-stat-picture", |view| view.picture.clone()),
         fact_line(facts, "inspect-stat-facts", FactsView::summary),
         fact_line(facts, "inspect-stat-modified", FactsView::dates),
         fact_line(facts, "inspect-stat-hardlink", |view| view.hardlink.clone()),

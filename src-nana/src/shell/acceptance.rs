@@ -66,6 +66,9 @@ mod base_scene;
 mod book_scenes;
 pub(crate) use book_scenes::answer_pages;
 pub(super) mod continue_scenes;
+mod design_scenes;
+#[cfg(test)]
+pub(super) use design_scenes::answer_designs;
 mod ebook_scenes;
 mod facet_scenes;
 mod files_scenes;
@@ -113,6 +116,7 @@ pub fn gap_models() -> Vec<(&'static str, ShellViewModel)> {
     scenes.extend(ebook_scenes::models());
     scenes.extend(font_scenes::models());
     scenes.extend(model_scenes::models());
+    scenes.extend(design_scenes::models());
     scenes.extend(archive_scenes::models());
     scenes.extend(admin_scenes::models());
     scenes.extend(search_scenes::models());

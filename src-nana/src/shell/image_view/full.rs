@@ -149,11 +149,10 @@ pub(in crate::shell) fn grab_focus(target: NodeRef, context: &mut AppContext) ->
 }
 
 fn full_view(signals: FullSignals, exit: NodeRef) -> AnyView {
-    let look = signals.image.look;
     let canvas = dynamic(signals.content, move |snapshot: &PreviewSnapshot| {
         // 换下一张时，读出来以前先空着。
         match picture(&snapshot.content) {
-            Some(picture) => stage(look, true, picture),
+            Some(picture) => stage(signals.image, true, picture),
             None => ().into_any(),
         }
     })

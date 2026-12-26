@@ -69,7 +69,7 @@ pub use self::asset_reader::{
 };
 pub use self::design_reader::{
     draw_design, open_design, plugin_opens_design, retry_design, DesignBoard, DesignFile,
-    DesignFont, DesignLayer, DesignLink, DesignPart, DesignPicture,
+    DesignFont, DesignLayer, DesignLink, DesignPart, DesignPicture, FoundFont,
 };
 pub(crate) use self::image_decoder::retry_image_decode;
 pub use self::image_decoder::{decode_image_with_plugin, plugin_decodes, PluginImage};

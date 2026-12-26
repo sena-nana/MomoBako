@@ -13,7 +13,7 @@ pub(super) mod native_preview;
 pub use bridge::NativeLoad;
 pub(crate) use bridge::awaiting_stream_frame;
 pub(crate) use bridge::orbit_drag;
-pub(super) use bridge::rgba_png_data_url;
+pub(crate) use bridge::rgba_png_data_url;
 
 mod draft;
 pub(super) mod history;

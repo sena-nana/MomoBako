@@ -24,13 +24,15 @@ fn reader() -> Value {
 
 fn library(label: &str) -> (Library, RepositoryQueryService) {
     let picture = picture();
-    let files: [(&str, &[u8]); 6] = [
+    let files: [(&str, &[u8]); 8] = [
         ("p.png", &picture),
         ("a.dqq", b"design"),
         ("one.wqq", b"file"),
         ("game/run.wqq", b"folder"),
         ("game/p.png", &picture),
         ("blank.wqq", b"blank"),
+        ("fonts/Sky_Bold.otf", b"font"),
+        ("fonts/Sky.otf", b"font"),
     ];
     let library = Library::with_plugin(label, &reader(), &files);
     let query = RepositoryQueryService::new(library.fixture.runtime.clone());
@@ -64,6 +66,9 @@ fn a_design_file_opens_as_a_picture_with_parts() {
     };
     assert!(found.path.as_deref() == Some("p.png") && found.asset_id.is_some());
     assert!(lost.missing && lost.path.is_none());
+
+    let font = design.fonts[0].found.as_ref().expect("库里的字体");
+    assert_eq!(font.path, "fonts/Sky_Bold.otf");
 
     // 整张和别的图片走同一个入口，缩略图也是；单独一层另外画。
     let whole = query

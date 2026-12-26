@@ -53,6 +53,7 @@ fn hit(filename: &str, tags: &[&str], metadata: BTreeMap<String, Value>) -> Sear
 
 fn file(path: &str, metadata: BTreeMap<String, Value>) -> FileRow {
     FileRow {
+        work_folder: None,
         asset_kind: None,
         asset_group: None,
         protected_tip: String::new(),

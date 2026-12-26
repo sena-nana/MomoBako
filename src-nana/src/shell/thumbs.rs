@@ -85,7 +85,7 @@ pub(crate) fn plugin_preview_pixels(
 }
 
 /// 缩到宿主纹理放得下的大小。
-fn fit_texture(
+pub(crate) fn fit_texture(
     mut image: DynamicImage,
     original: (u32, u32),
 ) -> Result<super::PreviewPixels, String> {

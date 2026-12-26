@@ -14,6 +14,7 @@ use crate::shell::ShellMessage;
 
 pub(crate) mod admin;
 pub(crate) mod archive_page;
+pub(crate) mod design_page;
 pub(crate) mod download;
 pub(crate) mod files;
 pub(crate) mod font_page;
@@ -55,6 +56,7 @@ pub(crate) fn after_reduce(
     read_page::effects(app, context);
     font_page::effects(app, context);
     model_page::effects(app, context);
+    design_page::effects(app, context);
     archive_page::effects(app, context);
     progress::effects(app, context);
     lookup::effects(app, context);

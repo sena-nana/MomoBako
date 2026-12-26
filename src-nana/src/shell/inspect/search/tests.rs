@@ -77,6 +77,7 @@ fn browser(repo_id: &str, path: &str, files: &[&str]) -> FileBrowserSnapshot {
     let entries = files
         .iter()
         .map(|file| FileBrowserEntry {
+            work_folder: None,
             thumbnail_size: None,
             asset_kind: None,
             asset_group: None,
@@ -147,6 +148,8 @@ fn snapshot(repo_id: &str, assets: &[(&str, &str, &[&str])]) -> RepositorySnapsh
         assets: assets
             .iter()
             .map(|(path, extension, tags)| AssetSummary {
+                work_folder: None,
+                within_work: false,
                 added_to_library_at: None,
                 asset_id: (*path).into(),
                 repo_id: repo_id.into(),

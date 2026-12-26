@@ -621,6 +621,8 @@ fn asset_detail(
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: "asset".into(),
             repo_id: "repo".into(),
@@ -659,6 +661,7 @@ fn file_entry(
     hardlink: &str,
 ) -> FileBrowserEntry {
     FileBrowserEntry {
+        work_folder: None,
         thumbnail_size: None,
         asset_kind: None,
         asset_group: None,

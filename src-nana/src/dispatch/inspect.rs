@@ -25,7 +25,7 @@ use crate::shell::media_formats::is_video;
 use crate::shell::{
     DateBound, FacetAsk, FacetJob, FinderMessage, HistoryStep, InspectEffect, InspectMessage,
     NumberBound, PREVIEW_MAX_EDGE, PreviewPixels, SearchRequestDraft, SearchRow, ShellMessage,
-    load_facets, plugin_preview_pixels,
+    fit_texture, load_facets, plugin_preview_pixels,
 };
 use crate::{MomoBakoApplication, decode_preview_pixels, prepare_preview_text};
 
@@ -147,9 +147,16 @@ impl ImagePreviewSource for QueryImageSource {
     }
 
     fn decode(&self, request: FileReadRequest) -> Option<Result<PreviewPixels, String>> {
+        let again = request.clone();
         let decoded = self.query.decode_image(request, PREVIEW_MAX_EDGE)?;
         Some(decoded.and_then(|decoded| {
-            plugin_preview_pixels(decoded.image, (decoded.width, decoded.height))
+            let size = (decoded.width, decoded.height);
+            // 好几块画板的设计稿留着透明，画板之间露出舞台的灰底，白纸由界面垫（`design_page/boards.rs`）。
+            if self.query.design_boards(again) > 1 {
+                fit_texture(decoded.image, size)
+            } else {
+                plugin_preview_pixels(decoded.image, size)
+            }
         }))
     }
 }

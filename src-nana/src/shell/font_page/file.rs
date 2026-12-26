@@ -59,7 +59,7 @@ impl Default for Guides {
 
 /// 用哪一款、哪一档字重排字。
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Cut {
+pub(in crate::shell) struct Cut {
     family: Arc<str>,
     weight: f32,
     italic: bool,
@@ -70,7 +70,7 @@ pub(super) struct Cut {
 }
 
 impl Cut {
-    pub(super) fn apply(&self, layout: &mut LayoutStyle) {
+    pub(in crate::shell) fn apply(&self, layout: &mut LayoutStyle) {
         layout.text_ext.font_family = Some(self.family.to_string());
         face_weight(layout, self.weight.round().clamp(1.0, 1000.0) as u16);
         layout.font_italic = Some(self.italic);
@@ -124,6 +124,13 @@ impl LoadedFont {
             _scope: scope,
             bytes,
         })))
+    }
+
+    /// 写一两个字的样张：有「永」写「永」，没有时写「Ag」。
+    pub(in crate::shell) fn sample(&self) -> Option<(String, Cut)> {
+        let face = self.faces().first()?;
+        let words = if face.covers('永') { "永" } else { "Ag" };
+        Some((words.to_string(), face.cut(face.usual())))
     }
 
     pub(super) fn faces(&self) -> &[LoadedFace] {

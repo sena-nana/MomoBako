@@ -339,6 +339,16 @@ pub(in crate::shell) fn preview_scene_with(
     size_bytes: i64,
     metadata: &[(&str, Value)],
 ) -> ShellViewModel {
+    preview_scene_among(path, size_bytes, metadata, Vec::new())
+}
+
+/// 同上，库里还有 `others` 这些文件。
+pub(super) fn preview_scene_among(
+    path: &str,
+    size_bytes: i64,
+    metadata: &[(&str, Value)],
+    others: Vec<crate::backend::services::repository::FileBrowserEntry>,
+) -> ShellViewModel {
     let kind = metadata
         .iter()
         .find(|(key, _)| *key == "libraryKind")
@@ -354,6 +364,7 @@ pub(in crate::shell) fn preview_scene_with(
         entry.asset_kind = kind.clone();
         base.entries.push(entry);
     }
+    base.entries.extend(others);
     let mut model = base.model();
     let asset_id = path.replace('/', "-");
     let mut detail = preview_detail(path, size_bytes);
@@ -386,6 +397,8 @@ pub(super) fn preview_detail(path: &str, size_bytes: i64) -> AssetDetail {
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: path.replace('/', "-"),
             repo_id: REPO_ID.into(),

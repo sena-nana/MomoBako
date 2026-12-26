@@ -243,6 +243,16 @@ impl Zoom {
         }
     }
 
+    /// 放大到图片上的这一块（左、上、宽、高，按图片宽高的比例），正好放进留出来的空里。
+    pub(crate) fn show(&mut self, frame: &Frame, [x, y, width, height]: [f32; 4]) {
+        let ratio =
+            |axis: usize, part: f32| frame.room(axis) / (frame.image[axis] * part.max(0.001));
+        let scale = ratio(0, width).min(ratio(1, height));
+        self.mode = Mode::Scale(scale.clamp(frame.fit(), frame.limit()));
+        self.center = [x + width / 2.0, y + height / 2.0];
+        self.settle(frame);
+    }
+
     /// 拖动画面：图片跟着指针走。
     pub(crate) fn pan(&mut self, frame: &Frame, dx: f32, dy: f32) {
         if !self.overflows(frame) || !dx.is_finite() || !dy.is_finite() {

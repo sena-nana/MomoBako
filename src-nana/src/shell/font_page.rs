@@ -32,6 +32,7 @@ mod table;
 mod table_view;
 mod ways;
 
+pub(super) use file::Cut as SampleCut;
 pub use file::LoadedFont;
 pub(super) use full::font_full;
 pub(super) use look::FontSignals;

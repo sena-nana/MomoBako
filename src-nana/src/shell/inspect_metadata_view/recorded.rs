@@ -107,6 +107,7 @@ pub(in crate::shell) fn viewed_blocks(model: &ShellViewModel) -> Vec<PluginBlock
         return Vec::new();
     };
     let entry = FileBrowserEntry {
+        work_folder: None,
         modified_at: Some(inspect.facts.modified_at.clone()),
         thumbnail_path: inspect.facts.thumbnail_path.clone(),
         metadata: card_entry_metadata(model, None),
@@ -123,6 +124,7 @@ pub(in crate::shell) fn unlisted_entry(
     asset_id: &str,
 ) -> FileBrowserEntry {
     FileBrowserEntry {
+        work_folder: None,
         path: path.to_string(),
         name: path.rsplit('/').next().unwrap_or(path).to_string(),
         kind: "file".into(),

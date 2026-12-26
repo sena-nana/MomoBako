@@ -77,8 +77,10 @@ mod sidebar;
 mod sidebar_view;
 pub use playback_prep::SourcePrep;
 pub(crate) mod archive_page;
+mod beside;
 mod context_menu;
 pub(crate) mod continue_list;
+pub(crate) mod design_page;
 mod focus_return;
 pub(crate) mod font_page;
 pub(crate) mod inspect_lyrics;
@@ -105,6 +107,7 @@ pub(crate) use inspect::NativeLoad;
 pub(crate) use inspect::awaiting_stream_frame;
 pub(crate) use inspect::native_preview::load as load_native_preview;
 pub(crate) use inspect::poll_timers;
+pub(crate) use inspect::rgba_png_data_url;
 pub use inspect::search::FacetJob;
 pub use inspect::search::finder::FinderMessage;
 pub(crate) use inspect::search::{FacetAsk, load_facets};
@@ -124,7 +127,7 @@ pub use sidebar::{
     SmartFolderResult,
 };
 pub(crate) use thumbs::{
-    PREVIEW_MAX_EDGE, ThumbnailFrame, decode_preview_pixels, decode_thumbnail_file,
+    PREVIEW_MAX_EDGE, ThumbnailFrame, decode_preview_pixels, decode_thumbnail_file, fit_texture,
     plugin_preview_pixels, rasterize_svg_for_thumbnail, thumbnail_slot,
 };
 pub use workspace::{
@@ -259,6 +262,8 @@ pub enum ShellMessage {
     Font(font_page::FontMessage),
     /// 3D 模型的预览页：打开、转动和放大，见 `model_page.rs`。
     Model(model_page::ModelMessage),
+    /// 设计稿的图层、画板、字体和前几稿，见 `design_page.rs`。
+    Design(design_page::DesignMessage),
     /// 打开压缩包看里面、输密码、取出来，见 `archive_page.rs`。
     Archive(archive_page::ArchiveMessage),
     /// 「继续」列表和播放进度，见 `continue_list.rs`。
@@ -391,6 +396,10 @@ pub struct ShellViewModel {
     pub fonts: font_page::FontState,
     /// 3D 模型的预览页，见 `model_page.rs`。
     pub models: model_page::ModelState,
+    /// 正在看的素材提到的别的文件，见 `beside.rs`。
+    pub(crate) beside: beside::BesideState,
+    /// 正在看的设计稿，见 `design_page.rs`。
+    pub designs: design_page::DesignState,
     /// 正在看的压缩包，见 `archive_page.rs`。
     pub archives: archive_page::ArchiveState,
     /// 素材详情读到第几份。
@@ -460,6 +469,8 @@ impl Default for ShellViewModel {
             read: read_page::ReadState::default(),
             fonts: font_page::FontState::default(),
             models: model_page::ModelState::default(),
+            beside: beside::BesideState::default(),
+            designs: design_page::DesignState::default(),
             archives: archive_page::ArchiveState::default(),
             detail_asks: detail_asks::DetailAsks::default(),
             completion: completion::CompletionState::default(),
@@ -582,6 +593,7 @@ impl ShellViewModel {
         read_page::settle(self);
         font_page::settle(self);
         model_page::settle(self);
+        design_page::settle(self);
         kind_view::settle(self);
         plugin_ui::settle(self);
         self.settle_status(&before, seq, started);

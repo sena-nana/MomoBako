@@ -104,6 +104,11 @@ pub(in crate::shell) fn answer_fonts(model: &mut ShellViewModel) {
     }
 }
 
+/// 别的场景要一款能写字的字体时用的。
+pub(super) fn sample_font() -> FontFile {
+    font("")
+}
+
 /// 字体插件会交出来的样子。
 fn font(path: &str) -> FontFile {
     let single = FAMILY.iter().find(|(name, ..)| *name == path);

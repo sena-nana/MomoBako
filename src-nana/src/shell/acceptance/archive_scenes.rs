@@ -144,6 +144,7 @@ fn archive(path: &str, size: i64, fields: &[(&str, Value)]) -> FileBrowserEntry 
         .map(|(key, value)| ((*key).to_string(), value.clone()))
         .collect::<BTreeMap<_, _>>();
     FileBrowserEntry {
+        work_folder: None,
         asset_kind: Some("archive".into()),
         ..tagged_file(path, size, &["素材包"], fields)
     }
@@ -157,6 +158,7 @@ fn volume(set: &str, number: i64, count: usize, missing: &[i64], locked: bool) -
         fields.extend([("archiveFormat", json!("7z")), ("hasPassword", json!(true))]);
     }
     FileBrowserEntry {
+        work_folder: None,
         asset_group: Some(AssetGroup {
             key: set.into(),
             label: "压缩包".into(),
@@ -293,6 +295,7 @@ fn list(path: &str, query: &str, unlocked: bool) -> ArchiveBrowseResponse {
         entry
     };
     let inside = |name: &str, size: i64| FileBrowserEntry {
+        work_folder: None,
         asset_id: None,
         ..file(&format!("{path}{name}"), size)
     };
@@ -309,6 +312,7 @@ fn list(path: &str, query: &str, unlocked: bool) -> ArchiveBrowseResponse {
             inside("杯子.glb", 8_000_000),
             inside("夜航.png", 2_400_000),
             FileBrowserEntry {
+                work_folder: None,
                 asset_kind: Some("archive".into()),
                 ..inside("岸线.zip", 43_000)
             },

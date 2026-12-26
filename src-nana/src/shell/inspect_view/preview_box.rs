@@ -53,7 +53,7 @@ fn host_view(
     dynamic(content, move |snapshot: &PreviewSnapshot| {
         let Some(host) = host else {
             return match body::picture(&snapshot.content) {
-                Some(picture) => image_stage::stage(image.look, false, picture),
+                Some(picture) => image_stage::stage(image, false, picture),
                 None => inset(image, body::content_view(&snapshot.content)),
             };
         };

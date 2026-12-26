@@ -11,7 +11,8 @@ use super::files::{FileContext, FilesMessage};
 use super::inspect::PreviewKind;
 use super::inspect::support::classify;
 use super::{
-    ShellMessage, ShellViewModel, files_view, font_page, model_page, read_page, watch_page,
+    ShellMessage, ShellViewModel, design_page, files_view, font_page, model_page, read_page,
+    watch_page,
 };
 
 mod full;
@@ -219,6 +220,8 @@ pub(crate) struct StageLook {
     pub actual: bool,
     pub can_enlarge: bool,
     pub can_shrink: bool,
+    /// 好几块画板铺在灰底上，百分比放在舞台的角上。
+    pub spread: bool,
 }
 
 impl StageLook {
@@ -244,6 +247,7 @@ impl StageLook {
         look.percent = Some((zoom.scale(&frame) * 100.0).round() as u32);
         look.can_enlarge = zoom.can_enlarge(&frame);
         look.can_shrink = zoom.can_shrink(&frame);
+        look.spread = design_page::spread_out(model);
         look
     }
 }
@@ -255,7 +259,10 @@ pub(crate) fn showing_image(model: &ShellViewModel) -> bool {
             .inspect
             .open_path()
             .and_then(|path| path.rsplit_once('.'))
-            .is_some_and(|(_, extension)| classify(extension) == PreviewKind::Image)
+            .is_some_and(|(_, extension)| {
+                classify(extension) == PreviewKind::Image
+                    || read_page::declares(model, "designReader", extension, false)
+            })
 }
 
 /// 原图的宽高；还没解出来时没有。
@@ -317,7 +324,20 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ImageViewMessage) {
             let Some(frame) = frame(model) else {
                 return;
             };
+            // 连点两下：设计稿放大到点着的那块画板。
+            let board = match zooming {
+                ImageViewMessage::Toggle { x, y } if model.image_view.zoom.fits() => {
+                    let area = model.image_view.zoom.area(&frame);
+                    let at = ((x - area.x) / area.width, (y - area.y) / area.height);
+                    design_page::board_under(model, at.0, at.1)
+                }
+                _ => None,
+            };
             let zoom = &mut model.image_view.zoom;
+            if let Some(board) = board {
+                zoom.show(&frame, board);
+                return;
+            }
             match zooming {
                 ImageViewMessage::Enlarge => zoom.step(&frame, true),
                 ImageViewMessage::Shrink => zoom.step(&frame, false),

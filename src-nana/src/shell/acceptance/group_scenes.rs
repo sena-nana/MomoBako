@@ -248,7 +248,7 @@ fn member(
         .rsplit(' ')
         .next()
         .filter(|_| unit.is_some())
-        .and_then(|number| number.parse().ok());
+        .and_then(|number| number.trim_start_matches('v').parse().ok());
     let duration_ms = seconds * 1_000;
     AssetGroupMember {
         asset_id: path.into(),

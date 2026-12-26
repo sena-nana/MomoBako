@@ -9,6 +9,7 @@ use nana_ui_core::{SpacingStep, TextWeight};
 use super::look::ModelSignals;
 use super::{ModelMessage, model_message, shown};
 use crate::shell::ShellViewModel;
+use crate::shell::beside;
 use crate::shell::files_view::style::{self, column, row};
 use crate::shell::files_view::{PreviewLook, thumbnail_box};
 
@@ -58,15 +59,10 @@ impl Pictures {
             if found.iter().any(|one| one.path == *path) {
                 continue;
             }
-            let cover = state.covers.get(path).cloned().flatten();
-            let mut look = PreviewLook::default();
-            look.texture = cover.clone().filter(|path| model.files.cover_ready(path));
-            look.slot = cover;
-            look.icon = Some(nana_ui::icons_tabler::PHOTO);
             found.push(Picture {
                 name: stem(&texture.name).to_string(),
                 path: path.clone(),
-                look,
+                look: beside::look(model, path),
                 known: texture.asset_id.is_some(),
             });
         }
@@ -110,11 +106,6 @@ fn missing(names: &[&str]) -> String {
             format!("少 {count} 张，{first}、{second} 等在文件夹里没找到。")
         }
     }
-}
-
-/// 贴图里还没有解码好的缩略图。
-pub(in crate::shell) fn covers(model: &ShellViewModel) -> impl Iterator<Item = String> {
-    model.models.covers.values().flatten().cloned()
 }
 
 fn line(words: impl Into<String>) -> nana_ui::runtime::Text {

@@ -151,6 +151,7 @@ impl MetadataView {
         let mut drawn = model.admin.plugin_uis.drawn_fields(kind);
         drawn.extend(super::font_page::drawn_fields(model));
         drawn.extend(super::model_page::drawn_fields(model));
+        drawn.extend(super::design_page::drawn_fields(model));
         Self {
             head: HeadView {
                 conflict: inspect.conflict.clone(),

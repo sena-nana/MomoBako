@@ -20,6 +20,7 @@ use nana_ui_core::{
     ControlSize, CursorSpec, OverflowSpec, PointerEventsSpec, PositionSpec, SpacingStep, TextWeight,
 };
 
+use super::super::design_page::{BoardsView, over_boards};
 use super::super::field_bind::StyleField;
 use super::super::files_view::style::{self as files_style, ButtonLook};
 use super::super::files_view::{ItemChecked, thumbnail_box};
@@ -44,6 +45,8 @@ const EDGE_ICON: f32 = 18.0;
 const CHIP_INSET: f32 = 12.0;
 const CHIP_OVERLAP: f32 = 10.0;
 const CHIP_FLOOR: f32 = 20.0;
+/// 设计稿铺开时，百分比离舞台右边和底边多远。
+const CHIP_CORNER: f32 = 24.0;
 /// 点开百分比的菜单宽。
 const CHIP_MENU: f32 = 160.0;
 /// 第几项离正文底边多远。
@@ -63,6 +66,8 @@ pub(in crate::shell) struct ImageSignals {
     pub strip: Signal<StripView>,
     /// 正在预览的是图片：铺满正文，露出百分比和箭头。
     pub image: Signal<bool>,
+    /// 设计稿铺开的画板。
+    pub boards: Signal<BoardsView>,
 }
 
 impl ImageSignals {
@@ -72,6 +77,7 @@ impl ImageSignals {
             look: signal(StageLook::of(model, full)),
             strip: signal(StripView::of(model)),
             image: signal(on_stage(model, full)),
+            boards: signal(BoardsView::project(model)),
         }
     }
 
@@ -79,6 +85,7 @@ impl ImageSignals {
         self.look.try_set_if_changed(StageLook::of(model, full));
         self.strip.try_set_if_changed(StripView::of(model));
         self.image.try_set_if_changed(on_stage(model, full));
+        self.boards.try_set_if_changed(BoardsView::project(model));
     }
 }
 
@@ -91,7 +98,9 @@ fn on_stage(model: &ShellViewModel, full: bool) -> bool {
 pub(in crate::shell) type Picture = std::sync::Arc<dyn Fn(&'static str) -> AnyView + Send + Sync>;
 
 /// 舞台：能拖的画面，和右下角的小地图。
-pub(in crate::shell) fn stage(look: Signal<StageLook>, full: bool, picture: Picture) -> AnyView {
+pub(in crate::shell) fn stage(signals: ImageSignals, full: bool, picture: Picture) -> AnyView {
+    let look = signals.look;
+    let picture = over_boards(signals.boards, picture);
     let image = widget(Stack::column(0.0).style(look.with_untracked(picture_style)))
         .prop::<NodeStyle, StyleField>(move || look.with(picture_style))
         .children((picture("inspect-image"),))
@@ -446,6 +455,11 @@ fn chip_place(look: &StageLook, image: bool) -> NodeStyle {
     let below = height - (area.y + area.height).min(height);
     let chip = tiers::control_px(ControlSize::Medium);
     let bottom = (below + CHIP_OVERLAP - chip).max(CHIP_FLOOR);
+    let (right, bottom) = if look.spread {
+        (CHIP_CORNER, CHIP_CORNER)
+    } else {
+        (right, bottom)
+    };
     Stack::column(0.0)
         .with_layout(|layout| {
             layout.position = PositionSpec::Absolute;

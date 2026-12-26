@@ -84,6 +84,8 @@ fn detail(path: &str) -> AssetDetail {
     AssetDetail {
         asset_kind: None,
         summary: AssetSummary {
+            work_folder: None,
+            within_work: false,
             added_to_library_at: None,
             asset_id: format!("asset:{path}"),
             repo_id: REPO_ID.into(),
