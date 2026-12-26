@@ -240,7 +240,7 @@ fn copy_dialog_scene() -> ShellViewModel {
     model
 }
 
-/// `rename-dialog`：单击选中夹具里的 cover.png，再打开「重命名文件」。
+/// `rename-dialog`：单击选中夹具里的 cover.png，再打开「改名」。
 ///
 /// 输入框停在这一条原来的名字，不提交，目录里的文件还叫 cover.png。夹具没有这条，或单击后没有
 /// 正好选中它，就不打开对话框。

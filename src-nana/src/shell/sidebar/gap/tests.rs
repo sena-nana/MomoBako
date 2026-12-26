@@ -58,8 +58,8 @@ fn folder_dialogs_use_their_copy_and_escape_closes_the_top_one() {
     let dialog = &model.sidebar.folder_dialog;
     assert_eq!(dialog.title(), FOLDER_RENAME_TITLE);
     assert_eq!(dialog.value, "照片");
-    assert_eq!(dialog.summary(), "正在重命名 照片。");
-    assert_eq!(dialog.action_label(), "保存");
+    assert_eq!(dialog.summary(), "正在给 照片 改名。");
+    assert_eq!(dialog.action_label(), "改名");
     gap(&mut model, GapMessage::OpenFolderCreate(String::new()));
     assert_eq!(
         model.sidebar.folder_dialog.summary(),

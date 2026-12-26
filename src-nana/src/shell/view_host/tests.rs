@@ -484,6 +484,7 @@ fn size_feedback_settles_in_every_scene() {
         ShellPage::UnsavedEdit,
         ShellPage::Settings,
         ShellPage::SettingsError,
+        ShellPage::Keys,
         ShellPage::Logs,
     ];
     // 一份视图模型很大，十几份按数组放在栈上会撑满测试线程的栈，逐份收进堆里。

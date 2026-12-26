@@ -6,6 +6,8 @@
 //!
 //! 常驻：只建一次。各按钮能不能点按字段绑定；只在某种面板出现的动作用 `.visible`（不占布局）。
 
+use std::sync::Arc;
+
 use nana_ui::icons_tabler::{
     CORNER_DOWN_RIGHT, FILE_PLUS, FOLDER_PLUS, LAYOUT_BOARD, LAYOUT_COLLAGE, LAYOUT_DASHBOARD,
     LAYOUT_GRID, LAYOUT_ROWS, LIST, PLUS,
@@ -18,6 +20,7 @@ use nana_ui::runtime::{
     PopoverAlignment, PopoverToggled, RangeField, RangeInput, SemanticColorRole, Stack,
 };
 
+use super::super::commands::{Command, key_text};
 use super::super::files::{
     DisplayMode, FileContext, FileDialog, FileSort, FilesMessage, SortField, ThumbnailScale,
 };
@@ -52,6 +55,9 @@ struct ClearRecent {
     /// 请求已经发出、结果还没回来。
     clearing: bool,
 }
+
+/// 添加菜单里的两条命令。
+const CREATE: [Command; 2] = [Command::CreateFile, Command::CreateFolder];
 
 /// 「添加」菜单能不能用、开没开着。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -111,18 +117,31 @@ impl ArrangeSignals {
 
 /// 标题栏右边的「添加」。不在文件列表，或者这一页不能添加时藏着。
 #[derive(Clone, Copy)]
-pub(in crate::shell) struct AddSignals(Signal<Option<CreateTools>>);
+pub(in crate::shell) struct AddSignals {
+    tools: Signal<Option<CreateTools>>,
+    /// 新建文件和新建文件夹现在的按键。
+    keys: Signal<[String; 2]>,
+}
 
 impl AddSignals {
     /// 在常驻作用域里建信号，初值是这一刻的投影。
     pub(in crate::shell) fn new(model: &ShellViewModel) -> Self {
-        Self(signal(create_tools(model)))
+        Self {
+            tools: signal(create_tools(model)),
+            keys: signal(create_keys(model)),
+        }
     }
 
     /// 写入投影，只写变了的。
     pub(in crate::shell) fn write(&self, model: &ShellViewModel) {
-        self.0.try_set_if_changed(create_tools(model));
+        self.tools.try_set_if_changed(create_tools(model));
+        self.keys.try_set_if_changed(create_keys(model));
     }
+}
+
+/// 命令表里这两条现在的按键。
+fn create_keys(model: &ShellViewModel) -> [String; 2] {
+    CREATE.map(|command| key_text(&model.settings, command))
 }
 
 fn create_tools(model: &ShellViewModel) -> Option<CreateTools> {
@@ -488,7 +507,11 @@ fn scale_row(signals: ArrangeSignals) -> AnyView {
 /// 这里换成 `ImportMenuToggled` 写回 ViewModel，ViewModel 关掉菜单（提交了导入、变更开始）时再经 `open`
 /// 写回菜单。「从 Eagle 导入」点了不收起菜单，只展开下面的复制导入和剪切导入。
 pub(in crate::shell) fn add_menu(signals: AddSignals) -> AnyView {
-    let tools = signals.0;
+    let AddSignals { tools, keys } = signals;
+    let hint = move |index: usize| {
+        let text = keys.with(|keys| keys[index].clone());
+        (!text.is_empty()).then(|| Arc::from(text))
+    };
     let mut menu = ActionMenu::new()
         .trigger("添加")
         .bare_trigger(true)
@@ -512,17 +535,19 @@ pub(in crate::shell) fn add_menu(signals: AddSignals) -> AnyView {
         )
         .children((
             menu_item(
-                ActionMenuItem::new("新建文件").leading(FILE_PLUS),
+                ActionMenuItem::new(CREATE[0].entry().label).leading(FILE_PLUS),
                 "file-create-file",
                 tools,
                 FilesMessage::OpenDialog(FileDialog::CreateFile),
-            ),
+            )
+            .prop::<Option<Arc<str>>, MenuHint>(move || hint(0)),
             menu_item(
-                ActionMenuItem::new("新建文件夹").leading(FOLDER_PLUS),
+                ActionMenuItem::new(CREATE[1].entry().label).leading(FOLDER_PLUS),
                 "file-create-folder",
                 tools,
                 FilesMessage::CreateFolderHere,
-            ),
+            )
+            .prop::<Option<Arc<str>>, MenuHint>(move || hint(1)),
             widget(Divider::horizontal()),
             menu_item(
                 ActionMenuItem::new("从文件夹导入"),
@@ -591,6 +616,21 @@ fn add_style() -> NodeStyle {
 
 /// 菜单能不能打开：当前视图不能导入时禁用触发器。
 struct MenuDisabled;
+
+/// 菜单项右边的按键。
+struct MenuHint;
+
+impl FieldWrite<ActionMenuItem, Option<Arc<str>>> for MenuHint {
+    const FIELD: &'static str = "ActionMenuItem.hint";
+
+    fn write(target: &mut ActionMenuItem, hint: Option<Arc<str>>) {
+        target.hint = hint;
+    }
+
+    fn differs(target: &ActionMenuItem, hint: &Option<Arc<str>>) -> bool {
+        target.hint != *hint
+    }
+}
 
 impl FieldWrite<ActionMenu, bool> for MenuDisabled {
     const FIELD: &'static str = "ActionMenu.disabled";

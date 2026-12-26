@@ -44,6 +44,33 @@ pub(crate) fn text(
     tiers::text_line_px(node, line_height_px)
 }
 
+/// 一页的标题 26px，行高 34px。主题没有这一档，照写像素。
+pub(crate) const TITLE_SIZE: f32 = 26.0;
+pub(crate) const TITLE_LINE: f32 = 34.0;
+
+/// 一页的标题：26px、700。
+pub(crate) fn page_title(label: impl Into<String>) -> Text {
+    text(
+        label,
+        TITLE_SIZE,
+        TextWeight::Bold,
+        SemanticColorRole::Text,
+        TITLE_LINE,
+    )
+}
+
+/// 标题下面那句话里不能点的字：14px 弱化色，单行。
+pub(crate) fn sentence(label: impl Into<String>) -> Text {
+    text(
+        label,
+        14.0,
+        TextWeight::Regular,
+        SemanticColorRole::Muted,
+        14.0 * LINE_BODY,
+    )
+    .nowrap(true)
+}
+
 /// 正文：14px、400、主文本色，行高 1.55 倍。
 pub(crate) fn body(label: impl Into<String>) -> Text {
     text(

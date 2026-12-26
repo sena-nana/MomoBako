@@ -52,7 +52,7 @@ pub(crate) use plugins_state::{PluginPanelSignals, PluginPanelView};
 pub(crate) use plugins_view::delete_dialog as plugin_delete_dialog;
 pub(crate) use reduce::{
     clear_logs, config_loaded, follow_repository, logs_loaded, open_panel, open_settings_page,
-    reduce, set_theme, settings_loaded, settings_saved, settle_directory_open,
+    reduce, set_theme, settings_changed, settings_loaded, settings_saved, settle_directory_open,
 };
 pub(crate) use reduce::{save_settings_draft, settings_values};
 pub(crate) use settings_state::{SettingsSignals, SettingsView, human_bytes};
@@ -819,14 +819,11 @@ impl ShellViewModel {
             && !self.admin.log_paused
     }
 
-    /// 首页的日志、拓展和动作面板在显示：启动完成、不在设置页，主区有仓库或者还没有资源库（这几个面板
+    /// 首页的日志、拓展和动作面板在显示：启动完成、不在设置和快捷键页，主区有仓库或者还没有资源库（这几个面板
     /// 不要求仓库；资源库丢失时主区是缺失页）。和主区路由（`RouteKey::of`）同一口径。
     pub(super) fn admin_workspace_visible(&self, panel: WorkspacePanel) -> bool {
         self.workspace.startup.status == super::StartupStatus::Ready
-            && !matches!(
-                self.page,
-                super::ShellPage::Settings | super::ShellPage::SettingsError
-            )
+            && !self.page.covers_workspace()
             && matches!(
                 self.workspace.main_region(),
                 super::MainRegion::HasRepository | super::MainRegion::EmptyRepository

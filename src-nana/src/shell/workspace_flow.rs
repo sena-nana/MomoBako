@@ -215,14 +215,14 @@ impl ShellViewModel {
         // 选中的组又读到成员时一起选上，免得整张卡片显示选中、实际只处理一部分。
         self.files.complete_groups(&context);
         self.workspace.note_first_screen_finished(Ok(()));
-        if !matches!(self.page, ShellPage::Settings | ShellPage::SettingsError) {
+        if !self.page.covers_workspace() {
             self.page = if open_preview {
                 ShellPage::SelectedFile
             } else {
                 ShellPage::FileList
             };
         } else if open_preview {
-            eprintln!("Nana 还在设置页，搜索命中的预览先不开");
+            eprintln!("Nana 还在设置或快捷键页，搜索命中的预览先不开");
         }
         // 快照带着树才换侧栏，没有树时不动。过期快照在上面已经返回。
         if let Some(tree) = browser.tree.as_deref() {

@@ -25,7 +25,7 @@ use momobako_nana::{AcceptanceModelHost, acceptance_document_for_model, acceptan
 use nana_ui_devtools::agent::{AgentSession, RuntimeAgentSession, protocol::ThemeName};
 use nana_ui_devtools::offscreen::{self, Size};
 
-const PAGES: [(&str, ShellPage); 15] = [
+const PAGES: [(&str, ShellPage); 16] = [
     ("loading", ShellPage::Loading),
     ("empty-repository", ShellPage::EmptyRepository),
     ("error", ShellPage::Error),
@@ -40,6 +40,7 @@ const PAGES: [(&str, ShellPage); 15] = [
     ("unsaved-edit", ShellPage::UnsavedEdit),
     ("settings", ShellPage::Settings),
     ("settings-error", ShellPage::SettingsError),
+    ("keys", ShellPage::Keys),
     ("logs", ShellPage::Logs),
 ];
 
