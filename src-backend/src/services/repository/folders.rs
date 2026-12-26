@@ -80,6 +80,8 @@ pub(super) fn forget_directory_tree(
 }
 
 /// 整个文件夹从 `source` 到了 `target`：编号、里面各级文件夹的编号和自定义封面跟过去。
+///
+/// 改名的两半分两批报来时，旧的那半已经标成不见了，照样认：用这条路径最近的编号，里面的取同一批标的。
 pub(super) fn relocate_folder(
     connection: &Connection,
     repo_id: &str,
@@ -94,7 +96,11 @@ pub(super) fn relocate_folder(
         .prepare_cached(
             r#"
             SELECT folder_id, path FROM folder_ids
-            WHERE repo_id = ?1 AND missing_since IS NULL
+            WHERE repo_id = ?1 AND missing_since IS (
+                SELECT missing_since FROM folder_ids
+                WHERE repo_id = ?1 AND path = ?2
+                ORDER BY missing_since IS NOT NULL, missing_since DESC LIMIT 1
+              )
               AND (path = ?2 OR (path >= ?3 AND path < ?4))
             "#,
         )?
@@ -114,7 +120,7 @@ pub(super) fn relocate_folder(
             [repo_id, &path, &now],
         )?;
         connection.execute(
-            "UPDATE folder_ids SET path = ?2, last_seen_at = ?3 WHERE folder_id = ?1",
+            "UPDATE folder_ids SET path = ?2, last_seen_at = ?3, missing_since = NULL WHERE folder_id = ?1",
             [&folder_id, &path, &now],
         )?;
     }

@@ -2,7 +2,8 @@
 
 use super::super::browser::{sort_selected, DirectorySorts};
 use super::super::field_values::split_field;
-use super::super::progress::{load_all, StoredProgress};
+use super::super::progress::{load_stored_progress, StoredProgress};
+use super::super::search_index;
 use super::*;
 
 /// 挑中的一件素材，带着元数据和类型。
@@ -29,7 +30,7 @@ pub(in super::super) struct Candidates {
 }
 
 impl Candidates {
-    /// 取出条件可能命中的素材。条件把范围限在一个文件夹里时，等于人走进了那个文件夹。
+    /// 取出条件可能命中的素材：先用索引缩小范围，只读这些的内容。条件把范围限在一个文件夹里时，等于人走进了那个文件夹。
     pub(in super::super) fn load(
         connection: &Connection,
         repo: &RepositorySummary,
@@ -37,17 +38,44 @@ impl Candidates {
         condition: &Condition,
         wanted: Wanted<'_>,
     ) -> Result<Self, rusqlite::Error> {
+        let whole = WholeFolders::load(connection, &repo.repo_id, kinds)?;
+        let mut only = search_index::candidates(connection, repo, kinds, condition);
+        if let Some(only) = &mut only {
+            // 主文件对外的名字和大小是整个文件夹的，索引里没有，总要看一眼。
+            only.extend(whole.lead_ids().cloned());
+        }
+        Self::load_among(
+            connection,
+            repo,
+            kinds,
+            &whole,
+            condition,
+            wanted,
+            only.as_deref(),
+        )
+    }
+
+    /// 读出这些素材（`None` 是整个库）判断条件和展示要用的内容。
+    pub(in super::super) fn load_among(
+        connection: &Connection,
+        repo: &RepositorySummary,
+        kinds: &Arc<AssetKinds>,
+        whole: &WholeFolders,
+        condition: &Condition,
+        wanted: Wanted<'_>,
+        only: Option<&[String]>,
+    ) -> Result<Self, rusqlite::Error> {
         let repo_id = &repo.repo_id;
         let keys = needed_keys(condition, &wanted);
-        let mut metadata = load_repository_metadata(connection, repo_id, keys.as_ref())?;
+        let mut metadata = load_repository_metadata(connection, repo_id, keys.as_ref(), only)?;
         let mut progress = HashMap::new();
         let progressed = |field: &str| field.starts_with("progress.");
         let listed = matches!(&wanted, Wanted::Fields(fields) if fields.iter().any(|field| progressed(field)));
         if listed || uses(condition, progressed) {
-            progress = load_all(connection, repo_id)?;
+            progress = load_stored_progress(connection, repo_id, only)?;
         }
         let scope = scope_folder(condition);
-        let items = load_scope_assets(connection, repo_id, kinds, &scope)?
+        let items = load_scope_assets(connection, repo_id, whole, &scope, only)?
             .into_iter()
             .filter(|asset| asset.status != "deleted")
             .map(|asset| {

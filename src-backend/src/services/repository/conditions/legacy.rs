@@ -148,7 +148,13 @@ pub(in super::super) fn convert_filter(filter: &LegacyFilter) -> EntryQuery {
 
     let mut unwanted = Vec::new();
     unwanted.extend(lines(&filter.exclude_query).into_iter().map(text));
-    unwanted.extend(list(&filter.exclude_path_prefixes).into_iter().map(within));
+    // 写成 `/` 或 `.` 的指不出文件夹，旧规则也不理它。
+    unwanted.extend(
+        list(&filter.exclude_path_prefixes)
+            .into_iter()
+            .filter(|folder| normalize_directory_path(folder).map_or(true, |path| !path.is_empty()))
+            .map(within),
+    );
     unwanted.extend(
         list(&filter.exclude_tags)
             .into_iter()
@@ -223,12 +229,13 @@ pub(in super::super) fn convert_folders(folders: &[LegacyFolder]) -> Vec<Convert
         let mut merged = LegacyFilter::default();
         let mut effective = Condition::default();
         let mut result = ConvertedFolder::default();
+        let mut unreadable = false;
         for (depth, level) in chain.iter().enumerate() {
             let filter = match &level.filter {
                 Ok(filter) => filter,
                 Err(raw) => {
                     let unread = Condition::all([Condition::Unread(raw.clone())]);
-                    effective = effective.and(unread.clone());
+                    unreadable = true;
                     result = ConvertedFolder {
                         query: EntryQuery::of(unread),
                         inherits: true,
@@ -238,6 +245,15 @@ pub(in super::super) fn convert_folders(folders: &[LegacyFolder]) -> Vec<Convert
                 }
             };
             let own = convert_filter(filter);
+            if unreadable {
+                // 上面有一级读不出来，什么都不列；断开继承会多列出它本该挡住的。
+                result = ConvertedFolder {
+                    query: own,
+                    inherits: true,
+                    detached: false,
+                };
+                continue;
+            }
             merged = merge(merged, filter);
             let whole = convert_filter(&merged);
             let stepwise = effective.and(own.condition.clone());

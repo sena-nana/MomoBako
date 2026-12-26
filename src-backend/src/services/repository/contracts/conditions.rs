@@ -81,7 +81,8 @@ impl Condition {
         match self {
             Self::All(AllOf { all }) => all.iter().all(Self::is_empty),
             Self::None(NoneOf { none }) => none.is_empty(),
-            Self::Any(_) | Self::Field(_) | Self::Unread(_) => false,
+            Self::Any(AnyOf { any }) => any.is_empty(),
+            Self::Field(_) | Self::Unread(_) => false,
         }
     }
 

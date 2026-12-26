@@ -290,6 +290,10 @@ fn delete_repository_metadata(
     repo: &RepositoryRecord,
 ) -> Result<(), String> {
     let repo_root = PathBuf::from(&repo.summary.path);
+    // 做完以前不让后台再打开库，不然会删到一半失败。
+    let _root_paused = search_index::pause(&repo_root)?;
+    let managed_repo_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id);
+    let _managed_paused = search_index::pause(&managed_repo_dir)?;
     if backend_uses_repository_root_metadata(
         &state.root,
         &repo_root,
@@ -303,7 +307,6 @@ fn delete_repository_metadata(
         return Ok(());
     }
 
-    let managed_repo_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id);
     let managed_metadata_dir = managed_repo_dir.join(REPO_META_DIR);
     remove_directory_if_exists(&managed_metadata_dir)?;
     remove_empty_directory_chain(
@@ -321,9 +324,11 @@ fn delete_repository_folder(
     if !repo_root.is_dir() {
         return Err("repository folder is not available for deletion".to_string());
     }
-    fs::remove_dir_all(&repo_root).map_err(io_error)?;
-
     let storage_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id);
+    // 做完以前不让后台再打开库，不然会删到一半失败。
+    let _root_paused = search_index::pause(&repo_root)?;
+    let _storage_paused = search_index::pause(&storage_dir)?;
+    fs::remove_dir_all(&repo_root).map_err(io_error)?;
     remove_directory_if_exists(&storage_dir)?;
     Ok(())
 }
@@ -568,6 +573,8 @@ pub(super) fn configure_netease_repository_cache(
     let old_metadata_dir = old_state_dir.join(REPO_META_DIR);
     let mut migration = NeteaseRepositoryCacheMigrationSummary::empty();
     if old_metadata_dir.exists() && old_metadata_dir != storage_paths.metadata_dir {
+        // 库文件也在里面，后台开着时挪不走。
+        let _paused = search_index::pause(&old_metadata_dir)?;
         migration.moved_state_files +=
             merge_netease_cache_state_contents(&old_metadata_dir, &storage_paths.metadata_dir)?;
     }

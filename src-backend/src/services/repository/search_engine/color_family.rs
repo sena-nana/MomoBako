@@ -96,7 +96,7 @@ mod tests {
 }
 
 /// 两种颜色的 RGB 直线距离在这个范围里算同一种颜色。
-const CLOSE_COLOR: i32 = 48;
+pub(in super::super) const CLOSE_COLOR: i32 = 48;
 
 /// `#RRGGBB` 的三个分量，不分大小写。
 pub(in super::super) fn hex_rgb(text: &str) -> Option<[i32; 3]> {

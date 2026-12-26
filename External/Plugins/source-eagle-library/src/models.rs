@@ -89,7 +89,11 @@ pub(crate) struct RepositoryTagGroupPayload {
 pub(crate) struct SmartFolderPayload {
     pub(crate) smart_folder_id: String,
     pub(crate) name: String,
-    pub(crate) filter: Value,
+    pub(crate) parent_id: Option<String>,
+    /// MomoBako 的条件树，插件不看里面，原样存、原样读回。
+    pub(crate) query: Value,
+    pub(crate) inherits: bool,
+    pub(crate) detached_by_upgrade: bool,
     pub(crate) sort_order: i64,
 }
 
@@ -135,8 +139,11 @@ pub(crate) fn serialize_smart_folder(folder: SmartFolderPayload) -> Value {
     serde_json::json!({
         "id": folder.smart_folder_id,
         "name": folder.name,
+        "parentId": folder.parent_id,
         "sortOrder": folder.sort_order,
-        "filter": folder.filter,
+        "query": folder.query,
+        "inherits": folder.inherits,
+        "detachedByUpgrade": folder.detached_by_upgrade,
     })
 }
 

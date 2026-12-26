@@ -178,9 +178,35 @@ pub(crate) fn blank(field: &str) -> FieldCondition {
     }
 }
 
+/// 两头写反了没有。文字按先后比，日期正好也是；一头带时刻、一头只到日时只比日子。
+pub(crate) fn after(from: &Value, to: &Value) -> bool {
+    match (from.as_f64(), to.as_f64()) {
+        (Some(from), Some(to)) => from > to,
+        _ => match (from.as_str(), to.as_str()) {
+            (Some(from), Some(to)) if from.len() == to.len() => from > to,
+            (Some(from), Some(to)) => from.get(..10) > to.get(..10),
+            _ => false,
+        },
+    }
+}
+
+/// 要填值的比较。别的不用填，或者是更新的版本才有的，都原样留着。
+const NEED_VALUE: [&str; 10] = [
+    "is",
+    "contains",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "between",
+    "withinDays",
+    "within",
+    "near",
+];
+
 /// 填好了没有。没填好的只在界面上，不发给后端。
 pub(crate) fn complete(leaf: &FieldCondition) -> bool {
-    if matches!(leaf.op.as_str(), "empty" | "present") {
+    if !NEED_VALUE.contains(&leaf.op.as_str()) {
         return true;
     }
     match &leaf.value {
@@ -461,5 +487,14 @@ mod tests {
         assert!(complete(&leaf(TAGS, "empty", Value::Null)));
         let (from, to) = bounds(&between("width", json!(1), json!(2)));
         assert_eq!((from, to), (json!(1), json!(2)));
+    }
+
+    /// 一头带时刻时只比日子，同一天的不算写反。
+    #[test]
+    fn a_day_and_a_moment_on_it_are_in_order() {
+        let (moment, day) = (json!("2026-12-10T08:00:00Z"), json!("2026-12-10"));
+        assert!(!after(&moment, &day));
+        assert!(after(&moment, &json!("2026-12-09")));
+        assert!(after(&json!(3), &json!(2)));
     }
 }

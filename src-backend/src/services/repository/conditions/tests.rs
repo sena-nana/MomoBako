@@ -1,6 +1,7 @@
 //! 三种结果怎么往上传、各种比较，以及搜索框的写法。
 
 use super::*;
+use crate::services::local_zone;
 use serde_json::json;
 
 fn tree(value: serde_json::Value) -> Condition {
@@ -38,7 +39,8 @@ pub(super) fn asset() -> AssetSummary {
 fn verdict(condition: serde_json::Value) -> Verdict {
     let metadata = serde_json::from_value(json!({
         "width": 1080, "height": 2400, "rating": 4, "shotAt": "2026-05-01T08:00:00Z",
-        "palette": ["#b3434a"], "artists": ["林间", "海风"], "note": " "
+        "palette": ["#b3434a"], "artists": ["林间", "海风"], "note": " ",
+        "writtenOn": "2026-03-05"
     }))
     .expect("元数据");
     evaluate(
@@ -66,7 +68,7 @@ fn unknown_never_turns_into_everything() {
     assert_eq!(verdict(json!({ "any": [yes, unknown] })), Verdict::Yes);
     assert_eq!(verdict(json!({ "none": [yes, unknown] })), Verdict::No);
     assert_eq!(verdict(json!({ "all": [] })), Verdict::Yes);
-    assert_eq!(verdict(json!({ "any": [] })), Verdict::No);
+    assert_eq!(verdict(json!({ "any": [] })), Verdict::Yes);
 
     // 新版本才有的写法原样留着，存回去不丢。
     let newer =
@@ -131,6 +133,52 @@ fn every_comparison_reads_its_field() {
         let leaf = json!({ "field": field, "op": op, "value": value });
         assert_eq!(verdict(leaf.clone()), Verdict::Unknown, "{leaf}");
     }
+}
+
+/// 只写到日的按本机当地那一天算；两边都只写到日时不管时区，直接比日子。
+#[test]
+fn a_date_without_a_time_is_the_local_day() {
+    // 库里的时刻是 2026-05-01T10:00Z 和 08:00Z：东十四区已经是 2 日 0 点和 1 日 22 点，西十一区还是 4 月 30 日。
+    for (zone, modified, shot) in [
+        (0, "2026-05-01", "2026-05-01"),
+        (8, "2026-05-01", "2026-05-01"),
+        (14, "2026-05-02", "2026-05-01"),
+        (-11, "2026-04-30", "2026-04-30"),
+    ] {
+        local_zone::pretend_offset(Some(zone));
+        for (field, day) in [("asset.modifiedAt", modified), ("shotAt", shot)] {
+            let leaf = |op: &str, value| json!({ "field": field, "op": op, "value": value });
+            for op in ["gte", "lte"] {
+                assert_eq!(
+                    verdict(leaf(op, json!(day))),
+                    Verdict::Yes,
+                    "{zone} {field} {op}"
+                );
+            }
+            for op in ["gt", "lt"] {
+                assert_eq!(
+                    verdict(leaf(op, json!(day))),
+                    Verdict::No,
+                    "{zone} {field} {op}"
+                );
+            }
+            assert_eq!(verdict(leaf("between", json!([day, day]))), Verdict::Yes);
+        }
+        let written = |op: &str, value| json!({ "field": "writtenOn", "op": op, "value": value });
+        for (condition, expected) in [
+            (
+                written("between", json!(["2026-03-05", "2026-03-05"])),
+                Verdict::Yes,
+            ),
+            (written("gt", json!("2026-03-05")), Verdict::No),
+            (written("lt", json!("2026-03-05")), Verdict::No),
+            (written("gt", json!("2026-03-04")), Verdict::Yes),
+            (written("lt", json!("2026/03/06")), Verdict::Yes),
+        ] {
+            assert_eq!(verdict(condition.clone()), expected, "{zone} {condition}");
+        }
+    }
+    local_zone::pretend_offset(None);
 }
 
 #[test]

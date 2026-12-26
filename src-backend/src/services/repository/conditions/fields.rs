@@ -22,6 +22,24 @@ pub(in super::super) enum FieldType {
     Open,
 }
 
+/// 宿主自己的、在一件素材上有取值的字段。索引照这份存；和 [`field_type`] 的一致由测试守着。
+pub(in super::super) const HOST_FIELDS: [&str; 14] = [
+    "asset.name",
+    "asset.path",
+    "asset.extension",
+    "asset.status",
+    "asset.kind",
+    "media.shape",
+    "progress.status",
+    "tags",
+    "asset.sizeBytes",
+    "progress.percent",
+    "media.ratio",
+    "asset.addedAt",
+    "asset.modifiedAt",
+    "progress.lastOpenedAt",
+];
+
 /// 字段是什么类型；认不出时没有。
 pub(in super::super) fn field_type(field: &str) -> Option<FieldType> {
     Some(match field {
@@ -58,7 +76,7 @@ pub(in super::super) struct Subject<'a> {
 
 impl Subject<'_> {
     /// 合在一起搜的文字，已经转成小写。
-    pub(super) fn everything(&self) -> String {
+    pub(in super::super) fn everything(&self) -> String {
         let asset = self.asset;
         let mut text = [
             self.repo_name,

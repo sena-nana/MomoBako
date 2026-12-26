@@ -27,9 +27,18 @@ pub(super) fn adopt_moved_files(
     is_missing: impl Fn(&str) -> bool,
 ) -> Result<(), rusqlite::Error> {
     let repo_id = &repo.summary.repo_id;
+    let mut hashes = ArrivedHashes::default();
+    // 那条路径上只剩删掉的记录、内容又不一样的，也是新来的，不是删掉的那个回来了。
     let arrived = files
         .iter()
-        .filter(|file| !file.is_virtual && !existing.contains_key(&file.relative_path))
+        .filter(|file| {
+            !file.is_virtual
+                && existing.get(&file.relative_path).is_none_or(|record| {
+                    record.status == "deleted"
+                        && (record.size_bytes != file.size_bytes
+                            || hashes.of(file) != record.hash.as_deref())
+                })
+        })
         .collect::<Vec<_>>();
     if arrived.is_empty() {
         return Ok(());
@@ -59,7 +68,6 @@ pub(super) fn adopt_moved_files(
         return Ok(());
     }
 
-    let mut hashes = ArrivedHashes::default();
     let mut moves = pair_by_content(&gone, &arrived, &mut hashes);
     let folders = moved_folders(tx, repo, &gone, &arrived, &mut hashes, &mut moves)?;
     if moves.is_empty() {
@@ -93,8 +101,8 @@ pub(super) fn adopt_moved_files(
         record.modified_at = file.modified_at.clone();
         existing.insert(file.relative_path.clone(), record);
     }
-    // 从外到里，里层的编号已经跟着外层走了，再搬就找不到，不会搬两次。
-    for (source, target) in &folders {
+    // 从里到外：里层可能单独去了别处，先搬走才不会被外层带跑。
+    for (source, target) in folders.iter().rev() {
         folders::relocate_folder(tx, repo_id, source, target)?;
     }
     crate::app_log!(
@@ -209,7 +217,7 @@ fn moved_folders<'a>(
         .collect::<HashMap<_, _>>();
     let mut folders = Vec::new();
     for (source, target) in candidates {
-        if root.join(&source).exists()
+        if still_there(&root.join(&source), &root.join(&target))
             || folders::folder_id_at(tx, &repo.summary.repo_id, &target)?.is_some()
         {
             continue;
@@ -237,6 +245,14 @@ fn moved_folders<'a>(
         }
     }
     Ok(folders)
+}
+
+/// 原来的文件夹是不是还在。不分大小写的磁盘上只改了大小写时，旧名字也打得开，其实是同一个。
+fn still_there(source: &Path, target: &Path) -> bool {
+    match (fs::canonicalize(source), fs::canonicalize(target)) {
+        (Ok(source), Ok(target)) => source != target,
+        _ => source.exists(),
+    }
 }
 
 fn is_below(path: &str, folder: &str) -> bool {

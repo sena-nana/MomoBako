@@ -194,6 +194,7 @@ fn sizes() -> FieldProfile {
     let (min, max) = (bounds[0], bounds[counts.len()]);
     FieldProfile {
         spread: Some(NumberSpread {
+            one_by_one: false,
             bounds,
             counts,
             min,

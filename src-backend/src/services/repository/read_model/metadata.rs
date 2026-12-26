@@ -61,8 +61,15 @@ pub(in super::super) fn update_metadata_for_asset_in_transaction(
 pub(in super::super) fn load_assets(
     connection: &Connection,
     repo_id: &str,
+    only: Option<&[String]>,
 ) -> Result<Vec<AssetSummary>, rusqlite::Error> {
-    let mut stmt = connection.prepare(
+    let (among, only) = among("a.asset_id", only);
+    let order = if among.is_empty() {
+        "ORDER BY a.modified_at DESC, a.filename COLLATE NOCASE"
+    } else {
+        ""
+    };
+    let mut stmt = connection.prepare(&format!(
         r#"
         SELECT
           a.asset_id,
@@ -87,12 +94,13 @@ pub(in super::super) fn load_assets(
         FROM assets a
         LEFT JOIN hardlink_members hm ON hm.repo_id = a.repo_id AND hm.asset_id = a.asset_id
         LEFT JOIN metadata added ON added.asset_id = a.asset_id AND added.key = 'addedToLibraryAt'
-        WHERE a.repo_id = ?1 AND a.status != 'deleted'
-        ORDER BY a.modified_at DESC, a.filename COLLATE NOCASE
-        "#,
-    )?;
+        WHERE a.repo_id = ? AND a.status != 'deleted' {among}
+        {order}
+        "#
+    ))?;
 
-    let rows = stmt.query_map([repo_id], |row| {
+    let params = std::iter::once(repo_id).chain(only.as_deref());
+    let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -117,7 +125,7 @@ pub(in super::super) fn load_assets(
     })?;
 
     let base_assets = rows.collect::<Result<Vec<_>, _>>()?;
-    let mut tags_by_asset = load_repository_tags(connection, repo_id)?;
+    let mut tags_by_asset = load_repository_tags(connection, repo_id, only.as_deref())?;
 
     base_assets
         .into_iter()
@@ -175,21 +183,37 @@ pub(in super::super) fn load_assets(
         .collect::<Result<Vec<_>, _>>()
 }
 
-/// 一次读出整个资源库的标签，列出全部素材时不用每个文件查一次。
+/// 只读这些素材时要接在 `WHERE` 后面的条件，和它的参数。编号整份当一个 JSON 参数传，不受参数个数限制。
+pub(in super::super) fn among(column: &str, only: Option<&[String]>) -> (String, Option<String>) {
+    match only {
+        Some(ids) => (
+            format!("AND {column} IN (SELECT value FROM json_each(?))"),
+            Some(serde_json::json!(ids).to_string()),
+        ),
+        None => (String::new(), None),
+    }
+}
+
+/// 一次读出整个资源库的标签（或只读 `only` 里那些素材的），列出全部素材时不用每个文件查一次。
 fn load_repository_tags(
     connection: &Connection,
     repo_id: &str,
+    only: Option<&str>,
 ) -> Result<HashMap<String, Vec<String>>, rusqlite::Error> {
-    let mut statement = connection.prepare(
-        r#"
-        SELECT tags.asset_id, tags.tag
-        FROM tags
-        JOIN assets ON assets.asset_id = tags.asset_id
-        WHERE assets.repo_id = ?1
-        ORDER BY tags.normalized_tag COLLATE NOCASE
-        "#,
-    )?;
-    let mut rows = statement.query([repo_id])?;
+    let (source, param) = match only {
+        Some(ids) => (
+            "FROM tags WHERE tags.asset_id IN (SELECT value FROM json_each(?1))",
+            ids,
+        ),
+        None => (
+            "FROM tags JOIN assets ON assets.asset_id = tags.asset_id WHERE assets.repo_id = ?1",
+            repo_id,
+        ),
+    };
+    let mut statement = connection.prepare(&format!(
+        "SELECT tags.asset_id, tags.tag {source} ORDER BY tags.normalized_tag COLLATE NOCASE"
+    ))?;
+    let mut rows = statement.query([param])?;
     let mut map = HashMap::<String, Vec<String>>::new();
     while let Some(row) = rows.next()? {
         map.entry(row.get(0)?).or_default().push(row.get(1)?);
@@ -262,16 +286,26 @@ pub(in super::super) fn load_repository_metadata(
     connection: &Connection,
     repo_id: &str,
     keys: Option<&HashSet<String>>,
+    only: Option<&[String]>,
 ) -> Result<HashMap<String, BTreeMap<String, serde_json::Value>>, rusqlite::Error> {
-    let mut sql = String::from(
-        r#"
-        SELECT metadata.asset_id, metadata.key, metadata.value_json
-        FROM metadata
-        JOIN assets ON assets.asset_id = metadata.asset_id
-        WHERE assets.repo_id = ? AND assets.status != 'deleted'
-        "#,
-    );
-    let mut values = vec![repo_id];
+    let (among, only_param) = among("metadata.asset_id", only);
+    // 只读一部分时按编号直接找；整库读才需要对着素材表筛。
+    let mut sql =
+        String::from("SELECT metadata.asset_id, metadata.key, metadata.value_json FROM metadata ");
+    let mut values = Vec::new();
+    match &only_param {
+        Some(ids) => {
+            sql.push_str(&format!("WHERE 1 {among}"));
+            values.push(ids.as_str());
+        }
+        None => {
+            sql.push_str(
+                "JOIN assets ON assets.asset_id = metadata.asset_id
+                 WHERE assets.repo_id = ? AND assets.status != 'deleted'",
+            );
+            values.push(repo_id);
+        }
+    }
     if let Some(keys) = keys {
         let keys = keys
             .iter()
@@ -286,13 +320,17 @@ pub(in super::super) fn load_repository_metadata(
     let mut rows = statement.query(rusqlite::params_from_iter(values))?;
     let mut map = HashMap::<String, BTreeMap<String, serde_json::Value>>::new();
     while let Some(row) = rows.next()? {
-        let value = parse_json_column(&row.get::<_, String>(2)?)?;
-        map.entry(row.get(0)?)
-            .or_default()
-            .insert(row.get(1)?, value);
+        let value = parse_json_column(row.get_ref(2)?.as_str()?)?;
+        let asset_id = row.get_ref(0)?.as_str()?;
+        if !map.contains_key(asset_id) {
+            map.insert(asset_id.to_string(), BTreeMap::new());
+        }
+        if let Some(metadata) = map.get_mut(asset_id) {
+            metadata.insert(row.get(1)?, value);
+        }
     }
     map.values_mut().for_each(normalize_loaded_metadata);
-    overlay_progress_maps(connection, repo_id, &mut map)?;
+    overlay_progress_maps(connection, repo_id, only, &mut map)?;
     Ok(map)
 }
 
@@ -304,19 +342,16 @@ pub(in super::super) fn load_metadata_maps_for_assets(
         return Ok(BTreeMap::new());
     }
 
-    let placeholders = std::iter::repeat("?")
-        .take(asset_ids.len())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let (among, ids) = among("asset_id", Some(asset_ids));
     let mut stmt = connection.prepare(&format!(
         r#"
         SELECT asset_id, key, value_json
         FROM metadata
-        WHERE asset_id IN ({placeholders})
+        WHERE 1 {among}
         ORDER BY key COLLATE NOCASE
         "#
     ))?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(asset_ids.iter()), |row| {
+    let rows = stmt.query_map(rusqlite::params_from_iter(ids), |row| {
         let value_json: String = row.get(2)?;
         let value = parse_json_column(&value_json)?;
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, value))
@@ -343,14 +378,11 @@ pub(in super::super) fn load_alias_paths_for_assets(
     if asset_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = std::iter::repeat("?")
-        .take(asset_ids.len())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let (among, ids) = among("asset_id", Some(asset_ids));
     let mut stmt = connection.prepare(&format!(
         r#"
         WITH selected_assets(asset_id) AS (
-          SELECT asset_id FROM assets WHERE asset_id IN ({placeholders})
+          SELECT asset_id FROM assets WHERE 1 {among}
         ),
         selected_groups(alias_group_id) AS (
           SELECT DISTINCT alias_group_id
@@ -369,9 +401,9 @@ pub(in super::super) fn load_alias_paths_for_assets(
         ORDER BY member.role DESC, member.path COLLATE NOCASE
         "#
     ))?;
-    let params = asset_ids
-        .iter()
-        .map(String::as_str)
+    let params = ids
+        .as_deref()
+        .into_iter()
         .chain(std::iter::once(repo_id))
         .chain(std::iter::once(repo_id));
     let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {

@@ -343,7 +343,7 @@ fn clear_source_shared_asset_relations(
     Ok(())
 }
 
-fn rebuild_source_shared_asset_relations(
+pub(super) fn rebuild_source_shared_asset_relations(
     tx: &Transaction<'_>,
     repo_id: &str,
     files: &[DiscoveredFile],
@@ -381,7 +381,10 @@ fn rebuild_source_shared_asset_relations(
         )?;
 
         for (index, file) in members.iter().enumerate() {
-            let asset_id = asset_id_for_path(repo_id, &file.relative_path);
+            // 搬过家的文件带着原来的编号，不能由路径推。
+            let Some(asset_id) = asset_id_at(tx, repo_id, &file.relative_path)? else {
+                continue;
+            };
             let role = if index == 0 { "primary" } else { "alias" };
             tx.execute(
                 r#"

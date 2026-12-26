@@ -263,3 +263,103 @@ fn renaming_a_folder_over_deleted_records_works() {
     assert_eq!(library.asset("a/x.png"), asset);
     library.finish();
 }
+
+/// 整个文件夹改名，旧的那半先报来：编号照样跟过去。
+#[test]
+fn a_folder_move_split_across_batches_keeps_its_id() {
+    let library = Library::new(
+        "moved-folder-split",
+        &[("art/one.png", body(1)), ("art/sub/two.png", body(2))],
+    );
+    let (folder, inner) = (library.folder_id("art"), library.folder_id("art/sub"));
+    library.rename("art", "画");
+    library.sync_paths(&["art"]);
+    assert_eq!(library.folder_id("art"), None);
+    library.sync_paths(&["画"]);
+    assert_eq!(library.folder_id("画"), folder);
+    assert_eq!(library.folder_id("画/sub"), inner);
+    library.finish();
+}
+
+/// 里层先搬去别处、外层又改了名：各认各的。
+#[test]
+fn an_inner_folder_moved_elsewhere_keeps_its_own_id() {
+    let library = Library::new(
+        "moved-inner",
+        &[
+            ("a/one.png", body(1)),
+            ("a/two.png", body(2)),
+            ("a/three.png", body(3)),
+            ("a/in/four.png", body(4)),
+        ],
+    );
+    let (outer, inner) = (library.folder_id("a"), library.folder_id("a/in"));
+    library.rename("a/in", "elsewhere/in2");
+    library.rename("a", "b");
+    library.sync();
+    assert_eq!(library.folder_id("b"), outer);
+    assert_eq!(library.folder_id("elsewhere/in2"), inner);
+    library.finish();
+}
+
+/// 新名字上还留着以前删掉的记录：照样认搬家，不会让旧记录带着旧标签回来。删掉的那个自己回来时还是它。
+#[test]
+fn a_deleted_record_at_the_new_name_does_not_get_in_the_way() {
+    let library = Library::new(
+        "moved-over-deleted",
+        &[("final.psd", body(1)), ("final2.psd", body(2))],
+    );
+    let (old, kept) = (library.asset("final.psd"), library.asset("final2.psd"));
+    fs::remove_file(library.folder.join("final.psd")).expect("remove");
+    library.sync();
+    library.rename("final2.psd", "final.psd");
+    library.sync();
+    assert_eq!(library.asset("final.psd"), kept);
+
+    library.rename("final.psd", "other.psd");
+    library.sync();
+    assert_eq!(library.asset("other.psd"), kept);
+    fs::write(library.folder.join("final.psd"), body(1)).expect("back");
+    library.sync();
+    assert_eq!(library.asset("final.psd"), old);
+    library.finish();
+}
+
+/// 来源里同一份素材的几条路径搬过家以后，照编号重建关系，不按路径推编号。
+#[test]
+fn shared_assets_keep_their_relations_after_a_move() {
+    let library = Library::new("moved-shared", &[("a.png", body(1)), ("b.png", body(2))]);
+    let moved = library.asset("a.png");
+    library.rename("a.png", "c.png");
+    library.sync();
+    assert_eq!(library.asset("c.png"), moved);
+    let file = |path: &str| -> DiscoveredFile {
+        serde_json::from_value(serde_json::json!({
+            "relativePath": path, "filename": path, "extension": "png",
+            "sizeBytes": 6000, "modifiedAt": "2026-06-14T00:00:00Z", "sharedAssetId": "S"
+        }))
+        .expect("discovered file")
+    };
+    let mut connection = open(&library.state, &library.repo_id);
+    let tx = connection.transaction().expect("tx");
+    // 没登记过的路径跳过，不让整次同步失败。
+    let files = [file("b.png"), file("c.png"), file("nowhere.png")];
+    sync_engine::rebuild_source_shared_asset_relations(
+        &tx,
+        &library.repo_id,
+        &files,
+        &now_rfc3339(),
+    )
+    .expect("relations");
+    tx.commit().expect("commit");
+    let members = connection
+        .prepare("SELECT asset_id FROM asset_alias_members ORDER BY path")
+        .expect("query")
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("members");
+    assert_eq!(members, [library.asset("b.png"), moved].map(Option::unwrap));
+    drop(connection);
+    library.finish();
+}

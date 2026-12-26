@@ -269,12 +269,10 @@ pub(super) fn load_progress_for_assets(
     if asset_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let marks = vec!["?"; asset_ids.len()].join(", ");
+    let (among, ids) = among("progress.asset_id", Some(asset_ids));
     connection
-        .prepare(&format!(
-            "{SELECT_PROGRESS} WHERE progress.asset_id IN ({marks})"
-        ))?
-        .query_map(rusqlite::params_from_iter(asset_ids), read_row)?
+        .prepare(&format!("{SELECT_PROGRESS} WHERE 1 {among}"))?
+        .query_map(rusqlite::params_from_iter(ids), read_row)?
         .collect()
 }
 
@@ -369,13 +367,26 @@ pub(super) fn overlay_progress(
     );
 }
 
-/// 给整个资源库读出来的元数据叠上进度。
+/// 整个资源库在进度表里的行，或者只要 `only` 里那些素材的。
+pub(super) fn load_stored_progress(
+    connection: &Connection,
+    repo_id: &str,
+    only: Option<&[String]>,
+) -> Result<HashMap<String, StoredProgress>, rusqlite::Error> {
+    match only {
+        Some(ids) => load_progress_for_assets(connection, ids),
+        None => load_all(connection, repo_id),
+    }
+}
+
+/// 给整个资源库（或 `only` 里那些素材）读出来的元数据叠上进度。
 pub(super) fn overlay_progress_maps(
     connection: &Connection,
     repo_id: &str,
+    only: Option<&[String]>,
     maps: &mut HashMap<String, BTreeMap<String, serde_json::Value>>,
 ) -> Result<(), rusqlite::Error> {
-    for (asset_id, progress) in load_all(connection, repo_id)? {
+    for (asset_id, progress) in load_stored_progress(connection, repo_id, only)? {
         overlay_progress(maps.entry(asset_id).or_default(), &progress);
     }
     Ok(())

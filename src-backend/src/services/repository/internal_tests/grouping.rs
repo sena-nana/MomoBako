@@ -610,3 +610,48 @@ fn a_group_can_be_named_by_another_field() {
     assert_eq!(found.groups[0].extensions, ["mp3"]);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// 来源给的智能文件夹顺序随意：里层排在前面也存得下，上一级不在或绕成圈的放到最外层，不会多列出东西。
+#[test]
+fn smart_folders_are_saved_in_any_order() {
+    let (state, root, repo_root, _) = create_test_state("smart-any-order");
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let connection = open(&state, &repo_id);
+    let folder = |id: &str, parent: Option<&str>| SmartFolder {
+        smart_folder_id: id.into(),
+        repo_id: repo_id.clone(),
+        parent_id: parent.map(str::to_string),
+        name: id.into(),
+        query: EntryQuery::of(Condition::field("tags", "is", vec![id])),
+        inherits: true,
+        detached_by_upgrade: false,
+        sort_order: 0,
+        created_at: now_rfc3339(),
+        updated_at: now_rfc3339(),
+    };
+    let batch = vec![
+        folder("c", Some("b")),
+        folder("lost", Some("nowhere")),
+        folder("x", Some("y")),
+        folder("y", Some("x")),
+        folder("b", Some("a")),
+        folder("a", None),
+    ];
+    save_smart_folders(&connection, batch).expect("save");
+    let saved = load_smart_folders(&connection, &repo_id).expect("load");
+    let get = |id: &str| {
+        let mut saved = saved.iter();
+        saved.find(|folder| folder.smart_folder_id == id).expect(id)
+    };
+    let parent = |id: &str| get(id).parent_id.as_deref();
+    assert_eq!(
+        (parent("c"), parent("b"), parent("a")),
+        (Some("b"), Some("a"), None)
+    );
+    assert_eq!((parent("x"), parent("y")), (None, Some("x")));
+    assert_eq!(parent("lost"), None);
+    assert_eq!(unread_conditions(&get("lost").query.condition).len(), 1);
+    assert!(unread_conditions(&get("c").query.condition).is_empty());
+    drop(connection);
+    fs::remove_dir_all(root).expect("cleanup");
+}

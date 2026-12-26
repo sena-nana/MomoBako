@@ -104,14 +104,22 @@ pub(crate) struct Editing {
     pub from: String,
     pub to: String,
     pub text: String,
-    /// 打了字还没算数。
-    typed: bool,
+    /// 打了字还没算数的是哪几个输入框。
+    typed: Typed,
     /// 打的字看不懂时的说明。
     pub wrong: String,
     pub profile: Option<FieldProfile>,
     asked: Option<FieldProfileRequest>,
     pub loading: bool,
     pub error: String,
+}
+
+/// 哪几个输入框打过字。没打过的一头显示的是四舍五入过的，写回去时用原来的值。
+#[derive(Clone, Copy, Debug, Default)]
+struct Typed {
+    from: bool,
+    to: bool,
+    text: bool,
 }
 
 impl Editing {
@@ -124,7 +132,7 @@ impl Editing {
             from: String::new(),
             to: String::new(),
             text: String::new(),
-            typed: false,
+            typed: Typed::default(),
             wrong: String::new(),
             profile: None,
             asked: None,
@@ -156,7 +164,7 @@ impl Editing {
 
     /// 输入框换成这一条现在的值。
     fn show_leaf(&mut self) {
-        self.typed = false;
+        self.typed = Typed::default();
         self.wrong.clear();
         self.from.clear();
         self.to.clear();
@@ -239,31 +247,33 @@ impl Editing {
 
     /// 照输入框里的两头写。看不懂时说明白，条件不动；没打过字时也不动，显示的数是四舍五入过的。
     fn commit_range(&mut self) {
-        if !self.typed {
+        let typed = self.typed;
+        if !typed.from && !typed.to {
             return;
         }
         let Some(leaf) = self.leaf().cloned() else {
             return;
         };
-        let read = match self.control() {
-            Some(Control::Number(unit)) => unit.read(&self.from).and_then(|from| {
-                let to = unit.read(&self.to)?;
-                let (from, to) = match (from, to) {
-                    (Some(from), Some(to)) if from > to => (Some(to), Some(from)),
-                    both => both,
-                };
-                Ok((json!(from), json!(to)))
-            }),
-            Some(Control::Time) => fields::read_day(&self.from, false).and_then(|from| {
-                let to = fields::read_day(&self.to, true)?;
-                let (from, to) = match (from, to) {
-                    (Some(from), Some(to)) if from > to => (Some(to), Some(from)),
-                    both => both,
-                };
-                Ok((json!(from), json!(to)))
-            }),
-            _ => return,
+        let kept = fields::bounds(&leaf);
+        let control = self.control();
+        let read = |text: &str, end: bool| match control {
+            Some(Control::Number(unit)) => unit.read(text).map(|value| json!(value)),
+            _ => fields::read_day(text, end).map(|day| json!(day)),
         };
+        let pick = |typed: bool, text: &str, kept: Value, end: bool| {
+            if typed { read(text, end) } else { Ok(kept) }
+        };
+        if !matches!(control, Some(Control::Number(_) | Control::Time)) {
+            return;
+        }
+        let read = pick(typed.from, &self.from, kept.0, false).and_then(|from| {
+            let to = pick(typed.to, &self.to, kept.1, true)?;
+            Ok(if fields::after(&from, &to) {
+                (to, from)
+            } else {
+                (from, to)
+            })
+        });
         match read {
             Ok((from, to)) => self.set_leaf(fields::between(&leaf.field, from, to)),
             Err(wrong) => self.wrong = wrong,
@@ -272,7 +282,7 @@ impl Editing {
 
     /// 打的字算数。取值太多时从里面挑不到，打出来的字也是一个取值。
     fn commit_text(&mut self) {
-        if !self.typed {
+        if !self.typed.text {
             return;
         }
         let text = self.text.trim().to_string();
@@ -342,12 +352,11 @@ pub(in crate::shell) fn reduce(model: &mut ShellViewModel, message: EditorMessag
         EditorMessage::Edit { place, path } => open(model, place, path),
         EditorMessage::Add { place, field } => add(model, place, &field),
         EditorMessage::Close => {
-            if model.conditions.editing.is_some() {
-                change(model, Editing::finish);
-                model.conditions.editing = None;
-            }
+            finish(model);
+            model.conditions.editing = None;
         }
         EditorMessage::RemoveAt { place, path } => {
+            finish(model);
             // 位置按界面上列的算，没填好的也占着一个。
             let mut items = items(model, &place);
             model.conditions.editing = None;
@@ -355,9 +364,19 @@ pub(in crate::shell) fn reduce(model: &mut ShellViewModel, message: EditorMessag
             write(model, &place, items);
         }
         EditorMessage::Loaded { generation, result } => note_loaded(model, generation, result),
-        EditorMessage::SetFrom(text) => typing(model, |editing| editing.from = text),
-        EditorMessage::SetTo(text) => typing(model, |editing| editing.to = text),
-        EditorMessage::SetText(text) => typing(model, |editing| editing.text = text),
+        // 打了一个字，等打完才算数。
+        EditorMessage::SetFrom(text) => change(model, |editing| {
+            editing.typed.from = true;
+            editing.from = text;
+        }),
+        EditorMessage::SetTo(text) => change(model, |editing| {
+            editing.typed.to = true;
+            editing.to = text;
+        }),
+        EditorMessage::SetText(text) => change(model, |editing| {
+            editing.typed.text = true;
+            editing.text = text;
+        }),
         EditorMessage::Retry => change(model, |editing| editing.asked = None),
         EditorMessage::Toggle(value) => change(model, |editing| editing.toggle(&value)),
         EditorMessage::Want(wanted) => change(model, |editing| editing.want(wanted)),
@@ -396,7 +415,15 @@ pub(in crate::shell) fn reduce(model: &mut ShellViewModel, message: EditorMessag
     }
 }
 
+/// 换到别处以前，正在改的这一条先把打了一半的字算上。
+fn finish(model: &mut ShellViewModel) {
+    if model.conditions.editing.is_some() {
+        change(model, Editing::finish);
+    }
+}
+
 fn open(model: &mut ShellViewModel, place: Place, path: Path) {
+    finish(model);
     // 已经开着的照它里面的次序算，没填好的也占着一个位置。
     let items = items(model, &place);
     let path = super::first_leaf(&items, &path);
@@ -417,6 +444,7 @@ fn add(model: &mut ShellViewModel, place: Place, field: &str) {
         eprintln!("Nana 没有打开资源库，不加条件");
         return;
     }
+    finish(model);
     model.conditions.editing = None;
     if place == Place::Search {
         finder::hide_panel(model);
@@ -426,14 +454,6 @@ fn add(model: &mut ShellViewModel, place: Place, field: &str) {
     items.push(Condition::Field(fields::blank(field)));
     let path = vec![items.len() - 1];
     model.conditions.editing = Some(Editing::new(place, items, applied, path));
-}
-
-/// 打了一个字，等打完才算数。
-fn typing(model: &mut ShellViewModel, set: impl FnOnce(&mut Editing)) {
-    change(model, |editing| {
-        editing.typed = true;
-        set(editing);
-    });
 }
 
 /// 改正在编辑的这一条，填好的部分有变化就写回去。
