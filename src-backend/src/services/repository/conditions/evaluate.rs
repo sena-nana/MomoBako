@@ -4,6 +4,7 @@ use super::super::field_values::{field_values, split_field};
 use super::super::search_engine::color_family;
 pub(in super::super) use super::fields::Subject;
 use super::*;
+use crate::services::local_zone::day_start;
 
 /// 一个条件的结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +47,8 @@ pub(in super::super) fn evaluate(condition: &Condition, subject: &Subject<'_>) -
     };
     match condition {
         Condition::All(items) => decided(&items.all, Verdict::No, Verdict::Yes),
+        // 空的一组等于没有条件。
+        Condition::Any(items) if items.any.is_empty() => Verdict::Yes,
         Condition::Any(items) => decided(&items.any, Verdict::Yes, Verdict::No),
         Condition::None(items) => match decided(&items.none, Verdict::Yes, Verdict::No) {
             Verdict::Yes => Verdict::No,
@@ -76,11 +79,57 @@ pub(in super::super) fn unread_conditions(condition: &Condition) -> Vec<String> 
     }
 }
 
-/// 时间的一段，两头都含。只写到日的上限算到那天结束。
-type TimeSpan = (Option<OffsetDateTime>, Option<OffsetDateTime>);
+/// 一个时间：带时刻的，或者只写到日的。
+///
+/// 只写到日的没有时区，和同样只写到日的直接比日子；和带时刻的比时，算本机当地的那一整天。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in super::super) enum Moment {
+    At(OffsetDateTime),
+    /// 1970-01-01 起的天数。
+    Day(i64),
+}
+
+impl Moment {
+    /// 不早于 `start`；`open` 时要晚于它，`start` 只写到日的话就是那天过完以后。
+    fn reaches(self, start: Self, open: bool) -> bool {
+        match (self, start) {
+            (Self::Day(day), Self::Day(start)) => day >= start + i64::from(open),
+            (Self::At(at), Self::Day(start)) => {
+                at.unix_timestamp() >= day_start(start + i64::from(open))
+            }
+            (_, Self::At(start)) => {
+                let at = self.instant();
+                at > start || (!open && at == start)
+            }
+        }
+    }
+
+    /// 不晚于 `end`；`open` 时要早于它。
+    fn within(self, end: Self, open: bool) -> bool {
+        match (self, end) {
+            (Self::Day(day), Self::Day(end)) => day <= end - i64::from(open),
+            (Self::At(at), Self::Day(end)) => {
+                at.unix_timestamp() < day_start(end + i64::from(!open))
+            }
+            (_, Self::At(end)) => {
+                let at = self.instant();
+                at < end || (!open && at == end)
+            }
+        }
+    }
+
+    /// 只写到日的从当地那天开始算。
+    fn instant(self) -> OffsetDateTime {
+        match self {
+            Self::At(at) => at,
+            Self::Day(day) => OffsetDateTime::from_unix_timestamp(day_start(day))
+                .unwrap_or(OffsetDateTime::UNIX_EPOCH),
+        }
+    }
+}
 
 /// 读懂了的一个叶子。
-enum Test {
+pub(in super::super) enum Test {
     Empty(bool),
     /// 等于其中一个，不分大小写。
     Is(Vec<String>),
@@ -92,7 +141,11 @@ enum Test {
         /// 「大于」「小于」不含两头。
         open: bool,
     },
-    Time(TimeSpan, bool),
+    Time {
+        min: Option<Moment>,
+        max: Option<Moment>,
+        open: bool,
+    },
     WithinDays(f64),
     Within(Vec<String>),
     Color {
@@ -102,7 +155,7 @@ enum Test {
 }
 
 impl Test {
-    fn read(leaf: &FieldCondition) -> Option<Self> {
+    pub(in super::super) fn read(leaf: &FieldCondition) -> Option<Self> {
         let kind = field_type(leaf.field.trim())?;
         match leaf.op.as_str() {
             "empty" => return Some(Self::Empty(true)),
@@ -187,13 +240,16 @@ impl Test {
                 return None;
             }
         }
-        // 「晚于某天」从那天结束算起，「早于某天」到那天开始为止。
-        let read = |value: Option<&serde_json::Value>, end: bool| {
+        let read = |value: Option<&serde_json::Value>| {
             value
-                .map(|value| time_of(value.as_str()?, end != open))
+                .map(|value| time_value(value.as_str()?))
                 .map_or(Some(None), |found| found.map(Some))
         };
-        Some(Self::Time((read(min, false)?, read(max, true)?), open))
+        Some(Self::Time {
+            min: read(min)?,
+            max: read(max)?,
+            open,
+        })
     }
 
     fn matches(&self, field: &str, subject: &Subject<'_>) -> bool {
@@ -232,12 +288,13 @@ impl Test {
                 .iter()
                 .filter_map(json_value_to_f64)
                 .any(|value| inside(&value, min.as_ref(), max.as_ref(), *open)),
-            Self::Time((min, max), open) => subject
-                .times(field)
-                .any(|value| inside(&value, min.as_ref(), max.as_ref(), *open)),
+            Self::Time { min, max, open } => subject.times(field).any(|time| {
+                min.is_none_or(|min| time.reaches(min, *open))
+                    && max.is_none_or(|max| time.within(max, *open))
+            }),
             Self::WithinDays(days) => {
                 let since = OffsetDateTime::now_utc() - time::Duration::seconds_f64(days * 86400.0);
-                subject.times(field).any(|value| value >= since)
+                subject.times(field).any(|time| time.instant() >= since)
             }
             Self::Within(folders) => folders.iter().any(|folder| {
                 folder.is_empty()
@@ -256,10 +313,10 @@ impl Test {
 }
 
 impl Subject<'_> {
-    fn times(&self, field: &str) -> impl Iterator<Item = OffsetDateTime> {
+    pub(in super::super) fn times(&self, field: &str) -> impl Iterator<Item = Moment> {
         self.values(field)
             .into_iter()
-            .filter_map(|value| time_of(value.as_str()?, false))
+            .filter_map(|value| time_value(value.as_str()?))
     }
 
     /// 素材有哪几个色系，不重复。
@@ -271,7 +328,7 @@ impl Subject<'_> {
     }
 
     /// 素材记下的主色和两种色板。
-    fn colors(&self) -> impl Iterator<Item = [i32; 3]> + '_ {
+    pub(in super::super) fn colors(&self) -> impl Iterator<Item = [i32; 3]> + '_ {
         ["color", "palette", "thumbnailPalette"]
             .into_iter()
             .flat_map(|key| self.values(key))
@@ -297,7 +354,7 @@ fn inside<T: PartialOrd>(value: &T, min: Option<&T>, max: Option<&T>, open: bool
         && max.is_none_or(|max| value < max || (!open && value == max))
 }
 
-fn is_blank(value: &serde_json::Value) -> bool {
+pub(in super::super) fn is_blank(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Null => true,
         serde_json::Value::String(text) => text.trim().is_empty(),
@@ -322,19 +379,15 @@ fn texts(value: &serde_json::Value) -> Option<Vec<String>> {
     (!texts.is_empty()).then_some(texts)
 }
 
-/// 完整时间，或只写到日的日期。`end` 时取那天的最后一刻。
-fn time_of(text: &str, end: bool) -> Option<OffsetDateTime> {
+/// 一段文字当时间看是什么时候：完整时间，或只写到日的日期。都不是时没有。
+pub(in super::super) fn time_value(text: &str) -> Option<Moment> {
     let text = text.trim();
     if let Some(time) = parse_rfc3339_timestamp(text) {
-        return Some(time);
+        return Some(Moment::At(time));
     }
     if text.len() != 10 || !text.is_ascii() {
         return None;
     }
     let day = parse_rfc3339_timestamp(&format!("{}T00:00:00Z", text.replace('/', "-")))?;
-    Some(if end {
-        day + time::Duration::DAY - time::Duration::NANOSECOND
-    } else {
-        day
-    })
+    Some(Moment::Day(day.unix_timestamp().div_euclid(86_400)))
 }

@@ -192,13 +192,17 @@ fn count(model: &ShellViewModel, ctx: &FileContext) -> String {
     if smart_sentence::shown(model).is_some() {
         // 改条件时照旧写上一次的，数出来再换。
         let result = model.sidebar.shown_result();
-        return result.map_or_else(String::new, |result| format!("现在有 {} 项", result.count));
+        return result.map_or_else(String::new, |result| {
+            format!("现在有 {} 项{}", result.count, result.unread_note())
+        });
     }
     if model.workspace.panel == WorkspacePanel::SmartFolder {
         if model.sidebar.smart_loading {
             return String::new();
         }
-        return kind_view::filter_subline(model);
+        let note = model.sidebar.shown_result();
+        let note = note.map_or_else(String::new, |result| result.unread_note());
+        return kind_view::filter_subline(model) + &note;
     }
     if files.loading || !files.error.is_empty() {
         return String::new();

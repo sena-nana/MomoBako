@@ -15,7 +15,8 @@ use std::{
 };
 
 use momobako_backend::{
-    build_eagle_source_snapshot, EagleSourceEntry, EagleSourceEntryKind, EagleSourceSnapshot,
+    build_eagle_source_snapshot, unread_eagle_smart_folders, EagleSourceEntry,
+    EagleSourceEntryKind, EagleSourceSnapshot,
 };
 use momobako_mutsuki_plugin_sdk::{export_mutsuki_momobako_plugin, PluginCallEnvelope};
 use serde_json::{Map, Value};

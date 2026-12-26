@@ -565,6 +565,7 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
         }
         convert_smart_folders(connection)?;
     }
+    super::super::search_index::create_tables(connection)?;
     connection.execute(
         r#"
         INSERT INTO schema_version(component, version)

@@ -257,12 +257,6 @@ fn queried_entries(
     let repo_id = &repo.summary.repo_id;
     let kinds = AssetKinds::load(state);
     let thumbnail_root = state.repository_thumbnail_root(repo)?;
-    let asset_map = normalize_asset_thumbnail_map(
-        connection,
-        repo,
-        &thumbnail_root,
-        load_asset_path_map(connection, repo_id).map_err(db_error)?,
-    )?;
     let selected = select_assets(connection, &repo.summary, &kinds, query)?;
     let asset_ids = selected
         .iter()
@@ -276,11 +270,17 @@ fn queried_entries(
         .collect::<Vec<_>>();
     for (entry, asset_id) in entries.iter_mut().zip(&asset_ids) {
         entry.alias_paths = aliases.remove(asset_id).unwrap_or_default();
-        if let Some(record) = asset_map.get(&entry.path) {
-            entry.hardlink_group_id = record.hardlink_group_id.clone();
-            entry.hardlink_state = record.hardlink_state.clone();
-            if record.thumbnail_path.is_some() {
-                entry.thumbnail_path = record.thumbnail_path.clone();
+        if let Some(stored) = entry.thumbnail_path.clone() {
+            let found = normalize_asset_thumbnail_path(
+                connection,
+                repo,
+                &thumbnail_root,
+                asset_id,
+                &entry.path,
+                Some(stored),
+            )?;
+            if found.is_some() {
+                entry.thumbnail_path = found;
             }
         }
     }

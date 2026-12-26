@@ -42,7 +42,7 @@
 
 - Full scan walks repository files excluding `.momo`
 - Existing asset paths are reconciled against disk
-- 旧路径没了、新路径多出来时先认搬家（`sync_moves`）：大小和内容哈希恰好一对一的，素材编号不变；过半文件到了同一个新文件夹的，算整个文件夹搬走，文件夹编号和里面的小文件一起跟过去。改名的两半分两批报来时，十分钟内仍认得。在程序里删掉的不参与
+- 旧路径没了、新路径多出来时先认搬家（`sync_moves`）：大小和内容哈希恰好一对一的，素材编号不变；过半文件到了同一个新文件夹的，算整个文件夹搬走，文件夹编号和里面的小文件一起跟过去。改名的两半分两批报来时，旧路径先报的十分钟内仍认得；新路径先报的认不出，算新文件。在程序里删掉的不参与
 - Missing files are marked `deleted`
 - New files create:
   - asset row

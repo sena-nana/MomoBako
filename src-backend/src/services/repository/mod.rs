@@ -64,6 +64,7 @@ mod registry_store;
 mod revision;
 mod schema;
 mod search_engine;
+mod search_index;
 mod smart_folder;
 mod source_state;
 mod state;

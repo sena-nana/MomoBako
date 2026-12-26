@@ -76,6 +76,7 @@
   - `mode: "recordOnly"` only removes the registry entry and keeps the repository folder, `.momo`, and any app-managed state.
   - `mode: "deleteMetadata"` removes the registry entry and deletes the repository metadata directory. Local-root repositories delete `.momo` and legacy `.meta`; managed repositories delete the service-side metadata directory for that repo.
   - `mode: "deleteFolder"` removes the registry entry and recursively deletes the repository folder. Any extra app-managed state directory for the repo is also removed.
+  - The last two modes first stop the background search indexing of that repository. If it does not stop within 15 seconds the call fails and nothing is deleted.
 - `POST /repositories/{repoId}:relocate`
   - Repair a missing local filesystem repository by pointing the existing `repoId` at a new local folder.
   - Request includes `repoId` and `path`.
@@ -423,7 +424,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
   - `progress.status`, `progress.percent`, `progress.lastOpenedAt`
 - Operators
   - `is`: the whole value (one item of a list) equals one of the given values, ignoring case. `contains`: the text contains one of them.
-  - `gt`, `gte`, `lt`, `lte`, `between` (`[from, to]`, both ends included): numbers or dates. `withinDays`: the last N days.
+  - `gt`, `gte`, `lt`, `lte`, `between` (`[from, to]`, both ends included): numbers or dates. A date without a time is that whole day in the time zone of this computer, so in UTC+8 `2026-03-05` starts at `2026-03-04T16:00:00Z`; a stored value that is also only a date is compared by its date, whatever the time zone. `withinDays`: the last N days.
   - `empty`, `present`: take no value.
   - `within`: `asset.folder` only, the folder and everything below it, case-sensitive. An empty path is the whole repository.
   - `near`: `media.color` only. `#RRGGBB` matches an RGB distance up to 48 to any color in `color`, `palette` or `thumbnailPalette`; a hue name (`红色 橙色 黄色 绿色 青色 蓝色 紫色 粉色 黑色 白色 灰色`, their one-character forms or the English names) matches colors of that hue family.
@@ -436,7 +437,9 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
   - shapes also look at width and height, not only at the metadata text;
   - numbers stored as text can be compared;
   - a date without a time counts as that whole day, where it used to have no effect;
-  - a date that cannot be read used to be ignored and is now an unread condition.
+  - a date that cannot be read used to be ignored and is now an unread condition;
+  - a folder that has both `sort` and `limit` may keep other files: names now sort by the numbers in them, files without the sorted field come last, and ties are broken by path;
+  - below a parent whose old filter cannot be read a child keeps inheriting, so it lists nothing instead of more than before.
 
 ## Search API
 
@@ -460,7 +463,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
   - Returns `{ repoId, total, facets }`; each facet is `{ key, values: [{ value, count }], distinct, missing }`. A facet is counted without its own `is` conditions in the outermost `all`, so another value can still be chosen; conditions nested deeper always count. `extension` and `asset.extension` are the same field.
 - `RepositoryQueryService::load_field_profile({ scope, field, limit? })`
   - Describes one field for the condition editor. `field` is written as in a condition, so the reserved fields work too. Leave the condition being edited out of `scope`, or only its own values are seen.
-  - Returns `{ repoId, field, total, values: [{ value, count }], distinct, missing, spread? }`. `values` are what `is`, `near` (hue families) and `within` (every ancestor folder) compare with, most common first; reserved number and date fields have none. `spread` is `{ bounds, counts, min, max }` for numbers: `counts[i]` files lie between `bounds[i]` and `bounds[i + 1]`. The steps are equal, or equal ratios when the largest is at least 50 times the smallest, or one per whole number when there are few. A metadata field gets a spread when at least 90% of its values are numbers. Unknown reserved fields are an error.
+  - Returns `{ repoId, field, total, values: [{ value, count }], distinct, missing, spread? }`. `values` are what `is`, `near` (hue families) and `within` (every ancestor folder) compare with, most common first; reserved number and date fields have none. `spread` is `{ bounds, counts, oneByOne, min, max }` for numbers: `counts[i]` files lie between `bounds[i]` and `bounds[i + 1]`. With `oneByOne` each step holds the single whole number `bounds[i]`. The steps are equal, or equal ratios when the largest is at least 50 times the smallest, or one per whole number when there are few. A metadata field gets a spread when at least 90% of its values are numbers. Unknown reserved fields are an error.
 - `RepositoryQueryService::load_groups({ scope, groupBy, title?, subtitle?, sort?, offset?, limit? })`
   - The first `groupBy` field makes the groups; files without it are counted in `missing`. The other fields only keep same-named groups apart (two albums called 精选 by different album artists). `title` names each group after the most common value of another field, so groups can be made by a stable id; without a value the first `groupBy` field is used.
   - Returns `{ repoId, groups, totalGroups, total, missing }`; each group is `{ groupId, label, count, totalDurationMs, fields, extensions, coverPath, coverThumbnailPath }`. `extensions` are the distinct lower-case extensions in the group; the desktop app offers to play a group when it can play one of them. `fields` holds the most common value of each `subtitle` field and how many distinct values it has. `sort.field` is `name`, `count` or one of `subtitle`.
@@ -495,6 +498,8 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
   - Response: `{ repoId, smartFolder, query, unread, results }`; `query` is the whole condition including the parents.
   - With `inherits` a file must match the parent, which may inherit in turn, and then the folder's own conditions; `sort` and `limit` come from the nearest folder that sets them.
   - `detachedByUpgrade` marks a folder that inherited under the old rules in a way the tree cannot express (the parent's formats were widened, or the child's match mode covered the parent). It was converted to its full condition with `inherits: false`, so it lists what it listed before. Saving the folder clears the mark.
+  - A smart folder saved in a mounted Eagle library is written back with its id, `parentId`, `query`, `inherits` and `detachedByUpgrade`, and read back unchanged. Eagle's own smart folders that MomoBako cannot read stay in the files as they are.
+  - Smart folders from a Source may come in any order. One whose parent is missing moves to the top level and, if it inherited, gets an unread condition in place of the parent's.
   - Eagle smart folders are converted rule by rule: rule groups, `match` and `boolean` become `all`, `any` and `none`. A folder with a rule that cannot be converted is skipped and listed in the import report with the rule.
 - `POST /repositories/{repoId}/entries:query`
   - Runs a query that is not saved: the body is `{ query }`, the response `{ repoId, query, unread, results }` with the same file-list entries. Desktop uses it to show a filtered library in the file grid.

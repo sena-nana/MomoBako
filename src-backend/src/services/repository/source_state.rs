@@ -418,16 +418,11 @@ fn replace_repository_smart_folders(
     entries: &[SmartFolder],
 ) -> Result<(), rusqlite::Error> {
     connection.execute("DELETE FROM smart_folders WHERE repo_id = ?1", [repo_id])?;
-    for entry in entries {
-        save_smart_folder(
-            connection,
-            &SmartFolder {
-                repo_id: repo_id.to_string(),
-                ..entry.clone()
-            },
-        )?;
-    }
-    Ok(())
+    let folders = entries.iter().map(|entry| SmartFolder {
+        repo_id: repo_id.to_string(),
+        ..entry.clone()
+    });
+    save_smart_folders(connection, folders.collect())
 }
 
 fn replace_repository_actions(

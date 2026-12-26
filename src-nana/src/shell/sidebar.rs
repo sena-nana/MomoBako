@@ -829,7 +829,6 @@ impl SidebarState {
         self.smart_loading = false;
         self.smart_error.clear();
         self.smart_draft = SmartFolderDraft::default();
-        self.smart_saving = smart::ConditionSaving::default();
         self.smart_result = None;
         self.playlists.clear();
         self.active_playlist_id = None;

@@ -1,8 +1,9 @@
 //! 时间戳按本机时区显示：
 //! `2026/10/8 16:00:00`（年月日不补零，时分秒补零，24 小时制）。
 //!
-//! 只解析 RFC 3339 / ISO 8601 的 `YYYY-MM-DDTHH:MM:SS[.fff][Z|±HH:MM]`。Windows 上用
-//! `SystemTimeToTzSpecificLocalTime` 按当天的时区规则换算；其他平台读不到时区时按 UTC 显示并记日志。
+//! 只解析 RFC 3339 / ISO 8601 的 `YYYY-MM-DDTHH:MM:SS[.fff][Z|±HH:MM]`。
+
+use momobako_backend::services::local_zone::offset_seconds;
 
 /// 公历日期时间，字段都是本地或 UTC 的墙上时间。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -177,67 +178,8 @@ fn civil_from_seconds(seconds: i64) -> Civil {
     }
 }
 
-#[cfg(windows)]
 fn to_local(seconds: i64) -> Civil {
-    #[repr(C)]
-    #[derive(Default)]
-    struct SystemTime {
-        year: u16,
-        month: u16,
-        day_of_week: u16,
-        day: u16,
-        hour: u16,
-        minute: u16,
-        second: u16,
-        milliseconds: u16,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn SystemTimeToTzSpecificLocalTime(
-            zone: *const std::ffi::c_void,
-            universal: *const SystemTime,
-            local: *mut SystemTime,
-        ) -> i32;
-    }
-    let utc = civil_from_seconds(seconds);
-    let Ok(year) = u16::try_from(utc.year) else {
-        eprintln!("Nana 时间戳年份超出系统时间范围，按 UTC 显示：{}", utc.year);
-        return utc;
-    };
-    let universal = SystemTime {
-        year,
-        month: utc.month as u16,
-        day: utc.day as u16,
-        hour: utc.hour as u16,
-        minute: utc.minute as u16,
-        second: utc.second as u16,
-        ..SystemTime::default()
-    };
-    let mut local = SystemTime::default();
-    // SAFETY: 两个指针都指向本函数栈上的完整 SYSTEMTIME；时区参数为空表示当前时区。
-    let ok = unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &universal, &mut local) };
-    if ok == 0 {
-        eprintln!(
-            "Nana 换算本地时间失败，按 UTC 显示：{}",
-            std::io::Error::last_os_error()
-        );
-        return utc;
-    }
-    Civil {
-        year: i64::from(local.year),
-        month: u32::from(local.month),
-        day: u32::from(local.day),
-        hour: u32::from(local.hour),
-        minute: u32::from(local.minute),
-        second: u32::from(local.second),
-    }
-}
-
-#[cfg(not(windows))]
-fn to_local(seconds: i64) -> Civil {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| eprintln!("Nana 这个平台读不到本机时区，时间按 UTC 显示"));
-    civil_from_seconds(seconds)
+    civil_from_seconds(seconds + offset_seconds(seconds))
 }
 
 #[cfg(test)]

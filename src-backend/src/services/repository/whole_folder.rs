@@ -101,6 +101,11 @@ impl WholeFolders {
         Ok(Self { leads })
     }
 
+    /// 各件主文件的编号。它们对外的名字和大小是整个文件夹的，和自己的那行不一样。
+    pub(super) fn lead_ids(&self) -> impl Iterator<Item = &String> {
+        self.leads.values().map(|lead| &lead.asset_id)
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.leads.is_empty()
     }
@@ -275,17 +280,19 @@ pub(super) fn marked_assets(
     repo_id: &str,
     kinds: &AssetKinds,
 ) -> Result<Vec<AssetSummary>, rusqlite::Error> {
-    mark_all(connection, repo_id, kinds, "")
+    let whole = WholeFolders::load(connection, repo_id, kinds)?;
+    mark_all(connection, repo_id, &whole, "", None)
 }
 
-/// 一个范围里能单独看到的素材：藏在某一件里面的不在里面，代表整个文件夹的用文件夹的名字和大小。
+/// 一个范围里能单独看到的素材，`only` 是只看这些编号：藏在某一件里面的不在里面，代表整个文件夹的用文件夹的名字和大小。
 pub(super) fn load_scope_assets(
     connection: &Connection,
     repo_id: &str,
-    kinds: &AssetKinds,
+    whole: &WholeFolders,
     scope: &str,
+    only: Option<&[String]>,
 ) -> Result<Vec<AssetSummary>, rusqlite::Error> {
-    let mut assets = mark_all(connection, repo_id, kinds, scope)?;
+    let mut assets = mark_all(connection, repo_id, whole, scope, only)?;
     assets.retain(|asset| !asset.within_work);
     Ok(assets)
 }
@@ -293,11 +300,11 @@ pub(super) fn load_scope_assets(
 fn mark_all(
     connection: &Connection,
     repo_id: &str,
-    kinds: &AssetKinds,
+    whole: &WholeFolders,
     scope: &str,
+    only: Option<&[String]>,
 ) -> Result<Vec<AssetSummary>, rusqlite::Error> {
-    let mut assets = load_assets(connection, repo_id)?;
-    let whole = WholeFolders::load(connection, repo_id, kinds)?;
+    let mut assets = load_assets(connection, repo_id, only)?;
     whole.mark_assets(connection, repo_id, scope, &mut assets)?;
     Ok(assets)
 }

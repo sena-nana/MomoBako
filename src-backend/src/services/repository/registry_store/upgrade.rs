@@ -81,6 +81,7 @@ pub(in super::super) fn ensure_repository_schema(
     refuse_newer_database(connection)?;
     configure_repository_connection(connection)?;
     if !repository_schema_needs_migration(connection)? {
+        super::super::search_index::repair_tables(connection);
         return Ok(false);
     }
     let version = repository_schema_version(connection)?;

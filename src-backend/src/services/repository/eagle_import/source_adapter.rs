@@ -3,6 +3,7 @@
 //! 该模块把 Eagle `.library` 解析为 source 插件可直接消费的只读快照，
 //! 复用现有 Eagle 导入阶段的字段映射与仓库对象转换逻辑。
 
+pub use super::planner::unread_eagle_smart_folders;
 use super::planner::{
     build_conversion_plan, flatten_folder_nodes, AssetPlan, FolderNode, RepositoryActionPlan,
     RepositoryShortcutPlan, SmartFolderPlan, TagGroupPlan,

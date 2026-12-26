@@ -16,7 +16,7 @@ pub(in super::super) fn load_field_profile(
     let context = ScopeContext::open(state, request.scope)?;
     let field = canonical_field(request.field.trim()).to_string();
     let kind = field_type(&field).ok_or_else(|| format!("unknown field: {field}"))?;
-    let mut candidates = context.candidates(&[&field])?;
+    let mut candidates = context.candidates(&context.condition, &[&field])?;
     let mut items = std::mem::take(&mut candidates.items);
     items.retain(|item| candidates.verdict(&context.condition, item) == Verdict::Yes);
 
@@ -99,7 +99,8 @@ fn spread(numbers: &mut Vec<f64>) -> Option<NumberSpread> {
         return None;
     }
     let whole = numbers.iter().all(|number| number.fract() == 0.0);
-    let (count, end) = if whole && max - min < BUCKETS as f64 {
+    let one_by_one = whole && max - min < BUCKETS as f64;
+    let (count, end) = if one_by_one {
         ((max - min) as usize + 1, max + 1.0)
     } else {
         (BUCKETS, max)
@@ -125,6 +126,7 @@ fn spread(numbers: &mut Vec<f64>) -> Option<NumberSpread> {
     Some(NumberSpread {
         bounds,
         counts,
+        one_by_one,
         min,
         max,
     })
@@ -148,6 +150,7 @@ mod tests {
         let mut stars = vec![1.0, 5.0, 5.0, 3.0];
         let found = spread(&mut stars).expect("spread");
         assert_eq!(found.counts, [1, 0, 1, 0, 2]);
+        assert!(found.one_by_one);
         assert_eq!((found.min, found.max), (1.0, 5.0));
 
         assert_eq!(spread(&mut vec![7.0, 7.0]), None);

@@ -197,6 +197,52 @@ pub(in super::super) fn save_smart_folder(
     Ok(())
 }
 
+/// 存来源给的一整批，顺序随意。
+///
+/// 算法：上一级已经存了的先存，一轮轮往里走，存不动时剩下的就是上一级不在这批里或者绕成了圈：
+/// 取一个放到最外层再接着走。它本来还要满足上一级的条件，丢掉会多列出东西，
+/// 所以留一条认不出来的条件，用户看得到也能删掉。
+pub(in super::super) fn save_smart_folders(
+    connection: &Connection,
+    mut left: Vec<SmartFolder>,
+) -> Result<(), rusqlite::Error> {
+    let mut saved = HashSet::<String>::new();
+    while !left.is_empty() {
+        let (ready, waiting) = left.into_iter().partition::<Vec<_>, _>(|folder| {
+            let parent = folder.parent_id.as_ref();
+            parent.is_none_or(|parent| saved.contains(parent))
+        });
+        left = waiting;
+        if ready.is_empty() {
+            let known = left
+                .iter()
+                .map(|folder| folder.smart_folder_id.clone())
+                .collect::<HashSet<_>>();
+            let lost = |folder: &SmartFolder| {
+                let parent = folder.parent_id.as_ref();
+                parent.is_some_and(|parent| !known.contains(parent))
+            };
+            let at = left.iter().position(lost).unwrap_or(0);
+            let folder = &mut left[at];
+            let parent = folder.parent_id.take();
+            eprintln!(
+                "智能文件夹 {} 的上一级 {parent:?} 找不到或绕成了圈，放到最外层",
+                folder.smart_folder_id
+            );
+            if folder.inherits {
+                let unread = Condition::Unread(serde_json::json!({ "parentId": parent }));
+                let own = std::mem::take(&mut folder.query.condition);
+                folder.query.condition = Condition::all([unread]).and(own);
+            }
+        }
+        for folder in ready {
+            save_smart_folder(connection, &folder)?;
+            saved.insert(folder.smart_folder_id);
+        }
+    }
+    Ok(())
+}
+
 /// 连同父级一起的完整查询。条件一层层都要满足；排序和条数用最近写了的那一层。
 pub(in super::super) fn effective_query(
     folders: &[SmartFolder],

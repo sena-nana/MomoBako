@@ -261,3 +261,36 @@ fn a_smart_folder_saves_as_it_changes() {
     model.reduce(ShellMessage::SetWorkspacePanel(WorkspacePanel::Files));
     assert!(model.conditions.editing.is_none());
 }
+
+/// 更新的版本才有的比较没有值也留着；只改了一头时，另一头的精确值不动。
+#[test]
+fn what_was_not_edited_stays_as_it_was() {
+    let newer = Condition::field("rating", "isPrime", Value::Null);
+    let size = Condition::field("asset.sizeBytes", "between", json!([1_234_567, 9_876_543]));
+    let mut model = model(vec![newer.clone(), size]);
+    edit(&mut model, &[1]);
+    send(&mut model, EditorMessage::SetTo("20 MB".into()));
+    send(&mut model, EditorMessage::CommitRange);
+    let wanted = json!([1_234_567, 20.0 * 1_048_576.0]);
+    assert_eq!(
+        applied(&model),
+        [
+            newer,
+            Condition::field("asset.sizeBytes", "between", wanted)
+        ]
+    );
+}
+
+/// 打了一半直接点另一条，打的字也算数。
+#[test]
+fn half_typed_text_counts_when_another_condition_is_opened() {
+    let name = Condition::field("asset.name", "contains", "旧");
+    let mut model = model(vec![name, tag("甲")]);
+    edit(&mut model, &[0]);
+    send(&mut model, EditorMessage::SetText("新".into()));
+    edit(&mut model, &[1]);
+    assert_eq!(
+        applied(&model)[0],
+        Condition::field("asset.name", "contains", "新")
+    );
+}

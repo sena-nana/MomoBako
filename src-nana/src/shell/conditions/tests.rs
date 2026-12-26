@@ -68,3 +68,15 @@ fn toggling_values_keeps_one_condition_per_field() {
         [Condition::field("tags", "is", vec!["JPG".to_string()])]
     );
 }
+
+/// 滑块算出来的长小数存进库再读出来一位不差，不然每次重查都以为条件被别处改过，正在改的浮层会关掉。
+#[test]
+fn numbers_survive_being_stored() {
+    for step in 1..500 {
+        let number = 50_000.0 * 1.0371_f64.powi(step);
+        let before = Condition::field("asset.sizeBytes", "gte", number);
+        let text = serde_json::to_string(&before).expect("write");
+        let after: Condition = serde_json::from_str(&text).expect("read");
+        assert_eq!(after, before);
+    }
+}
