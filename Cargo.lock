@@ -3601,6 +3601,9 @@ name = "lzma-rust2"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "243cb2271683c2855cad62142cbf38199db439b1b1e1ccdd5a011342894dd7cc"
+dependencies = [
+ "sha2 0.11.0",
+]
 
 [[package]]
 name = "lzma-sys"
@@ -3816,13 +3819,18 @@ dependencies = [
 name = "momobako_parser_archive"
 version = "0.1.0"
 dependencies = [
+ "bzip2",
+ "encoding_rs",
  "flate2",
+ "lzma-rust2 0.18.1",
  "momobako_mutsuki_plugin_sdk",
+ "serde",
  "serde_json",
  "sevenz-rust2",
  "tar",
  "unrar",
  "zip 8.6.0",
+ "zstd",
 ]
 
 [[package]]
@@ -6987,6 +6995,7 @@ dependencies = [
  "ppmd-rust",
  "sha2 0.11.0",
  "wasm-bindgen",
+ "zstd",
 ]
 
 [[package]]

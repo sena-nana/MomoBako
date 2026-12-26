@@ -12,10 +12,20 @@ name = "momobako_parser_archive_runner"
 path = "src/main.rs"
 
 [dependencies]
-momobako_mutsuki_plugin_sdk = { path = "../_sdk/mutsuki-rust" }
-serde_json = "1"
+bzip2 = "0.6"
+encoding_rs = "0.8"
 flate2 = "1"
-sevenz-rust2 = { version = "0.21", default-features = false }
+lzma-rust2 = { version = "0.18", default-features = false, features = ["std", "xz"] }
+momobako_mutsuki_plugin_sdk = { path = "../_sdk/mutsuki-rust" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sevenz-rust2 = { version = "0.21", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd", "zstd"] }
 tar = { version = "0.4", default-features = false }
 unrar = "0.5"
-zip = { version = "8.6", default-features = false }
+zip = { version = "8.6", default-features = false, features = ["aes-crypto", "bzip2", "deflate", "deflate64", "lzma", "ppmd", "xz", "zstd"] }
+zstd = "0.13"
+
+# 测试里现造加密的 7z 和 XZ。
+[dev-dependencies]
+lzma-rust2 = { version = "0.18", features = ["encoder"] }
+sevenz-rust2 = { version = "0.21", default-features = false, features = ["aes256", "compress"] }

@@ -7,10 +7,11 @@
   "version": "0.1.0",
   "kind": "parser",
   "category": "parser",
-  "description": "读压缩包的格式、文件数、解压后大小、主条目、封面和包含的扩展名，作为元数据候选。不解包。",
+  "description": "打开压缩包：列出里面有什么，把要看的文件取出来给别的插件预览；放进来时读格式、文件数、解压后大小和各有几个什么。能读 ZIP、7z、RAR、TAR、单独压缩的文件和 ISO 光盘镜像，分卷和加密的也行。",
   "capabilities": [
     "parser",
     "archive-index",
+    "archive-reader",
     "candidate-results"
   ],
   "enabled": true,
@@ -40,7 +41,11 @@
         "cbr",
         "tar",
         "tgz",
-        "gz"
+        "gz",
+        "bz2",
+        "xz",
+        "zst",
+        "iso"
       ],
       "outputs": [
         "archiveFormat",
@@ -51,6 +56,28 @@
         "containsExtensions"
       ],
       "candidateOnly": true
+    },
+    "metadataDefaults": {
+      "action": "metadata.defaults.batch",
+      "candidateOnly": false,
+      "preserveExisting": true
+    },
+    "archiveReader": {
+      "listAction": "archive.list",
+      "extractAction": "archive.extract",
+      "cancelAction": "archive.cancel",
+      "extensions": [
+        "zip",
+        "7z",
+        "rar",
+        "tar",
+        "tgz",
+        "gz",
+        "bz2",
+        "xz",
+        "zst",
+        "iso"
+      ]
     }
   },
   "compat": {
