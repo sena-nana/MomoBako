@@ -472,7 +472,15 @@ pub(super) fn ensure_default_metadata(
     overwrite_existing: bool,
 ) -> Result<(), rusqlite::Error> {
     if let Some(plugin_defaults) = plugin_defaults {
+        // 第一次入库就认出标题的也先种文件名再换掉：联网查询靠标题的版本分辨它是不是导入时的文件名，
+        // 直接写进去的会一直被当成文件名，不能拿去查。
+        let filename_title = serde_json::Value::String(filename.to_string());
         for (key, value) in plugin_defaults {
+            let value = if key == "title" {
+                &filename_title
+            } else {
+                value
+            };
             tx.execute(
                 r#"
                 INSERT OR IGNORE INTO metadata (asset_id, key, value_type, value_json, version, updated_at)

@@ -446,6 +446,36 @@ fn a_renamed_file_does_not_leak_its_old_name() {
     assert!(host.calls().is_empty());
 }
 
+/// 第一次入库时插件就认出来的标题不是文件名，能拿去查。
+#[test]
+fn a_title_recognised_on_import_can_be_asked_for() {
+    let fixture = Fixture::new("lookup-recognised", &["Night.Flight.flac"]);
+    let mut connection = super::grouping::open(&fixture.state, &fixture.repo_id);
+    let tx = connection.transaction().expect("transaction");
+    tx.execute("DELETE FROM metadata", []).expect("从头入库");
+    ensure_default_metadata(
+        &tx,
+        &fixture.assets[0],
+        "Night.Flight.flac",
+        "Night.Flight.flac",
+        "flac",
+        &now_rfc3339(),
+        None,
+        &[],
+        Some(&BTreeMap::from([(
+            "title".to_string(),
+            serde_json::json!("夜航"),
+        )])),
+        true,
+    )
+    .expect("defaults");
+    tx.commit().expect("commit");
+    drop(connection);
+    let host = FakeHost::new(|_| status("notFound"));
+    fixture.run(&host, false, &NeverCancelled);
+    assert_eq!(host.calls()[0].1["query"]["title"], "夜航");
+}
+
 /// 插件给的值类型不对或太长时不采用，其余照收。
 #[test]
 fn malformed_candidate_values_are_dropped() {
