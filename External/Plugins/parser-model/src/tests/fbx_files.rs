@@ -191,6 +191,9 @@ fn hidden_and_coarser_ones_are_left_out() {
         node(25, "coarse", "Mesh", &moved(0, 200, 0)),
         sheet(11, [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]]),
         node(24, "fine", "Null", ""),
+        node(28, "source", "Mesh", &(moved(0, 300, 0) + hide)),
+        node(29, "source", "Mesh", ""),
+        node(30, "source", "Mesh", ""),
         node(26, "left", "Mesh", &moved(0, 10, 0)),
         node(27, "right", "Mesh", &moved(1, 10, 0)),
     ]
@@ -211,6 +214,12 @@ fn hidden_and_coarser_ones_are_left_out() {
         (27, 24),
         (11, 26),
         (11, 27),
+        (28, 23),
+        (29, 28),
+        (30, 29),
+        (10, 28),
+        (10, 29),
+        (10, 30),
     ];
     let path = folder.put(
         "a.fbx",
@@ -292,7 +301,7 @@ fn huge_polygons_do_not_stall() {
     assert!(begun.elapsed().as_secs() < 10, "{:?}", begun.elapsed());
 }
 
-/// 贴图：写着作者电脑上的路径，图在旁边的 `Textures` 里；包在文件里的直接用；找不到的写出名字。
+/// 贴图：写着作者电脑上的路径，图在旁边的 `Textures` 里；包在文件里的直接用，接在同名的另一个上也算；找不到的写出名字。
 #[test]
 fn pictures_are_found_beside_the_model() {
     let folder = Folder::new("fbx-pictures");
@@ -316,6 +325,7 @@ fn pictures_are_found_beside_the_model() {
         material(32, black),
         texture(40, "木纹.png"),
         texture(41, "in.png"),
+        texture(43, "in.png"),
         texture(42, "gone.png"),
         video,
     ]
@@ -330,7 +340,7 @@ fn pictures_are_found_beside_the_model() {
         (30, 20),
         (31, 21),
         (32, 22),
-        (60, 41),
+        (60, 43),
     ]);
     for at in 0..3 {
         joined += &format!("C: \"OP\",{},{}, \"DiffuseColor\"\n", 40 + at, 30 + at);

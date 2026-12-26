@@ -71,7 +71,7 @@ pub fn read(path: &Path, edge: Option<u32>, deadline: Instant) -> Result<Model, 
         return Err("里面只有骨骼和动画，没有能画的面".into());
     }
     let deadline = deadline.max(Instant::now() + LEAST_PICTURE_TIME);
-    load_pictures(&looks, &pictures, &mut model, edge, deadline);
+    load_pictures(&scene, &looks, &pictures, &mut model, edge, deadline);
     model.finish()
 }
 
@@ -113,7 +113,7 @@ fn parse(bytes: &[u8], until: Instant) -> Result<ufbx::SceneRoot, String> {
 fn shown(scene: &ufbx::Scene) -> Vec<&ufbx::Node> {
     let mut hidden = vec![false; scene.nodes.len()];
     let mut coarse = vec![false; scene.nodes.len()];
-    // 每个节点连同下面的一共多少面。
+    // 每个节点连同下面的一共多少看得见的面。
     let mut under = vec![0_u64; scene.nodes.len()];
     for node in scene.nodes.iter().rev() {
         let at = node.element.typed_id as usize;
@@ -121,6 +121,10 @@ fn shown(scene: &ufbx::Scene) -> Vec<&ufbx::Node> {
             .mesh
             .as_ref()
             .map_or(0, |mesh| mesh.num_triangles as u64);
+        // 藏起来的连同下面的都不算，免得留下一档看不见的。
+        if !node.visible {
+            under[at] = 0;
+        }
         if let Some(parent) = &node.parent {
             under[parent.element.typed_id as usize] += under[at];
         }
@@ -536,6 +540,7 @@ fn tint(mesh: &ufbx::Mesh, corner: usize) -> [u8; 3] {
 
 /// 解贴图：包在文件里的直接解，没包的到旁边找。解开了的不再乘基础色。
 fn load_pictures(
+    scene: &ufbx::Scene,
     looks: &[Look],
     pictures: &[Texture],
     model: &mut Model,
@@ -551,7 +556,9 @@ fn load_pictures(
         let place = known
             .entry((texture.file_index, look.alpha))
             .or_insert_with(|| {
-                jobs.push(job(texture, look.alpha, pictures)?);
+                let at = texture.file_index as usize;
+                let file = scene.texture_files.get(at)?;
+                jobs.push(job(file, look.alpha, pictures.get(at)?)?);
                 Some(jobs.len() - 1)
             });
         material.picture = *place;
@@ -564,19 +571,17 @@ fn load_pictures(
     }
 }
 
-fn job<'a>(texture: &'a ufbx::Texture, alpha: Alpha, pictures: &[Texture]) -> Option<Job<'a>> {
-    let mut content: &'a [u8] = &texture.content;
-    if let (true, Some(video)) = (content.is_empty(), &texture.video) {
-        content = &video.content;
-    }
+/// 好几个贴图写着同一个文件时，内容可能只接在其中一个上，所以按文件取。
+fn job<'a>(file: &'a ufbx::TextureFile, alpha: Alpha, found: &Texture) -> Option<Job<'a>> {
+    let content: &'a [u8] = &file.content;
     if !content.is_empty() {
         return Some(Job {
-            hint: ImageFormat::from_path(&*texture.filename).ok(),
+            hint: ImageFormat::from_path(&*file.filename).ok(),
             bytes: Box::new(move || Ok(Cow::Borrowed(content))),
             alpha,
         });
     }
-    let path = pictures.get(texture.file_index as usize)?.path.clone()?;
+    let path = found.path.clone()?;
     Some(Job {
         hint: ImageFormat::from_path(&path).ok(),
         bytes: Box::new(move || files::read(&path, MAX_PICTURE_BYTES).map(Cow::Owned)),
@@ -587,7 +592,8 @@ fn job<'a>(texture: &'a ufbx::Texture, alpha: Alpha, pictures: &[Texture]) -> Op
 /// 到哪里找贴图：模型旁边，和旁边几个常放贴图的文件夹。
 struct Pictures {
     beside: Folder,
-    /// 那几个文件夹里的图：小写的文件名和从模型算起的路径，照磁盘上的大小写。
+    /// 那几个文件夹里的图：文件名和从模型算起的路径。先照原样的名字找，再找只差大小写的。
+    exact: HashMap<String, String>,
     inside: HashMap<String, String>,
 }
 
@@ -605,15 +611,18 @@ impl Pictures {
             let name = name.to_lowercase();
             name == own || PICTURE_FOLDERS.contains(&name.as_str())
         });
-        let mut inside = HashMap::new();
+        let (mut exact, mut inside) = (HashMap::new(), HashMap::new());
         for folder in folders {
             for name in names(&beside.join(&folder)) {
                 let path = format!("{folder}/{name}");
-                inside.entry(name.to_lowercase()).or_insert(path);
+                let lower = name.to_lowercase();
+                inside.entry(lower).or_insert(path.clone());
+                exact.entry(name).or_insert(path);
             }
         }
         Self {
             beside: Folder::of(model),
+            exact,
             inside,
         }
     }
@@ -652,7 +661,9 @@ impl Pictures {
         }
         if let (None, true) = (&found, sought) {
             let mut inside = written.iter().filter_map(|name| {
-                let path = self.inside.get(&last(name).to_lowercase())?;
+                let name = last(name);
+                let lower = || self.inside.get(&name.to_lowercase());
+                let path = self.exact.get(&name).or_else(lower)?;
                 Some(self.beside.texture(path))
             });
             found = inside.find(|texture| texture.path.is_some());
