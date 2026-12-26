@@ -95,6 +95,12 @@ pub struct AssetSummary {
     pub provider_item_id: Option<String>,
     pub source_payload: Option<serde_json::Value>,
     pub local_absolute_path: Option<String>,
+    /// 这个文件代表的整个文件夹；普通文件没有。
+    #[serde(default)]
+    pub work_folder: Option<WorkFolder>,
+    /// 藏在当成一件的文件夹里，看整个库时不单独列出来。
+    #[serde(default)]
+    pub within_work: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -311,6 +317,9 @@ pub struct SearchHit {
     /// 素材的主类型，含义同 `FileBrowserEntry.asset_kind`。
     pub asset_kind: Option<String>,
     pub asset_group: Option<AssetGroup>,
+    /// 这个文件代表的整个文件夹；普通文件没有。
+    #[serde(default)]
+    pub work_folder: Option<WorkFolder>,
     pub path: String,
     pub filename: String,
     pub status: String,

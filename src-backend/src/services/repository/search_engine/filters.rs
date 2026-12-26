@@ -9,7 +9,8 @@ pub(in super::super) fn search_repository_assets(
     request: &SearchRequest,
     kinds: &AssetKinds,
 ) -> Result<Vec<SearchHit>, rusqlite::Error> {
-    let assets = load_assets(connection, &repo.repo_id)?;
+    let scope = request.path_prefix.as_deref().unwrap_or_default();
+    let assets = load_scope_assets(connection, &repo.repo_id, kinds, scope)?;
     let mut metadata_by_asset = load_repository_metadata(connection, &repo.repo_id, None)?;
     let mut results = Vec::new();
 
@@ -38,6 +39,7 @@ pub(in super::super) fn search_repository_assets(
             asset_id: asset.asset_id.clone(),
             asset_kind,
             asset_group: None,
+            work_folder: asset.work_folder.clone(),
             path: asset.path.clone(),
             filename: asset.filename.clone(),
             status: asset.status.clone(),

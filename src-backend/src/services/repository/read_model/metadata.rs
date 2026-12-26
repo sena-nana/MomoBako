@@ -168,6 +168,8 @@ pub(in super::super) fn load_assets(
                 let tags = tags_by_asset.remove(&asset_id).unwrap_or_default();
 
                 Ok(AssetSummary {
+                    work_folder: None,
+                    within_work: false,
                     added_to_library_at,
                     asset_id,
                     repo_id,

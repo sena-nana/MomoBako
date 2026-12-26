@@ -109,6 +109,16 @@ pub struct RepositoryTreeSnapshot {
     pub tree: Vec<FileTreeNode>,
 }
 
+/// 当成一件素材的文件夹。
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkFolder {
+    /// 文件夹在资源库里的路径。移动、改名、复制和删除都对它做。
+    pub path: String,
+    /// 里面一共多少个文件。
+    pub file_count: usize,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct FileBrowserEntry {
@@ -121,6 +131,9 @@ pub struct FileBrowserEntry {
     /// 所属的成组素材，例如一张专辑。没有成组时为空。
     #[serde(default)]
     pub asset_group: Option<AssetGroup>,
+    /// 这个文件代表的整个文件夹；普通文件没有。
+    #[serde(default)]
+    pub work_folder: Option<WorkFolder>,
     pub extension: Option<String>,
     pub size_bytes: Option<i64>,
     pub size_label: Option<String>,

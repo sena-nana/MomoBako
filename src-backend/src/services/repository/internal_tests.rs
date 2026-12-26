@@ -24,6 +24,7 @@ mod search;
 mod storage_safety;
 mod sync;
 mod thumbnails;
+mod whole_folders;
 
 const TEST_WEBDAV_PLUGIN_ID: &str = "momobako.webdav";
 

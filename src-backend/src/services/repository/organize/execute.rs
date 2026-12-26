@@ -53,7 +53,13 @@ pub(in super::super) fn run_organize(
         .collect::<HashMap<_, _>>();
     let mut moves = Vec::new();
     let mut failures = Vec::new();
-    for item in preview::preview_items(&repo, &connection, &template, &paths)? {
+    for item in preview::preview_items(
+        &repo,
+        &connection,
+        &template,
+        &paths,
+        &AssetKinds::load(state),
+    )? {
         let wanted = confirmed.get(item.path.as_str());
         let changed = wanted.is_none_or(|wanted| {
             (wanted.size_bytes, &wanted.modified_at) != (item.size_bytes, &item.modified_at)

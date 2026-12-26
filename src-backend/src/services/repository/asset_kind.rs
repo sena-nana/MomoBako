@@ -59,6 +59,8 @@ pub(super) struct KindRules {
     /// 这个类型怎么成组；没有声明时不成组。
     pub(super) group: Option<GroupRule>,
     cover_folder: Option<CoverFolder>,
+    /// 这个类型的文件可以代表它所在的整个文件夹，见 `whole_folder`。
+    pub(super) whole_folder: bool,
 }
 
 /// 启用的素材类型和它们的判定规则，按插件列表的先后排。
@@ -113,6 +115,10 @@ impl AssetKinds {
                 rules: parse_rules(plugin_id, kind.get("match")),
                 group: GroupRule::parse(plugin_id, kind.get("group")),
                 cover_folder: CoverFolder::parse(plugin_id, kind.get("coverFolder")),
+                whole_folder: kind
+                    .get("wholeFolder")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or_default(),
             });
         }
         Self { kinds }

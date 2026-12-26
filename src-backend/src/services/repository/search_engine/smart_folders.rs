@@ -582,7 +582,8 @@ pub(in super::super) fn query_smart_folder_entries(
     asset_map: &BTreeMap<String, AssetPathRecord>,
     kinds: &AssetKinds,
 ) -> Result<Vec<FileBrowserEntry>, rusqlite::Error> {
-    let assets = load_assets(connection, &repo.repo_id)?;
+    let scope = filter.path_prefix.as_deref().unwrap_or_default();
+    let assets = load_scope_assets(connection, &repo.repo_id, kinds, scope)?;
     let asset_ids = assets
         .iter()
         .map(|asset| asset.asset_id.clone())
@@ -606,6 +607,7 @@ pub(in super::super) fn query_smart_folder_entries(
             kind: "file".to_string(),
             asset_kind,
             asset_group: None,
+            work_folder: asset.work_folder.clone(),
             extension: Some(asset.extension.clone()),
             size_bytes: Some(asset.size_bytes),
             size_label: Some(asset.size_label.clone()),

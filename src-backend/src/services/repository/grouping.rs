@@ -53,34 +53,36 @@ impl ScopeContext {
         let keys = needed_keys(&self.filter, fields);
         let mut metadata =
             load_repository_metadata(&self.connection, repo_id, keys.as_ref()).map_err(db_error)?;
-        Ok(load_assets(&self.connection, repo_id)
-            .map_err(db_error)?
-            .into_iter()
-            .filter(|asset| {
-                self.folder.is_empty()
-                    || asset
-                        .path
-                        .strip_prefix(&self.folder)
-                        .is_some_and(|rest| rest.starts_with('/'))
-            })
-            .filter(|asset| {
-                self.extensions
-                    .as_ref()
-                    .is_none_or(|wanted| wanted.contains(&asset.extension.to_lowercase()))
-            })
-            .filter_map(|asset| {
-                let metadata = metadata.remove(&asset.asset_id).unwrap_or_default();
-                let asset_kind = self.kinds.resolve(&asset.extension, &metadata);
-                smart_folder_filter_matches_without_facets(
-                    &self.repo.summary,
-                    &asset,
-                    &metadata,
-                    asset_kind.as_deref(),
-                    &self.filter,
-                )
-                .then_some(ScopeItem { asset, metadata })
-            })
-            .collect())
+        Ok(
+            load_scope_assets(&self.connection, repo_id, &self.kinds, &self.folder)
+                .map_err(db_error)?
+                .into_iter()
+                .filter(|asset| {
+                    self.folder.is_empty()
+                        || asset
+                            .path
+                            .strip_prefix(&self.folder)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                })
+                .filter(|asset| {
+                    self.extensions
+                        .as_ref()
+                        .is_none_or(|wanted| wanted.contains(&asset.extension.to_lowercase()))
+                })
+                .filter_map(|asset| {
+                    let metadata = metadata.remove(&asset.asset_id).unwrap_or_default();
+                    let asset_kind = self.kinds.resolve(&asset.extension, &metadata);
+                    smart_folder_filter_matches_without_facets(
+                        &self.repo.summary,
+                        &asset,
+                        &metadata,
+                        asset_kind.as_deref(),
+                        &self.filter,
+                    )
+                    .then_some(ScopeItem { asset, metadata })
+                })
+                .collect(),
+        )
     }
 
     fn facet_filters(&self) -> &[FacetFilter] {
@@ -541,6 +543,7 @@ fn scope_entry(asset: AssetSummary) -> FileBrowserEntry {
         kind: "file".to_string(),
         asset_kind: None,
         asset_group: None,
+        work_folder: asset.work_folder,
         thumbnail_size: None,
         extension: Some(asset.extension),
         size_bytes: Some(asset.size_bytes),

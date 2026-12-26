@@ -77,6 +77,7 @@ mod thumbnail;
 mod thumbnail_size;
 mod trash;
 mod utils;
+mod whole_folder;
 
 use self::api_design::*;
 use self::archive_collage::*;
@@ -161,3 +162,4 @@ use self::thumbnail::*;
 use self::thumbnail_size::*;
 use self::trash::*;
 use self::utils::*;
+use self::whole_folder::*;

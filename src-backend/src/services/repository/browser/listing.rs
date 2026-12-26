@@ -57,6 +57,18 @@ pub(super) fn build_tree_from_directory_records(
     build_nodes("", &mut grouped, direct_file_counts)
 }
 
+/// 从目录缓存拼出文件夹树，当成一件的文件夹不在里面。
+fn cached_tree(
+    connection: &Connection,
+    repo_id: &str,
+    whole: &WholeFolders,
+) -> Result<Vec<FileTreeNode>, rusqlite::Error> {
+    let mut file_counts = load_direct_file_counts_by_parent(connection, repo_id)?;
+    let mut records = load_directory_records(connection, repo_id)?;
+    whole.trim_tree(&mut records, &mut file_counts);
+    Ok(build_tree_from_directory_records(records, &file_counts))
+}
+
 pub(super) fn load_cached_directory_entries(
     connection: &Connection,
     repo_id: &str,
@@ -425,17 +437,13 @@ pub(in super::super) fn load_file_browser(
             indexed_at: None,
         }
     };
+    let kinds = AssetKinds::load(state);
+    let whole = WholeFolders::load(&connection, &request.repo_id, &kinds).map_err(db_error)?;
     let tree = if special_location.is_some() {
         None
     } else if request.include_tree.unwrap_or(true) {
         Some(if repository_supports_local_root_access(&repo) {
-            let direct_file_counts =
-                load_direct_file_counts_by_parent(&connection, &request.repo_id)
-                    .map_err(db_error)?;
-            build_tree_from_directory_records(
-                load_directory_records(&connection, &request.repo_id).map_err(db_error)?,
-                &direct_file_counts,
-            )
+            cached_tree(&connection, &request.repo_id, &whole).map_err(db_error)?
         } else {
             list_backend_tree(&state.root, &repo, &repo_root)?
         })
@@ -492,6 +500,9 @@ pub(in super::super) fn load_file_browser(
             if repository_supports_local_root_access(&repo) {
                 let mut entries =
                     load_cached_directory_entries(&connection, &request.repo_id, &current_path)?;
+                whole
+                    .fold_directories(&connection, &request.repo_id, &mut entries)
+                    .map_err(db_error)?;
                 match &sort {
                     Some(_) => sort_directory_entries(&mut entries, sort.as_ref(), &sort_values),
                     // 先排整个目录再分页，各页才接得上。
@@ -595,14 +606,22 @@ pub(in super::super) fn load_file_browser(
     let mut entries = attach_browser_entry_metadata(&connection, &request.repo_id, raw_entries)
         .map_err(db_error)?;
     attach_thumbnail_sizes(&mut entries);
-    let kinds = AssetKinds::load(state);
     kinds.attach(&mut entries);
     if special_location.is_none() {
+        whole
+            .mark_entries(&connection, &request.repo_id, &current_path, &mut entries)
+            .map_err(db_error)?;
         if offset == 0 && !has_more {
             kinds.attach_groups(&mut entries);
         } else {
             kinds
-                .attach_directory_groups(&connection, &request.repo_id, &current_path, &mut entries)
+                .attach_directory_groups(
+                    &connection,
+                    &request.repo_id,
+                    &current_path,
+                    &whole,
+                    &mut entries,
+                )
                 .map_err(db_error)?;
         }
         kinds
@@ -659,12 +678,9 @@ pub(in super::super) fn load_repository_tree(
         }
     };
     let tree = if repository_supports_local_root_access(&repo) {
-        let direct_file_counts =
-            load_direct_file_counts_by_parent(&connection, repo_id).map_err(db_error)?;
-        build_tree_from_directory_records(
-            load_directory_records(&connection, repo_id).map_err(db_error)?,
-            &direct_file_counts,
-        )
+        let whole =
+            WholeFolders::load(&connection, repo_id, &AssetKinds::load(state)).map_err(db_error)?;
+        cached_tree(&connection, repo_id, &whole).map_err(db_error)?
     } else {
         list_backend_tree(&state.root, &repo, &repo_root)?
     };

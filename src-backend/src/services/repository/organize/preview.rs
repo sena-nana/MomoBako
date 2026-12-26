@@ -12,7 +12,8 @@ pub(in super::super) fn preview_organize(
 ) -> Result<OrganizePreviewResponse, String> {
     let (repo, connection) = open_organizable(state, &request.repo_id)?;
     let template = Template::parse(&request.template)?;
-    let items = preview_items(&repo, &connection, &template, &request.paths)?;
+    let kinds = AssetKinds::load(state);
+    let items = preview_items(&repo, &connection, &template, &request.paths, &kinds)?;
     Ok(OrganizePreviewResponse {
         repo_id: request.repo_id,
         items,
@@ -31,6 +32,7 @@ pub(super) fn preview_items(
     connection: &Connection,
     template: &Template,
     paths: &[String],
+    kinds: &AssetKinds,
 ) -> Result<Vec<OrganizePreviewItem>, String> {
     let root = PathBuf::from(&repo.summary.path);
     let mut disk = DiskIndex::new(&root)?;
@@ -47,6 +49,7 @@ pub(super) fn preview_items(
         .map(|asset| (asset.path.clone(), asset))
         .collect::<HashMap<_, _>>();
 
+    let whole = WholeFolders::load(connection, repo_id, kinds).map_err(db_error)?;
     let mut seen = HashSet::new();
     let mut items = Vec::new();
     // 占着新位置的那些文件，下标和 `items` 对应。
@@ -56,7 +59,7 @@ pub(super) fn preview_items(
         if !seen.insert(path.clone()) {
             continue;
         }
-        let (item, taken_by) = preview_one(
+        let (mut item, taken_by) = preview_one(
             &root,
             &mut disk,
             template,
@@ -64,6 +67,10 @@ pub(super) fn preview_items(
             assets.get(&path),
             &metadata,
         )?;
+        // 当成一件的文件夹里的文件谁也离不开谁，挪走一个别的就用不了了。
+        if let Some(folder) = whole.holding(&path) {
+            conflict(&mut item, format!("「{folder}」是一个整体，整理不拆开它"));
+        }
         items.push(item);
         occupants.push(taken_by);
     }

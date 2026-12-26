@@ -163,6 +163,8 @@ type Member = (String, Seed);
 
 /// 从库里读出的一个候选组员。
 struct GroupAsset {
+    /// 代表整个文件夹时那个文件夹的名字。
+    folder_name: Option<String>,
     asset_id: String,
     path: String,
     extension: String,
@@ -181,6 +183,7 @@ impl GroupAsset {
     ) -> AssetGroupMember {
         let filename = self.path.rsplit('/').next().unwrap_or_default();
         let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
+        let stem = self.folder_name.as_deref().unwrap_or(stem);
         let title = rule
             .and_then(|rule| rule.member_title.as_ref())
             .and_then(|field| self.metadata.get(field))
@@ -292,10 +295,11 @@ impl AssetKinds {
         connection: &Connection,
         repo_id: &str,
         directory: &str,
+        whole: &WholeFolders,
         entries: &mut [FileBrowserEntry],
     ) -> Result<(), rusqlite::Error> {
         let wanted = self.group_values(entries.iter());
-        let members = self.load_members(connection, repo_id, Some(directory), &wanted)?;
+        let members = self.load_members(connection, repo_id, Some(directory), whole, &wanted)?;
         let mut groups = number_members(members);
         for entry in entries {
             entry.asset_group = groups.remove(&entry.path);
@@ -318,7 +322,11 @@ impl AssetKinds {
             numbered.then_some(&*item)
         });
         let wanted = self.group_values(numbered);
-        let members = self.load_members(connection, repo_id, None, &wanted)?;
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let whole = WholeFolders::load(connection, repo_id, self)?;
+        let members = self.load_members(connection, repo_id, None, &whole, &wanted)?;
         let mut by_key: HashMap<String, Vec<Seed>> = HashMap::new();
         for (_, seed) in members {
             by_key.entry(seed.key.clone()).or_default().push(seed);
@@ -359,8 +367,9 @@ impl AssetKinds {
             .map(|(field, value)| (field, HashSet::from([value])))
             .into_iter()
             .collect::<BTreeMap<_, _>>();
+        let whole = WholeFolders::load(connection, repo_id, self)?;
         let mut found = self
-            .load_group_assets(connection, repo_id, None, &wanted)?
+            .load_group_assets(connection, repo_id, None, &whole, &wanted)?
             .into_iter()
             .filter_map(|asset| {
                 let seed = self.seed(asset.kind.as_deref(), &asset.metadata)?;
@@ -383,7 +392,13 @@ impl AssetKinds {
             .iter()
             .position(|(_, asset)| asset.asset_id == asset_id)
             .map_or(0, |index| index + 1);
-        let (seeds, assets): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+        let (seeds, mut assets): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+        for asset in &mut assets {
+            if let Some((name, size)) = whole.name_and_size(connection, repo_id, &asset.path)? {
+                asset.folder_name = Some(name);
+                asset.size_bytes = size.try_into().unwrap_or_default();
+            }
+        }
         let group = AssetGroup {
             key: own.key,
             label: own.label,
@@ -462,9 +477,10 @@ impl AssetKinds {
         connection: &Connection,
         repo_id: &str,
         directory: Option<&str>,
+        whole: &WholeFolders,
         wanted: &BTreeMap<&str, HashSet<String>>,
     ) -> Result<Vec<Member>, rusqlite::Error> {
-        let assets = self.load_group_assets(connection, repo_id, directory, wanted)?;
+        let assets = self.load_group_assets(connection, repo_id, directory, whole, wanted)?;
         Ok(assets
             .into_iter()
             .filter_map(|asset| {
@@ -480,15 +496,26 @@ impl AssetKinds {
         connection: &Connection,
         repo_id: &str,
         directory: Option<&str>,
+        whole: &WholeFolders,
         wanted: &BTreeMap<&str, HashSet<String>>,
     ) -> Result<Vec<GroupAsset>, rusqlite::Error> {
         if wanted.is_empty() {
             return Ok(Vec::new());
         }
+        // 当成一件的子文件夹在目录里也是一个条目，它的主文件却在下一层，要到整个库里去找。
+        let leads = directory.map(|directory| whole.leads_in(directory));
+        let leads = leads.filter(|leads| !leads.is_empty());
         let mut candidates = BTreeMap::new();
         for (field, values) in wanted {
-            for (asset_id, file, value) in load_field_values(connection, repo_id, directory, field)?
-            {
+            let mut found = load_field_values(connection, repo_id, directory, field)?;
+            if let Some(leads) = &leads {
+                let library = load_field_values(connection, repo_id, None, field)?;
+                let below = library.into_iter();
+                found.extend(below.filter(|(_, file, _)| leads.contains(file.path.as_str())));
+            } else if directory.is_none() {
+                found.retain(|(_, file, _)| !whole.hides(&file.path, ""));
+            }
+            for (asset_id, file, value) in found {
                 if field_text(field, &value)
                     .is_some_and(|text| values.contains(&text.to_lowercase()))
                 {
@@ -503,6 +530,7 @@ impl AssetKinds {
             .map(|(asset_id, file)| {
                 let metadata = metadata_by_asset.remove(&asset_id).unwrap_or_default();
                 GroupAsset {
+                    folder_name: None,
                     kind: self.resolve(&file.extension, &metadata),
                     asset_id,
                     path: file.path,

@@ -17,13 +17,6 @@ pub(super) fn load_snapshot(
         &repo.summary.path,
         &repo.backend_record,
     )?;
-    let asset_count: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM assets WHERE status != 'deleted'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(db_error)?;
     let trash_count: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM assets WHERE status = 'deleted'",
@@ -38,8 +31,10 @@ pub(super) fn load_snapshot(
         &connection,
         &repo,
         &thumbnail_root,
-        load_assets(&connection, repo_id).map_err(db_error)?,
+        marked_assets(&connection, repo_id, &AssetKinds::load(state)).map_err(db_error)?,
     )?;
+    let listed = assets.iter().filter(|asset| !asset.within_work).count();
+    let asset_count = i64::try_from(listed).unwrap_or(i64::MAX);
     let quick_access = load_repository_shortcuts(&connection, repo_id).map_err(db_error)?;
     let tag_groups = load_repository_tag_groups(&connection, repo_id).map_err(db_error)?;
     let playlists = load_playlists(&connection, repo_id).map_err(db_error)?;

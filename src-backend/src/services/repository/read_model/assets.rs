@@ -43,8 +43,13 @@ pub(in super::super) fn load_asset_detail_from_connection(
     asset_id: &str,
     kinds: &AssetKinds,
 ) -> Result<AssetDetail, rusqlite::Error> {
-    let summary = load_asset_summary(connection, repo_id, asset_id)?
+    let mut summary = load_asset_summary(connection, repo_id, asset_id)?
         .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows)?;
+    WholeFolders::load(connection, repo_id, kinds)?.state_folder(
+        connection,
+        repo_id,
+        &mut summary,
+    )?;
     let asset_kind = kinds.resolve(
         &summary.extension,
         &load_metadata_map(connection, asset_id)?,
@@ -148,6 +153,8 @@ added_to_library_at,
             )| {
                 let tags = load_tags(connection, &asset_id)?;
                 Ok(AssetSummary {
+work_folder: None,
+within_work: false,
 added_to_library_at,
                     asset_id,
                     repo_id,
@@ -272,6 +279,8 @@ row.get::<_, Option<String>>(18)?,
     let tags = tag_rows.collect::<Result<Vec<String>, _>>()?;
 
     Ok(Some(AssetSummary {
+        work_folder: None,
+        within_work: false,
         added_to_library_at,
         asset_id,
         repo_id,
