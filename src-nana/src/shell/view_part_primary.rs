@@ -17,6 +17,7 @@ use super::hot::HotSignals;
 use super::inspect_search_view::{SearchPanelSignals, SearchPanelView};
 use super::remount_state;
 use super::route_admin::AdminSignals;
+use super::route_clients::ClientSignals;
 use super::route_continue::ContinueSignals;
 use super::route_empty::{EmptySignals, EmptyView};
 use super::route_files::FilesRouteSignals;
@@ -48,6 +49,8 @@ pub(crate) enum RouteKey {
     Logs,
     /// 拓展，有仓库和还没有资源库时都在。
     Extensions,
+    /// 连着的程序，有仓库和还没有资源库时都在。
+    Clients,
     /// 仓库动作，有仓库和还没有资源库时都在。
     Actions,
     /// 资源库丢失。
@@ -72,6 +75,7 @@ impl RouteKey {
                 WorkspacePanel::Search => Self::EmptySearch,
                 WorkspacePanel::Logs => Self::Logs,
                 WorkspacePanel::Extensions => Self::Extensions,
+                WorkspacePanel::Clients => Self::Clients,
                 WorkspacePanel::Actions => Self::Actions,
                 WorkspacePanel::Files
                 | WorkspacePanel::Trash
@@ -87,6 +91,7 @@ impl RouteKey {
                 WorkspacePanel::Playlist => Self::Playlists,
                 WorkspacePanel::Logs => Self::Logs,
                 WorkspacePanel::Extensions => Self::Extensions,
+                WorkspacePanel::Clients => Self::Clients,
                 WorkspacePanel::Actions => Self::Actions,
                 WorkspacePanel::Search => Self::Search,
             },
@@ -106,6 +111,7 @@ fn route_view(route: RouteKey, signals: RouteSignals, hot: HotSignals) -> AnyVie
         RouteKey::Logs => super::route_admin::logs(signals.admin),
         RouteKey::Extensions => super::route_admin::extensions(signals.admin),
         RouteKey::Actions => super::route_admin::actions(signals.admin),
+        RouteKey::Clients => super::route_clients::view(signals.clients),
         RouteKey::Files => super::route_files::view(signals.files, hot),
         RouteKey::Continue => super::route_continue::view(signals.continues),
         RouteKey::Playlists => super::route_playlists::view(signals.playlists, hot),
@@ -124,6 +130,7 @@ pub(crate) struct RouteSignals {
     admin: AdminSignals,
     files: FilesRouteSignals,
     continues: ContinueSignals,
+    clients: ClientSignals,
     playlists: PlaylistRouteSignals,
 }
 
@@ -137,6 +144,7 @@ impl RouteSignals {
             admin: AdminSignals::new(),
             files: FilesRouteSignals::new(model),
             continues: ContinueSignals::new(model),
+            clients: ClientSignals::new(model),
             playlists: PlaylistRouteSignals::new(model),
         }
     }
@@ -156,6 +164,7 @@ impl RouteSignals {
             RouteKey::Actions => self.admin.write_actions(model),
             RouteKey::Files => self.files.write(model),
             RouteKey::Continue => self.continues.write(model),
+            RouteKey::Clients => self.clients.write(model),
             RouteKey::Playlists => self.playlists.write(model),
         }
     }

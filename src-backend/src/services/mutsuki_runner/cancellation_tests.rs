@@ -13,7 +13,7 @@ use crate::services::{
         CancellationCheck, SyncRequest,
     },
     runtime::{
-        external_api::build_external_connection_status,
+        external_api::ExternalApi,
         watcher::{watched_paths_for_test, RepositoryWatcher},
         RepositoryRuntime,
     },
@@ -59,15 +59,17 @@ impl RuntimeFixture {
         let watcher_handle = RepositoryWatcher::start(repository_state.clone(), write_lock.clone())
             .expect("test repository watcher should start");
         let runtime = RepositoryRuntime {
+            external_api: Arc::new(
+                ExternalApi::idle(
+                    &root.join("state"),
+                    repository_state.clone(),
+                    Arc::clone(&write_lock),
+                )
+                .unwrap(),
+            ),
             repository_state,
             watcher_handle,
             write_lock,
-            external_connection: build_external_connection_status(
-                &root.join("state"),
-                "127.0.0.1:0",
-                "test-token",
-                "0",
-            ),
         };
         Self {
             runtime: Some(runtime),

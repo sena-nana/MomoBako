@@ -9,12 +9,12 @@ use crate::shell::files::FileContext;
 use crate::shell::launch_page;
 
 use super::support::{
-    DIALOG_ATTACH_ID, DIALOG_DOWNLOAD_ID, DIALOG_EAGLE_LIBRARY_ID, DIALOG_EXPORT_ID,
-    DIALOG_IMPORT_ARCHIVE_ID, DIALOG_IMPORT_FOLDER_ID, DIALOG_PLUGIN_ID, DIALOG_RELOCATE_ID,
-    DIALOG_REPOSITORY_EXPORT_ID, DIALOG_SOURCE_CACHE_ID, DIALOG_THUMBNAIL_ID,
-    EXTERNAL_DRAG_SWITCH_DISTANCE, absolute_drag_paths, can_drag_entries, dropped_source_paths,
-    filter_external_import_paths, internal_drag_distance, normalize_move_paths,
-    resolve_drop_target, should_delegate_to_external_drag,
+    DIALOG_ATTACH_ID, DIALOG_DOWNLOAD_ID, DIALOG_EAGLE_LIBRARY_ID, DIALOG_IMPORT_ARCHIVE_ID,
+    DIALOG_IMPORT_FOLDER_ID, DIALOG_PLUGIN_ID, DIALOG_RELOCATE_ID, DIALOG_REPOSITORY_EXPORT_ID,
+    DIALOG_SOURCE_CACHE_ID, DIALOG_THUMBNAIL_ID, EXTERNAL_DRAG_SWITCH_DISTANCE,
+    absolute_drag_paths, can_drag_entries, dropped_source_paths, filter_external_import_paths,
+    internal_drag_distance, normalize_move_paths, resolve_drop_target,
+    should_delegate_to_external_drag,
 };
 use super::{HostDragPhase, InputMessage, InputState, InternalSession};
 use crate::shell::{ShellMessage, ShellViewModel, WorkspacePanel};
@@ -814,10 +814,7 @@ fn complete_dialog(
 ) {
     if let Some(error) = failed {
         eprintln!("Nana 文件对话框失败：{error}");
-        if request_id == DIALOG_EXPORT_ID {
-            model.admin.external_message.clear();
-            model.admin.external_error = format!("导出失败：{error}");
-        } else if request_id == DIALOG_PLUGIN_ID {
+        if request_id == DIALOG_PLUGIN_ID {
             model.admin.action_message.clear();
             model.admin.action_error = format!("插件包选择失败：{error}");
         } else if request_id == DIALOG_RELOCATE_ID {
@@ -848,11 +845,6 @@ fn complete_dialog(
         return;
     }
     let path = paths.iter().find(|path| !path.trim().is_empty()).cloned();
-    if request_id == DIALOG_EXPORT_ID {
-        model.admin.external_message.clear();
-        model.reduce(ShellMessage::Admin(AdminMessage::CompleteExport(path)));
-        return;
-    }
     if request_id == DIALOG_PLUGIN_ID {
         model.admin.action_message.clear();
         model.reduce(ShellMessage::Admin(AdminMessage::InstallArchive(path)));

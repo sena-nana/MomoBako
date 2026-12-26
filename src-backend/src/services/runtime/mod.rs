@@ -13,10 +13,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub use external_api::ExternalApiConnectionStatus;
-pub(crate) use external_api::{
-    build_external_connection_status, generate_external_api_token, start_external_api_server,
-    write_external_connection_file,
+pub use external_api::{
+    ExternalApiConnectionStatus, ExternalClient, ExternalClientsSnapshot, ExternalCollection,
+    PairingCode, Scope as ExternalScope,
 };
 pub(crate) use watcher::{start_structure_refresh_worker, sync_watched_paths, RepositoryWatcher};
 
@@ -26,7 +25,7 @@ pub struct RepositoryRuntime {
     pub(crate) repository_state: Arc<RepositoryState>,
     pub(crate) watcher_handle: Arc<Mutex<RepositoryWatcher>>,
     pub(crate) write_lock: Arc<Mutex<()>>,
-    pub(crate) external_connection: ExternalApiConnectionStatus,
+    pub(crate) external_api: Arc<external_api::ExternalApi>,
 }
 
 impl RepositoryRuntime {
@@ -42,22 +41,18 @@ impl RepositoryRuntime {
 
         let watcher_handle =
             RepositoryWatcher::start(repository_state.clone(), write_lock.clone())?;
-        let external_token = generate_external_api_token()?;
-        let external_addr = start_external_api_server(
+        let external_api = external_api::ExternalApi::start(
+            &root,
             repository_state.clone(),
             write_lock.clone(),
-            external_token.clone(),
+            external_api::EXTERNAL_PORTS,
         )?;
-        let started_at = external_api::now_unix_millis().to_string();
-        let external_connection =
-            build_external_connection_status(&root, &external_addr, &external_token, &started_at);
-        write_external_connection_file(&external_connection)?;
 
         Ok(Self {
             repository_state,
             watcher_handle,
             write_lock,
-            external_connection,
+            external_api: Arc::new(external_api),
         })
     }
 
@@ -69,14 +64,6 @@ impl RepositoryRuntime {
     /// 配置、安装、删除或启停后原子切换桌面插件 generation。
     pub fn reload_mutsuki_plugins(&self) -> Result<(), String> {
         mutsuki_host::reload_plugins()
-    }
-
-    /// Returns the latest external API connection payload, including readiness derived from state init.
-    pub fn external_api_connection_status(&self) -> ExternalApiConnectionStatus {
-        ExternalApiConnectionStatus {
-            ready: self.repository_state.ensure_initialized().is_ok(),
-            ..self.external_connection.clone()
-        }
     }
 
     pub fn set_event_sink(&self, sink: Arc<dyn HostEventSink>) -> Result<(), String> {

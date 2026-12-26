@@ -5,8 +5,8 @@
 - Primary transport: in-process calls. The Nana host (`src-nana`) starts one repository runtime (`RepositoryRuntime::start_at` on the service directory chosen in `src-nana/src/app_paths.rs`) and builds every application service of `momobako-backend` on it (`NativeServices`, `src-nana/src/services.rs`). The UI reaches the domain only through these services; long-running operations are Mutsuki tasks run through `TaskService::run::<P>` with a typed protocol `P` (`TaskProtocol`: protocol id such as `momobako.entry.import`, request type and response type, `src-backend/src/services/mutsuki_runner/protocols.rs`). The call returns `TaskOutput { result, events }` with the response already decoded, so hosts never read task results as loose JSON. A failed task hands back the domain's own reason (the `message` evidence of its runtime error, for example the reason a Source plugin returned) as the error string, so hosts can show it as is; the protocol, route and full evidence stay in the task snapshot's `error`.
 - The paths in this document (`GET /repositories`, `POST /repositories/{repoId}/files:import`, …) name operations of a REST-like contract; the host calls them in process. Only the external API below (`/external/v1/*`) is served over HTTP.
 - Runtime execution: application service methods are synchronous. The host calls them on NanaUI task workers (`src-nana/src/dispatch/task_guard.rs`), never on the UI thread; repository reads run on the calling thread, writes behind the runtime-wide write lock, and writes that change the repository collection resync the file watcher afterwards (`services/runtime/executor.rs`).
-- Host events: the runtime and the logger push `HostEvent` values (`LogRecorded`, `RepositoryStructureUpdated`) into a `HostEventSink` (`src-backend/src/services/host_events.rs`); the Nana host receives them from `host_event_channel` and turns them into shell messages.
-- External client transport: a loopback HTTP API bound to `127.0.0.1` with a startup-generated bearer token written to the service connection file. The external API is source-neutral; browser extensions, native tools and other local clients all call the same contract.
+- Host events: the runtime and the logger push `HostEvent` values (`LogRecorded`, `RepositoryStructureUpdated`, `ExternalClientsChanged`) into a `HostEventSink` (`src-backend/src/services/host_events.rs`); the Nana host receives them from `host_event_channel` and turns them into shell messages.
+- External client transport: a loopback HTTP API bound to `127.0.0.1` on a fixed port range; every client is paired once by hand and signs each request. The external API is source-neutral; browser extensions, native tools and other local clients all call the same contract.
 - Rust backend layering (`src-backend`, crate `momobako-backend`):
   - `app/repository/{management,query,browser,interaction}.rs`, `app/plugin.rs`, `app/system.rs`, and `app/task.rs` are the application service layer (`RepositoryManagementService`, `RepositoryQueryService`, `FileBrowserService`, `RepositoryInteractionService`, `PluginService`, `SystemService`, `TaskService`) for repository management, read/query flows, file browsing, repository interactions, plugin/cache operations, desktop-system helpers, and long-running tasks. The host's views and view models live in `src-nana`; this layer holds no UI state.
   - `services/repository/mod.rs` is the facade over the repository feature modules.
@@ -17,20 +17,34 @@
 
 ## External Asset API
 
-- Connection discovery:
-  - MomoBako writes `<serviceRoot>/external-api.json` at startup.
-  - Fields: `baseUrl`, `token`, `version`, `startedAt`.
-  - Desktop settings exposes the same connection payload for status checks, copy actions and JSON export.
-  - External clients send `Authorization: Bearer <token>` for every protected route.
-- `GET /external/v1/health`
-  - No token required.
-  - Returns `version`, `ready`, and generic capabilities such as `assets.add.remoteUrl`.
-- `GET /external/v1/repositories`
-  - Token required.
-  - Returns ready local filesystem repositories that can accept external additions.
+- Listening and discovery:
+  - The server binds `127.0.0.1` on the first free port of `47630`–`47639`. Clients try that range in order and keep the port that answered last.
+  - Several MomoBako processes on one service directory share one server: the first one holds `<serviceRoot>/external-api.lock` and serves, another takes over when it exits.
+  - Nothing about the connection is written for clients to read. The former `external-api.json` with its per-start token is removed at startup.
+- Pairing:
+  - The desktop page 「连着的程序」 creates a one-time code `momo-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XX`: a random 128-bit key in Crockford base32 plus two check bits. The user carries it to the client by hand; it is never sent over the network. Only one code is open at a time. It dies after ten minutes, after five wrong attempts, or with its first use.
+  - `POST /external/v1/pair`, signed with the code's key, body `{ app }` (what the client runs in, for example `Chrome`, at most 40 characters). Returns `{ clientId, salt, scopes }`. Both sides derive the lasting key as `HMAC(codeKey, "MOMO1-KEY\n{nonce of the pair request}\n{salt}")`, so the code is worthless afterwards. The code's key opens no other route.
+  - The browser extension origin of the pair request is bound to the key. A request from another origin is refused even with a correct signature. Native clients have no origin and are bound to having none.
+  - Keys live in `<serviceRoot>/external-clients.dat`, on Windows encrypted with the current user's data protection, elsewhere readable by the owner only. They never enter a repository's `.momo`. This keeps web pages and ordinary programs out; it cannot stop a program that can already read all of the user's files.
+  - Scopes: `collect`, `read`, `modify`, `delete`. A paired client gets `collect`. Disconnecting deletes the key.
+- Signing. `HMAC` is HMAC-SHA256, hashes and signatures are lowercase hex, `keyId` is the first 16 hex digits of `HMAC(key, "MOMO1-ID")`:
+  - Request headers: `X-Momo-Key` (key id), `X-Momo-Time` (Unix milliseconds), `X-Momo-Nonce` (32 hex digits), `X-Momo-Signature` = `HMAC(key, "MOMO1-REQUEST\n{METHOD}\n{path and query}\n{port}\n{time}\n{nonce}\n{SHA-256 of the body}")`.
+  - The time may differ by 60 seconds, a nonce is accepted once, and requests signed before the server started are refused.
+  - The answer carries `X-Momo-Signature` = `HMAC(key, "MOMO1-RESPONSE\n{port}\n{nonce of the request}\n{status}\n{SHA-256 of the body}")`. Both sides use the port they are really on, so a program that took the port and relays cannot pass. Clients drop an answer whose signature is missing or wrong.
+  - Before sending content a client calls `POST /external/v1/health` and checks the signature of the answer.
+- Who may connect: a `Host` other than `127.0.0.1` or `localhost` with the server's port is refused, and so is every web origin (`http`, `https`, `null`). Preflights are answered for browser extension origins only; every request still needs its signature. `Access-Control-Allow-Origin` repeats that origin and is never `*`.
+- Every route is a `POST`: browsers leave `Origin` off an extension's `GET`, and the binding above needs it.
+- Routes are one table (`services/runtime/external_api/routes.rs`): name, path, scope, request template and handler. The API design snapshot is generated from it.
+- Desktop operations on `SystemService`: `external_clients` lists the paired clients (`clientId`, `app`, `browserExtension`, `scopes`, `pairedAt`, `lastUsedAt`, `recentCollections[{ at, count }]` of the last day) and the open code; `begin_external_pairing` replaces the open code; `disconnect_external_client`; `sign_external_request` signs a request of the built-in playground with a key that lives only in this process. The host event `ExternalClientsChanged` tells the desktop to read the list again.
+- `POST /external/v1/health`
+  - Any paired client.
+  - Returns `version`, `ready`, the key's `scopes`, and `capabilities`: the names of the routes the key may call, such as `assets.add`.
+- `POST /external/v1/repositories:list`
+  - Scope `collect`.
+  - Returns `{ repoId, name }` of the ready local filesystem repositories that can accept external additions, and nothing about their content.
 - `POST /external/v1/assets:add`
-  - Token required.
-  - Request:
+  - Scope `collect`.
+  - Request (at most 2 MiB):
     - `repoId`
     - optional `parentPath`
     - optional `client`: `{ id?, name?, version? }` for audit/error context only
@@ -44,7 +58,7 @@
     - `imported[]`: `itemIndex`, optional `assetId`, `path`
     - `failed[]`: `itemIndex`, `code`, `message`, `retryable`, optional `details`
     - `summary`: `total`, `imported`, `failed`
-  - Boundary error codes: `unauthorized`, `notReady`, `repoNotFound`, `repoUnavailable`, `unsupportedRepositoryBackend`, `invalidTargetPath`, `invalidInput`, `downloadFailed`, `duplicateTarget`, `importRejected`, `internalError`.
+  - Boundary error codes: `unauthorized` (unknown or revoked key, wrong signature; the answer is unsigned), `forbidden` (host or origin), `clockSkew`, `replayed`, `originMismatch`, `scopeMissing`, `payloadTooLarge`, `notReady`, `repoNotFound`, `repoUnavailable`, `unsupportedRepositoryBackend`, `invalidTargetPath`, `invalidInput`, `downloadFailed`, `duplicateTarget`, `importRejected`, `internalError`.
 
 ## Repository API
 
@@ -800,10 +814,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
   - Returns the host API test contract consumed by API Playground
   - Each endpoint includes `group`, `transport`, `method`, `path`, `summary`, and optional `pluginId`, `pluginMethod`, `requiresAuth`, and `requestTemplate`
   - `transport` is `external-http` for loopback HTTP APIs or `plugin-call` for plugin-provided API tests. The in-process application service operations are not listed: no client outside the host can call them.
-  - `tests/apiDesignContract.test.ts` checks that every external HTTP route in `external_api.rs` is listed and that the backend plugins' call methods are declared in their `apiTests`
-- `POST /files:writeBinary`
-  - Request body includes absolute `path` and raw `bytes`
-  - Used by host export flows such as saving `external-api.json` to a path chosen in a save dialog
+  - `tests/apiDesignContract.test.ts` checks that every route of `external_api/routes.rs` is documented here and that the backend plugins' call methods are declared in their `apiTests`
 
 ### 插件权限
 
@@ -842,7 +853,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 **宿主拦不住的**。权限只管宿主交出去的数据和代插件做的事，不是沙箱：
 
 - 独立进程和进程内动态库都以当前用户的身份运行，能自己联网、读写文件、起子进程、读系统凭据库。没有声明 `network`、`filesystem:*`、`process` 或 `credential:*` 不等于做不到。
-- 调用信封里有 `serviceRootDir`。服务目录里有别的插件的数据、资源库登记信息和外部 API 的连接文件（含令牌），宿主拦不住插件去读。
+- 调用信封里有 `serviceRootDir`。服务目录里有别的插件的数据、资源库登记信息和外部程序的钥匙（Windows 上按当前用户加密，但插件和主程序是同一个用户，解得开），宿主拦不住插件去读。
 - 进程内动态库和宿主在同一个地址空间，理论上能绕过任何检查，所以只收内置插件。
 - 宿主只看载荷里约定的字段。把路径或凭据放进自定义字段（例如素材元数据）时识别不出来。
 

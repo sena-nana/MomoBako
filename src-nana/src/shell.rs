@@ -81,6 +81,7 @@ mod sidebar_view;
 pub use playback_prep::SourcePrep;
 pub(crate) mod archive_page;
 mod beside;
+pub(crate) mod clients;
 mod context_menu;
 pub(crate) mod continue_list;
 pub(crate) mod design_page;
@@ -273,6 +274,8 @@ pub enum ShellMessage {
     Archive(archive_page::ArchiveMessage),
     /// 「继续」列表和播放进度，见 `continue_list.rs`。
     Continue(continue_list::ContinueMessage),
+    /// 连着的程序，见 `clients.rs`。
+    Clients(clients::ClientsMessage),
     Lookup(lookup::LookupMessage),
     /// 播放列表成员、下载、回退、会话和播放条。具体分支在 `player::reduce` 里归约。
     Player(player::PlayerMessage),
@@ -383,6 +386,8 @@ pub struct ShellViewModel {
     pub library: library::LibraryAssets,
     /// 没看完、没听完、没读完的条目，见 `continue_list.rs`。
     pub continues: continue_list::ContinueState,
+    /// 连着的外部程序和配对码。
+    pub clients: clients::ClientsState,
     pub files: files::FilesState,
     /// 按库类型浏览当前文件夹：专辑、时间线这些，见 `library_views.rs`。
     pub library_views: library_views::LibraryViewsState,
@@ -468,6 +473,7 @@ impl Default for ShellViewModel {
             sidebar: sidebar::SidebarState::default(),
             library: library::LibraryAssets::default(),
             continues: continue_list::ContinueState::default(),
+            clients: clients::ClientsState::default(),
             files: files::FilesState::default(),
             library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),
@@ -678,6 +684,7 @@ mod reduce;
 mod remount_state;
 mod render;
 mod route_admin;
+mod route_clients;
 mod route_continue;
 mod route_empty;
 mod route_files;

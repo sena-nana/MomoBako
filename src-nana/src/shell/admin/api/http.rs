@@ -17,6 +17,8 @@ pub struct HttpRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// 发之前要不要用这个进程自己的钥匙签名。
+    pub signed: bool,
 }
 
 /// 一次响应。
@@ -237,14 +239,15 @@ mod tests {
         let response = execute(&HttpRequest {
             method: "POST".into(),
             url: format!("http://127.0.0.1:{port}/external/v1/assets:add"),
-            headers: vec![("Authorization".into(), "Bearer t".into())],
+            headers: vec![("X-Momo-Key".into(), "k".into())],
             body: Some("{\"a\":1}".into()),
+            signed: false,
         })
         .expect("请求");
         assert_eq!((response.status, response.body.as_str()), (201, "done"));
         let request = server.join().expect("服务线程");
         assert!(request.starts_with("POST /external/v1/assets:add HTTP/1.1\r\n"));
-        assert!(request.contains("Authorization: Bearer t\r\n"));
+        assert!(request.contains("X-Momo-Key: k\r\n"));
         assert!(request.contains("Content-Length: 7\r\n"));
     }
 }

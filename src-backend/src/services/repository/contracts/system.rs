@@ -226,17 +226,3 @@ pub struct PluginConfigUpdateRequest {
     #[serde(default)]
     pub remove: Vec<String>,
 }
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BinaryFileWriteRequest {
-    pub path: String,
-    pub bytes: Vec<u8>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BinaryFileWriteResponse {
-    pub path: String,
-    pub size_bytes: i64,
-}

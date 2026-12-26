@@ -3751,6 +3751,7 @@ dependencies = [
  "ffmpeg-sidecar",
  "getrandom 0.3.4",
  "hex",
+ "hmac",
  "image",
  "libc",
  "lofty",
@@ -3769,6 +3770,7 @@ dependencies = [
  "tiny_http",
  "tokio",
  "toml 0.8.2",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

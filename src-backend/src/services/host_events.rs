@@ -9,6 +9,8 @@ use std::sync::{mpsc, Arc};
 pub enum HostEvent {
     LogRecorded(SystemLogRecord),
     RepositoryStructureUpdated(RepositoryStructureUpdatedEvent),
+    /// 连着的外部程序或配对码变了，界面重新读一次。
+    ExternalClientsChanged,
 }
 
 /// 跨线程事件接收边界，不依赖窗口句柄或 UI 框架。
@@ -48,7 +50,7 @@ mod tests {
     fn structure_repo_id(event: HostEvent) -> Option<String> {
         match event {
             HostEvent::RepositoryStructureUpdated(event) => Some(event.repo_id),
-            HostEvent::LogRecorded(_) => None,
+            HostEvent::LogRecorded(_) | HostEvent::ExternalClientsChanged => None,
         }
     }
 

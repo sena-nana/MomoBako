@@ -151,41 +151,25 @@ impl RepositoryState {
             .unwrap_or(false)
     }
 
+    /// 把一个事件交给宿主。宿主还没接上时返回原因，由调用方决定怎么记。
+    pub fn emit_host_event(&self, event: HostEvent) -> Result<(), String> {
+        let sink = self
+            .event_sink
+            .lock()
+            .map_err(|_| "event sink lock poisoned".to_string())?
+            .clone();
+        sink.ok_or("event sink not ready")?.emit(event)
+    }
+
     pub fn emit_repository_structure_updated(&self, event: RepositoryStructureUpdatedEvent) {
-        let sink = match self.event_sink.lock() {
-            Ok(slot) => slot.clone(),
-            Err(_) => {
-                crate::app_log!(
-                    "warn",
-                    "repository.structure",
-                    "structureEventLockFailed",
-                    "获取结构更新事件通道失败。",
-                    serde_json::json!({ "repoId": event.repo_id })
-                );
-                return;
-            }
-        };
-        if let Some(sink) = sink {
-            if let Err(error) = sink.emit(HostEvent::RepositoryStructureUpdated(event.clone())) {
-                crate::app_log!(
-                    "warn",
-                    "repository.structure",
-                    "structureEventEmitFailed",
-                    "发送资源库结构更新事件失败。",
-                    serde_json::json!({
-                        "repoId": event.repo_id,
-                        "reason": event.reason,
-                        "error": error,
-                    })
-                );
-            }
-        } else {
+        let (repo_id, reason) = (event.repo_id.clone(), event.reason.clone());
+        if let Err(error) = self.emit_host_event(HostEvent::RepositoryStructureUpdated(event)) {
             crate::app_log!(
                 "warn",
                 "repository.structure",
-                "structureEventHandleUnavailable",
-                "结构更新事件通道未就绪。",
-                serde_json::json!({ "repoId": event.repo_id, "reason": event.reason })
+                "structureEventEmitFailed",
+                "发送资源库结构更新事件失败。",
+                serde_json::json!({ "repoId": repo_id, "reason": reason, "error": error })
             );
         }
     }

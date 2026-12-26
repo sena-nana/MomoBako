@@ -4,16 +4,14 @@
 //! 插件管理、缓存、API 设计。页根是普通竖排，外边距和纵向滚动由壳层的主区提供。
 //!
 //! 每张卡是 NanaUI 的设置分组（`settings_group`）：可调的项是 `settings_row`（主题和圆角样式用
-//! `SegmentedControl`，音频的提示写在行的提示行里），只读的键值是 `LabeledValue`，服务状态是
-//! `StatusBadge`，外部接入的错误和结果是分组下面的 `callout`。缓存的三格容量 NanaUI 没有对应组件，
+//! `SegmentedControl`，音频的提示写在行的提示行里），只读的键值是 `LabeledValue`。缓存的三格容量 NanaUI 没有对应组件，
 //! 照原样拼。
 //!
 //! 页面只建一次，只读 [`SettingsSignals`] 和插件管理面板的信号：卡片里的文字、下拉框、分段、滑杆和
-//! 按钮状态按字段绑定；缓存条目和 API 端点按内容做键；复制按钮点下去时现读连接信息。
+//! 按钮状态按字段绑定；缓存条目和 API 端点按内容做键。
 
 use std::sync::Arc;
 
-use nana_ui::icons_tabler::{ALERT_CIRCLE, INFO_CIRCLE};
 use nana_ui::runtime::view::{
     AnyView, El, GroupRow, IntoProp, IntoView, SettingsGroupView, SettingsRowElExt, Signal,
     callout, each, fields, group_row_on_line, labeled_value, segmented, settings_group,
@@ -28,12 +26,11 @@ use nana_ui_core::{
     TypeRole,
 };
 
-use super::super::ShellMessage;
+use super::super::{ShellMessage, WorkspacePanel};
 use super::AdminMessage;
-use super::bind::ActionDisabled;
 use super::icons;
 use super::plugins_state::PluginPanelSignals;
-use super::settings_state::{ExternalCard, KvRow, SettingsSignals};
+use super::settings_state::{KvRow, SettingsSignals};
 use super::style::{self, Edge, Gap, action, column, inset, label, pad, row};
 use super::support;
 use crate::theme_map::tiers;
@@ -46,7 +43,7 @@ pub(crate) fn settings_page(signals: SettingsSignals, plugins: PluginPanelSignal
         super::ui_choice::tile_card(signals.tiles),
         spaced(appearance_card(signals), SpacingStep::Xl),
         spaced(repository_card(signals), SpacingStep::Xl),
-        spaced(external_card(signals.external), SpacingStep::Xl),
+        spaced(clients_card(signals.clients), SpacingStep::Xl),
         super::plugins_view::manager_panel(plugins, &super::plugins_view::SETTINGS_COPY),
         spaced(cache_card(signals), SpacingStep::Xl),
         spaced(api_card(signals), SpacingStep::Xl),
@@ -345,154 +342,22 @@ fn repository_card(signals: SettingsSignals) -> AnyView {
     )
 }
 
-/// 外部连接卡片里的一个值。
-fn external_text(
-    external: Signal<ExternalCard>,
-    pick: fn(&ExternalCard) -> &String,
-) -> impl Fn() -> String + Send + 'static {
-    move || external.with(|card| pick(card).clone())
-}
-
-/// 外部素材接入：服务状态徽章和四行连接信息；卡片下面是四个按钮和提示条。
-fn external_card(external: Signal<ExternalCard>) -> AnyView {
-    let not_loaded = move || external.with(|card| !card.loaded);
-    let no_json = move || external.with(|card| card.json.is_empty());
-    let actions = widget(row(SpacingStep::Md).wrap(true))
-        .children((
-            copy_action(
-                "复制 Base URL",
-                "Base URL",
-                |card| &card.base_url,
-                icons::COPY,
-                not_loaded,
-                "admin-copy-url",
-                external,
-            ),
-            copy_action(
-                "复制 Token",
-                "Token",
-                |card| &card.raw_token,
-                icons::COPY,
-                not_loaded,
-                "admin-copy-token",
-                external,
-            ),
-            copy_action(
-                "复制 JSON",
-                "连接 JSON",
-                |card| &card.json,
-                icons::FILE_JSON,
-                no_json,
-                "admin-copy-json",
-                external,
-            ),
-            widget(action(
-                "导出 JSON",
-                Some(icons::DOWNLOAD),
-                ButtonKind::Primary,
-                false,
-            ))
-            .prop::<bool, ActionDisabled>(no_json)
-            .key("admin-export-json")
-            .on_cx(|_, _: &Activate, cx| {
-                cx.dispatch_program_all(ShellMessage::Admin(AdminMessage::ExportExternal))
-            })
-            .into_any(),
-        ))
-        .into_any();
-    // 出错时只显示错误，不同时显示上一次的操作结果。提示条文字为空时自己藏起来。
-    let message = move || {
-        external.with(|card| {
-            if card.error.is_empty() {
-                card.message.clone()
-            } else {
-                String::new()
-            }
-        })
-    };
-    let footer = widget(column(SpacingStep::Lg)).children((
-        actions,
-        widget(column(Gap::None))
-            .key("admin-external-error")
-            .children((callout(
-                ALERT_CIRCLE,
-                StatusTone::Danger,
-                external_text(external, |card| &card.error),
-            ),)),
-        widget(column(Gap::None))
-            .key("admin-external-message")
-            .children((callout(INFO_CIRCLE, StatusTone::Info, message),)),
-    ));
-    let status = settings_row("服务状态")
-        .control(status_badge(external))
-        .key("admin-external-status-row");
-    let group = settings_group(
-        Some("外部素材接入".to_string()),
-        vec![
-            group_row_on_line(status),
-            kv_line(
-                "连接文件",
-                external_text(external, |card| &card.file),
-                "admin-external-file",
-            ),
-            kv_line(
-                "Base URL",
-                external_text(external, |card| &card.url),
-                "admin-external-url",
-            ),
-            kv_line(
-                "Token",
-                external_text(external, |card| &card.token),
-                "admin-external-token",
-            ),
-            kv_line(
-                "启动时间",
-                external_text(external, |card| &card.started),
-                "admin-external-started",
-            ),
-        ],
+/// 外部素材接入：一行写谁连着，点「查看」去「连着的程序」。
+fn clients_card(clients: Signal<String>) -> AnyView {
+    let open = widget(action("查看", None, ButtonKind::Ghost, false))
+        .key("admin-clients-open")
+        .on_cx(|_, _: &Activate, cx| {
+            cx.dispatch_program_all(ShellMessage::SetWorkspacePanel(WorkspacePanel::Clients));
+        });
+    let row = settings_row("连着的程序")
+        .hint(move || Some(Arc::<str>::from(clients.get())))
+        .control(open)
+        .key("admin-clients-row");
+    card(
+        "admin-external-card",
+        "外部素材接入",
+        vec![group_row_on_line(row)],
     )
-    .footer(footer);
-    card_with("admin-external-card", group)
-}
-
-/// 服务状态徽章：NanaUI 的状态徽章，就绪时成功色，否则中性色。
-fn status_badge(external: Signal<ExternalCard>) -> AnyView {
-    nana_ui::runtime::view::status_badge(move || {
-        external.with(|card| Arc::<str>::from(card.status.as_str()))
-    })
-    .tone(move || {
-        if external.with(|card| card.ready) {
-            StatusTone::Success
-        } else {
-            StatusTone::Neutral
-        }
-    })
-    .key("admin-external-status")
-    .into_any()
-}
-
-/// 复制按钮：点下去时现读这一刻的连接信息。
-fn copy_action(
-    text: &'static str,
-    field: &'static str,
-    pick: fn(&ExternalCard) -> &String,
-    icon: Icon,
-    disabled: impl Fn() -> bool + Send + 'static,
-    key: &'static str,
-    external: Signal<ExternalCard>,
-) -> AnyView {
-    widget(action(text, Some(icon), ButtonKind::Ghost, false))
-        .prop::<bool, ActionDisabled>(disabled)
-        .key(key)
-        .on_cx(move |_, _: &Activate, cx| {
-            let value = external.with_untracked(|card| pick(card).clone());
-            cx.dispatch_program_all(ShellMessage::Admin(AdminMessage::CopyExternal {
-                label: field.into(),
-                value,
-            }));
-        })
-        .into_any()
 }
 
 /// 缓存：当前资源库的缩略图、其余缓存文件和总占用三格，下面逐项列出各缓存目录的文件数和大小。

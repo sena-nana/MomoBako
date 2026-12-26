@@ -7,7 +7,6 @@ use nana_ui::{FileDialogKind, FileDialogRequest, FileFilter};
 /// 内部拖放改走系统拖出的距离。
 pub const EXTERNAL_DRAG_SWITCH_DISTANCE: f32 = 72.0;
 /// 外部连接导出对话框。完成事件用这个编号认领。
-pub const DIALOG_EXPORT_ID: u64 = 1;
 /// 插件包选择对话框。
 pub const DIALOG_PLUGIN_ID: u64 = 2;
 /// 缺失资源库重定向的文件夹对话框。
@@ -235,16 +234,6 @@ pub fn dropped_source_paths(paths: &[String]) -> Vec<String> {
         .map(|path| path.trim().to_string())
         .filter(|path| !path.is_empty())
         .collect()
-}
-
-/// 保存外部连接 JSON 的系统对话框请求。
-///
-/// 标题是「导出外部 API 连接 JSON」，只留 JSON。
-pub fn save_export_request() -> FileDialogRequest {
-    FileDialogRequest::new(DIALOG_EXPORT_ID, FileDialogKind::SaveFile)
-        .title("导出外部 API 连接 JSON")
-        .file_name("external-api.json")
-        .filters([FileFilter::new("JSON", ["json"])])
 }
 
 /// 选择一个插件包的系统对话框请求。

@@ -206,11 +206,8 @@ pub(super) fn bundle(plugins: Vec<PluginManifest>) -> ShellMessage {
         }),
         external: Ok(ExternalApiConnectionStatus {
             base_url: "http://127.0.0.1:1".into(),
-            token: "token".into(),
             version: "0".into(),
-            started_at: String::new(),
             ready: true,
-            connection_file_path: String::new(),
         }),
     })
 }

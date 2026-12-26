@@ -137,7 +137,6 @@ pub enum HostDragPhase {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PendingHostCommand {
     Close,
-    OpenSaveDialog,
     OpenPluginDialog,
     OpenFolderDialog,
     OpenAttachDialog {
@@ -462,10 +461,6 @@ impl InputState {
         }
     }
 
-    pub(crate) fn queue_save_dialog(&mut self) {
-        self.host_commands.push(PendingHostCommand::OpenSaveDialog);
-    }
-
     pub(crate) fn queue_plugin_dialog(&mut self) {
         self.host_commands
             .push(PendingHostCommand::OpenPluginDialog);
@@ -566,10 +561,6 @@ impl InputState {
                 PendingHostCommand::Close => {
                     Some(crate::host_api::WindowCommand::Close.to_platform_command(id, maximized))
                 }
-                PendingHostCommand::OpenSaveDialog => Some(WindowCommand::OpenFileDialog {
-                    id,
-                    request: support::save_export_request(),
-                }),
                 PendingHostCommand::OpenPluginDialog => Some(WindowCommand::OpenFileDialog {
                     id,
                     request: support::open_plugin_request(),

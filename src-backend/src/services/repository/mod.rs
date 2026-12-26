@@ -83,6 +83,7 @@ mod trash;
 mod utils;
 mod whole_folder;
 
+pub use self::api_design::external_api_definitions;
 use self::api_design::*;
 use self::archive_collage::*;
 pub(crate) use self::archive_extract::Extraction;

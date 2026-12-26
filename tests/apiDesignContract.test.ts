@@ -2,17 +2,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-function externalRuntimeRoutes() {
-  const source = readFileSync(resolve("src-backend/src/services/runtime/external_api.rs"), "utf-8");
-  return [...source.matchAll(/\(&Method::([A-Za-z]+),\s*"([^"]+)"\)\s*=>/g)]
-    .map((match) => `${match[1].toUpperCase()} ${match[2]}`)
-    .filter((route) => route.includes(" /external/v1/"));
-}
-
-function externalDefinitionRoutes() {
-  const source = readFileSync(resolve("src-backend/src/services/repository/api_design.rs"), "utf-8");
-  return [...source.matchAll(/external_api_definition\(\s*"([^"]+)",\s*"([^"]+)"/g)]
-    .map((match) => `${match[1].toUpperCase()} ${match[2]}`);
+function externalRoutes() {
+  const source = readFileSync(resolve("src-backend/src/services/runtime/external_api/routes.rs"), "utf-8");
+  return [...source.matchAll(/^\s+path: "([^"]+)"/gm)].map((match) => match[1]);
 }
 
 function pluginDirs() {
@@ -69,11 +61,11 @@ describe("API design snapshot contract", () => {
     expect(source).not.toMatch(/tauri/i);
   });
 
-  it("keeps all external HTTP routes represented in the API snapshot definitions", () => {
-    const expected = externalRuntimeRoutes();
-    const covered = new Set(externalDefinitionRoutes());
+  it("documents every route of the external API table", () => {
+    const contract = readFileSync(resolve("docs/api-design.md"), "utf-8");
 
-    expect(expected.filter((route) => !covered.has(route))).toEqual([]);
+    expect(externalRoutes()).not.toEqual([]);
+    expect(externalRoutes().filter((path) => !contract.includes(`\`POST ${path}\``))).toEqual([]);
   });
 
   it("keeps every backend manifest API declaration represented by its dispatch table", () => {
