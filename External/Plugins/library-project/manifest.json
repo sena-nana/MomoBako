@@ -7,7 +7,7 @@
   "version": "0.1.0",
   "kind": "library-kind",
   "category": "library-kind",
-  "description": "为代码、工程和项目资料声明语言、框架、入口命令、依赖锁文件和归档状态。",
+  "description": "为代码和工程文件夹声明语言、框架、包管理器和许可。",
   "capabilities": [
     "library-kind",
     "metadata-schema",
@@ -27,37 +27,75 @@
     "suggestMove"
   ],
   "requires": [],
-  "optional": [],
+  "optional": [
+    "momobako.parser.program"
+  ],
   "contributes": {
     "libraryKind": {
       "id": "project",
       "label": "工程",
+      "unit": "个",
+      "summary": [
+        "language",
+        "framework"
+      ],
+      "wholeFolder": true,
       "match": [
         { "extensions": ["sln", "csproj", "vcxproj", "xcodeproj", "uproject", "unitypackage", "code-workspace"] }
       ],
       "fields": [
         "title",
+        "summary",
         "language",
+        "languages",
         "framework",
         "packageManager",
         "license",
-        "readmePath",
-        "entryCommands",
-        "lockfiles",
-        "archived",
+        "version",
         "sourceUrl"
       ],
       "facets": [
         "language",
         "framework",
         "packageManager",
-        "license",
-        "archived"
+        "license"
       ],
       "sortFields": [
+        "title",
         "language",
-        "updatedAt",
-        "title"
+        "updatedAt"
+      ],
+      "views": [
+        {
+          "id": "languages",
+          "label": "语言",
+          "groupBy": [
+            "language"
+          ],
+          "unit": "种语言",
+          "itemSort": [
+            "title"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "recent",
+          "label": "最近",
+          "sort": {
+            "field": "modifiedAt",
+            "direction": "desc"
+          },
+          "layout": "list"
+        },
+        {
+          "id": "missingMetadata",
+          "label": "缺信息",
+          "groupBy": [
+            "language"
+          ],
+          "missing": true,
+          "layout": "list"
+        }
       ],
       "preview": [
         "momobako.preview.text",

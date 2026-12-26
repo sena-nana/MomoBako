@@ -103,6 +103,7 @@ jobs:
           -p momobako_parser_font
           -p momobako_parser_image
           -p momobako_parser_model
+          -p momobako_parser_program
           -p momobako_parser_video
           -p momobako_reader_comic
           -p momobako_service_archive_preview
