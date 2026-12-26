@@ -204,11 +204,19 @@ fn generated_folders_are_skipped_and_weighed() {
     library.put("p/src/a.rs", "a".repeat(300));
     library.put("p/tools/b.py", "b".repeat(100));
     library.put("p/target/debug/c.rs", "c".repeat(5000));
+    library.put("p/target/node_modules/e.js", "e".repeat(50));
     library.put("p/web/node_modules/d/d.js", "d".repeat(700));
     let opened = library.open("p/Cargo.toml", Some("p"));
     assert_eq!(
         opened["skipped"],
-        json!({ "names": ["target", "node_modules"], "bytes": 5700, "files": 2 })
+        json!({
+            "names": ["target", "node_modules"],
+            "bytes": 5750,
+            "files": 3,
+            "listedBytes": 5000,
+            "listedFiles": 1,
+        }),
+        "node_modules 宿主不收，在生成的文件夹里面也一样"
     );
     let shares: Vec<_> = opened["languages"]
         .as_array()

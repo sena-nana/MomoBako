@@ -183,7 +183,7 @@ fn collect_files_recursive(
     for entry in fs::read_dir(current).map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
         let name = entry.file_name().to_string_lossy().to_string();
-        if is_internal_repository_dir(&name) {
+        if is_unlisted_name(&name) {
             continue;
         }
         let path = entry.path();
@@ -233,7 +233,7 @@ fn build_tree(repo_root: &Path) -> Result<Vec<FileTreeNode>, String> {
     for entry in fs::read_dir(repo_root).map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
         let name = entry.file_name().to_string_lossy().to_string();
-        if entry.path().is_dir() && !is_internal_repository_dir(&name) {
+        if entry.path().is_dir() && !is_unlisted_name(&name) {
             nodes.push(build_tree_node(repo_root, &name)?);
         }
     }
@@ -247,7 +247,7 @@ fn build_tree_node(repo_root: &Path, relative: &str) -> Result<FileTreeNode, Str
     for entry in fs::read_dir(path).map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
         let name = entry.file_name().to_string_lossy().to_string();
-        if entry.path().is_dir() && !is_internal_repository_dir(&name) {
+        if entry.path().is_dir() && !is_unlisted_name(&name) {
             children.push(build_tree_node(
                 repo_root,
                 &join_relative_path(relative, &name),
@@ -272,7 +272,7 @@ fn count_files(repo_root: &Path, relative: &str) -> Result<usize, String> {
     for entry in fs::read_dir(path).map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
         let name = entry.file_name().to_string_lossy().to_string();
-        if is_internal_repository_dir(&name) {
+        if is_unlisted_name(&name) {
             continue;
         }
         count += if entry.path().is_dir() {
@@ -293,7 +293,7 @@ fn list_entries(repo_root: &Path, directory_path: &str) -> Result<Vec<FileSystem
     for entry in fs::read_dir(current).map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
         let name = entry.file_name().to_string_lossy().to_string();
-        if is_internal_repository_dir(&name) {
+        if is_unlisted_name(&name) {
             continue;
         }
         entries.push(entry_to_file_system_entry(repo_root, &entry.path())?);

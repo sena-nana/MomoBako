@@ -60,7 +60,7 @@ pub(super) fn rename_assets(
             let name = confirmed(changes, current)?;
             // 扩展名照原来的写法接回去。
             let new_name = format!("{name}{}", &filename[current.len()..]);
-            validate_new_entry_name(&new_name)?;
+            validate_listed_entry_name(&new_name)?;
             // 批量改名遇到两个文件要同一个名字会整批拒绝，这里只留先来的那个。
             let target = format!("{}/{new_name}", directory_of(&summary.path)).to_lowercase();
             if !targets.insert(target) {

@@ -444,8 +444,11 @@ impl SideView {
         match (near.files, skipped) {
             (Some(files), Some(skipped)) => {
                 // 摘要可能是在生成这些文件之前读的，减出负数时照全部写。
-                let bytes = near.bytes.checked_sub(skipped.bytes).unwrap_or(near.bytes);
-                let own = files.checked_sub(skipped.files).filter(|files| *files > 0);
+                // 库里没收的那部分（`node_modules`）本来就不在总数里，不能再减一次。
+                let held = skipped.listed_bytes.unwrap_or(skipped.bytes);
+                let bytes = near.bytes.checked_sub(held).unwrap_or(near.bytes);
+                let held = skipped.listed_files.unwrap_or(skipped.files);
+                let own = files.checked_sub(held).filter(|files| *files > 0);
                 let own = count(own.unwrap_or(files));
                 lines.push(format!("{own} 个源文件，{}", size(bytes)));
                 let names = listed(&skipped.names);

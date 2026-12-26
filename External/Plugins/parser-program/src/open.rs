@@ -160,10 +160,16 @@ fn whole(file: &Path, folder: &Path) -> Result<Value, String> {
                     names.push(name.clone());
                 }
             }
-            let (bytes, files) = language::weigh(scan.skipped.into_iter().map(|(_, path)| path));
+            let weight = language::weigh(scan.skipped.into_iter().map(|(_, path)| path));
             reply.insert(
                 "skipped".into(),
-                json!({ "names": names, "bytes": bytes, "files": files }),
+                json!({
+                    "names": names,
+                    "bytes": weight.bytes,
+                    "files": weight.files,
+                    "listedBytes": weight.listed_bytes,
+                    "listedFiles": weight.listed_files,
+                }),
             );
         }
         return Ok(Value::Object(reply));

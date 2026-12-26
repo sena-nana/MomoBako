@@ -94,11 +94,14 @@ pub struct WorkCommit {
 
 /// 大小里没算的生成目录。
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct WorkSkipped {
     pub names: Vec<String>,
     pub bytes: u64,
     pub files: usize,
+    /// 上面这些里收进了库的有多少，`node_modules` 这样的不收。插件没说时当作全收了。
+    pub listed_bytes: Option<u64>,
+    pub listed_files: Option<usize>,
 }
 
 #[derive(Clone)]

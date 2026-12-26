@@ -136,8 +136,8 @@ pub(crate) use self::plugin_runtime::{
 pub(crate) use self::plugin_runtime::{native_plugin_specs, NativePluginSpec};
 use self::read_model::*;
 use self::records::*;
-pub(crate) use self::registry_store::is_internal_repository_dir;
 use self::registry_store::*;
+pub(crate) use self::registry_store::{is_internal_repository_dir, is_unlisted_name};
 use self::revision::{open_repository, patch_asset};
 use self::schema::*;
 use self::search_engine::*;

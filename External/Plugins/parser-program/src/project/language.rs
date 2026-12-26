@@ -299,13 +299,34 @@ fn shares(bytes: BTreeMap<&'static str, (u64, &'static str)>) -> Vec<Language> {
     languages
 }
 
-/// 几个文件夹一共多大、有几个文件。数不完时交回数到的。
-pub fn weigh(folders: impl IntoIterator<Item = std::path::PathBuf>) -> (u64, usize) {
+/// 几个文件夹一共多大、有几个文件，其中宿主收进库的又有多少。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Weight {
+    pub bytes: u64,
+    pub files: usize,
+    pub listed_bytes: u64,
+    pub listed_files: usize,
+}
+
+/// 宿主扫描时不收的文件夹。
+fn unlisted(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default();
+    name.eq_ignore_ascii_case("node_modules") || name.eq_ignore_ascii_case(".git")
+}
+
+/// 几个文件夹一共多大。数不完时交回数到的。
+pub fn weigh(folders: impl IntoIterator<Item = std::path::PathBuf>) -> Weight {
     const MAX_COUNTED: usize = 300_000;
     let started = Instant::now();
-    let mut waiting: Vec<_> = folders.into_iter().collect();
-    let (mut bytes, mut files, mut seen) = (0u64, 0usize, 0usize);
-    while let Some(folder) = waiting.pop() {
+    // 收进库的先数：数不完时，页面要减的那部分尽量是全的。
+    let (mut later, mut waiting): (Vec<_>, Vec<_>) =
+        folders.into_iter().partition(|path| unlisted(path));
+    let (mut weight, mut seen) = (Weight::default(), 0usize);
+    loop {
+        let next = waiting.pop().map(|folder| (folder, true));
+        let Some((folder, counted)) = next.or_else(|| Some((later.pop()?, false))) else {
+            break;
+        };
         let Ok(entries) = std::fs::read_dir(&folder) else {
             continue;
         };
@@ -313,17 +334,29 @@ pub fn weigh(folders: impl IntoIterator<Item = std::path::PathBuf>) -> (u64, usi
             seen += 1;
             if seen > MAX_COUNTED || started.elapsed() > MAX_TIME {
                 eprintln!("generated folders too large to count in full");
-                return (bytes, files);
+                return weight;
             }
             match entry.file_type() {
-                Ok(kind) if kind.is_dir() => waiting.push(entry.path()),
+                Ok(kind) if kind.is_dir() => {
+                    let path = entry.path();
+                    if counted && !unlisted(&path) {
+                        waiting.push(path);
+                    } else {
+                        later.push(path);
+                    }
+                }
                 Ok(kind) if kind.is_file() => {
-                    files += 1;
-                    bytes += entry.metadata().map_or(0, |info| info.len());
+                    let bytes = entry.metadata().map_or(0, |info| info.len());
+                    weight.files += 1;
+                    weight.bytes += bytes;
+                    if counted {
+                        weight.listed_files += 1;
+                        weight.listed_bytes += bytes;
+                    }
                 }
                 _ => {}
             }
         }
     }
-    (bytes, files)
+    weight
 }

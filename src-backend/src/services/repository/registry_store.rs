@@ -42,6 +42,20 @@ pub(crate) fn is_internal_repository_dir(name: &str) -> bool {
     name == REPO_META_DIR || name == LEGACY_REPO_META_DIR
 }
 
+/// 不列出、不收进库的名字：宿主自己的数据，和版本库、装依赖带来的文件夹。文件系统插件扫描时用同一套规则。
+/// 只管收不收：移动、复制、删除和导出照样带上它们，不然项目就坏了。
+pub(crate) fn is_unlisted_name(name: &str) -> bool {
+    is_internal_repository_dir(name)
+        || [".git", "node_modules"]
+            .iter()
+            .any(|one| name.eq_ignore_ascii_case(one))
+}
+
+/// 相对路径里有没有哪一段是不收的。
+pub(super) fn is_unlisted_path(path: &str) -> bool {
+    path.split('/').any(is_unlisted_name)
+}
+
 pub(super) fn migrate_legacy_meta_dir_if_needed(
     repo_root: &Path,
     _backend_plugin_id: &str,

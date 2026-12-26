@@ -1,8 +1,8 @@
 //! Filesystem watcher lifecycle and repository watch-set synchronization.
 
 use crate::services::repository::{
-    backend_summary_supports_local_root_access, RepositoryState, RepositoryStructureRefreshRequest,
-    RepositoryStructureUpdatedEvent, RepositorySummary,
+    backend_summary_supports_local_root_access, is_unlisted_name, RepositoryState,
+    RepositoryStructureRefreshRequest, RepositoryStructureUpdatedEvent, RepositorySummary,
 };
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
@@ -178,7 +178,7 @@ fn handle_fs_events(repository_state: &RepositoryState, events: Vec<notify::Resu
     }
 }
 
-/// 按资源库归并变更路径。`.momo` 里的变化（同步写库、数据库的 WAL 文件）和资源库根目录本身不算结构变化：
+/// 按资源库归并变更路径。不收的文件夹（`.git`、`node_modules`）里的变化不管。`.momo` 里的变化（同步写库、数据库的 WAL 文件）和资源库根目录本身不算结构变化：
 /// 给它们排刷新会再去读写 `.momo`、再引出事件，监听就会自己转起来停不下，真正的文件变化反而一直排不上。
 fn changed_paths_by_repository(
     repositories: &[RepositorySummary],
@@ -211,7 +211,7 @@ fn repository_relative_event_path(repo_root: &Path, path: &Path) -> Option<Strin
         if part.is_empty() || part == "." {
             continue;
         }
-        if part == ".." || matches!(part, ".momo" | ".meta") {
+        if part == ".." || is_unlisted_name(part) {
             return None;
         }
         parts.push(part);
@@ -437,6 +437,10 @@ mod tests {
         let relative = repository_relative_event_path(&repo_root, &metadata_path);
 
         assert_eq!(relative, None);
+        for path in ["app/.git/index.lock", "app/node_modules/d/a.js"] {
+            let relative = repository_relative_event_path(&repo_root, &repo_root.join(path));
+            assert_eq!(relative, None, "{path} 不收，变了也不用同步");
+        }
     }
 
     #[test]

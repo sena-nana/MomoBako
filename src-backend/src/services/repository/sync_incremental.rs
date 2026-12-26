@@ -20,6 +20,10 @@ pub(super) fn sync_repository_changed_paths(
         let Ok(path) = normalize_entry_path(raw_path) else {
             continue;
         };
+        // 导入一个项目时，拷进来的每个文件都会报到这里。
+        if is_unlisted_path(&path) {
+            continue;
+        }
         match stat_backend_entry(service_root, repo, &repo_root, &path) {
             Ok(entry) => match entry.kind {
                 FileSystemEntryKind::File => {

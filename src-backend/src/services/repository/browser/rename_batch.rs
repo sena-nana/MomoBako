@@ -111,7 +111,7 @@ fn plan(items: &[FileRenameItem]) -> Result<VecDeque<Step>, String> {
     let mut steps = VecDeque::new();
     for item in items {
         let source = normalize_entry_path(&item.path)?;
-        let name = validate_new_entry_name(&item.new_name)?;
+        let name = validate_listed_entry_name(&item.new_name)?;
         let target = join_relative_path(&parent_relative_path(&source), &name);
         if !sources.insert(source.clone()) {
             return Err(format!("batch rename lists the same file twice: {source}"));

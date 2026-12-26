@@ -403,7 +403,7 @@ pub(in super::super) fn count_repository_directories(repo_root: &Path) -> Result
                 Err(error) => return Err(io_error(error)),
             };
             let name = entry.file_name().to_string_lossy().to_string();
-            if is_internal_repository_dir(&name) {
+            if is_unlisted_name(&name) {
                 continue;
             }
 

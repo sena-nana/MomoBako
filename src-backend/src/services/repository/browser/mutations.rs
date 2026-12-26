@@ -10,7 +10,7 @@ pub(in super::super) fn create_directory(
     let repo = state.load_repository_record(&request.repo_id)?;
     let repo_root = PathBuf::from(&repo.summary.path);
     let parent_path = normalize_directory_path(request.parent_path.as_deref().unwrap_or_default())?;
-    let name = validate_new_entry_name(&request.name)?;
+    let name = validate_listed_entry_name(&request.name)?;
     create_backend_directory(&state.root, &repo, &repo_root, &parent_path, &name)?;
     if repository_supports_local_root_access(&repo) {
         let connection = state.open_repository_connection(
@@ -48,7 +48,7 @@ pub(in super::super) fn create_file(
     let repo = state.load_repository_record(&request.repo_id)?;
     let repo_root = PathBuf::from(&repo.summary.path);
     let parent_path = normalize_directory_path(request.parent_path.as_deref().unwrap_or_default())?;
-    let name = validate_new_entry_name(&request.name)?;
+    let name = validate_listed_entry_name(&request.name)?;
     create_backend_file(&state.root, &repo, &repo_root, &parent_path, &name)?;
     let _ = state.sync_repository(SyncRequest {
         repo_id: request.repo_id.clone(),
@@ -274,7 +274,7 @@ pub(in super::super) fn rename_entry(
     let repo = state.load_repository_record(&request.repo_id)?;
     let repo_root = PathBuf::from(&repo.summary.path);
     let source_path = normalize_entry_path(&request.path)?;
-    let new_name = validate_new_entry_name(&request.new_name)?;
+    let new_name = validate_listed_entry_name(&request.new_name)?;
     let parent_path = parent_relative_path(&source_path);
     let target_path = join_relative_path(&parent_path, &new_name);
     let renamed = rename_backend_entry(&state.root, &repo, &repo_root, &source_path, &new_name)?;

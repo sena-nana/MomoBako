@@ -233,6 +233,12 @@ pub(super) fn move_directory_contents_to_parent(
         let child_target_abs = target_parent_abs.join(&child_name);
 
         if child_target_abs.exists() {
+            // 库里看不到它，得说明白是哪一个挡住了。
+            if is_unlisted_name(&child_name) {
+                return Err(format!(
+                    "上一级已经有「{child_name}」。它不收进资源库，请先在系统的文件管理器里处理。"
+                ));
+            }
             return Err(format!("target already exists: {child_target_path}"));
         }
 

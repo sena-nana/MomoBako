@@ -194,7 +194,7 @@ pub(in crate::shell) fn project() -> ShellViewModel {
         ("license", json!("MIT")),
         ("rating", json!(4)),
     ];
-    let mut model = whole(PROJECT, 41_214, 1_942_000_000, &metadata);
+    let mut model = whole(PROJECT, 11_214, 1_242_000_000, &metadata);
     answer_launch(&mut model, false);
     model
 }
@@ -349,6 +349,9 @@ fn work(path: &str) -> WorkFile {
                 names: vec!["target".into(), "node_modules".into()],
                 bytes: 1_932_600_000,
                 files: 41_000,
+                // node_modules 不收进库，只有 target 算在总数里。
+                listed_bytes: Some(1_232_600_000),
+                listed_files: Some(11_000),
             }),
             ..WorkInfo::default()
         },

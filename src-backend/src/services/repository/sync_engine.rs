@@ -894,6 +894,9 @@ pub(super) fn supplement_hint_path_files(
     visited_directories: &mut std::collections::BTreeSet<String>,
     files: &mut Vec<DiscoveredFile>,
 ) -> Result<(), String> {
+    if is_unlisted_path(hint_path) {
+        return Ok(());
+    }
     let Ok(entry) = stat_backend_entry(service_root, repo, repo_root, hint_path) else {
         return Ok(());
     };

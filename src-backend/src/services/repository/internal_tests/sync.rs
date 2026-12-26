@@ -167,6 +167,80 @@ fn changed_path_sync_expands_and_deletes_directory_prefix() {
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 
+/// 版本库和装依赖带来的文件夹不收：扫描、按路径同步和文件夹计数都没有，以前收过的下次同步时移出，磁盘上的不动。
+#[test]
+fn version_control_and_dependency_folders_stay_out_of_the_library() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("unlisted-folders");
+    let repo_id = create_repository_without_initial_sync(&state, &repo_root);
+    for path in [
+        "app/.git/HEAD",
+        "app/node_modules/d/logo.txt",
+        "app/main.txt",
+    ] {
+        let path = repo_root.join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("folder should be created");
+        fs::write(path, "x").expect("file should be written");
+    }
+
+    let hints = changed_paths(&["app", "app/.git/HEAD", "app/node_modules/d/logo.txt"]);
+    let changed = state
+        .sync_repository_changed_paths(&repo_id, &hints)
+        .expect("changed paths should sync");
+    assert_eq!(changed.created_assets, 1);
+
+    // 旧版本收过的。
+    let repo = state
+        .load_repository_record(&repo_id)
+        .expect("repository record should load");
+    let connection = state
+        .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
+        .expect("repository connection should open");
+    connection
+        .execute(
+            "UPDATE assets SET path = 'app/node_modules/d/logo.txt' WHERE path = 'app/main.txt'",
+            [],
+        )
+        .expect("old row should be written");
+    drop(connection);
+    let request = SyncRequest {
+        repo_id: repo_id.clone(),
+    };
+    let synced = state.sync_repository(request).expect("sync");
+    assert_eq!((synced.created_assets, synced.deleted_assets), (1, 1));
+    assert_eq!(
+        asset_status_for_path(&state, &repo_id, "app/node_modules/d/logo.txt").as_deref(),
+        Some("deleted")
+    );
+    let tree = state.load_repository_tree(&repo_id).expect("tree");
+    let app = tree.tree.iter().find(|node| node.path == "app");
+    assert!(app.expect("app").children.is_empty());
+    assert_eq!(count_repository_directories(&repo_root), Ok(1));
+    assert!(repo_root.join("app/node_modules/d/logo.txt").is_file());
+
+    // 起这样的名字会从库里消失，不让起；把文件夹里的内容移到上一级时照样带上。
+    let renamed = state.rename_entry(FileRenameRequest {
+        repo_id: repo_id.clone(),
+        path: "app".into(),
+        new_name: "Node_Modules".into(),
+    });
+    assert!(renamed.is_err_and(|error| error.contains("不收进资源库")));
+    let dissolve = || {
+        state.delete_entry(FileDeleteRequest {
+            repo_id: repo_id.clone(),
+            path: "app".into(),
+            mode: Some("moveToParent".into()),
+        })
+    };
+    fs::create_dir(repo_root.join("node_modules")).expect("folder should be created");
+    assert!(dissolve().is_err_and(|error| error.contains("上一级已经有「node_modules」")));
+    fs::remove_dir(repo_root.join("node_modules")).expect("folder should be removed");
+    dissolve().expect("contents should move up");
+    assert!(repo_root.join("node_modules/d/logo.txt").is_file());
+    assert!(repo_root.join(".git/HEAD").is_file());
+
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
 #[test]
 fn backend_discovered_file_falls_back_to_repository_path_when_absolute_path_is_missing() {
     let workspace = TestWorkspace::new("backend-discovered-file-compat");
