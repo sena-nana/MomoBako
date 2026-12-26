@@ -19,6 +19,7 @@ const MAX_COLUMNS: usize = 4;
 const COMMON: &[&str] = &[
     "libraryKind",
     "manualGroup",
+    "folderLevels",
     "entryType",
     "title",
     "trackTitle",

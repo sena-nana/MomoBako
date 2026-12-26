@@ -112,11 +112,14 @@ impl DesignView {
         let Some(design) = state.design() else {
             return view;
         };
-        view.note = design.reason.clone().unwrap_or_else(|| match design.picture {
-            DesignPicture::Full => String::new(),
-            DesignPicture::Preview => "只能看到文件里自带的预览图。".into(),
-            DesignPicture::None => "文件里没有能看的画面。".into(),
-        });
+        view.note = design
+            .reason
+            .clone()
+            .unwrap_or_else(|| match design.picture {
+                DesignPicture::Full => String::new(),
+                DesignPicture::Preview => "只能看到文件里自带的预览图。".into(),
+                DesignPicture::None => "文件里没有能看的画面。".into(),
+            });
         view.write_layers(state, design);
         view.fonts = design
             .fonts

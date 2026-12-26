@@ -208,7 +208,7 @@ pub(super) fn preview_page(
                     };
                     signals.main.with(shown)
                 })
-                .children((back(signals.head, signals.image.boards),)),
+                .children((back(signals.head),)),
         ))
         .key("inspect-preview-page")
         .into_any()

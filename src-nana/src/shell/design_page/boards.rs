@@ -69,7 +69,8 @@ pub(in crate::shell) fn over(
         let names = key == "inspect-image";
         let below = dynamic(boards, |view: &BoardsView| {
             let sheets = view.sheets.iter().filter(|_| !view.plain);
-            let sheets = sheets.map(|(_, at)| widget(sheet(at)).into_any());
+            let sheets =
+                sheets.map(|(_, at)| widget(at_place(at)).children((widget(paper()),)).into_any());
             widget(cover())
                 .children(sheets.collect::<Vec<_>>())
                 .into_any()
@@ -112,8 +113,19 @@ fn at_place(at: &[f32; 4]) -> Stack {
 }
 
 /// 设计软件里画板都是白的，深色主题也一样。
-fn sheet(at: &[f32; 4]) -> Stack {
-    at_place(at).with_layout(|layout| {
+///
+/// 比画板四边各小一点：画板的边落在半个像素上时，不在深色底上露出一丝白。
+fn paper() -> Stack {
+    Stack::column(0.0).with_layout(|layout| {
+        layout.position = PositionSpec::Absolute;
+        for side in [
+            &mut layout.offset_left,
+            &mut layout.offset_top,
+            &mut layout.offset_right,
+            &mut layout.offset_bottom,
+        ] {
+            *side = Some(LengthSpec::Px(1.0));
+        }
         layout.paint_colors.background = Some(PaintColor::srgb([1.0; 4]));
     })
 }

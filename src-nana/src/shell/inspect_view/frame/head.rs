@@ -3,16 +3,11 @@
 use nana_ui::Icon;
 use nana_ui::icons_tabler::{CHEVRON_LEFT, DOTS, EXTERNAL_LINK, FOLDER, MAXIMIZE};
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
-use nana_ui::runtime::view::{AnyView, El, IntoView, Signal, untrack, widget};
-use nana_ui::runtime::{
-    Activate, AlignSpec, IconButton, JustifySpec, LengthSpec, NodeStyle, PaintContext, Painter,
-    SemanticColorRole, Stack,
-};
+use nana_ui::runtime::view::{AnyView, El, IntoView, Signal, widget};
+use nana_ui::runtime::{Activate, AlignSpec, IconButton, JustifySpec, LengthSpec, Stack};
 use nana_ui_core::{ControlSize, PositionSpec, SpacingStep};
 
 use super::super::super::archive_page::{self, Whereabouts, whereabouts_line};
-use super::super::super::design_page::BoardsView;
-use super::super::super::field_bind::StyleField;
 use super::super::super::files::{FileContext, FileRow, FilesMessage, entry_display_title};
 use super::super::super::files_view::style as files_style;
 use super::super::super::files_view::{menu_spot, round};
@@ -21,7 +16,6 @@ use super::super::super::input::{InputMessage, resolve_entry_absolute};
 use super::super::super::player_view::bar::display_title;
 use super::super::super::{ShellMessage, ShellViewModel};
 use super::super::super::{font_page, model_page};
-use super::super::circle_path;
 
 /// 「返回」离正文左上角多远：圆心和右列顶上的图标在同一条线上。
 const CORNER_X: f32 = 20.0;
@@ -89,7 +83,7 @@ pub(in crate::shell) fn preview_name(model: &ShellViewModel) -> String {
 }
 
 /// 左上角的「返回」：压在正文左边留出来的空里，窄窗口整页滚动时也留在原处。
-pub(super) fn back(head: Signal<HeadView>, boards: Signal<BoardsView>) -> AnyView {
+pub(super) fn back(head: Signal<HeadView>) -> AnyView {
     let button = round(CHEVRON_LEFT, "返回", ControlSize::Large)
         .prop::<bool, fields::icon_button::disabled>(move || head.with(|view| view.empty))
         .key("inspect-back")
@@ -102,35 +96,7 @@ pub(super) fn back(head: Signal<HeadView>, boards: Signal<BoardsView>) -> AnyVie
         layout.offset_top = Some(LengthSpec::Px(CORNER_Y));
         layout.z_index = Some(2);
     });
-    // 压在灰底上时垫一个圆底。
-    let disc = move || {
-        let spread = boards.with(BoardsView::is_spread);
-        let row = Stack::row(0.0);
-        if spread {
-            row.painter(Plate).node_style()
-        } else {
-            row.node_style()
-        }
-    };
-    let disc = widget(Stack::row(0.0).style(untrack(disc)))
-        .prop::<NodeStyle, StyleField>(disc)
-        .children((button,));
-    widget(place).children((disc,)).into_any()
-}
-
-/// 图标钮下面的一块圆底。
-#[derive(Debug)]
-struct Plate;
-
-impl Painter for Plate {
-    fn paint(&self, cx: &mut PaintContext<'_>) {
-        cx.fill_path(&circle_path(cx.bounds()), SemanticColorRole::Background);
-        cx.draw_default();
-    }
-
-    fn paint_key(&self) -> u64 {
-        1
-    }
+    widget(place).children((button,)).into_any()
 }
 
 /// 右列顶上靠右的几个图标：全屏、用别的程序打开、更多。
