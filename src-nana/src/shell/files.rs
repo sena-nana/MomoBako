@@ -824,7 +824,9 @@ pub struct FilesState {
     /// 单击只在右侧详情里看，双击或「预览」才进入预览页。
     pub(super) select_only: Option<String>,
     /// 单击发起、还没回来的素材读取。回来时保持「只选中」；别处发起的读取回来就进入预览。
-    pub(super) click_load: Option<String>,
+    pub(in crate::shell) click_load: Option<String>,
+    /// 同一个文件在 `click_load` 之外还排着几次单击的读取。
+    pub(super) click_again: usize,
     /// 右键菜单里指针和焦点各自所在的分组（「缩略图」「加入播放列表」），据此展开子菜单。
     pub(super) menu_branch: MenuBranch,
     /// 右键菜单里等第二次点击确认的那一项（回收站的「彻底删除」）。

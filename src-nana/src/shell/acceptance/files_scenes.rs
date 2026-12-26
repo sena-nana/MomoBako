@@ -641,7 +641,10 @@ fn note_selection(model: &mut ShellViewModel, path: &str) {
     if row.kind == "directory" {
         return;
     }
-    model.files.note_selected_only(path);
+    // 刚单击过的已经记下了，详情只会读回来一次。
+    if model.files.click_load.as_deref() != Some(path) {
+        model.files.note_selected_only(path);
+    }
     model.inspect.begin_selection(path);
     let detail = asset_detail(&row);
     model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail)));

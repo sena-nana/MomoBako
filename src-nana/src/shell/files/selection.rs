@@ -192,6 +192,11 @@ impl FilesState {
     /// 列表以外的一个文件（打开着的压缩包自己）写在右侧详情里，不打开预览。
     pub(in crate::shell) fn look_aside(&mut self, path: &str) {
         self.select_only = Some(path.to_string());
+        // 上一次还没读回来又点了同一个：两次都是单击的，后一次回来也不进预览。
+        self.click_again = match self.click_load.as_deref() == Some(path) {
+            true => self.click_again + 1,
+            false => 0,
+        };
         self.click_load = self.select_only.clone();
     }
 
@@ -210,7 +215,10 @@ impl FilesState {
     /// 搜索结果里的文件在目录快照到达时已经打开预览，不靠这一次才开。
     pub(in crate::shell) fn note_detail_arrived(&mut self, path: &str) {
         if self.click_load.as_deref() == Some(path) {
-            self.click_load = None;
+            match self.click_again {
+                0 => self.click_load = None,
+                _ => self.click_again -= 1,
+            }
             return;
         }
         self.select_only = None;

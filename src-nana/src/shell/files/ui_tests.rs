@@ -451,6 +451,17 @@ fn only_the_detail_a_single_click_asked_for_stays_out_of_the_preview() {
         state.preview_open(Some("notes/page.pdf")),
         "双击盖过还没回来的单击读取"
     );
+
+    for _ in 0..2 {
+        state.reduce(&writable(), FilesMessage::ActivateRow("cover.png".into()));
+    }
+    for _ in 0..2 {
+        state.note_detail_arrived("cover.png");
+        assert!(
+            !state.preview_open(Some("cover.png")),
+            "连着单击两下，两次读取回来都留在列表"
+        );
+    }
 }
 
 /// 只有摘要的素材详情，模拟搜索结果读回来的应答。
