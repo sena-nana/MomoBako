@@ -83,7 +83,7 @@ fn a_dialog_from_the_entry_menu_returns_focus_to_the_entry() {
     let mut harness = ShellHarness::mount(scene("live-files-plain"));
     let card = harness.node("cover.png");
     press_on(&mut harness, "cover.png", "ContextMenu");
-    walk_to(&mut harness, "复制到…");
+    walk_to(&mut harness, "复制到");
     harness.press_key("Enter");
     assert_eq!(harness.model.files.dialog, FileDialog::Copy);
     harness.finish_motion();
@@ -105,9 +105,9 @@ fn a_dialog_from_the_entry_menu_returns_focus_to_the_entry() {
         .nodes()
         .into_iter()
         .find(|node| {
-            node.role == AccessibilityRole::MenuItem && node.label.as_deref() == Some("复制到…")
+            node.role == AccessibilityRole::MenuItem && node.label.as_deref() == Some("复制到")
         })
-        .expect("菜单里没有「复制到…」")
+        .expect("菜单里没有「复制到」")
         .id;
     let (x, y) = harness.center(item);
     let clicked = harness.click_messages(x, y);
@@ -270,7 +270,7 @@ fn a_dialog_from_the_folder_menu_returns_focus_to_the_folder_row() {
     let row = harness.keyed(&folder_row_key("assets")).expect("文件夹行");
     harness.right_click(row);
     assert!(harness.model.sidebar.folder_menu.is_some());
-    harness.click_label("重命名");
+    harness.click_label("改名");
     harness.finish_motion();
     assert!(harness.model.sidebar.folder_dialog.open);
     escape(&mut harness);
@@ -338,7 +338,7 @@ fn a_deleted_folder_hands_focus_to_its_tree() {
 fn a_renamed_entry_hands_focus_to_the_file_list() {
     let mut harness = ShellHarness::mount(scene("live-files-plain"));
     press_on(&mut harness, "cover.png", "ContextMenu");
-    walk_to(&mut harness, "重命名");
+    walk_to(&mut harness, "改名");
     harness.press_key("Enter");
     harness.finish_motion();
     assert_eq!(harness.model.files.dialog, FileDialog::Rename);

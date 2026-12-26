@@ -353,8 +353,17 @@ pub enum ShellPage {
     Settings,
     /// 设置校验失败，保留用户输入并阻止写入。
     SettingsError,
+    /// 快捷键页，从设置页或命令面板进。
+    Keys,
     /// 系统日志页。
     Logs,
+}
+
+impl ShellPage {
+    /// 主区被设置或快捷键页占着：不看工作区面板。
+    pub(crate) fn covers_workspace(&self) -> bool {
+        matches!(self, Self::Settings | Self::SettingsError | Self::Keys)
+    }
 }
 
 /// 壳层所需的宿主无关页面状态。

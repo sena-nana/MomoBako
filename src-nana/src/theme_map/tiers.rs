@@ -184,8 +184,13 @@ pub fn row_gap(layout: &mut LayoutStyle, step: SpacingStep) {
 
 /// 同一行里列与列之间的间距。
 pub fn column_gap(layout: &mut LayoutStyle, step: SpacingStep) {
-    layout.column_gap = Some(LengthSpec::Px(space_px(step)));
-    layout.theme.column_gap = Some(space_expr(step));
+    column_gap_by(layout, space_expr(step));
+}
+
+/// 列与列之间的间距取主题表达式，例如几档间距加在一起。
+pub fn column_gap_by(layout: &mut LayoutStyle, expr: ThemeExpr) {
+    layout.column_gap = Some(LengthSpec::Px(default_px(&expr)));
+    layout.theme.column_gap = Some(expr);
 }
 
 /// 给出的几条边取同一档内边距，其余边不动。

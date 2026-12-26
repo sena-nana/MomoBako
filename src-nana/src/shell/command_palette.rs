@@ -10,7 +10,7 @@ use nana_ui::runtime::view::{AnyView, EntityRef, IntoView, entity_ref, widget};
 use nana_ui::runtime::{AppContext, CommandPalette, OverlayClosing, OverlayHost};
 use nana_ui_core::{CommandPaletteEvent, CommandPaletteItem};
 
-use super::commands::{Command, CommandMessage};
+use super::commands::{Command, CommandMessage, TABLE, key_text};
 use super::view_part_overlay::session::{OverlaySession, register};
 use super::{ShellMessage, ShellViewModel};
 
@@ -22,13 +22,14 @@ pub(super) struct Entry {
 
 /// 现在能用的命令，后面接别的资源库。打开面板这条自己不列。
 pub(super) fn entries(model: &ShellViewModel) -> Vec<Entry> {
-    let commands = Command::ALL
-        .into_iter()
-        .filter(|command| *command != Command::Palette)
-        .filter_map(|command| {
-            let messages = command.messages(model)?;
-            let (label, category, shortcut) = command.describe();
-            let mut item = CommandPaletteItem::new(command.id(), label).category(category);
+    let commands = TABLE
+        .iter()
+        .filter(|entry| entry.command != Command::Palette)
+        .filter_map(|entry| {
+            let messages = entry.command.messages(model)?;
+            let mut item = CommandPaletteItem::new(entry.id, entry.command.label(model))
+                .category(entry.section.label());
+            let shortcut = key_text(&model.settings, entry.command);
             if !shortcut.is_empty() {
                 item = item.shortcut(shortcut);
             }

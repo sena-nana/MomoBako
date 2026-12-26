@@ -9,7 +9,7 @@ use crate::backend::services::repository::{
 };
 
 use super::super::admin::AdminMessage;
-use super::super::commands::CommandMessage;
+use super::super::commands::{Command, CommandMessage, KeyCombo};
 use super::super::files::{DisplayMode, FilesMessage};
 use super::super::input::InputMessage;
 use super::super::sidebar::GapMessage;
@@ -84,6 +84,21 @@ fn command_palette() -> ShellViewModel {
     )));
     model.reduce(ShellMessage::Command(CommandMessage::OpenPalette));
     model
+}
+
+/// 快捷键页：改名换成了 Ctrl+R，「复制到」正在换，刚按的 Ctrl+I 是别的命令的。
+pub(super) fn seed_keys(model: &mut ShellViewModel) {
+    super::seed_base(model);
+    let press = |key: &str| CommandMessage::KeyPressed(KeyCombo::parse(key).expect("按键"));
+    for message in [
+        CommandMessage::OpenKeys,
+        CommandMessage::CaptureKey(Command::Rename),
+        press("Ctrl+R"),
+        CommandMessage::CaptureKey(Command::CopyTo),
+        press("Ctrl+I"),
+    ] {
+        model.reduce(ShellMessage::Command(message));
+    }
 }
 
 /// 共用底子：默认资源库，网格展示。

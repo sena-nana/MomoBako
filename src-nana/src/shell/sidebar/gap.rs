@@ -258,6 +258,8 @@ pub enum EscapeLayer {
     ImageFull,
     /// 字表，回到样张。
     FontTable,
+    /// 快捷键页上等着按新的键，不换了。
+    KeyCapture,
 }
 
 /// 现在按 Escape 会关掉哪一层；没有能关的为 `None`。全局 Escape 据此决定要不要发消息。
@@ -287,6 +289,8 @@ pub fn escape_layer(model: &super::super::ShellViewModel) -> Option<EscapeLayer>
         EscapeLayer::ImageFull
     } else if super::super::font_page::table_open(model) {
         EscapeLayer::FontTable
+    } else if super::super::commands::capturing(model).is_some() {
+        EscapeLayer::KeyCapture
     } else {
         return None;
     };
@@ -316,6 +320,7 @@ pub fn dismiss_top(model: &mut super::super::ShellViewModel) -> bool {
         EscapeLayer::Condition => model.conditions.editing = None,
         EscapeLayer::ImageFull => super::super::image_view::leave_full(model),
         EscapeLayer::FontTable => super::super::font_page::close_table(model),
+        EscapeLayer::KeyCapture => super::super::commands::cancel_capture(model),
     }
     true
 }

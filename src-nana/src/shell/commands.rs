@@ -1,8 +1,9 @@
-//! 命令表：快捷键和命令面板共用的一份动作。
+//! 命令：快捷键、命令面板和菜单共用的一份动作。
 //!
-//! 一条命令是「名字、分类、快捷键、现在能不能用、用了发哪些消息」。快捷键（[`shortcut_messages`]）和
-//! 命令面板（`command_palette.rs`）都从这张表取，两边的条件和结果不会各写一份。命令只发已有的
-//! 壳层消息，归约时各域照常再检查一次条件。
+//! 编号、名字、默认按键和焦点范围在 `commands/table.rs`，现在能不能用、用了发哪些消息在
+//! [`Command::messages`]。快捷键（[`shortcut_messages`]）、命令面板（`command_palette.rs`）、右键菜单和
+//! 添加菜单都从这里取，条件、名字和结果不会各写一份。用户改过的按键见 `commands/bindings.rs`，改键的
+//! 页面见 `commands/keys_page.rs`。命令只发已有的壳层消息，归约时各域照常再检查一次条件。
 //!
 //! 快捷键在运行时路由完一个按键以后才看：控件自己处理掉的不再管；有对话框、弹层或菜单开着、输入法
 //! 正在组合时都不触发；焦点在输入框里时只留带 Ctrl 的全局几条，编辑用的键还给输入框。会改文件和
@@ -13,6 +14,19 @@ use nana_ui::runtime::{
 };
 use nana_ui::{InputPayload, KeyInput, KeyState};
 use nana_ui_core::KeyContext;
+
+mod bindings;
+mod keys;
+pub(crate) mod keys_page;
+mod table;
+
+pub(crate) use bindings::{cancel_capture, capturing, key_text, report_unknown};
+pub use keys::KeyCombo;
+pub use table::Command;
+pub(crate) use table::TABLE;
+
+use bindings::Capture;
+use table::Scope;
 
 use super::archive_page::{self, ArchiveMessage};
 use super::files::{
@@ -25,7 +39,7 @@ use super::library_views::LibraryViewMessage;
 use super::sidebar::{ShortcutId, SidebarMessage, parent_path};
 use super::view_part_overlay::OverlayKey;
 use super::workspace::{MainRegion, StartupStatus, WorkspacePanel};
-use super::{InspectMessage, ShellMessage, ShellViewModel, escape_layer};
+use super::{InspectMessage, ShellMessage, ShellPage, ShellViewModel, escape_layer};
 
 /// 放大、缩小缩略图一次改多少。
 const SCALE_STEP: f32 = 0.2;
@@ -38,6 +52,8 @@ pub struct CommandState {
     pub(crate) search_focus: u64,
     /// 要把焦点从搜索框里放掉的次数。
     pub(crate) search_blur: u64,
+    /// 正在换哪条命令的按键。离开快捷键页就不算数，读它走 [`bindings::capturing`]。
+    capture: Option<Capture>,
 }
 
 /// 命令自己的消息。别的命令直接发各域已有的消息。
@@ -47,135 +63,24 @@ pub enum CommandMessage {
     ClosePalette,
     /// 焦点放进标题栏的全局搜索框。
     FocusSearch,
-}
-
-/// 一条命令。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Command {
-    Palette,
-    Search,
-    Filter,
-    GoAll,
-    GoUncategorized,
-    GoUntagged,
-    GoRecent,
-    GoContinue,
-    GoTrash,
-    GoParent,
-    GoActions,
-    GoExtensions,
-    GoLogs,
-    GoSettings,
-    ToggleSidebar,
-    ToggleDetail,
-    ShowAdaptive,
-    ShowMasonry,
-    ShowTimeline,
-    ShowModular,
-    ShowGrid,
-    ShowList,
-    EnlargeThumbnails,
-    ShrinkThumbnails,
-    Refresh,
-    CreateFile,
-    CreateFolder,
-    OpenSelected,
-    Rename,
-    CopyTo,
-    Delete,
-    Restore,
-    SelectAll,
-    ClearSelection,
-    UndoMetadata,
-    RedoMetadata,
+    /// 打开快捷键页。
+    OpenKeys,
+    /// 点了一条命令的按键，等着按新的。
+    CaptureKey(Command),
+    /// 等着的时候按下了一个键。
+    KeyPressed(KeyCombo),
+    /// 改过的按键全部恢复原样。
+    RestoreKeys,
 }
 
 impl Command {
-    /// 面板里的先后：常用的在前，跳转其次，视图和其余在后。
-    pub(crate) const ALL: [Self; 36] = [
-        Self::Palette,
-        Self::Search,
-        Self::Filter,
-        Self::OpenSelected,
-        Self::Rename,
-        Self::CopyTo,
-        Self::Delete,
-        Self::Restore,
-        Self::SelectAll,
-        Self::ClearSelection,
-        Self::UndoMetadata,
-        Self::RedoMetadata,
-        Self::CreateFile,
-        Self::CreateFolder,
-        Self::Refresh,
-        Self::GoParent,
-        Self::GoAll,
-        Self::GoUncategorized,
-        Self::GoUntagged,
-        Self::GoRecent,
-        Self::GoContinue,
-        Self::GoTrash,
-        Self::GoActions,
-        Self::GoExtensions,
-        Self::GoLogs,
-        Self::GoSettings,
-        Self::ToggleSidebar,
-        Self::ToggleDetail,
-        Self::ShowAdaptive,
-        Self::ShowMasonry,
-        Self::ShowTimeline,
-        Self::ShowModular,
-        Self::EnlargeThumbnails,
-        Self::ShrinkThumbnails,
-        Self::ShowGrid,
-        Self::ShowList,
-    ];
-
-    /// 名字、分类和写在面板上的快捷键（没有时为空串）。
-    pub(crate) fn describe(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Palette => ("打开命令面板", "视图", "Ctrl+K"),
-            Self::Search => ("搜索名字、标签、颜色", "搜索", "Ctrl+F"),
-            Self::Filter => ("更多搜索条件", "搜索", "Ctrl+Shift+F"),
-            Self::GoAll => ("前往全部", "前往", ""),
-            Self::GoUncategorized => ("前往未分类", "前往", ""),
-            Self::GoUntagged => ("前往未标签", "前往", ""),
-            Self::GoRecent => ("前往最近使用", "前往", ""),
-            Self::GoContinue => ("前往继续", "前往", ""),
-            Self::GoTrash => ("前往回收站", "前往", ""),
-            Self::GoParent => ("前往上级目录", "前往", "Backspace"),
-            Self::GoActions => ("前往仓库动作", "前往", ""),
-            Self::GoExtensions => ("前往拓展", "前往", ""),
-            Self::GoLogs => ("前往日志", "前往", ""),
-            Self::GoSettings => ("打开设置", "前往", "Ctrl+,"),
-            Self::ToggleSidebar => ("显示或隐藏侧边栏", "视图", "Ctrl+B"),
-            Self::ToggleDetail => ("显示或隐藏详情", "视图", "Ctrl+I"),
-            Self::ShowAdaptive => ("按自适应展示", "视图", "Ctrl+1"),
-            Self::ShowMasonry => ("按瀑布流展示", "视图", "Ctrl+2"),
-            Self::ShowTimeline => ("按段落展示", "视图", "Ctrl+5"),
-            Self::ShowModular => ("按版面展示", "视图", "Ctrl+6"),
-            Self::EnlargeThumbnails => ("放大缩略图", "视图", "Ctrl+="),
-            Self::ShrinkThumbnails => ("缩小缩略图", "视图", "Ctrl+-"),
-            Self::ShowGrid => ("按网格展示", "视图", "Ctrl+3"),
-            Self::ShowList => ("按列表展示", "视图", "Ctrl+4"),
-            Self::Refresh => ("同步并刷新资源库", "资源库", "F5"),
-            Self::CreateFile => ("新建文件", "文件", "Ctrl+N"),
-            Self::CreateFolder => ("新建文件夹", "文件", "Ctrl+Shift+N"),
-            Self::OpenSelected => ("打开选中项", "文件", "Enter"),
-            Self::Rename => ("重命名", "文件", "F2"),
-            Self::CopyTo => ("复制到…", "文件", ""),
-            Self::Delete => ("删除选中项", "文件", "Delete"),
-            Self::Restore => ("还原选中项", "文件", ""),
-            Self::SelectAll => ("全选", "文件", "Ctrl+A"),
-            Self::ClearSelection => ("取消选择", "文件", "Esc"),
-            Self::UndoMetadata => ("撤销元数据修改", "元数据", "Ctrl+Z"),
-            Self::RedoMetadata => ("重做元数据修改", "元数据", "Ctrl+Shift+Z"),
+    /// 写在菜单和命令面板里的名字。回收站里的删除是彻底删除。
+    pub(crate) fn label(self, model: &ShellViewModel) -> &'static str {
+        if self == Self::Delete && model.workspace.panel == WorkspacePanel::Trash {
+            "彻底删除"
+        } else {
+            self.entry().label
         }
-    }
-
-    /// 面板条目的稳定编号。
-    pub(crate) fn id(self) -> String {
-        format!("{self:?}")
     }
 
     /// 现在能用时给出要发的消息，不能用时为 `None`。
@@ -188,6 +93,7 @@ impl Command {
         match self {
             Self::Palette => return command(CommandMessage::OpenPalette),
             Self::GoSettings => return Some(vec![ShellMessage::OpenSettings]),
+            Self::GoKeys => return command(CommandMessage::OpenKeys),
             Self::GoLogs => {
                 return Some(vec![ShellMessage::SetWorkspacePanel(WorkspacePanel::Logs)]);
             }
@@ -278,70 +184,16 @@ impl Command {
                 .then(|| file(FilesMessage::SelectAll)),
             Self::ClearSelection => (browsing && !files.selected_paths().is_empty())
                 .then(|| file(FilesMessage::ClearSelection)),
-            Self::UndoMetadata => model
+            Self::Undo => model
                 .inspect
                 .can_undo()
                 .then(|| vec![ShellMessage::Inspect(InspectMessage::UndoMetadata)]),
-            Self::RedoMetadata => model
+            Self::Redo => model
                 .inspect
                 .can_redo()
                 .then(|| vec![ShellMessage::Inspect(InspectMessage::RedoMetadata)]),
             _ => None,
         }
-    }
-
-    /// 只在文件列表里有意义的键：焦点落在侧栏、标题栏这些别处时不触发。
-    fn needs_file_focus(self) -> bool {
-        matches!(
-            self,
-            Self::OpenSelected | Self::Delete | Self::SelectAll | Self::GoParent | Self::Rename
-        )
-    }
-
-    /// 焦点在输入框里也能用。
-    fn works_while_typing(self) -> bool {
-        matches!(
-            self,
-            Self::Palette | Self::Search | Self::Filter | Self::GoSettings | Self::ToggleSidebar
-        )
-    }
-
-    /// 按下的键对应哪条命令。Ctrl 和 Command 等同。
-    fn from_key(key: &KeyInput) -> Option<Self> {
-        let modifiers = key.modifiers;
-        if modifiers.alt {
-            return None;
-        }
-        let logical = key.logical.0.to_lowercase();
-        let command = modifiers.control || modifiers.meta;
-        Some(match (command, modifiers.shift, logical.as_str()) {
-            (true, false, "k") => Self::Palette,
-            (true, false, "f") => Self::Search,
-            (true, true, "f") => Self::Filter,
-            (true, false, ",") => Self::GoSettings,
-            (true, false, "b") => Self::ToggleSidebar,
-            (true, false, "i") => Self::ToggleDetail,
-            (true, false, "1") => Self::ShowAdaptive,
-            (true, false, "2") => Self::ShowMasonry,
-            (true, false, "3") => Self::ShowGrid,
-            (true, false, "4") => Self::ShowList,
-            (true, false, "5") => Self::ShowTimeline,
-            (true, false, "6") => Self::ShowModular,
-            (true, _, "=" | "+") => Self::EnlargeThumbnails,
-            (true, false, "-") => Self::ShrinkThumbnails,
-            (true, false, "n") => Self::CreateFile,
-            (true, true, "n") => Self::CreateFolder,
-            (true, false, "a") => Self::SelectAll,
-            (true, false, "z") => Self::UndoMetadata,
-            (true, true, "z") | (true, false, "y") => Self::RedoMetadata,
-            (false, false, "f5") => Self::Refresh,
-            (false, false, "f2") => Self::Rename,
-            (false, false, "delete") => Self::Delete,
-            (false, false, "enter") => Self::OpenSelected,
-            (false, false, "escape") => Self::ClearSelection,
-            (false, false, "backspace") => Self::GoParent,
-            _ => return None,
-        })
     }
 }
 
@@ -351,10 +203,7 @@ fn browsing(model: &ShellViewModel) -> bool {
         model.workspace.panel,
         WorkspacePanel::Files | WorkspacePanel::Trash | WorkspacePanel::SmartFolder
     ) && !super::files_view::previewing(model)
-        && matches!(
-            model.page,
-            super::ShellPage::FileList | super::ShellPage::SelectedFile
-        )
+        && matches!(model.page, ShellPage::FileList | ShellPage::SelectedFile)
 }
 
 /// 焦点在哪：决定哪些快捷键能用。
@@ -370,8 +219,8 @@ enum FocusPlace {
 
 /// 运行时路由完一个按键以后，它对应的快捷键要发的消息。
 ///
-/// `consumed` 是控件已经处理掉。例外是卡片上的 Enter：框架把它当成点了一下卡片（只选中），打开要在
-/// 这里补上。
+/// `consumed` 是控件已经处理掉。例外是卡片上的 Enter：框架把它当成点了一下卡片（只选中），它归的命令
+/// 要在这里补上。
 pub(crate) fn shortcut_messages(
     model: &ShellViewModel,
     document: &RuntimeDocument,
@@ -392,6 +241,14 @@ pub(crate) fn shortcut_messages(
         return Vec::new();
     }
     let typing = context.contains(CONTEXT_TEXT_INPUT);
+    // 等着按新的键时，按下的都拿来当新的键，不触发它原来的命令；焦点去了输入框就让它打字。
+    if !typing && capturing(model).is_some() {
+        return KeyCombo::of(key)
+            .filter(|combo| !key.repeat && !combo.is_tab() && !combo.is_escape())
+            .map(|combo| ShellMessage::Command(CommandMessage::KeyPressed(combo)))
+            .into_iter()
+            .collect();
+    }
     if let Some(message) = finder_key(model, document, key) {
         return vec![ShellMessage::Finder(message)];
     }
@@ -419,17 +276,21 @@ pub(crate) fn shortcut_messages(
             Vec::new()
         };
     }
-    let Some(command) = Command::from_key(key).filter(|_| !key.repeat) else {
+    let Some((combo, command)) = KeyCombo::of(key).filter(|_| !key.repeat).and_then(|combo| {
+        let command = bindings::command_for(&model.settings, &combo)?;
+        Some((combo, command))
+    }) else {
         return Vec::new();
     };
+    let scope = command.entry().scope;
     // 有能关的一层时 Escape 先关那一层，选择留着。
     if command == Command::ClearSelection && escape_layer(model).is_some() {
         return Vec::new();
     }
-    let opens_card = command == Command::OpenSelected && place == FocusPlace::Card;
-    if (consumed && !opens_card)
-        || (typing && !command.works_while_typing())
-        || (command.needs_file_focus() && place == FocusPlace::Elsewhere)
+    let on_card = combo.is_enter() && place == FocusPlace::Card;
+    if (consumed && !on_card)
+        || (typing && !(scope == Scope::Typing && combo.safe_while_typing()))
+        || (scope == Scope::List && place == FocusPlace::Elsewhere)
     {
         return Vec::new();
     }
@@ -535,8 +396,17 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: CommandMessage) {
         }
         CommandMessage::ClosePalette => model.commands.palette_open = false,
         CommandMessage::FocusSearch => model.commands.search_focus += 1,
+        CommandMessage::OpenKeys => {
+            cancel_capture(model);
+            model.page = ShellPage::Keys;
+        }
+        CommandMessage::CaptureKey(command) => bindings::begin_capture(model, command),
+        CommandMessage::KeyPressed(combo) => bindings::take_key(model, combo),
+        CommandMessage::RestoreKeys => bindings::restore(model),
     }
 }
 
+#[cfg(test)]
+mod keys_tests;
 #[cfg(test)]
 mod tests;

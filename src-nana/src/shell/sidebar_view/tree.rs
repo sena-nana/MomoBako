@@ -35,6 +35,7 @@ use super::super::field_bind::StyleField;
 use super::super::input::{HostDragPhase, InputMessage};
 use super::super::pointer_gesture::{EntryKind, EntryNode, register_entry};
 
+use super::super::commands::Command;
 use super::super::context_menu::{MenuAction, MenuChrome, MenuEntry, MenuView, context_menu};
 use super::super::field_bind::GlyphIcon;
 use super::super::player_view::key_part;
@@ -520,7 +521,7 @@ impl FolderMenuView {
             MenuEntry::new("create", "新建子文件夹", Some(FOLDER_PLUS))
                 .disabled(mutating)
                 .message(MenuAction::Gap(GapMessage::OpenFolderCreate(path.clone()))),
-            MenuEntry::new("rename", "重命名", Some(PENCIL))
+            MenuEntry::new("rename", Command::Rename.label(model), Some(PENCIL))
                 .disabled(mutating)
                 .message(MenuAction::Gap(GapMessage::OpenFolderRename {
                     path: path.clone(),

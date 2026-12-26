@@ -31,6 +31,7 @@ pub(super) fn seed(model: &mut ShellViewModel) {
         ShellPage::UnsavedEdit => files_scenes::seed_unsaved_edit(model),
         ShellPage::Settings => admin_scenes::seed_settings(model),
         ShellPage::SettingsError => admin_scenes::seed_settings_error(model),
+        ShellPage::Keys => shell_scenes::seed_keys(model),
         ShellPage::Logs => admin_scenes::seed_logs(model),
     }
 }

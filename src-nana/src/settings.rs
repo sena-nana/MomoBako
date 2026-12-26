@@ -1,6 +1,7 @@
 //! Nana 宿主应用设置的校验与原子持久化边界。
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -11,6 +12,8 @@ pub struct ApplicationSettings {
     pub thumbnail_cache_limit_mb: u32,
     pub default_playlist_player_type_id: Option<String>,
     pub close_behavior: String,
+    /// 改过的快捷键：命令编号 → 按键，空的是没有设。默认的不写，见 `shell/commands/bindings.rs`。
+    pub shortcuts: BTreeMap<String, Vec<String>>,
 }
 
 /// 应用设置的宿主无关存储。写入通过临时文件和重命名提交，避免半写配置被下次启动读取。
@@ -134,6 +137,7 @@ impl Default for ApplicationSettings {
             thumbnail_cache_limit_mb: 1024,
             default_playlist_player_type_id: None,
             close_behavior: "quit".into(),
+            shortcuts: BTreeMap::new(),
         }
     }
 }
@@ -161,6 +165,7 @@ impl ApplicationSettings {
             "thumbnailCacheLimitMb": self.thumbnail_cache_limit_mb,
             "defaultPlaylistPlayerTypeId": self.default_playlist_player_type_id,
             "closeBehavior": self.close_behavior,
+            "shortcuts": self.shortcuts,
         })
     }
 
@@ -186,8 +191,30 @@ impl ApplicationSettings {
                 .and_then(|v| v.as_str())
                 .unwrap_or(&defaults.close_behavior)
                 .into(),
+            shortcuts: value
+                .get("shortcuts")
+                .map(read_shortcuts)
+                .unwrap_or_default(),
         }
     }
+}
+
+/// 读改过的快捷键。写坏的那一条跳过并记日志，不连累别的设置。
+fn read_shortcuts(value: &serde_json::Value) -> BTreeMap<String, Vec<String>> {
+    let Some(entries) = value.as_object() else {
+        eprintln!("Nana 应用设置里的 shortcuts 不是对象，按没改过算");
+        return BTreeMap::new();
+    };
+    let mut shortcuts = BTreeMap::new();
+    for (id, keys) in entries {
+        match serde_json::from_value(keys.clone()) {
+            Ok(keys) => {
+                shortcuts.insert(id.clone(), keys);
+            }
+            Err(error) => eprintln!("Nana 应用设置里 {id} 的快捷键读不懂，跳过：{error}"),
+        }
+    }
+    shortcuts
 }
 
 pub fn load(path: &Path) -> Result<ApplicationSettings, String> {
@@ -279,10 +306,29 @@ mod tests {
             thumbnail_cache_limit_mb: 512,
             default_playlist_player_type_id: Some("audio.default".into()),
             close_behavior: "quit".into(),
+            shortcuts: BTreeMap::from([
+                ("file.rename".into(), vec!["Ctrl+R".into()]),
+                ("view.detail".into(), Vec::new()),
+            ]),
         };
         save(&path, &settings).expect("settings should save");
         assert_eq!(load(&path).expect("settings should load"), settings);
         let _ = fs::remove_dir_all(root);
+    }
+
+    /// 旧的设置文件没有快捷键这一项；写坏的那一条跳过，别的照读。
+    #[test]
+    fn broken_shortcuts_do_not_lose_the_other_settings() {
+        let read = |text: &str| {
+            ApplicationSettings::from_json(serde_json::from_str(text).expect("合法的 JSON"))
+        };
+        assert!(read(r#"{"theme":"dark"}"#).shortcuts.is_empty());
+        let settings =
+            read(r#"{"theme":"dark","shortcuts":{"file.rename":7,"edit.undo":["Ctrl+U"]}}"#);
+        assert_eq!(settings.theme, "dark");
+        assert_eq!(settings.shortcuts.len(), 1);
+        assert_eq!(settings.shortcuts["edit.undo"], ["Ctrl+U"]);
+        assert!(read(r#"{"shortcuts":[]}"#).shortcuts.is_empty());
     }
 
     #[test]

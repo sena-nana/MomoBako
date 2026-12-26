@@ -60,7 +60,7 @@ const VIEWPORTS: [Viewport; 4] = [
         name: "dark-960x600",
     },
 ];
-const PAGES: [ShellPage; 15] = [
+const PAGES: [ShellPage; 16] = [
     ShellPage::Loading,
     ShellPage::EmptyRepository,
     ShellPage::Error,
@@ -75,6 +75,7 @@ const PAGES: [ShellPage; 15] = [
     ShellPage::UnsavedEdit,
     ShellPage::Settings,
     ShellPage::SettingsError,
+    ShellPage::Keys,
     ShellPage::Logs,
 ];
 
@@ -912,6 +913,7 @@ fn page_labels(page: &ShellPage) -> &'static [&'static str] {
         ShellPage::UnsavedEdit => &["notes", "1820 B，PDF"],
         ShellPage::Settings => &["管理仓库服务、插件、缓存与 API 契约。"],
         ShellPage::SettingsError => &["读取插件目录失败：拒绝访问。 (os error 5)"],
+        ShellPage::Keys => &["快捷键", "Ctrl+I 是「显示或隐藏详情」，再按一次就换过来"],
         ShellPage::Logs => &["系统日志"],
     }
 }
@@ -931,6 +933,7 @@ fn page_slug(page: &ShellPage) -> &'static str {
         ShellPage::UnsavedEdit => "unsaved-edit",
         ShellPage::Settings => "settings",
         ShellPage::SettingsError => "settings-error",
+        ShellPage::Keys => "keys",
         ShellPage::Logs => "logs",
     }
 }

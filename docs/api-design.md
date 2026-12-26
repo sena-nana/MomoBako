@@ -305,7 +305,10 @@
   Cancellation remains `cancelling` until the worker exits; late events are ignored after the
   terminal snapshot.
 - `ApplicationSettings` is persisted by the host and validated before activation. The stable fields
-  are `theme`, `thumbnailCacheLimitMb`, `defaultPlaylistPlayerTypeId`, and `closeBehavior`.
+  are `theme`, `thumbnailCacheLimitMb`, `defaultPlaylistPlayerTypeId`, `closeBehavior`,
+  and `shortcuts`. `shortcuts` maps a command id (`src-nana/src/shell/commands/table.rs`) to its
+  keys, written `Ctrl+Alt+Shift+Key`. It holds only the commands the user changed; an empty list
+  means the command has no key. Unknown ids are kept and ignored.
   Settings writes are atomic and a corrupt file falls back to defaults with a diagnostic log.
 ## Managed Cache Layout
 
