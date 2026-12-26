@@ -721,7 +721,7 @@ pub(crate) fn sum_sizes(mut sizes: impl Iterator<Item = Option<u64>>) -> Option<
 
 /// 这个文件名能不能当压缩包打开，认得分卷。
 pub fn plugin_opens_archive(name: &str) -> bool {
-    active_host().is_ok_and(|host| host.archive_readers().reader(name).is_ok())
+    active_host().is_ok_and(|host| host.readers().archives().reader(name).is_ok())
 }
 
 /// 打开一个包并留着。`outer` 是套在外面的那个。
@@ -732,20 +732,22 @@ pub(crate) fn open_archive(
     stop: Stop,
 ) -> Result<Opened, String> {
     active_host()?
-        .archive_readers()
+        .readers()
+        .archives()
         .open(path, password, outer, true, stop)
 }
 
 /// 打开一个包看一眼，用完就关，不挤掉用户正在看的。已经打开着的直接用。
 pub(crate) fn peek_archive(path: &Path, stop: Stop) -> Result<Opened, String> {
     active_host()?
-        .archive_readers()
+        .readers()
+        .archives()
         .open(path, None, None, false, stop)
 }
 
 /// 离开压缩包以后关掉有密码的：密码和解开的内容不留着。
 pub(crate) fn close_secret_archives() -> Result<(), String> {
-    active_host()?.archive_readers().close(true);
+    active_host()?.readers().archives().close(true);
     Ok(())
 }
 
@@ -753,7 +755,7 @@ pub(crate) fn close_secret_archives() -> Result<(), String> {
 pub(crate) fn close_all_archives() {
     // 没有插件宿主时也没有打开的包。
     if let Ok(host) = active_host() {
-        let readers = host.archive_readers();
+        let readers = host.readers().archives();
         readers.close(false);
         readers.clear_leftovers();
     }

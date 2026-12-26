@@ -14,6 +14,7 @@ use image::DynamicImage;
 use serde::Deserialize;
 
 use super::active_host;
+use super::design_reader::{draw_design, plugin_opens_design, retry_design, DesignPart};
 use super::file_call::{call_for_file, FailedFor, FileFailure, FileFailures};
 use crate::services::image_codec;
 use crate::services::repository::{image_decoder_of, plugin_data_dir, NativePluginSpec};
@@ -200,9 +201,10 @@ impl Drop for OutputFile {
     }
 }
 
-/// 有没有插件能解这个扩展名（大小写都行）。宿主自己会解的不算。
+/// 有没有插件能给这个扩展名画出整张图（大小写都行），设计稿也算。宿主自己会解的不算。
 pub fn plugin_decodes(extension: &str) -> bool {
-    active_host().is_ok_and(|host| host.decoders().supports(extension))
+    active_host().is_ok_and(|host| host.readers().images().supports(extension))
+        || plugin_opens_design(extension)
 }
 
 /// 让插件解一个本机文件，最长边不超过 `max_edge`。
@@ -211,12 +213,17 @@ pub fn decode_image_with_plugin(
     extension: &str,
     max_edge: u32,
 ) -> Result<PluginImage, String> {
-    active_host()?.decoders().decode(path, extension, max_edge)
+    let images = active_host()?.readers().images();
+    if !images.supports(extension) && plugin_opens_design(extension) {
+        return draw_design(path, extension, &DesignPart::Whole, max_edge);
+    }
+    images.decode(path, extension, max_edge)
 }
 
 /// 用户要求重试这个文件：忘掉以前的失败。
 pub(crate) fn retry_image_decode(path: &Path) {
     if let Ok(host) = active_host() {
-        host.decoders().forget_failure(path);
+        host.readers().images().forget_failure(path);
+        retry_design(path);
     }
 }

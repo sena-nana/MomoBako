@@ -53,7 +53,9 @@ impl Library {
             .unwrap();
         let folder = PathBuf::from(snapshot.repository.path);
         for (name, bytes) in files {
-            fs::write(folder.join(name), bytes).unwrap();
+            let file = folder.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, bytes).unwrap();
         }
         fixture
             .runtime

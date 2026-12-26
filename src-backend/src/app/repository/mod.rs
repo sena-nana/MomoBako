@@ -5,8 +5,10 @@ mod browser;
 mod interaction;
 mod management;
 mod query;
+mod works;
 
 pub use browser::FileBrowserService;
 pub use interaction::RepositoryInteractionService;
 pub use management::RepositoryManagementService;
 pub use query::RepositoryQueryService;
+pub use works::WorkFile;

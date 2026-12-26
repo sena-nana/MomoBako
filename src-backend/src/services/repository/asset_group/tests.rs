@@ -84,7 +84,7 @@ fn a_numbered_group_reports_the_gaps() {
             .map(|number| {
                 let metadata = json!({ "title": "A", "episodeNumber": number });
                 let metadata = serde_json::from_value(metadata).unwrap();
-                kinds.seed(Some("anime"), &metadata).expect("成组")
+                kinds.seed("a", Some("anime"), &metadata).expect("成组")
             })
             .collect::<Vec<_>>();
         missing_numbers(&seeds)
@@ -176,7 +176,7 @@ fn a_group_can_be_numbered_by_volume_or_chapter() {
                 let metadata =
                     json!({ "title": "A", "volumeNumber": volume, "chapterNumber": chapter });
                 let metadata = serde_json::from_value(metadata).unwrap();
-                kinds.seed(Some("manga"), &metadata).expect("成组")
+                kinds.seed("a", Some("manga"), &metadata).expect("成组")
             })
             .collect::<Vec<_>>()
     };

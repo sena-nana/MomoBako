@@ -291,11 +291,11 @@ fn parse<T: serde::de::DeserializeOwned>(
 
 /// 这个扩展名能不能当文字书读，大小写都行。
 pub fn plugin_reads_text(extension: &str) -> bool {
-    active_host().is_ok_and(|host| host.text_readers().reader(extension).is_ok())
+    active_host().is_ok_and(|host| host.readers().texts().reader(extension).is_ok())
 }
 
 pub fn open_text_book(path: &Path, extension: &str) -> Result<TextBook, String> {
-    active_host()?.text_readers().open(path, extension)
+    active_host()?.readers().texts().open(path, extension)
 }
 
 /// 第几节的全部段落。
@@ -305,7 +305,8 @@ pub fn read_text_section(
     section: usize,
 ) -> Result<Vec<TextBlock>, String> {
     active_host()?
-        .text_readers()
+        .readers()
+        .texts()
         .section(path, extension, section)
 }
 
@@ -316,13 +317,13 @@ pub fn read_text_picture(
     name: &str,
     edge: u32,
 ) -> Result<PluginImage, String> {
-    let readers = active_host()?.text_readers();
+    let readers = active_host()?.readers().texts();
     readers.file(path, extension, name, |file| decode_page(file, name, edge))
 }
 
 /// 书里带的字体，原样的字节。
 pub fn read_text_font(path: &Path, extension: &str, name: &str) -> Result<Vec<u8>, String> {
-    let readers = active_host()?.text_readers();
+    let readers = active_host()?.readers().texts();
     readers.file(path, extension, name, |file| {
         let size = std::fs::metadata(file).map(|info| info.len());
         if size.is_ok_and(|size| size > MAX_FONT_BYTES) {
@@ -337,12 +338,15 @@ pub(crate) fn text_book_cover(
     extension: &str,
     edge: u32,
 ) -> Result<PluginImage, String> {
-    active_host()?.text_readers().cover(path, extension, edge)
+    active_host()?
+        .readers()
+        .texts()
+        .cover(path, extension, edge)
 }
 
 /// 用户要求重试这本书：忘掉以前的失败。
 pub(super) fn retry_text_book(path: &Path) {
     if let Ok(host) = active_host() {
-        host.text_readers().failed.forget(path);
+        host.readers().texts().failed.forget(path);
     }
 }

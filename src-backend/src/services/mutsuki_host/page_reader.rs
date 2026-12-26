@@ -457,12 +457,12 @@ pub(crate) fn decode_page(file: &Path, name: &str, edge: u32) -> Result<PluginIm
 
 /// 这个扩展名能不能一页一页读（大小写都行）。`counted` 是元数据里有没有页数，普通压缩包有页数才算书。
 pub fn plugin_reads_pages(extension: &str, counted: bool) -> bool {
-    active_host().is_ok_and(|host| host.page_readers().reader(extension, counted).is_some())
+    active_host().is_ok_and(|host| host.readers().pages().reader(extension, counted).is_some())
 }
 
 /// 书里有哪几页，按阅读次序，连同目录。
 pub fn list_book_pages(path: &Path, extension: &str) -> Result<BookPages, String> {
-    active_host()?.page_readers().pages(path, extension)
+    active_host()?.readers().pages().pages(path, extension)
 }
 
 /// 取出几页的画面，每一页各有成败。超出页数的不在结果里。没成的页不会自己再取，`retry` 忘掉以前的失败。
@@ -475,7 +475,7 @@ pub fn read_book_pages(
 ) -> Vec<(usize, Result<PluginImage, String>)> {
     match active_host() {
         Ok(host) => {
-            let readers = host.page_readers();
+            let readers = host.readers().pages();
             if retry {
                 readers.forget_pages(path);
             }
@@ -493,13 +493,16 @@ pub(crate) fn book_cover(path: &Path, extension: &str, edge: u32) -> Result<Plug
     if plugin_reads_text(extension) {
         return text_book_cover(path, extension, edge);
     }
-    active_host()?.page_readers().cover(path, extension, edge)
+    active_host()?
+        .readers()
+        .pages()
+        .cover(path, extension, edge)
 }
 
 /// 用户要求重试这本书：忘掉以前的失败。
 pub fn retry_book(path: &Path) {
     retry_text_book(path);
     if let Ok(host) = active_host() {
-        host.page_readers().forget(path);
+        host.readers().pages().forget(path);
     }
 }

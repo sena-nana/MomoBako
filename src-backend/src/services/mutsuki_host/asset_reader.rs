@@ -274,16 +274,7 @@ impl AssetReaderTable {
             });
             let action = &reader.thumbnail_action;
             call_for_file(&reader.plugin_id, action, payload, THUMBNAIL)?;
-            check_file(&output, "缩略图")
-                .and_then(|()| {
-                    image_codec::decode_file(&output, edge)
-                        .map_err(|error| format!("插件画的缩略图读不出来：{error}"))
-                })
-                .map(|image| PluginImage {
-                    width: image.width(),
-                    height: image.height(),
-                    image,
-                })
+            drawn(&output, edge)
                 .map_err(|reason| FileFailure::File(reason, FailedFor::Size(THUMBNAIL)))
         })
     }
@@ -296,6 +287,18 @@ impl AssetReaderTable {
     }
 }
 
+/// 读出插件画在临时文件里的图。
+pub(super) fn drawn(output: &Path, edge: u32) -> Result<PluginImage, String> {
+    check_file(output, "图")?;
+    let image = image_codec::decode_file(output, edge)
+        .map_err(|error| format!("插件画的图读不出来：{error}"))?;
+    Ok(PluginImage {
+        width: image.width(),
+        height: image.height(),
+        image,
+    })
+}
+
 fn read_bytes(file: &Path, what: &str) -> Result<Arc<[u8]>, String> {
     check_file(file, what)?;
     std::fs::read(file)
@@ -305,11 +308,11 @@ fn read_bytes(file: &Path, what: &str) -> Result<Arc<[u8]>, String> {
 
 /// 这个扩展名能不能当字体或模型打开，大小写都行。
 pub fn plugin_opens(kind: ReaderKind, extension: &str) -> bool {
-    active_host().is_ok_and(|host| host.asset_readers(kind).reader(extension).is_ok())
+    active_host().is_ok_and(|host| host.readers().assets(kind).reader(extension).is_ok())
 }
 
 pub fn open_font(path: &Path, extension: &str) -> Result<FontFile, String> {
-    let table = active_host()?.asset_readers(ReaderKind::Font);
+    let table = active_host()?.readers().assets(ReaderKind::Font);
     table.open(path, extension, |reply: FontReply, output| {
         let mut faces = reply.faces;
         faces.truncate(MAX_FACES);
@@ -329,7 +332,7 @@ pub fn open_font(path: &Path, extension: &str) -> Result<FontFile, String> {
 }
 
 pub fn open_model(path: &Path, extension: &str) -> Result<ModelFile, String> {
-    let table = active_host()?.asset_readers(ReaderKind::Model);
+    let table = active_host()?.readers().assets(ReaderKind::Model);
     table.open(path, extension, |mut info: ModelInfo, output| {
         if !info.size.iter().all(|edge| edge.is_finite()) {
             return Err("模型的尺寸不对".into());
@@ -352,13 +355,14 @@ pub(crate) fn reader_thumbnail(
     edge: u32,
 ) -> Result<PluginImage, String> {
     active_host()?
-        .asset_readers(kind)
+        .readers()
+        .assets(kind)
         .thumbnail(path, extension, edge)
 }
 
 /// 用户要求重试这个文件：忘掉以前的失败。
 pub fn retry_open(kind: ReaderKind, path: &Path) {
     if let Ok(host) = active_host() {
-        host.asset_readers(kind).failed.forget(path);
+        host.readers().assets(kind).failed.forget(path);
     }
 }

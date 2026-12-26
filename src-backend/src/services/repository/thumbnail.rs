@@ -21,7 +21,7 @@ pub(super) struct ThumbnailSource {
     pub collage: bool,
 }
 
-/// 能不能为这个文件生成缩略图：仓库能本地读，扩展名是图片、视频或音频（音频取封面，见 `audio_tags`），或者有插件能解、能取页。
+/// 能不能为这个文件生成缩略图：仓库能本地读，扩展名是图片、视频或音频（音频取封面，见 `audio_tags`），或者有插件能解、能取页，或者取锁以前已经画好了。
 fn thumbnail_generator_supports(
     repo: &RepositoryRecord,
     file: &DiscoveredFile,
@@ -31,7 +31,8 @@ fn thumbnail_generator_supports(
     repository_supports_local_read_access(repo)
         && (can_draw_thumbnail(&extension)
             || mutsuki_host::plugin_reads_pages(&extension, source.paged)
-            || source.collage)
+            || source.collage
+            || source.prepared.is_some())
 }
 
 /// 只看扩展名，能不能画出缩略图。

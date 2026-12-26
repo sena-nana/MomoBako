@@ -480,3 +480,38 @@ fn group_members_follow_natural_order_with_titles_and_progress() {
     drop(connection);
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
+
+/// 写了 `sameFolder` 的组，别的文件夹里同名的不算进来。
+#[test]
+fn a_group_can_be_kept_inside_one_folder() {
+    let draft = || serde_json::json!({ "draftTitle": "海报" });
+    let (state, root, repo_id, ids) = super::grouping::library(
+        "same-folder",
+        &[
+            ("甲/海报.dqq", draft()),
+            ("甲/海报 2.dqq", draft()),
+            ("乙/海报.dqq", draft()),
+        ],
+    );
+    install_library_kind_plugin(
+        &state,
+        "user.kind-draft",
+        serde_json::json!({
+            "id": "draft",
+            "match": [{ "extensions": ["dqq"] }],
+            "group": {
+                "label": "设计稿", "by": ["draftTitle"], "title": "draftTitle", "sameFolder": true
+            }
+        }),
+    );
+    let connection = super::grouping::open(&state, &repo_id);
+    let kinds = AssetKinds::load(&state);
+    let members = |path: &str| {
+        let found = kinds.group_members(&connection, &repo_id, &ids[path]);
+        found.expect("group").map(|group| group.members.len())
+    };
+    assert_eq!(members("甲/海报.dqq"), Some(2));
+    assert_eq!(members("乙/海报.dqq"), None);
+    drop(connection);
+    let _ = fs::remove_dir_all(root);
+}

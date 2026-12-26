@@ -1,6 +1,6 @@
 //! 测试用的假进程插件，只用标准库，由 `test_plugin.rs` 在测试时现编。
 //!
-//! 图片解码（`image.decode`）按文件名决定行为，取页（`book.list`、`book.extract`）和文字书（`text.*`）按书的内容，字体和模型（`asset.*`）和压缩包（`pack.*`）按文件的内容，别的按请求里的 `mode`；请求有 `log` 时先把 `tag` 追加到那个文件，
+//! 图片解码（`image.decode`）按文件名决定行为，取页（`book.list`、`book.extract`）和文字书（`text.*`）按书的内容，字体和模型（`asset.*`）、设计稿和作品（`design.*`、`work.*`）和压缩包（`pack.*`）按文件的内容，别的按请求里的 `mode`；请求有 `log` 时先把 `tag` 追加到那个文件，
 //! 测试靠它核对调用有没有被重放。
 
 use std::io::{BufRead, Write};
@@ -142,6 +142,31 @@ fn asset(line: &str, method: &str) -> Result<String, String> {
     }
 }
 
+/// 假的设计稿和作品。画图时交回同目录的 `p.png`，问的是哪一部分记在 `calls` 里；内容写着 `blank` 的作品没什么可画。
+fn work(line: &str, method: &str) -> Result<String, String> {
+    let source = value(line, "absolutePath").unwrap().replace("\\\\", "\\");
+    let source = std::path::Path::new(&source);
+    let part = ["board", "layer"].iter().find_map(|key| value(line, key)).unwrap_or("");
+    note_call(source, &format!("{method}{part}"));
+    let shown = |path: std::path::PathBuf| path.to_str().unwrap().replace('\\', "\\\\");
+    let beside = shown(source.with_file_name("p.png"));
+    match method {
+        "design.open" => Ok(format!("{{\"format\":\"PSD\",\"width\":400,\"height\":300,\"picture\":\"full\",\"boards\":[{{\"name\":\"首页\",\"width\":200,\"height\":300}},{{\"name\":\"坏的\"}}],\"layers\":[{{\"id\":\"7\",\"name\":\"天\",\"kind\":\"pixel\",\"opacity\":50,\"visible\":true,\"drawable\":true}}],\"fonts\":[{{\"name\":\"Sky-Bold\",\"family\":\"Sky\"}}],\"links\":[{{\"name\":\"p.png\",\"path\":\"{beside}\"}},{{\"name\":\"q.png\",\"missing\":true}}]}}")),
+        "work.open" => {
+            let folder = value(line, "folder").map_or(String::new(), |folder| folder.to_string());
+            let outside = shown(std::env::temp_dir());
+            Ok(format!("{{\"pictures\":[\"{beside}\",\"{outside}\"],\"launch\":[{{\"path\":\"{}\",\"label\":\"{}\"}}],\"save\":{{\"path\":\"{outside}\",\"label\":\"存档\"}},\"documents\":[{{\"title\":\"全部\",\"path\":\"{folder}\",\"count\":2}}]}}", shown(source.to_path_buf()), !folder.is_empty()))
+        }
+        "work.draw" if std::fs::read_to_string(source).unwrap() == "blank" => Ok("{\"none\":true}".into()),
+        _ => {
+            let output = value(line, "outputPath").unwrap().replace("\\\\", "\\");
+            std::fs::copy(source.with_file_name("p.png"), output)
+                .map(|_| "{\"width\":4000,\"height\":3000}".to_string())
+                .map_err(|_| "画不出来".to_string())
+        }
+    }
+}
+
 /// 假的压缩包是一份文字，一行一个文件，写成「路径|内容」；内容是 `@名字` 时用同目录里的那个文件，`!` 开头的取不出来。
 /// 第一行是「密码 123」时要密码，是「solid」时整包一起压。每个新编号先说一次还没做完。
 /// 列内容时记一行「list 包名」，取文件时记「编号,编号 包名」。
@@ -256,6 +281,15 @@ fn main() {
             reply(match text(&line, method) {
                 Ok(output) => format!("\"ok\":true,\"output\":{output}"),
                 Err(error) => format!("\"ok\":false,\"error\":\"{error}\""),
+            });
+            continue;
+        }
+        if let Some(method) = value(&line, "method")
+            .filter(|method| method.starts_with("design.") || method.starts_with("work."))
+        {
+            reply(match work(&line, method) {
+                Ok(output) => format!("\"ok\":true,\"output\":{output}"),
+                Err(message) => format!("\"ok\":false,\"error\":\"{message}\""),
             });
             continue;
         }

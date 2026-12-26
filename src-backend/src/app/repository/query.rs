@@ -1,5 +1,6 @@
 //! Read-heavy repository orchestration for snapshots, search, metadata, and file preview.
 
+use super::works::{parent_of, InsideFolder};
 use crate::services::mutsuki_host::{
     self, BookPages, FontFile, ModelFile, PluginImage, ReaderKind, TextBlock, TextBook,
 };
@@ -259,35 +260,27 @@ impl RepositoryQueryService {
     /// 打开一个 3D 模型。贴图的路径换成资源库里的，填上是哪个素材；不在资源库里的当成没有路径。
     pub fn open_model(&self, request: FileReadRequest, retry: bool) -> Result<ModelFile, String> {
         let extension = extension_of(&request.path);
-        let folder = match request.path.rsplit_once('/') {
-            Some((folder, _)) => format!("{folder}/"),
-            None => String::new(),
-        };
+        let folder = parent_of(&request.path).to_string();
         let repo_id = request.repo_id.clone();
         let path = self.resolve_file_path(request)?;
         if retry {
             mutsuki_host::retry_open(ReaderKind::Model, &path);
         }
         let mut model = mutsuki_host::open_model(&path, &extension)?;
-        let root = path.parent().and_then(|root| root.canonicalize().ok());
-        for texture in &mut model.info.textures {
-            texture.path = texture.path.take().and_then(|found| {
-                let found = std::path::Path::new(&found).canonicalize().ok()?;
-                let inside = found.strip_prefix(root.as_ref()?).ok()?;
-                Some(format!("{folder}{}", inside.to_str()?.replace('\\', "/")))
-            });
-        }
         let textures = &mut model.info.textures;
-        let paths = textures.iter().filter_map(|one| one.path.clone());
-        let paths = paths.collect::<Vec<_>>();
-        if !paths.is_empty() {
-            let known = self
-                .runtime
-                .read(move |state| state.asset_ids_at(&repo_id, &paths))?;
-            for texture in textures {
-                let path = texture.path.as_ref();
-                texture.asset_id = path.and_then(|path| known.get(path).cloned());
-            }
+        let root = path.parent().unwrap_or(&path);
+        let inside = InsideFolder::new(root, &folder);
+        for texture in textures.iter_mut() {
+            texture.path = texture
+                .path
+                .take()
+                .and_then(|found| inside.library_path(&found));
+        }
+        let paths = textures.iter().filter_map(|one| one.path.clone()).collect();
+        let known = self.known_assets(repo_id, paths)?;
+        for texture in textures {
+            let path = texture.path.as_ref();
+            texture.asset_id = path.and_then(|path| known.get(path).cloned());
         }
         Ok(model)
     }
@@ -310,7 +303,7 @@ impl RepositoryQueryService {
     }
 }
 
-fn extension_of(path: &str) -> String {
+pub(super) fn extension_of(path: &str) -> String {
     std::path::Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())

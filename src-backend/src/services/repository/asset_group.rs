@@ -39,6 +39,9 @@ pub(super) struct GroupRule {
     /// 写了量词，就是说排序字段给成员连续编号。
     #[serde(default)]
     unit: Option<Units>,
+    /// 只有放在同一个文件夹里的才算一组。
+    #[serde(default)]
+    same_folder: bool,
 }
 
 /// 编号的量词：一个词说的是第一个排序字段，几个词依次对应前几个排序字段。
@@ -228,6 +231,7 @@ fn positive_ms(value: &serde_json::Value) -> Option<u64> {
 impl AssetKinds {
     fn seed(
         &self,
+        path: &str,
         kind: Option<&str>,
         metadata: &BTreeMap<String, serde_json::Value>,
     ) -> Option<Seed> {
@@ -256,8 +260,14 @@ impl AssetKinds {
                     .unwrap_or_default()
             })
             .collect::<Vec<_>>();
+        let key = if rule.same_folder {
+            let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+            serde_json::json!([kind, parts, folder])
+        } else {
+            serde_json::json!([kind, parts])
+        };
         Some(Seed {
-            key: serde_json::json!([kind, parts]).to_string(),
+            key: key.to_string(),
             label: rule.label.clone(),
             title: value(&rule.title).unwrap_or(first),
             subtitle: rule.subtitle.as_ref().and_then(value),
@@ -275,7 +285,8 @@ impl AssetKinds {
         let members = items
             .iter()
             .filter_map(|item| {
-                let seed = self.seed(item.group_kind(), item.group_metadata())?;
+                let seed =
+                    self.seed(item.group_path(), item.group_kind(), item.group_metadata())?;
                 Some((item.group_path().to_string(), seed))
             })
             .collect();
@@ -359,7 +370,7 @@ impl AssetKinds {
             .remove(asset_id)
             .unwrap_or_default();
         let kind = self.resolve(&summary.extension, &metadata);
-        let Some(own) = self.seed(kind.as_deref(), &metadata) else {
+        let Some(own) = self.seed(&summary.path, kind.as_deref(), &metadata) else {
             return Ok(None);
         };
         let wanted = self
@@ -372,7 +383,7 @@ impl AssetKinds {
             .load_group_assets(connection, repo_id, None, &whole, &wanted)?
             .into_iter()
             .filter_map(|asset| {
-                let seed = self.seed(asset.kind.as_deref(), &asset.metadata)?;
+                let seed = self.seed(&asset.path, asset.kind.as_deref(), &asset.metadata)?;
                 (seed.key == own.key).then_some((seed, asset))
             })
             .collect::<Vec<_>>();
@@ -484,7 +495,7 @@ impl AssetKinds {
         Ok(assets
             .into_iter()
             .filter_map(|asset| {
-                let seed = self.seed(asset.kind.as_deref(), &asset.metadata)?;
+                let seed = self.seed(&asset.path, asset.kind.as_deref(), &asset.metadata)?;
                 Some((asset.path, seed))
             })
             .collect())

@@ -19,11 +19,17 @@ impl RepositoryState {
             .find(|kind| mutsuki_host::plugin_opens(*kind, extension));
         let name = request.path.rsplit('/').next().unwrap_or_default();
         let archive = !book && mutsuki_host::plugin_opens_archive(name);
-        if !book && !archive && opened.is_none() && !mutsuki_host::plugin_decodes(extension) {
+        let decoded =
+            book || archive || opened.is_some() || mutsuki_host::plugin_decodes(extension);
+        // 宿主自己画得出缩略图的留给宿主，不去查类型。
+        if !decoded && preview_media_type_for_extension(extension).starts_with("image/") {
             return None;
         }
         if !refresh && self.has_thumbnail(request).unwrap_or(false) {
             return None;
+        }
+        if !decoded {
+            return self.draw_work(request, refresh);
         }
         let path = self.resolve_file_path(FileReadRequest {
             repo_id: request.repo_id.clone(),

@@ -7,6 +7,7 @@ use crate::services::plugin_error::PluginCallError;
 mod files;
 mod registry;
 mod thumbnails;
+mod works;
 
 impl RepositoryState {
     pub fn create_repository(

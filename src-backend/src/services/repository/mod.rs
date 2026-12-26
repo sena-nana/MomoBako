@@ -121,7 +121,8 @@ use self::plugin::{
     resolve_plugin_manifest_dependencies, shutdown_helper_state_dir,
 };
 pub(crate) use self::plugin::{
-    archive_reader_of, asset_reader_of, image_decoder_of, page_reader_of, text_reader_of,
+    archive_reader_of, asset_reader_of, design_reader_of, image_decoder_of, page_reader_of,
+    text_reader_of, work_reader_of,
 };
 #[cfg(test)]
 use self::plugin::{is_repository_backend_plugin, parse_plugin_manifest};

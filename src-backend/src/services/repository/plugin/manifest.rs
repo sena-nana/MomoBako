@@ -128,6 +128,20 @@ pub(crate) struct AssetReaderContribution {
     pub(crate) extensions: Vec<String>,
 }
 
+/// 清单 `contributes.designReader` 的内容，扩展名同样规整过。
+pub(crate) struct DesignReaderContribution {
+    pub(crate) open_action: String,
+    pub(crate) draw_action: String,
+    pub(crate) extensions: Vec<String>,
+}
+
+/// 清单 `contributes.workReader` 的内容：按素材类型认，不看扩展名。
+pub(crate) struct WorkReaderContribution {
+    pub(crate) open_action: String,
+    pub(crate) thumbnail_action: String,
+    pub(crate) kinds: Vec<String>,
+}
+
 /// 清单 `contributes.archiveReader` 的内容，扩展名同样规整过。
 pub(crate) struct ArchiveReaderContribution {
     pub(crate) list_action: String,
@@ -218,6 +232,54 @@ pub(crate) fn asset_reader_of(
         manifest,
         kind.label(),
         missing.then_some("openAction、thumbnailAction 或 extensions"),
+    );
+    Some(checked.map(|()| reader))
+}
+
+/// 读打开设计稿的声明，规矩也一样。
+pub(crate) fn design_reader_of(
+    manifest: &PluginManifest,
+) -> Option<Result<DesignReaderContribution, String>> {
+    let declared = manifest.contributes.get("designReader")?;
+    let reader = DesignReaderContribution {
+        open_action: declared_text(declared, "openAction"),
+        draw_action: declared_text(declared, "drawAction"),
+        extensions: declared_extensions(declared, "extensions"),
+    };
+    let missing = reader.open_action.is_empty()
+        || reader.draw_action.is_empty()
+        || reader.extensions.is_empty();
+    let checked = check_file_handler(
+        manifest,
+        "打开设计稿",
+        missing.then_some("openAction、drawAction 或 extensions"),
+    );
+    Some(checked.map(|()| reader))
+}
+
+/// 读软件、游戏和项目的声明，规矩也一样。
+pub(crate) fn work_reader_of(
+    manifest: &PluginManifest,
+) -> Option<Result<WorkReaderContribution, String>> {
+    let declared = manifest.contributes.get("workReader")?;
+    let kinds = declared.get("kinds").and_then(serde_json::Value::as_array);
+    let kinds = kinds.into_iter().flatten();
+    let reader = WorkReaderContribution {
+        open_action: declared_text(declared, "openAction"),
+        thumbnail_action: declared_text(declared, "thumbnailAction"),
+        kinds: kinds
+            .filter_map(serde_json::Value::as_str)
+            .map(|kind| kind.trim().to_string())
+            .filter(|kind| !kind.is_empty())
+            .collect(),
+    };
+    let missing = reader.open_action.is_empty()
+        || reader.thumbnail_action.is_empty()
+        || reader.kinds.is_empty();
+    let checked = check_file_handler(
+        manifest,
+        "打开软件、游戏和项目",
+        missing.then_some("openAction、thumbnailAction 或 kinds"),
     );
     Some(checked.map(|()| reader))
 }
@@ -365,6 +427,8 @@ pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [Pl
         let reader_reason = page_reader_of(manifest).and_then(Result::err);
         let text_reason = text_reader_of(manifest).and_then(Result::err);
         let archive_reason = archive_reader_of(manifest).and_then(Result::err);
+        let design_reason = design_reader_of(manifest).and_then(Result::err);
+        let work_reason = work_reader_of(manifest).and_then(Result::err);
         let asset_reasons = [ReaderKind::Font, ReaderKind::Model]
             .into_iter()
             .filter_map(|kind| asset_reader_of(manifest, kind).and_then(Result::err))
@@ -375,6 +439,8 @@ pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [Pl
             .chain(reader_reason)
             .chain(text_reason)
             .chain(archive_reason)
+            .chain(design_reason)
+            .chain(work_reason)
             .chain(asset_reasons)
         {
             manifest.degraded = true;
