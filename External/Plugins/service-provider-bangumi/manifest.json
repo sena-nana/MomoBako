@@ -7,7 +7,7 @@
   "version": "0.2.0",
   "kind": "provider",
   "category": "service",
-  "description": "按条目编号在 Bangumi 查番剧，交回标题、放送日期、总集数和封面等候选。只在用户点了以后才查。",
+  "description": "按名字和季，或者按条目编号，在 Bangumi 查番剧，交回标题、放送日期、总集数和封面等候选。只在用户点了以后才查。",
   "capabilities": [
     "metadata-provider",
     "anime",
@@ -38,9 +38,22 @@
         "payload": {
           "id": "412207"
         }
+      },
+      {
+        "method": "provider.searchCandidates",
+        "summary": "按名字和季搜番剧。",
+        "payload": {
+          "query": { "title": "潮声车站", "seasonTitle": "第二季" }
+        }
       }
     ],
     "provider": {
+      "action": "provider.searchCandidates",
+      "resultName": "番剧",
+      "libraryKinds": ["anime"],
+      "queryFields": ["title", "seasonTitle"],
+      "requiredFields": ["title"],
+      "requestsPerSecond": 1,
       "domain": "anime",
       "source": "bangumi",
       "label": "Bangumi",
@@ -54,6 +67,7 @@
       "fields": [
         "bangumiId",
         "title",
+        "seasonTitle",
         "originalTitle",
         "episodeCount",
         "airDate",

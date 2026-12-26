@@ -122,6 +122,7 @@ const NUMBER_FIELDS: &[&str] = &[
     "year",
     "trackNumber",
     "discNumber",
+    "seasonNumber",
     "durationMs",
     "bitrate",
     "sampleRate",
@@ -261,6 +262,7 @@ impl Lookup<'_> {
             .into_iter()
             .find(|provider| provider.plugin_id == request.plugin_id)
             .ok_or_else(|| format!("联网候选源不可用：{}", request.plugin_id))?;
+        let kinds = AssetKinds::from_manifests(manifests.iter());
         let cache = LookupCache::open(&self.state.root, &provider.plugin_id, self.host.now())
             .map_err(|error| {
                 crate::app_log!(
@@ -304,7 +306,7 @@ impl Lookup<'_> {
                 &request.repo_id,
                 asset_id,
                 &provider,
-                &manifests,
+                &kinds,
             );
             let answer = match query {
                 Ok(Query::Settled(answer)) => answer,

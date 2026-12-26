@@ -12,10 +12,12 @@ sha256 = "sha256:build"
 [provides]
 protocols = [
   { protocol_id = "momobako.provider.lookupMetadataCandidate", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.provider.searchCandidates", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
 ]
-protocol_classes = { "momobako.provider.lookupMetadataCandidate" = "effect" }
+protocol_classes = { "momobako.provider.lookupMetadataCandidate" = "effect", "momobako.provider.searchCandidates" = "effect" }
 handler_bindings = [
   { binding_id = "binding:momobako.service.provider.bangumi:momobako.provider.lookupMetadataCandidate", plugin_id = "momobako.service.provider.bangumi", protocol_id = "momobako.provider.lookupMetadataCandidate", target_protocol_id = "momobako.provider.lookupMetadataCandidate", target_runner_hint = "momobako.service.provider.bangumi.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.service.provider.bangumi:momobako.provider.searchCandidates", plugin_id = "momobako.service.provider.bangumi", protocol_id = "momobako.provider.searchCandidates", target_protocol_id = "momobako.provider.searchCandidates", target_runner_hint = "momobako.service.provider.bangumi.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
 ]
 resource_schemas = []
 resource_providers = []
@@ -44,7 +46,7 @@ workflows = []
 runner_id = "momobako.service.provider.bangumi.runner"
 plugin_id = "momobako.service.provider.bangumi"
 plugin_generation = 1
-accepted_protocol_ids = ["momobako.provider.lookupMetadataCandidate"]
+accepted_protocol_ids = ["momobako.provider.lookupMetadataCandidate", "momobako.provider.searchCandidates"]
 purity = "effectful"
 execution_class = "io"
 invocation_mode = "sync_exclusive"

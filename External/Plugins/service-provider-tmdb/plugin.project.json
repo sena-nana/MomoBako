@@ -1,8 +1,11 @@
 {
   "pluginId": "momobako.service.provider.tmdb",
   "build": {
-    "type": "manifest-only",
+    "type": "cargo-process",
     "sourceDir": "src",
-    "outputDir": ".dist/service-provider-tmdb"
+    "manifestPath": "Cargo.toml",
+    "outputDir": ".dist/service-provider-tmdb",
+    "binaryName": "momobako_service_provider_tmdb_runner",
+    "artifactPath": "momobako_service_provider_tmdb_runner.exe"
   }
 }

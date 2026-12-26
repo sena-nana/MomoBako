@@ -4,21 +4,25 @@
     "builtin.service-provider-tmdb"
   ],
   "name": "TMDB Provider",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "provider",
   "category": "service",
-  "description": "声明 TMDB 影视元数据候选源，供影视库手动触发补全。",
+  "description": "按标题、年份和季在 TMDB 查电影和剧集，交回片名、原名、日期、分集标题和海报等候选。只在用户点了以后才查，要先填自己的 TMDB 密钥。本产品使用 TMDB API，但未经 TMDB 认可或认证。",
   "capabilities": [
     "metadata-provider",
     "video",
     "external-id",
     "candidate-results"
   ],
-  "enabled": false,
+  "enabled": true,
   "sdk": "backend",
-  "entry": {},
+  "entry": {
+    "backend": {
+      "executable": "momobako_service_provider_tmdb_runner.exe"
+    }
+  },
   "source": "builtin",
-  "runtime": "manifest-only",
+  "runtime": "process",
   "permissions": [
     "network",
     "useProvider",
@@ -27,20 +31,42 @@
   "requires": [],
   "optional": [],
   "contributes": {
-    "provider": {
-      "domain": "video",
+    "settings": {
+      "schemaVersion": 1,
+      "settingsPage": {
+        "label": "TMDB",
+        "description": "This product uses the TMDB API but is not endorsed or certified by TMDB."
+      },
       "fields": [
-        "providerIds",
+        {
+          "key": "apiKey",
+          "label": "TMDB 密钥",
+          "type": "string",
+          "description": "在 themoviedb.org 的账号设置里申请，API 密钥和读访问令牌都可以。只存在本机，查的时候发给 TMDB。",
+          "default": ""
+        }
+      ]
+    },
+    "provider": {
+      "action": "provider.searchCandidates",
+      "label": "TMDB",
+      "resultName": "影片",
+      "libraryKinds": [
+        "video"
+      ],
+      "queryFields": [
         "title",
         "originalTitle",
         "year",
-        "releaseDate",
-        "seasonNumber",
-        "episodeNumber",
-        "poster"
+        "seasonNumber"
       ],
-      "manualTrigger": true,
-      "candidateOnly": true
+      "requiredFields": [
+        "title"
+      ],
+      "matchFields": [
+        "episodeNumber"
+      ],
+      "requestsPerSecond": 2
     }
   },
   "compat": {
@@ -49,5 +75,5 @@
       "builtin.service-provider-tmdb"
     ]
   },
-  "status": "disabled"
+  "status": "ready"
 }

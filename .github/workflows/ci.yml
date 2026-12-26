@@ -108,6 +108,7 @@ jobs:
           -p momobako_service_archive_preview
           -p momobako_service_provider_bangumi
           -p momobako_service_provider_musicbrainz
+          -p momobako_service_provider_tmdb
 
   build-external-plugins:
     name: Build External Plugins and Nana package inputs

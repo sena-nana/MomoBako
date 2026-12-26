@@ -93,16 +93,20 @@ describe("API design snapshot contract", () => {
       .map((pluginDir) => JSON.parse(readFileSync(resolve("External/Plugins", pluginDir, "manifest.json"), "utf-8")))
       .filter((manifest) => manifest.contributes?.provider?.action);
 
-    expect(providers.map((manifest) => manifest.pluginId)).toEqual(["momobako.service.provider.musicbrainz"]);
+    expect(providers.map((manifest) => manifest.pluginId)).toEqual([
+      "momobako.service.provider.bangumi",
+      "momobako.service.provider.musicbrainz",
+      "momobako.service.provider.tmdb",
+    ]);
     for (const { permissions, runtime, contributes } of providers) {
       const { libraryKinds, queryFields, requiredFields = [], matchFields = [], requestsPerSecond } = contributes.provider;
       expect(permissions).toContain("network");
       expect(runtime).toBe("process");
       expect(libraryKinds.length).toBeGreaterThan(0);
       expect(queryFields).toEqual(expect.arrayContaining(requiredFields));
-      expect(queryFields).toEqual(["title", "artist", "album"]);
-      expect(matchFields.filter((key: string) => key !== "durationMs")).toEqual([]);
-      expect(requestsPerSecond).toBe(1);
+      expect(matchFields.filter((key: string) => !["durationMs", "episodeNumber"].includes(key))).toEqual([]);
+      expect(requestsPerSecond).toBeGreaterThan(0);
+      expect(requestsPerSecond).toBeLessThanOrEqual(2);
     }
   });
 
@@ -118,8 +122,8 @@ describe("API design snapshot contract", () => {
     }
   });
 
-  it("sends MusicBrainz the project homepage as contact, never a person", () => {
-    const source = readFileSync(resolve("External/Plugins/service-provider-musicbrainz/src/request.rs"), "utf-8");
+  it.each(["bangumi", "musicbrainz", "tmdb"])("sends %s the project homepage as contact, never a person", (service) => {
+    const source = readFileSync(resolve(`External/Plugins/service-provider-${service}/src/request.rs`), "utf-8");
     const agent = source.match(/const USER_AGENT: &str = concat!\(([\s\S]*?)\);/)?.[1] ?? "";
 
     expect(agent).toContain("MomoBako/");

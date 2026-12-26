@@ -77,11 +77,6 @@ const PROTECTED_FIELDS: &[&str] = &[
     CANDIDATES_KEY,
 ];
 
-/// 候选的这个字段是不是哪种库类型都能写。
-pub fn candidate_field_allowed(key: &str) -> bool {
-    CANDIDATE_FIELDS.contains(&key)
-}
-
 /// 装着这些插件时候选能写的字段里，`keys` 的哪些能写。桌面端列候选时用，和后端采纳时认的一样。
 pub fn writable_candidate_fields<'a>(
     manifests: &[PluginManifest],
@@ -111,6 +106,14 @@ pub fn candidate_field_vacant(
     }
 }
 
+/// 启用的插件声明的库类型。
+fn enabled_kinds(manifests: &[PluginManifest]) -> impl Iterator<Item = &serde_json::Value> {
+    manifests
+        .iter()
+        .filter(|manifest| manifest.enabled)
+        .filter_map(|manifest| manifest.contributes.get("libraryKind"))
+}
+
 /// 候选现在能写进素材的字段：通用的，加上启用的库类型插件在 `contributes.libraryKind.fields` 里声明的。
 /// 只属于某种库类型的字段（例如作品在某个网站上的编号）由插件声明，核心不写死。
 pub(super) struct CandidateFields {
@@ -123,12 +126,15 @@ impl CandidateFields {
     }
 
     fn of(manifests: &[PluginManifest]) -> Self {
-        Self::declared_by(
-            manifests
-                .iter()
-                .filter(|manifest| manifest.enabled)
-                .filter_map(|manifest| manifest.contributes.get("libraryKind")),
-        )
+        Self::declared_by(enabled_kinds(manifests))
+    }
+
+    /// 通用的，加上 `kinds` 这几种库类型声明的。联网候选源能拿哪些字段去查照这个认。
+    pub(super) fn of_kinds(manifests: &[PluginManifest], kinds: &[String]) -> Self {
+        Self::declared_by(enabled_kinds(manifests).filter(|kind| {
+            let id = kind.get("id").and_then(serde_json::Value::as_str);
+            id.is_some_and(|id| kinds.iter().any(|kind| kind == id))
+        }))
     }
 
     /// `kinds` 是各插件的 `contributes.libraryKind`。
@@ -144,7 +150,7 @@ impl CandidateFields {
     }
 
     pub(super) fn allows(&self, key: &str) -> bool {
-        candidate_field_allowed(key) || self.declared.contains(key)
+        CANDIDATE_FIELDS.contains(&key) || self.declared.contains(key)
     }
 }
 

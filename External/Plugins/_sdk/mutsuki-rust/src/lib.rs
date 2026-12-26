@@ -34,6 +34,8 @@ static EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 pub mod candidates;
 pub mod process;
+pub mod season;
+pub mod similarity;
 
 thread_local! {
     static PENDING_EVENTS: RefCell<Vec<DomainEvent>> = const { RefCell::new(Vec::new()) };

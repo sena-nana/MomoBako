@@ -168,10 +168,10 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 }
 ```
 
-- `queryFields` 是会发到网上的字段，界面上的说明照它生成，所以只写真的要发的。`matchFields` 只在本机打分，不能发出去，目前只接受 `durationMs`
+- `queryFields` 是会发到网上的字段，界面上的说明照它生成，所以只写真的要发的。只能写通用的候选字段，和 `libraryKinds` 里的类型自己声明的字段。`matchFields` 只在本机打分，不能发出去，目前只接受 `durationMs` 和 `episodeNumber`
 - 没有 `network` 权限、是 `manifest-only`、字段或次数不合规则的，宿主不注册这个源，原因写进系统日志。没有 `action` 的旧写法照常读取，不算联网源
-- 动作收到 `{ query, match }`，一次调用只发一个请求，交回 `{ status, candidates?, retryAfterSeconds?, message? }`；`status` 是 `found`、`notFound`、`networkError` 或 `throttled`。看不懂的应答返回错误
-- 限流、缓存、重试、取消和存结果都由宿主做，插件不要自己等、不要自己存。宿主等一次调用最多 30 秒，HTTP 超时要短得多
+- 动作收到 `{ query, match }`，一次调用尽量只发一个请求；要先搜再取详情的，照 `service-provider-tmdb` 写，`requestsPerSecond` 按最多几个请求往低里写。交回 `{ status, candidates?, retryAfterSeconds?, message? }`；`status` 是 `found`、`notFound`、`networkError` 或 `throttled`。看不懂的应答返回错误
+- 限流、缓存、重试、取消和存结果都由宿主做，插件不要自己等、不要自己存；同一批里反复要的同一份应答可以在内存里留几分钟。要密钥的写进 `contributes.settings`，没填时返回错误，说清到哪里填。宿主等一次调用最多 30 秒，HTTP 超时要短得多
 - 路径、文件名和资源库名不会交给插件，也不要去要。请求头里的联系方式写项目主页，不写个人邮箱
 - HTTP 地址做成只有测试能换的参数，用本机的假服务端测命中、没有结果、限流、断网、应答太大和看不懂的应答
 

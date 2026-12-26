@@ -4018,6 +4018,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "momobako_service_provider_tmdb"
+version = "0.2.0"
+dependencies = [
+ "momobako_mutsuki_plugin_sdk",
+ "reqwest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "momobako_source_eagle_library"
 version = "0.1.0"
 dependencies = [

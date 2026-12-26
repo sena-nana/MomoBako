@@ -93,6 +93,30 @@ fn the_entry_is_worded_from_the_manifest() {
     );
 }
 
+/// 随附的 TMDB 管影视，会发的字段一个不少写在按钮下面；集数只在本机比，不写。
+#[test]
+fn films_can_be_looked_up_on_tmdb() {
+    let manifests = [
+        include_str!("../../../../External/Plugins/service-provider-tmdb/manifest.json"),
+        include_str!("../../../../External/Plugins/library-video/manifest.json"),
+    ]
+    .map(|text| serde_json::from_str::<PluginManifest>(text).expect("随附清单"));
+    let providers = lookup_providers(&manifests);
+    let [provider] = providers.as_slice() else {
+        panic!("TMDB 没有注册：{providers:?}");
+    };
+    assert!(lookup_provider_serves(provider, Some("video")));
+    assert!(!lookup_provider_serves(provider, Some("anime")));
+    assert_eq!(
+        wording::notice(provider),
+        "会发送标题、原始标题、年份和季，不发送文件名和路径。"
+    );
+    assert_eq!(
+        wording::not_found(provider),
+        "没有找到匹配的影片。改一下标题或原始标题再试。"
+    );
+}
+
 #[test]
 fn a_lookup_runs_once_shows_progress_and_can_be_cancelled() {
     let mut model = scene("lookup-idle");

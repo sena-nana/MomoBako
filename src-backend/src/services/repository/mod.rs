@@ -84,9 +84,7 @@ use self::atomic_io::*;
 pub(crate) use self::cancellation::{CancellationCheck, NeverCancelled};
 pub(crate) use self::candidates::ParsedCandidates;
 use self::candidates::*;
-pub use self::candidates::{
-    candidate_field_allowed, candidate_field_vacant, writable_candidate_fields,
-};
+pub use self::candidates::{candidate_field_vacant, writable_candidate_fields};
 pub use self::contracts::*;
 use self::discovery::*;
 use self::export::*;

@@ -120,43 +120,22 @@ fn targets(model: &ShellViewModel, provider: &LookupProvider) -> Vec<String> {
     if ctx.trash {
         return Vec::new();
     }
-    let manifests = &model.admin.plugins;
-    let kind = |metadata: &BTreeMap<String, Value>| {
-        metadata
-            .get("libraryKind")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
     if model.files.selected.len() > 1 {
         return model
             .files
             .batch_rows(&ctx)
             .into_iter()
-            .filter(|row| {
-                let extension = row.extension.as_deref().unwrap_or_default();
-                lookup_provider_serves(
-                    provider,
-                    manifests,
-                    kind(&row.metadata).as_deref(),
-                    extension,
-                )
-            })
+            .filter(|row| lookup_provider_serves(provider, row.asset_kind.as_deref()))
             .filter_map(|row| row.asset_id.clone())
             .collect();
     }
     let Some(asset_id) = model.inspect.current_asset_id() else {
         return Vec::new();
     };
-    let metadata = super::inspect_metadata_view::current_card_metadata(model);
-    lookup_provider_serves(
-        provider,
-        manifests,
-        kind(&metadata).as_deref(),
-        &model.inspect.facts.extension,
-    )
-    .then(|| asset_id.to_string())
-    .into_iter()
-    .collect()
+    lookup_provider_serves(provider, completion::current_kind(model).as_deref())
+        .then(|| asset_id.to_string())
+        .into_iter()
+        .collect()
 }
 
 /// 这个来源的候选是不是由详情卡上的「联网查信息」显示。预览页没有这一块，候选照旧列在补全候选里。

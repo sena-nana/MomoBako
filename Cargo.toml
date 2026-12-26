@@ -25,6 +25,7 @@ members = [
   "External/Plugins/service-provider-bangumi",
   "External/Plugins/service-provider-dlsite",
   "External/Plugins/service-provider-musicbrainz",
+  "External/Plugins/service-provider-tmdb",
   "External/Plugins/source-eagle-library",
   "External/Plugins/source-netease-cloud-music",
 ]

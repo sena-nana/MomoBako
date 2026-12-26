@@ -109,7 +109,7 @@
 
 ### Online lookup
 
-- An online provider plugin turns a few metadata values into one request and classifies the answer. Everything else is host work, in `src-backend/src/services/repository/lookup.rs` and its submodules: which manifests register (`contribution.rs`), which values may leave (`query.rs`), pacing and throttle waits (`pace.rs`), the 30-day answer cache in the plugin's data directory (`cache.rs`), retries, cancellation and storing.
+- An online provider plugin turns a few metadata values into one request (a few when the service needs a search and then the details) and classifies the answer. Everything else is host work, in `src-backend/src/services/repository/lookup.rs` and its submodules: which manifests register (`contribution.rs`), which values may leave (`query.rs`), pacing and throttle waits (`pace.rs`), the 30-day answer cache in the plugin's data directory (`cache.rs`), retries, cancellation and storing.
 - The host hands the plugin only the values of the declared fields. Paths, filenames and library names never cross that boundary. Because import seeds `title` with the filename, a title nobody has written counts as missing.
 - Results are ordinary candidates in `providerCandidates`, so adoption, revisions and undo are the existing ones. Several candidates of one source are alternatives: batch adoption uses the first and never fills gaps from the others.
 - The lookup is the built-in task `momobako.metadata.lookup`. It holds no write lock while asking and takes it once per file to store. Unlike the other tasks it publishes progress while it runs, through the report callback the task runtime gives the executor.

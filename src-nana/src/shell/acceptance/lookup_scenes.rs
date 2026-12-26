@@ -15,7 +15,8 @@ use super::files_scenes::asset_detail;
 use super::group_scenes::show_group;
 use crate::backend::services::mutsuki_runner::PROTOCOL_METADATA_LOOKUP;
 use crate::backend::services::repository::{
-    AssetDetail, LookupOutcome, MetadataLookupItem, MetadataLookupResponse, TaskProgressSnapshot,
+    AssetDetail, FileBrowserEntry, LookupOutcome, MetadataLookupItem, MetadataLookupResponse,
+    TaskProgressSnapshot,
 };
 
 const PLUGIN: &str = "momobako.service.provider.musicbrainz";
@@ -54,21 +55,27 @@ fn start(model: &mut ShellViewModel) {
     model.lookup.take_effects();
 }
 
+/// 一个音频文件，主类型和后端判的一样。
+fn song(path: &str, size: i64, metadata: BTreeMap<String, Value>) -> FileBrowserEntry {
+    let mut entry = tagged_file(path, size, &[], metadata);
+    entry.asset_kind = Some("audio".into());
+    entry
+}
+
 /// 选中「夜航.flac」：填了标题和艺术家，没有专辑。
 fn song_scene() -> ShellViewModel {
     let mut base = Base::default();
     base.entries = vec![
-        tagged_file(
+        song(
             SONG,
             31_400_000,
-            &[],
             BTreeMap::from([
                 ("title".to_string(), "夜航".into()),
                 ("artist".to_string(), "林间".into()),
                 ("durationMs".to_string(), 316_000.into()),
             ]),
         ),
-        tagged_file("潮汐.flac", 24_800_000, &[], BTreeMap::new()),
+        song("潮汐.flac", 24_800_000, BTreeMap::new()),
     ];
     let mut model = base.model();
     model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(SONG.into())));
@@ -111,7 +118,7 @@ fn album_scene() -> ShellViewModel {
     let mut base = Base::default();
     base.entries = paths
         .iter()
-        .map(|path| tagged_file(path, 24_000_000, &[], BTreeMap::new()))
+        .map(|path| song(path, 24_000_000, BTreeMap::new()))
         .collect();
     let mut model = base.model();
     let last = paths.last().cloned();
@@ -210,7 +217,6 @@ fn found_scene(others: bool) -> ShellViewModel {
 fn grouped_scene(read: bool) -> ShellViewModel {
     let mut model = song_scene();
     for row in &mut model.files.rows {
-        row.asset_kind = Some("audio".into());
         row.metadata.insert("album".into(), "夜航集".into());
         row.metadata.insert("albumArtist".into(), "林间".into());
     }

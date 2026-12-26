@@ -18,18 +18,19 @@ pub(super) fn build_query(
     repo_id: &str,
     asset_id: &str,
     provider: &LookupProvider,
-    manifests: &[PluginManifest],
+    kinds: &AssetKinds,
 ) -> Result<Query, String> {
     let tx = connection.transaction().map_err(db_error)?;
     let summary = load_asset_summary_from_transaction(&tx, repo_id, asset_id)
         .map_err(db_error)?
         .ok_or_else(|| format!("asset not found: {asset_id}"))?;
     let entries = load_metadata_entries(&tx, asset_id).map_err(db_error)?;
-    let library_kind = entries
+    let metadata = entries
         .iter()
-        .find(|entry| entry.key == "libraryKind")
-        .and_then(|entry| entry.value.as_str());
-    if !lookup_provider_serves(provider, manifests, library_kind, &summary.extension) {
+        .map(|entry| (entry.key.clone(), entry.value.clone()))
+        .collect();
+    let kind = kinds.resolve(&summary.extension, &metadata);
+    if !lookup_provider_serves(provider, kind.as_deref()) {
         return Ok(Query::Settled(Answer::Unsupported));
     }
     let pick = |keys: &[String]| {
