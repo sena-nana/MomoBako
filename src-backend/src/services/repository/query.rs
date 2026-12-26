@@ -213,7 +213,33 @@ pub(super) fn prepare_preview_file_source(
     record_entry_access_in_connection(&connection, &request.repo_id, &entry_path)
         .map_err(db_error)?;
 
-    let metadata = fs::metadata(&file_path).map_err(io_error)?;
+    preview_source_of(&repo, request.repo_id, entry_path, &file_path)
+}
+
+/// 压缩包里取出来的文件 `file` 的预览来源，`request.path` 带着 `//`。访问记在最外面的包上。
+pub(super) fn prepare_archive_preview(
+    state: &RepositoryState,
+    request: FileReadRequest,
+    file: &Path,
+) -> Result<FilePreviewSourceResponse, String> {
+    let repo = state.load_repository_record(&request.repo_id)?;
+    let connection = state.open_repository_connection(
+        &repo.summary.repo_id,
+        &repo.summary.path,
+        &repo.backend_record,
+    )?;
+    let outer = normalize_entry_path(outer_archive(&request.path))?;
+    record_entry_access_in_connection(&connection, &request.repo_id, &outer).map_err(db_error)?;
+    preview_source_of(&repo, request.repo_id, request.path, file)
+}
+
+fn preview_source_of(
+    repo: &RepositoryRecord,
+    repo_id: String,
+    entry_path: String,
+    file_path: &Path,
+) -> Result<FilePreviewSourceResponse, String> {
+    let metadata = fs::metadata(file_path).map_err(io_error)?;
     let modified_at = metadata
         .modified()
         .ok()
@@ -234,7 +260,7 @@ pub(super) fn prepare_preview_file_source(
     );
 
     Ok(FilePreviewSourceResponse {
-        repo_id: request.repo_id,
+        repo_id,
         path: entry_path,
         token,
         local_path: Some(file_path.to_string_lossy().to_string()),

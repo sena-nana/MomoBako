@@ -5,7 +5,7 @@ use crate::services::mutsuki_host::{self, ReaderKind};
 use crate::services::repository::progress::overlay_asset_progress;
 
 impl RepositoryState {
-    /// 归插件解的图、书的封面、字体的样张和模型的样子，在取写锁以前先准备好画面。已经有缩略图、不归插件解或不是要生成的，什么都不做。
+    /// 归插件解的图、书的封面、字体的样张、模型的样子和压缩包的拼图，在取写锁以前先准备好画面。已经有缩略图、不归插件解或不是要生成的，什么都不做。
     pub(crate) fn prepare_thumbnail(&self, request: &ThumbnailRequest) -> PreparedThumbnail {
         let refresh = match request.action.as_deref() {
             None | Some("ensure") => false,
@@ -17,7 +17,9 @@ impl RepositoryState {
         let opened = [ReaderKind::Font, ReaderKind::Model]
             .into_iter()
             .find(|kind| mutsuki_host::plugin_opens(*kind, extension));
-        if !book && opened.is_none() && !mutsuki_host::plugin_decodes(extension) {
+        let name = request.path.rsplit('/').next().unwrap_or_default();
+        let archive = !book && mutsuki_host::plugin_opens_archive(name);
+        if !book && !archive && opened.is_none() && !mutsuki_host::plugin_decodes(extension) {
             return None;
         }
         if !refresh && self.has_thumbnail(request).unwrap_or(false) {
@@ -27,6 +29,14 @@ impl RepositoryState {
             repo_id: request.repo_id.clone(),
             path: request.path.clone(),
         });
+        if archive {
+            // 包里没有图的不拼，界面照元数据写装箱单。
+            let metadata = self.metadata_of_file(request).unwrap_or_default();
+            return match path {
+                Ok(path) => draw_archive_collage(&path, &metadata),
+                Err(error) => Some(Err(error)),
+            };
+        }
         Some(path.and_then(|path| {
             if book {
                 if refresh {
@@ -271,6 +281,7 @@ impl RepositoryState {
         let source = ThumbnailSource {
             prepared,
             paged: has_page_count(&metadata),
+            collage: !collage_entries(&metadata).is_empty(),
             climb: cover_climb(&entry_path, cover_path.as_deref(), cover_name.as_deref()),
         };
         let existing_record =

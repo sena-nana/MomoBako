@@ -198,6 +198,15 @@ impl RepositoryState {
         query::read_file(self, request)
     }
 
+    /// 压缩包里文件的预览来源，访问记在最外面的包上。
+    pub(crate) fn prepare_archive_preview(
+        &self,
+        request: FileReadRequest,
+        file: &Path,
+    ) -> Result<FilePreviewSourceResponse, String> {
+        query::prepare_archive_preview(self, request, file)
+    }
+
     pub fn resolve_file_path(
         &self,
         request: FileReadRequest,

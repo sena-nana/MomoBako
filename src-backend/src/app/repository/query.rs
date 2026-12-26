@@ -4,7 +4,7 @@ use crate::services::mutsuki_host::{
     self, BookPages, FontFile, ModelFile, PluginImage, ReaderKind, TextBlock, TextBook,
 };
 use crate::services::repository::{
-    AssetDetail, AssetGroupMembers, AssetProgress, CacheSnapshot, ContinueEntry,
+    is_archive_path, AssetDetail, AssetGroupMembers, AssetProgress, CacheSnapshot, ContinueEntry,
     ContinueListRequest, FacetRequest, FacetResponse, FileBrowserSnapshot,
     FilePreviewSourceResponse, FileReadRequest, GroupRequest, GroupResponse, MetadataBatchRequest,
     MetadataBatchResponse, MetadataBatchUndoRequest, MetadataCandidatesRequest,
@@ -15,7 +15,7 @@ use crate::services::runtime::RepositoryRuntime;
 
 #[derive(Clone)]
 pub struct RepositoryQueryService {
-    runtime: RepositoryRuntime,
+    pub(super) runtime: RepositoryRuntime,
 }
 
 impl RepositoryQueryService {
@@ -140,6 +140,10 @@ impl RepositoryQueryService {
     }
 
     pub fn read_file(&self, request: FileReadRequest) -> Result<Vec<u8>, String> {
+        if is_archive_path(&request.path) {
+            let file = self.resolve_file_path(request)?;
+            return std::fs::read(file).map_err(|error| format!("文件读不出来：{error}"));
+        }
         self.runtime.read(move |state| state.read_file(request))
     }
 
@@ -288,19 +292,13 @@ impl RepositoryQueryService {
         Ok(model)
     }
 
-    /// 本地文件的绝对路径，给边读边解的播放用。检查和 `read_file` 相同，不记访问。
-    pub fn resolve_file_path(
-        &self,
-        request: FileReadRequest,
-    ) -> Result<std::path::PathBuf, String> {
-        self.runtime
-            .read(move |state| state.resolve_file_path(request))
-    }
-
     pub fn prepare_preview_file_source(
         &self,
         request: FileReadRequest,
     ) -> Result<FilePreviewSourceResponse, String> {
+        if is_archive_path(&request.path) {
+            return self.prepare_archive_preview(request);
+        }
         self.runtime
             .write(move |state| state.prepare_preview_file_source(request))
     }

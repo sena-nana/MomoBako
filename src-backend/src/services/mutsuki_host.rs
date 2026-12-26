@@ -3,8 +3,12 @@
 //! 包发现、依赖解析、artifact 校验和 staging 由 Momo 负责；ABI 生命周期、有限队列和
 //! wire 请求由 mutsuki-plugin-host 负责。这里仅维护产品 generation、调用计数和协议路由；进程插件的
 //! 协议和重启在 `process.rs`，界面调用的通道在 `ui_lane.rs`，图片解码在 `image_decoder.rs`，
-//! 漫画取页在 `page_reader.rs`，字体和 3D 模型在 `asset_reader.rs`。
+//! 漫画取页在 `page_reader.rs`，字体和 3D 模型在 `asset_reader.rs`，压缩包在 `archive_reader.rs`。
 
+mod archive_names;
+mod archive_reader;
+#[cfg(test)]
+mod archive_reader_tests;
 mod asset_reader;
 #[cfg(test)]
 mod asset_reader_tests;
@@ -47,6 +51,11 @@ use mutsuki_runtime_contracts::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use self::archive_reader::ArchiveReaderTable;
+pub(crate) use self::archive_reader::{open_archive, peek_archive, Stop};
+pub use self::archive_reader::{
+    plugin_opens_archive, ArchiveFile, ArchiveLock, OpenArchive, Opened,
+};
 pub(crate) use self::asset_reader::reader_thumbnail;
 use self::asset_reader::AssetReaderTable;
 pub use self::asset_reader::{
@@ -56,8 +65,8 @@ pub use self::asset_reader::{
 pub(crate) use self::image_decoder::retry_image_decode;
 use self::image_decoder::DecoderTable;
 pub use self::image_decoder::{decode_image_with_plugin, plugin_decodes, PluginImage};
-pub(crate) use self::page_reader::book_cover;
 use self::page_reader::PageReaderTable;
+pub(crate) use self::page_reader::{book_cover, decode_page as decode_picture};
 pub use self::page_reader::{
     list_book_pages, plugin_reads_pages, read_book_pages, retry_book, BookPage, BookPages,
     PageHeading,
@@ -103,6 +112,7 @@ pub struct MomoPluginRuntime {
     text_readers: RwLock<Arc<TextReaderTable>>,
     font_readers: RwLock<Arc<AssetReaderTable>>,
     model_readers: RwLock<Arc<AssetReaderTable>>,
+    archive_readers: RwLock<Arc<ArchiveReaderTable>>,
     generation: AtomicU64,
     next_invocation: AtomicU64,
 }
@@ -140,6 +150,7 @@ impl MomoPluginRuntime {
             text_readers: RwLock::default(),
             font_readers: RwLock::default(),
             model_readers: RwLock::default(),
+            archive_readers: RwLock::default(),
             generation: AtomicU64::new(0),
             next_invocation: AtomicU64::new(1),
         }
@@ -157,12 +168,14 @@ impl MomoPluginRuntime {
         let asset_table = |kind| Arc::new(AssetReaderTable::new(kind, &service_root, &specs));
         let font_readers = asset_table(ReaderKind::Font);
         let model_readers = asset_table(ReaderKind::Model);
+        let archive_readers = Arc::new(ArchiveReaderTable::new(&service_root, &specs));
         if generation == 1 {
             decoders.clear_leftovers();
             page_readers.clear_leftovers();
             text_readers.clear_leftovers();
             font_readers.clear_leftovers();
             model_readers.clear_leftovers();
+            archive_readers.clear_leftovers();
         }
         let previous = {
             let mut slots = self
@@ -185,6 +198,10 @@ impl MomoPluginRuntime {
                 .text_readers
                 .write()
                 .map_err(|_| "Momo 文字书插件表的锁已损坏。".to_string())? = text_readers;
+            *self
+                .archive_readers
+                .write()
+                .map_err(|_| "Momo 压缩包插件表的锁已损坏。".to_string())? = archive_readers;
             for (table, next) in [
                 (&self.font_readers, font_readers),
                 (&self.model_readers, model_readers),
@@ -215,6 +232,13 @@ impl MomoPluginRuntime {
 
     fn text_readers(&self) -> Arc<TextReaderTable> {
         self.text_readers
+            .read()
+            .map(|table| table.clone())
+            .unwrap_or_default()
+    }
+
+    fn archive_readers(&self) -> Arc<ArchiveReaderTable> {
+        self.archive_readers
             .read()
             .map(|table| table.clone())
             .unwrap_or_default()

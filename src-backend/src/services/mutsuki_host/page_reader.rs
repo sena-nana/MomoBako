@@ -438,8 +438,8 @@ impl Reader {
     }
 }
 
-/// 解一页。宿主按内容认格式；扩展名归图片解码插件管的交给它。
-pub(super) fn decode_page(file: &Path, name: &str, edge: u32) -> Result<PluginImage, String> {
+/// 解一页，也给压缩包里的图用。宿主按内容认格式；扩展名归图片解码插件管的交给它。
+pub(crate) fn decode_page(file: &Path, name: &str, edge: u32) -> Result<PluginImage, String> {
     let extension = name
         .rsplit_once('.')
         .map(|(_, extension)| extension)

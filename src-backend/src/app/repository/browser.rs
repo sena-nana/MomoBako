@@ -1,16 +1,16 @@
 //! File-browser orchestration for repository entries and trash operations.
 
 use crate::services::repository::{
-    FileBatchRenameRequest, FileBatchRenameResponse, FileBrowserRequest, FileBrowserSnapshot,
-    FileCreateRequest, FileRenameRequest, OrganizePlanSummary, OrganizePreviewRequest,
-    OrganizePreviewResponse, RepositoryTreeSnapshot, ThumbnailRequest, ThumbnailResponse,
-    TrashMutationRequest,
+    is_archive_path, FileBatchRenameRequest, FileBatchRenameResponse, FileBrowserRequest,
+    FileBrowserSnapshot, FileCreateRequest, FileRenameRequest, OrganizePlanSummary,
+    OrganizePreviewRequest, OrganizePreviewResponse, RepositoryTreeSnapshot, ThumbnailRequest,
+    ThumbnailResponse, TrashMutationRequest,
 };
 use crate::services::runtime::RepositoryRuntime;
 
 #[derive(Clone)]
 pub struct FileBrowserService {
-    runtime: RepositoryRuntime,
+    pub(super) runtime: RepositoryRuntime,
 }
 
 impl FileBrowserService {
@@ -80,6 +80,9 @@ impl FileBrowserService {
 
     /// 生成、保存、清除或恢复条目缩略图。解码插件的等待放在取写锁以前。
     pub fn ensure_thumbnail(&self, request: ThumbnailRequest) -> Result<ThumbnailResponse, String> {
+        if is_archive_path(&request.path) {
+            return self.archive_thumbnail(request);
+        }
         let prepared = self
             .runtime
             .read(|state| Ok(state.prepare_thumbnail(&request)))?;

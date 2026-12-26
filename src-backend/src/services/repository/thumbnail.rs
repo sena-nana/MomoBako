@@ -17,24 +17,65 @@ pub(super) struct ThumbnailSource {
     pub paged: bool,
     /// 音频找封面能往上看几层文件夹，见 [`cover_climb`]。
     pub climb: usize,
+    /// 压缩包里有能拼成缩略图的图。
+    pub collage: bool,
 }
 
 /// 能不能为这个文件生成缩略图：仓库能本地读，扩展名是图片、视频或音频（音频取封面，见 `audio_tags`），或者有插件能解、能取页。
 fn thumbnail_generator_supports(
     repo: &RepositoryRecord,
     file: &DiscoveredFile,
-    paged: bool,
+    source: &ThumbnailSource,
 ) -> bool {
     let extension = file.extension.to_lowercase();
     repository_supports_local_read_access(repo)
-        && (image_codec::is_image_extension(&extension)
-            || is_video_extension(&extension)
-            || audio_tags::has_cover_support(&extension)
-            || mutsuki_host::plugin_decodes(&extension)
-            || mutsuki_host::plugin_reads_pages(&extension, paged)
-            || mutsuki_host::plugin_reads_text(&extension)
-            || mutsuki_host::plugin_opens(ReaderKind::Font, &extension)
-            || mutsuki_host::plugin_opens(ReaderKind::Model, &extension))
+        && (can_draw_thumbnail(&extension)
+            || mutsuki_host::plugin_reads_pages(&extension, source.paged)
+            || source.collage)
+}
+
+/// 只看扩展名，能不能画出缩略图。
+pub(super) fn can_draw_thumbnail(extension: &str) -> bool {
+    let extension = extension.to_ascii_lowercase();
+    image_codec::is_image_extension(&extension)
+        || is_video_extension(&extension)
+        || audio_tags::has_cover_support(&extension)
+        || mutsuki_host::plugin_decodes(&extension)
+        || mutsuki_host::plugin_reads_pages(&extension, false)
+        || mutsuki_host::plugin_reads_text(&extension)
+        || mutsuki_host::plugin_opens(ReaderKind::Font, &extension)
+        || mutsuki_host::plugin_opens(ReaderKind::Model, &extension)
+}
+
+/// 照扩展名给一个本地文件画缩略图，写到 `thumbnail`。文件里本来就没有画面（没有封面的音频）时交回假。
+///
+/// 给没有素材记录的文件用（压缩包里取出来的）；资源库里的走 [`ensure_thumbnail_for_file`]。
+pub(super) fn draw_thumbnail_of(
+    file: &Path,
+    extension: &str,
+    thumbnail: &Path,
+) -> Result<bool, String> {
+    let extension = extension.to_ascii_lowercase();
+    if image_codec::is_image_extension(&extension) {
+        return generate_image_thumbnail(file, thumbnail).map(|()| true);
+    }
+    if audio_tags::has_cover_support(&extension) {
+        return generate_audio_thumbnail(file, thumbnail, 0);
+    }
+    if is_video_extension(&extension) {
+        return generate_video_thumbnail(file, thumbnail).map(|()| true);
+    }
+    let opened = [ReaderKind::Font, ReaderKind::Model]
+        .into_iter()
+        .find(|kind| mutsuki_host::plugin_opens(*kind, &extension));
+    let drawn = match opened {
+        Some(kind) => mutsuki_host::reader_thumbnail(kind, file, &extension, THUMBNAIL_SIZE)?,
+        None if mutsuki_host::plugin_decodes(&extension) => {
+            mutsuki_host::decode_image_with_plugin(file, &extension, THUMBNAIL_SIZE)?
+        }
+        None => mutsuki_host::book_cover(file, &extension, THUMBNAIL_SIZE)?,
+    };
+    write_thumbnail_image(drawn.image, thumbnail).map(|()| true)
 }
 
 /// 元数据里有没有页数。取页插件认出普通压缩包是书时写下它。
@@ -123,7 +164,7 @@ fn generate_thumbnail_for_file(
     file: &DiscoveredFile,
     source: ThumbnailSource,
 ) -> Result<Option<String>, String> {
-    if !thumbnail_generator_supports(repo, file, source.paged) {
+    if !thumbnail_generator_supports(repo, file, &source) {
         return Ok(None);
     }
     match write_generated_thumbnail(repo, repo_root, thumbnail_root, file, source) {
@@ -170,7 +211,7 @@ pub(super) fn ensure_thumbnail_for_file(
         }
         return generate_thumbnail_for_file(repo, repo_root, thumbnail_root, file, source);
     }
-    if !thumbnail_generator_supports(repo, file, source.paged) {
+    if !thumbnail_generator_supports(repo, file, &source) {
         return Ok(existing);
     }
     write_generated_thumbnail(repo, repo_root, thumbnail_root, file, source).map_err(|error| {
@@ -470,7 +511,7 @@ pub(super) fn generate_image_thumbnail(
 }
 
 /// 缩小后存成 JPEG。透明图先垫底色；灰度和 16 位的先换成 8 位彩色，JPEG 存不了。
-fn write_thumbnail_image(image: image::DynamicImage, path: &Path) -> Result<(), String> {
+pub(super) fn write_thumbnail_image(image: image::DynamicImage, path: &Path) -> Result<(), String> {
     image_codec::flatten(image)
         .thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE)
         .into_rgb8()

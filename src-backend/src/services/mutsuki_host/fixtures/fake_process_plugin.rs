@@ -1,6 +1,6 @@
 //! 测试用的假进程插件，只用标准库，由 `test_plugin.rs` 在测试时现编。
 //!
-//! 图片解码（`image.decode`）按文件名决定行为，取页（`book.list`、`book.extract`）和文字书（`text.*`）按书的内容，字体和模型（`asset.*`）按文件的内容，别的按请求里的 `mode`；请求有 `log` 时先把 `tag` 追加到那个文件，
+//! 图片解码（`image.decode`）按文件名决定行为，取页（`book.list`、`book.extract`）和文字书（`text.*`）按书的内容，字体和模型（`asset.*`）和压缩包（`pack.*`）按文件的内容，别的按请求里的 `mode`；请求有 `log` 时先把 `tag` 追加到那个文件，
 //! 测试靠它核对调用有没有被重放。
 
 use std::io::{BufRead, Write};
@@ -142,18 +142,84 @@ fn asset(line: &str, method: &str) -> Result<String, String> {
     }
 }
 
-/// 默认元数据：一批里有名字带 `crash` 的就退出，别的都填上标题。
+/// 假的压缩包是一份文字，一行一个文件，写成「路径|内容」；内容是 `@名字` 时用同目录里的那个文件，`!` 开头的取不出来。
+/// 第一行是「密码 123」时要密码，是「solid」时整包一起压。每个新编号先说一次还没做完。
+/// 列内容时记一行「list 包名」，取文件时记「编号,编号 包名」。
+fn pack(line: &str, method: &str, asked: &mut std::collections::HashSet<String>) -> Result<String, String> {
+    let job = value(line, "jobId").unwrap().to_string();
+    if method == "pack.cancel" {
+        return Ok("{}".into());
+    }
+    if asked.insert(job) {
+        return Ok("{\"pending\":true,\"bytes\":1}".into());
+    }
+    let source = value(line, "absolutePath").unwrap().replace("\\\\", "\\");
+    let source = std::path::Path::new(&source);
+    let name = source.file_name().unwrap().to_string_lossy();
+    let text = std::fs::read_to_string(source).unwrap();
+    let mut files = text.lines().collect::<Vec<_>>();
+    let mut solid = false;
+    if let Some(password) = files[0].strip_prefix("密码 ") {
+        let given = value(line, "password");
+        if given != Some(password) {
+            return Ok(format!("{{\"needPassword\":true,\"wrongPassword\":{}}}", given.is_some()));
+        }
+        files.remove(0);
+    } else if files[0] == "solid" {
+        solid = true;
+        files.remove(0);
+    }
+    if files[0] == "broken" {
+        return Err("少第 2 卷，现在打不开".into());
+    }
+    if method == "pack.list" {
+        note_call(source, &format!("list {name}"));
+        let entries = files.iter().enumerate().map(|(index, file)| {
+            let (path, text) = file.split_once('|').unwrap();
+            // 编号故意不从 0 起。
+            format!("{{\"index\":{},\"path\":\"{path}\",\"directory\":{},\"size\":{},\"modifiedAt\":\"2024-05-06T07:08:09Z\"}}", index + 10, path.ends_with('/'), text.len())
+        });
+        let entries = entries.collect::<Vec<_>>().join(",");
+        return Ok(format!("{{\"format\":\"ZIP\",\"solid\":{solid},\"entries\":[{entries}]}}"));
+    }
+    let mut indexes = Vec::new();
+    let mut replies = Vec::new();
+    for part in line.split("\"index\":").skip(1) {
+        let index = part.split([',', '}']).next().unwrap();
+        let output = value(part, "outputPath").unwrap().replace("\\\\", "\\");
+        let text = files[index.parse::<usize>().unwrap() - 10].split_once('|').unwrap().1;
+        indexes.push(index);
+        let error = if text.starts_with('!') {
+            "\"校验对不上\"".to_string()
+        } else {
+            match text.strip_prefix('@') {
+                Some(other) => drop(std::fs::copy(source.with_file_name(other), output).unwrap()),
+                None => std::fs::write(output, text.replace(';', "\n")).unwrap(),
+            }
+            "null".to_string()
+        };
+        replies.push(format!("{{\"index\":{index},\"error\":{error}}}"));
+    }
+    note_call(source, &format!("{} {name}", indexes.join(",")));
+    Ok(format!("{{\"files\":[{}]}}", replies.join(",")))
+}
+
+/// 默认元数据：一批里有名字带 `crash` 的就退出，名字带「拼图」的说有哪几张图能拼，别的都填上歌手。
 fn defaults(line: &str) -> String {
     let paths = line.split("\"path\":\"").skip(1);
     let paths = paths.map(|rest| rest.split('"').next().unwrap()).collect::<Vec<_>>();
     if paths.iter().any(|path| path.contains("crash")) {
         std::process::exit(6);
     }
-    let filled = paths.iter().map(|path| format!("\"{path}\":{{\"artist\":\"插件填的\"}}"));
+    let filled = paths.iter().map(|path| match path.contains("拼图") {
+        true => format!("\"{path}\":{{\"previewEntries\":[\"图/1.png\",\"坏.png\",\"图/2.png\"]}}"),
+        false => format!("\"{path}\":{{\"artist\":\"插件填的\"}}"),
+    });
     format!("{{\"defaultsByPath\":{{{}}}}}", filled.collect::<Vec<_>>().join(","))
 }
 
 fn main() {
+    let mut asked = std::collections::HashSet::new();
     let mut out = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
@@ -195,6 +261,13 @@ fn main() {
         }
         if let Some(method) = value(&line, "method").filter(|method| method.starts_with("asset.")) {
             reply(match asset(&line, method) {
+                Ok(output) => format!("\"ok\":true,\"output\":{output}"),
+                Err(error) => format!("\"ok\":false,\"error\":\"{error}\""),
+            });
+            continue;
+        }
+        if let Some(method) = value(&line, "method").filter(|method| method.starts_with("pack.")) {
+            reply(match pack(&line, method, &mut asked) {
                 Ok(output) => format!("\"ok\":true,\"output\":{output}"),
                 Err(error) => format!("\"ok\":false,\"error\":\"{error}\""),
             });

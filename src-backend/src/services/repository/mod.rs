@@ -22,6 +22,8 @@ use crate::services::child_process;
 
 mod action;
 mod api_design;
+mod archive_collage;
+mod archive_extract;
 mod asset_group;
 mod asset_kind;
 mod asset_mutation;
@@ -77,10 +79,17 @@ mod trash;
 mod utils;
 
 use self::api_design::*;
+use self::archive_collage::*;
+pub(crate) use self::archive_extract::Extraction;
 use self::asset_group::*;
 use self::asset_kind::*;
 use self::asset_mutation::*;
 use self::atomic_io::*;
+pub use self::browser::is_archive_path;
+use self::browser::locate;
+pub(crate) use self::browser::{
+    archive_file, archive_thumbnail, browse_archive, outer_archive, unlock_archive,
+};
 pub(crate) use self::cancellation::{CancellationCheck, NeverCancelled};
 pub(crate) use self::candidates::ParsedCandidates;
 use self::candidates::*;
@@ -110,7 +119,9 @@ use self::plugin::{
     parser_block_reason, plugin_legacy_ids, read_plugin_manifest_from_archive,
     resolve_plugin_manifest_dependencies, shutdown_helper_state_dir,
 };
-pub(crate) use self::plugin::{asset_reader_of, image_decoder_of, page_reader_of, text_reader_of};
+pub(crate) use self::plugin::{
+    archive_reader_of, asset_reader_of, image_decoder_of, page_reader_of, text_reader_of,
+};
 #[cfg(test)]
 use self::plugin::{is_repository_backend_plugin, parse_plugin_manifest};
 pub use self::plugin::{PLUGIN_UI_CALL_TIMEOUT, PLUGIN_UI_REQUEST_LIMIT};
@@ -123,6 +134,7 @@ pub(crate) use self::plugin_runtime::{
 pub(crate) use self::plugin_runtime::{native_plugin_specs, NativePluginSpec};
 use self::read_model::*;
 use self::records::*;
+pub(crate) use self::registry_store::is_internal_repository_dir;
 use self::registry_store::*;
 use self::revision::{open_repository, patch_asset};
 use self::schema::*;

@@ -38,7 +38,7 @@ pub(super) fn legacy_repository_meta_dir(repo_root: &Path) -> PathBuf {
     repo_root.join(LEGACY_REPO_META_DIR)
 }
 
-pub(super) fn is_internal_repository_dir(name: &str) -> bool {
+pub(crate) fn is_internal_repository_dir(name: &str) -> bool {
     name == REPO_META_DIR || name == LEGACY_REPO_META_DIR
 }
 

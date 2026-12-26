@@ -4,14 +4,15 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 use crate::services::repository::{
-    DownloaderPlaylistRequest, EagleLibraryImportRequest, EagleLibraryImportResponse,
-    EntryDeleteRequest, EntryDeleteResponse, EntryPlaybackRequest, EntryPlaybackSourceResponse,
-    FileArchiveImportRequest, FileBrowserSnapshot, FileCopyRequest, FileImportRequest,
-    FileImportResponse, FileMoveRequest, MetadataLookupRequest, MetadataLookupResponse,
-    OrganizePlanRequest, OrganizeResult, OrganizeRunRequest, RepositoryActionRunRequest,
-    RepositoryActionRunResponse, RepositoryExportRequest, RepositoryExportResponse,
-    RepositoryFolderRequest, RepositoryMutationRequest, RepositoryMutationResponse,
-    RepositoryRelocateRequest, SyncRequest, SyncResult, ThumbnailRequest, ThumbnailResponse,
+    ArchiveExtractRequest, ArchiveExtractResponse, DownloaderPlaylistRequest,
+    EagleLibraryImportRequest, EagleLibraryImportResponse, EntryDeleteRequest, EntryDeleteResponse,
+    EntryPlaybackRequest, EntryPlaybackSourceResponse, FileArchiveImportRequest,
+    FileBrowserSnapshot, FileCopyRequest, FileImportRequest, FileImportResponse, FileMoveRequest,
+    MetadataLookupRequest, MetadataLookupResponse, OrganizePlanRequest, OrganizeResult,
+    OrganizeRunRequest, RepositoryActionRunRequest, RepositoryActionRunResponse,
+    RepositoryExportRequest, RepositoryExportResponse, RepositoryFolderRequest,
+    RepositoryMutationRequest, RepositoryMutationResponse, RepositoryRelocateRequest, SyncRequest,
+    SyncResult, ThumbnailRequest, ThumbnailResponse,
 };
 
 pub const PROTOCOL_REPOSITORY_CREATE: &str = "momobako.repository.create";
@@ -22,6 +23,7 @@ pub const PROTOCOL_REPOSITORY_EXPORT: &str = "momobako.repository.export";
 pub const PROTOCOL_REPOSITORY_SYNC: &str = "momobako.repository.sync";
 pub const PROTOCOL_ENTRY_IMPORT: &str = "momobako.entry.import";
 pub const PROTOCOL_ARCHIVE_IMPORT: &str = "momobako.archive.import";
+pub const PROTOCOL_ARCHIVE_EXTRACT: &str = "momobako.archive.extract";
 pub const PROTOCOL_EAGLE_IMPORT: &str = "momobako.eagle.import";
 pub const PROTOCOL_ENTRY_COPY: &str = "momobako.entry.copy";
 pub const PROTOCOL_ENTRY_MOVE: &str = "momobako.entry.move";
@@ -78,6 +80,8 @@ task_protocol!(/// 从外部路径导入文件。
     EntryImport, PROTOCOL_ENTRY_IMPORT, FileImportRequest => FileImportResponse);
 task_protocol!(/// 解开 ZIP 导入。
     ArchiveImport, PROTOCOL_ARCHIVE_IMPORT, FileArchiveImportRequest => FileBrowserSnapshot);
+task_protocol!(/// 把压缩包里的文件取出来放进资源库。
+    ArchiveExtract, PROTOCOL_ARCHIVE_EXTRACT, ArchiveExtractRequest => ArchiveExtractResponse);
 task_protocol!(/// 导入 Eagle 资源库。
     EagleImport, PROTOCOL_EAGLE_IMPORT, EagleLibraryImportRequest => EagleLibraryImportResponse);
 task_protocol!(/// 复制条目。
@@ -103,7 +107,7 @@ task_protocol!(/// 联网查一批素材的信息，结果存成候选。
 
 /// 返回宿主内建 runner 接受的全部协议。
 #[cfg(test)]
-const fn all() -> [&'static str; 19] {
+const fn all() -> [&'static str; 20] {
     [
         PROTOCOL_REPOSITORY_CREATE,
         PROTOCOL_REPOSITORY_IMPORT,
@@ -113,6 +117,7 @@ const fn all() -> [&'static str; 19] {
         PROTOCOL_REPOSITORY_SYNC,
         PROTOCOL_ENTRY_IMPORT,
         PROTOCOL_ARCHIVE_IMPORT,
+        PROTOCOL_ARCHIVE_EXTRACT,
         PROTOCOL_EAGLE_IMPORT,
         PROTOCOL_ENTRY_COPY,
         PROTOCOL_ENTRY_MOVE,

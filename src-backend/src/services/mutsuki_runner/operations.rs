@@ -12,10 +12,10 @@ use serde_json::{json, Value};
 
 use super::protocols::*;
 use crate::services::repository::{
-    download_playlist_with_progress_cancellable, CancellationCheck, DownloaderPlaylistRequest,
-    EntryDeleteRequest, EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest,
-    FileDeleteRequest, Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled,
-    PluginLookupHost, RepositoryState,
+    download_playlist_with_progress_cancellable, ArchiveExtractProgress, ArchiveExtractRequest,
+    CancellationCheck, DownloaderPlaylistRequest, EntryDeleteRequest, EntryDeleteResponse,
+    EntryPlaybackProgressEvent, EntryPlaybackRequest, Extraction, FileDeleteRequest, Lookup,
+    LookupProgress, MetadataLookupRequest, NeverCancelled, PluginLookupHost, RepositoryState,
 };
 use crate::services::runtime::{sync_watched_paths, RepositoryRuntime};
 
@@ -190,6 +190,7 @@ impl<'a> RepositoryTaskExecutor<'a> {
             PROTOCOL_PLAYBACK_PREPARE => self.prepare_playback(task, events),
             PROTOCOL_PLAYLIST_DOWNLOAD => self.download_playlist(task, events),
             PROTOCOL_METADATA_LOOKUP => self.lookup_metadata(task, events),
+            PROTOCOL_ARCHIVE_EXTRACT => self.extract_archive(task, events),
             protocol_id => Err(runtime_error(
                 "task.unsupported",
                 protocol_id,
@@ -266,6 +267,34 @@ impl<'a> RepositoryTaskExecutor<'a> {
             .checkpoint()
             .map_err(|error| operation_error(task, error))?;
         encode_result(task, response, events)
+    }
+
+    /// 从压缩包里取文件：解压时不占写锁，摆好一批、最后同步时各占一次。
+    fn extract_archive(
+        &self,
+        task: &Task,
+        events: &mut Vec<DomainEvent>,
+    ) -> Result<RunnerResult, RuntimeError> {
+        let operation = decode_request::<ArchiveExtractRequest>(task).and_then(|request| {
+            let report = |progress: ArchiveExtractProgress| {
+                if let Err(error) = self.report_live(progress) {
+                    eprintln!("archive progress could not be encoded: {error}");
+                }
+            };
+            // 等锁时不看取消：已经放进去的要同步完才能停。
+            let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
+                let _guard = acquire_cancellable_lock(&self.runtime.write_lock, &NeverCancelled)?;
+                work()
+            };
+            Extraction {
+                state: &self.runtime.repository_state,
+                cancellation: self.cancellation,
+                report: &report,
+                locked: &locked,
+            }
+            .run(request)
+        });
+        finish_operation(task, events, operation)
     }
 
     /// 联网查信息：问的时候不占写锁，每查到一个占一次锁马上存。取消以后已经问到的照样存，所以存的这一步

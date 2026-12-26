@@ -72,6 +72,29 @@ pub(super) fn metadata_defaults_for_file_system_entries(
     metadata_defaults_for_entries(service_root, entries, &NeverCancelled)
 }
 
+/// 不在资源库里的一个文件的默认元数据：压缩包里取出来的，`path` 只用来认它。
+pub(super) fn defaults_of_file(
+    service_root: &Path,
+    path: &str,
+    file: &Path,
+) -> Result<BTreeMap<String, serde_json::Value>, String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let extension = name.rsplit_once('.').map_or("", |(_, end)| end);
+    let entry = MetadataDefaultsBatchEntry {
+        path: path.to_string(),
+        absolute_path: Some(file.to_string_lossy().into_owned()),
+        name: name.to_string(),
+        extension: extension.to_lowercase(),
+        kind: "file".to_string(),
+        provider_id: None,
+        provider_item_id: None,
+        source_metadata: None,
+        metadata: None,
+    };
+    let mut filled = metadata_defaults_for_entries(service_root, vec![entry], &NeverCancelled)?;
+    Ok(filled.remove(path).unwrap_or_default())
+}
+
 /// 一次交给插件多少个文件。插件可能要逐个打开文件，整个库一次交过去会超过单次调用的时限。
 const DEFAULTS_BATCH: usize = 64;
 
