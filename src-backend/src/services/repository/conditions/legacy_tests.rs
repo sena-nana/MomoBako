@@ -134,6 +134,12 @@ fn children_keep_inheriting_only_when_nothing_changes() {
         broken.query.condition,
         Condition::all([Condition::Unread(json!({ "tags": 3 }))])
     );
+    // 上一级读不出来时照样继承，跟着什么也不列，不会反而变多。
+    let below = convert(json!({ "tags": 3 }), json!({ "formats": ["jpg"] }));
+    assert!(below.inherits && !below.detached);
+    // 指不出文件夹的排除不算条件。
+    let root = convert(json!({}), json!({ "excludePathPrefixes": ["/", "."] }));
+    assert!(root.query.condition.is_empty());
 }
 
 /// 来源里存着旧写法的智能文件夹，读的时候转换；新写法原样读。

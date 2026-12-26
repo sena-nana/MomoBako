@@ -87,6 +87,8 @@ pub struct FieldProfile {
 pub struct NumberSpread {
     pub bounds: Vec<f64>,
     pub counts: Vec<usize>,
+    /// 一段只装一个整数，`bounds[i]` 就是那个数。
+    pub one_by_one: bool,
     pub min: f64,
     pub max: f64,
 }

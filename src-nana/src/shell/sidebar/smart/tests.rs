@@ -112,3 +112,34 @@ fn renaming_keeps_conditions_changed_meanwhile() {
     assert_eq!(request.name, "换个名");
     assert_eq!(request.query.condition, tag("新"));
 }
+
+/// 几个智能文件夹接连改：各存各的，等着的不会互相盖掉，读回来的树也不把没存的退回去。
+#[test]
+fn changes_to_several_folders_are_all_saved() {
+    let mut sidebar = sidebar();
+    sidebar.set_smart_condition("里", tag("一"));
+    let old = sidebar.smart_folders.clone();
+    sidebar.set_smart_condition("里", tag("二"));
+    sidebar.set_smart_condition("外", tag("三"));
+    assert_eq!(saves(&mut sidebar).len(), 1);
+
+    let done = sidebar.note_smart_query_saved(REPO, "里", Ok(old.clone()));
+    assert_eq!(done, Ok(None));
+    let shown = |sidebar: &SidebarState, id: &str| {
+        sidebar.smart_folder(id).expect(id).query.condition.clone()
+    };
+    assert_eq!(shown(&sidebar, "里"), tag("二"));
+    assert_eq!(shown(&sidebar, "外"), tag("三"));
+    let next = saves(&mut sidebar);
+    assert_eq!((next.len(), next[0].smart_folder_id.as_str()), (1, "里"));
+
+    // 换到别的资源库，等着的照样存完，也不碰新库的。
+    sidebar.bind_repository(Some("另一个"), false);
+    let done = sidebar.note_smart_query_saved(REPO, "里", Ok(old));
+    assert_eq!(done, Ok(None));
+    let last = saves(&mut sidebar);
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].repo_id, REPO);
+    assert_eq!(last[0].query.condition, tag("三"));
+    assert!(sidebar.smart_folders.is_empty());
+}

@@ -111,6 +111,9 @@ pub(super) struct SmartFolderPlan {
     pub(super) source_id: String,
     pub(super) name: String,
     pub(super) query: EntryQuery,
+    pub(super) parent_id: Option<String>,
+    pub(super) inherits: bool,
+    pub(super) detached_by_upgrade: bool,
     pub(super) sort_order: i64,
 }
 

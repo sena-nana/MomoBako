@@ -236,6 +236,7 @@ fn a_number_is_changed_by_typing_or_a_preset() {
     }));
     harness.flush();
     let spread = NumberSpread {
+        one_by_one: false,
         bounds: vec![0.0, 1_048_576.0, 10_485_760.0, 104_857_600.0],
         counts: vec![4, 6, 2],
         min: 0.0,

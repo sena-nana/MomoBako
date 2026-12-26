@@ -6,7 +6,7 @@ rust-version = "1.98"
 publish = false
 
 [dependencies]
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 # 同名的字幕文件常是 GBK 或 Big5 编码。
 encoding_rs = "0.8"
 image = "0.25"

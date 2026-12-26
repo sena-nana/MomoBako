@@ -288,6 +288,9 @@ pub(super) fn rename_directory_move_asset_records(
             .map(|value| value.to_string_lossy().to_string())
             .unwrap_or_default();
         let now = now_rfc3339();
+        if source_path != target_path {
+            displace_record_at(tx, repo_id, target_path)?;
+        }
 
         asset_store::relocate_asset(
             tx,
@@ -309,6 +312,9 @@ pub(super) fn rename_directory_move_asset_records(
             "#,
             params![repo_id, source_path, target_path, now],
         )?;
+        if source_path != target_path {
+            restore_displaced_record(tx, repo_id, source_path)?;
+        }
         return Ok(());
     }
 

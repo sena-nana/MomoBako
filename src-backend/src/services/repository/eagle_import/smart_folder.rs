@@ -58,11 +58,11 @@ impl SmartFolderPlan {
         SmartFolder {
             smart_folder_id: self.smart_folder_id.clone(),
             repo_id: repo_id.to_string(),
-            parent_id: None,
+            parent_id: self.parent_id.clone(),
             name: self.name.clone(),
             query: self.query.clone(),
-            inherits: true,
-            detached_by_upgrade: false,
+            inherits: self.inherits,
+            detached_by_upgrade: self.detached_by_upgrade,
             sort_order: self.sort_order,
             created_at: now.to_string(),
             updated_at: now.to_string(),
@@ -120,6 +120,15 @@ pub(super) fn build_smart_folder_plans(
                 keys.iter()
                     .find_map(|key| normalize_non_empty_string(entry.get(*key)?))
             };
+            if let Some(written) = entry.get("query").filter(|query| query.is_object()) {
+                match written_back(entry, written, plans.len() as i64) {
+                    // 写回时两个文件里各有一份。
+                    Ok(plan) if used_ids.insert(plan.smart_folder_id.clone()) => plans.push(plan),
+                    Ok(_) => {}
+                    Err(reason) => skip(&reason, json!({ "source": source, "conditions": entry })),
+                }
+                continue;
+            }
             let source_id = named(&["id", "uuid", "smartFolderId"])
                 .unwrap_or_else(|| format!("{source}-{}", plans.len()));
             let name = named(&["name", "title", "label"]).unwrap_or_else(|| {
@@ -151,6 +160,9 @@ pub(super) fn build_smart_folder_plans(
                     source_id,
                     name,
                     query,
+                    parent_id: None,
+                    inherits: true,
+                    detached_by_upgrade: false,
                     sort_order: plans.len() as i64,
                 }),
                 Err(reason) => skip(&reason, details),
@@ -158,6 +170,31 @@ pub(super) fn build_smart_folder_plans(
         }
     }
     Ok(plans)
+}
+
+/// 本程序写回 Eagle 库里的智能文件夹：编号、上一级和条件树原样读回。
+fn written_back(
+    entry: &Map<String, Value>,
+    query: &Value,
+    order: i64,
+) -> Result<SmartFolderPlan, String> {
+    let text = |key: &str| normalize_non_empty_string(entry.get(key)?);
+    let flag = |key: &str, default| entry.get(key).and_then(Value::as_bool).unwrap_or(default);
+    let id = text("id").ok_or("smart folder has no id")?;
+    Ok(SmartFolderPlan {
+        name: text("name").unwrap_or_else(|| id.clone()),
+        smart_folder_id: id.clone(),
+        source_id: id,
+        query: EntryQuery::deserialize(query)
+            .map_err(|error| format!("unreadable query: {error}"))?,
+        parent_id: text("parentId"),
+        inherits: flag("inherits", true),
+        detached_by_upgrade: flag("detachedByUpgrade", false),
+        sort_order: entry
+            .get("sortOrder")
+            .and_then(Value::as_i64)
+            .unwrap_or(order),
+    })
 }
 
 fn convert(entry: &Map<String, Value>, places: &Places<'_>) -> Result<EntryQuery, String> {

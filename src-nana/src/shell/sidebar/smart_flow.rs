@@ -69,6 +69,14 @@ impl SmartResultSummary {
         }
     }
 
+    /// 有认不出来的条件时接在条数后面说明是哪几条，免得只看到东西变少。
+    pub(crate) fn unread_note(&self) -> String {
+        match self.unread.as_slice() {
+            [] => String::new(),
+            unread => format!("，有条件认不出来：{}", unread.join("；")),
+        }
+    }
+
     /// 只收一种类型时是哪种。
     pub(crate) fn only_kind(&self) -> Option<String> {
         conditions::only_kind(&items_of(self.query.condition.clone()))

@@ -178,9 +178,31 @@ pub(crate) fn blank(field: &str) -> FieldCondition {
     }
 }
 
+/// 两头写反了没有。文字按先后比，日期正好也是。
+pub(crate) fn after(from: &Value, to: &Value) -> bool {
+    match (from.as_f64(), to.as_f64()) {
+        (Some(from), Some(to)) => from > to,
+        _ => matches!((from.as_str(), to.as_str()), (Some(from), Some(to)) if from > to),
+    }
+}
+
+/// 要填值的比较。别的不用填，或者是更新的版本才有的，都原样留着。
+const NEED_VALUE: [&str; 10] = [
+    "is",
+    "contains",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "between",
+    "withinDays",
+    "within",
+    "near",
+];
+
 /// 填好了没有。没填好的只在界面上，不发给后端。
 pub(crate) fn complete(leaf: &FieldCondition) -> bool {
-    if matches!(leaf.op.as_str(), "empty" | "present") {
+    if !NEED_VALUE.contains(&leaf.op.as_str()) {
         return true;
     }
     match &leaf.value {
