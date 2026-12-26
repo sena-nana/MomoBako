@@ -42,6 +42,10 @@ The bundled `momobako.parser.model` plugin reads glTF, OBJ, STL, PLY and 3MF wit
 
 The bundled `momobako.parser.design` plugin reads PSD, XCF, KRA and ORA with its own code and draws the PDF inside AI files with `hayro` (MIT or Apache-2.0). It converts colours with `moxcms` (BSD-3-Clause or Apache-2.0), decodes pictures with `image` and `png` (both MIT or Apache-2.0), unpacks with `flate2` (MIT or Apache-2.0) and `zip` (MIT), reads XML with `quick-xml` (MIT) and `roxmltree` (MIT or Apache-2.0), and reads the database inside CLIP files with `rusqlite` (MIT), which contains SQLite (public domain). Other helpers are `memchr` (MIT or Unlicense), `base64` (MIT or Apache-2.0) and `encoding_rs` ((Apache-2.0 or MIT) and BSD-3-Clause).
 
+## Program plugin
+
+The bundled `momobako.parser.program` plugin reads programs, installers, game cartridges and Git repositories with its own code and never runs them. It opens MSI containers with `cfb` (MIT), unpacks with `zip` (MIT), `tar` and `flate2` (MIT or Apache-2.0), `lzma-rust2` (Apache-2.0) and `zstd` (MIT, with the Zstandard library under BSD-3-Clause), reads manifests with `roxmltree` and `toml` (MIT or Apache-2.0), matches names with `regex` (MIT or Apache-2.0), decodes icons with `image` (MIT or Apache-2.0) and old text with `encoding_rs` ((Apache-2.0 or MIT) and BSD-3-Clause). Its tests write MSI files with `msi` (MIT), which is not shipped with the plugin.
+
 ## Audio decoding
 
 Audio is decoded with `symphonia` and `symphonia-opus` (both MPL-2.0); tags, covers and lyrics are read with `lofty` (MIT or Apache-2.0). The desktop now contains its own AAC decoder. Some AAC profiles are covered by patents in some countries, and the source license of the decoder grants no license to them; a distributor should check this before shipping.

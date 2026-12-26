@@ -1,0 +1,48 @@
+{
+  "pluginId": "momobako.parser.program",
+  "name": "软件、游戏和项目",
+  "version": "0.1.0",
+  "kind": "service",
+  "category": "service",
+  "description": "认出安装包、便携软件、游戏和代码项目，读出名字、版本、平台、引擎、语言和图标，整个文件夹算一件。只读文件，不运行它们。",
+  "capabilities": [
+    "work-reader",
+    "metadata-defaults"
+  ],
+  "enabled": true,
+  "sdk": "backend",
+  "entry": {
+    "backend": {
+      "executable": "momobako_parser_program_runner.exe"
+    }
+  },
+  "source": "builtin",
+  "runtime": "process",
+  "permissions": [
+    "readRepository",
+    "readMetadata",
+    "writeCandidates"
+  ],
+  "requires": [],
+  "optional": [],
+  "contributes": {
+    "workReader": {
+      "openAction": "work.open",
+      "thumbnailAction": "work.thumbnail",
+      "kinds": [
+        "software",
+        "game",
+        "project"
+      ]
+    },
+    "metadataDefaults": {
+      "action": "metadata.defaults.batch",
+      "candidateOnly": false,
+      "preserveExisting": true
+    }
+  },
+  "compat": {
+    "sdkVersion": "1"
+  },
+  "status": "ready"
+}

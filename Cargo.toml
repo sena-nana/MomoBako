@@ -18,6 +18,7 @@ members = [
   "External/Plugins/parser-image",
   "External/Plugins/parser-model",
   "External/Plugins/parser-netease-cloud-music",
+  "External/Plugins/parser-program",
   "External/Plugins/parser-video",
   "External/Plugins/reader-comic",
   "External/Plugins/service-archive-preview",

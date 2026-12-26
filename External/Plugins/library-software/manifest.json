@@ -7,7 +7,7 @@
   "version": "0.1.0",
   "kind": "library-kind",
   "category": "library-kind",
-  "description": "为安装包、便携软件、补丁和工具归档声明版本、平台、校验和和依赖。",
+  "description": "为安装包、便携软件和工具声明厂商、版本、平台、架构、安装方式和最低系统，同一款软件的各个版本归到一起。",
   "capabilities": [
     "library-kind",
     "metadata-schema",
@@ -29,14 +29,35 @@
   ],
   "requires": [],
   "optional": [
-    "momobako.parser.archive"
+    "momobako.parser.archive",
+    "momobako.parser.program"
   ],
   "contributes": {
     "libraryKind": {
       "id": "software",
       "label": "软件",
+      "unit": "款",
+      "summary": [
+        "version",
+        "platform"
+      ],
+      "wholeFolder": true,
+      "group": {
+        "label": "版本",
+        "by": [
+          "title",
+          "vendor"
+        ],
+        "title": "title",
+        "subtitle": "vendor",
+        "memberTitle": "version",
+        "order": [
+          "version",
+          "platform"
+        ]
+      },
       "match": [
-        { "extensions": ["exe", "msi", "msix", "appx", "apk", "dmg", "pkg", "deb", "rpm", "appimage"] }
+        { "extensions": ["exe", "msi", "msix", "msixbundle", "appx", "appxbundle", "apk", "dmg", "pkg", "deb", "rpm", "appimage"] }
       ],
       "fields": [
         "title",
@@ -45,11 +66,11 @@
         "platform",
         "architecture",
         "installerType",
-        "checksum",
-        "license",
-        "dependencies",
+        "requirement",
         "releaseDate",
-        "sourceUrl"
+        "license",
+        "sourceUrl",
+        "entryPoint"
       ],
       "facets": [
         "vendor",
@@ -60,8 +81,10 @@
       ],
       "sortFields": [
         "title",
+        "vendor",
         "version",
-        "releaseDate"
+        "releaseDate",
+        "updatedAt"
       ],
       "views": [
         {
@@ -70,9 +93,20 @@
           "groupBy": [
             "vendor"
           ],
-          "subtitle": [
+          "unit": "家厂商",
+          "itemSort": [
+            "title",
+            "version"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "platforms",
+          "label": "平台",
+          "groupBy": [
             "platform"
           ],
+          "unit": "个平台",
           "itemSort": [
             "title",
             "version"

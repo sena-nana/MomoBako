@@ -1,0 +1,32 @@
+[package]
+name = "momobako_parser_program"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "momobako_parser_program_runner"
+path = "src/main.rs"
+
+[dependencies]
+cfb = "0.16"
+encoding_rs = "0.8"
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
+lzma-rust2 = { version = "0.18", default-features = false, features = ["std", "xz"] }
+momobako_mutsuki_plugin_sdk = { path = "../_sdk/mutsuki-rust" }
+regex = "1"
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = { version = "0.4", default-features = false }
+toml = "1.1"
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
+zstd = "0.13"
+
+# 测试里现造 MSI。
+[dev-dependencies]
+msi = "0.11"

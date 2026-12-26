@@ -7,7 +7,7 @@
   "version": "0.1.0",
   "kind": "library-kind",
   "category": "library-kind",
-  "description": "为游戏本体、补丁、DLC 和启动入口声明平台、版本、进度和依赖。",
+  "description": "为游戏本体和游戏文件夹声明平台、引擎、版本、语言、开发商、进度和存档位置。",
   "capabilities": [
     "library-kind",
     "metadata-schema",
@@ -29,12 +29,19 @@
   ],
   "requires": [],
   "optional": [
-    "momobako.parser.archive"
+    "momobako.parser.archive",
+    "momobako.parser.program"
   ],
   "contributes": {
     "libraryKind": {
       "id": "game",
       "label": "游戏",
+      "unit": "款",
+      "summary": [
+        "platform",
+        "engine"
+      ],
+      "wholeFolder": true,
       "match": [
         { "extensions": ["nes", "sfc", "smc", "gb", "gbc", "gba", "nds", "3ds", "cia", "n64", "z64", "cso", "chd", "nsp", "xci", "wbfs", "rvz"] },
         { "extensions": ["iso", "exe", "msi", "msix", "appx", "apk", "dmg", "pkg", "deb", "rpm", "appimage", "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst"], "fields": ["playStatus", "savePath", "runtimeDependencies"] }
@@ -42,11 +49,15 @@
       "fields": [
         "title",
         "platform",
+        "architecture",
+        "engine",
         "version",
+        "language",
         "region",
         "developer",
         "publisher",
         "releaseDate",
+        "requirement",
         "entryPoint",
         "savePath",
         "runtimeDependencies",
@@ -54,15 +65,18 @@
       ],
       "facets": [
         "platform",
+        "engine",
+        "language",
         "region",
         "developer",
-        "publisher",
         "playStatus"
       ],
       "sortFields": [
         "title",
+        "developer",
+        "version",
         "releaseDate",
-        "version"
+        "updatedAt"
       ],
       "views": [
         {
@@ -71,6 +85,19 @@
           "groupBy": [
             "platform"
           ],
+          "unit": "个平台",
+          "itemSort": [
+            "title"
+          ],
+          "layout": "cards"
+        },
+        {
+          "id": "engines",
+          "label": "引擎",
+          "groupBy": [
+            "engine"
+          ],
+          "unit": "种引擎",
           "itemSort": [
             "title"
           ],
@@ -82,6 +109,7 @@
           "groupBy": [
             "developer"
           ],
+          "unit": "家开发商",
           "itemSort": [
             "title"
           ],
