@@ -5,7 +5,7 @@
 
 use super::worker::{Look, Watching};
 use super::*;
-use notify::{event::AccessKind, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
     collections::BTreeSet,
     sync::{
@@ -103,18 +103,13 @@ pub(crate) fn start_worker(
     Ok(())
 }
 
-/// 一条系统通知要不要醒。自己读文件也会引来「打开」「读过」这类通知，听了就停不下来。
+/// 一条系统通知要不要醒。
 fn heard(event: notify::Result<notify::Event>) -> Option<Wake> {
     let event = match event {
         Ok(event) if !event.need_rescan() => event,
         _ => return Some(Wake::Everything),
     };
-    let matters = match event.kind {
-        EventKind::Access(AccessKind::Close(mode)) => mode == notify::event::AccessMode::Write,
-        EventKind::Access(_) => false,
-        _ => true,
-    };
-    matters.then_some(Wake::Places(event.paths))
+    (!only_read(&event.kind)).then_some(Wake::Places(event.paths))
 }
 
 struct Ears {

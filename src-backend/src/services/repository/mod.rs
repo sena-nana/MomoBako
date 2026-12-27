@@ -200,3 +200,4 @@ use self::trash::*;
 pub use self::utils::format_size_label;
 use self::utils::*;
 use self::whole_folder::*;
+pub(crate) use self::utils::only_read;
