@@ -257,8 +257,8 @@ fn refresh_keeps_a_thumbnail_it_cannot_regenerate() {
         .expect("repository db should open");
     connection
         .execute(
-            "UPDATE assets SET thumbnail_path = ?2 WHERE repo_id = ?1 AND path = 'note.txt'",
-            rusqlite::params![repo_id, legacy.to_string_lossy().to_string()],
+            "UPDATE assets SET thumbnail_path = ?1 WHERE path = 'note.txt'",
+            rusqlite::params![legacy.to_string_lossy().to_string()],
         )
         .expect("legacy thumbnail should be recorded");
     drop(connection);

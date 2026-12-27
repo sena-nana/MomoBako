@@ -1,7 +1,8 @@
 //! 移除资源库：只去掉登记，或者连元数据、整个文件夹一起删。
 //!
-//! 删以前先把要删的几处都核对完，有一处不对就一处也不删。路径来自登记表，不当成一定对：资源库文件夹要认得出是
-//! 这个资源库的，状态文件夹由 [`repository_state_storage_dir`] 核对。
+//! 删以前先把要删的几处都核对完，有一处不对就一处也不删。路径来自登记表，不当成一定对：同一个位置上可能换成了别的
+//! 资源库，所以请求要带着确认的时候是哪一个（编号和创建时间），真正删以前拿它和文件夹里现在写着的比，不一样就不删。
+//! 状态文件夹由 [`repository_state_storage_dir`] 核对。
 
 use super::management::log_repository_management;
 use super::*;
@@ -20,8 +21,11 @@ pub(super) fn delete_repository(
             "mode": format!("{:?}", request.mode),
         }),
     );
-    let repo = state.load_repository_record(&request.repo_id)?;
-    delete_repository_files(state, &repo, request.mode).inspect_err(|error| {
+    let registry = open_registry_connection(&state.registry_path)?;
+    // 照登记着的读，不去认位置上现在是谁：一认，登记就换成换上来的那个了。
+    let repo = state.registered_repository(&registry, &request.repo_id)?;
+    let removed = delete_repository_files(state, &repo, request.mode, request.library.as_ref());
+    removed.inspect_err(|error| {
         log_repository_management(
             "error",
             "deleteFailed",
@@ -33,13 +37,14 @@ pub(super) fn delete_repository(
             }),
         );
     })?;
-    let registry = open_registry_connection(&state.registry_path)?;
-    registry
-        .execute(
-            "DELETE FROM repositories WHERE repo_id = ?1",
-            [&request.repo_id],
-        )
-        .map_err(db_error)?;
+    for table in ["repositories", "displaced_repositories"] {
+        registry
+            .execute(
+                &format!("DELETE FROM {table} WHERE repo_id = ?1"),
+                [&request.repo_id],
+            )
+            .map_err(db_error)?;
+    }
     gather::forget_library(state, &request.repo_id)?;
     log_repository_management(
         "info",
@@ -57,11 +62,22 @@ fn delete_repository_files(
     state: &RepositoryState,
     repo: &RepositoryRecord,
     mode: RepositoryDeleteMode,
+    confirmed: Option<&LibraryStamp>,
 ) -> Result<(), String> {
+    if mode == RepositoryDeleteMode::RecordOnly {
+        return Ok(());
+    }
+    let root = Path::new(&repo.summary.path);
+    let confirmed = confirmed.ok_or_else(|| refused(root, "请求里没有写明是哪一个资源库"))?;
+    let registered = repo.library.as_str() == confirmed.library_id
+        && repo.known.has(Some(&confirmed.created_at));
+    // 登记的就是确认的那个，下面拿文件夹和登记比。
+    if !registered {
+        return Err(refused(root, "登记的和确认的时候不是同一个资源库"));
+    }
     match mode {
-        RepositoryDeleteMode::RecordOnly => Ok(()),
         RepositoryDeleteMode::DeleteMetadata => delete_repository_metadata(state, repo),
-        RepositoryDeleteMode::DeleteFolder => delete_repository_folder(state, repo),
+        _ => delete_repository_folder(state, repo),
     }
 }
 
@@ -85,14 +101,14 @@ fn delete_repository_metadata(
         .into_iter()
         .filter(|folder| fs::symlink_metadata(folder).is_ok())
         .collect::<Vec<_>>();
-        // 这个位置上可能换成了别的资源库。至少一个写着这个编号，而且没有写着别的编号的，才删；旧名字那个常常没有元数据文件。
-        let repo_id = &repo.summary.repo_id;
+        // 至少一个写着确认的那个，而且没有写着别的的，才删；旧名字那个常常没有元数据文件。
         let others = |folder: &PathBuf| {
             let metadata = read_repository_metadata(folder);
-            !matches!(metadata, Ok(None)) && !describes(folder, repo_id)
+            !matches!(metadata, Ok(None)) && !describes(folder, repo)
         };
-        let check = || match folders.is_empty()
-            || holds_repository(&repo_root, repo_id) && !folders.iter().any(others)
+        // 里面什么都没有时，确定是原来那块盘才算本来就没有要删的。
+        let check = || match folders.is_empty() && repo.known.is_on_known_volume(&repo_root)
+            || holds_library(&repo_root, repo) && !folders.iter().any(others)
         {
             true => Ok(()),
             false => Err(refused(&repo_root, "里面的 .momo 认不出是这个资源库的")),
@@ -128,7 +144,7 @@ fn delete_repository_folder(
         .into_iter()
         .filter(|other| other.summary.repo_id != repo.summary.repo_id)
         .map(|other| PathBuf::from(other.summary.path));
-    if is_link(&repo_root) || !holds_repository(&real_root, &repo.summary.repo_id) {
+    if is_link(&repo_root) || !holds_library(&real_root, repo) {
         return Err(refused(&repo_root, "认不出是这个资源库的文件夹"));
     }
     let kept = Kept {
@@ -143,9 +159,7 @@ fn delete_repository_folder(
     let _root_paused = search_index::pause(&repo_root)?;
     let _storage_paused = search_index::pause(&storage_dir)?;
     // 停的时候可能等了一阵，盘会换、文件夹会挪，动手前再认一次。
-    if canonicalize_local_path(&repo_root)? != real_root
-        || !holds_repository(&real_root, &repo.summary.repo_id)
-    {
+    if canonicalize_local_path(&repo_root)? != real_root || !holds_library(&real_root, repo) {
         return Err(refused(&repo_root, "认不出是这个资源库的文件夹"));
     }
     fs::remove_dir_all(&real_root).map_err(io_error)?;
@@ -191,18 +205,17 @@ impl Kept {
 }
 
 /// 文件夹里的元数据写的是不是这个资源库。
-fn holds_repository(root: &Path, repo_id: &str) -> bool {
+fn holds_library(root: &Path, repo: &RepositoryRecord) -> bool {
     [repository_meta_dir(root), legacy_repository_meta_dir(root)]
         .iter()
-        .any(|folder| describes(folder, repo_id))
+        .any(|folder| describes(folder, repo))
 }
 
-/// 这个元数据文件夹写的是不是这个资源库。读不出来的不算。
-fn describes(metadata_dir: &Path, repo_id: &str) -> bool {
-    read_repository_metadata(metadata_dir)
-        .ok()
-        .flatten()
-        .is_some_and(|metadata| metadata.repo_id == repo_id)
+/// 这个元数据文件夹写的是不是这个资源库。没有元数据文件、读不出来、有一处对不上的都不算。
+fn describes(metadata_dir: &Path, repo: &RepositoryRecord) -> bool {
+    WrittenLibrary::read(metadata_dir).is_some_and(|written| {
+        written.metadata.is_some() && written.is_exactly(&repo.library.id, &repo.known)
+    })
 }
 
 fn is_link(path: &Path) -> bool {

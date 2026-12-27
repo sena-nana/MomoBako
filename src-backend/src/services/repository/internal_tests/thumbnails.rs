@@ -12,12 +12,12 @@ fn ensure_thumbnail_reuses_existing_cache_path() {
         .expect("snapshot should load after sync");
     let asset_id = snapshot.assets[0].asset_id.clone();
     let thumbnail_dir = thumbnail_root.join(thumbnail_repository_dir_name(
-        &repo_id,
+        &library_of(&state, &repo_id),
         &repo_root.to_string_lossy(),
     ));
     fs::create_dir_all(&thumbnail_dir).expect("thumbnail dir should be created");
     let thumbnail_path = thumbnail_dir.join(thumbnail_file_name(
-        &repo_id,
+        &library_of(&state, &repo_id),
         &repo_root.to_string_lossy(),
         "cover.png",
         "file",
@@ -114,12 +114,12 @@ fn ensure_thumbnail_migrates_existing_cache_path_to_repository_metadata_dir() {
     let asset_id = snapshot.assets[0].asset_id.clone();
     let legacy_root = root.join("legacy-thumbnails");
     let legacy_dir = legacy_root.join(thumbnail_repository_dir_name(
-        &repo_id,
+        &library_of(&state, &repo_id),
         &repo_root.to_string_lossy(),
     ));
     fs::create_dir_all(&legacy_dir).expect("legacy thumbnail dir should be created");
     let legacy_thumbnail_path = legacy_dir.join(thumbnail_file_name(
-        &repo_id,
+        &library_of(&state, &repo_id),
         &repo_root.to_string_lossy(),
         "cover.png",
         "file",
@@ -170,7 +170,7 @@ fn ensure_thumbnail_migrates_existing_cache_path_to_repository_metadata_dir() {
     let stored_path: String = connection
         .query_row(
             "SELECT thumbnail_path FROM assets WHERE repo_id = ?1 AND asset_id = ?2",
-            params![repo_id, asset_id],
+            params![library_of(&state, &repo_id), asset_id],
             |row| row.get(0),
         )
         .expect("asset thumbnail path should load");
@@ -187,12 +187,12 @@ fn ensure_thumbnail_migrates_custom_entry_cache_path_to_repository_metadata_dir(
     let repo_id = create_repository_for_path(&state, &repo_root);
     let legacy_root = root.join("legacy-thumbnails");
     let legacy_dir = legacy_root.join(thumbnail_repository_dir_name(
-        &repo_id,
+        &library_of(&state, &repo_id),
         &repo_root.to_string_lossy(),
     ));
     fs::create_dir_all(&legacy_dir).expect("legacy thumbnail dir should be created");
     let legacy_thumbnail_path = legacy_dir.join(thumbnail_file_name(
-        &repo_id,
+        &library_of(&state, &repo_id),
         &repo_root.to_string_lossy(),
         "Shots",
         "directory",
@@ -211,7 +211,7 @@ fn ensure_thumbnail_migrates_custom_entry_cache_path_to_repository_metadata_dir(
         Connection::open(storage_paths.database_path).expect("repository db should open");
     upsert_entry_thumbnail_record(
         &connection,
-        &repo_id,
+        &library_of(&state, &repo_id),
         "Shots",
         "directory",
         &legacy_thumbnail_path.to_string_lossy(),
@@ -243,7 +243,7 @@ fn ensure_thumbnail_migrates_custom_entry_cache_path_to_repository_metadata_dir(
     let stored_path: String = connection
         .query_row(
             "SELECT thumbnail_path FROM entry_thumbnails WHERE repo_id = ?1 AND path = ?2 AND kind = ?3",
-            params![repo_id, "Shots", "directory"],
+            params![library_of(&state, &repo_id), "Shots", "directory"],
             |row| row.get(0),
         )
         .expect("entry thumbnail path should load");
@@ -286,10 +286,8 @@ fn ensure_thumbnail_writes_cache_under_repository_metadata_dir() {
 /// 记下素材是从哪个网页来的。
 fn remember_page(state: &RepositoryState, repo_id: &str, path: &str, page: &str) {
     let repo = state.load_repository_record(repo_id).unwrap();
-    let connection = state
-        .open_repository_connection(repo_id, &repo.summary.path, &repo.backend_record)
-        .unwrap();
-    let asset_id = asset_id_for_path(repo_id, path);
+    let connection = state.open_repository_connection(&repo).unwrap();
+    let asset_id = asset_id_for_path(&repo.library, path);
     let page = serde_json::json!(page);
     super::test_support::put_test_metadata(&connection, &asset_id, gather::PAGE_URL, &page)
         .unwrap();
@@ -538,7 +536,7 @@ fn resolve_file_path_reports_an_openable_file_without_recording_access() {
         .load_repository_record(&repo_id)
         .expect("repository should load");
     let connection = state
-        .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
+        .open_repository_connection(&repo)
         .expect("database should open");
     let accessed: i64 = connection
         .query_row(
@@ -660,13 +658,9 @@ fn prepare_preview_file_source_rejects_deleted_source_file() {
 
 #[test]
 fn thumbnail_file_name_stays_within_windows_component_limit() {
-    let asset_id = format!(
-        "asset-{}",
-        slugify_repo_id("startIcon.png", LONG_RELATIVE_PATH)
-    );
-    let repo_dir = thumbnail_repository_dir_name(&asset_id, LONG_RELATIVE_PATH);
+    let repo_dir = thumbnail_repository_dir_name(&cubism(), LONG_RELATIVE_PATH);
     let file_name = thumbnail_file_name(
-        &asset_id,
+        &cubism(),
         LONG_RELATIVE_PATH,
         LONG_RELATIVE_PATH,
         "file",
@@ -681,9 +675,9 @@ fn thumbnail_file_name_stays_within_windows_component_limit() {
 
 #[test]
 fn thumbnail_cache_names_are_stable() {
-    let repo_dir = thumbnail_repository_dir_name("repo-cubism", "C:/Assets/Cubism");
+    let repo_dir = thumbnail_repository_dir_name(&cubism(), "C:/Assets/Cubism");
     let file_name = thumbnail_file_name(
-        "repo-cubism",
+        &cubism(),
         "C:/Assets/Cubism",
         LONG_RELATIVE_PATH,
         "file",
@@ -692,12 +686,12 @@ fn thumbnail_cache_names_are_stable() {
 
     assert_eq!(
         repo_dir,
-        thumbnail_repository_dir_name("repo-cubism", "C:/Assets/Cubism")
+        thumbnail_repository_dir_name(&cubism(), "C:/Assets/Cubism")
     );
     assert_eq!(
         file_name,
         thumbnail_file_name(
-            "repo-cubism",
+            &cubism(),
             "C:/Assets/Cubism",
             LONG_RELATIVE_PATH,
             "file",
@@ -709,14 +703,14 @@ fn thumbnail_cache_names_are_stable() {
 #[test]
 fn thumbnail_cache_names_differ_for_different_paths() {
     let first = thumbnail_file_name(
-        "repo-cubism",
+        &cubism(),
         "C:/Assets/Cubism",
         LONG_RELATIVE_PATH,
         "file",
         "generated",
     );
     let second = thumbnail_file_name(
-        "repo-cubism",
+        &cubism(),
         "C:/Assets/Cubism",
         "CubismSdkForNative-5-r.5/Samples/OpenGL/Demo/proj.harmonyos.cmake/Full/entry/src/ohosTest/resources/base/media/icon.png",
         "file",
@@ -752,4 +746,8 @@ fn video_thumbnail_ffmpeg_args_write_a_single_image() {
         .position(|item| item == thumbnail_path.as_os_str())
         .expect("missing output path");
     assert!(update_index < output_index);
+}
+
+fn cubism() -> LibraryKey {
+    LibraryKey::unregistered(LibraryId::written("repo-cubism"))
 }

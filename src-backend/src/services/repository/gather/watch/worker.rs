@@ -188,8 +188,9 @@ impl Watching {
     ) -> Result<Passed, String> {
         let began = Instant::now();
         let ledger = Ledger::open(state)?;
-        let rules = ledger.rules()?;
+        // 读登记时会认出哪些资源库换了，之后再读规则。
         let libraries = Libraries::load(state)?;
+        let rules = ledger.rules_in_place()?;
         // 收的时候不拿着，不然界面问一句「怎么样了」要等到收完。
         let mut posts = std::mem::take(&mut *self.lock_now());
         // 删掉的、停了的放开锁。
@@ -613,9 +614,24 @@ fn rest_after(usual: Duration, took: Duration) -> Duration {
     usual.max((took * REST_AFTER_LOOK).min(RETRY_AT_MOST))
 }
 
+/// 打开规则的资源库。没有人在旁边看着，所以有一点对不上就不打开，等它认得出来再收。
+fn open_confirmed(
+    state: &RepositoryState,
+    repo_id: &str,
+) -> Result<(RepositoryRecord, Connection), String> {
+    let repo = state.load_repository_record(repo_id)?;
+    if matches!(
+        repo.found(&state.root),
+        Some(Found::Unknown | Found::Another(_))
+    ) {
+        return Err(repo.not_recognized());
+    }
+    open_repository(state, repo_id)
+}
+
 fn bring_in(round: &Round<'_>, ready: &[Ready]) -> Result<GatherResponse, String> {
     let Round { state, rule, .. } = *round;
-    let (_, connection) = open_repository(state, &rule.repo_id)?;
+    let (_, connection) = open_confirmed(state, &rule.repo_id)?;
     let parent = folder_of(&connection, rule)?.ok_or("要收进去的文件夹不在了")?;
     drop(connection);
     let mut folders = BTreeSet::new();
@@ -675,12 +691,12 @@ fn bring_in(round: &Round<'_>, ready: &[Ready]) -> Result<GatherResponse, String
 
 /// 收好的那份现在在哪。
 fn kept_at(state: &RepositoryState, repo_id: &str, seen: &Seen) -> Result<PathBuf, String> {
-    let (repo, connection) = open_repository(state, repo_id)?;
+    let (repo, connection) = open_confirmed(state, repo_id)?;
     let asset_id = seen.asset_id.as_deref().unwrap_or_default();
     let path = connection
         .query_row(
             "SELECT path FROM assets WHERE asset_id = ?1 AND repo_id = ?2 AND status != 'deleted'",
-            [asset_id, repo_id],
+            params![asset_id, repo.library],
             |row| row.get::<_, String>(0),
         )
         .optional()
@@ -699,12 +715,12 @@ fn grown_from(
     let Some(asset_id) = seen.asset_id.clone() else {
         return Ok(None);
     };
-    let (repo, connection) = open_repository(state, repo_id)?;
+    let (repo, connection) = open_confirmed(state, repo_id)?;
     let known = connection
         .query_row(
             "SELECT size_bytes, hash FROM assets
              WHERE asset_id = ?1 AND repo_id = ?2 AND status != 'deleted'",
-            [asset_id.as_str(), repo_id],
+            params![asset_id, repo.library],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
         )
         .optional()

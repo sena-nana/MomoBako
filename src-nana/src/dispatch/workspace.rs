@@ -131,7 +131,11 @@ pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
                     },
                 );
             }
-            WorkspaceEffect::DeleteRepository { repo_id, mode } => {
+            WorkspaceEffect::DeleteRepository {
+                repo_id,
+                library,
+                mode,
+            } => {
                 let mode = match mode {
                     DeleteMode::RecordOnly => RepositoryDeleteMode::RecordOnly,
                     DeleteMode::DeleteMetadata => RepositoryDeleteMode::DeleteMetadata,
@@ -146,7 +150,11 @@ pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
                     |services| {
                         let management = services.repository_management.clone();
                         move || {
-                            let request = RepositoryDeleteRequest { repo_id, mode };
+                            let request = RepositoryDeleteRequest {
+                                repo_id,
+                                mode,
+                                library,
+                            };
                             ShellMessage::MissingDeleteFinished(
                                 management.delete_repository(request),
                             )

@@ -200,7 +200,7 @@ pub(super) fn split_changed_folders(
             "info",
             "folderSplit",
             "放进来的文件夹后来变过，只收回没变的。",
-            site.repo_id(),
+            site.library().repo_id(),
             serde_json::json!({
                 "operationId": folder.operation_id, "path": path,
                 "recorded": inside.len(), "added": added,

@@ -3,7 +3,7 @@
 use super::*;
 use crate::services::repository::test_support::install_library_kind_plugin;
 
-fn set_metadata(connection: &Connection, repo_id: &str, path: &str, key: &str, value: &str) {
+fn set_metadata(connection: &Connection, repo_id: &LibraryKey, path: &str, key: &str, value: &str) {
     let changed = connection
         .execute(
             r#"
@@ -78,15 +78,11 @@ fn mixed_folder_gets_a_kind_per_asset_and_filters_by_it() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     set_metadata(
         &connection,
-        &repo_id,
+        &library_of(&state, &repo_id),
         "episode.mkv",
         "episodeNumber",
         "\"1\"",
@@ -148,7 +144,7 @@ fn mixed_folder_gets_a_kind_per_asset_and_filters_by_it() {
     // 用户写明的类型优先于规则，下一次读取就生效。
     set_metadata(
         &connection,
-        &repo_id,
+        &library_of(&state, &repo_id),
         "notes.txt",
         "libraryKind",
         "\"image\"",
@@ -190,11 +186,7 @@ fn album_count_covers_the_whole_directory_when_paged() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     for (path, track) in [
         ("Mix/1.mp3", "3"),
@@ -202,8 +194,20 @@ fn album_count_covers_the_whole_directory_when_paged() {
         ("Mix/3.mp3", "1"),
         ("Mix/Other/4.mp3", "4"),
     ] {
-        set_metadata(&connection, &repo_id, path, "album", "\"Night\"");
-        set_metadata(&connection, &repo_id, path, "trackNumber", track);
+        set_metadata(
+            &connection,
+            &library_of(&state, &repo_id),
+            path,
+            "album",
+            "\"Night\"",
+        );
+        set_metadata(
+            &connection,
+            &library_of(&state, &repo_id),
+            path,
+            "trackNumber",
+            track,
+        );
     }
     let page = |offset, limit| {
         state
@@ -269,16 +273,24 @@ fn gaps_are_counted_over_the_whole_library() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     for path in files {
         let number = &path[path.len() - 5..path.len() - 4];
-        set_metadata(&connection, &repo_id, path, "title", "\"A\"");
-        set_metadata(&connection, &repo_id, path, "episodeNumber", number);
+        set_metadata(
+            &connection,
+            &library_of(&state, &repo_id),
+            path,
+            "title",
+            "\"A\"",
+        );
+        set_metadata(
+            &connection,
+            &library_of(&state, &repo_id),
+            path,
+            "episodeNumber",
+            number,
+        );
     }
     let gaps = |entries: Vec<FileBrowserEntry>| {
         let group = entries.iter().find_map(|entry| entry.asset_group.clone());
@@ -370,27 +382,47 @@ fn group_members_follow_natural_order_with_titles_and_progress() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     for path in files {
         set_metadata(
             &connection,
-            &repo_id,
+            &library_of(&state, &repo_id),
             path,
             "trackPath",
             &format!("\"{path}\""),
         );
     }
     for path in ["RJ1/10.mp3", "RJ1/2.mp3", "RJ1/1.mp3"] {
-        set_metadata(&connection, &repo_id, path, "workId", "\"RJ1\"");
+        set_metadata(
+            &connection,
+            &library_of(&state, &repo_id),
+            path,
+            "workId",
+            "\"RJ1\"",
+        );
     }
-    set_metadata(&connection, &repo_id, "alone.mp3", "workId", "\"RJ2\"");
-    set_metadata(&connection, &repo_id, "RJ1/2.mp3", "trackTitle", "\"雨声\"");
-    set_metadata(&connection, &repo_id, "RJ1/2.mp3", "durationMs", "90000");
+    set_metadata(
+        &connection,
+        &library_of(&state, &repo_id),
+        "alone.mp3",
+        "workId",
+        "\"RJ2\"",
+    );
+    set_metadata(
+        &connection,
+        &library_of(&state, &repo_id),
+        "RJ1/2.mp3",
+        "trackTitle",
+        "\"雨声\"",
+    );
+    set_metadata(
+        &connection,
+        &library_of(&state, &repo_id),
+        "RJ1/2.mp3",
+        "durationMs",
+        "90000",
+    );
     let id_of = |path: &str| {
         connection
             .query_row(
@@ -504,7 +536,7 @@ fn a_group_can_be_kept_inside_one_folder() {
     let connection = super::grouping::open(&state, &repo_id);
     let kinds = AssetKinds::load(&state);
     let members = |path: &str| {
-        let found = kinds.group_members(&connection, &repo_id, &ids[path]);
+        let found = kinds.group_members(&connection, &library_of(&state, &repo_id), &ids[path]);
         found.expect("group").map(|group| group.members.len())
     };
     assert_eq!(members("甲/海报.dqq"), Some(2));

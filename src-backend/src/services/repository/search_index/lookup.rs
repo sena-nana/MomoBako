@@ -21,17 +21,17 @@ const NOW_SLACK: f64 = 60.0;
 /// 索引只为了快，它出什么错都不能让搜索失败：记下来，照样整库看。
 pub(in super::super) fn candidates(
     connection: &Connection,
-    repo: &RepositorySummary,
+    repo: &RepositoryRecord,
     kinds: &Arc<AssetKinds>,
     condition: &Condition,
 ) -> Option<Vec<String>> {
     if !narrows(condition) {
         return None;
     }
-    build::catch_up(connection, &repo.repo_id, kinds)
+    build::catch_up(connection, &repo.library, kinds)
         .and_then(|()| narrowed(connection, repo, kinds, condition, &|| {}))
         .unwrap_or_else(|error| {
-            build::log_failure("lookupFailed", &repo.repo_id, &error);
+            build::log_failure("lookupFailed", &repo.library, &error);
             None
         })
 }
@@ -42,7 +42,7 @@ pub(in super::super) fn candidates(
 /// `after_leaves` 在查完叶子以后调用，测试用来插进一次提交。
 pub(super) fn narrowed(
     connection: &Connection,
-    repo: &RepositorySummary,
+    repo: &RepositoryRecord,
     kinds: &AssetKinds,
     condition: &Condition,
     after_leaves: &dyn Fn(),
@@ -91,7 +91,7 @@ pub(in super::super) struct Narrowed {
 /// 算法：条件都认得出时，可能「是」又不可能「不是」的就一定命中（见 [`Sides`]），不用读它的元数据。
 pub(in super::super) fn narrow_list<'a>(
     connection: &Connection,
-    repo: &RepositorySummary,
+    repo: &RepositoryRecord,
     kinds: &AssetKinds,
     condition: &Condition,
     aside: impl Iterator<Item = &'a String>,
@@ -211,7 +211,7 @@ impl Edge {
 
 struct Lookup<'a> {
     connection: &'a Connection,
-    repo: &'a RepositorySummary,
+    repo: &'a RepositoryRecord,
     live: OnceCell<DocSet>,
 }
 
@@ -309,7 +309,11 @@ impl Lookup<'_> {
             }
             Test::Contains(wanted) => {
                 let whole = field == "asset.text";
-                if whole && wanted.iter().any(|text| touches(&self.repo.name, text)) {
+                if whole
+                    && wanted
+                        .iter()
+                        .any(|text| touches(&self.repo.summary.name, text))
+                {
                     return self.unknown();
                 }
                 let docs = self.text(wanted)?;
@@ -365,7 +369,7 @@ impl Lookup<'_> {
                         "#,
                         // '0' 紧跟在 '/' 后面，两头夹出来的就是这个文件夹里面的。
                         [
-                            &self.repo.repo_id,
+                            self.repo.library.as_str(),
                             folder,
                             &format!("{folder}/"),
                             &format!("{folder}0"),

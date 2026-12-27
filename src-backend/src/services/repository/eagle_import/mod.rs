@@ -50,7 +50,7 @@ pub(crate) fn import_eagle_library(
         ));
     }
 
-    let mut plan = build_conversion_plan(&library_root, &request.repo_id, &parent)?;
+    let mut plan = build_conversion_plan(&library_root, repo.library.as_str(), &parent)?;
     let mut warnings = std::mem::take(&mut plan.warnings);
     let folders = flatten_folder_nodes(&plan.folder_nodes);
     let folders = folders.into_iter().map(|folder| folder.path);
@@ -183,7 +183,7 @@ impl Write<'_, '_, '_> {
     ) -> Result<EagleLibraryImportSummary, String> {
         let plan = self.plan;
         let repo = self.operation.repo().clone();
-        let repo_id = &repo.summary.repo_id;
+        let repo_id = &repo.library;
         let now = now_rfc3339();
         // 计划里的位置 → 真正放的位置：重名的加了序号，库里有了的指到那一件。
         let mut landed = HashMap::new();

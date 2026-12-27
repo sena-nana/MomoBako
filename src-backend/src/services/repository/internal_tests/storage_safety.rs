@@ -15,11 +15,7 @@ fn rated_library(name: &str) -> (RepositoryState, PathBuf, String, PathBuf) {
 
 fn try_open(state: &RepositoryState, repo_id: &str) -> Result<Connection, String> {
     let repo = state.load_repository_record(repo_id).expect("record");
-    state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )
+    state.open_repository_connection(&repo)
 }
 
 fn rating(database: &Path) -> String {

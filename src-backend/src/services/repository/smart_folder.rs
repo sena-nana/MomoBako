@@ -8,12 +8,8 @@ pub(super) fn list_smart_folders(
 ) -> Result<Vec<SmartFolderTreeNode>, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
-    let folders = load_smart_folders(&connection, repo_id).map_err(db_error)?;
+    let connection = state.open_repository_connection(&repo)?;
+    let folders = load_smart_folders(&connection, &repo.library).map_err(db_error)?;
     Ok(build_smart_folder_tree(folders))
 }
 
@@ -23,29 +19,23 @@ pub(super) fn create_smart_folder(
 ) -> Result<SmartFolderMutationResponse, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let mut connection = state.open_repository_connection(&repo)?;
     let tx = connection.transaction().map_err(db_error)?;
     let name = validate_smart_folder_name(&request.name)?;
-    validate_smart_folder_parent(&tx, &request.repo_id, request.parent_id.as_deref(), None)
+    validate_smart_folder_parent(&tx, &repo.library, request.parent_id.as_deref(), None)
         .map_err(db_error)?;
     let smart_folder_id = request
         .smart_folder_id
         .as_deref()
         .map(validate_smart_folder_id)
         .transpose()?
-        .unwrap_or_else(|| {
-            smart_folder_id_for(&request.repo_id, request.parent_id.as_deref(), &name)
-        });
+        .unwrap_or_else(|| smart_folder_id_for(&repo.library, request.parent_id.as_deref(), &name));
     let now = now_rfc3339();
-    let sort_order =
-        next_smart_folder_sort_order(&tx, &request.repo_id, request.parent_id.as_deref())
-            .map_err(db_error)?;
+    let sort_order = next_smart_folder_sort_order(&tx, &repo.library, request.parent_id.as_deref())
+        .map_err(db_error)?;
     save_smart_folder(
         &tx,
+        &repo.library,
         &SmartFolder {
             smart_folder_id: smart_folder_id.clone(),
             repo_id: request.repo_id.clone(),
@@ -60,8 +50,7 @@ pub(super) fn create_smart_folder(
         },
     )
     .map_err(db_error)?;
-    let snapshot =
-        load_source_repository_state_snapshot(&tx, &request.repo_id).map_err(db_error)?;
+    let snapshot = load_source_repository_state_snapshot(&tx, &repo.library).map_err(db_error)?;
     let _ = write_backend_repository_state(
         &state.root,
         &repo,
@@ -69,7 +58,7 @@ pub(super) fn create_smart_folder(
         &snapshot,
     )?;
     tx.commit().map_err(db_error)?;
-    let folders = load_smart_folders(&connection, &request.repo_id).map_err(db_error)?;
+    let folders = load_smart_folders(&connection, &repo.library).map_err(db_error)?;
     let smart_folder = folders
         .iter()
         .find(|folder| folder.smart_folder_id == smart_folder_id)
@@ -86,20 +75,16 @@ pub(super) fn update_smart_folder(
 ) -> Result<SmartFolderMutationResponse, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let mut connection = state.open_repository_connection(&repo)?;
     let tx = connection.transaction().map_err(db_error)?;
     let smart_folder_id = validate_smart_folder_id(&request.smart_folder_id)?;
     let name = validate_smart_folder_name(&request.name)?;
-    let existing = load_smart_folder(&tx, &request.repo_id, &smart_folder_id)
+    let existing = load_smart_folder(&tx, &repo.library, &smart_folder_id)
         .map_err(db_error)?
         .ok_or_else(|| format!("smart folder not found: {smart_folder_id}"))?;
     validate_smart_folder_parent(
         &tx,
-        &request.repo_id,
+        &repo.library,
         request.parent_id.as_deref(),
         Some(&smart_folder_id),
     )
@@ -107,12 +92,13 @@ pub(super) fn update_smart_folder(
     let sort_order = if normalized_optional_id(request.parent_id.as_deref()) == existing.parent_id {
         existing.sort_order
     } else {
-        next_smart_folder_sort_order(&tx, &request.repo_id, request.parent_id.as_deref())
+        next_smart_folder_sort_order(&tx, &repo.library, request.parent_id.as_deref())
             .map_err(db_error)?
     };
     // 用户存过一次，条件就是看过的了，不再提示要不要改成继承。
     save_smart_folder(
         &tx,
+        &repo.library,
         &SmartFolder {
             parent_id: normalized_optional_id(request.parent_id.as_deref()),
             name,
@@ -125,8 +111,7 @@ pub(super) fn update_smart_folder(
         },
     )
     .map_err(db_error)?;
-    let snapshot =
-        load_source_repository_state_snapshot(&tx, &request.repo_id).map_err(db_error)?;
+    let snapshot = load_source_repository_state_snapshot(&tx, &repo.library).map_err(db_error)?;
     let _ = write_backend_repository_state(
         &state.root,
         &repo,
@@ -134,7 +119,7 @@ pub(super) fn update_smart_folder(
         &snapshot,
     )?;
     tx.commit().map_err(db_error)?;
-    let folders = load_smart_folders(&connection, &request.repo_id).map_err(db_error)?;
+    let folders = load_smart_folders(&connection, &repo.library).map_err(db_error)?;
     let smart_folder = folders
         .iter()
         .find(|folder| folder.smart_folder_id == smart_folder_id)
@@ -152,14 +137,10 @@ pub(super) fn delete_smart_folder(
 ) -> Result<SmartFolderMutationResponse, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let mut connection = state.open_repository_connection(&repo)?;
     let tx = connection.transaction().map_err(db_error)?;
     let smart_folder_id = validate_smart_folder_id(smart_folder_id)?;
-    load_smart_folder(&tx, repo_id, &smart_folder_id)
+    load_smart_folder(&tx, &repo.library, &smart_folder_id)
         .map_err(db_error)?
         .ok_or_else(|| format!("smart folder not found: {smart_folder_id}"))?;
     tx.execute(
@@ -177,10 +158,10 @@ pub(super) fn delete_smart_folder(
             DELETE FROM smart_folders
             WHERE repo_id = ?1 AND smart_folder_id IN (SELECT id FROM deleting)
             "#,
-        params![repo_id, smart_folder_id],
+        params![repo.library, smart_folder_id],
     )
     .map_err(db_error)?;
-    let snapshot = load_source_repository_state_snapshot(&tx, repo_id).map_err(db_error)?;
+    let snapshot = load_source_repository_state_snapshot(&tx, &repo.library).map_err(db_error)?;
     let _ = write_backend_repository_state(
         &state.root,
         &repo,
@@ -188,7 +169,7 @@ pub(super) fn delete_smart_folder(
         &snapshot,
     )?;
     tx.commit().map_err(db_error)?;
-    let folders = load_smart_folders(&connection, repo_id).map_err(db_error)?;
+    let folders = load_smart_folders(&connection, &repo.library).map_err(db_error)?;
     Ok(SmartFolderMutationResponse {
         smart_folders: build_smart_folder_tree(folders),
         smart_folder: None,
@@ -198,7 +179,7 @@ pub(super) fn delete_smart_folder(
 /// 找到智能文件夹，和它连同父级一起的条件。
 fn smart_folder_query(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     smart_folder_id: &str,
 ) -> Result<(SmartFolder, EntryQuery), String> {
     let smart_folder_id = validate_smart_folder_id(smart_folder_id)?;
@@ -218,11 +199,7 @@ fn open_repository(
 ) -> Result<(RepositoryRecord, Connection), String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     Ok((repo, connection))
 }
 
@@ -234,9 +211,9 @@ pub(super) fn list_smart_folder(
     seed: Option<u64>,
 ) -> Result<SmartFolderListSnapshot, String> {
     let (repo, connection) = open_repository(state, repo_id)?;
-    let (smart_folder, query) = smart_folder_query(&connection, repo_id, smart_folder_id)?;
+    let (smart_folder, query) = smart_folder_query(&connection, &repo.library, smart_folder_id)?;
     let kinds = AssetKinds::load(state);
-    let list = entry_list::list_entries(&connection, &repo.summary, &kinds, &query, seed)?;
+    let list = entry_list::list_entries(&connection, &repo, &kinds, &query, seed)?;
     Ok(SmartFolderListSnapshot {
         repo_id: repo_id.to_string(),
         smart_folder,
@@ -255,7 +232,7 @@ pub(super) fn list_entries(
 ) -> Result<FilteredListSnapshot, String> {
     let (repo, connection) = open_repository(state, repo_id)?;
     let kinds = AssetKinds::load(state);
-    let list = entry_list::list_entries(&connection, &repo.summary, &kinds, &query, seed)?;
+    let list = entry_list::list_entries(&connection, &repo, &kinds, &query, seed)?;
     Ok(FilteredListSnapshot {
         repo_id: repo_id.to_string(),
         unread: unread_conditions(&query.condition),

@@ -17,9 +17,15 @@ fn remove(
     repo_id: &str,
     mode: RepositoryDeleteMode,
 ) -> Result<(), String> {
+    // 只移除登记不用写明是哪一个。
+    let library = match mode {
+        RepositoryDeleteMode::RecordOnly => None,
+        _ => test_support::library_stamp(state, repo_id),
+    };
     state.delete_repository(RepositoryDeleteRequest {
         repo_id: repo_id.to_string(),
         mode,
+        library,
     })
 }
 
@@ -36,6 +42,7 @@ fn old_library(state: &RepositoryState, folder: &Path, repo_id: &str) {
     };
     let seed = RepositorySeed {
         repo_id,
+        library_id: &LibraryId::written(repo_id),
         name: "旧的",
         root_path: "",
         status: "ready",
@@ -45,6 +52,12 @@ fn old_library(state: &RepositoryState, folder: &Path, repo_id: &str) {
 
 fn metadata_path(folder: &Path) -> PathBuf {
     repository_meta_dir(folder).join(REPO_METADATA_FILE_NAME)
+}
+
+/// 文件夹里写着的编号。
+fn written_id(folder: &Path) -> String {
+    let written = read_repository_metadata(&repository_meta_dir(folder)).unwrap();
+    written.unwrap().repo_id.as_str().to_string()
 }
 
 /// 两个中文文件夹各有各的编号；第一个现在看不到时加第二个，也不动第一个的登记。
@@ -89,7 +102,7 @@ fn a_taken_id_is_never_reused_for_a_new_library() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// 以前撞了编号的两个库：第一个看不到时，第二个不能顶掉它；真搬了家的照样认得出。
+/// 编号撞上的两个库：第一个看得到、看不到时第二个都当另一个加入，不顶掉它；真搬了家的照样认得出。
 #[test]
 fn an_old_library_with_the_same_id_never_replaces_a_missing_one() {
     let (state, root, _, _) = create_test_state("registration-same-old-id");
@@ -99,22 +112,24 @@ fn an_old_library_with_the_same_id_never_replaces_a_missing_one() {
     std::thread::sleep(std::time::Duration::from_millis(5));
     old_library(&state, &pictures, "d");
     assert_eq!(attach(&state, &music), Ok("d".to_string()));
-    let refuse = |expected: &str| {
-        let error = attach(&state, &pictures).expect_err(expected);
-        assert!(error.contains(expected), "{error}");
-        assert!(error.contains("只删除记录"), "{error}");
-        assert_eq!(place(&state, "d"), music);
+    let joins_beside = |expected: &Path| {
+        let other = attach(&state, &pictures).unwrap();
+        assert_ne!(other, "d");
+        assert_eq!(place(&state, "d"), expected);
+        assert_eq!(place(&state, &other), pictures);
+        assert_eq!(written_id(&pictures), "d");
+        remove(&state, &other, RepositoryDeleteMode::RecordOnly).unwrap();
     };
-    refuse("不能同时打开");
+    joins_beside(&music);
     let away = root.join("搬走的");
     fs::rename(&music, &away).unwrap();
-    refuse("重定向");
+    joins_beside(&music);
     // 登记时没记过创建时间的，看元数据写着的位置。
     let registry = Connection::open(&state.registry_path).unwrap();
     registry
         .execute("UPDATE repositories SET library_created_at = NULL", [])
         .unwrap();
-    refuse("重定向");
+    joins_beside(&music);
     assert_eq!(attach(&state, &away), Ok("d".to_string()));
     assert_eq!(place(&state, "d"), away);
 
@@ -128,38 +143,25 @@ fn an_old_library_with_the_same_id_never_replaces_a_missing_one() {
     assert_eq!(attach(&state, &again), Ok("d".to_string()));
     assert_eq!(place(&state, "d"), again);
 
-    // 第二个的元数据文件丢了，也写明怎么办；第一个看不到时不说重定向。
-    let lost = metadata_path(&pictures);
-    let kept = fs::read_to_string(&lost).unwrap();
-    fs::remove_file(&lost).unwrap();
-    for hidden in [false, true] {
-        if hidden {
-            fs::rename(&again, root.join("看不到")).unwrap();
-        }
-        let error = attach(&state, &pictures).unwrap_err();
-        assert!(error.contains("只能先只删除记录再添加"), "{error}");
-        assert_eq!(place(&state, "d"), again);
-        assert!(!lost.exists());
-    }
-    fs::write(&lost, kept).unwrap();
-
-    // 照提示只删除第一个的记录，第二个就能打开。
-    remove(&state, "d", RepositoryDeleteMode::RecordOnly).unwrap();
-    assert_eq!(attach(&state, &pictures), Ok("d".to_string()));
+    // 第二个的元数据文件丢了，照数据库里的编号补上，也当另一个加入。
+    fs::remove_file(metadata_path(&pictures)).unwrap();
+    joins_beside(&again);
     fs::remove_dir_all(root).unwrap();
 }
 
-/// 以前的不合规编号，移除登记以后能重新加回来。
+/// 以前的不合规编号，移除登记以后能重新加回来，编号照旧；连文件夹名都不是的本机另起一个，文件夹里写着的不变。
 #[test]
 fn an_old_unsafe_id_can_be_added_back() {
     let (state, root, _, _) = create_test_state("registration-old-id");
     install_local_filesystem_test_plugin(&state);
-    for (index, id) in ["音乐", "a:b", "-x", "con"].into_iter().enumerate() {
+    for (index, id) in ["音乐", "a:b", "-x", "con", "../x"].into_iter().enumerate() {
         let folder = root.join(format!("old{index}"));
         old_library(&state, &folder, id);
         for _ in 0..2 {
-            assert_eq!(attach(&state, &folder), Ok(id.to_string()));
-            remove(&state, id, RepositoryDeleteMode::RecordOnly).unwrap();
+            let repo_id = attach(&state, &folder).unwrap();
+            assert_eq!(repo_id == id, id != "../x", "{repo_id}");
+            assert_eq!(written_id(&folder), id);
+            remove(&state, &repo_id, RepositoryDeleteMode::RecordOnly).unwrap();
         }
     }
     fs::remove_dir_all(root).unwrap();
@@ -198,29 +200,46 @@ fn importing_restores_a_missing_metadata_file() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// 登记的位置上换成了别的资源库，只删 `.momo` 也不删。
+/// 登记的位置上换成了别的资源库，只删 `.momo` 也不删，读过登记以后也一样。
 #[test]
 fn deleting_metadata_keeps_another_library() {
     let (state, root, _, _) = create_test_state("registration-delete-metadata");
     install_local_filesystem_test_plugin(&state);
     let folder = root.join("one");
     let repo_id = attach(&state, &folder).unwrap();
-    fs::remove_dir_all(&folder).unwrap();
-    old_library(&state, &folder, "other");
-    let error = remove(&state, &repo_id, RepositoryDeleteMode::DeleteMetadata).unwrap_err();
-    assert!(error.contains("认不出"), "{error}");
-    assert!(metadata_path(&folder).is_file());
-    assert!(state.load_repository_record(&repo_id).is_ok());
+    let confirmed = test_support::library_stamp(&state, &repo_id);
+    assert!(confirmed.is_some());
+    let delete = || {
+        state.delete_repository(RepositoryDeleteRequest {
+            repo_id: repo_id.clone(),
+            mode: RepositoryDeleteMode::DeleteMetadata,
+            library: confirmed.clone(),
+        })
+    };
+    let (ours, other) = (root.join("ours"), root.join("other"));
+    old_library(&state, &other, "other");
+    let meta = repository_meta_dir(&folder);
+    fs::rename(&meta, &ours).unwrap();
+    fs::rename(repository_meta_dir(&other), &meta).unwrap();
+    for _ in 0..2 {
+        let error = delete().unwrap_err();
+        assert!(error.contains("认不出"), "{error}");
+        assert!(metadata_path(&folder).is_file());
+        // 读过一次登记，位置上现在是换上来的那个，请求里的还是原来那个。
+        let listed = state.list_repositories().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_ne!(listed[0].repo_id, repo_id);
+    }
 
-    // 旧名字的那个写着别的编号时也不删。
-    let aside = root.join("aside");
-    fs::rename(repository_meta_dir(&folder), &aside).unwrap();
-    old_library(&state, &folder, &repo_id);
-    fs::rename(&aside, legacy_repository_meta_dir(&folder)).unwrap();
-    assert!(remove(&state, &repo_id, RepositoryDeleteMode::DeleteMetadata).is_err());
-    fs::remove_dir_all(legacy_repository_meta_dir(&folder)).unwrap();
-    remove(&state, &repo_id, RepositoryDeleteMode::DeleteMetadata).unwrap();
-    assert!(!repository_meta_dir(&folder).exists() && folder.is_dir());
+    // 旧名字的那个写着别的资源库时也不删。
+    let legacy = legacy_repository_meta_dir(&folder);
+    fs::rename(&meta, &legacy).unwrap();
+    fs::rename(&ours, &meta).unwrap();
+    assert!(state.load_repository_record(&repo_id).is_ok(), "回来了");
+    assert!(delete().is_err());
+    fs::remove_dir_all(&legacy).unwrap();
+    delete().unwrap();
+    assert!(!meta.exists() && folder.is_dir());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -294,9 +313,7 @@ fn a_source_library_finds_its_old_records_again() {
     assert!(!repository_meta_dir(&first).exists(), "记录在服务目录里");
     let connection = || {
         let repo = state.load_repository_record(&old_id).unwrap();
-        state
-            .open_repository_connection(&old_id, &repo.summary.path, &repo.backend_record)
-            .unwrap()
+        state.open_repository_connection(&repo).unwrap()
     };
     let asset = asset_id_for_test_path(&state, &old_id, "a.txt");
     for (key, value) in [

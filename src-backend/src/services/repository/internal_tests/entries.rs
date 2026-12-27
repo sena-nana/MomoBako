@@ -582,7 +582,7 @@ fn directory_listing_sorts_before_paging_and_keeps_folders_first() {
     let connection = {
         let record = state.load_repository_record(&repo_id).expect("record");
         state
-            .open_repository_connection(&repo_id, &record.summary.path, &record.backend_record)
+            .open_repository_connection(&record)
             .expect("repository should open")
     };
     for (name, value) in [("a.txt", "10"), ("B.md", "\"9\""), ("c.txt", "[]")] {

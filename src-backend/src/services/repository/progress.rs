@@ -77,8 +77,8 @@ pub(super) fn record_progress(
     if !request.percent.is_finite() {
         return Err("progress percent must be a number".to_string());
     }
-    let connection = open(state, &request.repo_id)?;
-    ensure_asset(&connection, &request.repo_id, &request.asset_id)?;
+    let (repo, connection) = open(state, &request.repo_id)?;
+    ensure_asset(&connection, &repo.library, &request.asset_id)?;
     let finished = request.finished || request.percent >= FINISHED_PERCENT;
     let progress = AssetProgress {
         status: if finished { FINISHED } else { IN_PROGRESS }.to_string(),
@@ -92,7 +92,7 @@ pub(super) fn record_progress(
         position_label: normalize_optional_text(request.position_label),
         last_opened_at: now_rfc3339(),
     };
-    save(&connection, &request.repo_id, &request.asset_id, &progress).map_err(db_error)?;
+    save(&connection, &repo.library, &request.asset_id, &progress).map_err(db_error)?;
     Ok(progress)
 }
 
@@ -101,10 +101,10 @@ pub(super) fn mark_progress(
     state: &RepositoryState,
     request: ProgressMarkRequest,
 ) -> Result<(), String> {
-    let mut connection = open(state, &request.repo_id)?;
+    let (repo, mut connection) = open(state, &request.repo_id)?;
     let transaction = connection.transaction().map_err(db_error)?;
     for asset_id in &request.asset_ids {
-        ensure_asset(&transaction, &request.repo_id, asset_id)?;
+        ensure_asset(&transaction, &repo.library, asset_id)?;
         match request.action.as_str() {
             "finished" => {
                 let stored = load_stored(&transaction, asset_id).map_err(db_error)?;
@@ -122,7 +122,7 @@ pub(super) fn mark_progress(
                     position_label: None,
                     last_opened_at: opened_at.unwrap_or_else(now_rfc3339),
                 };
-                save(&transaction, &request.repo_id, asset_id, &progress).map_err(db_error)?;
+                save(&transaction, &repo.library, asset_id, &progress).map_err(db_error)?;
             }
             "restart" => {
                 // 元数据里的旧收听字段要保留一个版本，不能删；留一行「从头开始」，读的时候据此藏起来。
@@ -134,7 +134,7 @@ pub(super) fn mark_progress(
                     position_label: None,
                     last_opened_at: now_rfc3339(),
                 };
-                save(&transaction, &request.repo_id, asset_id, &progress).map_err(db_error)?;
+                save(&transaction, &repo.library, asset_id, &progress).map_err(db_error)?;
             }
             other => return Err(format!("unsupported progress action: {other}")),
         }
@@ -142,17 +142,18 @@ pub(super) fn mark_progress(
     transaction.commit().map_err(db_error)
 }
 
-fn open(state: &RepositoryState, repo_id: &str) -> Result<Connection, String> {
+fn open(state: &RepositoryState, repo_id: &str) -> Result<(RepositoryRecord, Connection), String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )
+    let connection = state.open_repository_connection(&repo)?;
+    Ok((repo, connection))
 }
 
-fn ensure_asset(connection: &Connection, repo_id: &str, asset_id: &str) -> Result<(), String> {
+fn ensure_asset(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+    asset_id: &str,
+) -> Result<(), String> {
     let exists = connection
         .query_row(
             "SELECT 1 FROM assets WHERE repo_id = ?1 AND asset_id = ?2",
@@ -169,7 +170,7 @@ fn ensure_asset(connection: &Connection, repo_id: &str, asset_id: &str) -> Resul
 
 fn save(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     progress: &AssetProgress,
 ) -> Result<(), rusqlite::Error> {
@@ -291,7 +292,7 @@ pub(super) fn load_progress_for_assets(
 /// 整个资源库在进度表里的行，只用来叠进度：里面有「从头开始」的行。
 pub(super) fn load_all(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<HashMap<String, StoredProgress>, rusqlite::Error> {
     connection
         .prepare(&format!("{SELECT_PROGRESS} WHERE progress.repo_id = ?1"))?
@@ -305,7 +306,7 @@ pub(super) fn load_all(
 /// 有的旧记录只有位置、算不出百分比，照样列出。
 pub(super) fn load_unfinished(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     limit: usize,
 ) -> Result<Vec<(String, AssetProgress)>, rusqlite::Error> {
     let mut statement = connection.prepare(&format!(
@@ -382,7 +383,7 @@ pub(super) fn overlay_progress(
 /// 整个资源库在进度表里的行，或者只要 `only` 里那些素材的。
 pub(super) fn load_stored_progress(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     only: Option<&[String]>,
 ) -> Result<HashMap<String, StoredProgress>, rusqlite::Error> {
     match only {
@@ -394,7 +395,7 @@ pub(super) fn load_stored_progress(
 /// 给整个资源库（或 `only` 里那些素材）读出来的元数据叠上进度。
 pub(super) fn overlay_progress_maps(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     only: Option<&[String]>,
     maps: &mut HashMap<String, BTreeMap<String, serde_json::Value>>,
 ) -> Result<(), rusqlite::Error> {
@@ -456,7 +457,7 @@ pub(super) fn migrate_listening_progress(connection: &Connection) -> Result<(), 
         )?
         .query_map([], |row| {
             Ok((
-                (row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?),
+                (row.get::<_, String>(0)?, row.get::<_, LibraryId>(1)?, row.get::<_, String>(2)?),
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
@@ -521,7 +522,12 @@ pub(super) fn migrate_listening_progress(connection: &Connection) -> Result<(), 
             position_label: None,
             last_opened_at: last_opened_at.to_string(),
         };
-        save(connection, &repo_id, &asset_id, &progress)?;
+        save(
+            connection,
+            &LibraryKey::unregistered(repo_id),
+            &asset_id,
+            &progress,
+        )?;
     }
     Ok(())
 }

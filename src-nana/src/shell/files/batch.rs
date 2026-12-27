@@ -492,12 +492,14 @@ pub(in crate::shell) fn write_fields(
     place: NotePlace,
 ) -> Result<(), String> {
     let ctx = FileContext::from_model(model);
-    if model.files.batch.busy || ctx.repo_id.is_none() || patches.is_empty() {
+    let ready = ctx.repo_id.as_deref();
+    let ready = ready.filter(|_| !model.files.batch.busy && !patches.is_empty());
+    let Some(repo_id) = ready else {
         return Err("现在不能写进整组，稍后再试".into());
-    }
+    };
     model
         .inspect
-        .begin_batch_write(patches.keys().cloned().collect())?;
+        .begin_batch_write(repo_id, patches.keys().cloned().collect())?;
     let single = Some(asset_id.to_string());
     model
         .files
@@ -510,6 +512,9 @@ pub(in crate::shell) fn write_fields(
 ///
 /// 评分借用批量编辑的写入，但不占它的说明和撤销：之前那次的先收起来，写完由 [`restore_held`] 放回去。
 fn write_next_rating(model: &mut ShellViewModel, ctx: &FileContext) {
+    let Some(repo_id) = ctx.repo_id.as_deref() else {
+        return;
+    };
     while !model.files.batch.busy
         && let Some((asset_id, rating)) = model.files.batch.ratings.pop_front()
     {
@@ -518,7 +523,7 @@ fn write_next_rating(model: &mut ShellViewModel, ctx: &FileContext) {
         let editor_held = current.or(selected_asset_id(&model.files)) == Some(&asset_id);
         let stopped = if editor_held {
             let ids = BTreeSet::from([asset_id.clone()]);
-            model.inspect.begin_batch_write(ids)
+            model.inspect.begin_batch_write(repo_id, ids)
         } else {
             Ok(())
         };
@@ -544,7 +549,7 @@ fn write_next_rating(model: &mut ShellViewModel, ctx: &FileContext) {
         } else {
             restore_held(model, &[]);
             if editor_held {
-                model.inspect.end_batch_write(None);
+                model.inspect.end_batch_write(repo_id, None);
             }
         }
     }
@@ -658,9 +663,8 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
         BatchMessage::Finished { repo_id, result } => {
             if ctx.repo_id.as_deref() != Some(repo_id.as_str()) {
                 eprintln!("Nana 批量编辑的结果回来时已经换了资源库：{repo_id}");
-                model.files.drop_waiting_group();
-                model.files.batch = BatchEdit::default();
-                model.inspect.end_batch_write(None);
+                // 说明、撤销和等着写的在换资源库时已经收掉，手上的是现在这个资源库的。
+                model.inspect.end_batch_write(&repo_id, None);
                 return;
             }
             let changed = result
@@ -700,7 +704,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: BatchMessage) {
             let current = current.map(str::to_string);
             let current = current.filter(|current| changed.contains(current));
             if release {
-                model.inspect.end_batch_write(current.as_deref());
+                model.inspect.end_batch_write(&repo_id, current.as_deref());
             }
             if changed.is_empty() {
                 manual_group::write_waiting(model, &ctx);

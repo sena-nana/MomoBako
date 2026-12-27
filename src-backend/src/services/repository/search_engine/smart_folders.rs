@@ -34,12 +34,13 @@ pub(in super::super) fn validate_smart_folder_id(id: &str) -> Result<String, Str
 }
 
 pub(in super::super) fn smart_folder_id_for(
-    repo_id: &str,
+    repo_id: &LibraryKey,
     parent_id: Option<&str>,
     name: &str,
 ) -> String {
     slugify_ascii_component(&format!(
-        "smart-{repo_id}-{}-{name}-{}",
+        "smart-{}-{}-{name}-{}",
+        repo_id.as_str(),
         parent_id.unwrap_or("root"),
         now_rfc3339()
     ))
@@ -47,7 +48,7 @@ pub(in super::super) fn smart_folder_id_for(
 
 pub(in super::super) fn load_smart_folder(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     smart_folder_id: &str,
 ) -> Result<Option<SmartFolder>, rusqlite::Error> {
     connection
@@ -59,14 +60,14 @@ pub(in super::super) fn load_smart_folder(
             WHERE repo_id = ?1 AND smart_folder_id = ?2
             "#,
             params![repo_id, smart_folder_id],
-            map_smart_folder_row,
+            |row| map_smart_folder_row(repo_id, row),
         )
         .optional()
 }
 
 pub(in super::super) fn load_smart_folders(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<Vec<SmartFolder>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -77,11 +78,12 @@ pub(in super::super) fn load_smart_folders(
         ORDER BY parent_id IS NOT NULL, parent_id, sort_order, name COLLATE NOCASE
         "#,
     )?;
-    let rows = stmt.query_map([repo_id], map_smart_folder_row)?;
+    let rows = stmt.query_map([repo_id], |row| map_smart_folder_row(repo_id, row))?;
     rows.collect::<Result<Vec<_>, _>>()
 }
 
 pub(in super::super) fn map_smart_folder_row(
+    repo_id: &LibraryKey,
     row: &rusqlite::Row<'_>,
 ) -> Result<SmartFolder, rusqlite::Error> {
     let query: String = row.get(4)?;
@@ -90,7 +92,7 @@ pub(in super::super) fn map_smart_folder_row(
     })?;
     Ok(SmartFolder {
         smart_folder_id: row.get(0)?,
-        repo_id: row.get(1)?,
+        repo_id: repo_id.repo_id().to_string(),
         parent_id: row.get(2)?,
         name: row.get(3)?,
         query,
@@ -120,7 +122,7 @@ pub(in super::super) fn build_smart_folder_tree(
 
 pub(in super::super) fn validate_smart_folder_parent(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     parent_id: Option<&str>,
     editing_id: Option<&str>,
 ) -> Result<(), rusqlite::Error> {
@@ -144,7 +146,7 @@ pub(in super::super) fn validate_smart_folder_parent(
 
 pub(in super::super) fn next_smart_folder_sort_order(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     parent_id: Option<&str>,
 ) -> Result<i64, rusqlite::Error> {
     connection.query_row(
@@ -161,6 +163,7 @@ pub(in super::super) fn next_smart_folder_sort_order(
 /// 保存一个智能文件夹，已经有的按编号更新。`smart_folders` 只在这里写。
 pub(in super::super) fn save_smart_folder(
     connection: &Connection,
+    repo_id: &LibraryKey,
     folder: &SmartFolder,
 ) -> Result<(), rusqlite::Error> {
     let query = serde_json::to_string(&folder.query)
@@ -183,7 +186,7 @@ pub(in super::super) fn save_smart_folder(
         "#,
         params![
             folder.smart_folder_id,
-            folder.repo_id,
+            repo_id,
             folder.parent_id,
             folder.name,
             query,
@@ -204,6 +207,7 @@ pub(in super::super) fn save_smart_folder(
 /// 所以留一条认不出来的条件，用户看得到也能删掉。
 pub(in super::super) fn save_smart_folders(
     connection: &Connection,
+    repo_id: &LibraryKey,
     mut left: Vec<SmartFolder>,
 ) -> Result<(), rusqlite::Error> {
     let mut saved = HashSet::<String>::new();
@@ -236,7 +240,7 @@ pub(in super::super) fn save_smart_folders(
             }
         }
         for folder in ready {
-            save_smart_folder(connection, &folder)?;
+            save_smart_folder(connection, repo_id, &folder)?;
             saved.insert(folder.smart_folder_id);
         }
     }

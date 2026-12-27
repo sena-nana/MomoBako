@@ -12,11 +12,7 @@ pub(super) fn load_snapshot(
 
     let repo = state.load_repository_record(repo_id)?;
     let repo_root = PathBuf::from(&repo.summary.path);
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let trash_count: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM assets WHERE status = 'deleted'",
@@ -26,18 +22,18 @@ pub(super) fn load_snapshot(
         .map_err(db_error)?;
 
     let thumbnail_root = state.repository_thumbnail_root(&repo)?;
-    let folders = load_folder_summaries(&connection, repo_id).map_err(db_error)?;
+    let folders = load_folder_summaries(&connection, &repo.library).map_err(db_error)?;
     let assets = normalize_asset_summaries(
         &connection,
         &repo,
         &thumbnail_root,
-        marked_assets(&connection, repo_id, &AssetKinds::load(state)).map_err(db_error)?,
+        marked_assets(&connection, &repo.library, &AssetKinds::load(state)).map_err(db_error)?,
     )?;
     let listed = assets.iter().filter(|asset| !asset.within_work).count();
     let asset_count = i64::try_from(listed).unwrap_or(i64::MAX);
-    let quick_access = load_repository_shortcuts(&connection, repo_id).map_err(db_error)?;
-    let tag_groups = load_repository_tag_groups(&connection, repo_id).map_err(db_error)?;
-    let playlists = load_playlists(&connection, repo_id).map_err(db_error)?;
+    let quick_access = load_repository_shortcuts(&connection, &repo.library).map_err(db_error)?;
+    let tag_groups = load_repository_tag_groups(&connection, &repo.library).map_err(db_error)?;
+    let playlists = load_playlists(&connection, &repo.library).map_err(db_error)?;
     let metadata_fields = load_metadata_fields(&connection).map_err(db_error)?;
     let recent_revision_count: i64 = connection
         .query_row("SELECT COUNT(*) FROM revisions", [], |row| row.get(0))
@@ -68,14 +64,10 @@ pub(super) fn load_asset_detail(
 ) -> Result<AssetDetail, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     load_asset_detail_from_connection(
         &connection,
-        repo_id,
+        &repo.library,
         asset_id,
         &AssetKinds::load(state),
         &state.session_id,
@@ -90,13 +82,9 @@ pub(super) fn list_group_members(
 ) -> Result<Option<AssetGroupMembers>, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let mut found = AssetKinds::load(state)
-        .group_members(&connection, repo_id, asset_id)
+        .group_members(&connection, &repo.library, asset_id)
         .map_err(db_error)?;
     if let Some(group) = &mut found {
         let paths = group
@@ -160,11 +148,7 @@ pub(super) fn asset_ids_at(
 ) -> Result<BTreeMap<String, String>, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let mut statement = connection
         .prepare(
             "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'",
@@ -173,7 +157,7 @@ pub(super) fn asset_ids_at(
     let mut known = BTreeMap::new();
     for path in paths {
         let found = statement
-            .query_row(params![repo.summary.repo_id, path], |row| row.get(0))
+            .query_row(params![repo.library, path], |row| row.get(0))
             .optional()
             .map_err(db_error)?;
         if let Some(asset_id) = found {
@@ -198,11 +182,7 @@ pub(super) fn prepare_preview_file_source(
     }
 
     let entry_path = normalize_entry_path(&request.path)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let repo_root = PathBuf::from(&repo.summary.path);
     let file_path = resolve_repository_relative_path(&repo_root, &entry_path)?;
     if !file_path.exists() {
@@ -211,8 +191,7 @@ pub(super) fn prepare_preview_file_source(
     if !file_path.is_file() {
         return Err(format!("path is not a file: {entry_path}"));
     }
-    record_entry_access_in_connection(&connection, &request.repo_id, &entry_path)
-        .map_err(db_error)?;
+    record_entry_access_in_connection(&connection, &repo.library, &entry_path).map_err(db_error)?;
 
     preview_source_of(&repo, request.repo_id, entry_path, &file_path)
 }
@@ -224,13 +203,9 @@ pub(super) fn prepare_archive_preview(
     file: &Path,
 ) -> Result<FilePreviewSourceResponse, String> {
     let repo = state.load_repository_record(&request.repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let outer = normalize_entry_path(outer_archive(&request.path))?;
-    record_entry_access_in_connection(&connection, &request.repo_id, &outer).map_err(db_error)?;
+    record_entry_access_in_connection(&connection, &repo.library, &outer).map_err(db_error)?;
     preview_source_of(&repo, request.repo_id, request.path, file)
 }
 
@@ -278,13 +253,9 @@ pub(super) fn record_entry_access(
     state.ensure_initialized()?;
 
     let repo = state.load_repository_record(&request.repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let entry_path = normalize_entry_path(&request.path)?;
-    let recorded_at = record_entry_access_in_connection(&connection, &request.repo_id, &entry_path)
+    let recorded_at = record_entry_access_in_connection(&connection, &repo.library, &entry_path)
         .map_err(db_error)?;
 
     Ok(EntryAccessRecordResponse {
@@ -301,13 +272,9 @@ pub(super) fn clear_recent_access_history(
     state.ensure_initialized()?;
 
     let repo = state.load_repository_record(&request.repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let cleared_count =
-        asset_store::clear_asset_access(&connection, &request.repo_id).map_err(db_error)?;
+        asset_store::clear_asset_access(&connection, &repo.library).map_err(db_error)?;
 
     Ok(RecentAccessHistoryClearResponse {
         repo_id: request.repo_id,
@@ -351,10 +318,8 @@ pub(super) fn search_assets(
         if request.repo_id.as_ref().is_some_and(|only| only != repo_id) {
             continue;
         }
-        let connection =
-            state.open_repository_connection(repo_id, &repo.summary.path, &repo.backend_record)?;
-        let list =
-            entry_list::list_entries(&connection, &repo.summary, &assets, &query, response.seed)?;
+        let connection = state.open_repository_connection(&repo)?;
+        let list = entry_list::list_entries(&connection, &repo, &assets, &query, response.seed)?;
         response.seed = list.seed;
         drop(connection);
         response.total += list.total;
@@ -416,15 +381,11 @@ pub(super) fn update_asset_metadata(
 ) -> Result<MetadataUpdateResponse, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let current_version: i64 = connection
         .query_row(
             "SELECT version FROM assets WHERE repo_id = ?1 AND asset_id = ?2",
-            params![request.repo_id, request.asset_id],
+            params![repo.library, request.asset_id],
             |row| row.get(0),
         )
         .optional()
@@ -434,7 +395,7 @@ pub(super) fn update_asset_metadata(
     if current_version != request.expected_version {
         let asset = load_asset_detail_from_connection(
             &connection,
-            &request.repo_id,
+            &repo.library,
             &request.asset_id,
             &AssetKinds::load(state),
             &state.session_id,
@@ -459,7 +420,7 @@ pub(super) fn update_asset_metadata(
     operation.change_metadata(&request.asset_id, &source, |tx| {
         update_metadata_for_asset_in_transaction(
             tx,
-            &request.repo_id,
+            &repo.library,
             &request.asset_id,
             &request.metadata,
             &source,
@@ -501,7 +462,7 @@ impl RepositoryState {
         emit_entry_playback_progress(
             &mut emit,
             "resolve",
-            &request.repo_id,
+            &repo.summary.repo_id,
             &entry_path,
             8,
             "解析媒体条目",
@@ -509,19 +470,15 @@ impl RepositoryState {
             None,
             None,
         )?;
-        let connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
-        let asset_map = load_asset_path_map(&connection, &request.repo_id).map_err(db_error)?;
+        let connection = self.open_repository_connection(&repo)?;
+        let asset_map = load_asset_path_map(&connection, &repo.library).map_err(db_error)?;
 
         if let Some(asset) = asset_map.get(&entry_path) {
             if !asset.is_virtual {
                 emit_entry_playback_progress(
                     &mut emit,
                     "preview",
-                    &request.repo_id,
+                    &repo.summary.repo_id,
                     &entry_path,
                     82,
                     "准备本地预览源",
@@ -575,7 +532,7 @@ impl RepositoryState {
                 emit,
             )?;
             // 和本地预览源一样，播放源准备好了才记访问：来源下载失败（登录失效、网络错误）不进「最近使用」。
-            record_entry_access_in_connection(&connection, &request.repo_id, &entry_path)
+            record_entry_access_in_connection(&connection, &repo.library, &entry_path)
                 .map_err(db_error)?;
             return Ok(response);
         }
@@ -583,7 +540,7 @@ impl RepositoryState {
         emit_entry_playback_progress(
             &mut emit,
             "resolve",
-            &request.repo_id,
+            &repo.summary.repo_id,
             &entry_path,
             18,
             "从来源补取媒体信息",
@@ -743,7 +700,7 @@ impl RepositoryState {
 
 fn record_entry_access_in_connection(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     entry_path: &str,
 ) -> Result<String, rusqlite::Error> {
     let recorded_at = now_rfc3339();

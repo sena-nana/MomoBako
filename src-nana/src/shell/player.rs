@@ -159,7 +159,11 @@ pub enum PlayerMessage {
         repo_id: String,
         result: Result<BTreeMap<String, Vec<String>>, String>,
     },
-    MembershipSaved(Result<PlaylistMembershipSnapshot, String>),
+    /// 加入或移出一个条目的结果。`repo_id` 是发起时的资源库。
+    MembershipSaved {
+        repo_id: String,
+        result: Result<PlaylistMembershipSnapshot, String>,
+    },
     /// 按路径加入（目录、虚拟条目）以后读回的那张播放集。不一定是页面上点开的那张，不能当成「点开了它」。
     PathsAdded(Result<PlaylistDetail, String>),
     /// 播放集页移除或排序交回的那张。先换上这份详情，再重读播放集列表和成员索引。

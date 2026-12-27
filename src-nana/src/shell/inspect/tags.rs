@@ -4,6 +4,7 @@
 //! 搜索等待 250 毫秒，元数据等待 260 毫秒。两个延时不要帧：宿主在每个回调开头把流逝的时间交给时钟，
 //! 按最早的到期时刻要 NanaUI 到点叫醒（`frame_clock.rs`）。
 
+use super::super::asset_key::AssetKey;
 use super::super::player::ClockStep;
 use super::{InspectMessage, InspectState};
 
@@ -55,20 +56,20 @@ impl InspectState {
         self.tag_menu = true;
     }
 
-    /// 给 `asset_id` 加标签：正在看的就是它时马上打开菜单，还在读详情时等读回来再开。
-    pub(in super::super) fn open_tag_menu_for(&mut self, asset_id: String) {
-        if self.asset_id.as_deref() == Some(asset_id.as_str()) {
+    /// 给 `asset` 加标签：正在看的就是它时马上打开菜单，还在读详情时等读回来再开。
+    pub(in super::super) fn open_tag_menu_for(&mut self, asset: AssetKey) {
+        if self.viewing(&asset) {
             self.open_tag_menu();
         } else {
             self.tag_menu = false;
-            self.tag_menu_for = Some(asset_id);
+            self.tag_menu_for = Some(asset);
         }
     }
 
     /// 详情读回来了：等着加标签的正是它时打开菜单；换看了别的就不再等。
     pub(super) fn settle_tag_menu(&mut self) {
         let waiting = self.tag_menu_for.take();
-        if waiting.is_some() && waiting == self.asset_id {
+        if waiting.is_some_and(|asset| self.viewing(&asset)) {
             self.open_tag_menu();
         }
     }

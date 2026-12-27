@@ -229,8 +229,8 @@ fn asset_snapshot(
     asset_id: &str,
     limit: &UiCallLimit<'_>,
 ) -> Result<serde_json::Value, PluginCallError> {
-    let found = read_repository(state, repo_id, limit, |tx| {
-        let Some(summary) = active_asset(tx, repo_id, asset_id)? else {
+    let found = read_repository(state, repo_id, limit, |tx, library| {
+        let Some(summary) = active_asset(tx, library, asset_id)? else {
             return Ok(None);
         };
         let mut metadata = load_metadata_map_from_transaction(tx, asset_id)?;
@@ -275,7 +275,7 @@ pub(super) fn display_name<'a>(filename: &'a str, extension: &str) -> &'a str {
 /// 取属于这个资源库、没有删除的素材。
 pub(super) fn active_asset(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
 ) -> Result<Option<AssetSummary>, rusqlite::Error> {
     Ok(load_asset_summary_from_transaction(tx, repo_id, asset_id)?

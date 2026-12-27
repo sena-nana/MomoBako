@@ -5,6 +5,7 @@
 //! 仓库和面板算出 `FileContext` 交给文件状态；单击、双击和右键以后右侧详情跟去的文件也在这里换。
 
 use super::super::archive_page;
+use super::super::asset_key::AssetKey;
 use super::super::files_view;
 use super::super::gather;
 use super::super::input;
@@ -171,10 +172,16 @@ impl FilesState {
             } => self.note_hardlinks_check_failed(epoch, &error),
             FilesMessage::HardlinkConfirmed { result, .. } => self.note_hardlink_confirmed(result),
             FilesMessage::NoteError(error) => self.note_error(error),
+            FilesMessage::ThumbnailSaved { repo_id, path, .. }
+                if ctx.repo_id.as_ref() != Some(&repo_id) =>
+            {
+                eprintln!("Nana 丢掉别的仓库的缩略图：{repo_id} {path}");
+            }
             FilesMessage::ThumbnailSaved {
                 path,
                 thumbnail_path,
                 custom,
+                ..
             } => self.note_thumbnail_saved(&path, thumbnail_path, custom),
             FilesMessage::ThumbnailEnsured {
                 repo_id,
@@ -239,6 +246,11 @@ pub(in crate::shell) fn note_detail(model: &mut ShellViewModel, detail: &AssetDe
 /// 正在叠的就是这份素材时，详情卡改用服务器现在的元数据，不留保存前的旧键。
 pub(in crate::shell) fn note_saved(model: &mut ShellViewModel, message: &InspectMessage) {
     if let InspectMessage::MetadataSaved(Ok((_, detail))) = message {
+        // 换资源库以前发出去的保存这时才回来，现在的列表里可能有编号一样的素材。
+        let active = model.workspace.active_repo_id.as_ref();
+        if active.is_some_and(|repo_id| *repo_id != detail.summary.repo_id) {
+            return;
+        }
         model.files.note_saved_asset(detail);
         model.files.refresh_detail_metadata(detail);
     }
@@ -543,8 +555,11 @@ pub(in crate::shell) fn reduce(
             });
             model.files.detail_hidden = false;
             model.files.tag_draft.clear();
-            match asset_id {
-                Some(asset_id) => model.inspect.open_tag_menu_for(asset_id),
+            match context.repo_id.as_ref().zip(asset_id) {
+                Some((repo_id, asset_id)) => {
+                    let asset = AssetKey::new(repo_id, asset_id);
+                    model.inspect.open_tag_menu_for(asset);
+                }
                 None => eprintln!("Nana 这个条目不能加标签：{path}"),
             }
             follow

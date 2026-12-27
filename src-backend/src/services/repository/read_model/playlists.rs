@@ -5,7 +5,7 @@ use crate::services::repository::progress::overlay_asset_progress;
 
 pub(in super::super) fn load_folder_summaries(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<Vec<FolderSummary>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -36,7 +36,7 @@ pub(in super::super) fn load_folder_summaries(
 
 pub(in super::super) fn load_repository_shortcuts(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<Vec<RepositoryShortcut>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -60,7 +60,7 @@ pub(in super::super) fn load_repository_shortcuts(
 
 pub(in super::super) fn load_playlists(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<Vec<PlaylistSummary>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -90,7 +90,7 @@ pub(in super::super) fn load_playlists(
     let rows = stmt.query_map([repo_id], |row| {
         Ok(PlaylistSummary {
             playlist_id: row.get(0)?,
-            repo_id: row.get(1)?,
+            repo_id: repo_id.repo_id().to_string(),
             name: row.get(2)?,
             player_type_id: row.get(3)?,
             player_plugin_id: row.get(4)?,
@@ -107,7 +107,7 @@ pub(in super::super) fn load_playlists(
 
 pub(in super::super) fn load_playlist_summary(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     playlist_id: &str,
 ) -> Result<Option<PlaylistSummary>, rusqlite::Error> {
     load_playlists(connection, repo_id).map(|items| {
@@ -119,7 +119,7 @@ pub(in super::super) fn load_playlist_summary(
 
 pub(in super::super) fn load_playlist_memberships(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<BTreeMap<String, Vec<String>>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -146,7 +146,7 @@ pub(in super::super) fn load_playlist_detail(
     connection: &Connection,
     repo: &RepositoryRecord,
     registry: &PluginCatalog,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     playlist_id: &str,
 ) -> Result<PlaylistDetail, rusqlite::Error> {
     let playlist = load_playlist_summary(connection, repo_id, playlist_id)?
@@ -334,7 +334,7 @@ pub(in super::super) fn playlist_player_supports_extension(
 
 pub(in super::super) fn next_playlist_sort_order(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<i64, rusqlite::Error> {
     connection.query_row(
         "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM playlists WHERE repo_id = ?1",
@@ -345,7 +345,7 @@ pub(in super::super) fn next_playlist_sort_order(
 
 pub(in super::super) fn next_playlist_item_sort_order(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     playlist_id: &str,
 ) -> Result<i64, rusqlite::Error> {
     connection.query_row(
@@ -371,7 +371,7 @@ pub(in super::super) fn validate_playlist_id(id: &str) -> Result<String, String>
     Ok(trimmed.to_string())
 }
 
-pub(in super::super) fn playlist_id_for(repo_id: &str, name: &str) -> String {
+pub(in super::super) fn playlist_id_for(repo_id: &LibraryKey, name: &str) -> String {
     format!(
         "playlist-{}",
         sha256_hex(&[repo_id.as_bytes(), name.trim().as_bytes()])
@@ -397,7 +397,7 @@ pub(in super::super) fn normalize_id_list(values: &[String]) -> Vec<String> {
 
 pub(in super::super) fn load_repository_tag_groups(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<Vec<RepositoryTagGroup>, rusqlite::Error> {
     let mut group_stmt = connection.prepare(
         r#"
@@ -434,7 +434,7 @@ pub(in super::super) fn load_repository_tag_groups(
 
 pub(in super::super) fn load_repository_actions(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<Vec<RepositoryAction>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -460,7 +460,7 @@ pub(in super::super) fn load_repository_actions(
 
 pub(in super::super) fn load_repository_action(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     action_id: &str,
 ) -> Result<Option<RepositoryAction>, rusqlite::Error> {
     let Some(base) = connection
@@ -498,7 +498,7 @@ pub(in super::super) fn load_repository_action(
     let last_run = load_repository_action_last_run(connection, repo_id, action_id)?;
     Ok(Some(RepositoryAction {
         action_id: base.0,
-        repo_id: base.1,
+        repo_id: repo_id.repo_id().to_string(),
         source: base.2,
         source_action_id: base.3,
         name: base.4,
@@ -516,7 +516,7 @@ pub(in super::super) fn load_repository_action(
 
 pub(in super::super) fn load_repository_action_steps(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     action_id: &str,
 ) -> Result<Vec<RepositoryActionStep>, rusqlite::Error> {
     let mut stmt = connection.prepare(
@@ -534,7 +534,7 @@ pub(in super::super) fn load_repository_action_steps(
         Ok(RepositoryActionStep {
             step_id: row.get(0)?,
             action_id: row.get(1)?,
-            repo_id: row.get(2)?,
+            repo_id: repo_id.repo_id().to_string(),
             step_kind: row.get(3)?,
             label: row.get(4)?,
             status: row.get(5)?,
@@ -549,7 +549,7 @@ pub(in super::super) fn load_repository_action_steps(
 
 pub(in super::super) fn load_repository_action_last_run(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     action_id: &str,
 ) -> Result<Option<RepositoryActionRun>, rusqlite::Error> {
     connection
@@ -567,7 +567,7 @@ pub(in super::super) fn load_repository_action_last_run(
                 Ok(RepositoryActionRun {
                     run_id: row.get(0)?,
                     action_id: row.get(1)?,
-                    repo_id: row.get(2)?,
+                    repo_id: repo_id.repo_id().to_string(),
                     status: row.get(3)?,
                     target: parse_json_column(&target_json)?,
                     message: row.get(5)?,
@@ -581,6 +581,7 @@ pub(in super::super) fn load_repository_action_last_run(
 
 pub(in super::super) fn resolve_action_target_asset_ids(
     connection: &Connection,
+    repo_id: &LibraryKey,
     request: &RepositoryActionRunRequest,
 ) -> Result<Vec<String>, String> {
     let mut ids = request.asset_ids.clone().unwrap_or_default();
@@ -589,7 +590,7 @@ pub(in super::super) fn resolve_action_target_asset_ids(
         let asset_id = connection
             .query_row(
                 "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'",
-                params![request.repo_id, entry_path],
+                params![repo_id, entry_path],
                 |row| row.get::<_, String>(0),
             )
             .optional()
@@ -607,7 +608,7 @@ pub(in super::super) fn resolve_action_target_asset_ids(
         let exists = connection
             .query_row(
                 "SELECT 1 FROM assets WHERE repo_id = ?1 AND asset_id = ?2 AND status != 'deleted'",
-                params![request.repo_id, id.as_str()],
+                params![repo_id, id.as_str()],
                 |_| Ok(()),
             )
             .optional()
@@ -623,7 +624,7 @@ pub(in super::super) fn resolve_action_target_asset_ids(
 
 pub(in super::super) fn apply_repository_action_step(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     target_asset_ids: &[String],
     step: &RepositoryActionStep,
     source: &str,

@@ -67,6 +67,7 @@ fn repository_actions_follow_selection_and_refuse_when_not_runnable() {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     send(
@@ -670,6 +671,7 @@ fn cache_card_reloads_when_switching_repositories_on_settings_page() {
             cache_status: String::new(),
             cache_path: None,
             login_expired: false,
+            library: None,
             logged_out: false,
         })
         .collect();

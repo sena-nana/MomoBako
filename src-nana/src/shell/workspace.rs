@@ -8,7 +8,7 @@
 
 use std::{fs, path::Path};
 
-use crate::backend::services::repository::RepositorySummary;
+use crate::backend::services::repository::{LibraryStamp, RepositorySummary};
 use crate::settings;
 use crate::theme_map::{SIDEBAR_DEFAULT_PX, SIDEBAR_MAX_PX, SIDEBAR_MIN_PX};
 
@@ -30,6 +30,7 @@ mod remember;
 pub use remember::last_repository_path;
 mod launch;
 mod missing;
+pub(in crate::shell) mod replaced;
 
 /// 工作台主面板，对应 `WorkspacePanelKey`。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -97,6 +98,8 @@ pub struct WorkspaceRepository {
     pub login_expired: bool,
     /// 来源没有登录（`authentication.loggedIn` 为假）。
     pub logged_out: bool,
+    /// 是哪一个资源库，删除时原样交回去核对。
+    pub library: Option<LibraryStamp>,
 }
 
 impl WorkspaceRepository {
@@ -129,6 +132,7 @@ impl WorkspaceRepository {
                 .authentication
                 .as_ref()
                 .is_some_and(|auth| !auth.logged_in),
+            library: summary.library.clone(),
         }
     }
 
@@ -173,6 +177,8 @@ impl DeleteMode {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeleteDialog {
     pub repo_id: String,
+    /// 打开对话框时是哪一个资源库。对话框开着的时候列表可能重读过，删除照这里的核对。
+    pub library: Option<LibraryStamp>,
     pub error: String,
 }
 
@@ -211,6 +217,7 @@ pub enum WorkspaceEffect {
     },
     DeleteRepository {
         repo_id: String,
+        library: Option<LibraryStamp>,
         mode: DeleteMode,
     },
     PersistSidebar,
@@ -247,6 +254,10 @@ pub struct WorkspaceState {
     pub snapshot_loading: bool,
     /// 进行中的同仓库刷新，见 `shell/workspace/switch.rs`。
     pub refresh: Option<RefreshRun>,
+    /// 当前仓库从列表里没了以前在哪，见 `shell/workspace/replaced.rs`。
+    vanished_from: Option<String>,
+    /// 手上有没存好的，当前仓库的位置上换成别的资源库时先不切。每次归约以前照现在的写。
+    pub(in crate::shell) holding: bool,
     /// 对任务弹层「仓库操作」行的请求，归约结束时交给壳层的槽位。
     pub(crate) operation: OperationRequests,
     pub effects: Vec<WorkspaceEffect>,
@@ -275,6 +286,8 @@ impl Default for WorkspaceState {
             list_loading: false,
             snapshot_loading: false,
             refresh: None,
+            vanished_from: None,
+            holding: false,
             operation: OperationRequests::default(),
             effects: Vec::new(),
         }

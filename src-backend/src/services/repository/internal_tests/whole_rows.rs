@@ -10,14 +10,12 @@ pub(super) fn whole_rows(
     query: &EntryQuery,
 ) -> Vec<FileBrowserEntry> {
     let repo = state.load_repository_record(repo_id).expect("repository");
-    let connection = state
-        .open_repository_connection(repo_id, &repo.summary.path, &repo.backend_record)
-        .expect("connection");
+    let connection = state.open_repository_connection(&repo).expect("connection");
     let kinds = AssetKinds::load(state);
-    let whole = WholeFolders::load(&connection, repo_id, &kinds).expect("whole folders");
+    let whole = WholeFolders::load(&connection, &repo.library, &kinds).expect("whole folders");
     let mut selected = Candidates::load_among(
         &connection,
-        &repo.summary,
+        &repo,
         &kinds,
         &whole,
         &query.condition,
@@ -26,13 +24,14 @@ pub(super) fn whole_rows(
     )
     .expect("candidates")
     .matching(&query.condition);
-    let sorts = DirectorySorts::load(&connection, repo_id, &query.sort).expect("sorts");
+    let sorts = DirectorySorts::load(&connection, &repo.library, &query.sort).expect("sorts");
     sort_selected(&mut selected, &sorts);
     let ids = selected
         .iter()
         .map(|item| item.asset.asset_id.clone())
         .collect::<Vec<_>>();
-    let mut aliases = load_alias_paths_for_assets(&connection, repo_id, &ids).expect("alias paths");
+    let mut aliases =
+        load_alias_paths_for_assets(&connection, &repo.library, &ids).expect("alias paths");
     let mut entries = selected
         .into_iter()
         .map(FileBrowserEntry::from)
@@ -42,7 +41,7 @@ pub(super) fn whole_rows(
     }
     kinds.attach_groups(&mut entries);
     kinds
-        .attach_library_gaps(&connection, repo_id, &mut entries)
+        .attach_library_gaps(&connection, &repo.library, &mut entries)
         .expect("gaps");
     if let Some(limit) = query.limit.filter(|limit| *limit > 0) {
         entries.truncate(limit);

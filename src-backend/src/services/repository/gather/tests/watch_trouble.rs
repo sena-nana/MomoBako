@@ -152,6 +152,7 @@ fn a_library_that_appears_around_a_rule_stops_it() {
     let gone = RepositoryDeleteRequest {
         repo_id: nested.repo_id,
         mode: RepositoryDeleteMode::RecordOnly,
+        library: None,
     };
     state.delete_repository(gone).expect("forget");
     post.write("里面/别人的.png", "别人的");
@@ -403,7 +404,7 @@ fn the_thumbnail_of_the_old_content_goes() {
         asset_store::set_asset_thumbnail(&connection, &id, Some(drawn)).expect("asset");
         upsert_entry_thumbnail_record(
             &connection,
-            &bench.repo_id,
+            &test_support::library_of(&bench.state, &bench.repo_id),
             "图/片.txt",
             "file",
             drawn,

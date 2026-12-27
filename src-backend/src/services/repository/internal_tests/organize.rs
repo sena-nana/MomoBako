@@ -317,21 +317,22 @@ fn everything_follows_the_file_and_comes_back() {
         .and_then(|response| response.playlist);
     let connection = open(&library.state, &repo_id);
     let now = now_rfc3339();
+    let written = library_of(&library.state, &repo_id).as_str().to_string();
     connection
         .execute_batch(&format!(
             "INSERT INTO tags VALUES ('{id}', '夜晚', '夜晚');
-             INSERT INTO asset_progress VALUES ('{id}', '{repo_id}', 'playing', 40, 1000, 2500, NULL, '{now}');
-             INSERT INTO revisions VALUES ('rev-1', '{repo_id}', '{id}', '{now}', 'metadata.update', NULL, NULL, 'user', NULL);
-             INSERT INTO entry_thumbnails VALUES ('{repo_id}', '下载/a.flac', 'file', '/thumb.png', 1, '{now}');
-             INSERT INTO hardlink_groups VALUES ('g', '{repo_id}', 'h', 1, '{now}', '{now}');
-             INSERT INTO hardlink_members VALUES ('g', '{repo_id}', '{id}', '下载/a.flac', 'linked', '{now}', '{now}');"
+             INSERT INTO asset_progress VALUES ('{id}', '{written}', 'playing', 40, 1000, 2500, NULL, '{now}');
+             INSERT INTO revisions VALUES ('rev-1', '{written}', '{id}', '{now}', 'metadata.update', NULL, NULL, 'user', NULL);
+             INSERT INTO entry_thumbnails VALUES ('{written}', '下载/a.flac', 'file', '/thumb.png', 1, '{now}');
+             INSERT INTO hardlink_groups VALUES ('g', '{written}', 'h', 1, '{now}', '{now}');
+             INSERT INTO hardlink_members VALUES ('g', '{written}', '{id}', '下载/a.flac', 'linked', '{now}', '{now}');"
         ))
         .expect("关联");
     if let Some(playlist) = &playlist {
         connection
             .execute(
                 "INSERT INTO playlist_items VALUES ('item', ?1, ?2, ?3, 0, ?4)",
-                params![repo_id, playlist.playlist_id, id, now],
+                params![written, playlist.playlist_id, id, now],
             )
             .expect("播放集");
     }

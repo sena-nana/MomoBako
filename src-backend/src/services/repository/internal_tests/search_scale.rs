@@ -96,7 +96,7 @@ pub(super) fn describe(tx: &Connection, asset_id: &str, index: usize) {
 
 /// 造一个库。每件素材有尺寸、评分、色板、标签、说明等十来项元数据，和真实导入后的差不多；
 /// 歌每十二首一张专辑，除了书都有缩略图，用的是同一张。
-fn fill(connection: &mut Connection, repo_id: &str, thumbnail: &str) {
+fn fill(connection: &mut Connection, repo_id: &LibraryKey, thumbnail: &str) {
     let tx = connection.transaction().expect("transaction");
     let now = "2026-12-01T00:00:00Z";
     for index in 0..ASSETS {
@@ -168,11 +168,13 @@ fn changing_one_condition_answers_within_the_target() {
     image::RgbImage::new(30, 20)
         .save(&thumbnail)
         .expect("thumbnail");
-    let mut connection = state
-        .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
-        .expect("connection");
+    let mut connection = state.open_repository_connection(&repo).expect("connection");
     let started = Instant::now();
-    fill(&mut connection, &repo_id, &thumbnail.to_string_lossy());
+    fill(
+        &mut connection,
+        &library_of(&state, &repo_id),
+        &thumbnail.to_string_lossy(),
+    );
     println!("造库 {:?}", started.elapsed());
     // 各步单独要多久。
     let kinds = AssetKinds::load(&state);
@@ -182,14 +184,23 @@ fn changing_one_condition_answers_within_the_target() {
         println!("  {name}：{count}，{:?}", started.elapsed());
     };
     step("读全部素材", &|| {
-        super::super::whole_folder::marked_assets(&connection, &repo_id, &kinds)
-            .expect("assets")
-            .len()
+        super::super::whole_folder::marked_assets(
+            &connection,
+            &library_of(&state, &repo_id),
+            &kinds,
+        )
+        .expect("assets")
+        .len()
     });
     step("读全部元数据", &|| {
-        super::super::read_model::load_repository_metadata(&connection, &repo_id, None, None)
-            .expect("metadata")
-            .len()
+        super::super::read_model::load_repository_metadata(
+            &connection,
+            &library_of(&state, &repo_id),
+            None,
+            None,
+        )
+        .expect("metadata")
+        .len()
     });
     let search = |condition: &Condition| {
         search_assets(
@@ -227,29 +238,37 @@ fn changing_one_condition_answers_within_the_target() {
         let artist = serde_json::json!(format!("作者{}", index % 500));
         asset_store::put_metadata(&connection, &id, "artist", &artist, "2026-12-02T00:00:00Z")
             .expect("artist");
-        super::super::search_index::catch_up(&connection, &repo_id, &kinds).expect("catch up");
+        super::super::search_index::catch_up(&connection, &repo.library, &kinds).expect("catch up");
     }
     println!("改一件并补上索引 {:?}", started.elapsed() / 200);
     // 命中很多时，时间花在查索引还是花在读命中的内容。
     let landscape = Condition::field("media.shape", "is", serde_json::json!(["landscape"]));
-    let summary = &repo.summary;
     let found = std::cell::RefCell::new(Vec::new());
     step("横的：查索引", &|| {
-        let ids = super::super::search_index::candidates(&connection, summary, &kinds, &landscape)
+        let ids = super::super::search_index::candidates(&connection, &repo, &kinds, &landscape)
             .expect("narrowed");
         *found.borrow_mut() = ids;
         found.borrow().len()
     });
     step("横的：读素材", &|| {
-        super::super::read_model::load_assets(&connection, &repo_id, Some(&found.borrow()))
-            .expect("assets")
-            .len()
+        super::super::read_model::load_assets(
+            &connection,
+            &library_of(&state, &repo_id),
+            Some(&found.borrow()),
+        )
+        .expect("assets")
+        .len()
     });
     step("横的：读元数据", &|| {
         let only = found.borrow();
-        super::super::read_model::load_repository_metadata(&connection, &repo_id, None, Some(&only))
-            .expect("metadata")
-            .len()
+        super::super::read_model::load_repository_metadata(
+            &connection,
+            &library_of(&state, &repo_id),
+            None,
+            Some(&only),
+        )
+        .expect("metadata")
+        .len()
     });
     drop(connection);
 

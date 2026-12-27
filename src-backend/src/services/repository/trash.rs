@@ -28,7 +28,7 @@ pub(super) fn save_trash_manifest(
 /// 回收站清单，原来的位置换成现在该放回的位置：当时的文件夹改了名、挪了位置就跟过去。
 pub(super) fn load_trash_manifest_now(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     repo_root: &Path,
 ) -> Result<TrashManifest, String> {
     let mut manifest = load_trash_manifest(repo_root)?;
@@ -49,7 +49,7 @@ pub(super) fn load_trash_manifest_now(
 /// 清单和文件夹编号等真有旧记录要分时才读，一次改名或同步里最多读一遍；搬过的文件夹由
 /// [`TrashedPlaces::follow`] 跟上。
 pub(super) struct TrashedPlaces<'a> {
-    repo_id: &'a str,
+    repo_id: &'a LibraryKey,
     repo_root: &'a Path,
     listed: Option<ListedPlaces>,
 }
@@ -68,7 +68,7 @@ struct ListedPlaces {
 }
 
 impl<'a> TrashedPlaces<'a> {
-    pub(super) fn new(repo_id: &'a str, repo_root: &'a Path) -> Self {
+    pub(super) fn new(repo_id: &'a LibraryKey, repo_root: &'a Path) -> Self {
         Self {
             repo_id,
             repo_root,
@@ -107,7 +107,7 @@ impl<'a> TrashedPlaces<'a> {
 impl ListedPlaces {
     fn read(
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         repo_root: &Path,
     ) -> Result<Self, rusqlite::Error> {
         #[cfg(test)]
@@ -119,7 +119,7 @@ impl ListedPlaces {
                 "repository.trash",
                 "readManifestFailed",
                 "回收站清单读不出来，改名时分不出旧记录是哪一次删的。",
-                serde_json::json!({ "repoId": repo_id, "error": error })
+                serde_json::json!({ "repoId": repo_id.repo_id(), "error": error })
             );
             TrashManifest::default()
         });
@@ -291,7 +291,7 @@ pub(super) fn clear_merged_folders(repo_root: &Path, plan: &RestorePlan) -> Resu
 /// 原来的位置已经有同名文件夹时合并进去：把它拆成里面的一项一项。有一个文件的位置被占就整批不动。
 pub(super) fn trash_restore_plan(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     repo_root: &Path,
     only: Option<&str>,
 ) -> Result<RestorePlan, String> {
@@ -432,11 +432,13 @@ mod tests {
                 folders.map(|(id, folder)| (id.clone(), (folder.path.clone(), folder.missing)));
             (homes, folders.collect::<BTreeMap<_, _>>())
         };
-        let mut places = TrashedPlaces::new("r", &root);
+        let library = LibraryKey::unregistered(LibraryId::written("r"));
+        let mut places = TrashedPlaces::new(&library, &root);
         places.went_with(&connection, "a/x", "a").expect("先读出来");
         for (source, target) in [("a/in", "c/in2"), ("a", "b"), ("c/in2", "b/in")] {
-            folders::relocate_folder(&connection, "r", source, target, &mut places).expect("搬");
-            let again = ListedPlaces::read(&connection, "r", &root).expect("重读");
+            folders::relocate_folder(&connection, &library, source, target, &mut places)
+                .expect("搬");
+            let again = ListedPlaces::read(&connection, &library, &root).expect("重读");
             let followed = places.listed.as_ref().expect("读过");
             assert_eq!(state(followed), state(&again), "{source} → {target}");
         }

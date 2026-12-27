@@ -166,15 +166,11 @@ impl RepositoryState {
         self.ensure_initialized()?;
         let repo = self.load_repository_record(&request.repo_id)?;
         let entry_path = normalize_entry_path(&request.path)?;
-        let connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
+        let connection = self.open_repository_connection(&repo)?;
         let asset_id = connection
             .query_row(
                 "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'",
-                params![&request.repo_id, &entry_path],
+                params![&repo.library, &entry_path],
                 |row| row.get::<_, String>(0),
             )
             .map_err(db_error)?;
@@ -186,20 +182,15 @@ impl RepositoryState {
         self.ensure_initialized()?;
         let repo = self.load_repository_record(&request.repo_id)?;
         let entry_path = normalize_entry_path(&request.path)?;
-        let connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
-        let custom =
-            load_entry_thumbnail_record(&connection, &request.repo_id, &entry_path, "file")
-                .map_err(db_error)?
-                .filter(|record| record.custom)
-                .map(|record| record.path);
+        let connection = self.open_repository_connection(&repo)?;
+        let custom = load_entry_thumbnail_record(&connection, &repo.library, &entry_path, "file")
+            .map_err(db_error)?
+            .filter(|record| record.custom)
+            .map(|record| record.path);
         let generated = connection
             .query_row(
                 "SELECT thumbnail_path FROM assets WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'",
-                params![&request.repo_id, &entry_path],
+                params![&repo.library, &entry_path],
                 |row| row.get::<_, Option<String>>(0),
             )
             .optional()
@@ -208,7 +199,7 @@ impl RepositoryState {
         let folder = self
             .repository_thumbnail_root(&repo)?
             .join(thumbnail_repository_dir_name(
-                &repo.summary.repo_id,
+                &repo.library,
                 &repo.summary.path,
             ));
         Ok([custom, generated]
@@ -238,11 +229,7 @@ impl RepositoryState {
         let entry_path = normalize_entry_path(&request.path)?;
         let repo_root = PathBuf::from(&repo.summary.path);
         let entry = stat_backend_entry(&self.root, &repo, &repo_root, &entry_path)?;
-        let connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
+        let connection = self.open_repository_connection(&repo)?;
         let thumbnail_root = self.repository_thumbnail_root(&repo)?;
         let action = request.action.as_deref().unwrap_or("ensure");
         let kind = match entry.kind {
@@ -254,13 +241,9 @@ impl RepositoryState {
             let response = match action {
                 // 文件夹只有自定义缩略图，没有可重新生成的：刷新和 ensure 一样交回现有的，不清掉自定义。
                 "ensure" | "refresh" => {
-                    let record = load_entry_thumbnail_record(
-                        &connection,
-                        &request.repo_id,
-                        &entry_path,
-                        kind,
-                    )
-                    .map_err(db_error)?;
+                    let record =
+                        load_entry_thumbnail_record(&connection, &repo.library, &entry_path, kind)
+                            .map_err(db_error)?;
                     normalize_entry_thumbnail_record(
                         &connection,
                         &repo,
@@ -283,7 +266,7 @@ impl RepositoryState {
                     )?;
                     upsert_entry_thumbnail_record(
                         &connection,
-                        &request.repo_id,
+                        &repo.library,
                         &entry_path,
                         kind,
                         &thumbnail_path,
@@ -293,7 +276,7 @@ impl RepositoryState {
                     (Some(thumbnail_path), true)
                 }
                 "clear" => {
-                    remove_entry_thumbnail_record(&connection, &request.repo_id, &entry_path, kind)
+                    remove_entry_thumbnail_record(&connection, &repo.library, &entry_path, kind)
                         .map_err(db_error)?;
                     (None, false)
                 }
@@ -318,7 +301,7 @@ impl RepositoryState {
                 FROM assets
                 WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'
                 "#,
-                params![&request.repo_id, &entry_path],
+                params![&repo.library, &entry_path],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -376,7 +359,7 @@ impl RepositoryState {
             climb: cover_climb(&entry_path, cover_path.as_deref(), cover_name.as_deref()),
         };
         let existing_record =
-            load_entry_thumbnail_record(&connection, &request.repo_id, &entry_path, kind)
+            load_entry_thumbnail_record(&connection, &repo.library, &entry_path, kind)
                 .map_err(db_error)?;
         let custom_record = normalize_entry_thumbnail_record(
             &connection,
@@ -432,7 +415,7 @@ impl RepositoryState {
                     save_custom_thumbnail_bytes(&thumbnail_root, &repo, &entry_path, kind, &bytes)?;
                 upsert_entry_thumbnail_record(
                     &connection,
-                    &request.repo_id,
+                    &repo.library,
                     &entry_path,
                     kind,
                     &thumbnail_path,
@@ -442,7 +425,7 @@ impl RepositoryState {
                 (Some(thumbnail_path), true)
             }
             "clear" => {
-                remove_entry_thumbnail_record(&connection, &request.repo_id, &entry_path, kind)
+                remove_entry_thumbnail_record(&connection, &repo.library, &entry_path, kind)
                     .map_err(db_error)?;
                 (existing_thumbnail_path, false)
             }

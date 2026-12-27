@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 /// 读取整个仓库的目录保护信息。
 pub(super) fn load_directory_metadata_by_path(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<BTreeMap<String, FolderMetadata>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -34,7 +34,7 @@ pub(super) fn load_directory_metadata_by_path(
 /// 读取 source 托管的回收站记录。
 pub(super) fn load_source_trash_entries(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<Vec<SourceTrashEntryRecord>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -59,7 +59,7 @@ pub(super) fn load_source_trash_entries(
 /// 读取指定 trashPath 对应的 source 回收站记录。
 pub(super) fn load_source_trash_entry(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     trash_path: &str,
 ) -> Result<Option<SourceTrashEntryRecord>, rusqlite::Error> {
     connection
@@ -86,7 +86,7 @@ pub(super) fn load_source_trash_entry(
 /// 读取当前仓库的完整 source 状态快照，用于 source 回写。
 pub(super) fn load_source_repository_state_snapshot(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<SourceRepositoryStateSnapshot, rusqlite::Error> {
     let smart_folders = load_smart_folders(connection, repo_id)?;
     let trash_entries = load_source_trash_entries(connection, repo_id)?
@@ -112,7 +112,7 @@ pub(super) fn load_source_repository_state_snapshot(
 /// 读取素材写回到 source 插件时需要的路径与 sharedAssetId。
 pub(super) fn load_source_asset_writeback_target(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
 ) -> Result<Option<(String, Option<String>)>, rusqlite::Error> {
     connection
@@ -138,7 +138,7 @@ pub(super) fn load_source_asset_writeback_target(
 /// 用 source 插件返回的快照全量替换宿主读模型。
 pub(super) fn replace_source_repository_state(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     state: &SourceRepositoryStateSnapshot,
 ) -> Result<(), rusqlite::Error> {
     replace_folder_metadata_records(connection, repo_id, &state.directory_metadata_by_path)?;
@@ -228,7 +228,7 @@ pub(super) fn list_source_trash_directory_entries(
 /// 判断仓库是否已经存在 source 托管回收站记录。
 pub(super) fn repository_has_source_trash_entries(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<bool, rusqlite::Error> {
     connection
         .query_row(
@@ -311,7 +311,7 @@ fn map_single_source_trash_entry(
 
 fn replace_folder_metadata_records(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     entries: &BTreeMap<String, FolderMetadata>,
 ) -> Result<(), rusqlite::Error> {
     connection.execute("DELETE FROM folder_metadata WHERE repo_id = ?1", [repo_id])?;
@@ -336,7 +336,7 @@ fn replace_folder_metadata_records(
 
 fn replace_repository_shortcuts(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     entries: &[RepositoryShortcut],
 ) -> Result<(), rusqlite::Error> {
     connection.execute(
@@ -369,7 +369,7 @@ fn replace_repository_shortcuts(
 
 fn replace_repository_tag_groups(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     entries: &[RepositoryTagGroup],
 ) -> Result<(), rusqlite::Error> {
     connection.execute(
@@ -414,20 +414,16 @@ fn replace_repository_tag_groups(
 
 fn replace_repository_smart_folders(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     entries: &[SmartFolder],
 ) -> Result<(), rusqlite::Error> {
     connection.execute("DELETE FROM smart_folders WHERE repo_id = ?1", [repo_id])?;
-    let folders = entries.iter().map(|entry| SmartFolder {
-        repo_id: repo_id.to_string(),
-        ..entry.clone()
-    });
-    save_smart_folders(connection, folders.collect())
+    save_smart_folders(connection, repo_id, entries.to_vec())
 }
 
 fn replace_repository_actions(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     entries: &[RepositoryAction],
 ) -> Result<(), rusqlite::Error> {
     connection.execute(
@@ -504,7 +500,7 @@ fn replace_repository_actions(
 
 fn replace_source_trash_entries(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     entries: &[SourceTrashEntry],
 ) -> Result<(), rusqlite::Error> {
     connection.execute(

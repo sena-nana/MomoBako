@@ -89,7 +89,7 @@ impl<'a> Operation<'a> {
             connection,
             header: Header {
                 operation_id,
-                repo_id: repo_id.to_string(),
+                library_id: repo.library.id.clone(),
                 kind,
                 summary: String::new(),
                 note: None,
@@ -278,7 +278,7 @@ impl<'a> Operation<'a> {
     ) -> Result<Vec<Result<(), String>>, String> {
         let mut steps = Vec::with_capacity(entries.len());
         let places = entries.iter().map(|(place, _)| place.as_str()).collect();
-        let assets = assets_put_in_trash(&self.connection, self.site.repo_id(), &places)?;
+        let assets = assets_put_in_trash(&self.connection, self.site.library(), &places)?;
         for (trash_path, original) in entries {
             // 终点按文件夹现在的位置算好了，不用再认文件夹。
             let mut place = Place::Trash {
@@ -324,7 +324,7 @@ impl<'a> Operation<'a> {
         if *asset_id != there && deleted(&there)? {
             // 停在那里的是另一个文件的旧记录，同步会按路径把它配给放回去的这个，先让开。
             let tx = self.connection.transaction().map_err(db_error)?;
-            displace_record_at(&tx, self.site.repo_id(), original).map_err(db_error)?;
+            displace_record_at(&tx, self.site.library(), original).map_err(db_error)?;
             tx.commit().map_err(db_error)?;
         }
         Ok(String::new())
@@ -555,9 +555,9 @@ impl<'a> Operation<'a> {
             &AssetSummary,
         ) -> BTreeMap<String, serde_json::Value>,
     ) -> Result<Option<String>, String> {
-        let repo_id = self.header.repo_id.clone();
+        let library = self.site.library().clone();
         self.change_metadata(asset_id, source, |tx| {
-            revision::patch_in_transaction(tx, &repo_id, asset_id, source, None, patch)
+            revision::patch_in_transaction(tx, &library, asset_id, source, None, patch)
         })
     }
 
@@ -569,10 +569,10 @@ impl<'a> Operation<'a> {
         origins: &Origins,
         patch: impl FnOnce(&BTreeMap<String, serde_json::Value>) -> BTreeMap<String, serde_json::Value>,
     ) -> Result<Option<String>, String> {
-        let repo_id = self.header.repo_id.clone();
+        let library = self.site.library().clone();
         self.change_metadata(asset_id, source, |tx| {
             let patch = |current: &_, _: &AssetSummary| patch(current);
-            revision::patch_in_transaction(tx, &repo_id, asset_id, source, Some(origins), patch)
+            revision::patch_in_transaction(tx, &library, asset_id, source, Some(origins), patch)
         })
     }
 
@@ -580,7 +580,7 @@ impl<'a> Operation<'a> {
     fn sync_if_needed(&mut self) -> Result<(), String> {
         if undo::needs_sync(&self.site, &self.items) {
             self.state.sync_repository(SyncRequest {
-                repo_id: self.header.repo_id.clone(),
+                repo_id: self.site.repo.summary.repo_id.clone(),
             })?;
         }
         Ok(())
@@ -630,7 +630,7 @@ impl<'a> Operation<'a> {
             false => OperationState::Done,
         };
         save_header(&self.connection, &self.header)?;
-        prune(&self.connection, &self.header.repo_id)?;
+        prune(&self.connection, self.site.library())?;
         Ok(Some(operation_id.clone()))
     }
 }
@@ -646,7 +646,7 @@ impl Drop for Operation<'_> {
                 "error",
                 "closeFailed",
                 "一件事没能收尾，下次动这个资源库时再收。",
-                &self.header.repo_id,
+                &self.site.repo.summary.repo_id,
                 serde_json::json!({ "operationId": self.header.operation_id, "error": error }),
             );
         }

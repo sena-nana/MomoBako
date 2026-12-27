@@ -293,7 +293,7 @@ pub(super) fn start(
         asset_ids.extend(model.inspect.current_asset_id().map(str::to_string));
     }
     if !asset_ids.is_empty() {
-        model.inspect.begin_batch_write(asset_ids)?;
+        model.inspect.begin_batch_write(&repo_id, asset_ids)?;
     }
     model.operations.busy = true;
     model.operations.failures = None;
@@ -331,6 +331,7 @@ fn applied(
             "Nana {}的结果回来时已经换了资源库：{repo_id}",
             verb(request.action)
         );
+        model.inspect.end_batch_write(repo_id, None);
         return;
     }
     model.operations.busy = false;
@@ -355,7 +356,7 @@ fn refresh(model: &mut ShellViewModel, repo_id: &str, result: &Result<OperationO
             .as_ref()
             .map_or(true, |outcome| outcome.asset_ids.contains(current))
     });
-    model.inspect.end_batch_write(current.as_deref());
+    model.inspect.end_batch_write(repo_id, current.as_deref());
     if result.as_ref().is_ok_and(|outcome| outcome.changed == 0) {
         return;
     }

@@ -114,6 +114,12 @@ pub(super) fn is_database_locked_error_message(error: &str) -> bool {
         || normalized.contains("database is busy")
 }
 
+/// 文件通知只说有人打开、读过，内容没变。宿主处理通知时自己也要读资源库文件夹，听了这种就停不下来。
+pub(crate) fn only_read(kind: &notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode, EventKind};
+    matches!(kind, EventKind::Access(access) if *access != AccessKind::Close(AccessMode::Write))
+}
+
 pub(super) fn open_registry_connection(registry_path: &Path) -> Result<Connection, String> {
     let connection = Connection::open(registry_path).map_err(db_error)?;
     configure_registry_connection(&connection).map_err(db_error)?;

@@ -19,7 +19,7 @@ impl Ranks {
     /// 表里推不出来的行太多时返回 `None`。
     pub(super) fn load<T: SortableEntry>(
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         key: &str,
         items: &[T],
     ) -> Result<Option<Self>, rusqlite::Error> {

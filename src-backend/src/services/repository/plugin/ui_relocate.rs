@@ -143,9 +143,9 @@ fn current_asset(
     repo_id: &str,
     place: &Place,
 ) -> Result<AssetSummary, String> {
-    let (_, mut connection) = open_repository(state, repo_id)?;
+    let (repo, mut connection) = open_repository(state, repo_id)?;
     let tx = connection.transaction().map_err(db_error)?;
-    active_asset(&tx, repo_id, &place.asset_id)
+    active_asset(&tx, &repo.library, &place.asset_id)
         .map_err(db_error)?
         .ok_or_else(|| format!("素材已经不在资源库里：{}", place.path))
 }
@@ -157,11 +157,11 @@ fn relocated(
     previous: &str,
     path: String,
 ) -> Result<Place, String> {
-    let (_, connection) = open_repository(state, repo_id)?;
+    let (repo, connection) = open_repository(state, repo_id)?;
     let found = connection
         .query_row(
             "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'",
-            params![repo_id, path],
+            params![repo.library, path],
             |row| row.get::<_, String>(0),
         )
         .optional()

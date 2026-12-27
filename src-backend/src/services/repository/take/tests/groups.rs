@@ -7,10 +7,7 @@ impl Shelf {
     /// 给一个文件写元数据。
     fn describe(&self, path: &str, metadata: serde_json::Value) {
         let repo = self.state.load_repository_record(&self.repo_id).unwrap();
-        let connection = self
-            .state
-            .open_repository_connection(&self.repo_id, &repo.summary.path, &repo.backend_record)
-            .unwrap();
+        let connection = self.state.open_repository_connection(&repo).unwrap();
         let asset_id = connection
             .query_row(
                 "SELECT asset_id FROM assets WHERE path = ?1",

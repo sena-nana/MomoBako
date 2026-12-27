@@ -70,7 +70,7 @@ impl ScopeContext {
             .iter()
             .map(|item| item.asset.asset_id.clone())
             .collect::<Vec<_>>();
-        let repo_id = &self.repo.summary.repo_id;
+        let repo_id = &self.repo.library;
         let sorts = DirectorySorts::load_among(&self.connection, repo_id, sorts, Some(&ids))?;
         sort_selected(items, &sorts);
         Ok(())
@@ -146,9 +146,12 @@ fn chosen_assets(
         condition: Condition::default(),
     };
     let ScopeContext {
-        connection, kinds, ..
+        repo,
+        connection,
+        kinds,
+        ..
     } = ScopeContext::open(state, scope)?;
-    let repo_id = &request.repo_id;
+    let repo_id = &repo.library;
     let folder = normalize_directory_path(&request.folder)?;
     let whole = WholeFolders::load(&connection, repo_id, &kinds).map_err(db_error)?;
     let keys = ["width", "height"].map(str::to_string).into();
@@ -256,7 +259,8 @@ mod tests {
         };
         let context = ScopeContext::open(&state, scope).unwrap();
         let connection = &context.connection;
-        let assets = super::super::read_model::load_assets(connection, &repo_id, None).unwrap();
+        let assets =
+            super::super::read_model::load_assets(connection, &context.repo.library, None).unwrap();
         for (index, asset) in assets.iter().enumerate() {
             let album = serde_json::json!(format!("专辑{}", index % 20));
             put_test_metadata(connection, &asset.asset_id, "album", &album).unwrap();

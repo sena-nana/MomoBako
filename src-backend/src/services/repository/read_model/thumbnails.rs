@@ -14,7 +14,7 @@ pub(in super::super) fn load_active_asset_count(
 
 pub(in super::super) fn load_asset_path_map(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<BTreeMap<String, AssetPathRecord>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -88,7 +88,7 @@ pub(in super::super) fn load_asset_path_map(
 
 pub(in super::super) fn load_asset_path_map_for_paths(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     paths: &[String],
 ) -> Result<BTreeMap<String, AssetPathRecord>, rusqlite::Error> {
     if paths.is_empty() {
@@ -119,7 +119,7 @@ pub(in super::super) fn load_asset_path_map_for_paths(
           AND a.path IN ({placeholders})
         "#
     ))?;
-    let params = std::iter::once(repo_id).chain(paths.iter().map(String::as_str));
+    let params = std::iter::once(repo_id.as_str()).chain(paths.iter().map(String::as_str));
     let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -172,7 +172,7 @@ pub(in super::super) fn load_asset_path_map_for_paths(
 
 pub(in super::super) fn load_entry_thumbnail_map(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<BTreeMap<(String, String), ThumbnailRecord>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -207,7 +207,7 @@ pub(in super::super) fn load_entry_thumbnail_map(
 
 pub(in super::super) fn load_entry_thumbnail_map_for_paths(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     entries: &[(String, String)],
 ) -> Result<BTreeMap<(String, String), ThumbnailRecord>, rusqlite::Error> {
     if entries.is_empty() {
@@ -226,7 +226,7 @@ pub(in super::super) fn load_entry_thumbnail_map_for_paths(
           AND (path, kind) IN ({tuple_placeholders})
         "#
     ))?;
-    let params = std::iter::once(repo_id).chain(
+    let params = std::iter::once(repo_id.as_str()).chain(
         entries
             .iter()
             .flat_map(|(path, kind)| [path.as_str(), kind.as_str()]),
@@ -256,7 +256,7 @@ pub(in super::super) fn load_entry_thumbnail_map_for_paths(
 
 pub(in super::super) fn load_entry_thumbnail_record(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
     kind: &str,
 ) -> Result<Option<ThumbnailRecord>, rusqlite::Error> {
@@ -280,7 +280,7 @@ pub(in super::super) fn load_entry_thumbnail_record(
 
 pub(in super::super) fn upsert_entry_thumbnail_record(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
     kind: &str,
     thumbnail_path: &str,
@@ -310,7 +310,7 @@ pub(in super::super) fn upsert_entry_thumbnail_record(
 
 pub(in super::super) fn remove_entry_thumbnail_record(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
     kind: &str,
 ) -> Result<(), rusqlite::Error> {
@@ -444,7 +444,7 @@ pub(in super::super) fn normalize_entry_thumbnail_record(
             if path != original_path {
                 upsert_entry_thumbnail_record(
                     connection,
-                    &repo.summary.repo_id,
+                    &repo.library,
                     entry_path,
                     kind,
                     &path,
@@ -458,7 +458,7 @@ pub(in super::super) fn normalize_entry_thumbnail_record(
             }))
         }
         None => {
-            remove_entry_thumbnail_record(connection, &repo.summary.repo_id, entry_path, kind)
+            remove_entry_thumbnail_record(connection, &repo.library, entry_path, kind)
                 .map_err(db_error)?;
             Ok(None)
         }
@@ -486,12 +486,12 @@ pub(in super::super) fn normalize_thumbnail_path(
     }
 
     let thumbnail_dir = thumbnail_root.join(thumbnail_repository_dir_name(
-        &repo.summary.repo_id,
+        &repo.library,
         &repo.summary.path,
     ));
     fs::create_dir_all(&thumbnail_dir).map_err(io_error)?;
     let target_path = thumbnail_dir.join(thumbnail_file_name(
-        &repo.summary.repo_id,
+        &repo.library,
         &repo.summary.path,
         entry_path,
         kind,
@@ -511,7 +511,7 @@ pub(in super::super) fn file_thumbnails(
     connection: &Connection,
     paths: &[String],
 ) -> Result<BTreeMap<String, (String, bool)>, String> {
-    let repo_id = &repo.summary.repo_id;
+    let repo_id = &repo.library;
     let thumbnail_root = state.repository_thumbnail_root(repo)?;
     let keys = paths
         .iter()

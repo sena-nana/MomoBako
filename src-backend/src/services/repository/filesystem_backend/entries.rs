@@ -168,7 +168,7 @@ pub(in super::super) fn map_trash_browser_entries(
 
 pub(in super::super) fn attach_browser_entry_metadata(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     mut entries: Vec<FileBrowserEntry>,
 ) -> Result<Vec<FileBrowserEntry>, rusqlite::Error> {
     let asset_ids = entries

@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::admin::{AdminEffect, PluginCallOrigin};
+use super::asset_key::AssetKey;
 use super::files::{EnsuredThumbnail, FileContext, FileRow, NotePlace};
 use super::inspect::support::display_value;
 use super::{ShellMessage, ShellViewModel};
@@ -45,16 +46,16 @@ pub struct CompletionState {
     form: Form,
     /// 每种库类型上次选的来源，不跟着文件换；没选过时用第一个。
     chosen: BTreeMap<String, String>,
-    /// 正在查的素材：（仓库，素材编号）。
-    lookups: BTreeSet<(String, String)>,
+    /// 正在查的素材。
+    lookups: BTreeSet<AssetKey>,
     cover: cover::CoverSave,
 }
 
-/// 编号、导入框和就近显示的错误，属于 `file` 这条路径：换了文件从头开始，上一个文件填的编号不会拿去查别的文件。
+/// 编号、导入框和就近显示的错误，属于 `file`（资源库和路径）：换了文件从头开始，上一个文件填的编号不会拿去查别的文件。
 /// 认路径而不认素材编号：详情读回前后路径不变，正在输入的字留着。
 #[derive(Clone, Debug, Default)]
 struct Form {
-    file: Option<String>,
+    file: Option<(String, String)>,
     import_open: bool,
     import_draft: String,
     id: String,
@@ -148,7 +149,7 @@ impl CompletionView {
         let sources = current_sources(model);
         let can_read = model.files.can_read_current(model);
         let state = &model.completion;
-        let form = state.form_for(model.inspect.open_path());
+        let form = form_of(model);
         let reader = Cards::new(model, &metadata);
         let cards = reader.project(&sources, &form.choices);
         let cover = cover::offer(model, &metadata);
@@ -197,12 +198,8 @@ impl CompletionView {
                 .collect(),
             looking_up: model
                 .inspect
-                .current_repo_id()
-                .zip(asset)
-                .is_some_and(|(repo, asset)| {
-                    let key = (repo.to_string(), asset.to_string());
-                    state.lookups.contains(&key)
-                }),
+                .current_asset()
+                .is_some_and(|asset| state.lookups.contains(&asset)),
             can_read,
             read_note,
             can_undo,
@@ -297,24 +294,28 @@ fn editable_asset(model: &ShellViewModel) -> Option<(String, String)> {
     ))
 }
 
-impl CompletionState {
-    /// 属于这条路径的表单；手上的属于别的文件时是空的。
-    fn form_for(&self, file: Option<&str>) -> Form {
-        if self.form.file.as_deref() == file {
-            self.form.clone()
-        } else {
-            Form {
-                file: file.map(str::to_string),
-                ..Form::default()
-            }
-        }
+/// 正在看的文件：资源库和路径。
+fn form_file(model: &ShellViewModel) -> Option<(String, String)> {
+    let repo_id = model.workspace.active_repo_id.clone().unwrap_or_default();
+    Some((repo_id, model.inspect.open_path()?.to_string()))
+}
+
+/// 正在看的文件的表单；手上的属于别的文件时是空的。
+fn form_of(model: &ShellViewModel) -> Form {
+    let file = form_file(model);
+    if model.completion.form.file == file {
+        return model.completion.form.clone();
+    }
+    Form {
+        file,
+        ..Form::default()
     }
 }
 
+/// 要改的表单，换了文件时先从头开始。
 fn form_mut(model: &mut ShellViewModel) -> &mut Form {
-    let file = model.inspect.open_path();
-    if model.completion.form.file.as_deref() != file {
-        model.completion.form = model.completion.form_for(file);
+    if model.completion.form.file != form_file(model) {
+        model.completion.form = form_of(model);
     }
     &mut model.completion.form
 }
@@ -366,7 +367,7 @@ fn lookup(model: &mut ShellViewModel) {
         eprintln!("Nana 没有管这种素材的来源：{asset_id}");
         return;
     };
-    let form = model.completion.form_for(model.inspect.open_path());
+    let form = form_of(model);
     let id = wanted_id(&form, &source, &metadata(model))
         .trim()
         .to_string();
@@ -378,7 +379,7 @@ fn lookup(model: &mut ShellViewModel) {
         };
         return;
     }
-    let key = (repo_id.clone(), asset_id.clone());
+    let key = AssetKey::new(&repo_id, &asset_id);
     if !model.completion.lookups.insert(key) {
         eprintln!("Nana 这个文件的候选还在查：{asset_id}");
         return;
@@ -400,13 +401,9 @@ fn finish_lookup(
     asset_id: String,
     result: Result<Value, String>,
 ) {
-    let current = model.inspect.current_asset_id() == Some(asset_id.as_str())
-        && model.inspect.current_repo_id() == Some(repo_id.as_str());
-    model
-        .completion
-        .lookups
-        .remove(&(repo_id, asset_id.clone()));
-    if !current {
+    let asked = AssetKey::new(repo_id, &asset_id);
+    model.completion.lookups.remove(&asked);
+    if model.inspect.current_asset() != Some(asked) {
         eprintln!("Nana 候选回来时已经换了文件，不写入：{asset_id}");
         return;
     }
@@ -434,12 +431,8 @@ fn import(model: &mut ShellViewModel) {
         return;
     };
     // 查到的结果会接在读回的那份候选后面整份写回，两边同时存会丢掉一边。
-    if model
-        .completion
-        .lookups
-        .iter()
-        .any(|(_, looking)| *looking == asset_id)
-    {
+    let asset = AssetKey::new(&repo_id, &asset_id);
+    if model.completion.lookups.contains(&asset) {
         form_mut(model).error = "正在查找，查完再导入".into();
         return;
     }
@@ -481,7 +474,7 @@ fn store(
 /// 改一处勾选。
 fn choose(model: &mut ShellViewModel, index: usize, change: Change) {
     let metadata = metadata(model);
-    let form = model.completion.form_for(model.inspect.open_path());
+    let form = form_of(model);
     let mut choices = form.choices;
     match Cards::new(model, &metadata).change(&mut choices, index, change) {
         Ok(()) => form_mut(model).choices = choices,
@@ -497,7 +490,7 @@ fn apply(model: &mut ShellViewModel, index: usize, field: Option<&str>) {
         return;
     };
     let metadata = metadata(model);
-    let form = model.completion.form_for(model.inspect.open_path());
+    let form = form_of(model);
     let cards = Cards::new(model, &metadata);
     let plan = match field {
         Some(key) => cards.plan_field(index, key),

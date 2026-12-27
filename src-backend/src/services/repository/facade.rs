@@ -10,6 +10,8 @@ mod registry;
 mod thumbnails;
 mod works;
 
+pub(super) use registry::read_records;
+
 pub(crate) use thumbnails::CoverFrom;
 
 impl RepositoryState {
@@ -442,12 +444,8 @@ impl RepositoryState {
     ) -> Result<HardlinkCandidateResponse, String> {
         self.ensure_initialized()?;
         let repo = self.load_repository_record(repo_id)?;
-        let connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
-        let candidates = load_hardlink_candidates(&connection, repo_id).map_err(db_error)?;
+        let connection = self.open_repository_connection(&repo)?;
+        let candidates = load_hardlink_candidates(&connection, &repo.library).map_err(db_error)?;
         Ok(HardlinkCandidateResponse {
             repo_id: repo_id.to_string(),
             candidates,
@@ -467,14 +465,10 @@ impl RepositoryState {
             );
         }
         let repo_root = PathBuf::from(&repo.summary.path);
-        let mut connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
+        let mut connection = self.open_repository_connection(&repo)?;
         let tx = connection.transaction().map_err(db_error)?;
         let candidate =
-            load_hardlink_candidate_from_transaction(&tx, &request.repo_id, &request.candidate_id)
+            load_hardlink_candidate_from_transaction(&tx, &repo.library, &request.candidate_id)
                 .map_err(db_error)?
                 .ok_or_else(|| format!("hardlink candidate not found: {}", request.candidate_id))?;
 
@@ -488,7 +482,7 @@ impl RepositoryState {
         let new_file_current =
             current_file_matches_content(&new_abs, &candidate.content_hash, candidate.size_bytes)?;
         if !existing_file_current || !new_file_current {
-            delete_hardlink_candidate(&tx, &request.repo_id, &request.candidate_id)
+            delete_hardlink_candidate(&tx, &repo.library, &request.candidate_id)
                 .map_err(db_error)?;
             tx.commit().map_err(db_error)?;
             return Err("hardlink candidate is no longer valid".to_string());
@@ -497,7 +491,7 @@ impl RepositoryState {
         replace_file_with_hardlink(&repo_root, &existing_abs, &new_abs)?;
         upsert_hardlink_member(
             &tx,
-            &request.repo_id,
+            &repo.library,
             &candidate.existing_asset_id,
             &candidate.existing_path,
             &candidate.content_hash,
@@ -507,7 +501,7 @@ impl RepositoryState {
         .map_err(db_error)?;
         upsert_hardlink_member(
             &tx,
-            &request.repo_id,
+            &repo.library,
             &candidate.new_asset_id,
             &candidate.new_path,
             &candidate.content_hash,
@@ -515,8 +509,7 @@ impl RepositoryState {
             "linked",
         )
         .map_err(db_error)?;
-        delete_hardlink_candidate(&tx, &request.repo_id, &request.candidate_id)
-            .map_err(db_error)?;
+        delete_hardlink_candidate(&tx, &repo.library, &request.candidate_id).map_err(db_error)?;
         tx.commit().map_err(db_error)?;
 
         Ok(HardlinkConfirmResponse {

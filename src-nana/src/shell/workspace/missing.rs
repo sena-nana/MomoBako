@@ -72,27 +72,23 @@ impl WorkspaceState {
     }
 
     pub fn open_delete_dialog(&mut self) {
-        let Some(repo_id) = self.active_repo_id.clone() else {
+        if self.missing_busy() {
+            return;
+        }
+        let Some(repository) = self.active_repository() else {
             return;
         };
-        if self.missing_busy()
-            || !self
-                .repositories
-                .iter()
-                .any(|repository| repository.repo_id == repo_id)
-        {
-            return;
-        }
+        let opened = DeleteDialog {
+            repo_id: repository.repo_id.clone(),
+            library: repository.library.clone(),
+            error: String::new(),
+        };
         self.missing_error.clear();
         if let Some(WorkspaceDialog::Delete(dialog)) = self.dialogs.last_mut() {
-            dialog.repo_id = repo_id;
-            dialog.error.clear();
+            *dialog = opened;
             return;
         }
-        self.dialogs.push(WorkspaceDialog::Delete(DeleteDialog {
-            repo_id,
-            error: String::new(),
-        }));
+        self.dialogs.push(WorkspaceDialog::Delete(opened));
     }
 
     pub fn close_delete_dialog(&mut self) {
@@ -109,10 +105,13 @@ impl WorkspaceState {
         let Some(WorkspaceDialog::Delete(dialog)) = self.dialogs.last() else {
             return false;
         };
-        let repo_id = dialog.repo_id.clone();
+        let (repo_id, library) = (dialog.repo_id.clone(), dialog.library.clone());
         self.deleting_mode = Some(mode);
-        self.effects
-            .push(WorkspaceEffect::DeleteRepository { repo_id, mode });
+        self.effects.push(WorkspaceEffect::DeleteRepository {
+            repo_id,
+            library,
+            mode,
+        });
         true
     }
 
@@ -137,6 +136,9 @@ impl WorkspaceState {
                 if let Some(WorkspaceDialog::Delete(dialog)) = self.dialogs.last_mut() {
                     dialog.error = error;
                 }
+                // 没删成可能是位置上换了资源库，列表照现在的重读。
+                self.effects
+                    .push(WorkspaceEffect::RefreshRepositoriesSilent);
             }
         }
     }

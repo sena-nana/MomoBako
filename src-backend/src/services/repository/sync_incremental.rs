@@ -65,7 +65,7 @@ pub(super) fn sync_repository_changed_paths(
         .iter()
         .map(|file| file.relative_path.clone())
         .collect::<std::collections::BTreeSet<_>>();
-    let mut existing_by_path = load_existing_asset_records(tx, &repo.summary.repo_id)?;
+    let mut existing_by_path = load_existing_asset_records(tx, &repo.library)?;
     adopt_moved_files(tx, repo, &files, &mut existing_by_path, |path| {
         missing_paths
             .iter()
@@ -115,23 +115,22 @@ pub(super) fn sync_repository_changed_paths(
         {
             continue;
         }
-        let deletion = mark_changed_path_assets_deleted(tx, &repo.summary, path, &now, "watcher")?;
+        let deletion = mark_changed_path_assets_deleted(tx, repo, path, &now, "watcher")?;
         deleted_assets += deletion.deleted_assets;
         created_events += deletion.created_events;
-        forget_directory_tree(tx, &repo.summary.repo_id, path)?;
+        forget_directory_tree(tx, &repo.library, path)?;
     }
 
     upsert_changed_directory_records(
         tx,
         &repo_root,
-        &repo.summary.repo_id,
+        &repo.library,
         &files,
         &existing_directory_paths,
         &missing_paths,
     )?;
 
-    let hardlink_candidates =
-        count_pending_hardlink_candidates(tx, &repo.summary.repo_id).unwrap_or(0);
+    let hardlink_candidates = count_pending_hardlink_candidates(tx, &repo.library).unwrap_or(0);
 
     Ok(SyncResult {
         repo_id: repo.summary.repo_id.clone(),
@@ -159,7 +158,7 @@ struct AssetDeletionResult {
 
 fn active_assets_for_missing_path(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
 ) -> Result<Vec<(String, String)>, rusqlite::Error> {
     let mut stmt = tx.prepare(
@@ -185,7 +184,7 @@ fn active_assets_for_missing_path(
         WHERE repo_id = ?1 AND path >= ?2 AND path < ?3 AND status != 'deleted'
         "#,
     )?;
-    let rows = stmt.query_map([repo_id, &from, &to], |row| {
+    let rows = stmt.query_map([repo_id.as_str(), &from, &to], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
     rows.collect::<Result<Vec<_>, _>>()
@@ -193,16 +192,16 @@ fn active_assets_for_missing_path(
 
 fn mark_changed_path_assets_deleted(
     tx: &Transaction<'_>,
-    repo: &RepositorySummary,
+    repo: &RepositoryRecord,
     path: &str,
     now: &str,
     event_origin: &str,
 ) -> Result<AssetDeletionResult, rusqlite::Error> {
-    let assets = active_assets_for_missing_path(tx, &repo.repo_id, path)?;
+    let assets = active_assets_for_missing_path(tx, &repo.library, path)?;
     let mut result = AssetDeletionResult::default();
     for (asset_id, asset_path) in assets {
         asset_store::mark_asset_missing(tx, &asset_id, now)?;
-        mark_hardlink_member_missing(tx, &repo.repo_id, &asset_id)?;
+        mark_hardlink_member_missing(tx, &repo.library, &asset_id)?;
         insert_event(
             tx,
             repo,
@@ -243,7 +242,7 @@ fn collect_directory_records_for_path(
 pub(super) fn upsert_changed_directory_records(
     tx: &Transaction<'_>,
     repo_root: &Path,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     files: &[DiscoveredFile],
     existing_directory_paths: &std::collections::BTreeSet<String>,
     missing_paths: &std::collections::BTreeSet<String>,

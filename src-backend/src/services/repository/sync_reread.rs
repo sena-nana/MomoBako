@@ -164,7 +164,7 @@ impl FileUpdate<'_> {
 
 /// 一个素材正在重读：记着重读以前的样子。
 pub(super) struct Rereading<'a> {
-    repo_id: &'a str,
+    repo_id: &'a LibraryKey,
     asset_id: &'a str,
     before: MetadataState,
 }
@@ -174,7 +174,7 @@ impl<'a> Rereading<'a> {
     /// `mirror` 是资源库的来源插件，它镜像的字段每次同步都会重写，不在这里管。
     pub(super) fn begin(
         tx: &Transaction<'_>,
-        repo_id: &'a str,
+        repo_id: &'a LibraryKey,
         asset_id: &'a str,
         mirror: &str,
         update: &FileUpdate<'_>,
@@ -295,7 +295,7 @@ fn settle(
 /// 内容变了的文件去掉生成的缩略图，下次看到时重画；用户自己换的留着。
 pub(super) fn drop_generated_thumbnail(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     path: &str,
 ) -> Result<(), rusqlite::Error> {

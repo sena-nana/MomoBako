@@ -90,7 +90,7 @@ pub(super) fn is_unsupported_filesystem_backend_method(error: &str) -> bool {
 
 pub(in super::super) fn list_trash_directory_entries(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     repo_root: &Path,
     current_path: &str,
     asset_map: &BTreeMap<String, AssetPathRecord>,

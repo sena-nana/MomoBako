@@ -24,7 +24,7 @@ impl InspectState {
         self.saving = true;
         self.error.clear();
         self.in_flight = Some(SaveInFlight {
-            asset_id: asset_id.clone(),
+            asset: AssetKey::new(&repo_id, &asset_id),
             sent: self.draft.clone(),
             baseline: self.baseline.clone(),
             expected_version: self.expected_version,
@@ -78,38 +78,39 @@ impl InspectState {
 
     /// 正在看的素材正随一批一起写。
     pub(in super::super) fn held(&self) -> bool {
-        let current = self.asset_id.as_ref();
-        self.batch_hold
-            .as_ref()
-            .zip(current)
-            .is_some_and(|(hold, asset_id)| hold.asset_ids.contains(asset_id))
+        let current = self.current_asset();
+        let hold = self.batch_hold.as_ref().zip(current);
+        hold.is_some_and(|(hold, asset)| hold.covers(&asset))
     }
 
     /// 这些素材要一起写。写完并读回新的版本号以前，其中哪个打开着都不能编辑，不带着旧版本号撞出冲突；
-    /// 别的素材照常。正在看的这个还有没存好的改动时不开始，返回给用户看的原因。
+    /// 别的素材照常。正在看的这个还有没存好的改动时不开始，返回给用户看的原因。`repo_id` 是这些素材所在的资源库。
     pub(in super::super) fn begin_batch_write(
         &mut self,
+        repo_id: &str,
         asset_ids: BTreeSet<String>,
     ) -> Result<(), String> {
-        let current = self
-            .asset_id
-            .as_ref()
-            .is_some_and(|id| asset_ids.contains(id));
-        if current && (self.saving || self.dirty() || !self.conflict.is_empty()) {
-            return Err("刚才的修改还没存好，存好再试一次".into());
-        }
-        self.batch_hold = Some(BatchHold {
+        let hold = BatchHold {
+            repo_id: repo_id.to_string(),
             asset_ids,
             reloading: false,
             retried: false,
             failed: false,
-        });
+        };
+        let current = self
+            .current_asset()
+            .is_some_and(|asset| hold.covers(&asset));
+        if current && (self.saving || self.dirty() || !self.conflict.is_empty()) {
+            return Err("刚才的修改还没存好，存好再试一次".into());
+        }
+        self.batch_hold = Some(hold);
         Ok(())
     }
 
-    /// 这一批写完了。`reloading` 是正在看的、写成了的素材，已经排了重读，只有它要等详情回来才放开。
-    pub(in super::super) fn end_batch_write(&mut self, reloading: Option<&str>) {
-        let Some(hold) = &mut self.batch_hold else {
+    /// `repo_id` 的这一批写完了；手上停着的是别的资源库的就不动。`reloading` 是正在看的、写成了的素材，已经排了重读，只有它要等详情回来才放开。
+    pub(in super::super) fn end_batch_write(&mut self, repo_id: &str, reloading: Option<&str>) {
+        let hold = self.batch_hold.as_mut();
+        let Some(hold) = hold.filter(|hold| hold.repo_id == repo_id) else {
             return;
         };
         if let Some(asset_id) = reloading {
@@ -123,13 +124,13 @@ impl InspectState {
 
     /// 等着的重读回来了：放开编辑器。等的时候补进草稿的候选照新的版本号接着存。
     pub(super) fn settle_batch_write(&mut self, detail: &AssetDetail) {
-        let asset_id = &detail.summary.asset_id;
-        let waited = |hold: &BatchHold| hold.reloading && hold.asset_ids.contains(asset_id);
+        let asset = AssetKey::of(&detail.summary);
+        let waited = |hold: &BatchHold| hold.reloading && hold.covers(&asset);
         if !self.batch_hold.as_ref().is_some_and(waited) {
             return;
         }
         self.batch_hold = None;
-        if self.asset_id.as_ref() == Some(asset_id) && self.dirty() {
+        if self.viewing(&asset) && self.dirty() {
             let server = MetadataDraft::from_detail(detail);
             self.draft = self.draft.rebase(&self.baseline, &server);
             self.baseline = server;
@@ -147,7 +148,13 @@ impl InspectState {
     }
 
     /// 重读没读成：再读一次。还不成就不放开，免得拿旧版本号保存撞出冲突，返回给用户看的原因。
+    /// 已经换到别的资源库（`repo_id` 是现在这个）就不用等了：再打开那个文件时会重新读。
     pub(super) fn retry_batch_reload(&mut self, repo_id: Option<&str>) -> Option<&'static str> {
+        let left = |hold: &BatchHold| Some(hold.repo_id.as_str()) != repo_id;
+        if self.batch_hold.as_ref().is_some_and(left) {
+            self.batch_hold = None;
+            return None;
+        }
         let waiting = |hold: &&mut BatchHold| hold.reloading && !hold.failed;
         let hold = self.batch_hold.as_mut().filter(waiting)?;
         let asset_id = hold.asset_ids.first().cloned();
@@ -166,7 +173,7 @@ impl InspectState {
     /// 这时接着用发出时的草稿、基线和版本号，和没离开过一样，等保存的结果来换新：存好了换成服务器的，撞了版本照样
     /// 分得清两边改的是不是同一项。
     pub(super) fn take_detail(&mut self, detail: &AssetDetail) {
-        let same = |flight: &&SaveInFlight| flight.asset_id == detail.summary.asset_id;
+        let same = |flight: &&SaveInFlight| flight.asset == AssetKey::of(&detail.summary);
         if let Some(flight) = self.in_flight.as_ref().filter(same) {
             self.draft = flight.sent.clone();
             self.baseline = flight.baseline.clone();
@@ -186,11 +193,11 @@ impl InspectState {
     ///   并到服务器的值上，不拿当时看到的空白当原值。
     /// - 原来就是这个素材：同一项两边都改过时留着原来的版本号，保存时照样报冲突。
     /// - 原来是别的素材：草稿不是给它的，丢掉。
-    pub(super) fn take_detail_under(&mut self, before: Option<&str>, detail: &AssetDetail) {
-        let asset_id = detail.summary.asset_id.as_str();
-        let saving = |flight: &SaveInFlight| flight.asset_id == asset_id;
+    pub(super) fn take_detail_under(&mut self, before: Option<&AssetKey>, detail: &AssetDetail) {
+        let asset = AssetKey::of(&detail.summary);
+        let saving = |flight: &SaveInFlight| flight.asset == asset;
         if !self.dirty() || self.in_flight.as_ref().is_some_and(saving) {
-            if !self.dirty() || before != Some(asset_id) {
+            if !self.dirty() || before != Some(&asset) {
                 self.take_detail(detail);
             }
             return;
@@ -202,13 +209,19 @@ impl InspectState {
                 self.baseline = server;
                 self.expected_version = detail.summary.version;
             }
-            Some(before) if before == asset_id => {
+            Some(before) if *before == asset => {
                 if !self.merge_server(detail) {
-                    eprintln!("Nana 正在改的那一项别处也改过，等保存时再报：{asset_id}");
+                    eprintln!(
+                        "Nana 正在改的那一项别处也改过，等保存时再报：{}",
+                        asset.asset_id
+                    );
                 }
             }
             Some(before) => {
-                eprintln!("Nana 草稿是给 {before} 的，不写进 {asset_id}");
+                eprintln!(
+                    "Nana 草稿是给 {} 的，不写进 {}",
+                    before.asset_id, asset.asset_id
+                );
                 self.take_detail(detail);
             }
         }
@@ -233,16 +246,15 @@ impl InspectState {
     /// 同一项两边都改过才算真的冲突：正在看的留住草稿、给「采用服务器版本」，上一个素材的写进 `error`，由状态区报出来。
     pub(super) fn note_metadata_result(&mut self, outcome: &str, detail: AssetDetail) {
         self.saving = false;
-        let asset_id = detail.summary.asset_id.clone();
-        let flight = self
-            .in_flight
-            .take()
-            .filter(|flight| flight.asset_id == asset_id);
+        let asset = AssetKey::of(&detail.summary);
+        let asset_id = &asset.asset_id;
+        let flight = self.in_flight.take();
+        let flight = flight.filter(|flight| flight.asset == asset);
         if outcome != "success" && outcome != "conflict" {
             self.note_metadata_error(format!("元数据结果无法识别：{outcome}"));
             return;
         }
-        if self.asset_id.as_deref() != Some(asset_id.as_str()) {
+        if !self.viewing(&asset) {
             eprintln!("Nana 收到别的素材的元数据保存结果：{asset_id}（{outcome}）");
             if outcome == "conflict" && self.resend_merged(flight, &detail) {
                 return;
@@ -310,15 +322,15 @@ impl InspectState {
         }
         self.saving = true;
         self.in_flight = Some(SaveInFlight {
-            asset_id: flight.asset_id.clone(),
+            asset: flight.asset.clone(),
             sent,
             baseline: server,
             expected_version: detail.summary.version,
             tags_written: metadata.contains_key("tagGroups"),
         });
         self.effects.push(InspectEffect::SaveMetadata {
-            repo_id: detail.summary.repo_id.clone(),
-            asset_id: flight.asset_id,
+            repo_id: flight.asset.repo_id,
+            asset_id: flight.asset.asset_id,
             expected_version: detail.summary.version,
             metadata,
         });
@@ -331,7 +343,7 @@ impl InspectState {
         eprintln!("Nana 保存元数据失败：{error}");
         self.saving = false;
         let flight = self.in_flight.take();
-        if flight.is_some_and(|flight| self.asset_id.as_deref() != Some(flight.asset_id.as_str())) {
+        if flight.is_some_and(|flight| !self.viewing(&flight.asset)) {
             self.save_pending();
         }
         self.error = error;
@@ -353,9 +365,15 @@ impl InspectState {
         };
         let retagged = outcome == "success"
             && self.in_flight.as_ref().is_some_and(|flight| {
-                flight.asset_id == detail.summary.asset_id && flight.tags_written
+                flight.asset == AssetKey::of(&detail.summary) && flight.tags_written
             });
         retagged.then(|| detail.summary.repo_id.clone())
+    }
+}
+
+impl BatchHold {
+    fn covers(&self, asset: &AssetKey) -> bool {
+        self.repo_id == asset.repo_id && self.asset_ids.contains(&asset.asset_id)
     }
 }
 

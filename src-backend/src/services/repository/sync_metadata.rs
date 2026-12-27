@@ -8,7 +8,7 @@ use super::*;
 /// 以前的修订没有记来源（`origins` 为空）时，值没变的保留现在的来源，换回旧值的当成用户填的。
 pub(super) fn apply_revision_state(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     target: &serde_json::Value,
     origins: Option<&Origins>,
@@ -160,7 +160,7 @@ pub(super) fn sync_mirrored_source_metadata(
 
 pub(super) fn rebuild_netease_directory_cache(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     files: &[DiscoveredFile],
 ) -> Result<(), rusqlite::Error> {
     clear_netease_directory_cache(connection, repo_id)?;
@@ -241,7 +241,7 @@ pub(super) fn load_revision_by_id(
 
 pub(super) fn insert_event(
     tx: &Transaction<'_>,
-    repo: &RepositorySummary,
+    repo: &RepositoryRecord,
     asset_id: &str,
     event_type: &str,
     path: &str,
@@ -259,7 +259,7 @@ pub(super) fn insert_event(
         "#,
         params![
             event_id,
-            repo.repo_id,
+            repo.library,
             asset_id,
             event_type,
             path,

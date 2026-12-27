@@ -13,7 +13,7 @@ pub(super) fn change_metadata<T>(
     source: &str,
     change: impl FnOnce(&Transaction<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let repo_id = &repo.summary.repo_id;
+    let repo_id = &repo.library;
     let tx = connection.transaction().map_err(db_error)?;
     let previous = load_metadata_map_from_transaction(&tx, asset_id).map_err(db_error)?;
     let changed = change(&tx)?;
@@ -54,6 +54,7 @@ pub(super) fn restore_revision(
         OperationKind::Metadata,
         move |_| format!("把「{name}」恢复到以前的样子"),
     )?;
+    let library = operation.repo().library.clone();
     operation.change_metadata(&asset_id, "restore", |tx| {
         let revision = load_revision_by_id(tx, &revision_id)
             .map_err(db_error)?
@@ -62,7 +63,7 @@ pub(super) fn restore_revision(
         let origins = load_revision_origins(tx, &revision_id).map_err(db_error)?;
         apply_revision_state(
             tx,
-            &repo_id,
+            &library,
             &asset_id,
             &revision.after,
             origins.as_ref().map(|origins| &origins.after),
@@ -84,11 +85,7 @@ pub(super) fn open_repository(
 ) -> Result<(RepositoryRecord, Connection), String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     Ok((repo, connection))
 }
 
@@ -144,9 +141,10 @@ pub(super) fn update_metadata_batch(
         .group
         .take()
         .map(|change| {
+            let library = operation.repo().library.clone();
             ManualGroupWrite::resolve(
                 operation.connection(),
-                &request.repo_id,
+                &library,
                 change,
                 &mut request.asset_ids,
             )
@@ -255,7 +253,7 @@ fn batch_sentence(
 /// 给了 `origins` 时按它记补丁里的字段是谁填的，不给就是用户在改。交给 `patch` 的元数据里一定有 `tagGroups`：素材上没有时用索引标签补上。
 pub(super) fn patch_in_transaction(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     source: &str,
     origins: Option<&Origins>,
@@ -298,7 +296,7 @@ pub(super) fn patch_asset(
         &AssetSummary,
     ) -> BTreeMap<String, serde_json::Value>,
 ) -> Result<Option<String>, String> {
-    let repo_id = &repo.summary.repo_id;
+    let repo_id = &repo.library;
     change_metadata(&state.root, repo, connection, asset_id, source, |tx| {
         patch_in_transaction(tx, repo_id, asset_id, source, None, patch)
     })
@@ -310,7 +308,7 @@ pub(super) fn asset_name(
     repo_id: &str,
     asset_id: &str,
 ) -> Result<String, String> {
-    let (_, connection) = open_repository(state, repo_id)?;
+    let (repo, connection) = open_repository(state, repo_id)?;
     connection
         .query_row(
             "SELECT COALESCE(NULLIF(CASE WHEN json_type(title.value_json) = 'text'
@@ -318,7 +316,7 @@ pub(super) fn asset_name(
              FROM assets a
              LEFT JOIN metadata title ON title.asset_id = a.asset_id AND title.key = 'title'
              WHERE a.repo_id = ?1 AND a.asset_id = ?2",
-            [repo_id, asset_id],
+            params![repo.library, asset_id],
             |row| row.get(0),
         )
         .optional()

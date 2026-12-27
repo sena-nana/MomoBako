@@ -99,6 +99,7 @@ fn with_repository(model: &mut ShellViewModel) {
         cache_status: "ready".into(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model.admin.note_backends(&[RepositorySummary {
@@ -119,6 +120,7 @@ fn with_repository(model: &mut ShellViewModel) {
             path: Some("D:/cache/old".into()),
             status: "ready".into(),
         }),
+        library: None,
         authentication: Some(RepositoryAuthenticationStatus {
             required: true,
             logged_in: true,
@@ -441,6 +443,7 @@ fn new_account_creates_the_repository_without_secrets_then_syncs() {
                     path: None,
                     status: "ready".into(),
                 }),
+                library: None,
                 authentication: None,
             }),
         },

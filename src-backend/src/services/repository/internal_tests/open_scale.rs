@@ -35,9 +35,7 @@ fn opening_a_large_library_step_by_step() {
     };
     timed("第一次同步", &sync);
     let repo = state.load_repository_record(&repo_id).expect("repository");
-    let mut connection = state
-        .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
-        .expect("connection");
+    let mut connection = state.open_repository_connection(&repo).expect("connection");
     fs::create_dir_all(&thumbnail_root).expect("thumbnails");
     let thumbnail = thumbnail_root.join("cover.png");
     image::RgbImage::new(30, 20)
@@ -46,9 +44,11 @@ fn opening_a_large_library_step_by_step() {
     let tx = connection.transaction().expect("transaction");
     for index in 0..ASSETS {
         let id = "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2";
-        let id = tx.query_row(id, [repo_id.as_str(), sample_path(index).as_str()], |row| {
-            row.get::<_, String>(0)
-        });
+        let id = tx.query_row(
+            id,
+            [repo.library.as_str(), sample_path(index).as_str()],
+            |row| row.get::<_, String>(0),
+        );
         describe(&tx, &id.expect("asset"), index);
     }
     let covered = "UPDATE assets SET thumbnail_path = ?1 WHERE extension != 'pdf'";
@@ -106,7 +106,8 @@ fn opening_a_large_library_step_by_step() {
         });
         timed("首屏目录", &browse);
         timed("  摘要里读全部素材", &|| {
-            let marked = super::super::whole_folder::marked_assets(&connection, &repo_id, &kinds);
+            let marked =
+                super::super::whole_folder::marked_assets(&connection, &repo.library, &kinds);
             marked.expect("assets").len()
         });
         timed("首屏以后：认类型的两个字段", &|| {

@@ -15,7 +15,7 @@ pub(super) enum Query {
 /// 按清单列的字段取值。只读元数据表，路径和文件名只拿来排除，不进返回值。
 pub(super) fn build_query(
     connection: &mut Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     provider: &LookupProvider,
     kinds: &AssetKinds,

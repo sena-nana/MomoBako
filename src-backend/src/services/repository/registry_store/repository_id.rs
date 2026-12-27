@@ -1,7 +1,7 @@
-//! 资源库编号：什么样的能用、怎么起，和它在服务目录里对应哪个文件夹。
+//! 资源库的本机编号：什么样的能用、怎么起，和它在服务目录里对应哪个文件夹。
 //!
-//! 编号会当文件夹名用，又能从别处来（文件夹里带着的元数据、来源插件、请求），所以收进来以前都过
-//! [`check_repository_id`]；文件夹里带着的可能是以前的版本起的，放宽到 [`check_recorded_id`]。拼路径只在 [`repository_state_storage_dir`] 一处，它不信已经登记的编号。
+//! 编号会当文件夹名用，又能从别处来（来源插件、请求、文件夹里写着的库内编号），所以收进来以前都过
+//! [`check_repository_id`]；沿用库内编号的放宽到 [`usable_recorded_id`]。拼路径只在 [`repository_state_storage_dir`] 一处，它不信已经登记的编号。
 
 use super::*;
 
@@ -27,21 +27,14 @@ pub(in super::super) fn check_repository_id(repo_id: &str) -> Result<(), String>
     }
 }
 
-/// 文件夹里带着的编号能不能用。以前的版本没有核对过编号，移除登记以后要能重新加回来，所以只挡一眼就不是名字的；
-/// 当不了文件夹名的由 [`repository_state_storage_dir`] 换掉。
-pub(in super::super) fn check_recorded_id(repo_id: &str) -> Result<(), String> {
-    let safe = !repo_id.trim().is_empty()
+/// 文件夹里写着的库内编号能不能也当本机编号。以前的版本没有核对过编号，移除登记以后加回来要还是原来那个，所以只挡一眼就
+/// 不是名字的；当不了文件夹名的由 [`repository_state_storage_dir`] 换掉。
+fn usable_recorded_id(repo_id: &str) -> bool {
+    !repo_id.trim().is_empty()
         && repo_id.len() <= LONGEST_ID
         && !matches!(repo_id, "." | "..")
         && !repo_id.contains(['/', '\\'])
-        && !repo_id.contains(char::is_control);
-    match safe {
-        true => Ok(()),
-        false => Err(id_refused(
-            repo_id,
-            "不能有路径分隔符和控制字符，最多 255 个字节",
-        )),
-    }
+        && !repo_id.contains(char::is_control)
 }
 
 fn id_refused(repo_id: &str, rule: &str) -> String {
@@ -60,47 +53,48 @@ pub(in super::super) fn repository_id_key(repo_id: &str) -> String {
     repo_id.to_lowercase()
 }
 
-/// 没有指定编号时起一个：名字和路径里的字母数字。
+/// 没有指定编号时起一个，已经登记的（不分大小写，那个资源库现在看不看得到都算）不会再用。
 ///
-/// 有别的文字的（会被丢掉，`D:\\音乐` 和 `D:\\图片` 就一样了）、太长的、和登记着的撞上的，接上路径的指纹。原来的资源库现在
-/// 看不到也算撞上。
+/// 依次是：文件夹里写着的库内编号；名字和路径里的字母数字，有别的文字的（会被丢掉，`D:\\音乐` 和 `D:\\图片` 就一样了）
+/// 和太长的不用；最后是接上路径指纹的。
 ///
-/// 以前的规则起的编号，已经有记录按它存着、又没有被占的，照旧用，标签和评分才对得上。记录在文件夹里的由 `known` 告诉；
-/// 来源资源库的在服务目录的状态文件夹里，认它写着的位置，写着别的位置的不接。
+/// 来源资源库的记录在服务目录的状态文件夹里，按以前的规则起的编号存着，认它写着的位置：是这里的照旧用，标签和评分才
+/// 对得上；写着别的位置的不接。
 pub(in super::super) fn new_repository_id(
     service_root: &Path,
     registry: &Connection,
     name: &str,
     path: &str,
     repo_root: &Path,
-    known: Option<&str>,
+    written: Option<&str>,
 ) -> Result<String, String> {
+    let taken = registered_ids(registry)?;
+    let free = |id: &str| !taken.contains(&repository_id_key(id));
+    if let Some(written) = written.filter(|id| usable_recorded_id(id) && free(id)) {
+        return Ok(written.to_string());
+    }
     let slug = slugify_repo_id(name, path);
-    let mut free = match known == Some(&slug) {
-        true => Some(true),
-        false => state_kept_for(service_root, &slug, repo_root),
-    }
-    .map(|own| own && check_recorded_id(&slug).is_ok())
-    .unwrap_or_else(|| {
-        name.is_ascii()
-            && path.is_ascii()
-            && slug.len() <= LONGEST_SLUG
-            && check_repository_id(&slug).is_ok()
-    });
-    for (id, _, registered) in registered_places(registry)? {
-        if repository_id_key(&id) != slug {
-            continue;
+    let suits = match state_kept_for(service_root, &slug, repo_root) {
+        Some(own) => own && usable_recorded_id(&slug),
+        None => {
+            name.is_ascii()
+                && path.is_ascii()
+                && slug.len() <= LONGEST_SLUG
+                && check_repository_id(&slug).is_ok()
         }
-        // 就是这个位置的，照旧用它自己的。
-        if id == slug && same_place(Path::new(&registered), repo_root) {
-            return Ok(slug);
-        }
-        free = false;
+    };
+    if suits && free(&slug) {
+        return Ok(slug);
     }
-    Ok(match free {
-        true => slug,
-        false => fingerprinted_repository_id(name, path),
-    })
+    // 指纹只看名字和路径：同一个位置移除以后再加，还是原来那个。
+    let marked = fingerprinted_repository_id(name, path);
+    let mut id = marked.clone();
+    let mut again = 1;
+    while !free(&id) {
+        again += 1;
+        id = format!("{marked}-{again}");
+    }
+    Ok(id)
 }
 
 /// 状态文件夹里留着的 `slug` 是不是这个位置的。没有留下、看不出是哪里的为空。
@@ -117,7 +111,7 @@ fn state_kept_for(service_root: &Path, slug: &str, repo_root: &Path) -> Option<b
         Ok(metadata) => {
             let metadata = metadata?;
             let place = metadata.root_path?;
-            Some(metadata.repo_id == slug && same_place(Path::new(&place), repo_root))
+            Some(metadata.repo_id.as_str() == slug && same_place(Path::new(&place), repo_root))
         }
         Err(error) => {
             crate::app_log!(
@@ -132,15 +126,15 @@ fn state_kept_for(service_root: &Path, slug: &str, repo_root: &Path) -> Option<b
     }
 }
 
-/// 登记表里每个资源库的编号、名字和位置。
-pub(super) fn registered_places(
-    registry: &Connection,
-) -> Result<Vec<(String, String, String)>, String> {
+/// 登记着的本机编号，位置上换成了别的资源库、收着的也算，写成比较用的样子。
+fn registered_ids(registry: &Connection) -> Result<HashSet<String>, String> {
     registry
-        .prepare("SELECT repo_id, name, path FROM repositories")
+        .prepare(
+            "SELECT repo_id FROM repositories UNION SELECT repo_id FROM displaced_repositories",
+        )
         .and_then(|mut query| {
             query
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .query_map([], |row| Ok(repository_id_key(&row.get::<_, String>(0)?)))?
                 .collect()
         })
         .map_err(db_error)
@@ -281,7 +275,7 @@ mod tests {
     #[test]
     fn an_old_id_from_a_folder_may_be_any_name() {
         for id in ["音乐", "a:b", "con", "a.", "-a", "_a"] {
-            assert_eq!(check_recorded_id(id), Ok(()), "{id}");
+            assert!(usable_recorded_id(id), "{id}");
         }
         for id in [
             "",
@@ -294,7 +288,7 @@ mod tests {
             "a\0",
             &"a".repeat(256),
         ] {
-            assert!(check_recorded_id(id).is_err(), "{id:?}");
+            assert!(!usable_recorded_id(id), "{id:?}");
         }
     }
 
@@ -337,23 +331,33 @@ mod tests {
                 new_repository_id(other.0, other.1, None)
             );
         }
-        assert_eq!(new_repository_id("", "D:\\音乐", Some("d")), "d");
-        assert_ne!(new_repository_id("", "D:\\音乐", Some("other")), "d");
+        for written in ["d", "other", "音乐"] {
+            assert_eq!(new_repository_id("", "D:\\音乐", Some(written)), written);
+        }
 
-        // 撞上登记着的就换，那个位置现在在不在都一样；就是那个位置的照旧。
-        registry
-            .execute(
-                "INSERT INTO repositories (repo_id, name, path, backend_plugin_id, status, created_at, updated_at)
-                 VALUES ('a--gone-a', '', '/gone/a', '', '', '', '')",
-                [],
-            )
-            .unwrap();
-        assert_eq!(new_repository_id("a", "/gone/a", None), "a--gone-a");
-        assert_ne!(new_repository_id("a", "/gone-a", None), "a--gone-a");
-        assert_ne!(
-            new_repository_id("a", "/gone-a", Some("a--gone-a")),
-            "a--gone-a"
+        // 撞上登记着的就换，不分大小写；指纹也撞上就加序号。
+        let register = |id: &str| {
+            registry
+                .execute(
+                    "INSERT INTO repositories (repo_id, name, path, backend_plugin_id, status, created_at, updated_at)
+                     VALUES (?1, '', ?1, '', '', '', '')",
+                    [id],
+                )
+                .unwrap();
+        };
+        register("A--gone-a");
+        let marked = new_repository_id("a", "/gone/a", Some("a--gone-a"));
+        assert_ne!(marked.to_lowercase(), "a--gone-a");
+        assert_eq!(new_repository_id("a", "/gone/a", None), marked);
+        register(&marked);
+        assert_eq!(
+            new_repository_id("a", "/gone/a", None),
+            format!("{marked}-2")
         );
+        for written in ["../a", "", "a/b"] {
+            let id = new_repository_id("a", "/b", Some(written));
+            assert_eq!(check_repository_id(&id), Ok(()));
+        }
     }
 
     #[test]

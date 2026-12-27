@@ -321,7 +321,7 @@ pub(super) fn read_candidates(
     request: &MetadataCandidatesRequest,
 ) -> Result<ParsedCandidates, String> {
     let parsers = parsers(state)?;
-    let (_, mut connection) = open_repository(state, &request.repo_id)?;
+    let (repo, mut connection) = open_repository(state, &request.repo_id)?;
     let tx = connection.transaction().map_err(db_error)?;
     let mut parsed = ParsedCandidates::default();
     let mut entries = Vec::new();
@@ -330,8 +330,8 @@ pub(super) fn read_candidates(
         if !seen.insert(asset_id) {
             continue;
         }
-        let summary = load_asset_summary_from_transaction(&tx, &request.repo_id, asset_id)
-            .map_err(db_error)?;
+        let summary =
+            load_asset_summary_from_transaction(&tx, &repo.library, asset_id).map_err(db_error)?;
         let local = summary.and_then(|summary| {
             let absolute_path = summary
                 .local_absolute_path

@@ -110,7 +110,7 @@ pub(super) fn restore(
         asset_id,
         source,
         |tx| {
-            if load_asset_summary_from_transaction(tx, site.repo_id(), asset_id)
+            if load_asset_summary_from_transaction(tx, site.library(), asset_id)
                 .map_err(db_error)?
                 .is_none()
             {
@@ -154,7 +154,7 @@ pub(super) fn restore(
                 let target = serde_json::json!(fields);
                 apply_revision_state(
                     tx,
-                    site.repo_id(),
+                    site.library(),
                     asset_id,
                     &target,
                     Some(&origins),

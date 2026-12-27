@@ -187,6 +187,7 @@ fn snapshot_with_trash(repo_id: &str, trash_count: i64) -> RepositorySnapshot {
             asset_count: 0,
             updated_at: String::new(),
             local_cache: None,
+            library: None,
             authentication: None,
         },
         folder_label: String::new(),

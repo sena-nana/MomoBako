@@ -232,7 +232,8 @@ impl Commit<'_> {
         after: &mut After<'_>,
         response: &mut GatherResponse,
     ) -> Result<(), String> {
-        let rules = Rules::load(operation.connection(), &plan.repo_id)?;
+        let library_key = operation.repo().library.clone();
+        let rules = Rules::load(operation.connection(), &library_key)?;
         let to_place = self.decide(operation, plan, &rules, response)?;
         if !to_place.is_empty() || !plan.folders.is_empty() {
             self.staging.save_plan(plan)?;
@@ -273,6 +274,7 @@ impl Commit<'_> {
         response: &mut GatherResponse,
     ) -> Result<Vec<usize>, String> {
         let repo_id = plan.repo_id.clone();
+        let library_key = operation.repo().library.clone();
         let (choice, keep_twins) = (plan.on_duplicate, plan.keep_twins);
         let mut to_place = Vec::new();
         // 这一批里已经见过的内容 → 第几项。
@@ -301,7 +303,7 @@ impl Commit<'_> {
                         // 挪到库里别处去的，来历和标签补到那一件上。
                         let library = Library {
                             connection: operation.connection(),
-                            repo_id: &repo_id,
+                            repo_id: &library_key,
                             root: self.root,
                         };
                         let moved = library.find(parcel)?;
@@ -336,7 +338,7 @@ impl Commit<'_> {
             if parcel.compare && choice != DuplicateChoice::KeepBoth {
                 let library = Library {
                     connection: operation.connection(),
-                    repo_id: &repo_id,
+                    repo_id: &library_key,
                     root: self.root,
                 };
                 let known = library.find(parcel)?;

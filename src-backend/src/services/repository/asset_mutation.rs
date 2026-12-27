@@ -8,12 +8,12 @@ const DISPLACED_PREFIX: &str = ".momo/displaced/";
 /// 这条路径上的素材，删掉的也算。
 pub(super) fn asset_id_at(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
 ) -> Result<Option<String>, rusqlite::Error> {
     connection
         .prepare_cached("SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2")?
-        .query_row([repo_id, path], |row| row.get(0))
+        .query_row([repo_id.as_str(), path], |row| row.get(0))
         .optional()
 }
 
@@ -26,7 +26,7 @@ fn displaced_path(asset_id: &str, path: &str) -> String {
 /// 旧记录不删，标签和历史还在，等位置空出来再放回去（见 [`restore_displaced_record`]）。
 pub(super) fn displace_record_at(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     target_path: &str,
 ) -> Result<(), rusqlite::Error> {
     if let Some(asset_id) = asset_id_at(tx, repo_id, target_path)? {
@@ -43,7 +43,7 @@ pub(super) fn displace_record_at(
 /// 文件离开了 `path`：以前从这里挪开的记录放回来，最近的一条优先。
 fn restore_displaced_record(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
 ) -> Result<(), rusqlite::Error> {
     // 写成区间才能用上路径索引，不然每移一个文件都要扫全表。
@@ -69,7 +69,7 @@ fn restore_displaced_record(
 /// `moved` 是这次整个动了的那个文件或文件夹。
 pub(super) fn rename_file_asset_record(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     source_path: &str,
     location: &asset_store::AssetLocation<'_>,
     moved: &str,
@@ -122,7 +122,7 @@ pub(super) fn rename_file_asset_record(
             repo_id,
             target_path,
             serde_json::json!({ "sourcePath": source_path }).to_string(),
-            format!("evt-asset-renamed-{}", slugify_repo_id(repo_id, target_path)),
+            format!("evt-asset-renamed-{}", slugify_repo_id(repo_id.as_str(), target_path)),
             now_rfc3339()
         ],
     )?;
@@ -145,7 +145,7 @@ pub(super) fn rename_file_asset_record(
 /// 又新建了同名的时，跟着旧的那个进了回收站的记录留在原处，放回来还接得上。
 pub(super) fn rename_directory_asset_records(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     repo_root: &Path,
     source_path: &str,
     target_path: &str,
@@ -158,7 +158,7 @@ pub(super) fn rename_directory_asset_records(
         "#,
     )?;
     let (from, to) = folders::below(source_path);
-    let rows = stmt.query_map([repo_id, source_path, &from, &to], |row| {
+    let rows = stmt.query_map([repo_id.as_str(), source_path, &from, &to], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -251,7 +251,7 @@ pub(super) fn contents_to_parent(
 
 pub(super) fn mark_file_asset_deleted(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
 ) -> Result<(), rusqlite::Error> {
     if let Some(asset_id) = asset_id_at(tx, repo_id, path)? {
@@ -263,7 +263,7 @@ pub(super) fn mark_file_asset_deleted(
 
 pub(super) fn mark_directory_assets_deleted(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
 ) -> Result<(), rusqlite::Error> {
     let (from, to) = folders::below(path);
@@ -274,7 +274,9 @@ pub(super) fn mark_directory_assets_deleted(
         WHERE repo_id = ?1 AND (path = ?2 OR (path >= ?3 AND path < ?4))
         "#,
     )?;
-    let asset_rows = stmt.query_map([repo_id, path, &from, &to], |row| row.get::<_, String>(0))?;
+    let asset_rows = stmt.query_map([repo_id.as_str(), path, &from, &to], |row| {
+        row.get::<_, String>(0)
+    })?;
     let asset_ids = asset_rows.collect::<Result<Vec<_>, _>>()?;
     let now = now_rfc3339();
     for asset_id in asset_ids {

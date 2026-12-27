@@ -832,6 +832,7 @@ fn files_model() -> ShellViewModel {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model.reduce(ShellMessage::FileBrowserLoaded(Ok(snapshot())));

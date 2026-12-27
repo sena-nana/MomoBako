@@ -18,8 +18,9 @@ impl InspectState {
         let kind = support::classify(&extension);
         self.generation += 1;
         self.target_path = Some(detail.summary.path.clone());
+        let before = self.current_asset();
         self.repo_id = Some(detail.summary.repo_id.clone());
-        let before = self.asset_id.replace(detail.summary.asset_id.clone());
+        self.asset_id = Some(detail.summary.asset_id.clone());
         self.asset_kind = detail.asset_kind.clone();
         self.progress = detail.progress.clone();
         self.history.note(detail);
@@ -31,7 +32,7 @@ impl InspectState {
         self.conflict_detail = None;
         // 上一个素材的保存还在路上时 `saving` 留着：同一时刻只发一次保存，结果按 `in_flight` 认素材。
         // 预览页四个输入随后按列表改写，单击详情卡按导语叠层改写。正在输入时不让这份详情冲掉草稿。
-        self.take_detail_under(before.as_deref(), detail);
+        self.take_detail_under(before.as_ref(), detail);
         self.settle_reopened(detail);
         self.settle_tag_menu();
         self.palette = super::super::palette::from_metadata_entries(&detail.metadata);

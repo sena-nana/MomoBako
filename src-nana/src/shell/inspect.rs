@@ -9,6 +9,7 @@ use crate::backend::services::repository::{
 };
 
 use super::ShellViewModel;
+use super::asset_key::AssetKey;
 
 mod bridge;
 pub(super) mod native_preview;
@@ -130,6 +131,7 @@ struct MetadataDraft {
 /// 正随一批一起写的素材（写进整组或撤销）：它们的版本号会变，写完并读回以前编辑器不能改。
 #[derive(Clone, Debug)]
 struct BatchHold {
+    repo_id: String,
     asset_ids: BTreeSet<String>,
     /// 写完了，只等正在看的素材重读回来。
     reloading: bool,
@@ -141,7 +143,7 @@ struct BatchHold {
 /// 发出去、还没回来的一次保存。同一时刻只有一次（`saving` 挡住第二次），结果按它认是哪个素材的。
 #[derive(Clone, Debug)]
 struct SaveInFlight {
-    asset_id: String,
+    asset: AssetKey,
     /// 发出时的草稿。结果回来时，发出以后才写进草稿的改动按它挑出来，留在新草稿里。
     sent: MetadataDraft,
     /// 发出时草稿从哪份改起。撞了版本时按它看两边改的是不是同一项。
@@ -405,7 +407,7 @@ pub struct InspectState {
     pending_open: Option<SearchRow>,
     pub(super) tag_menu: bool,
     /// 从卡片上点了「加标签」的素材：它的详情读回来时打开标签菜单。
-    tag_menu_for: Option<String>,
+    tag_menu_for: Option<AssetKey>,
     pub(super) palette: Vec<String>,
     pub(super) facts: FileFacts,
     pub(super) shortcuts: Vec<super::inspect_shortcuts::SearchShortcut>,
@@ -492,6 +494,11 @@ impl InspectState {
         self.draft != self.baseline
     }
 
+    /// 有冲突还没处理。
+    pub(super) fn conflicted(&self) -> bool {
+        !self.conflict.is_empty()
+    }
+
     /// 正在写备注、链接或标签，或者写的还没存好：这时不能自己换到别的文件。
     pub(super) fn being_edited(&self) -> bool {
         self.writing || self.dirty() || self.saving || self.tag_menu_open()
@@ -513,6 +520,18 @@ impl InspectState {
     /// 正在看的素材。
     pub(crate) fn current_asset_id(&self) -> Option<&str> {
         self.asset_id.as_deref()
+    }
+
+    /// 正在看的素材，连同它所在的资源库。
+    pub(crate) fn current_asset(&self) -> Option<AssetKey> {
+        let (repo_id, asset_id) = (self.repo_id.as_ref()?, self.asset_id.as_ref()?);
+        Some(AssetKey::new(repo_id, asset_id))
+    }
+
+    /// 正在看的就是这个资源库的这个素材。
+    fn viewing(&self, asset: &AssetKey) -> bool {
+        self.repo_id.as_ref() == Some(&asset.repo_id)
+            && self.asset_id.as_ref() == Some(&asset.asset_id)
     }
 
     /// 正在看的路径。预览页打开时就是这一条。
@@ -626,7 +645,7 @@ impl InspectState {
         let sent = self
             .in_flight
             .as_ref()
-            .filter(|flight| self.asset_id.as_deref() == Some(flight.asset_id.as_str()));
+            .filter(|flight| self.viewing(&flight.asset));
         if self.dirty() && sent.is_none_or(|flight| flight.sent != self.draft) {
             eprintln!(
                 "Nana 换选时丢下还没写出的元数据改动：{}",

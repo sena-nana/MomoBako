@@ -1,7 +1,7 @@
 //! 仓库服务内部测试：共享的测试工作区、插件包构造与仓库夹具，按主题拆到子模块。
 
 use super::browser::mirror_netease_entries_to_assets;
-use super::test_support::{playback_test_lock, put_test_metadata};
+use super::test_support::{fixture_library_id, library_of, playback_test_lock, put_test_metadata};
 use super::*;
 use std::net::TcpListener;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -38,8 +38,10 @@ mod plugins;
 mod progress;
 mod registration;
 mod registry_storage;
+mod replaced_libraries;
 mod reread;
 mod revision;
+mod same_library_id;
 mod search;
 mod search_scale;
 mod storage_safety;
@@ -592,6 +594,7 @@ fn create_repository_without_initial_sync(state: &RepositoryState, repo_root: &P
         "repo-{}",
         slugify_repo_id("test", &repo_root.to_string_lossy())
     );
+    let library_id = fixture_library_id(&repo_id);
     state
         .ensure_initialized()
         .expect("repository state should initialize");
@@ -604,6 +607,7 @@ fn create_repository_without_initial_sync(state: &RepositoryState, repo_root: &P
     };
     let seed = RepositorySeed {
         repo_id: &repo_id,
+        library_id: &library_id,
         name: "Test Repo",
         root_path: "",
         status: "ready",
@@ -615,9 +619,10 @@ fn create_repository_without_initial_sync(state: &RepositoryState, repo_root: &P
         .execute(
             r#"
             INSERT OR REPLACE INTO repositories (
-              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at, updated_at
+              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at,
+              updated_at, library_id
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6)
+            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6, ?7)
             "#,
             params![
                 &repo_id,
@@ -625,7 +630,8 @@ fn create_repository_without_initial_sync(state: &RepositoryState, repo_root: &P
                 &repo_path,
                 LOCAL_FILESYSTEM_PLUGIN_ID,
                 "{}",
-                now_rfc3339()
+                now_rfc3339(),
+                library_id
             ],
         )
         .expect("repository should be registered");
@@ -641,16 +647,12 @@ fn asset_status_for_path(state: &RepositoryState, repo_id: &str, path: &str) -> 
         .load_repository_record(repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     connection
         .query_row(
             "SELECT status FROM assets WHERE repo_id = ?1 AND path = ?2",
-            params![repo_id, path],
+            params![repo.library, path],
             |row| row.get::<_, String>(0),
         )
         .optional()
@@ -662,16 +664,12 @@ fn asset_size_for_path(state: &RepositoryState, repo_id: &str, path: &str) -> Op
         .load_repository_record(repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     connection
         .query_row(
             "SELECT size_bytes FROM assets WHERE repo_id = ?1 AND path = ?2",
-            params![repo_id, path],
+            params![repo.library, path],
             |row| row.get::<_, i64>(0),
         )
         .optional()
@@ -687,6 +685,7 @@ fn create_netease_repository_without_initial_sync(
         "netease-{}",
         slugify_repo_id("netease", &repo_root.to_string_lossy())
     );
+    let library_id = fixture_library_id(&repo_id);
     state
         .ensure_initialized()
         .expect("repository state should initialize");
@@ -699,6 +698,7 @@ fn create_netease_repository_without_initial_sync(
     };
     let seed = RepositorySeed {
         repo_id: &repo_id,
+        library_id: &library_id,
         name: "Netease Test Repo",
         root_path: "",
         status: "ready",
@@ -710,9 +710,10 @@ fn create_netease_repository_without_initial_sync(
         .execute(
             r#"
             INSERT OR REPLACE INTO repositories (
-              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at, updated_at
+              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at,
+              updated_at, library_id
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6)
+            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6, ?7)
             "#,
             params![
                 &repo_id,
@@ -720,7 +721,8 @@ fn create_netease_repository_without_initial_sync(
                 &repo_path,
                 NETEASE_CLOUD_MUSIC_PLUGIN_ID,
                 backend_config.to_string(),
-                now_rfc3339()
+                now_rfc3339(),
+                library_id
             ],
         )
         .expect("repository should be registered");

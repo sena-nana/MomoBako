@@ -1,6 +1,6 @@
 //! Repository management workflows such as create, import, relocate, export, and sync.
 
-use super::opening::{Opening, Permit};
+use super::opening::{Opening, Permit, Place};
 use super::*;
 
 pub(super) fn log_repository_management(
@@ -29,7 +29,7 @@ pub(super) fn create_repository(
         }),
     );
     let opening = Opening::creating(state, &request)?;
-    opening.permitted(state, permit)?;
+    opening.permitted(permit)?;
     open_repository(state, opening)
 }
 
@@ -49,7 +49,7 @@ pub(super) fn import_repository(
         }),
     );
     let opening = Opening::importing(state, &request)?;
-    opening.permitted(state, permit)?;
+    opening.permitted(permit)?;
     open_repository(state, opening)
 }
 
@@ -65,17 +65,28 @@ pub(super) fn attach_repository_folder(
         serde_json::json!({ "path": request.path.as_str() }),
     );
     let opening = Opening::attaching(state, &request)?;
-    opening.permitted(state, permit)?;
+    opening.permitted(permit)?;
     ensure_backend_path_is_attachable(&state.root, &opening.backend, &opening.repo_root)?;
     open_repository(state, opening)
 }
 
-/// 照算好的 [`Opening`] 登记资源库。登记冲突先查，不在别人的文件夹里留下东西。
+/// 照算好的 [`Opening`] 登记资源库。这个位置登记过的只重新同步，不改它的登记。
 fn open_repository(
     state: &RepositoryState,
     opening: Opening,
 ) -> Result<RepositoryMutationResponse, String> {
-    if let Some(repository) = state.find_existing_repository_for_backend(&opening.requested)? {
+    let same_account = state.find_existing_repository_for_backend(&opening.requested)?;
+    let known = match &opening.place {
+        Place::Known(record) if same_account.is_none() => Some(record),
+        _ => None,
+    };
+    // 位置上还认不出是它的不同步，照旧列成没接上。
+    let in_place = known.is_some_and(|record| !record.away);
+    if in_place && (opening.importing || !opening.skip_initial_sync) {
+        let repo_id = opening.repo_id.clone();
+        sync_repository(state, SyncRequest { repo_id })?;
+    }
+    if let Some(repository) = same_account.or(known.map(|record| record.summary.clone())) {
         log_repository_management(
             "info",
             "openAlreadyRegistered",
@@ -90,9 +101,10 @@ fn open_repository(
     }
     let repo_root = &opening.repo_root;
     let registry = open_registry_connection(&state.registry_path)?;
-    refuse_registered_elsewhere(&registry, &opening.repo_id, repo_root, opening.arrival())?;
+    log_same_library_id(state, &opening)?;
     let seed = RepositorySeed {
         repo_id: &opening.repo_id,
+        library_id: &opening.library_id,
         name: &opening.name,
         root_path: "",
         status: "ready",
@@ -115,12 +127,12 @@ fn open_repository(
             let backend = &opening.backend;
             write_repository_metadata(
                 &metadata_dir,
-                &opening.repo_id,
+                &opening.library_id,
                 &opening.name,
                 repo_root,
                 &backend.plugin_id,
                 &backend.config,
-                None,
+                kept_created_at(&metadata_dir, &opening.library_id, &KnownLibrary::default()),
             )?;
             log_repository_management(
                 "warn",
@@ -137,13 +149,29 @@ fn open_repository(
         initialize_repository_directory(&state.root, repo_root, &seed, &opening.backend)?;
     }
 
-    register_repository(
-        &registry,
-        repo_root,
-        &seed,
-        &opening.backend,
-        opening.arrival(),
-    )?;
+    let transaction = begin(&registry)?;
+    if let Some(away) = &opening.displaces {
+        displace(&transaction, away)?;
+        log_repository_management(
+            "warn",
+            "awayEntryDisplaced",
+            "这个位置登记给的资源库不在这里，先收着，位置给现在加进来的。",
+            serde_json::json!({
+                "repoId": away,
+                "nowRepoId": opening.repo_id.as_str(),
+                "path": repo_root.to_string_lossy(),
+            }),
+        );
+    }
+    let entry = match &opening.place {
+        Place::Moved(record) => {
+            bring_back(&transaction, record, repo_root)?;
+            Entry::Moved
+        }
+        _ => Entry::New,
+    };
+    register_repository(&transaction, repo_root, &seed, &opening.backend, entry)?;
+    transaction.commit().map_err(db_error)?;
     gather::libraries_changed(state);
     if opening.importing || !opening.skip_initial_sync {
         sync_repository(
@@ -173,6 +201,49 @@ fn open_repository(
     Ok(RepositoryMutationResponse { repository })
 }
 
+/// 库内编号和登记着的一样、又当另一个资源库加入时记一笔，查问题时知道这两个文件夹里的素材编号会一样。
+fn log_same_library_id(state: &RepositoryState, opening: &Opening) -> Result<(), String> {
+    if !matches!(opening.place, Place::New) {
+        return Ok(());
+    }
+    for other in state.load_repository_records()? {
+        if other.library.id == opening.library_id {
+            log_repository_management(
+                "info",
+                "joinedBesideSameId",
+                "文件夹里写着的编号和登记着的一样，另起本机编号加入，两个各用各的。",
+                serde_json::json!({
+                    "repoId": opening.repo_id,
+                    "path": opening.repo_root.to_string_lossy(),
+                    "libraryId": opening.library_id.as_str(),
+                    "registeredRepoId": other.summary.repo_id,
+                    "registeredPath": other.summary.path,
+                }),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 一个位置只能登记给一个资源库，两条登记写同一个数据库会互相顶。
+fn refuse_place_of_another(
+    state: &RepositoryState,
+    repo: &RepositoryRecord,
+    place: &Path,
+) -> Result<(), String> {
+    let registered = state.load_repository_records()?.into_iter().find(|other| {
+        other.summary.repo_id != repo.summary.repo_id
+            && same_place(Path::new(&other.summary.path), place)
+    });
+    match registered {
+        Some(other) => Err(format!(
+            "这个文件夹已经是资源库「{}」：{}",
+            other.summary.name, other.summary.path
+        )),
+        None => Ok(()),
+    }
+}
+
 pub(super) fn relocate_repository(
     state: &RepositoryState,
     request: RepositoryRelocateRequest,
@@ -188,7 +259,7 @@ pub(super) fn relocate_repository(
         }),
     );
 
-    let repo = state.load_repository_record(&request.repo_id)?;
+    let repo = state.load_repository_entry(&request.repo_id)?;
     if !repository_supports_local_write_access(&repo) {
         return Err("only repositories with local write access can be relocated".to_string());
     }
@@ -212,9 +283,16 @@ pub(super) fn relocate_repository(
     let raw = fs::read_to_string(&metadata_path).map_err(io_error)?;
     let metadata =
         serde_json::from_str::<RepositoryMetadataFileImport>(&raw).map_err(json_error)?;
-    if metadata.repo_id != request.repo_id {
+    let metadata_dir = repository_meta_dir(&repo_root);
+    if metadata.repo_id != repo.library.id
+        || !matches!(
+            find_library(&metadata_dir, &repo.library.id, &repo.known),
+            Found::Same
+        )
+    {
         return Err("selected folder belongs to a different repository".to_string());
     }
+    refuse_place_of_another(state, &repo, &repo_root)?;
     rewrite_repository_metadata_if_needed(
         &state.root,
         &metadata_path,
@@ -228,7 +306,8 @@ pub(super) fn relocate_repository(
         .execute(
             r#"
                 UPDATE repositories
-                SET path = ?2, status = 'ready', updated_at = ?3
+                SET path = ?2, status = 'ready', updated_at = ?3, library_volume = NULL,
+                  library_volume_path = NULL
                 WHERE repo_id = ?1
                 "#,
             params![
@@ -238,7 +317,6 @@ pub(super) fn relocate_repository(
             ],
         )
         .map_err(db_error)?;
-    remember_library(&registry, &request.repo_id, &repo_root)?;
     gather::libraries_changed(state);
 
     sync_repository(
@@ -313,7 +391,11 @@ pub(super) fn update_repository_backend_config(
                 .clone()
                 .unwrap_or_else(|| repo.backend_record.plugin_id.clone()),
             backend_config: next_backend_config.clone(),
-            created_at: metadata.created_at.clone().unwrap_or_else(now_rfc3339),
+            created_at: kept_created_at(
+                &repository_meta_dir(&repo_root),
+                &repo.library.id,
+                &repo.known,
+            ),
             schema_version: metadata.schema_version.unwrap_or(REPO_SCHEMA_VERSION),
         };
         let metadata_json = serde_json::to_string_pretty(&rewritten).map_err(json_error)?;
@@ -365,7 +447,7 @@ pub(super) fn configure_netease_repository_cache(
         }),
     );
 
-    let repo = state.load_repository_record(&request.repo_id)?;
+    let repo = state.load_repository_entry(&request.repo_id)?;
     if repo.backend_record.plugin_id != NETEASE_CLOUD_MUSIC_PLUGIN_ID {
         return Err(
             "only netease cloud music repositories support cache configuration".to_string(),
@@ -377,6 +459,7 @@ pub(super) fn configure_netease_repository_cache(
         return Err("cache directory cannot be empty".to_string());
     }
     let cache_root = normalize_external_cache_root(selected)?;
+    refuse_place_of_another(state, &repo, &cache_root)?;
     fs::create_dir_all(&cache_root).map_err(io_error)?;
     let storage_paths = ensure_repository_storage_paths(
         &state.root,
@@ -385,6 +468,15 @@ pub(super) fn configure_netease_repository_cache(
         &repo.backend_record.plugin_id,
     )?;
     hide_repository_meta_dir(&storage_paths.metadata_dir);
+    // 这个文件夹里已经有记录的，数据库和编号都用它的。
+    let written = read_repository_metadata(&storage_paths.metadata_dir)
+        .ok()
+        .flatten();
+    let library_id = written.map_or_else(|| repo.library.id.clone(), |metadata| metadata.repo_id);
+    let known = match library_id == repo.library.id {
+        true => repo.known.clone(),
+        false => KnownLibrary::default(),
+    };
 
     let old_state_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id)?;
     let old_metadata_dir = old_state_dir.join(REPO_META_DIR);
@@ -412,12 +504,12 @@ pub(super) fn configure_netease_repository_cache(
 
     write_repository_metadata(
         &storage_paths.metadata_dir,
-        &repo.summary.repo_id,
+        &library_id,
         &repo.summary.name,
         &cache_root,
         &repo.backend_record.plugin_id,
         &backend_config,
-        None,
+        kept_created_at(&storage_paths.metadata_dir, &library_id, &known),
     )?;
 
     let registry = open_registry_connection(&state.registry_path)?;
@@ -425,7 +517,9 @@ pub(super) fn configure_netease_repository_cache(
         .execute(
             r#"
                 UPDATE repositories
-                SET path = ?2, backend_config_json = ?3, status = 'ready', updated_at = ?4
+                SET path = ?2, backend_config_json = ?3, status = 'ready', updated_at = ?4,
+                  library_id = ?5, library_created_at = NULL, library_db_created_at = NULL,
+                  library_volume = NULL, library_volume_path = NULL
                 WHERE repo_id = ?1
                 "#,
             params![
@@ -433,6 +527,7 @@ pub(super) fn configure_netease_repository_cache(
                 cache_root.to_string_lossy().to_string(),
                 backend_config.to_string(),
                 now_rfc3339(),
+                library_id,
             ],
         )
         .map_err(db_error)?;
@@ -502,11 +597,7 @@ pub(super) fn sync_repository_changed_paths(
 ) -> Result<SyncResult, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let mut connection = state.open_repository_connection(&repo)?;
     let tx = connection.transaction().map_err(db_error)?;
 
     let sync =
@@ -524,11 +615,7 @@ fn sync_whole_repository(
     cancellation.checkpoint()?;
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let mut connection = state.open_repository_connection(&repo)?;
     let tx = connection.transaction().map_err(db_error)?;
 
     let scan = sync_repository_files(
@@ -543,6 +630,6 @@ fn sync_whole_repository(
     cancellation.checkpoint()?;
     tx.commit().map_err(db_error)?;
     let registry = open_registry_connection(&state.registry_path)?;
-    remember_library(&registry, repo_id, Path::new(&repo.summary.path))?;
+    remember_library(&state.root, &registry, &repo)?;
     Ok(scan)
 }

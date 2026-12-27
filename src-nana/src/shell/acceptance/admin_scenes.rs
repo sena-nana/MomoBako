@@ -534,6 +534,7 @@ fn netease_summary() -> RepositorySummary {
             path: Some("D:/MomoCache/netease-10086".into()),
             status: "ready".into(),
         }),
+        library: None,
         authentication: Some(RepositoryAuthenticationStatus {
             required: true,
             logged_in: true,

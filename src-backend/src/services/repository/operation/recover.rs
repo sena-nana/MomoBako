@@ -23,11 +23,10 @@ pub(super) fn recover(
     repo: &RepositoryRecord,
     connection: &mut Connection,
 ) -> Result<(), String> {
-    let repo_id = &repo.summary.repo_id;
     let unfinished = find_headers(
         connection,
         "repo_id = ?1 AND state IN ('running', 'undoing') ORDER BY sequence",
-        &[repo_id],
+        &[&repo.library],
     )
     .map_err(db_error)?;
     if unfinished.is_empty() {
@@ -46,7 +45,7 @@ pub(super) fn recover(
                 "error",
                 "recoverFailed",
                 "上次断掉的一件事没能收拾好。",
-                repo_id,
+                &repo.summary.repo_id,
                 serde_json::json!({ "operationId": header.operation_id, "error": error }),
             );
         }
@@ -67,7 +66,7 @@ fn finish_interrupted(
     if added {
         // 收进来的素材要先进索引，才记得下编号。
         state.sync_repository(SyncRequest {
-            repo_id: header.repo_id.clone(),
+            repo_id: repo.summary.repo_id.clone(),
         })?;
     }
     let direction = match header.state {
@@ -99,14 +98,14 @@ fn finish_interrupted(
     undo::conclude(connection, header, &mut items, direction, None)?;
     if undo::needs_sync(&site, &items) {
         state.sync_repository(SyncRequest {
-            repo_id: header.repo_id.clone(),
+            repo_id: repo.summary.repo_id.clone(),
         })?;
     }
     log_operation(
         "warn",
         "recovered",
         "上次断掉的一件事已经收拾好了。",
-        &header.repo_id,
+        &repo.summary.repo_id,
         serde_json::json!({
             "operationId": header.operation_id, "kind": header.kind, "state": header.state,
         }),
@@ -134,7 +133,7 @@ pub(in super::super) fn settle_interrupted_steps(
     repo: &RepositoryRecord,
 ) -> Result<(), String> {
     if !repository_supports_local_root_access(repo)
-        || load_unsettled_items(tx, &repo.summary.repo_id)?.is_empty()
+        || load_unsettled_items(tx, &repo.library)?.is_empty()
     {
         return Ok(());
     }
@@ -154,7 +153,7 @@ fn settle(
     if !site.is_local() {
         return Ok(());
     }
-    for item in load_unsettled_items(tx, &repo.summary.repo_id)? {
+    for item in load_unsettled_items(tx, &repo.library)? {
         let failed = |error: String| {
             log_operation(
                 "error",
@@ -202,7 +201,7 @@ fn settle_step(tx: &Transaction<'_>, site: &Site<'_>, item: &Item) -> Result<(),
         "warn",
         "interruptedStepSettled",
         "上次断在移动以后，已补记文件的新位置。",
-        site.repo_id(),
+        site.library().repo_id(),
         serde_json::json!({ "operationId": item.operation_id, "from": from, "to": to }),
     );
     Ok(())

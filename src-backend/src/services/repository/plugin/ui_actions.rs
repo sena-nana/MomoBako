@@ -59,10 +59,10 @@ pub(super) fn plan(
         .into_iter()
         .map(|action| Ok((want(&action, &writable)?, action.asset_id)))
         .collect::<Result<Vec<_>, PluginCallError>>()?;
-    let planned = read_repository(state, repo_id, limit, |tx| {
+    let planned = read_repository(state, repo_id, limit, |tx, library| {
         let mut planned = Vec::new();
         for (wanted, asset_id) in &wanted {
-            let Some(summary) = active_asset(tx, repo_id, asset_id)? else {
+            let Some(summary) = active_asset(tx, library, asset_id)? else {
                 return Ok(Err(asset_id.clone()));
             };
             let metadata = load_metadata_map_from_transaction(tx, asset_id)?;

@@ -171,6 +171,7 @@ fn repository(id: &str, plugin_id: &str, name: &str) -> RepositorySummary {
         asset_count: 0,
         updated_at: String::new(),
         local_cache: None,
+        library: None,
         authentication: None,
     }
 }
@@ -257,6 +258,7 @@ fn attach_repository(model: &mut ShellViewModel, capabilities: Vec<String>) {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     }];
 }

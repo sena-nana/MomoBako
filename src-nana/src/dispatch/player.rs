@@ -103,19 +103,20 @@ fn dispatch_set_membership(
     context: &RuntimeProgramContext<ShellMessage>,
     request: crate::backend::services::repository::PlaylistMembershipRequest,
 ) {
-    let failed = |error| player(PlayerMessage::MembershipSaved(Err(error)));
+    let repo_id = request.repo_id.clone();
+    let saved = move |result| {
+        let repo_id = repo_id.clone();
+        player(PlayerMessage::MembershipSaved { repo_id, result })
+    };
+    let failed = saved.clone();
     spawn_service(
         app.services.as_ref(),
         context,
         "播放集成员",
-        failed,
-        |services| {
+        move |error| failed(Err(error)),
+        move |services| {
             let interaction = services.repository_interaction.clone();
-            move || {
-                player(PlayerMessage::MembershipSaved(
-                    interaction.set_playlist_membership(request),
-                ))
-            }
+            move || saved(interaction.set_playlist_membership(request))
         },
     );
 }

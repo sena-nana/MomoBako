@@ -157,23 +157,47 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
 - `POST /repositories`
   - Create a new repository or import an existing folder with `.momo`
   - Request fields include `name`, `path`, optional `repoId`, optional `backendPluginId`, optional `backendConfig`, and optional `skipInitialSync`.
-  - 资源库编号会当文件夹名用，只收字母、数字、`-`、`_`、`.`，字母或数字开头，不以点结尾，不是 Windows 的设备名，最多 255 个。请求里的、来源插件起的都按这条核对，不合规的拒绝，什么也不写。导入和挂载时文件夹里带着的可能是以前的版本起的，放宽到没有路径分隔符和控制字符、不是 `.` 和 `..`、最多 255 个字节。没有写编号时用名字和路径里的字母数字；有别的文字的（中文会被丢掉）、太长的、和登记着的撞上的（那个资源库现在看不看得到都算）接上路径的指纹。已经登记的编号不变；文件夹里已经带着以前规则起的编号，又没有被占的，也照旧用它。来源资源库（Eagle 这样的）的记录在服务目录里：`repositories/<以前规则起的编号>/.momo/repository.json` 写的就是这个编号、`rootPath` 就是现在的位置，也照旧用，所以只删除记录以后再加回来，标签和评分还在；写着别的位置的不接，另起编号
+  - 一个资源库有两个编号，用途分开，互不影响：
+    - 本机编号 `repoId`：登记表（`repositories.db`）的主键。接口、事件、任务、插件、监视规则、浏览器扩展、界面记住的和服务目录里的 `repositories/<repoId>/` 用的都是它，对外给出去的 `repoId` 一律是它
+    - 库内编号：写在文件夹的 `.momo/repository.json` 和 `metadata.db` 里，和别的电脑、以前的版本共用。只在读写这两个文件和由它算出来的编号（素材、文件夹、播放集、别名组、缩略图文件名）时用，接口里只有 `RepositorySummary.library` 和删除请求的 `library` 带着它，用来核对要删的是哪一个库，不能拿它当 `repoId`。登记表的 `library_id` 列记着它，空着算等于 `repo_id`，以前登记的升级时补成这样
+    - 多数资源库两个一样。宿主从不改文件夹里已经写着的编号，新建时盖在一个已有的 `.momo` 上也一样
+    - 素材编号由库内编号和路径算出来，所以两个资源库里可能有完全一样的 `assetId`。认一件素材要 `repoId` 和 `assetId` 一起看
+  - 本机编号会当文件夹名用，只收字母、数字、`-`、`_`、`.`，字母或数字开头，不以点结尾，不是 Windows 的设备名，最多 255 个。请求里的、来源插件起的都按这条核对，不合规的拒绝，什么也不写。没有写编号时用名字和路径里的字母数字；有别的文字的（中文会被丢掉）、太长的、和登记着的撞上的（那个资源库现在看不看得到都算）接上路径的指纹，指纹也撞上就再加序号。已经登记的编号不变。来源资源库（Eagle 这样的）的记录在服务目录里：`repositories/<以前规则起的编号>/.momo/repository.json` 写的就是这个编号、`rootPath` 就是现在的位置，也照旧用，所以只删除记录以后再加回来，标签和评分还在；写着别的位置的不接，另起编号
   - 以前没有核对过，登记表里可能有不合规的编号。这样的资源库照样能打开和删除：还是单独一段文件夹名的照旧用，`a:b` 这样的在 `repositories/` 下面真有这个文件夹时也照旧用；带分隔符、盘符、`..` 之类会指到别处的，状态文件夹改用 `repositories/_<编号的 SHA-256>`，来源资源库的索引在那里重建，记日志 `repository.storage / stateFolderRenamed`。它以前指着的地方不读也不删，要找回写在那里的标签和评分只能手工搬
-  - 导入和挂载用文件夹元数据里的编号，请求里的 `repoId` 不用。没有 `repository.json` 时用 `metadata.db` 里写着的编号，也没有才按名字和路径起，导入时把 `repository.json` 补上：同编号同位置已经登记的，名字、来源和配置照登记表；没有登记的，名字用 `metadata.db` 里的，来源按路径认。挂载时两个文件有一个就算导入。新建用请求里的
-  - 登记只新增一行，或更新自己那一行。编号和路径都一样是重新打开；导入时编号来自文件夹自己的 `repository.json`、和登记着的一样、登记着的本机文件夹看不到了，核对出是同一个资源库才按搬了家更新路径：比元数据里的 `createdAt` 和登记表记下的 `library_created_at`（登记、换位置和同步时从元数据记下），以前登记的没有记过就看元数据里的 `rootPath` 是不是登记的位置。认不准的报错，提示用「重定向」；`repository.json` 丢了的不能重定向，提示先「只删除记录」再添加；新建一律不当搬家。别的情况也报错，什么也不写：路径已登记给别的资源库的报「路径已登记给资源库「…」」，编号已登记、原来的位置还在的（多半是复制出来的文件夹）报「资源库编号「…」已登记给「…」」。编号比较不分大小写，路径按真实位置比
-  - 两个文件夹带着一样的编号（以前的版本给中文文件夹起重的，或者整个复制出来的）不能同时打开。`metadata.db` 里每张表和素材编号都按这个编号存，数据库又在文件夹里、可能和别的电脑共用，所以宿主不在本机另起编号，也不改文件夹里的。报错里写明两条路：对登记着的那个选「只删除记录」再添加这一个；或者把这个文件夹的 `.momo` 挪到别处再添加，当成新的资源库
+  - 导入和挂载时，库内编号照文件夹里写着的，写着什么都收，它不当文件夹名用。本机编号先用同一个，以前的版本起的也行，只要没有路径分隔符和控制字符、不是 `.` 和 `..`、最多 255 个字节；不行，或者已经被登记着的占了（不分大小写），就另起一个，规则同上一条。请求里的 `repoId` 不用。没有 `repository.json` 时看 `metadata.db` 里写着的，也没有才和本机编号一样，导入时把 `repository.json` 补上：名字用 `metadata.db` 里的，来源按路径认。挂载时两个文件有一个就算导入。新建用请求里的本机编号
+  - 加入一个文件夹总能成功，不会因为编号撞上报错，也不提示：
+    - 这个位置已经登记过（按真实位置比，链接、大小写和不同写法算同一个），返回登记着的那个，不多加一条，名字和来源照登记表。所以一个 `metadata.db` 不会同时登记给两个本机编号
+    - 认得出是登记着的某个资源库搬了家的，更新那一条的位置，本机编号不变。要同时满足：是同一个资源库（见下一条），以前登记的没有记过创建时间就看元数据里的 `rootPath` 是不是登记的位置；原来的文件夹确定不在了；合得上的只有一个
+    - 「原来的文件夹确定不在了」要看到原来那块盘：登记、换位置和同步时记下资源库所在的盘（`library_volume`：Windows 是卷序列号，Linux 是文件系统标识或 UUID，别的系统是盘根的文件编号和建立时间）和盘内路径（`library_volume_path`）。原位置往上还在的那一级就在这块盘上，文件夹却没了，算；新位置在这块盘上、盘内原来的路径也没了或就是这里（换了盘符、挂载点）也算。盘或挂载点看不到、挂载目录空了、网络共享连不上、读取报错、盘认不出标识（网络盘、有些文件系统），都不算，当另一个资源库加入。所以拔掉 U 盘以后加它的副本，不会顶掉 U 盘上那个
+    - 认不准的、原来的位置还在的（复制出来的文件夹、以前的版本给不同文件夹起重的编号）、`repository.json` 丢了的，都当另一个资源库加入，不动登记着的，记日志 `repository.management / joinedBesideSameId`。新建一律不当搬家
+  - 一条登记认的是「哪一个资源库」，不是「哪条路径」：库内编号加创建时间，两样都合得上才是同一个
+    - 创建时间在两处：`repository.json` 的 `createdAt` 和 `metadata.db` 里 `repositories.created_at`，新建时一样。登记表把两个都记下（`library_created_at`、`library_db_created_at`），有一个合得上就是同一个。所以 `repository.json` 丢了、别的电脑或以前的版本补写成新的时间，靠 `metadata.db` 还认得出；认出来以后，读列表和同步时把登记里合不上的那一份换成现在的，下次换成 `metadata.db` 重建也认得出。只换成比原来晚的，补写不会写出更早的时间。登记的两份不一样时早的是原来的；文件夹里两份都变成后来记下的那个、原来的一份不剩，是同步盘先后送到了另一个同编号的资源库，当成换了库。宿主自己补写 `repository.json` 用登记表或 `metadata.db` 里的，都没有就不写 `createdAt`；重建 `metadata.db` 先用登记表记着的
+    - 拿不准就当没换：没有 `repository.json` 也读不出 `metadata.db`、写到一半读不懂、有一边没有创建时间，`metadata.db` 在、却读不了（被占用、坏了、读取报错、只送到一半）而编号一样，或者 `repository.json` 写着的编号在 `metadata.db` 里没有（同步盘先送到了其中一个），都算对不出来，不改登记，等文件齐了再看
+    - 没有 `.momo`，或者里面的东西对不出是哪一个：现在的盘就是登记过的 `library_volume`，当它自己的数据丢了或还没送到，照旧接着用、重建。不是那块盘、盘认不出标识（登记时就认不出的也算），当成没接上：状态是 `missing`，用它的请求报错，不打开、不重建、不同步、不收取，什么也不往文件夹里写，也不删。以前的登记没有记过盘，认出是它的时候才补记
+    - 这样的位置再加一次：写着别的编号，或者确实没有数据的，当另一个资源库加入，原来那条收进 `displaced_repositories`；写着的编号和登记的一样、只是对不出来的，或者编号读不出来的，仍用原来那条，状态还是 `missing`
+    - `repository.json` 在、却读不懂的，新建和添加已有文件夹都拒绝，报一样的错，不登记，也不盖掉它
+    - 自动收取没有人看着，更严：对不出来就不收，等认得出来再收
+    - 确定换成了别的资源库时，不改原来那条登记：整行挪进 `displaced_repositories`，本机编号、来源、监视规则和服务目录里的状态文件夹都留着，但不列出、不打开、规则停下不收，用它的 `repoId` 的请求报错。现在在那里的资源库是登记过、认得出的就接回它自己那条，不是就另起本机编号登记，名字和来源照它自己的元数据。不提示，记日志 `repository.storage / libraryReplaced`。列表里同一个位置只有现在真在那里的那个
+    - 挪开的资源库回到原来的位置，读列表时自动接回原来那条；从别的位置加回来，按上面搬家的规则认。它的监视规则盯着的文件夹，这段时间里有别的启用中的规则也盯上了，接回来的那条停用
+    - 接回、挪开和登记在一个事务里。启动时两张表里有同一个编号的只留还有效的那份，记日志 `repository.storage / duplicateEntryRemoved`
+    - 已知限制：两份创建时间在本机没开的这段时间里都变了，会当成另一个资源库，标签和评分还在文件夹里，监视规则留在原来那条
+    - 已知限制：盘认不出标识，`metadata.db` 又坏了，靠 `repository.json` 也对不出来的，会一直是 `missing`，再加一次仍是原来那条；先只移除登记再加进来，就成为新的登记
+    - 已知限制：整盘克隆出来的盘，标识、编号和创建时间都一样，分不出是哪一块，当成同一个。两个同编号的资源库被同步盘掺在一起、其中一份元数据又被以前的版本补写过，也可能认成同一个
+    - 记录放在服务目录里的来源（Eagle 这样的）文件夹里没有编号，不核对
+  - 「重定向」把一条登记指到新位置：新位置要是同一个资源库，而且那个位置没有登记给别的资源库
   - 创建 Eagle Library 挂载仓库时，宿主显式传 `backendPluginId: "momobako.source.eagle-library"`，`path` 直接指向 Eagle `.library` 目录；该流程不走通用本地文件夹后端推断。
   - `skipInitialSync: true` creates the repository metadata and registry entry without running an inline first sync. This is intended for account-backed or slow virtual sources such as 网易云音乐 so the desktop login flow can finish first and trigger sync in the background.
   - Creating a 网易云 repository uses the selected local cache directory as `path`; `backendConfig` keeps account credentials and defaults, and stores a non-secret `sourceUri: "netease-cloud-music://account/{accountId}"` for provenance.
   - The UI receives only repository summaries and must not depend on the full persisted `backendConfig`; authentication Sources persist only public account state plus `credentialRef`, never raw cookies or other account secrets.
 - `POST /repositories/{repoId}:delete`
   - Service: `RepositoryManagementService::delete_repository`
-  - Request includes `repoId` and `mode`.
+  - Request includes `repoId`, `mode` and, for the last two modes, `library: { libraryId, createdAt }`.
+  - `library` 是确认框里那个资源库的，照列表里 `RepositorySummary.library` 原样带上。`deleteMetadata` 和 `deleteFolder` 没带的拒绝；带着的和登记的、和文件夹里现在写着的都要合得上，有一个合不上、对不出来就拒绝，什么也不删，登记也留着；没有 `.momo` 时只有确定是登记过的那块盘，`deleteMetadata` 才算没有要删的、只移除登记。列表里没有 `library`（文件夹里从来没有写过创建时间）的只能移除登记。界面用现有的报错提示，并重读一次列表
   - `mode: "recordOnly"` only removes the registry entry and keeps the repository folder, `.momo`, and any app-managed state.
-  - `mode: "deleteMetadata"` removes the registry entry and deletes the repository metadata directory. Local-root repositories delete `.momo` and legacy `.meta`; managed repositories delete the service-side metadata directory for that repo. 本机的先核对：`.momo` 或 `.meta` 里至少一个 `repository.json` 写的是这个资源库，而且没有写着别的编号的，不然不删，登记也留着
+  - `mode: "deleteMetadata"` removes the registry entry and deletes the repository metadata directory. Local-root repositories delete `.momo` and legacy `.meta`; managed repositories delete the service-side metadata directory for that repo. 本机的先核对：`.momo` 或 `.meta` 里至少一个 `repository.json` 写的是请求里那个资源库（编号和创建时间），而且没有写着别的的，不然不删，登记也留着
   - `mode: "deleteFolder"` removes the registry entry and recursively deletes the repository folder. Any extra app-managed state directory for the repo is also removed.
-  - 连文件夹删以前先全部核对，有一处不对就一处也不删，登记也留着：文件夹里 `.momo/repository.json` 写的要是这个资源库，文件夹本身不是链接；不能是整个磁盘，不能包住用户主目录或别的资源库，不能和服务目录互相包含。服务目录里的状态文件夹必须是 `repositories/` 下面的一层，而且不是链接
-  - The last two modes first stop the background search indexing of that repository, then check the id in the folder again right before deleting. If it does not stop within 15 seconds the call fails and nothing is deleted.
+  - 连文件夹删以前先全部核对，有一处不对就一处也不删，登记也留着：文件夹里 `.momo/repository.json` 写的要是请求里那个资源库，文件夹本身不是链接；不能是整个磁盘，不能包住用户主目录或别的资源库，不能和服务目录互相包含。服务目录里的状态文件夹必须是 `repositories/` 下面的一层，而且不是链接
+  - The last two modes first stop the background search indexing of that repository, then check the folder against `library` again right before deleting. If it does not stop within 15 seconds the call fails and nothing is deleted.
 - `POST /repositories/{repoId}:relocate`
   - Repair a missing local filesystem repository by pointing the existing `repoId` at a new local folder.
   - Request includes `repoId` and `path`.
@@ -1063,7 +1087,7 @@ A result may hold a hundred thousand files, so listing and reading are two calls
 | 任务 | 能写谁的 |
 | --- | --- |
 | `playback.prepare`、`thumbnail.request`、`repository.sync`、`repository.relocate`、`entry.gather`、`eagle.import`、`entry.copy`、`entry.move`、`entry.delete` | `repoId` 是本机资源库（`momobako.local-filesystem`），或自己这个来源插件的资源库 |
-| `repository.create`、`repository.import`、`repository.attach` | 打开这个位置会用到的来源插件是本机文件系统或自己：写明的 `backendPluginId`、没写时按路径推出来的、文件夹里 `.momo` 的元数据写着的，三处都看。登记时用的编号、元数据里的编号或这个路径已经登记给一个资源库时，那个资源库也要合上一行。检查和执行用同一份算好的编号、路径和来源；`xxx://` 的地址先认来源，不当成本机文件夹 |
+| `repository.create`、`repository.import`、`repository.attach` | 打开这个位置会用到的来源插件是本机文件系统或自己：写明的 `backendPluginId`、没写时按路径推出来的、文件夹里 `.momo` 的元数据写着的，三处都看。这个路径已经登记，或者会当成某个资源库搬了家时，那个资源库也要合上一行。检查和执行用同一份算好的编号、路径和来源；`xxx://` 的地址先认来源，不当成本机文件夹 |
 | `playlist.download` | `sourceRepositoryId` 只能是自己的来源资源库 |
 | `entry.take` | `items[].download.pluginId` 只能是自己。没有下载的只读本机已有的文件，不用凭据，资源库不限 |
 | `repository.action.run` | 只改宿主数据库里的元数据，不调来源插件，资源库不限 |

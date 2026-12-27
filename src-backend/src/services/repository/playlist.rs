@@ -8,12 +8,8 @@ pub(super) fn list_playlists(
 ) -> Result<Vec<PlaylistSummary>, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
-    load_playlists(&connection, repo_id).map_err(db_error)
+    let connection = state.open_repository_connection(&repo)?;
+    load_playlists(&connection, &repo.library).map_err(db_error)
 }
 
 pub(super) fn list_playlist_memberships(
@@ -22,13 +18,9 @@ pub(super) fn list_playlist_memberships(
 ) -> Result<PlaylistMembershipIndex, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     Ok(PlaylistMembershipIndex {
-        memberships: load_playlist_memberships(&connection, repo_id).map_err(db_error)?,
+        memberships: load_playlist_memberships(&connection, &repo.library).map_err(db_error)?,
     })
 }
 
@@ -38,11 +30,7 @@ pub(super) fn create_playlist(
 ) -> Result<PlaylistMutationResponse, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let registry = plugin_catalog(&state.root);
     let player = registry
         .playlist_player(&request.player_type_id)
@@ -52,9 +40,9 @@ pub(super) fn create_playlist(
         .as_deref()
         .map(validate_playlist_id)
         .transpose()?
-        .unwrap_or_else(|| playlist_id_for(&request.repo_id, &request.name));
+        .unwrap_or_else(|| playlist_id_for(&repo.library, &request.name));
     let name = validate_playlist_name(&request.name)?;
-    let sort_order = next_playlist_sort_order(&connection, &request.repo_id).map_err(db_error)?;
+    let sort_order = next_playlist_sort_order(&connection, &repo.library).map_err(db_error)?;
     let now = now_rfc3339();
     connection
         .execute(
@@ -67,7 +55,7 @@ pub(super) fn create_playlist(
         "#,
             params![
                 playlist_id,
-                request.repo_id,
+                repo.library,
                 name,
                 player.player_type_id,
                 player.plugin_id,
@@ -78,7 +66,7 @@ pub(super) fn create_playlist(
             ],
         )
         .map_err(db_error)?;
-    let playlists = load_playlists(&connection, &request.repo_id).map_err(db_error)?;
+    let playlists = load_playlists(&connection, &repo.library).map_err(db_error)?;
     let playlist = playlists
         .iter()
         .find(|item| item.playlist_id == playlist_id)
@@ -96,18 +84,14 @@ pub(super) fn delete_playlist(
 ) -> Result<PlaylistMutationResponse, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     connection
         .execute(
             "DELETE FROM playlists WHERE repo_id = ?1 AND playlist_id = ?2",
-            params![repo_id, validate_playlist_id(playlist_id)?],
+            params![repo.library, validate_playlist_id(playlist_id)?],
         )
         .map_err(db_error)?;
-    let playlists = load_playlists(&connection, repo_id).map_err(db_error)?;
+    let playlists = load_playlists(&connection, &repo.library).map_err(db_error)?;
     Ok(PlaylistMutationResponse {
         playlists,
         playlist: None,
@@ -121,16 +105,12 @@ pub(super) fn get_playlist_detail(
 ) -> Result<PlaylistDetail, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     load_playlist_detail(
         &connection,
         &repo,
         &plugin_catalog(&state.root),
-        repo_id,
+        &repo.library,
         playlist_id,
     )
     .map_err(db_error)
@@ -142,22 +122,18 @@ pub(super) fn add_playlist_items(
 ) -> Result<PlaylistDetail, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
-    let playlist = load_playlist_summary(&connection, &request.repo_id, &request.playlist_id)
+    let mut connection = state.open_repository_connection(&repo)?;
+    let playlist = load_playlist_summary(&connection, &repo.library, &request.playlist_id)
         .map_err(db_error)?
         .ok_or_else(|| format!("playlist not found: {}", request.playlist_id))?;
     let registry = plugin_catalog(&state.root);
     let player = registry.playlist_player(&playlist.player_type_id);
     let mut sort_order =
-        next_playlist_item_sort_order(&connection, &request.repo_id, &request.playlist_id)
+        next_playlist_item_sort_order(&connection, &repo.library, &request.playlist_id)
             .map_err(db_error)?;
     let tx = connection.transaction().map_err(db_error)?;
     for asset_id in normalize_id_list(&request.asset_ids) {
-        let asset = load_asset_summary_from_transaction(&tx, &request.repo_id, &asset_id)
+        let asset = load_asset_summary_from_transaction(&tx, &repo.library, &asset_id)
             .map_err(db_error)?
             .ok_or_else(|| format!("asset not found: {asset_id}"))?;
         if let Some(player) = &player {
@@ -174,7 +150,7 @@ pub(super) fn add_playlist_items(
             "#,
             params![
                 playlist_item_id_for(&request.playlist_id, &asset.asset_id),
-                request.repo_id,
+                repo.library,
                 request.playlist_id,
                 asset.asset_id,
                 sort_order,
@@ -189,7 +165,7 @@ pub(super) fn add_playlist_items(
         &connection,
         &repo,
         &registry,
-        &request.repo_id,
+        &repo.library,
         &request.playlist_id,
     )
     .map_err(db_error)
@@ -202,11 +178,7 @@ pub(super) fn add_playlist_items_by_paths(
     state.ensure_initialized()?;
     browser::ensure_unchanged(state, &request.repo_id, &request.expected)?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
 
     let normalized_paths = request
         .paths
@@ -219,7 +191,7 @@ pub(super) fn add_playlist_items_by_paths(
         let direct = connection
             .query_row(
                 "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'",
-                params![request.repo_id, path],
+                params![repo.library, path],
                 |row| row.get::<_, String>(0),
             )
             .optional()
@@ -236,7 +208,7 @@ pub(super) fn add_playlist_items_by_paths(
             )
             .map_err(db_error)?;
         let rows = stmt
-            .query_map([&request.repo_id, &from, &to], |row| {
+            .query_map([repo.library.as_str(), &from, &to], |row| {
                 row.get::<_, String>(0)
             })
             .map_err(db_error)?;
@@ -262,11 +234,7 @@ pub(super) fn reorder_playlist_items(
 ) -> Result<PlaylistDetail, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let mut connection = state.open_repository_connection(&repo)?;
     let tx = connection.transaction().map_err(db_error)?;
     for (index, item_id) in request.item_ids.iter().enumerate() {
         tx.execute(
@@ -275,7 +243,7 @@ pub(super) fn reorder_playlist_items(
             SET sort_order = ?4
             WHERE repo_id = ?1 AND playlist_id = ?2 AND playlist_item_id = ?3
             "#,
-            params![request.repo_id, request.playlist_id, item_id, index as i64],
+            params![repo.library, request.playlist_id, item_id, index as i64],
         )
         .map_err(db_error)?;
     }
@@ -285,7 +253,7 @@ pub(super) fn reorder_playlist_items(
         SET updated_at = ?3
         WHERE repo_id = ?1 AND playlist_id = ?2
         "#,
-        params![request.repo_id, request.playlist_id, now_rfc3339()],
+        params![repo.library, request.playlist_id, now_rfc3339()],
     )
     .map_err(db_error)?;
     tx.commit().map_err(db_error)?;
@@ -293,7 +261,7 @@ pub(super) fn reorder_playlist_items(
         &connection,
         &repo,
         &plugin_catalog(&state.root),
-        &request.repo_id,
+        &repo.library,
         &request.playlist_id,
     )
     .map_err(db_error)
@@ -305,20 +273,16 @@ pub(super) fn remove_playlist_item(
 ) -> Result<PlaylistDetail, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     connection.execute(
         "DELETE FROM playlist_items WHERE repo_id = ?1 AND playlist_id = ?2 AND playlist_item_id = ?3",
-        params![request.repo_id, request.playlist_id, request.playlist_item_id],
+        params![repo.library, request.playlist_id, request.playlist_item_id],
     ).map_err(db_error)?;
     load_playlist_detail(
         &connection,
         &repo,
         &plugin_catalog(&state.root),
-        &request.repo_id,
+        &repo.library,
         &request.playlist_id,
     )
     .map_err(db_error)
@@ -330,15 +294,11 @@ pub(super) fn set_playlist_membership(
 ) -> Result<PlaylistMembershipSnapshot, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
-    let asset = load_asset_summary(&connection, &request.repo_id, &request.asset_id)
+    let mut connection = state.open_repository_connection(&repo)?;
+    let asset = load_asset_summary(&connection, &repo.library, &request.asset_id)
         .map_err(db_error)?
         .ok_or_else(|| format!("asset not found: {}", request.asset_id))?;
-    let playlists = load_playlists(&connection, &request.repo_id).map_err(db_error)?;
+    let playlists = load_playlists(&connection, &repo.library).map_err(db_error)?;
     let registry = plugin_catalog(&state.root);
     let valid_target_ids = normalize_id_list(&request.playlist_ids);
     let tx = connection.transaction().map_err(db_error)?;
@@ -355,7 +315,7 @@ pub(super) fn set_playlist_membership(
             .any(|item| item == &playlist.playlist_id)
         {
             let sort_order =
-                next_playlist_item_sort_order(&tx, &request.repo_id, &playlist.playlist_id)
+                next_playlist_item_sort_order(&tx, &repo.library, &playlist.playlist_id)
                     .map_err(db_error)?;
             tx.execute(
                 r#"
@@ -366,7 +326,7 @@ pub(super) fn set_playlist_membership(
                 "#,
                 params![
                     playlist_item_id_for(&playlist.playlist_id, &asset.asset_id),
-                    request.repo_id,
+                    repo.library,
                     playlist.playlist_id,
                     asset.asset_id,
                     sort_order,
@@ -378,7 +338,7 @@ pub(super) fn set_playlist_membership(
         } else {
             tx.execute(
                 "DELETE FROM playlist_items WHERE repo_id = ?1 AND playlist_id = ?2 AND asset_id = ?3",
-                params![request.repo_id, playlist.playlist_id, request.asset_id],
+                params![repo.library, playlist.playlist_id, request.asset_id],
             )
             .map_err(db_error)?;
         }

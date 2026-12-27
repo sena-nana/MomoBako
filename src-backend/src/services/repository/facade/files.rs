@@ -46,22 +46,18 @@ impl RepositoryState {
             return Ok(());
         }
         let repo = self.load_repository_record(repo_id)?;
-        let mut connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
+        let mut connection = self.open_repository_connection(&repo)?;
         let tx = connection.transaction().map_err(db_error)?;
         for outcome in outcomes {
             let Some(target_asset) =
-                load_hardlink_asset_for_path(&tx, repo_id, &outcome.target_path)
+                load_hardlink_asset_for_path(&tx, &repo.library, &outcome.target_path)
                     .map_err(db_error)?
             else {
                 continue;
             };
             upsert_hardlink_member(
                 &tx,
-                repo_id,
+                &repo.library,
                 &target_asset.asset_id,
                 &outcome.target_path,
                 &target_asset.content_hash,
@@ -75,7 +71,8 @@ impl RepositoryState {
                     continue;
                 };
                 let Some(source_asset) =
-                    load_hardlink_asset_for_path(&tx, repo_id, source_path).map_err(db_error)?
+                    load_hardlink_asset_for_path(&tx, &repo.library, source_path)
+                        .map_err(db_error)?
                 else {
                     continue;
                 };
@@ -84,7 +81,7 @@ impl RepositoryState {
                 {
                     upsert_hardlink_member(
                         &tx,
-                        repo_id,
+                        &repo.library,
                         &source_asset.asset_id,
                         source_path,
                         &target_asset.content_hash,

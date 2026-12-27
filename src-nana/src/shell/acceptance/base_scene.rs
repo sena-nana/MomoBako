@@ -320,6 +320,7 @@ pub(super) fn summary(name: &str, status: &str) -> RepositorySummary {
         asset_count: 2,
         updated_at: NOW.into(),
         local_cache: None,
+        library: None,
         authentication: None,
     }
 }

@@ -16,7 +16,7 @@ pub(in super::super) fn preview_organize(
     let template = Template::parse(&request.template)?;
     let kinds = AssetKinds::load(state);
     let mut items = preview_items(&repo, &connection, &template, &request.paths, &kinds)?;
-    let changed = changed_paths(&connection, &request.repo_id, &request.expected)?;
+    let changed = changed_paths(&connection, &repo.library, &request.expected)?;
     for item in &mut items {
         if changed.contains(&item.path) {
             conflict(item, "这个文件已经变了，重新选一次".to_string());
@@ -44,7 +44,7 @@ pub(super) fn preview_items(
 ) -> Result<Vec<OrganizePreviewItem>, String> {
     let root = PathBuf::from(&repo.summary.path);
     let mut disk = DiskIndex::new(&root)?;
-    let repo_id = &repo.summary.repo_id;
+    let repo_id = &repo.library;
     let keys = template
         .fields()
         .into_iter()

@@ -48,7 +48,7 @@ impl WholeFolders {
     /// 这样一件里面不会再套一件。会把整个资源库算成一件的不认。
     pub(super) fn load(
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         kinds: &AssetKinds,
     ) -> Result<Self, rusqlite::Error> {
         if !kinds.kinds.iter().any(|kind| kind.whole_folder) {
@@ -150,7 +150,7 @@ impl WholeFolders {
     pub(super) fn mark_assets(
         &self,
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         scope: &str,
         assets: &mut [AssetSummary],
     ) -> Result<(), rusqlite::Error> {
@@ -183,7 +183,7 @@ impl WholeFolders {
     pub(super) fn state_folder(
         &self,
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         asset: &mut AssetSummary,
     ) -> Result<(), rusqlite::Error> {
         match self.place(&asset.path, "") {
@@ -203,7 +203,7 @@ impl WholeFolders {
     pub(super) fn name_and_totals(
         &self,
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         path: &str,
     ) -> Result<Option<(String, Totals)>, rusqlite::Error> {
         let Place::Lead(folder) = self.place(path, "") else {
@@ -217,7 +217,7 @@ impl WholeFolders {
     pub(super) fn fold_directories(
         &self,
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         entries: &mut [FileSystemEntry],
     ) -> Result<(), rusqlite::Error> {
         for entry in entries {
@@ -244,7 +244,7 @@ impl WholeFolders {
     pub(super) fn mark_entries(
         &self,
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         scope: &str,
         entries: &mut [FileBrowserEntry],
     ) -> Result<(), rusqlite::Error> {
@@ -277,7 +277,7 @@ impl WholeFolders {
 /// 全部素材，代表整个文件夹的和藏在里面的都标好。
 pub(super) fn marked_assets(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     kinds: &AssetKinds,
 ) -> Result<Vec<AssetSummary>, rusqlite::Error> {
     let whole = WholeFolders::load(connection, repo_id, kinds)?;
@@ -287,7 +287,7 @@ pub(super) fn marked_assets(
 /// 一个范围里能单独看到的素材，`only` 是只看这些编号：藏在某一件里面的不在里面，代表整个文件夹的用文件夹的名字和大小。
 pub(super) fn load_scope_assets(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     whole: &WholeFolders,
     scope: &str,
     only: Option<&[String]>,
@@ -299,7 +299,7 @@ pub(super) fn load_scope_assets(
 
 fn mark_all(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     whole: &WholeFolders,
     scope: &str,
     only: Option<&[String]>,
@@ -380,7 +380,7 @@ fn name_of(path: &str) -> &str {
 /// 文件夹里全部文件的大小、个数和最近一次改动。`0` 是 `/` 后面的那个字符，路径在两者之间的都在文件夹里。
 fn totals_of(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     folder: &str,
 ) -> Result<Totals, rusqlite::Error> {
     connection

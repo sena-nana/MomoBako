@@ -91,8 +91,9 @@ impl WorkspaceState {
     }
 
     /// 启动以后读回的资源库列表：换上列表，空列表回到空库；否则选目标
-    /// 仓库、当前仓库或第一项。选中别的仓库就是换仓库，选中同一个仓库接着同步。
+    /// 仓库、当前仓库、换到它位置上的那个或第一项。选中别的仓库就是换仓库，选中同一个仓库接着同步。
     pub(super) fn apply_ready_list(&mut self, items: Vec<WorkspaceRepository>) {
+        self.note_replaced(&items);
         self.repositories = items;
         self.operation
             .update(OperationPatch::step("加载资源库摘要", 38.0));
@@ -105,7 +106,13 @@ impl WorkspaceState {
             return;
         }
         let target = self.refresh.as_ref().and_then(|run| run.target.clone());
-        let next = [target, self.active_repo_id.clone()]
+        let replacement = self.replacement();
+        if target.is_none() && replacement.is_some() && self.holding {
+            eprintln!("Nana 当前仓库的位置上换成了别的资源库，手上的改动还没存好，先不切");
+            self.finish_refresh();
+            return;
+        }
+        let next = [target, self.active_repo_id.clone(), replacement]
             .into_iter()
             .flatten()
             .find(|repo_id| {

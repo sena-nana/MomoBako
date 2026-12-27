@@ -45,6 +45,7 @@ fn search_route_appears_only_after_startup_with_a_repository() {
             asset_count: 1,
             updated_at: String::new(),
             local_cache: None,
+            library: None,
             authentication: None,
         }]),
     });
@@ -69,6 +70,7 @@ fn search_route_appears_only_after_startup_with_a_repository() {
                 asset_count: 1,
                 updated_at: String::new(),
                 local_cache: None,
+                library: None,
                 authentication: None,
             },
             folder_label: String::new(),

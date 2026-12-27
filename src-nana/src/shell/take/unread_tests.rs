@@ -52,6 +52,15 @@ fn the_size_of_an_unread_selection_is_counted_by_the_host() {
     });
     reduce(&mut model, TakeMessage::Counted { generation, result });
     assert!(ExportView::card(&model).estimate.starts_with("约 "));
+
+    // 换到路径一样的另一个资源库：那边数出来的不算这边的。
+    model.workspace.active_repo_id = Some("另一个".into());
+    settle(&mut model);
+    assert_eq!(ExportView::card(&model).estimate, "");
+    let Some(TakeEffect::Count { request, .. }) = model.take.take_effects().pop() else {
+        panic!("没有重新数");
+    };
+    assert_eq!(request.repo_id, "另一个");
 }
 
 /// 在线的先读内容再算下载办法；读不到的照样交给后端说明原因。

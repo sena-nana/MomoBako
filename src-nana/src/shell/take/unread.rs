@@ -95,6 +95,8 @@ impl OnlineLookup {
 /// 后端按编号数出来的，和数的是哪些。
 #[derive(Clone, Debug, Default)]
 pub(super) struct Counted {
+    /// 哪个资源库里的，两个资源库可以有一样的路径。
+    repo_id: Option<String>,
     paths: Vec<String>,
     generation: u64,
     summary: Option<GroupsSummary>,
@@ -118,6 +120,14 @@ impl Counted {
 /// 归约收尾：导出那张卡片要估大小、选中的又没读全时，请后端数一次。选的没变不再问。
 pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
     let ctx = FileContext::from_model(model);
+    let counted = &mut model.take.counted;
+    if counted.repo_id != ctx.repo_id {
+        *counted = Counted {
+            repo_id: ctx.repo_id.clone(),
+            generation: counted.generation + 1,
+            ..Counted::default()
+        };
+    }
     if model.files.found_revision(&ctx).is_none() {
         return;
     }
@@ -154,6 +164,7 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
     };
     let counted = &mut model.take.counted;
     *counted = Counted {
+        repo_id: ctx.repo_id.clone(),
         paths,
         generation: counted.generation + 1,
         summary: None,

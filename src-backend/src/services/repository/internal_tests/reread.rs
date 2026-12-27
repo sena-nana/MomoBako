@@ -125,8 +125,15 @@ fn a_collected_name_replaces_the_title_a_parser_filled() {
         let at = now_rfc3339();
         asset_store::fill_metadata(&tx, &id, "title", &json!(filled), PARSER, &at).expect("fill");
         let metadata = BTreeMap::from([("title".to_string(), json!(brought))]);
-        write_metadata_for_asset_in_transaction(&tx, &repo_id, &id, &metadata, &origins, "eagle")
-            .expect("collect");
+        write_metadata_for_asset_in_transaction(
+            &tx,
+            &library_of(&state, &repo_id),
+            &id,
+            &metadata,
+            &origins,
+            "eagle",
+        )
+        .expect("collect");
         tx.commit().expect("commit");
         let title = metadata_for_asset_path(&state, &repo_id, "a.txt")["title"].clone();
         (title, origin(&state, &repo_id, &id, "title").0)

@@ -131,7 +131,7 @@ impl InspectState {
         self.saving = true;
         self.error.clear();
         self.in_flight = Some(SaveInFlight {
-            asset_id: asset_id.clone(),
+            asset: AssetKey::new(&repo_id, &asset_id),
             sent: self.draft.clone(),
             baseline: self.baseline.clone(),
             expected_version: self.expected_version,

@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::backend::services::repository::{AssetProgress, ProgressRecordRequest};
 
 use super::ShellViewModel;
+use super::asset_key::AssetKey;
 use super::continue_list::ProgressEffect;
 use super::files::FileRow;
 use super::inspect::{PreviewKind, support::classify};
@@ -40,7 +41,6 @@ const FINISHED_PERCENT: f64 = 95.0;
 const TAIL_MS: u64 = 1_000;
 
 /// 素材的键：仓库编号和素材编号。
-type AssetKey = (String, String);
 
 /// 写入的节流记号和在途的写入。同一个素材同一时刻只有一次写入在路上，后来的等它回来再发，
 /// 只留最新的一笔，免得两个任务线程先后颠倒、旧位置盖掉新位置。
@@ -55,7 +55,7 @@ impl Gate {
     /// 清掉这些素材等着发的写入：刚标为已完成或清掉进度，旧位置不再写回去。
     pub(super) fn forget(&mut self, repo_id: &str, asset_ids: &[String]) {
         for asset_id in asset_ids {
-            let key = (repo_id.to_string(), asset_id.clone());
+            let key = AssetKey::new(repo_id, asset_id);
             self.waiting.remove(&key);
             self.marks.remove(&key);
         }
@@ -128,7 +128,7 @@ fn write(model: &mut ShellViewModel, moment: Moment, clip: &PlayingClip, current
         return;
     }
     let now_ms = unix_now_ms();
-    let key = (clip.repo_id.clone(), clip.asset_id.clone());
+    let key = AssetKey::new(&clip.repo_id, &clip.asset_id);
     let previous = model.progress_gate.marks.get(&key).copied();
     if !should_persist(moment, current_ms, clip.duration_ms, previous, now_ms) {
         return;
@@ -145,7 +145,7 @@ fn write(model: &mut ShellViewModel, moment: Moment, clip: &PlayingClip, current
 
 /// 排一笔写入。同一个素材上一笔还在路上时先等着，只留最新的一笔。
 pub(super) fn record(model: &mut ShellViewModel, request: ProgressRecordRequest) {
-    let key = (request.repo_id.clone(), request.asset_id.clone());
+    let key = AssetKey::new(&request.repo_id, &request.asset_id);
     if model.progress_gate.sending.contains(&key) {
         model.progress_gate.waiting.insert(key, request);
         return;
@@ -230,7 +230,7 @@ pub(super) fn recorded(
     asset_id: &str,
     result: Result<AssetProgress, String>,
 ) {
-    let key = (repo_id.to_string(), asset_id.to_string());
+    let key = AssetKey::new(repo_id, asset_id);
     model.progress_gate.sending.remove(&key);
     if let Some(request) = model.progress_gate.waiting.remove(&key) {
         model.progress_gate.sending.insert(key);

@@ -324,6 +324,12 @@ fn preview_pixels_loaded(
             &admin::support::now_iso8601(),
         );
     }
+    // 换资源库以前要的：两个资源库里可能有路径一样的图片。
+    let active = model.workspace.active_repo_id.as_ref();
+    if active.is_some_and(|repo_id| *repo_id != source.repo_id) {
+        eprintln!("Nana 忽略别的仓库的图片预览：{}", source.path);
+        return;
+    }
     let error = pixels.as_ref().err().cloned();
     if !model
         .inspect

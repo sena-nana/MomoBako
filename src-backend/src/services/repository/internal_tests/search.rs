@@ -15,31 +15,27 @@ fn search_assets_filters_current_repository_metadata_and_formats() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let now = now_rfc3339();
     let cover_asset_id: String = connection
         .query_row(
             "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = 'cover.psd'",
-            [repo_id.as_str()],
+            [&library_of(&state, &repo_id)],
             |row| row.get(0),
         )
         .expect("cover asset id should load");
     let alt_asset_id: String = connection
         .query_row(
             "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = 'alt.psd'",
-            [repo_id.as_str()],
+            [&library_of(&state, &repo_id)],
             |row| row.get(0),
         )
         .expect("alt asset id should load");
     let deleted_asset_id: String = connection
         .query_row(
             "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = 'deleted.psd'",
-            [repo_id.as_str()],
+            [&library_of(&state, &repo_id)],
             |row| row.get(0),
         )
         .expect("deleted asset id should load");
@@ -79,7 +75,7 @@ fn search_assets_filters_current_repository_metadata_and_formats() {
     connection
         .execute(
             "UPDATE assets SET status = 'deleted' WHERE repo_id = ?1 AND path = 'deleted.psd'",
-            [repo_id.as_str()],
+            [&library_of(&state, &repo_id)],
         )
         .expect("deleted asset should be marked");
     drop(connection);
@@ -118,11 +114,7 @@ fn search_assets_preserves_virtual_entry_markers() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     connection
         .execute(
@@ -200,11 +192,7 @@ fn repository_actions_list_run_and_reject_unsafe_states() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let now = now_rfc3339();
     connection
@@ -219,7 +207,7 @@ fn repository_actions_list_run_and_reject_unsafe_states() {
               ('action-disabled', ?1, 'eagle-importer', 'source-disabled', '停用动作', 'ready', 0, '{}', NULL, 1, ?2, ?2),
               ('action-unsupported', ?1, 'eagle-importer', 'source-unsupported', '未知动作', 'unsupported', 0, '{}', 'unsupported action step: shell', 2, ?2, ?2)
             "#,
-            params![repo_id, now],
+            params![library_of(&state, &repo_id), now],
         )
         .expect("actions should be inserted");
     connection
@@ -235,7 +223,7 @@ fn repository_actions_list_run_and_reject_unsafe_states() {
               ('step-disabled-1', 'action-disabled', ?1, 'metadata.update', '更新评分', 'ready', '{"metadata":{"rating":4}}', '{"type":"rating"}', NULL, 0),
               ('step-unsupported-1', 'action-unsupported', ?1, 'unsupported', '外部脚本', 'unsupported', '{}', '{"type":"shell"}', 'unsupported action step: shell', 0)
             "#,
-            [repo_id.as_str()],
+            [&library_of(&state, &repo_id)],
         )
         .expect("action steps should be inserted");
     drop(connection);
@@ -340,11 +328,7 @@ fn search_and_smart_folders_apply_exclude_filters_after_include_filters() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let now = now_rfc3339();
     let ids = ["hero.png", "draft.png", "Archive/old.png"]
@@ -353,7 +337,7 @@ fn search_and_smart_folders_apply_exclude_filters_after_include_filters() {
             let asset_id: String = connection
                 .query_row(
                     "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2",
-                    params![repo_id.as_str(), path],
+                    params![library_of(&state, &repo_id), path],
                     |row| row.get(0),
                 )
                 .expect("asset id should load");
@@ -508,11 +492,7 @@ fn search_assets_any_spans_fields_spans_filter_families_and_metadata_sort_is_typ
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let now = now_rfc3339();
     let ids = [
@@ -526,7 +506,7 @@ fn search_assets_any_spans_fields_spans_filter_families_and_metadata_sort_is_typ
         let asset_id: String = connection
             .query_row(
                 "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2",
-                params![repo_id.as_str(), path],
+                params![library_of(&state, &repo_id), path],
                 |row| row.get(0),
             )
             .expect("asset id should load");
@@ -735,9 +715,7 @@ fn folder_scope_keeps_case_and_hits_carry_covers() {
         .total;
     assert_eq!(matched, 2);
     let repo = state.load_repository_record(&repo_id).expect("record");
-    let connection = state
-        .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
-        .expect("connection");
+    let connection = state.open_repository_connection(&repo).expect("connection");
 
     let covers = state.repository_thumbnail_root(&repo).expect("covers");
     fs::create_dir_all(&covers).expect("covers folder");
@@ -753,8 +731,15 @@ fn folder_scope_keeps_case_and_hits_carry_covers() {
             [&generated],
         )
         .expect("generated");
-    upsert_entry_thumbnail_record(&connection, &repo_id, "Music/b.mp3", "file", &custom, false)
-        .expect("custom");
+    upsert_entry_thumbnail_record(
+        &connection,
+        &library_of(&state, &repo_id),
+        "Music/b.mp3",
+        "file",
+        &custom,
+        false,
+    )
+    .expect("custom");
     let hits = state
         .search_assets(SearchRequest {
             repo_id: Some(repo_id.clone()),

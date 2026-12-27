@@ -9,7 +9,7 @@ pub(super) const EAGLE_IMPORTER_PLUGIN_SOURCE: &str = "eagle-importer";
 /// 把导入计划的保护目录信息写入仓库。
 pub(super) fn write_folder_metadata_records(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     folder_nodes: &[FolderNode],
     now: &str,
 ) -> Result<(), String> {
@@ -38,7 +38,7 @@ pub(super) fn write_folder_metadata_records(
 /// 写入 Eagle 快捷入口。
 pub(super) fn write_repository_shortcuts(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     shortcuts: &[RepositoryShortcutPlan],
     now: &str,
 ) -> Result<(), String> {
@@ -69,7 +69,7 @@ pub(super) fn write_repository_shortcuts(
 /// 写入 Eagle 动作与步骤。
 pub(super) fn write_repository_actions(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     actions: &[RepositoryActionPlan],
     now: &str,
 ) -> Result<(), String> {
@@ -130,7 +130,7 @@ pub(super) fn write_repository_actions(
 /// 写入标签组。
 pub(super) fn write_tag_groups(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     groups: &[TagGroupPlan],
     now: &str,
 ) -> Result<(), String> {
@@ -168,18 +168,20 @@ pub(super) fn write_tag_groups(
 /// 写入智能文件夹。
 pub(super) fn write_smart_folders(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     smart_folders: &[SmartFolderPlan],
     now: &str,
 ) -> Result<(), String> {
-    let folders = smart_folders.iter().map(|plan| plan.record(repo_id, now));
-    save_smart_folders(tx, folders.collect()).map_err(db_error)
+    let folders = smart_folders
+        .iter()
+        .map(|plan| plan.record(repo_id.repo_id(), now));
+    save_smart_folders(tx, repo_id, folders.collect()).map_err(db_error)
 }
 
 /// 同一件素材放在几个文件夹里的，记成一组：主要的那处和另外几处。
 pub(super) fn write_alias_group(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     eagle_asset_id: &str,
     primary: (&str, &str),
     aliases: &[(String, Option<String>)],
@@ -225,7 +227,7 @@ pub(super) fn keep_thumbnail(
     path: &str,
     asset_id: &str,
 ) -> Result<(), String> {
-    let (repo_id, root) = (&repo.summary.repo_id, &repo.summary.path);
+    let (repo_id, root) = (&repo.library, &repo.summary.path);
     let folder = thumbnail_root.join(thumbnail_repository_dir_name(repo_id, root));
     let name = thumbnail_file_name(repo_id, root, path, "file", "eagle");
     let extension = source.extension().unwrap_or_default().to_ascii_lowercase();

@@ -23,12 +23,24 @@ pub(in super::super) fn migrate_registry_schema(
             [],
         )?;
     }
-    // 资源库自己的创建时间，来自它文件夹里的元数据；认它是不是搬了家。以前登记的先空着，同步时补上。
-    if !columns.iter().any(|column| column == "library_created_at") {
-        registry.execute(
-            "ALTER TABLE repositories ADD COLUMN library_created_at TEXT",
-            [],
-        )?;
+    // 资源库自己的创建时间（两份元数据各一个）和所在的盘，认是不是它、搬没搬家用。以前登记的先空着，读到时补上。
+    for column in [
+        "library_created_at",
+        "library_db_created_at",
+        "library_volume",
+        "library_volume_path",
+    ] {
+        if !columns.iter().any(|known| known == column) {
+            registry.execute(
+                &format!("ALTER TABLE repositories ADD COLUMN {column} TEXT"),
+                [],
+            )?;
+        }
+    }
+    // 文件夹里写着的库内编号。以前登记的两个编号是同一个。
+    if !columns.iter().any(|column| column == "library_id") {
+        registry.execute("ALTER TABLE repositories ADD COLUMN library_id TEXT", [])?;
+        registry.execute("UPDATE repositories SET library_id = repo_id", [])?;
     }
     registry.execute(
         "UPDATE repositories SET backend_plugin_id = ?1 WHERE backend_plugin_id = ?2",
@@ -48,7 +60,8 @@ pub(in super::super) fn migrate_netease_repository_records(
     let mut stmt = registry
         .prepare(
             r#"
-            SELECT repo_id, name, path, backend_config_json, created_at
+            SELECT repo_id, name, path, backend_config_json, created_at,
+              COALESCE(library_id, repo_id), library_created_at, library_db_created_at
             FROM repositories
             WHERE backend_plugin_id = ?1
             "#,
@@ -62,6 +75,12 @@ pub(in super::super) fn migrate_netease_repository_records(
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
+                row.get::<_, LibraryId>(5)?,
+                KnownLibrary {
+                    created_at: row.get(6)?,
+                    db_created_at: row.get(7)?,
+                    ..KnownLibrary::default()
+                },
             ))
         })
         .map_err(db_error)?
@@ -69,7 +88,7 @@ pub(in super::super) fn migrate_netease_repository_records(
         .map_err(db_error)?;
     drop(stmt);
 
-    for (repo_id, name, path, config_json, created_at) in rows {
+    for (repo_id, name, path, config_json, created_at, library_id, known) in rows {
         let mut config = parse_backend_config_json(&config_json).map_err(json_error)?;
         let has_legacy_cookie = ["cookie", "accountCookie"].iter().any(|key| {
             config
@@ -126,23 +145,29 @@ pub(in super::super) fn migrate_netease_repository_records(
         }
 
         // 一个资源库的文件夹有问题，不能让别的资源库也打不开。
-        let written = ensure_repository_storage_paths(
-            service_root,
-            &repo_id,
-            Path::new(&path),
-            NETEASE_CLOUD_MUSIC_PLUGIN_ID,
-        )
-        .and_then(|storage| {
+        let (root, plugin_id) = (Path::new(&path), NETEASE_CLOUD_MUSIC_PLUGIN_ID);
+        let written = (|| {
+            // 换成了别的资源库、读不懂、认不出是不是原来那块盘的都不动，读登记时再认。
+            if backend_uses_repository_root_metadata(service_root, root, plugin_id) {
+                match find_library(&opening::metadata_dir(root), &library_id, &known) {
+                    Found::Same => {}
+                    Found::Lost if known.is_on_known_volume(root) => {}
+                    _ => return Ok(()),
+                }
+            }
+            let storage = ensure_repository_storage_paths(service_root, &repo_id, root, plugin_id)?;
+            let metadata_dir = &storage.metadata_dir;
             write_repository_metadata(
-                &storage.metadata_dir,
-                &repo_id,
+                metadata_dir,
+                &library_id,
                 &name,
                 Path::new(&path),
                 NETEASE_CLOUD_MUSIC_PLUGIN_ID,
                 &config,
-                Some(created_at),
+                // 哪里都没有写过的，用这台电脑登记它的时间，重启几次都一样。
+                kept_created_at(metadata_dir, &library_id, &known).or(Some(created_at)),
             )
-        });
+        })();
         if let Err(error) = written {
             crate::app_log!(
                 "warn",
@@ -570,10 +595,10 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
     if previous_version < 6 {
         let repo_ids = connection
             .prepare("SELECT repo_id FROM repositories")?
-            .query_map([], |row| row.get::<_, String>(0))?
+            .query_map([], |row| row.get::<_, LibraryId>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         for repo_id in repo_ids {
-            folders::reconcile_folder_ids(connection, &repo_id)?;
+            folders::reconcile_folder_ids(connection, &LibraryKey::unregistered(repo_id))?;
         }
         convert_smart_folders(connection)?;
         operation::convert_organize_plans(connection)?;

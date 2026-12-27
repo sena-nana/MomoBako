@@ -9,7 +9,7 @@ use super::*;
 /// 素材表里随文件走的内容。元数据和标签另外写。
 pub(super) struct AssetRow<'a> {
     pub(super) asset_id: &'a str,
-    pub(super) repo_id: &'a str,
+    pub(super) repo_id: &'a LibraryKey,
     pub(super) path: &'a str,
     pub(super) filename: &'a str,
     pub(super) extension: &'a str,
@@ -119,7 +119,7 @@ pub(super) fn upsert_listed_asset(
         .prepare_cached(
             "SELECT asset_id, hash, thumbnail_path FROM assets WHERE repo_id = ?1 AND path = ?2",
         )?
-        .query_row([row.repo_id, row.path], |found| {
+        .query_row([row.repo_id.as_str(), row.path], |found| {
             Ok((
                 found.get::<_, String>(0)?,
                 found.get::<_, Option<String>>(1)?,
@@ -269,7 +269,7 @@ pub(super) fn bump_asset_version(
 /// 记下打开过，只留最近的 `keep` 条。
 pub(super) fn record_asset_access(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
     at: &str,
     keep: i64,
@@ -279,7 +279,7 @@ pub(super) fn record_asset_access(
         UPDATE assets SET last_accessed_at = ?3
         WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'
         "#,
-        [repo_id, path, at],
+        [repo_id.as_str(), path, at],
     )?;
     connection.execute(
         r#"
@@ -303,7 +303,7 @@ pub(super) fn record_asset_access(
 /// 清空最近使用，返回清了几条。
 pub(super) fn clear_asset_access(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<usize, rusqlite::Error> {
     connection.execute(
         "UPDATE assets SET last_accessed_at = NULL WHERE repo_id = ?1 AND last_accessed_at IS NOT NULL",

@@ -21,16 +21,12 @@ impl RepositoryState {
         let path = self.resolve_file_path(request.clone())?;
         let repo = self.load_repository_record(&request.repo_id)?;
         let entry_path = normalize_entry_path(&request.path)?;
-        let connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
+        let connection = self.open_repository_connection(&repo)?;
         let kinds = AssetKinds::load(self);
-        let asset_id = asset_id_at(&connection, &request.repo_id, &entry_path)?;
+        let asset_id = asset_id_at(&connection, &repo.library, &entry_path)?;
         let detail = load_asset_detail_from_connection(
             &connection,
-            &request.repo_id,
+            &repo.library,
             &asset_id,
             &kinds,
             &self.session_id,
@@ -74,13 +70,9 @@ impl RepositoryState {
     pub(crate) fn record_launch(&self, request: &FileReadRequest) -> Result<(), String> {
         self.ensure_initialized()?;
         let repo = self.load_repository_record(&request.repo_id)?;
-        let connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
+        let connection = self.open_repository_connection(&repo)?;
         let entry_path = normalize_entry_path(&request.path)?;
-        let asset_id = asset_id_at(&connection, &request.repo_id, &entry_path)?;
+        let asset_id = asset_id_at(&connection, &repo.library, &entry_path)?;
         let metadata = load_metadata_map(&connection, &asset_id).map_err(db_error)?;
         let count = metadata
             .get(LAUNCH_COUNT)
@@ -120,12 +112,8 @@ impl RepositoryState {
             return Ok(Vec::new());
         }
         let repo = self.load_repository_record(repo_id)?;
-        let connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
-        let known = known_fonts(&connection, repo_id).map_err(db_error)?;
+        let connection = self.open_repository_connection(&repo)?;
+        let known = known_fonts(&connection, &repo.library).map_err(db_error)?;
         Ok(names
             .iter()
             .map(|font| {
@@ -146,7 +134,10 @@ impl RepositoryState {
     }
 }
 
-fn known_fonts(connection: &Connection, repo_id: &str) -> Result<Vec<KnownFont>, rusqlite::Error> {
+fn known_fonts(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+) -> Result<Vec<KnownFont>, rusqlite::Error> {
     let mut statement = connection.prepare(
         r#"
         SELECT asset_id, path,
@@ -195,7 +186,11 @@ fn bare_style(style: &str) -> String {
     }
 }
 
-fn asset_id_at(connection: &Connection, repo_id: &str, path: &str) -> Result<String, String> {
+fn asset_id_at(
+    connection: &Connection,
+    repo_id: &LibraryKey,
+    path: &str,
+) -> Result<String, String> {
     connection
         .query_row(
             "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?2 AND status != 'deleted'",

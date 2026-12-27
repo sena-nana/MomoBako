@@ -41,6 +41,7 @@ pub(crate) use context_menu::{
 };
 pub(crate) use files_view::load_more_if_sentinel_near;
 pub(crate) use input::pointer_leave_message;
+mod asset_key;
 pub(crate) mod completion;
 mod detail_asks;
 pub(crate) mod group_list;
@@ -614,7 +615,9 @@ impl ShellViewModel {
         let startup_before = self.workspace.startup.status;
         let settings_before = self.workspace.startup.settings;
         let active_before = self.workspace.active_repo_id.clone();
+        self.workspace.holding = workspace::replaced::holds(self);
         reduce::dispatch(self, message);
+        workspace::replaced::settle(self);
         if settings_before != workspace::SettingsWait::Bundle
             && self.workspace.startup.settings == workspace::SettingsWait::Bundle
         {
@@ -786,6 +789,8 @@ mod escape_tests;
 mod frame_timing_tests;
 #[cfg(test)]
 mod operation_row_tests;
+#[cfg(test)]
+mod same_asset_tests;
 #[cfg(test)]
 mod search_flow_tests;
 #[cfg(test)]

@@ -19,6 +19,7 @@ mod pipeline;
 mod safety;
 mod take_away;
 mod watch;
+mod watch_replaced;
 mod watch_trouble;
 
 /// 一个资源库，旁边有一个放来源的文件夹。

@@ -2,7 +2,7 @@
 
 use super::external_api::ExternalApi;
 use crate::services::repository::{
-    backend_summary_supports_local_root_access, is_unlisted_name, RepositoryState,
+    backend_summary_supports_local_root_access, is_unlisted_name, only_read, RepositoryState,
     RepositoryStructureRefreshRequest, RepositoryStructureUpdatedEvent, RepositorySummary,
 };
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
@@ -148,6 +148,7 @@ fn handle_fs_events(repository_state: &RepositoryState, events: Vec<notify::Resu
     let mut paths = Vec::new();
     for event in events {
         match event {
+            Ok(event) if only_read(&event.kind) => {}
             Ok(event) => paths.extend(event.paths),
             Err(error) => log_watcher_error(
                 "eventReadFailed",
@@ -159,7 +160,8 @@ fn handle_fs_events(repository_state: &RepositoryState, events: Vec<notify::Resu
     if paths.is_empty() {
         return;
     }
-    // 只要路径和状态，不打开各资源库的数据库：开关连接本身就会在 `.momo` 里引出新的文件事件。
+    // 只要路径和状态，不打开各资源库的数据库：开关连接本身就会在 `.momo` 里引出新的文件事件。读列表会读
+    // `.momo` 里的元数据文件，只读的通知上面已经去掉了。
     let repositories = match repository_state.list_repositories_without_asset_counts() {
         Ok(repositories) => repositories,
         Err(error) => {
@@ -392,6 +394,7 @@ mod tests {
             updated_at: "2026-07-03T00:00:00Z".to_string(),
             local_cache: None,
             authentication: None,
+            library: None,
         }
     }
 
@@ -509,5 +512,27 @@ mod tests {
         );
 
         assert!(changed.is_empty());
+    }
+
+    /// 读资源库列表会读元数据文件；把「有人读过」当成变化，监听会一直自己叫醒自己。
+    #[test]
+    fn reading_a_file_is_not_a_change() {
+        use notify::event::{AccessKind, AccessMode, CreateKind, EventKind, ModifyKind};
+        let opened = AccessKind::Open(AccessMode::Any);
+        for access in [
+            opened,
+            AccessKind::Read,
+            AccessKind::Close(AccessMode::Read),
+        ] {
+            assert!(only_read(&EventKind::Access(access)), "{access:?}");
+        }
+        for kind in [
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+            EventKind::Create(CreateKind::Any),
+            EventKind::Modify(ModifyKind::Any),
+            EventKind::Any,
+        ] {
+            assert!(!only_read(&kind), "{kind:?}");
+        }
     }
 }

@@ -252,6 +252,7 @@ mod tests {
                 cache_status: String::new(),
                 cache_path: None,
                 login_expired: false,
+                library: None,
                 logged_out: false,
             });
         model.workspace.active_repo_id = Some(REPO.into());
