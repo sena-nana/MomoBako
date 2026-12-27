@@ -2,6 +2,7 @@
 //! 一次。用来收拾上一版留下的东西，不用等到有人用这个插件。宿主不按插件编号区别对待。
 
 use super::*;
+use std::collections::BTreeSet;
 
 /// 逐个通知声明了的插件。一个失败只记日志，不影响别的。
 pub(in super::super) fn notify_host_started(state: &RepositoryState) -> Result<(), String> {
@@ -18,6 +19,14 @@ pub(in super::super) fn notify_host_started(state: &RepositoryState) -> Result<(
         }
     }
     Ok(())
+}
+
+/// 会收到通知的插件。它们自己停掉自己留下的辅助进程，宿主不去动。
+pub(in super::super) fn plugins_told_at_start(
+    state: &RepositoryState,
+) -> Result<BTreeSet<String>, String> {
+    let calls = host_started_calls(&state.list_plugins()?);
+    Ok(calls.into_iter().map(|(plugin_id, _)| plugin_id).collect())
 }
 
 /// 要通知的插件和方法：启用、能调用，并且声明了方法。

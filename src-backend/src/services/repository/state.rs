@@ -297,9 +297,24 @@ impl RepositoryState {
         if !plugin_root.is_dir() {
             return Ok(());
         }
+        // 清单读不出来就当没有：下面认进程看时间，不会停错。
+        let told = plugins_told_at_start(self).unwrap_or_else(|error| {
+            crate::app_log!(
+                "warn",
+                "runtime.helper",
+                "pluginListNotRead",
+                "插件清单读不出来，辅助进程都由宿主来停。",
+                serde_json::json!({ "error": error })
+            );
+            BTreeSet::new()
+        });
+        let own_care = told
+            .iter()
+            .map(|plugin_id| plugin_data_dir(&self.root, plugin_id))
+            .collect::<BTreeSet<_>>();
         for entry in fs::read_dir(plugin_root).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
-            if !entry.path().is_dir() {
+            if !entry.path().is_dir() || own_care.contains(&entry.path()) {
                 continue;
             }
             shutdown_helper_state_dir(&entry.path())?;
