@@ -137,7 +137,7 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 
 带 `action` 的 `parser` 和 `metadataDefaults` 会收到文件路径，必须声明 `readRepository`（或范围更大的 `filesystem:read`）。没有声明的，宿主不调用它，插件列表和读取结果里会写明原因。
 
-`metadata.defaults.batch` 的答复是 `{ defaultsByPath, unreadPaths }`。这次没读成、下次还要读的（被占着、没有权限、时间用完）写进 `unreadPaths`；两边都不写的算读过了但没有字段，不认得的和坏了的文件都是这种。`unreadPaths` 空着也要写，不写的话宿主分不清漏掉的是哪一种，只能留着旧值也不再问。宿主记着每一项是哪个插件填的，文件内容变了会再问一遍，这时条目带着 `reread`，里面是这个插件以前填的字段，`metadata` 里只剩用户和别的插件填的（入库时按文件名种的标题一直不在里面，看见 `title` 就是有人写过或读出来过，不用和文件名比）：读过却没有的字段会去掉，在 `unreadPaths` 里的留着旧值，下次同步接着问。Rust SDK 的 `defaults_batch` 已经这样做，读不出的坏文件返回 `Err` 就行，文件没变时不会再打开。打开和读文件用 SDK 的 `disk::open`、`disk::read`：读到一半断开（网络盘）的由它记下，自动算这次没读成，不会当成坏文件。旁边的文件（材质、分卷、`.git/HEAD`）没有权限读的当成没有；断开的，读出的字段照样交回，同时列进 `unreadPaths`，宿主先填上，下次同步再问一遍补全。列文件夹、看大小用 `disk::read_dir`、`disk::metadata`，断开了也会记下。
+`metadata.defaults.batch` 的答复是 `{ defaultsByPath, unreadPaths }`。这次没读成、下次还要读的（被占着、没有权限、时间用完）写进 `unreadPaths`；两边都不写的算读过了但没有字段，不认得的和坏了的文件都是这种。`unreadPaths` 空着也要写，不写的话宿主分不清漏掉的是哪一种，只能留着旧值也不再问。宿主记着每一项是哪个插件填的，文件内容变了会再问一遍，这时条目带着 `reread`，里面是这个插件以前填的字段，`metadata` 里只剩用户和别的插件填的（入库时按文件名种的标题一直不在里面，看见 `title` 就是有人写过或读出来过，不用和文件名比）：读过却没有的字段会去掉，在 `unreadPaths` 里的留着旧值，下次同步接着问。Rust SDK 的 `defaults_batch` 已经这样做，读不出的坏文件返回 `Err` 就行，文件没变时不会再打开。打开和读文件用 SDK 的 `disk::open`、`disk::read`：读到一半断开（网络盘）的由它记下，自动算这次没读成，不会当成坏文件。旁边的文件（材质、分卷、`.git/HEAD`）没有权限读的当成没有；断开的，读出的字段照样交回，同时列进 `unreadPaths`，宿主先填上，下次同步再问一遍补全。列文件夹、看大小用 `disk::read_dir`、`disk::metadata`，断开了也会记下；还有 `is_file`、`is_dir`、`canonicalize`。上次没读完的 SDK 排到一批最后读；连着三次断在同一处、又说不清会不会好的（坏扇区之类），隔十分钟再试，间隔逐次翻倍，最长六小时，文件一变马上再读，期间照样列在 `unreadPaths` 里。看过一处把结论记下来接着用的，连同 `disk::breaks()` 一起记，用的时候 `note_again()`。
 
 ### 图片解码
 

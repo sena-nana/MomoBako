@@ -180,7 +180,7 @@ pub fn scan(root: &Path) -> Scan {
         files: 0,
         bytes: BTreeMap::new(),
         skipped: Vec::new(),
-        unity: root.join("ProjectSettings").is_dir(),
+        unity: disk::is_dir(root.join("ProjectSettings")),
     };
     walk.folder(root, 0);
     Scan {

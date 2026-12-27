@@ -249,18 +249,31 @@ fn a_part_of_a_program_is_not_a_program() {
     nothing_whole(&library);
 }
 
-/// 看文件夹的时候有文件断开，得出的结论不记：同一批里再问要重新看。
+/// 文件夹里有总是断开的文件：同一批里只看一遍，别的文件接着用那个结论，也都算断开；下一批重新看。
 #[cfg(unix)]
 #[test]
-fn a_verdict_reached_while_a_file_broke_off_is_not_kept() {
+fn a_folder_with_a_break_is_looked_at_once_per_batch() {
+    use crate::folder::{new_batch, work_of};
     use momobako_mutsuki_plugin_sdk::disk;
     let library = Library::new("lost-verdict");
-    let inside = library.put("Foo/plain.txt", "x");
+    let first = library.put("Foo/a.txt", "x");
+    let second = library.put("Foo/b.txt", "x");
     let around = library.0.join("绕");
     std::os::unix::fs::symlink(&around, &around).expect("链接");
-    assert!(disk::metadata(&around).is_err() && disk::broken_off());
-    assert!(crate::folder::work_of("Foo/plain.txt", &inside).is_none());
+    disk::forget();
+    new_batch();
+    assert!(!disk::is_file(&around) && !disk::breaks().is_empty());
+    assert!(work_of("Foo/a.txt", &first).is_none());
+
+    // 换成一个软件也看不出来：这一批里没有再看。
     portable(&library, "Foo");
-    let found = crate::folder::work_of("Foo/plain.txt", &inside);
-    assert_eq!(found.expect("重新看").1.lead, "Foo.exe");
+    disk::forget();
+    assert!(work_of("Foo/b.txt", &second).is_none());
+    assert!(!disk::breaks().is_empty(), "断开要记到这个文件上");
+
+    disk::forget();
+    new_batch();
+    let found = work_of("Foo/b.txt", &second).expect("重新看");
+    assert_eq!(found.1.lead, "Foo.exe");
+    assert!(disk::breaks().is_empty());
 }

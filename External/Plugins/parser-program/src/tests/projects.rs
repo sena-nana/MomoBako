@@ -385,3 +385,17 @@ fn a_side_file_that_may_not_be_read_counts_as_missing() {
     );
     assert_eq!(answer["unreadPaths"], json!([]));
 }
+
+/// 旁边的断开了：读出的先填上，下次同步再读一遍。绕着自己转的链接打不开，也不是没有权限。
+#[cfg(unix)]
+#[test]
+fn a_side_file_that_broke_off_is_read_again_later() {
+    let library = Library::new("lost-side");
+    library.put("code/src/main.rs", "fn main() {}\n");
+    let manifest = library.put("code/Cargo.toml", "[package]\nname='kit'\n");
+    let around = manifest.with_file_name("ProjectSettings");
+    std::os::unix::fs::symlink(&around, &around).expect("链接");
+    let answer = library.answer(&[("code/Cargo.toml", json!({}), None)]);
+    assert_eq!(answer["defaultsByPath"]["code/Cargo.toml"]["title"], "kit");
+    assert_eq!(answer["unreadPaths"], json!(["code/Cargo.toml"]));
+}

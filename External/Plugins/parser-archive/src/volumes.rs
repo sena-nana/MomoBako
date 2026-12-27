@@ -5,7 +5,6 @@
 
 use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 use std::cmp::Ordering;
-use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -108,7 +107,7 @@ pub fn volumes_of(path: &Path) -> Option<VolumeSet> {
     let same = |other: &str| other.to_lowercase() == set.to_lowercase();
     let mut parts = Vec::new();
     let mut whole = None;
-    for entry in fs::read_dir(folder).ok()?.flatten() {
+    for entry in disk::read_dir(folder).ok()? {
         let file = entry.file_name();
         let Some(file) = file.to_str() else { continue };
         match volume_name(file) {

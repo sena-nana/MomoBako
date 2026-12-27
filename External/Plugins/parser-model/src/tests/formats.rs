@@ -357,3 +357,16 @@ fn a_material_that_may_not_be_read_counts_as_missing() {
     assert_eq!(answer["defaultsByPath"]["模型/a"]["polygonCount"], 1);
     assert_eq!(answer["unreadPaths"], json!([]));
 }
+
+/// 旁边的材质断开了：模型自己的先填上，下次同步再读。
+#[cfg(unix)]
+#[test]
+fn a_material_that_broke_off_is_read_again_later() {
+    let folder = Folder::new("lost-mtl");
+    let mtl = folder.0.join("a.mtl");
+    std::os::unix::fs::symlink(&mtl, &mtl).expect("链接");
+    let text = "mtllib a.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    let answer = synced(&folder.put("a.obj", text));
+    assert_eq!(answer["defaultsByPath"]["模型/a"]["polygonCount"], 1);
+    assert_eq!(answer["unreadPaths"], json!(["模型/a"]));
+}

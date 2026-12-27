@@ -60,12 +60,15 @@ impl Folder {
         } else {
             &self.0
         };
-        let (real, root) = (path.canonicalize().ok()?, root.canonicalize().ok()?);
+        let (real, root) = (
+            disk::canonicalize(&path).ok()?,
+            disk::canonicalize(root).ok()?,
+        );
         if !real.starts_with(&root) {
             eprintln!("model refers to a file outside of its folder, not read");
             return None;
         }
-        real.is_file().then_some(path)
+        disk::is_file(real).then_some(path)
     }
 
     /// 引用的一张图片，给回复用：叫什么、在哪里。

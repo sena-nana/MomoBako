@@ -142,8 +142,7 @@ impl Look {
         let path = self.path(inner);
         // 先记时间再看内容：看的时候有人在改，下次就会发现时间不对。
         self.note(path.clone());
-        let found = disk::metadata(&path)
-            .is_ok_and(|info| info.is_dir())
+        let found = disk::is_dir(&path)
             .then(|| Listing::read(&path))
             .flatten()
             .map(Rc::new);

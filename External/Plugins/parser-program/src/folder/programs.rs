@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use momobako_mutsuki_plugin_sdk::disk;
 use regex::Regex;
 
 use super::look::{extension, stem, Listing, Look};
@@ -64,7 +65,7 @@ pub fn ranked(look: &Look, folder: &str, names: &[String]) -> Vec<String> {
         .map(|name| {
             let own = stem(name);
             let inner = super::look::join(folder, name);
-            let size = std::fs::metadata(look.path(&inner)).map_or(0, |info| info.len());
+            let size = disk::metadata(look.path(&inner)).map_or(0, |info| info.len());
             let plain = [
                 "game",
                 "start",

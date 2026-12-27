@@ -3,8 +3,10 @@
 //! 同步时每个文件都会来问一遍，答案按文件夹记着；记着的答案附有当时看过的每一处的修改时间，每一批开始时
 //! 核对一次，有变化就重新认。
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use momobako_mutsuki_plugin_sdk::disk;
@@ -93,6 +95,8 @@ struct Known {
     seen: Vec<(PathBuf, Mark)>,
     /// 看的时候里面有刚改过的，只在这一批里作数。
     fresh: bool,
+    /// 看的时候断开的文件。有的话结论靠不住，和刚改过的一样只在这一批里作数，用的时候把断开重新记下。
+    breaks: disk::Breaks,
     /// 在第几批核对过。
     checked: u64,
 }
@@ -102,7 +106,6 @@ struct Memory {
     folders: HashMap<PathBuf, Known>,
     /// 记着的修改时间一共多少条。
     marks: usize,
-    batch: u64,
     /// 用户恢复成普通文件夹的主文件，和已经当主文件的。加进新文件后主文件本该换人时，照旧用原来的那个。
     declined: HashSet<PathBuf>,
     /// 文件夹到主文件，和主文件到文件夹。
@@ -120,9 +123,17 @@ fn memory() -> std::sync::MutexGuard<'static, Memory> {
     MEMORY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// 发到第几批了。
+static BATCHES: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// 这个线程正在做的是第几批。一批从头到尾在一个线程上，几个线程一起做时各认各的。
+    static BATCH: Cell<u64> = Cell::new(BATCHES.fetch_add(1, Ordering::Relaxed));
+}
+
 /// 新的一批：记着的答案要重新核对。
 pub fn new_batch() {
-    memory().batch += 1;
+    BATCH.set(BATCHES.fetch_add(1, Ordering::Relaxed));
 }
 
 /// 素材上已经写着的 `folderLevels`。没写的也要报：用户可能刚清掉它。
@@ -157,17 +168,18 @@ fn settled(root: &Path, file: &Path) -> bool {
         let mut declined = memory.declined.iter().filter(|path| path.starts_with(root));
         (declined.next().cloned(), memory.leads.get(root).cloned())
     };
-    let other = |path: PathBuf| path != file && path.is_file();
+    let other = |path: PathBuf| path != file && disk::is_file(path);
     declined.is_some_and(other) || lead.is_some_and(other)
 }
 
-/// 文件夹是什么，记着的还作数就用记着的。看的时候有文件断开的，结论靠不住，不记。
+/// 文件夹是什么，记着的还作数就用记着的。
 fn verdict(root: &Path) -> Option<Found> {
-    let batch = {
+    let batch = BATCH.get();
+    {
         let mut memory = memory();
-        let batch = memory.batch;
         if let Some(known) = memory.folders.get_mut(root) {
             if known.checked == batch {
+                known.breaks.note_again();
                 return known.found.clone();
             }
             if !known.fresh && known.seen.iter().all(|(path, then)| mark(path) == *then) {
@@ -175,16 +187,13 @@ fn verdict(root: &Path) -> Option<Found> {
                 return known.found.clone();
             }
         }
-        batch
-    };
+    }
     let look = Look::new(root);
     let found = classify(&look);
     if look.cut() {
         eprintln!("folder too large to look through: {}", root.display());
     }
-    if disk::broken_off() {
-        return found;
-    }
+    let breaks = disk::breaks();
     let (seen, fresh) = look.finish();
     let mut memory = memory();
     if memory.folders.len() >= MAX_KNOWN || memory.marks >= MAX_MARKS {
@@ -195,7 +204,8 @@ fn verdict(root: &Path) -> Option<Found> {
     let known = Known {
         found: found.clone(),
         seen,
-        fresh,
+        fresh: fresh || !breaks.is_empty(),
+        breaks,
         checked: batch,
     };
     if let Some(old) = memory.folders.insert(root.to_path_buf(), known) {

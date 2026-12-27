@@ -6,13 +6,13 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex, PoisonError},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::{disk, PluginCallEnvelope};
+use crate::{disk, owed, PluginCallEnvelope};
 
 /// 解析器动作的方法名，和清单 `contributes.parser.action` 一致。
 pub const CANDIDATES_BATCH: &str = "metadata.candidates.batch";
@@ -73,6 +73,8 @@ pub fn candidates_batch(
 /// 一批最多读这么久。宿主单次调用限 30 秒，超时的话整批都白读，下次又停在同一批；先交回读完的，
 /// 剩下的下次同步再读。
 const DEFAULTS_BUDGET: Duration = Duration::from_secs(20);
+/// 上次没读完的只用前一半时间：多半又慢又读不完，接着别的文件之后开始会把整批拖到超时。
+const OWED_SHARE: u32 = 2;
 
 #[derive(Debug, Deserialize)]
 struct DefaultsPayload {
@@ -122,6 +124,8 @@ impl From<String> for Unread {
 /// 答复分三种：读出字段的在 `defaultsByPath`；这次没读成的在 `unreadPaths`，宿主留着旧值，下次再问；
 /// 两边都不在的是读过了但没有字段，或者不归这个插件读。坏文件算第三种，原因记日志，文件没变时不再打开。
 /// 旁边的文件读到一半断开时两边都有：读出的先填上，下次再读一遍补全。
+///
+/// 上次没读完的排在这一批最后读，不挡新文件；总断在同一处的隔一阵才再读，期间直接列进 `unreadPaths`。
 pub fn defaults_batch(
     request: PluginCallEnvelope,
     wanted: impl Fn(&DefaultsEntry) -> bool,
@@ -150,10 +154,16 @@ fn defaults_within<E: Into<Unread>>(
     if request.method != DEFAULTS_BATCH {
         return Err(format!("unsupported method: {}", request.method));
     }
-    let payload: DefaultsPayload =
+    let mut payload: DefaultsPayload =
         serde_json::from_value(request.payload).map_err(|error| error.to_string())?;
+    // 先读新来的，再读要重读的，上次没读完的最后。
+    payload.entries.sort_by_cached_key(|entry| {
+        let file = entry.absolute_path.as_deref().map(Path::new);
+        (file.is_some_and(owed::is_owed), entry.reread.is_some())
+    });
     let mut defaults = BTreeMap::new();
     let mut unread = Vec::new();
+    let mut out_of_time = false;
     for mut entry in payload.entries {
         if entry.reread.is_some() {
             entry.kept = std::mem::take(&mut entry.metadata);
@@ -164,17 +174,30 @@ fn defaults_within<E: Into<Unread>>(
         if !wanted(&entry) {
             continue;
         }
-        if started.elapsed() >= budget {
-            if unread.is_empty() {
+        if owed::is_resting(&file) {
+            unread.push(entry.path);
+            continue;
+        }
+        let share = if owed::is_owed(&file) { OWED_SHARE } else { 1 };
+        if started.elapsed() >= budget / share {
+            if !out_of_time {
                 eprintln!("metadata defaults ran out of time, the rest waits for the next sync");
+                out_of_time = true;
             }
             unread.push(entry.path);
             continue;
         }
         disk::forget();
-        match attempt(&file, || read(&entry, &file)) {
+        let answer = attempt(&file, || read(&entry, &file));
+        let breaks = disk::breaks();
+        match &answer {
+            Ok(_) if !breaks.is_empty() => owed::put(&file, &breaks),
+            Err(Unread::Later(_)) => owed::put(&file, &breaks),
+            _ => owed::settle(&file),
+        }
+        match answer {
             Ok(fields) => {
-                if disk::broken_off() {
+                if !breaks.is_empty() {
                     eprintln!("metadata defaults will complete {} later", entry.path);
                     unread.push(entry.path.clone());
                 }
@@ -212,7 +235,7 @@ fn attempt<E: Into<Unread>>(
         .unwrap_or_else(|_| Err(Unread::Broken(PANICKED.into())));
     match fields {
         Ok(_) if disk::failed(file) => Err(Unread::Later(LOST.into())),
-        Err(Unread::Broken(reason)) if disk::is_lost(file) || disk::broken_off() => {
+        Err(Unread::Broken(reason)) if disk::is_lost(file) || !disk::breaks().is_empty() => {
             Err(Unread::Later(reason))
         }
         fields => fields,
@@ -225,15 +248,14 @@ pub fn read_once<E: Into<Unread>>(
     file: &Path,
     read: impl FnOnce() -> Result<Map<String, Value>, E>,
 ) -> Result<Map<String, Value>, Unread> {
-    type Mark = (u64, Option<SystemTime>);
-    static BROKEN: LazyLock<Mutex<HashMap<PathBuf, (Mark, String)>>> =
+    static BROKEN: LazyLock<Mutex<HashMap<PathBuf, (owed::Mark, String)>>> =
         LazyLock::new(Mutex::default);
     /// 记这么多就清空重来。
     const MOST: usize = 50_000;
     let broken = || BROKEN.lock().unwrap_or_else(PoisonError::into_inner);
-    let info =
-        std::fs::metadata(file).map_err(|error| Unread::Later(format!("读不出文件（{error}）")))?;
-    let mark = (info.len(), info.modified().ok());
+    let info = disk::metadata(file);
+    let info = info.map_err(|error| Unread::Later(format!("读不出文件（{error}）")))?;
+    let mark = Some((info.len(), info.modified().ok()));
     if let Some((_, reason)) = broken().get(file).filter(|(then, _)| *then == mark) {
         return Err(Unread::Broken(reason.clone()));
     }
@@ -452,6 +474,7 @@ mod tests {
             (Ok(width(1)), &part),
         ];
         for (fields, expected) in answers {
+            owed::settle(&file);
             // 断开的可能在读这个文件以前，也可能在里面；后来又读通了一次也不能当没断过。
             for before in [true, false] {
                 let read = |_: &DefaultsEntry, path: &Path| {
@@ -489,6 +512,71 @@ mod tests {
             assert_eq!(answer.expect("读过了"), nothing);
         }
         assert_eq!(opened.get(), 1);
+        std::fs::remove_dir_all(root).expect("清理");
+    }
+
+    /// 总断在同一处的读过三次就先歇着，照样列在没读成里；文件一变马上再读。读通了就不欠了。
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_always_breaks_off_is_not_tried_at_every_sync() {
+        use std::cell::Cell;
+        let (root, [file, side]) = files("resting", ["a", "side"]);
+        let loops = root.join("loop");
+        std::os::unix::fs::symlink(&loops, &loops).expect("链接");
+        let (opened, broken) = (Cell::new(0), Cell::new(true));
+        let ask = || {
+            let entry = json!([{ "path": "a", "absolutePath": file }]);
+            let read = |_: &Path| {
+                opened.set(opened.get() + 1);
+                let beside = if broken.get() { &loops } else { &side };
+                disk::is_file(beside);
+                Ok(width(1))
+            };
+            defaults_batch(defaults_request(entry), |_| true, read).expect("有结果")
+        };
+        for _ in 0..3 {
+            assert_eq!(ask()["defaultsByPath"]["a"]["width"], 1);
+        }
+        assert_eq!(ask(), json!({ "defaultsByPath": {}, "unreadPaths": ["a"] }));
+        assert_eq!(opened.get(), 3);
+        std::fs::write(&file, "变长了").expect("改");
+        broken.set(false);
+        assert_eq!(ask()["unreadPaths"], json!([]));
+        assert_eq!(opened.get(), 4);
+        assert!(!owed::is_owed(&file));
+        std::fs::remove_dir_all(root).expect("清理");
+    }
+
+    /// 上次没读完的大文件排到最后，慢也不挡新文件；时间过半就不再开始读它。
+    #[test]
+    fn an_owed_file_does_not_hold_up_new_ones() {
+        use std::cell::RefCell;
+        let (root, [big, new]) = files("owed", ["big", "new"]);
+        let order = RefCell::new(Vec::new());
+        let ask = |names: &[(&str, &PathBuf)], budget| {
+            let entries = names.iter();
+            let entries = entries.map(|(name, file)| json!({ "path": name, "absolutePath": file }));
+            let request = defaults_request(entries.collect());
+            order.borrow_mut().clear();
+            let read = |entry: &DefaultsEntry, _: &Path| {
+                order.borrow_mut().push(entry.path.clone());
+                if entry.path == "big" {
+                    return Err(Unread::Later("没读完".into()));
+                }
+                std::thread::sleep(Duration::from_millis(60));
+                Ok(width(1))
+            };
+            defaults_within(budget, request, |_| true, read).expect("有结果")
+        };
+        let long = Duration::from_secs(60);
+        ask(&[("big", &big)], long);
+        let both = [("big", &big), ("new", &new)];
+        let expected =
+            json!({ "defaultsByPath": { "new": { "width": 1 } }, "unreadPaths": ["big"] });
+        assert_eq!(ask(&both, long), expected);
+        assert_eq!(*order.borrow(), ["new", "big"]);
+        assert_eq!(ask(&both, Duration::from_millis(100)), expected);
+        assert_eq!(*order.borrow(), ["new"]);
         std::fs::remove_dir_all(root).expect("清理");
     }
 
