@@ -19,6 +19,9 @@ pub struct TakeRequest {
     #[serde(default)]
     pub picture: bool,
     pub target: TakeTarget,
+    /// 有人正等着：拖着不放，或者等软件打开。备文件时不排在复制后面。
+    #[serde(default)]
+    pub urgent: bool,
 }
 
 /// 一项：文件、文件夹、压缩包里的文件，空路径是整个资源库。

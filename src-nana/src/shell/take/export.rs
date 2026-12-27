@@ -269,6 +269,7 @@ fn run(model: &mut ShellViewModel) {
         repo_id,
         items,
         groups,
+        urgent: false,
         convert: convert(model),
         picture: false,
         target,

@@ -1,7 +1,8 @@
 //! 任务排的几条队和各自固定的 worker。
 //!
-//! 有人等着看的（开播、缩略图）走交互通道，慢慢来的走后台通道。备文件单独一条、一次只备一份：它也有人等着，
-//! 但可能要下载，不能把开播和缩略图堵在后面。
+//! 有人等着看的（开播、缩略图）走交互通道，慢慢来的走后台通道。交到外面的（`momobako.entry.take`）也有人等着，
+//! 但可能要下载，不能把开播和缩略图堵在后面，另有三条：只找文件在哪、什么也不写的一条；要写暂存的一共最多同时备
+//! 两份，正拖着、等着打开的一条，复制的一条，慢的复制挡不住后面的拖出和打开。
 
 use std::sync::{mpsc as std_mpsc, Arc, OnceLock, Weak};
 
@@ -16,19 +17,30 @@ use super::protocols::{
     PROTOCOL_THUMBNAIL_REQUEST,
 };
 use super::task_runtime::{gateway_error, MomoTaskRuntime, RuntimeState, TaskRequest};
+use crate::services::repository::is_archive_path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Lane {
     Interactive,
-    /// 备给剪贴板、拖放和别的软件的。
-    Staging,
+    /// 交出去的都是原件，只找它们在哪。
+    Locating,
+    /// 要备文件，有人正等着（拖出、打开）。
+    Handing,
+    /// 要备文件，等的是粘贴。
+    Copying,
     Background,
 }
 
 impl Lane {
-    pub(super) const ALL: [Self; 3] = [Self::Interactive, Self::Staging, Self::Background];
+    pub(super) const ALL: [Self; 5] = [
+        Self::Interactive,
+        Self::Locating,
+        Self::Handing,
+        Self::Copying,
+        Self::Background,
+    ];
 
-    /// 一个任务排哪条队。备文件的由目标认，导出照后台的来。
+    /// 一个任务排哪条队。取用的看它要不要写暂存、急不急，导出照后台的来。
     pub(super) fn of(protocol_id: &str, payload: &Value) -> Self {
         match protocol_id {
             PROTOCOL_REPOSITORY_ACTION_RUN
@@ -37,7 +49,11 @@ impl Lane {
             PROTOCOL_ENTRY_TAKE
                 if payload.pointer("/target/kind").and_then(Value::as_str) == Some("staging") =>
             {
-                Self::Staging
+                match (writes(payload), flag(payload, "urgent")) {
+                    (false, _) => Self::Locating,
+                    (true, true) => Self::Handing,
+                    (true, false) => Self::Copying,
+                }
             }
             _ => Self::Background,
         }
@@ -45,32 +61,51 @@ impl Lane {
 
     pub(super) const fn queue_limit(self) -> usize {
         match self {
-            Self::Interactive | Self::Staging => 32,
             Self::Background => 16,
+            _ => 32,
         }
     }
 
     pub(super) const fn workers(self) -> usize {
         match self {
-            Self::Interactive | Self::Background => 2,
-            Self::Staging => 1,
+            Self::Interactive | Self::Locating | Self::Background => 2,
+            Self::Handing | Self::Copying => 1,
         }
     }
 
     const fn name(self) -> &'static str {
         match self {
             Self::Interactive => "interactive",
-            Self::Staging => "staging",
+            Self::Locating => "locating",
+            Self::Handing => "handing",
+            Self::Copying => "copying",
             Self::Background => "background",
         }
     }
 }
 
+fn flag(payload: &Value, key: &str) -> bool {
+    payload.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+/// 备给剪贴板、拖放和别的软件的这一次要不要写暂存：转格式、另做画面、下载，或者从压缩包里取。整组的成员都是
+/// 本机上的原件，不用写。
+fn writes(payload: &Value) -> bool {
+    let given = |value: &Value, key: &str| value.get(key).is_some_and(|value| !value.is_null());
+    let items = payload.get("items").and_then(Value::as_array);
+    given(payload, "convert")
+        || flag(payload, "picture")
+        || items.into_iter().flatten().any(|item| {
+            let path = item.get("path").and_then(Value::as_str);
+            given(item, "download") || path.is_some_and(is_archive_path)
+        })
+}
+
 /// 各条队的入口，次序和 [`Lane::ALL`] 一样。
-pub(super) struct Lanes([mpsc::Sender<TaskRequest>; 3]);
+pub(super) struct Lanes([mpsc::Sender<TaskRequest>; Lane::ALL.len()]);
 
 /// 各条队的出口。
-pub(super) struct LaneEnds([(Lane, mpsc::Receiver<TaskRequest>); 3]);
+pub(super) struct LaneEnds([(Lane, mpsc::Receiver<TaskRequest>); Lane::ALL.len()]);
 
 impl Lanes {
     pub(super) fn open() -> (Self, LaneEnds) {

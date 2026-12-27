@@ -1,7 +1,8 @@
 //! 封面视图里选着哪几组，和它们合起来有多少。
 //!
 //! 选法和文件一样：单击只留这一组，Ctrl 加减，Shift 从锚点选到这里，还能全选和框选。这里只记组的标识；里面有哪些
-//! 文件要用的时候由后端现查，几万个文件的路径不经过界面。合起来的文件数和大小在选择变了、内容重读了以后问一次。
+//! 文件要用的时候由后端现查，几万个文件的路径不经过界面。合起来的文件数和大小在选择变了、内容重读了以后问一次；
+//! 同时只问一次，问的时候又变了就等它回来再问最新的。
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -22,13 +23,18 @@ pub(super) struct Chosen {
     groups: Option<Arc<ChosenGroups>>,
     summary: Option<Arc<GroupsSummary>>,
     generation: u64,
+    /// 有一次还没回来。
+    asking: bool,
+    /// 那一次回来以后还要问一次。
+    again: bool,
 }
 
 impl Chosen {
-    /// 一组也不选。代次接着数，路上的结果回来不会算到后面选的头上。
+    /// 一组也不选。代次接着数，路上的结果回来不会算到后面选的头上；还在路上的也记着。
     pub(super) fn cleared(&self) -> Self {
         Self {
             generation: self.generation + 1,
+            asking: self.asking,
             ..Self::default()
         }
     }
@@ -144,6 +150,9 @@ impl LibraryViewsState {
         self.chosen.only(group_id);
         self.chosen.groups = self.requested();
         self.chosen.summary = None;
+        // 换了选的，路上的数目不是它的；回到封面时重读，那时再问。
+        self.chosen.generation += 1;
+        self.chosen.again = false;
     }
 
     /// 内容重读过：已经没有了的不再选着，数目重新问。问回来以前照旧显示。
@@ -160,8 +169,12 @@ impl LibraryViewsState {
         self.request_summary();
     }
 
-    /// 后端问回来了。选的已经变了就丢掉。
+    /// 后端问回来了。选的已经变了就丢掉，等着问的这时再问。
     pub(super) fn summarized(&mut self, generation: u64, result: Result<GroupsSummary, String>) {
+        self.chosen.asking = false;
+        if std::mem::take(&mut self.chosen.again) {
+            self.request_summary();
+        }
         if generation != self.chosen.generation {
             return;
         }
@@ -237,9 +250,14 @@ impl LibraryViewsState {
 
     fn request_summary(&mut self) {
         self.chosen.generation += 1;
+        self.chosen.again = false;
         let (Some(groups), Some(place)) = (&self.chosen.groups, &self.place) else {
             return;
         };
+        if std::mem::replace(&mut self.chosen.asking, true) {
+            self.chosen.again = true;
+            return;
+        }
         self.effects.push(LibraryViewEffect::Summarize {
             generation: self.chosen.generation,
             request: GroupsSummaryRequest {

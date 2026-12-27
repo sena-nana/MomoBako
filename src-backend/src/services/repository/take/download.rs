@@ -1,6 +1,8 @@
 //! 在线的条目：用来源插件自己的下载动作取到暂存目录。
 //!
 //! 插件的调用没有取消的办法，所以放在另一个线程里等：取消了马上走，那次调用自己做完，暂存文件夹等它放手才删。
+//! 不要了的调用还占着线程，所以同一个插件一次最多几个，再多的等着。
+//!
 //! 选中的是文件夹时，下载回来的还是一个文件夹，里面的层级照旧。
 
 use super::sources::Bounds;
@@ -9,6 +11,66 @@ use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 
 /// 等插件时隔多久看一次取消。
 const POLL: Duration = Duration::from_millis(100);
+/// 同一个插件一次最多几个下载，取消了还没停下的也算。
+const MOST: usize = 4;
+
+/// 各个服务目录里，各个插件正有几个下载。
+static RUNNING: Mutex<BTreeMap<(PathBuf, String), usize>> = Mutex::new(BTreeMap::new());
+
+fn running() -> std::sync::MutexGuard<'static, BTreeMap<(PathBuf, String), usize>> {
+    // 只是几个数，别处 panic 过也还能用。
+    RUNNING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 占着一个插件的一个下载位置，放手就空出来。
+struct Slot((PathBuf, String));
+
+impl Slot {
+    /// 占一个位置，满了就等，等的时候能取消。
+    fn wait(
+        service_root: PathBuf,
+        plugin_id: &str,
+        cancellation: &dyn CancellationCheck,
+    ) -> Result<Self, String> {
+        let key = (service_root, plugin_id.to_string());
+        let mut told = false;
+        loop {
+            {
+                let mut running = running();
+                let count = running.entry(key.clone()).or_default();
+                if *count < MOST {
+                    *count += 1;
+                    return Ok(Self(key));
+                }
+            }
+            if !std::mem::replace(&mut told, true) {
+                crate::app_log!(
+                    "warn",
+                    "take",
+                    "downloadCrowded",
+                    "这个插件有太多下载还没停下，等空出来再下。",
+                    serde_json::json!({ "pluginId": plugin_id, "running": MOST })
+                );
+            }
+            cancellation.checkpoint()?;
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut running = running();
+        if let Some(count) = running.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                running.remove(&self.0);
+            }
+        }
+    }
+}
 
 /// 本机没有、来源插件能下载的一项。
 pub(super) struct Fetch {
@@ -104,12 +166,17 @@ impl Finder<'_> {
             repository_id: own.then(|| self.repo.summary.repo_id.clone()),
             payload,
         };
+        let slot = Slot::wait(
+            self.state.root_path(),
+            &request.plugin_id,
+            self.cancellation,
+        )?;
         let (state, guard) = (self.state.clone(), self.staging.guard());
         let (sender, reply) = sync_channel(1);
         let work = crate::services::mutsuki_host::with_this_host(move || {
             let result = state.call_plugin(request);
             // 先放手再交结果：等着的那边接着删它时，这里已经不拿着了。
-            drop(guard);
+            drop((guard, slot));
             if sender.send(result).is_err() {
                 log_abandoned("取消了的下载做完了，下载的不要了。", None);
             }
@@ -194,4 +261,40 @@ fn downloaded_paths(reply: &serde_json::Value) -> Vec<String> {
     let mut seen = HashSet::new();
     paths.retain(|path| seen.insert(path.clone()));
     paths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Asked<'a>(&'a AtomicBool);
+
+    impl CancellationCheck for Asked<'_> {
+        fn is_cancelled(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+    }
+
+    /// 同一个插件的下载满了就等：空出来接着下，等的时候能取消；别的插件不受影响。
+    #[test]
+    fn one_plugin_only_gets_so_many_downloads() {
+        let root = PathBuf::from("take-slots");
+        let stop = AtomicBool::new(false);
+        let slot = |plugin: &str| Slot::wait(root.clone(), plugin, &Asked(&stop));
+        let mut held = (0..MOST).map(|_| slot("慢").unwrap()).collect::<Vec<_>>();
+        assert!(slot("别的").is_ok());
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| slot("慢").map(drop));
+            std::thread::sleep(Duration::from_millis(30));
+            assert!(!waiting.is_finished());
+            held.pop();
+            assert!(waiting.join().unwrap().is_ok());
+        });
+        held.push(slot("慢").unwrap());
+        stop.store(true, Ordering::Release);
+        assert!(slot("慢").is_err_and(|error| error.contains(CANCELLED)));
+        drop(held);
+        assert!(!running().contains_key(&(root.clone(), "慢".to_string())));
+    }
 }

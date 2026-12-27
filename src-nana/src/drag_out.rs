@@ -10,6 +10,9 @@ use crate::shell::ShellViewModel;
 use crate::shell::status::FailureSource;
 use crate::shell::take::lost_files;
 
+/// 最多这么多个时在窗口线程上看它们还在不在；再多的交来以前已经由后端看过。
+pub const CHECKED_HERE: usize = 200;
+
 /// 系统拖放怎么结束的。
 #[derive(Clone, Debug)]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -73,7 +76,10 @@ fn file_list(paths: &[String]) -> Result<(Vec<std::path::PathBuf>, Vec<String>),
     if paths.is_empty() || paths.iter().all(|path| path.trim().is_empty()) {
         return Err("没有可拖出的绝对路径".into());
     }
-    let (here, lost) = crate::clipboard::present(paths);
+    let (here, lost) = match paths.len() > CHECKED_HERE {
+        true => (paths.to_vec(), Vec::new()),
+        false => crate::clipboard::present(paths),
+    };
     let (files, lost) = match here.is_empty() {
         true => (paths.to_vec(), Vec::new()),
         false => (here, lost),
@@ -145,6 +151,19 @@ mod tests {
             "没有可拖出的绝对路径"
         );
         assert_eq!(file_list(&["C:\\a.png".into()]).unwrap().0.len(), 1);
+    }
+
+    /// 少的时候在这里看还在不在；多的后端看过了，不在窗口线程上逐个再看。
+    #[test]
+    fn only_a_few_files_are_checked_on_the_window_thread() {
+        let here = std::env::current_exe().unwrap().display().to_string();
+        let mut paths = vec!["没有.png".to_string(); CHECKED_HERE];
+        paths[0] = here;
+        let (files, lost) = file_list(&paths).unwrap();
+        assert_eq!((files.len(), lost.len()), (1, CHECKED_HERE - 1));
+        paths.push("没有.png".into());
+        let (files, lost) = file_list(&paths).unwrap();
+        assert_eq!((files.len(), lost.len()), (CHECKED_HERE + 1, 0));
     }
 
     /// 失败和松手太早写进状态区，拖完了不用说。

@@ -5,7 +5,7 @@ use nana_ui::RuntimeProgramContext;
 use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::EntryTake;
 use crate::backend::services::repository::{TakeRequest, TakeResponse};
-use crate::clipboard::{ClipboardOffer, Turn};
+use crate::clipboard::{ClipboardOffer, Turn, Written};
 use crate::dispatch::task_guard::{spawn, spawn_service};
 use crate::shell::ShellMessage;
 use crate::shell::take::{
@@ -51,7 +51,11 @@ pub(crate) fn effects(
                 extension,
                 files,
             } => deliver(context, "没打开", move || {
-                crate::open_with::open(&app, &extension, &files)
+                let lost = crate::open_with::open(&app, &extension, &files)?;
+                Ok(Written {
+                    lost,
+                    overtaken: false,
+                })
             }),
             TakeEffect::ListApps { extension } => {
                 let kind = extension.clone();
@@ -78,7 +82,7 @@ pub(crate) fn effects(
 fn deliver(
     context: &RuntimeProgramContext<ShellMessage>,
     what: &'static str,
-    work: impl FnOnce() -> Result<Vec<String>, String> + Send + 'static,
+    work: impl FnOnce() -> Result<Written, String> + Send + 'static,
 ) {
     let done = move |result| ShellMessage::Take(TakeMessage::Delivered { what, result });
     spawn(
@@ -104,7 +108,7 @@ fn copy(turn: Turn, response: TakeResponse, only_paths: bool) -> Result<CopiedGr
         },
     };
     Ok(CopiedGroups {
-        lost: crate::clipboard::write(turn, &offer)?,
+        written: crate::clipboard::write(turn, &offer)?,
         failed: response.failed,
     })
 }
@@ -127,9 +131,9 @@ pub(super) fn copy_text(
         "复制",
         failed,
         move || match crate::clipboard::write(turn, &offer) {
-            Ok(lost) => ShellMessage::Take(TakeMessage::Delivered {
+            Ok(written) => ShellMessage::Take(TakeMessage::Delivered {
                 what: "没复制成",
-                result: Ok(lost),
+                result: Ok(written),
             }),
             Err(error) => {
                 eprintln!("Nana 复制到系统剪贴板失败：{error}");

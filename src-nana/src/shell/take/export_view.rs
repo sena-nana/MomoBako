@@ -386,14 +386,23 @@ fn task_text(what: &str, task: Option<&Task>) -> String {
 
 /// 正在备要交出去的文件时写什么。没有在备、或者一下子就好用不着说的，为空。
 pub(in crate::shell) fn preparing_text(model: &ShellViewModel) -> String {
-    shown_preparing(model).map_or_else(String::new, |(_, task)| task_text("正在备文件", Some(task)))
+    match shown_preparing(model) {
+        Some((_, task)) if waits(task) => "前面还在备，轮到就开始".into(),
+        Some((_, task)) => task_text("正在备文件", Some(task)),
+        None => String::new(),
+    }
 }
 
-/// 详情里说的是哪一次备文件：后点的先说，还没轮到的不说。
+/// 还排着队。
+fn waits(task: &Task) -> bool {
+    task.status == "queued"
+}
+
+/// 详情里说的是哪一次备文件：后点的先说。
 pub(super) fn shown_preparing(model: &ShellViewModel) -> Option<(&super::Preparing, &Task)> {
     model.take.preparing.iter().rev().find_map(|work| {
         let task = task(model, &task_id(work.ticket))?;
-        task.phase.is_some().then_some((work, task))
+        (task.phase.is_some() || waits(task)).then_some((work, task))
     })
 }
 

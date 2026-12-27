@@ -140,6 +140,8 @@ impl Command {
             (browsing && !files.layout().is_list() && next != files.thumbnail_scale)
                 .then(|| file(FilesMessage::SetThumbnailScale(next)))
         };
+        // 画着封面时文件看不见，改文件的命令都不能用。
+        let picking = browsing && !model.library_views.shows_groups();
         let dialog = |allowed: bool, dialog| {
             (browsing && allowed).then(|| file(FilesMessage::OpenDialog(dialog)))
         };
@@ -206,7 +208,7 @@ impl Command {
                 .then(|| files.single_card(&ctx))
                 .flatten()
                 .map(|path| file(FilesMessage::OpenRow(path))),
-            Self::Rename => dialog(files.can_rename(&ctx), FileDialog::Rename),
+            Self::Rename => dialog(picking && files.can_rename(&ctx), FileDialog::Rename),
             Self::Copy => taking(TakeMessage::Copy),
             Self::CopyPaths => taking(TakeMessage::CopyPaths),
             Self::OpenUsual => taking(TakeMessage::OpenUsual),
@@ -215,12 +217,12 @@ impl Command {
                 let export = TakeMessage::Export(ExportMessage::OpenLibrary);
                 Some(vec![ShellMessage::Take(export)])
             }
-            Self::CopyTo => dialog(files.can_transfer(&ctx), FileDialog::Copy),
+            Self::CopyTo => dialog(picking && files.can_transfer(&ctx), FileDialog::Copy),
             Self::Delete => {
-                (browsing && files.can_delete(&ctx)).then(|| file(FilesMessage::RequestDelete))
+                (picking && files.can_delete(&ctx)).then(|| file(FilesMessage::RequestDelete))
             }
             Self::Restore => {
-                (browsing && files.can_restore(&ctx)).then(|| file(FilesMessage::RestoreSelected))
+                (picking && files.can_restore(&ctx)).then(|| file(FilesMessage::RestoreSelected))
             }
             Self::SelectAll => (browsing
                 && (model.library_views.shows_groups() || !files.listed_rows(&ctx).is_empty()))

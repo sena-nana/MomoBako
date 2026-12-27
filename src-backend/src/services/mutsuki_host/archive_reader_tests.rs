@@ -388,6 +388,7 @@ fn files_handed_out_outlive_the_archive() {
             groups: None,
             picture: false,
             target: TakeTarget::Staging,
+            urgent: false,
         });
         done.unwrap().files
     };

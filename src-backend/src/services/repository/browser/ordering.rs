@@ -7,7 +7,7 @@ use std::cmp::{Ordering, Reverse};
 use super::*;
 use crate::services::repository::asset_group::natural_cmp;
 use crate::services::repository::progress::{
-    load_all, overlay_progress, related_metadata_keys, RESTARTED,
+    load_stored_progress, overlay_progress, related_metadata_keys, RESTARTED,
 };
 
 /// 一次按编号查多少件。
@@ -291,10 +291,10 @@ impl MetadataValues {
                     .insert(row.get(2)?, value);
             }
         }
-        let progress = load_all(connection, repo_id)?;
+        let progress = load_stored_progress(connection, repo_id, only)?;
         let mut values = Self::default();
         if key == "lastOpenedAt" || key == "progressPercent" {
-            values.load_progress(connection, repo_id, key)?;
+            values.load_progress(connection, repo_id, key, only)?;
         }
         for (asset_id, (path, mut metadata)) in assets {
             normalize_loaded_metadata(&mut metadata);
@@ -317,16 +317,19 @@ impl MetadataValues {
         connection: &Connection,
         repo_id: &str,
         key: &str,
+        only: Option<&[String]>,
     ) -> Result<(), rusqlite::Error> {
-        let mut statement = connection.prepare(
+        let (among, ids) = among("progress.asset_id", only);
+        let mut statement = connection.prepare(&format!(
             r#"
             SELECT assets.path, assets.asset_id, progress.percent, progress.last_opened_at
             FROM asset_progress progress
             JOIN assets ON assets.asset_id = progress.asset_id
-            WHERE assets.repo_id = ?1 AND progress.status != ?2
-            "#,
-        )?;
-        let mut rows = statement.query([repo_id, RESTARTED])?;
+            WHERE assets.repo_id = ? AND progress.status != ? {among}
+            "#
+        ))?;
+        let wanted = [repo_id, RESTARTED].into_iter().chain(ids.as_deref());
+        let mut rows = statement.query(rusqlite::params_from_iter(wanted))?;
         while let Some(row) = rows.next()? {
             let value = if key == "progressPercent" {
                 serde_json::json!(row.get::<_, f64>(2)?)

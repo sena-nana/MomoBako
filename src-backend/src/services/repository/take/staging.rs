@@ -22,8 +22,11 @@ pub(super) const LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const KEPT: Duration = Duration::from_secs(24 * 60 * 60);
 /// 从有密码的压缩包里取出来的只留这么久。
 const SECRET_KEPT: Duration = Duration::from_secs(60 * 60);
-/// 到时间没删掉（多半是别的软件正开着），隔这么久再试。
-const SECRET_RETRY: Duration = Duration::from_secs(5 * 60);
+/// 没删掉（多半是别的软件正开着），隔这么久再试。
+const SECRET_RETRY: Duration = match cfg!(test) {
+    true => Duration::from_millis(20),
+    false => Duration::from_secs(5 * 60),
+};
 /// 退出时删不掉，等一下再试，最多这么多次。
 const LAST_TRIES: usize = 10;
 const LAST_WAIT: Duration = Duration::from_millis(50);
@@ -221,12 +224,14 @@ impl Drop for Folder {
         // 退出时清过有密码的了，这时才备好的不能留。
         let leaving = secret && known(&CLOSED).contains(&self.root);
         if !*self.kept.get_mut() || leaving {
-            remove(&folder);
+            if !remove(&folder) && secret {
+                expire(folder, SECRET_RETRY);
+            }
         } else if secret {
             if let Some(hold) = known(&HELD).get_mut(&folder) {
                 hold.working = false;
             }
-            expire(folder);
+            expire(folder, SECRET_KEPT);
         } else {
             known(&HELD).remove(&folder);
             // 顺带把文件夹的修改时间改成现在。
@@ -241,13 +246,13 @@ impl Drop for Folder {
     }
 }
 
-/// 到时间就删掉有密码的，删不掉隔一会儿再试。线程随程序结束，那时另有一次清理。
-fn expire(folder: PathBuf) {
+/// 过 `kept` 这么久就删掉有密码的，删不掉隔一会儿再试。线程随程序结束，那时另有一次清理。
+fn expire(folder: PathBuf, kept: Duration) {
     let place = folder.clone();
     let started = std::thread::Builder::new()
         .name("take-secret".to_string())
         .spawn(move || {
-            std::thread::sleep(SECRET_KEPT);
+            std::thread::sleep(kept);
             remove_until_gone(&place, SECRET_RETRY);
         });
     if let Err(error) = started {
@@ -557,6 +562,33 @@ mod tests {
         assert!(folder.is_dir());
         drop(late);
         assert!(!folder.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// 没交出去的有密码的，放手时删不掉也接着试，不留到退出。
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_that_was_not_handed_over_is_tried_again() {
+        let root = unique_temp_dir("take-unkept");
+        let staging = secret(&root);
+        let place = staging.path();
+        let name = place.file_name().unwrap();
+        // 暂存目录换成一个链接：先指到同名的是文件的地方，删文件夹会失败，再一下子换回真的。
+        let (take, real, blocked) = (super::root(&root), root.join("真"), root.join("占着"));
+        fs::rename(&take, &real).unwrap();
+        fs::create_dir(&blocked).unwrap();
+        fs::write(blocked.join(name), b"").unwrap();
+        std::os::unix::fs::symlink(&blocked, &take).unwrap();
+        drop(staging);
+        assert!(blocked.join(name).exists());
+        let next = root.join("换");
+        std::os::unix::fs::symlink(&real, &next).unwrap();
+        fs::rename(&next, &take).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while real.join(name).exists() {
+            assert!(std::time::Instant::now() < deadline, "没有再试");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let _ = fs::remove_dir_all(root);
     }
 

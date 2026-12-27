@@ -37,7 +37,7 @@ fn an_eagle_import_with_a_prior_selection_selects_what_came_in() {
 }
 
 /// 拖放移动：移到别的目录时，选择换成当前列表里第一个没被移走的条目
-/// （文件夹在文件前面）；移进正在看的目录时，重读对上以后按来源文件名改选。失败不改选。
+/// （只选文件，不选文件夹）；移进正在看的目录时，重读对上以后按来源文件名改选。失败不改选。
 #[test]
 fn move_reselects_the_next_entry_or_the_arrived_file() {
     let ctx = writable();
@@ -62,16 +62,9 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
     away.select_only = Some("cover.png".into());
     away.enqueue_move("repo".into(), vec!["cover.png".into()], "albums".into());
     away.reduce(&ctx, finished.clone());
-    assert_eq!(
-        away.primary.as_deref(),
-        Some("photos"),
-        "第一个没被移走的是文件夹"
-    );
-    assert_eq!(away.selected, vec!["photos".to_string()]);
-    assert!(
-        away.select_only.is_none(),
-        "新的主选是文件夹，不再只选中那个文件"
-    );
+    assert_eq!(away.primary.as_deref(), Some("page.pdf"), "不选文件夹");
+    assert_eq!(away.selected, vec!["page.pdf".to_string()]);
+    assert_eq!(away.select_only.as_deref(), Some("page.pdf"));
     assert!(away.apply_browser(
         &snapshot(
             "",
@@ -85,8 +78,8 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
     ));
     assert_eq!(
         away.primary.as_deref(),
-        Some("photos"),
-        "重读以后选择还在这个文件夹上"
+        Some("page.pdf"),
+        "重读以后选择还在这个文件上"
     );
 
     let mut files = FilesState::default();

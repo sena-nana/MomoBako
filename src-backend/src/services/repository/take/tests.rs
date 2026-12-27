@@ -69,6 +69,7 @@ impl Shelf {
             groups: None,
             picture: false,
             target,
+            urgent: false,
         }
     }
 

@@ -26,7 +26,7 @@ use crate::backend::services::repository::CANCELLED;
 use crate::backend::services::repository::{
     ChosenGroups, TakeFailure, TakeItem, TakeRequest, TakeResponse, TakeTarget,
 };
-use crate::clipboard::{self, ClipboardOffer, Turn};
+use crate::clipboard::{self, ClipboardOffer, Turn, Written};
 use crate::open_with::SYSTEM_DEFAULT;
 
 mod estimate;
@@ -73,10 +73,10 @@ pub enum TakeMessage {
     Queued,
     /// 不等备文件了：详情里正说着的那一次。
     CancelPrepare,
-    /// 交给剪贴板或别的软件的结果。成了的带着已经不在、没交出去的那几个文件。
+    /// 交给剪贴板或别的软件的结果。
     Delivered {
         what: &'static str,
-        result: Result<Vec<String>, String>,
+        result: Result<Written, String>,
     },
     Export(ExportMessage),
     OpenWith(OpenMessage),
@@ -87,8 +87,8 @@ pub enum TakeMessage {
 pub struct CopiedGroups {
     /// 没取到的。
     pub(crate) failed: Vec<TakeFailure>,
-    /// 写的时候已经不在的文件。
-    pub(crate) lost: Vec<String>,
+    /// 写得怎么样。
+    pub(crate) written: Written,
 }
 
 /// 交到哪。导出有自己的去处和选项，不在这里。
@@ -145,7 +145,7 @@ struct Preparing {
     exit: Exit,
     turn: Turn,
     repo_id: String,
-    /// 开始备的时候这几项是什么样，拖出去的才记。
+    /// 开始备的时候要另备的那几项是什么样，拖出去的才记。
     stamps: Vec<Stamp>,
 }
 
@@ -156,6 +156,8 @@ struct Kept {
     paths: Vec<String>,
     stamps: Vec<Stamp>,
     files: Vec<String>,
+    /// 里面另备的那几个，清掉了就要重新备。
+    made: Vec<String>,
 }
 
 /// 一项备的时候是什么样：原件（压缩包里的看那个包）的大小和修改时间，和列表里写的。变了就要重新备。
@@ -315,8 +317,8 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: TakeMessage) {
         }
         TakeMessage::Queued => {}
         TakeMessage::Delivered { what, result } => match result {
-            Ok(lost) => {
-                if let Some(said) = lost_files(&lost) {
+            Ok(written) => {
+                if let Some(said) = shortfall(&written) {
                     model.status.warn(FailureSource::Host, said);
                 }
             }
@@ -377,6 +379,7 @@ fn prepare_groups(
     model.status.resolve(FailureSource::Host);
     let turn = model.take.begin(&exit);
     let ticket = model.take.ticket();
+    let urgent = exit != Exit::Clipboard;
     model.take.preparing.push(Preparing {
         ticket,
         picks: Vec::new(),
@@ -392,6 +395,7 @@ fn prepare_groups(
         convert: None,
         picture: false,
         target: TakeTarget::Staging,
+        urgent,
     };
     Some((ticket, turn, request))
 }
@@ -412,7 +416,9 @@ pub(super) fn hand(model: &mut ShellViewModel, paths: &[String], exit: Exit) {
     // 单张图另做一张 PNG，粘进聊天和画图里就是画面。
     let picture =
         exit == Exit::Clipboard && matches!(picks.as_slice(), [pick] if pick.is_picture());
-    if let Some(files) = local.filter(|_| !picture) {
+    // 拖得多时逐个看还在不在也要一会儿，请后端看，不在窗口线程上看。
+    let crowded = exit == Exit::Drag && picks.len() > crate::drag_out::CHECKED_HERE;
+    if let Some(files) = local.filter(|_| !picture && !crowded) {
         deliver(model, &picks, exit, turn, files, None);
         return;
     }
@@ -434,11 +440,12 @@ pub(super) fn hand(model: &mut ShellViewModel, paths: &[String], exit: Exit) {
         _ => Vec::new(),
     };
     if exit == Exit::Drag
+        && !stamps.is_empty()
         && let Some(kept) = &model.take.kept
         && (&kept.repo_id, &kept.stamps) == (&repo_id, &stamps)
         && kept.paths == paths
         && kept
-            .files
+            .made
             .iter()
             .all(|file| std::path::Path::new(file).exists())
     {
@@ -454,6 +461,7 @@ pub(super) fn hand(model: &mut ShellViewModel, paths: &[String], exit: Exit) {
         convert: None,
         picture,
         target: TakeTarget::Staging,
+        urgent: exit != Exit::Clipboard,
     };
     model.take.preparing.push(Preparing {
         ticket,
@@ -469,7 +477,7 @@ pub(super) fn hand(model: &mut ShellViewModel, paths: &[String], exit: Exit) {
         .push(TakeEffect::Prepare { ticket, request });
 }
 
-/// 这几项现在是什么样。同一个包只问一次磁盘。
+/// 要另备的那几项现在是什么样，本机上直接有的不用记。同一个包只问一次磁盘。
 fn stamps(picks: &[Pick]) -> Vec<Stamp> {
     let mut asked = HashMap::<&str, Option<(u64, std::time::SystemTime)>>::new();
     let stamp = |pick| {
@@ -491,7 +499,8 @@ fn stamps(picks: &[Pick]) -> Vec<Stamp> {
             modified: modified.clone(),
         }
     };
-    picks.iter().map(stamp).collect()
+    let made = picks.iter().filter(|pick| pick.local.is_none());
+    made.map(stamp).collect()
 }
 
 fn items(picks: &[Pick]) -> Vec<TakeItem> {
@@ -544,12 +553,16 @@ fn prepared(model: &mut ShellViewModel, ticket: u64, result: Result<TakeResponse
         .into_iter()
         .map(|file| file.path)
         .collect::<Vec<_>>();
-    // 整组的文件没有另备，再拖一次重新找就是。
-    if exit == Exit::Drag && response.failed.is_empty() && !picks.is_empty() {
+    // 没有另备的（整组的、本机上都有的），再拖一次重新找就是。
+    if response.failed.is_empty() && !stamps.is_empty() {
+        let here = picks.iter().filter_map(|pick| pick.local.as_deref());
+        let here = here.collect::<HashSet<_>>();
+        let made = files.iter().filter(|file| !here.contains(file.as_str()));
         model.take.kept = Some(Kept {
             repo_id,
             paths: picks.iter().map(|pick| pick.listed.clone()).collect(),
             stamps,
+            made: made.cloned().collect(),
             files: files.clone(),
         });
     }
@@ -571,7 +584,7 @@ fn copied(model: &mut ShellViewModel, ticket: u64, result: Result<CopiedGroups, 
         Err(error) => return fail(model, Exit::Clipboard.trouble(), &error),
     };
     // 后端已经逐个记过。
-    let said = [failures(&done.failed), lost_files(&done.lost)];
+    let said = [failures(&done.failed), shortfall(&done.written)];
     let said = said.into_iter().flatten().collect::<Vec<_>>();
     if !said.is_empty() {
         model.status.warn(FailureSource::Host, said.join("。"));
@@ -586,6 +599,16 @@ fn failures(failed: &[TakeFailure]) -> Option<String> {
         1 => format!("「{name}」没取到：{}", first.reason),
         many => format!("有 {many} 个没取到，「{name}」：{}", first.reason),
     })
+}
+
+/// 没写成或者没带全的，写成一句。
+fn shortfall(written: &Written) -> Option<String> {
+    match written.overtaken {
+        true => {
+            Some("备好以前在别的软件里又复制过，剪贴板里留着那一份，要这一份就再复制一次".into())
+        }
+        false => lost_files(&written.lost),
+    }
 }
 
 /// 交的时候已经不在的文件，写成一句。

@@ -551,6 +551,10 @@ pub(in crate::shell) fn reduce(
             None
         }
     };
+    // 移动、复制和收集做完会改选文件；这时画着封面的话那些文件看不见，不留着让别的命令动到。
+    if model.library_views.shows_groups() && !model.files.selected_paths().is_empty() {
+        model.files.clear_selection();
+    }
     // 采用了的快照若带着文件夹树，写进侧栏。读目录的快照在 `apply_file_browser` 里写。
     if let Some((repo_id, tree)) = model.files.take_adopted_tree() {
         model

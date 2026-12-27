@@ -371,15 +371,54 @@ fn awaited_task_failure_returns_the_domain_message() {
     assert!(!error.contains("String("), "不该带证据的调试格式：{error}");
 }
 
-/// 备文件自己一条队、一次一份：正在备的和后面排着的都不占交互 worker。提交了就走的，结果在做完时交回来。
+/// 只找文件的不进备文件的队；要备的里面复制和拖出、打开各有各的 worker，慢的复制挡不住后面的，也都不占交互 worker。
 #[test]
-fn staging_has_its_own_lane_and_hands_results_back() {
-    let staging = serde_json::json!({ "target": { "kind": "staging" } });
-    let folder = serde_json::json!({ "target": { "kind": "folder" } });
-    assert_eq!(Lane::of(EntryTake::ID, &staging), Lane::Staging);
-    assert_eq!(Lane::of(EntryTake::ID, &folder), Lane::Background);
-    assert_eq!(Lane::Staging.workers(), 1);
+fn a_slow_copy_does_not_hold_up_drags_and_opens() {
+    let lane = |mut payload: Value| {
+        payload["target"] = serde_json::json!({ "kind": "staging" });
+        Lane::of(EntryTake::ID, &payload)
+    };
+    let groups =
+        serde_json::json!({ "items": [], "groups": { "groupBy": ["album"], "groupIds": [] } });
+    assert_eq!(lane(groups.clone()), Lane::Locating);
+    let mut dragged = groups;
+    dragged["urgent"] = true.into();
+    assert_eq!(lane(dragged), Lane::Locating);
+    let local =
+        serde_json::json!({ "items": [{ "path": "a.txt", "download": null }], "convert": null });
+    assert_eq!(lane(local), Lane::Locating);
 
+    let download = serde_json::json!({ "pluginId": "p", "method": "m", "payload": {} });
+    for (mut written, what) in [
+        (
+            serde_json::json!({ "items": [{ "path": "a.zip//b.txt" }] }),
+            "压缩包里的",
+        ),
+        (
+            serde_json::json!({ "items": [{ "path": "歌", "download": download }] }),
+            "在线的",
+        ),
+        (
+            serde_json::json!({ "items": [{ "path": "a.png" }], "picture": true }),
+            "另做画面的",
+        ),
+        (
+            serde_json::json!({ "items": [{ "path": "a.png" }], "convert": { "format": "png" } }),
+            "转格式的",
+        ),
+    ] {
+        assert_eq!(lane(written.clone()), Lane::Copying, "{what}");
+        written["urgent"] = true.into();
+        assert_eq!(lane(written), Lane::Handing, "{what}");
+    }
+    let folder = serde_json::json!({ "target": { "kind": "folder" }, "urgent": true });
+    assert_eq!(Lane::of(EntryTake::ID, &folder), Lane::Background);
+    assert_eq!((Lane::Copying.workers(), Lane::Handing.workers()), (1, 1));
+}
+
+/// 提交了就走的，结果在做完时交回来，没成的和取消了的也交。
+#[test]
+fn submitted_takes_hand_their_results_back() {
     let fixture = RuntimeFixture::new("take-submit");
     fs::write(fixture.repo_root.join("a.txt"), b"a").unwrap();
     let runtime = MomoTaskRuntime::new(fixture.runtime.clone());
@@ -393,6 +432,7 @@ fn staging_has_its_own_lane_and_hands_results_back() {
         groups: None,
         picture: false,
         target: TakeTarget::Staging,
+        urgent: false,
     };
     let (sender, results) = std::sync::mpsc::channel();
     let submit = |id: &str, path: &str| {
@@ -445,6 +485,7 @@ fn staging_skips_the_background_queue_and_queued_exports_can_be_cancelled() {
         groups: None,
         picture: false,
         target,
+        urgent: false,
     };
     let staged = runtime.run::<EntryTake>(request(TakeTarget::Staging));
     assert_eq!(staged.unwrap().result.files.len(), 1);

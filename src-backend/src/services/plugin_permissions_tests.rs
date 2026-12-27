@@ -264,6 +264,19 @@ impl PluginTaskGateway for CountingGateway {
     }
 }
 
+/// `我的库` 归 `user.sample` 管，`网易云` 归别人。
+fn gateway(
+    manifest: &PluginManifest,
+    inner: Arc<dyn PluginTaskGateway>,
+) -> PermissionedTaskGateway {
+    let owner = |repo_id: &str| match repo_id {
+        "我的库" => Some("user.sample".to_string()),
+        "网易云" => Some("user.other".to_string()),
+        _ => None,
+    };
+    PermissionedTaskGateway::new(manifest, inner, Box::new(owner))
+}
+
 fn handle(task_id: &str) -> TaskHandle {
     TaskHandle {
         task_id: task_id.to_string(),
@@ -290,8 +303,7 @@ fn batch(tasks: &[(&str, &str)]) -> TaskBatch {
 #[test]
 fn host_tasks_are_refused_as_a_whole_without_permission() {
     let inner = Arc::new(CountingGateway::default());
-    let reader =
-        PermissionedTaskGateway::new(&manifest(&["readRepository"], json!({})), inner.clone());
+    let reader = gateway(&manifest(&["readRepository"], json!({})), inner.clone());
     let error = reader
         .submit_batch(batch(&[
             ("a", PROTOCOL_THUMBNAIL_REQUEST),
@@ -312,7 +324,7 @@ fn host_tasks_are_refused_as_a_whole_without_permission() {
 
 #[test]
 fn host_tasks_of_others_cannot_be_read_or_cancelled() {
-    let gateway = PermissionedTaskGateway::new(
+    let gateway = gateway(
         &manifest(&["filesystem:write"], json!({})),
         Arc::new(CountingGateway::default()),
     );
@@ -334,7 +346,7 @@ fn host_tasks_of_others_cannot_be_read_or_cancelled() {
 fn a_take_only_downloads_with_the_plugin_that_asked() {
     let inner = Arc::new(CountingGateway::default());
     let permissions = manifest(&["readRepository", "filesystem:write"], json!({}));
-    let gateway = PermissionedTaskGateway::new(&permissions, inner.clone());
+    let gateway = gateway(&permissions, inner.clone());
     let submit = |download: Value| {
         let mut batch = batch(&[("take", PROTOCOL_ENTRY_TAKE)]);
         let items = json!([{ "path": "a.txt" }, { "path": "b.mp3", "download": download }]);
@@ -353,4 +365,30 @@ fn a_take_only_downloads_with_the_plugin_that_asked() {
     }
     assert_eq!(inner.0.load(Ordering::SeqCst), 0);
     assert!(submit(from("user.sample")).is_ok() && submit(Value::Null).is_ok());
+}
+
+/// 歌单由宿主带着资源库的凭据去下载，插件只能写自己管的资源库。
+#[test]
+fn a_playlist_is_only_downloaded_from_the_plugins_own_library() {
+    let inner = Arc::new(CountingGateway::default());
+    let permissions = manifest(&["network", "filesystem:write"], json!({}));
+    let gateway = gateway(&permissions, inner.clone());
+    let submit = |library: Value| {
+        let mut batch = batch(&[("list", PROTOCOL_PLAYLIST_DOWNLOAD)]);
+        let payload = json!({ "sourceRepositoryId": library, "playlistId": 1, "tracks": [] });
+        batch.tasks[0] = Task::new("list", PROTOCOL_PLAYLIST_DOWNLOAD, payload);
+        gateway.submit_batch(batch)
+    };
+    for foreign in [
+        json!("网易云"),
+        json!(" 网易云 "),
+        json!("没有"),
+        json!(""),
+        Value::Null,
+    ] {
+        let error = submit(foreign).expect_err("不能借别的来源的凭据");
+        assert_eq!(error.error.code, PERMISSION_DENIED);
+    }
+    assert_eq!(inner.0.load(Ordering::SeqCst), 0);
+    assert!(submit(json!("我的库")).is_ok());
 }

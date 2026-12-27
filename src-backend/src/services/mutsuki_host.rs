@@ -485,9 +485,11 @@ fn load_plugin(
         );
     }
     // 权限以产品清单为准，每个插件拿到的任务网关只按它自己的声明放行。
+    let libraries = runtime.repository_state.clone();
     let gateway = Arc::new(PermissionedTaskGateway::new(
         &spec.manifest,
         task_runtime.clone(),
+        Box::new(move |repo_id| libraries.repository_plugin(repo_id).ok()),
     ));
     let load_session = move |host_config: PluginHostConfig| {
         PluginSession::load(PluginLoadRequest {

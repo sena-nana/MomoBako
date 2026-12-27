@@ -227,14 +227,10 @@ fn protocol_tree_replaces_the_sidebar_folders() {
     );
     assert_eq!(
         away.files.selected,
-        vec!["assets".to_string()],
-        "移到别的目录选还留着的第一条"
+        vec!["notes/page.pdf".to_string()],
+        "移到别的目录选还留着的第一个文件"
     );
-    assert_eq!(away.files.primary.as_deref(), Some("assets"));
-    assert!(
-        away.files.select_only.is_none(),
-        "新的主选是文件夹，不再只选中那个文件"
-    );
+    assert_eq!(away.files.primary.as_deref(), Some("notes/page.pdf"));
     assert_eq!(
         folder_paths(&away),
         vec![
@@ -262,7 +258,7 @@ fn protocol_tree_replaces_the_sidebar_folders() {
     away.reduce(ShellMessage::FileBrowserLoaded(Ok(left)));
     assert_eq!(
         away.files.selected,
-        vec!["assets".to_string()],
+        vec!["notes/page.pdf".to_string()],
         "没有树的重读不改已经按移动规则留下的选择"
     );
     assert_eq!(
@@ -288,7 +284,7 @@ fn protocol_tree_replaces_the_sidebar_folders() {
         "albums".into(),
     );
     files(&mut plain, finished(None));
-    assert_eq!(plain.files.selected, vec!["assets".to_string()]);
+    assert_eq!(plain.files.selected, vec!["notes/page.pdf".to_string()]);
     assert_eq!(folder_paths(&plain), kept, "协议结果没有树时不编侧栏");
 
     let mut here = files_page();

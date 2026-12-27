@@ -62,6 +62,12 @@ impl RepositoryState {
         plugin::get_api_design_snapshot(self)
     }
 
+    /// 这个资源库归哪个插件管。
+    pub(crate) fn repository_plugin(&self, repo_id: &str) -> Result<String, String> {
+        let record = self.load_repository_record(repo_id)?;
+        Ok(record.backend_record.plugin_id)
+    }
+
     pub(in super::super) fn load_repository_record(
         &self,
         repo_id: &str,

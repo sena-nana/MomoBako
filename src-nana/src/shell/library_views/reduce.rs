@@ -113,7 +113,6 @@ fn close_group(model: &mut ShellViewModel) {
     if let Some(group_id) = views.chosen.primary.clone() {
         views.request_tracks(&group_id);
     }
-    model.files.clear_selection();
     show_covers(model);
 }
 
@@ -256,7 +255,8 @@ fn failed(views: &mut LibraryViewsState, what: &str, error: String) {
     views.error = error;
 }
 
-/// 封面卡片的缩略图也走文件行：每组一行代表文件，顺序和组一样，生成和解码沿用文件列表的队列。
+/// 封面卡片的缩略图也走文件行：每组一行代表文件，顺序和组一样，生成和解码沿用文件列表的队列。画着封面时文件看不见，
+/// 也就不选着文件。
 fn show_covers(model: &mut ShellViewModel) {
     let covers = model
         .library_views
@@ -265,4 +265,5 @@ fn show_covers(model: &mut ShellViewModel) {
         .map(files_view::cover_row)
         .collect();
     model.files.replace_library_rows(covers, false);
+    model.files.clear_selection();
 }

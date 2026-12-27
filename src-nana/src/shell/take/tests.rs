@@ -213,6 +213,7 @@ fn online_entries_are_downloaded_first() {
     let (ticket, request) = prepare(&mut model);
     let download = request.items[0].download.as_ref().expect("带着下载动作");
     assert_eq!(download.method, "media.downloadTrackPackage");
+    assert!(request.urgent, "拖着的不排在复制后面");
     let result = Ok(staged(&["C:\\暂存\\夜曲.flac"]));
     send(&mut model, TakeMessage::Prepared { ticket, result });
     assert_eq!(dragged(&mut model), ["C:\\暂存\\夜曲.flac"]);
@@ -223,6 +224,13 @@ fn online_entries_are_downloaded_first() {
 fn waiting_for_a_download_is_shown_and_can_be_stopped() {
     let mut model = crate::shell::acceptance_scene("take-preparing");
     assert_eq!(preparing_text(&model), "正在备文件，晴天.mp3");
+    let task = model
+        .task_progress
+        .iter_mut()
+        .find(|task| task.phase.is_some());
+    let task = task.expect("正在备的");
+    (task.phase, task.status) = (None, "queued".into());
+    assert!(preparing_text(&model).contains("前面还在备"));
     send(&mut model, TakeMessage::CancelPrepare);
     assert!(matches!(only(&mut model), TakeEffect::Cancel { .. }));
     assert_eq!(preparing_text(&model), "");
@@ -365,10 +373,21 @@ fn temporary_copies_and_missing_files_are_mentioned() {
     assert!(trouble(&model).contains("不会存回资源库"));
     let delivered = |lost: &[&str]| TakeMessage::Delivered {
         what: "没复制成",
-        result: Ok(lost.iter().map(|file| (*file).to_string()).collect()),
+        result: Ok(Written {
+            lost: lost.iter().map(|file| (*file).to_string()).collect(),
+            overtaken: false,
+        }),
     };
     send(&mut model, delivered(&["C:\\库\\b.png", "C:\\库\\c.png"]));
     assert_eq!(trouble(&model), "「b.png」等 2 个文件不在了，没有带上");
+    let overtaken = Written {
+        overtaken: true,
+        ..Written::default()
+    };
+    let what = "没复制成";
+    let result = Ok(overtaken);
+    send(&mut model, TakeMessage::Delivered { what, result });
+    assert!(trouble(&model).contains("别的软件里又复制过"));
 }
 
 /// 十万个全选：各处要用的都算得出来，选择没变时详情接着用上一次的，不重算。
@@ -685,4 +704,30 @@ fn a_folded_manual_group_is_taken_whole() {
     assert_eq!(chosen_paths(&model), members);
     let view = ExportView::card(&model);
     assert_eq!(view.button, format!("导出 {} 项", members.len()));
+}
+
+/// 拖几百个本机文件：由后端看它们还在不在，备回来就交，不留着给下一次。
+#[test]
+fn a_big_drag_is_checked_by_the_backend() {
+    let mut model = chosen();
+    let sample = model.files.rows.iter().find(|row| row.path == PLANT);
+    let sample = sample.unwrap().clone();
+    let rows = (0..=crate::drag_out::CHECKED_HERE).map(|at| {
+        let mut row = sample.clone();
+        row.path = format!("{at}.png");
+        row
+    });
+    model.files.rows = rows.collect();
+    let paths = model.files.rows.iter().map(|row| row.path.clone());
+    let paths = paths.collect::<Vec<_>>();
+    hand(&mut model, &paths[1..], Exit::Drag);
+    assert_eq!(dragged(&mut model).len(), crate::drag_out::CHECKED_HERE);
+    for _ in 0..2 {
+        hand(&mut model, &paths, Exit::Drag);
+        let (ticket, request) = prepare(&mut model);
+        assert_eq!(request.items.len(), paths.len());
+        let result = Ok(staged(&["C:\\库\\1.png"]));
+        send(&mut model, TakeMessage::Prepared { ticket, result });
+        assert_eq!(dragged(&mut model), ["C:\\库\\1.png"]);
+    }
 }

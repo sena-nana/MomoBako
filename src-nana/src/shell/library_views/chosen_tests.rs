@@ -95,7 +95,7 @@ fn copying_hands_over_the_groups() {
     else {
         panic!("{effects:?}");
     };
-    assert!(request.items.is_empty() && request.target == TakeTarget::Staging);
+    assert!(request.items.is_empty() && request.target == TakeTarget::Staging && !request.urgent);
     let groups = request.groups.as_ref().expect("整组");
     assert_eq!(groups.group_ids, ["夜航", "山谷来信"]);
     assert_eq!(groups.group_by[0], "album");
@@ -106,7 +106,7 @@ fn copying_hands_over_the_groups() {
             path: "夜航/01 出港.flac".into(),
             reason: "不见了".into(),
         }],
-        lost: Vec::new(),
+        written: Default::default(),
     };
     let ticket = *ticket;
     take(
@@ -168,6 +168,8 @@ fn a_late_count_is_dropped() {
     click(&mut model, "山谷来信", false, false);
     let reply = crate::shell::acceptance::library_scenes::reply(&music(), late.remove(0));
     model.reduce(ShellMessage::LibraryView(reply));
+    assert_eq!(ExportView::card(&model).button, "导出 山谷来信");
+    answer(&mut model, &music());
     assert_eq!(ExportView::card(&model).button, "导出 12 个文件");
 }
 
@@ -241,4 +243,87 @@ fn menus_and_commands_follow_the_choice() {
     assert!(Command::OpenSelected.messages(&model).is_none());
     assert!(Command::OpenUsual.messages(&model).is_none());
     assert!(Command::Export.messages(&model).is_some());
+}
+
+/// 选择一路变过去：同时只问一次数目，回来以后只再问最后选的；打开一组以后路上的那次也不算数。
+#[test]
+fn only_one_count_is_asked_at_a_time() {
+    let mut model = albums();
+    let songs = music();
+    let select = |model: &mut ShellViewModel, group: &str| {
+        let message = LibraryViewMessage::SelectGroup(group.into());
+        model.reduce(ShellMessage::LibraryView(message));
+    };
+    let counts = |model: &mut ShellViewModel| {
+        let mut effects = model.library_views.take_effects();
+        effects.retain(|effect| matches!(effect, LibraryViewEffect::Summarize { .. }));
+        effects
+    };
+    let back = |model: &mut ShellViewModel, effect| {
+        let reply = crate::shell::acceptance::library_scenes::reply(&songs, effect);
+        model.reduce(ShellMessage::LibraryView(reply));
+    };
+    for group in ["夜航", "山谷来信", "潮汐记"] {
+        select(&mut model, group);
+    }
+    let mut asked = counts(&mut model);
+    assert_eq!(asked.len(), 1);
+    back(&mut model, asked.remove(0));
+    assert_eq!(ExportView::card(&model).button, "导出 潮汐记");
+    let mut asked = counts(&mut model);
+    assert_eq!(asked.len(), 1);
+    back(&mut model, asked.remove(0));
+    assert_eq!(ExportView::card(&model).button, "导出 8 个文件");
+    assert!(counts(&mut model).is_empty());
+
+    select(&mut model, "夜航");
+    let late = counts(&mut model).remove(0);
+    let open = LibraryViewMessage::OpenGroup {
+        group_id: "山谷来信".into(),
+        select_all: false,
+    };
+    send(&mut model, &songs, open);
+    back(&mut model, late);
+    send(&mut model, &songs, LibraryViewMessage::CloseGroup);
+    assert_eq!(ExportView::card(&model).button, "导出 12 个文件");
+}
+
+/// 组里的文件移走还没做完就回到封面：不替用户选一个看不见的，Delete、改名和复制到都动不了文件。
+#[test]
+fn a_move_that_ends_on_the_covers_leaves_nothing_to_delete() {
+    let mut model = albums();
+    let songs = music();
+    let open = LibraryViewMessage::OpenGroup {
+        group_id: "夜航".into(),
+        select_all: false,
+    };
+    send(&mut model, &songs, open);
+    let path = model.files.category_rows[0].path.clone();
+    model.files.set_selected_paths(vec![path.clone()]);
+    assert!(Command::Delete.messages(&model).is_some(), "组里能删");
+    let repo_id = model.workspace.active_repo_id.clone().unwrap();
+    model
+        .files
+        .enqueue_move(repo_id.clone(), vec![path], "别处".into());
+    send(&mut model, &songs, LibraryViewMessage::CloseGroup);
+    let blocked = |model: &ShellViewModel| {
+        assert!(model.files.selected_paths().is_empty());
+        for command in [Command::Delete, Command::Rename, Command::CopyTo] {
+            assert!(command.messages(model).is_none(), "{command:?}");
+        }
+    };
+    blocked(&model);
+    model.reduce(ShellMessage::Files(FilesMessage::ProtocolFinished {
+        repo_id,
+        result: Ok(()),
+        reload: true,
+        hardlinks: false,
+        folder_tree: None,
+    }));
+    assert!(!model.files.mutating);
+    blocked(&model);
+    model.files.take_effects();
+    model.reduce(ShellMessage::Files(FilesMessage::RequestDelete));
+    let effects = model.files.take_effects();
+    assert!(effects.is_empty(), "{effects:?}");
 }

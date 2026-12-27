@@ -63,27 +63,45 @@ fn taken_over(seen: Option<u32>, now: Option<u32>, own: u32) -> bool {
     matches!((seen, now), (Some(seen), Some(now)) if now != seen && now != own)
 }
 
-/// 轮到这一次时写。后面又复制了别的（在这里或者在别的软件里）就不写，返回 `None`。
-pub fn in_turn<T>(turn: Turn, write: impl FnOnce() -> T) -> Option<T> {
+/// 写完了，或者有什么没带上。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Written {
+    /// 已经不在、没带上的文件。
+    pub lost: Vec<String>,
+    /// 备好以前剪贴板换成了别的软件的东西，没有写。
+    pub overtaken: bool,
+}
+
+/// 为什么没有写。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skipped {
+    /// 在这里又复制了别的。
+    Later,
+    /// 在别的软件里复制了东西。
+    Elsewhere,
+}
+
+/// 轮到这一次时写。后面又复制了别的（在这里或者在别的软件里）就不写。
+pub fn in_turn<T>(turn: Turn, write: impl FnOnce() -> T) -> Result<T, Skipped> {
     let _writing = WRITING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if LATEST.load(Ordering::Acquire) != turn.number {
         eprintln!("Nana 后面又复制了别的，这一次不写剪贴板了");
-        return None;
+        return Err(Skipped::Later);
     }
     if taken_over(turn.seen, changes(), OWN.load(Ordering::Acquire)) {
         eprintln!("Nana 备好以前在别的软件里复制了东西，不盖掉它");
-        return None;
+        return Err(Skipped::Elsewhere);
     }
     let written = write();
     OWN.store(changes().unwrap_or(0), Ordering::Release);
-    Some(written)
+    Ok(written)
 }
 
-/// 写进剪贴板，返回已经不在、没带上的文件。画面太大放不下时只给文件，不让整次复制失败。
+/// 写进剪贴板。画面太大放不下时只给文件，不让整次复制失败。
 /// 在任务线程里调，读文件不占界面。
-pub fn write(turn: Turn, offer: &ClipboardOffer) -> Result<Vec<String>, String> {
+pub fn write(turn: Turn, offer: &ClipboardOffer) -> Result<Written, String> {
     let (transfer, lost) = transfer(offer, TOGETHER)?;
     let written = in_turn(turn, || {
         let clipboard = nana_ui::native_shared_clipboard();
@@ -91,8 +109,14 @@ pub fn write(turn: Turn, offer: &ClipboardOffer) -> Result<Vec<String>, String> 
             .map_err(|error| format!("系统剪贴板写不进去：{error:?}"))
     });
     match written {
-        Some(result) => result.map(|()| lost),
-        None => Ok(Vec::new()),
+        Ok(result) => result.map(|()| Written {
+            lost,
+            overtaken: false,
+        }),
+        Err(skipped) => Ok(Written {
+            lost: Vec::new(),
+            overtaken: skipped == Skipped::Elsewhere,
+        }),
     }
 }
 
@@ -200,8 +224,8 @@ mod tests {
     fn only_the_latest_copy_is_written() {
         let slow = claim();
         let quick = claim();
-        assert_eq!(in_turn(quick, || "后一次"), Some("后一次"));
-        assert_eq!(in_turn(slow, || "前一次"), None);
+        assert_eq!(in_turn(quick, || "后一次"), Ok("后一次"));
+        assert_eq!(in_turn(slow, || "前一次"), Err(Skipped::Later));
     }
 
     /// 等的时候在别的软件里复制过就不写；自己前一次写的不算，问不到序号的平台照写。

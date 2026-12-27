@@ -49,6 +49,7 @@ fn take(
             naming: TakeNaming::Original,
             metadata: false,
         },
+        urgent: false,
     })
 }
 
@@ -71,6 +72,7 @@ fn stage(
         groups: None,
         picture: false,
         target: TakeTarget::Staging,
+        urgent: false,
     })
 }
 
@@ -198,6 +200,7 @@ fn downloads_take_turns_with_the_other_files() {
             naming: TakeNaming::Numbered,
             metadata: false,
         },
+        urgent: false,
     })
     .unwrap();
     let names = done.files.iter().map(|file| {
