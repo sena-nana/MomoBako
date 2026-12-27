@@ -63,12 +63,18 @@ pub(super) struct Plan {
     collected_at: String,
     folders: Vec<String>,
     keep_twins: bool,
+    notes: Option<watch::Notes>,
     taken: Vec<Taken>,
 }
 
 impl Plan {
     pub(super) fn new(job: &Job<'_>, taken: Vec<Taken>) -> Self {
+        let mut notes = job.notes.clone();
+        if let Some(notes) = &mut notes {
+            notes.keep(&taken.iter().map(Taken::index).collect());
+        }
         Self {
+            notes,
             repo_id: job.repo_id.clone(),
             on_duplicate: job.on_duplicate,
             collector: job.collector.clone(),
@@ -81,6 +87,18 @@ impl Plan {
 
     pub(super) fn len(&self) -> usize {
         self.taken.len()
+    }
+
+    /// 放好以后、暂存删掉以前，把从盯着的文件夹收的记进收过的。
+    pub(super) fn note(
+        &self,
+        state: &RepositoryState,
+        response: &GatherResponse,
+    ) -> Result<(), String> {
+        match &self.notes {
+            Some(notes) => watch::note_collected(state, notes, response),
+            None => Ok(()),
+        }
     }
 
     /// 第几项，一定是取来的。
@@ -132,6 +150,7 @@ pub(super) fn commit(
         placed: Vec::new(),
         merges: Vec::new(),
         moves: Vec::new(),
+        superseded: Vec::new(),
         started: false,
     };
     let result = commit.run(&mut operation, plan, after, response);
@@ -195,6 +214,8 @@ struct Commit<'c> {
     merges: Vec<Merge>,
     /// 换掉旧的：从哪挪到哪。
     moves: Vec<(String, String)>,
+    /// 先进回收站、给新的让位置的：在哪，第几项接着用。
+    superseded: Vec<(String, usize)>,
     /// 库里已经多了东西。
     started: bool,
 }
@@ -282,6 +303,14 @@ impl Commit<'_> {
                     .failed
                     .push(failed(parcel.index, parcel.name.clone(), failure));
                 continue;
+            }
+            if let Some(old) = &parcel.instead_of {
+                if let Some(path) = old.current_path(operation.connection(), self.root)? {
+                    parcel.target = Some(path.clone());
+                    self.superseded.push((path, at));
+                    to_place.push(at);
+                    continue;
+                }
             }
             if parcel.compare && choice != DuplicateChoice::KeepBoth {
                 let library = Library {
@@ -387,6 +416,7 @@ impl Commit<'_> {
         to_place: &[usize],
         response: &mut GatherResponse,
     ) -> Result<(), String> {
+        self.make_way(operation, plan)?;
         let folders = plan.folders.iter().map(|folder| (folder.clone(), true));
         let mut targets = folders.collect::<Vec<_>>();
         for at in to_place {
@@ -432,6 +462,38 @@ impl Commit<'_> {
                 self.staging.save_plan(plan)?;
             }
             crash_point("gather-placed");
+        }
+        Ok(())
+    }
+
+    /// 要换掉的先进回收站，撤的时候跟着回来。没挪开的，新的另起一个名字。
+    fn make_way(&mut self, operation: &mut Operation<'_>, plan: &mut Plan) -> Result<(), String> {
+        let superseded = std::mem::take(&mut self.superseded);
+        if superseded.is_empty() {
+            return Ok(());
+        }
+        let paths = superseded.iter().map(|(path, _)| path.clone());
+        let results = operation.trash(&paths.collect::<Vec<_>>(), &NeverCancelled)?;
+        self.started = true;
+        crash_point("gather-made-way");
+        let mut renamed = false;
+        for ((path, at), result) in superseded.into_iter().zip(results) {
+            let Err(reason) = result else { continue };
+            log(
+                "warn",
+                "supersededLeft",
+                "旧的那件没能挪进回收站，新的另放一份。",
+                serde_json::json!({ "path": path, "reason": reason }),
+            );
+            let Some(parcel) = plan.parcel(at) else {
+                continue;
+            };
+            let target = self.names.claim(&parcel.parent, &parcel.name, false);
+            parcel.target = Some(target);
+            renamed = true;
+        }
+        if renamed {
+            self.staging.save_plan(plan)?;
         }
         Ok(())
     }
@@ -551,7 +613,16 @@ impl Commit<'_> {
             }
         }
         // 是用户刚挑过要不要都留的，不再问要不要合成硬链接。
-        let settled = files.iter().cloned().collect::<HashSet<_>>();
+        // 取的时候算过的哈希一起交过去，没再变的不用拿着写锁又读一遍。
+        let settled = self
+            .placed
+            .iter()
+            .filter_map(|at| match plan.taken.get(*at) {
+                Some(Taken::Parcel(parcel)) => Some(parcel),
+                _ => None,
+            })
+            .flat_map(|parcel| known_contents(parcel))
+            .collect::<HashMap<_, _>>();
         self.state
             .sync_gathered_paths(&plan.repo_id, &changed, &settled)?;
         crash_point("gather-indexed");
@@ -616,6 +687,11 @@ impl Commit<'_> {
                 continue;
             };
             for asset_id in &entry.asset_ids {
+                // 接着用旧的那件的编号，来历和标签它都有。
+                let old = parcel.instead_of.as_ref();
+                if old.is_some_and(|old| old.asset_id == *asset_id) {
+                    continue;
+                }
                 let current =
                     load_metadata_map_from_transaction(&tx, asset_id).map_err(db_error)?;
                 let patch = origin::for_new(
@@ -687,6 +763,9 @@ impl Commit<'_> {
                     })?;
                 merged = revision.is_some();
             }
+            // 文件夹没有放标签和来历的地方，要说一声没有并。
+            let unmerged = existing.asset_id.is_none()
+                && !(merge.metadata.is_empty() && merge.tags.is_empty());
             let thumbnail_path = match &existing.asset_id {
                 Some(asset_id) => operation
                     .connection()
@@ -708,6 +787,7 @@ impl Commit<'_> {
                 is_folder: existing.asset_id.is_none(),
                 asset_id: existing.asset_id,
                 merged,
+                unmerged,
                 replaced: merge.replaced,
             });
         }
@@ -755,6 +835,23 @@ fn files_in(parcel: &Parcel) -> Vec<String> {
         path => join_relative_path(target, path),
     };
     parcel.files.iter().map(path).collect()
+}
+
+/// 这一项和它的另外几处各是什么内容。
+fn known_contents(parcel: &Parcel) -> Vec<(String, KnownContent)> {
+    let known = |file: &staging::StagedFile| KnownContent {
+        size_bytes: file.stamp.0,
+        modified_at: file.stamp.1.clone(),
+        hash: file.hash.clone(),
+    };
+    let own = files_in(parcel)
+        .into_iter()
+        .zip(parcel.files.iter().map(known));
+    let others = parcel.companions.iter().filter_map(|one| {
+        let file = parcel.files.first()?;
+        Some((one.target.clone()?, known(file)))
+    });
+    own.chain(others).collect()
 }
 
 fn link(source: &str, target: String, linked: bool) -> HardlinkCopyOutcome {

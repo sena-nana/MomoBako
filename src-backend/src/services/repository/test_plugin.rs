@@ -222,6 +222,7 @@ fn collect_files_recursive(
                 shared_asset_id: None,
                 tags: None,
                 thumbnail_local_absolute_path: None,
+                known_hash: None,
             });
         }
     }

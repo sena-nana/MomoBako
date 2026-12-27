@@ -1,16 +1,16 @@
-//! 盯着库外文件夹：写完才收、重启补收、不重复、两个进程、移走原文件。
+//! 盯着库外文件夹：写完才收、重启补收、不重复、两个进程、只看动过的地方。出岔子的在 `watch_trouble`。
 
 use super::*;
 
 /// 一条规则和一只可以拨的表。
-struct Post {
-    yard: Yard,
-    rule: String,
-    at: Instant,
+pub(super) struct Post {
+    pub(super) yard: Yard,
+    pub(super) rule: String,
+    pub(super) at: Instant,
 }
 
 impl Post {
-    fn new(name: &str, change: impl FnOnce(&mut WatchRuleRequest)) -> Self {
+    pub(super) fn new(name: &str, change: impl FnOnce(&mut WatchRuleRequest)) -> Self {
         let yard = Yard::new(name);
         let mut request = request(&yard);
         change(&mut request);
@@ -22,43 +22,61 @@ impl Post {
         }
     }
 
-    fn write(&self, name: &str, content: &str) -> PathBuf {
+    pub(super) fn write(&self, name: &str, content: &str) -> PathBuf {
         self.yard.file(name, content);
         self.yard.outside.join(name)
     }
 
     /// 过这么多秒再看一遍。
-    fn look(&mut self, seconds: u64) {
+    pub(super) fn look(&mut self, seconds: u64) {
+        let look = Look {
+            everything: true,
+            ..Look::default()
+        };
+        self.pass(seconds, &look, &|work| work());
+    }
+
+    /// 过这么多秒，系统说这几处动过。
+    pub(super) fn hear(&mut self, seconds: u64, paths: &[&Path]) {
+        let look = Look {
+            paths: paths.iter().map(|path| path.to_path_buf()).collect(),
+            heard: [self.yard.outside.clone()].into(),
+            ..Look::default()
+        };
+        self.pass(seconds, &look, &|work| work());
+    }
+
+    pub(super) fn pass(&mut self, seconds: u64, look: &Look, locked: Locked<'_>) {
         let state = &self.yard.bench.state;
         self.at += Duration::from_secs(seconds);
-        let passed = state.watching.pass(state, &|work| work(), self.at);
+        let passed = state.watching.pass(state, locked, self.at, look);
         passed.expect("pass");
     }
 
     /// 看两遍，中间隔两秒：写完了的都会收进来。
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         self.look(0);
         self.look(2);
     }
 
-    fn rule(&self) -> WatchRule {
+    pub(super) fn rule(&self) -> WatchRule {
         let (state, repo_id) = (&self.yard.bench.state, &self.yard.bench.repo_id);
         let mut rules = state.list_watch_rules(repo_id).expect("rules");
         assert_eq!(rules.len(), 1);
         rules.remove(0)
     }
 
-    fn has(&self, path: &str) -> bool {
+    pub(super) fn has(&self, path: &str) -> bool {
         self.yard.bench.folder.join(path).is_file()
     }
 
-    fn operations(&self) -> Vec<OperationSummary> {
+    pub(super) fn operations(&self) -> Vec<OperationSummary> {
         let (state, repo_id) = (&self.yard.bench.state, &self.yard.bench.repo_id);
         state.list_operations(repo_id).expect("operations")
     }
 }
 
-fn request(yard: &Yard) -> WatchRuleRequest {
+pub(super) fn request(yard: &Yard) -> WatchRuleRequest {
     WatchRuleRequest {
         repo_id: yard.bench.repo_id.clone(),
         parent_path: "图".to_string(),
@@ -118,7 +136,14 @@ fn what_was_there_before_the_rule_stays_out_and_what_came_while_closed_comes_in(
 
     // 程序没开的时候落下的。
     post.write("里面/落下的.png", "新");
-    for passing in [".隐藏.png", "下到一半.png.crdownload", "~$表.xlsx", "x.tmp"] {
+    for passing in [
+        ".隐藏.png",
+        "下到一半.png.crdownload",
+        "~$表.xlsx",
+        "x.tmp",
+        "片.mkv",
+        "片.mkv.!qB",
+    ] {
         post.write(passing, passing);
     }
     let root = post.yard.bench.state.root_path();
@@ -128,6 +153,11 @@ fn what_was_there_before_the_rule_stays_out_and_what_came_while_closed_comes_in(
     assert!(post.has("图/里面/落下的.png"), "下级文件夹照样子收");
     assert_eq!(post.rule().collected_today, 1);
     assert!(!post.has("图/早就有.png"));
+
+    // 下载完了，尾巴没了才收。
+    fs::remove_file(post.yard.outside.join("片.mkv.!qB")).expect("done");
+    post.settle();
+    assert!(post.has("图/片.mkv"));
 }
 
 #[test]
@@ -139,10 +169,12 @@ fn only_the_process_with_the_lock_collects() {
     post.write("新.png", "新");
     for seconds in [0, 3, 6] {
         let at = post.at + Duration::from_secs(seconds);
-        other
-            .watching
-            .pass(&other, &|work| work(), at)
-            .expect("pass");
+        let look = Look {
+            everything: true,
+            ..Look::default()
+        };
+        let passed = other.watching.pass(&other, &|work| work(), at, &look);
+        passed.expect("pass");
     }
     assert!(!post.has("图/新.png"), "没拿到锁的不收");
     let rules = other.list_watch_rules(&post.yard.bench.repo_id);
@@ -155,34 +187,6 @@ fn only_the_process_with_the_lock_collects() {
     post.settle();
     assert!(post.has("图/新.png"));
     assert!(!post.rule().other_process);
-}
-
-#[test]
-fn the_original_goes_only_after_the_library_copy_checks_out() {
-    let mut post = Post::new("watch-move", |request| request.move_original = true);
-    let original = post.write("搬.png", "要搬的");
-    post.settle();
-    assert!(!original.exists(), "核对过了才移走");
-    let kept = post.yard.bench.folder.join("图/搬.png");
-    assert_eq!(fs::read_to_string(&kept).expect("kept"), "要搬的");
-    assert_eq!(post.rule().problem, None);
-
-    // 库里已经有一样的，也是核对过那一份才移走。
-    let twin = post.write("一样.png", "要搬的");
-    post.settle();
-    assert!(!twin.exists());
-    assert!(!post.has("图/一样.png"));
-
-    // 库里那份对不上，或者原文件又变了，都不删。
-    let original = post.write("再搬.png", "要搬的");
-    let stamp = operation::file_stamp(&original).expect("stamp");
-    fs::write(&kept, "坏掉了").expect("damage");
-    let error = take_away(&original, &stamp, &kept).expect_err("differs");
-    assert!(error.contains("对不上"), "{error}");
-    fs::write(&kept, "要搬的").expect("mend");
-    let error = take_away(&original, &(1, stamp.1), &kept).expect_err("changed");
-    assert!(error.contains("又变了"), "{error}");
-    assert!(original.is_file());
 }
 
 #[test]
@@ -262,4 +266,57 @@ fn a_rule_follows_its_folder_and_refuses_overlaps() {
     state.delete_watch_rule(&post.rule).expect("delete");
     let left = state.list_watch_rules(&post.yard.bench.repo_id);
     assert!(left.expect("rules").is_empty());
+}
+
+/// 平时只看通知提到的地方，别处动了也不知道；隔一阵整个看一遍时才补上。
+#[test]
+fn only_the_places_that_changed_are_looked_at() {
+    let mut post = Post::new("watch-hear", |_| {});
+    post.hear(0, &[]);
+    let one = post.write("一.png", "一");
+    post.write("二.png", "二");
+    let folder = post.write("夹/三.png", "三");
+    let folder = folder.parent().expect("folder").to_path_buf();
+    let elsewhere = post.yard.bench.root.join("别处.png");
+    post.hear(0, &[&one, &folder, &elsewhere]);
+    post.hear(2, &[]);
+    assert!(post.has("图/一.png") && post.has("图/夹/三.png"));
+    assert!(!post.has("图/二.png"), "没有提到它");
+    // 通知来了，可是到时候又变了：重新等。
+    fs::write(post.yard.outside.join("四.png"), "写了一半").expect("half");
+    let four = post.yard.outside.join("四.png");
+    post.hear(0, &[&four]);
+    fs::write(&four, "写完了，更长").expect("more");
+    post.hear(2, &[]);
+    assert!(!post.has("图/四.png"));
+    post.hear(2, &[]);
+    assert!(post.has("图/四.png"));
+    post.hear(10 * 60, &[]);
+    post.hear(2, &[]);
+    assert!(post.has("图/二.png"));
+}
+
+/// 真的后台线程：听到通知就收；停下以后线程已经走完，不再碰任何东西。
+#[test]
+fn the_worker_collects_until_it_is_stopped() {
+    let mut yard = Yard::new("watch-worker");
+    let root = yard.bench.state.root_path();
+    let state = std::mem::replace(&mut yard.bench.state, RepositoryState::from_root(root));
+    let state = Arc::new(state);
+    state.save_watch_rule(request(&yard)).expect("rule");
+    start_watching(&state, Arc::new(Mutex::new(()))).expect("worker");
+    // 第一遍看过、开始听通知以后再放，免得测的是第一遍。
+    thread::sleep(Duration::from_millis(500));
+    yard.file("新.png", "新");
+    let collected = yard.bench.folder.join("图/新.png");
+    let started = Instant::now();
+    while !collected.is_file() && started.elapsed() < Duration::from_secs(20) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(collected.is_file());
+    state.stop_watching();
+    yard.file("停了以后.png", "停");
+    thread::sleep(Duration::from_millis(2600));
+    assert!(!yard.bench.folder.join("图/停了以后.png").exists());
+    assert_eq!(Arc::strong_count(&state), 1);
 }

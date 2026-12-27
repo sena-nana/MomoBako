@@ -3,7 +3,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use super::watch::take_away;
+use super::watch::{take_away, Look};
 use super::*;
 use crate::services::repository::internal_tests::{
     metadata_for_asset_path,
@@ -16,6 +16,7 @@ mod entrances;
 mod pipeline;
 mod safety;
 mod watch;
+mod watch_trouble;
 
 /// 一个资源库，旁边有一个放来源的文件夹。
 pub(super) struct Yard {

@@ -280,6 +280,7 @@ impl RepositoryState {
             shared_asset_id: None,
             tags: None,
             thumbnail_local_absolute_path: None,
+            known_hash: None,
         };
         let metadata = load_metadata_map(&connection, &asset_id).map_err(db_error)?;
         let (cover_path, cover_name) =

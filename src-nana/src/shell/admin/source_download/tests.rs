@@ -153,6 +153,7 @@ pub(crate) fn import_response(known: &[&str]) -> GatherResponse {
         thumbnail_path: None,
         is_folder: false,
         merged: false,
+        unmerged: false,
         replaced: false,
     };
     GatherResponse {

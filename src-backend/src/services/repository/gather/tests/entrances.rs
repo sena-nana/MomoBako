@@ -76,7 +76,11 @@ fn watched(yard: &Yard) {
     yard.file("新.png", PICTURE);
     let now = Instant::now();
     for at in [now, now + Duration::from_secs(2)] {
-        let passed = state.watching.pass(state, &|work| work(), at);
+        let look = Look {
+            everything: true,
+            ..Look::default()
+        };
+        let passed = state.watching.pass(state, &|work| work(), at, &look);
         passed.expect("pass");
     }
 }

@@ -17,6 +17,8 @@ pub(crate) struct Known {
     pub(crate) thumbnail_path: Option<String>,
     /// 标签或来历并过去了一些。
     pub(crate) merged: bool,
+    /// 有标签或来历，可是已有的是文件夹，没有地方放。
+    pub(crate) unmerged: bool,
     /// 这次带着网址来的。
     pub(crate) from_web: bool,
     /// 改主意时怎么再收。
@@ -109,7 +111,12 @@ impl Outcome {
             Some(_) if merged.clone().all(|known| known.from_web) => "，新网址记在它上面了",
             Some(_) => "，标签和来历并过去了",
         };
-        place + kept
+        let left = if self.known.iter().any(|known| known.unmerged) {
+            "。文件夹记不了标签和来历，它的没有并过去"
+        } else {
+            ""
+        };
+        place + kept + left
     }
 
     /// 接在说明句后面的话。
@@ -162,6 +169,7 @@ fn known(request: &GatherRequest, one: GatherDuplicate) -> Known {
         asset_id: one.asset_id,
         thumbnail_path: one.thumbnail_path,
         merged: one.merged,
+        unmerged: one.unmerged,
         from_web: url.is_some() || item.metadata.contains_key("sourceUrl"),
         item,
     }

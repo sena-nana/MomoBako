@@ -37,10 +37,12 @@ pub(super) use self::rules::{folder_tags, set_folder_tags};
 pub(super) use self::staging::{clear_old_bytes, recover_unfinished, stage_bytes};
 pub(crate) use self::watch::start_worker as start_watching;
 pub(super) use self::watch::{
-    delete_watch_rule, forget_library, list_watch_rules, save_watch_rule, Watching,
+    delete_watch_rule, forget_library, is_kept_apart, libraries_changed, list_watch_rules,
+    save_watch_rule, Libraries, Watching,
 };
 
 use self::commit::{commit, Plan};
+use self::duplicates::Superseded;
 use self::staging::{Parcel, Staging};
 use self::take::{Taken, Taker};
 
@@ -95,6 +97,8 @@ pub(super) struct Wanted {
     pub(super) companions: Vec<(String, String)>,
     /// 收进来就放进回收站，也不和库里的比。Eagle 里已经删掉的用。
     pub(super) trashed: bool,
+    /// 收进来换掉库里的这一件：旧的进回收站，新的接着用它的位置和编号。盯着的文件又长大了时用。
+    pub(super) instead_of: Option<Superseded>,
 }
 
 impl Wanted {
@@ -108,6 +112,7 @@ impl Wanted {
             tags: Vec::new(),
             companions: Vec::new(),
             trashed: false,
+            instead_of: None,
         }
     }
 
@@ -170,6 +175,8 @@ pub(super) struct Job<'j> {
     pub(super) keep_twins: bool,
     /// 要放的那个文件夹没有时就建。
     pub(super) make_parent: bool,
+    /// 从盯着的文件夹收的，放好以后记进收过的。
+    pub(super) notes: Option<watch::Notes>,
     pub(super) after: After<'j>,
 }
 
@@ -195,6 +202,7 @@ impl Job<'_> {
             folders: Vec::new(),
             keep_twins: false,
             make_parent: false,
+            notes: None,
             after: None,
         }
     }
@@ -301,6 +309,7 @@ impl Gather<'_> {
             self.cancellation.checkpoint()?;
             commit(state, &staging, &mut plan, &mut job.after, &mut response)
         })?;
+        plan.note(state, &response)?;
         staging.done();
         // 存着的图收好了就删；没收成的留着，还能再试一次。
         for (index, token) in staged {

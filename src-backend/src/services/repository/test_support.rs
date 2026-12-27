@@ -688,6 +688,30 @@ pub(super) fn gather_placing(target: &Path) {
     });
 }
 
+#[cfg(test)]
+thread_local! {
+    static FILES_HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 又从头读了一个文件算哈希。
+#[cfg(test)]
+pub(super) fn note_file_hashed() {
+    FILES_HASHED.set(FILES_HASHED.get() + 1);
+}
+
+/// 收的时候拿着写锁不能再从头读文件，读了就报错。
+#[cfg(test)]
+pub(crate) fn locked_without_hashing(
+    work: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let before = FILES_HASHED.get();
+    work()?;
+    match FILES_HASHED.get() - before {
+        0 => Ok(()),
+        count => Err(format!("拿着写锁又读了 {count} 个文件")),
+    }
+}
+
 /// 暂存最多还能写多少字节，模拟磁盘满。
 #[cfg(test)]
 pub(super) fn set_gather_space(bytes: Option<u64>) {

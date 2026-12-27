@@ -12,6 +12,16 @@ pub(super) enum Taken {
     Already(Already),
 }
 
+impl Taken {
+    /// 是请求里的第几件。
+    pub(super) fn index(&self) -> usize {
+        match self {
+            Self::Parcel(parcel) => parcel.index,
+            Self::Already(already) => already.index,
+        }
+    }
+}
+
 /// 本来就在库里的一项，比如从自己这里拖出去又拖了回来。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Already {
@@ -255,6 +265,7 @@ impl<'t> Taker<'t> {
             tags: wanted.tags,
             companions,
             compare: !wanted.trashed,
+            instead_of: wanted.instead_of,
             trashed: wanted.trashed,
             copied_from: None,
             target: None,

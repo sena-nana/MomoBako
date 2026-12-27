@@ -1,49 +1,112 @@
-//! 盯着规则里的文件夹：等文件写完，走收集口收进来，记下收过的。
+//! 看一遍规则里的文件夹：等文件写完，走收集口收进来，记下收过的，该移走的移走。
 //!
-//! 每一轮把规则和文件夹从头看一遍，不靠系统通知说的是什么：通知只用来早点叫醒，漏了的过一分钟也会看到，程序没开时
-//! 落下的开起来第一轮就补上。一个文件连着两秒没变才算写完。
+//! 看哪里由 `listen` 说：平时只看系统通知提到的地方和到了时候的文件，隔一阵才整个走一遍。一个文件连着两秒没变
+//! 才算写完，真正收以前再看它一眼。
 //!
 //! 两个程序同时开着时，每条规则只有拿到系统锁的那个收，另一个等着接手。
 
 use super::*;
-use crate::services::repository::plugin::sha256_path;
-use notify::{event::AccessKind, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
     collections::BTreeSet,
     sync::{
-        mpsc::{channel, RecvTimeoutError, Sender},
-        PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+        PoisonError,
     },
     time::Instant,
 };
 
 /// 这么久没变才算写完。
 const SETTLED: Duration = Duration::from_secs(2);
-/// 没有动静时多久看一遍。网络盘不一定有通知。
+/// 收过又变的先等这么久，每多一次翻一倍。
+const REWRITTEN: Duration = Duration::from_secs(30);
+const REWRITTEN_AT_MOST: Duration = Duration::from_secs(10 * 60);
+/// 收不到系统通知的文件夹多久整个看一遍，网络盘多半是这样。
 const LOOK_EVERY: Duration = Duration::from_secs(60);
-/// 收失败以后最多隔多久再试。
+/// 收得到通知的也隔一阵整个看一遍，通知偶尔会漏。
+const LOOK_OVER_EVERY: Duration = Duration::from_secs(10 * 60);
+/// 没成的最多隔多久再试。
 const RETRY_AT_MOST: Duration = Duration::from_secs(60 * 60);
 
 /// 本进程盯着的情况，跟着 [`RepositoryState`] 活。
 #[derive(Default)]
 pub(in super::super::super) struct Watching {
     now: Mutex<BTreeMap<String, Post>>,
-    wake: Mutex<Option<Sender<()>>>,
+    pub(super) listener: Mutex<Option<listen::Listener>>,
+    pub(super) stopping: AtomicBool,
+}
+
+/// 程序要退出了，手上这一批不收了，下次打开再收。
+impl CancellationCheck for Watching {
+    fn is_cancelled(&self) -> bool {
+        self.stopping.load(Ordering::Relaxed)
+    }
+}
+
+/// 这一轮看哪里。
+#[derive(Debug, Default)]
+pub(in super::super::super) struct Look {
+    /// 每条规则都从头看。
+    pub(in super::super::super) everything: bool,
+    /// 系统通知说动过的地方。
+    pub(in super::super::super) paths: BTreeSet<PathBuf>,
+    /// 收得到系统通知的文件夹。
+    pub(in super::super::super) heard: BTreeSet<PathBuf>,
+}
+
+/// 看完一轮以后：最晚什么时候要再看，现在盯着哪些文件夹。
+pub(in super::super::super) struct Passed {
+    pub(super) next: Option<Instant>,
+    pub(super) folders: BTreeSet<PathBuf>,
 }
 
 /// 一条规则现在怎么样。
 #[derive(Default)]
 struct Post {
     lock: Option<File>,
-    /// 还没收的文件：样子、从什么时候起是这个样子、失败过几次。
+    /// 上次整个看的是哪个文件夹；还没整个看过时是空的。
+    source: Option<PathBuf>,
+    /// 什么时候再整个看一遍。
+    over_at: Option<Instant>,
+    /// 还没收的文件。
     waiting: HashMap<PathBuf, Waiting>,
+    /// 收好了、原文件还没移走的。
+    leaving: HashMap<PathBuf, Leaving>,
+    /// 收过以后又变了几次。
+    rewritten: HashMap<PathBuf, u32>,
+    /// 最早什么时候又有事做。
+    next: Option<Instant>,
     status: Status,
 }
 
 struct Waiting {
     stamp: Stamp,
+    /// 不变多久才算写完。
+    settle: Duration,
     ready_at: Instant,
+    trouble: Trouble,
+}
+
+struct Leaving {
+    seen: Seen,
+    retry_at: Instant,
+    trouble: Trouble,
+}
+
+/// 失败过几次，上次为什么。
+#[derive(Default)]
+struct Trouble {
     failures: u32,
+    reason: Option<String>,
+}
+
+impl Trouble {
+    /// 又没成，交回隔多久再试。
+    fn again(&mut self, reason: String) -> Duration {
+        self.failures += 1;
+        self.reason = Some(reason);
+        let pause = LOOK_EVERY * 2_u32.saturating_pow(self.failures.min(8) - 1);
+        pause.min(RETRY_AT_MOST)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -53,31 +116,24 @@ pub(super) struct Status {
 }
 
 impl Watching {
-    /// 规则改了，马上看一遍。
-    pub(super) fn look_again(&self) {
-        let wake = self.wake.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(wake) = wake.as_ref() {
-            // 收的那头没了是程序正在退出。
-            let _ = wake.send(());
-        }
-    }
-
     pub(super) fn status(&self, rule_id: &str) -> Status {
-        let now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
-        now.get(rule_id)
+        self.lock_now()
+            .get(rule_id)
             .map(|post| post.status.clone())
             .unwrap_or_default()
     }
 
-    /// 看一遍全部规则，写完了的收进来。交回还有没有在等的，和正盯着的文件夹。
+    /// 看一遍，写完了的收进来。
     pub(in super::super::super) fn pass(
         &self,
         state: &RepositoryState,
         locked: Locked<'_>,
         at: Instant,
-    ) -> Result<(bool, BTreeSet<PathBuf>), String> {
-        let mut ledger = Ledger::open(state)?;
+        look: &Look,
+    ) -> Result<Passed, String> {
+        let ledger = Ledger::open(state)?;
         let rules = ledger.rules()?;
+        let libraries = Libraries::load(state)?;
         // 收的时候不拿着，不然界面问一句「怎么样了」要等到收完。
         let mut posts = std::mem::take(&mut *self.lock_now());
         // 删掉的、停了的放开锁。
@@ -86,9 +142,27 @@ impl Watching {
         for rule in rules.iter().filter(|rule| !rule.paused) {
             let post = posts.entry(rule.rule_id.clone()).or_default();
             let before = post.status.problem.clone();
-            post.status.problem = match post.look(state, &mut ledger, rule, locked, at) {
-                Ok(problem) => problem,
-                Err(error) => Some(error),
+            let round = Round {
+                state,
+                ledger: &ledger,
+                rule,
+                locked,
+                at,
+                look,
+            };
+            // 每一轮都重新核对：建规则的时候没有套在一起，后来可能有了。
+            let looked = match libraries.nested_with(&rule.source) {
+                Some(name) => Err(nested(&name)),
+                None => post.look(&round),
+            };
+            post.status.problem = match looked {
+                Ok(()) => post.trouble(),
+                Err(error) => {
+                    // 好了以后从头看。
+                    post.source = None;
+                    post.next = Some(at + LOOK_EVERY);
+                    Some(error)
+                }
             };
             if let (false, Some(problem)) = (before == post.status.problem, &post.status.problem) {
                 log(
@@ -100,9 +174,9 @@ impl Watching {
             }
             folders.insert(rule.source.clone());
         }
-        let waiting = posts.values().any(|post| !post.waiting.is_empty());
+        let next = posts.values().filter_map(|post| post.next).min();
         *self.lock_now() = posts;
-        Ok((waiting, folders))
+        Ok(Passed { next, folders })
     }
 
     fn lock_now(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Post>> {
@@ -110,52 +184,142 @@ impl Watching {
     }
 }
 
+/// 这一轮看一条规则要用的。
+struct Round<'r> {
+    state: &'r RepositoryState,
+    ledger: &'r Ledger,
+    rule: &'r Rule,
+    locked: Locked<'r>,
+    at: Instant,
+    look: &'r Look,
+}
+
+/// 一个写完了、要收的文件。
+struct Ready {
+    path: PathBuf,
+    stamp: Stamp,
+    /// 库里那件正好是它现在的开头。
+    instead_of: Option<Superseded>,
+}
+
 impl Post {
-    /// 看一条规则。交回要告诉用户的麻烦，没有时是空的。
-    fn look(
-        &mut self,
-        state: &RepositoryState,
-        ledger: &mut Ledger,
-        rule: &Rule,
-        locked: Locked<'_>,
-        at: Instant,
-    ) -> Result<Option<String>, String> {
-        if !self.holds(state, rule)? {
-            return Ok(None);
+    fn look(&mut self, round: &Round<'_>) -> Result<(), String> {
+        if !self.holds(round.state, round.rule)? {
+            self.source = None;
+            self.next = Some(round.at + LOOK_EVERY);
+            return Ok(());
         }
+        let due = self.over_at.is_none_or(|over_at| over_at <= round.at);
+        if round.look.everything || due || self.source.as_ref() != Some(&round.rule.source) {
+            self.look_over(round)?;
+        } else {
+            self.look_at_noticed(round)?;
+        }
+        self.recheck_due(round)?;
+        self.collect(round)?;
+        self.take_away_due(round)?;
+        let waiting = self.waiting.values().map(|waiting| waiting.ready_at);
+        let leaving = self.leaving.values().map(|leaving| leaving.retry_at);
+        self.next = waiting.chain(leaving).chain(self.over_at).min();
+        Ok(())
+    }
+
+    /// 整个文件夹走一遍。
+    fn look_over(&mut self, round: &Round<'_>) -> Result<(), String> {
+        let Round { rule, at, .. } = *round;
         let files = files_in(&rule.source)?;
-        let seen = ledger.seen(&rule.rule_id)?;
-        let fresh = files
-            .into_iter()
-            .filter(|(path, stamp)| seen.get(path) != Some(stamp))
-            .collect::<BTreeMap<_, _>>();
-        self.waiting.retain(|path, _| fresh.contains_key(path));
-        for (path, stamp) in fresh {
-            match self.waiting.get_mut(&path) {
-                Some(waiting) if waiting.stamp == stamp => {}
-                _ => {
-                    let waiting = Waiting {
-                        stamp,
-                        ready_at: at + SETTLED,
-                        failures: 0,
-                    };
-                    self.waiting.insert(path, waiting);
+        let seen = round.ledger.seen(&rule.rule_id, None)?;
+        let here = files.iter().map(|(path, _)| path).collect::<HashSet<_>>();
+        self.waiting.retain(|path, _| here.contains(path));
+        self.leaving.retain(|path, _| {
+            rule.move_original && seen.get(path).is_some_and(|seen| seen.leaving)
+        });
+        for (path, seen) in seen.iter().filter(|(_, seen)| seen.leaving) {
+            let leaving = self.leaving.entry(path.clone());
+            leaving.or_insert_with(|| Leaving {
+                seen: seen.clone(),
+                retry_at: at,
+                trouble: Trouble::default(),
+            });
+        }
+        for (path, stamp) in files {
+            let known = seen.get(&path);
+            self.notice(path, stamp, known, at);
+        }
+        self.source = Some(rule.source.clone());
+        let heard = round.look.heard.contains(&rule.source);
+        self.over_at = Some(at + if heard { LOOK_OVER_EVERY } else { LOOK_EVERY });
+        Ok(())
+    }
+
+    /// 只看通知提到的地方。
+    fn look_at_noticed(&mut self, round: &Round<'_>) -> Result<(), String> {
+        for path in &round.look.paths {
+            for (path, stamp) in scan::files_at(&round.rule.source, path) {
+                let seen = round.ledger.seen(&round.rule.rule_id, Some(&path))?;
+                self.notice(path.clone(), stamp, seen.get(&path), round.at);
+            }
+        }
+        Ok(())
+    }
+
+    /// 看到一个文件：收过的不管，新的、变了的重新开始等。
+    fn notice(&mut self, path: PathBuf, stamp: Stamp, seen: Option<&Seen>, at: Instant) {
+        if seen.is_some_and(|seen| seen.stamp == stamp) {
+            self.waiting.remove(&path);
+            return;
+        }
+        if let Some(waiting) = self.waiting.get_mut(&path) {
+            if waiting.stamp != stamp {
+                waiting.stamp = stamp;
+                waiting.ready_at = at + waiting.settle;
+                waiting.trouble = Trouble::default();
+            }
+            return;
+        }
+        // 收过了又变，多半是写写停停，等久一点，免得一次次收半截的。
+        let settle = match seen.is_some_and(|seen| seen.collected) {
+            true => {
+                let times = self.rewritten.get(&path).copied().unwrap_or_default();
+                let settle = REWRITTEN * 2_u32.saturating_pow(times.min(8));
+                settle.min(REWRITTEN_AT_MOST)
+            }
+            false => SETTLED,
+        };
+        let waiting = Waiting {
+            stamp,
+            settle,
+            ready_at: at + settle,
+            trouble: Trouble::default(),
+        };
+        self.waiting.insert(path, waiting);
+    }
+
+    /// 到了时候的再看一眼：没了的不等了，又变了的、还有人在写的接着等。
+    fn recheck_due(&mut self, round: &Round<'_>) -> Result<(), String> {
+        for path in self.due(round.at) {
+            let now = scan::files_at(&round.rule.source, &path).pop();
+            let Some((_, stamp)) = now.filter(|(now, _)| *now == path) else {
+                self.waiting.remove(&path);
+                continue;
+            };
+            let seen = round.ledger.seen(&round.rule.rule_id, Some(&path))?;
+            self.notice(path.clone(), stamp, seen.get(&path), round.at);
+            if let Some(waiting) = self.waiting.get_mut(&path) {
+                if waiting.ready_at <= round.at && scan::is_being_written(&path) {
+                    waiting.ready_at = round.at + waiting.settle;
                 }
             }
         }
-        let mut ready = self
-            .waiting
-            .iter()
-            .filter(|(_, waiting)| waiting.ready_at <= at)
-            .map(|(path, waiting)| (path.clone(), waiting.stamp.clone()))
-            .collect::<Vec<_>>();
-        if ready.is_empty() {
-            // 上次没收成的还在等着再试，麻烦照旧挂着。
-            let stuck = self.waiting.values().any(|waiting| waiting.failures > 0);
-            return Ok(self.status.problem.take().filter(|_| stuck));
-        }
-        ready.sort();
-        self.collect(state, ledger, rule, ready, locked, at)
+        Ok(())
+    }
+
+    fn due(&self, at: Instant) -> Vec<PathBuf> {
+        let due = self.waiting.iter();
+        let due = due.filter(|(_, waiting)| waiting.ready_at <= at);
+        let mut due = due.map(|(path, _)| path.clone()).collect::<Vec<_>>();
+        due.sort();
+        due
     }
 
     /// 这条规则是不是归这个进程收。
@@ -178,17 +342,46 @@ impl Post {
         Ok(self.lock.is_some())
     }
 
-    /// 收写完了的这些，一次算一件事。
-    fn collect(
-        &mut self,
-        state: &RepositoryState,
-        ledger: &mut Ledger,
-        rule: &Rule,
-        ready: Vec<(PathBuf, Stamp)>,
-        locked: Locked<'_>,
-        at: Instant,
-    ) -> Result<Option<String>, String> {
-        let result = self.bring_in(state, rule, &ready, locked);
+    /// 收写完了的这些，一次算一件事。记进收过的由收集口做，断电也不会漏。
+    fn collect(&mut self, round: &Round<'_>) -> Result<(), String> {
+        let Round {
+            state, rule, at, ..
+        } = *round;
+        let due = self.due(at);
+        if due.is_empty() {
+            return Ok(());
+        }
+        let mut ready = Vec::with_capacity(due.len());
+        for path in due {
+            let Some(waiting) = self.waiting.get(&path) else {
+                continue;
+            };
+            let seen = round.ledger.seen(&rule.rule_id, Some(&path))?;
+            let seen = seen.get(&path).filter(|seen| seen.collected);
+            let instead_of = seen.and_then(|seen| {
+                grown_from(state, &rule.repo_id, &path, seen)
+                    .inspect_err(|error| {
+                        // 认不出来就另收一份，什么也不会丢。
+                        log(
+                            "warn",
+                            "watchGrownUnknown",
+                            "没能核对上次收的是不是它的开头。",
+                            serde_json::json!({ "error": error }),
+                        );
+                    })
+                    .ok()
+                    .flatten()
+            });
+            if seen.is_some() {
+                *self.rewritten.entry(path.clone()).or_default() += 1;
+            }
+            ready.push(Ready {
+                stamp: waiting.stamp.clone(),
+                path,
+                instead_of,
+            });
+        }
+        let result = bring_in(round, &ready);
         if result
             .as_ref()
             .is_ok_and(|response| !response.collected.is_empty())
@@ -199,232 +392,205 @@ impl Post {
                 indexed_at: None,
             });
         }
-        let mut problem = None;
-        for (index, (path, stamp)) in ready.iter().enumerate() {
-            let outcome = match &result {
-                Ok(response) => landed(response, index),
-                Err(error) => Err(error.clone()),
+        for (index, Ready { path, .. }) in ready.iter().enumerate() {
+            let failure = match &result {
+                Ok(response) => response.failed.iter().find(|one| one.index == index),
+                Err(_) => None,
+            };
+            let reason = match (&result, failure) {
+                (Err(error), _) => error.clone(),
+                (_, Some(failure)) => format!("{}：{}", failure.name, failure.reason),
+                _ => {
+                    self.waiting.remove(path);
+                    let seen = round.ledger.seen(&rule.rule_id, Some(path))?;
+                    if let Some(seen) = seen.get(path).filter(|seen| seen.leaving) {
+                        let leaving = Leaving {
+                            seen: seen.clone(),
+                            retry_at: at,
+                            trouble: Trouble::default(),
+                        };
+                        self.leaving.insert(path.clone(), leaving);
+                    }
+                    continue;
+                }
+            };
+            if let Some(waiting) = self.waiting.get_mut(path) {
+                waiting.ready_at = at + waiting.trouble.again(reason);
+            }
+        }
+        Ok(())
+    }
+
+    /// 移走收好了的原文件。没移成的一直记着，隔一阵再试；它没了、又变了就不用移了，变了的会当新文件再收。
+    fn take_away_due(&mut self, round: &Round<'_>) -> Result<(), String> {
+        let due = self.leaving.iter();
+        let due = due.filter(|(_, leaving)| leaving.retry_at <= round.at);
+        for path in due.map(|(path, _)| path.clone()).collect::<Vec<_>>() {
+            let Some(leaving) = self.leaving.get_mut(&path) else {
+                continue;
+            };
+            // 整个文件夹都不在是盘没接上，不能当成原文件没了。
+            let same = operation::file_stamp(&path).map_or_else(
+                |_| !round.rule.source.is_dir(),
+                |stamp| stamp == leaving.seen.stamp,
+            );
+            let outcome = if !same {
+                Ok(())
+            } else {
+                kept_at(round.state, &round.rule.repo_id, &leaving.seen).and_then(|kept| {
+                    super::take_away::take_away(round.state, &path, &leaving.seen.stamp, &kept)
+                })
             };
             match outcome {
-                Ok((kept_at, collected)) => {
-                    if rule.move_original {
-                        let kept = library_path(state, &rule.repo_id, &kept_at)?;
-                        if let Err(error) = take_away(path, stamp, &kept) {
-                            problem = Some(format!("收进来了，原文件没能移走：{error}"));
-                        }
-                    }
-                    remember(&ledger.0, &rule.rule_id, path, stamp, collected).map_err(db_error)?;
-                    self.waiting.remove(path);
+                Ok(()) => {
+                    round.ledger.left(&round.rule.rule_id, &path)?;
+                    self.leaving.remove(&path);
                 }
-                Err(reason) => {
-                    if let Some(waiting) = self.waiting.get_mut(path) {
-                        waiting.failures += 1;
-                        let pause = LOOK_EVERY * 2_u32.saturating_pow(waiting.failures.min(8) - 1);
-                        waiting.ready_at = at + pause.min(RETRY_AT_MOST);
-                    }
-                    problem = Some(reason);
+                Err(error) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let reason = format!("「{name}」收进来了，原文件没能移走：{error}");
+                    leaving.retry_at = round.at + leaving.trouble.again(reason);
                 }
             }
         }
-        Ok(problem)
+        Ok(())
     }
 
-    fn bring_in(
-        &self,
-        state: &RepositoryState,
-        rule: &Rule,
-        ready: &[(PathBuf, Stamp)],
-        locked: Locked<'_>,
-    ) -> Result<GatherResponse, String> {
-        let (_, connection) = open_repository(state, &rule.repo_id)?;
-        let parent = folder_of(&connection, rule)?.ok_or("要收进去的文件夹不在了")?;
-        drop(connection);
-        let mut folders = BTreeSet::new();
-        let wanted = ready.iter().enumerate().map(|(index, (path, _))| {
-            let inner = path
-                .parent()
-                .and_then(|at| at.strip_prefix(&rule.source).ok());
-            let inner = inner.map(|inner| inner.to_string_lossy().replace('\\', "/"));
-            let inner = inner.unwrap_or_default();
-            let parent = if inner.is_empty() {
-                parent.clone()
-            } else {
-                let inside = join_relative_path(&parent, &inner);
-                folders.insert(inside.clone());
-                inside
-            };
-            // 原文件留在那儿还会被别的软件改，所以一定复制，不建硬链接。
-            let source = Source::Local {
-                path: path.clone(),
-                link: false,
-            };
-            Wanted {
-                tags: rule.tags.clone(),
-                ..Wanted::new(index, source, &parent)
-            }
-        });
-        let wanted = wanted.collect::<Vec<_>>();
-        let name = rule.source.file_name().unwrap_or(rule.source.as_os_str());
-        let collector = Collector {
-            origin: Origin::watch(),
-            kind: OperationKind::Import,
-            code: "watch".to_string(),
-            sentence: Sentence::counted(format!("从「{}」自动收进来", name.to_string_lossy())),
-            note: None,
+    /// 要告诉用户的麻烦，没收进来的先说。
+    fn trouble(&self) -> Option<String> {
+        let waiting = self.waiting.iter().map(|(path, one)| (path, &one.trouble));
+        let leaving = self.leaving.iter().map(|(path, one)| (path, &one.trouble));
+        let first = |troubles: &mut dyn Iterator<Item = (&PathBuf, &Trouble)>| {
+            let troubles = troubles.filter(|(_, trouble)| trouble.reason.is_some());
+            let first = troubles.min_by_key(|(path, _)| path.to_path_buf());
+            first.and_then(|(_, trouble)| trouble.reason.clone())
         };
-        let gather = Gather {
-            state,
-            cancellation: &NeverCancelled,
-            report: &|_| {},
-            locked,
+        let mut waiting = waiting;
+        let mut leaving = leaving;
+        first(&mut waiting).or_else(|| first(&mut leaving))
+    }
+}
+
+fn bring_in(round: &Round<'_>, ready: &[Ready]) -> Result<GatherResponse, String> {
+    let Round { state, rule, .. } = *round;
+    let (_, connection) = open_repository(state, &rule.repo_id)?;
+    let parent = folder_of(&connection, rule)?.ok_or("要收进去的文件夹不在了")?;
+    drop(connection);
+    let mut folders = BTreeSet::new();
+    let wanted = ready.iter().enumerate().map(|(index, ready)| {
+        let inner = ready.path.parent();
+        let inner = inner.and_then(|at| at.strip_prefix(&rule.source).ok());
+        let inner = inner.map(|inner| inner.to_string_lossy().replace('\\', "/"));
+        let inner = inner.unwrap_or_default();
+        let parent = if inner.is_empty() {
+            parent.clone()
+        } else {
+            let inside = join_relative_path(&parent, &inner);
+            folders.insert(inside.clone());
+            inside
         };
-        gather.run_job(Job {
-            folders: folders.into_iter().collect(),
-            ..Job::new(&rule.repo_id, &parent, wanted, collector)
-        })
-    }
-}
-
-/// 第几件收到了库里哪儿，是不是新收的；没收成时是原因。
-fn landed(response: &GatherResponse, index: usize) -> Result<(String, bool), String> {
-    if let Some(entry) = response.collected.iter().find(|entry| entry.index == index) {
-        return Ok((entry.path.clone(), true));
-    }
-    if let Some(known) = response
-        .duplicates
-        .iter()
-        .find(|known| known.index == index)
-    {
-        return Ok((known.path.clone(), false));
-    }
-    let failure = response
-        .failed
-        .iter()
-        .find(|failure| failure.index == index);
-    Err(failure.map_or_else(
-        || "没有收进来".to_string(),
-        |failure| format!("{}：{}", failure.name, failure.reason),
-    ))
-}
-
-fn library_path(state: &RepositoryState, repo_id: &str, path: &str) -> Result<PathBuf, String> {
-    let repo = state.load_repository_record(repo_id)?;
-    resolve_repository_relative_path(Path::new(&repo.summary.path), path)
-}
-
-/// 移走原文件：库里那份已经在盘上，两份从头读一遍哈希一样，原文件也还是收的时候那个样子，才删。
-pub(in super::super) fn take_away(
-    original: &Path,
-    stamp: &Stamp,
-    kept: &Path,
-) -> Result<(), String> {
-    if sha256_path(kept)? != sha256_path(original)? {
-        return Err("和库里那份对不上".to_string());
-    }
-    if operation::file_stamp(original)? != *stamp {
-        return Err("它又变了".to_string());
-    }
-    fs::remove_file(original).map_err(io_error)
-}
-
-/// 在后台一直盯着，资源库运行时没了就停。
-pub(crate) fn start_worker(
-    state: &Arc<RepositoryState>,
-    write_lock: Arc<Mutex<()>>,
-) -> Result<(), String> {
-    let (wake, woken) = channel();
-    *state
-        .watching
-        .wake
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(wake.clone());
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        // 自己读文件也会引来「打开」「读过」这类通知，听了就停不下来。
-        let matters = event.map_or(true, |event| match event.kind {
-            EventKind::Access(AccessKind::Close(mode)) => mode == notify::event::AccessMode::Write,
-            EventKind::Access(_) => false,
-            _ => true,
-        });
-        if matters {
-            // 收的那头没了是程序正在退出。
-            let _ = wake.send(());
+        // 原文件留在那儿还会被别的软件改，所以一定复制，不建硬链接。
+        let source = Source::Local {
+            path: ready.path.clone(),
+            link: false,
+        };
+        Wanted {
+            tags: rule.tags.clone(),
+            instead_of: ready.instead_of.clone(),
+            ..Wanted::new(index, source, &parent)
         }
+    });
+    let wanted = wanted.collect::<Vec<_>>();
+    let files = ready.iter().enumerate().map(|(index, ready)| NotedFile {
+        index,
+        path: ready.path.clone(),
+        stamp: ready.stamp.clone(),
+    });
+    let name = rule.source.file_name().unwrap_or(rule.source.as_os_str());
+    let collector = Collector {
+        origin: Origin::watch(),
+        kind: OperationKind::Import,
+        code: "watch".to_string(),
+        sentence: Sentence::counted(format!("从「{}」自动收进来", name.to_string_lossy())),
+        note: None,
+    };
+    let gather = Gather {
+        state,
+        cancellation: &state.watching,
+        report: &|_| {},
+        locked: round.locked,
+    };
+    gather.run_job(Job {
+        folders: folders.into_iter().collect(),
+        notes: Some(Notes {
+            rule_id: rule.rule_id.clone(),
+            leaving: rule.move_original,
+            files: files.collect(),
+        }),
+        ..Job::new(&rule.repo_id, &parent, wanted, collector)
     })
-    .map_err(|error| error.to_string())?;
-    let state = Arc::downgrade(state);
-    std::thread::Builder::new()
-        .name("momobako-watch".to_string())
-        .spawn(move || {
-            let mut watched = BTreeSet::new();
-            // 刚打开时先让界面用资源库，隔一会儿再看第一遍。
-            let mut pause = SETTLED;
-            loop {
-                match woken.recv_timeout(pause) {
-                    // 一口气来的一串通知只看一遍，再歇一小会儿等它们到齐。
-                    Ok(()) => {
-                        std::thread::sleep(Duration::from_millis(200));
-                        while woken.try_recv().is_ok() {}
-                    }
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
-                pause = match look_once(&state, &write_lock, &mut watcher, &mut watched) {
-                    Some(true) => SETTLED,
-                    Some(false) => LOOK_EVERY,
-                    None => return,
-                };
-            }
-        })
-        .map(|_| ())
-        .map_err(io_error)
 }
 
-/// 看一遍，顺便让系统通知跟上规则里的文件夹。运行时没了时交回空的。
-fn look_once(
-    state: &Weak<RepositoryState>,
-    write_lock: &Mutex<()>,
-    watcher: &mut RecommendedWatcher,
-    watched: &mut BTreeSet<PathBuf>,
-) -> Option<bool> {
-    let state = state.upgrade()?;
-    let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
-        let _guard = write_lock
-            .lock()
-            .map_err(|_| "repository write lock poisoned".to_string())?;
-        work()
+/// 收好的那份现在在哪。
+fn kept_at(state: &RepositoryState, repo_id: &str, seen: &Seen) -> Result<PathBuf, String> {
+    let (repo, connection) = open_repository(state, repo_id)?;
+    let asset_id = seen.asset_id.as_deref().unwrap_or_default();
+    let path = connection
+        .query_row(
+            "SELECT path FROM assets WHERE asset_id = ?1 AND repo_id = ?2 AND status != 'deleted'",
+            [asset_id, repo_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(db_error)?
+        .ok_or("库里那份不在了")?;
+    resolve_repository_relative_path(Path::new(&repo.summary.path), &path)
+}
+
+/// 上次收的那件正好是这个文件现在的开头：没下载完就收了，或者后面又添了东西。用户改过、删掉了那件的不算。
+fn grown_from(
+    state: &RepositoryState,
+    repo_id: &str,
+    path: &Path,
+    seen: &Seen,
+) -> Result<Option<Superseded>, String> {
+    let Some(asset_id) = seen.asset_id.clone() else {
+        return Ok(None);
     };
-    let (waiting, folders) = match state.watching.pass(&state, &locked, Instant::now()) {
-        Ok(found) => found,
-        Err(error) => {
-            log(
-                "error",
-                "watchPassFailed",
-                "盯着的文件夹这一轮没能看。",
-                serde_json::json!({ "error": error }),
-            );
-            return Some(false);
-        }
+    let (repo, connection) = open_repository(state, repo_id)?;
+    let known = connection
+        .query_row(
+            "SELECT size_bytes, hash FROM assets
+             WHERE asset_id = ?1 AND repo_id = ?2 AND status != 'deleted'",
+            [asset_id.as_str(), repo_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
+        )
+        .optional()
+        .map_err(db_error)?;
+    let Some((size, Some(hash))) = known else {
+        return Ok(None);
     };
-    for gone in watched.difference(&folders) {
-        // 文件夹自己没了的，系统已经不盯了。
-        let _ = watcher.unwatch(gone);
+    let old = Superseded { asset_id, hash };
+    if size <= 0
+        || old
+            .current_path(&connection, Path::new(&repo.summary.path))?
+            .is_none()
+    {
+        return Ok(None);
     }
-    watched.retain(|folder| folders.contains(folder) && folder.is_dir());
-    for folder in folders {
-        if watched.contains(&folder) || !folder.is_dir() {
-            continue;
+    let mut start = File::open(path).map_err(io_error)?.take(size as u64);
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 256 * 1024];
+    let mut read = 0;
+    loop {
+        let count = start.read(&mut buffer).map_err(io_error)?;
+        if count == 0 {
+            break;
         }
-        match watcher.watch(&folder, RecursiveMode::Recursive) {
-            Ok(()) => {
-                watched.insert(folder);
-            }
-            Err(error) => log(
-                "warn",
-                "watchNoticeFailed",
-                "这个文件夹收不到系统通知，改成每分钟看一遍。",
-                serde_json::json!({ "error": error.to_string() }),
-            ),
-        }
+        hasher.update(&buffer[..count]);
+        read += count as u64;
     }
-    Some(waiting)
+    let same =
+        read == size as u64 && format!("sha256:{}", hex::encode(hasher.finalize())) == old.hash;
+    Ok(same.then_some(old))
 }

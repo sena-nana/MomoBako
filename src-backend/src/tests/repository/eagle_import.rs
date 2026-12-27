@@ -9,7 +9,9 @@ use std::path::PathBuf;
 
 use crate::services::repository::test_support::{
     create_local_repository_record_for_external_tests, create_test_state, gather_on,
+    locked_without_hashing,
 };
+use crate::services::repository::Gather;
 use crate::services::repository::{import_eagle_library, EagleLibraryImportRequest};
 
 fn sample_library() -> PathBuf {
@@ -69,6 +71,57 @@ fn eagle_import_copies_the_sample_library_into_the_repository() {
         "导入结果要带上目录快照"
     );
     fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
+/// 移动模式：核对过的那些 Eagle 那边才删，删掉过的在回收站里核对；核对不占写锁。
+#[test]
+fn eagle_move_removes_only_what_the_library_really_has() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("eagle-import-move");
+    let repo_id = create_local_repository_record_for_external_tests(&state, &repo_root);
+    let library = root.join("搬家.library");
+    copy_folder(&sample_library(), &library);
+    let import = |library: &std::path::Path| {
+        import_eagle_library(
+            &Gather {
+                locked: &locked_without_hashing,
+                ..gather_on(&state)
+            },
+            EagleLibraryImportRequest {
+                repo_id: repo_id.clone(),
+                parent_path: None,
+                library_path: library.to_string_lossy().to_string(),
+                mode: "move".to_string(),
+            },
+        )
+    };
+    // 就在资源库里的，移走删掉的会是资源库自己的文件。
+    let inside = repo_root.join("里面.library");
+    copy_folder(&sample_library(), &inside);
+    let before = walk(&inside).len();
+    let error = import(&inside).expect_err("nested");
+    assert!(error.contains("套在一起"), "{error}");
+    assert_eq!(walk(&inside).len(), before);
+    fs::remove_dir_all(&inside).expect("nested library should be removed");
+
+    let response = import(&library).expect("move");
+    assert!(response.warnings.is_empty(), "{:?}", response.warnings);
+    let left = fs::read_dir(library.join("images"))
+        .expect("images")
+        .count();
+    assert_eq!(left, 0, "收好的都移走了");
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
+fn copy_folder(from: &std::path::Path, to: &std::path::Path) {
+    fs::create_dir_all(to).expect("folder");
+    for entry in fs::read_dir(from).expect("read").flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).expect("copy");
+        }
+    }
 }
 
 /// 不是 Eagle 资源库的目录按失败交回，资源库里不多出文件。

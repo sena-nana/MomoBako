@@ -110,6 +110,7 @@ fn done_scene(mode: DisplayMode) -> ShellViewModel {
             thumbnail_path: Some(COVER.into()),
             is_folder: false,
             merged: true,
+            unmerged: false,
             replaced: false,
         }],
         failed: Vec::new(),

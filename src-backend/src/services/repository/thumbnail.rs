@@ -462,6 +462,8 @@ pub(super) fn file_sha256_hash(path: &Path) -> Result<String, String> {
 
 /// 文件内容的 SHA-256，小写十六进制。
 pub(crate) fn file_sha256(path: &Path) -> Result<String, String> {
+    #[cfg(test)]
+    test_support::note_file_hashed();
     let mut file = File::open(path).map_err(io_error)?;
     let mut hash = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];

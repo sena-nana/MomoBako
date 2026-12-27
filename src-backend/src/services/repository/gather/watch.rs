@@ -3,16 +3,31 @@
 //! 来源是这台电脑上的路径，所以规则存在本机的登记库里，不跟着资源库走。收进哪个文件夹认编号，改名移动以后照样
 //! 管用。收过的按路径、大小、修改时间记住；建规则时已经在那儿的算收过的。
 //!
-//! 真正盯着、等文件写完、收进来的在 `watch/worker.rs`。
+//! - `listen`：后台线程，听系统通知，决定什么时候看哪里；
+//! - `worker`：看一遍、等文件写完、收进来；
+//! - `scan`：文件夹里哪些要收；
+//! - `nesting`：和资源库有没有套在一起；
+//! - `take_away`：移走原文件。
 
 use super::*;
 use crate::services::local_zone::{day_start, offset_seconds};
 
+mod listen;
+mod nesting;
+mod scan;
+mod take_away;
 mod worker;
-pub(crate) use worker::start_worker;
+
+pub(crate) use listen::start_worker;
+pub(in super::super) use nesting::{libraries_changed, Libraries};
+pub(in super::super) use take_away::is_kept_apart;
 #[cfg(test)]
-pub(super) use worker::take_away;
+pub(super) use take_away::take_away;
+#[cfg(test)]
+pub(super) use worker::Look;
 pub(in super::super) use worker::Watching;
+
+use scan::files_in;
 
 const DAY: i64 = 24 * 60 * 60;
 
@@ -31,6 +46,30 @@ pub(super) struct Rule {
 
 /// 一个文件现在的样子：大小和修改时间，写法和索引里一样。
 type Stamp = (i64, String);
+
+/// 一个文件上次看到时的样子，和收了没有。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    stamp: Stamp,
+    /// 是新收进来的；建规则时已经在那儿的、库里本来就有的不是。
+    collected: bool,
+    /// 是库里的哪一件。
+    asset_id: Option<String>,
+    /// 收好了，原文件还没移走。
+    leaving: bool,
+}
+
+impl Seen {
+    /// 建规则时已经在那儿的。
+    fn before(stamp: Stamp) -> Self {
+        Self {
+            stamp,
+            collected: false,
+            asset_id: None,
+            leaving: false,
+        }
+    }
+}
 
 /// 登记库里的规则和收过的。
 struct Ledger(Connection);
@@ -95,7 +134,17 @@ impl Ledger {
             )
             .map_err(db_error)?;
         for (path, stamp) in already_there {
-            remember(&transaction, &rule.rule_id, path, stamp, false).map_err(db_error)?;
+            let seen = Seen::before(stamp.clone());
+            remember(&transaction, &rule.rule_id, path, &seen).map_err(db_error)?;
+        }
+        if !rule.move_original {
+            // 改成留着以后，以前没能移走的也不移了。
+            transaction
+                .execute(
+                    "UPDATE watch_seen SET leaving = 0 WHERE rule_id = ?1 AND leaving = 1",
+                    [&rule.rule_id],
+                )
+                .map_err(db_error)?;
         }
         transaction.commit().map_err(db_error)
     }
@@ -113,18 +162,40 @@ impl Ledger {
         transaction.commit().map_err(db_error)
     }
 
-    /// 收过的，连同当时的样子。
-    fn seen(&self, rule_id: &str) -> Result<HashMap<PathBuf, Stamp>, String> {
+    /// 收过的，连同当时的样子。给了 `path` 就只看它。
+    fn seen(&self, rule_id: &str, path: Option<&Path>) -> Result<HashMap<PathBuf, Seen>, String> {
+        let only = if path.is_some() { " AND path = ?2" } else { "" };
+        let wanted = std::iter::once(rule_id.to_string());
+        let wanted = wanted.chain(path.map(|path| path.to_string_lossy().into_owned()));
         self.0
-            .prepare("SELECT path, size_bytes, modified_at FROM watch_seen WHERE rule_id = ?1")
+            .prepare_cached(&format!(
+                "SELECT path, size_bytes, modified_at, collected, asset_id, leaving
+                 FROM watch_seen WHERE rule_id = ?1{only}"
+            ))
             .and_then(|mut statement| {
                 statement
-                    .query_map([rule_id], |row| {
-                        let path = PathBuf::from(row.get::<_, String>(0)?);
-                        Ok((path, (row.get(1)?, row.get(2)?)))
+                    .query_map(rusqlite::params_from_iter(wanted), |row| {
+                        let seen = Seen {
+                            stamp: (row.get(1)?, row.get(2)?),
+                            collected: row.get(3)?,
+                            asset_id: row.get(4)?,
+                            leaving: row.get(5)?,
+                        };
+                        Ok((PathBuf::from(row.get::<_, String>(0)?), seen))
                     })?
                     .collect()
             })
+            .map_err(db_error)
+    }
+
+    /// 原文件移走了，或者用不着移了。
+    fn left(&self, rule_id: &str, path: &Path) -> Result<(), String> {
+        self.0
+            .execute(
+                "UPDATE watch_seen SET leaving = 0 WHERE rule_id = ?1 AND path = ?2",
+                params![rule_id, path.to_string_lossy()],
+            )
+            .map(|_| ())
             .map_err(db_error)
     }
 
@@ -144,80 +215,96 @@ fn remember(
     connection: &Connection,
     rule_id: &str,
     path: &Path,
-    (size, modified): &Stamp,
-    collected: bool,
+    seen: &Seen,
 ) -> Result<(), rusqlite::Error> {
     connection
         .prepare_cached(
             r#"
-            INSERT INTO watch_seen (rule_id, path, size_bytes, modified_at, collected, seen_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            INSERT INTO watch_seen
+              (rule_id, path, size_bytes, modified_at, collected, asset_id, leaving, seen_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ON CONFLICT(rule_id, path) DO UPDATE SET
               size_bytes = excluded.size_bytes, modified_at = excluded.modified_at,
-              collected = excluded.collected, seen_at = excluded.seen_at
+              collected = excluded.collected, asset_id = excluded.asset_id,
+              leaving = excluded.leaving, seen_at = excluded.seen_at
             "#,
         )?
         .execute(params![
             rule_id,
             path.to_string_lossy(),
-            size,
-            modified,
-            collected,
+            seen.stamp.0,
+            seen.stamp.1,
+            seen.collected,
+            seen.asset_id,
+            seen.leaving,
             now_rfc3339()
         ])
         .map(|_| ())
 }
 
-/// 文件夹里（连同下级）现在有哪些要收的文件。隐藏的、没下载完的、别的软件的临时文件不算，链接也不跟。
-fn files_in(folder: &Path) -> Result<Vec<(PathBuf, Stamp)>, String> {
-    let mut files = Vec::new();
-    let mut folders = vec![fs::read_dir(folder).map_err(io_error)?];
-    while let Some(entries) = folders.pop() {
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if is_passing(&entry.file_name().to_string_lossy()) {
-                continue;
-            }
-            if kind.is_dir() {
-                match fs::read_dir(entry.path()) {
-                    Ok(inner) => folders.push(inner),
-                    Err(error) => log(
-                        "warn",
-                        "watchReadFailed",
-                        "盯着的文件夹里有一处读不了。",
-                        serde_json::json!({ "error": error.to_string() }),
-                    ),
-                }
-            } else if kind.is_file() {
-                // 列出来以后刚好没了的，下次就看不到了。
-                if let Ok(stamp) = operation::file_stamp(&entry.path()) {
-                    files.push((entry.path(), stamp));
-                }
-            }
-        }
-    }
-    files.sort();
-    Ok(files)
+/// 从盯着的文件夹收的一批，跟着进库计划走：断电以后接着放完的，也要记进收过的，不然又收一遍。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(in super::super) struct Notes {
+    rule_id: String,
+    /// 收好以后还要移走原文件。
+    leaving: bool,
+    files: Vec<NotedFile>,
 }
 
-fn is_passing(name: &str) -> bool {
-    let name = name.to_lowercase();
-    name.starts_with('.')
-        || name.starts_with("~$")
-        || matches!(name.as_str(), "thumbs.db" | "desktop.ini")
-        || [
-            ".part",
-            ".partial",
-            ".crdownload",
-            ".download",
-            ".tmp",
-            ".opdownload",
-        ]
+/// 第几件是哪个文件，收的时候什么样子。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct NotedFile {
+    index: usize,
+    path: PathBuf,
+    stamp: Stamp,
+}
+
+impl Notes {
+    /// 只留取到了的，没取到的下次还要收。
+    pub(super) fn keep(&mut self, taken: &HashSet<usize>) {
+        self.files.retain(|file| taken.contains(&file.index));
+    }
+}
+
+/// 这一批进了库，或者库里本来就有：记进收过的。放好以后又被用户挪走的也算收过。没收成的不记。
+pub(super) fn note_collected(
+    state: &RepositoryState,
+    notes: &Notes,
+    response: &GatherResponse,
+) -> Result<(), String> {
+    let mut ledger = Ledger::open(state)?;
+    // 断电以后规则可能已经不要了。
+    if !ledger
+        .rules()?
         .iter()
-        .any(|ending| name.ends_with(ending))
-        || is_unlisted_name(&name)
+        .any(|rule| rule.rule_id == notes.rule_id)
+    {
+        return Ok(());
+    }
+    let failed = |index| response.failed.iter().any(|one| one.index == index);
+    let transaction = ledger.0.transaction().map_err(db_error)?;
+    for file in notes.files.iter().filter(|file| !failed(file.index)) {
+        let known = response
+            .duplicates
+            .iter()
+            .find(|one| one.index == file.index);
+        let new = response
+            .collected
+            .iter()
+            .find(|one| one.index == file.index);
+        let asset_id = match (known, new) {
+            (Some(known), _) => known.asset_id.clone(),
+            (None, new) => new.and_then(|new| new.asset_id.clone()),
+        };
+        let seen = Seen {
+            stamp: file.stamp.clone(),
+            collected: known.is_none(),
+            leaving: notes.leaving && asset_id.is_some(),
+            asset_id,
+        };
+        remember(&transaction, &notes.rule_id, &file.path, &seen).map_err(db_error)?;
+    }
+    transaction.commit().map_err(db_error)
 }
 
 /// 今天（本机时区）零点，写成和 [`now_rfc3339`] 一样的 UTC。
@@ -237,6 +324,7 @@ pub(in super::super) fn list_watch_rules(
 ) -> Result<Vec<WatchRule>, String> {
     let ledger = Ledger::open(state)?;
     let today = midnight();
+    let libraries = Libraries::load(state)?;
     let (_, connection) = open_repository(state, repo_id)?;
     let rules = ledger.rules()?.into_iter();
     rules
@@ -248,6 +336,8 @@ pub(in super::super) fn list_watch_rules(
                 Some("要收进去的文件夹不在了".to_string())
             } else if !rule.source.is_dir() {
                 Some("盯着的文件夹不在了".to_string())
+            } else if let Some(name) = libraries.nested_with(&rule.source) {
+                Some(nested(&name))
             } else {
                 status.problem
             };
@@ -265,6 +355,10 @@ pub(in super::super) fn list_watch_rules(
             })
         })
         .collect()
+}
+
+fn nested(library: &str) -> String {
+    format!("这个文件夹和资源库「{library}」套在一起，停下不收了")
 }
 
 /// 规则收进的文件夹现在在哪；不在了时是空的。
@@ -313,13 +407,8 @@ pub(in super::super) fn save_watch_rule(
         canonicalize_local_path(other)
             .is_ok_and(|other| real.starts_with(&other) || other.starts_with(&real))
     };
-    for repository in state.list_repositories_without_asset_counts()? {
-        if overlaps(Path::new(&repository.path)) {
-            return Err(format!(
-                "这个文件夹和资源库「{}」套在一起，不能盯着它",
-                repository.name
-            ));
-        }
+    if let Some(name) = Libraries::load(state)?.nested_with(&source) {
+        return Err(format!("这个文件夹和资源库「{name}」套在一起，不能盯着它"));
     }
     let others = rules
         .iter()

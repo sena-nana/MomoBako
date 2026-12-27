@@ -87,6 +87,8 @@ impl RepositoryRuntime {
 
     /// Performs best-effort cleanup for long-lived helper processes before app shutdown.
     pub fn shutdown_helpers(&self) {
+        // 盯着文件夹的线程要等它停下，之后不再碰服务目录。
+        self.repository_state.stop_watching();
         // 加密包解开的内容不留在磁盘上。
         crate::services::mutsuki_host::close_all_archives();
         let _ = self

@@ -51,6 +51,7 @@ fn response(collected: &[&str], known: &[&str]) -> GatherResponse {
                 thumbnail_path: None,
                 is_folder: false,
                 merged: true,
+                unmerged: false,
                 replaced: false,
             })
             .collect(),
@@ -81,6 +82,12 @@ fn what_came_in_is_told_only_in_its_folder() {
     );
     assert_eq!(outcome.known_title(), "这张库里有了");
     assert_eq!(outcome.known_note(), "在「海报」，标签和来历并过去了");
+    let mut folder = outcome.clone();
+    (folder.known[0].merged, folder.known[0].unmerged) = (false, true);
+    assert_eq!(
+        folder.known_note(),
+        "在「海报」。文件夹记不了标签和来历，它的没有并过去"
+    );
     assert!(model.gather.outcome_in("海报").is_none());
     assert!(model.gather.is_fresh("夏日企划/b.png"));
     assert!(!model.gather.is_fresh("海报/旧.png"));

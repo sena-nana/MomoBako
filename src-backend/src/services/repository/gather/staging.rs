@@ -44,6 +44,7 @@ pub(super) struct Parcel {
     /// 和不和库里的比。
     pub(super) compare: bool,
     pub(super) trashed: bool,
+    pub(super) instead_of: Option<Superseded>,
     /// 是从库里哪儿复制来的。
     pub(super) copied_from: Option<String>,
     /// 定下来放在哪，进库以前写好；断电以后靠它知道放没放。
@@ -199,7 +200,9 @@ pub(in super::super) fn recover_unfinished(
         let finished = staging.load_plan().and_then(|plan| match plan {
             Some(mut plan) => {
                 let mut response = GatherResponse::default();
-                commit(state, &staging, &mut plan, &mut None, &mut response).map(|()| {
+                let done = commit(state, &staging, &mut plan, &mut None, &mut response)
+                    .and_then(|()| plan.note(state, &response));
+                done.map(|()| {
                     log(
                         "info",
                         "recovered",

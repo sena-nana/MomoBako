@@ -5,7 +5,9 @@
 
 use self::plan::{flatten_folder_nodes, warning, AssetPlan, ConversionPlan};
 use self::planner::build_conversion_plan;
-use super::gather::{Collector, Gather, Job, Placed, Sentence, Source, Wanted};
+use super::gather::{
+    is_kept_apart, Collector, Gather, Job, Libraries, Placed, Sentence, Source, Wanted,
+};
 use super::*;
 use std::collections::BTreeMap;
 
@@ -38,6 +40,16 @@ pub(crate) fn import_eagle_library(
         mode => return Err(format!("unsupported eagle import mode: {mode}")),
     };
 
+    if let Some(name) = Libraries::load(state)?
+        .nested_with(&library_root)
+        .filter(|_| moving)
+    {
+        // 移走删掉的会是资源库自己的文件。
+        return Err(format!(
+            "这个 Eagle 资源库和资源库「{name}」套在一起，只能复制，不能移动"
+        ));
+    }
+
     let mut plan = build_conversion_plan(&library_root, &request.repo_id, &parent)?;
     let mut warnings = std::mem::take(&mut plan.warnings);
     let folders = flatten_folder_nodes(&plan.folder_nodes);
@@ -56,7 +68,6 @@ pub(crate) fn import_eagle_library(
 
     let mut summary = EagleLibraryImportSummary::default();
     let mut aside = Vec::new();
-    let mut kept = Vec::new();
     let response = gather.run_job(Job {
         folders: folders.clone(),
         // 同一个 Eagle 库里内容一样的两件是用户自己留着的，照样都收。
@@ -70,9 +81,6 @@ pub(crate) fn import_eagle_library(
                 thumbnail_root: state.repository_thumbnail_root(&repo)?,
             };
             summary = write.run(&mut aside)?;
-            if moving {
-                kept = kept_well(&root, &plan, placed, duplicates);
-            }
             Ok(())
         })),
         ..Job::new(
@@ -98,6 +106,11 @@ pub(crate) fn import_eagle_library(
                 .into(),
         );
     }
+    // 核对要把两边从头读一遍，不占写锁，删以前做。
+    let kept = match moving {
+        true => kept_well(&Libraries::load(state)?, &root, &plan, &response),
+        false => Vec::new(),
+    };
     for index in kept {
         let folder = &plan.assets[index].source_info_dir;
         if let Err(error) = fs::remove_dir_all(folder) {
@@ -254,21 +267,51 @@ impl Write<'_, '_, '_> {
     }
 }
 
-/// 库里那份从头读一遍，和 Eagle 那边内容一样的才算收好了。没收成的、对不上的，Eagle 那边都留着。
+/// 库里那份从头读一遍，和 Eagle 那边内容一样、又不是同一个文件的才算收好了。没收成的、对不上的，Eagle 那边都留着。
 fn kept_well(
+    libraries: &Libraries,
     root: &Path,
     plan: &ConversionPlan,
-    placed: &[Placed],
-    duplicates: &[GatherDuplicate],
+    response: &GatherResponse,
 ) -> Vec<usize> {
-    let places = placed.iter().map(|one| (one.index, &one.path));
-    let known = duplicates.iter().map(|one| (one.index, &one.path));
-    let same = |(index, path): &(usize, &String)| {
-        let source = &plan.assets[*index].source_file;
-        let expected = file_sha256_hash(source);
-        expected.is_ok_and(|hash| file_sha256_hash(&root.join(path)).as_ref() == Ok(&hash))
+    let trash = load_trash_manifest(root).unwrap_or_else(|error| {
+        crate::app_log!(
+            "warn",
+            "repository.eagle",
+            "trashUnreadable",
+            "回收站清单读不出来，Eagle 里删掉的那些不移走。",
+            serde_json::json!({ "error": error })
+        );
+        TrashManifest::default()
+    });
+    let trash = trash.entries;
+    let placed = response.collected.iter().map(|one| (one.index, &one.path));
+    let known = response.duplicates.iter().map(|one| (one.index, &one.path));
+    let well = |(index, path): &(usize, &String)| {
+        let asset = &plan.assets[*index];
+        let source = &asset.source_file;
+        // Eagle 里已经删掉的收进来就进了回收站，去那里找。
+        let kept = match asset.is_deleted {
+            true => trash.iter().rev().find(|one| one.original_path == **path),
+            false => None,
+        };
+        let kept = kept.map_or_else(
+            || root.join(path),
+            |one| repository_trash_dir(root).join(&one.trash_path),
+        );
+        is_kept_apart(libraries, source, &kept)
+            .inspect_err(|error| {
+                crate::app_log!(
+                    "warn",
+                    "repository.eagle",
+                    "sourceKept",
+                    "Eagle 那边的原文件没有移走。",
+                    serde_json::json!({ "path": source, "error": error })
+                );
+            })
+            .is_ok()
     };
-    let kept = places.chain(known).filter(same);
+    let kept = placed.chain(known).filter(well);
     kept.map(|(index, _)| index).collect()
 }
 

@@ -13,6 +13,37 @@ pub(super) struct Existing {
     pub(super) asset_id: Option<String>,
 }
 
+/// 要换掉的那件：是哪个素材，当时是什么内容。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(in super::super) struct Superseded {
+    pub(super) asset_id: String,
+    pub(super) hash: String,
+}
+
+impl Superseded {
+    /// 它现在在哪。内容变过、不在了的不能换，是空的。
+    pub(super) fn current_path(
+        &self,
+        connection: &Connection,
+        root: &Path,
+    ) -> Result<Option<String>, String> {
+        let known = connection
+            .query_row(
+                "SELECT path, size_bytes, modified_at FROM assets
+                 WHERE asset_id = ?1 AND hash = ?2 AND status != 'deleted' AND is_virtual = 0",
+                [&self.asset_id, &self.hash],
+                |row| Ok((row.get::<_, String>(0)?, (row.get(1)?, row.get(2)?))),
+            )
+            .optional()
+            .map_err(db_error)?;
+        Ok(known
+            .filter(|(path, stamp)| {
+                operation::file_stamp(&root.join(path)).is_ok_and(|now| now == *stamp)
+            })
+            .map(|(path, _)| path))
+    }
+}
+
 pub(super) struct Library<'l> {
     pub(super) connection: &'l Connection,
     pub(super) repo_id: &'l str,

@@ -47,6 +47,10 @@ CREATE TABLE IF NOT EXISTS watch_seen (
   size_bytes INTEGER NOT NULL,
   modified_at TEXT NOT NULL,
   collected INTEGER NOT NULL,
+  -- 是库里的哪一件。
+  asset_id TEXT,
+  -- 收好了，原文件还没移走。
+  leaving INTEGER NOT NULL,
   seen_at TEXT NOT NULL,
   PRIMARY KEY (rule_id, path)
 ) WITHOUT ROWID;

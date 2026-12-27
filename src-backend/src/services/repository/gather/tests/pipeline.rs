@@ -272,3 +272,36 @@ fn folder_tags_follow_the_folder() {
     set("画", &[]);
     assert_eq!(read("画").expect("rule"), [""; 0]);
 }
+
+/// 取的时候算过的哈希直接用，拿着写锁时一个文件也不从头读。
+#[test]
+fn nothing_is_hashed_again_under_the_write_lock() {
+    let yard = Yard::new("gather-hash-once");
+    yard.file("整个/内/二.png", "二");
+    let request = yard.request(vec![yard.file("一.png", "一"), yard.outside_path("整个")]);
+    let response = Gather {
+        locked: &|work| test_support::locked_without_hashing(work),
+        ..test_support::gather_on(&yard.bench.state)
+    }
+    .run(request)
+    .expect("gather");
+    assert_eq!(response.collected.len(), 2);
+    yard.bench.assert_consistent("哈希是取的时候算的");
+    // 索引里的哈希是对的，查重认得出来。
+    let again = yard.gather(vec![yard.outside_path("一.png"), yard.outside_path("整个")]);
+    assert_eq!((again.collected.len(), again.duplicates.len()), (0, 2));
+}
+
+/// 文件夹没有放标签和来历的地方，有要并的就说没有并。
+#[test]
+fn a_duplicate_folder_says_that_nothing_was_merged() {
+    let yard = Yard::new("gather-folder-unmerged");
+    yard.file("整个/一.png", "一");
+    yard.gather(vec![yard.outside_path("整个")]);
+    let mut request = yard.request(vec![yard.outside_path("整个")]);
+    let plain = yard.run(request.clone()).duplicates.remove(0);
+    assert!(plain.is_folder && !plain.merged && !plain.unmerged);
+    request.items[0].tags = vec!["参考".into()];
+    let tagged = yard.run(request).duplicates.remove(0);
+    assert!(!tagged.merged && tagged.unmerged);
+}

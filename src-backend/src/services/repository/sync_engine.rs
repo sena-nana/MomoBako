@@ -269,7 +269,7 @@ fn discovered_file_content_hash(
         }
     }
 
-    file_sha256_hash(discovered_file_absolute_path(file)?).map_err(sync_sql_error)
+    file.content_hash().map_err(sync_sql_error)
 }
 
 fn merged_discovered_source_payload(

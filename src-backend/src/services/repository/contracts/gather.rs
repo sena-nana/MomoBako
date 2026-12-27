@@ -124,6 +124,9 @@ pub struct GatherDuplicate {
     pub is_folder: bool,
     /// 标签或来历真的并过去了一些。
     pub merged: bool,
+    /// 有标签或来历要并，可是已有的是文件夹，没有地方放，没有并。
+    #[serde(default)]
+    pub unmerged: bool,
     /// 按「换掉旧的」挪过来了。
     pub replaced: bool,
 }

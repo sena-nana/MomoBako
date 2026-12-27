@@ -18,14 +18,6 @@ impl RepositoryState {
         browser::import_entries_cancellable(self, request, &NeverCancelled)
     }
 
-    pub(crate) fn import_entries_cancellable(
-        &self,
-        request: FileImportRequest,
-        cancellation: &dyn CancellationCheck,
-    ) -> Result<FileImportResponse, String> {
-        browser::import_entries_cancellable(self, request, cancellation)
-    }
-
     pub fn add_external_assets(
         &self,
         request_id: String,
@@ -240,6 +232,11 @@ impl RepositoryState {
 
     pub fn delete_watch_rule(&self, rule_id: &str) -> Result<(), String> {
         gather::delete_watch_rule(self, rule_id)
+    }
+
+    /// 不再盯着文件夹，等后台线程走完才返回。程序退出前调用。
+    pub(crate) fn stop_watching(&self) {
+        self.watching.stop();
     }
 
     /// 撤销或重做一件事；不说是哪一件时按这个窗口自己做的先后。
