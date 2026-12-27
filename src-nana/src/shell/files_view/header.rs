@@ -344,7 +344,16 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
             .prop::<String, fields::text::value>(read(|view| format!("{}排成", view.direction)))
             .visible(move || sentence.with(|view| view.sorted))
             .key("file-sentence-layout"),
-        toolbar::layout_menu(signals.arrange),
+        style::tight(
+            toolbar::layout_menu(signals.arrange),
+            widget(style::full_stop())
+                .visible(move || {
+                    let more = sentence.with(|view| view.savable || !view.gathered.is_empty());
+                    more || watch.told()
+                })
+                .key("file-sentence-end")
+                .into_any(),
+        ),
         style::text_action(
             "library-view-retry",
             || "重试".into(),
@@ -353,12 +362,6 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
             || Some(file_message(FilesMessage::RetryLibraryView)),
         ),
         toolbar::place_actions(signals.arrange),
-        widget(style::sentence("。"))
-            .visible(move || {
-                let more = sentence.with(|view| view.savable || !view.gathered.is_empty());
-                more || watch.told()
-            })
-            .key("file-sentence-end"),
         style::word_action(
             "file-save-search",
             "存成智能文件夹",

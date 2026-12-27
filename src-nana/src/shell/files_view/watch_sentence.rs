@@ -16,12 +16,12 @@ use super::super::ShellViewModel;
 use super::super::hot::ModelField;
 use super::super::sidebar_view::parts::PopoverOpen;
 use super::super::watch::{Editing, WatchMessage, watch_message};
-use super::smart_sentence::{trigger_style, word_look};
+use super::smart_sentence::{spaced_trigger_style, word_look};
 use super::style;
 use super::toolbar::ItemChecked;
 use crate::backend::services::repository::WatchRule;
 use crate::shell::field_bind::StyleField;
-use crate::theme_map::tiers;
+use crate::theme_map::tiers::{self, Edge};
 
 /// 说「盯着哪里」的浮层宽。
 const SOURCE_WIDTH: f32 = 372.0;
@@ -110,8 +110,7 @@ pub(super) fn words(signals: WatchSignals) -> AnyView {
         .visible(move || view.with(View::tags_told))
         .children((
             widget(style::sentence("收进这里的都加上标签")),
-            folder,
-            widget(style::sentence("。")),
+            style::tight(folder, widget(style::full_stop()).into_any()),
         ))
         .key("folder-tags-sentence");
     (rules, folder).into_any()
@@ -140,7 +139,7 @@ fn rule(id: String, signals: WatchSignals) -> AnyView {
         .trigger("收进来以后原文件怎么办")
         .bare_trigger(true)
         .width(200.0)
-        .trigger_style(trigger_style());
+        .trigger_style(spaced_trigger_style(&[Edge::Left]));
     fate.popover.alignment = PopoverAlignment::Start;
     let choice = |label: &'static str, on: bool| {
         let (id, moves) = (id.clone(), moves.clone());
@@ -184,10 +183,8 @@ fn rule(id: String, signals: WatchSignals) -> AnyView {
                 .into()
             })
             .key(format!("watch-says-{key}")),
-        tags,
-        widget(style::sentence("，原文件")),
-        fate,
-        widget(style::sentence("。")),
+        style::tight(tags, widget(style::sentence("，原文件")).into_any()),
+        style::tight(fate.into_any(), widget(style::full_stop()).into_any()),
     ))
     .into_any()
 }
@@ -367,13 +364,18 @@ fn anchored(
         move || view.with(|view| view.editing.as_ref() == Some(&editing))
     };
     let was_open = open.clone();
+    // 盯着哪里写在句子开头，前面是上一句的句号。
+    let apart: &[Edge] = match editing {
+        Editing::Source(_) => &[],
+        _ => &[Edge::Left],
+    };
     let popover = Popover::new()
         .trigger(name)
         .bare_trigger(true)
         .alignment(PopoverAlignment::Start)
         .gap(tiers::space_px(SpacingStep::Sm))
         .padding(tiers::space_px(SpacingStep::Xl))
-        .trigger_style(trigger_style())
+        .trigger_style(spaced_trigger_style(apart))
         .width(width);
     widget(popover)
         .prop::<bool, PopoverOpen>(open.clone())
