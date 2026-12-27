@@ -146,7 +146,7 @@ use self::plugin::{
     ensure_repository_backend_runtime_available, is_source_plugin, load_plugin_config_values,
     load_plugin_settings, migrate_builtin_plugin_data_dirs, parse_plugin_manifest_with_source,
     parser_block_reason, plugin_legacy_ids, plugins_told_at_start,
-    read_plugin_manifest_from_archive, resolve_plugin_manifest_dependencies,
+    read_plugin_manifest_from_archive, refuse_reserved_ids, resolve_plugin_manifest_dependencies,
     shutdown_helper_state_dir,
 };
 pub(crate) use self::plugin::{

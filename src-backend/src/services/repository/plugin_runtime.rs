@@ -625,6 +625,17 @@ fn read_plugin_manifests_from_dir_with_provenance(
     Ok(manifests)
 }
 
+/// 直接放进插件目录的包不是随附的，同样不能用官方前缀。
+///
+/// 测试用旧格式的包顶替官方插件，默认不查，要测的自己打开。
+fn refuse_official_ids(manifest: &PluginManifest) -> Result<(), String> {
+    #[cfg(test)]
+    if !super::test_plugin::checks_loose_plugin_ids() {
+        return Ok(());
+    }
+    refuse_reserved_ids(manifest)
+}
+
 pub(super) fn read_discovered_plugin_manifest_from_directory(
     plugin_dir: &Path,
 ) -> Result<Option<DiscoveredPluginManifest>, String> {
@@ -637,6 +648,7 @@ pub(super) fn read_discovered_plugin_manifest_from_directory(
     // 没打包的目录没有经过包校验，清单里自己写的来源和信任级别不算数。
     manifest.provenance = Some("legacy".to_string());
     manifest.trust_level = Some("legacy".to_string());
+    refuse_official_ids(&manifest)?;
     Ok(Some(DiscoveredPluginManifest {
         manifest,
         archive_path: plugin_dir.to_path_buf(),
@@ -660,6 +672,7 @@ fn read_discovered_plugin_manifest_from_archive_with_provenance(
     }
     let (raw, manifest_prefix) = read_plugin_manifest_from_archive(archive_path)?;
     let mut manifest = parse_plugin_manifest_with_source(&raw, None)?;
+    refuse_official_ids(&manifest)?;
     manifest.package_hash = Some(sha256_path(archive_path)?);
     manifest.provenance = Some("legacy".to_string());
     manifest.trust_level = Some("legacy".to_string());

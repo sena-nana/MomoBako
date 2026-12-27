@@ -528,7 +528,7 @@ fn tasks_only_use_local_libraries_and_the_plugins_own() {
     }
 }
 
-/// 存缩略图会写文件，从网上取的还要联网；别的动作照旧只要读。
+/// 存和清除缩略图会写文件，从网上取的还要联网；别的动作照旧只要读。
 #[test]
 fn saving_a_thumbnail_needs_write_and_a_remote_one_network() {
     let url = json!("https://example.com/a.jpg");
@@ -555,6 +555,8 @@ fn saving_a_thumbnail_needs_write_and_a_remote_one_network() {
         (write, json!("save"), &Value::Null, true),
         (write, json!("save"), &url, false),
         (online, json!("save"), &url, false),
+        (read, json!("clear"), &Value::Null, false),
+        (write, json!("clear"), &Value::Null, true),
         (read, json!("ensure"), &url, false),
         (all, json!("save"), &url, true),
     ] {

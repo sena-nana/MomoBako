@@ -363,8 +363,9 @@ role = "office-convert-helper"
 - `compat.sdkVersion` 当前为 `1`
 - 旧顶层 `kind` 仍保留
 - `legacyPluginIds` 为可选别名字段；当前官方插件默认留空，仅在明确需要宿主侧别名迁移时才使用
-- 一个编号只认一个插件。`momobako.` 和 `builtin.` 开头的编号留给官方插件，用户安装的插件编号和 `legacyPluginIds` 都不能用（不分大小写），装不上，直接放进插件目录也读不进来
-- `legacyPluginIds` 不能是别的插件的编号或旧编号，这样的包装不上；直接放进插件目录时，有争议的旧编号对谁都不生效
+- 一个编号只认一个插件。`momobako.` 和 `builtin.` 开头的编号留给官方插件，不是随附的插件，编号和 `legacyPluginIds` 都不能用（不分大小写），装不上，直接放进插件目录也读不进来
+- `legacyPluginIds` 不能是别的插件的编号或旧编号，这样的包装不上；直接放进插件目录时，几个插件争一个旧编号时归随附的官方插件，都不是随附的就对谁都不生效
+- 换了编号的新版本在 `legacyPluginIds` 写旧编号。安装不会替用户换掉旧包，会提示先在插件管理里删掉旧的再装；装好以后用旧编号登记的资源库认到新插件，设置要重新填
 - 本轮不支持同一 `pluginId` 多版本并存
 - 若 `<serviceRoot>/plugins` 中出现重复 `pluginId`，当前策略是拒绝安装第二个包
 `plugin.project.json` 用于描述该独立工程的本地构建方式，例如：

@@ -696,7 +696,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 
 - `GET /plugins`
   - List runtime-discovered plugin manifests and capabilities
-  - Runtime discovery scans bundled packages under `<serviceRoot>/plugins/builtin` and user packages under `<serviceRoot>/plugins/user`; root-level packages remain a legacy compatibility input.
+  - Runtime discovery scans bundled packages under `<serviceRoot>/plugins/builtin` and user packages under `<serviceRoot>/plugins/user`; root-level packages remain a legacy compatibility input. Only bundled packages may use `momobako.` or `builtin.` ids; any other package or folder that does is listed as unreadable. When several plugins claim one legacy id, a bundled plugin gets it; without one, nobody does. Installing never replaces another package: a package whose `legacyPluginIds` names an installed user plugin is refused with a message that says to delete that plugin first.
   - Manifest fields include host-owned `packageFormatVersion`, `packageHash`, `provenance`, `trustLevel`, `deployment`, `targetTriple`, and the existing `pluginId`, `legacyPluginIds`, `name`, `version`, `type`, `kind`, `category`, `description`, `capabilities`, `enabled`, `sdk`, `entry`, `source`, `runtime`, `permissions`, `requires`, `optional`, `contributes`, `compat`, `status`, `dependencyStatus`, `disableReason`, `degraded`, and `degradationReason`.
   - Plugins only come in backend forms. `sdk` is always `backend`, and `runtime` is one of:
     - `native-dylib`: a Mutsuki ABI v2 library loaded in-process (bundled plugins only), package `deployment: "abi"`, entry `entry.backend.library`.
@@ -1007,7 +1007,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 | 界面调用里的素材快照 | `ui.data`、`ui.event` 带素材 | `readMetadata` |
 | 界面调用交回的候选动作 | `metadata.update`、`entry.rename`、`entry.move` | 依次是 `writeCandidates`、`suggestRename`、`suggestMove` |
 | 宿主长任务：准备播放、生成缩略图 | 进程内插件经任务网关提交。资源库要合下面的「任务能用谁的资源库」 | `filesystem:read` 或 `readRepository` 任一 |
-| 宿主长任务：存自定义缩略图 | `momobako.thumbnail.request` 的 `action` 是 `save` | 上一行的，加 `filesystem:write` |
+| 宿主长任务：存、清除自定义缩略图 | `momobako.thumbnail.request` 的 `action` 是 `save` 或 `clear` | 上一行的，加 `filesystem:write` |
 | 宿主长任务：从网上取封面 | `momobako.thumbnail.request` 写了 `sourceUrl` | 上面两行的，加 `network` |
 | 宿主长任务：收集 `momobako.entry.gather` | 同上，网址由宿主联网取，不论这次有没有网址都要。资源库要合「任务能用谁的资源库」 | `network` 和 `filesystem:write` |
 | 宿主长任务：下载歌单 `momobako.playlist.download` | 同上，由宿主代为联网和写文件。`sourceRepositoryId` 只能是自己这个来源插件的资源库，写了别的、没写或找不到就整批拒绝 | `network` 和 `filesystem:write` |

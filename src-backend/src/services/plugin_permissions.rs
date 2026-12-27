@@ -331,7 +331,7 @@ fn payload_task_requirements(task: &Task) -> Vec<AnyOf> {
         return required;
     }
     if let Ok(request) = request::<ThumbnailRequestTask>(task) {
-        if request.action.as_deref() == Some("save") {
+        if matches!(request.action.as_deref(), Some("save" | "clear")) {
             required.push(FILE_WRITE);
         }
         if request.source_url.is_some_and(|url| !url.trim().is_empty()) {
