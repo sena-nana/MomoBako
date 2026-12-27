@@ -14,8 +14,10 @@ fn move_away(
         entry: file,
         file,
         stamp: Some(stamp.clone()),
+        kept: kept.to_path_buf(),
+        rule_id: None,
     };
-    take_away(state, &original, kept, &NeverCancelled)
+    take_away(state, &[original], &NeverCancelled).remove(0)
 }
 
 #[test]

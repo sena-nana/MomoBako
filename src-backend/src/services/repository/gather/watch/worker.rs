@@ -5,6 +5,7 @@
 //!
 //! 两个程序同时开着时，每条规则只有拿到系统锁的那个收，另一个等着接手。
 
+use super::take_away::{settle_left, Whose};
 use super::*;
 use std::{
     collections::BTreeSet,
@@ -38,6 +39,8 @@ const RETRY_AT_MOST: Duration = Duration::from_secs(60 * 60);
 #[derive(Default)]
 pub(in super::super::super) struct Watching {
     now: Mutex<BTreeMap<String, Post>>,
+    /// 不归哪条规则管的、改了名没能改回来的原文件。
+    others: Mutex<Stuck>,
     pub(super) listener: Mutex<Option<listen::Listener>>,
     pub(super) stopping: AtomicBool,
 }
@@ -79,7 +82,7 @@ struct Post {
     /// 收好了、原文件还没移走的。
     leaving: HashMap<PathBuf, Leaving>,
     /// 改成了临时名字、还没能改回来的原文件，和为什么。
-    stuck: HashMap<PathBuf, String>,
+    stuck: Stuck,
     /// 最早什么时候又有事做。
     next: Option<Instant>,
     status: Status,
@@ -95,6 +98,29 @@ struct Waiting {
     /// 从什么时候起一直有人占着，试过几次。
     busy: Option<(Instant, u32)>,
     trouble: Trouble,
+}
+
+/// 改成了临时名字、还没能改回来的原文件。
+#[derive(Default)]
+struct Stuck {
+    files: HashMap<PathBuf, String>,
+    /// 有没办成的时，最早什么时候再试。
+    retry_at: Option<Instant>,
+    trouble: Trouble,
+}
+
+impl Stuck {
+    /// 到了时候就再试一次。一次比一次隔得久，找起来可能要翻整个文件夹。
+    fn settle(&mut self, state: &RepositoryState, whose: &Whose<'_>, at: Instant) {
+        if self.retry_at.is_some_and(|retry_at| retry_at > at) {
+            return;
+        }
+        self.files = settle_left(state, whose);
+        match self.files.values().min().cloned() {
+            Some(reason) => self.retry_at = Some(at + self.trouble.again(reason)),
+            None => *self = Self::default(),
+        }
+    }
 }
 
 impl Waiting {
@@ -169,6 +195,8 @@ impl Watching {
         // 删掉的、停了的放开锁。
         posts.retain(|id, _| rules.iter().any(|rule| rule.rule_id == *id && !rule.paused));
         let mut folders = BTreeSet::new();
+        // 这一轮由自己的规则收拾条子的。
+        let mut tended = Vec::new();
         for rule in rules.iter().filter(|rule| !rule.paused) {
             let post = posts.entry(rule.rule_id.clone()).or_default();
             let before = post.status.problem.clone();
@@ -184,7 +212,13 @@ impl Watching {
             // 每一轮都重新核对：建规则的时候没有套在一起，后来可能有了。
             let looked = match libraries.nested_with(&rule.source) {
                 Some(name) => Err(nested(&name)),
-                None => post.look(&round),
+                None => {
+                    let looked = post.look(&round);
+                    if post.lock.is_some() {
+                        tended.push((rule.rule_id.as_str(), rule.source.as_path()));
+                    }
+                    looked
+                }
             };
             post.status.problem = match looked {
                 Ok(()) => post.trouble(),
@@ -205,7 +239,10 @@ impl Watching {
             }
             folders.insert(rule.source.clone());
         }
-        let next = posts.values().filter_map(|post| post.next).min();
+        let mut others = self.others.lock().unwrap_or_else(PoisonError::into_inner);
+        others.settle(state, &Whose::Others(&tended), at);
+        let next = posts.values().filter_map(|post| post.next);
+        let next = next.chain(others.retry_at).min();
         *self.lock_now() = posts;
         Ok(Passed { next, folders })
     }
@@ -248,7 +285,8 @@ impl Post {
             self.next = Some(round.at + LOOK_EVERY);
             return Ok(());
         }
-        self.stuck = super::take_away::settle_left(round.state, Some(&round.rule.source));
+        let whose = Whose::Rule(&round.rule.rule_id, &round.rule.source);
+        self.stuck.settle(round.state, &whose, round.at);
         let due = self.over_at.is_none_or(|over_at| over_at <= round.at);
         let rest = match round.look.everything
             || due
@@ -269,11 +307,10 @@ impl Post {
         }
         let waiting = self.waiting.values().map(|waiting| waiting.ready_at);
         let leaving = self.leaving.values().map(|leaving| leaving.retry_at);
-        let stuck = (!self.stuck.is_empty()).then(|| round.now() + LOOK_EVERY);
         self.next = waiting
             .chain(leaving)
             .chain(self.over_at)
-            .chain(stuck)
+            .chain(self.stuck.retry_at)
             .min();
         Ok(())
     }
@@ -486,13 +523,17 @@ impl Post {
     fn take_away_due(&mut self, round: &Round<'_>) -> Result<(), String> {
         let due = self.leaving.iter();
         let due = due.filter(|(_, leaving)| leaving.retry_at <= round.at);
-        for path in due.map(|(path, _)| path.clone()).collect::<Vec<_>>() {
+        let mut due = due.map(|(path, _)| path.clone()).collect::<Vec<_>>();
+        due.sort();
+        // 核对过原文件还是那样、库里那份在哪的，一起移。
+        let mut ready = Vec::with_capacity(due.len());
+        for path in due {
             let Some(leaving) = self.leaving.get_mut(&path) else {
                 continue;
             };
-            if self.stuck.contains_key(&path) {
+            if self.stuck.files.contains_key(&path) {
                 // 它现在是临时名字，先等它改回来。
-                leaving.retry_at = round.at + LOOK_EVERY;
+                leaving.retry_at = self.stuck.retry_at.unwrap_or(round.at);
                 continue;
             }
             // 整个文件夹都不在是盘没接上，不能当成原文件没了。
@@ -500,30 +541,46 @@ impl Post {
                 |_| !round.rule.source.is_dir(),
                 |stamp| stamp == leaving.seen.stamp,
             );
-            let outcome = if !same {
-                Ok(())
-            } else {
-                kept_at(round.state, &round.rule.repo_id, &leaving.seen).and_then(|kept| {
-                    let original = Original {
-                        entry: &path,
-                        file: &path,
-                        stamp: Some(leaving.seen.stamp.clone()),
-                    };
-                    take_away(round.state, &original, &kept, &round.state.watching)
-                })
-            };
-            if round.state.watching.is_cancelled() && outcome.is_err() {
-                // 要退出了，下次打开再移。
-                return Ok(());
+            match kept_at(round.state, &round.rule.repo_id, &leaving.seen) {
+                _ if !same => self.left(round, &path, Ok(()))?,
+                Ok(kept) => ready.push((path, leaving.seen.stamp.clone(), kept)),
+                Err(error) => self.left(round, &path, Err(error))?,
             }
-            match outcome {
-                Ok(()) => {
-                    round.ledger.left(&round.rule.rule_id, &path)?;
-                    self.leaving.remove(&path);
-                }
-                Err(error) => {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    let reason = format!("「{name}」收进来了，原文件没能移走：{error}");
+        }
+        let originals = ready.iter().map(|(path, stamp, kept)| Original {
+            entry: path,
+            file: path,
+            stamp: Some(stamp.clone()),
+            kept: kept.clone(),
+            rule_id: Some(&round.rule.rule_id),
+        });
+        let stop = &round.state.watching;
+        let outcomes = take_away(round.state, &originals.collect::<Vec<_>>(), stop);
+        for ((path, ..), outcome) in ready.iter().zip(outcomes) {
+            // 要退出了的，下次打开再移。
+            if outcome.is_ok() || !stop.is_cancelled() {
+                self.left(round, path, outcome)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 记下移走了没有，没移走的隔一阵再试。
+    fn left(
+        &mut self,
+        round: &Round<'_>,
+        path: &Path,
+        outcome: Result<(), String>,
+    ) -> Result<(), String> {
+        match outcome {
+            Ok(()) => {
+                round.ledger.left(&round.rule.rule_id, path)?;
+                self.leaving.remove(path);
+            }
+            Err(error) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let reason = format!("「{name}」收进来了，原文件没能移走：{error}");
+                if let Some(leaving) = self.leaving.get_mut(path) {
                     leaving.retry_at = round.at + leaving.trouble.again(reason);
                 }
             }
@@ -542,8 +599,10 @@ impl Post {
         };
         let mut waiting = waiting;
         let mut leaving = leaving;
-        let stuck = self.stuck.iter().min().map(|(_, reason)| reason.clone());
+        let stuck = &self.stuck.trouble;
         stuck
+            .reason
+            .clone()
             .or_else(|| first(&mut waiting))
             .or_else(|| first(&mut leaving))
     }

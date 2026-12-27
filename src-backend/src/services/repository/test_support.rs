@@ -715,6 +715,7 @@ pub(crate) fn locked_without_hashing(
 #[cfg(test)]
 thread_local! {
     static OTHER_VOLUME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static RENAME_ASIDE_REPORTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PUT_BACK_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BUSY: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
@@ -733,6 +734,20 @@ pub(super) fn is_on_other_volume(path: &Path) -> bool {
             .as_ref()
             .is_some_and(|folder| path.starts_with(folder))
     })
+}
+
+/// 原文件改成了临时名字，系统却说没成。
+#[cfg(test)]
+pub(super) fn set_rename_aside_reports(fails: bool) {
+    RENAME_ASIDE_REPORTS.set(fails);
+}
+
+#[cfg(test)]
+pub(super) fn renamed_aside() -> std::io::Result<()> {
+    match RENAME_ASIDE_REPORTS.get() {
+        true => Err(std::io::ErrorKind::TimedOut.into()),
+        false => Ok(()),
+    }
 }
 
 /// 没移走的原文件改不回原来的名字。
