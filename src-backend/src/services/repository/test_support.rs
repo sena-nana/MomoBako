@@ -582,6 +582,23 @@ thread_local! {
     static OPERATION_CRASH: std::cell::Cell<OperationCrash> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    static TRASHED_PLACES_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 为分清旧记录读了一遍回收站清单和文件夹编号。
+#[cfg(test)]
+pub(super) fn note_trashed_places_read() {
+    TRASHED_PLACES_READS.with(|reads| reads.set(reads.get() + 1));
+}
+
+/// 这个线程从上次问起读了几遍。
+#[cfg(test)]
+pub(crate) fn take_trashed_places_reads() -> usize {
+    TRASHED_PLACES_READS.with(std::cell::Cell::take)
+}
+
 /// 下一次移完、还没记进库时要插进来做的事。
 #[cfg(test)]
 type OperationInterruption = Option<Box<dyn FnOnce()>>;
