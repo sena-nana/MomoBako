@@ -110,6 +110,11 @@ impl Origin {
         Self::outside(format!("app:{name}"))
     }
 
+    /// 是不是配过对的程序或扩展做的。
+    pub(super) fn is_other_program(&self) -> bool {
+        self.actor == "extension" || self.actor.starts_with("app:")
+    }
+
     /// 监视文件夹自己收的。
     pub(super) fn watch() -> Self {
         Self::outside("watch".to_string())

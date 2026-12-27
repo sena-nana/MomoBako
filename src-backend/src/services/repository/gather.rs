@@ -34,7 +34,7 @@ mod watch;
 pub(super) use self::address::AskedFrom;
 pub(super) use self::commit::{Collector, Placed, Sentence};
 pub(super) use self::naming::{sanitize_filename, sanitize_segment};
-pub(super) use self::origin::{common_site, PAGE_URL};
+pub(super) use self::origin::{clean as clean_origin, common_site, PAGE_URL};
 pub(crate) use self::page::{read_dropped_page, read_dropped_text};
 pub(super) use self::rules::{folder_tags, set_folder_tags};
 pub(super) use self::staging::{clear_old_bytes, recover_unfinished, stage_bytes};
@@ -233,45 +233,51 @@ impl Gather<'_> {
             };
             (&item.metadata, address)
         }));
-        let wanted = request.items.into_iter().enumerate().map(|(index, item)| {
-            let source = match item.source {
-                GatherSource::Path { path } => Source::Local {
-                    path: PathBuf::from(path),
-                    link: true,
-                },
-                GatherSource::Staged { token } => Source::Bytes { token },
-                GatherSource::Url {
-                    url,
-                    mut headers,
-                    from_page,
-                } => {
-                    let page = item.metadata.get(origin::PAGE_URL);
-                    let page = page.and_then(serde_json::Value::as_str).map(str::to_string);
-                    // 不少网站不说在哪个网页上看到的就不给图。
-                    if let Some(page) = page.clone().filter(|page| net::is_web_address(page)) {
-                        headers.entry("Referer".to_string()).or_insert(page);
-                    }
-                    Source::Url {
+        let wanted = request
+            .items
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut item)| {
+                let source = match item.source {
+                    GatherSource::Path { path } => Source::Local {
+                        path: PathBuf::from(path),
+                        link: true,
+                    },
+                    GatherSource::Staged { token } => Source::Bytes { token },
+                    GatherSource::Url {
                         url,
-                        headers,
-                        from: AskedFrom {
-                            browser: from_page || request.method == GatherMethod::WebDrop,
-                            page,
-                            frame: None,
-                        },
-                        refuse_pages: true,
+                        mut headers,
+                        from_page,
+                    } => {
+                        let page = item.metadata.get(origin::PAGE_URL);
+                        let page = page.and_then(serde_json::Value::as_str).map(str::to_string);
+                        // 不少网站不说在哪个网页上看到的就不给图。
+                        let told = page.as_deref().and_then(|page| net::referrer(page, &url));
+                        if let Some(told) = told {
+                            headers.entry("Referer".to_string()).or_insert(told);
+                        }
+                        Source::Url {
+                            url,
+                            headers,
+                            from: AskedFrom {
+                                browser: from_page || request.method == GatherMethod::WebDrop,
+                                page,
+                                frame: None,
+                            },
+                            refuse_pages: true,
+                        }
                     }
+                    GatherSource::Archive { path, entries } => Source::Archive { path, entries },
+                    GatherSource::Library { path } => Source::Library { path, link: true },
+                };
+                origin::clean(&mut item.metadata);
+                Wanted {
+                    name: item.name,
+                    metadata: item.metadata,
+                    tags: item.tags,
+                    ..Wanted::new(index, source, &parent)
                 }
-                GatherSource::Archive { path, entries } => Source::Archive { path, entries },
-                GatherSource::Library { path } => Source::Library { path, link: true },
-            };
-            Wanted {
-                name: item.name,
-                metadata: item.metadata,
-                tags: item.tags,
-                ..Wanted::new(index, source, &parent)
-            }
-        });
+            });
         let collector = Collector {
             origin: self.state.desktop_origin(),
             kind: OperationKind::Import,

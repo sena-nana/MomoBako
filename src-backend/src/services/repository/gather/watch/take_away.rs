@@ -2,7 +2,8 @@
 //!
 //! 同一个文件从另一个网络共享或者挂载点看过去，盘号和编号都可能不一样，光看编号分不清。所以一律先把原文件改成
 //! 一个临时名字，再重新列、重新打开库里那份：不在了就是同一个文件，改回来。临时名字底下可能是用户唯一的一份，
-//! 改名以前先把「原名、临时名」写成一张条子落盘；断在哪一步，下次都按条子改回来，或者确认库里有了才接着删。
+//! 改名以前先把「原名、临时名、里面每个文件的样子」写成一张条子落盘；断在哪一步，下次都按条子改回来，或者确认库里
+//! 有了、原文件也没人动过，才接着删。
 
 use super::nesting::Libraries;
 use super::*;
@@ -193,6 +194,11 @@ fn rename_aside(
         true => aside.clone(),
         false => aside.join(inside),
     };
+    let mut before = contents(entry)?;
+    // 收进库以后又变了的，按收的时候算。
+    if let Some((_, stamp)) = before.iter_mut().find(|(path, _)| path == inside) {
+        *stamp = checked.stamp.clone();
+    }
     let slip = Slip::write(
         state,
         Moving {
@@ -202,6 +208,7 @@ fn rename_aside(
             aside,
             kept: original.kept.clone(),
             kept_stamp: checked.kept_stamp,
+            before,
         },
     )?;
     if let Err(error) = rename(entry, &slip.moving.aside) {
@@ -239,7 +246,9 @@ impl Renamed {
             Ok(now) if now == self.stamp => Ok(()),
             _ => Err("它又变了".to_string()),
         };
-        match unchanged.and_then(|()| self.slip.moving.check_kept(listed)) {
+        let moving = &self.slip.moving;
+        let unchanged = unchanged.and_then(|()| moving.check_untouched());
+        match unchanged.and_then(|()| moving.check_kept(listed)) {
             Ok(()) => self.slip.remove(),
             Err(reason) => Err(self.slip.give_back(reason)),
         }
@@ -259,6 +268,29 @@ fn spot(path: &Path) -> Spot {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Spot::Gone,
         Err(error) => Spot::Unsure(error.to_string()),
     }
+}
+
+/// 要移走的东西里每个文件在哪、什么样子。`entry` 就是文件时只有它自己，位置是空的。
+fn contents(entry: &Path) -> Result<Vec<(PathBuf, Stamp)>, String> {
+    let mut found = Vec::new();
+    let mut left = vec![entry.to_path_buf()];
+    while let Some(path) = left.pop() {
+        // 链接看它自己，不看它指着的。
+        let metadata = fs::symlink_metadata(&path).map_err(io_error)?;
+        if metadata.is_dir() {
+            for inner in fs::read_dir(&path).map_err(io_error)? {
+                left.push(inner.map_err(io_error)?.path());
+            }
+            continue;
+        }
+        let modified = metadata.modified().map_err(io_error)?;
+        let modified = system_time_to_rfc3339(modified).map_err(time_error)?;
+        let place = path
+            .strip_prefix(entry)
+            .map_err(|error| error.to_string())?;
+        found.push((place.to_path_buf(), (metadata.len() as i64, modified)));
+    }
+    Ok(found)
 }
 
 /// 改名以后列过的库里文件夹：里面有哪些名字，都是小写。
@@ -309,9 +341,24 @@ struct Moving {
     aside: PathBuf,
     kept: PathBuf,
     kept_stamp: Stamp,
+    /// 改名以前里面每个文件的样子。没写的条子当成都变过，不会删。
+    #[serde(default)]
+    before: Vec<(PathBuf, Stamp)>,
 }
 
 impl Moving {
+    /// 改了名以后没有人动过：现在有的文件都和改名以前一样。少了的不算，可能是上次删到一半。
+    fn check_untouched(&self) -> Result<(), String> {
+        let before = self.before.iter().collect::<HashSet<_>>();
+        match contents(&self.aside)?
+            .iter()
+            .all(|one| before.contains(one))
+        {
+            true => Ok(()),
+            false => Err("它又变了".to_string()),
+        }
+    }
+
     /// 原文件改了名以后，库里那份还在、还是核对过的样子。拿不准就是错，不删。
     ///
     /// 网络盘会把看过的名字和属性记在本机，所以重新列一遍它在的文件夹、重新打开它，不用先前看到的。那个文件夹里
@@ -481,7 +528,7 @@ impl Slip {
     /// 上次没走完的：接着删，或者改回来。`source` 是盯着的文件夹，临时名字不在原处时在它里面找。
     ///
     /// 看不到临时名字不等于办完了：盘可能没接上、换成了别的，文件夹也可能整个挪走了。只有还是那个盘，而且原来的
-    /// 名字在，或者写着核对过了，才不再管它。
+    /// 名字在，或者写着核对过了，才不再管它。两个名字都没了而文件夹好好的，是用户自己拿走了，说一次就不再找。
     fn settle(mut self, confirmed: bool, source: Option<&Path>) -> Result<(), String> {
         match spot(&self.moving.aside) {
             Spot::There => {}
@@ -505,8 +552,23 @@ impl Slip {
                         let looked = matches!(found, Some(Found::Nowhere))
                             && source.is_some_and(|source| self.moving.is_same_volume(source));
                         if confirmed && (looked || self.age() > CONFIRMED_KEPT) {
+                            let Moving {
+                                original, aside, ..
+                            } = &self.moving;
+                            log(
+                                "warn",
+                                "slipDropped",
+                                "核对过、正在删的原文件找不到了，不再找。库里那份当时确认过。",
+                                serde_json::json!({ "original": original, "aside": aside }),
+                            );
                             self.forget();
                             return Ok(());
+                        }
+                        let unsure = matches!(found, Some(Found::NotSure));
+                        if !unsure && self.moving.is_taken_from_its_folder() {
+                            let reason = self.moving.stuck("两个名字都已经不在了，不再找它");
+                            self.forget();
+                            return Err(reason);
                         }
                         return Err(self.moving.lost());
                     }
@@ -514,15 +576,16 @@ impl Slip {
             }
         }
         if confirmed {
-            if self.moving.check_kept(&mut Listed::new()).is_ok() {
-                return self.remove();
+            let untouched = self.moving.check_untouched();
+            match untouched.and_then(|()| self.moving.check_kept(&mut Listed::new())) {
+                Ok(()) => return self.remove(),
+                Err(reason) => log(
+                    "warn",
+                    "movedAsideKept",
+                    "删到一半断了，不能接着删，剩下的改回原来的名字，里面可能已经不全。",
+                    serde_json::json!({ "path": self.moving.original, "reason": reason }),
+                ),
             }
-            log(
-                "warn",
-                "movedAsideKept",
-                "删到一半断了，库里那份又对不上，剩下的改回原来的名字，里面可能已经不全。",
-                serde_json::json!({ "path": self.moving.original }),
-            );
         }
         self.put_back()
     }
@@ -539,6 +602,16 @@ impl Moving {
     /// 还是原来那个盘。问不出编号的盘，文件夹在就算。
     fn is_same_volume(&self, folder: &Path) -> bool {
         folder.is_dir() && (self.volume.is_none() || volume_of(folder) == self.volume)
+    }
+
+    /// 原来的文件夹还在那个盘上、也读得出来，里面却两个名字都没有。问不出盘号的不敢说。
+    fn is_taken_from_its_folder(&self) -> bool {
+        let Some(folder) = self.aside.parent().filter(|_| self.volume.is_some()) else {
+            return false;
+        };
+        let readable = || fs::read_dir(folder).is_ok_and(|mut list| list.all(|one| one.is_ok()));
+        let gone = |path: &Path| matches!(spot(path), Spot::Gone);
+        self.is_same_volume(folder) && readable() && gone(&self.original) && gone(&self.aside)
     }
 
     fn lost(&self) -> String {

@@ -10,7 +10,39 @@ const COLLECTED_AT: &str = "collectedAt";
 pub(super) const EXTRACTED_FROM: &str = "extractedFrom";
 const TAGS: &str = "tagGroups";
 
+/// 从哪来的，别的程序也能补到已有的素材上。
+const BROUGHT: [&str; 3] = [SOURCE_URL, PAGE_URL, "originTitle"];
+
 type Metadata = BTreeMap<String, serde_json::Value>;
+
+/// 是不是说从哪来的，或者标签。
+pub(super) fn is_origin(key: &str) -> bool {
+    key == TAGS || BROUGHT.contains(&key)
+}
+
+/// 存之前去掉来历网址里的登录名、密码和 `#` 后面的：那是用户自己的，或者只对那个网页有用。
+pub(in super::super) fn clean(metadata: &mut Metadata) {
+    for key in [SOURCE_URL, PAGE_URL] {
+        if let Some(serde_json::Value::String(url)) = metadata.get_mut(key) {
+            *url = plain_address(url);
+        }
+    }
+}
+
+/// 不带登录名、密码和 `#` 后面的网址。没有这些的、不是网址的照原样。
+pub(super) fn plain_address(address: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(address.trim()) else {
+        return address.to_string();
+    };
+    if url.username().is_empty() && url.password().is_none() && url.fragment().is_none() {
+        return address.to_string();
+    }
+    url.set_fragment(None);
+    // 只有没有主机的网址才设不了，那种里面本来就没有登录名。
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.to_string()
+}
 
 /// 新收进来的一件要写的：带来的字段照写，标签加在它已有的后面，再记下怎么收的、什么时候收的。
 pub(super) fn for_new(
@@ -113,4 +145,23 @@ fn url_host(url: &str) -> Option<String> {
     let host = authority.rsplit('@').next()?.split(':').next()?;
     let host = host.strip_prefix("www.").unwrap_or(host);
     (!host.is_empty()).then(|| host.to_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_address_holds_no_login_and_no_fragment() {
+        for (given, kept) in [
+            ("https://me:pw@a.test/x?q=1#top", "https://a.test/x?q=1"),
+            ("http://me@192.168.1.5:5000/a", "http://192.168.1.5:5000/a"),
+            ("https://A.test", "https://A.test"),
+            ("相册", "相册"),
+        ] {
+            let mut metadata = Metadata::from([(PAGE_URL.into(), serde_json::json!(given))]);
+            clean(&mut metadata);
+            assert_eq!(metadata[PAGE_URL], kept);
+        }
+    }
 }

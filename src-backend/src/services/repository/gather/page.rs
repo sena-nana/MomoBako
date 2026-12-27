@@ -15,8 +15,14 @@ const MAX_TAGS: usize = 20_000;
 /// 比这还长的不是正经地址。
 const MAX_ADDRESS_BYTES: usize = 8 * 1024;
 
-/// 从 HTML 片段里认。Windows 剪贴板格式开头写着的网页地址用来补全相对地址。
+/// 从 HTML 片段里认。
 pub(crate) fn read_dropped_page(html: &str) -> DroppedPage {
+    read_page(html, cfg!(windows))
+}
+
+/// Windows 剪贴板格式的头（以 `Version:` 开头）里写着网页的地址，用来补全相对地址。别的系统没有这个头，
+/// 那里写着的是网页自己的话，不能信。
+fn read_page(html: &str, on_windows: bool) -> DroppedPage {
     let mut end = html.len().min(MAX_BYTES);
     while !html.is_char_boundary(end) {
         end -= 1;
@@ -24,6 +30,7 @@ pub(crate) fn read_dropped_page(html: &str) -> DroppedPage {
     let html = &html[..end];
     let mut base = html
         .lines()
+        .take_while(|_| on_windows && html.starts_with("Version:"))
         .take_while(|line| !line.trim_start().starts_with('<'))
         .find_map(|line| line.trim().strip_prefix("SourceURL:"))
         .filter(|url| url.len() <= MAX_ADDRESS_BYTES)
@@ -301,7 +308,7 @@ mod tests {
             "<img src='file:///etc/passwd'><a href=\"https://site.test/work/2?a=1&#38;b=2\">y</a>",
         );
         assert_eq!(
-            read_dropped_page(html),
+            read_page(html, true),
             DroppedPage {
                 images: vec!["https://site.test/gallery/big.jpg".into()],
                 links: vec!["https://site.test/work/2?a=1&b=2".into()],
@@ -309,6 +316,22 @@ mod tests {
                 page_url: Some("https://site.test/gallery/1".into()),
             }
         );
+    }
+
+    /// 不是 Windows 剪贴板给的头，网页自己写的地址不算。
+    #[test]
+    fn only_the_windows_header_names_the_page() {
+        let header = "Version:0.9\r\nSourceURL:https://site.test/1\r\n<img src=a.png>";
+        let bare = "SourceURL:https://site.test/1\r\n<img src=a.png>";
+        for (html, on_windows, known) in [
+            (header, true, true),
+            (header, false, false),
+            (bare, true, false),
+        ] {
+            let page = read_page(html, on_windows);
+            assert_eq!(page.page_url.is_some(), known, "{html}");
+            assert_eq!(page.images.len(), usize::from(known), "{html}");
+        }
     }
 
     #[test]
@@ -328,11 +351,7 @@ mod tests {
             "<!--",
             "<猫 猫='猫'>",
         ] {
-            assert_eq!(
-                read_dropped_page(html).images,
-                Vec::<String>::new(),
-                "{html}"
-            );
+            assert_eq!(read_page(html, true).images, Vec::<String>::new(), "{html}");
         }
     }
 
@@ -346,7 +365,7 @@ mod tests {
             "<img src='https://a.test/s.jpg'>",
         );
         assert_eq!(
-            read_dropped_page(html).images,
+            read_page(html, true).images,
             [
                 "https://a.test/a.jpg",
                 "https://a.test/b.jpg",
@@ -363,7 +382,7 @@ mod tests {
             "<picture><source srcset='https://a.test/a.webp'>",
             "<picture><img src='https://a.test/b.jpg'>",
         );
-        let page = read_dropped_page(html);
+        let page = read_page(html, true);
         assert_eq!(
             page.images,
             ["https://a.test/a.webp", "https://a.test/b.jpg"]
@@ -405,7 +424,7 @@ mod tests {
             ("很多大小", filled("<img srcset='", "a 1w, ")),
         ] {
             let started = std::time::Instant::now();
-            read_dropped_page(&html);
+            read_page(&html, true);
             let took = started.elapsed();
             assert!(took < std::time::Duration::from_secs(3), "{name}：{took:?}");
         }
