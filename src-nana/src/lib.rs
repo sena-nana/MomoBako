@@ -22,6 +22,7 @@ mod drag_out;
 mod editors;
 pub(crate) mod frame_clock;
 mod frame_host;
+mod global_keys;
 mod host_bridge;
 #[cfg(test)]
 mod mixed_library_tests;
@@ -29,6 +30,7 @@ mod model_host;
 mod model_view;
 mod open_with;
 mod plugin_host;
+pub(crate) mod screenshot;
 pub mod shell;
 mod task_watch;
 pub(crate) mod tray;
@@ -78,6 +80,8 @@ pub struct MomoBakoApplication {
     /// 正在看的 3D 模型，见 `model_host.rs`。
     pub(crate) model: model_host::ModelHost,
     host: window_host::HostSession,
+    /// 登记给系统的按键，见 `global_keys.rs`。
+    pub(crate) global_keys: global_keys::GlobalKeys,
     /// 宿主报告的系统深浅色，「跟随系统」时用。
     system_appearance: Option<nana_ui_platform::SystemAppearance>,
     /// 已装进文档的外观。设置变了才重新安装。
@@ -108,6 +112,7 @@ impl Default for MomoBakoApplication {
             book: book_host::HostedBook::default(),
             model: model_host::ModelHost::default(),
             host: window_host::HostSession::default(),
+            global_keys: global_keys::GlobalKeys::default(),
             system_appearance: None,
             applied_appearance: None,
             theme: nana_ui::theme::builtin_theme_arc(nana_ui::theme::ThemeAppearance::Dark),
@@ -195,6 +200,7 @@ impl ApplicationState for MomoBakoApplication {
             book: book_host::HostedBook::default(),
             model: model_host::ModelHost::default(),
             host: window_host::HostSession::default(),
+            global_keys: global_keys::GlobalKeys::default(),
             system_appearance,
             applied_appearance: None,
             theme,

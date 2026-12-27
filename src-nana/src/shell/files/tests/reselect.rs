@@ -2,171 +2,38 @@
 
 use super::*;
 
-/// 导入时用户已经有选择：文件夹和拖放按来源文件名改选，ZIP 和 Eagle 选父目录下新的直接子项。
-/// 没有选择或导入失败时不改选。
+/// 导入 Eagle 时用户已经有选择：完成以后改选父目录下新的直接子项。没有选择或导入失败时不改选。
 #[test]
-fn import_with_a_prior_selection_selects_the_imported_entries() {
+fn an_eagle_import_with_a_prior_selection_selects_what_came_in() {
     let ctx = writable();
-    let finished = FilesMessage::ProtocolFinished {
+    let finished = |result: Result<(), String>| FilesMessage::ProtocolFinished {
         repo_id: "repo".into(),
-        result: Ok(()),
-        reload: true,
+        reload: result.is_ok(),
+        result,
         hardlinks: false,
         folder_tree: None,
     };
-
-    let mut folder = FilesState::default();
-    folder.rows = vec![row("keep.png", "keep.png", "file")].into();
-    folder.selected = vec!["keep.png".into()];
-    folder.primary = Some("keep.png".into());
-    folder.anchor = Some("keep.png".into());
-    assert!(folder.import_picked_sources(
-        &ctx,
-        vec![
-            "D:\\incoming\\cover.png".into(),
-            "D:/incoming/notes/".into()
-        ]
-    ));
-    folder.reduce(&ctx, finished.clone());
-    assert!(folder.apply_browser(
-        &snapshot(
-            "",
-            3,
-            vec![
-                entry("keep.png", "keep.png", "file"),
-                entry("cover.png", "cover.png", "file"),
-                entry("notes", "notes", "directory"),
-            ],
-        ),
-        false,
-    ));
-    assert_eq!(
-        folder.selected,
-        vec!["cover.png".to_string(), "notes".to_string()]
-    );
-    assert_eq!(folder.primary.as_deref(), Some("cover.png"));
-    assert_eq!(folder.anchor.as_deref(), Some("cover.png"));
-
-    let mut plain = FilesState::default();
-    plain.rows = vec![row("keep.png", "keep.png", "file")].into();
-    assert!(plain.import_picked_sources(&ctx, vec!["D:/incoming/cover.png".into()]));
-    plain.reduce(&ctx, finished.clone());
-    assert!(plain.apply_browser(
-        &snapshot(
-            "",
-            2,
-            vec![
-                entry("keep.png", "keep.png", "file"),
-                entry("cover.png", "cover.png", "file")
-            ]
-        ),
-        false,
-    ));
-    assert!(
-        plain.selected.is_empty() && plain.primary.is_none(),
-        "没有选择时不改选"
-    );
-
-    let mut failed = FilesState::default();
-    failed.rows = vec![row("keep.png", "keep.png", "file")].into();
-    failed.selected = vec!["keep.png".into()];
-    failed.primary = Some("keep.png".into());
-    assert!(failed.import_picked_sources(&ctx, vec!["D:/incoming/cover.png".into()]));
-    failed.reduce(
-        &ctx,
-        FilesMessage::ProtocolFinished {
-            repo_id: "repo".into(),
-            result: Err("导入失败".into()),
-            reload: false,
-            hardlinks: false,
-            folder_tree: None,
-        },
-    );
-    assert_eq!(failed.selected, vec!["keep.png".to_string()]);
-    assert!(failed.apply_browser(
-        &snapshot(
-            "",
-            2,
-            vec![
-                entry("keep.png", "keep.png", "file"),
-                entry("cover.png", "cover.png", "file")
-            ]
-        ),
-        false,
-    ));
-    assert_eq!(
-        failed.selected,
-        vec!["keep.png".to_string()],
-        "失败以后的目录快照不改选"
-    );
-
-    let mut zip = FilesState::default();
-    zip.current_path = "inbox".into();
-    zip.rows = vec![row("inbox/old.png", "old.png", "file")].into();
-    zip.selected = vec!["inbox/old.png".into()];
-    zip.primary = Some("inbox/old.png".into());
-    assert!(zip.import_picked_archive(&ctx, "D:/归档.zip"));
-    zip.reduce(&ctx, finished.clone());
-    assert!(zip.apply_browser(
-        &snapshot(
-            "inbox",
-            4,
-            vec![
-                entry("inbox/old.png", "old.png", "file"),
-                entry("inbox/new.png", "new.png", "file"),
-                entry("inbox/nested/extra.png", "extra.png", "file"),
-            ],
-        ),
-        false,
-    ));
-    assert_eq!(
-        zip.selected,
-        vec!["inbox/new.png".to_string()],
-        "只选父目录下新的直接子项"
-    );
-    assert_eq!(zip.primary.as_deref(), Some("inbox/new.png"));
-
-    let mut eagle = FilesState::default();
-    eagle.rows = vec![row("old.png", "old.png", "file")].into();
-    eagle.selected = vec!["old.png".into()];
-    eagle.primary = Some("old.png".into());
-    assert!(eagle.import_eagle_library(&ctx, "copy", "D:/Eagle.library"));
-    eagle.reduce(&ctx, finished.clone());
-    assert!(eagle.apply_browser(
-        &snapshot(
-            "",
-            2,
-            vec![
-                entry("old.png", "old.png", "file"),
-                entry("page.png", "page.png", "file")
-            ]
-        ),
-        false,
-    ));
-    assert_eq!(eagle.selected, vec!["page.png".to_string()]);
-
-    let mut dropped = FilesState::default();
-    dropped.rows = vec![row("keep.png", "keep.png", "file")].into();
-    dropped.selected = vec!["keep.png".into()];
-    dropped.primary = Some("keep.png".into());
-    dropped.enqueue_import("repo".into(), None, vec!["C:/drop/clip.png".into()]);
-    dropped.reduce(&ctx, finished);
-    assert!(dropped.apply_browser(
-        &snapshot(
-            "",
-            2,
-            vec![
-                entry("keep.png", "keep.png", "file"),
-                entry("clip.png", "clip.png", "file")
-            ]
-        ),
-        false,
-    ));
-    assert_eq!(
-        dropped.selected,
-        vec!["clip.png".to_string()],
-        "拖放导入也按来源文件名改选"
-    );
+    let import = |selected: bool, result| {
+        let mut files = FilesState::default();
+        files.current_path = "inbox".into();
+        files.rows = vec![row("inbox/old.png", "old.png", "file")].into();
+        if selected {
+            files.selected = vec!["inbox/old.png".into()];
+            files.primary = Some("inbox/old.png".into());
+        }
+        assert!(files.import_eagle_library(&ctx, "copy", "D:/Eagle.library"));
+        files.reduce(&ctx, finished(result));
+        let entries = vec![
+            entry("inbox/old.png", "old.png", "file"),
+            entry("inbox/page.png", "page.png", "file"),
+            entry("inbox/nested/extra.png", "extra.png", "file"),
+        ];
+        assert!(files.apply_browser(&snapshot("inbox", 3, entries), false));
+        files.selected
+    };
+    assert_eq!(import(true, Ok(())), ["inbox/page.png"]);
+    assert!(import(false, Ok(())).is_empty(), "没有选择时不改选");
+    assert_eq!(import(true, Err("磁盘满了".into())), ["inbox/old.png"]);
 }
 
 /// 拖放移动：移到别的目录时，选择换成当前列表里第一个没被移走的条目

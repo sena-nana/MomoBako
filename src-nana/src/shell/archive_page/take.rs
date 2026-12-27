@@ -9,12 +9,15 @@ use nana_ui::runtime::view::{AnyView, IntoView, Signal, signal, widget};
 use nana_ui::runtime::{Activate, AlignSpec, Button, LengthSpec, SemanticColorRole, Text};
 use nana_ui_core::{ButtonKind, ControlSize, SpacingStep, TextWeight};
 
-use super::super::files::{FileContext, FileDialog, queue_snapshot_after_file_change};
+use super::super::files::{FileContext, FileDialog};
 use super::super::files_view::{self, style};
+use super::super::gather;
 use super::super::status::FailureSource;
 use super::super::{ShellMessage, ShellViewModel};
-use super::{ArchiveEffect, ArchiveMessage, Taken, archive_message, inside, locked, place};
-use crate::backend::services::repository::ArchiveExtractResponse;
+use super::{ArchiveMessage, Taken, archive_message, inside, locked, place};
+use crate::backend::services::repository::{
+    GatherMethod, GatherRequest, GatherResponse, GatherSource,
+};
 
 /// 要取的是哪些。
 enum Chosen {
@@ -113,23 +116,24 @@ fn start(model: &mut ShellViewModel, entries: Vec<String>, target: String) {
         eprintln!("Nana 不能取到压缩包里：{target}");
         return;
     }
-    let Some(repo_id) = model.workspace.active_repo_id.clone() else {
+    if model.workspace.active_repo_id.is_none() {
         eprintln!("Nana 从压缩包里取东西时没有资源库");
         return;
-    };
+    }
     let state = &mut model.archives;
     if state.at.is_empty() {
         eprintln!("Nana 没有打开的压缩包，取不了东西");
         return;
     }
-    state.taking = Some(state.at.clone());
+    let archive = state.at.clone();
+    state.taking = Some(archive.clone());
     state.taken = None;
-    state.effects.push(ArchiveEffect::Take {
-        repo_id,
-        archive_path: state.at.clone(),
+    let source = GatherSource::Archive {
+        path: archive,
         entries,
-        target,
-    });
+    };
+    let items = vec![gather::item(source)];
+    gather::start(model, Some(target), GatherMethod::Archive, items);
 }
 
 /// 问放在哪。
@@ -139,58 +143,66 @@ pub(super) fn choose_place(model: &mut ShellViewModel) {
     model.files.dialog = FileDialog::TakeTo;
 }
 
-/// 取完了：侧栏的文件夹和数目重读，写出放进了哪里，没取成的写原因。
-pub(super) fn taken(
+/// 取完了：写出放进了哪里，没取成的写原因。不是从正在看的包里取的交回假，由收集那边说。
+pub(in crate::shell) fn settled(
     model: &mut ShellViewModel,
-    repo_id: &str,
-    archive_path: &str,
-    result: Result<ArchiveExtractResponse, String>,
-) {
+    request: &GatherRequest,
+    result: Result<&GatherResponse, &str>,
+) -> bool {
+    let Some(archive) = request.items.iter().find_map(|item| match &item.source {
+        GatherSource::Archive { path, .. } => Some(path.as_str()),
+        _ => None,
+    }) else {
+        return false;
+    };
     let state = &mut model.archives;
-    if state.taking.as_deref() == Some(archive_path) {
-        state.taking = None;
+    if state.taking.as_deref() != Some(archive) {
+        return false;
     }
-    if model.workspace.active_repo_id.as_deref() != Some(repo_id) {
-        eprintln!("Nana 从压缩包取完时已经换了资源库：{repo_id}");
-        return;
+    state.taking = None;
+    if model.workspace.active_repo_id.as_deref() != Some(request.repo_id.as_str()) {
+        eprintln!("Nana 从压缩包取完时已经换了资源库：{}", request.repo_id);
+        return true;
     }
     let done = match result {
-        Ok(response) => {
-            for failed in &response.failed {
-                eprintln!("Nana 没能取出 {}：{}", failed.path, failed.reason);
-            }
-            if !response.paths.is_empty() {
-                model.sidebar.reload_folder_tree(repo_id);
-                queue_snapshot_after_file_change(model, false);
-            }
-            let trouble = response.failed.first().map(|first| {
-                let name = place::leaf(&first.path);
-                match response.failed.len() {
-                    1 => format!("{name} 没取出来：{}", first.reason),
-                    many => format!("{many} 个没取出来，{name}：{}", first.reason),
-                }
-            });
-            Taken {
-                folder: response.target_path,
-                count: response.paths.len(),
-                trouble: trouble.unwrap_or_default(),
-            }
-        }
-        Err(error) => {
-            eprintln!("Nana 从压缩包取东西失败 {archive_path}：{error}");
-            Taken {
-                folder: String::new(),
-                count: 0,
-                trouble: format!("没取出来：{error}"),
-            }
-        }
+        Ok(response) => Taken {
+            folder: response.parent_path.clone(),
+            count: response.collected.len(),
+            trouble: trouble(response),
+        },
+        Err(error) => Taken {
+            folder: String::new(),
+            count: 0,
+            trouble: format!("没取出来：{error}"),
+        },
     };
-    if model.archives.at == archive_path {
+    if model.archives.at == archive {
         model.archives.taken = Some(done);
     } else if !done.trouble.is_empty() {
         // 已经不在看这个包了，没取成的写在状态区。
-        model.status.fail(FailureSource::Host, done.trouble);
+        model.status.fail(FailureSource::Gather, done.trouble);
     }
+    true
+}
+
+/// 没取出来的、库里本来就有的，说清楚。
+fn trouble(response: &GatherResponse) -> String {
+    let failed = response
+        .failed
+        .first()
+        .map(|first| match response.failed.len() {
+            1 => format!("{} 没取出来：{}", first.name, first.reason),
+            many => format!("{many} 个没取出来，{}：{}", first.name, first.reason),
+        });
+    let known = response.duplicates.first().map(|first| {
+        let place = place_text(place::folder(&first.path));
+        match response.duplicates.len() {
+            1 => format!("{} 库里有了，在{place}，没有再放", first.name),
+            many => format!("{many} 个库里有了，没有再放"),
+        }
+    });
+    let lines = [failed, known].into_iter().flatten().collect::<Vec<_>>();
+    lines.join("。")
 }
 
 /// 打开放进去的那个文件夹。

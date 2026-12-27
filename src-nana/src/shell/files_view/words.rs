@@ -47,24 +47,7 @@ impl Words {
         label: impl Fn() -> String + Send + Clone + 'static,
         on: impl Fn() -> bool + Send + Clone + 'static,
     ) -> AnyView {
-        let look = move || {
-            let on = on();
-            let mut look = style::underlined()
-                .with_layout(|layout| {
-                    tiers::height(layout, style::Height::Control(ControlSize::Medium));
-                    tiers::padding(layout, &Edge::X, SpacingStep::Xxs);
-                })
-                .node_style();
-            look.set_background(on.then_some(SemanticColorRole::AccentSoft));
-            look.set_border(Some(if on {
-                SemanticColorRole::Accent
-            } else {
-                SemanticColorRole::BorderStrong
-            }));
-            let layout = Arc::make_mut(&mut look.layout);
-            tiers::border_side(layout, Edge::Bottom, if on { 2 } else { 1 });
-            look
-        };
+        let look = move || word_look(on());
         let text = style::text(
             untrack(&label),
             self.size,
@@ -78,6 +61,25 @@ impl Words {
             .children((widget(text).prop::<String, fields::text::value>(label),))
             .into_any()
     }
+}
+
+/// 能点的词那一格：下面一条细线；正在改时浅蓝底、线换成强调色。
+pub(in crate::shell) fn word_look(on: bool) -> NodeStyle {
+    let mut look = style::underlined()
+        .with_layout(|layout| {
+            tiers::height(layout, style::Height::Control(ControlSize::Medium));
+            tiers::padding(layout, &Edge::X, SpacingStep::Xxs);
+        })
+        .node_style();
+    look.set_background(on.then_some(SemanticColorRole::AccentSoft));
+    look.set_border(Some(if on {
+        SemanticColorRole::Accent
+    } else {
+        SemanticColorRole::BorderStrong
+    }));
+    let layout = Arc::make_mut(&mut look.layout);
+    tiers::border_side(layout, Edge::Bottom, if on { 2 } else { 1 });
+    look
 }
 
 /// 一句话占的那一格，排不下就折行。

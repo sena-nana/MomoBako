@@ -40,13 +40,7 @@ pub(super) fn recover(
         if header.kind == OperationKind::Organize {
             continue;
         }
-        let finished = is_alive(&state.root, repo, &header.operation_id).and_then(|alive| {
-            if alive {
-                return Ok(());
-            }
-            finish_interrupted(state, repo, connection, &mut header)
-        });
-        if let Err(error) = finished {
+        if let Err(error) = finish_interrupted(state, repo, connection, &mut header) {
             // 收拾不了的不能挡住别的事，留着下次再试。
             log_operation(
                 "error",
@@ -160,8 +154,6 @@ fn settle(
     if !site.is_local() {
         return Ok(());
     }
-    // 一件事的几项挨在一起，每件只问一次。
-    let mut asked = (String::new(), false);
     for item in load_unsettled_items(tx, &repo.summary.repo_id)? {
         let failed = |error: String| {
             log_operation(
@@ -174,17 +166,6 @@ fn settle(
                 }),
             );
         };
-        if asked.0 != item.operation_id {
-            // 问不出来就当它还在做，不去动。
-            let alive = is_alive(service_root, repo, &item.operation_id).unwrap_or_else(|error| {
-                failed(error);
-                true
-            });
-            asked = (item.operation_id.clone(), alive);
-        }
-        if asked.1 {
-            continue;
-        }
         // 素材记录和这一步的状态要么都改，要么都不改。
         tx.execute_batch("SAVEPOINT settle_step")
             .map_err(db_error)?;

@@ -12,6 +12,8 @@ use nana_ui::runtime::view::{NodeRef, on_cleanup, on_mount};
 use nana_ui::runtime::{AppContext, LayoutBox, RuntimeDocument, StableNodeId};
 use nana_ui_core::{DropAccepts, DropEffect, DropKind};
 
+use crate::shell::input::outside_drops;
+
 /// 条目拖动的载荷名。
 pub(crate) const ENTRY_DROP: &str = "momobako-entry";
 
@@ -41,7 +43,7 @@ impl EntryNode {
         match self.kind {
             EntryKind::Card { directory: false } => None,
             EntryKind::Card { directory: true } | EntryKind::Sidebar => {
-                Some(DropAccepts::new([DropKind::Files, entry]).effect(DropEffect::Copy))
+                Some(outside_drops([entry]))
             }
             EntryKind::Browser => Some(DropAccepts::new([entry]).effect(DropEffect::Move)),
         }

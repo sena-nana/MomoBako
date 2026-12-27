@@ -11,10 +11,10 @@ use super::workspace_refresh::SilentMessage;
 use super::{
     FilesEffect, InspectEffect, PreviewPixels, ShellMessage, ShellPage, ShellViewModel,
     SidebarMessage, WindowAction, admin, archive_page, commands, completion, conditions,
-    continue_list, design_page, files, files_view, font_page, group_list, host_events, image_view,
-    input, inspect, inspect_view, launch_page, library_views, lookup, model_page, motion,
-    operations, player, plugin_ui, read_page, search_collate, sidebar, status, take, tree_sync,
-    waveform, workspace_refresh,
+    continue_list, design_page, files, files_view, font_page, gather, group_list, host_events,
+    image_view, input, inspect, inspect_view, launch_page, library_views, lookup, model_page,
+    motion, operations, player, plugin_ui, read_page, search_collate, sidebar, status, take,
+    tree_sync, watch, waveform, workspace_refresh,
 };
 
 /// 派发一条壳层消息和它引出的后续消息。
@@ -80,6 +80,8 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         ShellMessage::Archive(message) => archive_page::reduce(model, message),
         ShellMessage::Continue(message) => continue_list::reduce(model, message),
         ShellMessage::Operation(message) => operations::reduce(model, message),
+        ShellMessage::Gather(message) => gather::reduce(model, message),
+        ShellMessage::Watch(message) => watch::reduce(model, message),
         ShellMessage::Completion(message) => completion::reduce(model, message),
         ShellMessage::Lookup(message) => lookup::reduce(model, message),
         ShellMessage::Take(message) => take::reduce(model, message),

@@ -6,6 +6,7 @@
 
 use super::super::archive_page;
 use super::super::files_view;
+use super::super::gather;
 use super::super::input;
 use super::super::inspect::InspectMessage;
 use super::super::library_views::{LibraryViewMessage, ViewBody};
@@ -456,6 +457,15 @@ pub(in crate::shell) fn reduce(
         }
         // 压缩包当文件夹打开。
         FilesMessage::OpenRow(path) if archive_page::enter(model, path) => return None,
+        FilesMessage::SubmitDialog
+            if matches!(
+                model.files.dialog,
+                FileDialog::Import | FileDialog::ImportArchive
+            ) =>
+        {
+            gather::submit_dialog(model);
+            return None;
+        }
         FilesMessage::SubmitDialog if model.files.dialog == FileDialog::TakeTo => {
             archive_page::set_place(model);
             return None;
@@ -466,10 +476,6 @@ pub(in crate::shell) fn reduce(
     if queue_live_import(model, &context, &message) {
         return None;
     }
-    let tool_file_import = match &message {
-        FilesMessage::ProtocolFinished { result, .. } => Some(result.is_ok()),
-        _ => None,
-    };
     let show_on_files = matches!(
         message,
         FilesMessage::OpenDialog(
@@ -549,9 +555,6 @@ pub(in crate::shell) fn reduce(
     if let Some(path) = preview_path {
         follow_selection(model, &context, &path);
     }
-    if let Some(succeeded) = tool_file_import {
-        super::super::admin::note_file_import_settled(model, succeeded);
-    }
     if show_on_files && model.files.dialog != FileDialog::Closed {
         model.workspace.panel = WorkspacePanel::Files;
     }
@@ -627,7 +630,7 @@ fn queue_live_import(
         FilesMessage::OpenDialog(FileDialog::ImportArchive) => false,
         _ => return false,
     };
-    if model.files.mutating || !model.files.can_import(ctx) {
+    if !model.files.can_collect(ctx) {
         eprintln!("Nana 当前视图不能导入");
         return true;
     }

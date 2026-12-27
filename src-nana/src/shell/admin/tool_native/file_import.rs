@@ -154,9 +154,10 @@ mod tests {
     use nana_ui_platform::host::WindowCommand;
 
     use crate::backend::services::repository::{
-        FileBrowserSnapshot, RepositoryStructureCacheState,
+        FileBrowserSnapshot, GatherResponse, RepositoryStructureCacheState,
     };
-    use crate::shell::files::{FileDialog, FilesEffect, FilesMessage};
+    use crate::shell::files::{FileDialog, FilesMessage};
+    use crate::shell::gather::{GatherEffect, GatherMessage, gather_message};
     use crate::shell::input::InputMessage;
     use crate::shell::workspace::WorkspaceRepository;
     use crate::shell::{ShellMessage, ShellViewModel};
@@ -186,15 +187,13 @@ mod tests {
         model
     }
 
+    /// 刚提交的那次收集有结果了。
     fn finish(model: &mut ShellViewModel, result: Result<(), String>) {
-        let repo_id = model.workspace.active_repo_id.clone().unwrap_or_default();
-        model.reduce(ShellMessage::Files(FilesMessage::ProtocolFinished {
-            repo_id,
-            result,
-            reload: false,
-            hardlinks: false,
-            folder_tree: None,
-        }));
+        let Some(GatherEffect::Run(request)) = model.gather.take_effects().pop() else {
+            panic!("没有提交收集");
+        };
+        let result = result.map(|()| GatherResponse::default());
+        model.reduce(gather_message(GatherMessage::Settled { request, result }));
     }
 
     /// 打开选择器并取回这次对话框的编号。
@@ -232,10 +231,7 @@ mod tests {
 
         let request_id = open_picker(&mut model, FileDialog::Import);
         pick(&mut model, request_id, "D:/素材");
-        assert!(matches!(
-            model.files.take_effects().as_slice(),
-            [FilesEffect::Import { .. }]
-        ));
+        assert_eq!(model.gather.effects().len(), 1);
         let busy = ImportView::project(&model, TOOL_FILE_MANAGER);
         assert!(busy.busy && busy.notice.is_empty() && !busy.enabled);
         assert_eq!(folder_button_label(busy.busy), "处理中...");
@@ -283,7 +279,11 @@ mod tests {
         finish(&mut model, Err("导入失败".into()));
         let failed = ImportView::project(&model, TOOL_FILE_MANAGER);
         assert!(failed.notice.is_empty() && !failed.busy);
-        assert_eq!(model.files.error, "导入失败");
+        let failure = model
+            .status
+            .failure()
+            .map(|failure| failure.message.as_str());
+        assert_eq!(failure, Some("没能收进来：导入失败"));
 
         model.workspace.panel = super::WorkspacePanel::Files;
         let request_id = open_picker(&mut model, FileDialog::Import);

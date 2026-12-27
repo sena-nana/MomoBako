@@ -35,6 +35,8 @@ pub(crate) struct HotFrame {
     pub motion: Option<MotionLook>,
     /// 正在放动图的卡片。
     pub motion_card: Option<Arc<str>>,
+    /// 从外面拖东西进来时指针旁边那句话。
+    pub drop_tip: super::files_view::DropTip,
 }
 
 impl HotFrame {
@@ -51,6 +53,7 @@ impl HotFrame {
             selection_box: model.input.selection_box,
             motion: model.motion.look(),
             motion_card: model.motion.card_path(),
+            drop_tip: model.input.drop_tip.clone(),
         }
     }
 }
@@ -101,6 +104,7 @@ pub(crate) struct HotSignals {
     pub selection_box: Signal<super::files_selection_box::SelectionBox>,
     pub motion: Signal<Option<MotionLook>>,
     pub motion_card: Signal<Option<Arc<str>>>,
+    pub drop_tip: Signal<super::files_view::DropTip>,
 }
 
 impl HotSignals {
@@ -114,6 +118,7 @@ impl HotSignals {
             selection_box: signal(frame.selection_box),
             motion: signal(frame.motion),
             motion_card: signal(frame.motion_card),
+            drop_tip: signal(frame.drop_tip),
         }
     }
 
@@ -131,6 +136,7 @@ impl HotSignals {
         self.selection_box.try_set_if_changed(frame.selection_box);
         self.motion.try_set_if_changed(frame.motion);
         self.motion_card.try_set_if_changed(frame.motion_card);
+        self.drop_tip.try_set_if_changed(frame.drop_tip);
     }
 }
 

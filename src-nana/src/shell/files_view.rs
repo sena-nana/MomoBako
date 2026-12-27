@@ -5,14 +5,13 @@
 //! 外边距由壳层主区统一给，这里只负责两列本身；面板固定高度，列表和详情各自滚动。
 //!
 //! 常驻：文件列只建一次。工作台和预览页都留着，按「是否在预览」`.visible` 显隐；排法（窄窗口上下排）
-//! 和外部文件拖入的描边按字段绑定。播放条只在预览页底部，工作台上正在放什么写在侧栏最下面
+//! 按字段绑定。播放条只在预览页底部，工作台上正在放什么写在侧栏最下面
 //! （`player_view/mini.rs`）；文件对话框和右键菜单在浮层里。外部文件拖放的处理器只发意图消息，当时能不能放、
 //! 放到哪由归约按当时的 ViewModel 决定。
 
 use nana_ui::runtime::view::{AnyView, IntoView, Signal, node_ref, provide, signal, when, widget};
 use nana_ui::runtime::{
-    AlignSpec, FileDropEvent, LengthSpec, NodeStyle, PositionSpec, RadiusTier, SemanticColorRole,
-    Stack,
+    AlignSpec, DragDropEvent, FileDropEvent, LengthSpec, NodeStyle, PositionSpec, RadiusTier, Stack,
 };
 
 use super::hot::HotSignals;
@@ -27,6 +26,7 @@ use super::{ShellMessage, ShellPage, ShellViewModel};
 
 mod batch;
 pub(super) mod bind;
+mod drop_tip;
 mod grid;
 mod group_detail;
 mod groups;
@@ -39,6 +39,7 @@ pub(super) mod take_card;
 mod timeline;
 mod toolbar;
 mod words;
+pub(crate) use drop_tip::{DropTip, view as drop_tip};
 pub(in crate::shell) use grid::menu_spot;
 #[cfg(test)]
 pub(crate) use grid::reset_row_click_state;
@@ -52,6 +53,7 @@ mod columns;
 mod segments;
 mod smart_sentence;
 mod virtual_rows;
+mod watch_sentence;
 pub(crate) use board::estimated_list_width;
 pub(super) use groups::{
     GROUP_CARD, card_key as group_card_key, cover_row, next_group, slots as group_slots,
@@ -70,9 +72,9 @@ pub(super) use toolbar::{AddSignals, ItemChecked, add_menu, trigger_style, word_
 pub(super) use virtual_rows::collected_day;
 
 use super::render::{PRIMARY_INSET_X, PRIMARY_INSET_Y};
-use crate::theme_map::tiers::{self, Edge, Hairline};
+use crate::theme_map::tiers::{self, Edge};
 use bind::StyleField;
-use nana_ui_core::{SpacingStep, TextWeight};
+use nana_ui_core::SpacingStep;
 
 /// 详情卡片宽。
 const DETAIL_WIDTH: f32 = 300.0;
@@ -113,14 +115,13 @@ pub(super) fn entry_menu_card_key(model: &ShellViewModel) -> Option<String> {
     Some(cards::view_key("file-row", &row.key()))
 }
 
-/// 文件列的样子：在不在预览、排法和外部文件拖入。
+/// 文件列的样子：在不在预览和排法。
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ColumnLook {
     previewing: bool,
     /// 插件画的音视频预览自己没有播放控制，底下放播放条。别的预览没有东西可放，在播放的内容看侧栏底下。
     bar: bool,
     stacked: bool,
-    dragging: bool,
 }
 
 impl ColumnLook {
@@ -132,7 +133,6 @@ impl ColumnLook {
                     || shows_media(model))
                 && !super::page_track::shown(model),
             stacked: model.viewport_width <= STACKED_VIEWPORT_PX,
-            dragging: model.input.dragging_files,
         }
     }
 }
@@ -225,7 +225,7 @@ pub(super) fn file_column(
 ) -> AnyView {
     let look = signals.look;
     let drop = node_ref();
-    super::input::accept_file_drops(drop);
+    super::input::accept_drops(drop, super::input::outside_drops([]));
     // 工作台自己留页边；预览页的图片和两边的前后素材要贴着主区的边。
     let workbench = widget(fill().padding_step(PRIMARY_INSET_X, PRIMARY_INSET_Y))
         .visible(move || look.with(|look| !look.previewing))
@@ -261,6 +261,11 @@ pub(super) fn file_column(
             cx.dispatch_program_all(file_message(super::files::FilesMessage::HostDrop(
                 event.clone(),
             )))
+        })
+        .on_cx(|_, event: &DragDropEvent, cx| {
+            if let Some(message) = super::input::data_drop_message(event) {
+                cx.dispatch_program_all(message);
+            }
         })
         .children((workbench, preview_page))
         .key("file-column")
@@ -308,20 +313,16 @@ fn workbench_style(stacked: bool) -> NodeStyle {
         .node_style()
 }
 
-/// 文件列：标题和句子在上，列表占满下面，直接铺在主区白底上。外部文件拖进来时描强调色发丝边，
-/// 平时四边先留一根发丝边宽的内边距。
+/// 文件列：标题和句子在上，列表占满下面，直接铺在主区白底上，四边留一根发丝边宽的内边距。
 ///
 /// 这一列自己不裁内容，列表的滚动区自己裁，句子里的菜单可以伸出去。
 fn browser_card(signals: ColumnSignals, hot: HotSignals) -> AnyView {
-    let look = signals.look;
-    let initial = look.get_untracked();
-    widget(Stack::column(0.0).style(card_style(initial)))
-        .prop::<NodeStyle, StyleField>(move || card_style(look.get()))
-        .children((
-            header::header(signals.header),
-            content(signals, hot),
-            drop_hint(look),
-        ))
+    let card = fill().radius(RadiusTier::Lg).with_layout(|layout| {
+        tiers::padding_by(layout, &Edge::ALL, tiers::hairline_expr(1.0));
+        layout.position = PositionSpec::Relative;
+    });
+    widget(card)
+        .children((header::header(signals.header), content(signals, hot)))
         .key("file-browser-card")
         .into_any()
 }
@@ -334,56 +335,6 @@ fn content(signals: ColumnSignals, hot: HotSignals) -> AnyView {
     plugin_ui::surface(signals.view, true, "file-kind-view", None, move || {
         grid::body(list, hot)
     })
-}
-
-fn card_style(look: ColumnLook) -> NodeStyle {
-    let mut card = Stack::fill_column(0.0)
-        .min_width(LengthSpec::Px(0.0))
-        .min_height(LengthSpec::Px(0.0))
-        .with_layout(|layout| {
-            tiers::padding_by(layout, &Edge::ALL, tiers::hairline_expr(1.0));
-        })
-        .radius(RadiusTier::Lg)
-        .with_layout(|layout| layout.position = PositionSpec::Relative);
-    if look.dragging {
-        card = Hairline::hairline(card, SemanticColorRole::Accent);
-    }
-    card.node_style()
-}
-
-/// 拖入提示：四周内缩 `Xl` 的虚线框，中间写「拖放到此处添加」。拖入时才显示。
-fn drop_hint(look: Signal<ColumnLook>) -> AnyView {
-    let frame = Hairline::hairline(
-        Stack::column(0.0)
-            .align(AlignSpec::Center)
-            .justify(nana_ui::runtime::JustifySpec::Center),
-        SemanticColorRole::Accent,
-    )
-    .radius(RadiusTier::Xl)
-    .with_layout(|layout| {
-        layout.position = PositionSpec::Absolute;
-        crate::theme_map::tiers::offset(layout, &Edge::ALL, SpacingStep::Xl);
-        layout.z_index = Some(2);
-        layout.border_style = Some(nana_ui_core::BorderStyle::Dashed);
-        layout.pointer_events = Some(nana_ui_core::PointerEventsSpec::None);
-    });
-    let mut style = frame.node_style();
-    style.interaction.base.background_mix = Some(nana_ui_core::SemanticColorMix::alpha(
-        SemanticColorRole::Surface,
-        0.78,
-    ));
-    widget(frame.style(style))
-        .visible(move || look.with(|look| look.dragging))
-        .children((widget(style::text(
-            "拖放到此处添加",
-            14.0,
-            TextWeight::Bold,
-            SemanticColorRole::Accent,
-            21.7,
-        ))
-        .key("file-drop-hint"),))
-        .key("file-drop-overlay")
-        .into_any()
 }
 
 /// 壳层消息的简写。

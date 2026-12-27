@@ -30,6 +30,36 @@ pub(super) struct DiscoveredFile {
     pub(super) tags: Option<Vec<String>>,
     #[serde(default)]
     pub(super) thumbnail_local_absolute_path: Option<String>,
+    /// 内容哈希已经算过、文件没再变时带着，不用再读一遍。只有刚收进来的有。
+    #[serde(skip)]
+    pub(super) known_hash: Option<String>,
+}
+
+/// 刚写进库的一个文件的内容：写的时候算好的哈希，和那时的大小、修改时间。
+#[derive(Debug, Clone)]
+pub(super) struct KnownContent {
+    pub(super) size_bytes: i64,
+    pub(super) modified_at: String,
+    pub(super) hash: String,
+}
+
+impl DiscoveredFile {
+    /// 还是写进来时那个样子的，记下算好的哈希。
+    pub(super) fn trust(&mut self, known: Option<&KnownContent>) {
+        let same = known.filter(|known| {
+            (known.size_bytes, &known.modified_at) == (self.size_bytes, &self.modified_at)
+        });
+        self.known_hash = same.map(|known| known.hash.clone());
+    }
+
+    /// 内容哈希，没算过的现在从头读。
+    pub(super) fn content_hash(&self) -> Result<String, String> {
+        if let Some(hash) = &self.known_hash {
+            return Ok(hash.clone());
+        }
+        let path = self.absolute_path.as_deref();
+        file_sha256_hash(path.ok_or("missing absolute path for non-virtual file")?)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -90,6 +120,7 @@ impl BackendDiscoveredFile {
             shared_asset_id: self.shared_asset_id,
             tags: self.tags,
             thumbnail_local_absolute_path: self.thumbnail_local_absolute_path,
+            known_hash: None,
         })
     }
 }
@@ -120,6 +151,7 @@ impl FileSystemEntry {
             shared_asset_id: self.shared_asset_id,
             tags: self.tags,
             thumbnail_local_absolute_path: self.thumbnail_local_absolute_path,
+            known_hash: None,
         })
     }
 }

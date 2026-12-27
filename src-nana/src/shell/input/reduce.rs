@@ -2,19 +2,22 @@
 //!
 //! 服务请求只进入已有的移动、导入和附加效果。系统动作记到宿主请求里。
 
+use crate::backend::services::repository::GatherMethod;
 use crate::host_api::openable_url;
 use crate::shell::admin::AdminMessage;
 use crate::shell::archive_page;
 use crate::shell::files::FileContext;
+use crate::shell::gather::{self, Offered};
 use crate::shell::launch_page;
+use crate::shell::watch;
 
 use super::support::{
     DIALOG_ATTACH_ID, DIALOG_DOWNLOAD_ID, DIALOG_EAGLE_LIBRARY_ID, DIALOG_EXPORT_ID,
-    DIALOG_IMPORT_ARCHIVE_ID, DIALOG_IMPORT_FOLDER_ID, DIALOG_PLUGIN_ID, DIALOG_RELOCATE_ID,
-    DIALOG_SOURCE_CACHE_ID, DIALOG_TAKE_ARCHIVE_ID, DIALOG_TAKE_FOLDER_ID, DIALOG_TAKE_PROGRAM_ID,
-    DIALOG_THUMBNAIL_ID, EXTERNAL_DRAG_SWITCH_DISTANCE, can_drag_entries, dropped_source_paths,
-    filter_external_import_paths, internal_drag_distance, normalize_move_paths,
-    resolve_drop_target, should_delegate_to_external_drag,
+    DIALOG_IMPORT_ARCHIVE_ID, DIALOG_IMPORT_FILES_ID, DIALOG_IMPORT_FOLDER_ID, DIALOG_PLUGIN_ID,
+    DIALOG_RELOCATE_ID, DIALOG_SOURCE_CACHE_ID, DIALOG_TAKE_ARCHIVE_ID, DIALOG_TAKE_FOLDER_ID,
+    DIALOG_TAKE_PROGRAM_ID, DIALOG_THUMBNAIL_ID, DIALOG_WATCH_ID, EXTERNAL_DRAG_SWITCH_DISTANCE,
+    can_drag_entries, dropped_source_paths, filter_external_import_paths, internal_drag_distance,
+    normalize_move_paths, resolve_drop_target, should_delegate_to_external_drag,
 };
 use super::{HostDragPhase, InputMessage, InternalSession};
 use crate::shell::take::{self, Exit, ExportMessage, OpenMessage, TakeMessage};
@@ -148,6 +151,7 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: InputMessage) {
                 model.mark_surface_dirty();
             }
         }
+        InputMessage::DataDrag { phase, offered } => data_drag(model, phase, offered),
         InputMessage::SidebarFileDrag { phase, paths } => sidebar_file_drag(model, phase, &paths),
         InputMessage::FolderDrop {
             path,
@@ -543,8 +547,12 @@ fn import_external(
     } else {
         Some(target)
     };
-    let repo_id = model.workspace.active_repo_id.clone().unwrap_or_default();
-    model.files.enqueue_import(repo_id, parent, sources);
+    gather::start(
+        model,
+        parent,
+        GatherMethod::Drop,
+        gather::path_items(sources),
+    );
 }
 
 /// 侧栏目录树的系统文件拖放。悬停和 450ms 由坐标归约记下；这里只接收放下，并且只在目标是树上的文件夹时导入。
@@ -616,8 +624,32 @@ fn folder_drop(model: &mut ShellViewModel, path: &str, internal_transfer: bool, 
     } else {
         Some(path.to_string())
     };
-    let repo_id = model.workspace.active_repo_id.clone().unwrap_or_default();
-    model.files.enqueue_import(repo_id, parent, sources);
+    gather::start(
+        model,
+        parent,
+        GatherMethod::Drop,
+        gather::path_items(sources),
+    );
+}
+
+/// 从网页拖来的图片、链接和文字：悬停的样子和文件一样，放下时收进指针底下的文件夹，没有就是正看着的。
+fn data_drag(model: &mut ShellViewModel, phase: HostDragPhase, offered: Offered) {
+    let can_collect = gather::can_collect(model);
+    let hovering = matches!(phase, HostDragPhase::Enter | HostDragPhase::Over);
+    model.input.external_active = hovering && can_collect;
+    model.input.dragging_files = hovering && can_collect;
+    if phase != HostDragPhase::Drop {
+        return;
+    }
+    let folder = model.input.hover_folder.take();
+    model.input.hover_on_sidebar = false;
+    if !can_collect {
+        eprintln!("Nana 现在看着的地方不能收从网页拖来的东西");
+        return;
+    }
+    let folder = folder.unwrap_or_else(|| model.files.current_path.clone());
+    let parent = Some(folder).filter(|folder| !folder.is_empty());
+    gather::unpack(model, parent, GatherMethod::WebDrop, offered);
 }
 
 fn attach_folder(model: &mut ShellViewModel, path: &str) {
@@ -824,7 +856,10 @@ fn complete_dialog(
                 format!("选择失败：{error}"),
             );
             model.reduce(take::message(cancelled));
-        } else if request_id == DIALOG_IMPORT_FOLDER_ID || request_id == DIALOG_IMPORT_ARCHIVE_ID {
+        } else if request_id == DIALOG_WATCH_ID {
+            eprintln!("Nana 要盯着的文件夹选择失败：{error}");
+            watch::picked(model, None);
+        } else if is_import(request_id) {
             eprintln!("Nana 导入路径选择失败：{error}");
             crate::shell::admin::drop_tool_file_import(model);
         }
@@ -899,20 +934,19 @@ fn complete_dialog(
         model.reduce(take::message(answer));
         return;
     }
-    if request_id == DIALOG_IMPORT_FOLDER_ID || request_id == DIALOG_IMPORT_ARCHIVE_ID {
+    if request_id == DIALOG_WATCH_ID {
+        watch::picked(model, path);
+        return;
+    }
+    if is_import(request_id) {
         let folder = request_id == DIALOG_IMPORT_FOLDER_ID;
-        let Some(path) = path else {
+        let archive = request_id == DIALOG_IMPORT_ARCHIVE_ID;
+        if path.is_none() {
             eprintln!("Nana 取消导入路径选择");
             crate::shell::admin::drop_tool_file_import(model);
             return;
-        };
-        let ctx = FileContext::from_model(model);
-        let submitted = if folder {
-            model.files.import_picked_sources(&ctx, vec![path])
-        } else {
-            model.files.import_picked_archive(&ctx, &path)
-        };
-        if submitted {
+        }
+        if gather::picked(model, paths.to_vec(), archive) {
             crate::shell::admin::begin_tool_file_import(model, folder);
         } else {
             eprintln!("Nana 导入没有提交");
@@ -921,4 +955,12 @@ fn complete_dialog(
         return;
     }
     eprintln!("Nana 忽略未知的文件对话框：{request_id}");
+}
+
+/// 选要收进来的东西：几个文件、一个文件夹，或者一个压缩包。
+fn is_import(request_id: u64) -> bool {
+    matches!(
+        request_id,
+        DIALOG_IMPORT_FILES_ID | DIALOG_IMPORT_FOLDER_ID | DIALOG_IMPORT_ARCHIVE_ID
+    )
 }

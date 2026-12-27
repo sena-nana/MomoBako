@@ -3,13 +3,14 @@
 use std::path::PathBuf;
 
 use super::{HostDragPhase, InputMessage};
+use crate::shell::gather::Offered;
 use crate::shell::view_part_overlay::dialog::{DialogFrame, MODAL_CARD, intent_button};
 use crate::shell::view_part_overlay::session::Projected;
 use crate::shell::{MainRegion, ShellMessage, ShellViewModel, WorkspacePanel};
 use nana_ui::ButtonKind;
-use nana_ui::runtime::FileDropEvent;
 use nana_ui::runtime::view::{AnyView, NodeRef, on_mount, signal};
-use nana_ui_core::{DropAccepts, DropEffect};
+use nana_ui::runtime::{DragDropEvent, FileDropEvent};
+use nana_ui_core::{DropAccepts, DropEffect, DropKind};
 
 /// 挂上拖放时从壳层抄下来的仓库条件。事件回调里不再借壳层；常驻视图把它放进信号，事件到达时现读。
 #[derive(Clone, Debug, PartialEq)]
@@ -62,21 +63,45 @@ pub(crate) fn file_drop_message(flags: &FileDropFlags, event: &FileDropEvent) ->
     })
 }
 
+/// 系统文件，和从网页、别的软件拖来的内容，都放得下，效果是复制；`more` 是目标自己另外认的。
+/// 不列格式：列了以后没带这些格式的条目拖动会被拒绝，认不认得出东西放下时再看。
+pub(crate) fn outside_drops(more: impl IntoIterator<Item = DropKind>) -> DropAccepts {
+    let outside = [DropKind::Files, DropKind::Data];
+    DropAccepts::new(outside.into_iter().chain(more)).effect(DropEffect::Copy)
+}
+
+/// 从网页或别的软件拖来的内容收成归约消息。文件走 `FileDropEvent`，这里不管。
+pub(crate) fn data_drop_message(event: &DragDropEvent) -> Option<ShellMessage> {
+    let data = |phase, kind: &DropKind, offered| {
+        (*kind == DropKind::Data)
+            .then(|| ShellMessage::Input(InputMessage::DataDrag { phase, offered }))
+    };
+    match event {
+        DragDropEvent::Entered { kind, .. } => data(HostDragPhase::Enter, kind, Offered::default()),
+        // 位置由 `pointer_gesture::routed` 按坐标记，不用每动一下都归约。
+        DragDropEvent::Moved { .. } => None,
+        DragDropEvent::Left { .. } => {
+            data(HostDragPhase::Leave, &DropKind::Data, Offered::default())
+        }
+        DragDropEvent::Dropped { kind, transfer, .. } => {
+            data(HostDragPhase::Drop, kind, Offered::read(transfer))
+        }
+    }
+}
+
 fn path_text(path: &PathBuf) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// `target` 建好后登记成系统文件拖放目标：接受文件、复制效果，整块子树都算。事件由视图的
-/// `FileDropEvent` 处理器收成 `HostDrag`。在建 `target` 的那段视图里调用，跟着它的作用域走。
-pub(crate) fn accept_file_drops(target: NodeRef) {
+/// `target` 建好后登记成拖放目标，整块子树都算。文件由视图的 `FileDropEvent` 处理器收成 `HostDrag`，
+/// 别的内容由 [`data_drop_message`] 收成 `DataDrag`。在建 `target` 的那段视图里调用，跟着它的作用域走。
+pub(crate) fn accept_drops(target: NodeRef, accepts: DropAccepts) {
     on_mount(move |cx| {
         let Some(id) = target.get_untracked() else {
             eprintln!("Nana 文件拖放目标没有建出来，不登记拖放");
             return;
         };
-        if let Err(error) =
-            cx.set_drop_target_node(id, DropAccepts::files().effect(DropEffect::Copy))
-        {
+        if let Err(error) = cx.set_drop_target_node(id, accepts) {
             eprintln!("Nana 文件拖放目标没有挂上：{error}");
         }
     });

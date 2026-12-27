@@ -18,44 +18,12 @@ impl RepositoryState {
         browser::import_entries_cancellable(self, request, &NeverCancelled)
     }
 
-    pub(crate) fn import_entries_cancellable(
-        &self,
-        request: FileImportRequest,
-        cancellation: &dyn CancellationCheck,
-    ) -> Result<FileImportResponse, String> {
-        browser::import_entries_cancellable(self, request, cancellation)
-    }
-
-    pub(crate) fn import_archive_entries_cancellable(
-        &self,
-        request: FileArchiveImportRequest,
-        cancellation: &dyn CancellationCheck,
-    ) -> Result<FileBrowserSnapshot, String> {
-        importing::import_archive_entries_cancellable(self, request, cancellation)
-    }
-
-    pub(crate) fn import_eagle_library_cancellable(
-        &self,
-        request: EagleLibraryImportRequest,
-        cancellation: &dyn CancellationCheck,
-    ) -> Result<EagleLibraryImportResponse, String> {
-        importing::import_eagle_library_cancellable(self, request, cancellation)
-    }
-
     pub fn add_external_assets(
         &self,
         request_id: String,
         request: ExternalAddAssetRequest,
     ) -> ExternalAddAssetResponse {
         external_assets::add_external_assets(self, request_id, request)
-    }
-
-    pub(crate) fn copy_entries_cancellable(
-        &self,
-        request: FileCopyRequest,
-        cancellation: &dyn CancellationCheck,
-    ) -> Result<FileBrowserSnapshot, String> {
-        browser::copy_entries_cancellable(self, request, cancellation)
     }
 
     pub(crate) fn move_entries_cancellable(
@@ -226,6 +194,49 @@ impl RepositoryState {
         candidates: Vec<serde_json::Value>,
     ) -> Result<Option<String>, String> {
         lookup::store_lookup(self, repo_id, asset_id, candidates)
+    }
+
+    /// 存一段剪贴板图片或截屏，交回收它用的名字。
+    pub fn stage_bytes(&self, extension: &str, bytes: &[u8]) -> Result<String, String> {
+        gather::stage_bytes(&self.root, extension, bytes)
+    }
+
+    /// 清掉存了很久没收的剪贴板图片和截屏。
+    pub(crate) fn clear_old_bytes(&self) {
+        gather::clear_old_bytes(&self.root);
+    }
+
+    /// 接着收完上次断掉的。拿着写锁调用。
+    pub(crate) fn recover_gathering(&self, repo_id: &str) -> Result<(), String> {
+        gather::recover_unfinished(self, repo_id)
+    }
+
+    /// 收进这个文件夹就加的标签。
+    pub fn folder_tags(&self, repo_id: &str, path: &str) -> Result<Vec<String>, String> {
+        gather::folder_tags(self, repo_id, path)
+    }
+
+    pub fn set_folder_tags(&self, request: FolderTagsRequest) -> Result<Vec<String>, String> {
+        gather::set_folder_tags(self, request)
+    }
+
+    /// 盯着库外文件夹的规则。
+    pub fn list_watch_rules(&self, repo_id: &str) -> Result<Vec<WatchRule>, String> {
+        gather::list_watch_rules(self, repo_id)
+    }
+
+    /// 新建或改一条，交回它的编号。
+    pub fn save_watch_rule(&self, request: WatchRuleRequest) -> Result<String, String> {
+        gather::save_watch_rule(self, request)
+    }
+
+    pub fn delete_watch_rule(&self, rule_id: &str) -> Result<(), String> {
+        gather::delete_watch_rule(self, rule_id)
+    }
+
+    /// 不再盯着文件夹，等后台线程走完才返回。程序退出前调用。
+    pub(crate) fn stop_watching(&self) {
+        self.watching.stop();
     }
 
     /// 撤销或重做一件事；不说是哪一件时按这个窗口自己做的先后。

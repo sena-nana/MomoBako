@@ -86,6 +86,7 @@ pub(crate) mod continue_list;
 pub(crate) mod design_page;
 mod focus_return;
 pub(crate) mod font_page;
+pub(crate) mod gather;
 pub(crate) mod inspect_lyrics;
 mod menu_focus;
 pub(crate) mod model_page;
@@ -97,13 +98,16 @@ pub(crate) mod repo_operation;
 mod scroll_anchor;
 pub(crate) mod tree_sync;
 mod view_requests;
+pub(crate) mod watch;
 pub(crate) mod watch_page;
 pub(crate) mod waveform;
 pub(crate) mod work_page;
 mod workspace;
 pub(crate) mod workspace_refresh;
+pub(crate) use commands::{Command, KeyCombo, global_keys_wanted, note_global_keys, run_command};
 pub use conditions::editor::EditorMessage;
 pub(crate) use files::ProtocolFolderTree;
+pub(crate) use files::local_time::clock;
 pub use files::{
     BatchChange, BatchMessage, BatchOutcome, DisplayMode, EnsuredThumbnail, FileRow, FilesEffect,
     FilesMessage, HardlinkPrompt, OrganizeEffect, OrganizeMessage, RenameMessage, RenameOutcome,
@@ -279,6 +283,10 @@ pub enum ShellMessage {
     Continue(continue_list::ContinueMessage),
     /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
     Operation(operations::OperationMessage),
+    /// 把东西收进资源库，见 `gather.rs`。
+    Gather(gather::GatherMessage),
+    /// 文件夹自己会做的事，见 `watch.rs`。
+    Watch(watch::WatchMessage),
     Lookup(lookup::LookupMessage),
     /// 复制、拖出、用什么打开和导出，见 `take.rs`。
     Take(take::TakeMessage),
@@ -402,6 +410,10 @@ pub struct ShellViewModel {
     pub continues: continue_list::ContinueState,
     /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
     pub operations: operations::OperationsState,
+    /// 收进来的，见 `gather.rs`。
+    pub gather: gather::GatherState,
+    /// 正看着的文件夹自己会做的事，见 `watch.rs`。
+    pub watch: watch::WatchState,
     pub files: files::FilesState,
     /// 按库类型浏览当前文件夹：专辑、时间线这些，见 `library_views.rs`。
     pub library_views: library_views::LibraryViewsState,
@@ -492,6 +504,8 @@ impl Default for ShellViewModel {
             library: library::LibraryAssets::default(),
             continues: continue_list::ContinueState::default(),
             operations: operations::OperationsState::default(),
+            gather: gather::GatherState::default(),
+            watch: watch::WatchState::default(),
             files: files::FilesState::default(),
             library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),
@@ -626,6 +640,7 @@ impl ShellViewModel {
         self.operation.apply(&mut self.workspace.operation);
         page_track::settle(self);
         group_list::settle(self);
+        watch::settle(self);
         waveform::settle(self);
         motion::settle(self);
         image_view::settle(self);

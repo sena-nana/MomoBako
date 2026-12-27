@@ -12,9 +12,9 @@ use serde_json::{json, Value};
 
 use super::protocols::*;
 use crate::services::repository::{
-    download_playlist_with_progress_cancellable, free_bytes, ArchiveExtractProgress,
-    ArchiveExtractRequest, CancellationCheck, DownloaderPlaylistRequest, EntryDeleteRequest,
-    EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest, Extraction, Lookup,
+    copy_entries, download_playlist_with_progress_cancellable, free_bytes, import_eagle_library,
+    CancellationCheck, DownloaderPlaylistRequest, EntryDeleteRequest, EntryDeleteResponse,
+    EntryPlaybackProgressEvent, EntryPlaybackRequest, Gather, GatherProgress, Lookup,
     LookupProgress, MetadataLookupRequest, NeverCancelled, PluginLookupHost, RepositoryState, Take,
     TakeProgress, TakeRequest,
 };
@@ -103,37 +103,9 @@ impl<'a> RepositoryTaskExecutor<'a> {
                     state.sync_repository_cancellable(decode_request(task)?, self.cancellation)
                 }),
             ),
-            PROTOCOL_ENTRY_IMPORT => finish_operation(
-                task,
-                events,
-                self.write(|state| {
-                    state.import_entries_cancellable(decode_request(task)?, self.cancellation)
-                }),
-            ),
-            PROTOCOL_ARCHIVE_IMPORT => finish_operation(
-                task,
-                events,
-                self.write(|state| {
-                    state.import_archive_entries_cancellable(
-                        decode_request(task)?,
-                        self.cancellation,
-                    )
-                }),
-            ),
-            PROTOCOL_EAGLE_IMPORT => finish_operation(
-                task,
-                events,
-                self.write(|state| {
-                    state.import_eagle_library_cancellable(decode_request(task)?, self.cancellation)
-                }),
-            ),
-            PROTOCOL_ENTRY_COPY => finish_operation(
-                task,
-                events,
-                self.write(|state| {
-                    state.copy_entries_cancellable(decode_request(task)?, self.cancellation)
-                }),
-            ),
+            PROTOCOL_GATHER => self.gather(task, events, |gather, request| gather.run(request)),
+            PROTOCOL_EAGLE_IMPORT => self.gather(task, events, import_eagle_library),
+            PROTOCOL_ENTRY_COPY => self.gather(task, events, copy_entries),
             PROTOCOL_ENTRY_MOVE => finish_operation(
                 task,
                 events,
@@ -197,7 +169,6 @@ impl<'a> RepositoryTaskExecutor<'a> {
             PROTOCOL_PLAYBACK_PREPARE => self.prepare_playback(task, events),
             PROTOCOL_PLAYLIST_DOWNLOAD => self.download_playlist(task, events),
             PROTOCOL_METADATA_LOOKUP => self.lookup_metadata(task, events),
-            PROTOCOL_ARCHIVE_EXTRACT => self.extract_archive(task, events),
             PROTOCOL_ENTRY_TAKE => self.take_entries(task, events),
             protocol_id => Err(runtime_error(
                 "task.unsupported",
@@ -266,31 +237,29 @@ impl<'a> RepositoryTaskExecutor<'a> {
         encode_result(task, response, events)
     }
 
-    /// 从压缩包里取文件：解压时不占写锁，摆好一批、最后同步时各占一次。
-    fn extract_archive(
+    /// 走收集口的几种：取东西时不占写锁，放进库里时才占一次。
+    fn gather<Request: DeserializeOwned, Response: Serialize>(
         &self,
         task: &Task,
         events: &mut Vec<DomainEvent>,
+        collect: impl FnOnce(&Gather<'_>, Request) -> Result<Response, String>,
     ) -> Result<RunnerResult, RuntimeError> {
-        let operation = decode_request::<ArchiveExtractRequest>(task).and_then(|request| {
-            let report = |progress: ArchiveExtractProgress| {
-                if let Err(error) = self.report_live(progress) {
-                    eprintln!("archive progress could not be encoded: {error}");
-                }
-            };
-            // 等锁时不看取消：已经放进去的要同步完才能停。
-            let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
-                let _guard = acquire_cancellable_lock(&self.runtime.write_lock, &NeverCancelled)?;
-                work()
-            };
-            Extraction {
-                state: &self.runtime.repository_state,
-                cancellation: self.cancellation,
-                report: &report,
-                locked: &locked,
+        let report = |progress: GatherProgress| {
+            if let Err(error) = self.report_live(progress) {
+                eprintln!("gather progress could not be encoded: {error}");
             }
-            .run(request)
-        });
+        };
+        let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
+            let _guard = acquire_cancellable_lock(&self.runtime.write_lock, self.cancellation)?;
+            work()
+        };
+        let gather = Gather {
+            state: &self.runtime.repository_state,
+            cancellation: self.cancellation,
+            report: &report,
+            locked: &locked,
+        };
+        let operation = decode_request(task).and_then(|request| collect(&gather, request));
         finish_operation(task, events, operation)
     }
 

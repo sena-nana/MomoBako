@@ -664,30 +664,27 @@ fn live_import_picker_submits_only_a_chosen_path() {
         paths: Vec::new(),
         failed: None,
     }));
-    assert!(model.files.take_effects().is_empty(), "取消不导入");
+    assert!(model.gather.effects().is_empty(), "取消不导入");
     model.reduce(ShellMessage::Input(InputMessage::FileDialogCompleted {
         request_id: DIALOG_IMPORT_FOLDER_ID,
         paths: vec!["  ".into()],
         failed: None,
     }));
-    assert!(model.files.take_effects().is_empty(), "空白不导入");
+    assert!(model.gather.effects().is_empty(), "空白不导入");
     model.reduce(ShellMessage::Input(InputMessage::FileDialogCompleted {
         request_id: DIALOG_IMPORT_FOLDER_ID,
         paths: vec!["D:/素材".into()],
         failed: Some("Busy".into()),
     }));
-    assert!(model.files.take_effects().is_empty(), "对话框失败不导入");
+    assert!(model.gather.effects().is_empty(), "对话框失败不导入");
     model.reduce(ShellMessage::Input(InputMessage::FileDialogCompleted {
         request_id: DIALOG_IMPORT_FOLDER_ID,
         paths: vec![" D:/素材 ".into()],
         failed: None,
     }));
-    assert!(matches!(
-        model.files.take_effects().as_slice(),
-        [FilesEffect::Import { sources, .. }] if sources == &["D:/素材".to_string()]
-    ));
+    let picked = |path: &str| Some((None, vec![path.to_string()]));
+    assert_eq!(model.gather.take_paths(), picked("D:/素材"));
 
-    model.files.mutating = false;
     model.reduce(ShellMessage::Files(FilesMessage::OpenDialog(
         FileDialog::ImportArchive,
     )));
@@ -703,8 +700,5 @@ fn live_import_picker_submits_only_a_chosen_path() {
         paths: vec!["D:/归档.zip".into()],
         failed: None,
     }));
-    assert!(matches!(
-        model.files.take_effects().as_slice(),
-        [FilesEffect::ImportArchive { archive_path, .. }] if archive_path == "D:/归档.zip"
-    ));
+    assert_eq!(model.gather.take_paths(), picked("D:/归档.zip"));
 }

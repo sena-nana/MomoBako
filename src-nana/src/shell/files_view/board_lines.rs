@@ -276,8 +276,16 @@ fn module_spans(face: &CardFace) -> Spans {
     }
 }
 
+/// 列宽 `width` 的瀑布流里，这张卡片的外框。
+pub(super) fn masonry_card(face: &CardFace, width: f32) -> CardBox {
+    super::cards::masonry_height(face).map_or_else(
+        || masonry_box(face.ratio(), width),
+        |height| CardBox::board(width, height, CardLook::Bare),
+    )
+}
+
 /// 列宽 `width` 的瀑布流卡片：图撑满列宽，下面一行标题。
-pub(super) fn masonry_box(ratio: f32, width: f32) -> CardBox {
+fn masonry_box(ratio: f32, width: f32) -> CardBox {
     let picture = (width - RING * 2.0).max(1.0) / ratio;
     CardBox::board(
         width,

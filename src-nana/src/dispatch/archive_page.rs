@@ -4,8 +4,7 @@
 use nana_ui::RuntimeProgramContext;
 
 use crate::MomoBakoApplication;
-use crate::backend::services::mutsuki_runner::ArchiveExtract;
-use crate::backend::services::repository::{ArchiveExtractRequest, ArchiveUnlockRequest};
+use crate::backend::services::repository::ArchiveUnlockRequest;
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::ShellMessage;
 use crate::shell::archive_page::{ArchiveEffect, ArchiveMessage, archive_message};
@@ -57,40 +56,6 @@ pub(crate) fn effects(
                     move || archive_message(ArchiveMessage::Left(browser.close_locked_archives()))
                 },
             ),
-            ArchiveEffect::Take {
-                repo_id,
-                archive_path,
-                entries,
-                target,
-            } => {
-                let (repo, path) = (repo_id.clone(), archive_path.clone());
-                let done = move |result| {
-                    archive_message(ArchiveMessage::Taken {
-                        repo_id: repo.clone(),
-                        archive_path: path.clone(),
-                        result,
-                    })
-                };
-                let failed = done.clone();
-                spawn_service(
-                    app.services.as_ref(),
-                    context,
-                    "取出压缩包里的文件",
-                    move |error| failed(Err(error)),
-                    |services| {
-                        let tasks = services.tasks.clone();
-                        move || {
-                            let taken = tasks.run::<ArchiveExtract>(ArchiveExtractRequest {
-                                repo_id,
-                                archive_path,
-                                entries,
-                                target_path: target,
-                            });
-                            done(taken.map(|output| output.result))
-                        }
-                    },
-                );
-            }
         }
     }
 }

@@ -1,4 +1,4 @@
-//! 文件变更：变更守卫，对话框的打开、草稿和提交，工具栏建文件，删除和回收站，拖放的移动和导入，
+//! 文件变更：变更守卫，对话框的打开、草稿和提交，工具栏建文件，删除和回收站，拖放的移动，
 //! 以及变更结果（快照或协议完成）的归约。
 //!
 //! 同一时间只有一次变更
@@ -6,8 +6,7 @@
 //! `shell/files/operation.rs`，硬链接确认见 `shell/files/hardlink.rs`。
 
 use crate::backend::services::mutsuki_runner::{
-    PROTOCOL_ARCHIVE_IMPORT, PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY, PROTOCOL_ENTRY_DELETE,
-    PROTOCOL_ENTRY_MOVE,
+    PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY, PROTOCOL_ENTRY_DELETE, PROTOCOL_ENTRY_MOVE,
 };
 use crate::backend::services::repository::FileBrowserSnapshot;
 
@@ -48,29 +47,6 @@ impl FilesState {
         });
     }
 
-    /// 拖放导入复用文件阶段的导入请求。空白来源不进入进行中。
-    pub(crate) fn enqueue_import(
-        &mut self,
-        repo_id: String,
-        parent: Option<String>,
-        sources: Vec<String>,
-    ) {
-        if sources.is_empty() {
-            return;
-        }
-        if repo_id.is_empty() {
-            eprintln!("Nana 拖放导入缺少仓库");
-            return;
-        }
-        self.arm_named_import(&sources);
-        self.begin(Some(FileOperation::import()));
-        self.effects.push(FilesEffect::Import {
-            repo_id,
-            parent,
-            sources,
-        });
-    }
-
     /// 写下文件页错误。菜单和对话框失败都走这里。
     pub(crate) fn note_error(&mut self, error: String) {
         eprintln!("Nana 文件操作失败：{error}");
@@ -83,6 +59,11 @@ impl FilesState {
 
     pub(in crate::shell) fn can_import(&self, ctx: &FileContext) -> bool {
         self.structure_allowed(ctx)
+    }
+
+    /// 能不能往现在的文件夹里收东西。收集不碰列表里的东西，别的变更还在做也能收。
+    pub(in crate::shell) fn can_collect(&self, ctx: &FileContext) -> bool {
+        self.place_allowed(ctx)
     }
 
     pub(in crate::shell) fn can_transfer(&self, ctx: &FileContext) -> bool {
@@ -130,13 +111,17 @@ impl FilesState {
     }
 
     fn structure_allowed(&self, ctx: &FileContext) -> bool {
+        self.place_allowed(ctx) && !self.mutating
+    }
+
+    /// 看着的是一个能写的文件夹。
+    fn place_allowed(&self, ctx: &FileContext) -> bool {
         ctx.repo_id.is_some()
             && ctx.writable
             && !ctx.missing
             && !ctx.trash
             && !ctx.smart_folder
             && !ctx.category_virtual
-            && !self.mutating
     }
 
     pub(in crate::shell) fn open_dialog(&mut self, ctx: &FileContext, dialog: FileDialog) -> bool {
@@ -282,11 +267,13 @@ impl FilesState {
             FileDialog::Organize => self.submit_organize(ctx),
             FileDialog::Copy => self.submit_copy(ctx),
             FileDialog::Move => self.submit_move(ctx),
-            FileDialog::Import => self.submit_import(ctx),
-            FileDialog::ImportArchive => self.submit_archive(ctx),
             FileDialog::ImportEagle => self.submit_eagle(ctx),
             FileDialog::Hardlink => self.confirm_hardlink(ctx),
-            FileDialog::Closed | FileDialog::OrganizePlan | FileDialog::TakeTo => false,
+            FileDialog::Closed
+            | FileDialog::OrganizePlan
+            | FileDialog::TakeTo
+            | FileDialog::Import
+            | FileDialog::ImportArchive => false,
         }
     }
 
@@ -349,84 +336,6 @@ impl FilesState {
         let parent = parent_path(&normalize_path(&self.target_draft)).unwrap_or_default();
         let repo_id = ctx.repo_id.clone().unwrap_or_default();
         self.enqueue_move(repo_id, self.copy_sources.clone(), parent);
-        true
-    }
-
-    fn submit_import(&mut self, ctx: &FileContext) -> bool {
-        self.import_picked_sources(ctx, split_sources(&self.import_draft))
-    }
-
-    /// 用系统选择器交回的文件夹导入。空白不提交，也不把对话框标成已经成功。
-    pub(in crate::shell) fn import_picked_sources(
-        &mut self,
-        ctx: &FileContext,
-        sources: Vec<String>,
-    ) -> bool {
-        let sources = sources
-            .into_iter()
-            .map(|path| path.trim().to_string())
-            .filter(|path| !path.is_empty())
-            .collect::<Vec<_>>();
-        if sources.is_empty() {
-            eprintln!("Nana 导入路径是空的");
-            return false;
-        }
-        if self.mutating {
-            eprintln!("Nana 文件变更进行中，不能导入");
-            return false;
-        }
-        if !self.can_import(ctx) {
-            eprintln!("Nana 当前视图不能导入");
-            return false;
-        }
-        let repo_id = ctx.repo_id.clone().unwrap_or_default();
-        let parent = parent_path(&self.current_path);
-        self.arm_named_import(&sources);
-        self.begin(Some(FileOperation::import()));
-        self.effects.push(FilesEffect::Import {
-            repo_id,
-            parent,
-            sources,
-        });
-        true
-    }
-
-    fn submit_archive(&mut self, ctx: &FileContext) -> bool {
-        let archive_path = self.import_draft.trim().to_string();
-        self.import_picked_archive(ctx, &archive_path)
-    }
-
-    /// 用系统选择器交回的压缩包路径导入。空白不提交。
-    pub(in crate::shell) fn import_picked_archive(
-        &mut self,
-        ctx: &FileContext,
-        archive_path: &str,
-    ) -> bool {
-        let archive_path = archive_path.trim().to_string();
-        if archive_path.is_empty() {
-            eprintln!("Nana 压缩包路径是空的");
-            return false;
-        }
-        if self.mutating {
-            eprintln!("Nana 文件变更进行中，不能导入压缩包");
-            return false;
-        }
-        if !self.can_import(ctx) {
-            eprintln!("Nana 当前视图不能导入压缩包");
-            return false;
-        }
-        let repo_id = ctx.repo_id.clone().unwrap_or_default();
-        let parent = parent_path(&self.current_path);
-        self.arm_new_children_import(&parent);
-        self.begin(Some(
-            FileOperation::step("导入 ZIP", "预检压缩包条目", 24.0, Some(84.0))
-                .runs(&[PROTOCOL_ARCHIVE_IMPORT]),
-        ));
-        self.effects.push(FilesEffect::ImportArchive {
-            repo_id,
-            parent,
-            archive_path,
-        });
         true
     }
 
@@ -934,7 +843,7 @@ impl FilesState {
         true
     }
 
-    fn finish_dialog_success(&mut self) {
+    pub(in crate::shell) fn finish_dialog_success(&mut self) {
         self.dialog = FileDialog::Closed;
         self.name_draft.clear();
         self.rename_path = None;
@@ -962,13 +871,4 @@ fn renamed_entry_path(rows: &[FileRow], name: &str) -> Option<String> {
     rows.iter()
         .find(|row| row.name == name)
         .map(|row| row.path.clone())
-}
-
-/// 导入对话框里的来源：按换行和分号分开，去掉空白项。
-fn split_sources(raw: &str) -> Vec<String> {
-    raw.split(['\n', '\r', ';'])
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(ToString::to_string)
-        .collect()
 }

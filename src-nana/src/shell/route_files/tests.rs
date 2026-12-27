@@ -612,7 +612,7 @@ fn incremental_files_route_matches_a_fresh_mount_step_by_step() {
     }
 }
 
-/// 外部文件拖到文件列上：悬停时露出拖放提示，放下时导入。能不能放按归约时的面板算：
+/// 外部文件拖到文件列上：悬停时露出放下的位置，放下时导入。能不能放按归约时的面板算：
 /// 进回收站（文件列常驻、不重建）以后悬停不进拖入状态，放下也不导入。
 #[test]
 fn external_file_drops_follow_the_current_panel() {
@@ -648,7 +648,7 @@ fn external_file_drops_follow_the_current_panel() {
         input
             .route(harness.window.document.context_mut(), payload)
             .expect("拖放事件");
-        // 上一步刷新时的布局回报（拖入时卡片多一圈描边，列表宽度跟着变）也在这里一起归约。
+        // 上一步刷新时的布局回报也在这里一起归约。
         let messages = harness.take_messages();
         assert!(
             messages
@@ -664,23 +664,13 @@ fn external_file_drops_follow_the_current_panel() {
     harness.model.files.take_effects();
     drag(&mut harness, FileDragKind::Hover);
     assert!(harness.model.input.dragging_files, "悬停时进入拖入状态");
-    assert!(
-        harness.find("拖放到此处添加").is_some(),
-        "悬停时露出拖放提示"
-    );
+    assert!(harness.find("放在这里").is_some(), "悬停时露出放下的位置");
     drag(&mut harness, FileDragKind::Drop);
     assert!(!harness.model.input.dragging_files, "放下后退出拖入状态");
-    assert!(
-        harness.find("拖放到此处添加").is_none(),
-        "放下后藏起拖放提示"
-    );
-    let imported = harness
-        .model
-        .files
-        .take_effects()
-        .into_iter()
-        .any(|effect| matches!(effect, FilesEffect::Import { sources, .. } if sources == ["D:\\other\\c.png"]));
-    assert!(imported, "放下时导入拖进来的文件");
+    assert!(harness.find("放在这里").is_none(), "放下后藏起放下的位置");
+    let dropped = || vec!["D:\\other\\c.png".to_string()];
+    let gathered = harness.model.gather.take_paths();
+    assert_eq!(gathered.map(|(_, paths)| paths), Some(dropped()));
 
     harness.apply(ShellMessage::SetWorkspacePanel(WorkspacePanel::Trash));
     settle(&mut harness);
@@ -697,8 +687,8 @@ fn external_file_drops_follow_the_current_panel() {
     );
     drag(&mut harness, FileDragKind::Drop);
     assert!(
-        harness.model.files.take_effects().is_empty(),
-        "回收站里放下不导入"
+        harness.model.gather.effects().is_empty(),
+        "回收站里放下不收"
     );
 }
 
@@ -736,24 +726,18 @@ fn folder_imports_external_drop_into_the_directory() {
     assert_eq!(harness.model.input.hover_folder, None);
 
     drop_at(&mut harness, &mut input, assets);
-    let into_folder = harness.model.files.take_effects();
-    assert!(
-        into_folder.iter().any(|effect| matches!(
-            effect,
-            FilesEffect::Import { parent, sources, .. }
-                if parent.as_deref() == Some("assets") && sources == &["D:\\other\\c.png".to_string()]
-        )),
-        "拖到文件夹应导入进该目录：{into_folder:?}"
+    let dropped = || vec!["D:\\other\\c.png".to_string()];
+    assert_eq!(
+        harness.model.gather.take_paths(),
+        Some((Some("assets".into()), dropped())),
+        "拖到文件夹应收进该目录"
     );
 
     drop_at(&mut harness, &mut input, cover);
-    let into_current = harness.model.files.take_effects();
-    assert!(
-        into_current.iter().any(|effect| matches!(
-            effect,
-            FilesEffect::Import { parent: None, sources, .. } if sources == &["D:\\other\\c.png".to_string()]
-        )),
-        "拖到普通文件应导入进当前目录：{into_current:?}"
+    assert_eq!(
+        harness.model.gather.take_paths(),
+        Some((None, dropped())),
+        "拖到普通文件应收进当前目录"
     );
 
     fn card_center(harness: &ShellHarness, key: &str) -> (f32, f32) {

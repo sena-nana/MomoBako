@@ -7,7 +7,9 @@ pub(crate) mod watcher;
 
 use crate::services::host_events::HostEventSink;
 use crate::services::mutsuki_host;
-use crate::services::repository::{clear_secret_staging, clear_staging, RepositoryState};
+use crate::services::repository::{
+    clear_secret_staging, clear_staging, start_watching, RepositoryState,
+};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -43,6 +45,8 @@ impl RepositoryRuntime {
 
         let watcher_handle =
             RepositoryWatcher::start(repository_state.clone(), write_lock.clone())?;
+        repository_state.clear_old_bytes();
+        start_watching(&repository_state, write_lock.clone())?;
         let external_token = generate_external_api_token()?;
         let external_addr = start_external_api_server(
             repository_state.clone(),
@@ -86,6 +90,8 @@ impl RepositoryRuntime {
 
     /// Performs best-effort cleanup for long-lived helper processes before app shutdown.
     pub fn shutdown_helpers(&self) {
+        // 盯着文件夹的线程要等它停下，之后不再碰服务目录。
+        self.repository_state.stop_watching();
         // 加密包解开的内容不留在磁盘上。
         crate::services::mutsuki_host::close_all_archives();
         clear_secret_staging(&self.service_root());

@@ -269,7 +269,7 @@ fn discovered_file_content_hash(
         }
     }
 
-    file_sha256_hash(discovered_file_absolute_path(file)?).map_err(sync_sql_error)
+    file.content_hash().map_err(sync_sql_error)
 }
 
 fn merged_discovered_source_payload(
@@ -293,6 +293,23 @@ fn merged_discovered_source_payload(
         serde_json::Value::String(shared_asset_id.to_string()),
     );
     Some(serde_json::Value::Object(map))
+}
+
+/// 内容变了的文件去掉生成的缩略图，下次看到时重画；用户自己换的留着。
+fn drop_generated_thumbnail(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    asset_id: &str,
+    path: &str,
+) -> Result<(), rusqlite::Error> {
+    let custom =
+        load_entry_thumbnail_record(tx, repo_id, path, "file")?.is_some_and(|record| record.custom);
+    if custom {
+        return Ok(());
+    }
+    remove_entry_thumbnail_record(tx, repo_id, path, "file")?;
+    asset_store::set_asset_thumbnail(tx, asset_id, None)?;
+    asset_store::remove_metadata(tx, asset_id, "thumbnailPalette")
 }
 
 fn sync_discovered_entry_thumbnail(
@@ -529,6 +546,13 @@ pub(super) fn upsert_discovered_asset(
             thumbnail_path.as_deref(),
             source_manages_thumbnail,
         )?;
+        let old_hash = existing_record
+            .hash
+            .as_deref()
+            .filter(|hash| is_content_hash(hash));
+        if !source_manages_thumbnail && old_hash.is_some_and(|old| old != content_hash) {
+            drop_generated_thumbnail(tx, &repo.summary.repo_id, &asset_id, &file.relative_path)?;
+        }
         insert_event(
             tx,
             &repo.summary,
@@ -568,7 +592,6 @@ pub(super) fn upsert_discovered_asset(
             local_absolute_path,
         },
         now,
-        asset_store::OnExisting::Fail,
     )?;
     if !file.is_virtual && !skip_hardlink_candidate {
         record_hardlink_candidate_for_new_asset(

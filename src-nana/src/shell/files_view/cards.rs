@@ -17,7 +17,7 @@ use nana_ui::TextureSlotName;
 use nana_ui::icons_tabler::{FILE, FILE_MUSIC, FOLDER, PHOTO, VIDEO};
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{
-    AnyView, IntoView, Item, NodeRef, Store, StoreList, StorePath, node_ref, signal, untrack,
+    AnyView, El, IntoView, Item, NodeRef, Store, StoreList, StorePath, node_ref, signal, untrack,
     widget,
 };
 use nana_ui::runtime::{
@@ -40,12 +40,14 @@ use super::style::{self, Tone};
 use crate::theme_map::tiers;
 
 mod hover;
+mod notice;
 mod photo;
 mod plugin;
 mod preview;
 mod tiles;
 pub(super) use hover::CardTools;
 pub(in crate::shell) use hover::round;
+pub(super) use notice::{Notice, known_in_sentence, masonry_height, sentence_choices};
 pub(super) use photo::photo_tile;
 pub(super) use plugin::TileFace;
 pub(super) use preview::preview_box;
@@ -216,6 +218,8 @@ pub(super) struct CardFace {
     pub tools: CardTools,
     /// 插件画的画面和给它的数据；没有时宿主自己画。
     pub tile: Option<TileFace>,
+    /// 不是素材，是一句说明；是素材时没有。
+    pub notice: Option<Notice>,
 }
 
 impl CardFace {
@@ -262,6 +266,7 @@ impl CardFace {
             group: None,
             tools: CardTools::default(),
             tile: None,
+            notice: None,
         }
     }
 
@@ -467,6 +472,11 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
     let list = mode.is_list();
     let geometry = cell.geometry;
     let hover = signal(false);
+    if &*cell.kind == notice::KIND {
+        return framed(cell, mode)
+            .children((notice::draw(cell, item, &current),))
+            .into_any();
+    }
     let content = if let Some(look) = geometry.look {
         tiles::content(cell, look, item, &current, hover)
     } else if list {
@@ -477,6 +487,26 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
     let entry = entry_item(cell, item, &current, content, move |drop_target| {
         card_style(mode, geometry, drop_target)
     });
+    let path = cell.path.clone();
+    // 列表和横条不盖那几层，动图不在上面放。
+    let layered = geometry.look.map_or(!list, |look| look != CardLook::Bar);
+    framed(cell, mode)
+        .on_cx(move |_, event: &PointerHoverChanged, cx| {
+            hover.try_set_if_changed(event.hovered);
+            // 离开时不管现在怎么摆都说一声：可能是换摆法以前开始放的。
+            let told = layered || !event.hovered;
+            let message = told.then(|| hover::hover_motion(&path, item, event.hovered));
+            if let Some(message) = message.flatten() {
+                cx.dispatch_program_all(message);
+            }
+        })
+        .children((entry,))
+        .into_any()
+}
+
+/// 卡片在行里占的那一格：宽度，和定高板子里的坐标。
+fn framed(cell: &CardCell, mode: DisplayMode) -> El<Stack> {
+    let geometry = cell.geometry;
     let mut frame = Stack::column(0.0)
         .grow(0.0)
         .shrink(0.0)
@@ -495,21 +525,7 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
     } else if !mode.is_list() && mode != DisplayMode::Masonry {
         frame = frame.with_layout(|layout| layout.align_self = Some(AlignSpec::Start));
     }
-    let path = cell.path.clone();
-    // 列表和横条不盖那几层，动图不在上面放。
-    let layered = geometry.look.map_or(!list, |look| look != CardLook::Bar);
     widget(frame)
-        .on_cx(move |_, event: &PointerHoverChanged, cx| {
-            hover.try_set_if_changed(event.hovered);
-            // 离开时不管现在怎么摆都说一声：可能是换摆法以前开始放的。
-            let told = layered || !event.hovered;
-            let message = told.then(|| hover::hover_motion(&path, item, event.hovered));
-            if let Some(message) = message.flatten() {
-                cx.dispatch_program_all(message);
-            }
-        })
-        .children((entry,))
-        .into_any()
 }
 
 /// 没有固定尺寸的卡片表面：组卡片用，悬停和选中的样子同条目卡片。
@@ -571,6 +587,11 @@ fn entry_item(
         .on_cx(|_, event: &nana_ui::runtime::FileDropEvent, cx| {
             cx.dispatch_program_all(file_message(FilesMessage::HostDrop(event.clone())));
         })
+        .on_cx(|_, event: &nana_ui::runtime::DragDropEvent, cx| {
+            if let Some(message) = crate::shell::input::data_drop_message(event) {
+                cx.dispatch_program_all(message);
+            }
+        })
         .on_cx(move |_, event: &SecondaryPress, cx| {
             cx.dispatch_program_all(file_message(FilesMessage::OpenEntryMenu {
                 path: menu_path.clone(),
@@ -627,6 +648,7 @@ fn placeholder(cell: &CardCell) -> CardView {
         modified: String::new(),
         library: String::new(),
         badge: String::new(),
+        notice: None,
         fields: Vec::new(),
         preview: PreviewLook::default(),
         type_icon: FILE,

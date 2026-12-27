@@ -4,10 +4,9 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 use crate::services::repository::{
-    ArchiveExtractRequest, ArchiveExtractResponse, DownloaderPlaylistRequest,
-    EagleLibraryImportRequest, EagleLibraryImportResponse, EntryDeleteRequest, EntryDeleteResponse,
-    EntryPlaybackRequest, EntryPlaybackSourceResponse, FileArchiveImportRequest,
-    FileBrowserSnapshot, FileCopyRequest, FileImportRequest, FileImportResponse, FileMoveRequest,
+    DownloaderPlaylistRequest, EagleLibraryImportRequest, EagleLibraryImportResponse,
+    EntryDeleteRequest, EntryDeleteResponse, EntryPlaybackRequest, EntryPlaybackSourceResponse,
+    FileBrowserSnapshot, FileCopyRequest, FileMoveRequest, GatherRequest, GatherResponse,
     MetadataLookupRequest, MetadataLookupResponse, OperationOutcome, OperationRequest,
     OrganizePlanRequest, OrganizeResult, OrganizeRunRequest, RepositoryActionRunRequest,
     RepositoryActionRunResponse, RepositoryFolderRequest, RepositoryMutationRequest,
@@ -20,9 +19,7 @@ pub const PROTOCOL_REPOSITORY_IMPORT: &str = "momobako.repository.import";
 pub const PROTOCOL_REPOSITORY_ATTACH: &str = "momobako.repository.attach";
 pub const PROTOCOL_REPOSITORY_RELOCATE: &str = "momobako.repository.relocate";
 pub const PROTOCOL_REPOSITORY_SYNC: &str = "momobako.repository.sync";
-pub const PROTOCOL_ENTRY_IMPORT: &str = "momobako.entry.import";
-pub const PROTOCOL_ARCHIVE_IMPORT: &str = "momobako.archive.import";
-pub const PROTOCOL_ARCHIVE_EXTRACT: &str = "momobako.archive.extract";
+pub const PROTOCOL_GATHER: &str = "momobako.entry.gather";
 pub const PROTOCOL_EAGLE_IMPORT: &str = "momobako.eagle.import";
 pub const PROTOCOL_ENTRY_COPY: &str = "momobako.entry.copy";
 pub const PROTOCOL_ENTRY_MOVE: &str = "momobako.entry.move";
@@ -75,12 +72,8 @@ task_protocol!(/// 资源库换位置。
     RepositoryRelocate, PROTOCOL_REPOSITORY_RELOCATE, RepositoryRelocateRequest => RepositoryMutationResponse);
 task_protocol!(/// 全量同步资源库。
     RepositorySync, PROTOCOL_REPOSITORY_SYNC, SyncRequest => SyncResult);
-task_protocol!(/// 从外部路径导入文件。
-    EntryImport, PROTOCOL_ENTRY_IMPORT, FileImportRequest => FileImportResponse);
-task_protocol!(/// 解开 ZIP 导入。
-    ArchiveImport, PROTOCOL_ARCHIVE_IMPORT, FileArchiveImportRequest => FileBrowserSnapshot);
-task_protocol!(/// 把压缩包里的文件取出来放进资源库。
-    ArchiveExtract, PROTOCOL_ARCHIVE_EXTRACT, ArchiveExtractRequest => ArchiveExtractResponse);
+task_protocol!(/// 收东西进资源库：文件、网址、剪贴板图片、截屏、压缩包里的文件。
+    EntryGather, PROTOCOL_GATHER, GatherRequest => GatherResponse);
 task_protocol!(/// 导入 Eagle 资源库。
     EagleImport, PROTOCOL_EAGLE_IMPORT, EagleLibraryImportRequest => EagleLibraryImportResponse);
 task_protocol!(/// 复制条目。
@@ -110,16 +103,14 @@ task_protocol!(/// 联网查一批素材的信息，结果存成候选。
 
 /// 返回宿主内建 runner 接受的全部协议。
 #[cfg(test)]
-const fn all() -> [&'static str; 21] {
+const fn all() -> [&'static str; 19] {
     [
         PROTOCOL_REPOSITORY_CREATE,
         PROTOCOL_REPOSITORY_IMPORT,
         PROTOCOL_REPOSITORY_ATTACH,
         PROTOCOL_REPOSITORY_RELOCATE,
         PROTOCOL_REPOSITORY_SYNC,
-        PROTOCOL_ENTRY_IMPORT,
-        PROTOCOL_ARCHIVE_IMPORT,
-        PROTOCOL_ARCHIVE_EXTRACT,
+        PROTOCOL_GATHER,
         PROTOCOL_EAGLE_IMPORT,
         PROTOCOL_ENTRY_COPY,
         PROTOCOL_ENTRY_MOVE,

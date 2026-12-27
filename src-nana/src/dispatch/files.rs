@@ -1,6 +1,6 @@
 //! 把文件浏览副作用交给已有的文件浏览应用服务和 Mutsuki 协议。
 //!
-//! 新建、重命名和回收站变更返回目录快照。复制、移动、导入和删除走协议，成功后再重新读取目录，
+//! 新建、重命名和回收站变更返回目录快照。复制、移动和删除走协议，成功后再重新读取目录，
 //! 不用协议 JSON 改写本地行。复制、移动、删除的协议 JSON 若带文件夹树，只把树交给侧栏。
 //! 任务都经 `task_guard` 派发：服务没起来、任务排不进去或任务 panic 时把错误写回状态，按钮不会停在进行中。
 
@@ -16,12 +16,9 @@ mod rename;
 pub(crate) use protocol::protocol_folder_tree;
 
 use crate::MomoBakoApplication;
-use crate::backend::services::mutsuki_runner::{
-    ArchiveImport, EagleImport, EntryCopy, EntryDelete, EntryImport, EntryMove,
-};
+use crate::backend::services::mutsuki_runner::{EagleImport, EntryCopy, EntryDelete, EntryMove};
 use crate::backend::services::repository::{
-    EagleLibraryImportRequest, EntryDeleteRequest, FileArchiveImportRequest, FileCopyRequest,
-    FileImportRequest, FileMoveRequest,
+    EagleLibraryImportRequest, EntryDeleteRequest, FileCopyRequest, FileMoveRequest,
 };
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::{FilesEffect, FilesMessage, ShellMessage, display_mode_path};
@@ -125,57 +122,6 @@ pub(crate) fn effects(
                     move |tasks| {
                         tasks
                             .run::<EntryMove>(request)
-                            .map(|output| Some(output.result))
-                    },
-                );
-            }
-            FilesEffect::Import {
-                repo_id,
-                parent,
-                sources,
-            } => {
-                let repo = repo_id.clone();
-                let request = FileImportRequest {
-                    repo_id,
-                    parent_path: parent,
-                    source_paths: sources,
-                    skip_existing: false,
-                };
-                protocol::dispatch_protocol(
-                    app,
-                    context,
-                    repo,
-                    "导入",
-                    false,
-                    false,
-                    move |tasks| {
-                        tasks
-                            .run::<EntryImport>(request)
-                            .map(|output| Some(output.result.snapshot))
-                    },
-                );
-            }
-            FilesEffect::ImportArchive {
-                repo_id,
-                parent,
-                archive_path,
-            } => {
-                let repo = repo_id.clone();
-                let request = FileArchiveImportRequest {
-                    repo_id,
-                    parent_path: parent,
-                    archive_path,
-                };
-                protocol::dispatch_protocol(
-                    app,
-                    context,
-                    repo,
-                    "压缩包导入",
-                    false,
-                    false,
-                    move |tasks| {
-                        tasks
-                            .run::<ArchiveImport>(request)
                             .map(|output| Some(output.result))
                     },
                 );

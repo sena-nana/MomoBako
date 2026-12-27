@@ -77,6 +77,7 @@ mod files_scenes;
 mod font_scenes;
 #[cfg(test)]
 pub(super) use font_scenes::{answer_fonts, family_scene};
+mod gather_scenes;
 mod group_scenes;
 mod image_scenes;
 pub(super) mod launch_scenes;
@@ -157,6 +158,7 @@ fn all() -> impl Iterator<Item = Scene> {
         source_scenes::SCENES,
         continue_scenes::SCENES,
         operation_scenes::SCENES,
+        gather_scenes::SCENES,
     ]
     .into_iter()
     .flatten()

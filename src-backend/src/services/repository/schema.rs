@@ -28,6 +28,35 @@ CREATE TABLE IF NOT EXISTS schema_version (
   version INTEGER NOT NULL
 );
 
+-- 盯着这台电脑上的哪些文件夹，有新文件就收进来。
+CREATE TABLE IF NOT EXISTS watch_rules (
+  rule_id TEXT PRIMARY KEY,
+  repo_id TEXT NOT NULL,
+  folder_id TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  tags_json TEXT NOT NULL,
+  move_original INTEGER NOT NULL,
+  paused INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+-- 收过的，和建规则时已经在那儿的（collected 是 0）。
+CREATE TABLE IF NOT EXISTS watch_seen (
+  rule_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  modified_at TEXT NOT NULL,
+  collected INTEGER NOT NULL,
+  -- 是库里的哪一件。
+  asset_id TEXT,
+  -- 收好了，原文件还没移走。
+  leaving INTEGER NOT NULL,
+  -- 收过以后又变，重收了几次。
+  rewrites INTEGER NOT NULL,
+  seen_at TEXT NOT NULL,
+  PRIMARY KEY (rule_id, path)
+) WITHOUT ROWID;
+
 INSERT INTO schema_version(component, version)
 VALUES ('registry', 1)
 ON CONFLICT(component) DO UPDATE SET version = excluded.version;
@@ -94,10 +123,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_folder_ids_present
 ON folder_ids(repo_id, path) WHERE missing_since IS NULL;
 CREATE INDEX IF NOT EXISTS idx_folder_ids_path ON folder_ids(repo_id, path);
 
+-- 「收进这个文件夹就加这些标签」，folder_id 为空的是资源库最外层。
+CREATE TABLE IF NOT EXISTS folder_tag_rules (
+  repo_id TEXT NOT NULL,
+  folder_id TEXT NOT NULL,
+  tags_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(repo_id, folder_id)
+);
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_assets_repo_path ON assets(repo_id, path);
 CREATE INDEX IF NOT EXISTS idx_assets_repo_filename ON assets(repo_id, filename);
 CREATE INDEX IF NOT EXISTS idx_assets_repo_status ON assets(repo_id, status);
 CREATE INDEX IF NOT EXISTS idx_assets_repo_hash ON assets(repo_id, hash);
+CREATE INDEX IF NOT EXISTS idx_assets_repo_size ON assets(repo_id, size_bytes);
 
 CREATE TABLE IF NOT EXISTS hardlink_groups (
   group_id TEXT PRIMARY KEY,

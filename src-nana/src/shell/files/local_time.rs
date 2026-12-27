@@ -68,6 +68,15 @@ pub(crate) fn today() -> i64 {
     days_from_civil(local.year, local.month, local.day)
 }
 
+/// 本机时区现在几点几分，写成能当文件名的「14.02」。
+pub(crate) fn clock() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64);
+    let now = to_local(seconds);
+    format!("{:02}.{:02}", now.hour, now.minute)
+}
+
 /// 这一天是哪年哪月。
 pub(crate) fn year_month(day: i64) -> (i64, u32) {
     let civil = civil_from_seconds(day * 86_400);

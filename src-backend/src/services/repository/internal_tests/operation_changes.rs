@@ -252,11 +252,9 @@ fn files_reported_while_importing_are_judged_as_they_were_then() {
         fs::write(file, path).expect("write");
         operation.placed(path).expect("placed");
     }
-    operation.pause();
     bench.put("包/一.txt", "用户改过");
     bench.put("单个.txt", "用户也改过");
     bench.put("包/我的.txt", "用户放的");
-    operation.resume().expect("resume");
     operation.settle().expect("settle");
     operation.finish(None).expect("finish");
     let undone = bench.undo();

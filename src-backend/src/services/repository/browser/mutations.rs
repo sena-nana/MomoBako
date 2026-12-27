@@ -1,6 +1,7 @@
 //! 新建、导入、复制、移动、重命名、删除条目与回收站操作。动文件的都登记成一件操作（见 `operation`）。
 
 use super::*;
+use crate::services::repository::gather::{Collector, Gather, Job, Sentence, Source, Wanted};
 use crate::services::repository::operation::{self, occupied};
 
 /// 目录变了以后重读一页交回去。
@@ -164,7 +165,10 @@ pub(in super::super) fn import_into(
         request.skip_existing,
     )?;
     let include_tree = import_plan.iter().any(|entry| entry.is_directory);
-    operation.expect(&expected_targets(&import_plan))?;
+    let targets = import_plan.iter();
+    let targets =
+        targets.map(|entry| Expected::new(&entry.target_relative_path, entry.is_directory));
+    operation.expect(&targets.collect::<Vec<_>>())?;
     let outcomes = match copy_external_entries_parallel(import_plan, true, cancellation) {
         Ok(outcomes) => outcomes,
         Err(error) => {
@@ -185,61 +189,53 @@ pub(in super::super) fn import_into(
     })
 }
 
-pub(in super::super) fn copy_entries_cancellable(
-    state: &RepositoryState,
+/// 在资源库里复制一份，和收进来走同一条流水线：重名加序号，不查重。
+pub(crate) fn copy_entries(
+    gather: &Gather<'_>,
     request: FileCopyRequest,
-    cancellation: &dyn CancellationCheck,
 ) -> Result<FileBrowserSnapshot, String> {
-    cancellation.checkpoint()?;
-    state.ensure_initialized()?;
-    let repo = state.load_repository_record(&request.repo_id)?;
-    ensure_repository_supports_local_write_access(&repo, "copying files")?;
-
-    let repo_root = PathBuf::from(&repo.summary.path);
-    let (parent_path, target_dir) = resolve_file_copy_target(
-        &repo_root,
-        request.parent_path.as_deref(),
-        &request.source_paths,
-    )?;
-
-    let copy_plan =
-        validate_repository_copy_entries(&request.source_paths, &repo_root, &target_dir)?;
-    let include_tree = copy_plan.iter().any(|entry| entry.is_directory);
-    let what = things(&request.source_paths);
-    let place = place_name(&parent_path);
-    let mut operation = Operation::begin(
-        state,
-        &request.repo_id,
-        state.desktop_origin(),
-        OperationKind::Copy,
-        move |count| format!("把{}复制到{place}", what(count)),
-    )?;
-    operation.expect(&expected_targets(&copy_plan))?;
-    let hardlink_preferred =
-        request.mode.as_deref().unwrap_or("hardlinkPreferred") == "hardlinkPreferred";
-    let outcomes = match copy_external_entries_parallel(copy_plan, hardlink_preferred, cancellation)
-    {
-        Ok(outcomes) => outcomes,
-        Err(error) => {
-            state.sync_repository(SyncRequest {
-                repo_id: request.repo_id.clone(),
-            })?;
-            operation.settle()?;
-            return Err(error);
+    let state = gather.state;
+    let parent_path = normalize_directory_path(request.parent_path.as_deref().unwrap_or_default())?;
+    let link = request.mode.as_deref().unwrap_or("hardlinkPreferred") == "hardlinkPreferred";
+    let mut wanted = Vec::with_capacity(request.source_paths.len());
+    for (index, path) in request.source_paths.iter().enumerate() {
+        let path = normalize_entry_path(path)?;
+        if operation::folded(&parent_relative_path(&path)) == operation::folded(&parent_path) {
+            return Err("不能复制到原目录".to_string());
         }
+        wanted.push(Wanted::new(
+            index,
+            Source::Library { path, link },
+            &parent_path,
+        ));
+    }
+    let single = match &request.source_paths[..] {
+        [path] => Some(operation::entry_name(path).to_string()),
+        _ => None,
     };
-    let snapshot =
-        state.finish_file_copy_operation(&request.repo_id, parent_path, include_tree, outcomes)?;
-    operation.settle()?;
-    operation.finish(None)?;
-    cancellation.checkpoint()?;
-    Ok(snapshot)
-}
-
-fn expected_targets(plan: &[FileImportPlanEntry]) -> Vec<Expected> {
-    plan.iter()
-        .map(|entry| Expected::new(&entry.target_relative_path, entry.is_directory))
-        .collect()
+    let collector = Collector {
+        origin: state.desktop_origin(),
+        kind: OperationKind::Copy,
+        code: "copy".to_string(),
+        sentence: Sentence {
+            before: "把".to_string(),
+            single,
+            after: format!("复制到{}", place_name(&parent_path)),
+        },
+        note: None,
+    };
+    let response = gather.run_job(Job {
+        on_duplicate: DuplicateChoice::KeepBoth,
+        ..Job::new(&request.repo_id, &parent_path, wanted, collector)
+    })?;
+    if let [failure, ..] = &response.failed[..] {
+        return Err(match response.failed.len() {
+            1 => failure.reason.clone(),
+            count => format!("有 {count} 项没有复制：{}", failure.reason),
+        });
+    }
+    let include_tree = response.collected.iter().any(|entry| entry.is_folder);
+    reload(state, request.repo_id, parent_path, include_tree, None)
 }
 
 /// 句子里怎么叫一个文件夹。

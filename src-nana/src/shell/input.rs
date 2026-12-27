@@ -8,6 +8,7 @@ use nana_ui::InputPayload;
 use nana_ui_platform::WindowId;
 use nana_ui_platform::host::WindowCommand;
 
+use super::gather::Offered;
 use crate::host_api::{ExternalOpenRequest, HostInputRequest, HostRequest};
 
 use super::{ShellMessage, ShellViewModel};
@@ -117,7 +118,10 @@ pub(in crate::shell) fn repository_is_filesystem(repository: &super::WorkspaceRe
             .iter()
             .any(|item| item == "localRootPath")
 }
-pub(crate) use view::{FileDropFlags, accept_file_drops, file_drop_flags, file_drop_message};
+pub(crate) use view::{
+    FileDropFlags, accept_drops, data_drop_message, file_drop_flags, file_drop_message,
+    outside_drops,
+};
 
 #[cfg(test)]
 mod leave_tests;
@@ -163,6 +167,8 @@ pub enum PendingHostCommand {
     },
     OpenEagleLibraryDialog,
     OpenTakeDialog(TakeDialog),
+    OpenImportFilesDialog,
+    OpenWatchDialog,
     OpenImportFolderDialog,
     OpenImportArchiveDialog,
     /// 主窗口进入或退出全屏。
@@ -227,6 +233,11 @@ pub enum InputMessage {
         path: String,
         internal_transfer: bool,
         paths: Vec<String>,
+    },
+    /// 从网页或别的软件拖来的图片、链接和文字，落在文件列、文件夹卡片或侧栏文件夹上。
+    DataDrag {
+        phase: HostDragPhase,
+        offered: Offered,
     },
     /// 侧栏目录树收到的系统文件拖放。放下只在悬停正是树上的文件夹时导入。
     SidebarFileDrag {
@@ -389,6 +400,8 @@ pub struct InputState {
     pub dragging_files: bool,
     pub dragging_repository_folder: bool,
     pub hover_folder: Option<String>,
+    /// 从外面拖东西进来时指针旁边那句话。
+    pub(crate) drop_tip: super::files_view::DropTip,
     /// 这次悬停落在侧栏目录树上，不是文件列表里的同名目录。文件列离开时靠它留住目标。
     pub hover_on_sidebar: bool,
     pub dragged_paths: Vec<String>,
@@ -530,6 +543,17 @@ impl InputState {
         }
     }
 
+    /// 排队「添加文件」的系统选文件。取消不收。
+    pub(crate) fn queue_import_files_dialog(&mut self) {
+        self.host_commands
+            .push(PendingHostCommand::OpenImportFilesDialog);
+    }
+
+    /// 排队选要盯着的文件夹。
+    pub(crate) fn queue_watch_dialog(&mut self) {
+        self.host_commands.push(PendingHostCommand::OpenWatchDialog);
+    }
+
     /// 排队实况「从文件夹导入」的系统选目录。取消或空白不导入。
     pub(crate) fn queue_import_folder_dialog(&mut self) {
         self.host_commands
@@ -600,6 +624,14 @@ impl InputState {
                 PendingHostCommand::OpenTakeDialog(dialog) => Some(WindowCommand::OpenFileDialog {
                     id,
                     request: support::take_request(dialog),
+                }),
+                PendingHostCommand::OpenImportFilesDialog => Some(WindowCommand::OpenFileDialog {
+                    id,
+                    request: support::import_files_request(),
+                }),
+                PendingHostCommand::OpenWatchDialog => Some(WindowCommand::OpenFileDialog {
+                    id,
+                    request: support::watch_folder_request(),
                 }),
                 PendingHostCommand::OpenImportFolderDialog => Some(WindowCommand::OpenFileDialog {
                     id,

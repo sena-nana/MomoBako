@@ -364,6 +364,17 @@ pub(crate) fn word_button(label: impl Into<String>) -> nana_ui::runtime::Button 
     button
 }
 
+/// 句号。右半边本来就空着，后面那句紧接着写，不再隔一档。
+pub(crate) fn full_stop() -> Text {
+    let mut mark = sentence("。");
+    tiers::margin_by(
+        std::sync::Arc::make_mut(&mut mark.style.layout),
+        &[Edge::Right],
+        tiers::space_out_expr(SpacingStep::Xs),
+    );
+    mark
+}
+
 /// 句子里的一个词和紧跟着的标点，中间不留空隙，折行时也不分开。
 pub(crate) fn tight(word: AnyView, mark: AnyView) -> AnyView {
     widget(Stack::row(0.0).align(AlignSpec::Center))

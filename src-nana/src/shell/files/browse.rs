@@ -16,7 +16,7 @@ pub(in crate::shell::files) const APPEND_PAGE_SIZE: usize = 160;
 
 /// 导入成功且用户提交时已经有选择：这次重读的目录对上以后改选导入的条目。
 ///
-/// 文件夹和拖放按来源文件名选。ZIP 和 Eagle 选父目录下原先没有的直接子项。没有选择时不记。
+/// 移动和复制按来源文件名选。Eagle 选父目录下原先没有的直接子项。没有选择时不记。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ImportFollowup {
     /// 来源路径的最后一段文件名。
@@ -470,26 +470,7 @@ impl FilesState {
         self.import_followup = Some(ImportFollowup::ByName(names));
     }
 
-    /// 文件夹导入或拖放导入：提交时已经有选择才记下源文件名。没有选择时清掉上一份改选。
-    pub(super) fn arm_named_import(&mut self, sources: &[String]) {
-        if !self.explicit_selection() {
-            self.import_followup = None;
-            return;
-        }
-        let names = sources
-            .iter()
-            .map(|path| entry_leaf(path))
-            .filter(|name| !name.is_empty())
-            .collect::<Vec<_>>();
-        if names.is_empty() {
-            eprintln!("Nana 导入来源没有文件名，不改选");
-            self.import_followup = None;
-            return;
-        }
-        self.import_followup = Some(ImportFollowup::ByName(names));
-    }
-
-    /// ZIP 或 Eagle 导入：提交时已经有选择才记下当前目录和当时的路径。
+    /// Eagle 导入：提交时已经有选择才记下当前目录和当时的路径。
     pub(super) fn arm_new_children_import(&mut self, parent: &Option<String>) {
         if !self.explicit_selection() {
             self.import_followup = None;

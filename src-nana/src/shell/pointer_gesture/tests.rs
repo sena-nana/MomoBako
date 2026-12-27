@@ -633,10 +633,10 @@ fn live_file_drop_imports_and_empty_drop_attaches() {
         point,
     );
     reduce_queued(&mut model, &mut window);
-    let effects = model.files.take_effects();
-    assert!(
-        effects.iter().any(|effect| matches!(effect, crate::shell::FilesEffect::Import { sources, .. } if sources == &["D:\\other\\c.png".to_string()])),
-        "外部放下应该导入：{effects:?}"
+    assert_eq!(
+        model.gather.take_paths(),
+        Some((None, vec!["D:\\other\\c.png".into()])),
+        "外部放下应该收进来"
     );
 
     let mut model = empty_library();

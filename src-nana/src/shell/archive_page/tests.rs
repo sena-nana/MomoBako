@@ -8,7 +8,10 @@ use super::super::files::{FileDialog, FilesMessage};
 use super::super::files_view;
 use super::super::inspect::search::finder::FinderMessage;
 use super::*;
-use crate::backend::services::repository::ArchiveExtractFailure;
+use crate::backend::services::repository::{
+    GatherFailure, GatherResponse, GatherSource, GatheredEntry,
+};
+use crate::shell::gather::{GatherEffect, GatherMessage, gather_message};
 
 fn files(model: &mut ShellViewModel, message: FilesMessage) {
     model.reduce(ShellMessage::Files(message));
@@ -26,22 +29,39 @@ fn select(model: &mut ShellViewModel, path: String) {
 
 /// 取出来的请求：哪个包、包里的哪些、放在哪。
 fn take_request(model: &mut ShellViewModel) -> Option<(String, Vec<String>, String)> {
-    model
-        .archives
-        .take_effects()
-        .into_iter()
-        .find_map(|effect| {
-            let ArchiveEffect::Take {
-                archive_path,
-                entries,
-                target,
-                ..
-            } = effect
-            else {
-                return None;
-            };
-            Some((archive_path, entries, target))
-        })
+    let effect = model.gather.take_effects().pop()?;
+    let GatherEffect::Run(mut request) = effect else {
+        return None;
+    };
+    let GatherSource::Archive { path, entries } = request.items.remove(0).source else {
+        return None;
+    };
+    Some((path, entries, request.parent_path.unwrap_or_default()))
+}
+
+/// 取完了，放进 `folder` 这么多个，另有几个没取成。
+fn finish(model: &mut ShellViewModel, folder: &str, count: usize, failed: Vec<GatherFailure>) {
+    let Some(GatherEffect::Run(request)) = model.gather.take_effects().pop() else {
+        panic!("没有在取");
+    };
+    let entry = |at| GatheredEntry {
+        index: 0,
+        path: format!("{folder}/封面 {at}.png"),
+        asset_id: None,
+        is_folder: false,
+    };
+    let response = GatherResponse {
+        repo_id: request.repo_id.clone(),
+        parent_path: folder.into(),
+        collected: (0..count).map(entry).collect(),
+        failed,
+        operation_id: Some("op".into()),
+        ..GatherResponse::default()
+    };
+    model.reduce(gather_message(GatherMessage::Settled {
+        request,
+        result: Ok(response),
+    }));
 }
 
 #[test]
@@ -141,24 +161,18 @@ fn a_password_opens_the_archive_and_is_forgotten() {
 /// 取到一半离开了，没取成的也要说。
 #[test]
 fn files_that_failed_are_told_after_leaving() {
-    let mut model = wall();
-    let failed = ArchiveExtractFailure {
-        path: "图/坏.png".into(),
+    let mut model = opened(PACK);
+    model.reduce(archive_message(ArchiveMessage::Take));
+    model.reduce(archive_message(ArchiveMessage::Back));
+    model.reduce(home_listed());
+    let failed = GatherFailure {
+        index: 0,
+        name: "坏.png".into(),
+        code: "importRejected".into(),
         reason: "解不开".into(),
+        retryable: false,
     };
-    let response = ArchiveExtractResponse {
-        repo_id: model.workspace.active_repo_id.clone().unwrap(),
-        target_path: "图".into(),
-        paths: vec!["图/好.png".into()],
-        failed: vec![failed],
-    };
-    let repo_id = response.repo_id.clone();
-    let taken = ArchiveMessage::Taken {
-        repo_id,
-        archive_path: PACK.into(),
-        result: Ok(response),
-    };
-    model.reduce(archive_message(taken));
+    finish(&mut model, "图", 1, vec![failed]);
     let failure = model.status.failure().expect("写在状态区");
     assert!(failure.message.contains("坏.png 没取出来"));
 }
@@ -185,11 +199,12 @@ fn taking_out_picks_the_selection_or_the_whole_archive() {
     let mut model = opened(PACK);
     send_only(&mut model, ArchiveMessage::Take);
     let whole = (PACK.to_string(), Vec::new(), "海雾素材包".to_string());
-    assert_eq!(take_request(&mut model), Some(whole));
     // 一次没取完不能再取。
     send_only(&mut model, ArchiveMessage::Take);
-    assert_eq!(take_request(&mut model), None);
-    finish(&mut model, "海雾素材包", 46);
+    assert_eq!(model.gather.effects().len(), 1);
+    let mut asked = model.clone();
+    assert_eq!(take_request(&mut asked), Some(whole));
+    finish(&mut model, "海雾素材包", 46, Vec::new());
     assert!(
         model
             .archives
@@ -228,24 +243,6 @@ fn files_inside_have_no_asset_but_can_be_looked_at() {
 
 fn send_only(model: &mut ShellViewModel, message: ArchiveMessage) {
     model.reduce(archive_message(message));
-}
-
-fn finish(model: &mut ShellViewModel, folder: &str, count: usize) {
-    let repo_id = model.workspace.active_repo_id.clone().unwrap();
-    let response = ArchiveExtractResponse {
-        repo_id: repo_id.clone(),
-        target_path: folder.into(),
-        paths: vec![format!("{folder}/封面.png"); count],
-        failed: Vec::new(),
-    };
-    send_only(
-        model,
-        ArchiveMessage::Taken {
-            repo_id,
-            archive_path: PACK.into(),
-            result: Ok(response),
-        },
-    );
 }
 
 #[test]

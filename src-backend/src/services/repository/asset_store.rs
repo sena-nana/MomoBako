@@ -34,37 +34,23 @@ pub(super) struct AssetLocation<'a> {
     pub(super) modified_at: Option<&'a str>,
 }
 
-/// 撞上已有记录时怎么办。
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum OnExisting {
-    /// 报错。
-    Fail,
-    /// 整条换掉，版本从 1 重新算。
-    Replace,
-}
-
 /// 新收一件素材，`now` 同时是加入时间。
 pub(super) fn insert_asset(
     connection: &Connection,
     row: &AssetRow<'_>,
     now: &str,
-    existing: OnExisting,
 ) -> Result<(), rusqlite::Error> {
-    let verb = match existing {
-        OnExisting::Fail => "INSERT",
-        OnExisting::Replace => "INSERT OR REPLACE",
-    };
     connection
-        .prepare_cached(&format!(
+        .prepare_cached(
             r#"
-            {verb} INTO assets (
+            INSERT INTO assets (
               asset_id, repo_id, path, filename, extension, size_bytes,
               created_at, modified_at, hash, status, version, updated_at, thumbnail_path,
               is_virtual, provider_id, provider_item_id, source_payload_json, local_absolute_path
             )
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?7, ?11, ?12, ?13, ?14, ?15, ?16)
-            "#
-        ))?
+            "#,
+        )?
         .execute(params![
             row.asset_id,
             row.repo_id,
@@ -142,7 +128,7 @@ pub(super) fn upsert_listed_asset(
         })
         .optional()?;
     let Some((asset_id, hash, thumbnail_path)) = known else {
-        insert_asset(connection, row, now, OnExisting::Fail)?;
+        insert_asset(connection, row, now)?;
         return Ok(row.asset_id.to_string());
     };
     update_scanned_asset(

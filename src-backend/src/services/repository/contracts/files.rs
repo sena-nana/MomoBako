@@ -50,14 +50,6 @@ pub struct FileImportResponse {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct FileArchiveImportRequest {
-    pub repo_id: String,
-    pub parent_path: Option<String>,
-    pub archive_path: String,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
 pub struct EagleLibraryImportRequest {
     pub repo_id: String,
     pub parent_path: Option<String>,
@@ -106,13 +98,6 @@ pub struct EagleLibraryImportWarning {
     pub conditions: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct EagleLibraryPluginImportResponse {
-    pub summary: EagleLibraryImportSummary,
-    pub warnings: Vec<EagleLibraryImportWarning>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

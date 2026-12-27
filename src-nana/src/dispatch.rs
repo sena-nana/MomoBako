@@ -18,6 +18,7 @@ pub(crate) mod design_page;
 pub(crate) mod download;
 pub(crate) mod files;
 pub(crate) mod font_page;
+pub(crate) mod gather;
 pub(crate) mod group_list;
 pub(crate) mod inspect;
 pub(crate) mod launch_page;
@@ -37,6 +38,7 @@ pub(crate) mod sidebar;
 pub(crate) mod sync;
 pub(crate) mod take;
 pub(crate) mod task_guard;
+pub(crate) mod watch;
 pub(crate) mod waveform;
 pub(crate) mod workspace;
 
@@ -53,6 +55,8 @@ pub(crate) fn after_reduce(
     sync::effects(app, context);
     files::effects(app, context);
     operations::effects(app, context);
+    gather::effects(app, context);
+    watch::effects(app, context);
     inspect::effects(app, context);
     library::effects(app, context);
     library_views::effects(app, context);
