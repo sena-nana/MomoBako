@@ -114,7 +114,7 @@ pub(super) mod search;
 /// 搜索候选只从仓库摘要算出，测试直接造候选时用它。
 #[cfg(test)]
 pub(crate) use search::AssetFacet;
-pub use search::{Criteria, SearchRow};
+pub use search::{Criteria, SearchPage, SearchRow};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct MetadataDraft {
@@ -326,7 +326,7 @@ pub enum InspectMessage {
     RunSearch,
     SearchFinished {
         generation: u64,
-        result: Result<Vec<SearchRow>, String>,
+        result: Result<SearchPage, String>,
     },
     OpenHit {
         repo_id: String,

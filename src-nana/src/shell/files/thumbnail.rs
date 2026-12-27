@@ -126,7 +126,10 @@ impl FilesState {
     }
 
     pub fn prefetch_pending(&self) -> bool {
-        self.prefetch_due_ms.is_some() || self.virtual_page_pending() || self.organize.waiting()
+        self.prefetch_due_ms.is_some()
+            || self.content_due_ms().is_some()
+            || self.virtual_page_pending()
+            || self.organize.waiting()
     }
 
     /// 空闲时钟走 `step_ms`（宿主交过来的计时器时间），返回现在的时刻。
@@ -139,12 +142,16 @@ impl FilesState {
 
     /// 最早的一次预取离现在还有多少毫秒，没有在等的预取时为 `None`。
     pub(crate) fn prefetch_due_in(&self) -> Option<u64> {
-        [self.prefetch_due_ms, self.virtual_page_due_ms()]
-            .into_iter()
-            .flatten()
-            .map(|due| due.saturating_sub(self.prefetch_clock))
-            .chain(self.organize.due_in(self.prefetch_clock))
-            .min()
+        [
+            self.prefetch_due_ms,
+            self.content_due_ms(),
+            self.virtual_page_due_ms(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|due| due.saturating_sub(self.prefetch_clock))
+        .chain(self.organize.due_in(self.prefetch_clock))
+        .min()
     }
 
     /// 用解码出的原始宽高替换布局，并按像素取样色板。同一张缩略图在目录、智能文件夹和分类视图里各有一行时一起更新，

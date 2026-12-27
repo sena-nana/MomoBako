@@ -6,7 +6,7 @@
 use super::super::ShellViewModel;
 use super::super::admin;
 use super::super::files::FileContext;
-use super::{Scope, TakeEffect, cancelled, items, picks};
+use super::{OnlineLookup, Scope, TakeEffect, cancelled, items, picks};
 use crate::backend::services::repository::{
     TakeConvert, TakeItem, TakeNaming, TakeRequest, TakeResponse, TakeTarget,
 };
@@ -239,16 +239,22 @@ fn run(model: &mut ShellViewModel) {
         model.input.queue_take_dialog(TakeDialog::Folder);
         return;
     };
+    let mut online = None;
     let (items, groups) = match &scope {
         Scope::Groups(groups) => (Vec::new(), Some((**groups).clone())),
         scope if scope.is_library() => {
             let whole = TakeItem {
                 path: String::new(),
                 download: None,
+                asset_id: None,
             };
             (vec![whole], None)
         }
-        Scope::Paths(paths) => (items(&picks(model, paths)), None),
+        Scope::Paths(paths) => {
+            let picks = picks(model, paths);
+            online = OnlineLookup::of(model, &picks);
+            (items(&picks), None)
+        }
     };
     let (naming, metadata) = (choices.naming, choices.metadata);
     let archive = choices.archive.then(|| path.clone());
@@ -283,10 +289,11 @@ fn run(model: &mut ShellViewModel) {
         cancelling: false,
         archive,
     });
-    model
-        .take
-        .effects
-        .push(TakeEffect::Export { ticket, request });
+    model.take.effects.push(TakeEffect::Export {
+        ticket,
+        request,
+        online,
+    });
 }
 
 fn finish(model: &mut ShellViewModel, ticket: u64, result: Result<TakeResponse, String>) {

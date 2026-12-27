@@ -23,7 +23,7 @@ use crate::shell::inspect_lyrics::{self, LyricHint};
 use crate::shell::media_formats::is_video;
 use crate::shell::{
     EditorMessage, FacetJob, FinderMessage, HistoryStep, InspectEffect, InspectMessage,
-    PREVIEW_MAX_EDGE, PreviewPixels, SearchRow, ShellMessage, fit_texture, load_facets,
+    PREVIEW_MAX_EDGE, PreviewPixels, SearchPage, SearchRow, ShellMessage, fit_texture, load_facets,
     plugin_preview_pixels,
 };
 use crate::{MomoBakoApplication, decode_preview_pixels, prepare_preview_text};
@@ -515,12 +515,14 @@ fn dispatch_search(
         |services| {
             let query = services.repository_query.clone();
             move || {
-                let result = query.search_assets(request).map(|response| {
-                    response
+                let result = query.search_assets(request).map(|response| SearchPage {
+                    total: response.total,
+                    kind: response.kind,
+                    rows: response
                         .results
                         .into_iter()
                         .map(SearchRow::from_hit)
-                        .collect()
+                        .collect(),
                 });
                 search_message(generation, result)
             }
@@ -711,7 +713,7 @@ fn saved_message(
     ShellMessage::Inspect(InspectMessage::MetadataSaved(result))
 }
 
-fn search_message(generation: u64, result: Result<Vec<SearchRow>, String>) -> ShellMessage {
+fn search_message(generation: u64, result: Result<SearchPage, String>) -> ShellMessage {
     ShellMessage::Inspect(InspectMessage::SearchFinished { generation, result })
 }
 

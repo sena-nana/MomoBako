@@ -6,7 +6,7 @@
 //! 同一线程里先后建过的文档可能复用节点编号，所以每条登记带着节点的组装路径，查的时候对一遍。
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nana_ui::runtime::view::{NodeRef, on_cleanup, on_mount};
 use nana_ui::runtime::{AppContext, LayoutBox, RuntimeDocument, StableNodeId};
@@ -149,6 +149,16 @@ pub(crate) fn browser(document: &RuntimeDocument) -> Option<(StableNodeId, Layou
                 .filter(|bounds| bounds.width > 0.0 && bounds.height > 0.0)
                 .map(|bounds| (id, bounds))
         })
+}
+
+/// 挂着的文件卡片的路径，还没排版的也算。
+pub(crate) fn entries(document: &RuntimeDocument) -> HashSet<String> {
+    mounted(document, |entry| {
+        matches!(entry.kind, EntryKind::Card { .. })
+    })
+    .into_iter()
+    .map(|(_, entry)| entry.path)
+    .collect()
 }
 
 /// 挂着的文件卡片：节点、路径和布局盒。布局盒是滚动前的内容坐标。

@@ -489,7 +489,9 @@ fn viewed(
         (Some(query), _) => {
             // 只有取数据的界面才在意每个素材的内容。
             let ctx = FileContext::from_model(model);
-            let rows = if ui.fetches {
+            // 结果多时内容是陆续读的，读到一批就重新取数据不值得，照清单的版本认。
+            let listed = model.files.found_revision(&ctx).filter(|_| ui.fetches);
+            let rows = if ui.fetches && listed.is_none() {
                 model.files.listed_rows(&ctx)
             } else {
                 Vec::new()
@@ -499,7 +501,7 @@ fn viewed(
                 .map(|row| (&row.path, &row.tags, content(&row.metadata)))
                 .collect::<Vec<_>>();
             (
-                revision(&(&query, rows, config(&ui.plugin_id))),
+                revision(&(&query, listed, rows, config(&ui.plugin_id))),
                 Arc::new(json!({ "query": query })),
             )
         }

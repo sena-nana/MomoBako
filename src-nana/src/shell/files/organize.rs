@@ -290,6 +290,7 @@ impl FilesState {
                         repo_id: repo_id.to_string(),
                         paths: state.paths.clone(),
                         template,
+                        expected: Vec::new(),
                     },
                 })),
             Err(error) => state.error = error,

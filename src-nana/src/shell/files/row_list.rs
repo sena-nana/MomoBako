@@ -7,6 +7,7 @@
 //! 缩略图陆续回来时一直在改行，可是取用的说明、大小这些用不着缩略图。它们看 [`RowList::facts`]：改到了它们用的
 //! 东西才换。
 
+use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -128,17 +129,34 @@ impl RowList {
         &self.edits
     }
 
+    /// 补上取回来的内容，行和次序都不变，只记下改了哪几行。`found` 按素材编号，用掉的取走。
+    pub(super) fn fill(&mut self, found: &mut HashMap<String, FileRow>) {
+        self.trim_edits();
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            let content = row.asset_id.as_deref().and_then(|id| found.remove(id));
+            if let Some(content) = content {
+                row.take_content(content);
+                self.edits.push(index);
+            }
+        }
+        self.facts = next_version();
+    }
+
+    /// 记的比行还多时不如整份重算。
+    fn trim_edits(&mut self) {
+        if self.edits.len() > self.rows.len() {
+            self.edits.clear();
+            self.version = next_version();
+        }
+    }
+
     /// 只改符合的行，返回改了几行。给补缩略图这类只动缩略图、宽高和元数据的改动用，动了别的要整份重算。
     pub(in crate::shell) fn edit_where(
         &mut self,
         matches: impl Fn(&FileRow) -> bool,
         mut edit: impl FnMut(&mut FileRow),
     ) -> usize {
-        // 记的比行还多时不如整份重算。
-        if self.edits.len() > self.rows.len() {
-            self.edits.clear();
-            self.version = next_version();
-        }
+        self.trim_edits();
         let before = self.edits.len();
         let mut same = true;
         for (index, row) in self.rows.iter_mut().enumerate() {

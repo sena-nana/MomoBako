@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::super::conditions::{fields, items_of};
 use super::super::files::VirtualQuery;
-use super::super::inspect::{InspectMessage, SearchRow, search};
+use super::super::inspect::{InspectMessage, SearchPage, SearchRow, search};
 use super::super::sidebar::{SidebarEffect, SmartFolderResult};
 use super::super::{FileRow, FinderMessage, SidebarMessage};
 use super::super::{InspectEffect, ShellMessage, ShellPage, ShellViewModel, WorkspacePanel};
@@ -149,6 +149,7 @@ fn answer_view(
                 found: VirtualQuery {
                     count: rows.len(),
                     rows,
+                    ..VirtualQuery::default()
                 },
             }),
         },
@@ -175,7 +176,11 @@ fn search_everywhere(
     match asked {
         Some(generation) => model.reduce(ShellMessage::Inspect(InspectMessage::SearchFinished {
             generation,
-            result,
+            result: result.map(|rows| SearchPage {
+                total: rows.len(),
+                rows,
+                kind: None,
+            }),
         })),
         None => eprintln!("Nana 搜索场景没有等到搜索请求：{text}"),
     }

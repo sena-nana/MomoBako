@@ -46,7 +46,7 @@ impl EntryList {
 }
 
 /// 清单里的一行，只有认出它、选中它和排版要的。
-#[derive(Debug, Serialize, Clone, PartialEq)]
+#[derive(Default, Debug, Serialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryRow {
     pub asset_id: String,
@@ -86,7 +86,7 @@ pub struct EntryRowGroup {
 }
 
 /// 结果里的一组，各项含义同 [`AssetGroup`]。标题和说明取最先列出来的成员的。
-#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[derive(Default, Debug, Serialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryListGroup {
     pub key: String,

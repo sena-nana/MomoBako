@@ -25,7 +25,7 @@ use crate::shell::admin::api::{self, ApiMessage, HttpRequest};
 use crate::shell::admin::source_download::DownloadOutcome;
 use crate::shell::admin::{AdminEffect, AdminMessage, PluginCallOrigin, SourceStep};
 use crate::shell::plugin_ui::PluginUis;
-use crate::shell::{CompletionMessage, ShellMessage};
+use crate::shell::{CompletionMessage, FileContext, ShellMessage};
 
 /// 执行管理归约留下的请求。同一次更新里新产生的请求会继续发出去。
 pub(crate) fn effects(
@@ -803,6 +803,8 @@ fn run_action(
     paths: Vec<String>,
 ) {
     let failed = |error| admin(AdminMessage::ActionRunFinished { result: Err(error) });
+    let ctx = FileContext::from_model(&app.shell);
+    let expected = app.shell.files.expected_of(&ctx, &paths);
     spawn_service(
         app.services.as_ref(),
         context,
@@ -816,6 +818,7 @@ fn run_action(
                     action_id,
                     target_paths: Some(paths),
                     asset_ids: None,
+                    expected,
                 };
                 let result = tasks
                     .run::<RepositoryActionRun>(request)

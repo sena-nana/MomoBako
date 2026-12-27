@@ -3,13 +3,16 @@
 use nana_ui::RuntimeProgramContext;
 
 use crate::MomoBakoApplication;
+use crate::backend::app::repository::RepositoryInteractionService;
 use crate::backend::services::repository::{
-    ArchiveBrowseRequest, FileBrowserRequest, FileCreateRequest, FileRenameRequest,
-    ThumbnailRequest,
+    ArchiveBrowseRequest, EntryPageRequest, FileBrowserRequest, FileCreateRequest,
+    FileRenameRequest, ThumbnailRequest,
 };
 use crate::dispatch::task_guard::{settle, spawn, spawn_service};
 use crate::shell::archive_page::{ArchiveMessage, Asked, archive_message, is_inside, query_for};
-use crate::shell::{CompletionMessage, EnsuredThumbnail, FilesMessage, ShellMessage};
+use crate::shell::{
+    CompletionMessage, ContentPage, EnsuredThumbnail, FileRow, FilesMessage, ShellMessage,
+};
 
 use super::{files_message, snapshot_message};
 
@@ -68,6 +71,52 @@ pub(super) fn dispatch_thumbnail(
             })
         }
     });
+}
+
+/// 按编号读一批条目的内容。
+pub(in crate::dispatch) fn load_content(
+    interaction: &RepositoryInteractionService,
+    repo_id: &str,
+    folder: &str,
+    asset_ids: Vec<String>,
+) -> Result<ContentPage, String> {
+    let request = EntryPageRequest {
+        repo_id: repo_id.to_string(),
+        folder: folder.to_string(),
+        asset_ids,
+    };
+    interaction.load_entries(request).map(|page| ContentPage {
+        revision: page.revision,
+        progress_revision: page.progress_revision,
+        rows: page.entries.iter().map(FileRow::from_entry).collect(),
+    })
+}
+
+/// 查询结果里露出来的、选中的条目，内容读回来交给 `ContentLoaded`。
+pub(super) fn dispatch_content(
+    app: &MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    repo_id: String,
+    folder: String,
+    asset_ids: Vec<String>,
+) {
+    let loaded =
+        move |repo_id, result| files_message(FilesMessage::ContentLoaded { repo_id, result });
+    let failed_repo = repo_id.clone();
+    let failed = move |error| loaded(failed_repo.clone(), Err(error));
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "条目内容",
+        failed,
+        |services| {
+            let interaction = services.repository_interaction.clone();
+            move || {
+                let result = load_content(&interaction, &repo_id, &folder, asset_ids);
+                loaded(repo_id, result)
+            }
+        },
+    );
 }
 
 /// 浏览时给一个还没有缩略图的条目要一张。`source_url` 有值时用 `save` 下载来源封面，否则用 `ensure` 从本地文件生成。
@@ -418,17 +467,10 @@ pub(super) fn dispatch_create(
 pub(super) fn dispatch_rename(
     app: &MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
-    repo_id: String,
-    path: String,
-    new_name: String,
+    request: FileRenameRequest,
 ) {
-    let result_repo = repo_id.clone();
-    let failed_repo = repo_id.clone();
-    let request = FileRenameRequest {
-        repo_id,
-        path,
-        new_name,
-    };
+    let result_repo = request.repo_id.clone();
+    let failed_repo = request.repo_id.clone();
     let failed = move |error| snapshot_message(failed_repo.clone(), Err(error), None);
     spawn_service(
         app.services.as_ref(),

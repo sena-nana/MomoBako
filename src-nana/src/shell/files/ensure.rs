@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 
-use super::{FileContext, FileRow, FilesEffect, FilesState};
+use super::{FileContext, FileRow, FilesEffect, FilesState, RowContent};
 
 /// 一次 `ensure` 交回的缩略图：缓存文件、是不是自定义的，以及顺带回填了色板的元数据。
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -265,9 +265,12 @@ impl FilesState {
 
 /// 还没有缩略图文件的行。
 fn missing_thumbnail(row: &FileRow) -> bool {
-    row.thumbnail_path
-        .as_deref()
-        .is_none_or(|path| path.trim().is_empty())
+    let coming = matches!(row.content, RowContent::Blank { pictured: true, .. });
+    !coming
+        && row
+            .thumbnail_path
+            .as_deref()
+            .is_none_or(|path| path.trim().is_empty())
 }
 
 /// 这一行该怎么要缩略图。本地文件用 `ensure`（不带地址）。其余条目只在有真实封面地址时用 `save`。

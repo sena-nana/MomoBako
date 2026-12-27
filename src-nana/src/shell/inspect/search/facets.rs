@@ -167,7 +167,7 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
     let covers = if model.workspace.panel == WorkspacePanel::Search {
         model
             .inspect
-            .shown_hits()
+            .results
             .iter()
             .filter_map(|row| row.thumbnail_path.clone())
             .collect()

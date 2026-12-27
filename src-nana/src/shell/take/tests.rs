@@ -43,14 +43,18 @@ fn only(model: &mut ShellViewModel) -> TakeEffect {
 
 fn prepare(model: &mut ShellViewModel) -> (u64, TakeRequest) {
     match only(model) {
-        TakeEffect::Prepare { ticket, request } => (ticket, request),
+        TakeEffect::Prepare {
+            ticket, request, ..
+        } => (ticket, request),
         other => panic!("应该先备文件：{other:?}"),
     }
 }
 
 fn running(model: &mut ShellViewModel) -> (u64, TakeRequest) {
     match only(model) {
-        TakeEffect::Export { ticket, request } => (ticket, request),
+        TakeEffect::Export {
+            ticket, request, ..
+        } => (ticket, request),
         other => panic!("应该开始导出：{other:?}"),
     }
 }

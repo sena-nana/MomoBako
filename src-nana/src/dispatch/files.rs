@@ -12,6 +12,7 @@ mod organize;
 mod protocol;
 mod rename;
 
+pub(super) use effects::load_content;
 #[cfg(test)]
 pub(crate) use protocol::protocol_folder_tree;
 
@@ -19,16 +20,22 @@ use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::{EagleImport, EntryCopy, EntryDelete, EntryMove};
 use crate::backend::services::repository::{
     EagleLibraryImportRequest, EntryDeleteRequest, FileCopyRequest, FileMoveRequest,
+    FileRenameRequest,
 };
 use crate::dispatch::task_guard::spawn_service;
-use crate::shell::{FilesEffect, FilesMessage, ShellMessage, display_mode_path};
+use crate::shell::{
+    FileContext, FilesEffect, FilesMessage, OrganizeEffect, ShellMessage, display_mode_path,
+};
 
 /// 执行文件归约留下的请求。
 pub(crate) fn effects(
     app: &mut MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
 ) {
+    let ctx = FileContext::from_model(&app.shell);
     for effect in app.shell.files.take_effects() {
+        // 按路径动手的都带上列表上各是哪一件，后端先核对再动。
+        let files = &app.shell.files;
         match effect {
             FilesEffect::Browse {
                 repo_id,
@@ -67,14 +74,29 @@ pub(crate) fn effects(
                 repo_id,
                 path,
                 new_name,
-            } => effects::dispatch_rename(app, context, repo_id, path, new_name),
+            } => {
+                let expected = files.expected_of(&ctx, [&path]);
+                let request = FileRenameRequest {
+                    repo_id,
+                    path,
+                    new_name,
+                    expected,
+                };
+                effects::dispatch_rename(app, context, request)
+            }
             FilesEffect::RenameBatch { repo_id, items } => {
-                rename::dispatch_rename_batch(app, context, repo_id, items)
+                let expected = files.expected_of(&ctx, items.iter().map(|(path, _)| path));
+                rename::dispatch_rename_batch(app, context, repo_id, items, expected)
             }
             FilesEffect::ApplyOperation { request, .. } => {
                 super::operations::apply(app, context, request)
             }
-            FilesEffect::Organize(effect) => organize::dispatch(app, context, effect),
+            FilesEffect::Organize(mut effect) => {
+                if let OrganizeEffect::Preview { request, .. } = &mut effect {
+                    request.expected = files.expected_of(&ctx, &request.paths);
+                }
+                organize::dispatch(app, context, effect)
+            }
             FilesEffect::Copy {
                 repo_id,
                 sources,
@@ -82,6 +104,7 @@ pub(crate) fn effects(
             } => {
                 let repo = repo_id.clone();
                 let request = FileCopyRequest {
+                    expected: files.expected_of(&ctx, &sources),
                     repo_id,
                     source_paths: sources,
                     parent_path: parent,
@@ -108,6 +131,7 @@ pub(crate) fn effects(
             } => {
                 let repo = repo_id.clone();
                 let request = FileMoveRequest {
+                    expected: files.expected_of(&ctx, &sources),
                     repo_id,
                     source_paths: sources,
                     parent_path: parent,
@@ -170,6 +194,11 @@ pub(crate) fn effects(
                 mode,
             } => {
                 let repo = repo_id.clone();
+                // 回收站里的已经不在原处，没有可以核对的。
+                let expected = match ctx.trash {
+                    true => Vec::new(),
+                    false => files.expected_of(&ctx, &paths),
+                };
                 protocol::dispatch_protocol(
                     app,
                     context,
@@ -186,6 +215,7 @@ pub(crate) fn effects(
                                 repo_id,
                                 paths,
                                 mode,
+                                expected,
                             })
                             .map(|output| output.result.snapshot)
                     },
@@ -196,6 +226,11 @@ pub(crate) fn effects(
                 action,
                 paths,
             } => protocol::dispatch_trash(app, context, repo_id, action, paths),
+            FilesEffect::LoadContent {
+                repo_id,
+                folder,
+                asset_ids,
+            } => effects::dispatch_content(app, context, repo_id, folder, asset_ids),
             FilesEffect::LoadHardlinks { repo_id, epoch } => protocol::dispatch_hardlinks(
                 app,
                 context,

@@ -295,6 +295,7 @@ fn answer(model: &mut ShellViewModel, rows: Result<Vec<FileRow>, String>) {
         found: VirtualQuery {
             count: rows.len(),
             rows,
+            ..VirtualQuery::default()
         },
     });
     model.reduce(ShellMessage::Sidebar(

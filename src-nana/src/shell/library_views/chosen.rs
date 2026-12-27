@@ -263,6 +263,7 @@ impl LibraryViewsState {
             request: GroupsSummaryRequest {
                 repo_id: place.repo_id.clone(),
                 groups: (**groups).clone(),
+                ..GroupsSummaryRequest::default()
             },
         });
     }

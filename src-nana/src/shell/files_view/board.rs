@@ -16,7 +16,7 @@ use nana_ui::runtime::view::{Signal, StoreList, StorePath, signal, store};
 
 use super::super::ShellViewModel;
 use super::super::files::{
-    DisplayMode, FileContext, FileRow, FilesState, Folded, LibraryRows, SortField, fold,
+    DisplayMode, FileContext, FileRow, FilesState, Folded, LibraryRows, RowList, SortField, fold,
 };
 use super::super::gather::GatherState;
 use super::super::library_badge::Badges;
@@ -58,6 +58,7 @@ struct BoardCache {
     listing: Option<Listing>,
     /// 已经看过的 [`RowList::edits`] 条数。
     seen: usize,
+    places: Places,
     selected: Vec<String>,
     primary: Option<String>,
     fields: Vec<String>,
@@ -65,10 +66,58 @@ struct BoardCache {
     presence: GroupPresence,
 }
 
+/// 带版本的那份行里，每一行画在哪张卡片上。
+#[derive(Default)]
+struct Places {
+    /// 按行的下标。视图没列出来的没有。
+    card_of: Vec<Option<usize>>,
+    /// 折着的卡片：领头的和按组内次序的成员，都是行的下标。
+    folded: HashMap<usize, (usize, Vec<usize>)>,
+}
+
+impl Places {
+    fn of(rows: &[FileRow], cards: &[Folded<'_>]) -> Self {
+        // 卡片借的就是这份行，按地址算出下标，不用再按路径找一遍。
+        let base = rows.as_ptr().addr();
+        let at = |row: &FileRow| (std::ptr::from_ref(row).addr() - base) / size_of::<FileRow>();
+        let mut places = Self {
+            card_of: vec![None; rows.len()],
+            folded: HashMap::new(),
+        };
+        for (index, card) in cards.iter().enumerate() {
+            for row in &card.members {
+                places.card_of[at(row)] = Some(index);
+            }
+            if card.grouped() {
+                let members = card.members.iter().map(|row| at(row)).collect();
+                places.folded.insert(index, (at(card.lead), members));
+            }
+        }
+        places
+    }
+
+    /// 第 `card` 张卡片现在由哪些行组成。
+    fn folded<'a>(&self, card: usize, row: usize, rows: &'a [FileRow]) -> Folded<'a> {
+        match self.folded.get(&card) {
+            Some((lead, members)) => Folded {
+                lead: &rows[*lead],
+                members: members.iter().map(|at| &rows[*at]).collect(),
+            },
+            None => Folded {
+                lead: &rows[row],
+                members: vec![&rows[row]],
+            },
+        }
+    }
+}
+
 /// 决定每张卡片和排法的东西，选择和 [`RowList::edits`] 除外。只有带版本的行才有。
 #[derive(PartialEq)]
 struct Listing {
     version: u64,
+    /// 折不折组，和视图只列哪些。
+    folds: bool,
+    view: Option<(String, u64)>,
     packing: Packing,
     timeline: bool,
     drop_folder: Option<String>,
@@ -80,7 +129,8 @@ struct Listing {
 impl Listing {
     fn of(model: &ShellViewModel, ctx: &FileContext, drop_folder: Option<&str>) -> Option<Self> {
         let files = &model.files;
-        let versioned = ctx.category_virtual || files.library_rows == LibraryRows::Files;
+        // 「放在这里」这类说明插在素材前面，有它时整份投影。
+        let rows = versioned(files, ctx).filter(|_| Notice::face(model).is_none())?;
         let mut plugins = DefaultHasher::new();
         for plugin in &model.admin.plugins {
             (
@@ -91,14 +141,27 @@ impl Listing {
             )
                 .hash(&mut plugins);
         }
-        versioned.then(|| Self {
-            version: files.category_rows.version(),
+        Some(Self {
+            version: rows.version(),
+            folds: files.folds_groups(),
+            view: files.view_version(),
             packing: Packing::of(model, ctx),
             timeline: super::timeline::showing(model),
             drop_folder: drop_folder.map(str::to_string),
             plugins: plugins.finish(),
             fresh: model.gather.fresh_batch(),
         })
+    }
+}
+
+/// 现在画的是哪一份带版本的行。普通目录和回收站不带。
+fn versioned<'a>(files: &'a FilesState, ctx: &FileContext) -> Option<&'a RowList> {
+    if ctx.smart_folder {
+        Some(&files.virtual_rows)
+    } else if ctx.category_virtual || (!ctx.trash && files.library_rows == LibraryRows::Files) {
+        Some(&files.category_rows)
+    } else {
+        None
     }
 }
 
@@ -167,7 +230,7 @@ impl BoardSignals {
             .then(|| model.input.hover_folder.as_deref())
             .flatten();
         let listing = Listing::of(model, &ctx, drop_folder);
-        if listing.is_some() && listing == cache.listing && self.patch(model, cache) {
+        if listing.is_some() && listing == cache.listing && self.patch(model, &ctx, cache) {
             self.write_header(model, &ctx, cache);
             return cache.presence;
         }
@@ -245,8 +308,10 @@ impl BoardSignals {
         } else {
             Arc::default()
         };
+        let known = versioned(&model.files, &ctx).filter(|_| listing.is_some());
+        cache.seen = known.map_or(0, |rows| rows.edits().len());
+        cache.places = known.map_or_else(Places::default, |rows| Places::of(rows, &folded));
         cache.listing = listing;
-        cache.seen = model.files.category_rows.edits().len();
         cache.selected.clone_from(&model.files.selected);
         cache.primary.clone_from(&model.files.primary);
         cache.fields = fields;
@@ -289,27 +354,33 @@ impl BoardSignals {
 
     /// 列表没换，只改动过的行和选择变了的卡片。几万行时单击、缩略图写回都走这里。
     /// 有卡片的高度会跟着变时返回 `false`，由整份投影重新排。
-    fn patch(&self, model: &ShellViewModel, cache: &mut BoardCache) -> bool {
+    fn patch(&self, model: &ShellViewModel, ctx: &FileContext, cache: &mut BoardCache) -> bool {
         let files = &model.files;
-        let picked = picked_paths(files);
-        let edits = files.category_rows.edits();
-        // 有成组素材折起来时，行和卡片不再一一对应。
-        if cache.cards.len() != files.category_rows.len() || edits.len() < cache.seen {
+        let Some(rows) = versioned(files, ctx) else {
+            return false;
+        };
+        let edits = rows.edits();
+        if cache.places.card_of.len() != rows.len() || edits.len() < cache.seen {
             return false;
         }
         let keyed = self.cards.keyed(card_key as fn(&CardView) -> Arc<str>);
         let fields = std::mem::take(&mut cache.fields);
         let maker = FaceMaker::of(model, &fields);
         let timeline = super::timeline::showing(model);
+        // 一组里改了几行也只重画一次。
+        let mut drawn = HashSet::new();
         for &index in &edits[cache.seen..] {
-            let (Some(row), Some(old)) = (files.category_rows.get(index), cache.cards.get(index))
-            else {
+            let Some(&place) = cache.places.card_of.get(index) else {
                 return false;
             };
-            let folded = Folded {
-                lead: row,
-                members: vec![row],
+            // 视图没列出来的不用画。
+            let Some(place) = place.filter(|place| drawn.insert(*place)) else {
+                continue;
             };
+            let Some(old) = cache.cards.get(place) else {
+                return false;
+            };
+            let folded = cache.places.folded(place, index, rows);
             let print = maker.fingerprint(&folded);
             let face = Arc::new(maker.face(&folded));
             if !timeline && pack_facts(&face) != pack_facts(&old.face) {
@@ -320,14 +391,21 @@ impl BoardSignals {
                 ..old.clone()
             };
             keyed.at(&card.face.key).set(card.clone());
-            cache.cards[index] = card;
+            cache.cards[place] = card;
             cache.faces.insert(face.key.clone(), (print, face));
         }
         cache.seen = edits.len();
         cache.fields = fields;
         if cache.selected != files.selected || cache.primary != files.primary {
-            for card in &mut cache.cards {
-                let selected = picked.contains(&*card.face.path);
+            let picked = picked_paths(files);
+            for (index, card) in cache.cards.iter_mut().enumerate() {
+                let selected = match cache.places.folded.get(&index) {
+                    Some((_, members)) => {
+                        let mut members = members.iter();
+                        members.any(|at| picked.contains(rows[*at].path.as_str()))
+                    }
+                    None => picked.contains(&*card.face.path),
+                };
                 if card.selected != selected {
                     card.selected = selected;
                     keyed.at(&card.face.key).set(card.clone());
@@ -403,7 +481,7 @@ impl<'a> FaceMaker<'a> {
     fn face(&self, card: &Folded<'_>) -> CardFace {
         let row = card.lead;
         CardFace::of(row)
-            .with_library(self.summaries.line(row))
+            .with_library(self.summary(row))
             .with_badge(self.badges.line(row))
             .with_fields(row, self.fields)
             .with_group(card)
@@ -416,6 +494,14 @@ impl<'a> FaceMaker<'a> {
             )
             .with_tile(row, self.uis, self.chosen)
             .with_collected(virtual_rows::collected_day(row, self.mode))
+    }
+
+    /// 类型声明的摘要。内容还没读到时占一行空白。
+    fn summary(&self, row: &FileRow) -> String {
+        if row.blank() && self.summaries.declares(row) {
+            return "\u{a0}".to_string();
+        }
+        self.summaries.line(row)
     }
 
     fn fresh(&self, row: &FileRow) -> bool {
@@ -456,7 +542,7 @@ impl<'a> FaceMaker<'a> {
             row.metadata.get(key).hash(&mut hasher);
         }
         row.asset_id.hash(&mut hasher);
-        self.summaries.line(row).hash(&mut hasher);
+        self.summary(row).hash(&mut hasher);
         self.badges.line(row).hash(&mut hasher);
         hash_row(row, &mut hasher);
         hasher.finish()
@@ -464,6 +550,7 @@ impl<'a> FaceMaker<'a> {
 }
 
 fn hash_row(row: &FileRow, hasher: &mut DefaultHasher) {
+    row.blank().then_some(row.content).hash(hasher);
     row.kind.hash(hasher);
     row.path.hash(hasher);
     row.name.hash(hasher);

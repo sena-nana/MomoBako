@@ -3,7 +3,7 @@
 use nana_ui::RuntimeProgramContext;
 
 use crate::MomoBakoApplication;
-use crate::backend::services::repository::{FileBatchRenameRequest, FileRenameItem};
+use crate::backend::services::repository::{ExpectedEntry, FileBatchRenameRequest, FileRenameItem};
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::{FilesMessage, RenameMessage, RenameOutcome, ShellMessage};
 
@@ -14,6 +14,7 @@ pub(super) fn dispatch_rename_batch(
     context: &RuntimeProgramContext<ShellMessage>,
     repo_id: String,
     items: Vec<(String, String)>,
+    expected: Vec<ExpectedEntry>,
 ) {
     let request = FileBatchRenameRequest {
         repo_id: repo_id.clone(),
@@ -21,6 +22,7 @@ pub(super) fn dispatch_rename_batch(
             .into_iter()
             .map(|(path, new_name)| FileRenameItem { path, new_name })
             .collect(),
+        expected,
     };
     let finished = move |result| {
         files_message(FilesMessage::RenameBatch(RenameMessage::Finished {

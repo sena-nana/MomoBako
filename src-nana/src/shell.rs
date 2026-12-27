@@ -107,13 +107,13 @@ mod workspace;
 pub(crate) mod workspace_refresh;
 pub(crate) use commands::{Command, KeyCombo, global_keys_wanted, note_global_keys, run_command};
 pub use conditions::editor::EditorMessage;
-pub(crate) use files::ProtocolFolderTree;
 pub(crate) use files::local_time::clock;
 pub use files::{
-    BatchChange, BatchMessage, BatchOutcome, DisplayMode, EnsuredThumbnail, FileRow, FilesEffect,
-    FilesMessage, HardlinkPrompt, OrganizeEffect, OrganizeMessage, RenameMessage, RenameOutcome,
-    VirtualQuery, display_mode_path,
+    BatchChange, BatchMessage, BatchOutcome, ContentPage, DisplayMode, EnsuredThumbnail, FileRow,
+    FilesEffect, FilesMessage, HardlinkPrompt, OrganizeEffect, OrganizeMessage, RenameMessage,
+    RenameOutcome, VirtualQuery, display_mode_path,
 };
+pub(crate) use files::{FileContext, ProtocolFolderTree};
 pub(crate) use inspect::NativeLoad;
 pub(crate) use inspect::awaiting_stream_frame;
 pub(crate) use inspect::native_preview::load as load_native_preview;
@@ -125,9 +125,12 @@ pub(crate) use inspect::search::load_facets;
 #[cfg(test)]
 pub(crate) use inspect::support::preview_media_session;
 pub(crate) use inspect::support::{MediaParts, preview_media_parts};
-pub use inspect::{HistoryStep, InspectEffect, InspectMessage, SearchRow, prepare_text};
+pub use inspect::{
+    HistoryStep, InspectEffect, InspectMessage, SearchPage, SearchRow, prepare_text,
+};
 pub(crate) use inspect_view::wants_preview_texture;
 pub use player::PreviewPcm;
+pub(crate) use pointer_gesture::mounted_entries;
 pub(crate) use sidebar::escape_layer;
 pub use sidebar::{
     FolderMutation, GapMessage, ShortcutId, SidebarEffect, SidebarFolder, SidebarMessage,
@@ -638,6 +641,15 @@ impl ShellViewModel {
         media_page::settle(self);
         archive_page::settle(self);
         files::replaced::settle(self);
+        // 查询结果里正在看的和选中的，没有内容就去读（`shell/files/content.rs`）。
+        let looking = self.inspect.open_path().map(str::to_string);
+        self.files
+            .settle_content(self.workspace.active_repo_id.as_deref(), looking.as_deref());
+        take::settle_counts(self);
+        let busy = looking.is_some() || self.player.wants_playing;
+        if self.files.take_progress_moved(busy) && self.sidebar.shown_result().is_some() {
+            self.sidebar.requery_quietly();
+        }
         // 列表换过或者上一条生成结果回来了：给下一条还没有缩略图的条目排生成或来源封面（`shell/files/ensure.rs`）。
         self.files
             .settle_thumbnail_ensure(self.workspace.active_repo_id.as_deref());

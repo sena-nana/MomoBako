@@ -125,6 +125,7 @@ fn result(name: &str, count: usize, query: EntryQuery) -> SmartFolderResult {
         found: VirtualQuery {
             count,
             rows: (0..count).map(hit).collect(),
+            ..VirtualQuery::default()
         },
     }
 }

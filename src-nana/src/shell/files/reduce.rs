@@ -178,6 +178,8 @@ impl FilesState {
                 path,
                 result,
             } => self.note_thumbnail_ensured(ctx, &repo_id, &path, result),
+            // 次序可能变了要重查，在 `reduce` 里处理。
+            FilesMessage::ContentLoaded { .. } => {}
             // 要读仓库和面板，在 `reduce` 里转成宿主拖放消息。
             FilesMessage::HostDrop(_) => {}
         }
@@ -382,6 +384,17 @@ pub(in crate::shell) fn reduce(
     }
     if let FilesMessage::Batch(message) = message {
         super::batch::reduce(model, message);
+        return None;
+    }
+    if let FilesMessage::ContentLoaded { repo_id, result } = message {
+        let left = model.workspace.active_repo_id.as_deref() != Some(repo_id.as_str());
+        let result = match left {
+            true => Err("已经换了资源库".to_string()),
+            false => result,
+        };
+        if model.files.note_content(result) {
+            model.sidebar.requery_quietly();
+        }
         return None;
     }
     if let Some(taken) = by_library_view(model, &message) {
