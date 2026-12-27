@@ -171,15 +171,15 @@ fn active_assets_for_missing_path(
         return Ok(exact);
     }
 
-    let prefix = format!("{path}/%");
+    let (from, to) = folders::below(path);
     let mut stmt = tx.prepare(
         r#"
         SELECT asset_id, path
         FROM assets
-        WHERE repo_id = ?1 AND path LIKE ?2 AND status != 'deleted'
+        WHERE repo_id = ?1 AND path >= ?2 AND path < ?3 AND status != 'deleted'
         "#,
     )?;
-    let rows = stmt.query_map(params![repo_id, prefix], |row| {
+    let rows = stmt.query_map([repo_id, &from, &to], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
     rows.collect::<Result<Vec<_>, _>>()

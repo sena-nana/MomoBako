@@ -102,11 +102,10 @@ pub(super) fn adopt_moved_files(
         existing.insert(file.relative_path.clone(), record);
     }
     // 从里到外：里层可能单独去了别处，先搬走才不会被外层带跑。
+    let mut trashed = TrashedPlaces::new(repo_id, Path::new(&repo.summary.path));
     for (source, target) in folders.iter().rev() {
-        // 每搬一个，里面的东西该放回哪里就跟着变，要重新看。
-        let trashed = TrashedPlaces::load(tx, repo_id, Path::new(&repo.summary.path))?;
-        carry_deleted_records(tx, repo_id, source, target, &found, &trashed, existing)?;
-        folders::relocate_folder(tx, repo_id, source, target, &trashed)?;
+        carry_deleted_records(tx, repo_id, source, target, &found, &mut trashed, existing)?;
+        folders::relocate_folder(tx, repo_id, source, target, &mut trashed)?;
     }
     crate::app_log!(
         "info",
@@ -133,7 +132,7 @@ fn carry_deleted_records(
     source: &str,
     target: &str,
     found: &HashSet<&str>,
-    trashed: &TrashedPlaces,
+    trashed: &mut TrashedPlaces<'_>,
     existing: &mut Existing,
 ) -> Result<(), rusqlite::Error> {
     let (from, to) = folders::below(source);
@@ -149,7 +148,7 @@ fn carry_deleted_records(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     for (asset_id, old) in deleted {
-        if trashed.went_with(&old, source) {
+        if trashed.went_with(tx, &old, source)? {
             continue;
         }
         let path = format!("{target}{}", &old[source.len()..]);
