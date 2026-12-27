@@ -1,4 +1,4 @@
-//! 最小 docx 生成、过期文件清理、结束进程、路径、Microsoft Office 脚本以及命令辅助函数。
+//! 最小 docx 生成、过期文件清理、结束进程、路径以及命令辅助函数。
 
 use super::*;
 
@@ -140,37 +140,6 @@ pub(super) fn preview_cache_temp_key(source_path: &Path, pdf_path: &Path) -> Str
     format!("{:x}", hasher.finalize())
 }
 
-pub(super) fn remove_files_recursively(
-    runtime: &RuntimeContext,
-    root: &Path,
-) -> Result<i64, String> {
-    let mut removed = 0_i64;
-    for entry in fs::read_dir(root).map_err(io_error)? {
-        let entry = entry.map_err(io_error)?;
-        let path = entry.path();
-        if path.is_dir() {
-            removed += remove_files_recursively(runtime, &path)?;
-            if let Err(error) = fs::remove_dir(&path) {
-                write_runtime_warning(
-                    runtime,
-                    "previewCacheCleanupFailed",
-                    "Office 预览缓存目录清理失败。",
-                    serde_json::json!({
-                        "path": path.to_string_lossy().to_string(),
-                        "error": error.to_string(),
-                    }),
-                );
-            }
-            continue;
-        }
-        if path.is_file() {
-            fs::remove_file(&path).map_err(io_error)?;
-            removed += 1;
-        }
-    }
-    Ok(removed)
-}
-
 pub(super) fn bundled_libreoffice_installer_path(runtime: &RuntimeContext) -> PathBuf {
     runtime.plugin_data_dir.join("downloads").join(format!(
         "LibreOffice_{DEFAULT_LIBREOFFICE_VERSION}_Win_x86-64.msi"
@@ -201,64 +170,6 @@ pub(super) fn libreoffice_helper_dir(runtime: &RuntimeContext) -> PathBuf {
 /// 转换结果先写到这里的子目录，辅助进程不能写到别处。
 pub(super) fn office_temp_dir(runtime: &RuntimeContext) -> PathBuf {
     runtime.plugin_data_dir.join("temp").join("office-convert")
-}
-
-#[cfg(target_os = "windows")]
-pub(super) fn microsoft_office_script(family: OfficeFamily) -> &'static str {
-    match family {
-        OfficeFamily::Word => {
-            r#"
-$inputPath = [System.IO.Path]::GetFullPath($args[0])
-$outputPath = [System.IO.Path]::GetFullPath($args[1])
-$word = $null
-$doc = $null
-try {
-  $word = New-Object -ComObject Word.Application
-  $word.Visible = $false
-  $word.DisplayAlerts = 0
-  $doc = $word.Documents.Open($inputPath, $false, $true)
-  $doc.ExportAsFixedFormat($outputPath, 17)
-} finally {
-  if ($doc -ne $null) { $doc.Close($false) | Out-Null }
-  if ($word -ne $null) { $word.Quit() }
-}
-"#
-        }
-        OfficeFamily::Spreadsheet => {
-            r#"
-$inputPath = [System.IO.Path]::GetFullPath($args[0])
-$outputPath = [System.IO.Path]::GetFullPath($args[1])
-$excel = $null
-$workbook = $null
-try {
-  $excel = New-Object -ComObject Excel.Application
-  $excel.Visible = $false
-  $excel.DisplayAlerts = $false
-  $workbook = $excel.Workbooks.Open($inputPath, 0, $true)
-  $workbook.ExportAsFixedFormat(0, $outputPath)
-} finally {
-  if ($workbook -ne $null) { $workbook.Close($false) | Out-Null }
-  if ($excel -ne $null) { $excel.Quit() }
-}
-"#
-        }
-        OfficeFamily::Presentation => {
-            r#"
-$inputPath = [System.IO.Path]::GetFullPath($args[0])
-$outputPath = [System.IO.Path]::GetFullPath($args[1])
-$powerpoint = $null
-$presentation = $null
-try {
-  $powerpoint = New-Object -ComObject PowerPoint.Application
-  $presentation = $powerpoint.Presentations.Open($inputPath, $false, $false, $false)
-  $presentation.SaveAs($outputPath, 32)
-} finally {
-  if ($presentation -ne $null) { $presentation.Close() }
-  if ($powerpoint -ne $null) { $powerpoint.Quit() }
-}
-"#
-        }
-    }
 }
 
 pub(super) fn run_command(command: &mut Command, description: &str) -> Result<Output, String> {

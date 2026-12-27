@@ -88,7 +88,7 @@ fn is_old_command(command: &str, helper_dir: &Path, answers: bool) -> bool {
 }
 
 /// 进程的命令行，Windows 上只有程序名。进程不在时为空。
-fn process_command(pid: u32) -> Option<String> {
+pub(super) fn process_command(pid: u32) -> Option<String> {
     #[cfg(windows)]
     let output = with_no_window(Command::new("tasklist").args([
         "/FI",

@@ -11,8 +11,8 @@ use std::{
 };
 
 use momobako_mutsuki_plugin_sdk::{
-    export_mutsuki_momobako_plugin, write_host_log_silently, PluginCallEnvelope,
-    PluginRuntimeContext,
+    export_mutsuki_momobako_plugin, paths::check_path_part, write_host_log_silently,
+    PluginCallEnvelope, PluginRuntimeContext,
 };
 use reqwest::blocking::Client;
 use rusqlite::{Connection, OptionalExtension};
@@ -23,17 +23,21 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
+mod cache_files;
 mod detect;
 mod helper;
 mod libreoffice;
+mod microsoft;
 mod preview;
 mod retired;
 mod status;
 mod support;
 
+use cache_files::*;
 use detect::*;
 use helper::*;
 use libreoffice::*;
+use microsoft::*;
 use preview::*;
 use retired::*;
 use status::*;
@@ -147,6 +151,7 @@ export_mutsuki_momobako_plugin!(
         "officeConvert.clearPreviewCache",
         "officeConvert.runRuntimeSelfCheck",
         "officeConvert.shutdownDaemon",
+        "officeConvert.hostStarted",
     ],
     requires = ["momobako.service.downloader"],
     permissions = ["filesystem:read", "filesystem:write", "network", "process"],
@@ -172,6 +177,8 @@ fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String>
         }
         "officeConvert.runRuntimeSelfCheck" => run_runtime_self_check(&runtime),
         "officeConvert.shutdownDaemon" => shutdown_libreoffice_daemon(&runtime),
+        // 旧辅助进程在上面的 `runtime_context` 里已经处理。
+        "officeConvert.hostStarted" => Ok(serde_json::json!({})),
         method => Err(format!("unsupported method: {method}")),
     }
 }

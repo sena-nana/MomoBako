@@ -57,15 +57,22 @@ impl ProcessTree {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    /// 等程序结束；到时间或 `cancel` 时还没结束返回空，进程由释放时收掉。
-    fn wait(&mut self, limit: Duration, cancel: &AtomicBool) -> io::Result<Option<ExitStatus>> {
+    /// 等程序结束；到时间或 `stop` 说该停时还没结束就带着原因返回，进程由释放时收掉。
+    fn wait(
+        &mut self,
+        limit: Duration,
+        stop: &mut dyn FnMut() -> Option<String>,
+    ) -> io::Result<Result<ExitStatus, String>> {
         let deadline = Instant::now() + limit;
         loop {
             if let Some(status) = self.child.try_wait()? {
-                return Ok(Some(status));
+                return Ok(Ok(status));
             }
-            if Instant::now() >= deadline || cancel.load(Ordering::Relaxed) {
-                return Ok(None);
+            if let Some(reason) = stop() {
+                return Ok(Err(reason));
+            }
+            if Instant::now() >= deadline {
+                return Ok(Err(format!("超过 {} 秒，已经停掉", limit.as_secs())));
             }
             thread::sleep(Duration::from_millis(20));
         }
@@ -78,17 +85,66 @@ impl Drop for ProcessTree {
         self.job.terminate();
         #[cfg(unix)]
         if self.is_running() {
-            // 负数表示整个进程组；进程组号就是组长的进程号，组长还没被回收，不会落到别的进程上。
-            let _ = Command::new("kill")
-                .args(["-KILL", "--", &format!("-{}", self.child.id())])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            // 组长还没被回收，进程组号不会落到别的进程上。
+            signal_group("KILL", self.child.id());
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// 给整个进程组发信号；进程组号就是组长的进程号。组已经不在时什么也不发生。
+#[cfg(unix)]
+fn signal_group(signal: &str, leader: u32) {
+    quiet_kill(signal, &format!("-{leader}"));
+}
+
+#[cfg(unix)]
+fn quiet_kill(signal: &str, target: &str) {
+    let _ = Command::new("kill")
+        .args([&format!("-{signal}"), "--", target])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// 强行结束辅助进程，连它正在跑的转换程序一起。`helper` 必须还没有被回收，进程号才一定是它的。
+///
+/// Windows 上作业对象会在辅助进程没了以后收掉里面的程序。别的系统上转换程序各在自己的进程组里，不会跟着走，
+/// 所以：先让辅助进程停住（不会再起新的），记下它的子进程，结束辅助进程，再逐个结束这些子进程的进程组。
+pub fn kill_helper(helper: &mut Child) -> io::Result<()> {
+    if !matches!(helper.try_wait(), Ok(None)) {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    let groups = {
+        quiet_kill("STOP", &helper.id().to_string());
+        children(helper.id())
+    };
+    helper.kill()?;
+    #[cfg(unix)]
+    for leader in groups? {
+        signal_group("KILL", leader);
+    }
+    Ok(())
+}
+
+/// 一个进程的子进程里自己当组长的那些：[`ProcessTree`] 起的都是。
+#[cfg(unix)]
+fn children(parent: u32) -> io::Result<Vec<u32>> {
+    let output = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,pgid="])
+        .stdin(Stdio::null())
+        .output()?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut numbers = line.split_whitespace().map(|text| text.parse().ok());
+            let (pid, from, group) = (numbers.next()??, numbers.next()??, numbers.next()??);
+            (from == parent && group == pid).then_some(pid)
+        })
+        .collect())
 }
 
 /// 跑一次程序，超过时限或 `cancel` 就结束它。`what` 写进出错说明。
@@ -98,12 +154,22 @@ pub fn run_limited(
     cancel: &AtomicBool,
     what: &str,
 ) -> Result<(), String> {
+    let mut stop = || cancel.load(Ordering::Relaxed).then(|| "中途停下了".into());
+    run_watched(command, limit, &mut stop, what)
+}
+
+/// 跑一次程序，超过时限就结束它；`stop` 不时会被问一次，给出原因也结束。
+pub fn run_watched(
+    command: &mut Command,
+    limit: Duration,
+    stop: &mut dyn FnMut() -> Option<String>,
+    what: &str,
+) -> Result<(), String> {
     let mut tree = ProcessTree::spawn(command).map_err(|error| format!("{what}起不来：{error}"))?;
-    match tree.wait(limit, cancel) {
-        Ok(Some(status)) if status.success() => Ok(()),
-        Ok(Some(status)) => Err(format!("{what}没有成功（{status}）")),
-        Ok(None) if cancel.load(Ordering::Relaxed) => Err(format!("{what}中途停下了")),
-        Ok(None) => Err(format!("{what}超过 {} 秒，已经停掉", limit.as_secs())),
+    match tree.wait(limit, stop) {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(status)) => Err(format!("{what}没有成功（{status}）")),
+        Ok(Err(reason)) => Err(format!("{what}{reason}")),
         Err(error) => Err(format!("{what}的状态读不出来：{error}")),
     }
 }

@@ -34,6 +34,7 @@ function manifestApiMethods(pluginDir: string) {
       apiTests?: Array<{ method?: string }>;
       provider?: { action?: string; lookup?: { action?: string } };
       metadataDefaults?: { action?: string };
+      hostStarted?: { method?: string };
     };
   };
   const contributes = manifest.contributes;
@@ -42,6 +43,7 @@ function manifestApiMethods(pluginDir: string) {
     contributes?.provider?.action,
     contributes?.provider?.lookup?.action,
     contributes?.metadataDefaults?.action,
+    contributes?.hostStarted?.method,
   ].filter((method): method is string => Boolean(method?.trim()));
 }
 

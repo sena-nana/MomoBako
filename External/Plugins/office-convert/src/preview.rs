@@ -38,14 +38,16 @@ pub(super) fn ensure_preview_pdf(
         &converter.cache_key_label(),
         converter.version.as_deref().unwrap_or_default(),
     );
-    let cache_dir = repository_cache_dir_for_repo(runtime, &payload.repo_id)?;
-    fs::create_dir_all(&cache_dir).map_err(io_error)?;
+    let cache_dir = checked_cache_dir(&source.root, true)?.ok_or("预览缓存目录没有建出来")?;
     let pdf_path = cache_dir.join(format!("{cache_key}.pdf"));
-    let cached = pdf_path.is_file();
+    let cached = is_cached_pdf(&pdf_path);
     if !cached {
         convert_office_to_pdf(runtime, &converter, &source, &pdf_path)?;
     }
-    let metadata = fs::metadata(&pdf_path).map_err(io_error)?;
+    let metadata = fs::symlink_metadata(&pdf_path).map_err(io_error)?;
+    if !metadata.is_file() {
+        return Err(format!("预览 PDF 不是普通文件：{}", pdf_path.display()));
+    }
     let modified_at = metadata
         .modified()
         .ok()
@@ -96,9 +98,8 @@ pub(super) fn normalize_repository_entry_path(path: &str) -> Result<PathBuf, Str
     let mut resolved = PathBuf::new();
     for segment in normalized.split('/') {
         let segment = segment.trim();
-        if segment.is_empty() || segment == "." || segment == ".." {
-            return Err(format!("invalid entryPath: {path}"));
-        }
+        check_path_part(segment, cfg!(windows))
+            .map_err(|_| format!("invalid entryPath: {path}"))?;
         resolved.push(segment);
     }
     Ok(resolved)
@@ -150,7 +151,8 @@ pub(super) fn run_runtime_self_check(
         .map_err(time_error)?;
     let result = match converter.kind {
         ConverterKind::MicrosoftOffice => {
-            convert_with_microsoft_office(&converter, &source_path, &pdf_path).map(|_| None)
+            convert_with_microsoft_office(runtime, &converter, &source_path, &pdf_path)
+                .map(|_| None)
         }
         ConverterKind::LibreOfficeSystem | ConverterKind::LibreOfficeBundled => {
             convert_with_libreoffice(runtime, &converter, &source, &pdf_path)
@@ -226,11 +228,11 @@ pub(super) fn clear_preview_cache(
     runtime: &RuntimeContext,
     payload: ClearPreviewCachePayload,
 ) -> Result<serde_json::Value, String> {
-    let cache_dir = repository_cache_dir_for_repo(runtime, &payload.repo_id)?;
-    let mut removed = 0;
-    if cache_dir.is_dir() {
-        removed = remove_files_recursively(runtime, &cache_dir)?;
-    }
+    let repo_root = repository_root_for_id(runtime, &payload.repo_id)?;
+    let removed = match checked_cache_dir(&repo_root, false)? {
+        Some(cache_dir) => remove_files_recursively(runtime, &cache_dir)?,
+        None => 0,
+    };
     Ok(serde_json::json!({
         "repoId": payload.repo_id,
         "removed": removed
@@ -290,25 +292,14 @@ pub(super) fn convert_office_to_pdf(
     source: &SourceFile,
     pdf_path: &Path,
 ) -> Result<(), String> {
-    if let Some(parent) = pdf_path.parent() {
-        fs::create_dir_all(parent).map_err(io_error)?;
-    }
     match converter.kind {
         ConverterKind::MicrosoftOffice => {
-            convert_with_microsoft_office(converter, &source.path, pdf_path)
+            convert_with_microsoft_office(runtime, converter, &source.path, pdf_path)
         }
         ConverterKind::LibreOfficeSystem | ConverterKind::LibreOfficeBundled => {
             convert_with_libreoffice(runtime, converter, source, pdf_path)
         }
     }
-}
-
-pub(super) fn repository_cache_dir_for_repo(
-    runtime: &RuntimeContext,
-    repo_id: &str,
-) -> Result<PathBuf, String> {
-    let repo_root = repository_root_for_id(runtime, repo_id)?;
-    Ok(repository_cache_dir(&repo_root))
 }
 
 pub(super) fn repository_root_for_id(

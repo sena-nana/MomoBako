@@ -72,6 +72,30 @@ impl RepositoryRuntime {
         mutsuki_host::reload_plugins()
     }
 
+    /// 插件宿主装好以后调用一次：在后台通知声明了 `contributes.hostStarted` 的插件，不拖慢启动。
+    pub fn notify_plugins_host_started(&self) {
+        let failed = |error: String| {
+            crate::app_log!(
+                "warn",
+                "plugin.startup",
+                "hostStartedNotSent",
+                "没能通知插件宿主已经启动。",
+                serde_json::json!({ "error": error })
+            );
+        };
+        let state = self.repository_state.clone();
+        let started = std::thread::Builder::new()
+            .name("plugin-host-started".into())
+            .spawn(move || {
+                if let Err(error) = state.notify_plugins_host_started() {
+                    failed(error);
+                }
+            });
+        if let Err(error) = started {
+            failed(error.to_string());
+        }
+    }
+
     pub fn set_event_sink(&self, sink: Arc<dyn HostEventSink>) -> Result<(), String> {
         self.repository_state.set_event_sink(sink)
     }

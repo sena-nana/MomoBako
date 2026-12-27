@@ -1,4 +1,4 @@
-//! 调用 Microsoft Office 或 LibreOffice 转换，以及辅助进程的状态和关闭。
+//! 调用 LibreOffice 转换，以及辅助进程的状态和关闭。
 
 use std::sync::atomic::AtomicBool;
 
@@ -8,48 +8,6 @@ use super::*;
 
 /// 一次转换的总时限。宿主等插件 30 秒，要在那之前自己停下并说明原因。
 const CONVERT_LIMIT: Duration = Duration::from_secs(26);
-
-pub(super) fn convert_with_microsoft_office(
-    converter: &SelectedConverter,
-    source_path: &Path,
-    pdf_path: &Path,
-) -> Result<(), String> {
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (converter, source_path, pdf_path);
-        return Err("Microsoft Office 转换仅支持 Windows。".to_string());
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let helper_dir = pdf_path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let script_path = helper_dir.join("office-convert.ps1");
-        fs::write(&script_path, microsoft_office_script(converter.family)).map_err(io_error)?;
-        let output = run_command(
-            with_no_window(
-                Command::new("powershell.exe")
-                    .arg("-NoProfile")
-                    .arg("-NonInteractive")
-                    .arg("-ExecutionPolicy")
-                    .arg("Bypass")
-                    .arg("-File")
-                    .arg(&script_path)
-                    .arg(source_path)
-                    .arg(pdf_path),
-            ),
-            "convert office document with Microsoft Office",
-        )?;
-        if !output.status.success() || !pdf_path.is_file() {
-            return Err(format!(
-                "Microsoft Office 转换失败：{}",
-                command_output_message(&output)
-            ));
-        }
-        Ok(())
-    }
-}
 
 /// 用 LibreOffice 转换：结果先写进插件自己的目录，再放到 `pdf_path`。
 ///
@@ -85,7 +43,7 @@ pub(super) fn convert_with_libreoffice(
             if !generated.is_file() {
                 return Err(format!("未找到输出文件 {}", generated.display()));
             }
-            fs::copy(&generated, pdf_path).map_err(io_error)?;
+            place_pdf(&generated, pdf_path)?;
             Ok(mode)
         });
     clean();

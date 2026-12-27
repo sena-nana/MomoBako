@@ -4,12 +4,12 @@
 //! 不经过端口。插件被重新加载时旧的那份来不及收尾，所以每次启动都在 `lease` 文件里换一个编号，旧的辅助进程看到
 //! 编号变了就自己退出。
 
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::process::{Child, ChildStdin, ChildStdout};
 use std::sync::{mpsc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Instant;
 
-use office_convert_helper::{read_line, HelperReply, HelperRequest, Line};
+use office_convert_helper::{read_line, run::kill_helper, HelperReply, HelperRequest, Line};
 
 use super::*;
 
@@ -17,6 +17,10 @@ use super::*;
 const HELPER_SHORT_LIMIT: Duration = Duration::from_secs(8);
 /// 辅助进程自己到时间会停下并说明原因，比它多等一会儿。
 const HELPER_ANSWER_MARGIN: Duration = Duration::from_millis(1500);
+/// 辅助进程写错误的文件名，在它的数据目录里。
+const HELPER_ERRORS: &str = "helper-errors.log";
+/// 一次最多往日志里抄多少。
+const HELPER_ERRORS_LIMIT: u64 = 4 * 1024;
 
 /// 正在用的辅助进程，同一时刻最多一个。
 static HELPER: Mutex<Option<HelperProcess>> = Mutex::new(None);
@@ -28,6 +32,10 @@ pub(super) struct HelperProcess {
     /// 用哪份 LibreOffice、数据放在哪；换了就重新启动。
     executable_path: PathBuf,
     data_dir: PathBuf,
+    /// 辅助进程的错误输出和已经抄进日志的长度。写文件而不用管道：没有人及时读时管道会堵住它，另开线程又会拖住
+    /// 插件的卸载。
+    errors: fs::File,
+    host: PluginRuntimeContext,
 }
 
 /// 辅助进程的现状。
@@ -72,6 +80,14 @@ impl HelperProcess {
             OffsetDateTime::now_utc().unix_timestamp_nanos()
         );
         fs::write(data_dir.join("lease"), &lease).map_err(io_error)?;
+        let errors_path = data_dir.join(HELPER_ERRORS);
+        let error_output = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&errors_path)
+            .map_err(io_error)?;
+        error_output.set_len(0).map_err(io_error)?;
+        let errors = fs::File::open(&errors_path).map_err(io_error)?;
         let mut child = with_no_window(
             Command::new(helper_binary)
                 .arg("--soffice-path")
@@ -84,7 +100,7 @@ impl HelperProcess {
                 .arg(&lease)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null()),
+                .stderr(error_output),
         )
         .spawn()
         .map_err(|error| format!("Office 转换辅助进程启动失败：{error}"))?;
@@ -99,7 +115,31 @@ impl HelperProcess {
             output: BufReader::new(output),
             executable_path: executable_path.to_path_buf(),
             data_dir,
+            errors,
+            host: host_runtime_for_log(runtime),
         })
+    }
+
+    /// 把辅助进程新写的错误抄进宿主日志。
+    fn log_errors(&mut self) {
+        let mut text = Vec::new();
+        let read = (&self.errors)
+            .take(HELPER_ERRORS_LIMIT)
+            .read_to_end(&mut text)
+            // 写得太多时后面的不抄了，下次从新的开始。
+            .and_then(|_| (&self.errors).seek(SeekFrom::End(0)));
+        let text = String::from_utf8_lossy(&text).trim().to_string();
+        let error = read.err().map(|error| error.to_string());
+        if text.is_empty() && error.is_none() {
+            return;
+        }
+        write_host_log_silently(
+            &self.host,
+            "warn",
+            "helperReportedErrors",
+            "Office 转换辅助进程报告了错误。",
+            serde_json::json!({ "pid": self.child.id(), "output": text, "readError": error }),
+        );
     }
 
     fn is_running(&mut self) -> bool {
@@ -119,7 +159,7 @@ impl HelperProcess {
             output,
             ..
         } = self;
-        thread::scope(|scope| {
+        let answer = thread::scope(|scope| {
             let (sender, receiver) = mpsc::channel();
             let exchange = thread::Builder::new()
                 .name("office-helper-call".to_string())
@@ -128,22 +168,33 @@ impl HelperProcess {
                 })
                 .map_err(|error| format!("Office 转换辅助进程的线程起不来：{error}"))?;
             let answer = receiver.recv_timeout(limit).unwrap_or_else(|_| {
-                let _ = child.kill();
-                Err(format!(
-                    "Office 转换辅助进程超过 {} 秒没有回答。",
-                    limit.as_secs()
-                ))
+                let stuck = format!("Office 转换辅助进程超过 {} 秒没有回答。", limit.as_secs());
+                Err(match kill_helper(child) {
+                    Ok(()) => stuck,
+                    Err(error) => format!("{stuck}结束它时出错：{error}"),
+                })
             });
             let _ = exchange.join();
             answer
-        })
+        });
+        self.log_errors();
+        answer
     }
 }
 
 impl Drop for HelperProcess {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        if let Err(error) = kill_helper(&mut self.child) {
+            write_host_log_silently(
+                &self.host,
+                "warn",
+                "helperKillFailed",
+                "Office 转换辅助进程没有收干净，后台可能还留着 LibreOffice。",
+                serde_json::json!({ "pid": self.child.id(), "error": error.to_string() }),
+            );
+        }
         let _ = self.child.wait();
+        self.log_errors();
     }
 }
 

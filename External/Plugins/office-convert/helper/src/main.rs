@@ -26,6 +26,9 @@ const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// 等上一个辅助进程让出来的最长时间。
 const LOCK_LIMIT: Duration = Duration::from_secs(5);
 
+/// 一行请求和它到达的时刻。转换的时限从到达算起，等上一个辅助进程让位也算在里面。
+type Request = (Instant, Line);
+
 struct Args {
     soffice: PathBuf,
     /// 插件给辅助进程的目录：锁、接手记录、脚本和 LibreOffice 的用户配置。
@@ -81,7 +84,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
 }
 
 /// 读标准输入的线程。插件关掉管道时让正在跑的转换停下，主循环随之结束。
-fn watch_input(cancel: Arc<AtomicBool>) -> Result<Receiver<Line>, String> {
+fn watch_input(cancel: Arc<AtomicBool>) -> Result<Receiver<Request>, String> {
     let (sender, receiver) = mpsc::channel();
     thread::Builder::new()
         .name("office-helper-input".into())
@@ -90,7 +93,7 @@ fn watch_input(cancel: Arc<AtomicBool>) -> Result<Receiver<Line>, String> {
             loop {
                 match read_line(&mut input) {
                     Ok(Some(line)) => {
-                        if sender.send(line).is_err() {
+                        if sender.send((Instant::now(), line)).is_err() {
                             break;
                         }
                     }
@@ -130,11 +133,11 @@ fn prepare(args: &Args) -> Result<File, String> {
 }
 
 /// 一次处理一条请求，直到该退出。
-fn serve(args: &Args, mut office: Office, requests: &Receiver<Line>) -> Result<(), String> {
+fn serve(args: &Args, mut office: Office, requests: &Receiver<Request>) -> Result<(), String> {
     let mut last_request = Instant::now();
     loop {
-        let line = match requests.recv_timeout(WATCH_INTERVAL) {
-            Ok(line) => line,
+        let (arrived, line) = match requests.recv_timeout(WATCH_INTERVAL) {
+            Ok(request) => request,
             Err(RecvTimeoutError::Timeout) => {
                 if last_request.elapsed() >= IDLE_LIMIT || !holds_lease(args) {
                     return Ok(());
@@ -166,7 +169,7 @@ fn serve(args: &Args, mut office: Office, requests: &Receiver<Line>) -> Result<(
                 &source_path,
                 &source_root,
                 &output_dir,
-                Duration::from_millis(limit_ms),
+                Duration::from_millis(limit_ms).saturating_sub(arrived.elapsed()),
             )
             .unwrap_or_else(HelperReply::failed),
             Err(error) => HelperReply::failed(error),
@@ -186,6 +189,9 @@ fn convert(
     output_dir: &Path,
     limit: Duration,
 ) -> Result<HelperReply, String> {
+    if limit.is_zero() {
+        return Err("上一个辅助进程让位太慢，这次转换没有时间了，过一会儿再试".into());
+    }
     paths::check_source(source, source_root)?;
     let target = paths::check_output(output_dir, &args.output_root, source)?;
     let mode = office.convert(&Job {
