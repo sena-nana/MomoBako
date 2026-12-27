@@ -61,7 +61,7 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 
 ```json
 {
-  "pluginId": "momobako.example.backend-ping",
+  "pluginId": "example.backend-ping",
   "name": "Example Backend Ping",
   "version": "0.1.0",
   "type": {
@@ -73,10 +73,10 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
   "capabilities": ["service", "ping"],
   "enabled": true,
   "sdk": "backend",
-  "runtime": "native-dylib",
+  "runtime": "process",
   "entry": {
     "backend": {
-      "library": "momobako_example_backend_ping"
+      "executable": "example_backend_ping_runner.exe"
     }
   },
   "permissions": [],
@@ -91,6 +91,7 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 
 约束：
 
+- `pluginId` 用自己的前缀，例如 `example.backend-ping`。`momobako.` 和 `builtin.` 是官方前缀，不能用：用户安装的插件写了就装不上，`legacyPluginIds` 也一样，见第 11 节
 - `type.layer` 是新真相源
 - 顶层 `kind` 保留为兼容字段
 - `sdk` 只能是 `backend`；`runtime` 只能是 `native-dylib`、`process` 或 `manifest-only`。别的形态（包括原来的前端插件 `sdk: "frontend"`、`runtime: "vue-module"`）宿主读包时拒绝，插件管理里显示为读取失败的插件
@@ -338,22 +339,22 @@ role = "office-convert-helper"
 推荐流程：
 
 1. 进入 `External/Plugins/` 并执行 `yarn install`
-2. 复制 `template/backend-rust/` 创建新插件工程，补上 `plugin.project.json` 和 `plugin.toml`（照现有原生插件，例如 `parser-asmr-folder/`），并把目录加进根 `Cargo.toml` 的 `workspace.members`；只有声明的插件只要 `manifest.json`，`plugin.project.json` 写 `build.type` 为 `manifest-only`（不写这个文件时也按它构建）
+2. 要给用户安装的插件复制 `example/backend-rust/`，`plugin.project.json` 和 `plugin.toml` 已经写好，改掉编号、名字和 SDK 路径；随附的进程内插件复制 `template/backend-rust/`，补上这两个文件（照现有原生插件，例如 `parser-asmr-folder/`）。两种都把目录加进根 `Cargo.toml` 的 `workspace.members`；只有声明的插件只要 `manifest.json`，`plugin.project.json` 写 `build.type` 为 `manifest-only`（不写这个文件时也按它构建）
 3. 编写 `manifest.json` 与 `src/lib.rs`
 4. 回到主仓库根目录执行 `yarn plugins:build`、`yarn plugins:package`，再 `cargo run -p momobako-nana`
 
 主仓库根的 `plugins:build`、`plugins:package` 只是对 `External/Plugins/package.json` 脚本的转发，方便单独排查构建阶段，不再承载插件工具链本体。开发时宿主启动就把 `External/Plugins/.packages` 里的包同步进服务目录（当前目录下的 `.service-data`）的 `plugins/builtin`，不用另外暂存。
 
-`template/backend-rust/` 与 `example/backend-rust/` 不在根 workspace 里，也不经 `yarn build` 构建；它们没有 `plugin.toml` 和 `plugin.project.json`，要打成可安装的 v2 包，照上面第 2 步补齐并加进 workspace。
+`template/backend-rust/` 与 `example/backend-rust/` 不在根 workspace 里，也不经 `yarn build` 构建；要打成包，照上面第 2 步复制出来并加进 workspace。
 双清单与 artifact 规则可用 `yarn test:package` 做定向验证。
 
 ## 10. 模板与示例
 
 - `template/backend-rust/`
-  - 后端原生插件模板
+  - 随附的进程内后端插件模板，用户装不了这种
   - 演示如何使用 `External/Plugins/_sdk/mutsuki-rust`
 - `example/backend-rust/`
-  - 演示后端 `.momoplug` 的最小 Mutsuki ABI v2 插件工程
+  - 用户能安装的最小后端插件：独立进程，清单和打包文件齐全
 - `example/plugin-ui/`
   - 插件自带界面的示例：预览、设置和工具页，以及 `ui.data`、`ui.event` 的后端处理
 

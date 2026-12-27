@@ -1,5 +1,5 @@
 {
-  "pluginId": "momobako.example.backend-ping",
+  "pluginId": "example.backend-ping",
   "name": "Example Backend Ping",
   "version": "0.1.0",
   "type": {
@@ -11,10 +11,10 @@
   "capabilities": ["service", "ping"],
   "enabled": true,
   "sdk": "backend",
-  "runtime": "native-dylib",
+  "runtime": "process",
   "entry": {
     "backend": {
-      "library": "momobako_example_backend_ping"
+      "executable": "example_backend_ping_runner.exe"
     }
   },
   "permissions": [],

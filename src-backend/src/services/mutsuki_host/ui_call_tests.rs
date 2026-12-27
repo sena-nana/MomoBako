@@ -34,6 +34,11 @@ impl Fixture {
     }
 
     pub(super) fn with_manifest(label: &str, manifest: &Value) -> Self {
+        Self::with_package(label, |package| write_package(package, manifest))
+    }
+
+    /// `write` 把安装包写到给它的路径。
+    pub(super) fn with_package(label: &str, write: impl FnOnce(&Path)) -> Self {
         let (state, root, repo_root, _) = create_test_state(label);
         fs::write(repo_root.join("clip.mkv"), "clip").unwrap();
         fs::write(repo_root.join("gone.mkv"), "gone").unwrap();
@@ -66,7 +71,7 @@ impl Fixture {
             r#"{"name":"a","account":[{"cookie":"x"}]}"#,
         );
         let package = root.join("sample.momoplug");
-        write_package(&package, manifest);
+        write(&package);
         state
             .install_plugin_from_archive(PluginInstallRequest {
                 package_path: package.to_string_lossy().to_string(),
@@ -207,20 +212,26 @@ pub(super) fn manifest(permissions: &[&str], handler: Value) -> Value {
 
 /// 写一个合法的 v2 进程插件包，两份清单里的运行文件都是编好的假插件。
 fn write_package(path: &Path, manifest: &Value) {
-    let runner = fs::read(test_plugin::executable()).unwrap();
-    let digest = format!("sha256:{}", hex::encode(Sha256::digest(&runner)));
     let source = include_str!("../../../../External/Plugins/service-archive-preview/plugin.toml");
     let plugin_id = manifest["pluginId"].as_str().unwrap();
     let guest = plugin_permissions::tests::single_line_tables(source)
         .replace("momobako.service.archive-preview", plugin_id)
-        .replace("momobako_service_archive_preview_runner.exe", "runner")
-        .replace("sha256:build", &digest);
+        .replace("momobako_service_archive_preview_runner.exe", "runner");
+    write_package_files(path, manifest, "runner", &guest);
+}
+
+/// 按给的两份清单打包，`executable` 那个文件放假插件，执行清单里的哈希换成它的。
+pub(super) fn write_package_files(path: &Path, manifest: &Value, executable: &str, guest: &str) {
+    let plugin_id = manifest["pluginId"].as_str().unwrap();
+    let runner = fs::read(test_plugin::executable()).unwrap();
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(&runner)));
+    let guest = guest.replace("sha256:build", &digest);
     let envelope = json!({
         "formatVersion": 2, "pluginId": plugin_id, "version": "0.1.0",
         "targetTriple": env!("MOMO_TARGET_TRIPLE"), "deployment": "process",
         "productManifest": "manifest.json", "runtimeManifest": "plugin.toml",
         "artifacts": [
-            { "role": "runner", "path": "runner", "sha256": digest, "executable": true }
+            { "role": "runner", "path": executable, "sha256": digest, "executable": true }
         ]
     });
     let mut archive = zip::ZipWriter::new(File::create(path).unwrap());
@@ -228,7 +239,7 @@ fn write_package(path: &Path, manifest: &Value) {
         ("manifest.json", manifest.to_string().into_bytes()),
         ("momobako.package.json", envelope.to_string().into_bytes()),
         ("plugin.toml", guest.into_bytes()),
-        ("runner", runner),
+        (executable, runner),
     ] {
         archive
             .start_file(

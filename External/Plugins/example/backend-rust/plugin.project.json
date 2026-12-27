@@ -1,0 +1,11 @@
+{
+  "pluginId": "example.backend-ping",
+  "build": {
+    "type": "cargo-process",
+    "sourceDir": "src",
+    "manifestPath": "Cargo.toml",
+    "outputDir": ".dist/backend-rust",
+    "binaryName": "example_backend_ping_runner",
+    "artifactPath": "example_backend_ping_runner.exe"
+  }
+}

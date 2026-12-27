@@ -17,6 +17,8 @@ mod defaults_tests;
 mod design_reader;
 #[cfg(test)]
 mod design_reader_tests;
+#[cfg(test)]
+mod example_plugin_tests;
 mod exporter;
 #[cfg(test)]
 mod exporter_tests;
