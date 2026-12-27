@@ -356,12 +356,9 @@ pub(crate) fn start_worker(
         .name("momobako-watch".to_string())
         .spawn(move || {
             let mut watched = BTreeSet::new();
+            // 刚打开时先让界面用资源库，隔一会儿再看第一遍。
+            let mut pause = SETTLED;
             loop {
-                let waiting = match look_once(&state, &write_lock, &mut watcher, &mut watched) {
-                    Some(waiting) => waiting,
-                    None => return,
-                };
-                let pause = if waiting { SETTLED } else { LOOK_EVERY };
                 match woken.recv_timeout(pause) {
                     // 一口气来的一串通知只看一遍，再歇一小会儿等它们到齐。
                     Ok(()) => {
@@ -371,6 +368,11 @@ pub(crate) fn start_worker(
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
+                pause = match look_once(&state, &write_lock, &mut watcher, &mut watched) {
+                    Some(true) => SETTLED,
+                    Some(false) => LOOK_EVERY,
+                    None => return,
+                };
             }
         })
         .map(|_| ())
