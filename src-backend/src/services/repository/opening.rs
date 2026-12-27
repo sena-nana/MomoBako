@@ -29,6 +29,8 @@ pub(super) struct Opening {
     /// 库内编号，文件夹里写着的；没有写着的和本机编号一样。
     pub library_id: LibraryId,
     pub place: Place,
+    /// 这个位置登记着的、现在认不出在这里的那个，登记时挪开收着。
+    pub displaces: Option<String>,
     pub name: String,
     pub backend: RepositoryBackendRecord,
     /// 请求要的来源；导入时文件夹里写着别的就用别的，见 `backend`。
@@ -119,7 +121,9 @@ impl Opening {
         let place = records
             .iter()
             .find(|record| same_place(Path::new(&record.summary.path), &repo_root));
-        let place = match place {
+        let displaces = place.filter(|record| record.away);
+        let displaces = displaces.map(|record| record.summary.repo_id.clone());
+        let place = match place.filter(|record| !record.away) {
             Some(known) => Place::Known(Box::new(known.clone())),
             None => importing
                 .then(|| WrittenLibrary::read(&metadata_dir))
@@ -162,6 +166,7 @@ impl Opening {
             repo_id,
             library_id,
             place,
+            displaces,
             name,
             backend,
             requested,

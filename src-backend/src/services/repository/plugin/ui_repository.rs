@@ -54,11 +54,11 @@ pub(super) fn read_repository<T>(
     let storage =
         resolve_repository_storage_paths(&state.root, repo_id, Path::new(&path), &plugin_id)
             .map_err(unavailable)?;
-    // 位置上换成了别的资源库，这里只读，登记留给平常的读法去改。
+    // 位置上换成了别的资源库、认不出来的都不读，这里只读，登记留给平常的读法去改。
     let found = find_library(&storage.metadata_dir, &library.id, &known);
-    if matches!(found, Found::Another(_)) {
+    if !matches!(found, Found::Same | Found::Lost) {
         return Err(unavailable(format!(
-            "资源库 {repo_id} 的位置上现在是别的资源库"
+            "资源库 {repo_id} 的位置上现在认不出是它"
         )));
     }
     // 元数据文件是「已经重建过」的标记，缺了它库里的内容可能不全。

@@ -43,6 +43,7 @@ fn read_record(
         },
         library: LibraryKey::new(library_id, &repo_id),
         known,
+        away: false,
         backend_record: RepositoryBackendRecord { plugin_id, config },
     })
 }
@@ -125,19 +126,33 @@ impl RepositoryState {
         plugin::get_api_design_snapshot(self)
     }
 
+    /// 要用到资源库里面的东西时读这个：位置上认不出是它的报错。
     pub(in super::super) fn load_repository_record(
+        &self,
+        repo_id: &str,
+    ) -> Result<RepositoryRecord, String> {
+        let repo = self.load_repository_entry(repo_id)?;
+        repo.refuse_away()?;
+        Ok(repo)
+    }
+
+    /// 只看登记，位置上现在认不出是它的也交回。
+    pub(in super::super) fn load_repository_entry(
         &self,
         repo_id: &str,
     ) -> Result<RepositoryRecord, String> {
         let registry = open_registry_connection(&self.registry_path)?;
         let read = || self.record_in(&registry, "repositories", repo_id);
         if let Some(mut repo) = read()? {
-            match repo.found(&self.root) {
+            match repo.settle(&self.root) {
                 None | Some(Found::Same) => {
                     repo.learn(&self.root, &registry);
                     return Ok(repo);
                 }
-                Some(Found::Unknown) => return Ok(repo),
+                Some(Found::Lost | Found::Unknown) => {
+                    self.track_away(&repo);
+                    return Ok(repo);
+                }
                 Some(Found::Another(_)) => {}
             }
         }
@@ -242,6 +257,7 @@ impl RepositoryState {
         &self,
         repo: &RepositoryRecord,
     ) -> Result<PathBuf, String> {
+        repo.refuse_away()?;
         let repo_root = Path::new(&repo.summary.path);
         let storage_paths = ensure_repository_storage_paths(
             &self.root,

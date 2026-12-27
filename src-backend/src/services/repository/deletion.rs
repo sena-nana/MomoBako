@@ -71,7 +71,7 @@ fn delete_repository_files(
     let confirmed = confirmed.ok_or_else(|| refused(root, "请求里没有写明是哪一个资源库"))?;
     let registered = repo.library.as_str() == confirmed.library_id
         && repo.known.has(Some(&confirmed.created_at));
-    // 登记记着的不会改，所以下面拿文件夹和登记比，就是和确认的那个比。
+    // 登记的就是确认的那个，下面拿文件夹和登记比。
     if !registered {
         return Err(refused(root, "登记的和确认的时候不是同一个资源库"));
     }
@@ -106,7 +106,8 @@ fn delete_repository_metadata(
             let metadata = read_repository_metadata(folder);
             !matches!(metadata, Ok(None)) && !describes(folder, repo)
         };
-        let check = || match folders.is_empty()
+        // 里面什么都没有时，确定是原来那块盘才算本来就没有要删的。
+        let check = || match folders.is_empty() && repo.known.is_on_known_volume(&repo_root)
             || holds_library(&repo_root, repo) && !folders.iter().any(others)
         {
             true => Ok(()),
@@ -210,10 +211,10 @@ fn holds_library(root: &Path, repo: &RepositoryRecord) -> bool {
         .any(|folder| describes(folder, repo))
 }
 
-/// 这个元数据文件夹写的是不是这个资源库。没有元数据文件、读不出来的不算。
+/// 这个元数据文件夹写的是不是这个资源库。没有元数据文件、读不出来、有一处对不上的都不算。
 fn describes(metadata_dir: &Path, repo: &RepositoryRecord) -> bool {
     WrittenLibrary::read(metadata_dir).is_some_and(|written| {
-        written.metadata.is_some() && written.is(&repo.library.id, &repo.known)
+        written.metadata.is_some() && written.is_exactly(&repo.library.id, &repo.known)
     })
 }
 

@@ -270,7 +270,8 @@ fn a_rewritten_metadata_file_is_not_another_library() {
         let listed = drives.state.list_repositories().unwrap();
         assert_eq!(listed.len(), 1, "{case}");
         assert_eq!(listed[0].repo_id, first.repo_id, "{case}");
-        assert_eq!(listed[0].library, first.library, "{case}");
+        let id = |one: &RepositorySummary| one.library.clone().unwrap().library_id;
+        assert_eq!(id(&listed[0]), id(&first), "{case}");
         assert_eq!(drives.displaced(), 0, "{case}");
     };
 
@@ -493,4 +494,242 @@ fn relocating_needs_the_same_library() {
     let away = drives.root.join("搬走");
     fs::rename(&place, &away).unwrap();
     assert_eq!(relocate(&away).unwrap().repository.repo_id, first);
+}
+
+/// 文件夹里的全部东西和内容，看有没有被写过。
+fn contents(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.insert(path.clone(), Vec::new());
+            found.extend(contents(&path));
+        } else {
+            found.insert(path.clone(), fs::read(&path).unwrap());
+        }
+    }
+    found
+}
+
+/// 同一个位置换成了没有资源库的盘，或者盘认不出标识：不往里写任何东西，删除也拒绝；再加一次是新的资源库，盘插回来还是原来那个。
+#[test]
+fn a_place_without_library_data_is_left_alone_unless_the_drive_is_known() {
+    for (before, after) in [("U盘", "别的盘"), ("U盘", ""), ("", "")] {
+        let drives = Drives::new("replaced-blank");
+        let mount = drives.root.join("盘");
+        fs::create_dir(&mount).unwrap();
+        test_support::set_test_disks(&[(&mount, before)]);
+        let place = drives.library("盘/素材", "a", "甲");
+        let confirmed = drives.attach(&place);
+        let first = confirmed.repo_id.clone();
+        let pulled = drives.root.join("拔下来的");
+        fs::rename(&mount, &pulled).unwrap();
+        fs::create_dir_all(&place).unwrap();
+        fs::write(place.join("别人的.txt"), "乙").unwrap();
+        test_support::set_test_disks(&[(&mount, after)]);
+        let untouched = contents(&mount);
+
+        for _ in 0..2 {
+            let listed = drives.state.list_repositories().unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(
+                (listed[0].repo_id.as_str(), listed[0].status.as_str()),
+                (first.as_str(), "missing")
+            );
+            assert!(drives.state.load_snapshot(&first).is_err());
+            let request = SyncRequest {
+                repo_id: first.clone(),
+            };
+            assert!(drives.state.sync_repository(request).is_err());
+            assert!(drives.state.list_watch_rules(&first).is_err());
+            for mode in EVERY_KIND {
+                assert!(drives.delete(&confirmed, mode).is_err());
+            }
+            assert_eq!(contents(&mount), untouched, "{before} {after}");
+        }
+
+        let second = drives.attach(&place).repo_id;
+        assert_ne!(second, first);
+        assert_eq!(drives.listed(), [(second.clone(), place.clone())]);
+        assert!(drives.state.load_snapshot(&second).is_ok());
+
+        fs::rename(&mount, drives.root.join("换下来的")).unwrap();
+        fs::rename(&pulled, &mount).unwrap();
+        test_support::set_test_disks(&[(&mount, before)]);
+        assert_eq!(drives.listed(), [(first, place)]);
+    }
+}
+
+/// 以前的登记没有记过盘和创建时间：认出是它才补记，之后数据丢了照旧重建；还没补记过就丢了的不重建。
+#[test]
+fn an_older_entry_learns_its_drive_only_when_recognized() {
+    let drives = Drives::new("replaced-older-entry");
+    let place = drives.library("库", "a", "甲");
+    let first = drives.attach(&place).repo_id;
+    let registry = Connection::open(&drives.state.registry_path).unwrap();
+    let forget = || {
+        registry
+            .execute(
+                "UPDATE repositories SET library_created_at = NULL, library_db_created_at = NULL,
+                   library_volume = NULL, library_volume_path = NULL",
+                [],
+            )
+            .unwrap()
+    };
+    let status = || drives.state.list_repositories().unwrap()[0].status.clone();
+    forget();
+    let aside = drives.root.join("元数据");
+    fs::rename(repository_meta_dir(&place), &aside).unwrap();
+    assert_eq!(status(), "missing");
+    assert!(!repository_meta_dir(&place).exists());
+    fs::rename(&aside, repository_meta_dir(&place)).unwrap();
+    assert_eq!(status(), "ready");
+    fs::remove_dir_all(repository_meta_dir(&place)).unwrap();
+    assert_eq!(status(), "ready", "认得出的盘上照旧重建");
+    assert!(drives.state.load_snapshot(&first).is_ok());
+}
+
+fn database_file(folder: &Path) -> PathBuf {
+    repository_meta_dir(folder).join(REPO_DB_FILE_NAME)
+}
+
+fn date_database(folder: &Path, created_at: &str) {
+    let connection = Connection::open(database_file(folder)).unwrap();
+    let update = "UPDATE repositories SET created_at = ?1";
+    connection.execute(update, [created_at]).unwrap();
+}
+
+/// 编号一样、`metadata.db` 在却读不了：拿不准，不当成换了；换了盘的不打开，也不删。
+#[test]
+fn an_unreadable_database_leaves_it_undecided() {
+    for damage in ["不是数据库", ""] {
+        let drives = Drives::new("replaced-unreadable");
+        let place = drives.library("库", "a", "甲");
+        let confirmed = drives.attach(&place);
+        edit_metadata(&place, |metadata| {
+            metadata["createdAt"] = serde_json::json!("2031-01-01T00:00:00Z");
+        });
+        fs::write(database_file(&place), damage).unwrap();
+        test_support::set_test_disks(&[(&place, "别的盘")]);
+        let untouched = contents(&place);
+        let listed = drives.state.list_repositories().unwrap();
+        assert_eq!(listed[0].repo_id, confirmed.repo_id);
+        assert_eq!(listed[0].status, "missing");
+        assert_eq!(drives.displaced(), 0);
+        for mode in EVERY_KIND {
+            assert!(drives.delete(&confirmed, mode).is_err());
+        }
+        assert_eq!(contents(&place), untouched);
+    }
+}
+
+/// 两份创建时间先后被别的电脑补写过：一份一份跟上，还是它。
+#[test]
+fn both_dates_may_change_one_after_the_other() {
+    let drives = Drives::new("replaced-dates");
+    let place = drives.library("库", "a", "甲");
+    let first = drives.attach(&place).repo_id;
+    let date_file = |created_at: &str| {
+        edit_metadata(&place, |metadata| {
+            metadata["createdAt"] = serde_json::json!(created_at)
+        });
+    };
+    let still = || assert_eq!(drives.listed(), [(first.clone(), place.clone())]);
+    date_file("2031-01-01T00:00:00Z");
+    still();
+    date_database(&place, "2032-01-01T00:00:00Z");
+    still();
+    date_file("2033-01-01T00:00:00Z");
+    still();
+    assert_eq!(drives.displaced(), 0);
+    let now = drives.state.list_repositories().unwrap().remove(0);
+    drives
+        .delete(&now, RepositoryDeleteMode::DeleteMetadata)
+        .unwrap();
+
+    // 在这台电脑上重建的数据库用登记着的时间，不是补写的。
+    let other = drives.library("另一个", "b", "乙");
+    let second = drives.attach(&other).repo_id;
+    let original = recorded_libraries(&database_file(&other)).unwrap()[0]
+        .created_at
+        .clone();
+    edit_metadata(&other, |metadata| {
+        metadata["createdAt"] = serde_json::json!("2031-01-01T00:00:00Z")
+    });
+    drives.listed();
+    fs::remove_file(database_file(&other)).unwrap();
+    drives.state.load_snapshot(&second).unwrap();
+    let rebuilt = recorded_libraries(&database_file(&other)).unwrap();
+    assert_eq!(rebuilt[0].created_at, original);
+}
+
+/// 另一个同编号的资源库经同步盘一份一份送到：不管哪份先到、比原来早还是晚，都不会慢慢变成原来那个。
+#[test]
+fn a_library_arriving_in_pieces_does_not_take_over_the_entry() {
+    for (created_at, file_first) in [
+        ("2031-01-01T00:00:00Z", true),
+        ("2031-01-01T00:00:00Z", false),
+        ("2001-01-01T00:00:00Z", true),
+        ("2001-01-01T00:00:00Z", false),
+    ] {
+        let drives = Drives::new("replaced-pieces");
+        let place = drives.library("库", "a", "甲");
+        let first = drives.attach(&place).repo_id;
+        let steps: [&dyn Fn(); 2] = [
+            &|| {
+                edit_metadata(&place, |metadata| {
+                    metadata["createdAt"] = serde_json::json!(created_at)
+                })
+            },
+            &|| date_database(&place, created_at),
+        ];
+        let [one, two] = if file_first { [0, 1] } else { [1, 0] };
+        steps[one]();
+        for _ in 0..2 {
+            // 只到了一半，分不出是不是补写的。
+            assert_eq!(drives.listed()[0].0, first);
+        }
+        steps[two]();
+        let now = drives.listed();
+        assert_eq!(now.len(), 1);
+        assert_ne!(now[0].0, first, "{created_at} {file_first}");
+    }
+}
+
+/// 以前接回到一半留下的两份登记，启动时只留有效的那份。
+#[test]
+fn duplicated_entries_are_settled_at_startup() {
+    for displaced_is_valid in [false, true] {
+        let drives = Drives::new("replaced-duplicates");
+        let place = drives.library("库", "a", "甲");
+        let first = drives.attach(&place).repo_id;
+        let registry = Connection::open(&drives.state.registry_path).unwrap();
+        registry
+            .execute_batch(
+                "INSERT INTO displaced_repositories (repo_id, name, path, backend_plugin_id,
+                   backend_config_json, status, created_at, updated_at, library_id,
+                   library_created_at, library_db_created_at, library_volume)
+                 SELECT repo_id, name, path, backend_plugin_id, backend_config_json, status,
+                   created_at, updated_at, library_id, library_created_at, library_db_created_at,
+                   library_volume
+                 FROM repositories",
+            )
+            .unwrap();
+        let stale = match displaced_is_valid {
+            true => "repositories",
+            false => "displaced_repositories",
+        };
+        let gone = drives.root.join("没有了").to_string_lossy().to_string();
+        registry
+            .execute(&format!("UPDATE {stale} SET path = ?1"), [&gone])
+            .unwrap();
+        let restarted = RepositoryState::from_root(drives.state.root.clone());
+        let listed = restarted.list_repositories().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (&listed[0].repo_id, Path::new(&listed[0].path)),
+            (&first, place.as_path())
+        );
+        assert_eq!(drives.displaced(), 0);
+    }
 }

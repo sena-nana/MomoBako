@@ -78,6 +78,8 @@ impl RepositoryState {
         &self,
         repo: &RepositoryRecord,
     ) -> Result<RepositoryStorage, String> {
+        // 认不出是它的，连文件夹也不能建。
+        repo.refuse_away()?;
         let storage_paths = ensure_repository_storage_paths(
             &self.root,
             &repo.summary.repo_id,

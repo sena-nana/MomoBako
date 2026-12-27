@@ -6,7 +6,7 @@ use crate::services::repository::opening::{owner_of, Opening};
 
 impl LibraryOwners for RepositoryState {
     fn of_library(&self, repo_id: &str) -> Result<LibraryOwner, String> {
-        let record = self.load_repository_record(repo_id)?;
+        let record = self.load_repository_entry(repo_id)?;
         Ok(owner_of(record.backend_record.plugin_id))
     }
 

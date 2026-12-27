@@ -34,7 +34,7 @@ impl Registered {
     /// 文件夹里写着的是登记过的哪一个：挪开以后又回到原处的，或者从别处搬来的。合得上的不止一个就是认不准。
     pub(super) fn find(&self, written: &WrittenLibrary, root: &Path) -> Option<&RepositoryRecord> {
         let back = self.displaced.iter().filter(|record| {
-            !written.is_another(&record.library.id, &record.known)
+            written.compare(&record.library.id, &record.known) == Some(true)
                 && same_place(record.path(), root)
         });
         only(back).or_else(|| {
@@ -61,10 +61,9 @@ fn only<T>(mut found: impl Iterator<Item = T>) -> Option<T> {
 fn moved_library(record: &RepositoryRecord, written: &WrittenLibrary) -> bool {
     let metadata = written.metadata.as_ref();
     let place = metadata.and_then(|metadata| metadata.root_path.as_deref());
-    written.is(&record.library.id, &record.known)
-        || written.id == record.library.id
-            && !record.known.is_dated()
-            && place.is_some_and(|place| same_place(Path::new(place), record.path()))
+    written.compare(&record.library.id, &record.known) == Some(true)
+        && (record.known.is_dated()
+            || place.is_some_and(|place| same_place(Path::new(place), record.path())))
 }
 
 /// 登记着的位置上确定没有这个资源库了，`root` 是它现在可能在的地方。
@@ -113,13 +112,45 @@ impl RepositoryRecord {
         })
     }
 
+    /// 照现在的核对，交回位置上是不是它。没有它的数据、对不出来时，是登记过的那块盘才接着用；不是的当成没接上
+    /// （`away`）：不打开、不重建，什么也不往里写。
+    pub(super) fn settle(&mut self, service_root: &Path) -> Option<Found> {
+        let found = self.found(service_root);
+        self.away = matches!(found, Some(Found::Lost | Found::Unknown))
+            && self.summary.status != "missing"
+            && !self.known.is_on_known_volume(self.path());
+        if self.away {
+            self.summary.status = "missing".to_string();
+        }
+        found
+    }
+
+    /// 位置上的确实是它时才往下走。
+    pub(super) fn refuse_away(&self) -> Result<(), String> {
+        match self.away {
+            true => Err(self.not_recognized()),
+            false => Ok(()),
+        }
+    }
+
+    pub(super) fn not_recognized(&self) -> String {
+        format!(
+            "{} 里认不出资源库「{}」，可能换了盘，或者它自己的数据不在了",
+            self.summary.path, self.summary.name
+        )
+    }
+
     /// 还没记全的补上：刚登记的、换了位置的、以前的版本登记的。核对过是它才调用。
     pub(super) fn learn(&mut self, service_root: &Path, registry: &Connection) {
         let known = &self.known;
         let whole = known.created_at.is_some() && known.db_created_at.is_some();
-        if whole && known.volume.is_some() {
-            return;
+        if !(whole && known.volume.is_some()) {
+            self.learn_again(service_root, registry);
         }
+    }
+
+    /// 照现在的重新记一遍，后来补写过的时间、换过的盘跟上。
+    pub(super) fn learn_again(&mut self, service_root: &Path, registry: &Connection) {
         match remember_library(service_root, registry, self) {
             Ok(known) => {
                 self.summary.library = known.stamp(&self.library.id);
@@ -142,12 +173,12 @@ pub(super) fn records_in_place(state: &RepositoryState) -> Result<Vec<Repository
     let mut changed = false;
     let mut not_settled = HashSet::new();
     for record in &mut registered.here {
-        match record.found(&state.root) {
+        match record.settle(&state.root) {
             None | Some(Found::Same) => record.learn(&state.root, &registry),
-            Some(Found::Unknown) => {}
-            Some(Found::Another(written)) => {
-                changed = true;
-                if let Err(error) = replace(state, &registry, record, &written) {
+            Some(Found::Lost | Found::Unknown) => state.track_away(record),
+            Some(Found::Another(written)) => match replace(state, &registry, record, &written) {
+                Ok(()) => changed = true,
+                Err(error) => {
                     log_place(
                         "error",
                         "libraryReplaceFailed",
@@ -156,33 +187,107 @@ pub(super) fn records_in_place(state: &RepositoryState) -> Result<Vec<Repository
                     );
                     not_settled.insert(record.summary.repo_id.clone());
                 }
-            }
+            },
         }
     }
     for record in &registered.displaced {
-        let taken = |other: &RepositoryRecord| same_place(other.path(), record.path());
-        if matches!(record.found(&state.root), Some(Found::Same))
-            && !registered.here.iter().any(taken)
-        {
-            changed = true;
-            bring_back(&registry, record, record.path())?;
-            log_returned(record, record.path());
+        if matches!(record.found(&state.root), Some(Found::Same)) {
+            changed |= return_in_place(state, &registry, record)?;
         }
     }
     if changed {
         // 谁的监视规则能用变了，重新看一遍。
         state.watching.look_again();
         registered.here = Registered::load(&state.root, &registry)?.here;
-        registered
-            .here
-            .retain(|record| !not_settled.contains(&record.summary.repo_id));
         for record in &mut registered.here {
-            if matches!(record.found(&state.root), None | Some(Found::Same)) {
+            if matches!(record.settle(&state.root), None | Some(Found::Same)) {
                 record.learn(&state.root, &registry);
             }
         }
     }
+    registered
+        .here
+        .retain(|record| !not_settled.contains(&record.summary.repo_id));
     Ok(registered.here)
+}
+
+/// 挪开的回到了原来的位置，那里没有登记给别的时接回来。交回接了没有。
+fn return_in_place(
+    state: &RepositoryState,
+    registry: &Connection,
+    record: &RepositoryRecord,
+) -> Result<bool, String> {
+    let transaction = begin(registry)?;
+    // 照现在的登记再看一遍，别的线程可能先接好了。
+    let registered = Registered::load(&state.root, &transaction)?;
+    let repo_id = &record.summary.repo_id;
+    let mut displaced = registered.displaced.iter();
+    let mut here = registered.here.iter();
+    if !displaced.any(|one| one.summary.repo_id == *repo_id)
+        || here.any(|one| same_place(one.path(), record.path()))
+    {
+        return Ok(false);
+    }
+    bring_back(&transaction, record, record.path())?;
+    transaction.commit().map_err(db_error)?;
+    log_returned(record, record.path());
+    Ok(true)
+}
+
+/// 改登记的一组改动，一起成或者一起不成。
+pub(super) fn begin(registry: &Connection) -> Result<Transaction<'_>, String> {
+    Transaction::new_unchecked(registry, TransactionBehavior::Immediate).map_err(db_error)
+}
+
+/// 整行挪开收着，原来的位置让出来。在事务里调用。
+pub(super) fn displace(registry: &Connection, repo_id: &str) -> Result<(), String> {
+    registry
+        .execute(
+            &format!(
+                "INSERT OR REPLACE INTO displaced_repositories ({COLUMNS})
+                 SELECT {COLUMNS} FROM repositories WHERE repo_id = ?1"
+            ),
+            [repo_id],
+        )
+        .and_then(|_| registry.execute("DELETE FROM repositories WHERE repo_id = ?1", [repo_id]))
+        .map(|_| ())
+        .map_err(db_error)
+}
+
+/// 两张表里都有的编号只留一份，启动时清。以前接回登记不在一个事务里，中途断了会多一份：登记着的那份是后写的，留它；
+/// 只有收着的那份位置上确实是它时才反过来。
+pub(super) fn settle_duplicates(service_root: &Path, registry: &Connection) -> Result<(), String> {
+    let transaction = begin(registry)?;
+    let registered = Registered::load(service_root, &transaction)?;
+    for displaced in &registered.displaced {
+        let repo_id = &displaced.summary.repo_id;
+        let mut here = registered.here.iter();
+        let Some(here) = here.find(|one| one.summary.repo_id == *repo_id) else {
+            continue;
+        };
+        let in_place = |record: &RepositoryRecord| {
+            matches!(record.found(service_root), None | Some(Found::Same))
+        };
+        let (table, kept) = match !in_place(here) && in_place(displaced) {
+            true => ("repositories", displaced),
+            false => ("displaced_repositories", here),
+        };
+        transaction
+            .execute(
+                &format!("DELETE FROM {table} WHERE repo_id = ?1"),
+                [repo_id],
+            )
+            .map_err(db_error)?;
+        log_place(
+            "warn",
+            "duplicateEntryRemoved",
+            "同一个编号登记了两份，留下还有效的那份。",
+            serde_json::json!({
+                "repoId": repo_id, "removedFrom": table, "keptPath": kept.summary.path,
+            }),
+        );
+    }
+    transaction.commit().map_err(db_error)
 }
 
 /// `gone` 的位置上现在是 `written`：`gone` 挪开收着，换上来的用它自己的登记，没有就另起一条。
@@ -193,8 +298,7 @@ fn replace(
     written: &WrittenLibrary,
 ) -> Result<(), String> {
     let (root, gone_id) = (gone.path(), &gone.summary.repo_id);
-    let transaction =
-        Transaction::new_unchecked(registry, TransactionBehavior::Immediate).map_err(db_error)?;
+    let transaction = begin(registry)?;
     let registered = Registered::load(&state.root, &transaction)?;
     let still = |record: &RepositoryRecord| {
         record.summary.repo_id == *gone_id && record.summary.path == gone.summary.path
@@ -203,16 +307,7 @@ fn replace(
         // 别的线程先换好了。
         return Ok(());
     }
-    transaction
-        .execute(
-            &format!(
-                "INSERT OR REPLACE INTO displaced_repositories ({COLUMNS})
-                 SELECT {COLUMNS} FROM repositories WHERE repo_id = ?1"
-            ),
-            [gone_id],
-        )
-        .and_then(|_| transaction.execute("DELETE FROM repositories WHERE repo_id = ?1", [gone_id]))
-        .map_err(db_error)?;
+    displace(&transaction, gone_id)?;
     let returned = registered
         .find(written, root)
         .filter(|record| record.summary.repo_id != *gone_id);
@@ -290,7 +385,7 @@ fn source_of(
         })
 }
 
-/// 登记过的资源库现在在 `root`：挪开了的接回来，登记着的换位置。
+/// 登记过的资源库现在在 `root`：挪开了的接回来，登记着的换位置。要改几处，在事务里调用。
 pub(super) fn bring_back(
     registry: &Connection,
     record: &RepositoryRecord,
@@ -310,7 +405,7 @@ pub(super) fn bring_back(
     if here > 0 {
         return Ok(());
     }
-    // 先改位置，原来的位置上可能登记着别的。最后才删收着的那份：中途断了也只是多一份，不会丢。
+    // 先改位置，原来的位置上可能登记着别的。
     registry
         .execute(&format!("UPDATE displaced_repositories {moved}"), values)
         .and_then(|_| {
@@ -328,8 +423,9 @@ pub(super) fn bring_back(
                 [&record.summary.repo_id],
             )
         })
-        .map(|_| ())
-        .map_err(db_error)
+        .map_err(db_error)?;
+    // 收着的时候，别的规则可能盯上了同一个文件夹。
+    gather::pause_overlapping(registry, &record.summary.repo_id)
 }
 
 /// 用一个挪开了的资源库的编号来请求时说清楚。

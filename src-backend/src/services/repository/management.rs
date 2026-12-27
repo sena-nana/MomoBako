@@ -147,14 +147,29 @@ fn open_repository(
         initialize_repository_directory(&state.root, repo_root, &seed, &opening.backend)?;
     }
 
+    let transaction = begin(&registry)?;
+    if let Some(away) = &opening.displaces {
+        displace(&transaction, away)?;
+        log_repository_management(
+            "warn",
+            "awayEntryDisplaced",
+            "这个位置登记给的资源库不在这里，先收着，位置给现在加进来的。",
+            serde_json::json!({
+                "repoId": away,
+                "nowRepoId": opening.repo_id.as_str(),
+                "path": repo_root.to_string_lossy(),
+            }),
+        );
+    }
     let entry = match &opening.place {
         Place::Moved(record) => {
-            bring_back(&registry, record, repo_root)?;
+            bring_back(&transaction, record, repo_root)?;
             Entry::Moved
         }
         _ => Entry::New,
     };
-    register_repository(&registry, repo_root, &seed, &opening.backend, entry)?;
+    register_repository(&transaction, repo_root, &seed, &opening.backend, entry)?;
+    transaction.commit().map_err(db_error)?;
     gather::libraries_changed(state);
     if opening.importing || !opening.skip_initial_sync {
         sync_repository(
@@ -242,7 +257,7 @@ pub(super) fn relocate_repository(
         }),
     );
 
-    let repo = state.load_repository_record(&request.repo_id)?;
+    let repo = state.load_repository_entry(&request.repo_id)?;
     if !repository_supports_local_write_access(&repo) {
         return Err("only repositories with local write access can be relocated".to_string());
     }
@@ -268,9 +283,9 @@ pub(super) fn relocate_repository(
         serde_json::from_str::<RepositoryMetadataFileImport>(&raw).map_err(json_error)?;
     let metadata_dir = repository_meta_dir(&repo_root);
     if metadata.repo_id != repo.library.id
-        || matches!(
+        || !matches!(
             find_library(&metadata_dir, &repo.library.id, &repo.known),
-            Found::Another(_)
+            Found::Same
         )
     {
         return Err("selected folder belongs to a different repository".to_string());
@@ -430,7 +445,7 @@ pub(super) fn configure_netease_repository_cache(
         }),
     );
 
-    let repo = state.load_repository_record(&request.repo_id)?;
+    let repo = state.load_repository_entry(&request.repo_id)?;
     if repo.backend_record.plugin_id != NETEASE_CLOUD_MUSIC_PLUGIN_ID {
         return Err(
             "only netease cloud music repositories support cache configuration".to_string(),

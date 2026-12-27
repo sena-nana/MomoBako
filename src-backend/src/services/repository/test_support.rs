@@ -321,16 +321,18 @@ pub(crate) fn register_repository_record_only(
         .execute(
             r#"
             INSERT INTO repositories (
-              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at, updated_at
+              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at, updated_at,
+              library_volume
             )
-            VALUES (?1, ?2, ?3, ?4, '{}', 'ready', ?5, ?5)
+            VALUES (?1, ?2, ?3, ?4, '{}', 'ready', ?5, ?5, ?6)
             "#,
             params![
                 repo_id,
                 "Orphaned Backend Repo",
                 repo_root.to_string_lossy().to_string(),
                 backend_plugin_id,
-                now_rfc3339()
+                now_rfc3339(),
+                place_on_volume(repo_root).0
             ],
         )
         .expect("repository should be registered");

@@ -203,6 +203,7 @@ impl RepositoryState {
             .execute_batch(REGISTRY_SCHEMA_SQL)
             .map_err(db_error)?;
         migrate_registry_schema(&registry).map_err(db_error)?;
+        settle_duplicates(&self.root, &registry)?;
         migrate_netease_repository_records(&self.root, &registry)?;
         *initialized = true;
         Ok(())
@@ -210,10 +211,15 @@ impl RepositoryState {
 
     /// Lists registered repositories together with runtime-derived status information.
     pub fn list_repositories(&self) -> Result<Vec<RepositorySummary>, String> {
-        self.load_repository_records()?
+        let repositories = self.load_repository_records()?;
+        let registry = open_registry_connection(&self.registry_path)?;
+        repositories
             .into_iter()
-            .map(|repo| {
+            .map(|mut repo| {
                 let asset_count = self.listed_asset_count(&repo)?;
+                if repo.summary.status != "missing" {
+                    repo.learn_again(&self.root, &registry);
+                }
                 Ok(RepositorySummary {
                     asset_count,
                     ..repo.summary
@@ -254,6 +260,13 @@ impl RepositoryState {
                 self.track_listing_degraded(repo, Some(&reason));
                 Ok(0)
             }
+        }
+    }
+
+    /// 位置上认不出是它的，记一次日志。
+    pub(super) fn track_away(&self, repo: &RepositoryRecord) {
+        if repo.away {
+            self.track_listing_degraded(repo, Some(&repo.not_recognized()));
         }
     }
 

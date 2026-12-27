@@ -24,6 +24,8 @@ pub(super) struct RepositoryRecord {
     pub(super) library: LibraryKey,
     /// 登记表记着的创建时间和所在的盘，认它还是不是它用。
     pub(super) known: KnownLibrary,
+    /// 位置上有文件夹，但认不出是它，见 [`RepositoryRecord::settle`]。
+    pub(super) away: bool,
     pub(super) summary: RepositorySummary,
     pub(super) backend_record: RepositoryBackendRecord,
 }

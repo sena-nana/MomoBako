@@ -125,7 +125,7 @@ pub(in super::super) fn ensure_repository_identity_record(
 ) -> Result<(), String> {
     // 重建时照原来的创建时间写，不然下次会认成换了资源库。
     let metadata_dir = storage.metadata_dir.as_path();
-    let created_at = kept_created_at(metadata_dir, &repo.library.id, &repo.known);
+    let created_at = kept_db_created_at(metadata_dir, &repo.library.id, &repo.known);
     write_identity_record(
         connection,
         &repo.library.id,
@@ -182,20 +182,22 @@ pub(in super::super) fn register_repository(
             r#"
             INSERT INTO repositories (
               repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at,
-              updated_at, library_id
+              updated_at, library_id, library_volume, library_volume_path
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10)
             "#
         }
         Entry::Moved => {
             r#"
             UPDATE repositories SET
               name = ?2, path = ?3, backend_plugin_id = ?4, backend_config_json = ?5, status = ?6,
-              updated_at = ?7, library_id = ?8, library_volume = NULL, library_volume_path = NULL
+              updated_at = ?7, library_id = ?8, library_volume = ?9, library_volume_path = ?10
             WHERE repo_id = ?1
             "#
         }
     };
+    // 登记的就是现在这个文件夹，盘当场记下，里面的元数据还没送全也认得出是它。
+    let (volume, inside) = place_on_volume(repo_root);
     registry
         .execute(
             sql,
@@ -207,14 +209,16 @@ pub(in super::super) fn register_repository(
                 backend.config.to_string(),
                 seed.status,
                 now_rfc3339(),
-                seed.library_id
+                seed.library_id,
+                volume,
+                inside
             ],
         )
         .map(|_| ())
         .map_err(db_error)
 }
 
-/// 记下资源库自己的创建时间和所在的盘，以后认它用。记过的创建时间不改。交回记下的。
+/// 记下资源库自己的创建时间和所在的盘，以后认它用，规则见 [`KnownLibrary::learned`]。交回记下的。
 pub(in super::super) fn remember_library(
     service_root: &Path,
     registry: &Connection,
@@ -227,20 +231,22 @@ pub(in super::super) fn remember_library(
         .known
         .learned(&repo.library.id, &storage.metadata_dir, root);
     if known != repo.known {
-        // 只记还是它的：读到现在，这条登记可能已经指到别处了。
+        // 只记还是它的：读到现在，这条登记可能已经指到别处、别的线程也可能记过了。
         registry
             .execute(
-                "UPDATE repositories SET library_created_at = COALESCE(library_created_at, ?3),
-                   library_db_created_at = COALESCE(library_db_created_at, ?4),
+                "UPDATE repositories SET library_created_at = ?3, library_db_created_at = ?4,
                    library_volume = ?5, library_volume_path = ?6
-                 WHERE repo_id = ?1 AND path = ?2",
+                 WHERE repo_id = ?1 AND path = ?2 AND library_created_at IS ?7
+                   AND library_db_created_at IS ?8",
                 params![
                     repo_id,
                     repo.summary.path,
                     known.created_at,
                     known.db_created_at,
                     known.volume,
-                    known.volume_path
+                    known.volume_path,
+                    repo.known.created_at,
+                    repo.known.db_created_at
                 ],
             )
             .map_err(db_error)?;

@@ -1,8 +1,8 @@
 //! 认是哪一个资源库：库内编号加创建时间，不看路径。
 //!
 //! 以前的版本会给不同的资源库起一样的编号，所以只比编号不够。创建时间在 `repository.json` 和 `metadata.db` 里各有一份，
-//! 登记表两份都记着，有一份合得上就是同一个：别的电脑补写了 `repository.json`，靠 `metadata.db` 还认得出。规则见
-//! `docs/api-design.md` 的 `POST /repositories`。
+//! 登记表两份都记着，有一份合得上就是同一个：别的电脑补写了 `repository.json`，靠 `metadata.db` 还认得出，再把登记里
+//! 另一份换成现在的，下次换成 `metadata.db` 重建也认得出。规则见 `docs/api-design.md` 的 `POST /repositories`。
 
 use super::*;
 
@@ -32,6 +32,29 @@ impl KnownLibrary {
         self.created_at.is_some() || self.db_created_at.is_some()
     }
 
+    /// 最初的创建时间。后来补写的都是补写那一刻的，所以两份不一样时早的那个是原来的。
+    fn original(&self) -> Option<&String> {
+        match (&self.created_at, &self.db_created_at) {
+            (Some(file), Some(database)) if is_later(file, database) => Some(database),
+            (file, database) => file.as_ref().or(database.as_ref()),
+        }
+    }
+
+    /// 两份文件里现在写着的时间，有一个合得上。
+    ///
+    /// 同步盘可能先送到另一个同编号资源库的 `repository.json`，靠还没换的 `metadata.db` 合上，登记跟着记下它的时间。
+    /// 等它的 `metadata.db` 也到了，两份都是这个后来记下的时间、原来的时间一份也不剩，那就不是原来那个了。
+    fn matches(&self, file: Option<&String>, database: Option<&String>) -> bool {
+        let taken_over = file.is_some() && file == database && file != self.original();
+        (self.has(file) || self.has(database)) && !taken_over
+    }
+
+    /// 是登记过的那块盘。没有记下、认不出标识的都不算。
+    pub(super) fn is_on_known_volume(&self, root: &Path) -> bool {
+        let known = self.volume.as_ref().filter(|id| !id.is_empty());
+        known.is_some() && volume_of(root).map(|volume| volume.id).as_ref() == known
+    }
+
     /// 交给界面、删除时带回来核对的。
     pub(super) fn stamp(&self, id: &LibraryId) -> Option<LibraryStamp> {
         let created_at = self.created_at.as_ref().or(self.db_created_at.as_ref())?;
@@ -41,27 +64,48 @@ impl KnownLibrary {
         })
     }
 
-    /// 记过的时间不改，只补没有的；在哪块盘上照现在的记。
+    /// 照现在的记，确认是它才记：没记过的补上；有一份时间合得上、另一份是后来补写的，换成现在的；在哪块盘上照现在的。
+    ///
+    /// 只认比原来晚的，补写不会写出更早的时间。
     pub(super) fn learned(&self, id: &LibraryId, metadata_dir: &Path, root: &Path) -> Self {
-        let volume = volume_of(root);
-        let inside = volume.as_ref().and_then(|volume| {
-            let real = canonicalize_local_path(root).ok()?;
-            let inside = real.strip_prefix(&volume.root).ok()?;
-            Some(inside.to_string_lossy().into_owned())
-        });
+        let file = written_created_at(metadata_dir, id);
+        let database = recorded_created_at(metadata_dir, id);
+        if self.is_dated() && !self.matches(file.as_ref(), database.as_ref()) {
+            return self.clone();
+        }
+        let original = self.original();
+        let newer = |kept: &Option<String>, now: Option<String>| match (kept, original) {
+            (Some(_), Some(original)) => now
+                .filter(|now| is_later(now, original))
+                .or_else(|| kept.clone()),
+            _ => now,
+        };
+        let (volume, inside) = place_on_volume(root);
         Self {
-            created_at: self
-                .created_at
-                .clone()
-                .or_else(|| written_created_at(metadata_dir, id)),
-            db_created_at: self
-                .db_created_at
-                .clone()
-                .or_else(|| recorded_created_at(metadata_dir, id)),
-            volume: Some(volume.map(|volume| volume.id).unwrap_or_default()),
+            created_at: newer(&self.created_at, file),
+            db_created_at: newer(&self.db_created_at, database),
+            volume: Some(volume),
             volume_path: inside,
         }
     }
+}
+
+/// 登记时记的：盘的标识（空字是认不出）和盘里的路径。
+pub(super) fn place_on_volume(root: &Path) -> (String, Option<String>) {
+    let Some(volume) = volume_of(root) else {
+        return (String::new(), None);
+    };
+    let inside = canonicalize_local_path(root)
+        .ok()
+        .and_then(|real| Some(real.strip_prefix(&volume.root).ok()?.to_path_buf()));
+    let inside = inside.map(|inside| inside.to_string_lossy().into_owned());
+    (volume.id, inside)
+}
+
+/// `one` 比 `other` 晚。有一个读不懂时不算。
+fn is_later(one: &str, other: &str) -> bool {
+    let parse = |text| OffsetDateTime::parse(text, &Rfc3339).ok();
+    matches!((parse(one), parse(other)), (Some(one), Some(other)) if one > other)
 }
 
 /// `metadata.db` 的 `repositories` 表里的一行。
@@ -100,6 +144,8 @@ pub(super) struct WrittenLibrary {
     pub(super) name: Option<String>,
     pub(super) created_at: Option<String>,
     pub(super) db_created_at: Option<String>,
+    /// 有 `metadata.db`，但是读不了：坏了、读取报错、只送到一半。
+    database_unreadable: bool,
     /// `repository.json`；丢了、照 `metadata.db` 认的为空。
     pub(super) metadata: Option<RepositoryMetadataFileImport>,
 }
@@ -108,19 +154,18 @@ impl WrittenLibrary {
     /// 从两份文件里读。`repository.json` 写着的编号在 `metadata.db` 里没有的，是只送到了一半，算读不出来。
     pub(super) fn read(metadata_dir: &Path) -> Option<Self> {
         let metadata = read_repository_metadata(metadata_dir).ok()?;
-        let rows = match recorded_libraries(&metadata_dir.join(REPO_DB_FILE_NAME)) {
-            Ok(rows) => rows,
-            Err(error) if is_database_busy(&error) => return None,
-            // 坏了的照 `repository.json`。
-            Err(_) => Vec::new(),
-        };
-        Self::merge(metadata, rows)
+        Self::with_database(metadata, &metadata_dir.join(REPO_DB_FILE_NAME))
     }
 
-    fn merge(
+    fn with_database(
         metadata: Option<RepositoryMetadataFileImport>,
-        mut rows: Vec<RecordedLibrary>,
+        database: &Path,
     ) -> Option<Self> {
+        let (mut rows, database_unreadable) = match recorded_libraries(database) {
+            Ok(rows) => (rows, false),
+            Err(error) if is_database_busy(&error) => return None,
+            Err(_) => (Vec::new(), true),
+        };
         let Some(metadata) = metadata else {
             let only = rows.pop().filter(|_| rows.is_empty())?;
             return Some(Self {
@@ -128,6 +173,7 @@ impl WrittenLibrary {
                 name: Some(only.name),
                 created_at: None,
                 db_created_at: Some(only.created_at),
+                database_unreadable,
                 metadata: None,
             });
         };
@@ -141,23 +187,40 @@ impl WrittenLibrary {
             name: metadata.name.clone().filter(|name| !name.trim().is_empty()),
             created_at: metadata.created_at.clone(),
             db_created_at: row.map(|row| row.created_at),
+            database_unreadable,
             metadata: Some(metadata),
         })
     }
 
-    /// 是不是这一个：编号一样，有一个创建时间合得上。
-    pub(super) fn is(&self, id: &LibraryId, known: &KnownLibrary) -> bool {
-        self.id == *id
-            && (known.has(self.created_at.as_ref()) || known.has(self.db_created_at.as_ref()))
+    /// 是不是这一个，拿不准时为空。编号一样时看创建时间；登记里没有记过的只能看编号。
+    pub(super) fn compare(&self, id: &LibraryId, known: &KnownLibrary) -> Option<bool> {
+        let (file, database) = (self.created_at.as_ref(), self.db_created_at.as_ref());
+        if self.id != *id {
+            return Some(false);
+        }
+        if !known.is_dated() {
+            return Some(true);
+        }
+        // 数据库读不了时，只有原来的时间算数。
+        if self.database_unreadable {
+            return (file.is_some() && file == known.original()).then_some(true);
+        }
+        if known.matches(file, database) {
+            return Some(true);
+        }
+        // 同一份文件里的时间两边都有、却不一样，才确定不是。
+        let differs = |known: &Option<String>, written: Option<&String>| {
+            known.is_some() && written.is_some() && known.as_ref() != written
+        };
+        let another = differs(&known.created_at, file) || differs(&known.db_created_at, database);
+        another.then_some(false)
     }
 
-    /// 确定不是这一个。编号一样时，要同一份文件里的创建时间两边都有、却不一样。
-    pub(super) fn is_another(&self, id: &LibraryId, known: &KnownLibrary) -> bool {
-        let differs = |known: &Option<String>, written: &Option<String>| matches!((known, written), (Some(known), Some(written)) if known != written);
-        self.id != *id
-            || !self.is(id, known)
-                && (differs(&known.created_at, &self.created_at)
-                    || differs(&known.db_created_at, &self.db_created_at))
+    /// 是这一个，而且写着的时间没有一个对不上。删除以前用。
+    pub(super) fn is_exactly(&self, id: &LibraryId, known: &KnownLibrary) -> bool {
+        let dates = [&self.created_at, &self.db_created_at];
+        let mut dates = dates.into_iter().flatten();
+        self.compare(id, known) == Some(true) && dates.all(|date| known.has(Some(date)))
     }
 }
 
@@ -166,22 +229,34 @@ impl WrittenLibrary {
 pub(super) enum Found {
     Same,
     Another(Box<WrittenLibrary>),
-    /// 没有元数据、读不懂、只送到一半：拿不准，当没换。
+    /// 没有资源库的数据：数据丢了，或者换成了一块没有资源库的盘。
+    Lost,
+    /// 有数据，但读不懂、只送到一半、对不出来。
     Unknown,
 }
 
 /// 元数据文件夹里现在是不是 `id` 这个资源库。
 pub(super) fn find_library(metadata_dir: &Path, id: &LibraryId, known: &KnownLibrary) -> Found {
+    let metadata = read_repository_metadata(metadata_dir);
     // 多数时候一份文件就够，不必打开数据库。
-    if let Ok(Some(metadata)) = read_repository_metadata(metadata_dir) {
-        if metadata.repo_id == *id && known.has(metadata.created_at.as_ref()) {
+    if let Ok(Some(metadata)) = &metadata {
+        let created_at = metadata.created_at.as_ref();
+        if metadata.repo_id == *id && created_at.is_some() && created_at == known.original() {
             return Found::Same;
         }
     }
-    match WrittenLibrary::read(metadata_dir) {
-        None => Found::Unknown,
-        Some(written) if written.is_another(id, known) => Found::Another(Box::new(written)),
-        Some(_) => Found::Same,
+    let database = metadata_dir.join(REPO_DB_FILE_NAME);
+    if surely_gone(&metadata_dir.join(REPO_METADATA_FILE_NAME)) && surely_gone(&database) {
+        return Found::Lost;
+    }
+    let half_written = metadata.is_err();
+    let Some(written) = WrittenLibrary::with_database(metadata.ok().flatten(), &database) else {
+        return Found::Unknown;
+    };
+    match written.compare(id, known) {
+        Some(true) => Found::Same,
+        Some(false) if !half_written => Found::Another(Box::new(written)),
+        _ => Found::Unknown,
     }
 }
 
@@ -193,9 +268,20 @@ pub(super) fn kept_created_at(
     known: &KnownLibrary,
 ) -> Option<String> {
     written_created_at(metadata_dir, id)
-        .or_else(|| known.created_at.clone())
-        .or_else(|| known.db_created_at.clone())
+        .or_else(|| known.original().cloned())
         .or_else(|| recorded_created_at(metadata_dir, id))
+}
+
+/// 写 `metadata.db` 里那一行时用的创建时间：先用登记表记着的，重建以后别的电脑和下次都还认得出。
+pub(super) fn kept_db_created_at(
+    metadata_dir: &Path,
+    id: &LibraryId,
+    known: &KnownLibrary,
+) -> Option<String> {
+    known
+        .original()
+        .cloned()
+        .or_else(|| kept_created_at(metadata_dir, id, known))
 }
 
 /// `repository.json` 里这个资源库的创建时间。

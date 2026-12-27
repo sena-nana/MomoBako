@@ -87,44 +87,21 @@ impl Seen {
 /// 登记库里的规则和收过的。
 struct Ledger(Connection);
 
+/// 资源库在它的位置上。
+const IN_PLACE: &str = "repo_id NOT IN (SELECT repo_id FROM displaced_repositories)";
+
 impl Ledger {
     fn open(state: &RepositoryState) -> Result<Self, String> {
         open_registry_connection(&state.registry_path).map(Self)
     }
 
     fn rules(&self) -> Result<Vec<Rule>, String> {
-        self.rules_where("1")
+        rules_where(&self.0, "1")
     }
 
     /// 现在能用的：资源库的位置上换成了别的资源库时，它的规则留着不用。
     fn rules_in_place(&self) -> Result<Vec<Rule>, String> {
-        self.rules_where("repo_id NOT IN (SELECT repo_id FROM displaced_repositories)")
-    }
-
-    fn rules_where(&self, condition: &str) -> Result<Vec<Rule>, String> {
-        let rows = self
-            .0
-            .prepare(&format!(
-                "SELECT rule_id, repo_id, folder_id, source_path, tags_json, move_original, paused
-                 FROM watch_rules WHERE {condition} ORDER BY created_at, rule_id"
-            ))
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| {
-                        let tags = row.get::<_, String>(4)?;
-                        Ok(Rule {
-                            rule_id: row.get(0)?,
-                            repo_id: row.get(1)?,
-                            folder_id: row.get(2)?,
-                            source: PathBuf::from(row.get::<_, String>(3)?),
-                            tags: serde_json::from_str(&tags).unwrap_or_default(),
-                            move_original: row.get(5)?,
-                            paused: row.get(6)?,
-                        })
-                    })?
-                    .collect::<Result<Vec<_>, _>>()
-            });
-        rows.map_err(db_error)
+        rules_where(&self.0, IN_PLACE)
     }
 
     fn save(&mut self, rule: &Rule, already_there: &[(PathBuf, Stamp)]) -> Result<(), String> {
@@ -231,6 +208,31 @@ impl Ledger {
             .map(|count| count as usize)
             .map_err(db_error)
     }
+}
+
+fn rules_where(connection: &Connection, condition: &str) -> Result<Vec<Rule>, String> {
+    let rows = connection
+        .prepare(&format!(
+            "SELECT rule_id, repo_id, folder_id, source_path, tags_json, move_original, paused
+                 FROM watch_rules WHERE {condition} ORDER BY created_at, rule_id"
+        ))
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| {
+                    let tags = row.get::<_, String>(4)?;
+                    Ok(Rule {
+                        rule_id: row.get(0)?,
+                        repo_id: row.get(1)?,
+                        folder_id: row.get(2)?,
+                        source: PathBuf::from(row.get::<_, String>(3)?),
+                        tags: serde_json::from_str(&tags).unwrap_or_default(),
+                        move_original: row.get(5)?,
+                        paused: row.get(6)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()
+        });
+    rows.map_err(db_error)
 }
 
 fn remember(
@@ -429,18 +431,16 @@ pub(in super::super) fn save_watch_rule(
         ),
         None => None,
     };
-    let real = canonicalize_local_path(&source)?;
-    let overlaps = |other: &Path| {
-        canonicalize_local_path(other)
-            .is_ok_and(|other| real.starts_with(&other) || other.starts_with(&real))
-    };
     if let Some(name) = Libraries::load(state)?.nested_with(&source) {
         return Err(format!("这个文件夹和资源库「{name}」套在一起，不能盯着它"));
     }
     let others = rules
         .iter()
         .filter(|rule| Some(&rule.rule_id) != request.rule_id.as_ref());
-    if others.into_iter().any(|rule| overlaps(&rule.source)) {
+    if others
+        .into_iter()
+        .any(|rule| rule.source.exists() && overlap(&source, &rule.source))
+    {
         return Err("已经有一条规则盯着这个文件夹，或者盯着它里面、外面的".to_string());
     }
     let folder_id = ensure_folder_id(&connection, &repo.library, &parent).map_err(db_error)?;
@@ -463,6 +463,51 @@ pub(in super::super) fn save_watch_rule(
     ledger.save(&rule, &already_there)?;
     state.watching.look_again();
     Ok(rule.rule_id)
+}
+
+/// 资源库的登记收着一阵又接回来了：它的规则盯着的文件夹，别的启用中的规则也盯着的，它这条先停用，不会收两遍。
+pub(in super::super) fn pause_overlapping(
+    registry: &Connection,
+    repo_id: &str,
+) -> Result<(), String> {
+    let rules = rules_where(registry, IN_PLACE)?;
+    let (back, others) = rules
+        .iter()
+        .filter(|rule| !rule.paused)
+        .partition::<Vec<_>, _>(|rule| rule.repo_id == repo_id);
+    for rule in back {
+        let Some(other) = others
+            .iter()
+            .find(|other| overlap(&rule.source, &other.source))
+        else {
+            continue;
+        };
+        registry
+            .execute(
+                "UPDATE watch_rules SET paused = 1 WHERE rule_id = ?1",
+                [&rule.rule_id],
+            )
+            .map_err(db_error)?;
+        log(
+            "warn",
+            "watchPausedOnReturn",
+            "接回来的规则盯着的文件夹已经有别的规则在收，先停用。",
+            serde_json::json!({
+                "ruleId": rule.rule_id,
+                "repoId": repo_id,
+                "otherRuleId": other.rule_id,
+                "source": rule.source.to_string_lossy(),
+            }),
+        );
+    }
+    Ok(())
+}
+
+/// 两个文件夹是同一个，或者一个在另一个里面。不在了的照写着的比。
+fn overlap(one: &Path, other: &Path) -> bool {
+    let real = |path: &Path| canonicalize_local_path(path).unwrap_or_else(|_| path.to_path_buf());
+    let (one, other) = (real(one), real(other));
+    one.starts_with(&other) || other.starts_with(&one)
 }
 
 /// 资源库不在这台电脑上登记了，它的规则跟着没了。

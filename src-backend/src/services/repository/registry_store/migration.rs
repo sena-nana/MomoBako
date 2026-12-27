@@ -145,28 +145,18 @@ pub(in super::super) fn migrate_netease_repository_records(
         }
 
         // 一个资源库的文件夹有问题，不能让别的资源库也打不开。
-        let written = ensure_repository_storage_paths(
-            service_root,
-            &repo_id,
-            Path::new(&path),
-            NETEASE_CLOUD_MUSIC_PLUGIN_ID,
-        )
-        .and_then(|storage| {
-            // 换成了别的资源库、读不懂的不动，读登记时再认。
-            let metadata_dir = &storage.metadata_dir;
-            let readable = read_repository_metadata(metadata_dir)?;
-            let ours = match readable {
-                Some(metadata) => metadata.repo_id == library_id,
-                None => true,
-            };
-            if !ours
-                || matches!(
-                    find_library(metadata_dir, &library_id, &known),
-                    Found::Another(_)
-                )
-            {
-                return Ok(());
+        let (root, plugin_id) = (Path::new(&path), NETEASE_CLOUD_MUSIC_PLUGIN_ID);
+        let written = (|| {
+            // 换成了别的资源库、读不懂、认不出是不是原来那块盘的都不动，读登记时再认。
+            if backend_uses_repository_root_metadata(service_root, root, plugin_id) {
+                match find_library(&opening::metadata_dir(root), &library_id, &known) {
+                    Found::Same => {}
+                    Found::Lost if known.is_on_known_volume(root) => {}
+                    _ => return Ok(()),
+                }
             }
+            let storage = ensure_repository_storage_paths(service_root, &repo_id, root, plugin_id)?;
+            let metadata_dir = &storage.metadata_dir;
             write_repository_metadata(
                 metadata_dir,
                 &library_id,
@@ -177,7 +167,7 @@ pub(in super::super) fn migrate_netease_repository_records(
                 // 哪里都没有写过的，用这台电脑登记它的时间，重启几次都一样。
                 kept_created_at(metadata_dir, &library_id, &known).or(Some(created_at)),
             )
-        });
+        })();
         if let Err(error) = written {
             crate::app_log!(
                 "warn",
