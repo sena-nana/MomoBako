@@ -1,10 +1,10 @@
 //! 读模型和它旁边的文件。模型里写着的路径不可信：只在模型所在的文件夹和下面找，绕出去的一律不读。
 
-use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use crate::model::Texture;
+use momobako_mutsuki_plugin_sdk::disk;
 
 /// 一次最多读进内存这么多。
 pub const MAX_BYTES: u64 = 1024 * 1024 * 1024;
@@ -13,7 +13,7 @@ pub const MAX_PICTURE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// 整个读进来，按真正读到的字节算上限。
 pub fn read(path: &Path, most: u64) -> Result<Vec<u8>, String> {
-    let file = File::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
+    let file = disk::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
     let info = file
         .metadata()
         .map_err(|error| format!("读不出文件（{error}）"))?;

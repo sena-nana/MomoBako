@@ -7,12 +7,12 @@
 //! 尺寸和 EXIF 另算，不受影响。
 
 use std::cell::Cell;
-use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 use momobako_mutsuki_plugin_sdk::{candidates::put_number, PluginCallEnvelope};
 use serde_json::{Map, Value};
 
@@ -110,7 +110,7 @@ enum Stop {
 
 /// 记着读了多少的文件，到了上限就报错。跳过去的不算。
 struct Metered<'a> {
-    file: File,
+    file: DiskFile,
     counting: &'a Counting,
     read: u64,
     stop: Option<Stop>,
@@ -156,7 +156,7 @@ pub(crate) fn motion_fields(path: &Path, counting: &Counting, fields: &mut Map<S
     if counting.spent() {
         return;
     }
-    let file = match File::open(path) {
+    let file = match disk::open(path) {
         Ok(file) => file,
         Err(error) => return eprintln!("image parser cannot count the frames: {error}"),
     };

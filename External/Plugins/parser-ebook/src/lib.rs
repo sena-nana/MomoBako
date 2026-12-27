@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use momobako_mutsuki_plugin_sdk::disk;
 use momobako_mutsuki_plugin_sdk::{
     candidates::{defaults_batch_with_entry, read_once, DefaultsEntry},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
@@ -209,7 +210,7 @@ fn read_whole(path: &Path) -> Result<Vec<u8>, String> {
     if size.is_ok_and(|size| size > MAX_BOOK_BYTES) {
         return Err("文件太大".into());
     }
-    std::fs::read(path).map_err(|error| format!("读不出文件（{error}）"))
+    disk::read(path).map_err(|error| format!("读不出文件（{error}）"))
 }
 
 /// 有页数或字数就是读过了：每次同步都会把全部文件再交来一遍。

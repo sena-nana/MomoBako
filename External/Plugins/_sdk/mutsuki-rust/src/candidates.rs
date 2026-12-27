@@ -3,8 +3,6 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs::File,
-    io::Read,
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex, PoisonError},
@@ -14,7 +12,7 @@ use std::{
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::PluginCallEnvelope;
+use crate::{disk, PluginCallEnvelope};
 
 /// 解析器动作的方法名，和清单 `contributes.parser.action` 一致。
 pub const CANDIDATES_BATCH: &str = "metadata.candidates.batch";
@@ -106,7 +104,7 @@ pub struct DefaultsEntry {
 pub enum Unread {
     /// 读过了，不是这种文件或者坏了：等于什么字段都没有，内容不变就不用再读。
     Broken(String),
-    /// 这次没读成，下次再读。文件打不开（被占着、没有权限）的不用自己分，SDK 会认。
+    /// 这次没读成，下次再读。打不开、读到一半断开的不用自己分：用 [`disk`] 打开文件，SDK 会认。
     Later(String),
 }
 
@@ -172,17 +170,15 @@ fn defaults_within<E: Into<Unread>>(
             unread.push(entry.path);
             continue;
         }
-        let fields = catch_unwind(AssertUnwindSafe(|| read(&entry, &file).map_err(E::into)))
-            .unwrap_or_else(|_| Err(Unread::Broken(PANICKED.into())));
-        match fields {
+        match attempt(&file, || read(&entry, &file)) {
             Ok(fields) if fields.is_empty() => {}
             Ok(fields) => {
                 defaults.insert(entry.path, fields);
             }
-            Err(Unread::Broken(reason)) if !unreadable(&file) => {
+            Err(Unread::Broken(reason)) => {
                 eprintln!("metadata defaults skipped {}: {reason}", entry.path);
             }
-            Err(Unread::Broken(reason) | Unread::Later(reason)) => {
+            Err(Unread::Later(reason)) => {
                 eprintln!("metadata defaults will retry {}: {reason}", entry.path);
                 unread.push(entry.path);
             }
@@ -193,14 +189,30 @@ fn defaults_within<E: Into<Unread>>(
 
 const PANICKED: &str = "文件内容异常，解析中断";
 
-/// 文件现在打不开或者读不动：被别的程序占着、没有权限、刚被挪走。
-fn unreadable(file: &Path) -> bool {
-    let read = File::open(file).and_then(|mut file| file.read(&mut [0]));
-    read.is_err()
+const LOST: &str = "读到一半断开了";
+
+/// 读一次，分清是文件坏了还是这次没读成。
+///
+/// 只要从磁盘读的时候出过错就算没读成，读出了一部分的也算：缺着的字段会让宿主以为文件里没有了。没经过
+/// [`disk`] 读的（自己打开文件的库）只看文件现在读不读得动。
+fn attempt<E: Into<Unread>>(
+    file: &Path,
+    read: impl FnOnce() -> Result<Map<String, Value>, E>,
+) -> Result<Map<String, Value>, Unread> {
+    disk::forget();
+    let fields = catch_unwind(AssertUnwindSafe(|| read().map_err(E::into)))
+        .unwrap_or_else(|_| Err(Unread::Broken(PANICKED.into())));
+    match fields {
+        Ok(_) if disk::any_lost() => Err(Unread::Later(LOST.into())),
+        Err(Unread::Broken(reason)) if disk::any_lost() || disk::unreadable(file) => {
+            Err(Unread::Later(reason))
+        }
+        fields => fields,
+    }
 }
 
 /// 读一个文件，坏的记住原因，大小和修改时间没变时不再打开：没有字段的文件每次同步都会再交来。
-/// 现在打不开的、说下次再读的不记。插件重启后会再试一次。
+/// 这次没读成的、说下次再读的不记。插件重启后会再试一次。
 pub fn read_once<E: Into<Unread>>(
     file: &Path,
     read: impl FnOnce() -> Result<Map<String, Value>, E>,
@@ -211,17 +223,14 @@ pub fn read_once<E: Into<Unread>>(
     /// 记这么多就清空重来。
     const MOST: usize = 50_000;
     let broken = || BROKEN.lock().unwrap_or_else(PoisonError::into_inner);
-    let info = std::fs::metadata(file).map_err(|error| format!("读不出文件（{error}）"))?;
+    let info =
+        std::fs::metadata(file).map_err(|error| Unread::Later(format!("读不出文件（{error}）")))?;
     let mark = (info.len(), info.modified().ok());
     if let Some((_, reason)) = broken().get(file).filter(|(then, _)| *then == mark) {
         return Err(Unread::Broken(reason.clone()));
     }
-    let fields = catch_unwind(AssertUnwindSafe(|| read().map_err(E::into)))
-        .unwrap_or_else(|_| Err(Unread::Broken(PANICKED.into())));
-    let Err(Unread::Broken(reason)) = &fields else {
-        return fields;
-    };
-    if !unreadable(file) {
+    let fields = attempt(file, read);
+    if let Err(Unread::Broken(reason)) = &fields {
         let mut broken = broken();
         if broken.len() >= MOST {
             broken.clear();
@@ -408,6 +417,48 @@ mod tests {
         let later = |_: &DefaultsEntry, _: &Path| Err(Unread::Later("没轮到".into()));
         let answer = defaults_batch_with_entry(request(json!({})), wanted, later);
         assert_eq!(answer.expect("下次再读")["unreadPaths"], json!(["a"]));
+        std::fs::remove_dir_all(root).expect("清理");
+    }
+
+    /// 读到一半断开的不算坏：不管插件怎么说，读出了一部分也一样，都留到下次；读到头了还不够的才是坏文件，记住不再开。
+    #[cfg(unix)]
+    #[test]
+    fn a_read_that_breaks_off_is_not_a_broken_file() {
+        use std::{cell::Cell, io::Read};
+        let root = std::env::temp_dir().join(format!("momobako-lost-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("目录");
+        let file = root.join("a.bin");
+        std::fs::write(&file, "ab").expect("文件");
+        // 打开文件夹成功，读它时系统报错，和断开的盘一样。
+        let broken_off = |fields: Result<Map<String, Value>, String>| {
+            let _ = disk::open(&root).and_then(|mut file| file.read(&mut [0; 4]));
+            fields
+        };
+        let request = || {
+            let mut request = batch_request([("a", file.as_path())]);
+            request.method = DEFAULTS_BATCH.into();
+            request
+        };
+        let unread = json!({ "defaultsByPath": {}, "unreadPaths": ["a"] });
+        for fields in [Err("不认得".to_string()), Ok(width(1))] {
+            let answer = defaults_batch(request(), |_| true, |_| broken_off(fields.clone()));
+            assert_eq!(answer.expect("有结果"), unread);
+            assert!(!disk::is_lost(&file));
+        }
+        let opened = Cell::new(0);
+        let short = |path: &Path| {
+            opened.set(opened.get() + 1);
+            let mut file = disk::open(path).map_err(|error| error.to_string())?;
+            file.read_exact(&mut [0; 4])
+                .map_err(|error| error.to_string())?;
+            Ok(width(1))
+        };
+        for _ in 0..2 {
+            let answer = defaults_batch(request(), |_| true, short);
+            let nothing = json!({ "defaultsByPath": {}, "unreadPaths": [] });
+            assert_eq!(answer.expect("读过了"), nothing);
+        }
+        assert_eq!(opened.get(), 1);
         std::fs::remove_dir_all(root).expect("清理");
     }
 

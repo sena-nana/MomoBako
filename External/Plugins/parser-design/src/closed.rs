@@ -2,11 +2,11 @@
 //! 只列出用到的素材。
 
 use std::collections::HashSet;
-use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use flate2::read::GzDecoder;
+use momobako_mutsuki_plugin_sdk::disk;
 use quick_xml::events::Event;
 
 use crate::canvas::Deadline;
@@ -169,7 +169,7 @@ pub fn open_premiere(path: &Path) -> Result<Document, String> {
     let failed = |error: std::io::Error| format!("读不出文件（{error}）");
     let mut document = Format::Premiere.document();
     document.reason = Some("Premiere 工程里没有存画面，要用它打开".into());
-    let mut file = File::open(path).map_err(failed)?;
+    let mut file = disk::open(path).map_err(failed)?;
     let mut head = [0_u8; 2];
     file.read_exact(&mut head)
         .map_err(|_| crate::bytes::SHORT)?;

@@ -1,11 +1,11 @@
 //! 拆 FB2：一份 XML，开头是书的资料，接着是正文，图片用 base64 写在最后。扩展名是 fbz 的外面还有一层 ZIP。
 
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
 use base64::Engine as _;
+use momobako_mutsuki_plugin_sdk::disk;
 use roxmltree::Node;
 use zip::ZipArchive;
 
@@ -85,12 +85,12 @@ pub fn file(path: &Path, name: &str) -> Result<Vec<u8>, String> {
 }
 
 fn read(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
+    let file = disk::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
     let mut reader = BufReader::new(file);
     let bad = |error| format!("读不出文件（{error}）");
     let mut head = [0; 2];
     reader.read_exact(&mut head).map_err(bad)?;
-    let file = File::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
+    let file = disk::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
     let mut reader = BufReader::new(file);
     let mut bytes = Vec::new();
     let limit = crate::MAX_FILE_BYTES + 1;

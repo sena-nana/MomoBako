@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::facts::{Facts, MACOS, PORTABLE, WINDOWS};
 use crate::naming;
+use momobako_mutsuki_plugin_sdk::disk;
 
 pub mod apk;
 pub mod appimage;
@@ -71,7 +72,7 @@ pub fn read(path: &Path, extension: &str, stem: &str, icon: bool) -> Result<Fact
     // 坏文件也要有平台：宿主靠它知道读过了，不会每次同步都再读一遍。
     let mut facts = match read {
         Ok(facts) => facts,
-        Err(error) if error.starts_with(crate::source::UNREADABLE) => return Err(error),
+        Err(error) if disk::is_lost(path) => return Err(error),
         Err(error) => {
             eprintln!("only the name of {} is used: {error}", path.display());
             Facts {

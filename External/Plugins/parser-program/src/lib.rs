@@ -102,7 +102,7 @@ fn filename(entry: &DefaultsEntry) -> &str {
     entry.path.rsplit('/').next().unwrap_or(&entry.path)
 }
 
-/// 有 `folderLevels`（用户写的 0 也算）或者有了标题就是读过了。入库时种下的标题是文件名，那种不算。
+/// 有 `folderLevels`（用户写的 0 也算）或者有了标题就是读过了。标题就是文件名的不算，分不出读没读过。
 fn wanted(entry: &DefaultsEntry) -> bool {
     let name = filename(entry);
     let title = entry.metadata.get("title").and_then(Value::as_str);

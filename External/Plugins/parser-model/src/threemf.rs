@@ -4,10 +4,10 @@
 //! 物体可以套着别的物体，也可以放在另一个文件里（切片软件的工程常这样存）。
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
+use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 
@@ -91,13 +91,13 @@ pub(crate) struct Sheet {
 
 /// 压缩包，和还能再解多少字节。
 pub(crate) struct Package {
-    zip: zip::ZipArchive<BufReader<File>>,
+    zip: zip::ZipArchive<BufReader<DiskFile>>,
     pub(crate) left: u64,
 }
 
 impl Package {
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
-        let file = File::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
+        let file = disk::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
         let zip = zip::ZipArchive::new(BufReader::new(file));
         Ok(Self {
             zip: zip.map_err(|error| format!("不是能认的 3MF（{error}）"))?,

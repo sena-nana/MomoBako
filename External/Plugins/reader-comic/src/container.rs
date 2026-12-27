@@ -3,8 +3,8 @@
 //! 按文件头认格式，扩展名写错的也打得开：把 RAR 改名成 `.cbz` 很常见。整包一起压的 7z 和 RAR 只能从头往后解，
 //! 所以要读的几个文件一次说清，一趟读完；ZIP 可以直接跳过去。
 
+use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::io::{self, BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 
@@ -205,8 +205,8 @@ fn too_big() -> String {
     "解压后太大".into()
 }
 
-fn open_file(path: &Path) -> Result<BufReader<File>, String> {
-    File::open(path)
+fn open_file(path: &Path) -> Result<BufReader<DiskFile>, String> {
+    disk::open(path)
         .map(BufReader::new)
         .map_err(|error| format!("读不出文件（{error}）"))
 }
@@ -230,7 +230,7 @@ fn format_of(path: &Path) -> Result<Format, String> {
     }
 }
 
-fn open_zip(path: &Path) -> Result<zip::ZipArchive<BufReader<File>>, String> {
+fn open_zip(path: &Path) -> Result<zip::ZipArchive<BufReader<DiskFile>>, String> {
     zip::ZipArchive::new(open_file(path)?).map_err(|error| zip_reason(&error))
 }
 
@@ -306,8 +306,8 @@ fn tar_items(path: &Path) -> Result<Vec<Item>, String> {
 
 /// TAR 里的普通文件，编号按它们的次序。
 fn tar_files<'a>(
-    archive: &'a mut tar::Archive<BufReader<File>>,
-) -> Result<impl Iterator<Item = Result<tar::Entry<'a, BufReader<File>>, String>>, String> {
+    archive: &'a mut tar::Archive<BufReader<DiskFile>>,
+) -> Result<impl Iterator<Item = Result<tar::Entry<'a, BufReader<DiskFile>>, String>>, String> {
     let entries = archive.entries_with_seek().map_err(tar_reason)?;
     Ok(entries
         .map(|entry| entry.map_err(tar_reason))

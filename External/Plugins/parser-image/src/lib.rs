@@ -2,12 +2,12 @@
 //!
 //! 尺寸只看文件头，不解码画面；会动的图再数一遍帧。相机 RAW 只读 TIFF 结构的几种（CR2、NEF、ARW、DNG）。拍摄地点涉及隐私，用户在插件设置里打开后才读。
 
-use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::Path;
 
 use counting::{motion_fields, unfinished_last, Counting, UNCOUNTED};
 use exif::{Exif, In, Rational, Reader, Tag, Value as ExifValue};
+use momobako_mutsuki_plugin_sdk::disk;
 use momobako_mutsuki_plugin_sdk::{
     candidates::{candidates_batch, defaults_batch, put_number, put_text},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
@@ -86,7 +86,9 @@ fn read_fields(
     if has_extension(path, RAW_EXTENSIONS) {
         return raw_fields(path, location);
     }
-    let size = imagesize::size(path).map_err(|error| format!("不是能识别的图片文件（{error}）"))?;
+    let file = disk::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
+    let size = imagesize::reader_size(BufReader::new(file))
+        .map_err(|error| format!("不是能识别的图片文件（{error}）"))?;
     let exif = read_exif(path, limit);
     let (mut width, mut height) = (size.width as u64, size.height as u64);
     if exif.as_ref().is_some_and(|exif| turned(path, exif)) {
@@ -154,7 +156,7 @@ fn has_extension(path: &Path, list: &[&str]) -> bool {
 }
 
 fn read_exif(path: &Path, limit: u64) -> Option<Exif> {
-    let file = File::open(path)
+    let file = disk::open(path)
         .map_err(|error| eprintln!("image parser cannot open file for EXIF: {error}"))
         .ok()?;
     let size = file.metadata().map_or(0, |file| file.len());

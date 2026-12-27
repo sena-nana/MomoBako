@@ -1,6 +1,6 @@
 //! 有上限地读文件：按位置取一段，取多少事先说好，坏文件写的长度再大也不会照着开内存。
 
-use std::fs::File;
+use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -16,7 +16,7 @@ pub struct Source {
 }
 
 enum Place {
-    File(File),
+    File(DiskFile),
     Memory(Vec<u8>),
 }
 
@@ -28,7 +28,7 @@ impl Source {
         if !info.is_file() {
             return Err("不是普通文件".into());
         }
-        let file = File::open(path).map_err(unreadable)?;
+        let file = disk::open(path).map_err(unreadable)?;
         Ok(Self {
             place: Place::File(file),
             len: info.len(),

@@ -17,6 +17,7 @@ use crate::rar::{self, Fault, Rar};
 use crate::split_zip;
 use crate::stamp;
 use crate::volumes::{volumes_of, Joined, VolumeSet};
+use momobako_mutsuki_plugin_sdk::disk;
 
 /// 包里的一个文件或文件夹。
 #[derive(Clone, Debug)]
@@ -583,7 +584,7 @@ impl Container {
 /// 目录读不出来时也说得出的格式名。只有这两种会连文件名一起加密。
 pub fn format_label(path: &Path) -> &'static str {
     let mut head = [0; 4];
-    let read = File::open(path).and_then(|mut file| file.read_exact(&mut head));
+    let read = disk::open(path).and_then(|mut file| file.read_exact(&mut head));
     match read {
         Ok(()) if head.starts_with(b"Rar!") => "RAR",
         _ => "7z",
@@ -863,6 +864,7 @@ fn missing_reason(missing: &[u32]) -> String {
 }
 
 /// 和 `output` 同一个文件夹里、谁都不会重的临时名。不接在原名后面，免得超过文件名的长度上限。
+/// 进程被强行结束时留下的不用在这里清：`output` 总在宿主给的临时文件夹里，关包、启动和退出时整个删掉。
 fn part_beside(output: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);

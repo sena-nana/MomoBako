@@ -8,6 +8,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use momobako_mutsuki_plugin_sdk::candidates::{put_list, put_number, put_text, DefaultsEntry};
+use momobako_mutsuki_plugin_sdk::disk;
 use serde_json::{json, Map, Value};
 
 use crate::document::Document;
@@ -50,9 +51,6 @@ fn list(path: &Path) -> Folder {
     Folder::new(names.iter().map(String::as_str))
 }
 
-/// 文件现在打不开时，原因以这几个字开头。
-const UNREADABLE: &str = "读不出文件";
-
 /// 有尺寸或格式就是读过了。没有稿号的还要再看一眼旁边：原稿可能是读过以后才有了第二稿。
 pub fn wanted(entry: &DefaultsEntry) -> bool {
     Format::of(&entry.extension).is_some()
@@ -75,8 +73,8 @@ pub fn read(
     if unread(entry) {
         match document(format, path) {
             Ok(document) => describe(&document, &mut fields),
-            // 现在打不开的整个留到下次，不能只交稿号让宿主以为别的都没有了。
-            Err(error) if error.starts_with(UNREADABLE) => return Err(error),
+            // 这次没读成的整个留到下次，不能只交稿号让宿主以为别的都没有了。
+            Err(error) if disk::is_lost(path) => return Err(error),
             Err(error) => eprintln!("design file not read {}: {error}", entry.path),
         }
     }
@@ -100,16 +98,16 @@ pub fn read(
 fn document(format: Format, path: &Path) -> Result<Document, String> {
     type Refused = HashMap<(PathBuf, u64, Option<SystemTime>), String>;
     static REFUSED: LazyLock<Mutex<Refused>> = LazyLock::new(Mutex::default);
-    let info = std::fs::metadata(path).map_err(|error| format!("{UNREADABLE}（{error}）"))?;
+    let info = std::fs::metadata(path).map_err(|error| format!("读不出文件（{error}）"))?;
     let key = (path.to_path_buf(), info.len(), info.modified().ok());
     let refused = || REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(reason) = refused().get(&key) {
         return Err(reason.clone());
     }
     let read = crate::guarded(path, || format.open(path));
-    // 被别的程序占着、没有权限这些过一会儿就好，不记。
+    // 被别的程序占着、没有权限、盘断开了这些过一会儿就好，不记。
     if let Some(reason) = read.as_ref().err() {
-        if !reason.starts_with(UNREADABLE) {
+        if !disk::is_lost(path) {
             refused().insert(key, reason.clone());
         }
     }
