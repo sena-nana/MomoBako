@@ -4071,6 +4071,7 @@ dependencies = [
 name = "momobako_service_office_convert"
 version = "0.1.0"
 dependencies = [
+ "cfb",
  "momobako_mutsuki_plugin_sdk",
  "office-convert-helper",
  "reqwest",

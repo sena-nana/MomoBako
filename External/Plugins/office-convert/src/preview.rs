@@ -85,12 +85,12 @@ pub(super) fn ensure_preview_pdf(
     }))
 }
 
-/// 用户正开着这种 Office 时改用谁：只有 LibreOffice，没有就说清楚。
+/// 用户正开着这种 Office 时改用谁：只有现成的 LibreOffice，没有就说清楚，不让人等着下载。
 pub(super) fn instead_of_open_office(
     runtime: &RuntimeContext,
     family: OfficeFamily,
 ) -> Result<SelectedConverter, String> {
-    select_libreoffice(runtime, family).map_err(|error| {
+    select_ready_libreoffice(runtime, family).map_err(|error| {
         let why = OfficeFailure::InUse.explain(family);
         format!("{why}也可以装上 LibreOffice，那样不用关（{error}）")
     })
@@ -325,6 +325,7 @@ pub(super) fn convert_office_to_pdf(
     pdf_path: &Path,
     limit: Duration,
 ) -> Result<(), OfficeFailure> {
+    refuse_protected(&source.path)?;
     match converter.kind {
         ConverterKind::MicrosoftOffice => {
             convert_with_microsoft_office(runtime, converter, &source.path, pdf_path)

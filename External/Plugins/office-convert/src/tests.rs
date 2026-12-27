@@ -921,16 +921,22 @@ fn an_open_powerpoint_sends_the_conversion_to_libreoffice_or_says_why_not() {
     let workspace = TestWorkspace::new("powerpoint-open");
     // 指定了用 Microsoft Office 也一样。
     let mut runtime = runtime_for_converter_test(&workspace, ConverterMode::MicrosoftOffice);
-    runtime.config.auto_download_libreoffice = false;
+    // 什么都没设置时自动下载是开着的，也不在这时候下载：真去准备的话会拿到下面这个路径。
+    let untouched = runtime_context(host_runtime_for_log(&runtime)).expect("runtime");
+    assert!(untouched.config.auto_download_libreoffice);
+    runtime.config.auto_download_libreoffice = untouched.config.auto_download_libreoffice;
+    test_support::set_test_ensured_bundled_libreoffice_path(Some("/x/downloaded".into()));
+    let instead = || instead_of_open_office(&runtime, OfficeFamily::Presentation);
+    let kind = || instead().expect("libreoffice is there").kind;
     test_support::set_test_system_libreoffice_status(Some(available_status("/x/soffice", "25.8")));
-    let instead =
-        instead_of_open_office(&runtime, OfficeFamily::Presentation).expect("libreoffice is there");
-    assert_eq!(instead.kind, ConverterKind::LibreOfficeSystem);
+    assert_eq!(kind(), ConverterKind::LibreOfficeSystem);
 
     test_support::set_test_system_libreoffice_status(Some(unavailable_status("未探测到")));
-    test_support::set_test_ensured_bundled_libreoffice_path(None);
-    let error = instead_of_open_office(&runtime, OfficeFamily::Presentation)
-        .expect_err("nothing else can convert");
+    test_support::set_test_bundled_libreoffice_status(Some(available_status("/y/soffice", "25.8")));
+    assert_eq!(kind(), ConverterKind::LibreOfficeBundled);
+
+    test_support::set_test_bundled_libreoffice_status(Some(unavailable_status("没有下载过")));
+    let error = instead().expect_err("nothing else can convert");
     assert!(
         error.contains("PowerPoint 正开着") && error.contains("LibreOffice"),
         "{error}"
