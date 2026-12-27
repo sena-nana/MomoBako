@@ -133,8 +133,12 @@ impl<'a> Site<'a> {
         item: &Item,
         from: &Place,
     ) -> Result<(), String> {
-        if let Place::Trash { stamp, .. } = from {
-            return self.check_in_trash(connection, item, from, stamp.as_ref());
+        if let Place::Trash {
+            stamp, folder_id, ..
+        } = from
+        {
+            let folder_id = folder_id.as_deref();
+            return self.check_in_trash(connection, item, from, stamp.as_ref(), folder_id);
         }
         if !self.holds(from) {
             return Err(SOURCE_GONE.to_string());
@@ -155,33 +159,36 @@ impl<'a> Site<'a> {
         if !current {
             return Err("文件之后又被移动或改名了，没有动它".to_string());
         }
-        // 收进来的要去回收站，里面后来改过的内容不能跟着没了。
+        // 收进来、放回来的要去回收站，里面后来改过的内容不能跟着没了。
         if let Some(stamp) = stamp {
             if file_stamp(&self.absolute(from))? != *stamp {
-                return Err("收进来以后内容又改过，没有动它".to_string());
+                return Err("内容之后又改过，没有动它".to_string());
             }
         }
         Ok(())
     }
 
-    /// 回收站里这个位置上的还是当时放进去的那一个，而且素材记录也还停在「已删除」、没去别处。
+    /// 回收站里这个位置上的还是当时放进去的那一个，而且素材记录也还是「已删除」。
     ///
-    /// 记录要核对：文件从回收站放回、改了名以后，记录跟着它走了，不能再拿来配另一个文件。
+    /// 记录要核对：文件从回收站放回、改了名以后，记录跟着它走了，不能再拿来配另一个文件。还标着已删除的
+    /// 停在哪条路径上不要紧：原来的文件夹改名会带着它走，原来的位置给了别的文件时它会让开。
     fn check_in_trash(
         &self,
         connection: &Connection,
         item: &Item,
         place: &Place,
         stamp: Option<&Stamp>,
+        folder_id: Option<&str>,
     ) -> Result<(), String> {
-        let home = item.home().unwrap_or_default();
+        let home = self.home_now(connection, folder_id, item.home().unwrap_or_default())?;
         let record = match item.what {
             What::File => asset_record(connection, &item.target)?,
             _ => None,
         };
         let live = record.as_ref().is_some_and(|(_, deleted)| !deleted);
         if !self.holds(place) {
-            let returned = live || (item.what == What::Folder && self.holds(&Place::path(home)));
+            let returned =
+                live || (item.what == What::Folder && self.holds(&Place::path(home.as_str())));
             return Err(if returned { LEFT_TRASH } else { GONE_FOR_GOOD }.to_string());
         }
         let absolute = self.absolute(place);
@@ -193,17 +200,22 @@ impl<'a> Site<'a> {
         if !same {
             return Err("回收站里的已经不是当时那一个，没有动它".to_string());
         }
-        let Some((path, _)) = record else {
-            return Ok(());
-        };
-        if live && path == home {
-            return Err(TARGET_TAKEN.to_string());
+        match record {
+            Some((path, false)) if path == home => Err(TARGET_TAKEN.to_string()),
+            Some((_, false)) => Err("它的记录后来到了别处，没有动它".to_string()),
+            _ => Ok(()),
         }
-        // 原来的位置后来给了别的文件时，记录会挪开等着。
-        if live || (path != home && path != displaced_path(&item.target, home)) {
-            return Err("它的记录后来到了别处，没有动它".to_string());
-        }
-        Ok(())
+    }
+
+    /// 从 `original` 进了回收站的，现在该放回哪里，见 [`folders::home_now`]。
+    pub(super) fn home_now(
+        &self,
+        connection: &Connection,
+        folder_id: Option<&str>,
+        original: &str,
+    ) -> Result<String, String> {
+        folders::home_now(connection, self.repo_id(), &self.root, folder_id, original)
+            .map_err(db_error)
     }
 
     /// 路上的文件夹可能被换成指到别处的链接。
@@ -333,12 +345,19 @@ impl<'a> Site<'a> {
             save_trash_manifest(&self.root, &manifest)?;
             prune_empty_trash_parents(&trash_root, path)?;
         }
-        if let (Place::Trash { path, .. }, Some(original)) = (to, from.library_path()) {
+        if let (
+            Place::Trash {
+                path, folder_id, ..
+            },
+            Some(original),
+        ) = (to, from.library_path())
+        {
             let mut manifest = load_trash_manifest(&self.root)?;
             remove_manifest_paths(&mut manifest, path);
             manifest.entries.push(TrashManifestEntry {
                 original_path: original.to_string(),
                 trash_path: path.clone(),
+                folder_id: folder_id.clone(),
                 deleted_at: now_rfc3339(),
                 kind: match item.what {
                     What::File => "file",
@@ -351,8 +370,13 @@ impl<'a> Site<'a> {
         Ok(())
     }
 
-    /// 给要进回收站的 `from` 定一个没用过的位置，并记下它现在的样子，拿出来以前核对。
-    pub(super) fn free_trash_place(&self, item: &Item, from: &Place) -> Result<Place, String> {
+    /// 给要进回收站的 `from` 定一个没用过的位置，并记下它现在的样子和所在的文件夹，拿出来以前核对。
+    pub(super) fn free_trash_place(
+        &self,
+        connection: &Connection,
+        item: &Item,
+        from: &Place,
+    ) -> Result<Place, String> {
         let trash_root = repository_trash_dir(&self.root);
         fs::create_dir_all(&trash_root).map_err(io_error)?;
         let manifest = load_trash_manifest(&self.root)?;
@@ -361,6 +385,8 @@ impl<'a> Site<'a> {
         Ok(Place::Trash {
             path: trash_relative_path_for_target(&trash_root, &target)?,
             stamp: self.stamp_of(item.what, from),
+            folder_id: Some(self.target_at(connection, &parent_relative_path(original), true)?)
+                .filter(|id| !id.is_empty()),
         })
     }
 

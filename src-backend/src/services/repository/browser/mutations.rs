@@ -528,7 +528,8 @@ fn restore_from_trash(
     repo_root: &Path,
     only: Option<&str>,
 ) -> Result<(), String> {
-    let plan = trash_restore_plan(repo_root, only)?;
+    let (_, connection) = open_repository(state, repo_id)?;
+    let plan = trash_restore_plan(&connection, repo_id, repo_root, only)?;
     let entries = &plan.moves;
     if !entries.is_empty() {
         let what = things(&match only {

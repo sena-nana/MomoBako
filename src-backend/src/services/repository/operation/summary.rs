@@ -54,7 +54,7 @@ pub(in super::super) fn peek_operation(
 
 /// 一件事数出来的几个数。
 struct Tally {
-    /// 动过几项，没做成的不算。
+    /// 动过几项，没做成的不算。撤的时候拆开的文件夹还是一项，和那句话里说的一样。
     total: usize,
     standing: usize,
     /// 其中放进了回收站的。
@@ -84,15 +84,20 @@ fn shown_items(connection: &Connection, operation_id: &str) -> Result<String, St
     })
 }
 
+/// 不是从文件夹里拆出来的；拆出来的和那个文件夹都存着它是第几项，见 `contents`。
+const WHOLE: &str = "(contents_json IS NULL OR what = 'folder')";
+
 fn tally(connection: &Connection, operation_id: &str, shown: &str) -> Result<Tally, String> {
     connection
         .query_row(
             &format!(
-                "SELECT COUNT(*) FILTER (WHERE state NOT IN ('failed', 'skipped')),
-                        COUNT(*) FILTER (WHERE {STANDING}),
-                        COUNT(*) FILTER (WHERE {STANDING} AND {IN_TRASH}),
-                        COUNT(*) FILTER (WHERE {STANDING} AND error IS NOT NULL)
-                 FROM operation_items WHERE operation_id = ?1 AND {shown}"
+                "SELECT COUNT(*) FILTER (
+                          WHERE state NOT IN ('failed', 'skipped') AND {shown} AND {WHOLE}
+                        ) + COUNT(DISTINCT contents_json) FILTER (WHERE NOT {WHOLE}),
+                        COUNT(*) FILTER (WHERE {STANDING} AND {shown}),
+                        COUNT(*) FILTER (WHERE {STANDING} AND {shown} AND {IN_TRASH}),
+                        COUNT(*) FILTER (WHERE {STANDING} AND {shown} AND error IS NOT NULL)
+                 FROM operation_items WHERE operation_id = ?1"
             ),
             [operation_id],
             |row| {
