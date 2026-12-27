@@ -10,6 +10,9 @@ use crate::services::repository::progress::{
     load_all, overlay_progress, related_metadata_keys, RESTARTED,
 };
 
+/// 一次按编号查多少件。
+const ID_BATCH: usize = 500;
+
 /// 能排的字段。
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum SortField {
@@ -60,16 +63,17 @@ impl DirectorySort {
         Ok(Self { field, descending })
     }
 
-    /// 按元数据排时先把整个资源库这个键的值读出来；按别的字段排不读库。
+    /// 按元数据排时先把这些素材（`None` 是整个资源库）这个键的值读出来；按别的字段排不读库。
     pub(super) fn load_values(
         &self,
         connection: &Connection,
         repo_id: &str,
+        only: Option<&[String]>,
     ) -> Result<MetadataValues, String> {
         let SortField::Metadata(key) = &self.field else {
             return Ok(MetadataValues::default());
         };
-        MetadataValues::load(connection, repo_id, key).map_err(db_error)
+        MetadataValues::load(connection, repo_id, key, only).map_err(db_error)
     }
 }
 
@@ -82,11 +86,21 @@ impl DirectorySorts {
         repo_id: &str,
         sorts: &[SearchSort],
     ) -> Result<Self, String> {
+        Self::load_among(connection, repo_id, sorts, None)
+    }
+
+    /// 只读这些素材（`None` 是整个库）的值。
+    pub(in super::super) fn load_among(
+        connection: &Connection,
+        repo_id: &str,
+        sorts: &[SearchSort],
+        only: Option<&[String]>,
+    ) -> Result<Self, String> {
         sorts
             .iter()
             .map(|sort| {
                 let sort = DirectorySort::parse(sort)?;
-                let values = sort.load_values(connection, repo_id)?;
+                let values = sort.load_values(connection, repo_id, only)?;
                 Ok((sort, values))
             })
             .collect::<Result<_, String>>()
@@ -238,27 +252,44 @@ pub(super) struct MetadataValues {
 
 impl MetadataValues {
     /// 读出每个素材这个键的值，算法和列表里显示的一样：备注顶评论、叠上进度。
-    fn load(connection: &Connection, repo_id: &str, key: &str) -> Result<Self, rusqlite::Error> {
+    fn load(
+        connection: &Connection,
+        repo_id: &str,
+        key: &str,
+        only: Option<&[String]>,
+    ) -> Result<Self, rusqlite::Error> {
         let related = related_metadata_keys(key);
-        let marks = vec!["?"; related.len() + 1].join(", ");
-        let mut statement = connection.prepare(&format!(
-            r#"
-            SELECT assets.path, assets.asset_id, metadata.key, metadata.value_json
-            FROM metadata
-            JOIN assets ON assets.asset_id = metadata.asset_id
-            WHERE assets.repo_id = ? AND metadata.key IN ({marks})
-            "#
-        ))?;
-        let wanted = [repo_id, key].into_iter().chain(related.iter().copied());
-        let mut rows = statement.query(rusqlite::params_from_iter(wanted))?;
         let mut assets = HashMap::<String, (String, BTreeMap<String, serde_json::Value>)>::new();
-        while let Some(row) = rows.next()? {
-            let value = parse_json_column(&row.get::<_, String>(3)?)?;
-            assets
-                .entry(row.get(1)?)
-                .or_insert((row.get(0)?, BTreeMap::new()))
-                .1
-                .insert(row.get(2)?, value);
+        let batches: Vec<&[String]> = match only {
+            Some(only) => only.chunks(ID_BATCH).collect(),
+            None => vec![&[]],
+        };
+        for batch in batches {
+            let marks = |count| vec!["?"; count].join(", ");
+            let keys = marks(related.len() + 1);
+            let among = match batch.len() {
+                0 => String::new(),
+                count => format!("AND metadata.asset_id IN ({})", marks(count)),
+            };
+            let mut statement = connection.prepare_cached(&format!(
+                r#"
+                SELECT assets.path, assets.asset_id, metadata.key, metadata.value_json
+                FROM metadata
+                JOIN assets ON assets.asset_id = metadata.asset_id
+                WHERE assets.repo_id = ? AND metadata.key IN ({keys}) {among}
+                "#
+            ))?;
+            let wanted = [repo_id, key].into_iter().chain(related.iter().copied());
+            let wanted = wanted.chain(batch.iter().map(String::as_str));
+            let mut rows = statement.query(rusqlite::params_from_iter(wanted))?;
+            while let Some(row) = rows.next()? {
+                let value = parse_json_column(&row.get::<_, String>(3)?)?;
+                assets
+                    .entry(row.get(1)?)
+                    .or_insert((row.get(0)?, BTreeMap::new()))
+                    .1
+                    .insert(row.get(2)?, value);
+            }
         }
         let progress = load_all(connection, repo_id)?;
         let mut values = Self::default();

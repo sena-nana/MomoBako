@@ -673,3 +673,16 @@ fn nothing_is_taken_from_the_trash_or_from_no_selection() {
         "live-files-plain"
     )));
 }
+
+/// 折成一张卡片的手动组：点一下卡片，拿的就是整组的文件。
+#[test]
+fn a_folded_manual_group_is_taken_whole() {
+    let mut model = crate::shell::acceptance_scene("files-manual-group");
+    let members = chosen_paths(&model);
+    assert!(members.len() > 1);
+    model.files.set_selected_paths(Vec::new());
+    select(&mut model, &members[1]);
+    assert_eq!(chosen_paths(&model), members);
+    let view = ExportView::card(&model);
+    assert_eq!(view.button, format!("导出 {} 项", members.len()));
+}

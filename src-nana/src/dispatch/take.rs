@@ -5,10 +5,12 @@ use nana_ui::RuntimeProgramContext;
 use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::EntryTake;
 use crate::backend::services::repository::{TakeRequest, TakeResponse};
-use crate::clipboard::ClipboardOffer;
+use crate::clipboard::{ClipboardOffer, Turn};
 use crate::dispatch::task_guard::{spawn, spawn_service};
 use crate::shell::ShellMessage;
-use crate::shell::take::{Exit, ExportMessage, OpenMessage, TakeEffect, TakeMessage, task_id};
+use crate::shell::take::{
+    CopiedGroups, Exit, ExportMessage, OpenMessage, TakeEffect, TakeMessage, task_id,
+};
 
 /// 执行取用归约留下的请求。
 pub(crate) fn effects(
@@ -20,6 +22,17 @@ pub(crate) fn effects(
             TakeEffect::Prepare { ticket, request } => {
                 run(app, context, "备文件", ticket, request, move |result| {
                     TakeMessage::Prepared { ticket, result }
+                });
+            }
+            TakeEffect::CopyGroups {
+                ticket,
+                turn,
+                request,
+                only_paths,
+            } => {
+                run(app, context, "复制", ticket, request, move |result| {
+                    let result = result.and_then(|response| copy(turn, response, only_paths));
+                    TakeMessage::Copied { ticket, result }
                 });
             }
             TakeEffect::Export { ticket, request } => {
@@ -74,6 +87,26 @@ fn deliver(
         move |error| done(Err(error)),
         move || done(work()),
     );
+}
+
+/// 整组的文件找到以后当场写进剪贴板，不经过界面。
+fn copy(turn: Turn, response: TakeResponse, only_paths: bool) -> Result<CopiedGroups, String> {
+    let files = response.files.into_iter().map(|file| file.path);
+    let files = files.collect::<Vec<_>>();
+    let offer = match only_paths {
+        true => ClipboardOffer {
+            text: files.join("\n"),
+            ..ClipboardOffer::default()
+        },
+        false => ClipboardOffer {
+            files,
+            ..ClipboardOffer::default()
+        },
+    };
+    Ok(CopiedGroups {
+        lost: crate::clipboard::write(turn, &offer)?,
+        failed: response.failed,
+    })
 }
 
 /// 复制一段文字，和复制文件排同一条队。没写成时把原因交给 `failed`，由要复制的那一处自己显示。

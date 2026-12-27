@@ -88,6 +88,11 @@ impl RepositoryState {
         grouping::load_groups(self, request)
     }
 
+    /// 选中的几组一共有多少文件、多大。
+    pub fn summarize_groups(&self, request: GroupsSummaryRequest) -> Result<GroupsSummary, String> {
+        grouping::summarize(self, request)
+    }
+
     /// 列出范围或某一组里的文件。
     pub fn browse_scope(
         &self,

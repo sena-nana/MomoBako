@@ -562,7 +562,9 @@ fn entry_item(
             path: path.clone(),
         },
     );
-    let drag = drag_handler(path.clone(), card_ref);
+    let drag = drag_handler(path.clone(), card_ref, |path| {
+        file_message(super::grid::row_activation(path))
+    });
     let entry = ListItem::new(current.face.name.clone())
         .selected(current.selected)
         .style(style(current.drop_target));
@@ -606,9 +608,11 @@ fn entry_item(
 ///
 /// NanaUI 越过 4px 就算拖动，松手不再激活卡片；条目拖动要走过 [`ENTRY_DRAG_PX`] 才起步。
 /// 一直没走那么远就松手，仍按一次单击处理。
-fn drag_handler(
+/// `click` 是单击这张卡片时发什么。
+pub(super) fn drag_handler(
     path: String,
     card: NodeRef,
+    click: fn(&str) -> ShellMessage,
 ) -> impl FnMut(&mut ListItem, &PointerDragged, &mut nana_ui::runtime::ViewContext<'_, ListItem>)
 + Send
 + 'static {
@@ -629,7 +633,7 @@ fn drag_handler(
             append: event.modifiers.control || event.modifiers.meta,
         })));
         if event.phase == PointerDragPhase::Ended && farthest < ENTRY_DRAG_PX {
-            cx.dispatch_program_all(file_message(super::grid::row_activation(&path)));
+            cx.dispatch_program_all(click(&path));
         }
     }
 }

@@ -390,6 +390,7 @@ fn staging_has_its_own_lane_and_hands_results_back() {
             download: None,
         }],
         convert: None,
+        groups: None,
         picture: false,
         target: TakeTarget::Staging,
     };
@@ -441,6 +442,7 @@ fn staging_skips_the_background_queue_and_queued_exports_can_be_cancelled() {
             download: None,
         }],
         convert: None,
+        groups: None,
         picture: false,
         target,
     };

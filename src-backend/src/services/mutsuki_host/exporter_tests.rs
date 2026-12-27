@@ -42,6 +42,7 @@ fn take(
             max_edge: Some(100),
             quality: Some(70),
         }),
+        groups: None,
         picture: false,
         target: TakeTarget::Folder {
             path: target.display().to_string(),
@@ -67,6 +68,7 @@ fn stage(
         repo_id: library.fixture.repo_id.clone(),
         items,
         convert: None,
+        groups: None,
         picture: false,
         target: TakeTarget::Staging,
     })
@@ -189,6 +191,7 @@ fn downloads_take_turns_with_the_other_files() {
         repo_id: library.fixture.repo_id.clone(),
         items: vec![online.clone(), item("a.txt"), online],
         convert: None,
+        groups: None,
         picture: false,
         target: TakeTarget::Folder {
             path: target.display().to_string(),

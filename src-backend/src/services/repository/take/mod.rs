@@ -6,6 +6,7 @@
 //!
 //! - `sources.rs`：找文件；
 //! - `download.rs`：在线的下载回来；
+//! - `groups.rs`：整组的换成里面的文件；
 //! - `names.rs`：交出去叫什么；
 //! - `write.rs`：一件一件写出去；
 //! - `convert.rs`：转格式和改大小；
@@ -20,6 +21,7 @@ mod convert;
 mod details;
 mod disk;
 mod download;
+mod groups;
 mod names;
 mod output;
 mod sources;
@@ -32,6 +34,7 @@ use convert::{is_picture, write_clipboard_picture, Converted, Converter};
 pub(crate) use disk::free_bytes;
 use disk::{ensure_room, size_text};
 use download::Fetch;
+use groups::{parcels, Parcel};
 use names::Name;
 use output::{ArchiveOutput, Copying, FolderOutput, Halt, Output};
 use sources::{Finder, Found, Piece, Place, PlaceKind};
@@ -79,15 +82,20 @@ impl Take<'_> {
     fn go(&self, request: TakeRequest) -> Result<TakeResponse, String> {
         self.cancellation.checkpoint()?;
         self.state.ensure_initialized()?;
-        if request.items.is_empty() {
-            return Err("没有选中东西".to_string());
-        }
         let repo = self.state.load_repository_record(&request.repo_id)?;
+        let mut failed = Vec::new();
+        let parcels = parcels(self.state, &request, &mut failed)?;
+        if parcels.iter().all(|parcel| parcel.items.is_empty()) {
+            let reason = failed.first().map(|failure| failure.reason.clone());
+            return Err(reason.unwrap_or_else(|| "没有选中东西".to_string()));
+        }
         let converter = Converter::new(request.convert.as_ref())?;
         let staging = Staging::new(&self.state.root_path(), staging::LIMIT);
         let finder = Finder::new(self.state, &repo, &staging, self.cancellation);
         let result = match &request.target {
-            TakeTarget::Staging => self.stage(&request, &finder, converter.as_ref()),
+            TakeTarget::Staging => {
+                self.stage(&request, parcels, &finder, converter.as_ref(), failed)
+            }
             TakeTarget::Folder {
                 path,
                 naming,
@@ -95,7 +103,7 @@ impl Take<'_> {
             } => {
                 let folder = self.destination(&repo, path)?;
                 let plan = Export::new(&finder, converter.as_ref(), *naming, *metadata);
-                self.export(&request.items, plan, &folder, || {
+                self.export(parcels, plan, &folder, failed, || {
                     Ok(Output::Folder(FolderOutput::new(folder.clone())))
                 })
             }
@@ -107,7 +115,7 @@ impl Take<'_> {
                 let place = self.destination(&repo, path)?;
                 let folder = place.parent().unwrap_or(&place).to_path_buf();
                 let plan = Export::new(&finder, converter.as_ref(), *naming, *metadata);
-                self.export(&request.items, plan, &folder, || {
+                self.export(parcels, plan, &folder, failed, || {
                     ArchiveOutput::create(&place).map(Output::Archive)
                 })
             }
@@ -187,16 +195,26 @@ impl Take<'_> {
         Ok(path)
     }
 
-    /// 找到每一项，数出里面的文件。找不到的记下来，全都找不到才算失败。
+    /// 找到每一项，数出里面的文件。找不到的记下来，全都找不到才算失败。`together` 时一组合成一个文件夹。
     fn find_all(
         &self,
-        items: &[TakeItem],
+        parcels: Vec<Parcel>,
+        together: bool,
         finder: &Finder<'_>,
         failed: &mut Vec<TakeFailure>,
         tally: &Tally,
     ) -> Result<Vec<Found>, String> {
-        tally.total.set(items.len());
-        let found = finder.find_all(items, failed, &|path| self.show(tally, path))?;
+        let count = parcels.iter().map(|parcel| parcel.items.len());
+        tally.total.set(count.sum());
+        let mut found = Vec::new();
+        for parcel in parcels {
+            let show = |path: &str| self.show(tally, path);
+            let mut inside = finder.find_all(&parcel.items, failed, &show)?;
+            match parcel.name.filter(|_| together && !inside.is_empty()) {
+                Some(name) => found.push(Found::Here(Place::gathered(name, inside))),
+                None => found.append(&mut inside),
+            }
+        }
         for one in &found {
             if let Found::Here(place) = one {
                 if place.lent.as_ref().is_some_and(|archive| archive.secret()) {
@@ -215,16 +233,17 @@ impl Take<'_> {
     fn stage(
         &self,
         request: &TakeRequest,
+        parcels: Vec<Parcel>,
         finder: &Finder<'_>,
         converter: Option<&Converter>,
+        mut failed: Vec<TakeFailure>,
     ) -> Result<TakeResponse, String> {
         if request.items.iter().any(|item| item.path.is_empty()) {
             return Err("整个资源库请用导出".to_string());
         }
         let staging = finder.staging;
         let tally = Tally::new("stage");
-        let mut failed = Vec::new();
-        let found = self.find_all(&request.items, finder, &mut failed, &tally)?;
+        let found = self.find_all(parcels, false, finder, &mut failed, &tally)?;
         let mut picture = match &found[..] {
             [Found::Here(place)] if request.picture => match &place.kind {
                 PlaceKind::File(file) => self.clipboard_picture(file, &place.name, staging),
@@ -309,14 +328,14 @@ impl Take<'_> {
     /// 导出到文件夹或压缩包。先看放不放得下，再开始写。
     fn export(
         &self,
-        items: &[TakeItem],
+        parcels: Vec<Parcel>,
         plan: Export<'_>,
         folder: &Path,
+        mut failed: Vec<TakeFailure>,
         open: impl FnOnce() -> Result<Output, String>,
     ) -> Result<TakeResponse, String> {
         let tally = Tally::new("export");
-        let mut failed = Vec::new();
-        let found = self.find_all(items, plan.finder, &mut failed, &tally)?;
+        let found = self.find_all(parcels, true, plan.finder, &mut failed, &tally)?;
         let mut units = Vec::new();
         for one in found {
             match one {
@@ -364,10 +383,7 @@ impl Take<'_> {
             return Ok(Some(Unit::Here(Batch { place, pieces })));
         }
         if failed.len() == before {
-            failed.push(TakeFailure {
-                path: place.source,
-                reason: "是空文件夹，里面没有文件".to_string(),
-            });
+            failed.push(place.empty());
         }
         Ok(None)
     }

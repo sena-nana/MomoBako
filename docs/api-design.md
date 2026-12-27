@@ -189,10 +189,14 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - Also clears application-managed state for that `repoId` when it lives under MomoBako's service storage.
 - `POST /repositories/{repoId}/entries:take`
   - The one way things leave the library: copy, drag out, open with a program and export all describe what they want here. Task `momobako.entry.take`; it holds no write lock and never changes the library.
-  - Request: `{ repoId, items: [{ path, download? }], convert?, picture?, target }`
+  - Request: `{ repoId, items?: [{ path, download? }], groups?, convert?, picture?, target }`
     - `items` keep their order. `path` is relative to the library; a folder means everything below it, `archive.zip//inner` a file inside an archive, and an empty `path` the whole library (`.momo` is never included).
     - `download: { pluginId, method, payload }` is the Source's own download action for an online entry. It is called with `destination: { kind: "localFolder", path }` pointing at a temporary folder, only when the entry (or part of the folder) is not on this machine, and the reported `paths` / `completed[].paths` are used. What a failed or empty download left there is deleted at once.
       - Plugins cannot be told to stop. A cancelled take ends within a moment; the plugin's call runs on by itself and its folder is deleted when it returns. A later download from the same plugin may have to wait for it.
+    - `groups: { where, groupBy, title?, groupIds, sort? }` takes whole groups of a library view, after `items`. The members are looked up when the task runs, by the same rules as `browse_scope` (see Browse By Metadata API): groups in the order of `groupIds`, members by `sort`. A member that stands for a whole folder is taken as that folder, levels kept.
+      - Everything is taken once: `items` first, then the groups in order; what already sits inside another chosen folder is not taken again.
+      - `staging` answers the members one by one. A folder or ZIP target puts each group into a folder named after it, the same as a chosen folder, with taken names numbered; with a numbering `naming` a group counts as one item. A group that is just one whole folder is exported as that folder, without another level around it.
+      - A group that has become empty is listed in `failed` under its name.
     - `convert: { format?, pluginId?, maxEdge?, quality? }`. `format` is `png`, `jpeg`, `webp`, `bmp`, or with `pluginId` a format of that plugin's `contributes.exporter`. Without `format` a picture keeps its own format and only `maxEdge` applies. Pictures are never enlarged. `quality` (1-100, 85 when left out) applies to JPEG and to plugin formats that ask for it; WebP is written lossless.
     - `picture: true` additionally writes the only item as an sRGB PNG (longer edge at most 8192) for the clipboard.
     - `target` is one of `{ kind: "staging" }`, `{ kind: "folder", path, naming, metadata }`, `{ kind: "archive", path, naming, metadata }`. `naming` is `original`, `numbered` (`01.jpg`) or `numberedOriginal` (`01 name.jpg`) and numbers the chosen items, not the files inside a chosen folder. `metadata: true` adds `素材信息.json` with each file's tags, rating, note and source.
@@ -587,6 +591,10 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
   - Returns `{ repoId, groups, totalGroups, total, missing }`; each group is `{ groupId, label, count, totalDurationMs, fields, extensions, coverPath, coverThumbnailPath }`. `extensions` are the distinct lower-case extensions in the group; the desktop app offers to play a group when it can play one of them. `fields` holds the most common value of each `subtitle` field and how many distinct values it has. `sort.field` is `name`, `count` or one of `subtitle`.
 - `RepositoryQueryService::browse_scope({ scope, group?, sort?, offset?, limit? })`
   - Returns the files as a file browser snapshot. `group` is `{ groupBy, groupId }`; a null `groupId` lists the files counted in `missing`. `sort` is a list and is compared in order.
+- `RepositoryQueryService::summarize_groups({ repoId, groups })`
+  - How much the chosen groups hold together. `groups` is `{ where, groupBy, title?, groupIds, sort? }`, the same value a take request carries: `where` and `groupBy` are those the cards were loaded with, so the members are exactly the files a card counts (the filter of the view applies, the trash does not count).
+  - Returns `{ files, bytes, shapes: [{ extension, folder, width, height, files, bytes }] }`. A file in several chosen groups counts once. An asset that stands for a whole folder counts every file in that folder (`folder: true`). `shapes` merges files with the same extension and size in pixels and is only meant for estimating an export; no paths are returned.
+  - Members are found through the search index by the values in the group ids, then checked one by one against `where` and the whole id; the rest of the repository is not read.
 
 ## Progress API
 

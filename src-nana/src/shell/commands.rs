@@ -190,7 +190,10 @@ impl Command {
             Self::CreateFolder => {
                 (browsing && files.can_create(&ctx)).then(|| file(FilesMessage::CreateFolderHere))
             }
-            Self::OpenSelected if browsing && model.library_views.selected_group().is_some() => {
+            // 整组不逐个打开里面的文件，都是进入这一组。
+            Self::OpenSelected | Self::OpenUsual
+                if browsing && model.library_views.chosen_groups().is_some() =>
+            {
                 model.library_views.selected_group().map(|group| {
                     vec![ShellMessage::LibraryView(LibraryViewMessage::OpenGroup {
                         group_id: group.group_id.clone(),
@@ -219,10 +222,13 @@ impl Command {
             Self::Restore => {
                 (browsing && files.can_restore(&ctx)).then(|| file(FilesMessage::RestoreSelected))
             }
-            Self::SelectAll => (browsing && !files.listed_rows(&ctx).is_empty())
-                .then(|| file(FilesMessage::SelectAll)),
-            Self::ClearSelection => (browsing && !files.selected_paths().is_empty())
-                .then(|| file(FilesMessage::ClearSelection)),
+            Self::SelectAll => (browsing
+                && (model.library_views.shows_groups() || !files.listed_rows(&ctx).is_empty()))
+            .then(|| file(FilesMessage::SelectAll)),
+            Self::ClearSelection => (browsing
+                && (model.library_views.chosen_groups().is_some()
+                    || !files.selected_paths().is_empty()))
+            .then(|| file(FilesMessage::ClearSelection)),
             Self::Undo => operation(OperationMessage::Undo),
             Self::Redo => operation(OperationMessage::Redo),
             _ => None,

@@ -1,6 +1,6 @@
 //! 详情最下面的动作：图标加字，一行一个，像菜单一样排下去。
 //!
-//! 选了几项时先是复制、用平时的软件打开和合成一组（[`take_list`]），导出那张卡片以后是移动、复制到别处、改名、整理和删除；回收站里是还原和彻底删除，彻底删除要点两次。
+//! 选了几项时先是复制、用平时的软件打开和合成一组（[`take_list`]；选的是整组时只有复制），导出那张卡片以后是移动、复制到别处、改名、整理和删除；回收站里是还原和彻底删除，彻底删除要点两次。
 //! 单个素材的动作叠在图上（`detail/hero.rs`）和右键菜单里，这里不重复。
 
 use nana_ui::icons_tabler::{
@@ -24,7 +24,9 @@ use super::super::{file_message, style};
 /// 各个动作现在能不能点；`None` 时这一行不占位。
 #[derive(Clone, Debug, Default, PartialEq)]
 struct ActionsView {
-    /// 选中的能复制、能打开。
+    /// 选中的能复制。
+    copy: Option<bool>,
+    /// 能用平时的软件打开。整组不逐个打开，没有这一行。
     take: Option<bool>,
     /// 「用 Photoshop 打开」。
     open: String,
@@ -51,7 +53,9 @@ impl ActionsView {
         let packed = super::super::super::archive_page::inside(model).is_some();
         let editable = many && !ctx.trash && !ctx.smart_folder && !packed;
         let takes = many && !ctx.trash;
+        let groups = model.library_views.chosen_groups().is_some();
         Self {
+            copy: (takes || groups).then_some(true),
             take: takes.then_some(true),
             open: if takes {
                 take::open_label(model)
@@ -98,7 +102,7 @@ pub(super) fn take_list(signals: ActionSignals) -> AnyView {
         "take-copy",
         COPY,
         |_| "复制".into(),
-        |view| view.take,
+        |view| view.copy,
         || take::message(TakeMessage::Copy),
     );
     let open = row(

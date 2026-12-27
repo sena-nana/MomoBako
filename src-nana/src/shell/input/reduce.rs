@@ -19,7 +19,7 @@ use super::support::{
     dropped_source_paths, filter_external_import_paths, internal_drag_distance,
     normalize_move_paths, resolve_drop_target, should_delegate_to_external_drag,
 };
-use super::{HostDragPhase, InputMessage, InternalSession};
+use super::{HostDragPhase, InputMessage, InternalSession, groups};
 use crate::shell::take::{self, Exit, ExportMessage, OpenMessage, TakeMessage};
 use crate::shell::{ShellMessage, ShellViewModel, WorkspacePanel};
 
@@ -276,6 +276,9 @@ fn begin_drag(
     if trash {
         return;
     }
+    if model.library_views.shows_groups() {
+        return groups::begin_drag(model, path, x, y);
+    }
     let drag_paths = if selected.iter().any(|item| item == path) {
         selected.to_vec()
     } else {
@@ -299,6 +302,7 @@ fn begin_drag(
         paths: drag_paths,
         delegated: false,
         movable: can_drag_entries(writable, trash, smart_folder, backend_kind),
+        groups: None,
     });
     store_hover(model, hover_folder, over_browser);
 }
@@ -360,7 +364,10 @@ fn delegate(model: &mut ShellViewModel, session: &InternalSession) {
         active.delegated = true;
     }
     model.input.finish_internal();
-    take::hand(model, &session.paths, Exit::Drag);
+    match &session.groups {
+        Some(groups) => take::hand_groups(model, groups, Exit::Drag),
+        None => take::hand(model, &session.paths, Exit::Drag),
+    }
 }
 
 fn drag_end(
@@ -719,6 +726,9 @@ fn host_drag(
 }
 
 fn box_select(model: &mut ShellViewModel, paths: &[String], append: bool) {
+    if model.library_views.shows_groups() {
+        return model.library_views.choose_boxed(paths, append);
+    }
     if append {
         if paths.is_empty() {
             return;

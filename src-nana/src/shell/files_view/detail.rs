@@ -65,6 +65,8 @@ enum DetailKind {
     Pack { key: String },
     /// 封面视图里选中的一组。
     LibraryGroup,
+    /// 封面视图里选中的几组。
+    LibraryGroups,
     /// 没有选择，或者预览页打开着：详情不建，元数据编辑区只在预览页里有一份。
     Idle,
 }
@@ -326,6 +328,25 @@ impl Projection {
             };
             return;
         }
+        let chosen = model.library_views.chosen_groups();
+        if let Some(groups) = chosen.filter(|groups| groups.group_ids.len() > 1) {
+            self.summary = SummaryView {
+                title: format!("选了 {}", model.library_views.name_of(groups)),
+                subline: model.library_views.summary_of(groups).map_or_else(
+                    String::new,
+                    |summary| {
+                        let bytes = format_original_size(Some(summary.bytes as f64));
+                        format!("共 {} 个文件，{bytes}", summary.files)
+                    },
+                ),
+            };
+            self.stack = super::groups::chosen_covers(model, hero::STACKED);
+            self.key = DetailKey {
+                kind: DetailKind::LibraryGroups,
+                scroll: format!("library-groups-{}", groups.group_ids.len()),
+            };
+            return;
+        }
         if let Some(group) = GroupDetailView::of(model) {
             self.key = DetailKey {
                 kind: DetailKind::LibraryGroup,
@@ -499,7 +520,25 @@ fn scroller(key: &DetailKey, signals: DetailSignals, metadata: MetadataSignals) 
             };
             entry_card(signals, entry, card, metadata)
         }
-        DetailKind::LibraryGroup => group_detail::group_card(signals.library_group),
+        DetailKind::LibraryGroup => card(
+            vec![
+                group_detail::group_card(signals.library_group),
+                actions::take_list(signals.actions),
+                actions::preparing_line(signals.actions),
+                export_card(signals.export),
+            ],
+            "file-detail-library-group",
+        ),
+        DetailKind::LibraryGroups => card(
+            vec![
+                hero::stack(signals.stack),
+                summary_section(signals.summary),
+                actions::take_list(signals.actions),
+                actions::preparing_line(signals.actions),
+                export_card(signals.export),
+            ],
+            "file-detail-library-groups",
+        ),
     };
     let content = tiers::pad_xy(
         style::column(SpacingStep::Xxl)
@@ -542,17 +581,21 @@ fn section(
         .into_any()
 }
 
+/// 选了几项、几组时的标题和下面一行。
+fn summary_section(summary: Signal<SummaryView>) -> AnyView {
+    section(
+        move || summary.with(|view| view.title.clone()),
+        move || summary.with(|view| view.subline.clone()),
+        "file-detail-multi",
+    )
+}
+
 /// 选了几项：叠成一摞的图、项数和总大小、批量编辑，再是一列动作。
 fn multi_card(signals: DetailSignals, metadata: MetadataSignals) -> AnyView {
-    let summary = signals.summary;
     card(
         vec![
             hero::stack(signals.stack),
-            section(
-                move || summary.with(|view| view.title.clone()),
-                move || summary.with(|view| view.subline.clone()),
-                "file-detail-multi",
-            ),
+            summary_section(signals.summary),
             batch_panel(signals.batch),
             actions::take_list(signals.actions),
             actions::preparing_line(signals.actions),

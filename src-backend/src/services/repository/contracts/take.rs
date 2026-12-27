@@ -8,7 +8,11 @@ use super::*;
 pub struct TakeRequest {
     pub repo_id: String,
     /// 按用户看到的次序。
+    #[serde(default)]
     pub items: Vec<TakeItem>,
+    /// 整组取的，排在 `items` 后面。
+    #[serde(default)]
+    pub groups: Option<ChosenGroups>,
     #[serde(default)]
     pub convert: Option<TakeConvert>,
     /// 只有一项时，另外做一张 PNG 给剪贴板。

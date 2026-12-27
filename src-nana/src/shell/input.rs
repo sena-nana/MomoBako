@@ -4,6 +4,8 @@
 //! 系统拖出、外部打开、目录揭示和托盘没有 Nana 窗口命令，只记录宿主请求。
 //! 保存、打开和重定向文件夹对话框都排队为 `OpenFileDialog`，完成事件再写回状态。
 
+use std::sync::Arc;
+
 use nana_ui::InputPayload;
 use nana_ui_platform::WindowId;
 use nana_ui_platform::host::WindowCommand;
@@ -12,8 +14,10 @@ use super::gather::Offered;
 use crate::host_api::{ExternalOpenRequest, HostInputRequest, HostRequest};
 
 use super::{ShellMessage, ShellViewModel};
+use crate::backend::services::repository::ChosenGroups;
 
 mod gesture;
+mod groups;
 mod reduce;
 mod source_prompt;
 mod support;
@@ -326,6 +330,8 @@ struct InternalSession {
     delegated: bool,
     /// 能移到资源库里别的文件夹。不能的只能拖出去。
     movable: bool,
+    /// 拖的是封面视图里的整组时是哪几组，`paths` 里是组的标识。
+    groups: Option<Arc<ChosenGroups>>,
 }
 
 /// 最近一次指针或按键事件按着的修饰键。运行时路由完输入以后由宿主记下（文档不保留修饰键），

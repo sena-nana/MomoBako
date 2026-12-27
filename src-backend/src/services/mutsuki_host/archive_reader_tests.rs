@@ -385,6 +385,7 @@ fn files_handed_out_outlive_the_archive() {
                 download: None,
             }],
             convert: None,
+            groups: None,
             picture: false,
             target: TakeTarget::Staging,
         });

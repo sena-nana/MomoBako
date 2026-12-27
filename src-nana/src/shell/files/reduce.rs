@@ -9,7 +9,7 @@ use super::super::files_view;
 use super::super::gather;
 use super::super::input;
 use super::super::inspect::InspectMessage;
-use super::super::library_views::{LibraryViewMessage, ViewBody};
+use super::super::library_views::LibraryViewMessage;
 use super::super::player::PlayerMessage;
 use super::super::player::yield_files;
 use super::super::sidebar::{GapMessage, SidebarMessage};
@@ -280,14 +280,29 @@ fn by_library_view(
         {
             LibraryViewMessage::CloseGroup
         }
-        FilesMessage::MoveSelection(step)
-            if matches!(model.library_views.body(), Some(ViewBody::Groups(_))) =>
-        {
+        FilesMessage::SelectAll if model.library_views.shows_groups() => {
+            LibraryViewMessage::SelectAllGroups
+        }
+        FilesMessage::ClearSelection if model.library_views.shows_groups() => {
+            LibraryViewMessage::ClearGroups
+        }
+        FilesMessage::OpenEntryMenu { path, x, y } if model.library_views.shows_groups() => {
+            if !model.library_views.is_chosen(path) {
+                let only = [path.clone()];
+                model.library_views.choose_boxed(&only, false);
+            }
+            model.files.place_entry_menu(path, *x, *y);
+            return Some(None);
+        }
+        FilesMessage::MoveSelection(step) if model.library_views.shows_groups() => {
             let Some(group_id) = files_view::next_group(model, step.direction) else {
                 return Some(None);
             };
             model.files.reveal_seq += 1;
-            LibraryViewMessage::SelectGroup(group_id)
+            LibraryViewMessage::MoveToGroup {
+                group_id,
+                extend: step.extend,
+            }
         }
         _ => return None,
     };

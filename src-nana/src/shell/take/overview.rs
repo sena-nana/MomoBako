@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use super::super::ShellViewModel;
 use super::super::files::{FileContext, ListedVersion};
+use super::Scope;
+use crate::backend::services::repository::{ChosenGroups, GroupsSummary};
 
 /// 选的是哪些、照的是哪一版列表。
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +17,8 @@ pub(super) struct ScopeKey<'a> {
     /// 对话框里定下的，或者预览页正看着的。没有时是列表里选中的。
     fixed: Option<Cow<'a, [String]>>,
     selected: Cow<'a, [String]>,
+    /// 选的是整组时是哪几组，和后端数出来的。
+    groups: Option<(Arc<ChosenGroups>, Option<Arc<GroupsSummary>>)>,
 }
 
 impl<'a> ScopeKey<'a> {
@@ -26,6 +30,24 @@ impl<'a> ScopeKey<'a> {
                 None => Cow::Borrowed(model.files.selected_paths()),
             },
             fixed,
+            groups: None,
+        }
+    }
+
+    /// 整组的。
+    pub(super) fn groups(model: &'a ShellViewModel, groups: &Arc<ChosenGroups>) -> Self {
+        let summary = model.library_views.summary_of(groups).cloned();
+        Self {
+            groups: Some((groups.clone(), summary)),
+            ..Self::of(model, Some(Cow::Borrowed(&[])))
+        }
+    }
+
+    /// 对话框里定下的。
+    pub(super) fn dialog(model: &'a ShellViewModel, scope: &'a Scope) -> Self {
+        match scope {
+            Scope::Paths(paths) => Self::of(model, Some(paths.into())),
+            Scope::Groups(groups) => Self::groups(model, groups),
         }
     }
 
@@ -34,6 +56,7 @@ impl<'a> ScopeKey<'a> {
             listed: self.listed,
             fixed: self.fixed.map(|paths| Cow::Owned(paths.into_owned())),
             selected: Cow::Owned(self.selected.into_owned()),
+            groups: self.groups,
         }
     }
 }

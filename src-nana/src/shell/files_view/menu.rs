@@ -21,6 +21,7 @@ use super::super::files::{
     BatchMessage, FileContext, FileDialog, FileRow, FilesMessage, GroupOffer, OrganizeMessage,
 };
 use super::super::input::InputMessage;
+use super::super::library_views::LibraryViewMessage;
 use super::super::take::{self, ExportMessage, TakeMessage};
 use super::super::view_part_overlay::session::Projected;
 use super::super::workspace::WorkspacePanel;
@@ -60,6 +61,10 @@ impl EntryMenuView {
     /// 目标条目已经不在列表里时为 `None`。
     pub(crate) fn project(model: &ShellViewModel) -> Option<MenuView> {
         let menu = model.files.entry_menu.as_ref()?;
+        if model.library_views.shows_groups() {
+            let there = model.library_views.is_chosen(&menu.path);
+            return there.then(|| MenuView::new(group_entries(model), None));
+        }
         let ctx = FileContext::from_model(model);
         let row = model
             .files
@@ -88,6 +93,15 @@ pub(super) fn entry_menu(model: &ShellViewModel) -> Option<AnyView> {
     let view = signal(initial);
     Projected::register(view, EntryMenuView::project);
     Some(context_menu(view, menu.x, menu.y, CHROME))
+}
+
+/// 组卡片菜单里各项的编号和能不能点，测试用。
+#[cfg(test)]
+pub(crate) fn group_menu(model: &ShellViewModel) -> Vec<(String, bool)> {
+    let entries = group_entries(model).into_iter();
+    entries
+        .map(|entry| (entry.id.to_string(), entry.disabled))
+        .collect()
 }
 
 /// 右键菜单里各项的编号，测试用。
@@ -196,6 +210,22 @@ fn take_entries(model: &ShellViewModel) -> [MenuEntry; 4] {
         ),
         export,
     ]
+}
+
+/// 封面视图里组的菜单：进入这一组，或者把选着的整组拿出去。
+fn group_entries(model: &ShellViewModel) -> Vec<MenuEntry> {
+    let only = model.library_views.selected_group();
+    let mut open = MenuEntry::command("open", Command::OpenSelected, model, Some(EYE))
+        .disabled(only.is_none());
+    open.label = "打开".into();
+    if let Some(group) = only {
+        open = open.message(MenuAction::LibraryView(LibraryViewMessage::OpenGroup {
+            group_id: group.group_id.clone(),
+            select_all: false,
+        }));
+    }
+    let [_, take @ ..] = take_entries(model);
+    std::iter::once(open).chain(take).collect()
 }
 
 /// 文件右键菜单的条目、顺序和禁用规则。

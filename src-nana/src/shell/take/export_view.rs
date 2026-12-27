@@ -6,8 +6,10 @@ use super::super::media_formats;
 use super::export::{Done, shows_card};
 use super::overview::ScopeKey;
 use super::picks::descriptions;
-use super::{Pick, chosen_paths, estimate, leaf, task_id};
-use crate::backend::services::repository::{TakeNaming, TakeResponse, export_formats};
+use super::{Pick, Scope, estimate, leaf, task_id};
+use crate::backend::services::repository::{
+    ChosenGroups, TakeNaming, TakeResponse, export_formats,
+};
 
 /// 没导成的最多列几个，其余只写数目。
 pub(super) const MOST_LINES: usize = 5;
@@ -64,34 +66,68 @@ pub(in crate::shell) struct ExportView {
 /// 选中的合起来看，选的和设置没变时不重算。
 #[derive(Debug)]
 pub(super) struct Summary {
-    paths: Vec<String>,
+    scope: Scope,
+    /// 「导出 3 项」。
+    button: String,
     estimate: String,
     note: String,
 }
 
 impl Summary {
-    fn of(model: &ShellViewModel, paths: Vec<String>, format: &FormatChoice) -> Self {
-        let choices = &model.settings.export;
-        let (mut estimate, mut said) = (String::new(), String::new());
-        if !is_library(&paths) {
-            let picks = descriptions(model, &paths);
-            let id = format.id.as_deref();
-            let bytes = estimate::bytes(&picks, id, choices.max_edge, choices.quality);
-            if let Some(bytes) = bytes {
-                estimate = format!("约 {}", format_original_size(Some(bytes as f64)));
+    fn of(model: &ShellViewModel, scope: Scope, format: &FormatChoice) -> Self {
+        let (button, bytes, note) = match &scope {
+            scope if scope.is_library() => ("导出整个资源库".into(), None, String::new()),
+            Scope::Paths(paths) => {
+                let (bytes, note) = described(model, paths, format);
+                (format!("导出 {} 项", paths.len()), bytes, note)
             }
-            said = note(&picks, format, choices.max_edge.is_some());
-        }
+            Scope::Groups(groups) => counted(model, groups, format),
+        };
         Self {
-            paths,
-            estimate,
-            note: said,
+            scope,
+            button,
+            estimate: bytes.map_or_else(String::new, |bytes| {
+                format!("约 {}", format_original_size(Some(bytes as f64)))
+            }),
+            note,
         }
     }
 }
 
-fn is_library(paths: &[String]) -> bool {
-    matches!(paths, [path] if path.is_empty())
+/// 列表里的这几项大概多大、有没有转不了的。
+fn described(
+    model: &ShellViewModel,
+    paths: &[String],
+    format: &FormatChoice,
+) -> (Option<u64>, String) {
+    let choices = &model.settings.export;
+    let picks = descriptions(model, paths);
+    let id = format.id.as_deref();
+    let bytes = estimate::bytes(&picks, id, choices.max_edge, choices.quality);
+    (bytes, note(&picks, format, choices.max_edge.is_some()))
+}
+
+/// 整组的按后端数出来的写。还没问回来时按钮先写是哪几组。
+fn counted(
+    model: &ShellViewModel,
+    groups: &ChosenGroups,
+    format: &FormatChoice,
+) -> (String, Option<u64>, String) {
+    let Some(summary) = model.library_views.summary_of(groups) else {
+        let name = model.library_views.name_of(groups);
+        return (format!("导出 {name}"), None, String::new());
+    };
+    let choices = &model.settings.export;
+    let (id, shapes) = (format.id.as_deref(), &summary.shapes);
+    let bytes = estimate::shapes(shapes, id, choices.max_edge, choices.quality);
+    let others = shapes
+        .iter()
+        .filter(|shape| !shape.folder && !media_formats::is_picture(&shape.extension));
+    let note = match cannot(format, choices.max_edge.is_some()) {
+        Some(cannot) => many_others(others.map(|shape| shape.files).sum(), &cannot),
+        None => String::new(),
+    };
+    (format!("导出 {} 个文件", summary.files), bytes, note)
 }
 
 /// 能存成的格式：原来的、宿主自己写的、插件写的。
@@ -141,37 +177,32 @@ impl ExportView {
         if !shows_card(model) {
             return Self::default();
         }
-        Self::of(model, super::chosen_key(model), || chosen_paths(model))
+        Self::of(model, super::chosen_key(model), || Scope::chosen(model))
     }
 
     /// 对话框里的那一张。
     pub(in crate::shell) fn dialog(model: &ShellViewModel) -> Option<Self> {
-        let paths = model.take.export.dialog.as_ref()?;
-        let key = ScopeKey::of(model, Some(paths.into()));
-        Some(Self::of(model, key, || paths.clone()))
+        let scope = model.take.export.dialog.as_ref()?;
+        let key = ScopeKey::dialog(model, scope);
+        Some(Self::of(model, key, || scope.clone()))
     }
 
-    fn of(model: &ShellViewModel, key: ScopeKey<'_>, paths: impl FnOnce() -> Vec<String>) -> Self {
+    fn of(model: &ShellViewModel, key: ScopeKey<'_>, scope: impl FnOnce() -> Scope) -> Self {
         let choices = &model.settings.export;
         let format = chosen_format(model);
         let options = format!("{format:?} {:?} {}", choices.max_edge, choices.quality);
         let summary = &model.take.summary;
-        let summary = summary.get(key, options, || Summary::of(model, paths(), &format));
-        let paths = &summary.paths;
-        let library = is_library(paths);
+        let summary = summary.get(key, options, || Summary::of(model, scope(), &format));
+        let library = summary.scope.is_library();
         let state = &model.take.export;
         let done = state
             .done
             .as_ref()
-            .filter(|done| done.paths == *paths && state.running.is_none());
+            .filter(|done| done.scope == summary.scope && state.running.is_none());
         let (done_text, trouble) = done.map(outcome).unwrap_or_default();
         Self {
             shown: true,
-            button: if library {
-                "导出整个资源库".into()
-            } else {
-                format!("导出 {} 项", paths.len())
-            },
+            button: summary.button.clone(),
             note: summary.note.clone(),
             // 照原来的格式只改大小时，JPEG 也要重新压一遍，不过不拿它来问。
             asks_quality: format.quality,
@@ -226,15 +257,27 @@ fn short_place(place: &str) -> String {
     }
 }
 
+/// 不是图片的怎么了：转不成、改不了大小。都不用时没有。
+fn cannot(format: &FormatChoice, resize: bool) -> Option<String> {
+    match (&format.id, resize) {
+        (Some(_), _) => Some(format!("转不成 {}", format.label)),
+        (None, true) => Some("改不了大小".into()),
+        (None, false) => None,
+    }
+}
+
+/// 有几个不是图片。
+fn many_others(count: usize, cannot: &str) -> String {
+    match count {
+        0 => String::new(),
+        count => format!("有 {count} 个不是图片，{cannot}，会照原样复制过去"),
+    }
+}
+
 /// 转不了格式的先说清楚：照原样复制过去。
 fn note(picks: &[Pick], format: &FormatChoice, resize: bool) -> String {
-    if format.id.is_none() && !resize {
+    let Some(cannot) = cannot(format, resize) else {
         return String::new();
-    }
-    let cannot = if format.id.is_some() {
-        format!("转不成 {}", format.label)
-    } else {
-        "改不了大小".into()
     };
     let others = picks
         .iter()
@@ -252,7 +295,7 @@ fn note(picks: &[Pick], format: &FormatChoice, resize: bool) -> String {
             };
             format!("「{}」是{kind}，{cannot}，会照原样复制过去", one.name)
         }
-        many => format!("有 {} 个不是图片，{cannot}，会照原样复制过去", many.len()),
+        many => many_others(many.len(), &cannot),
     }
 }
 

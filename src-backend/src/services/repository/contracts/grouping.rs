@@ -151,6 +151,55 @@ pub struct GroupResponse {
     pub missing: usize,
 }
 
+/// 选中的几组，只说是哪几组：成员用到的时候现查，和点进组看到的一样。
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChosenGroups {
+    /// 组是在哪个范围里分出来的，和 `GroupRequest` 的一样。
+    #[serde(default, rename = "where")]
+    pub condition: Condition,
+    pub group_by: Vec<String>,
+    /// 组名取哪个字段，空着时是第一个分组字段。
+    #[serde(default)]
+    pub title: Option<String>,
+    /// 按用户看到的次序。
+    pub group_ids: Vec<String>,
+    /// 组里文件的次序，和 `ScopeEntriesRequest` 的一样。
+    #[serde(default)]
+    pub sort: Vec<SearchSort>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupsSummaryRequest {
+    pub repo_id: String,
+    pub groups: ChosenGroups,
+}
+
+/// 选中的几组合起来有多少，同时在几组里的只数一次。
+#[derive(Debug, Serialize, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupsSummary {
+    /// 文件数；代表整个文件夹的按里面的文件数。
+    pub files: usize,
+    pub bytes: u64,
+    pub shapes: Vec<GroupShape>,
+}
+
+/// 扩展名和尺寸都一样的合成一条，估导出以后的大小用。
+#[derive(Debug, Serialize, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupShape {
+    /// 小写。代表整个文件夹的为空。
+    pub extension: String,
+    pub folder: bool,
+    /// 没有尺寸时为 0。
+    pub width: u32,
+    pub height: u32,
+    pub files: usize,
+    pub bytes: u64,
+}
+
 /// 选中的一组。`group_id` 为空时是没有分组字段的那些文件。
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

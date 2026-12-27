@@ -6,7 +6,7 @@
 use super::super::ShellViewModel;
 use super::super::admin;
 use super::super::files::FileContext;
-use super::{TakeEffect, cancelled, chosen_paths, items, picks};
+use super::{Scope, TakeEffect, cancelled, items, picks};
 use crate::backend::services::repository::{
     TakeConvert, TakeItem, TakeNaming, TakeRequest, TakeResponse, TakeTarget,
 };
@@ -50,7 +50,7 @@ pub enum ExportMessage {
 #[derive(Clone, Debug)]
 pub(super) struct Running {
     ticket: u64,
-    pub(super) paths: Vec<String>,
+    pub(super) scope: Scope,
     pub(super) cancelling: bool,
     /// 打包成 ZIP 时要存的位置。
     archive: Option<String>,
@@ -65,51 +65,46 @@ impl Running {
 /// 上一次导完的结果，对着同一批东西时才显示。
 #[derive(Clone, Debug)]
 pub(super) struct Done {
-    pub(super) paths: Vec<String>,
+    pub(super) scope: Scope,
     pub(super) archive: Option<String>,
     pub(super) result: Result<TakeResponse, String>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct ExportState {
-    /// 对话框开着时要导的是哪些，整个资源库是一个空路径。
-    pub(in crate::shell) dialog: Option<Vec<String>>,
+    /// 对话框开着时要导的是哪些。
+    pub(in crate::shell) dialog: Option<Scope>,
     pub(super) running: Option<Running>,
     pub(super) done: Option<Done>,
     /// 点导出时还没有去处：选好就接着导。
     run_after_place: bool,
 }
 
-/// 整个资源库。
-fn library() -> Vec<String> {
-    vec![String::new()]
-}
-
-/// 那张卡片说的是哪些：对话框里的，或者详情里选中的几项。
-pub(super) fn scope(model: &ShellViewModel) -> Option<Vec<String>> {
-    if let Some(paths) = &model.take.export.dialog {
-        return Some(paths.clone());
+/// 那张卡片说的是哪些：对话框里的，或者详情里选中的几项、几组。
+pub(super) fn scope(model: &ShellViewModel) -> Option<Scope> {
+    if let Some(scope) = &model.take.export.dialog {
+        return Some(scope.clone());
     }
-    shows_card(model).then(|| chosen_paths(model))
+    shows_card(model).then(|| Scope::chosen(model))
 }
 
-/// 选了几项时详情里有那张卡片。
+/// 选了几项，或者选了封面视图里的组时，详情里有那张卡片。
 pub(super) fn shows_card(model: &ShellViewModel) -> bool {
     !FileContext::from_model(model).trash
         && !super::super::files_view::previewing(model)
-        && model.files.selected_paths().len() > 1
+        && (model.library_views.chosen_groups().is_some() || model.files.selected_paths().len() > 1)
 }
 
 pub(super) fn reduce(model: &mut ShellViewModel, message: ExportMessage) {
     match message {
         ExportMessage::OpenSelected => {
             if super::can_take(model) {
-                open(model, chosen_paths(model));
+                open(model, Scope::chosen(model));
             } else {
                 eprintln!("Nana 现在没有可以导出的东西");
             }
         }
-        ExportMessage::OpenLibrary => open(model, library()),
+        ExportMessage::OpenLibrary => open(model, Scope::library()),
         ExportMessage::Close => close(model),
         ExportMessage::Format { format, plugin_id } => choose(model, |choices| {
             choices.format = format;
@@ -150,13 +145,13 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ExportMessage) {
     }
 }
 
-fn open(model: &mut ShellViewModel, paths: Vec<String>) {
+fn open(model: &mut ShellViewModel, scope: Scope) {
     if model.workspace.active_repo_id.is_none() {
         eprintln!("Nana 导出时没有资源库");
         return;
     }
     model.take.export.done = None;
-    model.take.export.dialog = Some(paths);
+    model.take.export.dialog = Some(scope);
 }
 
 /// 关掉对话框。正在导的接着导。
@@ -173,18 +168,19 @@ fn choose(model: &mut ShellViewModel, change: impl FnOnce(&mut ExportChoices)) {
     }
 }
 
-/// 压缩包默认叫什么：整库用资源库的名字，一项用它的名字。
+/// 压缩包默认叫什么：整库用资源库的名字，一项或一组用它的名字。
 fn archive_name(model: &ShellViewModel) -> String {
-    let scope = scope(model).unwrap_or_default();
-    let name = match scope.as_slice() {
-        [path] if path.is_empty() => model
+    let name = match scope(model) {
+        Some(Scope::Groups(groups)) => model.library_views.name_of(&groups),
+        Some(scope) if scope.is_library() => model
             .workspace
             .active_repository()
             .map_or_else(|| "资源库".to_string(), |item| item.name.clone()),
-        [path] => picks(model, std::slice::from_ref(path))
+        Some(Scope::Paths(paths)) if paths.len() > 1 => format!("{} 项素材", paths.len()),
+        Some(Scope::Paths(paths)) => picks(model, &paths)
             .first()
             .map_or_else(|| "素材".to_string(), |pick| pick.name.clone()),
-        many => format!("{} 项素材", many.len()),
+        None => "素材".to_string(),
     };
     format!("{name}.zip")
 }
@@ -229,7 +225,7 @@ fn run(model: &mut ShellViewModel) {
         eprintln!("Nana 上一次导出还没完");
         return;
     }
-    let Some(paths) = scope(model).filter(|paths| !paths.is_empty()) else {
+    let Some(scope) = scope(model).filter(|scope| !scope.is_empty()) else {
         eprintln!("Nana 没有要导出的东西");
         return;
     };
@@ -243,13 +239,16 @@ fn run(model: &mut ShellViewModel) {
         model.input.queue_take_dialog(TakeDialog::Folder);
         return;
     };
-    let items = if paths == library() {
-        vec![TakeItem {
-            path: String::new(),
-            download: None,
-        }]
-    } else {
-        items(&picks(model, &paths))
+    let (items, groups) = match &scope {
+        Scope::Groups(groups) => (Vec::new(), Some((**groups).clone())),
+        scope if scope.is_library() => {
+            let whole = TakeItem {
+                path: String::new(),
+                download: None,
+            };
+            (vec![whole], None)
+        }
+        Scope::Paths(paths) => (items(&picks(model, paths)), None),
     };
     let (naming, metadata) = (choices.naming, choices.metadata);
     let archive = choices.archive.then(|| path.clone());
@@ -269,6 +268,7 @@ fn run(model: &mut ShellViewModel) {
     let request = TakeRequest {
         repo_id,
         items,
+        groups,
         convert: convert(model),
         picture: false,
         target,
@@ -278,7 +278,7 @@ fn run(model: &mut ShellViewModel) {
     state.done = None;
     state.running = Some(Running {
         ticket,
-        paths,
+        scope,
         cancelling: false,
         archive,
     });
@@ -321,12 +321,12 @@ fn finish(model: &mut ShellViewModel, ticket: u64, result: Result<TakeResponse, 
         }
     };
     model.take.export.done = Some(Done {
-        paths: running.paths.clone(),
+        scope: running.scope.clone(),
         archive: running.archive,
         result,
     });
     // 已经不在看那一批了，没成的写在状态区。
-    if let Some(trouble) = trouble.filter(|_| scope(model).as_ref() != Some(&running.paths)) {
+    if let Some(trouble) = trouble.filter(|_| scope(model).as_ref() != Some(&running.scope)) {
         let source = super::super::status::FailureSource::Host;
         model.status.warn(source, trouble);
     }

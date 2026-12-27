@@ -8,6 +8,7 @@
 //! 作废，免得过一会儿突然弹出来。写剪贴板前再核对一次号，先点的不会盖掉后点的。
 //!
 //! - `take/picks.rs`：选中的每一项在哪、有多大、没有本地文件时怎么取；
+//! - `take/scope.rs`：要取的是列表里的几项，还是整组；
 //! - `take/overview.rs`：选中的合起来看，记着上一次算的；
 //! - `take/export.rs`：导出那张卡片的归约，`take/export_view.rs` 是它写什么；
 //! - `take/estimate.rs`：导出以后大概多大；
@@ -15,13 +16,16 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::commands::browsing;
 use super::files::FileContext;
 use super::status::FailureSource;
 use super::{ShellMessage, ShellViewModel};
 use crate::backend::services::repository::CANCELLED;
-use crate::backend::services::repository::{TakeItem, TakeRequest, TakeResponse, TakeTarget};
+use crate::backend::services::repository::{
+    ChosenGroups, TakeFailure, TakeItem, TakeRequest, TakeResponse, TakeTarget,
+};
 use crate::clipboard::{self, ClipboardOffer, Turn};
 use crate::open_with::SYSTEM_DEFAULT;
 
@@ -31,6 +35,7 @@ mod export_view;
 mod open_with;
 mod overview;
 mod picks;
+mod scope;
 
 pub(crate) use export::ExportMessage;
 pub(super) use export::{ExportState, close as close_export};
@@ -39,6 +44,7 @@ pub(crate) use open_with::OpenMessage;
 pub(super) use open_with::{AppRow, OpenState, OpenView, open_label};
 use overview::{Memo, ScopeKey};
 use picks::{Pick, picks};
+use scope::Scope;
 
 /// 用系统默认的软件一次最多打开几个。再多多半是点错了，会一下子弹出一屏窗口。
 const MOST_WINDOWS: usize = 15;
@@ -58,6 +64,11 @@ pub enum TakeMessage {
         ticket: u64,
         result: Result<TakeResponse, String>,
     },
+    /// 整组的已经写进剪贴板了。文件都由后端直接写，这里只收没带上的。
+    Copied {
+        ticket: u64,
+        result: Result<CopiedGroups, String>,
+    },
     /// 后端收下了，结果随后另外到。
     Queued,
     /// 不等备文件了：详情里正说着的那一次。
@@ -69,6 +80,15 @@ pub enum TakeMessage {
     },
     Export(ExportMessage),
     OpenWith(OpenMessage),
+}
+
+/// 整组复制完，没带上的那些。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CopiedGroups {
+    /// 没取到的。
+    pub(crate) failed: Vec<TakeFailure>,
+    /// 写的时候已经不在的文件。
+    pub(crate) lost: Vec<String>,
 }
 
 /// 交到哪。导出有自己的去处和选项，不在这里。
@@ -95,6 +115,13 @@ impl Exit {
 pub(crate) enum TakeEffect {
     /// 请后端备文件。
     Prepare { ticket: u64, request: TakeRequest },
+    /// 找到整组的文件，写进剪贴板。`only_paths` 时只写它们在哪。
+    CopyGroups {
+        ticket: u64,
+        turn: Turn,
+        request: TakeRequest,
+        only_paths: bool,
+    },
     /// 导出。
     Export { ticket: u64, request: TakeRequest },
     /// 取消这个号的备文件或导出，还在排队的也算。
@@ -207,7 +234,8 @@ pub(super) fn can_take(model: &ShellViewModel) -> bool {
         && if super::files_view::previewing(model) {
             model.inspect.open_path().is_some()
         } else {
-            !model.files.selected_paths().is_empty()
+            model.library_views.chosen_groups().is_some()
+                || !model.files.selected_paths().is_empty()
         }
 }
 
@@ -237,8 +265,17 @@ pub(super) fn chosen_paths(model: &ShellViewModel) -> Vec<String> {
     paths
 }
 
+/// 选着的整组。预览页开着时取的是正在看的那个文件。
+fn chosen_groups(model: &ShellViewModel) -> Option<&Arc<ChosenGroups>> {
+    let groups = model.library_views.chosen_groups();
+    groups.filter(|_| !super::files_view::previewing(model))
+}
+
 /// 现在要取的是哪些的键，算起来比列出来便宜。
 fn chosen_key(model: &ShellViewModel) -> ScopeKey<'_> {
+    if let Some(groups) = chosen_groups(model) {
+        return ScopeKey::groups(model, groups);
+    }
     let previewed = super::files_view::previewing(model).then(|| {
         Cow::Owned(
             model
@@ -263,11 +300,16 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: TakeMessage) {
         TakeMessage::OpenUsual => hand_chosen(model, Exit::Open(None)),
         TakeMessage::CopyPaths => copy_paths(model),
         TakeMessage::Prepared { ticket, result } => prepared(model, ticket, result),
+        TakeMessage::Copied { ticket, result } => copied(model, ticket, result),
         TakeMessage::CancelPrepare => {
             let shown = export_view::shown_preparing(model).map(|(work, _)| work.ticket);
             let newest = model.take.preparing.last().map(|work| work.ticket);
             if let Some(ticket) = shown.or(newest) {
-                model.take.stop_preparing(ticket);
+                let stopped = model.take.stop_preparing(ticket);
+                if stopped.is_some_and(|work| work.exit == Exit::Clipboard) {
+                    // 正要写剪贴板的也作废。
+                    clipboard::claim();
+                }
                 model.take.effects.push(TakeEffect::Cancel { ticket });
             }
         }
@@ -290,8 +332,68 @@ fn hand_chosen(model: &mut ShellViewModel, exit: Exit) {
         eprintln!("Nana 现在没有可以取用的东西");
         return;
     }
+    if let Some(groups) = chosen_groups(model).cloned() {
+        return hand_groups(model, &groups, exit);
+    }
     let paths = chosen_paths(model);
     hand(model, &paths, exit);
+}
+
+/// 把整组交出去。界面只知道是哪几组，里面的文件由后端现查。
+pub(super) fn hand_groups(model: &mut ShellViewModel, groups: &Arc<ChosenGroups>, exit: Exit) {
+    match exit {
+        Exit::Clipboard => copy_groups(model, groups, false),
+        Exit::Drag => {
+            if let Some((ticket, _, request)) = prepare_groups(model, groups, exit) {
+                let effect = TakeEffect::Prepare { ticket, request };
+                model.take.effects.push(effect);
+            }
+        }
+        Exit::Open(_) => eprintln!("Nana 整组不逐个打开"),
+    }
+}
+
+fn copy_groups(model: &mut ShellViewModel, groups: &Arc<ChosenGroups>, only_paths: bool) {
+    if let Some((ticket, turn, request)) = prepare_groups(model, groups, Exit::Clipboard) {
+        model.take.effects.push(TakeEffect::CopyGroups {
+            ticket,
+            turn,
+            request,
+            only_paths,
+        });
+    }
+}
+
+/// 占好号，写好请求。
+fn prepare_groups(
+    model: &mut ShellViewModel,
+    groups: &Arc<ChosenGroups>,
+    exit: Exit,
+) -> Option<(u64, Turn, TakeRequest)> {
+    let Some(repo_id) = model.workspace.active_repo_id.clone() else {
+        eprintln!("Nana 取用时没有资源库");
+        return None;
+    };
+    model.status.resolve(FailureSource::Host);
+    let turn = model.take.begin(&exit);
+    let ticket = model.take.ticket();
+    model.take.preparing.push(Preparing {
+        ticket,
+        picks: Vec::new(),
+        exit,
+        turn,
+        repo_id: repo_id.clone(),
+        stamps: Vec::new(),
+    });
+    let request = TakeRequest {
+        repo_id,
+        items: Vec::new(),
+        groups: Some((**groups).clone()),
+        convert: None,
+        picture: false,
+        target: TakeTarget::Staging,
+    };
+    Some((ticket, turn, request))
 }
 
 /// 把这几项交出去。本机上都有就直接交，否则先请后端备好。
@@ -348,6 +450,7 @@ pub(super) fn hand(model: &mut ShellViewModel, paths: &[String], exit: Exit) {
     let request = TakeRequest {
         repo_id,
         items: items(&picks),
+        groups: None,
         convert: None,
         picture,
         target: TakeTarget::Staging,
@@ -441,7 +544,8 @@ fn prepared(model: &mut ShellViewModel, ticket: u64, result: Result<TakeResponse
         .into_iter()
         .map(|file| file.path)
         .collect::<Vec<_>>();
-    if exit == Exit::Drag && response.failed.is_empty() {
+    // 整组的文件没有另备，再拖一次重新找就是。
+    if exit == Exit::Drag && response.failed.is_empty() && !picks.is_empty() {
         model.take.kept = Some(Kept {
             repo_id,
             paths: picks.iter().map(|pick| pick.listed.clone()).collect(),
@@ -452,8 +556,30 @@ fn prepared(model: &mut ShellViewModel, ticket: u64, result: Result<TakeResponse
     deliver(model, &picks, exit, turn, files, response.picture);
 }
 
+/// 整组的写进剪贴板了。
+fn copied(model: &mut ShellViewModel, ticket: u64, result: Result<CopiedGroups, String>) {
+    if model.take.stop_preparing(ticket).is_none() {
+        eprintln!("Nana 这次复制已经不要了：{ticket}");
+        return;
+    }
+    let done = match result {
+        Ok(done) => done,
+        Err(error) if cancelled(&error) => {
+            eprintln!("Nana 复制取消了");
+            return;
+        }
+        Err(error) => return fail(model, Exit::Clipboard.trouble(), &error),
+    };
+    // 后端已经逐个记过。
+    let said = [failures(&done.failed), lost_files(&done.lost)];
+    let said = said.into_iter().flatten().collect::<Vec<_>>();
+    if !said.is_empty() {
+        model.status.warn(FailureSource::Host, said.join("。"));
+    }
+}
+
 /// 几个没成，写成一句。
-fn failures(failed: &[crate::backend::services::repository::TakeFailure]) -> Option<String> {
+fn failures(failed: &[TakeFailure]) -> Option<String> {
     let first = failed.first()?;
     let name = leaf(&first.path);
     Some(match failed.len() {
@@ -550,6 +676,9 @@ fn copy_paths(model: &mut ShellViewModel) {
     if !can_take(model) {
         eprintln!("Nana 现在没有可以复制路径的东西");
         return;
+    }
+    if let Some(groups) = chosen_groups(model).cloned() {
+        return copy_groups(model, &groups, true);
     }
     let paths = chosen_paths(model);
     let picks = picks(model, &paths);

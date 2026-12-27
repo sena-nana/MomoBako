@@ -6,6 +6,8 @@ use super::super::test_support::{
 use super::*;
 use image::{DynamicImage, GenericImageView, ImageEncoder, Rgb, RgbImage, Rgba, RgbaImage};
 
+mod groups;
+
 const RED: Rgb<u8> = Rgb([220, 30, 30]);
 const BLUE: Rgb<u8> = Rgb([30, 30, 220]);
 
@@ -64,6 +66,7 @@ impl Shelf {
             repo_id: self.repo_id.clone(),
             items: items.collect(),
             convert: None,
+            groups: None,
             picture: false,
             target,
         }

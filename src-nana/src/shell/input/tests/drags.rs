@@ -276,6 +276,7 @@ fn refused_drags_pointer_leave_and_delegated_end_do_not_move() {
         paths: vec!["a.png".into()],
         delegated: true,
         movable: true,
+        groups: None,
     });
     model.input.internal_active = true;
     model.input.dragged_paths = vec!["a.png".into()];

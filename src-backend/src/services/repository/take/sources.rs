@@ -27,6 +27,8 @@ pub(super) enum PlaceKind {
     Folder(PathBuf),
     /// 资源库里的文件夹，文件却在磁盘上各处（例如 Eagle）。
     Listed(Vec<(String, PathBuf)>),
+    /// 一组素材，散在资源库各处，放进以组名命名的文件夹。
+    Gathered(Vec<Place>),
 }
 
 /// 里面的链接最远能指到哪。
@@ -357,6 +359,33 @@ impl Bounds {
 }
 
 impl Place {
+    /// 找到的这些合成一组。名字一样的文件夹加数字，不混在一起。
+    pub(super) fn gathered(name: String, found: Vec<Found>) -> Self {
+        let mut taken = HashSet::new();
+        let mut places = Vec::with_capacity(found.len());
+        for one in found {
+            // 只有单独选的才带下载办法，组里的都已经在本机上。
+            let Found::Here(mut place) = one else {
+                continue;
+            };
+            if !matches!(place.kind, PlaceKind::File(_)) {
+                let wanted = Name::folder(&place.name);
+                let mut names = (1..).map(|number| wanted.attempt(number));
+                place.name = names
+                    .find(|name| taken.insert(name.to_lowercase()))
+                    .expect("数字用不完");
+            }
+            places.push(place);
+        }
+        Self {
+            source: name.clone(),
+            name,
+            kind: PlaceKind::Gathered(places),
+            lent: None,
+            bounds: Bounds::Itself,
+        }
+    }
+
     /// 路径最后一段，整个资源库用资源库的名字。
     pub(super) fn name_of(path: &str, repo: &RepositoryRecord) -> String {
         match path.rsplit('/').next() {
@@ -382,6 +411,15 @@ impl Place {
                     .map(|(inside, path)| file(join_relative_path(&self.source, inside), path));
                 files.collect()
             }
+            PlaceKind::Gathered(places) => places.iter().flat_map(Self::whole).collect(),
+        }
+    }
+
+    /// 里面一个文件也没有，不悄悄略过。
+    pub(super) fn empty(&self) -> TakeFailure {
+        TakeFailure {
+            path: self.source.clone(),
+            reason: "是空文件夹，里面没有文件".to_string(),
         }
     }
 
@@ -405,6 +443,21 @@ impl Place {
                     let name = folders.pop().unwrap_or_default();
                     let source = join_relative_path(&self.source, inside);
                     pieces.push(Piece::of(source, file.clone(), folders, name));
+                }
+            }
+            PlaceKind::Gathered(places) => {
+                for place in places {
+                    let before = failed.len();
+                    let mut inside = place.pieces(failed, cancellation)?;
+                    if inside.is_empty() && failed.len() == before {
+                        failed.push(place.empty());
+                    }
+                    if !matches!(place.kind, PlaceKind::File(_)) {
+                        for piece in &mut inside {
+                            piece.folders.insert(0, place.name.clone());
+                        }
+                    }
+                    pieces.append(&mut inside);
                 }
             }
             PlaceKind::Folder(folder) => {
