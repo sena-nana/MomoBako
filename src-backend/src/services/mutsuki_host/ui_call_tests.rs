@@ -11,8 +11,9 @@ use crate::services::repository::test_support::{
     install_library_kind_plugin, test_asset_id,
 };
 use crate::services::repository::{
-    runtime_plugins_dir, PluginCallRequest, PluginInstallRequest, PluginUiCallKind,
-    PluginUiCallRequest, PluginUiCallResponse, PluginUiEvent, SyncRequest, PLUGIN_UI_REQUEST_LIMIT,
+    runtime_plugins_dir, NeverCancelled, OperationAction, OperationRequest, PluginCallRequest,
+    PluginInstallRequest, PluginUiCallKind, PluginUiCallRequest, PluginUiCallResponse,
+    PluginUiEvent, SyncRequest, PLUGIN_UI_REQUEST_LIMIT,
 };
 use crate::services::runtime::external_api::build_external_connection_status;
 use crate::services::runtime::watcher::RepositoryWatcher;
@@ -462,10 +463,16 @@ fn confirmed_actions_are_applied_and_undone() {
     let again = apply();
     assert_eq!((again.done.len(), again.failures.len()), (0, 3));
 
-    let undone = plugins
-        .undo_plugin_ui_actions(fixture.repo_id.clone(), applied.done)
+    let undo = OperationRequest {
+        repo_id: fixture.repo_id.clone(),
+        action: OperationAction::Undo,
+        operation_id: applied.operation_id,
+    };
+    let undone = fixture
+        .runtime
+        .write(move |state| state.apply_operation(undo, &NeverCancelled, &mut |_| Ok(())))
         .unwrap();
-    assert_eq!(undone.failures, Vec::<String>::new());
+    assert_eq!(undone.failures, []);
     assert!(repo_root.join("clip.mkv").is_file());
     TEST_HOST.with(|slot| *slot.borrow_mut() = host);
     let mut request = actions(&[("metadata.update", "{'fields':{'episodeNumber':7}}")]);

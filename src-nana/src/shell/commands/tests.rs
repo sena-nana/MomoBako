@@ -220,6 +220,6 @@ fn listed_commands_are_available_and_unique() {
             .any(|action| action.split(' ').next() == Some(id))
     };
     assert!(!listed(Command::Rename), "没有选择时不列改名");
-    assert!(!listed(Command::Undo));
+    assert!(listed(Command::Undo), "有没有可撤的由操作记录说");
     assert!(listed(Command::SelectAll));
 }

@@ -463,6 +463,7 @@ fn arrows_move_on_after_the_last_pass() {
 /// 改名、移动、删除以前先放开还占着的文件，有结果以后才再开；整段解好的不占文件，接着放。
 #[test]
 fn changing_the_file_lets_go_of_it_first() {
+    use crate::backend::services::repository::{OperationAction, OperationRequest};
     use crate::shell::files::FilesEffect;
     let mut model = viewing(None);
     let repo_id = model.workspace.active_repo_id.clone().expect("有资源库");
@@ -484,24 +485,39 @@ fn changing_the_file_lets_go_of_it_first() {
     assert_eq!(model.motion.look().expect("还在放").index, 1);
     assert_eq!(model.motion.viewer.as_ref().unwrap().path, "新.gif");
 
-    // 占着文件：线程关上文件以后变更才交出去，途中不再开。
-    let shared = model.motion.viewer.as_ref().unwrap().session.shared();
-    let working = shared.work();
-    let thread = std::thread::spawn(move || {
-        until("界面放开", || shared.closed());
-        drop(working);
-    });
-    model.motion.take_opens();
-    model.files.enqueue(rename("新.gif", "二.gif"));
-    send(&mut model, MotionMessage::Release);
-    assert!(model.motion.viewer.is_none());
-    thread.join().unwrap();
-    model.files.take_effects();
-    sized(&mut model, false);
-    assert!(model.motion.take_opens().is_empty(), "变更还没有结果");
-    yield_files::settled(&mut model, &repo_id, false, None);
-    sized(&mut model, false);
-    assert_eq!(model.motion.take_opens().len(), 1, "没成也重新开");
+    // 占着文件：线程关上文件以后变更才交出去，途中不再开。撤销和重做一样。
+    let again = |action| FilesEffect::ApplyOperation {
+        request: OperationRequest {
+            repo_id: repo_id.clone(),
+            action,
+            operation_id: Some("op".into()),
+        },
+        moves_files: true,
+    };
+    let changes = [
+        rename("新.gif", "二.gif"),
+        again(OperationAction::Undo),
+        again(OperationAction::Redo),
+    ];
+    for change in changes {
+        let shared = model.motion.viewer.as_ref().unwrap().session.shared();
+        let working = shared.work();
+        let thread = std::thread::spawn(move || {
+            until("界面放开", || shared.closed());
+            drop(working);
+        });
+        model.motion.take_opens();
+        model.files.enqueue(change);
+        send(&mut model, MotionMessage::Release);
+        assert!(model.motion.viewer.is_none());
+        thread.join().unwrap();
+        model.files.take_effects();
+        sized(&mut model, false);
+        assert!(model.motion.take_opens().is_empty(), "变更还没有结果");
+        yield_files::settled(&mut model, &repo_id, false, None);
+        sized(&mut model, false);
+        assert_eq!(model.motion.take_opens().len(), 1, "没成也重新开");
+    }
 }
 
 /// 全屏的控制和缩放同一行；窗口窄时先收起字，进度线再短。

@@ -1,4 +1,4 @@
-//! 把确认的移动排成一步一步的计划。
+//! 把一批移动排成一步一步、先后不打架的次序。
 //!
 //! 一步只做一件事：新建一层文件夹，或者把一个文件从一处移到另一处。每一步都存库，所以换位置要借的临时名字
 //! 也是单独的一步，断在哪里都能从记录里看出来。
@@ -9,28 +9,42 @@ use super::*;
 /// 换位置时借用的临时名字的前缀。
 pub(super) const TEMPORARY_PREFIX: &str = "~momobako-organize-";
 
-/// 一个文件要从哪到哪。
+/// 一个文件或文件夹要从哪到哪，都是资源库里的相对路径。
 #[derive(Debug, Clone)]
-pub(super) struct Relocation {
-    pub asset_id: String,
+pub(in super::super) struct Relocation {
+    pub is_folder: bool,
+    /// 素材编号或文件夹编号，查不到时是空的。
+    pub target: String,
     pub from: String,
     pub to: String,
 }
 
-/// 计划里的一步。`asset_id` 和 `from` 空着的是新建文件夹 `to`。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PlannedStep {
-    pub asset_id: String,
-    pub from: String,
-    pub to: String,
+impl Relocation {
+    fn step(&self, from: String, to: String) -> Item {
+        let what = if self.is_folder {
+            What::Folder
+        } else {
+            What::File
+        };
+        Item::new(
+            what,
+            &self.target,
+            Some(Place::path(from)),
+            Some(Place::path(to)),
+        )
+    }
 }
 
 /// 排次序。
 ///
 /// 算法：新位置没有被这一批里别的文件占着的先移，移走以后等着它旧位置的文件就能移了；一轮下来还剩的互相
 /// 等着（甲换乙、乙换甲，或者只改大小写），让其中一个先改成临时名字，把环打开，最后再从临时名字移到新位置。
-/// 要用的文件夹不存在时，在第一次用到它之前新建。
-pub(super) fn arrange(root: &Path, plan_id: &str, moves: Vec<Relocation>) -> Vec<PlannedStep> {
+/// 要用的文件夹不存在时，在第一次用到它之前新建；`root` 不给就是远端来源，看不到磁盘，不建。
+pub(in super::super) fn arrange(
+    root: Option<&Path>,
+    batch: &str,
+    moves: Vec<Relocation>,
+) -> Vec<Item> {
     let mut by_source = HashMap::<String, Vec<usize>>::new();
     for (index, item) in moves.iter().enumerate() {
         by_source.entry(folded(&item.from)).or_default().push(index);
@@ -58,11 +72,8 @@ pub(super) fn arrange(root: &Path, plan_id: &str, moves: Vec<Relocation>) -> Vec
         while let Some(index) = ready.pop_front() {
             let item = &moves[index];
             folders.ensure(&parent_relative_path(&item.to), &mut steps);
-            steps.push(PlannedStep {
-                asset_id: item.asset_id.clone(),
-                from: parked.remove(&index).unwrap_or_else(|| item.from.clone()),
-                to: item.to.clone(),
-            });
+            let from = parked.remove(&index).unwrap_or_else(|| item.from.clone());
+            steps.push(item.step(from, item.to.clone()));
             finished[index] = true;
             release(index, &mut vacated, &mut waits, &waiting, &mut ready);
         }
@@ -73,12 +84,8 @@ pub(super) fn arrange(root: &Path, plan_id: &str, moves: Vec<Relocation>) -> Vec
             return steps;
         }
         let item = &moves[next];
-        let temporary = temporary_path(plan_id, next, &item.from);
-        steps.push(PlannedStep {
-            asset_id: item.asset_id.clone(),
-            from: item.from.clone(),
-            to: temporary.clone(),
-        });
+        let temporary = temporary_path(batch, next, &item.from);
+        steps.push(item.step(item.from.clone(), temporary.clone()));
         parked.insert(next, temporary);
         release(next, &mut vacated, &mut waits, &waiting, &mut ready);
     }
@@ -104,19 +111,19 @@ fn release(
 }
 
 /// 同一个文件夹里的临时名字，扩展名照旧。
-fn temporary_path(plan_id: &str, index: usize, path: &str) -> String {
+fn temporary_path(batch: &str, index: usize, path: &str) -> String {
     let extension = Path::new(path)
         .extension()
         .map(|value| format!(".{}", value.to_string_lossy()))
         .unwrap_or_default();
     join_relative_path(
         &parent_relative_path(path),
-        &format!("{TEMPORARY_PREFIX}{plan_id}-{index}{extension}"),
+        &format!("{TEMPORARY_PREFIX}{batch}-{index}{extension}"),
     )
 }
 
-/// 这条路径是不是整理借用的临时名字。
-pub(super) fn is_temporary(path: &str) -> bool {
+/// 这条路径是不是换位置借用的临时名字。
+pub(in super::super) fn is_temporary(path: &str) -> bool {
     path.rsplit('/')
         .next()
         .is_some_and(|name| name.starts_with(TEMPORARY_PREFIX))
@@ -124,29 +131,33 @@ pub(super) fn is_temporary(path: &str) -> bool {
 
 /// 已经有的、或者已经排进计划的文件夹。
 struct FolderSteps {
-    root: PathBuf,
+    root: Option<PathBuf>,
     known: HashSet<String>,
 }
 
 impl FolderSteps {
-    fn new(root: &Path) -> Self {
+    fn new(root: Option<&Path>) -> Self {
         Self {
-            root: root.to_path_buf(),
+            root: root.map(Path::to_path_buf),
             known: HashSet::from([String::new()]),
         }
     }
 
-    fn ensure(&mut self, folder: &str, steps: &mut Vec<PlannedStep>) {
+    fn ensure(&mut self, folder: &str, steps: &mut Vec<Item>) {
+        let Some(path) = self.root.as_ref().map(|root| root.join(folder)) else {
+            return;
+        };
         if self.known.contains(folder) {
             return;
         }
         self.ensure(&parent_relative_path(folder), steps);
-        if !occupied(&self.root.join(folder)) {
-            steps.push(PlannedStep {
-                asset_id: String::new(),
-                from: String::new(),
-                to: folder.to_string(),
-            });
+        if !occupied(&path) {
+            steps.push(Item::new(
+                What::EmptyFolder,
+                "",
+                None,
+                Some(Place::path(folder)),
+            ));
         }
         self.known.insert(folder.to_string());
     }
@@ -160,14 +171,24 @@ mod tests {
         let moves = moves
             .iter()
             .map(|(from, to)| Relocation {
-                asset_id: from.to_string(),
+                is_folder: false,
+                target: from.to_string(),
                 from: from.to_string(),
                 to: to.to_string(),
             })
             .collect();
-        arrange(Path::new("/不存在的资源库"), "p", moves)
+        arrange(Some(Path::new("/不存在的资源库")), "p", moves)
             .into_iter()
-            .map(|step| (step.from, step.to))
+            .map(|step| {
+                let path = |place: Option<Place>| {
+                    place
+                        .as_ref()
+                        .and_then(Place::library_path)
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                (path(step.before), path(step.after))
+            })
             .collect()
     }
 

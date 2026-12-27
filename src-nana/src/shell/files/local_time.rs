@@ -88,6 +88,25 @@ pub(crate) fn format_recent(raw: &str, now: i64) -> Option<String> {
     })
 }
 
+/// 列表里窄窄一列的时间：几分钟里写「刚才」，当天写「14:02」，前一天写「昨天」，更早的写「12-20」。
+/// 按本机日期比。解析不了时返回 `None`。
+pub(crate) fn format_brief(raw: &str, now: i64) -> Option<String> {
+    let then = wall_time(raw)?;
+    let today = to_local(now);
+    let day = |civil: &Civil| days_from_civil(civil.year, civil.month, civil.day);
+    let just_now =
+        parse_epoch_seconds(raw).is_some_and(|then| (0..JUST_NOW).contains(&(now - then)));
+    Some(match day(&today) - day(&then) {
+        _ if just_now => "刚才".to_string(),
+        0 => format!("{:02}:{:02}", then.hour, then.minute),
+        1 => "昨天".to_string(),
+        _ => format!("{:02}-{:02}", then.month, then.day),
+    })
+}
+
+/// 多久以内算「刚才」，秒。
+const JUST_NOW: i64 = 300;
+
 /// 解析成 Unix 秒。没有时区后缀的按 UTC。
 pub(crate) fn parse_epoch_seconds(raw: &str) -> Option<i64> {
     let (date, rest) = raw.split_once(['T', ' '])?;

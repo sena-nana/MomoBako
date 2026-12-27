@@ -51,16 +51,15 @@ fn mixed_files_become_one_group_and_can_be_undone() {
         .batch_rows(&FileContext::from_model(&model))
         .iter()
         .filter_map(|row| row.asset_id.clone())
-        .map(|id| (id.clone(), format!("rev-{id}")))
         .collect::<Vec<_>>();
     let repo_id = model.workspace.active_repo_id.clone().expect("仓库");
     send(
         &mut model,
         BatchMessage::Finished {
             repo_id,
-            undo: false,
             result: Ok(BatchOutcome {
-                changes: rows,
+                operation_id: Some("op-1".into()),
+                changed: rows,
                 failures: Vec::new(),
             }),
         },
@@ -160,19 +159,12 @@ fn the_new_group_is_named_after_what_the_files_share() {
 
 fn finish(model: &mut ShellViewModel, asset_ids: &[&str]) {
     let repo_id = model.workspace.active_repo_id.clone().expect("仓库");
-    let changes = asset_ids.iter().map(|id| (id.to_string(), "rev".into()));
     let result = Ok(BatchOutcome {
-        changes: changes.collect(),
+        operation_id: Some("op-1".into()),
+        changed: asset_ids.iter().map(|id| id.to_string()).collect(),
         failures: Vec::new(),
     });
-    send(
-        model,
-        BatchMessage::Finished {
-            repo_id,
-            undo: false,
-            result,
-        },
-    );
+    send(model, BatchMessage::Finished { repo_id, result });
 }
 
 /// 别的写入还没回来时改的组名等着写，草稿不丢；改名在写时点拆开，也排在后面。

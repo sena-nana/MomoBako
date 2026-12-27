@@ -36,10 +36,11 @@ use super::files_view::{GROUP_CARD, preview_on_screen};
 use super::image_view;
 use super::inspect::search::finder::FinderMessage;
 use super::library_views::LibraryViewMessage;
+use super::operations::{OperationMessage, operation_message};
 use super::sidebar::{ShortcutId, SidebarMessage, parent_path};
 use super::view_part_overlay::OverlayKey;
 use super::workspace::{MainRegion, StartupStatus, WorkspacePanel};
-use super::{InspectMessage, ShellMessage, ShellPage, ShellViewModel, escape_layer};
+use super::{ShellMessage, ShellPage, ShellViewModel, escape_layer};
 
 /// 放大、缩小缩略图一次改多少。
 const SCALE_STEP: f32 = 0.2;
@@ -114,6 +115,10 @@ impl Command {
         let file = |message| vec![ShellMessage::Files(message)];
         let sidebar = |message| vec![ShellMessage::Sidebar(message)];
         let shortcut = |id| Some(sidebar(SidebarMessage::SelectShortcut(id)));
+        let operation = |message| {
+            let idle = model.operations.idle() && !files.mutating && !files.batch_busy();
+            idle.then(|| vec![operation_message(message)])
+        };
         let display = |mode| browsing.then(|| file(FilesMessage::SetDisplayMode(mode)));
         let scale = |step| {
             let next = ThumbnailScale::new(files.thumbnail_scale.get() + step);
@@ -142,6 +147,9 @@ impl Command {
             }
             Self::GoParent => (browsing && !ctx.is_virtual() && !files.current_path.is_empty())
                 .then(|| file(FilesMessage::OpenPath(parent_path(&files.current_path)))),
+            Self::GoOperations => Some(vec![ShellMessage::SetWorkspacePanel(
+                WorkspacePanel::Operations,
+            )]),
             Self::GoActions => Some(vec![ShellMessage::SetWorkspacePanel(
                 WorkspacePanel::Actions,
             )]),
@@ -184,14 +192,8 @@ impl Command {
                 .then(|| file(FilesMessage::SelectAll)),
             Self::ClearSelection => (browsing && !files.selected_paths().is_empty())
                 .then(|| file(FilesMessage::ClearSelection)),
-            Self::Undo => model
-                .inspect
-                .can_undo()
-                .then(|| vec![ShellMessage::Inspect(InspectMessage::UndoMetadata)]),
-            Self::Redo => model
-                .inspect
-                .can_redo()
-                .then(|| vec![ShellMessage::Inspect(InspectMessage::RedoMetadata)]),
+            Self::Undo => operation(OperationMessage::Undo),
+            Self::Redo => operation(OperationMessage::Redo),
             _ => None,
         }
     }

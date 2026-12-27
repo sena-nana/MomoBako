@@ -27,6 +27,7 @@ pub(crate) mod library_views;
 pub(crate) mod lookup;
 pub(crate) mod model_page;
 pub(crate) mod motion;
+pub(crate) mod operations;
 pub(crate) mod playback_source;
 pub(crate) mod player;
 pub(crate) mod plugin_ui;
@@ -50,6 +51,7 @@ pub(crate) fn after_reduce(
     sidebar::effects(app, context);
     sync::effects(app, context);
     files::effects(app, context);
+    operations::effects(app, context);
     inspect::effects(app, context);
     library::effects(app, context);
     library_views::effects(app, context);

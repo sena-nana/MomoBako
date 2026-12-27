@@ -9,10 +9,9 @@ use crate::services::repository::{
     is_archive_path, AssetDetail, AssetGroupMembers, AssetProgress, CacheSnapshot, ContinueEntry,
     ContinueListRequest, FacetRequest, FacetResponse, FieldProfile, FieldProfileRequest,
     FileBrowserSnapshot, FilePreviewSourceResponse, FileReadRequest, GroupRequest, GroupResponse,
-    MetadataBatchRequest, MetadataBatchResponse, MetadataBatchUndoRequest,
-    MetadataCandidatesRequest, MetadataUpdateRequest, MetadataUpdateResponse, ProgressMarkRequest,
-    ProgressRecordRequest, RepositorySnapshot, RepositorySummary, ScopeEntriesRequest,
-    SearchRequest, SearchResponse,
+    MetadataBatchRequest, MetadataBatchResponse, MetadataCandidatesRequest, MetadataUpdateRequest,
+    MetadataUpdateResponse, ProgressMarkRequest, ProgressRecordRequest, RepositorySnapshot,
+    RepositorySummary, ScopeEntriesRequest, SearchRequest, SearchResponse,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -137,15 +136,6 @@ impl RepositoryQueryService {
             .read(move |state| state.read_metadata_candidates(&reading))?;
         self.runtime
             .write(move |state| state.store_metadata_candidates(request, parsed))
-    }
-
-    /// 撤销一次批量编辑。
-    pub fn undo_metadata_batch(
-        &self,
-        request: MetadataBatchUndoRequest,
-    ) -> Result<MetadataBatchResponse, String> {
-        self.runtime
-            .write(move |state| state.undo_metadata_batch(request))
     }
 
     pub fn read_file(&self, request: FileReadRequest) -> Result<Vec<u8>, String> {

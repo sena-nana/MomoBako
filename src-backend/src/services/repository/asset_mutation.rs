@@ -17,6 +17,11 @@ pub(super) fn asset_id_at(
         .optional()
 }
 
+/// 让位以后的记录停在哪条路径上。
+pub(super) fn displaced_path(asset_id: &str, path: &str) -> String {
+    format!("{DISPLACED_PREFIX}{asset_id}/{path}")
+}
+
 /// 文件要搬进 `target_path`：那里可能还留着以前删掉的文件的记录，路径不能重复，先把旧记录挪开。
 /// 旧记录不删，标签和历史还在，等位置空出来再放回去（见 [`restore_displaced_record`]）。
 fn displace_record_at(
@@ -25,7 +30,7 @@ fn displace_record_at(
     target_path: &str,
 ) -> Result<(), rusqlite::Error> {
     if let Some(asset_id) = asset_id_at(tx, repo_id, target_path)? {
-        let parked = format!("{DISPLACED_PREFIX}{asset_id}/{target_path}");
+        let parked = displaced_path(&asset_id, target_path);
         asset_store::park_asset(tx, &asset_id, &parked)?;
     }
     tx.execute(
@@ -196,129 +201,39 @@ pub(super) fn rename_directory_asset_records(
     folders::relocate_folder(tx, repo_id, source_path, target_path)
 }
 
-pub(super) fn move_directory_contents_to_parent(
-    service_root: &Path,
-    repo: &RepositoryRecord,
+/// 去掉一层文件夹时，里面每一项从哪到哪。上一级有一个同名的就都不动。
+pub(super) fn contents_to_parent(
     repo_root: &Path,
-    repo_id: &str,
     source_path: &str,
-) -> Result<(), String> {
-    let source_abs = resolve_repository_relative_path(repo_root, source_path)?;
-    if !source_abs.exists() || !source_abs.is_dir() {
+) -> Result<Vec<(String, String)>, String> {
+    let source = resolve_repository_relative_path(repo_root, source_path)?;
+    if !source.is_dir() {
         return Err(format!("directory not found: {source_path}"));
     }
-
-    let target_parent_path = parent_relative_path(source_path);
-    let target_parent_abs = if target_parent_path.is_empty() {
-        repo_root.to_path_buf()
-    } else {
-        resolve_repository_relative_path(repo_root, &target_parent_path)?
-    };
-
-    let mut children = Vec::new();
-    for entry in fs::read_dir(&source_abs).map_err(io_error)? {
-        let entry = entry.map_err(io_error)?;
-        let child_name = entry.file_name().to_string_lossy().to_string();
-        if is_internal_repository_dir(&child_name) {
+    let parent = parent_relative_path(source_path);
+    let mut moves = Vec::new();
+    for entry in fs::read_dir(&source).map_err(io_error)? {
+        let name = entry
+            .map_err(io_error)?
+            .file_name()
+            .to_string_lossy()
+            .to_string();
+        if is_internal_repository_dir(&name) {
             continue;
         }
-
-        let child_source_path = join_relative_path(source_path, &child_name);
-        let child_target_path = join_relative_path(&target_parent_path, &child_name);
-        let child_target_abs = target_parent_abs.join(&child_name);
-
-        if child_target_abs.exists() {
+        let target = join_relative_path(&parent, &name);
+        if repo_root.join(&target).exists() {
             // 库里看不到它，得说明白是哪一个挡住了。
-            if is_unlisted_name(&child_name) {
+            if is_unlisted_name(&name) {
                 return Err(format!(
-                    "上一级已经有「{child_name}」。它不收进资源库，请先在系统的文件管理器里处理。"
+                    "上一级已经有「{name}」。它不收进资源库，请先在系统的文件管理器里处理。"
                 ));
             }
-            return Err(format!("target already exists: {child_target_path}"));
+            return Err(format!("target already exists: {target}"));
         }
-
-        children.push((entry.path(), child_source_path, child_target_path));
+        moves.push((join_relative_path(source_path, &name), target));
     }
-
-    if children.is_empty() {
-        delete_backend_entry(service_root, repo, repo_root, source_path, true)?;
-        return Ok(());
-    }
-
-    for (child_abs, _, child_target_path) in &children {
-        let child_name = Path::new(child_target_path)
-            .file_name()
-            .map(|value| value.to_string_lossy().to_string())
-            .ok_or_else(|| format!("invalid target path: {child_target_path}"))?;
-        fs::rename(child_abs, target_parent_abs.join(child_name)).map_err(io_error)?;
-    }
-    fs::remove_dir(&source_abs).map_err(io_error)?;
-
-    let storage_paths = ensure_repository_storage_paths(
-        service_root,
-        repo_id,
-        repo_root,
-        &repo.backend_record.plugin_id,
-    )?;
-    let mut connection = open_repository_database_connection(&storage_paths.database_path)?;
-    let tx = connection.transaction().map_err(db_error)?;
-    for (_, child_source_path, child_target_path) in &children {
-        rename_directory_move_asset_records(&tx, repo_id, child_source_path, child_target_path)
-            .map_err(db_error)?;
-    }
-    tx.commit().map_err(db_error)?;
-
-    Ok(())
-}
-
-pub(super) fn rename_directory_move_asset_records(
-    tx: &Transaction<'_>,
-    repo_id: &str,
-    source_path: &str,
-    target_path: &str,
-) -> Result<(), rusqlite::Error> {
-    if let Some(asset_id) = asset_id_at(tx, repo_id, source_path)? {
-        whole_folder::forget_left_folder(tx, &asset_id, source_path, target_path, source_path)?;
-        let filename = Path::new(target_path)
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| target_path.to_string());
-        let extension = Path::new(target_path)
-            .extension()
-            .map(|value| value.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let now = now_rfc3339();
-        if source_path != target_path {
-            displace_record_at(tx, repo_id, target_path)?;
-        }
-
-        asset_store::relocate_asset(
-            tx,
-            &asset_id,
-            &asset_store::AssetLocation {
-                path: target_path,
-                filename: &filename,
-                extension: &extension,
-                modified_at: None,
-            },
-        )?;
-        tx.execute(
-            r#"
-            UPDATE hardlink_members
-            SET path = ?3, verified_at = ?4
-            WHERE repo_id = ?1 AND asset_id = (
-              SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = ?3 LIMIT 1
-            )
-            "#,
-            params![repo_id, source_path, target_path, now],
-        )?;
-        if source_path != target_path {
-            restore_displaced_record(tx, repo_id, source_path)?;
-        }
-        return Ok(());
-    }
-
-    rename_directory_asset_records(tx, repo_id, source_path, target_path)
+    Ok(moves)
 }
 
 pub(super) fn mark_file_asset_deleted(

@@ -238,8 +238,6 @@ pub enum InspectMessage {
     RemoveTag(String),
     SaveMetadata,
     /// 撤销、重做当前素材上一次元数据修改。结果走 [`Self::MetadataSaved`]。
-    UndoMetadata,
-    RedoMetadata,
     /// 恢复到历史里的这一次修订。
     RestoreRevision(String),
     /// 展开或收起修改历史。
@@ -664,8 +662,6 @@ impl InspectState {
             InspectMessage::SaveMetadata => {
                 self.save_metadata();
             }
-            InspectMessage::UndoMetadata => self.step_history(HistoryStep::Undo),
-            InspectMessage::RedoMetadata => self.step_history(HistoryStep::Redo),
             InspectMessage::RestoreRevision(id) => self.step_history(HistoryStep::Restore(id)),
             InspectMessage::ToggleHistory => self.history.open = !self.history.open,
             InspectMessage::AdoptConflict => self.adopt_conflict(),

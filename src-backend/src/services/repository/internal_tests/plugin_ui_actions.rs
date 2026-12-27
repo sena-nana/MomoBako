@@ -93,11 +93,9 @@ impl Library {
     }
 
     fn undo(&self, applied: PluginUiActionsResult) {
-        let undone = self
-            .state
-            .undo_plugin_ui_actions(&self.repo_id, applied.done)
-            .unwrap();
-        assert_eq!(undone.failures, Vec::<String>::new());
+        let operation_id = applied.operation_id.expect("batch was recorded");
+        let undone = super::operation::undo_operation(&self.state, &self.repo_id, &operation_id);
+        assert_eq!(undone.failures, []);
     }
 
     /// 文件里写的是它最初的名字，用来认出是哪一个。

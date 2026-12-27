@@ -117,7 +117,7 @@
   - Local filesystem scans store real `sha256:<hex>` content hashes on assets. When a newly discovered file has the same content hash as an existing active asset and is not already in a hardlink group, sync records a pending hardlink candidate instead of auto-linking it.
   - Source backends may attach `status`, `sharedAssetId`, `tags`, and `thumbnailLocalAbsolutePath` to discovered files. The host mirrors them into asset status, alias/shared-asset relations, searchable tags, and entry thumbnail caches.
   - After a source scan, the host may call `filesystem.describeRepositoryState` to refresh source-managed `folder_metadata`, `repository_shortcuts`, `tag_groups`, `smart_folders`, `repository_actions`, and `source_trash_entries`.
-- File browser requests may include `specialLocation: "trash"` to browse `.momo/trash` without exposing internal repository directories in normal browsing.
+- File browser requests may include `specialLocation: "trash"` to browse `.momo/trash` without exposing internal repository directories in normal browsing. A deleted entry is stored as `<name>~<id>.<extension>`, so its place is never used again; `name` in the response is the original name and `path` the place in the trash. Older entries without an id keep working.
 - Local filesystem `get_file_browser` responses are cache-first and include `cacheState: "warming" | "ready" | "refreshing"` plus `indexedAt`. Cold-cache reads return immediately and schedule background sync rather than blocking on filesystem tree scans.
 - File browser requests may include optional `offset` and `limit` for incremental directory loading. Desktop首屏默认先请求首批结构，后续滚动再追加更多条目。
 - File browser requests may include optional `sort: { field, direction }`. `field` is `name`, `modifiedAt`, `sizeBytes`, `extension` or `metadata.<key>`; `direction` is `asc` or `desc`. An unknown field or direction is an error.
@@ -136,7 +136,7 @@
 - The file watcher drains pending filesystem events as one batch and reads only the repository registry to map them to repositories; it never opens repository databases. Changes inside `.momo` (database and WAL writes) and events on a repository root itself do not queue a structure refresh, so a refresh cannot trigger itself again.
 - Trash browser entries include `metadata.deletedAt` and `metadata.originalPath` when they were moved by MomoBako.
 - `deleteEntry` moves files or recursive directory deletes to `.momo/trash` by default. Use `mode: "permanentDelete"` only for deleting entries already shown from the trash view.
-- `mutateTrash` supports `action: "restore" | "restoreAll" | "empty"` to restore a selected trash item, restore all tracked trash items, or clear `.momo/trash`.
+- `mutateTrash` supports `action: "restore" | "restoreAll" | "empty"` to restore a selected trash item, restore all tracked trash items, or clear `.momo/trash`. A folder whose old place has a folder again is merged into it and leaves the trash, also when it is empty.
 - Eagle imports map `isDeleted: true` assets into the same recoverable trash model: the file is written under `.momo/trash`, `.momo/trash.json` stores `originalPath`, `trashPath`, `deletedAt` and `kind`, and the asset row keeps its original repository path with `status: "deleted"`.
 - Eagle Library source mounts may keep deleted assets in the source itself. The host merges its local trash model with source-managed trash entries so Eagle `isDeleted` items appear in the existing trash UI without copying business data into `.momo/trash`.
 - `POST /repositories/{repoId}/files:import`
@@ -161,7 +161,7 @@
   - Request body: `{ items: [{ path, newName }] }`. Files only; every file stays in its directory. Asset ids, metadata and hard-link membership follow the file.
   - The whole request is rejected, with nothing renamed, when a name is invalid, a path is listed twice or two items end up with the same path (ignoring case).
   - Items may take each other's names, including swaps and cycles. An existing file is never overwritten: that item fails and keeps its name.
-  - Response: `{ repoId, renamed: [{ path, newPath }], failures: [{ path, error }] }`. Items that already have the name are in neither list. Sending `renamed` back with `newPath` as `path` and the old filename as `newName` undoes it.
+  - Response: `{ repoId, renamed: [{ path, newPath }], failures: [{ path, error }], operationId? }`. Items that already have the name are in neither list. `operationId` names the recorded operation (see Operation Record API) and is absent when nothing was renamed.
 - `RepositoryFiles::preview_organize({ repoId, paths, template })`
   - Works out where each file would go; changes nothing. Local folder repositories only.
   - `template` is a relative path such as `音乐/{artist}/{year} {album}/{trackNumber} {title}`: `/` separates folders, `{key}` is a metadata key (also `extension`, `name` for the current name without extension, and `key:year` / `key:month` for dates). The file extension is kept and not written in the template. A list value uses its first item; keys ending in `Number` are padded to two digits.
@@ -169,13 +169,12 @@
   - Response: `{ repoId, items: [{ path, status, toPath?, missingFields, reason?, sizeBytes, modifiedAt }] }` in request order. `status` is `move`, `conflict` (`reason` says why: the target name is taken, two files end up in the same place, both ignoring case; a file is in the way of a folder; the folder is a link out of the repository; the file is gone or not indexed), `missing` (`missingFields` lists the keys; the file stays) or `unchanged`. A target held by a file that itself moves away is not a conflict.
 - Long task `momobako.organize.run`: `{ repoId, template, items: [{ path, toPath, sizeBytes, modifiedAt }] }`
   - `items` are the `move` items the user confirmed. The host works the preview out again under the write lock and moves only files whose size, time and target are unchanged; the others are returned in `failures`.
-  - The plan is saved in `organize_plans` / `organize_steps` before the first move. One step is one move or one new folder (empty `assetId` and `fromPath`). Each step is recorded as `moving`, done on disk, then recorded as `done` in the same transaction that changes the asset path. Files that swap names go through a temporary name (`~momobako-organize-…`), which is a step of its own. Moves use a rename that fails when the target exists, so nothing is overwritten.
+  - The plan is one operation of kind `organize` (see Operation Record API), so it is saved before the first move and can also be undone with Ctrl+Z; `planId` is its `operationId`. Files that swap names go through a temporary name (`~momobako-organize-…`), which is a step of its own.
   - Asset ids, metadata, tags, playlists, progress, history and hard-link membership follow the file. A step that fails leaves its file in place and does not stop the rest.
   - Response: `{ repoId, planId, status, moved: [{ path, newPath }], failures: [{ path, error }] }`. Cancelling stops between two steps and leaves the plan `running`.
 - Long task `momobako.organize.plan`: `{ repoId, planId, action: "continue" | "undo" }`, same response
   - `continue` finishes a `running` plan. `undo` moves the files of a `running` or `done` plan back in reverse order; a plan stopped while going back (`undoing`) keeps going back for either action. A file whose original place is taken, or that was moved or renamed since, stays and is reported; the plan then stays `done` and can be undone again. Only folders this plan created that are now empty are removed.
-  - An interrupted step is judged by what is on disk: the file is still at the old place (not moved), or at the new one (moved but not recorded). Sync settles such a step before it scans, so a moved file is never taken for a deleted and a new one.
-- `RepositoryFiles::list_organize_plans(repoId)` returns `[{ repoId, planId, template, status, total, moved, createdAt, updatedAt }]`, newest first; `status` is `running`, `done`, `undoing` or `undone`. The 20 latest finished plans are kept.
+- `RepositoryFiles::list_organize_plans(repoId)` returns `[{ repoId, planId, template, status, total, moved, createdAt, updatedAt }]`, newest first; `status` is `running`, `done`, `undoing` or `undone`. The host calls it when it opens a repository; it also finishes every other operation an earlier run left half done.
 - `POST /repositories/{repoId}/files:copy`
   - Request body includes repository-relative `sourcePaths`, optional `parentPath`, and optional `mode`: `hardlinkPreferred` | `copy`
   - Local filesystem repositories use `hardlinkPreferred` by default. File copies try to create hard links first and fall back to ordinary copies if the platform, filesystem, volume boundary, network location, or permissions reject the link.
@@ -357,19 +356,41 @@
   - Virtual entries are indexed, searchable, and playlist-compatible even when there is no real source file under the repository root.
   - `aliasPaths` lists additional repository-relative locations for Eagle multi-folder aliases; every alias remains a normal asset row and may be linked by hardlink or fallback copy.
   - `folderMetadata` currently carries `protected` and optional `passwordTip` as migration hints only; MomoBako does not store Eagle plaintext passwords and does not block folder access.
-- `POST /repositories/{repoId}/assets/{assetId}:undo`
-  - Reapply the previous metadata snapshot from the asset's revision cursor.
-  - The operation advances the cursor backward and returns the refreshed asset detail; it does not expose a desktop-only UI command.
-  - When no earlier snapshot exists, return an error and leave metadata unchanged. An import seed (`metadata.seeded`) is the starting point of the history and cannot be undone.
-- `POST /repositories/{repoId}/assets/{assetId}:redo`
-  - Reapply the pending snapshot from the asset's revision cursor, then move the redo cursor to the next undone revision of the same branch, so N undos can be followed by N redos.
-  - A new metadata edit clears the redo cursor; when no redo snapshot exists, return an error and leave metadata unchanged.
-  - Assets in one alias group (Eagle multi-folder aliases) share one history: an undo or redo on any member moves every member's cursor to the same step. A member that joined after the edit has no matching revision; its cursor is cleared, so it reports `canUndo = false`.
-  - Undo/redo audit rows are append-only and do not become the active history node, preventing redo from replaying an undo row.
+- `canUndo` / `canRedo` on asset detail say whether the next operation Ctrl+Z / Ctrl+Y would take back or redo in this window touched this asset. There is no undo per asset; see Operation Record API.
 - `POST /repositories/{repoId}/assets/{assetId}:restore`
   - Request body: `{ revisionId }`, one of the asset's `revisions` (the latest 30, newest first).
-  - Sets the metadata to that revision's `after` snapshot and records a `metadata.restored` revision. It is a normal edit: it can be undone, and it clears the redo cursor.
+  - Sets the metadata to that revision's `after` snapshot and records a `metadata.restored` revision. It is a normal edit, recorded as an operation: it can be undone.
   - A revision of another asset is rejected.
+
+## Operation Record API
+
+Everything that changes files or metadata is recorded as one operation before it runs: move, rename, delete to trash, restore, create, import, copy, metadata edits, organize and confirmed plugin actions. The code is `src-backend/src/services/repository/operation/`; new entry points register through `Operation` (usage in the module comment of `operation.rs`).
+
+- `operations`: `operation_id`, `repo_id`, `sequence`, `kind`, `summary` (the sentence shown to the user), `note`, `detail` (the template of an organize plan), `actor` (`ui`, `extension` or `app:<name>`), `session_id` (one run of the program, only for `ui`), `state` (`running`, `done`, `undoing`, `undone`), `undone_sequence`, `created_at`, `updated_at`.
+- `operation_items`: `operation_id`, `position`, `what` (`file`, `folder`, `emptyFolder`, `metadata`), `target` (the asset id, empty when there is none), `state`, `before_json`, `after_json`, `error`, `contents_json`. `before` and `after` are a place: `{ path: { path, stamp? } }` in the repository, `{ trash: { path, stamp? } }` in the trash, or `{ revision: { id } }` for metadata. Metadata values are not copied; `revisions` stays the source. `stamp` is the size and modification time, checked before the file is moved again. `contents_json` belongs to an imported or copied folder: what was inside when it was done, `{ relativePath: [size, modifiedAt] | null }`, null for a folder.
+- An operation that achieved nothing leaves no record.
+
+Running and recovery:
+
+- Items are written and flushed first. A file item is then recorded as `moving`, done on disk, and recorded as `done` in the same transaction that changes the asset path. Moves fail when the target exists, so nothing is overwritten. Imports write to a temporary name first; an item is done when its final name exists.
+- An operation that ends, normally or with an error, checks on disk which announced files were written: those are done and can be undone, the rest is skipped. A move that could be neither recorded nor put back keeps the operation `running` or `undoing`, so the next recovery records it.
+- After a crash an item is judged by what is on disk: still at the old place (not moved), at the new place (moved but not recorded), or at neither. An operation stopped going forward is finished, one stopped while undoing is undone. An `organize` operation keeps its state and waits for the user. Sync settles half-moved items before it scans, so a moved file is never taken for a deleted and a new one.
+- One process at a time changes a repository: it holds a system lock on `operations.lock` next to `metadata.db`, and whoever holds it does the recovery. Others wait three seconds, then get an error. A crashed process releases it. An operation that lets the lock go between its steps (archive extraction) holds its own `<operation_id>.lock` until it ends, so other processes do not take it for a crashed one.
+
+Undo and redo:
+
+- Long task `momobako.operation.apply`: `{ repoId, action: "undo" | "redo", operationId? }`, cancellable between items, with live progress `{ phase, label, current, total, percent }`.
+  - Without `operationId`: `undo` takes the latest operation the user made in this window and has not undone yet; `redo` takes the one undone last. Operations of the extension and other programs, of another window or an earlier run are never picked. A new operation in the window drops whatever could still be redone.
+  - With `operationId`: that operation, whoever made it, even when later ones exist.
+  - Response: `{ repoId, operation, changed, moved[{ path, newPath }], assetIds[], filesChanged, failures[{ path, error }] }`. `operation` is null when there was nothing to undo or redo.
+- Only what the operation did and nobody changed since goes back. A file is checked before it is moved: it must still be where the operation left it, and an imported one must have the same size and time. One that was moved, changed or removed, or whose old place is taken, stays and is listed in `failures`, and the operation stays `done`.
+- Metadata goes back to the values before the operation, only for the fields it changed. When one of those fields was edited since, that asset is left alone and reported. This writes a new `revision.undo` or `revision.redo` revision and never touches older ones.
+- Undoing an import, copy or create moves the files to the trash. Undoing a delete restores from the trash; an entry deleted from there for good cannot come back. Emptying the trash is not an operation and is still confirmed first. A place in the trash is never used twice, and the asset record must still be deleted at its old path, so a later file of the same name is never taken for the first one.
+- Undoing an import or copy of a folder takes the whole folder when nothing inside changed. Otherwise the item is split into the files that were in it: unchanged ones go to the trash, changed ones and files added later stay and are reported, and the folders go when they are empty.
+- Not recorded: deleting from remote sources (they have their own trash), cover changes, playlists, progress, tag and smart folder definitions, including those an Eagle import brings along.
+- `RepositoryFiles::peek_operation(repoId, action)` returns the operation an `undo` or `redo` without `operationId` would take, or null. The desktop asks it first, so a metadata undo does not interrupt playback.
+- `RepositoryFiles::list_operations(repoId)` returns the latest 300, newest first, without the undone ones: `[{ repoId, operationId, kind, actor, own, summary, note?, state, canUndo, total, samples[{ path, isFolder, thumbnailPath? }], createdAt }]`. `own` marks what Ctrl+Z covers; `samples` has at most three entries.
+- Operations older than 90 days, or beyond the latest 2,000, are removed. Unfinished ones and organize plans that can still go back are kept.
 
 ## Metadata API
 
@@ -378,10 +399,10 @@
   - `patches` writes different fields to different assets in one batch, independent of `assetIds`. Only fields a candidate may write are accepted and values must not be empty; `providerCandidates` is also accepted as an array (possibly empty), so candidates that are used up leave in the same revision and come back on undo; one refused field rejects the whole batch before anything is written. The desktop app uses it to write a grouping field to every member of a group.
   - `group` is `{ id?, title? }` and changes hand-made groups. `title` alone puts `assetIds` (at least two) into a new group. `id` with `title` renames that group, and `id` alone takes it apart; both act on every member in the repository, on top of `assetIds`, and fail when the group has no members. `{}` takes `assetIds` out of the group they are in. When a change leaves a group with a single member, that member leaves too, in the same batch. A blank `title` is refused.
   - Tags are merged with the asset's current tags inside the write transaction (case-insensitive, legacy tag groups are flattened), so no `expectedVersion` is needed. A tag in both lists is kept.
-  - Every asset is its own transaction and revision: one failure does not roll back the others, and every asset can be undone separately.
-  - Response: `{ repoId, updated[{ assetId, revisionId }], unchangedAssetIds[], failures[{ assetId, error }] }`. Assets that already match write no revision.
+  - Every asset is its own transaction and revision: one failure does not roll back the others. The batch is one operation and is undone as a whole.
+  - Response: `{ repoId, updated[{ assetId, revisionId }], unchangedAssetIds[], failures[{ assetId, error }], operationId? }`. Assets that already match write no revision.
 - `POST /repositories/{repoId}/assets:collectCandidates`
-  - Request body: `{ assetIds[] }`. Response: same as `assets:batchMetadata`.
+  - Request body: `{ assetIds[] }`. Response: same as `assets:batchMetadata`, without `operationId`: stored candidates are suggestions, not something the user changed, so they are not recorded as an operation.
   - Asks every enabled parser plugin that declares `contributes.parser.action` and lists the file's extension to read the local file, and stores the results in each asset's `providerCandidates`. Nothing else is written. A new candidate replaces the stored one with the same `source`; a candidate whose writable fields all equal the asset's current values is not stored.
   - Files no parser recognises, or with nothing new, are in `unchangedAssetIds`. Assets without a local file and files a parser cannot read are in `failures`. A parser that cannot be called at all fails only the files it was asked to read. When a whole batch gets no answer, its files are asked again one by one so only the file that broke the parser fails; after three failures in a row the rest are not tried. A `process` plugin that crashed or timed out is started again for the next file, waiting out the restart backoff first; once the host has given up restarting it (six failures in ten minutes), the rest fail.
   - Parsing runs before the write lock is taken.
@@ -402,9 +423,6 @@
   - On `throttled` the host waits (the service's `Retry-After`, 30 seconds when absent, at most 120) and asks again, at most three times. If that does not help, this file and the ones after it are `throttled` and the lookup ends. After three files in a row that end in `networkFailed` or `failed`, the rest get the same outcome without being asked.
   - Progress is published while the task runs, as `phase` (`lookup`, or `waiting` during a throttle wait), `label` (a sentence to show), `current`, `total` and `percent` (absent for a single file).
   - Cancelling stops before the next file or during a wait. A request already sent is allowed to finish and its result is kept. A cancelled lookup returns its normal response with `cancelled: true`; files that were not asked are not listed.
-- `POST /repositories/{repoId}/assets:undoBatchMetadata`
-  - Request body: `{ changes[{ assetId, revisionId }] }`, the `updated` list of an earlier batch. Same response.
-  - Undoes only assets whose next undo step is still that revision; assets edited since then are left alone and listed in `failures`.
 
 - `PATCH /repositories/{repoId}/assets/{assetId}/metadata`
   - Request body includes `expectedVersion`
@@ -482,7 +500,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 - `listeningStatus` is derived from progress only while it is empty, `listening`, `listened` or `unlistened`. Any other value, such as `postponed`, was chosen by the user, and the later of the two wins: choosing it after the last playback shows it and takes the file out of the continue list; `record_progress` or marking the file finished after that shows the progress again. Playback recorded before the upgrade always counts as earlier than the chosen status.
 - Once a file has a progress row, `listening`, `listened` or `unlistened` written through the metadata API is stored but not shown. Use `mark_progress` to change that status.
 - Asset detail carries `progress`, and its metadata entries for the older keys show the current progress. File entries, search, facets and sorting see it as the read-only metadata keys `progressStatus`, `progressPercent` and `lastOpenedAt`; files that still carry any of the older keys `listeningStatus`, `listeningProgress` or `lastListenedAt` see those overlaid as well, and a stored `trackPositionMs` follows `positionMs`. Reading only some of the fields gives the same values as reading all of them.
-- Repository schema 5 adds `asset_progress`, `organize_plans` and `organize_steps`. Opening an older repository first saves the whole database as `.momo/backups/metadata-v<version>.db`, then upgrades it in one transaction, copying `listeningStatus` and its companions into `asset_progress`; the metadata values stay. A position without a percentage is copied too, and 95% and above is copied as finished. A database that has files but no recorded version counts as version 0 and is backed up the same way. If the upgrade fails the old database is left as it was and opening the repository reports the error; the host never rebuilds the database in that case.
+- Repository schema 5 adds `asset_progress`. Schema 6 replaces `organize_plans` and `organize_steps` with `operations` and `operation_items`; saved plans are converted and can still be undone. Opening an older repository first saves the whole database as `.momo/backups/metadata-v<version>.db`, then upgrades it in one transaction, copying `listeningStatus` and its companions into `asset_progress`; the metadata values stay. A position without a percentage is copied too, and 95% and above is copied as finished. A database that has files but no recorded version counts as version 0 and is backed up the same way. If the upgrade fails the old database is left as it was and opening the repository reports the error; the host never rebuilds the database in that case.
 - The host rebuilds `.momo/metadata.db` from the backend only when it is missing or SQLite reports it as corrupt or not a database. The damaged file is kept next to it as `metadata.damaged-<time>.db`, together with its `-wal` and `-shm` files; if it cannot be renamed, opening the repository fails. Only one thread rebuilds a repository at a time and the others wait for it; opening an intact database does not wait for other opens. Any other error, such as a full disk or missing permission, is returned as is and leaves the file alone.
 
 ## Smart Folder API
@@ -917,8 +935,8 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 | `entry.move` | `{ directory }` | 资源库内的相对路径，根目录是空串；文件夹要已经存在 |
 
 - 后端对照资源库现在的值做成清单 `{ kind, assetId, name, path, changes: [{ field, before, after }] }`，本来就是这样的动作去掉。改名的 `field` 是 `name`，移动的是 `directory`。有一个动作不合格，整个响应作废。
-- 宿主列出「旧值 → 新值」请用户确认。确认后调 `PluginService::apply_plugin_ui_actions(repo_id, plugin_id, actions)`：执行前逐个核对现在的值，和 `before` 不一样的不动。挨着的改名合成一次批量改名，所以集数顺延（01→02、02→03）和互换名字都能做。返回 `{ done: [{ action, assetId, path, revisionId? }], failures }`，一个失败不影响其他的。`assetId` 和 `path` 是做完以后的：非本地资源库改路径会换素材编号，同一素材的后续动作和撤销都用新的。
-- 撤销调 `PluginService::undo_plugin_ui_actions(repo_id, done)`，从后往前撤，之后又变过的不动，返回的结构相同。
+- 宿主列出「旧值 → 新值」请用户确认。确认后调 `PluginService::apply_plugin_ui_actions(repo_id, plugin_id, actions)`：执行前逐个核对现在的值，和 `before` 不一样的不动。挨着的改名合成一次批量改名，所以集数顺延（01→02、02→03）和互换名字都能做。返回 `{ done: [{ action, assetId, path }], failures, operationId? }`，一个失败不影响其他的。`assetId` 和 `path` 是做完以后的：非本地资源库改路径会换素材编号，同一素材的后续动作用新的。
+- 整批是一件操作，撤销用 `operationId`，见 Operation Record API。
 
 谁可以用：
 

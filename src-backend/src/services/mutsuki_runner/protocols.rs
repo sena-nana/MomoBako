@@ -8,11 +8,11 @@ use crate::services::repository::{
     EagleLibraryImportRequest, EagleLibraryImportResponse, EntryDeleteRequest, EntryDeleteResponse,
     EntryPlaybackRequest, EntryPlaybackSourceResponse, FileArchiveImportRequest,
     FileBrowserSnapshot, FileCopyRequest, FileImportRequest, FileImportResponse, FileMoveRequest,
-    MetadataLookupRequest, MetadataLookupResponse, OrganizePlanRequest, OrganizeResult,
-    OrganizeRunRequest, RepositoryActionRunRequest, RepositoryActionRunResponse,
-    RepositoryExportRequest, RepositoryExportResponse, RepositoryFolderRequest,
-    RepositoryMutationRequest, RepositoryMutationResponse, RepositoryRelocateRequest, SyncRequest,
-    SyncResult, ThumbnailRequest, ThumbnailResponse,
+    MetadataLookupRequest, MetadataLookupResponse, OperationOutcome, OperationRequest,
+    OrganizePlanRequest, OrganizeResult, OrganizeRunRequest, RepositoryActionRunRequest,
+    RepositoryActionRunResponse, RepositoryExportRequest, RepositoryExportResponse,
+    RepositoryFolderRequest, RepositoryMutationRequest, RepositoryMutationResponse,
+    RepositoryRelocateRequest, SyncRequest, SyncResult, ThumbnailRequest, ThumbnailResponse,
 };
 
 pub const PROTOCOL_REPOSITORY_CREATE: &str = "momobako.repository.create";
@@ -28,6 +28,7 @@ pub const PROTOCOL_EAGLE_IMPORT: &str = "momobako.eagle.import";
 pub const PROTOCOL_ENTRY_COPY: &str = "momobako.entry.copy";
 pub const PROTOCOL_ENTRY_MOVE: &str = "momobako.entry.move";
 pub const PROTOCOL_ENTRY_DELETE: &str = "momobako.entry.delete";
+pub const PROTOCOL_OPERATION_APPLY: &str = "momobako.operation.apply";
 pub const PROTOCOL_ORGANIZE_RUN: &str = "momobako.organize.run";
 pub const PROTOCOL_ORGANIZE_PLAN: &str = "momobako.organize.plan";
 pub const PROTOCOL_REPOSITORY_ACTION_RUN: &str = "momobako.repository.action.run";
@@ -90,6 +91,8 @@ task_protocol!(/// 移动条目。
     EntryMove, PROTOCOL_ENTRY_MOVE, FileMoveRequest => FileBrowserSnapshot);
 task_protocol!(/// 删除一个或一批条目。
     EntryDelete, PROTOCOL_ENTRY_DELETE, EntryDeleteRequest => EntryDeleteResponse);
+task_protocol!(/// 撤销或重做一件事。
+    OperationApply, PROTOCOL_OPERATION_APPLY, OperationRequest => OperationOutcome);
 task_protocol!(/// 按模板整理：移动用户确认的文件。
     OrganizeRun, PROTOCOL_ORGANIZE_RUN, OrganizeRunRequest => OrganizeResult);
 task_protocol!(/// 继续或退回一份整理计划。
@@ -107,7 +110,7 @@ task_protocol!(/// 联网查一批素材的信息，结果存成候选。
 
 /// 返回宿主内建 runner 接受的全部协议。
 #[cfg(test)]
-const fn all() -> [&'static str; 20] {
+const fn all() -> [&'static str; 21] {
     [
         PROTOCOL_REPOSITORY_CREATE,
         PROTOCOL_REPOSITORY_IMPORT,
@@ -122,6 +125,7 @@ const fn all() -> [&'static str; 20] {
         PROTOCOL_ENTRY_COPY,
         PROTOCOL_ENTRY_MOVE,
         PROTOCOL_ENTRY_DELETE,
+        PROTOCOL_OPERATION_APPLY,
         PROTOCOL_ORGANIZE_RUN,
         PROTOCOL_ORGANIZE_PLAN,
         PROTOCOL_REPOSITORY_ACTION_RUN,

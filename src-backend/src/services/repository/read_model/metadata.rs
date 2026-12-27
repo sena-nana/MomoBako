@@ -54,7 +54,6 @@ pub(in super::super) fn update_metadata_for_asset_in_transaction(
                 source
             ],
         )?;
-        save_revision_cursor(tx, repo_id, &target_asset_id, Some(&revision_id), None)?;
     }
     Ok(())
 }

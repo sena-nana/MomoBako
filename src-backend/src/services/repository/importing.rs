@@ -47,10 +47,26 @@ pub(super) fn import_archive_entries_cancellable(
     }
 
     let plan = plan_archive_import(&archive_path, &repo_root, &parent_path)?;
+    let name = archive_path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut operation = Operation::begin(
+        state,
+        &request.repo_id,
+        state.desktop_origin(),
+        OperationKind::Import,
+        move |count| format!("从压缩包「{name}」收进来 {count} 项"),
+    )?;
+    let targets = plan
+        .iter()
+        .map(|entry| (entry.target_relative_path.as_str(), entry.is_directory));
+    operation.expect(&Expected::outermost_new(&repo_root, targets))?;
     if let Err(error) = execute_archive_import(&archive_path, &repo_root, &plan, cancellation) {
-        let _ = state.sync_repository(SyncRequest {
+        state.sync_repository(SyncRequest {
             repo_id: request.repo_id.clone(),
         })?;
+        operation.settle()?;
         return Err(error);
     }
     let snapshot = finish_import_operation(
@@ -59,6 +75,8 @@ pub(super) fn import_archive_entries_cancellable(
         parent_path,
         plan_has_directories(&plan),
     )?;
+    operation.settle()?;
+    operation.finish(None)?;
     cancellation.checkpoint()?;
     Ok(snapshot)
 }
@@ -71,12 +89,22 @@ pub(super) fn import_eagle_library_cancellable(
     cancellation.checkpoint()?;
     state.ensure_initialized()?;
     let parent_path = normalize_directory_path(request.parent_path.as_deref().unwrap_or_default())?;
-    let imported = eagle_import::import_eagle_library(state, request.clone())?;
+    let mut operation = Operation::begin(
+        state,
+        &request.repo_id,
+        state.desktop_origin(),
+        OperationKind::Import,
+        |count| format!("从 Eagle 资源库收进来 {count} 项"),
+    )?;
+    let imported = eagle_import::import_eagle_library(&mut operation, request.clone());
 
     // 导入按整份计划写入，中途不可中断；写完先恢复索引一致性，再对外观察取消。
     state.sync_repository(SyncRequest {
         repo_id: request.repo_id.clone(),
     })?;
+    operation.settle()?;
+    let imported = imported?;
+    operation.finish(None)?;
     cancellation.checkpoint()?;
     let snapshot = state.load_file_browser(FileBrowserRequest {
         repo_id: request.repo_id.clone(),

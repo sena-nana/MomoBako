@@ -29,7 +29,7 @@ mod surface;
 mod view;
 
 pub(crate) use actions::ActionsMessage;
-pub(in crate::shell) use actions::{actions_dialog, confirming};
+pub(in crate::shell) use actions::{actions_dialog, confirming, undone};
 pub(in crate::shell) use asset::Reads;
 pub(in crate::shell) use blocks::{PluginBlock, plugin_block_list, plugin_blocks_for};
 pub(in crate::shell) use session::{Notice, Target, UiPlace, UiSessions, reduce, settle};

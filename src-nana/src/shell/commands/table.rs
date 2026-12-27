@@ -117,6 +117,7 @@ pub enum Command {
     GoRecent,
     GoContinue,
     GoTrash,
+    GoOperations,
     GoActions,
     GoExtensions,
     GoLogs,
@@ -135,7 +136,7 @@ pub enum Command {
 }
 
 /// 整张表。先后就是快捷键页每一栏和命令面板里的先后。
-pub(crate) const TABLE: [Entry; 37] = [
+pub(crate) const TABLE: [Entry; 38] = [
     entry(
         Command::CreateFile,
         "file.create",
@@ -272,6 +273,8 @@ pub(crate) const TABLE: [Entry; 37] = [
     palette_only(Command::GoRecent, "go.recent", "前往最近使用"),
     palette_only(Command::GoContinue, "go.continue", "前往继续"),
     palette_only(Command::GoTrash, "go.trash", "前往回收站"),
+    palette_only(Command::GoOperations, "go.operations", "前往最近做过的事")
+        .known_as("历史记录 操作记录"),
     palette_only(Command::GoActions, "go.actions", "前往仓库动作"),
     palette_only(Command::GoExtensions, "go.extensions", "前往拓展").known_as("插件 扩展"),
     palette_only(Command::GoLogs, "go.logs", "前往日志"),

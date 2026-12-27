@@ -17,6 +17,8 @@ pub struct RepositoryStructureRefreshRequest {
 
 /// Shared repository runtime state used by application services, runtime services, and repository feature modules.
 pub struct RepositoryState {
+    /// 这一次打开的程序。一个进程只有一个窗口，Ctrl+Z 靠它认哪些是这个窗口做的。
+    pub(super) session_id: String,
     pub(super) root: PathBuf,
     pub(super) registry_path: PathBuf,
     pub(super) initialized: Mutex<bool>,
@@ -32,6 +34,7 @@ impl RepositoryState {
     pub fn from_root(root: PathBuf) -> Self {
         let registry_path = root.join(REGISTRY_FILE_NAME);
         Self {
+            session_id: operation::unique_suffix("session"),
             root,
             registry_path,
             initialized: Mutex::new(false),

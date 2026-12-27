@@ -73,8 +73,14 @@ pub(super) fn load_asset_detail(
         &repo.summary.path,
         &repo.backend_record,
     )?;
-    load_asset_detail_from_connection(&connection, repo_id, asset_id, &AssetKinds::load(state))
-        .map_err(db_error)
+    load_asset_detail_from_connection(
+        &connection,
+        repo_id,
+        asset_id,
+        &AssetKinds::load(state),
+        &state.session_id,
+    )
+    .map_err(db_error)
 }
 
 pub(super) fn list_group_members(
@@ -395,7 +401,7 @@ pub(super) fn update_asset_metadata(
 ) -> Result<MetadataUpdateResponse, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let mut connection = state.open_repository_connection(
+    let connection = state.open_repository_connection(
         &repo.summary.repo_id,
         &repo.summary.path,
         &repo.backend_record,
@@ -416,6 +422,7 @@ pub(super) fn update_asset_metadata(
             &request.repo_id,
             &request.asset_id,
             &AssetKinds::load(state),
+            &state.session_id,
         )
         .map_err(db_error)?;
         return Ok(MetadataUpdateResponse {
@@ -425,29 +432,45 @@ pub(super) fn update_asset_metadata(
     }
 
     let source = request.source.unwrap_or_else(|| "desktop".to_string());
-    revision::change_metadata(
+    let name = revision::asset_name(state, &request.repo_id, &request.asset_id)?;
+    let field = edited_field(&request.metadata);
+    let mut operation = Operation::begin(
         state,
-        &repo,
-        &mut connection,
-        &request.asset_id,
-        &source,
-        |tx| {
-            update_metadata_for_asset_in_transaction(
-                tx,
-                &request.repo_id,
-                &request.asset_id,
-                &request.metadata,
-                &source,
-            )
-            .map_err(db_error)
-        },
+        &request.repo_id,
+        state.desktop_origin(),
+        OperationKind::Metadata,
+        move |_| format!("改了「{name}」的{field}"),
     )?;
+    operation.change_metadata(&request.asset_id, &source, |tx| {
+        update_metadata_for_asset_in_transaction(
+            tx,
+            &request.repo_id,
+            &request.asset_id,
+            &request.metadata,
+            &source,
+        )
+        .map_err(db_error)
+    })?;
+    operation.finish(None)?;
     let asset = state.load_asset_detail(&request.repo_id, &request.asset_id)?;
 
     Ok(MetadataUpdateResponse {
         outcome: "success".to_string(),
         asset,
     })
+}
+
+/// 只改了一个常见字段时说出是哪个，否则统称信息。
+fn edited_field(metadata: &BTreeMap<String, serde_json::Value>) -> &'static str {
+    match metadata.keys().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["title"] => "标题",
+        ["rating"] => "评分",
+        ["comment"] => "备注",
+        ["tagGroups"] => "标签",
+        ["link"] => "链接",
+        ["favorite"] => "收藏",
+        _ => "信息",
+    }
 }
 
 impl RepositoryState {

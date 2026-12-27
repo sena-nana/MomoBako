@@ -449,7 +449,7 @@ impl Lookup<'_> {
     }
 }
 
-/// 存一个素材查到的候选：换掉同一来源的旧候选，写一条能单独撤销的修订。
+/// 存一个素材查到的候选：换掉同一来源的旧候选，写一条修订。
 pub(super) fn store_lookup(
     state: &RepositoryState,
     repo_id: &str,
