@@ -2,7 +2,9 @@
 //!
 //! 下载、起名、查重、来历和别的入口一样，都在 [`gather`]。
 
-use super::gather::{common_site, AskedFrom, Collector, Job, Sentence, Source, Wanted, PAGE_URL};
+use super::gather::{
+    clean_origin, common_site, AskedFrom, Collector, Job, Sentence, Source, Wanted, PAGE_URL,
+};
 use super::*;
 use std::time::Instant;
 
@@ -268,6 +270,7 @@ fn wanted_item(
             .entry(PAGE_URL.to_string())
             .or_insert_with(|| serde_json::json!(page));
     }
+    clean_origin(&mut metadata);
     let source = Source::Url {
         url: url.to_string(),
         headers: item.headers.clone().unwrap_or_default(),

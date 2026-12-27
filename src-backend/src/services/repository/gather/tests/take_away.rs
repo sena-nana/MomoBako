@@ -51,6 +51,14 @@ impl Pair {
         settle_left(&self.yard.bench.state, &whose)
     }
 
+    /// 断电以后还叫着临时名字的那个。
+    fn aside(&self, folder: &str) -> PathBuf {
+        let names = self.names(folder).into_iter();
+        let mut names = names.filter(|name| name.starts_with(".momobako-moved-"));
+        let name = names.next().expect("renamed aside");
+        self.yard.outside.join(folder).join(name)
+    }
+
     fn slips(&self) -> usize {
         let folder = self.yard.bench.state.root_path().join("taking-away");
         fs::read_dir(folder).map_or(0, Iterator::count)
@@ -148,6 +156,47 @@ fn a_confirmed_folder_is_removed_after_a_crash() {
     assert!(pair.kept.is_file());
 }
 
+/// 写了核对过了以后断电，用户又改过那个临时名字的文件：改回来，不删。
+#[test]
+fn what_was_edited_after_a_crash_is_not_removed() {
+    let pair = Pair::new("away-edited");
+    pair.crash("take-away-confirmed", &pair.original);
+    fs::write(pair.aside("夹"), "用户改过的").expect("edit");
+    assert_eq!(pair.settle(None), HashMap::new());
+    let edited = fs::read_to_string(&pair.original).expect("given back");
+    assert_eq!((edited.as_str(), pair.slips()), ("用户改过的", 0));
+
+    // 文件夹里哪一个变了、多了都不删；只是少了的，是上次删到一半。
+    let entry = pair.yard.outside.join("夹");
+    fs::copy(&pair.kept, &pair.original).expect("copy");
+    fs::create_dir(entry.join("里")).expect("inner");
+    let note = Path::new("里/metadata.json");
+    fs::write(entry.join(note), "{}").expect("metadata");
+    for (path, removed) in [(note, false), (Path::new("新的.txt"), false), (note, true)] {
+        pair.crash("take-away-confirmed", &entry);
+        let path = pair.aside("").join(path);
+        match removed {
+            true => fs::remove_file(path).expect("half removed"),
+            false => fs::write(path, "改过").expect("edit"),
+        }
+        assert_eq!(pair.settle(None), HashMap::new());
+        assert_eq!((entry.exists(), pair.slips()), (!removed, 0));
+    }
+    assert!(pair.kept.is_file());
+}
+
+/// 没核对过，用户自己把改了名的拿走了、文件夹还好好的：说一次，不再找。
+#[test]
+fn a_file_the_user_took_is_reported_once() {
+    let pair = Pair::new("away-taken");
+    pair.crash("take-away-renamed", &pair.original);
+    fs::remove_file(pair.aside("夹")).expect("taken");
+    let told = pair.settle(Some(&pair.yard.outside));
+    assert!(told[&pair.original].contains("不再找"), "{told:?}");
+    assert_eq!(pair.slips(), 0);
+    assert_eq!(pair.settle(None), HashMap::new());
+}
+
 /// 改不回来的写进规则，重开程序也还在，直到改回来、移走。
 #[test]
 fn a_name_that_cannot_be_restored_is_reported() {
@@ -231,13 +280,13 @@ fn a_slip_outlives_a_missing_drive() {
     pair.crash("take-away-renamed", &pair.original);
     fs::rename(&drive, &unplugged).expect("unplug");
     fs::create_dir(&drive).expect("empty mount point");
+    test_support::set_other_volume(Some(drive.clone()));
     for source in [None, Some(pair.yard.outside.as_path())] {
         let stuck = pair.settle(source);
         assert!(stuck[&pair.original].contains("都看不到"), "{stuck:?}");
     }
     // 另一个盘上正好有同名的，也不当成改回来了。
     fs::write(&pair.original, "别的盘上的").expect("other");
-    test_support::set_other_volume(Some(drive.clone()));
     let stuck = pair.settle(None);
     test_support::set_other_volume(None);
     assert_eq!(stuck.len(), 1);
