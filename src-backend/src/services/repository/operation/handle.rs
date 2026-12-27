@@ -557,7 +557,22 @@ impl<'a> Operation<'a> {
     ) -> Result<Option<String>, String> {
         let repo_id = self.header.repo_id.clone();
         self.change_metadata(asset_id, source, |tx| {
-            revision::patch_in_transaction(tx, &repo_id, asset_id, source, patch)
+            revision::patch_in_transaction(tx, &repo_id, asset_id, source, None, patch)
+        })
+    }
+
+    /// 和 [`Self::patch_asset`] 一样，补丁里的字段是谁填的看 `origins`，没写的是用户的。
+    pub(in super::super) fn fill_asset(
+        &mut self,
+        asset_id: &str,
+        source: &str,
+        origins: &Origins,
+        patch: impl FnOnce(&BTreeMap<String, serde_json::Value>) -> BTreeMap<String, serde_json::Value>,
+    ) -> Result<Option<String>, String> {
+        let repo_id = self.header.repo_id.clone();
+        self.change_metadata(asset_id, source, |tx| {
+            let patch = |current: &_, _: &AssetSummary| patch(current);
+            revision::patch_in_transaction(tx, &repo_id, asset_id, source, Some(origins), patch)
         })
     }
 

@@ -46,6 +46,7 @@ pub(super) fn install_plugin_archive(
     if existing_registry.manifest(&manifest.plugin_id).is_some() {
         return Err(format!("plugin already exists: {}", manifest.plugin_id));
     }
+    refuse_taken_aliases(&manifest, &existing_registry)?;
 
     let runtime_root = runtime_plugins_dir(service_root).join("user");
     fs::create_dir_all(&runtime_root).map_err(io_error)?;
@@ -127,6 +128,9 @@ pub(in super::super) fn read_validated_v2_plugin_archive(
             "user-installed native plugins must use process deployment; in-process ABI is reserved for bundled plugins"
                 .to_string(),
         );
+    }
+    if provenance == "user-installed" {
+        refuse_reserved_ids(&manifest)?;
     }
 
     let (source, trust_level) = match provenance {

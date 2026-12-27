@@ -33,6 +33,7 @@ mod cancellation;
 mod candidates;
 mod conditions;
 mod contracts;
+mod deletion;
 mod discovery;
 pub mod eagle_import;
 mod entry_list;
@@ -51,6 +52,7 @@ mod internal_tests;
 mod lookup;
 mod management;
 mod metadata_origin;
+mod opening;
 mod operation;
 mod organize;
 mod pathing;
@@ -116,6 +118,7 @@ use self::entry_names::*;
 pub use self::entry_names::{entry_name_problem, is_forbidden_name_char, is_reserved_device_name};
 use self::export::*;
 pub(crate) use self::external_assets::{ExternalCollector, ExternalGate, ExternalRequestError};
+pub(crate) use self::facade::CoverFrom;
 pub use self::field_values::date_bucket;
 use self::file_transfer::*;
 pub(crate) use self::file_transfer::{
@@ -129,6 +132,7 @@ pub(crate) use self::gather::{read_dropped_page, read_dropped_text, start_watchi
 pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider};
 pub(crate) use self::lookup::{Lookup, PluginLookupHost};
 use self::metadata_origin::*;
+pub(crate) use self::opening::Permit;
 use self::operation::{Expected, Operation, Origin};
 use self::pathing::*;
 #[cfg(test)]
@@ -139,11 +143,11 @@ pub(crate) use self::plugin::plugin_data_dir;
 pub(crate) use self::plugin::runtime_plugins_dir;
 pub(crate) use self::plugin::ExporterContribution;
 use self::plugin::{
-    apply_plugin_settings, broken_plugin_manifest, ensure_plugin_data_dir,
+    apply_plugin_settings, broken_plugin_manifest, drop_contested_aliases, ensure_plugin_data_dir,
     ensure_repository_backend_runtime_available, is_source_plugin, load_plugin_config_values,
     load_plugin_settings, migrate_builtin_plugin_data_dirs, parse_plugin_manifest_with_source,
     parser_block_reason, plugin_legacy_ids, plugins_told_at_start,
-    read_plugin_manifest_from_archive, resolve_plugin_manifest_dependencies,
+    read_plugin_manifest_from_archive, refuse_reserved_ids, resolve_plugin_manifest_dependencies,
     shutdown_helper_state_dir,
 };
 pub(crate) use self::plugin::{

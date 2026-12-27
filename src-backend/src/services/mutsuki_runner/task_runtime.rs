@@ -22,6 +22,7 @@ use tokio::sync::oneshot;
 
 use super::lanes::{Lane, Lanes};
 use super::operations::RepositoryTaskExecutor;
+use crate::services::plugin_permissions::LibraryOwner;
 use crate::services::repository::{CancellationCheck, TaskProgressSnapshot, CANCELLED};
 use crate::services::runtime::RepositoryRuntime;
 
@@ -44,6 +45,24 @@ pub(super) struct TaskRequest {
     payload: Value,
     cancellation: Arc<MomoCancellation>,
     completion: TaskCompletion,
+    guard: Option<Arc<dyn TaskGuard>>,
+}
+
+/// 插件提交的任务执行时再查一次能不能做，拒绝时交回原因。
+pub(crate) trait TaskGuard: Send + Sync {
+    /// 按任务写着的资源库查。
+    fn check(&self, task: &Task) -> Result<(), String>;
+    /// 新建、导入和挂载：`owners` 是执行时算出来、马上要用的来源，不会查完又变。
+    fn check_opening(&self, task: &Task, owners: &[LibraryOwner]) -> Result<(), String>;
+}
+
+/// 替插件排任务。要看文件夹的任务（新建、导入、挂载和换位置）轮到执行、拿到写锁以后由 `guard` 再查一次。
+pub(crate) trait GuardedTasks: PluginTaskGateway {
+    fn submit_guarded(
+        &self,
+        batch: TaskBatch,
+        guard: Arc<dyn TaskGuard>,
+    ) -> PluginResult<Vec<TaskHandle>>;
 }
 
 struct PreparedGatewayTask {
@@ -286,6 +305,7 @@ impl ReservedTask {
             payload,
             cancellation: self.cancellation.clone(),
             completion: TaskCompletion::Awaited,
+            guard: None,
         };
         if let Err(error) = send(lane, request) {
             runtime.update_progress(&task_id, |snapshot| {
@@ -447,6 +467,7 @@ impl MomoTaskRuntime {
             payload,
             cancellation,
             completion,
+            guard,
         } = request;
         let waiting = match completion {
             TaskCompletion::Gateway => None,
@@ -469,7 +490,8 @@ impl MomoTaskRuntime {
                 self.update_progress(&task_id, |snapshot| apply_progress(snapshot, progress));
             };
             let executor =
-                RepositoryTaskExecutor::new(&self.state.runtime, cancellation.as_ref(), &report);
+                RepositoryTaskExecutor::new(&self.state.runtime, cancellation.as_ref(), &report)
+                    .guarded(guard.as_deref());
             match executor.execute(&task, &mut events) {
                 Ok(result) => {
                     let output = result.output.unwrap_or(Value::Null);
@@ -542,7 +564,7 @@ impl MomoTaskRuntime {
         }
     }
 
-    fn prepare_gateway_task(task: Task) -> PreparedGatewayTask {
+    fn prepare_gateway_task(task: Task, guard: Option<Arc<dyn TaskGuard>>) -> PreparedGatewayTask {
         let handle = TaskHandle {
             task_id: task.task_id.clone(),
             protocol_id: task.protocol_id.clone(),
@@ -561,6 +583,7 @@ impl MomoTaskRuntime {
                 payload,
                 cancellation,
                 completion: TaskCompletion::Gateway,
+                guard,
             },
             handle,
         }
@@ -671,8 +694,13 @@ fn apply_progress(snapshot: &mut TaskProgressSnapshot, value: &Value) {
     snapshot.updated_at = progress_timestamp();
 }
 
-impl PluginTaskGateway for MomoTaskRuntime {
-    fn submit_batch(&self, batch: TaskBatch) -> PluginResult<Vec<TaskHandle>> {
+impl MomoTaskRuntime {
+    /// 整批排进队，任何一个排不下时一个都不排。
+    fn enqueue(
+        &self,
+        batch: TaskBatch,
+        guard: Option<Arc<dyn TaskGuard>>,
+    ) -> PluginResult<Vec<TaskHandle>> {
         let batch_id = batch.batch_id.clone();
         let mut task_ids = BTreeSet::new();
         for task in &batch.tasks {
@@ -697,7 +725,7 @@ impl PluginTaskGateway for MomoTaskRuntime {
         let prepared = batch
             .tasks
             .into_iter()
-            .map(Self::prepare_gateway_task)
+            .map(|task| Self::prepare_gateway_task(task, guard.clone()))
             .collect::<Vec<_>>();
         // 每条队都占好位置后才注册任务，任一失败时批次保持零入队。
         let mut permits = Vec::with_capacity(Lane::ALL.len());
@@ -754,6 +782,22 @@ impl PluginTaskGateway for MomoTaskRuntime {
             permit.send(item.request);
         }
         Ok(handles)
+    }
+}
+
+impl GuardedTasks for MomoTaskRuntime {
+    fn submit_guarded(
+        &self,
+        batch: TaskBatch,
+        guard: Arc<dyn TaskGuard>,
+    ) -> PluginResult<Vec<TaskHandle>> {
+        self.enqueue(batch, Some(guard))
+    }
+}
+
+impl PluginTaskGateway for MomoTaskRuntime {
+    fn submit_batch(&self, batch: TaskBatch) -> PluginResult<Vec<TaskHandle>> {
+        self.enqueue(batch, None)
     }
 
     fn cancel_task(&self, handle: &TaskHandle) -> PluginResult<()> {

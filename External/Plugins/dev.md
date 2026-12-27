@@ -61,7 +61,7 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 
 ```json
 {
-  "pluginId": "momobako.example.backend-ping",
+  "pluginId": "example.backend-ping",
   "name": "Example Backend Ping",
   "version": "0.1.0",
   "type": {
@@ -73,10 +73,10 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
   "capabilities": ["service", "ping"],
   "enabled": true,
   "sdk": "backend",
-  "runtime": "native-dylib",
+  "runtime": "process",
   "entry": {
     "backend": {
-      "library": "momobako_example_backend_ping"
+      "executable": "example_backend_ping_runner.exe"
     }
   },
   "permissions": [],
@@ -91,6 +91,7 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 
 约束：
 
+- `pluginId` 用自己的前缀，例如 `example.backend-ping`。`momobako.` 和 `builtin.` 是官方前缀，不能用：用户安装的插件写了就装不上，`legacyPluginIds` 也一样，见第 11 节
 - `type.layer` 是新真相源
 - 顶层 `kind` 保留为兼容字段
 - `sdk` 只能是 `backend`；`runtime` 只能是 `native-dylib`、`process` 或 `manifest-only`。别的形态（包括原来的前端插件 `sdk: "frontend"`、`runtime: "vue-module"`）宿主读包时拒绝，插件管理里显示为读取失败的插件
@@ -135,9 +136,11 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 
 `permissions` 会真正执行：插件没有声明调用需要的权限时，宿主直接拒绝，不把调用发给插件。哪个方法和字段要哪个权限见 API 设计的「插件权限」。改 `native-dylib` 插件的权限时，`manifest.json`、`plugin.toml` 的 `permissions.effects` 和代码里的声明要一起改。
 
+经任务网关提交宿主长任务（`momobako.playback.prepare`、`momobako.repository.sync` 等）时，光有权限还不够：只能写本机资源库和自己这个来源插件的资源库，写了别的来源的就整批拒绝，因为宿主会带着那个资源库的凭据去做。新建、导入资源库时写的来源插件也一样。每个任务的规则见 API 设计的「任务能用谁的资源库」。
+
 带 `action` 的 `parser` 和 `metadataDefaults` 会收到文件路径，必须声明 `readRepository`（或范围更大的 `filesystem:read`）。没有声明的，宿主不调用它，插件列表和读取结果里会写明原因。
 
-`metadata.defaults.batch` 的答复是 `{ defaultsByPath, unreadPaths }`。这次没读成、下次还要读的（被占着、没有权限、时间用完）写进 `unreadPaths`；两边都不写的算读过了但没有字段，不认得的和坏了的文件都是这种。`unreadPaths` 空着也要写，不写的话宿主分不清漏掉的是哪一种，只能留着旧值也不再问。宿主记着每一项是哪个插件填的，文件内容变了会再问一遍，这时条目带着 `reread`，里面是这个插件以前填的字段，`metadata` 里只剩用户和别的插件填的（入库时按文件名种的标题一直不在里面，看见 `title` 就是有人写过或读出来过，不用和文件名比）：读过却没有的字段会去掉，在 `unreadPaths` 里的留着旧值，下次同步接着问。Rust SDK 的 `defaults_batch` 已经这样做，读不出的坏文件返回 `Err` 就行，文件没变时不会再打开。打开和读文件用 SDK 的 `disk::open`、`disk::read`：读到一半断开（网络盘）的由它记下，自动算这次没读成，不会当成坏文件。
+`metadata.defaults.batch` 的答复是 `{ defaultsByPath, unreadPaths }`。这次没读成、下次还要读的（被占着、没有权限、时间用完）写进 `unreadPaths`；两边都不写的算读过了但没有字段，不认得的和坏了的文件都是这种。`unreadPaths` 空着也要写，不写的话宿主分不清漏掉的是哪一种，只能留着旧值也不再问。宿主记着每一项是哪个插件填的，文件内容变了会再问一遍，这时条目带着 `reread`，里面是这个插件以前填的字段，`metadata` 里只剩用户和别的插件填的（入库时按文件名种的标题一直不在里面，看见 `title` 就是有人写过或读出来过，不用和文件名比）：读过却没有的字段会去掉，在 `unreadPaths` 里的留着旧值，下次同步接着问。Rust SDK 的 `defaults_batch` 已经这样做，读不出的坏文件返回 `Err` 就行，文件没变时不会再打开。打开和读文件用 SDK 的 `disk::open`、`disk::read`：读到一半断开（网络盘）的由它记下，自动算这次没读成，不会当成坏文件。旁边的文件（材质、分卷、`.git/HEAD`）没有权限读的当成没有；断开的，读出的字段照样交回，同时列进 `unreadPaths`，宿主先填上，下次同步再问一遍补全。列文件夹、看大小用 `disk::read_dir`、`disk::metadata`，断开了也会记下；还有 `is_file`、`is_dir`、`canonicalize`。上次没读完的 SDK 排到一批最后读；连着三次断在同一处、又说不清会不会好的（坏扇区之类），隔十分钟再试，间隔逐次翻倍，最长六小时，文件一变马上再读，期间照样列在 `unreadPaths` 里。看过一处把结论记下来接着用的，连同 `disk::breaks()` 一起记，用的时候 `note_again()`。
 
 ### 图片解码
 
@@ -336,22 +339,22 @@ role = "office-convert-helper"
 推荐流程：
 
 1. 进入 `External/Plugins/` 并执行 `yarn install`
-2. 复制 `template/backend-rust/` 创建新插件工程，补上 `plugin.project.json` 和 `plugin.toml`（照现有原生插件，例如 `parser-asmr-folder/`），并把目录加进根 `Cargo.toml` 的 `workspace.members`；只有声明的插件只要 `manifest.json`，`plugin.project.json` 写 `build.type` 为 `manifest-only`（不写这个文件时也按它构建）
+2. 要给用户安装的插件复制 `example/backend-rust/`，`plugin.project.json` 和 `plugin.toml` 已经写好，改掉编号、名字和 SDK 路径；随附的进程内插件复制 `template/backend-rust/`，补上这两个文件（照现有原生插件，例如 `parser-asmr-folder/`）。两种都把目录加进根 `Cargo.toml` 的 `workspace.members`；只有声明的插件只要 `manifest.json`，`plugin.project.json` 写 `build.type` 为 `manifest-only`（不写这个文件时也按它构建）
 3. 编写 `manifest.json` 与 `src/lib.rs`
 4. 回到主仓库根目录执行 `yarn plugins:build`、`yarn plugins:package`，再 `cargo run -p momobako-nana`
 
 主仓库根的 `plugins:build`、`plugins:package` 只是对 `External/Plugins/package.json` 脚本的转发，方便单独排查构建阶段，不再承载插件工具链本体。开发时宿主启动就把 `External/Plugins/.packages` 里的包同步进服务目录（当前目录下的 `.service-data`）的 `plugins/builtin`，不用另外暂存。
 
-`template/backend-rust/` 与 `example/backend-rust/` 不在根 workspace 里，也不经 `yarn build` 构建；它们没有 `plugin.toml` 和 `plugin.project.json`，要打成可安装的 v2 包，照上面第 2 步补齐并加进 workspace。
+`template/backend-rust/` 与 `example/backend-rust/` 不在根 workspace 里，也不经 `yarn build` 构建；要打成包，照上面第 2 步复制出来并加进 workspace。
 双清单与 artifact 规则可用 `yarn test:package` 做定向验证。
 
 ## 10. 模板与示例
 
 - `template/backend-rust/`
-  - 后端原生插件模板
+  - 随附的进程内后端插件模板，用户装不了这种
   - 演示如何使用 `External/Plugins/_sdk/mutsuki-rust`
 - `example/backend-rust/`
-  - 演示后端 `.momoplug` 的最小 Mutsuki ABI v2 插件工程
+  - 用户能安装的最小后端插件：独立进程，清单和打包文件齐全
 - `example/plugin-ui/`
   - 插件自带界面的示例：预览、设置和工具页，以及 `ui.data`、`ui.event` 的后端处理
 
@@ -360,6 +363,9 @@ role = "office-convert-helper"
 - `compat.sdkVersion` 当前为 `1`
 - 旧顶层 `kind` 仍保留
 - `legacyPluginIds` 为可选别名字段；当前官方插件默认留空，仅在明确需要宿主侧别名迁移时才使用
+- 一个编号只认一个插件。`momobako.` 和 `builtin.` 开头的编号留给官方插件，不是随附的插件，编号和 `legacyPluginIds` 都不能用（不分大小写），装不上，直接放进插件目录也读不进来
+- `legacyPluginIds` 不能是别的插件的编号或旧编号，这样的包装不上；直接放进插件目录时，几个插件争一个旧编号时归随附的官方插件，都不是随附的就对谁都不生效
+- 换了编号的新版本在 `legacyPluginIds` 写旧编号。安装不会替用户换掉旧包，会提示先在插件管理里删掉旧的再装；装好以后用旧编号登记的资源库认到新插件，设置要重新填
 - 本轮不支持同一 `pluginId` 多版本并存
 - 若 `<serviceRoot>/plugins` 中出现重复 `pluginId`，当前策略是拒绝安装第二个包
 `plugin.project.json` 用于描述该独立工程的本地构建方式，例如：

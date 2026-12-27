@@ -249,6 +249,14 @@ pub(in super::super) fn stage_bytes(
     Ok(token)
 }
 
+/// 在存字节的文件夹里起一个没用过的位置。
+pub(super) fn spare_bytes_path(service_root: &Path) -> Result<PathBuf, String> {
+    let folder = service_root.join(BYTES_DIR);
+    fs::create_dir_all(&folder).map_err(io_error)?;
+    let id = operation::unique_suffix("cover");
+    Ok(folder.join(safe_prefix(&id, 32)))
+}
+
 /// 按名字找存好的字节。只认自己起的名字，写成路径的不理。
 pub(super) fn staged_bytes(service_root: &Path, token: &str) -> Result<PathBuf, Failure> {
     let known = token
@@ -272,7 +280,7 @@ pub(super) fn forget_bytes(service_root: &Path, token: &str) {
     }
 }
 
-fn remove_bytes(path: &Path) {
+pub(super) fn remove_bytes(path: &Path) {
     if let Err(error) = fs::remove_file(path) {
         log(
             "warn",

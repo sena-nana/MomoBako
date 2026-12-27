@@ -1,10 +1,11 @@
 [package]
-name = "momobako_example_backend_ping"
+name = "example_backend_ping"
 version = "0.1.0"
 edition = "2021"
 
-[lib]
-crate-type = ["cdylib"]
+[[bin]]
+name = "example_backend_ping_runner"
+path = "src/main.rs"
 
 [dependencies]
 momobako_mutsuki_plugin_sdk = { path = "../../_sdk/mutsuki-rust" }

@@ -429,7 +429,7 @@ fn finish_lookup(
 
 /// 导入框里的 JSON 加在已有的候选后面，成功后收起导入框。
 fn import(model: &mut ShellViewModel) {
-    let Some((_, asset_id)) = editable_asset(model) else {
+    let Some((repo_id, asset_id)) = editable_asset(model) else {
         eprintln!("Nana 当前文件不能导入候选");
         return;
     };
@@ -446,7 +446,11 @@ fn import(model: &mut ShellViewModel) {
     let draft = form_mut(model).import_draft.clone();
     let outcome = Candidate::imported(&draft).and_then(|candidate| {
         let stored = candidate::stored(&metadata(model));
-        store(model, &asset_id, stored, candidate)
+        let fields = candidate.fields.clone();
+        store(model, &asset_id, stored, candidate)?;
+        let cover = &mut model.completion.cover;
+        cover.note_pasted(&repo_id, &asset_id, &fields);
+        Ok(())
     });
     let form = form_mut(model);
     match outcome {

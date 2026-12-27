@@ -252,12 +252,13 @@ fn batch_sentence(
 
 /// 按现在的元数据算出补丁写进一个素材，返回写下的修订；补丁是空的就什么都不写。
 ///
-/// 交给 `patch` 的元数据里一定有 `tagGroups`：素材上没有时用索引标签补上。
+/// 给了 `origins` 时按它记补丁里的字段是谁填的，不给就是用户在改。交给 `patch` 的元数据里一定有 `tagGroups`：素材上没有时用索引标签补上。
 pub(super) fn patch_in_transaction(
     tx: &Transaction<'_>,
     repo_id: &str,
     asset_id: &str,
     source: &str,
+    origins: Option<&Origins>,
     patch: impl FnOnce(
         &BTreeMap<String, serde_json::Value>,
         &AssetSummary,
@@ -275,8 +276,13 @@ pub(super) fn patch_in_transaction(
     if patch.is_empty() {
         return Ok(None);
     }
-    update_metadata_for_asset_in_transaction(tx, repo_id, asset_id, &patch, source)
-        .map_err(db_error)?;
+    match origins {
+        Some(origins) => {
+            write_metadata_for_asset_in_transaction(tx, repo_id, asset_id, &patch, origins, source)
+        }
+        None => update_metadata_for_asset_in_transaction(tx, repo_id, asset_id, &patch, source),
+    }
+    .map_err(db_error)?;
     operation::latest_revision(tx, asset_id)
 }
 
@@ -294,7 +300,7 @@ pub(super) fn patch_asset(
 ) -> Result<Option<String>, String> {
     let repo_id = &repo.summary.repo_id;
     change_metadata(&state.root, repo, connection, asset_id, source, |tx| {
-        patch_in_transaction(tx, repo_id, asset_id, source, patch)
+        patch_in_transaction(tx, repo_id, asset_id, source, None, patch)
     })
 }
 

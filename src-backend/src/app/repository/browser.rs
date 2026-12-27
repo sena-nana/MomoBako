@@ -1,11 +1,12 @@
 //! File-browser orchestration for repository entries and trash operations.
 
 use crate::services::repository::{
-    draw_until_current, is_archive_path, read_dropped_page, read_dropped_text, DroppedPage,
-    FileBatchRenameRequest, FileBatchRenameResponse, FileBrowserRequest, FileBrowserSnapshot,
-    FileCreateRequest, FileRenameRequest, FolderTagsRequest, OperationAction, OperationSummary,
-    OrganizePlanSummary, OrganizePreviewRequest, OrganizePreviewResponse, RepositoryTreeSnapshot,
-    ThumbnailRequest, ThumbnailResponse, TrashMutationRequest, WatchRule, WatchRuleRequest,
+    draw_until_current, is_archive_path, read_dropped_page, read_dropped_text, CoverFrom,
+    DroppedPage, FileBatchRenameRequest, FileBatchRenameResponse, FileBrowserRequest,
+    FileBrowserSnapshot, FileCreateRequest, FileRenameRequest, FolderTagsRequest, NeverCancelled,
+    OperationAction, OperationSummary, OrganizePlanSummary, OrganizePreviewRequest,
+    OrganizePreviewResponse, RepositoryTreeSnapshot, ThumbnailRequest, ThumbnailResponse,
+    TrashMutationRequest, WatchRule, WatchRuleRequest,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -142,14 +143,33 @@ impl FileBrowserService {
     }
 
     /// 生成、保存、清除或恢复条目缩略图。解码插件的等待放在取写锁以前。
+    ///
+    /// `sourceUrl` 当成元数据、来源或候选里带来的；用户自己粘贴的走 [`Self::save_pasted_cover`]。
     pub fn ensure_thumbnail(&self, request: ThumbnailRequest) -> Result<ThumbnailResponse, String> {
+        self.thumbnail(request, CoverFrom::Found)
+    }
+
+    /// 把用户自己粘贴的 `sourceUrl` 存成自定义缩略图，局域网里的也取。
+    pub fn save_pasted_cover(
+        &self,
+        request: ThumbnailRequest,
+    ) -> Result<ThumbnailResponse, String> {
+        self.thumbnail(request, CoverFrom::Pasted)
+    }
+
+    fn thumbnail(
+        &self,
+        request: ThumbnailRequest,
+        cover_from: CoverFrom,
+    ) -> Result<ThumbnailResponse, String> {
         if is_archive_path(&request.path) {
             return self.archive_thumbnail(request);
         }
         draw_until_current(
             || {
-                self.runtime
-                    .read(|state| Ok(state.prepare_thumbnail(&request)))
+                self.runtime.read(|state| {
+                    Ok(state.prepare_thumbnail(&request, cover_from, &NeverCancelled))
+                })
             },
             |prepared| {
                 self.runtime

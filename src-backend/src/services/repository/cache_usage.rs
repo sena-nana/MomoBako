@@ -29,7 +29,7 @@ pub(super) fn get_cache_snapshot(
         &repo.summary.repo_id,
         Path::new(&repo.summary.path),
         &repo.backend_record.plugin_id,
-    );
+    )?;
     let mut entries = vec![measure(
         "thumbnails",
         "缩略图",

@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use image::ImageFormat;
+use momobako_mutsuki_plugin_sdk::disk;
 use ufbx::{
     CoordinateAxes, ErrorType, FileFormat, LoadOpts, MirrorAxis, ProgressCb, ProgressResult,
 };
@@ -675,10 +676,10 @@ impl Pictures {
     }
 }
 
-/// 文件夹里的名字，排好序；读不了的当没有。
+/// 文件夹里的名字，排好序；读不了的当没有，断开了由 SDK 记下。
 fn names(folder: &Path) -> Vec<String> {
-    let entries = std::fs::read_dir(folder).into_iter().flatten();
-    let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+    let entries = disk::read_dir(folder).into_iter().flatten();
+    let names = entries.filter_map(|entry| entry.file_name().into_string().ok());
     let mut names = names.collect::<Vec<_>>();
     names.sort();
     names

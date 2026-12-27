@@ -52,7 +52,8 @@ pub(super) fn read_repository<T>(
 ) -> Result<T, PluginCallError> {
     let (path, plugin_id) = registered_location(state, repo_id, limit)?;
     let storage =
-        resolve_repository_storage_paths(&state.root, repo_id, Path::new(&path), &plugin_id);
+        resolve_repository_storage_paths(&state.root, repo_id, Path::new(&path), &plugin_id)
+            .map_err(unavailable)?;
     // 元数据文件是「已经重建过」的标记，缺了它库里的内容可能不全。
     if !storage.database_path.is_file()
         || !storage.metadata_dir.join(REPO_METADATA_FILE_NAME).is_file()

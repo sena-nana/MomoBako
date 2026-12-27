@@ -4,9 +4,35 @@ use super::*;
 use crate::services::mutsuki_host::{self, ReaderKind};
 use crate::services::repository::progress::overlay_asset_progress;
 
+/// 一张封面的上限。界面在等，比收集短得多。
+const COVER_LIMITS: gather::CoverLimits = gather::CoverLimits {
+    bytes: MAX_REMOTE_THUMBNAIL_BYTES,
+    total: Duration::from_secs(60),
+};
+
+/// 封面地址是谁给的，决定能不能去局域网里取。不写在请求里：插件也能提交请求，不能由它自己说。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CoverFrom {
+    /// 元数据、来源和联网候选里的，按网页里认出来的那样防着指进内网。
+    Found,
+    /// 用户自己粘贴的，和收集时粘贴的地址一样，局域网里的也取。
+    Pasted,
+}
+
 impl RepositoryState {
-    /// 归插件解的图、书的封面、字体的样张、模型的样子和压缩包的拼图，在取写锁以前先准备好画面。已经有缩略图、不归插件解或不是要生成的，什么都不做。
-    pub(crate) fn prepare_thumbnail(&self, request: &ThumbnailRequest) -> PreparedThumbnail {
+    /// 要从网上取的封面，归插件解的图、书的封面、字体的样张、模型的样子和压缩包的拼图，在取写锁以前先准备好画面。已经有缩略图、不归插件解或不是要生成的，什么都不做。
+    pub(crate) fn prepare_thumbnail(
+        &self,
+        request: &ThumbnailRequest,
+        cover_from: CoverFrom,
+        cancellation: &dyn CancellationCheck,
+    ) -> PreparedThumbnail {
+        if let Some(url) = cover_to_download(request) {
+            return PreparedThumbnail {
+                downloaded: Some(self.download_cover(request, url, cover_from, cancellation)),
+                ..PreparedThumbnail::default()
+            };
+        }
         let path = self.resolve_file_path(FileReadRequest {
             repo_id: request.repo_id.clone(),
             path: request.path.clone(),
@@ -17,6 +43,42 @@ impl RepositoryState {
         };
         prepared.drawn = self.draw_with_plugin(request, path, &mut prepared.existing);
         prepared
+    }
+
+    /// 从网上取一张封面。
+    fn download_cover(
+        &self,
+        request: &ThumbnailRequest,
+        url: &str,
+        cover_from: CoverFrom,
+        cancellation: &dyn CancellationCheck,
+    ) -> Result<Vec<u8>, String> {
+        let from = match cover_from {
+            CoverFrom::Pasted => gather::AskedFrom::default(),
+            // 文件夹和没入库的查不到元数据，当作没有记网页。
+            CoverFrom::Found => gather::AskedFrom {
+                browser: true,
+                page: self.metadata_of_file(request).ok().and_then(|metadata| {
+                    metadata.get(gather::PAGE_URL)?.as_str().map(str::to_string)
+                }),
+                frame: None,
+            },
+        };
+        gather::download_bytes(&self.root, url, &from, COVER_LIMITS, cancellation).inspect_err(
+            |error| {
+                crate::app_log!(
+                    "warn",
+                    "thumbnail",
+                    "coverDownloadFailed",
+                    "网上的封面没有取下来。",
+                    serde_json::json!({
+                        "repoId": request.repo_id,
+                        "path": request.path,
+                        "error": error,
+                    })
+                );
+            },
+        )
     }
 
     /// 让插件画。已经有缩略图所以不画的，记在 `existing`。
@@ -159,7 +221,7 @@ impl RepositoryState {
     #[cfg(test)]
     pub fn ensure_thumbnail(&self, request: ThumbnailRequest) -> Result<ThumbnailResponse, String> {
         draw_until_current(
-            || Ok(self.prepare_thumbnail(&request)),
+            || Ok(self.prepare_thumbnail(&request, CoverFrom::Found, &NeverCancelled)),
             |prepared| self.store_thumbnail(&request, prepared),
         )
     }
@@ -211,7 +273,7 @@ impl RepositoryState {
                     .unwrap_or((None, false))
                 }
                 "save" => {
-                    let bytes = thumbnail_bytes_from_request(request)?;
+                    let bytes = thumbnail_bytes_from_request(request, prepared.downloaded)?;
                     let thumbnail_path = save_custom_thumbnail_bytes(
                         &thumbnail_root,
                         &repo,
@@ -365,7 +427,7 @@ impl RepositoryState {
                 }
             }
             "save" => {
-                let bytes = thumbnail_bytes_from_request(request)?;
+                let bytes = thumbnail_bytes_from_request(request, prepared.downloaded)?;
                 let thumbnail_path =
                     save_custom_thumbnail_bytes(&thumbnail_root, &repo, &entry_path, kind, &bytes)?;
                 upsert_entry_thumbnail_record(

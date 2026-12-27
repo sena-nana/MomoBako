@@ -113,7 +113,15 @@ describe("MomoBako 工具链", () => {
     });
     expect(pluginsPkg.scripts["stage:dev"]).toBeUndefined();
     expect(templateManifest).toMatchObject({ sdk: "backend", runtime: "native-dylib" });
-    expect(exampleManifest).toMatchObject({ sdk: "backend", runtime: "native-dylib" });
+    expect(exampleManifest).toMatchObject({ sdk: "backend", runtime: "process" });
+    // 示例是第三方插件的起点：官方前缀和进程内插件用户都装不上。
+    const exampleRoot = "External/Plugins/example";
+    for (const name of readdirSync(resolve(exampleRoot))) {
+      const { pluginId, runtime } = JSON.parse(read(`${exampleRoot}/${name}/manifest.json`));
+      expect(pluginId, name).not.toMatch(/^(momobako|builtin)\./i);
+      expect(runtime, name).toBe("process");
+    }
+    expect(devGuide).toContain('"pluginId": "example.backend-ping"');
     expect(pluginsPkg.dependencies.esbuild).toBeUndefined();
   });
 

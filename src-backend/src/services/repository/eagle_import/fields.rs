@@ -63,6 +63,14 @@ pub(super) fn build_preserved_metadata(
             break;
         }
     }
+    // 评分在 Eagle 里叫 `star`，有的导出写成 `rating`；没评过的不写。
+    let mut stars = ["star", "rating"].into_iter().filter_map(|key| {
+        let stars = asset_metadata.get(key)?.as_f64()?;
+        (1.0..=5.0).contains(&stars).then(|| stars.round() as u64)
+    });
+    if let Some(stars) = stars.next() {
+        preserved.insert("rating".to_string(), Value::from(stars));
+    }
     for (source_key, target_key) in EAGLE_NUMERIC_METADATA_KEYS {
         if let Some(number) = asset_metadata
             .get(*source_key)

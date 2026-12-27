@@ -17,6 +17,8 @@ pub(crate) struct PreparedThumbnail {
     pub(super) source: Option<SourceMark>,
     /// 因为已经有缩略图才没有画。
     pub(super) existing: bool,
+    /// 从 `sourceUrl` 取来的图，或者没取成的原因。
+    pub(super) downloaded: Option<Result<Vec<u8>, String>>,
 }
 
 /// 源文件的大小和修改时间。
@@ -289,23 +291,24 @@ pub(super) fn thumbnail_path_is_valid(thumbnail_root: &Path, path: &str) -> bool
     thumbnail_path.starts_with(thumbnail_root)
 }
 
-pub(super) fn thumbnail_bytes_from_request(request: &ThumbnailRequest) -> Result<Vec<u8>, String> {
+/// 存自定义缩略图时要从网上取的地址。请求里直接带着图的不用取。
+pub(super) fn cover_to_download(request: &ThumbnailRequest) -> Option<&str> {
+    let saving = request.action.as_deref() == Some("save") && request.image_bytes.is_none();
+    let url = request.source_url.as_deref().filter(|_| saving)?.trim();
+    (!url.is_empty()).then_some(url)
+}
+
+/// 要存成自定义缩略图的图。网上的在取写锁以前已经取好，放在 `downloaded`。
+pub(super) fn thumbnail_bytes_from_request(
+    request: &ThumbnailRequest,
+    downloaded: Option<Result<Vec<u8>, String>>,
+) -> Result<Vec<u8>, String> {
     if let Some(bytes) = &request.image_bytes {
         return Ok(bytes.clone());
     }
-
-    if let Some(source_url) = request
-        .source_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        if request.action.as_deref() != Some("save") {
-            return Err("thumbnail sourceUrl can only be used with save action".to_string());
-        }
-        return download_remote_thumbnail_bytes(source_url);
+    if let Some(downloaded) = downloaded {
+        return downloaded;
     }
-
     let source_path = request
         .source_path
         .as_deref()
@@ -315,38 +318,6 @@ pub(super) fn thumbnail_bytes_from_request(request: &ThumbnailRequest) -> Result
         return Err(format!("thumbnail source file not found: {source_path}"));
     }
     fs::read(path).map_err(io_error)
-}
-
-pub(super) fn download_remote_thumbnail_bytes(url: &str) -> Result<Vec<u8>, String> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("thumbnail sourceUrl only supports http and https URLs".to_string());
-    }
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("MomoBakoThumbnail/1")
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|error| format!("thumbnail download client error: {error}"))?;
-    let response = client
-        .get(url)
-        .send()
-        .map_err(|error| format!("thumbnail download request failed: {error}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("thumbnail download returned HTTP {status}"));
-    }
-    if response
-        .content_length()
-        .is_some_and(|length| length > MAX_REMOTE_THUMBNAIL_BYTES)
-    {
-        return Err("thumbnail source is too large".to_string());
-    }
-    let bytes = response
-        .bytes()
-        .map_err(|error| format!("thumbnail download body error: {error}"))?;
-    if bytes.len() as u64 > MAX_REMOTE_THUMBNAIL_BYTES {
-        return Err("thumbnail source is too large".to_string());
-    }
-    Ok(bytes.to_vec())
 }
 
 pub(super) fn save_custom_thumbnail_bytes(

@@ -40,6 +40,27 @@ pub(super) fn canonicalize_local_path(path: &Path) -> Result<PathBuf, String> {
     Ok(strip_windows_verbatim_prefix(canonical))
 }
 
+/// 真实的位置；不在的和来源的网址原样交回。
+pub(super) fn real_path(path: &Path) -> PathBuf {
+    canonicalize_local_path(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// `inner` 是不是就是 `outer` 或者在它里面。不分大小写的系统上按那样比。
+pub(super) fn place_holds(outer: &Path, inner: &Path) -> bool {
+    let key = |path: &Path| {
+        path.components()
+            .map(|part| entry_name_key(&part.as_os_str().to_string_lossy(), NAMES_FOLD))
+            .collect::<Vec<_>>()
+    };
+    key(inner).starts_with(&key(outer))
+}
+
+/// 两个路径是不是同一个地方，按真实位置比。
+pub(super) fn same_place(one: &Path, other: &Path) -> bool {
+    let (one, other) = (real_path(one), real_path(other));
+    place_holds(&one, &other) && place_holds(&other, &one)
+}
+
 #[cfg(target_os = "windows")]
 pub(super) fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
     let value = path.to_string_lossy();

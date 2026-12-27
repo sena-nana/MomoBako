@@ -7,6 +7,19 @@ thread_local! {
     static LOCAL_FILESYSTEM_ADAPTER_ENABLED: Cell<bool> = const { Cell::new(false) };
 }
 
+thread_local! {
+    static CHECKS_LOOSE_PLUGIN_IDS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// 这个线程上，直接放进插件目录的包也查官方前缀，和正式版一样。
+pub(super) fn check_loose_plugin_ids() {
+    CHECKS_LOOSE_PLUGIN_IDS.with(|on| on.set(true));
+}
+
+pub(super) fn checks_loose_plugin_ids() -> bool {
+    CHECKS_LOOSE_PLUGIN_IDS.with(Cell::get)
+}
+
 pub(crate) fn enable_local_filesystem_adapter() {
     LOCAL_FILESYSTEM_ADAPTER_ENABLED.with(|enabled| enabled.set(true));
 }

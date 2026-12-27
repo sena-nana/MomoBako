@@ -21,4 +21,5 @@ pub use protocols::{
     PROTOCOL_REPOSITORY_CREATE, PROTOCOL_REPOSITORY_IMPORT, PROTOCOL_REPOSITORY_RELOCATE,
     PROTOCOL_REPOSITORY_SYNC, PROTOCOL_THUMBNAIL_REQUEST,
 };
+pub(crate) use task_runtime::{GuardedTasks, TaskGuard};
 pub use task_runtime::{MomoTaskRuntime, ReservedTask};

@@ -173,6 +173,7 @@ fn ensured_message(
 }
 
 /// 用户点「保存封面」或候选上的「封面」：按这个 http(s) 地址 `save`，不占用浏览队列的在途名额。
+/// `pasted` 是用户自己粘贴的地址，局域网里的也取。
 /// 失败也交回，按钮才能从「保存中」恢复。
 pub(super) fn dispatch_save_cover(
     app: &MomoBakoApplication,
@@ -180,6 +181,7 @@ pub(super) fn dispatch_save_cover(
     repo_id: String,
     path: String,
     source_url: String,
+    pasted: bool,
 ) {
     let (fail_repo, fail_path) = (repo_id.clone(), path.clone());
     let failed = move |error| cover_saved(fail_repo.clone(), fail_path.clone(), Err(error));
@@ -193,13 +195,16 @@ pub(super) fn dispatch_save_cover(
             move || {
                 let request =
                     thumbnail_request(&repo_id, &path, "save", None, None, Some(source_url));
-                let result = browser
-                    .ensure_thumbnail(request)
-                    .map(|response| EnsuredThumbnail {
-                        thumbnail_path: response.thumbnail_path,
-                        custom: response.thumbnail_custom,
-                        metadata: response.metadata,
-                    });
+                let saved = if pasted {
+                    browser.save_pasted_cover(request)
+                } else {
+                    browser.ensure_thumbnail(request)
+                };
+                let result = saved.map(|response| EnsuredThumbnail {
+                    thumbnail_path: response.thumbnail_path,
+                    custom: response.thumbnail_custom,
+                    metadata: response.metadata,
+                });
                 if let Err(error) = &result {
                     eprintln!("Nana 保存封面失败：{path}：{error}");
                 }

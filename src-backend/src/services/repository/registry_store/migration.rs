@@ -23,6 +23,13 @@ pub(in super::super) fn migrate_registry_schema(
             [],
         )?;
     }
+    // 资源库自己的创建时间，来自它文件夹里的元数据；认它是不是搬了家。以前登记的先空着，同步时补上。
+    if !columns.iter().any(|column| column == "library_created_at") {
+        registry.execute(
+            "ALTER TABLE repositories ADD COLUMN library_created_at TEXT",
+            [],
+        )?;
+    }
     registry.execute(
         "UPDATE repositories SET backend_plugin_id = ?1 WHERE backend_plugin_id = ?2",
         params![
@@ -118,21 +125,25 @@ pub(in super::super) fn migrate_netease_repository_records(
             }
         }
 
-        let storage = ensure_repository_storage_paths(
+        // 一个资源库的文件夹有问题，不能让别的资源库也打不开。
+        let written = ensure_repository_storage_paths(
             service_root,
             &repo_id,
             Path::new(&path),
             NETEASE_CLOUD_MUSIC_PLUGIN_ID,
-        )?;
-        if let Err(error) = write_repository_metadata(
-            &storage.metadata_dir,
-            &repo_id,
-            &name,
-            Path::new(&path),
-            NETEASE_CLOUD_MUSIC_PLUGIN_ID,
-            &config,
-            Some(created_at),
-        ) {
+        )
+        .and_then(|storage| {
+            write_repository_metadata(
+                &storage.metadata_dir,
+                &repo_id,
+                &name,
+                Path::new(&path),
+                NETEASE_CLOUD_MUSIC_PLUGIN_ID,
+                &config,
+                Some(created_at),
+            )
+        });
+        if let Err(error) = written {
             crate::app_log!(
                 "warn",
                 "repository.migration",

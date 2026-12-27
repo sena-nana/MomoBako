@@ -1,6 +1,6 @@
 # Backend Rust Template
 
-这个模板用于原生后端插件（`runtime: "native-dylib"`），是插件工程唯一的复制起点：插件只有后端形态，不带界面代码。
+这个模板用于随附的原生后端插件（`runtime: "native-dylib"`）。这种插件在宿主进程里运行，用户装不了，所以编号用官方前缀 `momobako.`；要给用户安装的插件从 `example/backend-rust/` 复制。
 
 ## 结构
 

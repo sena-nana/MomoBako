@@ -8,9 +8,13 @@ use std::sync::{Arc, Mutex};
 
 use mutsuki_plugin_api::{PluginHostError, PluginResult, PluginTaskGateway};
 use mutsuki_runtime_contracts::{Task, TaskBatch, TaskHandle, TaskOutcome};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::services::mutsuki_runner::{
+    EagleImport, EntryCopy, EntryDelete, EntryGather, EntryMove, EntryTake, GuardedTasks,
+    PlaybackPrepare, PlaylistDownload, RepositoryAttach, RepositoryCreate, RepositoryImport,
+    RepositoryRelocate, RepositorySync, TaskGuard, TaskProtocol, ThumbnailRequestTask,
     PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY, PROTOCOL_ENTRY_DELETE, PROTOCOL_ENTRY_MOVE,
     PROTOCOL_ENTRY_TAKE, PROTOCOL_GATHER, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_PLAYLIST_DOWNLOAD,
     PROTOCOL_REPOSITORY_ACTION_RUN, PROTOCOL_REPOSITORY_ATTACH, PROTOCOL_REPOSITORY_CREATE,
@@ -18,7 +22,9 @@ use crate::services::mutsuki_runner::{
     PROTOCOL_THUMBNAIL_REQUEST,
 };
 use crate::services::plugin_error::{PluginCallError, PERMISSION_DENIED};
-use crate::services::repository::PluginManifest;
+use crate::services::repository::{
+    EntryDeleteRequest, PluginManifest, RepositoryFolderRequest, RepositoryMutationRequest,
+};
 
 /// 一项要求：声明其中任意一个权限就满足。
 pub(crate) type AnyOf = &'static [&'static str];
@@ -318,32 +324,170 @@ fn task_requirements(protocol_id: &str) -> Option<&'static [AnyOf]> {
     })
 }
 
-/// 取用里写着由别的插件下载的那一项。宿主照着描述去调用，放行就等于借了那个插件的权限和凭据。
-fn foreign_download(task: &Task, plugin_id: &str) -> Option<String> {
-    if task.protocol_id != PROTOCOL_ENTRY_TAKE {
-        return None;
+/// 同一个协议里写了什么决定的权限。载荷读不懂时这里不管，[`Borrowing::examine`] 会拒绝。
+fn payload_task_requirements(task: &Task) -> Vec<AnyOf> {
+    let mut required = Vec::new();
+    if task.protocol_id != PROTOCOL_THUMBNAIL_REQUEST {
+        return required;
     }
-    let payload = task.payload.to_value();
-    let items = payload.get("items").and_then(Value::as_array)?;
-    let mut downloads = items
-        .iter()
-        .filter_map(|item| item.get("download").filter(|download| !download.is_null()));
-    downloads.find_map(|download| {
-        let other = download.get("pluginId").and_then(Value::as_str);
-        let other = other.unwrap_or_default();
-        (other != plugin_id).then(|| other.to_string())
-    })
+    if let Ok(request) = request::<ThumbnailRequestTask>(task) {
+        if matches!(request.action.as_deref(), Some("save" | "clear")) {
+            required.push(FILE_WRITE);
+        }
+        if request.source_url.is_some_and(|url| !url.trim().is_empty()) {
+            required.push(NETWORK);
+        }
+    }
+    required
 }
 
-/// 一个资源库归哪个插件管，找不到时没有。
-pub(crate) type LibraryOwner = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+/// 一个资源库由谁管。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LibraryOwner {
+    /// 本机文件系统，没有凭据。
+    Local,
+    /// 来源插件，宿主带着这个资源库的配置和凭据去调它。
+    Plugin(String),
+}
+
+/// 查资源库归谁管。查不出来就是错误，任务网关按拒绝处理。
+pub(crate) trait LibraryOwners: Send + Sync {
+    /// 登记过的资源库。
+    fn of_library(&self, repo_id: &str) -> Result<LibraryOwner, String>;
+    /// 新建时会用到的全部来源插件。
+    fn of_creating(&self, request: &RepositoryMutationRequest)
+        -> Result<Vec<LibraryOwner>, String>;
+    /// 导入时会用到的全部来源插件，和执行时一样照文件夹里的元数据来。
+    fn of_importing(
+        &self,
+        request: &RepositoryMutationRequest,
+    ) -> Result<Vec<LibraryOwner>, String>;
+    /// 挂载一个位置时会用到的全部来源插件。
+    fn of_folder(&self, request: &RepositoryFolderRequest) -> Result<Vec<LibraryOwner>, String>;
+}
+
+/// 照执行时的请求结构读载荷。直接翻 JSON 会漏：同一个请求也能写成数组。
+fn request<Protocol: TaskProtocol>(task: &Task) -> Result<Protocol::Request, String>
+where
+    Protocol::Request: DeserializeOwned,
+{
+    serde_json::from_value(task.payload.to_value())
+        .map_err(|error| format!("{} 的载荷读不懂：{error}", task.protocol_id))
+}
+
+/// 一个插件提交的任务能不能用写着的资源库。提交时查一次，要看文件夹的任务执行时再查一次。
+struct Borrowing {
+    plugin_id: String,
+    owners: Arc<dyn LibraryOwners>,
+}
+
+impl TaskGuard for Borrowing {
+    fn check(&self, task: &Task) -> Result<(), String> {
+        self.noted(task, self.examine(task))
+    }
+
+    fn check_opening(&self, task: &Task, owners: &[LibraryOwner]) -> Result<(), String> {
+        self.noted(task, self.check_owners(owners))
+    }
+}
+
+impl Borrowing {
+    /// 拒绝的记进日志，结果原样交回。
+    fn noted(&self, task: &Task, result: Result<(), String>) -> Result<(), String> {
+        result.inspect_err(|reason| {
+            crate::app_log!(
+                "warn",
+                "plugin.runtime",
+                "permissionDenied",
+                "插件提交的任务会用到别人管的资源库，或者看不出用谁的，宿主拒绝执行。",
+                serde_json::json!({
+                    "pluginId": self.plugin_id,
+                    "operation": task.protocol_id,
+                    "taskId": task.task_id,
+                    "reason": reason,
+                })
+            );
+        })
+    }
+
+    /// 任务会让宿主带着别的来源插件的凭据做事时，交回拒绝的原因。
+    ///
+    /// 算法：先按协议找出任务写的资源库或插件，再看归谁管。本机的和自己的放行，别人的、找不到的和读不懂的都拒绝。
+    /// 没有写在这里的协议也拒绝，新开放一个任务时必须先想清楚它会用到谁的资源库。
+    fn examine(&self, task: &Task) -> Result<(), String> {
+        let library = match task.protocol_id.as_str() {
+            PROTOCOL_PLAYBACK_PREPARE => request::<PlaybackPrepare>(task)?.repo_id,
+            PROTOCOL_THUMBNAIL_REQUEST => request::<ThumbnailRequestTask>(task)?.repo_id,
+            PROTOCOL_REPOSITORY_SYNC => request::<RepositorySync>(task)?.repo_id,
+            PROTOCOL_REPOSITORY_RELOCATE => request::<RepositoryRelocate>(task)?.repo_id,
+            PROTOCOL_GATHER => request::<EntryGather>(task)?.repo_id,
+            PROTOCOL_EAGLE_IMPORT => request::<EagleImport>(task)?.repo_id,
+            PROTOCOL_ENTRY_COPY => request::<EntryCopy>(task)?.repo_id,
+            PROTOCOL_ENTRY_MOVE => request::<EntryMove>(task)?.repo_id,
+            PROTOCOL_ENTRY_DELETE => match request::<EntryDelete>(task)? {
+                EntryDeleteRequest::Single(request) => request.repo_id,
+                EntryDeleteRequest::Batch { repo_id, .. } => repo_id,
+            },
+            PROTOCOL_REPOSITORY_CREATE => {
+                let request = request::<RepositoryCreate>(task)?;
+                return self.check_owners(&self.owners.of_creating(&request)?);
+            }
+            PROTOCOL_REPOSITORY_IMPORT => {
+                let request = request::<RepositoryImport>(task)?;
+                return self.check_owners(&self.owners.of_importing(&request)?);
+            }
+            PROTOCOL_REPOSITORY_ATTACH => {
+                let request = request::<RepositoryAttach>(task)?;
+                return self.check_owners(&self.owners.of_folder(&request)?);
+            }
+            PROTOCOL_PLAYLIST_DOWNLOAD => {
+                let library = request::<PlaylistDownload>(task)?.source_repository_id;
+                // 宿主用的时候也这样去掉两头的空白。
+                let library = library.unwrap_or_default().trim().to_string();
+                return match self.owners.of_library(&library)? {
+                    LibraryOwner::Plugin(owner) if owner == self.plugin_id => Ok(()),
+                    _ => Err(format!("歌单只能从自己的资源库下载，不能借「{library}」的")),
+                };
+            }
+            PROTOCOL_ENTRY_TAKE => {
+                let items = request::<EntryTake>(task)?.items;
+                let mut downloads = items.iter().filter_map(|item| item.download.as_ref());
+                return match downloads.find(|download| download.plugin_id != self.plugin_id) {
+                    Some(other) => Err(format!(
+                        "取用只能用自己的下载动作，不能借 {} 的",
+                        other.plugin_id
+                    )),
+                    None => Ok(()),
+                };
+            }
+            // 只改宿主数据库里的元数据，不调来源插件。
+            PROTOCOL_REPOSITORY_ACTION_RUN => return Ok(()),
+            other => return Err(format!("没有写明任务 {other} 会用到谁的资源库")),
+        };
+        self.check_owners(&[self.owners.of_library(&library)?])
+    }
+
+    /// 本机的和自己的放行。
+    fn check_owners(&self, owners: &[LibraryOwner]) -> Result<(), String> {
+        let foreign = owners.iter().find_map(|owner| match owner {
+            LibraryOwner::Plugin(owner) if *owner != self.plugin_id => Some(owner),
+            _ => None,
+        });
+        match foreign {
+            Some(owner) => Err(format!(
+                "只能用本机资源库和自己的来源资源库，这个由 {owner} 管"
+            )),
+            None => Ok(()),
+        }
+    }
+}
 
 /// 单个进程内插件看到的任务网关：提交前查权限，查询和取消只限本插件提交的任务。
 pub(crate) struct PermissionedTaskGateway {
     plugin_id: String,
-    owner: LibraryOwner,
+    borrowing: Arc<Borrowing>,
     permissions: Vec<String>,
-    inner: Arc<dyn PluginTaskGateway>,
+    inner: Arc<dyn GuardedTasks>,
     owned: Mutex<OwnedTasks>,
 }
 
@@ -370,32 +514,19 @@ impl OwnedTasks {
 impl PermissionedTaskGateway {
     pub(crate) fn new(
         manifest: &PluginManifest,
-        inner: Arc<dyn PluginTaskGateway>,
-        owner: LibraryOwner,
+        inner: Arc<dyn GuardedTasks>,
+        owners: Arc<dyn LibraryOwners>,
     ) -> Self {
         Self {
-            owner,
+            borrowing: Arc::new(Borrowing {
+                plugin_id: manifest.plugin_id.clone(),
+                owners,
+            }),
             plugin_id: manifest.plugin_id.clone(),
             permissions: manifest.permissions.clone(),
             inner,
             owned: Mutex::new(OwnedTasks::default()),
         }
-    }
-
-    /// 要借别的插件下载时说明借了谁的。歌单的下载由宿主带着那个资源库的凭据去调它的来源插件，和取用一样只准用自己的。
-    fn borrowed_download(&self, task: &Task) -> Option<String> {
-        if let Some(other) = foreign_download(task, &self.plugin_id) {
-            return Some(format!("取用只能用自己的下载动作，不能借 {other} 的"));
-        }
-        if task.protocol_id != PROTOCOL_PLAYLIST_DOWNLOAD {
-            return None;
-        }
-        let payload = task.payload.to_value();
-        let library = payload.get("sourceRepositoryId").and_then(Value::as_str);
-        // 宿主用的时候也这样去掉两头的空白。
-        let library = library.unwrap_or_default().trim();
-        let own = (self.owner)(library).is_some_and(|owner| owner == self.plugin_id);
-        (!own).then(|| format!("歌单只能从自己的资源库下载，不能借「{library}」的"))
     }
 
     fn denied(&self, route: &str, message: String) -> PluginHostError {
@@ -449,7 +580,11 @@ impl PluginTaskGateway for PermissionedTaskGateway {
                 );
                 return Err(self.denied(ROUTE, format!("宿主不开放任务 {}", task.protocol_id)));
             };
-            for requirement in requirements {
+            for requirement in requirements
+                .iter()
+                .copied()
+                .chain(payload_task_requirements(task))
+            {
                 require(
                     &self.plugin_id,
                     &self.permissions,
@@ -458,22 +593,11 @@ impl PluginTaskGateway for PermissionedTaskGateway {
                 )
                 .map_err(|error| self.denied(ROUTE, error.message))?;
             }
-            if let Some(reason) = self.borrowed_download(task) {
-                crate::app_log!(
-                    "warn",
-                    "plugin.runtime",
-                    "permissionDenied",
-                    "插件提交的任务要借别的插件下载，宿主拒绝执行。",
-                    serde_json::json!({
-                        "pluginId": self.plugin_id,
-                        "operation": task.protocol_id,
-                        "reason": reason,
-                    })
-                );
-                return Err(self.denied(ROUTE, reason));
-            }
+            self.borrowing
+                .check(task)
+                .map_err(|reason| self.denied(ROUTE, reason))?;
         }
-        let handles = self.inner.submit_batch(batch)?;
+        let handles = self.inner.submit_guarded(batch, self.borrowing.clone())?;
         if let Ok(mut owned) = self.owned.lock() {
             for handle in &handles {
                 owned.insert(handle.task_id.clone());

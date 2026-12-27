@@ -81,6 +81,11 @@ impl Library {
 
     /// 同上，第三项是内容变了的文件上这个插件以前填的。
     fn sync_changed(&self, files: &[(&str, Value, Option<Value>)]) -> Value {
+        self.answer(files)["defaultsByPath"].clone()
+    }
+
+    /// 同步一批文件的整个答复。
+    fn answer(&self, files: &[(&str, Value, Option<Value>)]) -> Value {
         let entries: Vec<_> = files
             .iter()
             .map(|(name, metadata, reread)| {
@@ -106,7 +111,7 @@ impl Library {
             payload: json!({ "entries": entries }),
             runtime: Default::default(),
         });
-        answer.expect("batch")["defaultsByPath"].clone()
+        answer.expect("batch")
     }
 
     /// 把全部文件一次交过去。

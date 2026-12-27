@@ -3,6 +3,7 @@
 use super::super::candidates::read_candidates;
 use super::super::sync_defaults::metadata_defaults_for_files;
 use super::*;
+use crate::services::plugin_permissions::{LibraryOwner, LibraryOwners};
 
 /// 测试里没有宿主接调用，所以过了权限检查的调用会以宿主错误失败，正好和被拦下的区分开。
 fn install_parser(state: &RepositoryState, permissions: &[&str]) {
@@ -143,5 +144,90 @@ fn a_denied_parser_only_fails_its_own_batch() {
         !called.contains("readRepository"),
         "声明了权限就不能再说缺权限：{called}"
     );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// 任务网关问资源库归谁：登记过的、要新建的、文件夹里元数据写着的。
+#[test]
+fn library_owners_come_from_the_registry_the_request_and_the_folder() {
+    let (state, root, repo_root, _) = create_test_state("library-owners");
+    let repo_id = create_repository_without_initial_sync(&state, &repo_root);
+    let other = || LibraryOwner::Plugin(NETEASE_CLOUD_MUSIC_PLUGIN_ID.to_string());
+    let register = |owner: &str| {
+        let registry = Connection::open(&state.registry_path).unwrap();
+        registry
+            .execute(
+                "UPDATE repositories SET backend_plugin_id = ?1 WHERE repo_id = ?2",
+                params![owner, repo_id],
+            )
+            .unwrap();
+    };
+    let open = |repo_id: Option<&str>, folder: &Path| {
+        state.of_creating(&RepositoryMutationRequest {
+            repo_id: repo_id.map(str::to_string),
+            name: "新的".to_string(),
+            path: folder.to_string_lossy().to_string(),
+            backend_plugin_id: None,
+            backend_config: None,
+            skip_initial_sync: false,
+        })
+    };
+    let attach = |folder: &Path| {
+        state.of_folder(&RepositoryFolderRequest {
+            path: folder.to_string_lossy().to_string(),
+        })
+    };
+    let uses = |owners: Result<Vec<LibraryOwner>, String>| owners.unwrap().contains(&other());
+
+    assert_eq!(state.of_library(&repo_id), Ok(LibraryOwner::Local));
+    assert!(state.of_library("没有").is_err());
+    let empty = root.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    assert!(!uses(open(None, &empty)) && !uses(attach(&empty)));
+
+    // 编号已经是别人的：新建会改写那条登记。
+    register(NETEASE_CLOUD_MUSIC_PLUGIN_ID);
+    assert_eq!(state.of_library(&repo_id), Ok(other()));
+    assert!(uses(open(Some(&repo_id), &empty)));
+    assert!(uses(open(Some(&repo_id.to_uppercase()), &empty)));
+    assert!(uses(attach(&repo_root)), "元数据里的编号也算");
+    assert!(uses(open(Some("another"), &repo_root)), "路径已经登记");
+    // 导入照元数据里的编号，请求里写什么都不影响。
+    let import = |repo_id: Option<&str>, folder: &Path| {
+        state.of_importing(&RepositoryMutationRequest {
+            repo_id: repo_id.map(str::to_string),
+            name: "新的".to_string(),
+            path: folder.to_string_lossy().to_string(),
+            backend_plugin_id: None,
+            backend_config: None,
+            skip_initial_sync: false,
+        })
+    };
+    assert!(!uses(import(Some(&repo_id), &empty)));
+    let copy = root.join("copy");
+    fs::create_dir_all(repository_meta_dir(&copy)).unwrap();
+    let file = |root: &Path| repository_meta_dir(root).join(REPO_METADATA_FILE_NAME);
+    fs::copy(file(&repo_root), file(&copy)).unwrap();
+    assert!(uses(import(Some("mine"), &copy)));
+    // 来源的地址不当成本机文件夹去找，先认来源；测试里的来源插件没有运行时，和执行时报一样的错。
+    let address = RepositoryFolderRequest {
+        path: "netease-cloud-music://account/1".to_string(),
+    };
+    let refused = state.of_folder(&address).unwrap_err();
+    assert!(refused.contains("backend plugin id"), "{refused}");
+    let executed = state.attach_repository_folder(address).map(|_| ());
+    assert_eq!(executed.unwrap_err(), refused);
+    register(LOCAL_FILESYSTEM_PLUGIN_ID);
+    assert!(!uses(attach(&repo_root)));
+
+    // 文件夹里的元数据写着别的来源，导入和挂载时会照它的来。
+    let metadata = repository_meta_dir(&repo_root).join(REPO_METADATA_FILE_NAME);
+    let written = fs::read_to_string(&metadata).unwrap();
+    assert!(written.contains(LOCAL_FILESYSTEM_PLUGIN_ID));
+    let changed = written.replace(LOCAL_FILESYSTEM_PLUGIN_ID, NETEASE_CLOUD_MUSIC_PLUGIN_ID);
+    fs::write(&metadata, changed).unwrap();
+    assert!(uses(open(None, &repo_root)) && uses(attach(&repo_root)));
+    fs::write(&metadata, "坏了").unwrap();
+    assert!(attach(&repo_root).is_err(), "读不懂的不能当成没有");
     let _ = fs::remove_dir_all(root);
 }

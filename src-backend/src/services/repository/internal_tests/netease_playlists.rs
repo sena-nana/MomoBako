@@ -26,11 +26,12 @@ fn find_existing_repository_for_backend_matches_netease_account_id() {
         root_path: "",
         status: "ready",
     };
-    upsert_registry_entry(
+    register_repository(
         &registry,
         Path::new("netease-cloud-music://account/123"),
         &seed,
         &backend,
+        Arrival::Created,
     )
     .expect("registry entry should be stored");
 
@@ -72,11 +73,12 @@ fn find_existing_repository_for_backend_matches_numeric_netease_account_id() {
         root_path: "",
         status: "ready",
     };
-    upsert_registry_entry(
+    register_repository(
         &registry,
         Path::new("netease-cloud-music://account/123"),
         &seed,
         &backend,
+        Arrival::Created,
     )
     .expect("registry entry should be stored");
 
@@ -139,8 +141,14 @@ fn list_repositories_reports_netease_local_cache_statuses() {
             root_path: "",
             status: "ready",
         };
-        upsert_registry_entry(&registry, Path::new(&path), &seed, &backend)
-            .expect("registry entry should be stored");
+        register_repository(
+            &registry,
+            Path::new(&path),
+            &seed,
+            &backend,
+            Arrival::Created,
+        )
+        .expect("registry entry should be stored");
     }
 
     let repositories = state.list_repositories().expect("repositories should list");
@@ -214,15 +222,17 @@ fn configure_netease_repository_cache_updates_registry_metadata_and_moves_state(
         root_path: "",
         status: "ready",
     };
-    upsert_registry_entry(
+    register_repository(
         &registry,
         Path::new("netease-cloud-music://account/123"),
         &seed,
         &backend,
+        Arrival::Created,
     )
     .expect("registry entry should be stored");
-    let old_meta_dir =
-        repository_state_storage_dir(&service_root, "netease-one").join(REPO_META_DIR);
+    let old_meta_dir = repository_state_storage_dir(&service_root, "netease-one")
+        .unwrap()
+        .join(REPO_META_DIR);
     fs::create_dir_all(old_meta_dir.join("indexes")).expect("old index dir should be created");
     fs::write(old_meta_dir.join("indexes").join("legacy.json"), "{}")
         .expect("old index should be written");
