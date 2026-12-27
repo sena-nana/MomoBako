@@ -171,7 +171,7 @@ const REASONS = {
   downloadTimeout: "下载太久，停下了",
   downloadFailed: "文件下载不下来",
   addressRefused: "这个网址指向本机或内网，MomoBako 不去下载",
-  privateAddressRefused: "这个网址在内网，而所在的网页不在，MomoBako 不去下载",
+  privateAddressRefused: "这个网址在内网，和所在的网页不是同一个地址，MomoBako 不去下载",
   duplicateTarget: "那个文件夹里已经有同名的了",
   invalidTargetPath: "找不到选的文件夹",
   repoNotFound: "选的资源库不在了",

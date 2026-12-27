@@ -239,7 +239,7 @@ impl<'a> ExternalDownload<'a> {
         let route = self.limits.addresses.route(&found, *from_public)?;
         *from_public |= !route.private;
         if route.private {
-            from.may_reach_private(host, &self.limits.addresses, self.limits.stall)?;
+            from.may_reach_private(host, &self.limits.addresses)?;
         }
         if route.addresses.is_empty() {
             crate::app_log!(

@@ -28,37 +28,25 @@ pub(super) struct AskedFrom<'a> {
 }
 
 impl AskedFrom<'_> {
-    /// 能不能去内网的 `host` 取：给出的每个网页都要和它同一个主机，或者自己也只在内网。
+    /// 能不能去内网的 `host` 取：给出的每个网页都要和它同一个主机，或者网址里写的就是内网的 IP。
     ///
+    /// 网页是域名时不去解析它：域名指到哪由它的主人定，问两次可以得到两个答案，只能证明它自己那个主机。
     /// 一个网页都没给时，配过对的本机程序照它说的办，浏览器来的拒绝。
     pub(super) fn may_reach_private(
         &self,
         host: &str,
         rules: &AddressRules,
-        limit: Duration,
     ) -> Result<(), ExternalRequestError> {
         if self.browser && self.page.is_none() {
             return Err(private_refused());
         }
-        for page in [self.page, self.frame].into_iter().flatten() {
-            let page = Url::parse(page).ok();
-            let page = page.filter(|page| matches!(page.scheme(), "http" | "https"));
-            let page = page.as_ref().and_then(|page| {
-                let port = page.port_or_known_default().unwrap_or_default();
-                Some((page.host_str()?, port))
-            });
-            let Some((name, port)) = page else {
-                return Err(private_refused());
-            };
-            if name == host {
-                continue;
-            }
-            let found = resolve(name, port, limit)?;
-            if !rules.route(&found, false).is_ok_and(|route| route.private) {
-                return Err(private_refused());
-            }
-        }
-        Ok(())
+        let allowed = [self.page, self.frame].into_iter().flatten().all(|page| {
+            Url::parse(page).is_ok_and(|page| {
+                matches!(page.scheme(), "http" | "https")
+                    && (page.host_str() == Some(host) || rules.is_private_literal(&page))
+            })
+        });
+        allowed.then_some(()).ok_or_else(private_refused)
     }
 }
 
@@ -148,6 +136,13 @@ impl AddressRules {
         }
     }
 
+    /// 网址里直接写着内网的 IP。
+    fn is_private_literal(&self, url: &Url) -> bool {
+        let host = url.host_str().unwrap_or_default();
+        let address = host.trim_matches(['[', ']']).parse::<IpAddr>();
+        address.is_ok_and(|address| self.reach(address) == Reach::Private)
+    }
+
     /// 从一个名字解析出的地址里挑能连的。`from_public` 是前面已经到过公网，这时不许再进局域网。
     ///
     /// 有公网地址就只连公网的：同一个名字既指公网又指局域网，多半是想绕进来。
@@ -189,7 +184,9 @@ fn refused() -> ExternalRequestError {
 fn private_refused() -> ExternalRequestError {
     ExternalRequestError {
         code: "privateAddressRefused",
-        message: "the address is in a private network, the page asking for it is not".to_string(),
+        message:
+            "the address is in a private network and the page asking for it is on another host"
+                .to_string(),
         retryable: false,
     }
 }
@@ -329,7 +326,6 @@ mod tests {
     /// 公网的网页不能把人指进内网，网页自己也在内网的可以。
     #[test]
     fn a_public_page_cannot_lead_into_the_private_network() {
-        let limit = Duration::from_secs(5);
         let nas = "192.168.1.5";
         let asked = |browser, page, frame| {
             let from = AskedFrom {
@@ -337,26 +333,42 @@ mod tests {
                 page,
                 frame,
             };
-            let answer = from.may_reach_private(nas, &RULES, limit);
+            let answer = from.may_reach_private(nas, &RULES);
             answer.map_err(|error| error.code)
         };
         let refused = Err("privateAddressRefused");
         let public = Some("https://1.1.1.1/page");
         let same = Some("http://192.168.1.5:8080/photos");
         let near = Some("http://10.0.0.2/");
+        let near_v6 = Some("https://[fd00::2]/");
         assert_eq!(asked(false, None, None), Ok(()), "本机程序直接给的");
         assert_eq!(asked(true, None, None), refused);
         assert_eq!(asked(true, None, same), refused);
         for browser in [true, false] {
             assert_eq!(asked(browser, public, None), refused);
             assert_eq!(asked(browser, same, None), Ok(()));
-            assert_eq!(asked(browser, near, near), Ok(()));
+            assert_eq!(asked(browser, near, near_v6), Ok(()));
             // 内网的框架嵌在公网网页里，和反过来，都不行。
             assert_eq!(asked(browser, public, same), refused);
             assert_eq!(asked(browser, same, public), refused);
-            for page in ["", "about:srcdoc", "file:///a.html", "http://127.0.0.1/"] {
+            for page in [
+                "",
+                "about:srcdoc",
+                "file:///a.html",
+                "http://127.0.0.1/",
+                // 域名不算，解析到哪都不算。
+                "http://nas.local/",
+                "http://192.168.1.5.example.com/",
+            ] {
                 assert_eq!(asked(browser, Some(page), None), refused, "{page}");
             }
         }
+        let by_name = AskedFrom {
+            browser: true,
+            page: Some("http://nas.local:5000/photos"),
+            frame: None,
+        };
+        assert!(by_name.may_reach_private("nas.local", &RULES).is_ok());
+        assert!(by_name.may_reach_private("other.local", &RULES).is_err());
     }
 }
