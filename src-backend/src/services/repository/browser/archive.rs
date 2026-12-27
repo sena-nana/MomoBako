@@ -71,19 +71,21 @@ fn entry_index(archive: &OpenArchive, inside: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("包里没有这个文件：{inside}"))
 }
 
-/// 包里的一个文件，或一个文件夹连同下级，取到临时目录里，交回绝对路径。
-pub(crate) fn archive_file(outer_file: &Path, path: &str) -> Result<PathBuf, String> {
-    let stop = || Ok(());
-    match locate(outer_file, path, &stop)? {
-        Ok(place) if place.archive.folders.contains_key(&place.inside) => {
-            place.archive.folder(&place.inside, &stop)
-        }
-        Ok(place) => {
-            let index = entry_index(&place.archive, &place.inside)?;
-            place.archive.file(index, &stop)
-        }
-        Err(locked) => Err(format!("{} 有密码，先打开它输密码", locked.archive_path)),
-    }
+/// 包里的一个文件，或一个文件夹连同下级，取到临时目录里，交回绝对路径和这个包。包关掉、又没人拿着它时
+/// 临时目录跟着删，用完以前别放手。
+pub(crate) fn archive_file(
+    outer_file: &Path,
+    path: &str,
+    stop: mutsuki_host::Stop,
+) -> Result<(PathBuf, Arc<OpenArchive>), String> {
+    let place = locate(outer_file, path, stop)?
+        .map_err(|locked| format!("{} 有密码，先打开它输密码", locked.archive_path))?;
+    let archive = place.archive;
+    let file = match archive.folders.contains_key(&place.inside) {
+        true => archive.folder(&place.inside, stop)?,
+        false => archive.file(entry_index(&archive, &place.inside)?, stop)?,
+    };
+    Ok((file, archive))
 }
 
 /// 用密码打开一个包并留着。密码不对时交回要密码的状态。

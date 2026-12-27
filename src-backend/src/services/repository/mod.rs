@@ -97,6 +97,7 @@ use self::browser::locate;
 pub(crate) use self::browser::{
     archive_file, archive_thumbnail, browse_archive, outer_archive, unlock_archive,
 };
+pub use self::cancellation::CANCELLED;
 pub(crate) use self::cancellation::{CancellationCheck, NeverCancelled};
 pub(crate) use self::candidates::ParsedCandidates;
 use self::candidates::*;
@@ -166,7 +167,7 @@ use self::sync_incremental::{
 };
 use self::sync_metadata::*;
 use self::sync_moves::*;
-pub(crate) use self::take::{clear_staging, free_bytes, Take};
+pub(crate) use self::take::{clear_secret_staging, clear_staging, free_bytes, Take};
 #[cfg(test)]
 pub(crate) use self::test_plugin::{
     call_local_filesystem, disable_local_filesystem_adapter, enable_local_filesystem_adapter,

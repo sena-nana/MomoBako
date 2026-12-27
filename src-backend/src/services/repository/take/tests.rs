@@ -399,7 +399,7 @@ fn a_full_disk_is_said_before_anything_is_written() {
     let error = shelf
         .run_with(request, &NeverCancelled, Some(1000))
         .unwrap_err();
-    assert_eq!(error, DISK_FULL);
+    assert!(error.starts_with("磁盘写满了。已经写好的留着"), "{error}");
 }
 
 #[test]
@@ -576,37 +576,177 @@ fn staging_hands_out_the_original_place_and_a_picture() {
 }
 
 #[test]
-fn staged_files_are_limited_and_cleared() {
-    let root = super::super::test_support::unique_temp_dir("take-trim");
-    let put = |bytes: usize| {
-        let staging = Staging::create(&root, 100).unwrap();
-        fs::write(staging.work_file().unwrap(), vec![0; bytes]).unwrap();
-        staging
+fn an_empty_folder_is_said_not_skipped() {
+    let shelf = Shelf::new("take-empty", &[("a.txt", b"one")]);
+    fs::create_dir_all(shelf.library.join("空")).unwrap();
+    let done = shelf
+        .run(shelf.request(&["空", "a.txt"], shelf.folder()))
+        .unwrap();
+    assert_eq!((done.files.len(), done.failed.len()), (1, 1));
+    assert!(done.failed[0].path == "空" && done.failed[0].reason.contains("空文件夹"));
+    let error = shelf
+        .run(shelf.request(&["空"], shelf.folder()))
+        .unwrap_err();
+    assert!(error.contains("空文件夹"), "{error}");
+}
+
+/// 选中的文件夹建不了：只算它没成，前后的照样写。
+#[test]
+fn a_folder_that_cannot_be_made_fails_alone() {
+    let shelf = Shelf::new(
+        "take-folder-fails",
+        &[("a.txt", b"one"), ("f/b.txt", b"two"), ("c.txt", b"three")],
+    );
+    let request = shelf.request(&["a.txt", "f", "c.txt"], shelf.folder());
+    let take = Take {
+        state: &shelf.state,
+        cancellation: &NeverCancelled,
+        // 写完第一个就把目标文件夹拿走。
+        report: &|progress| {
+            if (progress.current, progress.label.as_str()) == (1, "a.txt") {
+                let _ = fs::remove_dir_all(shelf.out());
+            }
+        },
+        free_bytes: &|_| None,
     };
-    let first = put(30);
-    first.keep();
-    drop(first);
-    assert!(put(101).check_size().is_err());
-    std::thread::sleep(Duration::from_millis(20));
-    let second = put(40);
-    second.keep();
-    let kept = second.path().to_path_buf();
-    drop(second);
-    // 下一次取用时超过一半，最早的先走。
-    drop(put(1));
-    assert_eq!(names(&root.join("take")).len(), 1);
-    assert!(kept.is_dir());
-    // 启动时只清放了一天的。
-    clear_staging(&root);
-    assert!(kept.is_dir());
-    let old = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
-    #[cfg(unix)]
-    {
-        File::open(&kept).unwrap().set_modified(old).unwrap();
-        clear_staging(&root);
-        assert!(!kept.exists());
+    let done = take.run(request).unwrap();
+    assert_eq!((done.files.len(), done.failed.len()), (2, 1));
+    assert!(done.failed[0].path == "f" && done.failed[0].reason.contains("写不进去"));
+    assert_eq!(names(&shelf.out()), ["c.txt"]);
+}
+
+/// 标签和评分写不成：压缩包照样收尾，说一声没带上。
+#[test]
+fn an_archive_survives_without_its_details() {
+    let shelf = Shelf::new("take-details", &[("a.txt", b"one")]);
+    // 暂存目录的位置被一个文件占着，写信息用的临时文件建不了。
+    fs::write(shelf.state.root_path().join("take"), b"").unwrap();
+    let target = TakeTarget::Archive {
+        path: shelf.out().join("a.zip").display().to_string(),
+        naming: TakeNaming::Original,
+        metadata: true,
+    };
+    let done = shelf.run(shelf.request(&["a.txt"], target)).unwrap();
+    assert!(done.failed[0].reason.contains("标签和评分没有带上"));
+    let archive = zip::ZipArchive::new(File::open(done.output.unwrap()).unwrap()).unwrap();
+    assert_eq!(archive.len(), 1);
+}
+
+/// 写到一半的一个从包里撤掉以后，前后的都还打得开。
+#[cfg(unix)]
+#[test]
+fn an_archive_drops_only_the_file_that_broke() {
+    let shelf = Shelf::new("take-abort", &[("a.txt", b"one"), ("f/b.txt", b"two")]);
+    let place = shelf.root.join("a.zip");
+    let mut output = ArchiveOutput::create(&place).map(Output::Archive).unwrap();
+    let copying = Copying {
+        cancellation: &NeverCancelled,
+        wrote: &|_| {},
+    };
+    let mut put = |name: &str| {
+        let file = shelf.library.join(name);
+        output.put("", &Name::file(name), &file, &copying)
+    };
+    assert!(put("a.txt").is_ok());
+    // 文件夹打得开、读不出内容。
+    assert!(matches!(put("f"), Err(Halt::Skip(_))));
+    assert!(put("f/b.txt").is_ok());
+    assert!(output.finish().is_ok());
+    let mut archive = zip::ZipArchive::new(File::open(place).unwrap()).unwrap();
+    assert_eq!(archive.len(), 2);
+    let mut text = String::new();
+    archive
+        .by_index(1)
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, "two");
+}
+
+#[cfg(unix)]
+#[test]
+fn links_inside_the_library_are_followed_but_not_into_its_own_data() {
+    let shelf = Shelf::new(
+        "take-links-in",
+        &[("别处/a.txt", b"one"), ("f/b.txt", b"two")],
+    );
+    let link = |to: &str, from: &str| {
+        std::os::unix::fs::symlink(shelf.library.join(to), shelf.library.join(from)).unwrap();
+    };
+    link("别处/a.txt", "f/a.txt");
+    let own = shelf.library.join(".momo");
+    let own = fs::read_dir(own).unwrap().flatten();
+    let own = own.map(|entry| entry.path()).find(|path| path.is_file());
+    link(own.unwrap().to_str().unwrap(), "f/数据");
+    let done = shelf.run(shelf.request(&["f"], shelf.folder())).unwrap();
+    assert_eq!(names(&shelf.out().join("f")), ["a.txt", "b.txt"]);
+    assert_eq!(done.failed.len(), 1);
+    assert!(done.failed[0].reason.contains("自己的数据"), "{done:?}");
+}
+
+#[test]
+fn another_library_is_no_destination_either() {
+    let shelf = Shelf::new("take-other", &[("a.txt", b"one")]);
+    let other = shelf.root.join("另一个");
+    fs::create_dir_all(&other).unwrap();
+    create_repository_without_initial_sync(&shelf.state, &other);
+    let target = TakeTarget::Folder {
+        path: other.join("导出").display().to_string(),
+        naming: TakeNaming::Original,
+        metadata: false,
+    };
+    let error = shelf.run(shelf.request(&["a.txt"], target)).unwrap_err();
+    assert!(error.contains("在资源库「"), "{error}");
+    assert!(!other.join("导出").exists());
+}
+
+/// 资源库里记着、磁盘上在别处的：在的带上，没下载的和原件没了的逐个说清楚，不悄悄少。
+#[test]
+fn entries_kept_elsewhere_are_all_accounted_for() {
+    let files: [(&str, &[u8]); 5] = [
+        ("云/a.txt", b"one"),
+        ("云/深/b.txt", b"two"),
+        ("云/c.txt", b"three"),
+        ("云-不是.txt", b"no"),
+        ("云/d.txt", b"four"),
+    ];
+    let shelf = Shelf::new("take-elsewhere", &files);
+    let repo = shelf.state.load_repository_record(&shelf.repo_id).unwrap();
+    let connection = shelf
+        .state
+        .open_repository_connection(&shelf.repo_id, &repo.summary.path, &repo.backend_record)
+        .unwrap();
+    let elsewhere = shelf.root.join("别处");
+    fs::rename(shelf.library.join("云"), &elsewhere).unwrap();
+    for (path, place) in [
+        ("云/a.txt", "a.txt"),
+        ("云/深/b.txt", "深/b.txt"),
+        ("云/c.txt", "没了"),
+    ] {
+        connection
+            .execute(
+                "UPDATE assets SET local_absolute_path = ?1 WHERE path = ?2",
+                [&elsewhere.join(place).display().to_string(), path],
+            )
+            .unwrap();
     }
-    #[cfg(not(unix))]
-    let _ = old;
-    let _ = fs::remove_dir_all(root);
+    connection
+        .execute(
+            "UPDATE assets SET local_absolute_path = NULL WHERE path = '云/d.txt'",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+    let done = shelf
+        .run(shelf.request(&["云", "云/a.txt"], shelf.folder()))
+        .unwrap();
+    assert_eq!(names(&shelf.out()), ["a.txt", "云"]);
+    assert_eq!(names(&shelf.out().join("云")), ["a.txt", "深"]);
+    let failed = done.failed.iter();
+    let failed = failed.map(|failure| (failure.path.as_str(), failure.reason.as_str()));
+    let failed = failed.collect::<Vec<_>>();
+    assert!(
+        matches!(failed[..], [("云/c.txt", gone), ("云/d.txt", _)] if gone.contains("原件不在了")),
+        "{failed:?}"
+    );
 }

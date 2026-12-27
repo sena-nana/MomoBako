@@ -1,10 +1,12 @@
 //! Momo task runtime 的有界队列、终态与 ABI 回归测试。
 
 use super::*;
-use crate::services::mutsuki_runner::protocols::{PROTOCOL_ENTRY_DELETE, PROTOCOL_REPOSITORY_SYNC};
+use crate::services::mutsuki_runner::protocols::{
+    EntryTake, PROTOCOL_ENTRY_DELETE, PROTOCOL_REPOSITORY_SYNC,
+};
 use crate::services::repository::{
     test_support::{create_repository_without_initial_sync, create_test_state},
-    SyncRequest,
+    SyncRequest, TakeItem, TakeNaming, TakeRequest, TakeTarget,
 };
 use crate::services::runtime::{
     external_api::build_external_connection_status, watcher::RepositoryWatcher,
@@ -366,4 +368,64 @@ fn awaited_task_failure_returns_the_domain_message() {
     );
     assert!(!error.contains("[protocol."), "不该带路由：{error}");
     assert!(!error.contains("String("), "不该带证据的调试格式：{error}");
+}
+
+/// 后台通道占满时：备给剪贴板的走交互通道，马上有结果；排着队的导出可以按编号取消，不等前面的。
+#[test]
+fn staging_skips_the_background_queue_and_queued_exports_can_be_cancelled() {
+    let fixture = RuntimeFixture::new("take-lanes");
+    fs::write(fixture.repo_root.join("a.txt"), b"a").unwrap();
+    let runtime = MomoTaskRuntime::new(fixture.runtime.clone());
+    let held = fixture.runtime.write_lock.lock().unwrap();
+    for index in 0..BACKGROUND_WORKERS {
+        let id = format!("blocker-{index}");
+        let request = repository_sync_request(&fixture.repo_id, &id, &id);
+        runtime.submit_batch(request.batch).unwrap();
+    }
+    let out = fixture.root.join("交付");
+    let request = |target| TakeRequest {
+        repo_id: fixture.repo_id.clone(),
+        items: vec![TakeItem {
+            path: "a.txt".into(),
+            download: None,
+        }],
+        convert: None,
+        picture: false,
+        target,
+    };
+    let staged = runtime.run::<EntryTake>(request(TakeTarget::Staging));
+    assert_eq!(staged.unwrap().result.files.len(), 1);
+
+    let reserved = runtime.reserve("take.1".into()).unwrap();
+    assert!(runtime.reserve("take.1".into()).is_err(), "编号正在用");
+    let export = request(TakeTarget::Folder {
+        path: out.display().to_string(),
+        naming: TakeNaming::Original,
+        metadata: false,
+    });
+    let again = export.clone();
+    let waiting = thread::spawn(move || reserved.run::<EntryTake>(export));
+    let queued = || {
+        let snapshots = runtime.progress_snapshots();
+        snapshots
+            .iter()
+            .any(|one| one.task_id == "take.1" && one.status == "queued")
+    };
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    while !queued() {
+        assert!(Instant::now() < deadline, "导出没有排上队");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(runtime.cancel("take.1"));
+    let error = waiting.join().unwrap().err().unwrap();
+    assert!(error.contains(CANCELLED), "{error}");
+    assert!(!runtime.cancel("take.1"), "已经结束了");
+
+    // 占好了还没提交就取消：提交时直接算取消。
+    let reserved = runtime.reserve("take.2".into()).unwrap();
+    assert!(runtime.cancel("take.2"));
+    assert!(reserved.run::<EntryTake>(again).is_err());
+    drop(runtime.reserve("take.2".into()).unwrap());
+    drop(held);
+    assert!(!out.exists());
 }

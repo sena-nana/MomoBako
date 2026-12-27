@@ -21,4 +21,4 @@ pub use protocols::{
     PROTOCOL_REPOSITORY_IMPORT, PROTOCOL_REPOSITORY_RELOCATE, PROTOCOL_REPOSITORY_SYNC,
     PROTOCOL_THUMBNAIL_REQUEST,
 };
-pub use task_runtime::MomoTaskRuntime;
+pub use task_runtime::{MomoTaskRuntime, ReservedTask};

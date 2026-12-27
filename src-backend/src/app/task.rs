@@ -1,7 +1,7 @@
 //! 长任务的提交、观察和取消。宿主提交的是类型化协议（`services::mutsuki_runner::TaskProtocol`），
 //! 拿回带类型的结果和进度事件。
 
-use crate::services::mutsuki_runner::{MomoTaskRuntime, TaskOutput, TaskProtocol};
+use crate::services::mutsuki_runner::{MomoTaskRuntime, ReservedTask, TaskOutput, TaskProtocol};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -21,6 +21,11 @@ impl TaskService {
         request: P::Request,
     ) -> Result<TaskOutput<P::Response>, String> {
         self.runtime.run::<P>(request)
+    }
+
+    /// 用宿主定的编号先占一个任务，不等待；从这时起就能按编号取消。
+    pub fn reserve(&self, task_id: String) -> Result<ReservedTask, String> {
+        self.runtime.reserve(task_id)
     }
 
     /// 返回当前可取消任务的稳定 ID 列表。

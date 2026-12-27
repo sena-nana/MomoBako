@@ -7,7 +7,7 @@ pub(crate) mod watcher;
 
 use crate::services::host_events::HostEventSink;
 use crate::services::mutsuki_host;
-use crate::services::repository::{clear_staging, RepositoryState};
+use crate::services::repository::{clear_secret_staging, clear_staging, RepositoryState};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -88,6 +88,7 @@ impl RepositoryRuntime {
     pub fn shutdown_helpers(&self) {
         // 加密包解开的内容不留在磁盘上。
         crate::services::mutsuki_host::close_all_archives();
+        clear_secret_staging(&self.service_root());
         let _ = self
             .repository_state
             .shutdown_runtime_helpers()

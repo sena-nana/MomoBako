@@ -5,8 +5,10 @@ use zip::write::SimpleFileOptions;
 
 /// 一个文件没写成。
 pub(super) enum Halt {
-    /// 整件事都停下：取消了、盘满了、压缩包写坏了。
+    /// 整件事都停下：取消了、压缩包写坏了。
     Stop(String),
+    /// 盘满了，后面的也写不下。
+    Full,
     /// 只跳过这一个。
     Skip(String),
 }
@@ -47,11 +49,20 @@ impl Output {
     }
 
     /// 全部写完，交回写好的文件夹或压缩包。
-    pub(super) fn finish(self) -> Result<PathBuf, String> {
+    pub(super) fn finish(self) -> Result<PathBuf, Halt> {
         match self {
             Self::Folder(output) => Ok(output.root),
             Self::Archive(output) => output.finish(),
         }
+    }
+
+    /// 盘满了怎么说：文件夹里写好的留着，没写完的压缩包打不开，整个删掉。
+    pub(super) fn disk_full(&self) -> String {
+        match self {
+            Self::Folder(_) => "磁盘写满了。已经写好的留着，没写完的删掉了。",
+            Self::Archive(_) => "磁盘写满了，压缩包没写完，已经删掉。",
+        }
+        .to_string()
     }
 
     /// 文件在磁盘上的完整位置；压缩包里的只有包里的路径。
@@ -209,12 +220,18 @@ impl ArchiveOutput {
                     })
                 }
                 Err(_) if fs::symlink_metadata(&place).is_ok() => {}
-                Err(error) => return Err(write_failure(error).reason()),
+                Err(error) => {
+                    return Err(match write_failure(error) {
+                        Halt::Full => "磁盘写满了，压缩包建不了。".to_string(),
+                        halt => halt.reason(),
+                    })
+                }
             }
         }
         unreachable!("数字用不完")
     }
 
+    /// 没写成的这一个从包里撤掉，前面装好的不受连累。
     fn put(
         &mut self,
         folder: &str,
@@ -245,17 +262,15 @@ impl ArchiveOutput {
             .start_file(inside.as_str(), options)
             .map_err(broken)?;
         match copy(&mut source, &mut self.writer, copying) {
-            // 源文件读到一半读不下去：这一个从包里撤掉，别的照装。
-            Err(Halt::Skip(reason)) => {
+            Err(halt) => {
                 self.writer.abort_file().map_err(broken)?;
-                Err(Halt::Skip(reason))
+                Err(halt)
             }
-            Err(halt) => Err(halt.stop()),
             Ok(()) => Ok(inside),
         }
     }
 
-    fn finish(self) -> Result<PathBuf, String> {
+    fn finish(self) -> Result<PathBuf, Halt> {
         let Self {
             writer,
             place,
@@ -265,7 +280,10 @@ impl ArchiveOutput {
         writer
             .finish()
             .and_then(|file| Ok(file.sync_all()?))
-            .map_err(|error| format!("压缩包写不出来：{error}"))?;
+            .map_err(|error| match error {
+                zip::result::ZipError::Io(error) => write_failure(error),
+                error => Halt::Stop(format!("压缩包写不出来：{error}")),
+            })?;
         unfinished.done();
         Ok(place)
     }
@@ -307,14 +325,18 @@ fn copy(source: &mut File, target: &mut dyn Write, copying: &Copying<'_>) -> Res
 }
 
 impl Halt {
-    /// 不管哪一种都停下。
+    /// 没法只跳过这一个，整件事停下。
     fn stop(self) -> Self {
-        Self::Stop(self.reason())
+        match self {
+            Self::Skip(reason) => Self::Stop(reason),
+            halt => halt,
+        }
     }
 
     pub(super) fn reason(self) -> String {
         match self {
             Self::Stop(reason) | Self::Skip(reason) => reason,
+            Self::Full => "磁盘写满了".to_string(),
         }
     }
 }
@@ -327,7 +349,7 @@ fn read_failure(error: std::io::Error) -> Halt {
 fn write_failure(error: std::io::Error) -> Halt {
     use std::io::ErrorKind::{QuotaExceeded, StorageFull};
     match error.kind() {
-        StorageFull | QuotaExceeded => Halt::Stop(DISK_FULL.to_string()),
+        StorageFull | QuotaExceeded => Halt::Full,
         _ => Halt::Skip(format!("写不进去：{error}")),
     }
 }

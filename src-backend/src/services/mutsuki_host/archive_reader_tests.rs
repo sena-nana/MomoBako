@@ -7,9 +7,10 @@ use super::ui_call_tests::manifest;
 use super::*;
 use crate::app::repository::{FileBrowserService, RepositoryQueryService};
 use crate::services::repository::{
-    ArchiveBrowseRequest, ArchiveBrowseResponse, ArchiveExtractRequest, ArchiveExtractResponse,
-    ArchiveLockState, ArchiveUnlockRequest, Extraction, FileReadRequest, NeverCancelled,
-    SearchSort, ThumbnailRequest, ThumbnailResponse,
+    clear_secret_staging, ArchiveBrowseRequest, ArchiveBrowseResponse, ArchiveExtractRequest,
+    ArchiveExtractResponse, ArchiveLockState, ArchiveUnlockRequest, Extraction, FileReadRequest,
+    NeverCancelled, SearchSort, Take, TakeItem, TakeRequest, TakeTarget, ThumbnailRequest,
+    ThumbnailResponse,
 };
 
 /// 声明了压缩包、默认元数据的假插件清单。
@@ -335,4 +336,46 @@ fn files_are_put_into_the_library_and_remember_the_archive() {
     assert_eq!(whole.paths.len(), 4);
     assert_eq!(library.source_of("取出来/1.png"), "a.pak");
     assert_eq!(library.open_folders(), 1, "取的时候用的文件夹都删了");
+}
+
+/// 交给剪贴板和别的软件的是另抄的一份，包关了还在；从加密的包里取的，退出时清掉。
+#[test]
+fn files_handed_out_outlive_the_archive() {
+    let library = library(
+        "archive-take",
+        &[
+            ("a.pak", "图/1.txt|海边\n图/深/2.txt|山"),
+            ("b.pak", "密码 kouling\nx.txt|秘密"),
+        ],
+    );
+    assert_eq!(library.unlock("b.pak", "kouling"), None);
+    let stage = |path: &str| {
+        let done = Take {
+            state: &library.fixture.runtime.repository_state,
+            cancellation: &NeverCancelled,
+            report: &|_| {},
+            free_bytes: &|_| None,
+        }
+        .run(TakeRequest {
+            repo_id: library.fixture.repo_id.clone(),
+            items: vec![TakeItem {
+                path: path.to_string(),
+                download: None,
+            }],
+            convert: None,
+            picture: false,
+            target: TakeTarget::Staging,
+        });
+        done.unwrap().files
+    };
+    let [first, second] = &stage("a.pak//图")[..] else {
+        panic!("文件夹里两个文件")
+    };
+    let secret = std::path::PathBuf::from(&stage("b.pak//x.txt")[0].path);
+    close_all_archives();
+    assert_eq!(fs::read_to_string(&first.path).unwrap(), "海边");
+    assert!(second.path.ends_with("2.txt"));
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "秘密");
+    clear_secret_staging(&library.fixture.runtime.service_root());
+    assert!(!secret.exists() && std::path::Path::new(&first.path).exists());
 }

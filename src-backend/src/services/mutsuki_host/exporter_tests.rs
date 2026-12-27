@@ -114,3 +114,50 @@ fn online_entries_are_downloaded_first() {
     assert!(error.contains("本机没有"), "{error}");
     let _ = fs::remove_dir_all(library.folder.with_file_name("交付"));
 }
+
+/// 一件一件下：编号照选的次序，写完一件删一件，暂存里不会攒着两件。
+#[test]
+fn downloads_take_turns_with_the_other_files() {
+    let library = Library::with_plugin("exporter-turns", &exporter(), &[("a.txt", b"a")]);
+    let online = TakeItem {
+        path: "歌单/在线.mp3".to_string(),
+        download: Some(TakeDownload {
+            plugin_id: "user.ui-sample".to_string(),
+            method: "online.get".to_string(),
+            payload: json!({ "name": "里面" }),
+        }),
+    };
+    let staging = library.fixture.runtime.service_root().join("take");
+    let most = std::cell::Cell::new(0);
+    let count = |_| {
+        let folders = fs::read_dir(&staging).into_iter().flatten().flatten();
+        let files = folders.flat_map(|folder| fs::read_dir(folder.path()).unwrap().flatten());
+        most.set(most.get().max(files.count()));
+    };
+    let target = library.folder.with_file_name("交付");
+    let done = Take {
+        state: &library.fixture.runtime.repository_state,
+        cancellation: &NeverCancelled,
+        report: &count,
+        free_bytes: &|_| None,
+    }
+    .run(TakeRequest {
+        repo_id: library.fixture.repo_id.clone(),
+        items: vec![online.clone(), item("a.txt"), online],
+        convert: None,
+        picture: false,
+        target: TakeTarget::Folder {
+            path: target.display().to_string(),
+            naming: TakeNaming::Numbered,
+            metadata: false,
+        },
+    })
+    .unwrap();
+    let names = done.files.iter().map(|file| {
+        let name = std::path::Path::new(&file.path).file_name().unwrap();
+        name.to_str().unwrap()
+    });
+    assert_eq!(names.collect::<Vec<_>>(), ["01.mp3", "02.txt", "03.mp3"]);
+    assert_eq!(most.get(), 1);
+    let _ = fs::remove_dir_all(target);
+}

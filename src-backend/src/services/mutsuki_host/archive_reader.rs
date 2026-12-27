@@ -393,7 +393,7 @@ impl OpenArchive {
     }
 
     /// 自己或者外面哪一层是用密码打开的。
-    fn secret(&self) -> bool {
+    pub(crate) fn secret(&self) -> bool {
         self.password.is_some() || self.outer.as_ref().is_some_and(|outer| outer.secret())
     }
 
