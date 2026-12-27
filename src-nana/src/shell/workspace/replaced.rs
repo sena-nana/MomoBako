@@ -2,42 +2,68 @@
 //!
 //! 后端按「是哪一个资源库」登记，换上来的有自己的编号，原来那个从列表里收起来。界面跟着切到现在在那里的那个，不提示。
 
+//! 手上有没存好的改动、开着对话框或者正在改名时先不切：那些都是给原来那个资源库的，一切就没了。存不进去照平常的失败提示，
+//! 等用户放下再切。
+
+use super::super::ShellViewModel;
+use super::super::view_part_overlay::OverlayKey;
 use super::{WorkspaceRepository, WorkspaceState};
 
 impl WorkspaceState {
-    /// 换上重读的列表以前记下：当前仓库不在新列表里，它的位置上现在是哪一个。
+    /// 换上重读的列表以前记下：当前仓库不在新列表里，它原来在哪。
     pub(in crate::shell) fn note_replaced(&mut self, items: &[WorkspaceRepository]) {
         let current = self.active_repository();
         let gone =
             current.filter(|current| !items.iter().any(|item| item.repo_id == current.repo_id));
         if let Some(gone) = gone {
-            let now = items.iter().find(|item| item.path == gone.path);
-            self.replaced_by = now.map(|item| item.repo_id.clone());
+            self.vanished_from = Some(gone.path.clone());
         }
     }
 
-    /// 切到换上来的那个。对话框开着的先不切，关了再说：删除没删成的原因还写在上面。
-    pub(in crate::shell) fn follow_replaced(&mut self) {
-        if !self.dialogs.is_empty() || self.missing_busy() || self.active_repository().is_some() {
-            return;
+    /// 当前仓库不在列表里时，它原来的位置上现在是哪一个。
+    pub(super) fn replacement(&self) -> Option<String> {
+        if self.active_repository().is_some() {
+            return None;
         }
-        if let Some(now) = self.replaced_by.take() {
-            eprintln!("Nana 当前仓库的位置上换成了别的资源库，切过去：{now}");
-            self.select_repository(&now);
-        }
+        let path = self.vanished_from.as_ref()?;
+        let mut items = self.repositories.iter();
+        let now = items.find(|item| item.path == *path)?;
+        Some(now.repo_id.clone())
     }
+}
+
+/// 现在切走会丢掉手上的东西。
+pub(in crate::shell) fn holds(model: &ShellViewModel) -> bool {
+    model.inspect.being_edited()
+        || model.inspect.conflicted()
+        || model.files.mutating
+        || model.workspace.missing_busy()
+        || OverlayKey::of(model).is_some_and(|key| key != OverlayKey::ImageFull)
+}
+
+/// 每次归约以后看一眼：当前仓库的位置上换成了别的，手上也空着，就切过去。
+pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
+    let Some(now) = model.workspace.replacement() else {
+        return;
+    };
+    if !model.workspace.content_loaded() || holds(model) {
+        return;
+    }
+    eprintln!("Nana 当前仓库的位置上换成了别的资源库，切过去：{now}");
+    model.workspace.select_repository(&now);
 }
 
 #[cfg(test)]
 mod tests {
     use crate::backend::services::repository::{LibraryStamp, RepositorySummary};
     use crate::shell::data_load_tests::summary;
+    use crate::shell::files::FileDialog;
     use crate::shell::host_events::HostMessage;
     use crate::shell::workspace::WorkspaceDialog;
     use crate::shell::workspace_refresh::SilentMessage;
     use crate::shell::{
-        DeleteMode, ShellMessage, ShellViewModel, StartupStatus, WorkspaceEffect,
-        WorkspaceRepository,
+        DeleteMode, InspectEffect, InspectMessage, ShellMessage, ShellViewModel, StartupStatus,
+        WorkspaceEffect, WorkspaceRepository,
     };
 
     fn library(repo_id: &str, created_at: &str) -> RepositorySummary {
@@ -137,8 +163,59 @@ mod tests {
             Some(WorkspaceDialog::Delete(dialog)) if dialog.error == "认不出"
         ));
         assert!(!model.workspace.confirm_delete(DeleteMode::DeleteFolder));
-        model.workspace.close_delete_dialog();
+        model.reduce(ShellMessage::MissingCloseDelete);
         assert_eq!(model.workspace.active_repo_id.as_deref(), Some("换上来的"));
         assert!(syncs(&mut model, "换上来的"));
+    }
+    /// 没存好的改动、没处理的冲突、开着的改名框都是给原来那个资源库的：先不切，草稿留着，存也只往原来那个存。
+    #[test]
+    fn unsaved_work_stays_until_the_user_is_done() {
+        for full_refresh in [false, true] {
+            let mut model = ready();
+            let mut detail = crate::shell::preview_fixture::detail("a.png", &Default::default(), 1);
+            detail.summary.repo_id = "原来的".into();
+            model.inspect.note_detail(&detail);
+            model.reduce(ShellMessage::Inspect(InspectMessage::SetComment(
+                "草稿".into(),
+            )));
+            if full_refresh {
+                model.workspace.request_repository_refresh();
+                let generation = model.workspace.list_generation;
+                model.reduce(ShellMessage::WorkspaceListLoaded {
+                    generation,
+                    result: Ok(vec![summary("别的", "ready"), library("换上来的", "二")]),
+                });
+            } else {
+                silent_list(&mut model);
+            }
+            let stays = |model: &ShellViewModel| {
+                assert_eq!(model.workspace.active_repo_id.as_deref(), Some("原来的"));
+                assert!(model.inspect.dirty());
+            };
+            stays(&model);
+            model.reduce(ShellMessage::Inspect(InspectMessage::SaveMetadata));
+            let effects = model.inspect.take_effects();
+            assert!(effects.iter().any(|effect| matches!(
+                effect,
+                InspectEffect::SaveMetadata { repo_id, .. } if repo_id == "原来的"
+            )));
+            stays(&model);
+            let failed = InspectMessage::MetadataSaved(Err("那里现在是另一个资源库".into()));
+            model.reduce(ShellMessage::Inspect(failed));
+            stays(&model);
+            // 用户自己放下了，再切。
+            model.reduce(ShellMessage::Inspect(InspectMessage::SetComment(
+                String::new(),
+            )));
+            assert_eq!(model.workspace.active_repo_id.as_deref(), Some("换上来的"));
+        }
+
+        let mut model = ready();
+        model.files.dialog = FileDialog::Rename;
+        silent_list(&mut model);
+        assert_eq!(model.workspace.active_repo_id.as_deref(), Some("原来的"));
+        model.files.dialog = FileDialog::Closed;
+        silent_list(&mut model);
+        assert_eq!(model.workspace.active_repo_id.as_deref(), Some("换上来的"));
     }
 }

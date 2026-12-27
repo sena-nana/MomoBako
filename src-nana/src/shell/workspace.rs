@@ -30,7 +30,7 @@ mod remember;
 pub use remember::last_repository_path;
 mod launch;
 mod missing;
-mod replaced;
+pub(in crate::shell) mod replaced;
 
 /// 工作台主面板，对应 `WorkspacePanelKey`。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -254,8 +254,10 @@ pub struct WorkspaceState {
     pub snapshot_loading: bool,
     /// 进行中的同仓库刷新，见 `shell/workspace/switch.rs`。
     pub refresh: Option<RefreshRun>,
-    /// 当前仓库的位置上换成了别的资源库，是列表里的哪一个，见 `shell/workspace/replaced.rs`。
-    replaced_by: Option<String>,
+    /// 当前仓库从列表里没了以前在哪，见 `shell/workspace/replaced.rs`。
+    vanished_from: Option<String>,
+    /// 手上有没存好的，当前仓库的位置上换成别的资源库时先不切。每次归约以前照现在的写。
+    pub(in crate::shell) holding: bool,
     /// 对任务弹层「仓库操作」行的请求，归约结束时交给壳层的槽位。
     pub(crate) operation: OperationRequests,
     pub effects: Vec<WorkspaceEffect>,
@@ -284,7 +286,8 @@ impl Default for WorkspaceState {
             list_loading: false,
             snapshot_loading: false,
             refresh: None,
-            replaced_by: None,
+            vanished_from: None,
+            holding: false,
             operation: OperationRequests::default(),
             effects: Vec::new(),
         }

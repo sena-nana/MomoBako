@@ -42,7 +42,6 @@ fn apply_repositories(model: &mut ShellViewModel, result: Result<Vec<RepositoryS
     let active_id = model.workspace.active_repo_id.clone();
     model.workspace.note_replaced(&items);
     model.workspace.repositories = items;
-    model.workspace.follow_replaced();
     let Some(active_id) = active_id else {
         eprintln!("Nana 静默列表没有活动仓库，只替换列表");
         return;

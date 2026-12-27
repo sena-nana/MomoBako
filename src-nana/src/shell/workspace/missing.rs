@@ -96,7 +96,6 @@ impl WorkspaceState {
             return;
         }
         self.dialogs.pop();
-        self.follow_replaced();
     }
 
     pub fn confirm_delete(&mut self, mode: DeleteMode) -> bool {

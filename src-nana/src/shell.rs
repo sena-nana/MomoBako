@@ -615,7 +615,9 @@ impl ShellViewModel {
         let startup_before = self.workspace.startup.status;
         let settings_before = self.workspace.startup.settings;
         let active_before = self.workspace.active_repo_id.clone();
+        self.workspace.holding = workspace::replaced::holds(self);
         reduce::dispatch(self, message);
+        workspace::replaced::settle(self);
         if settings_before != workspace::SettingsWait::Bundle
             && self.workspace.startup.settings == workspace::SettingsWait::Bundle
         {

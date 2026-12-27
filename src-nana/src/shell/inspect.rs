@@ -494,6 +494,11 @@ impl InspectState {
         self.draft != self.baseline
     }
 
+    /// 有冲突还没处理。
+    pub(super) fn conflicted(&self) -> bool {
+        !self.conflict.is_empty()
+    }
+
     /// 正在写备注、链接或标签，或者写的还没存好：这时不能自己换到别的文件。
     pub(super) fn being_edited(&self) -> bool {
         self.writing || self.dirty() || self.saving || self.tag_menu_open()

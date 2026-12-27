@@ -106,8 +106,13 @@ impl WorkspaceState {
             return;
         }
         let target = self.refresh.as_ref().and_then(|run| run.target.clone());
-        let replaced_by = self.replaced_by.take();
-        let next = [target, self.active_repo_id.clone(), replaced_by]
+        let replacement = self.replacement();
+        if target.is_none() && replacement.is_some() && self.holding {
+            eprintln!("Nana 当前仓库的位置上换成了别的资源库，手上的改动还没存好，先不切");
+            self.finish_refresh();
+            return;
+        }
+        let next = [target, self.active_repo_id.clone(), replacement]
             .into_iter()
             .flatten()
             .find(|repo_id| {
