@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use momobako_mutsuki_plugin_sdk::disk;
+
 use super::git::MAX_OBJECT;
 use crate::source::{read_capped, u32_be, u64_be, Source};
 
@@ -18,11 +20,10 @@ pub fn find(folder: &Path, id: &str) -> Result<Option<Vec<u8>>, String> {
         .map(|at| u8::from_str_radix(&id[at * 2..at * 2 + 2], 16).ok())
         .collect();
     let id = bytes.ok_or("提交号不对")?;
-    let Ok(entries) = std::fs::read_dir(folder) else {
+    let Ok(entries) = disk::read_dir(folder) else {
         return Ok(None);
     };
     let mut indexes: Vec<PathBuf> = entries
-        .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "idx"))
         .take(MAX_PACKS)

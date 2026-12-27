@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
+use momobako_mutsuki_plugin_sdk::disk;
+
 /// 一个文件夹最多看这么多项。
 const MAX_ITEMS: usize = 20_000;
 /// 认一个文件夹最多翻这么多个文件夹、花这么久。
@@ -51,7 +53,7 @@ fn same<'a>(names: &'a [String], wanted: &str) -> Option<&'a str> {
 
 impl Listing {
     fn read(path: &Path) -> Option<Self> {
-        let entries = match std::fs::read_dir(path) {
+        let entries = match disk::read_dir(path) {
             Ok(entries) => entries,
             Err(error) => {
                 eprintln!("folder not read {}: {error}", path.display());
@@ -59,7 +61,7 @@ impl Listing {
             }
         };
         let mut listing = Self::default();
-        for entry in entries.flatten().take(MAX_ITEMS) {
+        for entry in entries.take(MAX_ITEMS) {
             let name = entry.file_name().to_string_lossy().into_owned();
             match entry.file_type() {
                 Ok(kind) if kind.is_dir() => listing.folders.push(name),
@@ -140,8 +142,8 @@ impl Look {
         let path = self.path(inner);
         // 先记时间再看内容：看的时候有人在改，下次就会发现时间不对。
         self.note(path.clone());
-        let found = path
-            .is_dir()
+        let found = disk::metadata(&path)
+            .is_ok_and(|info| info.is_dir())
             .then(|| Listing::read(&path))
             .flatten()
             .map(Rc::new);

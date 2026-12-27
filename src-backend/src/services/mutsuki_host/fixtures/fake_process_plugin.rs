@@ -312,7 +312,7 @@ fn defaults(line: &str) -> String {
         let fields = if path.ends_with(".gif") || path.ends_with(".facts") {
             let source = value(&entry, "absolutePath").unwrap().replace("\\\\", "\\");
             let beside = |name: &str| std::path::Path::new(&source).with_file_name(name).exists();
-            if beside("hold") {
+            if beside("hold") || beside("part") {
                 unread.push(format!("\"{path}\""));
             }
             old |= beside("old");
@@ -335,7 +335,8 @@ fn defaults(line: &str) -> String {
 /// 看内容的默认元数据，读过的（已经有 `format`）不再读，每读一次在同目录的 `calls` 里记一行。
 ///
 /// `.gif` 报帧数。`.facts` 每行一个 `字段=文字`，写着 `crash` 就退出。旁边有个叫 `hold` 的文件时说
-/// 没读到，还有个叫 `old` 的就像以前的插件那样不说。内容是 `broken` 的读过了，没有字段。
+/// 没读到，还有个叫 `old` 的就像以前的插件那样不说；叫 `part` 时少读出
+/// 专辑，也说没读到。内容是 `broken` 的读过了，没有字段。
 fn facts(entry: &str) -> Option<String> {
     if entry.contains("\"format\":") && !entry.contains("\"reread\":") {
         return None;
@@ -358,7 +359,9 @@ fn facts(entry: &str) -> Option<String> {
     if text.trim() == "broken" {
         return None;
     }
+    let part = source.with_file_name("part").exists();
     let fields = text.lines().filter_map(|line| line.split_once('='));
+    let fields = fields.filter(|(key, _)| !part || *key != "album");
     let fields = fields.map(|(key, value)| format!("\"{key}\":\"{value}\""));
     Some(fields.collect::<Vec<_>>().join(","))
 }

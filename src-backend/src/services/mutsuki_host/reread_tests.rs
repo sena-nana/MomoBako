@@ -343,6 +343,49 @@ fn an_unanswered_file_keeps_its_old_values() {
     assert!(library.waiting().is_empty());
 }
 
+/// 插件只读出一部分：读出的先填上，没读出的旧值留着，下次同步再问，补全了才算完。第一次见到的文件也一样。
+#[test]
+fn a_partly_read_file_is_filled_now_and_completed_later() {
+    let library = library("reread-part", "a.facts", BEFORE.as_bytes());
+    let part = library.folder.join("part");
+    fs::write(&part, "").expect("只读一部分");
+    fs::write(library.folder.join("b.facts"), BEFORE).expect("新文件");
+    library.rewrite(
+        "a.facts",
+        "format=新\nartist=乙\nalbum=新专辑".as_bytes(),
+        60,
+    );
+    for _ in 0..2 {
+        library.sync();
+        let fields = library.fields("a.facts");
+        assert_eq!(fields["artist"], by_plugin(json!("乙")));
+        assert_eq!(fields["album"], by_plugin(json!("旧专辑")));
+        let new = library.fields("b.facts");
+        assert_eq!(new["artist"], by_plugin(json!("甲")));
+        assert!(!new.contains_key("album"));
+    }
+    let revisions = library.detail("a.facts").revisions.len();
+    fs::remove_file(part).expect("读得全了");
+    library.sync();
+    assert_eq!(
+        library.fields("a.facts")["album"],
+        by_plugin(json!("新专辑"))
+    );
+    assert_eq!(
+        library.fields("b.facts")["album"],
+        by_plugin(json!("旧专辑"))
+    );
+    assert!(library.waiting().is_empty());
+    assert_eq!(
+        library.detail("a.facts").revisions.len(),
+        revisions,
+        "并进上一条重读"
+    );
+    let calls = library.calls().len();
+    library.sync();
+    assert_eq!(library.calls().len(), calls, "补全了不再问");
+}
+
 /// 用户把标题写成文件名或者清空，就是要它这样：改别的字段再撤销、文件换内容，插件都不能盖掉。
 #[test]
 fn a_title_the_user_chose_is_never_replaced() {

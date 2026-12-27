@@ -492,6 +492,18 @@ pub(super) fn keep_stale_metadata(
     Ok(())
 }
 
+/// `by` 这次只读出一部分：它填的都等着重读，下次同步再问它。
+pub(super) fn owe_metadata(
+    connection: &Connection,
+    asset_id: &str,
+    by: &str,
+) -> Result<(), rusqlite::Error> {
+    connection
+        .prepare_cached("UPDATE metadata SET stale = 1 WHERE asset_id = ?1 AND filled_by = ?2")?
+        .execute([asset_id, by])?;
+    Ok(())
+}
+
 /// 刚加上来源一列的旧库：把从没动过的文件名标题认成宿主种的，插件以后读出标题才换得掉。
 ///
 /// 三样都对得上才认：还是第一版、就是现在的文件名、没有一条修订改过标题。撤销和恢复会把版本退回第一版，

@@ -24,7 +24,7 @@ impl Source {
     /// 只开普通文件：管道、设备会让读一直等下去。
     pub fn open(path: &Path) -> Result<Self, String> {
         let unreadable = |error| format!("{UNREADABLE}（{error}）");
-        let info = std::fs::metadata(path).map_err(unreadable)?;
+        let info = disk::metadata(path).map_err(unreadable)?;
         if !info.is_file() {
             return Err("不是普通文件".into());
         }

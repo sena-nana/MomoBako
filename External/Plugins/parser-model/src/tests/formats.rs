@@ -4,7 +4,7 @@ use image::ImageFormat;
 use serde_json::json;
 
 use super::builder::{picture, zipped};
-use super::{close, fields, opened, Folder};
+use super::{close, fields, opened, synced, Folder};
 use crate::meta::dimensions;
 use crate::model::{triangulate, Up};
 
@@ -338,4 +338,22 @@ fn polygons_are_cut_into_triangles() {
         2
     );
     assert_eq!(count(&[[0.0; 3]; 6]), 4);
+}
+
+/// 旁边的材质没有权限读：和没有这个文件一样，模型自己的照样填，不用每次同步都再问。
+#[cfg(unix)]
+#[test]
+fn a_material_that_may_not_be_read_counts_as_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = Folder::new("denied-mtl");
+    let mtl = folder.put("a.mtl", "newmtl a\nKd 1 0 0\n");
+    std::fs::set_permissions(&mtl, std::fs::Permissions::from_mode(0)).expect("权限");
+    if std::fs::read(&mtl).is_ok() {
+        eprintln!("skipped: this user can read everything");
+        return;
+    }
+    let text = "mtllib a.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl a\nf 1 2 3\n";
+    let answer = synced(&folder.put("a.obj", text));
+    assert_eq!(answer["defaultsByPath"]["模型/a"]["polygonCount"], 1);
+    assert_eq!(answer["unreadPaths"], json!([]));
 }
