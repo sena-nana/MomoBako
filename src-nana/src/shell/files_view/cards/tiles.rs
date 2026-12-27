@@ -18,6 +18,7 @@ use nana_ui_core::{
 use super::super::super::field_labels::field_text;
 use super::super::super::files::{FileRow, Folded, progress};
 use super::super::super::group_list::missing_label;
+use super::super::super::motion::known_moving;
 use super::super::style;
 use super::hover::Hover;
 use super::{CardBox, CardCell, CardFace, CardItem, CardView, PreviewLook, preview_box, view_key};
@@ -128,8 +129,11 @@ impl GroupFace {
         }
     }
 
-    /// 成员的时长；没有时为空。
+    /// 视频和音频的时长；动图只说它会动，一遍多长没有用处。没有时为空。
     pub(in crate::shell::files_view) fn length(row: &FileRow) -> String {
+        if known_moving(row) {
+            return "动图".into();
+        }
         row.metadata
             .get("durationMs")
             .map(|value| field_text("durationMs", value))

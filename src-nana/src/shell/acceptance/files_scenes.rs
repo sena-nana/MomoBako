@@ -402,7 +402,7 @@ fn mode_scene(mode: DisplayMode) -> ShellViewModel {
     model
 }
 
-/// 图片、音频、视频和文档混在一起的瀑布流：图上叠着播放按钮和时长。
+/// 图片、音频、视频和文档混在一起的瀑布流：图上叠着播放按钮、时长和「动图」。
 fn mixed_scene() -> ShellViewModel {
     let entry = |path: &str, kind: &str, metadata: &[(&str, serde_json::Value)]| {
         let metadata = metadata
@@ -426,6 +426,16 @@ fn mixed_scene() -> ShellViewModel {
         ),
         entry("夜航.mp3", "audio", &[("durationMs", 245_000.into())]),
         entry("片段.mp4", "video", &[("durationMs", 83_000.into())]),
+        entry(
+            "海边延时.gif",
+            "image",
+            &[
+                ("width", 480.into()),
+                ("height", 360.into()),
+                ("frameCount", 36.into()),
+                ("durationMs", 2_880.into()),
+            ],
+        ),
         entry("说明.pdf", "document", &[]),
     ];
     let mut model = base.model();

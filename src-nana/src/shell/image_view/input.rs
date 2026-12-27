@@ -10,6 +10,7 @@ use nana_ui::{InputPayload, KeyInput, PointerPhase, WheelUnit};
 use super::{ImageViewMessage, StageLook, image_message};
 use crate::shell::design_page::{self, DesignMessage, design_message};
 use crate::shell::model_page::{ModelMessage, model_message};
+use crate::shell::motion::{MotionMessage, motion_message};
 use crate::shell::{
     ShellMessage, ShellViewModel, files_view, model_page, page_track, read_page, watch_page,
 };
@@ -90,7 +91,10 @@ pub(crate) fn note_input(
                 let home = on.map(|_| model_message(ModelMessage::Home));
                 return home.into_iter().collect();
             }
-            if model.image_view.full && model.image_view.wake() {
+            // 动图放着时，指针在画面上动一下，它的控制就露出来。
+            let watched = model.image_view.full
+                || model.motion.rolling() && under(document, pointer.x, pointer.y, STAGE).is_some();
+            if watched && model.image_view.wake() {
                 return vec![image_message(ImageViewMessage::Wake)];
             }
             if !pressed {
@@ -200,7 +204,7 @@ fn under(document: &RuntimeDocument, x: f32, y: f32, key: &str) -> Option<(f32, 
     None
 }
 
-/// 左右方向键切到前后的素材，看视频时后退、前进 5 秒，看书时翻页。按着修饰键时不算。
+/// 左右方向键切到前后的素材，看视频时后退、前进 5 秒，看书时翻页，动图停着时换一帧。按着修饰键时不算。
 pub(crate) fn arrow_step(model: &ShellViewModel, key: &KeyInput) -> Option<ShellMessage> {
     let held = key.modifiers;
     if held.control || held.meta || held.alt || held.shift || !files_view::preview_on_screen(model)
@@ -217,6 +221,10 @@ pub(crate) fn arrow_step(model: &ShellViewModel, key: &KeyInput) -> Option<Shell
     }
     if read_page::shown(model) {
         return read_page::arrow(model, step, key);
+    }
+    // 动图停着时一帧一帧看。
+    if model.motion.paused() {
+        return Some(motion_message(MotionMessage::Step(step)));
     }
     // 按住不放时，等上一个的详情回来再切下一个。
     if key.repeat && model.detail_asks.pending() {

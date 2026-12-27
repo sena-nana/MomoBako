@@ -3739,6 +3739,7 @@ version = "0.1.0"
 dependencies = [
  "ffmpeg-sidecar",
  "getrandom 0.3.4",
+ "gif",
  "hex",
  "hmac",
  "http-body-util",
@@ -3747,11 +3748,13 @@ dependencies = [
  "image",
  "libc",
  "lofty",
+ "momobako-motion",
  "mutsuki-plugin-api",
  "mutsuki-plugin-host",
  "mutsuki-runtime-contracts",
  "mutsuki-runtime-wire",
  "notify",
+ "png",
  "reqwest",
  "rusqlite",
  "serde",
@@ -3764,6 +3767,10 @@ dependencies = [
  "windows-sys 0.61.2",
  "zip",
 ]
+
+[[package]]
+name = "momobako-motion"
+version = "0.1.0"
 
 [[package]]
 name = "momobako-nana"
@@ -3938,6 +3945,7 @@ version = "0.1.0"
 dependencies = [
  "imagesize",
  "kamadak-exif",
+ "momobako-motion",
  "momobako_mutsuki_plugin_sdk",
  "serde_json",
 ]

@@ -439,6 +439,7 @@ fn stats(
                 .into_any(),
             None => (
                 facts,
+                inspect_library::motion_hint(signals.facts),
                 plugin_block_list(signals.blocks, "preview-plugin"),
                 design_page::aside(signals.design),
             )

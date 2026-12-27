@@ -20,6 +20,7 @@ mod dispatch;
 mod drag_out;
 mod editors;
 pub(crate) mod frame_clock;
+mod frame_host;
 mod host_bridge;
 #[cfg(test)]
 mod mixed_library_tests;
@@ -66,6 +67,8 @@ pub struct MomoBakoApplication {
     shell: ShellViewModel,
     repositories_load_scheduled: bool,
     preview_gpu: Option<NativePreviewGpu>,
+    /// 指针底下那张动图卡片的画面，见 `frame_host.rs`。
+    pub(crate) card_gpu: Option<NativePreviewGpu>,
     /// 缩略图纹理：等上传的像素和已经登记的纹理，见 `thumbnail_host.rs`。
     pub(crate) thumbnails: ThumbnailHost<HostTexture>,
     /// 书页的纹理，见 `book_host.rs`。
@@ -83,7 +86,7 @@ pub struct MomoBakoApplication {
     view: Option<ShellView>,
 }
 
-/// 已经登记在 `file-preview` 槽上的预览画面：记下是哪一张，同一张画面不再上传；尺寸不变时下一张写进同一张纹理。
+/// 已经登记在 `file-preview`、`card-motion` 槽上的画面：记下是哪一张，同一张画面不再上传；尺寸不变时下一张写进同一张纹理。
 pub(crate) struct NativePreviewGpu {
     pub(crate) token: String,
     pub(crate) width: u32,
@@ -98,6 +101,7 @@ impl Default for MomoBakoApplication {
             shell: ShellViewModel::default(),
             repositories_load_scheduled: false,
             preview_gpu: None,
+            card_gpu: None,
             thumbnails: ThumbnailHost::default(),
             book: book_host::HostedBook::default(),
             model: model_host::ModelHost::default(),
@@ -184,6 +188,7 @@ impl ApplicationState for MomoBakoApplication {
             shell,
             repositories_load_scheduled: false,
             preview_gpu: None,
+            card_gpu: None,
             thumbnails: ThumbnailHost::default(),
             book: book_host::HostedBook::default(),
             model: model_host::ModelHost::default(),
@@ -242,6 +247,7 @@ impl ApplicationState for MomoBakoApplication {
         window_host::prepare_motion(&mut self.shell, self.view.as_mut(), window, step);
         // 空闲预取在准备帧里排下解码请求（`drive_prefetch`）：这一帧就交出去，不等下一条消息来了才解码。
         dispatch::files::effects(self, context);
+        dispatch::motion::effects(self, context);
         if let Some(message) = shell::load_more_if_sentinel_near(&mut self.shell, &window.document)
         {
             context.dispatch(message);
@@ -261,6 +267,8 @@ impl ApplicationState for MomoBakoApplication {
             dispatch::sidebar::dispatch_browse_request(self, context, request);
         }
         thumbnail_host::publish_preview(self, window, context);
+        frame_host::publish_card(self, window, context);
+        self.shell.motion.take_redraw();
         self.publish_thumbnails(window, context);
         self.publish_book(window, context);
         self.publish_model(window, context);
@@ -311,7 +319,7 @@ impl ApplicationState for MomoBakoApplication {
             self.book.queue(&self.shell.read, message);
         }
         if let ShellMessage::Tray(action) = message {
-            window_host::on_tray(context, action);
+            window_host::on_tray(&mut self.shell, context, action);
             return RuntimeProgramUpdate::default();
         }
         let Some((id, window)) = windows.iter_mut().next() else {
@@ -420,8 +428,8 @@ impl ApplicationState for MomoBakoApplication {
         window_host::next_timer_in_ms(&self.shell).map(|due_in| self.host.frames.deadline(due_in))
     }
 
-    /// 计时器到点：拨钟并触发到点的计时器，把排下的检视和文件请求交出去。界面要跟着变（有过归约或标了脏）
-    /// 时画一帧，只排了预取解码时不画。
+    /// 计时器到点：拨钟并触发到点的计时器，把排下的检视和文件请求交出去。界面要跟着变（有过归约、标了脏
+    /// 或者动图换了帧）时画一帧，只排了预取解码时不画。
     fn wake(
         &mut self,
         now: std::time::Instant,
@@ -439,7 +447,11 @@ impl ApplicationState for MomoBakoApplication {
         }
         window_host::run_timers(&mut self.shell, timer_ms);
         dispatch::files::effects(self, context);
-        if self.shell.revision != revision || self.shell.surface_dirty {
+        dispatch::motion::effects(self, context);
+        if self.shell.revision != revision
+            || self.shell.surface_dirty
+            || self.shell.motion.take_redraw()
+        {
             RuntimeProgramUpdate::redraw(context.window_id())
         } else {
             RuntimeProgramUpdate::default()

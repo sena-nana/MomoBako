@@ -21,6 +21,7 @@ use super::super::files::{
 use super::super::library_badge::Badges;
 use super::super::library_fields::library_fields;
 use super::super::library_summary::Summaries;
+use super::super::motion::Formats;
 use super::super::plugin_ui::{PluginUis, Preferences};
 use super::cards::{CardFace, CardView, Cards, card_key};
 use super::columns::{self, HeaderLook};
@@ -359,6 +360,7 @@ struct FaceMaker<'a> {
     summaries: Summaries,
     badges: Badges,
     trash: bool,
+    formats: Formats,
     mode: DisplayMode,
     fields: &'a [String],
     uis: &'a PluginUis,
@@ -371,6 +373,7 @@ impl<'a> FaceMaker<'a> {
             summaries: Summaries::of(&model.admin.plugins),
             badges: Badges::of(&model.admin.plugins),
             trash: FileContext::from_model(model).trash,
+            formats: Formats::of(model),
             mode: model.files.layout(),
             fields,
             uis: &model.admin.plugin_uis,
@@ -385,7 +388,7 @@ impl<'a> FaceMaker<'a> {
             .with_badge(self.badges.line(row))
             .with_fields(row, self.fields)
             .with_group(card)
-            .with_tools(row, card.grouped(), self.trash)
+            .with_tools(row, card.grouped(), self.trash, &self.formats)
             .with_tile(row, self.uis, self.chosen)
             .with_collected(virtual_rows::collected_day(row, self.mode))
     }
@@ -410,6 +413,7 @@ impl<'a> FaceMaker<'a> {
             for row in &card.members {
                 hash_row(row, &mut hasher);
                 row.metadata.get("durationMs").hash(&mut hasher);
+                row.metadata.get("frameCount").hash(&mut hasher);
                 row.metadata.get("progressPercent").hash(&mut hasher);
             }
         }
@@ -418,7 +422,8 @@ impl<'a> FaceMaker<'a> {
             row.metadata.get(key).hash(&mut hasher);
         }
         self.trash.hash(&mut hasher);
-        for key in ["rating", "durationMs"] {
+        self.formats.plays(row).hash(&mut hasher);
+        for key in ["rating", "durationMs", "frameCount"] {
             row.metadata.get(key).hash(&mut hasher);
         }
         row.asset_id.hash(&mut hasher);

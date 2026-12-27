@@ -118,7 +118,11 @@ pub fn perform(
                 }
             }
             HostRequest::Input(HostInputRequest::MinimizeToTray) => match hide_to_tray() {
-                Ok(()) => shell.status.resolve(FailureSource::Tray),
+                Ok(()) => {
+                    // 收进托盘以后动图停着不解，从托盘打开时接着放。
+                    shell.motion.set_hidden(true);
+                    shell.status.resolve(FailureSource::Tray);
+                }
                 Err(error) => {
                     eprintln!("Nana 最小化到托盘失败：{error}");
                     shell

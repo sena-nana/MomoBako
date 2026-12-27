@@ -26,6 +26,7 @@ use nana_ui_core::{ControlSize, SpacingRole, SpacingStep, TextWeight, TypeRole};
 use super::super::admin::style::LINE;
 use crate::theme_map::tiers::{self, Elevated, Hairline};
 
+use super::super::field_bind::ButtonTooltip;
 use super::super::hot::HotSignals;
 use super::super::player::{PlaybackMode, PlayerMessage, QueueItem, format_time};
 use super::super::row_sync::sync_rows;
@@ -534,7 +535,7 @@ fn transport(signals: BarSignals) -> AnyView {
         widget(transport_button(mode().0, mode().1))
             .prop::<Icon, fields::icon_button::icon>(move || mode().0)
             .prop::<Arc<str>, fields::icon_button::label>(move || Arc::from(mode().1))
-            .prop::<&'static str, ButtonTooltip>(move || mode().1)
+            .prop::<Arc<str>, ButtonTooltip>(move || Arc::from(mode().1))
             .prop::<bool, fields::icon_button::disabled>(move || !view.with(BarProps::has_item))
             .key("player-cycle-mode")
             .on_cx(|_, _: &Activate, cx| {
@@ -583,24 +584,6 @@ pub(in crate::shell) fn mode_look(mode: PlaybackMode) -> (Icon, &'static str) {
 /// 传输按钮：小号 `IconButton`，外观按主题配方。`label` 是无障碍名。
 fn transport_button(icon: Icon, label: &str) -> IconButton {
     IconButton::new(icon, label).size(ControlSize::Small)
-}
-
-/// 图标按钮的悬停提示。
-struct ButtonTooltip;
-
-impl FieldWrite<IconButton, &'static str> for ButtonTooltip {
-    const FIELD: &'static str = "IconButton.tooltip";
-
-    fn write(target: &mut IconButton, label: &'static str) {
-        *target = target.clone().with_tooltip(label);
-    }
-
-    fn differs(target: &IconButton, label: &&'static str) -> bool {
-        target
-            .tooltip
-            .as_ref()
-            .is_none_or(|tooltip| tooltip.label.as_ref() != *label)
-    }
 }
 
 fn player_message(message: PlayerMessage) -> ShellMessage {

@@ -1,6 +1,7 @@
 //! Read-heavy repository orchestration for snapshots, search, metadata, and file preview.
 
 use super::works::{parent_of, InsideFolder};
+use crate::services::image_codec::FrameReader;
 use crate::services::mutsuki_host::{
     self, BookPages, FontFile, ModelFile, PluginImage, ReaderKind, TextBlock, TextBook,
 };
@@ -165,6 +166,17 @@ impl RepositoryQueryService {
                 mutsuki_host::decode_image_with_plugin(&path, &extension, max_edge)
             }),
         )
+    }
+
+    /// 逐帧打开一张动图，画面最长边不超过 `max_edge`。不是动图时为空，照静态图显示。
+    pub fn open_animation(
+        &self,
+        request: FileReadRequest,
+        max_edge: u32,
+    ) -> Result<Option<Box<dyn FrameReader>>, String> {
+        let extension = extension_of(&request.path);
+        let path = self.resolve_file_path(request)?;
+        mutsuki_host::open_animation(&path, &extension, max_edge)
     }
 
     /// 一本书有哪几页，按阅读次序。`retry` 时忘掉上次的失败，重新打开。

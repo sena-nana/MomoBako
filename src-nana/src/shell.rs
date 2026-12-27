@@ -90,6 +90,7 @@ pub(crate) mod font_page;
 pub(crate) mod inspect_lyrics;
 mod menu_focus;
 pub(crate) mod model_page;
+pub(crate) mod motion;
 pub(crate) mod operations;
 mod playback_progress;
 pub(crate) mod read_page;
@@ -261,6 +262,8 @@ pub enum ShellMessage {
     Waveform(waveform::WaveMessage),
     /// 预览页里看图的缩放、切换和全屏，见 `image_view.rs`。
     ImageView(image_view::ImageViewMessage),
+    /// 动图的播放，见 `motion.rs`。
+    Motion(motion::MotionMessage),
     /// 书的预览页：列页、取页、翻页，见 `read_page.rs`。
     Read(read_page::ReadMessage),
     /// 字体的预览页：打开字体、样张和字表，见 `font_page.rs`。
@@ -416,6 +419,8 @@ pub struct ShellViewModel {
     pub page_track: page_track::PageTrackState,
     /// 预览页里看图的缩放和全屏，见 `image_view.rs`。
     pub image_view: image_view::ImageViewState,
+    /// 正在放的动图，见 `motion.rs`。
+    pub motion: motion::MotionState,
     /// 书的预览页开着哪一本、看到第几页，见 `read_page.rs`。
     pub read: read_page::ReadState,
     /// 字体的预览页，见 `font_page.rs`。
@@ -497,6 +502,7 @@ impl Default for ShellViewModel {
             waveform: waveform::WaveformState::default(),
             page_track: page_track::PageTrackState::default(),
             image_view: image_view::ImageViewState::default(),
+            motion: motion::MotionState::default(),
             read: read_page::ReadState::default(),
             fonts: font_page::FontState::default(),
             models: model_page::ModelState::default(),
@@ -622,6 +628,7 @@ impl ShellViewModel {
         page_track::settle(self);
         group_list::settle(self);
         waveform::settle(self);
+        motion::settle(self);
         image_view::settle(self);
         read_page::settle(self);
         font_page::settle(self);

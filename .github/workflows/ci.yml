@@ -95,6 +95,7 @@ jobs:
       - name: Test plugin SDK and parsers
         run: >-
           cargo test --locked
+          -p momobako-motion
           -p momobako_mutsuki_plugin_sdk
           -p momobako_decoder_image
           -p momobako_parser_archive
