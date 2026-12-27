@@ -12,7 +12,10 @@ use crate::services::repository::test_support::{
     locked_without_hashing,
 };
 use crate::services::repository::Gather;
-use crate::services::repository::{import_eagle_library, EagleLibraryImportRequest};
+use crate::services::repository::{
+    import_eagle_library, EagleLibraryImportRequest, NeverCancelled, OperationAction,
+    OperationRequest,
+};
 
 fn sample_library() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -90,13 +93,21 @@ fn eagle_import_copies_the_sample_library_into_the_repository() {
     };
     assert_eq!(
         values("palette", "= 'eagle-importer'"),
-        [r##"["#64589D"]"##, r##"["#ECE8E8"]"##, r##"["#FBFBFB"]"##]
+        [
+            r##"["#64589D"]"##,
+            r##"["#ECE8E8"]"##,
+            r##"["#FBFBFB"]"##,
+            r##"["#FBFBFB"]"##
+        ],
+        "放在两个文件夹的那件两处都有"
     );
     assert!(!filled("comment").contains(&importer));
     assert_eq!(filled("tagGroups"), [None]);
     // 名字和文件名一样也是用户的。
-    let titles = [r#""未标题-1""#, r#""未标题-2""#, r#""论文 - 副本""#];
+    let twice = r#""论文 - 副本""#;
+    let titles = [r#""未标题-1""#, r#""未标题-2""#, twice, twice];
     assert_eq!(values("title", "IS NULL"), titles);
+    assert_eq!(filled("title"), [None]);
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 
@@ -239,4 +250,159 @@ fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
         }
     }
     files
+}
+
+/// 一条路径上的素材的全部元数据和来源，入库时间这类各是各的不算。标签一起带上。
+fn described(repo_root: &std::path::Path, path: &str) -> Vec<(String, String, Option<String>)> {
+    let own = ["addedToLibraryAt", "fileCreatedAt", "thumbnailPalette"];
+    let connection =
+        rusqlite::Connection::open(repo_root.join(".momo/metadata.db")).expect("database");
+    let mut rows = connection
+        .prepare(
+            "SELECT m.key, m.value_json, m.filled_by FROM metadata m JOIN assets a USING (asset_id)
+             WHERE a.path = ?1 AND a.status != 'deleted'
+             UNION ALL
+             SELECT '标签', t.tag, NULL FROM tags t JOIN assets a USING (asset_id)
+             WHERE a.path = ?1 AND a.status != 'deleted' ORDER BY 1, 2",
+        )
+        .expect("query")
+        .query_map([path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .and_then(Iterator::collect::<Result<Vec<(String, String, Option<String>)>, _>>)
+        .expect("rows");
+    rows.retain(|(key, ..)| !own.contains(&key.as_str()));
+    rows
+}
+
+fn paths(repo_root: &std::path::Path, extension: &str) -> Vec<String> {
+    let found = walk(repo_root).into_iter();
+    let found = found.filter(|path| path.extension().is_some_and(|it| it == extension));
+    let mut found = found
+        .map(|path| {
+            let path = path.strip_prefix(repo_root).expect("inside");
+            path.to_string_lossy().replace('\\', "/")
+        })
+        .collect::<Vec<_>>();
+    found.sort();
+    found
+}
+
+/// 在 Eagle 里放在两个文件夹的一件，两处都带着同样的信息和来源，记成一组；撤销一起拿走，重做一起回来。
+#[test]
+fn every_folder_of_an_eagle_item_gets_its_information() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("eagle-import-aliases");
+    let repo_id = create_local_repository_record_for_external_tests(&state, &repo_root);
+    let library = root.join("两处.library");
+    copy_folder(&sample_library(), &library);
+    for info in walk(&library.join("images")) {
+        if info.ends_with("metadata.json") {
+            let text = fs::read_to_string(&info).expect("info");
+            let mut value: serde_json::Value = serde_json::from_str(&text).expect("json");
+            value["star"] = serde_json::json!(3);
+            fs::write(&info, value.to_string()).expect("info");
+        }
+    }
+    let request = EagleLibraryImportRequest {
+        repo_id: repo_id.clone(),
+        parent_path: None,
+        library_path: library.to_string_lossy().to_string(),
+        mode: "copy".to_string(),
+    };
+    import_eagle_library(&gather_on(&state), request).expect("import");
+
+    let places = paths(&repo_root, "doc");
+    assert_eq!(places.len(), 2, "{places:?}");
+    let first = described(&repo_root, &places[0]);
+    let value = |key: &str| {
+        let found = first.iter().find(|(known, ..)| known == key);
+        found.map(|(_, value, by)| (value.as_str(), by.as_deref()))
+    };
+    assert_eq!(value("title"), Some((r#""论文 - 副本""#, None)));
+    assert_eq!(value("comment"), Some((r#""用于 alias 回归""#, None)));
+    assert_eq!(value("rating"), Some(("3", None)));
+    assert_eq!(value("width"), Some(("4962", Some("eagle-importer"))));
+    for key in ["标签", "palette", "link"] {
+        assert!(value(key).is_some(), "{key}: {first:?}");
+    }
+    assert_eq!(described(&repo_root, &places[1]), first);
+    let members = || -> i64 {
+        rusqlite::Connection::open(repo_root.join(".momo/metadata.db"))
+            .and_then(|connection| {
+                connection.query_row(
+                    "SELECT COUNT(*) FROM asset_alias_members m JOIN assets a USING (asset_id)
+                     WHERE a.status != 'deleted'",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .expect("members")
+    };
+    assert_eq!(members(), 2);
+
+    let step = |action| {
+        let request = OperationRequest {
+            repo_id: repo_id.clone(),
+            action,
+            operation_id: None,
+        };
+        let done = state.apply_operation(request, &NeverCancelled, &mut |_| Ok(()));
+        done.expect("operation")
+    };
+    assert_eq!(state.list_operations(&repo_id).expect("list").len(), 1);
+    step(OperationAction::Undo);
+    assert!(paths(&repo_root, "doc").is_empty());
+    step(OperationAction::Redo);
+    assert_eq!(paths(&repo_root, "doc"), places);
+    for place in &places {
+        assert_eq!(described(&repo_root, place), first);
+    }
+    assert_eq!(members(), 2);
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
+/// 库里已经有同一件：空着的宽高记成 Eagle 填的，备注算用户的，已有的标题不换；撤销又都空着。
+#[test]
+fn facts_added_to_an_existing_asset_belong_to_the_importer() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("eagle-import-existing");
+    let source = walk(&sample_library().join("images"))
+        .into_iter()
+        .find(|path| path.file_name().is_some_and(|name| name == "未标题-1.png"))
+        .expect("sample");
+    fs::copy(source, repo_root.join("原来的.png")).expect("copy");
+    let repo_id = create_local_repository_record_for_external_tests(&state, &repo_root);
+    state
+        .sync_repository(crate::services::repository::SyncRequest {
+            repo_id: repo_id.clone(),
+        })
+        .expect("sync");
+    let before = described(&repo_root, "原来的.png");
+    let request = EagleLibraryImportRequest {
+        repo_id: repo_id.clone(),
+        parent_path: None,
+        library_path: sample_library().to_string_lossy().to_string(),
+        mode: "copy".to_string(),
+    };
+    import_eagle_library(&gather_on(&state), request).expect("import");
+
+    let after = described(&repo_root, "原来的.png");
+    let value = |key: &str| {
+        let found = after.iter().find(|(known, ..)| known == key);
+        found.map(|(_, value, by)| (value.as_str(), by.as_deref()))
+    };
+    assert_eq!(value("width"), Some(("1920", Some("eagle-importer"))));
+    assert_eq!(value("height"), Some(("1080", Some("eagle-importer"))));
+    assert_eq!(
+        value("title"),
+        Some((r#""原来的.png""#, Some("momobako.filename")))
+    );
+    assert_eq!(value("comment"), Some((r#""用于受保护目录回归""#, None)));
+    let request = OperationRequest {
+        repo_id,
+        action: OperationAction::Undo,
+        operation_id: None,
+    };
+    state
+        .apply_operation(request, &NeverCancelled, &mut |_| Ok(()))
+        .expect("undo");
+    assert_eq!(described(&repo_root, "原来的.png"), before);
+    fs::remove_dir_all(root).expect("test temp root should be removed");
 }
