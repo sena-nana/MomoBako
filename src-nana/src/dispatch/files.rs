@@ -247,8 +247,9 @@ pub(crate) fn effects(
                 repo_id,
                 path,
                 source_url,
+                pasted,
             } => {
-                effects::dispatch_save_cover(app, context, repo_id, path, source_url);
+                effects::dispatch_save_cover(app, context, repo_id, path, source_url, pasted);
             }
             FilesEffect::MutateThumbnail {
                 repo_id,

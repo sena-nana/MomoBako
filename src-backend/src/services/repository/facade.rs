@@ -10,6 +10,8 @@ mod registry;
 mod thumbnails;
 mod works;
 
+pub(crate) use thumbnails::CoverFrom;
+
 impl RepositoryState {
     pub fn create_repository(
         &self,

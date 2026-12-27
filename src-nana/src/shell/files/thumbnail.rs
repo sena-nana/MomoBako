@@ -214,11 +214,13 @@ impl FilesState {
         repo_id: String,
         path: String,
         source_url: String,
+        pasted: bool,
     ) {
         self.effects.push(FilesEffect::SaveCover {
             repo_id,
             path,
             source_url,
+            pasted,
         });
     }
 

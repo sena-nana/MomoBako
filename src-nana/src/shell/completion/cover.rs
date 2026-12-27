@@ -3,11 +3,12 @@
 //! 元数据或候选字段里有 http(s) 的 `coverUrl`（没有时用 `cover`）
 //! 才出现按钮。点了用 `thumbnails:ensure` 的 `save + sourceUrl` 把这张图存成自定义缩略图。
 //! 不是 http(s)、回收站、没有素材，或地址不是当前文件和它的候选上的那一个，都不下载，也不编造封面。
+//! 用户自己粘贴进「导入 JSON」的地址和别处带来的分开交给后端：局域网里的只有自己粘贴的才取。
 //! 同一时间只保存一张；进行中「保存封面」写「保存中」，候选上的「用作封面」停用。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::super::ShellViewModel;
 use super::super::files::EnsuredThumbnail;
@@ -16,6 +17,25 @@ use super::super::files::EnsuredThumbnail;
 #[derive(Clone, Debug, Default)]
 pub(super) struct CoverSave {
     pending: Option<PendingCover>,
+    /// 用户在「导入 JSON」里粘贴过的封面地址：（仓库，素材编号，地址）。只记这次打开程序以后的：存进元数据的候选
+    /// 看不出是用户粘贴的还是插件写的。
+    pasted: BTreeSet<(String, String, String)>,
+}
+
+impl CoverSave {
+    /// 记下用户粘贴的候选里的封面地址。
+    pub(super) fn note_pasted(
+        &mut self,
+        repo_id: &str,
+        asset_id: &str,
+        fields: &Map<String, Value>,
+    ) {
+        let urls = ["coverUrl", "cover"]
+            .into_iter()
+            .filter_map(|key| http_text(fields.get(key)));
+        self.pasted
+            .extend(urls.map(|url| (repo_id.to_string(), asset_id.to_string(), url)));
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,7 +82,10 @@ pub(super) fn begin(model: &mut ShellViewModel, url: String) {
         path: path.clone(),
         source_url: url.clone(),
     });
-    model.files.queue_cover_save(repo_id, path, url);
+    let asset_id = model.inspect.current_asset_id().unwrap_or_default();
+    let key = (repo_id.clone(), asset_id.to_string(), url.clone());
+    let pasted = model.completion.cover.pasted.contains(&key);
+    model.files.queue_cover_save(repo_id, path, url, pasted);
 }
 
 /// 保存结果回来了。不是这次提交的仓库和路径就丢掉，按钮留在「保存中」。

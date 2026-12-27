@@ -71,6 +71,7 @@ fn cover_saves(model: &mut ShellViewModel) -> Vec<(String, String, String)> {
                 repo_id,
                 path,
                 source_url,
+                ..
             } => Some((repo_id, path, source_url)),
             _ => None,
         })
@@ -242,4 +243,57 @@ fn save_cover_downloads_the_https_cover_and_writes_the_thumbnail() {
     );
     harness.flush();
     assert!(harness.find("保存封面").is_some());
+}
+
+/// 只有用户自己粘贴进「导入 JSON」的地址算自己给的；候选带来的、别的文件粘贴过的都不算。
+#[test]
+fn only_a_pasted_address_counts_as_the_users_own() {
+    let found = "http://192.168.1.9/found.jpg";
+    let pasted = "http://192.168.1.9/pasted.jpg";
+    let files = ["a.mp3", "b.mp3"].map(|name| {
+        let candidates = json!([
+            { "source": "manual", "fields": { "coverUrl": found } },
+            { "source": "manual", "fields": { "coverUrl": pasted } },
+        ]);
+        (name, audio(None, &[("providerCandidates", candidates)]))
+    });
+    let mut model = scene(&files, "a.mp3");
+    let save = |model: &mut ShellViewModel, url: &str| {
+        let path = model.inspect.open_path().unwrap_or_default().to_string();
+        model.reduce(ShellMessage::Completion(CompletionMessage::SaveCover(
+            url.into(),
+        )));
+        let effects = model.files.take_effects();
+        // 存完一张才能存下一张。
+        let repo_id = model.workspace.active_repo_id.clone().expect("活动仓库");
+        model.reduce(ShellMessage::Completion(CompletionMessage::CoverSaved {
+            repo_id,
+            path,
+            result: Err("没连上".into()),
+        }));
+        effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                FilesEffect::SaveCover {
+                    source_url, pasted, ..
+                } => Some((source_url, pasted)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(save(&mut model, pasted), vec![(pasted.into(), false)]);
+
+    let draft = json!({ "fields": { "coverUrl": pasted } }).to_string();
+    for message in [
+        CompletionMessage::SetImportDraft(draft),
+        CompletionMessage::Import,
+    ] {
+        model.reduce(ShellMessage::Completion(message));
+    }
+    assert_eq!(save(&mut model, pasted), vec![(pasted.into(), true)]);
+    assert_eq!(save(&mut model, found), vec![(found.into(), false)]);
+
+    let mut other = scene(&files, "b.mp3");
+    other.completion.cover = model.completion.cover.clone();
+    assert_eq!(save(&mut other, pasted), vec![(pasted.into(), false)]);
 }

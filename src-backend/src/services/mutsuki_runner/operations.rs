@@ -15,10 +15,10 @@ use super::task_runtime::TaskGuard;
 use crate::services::plugin_permissions::LibraryOwner;
 use crate::services::repository::{
     copy_entries, download_playlist_with_progress_cancellable, draw_until_current, free_bytes,
-    import_eagle_library, CancellationCheck, DownloaderPlaylistRequest, EntryDeleteRequest,
-    EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest, Gather, GatherProgress,
-    Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled, Permit, PluginLookupHost,
-    RepositoryMutationResponse, RepositoryState, Take, TakeProgress, TakeRequest,
+    import_eagle_library, CancellationCheck, CoverFrom, DownloaderPlaylistRequest,
+    EntryDeleteRequest, EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest,
+    Gather, GatherProgress, Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled, Permit,
+    PluginLookupHost, RepositoryMutationResponse, RepositoryState, Take, TakeProgress, TakeRequest,
 };
 use crate::services::runtime::{sync_watched_paths, RepositoryRuntime};
 
@@ -198,7 +198,11 @@ impl<'a> RepositoryTaskExecutor<'a> {
                     draw_until_current(
                         || {
                             let state = &self.runtime.repository_state;
-                            Ok(state.prepare_thumbnail(&request, self.cancellation))
+                            Ok(state.prepare_thumbnail(
+                                &request,
+                                CoverFrom::Found,
+                                self.cancellation,
+                            ))
                         },
                         |prepared| self.write(|state| state.store_thumbnail(&request, prepared)),
                     )

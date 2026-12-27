@@ -307,7 +307,7 @@ fn a_remote_cover_follows_the_download_rules() {
     let (state, root, repo_root, thumbnail_root) = create_test_state("thumb-remote-rules");
     fs::write(repo_root.join("track.mp3"), b"fake audio").unwrap();
     let repo_id = create_repository_for_path(&state, &repo_root);
-    let save = |url: &str, cancellation: &dyn CancellationCheck| {
+    let ask = |url: &str, from: CoverFrom, cancellation: &dyn CancellationCheck| {
         let request = ThumbnailRequest {
             repo_id: repo_id.clone(),
             path: "track.mp3".to_string(),
@@ -317,13 +317,24 @@ fn a_remote_cover_follows_the_download_rules() {
             image_bytes: None,
             media_type: None,
         };
-        let prepared = state.prepare_thumbnail(&request, cancellation);
-        prepared.downloaded.expect("要从网上取").expect_err(url)
+        let prepared = state.prepare_thumbnail(&request, from, cancellation);
+        prepared.downloaded.expect("要从网上取")
+    };
+    let save = |url: &str, cancellation: &dyn CancellationCheck| {
+        ask(url, CoverFrom::Found, cancellation).expect_err(url)
     };
     let local = "http://127.0.0.1:9/a.png";
     assert!(save(local, &NeverCancelled).contains("内网"));
     remember_page(&state, &repo_id, "track.mp3", "https://example.com/album");
     assert!(save(local, &NeverCancelled).contains("内网"));
+    // 用户自己粘贴的地址不看网页，局域网里的也取；链路本地的照样不连。
+    let pasted = serve_test_http_body(vec![7; 3]);
+    let got = ask(&pasted, CoverFrom::Pasted, &NeverCancelled);
+    assert_eq!(got, Ok(vec![7; 3]));
+    let never = "http://169.254.169.254/a.png";
+    assert!(ask(never, CoverFrom::Pasted, &NeverCancelled)
+        .unwrap_err()
+        .contains("内网"));
     remember_page(&state, &repo_id, "track.mp3", "http://169.254.169.254/x");
     assert!(save("http://169.254.169.254/a.png", &NeverCancelled).contains("内网"));
     save("file:///etc/hostname", &NeverCancelled);

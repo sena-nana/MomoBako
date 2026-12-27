@@ -117,6 +117,7 @@ use self::entry_names::*;
 pub use self::entry_names::{entry_name_problem, is_forbidden_name_char, is_reserved_device_name};
 use self::export::*;
 pub(crate) use self::external_assets::{ExternalCollector, ExternalGate, ExternalRequestError};
+pub(crate) use self::facade::CoverFrom;
 pub use self::field_values::date_bucket;
 use self::file_transfer::*;
 pub(crate) use self::file_transfer::{

@@ -502,6 +502,8 @@ pub enum FilesEffect {
         repo_id: String,
         path: String,
         source_url: String,
+        /// 用户自己粘贴的地址，不是元数据、来源或候选带来的。
+        pasted: bool,
     },
     /// 保存、清除或刷新一条自定义缩略图。字节只在剪贴板 data URL 时带上。
     MutateThumbnail {
