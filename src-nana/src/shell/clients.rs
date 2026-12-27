@@ -51,6 +51,8 @@ pub struct ClientsState {
     effects: Vec<(u64, ClientsRequest)>,
     /// 离下一次定时重读还有多少毫秒，不用重读时为空。
     reread_in: Option<u64>,
+    /// 正在路上的定时重读。没人点过什么，失败了只记下来、过会儿再读，不弹提示。
+    timed: Option<u64>,
 }
 
 impl ClientsState {
@@ -68,6 +70,10 @@ impl ClientsState {
         self.request(ClientsRequest::Read);
     }
 
+    fn listening(&self) -> bool {
+        self.snapshot.service == ExternalService::Listening
+    }
+
     /// 离定时重读还有多久。
     pub(crate) fn due_in(&self) -> Option<u64> {
         self.reread_in
@@ -79,8 +85,14 @@ impl ClientsState {
             *left = left.saturating_sub(step_ms);
             if *left == 0 {
                 self.reload();
+                self.timed = Some(self.generation);
             }
         }
+    }
+
+    /// 是不是最近一次定时重读。
+    fn is_timed(&self, generation: u64) -> bool {
+        self.timed == Some(generation)
     }
 
     /// 收下一份回答。失败的把原因交回去。
@@ -100,6 +112,10 @@ impl ClientsState {
         // 动作失败了，或者它以后还发过请求，手里的都不一定是最后的样子。
         if action.is_some() && (result.is_err() || generation != self.generation) {
             self.reload();
+        }
+        // 连不了新的时，这一次没读到也接着定时读。
+        if result.is_err() && action.is_none() && current && !self.listening() {
+            self.reread_in = Some(REREAD_MS);
         }
         let snapshot = result?;
         if current {
@@ -261,11 +277,14 @@ fn last_use(client: &ExternalClient, now: i64) -> String {
 pub(crate) fn reduce(model: &mut ShellViewModel, message: ClientsMessage) {
     match message {
         ClientsMessage::Loaded { generation, result } => {
+            let timed = model.clients.is_timed(generation);
             if let Err(error) = model.clients.answer(generation, result) {
                 eprintln!("Nana 连着的程序读取或修改失败：{error}");
-                model
-                    .status
-                    .fail(FailureSource::Settings, format!("连着的程序：{error}"));
+                if !timed {
+                    model
+                        .status
+                        .fail(FailureSource::Settings, format!("连着的程序：{error}"));
+                }
             }
         }
         ClientsMessage::BeginPairing => model.clients.request(ClientsRequest::BeginPairing),

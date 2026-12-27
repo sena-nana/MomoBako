@@ -257,6 +257,15 @@ fn an_open_page_reads_again_while_nothing_new_can_connect() {
     assert_eq!(model.clients.take_effects()[0].1, ClientsRequest::Read);
     assert_eq!(next_timer_in_ms(&model), None, "没回答以前不再读");
 
+    // 读失败一次不停下，也不弹提示。
+    let generation = model.clients.generation;
+    let result = Err("数据库忙".into());
+    reduce(&mut model, ClientsMessage::Loaded { generation, result });
+    assert!(model.status.failure().is_none());
+    let due = next_timer_in_ms(&model).expect("tried again");
+    run_timers(&mut model, due);
+    assert_eq!(model.clients.take_effects()[0].1, ClientsRequest::Read);
+
     loaded(&mut model, with(ExternalService::Unavailable));
     model.workspace.panel = WorkspacePanel::Files;
     assert_eq!(next_timer_in_ms(&model), None);
