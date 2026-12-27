@@ -266,14 +266,10 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
             .disabled(trash)
             .message(reveal),
     );
+    let [open_with, take @ ..] = take_entries(model);
     if !trash {
-        entries.extend(take_entries(model));
+        entries.push(open_with);
     }
-    entries.push(
-        MenuEntry::command("copy-target", Command::CopyTo, model, Some(FILES))
-            .disabled(trash || mutating)
-            .message(files(FilesMessage::OpenDialog(FileDialog::Copy))),
-    );
     entries.extend(leave);
     if !trash && !multiple {
         entries.extend(whole_folder_entries(model, row));
@@ -316,6 +312,15 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
     let mut thumbnail = MenuEntry::new("thumbnail", "缩略图", Some(PHOTO)).disabled(trash);
     thumbnail.children = thumbnail_entries(row, repo_id.clone());
     entries.push(thumbnail);
+    // 拿出去的几条排在分组后面：菜单贴着窗口底边时，子菜单往下展开也还在窗口里。
+    if !trash {
+        entries.extend(take);
+    }
+    entries.push(
+        MenuEntry::command("copy-target", Command::CopyTo, model, Some(FILES))
+            .disabled(trash || mutating)
+            .message(files(FilesMessage::OpenDialog(FileDialog::Copy))),
+    );
     entries.push(
         MenuEntry::command("rename", Command::Rename, model, Some(PENCIL))
             .disabled(trash || mutating)

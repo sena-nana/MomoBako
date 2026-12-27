@@ -639,7 +639,7 @@ impl InputState {
     }
 
     /// 把本机上的这些文件拖给别的程序。
-    pub(super) fn drag_out(&mut self, paths: Vec<String>) {
+    pub(crate) fn drag_out(&mut self, paths: Vec<String>) {
         self.host_requests
             .push(HostRequest::Input(HostInputRequest::DragOut { paths }));
     }

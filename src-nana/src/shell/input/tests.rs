@@ -35,7 +35,7 @@ fn ready(repo: &str) -> ShellViewModel {
 }
 
 /// 本机上的资源库，文件的绝对路径拼得出来。
-fn on_disk() -> ShellViewModel {
+pub(super) fn on_disk() -> ShellViewModel {
     let mut model = ready("repo");
     model.workspace.repositories.push(WorkspaceRepository {
         path: "C:\\repo".into(),

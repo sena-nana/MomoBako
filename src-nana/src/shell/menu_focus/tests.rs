@@ -90,8 +90,9 @@ fn enter_on_the_repository_header_opens_the_native_popover() {
         Some("添加资源库"),
         "上下键在项之间走"
     );
-    press(&mut harness, "ArrowDown");
-    press(&mut harness, "ArrowDown");
+    for _ in ["导出当前资源库", "删除当前资源库", "越过末项"] {
+        press(&mut harness, "ArrowDown");
+    }
     assert_eq!(
         focused(&harness).as_deref(),
         Some("切换资源库 默认资源库"),

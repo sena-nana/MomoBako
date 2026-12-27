@@ -372,13 +372,14 @@ pub(in crate::shell) fn outcome(view: Signal<ExportView>) -> AnyView {
                 })
                 .key("take-export-done"),
             trouble,
-            style::text_action(
+            // 包一层，不然字会撑满整行、居中。
+            widget(Stack::row(0.0)).children((style::text_action(
                 "take-export-show",
                 || "看看导出来的".into(),
                 SemanticColorRole::Accent,
                 move || view.with(|view| view.output).then_some(true),
                 || Some(send(ExportMessage::ShowOutput)),
-            ),
+            ),)),
         ))
         .key("take-export-outcome")
         .into_any()

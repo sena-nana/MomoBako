@@ -79,10 +79,16 @@ pub(super) fn open_line(signals: OpenLineSignals) -> AnyView {
         .padding(tiers::space_px(SpacingStep::Md))
         .trigger_style(toolbar::trigger_style())
         .width(WIDTH);
+    // 整行都是触发器：单子和这一行左边对齐，窄栏里不会顶到窗口边上。
+    let line = widget(style::row(SpacingStep::Xs).align(AlignSpec::Center)).children((
+        words("平时用"),
+        toolbar::word_trigger("file-open-with-name", name),
+        words("打开"),
+    ));
     let popover = widget(popover)
         .prop::<bool, PopoverOpen>(open)
         .prop::<String, TriggerName>(title)
-        .trigger(toolbar::word_trigger("file-open-with-name", name))
+        .trigger(line)
         .children((when(open, move || panel(view)),))
         .key("file-open-with")
         .on_cx(move |_, toggled: &PopoverToggled, cx| {
@@ -90,17 +96,11 @@ pub(super) fn open_line(signals: OpenLineSignals) -> AnyView {
                 cx.dispatch_program_all(send(OpenMessage::Toggle(toggled.open)));
             }
         });
-    widget(
-        style::row(SpacingStep::Xs)
-            .align(AlignSpec::Center)
-            .wrap(true)
-            .width(LengthSpec::Fill)
-            .min_width(LengthSpec::Px(0.0)),
-    )
-    .visible(move || view.with(|view| view.shown))
-    .children((words("平时用"), popover, words("打开")))
-    .key("file-open-line")
-    .into_any()
+    widget(Stack::row(0.0).min_width(LengthSpec::Px(0.0)))
+        .visible(move || view.with(|view| view.shown))
+        .children((popover,))
+        .key("file-open-line")
+        .into_any()
 }
 
 fn panel(view: Signal<OpenView>) -> AnyView {

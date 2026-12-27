@@ -52,7 +52,7 @@ fn settings_results_keep_the_fields_without_a_settings_card() {
         thumbnail_cache_limit_mb: 512,
         default_playlist_player_type_id: Some("momobako.playlist.audio-sequence".into()),
         close_behavior: "minimizeToTray".into(),
-        shortcuts: Default::default(),
+        ..Default::default()
     };
     model.reduce(ShellMessage::SettingsLoaded(Ok((loaded.clone(), None))));
     assert_eq!(model.settings, loaded);

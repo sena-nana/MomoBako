@@ -107,8 +107,8 @@ fn chosen_scene() -> ShellViewModel {
 }
 
 /// 后端报的进度。
-fn report(model: &mut ShellViewModel, phase: &str, label: &str, current: usize, total: usize) {
-    model.reduce(ShellMessage::TaskProgressUpdated(vec![
+fn report(model: &mut ShellViewModel, phase: &str, label: &str, current: u64, total: u64) {
+    model.reduce(ShellMessage::TaskProgressLoaded(vec![
         TaskProgressSnapshot {
             task_id: "task-take".into(),
             protocol_id: PROTOCOL_ENTRY_TAKE.into(),

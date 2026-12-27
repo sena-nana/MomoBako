@@ -11,7 +11,7 @@ use crate::settings::UsualApp;
 use crate::shell::input::TakeDialog;
 
 /// 还没读到名字时怎么叫系统默认的那个。
-const DEFAULT_NAME: &str = "系统默认的软件";
+const DEFAULT_NAME: &str = "默认软件";
 
 #[derive(Clone, Debug)]
 pub enum OpenMessage {
@@ -105,7 +105,13 @@ pub(in crate::shell) fn open_label(model: &ShellViewModel) -> String {
     if first.is_empty() || kinds.any(|kind| kind != first) {
         return "用平时的软件打开".into();
     }
-    format!("用 {} 打开", usual_name(model, &first))
+    let name = usual_name(model, &first);
+    // 英文名字两边空一格，中文的不用。
+    if name.starts_with(|first: char| first.is_ascii()) {
+        format!("用 {name} 打开")
+    } else {
+        format!("用{name}打开")
+    }
 }
 
 impl OpenView {

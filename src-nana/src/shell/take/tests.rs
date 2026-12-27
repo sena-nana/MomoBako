@@ -315,7 +315,7 @@ fn the_chosen_app_is_remembered_by_extension() {
     assert_eq!(model.input.host_requests.len(), 1, "系统默认的走系统打开");
 
     // 自己找的软件也记住，单子里列得出来。
-    let found = OpenMessage::Found(Some("D:\\工具\\看图.exe".into()));
+    let found = OpenMessage::Found(Some("/opt/看图.exe".into()));
     send(&mut model, TakeMessage::OpenWith(found));
     send(&mut model, TakeMessage::OpenWith(OpenMessage::Toggle(true)));
     let view = OpenView::project(&model);
@@ -405,7 +405,7 @@ fn the_card_says_what_will_and_did_happen() {
     assert!(view.estimate.starts_with("约 "), "{}", view.estimate);
     assert_eq!(
         view.note,
-        "「晨雾山谷.mp4」是视频，转不成 JPEG，会照原样复制过去"
+        "「晨雾山谷」是视频，转不成 JPEG，会照原样复制过去"
     );
     let view = ExportView::card(&crate::shell::acceptance_scene("take-exported"));
     assert!(view.done.starts_with("导出了 2 个") && view.output);

@@ -161,7 +161,7 @@ fn external_urls_outside_the_allowed_protocols_are_not_opened() {
 /// 拖得还不够远时会话留着。窗口还聚焦时不发这条消息。不开窗口。
 #[test]
 fn focus_loss_hands_a_long_drag_to_the_system() {
-    let mut model = ready("repo");
+    let mut model = on_disk();
     send(&mut model, begin("a.png", &["a.png"], 0.0));
     send(
         &mut model,

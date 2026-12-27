@@ -46,7 +46,7 @@ pub fn apps_for(extension: &str) -> Result<Vec<AppEntry>, String> {
         let _ = extension;
         Ok(vec![AppEntry {
             id: SYSTEM_DEFAULT.into(),
-            name: "系统默认的软件".into(),
+            name: "默认软件".into(),
             system: true,
         }])
     }
@@ -145,7 +145,7 @@ mod windows_shell {
             let usual = default_name(&dotted);
             let mut apps = vec![AppEntry {
                 id: SYSTEM_DEFAULT.into(),
-                name: usual.clone().unwrap_or_else(|| "系统默认的软件".into()),
+                name: usual.clone().unwrap_or_else(|| "默认软件".into()),
                 system: true,
             }];
             for handler in handlers(&dotted)? {
@@ -284,7 +284,11 @@ mod tests {
         let files = ["/图 库/a & b.png".to_string(), "/图/\"c\";rm.png".into()];
         let command = command("/opt/看图", &files);
         assert_eq!(command.get_program(), "/opt/看图");
-        assert_eq!(command.get_args().collect::<Vec<_>>(), files);
+        assert!(
+            command
+                .get_args()
+                .eq(files.iter().map(std::ffi::OsStr::new))
+        );
     }
 
     #[test]

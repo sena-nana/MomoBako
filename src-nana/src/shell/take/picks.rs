@@ -30,7 +30,7 @@ pub(in crate::shell) struct Pick {
     /// 来源插件怎么把它下载下来。
     pub download: Option<TakeDownload>,
     pub url: Option<String>,
-    online: bool,
+    pub(super) online: bool,
 }
 
 impl Pick {

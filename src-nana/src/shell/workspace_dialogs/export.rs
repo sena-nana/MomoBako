@@ -12,7 +12,7 @@ use nana_ui_core::SpacingStep;
 use crate::shell::ShellViewModel;
 use crate::shell::files_view::take_card::{estimate, outcome, progress, sentence};
 use crate::shell::take::{ExportMessage, ExportView, TakeMessage, message};
-use crate::shell::view_part_overlay::dialog::{DialogFrame, action, action_button, footer};
+use crate::shell::view_part_overlay::dialog::{DialogFrame, action_button, footer};
 use crate::shell::view_part_overlay::session::Projected;
 
 /// 导出对话框。没开时为 `None`。
@@ -28,13 +28,6 @@ pub(crate) fn export_dialog(model: &ShellViewModel) -> Option<AnyView> {
     )
     .children((sentence(view), progress(view), outcome(view)));
     let buttons = vec![
-        action(
-            "关闭",
-            ButtonKind::Ghost,
-            || false,
-            "take-dialog-close",
-            move || send(ExportMessage::Close),
-        ),
         action_button(
             move || view.with(|view| view.button.clone()),
             ButtonKind::Primary,

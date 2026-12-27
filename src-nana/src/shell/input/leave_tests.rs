@@ -17,14 +17,6 @@ fn leave(id: u64) -> InputPayload {
     }
 }
 
-fn ready() -> ShellViewModel {
-    let mut model = ShellViewModel::default();
-    model.workspace.active_repo_id = Some("repo".into());
-    model.repository_id = Some("repo".into());
-    model.files.current_path = "photos".into();
-    model
-}
-
 fn begin() -> InputMessage {
     InputMessage::BeginEntryDrag {
         path: "a.png".into(),
@@ -55,7 +47,7 @@ fn drag_to(model: &mut ShellViewModel, x: f32, y: f32) {
 /// 没拖够、没有拖动、或不是主键指针时不交。
 #[test]
 fn pointer_leave_hands_a_long_drag_to_the_system() {
-    let mut model = ready();
+    let mut model = super::tests::on_disk();
     assert!(
         super::pointer_leave_message(&model, &leave(1)).is_none(),
         "没有拖动时不发"
