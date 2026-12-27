@@ -23,7 +23,7 @@
 
 use crate::backend::services::repository::{
     AssetGroup, AssetSummary, EagleLibraryImportSummary, FileBrowserEntry, FileBrowserSnapshot,
-    FileTreeNode, WorkFolder,
+    FileTreeNode, OperationRequest, WorkFolder,
 };
 
 use super::repo_operation::OperationRequests;
@@ -61,7 +61,7 @@ use export::ExportDraft;
 use operation::FilesOperation;
 
 pub use batch::{BatchChange, BatchMessage, BatchOutcome};
-pub(super) use batch::{NotePlace, write_fields};
+pub(super) use batch::{NotePlace, undone, write_fields};
 pub use display::{DisplayMode, ThumbnailScale, display_mode_path};
 pub use ensure::EnsuredThumbnail;
 pub(in crate::shell) use grouping::{Folded, fold};
@@ -414,11 +414,15 @@ pub enum FilesEffect {
         path: String,
         new_name: String,
     },
-    /// 路径和新名字。`undo` 为真时是把上一次改名改回去。
+    /// 路径和新名字。
     RenameBatch {
         repo_id: String,
         items: Vec<(String, String)>,
-        undo: bool,
+    },
+    /// 撤销或重做一件事。`moves_files` 是会不会动到文件，只改元数据的不用播放器放开。
+    ApplyOperation {
+        request: OperationRequest,
+        moves_files: bool,
     },
     Organize(OrganizeEffect),
     Copy {
@@ -485,11 +489,6 @@ pub enum FilesEffect {
         repo_id: String,
         asset_ids: Vec<String>,
         change: BatchChange,
-    },
-    /// 撤销一次批量编辑。元素是素材 id 和那次写下的修订。
-    UndoBatchMetadata {
-        repo_id: String,
-        changes: Vec<(String, String)>,
     },
     PersistDisplayMode,
     /// 读取目录里还没解码的缩略图文件。

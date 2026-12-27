@@ -26,6 +26,8 @@ const FORBIDDEN: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 /// 服务报回来的结果：改成了的旧路径和新路径，没改成的原因。
 #[derive(Clone, Debug, Default)]
 pub struct RenameOutcome {
+    /// 整批的操作记录，按它撤销。
+    pub operation_id: Option<String>,
     pub renamed: Vec<(String, String)>,
     pub failures: Vec<String>,
 }
@@ -39,7 +41,6 @@ pub enum RenameMessage {
     Insert(String),
     Finished {
         repo_id: String,
-        undo: bool,
         result: Result<RenameOutcome, String>,
     },
 }
@@ -118,30 +119,9 @@ impl FilesState {
         };
         self.rename_batch.error.clear();
         self.begin(None);
-        self.effects.push(FilesEffect::RenameBatch {
-            repo_id,
-            items,
-            undo: false,
-        });
+        self.effects
+            .push(FilesEffect::RenameBatch { repo_id, items });
         true
-    }
-
-    /// 把上一次改名的结果反过来改回去。
-    pub(super) fn undo_rename_batch(&mut self, repo_id: String, renamed: Vec<(String, String)>) {
-        if self.mutating {
-            eprintln!("Nana 文件变更进行中，不能撤销重命名");
-            return;
-        }
-        let items = renamed
-            .into_iter()
-            .map(|(path, new_path)| (new_path, file_name(&path).to_string()))
-            .collect();
-        self.begin(None);
-        self.effects.push(FilesEffect::RenameBatch {
-            repo_id,
-            items,
-            undo: true,
-        });
     }
 
     /// 改成了的行当场换上新路径和新名字，选择跟着走，缩略图和元数据都留着。
@@ -172,6 +152,7 @@ impl FilesState {
             .iter_mut()
             .chain(self.primary.as_mut())
             .chain(self.anchor.as_mut())
+            .chain(self.batch.selection.iter_mut())
         {
             if let Some(new_path) = moved.get(path.as_str()) {
                 *path = new_path.to_string();
@@ -326,11 +307,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: RenameMessage) {
         RenameMessage::SetFind(value) => batch.find = value,
         RenameMessage::SetReplace(value) => batch.replace = value,
         RenameMessage::Insert(token) => batch.pattern.push_str(&format!("{{{token}}}")),
-        RenameMessage::Finished {
-            repo_id,
-            undo,
-            result,
-        } => {
+        RenameMessage::Finished { repo_id, result } => {
             let renamed = result.as_ref().map(|outcome| outcome.renamed.as_slice());
             yield_files::settled(model, &repo_id, result.is_ok(), renamed.ok());
             model.files.end_left_running(&repo_id);
@@ -345,20 +322,14 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: RenameMessage) {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     eprintln!("Nana 批量重命名失败：{error}");
-                    if undo {
-                        let kept = files.batch.renamed.take();
-                        files.note_rename(format!("没有撤销：{error}"), kept);
-                    } else {
-                        files.rename_batch.error = error;
-                    }
+                    files.rename_batch.error = error;
                     return;
                 }
             };
             files.dialog = FileDialog::Closed;
             files.rename_batch = RenameBatch::default();
             files.move_renamed(&outcome.renamed);
-            let verb = if undo { "改回" } else { "重命名" };
-            let mut note = format!("已{verb} {} 个文件", outcome.renamed.len());
+            let mut note = format!("已改名 {} 个文件", outcome.renamed.len());
             if let Some(first) = outcome.failures.first() {
                 for failure in &outcome.failures {
                     eprintln!("Nana 批量重命名有文件没改成：{failure}");
@@ -366,10 +337,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: RenameMessage) {
                 note.push_str(&format!("，{} 个失败：{first}", outcome.failures.len()));
             }
             let changed = !outcome.renamed.is_empty();
-            files.note_rename(
-                note,
-                (!undo && changed).then_some((repo_id, outcome.renamed)),
-            );
+            files.note_rename(note, outcome.operation_id);
             if changed {
                 if !ctx.is_virtual() && !files.off_directory(&ctx) {
                     let path = files.current_path.clone();

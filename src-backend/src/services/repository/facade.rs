@@ -281,15 +281,6 @@ impl RepositoryState {
         plugin::apply_ui_actions(self, repo_id, plugin_id, actions)
     }
 
-    /// 撤销一批插件界面动作。
-    pub fn undo_plugin_ui_actions(
-        &self,
-        repo_id: &str,
-        done: Vec<PluginUiDone>,
-    ) -> Result<PluginUiActionsResult, String> {
-        plugin::undo_ui_actions(self, repo_id, done)
-    }
-
     pub fn get_plugin_data_directory(
         &self,
         plugin_id: String,

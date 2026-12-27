@@ -450,9 +450,9 @@ fn a_plain_file_shows_that_it_left_its_group() {
         &mut model,
         BatchMessage::Finished {
             repo_id: REPO.into(),
-            undo: false,
             result: Ok(BatchOutcome {
-                changes: vec![(asset_id, "rev".into())],
+                operation_id: Some("op-1".into()),
+                changed: vec![asset_id],
                 failures: Vec::new(),
             }),
         },

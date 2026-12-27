@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// 浏览器扩展报上来的编号。
+const BROWSER_CLIENT_ID: &str = "momobako.external-browser-client";
+
 fn log_external_assets(action: &str, message: &str, context: serde_json::Value) {
     crate::app_log!(
         "warn",
@@ -160,14 +163,18 @@ pub(super) fn add_external_assets<Gate: ExternalGate>(
                     .map(|metadata| (asset.target_path.clone(), metadata.clone()))
             })
             .collect::<BTreeMap<_, _>>();
-        let import_result = state.import_entries(FileImportRequest {
-            repo_id: request.repo_id.clone(),
-            parent_path: Some(context.parent_path.clone()),
-            source_paths,
-            skip_existing: false,
-        });
+        let import_result = import_external_files(
+            state,
+            &request,
+            FileImportRequest {
+                repo_id: request.repo_id.clone(),
+                parent_path: Some(context.parent_path.clone()),
+                source_paths,
+                skip_existing: false,
+            },
+        );
         match import_result {
-            Ok(_) => {
+            Ok(()) => {
                 if let Err(error) = apply_external_asset_metadata(
                     state,
                     &request.repo_id,
@@ -244,6 +251,61 @@ pub(super) fn add_external_assets<Gate: ExternalGate>(
         );
     }
     response
+}
+
+/// 导入，整批登记成一件事，写明是谁收的、从哪个网站来。
+fn import_external_files(
+    state: &RepositoryState,
+    request: &ExternalAddAssetRequest,
+    files: FileImportRequest,
+) -> Result<(), String> {
+    let client = request.client.as_ref();
+    let id = client.and_then(|client| client.id.as_deref());
+    let name = client
+        .and_then(|client| client.name.as_deref())
+        .or(id)
+        .unwrap_or("别的程序")
+        .to_string();
+    let (origin, who) = match id {
+        Some(BROWSER_CLIENT_ID) => (Origin::extension(), "浏览器扩展".to_string()),
+        _ => (Origin::app(&name), name),
+    };
+    let mut operation = Operation::begin(
+        state,
+        &request.repo_id,
+        origin,
+        OperationKind::Import,
+        move |count| format!("{who}收进来 {count} 项"),
+    )?;
+    browser::import_into(&mut operation, files, &NeverCancelled)?;
+    operation.finish(source_site(request)).map(|_| ())
+}
+
+/// 全都来自同一个网站时说出是哪个。
+fn source_site(request: &ExternalAddAssetRequest) -> Option<String> {
+    let mut hosts = request.items.iter().map(|item| {
+        // 扩展会报是在哪个网页上看到的；图片自己的地址常常在别的域名上。
+        let page = item
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("originReferrer"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(url_host);
+        page.or_else(|| url_host(item.url.as_deref()?))
+    });
+    let first = hosts.next()??;
+    hosts
+        .all(|host| host.as_deref() == Some(first.as_str()))
+        .then(|| format!("来自 {first}"))
+}
+
+/// 网址里的域名，不带用户名、端口和开头的 `www.`。
+fn url_host(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?.split(':').next()?;
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    (!host.is_empty()).then(|| host.to_lowercase())
 }
 
 fn external_asset_import_context(

@@ -575,25 +575,45 @@ pub(crate) fn test_asset_id(repo_id: &str, path: &str) -> String {
 
 /// 整理计划里模拟断电的位置，和还要经过几次才断。
 #[cfg(test)]
-type OrganizeCrash = Option<(&'static str, usize)>;
+type OperationCrash = Option<(&'static str, usize)>;
 
 #[cfg(test)]
 thread_local! {
-    static ORGANIZE_CRASH: std::cell::Cell<OrganizeCrash> = const { std::cell::Cell::new(None) };
+    static OPERATION_CRASH: std::cell::Cell<OperationCrash> = const { std::cell::Cell::new(None) };
 }
 
-/// 让整理在第 `after + 1` 次走到 `point` 时 panic，相当于进程当场没了。
+/// 下一次移完、还没记进库时要插进来做的事。
 #[cfg(test)]
-pub(crate) fn set_organize_crash(crash: OrganizeCrash) {
-    ORGANIZE_CRASH.with(|cell| cell.set(crash));
+type OperationInterruption = Option<Box<dyn FnOnce()>>;
+
+#[cfg(test)]
+thread_local! {
+    static OPERATION_INTERRUPTION: std::cell::RefCell<OperationInterruption> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
-pub(super) fn organize_crash_point(point: &str) {
-    ORGANIZE_CRASH.with(|cell| match cell.get() {
+pub(crate) fn interrupt_operation(interruption: impl FnOnce() + 'static) {
+    OPERATION_INTERRUPTION.with(|cell| *cell.borrow_mut() = Some(Box::new(interruption)));
+}
+
+/// 让操作在第 `after + 1` 次走到 `point` 时 panic，相当于进程当场没了。
+#[cfg(test)]
+pub(crate) fn set_operation_crash(crash: OperationCrash) {
+    OPERATION_CRASH.with(|cell| cell.set(crash));
+}
+
+#[cfg(test)]
+pub(super) fn operation_crash_point(point: &str) {
+    if point == "moved" {
+        if let Some(interruption) = OPERATION_INTERRUPTION.with(|cell| cell.borrow_mut().take()) {
+            interruption();
+        }
+    }
+    OPERATION_CRASH.with(|cell| match cell.get() {
         Some((wanted, 0)) if wanted == point => {
             cell.set(None);
-            panic!("模拟整理中断：{point}");
+            panic!("模拟操作中断：{point}");
         }
         Some((wanted, left)) if wanted == point => cell.set(Some((wanted, left - 1))),
         _ => {}

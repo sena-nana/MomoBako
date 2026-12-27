@@ -100,6 +100,7 @@ pub(crate) fn settings_loaded(
                 eprintln!("Nana {diagnostic}");
             }
             if current {
+                crate::shell::commands::report_problems(&settings);
                 model.settings = settings;
             } else {
                 eprintln!("Nana 读设置文件的这段时间里改过设置，读到的旧内容不换上");
@@ -125,6 +126,11 @@ pub(crate) fn set_theme(model: &mut ShellViewModel, theme: String) {
         return;
     }
     model.settings.theme = theme;
+    settings_changed(model);
+}
+
+/// 改了内存里的设置以后调用：写进设置文件。正在写时等它写完再写最新的。
+pub(crate) fn settings_changed(model: &mut ShellViewModel) {
     if model.admin.settings_sync.note_change() {
         model.admin.push_effect(AdminEffect::SaveSettings);
     }

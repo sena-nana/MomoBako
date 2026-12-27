@@ -12,7 +12,7 @@ use crate::backend::app::RepositoryQueryService;
 use crate::backend::services::audio_tags::embedded_lyrics;
 use crate::backend::services::repository::{
     EntryScope, FacetRequest, FieldProfileRequest, FilePreviewSourceResponse, FileReadRequest,
-    MetadataUpdateRequest, RevisionActionRequest, RevisionRestoreRequest, SearchRequest,
+    MetadataUpdateRequest, RevisionRestoreRequest, SearchRequest,
 };
 use crate::dispatch::playback_source::{
     MediaRequest as OpenRequest, Opened, Requester, open_media,
@@ -423,7 +423,7 @@ fn dispatch_save(
     );
 }
 
-/// 撤销、重做或恢复到某次修订，结果按保存结果归约。
+/// 恢复到某次修订，结果按保存结果归约。
 fn dispatch_history(
     app: &MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
@@ -437,12 +437,6 @@ fn dispatch_history(
         let interaction = services.repository_interaction.clone();
         move || {
             let result = match step {
-                HistoryStep::Undo => {
-                    interaction.undo_last_revision(RevisionActionRequest { repo_id, asset_id })
-                }
-                HistoryStep::Redo => {
-                    interaction.redo_last_revision(RevisionActionRequest { repo_id, asset_id })
-                }
                 HistoryStep::Restore(revision_id) => {
                     interaction.restore_revision(RevisionRestoreRequest {
                         repo_id,

@@ -1,7 +1,6 @@
 //! 元数据草稿编辑、保存、旧标签组、过期保存结果、冲突与自动保存的测试。
 
 use super::*;
-use crate::shell::HistoryStep;
 
 #[test]
 fn metadata_draft_tracks_edits_and_refuses_invalid_saves() {
@@ -515,67 +514,23 @@ fn metadata_autosave_waits_260ms_and_flushes_before_the_next_file() {
     ));
 }
 
-/// 撤销按读回的 `canUndo` 开放，草稿没存或保存在途时不行；结果按保存结果处理，草稿换成退回去的内容。
+/// 详情里的撤销和重做按读回的 `canUndo`、`canRedo` 开放，草稿没存或保存在途时不行。
 #[test]
-fn undo_steps_back_once_and_adopts_the_result() {
+fn history_buttons_wait_for_unsaved_edits() {
     let mut state = InspectState::default();
-    let version = |number, note: &str, undo, redo| {
-        let mut detail = asset(
-            "a.png",
-            "png",
-            number,
-            false,
-            vec![meta("comment", json!(note))],
-        );
-        (detail.can_undo, detail.can_redo) = (undo, redo);
-        detail
-    };
-    let send = |state: &mut InspectState, message| state.reduce(Some("repo"), message);
-    state.note_detail(&version(3, "改后", true, false));
+    let comment = vec![meta("comment", json!("改后"))];
+    let mut detail = asset("a.png", "png", 3, false, comment);
+    detail.can_undo = true;
+    state.note_detail(&detail);
     state.repo_id = Some("repo".into());
     assert!(state.can_undo() && !state.can_redo());
-
+    let send = |state: &mut InspectState, message| state.reduce(Some("repo"), message);
     send(&mut state, InspectMessage::SetComment("没存".into()));
     assert!(!state.can_undo(), "草稿没存，先让它存完");
     send(&mut state, InspectMessage::SetComment("改后".into()));
-    state.take_effects();
-
-    send(&mut state, InspectMessage::RedoMetadata);
-    assert!(state.take_effects().is_empty());
-    send(&mut state, InspectMessage::UndoMetadata);
-    send(&mut state, InspectMessage::UndoMetadata);
-    let steps = state
-        .take_effects()
-        .into_iter()
-        .filter(|effect| {
-            matches!(
-                effect,
-                InspectEffect::StepHistory {
-                    step: HistoryStep::Undo,
-                    ..
-                }
-            )
-        })
-        .count();
-    assert_eq!(steps, 1);
-    assert!(state.saving && !state.can_undo());
-
-    send(
-        &mut state,
-        InspectMessage::MetadataSaved(Ok(("success".into(), version(4, "改前", false, true)))),
-    );
-    assert_eq!(state.draft.comment, "改前");
-    assert!(!state.dirty() && !state.saving);
-    assert!(!state.can_undo() && state.can_redo());
-
-    send(&mut state, InspectMessage::RedoMetadata);
-    send(
-        &mut state,
-        InspectMessage::MetadataSaved(Err("磁盘错误".into())),
-    );
-    assert_eq!(state.error, "磁盘错误");
-    assert_eq!(state.draft.comment, "改前");
-    assert!(state.can_redo(), "没成功还能再试");
+    assert!(state.can_undo());
+    state.saving = true;
+    assert!(!state.can_undo());
 }
 
 /// 历史列表写清每次动了什么；现在的样子不给恢复，恢复走保存的在途位置，换素材清掉列表。

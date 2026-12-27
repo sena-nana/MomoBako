@@ -51,6 +51,7 @@ mod importing;
 mod internal_tests;
 mod lookup;
 mod management;
+mod operation;
 mod organize;
 mod pathing;
 mod playback;
@@ -119,6 +120,7 @@ use self::filesystem_backend::*;
 use self::folders::*;
 pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider};
 pub(crate) use self::lookup::{Lookup, PluginLookupHost};
+use self::operation::{Expected, Operation, Origin};
 use self::pathing::*;
 #[cfg(test)]
 pub(crate) use self::playback::download_playlist_with_progress;

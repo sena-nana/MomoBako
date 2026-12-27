@@ -2,7 +2,7 @@
 //!
 //! 菜单本身、分组的展开、键盘和常驻都是共用的右键菜单（`context_menu.rs`），这里只给条目：
 //! 「加入播放列表」「缩略图」是分组，点了在下面展开子项；回收站里的「彻底删除」要点两次。
-//! 来源插件的条目动作不能用时禁用，紧跟着一行弱色小字写原因（原因不放进
+//! 命令表里有的动作，名字和按键都从表里取（`MenuEntry::command`）。来源插件的条目动作不能用时禁用，紧跟着一行弱色小字写原因（原因不放进
 //! 点两次才出现的确认文字：禁用的按钮点不了，那样原因永远显示不出来）。
 
 use nana_ui::icons_tabler::{
@@ -14,6 +14,7 @@ use nana_ui::runtime::view::{AnyView, signal};
 use super::super::admin::AdminMessage;
 use super::super::admin::source_target::{self, RepositoryDownload};
 use super::super::archive_page::{self, ArchiveMessage};
+use super::super::commands::Command;
 use super::super::context_menu::{MenuAction, MenuChrome, MenuEntry, MenuView, context_menu};
 use super::super::entry_actions::{self, FilePluginAction, FilePluginDispatch, SourceContext};
 use super::super::files::{
@@ -206,7 +207,7 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
     let mut entries = Vec::new();
     if trash {
         entries.push(
-            MenuEntry::new("restore", "还原", Some(ROTATE))
+            MenuEntry::command("restore", Command::Restore, model, Some(ROTATE))
                 .disabled(mutating)
                 .message(files(FilesMessage::RestoreSelected)),
         );
@@ -229,7 +230,7 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
             .message(reveal),
     );
     entries.push(
-        MenuEntry::new("copy-target", "复制到…", Some(FILES))
+        MenuEntry::command("copy-target", Command::CopyTo, model, Some(FILES))
             .disabled(trash || mutating)
             .message(files(FilesMessage::OpenDialog(FileDialog::Copy))),
     );
@@ -280,7 +281,7 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
     thumbnail.children = thumbnail_entries(row, repo_id.clone());
     entries.push(thumbnail);
     entries.push(
-        MenuEntry::new("rename", "重命名", Some(PENCIL))
+        MenuEntry::command("rename", Command::Rename, model, Some(PENCIL))
             .disabled(trash || mutating)
             .message(files(FilesMessage::OpenDialog(FileDialog::Rename))),
     );
@@ -290,14 +291,10 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
                 .message(files(FilesMessage::Organize(OrganizeMessage::Open))),
         );
     }
-    let mut delete = MenuEntry::new(
-        "delete",
-        if trash { "彻底删除" } else { "删除" },
-        Some(TRASH),
-    )
-    .disabled(mutating)
-    .danger()
-    .message(files(FilesMessage::DeleteSelected));
+    let mut delete = MenuEntry::command("delete", Command::Delete, model, Some(TRASH))
+        .disabled(mutating)
+        .danger()
+        .message(files(FilesMessage::DeleteSelected));
     delete.confirm_label = trash.then_some("确认彻底删除？再点一次");
     entries.push(delete);
     entries

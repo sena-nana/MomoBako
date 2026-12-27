@@ -287,33 +287,6 @@ pub(in super::super) fn write_backend_repository_state(
     }
 }
 
-pub(in super::super) fn move_entry_to_trash(
-    repo_root: &Path,
-    entry_path: &str,
-    is_directory: bool,
-) -> Result<(), String> {
-    let source_abs = resolve_repository_relative_path(repo_root, entry_path)?;
-    if !source_abs.exists() {
-        return Err(format!("entry not found: {entry_path}"));
-    }
-
-    let trash_root = repository_trash_dir(repo_root);
-    fs::create_dir_all(&trash_root).map_err(io_error)?;
-    let target_abs = unique_trash_target_path(&trash_root, entry_path)?;
-    fs::rename(source_abs, &target_abs).map_err(io_error)?;
-
-    let trash_path = trash_relative_path_for_target(&trash_root, &target_abs)?;
-    let mut manifest = load_trash_manifest(repo_root)?;
-    remove_manifest_paths(&mut manifest, &trash_path);
-    manifest.entries.push(TrashManifestEntry {
-        original_path: entry_path.to_string(),
-        trash_path,
-        deleted_at: now_rfc3339(),
-        kind: if is_directory { "directory" } else { "file" }.to_string(),
-    });
-    save_trash_manifest(repo_root, &manifest)
-}
-
 pub(in super::super) fn delete_trash_entry(
     repo_root: &Path,
     trash_path: &str,
@@ -336,59 +309,6 @@ pub(in super::super) fn delete_trash_entry(
     save_trash_manifest(repo_root, &manifest)
 }
 
-pub(in super::super) fn restore_trash_entry(
-    repo_root: &Path,
-    trash_path: &str,
-) -> Result<(), String> {
-    let trash_root = repository_trash_dir(repo_root);
-    let entry_abs = resolve_trash_relative_path(&trash_root, trash_path)?;
-    if !entry_abs.exists() {
-        return Err(format!("trash entry not found: {trash_path}"));
-    }
-
-    let mut manifest = load_trash_manifest(repo_root)?;
-    let manifest_entry = find_trash_manifest_entry(&manifest, trash_path)
-        .cloned()
-        .ok_or_else(|| format!("trash metadata not found: {trash_path}"))?;
-    let original_path = original_path_for_trash_path(&manifest_entry, trash_path);
-    let target_abs = resolve_repository_relative_path(repo_root, &original_path)?;
-
-    restore_path_to_target(&entry_abs, &target_abs, &original_path)?;
-    remove_manifest_paths(&mut manifest, trash_path);
-    save_trash_manifest(repo_root, &manifest)?;
-    prune_empty_trash_parents(&trash_root, trash_path)
-}
-
-pub(in super::super) fn restore_all_trash_entries(repo_root: &Path) -> Result<(), String> {
-    let trash_root = repository_trash_dir(repo_root);
-    fs::create_dir_all(&trash_root).map_err(io_error)?;
-    let mut manifest = load_trash_manifest(repo_root)?;
-    manifest
-        .entries
-        .sort_by(|left, right| left.trash_path.cmp(&right.trash_path));
-
-    for entry in &manifest.entries {
-        let entry_abs = resolve_trash_relative_path(&trash_root, &entry.trash_path)?;
-        if !entry_abs.exists() {
-            continue;
-        }
-        let target_abs = resolve_repository_relative_path(repo_root, &entry.original_path)?;
-        ensure_restore_target_available(&entry_abs, &target_abs, &entry.original_path)?;
-    }
-
-    for entry in &manifest.entries {
-        let entry_abs = resolve_trash_relative_path(&trash_root, &entry.trash_path)?;
-        if !entry_abs.exists() {
-            continue;
-        }
-        let target_abs = resolve_repository_relative_path(repo_root, &entry.original_path)?;
-        restore_path_to_target(&entry_abs, &target_abs, &entry.original_path)?;
-    }
-
-    save_trash_manifest(repo_root, &TrashManifest::default())?;
-    clean_empty_trash_directories(&trash_root)
-}
-
 pub(in super::super) fn empty_trash(repo_root: &Path) -> Result<(), String> {
     let trash_root = repository_trash_dir(repo_root);
     fs::create_dir_all(&trash_root).map_err(io_error)?;
@@ -402,42 +322,4 @@ pub(in super::super) fn empty_trash(repo_root: &Path) -> Result<(), String> {
         }
     }
     save_trash_manifest(repo_root, &TrashManifest::default())
-}
-
-pub(in super::super) fn clean_empty_trash_directories(trash_root: &Path) -> Result<(), String> {
-    if !trash_root.exists() {
-        return Ok(());
-    }
-
-    let mut directories = Vec::new();
-    collect_trash_directories(trash_root, trash_root, &mut directories)?;
-    directories.sort_by(|left, right| right.components().count().cmp(&left.components().count()));
-    for directory in directories {
-        if directory == trash_root {
-            continue;
-        }
-        if directory.exists()
-            && directory.is_dir()
-            && fs::read_dir(&directory).map_err(io_error)?.next().is_none()
-        {
-            fs::remove_dir(directory).map_err(io_error)?;
-        }
-    }
-    Ok(())
-}
-
-pub(in super::super) fn collect_trash_directories(
-    trash_root: &Path,
-    current_dir: &Path,
-    directories: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    for entry in fs::read_dir(current_dir).map_err(io_error)? {
-        let entry = entry.map_err(io_error)?;
-        let path = entry.path();
-        if path.is_dir() {
-            collect_trash_directories(trash_root, &path, directories)?;
-        }
-    }
-    directories.push(current_dir.to_path_buf());
-    Ok(())
 }

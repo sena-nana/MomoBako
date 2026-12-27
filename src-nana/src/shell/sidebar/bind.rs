@@ -30,7 +30,7 @@ impl ShellViewModel {
     }
 
     pub(crate) fn leave_settings_page(&mut self) {
-        if matches!(self.page, ShellPage::Settings | ShellPage::SettingsError) {
+        if self.page.covers_workspace() {
             self.page = ShellPage::FileList;
         }
     }

@@ -80,7 +80,6 @@ pub(super) struct FileImportPlanEntry {
 pub(super) struct FileMovePlanEntry {
     pub(super) source_relative_path: String,
     pub(super) target_relative_path: String,
-    pub(super) target_name: String,
     pub(super) is_directory: bool,
 }
 
@@ -287,7 +286,6 @@ pub(super) fn validate_repository_move_entries(
         plan.push(FileMovePlanEntry {
             source_relative_path: source_relative,
             target_relative_path,
-            target_name,
             is_directory,
         });
     }

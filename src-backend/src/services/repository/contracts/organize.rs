@@ -128,14 +128,3 @@ pub struct OrganizeResult {
     pub moved: Vec<FileRenamed>,
     pub failures: Vec<FileRenameFailure>,
 }
-
-/// 整理进行中报的进度。
-#[derive(Debug, Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct OrganizeProgress {
-    pub phase: String,
-    pub label: String,
-    pub current: usize,
-    pub total: usize,
-    pub percent: f32,
-}

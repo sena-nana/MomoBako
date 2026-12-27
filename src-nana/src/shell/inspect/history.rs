@@ -1,4 +1,5 @@
-//! 元数据的修改历史：撤销、重做、列出最近的修订，以及恢复到其中一次。
+//! 元数据的修改历史：列出最近的修订，恢复到其中一次。撤销和重做走操作记录（`shell/operations.rs`），这里只管
+//! 按钮能不能点：下一步动的正是这个素材时才能。
 
 use super::super::field_labels::field_label;
 use super::super::files::local_time;
@@ -7,8 +8,6 @@ use super::*;
 /// 历史里走哪一步。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HistoryStep {
-    Undo,
-    Redo,
     /// 恢复到这一次修订之后的样子。
     Restore(String),
 }
@@ -16,8 +15,6 @@ pub enum HistoryStep {
 impl HistoryStep {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Undo => "撤销元数据",
-            Self::Redo => "重做元数据",
             Self::Restore(_) => "恢复元数据",
         }
     }
@@ -98,7 +95,7 @@ fn summary(revision: &crate::backend::services::repository::RevisionEntry) -> St
 }
 
 impl InspectState {
-    /// 现在能撤销：历史里有上一步，编辑器里没有还没存的改动，也没有保存在途。
+    /// 现在能从详情里撤销：这个窗口的上一件动的是这个素材，编辑器里没有还没存的改动，也没有保存在途。
     pub(crate) fn can_undo(&self) -> bool {
         self.history.can_undo && self.history_free()
     }
@@ -116,8 +113,6 @@ impl InspectState {
     /// 在历史里走一步。和保存占同一个在途位置：结果按保存结果处理，期间写进草稿的改动留着接着存。
     pub(super) fn step_history(&mut self, step: HistoryStep) {
         let allowed = match &step {
-            HistoryStep::Undo => self.can_undo(),
-            HistoryStep::Redo => self.can_redo(),
             HistoryStep::Restore(id) => {
                 self.history_free()
                     && self

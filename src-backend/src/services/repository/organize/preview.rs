@@ -1,9 +1,10 @@
 //! 预览：给每个文件算出新位置，分成会移动、冲突、缺字段和不用动。只读，不改磁盘和数据库。
 
-use super::disk::{file_stamp, folded, DiskIndex};
+use super::disk::DiskIndex;
 use super::template::{pad_number, Template};
 use super::*;
 use crate::services::repository::field_values::field_values;
+use crate::services::repository::operation::{file_stamp, folded, SOURCE_GONE, TARGET_TAKEN};
 
 /// 预览入口。
 pub(in super::super) fn preview_organize(

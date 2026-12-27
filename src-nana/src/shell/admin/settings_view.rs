@@ -18,14 +18,17 @@ use nana_ui::runtime::view::{
     settings_row, widget,
 };
 use nana_ui::runtime::{
-    Activate, LengthSpec, RangeField, RangeInput, SegmentedOption, SegmentedOptionChosen, Select,
-    SelectChanged, SelectOption, Stack, StatusTone, ValidationIntent,
+    Activate, AlignSpec, LengthSpec, RangeField, RangeInput, SegmentedOption,
+    SegmentedOptionChosen, Select, SelectChanged, SelectOption, Stack, StatusTone,
+    ValidationIntent,
 };
 use nana_ui_core::{
     ButtonKind, GridTrack, Icon, RadiusTier, SemanticColorRole as Role, SpacingStep, TextWeight,
     TypeRole,
 };
 
+use super::super::commands::{Command, CommandMessage};
+use super::super::files_view::style::word_action;
 use super::super::{ShellMessage, WorkspacePanel};
 use super::AdminMessage;
 use super::icons;
@@ -61,7 +64,7 @@ pub(super) fn spaced(view: AnyView, bottom: SpacingStep) -> AnyView {
         .into_any()
 }
 
-/// 页头：`Title`/600 标题，下面 `Body` 弱色说明，间距 `Xs`。
+/// 页头：`Title`/600 标题，下面 `Body` 弱色说明和去快捷键页的词，间距 `Xs`。
 fn page_header() -> AnyView {
     widget(column(SpacingStep::Xs))
         .children((
@@ -72,13 +75,27 @@ fn page_header() -> AnyView {
                 Role::Text,
             ))
             .key("admin-settings-title"),
-            widget(label(
-                "管理仓库服务、插件、缓存与 API 契约。",
-                TypeRole::Body,
-                TextWeight::Regular,
-                Role::Muted,
-            ))
-            .key("admin-settings-subline"),
+            widget(row(Gap::None).align(AlignSpec::Center).wrap(true)).children((
+                widget(label(
+                    "管理仓库服务、插件、缓存与 API 契约。",
+                    TypeRole::Body,
+                    TextWeight::Regular,
+                    Role::Muted,
+                ))
+                .key("admin-settings-subline"),
+                widget(label(
+                    "换按键去",
+                    TypeRole::Body,
+                    TextWeight::Regular,
+                    Role::Muted,
+                )),
+                word_action(
+                    "admin-settings-keys",
+                    Command::GoKeys.entry().label,
+                    || Some(true),
+                    || Some(ShellMessage::Command(CommandMessage::OpenKeys)),
+                ),
+            )),
         ))
         .key("admin-settings-header")
         .into_any()

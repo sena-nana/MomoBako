@@ -172,9 +172,10 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
             .filter_map(|row| row.thumbnail_path.clone())
             .collect()
     } else {
-        // 选集、系列封面和模型的贴图也不一定在文件列表里，走同一条解码的路。
+        // 选集、系列封面、模型的贴图和「最近做过的事」也不一定在文件列表里，走同一条解码的路。
         let mut covers = crate::shell::media_page::pictures(model);
         covers.extend(crate::shell::beside::covers(model));
+        covers.extend(crate::shell::operations::covers(model));
         covers
     };
     model.files.set_search_covers(covers);

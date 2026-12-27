@@ -90,6 +90,7 @@ pub(crate) mod font_page;
 pub(crate) mod inspect_lyrics;
 mod menu_focus;
 pub(crate) mod model_page;
+pub(crate) mod operations;
 mod playback_progress;
 pub(crate) mod read_page;
 pub(crate) mod repo_operation;
@@ -276,6 +277,8 @@ pub enum ShellMessage {
     Continue(continue_list::ContinueMessage),
     /// 连着的程序，见 `clients.rs`。
     Clients(clients::ClientsMessage),
+    /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
+    Operation(operations::OperationMessage),
     Lookup(lookup::LookupMessage),
     /// 播放列表成员、下载、回退、会话和播放条。具体分支在 `player::reduce` 里归约。
     Player(player::PlayerMessage),
@@ -356,8 +359,17 @@ pub enum ShellPage {
     Settings,
     /// 设置校验失败，保留用户输入并阻止写入。
     SettingsError,
+    /// 快捷键页，从设置页或命令面板进。
+    Keys,
     /// 系统日志页。
     Logs,
+}
+
+impl ShellPage {
+    /// 主区被设置或快捷键页占着：不看工作区面板。
+    pub(crate) fn covers_workspace(&self) -> bool {
+        matches!(self, Self::Settings | Self::SettingsError | Self::Keys)
+    }
 }
 
 /// 壳层所需的宿主无关页面状态。
@@ -388,6 +400,8 @@ pub struct ShellViewModel {
     pub continues: continue_list::ContinueState,
     /// 连着的外部程序和配对码。
     pub clients: clients::ClientsState,
+    /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
+    pub operations: operations::OperationsState,
     pub files: files::FilesState,
     /// 按库类型浏览当前文件夹：专辑、时间线这些，见 `library_views.rs`。
     pub library_views: library_views::LibraryViewsState,
@@ -474,6 +488,7 @@ impl Default for ShellViewModel {
             library: library::LibraryAssets::default(),
             continues: continue_list::ContinueState::default(),
             clients: clients::ClientsState::default(),
+            operations: operations::OperationsState::default(),
             files: files::FilesState::default(),
             library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),

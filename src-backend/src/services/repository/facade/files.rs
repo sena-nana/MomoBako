@@ -1,4 +1,4 @@
-//! 仓库状态的文件条目操作、硬链接复制记录与修订撤销重做入口。
+//! 仓库状态的文件条目操作、硬链接复制记录与操作记录入口。
 
 use super::*;
 
@@ -169,7 +169,24 @@ impl RepositoryState {
     }
 
     pub fn delete_entry(&self, request: FileDeleteRequest) -> Result<FileBrowserSnapshot, String> {
-        browser::delete_entry(self, request)
+        browser::delete_entries(
+            self,
+            &request.repo_id,
+            &[request.path],
+            request.mode.as_deref(),
+            &NeverCancelled,
+        )
+    }
+
+    /// 删除一批，算一件事。
+    pub(crate) fn delete_entries(
+        &self,
+        repo_id: &str,
+        paths: &[String],
+        mode: Option<&str>,
+        cancellation: &dyn CancellationCheck,
+    ) -> Result<FileBrowserSnapshot, String> {
+        browser::delete_entries(self, repo_id, paths, mode, cancellation)
     }
 
     pub fn mutate_trash(
@@ -177,20 +194,6 @@ impl RepositoryState {
         request: TrashMutationRequest,
     ) -> Result<FileBrowserSnapshot, String> {
         browser::mutate_trash(self, request)
-    }
-
-    pub fn undo_last_revision(
-        &self,
-        request: RevisionActionRequest,
-    ) -> Result<RevisionActionResponse, String> {
-        revision::undo_last_revision(self, request)
-    }
-
-    pub fn redo_last_revision(
-        &self,
-        request: RevisionActionRequest,
-    ) -> Result<RevisionActionResponse, String> {
-        revision::redo_last_revision(self, request)
     }
 
     pub fn restore_revision(
@@ -232,11 +235,33 @@ impl RepositoryState {
         lookup::store_lookup(self, repo_id, asset_id, candidates)
     }
 
-    pub fn undo_metadata_batch(
+    /// 撤销或重做一件事；不说是哪一件时按这个窗口自己做的先后。
+    pub(crate) fn apply_operation(
         &self,
-        request: MetadataBatchUndoRequest,
-    ) -> Result<MetadataBatchResponse, String> {
-        revision::undo_metadata_batch(self, request)
+        request: OperationRequest,
+        cancellation: &dyn CancellationCheck,
+        emit: &mut dyn FnMut(OperationProgress) -> Result<(), String>,
+    ) -> Result<OperationOutcome, String> {
+        operation::apply_operation(self, request, cancellation, emit)
+    }
+
+    /// 这个窗口接下来会撤销或重做哪一件；没有时为空。
+    pub fn peek_operation(
+        &self,
+        repo_id: &str,
+        action: OperationAction,
+    ) -> Result<Option<OperationSummary>, String> {
+        operation::peek_operation(self, repo_id, action)
+    }
+
+    /// 「最近做过的事」，新的在前。
+    pub fn list_operations(&self, repo_id: &str) -> Result<Vec<OperationSummary>, String> {
+        operation::list_operations(self, repo_id)
+    }
+
+    /// 打开资源库时把上次断掉的事收拾好；整理计划除外，那个要问用户。
+    pub fn recover_operations(&self, repo_id: &str) -> Result<(), String> {
+        operation::recover_operations(self, repo_id)
     }
 
     /// 按模板算出每个文件的新位置，不移动。
@@ -252,7 +277,7 @@ impl RepositoryState {
         &self,
         request: OrganizeRunRequest,
         cancellation: &dyn CancellationCheck,
-        emit: &mut dyn FnMut(OrganizeProgress) -> Result<(), String>,
+        emit: &mut dyn FnMut(OperationProgress) -> Result<(), String>,
     ) -> Result<OrganizeResult, String> {
         organize::run_organize(self, request, cancellation, emit)
     }
@@ -262,7 +287,7 @@ impl RepositoryState {
         &self,
         request: OrganizePlanRequest,
         cancellation: &dyn CancellationCheck,
-        emit: &mut dyn FnMut(OrganizeProgress) -> Result<(), String>,
+        emit: &mut dyn FnMut(OperationProgress) -> Result<(), String>,
     ) -> Result<OrganizeResult, String> {
         organize::run_organize_plan(self, request, cancellation, emit)
     }

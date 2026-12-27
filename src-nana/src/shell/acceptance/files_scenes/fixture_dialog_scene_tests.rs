@@ -27,7 +27,7 @@ fn fixture_dialog_scene_shows_file_rename() {
     assert_eq!(paths, ["assets", "cover.png", "notes/page.pdf"]);
 
     let harness = ShellHarness::mount(model);
-    for label in ["重命名文件", "新名称", "取消", "保存"] {
+    for label in ["改名", "新名称", "取消"] {
         assert!(harness.find(label).is_some(), "重命名对话框缺少「{label}」");
     }
     assert_eq!(harness.value(harness.input("新名称")), "cover.png");

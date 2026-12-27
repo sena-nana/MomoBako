@@ -244,9 +244,9 @@ pub struct AssetDetail {
     pub asset_kind: Option<String>,
     pub metadata: Vec<MetadataEntry>,
     pub revisions: Vec<RevisionEntry>,
-    /// 现在撤销能找到快照。
+    /// 这个窗口的上一件能撤销的事动过这个素材。
     pub can_undo: bool,
-    /// 现在重做能找到快照。
+    /// 下一件能重做的事动过这个素材。
     pub can_redo: bool,
     /// 播放或阅读到哪里了，没打开过时没有。
     pub progress: Option<AssetProgress>,

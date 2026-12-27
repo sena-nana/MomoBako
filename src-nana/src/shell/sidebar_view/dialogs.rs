@@ -161,7 +161,7 @@ impl FolderDeleteView {
     }
 }
 
-/// 处理文件夹：转移到上级目录，或移入回收站。
+/// 处理文件夹：转移到上级目录，或删到回收站。
 pub fn folder_delete_dialog(model: &ShellViewModel) -> Option<AnyView> {
     let view = signal(FolderDeleteView::project(model)?);
     Projected::register(view, FolderDeleteView::project);
@@ -185,7 +185,7 @@ pub fn folder_delete_dialog(model: &ShellViewModel) -> Option<AnyView> {
             },
         ),
         option_card(
-            "移入回收站",
+            "删到回收站",
             "将该目录及其全部内容移入回收站，可在回收站中还原。",
             true,
             busy,

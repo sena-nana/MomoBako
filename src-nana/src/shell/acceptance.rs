@@ -31,6 +31,7 @@ pub(super) fn seed(model: &mut ShellViewModel) {
         ShellPage::UnsavedEdit => files_scenes::seed_unsaved_edit(model),
         ShellPage::Settings => admin_scenes::seed_settings(model),
         ShellPage::SettingsError => admin_scenes::seed_settings_error(model),
+        ShellPage::Keys => shell_scenes::seed_keys(model),
         ShellPage::Logs => admin_scenes::seed_logs(model),
     }
 }
@@ -83,6 +84,7 @@ pub(super) mod launch_scenes;
 pub(super) mod library_scenes;
 mod lookup_scenes;
 mod model_scenes;
+mod operation_scenes;
 pub(super) mod studio_wall_scene;
 #[cfg(test)]
 pub(super) use model_scenes::answer_models;
@@ -154,6 +156,7 @@ fn all() -> impl Iterator<Item = Scene> {
         source_scenes::SCENES,
         continue_scenes::SCENES,
         client_scenes::SCENES,
+        operation_scenes::SCENES,
     ]
     .into_iter()
     .flatten()

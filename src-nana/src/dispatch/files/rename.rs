@@ -14,7 +14,6 @@ pub(super) fn dispatch_rename_batch(
     context: &RuntimeProgramContext<ShellMessage>,
     repo_id: String,
     items: Vec<(String, String)>,
-    undo: bool,
 ) {
     let request = FileBatchRenameRequest {
         repo_id: repo_id.clone(),
@@ -26,7 +25,6 @@ pub(super) fn dispatch_rename_batch(
     let finished = move |result| {
         files_message(FilesMessage::RenameBatch(RenameMessage::Finished {
             repo_id: repo_id.clone(),
-            undo,
             result,
         }))
     };
@@ -44,6 +42,7 @@ pub(super) fn dispatch_rename_batch(
             move || {
                 finished(browser.rename_entries(request).map(|response| {
                     RenameOutcome {
+                        operation_id: response.operation_id,
                         renamed: response
                             .renamed
                             .into_iter()

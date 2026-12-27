@@ -8,6 +8,7 @@ use super::super::CardPick;
 use super::*;
 use crate::backend::services::repository::{AssetGroup, AssetGroupMember, AssetGroupMembers};
 use crate::shell::group_list::{GroupMessage, GroupTarget, group_message};
+use crate::shell::operations::tests::answer as answer_undo;
 use crate::shell::preview_fixture::asset_id;
 use crate::shell::view_harness::ShellHarness;
 use crate::shell::{BatchOutcome, InspectEffect};
@@ -90,13 +91,13 @@ fn written(model: &mut ShellViewModel) -> Option<BTreeMap<String, Meta>> {
         .next()
 }
 
-/// 批量写入或撤销的结果：改成了的素材和失败的原因。
-fn finish(undo: bool, ids: &[&str], failures: &[&str]) -> ShellMessage {
+/// 批量写入的结果：改成了的素材和失败的原因。
+fn finish(ids: &[&str], failures: &[&str]) -> ShellMessage {
     ShellMessage::Files(FilesMessage::Batch(BatchMessage::Finished {
         repo_id: REPO.into(),
-        undo,
         result: Ok(BatchOutcome {
-            changes: ids.iter().map(|id| (id.to_string(), "r".into())).collect(),
+            operation_id: Some("op-1".into()),
+            changed: ids.iter().map(|id| id.to_string()).collect(),
             failures: failures.iter().map(|text| text.to_string()).collect(),
         }),
     }))
@@ -220,21 +221,15 @@ fn a_grouping_field_goes_to_the_whole_group() {
     );
     assert!(view(&model).locked, "写着的时候不能再写");
     let ids = ["ep-1", "ep-2", own.as_str()];
-    model.reduce(finish(false, &ids, &[]));
+    model.reduce(finish(&ids, &[]));
     assert!(view(&model).locked, "等新的版本号");
     reloaded(&mut model, 7);
     let shown = view(&model);
     assert_eq!(shown.read_note, "已更新 3 个文件");
     assert!(shown.can_undo);
     model.reduce(ShellMessage::Files(FilesMessage::Batch(BatchMessage::Undo)));
-    let undoing = model.files.take_effects();
-    assert!(
-        undoing
-            .iter()
-            .any(|effect| matches!(effect, FilesEffect::UndoBatchMetadata { changes, .. } if changes.len() == 3)),
-        "{undoing:?}"
-    );
-    model.reduce(finish(true, &ids, &[]));
+    assert!(view(&model).locked, "撤的时候也不能写");
+    assert_eq!(answer_undo(&mut model, &ids, &[]), "op-1");
     reloaded(&mut model, 8);
     assert_eq!(view(&model).read_note, "已撤销 3 个文件");
     assert!(!view(&model).can_undo);
@@ -424,7 +419,7 @@ fn the_editor_waits_for_the_new_version() {
     let patch = Meta::from([("year".into(), json!(2026))]);
     let kept = model.inspect.apply_metadata_patch(&asset_id(FILE), patch);
     assert!(kept.is_ok() && sent(&mut model).is_none());
-    model.reduce(finish(false, &["ep-1", "ep-2", &asset_id(FILE)], &[]));
+    model.reduce(finish(&["ep-1", "ep-2", &asset_id(FILE)], &[]));
     assert!(!model.inspect.can_edit(), "还没读回新的版本号");
     reloaded(&mut model, 9);
     let (version, metadata) = sent(&mut model).expect("接着保存");
@@ -444,7 +439,7 @@ fn switching_inside_the_group_does_not_get_stuck() {
     send(&mut model, CompletionMessage::Apply(0));
     open(&mut model, &files, other);
     assert!(!model.inspect.can_edit());
-    model.reduce(finish(false, &[&ids[0], &ids[1]], &[]));
+    model.reduce(finish(&[&ids[0], &ids[1]], &[]));
     let fresh = ShellMessage::RefreshAssetLoaded(Ok(detail(other, &episode(), 5)));
     model.reduce(fresh);
     assert!(model.inspect.can_edit());
@@ -464,7 +459,7 @@ fn switching_inside_the_group_does_not_get_stuck() {
 #[test]
 fn the_editor_is_released_when_the_reload_never_comes() {
     let own = asset_id(FILE);
-    let done = || finish(false, &["ep-1", &own], &[]);
+    let done = || finish(&["ep-1", &own], &[]);
     let mut moved = writing();
     moved.reduce(done());
     moved.workspace.active_repo_id = Some("别的库".into());
@@ -505,7 +500,7 @@ fn the_editor_is_released_when_the_reload_never_comes() {
 #[test]
 fn undo_waits_for_unsaved_edits() {
     let mut model = writing();
-    model.reduce(finish(false, &["ep-1", "ep-2", &asset_id(FILE)], &[]));
+    model.reduce(finish(&["ep-1", "ep-2", &asset_id(FILE)], &[]));
     reloaded(&mut model, 2);
     comment(&mut model, "没存的");
     model.files.take_effects();
@@ -520,7 +515,7 @@ fn undo_waits_for_unsaved_edits() {
 fn a_partial_group_change_says_so_and_can_be_finished() {
     let own = asset_id(FILE);
     let mut model = writing();
-    model.reduce(finish(false, &["ep-1", &own], &["磁盘只读"]));
+    model.reduce(finish(&["ep-1", &own], &["磁盘只读"]));
     reloaded(&mut model, 2);
     let note = view(&model).read_note;
     assert!(
@@ -529,18 +524,14 @@ fn a_partial_group_change_says_so_and_can_be_finished() {
     );
     let undo = || ShellMessage::Files(FilesMessage::Batch(BatchMessage::Undo));
     model.reduce(undo());
-    model.reduce(finish(true, &[&own], &["之后又改过"]));
+    answer_undo(&mut model, &[&own], &[("ep-1.mkv", "之后又改过")]);
     reloaded(&mut model, 3);
     assert!(view(&model).can_undo);
     model.files.take_effects();
     model.reduce(undo());
-    let effects = model.files.take_effects();
-    let [FilesEffect::UndoBatchMetadata { changes, .. }] = effects.as_slice() else {
-        panic!("再撤一次：{effects:?}");
-    };
-    assert_eq!(changes[0].0, "ep-1");
-    assert_eq!(changes.len(), 1);
     assert!(model.inspect.can_edit(), "这一集不在里面，编辑器不用停住");
+    assert_eq!(answer_undo(&mut model, &["ep-1"], &[]), "op-1", "再撤一次");
+    assert!(!view(&model).can_undo);
 }
 
 /// 勾了以后旧值变了：勾选作废，不换掉用户没看过的值。

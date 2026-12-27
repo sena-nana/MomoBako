@@ -14,7 +14,7 @@ use super::super::player_view::mini::MiniView;
 use super::super::row_sync::sync_rows;
 use super::super::sidebar::{SidebarFolder, SidebarSmartFolder};
 use super::super::status::StatusLine;
-use super::super::{LibraryCategory, ShellPage, ShellViewModel, WorkspacePanel};
+use super::super::{LibraryCategory, ShellViewModel, WorkspacePanel};
 
 /// 侧栏要显示的东西。
 #[derive(Clone, Debug, PartialEq)]
@@ -174,7 +174,7 @@ impl SidebarView {
         let panel = workspace.panel;
         let has_repo = workspace.active_repo_id.is_some();
         let locked = model.navigation_locked();
-        let settings = matches!(model.page, ShellPage::Settings | ShellPage::SettingsError);
+        let settings = model.page.covers_workspace();
         let files = panel == WorkspacePanel::Files;
         let category = workspace.library_category;
         let counts = sidebar.counts;

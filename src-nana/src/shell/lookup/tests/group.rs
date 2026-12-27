@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::shell::group_list::GroupMessage;
+use crate::shell::operations::tests::answer;
 use crate::shell::view_harness::ShellHarness;
 
 const SONG: &str = "夜航.flac";
@@ -44,13 +45,13 @@ fn whole(on: bool) -> LookupMessage {
     }
 }
 
-fn finished(model: &mut ShellViewModel, undo: bool, ids: &[String]) {
+fn finished(model: &mut ShellViewModel, ids: &[String]) {
     model.reduce(ShellMessage::Files(FilesMessage::Batch(
         BatchMessage::Finished {
             repo_id: model.workspace.active_repo_id.clone().expect("资源库"),
-            undo,
             result: Ok(BatchOutcome {
-                changes: ids.iter().map(|id| (id.clone(), "r".into())).collect(),
+                operation_id: Some("op-1".into()),
+                changed: ids.to_vec(),
                 failures: Vec::new(),
             }),
         },
@@ -88,7 +89,7 @@ fn adopting_all_writes_the_grouping_fields_to_the_whole_album() {
     assert!(LookupView::project(&model).locked, "写着的时候不能再采纳");
 
     let ids = patches.into_keys().collect::<Vec<_>>();
-    finished(&mut model, false, &ids);
+    finished(&mut model, &ids);
     let note = LookupView::project(&model).note;
     assert_eq!(
         (note.text.as_str(), note.can_undo),
@@ -96,12 +97,8 @@ fn adopting_all_writes_the_grouping_fields_to_the_whole_album() {
     );
     model.files.take_effects();
     send(&mut model, LookupMessage::UndoAdopt);
-    let undoing = model.files.take_effects();
-    assert!(
-        matches!(undoing.as_slice(), [FilesEffect::UndoBatchMetadata { changes, .. }] if changes.len() == 12),
-        "{undoing:?}"
-    );
-    finished(&mut model, true, &ids);
+    let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+    assert_eq!(answer(&mut model, &ids, &[]), "op-1");
     let note = LookupView::project(&model).note;
     assert_eq!(
         (note.text.as_str(), note.can_undo),
@@ -195,7 +192,7 @@ fn a_later_change_retires_the_undo() {
         let mut model = ready();
         send(&mut model, adopt_message(0, Some("album")));
         let patches = written(&mut model).expect("写进整组");
-        finished(&mut model, false, &patches.into_keys().collect::<Vec<_>>());
+        finished(&mut model, &patches.into_keys().collect::<Vec<_>>());
         assert!(LookupView::project(&model).note.can_undo);
         reload(&mut model);
         send(&mut model, again);
