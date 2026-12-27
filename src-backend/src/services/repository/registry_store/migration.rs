@@ -255,6 +255,7 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
     // 建表语句会改写版本号，先记下升级前是几。
     let previous_version = repository_schema_version(connection)?;
     connection.execute_batch(REPOSITORY_SCHEMA_SQL)?;
+    connection.execute_batch(ASSET_CONTENT_INDEX_SQL)?;
     let mut stmt = connection.prepare("PRAGMA table_info(assets)")?;
     let columns = stmt
         .query_map([], |row| row.get::<_, String>(1))?
@@ -301,8 +302,6 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
 
         CREATE INDEX IF NOT EXISTS idx_directories_repo_parent
         ON directories(repo_id, parent_path, name);
-
-        CREATE INDEX IF NOT EXISTS idx_assets_repo_hash ON assets(repo_id, hash);
 
         CREATE TABLE IF NOT EXISTS entry_thumbnails (
           repo_id TEXT NOT NULL,

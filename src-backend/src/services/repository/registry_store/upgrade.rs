@@ -111,12 +111,12 @@ pub(in super::super) fn ensure_repository_schema(
 /// 版本已经是当前的库缺了什么就补上：开发中的同一个版本先后加过东西，版本号没有变。
 /// 补不上只记日志，库照样能打开。
 fn repair_current_schema(connection: &Connection) {
-    let outcome = match add_missing_columns(connection) {
+    let outcome = match add_missing_parts(connection) {
         Ok(false) => None,
-        Ok(true) => Some(("info", "资源库数据库缺了几列，已经补上。", None)),
+        Ok(true) => Some(("info", "资源库数据库缺了几列或者索引，已经补上。", None)),
         Err(error) => Some((
             "error",
-            "资源库数据库缺的列没能补上。",
+            "资源库数据库缺的列或者索引没能补上。",
             Some(error.to_string()),
         )),
     };
@@ -132,8 +132,8 @@ fn repair_current_schema(connection: &Connection) {
     super::super::search_index::repair_tables(connection);
 }
 
-/// 补上开发中后来加的列：操作记录的 `contents_json`，元数据和修订的来源。返回这次有没有真的补。
-fn add_missing_columns(connection: &Connection) -> Result<bool, rusqlite::Error> {
+/// 补上开发中后来加的：操作记录的 `contents_json`，元数据和修订的来源，按内容找素材的索引。返回这次有没有真的补。
+fn add_missing_parts(connection: &Connection) -> Result<bool, rusqlite::Error> {
     let has_contents = |connection: &Connection| {
         connection
             .prepare_cached(
@@ -143,7 +143,17 @@ fn add_missing_columns(connection: &Connection) -> Result<bool, rusqlite::Error>
             )?
             .query_row([], |row| row.get::<_, bool>(0))
     };
-    if has_contents(connection)? && has_origin_columns(connection)? {
+    let has_index = |connection: &Connection| {
+        connection
+            .prepare_cached(
+                "SELECT EXISTS (
+                   SELECT 1 FROM sqlite_master
+                   WHERE type = 'index' AND name = 'idx_assets_repo_content'
+                 )",
+            )?
+            .query_row([], |row| row.get::<_, bool>(0))
+    };
+    if has_contents(connection)? && has_origin_columns(connection)? && has_index(connection)? {
         return Ok(false);
     }
     let transaction =
@@ -160,8 +170,12 @@ fn add_missing_columns(connection: &Connection) -> Result<bool, rusqlite::Error>
     if origins {
         add_origin_columns(&transaction)?;
     }
+    let index = !has_index(&transaction)?;
+    if index {
+        transaction.execute_batch(ASSET_CONTENT_INDEX_SQL)?;
+    }
     transaction.commit()?;
-    Ok(contents || origins)
+    Ok(contents || origins || index)
 }
 
 /// 在写事务里升级，返回这次有没有真的动手。拿到写锁以后再看一次版本：别的连接可能刚升完。

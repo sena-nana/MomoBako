@@ -149,6 +149,21 @@ pub(super) fn mark_hardlink_member_missing(
     Ok(())
 }
 
+/// 内容和大小都一样的素材里最近改过的那一件，同一时刻的取先登记的。
+///
+/// 首次同步每个新文件都问一次，所以要走 `idx_assets_repo_content`：排好了序，第一条就是。
+pub(super) const EXISTING_COPY_SQL: &str = r#"
+    SELECT asset_id, path
+    FROM assets
+    WHERE repo_id = ?1
+      AND asset_id != ?2
+      AND hash = ?3
+      AND size_bytes = ?4
+      AND status != 'deleted'
+    ORDER BY updated_at DESC
+    LIMIT 1
+"#;
+
 pub(super) fn record_hardlink_candidate_for_new_asset(
     tx: &Transaction<'_>,
     repo_id: &LibraryKey,
@@ -159,17 +174,7 @@ pub(super) fn record_hardlink_candidate_for_new_asset(
 ) -> Result<(), rusqlite::Error> {
     let existing = tx
         .query_row(
-            r#"
-            SELECT asset_id, path
-            FROM assets
-            WHERE repo_id = ?1
-              AND asset_id != ?2
-              AND hash = ?3
-              AND size_bytes = ?4
-              AND status != 'deleted'
-            ORDER BY updated_at DESC
-            LIMIT 1
-            "#,
+            EXISTING_COPY_SQL,
             params![repo_id, new_asset_id, content_hash, size_bytes],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )

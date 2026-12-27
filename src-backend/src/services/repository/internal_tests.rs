@@ -20,6 +20,7 @@ mod expected;
 mod external_downloads;
 mod folder_names;
 mod grouping;
+mod hardlink_index;
 mod lifecycle;
 mod lookup;
 mod metadata;

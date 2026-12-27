@@ -88,6 +88,15 @@ pub(super) const LEGACY_AUDIO_PLAYER_PLUGIN_ID: &str = "momobako.preview.media";
 pub(super) const NETEASE_CLOUD_MUSIC_PROVIDER_ID: &str = "netease-cloud-music";
 pub(super) const PLUGIN_SDK_VERSION: &str = "2";
 
+/// 按内容找素材的索引，替掉只有哈希的那一个。
+///
+/// 大小和更新时间也排在里面：找「内容一样、最近改过的一件」时第一条就是，几万件内容相同也不用逐条看、再排序。
+pub(super) const ASSET_CONTENT_INDEX_SQL: &str = r#"
+DROP INDEX IF EXISTS idx_assets_repo_hash;
+CREATE INDEX IF NOT EXISTS idx_assets_repo_content
+ON assets(repo_id, hash, size_bytes, updated_at DESC);
+"#;
+
 pub(super) const REPOSITORY_SCHEMA_SQL: &str = r#"
 PRAGMA foreign_keys = ON;
 
@@ -151,7 +160,6 @@ CREATE TABLE IF NOT EXISTS folder_tag_rules (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_assets_repo_path ON assets(repo_id, path);
 CREATE INDEX IF NOT EXISTS idx_assets_repo_filename ON assets(repo_id, filename);
 CREATE INDEX IF NOT EXISTS idx_assets_repo_status ON assets(repo_id, status);
-CREATE INDEX IF NOT EXISTS idx_assets_repo_hash ON assets(repo_id, hash);
 CREATE INDEX IF NOT EXISTS idx_assets_repo_size ON assets(repo_id, size_bytes);
 
 CREATE TABLE IF NOT EXISTS hardlink_groups (
