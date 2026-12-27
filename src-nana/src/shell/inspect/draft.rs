@@ -27,6 +27,7 @@ impl InspectState {
             asset_id: asset_id.clone(),
             sent: self.draft.clone(),
             baseline: self.baseline.clone(),
+            expected_version: self.expected_version,
             tags_written: metadata.contains_key("tagGroups"),
         });
         self.effects.push(InspectEffect::SaveMetadata {
@@ -159,15 +160,31 @@ impl InspectState {
         Some("写好了，但没读回最新的信息，重新打开这个文件再修改")
     }
 
+    /// 编辑器换成这份详情里的值。
+    ///
+    /// 换选时发出去的保存还没回来，又回到了那个素材：这份详情多半是保存以前读的，照它写会把刚写的改动盖回旧的。
+    /// 这时接着用发出时的草稿、基线和版本号，和没离开过一样，等保存的结果来换新：存好了换成服务器的，撞了版本照样
+    /// 分得清两边改的是不是同一项。
+    pub(super) fn take_detail(&mut self, detail: &AssetDetail) {
+        let same = |flight: &&SaveInFlight| flight.asset_id == detail.summary.asset_id;
+        if let Some(flight) = self.in_flight.as_ref().filter(same) {
+            self.draft = flight.sent.clone();
+            self.baseline = flight.baseline.clone();
+            self.expected_version = flight.expected_version;
+            return;
+        }
+        let draft = MetadataDraft::from_detail(detail);
+        self.expected_version = detail.summary.version;
+        self.baseline = draft.clone();
+        self.draft = draft;
+    }
+
     pub(super) fn adopt_conflict(&mut self) {
         let Some(detail) = self.conflict_detail.clone() else {
             return;
         };
         self.history.note(&detail);
-        let draft = MetadataDraft::from_detail(&detail);
-        self.expected_version = detail.summary.version;
-        self.baseline = draft.clone();
-        self.draft = draft;
+        self.take_detail(&detail);
         self.conflict.clear();
         self.conflict_detail = None;
         self.error.clear();
@@ -261,6 +278,7 @@ impl InspectState {
             asset_id: flight.asset_id.clone(),
             sent,
             baseline: server,
+            expected_version: detail.summary.version,
             tags_written: metadata.contains_key("tagGroups"),
         });
         self.effects.push(InspectEffect::SaveMetadata {

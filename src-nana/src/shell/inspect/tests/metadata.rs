@@ -504,6 +504,94 @@ fn a_note_saved_on_leaving_is_sent_again_after_a_reread() {
     assert_eq!(state.expected_version, 5);
 }
 
+/// 写了备注换到别的文件，保存还没回来又换回来，读到的还是旧详情：备注一直看得到，保存成了不会又写回旧的，
+/// 撞了版本能并的并起来重发，同一项两边都改的才问用户。
+#[test]
+fn coming_back_before_the_save_returns_keeps_the_note() {
+    let detail = |version, comment: &str, artist: &str| {
+        let fields = vec![
+            meta("comment", json!(comment)),
+            meta("artist", json!(artist)),
+        ];
+        asset("pics/a.png", "png", version, false, fields)
+    };
+    let mut other = asset("pics/b.png", "png", 5, false, Vec::new());
+    other.summary.asset_id = "b".into();
+    let saved = |outcome: &str, detail| InspectMessage::MetadataSaved(Ok((outcome.into(), detail)));
+    // A 写备注，换到 B，再换回 A，读到 `again`。
+    let back = |again: &AssetDetail, refreshed: bool| {
+        let mut state = InspectState::default();
+        state.note_detail(&detail(3, "旧", "甲"));
+        state.reduce(Some("repo"), InspectMessage::SetComment("新备注".into()));
+        state.reduce(Some("repo"), InspectMessage::SaveMetadata);
+        state.begin_selection("pics/b.png");
+        state.note_detail(&other);
+        state.begin_selection("pics/a.png");
+        if refreshed {
+            state.note_refreshed_detail(again, Some("asset"));
+        } else {
+            state.note_detail(again);
+        }
+        assert_eq!(state.draft.comment, "新备注");
+        state.take_effects();
+        state
+    };
+
+    for refreshed in [false, true] {
+        let mut state = back(&detail(3, "旧", "甲"), refreshed);
+        state.reduce(Some("repo"), saved("success", detail(4, "新备注", "乙")));
+        assert_eq!(
+            (state.draft.comment.as_str(), state.expected_version),
+            ("新备注", 4)
+        );
+        assert_eq!(state.draft.custom["artist"], json!("乙"));
+        assert!(!state.dirty() && state.effects.is_empty(), "不再写一次");
+
+        let mut state = back(&detail(3, "旧", "甲"), refreshed);
+        state.reduce(Some("repo"), saved("conflict", detail(4, "旧", "乙")));
+        assert!(state.conflict.is_empty());
+        assert!(
+            matches!(state.take_effects().as_slice(), [InspectEffect::SaveMetadata { expected_version: 4, metadata, .. }] if *metadata == [("comment".to_string(), json!("新备注"))].into())
+        );
+    }
+
+    // 别处也改了备注，换回来时读到的已经是改过的：照样认得出是同一项，草稿留着，交给用户选。
+    let theirs = detail(4, "别处写的", "甲");
+    let mut state = back(&theirs, false);
+    state.reduce(Some("repo"), saved("conflict", theirs));
+    assert_eq!(state.conflict, "版本冲突，未写入");
+    assert_eq!(state.draft.comment, "新备注");
+    assert!(state.take_effects().is_empty());
+    state.reduce(Some("repo"), InspectMessage::AdoptConflict);
+    assert_eq!(
+        (state.draft.comment.as_str(), state.expected_version),
+        ("别处写的", 4)
+    );
+}
+
+/// 换选以后，上一个文件的同一项两边都改过：不重发，说清哪个文件没写进去，不动当前文件。
+#[test]
+fn both_sides_changing_one_field_after_leaving_is_reported() {
+    let mut state = InspectState::default();
+    state.note_detail(&asset("pics/a.png", "png", 3, false, Vec::new()));
+    state.reduce(Some("repo"), InspectMessage::SetComment("给 a".into()));
+    state.reduce(Some("repo"), InspectMessage::SaveMetadata);
+    state.begin_selection("pics/b.png");
+    let mut other = asset("pics/b.png", "png", 5, false, Vec::new());
+    other.summary.asset_id = "b".into();
+    state.note_detail(&other);
+    state.take_effects();
+    let fields = vec![meta("comment", json!("别处写的"))];
+    let theirs = asset("pics/a.png", "png", 9, false, fields);
+    state.reduce(
+        Some("repo"),
+        InspectMessage::MetadataSaved(Ok(("conflict".into(), theirs))),
+    );
+    assert_eq!(state.error, "「a.png」版本冲突，修改没有写入");
+    assert!(state.take_effects().is_empty() && !state.saving);
+    assert!(state.conflict.is_empty() && !state.dirty());
+}
+
 #[test]
 fn successful_save_on_the_same_path_does_not_restart_preview() {
     let mut state = InspectState::default();

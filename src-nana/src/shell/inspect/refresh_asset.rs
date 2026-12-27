@@ -94,16 +94,13 @@ impl InspectState {
             }
             return;
         }
-        let draft = super::MetadataDraft::from_detail(detail);
         self.asset_id = Some(asset_id.to_string());
         self.repo_id = Some(detail.summary.repo_id.clone());
-        self.expected_version = detail.summary.version;
         self.progress = detail.progress.clone();
         self.history.note(detail);
         self.virtual_asset = detail.summary.is_virtual;
         self.local_absolute_path = detail.summary.local_absolute_path.clone();
-        self.baseline = draft.clone();
-        self.draft = draft;
+        self.take_detail(detail);
     }
 }
 

@@ -34,9 +34,7 @@ impl InspectState {
         if self.dirty() {
             eprintln!("Nana 还没保存的元数据草稿不随素材详情换掉");
         } else {
-            let draft = MetadataDraft::from_detail(detail);
-            self.baseline = draft.clone();
-            self.draft = draft;
+            self.take_detail(detail);
         }
         self.settle_reopened(detail);
         self.settle_tag_menu();
