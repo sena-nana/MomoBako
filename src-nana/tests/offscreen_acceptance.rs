@@ -808,7 +808,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "organize-finished" => &["已移动 8 个文件", "整批退回"],
         "files-multi-select" => &[
             "选了 4 项",
-            "共 2.3 MB，按 Esc 取消",
+            "共 2.3 MB，直接拖到别的软件里也行",
             "合成一组",
             "批量改名",
         ],
@@ -846,7 +846,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "lookup-batch-done" => &["在 MusicBrainz 查信息", "选了 12 项"],
         // 1200 宽的窗口里列表放不下「专辑」列，让给大小和修改时间。
         "files-list-music" => &["艺术家", "山谷合唱团", "修改时间"],
-        "files-history" => &["撤销元数据修改", "重做元数据修改"],
+        "files-history" => &["撤销", "重做"],
         // 侧栏点回收站。夹具摘要里回收站是 0，目录读回来是空列表，不编已删除文件。
         "trash" => &["回收站", "还原所有项目", "清空回收站"],
         // 侧栏点未分类。摘要里只有根目录的 cover.png 对得上，不编别的文件。
