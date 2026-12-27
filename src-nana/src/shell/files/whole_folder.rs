@@ -18,7 +18,13 @@ const LEVELS: &str = "folderLevels";
 impl FileRow {
     fn levels(&self) -> i64 {
         let levels = self.metadata.get(LEVELS).and_then(Value::as_i64);
-        levels.unwrap_or_default()
+        // 清单里的行还没有元数据，照文件夹和主文件差几层算。
+        let counted = || {
+            let folder = self.work_folder.as_ref()?.path.trim_end_matches('/');
+            let below = self.path.strip_prefix(folder)?;
+            i64::try_from(below.matches('/').count()).ok()
+        };
+        levels.or_else(counted).unwrap_or_default()
     }
 
     /// 原来代表整个文件夹，用户改回了普通文件夹。

@@ -328,7 +328,8 @@ impl FilesState {
                 .asset_id
                 .as_deref()
                 .is_some_and(|asset_id| changed.contains(asset_id));
-            if let (true, Some(change)) = (hit, &pending) {
+            // 没读到内容的行不知道原来有哪些标签，不写半截的，等读到。
+            if let (true, Some(change)) = (hit && !row.blank(), &pending) {
                 change.apply(row);
             }
         }

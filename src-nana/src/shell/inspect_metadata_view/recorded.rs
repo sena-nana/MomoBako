@@ -4,6 +4,7 @@
 use super::super::plugin_ui::{PluginBlock, plugin_blocks_for};
 use super::*;
 use crate::backend::services::repository::FileBrowserEntry;
+use crate::shell::files::RowContent;
 
 /// 多归属位置：去掉和当前路径相同的位置，用「，」连起来。
 /// 读列表行上保存的那一份。继续加载会换掉上一页目录快照，智能文件夹结果也不在那一页里。
@@ -68,7 +69,10 @@ pub(super) fn card_entry_metadata(
 ) -> BTreeMap<String, Value> {
     if super::super::files_view::previewing(model) {
         if let Some(row) = row {
-            return row.metadata.clone();
+            // 没读到内容的、重查以前读的，用已经读回的详情。
+            let unread = row.content != RowContent::Ready;
+            let detail = model.files.detail_metadata(row.asset_id.as_deref());
+            return row.metadata_over(detail.filter(|_| unread));
         }
         let path = model.inspect.target_path.as_deref().unwrap_or("");
         let listed = playlist_entry_metadata(model, path);
@@ -85,13 +89,7 @@ pub(super) fn card_entry_metadata(
     let Some(row) = row else {
         return BTreeMap::new();
     };
-    let mut metadata = row.metadata.clone();
-    if let Some(overlay) = model.files.detail_metadata(row.asset_id.as_deref()) {
-        for (key, value) in overlay {
-            metadata.insert(key.clone(), value.clone());
-        }
-    }
-    metadata
+    row.metadata_over(model.files.detail_metadata(row.asset_id.as_deref()))
 }
 
 /// 预览页右列的插件信息块。素材不在当前列表里时，按读回的详情凑出模板要读的那一行。

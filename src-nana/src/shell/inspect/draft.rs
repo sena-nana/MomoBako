@@ -179,6 +179,41 @@ impl InspectState {
         self.draft = draft;
     }
 
+    /// 读回了正在看的文件的详情，`before` 是在这以前编辑器里的素材。没有没保存的改动时照详情写。
+    ///
+    /// 有改动时留着用户动过的，其余换成详情里的：
+    /// - 这时才第一次读到（`before` 没有）：改动是在不知道原来写着什么的时候做的，把加的、减的标签和改过的字段
+    ///   并到服务器的值上，不拿当时看到的空白当原值。
+    /// - 原来就是这个素材：同一项两边都改过时留着原来的版本号，保存时照样报冲突。
+    /// - 原来是别的素材：草稿不是给它的，丢掉。
+    pub(super) fn take_detail_under(&mut self, before: Option<&str>, detail: &AssetDetail) {
+        let asset_id = detail.summary.asset_id.as_str();
+        let saving = |flight: &SaveInFlight| flight.asset_id == asset_id;
+        if !self.dirty() || self.in_flight.as_ref().is_some_and(saving) {
+            if !self.dirty() || before != Some(asset_id) {
+                self.take_detail(detail);
+            }
+            return;
+        }
+        match before {
+            None => {
+                let server = MetadataDraft::from_detail(detail);
+                self.draft = self.draft.rebase(&self.baseline, &server);
+                self.baseline = server;
+                self.expected_version = detail.summary.version;
+            }
+            Some(before) if before == asset_id => {
+                if !self.merge_server(detail) {
+                    eprintln!("Nana 正在改的那一项别处也改过，等保存时再报：{asset_id}");
+                }
+            }
+            Some(before) => {
+                eprintln!("Nana 草稿是给 {before} 的，不写进 {asset_id}");
+                self.take_detail(detail);
+            }
+        }
+    }
+
     pub(super) fn adopt_conflict(&mut self) {
         let Some(detail) = self.conflict_detail.clone() else {
             return;
@@ -390,7 +425,7 @@ impl MetadataDraft {
 
     /// 保存成功以后的新草稿：以服务器读回的 `server` 为底，只留下发出（`sent`）以后草稿里又改过的字段。
     ///
-    /// 算法：评分、注释、链接、标签组逐个比，现在的值和发出时不同就用现在的，否则用服务器的；补丁字段按键同样比，
+    /// 算法：评分、注释、链接逐个比，现在的值和发出时不同就用现在的，否则用服务器的；标签见 [`Self::rebase_tags`]；补丁字段按键同样比，
     /// 发出以后新写的键或改过的值留下。这样保存期间补进来的候选不会被这次结果冲掉，也不会把服务器整理过的值
     /// （例如去掉首尾空白的注释）换回旧的。
     pub(super) fn rebase(&self, sent: &MetadataDraft, server: &MetadataDraft) -> MetadataDraft {
@@ -411,8 +446,27 @@ impl MetadataDraft {
             rating: pick(&self.rating, &sent.rating, &server.rating),
             comment: pick(&self.comment, &sent.comment, &server.comment),
             link: pick(&self.link, &sent.link, &server.link),
-            tags: pick(&self.tags, &sent.tags, &server.tags),
+            tags: self.rebase_tags(&sent.tags, &server.tags),
             custom,
         }
+    }
+
+    /// 标签按一个个来并：服务器上的为底，去掉这里删的，再接上这里加的。
+    fn rebase_tags(&self, sent: &[String], server: &[String]) -> Vec<String> {
+        if self.tags.as_slice() == sent {
+            return server.to_vec();
+        }
+        if sent == server {
+            return self.tags.clone();
+        }
+        let removed = |tag: &&String| sent.contains(tag) && !self.tags.contains(tag);
+        let kept = server.iter().filter(|tag| !removed(tag)).cloned();
+        let mut tags = kept.collect::<Vec<_>>();
+        for tag in self.tags.iter().filter(|tag| !sent.contains(tag)) {
+            if !tags.contains(tag) {
+                tags.push(tag.clone());
+            }
+        }
+        tags
     }
 }

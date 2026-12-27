@@ -1,5 +1,6 @@
 //! 详情与像素回写、开始预览、预览内容回写、共享媒体会话与播放集条目打开。
 
+use super::tags::ClockHint;
 use super::*;
 use crate::shell::files::FileRow;
 
@@ -18,9 +19,8 @@ impl InspectState {
         self.generation += 1;
         self.target_path = Some(detail.summary.path.clone());
         self.repo_id = Some(detail.summary.repo_id.clone());
-        self.asset_id = Some(detail.summary.asset_id.clone());
+        let before = self.asset_id.replace(detail.summary.asset_id.clone());
         self.asset_kind = detail.asset_kind.clone();
-        self.expected_version = detail.summary.version;
         self.progress = detail.progress.clone();
         self.history.note(detail);
         self.virtual_asset = detail.summary.is_virtual;
@@ -31,11 +31,7 @@ impl InspectState {
         self.conflict_detail = None;
         // 上一个素材的保存还在路上时 `saving` 留着：同一时刻只发一次保存，结果按 `in_flight` 认素材。
         // 预览页四个输入随后按列表改写，单击详情卡按导语叠层改写。正在输入时不让这份详情冲掉草稿。
-        if self.dirty() {
-            eprintln!("Nana 还没保存的元数据草稿不随素材详情换掉");
-        } else {
-            self.take_detail(detail);
-        }
+        self.take_detail_under(before.as_deref(), detail);
         self.settle_reopened(detail);
         self.settle_tag_menu();
         self.palette = super::super::palette::from_metadata_entries(&detail.metadata);
@@ -48,7 +44,8 @@ impl InspectState {
             ..FileFacts::default()
         };
         support::fill_recorded_facts(&mut self.facts, &detail.metadata);
-        self.timers.clear_metadata();
+        // 等着保存的改动从现在起重新等。
+        self.apply_clock(ClockHint::Metadata);
         if preview {
             self.start_preview(&detail.summary.repo_id, &detail.summary.path, kind);
         } else {

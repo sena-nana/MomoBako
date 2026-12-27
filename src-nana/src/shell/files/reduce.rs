@@ -395,6 +395,11 @@ pub(in crate::shell) fn reduce(
         if model.files.note_content(result) {
             model.sidebar.requery_quietly();
         }
+        // 正在看的那一行可能这时才有内容。没保存的改动不动。
+        if let Some(path) = model.inspect.open_path().map(str::to_string) {
+            super::super::inspect_view::seed_preview_facts(model, &path);
+            super::super::inspect_view::seed_detail_card_editor(model, &path);
+        }
         return None;
     }
     if let Some(taken) = by_library_view(model, &message) {

@@ -26,9 +26,24 @@ pub(in crate::shell) enum GroupOffer {
 /// 改组名的草稿：哪一组，写成了什么。
 pub(in crate::shell) type TitleDraft = Option<(String, String)>;
 
-/// 这一行所在手动组的编号；不在手动组里，或者离开过时没有。
-fn group_id(row: &FileRow) -> Option<&str> {
-    row.metadata.get(FIELD)?.get("id")?.as_str()
+/// 这一行所在手动组的编号；不在手动组里，或者离开过时没有。没读到内容的行照清单里的组认。
+fn group_id(row: &FileRow) -> Option<String> {
+    let Some(written) = row.metadata.get(FIELD) else {
+        let key = &row.asset_group.as_ref()?.key;
+        let (kind, id) = serde_json::from_str::<(String, String)>(key).ok()?;
+        return (kind == "manual").then_some(id);
+    };
+    written.get("id")?.as_str().map(str::to_string)
+}
+
+/// 这一行所在手动组的名字。
+fn group_name(row: &FileRow) -> Option<&str> {
+    let written = row.metadata.get(FIELD).and_then(|group| group.get("title"));
+    let listed = row.asset_group.as_ref();
+    let listed = listed.filter(|group| is_manual_key(&group.key));
+    written
+        .and_then(Value::as_str)
+        .or(listed.map(|group| group.title.as_str()))
 }
 
 impl FilesState {
@@ -41,7 +56,7 @@ impl FilesState {
         let rows = self.batch_rows(ctx);
         let first = *rows.first()?;
         if let Some(id) = group_id(first)
-            && rows.iter().all(|row| group_id(row) == Some(id))
+            && rows.iter().all(|row| group_id(row).as_ref() == Some(&id))
         {
             let whole = first
                 .asset_group
@@ -70,7 +85,7 @@ impl FilesState {
         }
         let row = *self.batch_rows(ctx).first()?;
         let title = row.asset_group.as_ref()?.title.clone();
-        Some((group_id(row)?.to_string(), title))
+        Some((group_id(row)?, title))
     }
 
     /// 换资源库时等着的改组不再写，记下丢了哪一个。
@@ -85,7 +100,7 @@ impl FilesState {
         let rows = self.batch_rows(ctx);
         let (id, title) = match self.group_offer(ctx)? {
             GroupOffer::Combine => (None, Some(suggested_title(&rows))),
-            GroupOffer::Apart => (group_id(rows[0]).map(str::to_string), None),
+            GroupOffer::Apart => (group_id(rows[0]), None),
             GroupOffer::Leave => (None, None),
         };
         Some(BatchChange::Group { id, title })
@@ -97,12 +112,7 @@ impl FilesState {
 fn suggested_title(rows: &[&FileRow]) -> String {
     let mut known: Vec<(&str, usize)> = Vec::new();
     for row in rows {
-        let title = row
-            .metadata
-            .get(FIELD)
-            .and_then(|group| group.get("title"))
-            .and_then(Value::as_str);
-        let Some(title) = title.filter(|title| !title.trim().is_empty()) else {
+        let Some(title) = group_name(row).filter(|title| !title.trim().is_empty()) else {
             continue;
         };
         match known.iter_mut().find(|(name, _)| *name == title) {
@@ -192,8 +202,8 @@ pub(super) fn rename(model: &mut ShellViewModel) {
         .files
         .listed_rows(&ctx)
         .iter()
-        .find(|row| group_id(row) == Some(&id))
-        .and_then(|row| row.metadata.get(FIELD)?.get("title")?.as_str())
+        .find(|row| group_id(row).as_ref() == Some(&id))
+        .and_then(|row| group_name(row))
         .is_some_and(|now| now == title);
     if title.is_empty() || same {
         model.files.batch.group_draft = None;

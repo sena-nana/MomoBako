@@ -164,8 +164,12 @@ fn the_editor_overlays_the_matching_detail() {
         "正在输入",
         "正在输入时详情不冲掉草稿"
     );
-    assert_eq!(typing.inspect.draft_link(), " https://list.example ");
-    assert_eq!(typing.inspect.draft_rating(), 2);
+    assert_eq!(
+        typing.inspect.draft_link(),
+        "https://detail.example",
+        "没动过的跟详情"
+    );
+    assert_eq!(typing.inspect.draft_rating(), 5);
 }
 
 /// 单击选中一条带编辑器元数据的文件，详情还没回来。

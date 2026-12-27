@@ -10,7 +10,9 @@
 //! - 进度另有版本，只在条件或排序用到进度时才看。正在放、正在看的时候不为它重查，免得文件自己从眼前挪走，停下以后再查。
 //! - 按路径动手的请求带上列出来时各是哪一件（[`FilesState::expected_of`]），路径换成别的文件时后端不动它。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use serde_json::Value;
 
 use super::{FileContext, FileRow, FilesEffect, FilesState};
 use crate::backend::services::repository::{
@@ -50,6 +52,21 @@ impl FileRow {
         matches!(self.content, RowContent::Blank { .. })
     }
 
+    /// 元数据叠上读回的素材详情，同键以详情为准。行是重查以前读的时只认详情，删掉了的键不留。
+    pub(in crate::shell) fn metadata_over(
+        &self,
+        detail: Option<&BTreeMap<String, Value>>,
+    ) -> BTreeMap<String, Value> {
+        match detail {
+            Some(detail) if self.content == RowContent::Stale => detail.clone(),
+            detail => {
+                let mut metadata = self.metadata.clone();
+                metadata.extend(detail.cloned().into_iter().flatten());
+                metadata
+            }
+        }
+    }
+
     /// 清单里的一行。收集时间和进度写进元数据，分段和「在看的」照常读它们。
     fn from_listed(row: EntryRow, list: &EntryList) -> Self {
         let group = list.group_of(&row);
@@ -59,7 +76,7 @@ impl FileRow {
         let extension = extension
             .rsplit_once('.')
             .map(|(_, end)| end.to_lowercase());
-        let mut metadata = std::collections::BTreeMap::new();
+        let mut metadata = BTreeMap::new();
         metadata.insert("addedToLibraryAt".to_string(), row.collected_at.into());
         if let Some(progress) = row.progress {
             metadata.insert("progressPercent".to_string(), progress.into());
@@ -523,5 +540,7 @@ fn count_unread(rows: &[FileRow]) -> usize {
     unread.count()
 }
 
+#[cfg(test)]
+mod edit_tests;
 #[cfg(test)]
 pub(in crate::shell) mod tests;
