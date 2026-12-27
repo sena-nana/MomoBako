@@ -44,7 +44,7 @@ fn a_download_stops_at_the_size_limits() {
         ..LIMITS
     };
     let mut download = ExternalDownload::new(limits, &wanted);
-    let mut fetch = |url: &str| download.fetch(url, None, &target);
+    let mut fetch = |url: &str| download.fetch(url, AskedFrom::default(), None, &target);
     fetch(&serve_test_http_body(b"12345")).expect("exactly the limit");
     assert_eq!(fs::read(&target).expect("asset"), b"12345");
     // 写明超了的不下，不说多长的下到超出为止；都不留半截文件，也不占整批的大小。
@@ -77,14 +77,19 @@ fn a_slow_download_goes_on_until_it_stalls_or_is_not_wanted() {
     };
     let started = Instant::now();
     let error = ExternalDownload::new(limits, &wanted)
-        .fetch(&endless(1, millis(50)), None, &target)
+        .fetch(&endless(1, millis(50)), AskedFrom::default(), None, &target)
         .expect_err("too long");
     assert_eq!((error.code, error.retryable), ("downloadTimeout", true));
     assert!(started.elapsed() > limits.stall, "还在动就不算断");
 
     let started = Instant::now();
     let error = ExternalDownload::new(limits, &wanted)
-        .fetch(&endless(1, Duration::from_secs(20)), None, &target)
+        .fetch(
+            &endless(1, Duration::from_secs(20)),
+            AskedFrom::default(),
+            None,
+            &target,
+        )
         .expect_err("silent");
     assert_eq!((error.code, error.retryable), ("downloadFailed", true));
     assert!(started.elapsed() < Duration::from_secs(5));
@@ -102,7 +107,7 @@ fn a_slow_download_goes_on_until_it_stalls_or_is_not_wanted() {
         })
     };
     let error = ExternalDownload::new(LIMITS, &until_third)
-        .fetch(&endless(1, millis(20)), None, &target)
+        .fetch(&endless(1, millis(20)), AskedFrom::default(), None, &target)
         .expect_err("not wanted");
     assert_eq!(error.code, "clientDisconnected");
     assert!(!target.exists());
@@ -150,7 +155,12 @@ fn only_known_headers_are_sent_and_none_follow_to_another_host() {
         .map(|(name, value)| (name.to_string(), value.to_string())),
     );
     ExternalDownload::new(LIMITS, &wanted)
-        .fetch(&first, Some(&headers), &root.join("0"))
+        .fetch(
+            &first,
+            AskedFrom::default(),
+            Some(&headers),
+            &root.join("0"),
+        )
         .expect("followed");
     let first = first_head.recv().expect("first head");
     for sent in ["referer: https", "cookie: a=1", "authorization: bearer"] {
@@ -174,7 +184,7 @@ fn every_redirect_is_checked_again() {
     let target = root.join("0");
     let fetch = |limits, url: &str| {
         ExternalDownload::new(limits, &wanted)
-            .fetch(url, None, &target)
+            .fetch(url, AskedFrom::default(), None, &target)
             .expect_err("refused")
             .code
     };
@@ -255,7 +265,7 @@ fn a_downloaded_name_cannot_leave_the_staging_folder() {
         let url = serve_test_http_body(filename.as_bytes());
         let item = serde_json::json!({ "kind": "remoteUrl", "url": url, "filename": filename });
         let item = serde_json::from_value(item).expect("item");
-        stage_external_asset_item(index, &item, &context, &mut names, &mut download)
+        stage_external_asset_item(index, &item, false, &context, &mut names, &mut download)
     };
     let staged = [stage(0, "A.txt"), stage(1, "图.txt")].map(|one| one.expect("staged"));
     for (index, asset) in staged.iter().enumerate() {

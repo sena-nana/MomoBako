@@ -126,6 +126,7 @@ pub(super) fn add_external_assets<Gate: ExternalGate>(
         let staged = stage_external_asset_item(
             item_index,
             item,
+            collector.browser_extension,
             &context,
             &mut planned_names,
             &mut download,
@@ -295,12 +296,11 @@ fn import_external_files(
 fn source_site(request: &ExternalAddAssetRequest) -> Option<String> {
     let mut hosts = request.items.iter().map(|item| {
         // 扩展会报是在哪个网页上看到的；图片自己的地址常常在别的域名上。
-        let page = item
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("originReferrer"))
-            .and_then(serde_json::Value::as_str)
-            .and_then(url_host);
+        let noted = || {
+            let noted = item.metadata.as_ref()?.get("originReferrer")?;
+            url_host(noted.as_str()?)
+        };
+        let page = item.page_url.as_deref().and_then(url_host).or_else(noted);
         page.or_else(|| url_host(item.url.as_deref()?))
     });
     let first = hosts.next()??;

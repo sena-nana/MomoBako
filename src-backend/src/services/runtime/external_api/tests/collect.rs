@@ -121,3 +121,43 @@ fn who_collected_is_taken_from_the_key() {
     assert!(records.contains("Chrome收进来 1 项"), "{records}");
     assert!(!records.contains("someone-else") && !records.contains("自称"));
 }
+
+/// 扩展要去内网取的，得说出在哪个网页上，公网的网页不行；配过对的本机程序直接给的照旧。
+#[test]
+fn a_private_address_needs_a_private_page() {
+    let fixture = Fixture::new("external-page");
+    let extension = fixture.pair();
+    let (_, native) = fixture.try_pair(&fixture.code(), None);
+    let native = native.expect("native key");
+    // 测试里本机的下载源算内网。
+    let (url, served) = counting_source();
+    let collect = |key: &Key, origin, name: &str, page: Option<&str>| {
+        let mut body: Value =
+            serde_json::from_str(&fixture.wanted(Some(name), &url, name)).expect("body");
+        body["items"][0]["pageUrl"] = json!(page);
+        fixture.send(Sent {
+            origin,
+            body: body.to_string(),
+            ..Sent::new(key, ADD)
+        });
+        let result = wait_until(|| fixture.outcome(name));
+        result["failed"][0]["code"].as_str().map(str::to_string)
+    };
+    let refused = Some("privateAddressRefused".to_string());
+    let public = Some("https://1.1.1.1/");
+    assert_eq!(
+        collect(&extension, Some(EXTENSION), "no-page-1", None),
+        refused
+    );
+    assert_eq!(
+        collect(&extension, Some(EXTENSION), "public-1", public),
+        refused
+    );
+    assert_eq!(collect(&native, None, "public-2", public), refused);
+    assert_eq!(served.load(Ordering::Acquire), 0);
+    assert_eq!(
+        collect(&extension, Some(EXTENSION), "private-1", Some(&url)),
+        None
+    );
+    assert_eq!(collect(&native, None, "no-page-2", None), None);
+}

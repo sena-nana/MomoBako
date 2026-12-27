@@ -554,10 +554,11 @@ pub(super) fn percent_decode_filename(value: &str) -> String {
     String::from_utf8_lossy(&output).to_string()
 }
 
-/// 核对一件并下载到临时目录。没成的不留下载到一半的文件。
+/// 核对一件并下载到临时目录。`browser` 是浏览器扩展要的。没成的不留下载到一半的文件。
 pub(super) fn stage_external_asset_item(
     item_index: usize,
     item: &ExternalAddAssetItem,
+    browser: bool,
     context: &ExternalAssetImportContext,
     planned_names: &mut PlannedNames,
     download: &mut ExternalDownload<'_>,
@@ -610,7 +611,12 @@ pub(super) fn stage_external_asset_item(
 
     // 按编号存：名字由网址或外部程序定，不能让它决定写到哪，同一批里也不会互相盖掉。
     let staged_path = context.staging_root.join(item_index.to_string());
-    let downloaded = download.fetch(url, item.headers.as_ref(), &staged_path);
+    let from = AskedFrom {
+        browser,
+        page: item.page_url.as_deref(),
+        frame: item.frame_url.as_deref(),
+    };
+    let downloaded = download.fetch(url, from, item.headers.as_ref(), &staged_path);
     downloaded.map_err(|error| {
         external_failure(
             item_index,

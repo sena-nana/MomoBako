@@ -185,6 +185,7 @@ impl Fixture {
             "client": { "id": "someone-else", "name": "自称".repeat(500) },
             "items": [{
                 "kind": "remoteUrl",
+                "pageUrl": url,
                 "url": url,
                 "filename": filename,
                 "metadata": { "sourceUrl": url },

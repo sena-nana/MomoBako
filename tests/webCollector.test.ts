@@ -151,13 +151,6 @@ describe("web collector client", () => {
     }
   });
 
-  it("says MomoBako is busy instead of showing the code", async () => {
-    listen(47630, genuine(47630), 503, "busy");
-    // 健康检查也用同一个状态答，签名对就算找到了。
-    await collecting.collect([{ url: "https://example.com/a.png" }]);
-    expect(stored.lastResult).toContain("等一会儿再试");
-  });
-
   it("sends the user to the settings when MomoBako cannot read its list", async () => {
     listen(47630, async () => "", 503, "clientsUnreadable");
     await expect(client.listRepositories()).rejects.toThrow("名单读不出来，去设置里看");
@@ -178,7 +171,7 @@ describe("web collector client", () => {
           answer = answers.shift() ?? null;
         }
         if (!answer) throw new DOMException("timed out", "TimeoutError");
-        const status = "code" in answer ? 404 : 200;
+        const status = "code" in answer ? (answer.code === "requestNotFound" ? 404 : 503) : 200;
         const body = JSON.stringify(answer);
         const signature = await genuine(47630)(init.headers["X-Momo-Nonce"], status, body);
         return new Response(body, { status, headers: { "X-Momo-Signature": signature } });
@@ -213,6 +206,44 @@ describe("web collector client", () => {
       await collecting.follow();
       expect(asked.map(({ route }) => route)).toEqual(["assets:add", "assets:add", "assets:result", "assets:result"]);
       expect(new Set(asked.map(({ requestId }) => requestId)).size).toBe(1);
+      expect(stored.lastResult).toBe("收了 1 项。");
+    });
+
+    it("tries again by itself while MomoBako is busy or not ready", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      try {
+        const asked = momobako([{ code: "busy" }, { code: "notReady" }, done]);
+        const collected = collecting.collect([{ url: "https://example.com/a.png" }]);
+        for (const said of ["排着队", "没准备好"]) {
+          await vi.waitFor(() => expect(stored.lastResult).toContain(said));
+          await vi.advanceTimersByTimeAsync(3000);
+        }
+        await collected;
+        expect(asked.map(({ route }) => route)).toEqual(["assets:add", "assets:add", "assets:add"]);
+        expect(new Set(asked.map(({ requestId }) => requestId)).size).toBe(1);
+        expect(stored.lastResult).toBe("收了 1 项。");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps what every one of several collections came to", async () => {
+      const failed = {
+        status: "failed",
+        summary: { imported: 0, failed: 1 },
+        failed: [{ code: "privateAddressRefused", message: "x" }],
+      };
+      momobako([running, done, failed, done]);
+      const image = [{ url: "https://example.com/a.png" }];
+      await Promise.all([collecting.collect(image), collecting.collect(image), collecting.collect([{ url: "data:," }])]);
+      await collecting.follow();
+      expect(stored.lastResult).toContain("没有网址");
+      expect(stored.lastResult).toContain("1 项没收进来：这个网址在内网");
+      expect(stored.lastResult).toContain("收了 1 项。");
+      expect(waiting()).toEqual([]);
+      // 都收完以后再收，从头说起。
+      momobako([done]);
+      await collecting.collect(image);
       expect(stored.lastResult).toBe("收了 1 项。");
     });
 

@@ -11,12 +11,14 @@ const PAIR_TIMEOUT_MS = 10000;
 const CALL_TIMEOUT_MS = 10000;
 const BASE = "/external/v1/";
 
-/** 给人看的失败。`reconnect` 是要重新贴一次码，`away` 是这会儿没问到、过会儿再问可能就好了。 */
+/** 给人看的失败。`reconnect` 是要重新贴一次码，`away` 是这会儿没问到、过会儿再问可能就好了，
+ * `soon` 是 MomoBako 在、只是这会儿顾不上，隔几秒再试。 */
 export class MomoError extends Error {
-  constructor(message, { reconnect = false, away = false } = {}) {
+  constructor(message, { reconnect = false, away = false, soon = false } = {}) {
     super(message);
     this.reconnect = reconnect;
     this.away = away;
+    this.soon = soon;
   }
 }
 
@@ -166,10 +168,10 @@ function checkAddress({ url }) {
 const REASONS = {
   assetTooLarge: "文件超过 512 MB",
   batchTooLarge: "这一批加起来超过 2 GB",
-  busy: "MomoBako 正在收别的，等一会儿再试",
   downloadTimeout: "下载太久，停下了",
   downloadFailed: "文件下载不下来",
   addressRefused: "这个网址指向本机或内网，MomoBako 不去下载",
+  privateAddressRefused: "这个网址在内网，而所在的网页不在，MomoBako 不去下载",
   duplicateTarget: "那个文件夹里已经有同名的了",
   invalidTargetPath: "找不到选的文件夹",
   repoNotFound: "选的资源库不在了",
@@ -195,6 +197,9 @@ function refusal({ status, json }) {
   if (json?.code === "requestNotFound") {
     return new MomoError("MomoBako 重新打开过，不知道收没收成，去库里看看。");
   }
+  // 没有接下，也什么都没收，过一会儿原样再发。
+  if (json?.code === "busy") return new MomoError("MomoBako 正在收别的，排着队", { soon: true });
+  if (json?.code === "notReady") return new MomoError("MomoBako 还没准备好，等一会儿", { soon: true });
   return new MomoError(`没收进来：${REASONS[json?.code] ?? json?.message ?? status}。`);
 }
 
@@ -207,12 +212,25 @@ export async function prepare(items) {
   return { repoId, parentPath: parentPath ?? "", items };
 }
 
-/** 收完以后说一句结果。 */
-export function describe(done) {
+/** 一次收完的结果：收了几项，没收进来的各是为什么。 */
+export function outcome(done) {
   const { imported, failed } = done.summary;
-  if (!imported) {
-    const { code, message } = done.failed?.[0] ?? {};
-    return `没收进来：${REASONS[code] ?? message ?? "原因不明"}。`;
+  const reasons = (done.failed ?? []).map(({ code, message }) => REASONS[code] ?? message ?? "原因不明");
+  while (reasons.length < failed) reasons.push("原因不明");
+  return { imported, reasons };
+}
+
+/** 把几次的结果合成一段话，一次的不盖掉另一次的。`said` 是没走到结果就说清了的。 */
+export function describe(outcomes) {
+  const imported = outcomes.reduce((sum, one) => sum + (one.imported ?? 0), 0);
+  const counts = new Map();
+  for (const reason of outcomes.flatMap((one) => one.reasons ?? [])) {
+    counts.set(reason, (counts.get(reason) ?? 0) + 1);
   }
-  return failed ? `收了 ${imported} 项，${failed} 项没收进来。` : `收了 ${imported} 项。`;
+  const alone = !imported && counts.size === 1 && [...counts.values()][0] === 1;
+  const failed = [...counts].map(([reason, count]) =>
+    alone ? `没收进来：${reason}。` : `${count} 项没收进来：${reason}。`,
+  );
+  const said = new Set(outcomes.map((one) => one.said).filter(Boolean));
+  return [...(imported ? [`收了 ${imported} 项。`] : []), ...failed, ...said].join("");
 }

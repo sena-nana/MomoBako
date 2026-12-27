@@ -3,11 +3,13 @@
 // 浏览器会随时结束扩展的后台，MomoBako 下载又可能很久，所以做到哪一步全写在存储里：后台被结束后由闹钟叫醒，
 // 接着问。编号是发出去以前就定好的，回答丢了用同一个编号再发，MomoBako 只会收一次。
 
-import { begin, describe, prepare, result } from "./client.js";
+import { begin, describe, outcome, prepare, result } from "./client.js";
 
 const ALARM = "collecting";
 /** 后台醒着时多久问一次；被结束以后由闹钟叫，浏览器最快半分钟一次。 */
 const ASK_EVERY_MS = 1000;
+/** MomoBako 顾不上时隔多久再试。 */
+const RETRY_MS = 3000;
 const WAKE_EVERY_MINUTES = 0.5;
 /** 这么久没问到就不再问：MomoBako 的结果也只留一小时。 */
 const GIVE_UP_MS = 2 * 60 * 60 * 1000;
@@ -24,7 +26,38 @@ async function pending() {
 }
 
 const wakeLater = () => chrome.alarms.create(ALARM, { periodInMinutes: WAKE_EVERY_MINUTES });
-const say = (lastResult) => chrome.storage.local.set({ lastResult });
+
+let turn = Promise.resolve();
+
+/** 存储里先读再写的事排着队做，几次一起收时不会互相盖掉。 */
+function inTurn(work) {
+  const done = turn.then(work);
+  turn = done.catch(() => {});
+  return done;
+}
+
+/** 弹窗里那一行：还有几次在收、卡在哪，加上这一阵已经收完的结果。 */
+async function show(notes = []) {
+  const { outcomes = [] } = await chrome.storage.local.get("outcomes");
+  const left = (await pending()).length;
+  const why = notes.length ? `（${[...new Set(notes)].join("；")}）` : "";
+  const running = left ? `${left > 1 ? `正在收 ${left} 批…` : "正在收…"}${why}` : "";
+  await chrome.storage.local.set({ lastResult: running + describe(outcomes) });
+}
+
+/** 记下一次的结果，`one` 有编号的就不再问它。 */
+const settle = (one, ended) =>
+  inTurn(async () => {
+    const { outcomes = [] } = await chrome.storage.local.get("outcomes");
+    await chrome.storage.local.set({ outcomes: [...outcomes, ended] });
+    if (one) await chrome.storage.local.remove(keyOf(one.requestId));
+    await show();
+  });
+
+/** 上一阵都收完了，它的结果不用再留。 */
+async function startAfresh() {
+  if (!(await pending()).length) await chrome.storage.local.set({ outcomes: [] });
+}
 
 /** 开始收几样东西。返回时要么记下了、在收，要么已经把为什么不行留给弹窗。 */
 export async function collect(items) {
@@ -33,42 +66,44 @@ export async function collect(items) {
     request = await prepare(items);
   } catch (error) {
     console.warn("MomoBako 收集失败", error);
-    return say(error.message);
+    await inTurn(startAfresh);
+    return settle(null, { said: error.message });
   }
   const one = { requestId: crypto.randomUUID(), startedAt: Date.now(), sent: false, request };
-  await chrome.storage.local.set({ [keyOf(one.requestId)]: one, lastResult: "正在收…" });
+  await inTurn(async () => {
+    await startAfresh();
+    await chrome.storage.local.set({ [keyOf(one.requestId)]: one });
+    await show();
+  });
   await wakeLater();
   await follow();
 }
 
-/** 往前走一步，说这次现在怎样：`done` 收完或收不成，`running` 还在收，`away` 没问到。 */
+/** 往前走一步，说这次现在怎样：`done` 收完或收不成，`running` 还在收，`soon` 过几秒再试，`away` 没问到。
+ * `note` 是没问到、没接下的原因。 */
 async function step(one) {
   let answer;
   try {
     answer = await (one.sent ? result(one.requestId) : begin(one.requestId, one.request));
   } catch (error) {
-    // 没问到的留着下次再问；明说不行的就此为止。
-    if (error.away && Date.now() - one.startedAt < GIVE_UP_MS) {
-      await say(`正在收…（${error.message}）`);
-      return "away";
+    // 没问到、没接下的留着再来；明说不行的就此为止。
+    if ((error.away || error.soon) && Date.now() - one.startedAt < GIVE_UP_MS) {
+      return { state: error.soon ? "soon" : "away", note: error.message.replace(/。$/, "") };
     }
     console.warn("MomoBako 收集失败", error);
-    return finish(one, error.message);
+    await settle(one, { said: error.message.replace(/([^。])$/, "$1。") });
+    return { state: "done" };
   }
-  if (answer.status !== "running") return finish(one, describe(answer));
+  if (answer.status !== "running") {
+    await settle(one, outcome(answer));
+    return { state: "done" };
+  }
   if (!one.sent) {
     // 登记上了，里面的网址不用再留。
     const { requestId, startedAt } = one;
     await chrome.storage.local.set({ [keyOf(requestId)]: { requestId, startedAt, sent: true } });
   }
-  await say("正在收…");
-  return "running";
-}
-
-async function finish({ requestId }, text) {
-  await chrome.storage.local.remove(keyOf(requestId));
-  await say(text);
-  return "done";
+  return { state: "running" };
 }
 
 let following = null;
@@ -89,11 +124,15 @@ async function rounds() {
       await wakeLater();
       continue;
     }
-    const states = [];
-    for (const one of waiting) states.push(await step(one));
+    const steps = [];
+    for (const one of waiting) steps.push(await step(one));
+    const notes = steps.map(({ note }) => note).filter(Boolean);
+    await inTurn(() => show(notes));
+    const states = steps.map(({ state }) => state);
     // 一个也没问到就不守着，等闹钟叫。
     if (states.every((state) => state === "away")) return;
     if (states.includes("running")) await sleep(ASK_EVERY_MS);
+    else if (states.includes("soon")) await sleep(RETRY_MS);
   }
 }
 

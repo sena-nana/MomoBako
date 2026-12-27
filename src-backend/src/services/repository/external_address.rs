@@ -4,6 +4,7 @@
 //! 再只连核对过的那几个，中间没有第二次解析，换不掉。
 
 use super::*;
+use reqwest::Url;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::mpsc;
 
@@ -15,6 +16,50 @@ pub(super) enum Reach {
     Private,
     /// 这台电脑自己、链路本地、组播和保留的，一律不连。
     Refused,
+}
+
+/// 是在哪里要的这个网址：内网的地址不能由公网的网页指过去。
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AskedFrom<'a> {
+    /// 浏览器扩展要的，这时必须说出在哪个网页上。
+    pub(super) browser: bool,
+    pub(super) page: Option<&'a str>,
+    pub(super) frame: Option<&'a str>,
+}
+
+impl AskedFrom<'_> {
+    /// 能不能去内网的 `host` 取：给出的每个网页都要和它同一个主机，或者自己也只在内网。
+    ///
+    /// 一个网页都没给时，配过对的本机程序照它说的办，浏览器来的拒绝。
+    pub(super) fn may_reach_private(
+        &self,
+        host: &str,
+        rules: &AddressRules,
+        limit: Duration,
+    ) -> Result<(), ExternalRequestError> {
+        if self.browser && self.page.is_none() {
+            return Err(private_refused());
+        }
+        for page in [self.page, self.frame].into_iter().flatten() {
+            let page = Url::parse(page).ok();
+            let page = page.filter(|page| matches!(page.scheme(), "http" | "https"));
+            let page = page.as_ref().and_then(|page| {
+                let port = page.port_or_known_default().unwrap_or_default();
+                Some((page.host_str()?, port))
+            });
+            let Some((name, port)) = page else {
+                return Err(private_refused());
+            };
+            if name == host {
+                continue;
+            }
+            let found = resolve(name, port, limit)?;
+            if !rules.route(&found, false).is_ok_and(|route| route.private) {
+                return Err(private_refused());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// 核对地址用的规矩。
@@ -141,6 +186,14 @@ fn refused() -> ExternalRequestError {
     }
 }
 
+fn private_refused() -> ExternalRequestError {
+    ExternalRequestError {
+        code: "privateAddressRefused",
+        message: "the address is in a private network, the page asking for it is not".to_string(),
+        retryable: false,
+    }
+}
+
 /// 解析网址里的主机，最多等 `limit`。解析不到返回空的，不当错：有代理时由代理去找。
 pub(super) fn resolve(
     host: &str,
@@ -170,17 +223,7 @@ pub(super) fn resolve(
         return Err(retry(format!("cannot resolve {host}: {error}")));
     }
     match receive.recv_timeout(limit) {
-        Ok(Ok(found)) => Ok(found),
-        Ok(Err(error)) => {
-            crate::app_log!(
-                "warn",
-                "repository.externalAssets",
-                "nameNotResolved",
-                "本机解析不到下载地址的主机名，只能靠代理。",
-                serde_json::json!({ "host": host, "error": error.to_string() })
-            );
-            Ok(Vec::new())
-        }
+        Ok(found) => Ok(found.unwrap_or_default()),
         Err(_) => Err(retry(format!("resolving {host} took too long"))),
     }
 }
@@ -280,6 +323,40 @@ mod tests {
             let found = resolve(host, 80, limit).expect("resolved");
             assert!(!found.is_empty(), "{host}");
             assert!(RULES.route(&found, false).is_err(), "{host}");
+        }
+    }
+
+    /// 公网的网页不能把人指进内网，网页自己也在内网的可以。
+    #[test]
+    fn a_public_page_cannot_lead_into_the_private_network() {
+        let limit = Duration::from_secs(5);
+        let nas = "192.168.1.5";
+        let asked = |browser, page, frame| {
+            let from = AskedFrom {
+                browser,
+                page,
+                frame,
+            };
+            let answer = from.may_reach_private(nas, &RULES, limit);
+            answer.map_err(|error| error.code)
+        };
+        let refused = Err("privateAddressRefused");
+        let public = Some("https://1.1.1.1/page");
+        let same = Some("http://192.168.1.5:8080/photos");
+        let near = Some("http://10.0.0.2/");
+        assert_eq!(asked(false, None, None), Ok(()), "本机程序直接给的");
+        assert_eq!(asked(true, None, None), refused);
+        assert_eq!(asked(true, None, same), refused);
+        for browser in [true, false] {
+            assert_eq!(asked(browser, public, None), refused);
+            assert_eq!(asked(browser, same, None), Ok(()));
+            assert_eq!(asked(browser, near, near), Ok(()));
+            // 内网的框架嵌在公网网页里，和反过来，都不行。
+            assert_eq!(asked(browser, public, same), refused);
+            assert_eq!(asked(browser, same, public), refused);
+            for page in ["", "about:srcdoc", "file:///a.html", "http://127.0.0.1/"] {
+                assert_eq!(asked(browser, Some(page), None), refused, "{page}");
+            }
         }
     }
 }

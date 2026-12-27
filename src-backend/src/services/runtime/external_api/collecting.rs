@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::OwnedSemaphorePermit;
 
-/// 结果留多久、最多留几份。
+/// 结果留多久，每个程序最多留几份。
 const KEEP: Duration = Duration::from_secs(60 * 60);
 const MOST_KEPT: usize = 256;
 /// 内置调试页没有对应的程序，用它记账。
@@ -62,9 +62,13 @@ impl Collections {
         start()?;
         let done = |one: &Collection| matches!(one, Collection::Done(_));
         all.retain(|_, (at, one)| !done(one) || at.elapsed() < KEEP);
-        while all.len() >= MOST_KEPT {
+        // 各程序分开数：一个收得多，不会把别的程序还没来问的结果挤掉。
+        let own = |other: &Name| other.0 == name.0;
+        while all.keys().filter(|other| own(other)).count() >= MOST_KEPT {
             // 只清收完的：同时在收的有上限，远远占不满。
-            let finished = all.iter().filter(|(_, (_, one))| done(one));
+            let finished = all
+                .iter()
+                .filter(|(other, (_, one))| own(other) && done(one));
             let oldest = finished.min_by_key(|(_, (at, _))| *at);
             let Some(oldest) = oldest.map(|(name, _)| name.clone()) else {
                 break;
@@ -270,5 +274,30 @@ impl<'a> ExternalGate for &'a Collecting {
         let importing = this.shared.importing().map_err(not_ready)?;
         self.wanted()?;
         Ok((writing, importing))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_client_does_not_push_out_the_results_of_another() {
+        let collections = Collections::default();
+        let of = |client: &str, id: usize| (client.to_string(), format!("collection-{id}"));
+        let collect = |name: Name| {
+            let begun = collections.begin(&name, || Ok(()));
+            assert!(begun.is_ok_and(|one| matches!(one, Collection::Running)));
+            collections.finish(name, broken(String::new(), 0));
+        };
+        collect(of("quiet", 0));
+        for id in 0..MOST_KEPT + 3 {
+            collect(of("busy", id));
+        }
+        let all = collections.all();
+        assert_eq!(all.len(), MOST_KEPT + 1);
+        assert!(all.contains_key(&of("quiet", 0)));
+        assert!(all.contains_key(&of("busy", MOST_KEPT + 2)));
+        assert!(!all.contains_key(&of("busy", 0)));
     }
 }

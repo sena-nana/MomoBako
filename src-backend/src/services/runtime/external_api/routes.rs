@@ -186,6 +186,7 @@ fn add_assets_template() -> serde_json::Value {
             "kind": "remoteUrl",
             "url": "https://example.com/image.png",
             "filename": "image.png",
+            "pageUrl": "https://example.com/",
             "metadata": { "sourceUrl": "https://example.com/image.png" }
         }]
     })

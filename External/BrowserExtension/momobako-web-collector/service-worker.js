@@ -21,6 +21,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     {
       kind: "remoteUrl",
       url,
+      // 内网的地址只有内网的网页能指过去，MomoBako 靠这两个判断。
+      pageUrl: info.pageUrl ?? tab?.url,
+      frameUrl: info.frameUrl,
       metadata: {
         sourceUrl: url,
         originTitle: tab?.title ?? "",

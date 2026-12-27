@@ -116,16 +116,17 @@ impl<'a> ExternalDownload<'a> {
         }
     }
 
-    /// 下载到 `output`。没成的删掉，也不占整批的大小。
+    /// 下载到 `output`，`from` 是在哪里要的。没成的删掉，也不占整批的大小。
     pub(super) fn fetch(
         &mut self,
         url: &str,
+        from: AskedFrom<'_>,
         headers: Option<&BTreeMap<String, String>>,
         output: &Path,
     ) -> Result<(), ExternalRequestError> {
         (self.wanted)()?;
         self.asked = Instant::now();
-        let result = self.receive(url, headers, output);
+        let result = self.receive(url, from, headers, output);
         match &result {
             Ok(size) => self.left -= size,
             Err(_) => match fs::remove_file(output) {
@@ -148,10 +149,11 @@ impl<'a> ExternalDownload<'a> {
     fn receive(
         &mut self,
         url: &str,
+        from: AskedFrom<'_>,
         headers: Option<&BTreeMap<String, String>>,
         output: &Path,
     ) -> Result<u64, ExternalRequestError> {
-        let mut response = self.open(url, headers)?;
+        let mut response = self.open(url, from, headers)?;
         let status = response.status();
         if !status.is_success() {
             return Err(failed(format!("download returned HTTP {status}")));
@@ -189,10 +191,11 @@ impl<'a> ExternalDownload<'a> {
 
     /// 发请求，自己跟着跳转走，直到不再跳。
     ///
-    /// 不让 HTTP 库去跳：它跳的时候不问地址。每一步先解析、核对，再只连核对过的地址；到过公网以后不再进局域网。
+    /// 不让 HTTP 库去跳：它跳的时候不问地址。每一步先解析、核对，再只连核对过的地址；到过公网以后不再进局域网，局域网的还要看是在哪个网页上要的。
     fn open(
         &self,
         url: &str,
+        from: AskedFrom<'_>,
         headers: Option<&BTreeMap<String, String>>,
     ) -> Result<Response, ExternalRequestError> {
         let mut url = Url::parse(url).map_err(|error| invalid(format!("invalid url: {error}")))?;
@@ -200,7 +203,7 @@ impl<'a> ExternalDownload<'a> {
         let mut from_public = false;
         for _ in 0..=MAX_REDIRECTS {
             self.check_time()?;
-            let response = self.request(&url, &headers, &mut from_public)?;
+            let response = self.request(&url, from, &headers, &mut from_public)?;
             let status = response.status();
             let moved = matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308);
             let Some(location) = response.headers().get(header::LOCATION).filter(|_| moved) else {
@@ -223,6 +226,7 @@ impl<'a> ExternalDownload<'a> {
     fn request(
         &self,
         url: &Url,
+        from: AskedFrom<'_>,
         headers: &header::HeaderMap,
         from_public: &mut bool,
     ) -> Result<Response, ExternalRequestError> {
@@ -234,6 +238,18 @@ impl<'a> ExternalDownload<'a> {
         let found = resolve(host, port, self.limits.stall)?;
         let route = self.limits.addresses.route(&found, *from_public)?;
         *from_public |= !route.private;
+        if route.private {
+            from.may_reach_private(host, &self.limits.addresses, self.limits.stall)?;
+        }
+        if route.addresses.is_empty() {
+            crate::app_log!(
+                "warn",
+                "repository.externalAssets",
+                "nameNotResolved",
+                "本机解析不到下载地址的主机名，只能由代理去找，连到哪里这边核对不了。",
+                serde_json::json!({ "host": host })
+            );
+        }
         // 阻塞客户端的时限管建立连接到收到回答，之后管每一次读，正好是「多久没动静」。
         let mut client = reqwest::blocking::Client::builder()
             .user_agent("MomoBakoExternalImport/1")

@@ -129,6 +129,9 @@ pub struct ExternalAddAssetItem {
     pub kind: String,
     pub url: Option<String>,
     pub filename: Option<String>,
+    /// 在哪个网页上看到的，和它在网页里的哪个框架中。决定能不能去内网取，不写进素材。
+    pub page_url: Option<String>,
+    pub frame_url: Option<String>,
     pub headers: Option<BTreeMap<String, String>>,
     pub metadata: Option<BTreeMap<String, serde_json::Value>>,
 }
