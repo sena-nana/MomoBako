@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use momobako_mutsuki_plugin_sdk::disk;
 use serde::Serialize;
 
 use crate::folder::look::extension;
@@ -198,7 +199,7 @@ struct Walk {
 
 impl Walk {
     fn folder(&mut self, path: &Path, depth: usize) {
-        let entries = match std::fs::read_dir(path) {
+        let entries = match disk::read_dir(path) {
             Ok(entries) => entries,
             Err(error) => {
                 eprintln!("folder not counted {}: {error}", path.display());
@@ -207,7 +208,7 @@ impl Walk {
         };
         let mut folders = Vec::new();
         let mut names: Vec<_> = Vec::new();
-        for entry in entries.flatten() {
+        for entry in entries {
             if self.files >= MAX_FILES || self.started.elapsed() > MAX_TIME {
                 eprintln!("project too large to count: {}", path.display());
                 return;
@@ -327,10 +328,10 @@ pub fn weigh(folders: impl IntoIterator<Item = std::path::PathBuf>) -> Weight {
         let Some((folder, counted)) = next.or_else(|| Some((later.pop()?, false))) else {
             break;
         };
-        let Ok(entries) = std::fs::read_dir(&folder) else {
+        let Ok(entries) = disk::read_dir(&folder) else {
             continue;
         };
-        for entry in entries.flatten() {
+        for entry in entries {
             seen += 1;
             if seen > MAX_COUNTED || started.elapsed() > MAX_TIME {
                 eprintln!("generated folders too large to count in full");

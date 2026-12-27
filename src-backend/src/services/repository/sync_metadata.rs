@@ -315,6 +315,9 @@ pub(super) fn ensure_default_metadata(
         if let Some(title) = plugin_defaults.fields.get("title") {
             fill_seeded_title(tx, asset_id, title, added_to_library_at)?;
         }
+        for by in &plugin_defaults.partial {
+            asset_store::owe_metadata(tx, asset_id, by)?;
+        }
     }
     let mut defaults = vec![
         (

@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
+use momobako_mutsuki_plugin_sdk::disk;
 use serde_json::{Map, Value};
 
 pub mod asar;
@@ -160,7 +161,7 @@ fn settled(root: &Path, file: &Path) -> bool {
     declined.is_some_and(other) || lead.is_some_and(other)
 }
 
-/// 文件夹是什么，记着的还作数就用记着的。
+/// 文件夹是什么，记着的还作数就用记着的。看的时候有文件断开的，结论靠不住，不记。
 fn verdict(root: &Path) -> Option<Found> {
     let batch = {
         let mut memory = memory();
@@ -180,6 +181,9 @@ fn verdict(root: &Path) -> Option<Found> {
     let found = classify(&look);
     if look.cut() {
         eprintln!("folder too large to look through: {}", root.display());
+    }
+    if disk::broken_off() {
+        return found;
     }
     let (seen, fresh) = look.finish();
     let mut memory = memory();

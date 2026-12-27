@@ -104,7 +104,7 @@ pub struct DefaultsEntry {
 pub enum Unread {
     /// 读过了，不是这种文件或者坏了：等于什么字段都没有，内容不变就不用再读。
     Broken(String),
-    /// 这次没读成，下次再读。打不开、读到一半断开的不用自己分：用 [`disk`] 打开文件，SDK 会认。
+    /// 这次没读成，整个留到下次再读。打不开、读到一半断开的不用自己分：用 [`disk`] 打开文件，SDK 会认。
     Later(String),
 }
 
@@ -121,6 +121,7 @@ impl From<String> for Unread {
 ///
 /// 答复分三种：读出字段的在 `defaultsByPath`；这次没读成的在 `unreadPaths`，宿主留着旧值，下次再问；
 /// 两边都不在的是读过了但没有字段，或者不归这个插件读。坏文件算第三种，原因记日志，文件没变时不再打开。
+/// 旁边的文件读到一半断开时两边都有：读出的先填上，下次再读一遍补全。
 pub fn defaults_batch(
     request: PluginCallEnvelope,
     wanted: impl Fn(&DefaultsEntry) -> bool,
@@ -170,10 +171,16 @@ fn defaults_within<E: Into<Unread>>(
             unread.push(entry.path);
             continue;
         }
+        disk::forget();
         match attempt(&file, || read(&entry, &file)) {
-            Ok(fields) if fields.is_empty() => {}
             Ok(fields) => {
-                defaults.insert(entry.path, fields);
+                if disk::broken_off() {
+                    eprintln!("metadata defaults will complete {} later", entry.path);
+                    unread.push(entry.path.clone());
+                }
+                if !fields.is_empty() {
+                    defaults.insert(entry.path, fields);
+                }
             }
             Err(Unread::Broken(reason)) => {
                 eprintln!("metadata defaults skipped {}: {reason}", entry.path);
@@ -193,18 +200,19 @@ const LOST: &str = "读到一半断开了";
 
 /// 读一次，分清是文件坏了还是这次没读成。
 ///
-/// 只要从磁盘读的时候出过错就算没读成，读出了一部分的也算：缺着的字段会让宿主以为文件里没有了。没经过
-/// [`disk`] 读的（自己打开文件的库）只看文件现在读不读得动。
+/// 这个文件自己没读成的，读出了一部分也算没读成。旁边的文件没读成时，读出的照样交回；什么都没读出、又有断开的，
+/// 说不准是不是坏文件，等下次。没经过 [`disk`] 读的（自己打开文件的库）只看文件现在读不读得动。
+///
+/// 记着的断开由调用的人清（[`disk::forget`]），这里不清：一次批处理里会套着调。
 fn attempt<E: Into<Unread>>(
     file: &Path,
     read: impl FnOnce() -> Result<Map<String, Value>, E>,
 ) -> Result<Map<String, Value>, Unread> {
-    disk::forget();
     let fields = catch_unwind(AssertUnwindSafe(|| read().map_err(E::into)))
         .unwrap_or_else(|_| Err(Unread::Broken(PANICKED.into())));
     match fields {
-        Ok(_) if disk::any_lost() => Err(Unread::Later(LOST.into())),
-        Err(Unread::Broken(reason)) if disk::any_lost() || disk::unreadable(file) => {
+        Ok(_) if disk::failed(file) => Err(Unread::Later(LOST.into())),
+        Err(Unread::Broken(reason)) if disk::is_lost(file) || disk::broken_off() => {
             Err(Unread::Later(reason))
         }
         fields => fields,
@@ -420,7 +428,8 @@ mod tests {
         std::fs::remove_dir_all(root).expect("清理");
     }
 
-    /// 读到一半断开的不算坏：不管插件怎么说，读出了一部分也一样，都留到下次；读到头了还不够的才是坏文件，记住不再开。
+    /// 读到一半断开的不算坏：要读的文件自己断开，读出了一部分也留到下次；旁边的断开，读出的先填上，下次补全。
+    /// 读到头了还不够的才是坏文件，记住不再开。
     #[cfg(unix)]
     #[test]
     fn a_read_that_breaks_off_is_not_a_broken_file() {
@@ -430,21 +439,42 @@ mod tests {
         let file = root.join("a.bin");
         std::fs::write(&file, "ab").expect("文件");
         // 打开文件夹成功，读它时系统报错，和断开的盘一样。
-        let broken_off = |fields: Result<Map<String, Value>, String>| {
-            let _ = disk::open(&root).and_then(|mut file| file.read(&mut [0; 4]));
-            fields
-        };
+        let touch = || drop(disk::read(&root));
         let request = || {
             let mut request = batch_request([("a", file.as_path())]);
             request.method = DEFAULTS_BATCH.into();
             request
         };
-        let unread = json!({ "defaultsByPath": {}, "unreadPaths": ["a"] });
-        for fields in [Err("不认得".to_string()), Ok(width(1))] {
-            let answer = defaults_batch(request(), |_| true, |_| broken_off(fields.clone()));
-            assert_eq!(answer.expect("有结果"), unread);
-            assert!(!disk::is_lost(&file));
+        let nothing_yet = json!({ "defaultsByPath": {}, "unreadPaths": ["a"] });
+        let part = json!({ "defaultsByPath": { "a": { "width": 1 } }, "unreadPaths": ["a"] });
+        let answers = [
+            (Err("不认得".to_string()), &nothing_yet),
+            (Ok(width(1)), &part),
+        ];
+        for (fields, expected) in answers {
+            // 断开的可能在读这个文件以前，也可能在里面；后来又读通了一次也不能当没断过。
+            for before in [true, false] {
+                let read = |_: &DefaultsEntry, path: &Path| {
+                    before.then(touch);
+                    read_once(path, || {
+                        (!before).then(touch);
+                        let _ = disk::open(&root);
+                        fields.clone()
+                    })
+                };
+                let answer = defaults_batch_with_entry(request(), |_| true, read);
+                assert_eq!(&answer.expect("有结果"), expected);
+                assert!(!disk::is_lost(&file));
+            }
         }
+        let mut itself = request();
+        itself.payload["entries"][0]["absolutePath"] = json!(root);
+        let read = |path: &Path| {
+            let _ = disk::read(path);
+            Ok(width(1))
+        };
+        let answer = defaults_batch(itself, |_| true, read);
+        assert_eq!(answer.expect("有结果"), nothing_yet);
         let opened = Cell::new(0);
         let short = |path: &Path| {
             opened.set(opened.get() + 1);

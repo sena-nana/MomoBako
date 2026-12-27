@@ -81,7 +81,8 @@ impl Commit<'_> {
         Ok(placed)
     }
 
-    /// 给新收进来的写来历和标签。它们是新的，撤销时跟着文件一起走，不另外登记。库内复制的不是收来的，不写。
+    /// 给新收进来的写来历和标签，同一件放在几处的每一处都写。它们是新的，撤销时跟着文件一起走，不另外登记。
+    /// 库内复制的不是收来的，不写。
     pub(super) fn describe_new(
         &mut self,
         operation: &mut Operation<'_>,
@@ -99,7 +100,9 @@ impl Commit<'_> {
             let Some(parcel) = plan.parcel(*at) else {
                 continue;
             };
-            for asset_id in &entry.asset_ids {
+            // 几处是同一件要等收集口的主人来记，这时还不会互相带上。
+            let companions = entry.companions.iter().filter_map(|(_, id)| id.as_ref());
+            for asset_id in entry.asset_ids.iter().chain(companions) {
                 // 接着用旧的那件的编号，来历和标签它都有。
                 let old = parcel.instead_of.as_ref();
                 if old.is_some_and(|old| old.asset_id == *asset_id) {
@@ -163,6 +166,12 @@ impl Commit<'_> {
             if only_origin {
                 merge.metadata.retain(|key, _| origin::is_origin(key));
             }
+            // 拿文件名顶上的标题只给新来的用，已有的那件空着标题是用户清掉的。
+            let named_by_file = |key: &str| {
+                let by = merge.origins.get(key);
+                by.is_some_and(|by| by == FILENAME_ORIGIN)
+            };
+            merge.metadata.retain(|key, _| !named_by_file(key));
             let existing = match merge.into {
                 Target::Library(existing) => existing,
                 Target::Earlier(at) => {
@@ -182,10 +191,12 @@ impl Commit<'_> {
             };
             let mut merged = false;
             if let Some(asset_id) = &existing.asset_id {
-                let revision =
-                    operation.patch_asset(asset_id, &plan.collector.code, |current, _| {
-                        origin::for_existing(current, &merge.metadata, &merge.tags)
-                    })?;
+                let revision = operation.fill_asset(
+                    asset_id,
+                    &plan.collector.code,
+                    &merge.origins,
+                    |now| origin::for_existing(now, &merge.metadata, &merge.tags),
+                )?;
                 merged = revision.is_some();
             }
             // 文件夹没有放标签和来历的地方，要说一声没有并。

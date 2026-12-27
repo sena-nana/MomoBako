@@ -53,11 +53,16 @@ fn call(method: &str, path: &Path, more: Value) -> Result<Value, String> {
 
 /// 同步时读出的字段；读不出来的是空的。
 fn fields(path: &Path) -> Value {
+    synced(path)["defaultsByPath"]["模型/a"].clone()
+}
+
+/// 同步一个文件的整个答复。
+fn synced(path: &Path) -> Value {
     let mut request = batch_request([("模型/a", path)]);
     request.method = "metadata.defaults.batch".into();
     let extension = path.extension().and_then(|text| text.to_str());
     request.payload["entries"][0]["extension"] = json!(extension);
-    handle_call(request).expect("batch")["defaultsByPath"]["模型/a"].clone()
+    handle_call(request).expect("batch")
 }
 
 /// 写出的一个图元。

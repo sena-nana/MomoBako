@@ -7,6 +7,7 @@
 //! 2. 要重读的文件当成第一次见到来问插件，它自己以前填的单独放着，用户和别的插件填的照样告诉它。
 //! 3. 写素材的同一个事务里结算（[`settle`]）：答复里有的换上新值；读过却没有的删掉（不是这种文件、文件坏了也算
 //!    读过）；说这次没读成的、整个没答上来的留着旧值、记成等着重读，下次同步再问那个插件。
+//!    只读出一部分的（字段和没读成都报了），给了的先换上，全部仍记成等着重读（[`asset_store::owe_metadata`]）。
 //!    以前的插件漏掉一个文件不说原因，旧值留着但不再问，不然每次同步都要重开一遍。
 //! 4. 有实际变化才给素材升版本、写一条修订（[`Rereading::finish`]），连着几次重读并成一条。不进操作记录，
 //!    搜索索引由触发器跟上。
@@ -259,7 +260,11 @@ fn settle(
         }
         let known = owner == HOST_ORIGIN || update.providers.contains(&owner);
         let settled = answer.answered.contains(&owner) || (!known && read);
+        let partial = answer.partial.contains(&owner);
         match answer.fields.get(&key) {
+            Some(filled) if partial && filled.by == owner => {
+                asset_store::fill_metadata(tx, asset_id, &key, &filled.value, owner.as_str(), now)?
+            }
             // 插件已经不在的没有可等的，不用每次同步都提醒。
             _ if !settled && !known => {}
             _ if !settled => kept.push(key),

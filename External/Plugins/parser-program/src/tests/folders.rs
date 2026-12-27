@@ -248,3 +248,19 @@ fn a_part_of_a_program_is_not_a_program() {
     ]);
     nothing_whole(&library);
 }
+
+/// 看文件夹的时候有文件断开，得出的结论不记：同一批里再问要重新看。
+#[cfg(unix)]
+#[test]
+fn a_verdict_reached_while_a_file_broke_off_is_not_kept() {
+    use momobako_mutsuki_plugin_sdk::disk;
+    let library = Library::new("lost-verdict");
+    let inside = library.put("Foo/plain.txt", "x");
+    let around = library.0.join("绕");
+    std::os::unix::fs::symlink(&around, &around).expect("链接");
+    assert!(disk::metadata(&around).is_err() && disk::broken_off());
+    assert!(crate::folder::work_of("Foo/plain.txt", &inside).is_none());
+    portable(&library, "Foo");
+    let found = crate::folder::work_of("Foo/plain.txt", &inside);
+    assert_eq!(found.expect("重新看").1.lead, "Foo.exe");
+}
