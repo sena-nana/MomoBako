@@ -190,34 +190,6 @@ pub fn backend_summary(counts: &[BackendCount]) -> String {
         .join(" / ")
 }
 
-pub fn external_status_label(ready: Option<bool>) -> &'static str {
-    match ready {
-        None => "未加载",
-        Some(true) => "运行中",
-        Some(false) => "未就绪",
-    }
-}
-
-pub fn mask_token(token: Option<&str>) -> String {
-    let Some(token) = token.filter(|value| !value.is_empty()) else {
-        return "未加载".into();
-    };
-    let head = token.chars().take(10).collect::<String>();
-    let tail_start = token.chars().count().saturating_sub(6);
-    let tail = token.chars().skip(tail_start).collect::<String>();
-    format!("{head}...{tail}")
-}
-
-pub fn connection_json(base_url: &str, token: &str, version: &str, started_at: &str) -> String {
-    serde_json::to_string_pretty(&serde_json::json!({
-        "baseUrl": base_url,
-        "token": token,
-        "version": version,
-        "startedAt": started_at,
-    }))
-    .unwrap_or_default()
-}
-
 /// 任务弹层的一行：资源库操作或运行中的任务。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PopoverRow {

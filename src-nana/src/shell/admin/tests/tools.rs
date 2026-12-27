@@ -274,27 +274,23 @@ fn api_playground_falls_back_and_sends_http_and_plugin_calls() {
     model.admin.external = Some(connection());
     send(
         &mut model,
-        AdminMessage::Api(ApiMessage::SetKeyword("repositories".into())),
+        AdminMessage::Api(ApiMessage::SetKeyword("repositories:list".into())),
     );
     let selected = super::super::api::selected_ref(&model).expect("兜底端点");
-    assert_eq!(selected.path, "/external/v1/repositories");
+    assert_eq!(selected.path, "/external/v1/repositories:list");
     assert!(model.admin.api.include_auth);
     assert_eq!(
         super::super::api::request_url(&model),
-        "http://127.0.0.1:9/external/v1/repositories"
+        "http://127.0.0.1:9/external/v1/repositories:list"
     );
     send(&mut model, AdminMessage::Api(ApiMessage::Send));
     match model.admin.take_effects().pop() {
         Some(AdminEffect::HttpRequest(request)) => {
             assert_eq!(
                 (request.method.as_str(), request.body.as_deref()),
-                ("GET", None)
+                ("POST", Some("{}"))
             );
-            assert!(
-                request
-                    .headers
-                    .contains(&("Authorization".into(), "Bearer 1234567890abcdef".into()))
-            );
+            assert!(request.signed, "签名在发之前才加");
         }
         other => panic!("unexpected {other:?}"),
     }
@@ -315,7 +311,7 @@ fn api_playground_falls_back_and_sends_http_and_plugin_calls() {
 
     send(&mut model, AdminMessage::Api(ApiMessage::Copy));
     assert!(
-        matches!(model.admin.take_effects().pop(), Some(AdminEffect::CopyText(text)) if text.starts_with("curl -X GET 'http://127.0.0.1:9/external/v1/repositories'"))
+        matches!(model.admin.take_effects().pop(), Some(AdminEffect::CopyText(text)) if text.starts_with("curl -X POST 'http://127.0.0.1:9/external/v1/repositories:list'"))
     );
     assert_eq!(model.admin.api.notice, "请求已复制。");
 
@@ -584,7 +580,7 @@ fn a_checked_checkbox_keeps_its_mark_visible() {
         };
         0.2126 * channel(color[0]) + 0.7152 * channel(color[1]) + 0.0722 * channel(color[2])
     }
-    let checkbox = nana_ui::runtime::Checkbox::new("Authorization: Bearer token", true);
+    let checkbox = nana_ui::runtime::Checkbox::new("带上签名", true);
     let fill_role = checkbox
         .style
         .interaction

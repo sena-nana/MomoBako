@@ -803,3 +803,39 @@ pub(crate) fn gather_on(state: &RepositoryState) -> Gather<'_> {
         locked: &|work| work(),
     }
 }
+
+/// 一直放行的收集请求；`before_import` 在入库前跑一次，模仿下载期间发生的事。
+#[cfg(test)]
+pub(crate) struct OpenGate<F: Fn() = fn()> {
+    pub(crate) before_import: F,
+}
+
+#[cfg(test)]
+impl OpenGate {
+    pub(crate) fn new() -> Self {
+        Self {
+            before_import: || {},
+        }
+    }
+}
+
+#[cfg(test)]
+impl<F: Fn() + Sync> crate::services::repository::ExternalGate for OpenGate<F> {
+    type Permit = ();
+
+    fn collector(&self) -> crate::services::repository::ExternalCollector {
+        crate::services::repository::ExternalCollector {
+            app: "Test".to_string(),
+            browser_extension: true,
+        }
+    }
+
+    fn wanted(&self) -> Result<(), crate::services::repository::ExternalRequestError> {
+        Ok(())
+    }
+
+    fn admit(&self) -> Result<(), crate::services::repository::ExternalRequestError> {
+        (self.before_import)();
+        Ok(())
+    }
+}

@@ -87,9 +87,16 @@ impl<'t> Taker<'t> {
             Source::Url {
                 url,
                 headers,
+                from,
                 refuse_pages,
             } => {
-                let parcel = self.url(wanted, url, headers, refuse_pages, report)?;
+                let request = net::Request {
+                    url: &url,
+                    headers: &headers,
+                    from: &from,
+                    refuse_pages,
+                };
+                let parcel = self.url(wanted, &request, report)?;
                 Taken::Parcel(Box::new(parcel))
             }
             Source::Archive { path, entries } => {
@@ -173,29 +180,19 @@ impl<'t> Taker<'t> {
     fn url(
         &mut self,
         mut wanted: Wanted,
-        url: String,
-        headers: BTreeMap<String, String>,
-        refuse_pages: bool,
+        request: &net::Request<'_>,
         report: Report<'_>,
     ) -> Result<Parcel, Failure> {
         let (staged, target) = self.staging.slot();
-        let page = wanted.metadata.get(origin::PAGE_URL);
-        let received = self.download.fetch(
-            &net::Request {
-                url: &url,
-                headers: &headers,
-                referrer: page.and_then(serde_json::Value::as_str),
-                refuse_pages,
-            },
-            &target,
-            &|bytes, total| {
-                let total = total.filter(|total| *total > 0);
-                report(total.map(|total| bytes as f64 / total as f64));
-            },
-        )?;
+        let received = self.download.fetch(request, &target, &|bytes, total| {
+            let total = total.filter(|total| *total > 0);
+            report(total.map(|total| bytes as f64 / total as f64));
+        })?;
+        // 写标记会动修改时间，在看它的样子以前写。
+        web_mark::mark_from_internet(&target);
         let name = wanted.name.take().unwrap_or(received.name);
         let source = wanted.metadata.entry(origin::SOURCE_URL.to_string());
-        source.or_insert_with(|| serde_json::json!(url));
+        source.or_insert_with(|| serde_json::json!(request.url));
         let file = StagedFile {
             path: String::new(),
             size: received.size,
@@ -320,6 +317,7 @@ impl<'t> Taker<'t> {
             } else {
                 let mut output = File::create_new(target).map_err(io_error)?;
                 let read = self.read_through(source, Some(&mut output), moved)?;
+                web_mark::carry_web_mark(source, target);
                 if let Ok(modified) = fs::metadata(source).and_then(|source| source.modified()) {
                     output.set_modified(modified).map_err(io_error)?;
                 }
@@ -428,6 +426,8 @@ impl<'t> Taker<'t> {
                     target.extend(rest.split('/'));
                     fs::create_dir_all(target.parent().unwrap_or(&target)).map_err(io_error)?;
                 }
+                // 从网上下载来的包，里面的也算从网上来。
+                web_mark::carry_web_mark(&outer, file);
                 let file = self
                     .bring(file, &target, true, &|_| {})
                     .map_err(|failure| failure.reason)?;

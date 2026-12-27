@@ -47,7 +47,8 @@ fn unusable_names_are_explained_and_not_submitted() {
         ("同名", "重复"),
         ("{没有这个字段}", "没有"),
         ("  ", "空的"),
-        ("a/{01}", "字符"),
+        ("a/{01}", "「/」"),
+        ("con", "设备"),
     ] {
         send(&mut model, RenameMessage::SetPattern(pattern.into()));
         let previews = model.files.rename_batch.previews();

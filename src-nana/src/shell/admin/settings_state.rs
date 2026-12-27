@@ -21,7 +21,8 @@ pub(crate) struct SettingsView {
     pub corner_style: String,
     pub corner_radius: f64,
     pub repository: RepositoryCard,
-    pub external: ExternalCard,
+    /// 「连着的程序」那一行的说明。
+    pub clients: String,
     pub cache: CacheCard,
     pub api: ApiCard,
 }
@@ -42,26 +43,6 @@ pub(crate) struct AudioCard {
 pub(crate) struct RepositoryCard {
     pub count: String,
     pub backends: String,
-}
-
-/// 外部素材接入。
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ExternalCard {
-    pub ready: bool,
-    pub status: String,
-    /// 读到了连接状态：没有时复制 Base URL 和 Token 不能点。
-    pub loaded: bool,
-    pub file: String,
-    pub url: String,
-    /// 打了码的 Token。
-    pub token: String,
-    pub started: String,
-    /// 复制和导出用的原值。
-    pub base_url: String,
-    pub raw_token: String,
-    pub json: String,
-    pub error: String,
-    pub message: String,
 }
 
 /// 键值表的一行：名称和值。没有编号，身份是内容。
@@ -154,9 +135,6 @@ impl SettingsView {
             &admin.plugins,
             &model.player.preferences,
         );
-        let status = admin.external.as_ref();
-        let text =
-            |value: Option<&str>| value.map(str::to_string).unwrap_or_else(|| "未加载".into());
         let endpoints = admin
             .api_design
             .as_ref()
@@ -181,29 +159,7 @@ impl SettingsView {
                 count: model.workspace.repositories.len().to_string(),
                 backends: support::backend_summary(&admin.backends),
             },
-            external: ExternalCard {
-                ready: status.is_some_and(|item| item.ready),
-                status: support::external_status_label(status.map(|item| item.ready)).to_string(),
-                loaded: status.is_some(),
-                file: text(status.map(|item| item.connection_file_path.as_str())),
-                url: text(status.map(|item| item.base_url.as_str())),
-                token: support::mask_token(status.map(|item| item.token.as_str())),
-                started: text(status.map(|item| item.started_at.as_str())),
-                base_url: status.map(|item| item.base_url.clone()).unwrap_or_default(),
-                raw_token: status.map(|item| item.token.clone()).unwrap_or_default(),
-                json: status
-                    .map(|item| {
-                        support::connection_json(
-                            &item.base_url,
-                            &item.token,
-                            &item.version,
-                            &item.started_at,
-                        )
-                    })
-                    .unwrap_or_default(),
-                error: admin.external_error.clone(),
-                message: admin.external_message.clone(),
-            },
+            clients: model.clients.summary(),
             cache: CacheCard::project(admin.cache.as_ref().filter(|cache| {
                 model.workspace.active_repo_id.as_deref() == Some(cache.repo_id.as_str())
             })),
@@ -236,7 +192,7 @@ pub(crate) struct SettingsSignals {
     pub(crate) corner_style: Signal<String>,
     pub(crate) corner_radius: Signal<f64>,
     pub(crate) repository: Signal<RepositoryCard>,
-    pub(crate) external: Signal<ExternalCard>,
+    pub(crate) clients: Signal<String>,
     pub(crate) cache: Signal<CacheCard>,
     pub(crate) api: Signal<ApiCard>,
 }
@@ -251,7 +207,7 @@ impl SettingsSignals {
             corner_style: signal(String::new()),
             corner_radius: signal(0.0),
             repository: signal(RepositoryCard::default()),
-            external: signal(ExternalCard::default()),
+            clients: signal(String::new()),
             cache: signal(CacheCard::default()),
             api: signal(ApiCard::default()),
         }
@@ -265,7 +221,7 @@ impl SettingsSignals {
         self.corner_style.try_set_if_changed(view.corner_style);
         self.corner_radius.try_set_if_changed(view.corner_radius);
         self.repository.try_set_if_changed(view.repository);
-        self.external.try_set_if_changed(view.external);
+        self.clients.try_set_if_changed(view.clients);
         self.cache.try_set_if_changed(view.cache);
         self.api.try_set_if_changed(view.api);
     }

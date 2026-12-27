@@ -1,7 +1,7 @@
 //! 收集口的测试：结果、查重、重名、取消、断电、磁盘满、来源中途变化、两个进程、网址。
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::watch::{settle_left, take_away, Look, Original, Whose};
 use super::*;
@@ -10,8 +10,10 @@ use crate::services::repository::internal_tests::{
     operation::{undo_operation, Bench},
 };
 use serde_json::json;
+use std::net::TcpListener;
 use std::time::Instant;
 
+mod download;
 mod entrances;
 mod pipeline;
 mod safety;
@@ -104,4 +106,17 @@ pub(super) fn item(source: GatherSource) -> GatherItem {
 pub(super) fn paths(response: &GatherResponse) -> Vec<&str> {
     let collected = response.collected.iter();
     collected.map(|entry| entry.path.as_str()).collect()
+}
+
+/// 问到第几次就说停。
+pub(super) struct StopAfter(pub(super) AtomicUsize);
+impl CancellationCheck for StopAfter {
+    fn is_cancelled(&self) -> bool {
+        let left = self
+            .0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(1)
+            });
+        left.is_err()
+    }
 }

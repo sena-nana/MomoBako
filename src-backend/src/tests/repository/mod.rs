@@ -1,6 +1,5 @@
 //! Repository-domain tests split out from the repository facade implementation.
 
-mod browser;
 mod cache_usage;
 mod eagle_import;
 mod external_assets;

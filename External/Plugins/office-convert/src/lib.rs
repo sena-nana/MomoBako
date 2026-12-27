@@ -4,7 +4,6 @@
 
 use std::{
     fs,
-    net::TcpListener,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     thread,
@@ -12,8 +11,8 @@ use std::{
 };
 
 use momobako_mutsuki_plugin_sdk::{
-    export_mutsuki_momobako_plugin, write_host_log_silently, PluginCallEnvelope,
-    PluginRuntimeContext,
+    export_mutsuki_momobako_plugin, paths::check_path_part, write_host_log_silently,
+    PluginCallEnvelope, PluginRuntimeContext,
 };
 use reqwest::blocking::Client;
 use rusqlite::{Connection, OptionalExtension};
@@ -24,16 +23,26 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
+mod cache_files;
 mod detect;
 mod helper;
 mod libreoffice;
+mod microsoft;
 mod preview;
+mod protected;
+mod retired;
+mod status;
 mod support;
 
+use cache_files::*;
 use detect::*;
 use helper::*;
 use libreoffice::*;
+use microsoft::*;
 use preview::*;
+use protected::*;
+use retired::*;
+use status::*;
 use support::*;
 
 const REGISTRY_FILE_NAME: &str = "repositories.db";
@@ -43,8 +52,6 @@ const DEFAULT_LIBREOFFICE_VERSION: &str = "25.8.3";
 const DEFAULT_LIBREOFFICE_DOWNLOAD_URL: &str =
     "https://download.documentfoundation.org/libreoffice/stable/25.8.3/win/x86_64/LibreOffice_25.8.3_Win_x86-64.msi";
 const OFFICE_CONVERT_PLUGIN_ID: &str = "momobako.service.office-convert";
-const LIBREOFFICE_HELPER_HEALTH_TIMEOUT_SECS: u64 = 3;
-const LIBREOFFICE_HELPER_STARTUP_RETRIES: usize = 20;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -103,6 +110,13 @@ struct EnsurePreviewPdfPayload {
     source_size_bytes: Option<i64>,
 }
 
+/// 要转换的文档和它所在的资源库，文档只能在那个库里。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SourceFile {
+    path: PathBuf,
+    root: PathBuf,
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct ClearPreviewCachePayload {
@@ -139,6 +153,7 @@ export_mutsuki_momobako_plugin!(
         "officeConvert.clearPreviewCache",
         "officeConvert.runRuntimeSelfCheck",
         "officeConvert.shutdownDaemon",
+        "officeConvert.hostStarted",
     ],
     requires = ["momobako.service.downloader"],
     permissions = ["filesystem:read", "filesystem:write", "network", "process"],
@@ -164,6 +179,8 @@ fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String>
         }
         "officeConvert.runRuntimeSelfCheck" => run_runtime_self_check(&runtime),
         "officeConvert.shutdownDaemon" => shutdown_libreoffice_daemon(&runtime),
+        // 旧辅助进程在上面的 `runtime_context` 里已经处理。
+        "officeConvert.hostStarted" => Ok(serde_json::json!({})),
         method => Err(format!("unsupported method: {method}")),
     }
 }
@@ -173,9 +190,10 @@ fn runtime_context(runtime: PluginRuntimeContext) -> Result<RuntimeContext, Stri
     let service_root_dir =
         normalize_service_root_dir(runtime.service_root_dir.clone(), plugin_data_dir.as_path())?;
     let plugin_runtime_dir = PathBuf::from(runtime.plugin_runtime_dir.clone());
-    fs::create_dir_all(plugin_data_dir.join("helpers").join("libreoffice")).map_err(io_error)?;
+    let helper_dir = plugin_data_dir.join("helpers").join("libreoffice");
+    fs::create_dir_all(&helper_dir).map_err(io_error)?;
     fs::create_dir_all(plugin_data_dir.join("downloads")).map_err(io_error)?;
-    cleanup_stale_libreoffice_state(&plugin_data_dir, &runtime)?;
+    retire_old_helper(&helper_dir, &runtime);
     let config = PluginConfig {
         converter_mode: ConverterMode::from_config(
             runtime
@@ -220,23 +238,6 @@ fn write_runtime_warning<T: Serialize>(
         message,
         context,
     );
-}
-
-fn remove_file_with_warning(runtime: &RuntimeContext, path: &Path, action: &str, message: &str) {
-    if !path.is_file() {
-        return;
-    }
-    if let Err(error) = fs::remove_file(path) {
-        write_runtime_warning(
-            runtime,
-            action,
-            message,
-            serde_json::json!({
-                "path": path.to_string_lossy().to_string(),
-                "error": error.to_string(),
-            }),
-        );
-    }
 }
 
 fn remove_dir_all_with_warning(runtime: &RuntimeContext, path: &Path, action: &str, message: &str) {

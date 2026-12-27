@@ -7,6 +7,11 @@ impl RepositoryState {
         plugin::list_plugins(self)
     }
 
+    /// 通知声明了 `contributes.hostStarted` 的插件：宿主启动好了。
+    pub(crate) fn notify_plugins_host_started(&self) -> Result<(), String> {
+        plugin::notify_host_started(self)
+    }
+
     /// 返回当前启用插件贡献的播放类型，供原生宿主创建播放列表时选择。
     pub fn list_playlist_players(&self) -> Result<Vec<PlaylistPlayerContribution>, String> {
         Ok(plugin_catalog(&self.root)

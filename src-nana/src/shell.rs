@@ -81,6 +81,7 @@ mod sidebar_view;
 pub use playback_prep::SourcePrep;
 pub(crate) mod archive_page;
 mod beside;
+pub(crate) mod clients;
 mod context_menu;
 pub(crate) mod continue_list;
 pub(crate) mod design_page;
@@ -281,6 +282,8 @@ pub enum ShellMessage {
     Archive(archive_page::ArchiveMessage),
     /// 「继续」列表和播放进度，见 `continue_list.rs`。
     Continue(continue_list::ContinueMessage),
+    /// 连着的程序，见 `clients.rs`。
+    Clients(clients::ClientsMessage),
     /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
     Operation(operations::OperationMessage),
     /// 把东西收进资源库，见 `gather.rs`。
@@ -406,6 +409,8 @@ pub struct ShellViewModel {
     pub library: library::LibraryAssets,
     /// 没看完、没听完、没读完的条目，见 `continue_list.rs`。
     pub continues: continue_list::ContinueState,
+    /// 连着的外部程序和配对码。
+    pub clients: clients::ClientsState,
     /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
     pub operations: operations::OperationsState,
     /// 收进来的，见 `gather.rs`。
@@ -499,6 +504,7 @@ impl Default for ShellViewModel {
             sidebar: sidebar::SidebarState::default(),
             library: library::LibraryAssets::default(),
             continues: continue_list::ContinueState::default(),
+            clients: clients::ClientsState::default(),
             operations: operations::OperationsState::default(),
             gather: gather::GatherState::default(),
             watch: watch::WatchState::default(),
@@ -715,6 +721,7 @@ mod reduce;
 mod remount_state;
 mod render;
 mod route_admin;
+mod route_clients;
 mod route_continue;
 mod route_empty;
 mod route_files;

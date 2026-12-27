@@ -27,16 +27,7 @@ pub(super) fn select_libreoffice(
 ) -> Result<SelectedConverter, String> {
     let status = detect_system_libreoffice();
     if status.available {
-        return Ok(SelectedConverter {
-            kind: ConverterKind::LibreOfficeSystem,
-            family,
-            executable_path: PathBuf::from(
-                status
-                    .path
-                    .ok_or_else(|| "LibreOffice executable path is missing".to_string())?,
-            ),
-            version: status.version,
-        });
+        return found_libreoffice(ConverterKind::LibreOfficeSystem, family, status);
     }
     if let Some(path) = ensure_bundled_libreoffice(runtime)? {
         return Ok(SelectedConverter {
@@ -50,6 +41,43 @@ pub(super) fn select_libreoffice(
     Err(status
         .reason
         .unwrap_or_else(|| "LibreOffice is unavailable".to_string()))
+}
+
+/// 只在现成的 LibreOffice 里选：系统装了的，或者以前下载好的。不下载，也不管自动下载开没开。
+pub(super) fn select_ready_libreoffice(
+    runtime: &RuntimeContext,
+    family: OfficeFamily,
+) -> Result<SelectedConverter, String> {
+    let system = detect_system_libreoffice();
+    if system.available {
+        return found_libreoffice(ConverterKind::LibreOfficeSystem, family, system);
+    }
+    let bundled = detect_bundled_libreoffice(runtime);
+    if bundled.available {
+        return found_libreoffice(ConverterKind::LibreOfficeBundled, family, bundled);
+    }
+    let reasons: Vec<_> = [system.reason, bundled.reason]
+        .into_iter()
+        .flatten()
+        .collect();
+    Err(reasons.concat())
+}
+
+fn found_libreoffice(
+    kind: ConverterKind,
+    family: OfficeFamily,
+    status: ConverterStatus,
+) -> Result<SelectedConverter, String> {
+    Ok(SelectedConverter {
+        kind,
+        family,
+        executable_path: PathBuf::from(
+            status
+                .path
+                .ok_or_else(|| "LibreOffice executable path is missing".to_string())?,
+        ),
+        version: status.version,
+    })
 }
 
 pub(super) fn detect_microsoft_office_for_family(family: OfficeFamily) -> ConverterStatus {

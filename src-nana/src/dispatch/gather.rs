@@ -233,6 +233,7 @@ impl Found {
             ..gather::item(GatherSource::Url {
                 url,
                 headers: BTreeMap::new(),
+                from_page: offered.html.is_some(),
             })
         });
         let items = items.collect::<Vec<_>>();

@@ -47,6 +47,8 @@ pub enum WorkspacePanel {
     Actions,
     Extensions,
     Logs,
+    /// 连着的程序。
+    Clients,
 }
 
 /// 库分类，对应 `WorkspaceLibraryCategoryKey`。

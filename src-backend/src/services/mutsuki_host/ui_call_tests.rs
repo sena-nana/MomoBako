@@ -15,7 +15,7 @@ use crate::services::repository::{
     PluginInstallRequest, PluginUiCallKind, PluginUiCallRequest, PluginUiCallResponse,
     PluginUiEvent, SyncRequest, PLUGIN_UI_REQUEST_LIMIT,
 };
-use crate::services::runtime::external_api::build_external_connection_status;
+use crate::services::runtime::external_api::ExternalApi;
 use crate::services::runtime::watcher::RepositoryWatcher;
 
 const PLUGIN_ID: &str = "user.ui-sample";
@@ -75,6 +75,14 @@ impl Fixture {
         let repository_state = Arc::new(state);
         let write_lock = Arc::default();
         let runtime = RepositoryRuntime {
+            external_api: Arc::new(
+                ExternalApi::idle(
+                    &root.join("state"),
+                    repository_state.clone(),
+                    Arc::clone(&write_lock),
+                )
+                .unwrap(),
+            ),
             watcher_handle: RepositoryWatcher::start(
                 repository_state.clone(),
                 Arc::clone(&write_lock),
@@ -82,12 +90,6 @@ impl Fixture {
             .unwrap(),
             repository_state,
             write_lock,
-            external_connection: build_external_connection_status(
-                &root.join("state"),
-                "127.0.0.1:0",
-                "test-token",
-                "0",
-            ),
         };
         let tasks = Arc::new(MomoTaskRuntime::new(runtime.clone()));
         let host = Arc::new(MomoPluginRuntime::new(runtime.clone(), tasks));

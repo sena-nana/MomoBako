@@ -2,7 +2,7 @@
 
 use super::watch::Post;
 use super::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 
 /// 库外和库里各一份一样的，再加上中断以后会用到的动作。
 struct Pair {
@@ -185,17 +185,6 @@ fn a_name_that_cannot_be_restored_is_reported() {
 /// 退出时不等大文件读完：每块看一眼，停了就不动它。
 #[test]
 fn stopping_leaves_the_original_alone() {
-    struct StopAfter(AtomicUsize);
-    impl CancellationCheck for StopAfter {
-        fn is_cancelled(&self) -> bool {
-            let left = self
-                .0
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                    left.checked_sub(1)
-                });
-            left.is_err()
-        }
-    }
     let pair = Pair::new("away-stop");
     for file in [&pair.kept, &pair.original] {
         fs::write(file, vec![7; 1024 * 1024]).expect("big");

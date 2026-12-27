@@ -80,6 +80,9 @@ pub enum GatherSource {
         url: String,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         headers: BTreeMap<String, String>,
+        /// 从网页的一段里认出来的，不是用户自己给的网址。这样的去内网要看在哪个网页上。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_page: bool,
     },
     /// 压缩包里的几项，空的是整个包。
     Archive { path: String, entries: Vec<String> },

@@ -1,6 +1,7 @@
 //! Runtime API design snapshot builders.
 
 use super::*;
+use crate::services::runtime::external_api::routes;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,48 +22,22 @@ pub(super) fn default_api_definitions(service_root: &Path) -> Vec<ApiDefinition>
     definitions
 }
 
-pub(super) fn external_api_definitions() -> Vec<ApiDefinition> {
-    vec![
-        external_api_definition(
-            "GET",
-            "/external/v1/health",
-            "检查外部 API 服务状态。",
-            false,
-            None,
-        ),
-        external_api_definition(
-            "GET",
-            "/external/v1/repositories",
-            "列出可接收外部素材的本地仓库。",
-            true,
-            None,
-        ),
-        external_api_definition(
-            "POST",
-            "/external/v1/assets:add",
-            "从远程 URL 添加素材到仓库。",
-            true,
-            Some(serde_json::json!({
-                "repoId": "",
-                "parentPath": "",
-                "client": {
-                    "id": "momobako.api-playground",
-                    "name": "API Playground",
-                    "version": "0.1.0"
-                },
-                "items": [
-                    {
-                        "kind": "remoteUrl",
-                        "url": "https://example.com/image.png",
-                        "filename": "image.png",
-                        "metadata": {
-                            "sourceUrl": "https://example.com/image.png"
-                        }
-                    }
-                ]
-            })),
-        ),
-    ]
+/// 外部接口的定义就是它的路由表。
+pub fn external_api_definitions() -> Vec<ApiDefinition> {
+    routes::ROUTES
+        .iter()
+        .map(|route| ApiDefinition {
+            group: "External Asset API".to_string(),
+            transport: "external-http".to_string(),
+            method: routes::METHOD.to_string(),
+            path: route.path.to_string(),
+            summary: route.summary.to_string(),
+            plugin_id: None,
+            plugin_method: None,
+            requires_auth: Some(true),
+            request_template: route.template.map(|template| template()),
+        })
+        .collect()
 }
 
 pub(super) fn plugin_api_definitions(service_root: &Path) -> Vec<ApiDefinition> {
@@ -171,26 +146,6 @@ pub(super) fn plugin_manifest_can_be_called(manifest: &PluginManifest) -> bool {
             manifest.status.as_str(),
             "disabled" | "error" | "unavailable"
         )
-}
-
-pub(super) fn external_api_definition(
-    method: &str,
-    path: &str,
-    summary: &str,
-    requires_auth: bool,
-    request_template: Option<serde_json::Value>,
-) -> ApiDefinition {
-    ApiDefinition {
-        group: "External Asset API".to_string(),
-        transport: "external-http".to_string(),
-        method: method.to_string(),
-        path: path.to_string(),
-        summary: summary.to_string(),
-        plugin_id: None,
-        plugin_method: None,
-        requires_auth: Some(requires_auth),
-        request_template,
-    }
 }
 
 pub(super) fn plugin_api_definition(

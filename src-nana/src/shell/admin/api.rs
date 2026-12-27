@@ -1,7 +1,7 @@
 //! API Playground 的状态和请求。
 //!
 //! 照 `External/Plugins/api-playground/src/register.js`：契约来自 API 设计快照，快照为空时
-//! 用同一组三个外部 API 兜底；可按传输方式和关键字筛选端点，HTTP 端点可改方法、目标和鉴权，
+//! 用外部接口的路由表兜底；可按传输方式和关键字筛选端点，HTTP 端点可改方法、目标和鉴权，
 //! 发送后把状态、响应头和响应体写回。外部 HTTP 走宿主的 http:// 连接；插件端点走插件调用。
 //! 快照只有这两种传输：领域服务的 ViewModel 在进程里调用，外面调不到，不列。
 
@@ -16,7 +16,7 @@ pub(crate) use http::{HttpRequest, HttpResponse};
 
 use super::super::ShellViewModel;
 use super::{AdminEffect, PluginCallOrigin};
-use crate::backend::services::repository::ApiDefinition;
+use crate::backend::services::repository::{ApiDefinition, external_api_definitions};
 
 const HTTP_METHODS: [&str; 5] = ["GET", "POST", "PATCH", "DELETE", "HEAD"];
 
@@ -118,55 +118,6 @@ impl Endpoint {
     }
 }
 
-/// 快照为空时的三个外部 API。
-fn fallback_endpoints() -> Vec<Endpoint> {
-    let http =
-        |method: &str, path: &str, summary: &str, auth: bool, template: Option<Value>| Endpoint {
-            group: "External Asset API".into(),
-            transport: "external-http".into(),
-            method: method.into(),
-            path: path.into(),
-            summary: summary.into(),
-            plugin_id: None,
-            plugin_method: None,
-            requires_auth: auth,
-            request_template: template,
-        };
-    vec![
-        http(
-            "GET",
-            "/external/v1/health",
-            "检查外部 API 服务状态。",
-            false,
-            None,
-        ),
-        http(
-            "GET",
-            "/external/v1/repositories",
-            "列出可接收外部素材的本地仓库。",
-            true,
-            None,
-        ),
-        http(
-            "POST",
-            "/external/v1/assets:add",
-            "从远程 URL 添加素材到仓库。",
-            true,
-            Some(json!({
-                "repoId": "",
-                "parentPath": "",
-                "client": { "id": "momobako.api-playground", "name": "API Playground", "version": "0.1.0" },
-                "items": [{
-                    "kind": "remoteUrl",
-                    "url": "https://example.com/image.png",
-                    "filename": "image.png",
-                    "metadata": { "sourceUrl": "https://example.com/image.png" }
-                }]
-            })),
-        ),
-    ]
-}
-
 /// 当前可用的端点：快照里有就用快照，否则兜底。
 pub(crate) fn endpoints(model: &ShellViewModel) -> Vec<Endpoint> {
     let snapshot = model
@@ -181,7 +132,10 @@ pub(crate) fn endpoints(model: &ShellViewModel) -> Vec<Endpoint> {
         })
         .unwrap_or_default();
     if snapshot.is_empty() {
-        fallback_endpoints()
+        external_api_definitions()
+            .iter()
+            .map(Endpoint::from_definition)
+            .collect()
     } else {
         snapshot
     }
@@ -418,17 +372,6 @@ pub(crate) fn can_send(model: &ShellViewModel) -> bool {
     }
 }
 
-/// Token 预览：前 10 位加后 6 位。
-pub(crate) fn token_preview(model: &ShellViewModel) -> String {
-    super::support::mask_token(
-        model
-            .admin
-            .external
-            .as_ref()
-            .map(|item| item.token.as_str()),
-    )
-}
-
 /// 归约 Playground 消息。
 pub(crate) fn reduce(model: &mut ShellViewModel, message: ApiMessage) {
     let _ = selected(model);
@@ -521,16 +464,6 @@ fn send(model: &mut ShellViewModel) {
         "external-http" => {
             let state = &model.admin.api;
             let mut headers = Vec::new();
-            if state.include_auth
-                && let Some(token) = model
-                    .admin
-                    .external
-                    .as_ref()
-                    .map(|item| item.token.clone())
-                    .filter(|token| !token.is_empty())
-            {
-                headers.push(("Authorization".to_string(), format!("Bearer {token}")));
-            }
             let mut body = None;
             if state.method != "GET" && state.method != "HEAD" {
                 match parse_request(&state.request_text, "请求 JSON 无效") {
@@ -546,6 +479,7 @@ fn send(model: &mut ShellViewModel) {
                 url: request_url(model),
                 headers,
                 body,
+                signed: state.include_auth,
             };
             model.admin.push_effect(AdminEffect::HttpRequest(request));
         }
@@ -641,7 +575,7 @@ fn format_text(text: &str) -> String {
     }
 }
 
-/// 复制请求：HTTP 是 curl，插件是调用 JSON。
+/// 复制请求：HTTP 是 curl，插件是调用 JSON。签名一分钟就过期、只能用一次，不抄进 curl。
 fn copy(model: &mut ShellViewModel) {
     model.admin.api.notice.clear();
     model.admin.api.error.clear();
@@ -650,24 +584,7 @@ fn copy(model: &mut ShellViewModel) {
     };
     let state = &model.admin.api;
     let snippet = match endpoint.transport.as_str() {
-        "external-http" => {
-            let token = if state.include_auth {
-                model
-                    .admin
-                    .external
-                    .as_ref()
-                    .map(|item| item.token.clone())
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-            curl(
-                &state.method,
-                &request_url(model),
-                &token,
-                &state.request_text,
-            )
-        }
+        "external-http" => curl(&state.method, &request_url(model), &state.request_text),
         "plugin-call" => match parse_request(&state.request_text, "插件 Payload JSON 无效") {
             Ok(payload) => serde_json::to_string_pretty(&json!({
                 "pluginId": endpoint.plugin_id,
@@ -686,15 +603,9 @@ fn copy(model: &mut ShellViewModel) {
     model.admin.api.notice = "请求已复制。".into();
 }
 
-fn curl(method: &str, url: &str, token: &str, body: &str) -> String {
+fn curl(method: &str, url: &str, body: &str) -> String {
     let quote = |value: &str| format!("'{}'", value.replace('\'', "'\"'\"'"));
     let mut lines = vec![format!("curl -X {method} {}", quote(url))];
-    if !token.is_empty() {
-        lines.push(format!(
-            "  -H {}",
-            quote(&format!("Authorization: Bearer {token}"))
-        ));
-    }
     if method != "GET" && method != "HEAD" {
         lines.push(format!("  -H {}", quote("Content-Type: application/json")));
         if !body.trim().is_empty() {

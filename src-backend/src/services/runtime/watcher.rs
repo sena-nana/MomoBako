@@ -1,5 +1,6 @@
 //! Filesystem watcher lifecycle and repository watch-set synchronization.
 
+use super::external_api::ExternalApi;
 use crate::services::repository::{
     backend_summary_supports_local_root_access, is_unlisted_name, RepositoryState,
     RepositoryStructureRefreshRequest, RepositoryStructureUpdatedEvent, RepositorySummary,
@@ -10,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         mpsc::{channel, Receiver, Sender},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock, Weak,
     },
     thread,
     time::{Duration, Instant},
@@ -88,10 +89,11 @@ impl RepositoryWatcher {
 pub(crate) fn start_structure_refresh_worker(
     repository_state: Arc<RepositoryState>,
     write_lock: Arc<Mutex<()>>,
+    external_api: Arc<OnceLock<Weak<ExternalApi>>>,
 ) -> Result<Sender<RepositoryStructureRefreshRequest>, String> {
     let (tx, rx) = channel::<RepositoryStructureRefreshRequest>();
     thread::spawn(move || {
-        run_structure_refresh_worker(repository_state, write_lock, rx);
+        run_structure_refresh_worker(repository_state, write_lock, external_api, rx);
     });
     Ok(tx)
 }
@@ -222,6 +224,7 @@ fn repository_relative_event_path(repo_root: &Path, path: &Path) -> Option<Strin
 fn run_structure_refresh_worker(
     repository_state: Arc<RepositoryState>,
     write_lock: Arc<Mutex<()>>,
+    external_api: Arc<OnceLock<Weak<ExternalApi>>>,
     rx: Receiver<RepositoryStructureRefreshRequest>,
 ) {
     let mut pending = BTreeMap::<String, (String, Instant, BTreeSet<String>)>::new();
@@ -241,6 +244,10 @@ fn run_structure_refresh_worker(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
 
+        // 这个线程和程序一样长，外部接口自己的线程起不来时靠它再试。
+        if let Some(external_api) = external_api.get().and_then(Weak::upgrade) {
+            external_api.tend();
+        }
         let now = Instant::now();
         let ready = pending
             .iter()
