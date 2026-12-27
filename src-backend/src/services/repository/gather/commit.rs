@@ -409,6 +409,7 @@ impl Commit<'_> {
         for folder in &plan.folders {
             fs::create_dir_all(self.root.join(folder)).map_err(io_error)?;
             self.started = true;
+            operation.placed(folder)?;
         }
         for at in to_place {
             let mut renamed = false;
@@ -505,6 +506,15 @@ impl Commit<'_> {
             match move_in(&staged, &to) {
                 Ok(()) => {
                     operation::flush_folders(&staged, &to);
+                    // 后面还有很多件要放，这期间用户改了它，撤的时候要认得出来。
+                    if let Err(error) = operation.placed(&target) {
+                        log(
+                            "warn",
+                            "placedNotNoted",
+                            "放好的一件没能当场记下大小和时间，收尾时再记。",
+                            serde_json::json!({ "path": target, "error": error }),
+                        );
+                    }
                     return Ok(target);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {

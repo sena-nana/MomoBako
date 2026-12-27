@@ -24,8 +24,7 @@
 //! })?;
 //! // 1. 写文件以前先说要写到哪。都得是现在还没有的位置，文件夹整个算一项。
 //! operation.expect(&[Expected::file("收集/a.png"), Expected::new("收集/b", true)])?;
-//! // 2. 把文件写进去：先写临时文件，写完整了再改成正式名字。收得久、中间会让出写锁的，每写好一个报一声，
-//! //    之后用户改了它也认得出；一口气写完的不用报。
+//! // 2. 把文件写进去：先写临时文件，写完整了再改成正式名字。件数多的每写好一样报一声，之后用户改了它也认得出。
 //! operation.placed("收集/a.png")?;
 //! // 3. 同步索引以后核对哪些真的写成了，记下素材编号。
 //! operation.settle()?;
@@ -35,8 +34,7 @@
 //!
 //! 移动、改名用 [`Operation::relocate`]，进出回收站用 [`Operation::trash`]、[`Operation::restore`]，改元数据用
 //! [`Operation::change_metadata`]、[`Operation::patch_asset`]，都不用自己登记。哪一步出错返回都不要紧：放下
-//! `Operation` 时照磁盘上的实际情况收尾，写成了的留在记录里能撤，没写成的划掉，不用记得先 `settle`。放文件要
-//! 分几段拿写锁的，两段之间用 [`Operation::pause`] 让一下，回来先 [`Operation::resume`]。
+//! `Operation` 时照磁盘上的实际情况收尾，写成了的留在记录里能撤，没写成的划掉，不用记得先 `settle`。
 
 use super::*;
 
@@ -72,7 +70,7 @@ use self::contents::{
 };
 use self::disk::occupied_as_spelled;
 use self::handle::counted;
-use self::lock::{is_alive, AliveMark, OperationLock};
+use self::lock::OperationLock;
 use self::place::{write_folder_record, Site, Whereabouts};
 pub(super) use self::run::Direction;
 use self::run::{note_added, set_durable, Runner};

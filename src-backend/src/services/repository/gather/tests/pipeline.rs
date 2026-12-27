@@ -56,6 +56,32 @@ fn taken_names_get_a_number() {
     assert_eq!(yard.bench.files()["图/a.png"], "图/a.png", "原来的没动");
 }
 
+/// 一批还没放完，前面放好的就被用户改了：撤的时候留着它，收回别的。
+#[test]
+fn a_file_changed_while_the_rest_is_still_coming_survives_undo() {
+    let yard = Yard::new("gather-edited");
+    yard.file("夹/内/二.txt", "二");
+    yard.file("夹/三.txt", "三");
+    let folder = yard.bench.folder.clone();
+    test_support::set_gather_placing(Some(Box::new(move |target| {
+        if target.ends_with("末.txt") {
+            fs::write(folder.join("图/一.txt"), "用户改过了").expect("edit");
+            fs::write(folder.join("图/夹/内/二.txt"), "用户也改了").expect("edit");
+        }
+    })));
+    yard.gather(vec![
+        yard.file("一.txt", "一"),
+        yard.outside_path("夹"),
+        yard.file("末.txt", "末"),
+    ]);
+    test_support::set_gather_placing(None);
+    assert_eq!(yard.bench.undo().failures.len(), 2);
+    let files = yard.bench.files();
+    assert_eq!(files["图/一.txt"], "用户改过了");
+    assert_eq!(files["图/夹/内/二.txt"], "用户也改了");
+    assert!(!files.contains_key("图/夹/三.txt") && !files.contains_key("图/末.txt"));
+}
+
 /// 名字定好以后，别的程序刚好放了同名的：换个序号，撤销时不碰它的。
 #[test]
 fn a_name_taken_at_the_last_moment_is_left_alone() {
