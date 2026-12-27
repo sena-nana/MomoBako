@@ -359,37 +359,47 @@ fn is_safe_header(name: &str, value: &str) -> bool {
         && !value.contains(['\r', '\n'])
 }
 
-/// 认得的类型各能用哪些扩展名，第一个是要补的那个。
-const KINDS: [(&str, &[&str]); 20] = [
-    ("image/jpeg", &["jpg", "jpeg", "jpe", "jfif"]),
+/// 图片的类型各能用哪些扩展名，第一个是要补的那个。类型说得很死，扩展名不在里面就是写错了。
+const PICTURES: [(&str, &[&str]); 11] = [
+    ("image/jpeg", &["jpg", "jpeg", "jpe", "jfif", "mpo"]),
     ("image/png", &["png", "apng"]),
     ("image/apng", &["png", "apng"]),
     ("image/gif", &["gif"]),
     ("image/webp", &["webp"]),
     ("image/avif", &["avif", "avifs"]),
-    ("image/heic", &["heic", "heif"]),
+    ("image/heic", &["heic", "heif", "hif"]),
     ("image/jxl", &["jxl"]),
     ("image/svg+xml", &["svg", "svgz"]),
     ("image/bmp", &["bmp", "dib"]),
-    ("image/tiff", &["tiff", "tif", "dng"]),
-    ("video/mp4", &["mp4", "m4v"]),
-    ("video/webm", &["webm"]),
-    ("video/quicktime", &["mov", "qt"]),
-    ("audio/mpeg", &["mp3", "mp2", "mpga"]),
-    ("audio/flac", &["flac"]),
-    ("audio/ogg", &["ogg", "oga", "opus"]),
-    ("audio/wav", &["wav"]),
-    ("application/pdf", &["pdf"]),
-    (
-        "application/zip",
-        &[
-            "zip", "cbz", "epub", "docx", "xlsx", "pptx", "jar", "apk", "3mf",
-        ],
-    ),
+    ("image/x-ms-bmp", &["bmp", "dib"]),
 ];
 
-/// 按原来的网址起名，没有扩展名时看跳转后的。扩展名和认得的类型对不上（`get.php` 给的是一张图）、或者没有时，
-/// 在后面补上对的那个。网站没说类型、说的不认得时照名字的来。
+/// 很多格式共用的壳：`.docx`、`.cbz` 都是 zip，相机原片多半是 tiff，`.ai` 也说是 pdf。名字里写的比类型准，
+/// 只在没有扩展名、或者扩展名其实是网页脚本时才补。
+const SHELLS: [(&str, &str); 14] = [
+    ("application/zip", "zip"),
+    ("application/x-zip-compressed", "zip"),
+    ("application/gzip", "gz"),
+    ("application/pdf", "pdf"),
+    ("application/xml", "xml"),
+    ("text/xml", "xml"),
+    ("image/tiff", "tiff"),
+    ("video/mp4", "mp4"),
+    ("video/webm", "webm"),
+    ("video/quicktime", "mov"),
+    ("audio/mpeg", "mp3"),
+    ("audio/flac", "flac"),
+    ("audio/ogg", "ogg"),
+    ("audio/wav", "wav"),
+];
+
+/// 网页脚本的扩展名，说的是网站怎么给的，不是文件是什么。
+const SCRIPTS: [&str; 13] = [
+    "php", "asp", "aspx", "ashx", "axd", "jsp", "jspx", "do", "action", "cgi", "cfm", "htm", "html",
+];
+
+/// 按原来的网址起名，没有扩展名时看跳转后的。再按 [`PICTURES`] 和 [`SHELLS`] 看要不要在后面补一个。
+/// 网站没说类型、说的不认得时照名字的来。
 fn file_name(asked: &str, landed: &Url, kind: &str) -> String {
     let has_extension = |name: &String| Path::new(name).extension().is_some();
     let asked = naming::name_from_url(asked);
@@ -404,12 +414,16 @@ fn file_name(asked: &str, landed: &Url, kind: &str) -> String {
         .extension()
         .map(|extension| extension.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    match KINDS.iter().find(|(known, _)| *known == kind) {
-        Some((_, fitting)) if !fitting.contains(&extension.as_str()) => {
-            format!("{name}.{}", fitting[0])
+    let picture = PICTURES.iter().find(|(known, _)| *known == kind);
+    let shell = SHELLS.iter().find(|(known, _)| *known == kind);
+    let missing = match (picture, shell) {
+        (Some((_, fitting)), _) if !fitting.contains(&extension.as_str()) => Some(fitting[0]),
+        (_, Some((_, usual))) if extension.is_empty() || SCRIPTS.contains(&extension.as_str()) => {
+            Some(*usual)
         }
-        _ => name.to_string(),
-    }
+        _ => None,
+    };
+    missing.map_or_else(|| name.to_string(), |missing| format!("{name}.{missing}"))
 }
 
 #[cfg(test)]
@@ -492,6 +506,22 @@ mod tests {
         assert_eq!(name("https://a.test/a.JPEG", "image/jpeg"), "a.JPEG");
         assert_eq!(name("https://a.test/a.jpg", "image/webp"), "a.jpg.webp");
         assert_eq!(name("https://a.test/a.bin", "application/x"), "a.bin");
+        for (right, kind) in [
+            ("书.docx", "application/zip"),
+            ("a.kmz", "application/zip"),
+            ("a.nef", "image/tiff"),
+            ("a.m4a", "video/mp4"),
+            ("a.3gp", "video/mp4"),
+            ("a.rss", "application/xml"),
+            ("a.ai", "application/pdf"),
+            ("a.mkv", "video/webm"),
+        ] {
+            assert_eq!(name(&format!("https://a.test/{right}"), kind), right);
+        }
+        assert_eq!(
+            name("https://a.test/get.aspx", "application/zip"),
+            "get.aspx.zip"
+        );
         let plain = Url::parse("https://a.test/image").expect("url");
         assert_eq!(
             file_name("https://a.test/image", &plain, "image/png"),

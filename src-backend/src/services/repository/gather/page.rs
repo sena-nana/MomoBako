@@ -53,7 +53,12 @@ pub(crate) fn read_dropped_page(html: &str) -> DroppedPage {
                     .and_then(|href| Url::parse(href).ok())
                     .or(base)
             }
-            "picture" => picture = Some(None),
+            "picture" => {
+                // 上一个没有闭合，它的那张也要。
+                let best = picture.replace(None).flatten();
+                let best = best.as_ref().map(|(url, _)| url.as_str());
+                push(&mut page.images, base.as_ref(), best);
+            }
             "/picture" => {
                 let best = picture.take().flatten();
                 let best = best.as_ref().map(|(url, _)| url.as_str());
@@ -163,7 +168,7 @@ fn after_code<'t>(text: &'t str, name: &str) -> &'t str {
 
 /// 读一个开始标签。没有闭合的是空的。
 fn read_tag(text: &str) -> Option<Tag<'_>> {
-    let end = text.find(|ch: char| !ch.is_ascii_alphanumeric())?;
+    let end = text.find(|ch: char| ch.is_whitespace() || matches!(ch, '/' | '>'))?;
     let name = text[..end].to_ascii_lowercase();
     let mut rest = &text[end..];
     let mut attributes = Vec::new();
@@ -348,6 +353,22 @@ mod tests {
                 "https://a.test/l.webp"
             ]
         );
+    }
+
+    #[test]
+    fn custom_tags_and_unclosed_pictures_are_told_apart() {
+        let html = concat!(
+            "<picture-frame src='https://a.test/x.jpg'></picture-frame>",
+            "<a-b href='https://a.test/x'></a-b><img-zoom src='https://a.test/x.jpg'>",
+            "<picture><source srcset='https://a.test/a.webp'>",
+            "<picture><img src='https://a.test/b.jpg'>",
+        );
+        let page = read_dropped_page(html);
+        assert_eq!(
+            page.images,
+            ["https://a.test/a.webp", "https://a.test/b.jpg"]
+        );
+        assert!(page.links.is_empty());
     }
 
     /// 写来拖垮人的 4 MB 片段，几种都很快读完。
