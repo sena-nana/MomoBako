@@ -428,7 +428,7 @@ fn a_take_only_downloads_with_the_plugin_that_asked() {
 
     // 写成数组宿主也读得懂，一样要拦。
     let mut listed = batch(&[("take", PROTOCOL_ENTRY_TAKE)]);
-    let item = json!(["b.mp3", ["user.other", "online.get", {}]]);
+    let item = json!(["b.mp3", null, ["user.other", "online.get", {}]]);
     let payload = json!(["r", [item], null, null, false, { "kind": "staging" }, false]);
     assert!(
         serde_json::from_value::<crate::services::repository::TakeRequest>(payload.clone()).is_ok()
