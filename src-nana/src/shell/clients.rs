@@ -1,7 +1,7 @@
 //! 连着的程序：谁配过对、能做什么、上次什么时候用，和正开着的配对码。
 //!
-//! 名单在后端的服务目录里，这里只留一份读回来的。打开这一页、打开设置、后端说变了，都重读一次；
-//! 出新码和断开的回答就是新的名单，一定采用；那之后又发过别的请求时，次序说不准，再读一次定下来。
+//! 名单在后端的服务目录里，这里只留一份读回来的。打开这一页、打开设置、后端说变了，都重读一次，连不了新的
+//! 时开着的页面还定时重读。出新码和断开的回答就是新的名单，一定采用；那之后又发过别的请求时，次序说不准，再读一次定下来。
 
 use crate::backend::services::runtime::{
     ExternalClient, ExternalClientsSnapshot, ExternalScope, ExternalService,
@@ -11,6 +11,9 @@ use super::admin::AdminEffect;
 use super::files::local_time;
 use super::status::FailureSource;
 use super::{ShellMessage, ShellViewModel};
+
+/// 连不了新的时，开着的页面隔这么久重读一次。平时靠后端说变了，不定时读。
+const REREAD_MS: u64 = 5_000;
 
 /// 连着的程序的消息。
 #[derive(Clone, Debug)]
@@ -46,6 +49,8 @@ pub struct ClientsState {
     /// 复制过的那串码。
     copied: Option<String>,
     effects: Vec<(u64, ClientsRequest)>,
+    /// 离下一次定时重读还有多少毫秒，不用重读时为空。
+    reread_in: Option<u64>,
 }
 
 impl ClientsState {
@@ -59,7 +64,23 @@ impl ClientsState {
 
     /// 重读一次名单。
     pub(crate) fn reload(&mut self) {
+        self.reread_in = None;
         self.request(ClientsRequest::Read);
+    }
+
+    /// 离定时重读还有多久。
+    pub(crate) fn due_in(&self) -> Option<u64> {
+        self.reread_in
+    }
+
+    /// 走过 `step_ms`，到点就重读。
+    pub(crate) fn tick(&mut self, step_ms: u64) {
+        if let Some(left) = &mut self.reread_in {
+            *left = left.saturating_sub(step_ms);
+            if *left == 0 {
+                self.reload();
+            }
+        }
     }
 
     /// 收下一份回答。失败的把原因交回去。
@@ -82,6 +103,7 @@ impl ClientsState {
         }
         let snapshot = result?;
         if current {
+            self.reread_in = (snapshot.service != ExternalService::Listening).then_some(REREAD_MS);
             self.snapshot = snapshot;
             if action.is_some() {
                 self.acted = generation;

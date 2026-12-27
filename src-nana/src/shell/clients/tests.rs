@@ -236,3 +236,32 @@ fn an_unreadable_list_is_explained_and_can_be_started_over() {
     assert!(model.clients.says().contains("重连"));
     assert!(model.clients.summary().contains("读不出来"));
 }
+
+/// 接外部程序的端口用不了时，开着的页面隔几秒重读一次；能用了、离开了这一页就不再读。
+#[test]
+fn an_open_page_reads_again_while_nothing_new_can_connect() {
+    use crate::window_host::{next_timer_in_ms, run_timers};
+
+    let mut model = ShellViewModel::default();
+    model.reduce(ShellMessage::SetWorkspacePanel(WorkspacePanel::Clients));
+    model.clients.take_effects();
+    let with = |service| ExternalClientsSnapshot {
+        service,
+        ..Default::default()
+    };
+    loaded(&mut model, with(ExternalService::Unavailable));
+    let due = next_timer_in_ms(&model).expect("a reread is due");
+    run_timers(&mut model, due - 1);
+    assert!(model.clients.take_effects().is_empty());
+    run_timers(&mut model, 1);
+    assert_eq!(model.clients.take_effects()[0].1, ClientsRequest::Read);
+    assert_eq!(next_timer_in_ms(&model), None, "没回答以前不再读");
+
+    loaded(&mut model, with(ExternalService::Unavailable));
+    model.workspace.panel = WorkspacePanel::Files;
+    assert_eq!(next_timer_in_ms(&model), None);
+    model.workspace.panel = WorkspacePanel::Clients;
+    model.clients.reload();
+    loaded(&mut model, with(ExternalService::Listening));
+    assert_eq!(next_timer_in_ms(&model), None);
+}

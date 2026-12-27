@@ -176,7 +176,8 @@ pub(crate) fn pass_timer_time(shell: &mut ShellViewModel, step_ms: u64) {
 }
 
 /// 最早到期的计时器离现在还有多少毫秒，没有在等的计时器时为 `None`：搜索和元数据保存的延时、缩略图和
-/// 下一页的空闲预取、仓库操作行的爬升和收起、拖放停在文件夹上的展开、动图的下一帧。宿主据此要 NanaUI 到点叫醒。
+/// 下一页的空闲预取、仓库操作行的爬升和收起、拖放停在文件夹上的展开、动图的下一帧、连不了新程序时名单的
+/// 重读。宿主据此要 NanaUI 到点叫醒。
 pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
     [
         shell.inspect.timer_due_in(),
@@ -185,6 +186,9 @@ pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
         shell.sidebar.hover_due_in(),
         crate::shell::image_view::due_in(shell),
         shell.motion.due_in(),
+        clients_open(shell)
+            .then(|| shell.clients.due_in())
+            .flatten(),
     ]
     .into_iter()
     .flatten()
@@ -200,10 +204,18 @@ pub(crate) fn run_timers(shell: &mut ShellViewModel, step_ms: u64) {
     crate::shell::tick_external_folder_hover(shell);
     pass_image_view(shell, step_ms);
     crate::shell::motion::tick(shell, step_ms);
+    if clients_open(shell) {
+        shell.clients.tick(step_ms);
+    }
     if shell.operation.tick(step_ms) {
         shell.mark_surface_dirty();
         shell.follow_task_fills();
     }
+}
+
+/// 「连着的程序」开着。没开着时不定时重读，打开时本来就会读。
+fn clients_open(shell: &ShellViewModel) -> bool {
+    shell.workspace.panel == crate::shell::WorkspacePanel::Clients
 }
 
 /// 全屏看图的浮条和视频画面上的控制：指针停够了就隐去。
