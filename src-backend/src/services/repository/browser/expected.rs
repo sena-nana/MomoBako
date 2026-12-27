@@ -7,7 +7,7 @@ use super::*;
 /// 不再是原来那一件的，给出请求里的路径。代表整个文件夹的，那一件还在文件夹里面就算没变。
 pub(in super::super) fn changed_paths(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     expected: &[ExpectedEntry],
 ) -> Result<Vec<String>, String> {
     if expected.is_empty() {
@@ -21,7 +21,9 @@ pub(in super::super) fn changed_paths(
     let mut changed = Vec::new();
     for ExpectedEntry { path, asset_id } in expected {
         let at = now
-            .query_row([asset_id.as_str(), repo_id], |row| row.get::<_, String>(0))
+            .query_row([asset_id.as_str(), repo_id.as_str()], |row| {
+                row.get::<_, String>(0)
+            })
             .optional()
             .map_err(db_error)?;
         let same = at.is_some_and(|at| {
@@ -45,9 +47,8 @@ pub(in super::super) fn ensure_unchanged(
         return Ok(());
     }
     let repo = state.load_repository_record(repo_id)?;
-    let connection =
-        state.open_repository_connection(repo_id, &repo.summary.path, &repo.backend_record)?;
-    let changed = changed_paths(&connection, repo_id, expected)?;
+    let connection = state.open_repository_connection(&repo)?;
+    let changed = changed_paths(&connection, &repo.library, expected)?;
     if changed.is_empty() {
         return Ok(());
     }

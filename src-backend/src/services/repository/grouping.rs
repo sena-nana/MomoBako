@@ -25,11 +25,7 @@ impl ScopeContext {
     fn open(state: &RepositoryState, scope: EntryScope) -> Result<Self, String> {
         state.ensure_initialized()?;
         let repo = state.load_repository_record(&scope.repo_id)?;
-        let connection = state.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
+        let connection = state.open_repository_connection(&repo)?;
         Ok(Self {
             repo,
             connection,
@@ -42,7 +38,7 @@ impl ScopeContext {
     fn candidates(&self, condition: &Condition, fields: &[&str]) -> Result<Candidates, String> {
         Candidates::load(
             &self.connection,
-            &self.repo.summary,
+            &self.repo,
             &self.kinds,
             condition,
             Wanted::Fields(fields),
@@ -306,12 +302,8 @@ pub(super) fn load_groups(
         &context.connection,
         &context.repo,
         &thumbnail_root,
-        load_entry_thumbnail_map_for_paths(
-            &context.connection,
-            &context.repo.summary.repo_id,
-            &covers,
-        )
-        .map_err(db_error)?,
+        load_entry_thumbnail_map_for_paths(&context.connection, &context.repo.library, &covers)
+            .map_err(db_error)?,
     )?;
     for (group, cover) in groups.iter_mut().zip(covers) {
         if let Some(thumbnail) = custom.get(&cover) {
@@ -460,11 +452,8 @@ pub(super) fn browse_scope(
         if let Some((group_by, None)) = &group {
             items.retain(|item| group_keys(item, group_by).is_empty());
         }
-        let sorts = DirectorySorts::load(
-            &context.connection,
-            &context.repo.summary.repo_id,
-            &request.sort,
-        )?;
+        let sorts =
+            DirectorySorts::load(&context.connection, &context.repo.library, &request.sort)?;
         sort_selected(&mut items, &sorts);
         items
     };
@@ -510,8 +499,8 @@ pub(super) fn fill_entries(
     mut entries: Vec<FileBrowserEntry>,
 ) -> Result<Vec<FileBrowserEntry>, String> {
     attach_scope_thumbnails(state, repo, connection, &mut entries)?;
-    let mut entries = attach_browser_entry_metadata(connection, &repo.summary.repo_id, entries)
-        .map_err(db_error)?;
+    let mut entries =
+        attach_browser_entry_metadata(connection, &repo.library, entries).map_err(db_error)?;
     attach_thumbnail_sizes(&mut entries);
     kinds.attach(&mut entries);
     Ok(entries)
@@ -558,12 +547,14 @@ pub(super) fn list_continue_entries(
         },
     )?;
     let unfinished =
-        super::progress::load_unfinished(&context.connection, repo_id, limit).map_err(db_error)?;
+        super::progress::load_unfinished(&context.connection, &context.repo.library, limit)
+            .map_err(db_error)?;
     let mut entries = Vec::with_capacity(unfinished.len());
     let mut progresses = Vec::with_capacity(unfinished.len());
     for (asset_id, progress) in unfinished {
         if let Some(asset) =
-            load_asset_summary(&context.connection, repo_id, &asset_id).map_err(db_error)?
+            load_asset_summary(&context.connection, &context.repo.library, &asset_id)
+                .map_err(db_error)?
         {
             entries.push(FileBrowserEntry::from(asset));
             progresses.push(progress);

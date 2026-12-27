@@ -2,7 +2,11 @@
 
 use super::*;
 
-pub(super) fn hardlink_group_id_for(repo_id: &str, content_hash: &str, size_bytes: i64) -> String {
+pub(super) fn hardlink_group_id_for(
+    repo_id: &LibraryKey,
+    content_hash: &str,
+    size_bytes: i64,
+) -> String {
     format!(
         "hardlink-{}",
         sha256_hex(&[
@@ -14,7 +18,7 @@ pub(super) fn hardlink_group_id_for(repo_id: &str, content_hash: &str, size_byte
 }
 
 pub(super) fn hardlink_candidate_id_for(
-    repo_id: &str,
+    repo_id: &LibraryKey,
     new_asset_id: &str,
     existing_asset_id: &str,
 ) -> String {
@@ -30,7 +34,7 @@ pub(super) fn hardlink_candidate_id_for(
 
 pub(super) fn ensure_hardlink_group(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     content_hash: &str,
     size_bytes: i64,
 ) -> Result<String, rusqlite::Error> {
@@ -58,7 +62,7 @@ pub(super) fn ensure_hardlink_group(
 
 pub(super) fn upsert_hardlink_member(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     path: &str,
     content_hash: &str,
@@ -85,7 +89,7 @@ pub(super) fn upsert_hardlink_member(
 
 pub(super) fn update_hardlink_member_verification(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     path: &str,
     content_hash: &str,
@@ -131,7 +135,7 @@ pub(super) fn update_hardlink_member_verification(
 
 pub(super) fn mark_hardlink_member_missing(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
 ) -> Result<(), rusqlite::Error> {
     tx.execute(
@@ -147,7 +151,7 @@ pub(super) fn mark_hardlink_member_missing(
 
 pub(super) fn record_hardlink_candidate_for_new_asset(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     new_asset_id: &str,
     new_path: &str,
     content_hash: &str,
@@ -199,7 +203,7 @@ pub(super) fn record_hardlink_candidate_for_new_asset(
 
 pub(super) fn count_pending_hardlink_candidates(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<i64, rusqlite::Error> {
     tx.query_row(
         r#"
@@ -228,7 +232,7 @@ pub(super) fn count_pending_hardlink_candidates(
 
 pub(super) fn load_hardlink_asset_for_path(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
 ) -> Result<Option<HardlinkAssetRecord>, rusqlite::Error> {
     let record = tx
@@ -260,7 +264,7 @@ pub(super) fn load_hardlink_asset_for_path(
 
 pub(super) fn load_hardlink_candidates(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<Vec<HardlinkCandidate>, rusqlite::Error> {
     let mut stmt = connection.prepare(
         r#"
@@ -286,13 +290,13 @@ pub(super) fn load_hardlink_candidates(
         ORDER BY hc.created_at ASC
         "#,
     )?;
-    let rows = stmt.query_map([repo_id], map_hardlink_candidate_row)?;
+    let rows = stmt.query_map([repo_id], |row| map_hardlink_candidate_row(repo_id, row))?;
     rows.collect::<Result<Vec<_>, _>>()
 }
 
 pub(super) fn load_hardlink_candidate_from_transaction(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     candidate_id: &str,
 ) -> Result<Option<HardlinkCandidate>, rusqlite::Error> {
     tx.query_row(
@@ -318,14 +322,14 @@ pub(super) fn load_hardlink_candidate_from_transaction(
         WHERE hc.repo_id = ?1 AND hc.candidate_id = ?2
         "#,
         params![repo_id, candidate_id],
-        map_hardlink_candidate_row,
+        |row| map_hardlink_candidate_row(repo_id, row),
     )
     .optional()
 }
 
 pub(super) fn delete_hardlink_candidate(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     candidate_id: &str,
 ) -> Result<(), rusqlite::Error> {
     tx.execute(
@@ -336,12 +340,13 @@ pub(super) fn delete_hardlink_candidate(
 }
 
 pub(super) fn map_hardlink_candidate_row(
+    repo_id: &LibraryKey,
     row: &rusqlite::Row<'_>,
 ) -> Result<HardlinkCandidate, rusqlite::Error> {
     let size_bytes = row.get::<_, i64>(7)?;
     Ok(HardlinkCandidate {
         candidate_id: row.get(0)?,
-        repo_id: row.get(1)?,
+        repo_id: repo_id.repo_id().to_string(),
         new_asset_id: row.get(2)?,
         new_path: row.get(3)?,
         existing_asset_id: row.get(4)?,

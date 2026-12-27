@@ -182,12 +182,8 @@ impl RepositoryState {
 
     pub fn repository_structure_indexed_at(&self, repo_id: &str) -> Result<Option<String>, String> {
         let repo = self.load_repository_record(repo_id)?;
-        let connection = self.open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )?;
-        latest_directory_indexed_at(&connection, repo_id).map_err(db_error)
+        let connection = self.open_repository_connection(&repo)?;
+        latest_directory_indexed_at(&connection, &repo.library).map_err(db_error)
     }
 
     /// Initializes registry storage lazily before repository operations run.
@@ -249,11 +245,7 @@ impl RepositoryState {
             self.track_listing_degraded(repo, Some("后端插件未注册。"));
             return Ok(0);
         }
-        match self.open_repository_storage(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )? {
+        match self.open_repository_storage(&repo)? {
             RepositoryStorage::Ready(connection) => {
                 self.track_listing_degraded(repo, None);
                 load_active_asset_count(&connection).map_err(db_error)

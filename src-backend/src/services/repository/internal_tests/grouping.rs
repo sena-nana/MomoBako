@@ -34,13 +34,7 @@ pub(super) fn library(
 
 pub(super) fn open(state: &RepositoryState, repo_id: &str) -> Connection {
     let repo = state.load_repository_record(repo_id).expect("record");
-    state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
-        .expect("connection")
+    state.open_repository_connection(&repo).expect("connection")
 }
 
 fn music() -> Vec<(&'static str, serde_json::Value)> {
@@ -494,11 +488,7 @@ fn failed_upgrade_keeps_the_old_database() {
 
     let repo = state.load_repository_record(&repo_id).expect("record");
     let error = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect_err("upgrade should fail");
     assert!(error.contains("schema upgrade failed"), "{error}");
     let connection = Connection::open(&database).expect("old database should stay");
@@ -638,8 +628,8 @@ fn smart_folders_are_saved_in_any_order() {
         folder("b", Some("a")),
         folder("a", None),
     ];
-    save_smart_folders(&connection, batch).expect("save");
-    let saved = load_smart_folders(&connection, &repo_id).expect("load");
+    save_smart_folders(&connection, &library_of(&state, &repo_id), batch).expect("save");
+    let saved = load_smart_folders(&connection, &library_of(&state, &repo_id)).expect("load");
     let get = |id: &str| {
         let mut saved = saved.iter();
         saved.find(|folder| folder.smart_folder_id == id).expect(id)

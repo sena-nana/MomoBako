@@ -16,8 +16,7 @@ pub(super) fn describe(
     files: &[(String, String)],
 ) -> Result<Vec<u8>, String> {
     let summary = &repo.summary;
-    let connection =
-        state.open_repository_connection(&summary.repo_id, &summary.path, &repo.backend_record)?;
+    let connection = state.open_repository_connection(repo)?;
     let mut entries = Vec::with_capacity(files.len());
     for batch in files.chunks(BATCH) {
         let sources = batch

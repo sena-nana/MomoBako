@@ -9,12 +9,8 @@ pub(super) fn list_repository_actions(
 ) -> Result<Vec<RepositoryAction>, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
-    load_repository_actions(&connection, repo_id).map_err(db_error)
+    let connection = state.open_repository_connection(&repo)?;
+    load_repository_actions(&connection, &repo.library).map_err(db_error)
 }
 
 pub(super) fn get_repository_action(
@@ -24,12 +20,8 @@ pub(super) fn get_repository_action(
 ) -> Result<RepositoryAction, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
-    load_repository_action(&connection, repo_id, action_id)
+    let connection = state.open_repository_connection(&repo)?;
+    load_repository_action(&connection, &repo.library, action_id)
         .map_err(db_error)?
         .ok_or_else(|| format!("repository action not found: {action_id}"))
 }
@@ -40,13 +32,9 @@ pub(super) fn set_repository_action_enabled(
 ) -> Result<RepositoryActionMutationResponse, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let mut connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let mut connection = state.open_repository_connection(&repo)?;
     let tx = connection.transaction().map_err(db_error)?;
-    let action = load_repository_action(&tx, &request.repo_id, &request.action_id)
+    let action = load_repository_action(&tx, &repo.library, &request.action_id)
         .map_err(db_error)?
         .ok_or_else(|| format!("repository action not found: {}", request.action_id))?;
     if request.enabled && action.status != "ready" {
@@ -60,15 +48,14 @@ pub(super) fn set_repository_action_enabled(
             WHERE repo_id = ?1 AND action_id = ?2
             "#,
         params![
-            request.repo_id,
+            repo.library,
             request.action_id,
             if request.enabled { 1 } else { 0 },
             now
         ],
     )
     .map_err(db_error)?;
-    let snapshot =
-        load_source_repository_state_snapshot(&tx, &request.repo_id).map_err(db_error)?;
+    let snapshot = load_source_repository_state_snapshot(&tx, &repo.library).map_err(db_error)?;
     let _ = write_backend_repository_state(
         &state.root,
         &repo,
@@ -76,7 +63,7 @@ pub(super) fn set_repository_action_enabled(
         &snapshot,
     )?;
     tx.commit().map_err(db_error)?;
-    let action = load_repository_action(&connection, &repo.summary.repo_id, &request.action_id)
+    let action = load_repository_action(&connection, &repo.library, &request.action_id)
         .map_err(db_error)?
         .ok_or_else(|| format!("repository action not found: {}", request.action_id))?;
     Ok(RepositoryActionMutationResponse { action })
@@ -88,12 +75,8 @@ pub(super) fn run_repository_action(
 ) -> Result<RepositoryActionRunResponse, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
-    let action = load_repository_action(&connection, &request.repo_id, &request.action_id)
+    let connection = state.open_repository_connection(&repo)?;
+    let action = load_repository_action(&connection, &repo.library, &request.action_id)
         .map_err(db_error)?
         .ok_or_else(|| format!("repository action not found: {}", request.action_id))?;
     if action.status != "ready" {
@@ -116,7 +99,7 @@ pub(super) fn run_repository_action(
         );
     }
     ensure_unchanged(state, &request.repo_id, &request.expected)?;
-    let target_asset_ids = resolve_action_target_asset_ids(&connection, &request)?;
+    let target_asset_ids = resolve_action_target_asset_ids(&connection, &repo.library, &request)?;
     if target_asset_ids.is_empty() {
         return Err("repository action requires at least one target".to_string());
     }
@@ -124,7 +107,9 @@ pub(super) fn run_repository_action(
     let started_at = now_rfc3339();
     let run_id = slugify_ascii_component(&format!(
         "action-run-{}-{}-{}",
-        request.repo_id, request.action_id, started_at
+        repo.library.as_str(),
+        request.action_id,
+        started_at
     ));
     let target_json = serde_json::json!({
         "assetIds": target_asset_ids.clone(),
@@ -151,7 +136,7 @@ pub(super) fn run_repository_action(
             params![
                 run_id,
                 request.action_id,
-                request.repo_id,
+                repo.library,
                 serde_json::to_string(&target_json).map_err(json_error)?,
                 started_at
             ],
@@ -163,7 +148,7 @@ pub(super) fn run_repository_action(
             let step_started_at = now_rfc3339();
             let step_result = apply_repository_action_step(
                 tx,
-                &request.repo_id,
+                &repo.library,
                 &target_asset_ids,
                 step,
                 &format!("repository-action:{}", action.action_id),
@@ -188,7 +173,7 @@ pub(super) fn run_repository_action(
                     run_step_id,
                     run_id,
                     step.step_id,
-                    request.repo_id,
+                    repo.library,
                     step_status,
                     step_message,
                     step_started_at,
@@ -208,20 +193,14 @@ pub(super) fn run_repository_action(
             SET status = ?3, message = ?4, finished_at = ?5
             WHERE repo_id = ?1 AND run_id = ?2
             "#,
-            params![
-                request.repo_id,
-                run_id,
-                run_status,
-                run_message,
-                finished_at
-            ],
+            params![repo.library, run_id, run_status, run_message, finished_at],
         )
         .map_err(db_error)?;
         Ok(())
     })?;
     operation.finish(None)?;
 
-    let action = load_repository_action(&connection, &repo.summary.repo_id, &request.action_id)
+    let action = load_repository_action(&connection, &repo.library, &request.action_id)
         .map_err(db_error)?
         .ok_or_else(|| format!("repository action not found: {}", request.action_id))?;
     let run = action

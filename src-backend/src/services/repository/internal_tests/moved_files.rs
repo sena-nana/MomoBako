@@ -65,8 +65,12 @@ impl Library {
     }
 
     pub(super) fn folder_id(&self, path: &str) -> Option<String> {
-        folders::folder_id_at(&open(&self.state, &self.repo_id), &self.repo_id, path)
-            .expect("folder id")
+        folders::folder_id_at(
+            &open(&self.state, &self.repo_id),
+            &library_of(&self.state, &self.repo_id),
+            path,
+        )
+        .expect("folder id")
     }
 
     pub(super) fn finish(self) {
@@ -348,7 +352,7 @@ fn shared_assets_keep_their_relations_after_a_move() {
     let files = [file("b.png"), file("c.png"), file("nowhere.png")];
     sync_engine::rebuild_source_shared_asset_relations(
         &tx,
-        &library.repo_id,
+        &library_of(&library.state, &library.repo_id),
         &files,
         &now_rfc3339(),
     )

@@ -214,7 +214,8 @@ impl Item {
 #[derive(Debug, Clone)]
 pub(in super::super) struct Header {
     pub operation_id: String,
-    pub repo_id: String,
+    /// 数据库里存着的，填进接口的用资源库自己那份。
+    pub library_id: LibraryId,
     pub kind: OperationKind,
     pub summary: String,
     pub note: Option<String>,
@@ -240,7 +241,7 @@ fn invalid(error: String) -> rusqlite::Error {
 fn read_header(row: &rusqlite::Row<'_>) -> Result<Header, rusqlite::Error> {
     Ok(Header {
         operation_id: row.get(0)?,
-        repo_id: row.get(1)?,
+        library_id: row.get(1)?,
         kind: OperationKind::parse(&row.get::<_, String>(2)?).map_err(invalid)?,
         summary: row.get(3)?,
         note: row.get(4)?,
@@ -269,7 +270,7 @@ pub(in super::super) fn find_headers(
 
 pub(in super::super) fn load_header(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     operation_id: &str,
 ) -> Result<Header, String> {
     find_headers(
@@ -294,7 +295,7 @@ pub(super) fn insert_header(tx: &Transaction<'_>, header: &Header) -> Result<(),
          )",
         params![
             header.operation_id,
-            header.repo_id,
+            header.library_id,
             header.kind.as_str(),
             header.summary,
             header.note,
@@ -309,7 +310,7 @@ pub(super) fn insert_header(tx: &Transaction<'_>, header: &Header) -> Result<(),
         tx.execute(
             "UPDATE operations SET undone_sequence = 0
              WHERE repo_id = ?1 AND session_id IS ?2 AND actor = 'ui' AND undone_sequence > 0",
-            params![header.repo_id, header.session_id],
+            params![header.library_id, header.session_id],
         )?;
     }
     Ok(())
@@ -429,7 +430,7 @@ fn read_item(row: &rusqlite::Row<'_>) -> Result<Item, rusqlite::Error> {
 
 /// 内容认不出的一项记日志跳过，不能因为它挡住别的事；库本身的错照样报。
 fn readable(
-    repo_id: &str,
+    repo_id: &LibraryKey,
     row: Result<Item, rusqlite::Error>,
 ) -> Option<Result<Item, rusqlite::Error>> {
     match row {
@@ -438,7 +439,7 @@ fn readable(
                 "error",
                 "stepUnreadable",
                 "操作记录里有一步认不出来，先跳过。",
-                repo_id,
+                repo_id.repo_id(),
                 serde_json::json!({ "error": error.to_string() }),
             );
             None
@@ -484,7 +485,7 @@ pub(in super::super) fn load_items(
 /// 回收站里 `wanted` 这些位置上的文件当初是哪个素材，和放进去时的样子。没有记录的不在里面。
 pub(super) fn assets_put_in_trash(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     wanted: &HashSet<&str>,
 ) -> Result<HashMap<String, (String, Option<Stamp>)>, String> {
     let mut statement = connection
@@ -517,7 +518,7 @@ pub(super) fn assets_put_in_trash(
 /// 没做完的事里，还没有定论的文件和文件夹。绝大多数时候一条也没有。
 pub(super) fn load_unsettled_items(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<Vec<Item>, String> {
     connection
         .prepare_cached(&format!(
@@ -536,7 +537,7 @@ pub(super) fn load_unsettled_items(
 }
 
 /// 清掉太旧的记录，只删记录不动文件。没做完的，和做完还能退回的整理计划不清。
-pub(super) fn prune(connection: &Connection, repo_id: &str) -> Result<(), String> {
+pub(super) fn prune(connection: &Connection, repo_id: &LibraryKey) -> Result<(), String> {
     let oldest = (OffsetDateTime::now_utc() - time::Duration::days(KEPT_DAYS))
         .format(&Rfc3339)
         .map_err(|error| error.to_string())?;
@@ -557,7 +558,7 @@ pub(super) fn prune(connection: &Connection, repo_id: &str) -> Result<(), String
             "info",
             "recordsPruned",
             "清掉了太旧的操作记录。",
-            repo_id,
+            repo_id.repo_id(),
             serde_json::json!({ "removed": removed }),
         );
     }

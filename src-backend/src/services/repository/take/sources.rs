@@ -164,8 +164,7 @@ impl<'a> Finder<'a> {
         if expected.is_empty() {
             return Ok(HashSet::new());
         }
-        let changed =
-            browser::changed_paths(self.connection()?, &self.repo.summary.repo_id, &expected)?;
+        let changed = browser::changed_paths(self.connection()?, &self.repo.library, &expected)?;
         Ok(changed.into_iter().collect())
     }
 
@@ -285,12 +284,7 @@ impl<'a> Finder<'a> {
         if let Some(connection) = self.connection.get() {
             return Ok(connection);
         }
-        let summary = &self.repo.summary;
-        let opened = self.state.open_repository_connection(
-            &summary.repo_id,
-            &summary.path,
-            &self.repo.backend_record,
-        )?;
+        let opened = self.state.open_repository_connection(self.repo)?;
         Ok(self.connection.get_or_init(|| opened))
     }
 
@@ -304,7 +298,7 @@ impl<'a> Finder<'a> {
                 "SELECT path, local_absolute_path, size_bytes FROM assets
                  WHERE repo_id = ? AND status != 'deleted' AND path IN ({marks})"
             );
-            let values = std::iter::once(&*self.repo.summary.repo_id).chain(batch.iter().copied());
+            let values = std::iter::once(self.repo.library.as_str()).chain(batch.iter().copied());
             known.extend(self.records(&sql, rusqlite::params_from_iter(values))?);
         }
         Ok(known)
@@ -312,7 +306,7 @@ impl<'a> Finder<'a> {
 
     /// 这个文件夹下面全部文件在库里记的，路径从它开始算。
     fn below(&self, folder: &str) -> Result<Vec<(String, Known)>, String> {
-        let repo_id = &self.repo.summary.repo_id;
+        let repo_id = &self.repo.library;
         let columns = "SELECT path, local_absolute_path, size_bytes FROM assets
              WHERE repo_id = ?1 AND status != 'deleted'";
         if folder.is_empty() {
@@ -321,7 +315,7 @@ impl<'a> Finder<'a> {
         }
         let (from, to) = below(folder);
         let sql = format!("{columns} AND path >= ?2 AND path < ?3 ORDER BY path COLLATE NOCASE");
-        let mut found = self.records(&sql, [repo_id, &from, &to])?;
+        let mut found = self.records(&sql, [repo_id.as_str(), &from, &to])?;
         for (path, _) in &mut found {
             *path = path[from.len()..].to_string();
         }

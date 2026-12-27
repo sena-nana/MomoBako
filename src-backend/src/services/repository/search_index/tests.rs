@@ -9,7 +9,7 @@ use serde_json::json;
 
 pub(in super::super) struct Fixture {
     pub(in super::super) root: PathBuf,
-    pub(in super::super) repo: RepositorySummary,
+    pub(in super::super) repo: RepositoryRecord,
     pub(in super::super) connection: Connection,
     pub(in super::super) kinds: Arc<AssetKinds>,
 }
@@ -29,12 +29,10 @@ impl Fixture {
         let (state, root, repo_root, _) = create_test_state(label);
         let repo_id = create_repository_without_initial_sync(&state, &repo_root);
         let repo = state.load_repository_record(&repo_id).expect("repository");
-        let connection = state
-            .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
-            .expect("connection");
+        let connection = state.open_repository_connection(&repo).expect("connection");
         let fixture = Self {
             root,
-            repo: repo.summary,
+            repo,
             connection,
             kinds: kinds("webp"),
         };
@@ -110,7 +108,7 @@ impl Fixture {
             .execute(
                 "INSERT INTO asset_progress (asset_id, repo_id, status, percent, last_opened_at)
                  VALUES (?1, ?2, 'inProgress', 40.4, '2026-12-02T00:00:00Z')",
-                [&opened, &fixture.repo.repo_id],
+                [opened.as_str(), fixture.repo.library.as_str()],
             )
             .expect("progress");
         fixture
@@ -134,7 +132,7 @@ impl Fixture {
             &self.connection,
             &AssetRow {
                 asset_id: &id,
-                repo_id: &self.repo.repo_id,
+                repo_id: &self.repo.library,
                 path,
                 filename,
                 extension: filename.rsplit('.').next().unwrap_or_default(),
@@ -162,7 +160,7 @@ impl Fixture {
     /// 命中的路径。`indexed` 为假时整库逐条看。
     fn found(&self, condition: &Condition, indexed: bool) -> Vec<String> {
         let wanted = Wanted::Everything;
-        let whole = WholeFolders::load(&self.connection, &self.repo.repo_id, &self.kinds)
+        let whole = WholeFolders::load(&self.connection, &self.repo.library, &self.kinds)
             .expect("whole folders");
         let mut paths = if indexed {
             Candidates::load(&self.connection, &self.repo, &self.kinds, condition, wanted)
@@ -437,7 +435,7 @@ fn exact_conditions_only_touch_what_matches() {
 fn a_commit_in_the_middle_of_a_lookup_changes_nothing() {
     let fixture = Fixture::new("index-snapshot");
     let connection = &fixture.connection;
-    let repo_id = &fixture.repo.repo_id;
+    let repo_id = &fixture.repo.library;
     let poster = Condition::field("tags", "is", json!("海报"));
     let mut expected = [fixture.id("海报/夏日 A.JPG"), fixture.id("海报/秋.png")];
     expected.sort();
@@ -546,7 +544,7 @@ fn the_background_worker_steps_aside() {
             })
             .expect("queue")
     };
-    let folder = Path::new(&fixture.repo.path);
+    let folder = Path::new(&fixture.repo.summary.path);
     let database = PathBuf::from(connection.path().expect("path"));
     // 后台一直不退出，叫停等不到。
     let working = worker::Working::claim(&database).expect("claimed");
@@ -561,11 +559,11 @@ fn the_background_worker_steps_aside() {
     assert!(crashed.join().is_err());
     let paused = pause(folder).expect("paused");
     touch();
-    worker::spawn(connection, &fixture.repo.repo_id, &fixture.kinds);
+    worker::spawn(connection, &fixture.repo.library, &fixture.kinds);
     thread::sleep(Duration::from_millis(100));
     assert_eq!(waiting(), 1);
     drop(paused);
-    worker::spawn(connection, &fixture.repo.repo_id, &fixture.kinds);
+    worker::spawn(connection, &fixture.repo.library, &fixture.kinds);
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while waiting() > 0 && std::time::Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));

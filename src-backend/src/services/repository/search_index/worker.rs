@@ -75,14 +75,14 @@ impl Drop for Working {
 }
 
 /// 后台把剩下的补完，再清掉旧编号留下的行。已经在补、或者有操作要独占这个库时什么也不做。
-pub(super) fn spawn(connection: &Connection, repo_id: &str, kinds: &Arc<AssetKinds>) {
+pub(super) fn spawn(connection: &Connection, repo_id: &LibraryKey, kinds: &Arc<AssetKinds>) {
     let Some(path) = connection.path().filter(|path| !path.is_empty()) else {
         return;
     };
     let Some(working) = Working::claim(Path::new(path)) else {
         return;
     };
-    let (repo_id, kinds) = (repo_id.to_string(), kinds.clone());
+    let (repo_id, kinds) = (repo_id.clone(), kinds.clone());
     let started = thread::Builder::new()
         .name("search-index".to_string())
         .spawn(move || {
@@ -104,7 +104,7 @@ pub(super) fn spawn(connection: &Connection, repo_id: &str, kinds: &Arc<AssetKin
 
 fn finish(
     database: &Path,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     kinds: &AssetKinds,
     stop: &AtomicBool,
 ) -> Result<(), rusqlite::Error> {

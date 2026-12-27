@@ -46,7 +46,7 @@ impl Superseded {
 
 pub(super) struct Library<'l> {
     pub(super) connection: &'l Connection,
-    pub(super) repo_id: &'l str,
+    pub(super) repo_id: &'l LibraryKey,
     pub(super) root: &'l Path,
 }
 

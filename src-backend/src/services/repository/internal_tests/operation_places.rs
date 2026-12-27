@@ -14,8 +14,12 @@ impl Bench {
     }
 
     fn folder_id(&self, path: &str) -> Option<String> {
-        folders::folder_id_at(&open(&self.state, &self.repo_id), &self.repo_id, path)
-            .expect("folder id")
+        folders::folder_id_at(
+            &open(&self.state, &self.repo_id),
+            &library_of(&self.state, &self.repo_id),
+            path,
+        )
+        .expect("folder id")
     }
 
     fn sync(&self) {

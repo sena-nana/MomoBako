@@ -436,7 +436,7 @@ pub(in super::super) fn save_watch_rule(
     if others.into_iter().any(|rule| overlaps(&rule.source)) {
         return Err("已经有一条规则盯着这个文件夹，或者盯着它里面、外面的".to_string());
     }
-    let folder_id = ensure_folder_id(&connection, &request.repo_id, &parent).map_err(db_error)?;
+    let folder_id = ensure_folder_id(&connection, &repo.library, &parent).map_err(db_error)?;
     let rule = Rule {
         rule_id: old.map_or_else(
             || safe_prefix(&operation::unique_suffix("watch"), 32).to_string(),

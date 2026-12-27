@@ -25,9 +25,7 @@ fn library(label: &str) -> (RepositoryState, PathBuf, String, Connection) {
         }),
     );
     let repo = state.load_repository_record(&repo_id).unwrap();
-    let connection = state
-        .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
-        .unwrap();
+    let connection = state.open_repository_connection(&repo).unwrap();
     (state, root, repo_id, connection)
 }
 

@@ -2,6 +2,41 @@
 
 use super::*;
 
+/// [`read_record`] 要的列。
+const RECORD_COLUMNS: &str =
+    "repo_id, name, path, backend_plugin_id, backend_config_json, status, updated_at,
+    COALESCE(library_id, repo_id)";
+
+/// 读一条登记。
+fn read_record(
+    plugins: &PluginCatalog,
+    row: &rusqlite::Row<'_>,
+) -> Result<RepositoryRecord, rusqlite::Error> {
+    let plugin_id = plugins.normalize_plugin_id(&row.get::<_, String>(3)?);
+    let path: String = row.get(2)?;
+    let stored_status: String = row.get(5)?;
+    let backend = backend_summary_from_registry(plugins, &plugin_id);
+    let status = repository_runtime_status(&path, &backend, &stored_status);
+    let config_json: String = row.get(4)?;
+    let config = parse_backend_config_json(&config_json).map_err(to_from_sql_error)?;
+    let repo_id: String = row.get(0)?;
+    Ok(RepositoryRecord {
+        library: LibraryKey::new(row.get(7)?, &repo_id),
+        summary: RepositorySummary {
+            repo_id,
+            name: row.get(1)?,
+            backend,
+            status,
+            asset_count: 0,
+            updated_at: row.get(6)?,
+            local_cache: repository_local_cache_status(&path, &plugin_id),
+            authentication: repository_authentication_status(plugins, &plugin_id, &config),
+            path,
+        },
+        backend_record: RepositoryBackendRecord { plugin_id, config },
+    })
+}
+
 impl RepositoryState {
     pub fn list_plugins(&self) -> Result<Vec<PluginManifest>, String> {
         plugin::list_plugins(self)
@@ -67,48 +102,23 @@ impl RepositoryState {
         repo_id: &str,
     ) -> Result<RepositoryRecord, String> {
         let registry = open_registry_connection(&self.registry_path)?;
-        let plugin_registry = plugin_catalog(&self.root);
+        let mut repo = self.registered_repository(&registry, repo_id)?;
+        adopt_written_library(&self.root, &registry, &mut repo);
+        Ok(repo)
+    }
+
+    /// 照登记表里记着的读，不看文件夹里现在写着什么。删除以前核对用。
+    pub(in super::super) fn registered_repository(
+        &self,
+        registry: &Connection,
+        repo_id: &str,
+    ) -> Result<RepositoryRecord, String> {
+        let plugins = plugin_catalog(&self.root);
         registry
             .query_row(
-                r#"
-                SELECT repo_id, name, path, backend_plugin_id, backend_config_json, status, updated_at
-                FROM repositories
-                WHERE repo_id = ?1
-                "#,
+                &format!("SELECT {RECORD_COLUMNS} FROM repositories WHERE repo_id = ?1"),
                 [repo_id],
-                |row| {
-                    let backend_plugin_id: String = row.get(3)?;
-                    let backend_plugin_id = plugin_registry.normalize_plugin_id(&backend_plugin_id);
-                    let path: String = row.get(2)?;
-                    let stored_status: String = row.get(5)?;
-                    let backend =
-                        backend_summary_from_registry(&plugin_registry, &backend_plugin_id);
-                    let status = repository_runtime_status(&path, &backend, stored_status.as_str());
-                    let backend_config_json: String = row.get(4)?;
-                    let backend_config = parse_backend_config_json(&backend_config_json).map_err(to_from_sql_error)?;
-                    let authentication = repository_authentication_status(
-                        &plugin_registry,
-                        &backend_plugin_id,
-                        &backend_config,
-                    );
-                    Ok(RepositoryRecord {
-                        summary: RepositorySummary {
-                            repo_id: row.get(0)?,
-                            name: row.get(1)?,
-                            path: path.clone(),
-                            backend,
-                            status,
-                            asset_count: 0,
-                            updated_at: row.get(6)?,
-                            local_cache: repository_local_cache_status(&path, &backend_plugin_id),
-                            authentication,
-                        },
-                        backend_record: RepositoryBackendRecord {
-                            plugin_id: backend_plugin_id,
-                            config: backend_config,
-                        },
-                    })
-                },
+                |row| read_record(&plugins, row),
             )
             .optional()
             .map_err(db_error)?
@@ -120,53 +130,21 @@ impl RepositoryState {
     ) -> Result<Vec<RepositoryRecord>, String> {
         self.ensure_initialized()?;
         let registry = open_registry_connection(&self.registry_path)?;
-        let mut stmt = registry
-            .prepare(
-                r#"
-                SELECT repo_id, name, path, backend_plugin_id, backend_config_json, status, updated_at
-                FROM repositories
-                ORDER BY name COLLATE NOCASE
-                "#,
-            )
-            .map_err(db_error)?;
-        let plugin_registry = plugin_catalog(&self.root);
-        let rows = stmt
-            .query_map([], |row| {
-                let backend_plugin_id: String = row.get(3)?;
-                let backend_plugin_id = plugin_registry.normalize_plugin_id(&backend_plugin_id);
-                let path: String = row.get(2)?;
-                let stored_status: String = row.get(5)?;
-                let backend = backend_summary_from_registry(&plugin_registry, &backend_plugin_id);
-                let status = repository_runtime_status(&path, &backend, stored_status.as_str());
-                let backend_config_json: String = row.get(4)?;
-                let backend_config =
-                    parse_backend_config_json(&backend_config_json).map_err(to_from_sql_error)?;
-                let authentication = repository_authentication_status(
-                    &plugin_registry,
-                    &backend_plugin_id,
-                    &backend_config,
-                );
-                Ok(RepositoryRecord {
-                    summary: RepositorySummary {
-                        repo_id: row.get(0)?,
-                        name: row.get(1)?,
-                        path: path.clone(),
-                        backend,
-                        status,
-                        asset_count: 0,
-                        updated_at: row.get(6)?,
-                        local_cache: repository_local_cache_status(&path, &backend_plugin_id),
-                        authentication,
-                    },
-                    backend_record: RepositoryBackendRecord {
-                        plugin_id: backend_plugin_id,
-                        config: backend_config,
-                    },
-                })
+        let plugins = plugin_catalog(&self.root);
+        let mut records = registry
+            .prepare(&format!(
+                "SELECT {RECORD_COLUMNS} FROM repositories ORDER BY name COLLATE NOCASE"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map([], |row| read_record(&plugins, row))?
+                    .collect::<Result<Vec<_>, _>>()
             })
             .map_err(db_error)?;
-
-        rows.collect::<Result<Vec<_>, _>>().map_err(db_error)
+        for repo in &mut records {
+            adopt_written_library(&self.root, &registry, repo);
+        }
+        Ok(records)
     }
 
     pub(in super::super) fn find_existing_repository_for_backend(

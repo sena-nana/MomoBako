@@ -403,7 +403,7 @@ fn the_thumbnail_of_the_old_content_goes() {
         asset_store::set_asset_thumbnail(&connection, &id, Some(drawn)).expect("asset");
         upsert_entry_thumbnail_record(
             &connection,
-            &bench.repo_id,
+            &test_support::library_of(&bench.state, &bench.repo_id),
             "图/片.txt",
             "file",
             drawn,

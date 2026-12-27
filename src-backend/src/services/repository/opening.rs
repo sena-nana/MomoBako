@@ -1,6 +1,9 @@
 //! 打开一个位置当资源库：新建、导入和挂载动手以前，先把根目录、编号、来源插件都算出来。
 //!
 //! 提交时查归属和真正执行用的是同一份 [`Opening`]，不会一边看这个编号、另一边登记那个编号。这里只读不写。
+//!
+//! 编号撞上不是错：按位置和元数据认得出是登记着的哪一个就接着用那一条，认不准的另起一个本机编号，当另一个资源库
+//! 加入，规则见 `docs/api-design.md` 的 `POST /repositories`。
 
 use super::*;
 use crate::services::plugin_permissions::LibraryOwner;
@@ -8,9 +11,24 @@ use crate::services::plugin_permissions::LibraryOwner;
 /// 看过会用到的来源以后让不让打开，不让时交回原因。
 pub(crate) type Permit<'a> = &'a dyn Fn(&[LibraryOwner]) -> Result<(), String>;
 
+/// 登记表里有没有它。
+#[derive(Debug, Clone)]
+pub(super) enum Place {
+    /// 没有，新加一条。
+    New,
+    /// 登记着的一个资源库搬到了这里。
+    Moved(Box<RepositoryRecord>),
+    /// 这个位置已经登记过。
+    Known(Box<RepositoryRecord>),
+}
+
 pub(super) struct Opening {
     pub repo_root: PathBuf,
+    /// 本机编号。
     pub repo_id: String,
+    /// 库内编号，文件夹里写着的；没有写着的和本机编号一样。
+    pub library_id: LibraryId,
+    pub place: Place,
     pub name: String,
     pub backend: RepositoryBackendRecord,
     /// 请求要的来源；导入时文件夹里写着别的就用别的，见 `backend`。
@@ -90,51 +108,58 @@ impl Opening {
         }
 
         // 元数据文件丢了就看数据库，里面的标签和记录都按那个编号存。
-        let (recorded_id, recorded_name) = match found {
+        let (written, recorded_name) = match found {
             Some(metadata) => (Some(metadata.repo_id.clone()), metadata.name.clone()),
             None => recorded_identity(&metadata_dir.join(REPO_DB_FILE_NAME)).unzip(),
         };
-        // 导入照文件夹里写着的编号来，请求里的不用；新建只认请求。
-        let repo_id = match (importing, &recorded_id, &request.repo_id) {
-            (true, Some(recorded), _) => {
-                check_recorded_id(recorded)?;
-                recorded.clone()
-            }
-            (false, _, Some(asked)) => {
+        let registry = open_registry_connection(&state.registry_path)?;
+        let records = state.load_repository_records()?;
+        let place = records
+            .iter()
+            .find(|record| same_place(Path::new(&record.summary.path), &repo_root));
+        let place = match (place, importing.then_some(found).flatten()) {
+            (Some(known), _) => Place::Known(Box::new(known.clone())),
+            (None, Some(folder)) => match moved_from(&registry, &records, folder)? {
+                Some(moved) => Place::Moved(Box::new(moved.clone())),
+                None => Place::New,
+            },
+            (None, None) => Place::New,
+        };
+        let repo_id = match (&place, &request.repo_id) {
+            (Place::Known(record) | Place::Moved(record), _) => record.summary.repo_id.clone(),
+            // 导入时请求里的编号不用。
+            (Place::New, Some(asked)) if !importing => {
                 check_repository_id(asked)?;
+                refuse_taken_id(&records, asked)?;
                 asked.clone()
             }
-            _ => new_repository_id(
+            (Place::New, _) => new_repository_id(
                 &state.root,
-                &open_registry_connection(&state.registry_path)?,
+                &registry,
                 &request.name,
                 &request.path,
                 &repo_root,
-                recorded_id.as_deref(),
+                written.as_ref().map(LibraryId::as_str),
             )?,
         };
-        // 元数据文件丢了，名字、来源和配置照登记表里它自己那一条，不能按路径重新猜。
-        let registered = match importing && found.is_none() {
-            true => state.load_repository_records()?.into_iter().find(|record| {
-                record.summary.repo_id == repo_id
-                    && same_place(Path::new(&record.summary.path), &repo_root)
-            }),
-            false => None,
+        let library_id = match &place {
+            Place::Known(record) => record.library.id.clone(),
+            _ => written.unwrap_or_else(|| LibraryId::written(&repo_id)),
         };
-        let name = registered
-            .as_ref()
-            .map(|record| record.summary.name.clone())
-            .or(recorded_name.filter(|_| importing))
+        let name = recorded_name
+            .filter(|_| importing)
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| request.name.clone());
-        let backend = registered
-            .map(|record| record.backend_record)
-            .or_else(|| recorded.clone().filter(|_| importing))
+        let backend = recorded
+            .clone()
+            .filter(|_| importing)
             .unwrap_or_else(|| requested.clone());
         Ok(Self {
             repo_root,
             repo_id,
+            library_id,
+            place,
             name,
             backend,
             requested,
@@ -145,41 +170,26 @@ impl Opening {
         })
     }
 
-    pub fn arrival(&self) -> Arrival<'_> {
-        match self.importing {
-            true => Arrival::Imported(self.metadata.as_ref().ok().and_then(Option::as_ref)),
-            false => Arrival::Created,
-        }
-    }
-
     /// 问 `permit` 让不让；宿主自己打开的没有 `permit`，不查。
-    pub fn permitted(
-        &self,
-        state: &RepositoryState,
-        permit: Option<Permit<'_>>,
-    ) -> Result<(), String> {
+    pub fn permitted(&self, permit: Option<Permit<'_>>) -> Result<(), String> {
         match permit {
-            Some(permit) => permit(&self.owners(state)?),
+            Some(permit) => permit(&self.owners()?),
             None => Ok(()),
         }
     }
 
-    /// 打开它会用到哪些来源插件：请求和元数据写着的，还有同一个编号或同一个位置已经登记的资源库归谁。
-    pub fn owners(&self, state: &RepositoryState) -> Result<Vec<LibraryOwner>, String> {
-        let metadata = self.metadata.as_ref().map_err(String::clone)?;
-        let mut ids = vec![repository_id_key(&self.repo_id)];
-        ids.extend(metadata.iter().map(|one| repository_id_key(&one.repo_id)));
-        let registered = state.load_repository_records()?.into_iter();
-        let registered = registered.filter(|record| {
-            ids.contains(&repository_id_key(&record.summary.repo_id))
-                || same_place(Path::new(&record.summary.path), &self.repo_root)
-        });
-        let sources = [Some(&self.requested), self.recorded.as_ref()];
+    /// 打开它会用到哪些来源插件：请求和元数据写着的，还有会接着用、会搬过来的那条登记归谁。
+    pub fn owners(&self) -> Result<Vec<LibraryOwner>, String> {
+        self.metadata.as_ref().map_err(String::clone)?;
+        let registered = match &self.place {
+            Place::Known(record) | Place::Moved(record) => Some(&record.backend_record),
+            Place::New => None,
+        };
+        let sources = [Some(&self.requested), self.recorded.as_ref(), registered];
         Ok(sources
             .into_iter()
             .flatten()
             .map(|backend| backend.plugin_id.clone())
-            .chain(registered.map(|record| record.backend_record.plugin_id))
             .map(owner_of)
             .collect())
     }
@@ -193,6 +203,28 @@ pub(super) fn owner_of(plugin_id: String) -> LibraryOwner {
     }
 }
 
+/// 请求里写明的编号已经登记给别的资源库时报错。
+fn refuse_taken_id(records: &[RepositoryRecord], asked: &str) -> Result<(), String> {
+    let key = repository_id_key(asked);
+    let taken = records
+        .iter()
+        .find(|record| repository_id_key(&record.summary.repo_id) == key);
+    let Some(taken) = taken.map(|record| &record.summary) else {
+        return Ok(());
+    };
+    crate::app_log!(
+        "warn",
+        "repository.management",
+        "registerRefused",
+        "请求的编号已经登记给别的资源库，没有登记。",
+        serde_json::json!({ "repoId": asked, "registeredPath": taken.path })
+    );
+    Err(format!(
+        "资源库编号「{asked}」已登记给「{}」，它在 {}",
+        taken.name, taken.path
+    ))
+}
+
 /// 元数据在哪。`.momo` 不在时用旧名字的，导入时会把它改名成 `.momo`。
 fn metadata_dir(repo_root: &Path) -> PathBuf {
     let current = repository_meta_dir(repo_root);
@@ -203,7 +235,7 @@ fn metadata_dir(repo_root: &Path) -> PathBuf {
 }
 
 /// 资源库的数据库里写着的编号和名字。没有数据库、读不出来或者不止一个时为空。
-fn recorded_identity(database: &Path) -> Option<(String, String)> {
+fn recorded_identity(database: &Path) -> Option<(LibraryId, String)> {
     if !database.is_file() {
         return None;
     }

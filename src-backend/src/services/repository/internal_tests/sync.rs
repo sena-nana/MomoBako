@@ -193,7 +193,7 @@ fn version_control_and_dependency_folders_stay_out_of_the_library() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     connection
         .execute(
@@ -464,14 +464,13 @@ fn sync_mirrored_source_metadata_uses_plugin_manifest_rules_without_touching_use
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let mut connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let tx = connection.transaction().expect("transaction should start");
-    let asset_id = asset_id_for_path(&repo_id, "创建的歌单/分页歌单/歌手 A - 第一页.mp3");
+    let asset_id = asset_id_for_path(
+        &library_of(&state, &repo_id),
+        "创建的歌单/分页歌单/歌手 A - 第一页.mp3",
+    );
     tx.execute(
         r#"
         INSERT INTO assets (
@@ -483,7 +482,7 @@ fn sync_mirrored_source_metadata_uses_plugin_manifest_rules_without_touching_use
         "#,
         params![
             &asset_id,
-            &repo_id,
+            library_of(&state, &repo_id),
             "创建的歌单/分页歌单/歌手 A - 第一页.mp3",
             "歌手 A - 第一页.mp3",
             now_rfc3339(),
@@ -600,11 +599,7 @@ fn netease_page_asset_hydration_applies_parser_defaults_without_overwriting_user
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let mut connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let path = "创建的歌单/分页歌单/歌手 A - 第一页.mp3";
     let entry = FileSystemEntry {
@@ -642,7 +637,7 @@ fn netease_page_asset_hydration_applies_parser_defaults_without_overwriting_user
     let tx = connection.transaction().expect("transaction should start");
     mirror_netease_entries_to_assets(
         &tx,
-        &repo_id,
+        &library_of(&state, &repo_id),
         std::slice::from_ref(&entry),
         &now_rfc3339(),
         &source_keys,
@@ -657,12 +652,12 @@ fn netease_page_asset_hydration_applies_parser_defaults_without_overwriting_user
     let tx = connection
         .transaction()
         .expect("second transaction should start");
-    let asset_id = asset_id_for_path(&repo_id, path);
+    let asset_id = asset_id_for_path(&library_of(&state, &repo_id), path);
     put_test_metadata(&tx, &asset_id, "title", &serde_json::json!("用户标题"))
         .expect("user title should update");
     mirror_netease_entries_to_assets(
         &tx,
-        &repo_id,
+        &library_of(&state, &repo_id),
         &[entry],
         &now_rfc3339(),
         &source_keys,
@@ -693,11 +688,7 @@ fn load_file_browser_uses_netease_cached_page_without_backend_roundtrip() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let refreshed_at = now_rfc3339();
     let entries = vec![
@@ -762,7 +753,7 @@ fn load_file_browser_uses_netease_cached_page_without_backend_roundtrip() {
     ];
     replace_netease_directory_cache_page(
         &connection,
-        &repo_id,
+        &library_of(&state, &repo_id),
         "创建的歌单/分页歌单",
         0,
         &entries,

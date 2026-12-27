@@ -20,7 +20,7 @@ const STALE_FLOOR: i64 = 2_000;
 /// 查询以前调用：先补一小批，剩下的和要清的旧行交给后台。外面已有事务时不能补，直接返回。
 pub(in super::super) fn catch_up(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     kinds: &Arc<AssetKinds>,
 ) -> Result<(), rusqlite::Error> {
     if !connection.is_autocommit() {
@@ -52,7 +52,7 @@ pub(super) fn is_ready(
 /// 清单变了先重新登记全部素材，再当场补一小批。
 fn settle(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     kinds: &AssetKinds,
 ) -> Result<(), rusqlite::Error> {
     if !is_current(connection, kinds)? {
@@ -97,13 +97,13 @@ pub(super) fn clean_stale(connection: &Connection) -> Result<(), rusqlite::Error
     })
 }
 
-pub(in super::super) fn log_failure(action: &str, repo_id: &str, error: &rusqlite::Error) {
+pub(in super::super) fn log_failure(action: &str, repo_id: &LibraryKey, error: &rusqlite::Error) {
     crate::app_log!(
         "warn",
         "repository.search",
         action,
         "搜索索引这次没补完或者用不了，先整库看，下次查询再试。",
-        serde_json::json!({ "repoId": repo_id, "error": error.to_string() })
+        serde_json::json!({ "repoId": repo_id.repo_id(), "error": error.to_string() })
     );
 }
 
@@ -235,7 +235,7 @@ pub(in super::super) fn revisions(
 /// 不用为了找到它们再多建一份索引。
 pub(super) fn index_batch(
     tx: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     kinds: &AssetKinds,
     limit: usize,
 ) -> Result<usize, rusqlite::Error> {

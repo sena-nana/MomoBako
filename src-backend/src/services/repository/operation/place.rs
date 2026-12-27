@@ -40,8 +40,8 @@ impl<'a> Site<'a> {
         self.canonical_root.is_some()
     }
 
-    pub(super) fn repo_id(&self) -> &str {
-        &self.repo.summary.repo_id
+    pub(super) fn library(&self) -> &LibraryKey {
+        &self.repo.library
     }
 
     pub(super) fn absolute(&self, place: &Place) -> PathBuf {
@@ -151,7 +151,7 @@ impl<'a> Site<'a> {
         }
         let current = match item.what {
             _ if item.target.is_empty() => true,
-            What::Folder => folder_id_at(connection, self.repo_id(), path)
+            What::Folder => folder_id_at(connection, self.library(), path)
                 .map_err(db_error)?
                 .is_none_or(|id| id == item.target),
             _ => asset_path(connection, &item.target)?.as_deref() == Some(path),
@@ -214,7 +214,7 @@ impl<'a> Site<'a> {
         folder_id: Option<&str>,
         original: &str,
     ) -> Result<String, String> {
-        folders::home_now(connection, self.repo_id(), folder_id, original).map_err(db_error)
+        folders::home_now(connection, self.library(), folder_id, original).map_err(db_error)
     }
 
     /// 路上的文件夹可能被换成指到别处的链接。
@@ -271,7 +271,7 @@ impl<'a> Site<'a> {
         if !self.is_local() {
             return Ok(());
         }
-        let repo_id = self.repo_id();
+        let repo_id = self.library();
         match (item.what, from, to) {
             (What::File, _, Place::Path { path, .. }) => {
                 self.record_file(tx, &item.target, from, path)?;
@@ -338,7 +338,7 @@ impl<'a> Site<'a> {
             let known =
                 asset_id.is_empty() || asset_path(tx, asset_id)?.as_deref() == Some(&recorded);
             if known {
-                rename_file_asset_record(tx, self.repo_id(), &recorded, &location, &recorded)
+                rename_file_asset_record(tx, self.library(), &recorded, &location, &recorded)
                     .map_err(db_error)?;
             }
         }
@@ -423,9 +423,9 @@ impl<'a> Site<'a> {
         is_folder: bool,
     ) -> Result<String, String> {
         let found = if is_folder && self.is_local() {
-            ensure_folder_id(connection, self.repo_id(), path)
+            ensure_folder_id(connection, self.library(), path)
         } else {
-            asset_id_at(connection, self.repo_id(), path)
+            asset_id_at(connection, self.library(), path)
         };
         Ok(found.map_err(db_error)?.unwrap_or_default())
     }
@@ -453,7 +453,7 @@ pub(super) fn asset_record(
 /// 新文件夹写进目录索引，文件夹树不用等下一次同步。
 pub(super) fn write_folder_record(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     root: &Path,
     folder: &str,
 ) -> Result<(), String> {

@@ -378,16 +378,12 @@ fn repository_tree_rebuilds_directory_cache_after_storage_loss_is_observed_by_li
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let directory_count: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM directories WHERE repo_id = ?1",
-            params![&repo_id],
+            params![library_of(&state, &repo_id)],
             |row| row.get(0),
         )
         .expect("directory count should query");

@@ -9,7 +9,7 @@ const ROOT: &str = "";
 pub(super) struct Rules(Vec<(String, Vec<String>)>);
 
 impl Rules {
-    pub(super) fn load(connection: &Connection, repo_id: &str) -> Result<Self, String> {
+    pub(super) fn load(connection: &Connection, repo_id: &LibraryKey) -> Result<Self, String> {
         let rows = connection
             .prepare(
                 r#"
@@ -55,9 +55,9 @@ pub(in super::super) fn folder_tags(
     repo_id: &str,
     path: &str,
 ) -> Result<Vec<String>, String> {
-    let (_, connection) = open_repository(state, repo_id)?;
+    let (repo, connection) = open_repository(state, repo_id)?;
     let path = normalize_directory_path(path)?;
-    let rules = Rules::load(&connection, repo_id)?;
+    let rules = Rules::load(&connection, &repo.library)?;
     let own = rules.0.into_iter().find(|(folder, _)| *folder == path);
     Ok(own.map(|(_, tags)| tags).unwrap_or_default())
 }
@@ -72,13 +72,13 @@ pub(in super::super) fn set_folder_tags(
     if !resolve_repository_relative_path(Path::new(&repo.summary.path), &path)?.is_dir() {
         return Err(format!("directory not found: {path}"));
     }
-    let folder_id = ensure_folder_id(&connection, &request.repo_id, &path).map_err(db_error)?;
+    let folder_id = ensure_folder_id(&connection, &repo.library, &path).map_err(db_error)?;
     let folder_id = folder_id.unwrap_or_else(|| ROOT.to_string());
     let tags = metadata_tags_from_tag_groups(Some(&serde_json::json!(request.tags)));
     if tags.is_empty() {
         connection.execute(
             "DELETE FROM folder_tag_rules WHERE repo_id = ?1 AND folder_id = ?2",
-            params![request.repo_id, folder_id],
+            params![repo.library, folder_id],
         )
     } else {
         connection.execute(
@@ -89,7 +89,7 @@ pub(in super::super) fn set_folder_tags(
             DO UPDATE SET tags_json = excluded.tags_json, updated_at = excluded.updated_at
             "#,
             params![
-                request.repo_id,
+                repo.library,
                 folder_id,
                 serde_json::to_string(&tags).map_err(json_error)?,
                 now_rfc3339()

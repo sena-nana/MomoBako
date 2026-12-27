@@ -67,11 +67,7 @@ fn plugin_metadata_defaults_preserve_existing_values() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let mut connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let tx = connection
         .transaction()
@@ -79,7 +75,7 @@ fn plugin_metadata_defaults_preserve_existing_values() {
     let asset_id = tx
         .query_row(
             "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = 'note.txt'",
-            [&repo_id],
+            [&library_of(&state, &repo_id)],
             |row| row.get::<_, String>(0),
         )
         .expect("asset should exist");
@@ -129,11 +125,7 @@ fn plugin_metadata_defaults_preserve_existing_values() {
         .load_repository_record(&repo_id)
         .expect("repository record should reload");
     let mut second_connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should reopen");
     let tx = second_connection
         .transaction()
@@ -141,7 +133,7 @@ fn plugin_metadata_defaults_preserve_existing_values() {
     let second_asset_id = tx
         .query_row(
             "SELECT asset_id FROM assets WHERE repo_id = ?1 AND path = 'second.txt'",
-            [&repo_id],
+            [&library_of(&state, &repo_id)],
             |row| row.get::<_, String>(0),
         )
         .expect("second asset should exist");
@@ -268,20 +260,14 @@ fn sync_repository_stores_real_content_hash_and_candidates() {
         .expect("sync should complete");
     assert_eq!(result.hardlink_candidates, 1);
 
+    let repo = state.load_repository_record(&repo_id).unwrap();
     let connection = state
-        .open_repository_connection(
-            &repo_id,
-            &repo_root.to_string_lossy(),
-            &RepositoryBackendRecord {
-                plugin_id: LOCAL_FILESYSTEM_PLUGIN_ID.to_string(),
-                config: serde_json::json!({}),
-            },
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let hash: String = connection
         .query_row(
             "SELECT hash FROM assets WHERE repo_id = ?1 AND path = 'source.txt'",
-            [repo_id.as_str()],
+            [&library_of(&state, &repo_id)],
             |row| row.get(0),
         )
         .expect("hash should load");
@@ -382,16 +368,12 @@ fn undo_stops_at_the_import_seed() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     connection
         .execute(
             "INSERT INTO revisions (revision_id, repo_id, asset_id, timestamp, operation, before_json, after_json, source) VALUES ('seed', ?1, ?2, '2026-01-01T00:00:00Z', 'metadata.seeded', '{}', '{\"rating\":4}', 'eagle')",
-            rusqlite::params![repo_id, asset_id],
+            rusqlite::params![library_of(&state, &repo_id), asset_id],
         )
         .expect("seed revision should be written");
     drop(connection);

@@ -207,7 +207,7 @@ pub(super) fn normalized_netease_account_id(value: &serde_json::Value) -> Option
         .or_else(|| value.as_u64().map(|item| item.to_string()))
 }
 
-pub(crate) fn asset_id_for_path(repo_id: &str, relative_path: &str) -> String {
+pub(crate) fn asset_id_for_path(repo_id: &LibraryKey, relative_path: &str) -> String {
     format!(
         "asset-{}",
         sha256_hex(&[repo_id.as_bytes(), relative_path.as_bytes()])

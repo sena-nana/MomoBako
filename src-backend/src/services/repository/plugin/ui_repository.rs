@@ -48,9 +48,9 @@ pub(super) fn read_repository<T>(
     state: &RepositoryState,
     repo_id: &str,
     limit: &UiCallLimit<'_>,
-    read: impl Fn(&Transaction<'_>) -> Result<T, rusqlite::Error>,
+    read: impl Fn(&Transaction<'_>, &LibraryKey) -> Result<T, rusqlite::Error>,
 ) -> Result<T, PluginCallError> {
-    let (path, plugin_id) = registered_location(state, repo_id, limit)?;
+    let (path, plugin_id, library) = registered_location(state, repo_id, limit)?;
     let storage =
         resolve_repository_storage_paths(&state.root, repo_id, Path::new(&path), &plugin_id)
             .map_err(unavailable)?;
@@ -72,22 +72,28 @@ pub(super) fn read_repository<T>(
         if repository_schema_needs_migration(tx)? {
             return Ok(Err(format!("资源库 {repo_id} 的数据库版本旧，要先升级")));
         }
-        read(tx).map(Ok)
+        read(tx, &library).map(Ok)
     })?
     .map_err(unavailable)
 }
 
-/// 从登记表读资源库的路径和来源插件，没登记过就是请求写错了。
+/// 从登记表读资源库的路径、来源插件和编号，没登记过就是请求写错了。
 fn registered_location(
     state: &RepositoryState,
     repo_id: &str,
     limit: &UiCallLimit<'_>,
-) -> Result<(String, String), PluginCallError> {
-    let (path, plugin_id) = read_database(&state.registry_path, limit, |tx| {
+) -> Result<(String, String, LibraryKey), PluginCallError> {
+    let (path, plugin_id, library_id) = read_database(&state.registry_path, limit, |tx| {
         tx.query_row(
-            "SELECT path, backend_plugin_id FROM repositories WHERE repo_id = ?1",
+            "SELECT path, backend_plugin_id, COALESCE(library_id, repo_id) FROM repositories WHERE repo_id = ?1",
             [repo_id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, LibraryId>(2)?,
+                ))
+            },
         )
         .optional()
     })?
@@ -98,7 +104,7 @@ fn registered_location(
         )
     })?;
     let plugin_id = plugin_catalog(&state.root).normalize_plugin_id(&plugin_id);
-    Ok((path, plugin_id))
+    Ok((path, plugin_id, LibraryKey::new(library_id, repo_id)))
 }
 
 /// 只读打开数据库查一次，前后各检查一次取消和时限。

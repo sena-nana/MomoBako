@@ -26,7 +26,7 @@ pub(super) fn adopt_moved_files(
     existing: &mut Existing,
     is_missing: impl Fn(&str) -> bool,
 ) -> Result<(), rusqlite::Error> {
-    let repo_id = &repo.summary.repo_id;
+    let repo_id = &repo.library;
     let mut hashes = ArrivedHashes::default();
     // 那条路径上只剩删掉的记录、内容又不一样的，也是新来的，不是删掉的那个回来了。
     let arrived = files
@@ -113,7 +113,7 @@ pub(super) fn adopt_moved_files(
         "movedFilesRecognized",
         "认出在程序外改名或移动的文件，标签和历史跟过去了。",
         serde_json::json!({
-            "repoId": repo_id,
+            "repoId": repo_id.repo_id(),
             "files": moves.len(),
             "folders": folders,
             "samples": moves.iter().take(12)
@@ -128,7 +128,7 @@ pub(super) fn adopt_moved_files(
 /// 新位置上已经有文件或别的记录的不动，跟着以前的同名文件夹进了回收站的也不动。
 fn carry_deleted_records(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     source: &str,
     target: &str,
     found: &HashSet<&str>,
@@ -143,7 +143,7 @@ fn carry_deleted_records(
             WHERE repo_id = ?1 AND path >= ?2 AND path < ?3 AND status = 'deleted'
             "#,
         )?
-        .query_map([repo_id, &from, &to], |row| {
+        .query_map([repo_id.as_str(), &from, &to], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -259,7 +259,7 @@ fn moved_folders<'a>(
     let mut folders = Vec::new();
     for (source, target) in candidates {
         if still_there(&root.join(&source), &root.join(&target))
-            || folders::folder_id_at(tx, &repo.summary.repo_id, &target)?.is_some()
+            || folders::folder_id_at(tx, &repo.library, &target)?.is_some()
         {
             continue;
         }

@@ -140,12 +140,12 @@ fn generated_thumbnail_path(
     file: &DiscoveredFile,
 ) -> Result<PathBuf, String> {
     let thumbnail_dir = thumbnail_root.join(thumbnail_repository_dir_name(
-        &repo.summary.repo_id,
+        &repo.library,
         &repo.summary.path,
     ));
     fs::create_dir_all(&thumbnail_dir).map_err(io_error)?;
     Ok(thumbnail_dir.join(thumbnail_file_name(
-        &repo.summary.repo_id,
+        &repo.library,
         &repo.summary.path,
         &file.relative_path,
         "file",
@@ -247,7 +247,7 @@ pub(super) fn ensure_thumbnail_for_file(
     source: ThumbnailSource,
 ) -> Result<Option<String>, String> {
     let expected_dir = thumbnail_root.join(thumbnail_repository_dir_name(
-        &repo.summary.repo_id,
+        &repo.library,
         &repo.summary.path,
     ));
     let existing =
@@ -343,12 +343,12 @@ fn save_thumbnail_bytes(
     }
 
     let thumbnail_dir = thumbnail_root.join(thumbnail_repository_dir_name(
-        &repo.summary.repo_id,
+        &repo.library,
         &repo.summary.path,
     ));
     fs::create_dir_all(&thumbnail_dir).map_err(io_error)?;
     let thumbnail_path = thumbnail_dir.join(thumbnail_file_name(
-        &repo.summary.repo_id,
+        &repo.library,
         &repo.summary.path,
         entry_path,
         kind,
@@ -360,12 +360,12 @@ fn save_thumbnail_bytes(
     Ok(thumbnail_path.to_string_lossy().to_string())
 }
 
-pub(super) fn thumbnail_repository_dir_name(repo_id: &str, repo_path: &str) -> String {
+pub(super) fn thumbnail_repository_dir_name(repo_id: &LibraryKey, repo_path: &str) -> String {
     sha256_hex(&[repo_id.as_bytes(), repo_path.as_bytes()])
 }
 
 pub(super) fn thumbnail_file_name(
-    repo_id: &str,
+    repo_id: &LibraryKey,
     repo_path: &str,
     entry_path: &str,
     kind: &str,

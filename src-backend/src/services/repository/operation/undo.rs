@@ -16,7 +16,7 @@ const REDOABLE: &str = "repo_id = ?1 AND actor = 'ui' AND session_id = ?2
 
 pub(super) fn next_in_line(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     session_id: &str,
     action: OperationAction,
 ) -> Result<Option<Header>, rusqlite::Error> {
@@ -30,7 +30,7 @@ pub(super) fn next_in_line(
 /// 这个窗口的上一件能撤的、能重做的，动的是不是这个素材。
 pub(in super::super) fn load_asset_availability(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     session_id: &str,
     asset_id: &str,
 ) -> Result<(bool, bool), rusqlite::Error> {
@@ -70,10 +70,10 @@ pub(in super::super) fn apply_operation(
         failures: Vec::new(),
     };
     let header = match &request.operation_id {
-        Some(operation_id) => Some(load_header(&connection, &request.repo_id, operation_id)?),
+        Some(operation_id) => Some(load_header(&connection, &repo.library, operation_id)?),
         None => next_in_line(
             &connection,
-            &request.repo_id,
+            &repo.library,
             &state.session_id,
             request.action,
         )
@@ -192,7 +192,7 @@ pub(in super::super) fn carry_on(
     let (repo, mut connection) = open_repository(state, repo_id)?;
     let _lock = OperationLock::acquire(state, &repo)?;
     recover::recover(state, &repo, &mut connection)?;
-    let mut header = load_header(&connection, repo_id, operation_id)?;
+    let mut header = load_header(&connection, &repo.library, operation_id)?;
     let direction = match back(&header)? {
         true => Direction::Back,
         false => Direction::Forward,
@@ -241,7 +241,7 @@ fn run_stored(
     }
     if changed {
         state.sync_repository(SyncRequest {
-            repo_id: header.repo_id.clone(),
+            repo_id: repo.summary.repo_id.clone(),
         })?;
     }
     done

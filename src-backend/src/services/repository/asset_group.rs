@@ -334,7 +334,7 @@ impl AssetKinds {
     pub(super) fn attach_directory_groups(
         &self,
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         directory: &str,
         whole: &WholeFolders,
         entries: &mut [FileBrowserEntry],
@@ -355,7 +355,7 @@ impl AssetKinds {
     pub(super) fn attach_library_gaps<T: Groupable>(
         &self,
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         items: &mut [T],
     ) -> Result<(), rusqlite::Error> {
         let numbered = items.iter_mut().filter_map(|item| {
@@ -389,7 +389,7 @@ impl AssetKinds {
     pub(super) fn group_members(
         &self,
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         asset_id: &str,
     ) -> Result<Option<AssetGroupMembers>, rusqlite::Error> {
         let Some(summary) = load_asset_summary(connection, repo_id, asset_id)? else {
@@ -520,7 +520,7 @@ impl AssetKinds {
     fn load_members(
         &self,
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         directory: Option<&str>,
         whole: &WholeFolders,
         wanted: &BTreeMap<&str, HashSet<String>>,
@@ -539,7 +539,7 @@ impl AssetKinds {
     fn load_group_assets(
         &self,
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         directory: Option<&str>,
         whole: &WholeFolders,
         wanted: &BTreeMap<&str, HashSet<String>>,
@@ -688,7 +688,7 @@ type FieldValue = (String, ValuedFile, serde_json::Value);
 /// 某个元数据字段的全部值。给了目录时只看它直属的文件。
 fn load_field_values(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     directory: Option<&str>,
     field: &str,
 ) -> Result<Vec<FieldValue>, rusqlite::Error> {

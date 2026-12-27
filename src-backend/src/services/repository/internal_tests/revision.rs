@@ -384,22 +384,18 @@ fn join_alias(state: &RepositoryState, repo_id: &str, asset_id: &str, path: &str
         .load_repository_record(repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     connection
         .execute(
             "INSERT OR IGNORE INTO asset_alias_groups (alias_group_id, repo_id, source, created_at, updated_at) VALUES ('group', ?1, 'test', ?2, ?2)",
-            params![repo_id, now_rfc3339()],
+            params![library_of(&state, &repo_id), now_rfc3339()],
         )
         .expect("alias group should be inserted");
     connection
         .execute(
             "INSERT INTO asset_alias_members (alias_group_id, repo_id, asset_id, path, role, created_at) VALUES ('group', ?1, ?2, ?3, 'alias', ?4)",
-            params![repo_id, asset_id, path, now_rfc3339()],
+            params![library_of(&state, &repo_id), asset_id, path, now_rfc3339()],
         )
         .expect("alias member should be inserted");
 }

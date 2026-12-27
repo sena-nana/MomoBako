@@ -328,7 +328,7 @@ fn relocate_repository_updates_path_and_preserves_repo_id() {
     let metadata: RepositoryMetadataFileImport =
         serde_json::from_str(&raw_metadata).expect("relocated metadata should parse");
     let expected_root_path = relocated_root.to_string_lossy().to_string();
-    assert_eq!(metadata.repo_id, repo_id);
+    assert_eq!(metadata.repo_id, LibraryId::written(&repo_id));
     assert_eq!(
         metadata.root_path.as_deref(),
         Some(expected_root_path.as_str())
@@ -423,6 +423,7 @@ fn delete_repository_delete_metadata_removes_managed_state_dir_for_uri_repo() {
     };
     let seed = RepositorySeed {
         repo_id: "netease-delete-metadata",
+        library_id: &LibraryId::written("netease-delete-metadata"),
         name: "网易云删除元数据",
         root_path: "",
         status: "ready",
@@ -432,7 +433,7 @@ fn delete_repository_delete_metadata_removes_managed_state_dir_for_uri_repo() {
         Path::new("netease-cloud-music://account/456"),
         &seed,
         &backend,
-        Arrival::Created,
+        Entry::New,
     )
     .expect("registry entry should be stored");
     let managed_state_dir =
@@ -569,30 +570,26 @@ fn record_entry_access_keeps_only_latest_50_entries() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let recent_count: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM assets WHERE repo_id = ?1 AND last_accessed_at IS NOT NULL",
-            params![&repo_id],
+            params![library_of(&state, &repo_id)],
             |row| row.get(0),
         )
         .expect("recent access count should query");
     let trimmed_count: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM assets WHERE repo_id = ?1 AND last_accessed_at IS NULL",
-            params![&repo_id],
+            params![library_of(&state, &repo_id)],
             |row| row.get(0),
         )
         .expect("trimmed access count should query");
     let latest_access: Option<String> = connection
         .query_row(
             "SELECT last_accessed_at FROM assets WHERE repo_id = ?1 AND path = ?2",
-            params![&repo_id, "recent-54.txt"],
+            params![library_of(&state, &repo_id), "recent-54.txt"],
             |row| row.get(0),
         )
         .expect("latest access should query");
@@ -635,16 +632,12 @@ fn clear_recent_access_history_resets_all_last_accessed_at() {
         .load_repository_record(&repo_id)
         .expect("repository record should load");
     let connection = state
-        .open_repository_connection(
-            &repo.summary.repo_id,
-            &repo.summary.path,
-            &repo.backend_record,
-        )
+        .open_repository_connection(&repo)
         .expect("repository connection should open");
     let remaining_recent_count: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM assets WHERE repo_id = ?1 AND last_accessed_at IS NOT NULL",
-            params![&repo_id],
+            params![library_of(&state, &repo_id)],
             |row| row.get(0),
         )
         .expect("remaining recent access count should query");
@@ -666,6 +659,7 @@ fn register_old_repository(state: &RepositoryState, repo_root: &Path, repo_id: &
     };
     let seed = RepositorySeed {
         repo_id,
+        library_id: &LibraryId::written(repo_id),
         name: "旧的",
         root_path: "",
         status: "ready",
@@ -693,7 +687,7 @@ fn delete_folder(state: &RepositoryState, repo_id: &str) -> Result<(), String> {
     })
 }
 
-/// 文件夹里带来的编号、请求里的编号都要合规才登记，不合规的什么也不写。
+/// 请求里的编号不合规的什么也不写；文件夹里写着的不合规就另起本机编号，文件夹里的不改，服务目录外面不碰。
 #[test]
 fn an_unsafe_repository_id_is_never_registered() {
     let (state, root, repo_root, _) = create_test_state("unsafe-repo-id");
@@ -715,13 +709,21 @@ fn an_unsafe_repository_id_is_never_registered() {
     for id in ["..", "a/../../b", "x\\y", "/etc"] {
         let written = serde_json::json!({ "repoId": id, "rootPath": "/elsewhere" }).to_string();
         fs::write(meta.join(REPO_METADATA_FILE_NAME), &written).unwrap();
-        assert!(state.import_repository(request(None)).is_err(), "{id}");
         let folder = RepositoryFolderRequest {
             path: repo_root.to_string_lossy().to_string(),
         };
-        assert!(state.attach_repository_folder(folder).is_err(), "{id}");
-        let left = fs::read_to_string(meta.join(REPO_METADATA_FILE_NAME)).unwrap();
-        assert_eq!(left, written, "{id}");
+        let repo_id = state.attach_repository_folder(folder).unwrap();
+        let repo_id = repo_id.repository.repo_id;
+        assert!(check_repository_id(&repo_id).is_ok(), "{id} → {repo_id}");
+        let left = read_repository_metadata(&meta).unwrap().unwrap();
+        assert_eq!(left.repo_id.as_str(), id);
+        let removed = state.delete_repository(RepositoryDeleteRequest {
+            repo_id,
+            mode: RepositoryDeleteMode::DeleteMetadata,
+        });
+        removed.unwrap();
+        assert!(!meta.exists() && repo_root.is_dir(), "{id}");
+        fs::create_dir_all(&meta).unwrap();
     }
     assert!(state.list_repositories().unwrap().is_empty());
     fs::remove_dir_all(root).unwrap();
@@ -738,9 +740,7 @@ fn an_old_unsafe_id_still_opens_and_deletes_only_its_own() {
         let folder = repo_root.join(format!("库{index}"));
         register_old_repository(&state, &folder, id);
         let repo = state.load_repository_record(id).unwrap();
-        state
-            .open_repository_connection(id, &repo.summary.path, &repo.backend_record)
-            .expect("打得开");
+        state.open_repository_connection(&repo).expect("打得开");
         let own = repository_state_storage_dir(&state.root, id).unwrap();
         fs::create_dir_all(&own).unwrap();
         delete_folder(&state, id).unwrap();
@@ -811,10 +811,10 @@ fn registering_never_takes_over_another_library() {
     };
     let before = written();
     let around = repo_root.join("..").join("repo");
+    // 新建在登记过的位置上：还是那一条，文件夹里的不改。
     for place in [&repo_root, &around] {
-        let error = state.create_repository(opening(Some("other"), place));
-        let error = error.expect_err("路径已经登记");
-        assert!(error.contains("路径已登记"), "{error}");
+        let again = state.create_repository(opening(Some("other"), place));
+        assert_eq!(again.unwrap().repository.repo_id, repo_id);
     }
     assert_eq!(written(), before);
 
@@ -830,7 +830,7 @@ fn registering_never_takes_over_another_library() {
     assert_eq!(again.unwrap().repository.repo_id, repo_id);
     assert_eq!(state.list_repositories().unwrap().len(), 1);
 
-    // 复制出来的不能顶掉原来的；原来的不在了就是搬了家。
+    // 复制出来的当另一个加入，不顶掉原来的；原来的不在了就是搬了家。
     let copy = root.join("copy");
     fs::create_dir_all(repository_meta_dir(&copy)).unwrap();
     fs::write(
@@ -842,12 +842,18 @@ fn registering_never_takes_over_another_library() {
         let path = folder.to_string_lossy().to_string();
         state.attach_repository_folder(RepositoryFolderRequest { path })
     };
-    assert!(attach(&copy).is_err());
+    let copied = attach(&copy).unwrap().repository.repo_id;
+    assert_ne!(copied, repo_id);
     let registered = || state.load_repository_record(&repo_id).unwrap().summary.path;
     assert_eq!(PathBuf::from(registered()), repo_root);
-    fs::remove_dir_all(&copy).unwrap();
+    state
+        .delete_repository(RepositoryDeleteRequest {
+            repo_id: copied,
+            mode: RepositoryDeleteMode::DeleteFolder,
+        })
+        .unwrap();
     fs::rename(&repo_root, &copy).unwrap();
-    attach(&copy).unwrap();
+    assert_eq!(attach(&copy).unwrap().repository.repo_id, repo_id);
     assert_eq!(PathBuf::from(registered()), copy);
     assert_eq!(state.list_repositories().unwrap().len(), 1);
     fs::remove_dir_all(root).unwrap();

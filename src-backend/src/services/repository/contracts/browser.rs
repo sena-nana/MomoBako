@@ -266,7 +266,8 @@ pub struct EntryPlaybackProgressEvent {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(in super::super) struct RepositoryMetadataFile {
-    pub(in super::super) repo_id: String,
+    /// 库内编号。
+    pub(in super::super) repo_id: LibraryId,
     pub(in super::super) name: String,
     pub(in super::super) root_path: String,
     pub(in super::super) backend_plugin_id: String,
@@ -278,7 +279,8 @@ pub(in super::super) struct RepositoryMetadataFile {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(in super::super) struct RepositoryMetadataFileImport {
-    pub(in super::super) repo_id: String,
+    /// 库内编号。
+    pub(in super::super) repo_id: LibraryId,
     pub(in super::super) name: Option<String>,
     pub(in super::super) root_path: Option<String>,
     pub(in super::super) backend_plugin_id: Option<String>,

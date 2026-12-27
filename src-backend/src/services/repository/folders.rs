@@ -9,7 +9,7 @@ use super::*;
 /// 用扫描结果整份换掉文件夹记录，再对一遍编号。
 pub(super) fn replace_directory_records(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     directories: &[DirectoryRecord],
 ) -> Result<(), rusqlite::Error> {
     tx.execute("DELETE FROM directories WHERE repo_id = ?1", [repo_id])?;
@@ -22,7 +22,7 @@ pub(super) fn replace_directory_records(
 /// 记下一个文件夹，没有编号的给一个。
 pub(super) fn upsert_directory_record(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     directory: &DirectoryRecord,
 ) -> Result<(), rusqlite::Error> {
     write_directory(connection, repo_id, directory)?;
@@ -32,7 +32,7 @@ pub(super) fn upsert_directory_record(
 
 fn write_directory(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     directory: &DirectoryRecord,
 ) -> Result<(), rusqlite::Error> {
     connection
@@ -47,7 +47,7 @@ fn write_directory(
               updated_at = excluded.updated_at
             "#,
         )?
-        .execute([
+        .execute(params![
             repo_id,
             &directory.path,
             &directory.parent_path,
@@ -60,13 +60,13 @@ fn write_directory(
 /// 文件夹没了，连同里面的。编号留着，等它回来。
 pub(super) fn forget_directory_tree(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
 ) -> Result<(), rusqlite::Error> {
     let (from, to) = below(path);
     connection.execute(
         "DELETE FROM directories WHERE repo_id = ?1 AND (path = ?2 OR (path >= ?3 AND path < ?4))",
-        [repo_id, path, &from, &to],
+        [repo_id.as_str(), path, &from, &to],
     )?;
     connection.execute(
         r#"
@@ -74,7 +74,7 @@ pub(super) fn forget_directory_tree(
         WHERE repo_id = ?1 AND missing_since IS NULL
           AND (path = ?2 OR (path >= ?3 AND path < ?4))
         "#,
-        [repo_id, path, &from, &to, &now_rfc3339()],
+        [repo_id.as_str(), path, &from, &to, &now_rfc3339()],
     )?;
     Ok(())
 }
@@ -86,7 +86,7 @@ pub(super) fn forget_directory_tree(
 /// 改名的两半分两批报来时，旧的那半已经标成不见了，照样认：用这条路径最近的编号，里面的取同一批标的。
 pub(super) fn relocate_folder(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     source: &str,
     target: &str,
     trashed: &mut TrashedPlaces<'_>,
@@ -107,7 +107,7 @@ pub(super) fn relocate_folder(
               AND (path = ?2 OR (path >= ?3 AND path < ?4))
             "#,
         )?
-        .query_map([repo_id, source, &from, &to], |row| {
+        .query_map([repo_id.as_str(), source, &from, &to], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -120,7 +120,7 @@ pub(super) fn relocate_folder(
             WHERE repo_id = ?1 AND missing_since IS NOT NULL AND path >= ?2 AND path < ?3
             "#,
         )?
-        .query_map([repo_id, &from, &to], |row| {
+        .query_map([repo_id.as_str(), &from, &to], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -145,7 +145,9 @@ pub(super) fn relocate_folder(
                 RETURNING folder_id
                 "#,
             )?
-            .query_map([repo_id, &path, &now], |row| row.get::<_, String>(0))?
+            .query_map([repo_id.as_str(), &path, &now], |row| {
+                row.get::<_, String>(0)
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         changed.extend(replaced.into_iter().map(|folder_id| {
             let path = path.clone();
@@ -180,7 +182,7 @@ pub(super) fn relocate_folder(
         SET path = ?5 || substr(path, length(?2) + 1)
         WHERE repo_id = ?1 AND (path = ?2 OR (path >= ?3 AND path < ?4))
         "#,
-        [repo_id, source, &from, &to, target],
+        [repo_id.as_str(), source, &from, &to, target],
     )?;
     Ok(())
 }
@@ -188,7 +190,7 @@ pub(super) fn relocate_folder(
 /// 这条路径现在的编号，没有时给一个。以前在这里不见了的文件夹回来了，还用原来的编号。
 pub(super) fn ensure_folder_id(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
 ) -> Result<Option<String>, rusqlite::Error> {
     if path.is_empty() {
@@ -210,7 +212,9 @@ pub(super) fn ensure_folder_id(
             RETURNING folder_id
             "#,
         )?
-        .query_row([repo_id, path, &now], |row| row.get::<_, String>(0))
+        .query_row([repo_id.as_str(), path, &now], |row| {
+            row.get::<_, String>(0)
+        })
         .optional()?;
     if returned.is_some() {
         return Ok(returned);
@@ -221,21 +225,21 @@ pub(super) fn ensure_folder_id(
         .prepare_cached(
             "INSERT INTO folder_ids (folder_id, repo_id, path, last_seen_at) VALUES (?1, ?2, ?3, ?4)",
         )?
-        .execute([&folder_id, repo_id, path, &now])?;
+        .execute(params![folder_id, repo_id, path, now])?;
     Ok(Some(folder_id))
 }
 
 /// 这条路径现在的编号。
 pub(super) fn folder_id_at(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
 ) -> Result<Option<String>, rusqlite::Error> {
     connection
         .prepare_cached(
             "SELECT folder_id FROM folder_ids WHERE repo_id = ?1 AND path = ?2 AND missing_since IS NULL",
         )?
-        .query_row([repo_id, path], |row| row.get(0))
+        .query_row([repo_id.as_str(), path], |row| row.get(0))
         .optional()
 }
 
@@ -248,7 +252,7 @@ pub(super) struct RecordedFolder {
 /// 全部编号和记着的路径，一次读出来，成批算位置时用。
 pub(super) fn recorded_folders(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<HashMap<String, RecordedFolder>, rusqlite::Error> {
     connection
         .prepare_cached(
@@ -272,14 +276,14 @@ pub(super) fn home_in(folder: Option<&str>, original: &str) -> String {
 /// 只算一项时用的 [`home_in`]，按文件夹编号查。
 pub(super) fn home_now(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     folder_id: Option<&str>,
     original: &str,
 ) -> Result<String, rusqlite::Error> {
     let folder = match folder_id {
         Some(folder_id) => connection
             .prepare_cached("SELECT path FROM folder_ids WHERE repo_id = ?1 AND folder_id = ?2")?
-            .query_row([repo_id, folder_id], |row| row.get::<_, String>(0))
+            .query_row([repo_id.as_str(), folder_id], |row| row.get::<_, String>(0))
             .optional()?,
         None => None,
     };
@@ -289,7 +293,7 @@ pub(super) fn home_now(
 /// 让编号和 `directories` 对上：没见过的给编号，不见了的记下时间。
 pub(super) fn reconcile_folder_ids(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<(), rusqlite::Error> {
     connection.execute(
         r#"
@@ -298,7 +302,7 @@ pub(super) fn reconcile_folder_ids(
           SELECT 1 FROM directories d WHERE d.repo_id = ?1 AND d.path = folder_ids.path
         )
         "#,
-        [repo_id, &now_rfc3339()],
+        [repo_id.as_str(), &now_rfc3339()],
     )?;
     let unnumbered = connection
         .prepare(

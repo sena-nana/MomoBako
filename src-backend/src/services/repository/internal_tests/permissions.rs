@@ -79,7 +79,7 @@ fn a_failing_parser_does_not_keep_files_out() {
             repo_id: repo_id.clone(),
         })
         .expect("同步不受影响");
-    let asset = asset_id_for_path(&repo_id, "clip.mkv");
+    let asset = asset_id_for_path(&library_of(&state, &repo_id), "clip.mkv");
     state
         .load_asset_detail(&repo_id, &asset)
         .expect("文件已经入库");
@@ -124,7 +124,7 @@ fn a_denied_parser_only_fails_its_own_batch() {
         })
         .unwrap();
     let request = MetadataCandidatesRequest {
-        asset_ids: vec![asset_id_for_path(&repo_id, "clip.mkv")],
+        asset_ids: vec![asset_id_for_path(&library_of(&state, &repo_id), "clip.mkv")],
         repo_id,
     };
 
@@ -185,14 +185,14 @@ fn library_owners_come_from_the_registry_the_request_and_the_folder() {
     fs::create_dir_all(&empty).unwrap();
     assert!(!uses(open(None, &empty)) && !uses(attach(&empty)));
 
-    // 编号已经是别人的：新建会改写那条登记。
+    // 编号已经是别人的：指名要它的新建不登记。
     register(NETEASE_CLOUD_MUSIC_PLUGIN_ID);
     assert_eq!(state.of_library(&repo_id), Ok(other()));
-    assert!(uses(open(Some(&repo_id), &empty)));
-    assert!(uses(open(Some(&repo_id.to_uppercase()), &empty)));
-    assert!(uses(attach(&repo_root)), "元数据里的编号也算");
+    assert!(open(Some(&repo_id), &empty).is_err());
+    assert!(open(Some(&repo_id.to_uppercase()), &empty).is_err());
+    assert!(uses(attach(&repo_root)), "路径已经登记");
     assert!(uses(open(Some("another"), &repo_root)), "路径已经登记");
-    // 导入照元数据里的编号，请求里写什么都不影响。
+    // 复制出来的是另一个资源库，用不到原来那条登记；请求里写什么编号都不影响。
     let import = |repo_id: Option<&str>, folder: &Path| {
         state.of_importing(&RepositoryMutationRequest {
             repo_id: repo_id.map(str::to_string),
@@ -208,7 +208,7 @@ fn library_owners_come_from_the_registry_the_request_and_the_folder() {
     fs::create_dir_all(repository_meta_dir(&copy)).unwrap();
     let file = |root: &Path| repository_meta_dir(root).join(REPO_METADATA_FILE_NAME);
     fs::copy(file(&repo_root), file(&copy)).unwrap();
-    assert!(uses(import(Some("mine"), &copy)));
+    assert!(!uses(import(Some(&repo_id), &copy)));
     // 来源的地址不当成本机文件夹去找，先认来源；测试里的来源插件没有运行时，和执行时报一样的错。
     let address = RepositoryFolderRequest {
         path: "netease-cloud-music://account/1".to_string(),

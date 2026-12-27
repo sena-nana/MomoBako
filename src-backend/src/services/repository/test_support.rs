@@ -148,6 +148,7 @@ pub(crate) fn create_repository_without_initial_sync(
         "repo-{}",
         slugify_repo_id("test", &repo_root.to_string_lossy())
     );
+    let library_id = fixture_library_id(&repo_id);
     state
         .ensure_initialized()
         .expect("repository state should initialize");
@@ -159,6 +160,7 @@ pub(crate) fn create_repository_without_initial_sync(
     };
     let seed = RepositorySeed {
         repo_id: &repo_id,
+        library_id: &library_id,
         name: "Test Repo",
         root_path: "",
         status: "ready",
@@ -170,9 +172,10 @@ pub(crate) fn create_repository_without_initial_sync(
         .execute(
             r#"
             INSERT OR REPLACE INTO repositories (
-              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at, updated_at
+              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at,
+              updated_at, library_id
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6)
+            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6, ?7)
             "#,
             params![
                 &repo_id,
@@ -180,7 +183,8 @@ pub(crate) fn create_repository_without_initial_sync(
                 &repo_path,
                 LOCAL_FILESYSTEM_PLUGIN_ID,
                 "{}",
-                now_rfc3339()
+                now_rfc3339(),
+                library_id
             ],
         )
         .expect("repository should be registered");
@@ -196,6 +200,7 @@ pub(crate) fn create_local_repository_record_for_external_tests(
         "repo-{}",
         slugify_repo_id("external", &repo_root.to_string_lossy())
     );
+    let library_id = fixture_library_id(&repo_id);
     state
         .ensure_initialized()
         .expect("repository state should initialize");
@@ -247,7 +252,7 @@ pub(crate) fn create_local_repository_record_for_external_tests(
     fs::create_dir_all(&metadata_dir).expect("metadata dir should be created");
     let now = now_rfc3339();
     let metadata = RepositoryMetadataFile {
-        repo_id: repo_id.clone(),
+        repo_id: library_id.clone(),
         name: "External Test Repo".to_string(),
         root_path: repo_root.to_string_lossy().to_string(),
         backend_plugin_id: LOCAL_FILESYSTEM_PLUGIN_ID.to_string(),
@@ -267,6 +272,7 @@ pub(crate) fn create_local_repository_record_for_external_tests(
         &connection,
         &RepositorySeed {
             repo_id: &repo_id,
+            library_id: &library_id,
             name: "External Test Repo",
             root_path: "",
             status: "ready",
@@ -280,9 +286,10 @@ pub(crate) fn create_local_repository_record_for_external_tests(
         .execute(
             r#"
             INSERT OR REPLACE INTO repositories (
-              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at, updated_at
+              repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at,
+              updated_at, library_id
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6)
+            VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?6, ?7)
             "#,
             params![
                 &repo_id,
@@ -290,7 +297,8 @@ pub(crate) fn create_local_repository_record_for_external_tests(
                 repo_root.to_string_lossy().to_string(),
                 LOCAL_FILESYSTEM_PLUGIN_ID,
                 "{}",
-                now
+                now,
+                library_id
             ],
         )
         .expect("repository should be registered");
@@ -477,6 +485,7 @@ pub(crate) fn insert_virtual_asset(
     provider_item_id: &str,
     source_payload: serde_json::Value,
 ) {
+    let library = library_of(state, repo_id);
     let connection = Connection::open(
         Path::new(&path_from_repo(state, repo_id))
             .join(REPO_META_DIR)
@@ -494,8 +503,8 @@ pub(crate) fn insert_virtual_asset(
             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6, NULL, 'synced', 1, ?6, NULL, 1, ?7, ?8, ?9, NULL)
             "#,
             params![
-                asset_id_for_path(repo_id, path),
-                repo_id,
+                asset_id_for_path(&library, path),
+                library,
                 path,
                 filename,
                 "mp3",
@@ -516,6 +525,7 @@ pub(crate) fn insert_asset_metadata_number(
     key: &str,
     value_json: &str,
 ) {
+    let library = library_of(state, repo_id);
     let connection = Connection::open(
         Path::new(&path_from_repo(state, repo_id))
             .join(REPO_META_DIR)
@@ -531,7 +541,7 @@ pub(crate) fn insert_asset_metadata_number(
             VALUES (?1, ?2, 'number', ?3, 1, ?4)
             "#,
             params![
-                asset_id_for_path(repo_id, path),
+                asset_id_for_path(&library, path),
                 key,
                 value_json,
                 "2026-06-14T00:00:00Z"
@@ -567,10 +577,24 @@ fn path_from_repo(state: &RepositoryState, repo_id: &str) -> String {
         .expect("repository path should load")
 }
 
-/// 素材编号由资源库和路径算出，别的模块的测试用它直接指定素材。
+/// 测试建的资源库在文件夹里写的编号。故意和本机编号不一样，哪里用错了整套测试都会露出来。
+#[cfg(test)]
+pub(super) fn fixture_library_id(repo_id: &str) -> LibraryId {
+    LibraryId::written(format!("library-of-{repo_id}"))
+}
+
+/// 登记着的资源库读写数据库用的两个编号。
+#[cfg(test)]
+pub(super) fn library_of(state: &RepositoryState, repo_id: &str) -> LibraryKey {
+    let record = state.load_repository_record(repo_id);
+    record.expect("repository record should load").library
+}
+
+/// 素材编号由资源库和路径算出，别的模块的测试用它直接指定测试建的资源库里的素材。
 #[cfg(test)]
 pub(crate) fn test_asset_id(repo_id: &str, path: &str) -> String {
-    asset_id_for_path(repo_id, path)
+    let library = LibraryKey::new(fixture_library_id(repo_id), repo_id);
+    asset_id_for_path(&library, path)
 }
 
 /// 整理计划里模拟断电的位置，和还要经过几次才断。

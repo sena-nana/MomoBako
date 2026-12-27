@@ -39,7 +39,7 @@ pub(in super::super) fn load_metadata_fields(
 
 pub(in super::super) fn load_asset_detail_from_connection(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     kinds: &AssetKinds,
     session_id: &str,
@@ -74,7 +74,7 @@ pub(in super::super) fn load_asset_detail_from_connection(
 
 pub(in super::super) fn load_asset_summary(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
 ) -> Result<Option<AssetSummary>, rusqlite::Error> {
     connection
@@ -134,7 +134,7 @@ row.get::<_, Option<String>>(18)?,
         .map(
             |(
                 asset_id,
-                repo_id,
+                _,
                 path,
                 filename,
                 extension,
@@ -159,7 +159,7 @@ work_folder: None,
 within_work: false,
 added_to_library_at,
                     asset_id,
-                    repo_id,
+                    repo_id: repo_id.repo_id().to_string(),
                     path,
                     filename,
                     extension,
@@ -186,7 +186,7 @@ added_to_library_at,
 
 pub(in super::super) fn load_asset_summary_from_transaction(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
 ) -> Result<Option<AssetSummary>, rusqlite::Error> {
     let base = tx
@@ -246,7 +246,7 @@ row.get::<_, Option<String>>(18)?,
 
     let Some((
         asset_id,
-        repo_id,
+        _,
         path,
         filename,
         extension,
@@ -285,7 +285,7 @@ row.get::<_, Option<String>>(18)?,
         within_work: false,
         added_to_library_at,
         asset_id,
-        repo_id,
+        repo_id: repo_id.repo_id().to_string(),
         path,
         filename,
         extension,

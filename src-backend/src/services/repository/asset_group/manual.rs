@@ -13,7 +13,7 @@ impl ManualGroupWrite {
     /// 查清楚要改哪些素材、写什么。给了 `id` 时把它在整个资源库里的成员都加进 `asset_ids`。
     pub(in super::super) fn resolve(
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         change: ManualGroupChange,
         asset_ids: &mut Vec<String>,
     ) -> Result<Self, String> {
@@ -102,7 +102,7 @@ fn new_group_id() -> Result<String, String> {
 /// 多归属成员各自的别名组编号，没有别名的不在里面。
 fn load_alias_groups(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<HashMap<String, String>, rusqlite::Error> {
     let mut stmt = connection
         .prepare("SELECT asset_id, alias_group_id FROM asset_alias_members WHERE repo_id = ?1")?;

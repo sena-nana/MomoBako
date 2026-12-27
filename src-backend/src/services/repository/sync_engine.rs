@@ -183,7 +183,7 @@ fn write_sync_log(
 /// 库里已有的素材记录，按路径找。删掉的也在里面，文件回来时接着用。
 pub(super) fn load_existing_asset_records(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<BTreeMap<String, ExistingAssetRecord>, rusqlite::Error> {
     let mut existing_stmt = tx.prepare(
         r#"
@@ -298,7 +298,7 @@ fn merged_discovered_source_payload(
 
 fn sync_discovered_entry_thumbnail(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     asset_id: &str,
     relative_path: &str,
     thumbnail_local_absolute_path: Option<&str>,
@@ -325,7 +325,7 @@ fn sync_discovered_entry_thumbnail(
 
 fn clear_source_shared_asset_relations(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
 ) -> Result<(), rusqlite::Error> {
     tx.execute(
         "DELETE FROM hardlink_candidates WHERE repo_id = ?1",
@@ -346,7 +346,7 @@ fn clear_source_shared_asset_relations(
 
 pub(super) fn rebuild_source_shared_asset_relations(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     files: &[DiscoveredFile],
     now: &str,
 ) -> Result<(), rusqlite::Error> {
@@ -430,7 +430,7 @@ pub(super) fn rebuild_source_shared_asset_relations(
 /// 这时换一个，不然新文件插不进库，整次同步都会失败。
 fn unused_asset_id(
     tx: &Transaction<'_>,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     path: &str,
 ) -> Result<String, rusqlite::Error> {
     let mut asset_id = asset_id_for_path(repo_id, path);
@@ -480,7 +480,7 @@ pub(super) fn upsert_discovered_asset(
             tx,
             &asset_store::AssetRow {
                 asset_id: &asset_id,
-                repo_id: &repo.summary.repo_id,
+                repo_id: &repo.library,
                 path: &file.relative_path,
                 filename: &file.filename,
                 extension: &file.extension,
@@ -500,7 +500,7 @@ pub(super) fn upsert_discovered_asset(
         if !file.is_virtual && !content_hash.is_empty() {
             update_hardlink_member_verification(
                 tx,
-                &repo.summary.repo_id,
+                &repo.library,
                 &asset_id,
                 &file.relative_path,
                 &content_hash,
@@ -512,7 +512,7 @@ pub(super) fn upsert_discovered_asset(
             .map(|_| {
                 Rereading::begin(
                     tx,
-                    &repo.summary.repo_id,
+                    &repo.library,
                     &asset_id,
                     &repo.backend_record.plugin_id,
                     &update,
@@ -545,7 +545,7 @@ pub(super) fn upsert_discovered_asset(
         }
         sync_discovered_entry_thumbnail(
             tx,
-            &repo.summary.repo_id,
+            &repo.library,
             &asset_id,
             &file.relative_path,
             thumbnail_path.as_deref(),
@@ -553,18 +553,13 @@ pub(super) fn upsert_discovered_asset(
         )?;
         if let Some(rereading) = rereading {
             if update.changed() && !source_manages_thumbnail {
-                drop_generated_thumbnail(
-                    tx,
-                    &repo.summary.repo_id,
-                    &asset_id,
-                    &file.relative_path,
-                )?;
+                drop_generated_thumbnail(tx, &repo.library, &asset_id, &file.relative_path)?;
             }
             rereading.finish(tx, now)?;
         }
         insert_event(
             tx,
-            &repo.summary,
+            repo,
             &asset_id,
             "asset.scanned",
             &file.relative_path,
@@ -579,13 +574,13 @@ pub(super) fn upsert_discovered_asset(
         return Ok(result);
     }
 
-    let asset_id = unused_asset_id(tx, &repo.summary.repo_id, &file.relative_path)?;
+    let asset_id = unused_asset_id(tx, &repo.library, &file.relative_path)?;
     let content_hash = discovered_file_content_hash(file, None)?;
     asset_store::insert_asset(
         tx,
         &asset_store::AssetRow {
             asset_id: &asset_id,
-            repo_id: &repo.summary.repo_id,
+            repo_id: &repo.library,
             path: &file.relative_path,
             filename: &file.filename,
             extension: &file.extension,
@@ -605,7 +600,7 @@ pub(super) fn upsert_discovered_asset(
     if !file.is_virtual && !skip_hardlink_candidate {
         record_hardlink_candidate_for_new_asset(
             tx,
-            &repo.summary.repo_id,
+            &repo.library,
             &asset_id,
             &file.relative_path,
             &content_hash,
@@ -640,7 +635,7 @@ pub(super) fn upsert_discovered_asset(
     }
     sync_discovered_entry_thumbnail(
         tx,
-        &repo.summary.repo_id,
+        &repo.library,
         &asset_id,
         &file.relative_path,
         thumbnail_path.as_deref(),
@@ -648,7 +643,7 @@ pub(super) fn upsert_discovered_asset(
     )?;
     insert_event(
         tx,
-        &repo.summary,
+        repo,
         &asset_id,
         "asset.created",
         &file.relative_path,
@@ -714,7 +709,7 @@ pub(super) fn sync_repository_files(
         }),
     );
 
-    let mut existing_by_path = load_existing_asset_records(tx, &repo.summary.repo_id)?;
+    let mut existing_by_path = load_existing_asset_records(tx, &repo.library)?;
     adopt_moved_files(tx, repo, &files, &mut existing_by_path, |_| true)?;
     let existing_metadata_by_path = load_metadata_by_path(tx, &existing_by_path)?;
     write_sync_log(
@@ -809,10 +804,10 @@ pub(super) fn sync_repository_files(
             continue;
         }
         asset_store::mark_asset_missing(tx, &record.asset_id, &now)?;
-        mark_hardlink_member_missing(tx, &repo.summary.repo_id, &record.asset_id)?;
+        mark_hardlink_member_missing(tx, &repo.library, &record.asset_id)?;
         insert_event(
             tx,
-            &repo.summary,
+            repo,
             &record.asset_id,
             "asset.deleted",
             &path,
@@ -824,16 +819,15 @@ pub(super) fn sync_repository_files(
         created_events += 1;
     }
 
-    let hardlink_candidates =
-        count_pending_hardlink_candidates(tx, &repo.summary.repo_id).unwrap_or(0);
-    replace_directory_records(tx, &repo.summary.repo_id, &directory_records)?;
-    rebuild_source_shared_asset_relations(tx, &repo.summary.repo_id, &files, &now)?;
+    let hardlink_candidates = count_pending_hardlink_candidates(tx, &repo.library).unwrap_or(0);
+    replace_directory_records(tx, &repo.library, &directory_records)?;
+    rebuild_source_shared_asset_relations(tx, &repo.library, &files, &now)?;
     if let Some(repository_state) =
         describe_backend_repository_state(service_root, repo, &repo_root).map_err(sync_sql_error)?
     {
-        replace_source_repository_state(tx, &repo.summary.repo_id, &repository_state)?;
+        replace_source_repository_state(tx, &repo.library, &repository_state)?;
     }
-    rebuild_netease_directory_cache(tx, &repo.summary.repo_id, &files)?;
+    rebuild_netease_directory_cache(tx, &repo.library, &files)?;
     write_sync_log(
         &repo.summary.repo_id,
         "info",

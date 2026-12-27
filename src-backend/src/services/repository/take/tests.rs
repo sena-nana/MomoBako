@@ -219,11 +219,7 @@ fn an_archive_holds_the_files_and_what_is_known_about_them() {
         .asset_ids_at(&shelf.repo_id, &["a.txt".to_string()])
         .unwrap();
     let repo = shelf.state.load_repository_record(&shelf.repo_id).unwrap();
-    let summary = &repo.summary;
-    let connection = shelf
-        .state
-        .open_repository_connection(&summary.repo_id, &summary.path, &repo.backend_record)
-        .unwrap();
+    let connection = shelf.state.open_repository_connection(&repo).unwrap();
     for (key, value) in [
         ("rating", serde_json::json!(4)),
         ("sourceUrl", serde_json::json!("https://example.com/a")),
@@ -753,10 +749,7 @@ fn entries_kept_elsewhere_are_all_accounted_for() {
     ];
     let shelf = Shelf::new("take-elsewhere", &files);
     let repo = shelf.state.load_repository_record(&shelf.repo_id).unwrap();
-    let connection = shelf
-        .state
-        .open_repository_connection(&shelf.repo_id, &repo.summary.path, &repo.backend_record)
-        .unwrap();
+    let connection = shelf.state.open_repository_connection(&repo).unwrap();
     let elsewhere = shelf.root.join("别处");
     fs::rename(shelf.library.join("云"), &elsewhere).unwrap();
     for (path, place) in [

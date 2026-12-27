@@ -37,7 +37,7 @@ struct Listed {
 /// 执行一次查询，列出全部结果。`seed` 是重列时传回来的随机种子。
 pub(super) fn list_entries(
     connection: &Connection,
-    repo: &RepositorySummary,
+    repo: &RepositoryRecord,
     kinds: &Arc<AssetKinds>,
     query: &EntryQuery,
     seed: Option<u64>,
@@ -50,7 +50,7 @@ pub(super) fn list_entries(
         .transpose()
         .map_err(db_error)?;
     let mut list = read_list(connection, repo, kinds, query, seed)?;
-    let unmeasured = unmeasured(connection, &repo.repo_id, &list.rows).map_err(db_error)?;
+    let unmeasured = unmeasured(connection, &repo.library, &list.rows).map_err(db_error)?;
     drop(snapshot);
     // 读图片文件可能很慢，不能占着读事务。
     let deadline = std::time::Instant::now() + MEASURE_TIME;
@@ -66,15 +66,15 @@ pub(super) fn list_entries(
 
 fn read_list(
     connection: &Connection,
-    repo: &RepositorySummary,
+    repo: &RepositoryRecord,
     kinds: &Arc<AssetKinds>,
     query: &EntryQuery,
     seed: Option<u64>,
 ) -> Result<EntryList, String> {
-    let whole = WholeFolders::load(connection, &repo.repo_id, kinds).map_err(db_error)?;
+    let whole = WholeFolders::load(connection, &repo.library, kinds).map_err(db_error)?;
     let listed = listed(connection, repo, kinds, &whole, &query.condition).map_err(db_error)?;
     let mut rows = listed.rows;
-    let sorts = DirectorySorts::load_for(connection, &repo.repo_id, &query.sort, &rows, seed)?;
+    let sorts = DirectorySorts::load_for(connection, &repo.library, &query.sort, &rows, seed)?;
     let order = sorts.order(&rows);
 
     let members = order
@@ -92,7 +92,7 @@ fn read_list(
                 &whole,
             )
         });
-        let pictured = pictured(connection, &repo.repo_id, &rows);
+        let pictured = pictured(connection, &repo.library, &rows);
         let grouped = grouped
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -158,16 +158,16 @@ fn follows_progress(condition: &Condition) -> bool {
 }
 
 /// 补索引。补不上只记日志，照样整库看。
-fn catch_up(connection: &Connection, repo: &RepositorySummary, kinds: &Arc<AssetKinds>) {
-    if let Err(error) = search_index::catch_up(connection, &repo.repo_id, kinds) {
-        search_index::log_failure("catchUpFailed", &repo.repo_id, &error);
+fn catch_up(connection: &Connection, repo: &RepositoryRecord, kinds: &Arc<AssetKinds>) {
+    if let Err(error) = search_index::catch_up(connection, &repo.library, kinds) {
+        search_index::log_failure("catchUpFailed", &repo.library, &error);
     }
 }
 
 /// 现在的版本；索引出错时当成说不准。
-fn revisions(connection: &Connection, repo: &RepositorySummary, kinds: &AssetKinds) -> Revisions {
+fn revisions(connection: &Connection, repo: &RepositoryRecord, kinds: &AssetKinds) -> Revisions {
     search_index::revisions(connection, kinds).unwrap_or_else(|error| {
-        search_index::log_failure("revisionFailed", &repo.repo_id, &error);
+        search_index::log_failure("revisionFailed", &repo.library, &error);
         Revisions::default()
     })
 }
@@ -175,7 +175,7 @@ fn revisions(connection: &Connection, repo: &RepositorySummary, kinds: &AssetKin
 /// 命中的行，按路径排好。先用索引，用不了或者出错时整库逐条看。
 fn listed(
     connection: &Connection,
-    repo: &RepositorySummary,
+    repo: &RepositoryRecord,
     kinds: &Arc<AssetKinds>,
     whole: &WholeFolders,
     condition: &Condition,
@@ -201,7 +201,7 @@ fn listed(
     match indexed() {
         Ok(Some(listed)) => return Ok(listed),
         Ok(None) => {}
-        Err(error) => search_index::log_failure("listFailed", &repo.repo_id, &error),
+        Err(error) => search_index::log_failure("listFailed", &repo.library, &error),
     }
     let (single, others) = judged(connection, repo, kinds, whole, condition, None)?;
     let rows = Merged::new(single).finish();
@@ -212,7 +212,7 @@ fn listed(
 #[allow(clippy::type_complexity)]
 fn judged(
     connection: &Connection,
-    repo: &RepositorySummary,
+    repo: &RepositoryRecord,
     kinds: &Arc<AssetKinds>,
     whole: &WholeFolders,
     condition: &Condition,
@@ -242,7 +242,7 @@ fn judged(
 /// 哪些文件有缩略图：生成的按编号记在素材上，自定义的按路径另放。
 fn pictured(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     rows: &[ListRow],
 ) -> Result<Vec<bool>, rusqlite::Error> {
     if rows.is_empty() {
@@ -280,7 +280,7 @@ fn pictured(
 /// 不知道原图宽高、要量缩略图的行，和缩略图在哪。只挑排在最前的 [`MEASURED`] 张，十万张逐个读文件头要好几秒。
 fn unmeasured(
     connection: &Connection,
-    repo_id: &str,
+    repo_id: &LibraryKey,
     rows: &[EntryRow],
 ) -> Result<Vec<(usize, String)>, rusqlite::Error> {
     let mut stored = connection.prepare_cached(
@@ -296,7 +296,7 @@ fn unmeasured(
         .take(MEASURED);
     let mut found = Vec::new();
     for (index, row) in unknown {
-        let path = stored.query_row([repo_id, &row.asset_id, &row.path], |found| {
+        let path = stored.query_row([repo_id.as_str(), &row.asset_id, &row.path], |found| {
             found.get::<_, Option<String>>(0)
         })?;
         found.extend(path.map(|path| (index, path)));
@@ -311,14 +311,13 @@ pub(super) fn load_entries(
 ) -> Result<EntryPage, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
-    let repo_id = &repo.summary.repo_id;
-    let connection =
-        state.open_repository_connection(repo_id, &repo.summary.path, &repo.backend_record)?;
+    let repo_id = &repo.library;
+    let connection = state.open_repository_connection(&repo)?;
     let kinds = AssetKinds::load(state);
     let folder = normalize_directory_path(&request.folder)?;
-    catch_up(&connection, &repo.summary, &kinds);
+    catch_up(&connection, &repo, &kinds);
     // 版本要在内容以前读：中途又改了的话版本是旧的，下一次还会发现。
-    let revisions = revisions(&connection, &repo.summary, &kinds);
+    let revisions = revisions(&connection, &repo, &kinds);
     let whole = WholeFolders::load(&connection, repo_id, &kinds).map_err(db_error)?;
     let mut entries = Vec::with_capacity(request.asset_ids.len());
     for ids in request.asset_ids.chunks(PAGE_BATCH) {

@@ -82,7 +82,7 @@ fn whole_rows(fixture: &Fixture, query: &EntryQuery) -> Vec<FileBrowserEntry> {
         kinds,
         ..
     } = fixture;
-    let whole = WholeFolders::load(connection, &repo.repo_id, kinds).expect("whole folders");
+    let whole = WholeFolders::load(connection, &repo.library, kinds).expect("whole folders");
     let wanted = Wanted::Everything;
     let mut selected = Candidates::load_among(
         connection,
@@ -95,7 +95,7 @@ fn whole_rows(fixture: &Fixture, query: &EntryQuery) -> Vec<FileBrowserEntry> {
     )
     .expect("candidates")
     .matching(&query.condition);
-    let sorts = DirectorySorts::load(connection, &repo.repo_id, &query.sort).expect("sorts");
+    let sorts = DirectorySorts::load(connection, &repo.library, &query.sort).expect("sorts");
     sort_selected(&mut selected, &sorts);
     let mut entries = selected
         .into_iter()
@@ -103,7 +103,7 @@ fn whole_rows(fixture: &Fixture, query: &EntryQuery) -> Vec<FileBrowserEntry> {
         .collect::<Vec<_>>();
     kinds.attach_groups(&mut entries);
     kinds
-        .attach_library_gaps(connection, &repo.repo_id, &mut entries)
+        .attach_library_gaps(connection, &repo.library, &mut entries)
         .expect("gaps");
     if let Some(limit) = query.limit {
         entries.truncate(limit);

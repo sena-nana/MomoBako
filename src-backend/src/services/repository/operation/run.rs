@@ -207,7 +207,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             "warn",
             "stepFailed",
             "有一步没做成，其余照常。",
-            self.site.repo_id(),
+            self.site.library().repo_id(),
             serde_json::json!({
                 "operationId": item.operation_id, "target": item.target,
                 "before": item.before, "after": item.after, "error": error,
@@ -251,7 +251,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("文件夹「{relative}」去不掉：{error}")),
         }
-        forget_directory_tree(self.connection, self.site.repo_id(), relative).map_err(db_error)?;
+        forget_directory_tree(self.connection, self.site.library(), relative).map_err(db_error)?;
         self.mark(index, ItemState::Done, None)
     }
 
@@ -268,7 +268,7 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     fn write_folder(&mut self, folder: &str) -> Result<(), String> {
         let tx = self.connection.transaction().map_err(db_error)?;
-        write_folder_record(&tx, self.site.repo_id(), &self.site.root, folder)?;
+        write_folder_record(&tx, self.site.library(), &self.site.root, folder)?;
         tx.commit().map_err(db_error)
     }
 
@@ -308,7 +308,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 "error",
                 "settleFailed",
                 "上次断在移动以后，还是没能记进资源库，下次再补记。",
-                self.site.repo_id(),
+                self.site.library().repo_id(),
                 serde_json::json!({ "from": from, "to": to, "error": error }),
             );
             return self.mark(index, started, Some(UNRECORDED.to_string()));
@@ -344,7 +344,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 "error",
                 "revertFailed",
                 "文件移了但没有记进资源库，也没能放回原处，下次打开时会补记。",
-                self.site.repo_id(),
+                self.site.library().repo_id(),
                 serde_json::json!({
                     "from": from, "to": to, "error": error, "revert": revert,
                 }),
@@ -476,7 +476,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             return Ok(());
         };
         let recorded =
-            asset_id_at(self.connection, self.site.repo_id(), target).map_err(db_error)?;
+            asset_id_at(self.connection, self.site.library(), target).map_err(db_error)?;
         if recorded.as_deref() != Some(item.target.as_str())
             || !self.site.matches_record(self.connection, item, from)?
         {
@@ -553,7 +553,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                     "error",
                     "parkedFileStuck",
                     "借用临时名字的文件没能换回来。",
-                    self.site.repo_id(),
+                    self.site.library().repo_id(),
                     serde_json::json!({ "path": parked, "error": error }),
                 );
                 return Ok(None);
@@ -583,7 +583,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                     }
                     forget_directory_tree(
                         self.connection,
-                        self.site.repo_id(),
+                        self.site.library(),
                         place.library_path().unwrap_or_default(),
                     )
                     .map_err(db_error)?;

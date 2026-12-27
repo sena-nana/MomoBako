@@ -49,6 +49,7 @@ mod gather;
 mod grouping;
 #[cfg(test)]
 mod internal_tests;
+mod library_id;
 mod lookup;
 mod management;
 mod metadata_origin;
@@ -129,6 +130,7 @@ use self::folders::*;
 #[cfg(test)]
 pub(crate) use self::gather::look_at_watched;
 pub(crate) use self::gather::{read_dropped_page, read_dropped_text, start_watching, Gather};
+use self::library_id::*;
 pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider};
 pub(crate) use self::lookup::{Lookup, PluginLookupHost};
 use self::metadata_origin::*;
@@ -198,6 +200,6 @@ pub(crate) use self::thumbnail::{draw_until_current, file_sha256};
 use self::thumbnail_size::*;
 use self::trash::*;
 pub use self::utils::format_size_label;
+pub(crate) use self::utils::only_read;
 use self::utils::*;
 use self::whole_folder::*;
-pub(crate) use self::utils::only_read;

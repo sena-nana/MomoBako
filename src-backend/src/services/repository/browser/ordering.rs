@@ -77,7 +77,7 @@ impl DirectorySort {
     pub(super) fn load_values(
         &self,
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         only: Option<&[String]>,
     ) -> Result<MetadataValues, String> {
         let SortField::Metadata(key) = &self.field else {
@@ -93,7 +93,7 @@ pub(in super::super) struct DirectorySorts(Vec<(DirectorySort, MetadataValues)>)
 impl DirectorySorts {
     pub(in super::super) fn load(
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         sorts: &[SearchSort],
     ) -> Result<Self, String> {
         Self::load_among(connection, repo_id, sorts, None)
@@ -102,7 +102,7 @@ impl DirectorySorts {
     /// 只读这些素材（`None` 是整个库）的值。
     pub(in super::super) fn load_among(
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         sorts: &[SearchSort],
         only: Option<&[String]>,
     ) -> Result<Self, String> {
@@ -113,7 +113,7 @@ impl DirectorySorts {
     /// 只给这些条目排序用：自己就带着值的不读库，不多时按编号读。`seed` 是上一次随机排用的种子。
     pub(in super::super) fn load_for<T: SortableEntry>(
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         sorts: &[SearchSort],
         items: &[T],
         seed: Option<u64>,
@@ -372,7 +372,7 @@ impl MetadataValues {
     /// 只按素材编号找时用。和别的键、和进度都没关系的键一行就是一个值，不用对着素材表凑路径，整库读快一半多。
     fn load_by_asset(
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         key: &str,
         only: Option<&[String]>,
     ) -> Result<Self, rusqlite::Error> {
@@ -396,7 +396,7 @@ impl MetadataValues {
     /// 读出每个素材这个键的值，算法和列表里显示的一样：备注顶评论、叠上进度。
     fn load(
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         key: &str,
         only: Option<&[String]>,
     ) -> Result<Self, rusqlite::Error> {
@@ -421,7 +421,9 @@ impl MetadataValues {
                 WHERE assets.repo_id = ? AND metadata.key IN ({keys}) {among}
                 "#
             ))?;
-            let wanted = [repo_id, key].into_iter().chain(related.iter().copied());
+            let wanted = [repo_id.as_str(), key]
+                .into_iter()
+                .chain(related.iter().copied());
             let wanted = wanted.chain(batch.iter().map(String::as_str));
             let mut rows = statement.query(rusqlite::params_from_iter(wanted))?;
             while let Some(row) = rows.next()? {
@@ -457,7 +459,7 @@ impl MetadataValues {
     fn load_progress(
         &mut self,
         connection: &Connection,
-        repo_id: &str,
+        repo_id: &LibraryKey,
         key: &str,
         only: Option<&[String]>,
     ) -> Result<(), rusqlite::Error> {
@@ -470,7 +472,9 @@ impl MetadataValues {
             WHERE assets.repo_id = ? AND progress.status != ? {among}
             "#
         ))?;
-        let wanted = [repo_id, RESTARTED].into_iter().chain(ids.as_deref());
+        let wanted = [repo_id.as_str(), RESTARTED]
+            .into_iter()
+            .chain(ids.as_deref());
         let mut rows = statement.query(rusqlite::params_from_iter(wanted))?;
         while let Some(row) = rows.next()? {
             let value = if key == "progressPercent" {

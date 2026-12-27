@@ -414,7 +414,9 @@ fn delete_from_trash(
     let (repo, connection) = open_repository(state, repo_id)?;
     let repo_root = PathBuf::from(&repo.summary.path);
     let local = repository_supports_local_root_access(&repo);
-    if !local && !repository_has_source_trash_entries(&connection, repo_id).map_err(db_error)? {
+    if !local
+        && !repository_has_source_trash_entries(&connection, &repo.library).map_err(db_error)?
+    {
         return Err(format!(
             "permanent trash delete is only supported for repositories with local write access, got: {}",
             repo.summary.backend.plugin_id
@@ -429,7 +431,7 @@ fn delete_from_trash(
             delete_trash_entry(&repo_root, &trash_path)?;
             continue;
         }
-        let record = load_source_trash_entry(&connection, repo_id, &trash_path)
+        let record = load_source_trash_entry(&connection, &repo.library, &trash_path)
             .map_err(db_error)?
             .ok_or_else(|| format!("trash entry not found: {trash_path}"))?;
         let is_folder = record.kind == "directory";
@@ -456,8 +458,8 @@ fn restore_from_trash(
     repo_root: &Path,
     only: Option<&str>,
 ) -> Result<(), String> {
-    let (_, connection) = open_repository(state, repo_id)?;
-    let plan = trash_restore_plan(&connection, repo_id, repo_root, only)?;
+    let (repo, connection) = open_repository(state, repo_id)?;
+    let plan = trash_restore_plan(&connection, &repo.library, repo_root, only)?;
     let entries = &plan.moves;
     if !entries.is_empty() {
         let what = things(&match only {
@@ -488,15 +490,11 @@ pub(in super::super) fn mutate_trash(
     state.ensure_initialized()?;
     let repo = state.load_repository_record(&request.repo_id)?;
     let repo_root = PathBuf::from(&repo.summary.path);
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let connection = state.open_repository_connection(&repo)?;
     let source_trash_supported = if repository_supports_local_root_access(&repo) {
         false
     } else {
-        repository_has_source_trash_entries(&connection, &request.repo_id).map_err(db_error)?
+        repository_has_source_trash_entries(&connection, &repo.library).map_err(db_error)?
     };
 
     if repository_supports_local_root_access(&repo) {
@@ -527,7 +525,7 @@ pub(in super::super) fn mutate_trash(
             ));
         }
         let source_entries =
-            load_source_trash_entries(&connection, &request.repo_id).map_err(db_error)?;
+            load_source_trash_entries(&connection, &repo.library).map_err(db_error)?;
         match request.action.as_str() {
             "restore" => {
                 let trash_path = request

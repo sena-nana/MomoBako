@@ -3,7 +3,7 @@
 use super::*;
 use crate::services::repository::test_support::install_library_kind_plugin;
 
-fn set_metadata(connection: &Connection, repo_id: &str, path: &str, key: &str, value: &str) {
+fn set_metadata(connection: &Connection, repo_id: &LibraryKey, path: &str, key: &str, value: &str) {
     let changed = connection
         .execute(
             r#"
@@ -80,9 +80,7 @@ fn library(label: &str) -> (RepositoryState, PathBuf, String, Connection) {
         }),
     );
     let repo = state.load_repository_record(&repo_id).unwrap();
-    let connection = state
-        .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
-        .unwrap();
+    let connection = state.open_repository_connection(&repo).unwrap();
     (state, root, repo_id, connection)
 }
 
@@ -95,7 +93,7 @@ fn a_whole_folder_is_one_entry_until_you_step_in() {
     );
     set_metadata(
         &connection,
-        &repo_id,
+        &library_of(&state, &repo_id),
         "games/Night/bin.exe",
         "folderLevels",
         "1",
@@ -103,7 +101,7 @@ fn a_whole_folder_is_one_entry_until_you_step_in() {
     // 里面还有一个也说自己是一件的，算外面那件的一部分。
     set_metadata(
         &connection,
-        &repo_id,
+        &library_of(&state, &repo_id),
         "games/Night/data/deep/setup.exe",
         "folderLevels",
         "1",
@@ -193,7 +191,7 @@ fn a_whole_folder_is_one_entry_until_you_step_in() {
     // 改回普通文件夹后，里面那个又自成一件。
     set_metadata(
         &connection,
-        &repo_id,
+        &library_of(&state, &repo_id),
         "games/Night/bin.exe",
         "folderLevels",
         "0",
@@ -210,7 +208,7 @@ fn whole_folders_group_with_files_and_never_reach_the_top() {
     let (state, root, repo_id, connection) = library("whole-folder-groups");
     set_metadata(
         &connection,
-        &repo_id,
+        &library_of(&state, &repo_id),
         "games/Night/bin.exe",
         "folderLevels",
         "1",
@@ -220,7 +218,13 @@ fn whole_folders_group_with_files_and_never_reach_the_top() {
         "games/Night/data/deep/setup.exe",
         "games/Day.exe",
     ] {
-        set_metadata(&connection, &repo_id, path, "series", "\"Sky\"");
+        set_metadata(
+            &connection,
+            &library_of(&state, &repo_id),
+            path,
+            "series",
+            "\"Sky\"",
+        );
     }
     for limit in [None, Some(2)] {
         let listed = browse(&state, &repo_id, "games", limit);
@@ -234,7 +238,7 @@ fn whole_folders_group_with_files_and_never_reach_the_top() {
             "{counts:?}"
         );
     }
-    let day = asset_id_for_path(&repo_id, "games/Day.exe");
+    let day = asset_id_for_path(&library_of(&state, &repo_id), "games/Day.exe");
     let group = state.list_group_members(&repo_id, &day).unwrap().unwrap();
     let mut titles = group
         .members
@@ -246,7 +250,7 @@ fn whole_folders_group_with_files_and_never_reach_the_top() {
     // 数到最外层的不算，整个库不能变成一件。
     set_metadata(
         &connection,
-        &repo_id,
+        &library_of(&state, &repo_id),
         "games/Night/bin.exe",
         "folderLevels",
         "3",
@@ -261,7 +265,13 @@ fn whole_folders_group_with_files_and_never_reach_the_top() {
 fn a_main_file_that_leaves_its_folder_is_plain_again() {
     let (state, root, repo_id, connection) = library("whole-folder-left");
     let lead = "games/Night/bin.exe";
-    set_metadata(&connection, &repo_id, lead, "folderLevels", "1");
+    set_metadata(
+        &connection,
+        &library_of(&state, &repo_id),
+        lead,
+        "folderLevels",
+        "1",
+    );
     let repo = state.load_repository_record(&repo_id).unwrap();
     let repo_root = PathBuf::from(&repo.summary.path);
     let (asset_id, version) = connection
@@ -329,7 +339,7 @@ fn aliases_do_not_share_the_folder_they_stand_for() {
         .execute(
             "INSERT INTO asset_alias_groups (alias_group_id, repo_id, source, created_at, updated_at)
              VALUES ('pair', ?1, 'test', '', '')",
-            [&repo_id],
+            [&library_of(&state, &repo_id)],
         )
         .unwrap();
     connection

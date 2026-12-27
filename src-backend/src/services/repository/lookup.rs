@@ -274,7 +274,7 @@ impl Lookup<'_> {
                 );
             })
             .ok();
-        let (_, mut connection) = open_repository(self.state, &request.repo_id)?;
+        let (repo, mut connection) = open_repository(self.state, &request.repo_id)?;
         let mut seen = HashSet::new();
         let asset_ids = request
             .asset_ids
@@ -301,13 +301,7 @@ impl Lookup<'_> {
                 total: asset_ids.len() as u64,
             };
             (self.report)(position.progress(None));
-            let query = build_query(
-                &mut connection,
-                &request.repo_id,
-                asset_id,
-                &provider,
-                &kinds,
-            );
+            let query = build_query(&mut connection, &repo.library, asset_id, &provider, &kinds);
             let answer = match query {
                 Ok(Query::Settled(answer)) => answer,
                 Ok(Query::Ready(payload)) => {

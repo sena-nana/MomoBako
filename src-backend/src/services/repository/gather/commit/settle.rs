@@ -94,7 +94,7 @@ impl Commit<'_> {
         }
         let source = plan.collector.code.clone();
         let collected_at = plan.collected_at.clone();
-        let repo_id = plan.repo_id.clone();
+        let library_key = operation.repo().library.clone();
         let tx = operation.connection().transaction().map_err(db_error)?;
         for (entry, at) in placed.iter().zip(&self.placed) {
             let Some(parcel) = plan.parcel(*at) else {
@@ -119,7 +119,7 @@ impl Commit<'_> {
                 );
                 write_metadata_for_asset_in_transaction(
                     &tx,
-                    &repo_id,
+                    &library_key,
                     asset_id,
                     &patch,
                     &parcel.origins,

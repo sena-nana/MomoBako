@@ -680,7 +680,7 @@ fn kept_at(state: &RepositoryState, repo_id: &str, seen: &Seen) -> Result<PathBu
     let path = connection
         .query_row(
             "SELECT path FROM assets WHERE asset_id = ?1 AND repo_id = ?2 AND status != 'deleted'",
-            [asset_id, repo_id],
+            params![asset_id, repo.library],
             |row| row.get::<_, String>(0),
         )
         .optional()
@@ -704,7 +704,7 @@ fn grown_from(
         .query_row(
             "SELECT size_bytes, hash FROM assets
              WHERE asset_id = ?1 AND repo_id = ?2 AND status != 'deleted'",
-            [asset_id.as_str(), repo_id],
+            params![asset_id, repo.library],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
         )
         .optional()

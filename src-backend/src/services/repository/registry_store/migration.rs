@@ -30,6 +30,11 @@ pub(in super::super) fn migrate_registry_schema(
             [],
         )?;
     }
+    // 文件夹里写着的库内编号。以前登记的两个编号是同一个。
+    if !columns.iter().any(|column| column == "library_id") {
+        registry.execute("ALTER TABLE repositories ADD COLUMN library_id TEXT", [])?;
+        registry.execute("UPDATE repositories SET library_id = repo_id", [])?;
+    }
     registry.execute(
         "UPDATE repositories SET backend_plugin_id = ?1 WHERE backend_plugin_id = ?2",
         params![
@@ -48,7 +53,8 @@ pub(in super::super) fn migrate_netease_repository_records(
     let mut stmt = registry
         .prepare(
             r#"
-            SELECT repo_id, name, path, backend_config_json, created_at
+            SELECT repo_id, name, path, backend_config_json, created_at,
+              COALESCE(library_id, repo_id)
             FROM repositories
             WHERE backend_plugin_id = ?1
             "#,
@@ -62,6 +68,7 @@ pub(in super::super) fn migrate_netease_repository_records(
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
+                row.get::<_, LibraryId>(5)?,
             ))
         })
         .map_err(db_error)?
@@ -69,7 +76,7 @@ pub(in super::super) fn migrate_netease_repository_records(
         .map_err(db_error)?;
     drop(stmt);
 
-    for (repo_id, name, path, config_json, created_at) in rows {
+    for (repo_id, name, path, config_json, created_at, library_id) in rows {
         let mut config = parse_backend_config_json(&config_json).map_err(json_error)?;
         let has_legacy_cookie = ["cookie", "accountCookie"].iter().any(|key| {
             config
@@ -133,9 +140,14 @@ pub(in super::super) fn migrate_netease_repository_records(
             NETEASE_CLOUD_MUSIC_PLUGIN_ID,
         )
         .and_then(|storage| {
+            // 文件夹里已经写着的编号不动。
+            let written = read_repository_metadata(&storage.metadata_dir)
+                .ok()
+                .flatten();
+            let library_id = written.map_or(library_id, |metadata| metadata.repo_id);
             write_repository_metadata(
                 &storage.metadata_dir,
-                &repo_id,
+                &library_id,
                 &name,
                 Path::new(&path),
                 NETEASE_CLOUD_MUSIC_PLUGIN_ID,
@@ -570,10 +582,10 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
     if previous_version < 6 {
         let repo_ids = connection
             .prepare("SELECT repo_id FROM repositories")?
-            .query_map([], |row| row.get::<_, String>(0))?
+            .query_map([], |row| row.get::<_, LibraryId>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         for repo_id in repo_ids {
-            folders::reconcile_folder_ids(connection, &repo_id)?;
+            folders::reconcile_folder_ids(connection, &LibraryKey::unregistered(repo_id))?;
         }
         convert_smart_folders(connection)?;
         operation::convert_organize_plans(connection)?;

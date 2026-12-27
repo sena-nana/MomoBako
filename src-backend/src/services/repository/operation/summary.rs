@@ -28,7 +28,7 @@ pub(in super::super) fn list_operations(
         &connection,
         "repo_id = ?1 AND (state = 'done' OR (kind = 'organize' AND state != 'undone'))
          ORDER BY sequence DESC LIMIT ?2",
-        &[&repo_id, &LISTED],
+        &[&repo.library, &LISTED],
     )
     .map_err(db_error)?
     .iter()
@@ -43,8 +43,8 @@ pub(in super::super) fn peek_operation(
     action: OperationAction,
 ) -> Result<Option<OperationSummary>, String> {
     let (repo, connection) = open_repository(state, repo_id)?;
-    let Some(header) =
-        undo::next_in_line(&connection, repo_id, &state.session_id, action).map_err(db_error)?
+    let Some(header) = undo::next_in_line(&connection, &repo.library, &state.session_id, action)
+        .map_err(db_error)?
     else {
         return Ok(None);
     };
@@ -229,7 +229,7 @@ pub(super) fn summarize(
     })?;
     attach_thumbnails(state, site, connection, &mut samples)?;
     Ok(OperationSummary {
-        repo_id: header.repo_id.clone(),
+        repo_id: site.repo.summary.repo_id.clone(),
         operation_id: operation_id.clone(),
         kind: header.kind,
         actor: header.actor.clone(),
@@ -280,7 +280,7 @@ fn attach_thumbnails(
         connection,
         &site.repo,
         &state.repository_thumbnail_root(&site.repo)?,
-        load_entry_thumbnail_map_for_paths(connection, site.repo_id(), &entries)
+        load_entry_thumbnail_map_for_paths(connection, site.library(), &entries)
             .map_err(db_error)?,
     )?;
     for (sample, entry) in samples.iter_mut().zip(&entries) {
@@ -289,7 +289,7 @@ fn attach_thumbnails(
             None => connection
                 .query_row(
                     "SELECT thumbnail_path FROM assets WHERE repo_id = ?1 AND path = ?2",
-                    params![site.repo_id(), sample.path],
+                    params![site.library(), sample.path],
                     |row| row.get::<_, Option<String>>(0),
                 )
                 .optional()

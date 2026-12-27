@@ -14,17 +14,17 @@ impl LibraryOwners for RepositoryState {
         &self,
         request: &RepositoryMutationRequest,
     ) -> Result<Vec<LibraryOwner>, String> {
-        Opening::creating(self, request)?.owners(self)
+        Opening::creating(self, request)?.owners()
     }
 
     fn of_importing(
         &self,
         request: &RepositoryMutationRequest,
     ) -> Result<Vec<LibraryOwner>, String> {
-        Opening::importing(self, request)?.owners(self)
+        Opening::importing(self, request)?.owners()
     }
 
     fn of_folder(&self, request: &RepositoryFolderRequest) -> Result<Vec<LibraryOwner>, String> {
-        Opening::attaching(self, request)?.owners(self)
+        Opening::attaching(self, request)?.owners()
     }
 }

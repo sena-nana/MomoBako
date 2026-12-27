@@ -32,12 +32,12 @@ impl Candidates {
     /// 取出条件可能命中的素材：先用索引缩小范围，只读这些的内容。条件把范围限在一个文件夹里时，等于人走进了那个文件夹。
     pub(in super::super) fn load(
         connection: &Connection,
-        repo: &RepositorySummary,
+        repo: &RepositoryRecord,
         kinds: &Arc<AssetKinds>,
         condition: &Condition,
         wanted: Wanted<'_>,
     ) -> Result<Self, rusqlite::Error> {
-        let whole = WholeFolders::load(connection, &repo.repo_id, kinds)?;
+        let whole = WholeFolders::load(connection, &repo.library, kinds)?;
         let mut only = search_index::candidates(connection, repo, kinds, condition);
         if let Some(only) = &mut only {
             // 主文件对外的名字和大小是整个文件夹的，索引里没有，总要看一眼。
@@ -57,14 +57,14 @@ impl Candidates {
     /// 读出这些素材（`None` 是整个库）判断条件和展示要用的内容。
     pub(in super::super) fn load_among(
         connection: &Connection,
-        repo: &RepositorySummary,
+        repo: &RepositoryRecord,
         kinds: &Arc<AssetKinds>,
         whole: &WholeFolders,
         condition: &Condition,
         wanted: Wanted<'_>,
         only: Option<&[String]>,
     ) -> Result<Self, rusqlite::Error> {
-        let repo_id = &repo.repo_id;
+        let repo_id = &repo.library;
         let keys = needed_keys(condition, &wanted);
         let mut metadata = load_repository_metadata(connection, repo_id, keys.as_ref(), only)?;
         let mut progress = HashMap::new();
@@ -88,7 +88,7 @@ impl Candidates {
             })
             .collect();
         Ok(Self {
-            repo_name: repo.name.clone(),
+            repo_name: repo.summary.name.clone(),
             kinds: kinds.clone(),
             items,
         })

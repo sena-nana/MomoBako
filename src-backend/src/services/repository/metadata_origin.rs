@@ -78,7 +78,7 @@ pub(super) struct RevisionOrigins {
 
 /// 要写下的一条修订。编号由素材和它的新版本拼成。
 pub(super) struct NewRevision<'a> {
-    pub(super) repo_id: &'a str,
+    pub(super) repo_id: &'a LibraryKey,
     pub(super) asset_id: &'a str,
     pub(super) version: i64,
     pub(super) at: &'a str,

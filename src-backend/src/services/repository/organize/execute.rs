@@ -136,7 +136,7 @@ pub(in super::super) fn run_organize_plan(
         &mut |done, total| emit(progress("organize", label, done, total)),
     )?;
     let result = collect(
-        header.repo_id,
+        request.repo_id.clone(),
         header.operation_id,
         plan_status(header.state),
         &steps,
@@ -197,11 +197,11 @@ pub(in super::super) fn list_organize_plans(
     state: &RepositoryState,
     repo_id: &str,
 ) -> Result<Vec<OrganizePlanSummary>, String> {
-    let (_, connection) = revision::open_repository(state, repo_id)?;
+    let (repo, connection) = revision::open_repository(state, repo_id)?;
     find_headers(
         &connection,
         "repo_id = ?1 AND kind = 'organize' ORDER BY sequence DESC",
-        &[&repo_id],
+        &[&repo.library],
     )
     .map_err(db_error)?
     .into_iter()
@@ -219,7 +219,7 @@ pub(in super::super) fn list_organize_plans(
             step.state == ItemState::Done && step.paths().is_some_and(|(_, to)| !is_temporary(to))
         };
         Ok(OrganizePlanSummary {
-            repo_id: header.repo_id,
+            repo_id: repo_id.to_string(),
             status: plan_status(header.state),
             total: assets(&|_| true),
             moved: assets(&arrived),
