@@ -1,4 +1,4 @@
-//! 动图的画法：看图页压在图片底部的播放钮、进度线和帧号，全屏底部浮条里的同一排，以及卡片上会动的那一层。
+//! 动图的画法：看图页压在图片底部的播放钮、进度线和帧号，全屏底部浮条里和缩放并成一行的同一组，以及卡片上会动的那一层。
 //!
 //! 图片够大时控制压在图片里面，底下垫一片往上淡掉的暗色；图片太小放不下时改成一条深色小条，挨着图片。
 //! 深浅主题一样，图本来就不跟主题变。
@@ -18,10 +18,11 @@ use nana_ui_core::{ControlSize, PointerEventsSpec, PositionSpec, SpacingStep};
 
 use super::{MotionLook, MotionMessage, motion_message};
 use crate::frame_host::CARD_SLOT;
-use crate::shell::field_bind::StyleField;
+use crate::shell::field_bind::{ButtonTooltip, StyleField};
 use crate::shell::files_view::style::row;
 use crate::shell::hot;
 use crate::shell::image_view::{StageLook, cover};
+use crate::shell::inspect_view::image_stage::rule;
 use crate::shell::media_page::on_media::{LINE, LineLook, clock, controls, line_look, tool};
 use crate::shell::player_view::icons;
 use crate::theme_map::MEDIA_CHIP;
@@ -41,8 +42,11 @@ const PILL_BELOW: f32 = 28.0;
 const PILL_ABOVE: f32 = 16.0;
 /// 图片比舞台大时，百分比停在舞台右下角，控制给它让出这么宽。
 const CHIP_ROOM: f32 = 76.0;
-/// 全屏浮条里那一排多宽。
+/// 全屏浮条里控制最宽、最窄多少；同一行别的东西和窗口两边一共占多少；窗口至少多宽才写得下按钮上的字。
 const FULL_WIDTH: f32 = 420.0;
+const FULL_LEAST: f32 = 200.0;
+const FULL_REST: f32 = 340.0;
+const FULL_ROOM: f32 = 840.0;
 const PLAY_ICON: f32 = 20.0;
 /// 一次翻页键走几帧。
 const PAGE_FRAMES: f64 = 10.0;
@@ -125,20 +129,48 @@ pub(in crate::shell) fn on_picture(
     .into_any()
 }
 
-/// 全屏时底部浮条里的那一排。
-pub(in crate::shell) fn full_controls(motion: Signal<Option<MotionLook>>) -> AnyView {
+/// 全屏浮条里控制有多宽：窗口窄时进度线先短下来。舞台还没排版时按最宽的。
+fn full_width(stage: f32) -> f32 {
+    if stage <= 0.0 {
+        return FULL_WIDTH;
+    }
+    (stage - FULL_REST).clamp(FULL_LEAST, FULL_WIDTH)
+}
+
+/// 全屏时窗口窄得放不下整排：「适合窗口」「原始大小」只剩图标。
+pub(in crate::shell) fn full_narrow(motion: bool, look: &StageLook) -> bool {
+    let [width, _] = look.stage;
+    motion && width > 0.0 && width < FULL_ROOM
+}
+
+/// 全屏时底部浮条里的播放钮、进度线和帧号，和缩放同一行，中间隔一条竖线。
+pub(in crate::shell) fn full_controls(
+    motion: Signal<Option<MotionLook>>,
+    look: Signal<StageLook>,
+) -> AnyView {
     when(
         move || motion.with(Option::is_some),
         move || {
-            widget(
+            let style = move || {
+                let width = look.with(|look| full_width(look.stage[0]));
                 row(SpacingStep::Lg)
                     .align(AlignSpec::Center)
                     .grow(0.0)
                     .shrink(0.0)
-                    .width(LengthSpec::Px(FULL_WIDTH)),
+                    .width(LengthSpec::Px(width))
+                    .node_style()
+            };
+            let controls = widget(Stack::row(0.0).style(untrack(style)))
+                .prop::<NodeStyle, StyleField>(style)
+                .children(parts(motion))
+                .key("motion-full");
+            widget(
+                row(SpacingStep::Xs)
+                    .align(AlignSpec::Center)
+                    .grow(0.0)
+                    .shrink(0.0),
             )
-            .children(parts(motion))
-            .key("motion-full")
+            .children((controls, rule()))
         },
     )
     .into_any()
@@ -252,6 +284,7 @@ fn parts(motion: Signal<Option<MotionLook>>) -> Vec<AnyView> {
     let play = widget(tool(icon, label).icon_size(PLAY_ICON))
         .prop::<Icon, fields::icon_button::icon>(move || look().0)
         .prop::<Arc<str>, fields::icon_button::label>(move || Arc::from(look().1))
+        .prop::<Arc<str>, ButtonTooltip>(move || Arc::from(look().1))
         .key("motion-play")
         .on_cx(|_, _: &Activate, cx| {
             cx.dispatch_program_all(motion_message(MotionMessage::Toggle));

@@ -6,12 +6,15 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::Path;
 
+use counting::{motion_fields, Counting, UNCOUNTED};
 use exif::{Exif, In, Rational, Reader, Tag, Value as ExifValue};
 use momobako_mutsuki_plugin_sdk::{
     candidates::{candidates_batch, defaults_batch, put_number, put_text},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
 };
 use serde_json::{Map, Value};
+
+mod counting;
 
 /// 候选的来源名。同一来源再读一次会换掉上一次的候选。
 const SOURCE: &str = "图片信息";
@@ -21,14 +24,12 @@ const HEAD_BYTES: u64 = 1024 * 1024;
 const MAX_TAGGED_BYTES: u64 = 256 * 1024 * 1024;
 /// 同步时一次交来几十个文件，要在单次调用的时限里读完，上限低得多。想要大文件的标签可以手动「读取」。
 const MAX_SYNC_BYTES: u64 = 16 * 1024 * 1024;
-/// 数帧要从头走到尾，但不解画面，比找标签快，上限放宽一些。
-const MAX_SYNC_MOTION_BYTES: u64 = 64 * 1024 * 1024;
 /// 可能会动的扩展名。读过的都写上帧数，静态的写 1。
-const MOTION_EXTENSIONS: &[&str] = &["gif", "png", "webp"];
+const MOTION_EXTENSIONS: &[&str] = &["gif", "png", "apng", "webp"];
 /// 同步时读的扩展名。
 const EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "webp", "gif", "bmp", "ico", "tif", "tiff", "heic", "heif", "avif",
-    "cr2", "nef", "arw", "dng",
+    "jpg", "jpeg", "png", "apng", "webp", "gif", "bmp", "ico", "tif", "tiff", "heic", "heif",
+    "avif", "cr2", "nef", "arw", "dng",
 ];
 /// 上面这些里的相机 RAW，见 [`raw_fields`]。
 const RAW_EXTENSIONS: &[&str] = &["cr2", "nef", "arw", "dng"];
@@ -48,32 +49,39 @@ fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
     let location = request.runtime.plugin_config.get(READ_LOCATION) == Some(&Value::Bool(true));
     match request.method.as_str() {
         // 有方向就是读过了：每次同步都会把全部图片再交来一遍。不看宽度，从 Eagle 导入的图带着宽高，
-        // 但没有拍摄信息，还得读。可能会动的还要有帧数，已经在库里的动图下次同步就补上。
-        "metadata.defaults.batch" => defaults_batch(
-            request,
-            |entry| {
-                let extension = entry.extension.to_lowercase();
-                let extension = extension.as_str();
-                let missing = |key| !entry.metadata.contains_key(key);
-                EXTENSIONS.contains(&extension)
-                    && (missing("orientation")
-                        || (MOTION_EXTENSIONS.contains(&extension) && missing("frameCount")))
-            },
-            |path| read_fields(path, location, MAX_SYNC_BYTES, MAX_SYNC_MOTION_BYTES),
-        ),
+        // 但没有拍摄信息，还得读。可能会动的还要有帧数，已经在库里的动图下次同步就补上；这次数够了的，只缺帧数
+        // 的留到下次。
+        "metadata.defaults.batch" => {
+            let counting = Counting::for_sync();
+            defaults_batch(
+                request,
+                |entry| {
+                    let extension = entry.extension.to_lowercase();
+                    let extension = extension.as_str();
+                    let missing = |key| !entry.metadata.contains_key(key);
+                    EXTENSIONS.contains(&extension)
+                        && (missing("orientation")
+                            || (MOTION_EXTENSIONS.contains(&extension)
+                                && missing("frameCount")
+                                && missing(UNCOUNTED)
+                                && !counting.spent()))
+                },
+                |path| read_fields(path, location, MAX_SYNC_BYTES, &counting),
+            )
+        }
         _ => candidates_batch(request, SOURCE, |path| {
-            read_fields(path, location, MAX_TAGGED_BYTES, u64::MAX)
+            read_fields(path, location, MAX_TAGGED_BYTES, &Counting::unlimited())
         }),
     }
 }
 
-/// 读一张图的尺寸、EXIF 和帧数。没有 EXIF 很常见，只交回尺寸。文件比 `limit` 大时不找标签，比
-/// `motion_limit` 大时不数帧。
+/// 读一张图的尺寸、EXIF 和帧数。没有 EXIF 很常见，只交回尺寸。文件比 `limit` 大时不找标签，
+/// 数帧读多少由 `counting` 管。
 fn read_fields(
     path: &Path,
     location: bool,
     limit: u64,
-    motion_limit: u64,
+    counting: &Counting,
 ) -> Result<Map<String, Value>, String> {
     if has_extension(path, RAW_EXTENSIONS) {
         return raw_fields(path, location);
@@ -90,30 +98,9 @@ fn read_fields(
         exif_fields(&exif, location, &mut fields);
     }
     if has_extension(path, MOTION_EXTENSIONS) {
-        motion_fields(path, motion_limit, &mut fields);
+        motion_fields(path, counting, &mut fields);
     }
     Ok(fields)
-}
-
-/// 有几帧，会动的再写放一遍多久。静态的写 1，下次同步就不再读。数不出来的留空，记一行原因。
-fn motion_fields(path: &Path, limit: u64, fields: &mut Map<String, Value>) {
-    let counted = File::open(path).and_then(|file| {
-        let small = file.metadata()?.len() <= limit;
-        let mut file = BufReader::new(file);
-        small.then(|| momobako_motion::read(&mut file)).transpose()
-    });
-    match counted {
-        Ok(Some(motion)) => {
-            // 扩展名写成 png 的 JPEG 这类认不出帧，也不会动。
-            let frames = motion.as_ref().map_or(1, |motion| motion.frames.len());
-            put_number(fields, "frameCount", Some(frames as u64));
-            if let Some(motion) = motion.filter(momobako_motion::Motion::animated) {
-                put_number(fields, "durationMs", Some(motion.duration_ms()));
-            }
-        }
-        Ok(None) => eprintln!("image parser leaves the frames of a large picture unread"),
-        Err(error) => eprintln!("image parser cannot count the frames: {error}"),
-    }
 }
 
 /// 读一张相机 RAW 的标签。
@@ -432,13 +419,21 @@ mod tests {
         request.method = DEFAULTS_BATCH.into();
         let read = serde_json::json!({ "orientation": "横向" });
         let counted = serde_json::json!({ "orientation": "横向", "frameCount": 1 });
+        let uncounted = serde_json::json!({ "orientation": "横向", "framesUncounted": true });
         request.payload = serde_json::json!({ "entries": [
             { "path": "动", "absolutePath": moving, "extension": "gif", "metadata": read },
             { "path": "静", "absolutePath": still, "extension": "GIF", "metadata": read },
             { "path": "读过", "absolutePath": still, "extension": "gif", "metadata": counted },
+            { "path": "没数", "absolutePath": still, "extension": "gif", "metadata": uncounted },
         ] });
         let answer = handle_call(request).expect("batch");
-        let large = read_fields(&moving, false, MAX_SYNC_BYTES, 100).expect("fields");
+        let large = read_fields(
+            &moving,
+            false,
+            MAX_SYNC_BYTES,
+            &Counting::new(100, 1000, None),
+        )
+        .expect("fields");
         let _ = std::fs::remove_dir_all(root);
         let found = answer["defaultsByPath"].as_object().expect("defaults");
         assert_eq!(found.len(), 2);
@@ -449,6 +444,37 @@ mod tests {
         assert_eq!(found["静"]["frameCount"], 1);
         assert!(found["静"].get("durationMs").is_none());
         assert!(!large.contains_key("frameCount") && large.contains_key("width"));
+        assert_eq!(large[UNCOUNTED], true, "太大的记一笔，下次不再读");
+    }
+
+    /// 一次调用数够了就停：已经读的照交，后面的尺寸不受影响，只缺帧数的留到下次。
+    #[test]
+    fn counting_stops_when_the_call_has_read_enough() {
+        let root = std::env::temp_dir().join(format!("momobako-budget-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let path = root.join("a.gif");
+        let mut gif = b"GIF89a\x06\0\x04\0\0\0\0".to_vec();
+        gif.extend(b"\x2C\0\0\0\0\x06\0\x04\0\0\x02\x02\x44\x51\0".repeat(3));
+        gif.push(0x3B);
+        std::fs::write(&path, &gif).expect("gif");
+        let read = |counting: &Counting| {
+            read_fields(&path, false, MAX_SYNC_BYTES, counting).expect("fields")
+        };
+        // 认格式要先读一遍开头，小文件等于读两遍；三遍的份额够一个半文件。
+        let counting = Counting::new(1000, gif.len() as u64 * 3, None);
+        assert_eq!(read(&counting)["frameCount"], 3);
+        assert!(!counting.spent());
+        for _ in 0..2 {
+            let later = read(&counting);
+            assert!(!later.contains_key("frameCount") && !later.contains_key(UNCOUNTED));
+            assert_eq!(later["width"], 6);
+            assert!(counting.spent());
+        }
+        // 头一个就把时间用完的，下次也读不完，记一笔。
+        let slow = Counting::new(1000, 1000, Some(std::time::Duration::ZERO));
+        assert_eq!(read(&slow)[UNCOUNTED], true);
+        assert!(!read(&slow).contains_key(UNCOUNTED), "后面的留到下次");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// 没有标签的 JPEG 只看开头，照样有尺寸，不当成坏文件。
@@ -461,7 +487,7 @@ mod tests {
         bytes.resize(3 * HEAD_BYTES as usize, 0);
         let path = std::env::temp_dir().join(format!("momobako-plain-{}.jpg", std::process::id()));
         std::fs::write(&path, bytes).expect("photo");
-        let fields = read_fields(&path, false, MAX_SYNC_BYTES, u64::MAX);
+        let fields = read_fields(&path, false, MAX_SYNC_BYTES, &Counting::unlimited());
         let _ = std::fs::remove_file(&path);
         assert_eq!(
             Value::Object(fields.expect("fields")),
@@ -477,9 +503,9 @@ mod tests {
         bytes.resize(2 * HEAD_BYTES as usize, 0);
         let path = std::env::temp_dir().join(format!("momobako-raw-{}.NEF", std::process::id()));
         std::fs::write(&path, bytes).expect("photo");
-        let fields = read_fields(&path, false, MAX_SYNC_BYTES, u64::MAX);
+        let fields = read_fields(&path, false, MAX_SYNC_BYTES, &Counting::unlimited());
         std::fs::write(&path, b"not a raw").expect("bad file");
-        let bad = read_fields(&path, false, MAX_SYNC_BYTES, u64::MAX);
+        let bad = read_fields(&path, false, MAX_SYNC_BYTES, &Counting::unlimited());
         let _ = std::fs::remove_file(&path);
         assert_eq!(
             Value::Object(fields.expect("fields")),
@@ -513,7 +539,7 @@ mod tests {
         bytes[next..next + 4].copy_from_slice(&0xFFFF_FFF0_u32.to_be_bytes());
         let path = std::env::temp_dir().join(format!("momobako-exif-{}.jpg", std::process::id()));
         std::fs::write(&path, bytes).expect("photo");
-        let fields = read_fields(&path, false, MAX_TAGGED_BYTES, u64::MAX);
+        let fields = read_fields(&path, false, MAX_TAGGED_BYTES, &Counting::unlimited());
         let _ = std::fs::remove_file(&path);
         let fields = fields.expect("fields");
         assert_eq!(fields["orientation"], "纵向");

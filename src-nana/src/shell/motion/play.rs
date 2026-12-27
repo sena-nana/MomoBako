@@ -62,6 +62,11 @@ impl Player {
         self.playing
     }
 
+    /// 用户自己停住的，或者放完以后又拖到了别处；自己放完停下的不算。
+    pub(crate) fn stopped(&self) -> bool {
+        !self.playing && !self.finished
+    }
+
     pub(crate) fn held(&self) -> bool {
         self.held
     }
@@ -151,6 +156,11 @@ impl Player {
 
     /// 放完一遍：还有就从头，没有就停在这里。
     fn lap(&mut self) {
+        // 停着时翻到了坏掉的地方，不算放完。
+        if !self.playing {
+            self.go_on(self.index);
+            return;
+        }
         self.laps = self.laps.saturating_add(1);
         if self.info.plays.is_some_and(|plays| self.laps >= plays) {
             self.playing = false;

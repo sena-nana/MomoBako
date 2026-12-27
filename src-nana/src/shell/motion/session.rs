@@ -2,12 +2,15 @@
 //!
 //! 每段动画一个线程，跟着播放头往前解，解好的帧放在一块按字节封顶的缓存里；整段放得下时放一遍就不用再解，
 //! 放不下时只留播放头前后的一段。所有动图合起来同时最多解 [`RUNNING`] 帧，别的排队。
-//! 句柄放掉、窗口看不见时线程停下，界面线程只取解好的帧，从不等解码。
+//! 解码一步只走一帧，两步之间放开名额，看句柄还在不在、播放头是不是换了地方；等解码插件时不占名额。
+//! 句柄放掉、窗口看不见时线程停下，界面线程只取解好的帧，从不等解码。整段都解好以后线程收工，文件跟着关上；
+//! 文件要改名、移动、删除时由界面调 [`Session::close`] 提前收工。
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
-use crate::backend::services::image_codec::{AnimationFrame, FrameReader};
+use crate::backend::services::image_codec::{AnimationFrame, FrameReader, FrameStep};
 
 /// 同时最多解几帧。
 const RUNNING: usize = 2;
@@ -74,6 +77,17 @@ struct Inner {
     /// 看不见，先不解。
     resting: bool,
     closed: bool,
+    /// 解码线程还在，文件可能开着。
+    working: bool,
+}
+
+/// 解码线程活着的凭据，线程关掉文件以后放掉它。
+pub(crate) struct Working(Arc<Shared>);
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        self.0.change(|inner| inner.working = false);
+    }
 }
 
 /// 缓存里留哪一段：播放头前面几帧，后面（含它自己）几帧。
@@ -116,6 +130,22 @@ impl Session {
         })
     }
 
+    /// 解码线程还没关掉文件。整段都解好、或者线程没有起来时不占文件。
+    pub(crate) fn holds_file(&self) -> bool {
+        self.0.0.lock().working
+    }
+
+    /// 不再解，等线程把文件关上，最多等 `limit`。返回关上了没有。
+    pub(crate) fn close(&self, limit: Duration) -> bool {
+        self.0.0.change(|inner| inner.closed = true);
+        let shared = &self.0.0;
+        let waited = shared
+            .changed
+            .wait_timeout_while(shared.lock(), limit, |inner| inner.working)
+            .unwrap_or_else(PoisonError::into_inner);
+        !waited.0.working
+    }
+
     /// 看不见时歇着，看得见了接着解。
     pub(crate) fn rest(&self, resting: bool) {
         self.0.0.change(|inner| inner.resting = resting);
@@ -133,11 +163,22 @@ impl Shared {
         answer
     }
 
-    /// 等到有要解的帧。`next` 是接着往下读最省的那一帧。收工时没有。
+    /// 要起解码线程了。返回的凭据交给线程，线程关掉文件以后放掉。
+    pub(crate) fn work(self: &Arc<Self>) -> Working {
+        self.change(|inner| inner.working = true);
+        Working(self.clone())
+    }
+
+    /// 界面已经不要了。
+    pub(crate) fn closed(&self) -> bool {
+        self.lock().closed
+    }
+
+    /// 等到有要解的帧。`next` 是接着往下读最省的那一帧。界面不要了、或者整段都解好了时没有。
     fn next_job(&self, next: usize) -> Option<usize> {
         let mut inner = self.lock();
         loop {
-            if inner.closed {
+            if inner.closed || inner.complete(self.budget) {
                 return None;
             }
             if !inner.resting
@@ -166,6 +207,8 @@ impl Shared {
     fn cut(&self, index: usize) {
         self.change(|inner| {
             inner.total = Some(index);
+            inner.frames.retain(|at, _| *at < index);
+            inner.bytes = inner.frames.values().map(|frame| frame.rgba.len()).sum();
             inner.awaited = false;
             // 一帧都没有，没什么可等的了。
             inner.closed |= index == 0;
@@ -174,6 +217,11 @@ impl Shared {
 }
 
 impl Inner {
+    /// 整段都在缓存里，也放得下：以后不会再挤掉哪一帧，不用再读文件。
+    fn complete(&self, budget: usize) -> bool {
+        self.total == Some(self.frames.len()) && self.window(budget).is_none()
+    }
+
     /// 按已经解出的帧多大，算缓存里放得下哪一段。整段放得下时没有。
     fn window(&self, budget: usize) -> Option<Window> {
         let total = self.total.unwrap_or(0);
@@ -267,7 +315,7 @@ impl Drop for Turn<'_> {
     }
 }
 
-/// 解码线程做的事，到句柄放掉为止。界面等着的那一帧解好、或者动画到头了，叫一次 `ready`。
+/// 解码线程做的事，到句柄放掉或者整段解好为止。界面等着的那一帧解好、或者动画到头了，叫一次 `ready`。
 pub(crate) fn run(
     shared: &Shared,
     reader: &mut dyn FrameReader,
@@ -278,22 +326,31 @@ pub(crate) fn run(
     let total = reader.info().frames;
     shared.change(|inner| inner.total = Some(total));
     let mut next = 0;
+    // 正往后走，路过到第几帧了；这时出错是它坏了，不是要的那一帧。
+    let mut passing = None;
+    // 每走一步都重新问要哪一帧，往后跳很多帧的途中也能停下或改主意。
     while let Some(index) = shared.next_job(next) {
-        let read = {
+        let step = reader.prepare(index).and_then(|()| {
             let _turn = gate.enter();
-            reader.read(index)
-        };
-        match read {
-            Ok(frame) => {
+            reader.step(index)
+        });
+        match step {
+            Ok(FrameStep::Passed(at)) => {
+                next = at;
+                passing = Some(at);
+            }
+            Ok(FrameStep::Ready(frame)) => {
                 next = index + 1;
+                passing = None;
                 if shared.store(index, frame.into()) {
                     ready();
                 }
             }
             Err(error) => {
-                eprintln!("Nana 动图第 {} 帧起解不出来：{name}：{error}", index + 1);
+                let broken = passing.take().map_or(index, |at| index.min(at));
+                eprintln!("Nana 动图第 {} 帧起解不出来：{name}：{error}", broken + 1);
                 next = 0;
-                shared.cut(index);
+                shared.cut(broken);
                 ready();
             }
         }

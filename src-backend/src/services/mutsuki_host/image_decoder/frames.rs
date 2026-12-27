@@ -1,6 +1,7 @@
 //! 解码插件的「逐帧读取」：清单写了 `imageDecoder.frames` 的扩展名，一批一批地向插件要合成好的帧。
 //!
 //! 插件把一批帧写成一个动图文件（只有一帧时写成一张图），宿主用自己的逐帧解码读，读完这一批再要下一批。
+//! 等插件和读这一批是分开的两步（[`FrameReader::prepare`] 和 [`FrameReader::step`]），等的时候不占宿主的解码名额。
 
 use std::path::{Path, PathBuf};
 
@@ -8,7 +9,7 @@ use serde::Deserialize;
 
 use super::{Decoder, OutputFile, MAX_OUTPUT};
 use crate::services::image_codec::{
-    self, shrink, AnimationFrame, AnimationInfo, FileFrames, FrameReader,
+    self, shrink, AnimationFrame, AnimationInfo, Backdrop, FileFrames, FrameReader, FrameStep,
 };
 use crate::services::mutsuki_host::file_call::{call_for_file, FailedFor, FileFailure};
 
@@ -38,6 +39,18 @@ pub(super) struct PluginFrames {
     max_edge: u32,
     info: AnimationInfo,
     batch: Batch,
+    /// 插件写好了、还没打开的下一批。
+    written: Option<Written>,
+    /// 透明动图垫的底色，整段定一次，每一批都用它。
+    backdrop: Option<Backdrop>,
+}
+
+/// 插件写好的一批，还没打开。
+struct Written {
+    first: usize,
+    count: usize,
+    reply: FramesReply,
+    file: OutputFile,
 }
 
 /// 手上这一批。文件跟着它删。
@@ -51,6 +64,7 @@ struct Batch {
 enum Pictures {
     Moving(Box<FileFrames>),
     /// 这一批只有一帧，插件写成了一张图。
+    /// 透明的还没垫底色。
     Single(image::RgbaImage),
 }
 
@@ -61,17 +75,22 @@ impl PluginFrames {
         path: &Path,
         max_edge: u32,
     ) -> Result<Option<Self>, FileFailure> {
-        let (reply, batch) = ask(&decoder, path, 0, FIRST_BATCH, max_edge)?;
-        if reply.frame_count <= 1 {
+        let written = ask(&decoder, path, 0, FIRST_BATCH, max_edge)?;
+        let (frames, plays) = (written.reply.frame_count, written.reply.loop_count);
+        let told = (written.reply.width, written.reply.height);
+        if frames <= 1 {
             return Ok(None);
         }
+        let batch = written
+            .open(max_edge, None)
+            .map_err(|reason| FileFailure::File(reason, FailedFor::Size(max_edge)))?;
         let (width, height) = batch.size();
         let info = AnimationInfo {
-            frames: reply.frame_count.min(MAX_FRAMES),
-            width: reply.width.unwrap_or(width).max(width),
-            height: reply.height.unwrap_or(height).max(height),
+            frames: frames.min(MAX_FRAMES),
+            width: told.0.unwrap_or(width).max(width),
+            height: told.1.unwrap_or(height).max(height),
             delays: Vec::new(),
-            plays: reply.loop_count.filter(|plays| *plays > 0),
+            plays: plays.filter(|plays| *plays > 0),
         };
         Ok(Some(Self {
             decoder,
@@ -79,6 +98,8 @@ impl PluginFrames {
             max_edge,
             info,
             batch,
+            written: None,
+            backdrop: None,
         }))
     }
 
@@ -97,18 +118,31 @@ impl FrameReader for PluginFrames {
         &self.info
     }
 
-    fn read(&mut self, index: usize) -> Result<AnimationFrame, String> {
+    fn prepare(&mut self, index: usize) -> Result<(), String> {
         if index >= self.info.frames {
             return Err("没有这一帧".into());
         }
-        let last = self.batch.first + self.batch.delays.len();
-        if !(self.batch.first..last).contains(&index) {
+        let written = self
+            .written
+            .as_ref()
+            .is_some_and(|written| written.first == index);
+        if !self.batch.holds(index) && !written {
             let count = self.batch_size().min(self.info.frames - index);
-            let (_, batch) = ask(&self.decoder, &self.path, index, count, self.max_edge)
+            let written = ask(&self.decoder, &self.path, index, count, self.max_edge)
                 .map_err(FileFailure::into_reason)?;
-            self.batch = batch;
+            self.written = Some(written);
         }
-        self.batch.read(index, self.max_edge)
+        Ok(())
+    }
+
+    fn step(&mut self, index: usize) -> Result<FrameStep, String> {
+        if let Some(written) = self.written.take() {
+            self.batch = written.open(self.max_edge, self.backdrop)?;
+        }
+        if !self.batch.holds(index) {
+            return Err("解码插件还没有交出这一帧".into());
+        }
+        self.batch.step(index, self.max_edge, &mut self.backdrop)
     }
 }
 
@@ -120,66 +154,95 @@ impl Batch {
         }
     }
 
-    fn read(&mut self, index: usize, max_edge: u32) -> Result<AnimationFrame, String> {
+    fn holds(&self, index: usize) -> bool {
+        (self.first..self.first + self.delays.len()).contains(&index)
+    }
+
+    /// 往第 `index` 帧走一步。`backdrop` 还没定时由这一批里第一张有内容的帧定下。
+    fn step(
+        &mut self,
+        index: usize,
+        max_edge: u32,
+        backdrop: &mut Option<Backdrop>,
+    ) -> Result<FrameStep, String> {
         let at = index - self.first;
         let image = match &mut self.pictures {
-            Pictures::Moving(frames) => frames.read(at)?.image,
-            Pictures::Single(image) => shrink(image.clone(), max_edge),
+            Pictures::Moving(frames) => {
+                let step = frames.step(at)?;
+                *backdrop = backdrop.or(frames.backdrop());
+                match step {
+                    FrameStep::Ready(frame) => frame.image,
+                    FrameStep::Passed(next) => return Ok(FrameStep::Passed(self.first + next)),
+                }
+            }
+            Pictures::Single(image) => {
+                *backdrop = backdrop.or_else(|| Backdrop::of(image));
+                let mut image = image.clone();
+                backdrop.unwrap_or_default().lay(&mut image);
+                shrink(image, max_edge)
+            }
         };
-        Ok(AnimationFrame {
+        Ok(FrameStep::Ready(AnimationFrame {
             index,
             delay_ms: self.delays.get(at).copied().ok_or("没有这一帧")?,
             image,
-        })
+        }))
     }
 }
 
-/// 向插件要 `first` 起的 `count` 帧。写的帧数和时长对不上时，按少的那个算。
+/// 向插件要 `first` 起的 `count` 帧，等它写完。
 fn ask(
     decoder: &Decoder,
     path: &Path,
     first: usize,
     count: usize,
     max_edge: u32,
-) -> Result<(FramesReply, Batch), FileFailure> {
-    let file = |reason: String| FileFailure::File(reason, FailedFor::Size(max_edge));
-    let output = decoder.output()?;
-    let mut payload = decoder.payload(path, &output, max_edge)?;
+) -> Result<Written, FileFailure> {
+    let failed = |reason: String| FileFailure::File(reason, FailedFor::Size(max_edge));
+    let file = decoder.output()?;
+    let mut payload = decoder.payload(path, &file, max_edge)?;
     payload["first"] = first.into();
     payload["count"] = count.into();
     let reply = call_for_file(&decoder.plugin_id, &decoder.action, payload, max_edge)?;
-    let mut reply = serde_json::from_value::<FramesReply>(reply)
-        .map_err(|error| file(format!("解码插件的结果看不懂：{error}")))?;
-    output.check(MAX_OUTPUT).map_err(file)?;
-    let opened = FileFrames::open(&output.0, max_edge)
-        .map_err(|error| file(format!("解码插件写的帧读不出来：{error}")))?;
-    let (pictures, written) = match opened {
-        Some(frames) => {
-            let written = frames.info().frames;
-            (Pictures::Moving(Box::new(frames)), written)
-        }
-        None => {
-            let image = image_codec::decode_file(&output.0, max_edge)
-                .map_err(|error| file(format!("解码插件写的帧读不出来：{error}")))?;
-            (
-                Pictures::Single(image_codec::flatten(image).into_rgba8()),
-                1,
-            )
-        }
-    };
-    let mut delays = std::mem::take(&mut reply.delays_ms);
-    delays.truncate(written.min(count));
-    if delays.is_empty() {
-        return Err(file("解码插件没有写每一帧停多久".into()));
-    }
-    for delay in &mut delays {
-        *delay = momobako_motion::shown_delay(*delay);
-    }
-    let batch = Batch {
+    let reply = serde_json::from_value::<FramesReply>(reply)
+        .map_err(|error| failed(format!("解码插件的结果看不懂：{error}")))?;
+    file.check(MAX_OUTPUT).map_err(failed)?;
+    Ok(Written {
         first,
-        delays,
-        pictures,
-        _file: output,
-    };
-    Ok((reply, batch))
+        count,
+        reply,
+        file,
+    })
+}
+
+impl Written {
+    /// 打开插件写的文件。写的帧数和时长对不上时，按少的那个算。
+    fn open(self, max_edge: u32, backdrop: Option<Backdrop>) -> Result<Batch, String> {
+        let failed = |error: String| format!("解码插件写的帧读不出来：{error}");
+        let (pictures, written) = match FileFrames::open(&self.file.0, max_edge).map_err(failed)? {
+            Some(frames) => {
+                let written = frames.info().frames;
+                let frames = frames.with_backdrop(backdrop);
+                (Pictures::Moving(Box::new(frames)), written)
+            }
+            None => {
+                let image = image_codec::decode_file(&self.file.0, max_edge).map_err(failed)?;
+                (Pictures::Single(image.into_rgba8()), 1)
+            }
+        };
+        let mut delays = self.reply.delays_ms;
+        delays.truncate(written.min(self.count));
+        if delays.is_empty() {
+            return Err("解码插件没有写每一帧停多久".into());
+        }
+        for delay in &mut delays {
+            *delay = momobako_motion::shown_delay(*delay);
+        }
+        Ok(Batch {
+            first: self.first,
+            delays,
+            pictures,
+            _file: self.file,
+        })
+    }
 }

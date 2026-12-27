@@ -3,16 +3,16 @@
 //! 流式播放一直开着文件，Windows 上开着的文件（和它所在的文件夹）不能改名、移动。所以变更交出去之前，
 //! 当前项在受影响的范围里就停下、记住位置、关掉会话；变更成功以后队列里的路径跟着换，再按播放从原位置接着放。
 //! 变更途中按播放或切到受影响的条目时先等着，有了结果再装，免得又占住文件。
-//! 不受影响的播放不打断。
+//! 不受影响的播放不打断。看图页和卡片上的动图走同一套：还占着文件的先放开，见 `shell/motion.rs` 的 `let_go`。
 
 use std::time::Duration;
 
 use super::super::files::{FilesEffect, OrganizeEffect, normalize_path};
-use super::super::{ShellViewModel, playback_progress};
+use super::super::{ShellViewModel, motion, playback_progress};
 use super::{PlayerEffect, PlayerState};
 
 /// 等解码线程关掉文件的上限。平时几毫秒就关了；磁盘卡住时不拖着窗口，变更照样交出去，失败会报出来。
-const CLOSE_LIMIT: Duration = Duration::from_millis(300);
+pub(in crate::shell) const CLOSE_LIMIT: Duration = Duration::from_millis(300);
 
 /// 一次变更动到哪些文件。
 #[derive(Clone, Debug)]
@@ -107,6 +107,12 @@ impl Change {
     }
 }
 
+/// `path` 正在改名、移动或删除，还没有结果。
+pub(in crate::shell) fn changing(model: &ShellViewModel, repo_id: &str, path: &str) -> bool {
+    let mut changes = model.player.changes.iter();
+    changes.any(|change| change.covers(Some(repo_id), path))
+}
+
 /// 归约收尾：先定好资源库的变更锁，再记下排着的变更；当前项被动到时，开着的放开，正要装载的等变更有结果再装。
 pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
     let repo_id = model.workspace.active_repo_id.as_deref();
@@ -123,6 +129,7 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
             changes.push(change);
         }
     }
+    motion::let_go(model);
     let player = &model.player;
     let blocked = player.current_item().is_some_and(|item| {
         let mut changes = player.changes.iter();
@@ -166,6 +173,9 @@ pub(in crate::shell) fn settled(
     if player.repo_id.as_deref() == Some(repo_id) {
         player.follow_moves(moved);
     }
+    model
+        .motion
+        .follow_moves(repo_id, |path| moved_to(path, moved));
     if model.inspect.current_repo_id() == Some(repo_id) {
         let open = model.inspect.open_path();
         if let Some(path) = open.and_then(|path| moved_to(path, moved)) {

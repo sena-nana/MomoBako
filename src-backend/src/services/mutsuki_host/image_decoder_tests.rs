@@ -202,6 +202,20 @@ fn a_plugin_hands_over_frames_in_batches() {
             .collect::<Vec<_>>();
         gif((4, 2), None, &frames)
     };
+    // 左边有颜色、右边透明的。
+    let half = |colors: &[[u8; 4]]| {
+        let clear = Patch::filled((0, 0), (4, 2), [0; 4], After::Keep).pixels;
+        let frames = colors
+            .iter()
+            .map(|color| {
+                let mut frame = Patch::filled((0, 0), (4, 2), *color, After::Clear);
+                (frame.pixels[2..4]).copy_from_slice(&clear[2..4]);
+                (frame.pixels[6..8]).copy_from_slice(&clear[6..8]);
+                frame
+            })
+            .collect::<Vec<_>>();
+        gif((4, 2), None, &frames)
+    };
     let mut plugin = decoder(&["arq", "still"]);
     plugin["contributes"]["imageDecoder"]["frames"] =
         json!({ "action": "image.frames", "extensions": [".ARQ"] });
@@ -216,6 +230,9 @@ fn a_plugin_hands_over_frames_in_batches() {
             ("0-4", &batch(&[RED, GREEN, BLUE, RED])),
             ("4-1", &batch(&[GREEN])),
             ("0-5", &batch(&[RED, GREEN, BLUE, RED])),
+            ("透/透.arq", b"5"),
+            ("透/0-4", &half(&[[20, 20, 20, 255]; 4])),
+            ("透/4-1", &half(&[[250, 250, 250, 255]])),
         ],
     );
     let query = RepositoryQueryService::new(library.fixture.runtime.clone());
@@ -245,6 +262,14 @@ fn a_plugin_hands_over_frames_in_batches() {
     assert_eq!(color(&mut frames, 4), (GREEN, 40));
     assert_eq!(color(&mut frames, 0), (RED, 40));
     assert_eq!(library.calls()[before..], ["4-1", "0-5"]);
+
+    // 透明的底色整段定一次：后面一批的内容偏浅，也接着用第一批定下的。
+    let mut frames = open("透/透.arq").unwrap().expect("会动");
+    let corner = |frames: &mut Box<dyn crate::services::image_codec::FrameReader>, index| {
+        frames.read(index).unwrap().image.get_pixel(3, 0).0
+    };
+    let first = corner(&mut frames, 0);
+    assert_eq!(corner(&mut frames, 4), first);
 
     // 第二批插件没写出来：前面的照放，到这里说原因。
     let mut frames = open("坏.arq").unwrap().expect("会动");

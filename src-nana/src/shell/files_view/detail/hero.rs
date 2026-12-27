@@ -9,6 +9,7 @@ use nana_ui::runtime::{
 use nana_ui_core::{ControlSize, PaintTransform, SpacingStep};
 
 use super::super::super::ShellMessage;
+use super::super::super::field_bind::ButtonTooltip;
 use super::super::super::files::FilesMessage;
 use super::super::super::input::InputMessage;
 use super::super::cards::{PreviewLook, preview_box, round};
@@ -48,6 +49,9 @@ pub(super) fn hero(preview: Signal<PreviewLook>, target: Signal<HeroTarget>, key
         .prop::<std::sync::Arc<str>, nana_ui::runtime::view::fields::icon_button::label>(
             move || target.with(|target| target.open.unwrap_or("打开预览").into()),
         )
+        .prop::<std::sync::Arc<str>, ButtonTooltip>(move || {
+            target.with(|target| target.open.unwrap_or("打开预览").into())
+        })
         .visible(move || target.with(|target| target.open.is_some()))
         .on_cx(move |_, _: &Activate, cx| {
             cx.dispatch_program_all(file_message(FilesMessage::OpenRow(path())))

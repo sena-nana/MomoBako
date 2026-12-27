@@ -496,10 +496,13 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
         frame = frame.with_layout(|layout| layout.align_self = Some(AlignSpec::Start));
     }
     let path = cell.path.clone();
+    // 列表和横条不盖那几层，动图不在上面放。
+    let layered = geometry.look.map_or(!list, |look| look != CardLook::Bar);
     widget(frame)
         .on_cx(move |_, event: &PointerHoverChanged, cx| {
             hover.try_set_if_changed(event.hovered);
-            if let Some(message) = hover::hover_motion(&path, item, event.hovered) {
+            let message = layered.then(|| hover::hover_motion(&path, item, event.hovered));
+            if let Some(message) = message.flatten() {
                 cx.dispatch_program_all(message);
             }
         })

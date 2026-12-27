@@ -27,9 +27,12 @@ pub(crate) fn effects(
         let query = services.repository_query.clone();
         let host = context.clone();
         let path = open.path.clone();
+        let working = open.shared.work();
         let started = std::thread::Builder::new()
             .name("momobako-motion".into())
             .spawn(move || {
+                // 最后才放掉：那时文件已经关上，等着改名、删除的一头可以接着做。
+                let _working = working;
                 let send = |message| host.dispatch(motion_message(message));
                 let work = AssertUnwindSafe(|| play(open, &query, &send));
                 if catch_unwind(work).is_err() {
@@ -51,6 +54,10 @@ fn play(
     send: &impl Fn(MotionMessage),
 ) {
     let id = open.shared.id;
+    // 线程起来以前界面就不要了，不去开文件。
+    if open.shared.closed() {
+        return;
+    }
     let request = FileReadRequest {
         repo_id: open.repo_id,
         path: open.path.clone(),

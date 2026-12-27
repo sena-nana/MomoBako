@@ -178,3 +178,65 @@ fn a_huge_canvas_is_not_played() {
     assert_eq!(image.dimensions(), (100, 25));
     assert_eq!(frames.info().width, 400);
 }
+
+/// 隔行的局部帧比画布窄时，每一行都在自己的位置上。扩展名写成 `.apng` 一样认。
+#[test]
+fn a_narrow_interlaced_frame_is_not_scrambled() {
+    let colors = [RED, GREEN, BLUE];
+    let patch = Patch {
+        pixels: (0..15).map(|at| colors[at % 3]).collect(),
+        ..Patch::filled((4, 2), (3, 5), RED, After::Keep)
+    };
+    let base = Patch::filled((0, 0), (9, 8), [9, 9, 9, 255], After::Keep);
+    let file = TempFile::new("adam7.apng", &interlaced_apng((9, 8), &[base, patch]));
+    let image = file.open().read(1).unwrap().image;
+    for (x, y, pixel) in image.enumerate_pixels() {
+        let inside = (4..7).contains(&x) && (2..7).contains(&y);
+        let wanted = if inside {
+            colors[(x - 4) as usize]
+        } else {
+            [9, 9, 9, 255]
+        };
+        assert_eq!(pixel.0, wanted, "{x} {y}");
+    }
+}
+
+/// 图像数据自己写的大小和帧表不一样、或者超出画布的 WebP 帧不解，免得按它分配内存。
+#[test]
+fn a_webp_frame_that_lies_about_its_size_is_refused() {
+    let whole = webp((4, 2), 0, &story(After::Clear));
+    let at = whole
+        .windows(4)
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == b"VP8L")
+        .nth(1)
+        .expect("第二帧")
+        .0;
+    // 标记后面 4 字节里是宽高，改成 16384 见方。
+    let mut bytes = whole.clone();
+    bytes[at + 9..at + 12].fill(0xFF);
+    bytes[at + 12] |= 0x0F;
+    let file = TempFile::new("lie.webp", &bytes);
+    let mut frames = file.open();
+    assert!(frames.read(0).is_ok());
+    let error = frames.read(1).unwrap_err();
+    assert!(error.contains("16384 × 16384"), "{error}");
+
+    // 第二帧往右挪到画布外面。
+    let mut bytes = whole;
+    let head = at - 16;
+    bytes[head] = 2;
+    let file = TempFile::new("outside.webp", &bytes);
+    assert!(file.open().read(1).unwrap_err().contains("超出了画布"));
+}
+
+/// 一步只解一帧，路过的只说走到了哪。
+#[test]
+fn one_step_reads_one_frame() {
+    let file = TempFile::new("step.gif", &gif((4, 2), Some(0), &story(After::Restore)));
+    let mut frames = file.open();
+    for at in 1..=2 {
+        assert!(matches!(frames.step(2), Ok(FrameStep::Passed(next)) if next == at));
+    }
+    assert!(matches!(frames.step(2), Ok(FrameStep::Ready(frame)) if frame.index == 2));
+}

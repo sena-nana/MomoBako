@@ -3,11 +3,14 @@
 //! 最多同时开着两段：看图页的一段和指针底下那张卡片的一段。换了素材、离开预览、切到别的面板时看图页的
 //! 放掉；窗口看不见时两段都停着不解。帧从 `session.rs` 的解码线程来，播放头在 `play.rs`，画面由宿主写进
 //! 纹理（`frame_host.rs`），画面上的控制和卡片上会动的那一层在 `view.rs`。
+//!
+//! 文件要改名、移动或删除时，还占着文件的一段先放开（[`yield_files`]），变更有了结果再开。
 
 use std::sync::Arc;
 
 use super::files::{FileContext, FileRow};
 use super::inspect_view::{draws_image, list_fact_row};
+use super::player::yield_files;
 use super::view_part_primary::RouteKey;
 use super::{ShellMessage, ShellViewModel, files_view, launch_page};
 use crate::backend::services::image_codec::AnimationInfo;
@@ -25,7 +28,7 @@ pub(crate) use play::Player;
 use session::{Frame, Session, Shared};
 #[cfg(test)]
 use view::MotionPlace;
-pub(super) use view::{CardMotion, card_layer, full_controls, on_picture};
+pub(super) use view::{CardMotion, card_layer, full_controls, full_narrow, on_picture};
 
 /// 指针在卡片上停这么久才开始放，划过去的不解。
 const HOVER_MS: u64 = 120;
@@ -216,6 +219,19 @@ impl MotionState {
         }
     }
 
+    /// 文件换了名字或位置：已经整段解好的接着放，不从头来。
+    pub(crate) fn follow_moves(&mut self, repo_id: &str, moved: impl Fn(&str) -> Option<String>) {
+        let viewer = self
+            .viewer
+            .as_mut()
+            .filter(|viewer| viewer.repo_id == repo_id);
+        if let Some(viewer) = viewer
+            && let Some(path) = moved(&viewer.path)
+        {
+            viewer.path = path;
+        }
+    }
+
     fn player(&self) -> Option<&Player> {
         self.viewer.as_ref()?.player.as_ref()
     }
@@ -247,9 +263,9 @@ impl MotionState {
         Some(self.card.as_ref()?.path.as_str().into())
     }
 
-    /// 看图页的动画停着，左右键一帧一帧走。
+    /// 看图页的动画被用户停住了，左右键一帧一帧走。自己放完的不算，左右键照样换素材。
     pub(crate) fn paused(&self) -> bool {
-        self.player().is_some_and(|player| !player.playing())
+        self.player().is_some_and(Player::stopped)
     }
 
     /// 看图页正在放，画面上的控制会自己隐去。
@@ -333,6 +349,12 @@ pub(crate) fn tick(model: &mut ShellViewModel, step_ms: u64) {
 
 fn open_card(model: &mut ShellViewModel) {
     let repo_id = model.workspace.active_repo_id.clone();
+    let changing = model.motion.card.as_ref().zip(repo_id.as_deref());
+    if changing.is_some_and(|(card, repo_id)| yield_files::changing(model, repo_id, &card.path)) {
+        // 等变更有了结果，指针再移上来才放。
+        model.motion.card = None;
+        return;
+    }
     let motion = &mut model.motion;
     let Some((mut card, repo_id)) = motion.card.take().zip(repo_id) else {
         return;
@@ -344,6 +366,10 @@ fn open_card(model: &mut ShellViewModel) {
 /// 归约收尾：看图页换了素材就换一段，离开就放掉；列表不在屏幕上、卡片滚走了也放掉它那一段。
 pub(super) fn settle(model: &mut ShellViewModel) {
     let wanted = wanted(model);
+    // 变更还没有结果：不占文件的照放，占着的已经放开，也不重新开。
+    let changing = wanted
+        .as_ref()
+        .is_some_and(|(repo_id, path)| yield_files::changing(model, repo_id, path));
     let same = |showing: &Showing| {
         wanted
             .as_ref()
@@ -351,7 +377,7 @@ pub(super) fn settle(model: &mut ShellViewModel) {
     };
     if !model.motion.viewer.as_ref().is_some_and(same) {
         model.motion.viewer = None;
-        if let Some((repo_id, path)) = wanted {
+        if let Some((repo_id, path)) = wanted.filter(|_| !changing) {
             let showing = model.motion.open(repo_id, path, VIEWER_EDGE, VIEWER_BYTES);
             model.motion.viewer = Some(showing);
         }
@@ -359,6 +385,26 @@ pub(super) fn settle(model: &mut ShellViewModel) {
     let card = model.motion.card.as_ref();
     if card.is_some_and(|card| !card_on_screen(model, &card.path)) {
         model.motion.card = None;
+    }
+}
+
+/// 放开受变更影响、还占着文件的几段，等线程把文件关上。整段已经解好的不占文件，不用管。
+pub(super) fn let_go(model: &mut ShellViewModel) {
+    let holding = |showing: &Showing| {
+        showing.session.holds_file()
+            && yield_files::changing(model, &showing.repo_id, &showing.path)
+    };
+    let card = model.motion.card.as_ref();
+    let viewer = model.motion.viewer.as_ref().is_some_and(holding);
+    let card = card
+        .and_then(|card| card.showing.as_ref())
+        .is_some_and(holding);
+    let viewer = viewer.then(|| model.motion.viewer.take()).flatten();
+    let card = card.then(|| model.motion.card.take()).flatten();
+    for showing in viewer.into_iter().chain(card.and_then(|card| card.showing)) {
+        if !showing.session.close(yield_files::CLOSE_LIMIT) {
+            eprintln!("Nana 动图的文件还没关上，变更可能会失败：{}", showing.path);
+        }
     }
 }
 

@@ -27,7 +27,7 @@ use frames::PluginFrames;
 const MAX_OUTPUT: u64 = 512 * 1024 * 1024;
 
 /// 宿主自己逐帧解的扩展名。
-pub const HOST_ANIMATED: &[&str] = &["gif", "png", "webp"];
+pub const HOST_ANIMATED: &[&str] = &["gif", "png", "apng", "webp"];
 
 static NEXT_OUTPUT: AtomicU64 = AtomicU64::new(1);
 

@@ -4,10 +4,14 @@
 //!   管理页（日志的暂停、动作的执行、来源登录的检查）和文件页（继续加载）都绑它。
 //! - [`StyleField`]：整份节点样式，外观随状态整套换的地方（管理页的分段按钮和状态胶囊，文件页的卡片放置态、
 //!   展开排法，检视面的评分星和预览框）。
+//! - [`ButtonTooltip`]：图标按钮的悬停提示。它和无障碍名是两个字段，名字会变的按钮两个都要绑，只绑名字时提示
+//!   一直是旧字。
 //! - [`GlyphIcon`]：独立图标节点的图标，侧栏文件夹的开合和元数据标签组的展开。
 
+use std::sync::Arc;
+
 use nana_ui::runtime::view::{FieldWrite, StyledComponent};
-use nana_ui::runtime::{Button, IconGlyph, NodeStyle};
+use nana_ui::runtime::{Button, IconButton, IconGlyph, NodeStyle};
 use nana_ui_core::Icon;
 
 /// 按钮文字前的图标：暂停和恢复、执行中的转圈、加载更多。图标的相等就是几何指针相同。
@@ -22,6 +26,24 @@ impl FieldWrite<Button, Option<Icon>> for ButtonIcon {
 
     fn differs(target: &Button, icon: &Option<Icon>) -> bool {
         target.icon != *icon
+    }
+}
+
+/// 图标按钮的悬停提示。
+pub(crate) struct ButtonTooltip;
+
+impl FieldWrite<IconButton, Arc<str>> for ButtonTooltip {
+    const FIELD: &'static str = "IconButton.tooltip";
+
+    fn write(target: &mut IconButton, label: Arc<str>) {
+        *target = target.clone().with_tooltip(label);
+    }
+
+    fn differs(target: &IconButton, label: &Arc<str>) -> bool {
+        target
+            .tooltip
+            .as_ref()
+            .is_none_or(|tooltip| tooltip.label != *label)
     }
 }
 

@@ -18,12 +18,12 @@ mod tests;
 #[cfg(test)]
 pub(crate) use animation::samples;
 pub(crate) use animation::shrink;
-pub use animation::{AnimationFrame, AnimationInfo, FileFrames, FrameReader};
+pub use animation::{AnimationFrame, AnimationInfo, FileFrames, FrameReader, FrameStep};
 
 /// 宿主自己能解码的图片扩展名（小写）。别的（HEIC、AVIF、相机 RAW）交给解码插件，见 `mutsuki_host` 的
 /// `image_decoder`。
 pub const IMAGE_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "ico", "svg",
+    "png", "apng", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "ico", "svg",
 ];
 
 /// 认格式要看的开头字节数。SVG 前面可以有声明、注释和 DOCTYPE，所以看得长一点。

@@ -9,7 +9,7 @@ use serde_json::json;
 use super::preview::fill_viewer;
 use super::session::{Gate, run};
 use super::*;
-use crate::backend::services::image_codec::{AnimationFrame, FrameReader};
+use crate::backend::services::image_codec::{AnimationFrame, FrameReader, FrameStep};
 use crate::shell::ShellPage;
 use crate::shell::image_view::tests::{loaded, scene, sized};
 use crate::shell::image_view::{self, StageLook};
@@ -18,6 +18,8 @@ use crate::shell::view_harness::ShellHarness;
 /// 每帧 100 字节的假动画，记下解过哪些帧。
 struct Fake {
     info: AnimationInfo,
+    /// 下一个要解的帧。
+    at: usize,
     broken_at: Option<usize>,
     reads: Arc<Mutex<Vec<usize>>>,
     /// 正在解的有几个，最多时有几个。
@@ -28,6 +30,7 @@ impl Fake {
     fn new(frames: usize) -> Self {
         Self {
             info: info(frames, None),
+            at: 0,
             broken_at: None,
             reads: Arc::default(),
             busy: Arc::default(),
@@ -40,21 +43,27 @@ impl FrameReader for Fake {
         &self.info
     }
 
-    fn read(&mut self, index: usize) -> Result<AnimationFrame, String> {
+    fn step(&mut self, index: usize) -> Result<FrameStep, String> {
         let running = self.busy.0.fetch_add(1, Ordering::SeqCst) + 1;
         self.busy.1.fetch_max(running, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(1));
         self.busy.0.fetch_sub(1, Ordering::SeqCst);
-        if self.broken_at.is_some_and(|broken| index >= broken) {
+        let at = if self.at > index { 0 } else { self.at };
+        if self.broken_at.is_some_and(|broken| at >= broken) {
+            self.at = 0;
             return Err("坏了".into());
         }
-        self.reads.lock().unwrap().push(index);
+        self.reads.lock().unwrap().push(at);
+        self.at = at + 1;
+        if at < index {
+            return Ok(FrameStep::Passed(self.at));
+        }
         let frame = frame(10);
-        Ok(AnimationFrame {
+        Ok(FrameStep::Ready(AnimationFrame {
             index,
             delay_ms: frame.delay_ms,
             image: image::RgbaImage::from_raw(5, 5, frame.rgba).expect("5×5"),
-        })
+        }))
     }
 }
 
@@ -185,6 +194,55 @@ fn only_so_many_frames_are_read_at_once() {
     assert!(busy.1.load(Ordering::SeqCst) <= 2);
 }
 
+/// 往后跳很多帧时一步只走一帧：途中改了主意就去新的地方，关掉就停，别的动图也轮得到。
+#[test]
+fn a_long_jump_can_be_interrupted() {
+    static ONE: Gate = Gate::new(1);
+    let reader = Fake::new(1_000_000);
+    let reads = reader.reads.clone();
+    let (session, _, thread) = worker(reader, 400, &ONE);
+    session.take(900_000);
+    until("走起来", || reads.lock().unwrap().len() > 20);
+    let (other, _, second) = worker(Fake::new(6), usize::MAX, &ONE);
+    until("别的也在解", || other.cached().len() == 6);
+    second.join().expect("整段解好就收工");
+    session.take(2);
+    until("回到前面", || session.take(2).is_some());
+    session.take(900_000);
+    drop(session);
+    thread.join().expect("途中也停得下");
+    assert!(reads.lock().unwrap().len() < 100_000);
+}
+
+/// 整段解好以后线程收工、文件关上，画面照放；没解完的调 `close` 也会等到关上。
+#[test]
+fn the_file_is_closed_when_nothing_more_is_read() {
+    let open = |frames: usize, budget: usize| {
+        let session = Session::new(1, budget);
+        let (shared, working) = (session.shared(), session.shared().work());
+        let thread = std::thread::spawn(move || {
+            let _working = working;
+            run(&shared, &mut Fake::new(frames), &WIDE, "测试.gif", || {});
+        });
+        (session, thread)
+    };
+    let (session, thread) = open(4, usize::MAX);
+    until("关上文件", || !session.holds_file());
+    thread.join().unwrap();
+    assert!((0..4).all(|index| session.take(index).is_some()));
+
+    let (session, thread) = open(1_000, 400);
+    until("解了几帧", || session.cached().len() == 3);
+    assert!(session.holds_file());
+    assert!(session.close(Duration::from_secs(10)));
+    thread.join().unwrap();
+
+    // 线程卡住时只等这么久。
+    let session = Session::new(1, 400);
+    let _working = session.shared().work();
+    assert!(!session.close(Duration::from_millis(5)));
+}
+
 fn player(delays: &[u32], plays: Option<u32>) -> Player {
     let session = Session::new(1, usize::MAX);
     session
@@ -218,6 +276,15 @@ fn playing_stops_after_the_last_pass() {
     player.pass(1_000);
     player.advance();
     assert_eq!((player.index(), player.playing()), (1, false));
+    assert!(!player.stopped(), "自己放完的不算停住");
+    player.hold(true);
+    player.seek(0);
+    player.hold(false);
+    assert!(player.stopped(), "又拖过就算");
+    player.seek(1);
+    player.toggle();
+    player.pass(1_000);
+    player.advance();
     assert_eq!(player.due_in(), None);
     player.toggle();
     assert_eq!((player.index(), player.playing()), (0, true));
@@ -364,14 +431,104 @@ fn the_controls_drive_the_viewer() {
     assert!(harness.model.motion.paused());
     harness.shortcut("ArrowRight", nana_ui::InputModifiers::default());
     assert_eq!(text(&harness), "第 2 / 3 帧");
-    // 指针还停在播放钮上时会带着悬停提示，移开再比。
+    // 指针还停在播放钮上：悬停提示跟着换字，移开再和新挂的比。
     let still = nana_ui::InputModifiers::default();
+    let tooltip = |harness: &ShellHarness| {
+        let id = harness.keyed("motion-play").expect("播放钮");
+        let button = nana_ui::runtime::Entity::<nana_ui::runtime::IconButton>::from_stable_id(id);
+        let context = harness.document().context();
+        let read = context.read(button, |button| button.tooltip.clone());
+        read.expect("图标按钮").expect("有悬停提示").label
+    };
+    assert_eq!(&*tooltip(&harness), "播放");
     harness.pointer(nana_ui::PointerPhase::Move, 700.0, 5.0, still);
     harness.assert_same_as_fresh_mount();
     harness.click_label("播放");
     harness.shortcut("ArrowRight", nana_ui::InputModifiers::default());
     assert_eq!(harness.model.inspect.open_path(), Some("三.mp3"));
     assert!(harness.model.motion.look().is_none());
+}
+
+/// 只放一遍的自己放完以后，左右键照样换到下一张。
+#[test]
+fn arrows_move_on_after_the_last_pass() {
+    let mut harness = ShellHarness::mount_at(viewing(Some(1)), 1440.0, 900.0);
+    tick(&mut harness.model, 500);
+    let look = harness.model.motion.look().expect("还开着");
+    assert!(!look.playing && !harness.model.motion.paused());
+    harness.shortcut("ArrowRight", nana_ui::InputModifiers::default());
+    assert_eq!(harness.model.inspect.open_path(), Some("三.mp3"));
+}
+
+/// 改名、移动、删除以前先放开还占着的文件，有结果以后才再开；整段解好的不占文件，接着放。
+#[test]
+fn changing_the_file_lets_go_of_it_first() {
+    use crate::shell::files::FilesEffect;
+    let mut model = viewing(None);
+    let repo_id = model.workspace.active_repo_id.clone().expect("有资源库");
+    model.files.take_effects();
+    let rename = |path: &str, name: &str| FilesEffect::Rename {
+        repo_id: repo_id.clone(),
+        path: path.into(),
+        new_name: name.into(),
+    };
+    // 不占文件：照放，名字跟着换。
+    send(&mut model, MotionMessage::Scrub(1));
+    model.files.enqueue(rename("二.gif", "新.gif"));
+    send(&mut model, MotionMessage::Release);
+    assert_eq!(model.motion.look().expect("还在放").index, 1);
+    model.files.take_effects();
+    yield_files::settled(&mut model, &repo_id, true, None);
+    model.files.rows[1].path = "新.gif".into();
+    sized(&mut model, false);
+    assert_eq!(model.motion.look().expect("还在放").index, 1);
+    assert_eq!(model.motion.viewer.as_ref().unwrap().path, "新.gif");
+
+    // 占着文件：线程关上文件以后变更才交出去，途中不再开。
+    let shared = model.motion.viewer.as_ref().unwrap().session.shared();
+    let working = shared.work();
+    let thread = std::thread::spawn(move || {
+        until("界面放开", || shared.closed());
+        drop(working);
+    });
+    model.motion.take_opens();
+    model.files.enqueue(rename("新.gif", "二.gif"));
+    send(&mut model, MotionMessage::Release);
+    assert!(model.motion.viewer.is_none());
+    thread.join().unwrap();
+    model.files.take_effects();
+    sized(&mut model, false);
+    assert!(model.motion.take_opens().is_empty(), "变更还没有结果");
+    yield_files::settled(&mut model, &repo_id, false, None);
+    sized(&mut model, false);
+    assert_eq!(model.motion.take_opens().len(), 1, "没成也重新开");
+}
+
+/// 全屏的控制和缩放同一行；窗口窄时先收起字，进度线再短。
+#[test]
+fn full_screen_controls_share_the_zoom_row() {
+    let mut model = viewing(None);
+    model.reduce(image_view::image_message(
+        image_view::ImageViewMessage::EnterFull,
+    ));
+    let mut harness = ShellHarness::mount_at(model, 1440.0, 900.0);
+    let row = |harness: &mut ShellHarness, width: f32| {
+        let sized = image_view::ImageViewMessage::StageSized {
+            full: true,
+            width,
+            height: 900.0,
+        };
+        harness.settle(vec![image_view::image_message(sized)]);
+        let play = harness.center(harness.keyed("motion-play").expect("播放钮"));
+        let shrink = harness.center(harness.keyed("image-shrink").expect("缩小"));
+        assert!((play.1 - shrink.1).abs() < 1.0, "{play:?} {shrink:?}");
+        assert!(play.0 < shrink.0);
+        let words = harness.keyed("image-fit").is_some();
+        assert_eq!(words, harness.keyed("image-fit-icon").is_none());
+        words
+    };
+    assert!(row(&mut harness, 1440.0));
+    assert!(!row(&mut harness, 700.0));
 }
 
 /// 够大时压在图片里，小图和窄图用小条；都不出舞台，也不压着百分比。
@@ -484,4 +641,21 @@ fn the_card_layer_follows_the_pointer() {
     };
     assert!(point(x, y), "指针移上来");
     assert!(!point(2.0, 2.0), "指针离开");
+}
+
+/// 列表里没有会动的那一层，指针移上去不去解。
+#[test]
+fn a_list_row_does_not_open_the_file() {
+    let mut model = ShellViewModel::for_page(ShellPage::FileList);
+    let metadata = [("frameCount".to_string(), json!(3))].into();
+    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)];
+    model.files.has_more = false;
+    model.files.display_mode = crate::shell::files::DisplayMode::List;
+    let mut harness = ShellHarness::mount_at(model, 1440.0, 900.0);
+    let (x, y) = harness.center(harness.keyed("file-row-file:动.gif").expect("一行"));
+    let still = nana_ui::InputModifiers::default();
+    harness.pointer(nana_ui::PointerPhase::Move, x, y, still);
+    let messages = harness.take_messages();
+    harness.settle(messages);
+    assert!(harness.model.motion.card.is_none());
 }
