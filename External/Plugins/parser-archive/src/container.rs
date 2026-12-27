@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::directory::{self, RawEntry, TarWalk};
 use crate::iso::{self, Extents};
@@ -353,9 +354,16 @@ impl Container {
         let whole = self.visit(&wanted, ticket, &mut |index, content| {
             let output = &outputs[&index];
             let size = self.entries[index].size;
+            // 先写到自己的临时名，成了才换上去：取消的任务要读完手上这一块才停，这时同一个文件可能又在取了，
+            // 直接写会把别人取好的截断或删掉。
+            let part = part_beside(output);
             let written = match size {
                 Some(size) if size > left => Err("解开后太大".to_string()),
-                _ => write_out(content, output, size.unwrap_or(left), ticket),
+                _ => write_out(content, &part, size.unwrap_or(left), ticket).and_then(|bytes| {
+                    ticket.check()?;
+                    std::fs::rename(&part, output).map_err(write_reason)?;
+                    Ok(bytes)
+                }),
             };
             let more = match &written {
                 Ok(bytes) => {
@@ -364,7 +372,7 @@ impl Container {
                 }
                 // 前面断了，整包一起压的后面也接不上。
                 Err(_) => {
-                    let _ = std::fs::remove_file(output);
+                    let _ = std::fs::remove_file(&part);
                     !self.solid
                 }
             };
@@ -852,6 +860,13 @@ fn missing_reason(missing: &[u32]) -> String {
         ..=3 => format!("少第 {named} 卷，现在打不开"),
         count => format!("少第 {named} 等 {count} 卷，现在打不开"),
     }
+}
+
+/// 和 `output` 同一个文件夹里、谁都不会重的临时名。不接在原名后面，免得超过文件名的长度上限。
+fn part_beside(output: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    output.with_file_name(format!(".momobako-{}-{next}.part", std::process::id()))
 }
 
 fn read_reason(error: io::Error) -> String {

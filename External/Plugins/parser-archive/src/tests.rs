@@ -16,12 +16,15 @@ fn soon() -> Instant {
     Instant::now() + INFLATE_BUDGET
 }
 
-/// 用完就删的临时目录。
+/// 用完就删的临时目录。同名的也各有各的，不然并行跑的测试会删掉对方正在写的。
 struct Workspace(PathBuf);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("momobako-{name}-{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("momobako-{name}-{}-{next}", std::process::id());
+        let root = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&root).expect("temp dir");
         Self(root)
     }
@@ -374,6 +377,40 @@ fn every_format_hands_out_its_files() {
     std::fs::write(&path, gzip(b"readme")).expect("gz");
     let single = vec![("说明.txt".to_string(), b"readme".to_vec())];
     assert_eq!(contents(&path, None), single);
+}
+
+/// 停下来的任务不碰同一个位置上别的任务取好的文件，也不留下自己写了一半的。
+#[test]
+fn a_stopped_job_leaves_the_finished_file_alone() {
+    let workspace = Workspace::new("archive-stopped");
+    let tar = tar_bytes(&FILES);
+    for (name, bytes) in [
+        ("a.zip", zip_of(&FILES, None)),
+        ("b.7z", seven_of(&FILES, None)),
+        ("c.tar.gz", gzip(&tar)),
+    ] {
+        let path = workspace.0.join(name);
+        std::fs::write(&path, bytes).expect("archive");
+        let container = Container::open(&path, None, &Ticket::until(soon()));
+        let container = container.unwrap_or_else(|_| panic!("{name}"));
+        let folder = Workspace::new("archive-stopped-out");
+        let output = folder.0.join("0");
+        let index = container
+            .entries
+            .iter()
+            .position(|entry| !entry.directory && entry.size != Some(0))
+            .expect("file");
+        let outputs = BTreeMap::from([(index, output.clone())]);
+        let done = container.extract(&outputs, 1 << 20, &Ticket::until(soon()));
+        assert_eq!(done[&index], Ok(()), "{name}");
+        let taken = std::fs::read(&output).expect("output");
+        assert!(!taken.is_empty());
+
+        let stopped = container.extract(&outputs, 1 << 20, &Ticket::until(Instant::now()));
+        assert_ne!(stopped.get(&index), Some(&Ok(())), "{name}");
+        assert_eq!(std::fs::read(&output).ok(), Some(taken), "{name}");
+        assert_eq!(std::fs::read_dir(&folder.0).expect("folder").count(), 1);
+    }
 }
 
 /// 没给密码、给错密码都说得清楚，文件名看不看得到也说。
