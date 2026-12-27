@@ -865,7 +865,9 @@ fn conversions_share_one_helper_over_its_pipes() {
         version: None,
     };
     let pdf = workspace.path("result.pdf");
-    let convert = |name: &str| convert_with_libreoffice(&runtime, &converter, &source(name), &pdf);
+    let convert = |name: &str| {
+        convert_with_libreoffice(&runtime, &converter, &source(name), &pdf, CONVERT_LIMIT)
+    };
 
     convert("demo.docx").expect("first conversion should work");
     assert!(pdf.is_file());
@@ -911,4 +913,26 @@ fn conversions_share_one_helper_over_its_pipes() {
     let status = current_libreoffice_daemon_status(&runtime).expect("status should resolve");
     assert_eq!(status["running"], false);
     assert_eq!(status["pid"], serde_json::Value::Null);
+}
+
+#[test]
+fn an_open_powerpoint_sends_the_conversion_to_libreoffice_or_says_why_not() {
+    let _guard = DetectorOverrideGuard::new();
+    let workspace = TestWorkspace::new("powerpoint-open");
+    // 指定了用 Microsoft Office 也一样。
+    let mut runtime = runtime_for_converter_test(&workspace, ConverterMode::MicrosoftOffice);
+    runtime.config.auto_download_libreoffice = false;
+    test_support::set_test_system_libreoffice_status(Some(available_status("/x/soffice", "25.8")));
+    let instead =
+        instead_of_open_office(&runtime, OfficeFamily::Presentation).expect("libreoffice is there");
+    assert_eq!(instead.kind, ConverterKind::LibreOfficeSystem);
+
+    test_support::set_test_system_libreoffice_status(Some(unavailable_status("未探测到")));
+    test_support::set_test_ensured_bundled_libreoffice_path(None);
+    let error = instead_of_open_office(&runtime, OfficeFamily::Presentation)
+        .expect_err("nothing else can convert");
+    assert!(
+        error.contains("PowerPoint 正开着") && error.contains("LibreOffice"),
+        "{error}"
+    );
 }

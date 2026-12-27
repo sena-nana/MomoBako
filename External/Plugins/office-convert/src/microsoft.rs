@@ -3,10 +3,13 @@
 //! 文档可能是从网上收来的，打开它不能执行里面的宏。脚本先把 `AutomationSecurity` 设成 3（一律停用）并读回来核对，
 //! 设不上就不打开。Office 由系统代为启动，不是脚本的子进程，脚本被停掉时它会留下，所以单独认出来再结束：
 //! 起之前记下已有的同名进程，起之后多出来的、命令行写着由别的程序启动的那一个才是自己的；认不准就不动。
+//!
+//! 自己起的也可能被用户接着用：转换期间双击一个文档，系统会让它在这个进程里打开。所以退出前先关掉自己的文档，
+//! 再看有没有别的文档、窗口是不是露出来了，有就留给用户；卡住要强行结束时也先从外面看窗口，看不明白就不结束。
 
 use std::sync::atomic::AtomicBool;
 
-use office_convert_helper::run;
+use office_convert_helper::{app_windows, app_windows::AppWindow, run};
 
 use super::*;
 
@@ -15,14 +18,56 @@ const OFFICE_LIMIT: Duration = Duration::from_secs(22);
 /// 脚本没来得及认出自己起的 Office 时，再认一次的时限。
 const FIND_LIMIT: Duration = Duration::from_secs(3);
 
+/// 脚本写在 `error.txt` 里的这个词表示接上的是用户正开着的那个，没有拿来用。
+const IN_USE: &str = "office-in-use";
+
+/// 没有转成的原因。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum OfficeFailure {
+    /// 用户正开着，不能借来用，可以换别的转换器。
+    InUse,
+    Failed(String),
+}
+
+impl OfficeFailure {
+    /// 说给人听的原因。
+    pub(super) fn explain(self, family: OfficeFamily) -> String {
+        match self {
+            Self::InUse => {
+                let name = match family {
+                    OfficeFamily::Word => "Word",
+                    OfficeFamily::Spreadsheet => "Excel",
+                    OfficeFamily::Presentation => "PowerPoint",
+                };
+                format!("{name} 正开着，为了不动你打开的文档，没有用它转换。关掉 {name} 再试。")
+            }
+            Self::Failed(error) => error,
+        }
+    }
+}
+
+impl From<String> for OfficeFailure {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
 /// 一种 Office 程序：进程名、COM 名字和脚本里各不相同的几句。
 struct OfficeProgram {
     process: &'static str,
+    /// 文档窗口的类名，一个文档一个窗口。
+    window_class: &'static str,
+    /// 只有一个实例：用户开着时再启动，拿到的就是用户那个。
+    single: bool,
     prog_id: &'static str,
     /// 打开的文档在哪个集合里，用来看是不是接上了用户正开着的那个。
     documents: &'static str,
-    /// 只在自己起的那个里设置。
+    /// 设置改之前的样子记下来，留给用户时用 `restore` 改回去。
+    remember: &'static str,
     prepare: &'static str,
+    restore: &'static str,
+    /// 把窗口露出来。
+    show: &'static str,
     open: &'static str,
     export: &'static str,
     close: &'static str,
@@ -32,29 +77,44 @@ fn office_program(family: OfficeFamily) -> OfficeProgram {
     match family {
         OfficeFamily::Word => OfficeProgram {
             process: "WINWORD",
+            window_class: "OpusApp",
+            single: false,
             prog_id: "Word.Application",
             documents: "Documents",
+            remember: "$alerts = $app.DisplayAlerts",
             prepare: "$app.Visible = $false; $app.DisplayAlerts = 0",
+            restore: "$app.DisplayAlerts = $alerts",
+            show: "$app.Visible = $true",
             open: "$app.Documents.Open($source, $false, $true)",
             export: "$doc.ExportAsFixedFormat($target, 17)",
             close: "$doc.Close($false) | Out-Null",
         },
         OfficeFamily::Spreadsheet => OfficeProgram {
             process: "EXCEL",
+            window_class: "XLMAIN",
+            single: false,
             prog_id: "Excel.Application",
             documents: "Workbooks",
+            remember: "$alerts = $app.DisplayAlerts; $events = $app.EnableEvents",
             prepare:
                 "$app.Visible = $false; $app.DisplayAlerts = $false; $app.EnableEvents = $false",
+            restore: "$app.DisplayAlerts = $alerts; $app.EnableEvents = $events",
+            show: "$app.Visible = $true",
             open: "$app.Workbooks.Open($source, 0, $true)",
             export: "$doc.ExportAsFixedFormat(0, $target)",
             close: "$doc.Close($false) | Out-Null",
         },
         OfficeFamily::Presentation => OfficeProgram {
             process: "POWERPNT",
+            window_class: "PPTFrameClass",
+            single: true,
             prog_id: "PowerPoint.Application",
             documents: "Presentations",
+            remember: "$alerts = $app.DisplayAlerts",
             // PowerPoint 的窗口不能设成隐藏，改为打开时不带窗口。
             prepare: "$app.DisplayAlerts = 1",
+            restore: "$app.DisplayAlerts = $alerts",
+            show: "$app.Visible = -1",
             open: "$app.Presentations.Open($source, -1, 0, 0)",
             export: "$doc.SaveAs($target, 32)",
             close: "$doc.Close()",
@@ -76,32 +136,51 @@ function Find-Own {
 
 /// 转换脚本。参数：源文件、PDF、记状态的目录。
 ///
-/// PowerPoint 只有一个实例，用户正开着时接上的就是用户那个：不改它的界面、不退出它，宏的设置用完改回去。
+/// 接上的是用户那个就什么都不动，写下 [`IN_USE`]。自己起的那个用完要退出，除非用户已经在里面开了文档或者窗口露了
+/// 出来：那就改回设置、露出窗口、留给用户，并写下 `kept.txt`，外面看到它不会再去结束进程。退出前查不清的什么都
+/// 不做，由外面看窗口决定。
 const CONVERT: &str = r#"
 $app = $null
 $doc = $null
 $shared = $true
-$security = $null
+$changed = $false
 $code = 0
 try {
   $running = @(Get-Process -Name '{process}' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id)" })
   [IO.File]::WriteAllLines("$state\before.txt", [string[]]$running)
+  if ({single} -and $running.Count -gt 0) { throw '{in_use}' }
   $app = New-Object -ComObject {prog_id}
   $shared = [bool]$app.Visible -or ($app.{documents}.Count -gt 0)
-  if (-not $shared) { try { Find-Own | Out-Null } catch { } }
+  if ($shared) { throw '{in_use}' }
+  try { Find-Own | Out-Null } catch { }
   $security = [int]$app.AutomationSecurity
+  {remember}
+  $changed = $true
   $app.AutomationSecurity = 3
   if ([int]$app.AutomationSecurity -ne 3) { throw 'AutomationSecurity could not be set; the document was not opened.' }
-  if (-not $shared) { {prepare} }
+  {prepare}
   $doc = {open}
   {export}
 } catch {
   $code = 1
   [IO.File]::WriteAllText("$state\error.txt", "$($_.Exception.Message)")
 } finally {
-  try { if ($doc -ne $null) { {close} } } catch { }
-  try { if ($shared -and $security -ne $null) { $app.AutomationSecurity = $security } } catch { }
-  try { if (-not $shared -and $app -ne $null) { $app.Quit() } } catch { }
+  if ($app -ne $null -and -not $shared) {
+    $own = 0
+    try { if ($doc -ne $null) { {close} } } catch { $own = 1 }
+    $keep = $null
+    try { $keep = [bool]$app.Visible -or ($app.{documents}.Count -gt $own) } catch { }
+    if ($keep) {
+      try { [IO.File]::WriteAllText("$state\kept.txt", '') } catch { }
+      if ($changed) {
+        try { $app.AutomationSecurity = $security } catch { }
+        try { {restore} } catch { }
+      }
+      try { {show} } catch { }
+    } elseif ($keep -eq $false) {
+      try { $app.Quit() } catch { }
+    }
+  }
 }
 exit $code
 "#;
@@ -119,8 +198,13 @@ fn convert_script(family: OfficeFamily) -> String {
         .concat()
         .replace("{process}", program.process)
         .replace("{prog_id}", program.prog_id)
+        .replace("{single}", if program.single { "$true" } else { "$false" })
+        .replace("{in_use}", IN_USE)
         .replace("{documents}", program.documents)
+        .replace("{remember}", program.remember)
         .replace("{prepare}", program.prepare)
+        .replace("{restore}", program.restore)
+        .replace("{show}", program.show)
         .replace("{open}", program.open)
         .replace("{export}", program.export)
         .replace("{close}", program.close)
@@ -132,28 +216,34 @@ fn find_script(family: OfficeFamily) -> String {
         .replace("{process}", office_program(family).process)
 }
 
+/// 能不能强行结束这个 Office：没有露出来的窗口，文档窗口也最多是自己打开的那一个。
+fn may_stop(windows: &[AppWindow], class: &str) -> Result<(), &'static str> {
+    if windows.iter().any(|window| window.visible) {
+        return Err("它的窗口露出来了，用户可能正在用");
+    }
+    let documents = windows.iter().filter(|window| window.class == class);
+    if documents.count() > 1 {
+        return Err("里面还开着别的文档");
+    }
+    Ok(())
+}
+
 pub(super) fn convert_with_microsoft_office(
     runtime: &RuntimeContext,
     converter: &SelectedConverter,
     source_path: &Path,
     pdf_path: &Path,
-) -> Result<(), String> {
+) -> Result<(), OfficeFailure> {
     if !cfg!(windows) {
-        return Err("Microsoft Office 转换仅支持 Windows。".to_string());
+        return Err("Microsoft Office 转换仅支持 Windows。".to_string().into());
     }
+    // 每次用新的目录：留着没结束的 Office 可能还占着上一次的文件，里面的进程号也不能拿来当这一次的。
     let work_dir = office_temp_dir(runtime).join(format!(
-        "office-{}",
-        preview_cache_temp_key(source_path, pdf_path)
+        "office-{}-{}",
+        std::process::id(),
+        OffsetDateTime::now_utc().unix_timestamp_nanos()
     ));
-    let clean = || {
-        remove_dir_all_with_warning(
-            runtime,
-            &work_dir,
-            "conversionTempCleanupFailed",
-            "Office 转换临时目录清理失败。",
-        );
-    };
-    clean();
+    clear_old_work_dirs(runtime);
     fs::create_dir_all(&work_dir).map_err(io_error)?;
     let result = OfficeRun {
         runtime,
@@ -161,11 +251,46 @@ pub(super) fn convert_with_microsoft_office(
         family: converter.family,
         work_dir: &work_dir,
         limit: OFFICE_LIMIT,
+        windows: app_windows::of_process,
     }
     .convert(source_path)
-    .and_then(|generated| place_pdf(&generated, pdf_path));
-    clean();
-    result.map_err(|error| format!("Microsoft Office 转换失败：{error}"))
+    .and_then(|generated| Ok(place_pdf(&generated, pdf_path)?));
+    remove_dir_all_with_warning(
+        runtime,
+        &work_dir,
+        "conversionTempCleanupFailed",
+        "Office 转换临时目录清理失败。",
+    );
+    result.map_err(|failure| match failure {
+        OfficeFailure::Failed(error) => {
+            OfficeFailure::Failed(format!("Microsoft Office 转换失败：{error}"))
+        }
+        in_use => in_use,
+    })
+}
+
+/// 清掉以前没删成的目录。新的可能还有别的转换在用，不动。
+fn clear_old_work_dirs(runtime: &RuntimeContext) {
+    const OLD: Duration = Duration::from_secs(60 * 60);
+    let Ok(entries) = fs::read_dir(office_temp_dir(runtime)) else {
+        // 头一次用时还没有这个目录。
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with("office-");
+        let old = entry
+            .metadata()
+            .and_then(|found| found.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > OLD));
+        if ours && old {
+            remove_dir_all_with_warning(
+                runtime,
+                &entry.path(),
+                "conversionTempCleanupFailed",
+                "Office 转换临时目录清理失败。",
+            );
+        }
+    }
 }
 
 /// 跑一次转换脚本。
@@ -176,11 +301,13 @@ struct OfficeRun<'a> {
     /// 脚本、状态和 PDF 都放在这里，用完整个删掉。
     work_dir: &'a Path,
     limit: Duration,
+    /// 看一个进程有哪些窗口。
+    windows: fn(u32) -> std::io::Result<Vec<AppWindow>>,
 }
 
 impl OfficeRun<'_> {
     /// 返回写好的 PDF。没有成功时把自己起的 Office 收掉。
-    fn convert(&self, source: &Path) -> Result<PathBuf, String> {
+    fn convert(&self, source: &Path) -> Result<PathBuf, OfficeFailure> {
         let target = self.work_dir.join("result.pdf");
         let done = self.script(
             "convert.ps1",
@@ -199,8 +326,11 @@ impl OfficeRun<'_> {
             .filter(|text| !text.is_empty())
             .or(done.err())
             .unwrap_or_else(|| "没有生成 PDF".to_string());
+        if reason == IN_USE {
+            return Err(OfficeFailure::InUse);
+        }
         self.stop_own_office(source, &target);
-        Err(reason)
+        Err(reason.into())
     }
 
     fn script(
@@ -228,8 +358,11 @@ impl OfficeRun<'_> {
         )
     }
 
-    /// 收掉自己起的那个 Office。脚本卡在启动 Office 那一步时还没来得及认，这里补认一次。
+    /// 收掉自己起的那个 Office，用户在用的不动。脚本卡在启动 Office 那一步时还没来得及认，这里补认一次。
     fn stop_own_office(&self, source: &Path, target: &Path) {
+        if self.work_dir.join("kept.txt").is_file() {
+            return;
+        }
         let pid_path = self.work_dir.join("pid.txt");
         let mut problem = None;
         if !pid_path.is_file() && self.work_dir.join("before.txt").is_file() {
@@ -253,7 +386,12 @@ impl OfficeRun<'_> {
             process_command(*pid).is_some_and(|command| command.to_lowercase().contains(&name))
         });
         if let Some(pid) = ours {
-            problem = stop_process(pid).err();
+            let class = office_program(self.family).window_class;
+            problem = (self.windows)(pid)
+                .map_err(|error| format!("看不到它的窗口：{error}"))
+                .and_then(|windows| Ok(may_stop(&windows, class)?))
+                .and_then(|()| stop_process(pid))
+                .err();
         }
         if let Some(error) = problem {
             write_runtime_warning(
@@ -298,22 +436,51 @@ mod tests {
                 "{documents}",
                 "{prepare}",
                 "{open}",
+                "{single}",
+                "{in_use}",
+                "{remember}",
+                "{restore}",
+                "{show}",
             ] {
                 assert!(!script.contains(left), "{left}");
             }
         }
     }
 
-    /// 用户开着的不退出：退出前必须先确认不是接上了用户那个。
+    /// 接上的是用户那个就不用；自己起的也要先关自己的文档、看清楚没有别人在用才退出。
     #[test]
-    fn an_office_the_user_has_open_is_left_alone() {
+    fn an_office_the_user_works_in_is_left_open() {
         for family in FAMILIES {
             let script = convert_script(family);
+            let at = |text: &str| script.find(text).unwrap_or_else(|| panic!("{text}"));
             assert_eq!(script.matches(".Quit()").count(), 1);
-            assert!(script.contains("if (-not $shared -and $app -ne $null) { $app.Quit() }"));
-            assert!(script.contains("$shared = $true\n"));
+            assert!(at("if ($shared) { throw 'office-in-use' }") < at("AutomationSecurity = 3"));
+            assert!(at("$app -ne $null -and -not $shared") < at("$doc.Close("));
+            assert!(at("$doc.Close(") < at("$keep = [bool]$app.Visible"));
+            assert!(at("elseif ($keep -eq $false)") < at("$app.Quit()"));
+            assert!(at("if ($keep) {") < at("$app.AutomationSecurity = $security"));
+            assert!(at("$app.AutomationSecurity = $security") < at("elseif"));
+            assert!(at("$app.DisplayAlerts = $alerts") < at("elseif"));
+            let single = family == OfficeFamily::Presentation;
+            assert!(at(&format!("if (${single} -and $running.Count")) < at("New-Object"));
             assert!(find_script(family).contains(office_program(family).process));
         }
+    }
+
+    #[test]
+    fn only_an_unseen_office_without_other_documents_may_be_stopped() {
+        let window = |visible, class: &str| AppWindow {
+            visible,
+            class: class.to_string(),
+        };
+        let own = || window(false, "OpusApp");
+        assert_eq!(may_stop(&[], "OpusApp"), Ok(()));
+        assert_eq!(
+            may_stop(&[own(), window(false, "MsoStdCompMgr")], "OpusApp"),
+            Ok(())
+        );
+        assert!(may_stop(&[own(), own()], "OpusApp").is_err());
+        assert!(may_stop(&[own(), window(true, "#32770")], "OpusApp").is_err());
     }
 
     #[cfg(unix)]
@@ -341,8 +508,17 @@ mod tests {
             (root, runtime)
         }
 
-        fn convert(root: &Path, runtime: &RuntimeContext) -> Result<PathBuf, String> {
+        fn convert(root: &Path, runtime: &RuntimeContext) -> Result<PathBuf, OfficeFailure> {
+            convert_seeing(root, runtime, |_| Ok(Vec::new()))
+        }
+
+        fn convert_seeing(
+            root: &Path,
+            runtime: &RuntimeContext,
+            windows: fn(u32) -> std::io::Result<Vec<AppWindow>>,
+        ) -> Result<PathBuf, OfficeFailure> {
             OfficeRun {
+                windows,
                 runtime,
                 shell: &root.join("shell"),
                 family: OfficeFamily::Word,
@@ -378,7 +554,10 @@ mod tests {
             );
             let started = Instant::now();
             let error = convert(&root, &runtime).unwrap_err();
-            assert!(error.contains("已经停掉"), "{error}");
+            assert!(
+                matches!(&error, OfficeFailure::Failed(why) if why.contains("已经停掉")),
+                "{error:?}"
+            );
             assert!(started.elapsed() < Duration::from_secs(10));
             reaper.join().unwrap();
             fs::remove_dir_all(root).unwrap();
@@ -408,10 +587,55 @@ mod tests {
                 "other",
                 &format!("echo {pid} > \"$9/pid.txt\"; echo blocked > \"$9/error.txt\"; exit 1"),
             );
-            assert_eq!(convert(&root, &runtime).unwrap_err(), "blocked");
+            assert_eq!(
+                convert(&root, &runtime).unwrap_err(),
+                OfficeFailure::Failed("blocked".into())
+            );
             assert!(process_command(pid).is_some());
             stop_process(pid).unwrap();
             reaper.join().unwrap();
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        /// 用户在里面开了文档、看不清窗口、脚本已经留给用户的，都不结束。
+        #[test]
+        fn an_office_that_may_be_in_use_is_not_stopped() {
+            let (pid, reaper) = office("winword.exe");
+            let seen: [fn(u32) -> std::io::Result<Vec<AppWindow>>; 3] = [
+                |_| {
+                    Ok(vec![AppWindow {
+                        visible: true,
+                        class: "OpusApp".into(),
+                    }])
+                },
+                |_| Err(std::io::Error::other("no desktop")),
+                |_| Ok(Vec::new()),
+            ];
+            for (index, windows) in seen.into_iter().enumerate() {
+                let kept = if index == 2 {
+                    "echo > \"$9/kept.txt\";"
+                } else {
+                    ""
+                };
+                let (root, runtime) = workspace(
+                    &format!("in-use-{index}"),
+                    &format!("echo {pid} > \"$9/pid.txt\"; {kept} exit 1"),
+                );
+                convert_seeing(&root, &runtime, windows).unwrap_err();
+                assert!(process_command(pid).is_some(), "{index}");
+                fs::remove_dir_all(root).unwrap();
+            }
+            stop_process(pid).unwrap();
+            reaper.join().unwrap();
+        }
+
+        #[test]
+        fn an_office_the_user_has_open_is_reported_as_in_use() {
+            let (root, runtime) = workspace(
+                "open",
+                &format!("printf {IN_USE} > \"$9/error.txt\"; exit 1"),
+            );
+            assert_eq!(convert(&root, &runtime).unwrap_err(), OfficeFailure::InUse);
             fs::remove_dir_all(root).unwrap();
         }
 

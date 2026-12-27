@@ -114,7 +114,13 @@ fn watch_input(cancel: Arc<AtomicBool>) -> Result<Receiver<Request>, String> {
 fn prepare(args: &Args) -> Result<File, String> {
     run::contain_self().map_err(|error| format!("辅助进程收不住 LibreOffice：{error}"))?;
     let path = args.data_dir.join("helper.lock");
-    let lock = File::create(&path).map_err(|error| format!("辅助进程的锁打不开：{error}"))?;
+    // 不清空：上一个还占着锁时，Windows 可能不让截短。
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|error| format!("辅助进程的锁打不开：{error}"))?;
     let deadline = Instant::now() + LOCK_LIMIT;
     loop {
         match lock.try_lock() {

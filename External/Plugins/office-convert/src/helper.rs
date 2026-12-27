@@ -34,7 +34,8 @@ pub(super) struct HelperProcess {
     data_dir: PathBuf,
     /// 辅助进程的错误输出和已经抄进日志的长度。写文件而不用管道：没有人及时读时管道会堵住它，另开线程又会拖住
     /// 插件的卸载。
-    errors: fs::File,
+    /// 日志开不了时为空，转换照常。
+    errors: Option<fs::File>,
     host: PluginRuntimeContext,
 }
 
@@ -64,6 +65,40 @@ fn helper_before(deadline: Instant) -> Option<MutexGuard<'static, Option<HelperP
     }
 }
 
+/// 清空并打开辅助进程的错误日志，返回写的一头和读的一头。清不了、开不了都只记一条，不挡转换。
+///
+/// 清空和打开分两步：Windows 上只追加的句柄没有改长度的权限，不能打开以后再清。
+fn open_error_log(runtime: &RuntimeContext, path: &Path) -> (Stdio, Option<fs::File>) {
+    let failed = |step: &str, error: io::Error| {
+        write_runtime_warning(
+            runtime,
+            "helperErrorLogUnavailable",
+            "Office 转换辅助进程的错误日志用不了，转换照常进行。",
+            serde_json::json!({ "path": path.to_string_lossy(), "step": step, "error": error.to_string() }),
+        );
+    };
+    if let Err(error) = fs::File::create(path) {
+        failed("clear", error);
+    }
+    let open = || -> io::Result<(fs::File, fs::File)> {
+        let output = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        let mut errors = fs::File::open(path)?;
+        // 没清掉的旧内容不再抄一遍。
+        errors.seek(SeekFrom::End(0))?;
+        Ok((output, errors))
+    };
+    match open() {
+        Ok((output, errors)) => (output.into(), Some(errors)),
+        Err(error) => {
+            failed("open", error);
+            (Stdio::null(), None)
+        }
+    }
+}
+
 impl HelperProcess {
     fn start(
         runtime: &RuntimeContext,
@@ -80,14 +115,7 @@ impl HelperProcess {
             OffsetDateTime::now_utc().unix_timestamp_nanos()
         );
         fs::write(data_dir.join("lease"), &lease).map_err(io_error)?;
-        let errors_path = data_dir.join(HELPER_ERRORS);
-        let error_output = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&errors_path)
-            .map_err(io_error)?;
-        error_output.set_len(0).map_err(io_error)?;
-        let errors = fs::File::open(&errors_path).map_err(io_error)?;
+        let (error_output, errors) = open_error_log(runtime, &data_dir.join(HELPER_ERRORS));
         let mut child = with_no_window(
             Command::new(helper_binary)
                 .arg("--soffice-path")
@@ -122,12 +150,13 @@ impl HelperProcess {
 
     /// 把辅助进程新写的错误抄进宿主日志。
     fn log_errors(&mut self) {
+        let Some(errors) = &self.errors else { return };
         let mut text = Vec::new();
-        let read = (&self.errors)
+        let read = errors
             .take(HELPER_ERRORS_LIMIT)
             .read_to_end(&mut text)
             // 写得太多时后面的不抄了，下次从新的开始。
-            .and_then(|_| (&self.errors).seek(SeekFrom::End(0)));
+            .and_then(|_| (&mut &*errors).seek(SeekFrom::End(0)));
         let text = String::from_utf8_lossy(&text).trim().to_string();
         let error = read.err().map(|error| error.to_string());
         if text.is_empty() && error.is_none() {
@@ -317,4 +346,39 @@ pub(super) fn helper_shutdown(runtime: &RuntimeContext) -> Option<u32> {
         );
     }
     Some(pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runtime(name: &str) -> RuntimeContext {
+        let root = std::env::temp_dir().join(format!("office-log-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        RuntimeContext {
+            plugin_data_dir: root.clone(),
+            service_root_dir: root,
+            plugin_runtime_dir: PathBuf::new(),
+            config: PluginConfig {
+                converter_mode: ConverterMode::Auto,
+                auto_download_libreoffice: false,
+            },
+        }
+    }
+
+    #[test]
+    fn the_error_log_starts_empty_and_a_broken_one_is_done_without() {
+        let runtime = runtime("open");
+        let path = runtime.plugin_data_dir.join(HELPER_ERRORS);
+        fs::write(&path, "old").unwrap();
+        let (_, errors) = open_error_log(&runtime, &path);
+        assert!(errors.is_some());
+        assert_eq!(fs::read(&path).unwrap(), b"");
+        // 占着这个名字的是个目录：清不了也开不了，只是没有日志。
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(open_error_log(&runtime, &path).1.is_none());
+        fs::remove_dir_all(&runtime.plugin_data_dir).unwrap();
+    }
 }

@@ -1,5 +1,7 @@
 //! 预览 PDF 生成、运行时状态与自检、预览缓存清理、转换器选择与仓库缓存目录。
 
+use std::time::Instant;
+
 use super::*;
 
 pub(super) fn ensure_preview_pdf(
@@ -27,22 +29,40 @@ pub(super) fn ensure_preview_pdf(
         .unwrap_or_default();
     let family = office_family_from_extension(&extension)
         .ok_or_else(|| format!("unsupported office extension: {extension}"))?;
-    let converter = select_converter(runtime, family)?;
-    let cache_key = preview_cache_key(
-        &payload.repo_id,
-        &payload.entry_path,
-        source_path,
-        source_size_bytes,
-        &source_modified_at,
-        &extension,
-        &converter.cache_key_label(),
-        converter.version.as_deref().unwrap_or_default(),
-    );
+    let mut converter = select_converter(runtime, family)?;
     let cache_dir = checked_cache_dir(&source.root, true)?.ok_or("预览缓存目录没有建出来")?;
-    let pdf_path = cache_dir.join(format!("{cache_key}.pdf"));
-    let cached = is_cached_pdf(&pdf_path);
+    let key_with = |converter: &SelectedConverter| {
+        preview_cache_key(
+            &payload.repo_id,
+            &payload.entry_path,
+            source_path,
+            source_size_bytes,
+            &source_modified_at,
+            &extension,
+            converter.cache_key_label(),
+            converter.version.as_deref().unwrap_or_default(),
+        )
+    };
+    let mut cache_key = key_with(&converter);
+    let mut pdf_path = cache_dir.join(format!("{cache_key}.pdf"));
+    let mut cached = is_cached_pdf(&pdf_path);
     if !cached {
-        convert_office_to_pdf(runtime, &converter, &source, &pdf_path)?;
+        let started = Instant::now();
+        match convert_office_to_pdf(runtime, &converter, &source, &pdf_path, CONVERT_LIMIT) {
+            Err(OfficeFailure::InUse) => {
+                converter = instead_of_open_office(runtime, family)?;
+                cache_key = key_with(&converter);
+                pdf_path = cache_dir.join(format!("{cache_key}.pdf"));
+                cached = is_cached_pdf(&pdf_path);
+                if !cached {
+                    // 宿主只等这么久，前面试过的时间要扣掉。
+                    let left = CONVERT_LIMIT.saturating_sub(started.elapsed());
+                    convert_office_to_pdf(runtime, &converter, &source, &pdf_path, left)
+                        .map_err(|failure| failure.explain(family))?;
+                }
+            }
+            done => done.map_err(|failure| failure.explain(family))?,
+        }
     }
     let metadata = fs::symlink_metadata(&pdf_path).map_err(io_error)?;
     if !metadata.is_file() {
@@ -63,6 +83,17 @@ pub(super) fn ensure_preview_pdf(
         "sizeBytes": metadata.len() as i64,
         "modifiedAt": modified_at
     }))
+}
+
+/// 用户正开着这种 Office 时改用谁：只有 LibreOffice，没有就说清楚。
+pub(super) fn instead_of_open_office(
+    runtime: &RuntimeContext,
+    family: OfficeFamily,
+) -> Result<SelectedConverter, String> {
+    select_libreoffice(runtime, family).map_err(|error| {
+        let why = OfficeFailure::InUse.explain(family);
+        format!("{why}也可以装上 LibreOffice，那样不用关（{error}）")
+    })
 }
 
 /// 找到要转换的文档：宿主给了路径就用它，否则按资源库里的相对路径找。
@@ -153,9 +184,10 @@ pub(super) fn run_runtime_self_check(
         ConverterKind::MicrosoftOffice => {
             convert_with_microsoft_office(runtime, &converter, &source_path, &pdf_path)
                 .map(|_| None)
+                .map_err(|failure| failure.explain(converter.family))
         }
         ConverterKind::LibreOfficeSystem | ConverterKind::LibreOfficeBundled => {
-            convert_with_libreoffice(runtime, &converter, &source, &pdf_path)
+            convert_with_libreoffice(runtime, &converter, &source, &pdf_path, CONVERT_LIMIT)
                 .map(|_| latest_conversion_mode(runtime))
         }
     };
@@ -285,20 +317,21 @@ pub(super) fn preview_cache_key(
     format!("{:x}", hasher.finalize())
 }
 
-/// 调用真实转换器生成 PDF。
+/// 调用真实转换器生成 PDF。`limit` 是 LibreOffice 的时限，Microsoft Office 有自己的。
 pub(super) fn convert_office_to_pdf(
     runtime: &RuntimeContext,
     converter: &SelectedConverter,
     source: &SourceFile,
     pdf_path: &Path,
-) -> Result<(), String> {
+    limit: Duration,
+) -> Result<(), OfficeFailure> {
     match converter.kind {
         ConverterKind::MicrosoftOffice => {
             convert_with_microsoft_office(runtime, converter, &source.path, pdf_path)
         }
-        ConverterKind::LibreOfficeSystem | ConverterKind::LibreOfficeBundled => {
-            convert_with_libreoffice(runtime, converter, source, pdf_path)
-        }
+        ConverterKind::LibreOfficeSystem | ConverterKind::LibreOfficeBundled => Ok(
+            convert_with_libreoffice(runtime, converter, source, pdf_path, limit)?,
+        ),
     }
 }
 

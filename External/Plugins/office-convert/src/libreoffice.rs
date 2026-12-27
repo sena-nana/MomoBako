@@ -7,9 +7,10 @@ use office_convert_helper::{paths, run};
 use super::*;
 
 /// 一次转换的总时限。宿主等插件 30 秒，要在那之前自己停下并说明原因。
-const CONVERT_LIMIT: Duration = Duration::from_secs(26);
+pub(super) const CONVERT_LIMIT: Duration = Duration::from_secs(26);
 
 /// 用 LibreOffice 转换：结果先写进插件自己的目录，再放到 `pdf_path`。
+/// 最多用 `limit`，平时是 [`CONVERT_LIMIT`]。
 ///
 /// 有自带的辅助进程就交给它，后台常驻一个 LibreOffice；没有就直接用命令行转一次。
 pub(super) fn convert_with_libreoffice(
@@ -17,6 +18,7 @@ pub(super) fn convert_with_libreoffice(
     converter: &SelectedConverter,
     source: &SourceFile,
     pdf_path: &Path,
+    limit: Duration,
 ) -> Result<(), String> {
     fs::create_dir_all(libreoffice_helper_dir(runtime)).map_err(io_error)?;
     let output_dir = office_temp_dir(runtime).join(format!(
@@ -37,15 +39,21 @@ pub(super) fn convert_with_libreoffice(
         write_libreoffice_conversion_status(runtime, &source.path, pdf_path, phase, mode, error)
     };
     record("running", None, None)?;
-    let result = run_libreoffice(runtime, &converter.executable_path, source, &output_dir)
-        .and_then(|mode| {
-            let generated = output_dir.join(paths::pdf_name(&source.path)?);
-            if !generated.is_file() {
-                return Err(format!("未找到输出文件 {}", generated.display()));
-            }
-            place_pdf(&generated, pdf_path)?;
-            Ok(mode)
-        });
+    let result = run_libreoffice(
+        runtime,
+        &converter.executable_path,
+        source,
+        &output_dir,
+        limit,
+    )
+    .and_then(|mode| {
+        let generated = output_dir.join(paths::pdf_name(&source.path)?);
+        if !generated.is_file() {
+            return Err(format!("未找到输出文件 {}", generated.display()));
+        }
+        place_pdf(&generated, pdf_path)?;
+        Ok(mode)
+    });
     clean();
     match result {
         Ok(mode) => record("completed", mode.as_deref(), None),
@@ -61,6 +69,7 @@ fn run_libreoffice(
     executable_path: &Path,
     source: &SourceFile,
     output_dir: &Path,
+    limit: Duration,
 ) -> Result<Option<String>, String> {
     if let Some(helper_binary) = bundled_helper_path(runtime) {
         let (pid, mode) = helper_convert(
@@ -69,7 +78,7 @@ fn run_libreoffice(
             executable_path,
             source,
             output_dir,
-            CONVERT_LIMIT,
+            limit,
         )?;
         write_libreoffice_status(runtime, Some(pid), executable_path, true, None)?;
         return Ok(mode);
@@ -82,7 +91,7 @@ fn run_libreoffice(
             &source.path,
             output_dir,
         ),
-        CONVERT_LIMIT,
+        limit,
         &AtomicBool::new(false),
         "LibreOffice 转换",
     )?;

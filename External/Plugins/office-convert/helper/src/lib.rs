@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+pub mod app_windows;
 pub mod paths;
 pub mod run;
 
