@@ -5,7 +5,7 @@ use super::*;
 
 impl Bench {
     /// 外面的程序写了一个文件，资源库随后看到。
-    fn put(&self, path: &str, content: &str) {
+    pub(super) fn put(&self, path: &str, content: &str) {
         let file = self.folder.join(path);
         fs::create_dir_all(file.parent().expect("parent")).expect("folder");
         fs::write(file, content).expect("write");
@@ -17,12 +17,12 @@ impl Bench {
     }
 
     /// 列表里每一件的编号，最早做的在前。
-    fn operations(&self) -> Vec<String> {
+    pub(super) fn operations(&self) -> Vec<String> {
         let listed = self.list().into_iter().rev();
         listed.map(|operation| operation.operation_id).collect()
     }
 
-    fn back(&self, operation_id: &str) -> OperationOutcome {
+    pub(super) fn back(&self, operation_id: &str) -> OperationOutcome {
         undo_operation(&self.state, &self.repo_id, operation_id)
     }
 
@@ -36,7 +36,7 @@ impl Bench {
     }
 }
 
-fn reasons(outcome: &OperationOutcome) -> Vec<&str> {
+pub(super) fn reasons(outcome: &OperationOutcome) -> Vec<&str> {
     let failures = outcome.failures.iter();
     failures.map(|failure| failure.error.as_str()).collect()
 }
@@ -178,10 +178,7 @@ fn a_copied_folder_only_takes_back_what_did_not_change() {
     why.sort_unstable();
     assert_eq!(
         why,
-        [
-            "后来放进去的 1 项留着没有动",
-            "收进来以后内容又改过，没有动它"
-        ]
+        ["内容之后又改过，没有动它", "后来放进去的 1 项留着没有动"]
     );
     let mut left = before.clone();
     left.extend(
@@ -197,10 +194,17 @@ fn a_copied_folder_only_takes_back_what_did_not_change() {
     let listed = &bench.list()[0];
     assert_eq!(
         listed.note.as_deref(),
-        Some("1 项没有退回：收进来以后内容又改过，没有动它")
+        Some("1 项没有退回：内容之后又改过，没有动它")
     );
+    assert!(
+        listed.summary.starts_with("把「图」复制到"),
+        "{}",
+        listed.summary
+    );
+    assert_eq!(listed.total, 1, "拆开以后还是一项");
     assert_eq!(bench.redo().failures, []);
     assert_eq!(bench.files(), whole);
+    assert_eq!(bench.list()[0].total, 1);
     bench.undo();
     assert_eq!(bench.files(), left);
 }
@@ -311,18 +315,21 @@ fn restoring_an_empty_folder_onto_an_existing_one_clears_it() {
     assert!(trash.join(bench.in_trash("另一个")).is_dir());
 }
 
+/// 问过这么多次以后取消。
+pub(super) struct After(pub(super) std::sync::atomic::AtomicUsize);
+
+impl CancellationCheck for After {
+    fn is_cancelled(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.0
+            .fetch_update(Relaxed, Relaxed, |left| left.checked_sub(1))
+            .is_err()
+    }
+}
+
 /// 重做整理计划中途取消：Ctrl+Z 退的就是它，Ctrl+Y 不会卡在它上面。
 #[test]
 fn a_cancelled_redo_of_an_organize_plan_can_be_undone() {
-    struct After(std::sync::atomic::AtomicUsize);
-    impl CancellationCheck for After {
-        fn is_cancelled(&self) -> bool {
-            use std::sync::atomic::Ordering::Relaxed;
-            self.0
-                .fetch_update(Relaxed, Relaxed, |left| left.checked_sub(1))
-                .is_err()
-        }
-    }
     let bench = Bench::new("operation-redo-cancelled");
     bench.rename("别处/d.png", "先做的.png").expect("rename");
     let before = bench.files();

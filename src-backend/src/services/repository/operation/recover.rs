@@ -102,7 +102,7 @@ fn finish_interrupted(
     if direction == Direction::Forward {
         header.note = interruption_note(&items, added).or(header.note.take());
     }
-    undo::conclude(connection, header, &items, direction)?;
+    undo::conclude(connection, header, &mut items, direction, None)?;
     if undo::needs_sync(&site, &items) {
         state.sync_repository(SyncRequest {
             repo_id: header.repo_id.clone(),
@@ -150,7 +150,7 @@ pub(in super::super) fn settle_interrupted_steps(
     }
 }
 
-/// 拿着恢复锁补记。
+/// 拿着恢复锁补记。有一项补不了只记日志，留着下次再补，不能挡住同步和别的事。
 fn settle(
     tx: &Transaction<'_>,
     service_root: &Path,
@@ -162,36 +162,66 @@ fn settle(
     }
     // 一件事的几项挨在一起，每件只问一次。
     let mut asked = (String::new(), false);
-    for mut item in load_unsettled_items(tx, &repo.summary.repo_id)? {
+    for item in load_unsettled_items(tx, &repo.summary.repo_id)? {
+        let failed = |error: String| {
+            log_operation(
+                "error",
+                "settleFailed",
+                "上次断掉的一步没能补记，留着下次再补。",
+                &repo.summary.repo_id,
+                serde_json::json!({
+                    "operationId": item.operation_id, "position": item.position, "error": error,
+                }),
+            );
+        };
         if asked.0 != item.operation_id {
-            let alive = is_alive(service_root, repo, &item.operation_id)?;
+            // 问不出来就当它还在做，不去动。
+            let alive = is_alive(service_root, repo, &item.operation_id).unwrap_or_else(|error| {
+                failed(error);
+                true
+            });
             asked = (item.operation_id.clone(), alive);
         }
         if asked.1 {
             continue;
         }
-        let (Some(before), Some(after)) = (item.before.clone(), item.after.clone()) else {
-            continue;
-        };
-        let (from, to, settled) = if item.state == ItemState::Undoing {
-            (after, before, ItemState::Undone)
-        } else {
-            (before, after, ItemState::Done)
-        };
-        if site.whereabouts(tx, &item, &from, &to)? != Whereabouts::Arrived {
-            continue;
+        // 素材记录和这一步的状态要么都改，要么都不改。
+        tx.execute_batch("SAVEPOINT settle_step")
+            .map_err(db_error)?;
+        if let Err(error) = settle_step(tx, &site, &item) {
+            tx.execute_batch("ROLLBACK TO settle_step")
+                .map_err(db_error)?;
+            failed(error);
         }
-        site.record(tx, &item, &from, &to)?;
-        item.state = settled;
-        item.error = None;
-        save_item(tx, &item).map_err(db_error)?;
-        log_operation(
-            "warn",
-            "interruptedStepSettled",
-            "上次断在移动以后，已补记文件的新位置。",
-            &repo.summary.repo_id,
-            serde_json::json!({ "operationId": item.operation_id, "from": from, "to": to }),
-        );
+        tx.execute_batch("RELEASE settle_step").map_err(db_error)?;
     }
+    Ok(())
+}
+
+/// 补记一步：文件已经在终点的，记进资源库；还没移的不动。
+fn settle_step(tx: &Transaction<'_>, site: &Site<'_>, item: &Item) -> Result<(), String> {
+    let (Some(before), Some(after)) = (item.before.clone(), item.after.clone()) else {
+        return Ok(());
+    };
+    let (from, to, settled) = if item.state == ItemState::Undoing {
+        (after, before, ItemState::Undone)
+    } else {
+        (before, after, ItemState::Done)
+    };
+    if site.whereabouts(tx, item, &from, &to)? != Whereabouts::Arrived {
+        return Ok(());
+    }
+    site.record(tx, item, &from, &to)?;
+    let mut item = item.clone();
+    item.state = settled;
+    item.error = None;
+    save_item(tx, &item).map_err(db_error)?;
+    log_operation(
+        "warn",
+        "interruptedStepSettled",
+        "上次断在移动以后，已补记文件的新位置。",
+        site.repo_id(),
+        serde_json::json!({ "operationId": item.operation_id, "from": from, "to": to }),
+    );
     Ok(())
 }

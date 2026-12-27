@@ -193,26 +193,27 @@ pub(super) fn unique_trash_target_path(
     manifest: &TrashManifest,
     entry_path: &str,
 ) -> Result<PathBuf, String> {
+    let mark = format!("~{}", &operation::unique_suffix(entry_path)[..16]);
     let entry = Path::new(entry_path);
-    let stem = entry
-        .file_stem()
+    let name = entry
+        .file_name()
         .map(|value| value.to_string_lossy().to_string())
         .ok_or_else(|| format!("invalid entry path: {entry_path}"))?;
+    // 最后一个点后面太长、和标识一起放不下的不是真的扩展名，和名字一起截。
     let extension = entry
         .extension()
         .map(|value| format!(".{}", value.to_string_lossy()))
+        .filter(|extension| mark.len() + extension.len() < LONGEST_NAME)
         .unwrap_or_default();
+    let stem = name.strip_suffix(&extension).unwrap_or(&name);
     let parent = parent_relative_path(entry_path);
     let target_parent = match find_trash_manifest_entry(manifest, &parent) {
         Some(_) => trash_root.to_path_buf(),
         None => resolve_trash_relative_path(trash_root, &parent)?,
     };
     fs::create_dir_all(&target_parent).map_err(io_error)?;
-    let ending = format!(
-        "~{}{extension}",
-        &operation::unique_suffix(entry_path)[..16]
-    );
-    let mut kept = stem.len().min(LONGEST_NAME.saturating_sub(ending.len()));
+    let ending = format!("{mark}{extension}");
+    let mut kept = stem.len().min(LONGEST_NAME - ending.len());
     while !stem.is_char_boundary(kept) {
         kept -= 1;
     }

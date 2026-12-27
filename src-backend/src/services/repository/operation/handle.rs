@@ -280,26 +280,28 @@ impl<'a> Operation<'a> {
         cancellation: &dyn CancellationCheck,
     ) -> Result<Vec<Result<(), String>>, String> {
         let mut steps = Vec::with_capacity(entries.len());
+        let places = entries.iter().map(|(place, _)| place.as_str()).collect();
+        let assets = assets_put_in_trash(&self.connection, self.site.repo_id(), &places)?;
         for (trash_path, original) in entries {
+            // 终点按文件夹现在的位置算好了，不用再认文件夹。
             let mut place = Place::Trash {
                 path: trash_path.clone(),
                 stamp: None,
+                folder_id: None,
             };
             let is_folder = self.site.absolute(&place).is_dir();
             let what = if is_folder { What::Folder } else { What::File };
+            // 位置和样子都对得上，才是记着的那个素材。
+            let mut known = None;
             if let Place::Trash { stamp, .. } = &mut place {
                 *stamp = file_stamp(&repository_trash_dir(&self.site.root).join(trash_path)).ok();
+                let recorded = assets.get(trash_path);
+                known = recorded.filter(|(_, then)| then == stamp).map(|(id, _)| id);
             }
-            // 素材记录还停在原来的路径上，标着已删除。没标着的是别的文件的，随后的同步会重新认。
-            let mut target = String::new();
-            if !is_folder {
-                let known = self.site.target_at(&self.connection, original, false)?;
-                if place::asset_record(&self.connection, &known)?
-                    .is_some_and(|(_, deleted)| deleted)
-                {
-                    target = known;
-                }
-            }
+            let target = match is_folder {
+                true => String::new(),
+                false => self.trashed_asset(known, original)?,
+            };
             if let Some(parent) = self.site.root.join(original).parent() {
                 fs::create_dir_all(parent).map_err(io_error)?;
             }
@@ -311,6 +313,27 @@ impl<'a> Operation<'a> {
             ));
         }
         self.each(steps, cancellation)
+    }
+
+    /// 要放回 `original` 的文件是哪个素材。`known` 是进回收站时记下的；没有记过的（以前删的、跟着文件夹
+    /// 一起删的）看原来那条路径上标着已删除的记录。记录已经给了别处的文件时是空的，当新来的。
+    fn trashed_asset(&mut self, known: Option<&String>, original: &str) -> Result<String, String> {
+        let there = self.site.target_at(&self.connection, original, false)?;
+        let asset_id = known.unwrap_or(&there);
+        let deleted = |asset_id: &str| {
+            place::asset_record(&self.connection, asset_id)
+                .map(|record| record.is_some_and(|(_, deleted)| deleted))
+        };
+        if deleted(asset_id)? {
+            return Ok(asset_id.clone());
+        }
+        if *asset_id != there && deleted(&there)? {
+            // 停在那里的是另一个文件的旧记录，同步会按路径把它配给放回去的这个，先让开。
+            let tx = self.connection.transaction().map_err(db_error)?;
+            displace_record_at(&tx, self.site.repo_id(), original).map_err(db_error)?;
+            tx.commit().map_err(db_error)?;
+        }
+        Ok(String::new())
     }
 
     /// 每一步各管各的一批。
@@ -392,6 +415,9 @@ impl<'a> Operation<'a> {
         let item = &mut self.items[index];
         let folder = item.home().unwrap_or_default();
         let relative = relative_suffix(path, folder).unwrap_or_default();
+        if !relative.is_empty() && is_system_file(entry_name(&relative)) {
+            return Ok(());
+        }
         if relative.is_empty() {
             let path = path.to_string();
             item.after = Some(Place::Path { path, stamp });
@@ -405,7 +431,7 @@ impl<'a> Operation<'a> {
         }
         contents.insert(relative, stamp);
         if contents.len().leading_zeros() < before.leading_zeros() {
-            save_contents(&self.connection, item, Some(contents))?;
+            save_contents(&self.connection, item, contents)?;
         }
         Ok(())
     }

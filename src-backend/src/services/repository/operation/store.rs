@@ -82,10 +82,13 @@ pub(in super::super) enum Place {
         stamp: Option<Stamp>,
     },
     /// 回收站里的相对路径；空的是还没放进去，动手前才定。文件带上放进去时的大小和修改时间，拿出来前核对。
+    /// `folder_id` 是当时所在文件夹的编号，它后来改了名、挪了位置，放回时跟过去；在最外层的没有。
     Trash {
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stamp: Option<Stamp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder_id: Option<String>,
     },
     /// 修订号。
     Revision { id: String },
@@ -104,6 +107,7 @@ impl Place {
         Self::Trash {
             path: String::new(),
             stamp: None,
+            folder_id: None,
         }
     }
 
@@ -423,6 +427,26 @@ fn read_item(row: &rusqlite::Row<'_>) -> Result<Item, rusqlite::Error> {
     })
 }
 
+/// 内容认不出的一项记日志跳过，不能因为它挡住别的事；库本身的错照样报。
+fn readable(
+    repo_id: &str,
+    row: Result<Item, rusqlite::Error>,
+) -> Option<Result<Item, rusqlite::Error>> {
+    match row {
+        Err(error @ rusqlite::Error::FromSqlConversionFailure(..)) => {
+            log_operation(
+                "error",
+                "stepUnreadable",
+                "操作记录里有一步认不出来，先跳过。",
+                repo_id,
+                serde_json::json!({ "error": error.to_string() }),
+            );
+            None
+        }
+        row => Some(row),
+    }
+}
+
 /// 按次序看一件事里符合条件的几项，`visit` 交回假就不再往下读。一件事可能有十万项，只要头几项时用它。
 pub(super) fn visit_items(
     connection: &Connection,
@@ -457,6 +481,39 @@ pub(in super::super) fn load_items(
     Ok(items)
 }
 
+/// 回收站里 `wanted` 这些位置上的文件当初是哪个素材，和放进去时的样子。没有记录的不在里面。
+pub(super) fn assets_put_in_trash(
+    connection: &Connection,
+    repo_id: &str,
+    wanted: &HashSet<&str>,
+) -> Result<HashMap<String, (String, Option<Stamp>)>, String> {
+    let mut statement = connection
+        .prepare_cached(&format!(
+            "SELECT {ITEM_COLUMNS}
+             FROM operation_items item JOIN operations operation USING (operation_id)
+             WHERE operation.repo_id = ?1 AND item.what = 'file' AND item.target != ''
+               AND (instr(item.before_json, '{{\"trash\"') = 1
+                    OR instr(item.after_json, '{{\"trash\"') = 1)"
+        ))
+        .map_err(db_error)?;
+    let mut found = HashMap::new();
+    let mut rows = statement.query([repo_id]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let Some(item) = readable(repo_id, read_item(row)) else {
+            continue;
+        };
+        let item = item.map_err(db_error)?;
+        for place in [&item.before, &item.after].into_iter().flatten() {
+            if let Place::Trash { path, stamp, .. } = place {
+                if wanted.contains(path.as_str()) {
+                    found.insert(path.clone(), (item.target.clone(), stamp.clone()));
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// 没做完的事里，还没有定论的文件和文件夹。绝大多数时候一条也没有。
 pub(super) fn load_unsettled_items(
     connection: &Connection,
@@ -473,7 +530,7 @@ pub(super) fn load_unsettled_items(
         ))
         .and_then(|mut statement| {
             let rows = statement.query_map([repo_id], read_item)?;
-            rows.collect()
+            rows.filter_map(|row| readable(repo_id, row)).collect()
         })
         .map_err(db_error)
 }
