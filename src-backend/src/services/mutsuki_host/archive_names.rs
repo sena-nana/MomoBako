@@ -1,10 +1,7 @@
 //! 压缩包里的文件名：分卷算哪种格式，包里写的路径怎么变成能放进任何系统的文件名。
 
+use crate::services::repository::clean_entry_name;
 use std::collections::{HashMap, HashSet};
-
-/// 一个名字最多这么多字节，比各系统的上限小一点，留给改名用。
-const MAX_NAME_BYTES: usize = 200;
-const RESERVED: &[&str] = &["con", "prn", "aux", "nul"];
 
 /// 一个文件名算哪种压缩包，小写。分卷 `a.7z.001` 看里面那一段，`a.r00` 是 RAR，`a.z01` 是 ZIP。
 pub(super) fn archive_extension(name: &str) -> String {
@@ -76,47 +73,8 @@ pub(super) fn unique_paths<'a>(entries: impl Iterator<Item = (&'a str, bool)>) -
 
 fn clean_path(path: &str) -> String {
     let parts = path.split(['/', '\\']).filter(|part| !part.is_empty());
-    let parts = parts.filter(|part| *part != ".").map(clean_name);
+    let parts = parts.filter(|part| *part != ".").map(clean_entry_name);
     parts.collect::<Vec<_>>().join("/")
-}
-
-/// 一段名字换成任何系统都收的。资源库自己用的文件夹名也不能占。
-fn clean_name(name: &str) -> String {
-    let replaced = name.chars().map(|ch| match ch {
-        '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-        ch if ch.is_control() => '_',
-        ch => ch,
-    });
-    let replaced = replaced.collect::<String>();
-    let name = replaced.trim_end_matches(['.', ' ']).trim_start();
-    let (stem, end) = match name
-        .rfind('.')
-        .filter(|at| *at > 0 && name.len() - at <= 20)
-    {
-        Some(at) => name.split_at(at),
-        None => (name, ""),
-    };
-    let mut room = MAX_NAME_BYTES.saturating_sub(end.len()).min(stem.len());
-    while !stem.is_char_boundary(room) {
-        room -= 1;
-    }
-    let base = stem.split('.').next().unwrap_or_default().to_lowercase();
-    let port = base
-        .strip_prefix("com")
-        .or_else(|| base.strip_prefix("lpt"))
-        .is_some_and(|number| {
-            number.len() == 1 && number.bytes().all(|byte| byte.is_ascii_digit())
-        });
-    let taken = RESERVED.contains(&&*base) || port || is_library_folder(name);
-    format!(
-        "{}{}{end}",
-        if name.is_empty() || taken { "_" } else { "" },
-        &stem[..room]
-    )
-}
-
-fn is_library_folder(name: &str) -> bool {
-    crate::services::repository::is_internal_repository_dir(&name.to_lowercase())
 }
 
 #[cfg(test)]
@@ -175,7 +133,5 @@ mod tests {
         // 二十万个同名的也很快编完。
         let same = unique_paths((0..200_000).map(|_| ("x.txt", false)));
         assert_eq!(same.last().map(String::as_str), Some("x (200000).txt"));
-        let long = clean_name(&format!("{}.png", "长".repeat(200)));
-        assert!(long.len() <= MAX_NAME_BYTES && long.ends_with("长.png"));
     }
 }

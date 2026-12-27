@@ -14,16 +14,19 @@ impl RepositoryState {
         browser::create_file(self, request)
     }
 
-    pub fn import_entries(&self, request: FileImportRequest) -> Result<FileImportResponse, String> {
-        browser::import_entries_cancellable(self, request, &NeverCancelled)
-    }
-
-    pub fn add_external_assets(
+    /// 把外部程序给的地址下载好、收进库。下载不占写锁，途中和入库前都问 `gate`。
+    pub(crate) fn add_external_assets<Gate: ExternalGate>(
         &self,
         request_id: String,
         request: ExternalAddAssetRequest,
+        gate: &Gate,
     ) -> ExternalAddAssetResponse {
-        external_assets::add_external_assets(self, request_id, request)
+        external_assets::add_external_assets(self, request_id, request, gate)
+    }
+
+    /// 清掉旧版本没下载完就被结束的外部下载。
+    pub(crate) fn clear_external_staging(&self) -> Result<(), String> {
+        external_assets::clear_external_staging(&self.root)
     }
 
     pub(crate) fn move_entries_cancellable(
@@ -32,28 +35,6 @@ impl RepositoryState {
         cancellation: &dyn CancellationCheck,
     ) -> Result<FileBrowserSnapshot, String> {
         browser::move_entries_cancellable(self, request, cancellation)
-    }
-
-    pub(in super::super) fn finish_file_copy_operation(
-        &self,
-        repo_id: &str,
-        parent_path: String,
-        include_tree: bool,
-        outcomes: Vec<HardlinkCopyOutcome>,
-    ) -> Result<FileBrowserSnapshot, String> {
-        let skip_candidate_paths = hardlink_outcome_target_paths(&outcomes);
-        self.sync_repository_with_candidate_skips(repo_id, &skip_candidate_paths)?;
-        self.record_hardlink_copy_outcomes(repo_id, outcomes)?;
-
-        self.load_file_browser(FileBrowserRequest {
-            repo_id: repo_id.to_string(),
-            directory_path: Some(parent_path),
-            include_tree: Some(include_tree),
-            special_location: None,
-            offset: None,
-            limit: None,
-            sort: None,
-        })
     }
 
     pub(in super::super) fn record_hardlink_copy_outcomes(

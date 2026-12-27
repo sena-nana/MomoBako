@@ -141,13 +141,6 @@ pub enum AdminMessage {
     },
     SetCornerStyle(String),
     SetCornerRadius(String),
-    CopyExternal {
-        label: String,
-        value: String,
-    },
-    ExportExternal,
-    CompleteExport(Option<String>),
-    WriteFinished(Result<(), String>),
     SetAudioPlayer(Option<String>),
     ToggleLogLevel(String),
     ToggleLogKind(String),
@@ -395,13 +388,6 @@ pub enum AdminEffect {
     SaveSettings,
     CopyText(String),
     RequestOpenDialog,
-    RequestSaveDialog {
-        content: String,
-    },
-    WriteFile {
-        path: String,
-        bytes: Vec<u8>,
-    },
     /// 调用插件方法。来源登录可带仓库；文件动作带上当前仓库。
     CallPlugin {
         plugin_id: String,
@@ -545,8 +531,6 @@ pub struct AdminState {
     pub corner_style: String,
     pub corner_radius: f64,
     pub external: Option<ExternalApiConnectionStatus>,
-    pub external_message: String,
-    pub external_error: String,
     pub cache: Option<CacheSnapshot>,
     pub api_design: Option<ApiDesignSnapshot>,
     pub backends: Vec<support::BackendCount>,
@@ -613,8 +597,6 @@ impl Default for AdminState {
             corner_style: support::default_corner_style().into(),
             corner_radius: support::DEFAULT_CORNER_RADIUS,
             external: None,
-            external_message: String::new(),
-            external_error: String::new(),
             cache: None,
             api_design: None,
             backends: Vec::new(),

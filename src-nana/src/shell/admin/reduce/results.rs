@@ -119,59 +119,6 @@ pub(super) fn set_corner_radius(model: &mut ShellViewModel, value: &str) {
     model.admin.push_effect(AdminEffect::PersistCorners);
 }
 
-pub(super) fn copy_external(model: &mut ShellViewModel, label: &str, value: &str) {
-    model.admin.external_message.clear();
-    model.admin.external_error.clear();
-    if value.is_empty() {
-        model.admin.external_error = format!("{label} 尚未加载。");
-        return;
-    }
-    model
-        .admin
-        .push_effect(AdminEffect::CopyText(value.to_string()));
-    model.admin.external_message = format!("{label} 已复制。");
-}
-
-pub(super) fn export_external(model: &mut ShellViewModel) {
-    let content = external_json(model);
-    model.admin.external_message.clear();
-    model.admin.external_error.clear();
-    if content.is_empty() {
-        model.admin.external_error = "连接 JSON 尚未加载。".into();
-        return;
-    }
-    model
-        .admin
-        .push_effect(AdminEffect::RequestSaveDialog { content });
-}
-
-pub(super) fn complete_export(model: &mut ShellViewModel, path: Option<String>) {
-    let Some(path) = path.filter(|path| !path.trim().is_empty()) else {
-        return;
-    };
-    let content = external_json(model);
-    if content.is_empty() {
-        model.admin.external_error = "连接 JSON 尚未加载。".into();
-        return;
-    }
-    model.admin.push_effect(AdminEffect::WriteFile {
-        path,
-        bytes: content.into_bytes(),
-    });
-}
-
-pub(super) fn external_json(model: &ShellViewModel) -> String {
-    let Some(connection) = &model.admin.external else {
-        return String::new();
-    };
-    support::connection_json(
-        &connection.base_url,
-        &connection.token,
-        &connection.version,
-        &connection.started_at,
-    )
-}
-
 /// 清空系统日志的结果。成功把手上的日志清空、不再重读（之后的新记录照常经宿主事件合并进来）；
 /// 失败时日志留着，原因写进状态区，让用户知道没清掉。
 pub(super) fn note_logs_cleared(model: &mut ShellViewModel, result: Result<(), String>) {

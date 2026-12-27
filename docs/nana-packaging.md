@@ -40,7 +40,7 @@ MomoBako/
 
 | 内容 | 安装版 | 便携版 | 开发（从 `target/` 运行） |
 | --- | --- | --- | --- |
-| 领域服务目录（资源库注册表、插件、插件数据、外部 API 连接文件、系统日志） | `%APPDATA%\com.momobako.desktop\service-data` | `<根>\data\service-data` | 当前目录下的 `.service-data` |
+| 领域服务目录（资源库注册表、插件、插件数据、外部程序的钥匙、系统日志） | `%APPDATA%\com.momobako.desktop\service-data` | `<根>\data\service-data` | 当前目录下的 `.service-data` |
 | 应用设置和界面偏好（`settings.json`、`sidebar.json` 等） | `%APPDATA%\com.momobako.desktop\config` | `<根>\data\config` | `%LOCALAPPDATA%\MomoBako` |
 | 主窗口位置和尺寸 | `%APPDATA%\com.momobako.desktop` | `<根>\data` | `%APPDATA%\com.momobako.desktop` |
 | 下载的 ffmpeg | `%LOCALAPPDATA%\com.momobako.desktop\Cache\tools` | `<根>\data\cache\tools` | `%LOCALAPPDATA%\com.momobako.desktop\Cache\tools` |

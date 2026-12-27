@@ -163,7 +163,12 @@ fn start_plugin_host(runtime: &RepositoryRuntime, tasks: &Arc<MomoTaskRuntime>) 
     };
     // 第一代加载失败也装上宿主：之后在插件管理页启停或安装插件时会重新加载。
     match mutsuki_host::install_host(host) {
-        Ok(()) => loaded,
+        Ok(()) => {
+            if loaded {
+                runtime.notify_plugins_host_started();
+            }
+            loaded
+        }
         Err(error) => {
             report_failure(
                 "plugin.host",

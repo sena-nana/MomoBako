@@ -258,13 +258,6 @@ pub(super) fn load_hardlink_asset_for_path(
     }))
 }
 
-pub(super) fn hardlink_outcome_target_paths(outcomes: &[HardlinkCopyOutcome]) -> HashSet<String> {
-    outcomes
-        .iter()
-        .map(|outcome| outcome.target_path.clone())
-        .collect()
-}
-
 pub(super) fn load_hardlink_candidates(
     connection: &Connection,
     repo_id: &str,

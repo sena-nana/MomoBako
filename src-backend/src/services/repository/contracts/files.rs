@@ -24,30 +24,6 @@ pub struct FileCreateRequest {
     pub name: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FileImportRequest {
-    pub repo_id: String,
-    pub parent_path: Option<String>,
-    pub source_paths: Vec<String>,
-    /// 目标文件夹里已有同名条目（或同一批里名字重复）时跳过它、照常导入其余的，已有的文件不覆盖。
-    /// 不传或为假时照旧整批拒绝（`entry already exists`），一个都不导入。
-    #[serde(default)]
-    pub skip_existing: bool,
-}
-
-/// 导入的结果：导入以后目标文件夹的目录快照，加上因为同名跳过的条目。快照的字段摊平在同一层，只认目录快照的
-/// 调用方照旧能读。
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct FileImportResponse {
-    #[serde(flatten)]
-    pub snapshot: FileBrowserSnapshot,
-    /// `skipExisting` 时跳过的条目，写成它们在目标资源库里的相对路径；没有跳过时不写这个键。
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub skipped_entries: Vec<String>,
-}
-
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct EagleLibraryImportRequest {
@@ -108,20 +84,15 @@ pub struct EagleLibraryImportResponse {
     pub warnings: Vec<EagleLibraryImportWarning>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalAddAssetClient {
-    pub id: Option<String>,
-    pub name: Option<String>,
-    pub version: Option<String>,
-}
-
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalAddAssetItem {
     pub kind: String,
     pub url: Option<String>,
     pub filename: Option<String>,
+    /// 在哪个网页上看到的，和它在网页里的哪个框架中。决定能不能去内网取；网页也当来历记下。
+    pub page_url: Option<String>,
+    pub frame_url: Option<String>,
     pub headers: Option<BTreeMap<String, String>>,
     pub metadata: Option<BTreeMap<String, serde_json::Value>>,
 }
@@ -129,9 +100,10 @@ pub struct ExternalAddAssetItem {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalAddAssetRequest {
+    /// 外部程序自己起的编号，重复提交时认得出是同一次。
+    pub request_id: Option<String>,
     pub repo_id: String,
     pub parent_path: Option<String>,
-    pub client: Option<ExternalAddAssetClient>,
     pub items: Vec<ExternalAddAssetItem>,
 }
 
@@ -141,6 +113,9 @@ pub struct ExternalImportedAsset {
     pub item_index: usize,
     pub asset_id: Option<String>,
     pub path: String,
+    /// 库里本来就有，`path` 是已有的那件；没有再收一份。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub duplicate: bool,
 }
 
 #[derive(Debug, Serialize, Clone)]

@@ -143,10 +143,6 @@ impl Ears {
     }
 
     fn listen(mut self, woken: &Receiver<Wake>) {
-        if let Some(state) = self.state.upgrade() {
-            // 上次断在半路的，不管属于哪条规则、是不是 Eagle 那边的，先改回来。
-            take_away::settle_left(&state, None);
-        }
         while let Some(next) = self.look_once() {
             self.look.everything = false;
             self.look.paths.clear();

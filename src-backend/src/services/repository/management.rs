@@ -665,13 +665,7 @@ pub(super) fn sync_repository_cancellable(
         "开始同步资源库。",
         serde_json::json!({ "repoId": request.repo_id.as_str() }),
     );
-    let result = sync_repository_with_candidate_skips_and_hint_paths(
-        state,
-        &request.repo_id,
-        &HashSet::new(),
-        &std::collections::BTreeSet::new(),
-        cancellation,
-    )?;
+    let result = sync_whole_repository(state, &request.repo_id, cancellation)?;
     log_repository_management(
         "info",
         "syncSuccess",
@@ -709,25 +703,9 @@ pub(super) fn sync_repository_changed_paths(
     Ok(sync)
 }
 
-pub(super) fn sync_repository_with_candidate_skips(
+fn sync_whole_repository(
     state: &RepositoryState,
     repo_id: &str,
-    skip_hardlink_candidate_paths: &HashSet<String>,
-) -> Result<SyncResult, String> {
-    sync_repository_with_candidate_skips_and_hint_paths(
-        state,
-        repo_id,
-        skip_hardlink_candidate_paths,
-        &std::collections::BTreeSet::new(),
-        &NeverCancelled,
-    )
-}
-
-fn sync_repository_with_candidate_skips_and_hint_paths(
-    state: &RepositoryState,
-    repo_id: &str,
-    skip_hardlink_candidate_paths: &HashSet<String>,
-    hint_paths: &std::collections::BTreeSet<String>,
     cancellation: &dyn CancellationCheck,
 ) -> Result<SyncResult, String> {
     cancellation.checkpoint()?;
@@ -744,8 +722,8 @@ fn sync_repository_with_candidate_skips_and_hint_paths(
         &state.root,
         &tx,
         &repo,
-        skip_hardlink_candidate_paths,
-        hint_paths,
+        &HashSet::new(),
+        &std::collections::BTreeSet::new(),
         cancellation,
     )
     .map_err(db_error)?;

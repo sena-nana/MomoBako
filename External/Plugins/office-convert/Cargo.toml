@@ -7,7 +7,9 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
+cfb = "0.16"
 momobako_mutsuki_plugin_sdk = { path = "../_sdk/mutsuki-rust" }
+office-convert-helper = { path = "helper" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

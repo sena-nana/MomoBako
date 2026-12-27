@@ -11,6 +11,7 @@ use super::super::field_labels::{field_label, field_text, present_value};
 use super::super::player::yield_files;
 use super::reduce::queue_snapshot_after_file_change;
 use super::{FileContext, FileDialog, FileRow, FilesEffect, FilesState};
+use crate::backend::services::repository::{entry_name_problem, is_forbidden_name_char};
 
 /// 「原名」的写法。
 pub(in crate::shell) const NAME_TOKEN: &str = "原名";
@@ -20,8 +21,6 @@ pub(in crate::shell) const NUMBER_TOKEN: &str = "01";
 const MAX_FIELDS: usize = 10;
 /// 写不进文件名的字段：色板和说明文字。
 const HIDDEN_FIELDS: &[&str] = &["色板", "注释", "资源库类型"];
-/// 文件名里不能有的字符。元数据值里的换成连字符。
-const FORBIDDEN: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 
 /// 服务报回来的结果：改成了的旧路径和新路径，没改成的原因。
 #[derive(Clone, Debug, Default)]
@@ -264,7 +263,7 @@ impl RenameBatch {
                     .fields
                     .get(token)
                     .ok_or_else(|| format!("没有“{token}”"))?;
-                built.push_str(&value.replace(FORBIDDEN, "-"));
+                built.push_str(&value.replace(is_forbidden_name_char, "-"));
             }
             rest = &rest[close + 1..];
         }
@@ -273,13 +272,15 @@ impl RenameBatch {
         if built.is_empty() || built == "." || built == ".." {
             return Err("名称是空的".into());
         }
-        if built.contains(FORBIDDEN) || built.chars().any(char::is_control) {
-            return Err("有不能用在文件名里的字符".into());
-        }
-        Ok(match extension {
+        let name = match extension {
             Some(extension) => format!("{built}.{extension}"),
             None => built.to_string(),
-        })
+        };
+        // 和后端改名用同一套规则，预览里就说清楚；名字没变的不核对，盘上本来就有。
+        match entry_name_problem(&name) {
+            Some(problem) if name != source.name => Err(problem),
+            _ => Ok(name),
+        }
     }
 }
 

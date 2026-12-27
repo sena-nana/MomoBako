@@ -2,40 +2,13 @@
 
 use super::*;
 
-const WINDOWS_RESERVED_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
-/// 文件名最多多少字节，给序号留了余地。
-const MAX_NAME_BYTES: usize = 230;
-
-/// 来源给的名字能用就原样用，不能用的把不行的字换掉。
+/// 来源给的名字能用就原样用，不能用的换掉。规则和别的入口是同一套（[`entry_names`]）。
 pub(super) fn usable(name: &str) -> String {
-    let plain = !name.contains(|ch: char| ch.is_control() || "<>:\"|?*".contains(ch))
-        && !name.ends_with('.')
-        && name.len() <= MAX_NAME_BYTES;
-    match validate_new_entry_name(name) {
-        Ok(name) if plain => name,
-        _ => shorten(&sanitize_filename(name, "未命名")),
-    }
-}
-
-/// 太长的截掉名字的后半截，扩展名留着。
-fn shorten(name: &str) -> String {
-    let (stem, extension) = split_extension(name, false);
-    if name.len() <= MAX_NAME_BYTES || extension.len() > 32 {
-        return cut(name, MAX_NAME_BYTES).to_string();
-    }
-    format!("{}{extension}", cut(stem, MAX_NAME_BYTES - extension.len()))
-}
-
-/// 最多留这么多字节，不切断一个字。
-fn cut(text: &str, bytes: usize) -> &str {
-    let mut end = text.len().min(bytes);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+    validate_listed_entry_name(name).unwrap_or_else(|_| {
+        let name = clean_entry_name(name);
+        let mark = if is_unlisted_name(&name) { "_" } else { "" };
+        format!("{mark}{name}")
+    })
 }
 
 /// 名字和扩展名，扩展名带着点。文件夹不分。
@@ -46,13 +19,20 @@ fn split_extension(name: &str, is_folder: bool) -> (&str, &str) {
     }
 }
 
-/// 重名时加了序号的名字：`a (2).png`，文件夹是 `深 (2)`。
+/// 重名时加了序号的名字：`a (2).png`，文件夹是 `深 (2)`。加上以后太长的，名字的后半截让出来。
 pub(super) fn numbered(name: &str, is_folder: bool, number: usize) -> String {
-    let (stem, extension) = split_extension(name, is_folder);
-    format!("{stem} ({number}){extension}")
+    let (mut stem, extension) = split_extension(name, is_folder);
+    loop {
+        let numbered = format!("{stem} ({number}){extension}");
+        let shorter = stem.char_indices().last().map(|(at, _)| &stem[..at]);
+        match shorter.filter(|_| is_too_long(&numbered)) {
+            Some(shorter) => stem = shorter,
+            None => return numbered,
+        }
+    }
 }
 
-/// 已经有主的位置：磁盘上的，和这一批里前面几件定下的。不分大小写，Windows 上才不会撞。
+/// 已经有主的位置：磁盘上的，和这一批里前面几件定下的。不分大小写，也不认末尾的点和空格，放到 Windows 上才不会撞。
 pub(super) struct Names<'r> {
     root: &'r Path,
     /// 文件夹 → 里面已有的名字，都是小写。
@@ -78,15 +58,15 @@ impl<'r> Names<'r> {
                 let entries = fs::read_dir(root.join(parent)).into_iter().flatten();
                 entries
                     .flatten()
-                    .map(|entry| operation::folded(&entry.file_name().to_string_lossy()))
+                    .map(|entry| entry_name_key(&entry.file_name().to_string_lossy(), true))
                     .collect()
             });
         let numbered = (2..).map(|number| numbered(name, is_folder, number));
         let name = std::iter::once(name.to_string())
             .chain(numbered)
-            .find(|name| !taken.contains(&operation::folded(name)))
+            .find(|name| !taken.contains(&entry_name_key(name, true)))
             .unwrap_or_else(|| name.to_string());
-        taken.insert(operation::folded(&name));
+        taken.insert(entry_name_key(&name, true));
         join_relative_path(parent, &name)
     }
 }
@@ -100,19 +80,24 @@ pub(super) fn name_from_url(url: &str) -> Option<String> {
     Some(percent_decode(last)).filter(|name| !name.trim().is_empty())
 }
 
+/// 解开 `%E5` 这样的写法。按字节看，百分号后面跟着别的文字也不会从字的中间切开。
 fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
+    let digit = |at: usize| {
+        let digit = char::from(*bytes.get(at)?).to_digit(16)?;
+        u8::try_from(digit).ok()
+    };
     let mut output = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        let hex = bytes
-            .get(index + 1..index + 3)
-            .filter(|_| bytes[index] == b'%');
-        let decoded = hex
-            .and_then(|hex| std::str::from_utf8(hex).ok())
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        output.push(decoded.unwrap_or(bytes[index]));
-        index += if decoded.is_some() { 3 } else { 1 };
+        let escaped = digit(index + 1).zip(digit(index + 2));
+        if let (b'%', Some((high, low))) = (bytes[index], escaped) {
+            output.push(high * 16 + low);
+            index += 3;
+            continue;
+        }
+        output.push(bytes[index]);
+        index += 1;
     }
     String::from_utf8_lossy(&output).to_string()
 }
@@ -129,9 +114,7 @@ pub(in super::super) fn sanitize_segment(value: &str, fallback: &str) -> String 
     if sanitized.is_empty() {
         sanitized = fallback.to_string();
     }
-    if is_internal_repository_dir(&sanitized)
-        || WINDOWS_RESERVED_NAMES.contains(&sanitized.to_ascii_uppercase().as_str())
-    {
+    if is_internal_repository_dir(&sanitized) || is_reserved_device_name(&sanitized) {
         sanitized = format!("_{sanitized}");
     }
     sanitized
@@ -149,9 +132,5 @@ pub(in super::super) fn sanitize_filename(filename: &str, fallback: &str) -> Str
 }
 
 fn replace_forbidden(value: &str) -> String {
-    let forbidden = |ch: char| ch.is_control() || "<>:\"/\\|?*".contains(ch);
-    value
-        .chars()
-        .map(|ch| if forbidden(ch) { '_' } else { ch })
-        .collect()
+    value.replace(is_forbidden_name_char, "_")
 }

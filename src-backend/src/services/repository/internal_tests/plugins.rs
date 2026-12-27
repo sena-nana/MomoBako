@@ -190,6 +190,39 @@ fn shutdown_runtime_helpers_cleans_aria2_helper_state_files() {
     assert!(!helper_dir.join("session.txt").exists());
 }
 
+/// 声明了 `hostStarted` 的插件自己认、自己停，宿主先删了它的状态文件它就认不出来了。
+#[test]
+fn a_plugin_that_cleans_up_itself_keeps_its_helper_files() {
+    let workspace = TestWorkspace::new("own-helper-care");
+    let service_root = workspace.path("service");
+    seed_standard_test_plugins(&service_root);
+    let plugin = "momobako.preview.own-care";
+    write_test_plugin_archive_with_manifest(
+        &runtime_plugins_dir(&service_root).join("own-care.momoplug"),
+        test_plugin_manifest_json(
+            plugin,
+            "Own Care",
+            serde_json::json!({
+                "kind": "preview",
+                "category": "preview",
+                "sdk": "backend",
+                "runtime": "manifest-only",
+                "source": "builtin",
+                "contributes": { "hostStarted": { "method": "ownCare.hostStarted" } }
+            }),
+        ),
+    );
+    let state = RepositoryState::from_root(service_root.clone());
+    let helper_dir = plugin_data_dir(&service_root, plugin).join("helpers/old");
+    fs::create_dir_all(&helper_dir).expect("helper dir");
+    fs::write(helper_dir.join("pid.txt"), "invalid").expect("pid");
+    fs::write(helper_dir.join("port.txt"), "23119").expect("port");
+
+    state.shutdown_runtime_helpers().expect("left alone");
+
+    assert!(helper_dir.join("pid.txt").exists() && helper_dir.join("port.txt").exists());
+}
+
 #[test]
 fn plugin_config_api_persists_values_in_plugin_data_dir() {
     let workspace = TestWorkspace::new("plugin-config");

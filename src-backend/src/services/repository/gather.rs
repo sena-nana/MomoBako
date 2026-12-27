@@ -3,7 +3,7 @@
 //! 入口（打开对话框、拖入、粘贴、截屏、扩展和外部程序、监视文件夹、压缩包、Eagle、库内复制）只说清楚要收什么，
 //! 写成 [`Job`]；怎么写文件、怎么查重、怎么起名、怎么记来历都在这里，别处不再各写一份。
 //!
-//! - `take`：各种来源取到暂存；网址由 `net` 下载，压缩包借用浏览压缩包时的读取插件；
+//! - `take`：各种来源取到暂存；网址由 `net` 下载，能连哪里由 `address` 说，压缩包借用浏览压缩包时的读取插件；
 //! - `staging`：暂存文件夹、它的锁和进库计划；
 //! - `duplicates`：库里有没有一样的；
 //! - `naming`：重名加序号；
@@ -17,6 +17,7 @@
 
 use super::*;
 
+mod address;
 mod commit;
 mod duplicates;
 mod naming;
@@ -30,8 +31,10 @@ mod take;
 mod tests;
 mod watch;
 
+pub(super) use self::address::AskedFrom;
 pub(super) use self::commit::{Collector, Placed, Sentence};
 pub(super) use self::naming::{sanitize_filename, sanitize_segment};
+pub(super) use self::origin::{common_site, PAGE_URL};
 pub(crate) use self::page::{read_dropped_page, read_dropped_text};
 pub(super) use self::rules::{folder_tags, set_folder_tags};
 pub(super) use self::staging::{clear_old_bytes, recover_unfinished, stage_bytes};
@@ -148,6 +151,8 @@ pub(super) enum Source {
     Url {
         url: String,
         headers: BTreeMap<String, String>,
+        /// 在哪里要的，定能不能去内网取。
+        from: AskedFrom,
         /// 地址指着一个网页时不收：用户拖的是链接，不是这个网页文件。
         refuse_pages: bool,
     },
@@ -235,11 +240,28 @@ impl Gather<'_> {
                     link: true,
                 },
                 GatherSource::Staged { token } => Source::Bytes { token },
-                GatherSource::Url { url, headers } => Source::Url {
+                GatherSource::Url {
                     url,
-                    headers,
-                    refuse_pages: true,
-                },
+                    mut headers,
+                    from_page,
+                } => {
+                    let page = item.metadata.get(origin::PAGE_URL);
+                    let page = page.and_then(serde_json::Value::as_str).map(str::to_string);
+                    // 不少网站不说在哪个网页上看到的就不给图。
+                    if let Some(page) = page.clone().filter(|page| net::is_web_address(page)) {
+                        headers.entry("Referer".to_string()).or_insert(page);
+                    }
+                    Source::Url {
+                        url,
+                        headers,
+                        from: AskedFrom {
+                            browser: from_page || request.method == GatherMethod::WebDrop,
+                            page,
+                            frame: None,
+                        },
+                        refuse_pages: true,
+                    }
+                }
                 GatherSource::Archive { path, entries } => Source::Archive { path, entries },
                 GatherSource::Library { path } => Source::Library { path, link: true },
             };

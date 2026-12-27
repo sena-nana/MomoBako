@@ -21,7 +21,7 @@ mod worker;
 pub(crate) use listen::start_worker;
 pub(in super::super) use nesting::{libraries_changed, watching, Libraries};
 #[cfg(test)]
-pub(super) use take_away::settle_left;
+pub(super) use take_away::{settle_left, Whose};
 pub(in super::super) use take_away::{take_away, Original};
 #[cfg(test)]
 pub(super) use worker::Look;

@@ -1,82 +1,36 @@
-const CLIENT = {
-  id: "momobako.external-browser-client",
-  name: "MomoBako External Asset Client",
-  version: "0.1.0",
-};
+// 右键菜单：把图片或链接收进 MomoBako，进展和结果留给弹窗显示。
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create({
-    id: "momobako-add-image",
-    title: "Add image to MomoBako",
-    contexts: ["image"],
-  });
-  chrome.contextMenus.create({
-    id: "momobako-add-link",
-    title: "Add link target to MomoBako",
-    contexts: ["link"],
-  });
+import { collect, resume } from "./collecting.js";
+
+// 钥匙只给扩展自己的页面读。
+chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+
+chrome.runtime.onInstalled.addListener(async () => {
+  // 0.1 用的地址和令牌已经不管用，删掉。
+  await chrome.storage.local.remove(["baseUrl", "token"]);
+  await chrome.contextMenus.removeAll();
+  chrome.contextMenus.create({ id: "image", title: "把图片收进 MomoBako", contexts: ["image"] });
+  chrome.contextMenus.create({ id: "link", title: "把链接指向的文件收进 MomoBako", contexts: ["link"] });
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  const url = info.srcUrl || info.linkUrl;
+  const url = info.menuItemId === "link" ? info.linkUrl : info.srcUrl;
   if (!url) return;
-  const settings = await getSettings();
-  if (!settings.baseUrl || !settings.token || !settings.repoId) {
-    await chrome.storage.local.set({ lastResult: "Configure MomoBako connection first." });
-    return;
-  }
-  const metadata = {
-    sourceUrl: url,
-    originTitle: tab?.title || "",
-    originReferrer: info.pageUrl || tab?.url || "",
-  };
-  const result = await addExternalAsset(settings, [{
-    kind: "remoteUrl",
-    url,
-    filename: filenameFromUrl(url),
-    metadata,
-  }]);
-  await chrome.storage.local.set({ lastResult: summarizeResult(result) });
+  // 文件名由 MomoBako 从网址里取，它会换掉存不下的字。
+  await collect([
+    {
+      kind: "remoteUrl",
+      url,
+      // 内网的地址只有内网的网页能指过去，MomoBako 靠这两个判断。
+      pageUrl: info.pageUrl ?? tab?.url,
+      frameUrl: info.frameUrl,
+      metadata: {
+        sourceUrl: url,
+        originTitle: tab?.title ?? "",
+        originReferrer: info.pageUrl ?? tab?.url ?? "",
+      },
+    },
+  ]);
 });
 
-async function getSettings() {
-  return chrome.storage.local.get(["baseUrl", "token", "repoId", "parentPath"]);
-}
-
-async function addExternalAsset(settings, items) {
-  const response = await fetch(`${settings.baseUrl.replace(/\/+$/, "")}/assets:add`, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${settings.token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      repoId: settings.repoId,
-      parentPath: settings.parentPath || "",
-      client: CLIENT,
-      items,
-    }),
-  });
-  const payload = await response.json().catch(() => null);
-  if (!response.ok && !payload?.status) {
-    throw new Error(payload?.message || `MomoBako returned HTTP ${response.status}`);
-  }
-  return payload;
-}
-
-function filenameFromUrl(url) {
-  try {
-    const pathname = new URL(url).pathname;
-    const filename = decodeURIComponent(pathname.split("/").filter(Boolean).pop() || "");
-    return filename || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function summarizeResult(result) {
-  if (!result) return "No response.";
-  if (result.status === "success") return `Added ${result.summary.imported} asset(s).`;
-  if (result.status === "partial") return `Added ${result.summary.imported}, failed ${result.summary.failed}.`;
-  return result.failed?.[0]?.message || "Add failed.";
-}
+resume();

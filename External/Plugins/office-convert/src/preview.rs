@@ -1,20 +1,18 @@
 //! 预览 PDF 生成、运行时状态与自检、预览缓存清理、转换器选择与仓库缓存目录。
 
+use std::time::Instant;
+
 use super::*;
 
 pub(super) fn ensure_preview_pdf(
     runtime: &RuntimeContext,
     payload: EnsurePreviewPdfPayload,
 ) -> Result<serde_json::Value, String> {
-    let source_path = resolve_preview_source_path(runtime, &payload)?;
-    if !source_path.is_file() {
-        return Err(format!(
-            "source file is not available: {}",
-            source_path.to_string_lossy()
-        ));
-    }
+    let source = resolve_preview_source_path(runtime, &payload)?;
+    office_convert_helper::paths::check_source(&source.path, &source.root)?;
+    let source_path = &source.path;
     let extension = payload.extension.trim().to_ascii_lowercase();
-    let source_metadata = fs::metadata(&source_path).map_err(io_error)?;
+    let source_metadata = fs::metadata(source_path).map_err(io_error)?;
     let source_size_bytes = payload
         .source_size_bytes
         .filter(|value| *value >= 0)
@@ -31,25 +29,45 @@ pub(super) fn ensure_preview_pdf(
         .unwrap_or_default();
     let family = office_family_from_extension(&extension)
         .ok_or_else(|| format!("unsupported office extension: {extension}"))?;
-    let converter = select_converter(runtime, family)?;
-    let cache_key = preview_cache_key(
-        &payload.repo_id,
-        &payload.entry_path,
-        &source_path,
-        source_size_bytes,
-        &source_modified_at,
-        &extension,
-        &converter.cache_key_label(),
-        converter.version.as_deref().unwrap_or_default(),
-    );
-    let cache_dir = repository_cache_dir_for_repo(runtime, &payload.repo_id)?;
-    fs::create_dir_all(&cache_dir).map_err(io_error)?;
-    let pdf_path = cache_dir.join(format!("{cache_key}.pdf"));
-    let cached = pdf_path.is_file();
+    let mut converter = select_converter(runtime, family)?;
+    let cache_dir = checked_cache_dir(&source.root, true)?.ok_or("预览缓存目录没有建出来")?;
+    let key_with = |converter: &SelectedConverter| {
+        preview_cache_key(
+            &payload.repo_id,
+            &payload.entry_path,
+            source_path,
+            source_size_bytes,
+            &source_modified_at,
+            &extension,
+            converter.cache_key_label(),
+            converter.version.as_deref().unwrap_or_default(),
+        )
+    };
+    let mut cache_key = key_with(&converter);
+    let mut pdf_path = cache_dir.join(format!("{cache_key}.pdf"));
+    let mut cached = is_cached_pdf(&pdf_path);
     if !cached {
-        convert_office_to_pdf(runtime, &converter, &source_path, &pdf_path)?;
+        let started = Instant::now();
+        match convert_office_to_pdf(runtime, &converter, &source, &pdf_path, CONVERT_LIMIT) {
+            Err(OfficeFailure::InUse) => {
+                converter = instead_of_open_office(runtime, family)?;
+                cache_key = key_with(&converter);
+                pdf_path = cache_dir.join(format!("{cache_key}.pdf"));
+                cached = is_cached_pdf(&pdf_path);
+                if !cached {
+                    // 宿主只等这么久，前面试过的时间要扣掉。
+                    let left = CONVERT_LIMIT.saturating_sub(started.elapsed());
+                    convert_office_to_pdf(runtime, &converter, &source, &pdf_path, left)
+                        .map_err(|failure| failure.explain(family))?;
+                }
+            }
+            done => done.map_err(|failure| failure.explain(family))?,
+        }
     }
-    let metadata = fs::metadata(&pdf_path).map_err(io_error)?;
+    let metadata = fs::symlink_metadata(&pdf_path).map_err(io_error)?;
+    if !metadata.is_file() {
+        return Err(format!("预览 PDF 不是普通文件：{}", pdf_path.display()));
+    }
     let modified_at = metadata
         .modified()
         .ok()
@@ -67,21 +85,39 @@ pub(super) fn ensure_preview_pdf(
     }))
 }
 
+/// 用户正开着这种 Office 时改用谁：只有现成的 LibreOffice，没有就说清楚，不让人等着下载。
+pub(super) fn instead_of_open_office(
+    runtime: &RuntimeContext,
+    family: OfficeFamily,
+) -> Result<SelectedConverter, String> {
+    select_ready_libreoffice(runtime, family).map_err(|error| {
+        let why = OfficeFailure::InUse.explain(family);
+        format!("{why}也可以装上 LibreOffice，那样不用关（{error}）")
+    })
+}
+
+/// 找到要转换的文档：宿主给了路径就用它，否则按资源库里的相对路径找。
 pub(super) fn resolve_preview_source_path(
     runtime: &RuntimeContext,
     payload: &EnsurePreviewPdfPayload,
-) -> Result<PathBuf, String> {
+) -> Result<SourceFile, String> {
+    let root = repository_root_for_id(runtime, &payload.repo_id)?;
     if let Some(source_path) = payload
         .source_path
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        return Ok(PathBuf::from(source_path));
+        return Ok(SourceFile {
+            path: PathBuf::from(source_path),
+            root,
+        });
     }
-    let repo_root = repository_root_for_id(runtime, &payload.repo_id)?;
     let normalized_entry_path = normalize_repository_entry_path(&payload.entry_path)?;
-    Ok(repo_root.join(normalized_entry_path))
+    Ok(SourceFile {
+        path: root.join(normalized_entry_path),
+        root,
+    })
 }
 
 pub(super) fn normalize_repository_entry_path(path: &str) -> Result<PathBuf, String> {
@@ -93,9 +129,8 @@ pub(super) fn normalize_repository_entry_path(path: &str) -> Result<PathBuf, Str
     let mut resolved = PathBuf::new();
     for segment in normalized.split('/') {
         let segment = segment.trim();
-        if segment.is_empty() || segment == "." || segment == ".." {
-            return Err(format!("invalid entryPath: {path}"));
-        }
+        check_path_part(segment, cfg!(windows))
+            .map_err(|_| format!("invalid entryPath: {path}"))?;
         resolved.push(segment);
     }
     Ok(resolved)
@@ -138,17 +173,21 @@ pub(super) fn run_runtime_self_check(
     let pdf_path = sample_dir.join("self-check.pdf");
     write_minimal_docx(&source_path)?;
     let converter = select_converter(runtime, OfficeFamily::Word)?;
-    let temp_dir = sample_dir.join("temp");
-    fs::create_dir_all(&temp_dir).map_err(io_error)?;
+    let source = SourceFile {
+        path: source_path.clone(),
+        root: sample_dir.clone(),
+    };
     let started_at = OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .map_err(time_error)?;
     let result = match converter.kind {
         ConverterKind::MicrosoftOffice => {
-            convert_with_microsoft_office(&converter, &source_path, &pdf_path).map(|_| None)
+            convert_with_microsoft_office(runtime, &converter, &source_path, &pdf_path)
+                .map(|_| None)
+                .map_err(|failure| failure.explain(converter.family))
         }
         ConverterKind::LibreOfficeSystem | ConverterKind::LibreOfficeBundled => {
-            convert_with_libreoffice(runtime, &converter, &source_path, &pdf_path, &temp_dir)
+            convert_with_libreoffice(runtime, &converter, &source, &pdf_path, CONVERT_LIMIT)
                 .map(|_| latest_conversion_mode(runtime))
         }
     };
@@ -221,11 +260,11 @@ pub(super) fn clear_preview_cache(
     runtime: &RuntimeContext,
     payload: ClearPreviewCachePayload,
 ) -> Result<serde_json::Value, String> {
-    let cache_dir = repository_cache_dir_for_repo(runtime, &payload.repo_id)?;
-    let mut removed = 0;
-    if cache_dir.is_dir() {
-        removed = remove_files_recursively(runtime, &cache_dir)?;
-    }
+    let repo_root = repository_root_for_id(runtime, &payload.repo_id)?;
+    let removed = match checked_cache_dir(&repo_root, false)? {
+        Some(cache_dir) => remove_files_recursively(runtime, &cache_dir)?,
+        None => 0,
+    };
     Ok(serde_json::json!({
         "repoId": payload.repo_id,
         "removed": removed
@@ -278,34 +317,23 @@ pub(super) fn preview_cache_key(
     format!("{:x}", hasher.finalize())
 }
 
-/// 调用真实转换器生成 PDF。
+/// 调用真实转换器生成 PDF。`limit` 是 LibreOffice 的时限，Microsoft Office 有自己的。
 pub(super) fn convert_office_to_pdf(
     runtime: &RuntimeContext,
     converter: &SelectedConverter,
-    source_path: &Path,
+    source: &SourceFile,
     pdf_path: &Path,
-) -> Result<(), String> {
-    if let Some(parent) = pdf_path.parent() {
-        fs::create_dir_all(parent).map_err(io_error)?;
-    }
-    let temp_dir = runtime.plugin_data_dir.join("temp").join("office-convert");
-    fs::create_dir_all(&temp_dir).map_err(io_error)?;
+    limit: Duration,
+) -> Result<(), OfficeFailure> {
+    refuse_protected(&source.path)?;
     match converter.kind {
         ConverterKind::MicrosoftOffice => {
-            convert_with_microsoft_office(converter, source_path, pdf_path)
+            convert_with_microsoft_office(runtime, converter, &source.path, pdf_path)
         }
-        ConverterKind::LibreOfficeSystem | ConverterKind::LibreOfficeBundled => {
-            convert_with_libreoffice(runtime, converter, source_path, pdf_path, &temp_dir)
-        }
+        ConverterKind::LibreOfficeSystem | ConverterKind::LibreOfficeBundled => Ok(
+            convert_with_libreoffice(runtime, converter, source, pdf_path, limit)?,
+        ),
     }
-}
-
-pub(super) fn repository_cache_dir_for_repo(
-    runtime: &RuntimeContext,
-    repo_id: &str,
-) -> Result<PathBuf, String> {
-    let repo_root = repository_root_for_id(runtime, repo_id)?;
-    Ok(repository_cache_dir(&repo_root))
 }
 
 pub(super) fn repository_root_for_id(

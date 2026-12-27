@@ -1,6 +1,6 @@
 //! 宿主事件进入壳层。
 //!
-//! 日志和资源库结构更新走 `host_event_channel`。
+//! 日志、资源库结构更新和外部程序的变化走 `host_event_channel`。
 //! 启动中的 `repository.sync` 追加到启动日志。就绪后的结构更新静默刷新当前面板。
 //! 列表、摘要和硬链接候选现在会静默重拉。失败不改页面，也不弹出硬链接对话框。
 
@@ -16,7 +16,12 @@ const SYNC_LOG_CATEGORY: &str = "repository.sync";
 #[derive(Clone, Debug)]
 pub enum HostMessage {
     LogRecorded(SystemLogRecord),
-    StructureUpdated { repo_id: String, reason: String },
+    StructureUpdated {
+        repo_id: String,
+        reason: String,
+    },
+    /// 连着的程序或配对码变了。
+    ClientsChanged,
 }
 
 impl HostMessage {
@@ -28,6 +33,7 @@ impl HostMessage {
                 repo_id: event.repo_id,
                 reason: event.reason,
             },
+            HostEvent::ExternalClientsChanged => Self::ClientsChanged,
         }
     }
 }
@@ -39,6 +45,7 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: HostMessage) {
         HostMessage::StructureUpdated { repo_id, reason } => {
             refresh_structure(model, &repo_id, &reason)
         }
+        HostMessage::ClientsChanged => model.clients.reload(),
     }
 }
 

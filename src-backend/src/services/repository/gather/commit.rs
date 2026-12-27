@@ -704,6 +704,7 @@ fn copy_over(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     let mut output = File::create_new(to)?;
     std::io::copy(&mut File::open(from)?, &mut output)?;
+    web_mark::carry_web_mark(from, to);
     output.set_modified(fs::metadata(from)?.modified()?)?;
     output.sync_all()
 }

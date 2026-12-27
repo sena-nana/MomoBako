@@ -64,8 +64,11 @@ fn plan(items: &[FileRenameItem]) -> Result<Vec<(String, String)>, String> {
     let mut steps = Vec::new();
     for item in items {
         let source = normalize_entry_path(&item.path)?;
-        let name = validate_listed_entry_name(&item.new_name)?;
-        let target = join_relative_path(&parent_relative_path(&source), &name);
+        let target = join_relative_path(&parent_relative_path(&source), item.new_name.trim());
+        // 名字没变的不用核对：旧名字可能是别的系统存不下的，不能连累整批。
+        if target != source {
+            validate_listed_entry_name(&item.new_name)?;
+        }
         if !sources.insert(source.clone()) {
             return Err(format!("batch rename lists the same file twice: {source}"));
         }

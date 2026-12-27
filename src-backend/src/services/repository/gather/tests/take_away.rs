@@ -2,7 +2,7 @@
 
 use super::watch::Post;
 use super::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 
 /// 库外和库里各一份一样的，再加上中断以后会用到的动作。
 struct Pair {
@@ -30,13 +30,10 @@ impl Pair {
             entry,
             file,
             stamp: None,
+            kept: self.kept.clone(),
+            rule_id: Some("规则"),
         };
-        take_away(
-            &self.yard.bench.state,
-            &original,
-            &self.kept,
-            &NeverCancelled,
-        )
+        take_away(&self.yard.bench.state, &[original], &NeverCancelled).remove(0)
     }
 
     /// 走到 `point` 时断电。
@@ -50,7 +47,8 @@ impl Pair {
     }
 
     fn settle(&self, source: Option<&Path>) -> HashMap<PathBuf, String> {
-        settle_left(&self.yard.bench.state, source)
+        let whose = source.map_or(Whose::Others(&[]), |source| Whose::Rule("规则", source));
+        settle_left(&self.yard.bench.state, &whose)
     }
 
     fn slips(&self) -> usize {
@@ -109,11 +107,13 @@ fn a_renamed_original_gets_its_name_back() {
     assert_eq!(fs::read_to_string(&pair.original).expect("newer"), "后来的");
     assert_eq!(pair.slips(), 0);
 
-    // 条子写了一半就断的，什么也没动过。
-    let slip = pair.yard.bench.state.root_path().join("taking-away/x.json");
-    fs::write(slip, "{\"orig").expect("torn");
+    // 没写完的条子，那时什么也没动过；坏了的留在一边，不删。
+    let folder = pair.yard.bench.state.root_path().join("taking-away");
+    fs::write(folder.join("x.part"), "{\"orig").expect("torn");
+    fs::write(folder.join("y.json"), "坏了").expect("damaged");
     assert_eq!(pair.settle(None), HashMap::new());
-    assert_eq!(pair.slips(), 0);
+    assert_eq!(pair.settle(None), HashMap::new());
+    assert!(!folder.join("x.part").exists() && folder.join("y.unreadable").is_file());
 }
 
 /// 断电以后用户把整个文件夹改了名：在盯着的地方里找到它再改回来。
@@ -174,8 +174,9 @@ fn a_name_that_cannot_be_restored_is_reported() {
             "{problem}"
         );
     }
-    post.look(60);
-    post.look(60);
+    // 失败过几次，隔得久了。
+    post.look(60 * 60);
+    post.look(60 * 60);
     assert_eq!(post.rule().problem, None);
     assert!(!original.exists() && post.has("图/搬.png"));
     assert_eq!(fs::read_dir(&post.yard.outside).expect("list").count(), 0);
@@ -184,17 +185,6 @@ fn a_name_that_cannot_be_restored_is_reported() {
 /// 退出时不等大文件读完：每块看一眼，停了就不动它。
 #[test]
 fn stopping_leaves_the_original_alone() {
-    struct StopAfter(AtomicUsize);
-    impl CancellationCheck for StopAfter {
-        fn is_cancelled(&self) -> bool {
-            let left = self
-                .0
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                    left.checked_sub(1)
-                });
-            left.is_err()
-        }
-    }
     let pair = Pair::new("away-stop");
     for file in [&pair.kept, &pair.original] {
         fs::write(file, vec![7; 1024 * 1024]).expect("big");
@@ -203,10 +193,129 @@ fn stopping_leaves_the_original_alone() {
         entry: &pair.original,
         file: &pair.original,
         stamp: None,
+        kept: pair.kept.clone(),
+        rule_id: None,
     };
     let stop = StopAfter(AtomicUsize::new(3));
-    let state = &pair.yard.bench.state;
-    take_away(state, &original, &pair.kept, &stop).expect_err("stopped");
+    let stopped = take_away(&pair.yard.bench.state, &[original], &stop).remove(0);
+    stopped.expect_err("stopped");
     assert!(pair.original.is_file());
+    assert_eq!(pair.slips(), 0);
+}
+
+/// 网络盘说改名没成，其实成了：改回来，条子不留；连改回来也没成的条子留着。
+#[test]
+fn a_rename_that_reports_failure_but_happened_is_undone() {
+    let pair = Pair::new("away-rename-lies");
+    test_support::set_rename_aside_reports(true);
+    let first = pair.take(&pair.original, &pair.original);
+    assert!(pair.original.is_file() && pair.slips() == 0);
+    test_support::set_put_back_fails(true);
+    let second = pair.take(&pair.original, &pair.original);
+    test_support::set_put_back_fails(false);
+    test_support::set_rename_aside_reports(false);
+    first.expect_err("reported");
+    let second = second.expect_err("reported");
+    assert!(second.contains("现在叫"), "{second}");
+    assert_eq!(pair.slips(), 1);
+    assert_eq!(pair.settle(None), HashMap::new());
+    assert!(pair.original.is_file() && pair.slips() == 0);
+}
+
+/// 挂载点空着、换成了别的盘、连文件夹一起挪到外面：条子都留着并说明，回来以后接着改回原名。
+#[test]
+fn a_slip_outlives_a_missing_drive() {
+    let pair = Pair::new("away-drive");
+    let drive = pair.yard.outside.join("夹");
+    let unplugged = pair.yard.bench.root.join("拔下来的");
+    pair.crash("take-away-renamed", &pair.original);
+    fs::rename(&drive, &unplugged).expect("unplug");
+    fs::create_dir(&drive).expect("empty mount point");
+    for source in [None, Some(pair.yard.outside.as_path())] {
+        let stuck = pair.settle(source);
+        assert!(stuck[&pair.original].contains("都看不到"), "{stuck:?}");
+    }
+    // 另一个盘上正好有同名的，也不当成改回来了。
+    fs::write(&pair.original, "别的盘上的").expect("other");
+    test_support::set_other_volume(Some(drive.clone()));
+    let stuck = pair.settle(None);
+    test_support::set_other_volume(None);
+    assert_eq!(stuck.len(), 1);
+    fs::remove_dir_all(&drive).expect("unmount");
+    fs::rename(&unplugged, &drive).expect("plug in");
+    assert_eq!(pair.settle(None), HashMap::new());
+    assert_eq!(pair.names("夹"), ["a.png"]);
+    assert_eq!(pair.slips(), 0);
+
+    // 写着核对过了的，还是那个盘才算删好了。
+    pair.crash("take-away-confirmed", &pair.original);
+    test_support::set_other_volume(Some(drive.clone()));
+    for entry in fs::read_dir(&drive).expect("list").flatten() {
+        fs::remove_file(entry.path()).expect("gone");
+    }
+    let stuck = pair.settle(None);
+    test_support::set_other_volume(None);
+    assert_eq!(stuck.len(), 1);
+    assert_eq!(pair.settle(None), HashMap::new());
+    assert_eq!(pair.slips(), 0);
+}
+
+/// 不归哪条规则管的（Eagle 那边的），盘没接上时后台过一阵再试，不用重开程序。
+#[test]
+fn what_no_rule_covers_is_tried_again() {
+    let mut post = Post::new("away-others", |_| {});
+    let elsewhere = post.yard.bench.root.join("别的盘");
+    let entry = elsewhere.join("一件.info");
+    fs::create_dir_all(&entry).expect("folder");
+    let file = entry.join("a.png");
+    let kept = post.yard.bench.folder.join("图/a.png");
+    fs::copy(&kept, &file).expect("copy");
+    let original = Original {
+        entry: &entry,
+        file: &file,
+        stamp: None,
+        kept,
+        rule_id: None,
+    };
+    test_support::set_operation_crash(Some(("take-away-renamed", 0)));
+    let state = &post.yard.bench.state;
+    let crashed = catch_unwind(AssertUnwindSafe(|| {
+        take_away(state, &[original], &NeverCancelled)
+    }));
+    test_support::set_operation_crash(None);
+    assert!(crashed.is_err());
+    let unplugged = post.yard.bench.root.join("拔下来的");
+    fs::rename(&elsewhere, &unplugged).expect("unplug");
+    post.look(0);
+    assert_eq!(post.rule().problem, None, "和这条规则无关");
+    let wait = post.next.expect("next") - post.at;
+    assert!(wait <= Duration::from_secs(60), "{wait:?}");
+    fs::rename(&unplugged, &elsewhere).expect("plug in");
+    post.look(60);
+    assert!(file.is_file());
+}
+
+/// 一大批一起移：都移走了，库里每个文件夹一批只列一次也认得出对不上的。
+#[test]
+fn a_large_batch_is_moved_together() {
+    let pair = Pair::new("away-batch");
+    let files = (0..150).map(|number| pair.yard.outside.join(format!("{number}.png")));
+    let files = files.collect::<Vec<_>>();
+    for file in &files {
+        fs::copy(&pair.kept, file).expect("copy");
+    }
+    fs::write(&files[70], "别的内容").expect("different");
+    let originals = files.iter().map(|file| Original {
+        entry: file,
+        file,
+        stamp: None,
+        kept: pair.kept.clone(),
+        rule_id: None,
+    });
+    let originals = originals.collect::<Vec<_>>();
+    let results = take_away(&pair.yard.bench.state, &originals, &NeverCancelled);
+    let left = results.iter().enumerate().filter(|(_, one)| one.is_err());
+    assert_eq!(left.map(|(at, _)| at).collect::<Vec<_>>(), [70]);
+    assert_eq!(pair.names(""), ["70.png", "夹"]);
     assert_eq!(pair.slips(), 0);
 }

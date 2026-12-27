@@ -9,6 +9,10 @@ use super::*;
 
 /// 条子放在服务目录的这个文件夹里，一张一个文件，正在移的那个进程锁着它。
 const NOTES_DIR: &str = "taking-away";
+/// 一次先核对、改名这么多件，再一起回头看库里。
+const BATCH: usize = 64;
+/// 核对过才删的，盘一直没再接上，这么久以后不再惦记。库里那份确认过，不会少东西。
+const CONFIRMED_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// 条子后面多出这一行，是核对过了、正在删。
 const CONFIRMED: &str = "\nconfirmed\n";
 
@@ -20,6 +24,10 @@ pub(in super::super::super) struct Original<'o> {
     pub(in super::super::super) file: &'o Path,
     /// 收的时候什么样子，没说就是现在的样子。
     pub(in super::super::super) stamp: Option<Stamp>,
+    /// 库里顶着它的那一份。
+    pub(in super::super::super) kept: PathBuf,
+    /// 是哪条规则收的，没能改回名字时在那条规则里说。
+    pub(in super::super::super) rule_id: Option<&'o str>,
 }
 
 /// 认一个文件用的：在哪个盘上、是第几号，有几个名字指着它。
@@ -53,7 +61,7 @@ fn system_identity(path: &Path) -> std::io::Result<Identity> {
 
 #[cfg(windows)]
 fn system_identity(path: &Path) -> std::io::Result<Identity> {
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     /// `BY_HANDLE_FILE_INFORMATION`，全是 32 位的格子。
     #[repr(C)]
     #[derive(Default)]
@@ -73,7 +81,12 @@ fn system_identity(path: &Path) -> std::io::Result<Identity> {
             information: *mut Information,
         ) -> i32;
     }
-    let file = File::open(path)?;
+    // 文件夹也要能打开。
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(BACKUP_SEMANTICS)
+        .open(path)?;
     let mut found = Information::default();
     // SAFETY: 句柄在 `file` 活着时有效，`found` 的布局和系统要的一样，调用不保留指针。
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut found) } == 0 {
@@ -86,20 +99,91 @@ fn system_identity(path: &Path) -> std::io::Result<Identity> {
     })
 }
 
-/// 移走原文件。没移走的原样留着，说明为什么。
+/// 一个文件夹在哪个盘上，重启以后也不变的编号；问不出来时是空的。
+fn volume_of(folder: &Path) -> Option<u64> {
+    let found = system_volume(folder)?;
+    #[cfg(test)]
+    if test_support::is_on_other_volume(folder) {
+        return Some(!found);
+    }
+    Some(found)
+}
+
+/// `st_dev` 每次挂载都可能不一样，用文件系统自己的编号。
+#[cfg(unix)]
+fn system_volume(folder: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    let mut found = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: 路径以零结尾，`found` 够大，成功以后才读它。
+    let volume = unsafe {
+        if libc::statvfs(folder.as_ptr(), found.as_mut_ptr()) != 0 {
+            return None;
+        }
+        found.assume_init().f_fsid
+    };
+    Some(volume as u64).filter(|volume| *volume != 0)
+}
+
+#[cfg(windows)]
+fn system_volume(folder: &Path) -> Option<u64> {
+    let found = system_identity(folder).ok()?;
+    Some(found.volume).filter(|volume| *volume != 0)
+}
+
+/// 移走这些原文件，交回每一件移成了没有。没移走的原样留着，说明为什么。
+///
+/// 分批做：一批都核对过、都改了名，再回头看库里。库里的文件夹这时重新列，同一个文件夹一批只列一次。
 pub(in super::super::super) fn take_away(
     state: &RepositoryState,
-    original: &Original<'_>,
-    kept: &Path,
+    originals: &[Original<'_>],
     stop: &dyn CancellationCheck,
-) -> Result<(), String> {
+) -> Vec<Result<(), String>> {
+    let mut results = Vec::with_capacity(originals.len());
+    for batch in originals.chunks(BATCH) {
+        let libraries = Libraries::load(state);
+        let checked = batch.iter().map(|original| {
+            let libraries = libraries.as_ref().map_err(String::clone)?;
+            check(libraries, original, stop)
+        });
+        let checked = checked.collect::<Vec<_>>();
+        let renamed = batch.iter().zip(checked).map(|(original, checked)| {
+            let checked = checked?;
+            stop.checkpoint()?;
+            rename_aside(state, original, checked)
+        });
+        let renamed = renamed.collect::<Vec<_>>();
+        let mut listed = Listed::new();
+        results.extend(
+            renamed
+                .into_iter()
+                .map(|renamed| renamed.and_then(|renamed| renamed.finish(&mut listed))),
+        );
+    }
+    results
+}
+
+/// 核对的时候两边各是什么样子。
+struct Checked {
+    stamp: Stamp,
+    kept_stamp: Stamp,
+}
+
+/// 改成了临时名字，还没删。
+struct Renamed {
+    slip: Slip,
+    /// 和库里那份对的文件现在在哪，核对的时候什么样子。
+    file: PathBuf,
+    stamp: Stamp,
+}
+
+/// 写好条子，再改成临时名字。
+fn rename_aside(
+    state: &RepositoryState,
+    original: &Original<'_>,
+    checked: Checked,
+) -> Result<Renamed, String> {
     let Original { entry, file, .. } = *original;
-    let stamp = match &original.stamp {
-        Some(stamp) => stamp.clone(),
-        None => operation::file_stamp(file)?,
-    };
-    let kept_stamp = operation::file_stamp(kept)?;
-    check(&Libraries::load(state)?, original, kept, stop)?;
     let id = operation::unique_suffix(&entry.to_string_lossy());
     let aside = entry.with_file_name(format!(".momobako-moved-{}", safe_prefix(&id, 24)));
     let inside = file
@@ -112,36 +196,87 @@ pub(in super::super::super) fn take_away(
     let slip = Slip::write(
         state,
         Moving {
+            volume: entry.parent().and_then(volume_of),
+            rule_id: original.rule_id.map(str::to_string),
             original: entry.to_path_buf(),
             aside,
-            kept: kept.to_path_buf(),
-            kept_stamp,
+            kept: original.kept.clone(),
+            kept_stamp: checked.kept_stamp,
         },
     )?;
-    if let Err(error) = operation::rename_without_replacing(entry, &slip.moving.aside) {
-        slip.forget();
-        return Err(io_error(error));
+    if let Err(error) = rename(entry, &slip.moving.aside) {
+        let reason = io_error(error);
+        // 网络盘报了错，也可能其实改成了。
+        return Err(match (spot(entry), spot(&slip.moving.aside)) {
+            (Spot::There, Spot::Gone) => {
+                slip.forget();
+                reason
+            }
+            (_, Spot::There) => slip.give_back(reason),
+            _ => format!("{reason}。{}", slip.moving.lost()),
+        });
     }
     operation::flush_folders(entry, &slip.moving.aside);
     crash_point("take-away-renamed");
-    let unchanged = match operation::file_stamp(&moved_file) {
-        Ok(now) if now == stamp => Ok(()),
-        _ => Err("它又变了".to_string()),
-    };
-    match unchanged.and_then(|()| slip.moving.check_kept()) {
-        Ok(()) => slip.remove(),
-        Err(reason) => slip.give_back(reason),
+    Ok(Renamed {
+        slip,
+        file: moved_file,
+        stamp: checked.stamp,
+    })
+}
+
+/// 改成临时名字的那一步，测试里能让它改成了却报错。
+fn rename(entry: &Path, aside: &Path) -> std::io::Result<()> {
+    operation::rename_without_replacing(entry, aside)?;
+    #[cfg(test)]
+    test_support::renamed_aside()?;
+    Ok(())
+}
+
+impl Renamed {
+    fn finish(self, listed: &mut Listed) -> Result<(), String> {
+        let unchanged = match operation::file_stamp(&self.file) {
+            Ok(now) if now == self.stamp => Ok(()),
+            _ => Err("它又变了".to_string()),
+        };
+        match unchanged.and_then(|()| self.slip.moving.check_kept(listed)) {
+            Ok(()) => self.slip.remove(),
+            Err(reason) => Err(self.slip.give_back(reason)),
+        }
     }
 }
+
+/// 一个位置上有没有东西。只有系统明说没有才算没有，网络断了、没权限都是看不清。
+enum Spot {
+    There,
+    Gone,
+    Unsure(String),
+}
+
+fn spot(path: &Path) -> Spot {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Spot::There,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Spot::Gone,
+        Err(error) => Spot::Unsure(error.to_string()),
+    }
+}
+
+/// 改名以后列过的库里文件夹：里面有哪些名字，都是小写。
+type Listed = HashMap<PathBuf, HashSet<String>>;
 
 /// 改名以前能看出来的：是链接、在资源库里、和库里那份明显是同一个文件、内容对不上的，都不动。
 fn check(
     libraries: &Libraries,
     original: &Original<'_>,
-    kept: &Path,
     stop: &dyn CancellationCheck,
-) -> Result<(), String> {
+) -> Result<Checked, String> {
     let Original { entry, file, .. } = *original;
+    let kept = original.kept.as_path();
+    let stamp = match &original.stamp {
+        Some(stamp) => stamp.clone(),
+        None => operation::file_stamp(file)?,
+    };
+    let kept_stamp = operation::file_stamp(kept)?;
     let kind = fs::symlink_metadata(entry).map_err(io_error)?;
     let inner = fs::symlink_metadata(file).map_err(io_error)?;
     if !inner.is_file() || (entry != file && !kind.is_dir()) {
@@ -161,12 +296,15 @@ fn check(
     if file_sha256_until(kept, stop)? != file_sha256_until(file, stop)? {
         return Err("和库里那份对不上".to_string());
     }
-    Ok(())
+    Ok(Checked { stamp, kept_stamp })
 }
 
 /// 条子上写的：什么改成了什么，库里哪一份顶着它。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Moving {
+    /// 原文件在哪个盘上。
+    volume: Option<u64>,
+    rule_id: Option<String>,
     original: PathBuf,
     aside: PathBuf,
     kept: PathBuf,
@@ -178,7 +316,7 @@ impl Moving {
     ///
     /// 网络盘会把看过的名字和属性记在本机，所以重新列一遍它在的文件夹、重新打开它，不用先前看到的。那个文件夹里
     /// 要是有了刚起的临时名字，两边就是同一个地方。
-    fn check_kept(&self) -> Result<(), String> {
+    fn check_kept(&self, listed: &mut Listed) -> Result<(), String> {
         let gone = |error: std::io::Error| format!("库里那份看不到了，可能就是同一个文件：{error}");
         let (Some(folder), Some(name)) = (self.kept.parent(), self.kept.file_name()) else {
             return Err("库里那份的位置不对".to_string());
@@ -187,13 +325,19 @@ impl Moving {
         if aside.is_some_and(|aside| operation::occupied(&folder.join(aside))) {
             return Err("它和库里那份其实是同一个文件".to_string());
         }
-        let wanted = operation::folded(&name.to_string_lossy());
-        let mut listed = false;
-        for entry in fs::read_dir(folder).map_err(gone)? {
-            let found = entry.map_err(gone)?.file_name();
-            listed |= operation::folded(&found.to_string_lossy()) == wanted;
+        if !listed.contains_key(folder) {
+            let mut names = HashSet::new();
+            for entry in fs::read_dir(folder).map_err(gone)? {
+                let found = entry.map_err(gone)?.file_name();
+                names.insert(operation::folded(&found.to_string_lossy()));
+            }
+            listed.insert(folder.to_path_buf(), names);
         }
-        if !listed {
+        let wanted = operation::folded(&name.to_string_lossy());
+        if !listed
+            .get(folder)
+            .is_some_and(|names| names.contains(&wanted))
+        {
             return Err(gone(std::io::ErrorKind::NotFound.into()));
         }
         let mut file = File::open(&self.kept).map_err(gone)?;
@@ -221,11 +365,14 @@ impl Slip {
         fs::create_dir_all(&folder).map_err(io_error)?;
         let id = operation::unique_suffix(&moving.original.to_string_lossy());
         let path = folder.join(format!("{}.json", safe_prefix(&id, 32)));
-        let mut file = File::create_new(&path).map_err(io_error)?;
+        // 写完整了才叫这个名字，锁跟着文件走。
+        let part = path.with_extension("part");
+        let mut file = File::create_new(&part).map_err(io_error)?;
         file.try_lock().map_err(|error| error.to_string())?;
         file.write_all(&bytes)
             .and_then(|()| file.sync_all())
             .map_err(io_error)?;
+        fs::rename(&part, &path).map_err(io_error)?;
         operation::flush_folders(&folder, &path);
         Ok(Self { path, file, moving })
     }
@@ -250,15 +397,20 @@ impl Slip {
         match serde_json::from_str(moving) {
             Ok(moving) => Ok(Some((Self { path, file, moving }, confirmed))),
             Err(error) => {
-                // 落了盘才改名，没写完的什么也没动过。
-                log(
-                    "warn",
-                    "slipUnreadable",
-                    "移走原文件的条子没写完就断了，原文件没有动过。",
-                    serde_json::json!({ "error": error.to_string() }),
-                );
+                // 里面说不定写着唯一的线索，换个名字留着，不删。
+                let aside = path.with_extension("unreadable");
                 drop(file);
-                remove_slip(&path);
+                let renamed = operation::rename_without_replacing(&path, &aside);
+                log(
+                    "error",
+                    "slipUnreadable",
+                    "移走原文件的条子坏了，留在一边。",
+                    serde_json::json!({
+                        "path": aside,
+                        "error": error.to_string(),
+                        "renameError": renamed.err().map(|error| error.to_string()),
+                    }),
+                );
                 Ok(None)
             }
         }
@@ -270,20 +422,21 @@ impl Slip {
         remove_slip(&self.path);
     }
 
-    /// 核对过了，删掉。删不掉的改回原来的名字。
+    /// 核对过了，删掉。先在条子上写下来，断在中间时接着删。删不掉的改回原来的名字。
     fn remove(mut self) -> Result<(), String> {
+        let written = self
+            .file
+            .write_all(CONFIRMED.as_bytes())
+            .and_then(|()| self.file.sync_all());
+        if let Err(error) = written {
+            return Err(self.give_back(io_error(error)));
+        }
+        crash_point("take-away-confirmed");
         let aside = &self.moving.aside;
         let removed = match aside.is_dir() {
-            // 文件夹要删好几步，断在中间时接着删，不把删了一半的改回来。
-            true => self
-                .file
-                .write_all(CONFIRMED.as_bytes())
-                .and_then(|()| self.file.sync_all())
-                .and_then(|()| {
-                    crash_point("take-away-confirmed");
-                    fs::remove_dir_all(aside)
-                }),
-            false => fs::remove_file(aside),
+            true => fs::remove_dir_all(aside)
+                .map_err(|error| format!("没删完，文件夹里可能已经不全了：{error}")),
+            false => fs::remove_file(aside).map_err(io_error),
         };
         match removed {
             Ok(()) => {
@@ -291,15 +444,15 @@ impl Slip {
                 self.forget();
                 Ok(())
             }
-            Err(error) => self.give_back(io_error(error)),
+            Err(reason) => Err(self.give_back(reason)),
         }
     }
 
-    /// 因为 `reason` 没移成，改回来。
-    fn give_back(self, reason: String) -> Result<(), String> {
+    /// 因为 `reason` 没移成，改回来。交回要告诉用户的话。
+    fn give_back(self, reason: String) -> String {
         match self.put_back() {
-            Ok(()) => Err(reason),
-            Err(stuck) => Err(format!("{reason}。{stuck}")),
+            Ok(()) => reason,
+            Err(stuck) => format!("{reason}。{stuck}"),
         }
     }
 
@@ -325,37 +478,71 @@ impl Slip {
         Err(self.moving.stuck("那里的名字都有别的东西占着"))
     }
 
-    /// 上次没走完的：接着删，或者改回来。`source` 是盯着的文件夹，临时名字所在的文件夹被挪走时在它里面找。
+    /// 上次没走完的：接着删，或者改回来。`source` 是盯着的文件夹，临时名字不在原处时在它里面找。
+    ///
+    /// 看不到临时名字不等于办完了：盘可能没接上、换成了别的，文件夹也可能整个挪走了。只有还是那个盘，而且原来的
+    /// 名字在，或者写着核对过了，才不再管它。
     fn settle(mut self, confirmed: bool, source: Option<&Path>) -> Result<(), String> {
-        if fs::symlink_metadata(&self.moving.aside).is_err() {
-            let folder = self.moving.aside.parent();
-            if folder.is_some_and(Path::is_dir) {
-                // 没来得及改名，或者已经删好了。
-                self.forget();
-                return Ok(());
+        match spot(&self.moving.aside) {
+            Spot::There => {}
+            Spot::Unsure(error) => return Err(self.moving.stuck(&error)),
+            Spot::Gone => {
+                let folder = self.moving.aside.parent();
+                let done = confirmed || matches!(spot(&self.moving.original), Spot::There);
+                if done && folder.is_some_and(|folder| self.moving.is_same_volume(folder)) {
+                    self.forget();
+                    return Ok(());
+                }
+                let source = source.filter(|source| source.is_dir());
+                let name = self.moving.aside.file_name().unwrap_or_default();
+                match source.map(|source| find(source, name)) {
+                    Some(Found::Here(found)) => {
+                        let old_name = self.moving.original.file_name().unwrap_or_default();
+                        self.moving.original = found.with_file_name(old_name);
+                        self.moving.aside = found;
+                    }
+                    found => {
+                        let looked = matches!(found, Some(Found::Nowhere))
+                            && source.is_some_and(|source| self.moving.is_same_volume(source));
+                        if confirmed && (looked || self.age() > CONFIRMED_KEPT) {
+                            self.forget();
+                            return Ok(());
+                        }
+                        return Err(self.moving.lost());
+                    }
+                }
             }
-            let Some(source) = source.filter(|source| source.is_dir()) else {
-                return Err(self.moving.stuck("它所在的文件夹现在看不到"));
-            };
-            let name = self.moving.aside.file_name().unwrap_or_default();
-            let Some(found) = find(source, name).map_err(|error| self.moving.stuck(&error))? else {
-                log(
-                    "warn",
-                    "movedAsideGone",
-                    "改成临时名字的原文件连同文件夹一起不在了，不再找它。",
-                    serde_json::json!({ "path": self.moving.aside }),
-                );
-                self.forget();
-                return Ok(());
-            };
-            let old_name = self.moving.original.file_name().unwrap_or_default();
-            self.moving.original = found.with_file_name(old_name);
-            self.moving.aside = found;
         }
-        if confirmed && self.moving.check_kept().is_ok() {
-            return self.remove();
+        if confirmed {
+            if self.moving.check_kept(&mut Listed::new()).is_ok() {
+                return self.remove();
+            }
+            log(
+                "warn",
+                "movedAsideKept",
+                "删到一半断了，库里那份又对不上，剩下的改回原来的名字，里面可能已经不全。",
+                serde_json::json!({ "path": self.moving.original }),
+            );
         }
         self.put_back()
+    }
+
+    /// 最后一次写这张条子到现在多久了。
+    fn age(&self) -> Duration {
+        let written = self.file.metadata().and_then(|file| file.modified());
+        let age = written.ok().and_then(|at| at.elapsed().ok());
+        age.unwrap_or_default()
+    }
+}
+
+impl Moving {
+    /// 还是原来那个盘。问不出编号的盘，文件夹在就算。
+    fn is_same_volume(&self, folder: &Path) -> bool {
+        folder.is_dir() && (self.volume.is_none() || volume_of(folder) == self.volume)
+    }
+
+    fn lost(&self) -> String {
+        self.stuck("两个名字现在都看不到，可能盘没接上，也可能连文件夹一起挪走了")
     }
 }
 
@@ -388,51 +575,110 @@ fn remove_slip(path: &Path) {
     }
 }
 
-/// 在文件夹里（连同下级）按名字找。有一处读不了就算没找完。
-fn find(folder: &Path, name: &std::ffi::OsStr) -> Result<Option<PathBuf>, String> {
+/// 找得怎么样。
+enum Found {
+    Here(PathBuf),
+    Nowhere,
+    /// 有的子文件夹打不开，没有找全。
+    NotSure,
+}
+
+/// 在文件夹里（连同下级）按名字找。打不开的子文件夹记下来，接着找别处。
+fn find(folder: &Path, name: &std::ffi::OsStr) -> Found {
     let mut folders = vec![folder.to_path_buf()];
+    let mut skipped = false;
     while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(&folder).map_err(io_error)? {
-            let entry = entry.map_err(io_error)?;
-            if entry.file_name() == name {
-                return Ok(Some(entry.path()));
+        let listed = fs::read_dir(&folder).and_then(|entries| {
+            for entry in entries {
+                let entry = entry?;
+                if entry.file_name() == name {
+                    return Ok(Some(entry.path()));
+                }
+                if entry.file_type()?.is_dir() {
+                    folders.push(entry.path());
+                }
             }
-            if entry.file_type().map_err(io_error)?.is_dir() {
-                folders.push(entry.path());
+            Ok(None)
+        });
+        match listed {
+            Ok(Some(found)) => return Found::Here(found),
+            Ok(None) => {}
+            Err(error) => {
+                skipped = true;
+                log(
+                    "warn",
+                    "findSkipped",
+                    "找改了名的原文件时，有一个文件夹打不开。",
+                    serde_json::json!({ "path": folder, "error": error.to_string() }),
+                );
             }
         }
     }
-    Ok(None)
+    match skipped {
+        true => Found::NotSure,
+        false => Found::Nowhere,
+    }
 }
 
-/// 收拾上次断掉的、没能改回来的。`source` 有值时只管它里面的。交回还是没办成的：原来在哪，现在怎么了。
+/// 这次收拾哪些条子。
+pub(in super::super) enum Whose<'w> {
+    /// 这条规则的，和它盯着的文件夹里的。
+    Rule(&'w str, &'w Path),
+    /// 剩下的：Eagle 那边的，停了、删了的规则的。给出的这些规则自己会管。
+    Others(&'w [(&'w str, &'w Path)]),
+}
+
+impl Whose<'_> {
+    fn covers(&self, moving: &Moving) -> bool {
+        let of = |(id, source): (&str, &Path)| {
+            moving.rule_id.as_deref() == Some(id) || moving.original.starts_with(source)
+        };
+        match self {
+            Self::Rule(id, source) => of((id, source)),
+            Self::Others(rules) => !rules.iter().any(|rule| of(*rule)),
+        }
+    }
+}
+
+/// 收拾上次断掉的、没能改回来的。交回还是没办成的：原来在哪，现在怎么了。
 pub(in super::super) fn settle_left(
     state: &RepositoryState,
-    source: Option<&Path>,
+    whose: &Whose<'_>,
 ) -> HashMap<PathBuf, String> {
     let mut stuck = HashMap::new();
     let Ok(slips) = fs::read_dir(state.root.join(NOTES_DIR)) else {
         // 从来没移走过东西。
         return stuck;
     };
-    for entry in slips.flatten() {
-        let (slip, confirmed) = match Slip::reopen(entry.path()) {
+    for path in slips.flatten().map(|entry| entry.path()) {
+        let extension = path.extension().unwrap_or_default();
+        if extension == "part" {
+            remove_unwritten(&path);
+        }
+        if extension != "json" {
+            continue;
+        }
+        let (slip, confirmed) = match Slip::reopen(path) {
             Ok(Some(found)) => found,
             Ok(None) => continue,
             Err(error) => {
                 log(
                     "warn",
-                    "slipUnreadable",
+                    "slipUnopened",
                     "移走原文件的条子打不开，下次再看。",
                     serde_json::json!({ "error": error }),
                 );
                 continue;
             }
         };
-        let original = slip.moving.original.clone();
-        if source.is_some_and(|source| !original.starts_with(source)) {
+        if !whose.covers(&slip.moving) {
             continue;
         }
+        let original = slip.moving.original.clone();
+        let source = match whose {
+            Whose::Rule(_, source) => Some(*source),
+            Whose::Others(_) => None,
+        };
         if let Err(reason) = slip.settle(confirmed, source) {
             log(
                 "error",
@@ -444,6 +690,14 @@ pub(in super::super) fn settle_left(
         }
     }
     stuck
+}
+
+/// 没写完就断了的条子，那时还什么也没动。正在写的锁着，不碰。
+fn remove_unwritten(path: &Path) {
+    let free = File::open(path).is_ok_and(|file| file.try_lock().is_ok());
+    if free {
+        remove_slip(path);
+    }
 }
 
 /// 测试里模拟断电的位置。

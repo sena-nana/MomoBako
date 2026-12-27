@@ -273,43 +273,45 @@ fn move_away(
         );
         TrashManifest::default()
     });
+    // Eagle 里已经删掉的收进来就进了回收站，去那里找；同一个位置进去过几次的，最后一次是这次的。
+    let trash = trash.entries.iter();
+    let trash = trash.map(|one| (one.original_path.as_str(), &one.trash_path));
+    let trash = trash.collect::<HashMap<_, _>>();
     let placed = response.collected.iter().map(|one| (one.index, &one.path));
     let known = response.duplicates.iter().map(|one| (one.index, &one.path));
-    for (index, path) in placed.chain(known) {
+    let originals = placed.chain(known).map(|(index, path)| {
         let asset = &plan.assets[index];
-        // Eagle 里已经删掉的收进来就进了回收站，去那里找。
-        let mut trash = trash.entries.iter().rev();
-        let kept = match asset.is_deleted {
-            true => trash.find(|one| one.original_path == *path),
-            false => None,
-        };
-        let kept = kept.map_or_else(
-            || root.join(path),
-            |one| repository_trash_dir(root).join(&one.trash_path),
-        );
+        let thrown = trash.get(path.as_str()).filter(|_| asset.is_deleted);
         let original = Original {
             entry: &asset.source_info_dir,
             file: &asset.source_file,
             stamp: None,
+            kept: thrown.map_or_else(
+                || root.join(path),
+                |thrown| repository_trash_dir(root).join(thrown),
+            ),
+            rule_id: None,
         };
-        let moved = take_away(gather.state, &original, &kept, gather.cancellation);
-        let left = moved
-            .err()
-            .map(|reason| match gather.cancellation.is_cancelled() {
-                true => "停下了，剩下的都没有移走".to_string(),
-                false => reason,
-            });
-        if let Some(reason) = left {
-            warnings.push(
-                warning("sourceLeft")
-                    .with_asset_id(&asset.eagle_asset_id)
-                    .with_reason(&reason)
-                    .into(),
-            );
-            if gather.cancellation.is_cancelled() {
-                return;
+        (asset.eagle_asset_id.as_str(), original)
+    });
+    let (ids, originals): (Vec<_>, Vec<_>) = originals.unzip();
+    let outcomes = take_away(gather.state, &originals, gather.cancellation);
+    let mut stopped = false;
+    for (id, outcome) in ids.into_iter().zip(outcomes) {
+        let Err(mut reason) = outcome else { continue };
+        if gather.cancellation.checkpoint() == Err(reason.clone()) {
+            // 停下以后没轮到的只说一次。
+            if std::mem::replace(&mut stopped, true) {
+                continue;
             }
+            reason = "停下了，剩下的都没有移走".to_string();
         }
+        warnings.push(
+            warning("sourceLeft")
+                .with_asset_id(id)
+                .with_reason(&reason)
+                .into(),
+        );
     }
 }
 

@@ -33,6 +33,7 @@ pub const PLUGIN_LOG_EVENT: &str = "momobako.plugin.log";
 static EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 pub mod candidates;
+pub mod paths;
 pub mod process;
 pub mod season;
 pub mod similarity;

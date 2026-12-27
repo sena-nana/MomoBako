@@ -9,9 +9,7 @@ use crate::services::repository::{
     test_support::{create_repository_without_initial_sync, create_test_state},
     SyncRequest, TakeItem, TakeNaming, TakeRequest, TakeTarget,
 };
-use crate::services::runtime::{
-    external_api::build_external_connection_status, watcher::RepositoryWatcher,
-};
+use crate::services::runtime::{external_api::ExternalApi, watcher::RepositoryWatcher};
 use mutsuki_plugin_api::PluginHostContext;
 use mutsuki_runtime_wire::{
     decode_binary_response, encode_binary_request, CancelTaskRequest, SubmitTaskBatchRequest,
@@ -45,15 +43,17 @@ impl RuntimeFixture {
         let watcher_handle = RepositoryWatcher::start(repository_state.clone(), write_lock.clone())
             .expect("test repository watcher should start");
         let runtime = RepositoryRuntime {
+            external_api: Arc::new(
+                ExternalApi::idle(
+                    &root.join("state"),
+                    repository_state.clone(),
+                    Arc::clone(&write_lock),
+                )
+                .unwrap(),
+            ),
             repository_state,
             watcher_handle,
             write_lock,
-            external_connection: build_external_connection_status(
-                &root.join("state"),
-                "127.0.0.1:0",
-                "test-token",
-                "0",
-            ),
         };
         Self {
             runtime,
