@@ -1,5 +1,6 @@
 //! Repository action loading, toggling, and execution workflows.
 
+use super::browser::ensure_unchanged;
 use super::*;
 
 pub(super) fn list_repository_actions(
@@ -114,6 +115,7 @@ pub(super) fn run_repository_action(
             "repository action requires explicit non-empty targetPaths or assetIds".to_string(),
         );
     }
+    ensure_unchanged(state, &request.repo_id, &request.expected)?;
     let target_asset_ids = resolve_action_target_asset_ids(&connection, &request)?;
     if target_asset_ids.is_empty() {
         return Err("repository action requires at least one target".to_string());

@@ -3,7 +3,9 @@
 use super::docs::{DocSet, Reach};
 use super::*;
 use crate::services::local_zone::day_start;
-use crate::services::repository::conditions::{field_type, FieldType, Moment, Test};
+use crate::services::repository::conditions::{
+    field_type, unread_conditions, FieldType, Moment, Test,
+};
 use crate::services::repository::field_values::{canonical_field, split_field};
 use crate::services::repository::search_engine::color_family::CLOSE_COLOR;
 use rusqlite::TransactionBehavior;
@@ -64,13 +66,84 @@ pub(super) fn narrowed(
     after_leaves();
     let mut ids = lookup.asset_ids(&docs)?;
     // 排着队还没索引到的不知道命不命中，都带上。
-    let mut pending = connection.prepare_cached("SELECT asset_id FROM asset_index_queue")?;
+    let mut pending = connection.prepare_cached(PENDING_SQL)?;
     let pending = pending
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<HashSet<_>, _>>()?;
     ids.retain(|id| !pending.contains(id));
     ids.extend(pending);
     Ok(Some(ids))
+}
+
+/// 列结果清单时，索引分出来的两份。
+pub(in super::super) struct Narrowed {
+    /// 一定命中的编号。
+    pub(super) sure: DocSet,
+    /// 要逐条看的素材：拿不准的、排着队没索引到的，和 `aside` 里的。
+    pub(in super::super) doubtful: Vec<String>,
+    /// 一定没命中的编号，算整个资源库里的缺号时还要看它们的组。
+    pub(super) missed: DocSet,
+}
+
+/// 把条件分成「一定命中」和「要逐条看」两份。`aside` 是索引里的内容和对外的不一样、总要逐条看的素材。
+/// `None` 是索引用不了，或者大半都拿不准，不如整库看。要和后面的读取在同一个读事务里。
+///
+/// 算法：条件都认得出时，可能「是」又不可能「不是」的就一定命中（见 [`Sides`]），不用读它的元数据。
+pub(in super::super) fn narrow_list<'a>(
+    connection: &Connection,
+    repo: &RepositorySummary,
+    kinds: &AssetKinds,
+    condition: &Condition,
+    aside: impl Iterator<Item = &'a String>,
+) -> Result<Option<Narrowed>, rusqlite::Error> {
+    if !build::is_ready(connection, kinds)? {
+        return Ok(None);
+    }
+    let lookup = Lookup {
+        connection,
+        repo,
+        live: OnceCell::new(),
+    };
+    let sides = lookup.sides(condition)?;
+    let live = lookup.live()?;
+    // 取值表里留着作废的旧编号，要和有效的取交集。
+    let within = |reach| match reach {
+        Reach::All => live.clone(),
+        Reach::Docs(docs) => docs.intersect(live),
+    };
+    let yes = within(sides.yes);
+    // 有认不出的条件时，不可能「不是」的也可能是「说不准」，一个都断定不了。
+    let no = if unread_conditions(condition).is_empty() {
+        within(sides.no)
+    } else {
+        live.clone()
+    };
+    let mut apart = lookup.docs(
+        &format!("SELECT doc FROM asset_index WHERE asset_id IN ({PENDING_SQL})"),
+        [],
+    )?;
+    let mut doubtful = connection
+        .prepare_cached(PENDING_SQL)?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<HashSet<_>, _>>()?;
+    let mut doc_of =
+        connection.prepare_cached("SELECT doc FROM asset_index WHERE asset_id = ?1")?;
+    for asset_id in aside {
+        if let Some(doc) = doc_of.query_row([asset_id], |row| row.get(0)).optional()? {
+            apart.insert(doc);
+        }
+        doubtful.insert(asset_id.clone());
+    }
+    let unsure = yes.clone().intersect(&no).without(&apart);
+    if unsure.len() > live.len() / 2 {
+        return Ok(None);
+    }
+    doubtful.extend(lookup.asset_ids(&unsure)?);
+    Ok(Some(Narrowed {
+        missed: live.clone().without(&apart).without(&yes),
+        sure: yes.without(&no).without(&apart),
+        doubtful: doubtful.into_iter().collect(),
+    }))
 }
 
 /// 条件里有没有东西可查；空条件不用碰索引。

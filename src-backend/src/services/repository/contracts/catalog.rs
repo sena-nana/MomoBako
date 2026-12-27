@@ -159,6 +159,12 @@ pub struct SearchRequest {
     pub repo_id: Option<String>,
     #[serde(default)]
     pub query: EntryQuery,
+    /// 从第几个开始给，几个资源库的结果接成一列数。
+    #[serde(default)]
+    pub offset: usize,
+    /// 最多给几个，空着时全给。`query.limit` 是每个资源库最多算几个。
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -193,27 +199,28 @@ pub struct SmartFolderTreeNode {
     pub children: Vec<SmartFolderTreeNode>,
 }
 
+/// 一个智能文件夹的结果清单。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SmartFolderResultSnapshot {
+pub struct SmartFolderListSnapshot {
     pub repo_id: String,
     pub smart_folder: SmartFolder,
     /// 连同父级一起的完整条件。
     pub query: EntryQuery,
     /// 认不出来的条件，写给用户看。
     pub unread: Vec<String>,
-    pub results: Vec<FileBrowserEntry>,
+    pub list: EntryList,
 }
 
-/// 按没有保存的条件查出的条目。
+/// 按没有保存的条件查出的结果清单。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FilteredEntriesSnapshot {
+pub struct FilteredListSnapshot {
     pub repo_id: String,
     pub query: EntryQuery,
     /// 认不出来的条件，写给用户看。
     pub unread: Vec<String>,
-    pub results: Vec<FileBrowserEntry>,
+    pub list: EntryList,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]

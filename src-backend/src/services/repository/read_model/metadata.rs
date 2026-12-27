@@ -88,10 +88,14 @@ pub(in super::super) fn load_assets(
     only: Option<&[String]>,
 ) -> Result<Vec<AssetSummary>, rusqlite::Error> {
     let (among, only) = among("a.asset_id", only);
-    let order = if among.is_empty() {
-        "ORDER BY a.modified_at DESC, a.filename COLLATE NOCASE"
+    // 只读一部分时要按编号找；`+` 让 `repo_id` 不走索引，不然会把整个库翻一遍。
+    let (repo, order) = if among.is_empty() {
+        (
+            "a.repo_id",
+            "ORDER BY a.modified_at DESC, a.filename COLLATE NOCASE",
+        )
     } else {
-        ""
+        ("+a.repo_id", "")
     };
     let mut stmt = connection.prepare(&format!(
         r#"
@@ -118,7 +122,7 @@ pub(in super::super) fn load_assets(
         FROM assets a
         LEFT JOIN hardlink_members hm ON hm.repo_id = a.repo_id AND hm.asset_id = a.asset_id
         LEFT JOIN metadata added ON added.asset_id = a.asset_id AND added.key = 'addedToLibraryAt'
-        WHERE a.repo_id = ? AND a.status != 'deleted' {among}
+        WHERE {repo} = ? AND a.status != 'deleted' {among}
         {order}
         "#
     ))?;

@@ -97,6 +97,7 @@ fn search_assets_filters_current_repository_metadata_and_formats() {
                 ]),
                 ..EntryQuery::default()
             },
+            ..SearchRequest::default()
         })
         .expect("filtered search should complete");
 
@@ -160,6 +161,7 @@ fn search_assets_preserves_virtual_entry_markers() {
                 ]),
                 ..EntryQuery::default()
             },
+            ..SearchRequest::default()
         })
         .expect("virtual search should complete");
 
@@ -256,6 +258,7 @@ fn repository_actions_list_run_and_reject_unsafe_states() {
             action_id: "action-disabled".to_string(),
             target_paths: Some(vec!["cover.png".to_string()]),
             asset_ids: None,
+            expected: Vec::new(),
         })
         .expect_err("disabled action should be rejected");
     assert!(disabled_error.contains("disabled"));
@@ -275,6 +278,7 @@ fn repository_actions_list_run_and_reject_unsafe_states() {
             action_id: "action-ready".to_string(),
             target_paths: None,
             asset_ids: None,
+            expected: Vec::new(),
         })
         .expect_err("targetless action should be rejected");
     assert!(missing_target_error.contains("explicit non-empty targetPaths or assetIds"));
@@ -285,6 +289,7 @@ fn repository_actions_list_run_and_reject_unsafe_states() {
             action_id: "action-ready".to_string(),
             target_paths: Some(vec!["cover.png".to_string()]),
             asset_ids: None,
+            expected: Vec::new(),
         })
         .expect("ready action should run");
     assert_eq!(response.run.status, "success");
@@ -417,6 +422,7 @@ fn search_and_smart_folders_apply_exclude_filters_after_include_filters() {
         .search_assets(SearchRequest {
             repo_id: Some(repo_id.clone()),
             query: query.clone(),
+            ..SearchRequest::default()
         })
         .expect("exclude search should complete");
     assert_eq!(
@@ -439,11 +445,12 @@ fn search_and_smart_folders_apply_exclude_filters_after_include_filters() {
         })
         .expect("smart folder should be created");
     let smart_result = state
-        .query_smart_folder(&repo_id, "smart-hero")
+        .list_smart_folder(&repo_id, "smart-hero", None)
         .expect("smart folder should query");
     assert_eq!(
         smart_result
-            .results
+            .list
+            .rows
             .iter()
             .map(|item| item.path.as_str())
             .collect::<Vec<_>>(),
@@ -584,6 +591,7 @@ fn search_assets_any_spans_fields_spans_filter_families_and_metadata_sort_is_typ
                 }],
                 ..EntryQuery::default()
             },
+            ..SearchRequest::default()
         })
         .expect("or search should complete");
 
@@ -608,6 +616,7 @@ fn search_assets_any_spans_fields_spans_filter_families_and_metadata_sort_is_typ
                 }],
                 ..EntryQuery::default()
             },
+            ..SearchRequest::default()
         })
         .expect("metadata width sort should complete");
 
@@ -637,6 +646,7 @@ fn search_assets_any_spans_fields_spans_filter_families_and_metadata_sort_is_typ
                 }],
                 ..EntryQuery::default()
             },
+            ..SearchRequest::default()
         })
         .expect("metadata date sort should complete");
     let date_paths = date_sorted
@@ -657,6 +667,7 @@ fn search_assets_any_spans_fields_spans_filter_families_and_metadata_sort_is_typ
                 }],
                 ..EntryQuery::default()
             },
+            ..SearchRequest::default()
         })
         .expect("core random sort should complete");
     let random_paths = random_sorted
@@ -696,6 +707,7 @@ fn folder_scope_keeps_case_and_hits_carry_covers() {
                     Condition::field("asset.text", "contains", "mp3"),
                     Condition::field("asset.folder", "within", folder),
                 ])),
+                ..SearchRequest::default()
             })
             .expect("search")
             .results
@@ -713,13 +725,14 @@ fn folder_scope_keeps_case_and_hits_carry_covers() {
     assert!(search("../Music").is_empty(), "仓库外没有文件");
 
     let matched = state
-        .query_entries(
+        .list_entries(
             &repo_id,
             EntryQuery::of(Condition::field("asset.folder", "within", "Music/")),
+            None,
         )
         .expect("entries")
-        .results
-        .len();
+        .list
+        .total;
     assert_eq!(matched, 2);
     let repo = state.load_repository_record(&repo_id).expect("record");
     let connection = state
@@ -746,6 +759,7 @@ fn folder_scope_keeps_case_and_hits_carry_covers() {
         .search_assets(SearchRequest {
             repo_id: Some(repo_id.clone()),
             query: EntryQuery::of(Condition::field("asset.text", "contains", "mp3")),
+            ..SearchRequest::default()
         })
         .expect("search")
         .results;
@@ -762,4 +776,36 @@ fn folder_scope_keeps_case_and_hits_carry_covers() {
     // Windows 上数据库还开着时删不掉目录。
     drop(connection);
     fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 跨资源库搜索按段给，总数照全部算。
+#[test]
+fn a_search_over_all_libraries_is_paged() {
+    let (state, root, repo_root, _) = create_test_state("search-paged");
+    for library in ["lib-one", "lib-two"] {
+        let folder = repo_root.join(library);
+        fs::create_dir_all(&folder).unwrap();
+        for index in 0..3 {
+            fs::write(folder.join(format!("山{index}.txt")), library).unwrap();
+        }
+        create_repository_for_path(&state, &folder);
+    }
+    let page = |offset, limit| {
+        let request = SearchRequest {
+            query: EntryQuery::of(Condition::field("asset.name", "contains", "山")),
+            offset,
+            limit,
+            ..SearchRequest::default()
+        };
+        let found = state.search_assets(request).unwrap();
+        assert_eq!(found.total, 6);
+        let hits = found.results.into_iter();
+        hits.map(|hit| (hit.repo_id, hit.path)).collect::<Vec<_>>()
+    };
+    let expected = page(0, None);
+    assert_eq!(expected.len(), 6);
+    let paged = [page(0, Some(2)), page(2, Some(2)), page(4, Some(9))].concat();
+    assert_eq!(paged, expected);
+    assert!(page(6, Some(2)).is_empty());
+    fs::remove_dir_all(root).unwrap();
 }

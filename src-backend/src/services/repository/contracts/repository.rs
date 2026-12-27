@@ -346,6 +346,10 @@ pub struct SearchHit {
 pub struct SearchResponse {
     /// 认不出来的条件，写给用户看。
     pub unread: Vec<String>,
+    /// 一共有几个，`results` 是其中的一段。
+    pub total: usize,
+    /// 全部结果都是同一种类型时是哪种。
+    pub kind: Option<String>,
     pub results: Vec<SearchHit>,
 }
 
@@ -429,6 +433,8 @@ pub struct RepositoryActionRunRequest {
     pub action_id: String,
     pub target_paths: Option<Vec<String>>,
     pub asset_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -7,14 +7,14 @@ use super::*;
 use crate::services::local_zone;
 use serde_json::json;
 
-struct Fixture {
-    root: PathBuf,
-    repo: RepositorySummary,
-    connection: Connection,
-    kinds: Arc<AssetKinds>,
+pub(in super::super) struct Fixture {
+    pub(in super::super) root: PathBuf,
+    pub(in super::super) repo: RepositorySummary,
+    pub(in super::super) connection: Connection,
+    pub(in super::super) kinds: Arc<AssetKinds>,
 }
 
-fn kinds(extra: &str) -> Arc<AssetKinds> {
+pub(in super::super) fn kinds(extra: &str) -> Arc<AssetKinds> {
     let image = json!({ "id": "image", "match": [{ "extensions": ["jpg", "png", extra] }] });
     let game = json!({ "id": "game", "wholeFolder": true, "match": [{ "extensions": ["exe"] }] });
     Arc::new(AssetKinds::declared_by(
@@ -22,10 +22,10 @@ fn kinds(extra: &str) -> Arc<AssetKinds> {
     ))
 }
 
-const NOW: &str = "2026-12-01T00:00:00Z";
+pub(in super::super) const NOW: &str = "2026-12-01T00:00:00Z";
 
 impl Fixture {
-    fn new(label: &str) -> Self {
+    pub(in super::super) fn new(label: &str) -> Self {
         let (state, root, repo_root, _) = create_test_state(label);
         let repo_id = create_repository_without_initial_sync(&state, &repo_root);
         let repo = state.load_repository_record(&repo_id).expect("repository");
@@ -116,11 +116,11 @@ impl Fixture {
         fixture
     }
 
-    fn id(&self, path: &str) -> String {
+    pub(in super::super) fn id(&self, path: &str) -> String {
         format!("id-{path}")
     }
 
-    fn put(
+    pub(in super::super) fn put(
         &self,
         path: &str,
         size: i64,
@@ -208,7 +208,7 @@ impl Fixture {
 }
 
 /// 每种字段、每种比较各来几条。
-fn leaves() -> Vec<Condition> {
+pub(in super::super) fn leaves() -> Vec<Condition> {
     let mut leaves = Vec::new();
     let mut add = |field: &str, op: &str, value: serde_json::Value| {
         leaves.push(Condition::field(field, op, value));

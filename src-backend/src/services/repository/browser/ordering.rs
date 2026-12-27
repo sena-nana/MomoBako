@@ -2,16 +2,21 @@
 //!
 //! 排序在分页以前做，同一个目录各页才接得上。普通目录和回收站的条目类型不同，共用同一套比较规则。
 
+use std::borrow::Cow;
 use std::cmp::{Ordering, Reverse};
 
 use super::*;
 use crate::services::repository::asset_group::natural_cmp;
 use crate::services::repository::progress::{
-    load_stored_progress, overlay_progress, related_metadata_keys, RESTARTED,
+    is_progress_key, load_stored_progress, overlay_progress, related_metadata_keys, PROGRESS_KEYS,
+    RESTARTED,
 };
 
 /// 一次按编号查多少件。
 const ID_BATCH: usize = 500;
+
+/// 不超过这么多件时，排序用的值按编号读，比翻整个库的那一项快。
+const FEW: usize = 2_000;
 
 /// 能排的字段。
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -63,6 +68,11 @@ impl DirectorySort {
         Ok(Self { field, descending })
     }
 
+    /// 跟着播放和阅读进度变的字段。
+    fn follows_progress(&self) -> bool {
+        matches!(&self.field, SortField::Metadata(key) if is_progress_key(key))
+    }
+
     /// 按元数据排时先把这些素材（`None` 是整个资源库）这个键的值读出来；按别的字段排不读库。
     pub(super) fn load_values(
         &self,
@@ -96,15 +106,94 @@ impl DirectorySorts {
         sorts: &[SearchSort],
         only: Option<&[String]>,
     ) -> Result<Self, String> {
+        let load = |key: &str| MetadataValues::load_by_asset(connection, repo_id, key, only);
+        Self::parse(sorts, load)
+    }
+
+    /// 只给这些条目排序用：自己就带着值的不读库，不多时按编号读。`seed` 是上一次随机排用的种子。
+    pub(in super::super) fn load_for<T: SortableEntry>(
+        connection: &Connection,
+        repo_id: &str,
+        sorts: &[SearchSort],
+        items: &[T],
+        seed: Option<u64>,
+    ) -> Result<Self, String> {
+        let mut sorts = Self::parse(sorts, |key| {
+            if items.iter().all(|item| item.stored(key).is_some()) {
+                return Ok(MetadataValues::default());
+            }
+            let few = (items.len() <= FEW).then(|| {
+                let ids = items.iter().filter_map(|item| item.asset_id());
+                ids.map(str::to_string).collect::<Vec<_>>()
+            });
+            MetadataValues::load_by_asset(connection, repo_id, key, few.as_deref())
+        })?;
+        if let Some(seed) = seed {
+            for (sort, _) in &mut sorts.0 {
+                if let SortField::Random(own) = &mut sort.field {
+                    *own = seed;
+                }
+            }
+        }
+        Ok(sorts)
+    }
+
+    fn parse(
+        sorts: &[SearchSort],
+        load: impl Fn(&str) -> Result<MetadataValues, rusqlite::Error>,
+    ) -> Result<Self, String> {
         sorts
             .iter()
             .map(|sort| {
                 let sort = DirectorySort::parse(sort)?;
-                let values = sort.load_values(connection, repo_id, only)?;
-                Ok((sort, values))
+                let values = match &sort.field {
+                    SortField::Metadata(key) => load(key),
+                    _ => Ok(MetadataValues::default()),
+                };
+                Ok((sort, values.map_err(db_error)?))
             })
             .collect::<Result<_, String>>()
             .map(Self)
+    }
+
+    /// 随机排用的种子，没有随机排时没有。
+    pub(in super::super) fn seed(&self) -> Option<u64> {
+        self.0.iter().find_map(|(sort, _)| match sort.field {
+            SortField::Random(seed) => Some(seed),
+            _ => None,
+        })
+    }
+
+    pub(in super::super) fn follow_progress(&self) -> bool {
+        self.0.iter().any(|(sort, _)| sort.follows_progress())
+    }
+
+    /// 已经按路径排好的条目该怎么重排：第几位放原来的第几个。分不出先后的还是路径的次序，和 [`sort_selected`] 结果一样。
+    ///
+    /// 只给次序，不搬动条目：十万行来回搬比算键还慢。
+    pub(in super::super) fn order<T: SortableEntry>(&self, items: &[T]) -> Vec<usize> {
+        let mut order = (0..items.len()).collect::<Vec<_>>();
+        match &self.0[..] {
+            [] => {}
+            [(sort, values)] => {
+                let keys = items
+                    .iter()
+                    .enumerate()
+                    .map(|(at, item)| Some((FieldKey::of(item, sort, values).packed()?, at)));
+                if let Some(mut keys) = keys.collect::<Option<Vec<_>>>() {
+                    // 十万行时整数比逐个字段比快得多。
+                    keys.sort_unstable();
+                    return keys.into_iter().map(|(_, at)| at).collect();
+                }
+                order.sort_by_cached_key(|at| FieldKey::of(&items[*at], sort, values));
+            }
+            sorts => order.sort_by_cached_key(|at| {
+                let keys = sorts.iter();
+                keys.map(|(sort, values)| FieldKey::of(&items[*at], sort, values))
+                    .collect::<Vec<_>>()
+            }),
+        }
+        order
     }
 }
 
@@ -142,10 +231,11 @@ struct FieldKey<'a> {
 enum FieldValue<'a> {
     Name(NameKey),
     Text(String),
-    Time(OffsetDateTime),
+    /// 从 1970 年起的纳秒数。
+    Time(i64),
     Size(i64),
     Shuffled(u64),
-    Metadata(&'a MetadataValue),
+    Metadata(Cow<'a, MetadataValue>),
 }
 
 impl<'a> FieldKey<'a> {
@@ -154,15 +244,13 @@ impl<'a> FieldKey<'a> {
             SortField::Name => Some(FieldValue::Name(NameKey::new(entry.name()))),
             SortField::Path => Some(FieldValue::Name(NameKey::new(entry.path()))),
             SortField::Random(seed) => Some(FieldValue::Shuffled(shuffled(*seed, entry.path()))),
-            SortField::ModifiedAt => entry
-                .modified_at()
-                .and_then(parse_rfc3339_timestamp)
-                .map(FieldValue::Time),
+            SortField::ModifiedAt => entry.modified_ns().map(FieldValue::Time),
             SortField::SizeBytes => entry.size_bytes().map(FieldValue::Size),
             SortField::Extension => entry.extension().map(folded).map(FieldValue::Text),
-            SortField::Metadata(_) => match entry.asset_id() {
-                Some(asset_id) => values.by_asset.get(asset_id),
-                None => values.by_path.get(entry.path()),
+            SortField::Metadata(key) => match (entry.stored(key), entry.asset_id()) {
+                (Some(stored), _) => stored.map(Cow::Owned),
+                (None, Some(asset_id)) => values.by_asset.get(asset_id).map(Cow::Borrowed),
+                (None, None) => values.by_path.get(entry.path()).map(Cow::Borrowed),
             }
             .map(FieldValue::Metadata),
         };
@@ -170,6 +258,35 @@ impl<'a> FieldKey<'a> {
             value,
             descending: sort.descending && !matches!(sort.field, SortField::Random(_)),
         }
+    }
+}
+
+impl FieldKey<'_> {
+    /// 数字、时间和大小压成整数，次序和 [`Ord`] 的一样；文字压不了。
+    fn packed(&self) -> Option<(u8, u64)> {
+        const SIGN: u64 = 1 << 63;
+        let integer = |value: i64| value as u64 ^ SIGN;
+        let (rank, bits) = match &self.value {
+            None => return Some((u8::MAX, 0)),
+            Some(FieldValue::Time(value) | FieldValue::Size(value)) => (0, integer(*value)),
+            Some(FieldValue::Shuffled(value)) => (0, *value),
+            Some(FieldValue::Metadata(value)) => match value.as_ref() {
+                // 和 `total_cmp` 一样：负数各位取反，正数只翻符号位。
+                MetadataValue::Number(value) => {
+                    let bits = value.to_bits();
+                    let flipped = if bits & SIGN == 0 { bits ^ SIGN } else { !bits };
+                    (0, flipped)
+                }
+                MetadataValue::Time(value) => (1, integer(*value)),
+                MetadataValue::Text(_) => return None,
+            },
+            Some(FieldValue::Name(_) | FieldValue::Text(_)) => return None,
+        };
+        Some(if self.descending {
+            (1 - rank, !bits)
+        } else {
+            (rank, bits)
+        })
     }
 }
 
@@ -187,20 +304,21 @@ impl Ord for FieldKey<'_> {
 
 /// 元数据值的比较键。不同类型混在一个键里时，数字在前、时间其次、文字最后，次序始终一致。
 #[derive(Clone, Debug, PartialEq)]
-enum MetadataValue {
+pub(in super::super) enum MetadataValue {
     Number(f64),
-    Time(OffsetDateTime),
+    /// 从 1970 年起的纳秒数。
+    Time(i64),
     Text(String),
 }
 
 impl MetadataValue {
     /// 空文字、空数组和 `null` 算没有值。写成文字的数字按数字比。
-    fn of(value: &serde_json::Value) -> Option<Self> {
+    pub(in super::super) fn of(value: &serde_json::Value) -> Option<Self> {
         if let Some(number) = json_value_to_f64(value) {
             return Some(Self::Number(number));
         }
         if let Some(time) = json_value_to_timestamp(value) {
-            return Some(Self::Time(time));
+            return Some(Self::Time(nanoseconds(time)));
         }
         let text = match value {
             serde_json::Value::Null => String::new(),
@@ -247,10 +365,34 @@ impl Ord for MetadataValue {
 #[derive(Debug, Default)]
 pub(super) struct MetadataValues {
     by_path: BTreeMap<String, MetadataValue>,
-    by_asset: BTreeMap<String, MetadataValue>,
+    by_asset: HashMap<String, MetadataValue>,
 }
 
 impl MetadataValues {
+    /// 只按素材编号找时用。和别的键、和进度都没关系的键一行就是一个值，不用对着素材表凑路径，整库读快一半多。
+    fn load_by_asset(
+        connection: &Connection,
+        repo_id: &str,
+        key: &str,
+        only: Option<&[String]>,
+    ) -> Result<Self, rusqlite::Error> {
+        let plain = related_metadata_keys(key).is_empty() && !PROGRESS_KEYS.contains(&key);
+        if only.is_some() || !plain {
+            return Self::load(connection, repo_id, key, only);
+        }
+        let mut values = Self::default();
+        let mut statement = connection
+            .prepare_cached("SELECT asset_id, value_json FROM metadata WHERE key = ?1")?;
+        let mut rows = statement.query([key])?;
+        while let Some(row) = rows.next()? {
+            let value = parse_json_column(row.get_ref(1)?.as_str()?)?;
+            if let Some(value) = MetadataValue::of(&value) {
+                values.by_asset.insert(row.get(0)?, value);
+            }
+        }
+        Ok(values)
+    }
+
     /// 读出每个素材这个键的值，算法和列表里显示的一样：备注顶评论、叠上进度。
     fn load(
         connection: &Connection,
@@ -346,15 +488,21 @@ impl MetadataValues {
 }
 
 /// 排序要读的几项。
-pub(super) trait SortableEntry {
+pub(in super::super) trait SortableEntry {
     fn is_directory(&self) -> bool;
     fn name(&self) -> &str;
     fn path(&self) -> &str;
-    fn modified_at(&self) -> Option<&str>;
+    /// 修改时间，从 1970 年起的纳秒数；读不懂时没有。
+    fn modified_ns(&self) -> Option<i64>;
     fn size_bytes(&self) -> Option<i64>;
     fn extension(&self) -> Option<&str>;
     /// 素材 id。普通目录的条目这时还没有对上素材，按路径找元数据。
     fn asset_id(&self) -> Option<&str>;
+
+    /// 自己就带着的元数据值，里面的 `None` 是没有填；外面的 `None` 是要另外读。
+    fn stored(&self, _key: &str) -> Option<Option<MetadataValue>> {
+        None
+    }
 }
 
 macro_rules! sortable_entry {
@@ -372,8 +520,8 @@ macro_rules! sortable_entry {
                 &self.path
             }
 
-            fn modified_at(&self) -> Option<&str> {
-                self.modified_at.as_deref()
+            fn modified_ns(&self) -> Option<i64> {
+                self.modified_at.as_deref().and_then(time_ns)
             }
 
             fn size_bytes(&self) -> Option<i64> {
@@ -415,8 +563,8 @@ impl SortableEntry for Selected {
         &self.asset.path
     }
 
-    fn modified_at(&self) -> Option<&str> {
-        Some(&self.asset.modified_at)
+    fn modified_ns(&self) -> Option<i64> {
+        time_ns(&self.asset.modified_at)
     }
 
     fn size_bytes(&self) -> Option<i64> {
@@ -460,6 +608,16 @@ pub(super) fn sort_by_path(entries: &mut [FileSystemEntry]) {
             .cmp(&left.is_directory())
             .then_with(|| NameKey::new(&left.path).cmp(&NameKey::new(&right.path)))
     });
+}
+
+/// 时间换成从 1970 年起的纳秒数，比较和存都快。装不下的（1677 年以前、2262 年以后）停在两头。
+fn nanoseconds(time: OffsetDateTime) -> i64 {
+    let at = time.unix_timestamp_nanos();
+    at.clamp(i64::MIN.into(), i64::MAX.into()) as i64
+}
+
+pub(in super::super) fn time_ns(text: &str) -> Option<i64> {
+    parse_rfc3339_timestamp(text).map(nanoseconds)
 }
 
 fn shuffled(seed: u64, path: &str) -> u64 {

@@ -128,7 +128,7 @@ impl Subject<'_> {
     }
 
     /// 宽除以高。
-    fn ratio(&self) -> Option<f64> {
+    pub(in super::super) fn ratio(&self) -> Option<f64> {
         let side = |key: &str| {
             self.metadata
                 .get(key)

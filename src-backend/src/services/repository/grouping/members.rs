@@ -3,6 +3,9 @@
 use super::*;
 use crate::services::repository::conditions::{field_type, FieldType};
 
+/// 按编号读素材一次最多几件。
+const ASSET_BATCH: usize = 500;
+
 /// 一组和它的成员。
 pub(in super::super) struct GroupMembers {
     /// 卡片上写的名字；组里已经没有东西时是标识里的值。
@@ -133,27 +136,71 @@ pub(in super::super) fn load_members(
     Ok(groups)
 }
 
-/// 选中的几组一共有多少文件、多大、各是什么。代表整个文件夹的按里面的文件数。
+/// 按编号读单独选的素材，只带宽高。
+fn chosen_assets(
+    state: &RepositoryState,
+    request: &GroupsSummaryRequest,
+) -> Result<Vec<(AssetSummary, BTreeMap<String, serde_json::Value>)>, String> {
+    let scope = EntryScope {
+        repo_id: request.repo_id.clone(),
+        condition: Condition::default(),
+    };
+    let ScopeContext {
+        connection, kinds, ..
+    } = ScopeContext::open(state, scope)?;
+    let repo_id = &request.repo_id;
+    let folder = normalize_directory_path(&request.folder)?;
+    let whole = WholeFolders::load(&connection, repo_id, &kinds).map_err(db_error)?;
+    let keys = ["width", "height"].map(str::to_string).into();
+    let mut found = Vec::with_capacity(request.asset_ids.len());
+    for ids in request.asset_ids.chunks(ASSET_BATCH) {
+        let assets = load_scope_assets(&connection, repo_id, &whole, &folder, Some(ids))
+            .map_err(db_error)?;
+        let mut metadata = load_repository_metadata(&connection, repo_id, Some(&keys), Some(ids))
+            .map_err(db_error)?;
+        found.extend(assets.into_iter().map(|asset| {
+            let metadata = metadata.remove(&asset.asset_id).unwrap_or_default();
+            (asset, metadata)
+        }));
+    }
+    Ok(found)
+}
+
+/// 选中的一共有多少文件、多大、各是什么。代表整个文件夹的按里面的文件数。
 pub(in super::super) fn summarize(
     state: &RepositoryState,
     request: GroupsSummaryRequest,
 ) -> Result<GroupsSummary, String> {
-    let groups = load_members(state, &request.repo_id, &request.groups)?;
+    let mut items = match request.groups.group_ids.is_empty() {
+        true => Vec::new(),
+        false => load_members(state, &request.repo_id, &request.groups)?
+            .into_iter()
+            .flat_map(|group| group.items)
+            .map(|item| (item.asset, item.metadata))
+            .collect(),
+    };
+    if !request.asset_ids.is_empty() {
+        items.extend(chosen_assets(state, &request)?);
+    }
+    let mut counted = HashSet::new();
     let mut shapes = BTreeMap::<(bool, String, u32, u32), (usize, u64)>::new();
     let (mut files, mut bytes) = (0, 0);
-    for item in groups.iter().flat_map(|group| &group.items) {
-        let size = u64::try_from(item.asset.size_bytes).unwrap_or(0);
-        let folder = item.asset.work_folder.as_ref();
+    for (asset, metadata) in &items {
+        if !counted.insert(asset.asset_id.as_str()) {
+            continue;
+        }
+        let size = u64::try_from(asset.size_bytes).unwrap_or(0);
+        let folder = asset.work_folder.as_ref();
         let count = folder.map_or(1, |folder| folder.file_count);
         let pixels = |key: &str| {
-            let value = item.metadata.get(key).and_then(json_value_to_f64);
+            let value = metadata.get(key).and_then(json_value_to_f64);
             value.map_or(0, |value| value as u32)
         };
         let key = match folder {
             Some(_) => (true, String::new(), 0, 0),
             None => (
                 false,
-                item.asset.extension.to_lowercase(),
+                asset.extension.to_lowercase(),
                 pixels("width"),
                 pixels("height"),
             ),

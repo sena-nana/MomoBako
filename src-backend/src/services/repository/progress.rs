@@ -9,6 +9,13 @@ const IN_PROGRESS: &str = "inProgress";
 const FINISHED: &str = "finished";
 /// 进度表出现以前写在元数据里的收听字段。
 const LEGACY_KEYS: [&str; 3] = ["listeningStatus", "listeningProgress", "lastListenedAt"];
+/// 读元数据时照进度表改写的其他键。
+pub(super) const PROGRESS_KEYS: [&str; 4] = [
+    "trackPositionMs",
+    "progressStatus",
+    "progressPercent",
+    "lastOpenedAt",
+];
 /// 跟着播放走的旧状态，写成库里存的 JSON 原文。别的值（「稍后再听」等）是用户自己选的，以前的进度不能盖住它。
 const PLAYBACK_STATUS_JSON: [&str; 5] = [
     "null",
@@ -55,6 +62,11 @@ pub(super) fn related_metadata_keys(key: &str) -> &'static [&'static str] {
         "comment" => &["note"],
         _ => &[],
     }
+}
+
+/// 这个元数据字段跟着播放和阅读进度变。
+pub(super) fn is_progress_key(key: &str) -> bool {
+    PROGRESS_KEYS.contains(&key) || LEGACY_KEYS.contains(&key)
 }
 
 /// 记下一次播放或阅读的位置。

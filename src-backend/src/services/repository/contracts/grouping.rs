@@ -173,10 +173,17 @@ pub struct ChosenGroups {
 #[serde(rename_all = "camelCase")]
 pub struct GroupsSummaryRequest {
     pub repo_id: String,
+    #[serde(default)]
     pub groups: ChosenGroups,
+    /// 单独选的素材，和组里的合在一起数，重复的只数一次。
+    #[serde(default)]
+    pub asset_ids: Vec<String>,
+    /// 正在看的文件夹，见 `EntryList::folder`。
+    #[serde(default)]
+    pub folder: String,
 }
 
-/// 选中的几组合起来有多少，同时在几组里的只数一次。
+/// 选中的合起来有多少，同时在几组里的只数一次。
 #[derive(Debug, Serialize, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupsSummary {

@@ -29,6 +29,9 @@ pub struct TakeRequest {
 #[serde(rename_all = "camelCase")]
 pub struct TakeItem {
     pub path: String,
+    /// 调用方以为它是哪一件，对不上就不带上它；没有编号的（文件夹、压缩包里的）不写。
+    #[serde(default)]
+    pub asset_id: Option<String>,
     /// 在线条目怎么取到本机。
     #[serde(default)]
     pub download: Option<TakeDownload>,

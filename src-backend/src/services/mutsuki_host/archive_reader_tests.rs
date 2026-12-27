@@ -383,6 +383,7 @@ fn files_handed_out_outlive_the_archive() {
             items: vec![TakeItem {
                 path: path.to_string(),
                 download: None,
+                asset_id: None,
             }],
             convert: None,
             groups: None,

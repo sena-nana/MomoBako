@@ -15,6 +15,8 @@ fn defaults_by(plugin: &str, fields: BTreeMap<String, serde_json::Value>) -> Fil
 
 mod asset_kinds;
 mod entries;
+mod entry_list;
+mod expected;
 mod external_downloads;
 mod folder_names;
 mod grouping;
@@ -43,6 +45,9 @@ mod storage_safety;
 mod sync;
 mod thumbnails;
 mod whole_folders;
+mod whole_rows;
+
+use whole_rows::{listed_entries, read_list, whole_rows};
 
 const TEST_WEBDAV_PLUGIN_ID: &str = "momobako.webdav";
 

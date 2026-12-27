@@ -124,6 +124,7 @@ pub(crate) fn copy_entries(
     request: FileCopyRequest,
 ) -> Result<FileBrowserSnapshot, String> {
     let state = gather.state;
+    ensure_unchanged(state, &request.repo_id, &request.expected)?;
     let parent_path = normalize_directory_path(request.parent_path.as_deref().unwrap_or_default())?;
     let link = request.mode.as_deref().unwrap_or("hardlinkPreferred") == "hardlinkPreferred";
     let mut wanted = Vec::with_capacity(request.source_paths.len());
@@ -182,6 +183,7 @@ pub(in super::super) fn move_entries_cancellable(
 ) -> Result<FileBrowserSnapshot, String> {
     let what = things(&request.source_paths);
     let place = place_name(&normalize_directory_path(&request.parent_path)?);
+    ensure_unchanged(state, &request.repo_id, &request.expected)?;
     let mut operation = Operation::begin(
         state,
         &request.repo_id,
@@ -244,6 +246,7 @@ pub(in super::super) fn rename_entry(
     state: &RepositoryState,
     request: FileRenameRequest,
 ) -> Result<FileBrowserSnapshot, String> {
+    ensure_unchanged(state, &request.repo_id, &request.expected)?;
     let source_path = normalize_entry_path(&request.path)?;
     let new_name = validate_listed_entry_name(&request.new_name)?;
     let parent_path = parent_relative_path(&source_path);

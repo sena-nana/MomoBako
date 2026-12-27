@@ -40,6 +40,7 @@ pub(super) fn move_asset(
             repo_id: repo_id.to_string(),
             source_paths: vec![summary.path.clone()],
             parent_path: directory,
+            expected: Vec::new(),
         },
         &NeverCancelled,
     )?;

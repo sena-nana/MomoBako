@@ -165,6 +165,7 @@ fn facets_ignore_their_own_filter() {
         let request = SearchRequest {
             repo_id: Some(repo_id.clone()),
             query: EntryQuery::of(scope(&repo_id, "音乐", &[("album", value)]).condition),
+            ..SearchRequest::default()
         };
         state.search_assets(request).expect("search").results.len()
     };
@@ -440,8 +441,8 @@ fn upgrade_converts_smart_folders_without_changing_results() {
     drop(connection);
 
     let paths = |id: &str| {
-        let found = state.query_smart_folder(&repo_id, id).expect("query");
-        let paths = found.results.into_iter().map(|entry| entry.path);
+        let found = state.list_smart_folder(&repo_id, id, None).expect("query");
+        let paths = found.list.rows.into_iter().map(|entry| entry.path);
         (
             paths.collect::<Vec<_>>(),
             found.smart_folder,

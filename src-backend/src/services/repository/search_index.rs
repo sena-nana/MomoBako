@@ -9,15 +9,18 @@ use super::*;
 mod build;
 mod docs;
 mod lookup;
+mod rows;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod worker;
 
-pub(super) use lookup::candidates;
+pub(super) use build::{catch_up, log_failure, revisions, Revisions};
+pub(super) use lookup::{candidates, narrow_list};
+pub(super) use rows::{scan_rows, Scanned};
 pub(super) use worker::pause;
 
 /// 索引写法的版本，改了取值或存法就加一，旧的会自动重建。
-const INDEX_FORMAT: u32 = 1;
+const INDEX_FORMAT: u32 = 3;
 /// 存进索引的取值最多几个字；更长的只存开头，查的时候算「可能」。
 const TERM_LIMIT: usize = 256;
 
@@ -48,6 +51,28 @@ CREATE TABLE IF NOT EXISTS asset_text (
   doc INTEGER PRIMARY KEY,
   text TEXT NOT NULL
 );
+-- 列结果清单要的几项，按路径的自然序放好，扫一遍出来就是排好的。
+CREATE TABLE IF NOT EXISTS asset_rows (
+  sort_key BLOB NOT NULL,
+  doc INTEGER NOT NULL,
+  asset_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  -- 和路径最后一段一样时不写。
+  name TEXT,
+  extension TEXT NOT NULL,
+  kind TEXT,
+  size_bytes INTEGER NOT NULL,
+  modified_ns INTEGER,
+  collected_at TEXT NOT NULL,
+  aspect REAL,
+  progress REAL,
+  online INTEGER NOT NULL,
+  group_seed TEXT,
+  -- 排序用的两项元数据，写法见 rows.rs；不写类型，存进去是什么就是什么。
+  added,
+  rating,
+  PRIMARY KEY(sort_key, doc)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS asset_index_info (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -61,6 +86,18 @@ const QUEUE_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS asset_index_queue (
   asset_id TEXT PRIMARY KEY
 ) WITHOUT ROWID;
+
+-- 只有播放和阅读进度变了的另外排队：播放中几秒写一次，不能让正在看的列表跟着算换了内容。
+CREATE TABLE IF NOT EXISTS asset_progress_queue (
+  asset_id TEXT PRIMARY KEY
+) WITHOUT ROWID;
+DROP TRIGGER IF EXISTS index_progress_insert;
+DROP TRIGGER IF EXISTS index_progress_update;
+DROP TRIGGER IF EXISTS index_progress_delete;
+
+-- 哪些素材没有缩略图，一般是少数。缩略图常常变，不进上面的索引。
+CREATE INDEX IF NOT EXISTS idx_assets_pictureless
+ON assets(repo_id, asset_id) WHERE thumbnail_path IS NULL AND status != 'deleted';
 
 CREATE TRIGGER IF NOT EXISTS index_asset_insert AFTER INSERT ON assets
 BEGIN
@@ -108,22 +145,26 @@ BEGIN
   INSERT INTO asset_index_queue SELECT old.asset_id
   WHERE NOT EXISTS (SELECT 1 FROM asset_index_queue WHERE asset_id = old.asset_id);
 END;
-CREATE TRIGGER IF NOT EXISTS index_progress_insert AFTER INSERT ON asset_progress
+CREATE TRIGGER IF NOT EXISTS queue_progress_insert AFTER INSERT ON asset_progress
 BEGIN
-  INSERT INTO asset_index_queue SELECT new.asset_id
-  WHERE NOT EXISTS (SELECT 1 FROM asset_index_queue WHERE asset_id = new.asset_id);
+  INSERT INTO asset_progress_queue SELECT new.asset_id
+  WHERE NOT EXISTS (SELECT 1 FROM asset_progress_queue WHERE asset_id = new.asset_id);
 END;
-CREATE TRIGGER IF NOT EXISTS index_progress_update AFTER UPDATE ON asset_progress
+CREATE TRIGGER IF NOT EXISTS queue_progress_update AFTER UPDATE ON asset_progress
 BEGIN
-  INSERT INTO asset_index_queue SELECT new.asset_id
-  WHERE NOT EXISTS (SELECT 1 FROM asset_index_queue WHERE asset_id = new.asset_id);
+  INSERT INTO asset_progress_queue SELECT new.asset_id
+  WHERE NOT EXISTS (SELECT 1 FROM asset_progress_queue WHERE asset_id = new.asset_id);
 END;
-CREATE TRIGGER IF NOT EXISTS index_progress_delete AFTER DELETE ON asset_progress
+CREATE TRIGGER IF NOT EXISTS queue_progress_delete AFTER DELETE ON asset_progress
 BEGIN
-  INSERT INTO asset_index_queue SELECT old.asset_id
-  WHERE NOT EXISTS (SELECT 1 FROM asset_index_queue WHERE asset_id = old.asset_id);
+  INSERT INTO asset_progress_queue SELECT old.asset_id
+  WHERE NOT EXISTS (SELECT 1 FROM asset_progress_queue WHERE asset_id = old.asset_id);
 END;
 "#;
+
+/// 改过、还没重新索引的全部素材。
+const PENDING_SQL: &str =
+    "SELECT asset_id FROM asset_index_queue UNION SELECT asset_id FROM asset_progress_queue";
 
 /// 建索引要用的表和触发器。要在素材几张表都是当前结构以后做；旧素材等第一次查询时整个重建。
 pub(super) fn create_tables(connection: &Connection) -> Result<(), rusqlite::Error> {
@@ -168,10 +209,12 @@ pub(super) fn repair_tables(connection: &Connection) {
     );
 }
 
-/// 上面两段建表语句里的表和触发器是不是都在。
+/// 上面两段建表语句里的表、触发器和索引是不是都在。
 fn is_complete(connection: &Connection) -> Result<bool, rusqlite::Error> {
     let present = connection
-        .prepare_cached("SELECT name FROM sqlite_schema WHERE type IN ('table', 'trigger')")?
+        .prepare_cached(
+            "SELECT name FROM sqlite_schema WHERE type IN ('table', 'trigger', 'index')",
+        )?
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<HashSet<_>, _>>()?;
     Ok([TABLES_SQL, QUEUE_SQL]

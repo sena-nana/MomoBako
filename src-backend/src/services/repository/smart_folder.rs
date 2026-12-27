@@ -195,42 +195,27 @@ pub(super) fn delete_smart_folder(
     })
 }
 
-pub(super) fn query_smart_folder(
-    state: &RepositoryState,
+/// 找到智能文件夹，和它连同父级一起的条件。
+fn smart_folder_query(
+    connection: &Connection,
     repo_id: &str,
     smart_folder_id: &str,
-) -> Result<SmartFolderResultSnapshot, String> {
-    state.ensure_initialized()?;
-    let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+) -> Result<(SmartFolder, EntryQuery), String> {
     let smart_folder_id = validate_smart_folder_id(smart_folder_id)?;
-    let folders = load_smart_folders(&connection, repo_id).map_err(db_error)?;
+    let folders = load_smart_folders(connection, repo_id).map_err(db_error)?;
     let smart_folder = folders
         .iter()
         .find(|folder| folder.smart_folder_id == smart_folder_id)
         .cloned()
         .ok_or_else(|| format!("smart folder not found: {smart_folder_id}"))?;
     let query = effective_query(&folders, &smart_folder);
-    let results = queried_entries(state, &repo, &connection, &query)?;
-    Ok(SmartFolderResultSnapshot {
-        repo_id: repo_id.to_string(),
-        smart_folder,
-        unread: unread_conditions(&query.condition),
-        query,
-        results,
-    })
+    Ok((smart_folder, query))
 }
 
-/// 按没有保存的条件查条目，和打开一个写着同样条件的智能文件夹结果一样。
-pub(super) fn query_entries(
+fn open_repository(
     state: &RepositoryState,
     repo_id: &str,
-    query: EntryQuery,
-) -> Result<FilteredEntriesSnapshot, String> {
+) -> Result<(RepositoryRecord, Connection), String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
     let connection = state.open_repository_connection(
@@ -238,59 +223,43 @@ pub(super) fn query_entries(
         &repo.summary.path,
         &repo.backend_record,
     )?;
-    let results = queried_entries(state, &repo, &connection, &query)?;
-    Ok(FilteredEntriesSnapshot {
+    Ok((repo, connection))
+}
+
+/// 列出智能文件夹的结果，只有编号、次序和排版要的几项。
+pub(super) fn list_smart_folder(
+    state: &RepositoryState,
+    repo_id: &str,
+    smart_folder_id: &str,
+    seed: Option<u64>,
+) -> Result<SmartFolderListSnapshot, String> {
+    let (repo, connection) = open_repository(state, repo_id)?;
+    let (smart_folder, query) = smart_folder_query(&connection, repo_id, smart_folder_id)?;
+    let kinds = AssetKinds::load(state);
+    let list = entry_list::list_entries(&connection, &repo.summary, &kinds, &query, seed)?;
+    Ok(SmartFolderListSnapshot {
         repo_id: repo_id.to_string(),
+        smart_folder,
         unread: unread_conditions(&query.condition),
         query,
-        results,
+        list,
     })
 }
 
-/// 执行查询并补齐文件条目：别名、缩略图、硬链接状态和成组信息。
-fn queried_entries(
+/// 按没有保存的条件列出结果，和打开一个写着同样条件的智能文件夹一样。
+pub(super) fn list_entries(
     state: &RepositoryState,
-    repo: &RepositoryRecord,
-    connection: &Connection,
-    query: &EntryQuery,
-) -> Result<Vec<FileBrowserEntry>, String> {
-    let repo_id = &repo.summary.repo_id;
+    repo_id: &str,
+    query: EntryQuery,
+    seed: Option<u64>,
+) -> Result<FilteredListSnapshot, String> {
+    let (repo, connection) = open_repository(state, repo_id)?;
     let kinds = AssetKinds::load(state);
-    let thumbnail_root = state.repository_thumbnail_root(repo)?;
-    let selected = select_assets(connection, &repo.summary, &kinds, query)?;
-    let asset_ids = selected
-        .iter()
-        .map(|item| item.asset.asset_id.clone())
-        .collect::<Vec<_>>();
-    let mut aliases =
-        load_alias_paths_for_assets(connection, repo_id, &asset_ids).map_err(db_error)?;
-    let mut entries = selected
-        .into_iter()
-        .map(FileBrowserEntry::from)
-        .collect::<Vec<_>>();
-    for (entry, asset_id) in entries.iter_mut().zip(&asset_ids) {
-        entry.alias_paths = aliases.remove(asset_id).unwrap_or_default();
-        if let Some(stored) = entry.thumbnail_path.clone() {
-            let found = normalize_asset_thumbnail_path(
-                connection,
-                repo,
-                &thumbnail_root,
-                asset_id,
-                &entry.path,
-                Some(stored),
-            )?;
-            if found.is_some() {
-                entry.thumbnail_path = found;
-            }
-        }
-    }
-    kinds.attach_groups(&mut entries);
-    kinds
-        .attach_library_gaps(connection, repo_id, &mut entries)
-        .map_err(db_error)?;
-    if let Some(limit) = query.limit.filter(|limit| *limit > 0) {
-        entries.truncate(limit);
-    }
-    attach_thumbnail_sizes(&mut entries);
-    Ok(entries)
+    let list = entry_list::list_entries(&connection, &repo.summary, &kinds, &query, seed)?;
+    Ok(FilteredListSnapshot {
+        repo_id: repo_id.to_string(),
+        unread: unread_conditions(&query.condition),
+        query,
+        list,
+    })
 }

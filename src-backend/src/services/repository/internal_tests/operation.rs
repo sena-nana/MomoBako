@@ -154,6 +154,7 @@ impl Bench {
             repo_id: self.repo_id.clone(),
             source_paths: paths.iter().map(|path| path.to_string()).collect(),
             parent_path: parent.to_string(),
+            expected: Vec::new(),
         };
         let moved = self
             .state
@@ -166,6 +167,7 @@ impl Bench {
             repo_id: self.repo_id.clone(),
             path: path.to_string(),
             new_name: name.to_string(),
+            expected: Vec::new(),
         };
         self.state.rename_entry(request).map(|_| ())
     }
@@ -199,6 +201,7 @@ impl Bench {
             source_paths: paths.iter().map(|path| path.to_string()).collect(),
             parent_path: Some(parent.to_string()),
             mode: Some("copy".to_string()),
+            expected: Vec::new(),
         };
         copy_entries(&test_support::gather_on(&self.state), request).expect("copy");
     }

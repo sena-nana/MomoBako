@@ -12,6 +12,7 @@ pub(in super::super) fn rename_entries(
     state: &RepositoryState,
     request: FileBatchRenameRequest,
 ) -> Result<FileBatchRenameResponse, String> {
+    ensure_unchanged(state, &request.repo_id, &request.expected)?;
     let mut operation = Operation::begin(
         state,
         &request.repo_id,

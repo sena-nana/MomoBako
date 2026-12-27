@@ -209,6 +209,7 @@ fn a_moved_folder_keeps_its_id_and_everything_inside() {
             repo_id: library.repo_id.clone(),
             path: "2026/画".into(),
             new_name: "Art".into(),
+            expected: Vec::new(),
         })
         .expect("rename");
     library.sync();
@@ -258,6 +259,7 @@ fn renaming_a_folder_over_deleted_records_works() {
             repo_id: library.repo_id.clone(),
             path: "b".into(),
             new_name: "a".into(),
+            expected: Vec::new(),
         })
         .expect("rename");
     assert_eq!(library.asset("a/x.png"), asset);

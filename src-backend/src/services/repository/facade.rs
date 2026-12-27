@@ -380,20 +380,30 @@ impl RepositoryState {
         smart_folder::delete_smart_folder(self, repo_id, smart_folder_id)
     }
 
-    pub fn query_smart_folder(
+    /// 智能文件夹的结果清单：编号、次序和排版要的几项，内容另用 [`Self::load_entries`] 取。
+    /// 重列时把上一次的 `seed` 传回来，随机排的次序不变。
+    pub fn list_smart_folder(
         &self,
         repo_id: &str,
         smart_folder_id: &str,
-    ) -> Result<SmartFolderResultSnapshot, String> {
-        smart_folder::query_smart_folder(self, repo_id, smart_folder_id)
+        seed: Option<u64>,
+    ) -> Result<SmartFolderListSnapshot, String> {
+        smart_folder::list_smart_folder(self, repo_id, smart_folder_id, seed)
     }
 
-    pub fn query_entries(
+    /// 没有保存的条件的结果清单。
+    pub fn list_entries(
         &self,
         repo_id: &str,
         query: EntryQuery,
-    ) -> Result<FilteredEntriesSnapshot, String> {
-        smart_folder::query_entries(self, repo_id, query)
+        seed: Option<u64>,
+    ) -> Result<FilteredListSnapshot, String> {
+        smart_folder::list_entries(self, repo_id, query, seed)
+    }
+
+    /// 按编号取条目内容。
+    pub fn load_entries(&self, request: EntryPageRequest) -> Result<EntryPage, String> {
+        entry_list::load_entries(self, request)
     }
 
     pub fn list_repository_actions(&self, repo_id: &str) -> Result<Vec<RepositoryAction>, String> {

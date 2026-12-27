@@ -436,6 +436,7 @@ fn partial_reads_agree_with_search() {
             .search_assets(SearchRequest {
                 repo_id: Some(repo_id.clone()),
                 query: EntryQuery::of(Condition::field(key, "is", value)),
+                ..SearchRequest::default()
             })
             .expect("search")
             .results

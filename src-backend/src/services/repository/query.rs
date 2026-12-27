@@ -323,6 +323,7 @@ pub(super) fn prepare_entry_playback_source_with_progress(
     state.prepare_entry_playback_source_internal(request, Some(emit))
 }
 
+/// 在一个或全部资源库里找。先列清单数出总数，只读要给的那一段的内容。
 pub(super) fn search_assets(
     state: &RepositoryState,
     request: SearchRequest,
@@ -330,14 +331,20 @@ pub(super) fn search_assets(
     state.ensure_initialized()?;
 
     let query = request.query;
-    let mut results = Vec::new();
+    let mut response = SearchResponse {
+        unread: Vec::new(),
+        total: 0,
+        kind: None,
+        results: Vec::new(),
+    };
     if query.is_empty() {
-        return Ok(SearchResponse {
-            unread: Vec::new(),
-            results,
-        });
+        return Ok(response);
     }
-    let kinds = AssetKinds::load(state);
+    response.unread = unread_conditions(&query.condition);
+    let assets = AssetKinds::load(state);
+    let mut seen = HashSet::new();
+    let mut skip = request.offset;
+    let mut left = request.limit.unwrap_or(usize::MAX);
     for repo in state.load_repository_records()? {
         let repo_id = &repo.summary.repo_id;
         if request.repo_id.as_ref().is_some_and(|only| only != repo_id) {
@@ -345,54 +352,59 @@ pub(super) fn search_assets(
         }
         let connection =
             state.open_repository_connection(repo_id, &repo.summary.path, &repo.backend_record)?;
-        let mut hits = select_assets(&connection, &repo.summary, &kinds, &query)?
-            .into_iter()
-            .map(|item| item.into_hit(&repo.summary))
-            .collect::<Vec<_>>();
-        kinds.attach_groups(&mut hits);
-        kinds
-            .attach_library_gaps(&connection, repo_id, &mut hits)
-            .map_err(db_error)?;
-        if let Some(limit) = query.limit.filter(|limit| *limit > 0) {
-            hits.truncate(limit);
+        let list = entry_list::list_entries(&connection, &repo.summary, &assets, &query, None)?;
+        drop(connection);
+        response.total += list.total;
+        let kind_of = |row: &EntryRow| row.kind.map(|kind| list.kinds[kind].clone());
+        seen.extend(list.rows.iter().map(kind_of));
+        let shown = list.rows.iter().skip(skip).take(left).collect::<Vec<_>>();
+        skip = skip.saturating_sub(list.rows.len());
+        left -= shown.len();
+        if shown.is_empty() {
+            continue;
         }
-        apply_custom_covers(state, &connection, &repo, &mut hits)?;
-        results.extend(hits);
-    }
-    Ok(SearchResponse {
-        unread: unread_conditions(&query.condition),
-        results,
-    })
-}
-
-/// 有自定义缩略图的命中换成自定义的那张。路径分批查，不撞 SQLite 的参数个数上限。
-fn apply_custom_covers(
-    state: &RepositoryState,
-    connection: &Connection,
-    repo: &RepositoryRecord,
-    hits: &mut [SearchHit],
-) -> Result<(), String> {
-    const BATCH: usize = 400;
-    let thumbnail_root = state.repository_thumbnail_root(repo)?;
-    for batch in hits.chunks_mut(BATCH) {
-        let entries = batch
-            .iter()
-            .map(|hit| (hit.path.clone(), "file".to_string()))
-            .collect::<Vec<_>>();
-        let custom = normalize_entry_thumbnail_map(
-            connection,
-            repo,
-            &thumbnail_root,
-            load_entry_thumbnail_map_for_paths(connection, &repo.summary.repo_id, &entries)
-                .map_err(db_error)?,
+        let page = entry_list::load_entries(
+            state,
+            EntryPageRequest {
+                repo_id: repo_id.clone(),
+                folder: list.folder.clone(),
+                asset_ids: shown.iter().map(|row| row.asset_id.clone()).collect(),
+            },
         )?;
-        for (hit, entry) in batch.iter_mut().zip(&entries) {
-            if let Some(thumbnail) = custom.get(entry) {
-                hit.thumbnail_path = Some(thumbnail.path.clone());
-            }
-        }
+        let groups = shown
+            .iter()
+            .filter_map(|row| Some((row.asset_id.as_str(), list.group_of(row)?)))
+            .collect::<HashMap<_, _>>();
+        response
+            .results
+            .extend(page.entries.into_iter().map(|entry| {
+                let asset_id = entry.asset_id.unwrap_or_default();
+                SearchHit {
+                    repo_id: repo_id.clone(),
+                    repo_name: repo.summary.name.clone(),
+                    asset_kind: entry.asset_kind,
+                    asset_group: groups.get(asset_id.as_str()).cloned(),
+                    work_folder: entry.work_folder,
+                    path: entry.path,
+                    filename: entry.name,
+                    status: entry.status.unwrap_or_default(),
+                    tags: entry.tags,
+                    metadata: entry.metadata,
+                    is_virtual: entry.is_virtual,
+                    provider_id: entry.provider_id,
+                    provider_item_id: entry.provider_item_id,
+                    source_payload: entry.source_payload,
+                    local_absolute_path: entry.local_absolute_path,
+                    thumbnail_path: entry.thumbnail_path,
+                    asset_id,
+                }
+            }));
     }
-    Ok(())
+    response.kind = match seen.len() {
+        1 => seen.into_iter().next().flatten(),
+        _ => None,
+    };
+    Ok(response)
 }
 
 pub(super) fn update_asset_metadata(

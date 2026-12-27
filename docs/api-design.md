@@ -196,7 +196,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - Also clears application-managed state for that `repoId` when it lives under MomoBako's service storage.
 - `POST /repositories/{repoId}/entries:take`
   - The one way things leave the library: copy, drag out, open with a program and export all describe what they want here. Task `momobako.entry.take`; it holds no write lock and never changes the library.
-  - Request: `{ repoId, items?: [{ path, download? }], groups?, convert?, picture?, target, urgent? }`
+  - Request: `{ repoId, items?: [{ path, assetId?, download? }], groups?, convert?, picture?, target, urgent? }`
     - `items` keep their order. `path` is relative to the library; a folder means everything below it, `archive.zip//inner` a file inside an archive, and an empty `path` the whole library (`.momo` is never included).
     - `download: { pluginId, method, payload }` is the Source's own download action for an online entry. It is called with `destination: { kind: "localFolder", path }` pointing at a temporary folder, only when the entry (or part of the folder) is not on this machine, and the reported `paths` / `completed[].paths` are used. What a failed or empty download left there is deleted at once.
       - Plugins cannot be told to stop. A cancelled take ends within a moment; the plugin's call runs on by itself and its folder is deleted when it returns. A later download from the same plugin may have to wait for it. At most 4 calls per plugin run at a time, abandoned ones included; further downloads wait, and can be cancelled, until one returns.
@@ -264,15 +264,15 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - `mode: "move"` removes an Eagle item only after its files are in the library and their hashes were read back.
   - Response includes the refreshed file-browser snapshot plus `summary` and structured `warnings`; report data is delivered through the API payload.
 - `POST /repositories/{repoId}/files:move`
-  - Request body includes repository-relative `sourcePaths` and target `parentPath`
+  - Request body includes repository-relative `sourcePaths`, target `parentPath` and optional `expected` (see Acting on a list)
   - Moving into the original parent directory is rejected as a no-op.
   - Directories cannot be moved into themselves or any descendant directory.
 - `POST /repositories/{repoId}/files:batchRename`
-  - Request body: `{ items: [{ path, newName }] }`. Files only; every file stays in its directory. Asset ids, metadata and hard-link membership follow the file.
+  - Request body: `{ items: [{ path, newName }], expected? }`. Files only; every file stays in its directory. Asset ids, metadata and hard-link membership follow the file.
   - The whole request is rejected, with nothing renamed, when a name is invalid, a path is listed twice or two items end up with the same path (ignoring case).
   - Items may take each other's names, including swaps and cycles. An existing file is never overwritten: that item fails and keeps its name.
   - Response: `{ repoId, renamed: [{ path, newPath }], failures: [{ path, error }], operationId? }`. Items that already have the name are in neither list. `operationId` names the recorded operation (see Operation Record API) and is absent when nothing was renamed.
-- `RepositoryFiles::preview_organize({ repoId, paths, template })`
+- `RepositoryFiles::preview_organize({ repoId, paths, template, expected? })`
   - Works out where each file would go; changes nothing. Local folder repositories only.
   - `template` is a relative path such as `音乐/{artist}/{year} {album}/{trackNumber} {title}`: `/` separates folders, `{key}` is a metadata key (also `extension`, `name` for the current name without extension, and `key:year` / `key:month` for dates). The file extension is kept and not written in the template. A list value uses its first item; keys ending in `Number` are padded to two digits.
   - Values never change the folder structure: separators and characters Windows forbids become `_`, control characters become spaces, leading and trailing spaces and dots are dropped, reserved names get a `_`, and each name is cut to 240 bytes. A value with nothing left after that counts as missing. Existing folders are matched ignoring case.
@@ -286,7 +286,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - `continue` finishes a `running` plan. `undo` moves the files of a `running` or `done` plan back in reverse order; a plan stopped while going back (`undoing`) keeps going back for either action. A file whose original place is taken, or that was moved or renamed since, stays and is reported; the plan then stays `done` and can be undone again. Only folders this plan created that are now empty are removed.
 - `RepositoryFiles::list_organize_plans(repoId)` returns `[{ repoId, planId, template, status, total, moved, createdAt, updatedAt }]`, newest first; `status` is `running`, `done`, `undoing` or `undone`. The host calls it when it opens a repository; it also finishes every other operation an earlier run left half done.
 - `POST /repositories/{repoId}/files:copy`
-  - Request body includes repository-relative `sourcePaths`, optional `parentPath`, and optional `mode`: `hardlinkPreferred` | `copy`
+  - Request body includes repository-relative `sourcePaths`, optional `parentPath`, optional `expected` (see Acting on a list), and optional `mode`: `hardlinkPreferred` | `copy`
   - Local filesystem repositories use `hardlinkPreferred` by default. File copies try to create hard links first and fall back to ordinary copies if the platform, filesystem, volume boundary, network location, or permissions reject the link.
   - Directory copies create the destination directory tree and apply the same per-file hardlink-preferred behavior recursively.
   - Successful hard links create or reuse `hardlink_groups` by content hash and record `hardlink_members`; fallback copies are recorded with `linkState: "copiedFallback"`.
@@ -338,7 +338,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
 - `PATCH /repositories/{repoId}/actions/{actionId}:enabled`
   - Enables or disables an action. Unsupported actions cannot be enabled.
 - `POST /repositories/{repoId}/actions/{actionId}:run`
-  - Request must explicitly include `assetIds` or repository-relative `targetPaths`; actions are never run during import.
+  - Request must explicitly include `assetIds` or repository-relative `targetPaths`, the latter with optional `expected` (see Acting on a list); actions are never run during import.
   - Only ready, enabled actions with supported steps execute. Unsupported or disabled actions, missing targets, and invalid target paths are rejected before mutation.
   - Supported native steps currently update metadata and tag groups through the same revision path as manual metadata edits. Dangerous file operations remain disabled unless a core executor implements confirmation and audit for them.
 - `POST /repositories/{repoId}/thumbnails:ensure`
@@ -559,7 +559,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 - Operators
   - `is`: the whole value (one item of a list) equals one of the given values, ignoring case. `contains`: the text contains one of them.
   - `gt`, `gte`, `lt`, `lte`, `between` (`[from, to]`, both ends included): numbers or dates. A date without a time is that whole day in the time zone of this computer, so in UTC+8 `2026-03-05` starts at `2026-03-04T16:00:00Z`; a stored value that is also only a date is compared by its date, whatever the time zone. `withinDays`: the last N days.
-  - `empty`, `present`: take no value.
+  - `empty`, `present`: take no value. `asset.folder empty` is what lies directly in the repository; a file that stands for a folder lies where that folder does.
   - `within`: `asset.folder` only, the folder and everything below it, case-sensitive. An empty path is the whole repository.
   - `near`: `media.color` only. `#RRGGBB` matches an RGB distance up to 48 to any color in `color`, `palette` or `thumbnailPalette`; a hue name (`红色 橙色 黄色 绿色 青色 蓝色 紫色 粉色 黑色 白色 灰色`, their one-character forms or the English names) matches colors of that hue family.
 - Several values in one leaf are alternatives. To require all of them write several leaves in `all`.
@@ -578,8 +578,8 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 ## Search API
 
 - `POST /search`
-  - Request shape: `{ repoId?, query: EntryQuery }`. Without `repoId` every repository is searched. A query without conditions, sort and limit returns nothing.
-  - Response: `{ unread: string[], results }`. Sorting and `limit` apply to each repository.
+  - Request shape: `{ repoId?, query: EntryQuery, offset?, limit? }`. `offset` and `limit` cut a window out of the results of all repositories put one after another; `query.limit` still applies to each repository. Without `repoId` every repository is searched. A query without conditions, sort and limit returns nothing.
+  - Response: `{ unread: string[], total, kind?, results }`. `total` counts all results, not only the window, and `kind` is their kind when they all share one. Sorting and `limit` apply to each repository.
   - `sort.field` accepts `name`, `path`, `extension`, `sizeBytes`, `modifiedAt`, `asset.addedAt`, `rating`, `random`, or `metadata.<key>` such as `metadata.width`. File lists accept the same fields.
   - Search results may include the same virtual-entry fields used by file browser and playlists:
     - `isVirtual`
@@ -615,7 +615,8 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
   - Returns `{ repoId, groups, totalGroups, total, missing }`; each group is `{ groupId, label, count, totalDurationMs, fields, extensions, coverPath, coverThumbnailPath }`. `extensions` are the distinct lower-case extensions in the group; the desktop app offers to play a group when it can play one of them. `fields` holds the most common value of each `subtitle` field and how many distinct values it has. `sort.field` is `name`, `count` or one of `subtitle`.
 - `RepositoryQueryService::browse_scope({ scope, group?, sort?, offset?, limit? })`
   - Returns the files as a file browser snapshot. `group` is `{ groupBy, groupId }`; a null `groupId` lists the files counted in `missing`. `sort` is a list and is compared in order.
-- `RepositoryQueryService::summarize_groups({ repoId, groups })`
+- `RepositoryQueryService::summarize_groups({ repoId, groups?, assetIds?, folder? })`
+  - `assetIds` adds files chosen one by one, with `folder` from the list they were chosen in. Either part may be missing; a file chosen both ways counts once.
   - How much the chosen groups hold together. `groups` is `{ where, groupBy, title?, groupIds, sort? }`, the same value a take request carries: `where` and `groupBy` are those the cards were loaded with, so the members are exactly the files a card counts (the filter of the view applies, the trash does not count).
   - Returns `{ files, bytes, shapes: [{ extension, folder, width, height, files, bytes }] }`. A file in several chosen groups counts once. An asset that stands for a whole folder counts every file in that folder (`folder: true`). `shapes` merges files with the same extension and size in pixels and is only meant for estimating an export; no paths are returned.
   - Members are found through the search index by the values in the group ids, then checked one by one against `where` and the whole id. Metadata, progress and sort values are read for those candidates only. Which folders count as one asset is worked out from every file that states `folderLevels`, and while the index is still being built more files are read than needed; the answer is the same.
@@ -643,16 +644,51 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
   - Updates name, parent, `query` and `inherits`.
 - `DELETE /repositories/{repoId}/smart-folders/{smartFolderId}`
   - Deletes the selected template and child templates only; repository files are untouched.
-- `POST /repositories/{repoId}/smart-folders/{smartFolderId}:query`
+- `RepositoryInteractionService::list_smart_folder(repoId, smartFolderId, seed?)`
   - Returns file-list entries for the selected smart folder.
-  - Response: `{ repoId, smartFolder, query, unread, results }`; `query` is the whole condition including the parents.
+  - Response: `{ repoId, smartFolder, query, unread, list }`, `list` as in Result Lists; `query` is the whole condition including the parents.
   - With `inherits` a file must match the parent, which may inherit in turn, and then the folder's own conditions; `sort` and `limit` come from the nearest folder that sets them.
   - `detachedByUpgrade` marks a folder that inherited under the old rules in a way the tree cannot express (the parent's formats were widened, or the child's match mode covered the parent). It was converted to its full condition with `inherits: false`, so it lists what it listed before. Saving the folder clears the mark.
   - A smart folder saved in a mounted Eagle library is written back with its id, `parentId`, `query`, `inherits` and `detachedByUpgrade`, and read back unchanged. Eagle's own smart folders that MomoBako cannot read stay in the files as they are.
   - Smart folders from a Source may come in any order. One whose parent is missing moves to the top level and, if it inherited, gets an unread condition in place of the parent's.
   - Eagle smart folders are converted rule by rule: rule groups, `match` and `boolean` become `all`, `any` and `none`. A folder with a rule that cannot be converted is skipped and listed in the import report with the rule.
-- `POST /repositories/{repoId}/entries:query`
-  - Runs a query that is not saved: the body is `{ query }`, the response `{ repoId, query, unread, results }` with the same file-list entries. Desktop uses it to show a filtered library in the file grid.
+- `RepositoryInteractionService::list_entries(repoId, query, seed?)`
+  - Runs a query that is not saved. Response: `{ repoId, query, unread, list }`. Desktop uses it to show a filtered library in the file grid.
+
+## Result Lists
+
+A result may hold a hundred thousand files, so listing and reading are two calls: the list gives ids in order plus what the layout needs, and entries are read by id for the part on screen.
+
+- `RepositoryInteractionService::list_entries` and `list_smart_folder` return the `list`.
+- `list` is `{ revision, progressRevision?, seed?, folder, total, kinds, groups, rows }`
+  - `rows` are all matches, already sorted and cut to `limit`; the index in `rows` is the position. The order is decided once per call, so paging never reshuffles.
+  - `seed` is what a `random` sort shuffled with. Send it back when the same query is listed again because something changed, and the files keep their order; leave it out when the user opens the list anew.
+  - A row is `{ assetId, path, kind?, aspect?, pictured, sizeBytes, collectedAt, progress?, online?, workFolder?, group? }`
+    - `kind` is an index into `kinds`, `group` is `{ index, position }` with an index into `groups`.
+    - `aspect` is width divided by height of the original; without that, of the thumbnail. Thumbnails are measured for the first 1000 rows that need it and for 40 ms at most, the rest have no `aspect` until their entry is read (`thumbnailSize`).
+    - `pictured` says whether there is a thumbnail. `collectedAt` is `addedToLibraryAt`, or the modified time when that is missing or unreadable. `progress` is the percentage once the file has been opened. `online` marks entries without a local file. `workFolder` is the path of the folder the file stands for.
+  - `groups` are the groups (see `assetGroup`) with at least two members in the result, by first appearance, as `{ key, label, title, subtitle?, count, unit?, noun?, missing }`. `count` is the number of members in the result before `limit`; `title` and `subtitle` come from the member listed first; `missing` is counted over the whole repository.
+  - `folder` is the folder being looked at (see Conditions), empty for the whole repository.
+- `RepositoryInteractionService::load_entries({ repoId, folder, assetIds })` returns `{ repoId, folder, revision, progressRevision, entries }`: whole file-list entries in the order asked for. Pass the `folder` of the list, it decides whether a file stands for its folder; it comes back unchanged, so a late reply for another list can be told apart. Ids that are gone, in the trash or hidden inside a whole folder are left out, so match entries by `assetId`, not by position. `assetGroup` is empty here because it depends on the result; it is in the list. Ask for what is on screen plus some margin, a few hundred at most.
+- **Snapshot.** A list is identified by its query and `revision`. `revision` is an opaque text that changes whenever a path, size, time, tag or metadata value of any file changes, a file comes or goes, or the kind declarations change. The host keeps no snapshot: the list is the snapshot and stays with the caller, so nothing expires.
+  - Playback and reading progress is written every few seconds, so it does not count as such a change. It has its own `progressRevision`, which a list carries only when its conditions or sort use progress (`progress.*`, `progressPercent`, `lastOpenedAt`, `listeningStatus` and the like). Without it in the list, progress cannot change membership or order. Full-text conditions do not count as using progress.
+  - Neither covers thumbnails, hard links or access times.
+  - Both are null while the search index is behind, which means unknown, not changed.
+- **When the repository changes while paging**
+  - Entries are always read as they are now, so their content is never stale; a file that no longer matches keeps its place until the list is read again.
+  - A missing id means the file is gone. Drop the row and its selection; do not wait for the next list.
+  - A `revision` that differs from the list's means order and membership may have changed. Read the list again in the background once, with its `seed`, keep the scroll position by the first visible id and the selection by id. The same goes for a list without a `revision` once a page brings one, because the list may be older than what the index has caught up with. A page without a `revision` says nothing.
+  - While revisions are null the caller relies on the change notifications of the host (sync, edits, file operations) and lists again after one, as it does for a directory.
+  - A `progressRevision` that differs matters only to a list that has one. Never list again for it while something from the repository is playing or being previewed: a file whose progress is moving would jump away under the user. List again once after that ends.
+- **Acting on a list.** A path in a list may meanwhile belong to another file. Requests that change or take files therefore accept what the list said, and the host compares before it touches anything.
+  - `expected: [{ path, assetId }]` on copy, move, rename, `files:batchRename`, `preview_organize`, actions `:run` and the `batch` form of the delete task; `assetId` on each item of a take request. Leave out what has no asset, such as a directory. For an entry that stands for a folder, `path` is `workFolder` and `assetId` that of its lead file.
+  - When any path no longer belongs to its asset, the whole request is rejected with nothing changed, and the error lists every such path. Two calls report it per file instead: `preview_organize` as `conflict`, a take in `failed`, and the others go on.
+  - A path without an expectation is not compared, which is right for a path the user typed or a file just listed from its directory. Reading, thumbnails, access records and progress change no file and are not compared.
+- **What is done on the list alone, without reading entries**
+  - Selecting all is the ids of `rows`, kept as "all except these" when the result is large; ranges, folding groups, jumping to a file, previous and next, and the play order all work on `rows`. Totals of a selection are sums of `sizeBytes`, counts by kind come from `kind`. Sizes in pixels, needed to estimate an export, come from `summarize_groups` with `assetIds`. Actions take ids or paths, both are in the row; an entry that stands for a folder acts on `workFolder`.
+  - Exporting online entries needs what to download from the source, which is part of the entry (`providerId`, `sourcePayload`). Read the selected entries in batches first, then send the take request with a `download` for each.
+  - Reading ahead: previous and next read the neighbours by id, a play queue reads each entry shortly before it plays.
+- The list answers from the search index (`asset_rows`, derived data). Files the index is not certain about, changed since it was built, or standing for a folder are read and judged one by one. Without a usable index every file is, with the same result.
 
 ## Eagle Import Notes
 

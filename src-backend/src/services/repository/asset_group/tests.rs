@@ -87,7 +87,7 @@ fn a_numbered_group_reports_the_gaps() {
                 kinds.seed("a", Some("anime"), &metadata).expect("成组")
             })
             .collect::<Vec<_>>();
-        missing_numbers(&seeds)
+        missing_numbers(seeds.iter())
     };
     assert_eq!(
         missing(Some("集"), &[json!(6), json!(3), json!("4")]),
@@ -182,7 +182,7 @@ fn a_group_can_be_numbered_by_volume_or_chapter() {
     };
     let told = |numbers: &[(Option<i64>, Option<f64>)]| {
         let seeds = seeds(numbers);
-        (group_unit(seeds.iter()), missing_numbers(&seeds))
+        (group_unit(seeds.iter()), missing_numbers(seeds.iter()))
     };
     let unit = |word: &str| Some(word.to_string());
     assert_eq!(
