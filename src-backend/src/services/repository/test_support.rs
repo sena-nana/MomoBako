@@ -712,6 +712,54 @@ pub(crate) fn locked_without_hashing(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static OTHER_VOLUME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static PUT_BACK_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BUSY: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 这个文件夹当成另一个挂载点：盘号不同，也看不出它通到哪。
+#[cfg(test)]
+pub(super) fn set_other_volume(folder: Option<PathBuf>) {
+    OTHER_VOLUME.with(|cell| *cell.borrow_mut() = folder);
+}
+
+#[cfg(test)]
+pub(super) fn is_on_other_volume(path: &Path) -> bool {
+    OTHER_VOLUME.with(|cell| {
+        let folder = cell.borrow();
+        folder
+            .as_ref()
+            .is_some_and(|folder| path.starts_with(folder))
+    })
+}
+
+/// 没移走的原文件改不回原来的名字。
+#[cfg(test)]
+pub(super) fn set_put_back_fails(fails: bool) {
+    PUT_BACK_FAILS.set(fails);
+}
+
+#[cfg(test)]
+pub(super) fn putting_back() -> std::io::Result<()> {
+    match PUT_BACK_FAILS.get() {
+        true => Err(std::io::ErrorKind::PermissionDenied.into()),
+        false => Ok(()),
+    }
+}
+
+/// 别的程序一直开着这个文件写。
+#[cfg(test)]
+pub(super) fn set_busy(path: Option<PathBuf>) {
+    BUSY.with(|cell| *cell.borrow_mut() = path);
+}
+
+#[cfg(test)]
+pub(super) fn is_busy(path: &Path) -> bool {
+    BUSY.with(|cell| cell.borrow().as_deref() == Some(path))
+}
+
 /// 暂存最多还能写多少字节，模拟磁盘满。
 #[cfg(test)]
 pub(super) fn set_gather_space(bytes: Option<u64>) {

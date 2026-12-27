@@ -6,7 +6,7 @@
 use self::plan::{flatten_folder_nodes, warning, AssetPlan, ConversionPlan};
 use self::planner::build_conversion_plan;
 use super::gather::{
-    is_kept_apart, Collector, Gather, Job, Libraries, Placed, Sentence, Source, Wanted,
+    take_away, Collector, Gather, Job, Libraries, Original, Placed, Sentence, Source, Wanted,
 };
 use super::*;
 use std::collections::BTreeMap;
@@ -106,21 +106,9 @@ pub(crate) fn import_eagle_library(
                 .into(),
         );
     }
-    // 核对要把两边从头读一遍，不占写锁，删以前做。
-    let kept = match moving {
-        true => kept_well(&Libraries::load(state)?, &root, &plan, &response),
-        false => Vec::new(),
-    };
-    for index in kept {
-        let folder = &plan.assets[index].source_info_dir;
-        if let Err(error) = fs::remove_dir_all(folder) {
-            warnings.push(
-                warning("sourceLeft")
-                    .with_asset_id(&plan.assets[index].eagle_asset_id)
-                    .with_reason(&error.to_string())
-                    .into(),
-            );
-        }
+    if moving {
+        // 核对要把两边从头读一遍，不占写锁。
+        move_away(gather, &root, &plan, &response, &mut warnings);
     }
 
     let snapshot = state.load_file_browser(FileBrowserRequest {
@@ -267,13 +255,14 @@ impl Write<'_, '_, '_> {
     }
 }
 
-/// 库里那份从头读一遍，和 Eagle 那边内容一样、又不是同一个文件的才算收好了。没收成的、对不上的，Eagle 那边都留着。
-fn kept_well(
-    libraries: &Libraries,
+/// 收好了的，Eagle 那边连同它的文件夹移走。没收成的、对不上的、和库里那份分不清是不是同一个文件的都留着并说明。
+fn move_away(
+    gather: &Gather<'_>,
     root: &Path,
     plan: &ConversionPlan,
     response: &GatherResponse,
-) -> Vec<usize> {
+    warnings: &mut Vec<EagleLibraryImportWarning>,
+) {
     let trash = load_trash_manifest(root).unwrap_or_else(|error| {
         crate::app_log!(
             "warn",
@@ -284,35 +273,44 @@ fn kept_well(
         );
         TrashManifest::default()
     });
-    let trash = trash.entries;
     let placed = response.collected.iter().map(|one| (one.index, &one.path));
     let known = response.duplicates.iter().map(|one| (one.index, &one.path));
-    let well = |(index, path): &(usize, &String)| {
-        let asset = &plan.assets[*index];
-        let source = &asset.source_file;
+    for (index, path) in placed.chain(known) {
+        let asset = &plan.assets[index];
         // Eagle 里已经删掉的收进来就进了回收站，去那里找。
+        let mut trash = trash.entries.iter().rev();
         let kept = match asset.is_deleted {
-            true => trash.iter().rev().find(|one| one.original_path == **path),
+            true => trash.find(|one| one.original_path == *path),
             false => None,
         };
         let kept = kept.map_or_else(
             || root.join(path),
             |one| repository_trash_dir(root).join(&one.trash_path),
         );
-        is_kept_apart(libraries, source, &kept)
-            .inspect_err(|error| {
-                crate::app_log!(
-                    "warn",
-                    "repository.eagle",
-                    "sourceKept",
-                    "Eagle 那边的原文件没有移走。",
-                    serde_json::json!({ "path": source, "error": error })
-                );
-            })
-            .is_ok()
-    };
-    let kept = placed.chain(known).filter(well);
-    kept.map(|(index, _)| index).collect()
+        let original = Original {
+            entry: &asset.source_info_dir,
+            file: &asset.source_file,
+            stamp: None,
+        };
+        let moved = take_away(gather.state, &original, &kept, gather.cancellation);
+        let left = moved
+            .err()
+            .map(|reason| match gather.cancellation.is_cancelled() {
+                true => "停下了，剩下的都没有移走".to_string(),
+                false => reason,
+            });
+        if let Some(reason) = left {
+            warnings.push(
+                warning("sourceLeft")
+                    .with_asset_id(&asset.eagle_asset_id)
+                    .with_reason(&reason)
+                    .into(),
+            );
+            if gather.cancellation.is_cancelled() {
+                return;
+            }
+        }
+    }
 }
 
 /// 一件素材在 Eagle 里的信息，标签另外给。

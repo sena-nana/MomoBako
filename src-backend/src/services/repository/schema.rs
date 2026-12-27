@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS watch_seen (
   asset_id TEXT,
   -- 收好了，原文件还没移走。
   leaving INTEGER NOT NULL,
+  -- 收过以后又变，重收了几次。
+  rewrites INTEGER NOT NULL,
   seen_at TEXT NOT NULL,
   PRIMARY KEY (rule_id, path)
 ) WITHOUT ROWID;

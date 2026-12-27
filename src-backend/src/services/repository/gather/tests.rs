@@ -3,7 +3,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use super::watch::{take_away, Look};
+use super::watch::{settle_left, take_away, Look, Original};
 use super::*;
 use crate::services::repository::internal_tests::{
     metadata_for_asset_path,
@@ -15,6 +15,7 @@ use std::time::Instant;
 mod entrances;
 mod pipeline;
 mod safety;
+mod take_away;
 mod watch;
 mod watch_trouble;
 

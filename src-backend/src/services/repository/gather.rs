@@ -37,8 +37,8 @@ pub(super) use self::rules::{folder_tags, set_folder_tags};
 pub(super) use self::staging::{clear_old_bytes, recover_unfinished, stage_bytes};
 pub(crate) use self::watch::start_worker as start_watching;
 pub(super) use self::watch::{
-    delete_watch_rule, forget_library, is_kept_apart, libraries_changed, list_watch_rules,
-    save_watch_rule, Libraries, Watching,
+    delete_watch_rule, forget_library, libraries_changed, list_watch_rules, save_watch_rule,
+    take_away, Libraries, Original, Watching,
 };
 
 use self::commit::{commit, Plan};

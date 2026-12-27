@@ -143,6 +143,10 @@ impl Ears {
     }
 
     fn listen(mut self, woken: &Receiver<Wake>) {
+        if let Some(state) = self.state.upgrade() {
+            // 上次断在半路的，不管属于哪条规则、是不是 Eagle 那边的，先改回来。
+            take_away::settle_left(&state, None);
+        }
         while let Some(next) = self.look_once() {
             self.look.everything = false;
             self.look.paths.clear();
@@ -210,7 +214,7 @@ impl Ears {
             .heard
             .retain(|folder| folders.contains(folder) && folder.is_dir());
         for folder in folders {
-            if self.look.heard.contains(folder) || !folder.is_dir() {
+            if self.look.heard.contains(folder) || !folder.is_dir() || is_on_network(folder) {
                 continue;
             }
             match self.watcher.watch(folder, RecursiveMode::Recursive) {
@@ -226,4 +230,41 @@ impl Ears {
             }
         }
     }
+}
+
+/// 在网络盘上。Linux 对它也说能盯着，可是别的电脑放进来的一声不响，只能自己定时看。
+#[cfg(target_os = "linux")]
+fn is_on_network(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    /// 依次是 NFS、SMB、SMB2、CIFS、FUSE（sshfs 之类）、9P、Ceph、AFS、Coda、VirtualBox 共享。
+    const NETWORK: [u32; 10] = [
+        0x6969,
+        0x517b,
+        0xfe53_4d42,
+        0xff53_4d42,
+        0x6573_5546,
+        0x0102_1997,
+        0x00c3_6400,
+        0x5346_414f,
+        0x7375_7245,
+        0x786f_4256,
+    ];
+    let Ok(folder) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: 路径以零结尾，`found` 够大，成功以后才读它。
+    let kind = unsafe {
+        if libc::statfs(folder.as_ptr(), found.as_mut_ptr()) != 0 {
+            return false;
+        }
+        found.assume_init().f_type
+    };
+    NETWORK.contains(&(kind as u32))
+}
+
+/// 别的系统说能盯着就是能。
+#[cfg(not(target_os = "linux"))]
+fn is_on_network(_folder: &Path) -> bool {
+    false
 }

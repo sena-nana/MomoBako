@@ -25,6 +25,9 @@ const UNFINISHED: [&str; 18] = [
     ".tmp",
 ];
 
+/// 旁边那一份这么久没动过，是以前剩下的，不再等它。
+const LEFT_BEHIND: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
 /// 去掉没下载完的尾巴，剩下它下载完以后的名字。没有尾巴的是空的。
 fn without_ending(name: &str) -> Option<&str> {
     let ending = UNFINISHED.iter().find(|ending| {
@@ -48,11 +51,15 @@ fn is_passing(name: &str) -> bool {
 }
 
 /// 文件夹里（连同下级）现在有哪些要收的文件。
-pub(super) fn files_in(folder: &Path) -> Result<Vec<(PathBuf, Stamp)>, String> {
+pub(super) fn files_in(
+    folder: &Path,
+    stop: &dyn CancellationCheck,
+) -> Result<Vec<(PathBuf, Stamp)>, String> {
     let mut files = Vec::new();
     let mut folders = Vec::new();
     list(folder, &mut files, &mut folders).map_err(io_error)?;
     while let Some(folder) = folders.pop() {
+        stop.checkpoint()?;
         if let Err(error) = list(&folder, &mut files, &mut folders) {
             log(
                 "warn",
@@ -80,10 +87,12 @@ fn list(
         .iter()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect::<Vec<_>>();
-    let unfinished = names
+    let unfinished = entries
         .iter()
-        .filter_map(|name| without_ending(name))
-        .map(operation::folded)
+        .zip(&names)
+        .filter_map(|(entry, name)| Some((entry, without_ending(name)?)))
+        .filter(|(entry, _)| !is_left_behind(entry.metadata()))
+        .map(|(_, name)| operation::folded(name))
         .collect::<HashSet<_>>();
     for (entry, name) in entries.iter().zip(&names) {
         let Ok(kind) = entry.file_type() else {
@@ -105,7 +114,11 @@ fn list(
 }
 
 /// 只看 `source` 里的这一处：一个文件，或者一个文件夹里的全部。不在了、不该收的什么也没有。
-pub(super) fn files_at(source: &Path, path: &Path) -> Vec<(PathBuf, Stamp)> {
+pub(super) fn files_at(
+    source: &Path,
+    path: &Path,
+    stop: &dyn CancellationCheck,
+) -> Vec<(PathBuf, Stamp)> {
     let mut path = path.to_path_buf();
     // 没下载完的那个没了，就轮到下载完的。
     if let Some(name) = path.file_name().map(|name| name.to_string_lossy()) {
@@ -127,7 +140,7 @@ pub(super) fn files_at(source: &Path, path: &Path) -> Vec<(PathBuf, Stamp)> {
         at.push(part);
     }
     match fs::symlink_metadata(&path) {
-        Ok(kind) if kind.is_dir() => files_in(&path).unwrap_or_default(),
+        Ok(kind) if kind.is_dir() => files_in(&path, stop).unwrap_or_default(),
         Ok(kind) if kind.is_file() && !is_unfinished(&path) => operation::file_stamp(&path)
             .map(|stamp| vec![(path, stamp)])
             .unwrap_or_default(),
@@ -140,12 +153,23 @@ fn is_unfinished(path: &Path) -> bool {
     UNFINISHED.iter().any(|ending| {
         let mut name = path.as_os_str().to_os_string();
         name.push(ending);
-        operation::occupied(Path::new(&name))
+        let companion = fs::symlink_metadata(Path::new(&name));
+        companion.is_ok() && !is_left_behind(companion)
     })
+}
+
+/// 很久没动过了。看不到时间的不算，接着等。
+fn is_left_behind(companion: std::io::Result<fs::Metadata>) -> bool {
+    let modified = companion.and_then(|companion| companion.modified());
+    modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LEFT_BEHIND))
 }
 
 /// 有别的程序正开着它写。Windows 上用「不许别人写」的方式打开一次就知道；别的系统问不出来，靠它一直没变。
 pub(super) fn is_being_written(path: &Path) -> bool {
+    #[cfg(test)]
+    if test_support::is_busy(path) {
+        return true;
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -209,16 +233,28 @@ mod tests {
             files.map(|(path, _)| path).collect::<Vec<_>>()
         };
         assert_eq!(
-            names(files_in(&root).expect("list")),
+            names(files_in(&root, &NeverCancelled).expect("list")),
             [root.join("好了.zip")]
         );
         for path in ["没好.zip", "没好.zip.aria2", "别的库/图.png", "没有"] {
-            assert!(files_at(&root, &root.join(path)).is_empty(), "{path}");
+            let found = files_at(&root, &root.join(path), &NeverCancelled);
+            assert!(found.is_empty(), "{path}");
         }
         // 尾巴没了，按那个没了的名字也找得到下载完的。
         fs::remove_file(root.join("没好.zip.aria2")).expect("done");
-        let found = names(files_at(&root, &root.join("没好.zip.aria2")));
-        assert_eq!(found, [root.join("没好.zip")]);
+        let companion = root.join("没好.zip.aria2");
+        let found = || names(files_at(&root, &companion, &NeverCancelled));
+        assert_eq!(found(), [root.join("没好.zip")]);
+        // 旁边那份是很久以前剩下的，不等了；最近还动过的接着等。
+        for (days, waits) in [(1, true), (8, false)] {
+            let file = File::create(root.join("没好.zip.part")).expect("left");
+            let day = Duration::from_secs(24 * 60 * 60);
+            file.set_modified(SystemTime::now() - day * days)
+                .expect("time");
+            assert_eq!(found().is_empty(), waits, "{days}");
+            let listed = names(files_in(&root, &NeverCancelled).expect("list"));
+            assert_eq!(listed.contains(&root.join("没好.zip")), !waits, "{days}");
+        }
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

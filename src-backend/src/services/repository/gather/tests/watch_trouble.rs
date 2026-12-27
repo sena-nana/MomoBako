@@ -3,6 +3,21 @@
 use super::watch::Post;
 use super::*;
 
+/// 移走一个文件，中途不停。
+fn move_away(
+    state: &RepositoryState,
+    file: &Path,
+    stamp: &(i64, String),
+    kept: &Path,
+) -> Result<(), String> {
+    let original = Original {
+        entry: file,
+        file,
+        stamp: Some(stamp.clone()),
+    };
+    take_away(state, &original, kept, &NeverCancelled)
+}
+
 #[test]
 fn the_original_goes_only_after_the_library_copy_checks_out() {
     let mut post = Post::new("watch-move", |request| request.move_original = true);
@@ -24,10 +39,10 @@ fn the_original_goes_only_after_the_library_copy_checks_out() {
     let state = &post.yard.bench.state;
     let stamp = operation::file_stamp(&original).expect("stamp");
     fs::write(&kept, "坏掉了").expect("damage");
-    let error = take_away(state, &original, &stamp, &kept).expect_err("differs");
+    let error = move_away(state, &original, &stamp, &kept).expect_err("differs");
     assert!(error.contains("对不上"), "{error}");
     fs::write(&kept, "要搬的").expect("mend");
-    let error = take_away(state, &original, &(1, stamp.1), &kept).expect_err("changed");
+    let error = move_away(state, &original, &(1, stamp.1), &kept).expect_err("changed");
     assert!(error.contains("又变了"), "{error}");
     assert!(original.is_file());
 }
@@ -41,21 +56,21 @@ fn an_original_that_is_the_library_copy_is_never_removed() {
     let stamp = operation::file_stamp(&kept).expect("stamp");
     let linked = post.yard.outside.join("另一个名字.png");
     fs::hard_link(&kept, &linked).expect("link");
-    take_away(state, &linked, &stamp, &kept).expect("one name goes");
+    move_away(state, &linked, &stamp, &kept).expect("one name goes");
     assert!(!linked.exists() && kept.is_file());
     assert_eq!(fs::read_dir(&post.yard.outside).expect("list").count(), 0);
 
-    let error = take_away(state, &kept, &stamp, &kept).expect_err("itself");
+    let error = move_away(state, &kept, &stamp, &kept).expect_err("itself");
     assert!(error.contains("就在资源库"), "{error}");
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&kept, &linked).expect("symlink");
-        let error = take_away(state, &linked, &stamp, &kept).expect_err("a link");
+        let error = move_away(state, &linked, &stamp, &kept).expect_err("a link");
         assert!(error.contains("链接"), "{error}");
         // 上级是指进库里的链接。
         let door = post.yard.outside.join("门");
         std::os::unix::fs::symlink(post.yard.bench.folder.join("图"), &door).expect("door");
-        let error = take_away(state, &door.join("a.png"), &stamp, &kept).expect_err("inside");
+        let error = move_away(state, &door.join("a.png"), &stamp, &kept).expect_err("inside");
         assert!(error.contains("就在资源库"), "{error}");
     }
     assert!(kept.is_file());
@@ -285,4 +300,136 @@ fn a_crash_while_replacing_loses_nothing() {
         );
         bench.assert_consistent(point);
     }
+}
+
+/// 放好以后断了电，用户又把它挪到库里别处：来历和标签补到那一件上，也算收过，原文件照样移走。
+#[test]
+fn what_was_moved_inside_the_library_after_a_crash_is_described_there() {
+    let mut post = Post::new("watch-crash-moved", |request| request.move_original = true);
+    let original = post.write("一.png", "一");
+    post.look(0);
+    test_support::set_operation_crash(Some(("gather-indexed", 0)));
+    let crashed = catch_unwind(AssertUnwindSafe(|| post.look(2)));
+    test_support::set_operation_crash(None);
+    assert!(crashed.is_err());
+    let folder = post.yard.bench.folder.clone();
+    fs::rename(folder.join("图/一.png"), folder.join("别处/一.png")).expect("move");
+    let (state, repo_id) = (&post.yard.bench.state, &post.yard.bench.repo_id);
+    let request = SyncRequest {
+        repo_id: repo_id.clone(),
+    };
+    state.sync_repository(request).expect("sync");
+    post.yard.recover();
+    assert_eq!(
+        post.yard.metadata("别处/一.png")["tagGroups"],
+        json!(["截屏"])
+    );
+    post.settle();
+    assert!(!post.has("图/一.png"));
+    assert!(!original.exists());
+}
+
+/// 一直往后添的：先换几次，再多就一天一次，重开程序也一样。
+#[test]
+fn a_file_that_never_stops_growing_is_collected_once_a_day() {
+    let mut post = Post::new("watch-log", |_| {});
+    let original = post.write("日志.txt", "开头");
+    post.settle();
+    let mut text = "开头".to_string();
+    let mut grow = |post: &mut Post, wait: u64| {
+        text.push_str("，又一句");
+        fs::write(&original, &text).expect("grow");
+        post.look(0);
+        post.look(wait);
+        post.yard.bench.files()["图/日志.txt"] == text
+    };
+    for wait in [30, 60, 120] {
+        assert!(grow(&mut post, wait), "{wait}");
+    }
+    assert!(!grow(&mut post, 60 * 60));
+    let root = post.yard.bench.state.root_path();
+    post.yard.bench.state = RepositoryState::from_root(root.clone());
+    assert!(!grow(&mut post, 60 * 60), "重开以后还记得");
+    let registry = Connection::open(root.join(REGISTRY_FILE_NAME)).expect("registry");
+    registry
+        .execute("UPDATE watch_seen SET seen_at = '2020-01-01T00:00:00Z'", [])
+        .expect("a day later");
+    post.yard.bench.state = RepositoryState::from_root(root);
+    assert!(grow(&mut post, 10 * 60));
+    assert!(!post.has("图/日志 (2).txt"));
+}
+
+/// 一直被占着的越等越久，占了很久才告诉用户，放开了就收。
+#[test]
+fn a_busy_file_is_asked_about_less_and_less_and_then_reported() {
+    let mut post = Post::new("watch-busy", |_| {});
+    let original = post.write("录像.mkv", "录着");
+    test_support::set_busy(Some(original.clone()));
+    post.look(0);
+    post.look(2);
+    let mut waits = Vec::new();
+    for _ in 0..7 {
+        let next = post.next.expect("next") - post.at;
+        waits.push(next.as_secs());
+        post.look(next.as_secs());
+    }
+    assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60]);
+    assert_eq!(post.rule().problem, None);
+    post.look(10 * 60);
+    let problem = post.rule().problem.unwrap_or_default();
+    assert!(problem.contains("一直被别的程序占着"), "{problem}");
+    test_support::set_busy(None);
+    post.look(60);
+    assert!(post.has("图/录像.mkv"));
+    assert_eq!(post.rule().problem, None);
+}
+
+/// 换成长大的那件以后，旧内容的缩略图不再用；撤回来也一样。用户自己换的留着。
+#[test]
+fn the_thumbnail_of_the_old_content_goes() {
+    let mut post = Post::new("watch-grown-thumbnail", |_| {});
+    let original = post.write("片.txt", "开头");
+    post.settle();
+    let set = |post: &Post, custom: bool| {
+        let bench = &post.yard.bench;
+        let (_, connection) = open_repository(&bench.state, &bench.repo_id).expect("open");
+        let ids = bench
+            .state
+            .asset_ids_at(&bench.repo_id, &["图/片.txt".into()]);
+        let id = ids.expect("ids").remove("图/片.txt").expect("asset");
+        let drawn = "/缩略图/旧的.jpg";
+        asset_store::set_asset_thumbnail(&connection, &id, Some(drawn)).expect("asset");
+        upsert_entry_thumbnail_record(
+            &connection,
+            &bench.repo_id,
+            "图/片.txt",
+            "file",
+            drawn,
+            custom,
+        )
+        .expect("entry");
+    };
+    let shown = |post: &Post| {
+        let bench = &post.yard.bench;
+        let (_, connection) = open_repository(&bench.state, &bench.repo_id).expect("open");
+        connection
+            .query_row(
+                "SELECT thumbnail_path FROM assets WHERE path = '图/片.txt'",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .expect("asset")
+    };
+    set(&post, false);
+    fs::write(&original, "开头，后来的").expect("grow");
+    post.look(0);
+    post.look(30);
+    assert_eq!(post.yard.bench.files()["图/片.txt"], "开头，后来的");
+    assert_eq!(shown(&post), None);
+    set(&post, false);
+    let bench = &post.yard.bench;
+    let last = bench.list().remove(0);
+    undo_operation(&bench.state, &bench.repo_id, &last.operation_id);
+    assert_eq!(bench.files()["图/片.txt"], "开头");
+    assert_eq!(shown(&post), None);
 }

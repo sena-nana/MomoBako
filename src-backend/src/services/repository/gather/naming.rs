@@ -46,6 +46,12 @@ fn split_extension(name: &str, is_folder: bool) -> (&str, &str) {
     }
 }
 
+/// 重名时加了序号的名字：`a (2).png`，文件夹是 `深 (2)`。
+pub(super) fn numbered(name: &str, is_folder: bool, number: usize) -> String {
+    let (stem, extension) = split_extension(name, is_folder);
+    format!("{stem} ({number}){extension}")
+}
+
 /// 已经有主的位置：磁盘上的，和这一批里前面几件定下的。不分大小写，Windows 上才不会撞。
 pub(super) struct Names<'r> {
     root: &'r Path,
@@ -75,8 +81,7 @@ impl<'r> Names<'r> {
                     .map(|entry| operation::folded(&entry.file_name().to_string_lossy()))
                     .collect()
             });
-        let (stem, extension) = split_extension(name, is_folder);
-        let numbered = (2..).map(|number| format!("{stem} ({number}){extension}"));
+        let numbered = (2..).map(|number| numbered(name, is_folder, number));
         let name = std::iter::once(name.to_string())
             .chain(numbered)
             .find(|name| !taken.contains(&operation::folded(name)))

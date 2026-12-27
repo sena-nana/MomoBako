@@ -7,6 +7,8 @@ pub(super) struct Post {
     pub(super) yard: Yard,
     pub(super) rule: String,
     pub(super) at: Instant,
+    /// 上一轮说最晚什么时候再看。
+    pub(super) next: Option<Instant>,
 }
 
 impl Post {
@@ -19,6 +21,7 @@ impl Post {
             yard,
             rule,
             at: Instant::now(),
+            next: None,
         }
     }
 
@@ -50,7 +53,7 @@ impl Post {
         let state = &self.yard.bench.state;
         self.at += Duration::from_secs(seconds);
         let passed = state.watching.pass(state, locked, self.at, look);
-        passed.expect("pass");
+        self.next = passed.expect("pass").next;
     }
 
     /// 看两遍，中间隔两秒：写完了的都会收进来。
@@ -130,6 +133,7 @@ fn what_was_there_before_the_rule_stays_out_and_what_came_while_closed_comes_in(
         rule: rule.expect("rule"),
         yard,
         at: Instant::now(),
+        next: None,
     };
     post.settle();
     assert!(!post.has("图/早就有.png"));
@@ -291,7 +295,8 @@ fn only_the_places_that_changed_are_looked_at() {
     assert!(!post.has("图/四.png"));
     post.hear(2, &[]);
     assert!(post.has("图/四.png"));
-    post.hear(10 * 60, &[]);
+    // 从上次看完算起，留一点余地。
+    post.hear(10 * 60 + 5, &[]);
     post.hear(2, &[]);
     assert!(post.has("图/二.png"));
 }

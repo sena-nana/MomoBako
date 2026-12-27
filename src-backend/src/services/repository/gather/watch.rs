@@ -20,9 +20,9 @@ mod worker;
 
 pub(crate) use listen::start_worker;
 pub(in super::super) use nesting::{libraries_changed, Libraries};
-pub(in super::super) use take_away::is_kept_apart;
 #[cfg(test)]
-pub(super) use take_away::take_away;
+pub(super) use take_away::settle_left;
+pub(in super::super) use take_away::{take_away, Original};
 #[cfg(test)]
 pub(super) use worker::Look;
 pub(in super::super) use worker::Watching;
@@ -57,6 +57,10 @@ struct Seen {
     asset_id: Option<String>,
     /// 收好了，原文件还没移走。
     leaving: bool,
+    /// 收过以后又变，重收了几次。
+    rewrites: u32,
+    /// 什么时候收的。
+    at: String,
 }
 
 impl Seen {
@@ -67,7 +71,16 @@ impl Seen {
             collected: false,
             asset_id: None,
             leaving: false,
+            rewrites: 0,
+            at: now_rfc3339(),
         }
+    }
+
+    /// 收了多久了。时间写坏了、在将来的，当成很久。
+    fn age(&self) -> Duration {
+        let at = OffsetDateTime::parse(&self.at, &Rfc3339).ok();
+        at.and_then(|at| (OffsetDateTime::now_utc() - at).try_into().ok())
+            .unwrap_or(Duration::MAX)
     }
 }
 
@@ -169,7 +182,7 @@ impl Ledger {
         let wanted = wanted.chain(path.map(|path| path.to_string_lossy().into_owned()));
         self.0
             .prepare_cached(&format!(
-                "SELECT path, size_bytes, modified_at, collected, asset_id, leaving
+                "SELECT path, size_bytes, modified_at, collected, asset_id, leaving, rewrites, seen_at
                  FROM watch_seen WHERE rule_id = ?1{only}"
             ))
             .and_then(|mut statement| {
@@ -180,6 +193,8 @@ impl Ledger {
                             collected: row.get(3)?,
                             asset_id: row.get(4)?,
                             leaving: row.get(5)?,
+                            rewrites: row.get(6)?,
+                            at: row.get(7)?,
                         };
                         Ok((PathBuf::from(row.get::<_, String>(0)?), seen))
                     })?
@@ -221,12 +236,12 @@ fn remember(
         .prepare_cached(
             r#"
             INSERT INTO watch_seen
-              (rule_id, path, size_bytes, modified_at, collected, asset_id, leaving, seen_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+              (rule_id, path, size_bytes, modified_at, collected, asset_id, leaving, rewrites, seen_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
             ON CONFLICT(rule_id, path) DO UPDATE SET
               size_bytes = excluded.size_bytes, modified_at = excluded.modified_at,
               collected = excluded.collected, asset_id = excluded.asset_id,
-              leaving = excluded.leaving, seen_at = excluded.seen_at
+              leaving = excluded.leaving, rewrites = excluded.rewrites, seen_at = excluded.seen_at
             "#,
         )?
         .execute(params![
@@ -237,7 +252,8 @@ fn remember(
             seen.collected,
             seen.asset_id,
             seen.leaving,
-            now_rfc3339()
+            seen.rewrites,
+            seen.at,
         ])
         .map(|_| ())
 }
@@ -281,6 +297,7 @@ pub(super) fn note_collected(
     {
         return Ok(());
     }
+    let before = ledger.seen(&notes.rule_id, None)?;
     let failed = |index| response.failed.iter().any(|one| one.index == index);
     let transaction = ledger.0.transaction().map_err(db_error)?;
     for file in notes.files.iter().filter(|file| !failed(file.index)) {
@@ -296,8 +313,11 @@ pub(super) fn note_collected(
             (Some(known), _) => known.asset_id.clone(),
             (None, new) => new.and_then(|new| new.asset_id.clone()),
         };
+        let before = before.get(&file.path);
         let seen = Seen {
             stamp: file.stamp.clone(),
+            rewrites: before.map_or(0, |seen| seen.rewrites + u32::from(seen.collected)),
+            at: now_rfc3339(),
             collected: known.is_none(),
             leaving: notes.leaving && asset_id.is_some(),
             asset_id,
@@ -431,7 +451,7 @@ pub(in super::super) fn save_watch_rule(
     };
     let already_there = match old {
         Some(old) if old.source == rule.source => Vec::new(),
-        _ => files_in(&rule.source)?,
+        _ => files_in(&rule.source, &NeverCancelled)?,
     };
     ledger.save(&rule, &already_there)?;
     state.watching.look_again();

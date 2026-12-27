@@ -334,7 +334,11 @@ impl<'t> Taker<'t> {
                     path: String::new(),
                     size,
                     hash,
-                    stamp: operation::file_stamp(target)?,
+                    // 硬链接两边是同一份，这会儿再看可能已经是改过的，用读以前的。
+                    stamp: match linked {
+                        true => before,
+                        false => operation::file_stamp(target)?,
+                    },
                     linked,
                 });
             }

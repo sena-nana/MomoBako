@@ -19,12 +19,19 @@ use std::{
 const SETTLED: Duration = Duration::from_secs(2);
 /// 收过又变的先等这么久，每多一次翻一倍。
 const REWRITTEN: Duration = Duration::from_secs(30);
-const REWRITTEN_AT_MOST: Duration = Duration::from_secs(10 * 60);
+/// 重收了这么多次还在变的（一直往后添的日志），以后一天最多收一次，免得回收站里堆满一份份旧的。
+const REWRITES_AT_ONCE: u32 = 3;
+const ONCE_A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// 被别的程序占着的最多隔多久再试；占了这么久就告诉用户。
+const BUSY_AT_MOST: Duration = Duration::from_secs(60);
+const BUSY_TOLD: Duration = Duration::from_secs(10 * 60);
 /// 收不到系统通知的文件夹多久整个看一遍，网络盘多半是这样。
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 /// 收得到通知的也隔一阵整个看一遍，通知偶尔会漏。
 const LOOK_OVER_EVERY: Duration = Duration::from_secs(10 * 60);
-/// 没成的最多隔多久再试。
+/// 整个看一遍很慢的，歇着的时间至少是它的这么多倍。
+const REST_AFTER_LOOK: u32 = 20;
+/// 没成的最多隔多久再试；很慢的也最多歇这么久。
 const RETRY_AT_MOST: Duration = Duration::from_secs(60 * 60);
 
 /// 本进程盯着的情况，跟着 [`RepositoryState`] 活。
@@ -55,7 +62,7 @@ pub(in super::super::super) struct Look {
 
 /// 看完一轮以后：最晚什么时候要再看，现在盯着哪些文件夹。
 pub(in super::super::super) struct Passed {
-    pub(super) next: Option<Instant>,
+    pub(in super::super) next: Option<Instant>,
     pub(super) folders: BTreeSet<PathBuf>,
 }
 
@@ -71,8 +78,8 @@ struct Post {
     waiting: HashMap<PathBuf, Waiting>,
     /// 收好了、原文件还没移走的。
     leaving: HashMap<PathBuf, Leaving>,
-    /// 收过以后又变了几次。
-    rewritten: HashMap<PathBuf, u32>,
+    /// 改成了临时名字、还没能改回来的原文件，和为什么。
+    stuck: HashMap<PathBuf, String>,
     /// 最早什么时候又有事做。
     next: Option<Instant>,
     status: Status,
@@ -82,8 +89,30 @@ struct Waiting {
     stamp: Stamp,
     /// 不变多久才算写完。
     settle: Duration,
+    /// 再怎么不变，也不在这以前收。
+    not_before: Instant,
     ready_at: Instant,
+    /// 从什么时候起一直有人占着，试过几次。
+    busy: Option<(Instant, u32)>,
     trouble: Trouble,
+}
+
+impl Waiting {
+    /// 有人占着写的接着等，一次比一次等得久；占了很久的告诉用户。
+    fn wait_while_busy(&mut self, path: &Path, at: Instant) {
+        if !scan::is_being_written(path) {
+            self.busy = None;
+            return;
+        }
+        let (since, times) = self.busy.unwrap_or((at, 0));
+        let pause = self.settle * 2_u32.saturating_pow(times.min(8));
+        self.ready_at = at + pause.min(BUSY_AT_MOST).max(self.settle);
+        self.busy = Some((since, times + 1));
+        if at.saturating_duration_since(since) >= BUSY_TOLD {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.trouble.reason = Some(format!("「{name}」一直被别的程序占着，它放开了再收"));
+        }
+    }
 }
 
 struct Leaving {
@@ -131,6 +160,7 @@ impl Watching {
         at: Instant,
         look: &Look,
     ) -> Result<Passed, String> {
+        let began = Instant::now();
         let ledger = Ledger::open(state)?;
         let rules = ledger.rules()?;
         let libraries = Libraries::load(state)?;
@@ -148,6 +178,7 @@ impl Watching {
                 rule,
                 locked,
                 at,
+                began,
                 look,
             };
             // 每一轮都重新核对：建规则的时候没有套在一起，后来可能有了。
@@ -191,7 +222,15 @@ struct Round<'r> {
     rule: &'r Rule,
     locked: Locked<'r>,
     at: Instant,
+    began: Instant,
     look: &'r Look,
+}
+
+impl Round<'_> {
+    /// 现在是什么时候。这一轮可能已经走了很久。
+    fn now(&self) -> Instant {
+        self.at + self.began.elapsed()
+    }
 }
 
 /// 一个写完了、要收的文件。
@@ -209,25 +248,42 @@ impl Post {
             self.next = Some(round.at + LOOK_EVERY);
             return Ok(());
         }
+        self.stuck = super::take_away::settle_left(round.state, Some(&round.rule.source));
         let due = self.over_at.is_none_or(|over_at| over_at <= round.at);
-        if round.look.everything || due || self.source.as_ref() != Some(&round.rule.source) {
-            self.look_over(round)?;
-        } else {
-            self.look_at_noticed(round)?;
-        }
+        let rest = match round.look.everything
+            || due
+            || self.source.as_ref() != Some(&round.rule.source)
+        {
+            true => Some(self.look_over(round)?),
+            false => {
+                self.look_at_noticed(round)?;
+                None
+            }
+        };
         self.recheck_due(round)?;
         self.collect(round)?;
         self.take_away_due(round)?;
+        if let Some(rest) = rest {
+            // 从都做完了算起，不然很慢的盘刚看完又要看。
+            self.over_at = Some(round.now() + rest);
+        }
         let waiting = self.waiting.values().map(|waiting| waiting.ready_at);
         let leaving = self.leaving.values().map(|leaving| leaving.retry_at);
-        self.next = waiting.chain(leaving).chain(self.over_at).min();
+        let stuck = (!self.stuck.is_empty()).then(|| round.now() + LOOK_EVERY);
+        self.next = waiting
+            .chain(leaving)
+            .chain(self.over_at)
+            .chain(stuck)
+            .min();
         Ok(())
     }
 
-    /// 整个文件夹走一遍。
-    fn look_over(&mut self, round: &Round<'_>) -> Result<(), String> {
+    /// 整个文件夹走一遍，交回隔多久再走。
+    fn look_over(&mut self, round: &Round<'_>) -> Result<Duration, String> {
         let Round { rule, at, .. } = *round;
-        let files = files_in(&rule.source)?;
+        let started = Instant::now();
+        let files = files_in(&rule.source, &round.state.watching)?;
+        let took = started.elapsed();
         let seen = round.ledger.seen(&rule.rule_id, None)?;
         let here = files.iter().map(|(path, _)| path).collect::<HashSet<_>>();
         self.waiting.retain(|path, _| here.contains(path));
@@ -248,14 +304,14 @@ impl Post {
         }
         self.source = Some(rule.source.clone());
         let heard = round.look.heard.contains(&rule.source);
-        self.over_at = Some(at + if heard { LOOK_OVER_EVERY } else { LOOK_EVERY });
-        Ok(())
+        let usual = if heard { LOOK_OVER_EVERY } else { LOOK_EVERY };
+        Ok(rest_after(usual, took))
     }
 
     /// 只看通知提到的地方。
     fn look_at_noticed(&mut self, round: &Round<'_>) -> Result<(), String> {
         for path in &round.look.paths {
-            for (path, stamp) in scan::files_at(&round.rule.source, path) {
+            for (path, stamp) in scan::files_at(&round.rule.source, path, &round.state.watching) {
                 let seen = round.ledger.seen(&round.rule.rule_id, Some(&path))?;
                 self.notice(path.clone(), stamp, seen.get(&path), round.at);
             }
@@ -272,24 +328,31 @@ impl Post {
         if let Some(waiting) = self.waiting.get_mut(&path) {
             if waiting.stamp != stamp {
                 waiting.stamp = stamp;
-                waiting.ready_at = at + waiting.settle;
+                waiting.ready_at = waiting.not_before.max(at + waiting.settle);
+                waiting.busy = None;
                 waiting.trouble = Trouble::default();
             }
             return;
         }
         // 收过了又变，多半是写写停停，等久一点，免得一次次收半截的。
-        let settle = match seen.is_some_and(|seen| seen.collected) {
-            true => {
-                let times = self.rewritten.get(&path).copied().unwrap_or_default();
-                let settle = REWRITTEN * 2_u32.saturating_pow(times.min(8));
-                settle.min(REWRITTEN_AT_MOST)
+        let (settle, rest) = match seen.filter(|seen| seen.collected || seen.rewrites > 0) {
+            Some(seen) => {
+                let times = seen.rewrites.min(REWRITES_AT_ONCE);
+                let rest = match times < REWRITES_AT_ONCE {
+                    true => Duration::ZERO,
+                    false => ONCE_A_DAY.saturating_sub(seen.age()),
+                };
+                (REWRITTEN * 2_u32.pow(times), rest)
             }
-            false => SETTLED,
+            None => (SETTLED, Duration::ZERO),
         };
+        let not_before = at + rest;
         let waiting = Waiting {
             stamp,
             settle,
-            ready_at: at + settle,
+            not_before,
+            ready_at: not_before.max(at + settle),
+            busy: None,
             trouble: Trouble::default(),
         };
         self.waiting.insert(path, waiting);
@@ -298,7 +361,7 @@ impl Post {
     /// 到了时候的再看一眼：没了的不等了，又变了的、还有人在写的接着等。
     fn recheck_due(&mut self, round: &Round<'_>) -> Result<(), String> {
         for path in self.due(round.at) {
-            let now = scan::files_at(&round.rule.source, &path).pop();
+            let now = scan::files_at(&round.rule.source, &path, &round.state.watching).pop();
             let Some((_, stamp)) = now.filter(|(now, _)| *now == path) else {
                 self.waiting.remove(&path);
                 continue;
@@ -306,8 +369,8 @@ impl Post {
             let seen = round.ledger.seen(&round.rule.rule_id, Some(&path))?;
             self.notice(path.clone(), stamp, seen.get(&path), round.at);
             if let Some(waiting) = self.waiting.get_mut(&path) {
-                if waiting.ready_at <= round.at && scan::is_being_written(&path) {
-                    waiting.ready_at = round.at + waiting.settle;
+                if waiting.ready_at <= round.at {
+                    waiting.wait_while_busy(&path, round.at);
                 }
             }
         }
@@ -348,7 +411,8 @@ impl Post {
             state, rule, at, ..
         } = *round;
         let due = self.due(at);
-        if due.is_empty() {
+        // 要退出了，下次打开再收。
+        if due.is_empty() || state.watching.is_cancelled() {
             return Ok(());
         }
         let mut ready = Vec::with_capacity(due.len());
@@ -372,9 +436,6 @@ impl Post {
                     .ok()
                     .flatten()
             });
-            if seen.is_some() {
-                *self.rewritten.entry(path.clone()).or_default() += 1;
-            }
             ready.push(Ready {
                 stamp: waiting.stamp.clone(),
                 path,
@@ -429,6 +490,11 @@ impl Post {
             let Some(leaving) = self.leaving.get_mut(&path) else {
                 continue;
             };
+            if self.stuck.contains_key(&path) {
+                // 它现在是临时名字，先等它改回来。
+                leaving.retry_at = round.at + LOOK_EVERY;
+                continue;
+            }
             // 整个文件夹都不在是盘没接上，不能当成原文件没了。
             let same = operation::file_stamp(&path).map_or_else(
                 |_| !round.rule.source.is_dir(),
@@ -438,9 +504,18 @@ impl Post {
                 Ok(())
             } else {
                 kept_at(round.state, &round.rule.repo_id, &leaving.seen).and_then(|kept| {
-                    super::take_away::take_away(round.state, &path, &leaving.seen.stamp, &kept)
+                    let original = Original {
+                        entry: &path,
+                        file: &path,
+                        stamp: Some(leaving.seen.stamp.clone()),
+                    };
+                    take_away(round.state, &original, &kept, &round.state.watching)
                 })
             };
+            if round.state.watching.is_cancelled() && outcome.is_err() {
+                // 要退出了，下次打开再移。
+                return Ok(());
+            }
             match outcome {
                 Ok(()) => {
                     round.ledger.left(&round.rule.rule_id, &path)?;
@@ -456,7 +531,7 @@ impl Post {
         Ok(())
     }
 
-    /// 要告诉用户的麻烦，没收进来的先说。
+    /// 要告诉用户的麻烦：原文件换了名字的最先说，再是没收进来的。
     fn trouble(&self) -> Option<String> {
         let waiting = self.waiting.iter().map(|(path, one)| (path, &one.trouble));
         let leaving = self.leaving.iter().map(|(path, one)| (path, &one.trouble));
@@ -467,8 +542,16 @@ impl Post {
         };
         let mut waiting = waiting;
         let mut leaving = leaving;
-        first(&mut waiting).or_else(|| first(&mut leaving))
+        let stuck = self.stuck.iter().min().map(|(_, reason)| reason.clone());
+        stuck
+            .or_else(|| first(&mut waiting))
+            .or_else(|| first(&mut leaving))
     }
+}
+
+/// 平时隔 `usual` 再看；看一遍用了很久的多歇一会儿。
+fn rest_after(usual: Duration, took: Duration) -> Duration {
+    usual.max((took * REST_AFTER_LOOK).min(RETRY_AT_MOST))
 }
 
 fn bring_in(round: &Round<'_>, ready: &[Ready]) -> Result<GatherResponse, String> {
@@ -578,19 +661,21 @@ fn grown_from(
     {
         return Ok(None);
     }
-    let mut start = File::open(path).map_err(io_error)?.take(size as u64);
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0; 256 * 1024];
-    let mut read = 0;
-    loop {
-        let count = start.read(&mut buffer).map_err(io_error)?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
-        read += count as u64;
-    }
-    let same =
-        read == size as u64 && format!("sha256:{}", hex::encode(hasher.finalize())) == old.hash;
+    let (read, start) = file_start_sha256(path, size as u64, &state.watching)?;
+    let same = read == size as u64 && format!("sha256:{start}") == old.hash;
     Ok(same.then_some(old))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_folder_is_looked_at_less_often() {
+        let seconds = Duration::from_secs;
+        for (took, rest) in [(0, 60), (2, 60), (30, 600), (600, 3600)] {
+            assert_eq!(rest_after(LOOK_EVERY, seconds(took)), seconds(rest));
+        }
+        assert_eq!(rest_after(LOOK_OVER_EVERY, seconds(1)), LOOK_OVER_EVERY);
+    }
 }

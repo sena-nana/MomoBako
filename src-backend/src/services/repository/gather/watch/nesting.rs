@@ -36,7 +36,7 @@ impl Libraries {
     pub(in super::super) fn holding(&self, path: &Path) -> Option<String> {
         let known = self.find(path, |library, path| path.starts_with(library));
         known.or_else(|| {
-            let real = canonicalize_local_path(path).unwrap_or_else(|_| path.to_path_buf());
+            let real = real(path).unwrap_or_else(|_| path.to_path_buf());
             let library = real.ancestors().find(|folder| is_library(folder))?;
             Some(infer_repository_name(library))
         })
@@ -57,11 +57,20 @@ pub(super) fn is_library(folder: &Path) -> bool {
     repository_meta_dir(folder).is_dir() || legacy_repository_meta_dir(folder).is_dir()
 }
 
+/// 真正指着的地方。
+fn real(path: &Path) -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if test_support::is_on_other_volume(path) {
+        return Ok(path.to_path_buf());
+    }
+    canonicalize_local_path(path)
+}
+
 /// 一条路径写下来的样子和真正指着的地方，不分大小写。盘没接上、文件夹没了时，顺着还在的那几级上级找。
 fn places(path: &Path) -> Vec<PathBuf> {
     let mut found = vec![path.to_path_buf()];
     let real = path.ancestors().find_map(|above| {
-        let real = canonicalize_local_path(above).ok()?;
+        let real = real(above).ok()?;
         Some(match path.strip_prefix(above) {
             Ok(rest) if !rest.as_os_str().is_empty() => real.join(rest),
             _ => real,
