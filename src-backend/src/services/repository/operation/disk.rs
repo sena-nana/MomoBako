@@ -48,7 +48,7 @@ pub(in super::super) fn file_stamp(path: &Path) -> Result<(i64, String), String>
 ///
 /// `fs::rename` 会直接盖掉目标，先查再改之间也可能有别的程序放进文件，所以用系统提供的「目标存在就失败」的
 /// 改名。文件系统不支持这种改名时，退回先查再改。
-pub(super) fn rename_without_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(in super::super) fn rename_without_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
     match exclusive_rename(from, to) {
         Some(result) => result,
         None if occupied(to) => Err(std::io::ErrorKind::AlreadyExists.into()),
@@ -57,7 +57,7 @@ pub(super) fn rename_without_replacing(from: &Path, to: &Path) -> std::io::Resul
 }
 
 /// 等改名落盘，免得断电以后记录在、改名却丢了。NTFS 自己按先后记日志，不用另外等。
-pub(super) fn flush_folders(from: &Path, to: &Path) {
+pub(in super::super) fn flush_folders(from: &Path, to: &Path) {
     #[cfg(unix)]
     for folder in [from.parent(), to.parent()].into_iter().flatten() {
         if let Err(error) = fs::File::open(folder).and_then(|folder| folder.sync_all()) {
@@ -140,7 +140,7 @@ fn exclusive_rename(_from: &Path, _to: &Path) -> Option<std::io::Result<()>> {
 }
 
 /// 读一个文件的内容是不是资源库记着的那个。先比大小，大小一样再算哈希；记录里没有哈希时只比大小。
-pub(super) fn same_content(path: &Path, size_bytes: i64, hash: Option<&str>) -> bool {
+pub(in super::super) fn same_content(path: &Path, size_bytes: i64, hash: Option<&str>) -> bool {
     let Ok((size, _)) = file_stamp(path) else {
         return false;
     };

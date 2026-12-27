@@ -5,7 +5,7 @@ use super::*;
 use serde_json::json;
 use std::collections::BTreeSet;
 
-pub(super) fn apply(
+pub(in super::super) fn apply(
     state: &RepositoryState,
     repo_id: &str,
     action: OperationAction,
@@ -23,17 +23,17 @@ pub(super) fn apply(
 }
 
 /// Ctrl+Z。
-pub(super) fn undo(state: &RepositoryState, repo_id: &str) -> OperationOutcome {
+pub(in super::super) fn undo(state: &RepositoryState, repo_id: &str) -> OperationOutcome {
     apply(state, repo_id, OperationAction::Undo, None).expect("undo")
 }
 
 /// Ctrl+Y。
-pub(super) fn redo(state: &RepositoryState, repo_id: &str) -> OperationOutcome {
+pub(in super::super) fn redo(state: &RepositoryState, repo_id: &str) -> OperationOutcome {
     apply(state, repo_id, OperationAction::Redo, None).expect("redo")
 }
 
 /// 在列表里撤销一件。
-pub(super) fn undo_operation(
+pub(in super::super) fn undo_operation(
     state: &RepositoryState,
     repo_id: &str,
     operation_id: &str,
@@ -42,11 +42,11 @@ pub(super) fn undo_operation(
 }
 
 /// 一个装着几个文件的资源库，测完自己删掉。文件内容就是它最初的路径。
-pub(super) struct Bench {
-    pub(super) state: RepositoryState,
-    pub(super) root: PathBuf,
-    pub(super) folder: PathBuf,
-    pub(super) repo_id: String,
+pub(in super::super) struct Bench {
+    pub(in super::super) state: RepositoryState,
+    pub(in super::super) root: PathBuf,
+    pub(in super::super) folder: PathBuf,
+    pub(in super::super) repo_id: String,
     ids: BTreeMap<String, String>,
 }
 
@@ -57,7 +57,7 @@ impl Drop for Bench {
 }
 
 impl Bench {
-    pub(super) fn new(name: &str) -> Self {
+    pub(in super::super) fn new(name: &str) -> Self {
         let files = ["图/a.png", "图/b.png", "图/内/c.png", "别处/d.png"];
         let files = files.map(|path| (path, json!({"title": path})));
         let (state, root, repo_id, ids) = library(name, &files);
@@ -77,12 +77,12 @@ impl Bench {
         }
     }
 
-    pub(super) fn id(&self, path: &str) -> &str {
+    pub(in super::super) fn id(&self, path: &str) -> &str {
         &self.ids[path]
     }
 
     /// 磁盘上的全部文件和内容，文件夹以 `/` 结尾。
-    pub(super) fn files(&self) -> BTreeMap<String, String> {
+    pub(in super::super) fn files(&self) -> BTreeMap<String, String> {
         fn walk(root: &Path, folder: &Path, found: &mut BTreeMap<String, String>) {
             for entry in fs::read_dir(folder).expect("folder").flatten() {
                 let path = entry.path();
@@ -105,7 +105,7 @@ impl Bench {
     }
 
     /// 最初那几个素材还是原来的编号和标题，在库里的位置和磁盘上一样。
-    pub(super) fn assert_consistent(&self, case: &str) {
+    pub(in super::super) fn assert_consistent(&self, case: &str) {
         let synced = self
             .state
             .sync_repository(SyncRequest {
@@ -137,19 +137,19 @@ impl Bench {
         }
     }
 
-    pub(super) fn list(&self) -> Vec<OperationSummary> {
+    pub(in super::super) fn list(&self) -> Vec<OperationSummary> {
         self.state.list_operations(&self.repo_id).expect("list")
     }
 
-    pub(super) fn undo(&self) -> OperationOutcome {
+    pub(in super::super) fn undo(&self) -> OperationOutcome {
         undo(&self.state, &self.repo_id)
     }
 
-    pub(super) fn redo(&self) -> OperationOutcome {
+    pub(in super::super) fn redo(&self) -> OperationOutcome {
         redo(&self.state, &self.repo_id)
     }
 
-    pub(super) fn relocate(&self, paths: &[&str], parent: &str) -> Result<(), String> {
+    pub(in super::super) fn relocate(&self, paths: &[&str], parent: &str) -> Result<(), String> {
         let request = FileMoveRequest {
             repo_id: self.repo_id.clone(),
             source_paths: paths.iter().map(|path| path.to_string()).collect(),
@@ -161,7 +161,7 @@ impl Bench {
         moved.map(|_| ())
     }
 
-    pub(super) fn rename(&self, path: &str, name: &str) -> Result<(), String> {
+    pub(in super::super) fn rename(&self, path: &str, name: &str) -> Result<(), String> {
         let request = FileRenameRequest {
             repo_id: self.repo_id.clone(),
             path: path.to_string(),
@@ -170,7 +170,11 @@ impl Bench {
         self.state.rename_entry(request).map(|_| ())
     }
 
-    pub(super) fn delete(&self, paths: &[&str], mode: Option<&str>) -> Result<(), String> {
+    pub(in super::super) fn delete(
+        &self,
+        paths: &[&str],
+        mode: Option<&str>,
+    ) -> Result<(), String> {
         let paths = paths
             .iter()
             .map(|path| path.to_string())
@@ -180,7 +184,7 @@ impl Bench {
             .map(|_| ())
     }
 
-    pub(super) fn trash(&self, action: &str, path: Option<&str>) -> Result<(), String> {
+    pub(in super::super) fn trash(&self, action: &str, path: Option<&str>) -> Result<(), String> {
         let request = TrashMutationRequest {
             repo_id: self.repo_id.clone(),
             action: action.to_string(),
@@ -189,43 +193,45 @@ impl Bench {
         self.state.mutate_trash(request).map(|_| ())
     }
 
-    pub(super) fn copy(&self, paths: &[&str], parent: &str) {
+    pub(in super::super) fn copy(&self, paths: &[&str], parent: &str) {
         let request = FileCopyRequest {
             repo_id: self.repo_id.clone(),
             source_paths: paths.iter().map(|path| path.to_string()).collect(),
             parent_path: Some(parent.to_string()),
             mode: Some("copy".to_string()),
         };
-        self.state
-            .copy_entries_cancellable(request, &NeverCancelled)
-            .expect("copy");
+        copy_entries(&test_support::gather_on(&self.state), request).expect("copy");
     }
 
     /// 从 `original` 删掉的东西在回收站里的哪儿，最近删的那个。
-    pub(super) fn in_trash(&self, original: &str) -> String {
+    pub(in super::super) fn in_trash(&self, original: &str) -> String {
         trash_path_of(&self.folder, original)
     }
 
     /// 从资源库外面收进来：两个文件和一个装着文件的文件夹。
-    pub(super) fn import(&self, parent: &str) {
+    pub(in super::super) fn import(&self, parent: &str) {
         let outside = self.root.join("外面");
         fs::create_dir_all(outside.join("整个")).expect("folder");
         for name in ["新一.png", "新二.png", "整个/新三.png"] {
             fs::write(outside.join(name), name).expect("file");
         }
-        let source_paths = ["新一.png", "新二.png", "整个"]
-            .map(|name| outside.join(name).to_string_lossy().to_string());
-        self.state
-            .import_entries_cancellable(
-                FileImportRequest {
-                    repo_id: self.repo_id.clone(),
-                    parent_path: Some(parent.to_string()),
-                    source_paths: source_paths.to_vec(),
-                    skip_existing: false,
-                },
-                &NeverCancelled,
-            )
-            .expect("import");
+        let items = ["新一.png", "新二.png", "整个"].map(|name| GatherItem {
+            source: GatherSource::Path {
+                path: outside.join(name).to_string_lossy().to_string(),
+            },
+            name: None,
+            metadata: BTreeMap::new(),
+            tags: Vec::new(),
+        });
+        let request = GatherRequest {
+            repo_id: self.repo_id.clone(),
+            parent_path: Some(parent.to_string()),
+            method: GatherMethod::Picker,
+            on_duplicate: DuplicateChoice::Merge,
+            items: items.to_vec(),
+        };
+        let gathered = test_support::gather_on(&self.state).run(request);
+        assert_eq!(gathered.expect("import").failed, []);
     }
 
     fn rating(&self, path: &str) -> serde_json::Value {
@@ -241,7 +247,7 @@ impl Bench {
 type Act = fn(&Bench);
 
 /// 每一类动文件的事，和它在列表里怎么说。
-pub(super) const ACTS: &[(&str, Act)] = &[
+pub(in super::super) const ACTS: &[(&str, Act)] = &[
     ("把 2 项移到「别处」", |bench| {
         bench
             .relocate(&["图/a.png", "图/b.png"], "别处")

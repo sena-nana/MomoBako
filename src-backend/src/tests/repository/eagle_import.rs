@@ -8,9 +8,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::services::repository::test_support::{
-    create_local_repository_record_for_external_tests, create_test_state,
+    create_local_repository_record_for_external_tests, create_test_state, gather_on,
 };
-use crate::services::repository::{EagleLibraryImportRequest, NeverCancelled};
+use crate::services::repository::{import_eagle_library, EagleLibraryImportRequest};
 
 fn sample_library() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -25,17 +25,16 @@ fn eagle_import_copies_the_sample_library_into_the_repository() {
     let (state, root, repo_root, _thumbnail_root) = create_test_state("eagle-import-copy");
     let repo_id = create_local_repository_record_for_external_tests(&state, &repo_root);
 
-    let response = state
-        .import_eagle_library_cancellable(
-            EagleLibraryImportRequest {
-                repo_id: repo_id.clone(),
-                parent_path: None,
-                library_path: sample_library().to_string_lossy().to_string(),
-                mode: "copy".to_string(),
-            },
-            &NeverCancelled,
-        )
-        .expect("sample Eagle library should import");
+    let response = import_eagle_library(
+        &gather_on(&state),
+        EagleLibraryImportRequest {
+            repo_id: repo_id.clone(),
+            parent_path: None,
+            library_path: sample_library().to_string_lossy().to_string(),
+            mode: "copy".to_string(),
+        },
+    )
+    .expect("sample Eagle library should import");
 
     let summary = &response.summary;
     assert_eq!(
@@ -80,17 +79,16 @@ fn eagle_import_rejects_a_folder_that_is_not_an_eagle_library() {
     let not_a_library = root.join("plain-folder");
     fs::create_dir_all(&not_a_library).expect("plain folder should be created");
 
-    let error = state
-        .import_eagle_library_cancellable(
-            EagleLibraryImportRequest {
-                repo_id,
-                parent_path: None,
-                library_path: not_a_library.to_string_lossy().to_string(),
-                mode: "copy".to_string(),
-            },
-            &NeverCancelled,
-        )
-        .expect_err("a plain folder is not an Eagle library");
+    let error = import_eagle_library(
+        &gather_on(&state),
+        EagleLibraryImportRequest {
+            repo_id,
+            parent_path: None,
+            library_path: not_a_library.to_string_lossy().to_string(),
+            mode: "copy".to_string(),
+        },
+    )
+    .expect_err("a plain folder is not an Eagle library");
 
     assert!(!error.is_empty());
     fs::remove_dir_all(root).expect("test temp root should be removed");

@@ -55,7 +55,9 @@ mod undo;
 mod upgrade;
 
 pub(super) use self::arrange::{arrange, is_temporary, Relocation};
-pub(super) use self::disk::{file_stamp, folded, occupied};
+pub(super) use self::disk::{
+    file_stamp, flush_folders, folded, occupied, rename_without_replacing, same_content,
+};
 pub(super) use self::handle::{journeys, Expected, Operation};
 pub(super) use self::metadata::latest_revision;
 pub(super) use self::recover::{recover_operations, settle_interrupted_steps};
@@ -68,7 +70,7 @@ use self::contents::{
     contents_of, is_system_file, load_contents, remove_bare_folder, save_contents,
     split_changed_folders, Contents,
 };
-use self::disk::{flush_folders, occupied_as_spelled, rename_without_replacing, same_content};
+use self::disk::occupied_as_spelled;
 use self::handle::counted;
 use self::lock::{is_alive, AliveMark, OperationLock};
 use self::place::{write_folder_record, Site, Whereabouts};
@@ -89,7 +91,7 @@ const GONE_FOR_GOOD: &str = "已经彻底删掉，回不来";
 const LEFT_TRASH: &str = "已经不在回收站里了";
 
 /// 一件事是谁做的。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Origin {
     actor: String,
     /// 哪一次打开的程序；只有用户在界面里做的有，Ctrl+Z 靠它认。
@@ -108,6 +110,11 @@ impl Origin {
     /// 别的程序做的。
     pub(super) fn app(name: &str) -> Self {
         Self::outside(format!("app:{name}"))
+    }
+
+    /// 监视文件夹自己收的。
+    pub(super) fn watch() -> Self {
+        Self::outside("watch".to_string())
     }
 
     fn outside(actor: String) -> Self {

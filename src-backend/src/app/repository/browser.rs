@@ -1,10 +1,11 @@
 //! File-browser orchestration for repository entries and trash operations.
 
 use crate::services::repository::{
-    is_archive_path, FileBatchRenameRequest, FileBatchRenameResponse, FileBrowserRequest,
-    FileBrowserSnapshot, FileCreateRequest, FileRenameRequest, OperationAction, OperationSummary,
-    OrganizePlanSummary, OrganizePreviewRequest, OrganizePreviewResponse, RepositoryTreeSnapshot,
-    ThumbnailRequest, ThumbnailResponse, TrashMutationRequest,
+    is_archive_path, read_dropped_page, read_dropped_text, DroppedPage, FileBatchRenameRequest,
+    FileBatchRenameResponse, FileBrowserRequest, FileBrowserSnapshot, FileCreateRequest,
+    FileRenameRequest, FolderTagsRequest, OperationAction, OperationSummary, OrganizePlanSummary,
+    OrganizePreviewRequest, OrganizePreviewResponse, RepositoryTreeSnapshot, ThumbnailRequest,
+    ThumbnailResponse, TrashMutationRequest, WatchRule, WatchRuleRequest,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -69,8 +70,10 @@ impl FileBrowserService {
     /// 界面打开资源库时问这一次，顺带收拾上次断掉的事。
     pub fn list_organize_plans(&self, repo_id: String) -> Result<Vec<OrganizePlanSummary>, String> {
         let opened = repo_id.clone();
-        self.runtime
-            .write(move |state| state.recover_operations(&opened))?;
+        self.runtime.write(move |state| {
+            state.recover_operations(&opened)?;
+            state.recover_gathering(&opened)
+        })?;
         self.runtime
             .read(move |state| state.list_organize_plans(&repo_id))
     }
@@ -89,6 +92,46 @@ impl FileBrowserService {
     pub fn list_operations(&self, repo_id: String) -> Result<Vec<OperationSummary>, String> {
         self.runtime
             .read(move |state| state.list_operations(&repo_id))
+    }
+
+    /// 存一段剪贴板图片或截屏，之后用 `GatherSource::Staged` 收。
+    pub fn stage_bytes(&self, extension: &str, bytes: &[u8]) -> Result<String, String> {
+        self.runtime
+            .read(|state| state.stage_bytes(extension, bytes))
+    }
+
+    /// 从网页拖来、粘贴来的 HTML 片段里认出图片和链接的地址。
+    pub fn read_dropped_page(html: &str) -> DroppedPage {
+        read_dropped_page(html)
+    }
+
+    /// 从拖来、粘贴来的文字里认出地址。
+    pub fn read_dropped_text(text: &str) -> DroppedPage {
+        read_dropped_text(text)
+    }
+
+    /// 收进这个文件夹就加的标签。
+    pub fn folder_tags(&self, repo_id: &str, path: &str) -> Result<Vec<String>, String> {
+        self.runtime.read(|state| state.folder_tags(repo_id, path))
+    }
+
+    pub fn set_folder_tags(&self, request: FolderTagsRequest) -> Result<Vec<String>, String> {
+        self.runtime
+            .write(move |state| state.set_folder_tags(request))
+    }
+
+    /// 盯着库外文件夹的规则。
+    pub fn list_watch_rules(&self, repo_id: &str) -> Result<Vec<WatchRule>, String> {
+        self.runtime.read(|state| state.list_watch_rules(repo_id))
+    }
+
+    pub fn save_watch_rule(&self, request: WatchRuleRequest) -> Result<String, String> {
+        self.runtime
+            .write(move |state| state.save_watch_rule(request))
+    }
+
+    pub fn delete_watch_rule(&self, rule_id: &str) -> Result<(), String> {
+        self.runtime.write(|state| state.delete_watch_rule(rule_id))
     }
 
     pub fn mutate_trash(

@@ -261,6 +261,7 @@ pub(super) fn delete_repository(
             [&request.repo_id],
         )
         .map_err(db_error)?;
+    gather::forget_library(state, &request.repo_id)?;
     log_repository_management(
         "info",
         "deleteSuccess",
@@ -766,6 +767,7 @@ pub(super) fn sync_repository_changed_paths(
     state: &RepositoryState,
     repo_id: &str,
     changed_paths: &std::collections::BTreeSet<String>,
+    settled_paths: &HashSet<String>,
 ) -> Result<SyncResult, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
@@ -776,8 +778,14 @@ pub(super) fn sync_repository_changed_paths(
     )?;
     let tx = connection.transaction().map_err(db_error)?;
 
-    let sync = sync_repository_changed_paths_incremental(&state.root, &tx, &repo, changed_paths)
-        .map_err(db_error)?;
+    let sync = sync_repository_changed_paths_incremental(
+        &state.root,
+        &tx,
+        &repo,
+        changed_paths,
+        settled_paths,
+    )
+    .map_err(db_error)?;
     tx.commit().map_err(db_error)?;
     Ok(sync)
 }

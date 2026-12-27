@@ -630,3 +630,72 @@ pub(super) fn put_test_metadata(
 ) -> Result<(), rusqlite::Error> {
     asset_store::put_metadata(connection, asset_id, key, value, &now_rfc3339())
 }
+
+#[cfg(test)]
+type GatherHook = Option<Box<dyn FnMut(&Path)>>;
+
+#[cfg(test)]
+thread_local! {
+    static GATHER_TAKEN: std::cell::RefCell<GatherHook> = const { std::cell::RefCell::new(None) };
+    static GATHER_PLACING: std::cell::RefCell<GatherHook> = const { std::cell::RefCell::new(None) };
+    static GATHER_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// 每取完一个来源文件、还没核对它变没变时做一下，模拟用户正在改它。
+#[cfg(test)]
+pub(super) fn set_gather_taken(hook: GatherHook) {
+    GATHER_TAKEN.with(|cell| *cell.borrow_mut() = hook);
+}
+
+#[cfg(test)]
+pub(super) fn gather_taken(source: &Path) {
+    GATHER_TAKEN.with(|cell| {
+        if let Some(hook) = cell.borrow_mut().as_mut() {
+            hook(source);
+        }
+    });
+}
+
+/// 名字定好了、还没放过去时做一下，模拟别的程序刚好放了同名的。
+#[cfg(test)]
+pub(super) fn set_gather_placing(hook: GatherHook) {
+    GATHER_PLACING.with(|cell| *cell.borrow_mut() = hook);
+}
+
+#[cfg(test)]
+pub(super) fn gather_placing(target: &Path) {
+    GATHER_PLACING.with(|cell| {
+        if let Some(hook) = cell.borrow_mut().as_mut() {
+            hook(target);
+        }
+    });
+}
+
+/// 暂存最多还能写多少字节，模拟磁盘满。
+#[cfg(test)]
+pub(super) fn set_gather_space(bytes: Option<u64>) {
+    GATHER_SPACE.set(bytes);
+}
+
+#[cfg(test)]
+pub(super) fn gather_space(bytes: u64) -> std::io::Result<()> {
+    let Some(left) = GATHER_SPACE.get() else {
+        return Ok(());
+    };
+    let left = left
+        .checked_sub(bytes)
+        .ok_or(std::io::ErrorKind::StorageFull)?;
+    GATHER_SPACE.set(Some(left));
+    Ok(())
+}
+
+/// 不经过任务直接收：不取消，不报进度，也没有别人抢写锁。
+#[cfg(test)]
+pub(crate) fn gather_on(state: &RepositoryState) -> Gather<'_> {
+    Gather {
+        state,
+        cancellation: &NeverCancelled,
+        report: &|_| {},
+        locked: &|work| work(),
+    }
+}

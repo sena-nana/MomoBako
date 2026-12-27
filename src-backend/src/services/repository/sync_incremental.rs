@@ -2,11 +2,13 @@
 
 use super::*;
 
+/// 只看这些路径。`settled_paths` 里的和别的素材内容一样时，不再记下来问用户要不要合成硬链接。
 pub(super) fn sync_repository_changed_paths(
     service_root: &Path,
     tx: &Transaction<'_>,
     repo: &RepositoryRecord,
     changed_paths: &std::collections::BTreeSet<String>,
+    settled_paths: &HashSet<String>,
 ) -> Result<SyncResult, rusqlite::Error> {
     let repo_root = PathBuf::from(&repo.summary.path);
     operation::settle_interrupted_steps(tx, service_root, repo).map_err(sync_sql_error)?;
@@ -89,7 +91,7 @@ pub(super) fn sync_repository_changed_paths(
             repo,
             file,
             existing_by_path.remove(&file.relative_path),
-            false,
+            settled_paths.contains(&file.relative_path),
             plugin_defaults_by_path.get(&file.relative_path),
             &source_metadata_keys,
             &now,

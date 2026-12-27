@@ -394,6 +394,16 @@ impl<'a> Operation<'a> {
         self.register(items).map(|_| ())
     }
 
+    /// 说好要写的一处没写成，那里现在是别人放的东西：划掉，撤销时不碰它。
+    pub(in super::super) fn withdraw(&mut self, path: &str) -> Result<(), String> {
+        let Some(index) = self.added.remove(path) else {
+            return Ok(());
+        };
+        let item = &mut self.items[index];
+        item.state = ItemState::Skipped;
+        save_item(&self.connection, item).map_err(db_error)
+    }
+
     /// 这条路径是说好要写的第几项：它自己，或者它在里面的那个文件夹。
     fn added_at(&self, path: &str) -> Option<usize> {
         std::iter::successors(Some(path), |path| path.rfind('/').map(|end| &path[..end]))

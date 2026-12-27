@@ -514,7 +514,17 @@ impl RepositoryState {
         repo_id: &str,
         changed_paths: &std::collections::BTreeSet<String>,
     ) -> Result<SyncResult, String> {
-        management::sync_repository_changed_paths(self, repo_id, changed_paths)
+        management::sync_repository_changed_paths(self, repo_id, changed_paths, &HashSet::new())
+    }
+
+    /// 刚收进来的这些，重复不重复已经问过了，见 [`gather`]。
+    pub(super) fn sync_gathered_paths(
+        &self,
+        repo_id: &str,
+        changed_paths: &std::collections::BTreeSet<String>,
+        settled_paths: &HashSet<String>,
+    ) -> Result<SyncResult, String> {
+        management::sync_repository_changed_paths(self, repo_id, changed_paths, settled_paths)
     }
 
     pub(super) fn sync_repository_with_candidate_skips(

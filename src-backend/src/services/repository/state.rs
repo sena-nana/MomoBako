@@ -27,6 +27,8 @@ pub struct RepositoryState {
     /// 在列表里降级显示的资源库和告警过的原因，原因没变就不重复告警。
     pub(super) degraded_listing_reasons: Mutex<BTreeMap<String, String>>,
     pub(super) event_sink: Mutex<Option<Arc<dyn HostEventSink>>>,
+    /// 盯着的库外文件夹现在怎么样。
+    pub(super) watching: gather::Watching,
 }
 
 impl RepositoryState {
@@ -42,6 +44,7 @@ impl RepositoryState {
             refreshing_repo_ids: Mutex::new(BTreeSet::new()),
             degraded_listing_reasons: Mutex::new(BTreeMap::new()),
             event_sink: Mutex::new(None),
+            watching: gather::Watching::default(),
         }
     }
 

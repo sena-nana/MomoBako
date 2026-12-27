@@ -6,10 +6,11 @@ use super::image_decoder_tests::{picture, Library};
 use super::ui_call_tests::manifest;
 use super::*;
 use crate::app::repository::{FileBrowserService, RepositoryQueryService};
+use crate::services::repository::test_support::gather_on;
 use crate::services::repository::{
-    ArchiveBrowseRequest, ArchiveBrowseResponse, ArchiveExtractRequest, ArchiveExtractResponse,
-    ArchiveLockState, ArchiveUnlockRequest, Extraction, FileReadRequest, NeverCancelled,
-    SearchSort, ThumbnailRequest, ThumbnailResponse,
+    ArchiveBrowseRequest, ArchiveBrowseResponse, ArchiveLockState, ArchiveUnlockRequest,
+    DuplicateChoice, FileReadRequest, GatherItem, GatherMethod, GatherRequest, GatherResponse,
+    GatherSource, SearchSort, ThumbnailRequest, ThumbnailResponse,
 };
 
 /// 声明了压缩包、默认元数据的假插件清单。
@@ -95,22 +96,26 @@ impl Library {
         self.browser().unlock_archive(request).unwrap()
     }
 
-    fn take(&self, archive: &str, entries: &[&str], target: &str) -> ArchiveExtractResponse {
-        let request = ArchiveExtractRequest {
+    fn take(&self, archive: &str, entries: &[&str], target: &str) -> GatherResponse {
+        let request = GatherRequest {
             repo_id: self.fixture.repo_id.clone(),
-            archive_path: archive.to_string(),
-            entries: entries.iter().map(|entry| entry.to_string()).collect(),
-            target_path: target.to_string(),
+            parent_path: Some(target.to_string()),
+            method: GatherMethod::Archive,
+            on_duplicate: DuplicateChoice::KeepBoth,
+            items: vec![GatherItem {
+                source: GatherSource::Archive {
+                    path: archive.to_string(),
+                    entries: entries.iter().map(|entry| entry.to_string()).collect(),
+                },
+                name: None,
+                metadata: Default::default(),
+                tags: Vec::new(),
+            }],
         };
         // 假宿主只装在这个线程上，不经过任务的线程。
-        Extraction {
-            state: &self.fixture.runtime.repository_state,
-            cancellation: &NeverCancelled,
-            report: &|_| {},
-            locked: &|work| work(),
-        }
-        .run(request)
-        .unwrap()
+        gather_on(&self.fixture.runtime.repository_state)
+            .run(request)
+            .unwrap()
     }
 
     fn source_of(&self, path: &str) -> Value {
@@ -319,10 +324,18 @@ fn a_collage_is_the_thumbnail_of_an_archive_with_pictures() {
 #[test]
 fn files_are_put_into_the_library_and_remember_the_archive() {
     let library = library("pack-extract", &[("a.pak", PACK)]);
+    let paths = |response: &GatherResponse| {
+        let collected = response.collected.iter();
+        let mut paths = collected
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths
+    };
     let taken = library.take("a.pak", &["图/1.png", "图/深", "坏.png"], "取出来");
-    assert_eq!(taken.paths, ["取出来/1.png", "取出来/深/说明.txt"]);
+    assert_eq!(paths(&taken), ["取出来/1.png", "取出来/深"]);
     assert_eq!(taken.failed.len(), 1);
-    assert_eq!(taken.failed[0].path, "坏.png");
+    assert_eq!(taken.failed[0].name, "坏.png");
     let file = library.folder.join("取出来/深/说明.txt");
     assert_eq!(fs::read(&file).unwrap(), "海边".as_bytes());
     let written = time::OffsetDateTime::from(fs::metadata(&file).unwrap().modified().unwrap());
@@ -330,9 +343,13 @@ fn files_are_put_into_the_library_and_remember_the_archive() {
 
     // 重名的加编号，已有的不动；同一个文件夹里的跟着文件夹改名。
     let again = library.take("a.pak", &["图/1.png", "图/深"], "取出来");
-    assert_eq!(again.paths, ["取出来/1 (2).png", "取出来/深 (2)/说明.txt"]);
+    assert_eq!(paths(&again), ["取出来/1 (2).png", "取出来/深 (2)"]);
     let whole = library.take("a.pak", &[], "整个");
-    assert_eq!(whole.paths.len(), 4);
+    assert_eq!(paths(&whole), ["整个/图", "整个/封面.png"]);
+    assert_eq!(
+        library.read("整个/图/2.png").unwrap(),
+        library.read("a.pak//图/2.png").unwrap()
+    );
     assert_eq!(library.source_of("取出来/1.png"), "a.pak");
     assert_eq!(library.open_folders(), 1, "取的时候用的文件夹都删了");
 }
