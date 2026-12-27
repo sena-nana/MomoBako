@@ -3,9 +3,11 @@
 use std::cmp::Ordering;
 
 use super::text_of;
+use serde::{Deserialize, Serialize};
 
 /// 组内排序用的值。数字和 `3/12` 这样的序号按数字比，排在文字前面；文字按自然序比。
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
 pub(super) enum OrderValue {
     Number(f64),
     Text(String),
@@ -71,6 +73,35 @@ pub(in super::super) fn natural_cmp(left: &str, right: &str) -> Ordering {
         .len()
         .cmp(&right_rest.len())
         .then_with(|| left.cmp(right))
+}
+
+/// 自然序的字节键：两个键按字节比，和 [`natural_cmp`] 比文字的先后一样，能存进索引直接排。
+/// 只差在数字前导零上的两段文字键相同，由调用方再比原文。
+///
+/// 算法：文字的每个字节加二，数字段前面放一个比它们都小的 1，这样 `a1` 在 `a-` 前面；开头就是数字时放
+/// `0` 该在的位置。数字去掉前导零，先写位数再写数字。
+pub(in super::super) fn natural_key(text: &str) -> Vec<u8> {
+    let mut key = Vec::with_capacity(text.len() + 8);
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (part, next) = split_segment(rest);
+        if part.starts_with(|character: char| character.is_ascii_digit()) {
+            let digits = part.trim_start_matches('0');
+            key.push(if key.is_empty() { b'0' + 2 } else { 1 });
+            match u8::try_from(digits.len()) {
+                Ok(length) if length < u8::MAX => key.push(length),
+                _ => {
+                    key.push(u8::MAX);
+                    key.extend((digits.len() as u64).to_be_bytes());
+                }
+            }
+            key.extend(digits.bytes());
+        } else {
+            key.extend(part.bytes().map(|byte| byte + 2));
+        }
+        rest = next;
+    }
+    key
 }
 
 /// 开头连着的一段数字或一段非数字，和剩下的部分。

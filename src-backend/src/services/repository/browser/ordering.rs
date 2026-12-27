@@ -7,7 +7,7 @@ use std::cmp::{Ordering, Reverse};
 use super::*;
 use crate::services::repository::asset_group::natural_cmp;
 use crate::services::repository::progress::{
-    load_all, overlay_progress, related_metadata_keys, RESTARTED,
+    load_all, overlay_progress, related_metadata_keys, PROGRESS_KEYS, RESTARTED,
 };
 
 /// 能排的字段。
@@ -86,11 +86,30 @@ impl DirectorySorts {
             .iter()
             .map(|sort| {
                 let sort = DirectorySort::parse(sort)?;
-                let values = sort.load_values(connection, repo_id)?;
-                Ok((sort, values))
+                let values = match &sort.field {
+                    SortField::Metadata(key) => {
+                        MetadataValues::load_by_asset(connection, repo_id, key)
+                    }
+                    _ => Ok(MetadataValues::default()),
+                };
+                Ok((sort, values.map_err(db_error)?))
             })
             .collect::<Result<_, String>>()
             .map(Self)
+    }
+}
+
+impl DirectorySorts {
+    /// 排已经按路径排好的条目。排序是稳定的，分不出先后的就还是路径的次序，和 [`sort_selected`] 结果一样。
+    pub(in super::super) fn sort_ordered<T: SortableEntry>(&self, items: &mut [T]) {
+        if self.0.is_empty() {
+            return;
+        }
+        items.sort_by_cached_key(|item| {
+            let keys = self.0.iter();
+            keys.map(|(sort, values)| FieldKey::of(item, sort, values))
+                .collect::<Vec<_>>()
+        });
     }
 }
 
@@ -233,10 +252,33 @@ impl Ord for MetadataValue {
 #[derive(Debug, Default)]
 pub(super) struct MetadataValues {
     by_path: BTreeMap<String, MetadataValue>,
-    by_asset: BTreeMap<String, MetadataValue>,
+    by_asset: HashMap<String, MetadataValue>,
 }
 
 impl MetadataValues {
+    /// 只按素材编号找时用。和别的键、和进度都没关系的键一行就是一个值，不用对着素材表凑路径，整库读快一半多。
+    fn load_by_asset(
+        connection: &Connection,
+        repo_id: &str,
+        key: &str,
+    ) -> Result<Self, rusqlite::Error> {
+        let plain = related_metadata_keys(key).is_empty() && !PROGRESS_KEYS.contains(&key);
+        if !plain {
+            return Self::load(connection, repo_id, key);
+        }
+        let mut values = Self::default();
+        let mut statement = connection
+            .prepare_cached("SELECT asset_id, value_json FROM metadata WHERE key = ?1")?;
+        let mut rows = statement.query([key])?;
+        while let Some(row) = rows.next()? {
+            let value = parse_json_column(row.get_ref(1)?.as_str()?)?;
+            if let Some(value) = MetadataValue::of(&value) {
+                values.by_asset.insert(row.get(0)?, value);
+            }
+        }
+        Ok(values)
+    }
+
     /// 读出每个素材这个键的值，算法和列表里显示的一样：备注顶评论、叠上进度。
     fn load(connection: &Connection, repo_id: &str, key: &str) -> Result<Self, rusqlite::Error> {
         let related = related_metadata_keys(key);
@@ -312,7 +354,7 @@ impl MetadataValues {
 }
 
 /// 排序要读的几项。
-pub(super) trait SortableEntry {
+pub(in super::super) trait SortableEntry {
     fn is_directory(&self) -> bool;
     fn name(&self) -> &str;
     fn path(&self) -> &str;

@@ -362,6 +362,29 @@ impl RepositoryState {
         smart_folder::query_smart_folder(self, repo_id, smart_folder_id)
     }
 
+    /// 智能文件夹的结果清单：编号、次序和排版要的几项，内容另用 [`Self::load_entries`] 取。
+    pub fn list_smart_folder(
+        &self,
+        repo_id: &str,
+        smart_folder_id: &str,
+    ) -> Result<SmartFolderListSnapshot, String> {
+        smart_folder::list_smart_folder(self, repo_id, smart_folder_id)
+    }
+
+    /// 没有保存的条件的结果清单。
+    pub fn list_entries(
+        &self,
+        repo_id: &str,
+        query: EntryQuery,
+    ) -> Result<FilteredListSnapshot, String> {
+        smart_folder::list_entries(self, repo_id, query)
+    }
+
+    /// 按编号取条目内容。
+    pub fn load_entries(&self, request: EntryPageRequest) -> Result<EntryPage, String> {
+        entry_list::load_entries(self, request)
+    }
+
     pub fn query_entries(
         &self,
         repo_id: &str,

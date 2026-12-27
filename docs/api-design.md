@@ -529,7 +529,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 - Operators
   - `is`: the whole value (one item of a list) equals one of the given values, ignoring case. `contains`: the text contains one of them.
   - `gt`, `gte`, `lt`, `lte`, `between` (`[from, to]`, both ends included): numbers or dates. A date without a time is that whole day in the time zone of this computer, so in UTC+8 `2026-03-05` starts at `2026-03-04T16:00:00Z`; a stored value that is also only a date is compared by its date, whatever the time zone. `withinDays`: the last N days.
-  - `empty`, `present`: take no value.
+  - `empty`, `present`: take no value. `asset.folder empty` is what lies directly in the repository; a file that stands for a folder lies where that folder does.
   - `within`: `asset.folder` only, the folder and everything below it, case-sensitive. An empty path is the whole repository.
   - `near`: `media.color` only. `#RRGGBB` matches an RGB distance up to 48 to any color in `color`, `palette` or `thumbnailPalette`; a hue name (`红色 橙色 黄色 绿色 青色 蓝色 紫色 粉色 黑色 白色 灰色`, their one-character forms or the English names) matches colors of that hue family.
 - Several values in one leaf are alternatives. To require all of them write several leaves in `all`.
@@ -607,6 +607,31 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
   - Eagle smart folders are converted rule by rule: rule groups, `match` and `boolean` become `all`, `any` and `none`. A folder with a rule that cannot be converted is skipped and listed in the import report with the rule.
 - `POST /repositories/{repoId}/entries:query`
   - Runs a query that is not saved: the body is `{ query }`, the response `{ repoId, query, unread, results }` with the same file-list entries. Desktop uses it to show a filtered library in the file grid.
+- Both `:query` calls return whole entries for every match and are being replaced by the two `:list` calls below. They are deleted as soon as Desktop stops calling them.
+
+## Result Lists
+
+A result may hold a hundred thousand files, so listing and reading are two calls: the list gives ids in order plus what the layout needs, and entries are read by id for the part on screen.
+
+- `RepositoryInteractionService::list_entries(repoId, query)` returns `{ repoId, query, unread, list }`, `list_smart_folder(repoId, smartFolderId)` returns `{ repoId, smartFolder, query, unread, list }`: the same shape as the `:query` calls with `list` in place of `results`.
+- `list` is `{ revision, folder, total, kinds, groups, rows }`
+  - `rows` are all matches, already sorted and cut to `limit`; the index in `rows` is the position. The order is decided once per call, so paging never reshuffles, `random` included.
+  - A row is `{ assetId, path, kind?, aspect?, pictured, sizeBytes, collectedAt, progress?, online?, workFolder?, group? }`
+    - `kind` is an index into `kinds`, `group` is `{ index, position }` with an index into `groups`.
+    - `aspect` is width divided by height of the original; without that, of the thumbnail. Thumbnails are measured for the first 1000 rows that need it, the rest have no `aspect` until their entry is read (`thumbnailSize`).
+    - `pictured` says whether there is a thumbnail. `collectedAt` is `addedToLibraryAt`, or the modified time when that is missing or unreadable. `progress` is the percentage once the file has been opened. `online` marks entries without a local file. `workFolder` is the path of the folder the file stands for.
+  - `groups` are the groups (see `assetGroup`) with at least two members in the result, by first appearance, as `{ key, label, title, subtitle?, count, unit?, noun?, missing }`. `count` is the number of members in the result before `limit`; `title` and `subtitle` come from the member listed first; `missing` is counted over the whole repository.
+  - `folder` is the folder being looked at (see Conditions), empty for the whole repository.
+- `RepositoryInteractionService::load_entries({ repoId, folder, assetIds })` returns `{ repoId, revision, entries }`: whole file-list entries in the order asked for. Pass the `folder` of the list, it decides whether a file stands for its folder. Ids that are gone, in the trash or hidden inside a whole folder are left out, so match entries by `assetId`, not by position. `assetGroup` is empty here because it depends on the result; it is in the list. Ask for what is on screen plus some margin, a few hundred at most.
+- **Snapshot.** A list is identified by its query and `revision`. `revision` is an opaque text that changes whenever a path, size, time, tag, metadata value or progress of any file changes, a file comes or goes, or the kind declarations change. It does not cover thumbnails, hard links or access times. It is null while the search index is behind, which means unknown. The host keeps no snapshot: the list is the snapshot and stays with the caller, so nothing expires.
+- **When the repository changes while paging**
+  - Entries are always read as they are now, so their content is never stale; a file that no longer matches keeps its place until the list is read again.
+  - A missing id means the file is gone. Drop the row and its selection; do not wait for the next list.
+  - A `revision` that differs from the list's means order and membership may have changed. Read the list again in the background once, keep the scroll position by the first visible id and the selection by id. Null on either side says nothing.
+- **What is done on the list alone, without reading entries**
+  - Selecting all is the ids of `rows`, kept as "all except these" when the result is large; ranges, folding groups, jumping to a file, previous and next, and the play order all work on `rows`. Totals of a selection are sums of `sizeBytes`, counts by kind come from `kind`. Actions take ids or paths, both are in the row; an entry that stands for a folder acts on `workFolder`.
+  - Reading ahead: previous and next read the neighbours by id, a play queue reads each entry shortly before it plays.
+- The list answers from the search index (`asset_rows`, derived data). Files the index is not certain about, changed since it was built, or standing for a folder are read and judged one by one. Without a usable index every file is, with the same result.
 
 ## Eagle Import Notes
 

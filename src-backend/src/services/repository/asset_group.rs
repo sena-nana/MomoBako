@@ -9,12 +9,14 @@ use std::collections::BTreeSet;
 use super::progress::load_shown_progress;
 use super::*;
 
+mod listed;
 mod manual;
 mod order;
 
+pub(super) use listed::{list_groups, GroupSeed};
 pub(super) use manual::ManualGroupWrite;
-pub(super) use order::natural_cmp;
 use order::{compare_order, OrderValue};
+pub(super) use order::{natural_cmp, natural_key};
 
 /// 手动合成的组：`{ id, title }`，编号相同就是同组。
 pub(super) const MANUAL_GROUP_KEY: &str = "manualGroup";
@@ -97,9 +99,24 @@ struct Seed {
     /// 前几个排序字段各自的量词；没有声明连续编号时是空的。
     units: Vec<String>,
     noun: Option<String>,
+    /// 用户手动合成的。
+    manual: bool,
 }
 
 impl Seed {
+    fn manual(key: String, title: String) -> Self {
+        Self {
+            key,
+            label: MANUAL_GROUP_LABEL.to_string(),
+            title,
+            subtitle: None,
+            order: Vec::new(),
+            units: Vec::new(),
+            noun: None,
+            manual: true,
+        }
+    }
+
     /// 这个成员按哪个字段编号：有值的里面最靠后的一个。既写了第 2 卷又写了第 9 话的是第 9 话。
     fn numbered_by(&self) -> Option<(&str, &OrderValue)> {
         self.units
@@ -255,15 +272,10 @@ impl AssetKinds {
             .get(MANUAL_GROUP_KEY)
             .and_then(|group| Some((group, field_text(MANUAL_GROUP_KEY, group)?)));
         if let Some((group, id)) = manual {
-            return Some(Seed {
-                key: serde_json::json!(["manual", id]).to_string(),
-                label: MANUAL_GROUP_LABEL.to_string(),
-                title: group.get("title").and_then(text_of).unwrap_or_default(),
-                subtitle: None,
-                order: Vec::new(),
-                units: Vec::new(),
-                noun: None,
-            });
+            return Some(Seed::manual(
+                serde_json::json!(["manual", id]).to_string(),
+                group.get("title").and_then(text_of).unwrap_or_default(),
+            ));
         }
         let rule = self.rule(kind)?;
         let value = |field: &String| metadata.get(field).and_then(text_of);
@@ -295,6 +307,7 @@ impl AssetKinds {
                 .collect(),
             units: rule.unit.as_ref().map(Units::words).unwrap_or_default(),
             noun: rule.noun.clone(),
+            manual: false,
         })
     }
 
@@ -362,7 +375,7 @@ impl AssetKinds {
         }
         let gaps = by_key
             .into_iter()
-            .map(|(key, seeds)| (key, missing_numbers(&seeds)))
+            .map(|(key, seeds)| (key, missing_numbers(seeds.iter())))
             .collect::<HashMap<_, _>>();
         for group in items
             .iter_mut()
@@ -440,7 +453,7 @@ impl AssetKinds {
             position,
             unit: group_unit(seeds.iter()),
             noun: own.noun,
-            missing: missing_numbers(&seeds),
+            missing: missing_numbers(seeds.iter()),
         };
         let members = seeds
             .iter()
@@ -578,18 +591,29 @@ impl AssetKinds {
     }
 }
 
-/// 数出每组的总数并排好次序。只有一个成员的不算组。
-fn number_members(members: Vec<Member>) -> HashMap<String, AssetGroup> {
-    let mut by_key: BTreeMap<String, Vec<Member>> = BTreeMap::new();
+/// 按组归好并排好次序，只有一个成员的不算组。`path_of` 取成员的路径，次序字段分不出先后时按它。
+fn ordered_groups<T>(members: Vec<(T, Seed)>, path_of: impl Fn(&T) -> &str) -> Vec<Vec<(T, Seed)>> {
+    let mut by_key: HashMap<String, Vec<(T, Seed)>> = HashMap::new();
     for member in members {
         by_key.entry(member.1.key.clone()).or_default().push(member);
     }
+    by_key
+        .into_values()
+        .filter(|members| members.len() > 1)
+        .map(|mut members| {
+            members.sort_by(|(left_item, left), (right_item, right)| {
+                compare_order(&left.order, &right.order)
+                    .then_with(|| natural_cmp(path_of(left_item), path_of(right_item)))
+            });
+            members
+        })
+        .collect()
+}
+
+/// 数出每组的总数，写上各成员的次序。
+fn number_members(members: Vec<Member>) -> HashMap<String, AssetGroup> {
     let mut groups = HashMap::new();
-    for mut members in by_key.into_values().filter(|members| members.len() > 1) {
-        members.sort_by(|(left_path, left), (right_path, right)| {
-            compare_order(&left.order, &right.order)
-                .then_with(|| natural_cmp(left_path, right_path))
-        });
+    for members in ordered_groups(members, |path| path) {
         let count = members.len();
         let unit = group_unit(members.iter().map(|(_, seed)| seed));
         for (index, (path, seed)) in members.into_iter().enumerate() {
@@ -613,12 +637,11 @@ fn number_members(members: Vec<Member>) -> HashMap<String, AssetGroup> {
 }
 
 /// 连续编号的组在最小和最大编号之间缺哪些号。有成员没有整数编号、或者编号不是同一种时不下结论。
-fn missing_numbers(members: &[Seed]) -> Vec<i64> {
-    if group_unit(members.iter()).is_none() {
+fn missing_numbers<'a>(members: impl Iterator<Item = &'a Seed> + Clone) -> Vec<i64> {
+    if group_unit(members.clone()).is_none() {
         return Vec::new();
     }
     let numbers = members
-        .iter()
         .map(|seed| seed.number().map(|(number, _)| number))
         .collect::<Option<BTreeSet<_>>>();
     let Some(numbers) = numbers else {

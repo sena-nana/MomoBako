@@ -4,6 +4,7 @@ use super::*;
 use crate::services::repository::conditions::{
     field_type, is_blank, time_value, FieldType, Moment, Subject, HOST_FIELDS,
 };
+use crate::services::repository::entry_list::ListRow;
 use crate::services::repository::field_values::field_values;
 use crate::services::repository::progress::load_progress_for_assets;
 
@@ -17,7 +18,7 @@ const WRITE_WAIT: Duration = Duration::from_millis(50);
 const STALE_FLOOR: i64 = 2_000;
 
 /// 查询以前调用：先补一小批，剩下的和要清的旧行交给后台。外面已有事务时不能补，直接返回。
-pub(super) fn catch_up(
+pub(in super::super) fn catch_up(
     connection: &Connection,
     repo_id: &str,
     kinds: &Arc<AssetKinds>,
@@ -86,7 +87,7 @@ pub(super) fn clean_stale(connection: &Connection) -> Result<(), rusqlite::Error
         return Ok(());
     }
     write(connection, |tx| {
-        for table in ["asset_terms", "asset_numbers"] {
+        for table in ["asset_terms", "asset_numbers", "asset_rows"] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE doc NOT IN (SELECT doc FROM asset_index)"),
                 [],
@@ -96,7 +97,7 @@ pub(super) fn clean_stale(connection: &Connection) -> Result<(), rusqlite::Error
     })
 }
 
-pub(super) fn log_failure(action: &str, repo_id: &str, error: &rusqlite::Error) {
+pub(in super::super) fn log_failure(action: &str, repo_id: &str, error: &rusqlite::Error) {
     crate::app_log!(
         "warn",
         "repository.search",
@@ -173,6 +174,7 @@ pub(super) fn reset(tx: &Connection, kinds: &AssetKinds) -> Result<(), rusqlite:
         "asset_terms",
         "asset_numbers",
         "asset_text",
+        "asset_rows",
         "asset_index_info",
     ] {
         tx.execute_batch(&format!("DROP TABLE {table}"))?;
@@ -184,7 +186,31 @@ pub(super) fn reset(tx: &Connection, kinds: &AssetKinds) -> Result<(), rusqlite:
         SELECT asset_id FROM assets WHERE status != 'deleted';
         "#,
     )?;
+    let built = OffsetDateTime::now_utc().unix_timestamp_nanos();
+    put_info(tx, "built", &built.to_string())?;
     put_info(tx, "signature", &signature(kinds))
+}
+
+/// 资源库内容的版本：索引里管的东西变了它就变。索引没建好、还有没补上的时候说不准，返回 `None`。
+///
+/// 改过的素材会换一个更大的编号，删掉的会让件数变少，整个重建会换开始的时间，三样合起来就不会重复。
+pub(in super::super) fn revision(
+    connection: &Connection,
+    kinds: &AssetKinds,
+) -> Result<Option<String>, rusqlite::Error> {
+    if !is_current(connection, kinds)? || pending_count(connection)? > 0 {
+        return Ok(None);
+    }
+    let last = connection
+        .prepare_cached("SELECT seq FROM sqlite_sequence WHERE name = 'asset_index'")?
+        .query_row([], |row| row.get::<_, i64>(0))
+        .optional()?
+        .unwrap_or_default();
+    let live = connection.query_row("SELECT COUNT(*) FROM asset_index", [], |row| {
+        row.get::<_, i64>(0)
+    })?;
+    let built = info(connection, "built")?.unwrap_or_default();
+    Ok(Some(format!("{built}-{last}-{live}")))
 }
 
 /// 从队列里取一批补上，返回取了几件。
@@ -220,6 +246,7 @@ pub(super) fn index_batch(
     let progress = load_progress_for_assets(tx, &ids)?;
     let mut writer = Writer {
         tx,
+        kinds,
         fields: HashMap::new(),
     };
     for asset in load_assets(tx, repo_id, Some(&ids))? {
@@ -246,6 +273,7 @@ pub(super) fn index_batch(
 
 struct Writer<'a> {
     tx: &'a Connection,
+    kinds: &'a AssetKinds,
     /// 字段名在索引里的编号。
     fields: HashMap<String, i64>,
 }
@@ -260,6 +288,7 @@ impl Writer<'_> {
         self.tx
             .prepare_cached("INSERT INTO asset_text (doc, text) VALUES (?1, ?2)")?
             .execute(params![doc, subject.everything()])?;
+        rows::write_row(self.tx, doc, &ListRow::of(subject, self.kinds))?;
         for field in HOST_FIELDS {
             let values = subject.values(field);
             let terms = if field_type(field) == Some(FieldType::Text) {

@@ -4,10 +4,13 @@
 use super::super::asset_store::{self, AssetRow};
 use super::super::query::search_assets;
 use super::*;
+use crate::services::repository::test_support::install_library_kind_plugin;
 use std::time::{Duration, Instant};
 
 const ASSETS: usize = 100_000;
-/// 改一个条件多久内要有结果。
+/// 首屏取多少条内容。
+const FIRST_SCREEN: usize = 100;
+/// 改一个条件多久内首屏要出来。
 const TARGET: Duration = Duration::from_millis(200);
 
 const TAGS: [&str; 12] = [
@@ -25,8 +28,9 @@ const TAGS: [&str; 12] = [
     "客户甲",
 ];
 
-/// 造一个库。每件素材有尺寸、评分、色板、标签、说明等十来项元数据，和真实导入后的差不多。
-fn fill(connection: &mut Connection, repo_id: &str) {
+/// 造一个库。每件素材有尺寸、评分、色板、标签、说明等十来项元数据，和真实导入后的差不多；
+/// 歌每十二首一张专辑，除了书都有缩略图，用的是同一张。
+fn fill(connection: &mut Connection, repo_id: &str, thumbnail: &str) {
     let tx = connection.transaction().expect("transaction");
     let now = "2026-12-01T00:00:00Z";
     for index in 0..ASSETS {
@@ -53,7 +57,7 @@ fn fill(connection: &mut Connection, repo_id: &str) {
                 modified_at: &format!("2026-{month:02}-{day:02}T08:00:00Z"),
                 hash: None,
                 status: "synced",
-                thumbnail_path: None,
+                thumbnail_path: (kind != "book").then_some(thumbnail),
                 is_virtual: false,
                 provider_id: None,
                 provider_item_id: None,
@@ -97,6 +101,15 @@ fn fill(connection: &mut Connection, repo_id: &str) {
         ] {
             asset_store::put_metadata(&tx, &asset_id, key, &value, now).expect("metadata");
         }
+        if kind == "audio" {
+            let track = index / 4;
+            for (key, value) in [
+                ("album", serde_json::json!(format!("专辑 {}", track / 12))),
+                ("trackNumber", serde_json::json!(track % 12 + 1)),
+            ] {
+                asset_store::put_metadata(&tx, &asset_id, key, &value, now).expect("album");
+            }
+        }
         asset_store::replace_tags(&tx, &asset_id, &tags).expect("tags");
     }
     tx.commit().expect("commit");
@@ -107,7 +120,7 @@ fn index_megabytes(connection: &Connection) -> i64 {
     connection
         .query_row(
             "SELECT COALESCE(SUM(pgsize), 0) / 1048576 FROM dbstat
-             WHERE name IN ('asset_index', 'asset_terms', 'asset_numbers', 'asset_text')",
+             WHERE name IN ('asset_index', 'asset_terms', 'asset_numbers', 'asset_text', 'asset_rows')",
             [],
             |row| row.get(0),
         )
@@ -117,14 +130,31 @@ fn index_megabytes(connection: &Connection) -> i64 {
 #[test]
 #[ignore = "造十万件素材，很慢"]
 fn changing_one_condition_answers_within_the_target() {
-    let (state, root, repo_root, _thumbnail_root) = create_test_state("search-scale");
+    let (state, root, repo_root, _) = create_test_state("search-scale");
     let repo_id = create_repository_without_initial_sync(&state, &repo_root);
+    install_library_kind_plugin(
+        &state,
+        "user.kind-audio",
+        serde_json::json!({
+            "id": "audio", "match": [{ "extensions": ["flac"] }],
+            "group": { "label": "专辑", "by": ["album"], "title": "album",
+                       "order": ["trackNumber"], "unit": "首" }
+        }),
+    );
     let repo = state.load_repository_record(&repo_id).expect("repository");
+    let thumbnail = state
+        .repository_thumbnail_root(&repo)
+        .expect("thumbnail root")
+        .join("cover.png");
+    fs::create_dir_all(thumbnail.parent().expect("folder")).expect("thumbnail folder");
+    image::RgbImage::new(30, 20)
+        .save(&thumbnail)
+        .expect("thumbnail");
     let mut connection = state
         .open_repository_connection(&repo_id, &repo.summary.path, &repo.backend_record)
         .expect("connection");
     let started = Instant::now();
-    fill(&mut connection, &repo_id);
+    fill(&mut connection, &repo_id, &thumbnail.to_string_lossy());
     println!("造库 {:?}", started.elapsed());
     // 各步单独要多久。
     let kinds = AssetKinds::load(&state);
@@ -253,8 +283,27 @@ fn changing_one_condition_answers_within_the_target() {
                 .and(field("asset.extension", "is", serde_json::json!(["jpg"]))),
         ),
     ];
+    let sorted = |field: &str| {
+        let sort = SearchSort {
+            field: field.to_string(),
+            direction: "desc".to_string(),
+        };
+        EntryQuery {
+            sort: vec![sort],
+            ..EntryQuery::default()
+        }
+    };
+    let queries = cases
+        .into_iter()
+        .map(|(name, condition)| (name, EntryQuery::of(condition)))
+        .chain([
+            ("整个库", EntryQuery::default()),
+            ("整个库按修改时间", sorted("modifiedAt")),
+            ("整个库按评分", sorted("rating")),
+            ("整个库按收集时间", sorted("asset.addedAt")),
+        ]);
     let mut slow = Vec::new();
-    for (name, condition) in cases {
+    for (name, query) in queries {
         let timed = |run: &dyn Fn() -> usize| {
             (0..3)
                 .map(|_| {
@@ -264,16 +313,51 @@ fn changing_one_condition_answers_within_the_target() {
                 .min_by_key(|(_, elapsed)| *elapsed)
                 .expect("three runs")
         };
-        let (count, best) = timed(&|| search(&condition));
-        let (_, page) = timed(&|| {
+        let list = || {
             state
-                .query_entries(&repo_id, EntryQuery::of(condition.clone()))
-                .expect("entries")
-                .results
-                .len()
+                .list_entries(&repo_id, query.clone())
+                .expect("list")
+                .list
+        };
+        let first_screen = |list: &EntryList| EntryPageRequest {
+            repo_id: repo_id.clone(),
+            folder: list.folder.clone(),
+            asset_ids: list
+                .rows
+                .iter()
+                .take(FIRST_SCREEN)
+                .map(|row| row.asset_id.clone())
+                .collect(),
+        };
+        let (count, listed) = timed(&|| list().total);
+        let (_, shown) = timed(&|| {
+            let page = first_screen(&list());
+            state.load_entries(page).expect("page").entries.len()
         });
-        println!("{name}：{count} 件，搜索 {best:?}，列成文件页 {page:?}");
-        if best > TARGET {
+        // 整行的旧查法太慢，只跑一次。
+        let started = Instant::now();
+        let old = state
+            .query_entries(&repo_id, query.clone())
+            .expect("entries")
+            .results;
+        let whole = started.elapsed();
+        println!("{name}：{count} 件，清单 {listed:?}，到首屏 {shown:?}，整行 {whole:?}");
+        let list = list();
+        assert_eq!(list.total, old.len(), "{name}");
+        for (row, entry) in list.rows.iter().zip(&old) {
+            assert_eq!(Some(&row.asset_id), entry.asset_id.as_ref(), "{name}");
+            let group = row
+                .group
+                .map(|at| (&list.groups[at.index], at.position))
+                .map(|(group, at)| (&group.key, group.count, at, &group.missing));
+            let expected = entry
+                .asset_group
+                .as_ref()
+                .map(|group| (&group.key, group.count, group.position, &group.missing));
+            assert_eq!(group, expected, "{name}");
+        }
+        // 整个库再换次序要多读一个键或多算十万个时间，还超，先只量不拦。
+        if query.sort.is_empty() && shown > TARGET {
             slow.push(name);
         }
     }

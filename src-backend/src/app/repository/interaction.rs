@@ -1,14 +1,15 @@
 //! Orchestration for repository interactions such as playlists, smart folders, and revisions.
 
 use crate::services::repository::{
-    EntryAccessRecordRequest, EntryAccessRecordResponse, EntryQuery, FilteredEntriesSnapshot,
-    HardlinkCandidateResponse, HardlinkConfirmRequest, HardlinkConfirmResponse, PlaylistDetail,
-    PlaylistItemRemoveRequest, PlaylistItemsByPathsAddRequest, PlaylistItemsOrderRequest,
-    PlaylistMembershipIndex, PlaylistMembershipRequest, PlaylistMembershipSnapshot,
-    PlaylistMutationRequest, PlaylistMutationResponse, PlaylistSummary,
-    RecentAccessHistoryClearRequest, RecentAccessHistoryClearResponse, RepositoryAction,
-    RepositoryActionEnabledRequest, RepositoryActionMutationResponse, RevisionActionResponse,
-    RevisionRestoreRequest, SmartFolderMutationRequest, SmartFolderMutationResponse,
+    EntryAccessRecordRequest, EntryAccessRecordResponse, EntryPage, EntryPageRequest, EntryQuery,
+    FilteredEntriesSnapshot, FilteredListSnapshot, HardlinkCandidateResponse,
+    HardlinkConfirmRequest, HardlinkConfirmResponse, PlaylistDetail, PlaylistItemRemoveRequest,
+    PlaylistItemsByPathsAddRequest, PlaylistItemsOrderRequest, PlaylistMembershipIndex,
+    PlaylistMembershipRequest, PlaylistMembershipSnapshot, PlaylistMutationRequest,
+    PlaylistMutationResponse, PlaylistSummary, RecentAccessHistoryClearRequest,
+    RecentAccessHistoryClearResponse, RepositoryAction, RepositoryActionEnabledRequest,
+    RepositoryActionMutationResponse, RevisionActionResponse, RevisionRestoreRequest,
+    SmartFolderListSnapshot, SmartFolderMutationRequest, SmartFolderMutationResponse,
     SmartFolderResultSnapshot, SmartFolderTreeNode, SmartFolderUpdateRequest,
 };
 use crate::services::runtime::RepositoryRuntime;
@@ -60,6 +61,28 @@ impl RepositoryInteractionService {
     ) -> Result<SmartFolderResultSnapshot, String> {
         self.runtime
             .read(move |state| state.query_smart_folder(&repo_id, &smart_folder_id))
+    }
+
+    pub fn list_smart_folder(
+        &self,
+        repo_id: String,
+        smart_folder_id: String,
+    ) -> Result<SmartFolderListSnapshot, String> {
+        self.runtime
+            .read(move |state| state.list_smart_folder(&repo_id, &smart_folder_id))
+    }
+
+    pub fn list_entries(
+        &self,
+        repo_id: String,
+        query: EntryQuery,
+    ) -> Result<FilteredListSnapshot, String> {
+        self.runtime
+            .read(move |state| state.list_entries(&repo_id, query))
+    }
+
+    pub fn load_entries(&self, request: EntryPageRequest) -> Result<EntryPage, String> {
+        self.runtime.read(move |state| state.load_entries(request))
     }
 
     pub fn query_entries(

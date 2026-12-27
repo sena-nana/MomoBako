@@ -48,6 +48,14 @@ impl ScopeContext {
         .map_err(db_error)
     }
 
+    fn fill(
+        &self,
+        state: &RepositoryState,
+        entries: Vec<FileBrowserEntry>,
+    ) -> Result<Vec<FileBrowserEntry>, String> {
+        fill_entries(state, &self.repo, &self.connection, &self.kinds, entries)
+    }
+
     /// 满足全部条件的文件。
     fn matching(&self, fields: &[&str]) -> Result<Vec<Selected>, String> {
         Ok(self
@@ -465,12 +473,7 @@ pub(super) fn browse_scope(
     }
     let loaded_count = offset + entries.len();
     let has_more = loaded_count < total_entries;
-    attach_scope_thumbnails(state, &context, &mut entries)?;
-    let mut entries =
-        attach_browser_entry_metadata(&context.connection, &context.repo.summary.repo_id, entries)
-            .map_err(db_error)?;
-    attach_thumbnail_sizes(&mut entries);
-    context.kinds.attach(&mut entries);
+    let entries = context.fill(state, entries)?;
     Ok(FileBrowserSnapshot {
         repo_id: context.repo.summary.repo_id.clone(),
         root_path: context.repo.summary.path.clone(),
@@ -490,17 +493,34 @@ pub(super) fn browse_scope(
     })
 }
 
+/// 给素材换成的条目补齐内容：缩略图、元数据、标签、别名、进度和主类型。成组信息看整个结果，不在这里补。
+pub(super) fn fill_entries(
+    state: &RepositoryState,
+    repo: &RepositoryRecord,
+    connection: &Connection,
+    kinds: &AssetKinds,
+    mut entries: Vec<FileBrowserEntry>,
+) -> Result<Vec<FileBrowserEntry>, String> {
+    attach_scope_thumbnails(state, repo, connection, &mut entries)?;
+    let mut entries = attach_browser_entry_metadata(connection, &repo.summary.repo_id, entries)
+        .map_err(db_error)?;
+    attach_thumbnail_sizes(&mut entries);
+    kinds.attach(&mut entries);
+    Ok(entries)
+}
+
 /// 补上缩略图：自定义的优先，路径都换成现在有效的绝对路径。
 fn attach_scope_thumbnails(
     state: &RepositoryState,
-    context: &ScopeContext,
+    repo: &RepositoryRecord,
+    connection: &Connection,
     entries: &mut [FileBrowserEntry],
 ) -> Result<(), String> {
     let paths = entries
         .iter()
         .map(|entry| entry.path.clone())
         .collect::<Vec<_>>();
-    let mut found = file_thumbnails(state, &context.repo, &context.connection, &paths)?;
+    let mut found = file_thumbnails(state, repo, connection, &paths)?;
     for entry in entries {
         let found = found.remove(&entry.path);
         entry.thumbnail_custom = found.as_ref().is_some_and(|(_, custom)| *custom);
@@ -541,11 +561,7 @@ pub(super) fn list_continue_entries(
             progresses.push(progress);
         }
     }
-    attach_scope_thumbnails(state, &context, &mut entries)?;
-    let mut entries =
-        attach_browser_entry_metadata(&context.connection, repo_id, entries).map_err(db_error)?;
-    attach_thumbnail_sizes(&mut entries);
-    context.kinds.attach(&mut entries);
+    let entries = context.fill(state, entries)?;
     Ok(entries
         .into_iter()
         .zip(progresses)

@@ -195,11 +195,27 @@ pub(super) fn delete_smart_folder(
     })
 }
 
-pub(super) fn query_smart_folder(
-    state: &RepositoryState,
+/// 找到智能文件夹，和它连同父级一起的条件。
+fn smart_folder_query(
+    connection: &Connection,
     repo_id: &str,
     smart_folder_id: &str,
-) -> Result<SmartFolderResultSnapshot, String> {
+) -> Result<(SmartFolder, EntryQuery), String> {
+    let smart_folder_id = validate_smart_folder_id(smart_folder_id)?;
+    let folders = load_smart_folders(connection, repo_id).map_err(db_error)?;
+    let smart_folder = folders
+        .iter()
+        .find(|folder| folder.smart_folder_id == smart_folder_id)
+        .cloned()
+        .ok_or_else(|| format!("smart folder not found: {smart_folder_id}"))?;
+    let query = effective_query(&folders, &smart_folder);
+    Ok((smart_folder, query))
+}
+
+fn open_repository(
+    state: &RepositoryState,
+    repo_id: &str,
+) -> Result<(RepositoryRecord, Connection), String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
     let connection = state.open_repository_connection(
@@ -207,14 +223,52 @@ pub(super) fn query_smart_folder(
         &repo.summary.path,
         &repo.backend_record,
     )?;
-    let smart_folder_id = validate_smart_folder_id(smart_folder_id)?;
-    let folders = load_smart_folders(&connection, repo_id).map_err(db_error)?;
-    let smart_folder = folders
-        .iter()
-        .find(|folder| folder.smart_folder_id == smart_folder_id)
-        .cloned()
-        .ok_or_else(|| format!("smart folder not found: {smart_folder_id}"))?;
-    let query = effective_query(&folders, &smart_folder);
+    Ok((repo, connection))
+}
+
+/// 列出智能文件夹的结果，只有编号、次序和排版要的几项。
+pub(super) fn list_smart_folder(
+    state: &RepositoryState,
+    repo_id: &str,
+    smart_folder_id: &str,
+) -> Result<SmartFolderListSnapshot, String> {
+    let (repo, connection) = open_repository(state, repo_id)?;
+    let (smart_folder, query) = smart_folder_query(&connection, repo_id, smart_folder_id)?;
+    let list =
+        entry_list::list_entries(&connection, &repo.summary, &AssetKinds::load(state), &query)?;
+    Ok(SmartFolderListSnapshot {
+        repo_id: repo_id.to_string(),
+        smart_folder,
+        unread: unread_conditions(&query.condition),
+        query,
+        list,
+    })
+}
+
+/// 按没有保存的条件列出结果，和打开一个写着同样条件的智能文件夹一样。
+pub(super) fn list_entries(
+    state: &RepositoryState,
+    repo_id: &str,
+    query: EntryQuery,
+) -> Result<FilteredListSnapshot, String> {
+    let (repo, connection) = open_repository(state, repo_id)?;
+    let list =
+        entry_list::list_entries(&connection, &repo.summary, &AssetKinds::load(state), &query)?;
+    Ok(FilteredListSnapshot {
+        repo_id: repo_id.to_string(),
+        unread: unread_conditions(&query.condition),
+        query,
+        list,
+    })
+}
+
+pub(super) fn query_smart_folder(
+    state: &RepositoryState,
+    repo_id: &str,
+    smart_folder_id: &str,
+) -> Result<SmartFolderResultSnapshot, String> {
+    let (repo, connection) = open_repository(state, repo_id)?;
+    let (smart_folder, query) = smart_folder_query(&connection, repo_id, smart_folder_id)?;
     let results = queried_entries(state, &repo, &connection, &query)?;
     Ok(SmartFolderResultSnapshot {
         repo_id: repo_id.to_string(),
@@ -231,13 +285,7 @@ pub(super) fn query_entries(
     repo_id: &str,
     query: EntryQuery,
 ) -> Result<FilteredEntriesSnapshot, String> {
-    state.ensure_initialized()?;
-    let repo = state.load_repository_record(repo_id)?;
-    let connection = state.open_repository_connection(
-        &repo.summary.repo_id,
-        &repo.summary.path,
-        &repo.backend_record,
-    )?;
+    let (repo, connection) = open_repository(state, repo_id)?;
     let results = queried_entries(state, &repo, &connection, &query)?;
     Ok(FilteredEntriesSnapshot {
         repo_id: repo_id.to_string(),

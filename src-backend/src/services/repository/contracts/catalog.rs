@@ -205,6 +205,30 @@ pub struct SmartFolderResultSnapshot {
     pub results: Vec<FileBrowserEntry>,
 }
 
+/// 一个智能文件夹的结果清单。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartFolderListSnapshot {
+    pub repo_id: String,
+    pub smart_folder: SmartFolder,
+    /// 连同父级一起的完整条件。
+    pub query: EntryQuery,
+    /// 认不出来的条件，写给用户看。
+    pub unread: Vec<String>,
+    pub list: EntryList,
+}
+
+/// 按没有保存的条件查出的结果清单。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilteredListSnapshot {
+    pub repo_id: String,
+    pub query: EntryQuery,
+    /// 认不出来的条件，写给用户看。
+    pub unread: Vec<String>,
+    pub list: EntryList,
+}
+
 /// 按没有保存的条件查出的条目。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

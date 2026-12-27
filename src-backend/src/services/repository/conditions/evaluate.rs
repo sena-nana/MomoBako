@@ -256,7 +256,13 @@ impl Test {
         match self {
             Self::Empty(empty) => {
                 let missing = match field {
-                    "asset.folder" => !subject.asset.path.contains('/'),
+                    // 代表整个文件夹的，看那个文件夹放在哪。
+                    "asset.folder" => {
+                        let asset = subject.asset;
+                        let folder = asset.work_folder.as_ref();
+                        let placed = folder.map_or(&asset.path, |folder| &folder.path);
+                        !placed.contains('/')
+                    }
                     "asset.text" => false,
                     "media.color" => subject.colors().next().is_none(),
                     _ => subject.values(split_field(field).0).iter().all(is_blank),

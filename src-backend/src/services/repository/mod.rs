@@ -36,6 +36,7 @@ mod conditions;
 mod contracts;
 mod discovery;
 pub mod eagle_import;
+mod entry_list;
 mod entry_names;
 mod export;
 mod external_assets;
