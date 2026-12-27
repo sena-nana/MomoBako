@@ -77,6 +77,8 @@ mod tests;
 /// 插件配置、安装、日志筛选、任务弹层、来源登录和仓库动作消息。
 #[derive(Clone, Debug)]
 pub enum AdminMessage {
+    /// 文字没写进系统剪贴板。
+    CopyFailed(String),
     SetKeyword(String),
     SetEnabled {
         plugin_id: String,

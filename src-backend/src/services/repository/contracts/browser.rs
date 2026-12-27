@@ -387,51 +387,6 @@ pub struct NeteaseRepositoryCacheConfigureResponse {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RepositoryArchiveExportOptions {
-    pub format: String,
-    pub output_path: String,
-    pub compression: String,
-    pub encrypt: bool,
-    pub password: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RepositoryGitExportOptions {
-    pub remote: Option<String>,
-    pub branch: Option<String>,
-    pub message: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RepositoryExportRequest {
-    pub repo_id: String,
-    pub target: String,
-    pub archive: Option<RepositoryArchiveExportOptions>,
-    pub git: Option<RepositoryGitExportOptions>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RepositoryExportResponse {
-    pub repository: RepositorySummary,
-    pub target: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub format: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub encrypted: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub remote: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    pub message: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FileBrowserRequest {
     pub repo_id: String,
     pub directory_path: Option<String>,

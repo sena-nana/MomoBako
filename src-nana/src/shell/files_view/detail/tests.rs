@@ -171,7 +171,7 @@ fn the_editor_overlays_the_matching_detail() {
 /// 单击选中一条带编辑器元数据的文件，详情还没回来。
 fn activate(path: &str, metadata: BTreeMap<String, Value>) -> ShellViewModel {
     let mut model = ShellViewModel::default();
-    model.files.rows = vec![FileRow::from_entry(&file_entry(path, "asset", metadata))];
+    model.files.rows = vec![FileRow::from_entry(&file_entry(path, "asset", metadata))].into();
     model.reduce(ShellMessage::Files(
         crate::shell::files::FilesMessage::ActivateRow(path.into()),
     ));
@@ -207,7 +207,7 @@ fn editor_detail(
 /// 单击选中、详情还没把预览页打开。`click_load` 对得上时详情回来仍留在列表。
 fn click_selected(path: &str, asset_id: &str, metadata: BTreeMap<String, Value>) -> ShellViewModel {
     let mut model = ShellViewModel::default();
-    model.files.rows = vec![FileRow::from_entry(&file_entry(path, asset_id, metadata))];
+    model.files.rows = vec![FileRow::from_entry(&file_entry(path, asset_id, metadata))].into();
     model.files.primary = Some(path.to_string());
     model.files.selected = vec![path.to_string()];
     model.files.select_only = Some(path.to_string());

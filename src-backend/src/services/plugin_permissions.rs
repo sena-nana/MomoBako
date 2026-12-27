@@ -7,15 +7,15 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use mutsuki_plugin_api::{PluginHostError, PluginResult, PluginTaskGateway};
-use mutsuki_runtime_contracts::{TaskBatch, TaskHandle, TaskOutcome};
+use mutsuki_runtime_contracts::{Task, TaskBatch, TaskHandle, TaskOutcome};
 use serde_json::Value;
 
 use crate::services::mutsuki_runner::{
     PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY, PROTOCOL_ENTRY_DELETE, PROTOCOL_ENTRY_MOVE,
-    PROTOCOL_GATHER, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_PLAYLIST_DOWNLOAD,
+    PROTOCOL_ENTRY_TAKE, PROTOCOL_GATHER, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_PLAYLIST_DOWNLOAD,
     PROTOCOL_REPOSITORY_ACTION_RUN, PROTOCOL_REPOSITORY_ATTACH, PROTOCOL_REPOSITORY_CREATE,
-    PROTOCOL_REPOSITORY_EXPORT, PROTOCOL_REPOSITORY_IMPORT, PROTOCOL_REPOSITORY_RELOCATE,
-    PROTOCOL_REPOSITORY_SYNC, PROTOCOL_THUMBNAIL_REQUEST,
+    PROTOCOL_REPOSITORY_IMPORT, PROTOCOL_REPOSITORY_RELOCATE, PROTOCOL_REPOSITORY_SYNC,
+    PROTOCOL_THUMBNAIL_REQUEST,
 };
 use crate::services::plugin_error::{PluginCallError, PERMISSION_DENIED};
 use crate::services::repository::PluginManifest;
@@ -303,6 +303,7 @@ fn task_requirements(protocol_id: &str) -> Option<&'static [AnyOf]> {
     Some(match protocol_id {
         PROTOCOL_PLAYBACK_PREPARE | PROTOCOL_THUMBNAIL_REQUEST => &[REPOSITORY_READ],
         PROTOCOL_GATHER | PROTOCOL_PLAYLIST_DOWNLOAD => &[NETWORK, FILE_WRITE],
+        PROTOCOL_ENTRY_TAKE => &[REPOSITORY_READ, FILE_WRITE],
         PROTOCOL_EAGLE_IMPORT
         | PROTOCOL_ENTRY_COPY
         | PROTOCOL_ENTRY_DELETE
@@ -310,11 +311,27 @@ fn task_requirements(protocol_id: &str) -> Option<&'static [AnyOf]> {
         | PROTOCOL_REPOSITORY_ACTION_RUN
         | PROTOCOL_REPOSITORY_ATTACH
         | PROTOCOL_REPOSITORY_CREATE
-        | PROTOCOL_REPOSITORY_EXPORT
         | PROTOCOL_REPOSITORY_IMPORT
         | PROTOCOL_REPOSITORY_RELOCATE
         | PROTOCOL_REPOSITORY_SYNC => &[FILE_WRITE],
         _ => return None,
+    })
+}
+
+/// 取用里写着由别的插件下载的那一项。宿主照着描述去调用，放行就等于借了那个插件的权限和凭据。
+fn foreign_download(task: &Task, plugin_id: &str) -> Option<String> {
+    if task.protocol_id != PROTOCOL_ENTRY_TAKE {
+        return None;
+    }
+    let payload = task.payload.to_value();
+    let items = payload.get("items").and_then(Value::as_array)?;
+    let mut downloads = items
+        .iter()
+        .filter_map(|item| item.get("download").filter(|download| !download.is_null()));
+    downloads.find_map(|download| {
+        let other = download.get("pluginId").and_then(Value::as_str);
+        let other = other.unwrap_or_default();
+        (other != plugin_id).then(|| other.to_string())
     })
 }
 
@@ -415,6 +432,21 @@ impl PluginTaskGateway for PermissionedTaskGateway {
                     &task.protocol_id,
                 )
                 .map_err(|error| self.denied(ROUTE, error.message))?;
+            }
+            if let Some(other) = foreign_download(task, &self.plugin_id) {
+                crate::app_log!(
+                    "warn",
+                    "plugin.runtime",
+                    "permissionDenied",
+                    "插件提交的取用要借别的插件下载，宿主拒绝执行。",
+                    serde_json::json!({
+                        "pluginId": self.plugin_id,
+                        "operation": task.protocol_id,
+                        "downloadPluginId": other,
+                    })
+                );
+                let reason = format!("取用只能用自己的下载动作，不能借 {other} 的");
+                return Err(self.denied(ROUTE, reason));
             }
         }
         let handles = self.inner.submit_batch(batch)?;

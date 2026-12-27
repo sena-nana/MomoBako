@@ -6,6 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod take;
+
+pub use take::{ExportChoices, UsualApp};
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ApplicationSettings {
     pub theme: String,
@@ -14,6 +18,10 @@ pub struct ApplicationSettings {
     pub close_behavior: String,
     /// 改过的快捷键：命令编号 → 按键，空的是没有设。默认的不写，见 `shell/commands/bindings.rs`。
     pub shortcuts: BTreeMap<String, Vec<String>>,
+    /// 扩展名（小写、不带点）平时用什么打开。没有的用系统默认的。
+    pub open_with: BTreeMap<String, UsualApp>,
+    /// 上次导出时怎么选的。
+    pub export: ExportChoices,
 }
 
 /// 应用设置的宿主无关存储。写入通过临时文件和重命名提交，避免半写配置被下次启动读取。
@@ -138,6 +146,8 @@ impl Default for ApplicationSettings {
             default_playlist_player_type_id: None,
             close_behavior: "quit".into(),
             shortcuts: BTreeMap::new(),
+            open_with: BTreeMap::new(),
+            export: ExportChoices::default(),
         }
     }
 }
@@ -166,6 +176,8 @@ impl ApplicationSettings {
             "defaultPlaylistPlayerTypeId": self.default_playlist_player_type_id,
             "closeBehavior": self.close_behavior,
             "shortcuts": self.shortcuts,
+            "openWith": take::apps_json(&self.open_with),
+            "export": self.export.json(),
         })
     }
 
@@ -194,6 +206,14 @@ impl ApplicationSettings {
             shortcuts: value
                 .get("shortcuts")
                 .map(read_shortcuts)
+                .unwrap_or_default(),
+            open_with: value
+                .get("openWith")
+                .map(take::read_apps)
+                .unwrap_or_default(),
+            export: value
+                .get("export")
+                .map(ExportChoices::read)
                 .unwrap_or_default(),
         }
     }
@@ -310,6 +330,7 @@ mod tests {
                 ("file.rename".into(), vec!["Ctrl+R".into()]),
                 ("view.detail".into(), Vec::new()),
             ]),
+            ..ApplicationSettings::default()
         };
         save(&path, &settings).expect("settings should save");
         assert_eq!(load(&path).expect("settings should load"), settings);

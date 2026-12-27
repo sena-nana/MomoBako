@@ -9,7 +9,6 @@
 //! - `shell/files/navigate.rs`：键盘移动选择、全选、取消选择和要先确认的删除；
 //! - `shell/files/mutation.rs`：变更守卫、对话框提交和变更结果；
 //! - `shell/files/hardlink.rs`：硬链接候选的读取、确认和跳过；
-//! - `shell/files/export.rs`：资源库导出对话框；
 //! - `shell/files/thumbnail.rs`：缩略图的空闲预取、尺寸写回和自定义缩略图；
 //! - `shell/files/covers.rs`：搜索结果行的封面；
 //! - `shell/files/ensure.rs`：浏览时逐条请后端生成还没有的缩略图；
@@ -34,7 +33,6 @@ mod browse;
 mod covers;
 mod display;
 mod ensure;
-mod export;
 mod grouping;
 mod hardlink;
 mod kind_view;
@@ -58,7 +56,6 @@ mod whole_folder;
 pub(crate) mod local_time;
 
 use browse::{BrowsePending, ImportFollowup};
-use export::ExportDraft;
 use operation::FilesOperation;
 
 pub use batch::{BatchChange, BatchMessage, BatchOutcome};
@@ -80,7 +77,7 @@ pub use organize::{OrganizeEffect, OrganizeMessage};
 pub use reduce::FilesLayer;
 pub(super) use reduce::{follow_selection, leave_preview, note_detail, note_saved, reduce};
 pub use rename_batch::{RenameMessage, RenameOutcome};
-pub(super) use row_list::RowList;
+pub(super) use row_list::{ListedVersion, RowList};
 pub use sort::{FileSort, SortField};
 
 /// 列表行。合并键是 `kind:path`，避免同名文件和文件夹互相覆盖。
@@ -515,22 +512,6 @@ pub enum FilesEffect {
         source_path: Option<String>,
         image_bytes: Option<Vec<u8>>,
     },
-    /// 压缩包导出。调用前必须已有真实输出路径。
-    ExportArchive {
-        repo_id: String,
-        format: String,
-        output_path: String,
-        compression: String,
-        encrypt: bool,
-        password: String,
-    },
-    /// Git 导出。远端、分支和说明来自对话框，空值在调度时省略。
-    ExportGit {
-        repo_id: String,
-        remote: String,
-        branch: String,
-        message: String,
-    },
     /// 写入系统剪贴板，例如元数据里的来源链接。
     CopyText(String),
 }
@@ -623,16 +604,6 @@ pub enum FilesMessage {
     DraftChanged(String),
     CloseDialog,
     SubmitDialog,
-    SetExportField {
-        field: String,
-        value: String,
-    },
-    CloseExport,
-    SubmitExport,
-    /// 排队保存对话框，让用户选出压缩包输出路径。
-    ChooseExportOutput,
-    /// 导出协议返回。成功文案来自宿主，失败是真实错误。
-    ExportFinished(Result<String, String>),
     DeleteSelected,
     RestoreSelected,
     RestoreAll,
@@ -707,8 +678,8 @@ pub struct FilesState {
     /// 缩略图大小。列表模式不用。
     pub(super) thumbnail_scale: ThumbnailScale,
     pub(super) sort: FileSort,
-    pub(super) rows: Vec<FileRow>,
-    pub(super) virtual_rows: Vec<FileRow>,
+    pub(super) rows: RowList,
+    pub(super) virtual_rows: RowList,
     /// `virtual_rows` 是第几份查询结果。
     virtual_seq: u64,
     /// 分类视图正在显示的素材。从仓库摘要筛出来，当前目录的 `rows` 留着，回到「全部」不用再读。
@@ -756,8 +727,6 @@ pub struct FilesState {
     /// 右侧详情收起了。和展示方式一起存。
     pub(super) detail_hidden: bool,
     pub(super) dialog: FileDialog,
-    /// 导出对话框。默认关闭，首页不提供入口。
-    pub(super) export: ExportDraft,
     /// 对任务弹层「仓库操作」行的请求，归约结束时交给壳层的槽位。
     pub(super) operation: OperationRequests,
     operation_kind: Option<FilesOperation>,
@@ -882,6 +851,22 @@ impl FilesState {
                 LibraryRows::Files => self.category_rows.iter().collect(),
                 LibraryRows::Hidden => Vec::new(),
             }
+        }
+    }
+
+    /// [`Self::listed_rows`] 现在是第几版。一样时除了缩略图没变过，用不着缩略图的接着用上次算的。
+    pub(super) fn listed_version(&self, ctx: &FileContext) -> ListedVersion {
+        let rows = if ctx.smart_folder {
+            &self.virtual_rows
+        } else if ctx.category_virtual || (!ctx.trash && self.library_rows != LibraryRows::Off) {
+            &self.category_rows
+        } else {
+            &self.rows
+        };
+        ListedVersion {
+            facts: rows.facts(),
+            hidden: self.library_rows == LibraryRows::Hidden,
+            view: ctx.smart_folder.then(|| self.view_version()).flatten(),
         }
     }
 

@@ -50,8 +50,10 @@ use super::commands::{Command, key_text};
 use super::continue_list::{ContinueMessage, continue_message};
 use super::files::{BranchSource, FilesMessage};
 use super::input::InputMessage;
+use super::library_views::LibraryViewMessage;
 use super::player::PlayerMessage;
 use super::sidebar::GapMessage;
+use super::take::{self, TakeMessage};
 use super::view_part_overlay::session::{OverlaySession, register};
 use super::{ShellMessage, ShellViewModel, SidebarMessage};
 
@@ -114,6 +116,10 @@ pub(crate) enum MenuAction {
     Input(InputMessage),
     Admin(AdminMessage),
     Archive(ArchiveMessage),
+    /// 复制、用什么打开和导出。
+    Take(TakeMessage),
+    /// 封面视图里的组。
+    LibraryView(LibraryViewMessage),
     /// 切换播放列表成员。
     Membership {
         playlist_id: String,
@@ -139,6 +145,8 @@ impl MenuAction {
             Self::Input(message) => ShellMessage::Input(message),
             Self::Admin(message) => ShellMessage::Admin(message),
             Self::Archive(message) => archive_message(message),
+            Self::Take(message) => take::message(message),
+            Self::LibraryView(message) => ShellMessage::LibraryView(message),
             Self::Membership {
                 playlist_id,
                 kind,
@@ -574,7 +582,7 @@ impl OverlaySession for MenuPresence {
     }
 }
 
-/// 菜单宽：至少 180，按这一层所有可能露出来的文案撑开（确认句、写原因的小字、分组后面的 ›），待确认时
+/// 菜单宽：至少 180，按这一层所有可能露出来的文案撑开（确认句、写原因的小字、分组后面的 ›、按键），待确认时
 /// 宽度不跳。中文按字号算，其余按半个字号多一点。子菜单按自己的条目另算。
 fn menu_width(entries: &[MenuEntry]) -> f32 {
     fn text(label: &str, size: f32) -> f32 {
@@ -601,7 +609,12 @@ fn menu_width(entries: &[MenuEntry]) -> f32 {
                 0.0
             };
             let mark = if entry.children.is_empty() { 0.0 } else { 20.0 };
-            24.0 + icon + label + mark
+            let key = if entry.key.is_empty() {
+                0.0
+            } else {
+                16.0 + text(&entry.key, 12.0)
+            };
+            24.0 + icon + label + mark + key
         })
         .fold(0.0_f32, f32::max);
     (widest + 12.0).max(MENU_MIN_WIDTH)

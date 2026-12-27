@@ -51,7 +51,7 @@ fn entry(path: &str, metadata: BTreeMap<String, Value>) -> FileBrowserEntry {
 fn preview_header_title_uses_the_entry_name_and_extension() {
     let mut model = ShellViewModel::default();
     model.inspect.target_path = Some("dir/notes.md".into());
-    model.files.rows = vec![named_row("dir/notes.md", "notes.md", "file", Some("txt"))];
+    model.files.rows = vec![named_row("dir/notes.md", "notes.md", "file", Some("txt"))].into();
     let listed = head_view(&model);
     assert_eq!(listed.name, "notes.md", "扩展名不是 md，标题保留原名");
     assert_eq!(listed.folder, "dir");
@@ -61,14 +61,15 @@ fn preview_header_title_uses_the_entry_name_and_extension() {
         "photos.v2",
         "directory",
         Some("v2"),
-    )];
+    )]
+    .into();
     model.inspect.target_path = Some("albums/photos.v2".into());
     let directory = head_view(&model);
     assert_eq!(directory.name, "photos.v2", "目录不去掉扩展名");
     assert_eq!(directory.folder, "albums");
 
     model.inspect.target_path = Some("dir/notes.md".into());
-    model.files.rows = vec![named_row("dir/notes.md", "列表.md", "file", Some("txt"))];
+    model.files.rows = vec![named_row("dir/notes.md", "列表.md", "file", Some("txt"))].into();
     model.player.queue = vec![queue_item("dir/notes.md", "队列.md", "md", false)];
     assert_eq!(head_view(&model).name, "列表.md", "当前列表优先于播放集");
 

@@ -146,7 +146,7 @@ impl ScrollAnchor {
 
 /// 选中的那一项：封面视图里是组，别的时候是文件。
 fn selected(model: &ShellViewModel) -> Option<&str> {
-    match model.library_views.selected_group() {
+    match model.library_views.primary_group() {
         Some(group) => Some(group.group_id.as_str()),
         None => model.files.primary_path(),
     }

@@ -85,8 +85,11 @@ fn extend_virtual_rows(
     }
 }
 
-/// 列表里全部条目的位置，包括还没建出来的行。
+/// 列表里全部条目的位置，包括还没建出来的行。封面视图里是各组的。
 pub(crate) fn listed_slots(model: &ShellViewModel) -> Vec<super::super::files_view::RowSlot> {
+    if model.library_views.shows_groups() {
+        return super::super::files_view::group_slots(model);
+    }
     super::super::files_view::timeline_slots(model).unwrap_or_else(|| packed_slots(model, None))
 }
 

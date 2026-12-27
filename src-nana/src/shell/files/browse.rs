@@ -154,7 +154,7 @@ impl FilesState {
         let mut incoming: Vec<FileRow> = snapshot.entries.iter().map(FileRow::from_entry).collect();
         if append {
             let before = self.rows.len();
-            self.rows = merge_rows(&self.rows, &incoming);
+            self.rows = merge_rows(&self.rows, &incoming).into();
             if self.rows.len() > before {
                 self.scroll_page_armed = false;
             } else {
@@ -165,7 +165,7 @@ impl FilesState {
             }
         } else {
             self.carry_thumbnails(&mut incoming);
-            self.rows = incoming;
+            self.rows = incoming.into();
             self.virtual_rows.clear();
             self.prune_decode_requests();
             self.scroll_page_armed = false;
@@ -286,7 +286,7 @@ impl FilesState {
 
     pub(in crate::shell) fn set_virtual_rows(&mut self, mut rows: Vec<FileRow>) {
         self.carry_thumbnails(&mut rows);
-        self.virtual_rows = rows;
+        self.virtual_rows = rows.into();
         self.virtual_seq += 1;
         self.prune_decode_requests();
         let rows = self.virtual_rows.clone();

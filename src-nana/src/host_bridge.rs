@@ -1,4 +1,4 @@
-//! 剪贴板、外部打开、目录揭示、文件拖出和最小化到托盘。
+//! 读剪贴板、外部打开、目录揭示、文件拖出和最小化到托盘。
 //!
 //! 打开交给系统默认程序：Windows 上直接调 `ShellExecuteW`，不经过 `cmd` 解析命令行。定位文件交给 NanaUI 的
 //! `reveal_in_file_manager`（在所在文件夹里选中）。定位文件夹时 NanaUI 会直接打开该目录，而不是
@@ -30,24 +30,10 @@ pub(crate) fn take_launched(fail: Option<&str>) -> Vec<LaunchRequest> {
     })
 }
 
-/// 写入剪贴板。测试用进程内记录，正式窗口用系统剪贴板。
-pub fn copy_text(text: &str) -> bool {
-    #[cfg(test)]
-    {
-        COPIED.with(|slot| *slot.borrow_mut() = Some(text.to_string()));
-        true
-    }
-    #[cfg(not(test))]
-    {
-        let clipboard = nana_ui::native_shared_clipboard();
-        match nana_ui_platform::write_shared_clipboard(&clipboard, text) {
-            Ok(()) => true,
-            Err(error) => {
-                eprintln!("Nana 写入剪贴板失败：{error:?}");
-                false
-            }
-        }
-    }
+/// 装作系统剪贴板里有这段文字。
+#[cfg(test)]
+pub(crate) fn put_text(text: &str) {
+    COPIED.with(|slot| *slot.borrow_mut() = Some(text.to_string()));
 }
 
 /// 读取剪贴板文本。测试读进程内记录，正式窗口读系统剪贴板。失败记日志并返回空。
@@ -133,7 +119,6 @@ pub fn perform(
                     shell
                         .status
                         .fail(FailureSource::Host, format!("拖出失败：{error}"));
-                    shell.input.external_drag_result = Some(false);
                 }
             }
             HostRequest::Input(HostInputRequest::MinimizeToTray) => match hide_to_tray() {
@@ -233,9 +218,8 @@ fn launch(request: &LaunchRequest) -> Result<(), String> {
     }
 }
 
-/// 程序退出以后收掉它，不留僵尸进程。
-#[cfg(all(not(target_os = "windows"), not(test)))]
-fn reap(mut child: std::process::Child) {
+/// 程序退出以后收掉它，不留僵尸进程。Windows 上没有僵尸进程，放掉句柄就行。
+pub(crate) fn reap(mut child: std::process::Child) {
     let waiting = std::thread::Builder::new()
         .name("launched".into())
         .spawn(move || {
@@ -446,8 +430,6 @@ mod tests {
         );
         assert_eq!(failure(&model), None);
         assert!(model.input.host_requests.is_empty());
-        assert!(copy_text("token"));
-        COPIED.with(|slot| assert_eq!(slot.borrow().as_deref(), Some("token")));
     }
 
     #[test]
@@ -475,31 +457,16 @@ mod tests {
     #[test]
     fn drag_out_and_tray_report_real_failures() {
         let mut model = crate::shell::ShellViewModel::default();
-        model.reduce(crate::shell::ShellMessage::Input(
-            crate::shell::input::InputMessage::StartExternalDrag {
-                paths: vec!["C:\\repo\\a.png".into()],
-                trash: false,
-                backend_kind: "filesystem".into(),
-                repo_root: "C:\\repo".into(),
-            },
-        ));
+        model.input.drag_out(vec!["C:\\repo\\a.png".into()]);
         perform(&mut model, |_, _| Ok(()), |_| Err("OLE".into()), || Ok(()));
         assert_eq!(
             failure(&model),
             Some((FailureSource::Host, "拖出失败：OLE"))
         );
-        assert_eq!(model.input.external_drag_result, Some(false));
         assert!(model.input.host_requests.is_empty());
 
-        model.reduce(crate::shell::ShellMessage::Input(
-            crate::shell::input::InputMessage::StartExternalDrag {
-                paths: vec!["C:\\repo\\a.png".into()],
-                trash: false,
-                backend_kind: "filesystem".into(),
-                repo_root: "C:\\repo".into(),
-            },
-        ));
-        assert_eq!(failure(&model), None, "拖出开始时清掉上一次失败");
+        model.input.drag_out(vec!["C:\\repo\\a.png".into()]);
+        model.status.resolve(FailureSource::Host);
         perform(&mut model, |_, _| Ok(()), |_| Ok(()), || Ok(()));
         assert_eq!(failure(&model), None);
         assert!(model.input.host_requests.is_empty());

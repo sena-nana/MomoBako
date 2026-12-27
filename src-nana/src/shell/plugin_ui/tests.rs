@@ -182,7 +182,7 @@ fn cards_already_on_screen_follow_the_loaded_plugins() {
         .clone();
     row.asset_kind = Some("anime".into());
     row.metadata.insert("episodeNumber".into(), json!(7));
-    model.files.rows = vec![row];
+    model.files.rows = vec![row].into();
     model.files.display_mode = DisplayMode::Grid;
     let mut window = nana_ui::ApplicationWindow::new();
     window.document = crate::acceptance_document_for_model(model.clone()).expect("挂载壳层");

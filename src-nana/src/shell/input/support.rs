@@ -19,8 +19,12 @@ pub const DIALOG_DOWNLOAD_ID: u64 = 5;
 pub const DIALOG_THUMBNAIL_ID: u64 = 6;
 /// 来源认证的缓存目录。和下载目录、添加资源库的编号分开。
 pub const DIALOG_SOURCE_CACHE_ID: u64 = 7;
-/// 资源库压缩包的保存路径。和外部连接 JSON 导出的编号分开。
-pub const DIALOG_REPOSITORY_EXPORT_ID: u64 = 8;
+/// 导出到哪个文件夹。
+pub const DIALOG_TAKE_FOLDER_ID: u64 = 8;
+/// 导出成哪个压缩包。
+pub const DIALOG_TAKE_ARCHIVE_ID: u64 = 12;
+/// 用哪个软件打开。
+pub const DIALOG_TAKE_PROGRAM_ID: u64 = 13;
 /// Eagle 导入页选择 EagleLibrary 目录。和下载目录、添加资源库、缓存目录的编号分开。
 pub const DIALOG_EAGLE_LIBRARY_ID: u64 = 9;
 /// 实况「从文件夹导入」。离屏打不开系统对话框时仍用页内空路径框，编号和它分开。
@@ -216,20 +220,6 @@ pub fn filter_external_import_paths(
         .collect()
 }
 
-/// 拖出使用仓库根拼出的绝对路径。没有根或没有相对路径时为空。
-pub fn absolute_drag_paths(paths: &[String], repo_root: &str) -> Vec<String> {
-    if repo_root.trim().is_empty() {
-        return Vec::new();
-    }
-    paths
-        .iter()
-        .map(|path| normalize_workspace_path(path))
-        .filter(|path| !path.is_empty())
-        .map(|path| join_repository_path(repo_root, &path, None))
-        .filter(|path| !path.is_empty())
-        .collect()
-}
-
 /// 去掉空白的系统拖入路径。
 pub fn dropped_source_paths(paths: &[String]) -> Vec<String> {
     paths
@@ -342,25 +332,32 @@ pub fn import_archive_request() -> FileDialogRequest {
         .filters([FileFilter::new("ZIP", ["zip"])])
 }
 
-/// 选择资源库压缩包的保存路径。只构造请求，不打开系统对话框。
-pub fn repository_export_save_request(
-    file_name: Option<String>,
-    extension: &str,
-) -> FileDialogRequest {
-    let mut request = FileDialogRequest::new(DIALOG_REPOSITORY_EXPORT_ID, FileDialogKind::SaveFile)
-        .title("导出资源库");
-    if let Some(name) = file_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
-        request = request.file_name(name);
+/// 取用要问的：导出的文件夹、压缩包，打开用的软件。
+pub fn take_request(dialog: super::TakeDialog) -> FileDialogRequest {
+    use super::TakeDialog;
+
+    match dialog {
+        TakeDialog::Folder => {
+            FileDialogRequest::new(DIALOG_TAKE_FOLDER_ID, FileDialogKind::PickFolder)
+                .title("导出到哪个文件夹")
+        }
+        TakeDialog::Archive { name } => {
+            FileDialogRequest::new(DIALOG_TAKE_ARCHIVE_ID, FileDialogKind::SaveFile)
+                .title("导出成压缩包")
+                .file_name(name)
+                .filters([FileFilter::new("ZIP", ["zip"])])
+        }
+        TakeDialog::Program => {
+            let request = FileDialogRequest::new(DIALOG_TAKE_PROGRAM_ID, FileDialogKind::OpenFile)
+                .title("用哪个软件打开");
+            // 别的系统上程序没有固定的扩展名。
+            if cfg!(windows) {
+                request.filters([FileFilter::new("软件", ["exe"])])
+            } else {
+                request
+            }
+        }
     }
-    let extension = extension.trim();
-    if !extension.is_empty() {
-        request = request.filters([FileFilter::new("压缩包", [extension])]);
-    }
-    request
 }
 
 /// 选择一张图片作为自定义缩略图。只构造请求，不打开系统对话框。

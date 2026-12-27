@@ -441,7 +441,7 @@ pub(in super::super) fn load_file_browser(
         .map(DirectorySort::parse)
         .transpose()?;
     let sort_values = match &sort {
-        Some(sort) => sort.load_values(&connection, &request.repo_id)?,
+        Some(sort) => sort.load_values(&connection, &request.repo_id, None)?,
         None => MetadataValues::default(),
     };
     let mut applied_sort = request.sort.clone();

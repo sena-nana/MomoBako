@@ -12,7 +12,7 @@ pub(in crate::shell) fn files(unit: &str, count: usize) -> String {
 }
 
 /// 几组：`17 张专辑`。视图没有声明 `unit` 时写「个」和分组字段的名字。
-fn groups(view: &LibraryView, count: usize) -> String {
+pub(super) fn groups(view: &LibraryView, count: usize) -> String {
     match &view.unit {
         Some(unit) => format!("{count} {unit}"),
         None => format!("{count} {DEFAULT_UNIT}{}", field_label(first_key(view))),

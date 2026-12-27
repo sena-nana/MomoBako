@@ -198,7 +198,7 @@ fn finish(model: &mut ShellViewModel, request: &ProgressRecordRequest) {
 /// 预览页读好一段 30 秒的普通音频，正在播放。`progress` 是素材详情带来的进度。
 fn preview(progress: Option<AssetProgress>) -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::SelectedFile);
-    model.files.rows = vec![file_row()];
+    model.files.rows = vec![file_row()].into();
     model.reduce(ShellMessage::SelectFile {
         path: PATH.into(),
         asset_id: Some(ASSET.into()),

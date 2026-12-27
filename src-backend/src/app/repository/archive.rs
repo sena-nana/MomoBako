@@ -66,7 +66,7 @@ impl RepositoryQueryService {
                 .read(move |state| state.resolve_file_path(request));
         }
         let outer = outer_file(&self.runtime, &request.repo_id, &request.path)?;
-        archive_file(&outer, &request.path)
+        archive_file(&outer, &request.path, &|| Ok(())).map(|(file, _)| file)
     }
 
     /// 压缩包里文件的预览来源。访问记在最外面的包上。

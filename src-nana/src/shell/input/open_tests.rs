@@ -18,7 +18,7 @@ use super::InputMessage;
 fn opening_a_virtual_file_uses_its_local_path_and_skips_when_there_is_none() {
     let cache = "D:\\cache\\晴天.mp3";
     let mut source = source_repo();
-    source.files.rows = vec![virtual_row("songs/晴天.mp3", Some(format!("  {cache}  ")))];
+    source.files.rows = vec![virtual_row("songs/晴天.mp3", Some(format!("  {cache}  ")))].into();
     source.inspect.target_path = Some("songs/晴天.mp3".into());
     assert_eq!(
         super::resolve_entry_absolute(&source, "songs/晴天.mp3"),
@@ -45,7 +45,7 @@ fn opening_a_virtual_file_uses_its_local_path_and_skips_when_there_is_none() {
         Some(HostRequest::OpenExternal(request)) if !request.reveal && request.target == cache
     ));
 
-    source.files.rows = vec![virtual_row("songs/晴天.mp3", Some("   ".into()))];
+    source.files.rows = vec![virtual_row("songs/晴天.mp3", Some("   ".into()))].into();
     assert!(
         super::resolve_entry_absolute(&source, "songs/晴天.mp3").is_empty(),
         "空白的本机路径不算"
@@ -91,7 +91,7 @@ fn opening_a_virtual_file_uses_its_local_path_and_skips_when_there_is_none() {
 
     let mut local = ready("repo");
     local.workspace.repositories.push(filesystem_repo("repo"));
-    local.files.rows = vec![virtual_row("photos/cover.png", None)];
+    local.files.rows = vec![virtual_row("photos/cover.png", None)].into();
     local.files.rows[0].is_virtual = false;
     local.inspect.target_path = Some("photos/cover.png".into());
     assert_eq!(

@@ -9,9 +9,10 @@ use crate::services::repository::{
     is_archive_path, AssetDetail, AssetGroupMembers, AssetProgress, CacheSnapshot, ContinueEntry,
     ContinueListRequest, FacetRequest, FacetResponse, FieldProfile, FieldProfileRequest,
     FileBrowserSnapshot, FilePreviewSourceResponse, FileReadRequest, GroupRequest, GroupResponse,
-    MetadataBatchRequest, MetadataBatchResponse, MetadataCandidatesRequest, MetadataUpdateRequest,
-    MetadataUpdateResponse, ProgressMarkRequest, ProgressRecordRequest, RepositorySnapshot,
-    RepositorySummary, ScopeEntriesRequest, SearchRequest, SearchResponse,
+    GroupsSummary, GroupsSummaryRequest, MetadataBatchRequest, MetadataBatchResponse,
+    MetadataCandidatesRequest, MetadataUpdateRequest, MetadataUpdateResponse, ProgressMarkRequest,
+    ProgressRecordRequest, RepositorySnapshot, RepositorySummary, ScopeEntriesRequest,
+    SearchRequest, SearchResponse,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -71,6 +72,12 @@ impl RepositoryQueryService {
     /// 按字段分组。
     pub fn load_groups(&self, request: GroupRequest) -> Result<GroupResponse, String> {
         self.runtime.read(move |state| state.load_groups(request))
+    }
+
+    /// 选中的几组一共有多少文件、多大。
+    pub fn summarize_groups(&self, request: GroupsSummaryRequest) -> Result<GroupsSummary, String> {
+        self.runtime
+            .read(move |state| state.summarize_groups(request))
     }
 
     /// 列出范围或某一组里的文件。

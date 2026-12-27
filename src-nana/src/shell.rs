@@ -291,6 +291,8 @@ pub enum ShellMessage {
     /// 文件夹自己会做的事，见 `watch.rs`。
     Watch(watch::WatchMessage),
     Lookup(lookup::LookupMessage),
+    /// 复制、拖出、用什么打开和导出，见 `take.rs`。
+    Take(take::TakeMessage),
     /// 播放列表成员、下载、回退、会话和播放条。具体分支在 `player::reduce` 里归约。
     Player(player::PlayerMessage),
     /// 设置、插件、日志、任务和仓库动作。具体分支在 `admin::reduce` 里归约。
@@ -452,6 +454,8 @@ pub struct ShellViewModel {
     pub completion: completion::CompletionState,
     /// 联网查信息。
     pub(crate) lookup: lookup::LookupState,
+    /// 正在备的、正在导的和它们的浮层。
+    pub(crate) take: take::TakeState,
     pub player: player::PlayerState,
     pub admin: admin::AdminState,
     /// 开着的插件界面，见 `plugin_ui/session.rs`。
@@ -527,6 +531,7 @@ impl Default for ShellViewModel {
             detail_asks: detail_asks::DetailAsks::default(),
             completion: completion::CompletionState::default(),
             lookup: lookup::LookupState::default(),
+            take: take::TakeState::default(),
             player: player::PlayerState::default(),
             admin: admin::AdminState::default(),
             plugin_ui: plugin_ui::UiSessions::default(),
@@ -737,6 +742,7 @@ mod share_bar;
 mod shell_tint;
 mod startup_view;
 pub(crate) mod status;
+pub(crate) mod take;
 mod title_bar;
 mod view_host;
 mod view_part;

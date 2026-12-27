@@ -279,6 +279,12 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: AdminMessage) {
         } => apply_bundle(model, plugins, api, external),
         AdminMessage::SetCornerStyle(style) => set_corner_style(model, &style),
         AdminMessage::SetCornerRadius(value) => set_corner_radius(model, &value),
+        AdminMessage::CopyFailed(error) => {
+            model.clients.copy_failed();
+            model
+                .status
+                .fail(FailureSource::Settings, format!("复制失败：{error}"));
+        }
         AdminMessage::SetAudioPlayer(plugin_id) => model.set_audio_preference(plugin_id),
         AdminMessage::ToggleLogLevel(level) => {
             model.admin.log_levels = support::toggle_value(&model.admin.log_levels, &level);

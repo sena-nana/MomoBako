@@ -12,11 +12,11 @@ use serde_json::{json, Value};
 
 use super::protocols::*;
 use crate::services::repository::{
-    copy_entries, download_playlist_with_progress_cancellable, draw_until_current,
+    copy_entries, download_playlist_with_progress_cancellable, draw_until_current, free_bytes,
     import_eagle_library, CancellationCheck, DownloaderPlaylistRequest, EntryDeleteRequest,
     EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest, Gather, GatherProgress,
     Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled, PluginLookupHost,
-    RepositoryState,
+    RepositoryState, Take, TakeProgress, TakeRequest,
 };
 use crate::services::runtime::{sync_watched_paths, RepositoryRuntime};
 
@@ -96,11 +96,6 @@ impl<'a> RepositoryTaskExecutor<'a> {
                 events,
                 self.collection_write(|state| state.relocate_repository(decode_request(task)?)),
             ),
-            PROTOCOL_REPOSITORY_EXPORT => finish_operation(
-                task,
-                events,
-                self.write(|state| state.export_repository(decode_request(task)?)),
-            ),
             PROTOCOL_REPOSITORY_SYNC => finish_operation(
                 task,
                 events,
@@ -176,6 +171,7 @@ impl<'a> RepositoryTaskExecutor<'a> {
             PROTOCOL_PLAYBACK_PREPARE => self.prepare_playback(task, events),
             PROTOCOL_PLAYLIST_DOWNLOAD => self.download_playlist(task, events),
             PROTOCOL_METADATA_LOOKUP => self.lookup_metadata(task, events),
+            PROTOCOL_ENTRY_TAKE => self.take_entries(task, events),
             protocol_id => Err(runtime_error(
                 "task.unsupported",
                 protocol_id,
@@ -266,6 +262,29 @@ impl<'a> RepositoryTaskExecutor<'a> {
             locked: &locked,
         };
         let operation = decode_request(task).and_then(|request| collect(&gather, request));
+        finish_operation(task, events, operation)
+    }
+
+    /// 取用：只读资源库，不占写锁。
+    fn take_entries(
+        &self,
+        task: &Task,
+        events: &mut Vec<DomainEvent>,
+    ) -> Result<RunnerResult, RuntimeError> {
+        let operation = decode_request::<TakeRequest>(task).and_then(|request| {
+            let report = |progress: TakeProgress| {
+                if let Err(error) = self.report_live(progress) {
+                    eprintln!("take progress could not be encoded: {error}");
+                }
+            };
+            Take {
+                state: &self.runtime.repository_state,
+                cancellation: self.cancellation,
+                report: &report,
+                free_bytes: &free_bytes,
+            }
+            .run(request)
+        });
         finish_operation(task, events, operation)
     }
 

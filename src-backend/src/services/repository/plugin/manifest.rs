@@ -329,7 +329,7 @@ pub(crate) fn archive_reader_of(
 /// 替宿主打开文件的插件要守的规矩，不合时说明原因。
 ///
 /// 只收独立进程：要处理来路不明的文件，坏文件最多让插件重启，不能带倒宿主。
-fn check_file_handler(
+pub(super) fn check_file_handler(
     manifest: &PluginManifest,
     ability: &str,
     missing: Option<&str>,
@@ -349,7 +349,7 @@ fn check_file_handler(
     ))
 }
 
-fn declared_text(declared: &serde_json::Value, key: &str) -> String {
+pub(super) fn declared_text(declared: &serde_json::Value, key: &str) -> String {
     declared
         .get(key)
         .and_then(|text| text.as_str())
@@ -357,7 +357,7 @@ fn declared_text(declared: &serde_json::Value, key: &str) -> String {
         .to_string()
 }
 
-fn declared_extensions(declared: &serde_json::Value, key: &str) -> Vec<String> {
+pub(super) fn declared_extensions(declared: &serde_json::Value, key: &str) -> Vec<String> {
     declared
         .get(key)
         .and_then(|extensions| extensions.as_array())
@@ -448,6 +448,7 @@ pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [Pl
         let archive_reason = archive_reader_of(manifest).and_then(Result::err);
         let design_reason = design_reader_of(manifest).and_then(Result::err);
         let work_reason = work_reader_of(manifest).and_then(Result::err);
+        let export_reason = exporter_of(manifest).and_then(Result::err);
         let asset_reasons = [ReaderKind::Font, ReaderKind::Model]
             .into_iter()
             .filter_map(|kind| asset_reader_of(manifest, kind).and_then(Result::err))
@@ -460,6 +461,7 @@ pub(in super::super) fn resolve_plugin_manifest_dependencies(manifests: &mut [Pl
             .chain(archive_reason)
             .chain(design_reason)
             .chain(work_reason)
+            .chain(export_reason)
             .chain(asset_reasons)
         {
             manifest.degraded = true;

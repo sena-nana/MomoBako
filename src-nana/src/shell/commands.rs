@@ -41,6 +41,7 @@ use super::inspect::search::finder::FinderMessage;
 use super::library_views::LibraryViewMessage;
 use super::operations::{OperationMessage, operation_message};
 use super::sidebar::{ShortcutId, SidebarMessage, parent_path};
+use super::take::{self, ExportMessage, TakeMessage};
 use super::view_part_overlay::OverlayKey;
 use super::workspace::{MainRegion, StartupStatus, WorkspacePanel};
 use super::{ShellMessage, ShellPage, ShellViewModel, escape_layer};
@@ -142,6 +143,7 @@ impl Command {
         let dialog = |allowed: bool, dialog| {
             (browsing && allowed).then(|| file(FilesMessage::OpenDialog(dialog)))
         };
+        let taking = |message| take::can_take(model).then(|| vec![ShellMessage::Take(message)]);
         match self {
             Self::Search => command(CommandMessage::FocusSearch),
             Self::Filter => Some(vec![ShellMessage::Finder(FinderMessage::OpenMore)]),
@@ -188,7 +190,10 @@ impl Command {
             Self::CreateFolder => {
                 (browsing && files.can_create(&ctx)).then(|| file(FilesMessage::CreateFolderHere))
             }
-            Self::OpenSelected if browsing && model.library_views.selected_group().is_some() => {
+            // 整组不逐个打开里面的文件，都是进入这一组。
+            Self::OpenSelected | Self::OpenUsual
+                if browsing && model.library_views.chosen_groups().is_some() =>
+            {
                 model.library_views.selected_group().map(|group| {
                     vec![ShellMessage::LibraryView(LibraryViewMessage::OpenGroup {
                         group_id: group.group_id.clone(),
@@ -202,6 +207,14 @@ impl Command {
                 .flatten()
                 .map(|path| file(FilesMessage::OpenRow(path))),
             Self::Rename => dialog(files.can_rename(&ctx), FileDialog::Rename),
+            Self::Copy => taking(TakeMessage::Copy),
+            Self::CopyPaths => taking(TakeMessage::CopyPaths),
+            Self::OpenUsual => taking(TakeMessage::OpenUsual),
+            Self::Export => taking(TakeMessage::Export(ExportMessage::OpenSelected)),
+            Self::ExportLibrary => {
+                let export = TakeMessage::Export(ExportMessage::OpenLibrary);
+                Some(vec![ShellMessage::Take(export)])
+            }
             Self::CopyTo => dialog(files.can_transfer(&ctx), FileDialog::Copy),
             Self::Delete => {
                 (browsing && files.can_delete(&ctx)).then(|| file(FilesMessage::RequestDelete))
@@ -209,10 +222,13 @@ impl Command {
             Self::Restore => {
                 (browsing && files.can_restore(&ctx)).then(|| file(FilesMessage::RestoreSelected))
             }
-            Self::SelectAll => (browsing && !files.listed_rows(&ctx).is_empty())
-                .then(|| file(FilesMessage::SelectAll)),
-            Self::ClearSelection => (browsing && !files.selected_paths().is_empty())
-                .then(|| file(FilesMessage::ClearSelection)),
+            Self::SelectAll => (browsing
+                && (model.library_views.shows_groups() || !files.listed_rows(&ctx).is_empty()))
+            .then(|| file(FilesMessage::SelectAll)),
+            Self::ClearSelection => (browsing
+                && (model.library_views.chosen_groups().is_some()
+                    || !files.selected_paths().is_empty()))
+            .then(|| file(FilesMessage::ClearSelection)),
             Self::Undo => operation(OperationMessage::Undo),
             Self::Redo => operation(OperationMessage::Redo),
             _ => None,
@@ -221,7 +237,7 @@ impl Command {
 }
 
 /// 正在看文件列表：文件、回收站或智能文件夹面板，而且没有打开预览页。
-fn browsing(model: &ShellViewModel) -> bool {
+pub(super) fn browsing(model: &ShellViewModel) -> bool {
     matches!(
         model.workspace.panel,
         WorkspacePanel::Files | WorkspacePanel::Trash | WorkspacePanel::SmartFolder

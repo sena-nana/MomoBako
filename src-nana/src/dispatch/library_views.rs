@@ -54,6 +54,24 @@ pub(crate) fn effects(
                     },
                 );
             }
+            LibraryViewEffect::Summarize {
+                generation,
+                request,
+            } => {
+                let done = move |result| {
+                    ShellMessage::LibraryView(LibraryViewMessage::Summarized { generation, result })
+                };
+                spawn_service(
+                    app.services.as_ref(),
+                    context,
+                    "数选中的组",
+                    move |error| done(Err(error)),
+                    |services| {
+                        let query = services.repository_query.clone();
+                        move || done(query.summarize_groups(request))
+                    },
+                );
+            }
             LibraryViewEffect::Entries {
                 generation,
                 purpose,

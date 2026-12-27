@@ -333,17 +333,14 @@ impl FilesState {
         matches: impl Fn(&FileRow) -> bool,
         mut edit: impl FnMut(&mut FileRow),
     ) -> usize {
-        let mut edited = 0;
-        for row in self
-            .rows
-            .iter_mut()
-            .chain(self.virtual_rows.iter_mut())
-            .filter(|row| matches(row))
-        {
-            edit(row);
-            edited += 1;
-        }
-        edited + self.category_rows.edit_where(matches, edit)
+        [
+            &mut self.rows,
+            &mut self.virtual_rows,
+            &mut self.category_rows,
+        ]
+        .into_iter()
+        .map(|rows| rows.edit_where(&matches, &mut edit))
+        .sum()
     }
 }
 

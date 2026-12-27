@@ -195,7 +195,7 @@ impl ViewRequests {
 
     fn reveal_row(&mut self, document: &mut RuntimeDocument, model: &ShellViewModel) -> bool {
         self.waiting -= 1;
-        if let Some(group) = model.library_views.selected_group() {
+        if let Some(group) = model.library_views.primary_group() {
             return self.reveal_group(document, model, &group.group_id);
         }
         let Some(path) = model.files.primary_path() else {

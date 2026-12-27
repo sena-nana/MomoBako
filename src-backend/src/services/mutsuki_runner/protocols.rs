@@ -9,22 +9,22 @@ use crate::services::repository::{
     FileBrowserSnapshot, FileCopyRequest, FileMoveRequest, GatherRequest, GatherResponse,
     MetadataLookupRequest, MetadataLookupResponse, OperationOutcome, OperationRequest,
     OrganizePlanRequest, OrganizeResult, OrganizeRunRequest, RepositoryActionRunRequest,
-    RepositoryActionRunResponse, RepositoryExportRequest, RepositoryExportResponse,
-    RepositoryFolderRequest, RepositoryMutationRequest, RepositoryMutationResponse,
-    RepositoryRelocateRequest, SyncRequest, SyncResult, ThumbnailRequest, ThumbnailResponse,
+    RepositoryActionRunResponse, RepositoryFolderRequest, RepositoryMutationRequest,
+    RepositoryMutationResponse, RepositoryRelocateRequest, SyncRequest, SyncResult, TakeRequest,
+    TakeResponse, ThumbnailRequest, ThumbnailResponse,
 };
 
 pub const PROTOCOL_REPOSITORY_CREATE: &str = "momobako.repository.create";
 pub const PROTOCOL_REPOSITORY_IMPORT: &str = "momobako.repository.import";
 pub const PROTOCOL_REPOSITORY_ATTACH: &str = "momobako.repository.attach";
 pub const PROTOCOL_REPOSITORY_RELOCATE: &str = "momobako.repository.relocate";
-pub const PROTOCOL_REPOSITORY_EXPORT: &str = "momobako.repository.export";
 pub const PROTOCOL_REPOSITORY_SYNC: &str = "momobako.repository.sync";
 pub const PROTOCOL_GATHER: &str = "momobako.entry.gather";
 pub const PROTOCOL_EAGLE_IMPORT: &str = "momobako.eagle.import";
 pub const PROTOCOL_ENTRY_COPY: &str = "momobako.entry.copy";
 pub const PROTOCOL_ENTRY_MOVE: &str = "momobako.entry.move";
 pub const PROTOCOL_ENTRY_DELETE: &str = "momobako.entry.delete";
+pub const PROTOCOL_ENTRY_TAKE: &str = "momobako.entry.take";
 pub const PROTOCOL_OPERATION_APPLY: &str = "momobako.operation.apply";
 pub const PROTOCOL_ORGANIZE_RUN: &str = "momobako.organize.run";
 pub const PROTOCOL_ORGANIZE_PLAN: &str = "momobako.organize.plan";
@@ -70,8 +70,6 @@ task_protocol!(/// 把本地文件夹附加成资源库。
     RepositoryAttach, PROTOCOL_REPOSITORY_ATTACH, RepositoryFolderRequest => RepositoryMutationResponse);
 task_protocol!(/// 资源库换位置。
     RepositoryRelocate, PROTOCOL_REPOSITORY_RELOCATE, RepositoryRelocateRequest => RepositoryMutationResponse);
-task_protocol!(/// 导出资源库。
-    RepositoryExport, PROTOCOL_REPOSITORY_EXPORT, RepositoryExportRequest => RepositoryExportResponse);
 task_protocol!(/// 全量同步资源库。
     RepositorySync, PROTOCOL_REPOSITORY_SYNC, SyncRequest => SyncResult);
 task_protocol!(/// 收东西进资源库：文件、网址、剪贴板图片、截屏、压缩包里的文件。
@@ -84,6 +82,8 @@ task_protocol!(/// 移动条目。
     EntryMove, PROTOCOL_ENTRY_MOVE, FileMoveRequest => FileBrowserSnapshot);
 task_protocol!(/// 删除一个或一批条目。
     EntryDelete, PROTOCOL_ENTRY_DELETE, EntryDeleteRequest => EntryDeleteResponse);
+task_protocol!(/// 把素材交到资源库外面：备给剪贴板、拖放和别的软件，或者导出。
+    EntryTake, PROTOCOL_ENTRY_TAKE, TakeRequest => TakeResponse);
 task_protocol!(/// 撤销或重做一件事。
     OperationApply, PROTOCOL_OPERATION_APPLY, OperationRequest => OperationOutcome);
 task_protocol!(/// 按模板整理：移动用户确认的文件。
@@ -109,13 +109,13 @@ const fn all() -> [&'static str; 19] {
         PROTOCOL_REPOSITORY_IMPORT,
         PROTOCOL_REPOSITORY_ATTACH,
         PROTOCOL_REPOSITORY_RELOCATE,
-        PROTOCOL_REPOSITORY_EXPORT,
         PROTOCOL_REPOSITORY_SYNC,
         PROTOCOL_GATHER,
         PROTOCOL_EAGLE_IMPORT,
         PROTOCOL_ENTRY_COPY,
         PROTOCOL_ENTRY_MOVE,
         PROTOCOL_ENTRY_DELETE,
+        PROTOCOL_ENTRY_TAKE,
         PROTOCOL_OPERATION_APPLY,
         PROTOCOL_ORGANIZE_RUN,
         PROTOCOL_ORGANIZE_PLAN,

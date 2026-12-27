@@ -17,6 +17,9 @@ mod defaults_tests;
 mod design_reader;
 #[cfg(test)]
 mod design_reader_tests;
+mod exporter;
+#[cfg(test)]
+mod exporter_tests;
 mod file_call;
 mod image_decoder;
 #[cfg(test)]
@@ -73,6 +76,7 @@ pub use self::design_reader::{
     draw_design, open_design, plugin_opens_design, retry_design, DesignBoard, DesignFile,
     DesignFont, DesignLayer, DesignLink, DesignPart, DesignPicture, FoundFont,
 };
+pub(crate) use self::exporter::{plugin_exporter, write_with_plugin};
 pub(crate) use self::image_decoder::retry_image_decode;
 pub use self::image_decoder::{
     decode_image_with_plugin, open_animation, plugin_decodes, PluginImage, HOST_ANIMATED,
@@ -377,6 +381,19 @@ fn active_host() -> Result<Arc<MomoPluginRuntime>, String> {
         .map_err(|_| "Momo 插件 Host 状态锁已损坏。".to_string())?
         .clone()
         .ok_or_else(|| "Momo 独立插件 Host 尚未启动。".to_string())
+}
+
+/// 把活交给另一个线程做时包一层：测试只给自己的线程装了宿主，要带过去；产品里什么也不做。
+pub(crate) fn with_this_host<T>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> impl FnOnce() -> T + Send + 'static {
+    #[cfg(test)]
+    let host = TEST_HOST.with(|host| host.borrow().clone());
+    move || {
+        #[cfg(test)]
+        TEST_HOST.with(|slot| *slot.borrow_mut() = host);
+        work()
+    }
 }
 
 pub fn call_plugin(plugin_id: &str, method: &str, payload: Value) -> Result<Value, String> {

@@ -25,7 +25,6 @@ use crate::shell::admin::api::{self, ApiMessage, HttpRequest};
 use crate::shell::admin::source_download::DownloadOutcome;
 use crate::shell::admin::{AdminEffect, AdminMessage, PluginCallOrigin, SourceStep};
 use crate::shell::plugin_ui::PluginUis;
-use crate::shell::status::FailureSource;
 use crate::shell::{CompletionMessage, ShellMessage};
 
 /// 执行管理归约留下的请求。同一次更新里新产生的请求会继续发出去。
@@ -68,13 +67,9 @@ fn dispatch_one(
         AdminEffect::PersistCorners => app.shell.admin.save_corners_file(),
         AdminEffect::SaveSettings => save_settings(app, context),
         AdminEffect::CopyText(text) => {
-            if !crate::host_bridge::copy_text(&text) {
-                eprintln!("Nana 宿主剪贴板写入失败");
-                app.shell.clients.copy_failed();
-                app.shell
-                    .status
-                    .fail(FailureSource::Settings, "复制失败：系统剪贴板写不进去");
-            }
+            super::take::copy_text(app, context, text, |error| {
+                admin(AdminMessage::CopyFailed(error))
+            });
         }
         AdminEffect::RequestOpenDialog => app.shell.input.queue_plugin_dialog(),
         AdminEffect::LoadSettingsBundle => {

@@ -85,6 +85,21 @@ fn places(path: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// 这个地方在哪个盯着的文件夹里，还没有的地方也认。暂停的规则也算：继续以后，这段时间里多出来的会被收走。
+pub(in super::super::super) fn watching(
+    state: &RepositoryState,
+    path: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let wanted = places(path);
+    let rules = Ledger::open(state)?.rules()?.into_iter();
+    let mut sources = rules.map(|rule| rule.source);
+    Ok(sources.find(|source| {
+        let source = places(source);
+        let mut source = source.iter();
+        source.any(|source| wanted.iter().any(|path| path.starts_with(source)))
+    }))
+}
+
 /// 资源库多了一个，或者换了地方：马上看一遍规则，套在一起的当场停下，规则那里会说明。
 pub(in super::super::super) fn libraries_changed(state: &RepositoryState) {
     let nested = || -> Result<Vec<String>, String> {

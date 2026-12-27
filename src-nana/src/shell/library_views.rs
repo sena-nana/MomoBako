@@ -10,21 +10,24 @@
 
 use crate::backend::services::repository::{
     Condition, EntryGroup, EntryScope, Facet, FacetRequest, FacetResponse, FileBrowserSnapshot,
-    GroupRequest, GroupResponse, GroupSelection, ScopeEntriesRequest,
+    GroupRequest, GroupResponse, GroupSelection, GroupsSummary, GroupsSummaryRequest,
+    ScopeEntriesRequest,
 };
 
 use super::ShellViewModel;
 use super::archive_page;
 use super::conditions::fields;
-use super::files::{FileContext, FileRow, FileSort, LibraryRows, SortField};
+use super::files::{FileContext, FileRow, FileSort, LibraryRows, SelectionMode, SortField};
 use super::library_kind::{
     DEFAULT_UNIT, LibraryKind, LibraryView, ViewLayout, entry_sort, library_kinds, recognize,
 };
 use super::workspace::{LibraryCategory, WorkspacePanel};
 
+mod chosen;
 mod reduce;
 pub(super) mod words;
 
+use chosen::Chosen;
 pub(super) use reduce::reduce;
 
 /// 文件第一页读多少，先让人看到东西。
@@ -68,6 +71,11 @@ pub enum LibraryViewEffect {
         purpose: EntriesFor,
         request: ScopeEntriesRequest,
     },
+    /// 数选中的几组一共多少。
+    Summarize {
+        generation: u64,
+        request: GroupsSummaryRequest,
+    },
 }
 
 /// 视图的界面消息和服务结果。
@@ -75,7 +83,15 @@ pub enum LibraryViewEffect {
 pub enum LibraryViewMessage {
     /// 切到一个视图；`None` 是「文件」。
     SelectView(Option<String>),
+    /// 点了一组，按着 Ctrl 和 Shift 时和点文件一样。
     SelectGroup(String),
+    /// 用方向键走到一组。`extend` 时从锚点选到这里。
+    MoveToGroup {
+        group_id: String,
+        extend: bool,
+    },
+    SelectAllGroups,
+    ClearGroups,
     /// 列出这一组的文件。`select_all` 时读完全选，接着批量编辑。
     OpenGroup {
         group_id: String,
@@ -98,6 +114,10 @@ pub enum LibraryViewMessage {
         generation: u64,
         purpose: EntriesFor,
         result: Result<FileBrowserSnapshot, String>,
+    },
+    Summarized {
+        generation: u64,
+        result: Result<GroupsSummary, String>,
     },
 }
 
@@ -140,7 +160,7 @@ pub struct LibraryViewsState {
     missing: usize,
     /// 列表文件的总数，可能比已经读回来的多。
     rows_total: usize,
-    selected: Option<String>,
+    chosen: Chosen,
     /// 打开着的一组。
     opened: Option<EntryGroup>,
     select_all: bool,
@@ -211,18 +231,9 @@ impl LibraryViewsState {
         self.view().and(self.opened.as_ref())
     }
 
-    /// 封面视图里选中的那一组。
-    pub(super) fn selected_group(&self) -> Option<&EntryGroup> {
-        if !matches!(self.body(), Some(ViewBody::Groups(_))) {
-            return None;
-        }
-        let selected = self.selected.as_deref()?;
-        self.groups.iter().find(|group| group.group_id == selected)
-    }
-
     /// 选中那一组的前几个文件，还没读回来时是空的。
     pub(super) fn selected_tracks(&self) -> &[FileRow] {
-        if self.selected.as_deref() == Some(&self.tracks.group_id) {
+        if self.chosen.primary.as_deref() == Some(&self.tracks.group_id) {
             &self.tracks.rows
         } else {
             &[]
@@ -415,7 +426,7 @@ impl LibraryViewsState {
         self.total = 0;
         self.missing = 0;
         self.rows_total = 0;
-        self.selected = None;
+        self.chosen = self.chosen.cleared();
         self.opened = None;
         self.select_all = false;
         self.tracks = Tracks::default();
@@ -594,11 +605,13 @@ fn reload(views: &mut LibraryViewsState, shown: usize) {
         return;
     }
     views.request_content(shown);
-    if let Some(group_id) = views.selected.clone() {
+    if let Some(group_id) = views.chosen.primary.clone() {
         views.request_tracks(&group_id);
     }
 }
 
+#[cfg(test)]
+mod chosen_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]

@@ -241,6 +241,62 @@ fn pack(line: &str, method: &str, asked: &mut std::collections::HashSet<String>)
     Ok(format!("{{\"files\":[{}]}}", replies.join(",")))
 }
 
+/// 假的导出格式：开头写上格式和画质，后面是收到的文件。内容是「坏的」时写不成。
+fn export(line: &str) -> Result<(), String> {
+    let place = |key: &str| value(line, key).unwrap().replace("\\\\", "\\");
+    let source = std::fs::read(place("absolutePath")).unwrap();
+    if source == "坏的".as_bytes() {
+        return Err("这个文件写不成".into());
+    }
+    let mut bytes = format!("{} {}\n", value(line, "format").unwrap(), value(line, "quality").unwrap_or("-")).into_bytes();
+    bytes.extend(source);
+    std::fs::write(place("outputPath"), bytes).unwrap();
+    Ok(())
+}
+
+/// 假的下载：在给的文件夹里写文件。名字是「外面」时报一个不在那里的，「文件夹」和「同名」写成几层，「空」只留
+/// 半截的、什么也不报，「慢」过一会儿才写。
+fn download(line: &str) -> String {
+    let folder = value(line, "path").unwrap().replace("\\\\", "\\");
+    let folder = std::path::Path::new(&folder);
+    let write = |name: &str| {
+        let place = folder.join(name);
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        std::fs::write(&place, "下载的").unwrap();
+        place
+    };
+    let places = match value(line, "name") {
+        Some("外面") => {
+            write("歌.mp3");
+            vec![std::env::current_exe().unwrap()]
+        }
+        Some("文件夹") => {
+            write("碟二/半截.part");
+            write("临时/半截.part");
+            vec![write("碟二/歌.mp3"), write("封面.jpg")]
+        }
+        Some("同名") => {
+            let name = folder.file_name().unwrap().to_str().unwrap();
+            vec![write(&format!("{name}/歌.mp3"))]
+        }
+        Some("空") => {
+            write("半截.part");
+            Vec::new()
+        }
+        Some("慢") => {
+            std::fs::write(folder.join("开始了"), "").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            vec![write("歌.mp3")]
+        }
+        _ => vec![write("歌.mp3")],
+    };
+    let places = places.iter().map(|place| {
+        format!("\"{}\"", place.to_str().unwrap().replace('\\', "\\\\"))
+    });
+    let places = places.collect::<Vec<_>>().join(",");
+    format!("{{\"completed\":[{{\"paths\":[{places}]}}]}}")
+}
+
 /// 默认元数据：一批里有名字带 `crash` 的就退出，名字带「拼图」的说有哪几张图能拼，`.gif` 和 `.facts` 看内容，
 /// 别的都填上歌手。
 fn defaults(line: &str) -> String {
@@ -330,6 +386,17 @@ fn main() {
         };
         if value(&line, "method") == Some("image.decode") {
             reply(format!("\"ok\":true,\"output\":{}", decode(&line)));
+            continue;
+        }
+        if value(&line, "method") == Some("export.write") {
+            reply(match export(&line) {
+                Ok(()) => "\"ok\":true,\"output\":{}".into(),
+                Err(error) => format!("\"ok\":false,\"error\":\"{error}\""),
+            });
+            continue;
+        }
+        if value(&line, "method") == Some("online.get") {
+            reply(format!("\"ok\":true,\"output\":{}", download(&line)));
             continue;
         }
         if value(&line, "method") == Some("image.frames") {

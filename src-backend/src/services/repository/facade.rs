@@ -56,13 +56,6 @@ impl RepositoryState {
         management::configure_netease_repository_cache(self, request)
     }
 
-    pub fn export_repository(
-        &self,
-        request: RepositoryExportRequest,
-    ) -> Result<RepositoryExportResponse, String> {
-        management::export_repository(self, request)
-    }
-
     pub fn load_snapshot(&self, repo_id: &str) -> Result<RepositorySnapshot, String> {
         query::load_snapshot(self, repo_id)
     }
@@ -93,6 +86,11 @@ impl RepositoryState {
     /// 按字段分组。
     pub fn load_groups(&self, request: GroupRequest) -> Result<GroupResponse, String> {
         grouping::load_groups(self, request)
+    }
+
+    /// 选中的几组一共有多少文件、多大。
+    pub fn summarize_groups(&self, request: GroupsSummaryRequest) -> Result<GroupsSummary, String> {
+        grouping::summarize(self, request)
     }
 
     /// 列出范围或某一组里的文件。

@@ -103,7 +103,7 @@ fn model() -> ShellViewModel {
         asset_kind: Some("anime".into()),
         ..file.clone()
     };
-    model.files.rows = vec![row("a1"), row("a2")];
+    model.files.rows = vec![row("a1"), row("a2")].into();
     model.page = crate::shell::ShellPage::SelectedFile;
     model.admin.plugins = vec![manifest()];
     model.admin.plugin_uis = uis(&model.admin.plugins[0]);

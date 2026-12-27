@@ -365,7 +365,7 @@ fn candidate_shapes_follow_the_protocol() {
 /// 单击选中，详情还没回来。
 fn click_card(path: &str, metadata: &Meta) -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
-    model.files.rows = vec![row(path, metadata)];
+    model.files.rows = vec![row(path, metadata)].into();
     model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     model
 }
