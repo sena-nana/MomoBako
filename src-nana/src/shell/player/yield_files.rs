@@ -66,6 +66,10 @@ fn touched(effect: &FilesEffect) -> Option<(&str, Touched, Vec<(String, String)>
         FilesEffect::Organize(OrganizeEffect::Plan(request)) => {
             (&request.repo_id, Touched::Anything, Vec::new())
         }
+        FilesEffect::ApplyOperation {
+            request,
+            moves_files: true,
+        } => (&request.repo_id, Touched::Anything, Vec::new()),
         FilesEffect::Delete { repo_id, paths, .. } => {
             (repo_id, Touched::Paths(paths.clone()), Vec::new())
         }

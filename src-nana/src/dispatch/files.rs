@@ -71,11 +71,12 @@ pub(crate) fn effects(
                 path,
                 new_name,
             } => effects::dispatch_rename(app, context, repo_id, path, new_name),
-            FilesEffect::RenameBatch {
-                repo_id,
-                items,
-                undo,
-            } => rename::dispatch_rename_batch(app, context, repo_id, items, undo),
+            FilesEffect::RenameBatch { repo_id, items } => {
+                rename::dispatch_rename_batch(app, context, repo_id, items)
+            }
+            FilesEffect::ApplyOperation { request, .. } => {
+                super::operations::apply(app, context, request)
+            }
             FilesEffect::Organize(effect) => organize::dispatch(app, context, effect),
             FilesEffect::Copy {
                 repo_id,
@@ -285,9 +286,6 @@ pub(crate) fn effects(
                 asset_ids,
                 change,
             } => batch::dispatch_batch(app, context, repo_id, asset_ids, change),
-            FilesEffect::UndoBatchMetadata { repo_id, changes } => {
-                batch::dispatch_undo(app, context, repo_id, changes)
-            }
             FilesEffect::PersistDisplayMode => {
                 app.shell.files.save_display_mode_file(&display_mode_path())
             }

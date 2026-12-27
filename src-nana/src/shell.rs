@@ -89,6 +89,7 @@ pub(crate) mod font_page;
 pub(crate) mod inspect_lyrics;
 mod menu_focus;
 pub(crate) mod model_page;
+pub(crate) mod operations;
 mod playback_progress;
 pub(crate) mod read_page;
 pub(crate) mod repo_operation;
@@ -273,6 +274,8 @@ pub enum ShellMessage {
     Archive(archive_page::ArchiveMessage),
     /// 「继续」列表和播放进度，见 `continue_list.rs`。
     Continue(continue_list::ContinueMessage),
+    /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
+    Operation(operations::OperationMessage),
     Lookup(lookup::LookupMessage),
     /// 复制、拖出、用什么打开和导出，见 `take.rs`。
     Take(take::TakeMessage),
@@ -394,6 +397,8 @@ pub struct ShellViewModel {
     pub library: library::LibraryAssets,
     /// 没看完、没听完、没读完的条目，见 `continue_list.rs`。
     pub continues: continue_list::ContinueState,
+    /// 撤销、重做和「最近做过的事」，见 `operations.rs`。
+    pub operations: operations::OperationsState,
     pub files: files::FilesState,
     /// 按库类型浏览当前文件夹：专辑、时间线这些，见 `library_views.rs`。
     pub library_views: library_views::LibraryViewsState,
@@ -481,6 +486,7 @@ impl Default for ShellViewModel {
             sidebar: sidebar::SidebarState::default(),
             library: library::LibraryAssets::default(),
             continues: continue_list::ContinueState::default(),
+            operations: operations::OperationsState::default(),
             files: files::FilesState::default(),
             library_views: library_views::LibraryViewsState::default(),
             inspect: inspect::InspectState::default(),

@@ -1,5 +1,6 @@
 //! 批量重命名：模板和序号、不能用的名字不提交、改成以后行和选择跟着换、撤销改回原名。
 
+use super::super::super::operations::tests::answer_moved;
 use super::super::super::{ShellMessage, ShellViewModel};
 use super::super::{BatchMessage, FilesEffect, FilesMessage};
 use super::*;
@@ -78,14 +79,7 @@ fn renamed_files_keep_the_selection_and_can_be_undone() {
     send(&mut model, RenameMessage::SetPattern("新-{原名}".into()));
     model.reduce(ShellMessage::Files(FilesMessage::SubmitDialog));
     let effects = model.files.take_effects();
-    let [
-        FilesEffect::RenameBatch {
-            repo_id,
-            items,
-            undo: false,
-        },
-    ] = effects.as_slice()
-    else {
+    let [FilesEffect::RenameBatch { repo_id, items }] = effects.as_slice() else {
         panic!("应当只排一次批量重命名：{effects:?}");
     };
     assert_eq!(items.len(), 4);
@@ -103,8 +97,8 @@ fn renamed_files_keep_the_selection_and_can_be_undone() {
         &mut model,
         RenameMessage::Finished {
             repo_id: repo_id.clone(),
-            undo: false,
             result: Ok(RenameOutcome {
+                operation_id: Some("op-1".into()),
                 renamed: renamed.clone(),
                 failures: Vec::new(),
             }),
@@ -128,19 +122,11 @@ fn renamed_files_keep_the_selection_and_can_be_undone() {
     );
 
     model.reduce(ShellMessage::Files(FilesMessage::Batch(BatchMessage::Undo)));
-    let effects = model.files.take_effects();
-    let [
-        FilesEffect::RenameBatch {
-            items, undo: true, ..
-        },
-    ] = effects.as_slice()
-    else {
-        panic!("撤销应当再排一次重命名：{effects:?}");
-    };
-    assert!(
-        items
-            .iter()
-            .zip(&renamed)
-            .all(|((path, name), (old, new))| path == new && old.ends_with(name.as_str()))
-    );
+    let back = renamed
+        .iter()
+        .map(|(path, new_path)| (new_path.as_str(), path.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(answer_moved(&mut model, &back), "op-1");
+    assert_eq!(model.files.selected, before, "选择跟着改回去");
+    assert_eq!(model.files.batch_note(), ("已撤销 4 个文件", false));
 }

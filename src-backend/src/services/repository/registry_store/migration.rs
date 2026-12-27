@@ -564,6 +564,9 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
             folders::reconcile_folder_ids(connection, &repo_id)?;
         }
         convert_smart_folders(connection)?;
+        operation::convert_organize_plans(connection)?;
+        // 撤销和重做改由操作记录管，不再逐个素材记走到哪次修订。
+        connection.execute_batch("DROP TABLE IF EXISTS revision_cursors;")?;
     }
     super::super::search_index::create_tables(connection)?;
     connection.execute(

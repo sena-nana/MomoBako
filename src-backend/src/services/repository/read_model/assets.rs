@@ -42,6 +42,7 @@ pub(in super::super) fn load_asset_detail_from_connection(
     repo_id: &str,
     asset_id: &str,
     kinds: &AssetKinds,
+    session_id: &str,
 ) -> Result<AssetDetail, rusqlite::Error> {
     let mut summary = load_asset_summary(connection, repo_id, asset_id)?
         .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows)?;
@@ -57,7 +58,8 @@ pub(in super::super) fn load_asset_detail_from_connection(
     let mut metadata = normalize_metadata_entries(load_metadata_entries(connection, asset_id)?);
     overlay_progress_entries(connection, asset_id, &mut metadata)?;
     let revisions = load_revision_entries(connection, asset_id)?;
-    let (can_undo, can_redo) = load_revision_availability(connection, repo_id, asset_id)?;
+    let (can_undo, can_redo) =
+        operation::load_asset_availability(connection, repo_id, session_id, asset_id)?;
 
     Ok(AssetDetail {
         summary,

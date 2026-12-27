@@ -1,4 +1,4 @@
-//! 插件自带界面的服务调用：取数据、发事件，以及执行和撤销用户确认过的改动。
+//! 插件自带界面的服务调用：取数据、发事件，以及执行用户确认过的改动。
 
 use nana_ui::RuntimeProgramContext;
 
@@ -70,23 +70,6 @@ fn dispatch(
                     move || {
                         let result =
                             plugin.apply_plugin_ui_actions(repo_id.clone(), plugin_id, actions);
-                        finished(repo_id, result)
-                    }
-                },
-            );
-        }
-        UiEffect::Undo { repo_id, done } => {
-            let finished = |repo_id, result| settled(ActionsMessage::Undone { repo_id, result });
-            let lost = repo_id.clone();
-            spawn_service(
-                app.services.as_ref(),
-                context,
-                "插件改动撤销",
-                move |error| finished(lost.clone(), Err(error)),
-                |services| {
-                    let plugin = services.plugin.clone();
-                    move || {
-                        let result = plugin.undo_plugin_ui_actions(repo_id.clone(), done);
                         finished(repo_id, result)
                     }
                 },

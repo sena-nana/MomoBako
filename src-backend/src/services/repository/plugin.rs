@@ -24,7 +24,7 @@ pub use exporter::{export_formats, ExportFormat};
 pub(crate) use exporter::{exporter_of, ExporterContribution};
 pub(crate) use manifest::*;
 pub(crate) use ui::*;
-pub(super) use ui_actions::{apply as apply_ui_actions, undo as undo_ui_actions};
+pub(super) use ui_actions::apply as apply_ui_actions;
 pub(super) use ui_call::call_plugin_ui;
 pub use ui_call::{PLUGIN_UI_CALL_TIMEOUT, PLUGIN_UI_REQUEST_LIMIT};
 

@@ -262,6 +262,9 @@ pub struct FileBatchRenameResponse {
     pub repo_id: String,
     pub renamed: Vec<FileRenamed>,
     pub failures: Vec<FileRenameFailure>,
+    /// 这一批在操作记录里的编号，撤销用；一个也没改成时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

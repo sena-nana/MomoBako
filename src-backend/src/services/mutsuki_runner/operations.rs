@@ -14,9 +14,9 @@ use super::protocols::*;
 use crate::services::repository::{
     download_playlist_with_progress_cancellable, free_bytes, ArchiveExtractProgress,
     ArchiveExtractRequest, CancellationCheck, DownloaderPlaylistRequest, EntryDeleteRequest,
-    EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest, Extraction,
-    FileDeleteRequest, Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled,
-    PluginLookupHost, RepositoryState, Take, TakeProgress, TakeRequest,
+    EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest, Extraction, Lookup,
+    LookupProgress, MetadataLookupRequest, NeverCancelled, PluginLookupHost, RepositoryState, Take,
+    TakeProgress, TakeRequest,
 };
 use crate::services::runtime::{sync_watched_paths, RepositoryRuntime};
 
@@ -150,6 +150,17 @@ impl<'a> RepositoryTaskExecutor<'a> {
                     self.write(|state| self.delete_entries(state, request)),
                 )
             }
+            PROTOCOL_OPERATION_APPLY => finish_operation(
+                task,
+                events,
+                self.write(|state| {
+                    state.apply_operation(
+                        decode_request(task)?,
+                        self.cancellation,
+                        &mut |progress| self.report_live(progress),
+                    )
+                }),
+            ),
             PROTOCOL_ORGANIZE_RUN => finish_operation(
                 task,
                 events,
@@ -203,7 +214,7 @@ impl<'a> RepositoryTaskExecutor<'a> {
         Ok(())
     }
 
-    /// 删除一个或一批条目。一批时逐条删，条目之间可以取消；结果带最后一次删除后的目录快照。
+    /// 删除一个或一批条目。一批算一件事，条目之间可以取消；结果带删除后的目录快照。
     fn delete_entries(
         &self,
         state: &RepositoryState,
@@ -219,24 +230,13 @@ impl<'a> RepositoryTaskExecutor<'a> {
                 mode,
             } => (repo_id, paths, mode),
         };
-        if paths.is_empty() {
-            return Err("no paths were provided for batch deletion".to_string());
-        }
-        let deleted_count = paths.len();
-        let mut snapshot = None;
-        for path in paths {
-            self.cancellation.checkpoint()?;
-            snapshot = Some(state.delete_entry(FileDeleteRequest {
-                repo_id: repo_id.clone(),
-                path,
-                mode: mode.clone(),
-            })?);
-        }
+        let snapshot =
+            state.delete_entries(&repo_id, &paths, mode.as_deref(), self.cancellation)?;
         self.cancellation.checkpoint()?;
         Ok(EntryDeleteResponse {
             repo_id,
-            deleted_count,
-            snapshot,
+            deleted_count: paths.len(),
+            snapshot: Some(snapshot),
         })
     }
 

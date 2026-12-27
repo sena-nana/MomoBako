@@ -7,10 +7,9 @@ use crate::services::repository::{
     PlaylistMembershipIndex, PlaylistMembershipRequest, PlaylistMembershipSnapshot,
     PlaylistMutationRequest, PlaylistMutationResponse, PlaylistSummary,
     RecentAccessHistoryClearRequest, RecentAccessHistoryClearResponse, RepositoryAction,
-    RepositoryActionEnabledRequest, RepositoryActionMutationResponse, RevisionActionRequest,
-    RevisionActionResponse, RevisionRestoreRequest, SmartFolderMutationRequest,
-    SmartFolderMutationResponse, SmartFolderResultSnapshot, SmartFolderTreeNode,
-    SmartFolderUpdateRequest,
+    RepositoryActionEnabledRequest, RepositoryActionMutationResponse, RevisionActionResponse,
+    RevisionRestoreRequest, SmartFolderMutationRequest, SmartFolderMutationResponse,
+    SmartFolderResultSnapshot, SmartFolderTreeNode, SmartFolderUpdateRequest,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -198,22 +197,6 @@ impl RepositoryInteractionService {
     ) -> Result<RecentAccessHistoryClearResponse, String> {
         self.runtime
             .write(move |state| state.clear_recent_access_history(request))
-    }
-
-    pub fn undo_last_revision(
-        &self,
-        request: RevisionActionRequest,
-    ) -> Result<RevisionActionResponse, String> {
-        self.runtime
-            .write(move |state| state.undo_last_revision(request))
-    }
-
-    pub fn redo_last_revision(
-        &self,
-        request: RevisionActionRequest,
-    ) -> Result<RevisionActionResponse, String> {
-        self.runtime
-            .write(move |state| state.redo_last_revision(request))
     }
 
     pub fn restore_revision(

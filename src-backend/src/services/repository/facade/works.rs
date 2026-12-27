@@ -28,9 +28,14 @@ impl RepositoryState {
         )?;
         let kinds = AssetKinds::load(self);
         let asset_id = asset_id_at(&connection, &request.repo_id, &entry_path)?;
-        let detail =
-            load_asset_detail_from_connection(&connection, &request.repo_id, &asset_id, &kinds)
-                .map_err(db_error)?;
+        let detail = load_asset_detail_from_connection(
+            &connection,
+            &request.repo_id,
+            &asset_id,
+            &kinds,
+            &self.session_id,
+        )
+        .map_err(db_error)?;
         let kind = detail
             .asset_kind
             .ok_or_else(|| "没有启用能认出它的素材类型".to_string())?;

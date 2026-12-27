@@ -19,7 +19,7 @@ use crate::backend::services::mutsuki_host::PluginUiCancellation;
 use crate::backend::services::plugin_error::{self, PluginCallError};
 use crate::backend::services::repository::{
     Condition, PluginUiAction, PluginUiCallKind, PluginUiCallRequest, PluginUiCallResponse,
-    PluginUiDone, PluginUiEvent,
+    PluginUiEvent,
 };
 use crate::shell::files::{FileContext, FileRow, FilesMessage};
 use crate::shell::playback_progress::PROGRESS_KEYS;
@@ -154,10 +154,6 @@ pub enum UiEffect {
         repo_id: String,
         plugin_id: String,
         actions: Vec<PluginUiAction>,
-    },
-    Undo {
-        repo_id: String,
-        done: Vec<PluginUiDone>,
     },
 }
 

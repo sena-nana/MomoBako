@@ -83,6 +83,7 @@ pub(super) mod launch_scenes;
 pub(super) mod library_scenes;
 mod lookup_scenes;
 mod model_scenes;
+mod operation_scenes;
 pub(super) mod studio_wall_scene;
 mod take_scenes;
 #[cfg(test)]
@@ -155,6 +156,7 @@ fn all() -> impl Iterator<Item = Scene> {
         facet_scenes::SCENES,
         source_scenes::SCENES,
         continue_scenes::SCENES,
+        operation_scenes::SCENES,
     ]
     .into_iter()
     .flatten()

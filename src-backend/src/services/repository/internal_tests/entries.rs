@@ -424,7 +424,7 @@ fn trash_restore_all_and_empty_keep_directory_metadata() {
         .mutate_trash(TrashMutationRequest {
             repo_id: repo_id.clone(),
             action: "restore".to_string(),
-            path: Some("loose.txt".to_string()),
+            path: Some(trash_path_of(&repo_root, "loose.txt")),
         })
         .expect("file should restore from trash");
     assert!(repo_root.join("loose.txt").exists());
@@ -437,14 +437,16 @@ fn trash_restore_all_and_empty_keep_directory_metadata() {
         })
         .expect("directory should move to trash");
     assert!(!repo_root.join("Scenes").exists());
+    let trashed_scenes = trash_path_of(&repo_root, "Scenes");
     assert!(repository_trash_dir(&repo_root)
-        .join("Scenes/Act1/shot.txt")
+        .join(&trashed_scenes)
+        .join("Act1/shot.txt")
         .exists());
 
     let nested_trash_snapshot = state
         .load_file_browser(FileBrowserRequest {
             repo_id: repo_id.clone(),
-            directory_path: Some("Scenes/Act1".to_string()),
+            directory_path: Some(format!("{trashed_scenes}/Act1")),
             include_tree: Some(false),
             special_location: Some("trash".to_string()),
             offset: None,
@@ -455,7 +457,7 @@ fn trash_restore_all_and_empty_keep_directory_metadata() {
     let nested_entry = nested_trash_snapshot
         .entries
         .iter()
-        .find(|entry| entry.path == "Scenes/Act1/shot.txt")
+        .find(|entry| entry.path == format!("{trashed_scenes}/Act1/shot.txt"))
         .expect("nested trash entry should be listed");
     assert_eq!(
         nested_entry.metadata.get("originalPath"),

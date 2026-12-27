@@ -12,8 +12,8 @@ use super::{
     FilesEffect, InspectEffect, PreviewPixels, ShellMessage, ShellPage, ShellViewModel,
     SidebarMessage, WindowAction, admin, archive_page, commands, completion, conditions,
     continue_list, design_page, files, files_view, font_page, group_list, host_events, image_view,
-    input, inspect, inspect_view, launch_page, library_views, lookup, model_page, player,
-    plugin_ui, read_page, search_collate, sidebar, status, take, tree_sync, waveform,
+    input, inspect, inspect_view, launch_page, library_views, lookup, model_page, operations,
+    player, plugin_ui, read_page, search_collate, sidebar, status, take, tree_sync, waveform,
     workspace_refresh,
 };
 
@@ -78,6 +78,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         ShellMessage::Launch(message) => launch_page::reduce(model, message),
         ShellMessage::Archive(message) => archive_page::reduce(model, message),
         ShellMessage::Continue(message) => continue_list::reduce(model, message),
+        ShellMessage::Operation(message) => operations::reduce(model, message),
         ShellMessage::Completion(message) => completion::reduce(model, message),
         ShellMessage::Lookup(message) => lookup::reduce(model, message),
         ShellMessage::Take(message) => take::reduce(model, message),
@@ -123,6 +124,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
             admin::open_panel(model, panel);
             model.workspace.panel = panel;
             model.leave_settings_page();
+            model.reload_operations();
         }
         ShellMessage::ToggleSidebar => model.workspace.toggle_sidebar(),
         ShellMessage::StartupRetry => {

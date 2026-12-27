@@ -442,7 +442,7 @@ fn note_blocked_parsers(
 }
 
 /// 写：把候选存进各素材的 `providerCandidates`，同一来源的旧候选换掉。每个字段素材上都已经有了的候选不存。
-/// 一个素材一条修订，能和批量编辑一样整批撤销。
+/// 一个素材一条修订。存候选不算用户改了什么，不进操作记录。
 pub(super) fn store_candidates(
     state: &RepositoryState,
     repo_id: &str,
@@ -456,6 +456,7 @@ pub(super) fn store_candidates(
         updated: Vec::new(),
         unchanged_asset_ids: Vec::new(),
         failures: parsed.failures,
+        operation_id: None,
     };
     let mut touched = HashSet::new();
     for (asset_id, candidates) in parsed.found {
