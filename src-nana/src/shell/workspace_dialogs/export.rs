@@ -10,7 +10,7 @@ use nana_ui::{ButtonKind, DialogSize};
 use nana_ui_core::SpacingStep;
 
 use crate::shell::ShellViewModel;
-use crate::shell::files_view::take_card::{estimate, outcome, progress, sentence};
+use crate::shell::files_view::take_card::{estimate, limits, outcome, progress, sentence};
 use crate::shell::take::{ExportMessage, ExportView, TakeMessage, message};
 use crate::shell::view_part_overlay::dialog::{DialogFrame, action_button, footer};
 use crate::shell::view_part_overlay::session::Projected;
@@ -29,7 +29,7 @@ pub(crate) fn export_dialog(model: &ShellViewModel) -> Option<AnyView> {
             // 折行以后最后一行词下面的细线贴着正文区底边，留一点才不被裁掉。
             .with_layout(|layout| tiers::padding(layout, &[Edge::Bottom], SpacingStep::Xxs)),
     )
-    .children((sentence(view), progress(view), outcome(view)));
+    .children((sentence(view), limits(view), progress(view), outcome(view)));
     let buttons = vec![
         action_button(
             move || view.with(|view| view.button.clone()),

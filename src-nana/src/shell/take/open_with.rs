@@ -99,13 +99,22 @@ pub(in crate::shell) fn usual_name(model: &ShellViewModel, extension: &str) -> S
 
 /// 选中的这几个用什么打开：同一种文件写软件的名字，几种混在一起只说平时用的。
 pub(in crate::shell) fn open_label(model: &ShellViewModel) -> String {
-    let paths = chosen_paths(model);
-    let mut kinds = paths.iter().map(|path| extension_of(path));
-    let first = kinds.next().unwrap_or_default();
-    if first.is_empty() || kinds.any(|kind| kind != first) {
+    let extension = model
+        .take
+        .kind
+        .get(super::chosen_key(model), String::new(), || {
+            let paths = chosen_paths(model);
+            let mut kinds = paths.iter().map(|path| extension_of(path));
+            let first = kinds.next().unwrap_or_default();
+            match kinds.all(|kind| kind == first) {
+                true => first,
+                false => String::new(),
+            }
+        });
+    if extension.is_empty() {
         return "用平时的软件打开".into();
     }
-    let name = usual_name(model, &first);
+    let name = usual_name(model, &extension);
     // 英文名字两边空一格，中文的不用。
     if name.starts_with(|first: char| first.is_ascii()) {
         format!("用 {name} 打开")

@@ -334,7 +334,7 @@ mod tests {
 
         let mut files = ready(WorkspacePanel::Files);
         files.files.current_path = "photos".into();
-        files.files.rows = vec![kept_file("photos/a", "a.txt")];
+        files.files.rows = vec![kept_file("photos/a", "a.txt")].into();
         files.files.selected = vec!["photos/a".into()];
         files.files.primary = Some("photos/a".into());
         files.page = crate::shell::ShellPage::FileList;

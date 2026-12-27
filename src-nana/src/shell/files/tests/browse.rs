@@ -37,7 +37,7 @@ fn append_merges_unique_keys_and_has_more_follows_total() {
 fn load_more_is_ignored_without_more_or_while_loading() {
     let mut state = FilesState::default();
     let ctx = writable();
-    state.rows = vec![row("a", "a", "file")];
+    state.rows = vec![row("a", "a", "file")].into();
     state.has_more = false;
     assert!(!state.load_more(&ctx));
     state.has_more = true;
@@ -49,7 +49,7 @@ fn load_more_is_ignored_without_more_or_while_loading() {
 #[test]
 fn stale_browse_keeps_entries() {
     let mut state = FilesState::default();
-    state.rows = vec![row("keep", "keep", "file")];
+    state.rows = vec![row("keep", "keep", "file")].into();
     state.pending = Some(super::super::BrowsePending {
         repo_id: "repo".into(),
         path: "photos".into(),
@@ -71,7 +71,7 @@ fn stale_browse_keeps_entries() {
 #[test]
 fn load_error_keeps_entries() {
     let mut state = FilesState::default();
-    state.rows = vec![row("keep", "keep", "file")];
+    state.rows = vec![row("keep", "keep", "file")].into();
     state.loading = true;
     assert!(state.note_load_failed("读取失败"));
     assert_eq!(state.entry_names(), vec!["keep".to_string()]);
@@ -83,8 +83,8 @@ fn load_error_keeps_entries() {
 #[test]
 fn virtual_views_reject_mutations_and_choose_their_rows() {
     let mut state = FilesState::default();
-    state.rows = vec![row("dir", "dir", "directory"), row("file", "file", "file")];
-    state.virtual_rows = vec![row("smart", "smart", "file")];
+    state.rows = vec![row("dir", "dir", "directory"), row("file", "file", "file")].into();
+    state.virtual_rows = vec![row("smart", "smart", "file")].into();
     state.selected = vec!["file".into()];
     state.primary = Some("file".into());
     let smart = smart_ctx();
@@ -122,7 +122,7 @@ fn virtual_views_reject_mutations_and_choose_their_rows() {
 #[test]
 fn trash_delete_is_permanent_and_trash_rejects_create_and_copy() {
     let mut state = FilesState::default();
-    state.rows = vec![row("gone", "gone", "file")];
+    state.rows = vec![row("gone", "gone", "file")].into();
     state.selected = vec!["gone".into()];
     state.primary = Some("gone".into());
     let trash = trash_ctx();
@@ -158,7 +158,7 @@ fn blank_name_and_blank_import_do_not_mutate() {
 fn mutation_failure_keeps_names_and_dialog() {
     let mut state = FilesState::default();
     let ctx = writable();
-    state.rows = vec![row("keep", "keep", "file")];
+    state.rows = vec![row("keep", "keep", "file")].into();
     assert!(create_file_for(&mut state, &ctx, " draft.txt "));
     assert!(matches!(
         state.take_effects().as_slice(),
@@ -198,7 +198,7 @@ fn mutation_failure_keeps_names_and_dialog() {
 fn mutation_success_uses_snapshot_names_and_category_mismatch_keeps_the_list() {
     let mut state = FilesState::default();
     let ctx = writable();
-    state.rows = vec![row("old", "old", "file")];
+    state.rows = vec![row("old", "old", "file")].into();
     state.selected = vec!["old".into()];
     state.primary = Some("old".into());
     assert!(create_file_for(&mut state, &ctx, "draft.txt"));
@@ -222,7 +222,7 @@ fn mutation_success_uses_snapshot_names_and_category_mismatch_keeps_the_list() {
     assert!(!state.mutating);
 
     let mut category = FilesState::default();
-    category.rows = vec![row("keep", "keep", "file")];
+    category.rows = vec![row("keep", "keep", "file")].into();
     category.current_path = "photos".into();
     category.dialog = FileDialog::Rename;
     category.name_draft = "draft".into();
@@ -249,7 +249,8 @@ fn selection_replace_toggle_range_and_snapshot_prune() {
         row("a", "a", "file"),
         row("b", "b", "file"),
         row("c", "c", "file"),
-    ];
+    ]
+    .into();
     state.select_visible(&ctx, "b", SelectionMode::Replace);
     assert_eq!(state.selected, vec!["b".to_string()]);
     state.select_visible(&ctx, "a", SelectionMode::Toggle);
@@ -285,7 +286,8 @@ fn shift_range_follows_the_folders_then_files_on_screen() {
         row("albums", "albums", "directory"),
         row("b.mp3", "b.mp3", "file"),
         row("covers", "covers", "directory"),
-    ];
+    ]
+    .into();
     state.select_visible(&ctx, "albums", SelectionMode::Replace);
     state.select_visible(&ctx, "b.mp3", SelectionMode::Range);
     assert_eq!(
@@ -536,7 +538,7 @@ fn unknown_display_mode_falls_back_to_adaptive() {
 fn multiple_selection_clears_the_rename_draft() {
     let mut state = FilesState::default();
     let ctx = writable();
-    state.rows = vec![row("a", "a.txt", "file"), row("b", "b.txt", "file")];
+    state.rows = vec![row("a", "a.txt", "file"), row("b", "b.txt", "file")].into();
     state.select_visible(&ctx, "a", SelectionMode::Replace);
     assert!(reduce_open(&mut state, &ctx, FileDialog::Rename));
     assert_eq!(state.name_draft, "a.txt");
@@ -577,7 +579,7 @@ fn writable_requires_write_capability_and_present_repository() {
     locked.writable = false;
     locked.missing = true;
     let mut state = FilesState::default();
-    state.rows = vec![row("a", "a", "file")];
+    state.rows = vec![row("a", "a", "file")].into();
     state.selected = vec!["a".into()];
     state.primary = Some("a".into());
     assert!(!state.can_create(&locked));

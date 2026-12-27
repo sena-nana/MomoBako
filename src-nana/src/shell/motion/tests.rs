@@ -605,7 +605,7 @@ fn controls_fit_the_picture() {
 fn a_card_plays_while_the_pointer_rests_on_it() {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
     let metadata = [("frameCount".to_string(), json!(3))].into();
-    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)];
+    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)].into();
     model.files.has_more = false;
     let formats = Formats::of(&model);
     assert!(formats.plays(&model.files.rows[0]) && known_moving(&model.files.rows[0]));
@@ -644,7 +644,7 @@ fn a_card_plays_while_the_pointer_rests_on_it() {
 fn the_card_layer_follows_the_pointer() {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
     let metadata = [("frameCount".to_string(), json!(3))].into();
-    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)];
+    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)].into();
     model.files.has_more = false;
     let mut harness = ShellHarness::mount_at(model, 1440.0, 900.0);
     let (x, y) = harness.center(harness.keyed("file-row-file:动.gif").expect("卡片"));
@@ -664,7 +664,7 @@ fn the_card_layer_follows_the_pointer() {
 fn a_list_row_does_not_open_the_file() {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
     let metadata = [("frameCount".to_string(), json!(3))].into();
-    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)];
+    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)].into();
     model.files.has_more = false;
     model.files.display_mode = crate::shell::files::DisplayMode::List;
     let mut harness = ShellHarness::mount_at(model, 1440.0, 900.0);
@@ -682,7 +682,7 @@ fn switching_to_the_list_stops_the_card() {
     use crate::shell::files::{DisplayMode, FilesMessage};
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
     let metadata = [("frameCount".to_string(), json!(3))].into();
-    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)];
+    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)].into();
     model.files.has_more = false;
     let hover = MotionMessage::Hover {
         path: "动.gif".into(),

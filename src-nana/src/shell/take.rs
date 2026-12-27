@@ -4,23 +4,31 @@
 //! 导出的去处）。找文件、备文件都在这里：本机上有的直接交；压缩包里的、在线的和要另做画面的，先请后端
 //! （`services/repository/take`）备到暂存文件夹，好了再交。
 //!
+//! 每一次交出去先占一个号（[`TakeState::begin`]），前面还在备的作废；写剪贴板前再核对一次号，先点的不会盖掉后点的。
+//!
 //! - `take/picks.rs`：选中的每一项在哪、有多大、没有本地文件时怎么取；
+//! - `take/overview.rs`：选中的合起来看，记着上一次算的；
 //! - `take/export.rs`：导出那张卡片的归约，`take/export_view.rs` 是它写什么；
 //! - `take/estimate.rs`：导出以后大概多大；
 //! - `take/open_with.rs`：平时用什么打开。
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use super::commands::browsing;
 use super::files::FileContext;
 use super::status::FailureSource;
 use super::{ShellMessage, ShellViewModel};
+use crate::backend::services::repository::CANCELLED;
 use crate::backend::services::repository::{TakeItem, TakeRequest, TakeResponse, TakeTarget};
-use crate::clipboard::ClipboardOffer;
+use crate::clipboard::{self, ClipboardOffer, Turn};
 use crate::open_with::SYSTEM_DEFAULT;
 
 mod estimate;
 mod export;
 mod export_view;
 mod open_with;
+mod overview;
 mod picks;
 
 pub(crate) use export::ExportMessage;
@@ -28,10 +36,13 @@ pub(super) use export::{ExportState, close as close_export};
 pub(super) use export_view::{ExportView, FormatChoice, preparing_text};
 pub(crate) use open_with::OpenMessage;
 pub(super) use open_with::{AppRow, OpenState, OpenView, open_label};
+use overview::{Memo, ScopeKey};
 use picks::{Pick, picks};
 
 /// 用系统默认的软件一次最多打开几个。再多多半是点错了，会一下子弹出一屏窗口。
 const MOST_WINDOWS: usize = 15;
+/// 打开的不是原件时说一句。
+const COPY_ONLY: &str = "打开的是临时取出来的一份，在别的软件里改了不会存回资源库";
 
 #[derive(Clone, Debug)]
 pub enum TakeMessage {
@@ -48,10 +59,10 @@ pub enum TakeMessage {
     },
     /// 不等备文件了。
     CancelPrepare,
-    /// 交给剪贴板或别的软件的结果。
+    /// 交给剪贴板或别的软件的结果。成了的带着已经不在、没交出去的那几个文件。
     Delivered {
         what: &'static str,
-        result: Result<(), String>,
+        result: Result<Vec<String>, String>,
     },
     Export(ExportMessage),
     OpenWith(OpenMessage),
@@ -80,24 +91,15 @@ impl Exit {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum TakeEffect {
     /// 请后端备文件。
-    Prepare {
-        ticket: u64,
-        request: TakeRequest,
-    },
+    Prepare { ticket: u64, request: TakeRequest },
     /// 导出。
-    Export {
-        ticket: u64,
-        request: TakeRequest,
-    },
-    /// 取消正在备的或正在导出的，`phase` 见 `TakeProgress`。
-    Cancel {
-        phase: &'static str,
-    },
-    Clipboard(ClipboardOffer),
+    Export { ticket: u64, request: TakeRequest },
+    /// 取消这个号的备文件或导出，还在排队的也算。
+    Cancel { ticket: u64 },
+    /// `turn` 不是最后一次复制的就不写了。
+    Clipboard { turn: Turn, offer: ClipboardOffer },
     /// 列出能打开这种文件的软件。
-    ListApps {
-        extension: String,
-    },
+    ListApps { extension: String },
     Open {
         app: String,
         extension: String,
@@ -111,6 +113,27 @@ struct Preparing {
     ticket: u64,
     picks: Vec<Pick>,
     exit: Exit,
+    turn: Turn,
+    repo_id: String,
+    /// 开始备的时候这几项是什么样，拖出去的才记。
+    stamps: Vec<Stamp>,
+}
+
+/// 为一次拖出备好的。
+#[derive(Clone, Debug)]
+struct Kept {
+    repo_id: String,
+    paths: Vec<String>,
+    stamps: Vec<Stamp>,
+    files: Vec<String>,
+}
+
+/// 一项备的时候是什么样：原件（压缩包里的看那个包）的大小和修改时间，和列表里写的。变了就要重新备。
+#[derive(Clone, Debug, PartialEq)]
+struct Stamp {
+    original: Option<(u64, std::time::SystemTime)>,
+    bytes: Option<u64>,
+    modified: String,
 }
 
 /// 取用的界面状态。
@@ -119,8 +142,11 @@ pub struct TakeState {
     /// 每次备文件和导出一个号，迟到的结果按号丢掉。
     tickets: u64,
     preparing: Option<Preparing>,
-    /// 上一次为拖出备好的：选的是哪些、文件在哪。松手太早没拖成时，再拖一次不用重备。
-    kept: Option<(Vec<String>, Vec<String>)>,
+    /// 上一次为拖出备好的。松手太早没拖成时，再拖一次不用重备。
+    kept: Option<Kept>,
+    summary: Memo<export_view::Summary>,
+    /// 选中的都是同一种文件时的扩展名，混着时为空。
+    kind: Memo<String>,
     pub(super) export: ExportState,
     pub(super) open: OpenState,
     effects: Vec<TakeEffect>,
@@ -131,10 +157,21 @@ impl TakeState {
         std::mem::take(&mut self.effects)
     }
 
-    /// 取消落空了：导出的按钮恢复可点，可以再取消一次。
-    pub(crate) fn note_cancel_missed(&mut self, phase: &str) {
-        if phase == "export" {
-            self.export.note_cancel_missed();
+    /// 换了资源库：同样的路径已经是别的东西。
+    pub(super) fn forget_kept(&mut self) {
+        self.kept = None;
+    }
+
+    /// 开始新的一次取用：前面还在备的不要了。返回这一次写剪贴板用的号。
+    fn begin(&mut self, exit: &Exit) -> Turn {
+        if let Some(work) = self.preparing.take() {
+            // 后一次顶掉前一次：等的是新要的这些。
+            let ticket = work.ticket;
+            self.effects.push(TakeEffect::Cancel { ticket });
+        }
+        match exit {
+            Exit::Clipboard => clipboard::claim(),
+            _ => Turn::default(),
         }
     }
 
@@ -148,7 +185,11 @@ impl TakeState {
 pub(super) fn can_take(model: &ShellViewModel) -> bool {
     !FileContext::from_model(model).trash
         && (browsing(model) || super::files_view::previewing(model))
-        && !chosen_paths(model).is_empty()
+        && if super::files_view::previewing(model) {
+            model.inspect.open_path().is_some()
+        } else {
+            !model.files.selected_paths().is_empty()
+        }
 }
 
 /// 要取的是哪些：预览页开着时是正在看的，否则是选中的，按列表里的先后。
@@ -163,19 +204,38 @@ pub(super) fn chosen_paths(model: &ShellViewModel) -> Vec<String> {
     }
     let ctx = FileContext::from_model(model);
     let selected = model.files.selected_paths();
+    let mut left = selected.iter().map(String::as_str).collect::<HashSet<_>>();
     let mut paths = model
         .files
         .listed_rows(&ctx)
         .into_iter()
-        .filter(|row| selected.contains(&row.path))
+        .filter(|row| left.remove(row.path.as_str()))
         .map(|row| row.path.clone())
         .collect::<Vec<_>>();
-    for path in selected {
-        if !paths.contains(path) {
-            paths.push(path.clone());
-        }
-    }
+    // 列表里没有的接在后面。
+    let rest = selected.iter().filter(|path| left.remove(path.as_str()));
+    paths.extend(rest.cloned());
     paths
+}
+
+/// 现在要取的是哪些的键，算起来比列出来便宜。
+fn chosen_key(model: &ShellViewModel) -> ScopeKey<'_> {
+    let previewed = super::files_view::previewing(model).then(|| {
+        Cow::Owned(
+            model
+                .inspect
+                .open_path()
+                .map(str::to_string)
+                .into_iter()
+                .collect(),
+        )
+    });
+    ScopeKey::of(model, previewed)
+}
+
+/// 后端认这个号的任务编号。
+pub(crate) fn task_id(ticket: u64) -> String {
+    format!("momobako.take.{ticket}")
 }
 
 pub(super) fn reduce(model: &mut ShellViewModel, message: TakeMessage) {
@@ -185,18 +245,18 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: TakeMessage) {
         TakeMessage::CopyPaths => copy_paths(model),
         TakeMessage::Prepared { ticket, result } => prepared(model, ticket, result),
         TakeMessage::CancelPrepare => {
-            if model.take.preparing.take().is_some() {
-                model
-                    .take
-                    .effects
-                    .push(TakeEffect::Cancel { phase: "stage" });
+            if let Some(Preparing { ticket, .. }) = model.take.preparing.take() {
+                model.take.effects.push(TakeEffect::Cancel { ticket });
             }
         }
-        TakeMessage::Delivered { what, result } => {
-            if let Err(error) = result {
-                fail(model, what, &error);
+        TakeMessage::Delivered { what, result } => match result {
+            Ok(lost) => {
+                if let Some(said) = lost_files(&lost) {
+                    model.status.warn(FailureSource::Host, said);
+                }
             }
-        }
+            Err(error) => fail(model, what, &error),
+        },
         TakeMessage::Export(message) => export::reduce(model, message),
         TakeMessage::OpenWith(message) => open_with::reduce(model, message),
     }
@@ -219,15 +279,7 @@ pub(super) fn hand(model: &mut ShellViewModel, paths: &[String], exit: Exit) {
         return;
     }
     model.status.resolve(FailureSource::Host);
-    if exit == Exit::Drag
-        && let Some((kept, files)) = &model.take.kept
-        && kept == paths
-        && files.iter().all(|file| std::path::Path::new(file).exists())
-    {
-        let files = files.clone();
-        model.input.drag_out(files);
-        return;
-    }
+    let turn = model.take.begin(&exit);
     let local = picks
         .iter()
         .map(|pick| pick.local.clone())
@@ -236,11 +288,15 @@ pub(super) fn hand(model: &mut ShellViewModel, paths: &[String], exit: Exit) {
     let picture =
         exit == Exit::Clipboard && matches!(picks.as_slice(), [pick] if pick.is_picture());
     if let Some(files) = local.filter(|_| !picture) {
-        deliver(model, &picks, exit, files, None);
+        deliver(model, &picks, exit, turn, files, None);
         return;
     }
-    if let Some(pick) = picks.iter().find(|pick| pick.unreachable()) {
-        let reason = format!("「{}」不在这台电脑上，来源也没有下载的办法", pick.name);
+    // 一个也取不到才算失败；只有几个取不到时，别的照样备，取不到的由后端说明。
+    if picks.iter().all(Pick::unreachable) {
+        let reason = match picks.as_slice() {
+            [pick] => format!("「{}」不在这台电脑上，来源也没有下载的办法", pick.name),
+            many => format!("这 {} 项都不在这台电脑上，来源也没有下载的办法", many.len()),
+        };
         fail(model, exit.trouble(), &reason);
         return;
     }
@@ -248,12 +304,22 @@ pub(super) fn hand(model: &mut ShellViewModel, paths: &[String], exit: Exit) {
         eprintln!("Nana 取用时没有资源库");
         return;
     };
-    if model.take.preparing.is_some() {
-        // 后一次顶掉前一次：等的是新要的这些。
-        model
-            .take
-            .effects
-            .push(TakeEffect::Cancel { phase: "stage" });
+    let stamps = match exit {
+        Exit::Drag => stamps(&picks),
+        _ => Vec::new(),
+    };
+    if exit == Exit::Drag
+        && let Some(kept) = &model.take.kept
+        && (&kept.repo_id, &kept.stamps) == (&repo_id, &stamps)
+        && kept.paths == paths
+        && kept
+            .files
+            .iter()
+            .all(|file| std::path::Path::new(file).exists())
+    {
+        let files = kept.files.clone();
+        model.input.drag_out(files);
+        return;
     }
     let ticket = model.take.ticket();
     let request = TakeRequest {
@@ -267,11 +333,39 @@ pub(super) fn hand(model: &mut ShellViewModel, paths: &[String], exit: Exit) {
         ticket,
         picks,
         exit,
+        turn,
+        repo_id: request.repo_id.clone(),
+        stamps,
     });
     model
         .take
         .effects
         .push(TakeEffect::Prepare { ticket, request });
+}
+
+/// 这几项现在是什么样。同一个包只问一次磁盘。
+fn stamps(picks: &[Pick]) -> Vec<Stamp> {
+    let mut asked = HashMap::<&str, Option<(u64, std::time::SystemTime)>>::new();
+    let stamp = |pick| {
+        let Pick {
+            place,
+            bytes,
+            modified,
+            ..
+        }: &Pick = pick;
+        let original = place.as_deref().and_then(|place| {
+            *asked.entry(place).or_insert_with(|| {
+                let info = std::fs::metadata(place).ok()?;
+                Some((info.len(), info.modified().ok()?))
+            })
+        });
+        Stamp {
+            original,
+            bytes: *bytes,
+            modified: modified.clone(),
+        }
+    };
+    picks.iter().map(stamp).collect()
 }
 
 fn items(picks: &[Pick]) -> Vec<TakeItem> {
@@ -288,9 +382,17 @@ fn prepared(model: &mut ShellViewModel, ticket: u64, result: Result<TakeResponse
         eprintln!("Nana 这次备文件已经不要了：{ticket}");
         return;
     }
-    let Some(Preparing { picks, exit, .. }) = model.take.preparing.take() else {
+    let Some(work) = model.take.preparing.take() else {
         return;
     };
+    let Preparing {
+        picks,
+        exit,
+        turn,
+        repo_id,
+        stamps,
+        ..
+    } = work;
     let response = match result {
         Ok(response) => response,
         Err(error) if cancelled(&error) => {
@@ -307,8 +409,12 @@ fn prepared(model: &mut ShellViewModel, ticket: u64, result: Result<TakeResponse
         let reason = trouble.unwrap_or_else(|| "没有可以交出去的文件".into());
         return fail(model, exit.trouble(), &reason);
     }
-    if let Some(trouble) = trouble {
-        model.status.warn(FailureSource::Host, trouble);
+    // 从压缩包里和网上取来的是另一份，在别的软件里存了也回不到资源库。
+    let copied = matches!(exit, Exit::Open(_)) && picks.iter().any(|pick| pick.local.is_none());
+    let said = [trouble, copied.then(|| COPY_ONLY.to_string())];
+    let said = said.into_iter().flatten().collect::<Vec<_>>();
+    if !said.is_empty() {
+        model.status.warn(FailureSource::Host, said.join("。"));
     }
     let files = response
         .files
@@ -316,10 +422,14 @@ fn prepared(model: &mut ShellViewModel, ticket: u64, result: Result<TakeResponse
         .map(|file| file.path)
         .collect::<Vec<_>>();
     if exit == Exit::Drag && response.failed.is_empty() {
-        let paths = picks.iter().map(|pick| pick.listed.clone()).collect();
-        model.take.kept = Some((paths, files.clone()));
+        model.take.kept = Some(Kept {
+            repo_id,
+            paths: picks.iter().map(|pick| pick.listed.clone()).collect(),
+            stamps,
+            files: files.clone(),
+        });
     }
-    deliver(model, &picks, exit, files, response.picture);
+    deliver(model, &picks, exit, turn, files, response.picture);
 }
 
 /// 几个没成，写成一句。
@@ -332,6 +442,15 @@ fn failures(failed: &[crate::backend::services::repository::TakeFailure]) -> Opt
     })
 }
 
+/// 交的时候已经不在的文件，写成一句。
+pub(crate) fn lost_files(lost: &[String]) -> Option<String> {
+    let name = lost.first()?.rsplit(['/', '\\']).next().unwrap_or_default();
+    Some(match lost.len() {
+        1 => format!("「{name}」不在了，没有带上"),
+        many => format!("「{name}」等 {many} 个文件不在了，没有带上"),
+    })
+}
+
 fn leaf(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -341,25 +460,26 @@ fn deliver(
     model: &mut ShellViewModel,
     picks: &[Pick],
     exit: Exit,
+    turn: Turn,
     files: Vec<String>,
     picture: Option<String>,
 ) {
     match exit {
         Exit::Clipboard => {
-            // 都有网址时文字是网址，否则是文件在哪。
+            // 都有网址时文字是网址，否则空着，写的时候填文件在哪。
             let links = picks
                 .iter()
                 .map(|pick| pick.url.clone())
                 .collect::<Option<Vec<_>>>();
-            let text = links.unwrap_or_else(|| files.clone()).join("\n");
+            let offer = ClipboardOffer {
+                files,
+                picture,
+                text: links.unwrap_or_default().join("\n"),
+            };
             model
                 .take
                 .effects
-                .push(TakeEffect::Clipboard(ClipboardOffer {
-                    files,
-                    picture,
-                    text,
-                }));
+                .push(TakeEffect::Clipboard { turn, offer });
         }
         Exit::Drag => model.input.drag_out(files),
         Exit::Open(app) => open_files(model, app, files),
@@ -412,20 +532,27 @@ fn copy_paths(model: &mut ShellViewModel) {
         return;
     }
     let paths = chosen_paths(model);
-    let places = picks(model, &paths)
-        .into_iter()
-        .filter_map(|pick| pick.place)
-        .collect::<Vec<_>>();
+    let picks = picks(model, &paths);
+    let count = picks.len();
+    let places = picks.into_iter().filter_map(|pick| pick.place);
+    let places = places.collect::<Vec<_>>();
     if places.is_empty() {
         return fail(model, "没复制成", "在线的东西还没有本地路径");
     }
+    if places.len() < count {
+        let missing = count - places.len();
+        let said = format!("有 {missing} 个在线的还没有本地路径，没有带上");
+        model.status.warn(FailureSource::Host, said);
+    }
+    let turn = model.take.begin(&Exit::Clipboard);
+    let offer = ClipboardOffer {
+        text: places.join("\n"),
+        ..ClipboardOffer::default()
+    };
     model
         .take
         .effects
-        .push(TakeEffect::Clipboard(ClipboardOffer {
-            text: places.join("\n"),
-            ..ClipboardOffer::default()
-        }));
+        .push(TakeEffect::Clipboard { turn, offer });
 }
 
 fn fail(model: &mut ShellViewModel, what: &str, reason: &str) {
@@ -436,7 +563,7 @@ fn fail(model: &mut ShellViewModel, what: &str, reason: &str) {
 
 /// 后端任务是被取消的，不是失败。
 fn cancelled(error: &str) -> bool {
-    error.contains("repository operation cancelled")
+    error.contains(CANCELLED)
 }
 
 pub(super) fn message(message: TakeMessage) -> ShellMessage {

@@ -165,9 +165,10 @@ fn packed_entries(
 
 /// 怎么拿出去：换个软件打开、复制和导出，对选中的全部生效。
 fn take_entries(model: &ShellViewModel) -> [MenuEntry; 4] {
+    let ready = take::can_take(model);
     let entry = |id, command, icon, message| {
         MenuEntry::command(id, command, model, icon)
-            .disabled(!take::can_take(model))
+            .disabled(!ready)
             .message(MenuAction::Take(message))
     };
     let mut open = entry(

@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::super::files::{DisplayMode, FilesMessage};
 use super::super::input::HeldModifiers;
-use super::super::take::{ExportMessage, OpenMessage, TakeEffect, TakeMessage};
+use super::super::take::{ExportMessage, OpenMessage, TakeEffect, TakeMessage, task_id};
 use super::super::{ShellMessage, ShellViewModel};
 use super::Scene;
 use super::base_scene::{Base, NOW, settle, tagged_file};
@@ -107,10 +107,17 @@ fn chosen_scene() -> ShellViewModel {
 }
 
 /// 后端报的进度。
-fn report(model: &mut ShellViewModel, phase: &str, label: &str, current: u64, total: u64) {
+fn report(
+    model: &mut ShellViewModel,
+    ticket: u64,
+    phase: &str,
+    label: &str,
+    current: u64,
+    total: u64,
+) {
     model.reduce(ShellMessage::TaskProgressLoaded(vec![
         TaskProgressSnapshot {
-            task_id: "task-take".into(),
+            task_id: task_id(ticket),
             protocol_id: PROTOCOL_ENTRY_TAKE.into(),
             status: "running".into(),
             phase: Some(phase.into()),
@@ -141,8 +148,8 @@ fn ticket(model: &mut ShellViewModel) -> u64 {
 fn exporting_scene() -> ShellViewModel {
     let mut model = chosen_scene();
     export(&mut model, ExportMessage::Run);
-    ticket(&mut model);
-    report(&mut model, "export", PLANT, 1, 3);
+    let ticket = ticket(&mut model);
+    report(&mut model, ticket, "export", PLANT, 1, 3);
     model
 }
 
@@ -178,8 +185,8 @@ fn preparing_scene() -> ShellViewModel {
     select(&mut model, &path, false);
     note_selection(&mut model, &path);
     send(&mut model, TakeMessage::Copy);
-    ticket(&mut model);
-    report(&mut model, "stage", &path, 0, 1);
+    let ticket = ticket(&mut model);
+    report(&mut model, ticket, "stage", &path, 0, 1);
     model
 }
 

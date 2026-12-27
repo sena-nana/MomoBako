@@ -79,7 +79,7 @@ pub(super) use reduce::{
     reduce,
 };
 pub use rename_batch::{RenameMessage, RenameOutcome};
-pub(super) use row_list::RowList;
+pub(super) use row_list::{ListedVersion, RowList};
 pub use sort::{FileSort, SortField};
 
 /// 列表行。合并键是 `kind:path`，避免同名文件和文件夹互相覆盖。
@@ -690,8 +690,8 @@ pub struct FilesState {
     /// 缩略图大小。列表模式不用。
     pub(super) thumbnail_scale: ThumbnailScale,
     pub(super) sort: FileSort,
-    pub(super) rows: Vec<FileRow>,
-    pub(super) virtual_rows: Vec<FileRow>,
+    pub(super) rows: RowList,
+    pub(super) virtual_rows: RowList,
     /// `virtual_rows` 是第几份查询结果。
     virtual_seq: u64,
     /// 分类视图正在显示的素材。从仓库摘要筛出来，当前目录的 `rows` 留着，回到「全部」不用再读。
@@ -861,6 +861,23 @@ impl FilesState {
                 LibraryRows::Files => self.category_rows.iter().collect(),
                 LibraryRows::Hidden => Vec::new(),
             }
+        }
+    }
+
+    /// [`Self::listed_rows`] 现在是第几版。一样时行没变过，照它算出来的东西接着用。
+    pub(super) fn listed_version(&self, ctx: &FileContext) -> ListedVersion {
+        let rows = if ctx.smart_folder {
+            &self.virtual_rows
+        } else if ctx.category_virtual || (!ctx.trash && self.library_rows != LibraryRows::Off) {
+            &self.category_rows
+        } else {
+            &self.rows
+        };
+        ListedVersion {
+            rows: rows.version(),
+            edits: rows.edits().len(),
+            hidden: self.library_rows == LibraryRows::Hidden,
+            view: ctx.smart_folder.then(|| self.view_version()).flatten(),
         }
     }
 

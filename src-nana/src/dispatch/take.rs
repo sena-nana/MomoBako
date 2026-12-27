@@ -3,11 +3,11 @@
 use nana_ui::RuntimeProgramContext;
 
 use crate::MomoBakoApplication;
-use crate::backend::services::mutsuki_runner::{EntryTake, PROTOCOL_ENTRY_TAKE};
+use crate::backend::services::mutsuki_runner::EntryTake;
 use crate::backend::services::repository::{TakeRequest, TakeResponse};
 use crate::dispatch::task_guard::{spawn, spawn_service};
 use crate::shell::ShellMessage;
-use crate::shell::take::{ExportMessage, OpenMessage, TakeEffect, TakeMessage};
+use crate::shell::take::{ExportMessage, OpenMessage, TakeEffect, TakeMessage, task_id};
 
 /// 执行取用归约留下的请求。
 pub(crate) fn effects(
@@ -17,19 +17,19 @@ pub(crate) fn effects(
     for effect in app.shell.take.take_effects() {
         match effect {
             TakeEffect::Prepare { ticket, request } => {
-                run(app, context, "备文件", request, move |result| {
+                run(app, context, "备文件", ticket, request, move |result| {
                     TakeMessage::Prepared { ticket, result }
                 });
             }
             TakeEffect::Export { ticket, request } => {
-                run(app, context, "导出", request, move |result| {
+                run(app, context, "导出", ticket, request, move |result| {
                     TakeMessage::Export(ExportMessage::Finished { ticket, result })
                 });
             }
-            TakeEffect::Cancel { phase } => cancel(app, phase),
-            TakeEffect::Clipboard(offer) => {
+            TakeEffect::Cancel { ticket } => cancel(app, ticket),
+            TakeEffect::Clipboard { turn, offer } => {
                 deliver(context, "没复制成", move || {
-                    crate::clipboard::write(&offer)
+                    crate::clipboard::write(turn, &offer)
                 });
             }
             TakeEffect::Open {
@@ -64,7 +64,7 @@ pub(crate) fn effects(
 fn deliver(
     context: &RuntimeProgramContext<ShellMessage>,
     what: &'static str,
-    work: impl FnOnce() -> Result<(), String> + Send + 'static,
+    work: impl FnOnce() -> Result<Vec<String>, String> + Send + 'static,
 ) {
     let done = move |result| ShellMessage::Take(TakeMessage::Delivered { what, result });
     spawn(
@@ -79,6 +79,7 @@ fn run(
     app: &MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
     what: &str,
+    ticket: u64,
     request: TakeRequest,
     done: impl Fn(Result<TakeResponse, String>) -> TakeMessage + Clone + Send + 'static,
 ) {
@@ -87,33 +88,22 @@ fn run(
         move |error| ShellMessage::Take(done(Err(error)))
     };
     spawn_service(app.services.as_ref(), context, what, failed, |services| {
-        let tasks = services.tasks.clone();
+        // 当场占好编号，任务线程还没轮到它时也能取消。
+        let reserved = services.tasks.reserve(task_id(ticket));
         move || {
-            let result = tasks.run::<EntryTake>(request);
+            let result = reserved.and_then(|task| task.run::<EntryTake>(request));
             ShellMessage::Take(done(result.map(|output| output.result)))
         }
     });
 }
 
-/// 取消这个阶段的任务。还没报过进度的分不清是哪个阶段，按没有取消到算：备文件的结果会按号丢掉，
-/// 导出的再点一次。
-fn cancel(app: &mut MomoBakoApplication, phase: &str) {
+/// 取消这个号的任务，还在排队的也算。已经结束的结果随后就到，不用管。
+fn cancel(app: &MomoBakoApplication, ticket: u64) {
     let Some(services) = app.services.as_ref() else {
         eprintln!("Nana 服务没有启动，不能取消");
         return;
     };
-    let active = services.tasks.active_task_ids();
-    let mut cancelled = false;
-    for task in services.tasks.progress_snapshots() {
-        if task.protocol_id == PROTOCOL_ENTRY_TAKE
-            && task.phase.as_deref() == Some(phase)
-            && active.contains(&task.task_id)
-        {
-            cancelled |= services.tasks.cancel(&task.task_id);
-        }
-    }
-    if !cancelled {
-        eprintln!("Nana 这次{phase}还没登记或已经结束，没有可以取消的任务");
-        app.shell.take.note_cancel_missed(phase);
+    if !services.tasks.cancel(&task_id(ticket)) {
+        eprintln!("Nana 第 {ticket} 次取用已经结束，不用取消");
     }
 }

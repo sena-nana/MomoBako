@@ -16,7 +16,7 @@ fn import_with_a_prior_selection_selects_the_imported_entries() {
     };
 
     let mut folder = FilesState::default();
-    folder.rows = vec![row("keep.png", "keep.png", "file")];
+    folder.rows = vec![row("keep.png", "keep.png", "file")].into();
     folder.selected = vec!["keep.png".into()];
     folder.primary = Some("keep.png".into());
     folder.anchor = Some("keep.png".into());
@@ -48,7 +48,7 @@ fn import_with_a_prior_selection_selects_the_imported_entries() {
     assert_eq!(folder.anchor.as_deref(), Some("cover.png"));
 
     let mut plain = FilesState::default();
-    plain.rows = vec![row("keep.png", "keep.png", "file")];
+    plain.rows = vec![row("keep.png", "keep.png", "file")].into();
     assert!(plain.import_picked_sources(&ctx, vec!["D:/incoming/cover.png".into()]));
     plain.reduce(&ctx, finished.clone());
     assert!(plain.apply_browser(
@@ -68,7 +68,7 @@ fn import_with_a_prior_selection_selects_the_imported_entries() {
     );
 
     let mut failed = FilesState::default();
-    failed.rows = vec![row("keep.png", "keep.png", "file")];
+    failed.rows = vec![row("keep.png", "keep.png", "file")].into();
     failed.selected = vec!["keep.png".into()];
     failed.primary = Some("keep.png".into());
     assert!(failed.import_picked_sources(&ctx, vec!["D:/incoming/cover.png".into()]));
@@ -102,7 +102,7 @@ fn import_with_a_prior_selection_selects_the_imported_entries() {
 
     let mut zip = FilesState::default();
     zip.current_path = "inbox".into();
-    zip.rows = vec![row("inbox/old.png", "old.png", "file")];
+    zip.rows = vec![row("inbox/old.png", "old.png", "file")].into();
     zip.selected = vec!["inbox/old.png".into()];
     zip.primary = Some("inbox/old.png".into());
     assert!(zip.import_picked_archive(&ctx, "D:/归档.zip"));
@@ -127,7 +127,7 @@ fn import_with_a_prior_selection_selects_the_imported_entries() {
     assert_eq!(zip.primary.as_deref(), Some("inbox/new.png"));
 
     let mut eagle = FilesState::default();
-    eagle.rows = vec![row("old.png", "old.png", "file")];
+    eagle.rows = vec![row("old.png", "old.png", "file")].into();
     eagle.selected = vec!["old.png".into()];
     eagle.primary = Some("old.png".into());
     assert!(eagle.import_eagle_library(&ctx, "copy", "D:/Eagle.library"));
@@ -146,7 +146,7 @@ fn import_with_a_prior_selection_selects_the_imported_entries() {
     assert_eq!(eagle.selected, vec!["page.png".to_string()]);
 
     let mut dropped = FilesState::default();
-    dropped.rows = vec![row("keep.png", "keep.png", "file")];
+    dropped.rows = vec![row("keep.png", "keep.png", "file")].into();
     dropped.selected = vec!["keep.png".into()];
     dropped.primary = Some("keep.png".into());
     dropped.enqueue_import("repo".into(), None, vec!["C:/drop/clip.png".into()]);
@@ -187,7 +187,8 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
         row("photos", "photos", "directory"),
         row("cover.png", "cover.png", "file"),
         row("page.pdf", "page.pdf", "file"),
-    ];
+    ]
+    .into();
     away.selected = vec!["cover.png".into()];
     away.primary = Some("cover.png".into());
     away.anchor = Some("cover.png".into());
@@ -225,7 +226,8 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
     files.rows = vec![
         row("cover.png", "cover.png", "file"),
         row("page.pdf", "page.pdf", "file"),
-    ];
+    ]
+    .into();
     files.selected = vec!["cover.png".into()];
     files.primary = Some("cover.png".into());
     files.select_only = Some("cover.png".into());
@@ -239,7 +241,7 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
     );
 
     let mut last = FilesState::default();
-    last.rows = vec![row("cover.png", "cover.png", "file")];
+    last.rows = vec![row("cover.png", "cover.png", "file")].into();
     last.selected = vec!["cover.png".into()];
     last.primary = Some("cover.png".into());
     last.enqueue_move("repo".into(), vec!["cover.png".into()], "albums".into());
@@ -251,7 +253,7 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
 
     let mut here = FilesState::default();
     here.current_path = "albums".into();
-    here.rows = vec![row("albums/note.txt", "note.txt", "file")];
+    here.rows = vec![row("albums/note.txt", "note.txt", "file")].into();
     here.selected = vec!["albums/note.txt".into()];
     here.primary = Some("albums/note.txt".into());
     here.enqueue_move(
@@ -287,7 +289,8 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
     failed.rows = vec![
         row("cover.png", "cover.png", "file"),
         row("page.pdf", "page.pdf", "file"),
-    ];
+    ]
+    .into();
     failed.selected = vec!["cover.png".into()];
     failed.primary = Some("cover.png".into());
     failed.enqueue_move("repo".into(), vec!["cover.png".into()], "albums".into());

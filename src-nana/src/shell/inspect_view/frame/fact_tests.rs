@@ -34,7 +34,8 @@ fn preview_stats_follow_the_list_entry_before_the_detail() {
         "4 KB",
         WHEN,
         "linked",
-    ))];
+    ))]
+    .into();
     model.reduce(ShellMessage::Files(FilesMessage::OpenRow(
         "voice/a.mp3".into(),
     )));
@@ -79,7 +80,8 @@ fn preview_stats_stay_on_the_entry_after_the_detail() {
     listed.page = ShellPage::SelectedFile;
     listed.files.rows = vec![FileRow::from_entry(&file_entry(
         path, "mp3", "4 KB", WHEN, "linked",
-    ))];
+    ))]
+    .into();
     listed.reduce(ShellMessage::Files(FilesMessage::OpenRow(path.into())));
     listed.reduce(ShellMessage::AssetDetailLoaded(Ok(asset_detail(
         path,
@@ -139,7 +141,7 @@ fn preview_editor_draft_follows_the_list_entry_not_the_asset_detail() {
     metadata.insert("tagGroups".into(), json!(["列表"]));
     let mut listed = ShellViewModel::default();
     listed.page = ShellPage::SelectedFile;
-    listed.files.rows = vec![FileRow::from_entry(&entry_with(path, metadata))];
+    listed.files.rows = vec![FileRow::from_entry(&entry_with(path, metadata))].into();
     listed.reduce(ShellMessage::Files(FilesMessage::OpenRow(path.into())));
     assert_eq!(
         listed.inspect.draft_comment(),
@@ -196,7 +198,7 @@ fn preview_editor_draft_follows_the_list_entry_not_the_asset_detail() {
     let mut clicked = ShellViewModel::default();
     let mut meta = BTreeMap::new();
     meta.insert("note".into(), json!("列表备注"));
-    clicked.files.rows = vec![FileRow::from_entry(&entry_with(path, meta))];
+    clicked.files.rows = vec![FileRow::from_entry(&entry_with(path, meta))].into();
     clicked.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     clicked.reduce(ShellMessage::AssetDetailLoaded(Ok(editor_detail(
         path,
@@ -235,7 +237,8 @@ fn recorded_rows_follow_the_detail_overlay_and_the_preview_list() {
     clicked.files.rows = vec![FileRow::from_entry(&entry_with(
         path,
         list_recorded_metadata(),
-    ))];
+    ))]
+    .into();
     clicked.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     assert!(
         !super::super::super::files_view::previewing(&clicked),
@@ -251,7 +254,8 @@ fn recorded_rows_follow_the_detail_overlay_and_the_preview_list() {
     mismatched.files.rows = vec![FileRow::from_entry(&entry_with(
         path,
         list_recorded_metadata(),
-    ))];
+    ))]
+    .into();
     mismatched.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     mismatched.reduce(ShellMessage::AssetDetailLoaded(Ok(recorded_detail(
         path,
@@ -271,7 +275,8 @@ fn recorded_rows_follow_the_detail_overlay_and_the_preview_list() {
     matched_model.files.rows = vec![FileRow::from_entry(&entry_with(
         path,
         list_recorded_metadata(),
-    ))];
+    ))]
+    .into();
     matched_model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     matched_model.reduce(ShellMessage::AssetDetailLoaded(Ok(recorded_detail(
         path, "asset",
@@ -296,7 +301,8 @@ fn recorded_rows_follow_the_detail_overlay_and_the_preview_list() {
     preview.files.rows = vec![FileRow::from_entry(&entry_with(
         path,
         list_recorded_metadata(),
-    ))];
+    ))]
+    .into();
     preview.reduce(ShellMessage::Files(FilesMessage::OpenRow(path.into())));
     preview.reduce(ShellMessage::AssetDetailLoaded(Ok(recorded_detail(
         path, "asset",
@@ -730,7 +736,7 @@ fn page(path: &str, filename: &str, extension: &str) -> PlaylistDetail {
 /// 单击选中一条 ASMR 文件，插件用验收底子里的资源库扩展。详情还没回来。
 fn asmr_card(path: &str, metadata: BTreeMap<String, serde_json::Value>) -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
-    model.files.rows = vec![FileRow::from_entry(&entry_with(path, metadata))];
+    model.files.rows = vec![FileRow::from_entry(&entry_with(path, metadata))].into();
     model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     model
 }

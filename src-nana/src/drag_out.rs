@@ -8,12 +8,14 @@ use std::cell::RefCell;
 
 use crate::shell::ShellViewModel;
 use crate::shell::status::FailureSource;
+use crate::shell::take::lost_files;
 
 /// 系统拖放怎么结束的。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 enum Outcome {
-    Dragged,
+    /// 拖完了，带着已经不在、没拖出去的文件。
+    Dragged(Vec<String>),
     /// 备文件要一会儿，备好时鼠标已经松开了。这时开始拖放会黏在指针上。
     Released,
 }
@@ -28,7 +30,13 @@ pub fn apply_result(shell: &mut ShellViewModel) {
         return;
     };
     match result {
-        Ok(Outcome::Dragged) => {}
+        Ok(Outcome::Dragged(lost)) => match lost_files(&lost) {
+            Some(said) => {
+                eprintln!("Nana 拖出时少了文件：{lost:?}");
+                shell.status.warn(FailureSource::Host, said);
+            }
+            None => return,
+        },
         Ok(Outcome::Released) => {
             eprintln!("Nana 文件备好以前鼠标已经松开，没有开始拖出");
             shell
@@ -47,24 +55,30 @@ pub fn apply_result(shell: &mut ShellViewModel) {
 
 /// 在窗口线程上发起系统拖放。排队成功只表示请求已交给宿主，结果稍后由 `apply_result` 写回。
 pub fn queue(window: &nana_ui::WindowHandle, paths: &[String]) -> Result<(), String> {
-    let files = file_list(paths)?;
+    let (files, lost) = file_list(paths)?;
     #[cfg(windows)]
     {
-        queue_windows(window, files)
+        queue_windows(window, files, lost)
     }
     #[cfg(not(windows))]
     {
-        let _ = (window, files);
+        let _ = (window, files, lost);
         eprintln!("Nana 当前平台没有文件拖出接口");
         Err("当前平台没有文件拖出接口".into())
     }
 }
 
-fn file_list(paths: &[String]) -> Result<Vec<std::path::PathBuf>, String> {
+/// 要拖的，和已经不在的。只差几个时别的照拖；全都不在时照原样交给系统，由它说失败。
+fn file_list(paths: &[String]) -> Result<(Vec<std::path::PathBuf>, Vec<String>), String> {
     if paths.is_empty() || paths.iter().all(|path| path.trim().is_empty()) {
         return Err("没有可拖出的绝对路径".into());
     }
-    Ok(paths.iter().map(std::path::PathBuf::from).collect())
+    let (here, lost) = crate::clipboard::present(paths);
+    let (files, lost) = match here.is_empty() {
+        true => (paths.to_vec(), Vec::new()),
+        false => (here, lost),
+    };
+    Ok((files.iter().map(std::path::PathBuf::from).collect(), lost))
 }
 
 /// 鼠标还按着。左右键对调时系统报的是物理按键，两个都看。
@@ -82,6 +96,7 @@ fn button_held() -> bool {
 fn queue_windows(
     window: &nana_ui::WindowHandle,
     files: Vec<std::path::PathBuf>,
+    lost: Vec<String>,
 ) -> Result<(), String> {
     use nana_ui::DesktopWindowHandleExt;
 
@@ -104,7 +119,7 @@ fn queue_windows(
                 ..drag::Options::default()
             },
         )
-        .map(|_| Outcome::Dragged)
+        .map(|_| Outcome::Dragged(lost))
         .map_err(|error| error.to_string());
         RESULT.with(|slot| *slot.borrow_mut() = Some(result));
         let _ = redraw.request_redraw();
@@ -129,7 +144,7 @@ mod tests {
             file_list(&[" ".into()]).unwrap_err(),
             "没有可拖出的绝对路径"
         );
-        assert_eq!(file_list(&["C:\\a.png".into()]).unwrap().len(), 1);
+        assert_eq!(file_list(&["C:\\a.png".into()]).unwrap().0.len(), 1);
     }
 
     /// 失败和松手太早写进状态区，拖完了不用说。
@@ -144,9 +159,14 @@ mod tests {
             (FailureSource::Host, "拖出失败：OLE")
         );
         shell.status.resolve(FailureSource::Host);
-        RESULT.with(|slot| *slot.borrow_mut() = Some(Ok(Outcome::Dragged)));
+        RESULT.with(|slot| *slot.borrow_mut() = Some(Ok(Outcome::Dragged(Vec::new()))));
         apply_result(&mut shell);
         assert!(shell.status.failure().is_none());
+        let lost = vec!["C:\\库\\a.png".to_string()];
+        RESULT.with(|slot| *slot.borrow_mut() = Some(Ok(Outcome::Dragged(lost))));
+        apply_result(&mut shell);
+        let warning = shell.status.failure().expect("少了的要说一声");
+        assert!(warning.message.contains("「a.png」不在了"));
         RESULT.with(|slot| *slot.borrow_mut() = Some(Ok(Outcome::Released)));
         apply_result(&mut shell);
         let warning = shell.status.failure().expect("松手太早要说一声");

@@ -38,27 +38,29 @@ pub(crate) fn resolve_entry_absolute(model: &super::ShellViewModel, path: &str) 
     // 压缩包里的东西在磁盘上就是那个包。
     let path = super::archive_page::outer(path);
     let facts = entry_host_facts(model, path);
-    if let Some(local) = facts
-        .local
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return local.to_string();
+    Filesystem::of(model).absolute(path, facts.virtual_entry, facts.local.as_deref())
+}
+
+/// 当前仓库是本地文件系统时它的根，把条目换成绝对路径用。一次要换很多条时只取一次。
+pub(super) struct Filesystem(Option<String>);
+
+impl Filesystem {
+    pub(super) fn of(model: &super::ShellViewModel) -> Self {
+        let repository = model.workspace.active_repository();
+        let local = repository.filter(|item| repository_is_filesystem(item));
+        Self(local.map(|item| item.path.clone()))
     }
-    let filesystem = model
-        .workspace
-        .active_repository()
-        .is_some_and(repository_is_filesystem);
-    if facts.virtual_entry || !filesystem {
-        return String::new();
+
+    /// 已经知道这条的本机路径和是不是虚拟条目时，照 [`resolve_entry_absolute`] 的规矩定。
+    pub(super) fn absolute(&self, path: &str, virtual_entry: bool, local: Option<&str>) -> String {
+        if let Some(local) = local.map(str::trim).filter(|local| !local.is_empty()) {
+            return local.to_string();
+        }
+        match &self.0 {
+            Some(root) if !virtual_entry => repository_absolute(root, path),
+            _ => String::new(),
+        }
     }
-    let root = model
-        .workspace
-        .active_repository()
-        .map(|item| item.path.clone())
-        .unwrap_or_default();
-    repository_absolute(&root, path)
 }
 
 struct EntryHostFacts {

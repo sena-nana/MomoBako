@@ -204,7 +204,7 @@ pub(crate) const TABLE: [Entry; 43] = [
         "take.export-library",
         "导出整个资源库",
     )
-    .known_as("备份 打包"),
+    .known_as("打包"),
     entry(
         Command::Undo,
         "edit.undo",

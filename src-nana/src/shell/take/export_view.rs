@@ -3,13 +3,14 @@
 use super::super::ShellViewModel;
 use super::super::inspect_library::format_original_size;
 use super::super::media_formats;
-use super::export::{Done, scope};
-use super::{Pick, estimate, leaf, picks};
-use crate::backend::services::mutsuki_runner::PROTOCOL_ENTRY_TAKE;
+use super::export::{Done, shows_card};
+use super::overview::ScopeKey;
+use super::picks::descriptions;
+use super::{Pick, chosen_paths, estimate, leaf, task_id};
 use crate::backend::services::repository::{TakeNaming, TakeResponse, export_formats};
 
 /// 没导成的最多列几个，其余只写数目。
-const MOST_LINES: usize = 5;
+pub(super) const MOST_LINES: usize = 5;
 
 /// 「存成」里的一项。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -47,6 +48,8 @@ pub(in crate::shell) struct ExportView {
     pub naming: TakeNaming,
     /// 整库导出不编号。
     pub names: bool,
+    /// 整库导出时说清楚它不能当备份。
+    pub limits: String,
     pub metadata: bool,
     pub estimate: String,
     pub note: String,
@@ -56,6 +59,39 @@ pub(in crate::shell) struct ExportView {
     pub trouble: Vec<String>,
     /// 有导出来的东西可以看。
     pub output: bool,
+}
+
+/// 选中的合起来看，选的和设置没变时不重算。
+#[derive(Debug)]
+pub(super) struct Summary {
+    paths: Vec<String>,
+    estimate: String,
+    note: String,
+}
+
+impl Summary {
+    fn of(model: &ShellViewModel, paths: Vec<String>, format: &FormatChoice) -> Self {
+        let choices = &model.settings.export;
+        let (mut estimate, mut said) = (String::new(), String::new());
+        if !is_library(&paths) {
+            let picks = descriptions(model, &paths);
+            let id = format.id.as_deref();
+            let bytes = estimate::bytes(&picks, id, choices.max_edge, choices.quality);
+            if let Some(bytes) = bytes {
+                estimate = format!("约 {}", format_original_size(Some(bytes as f64)));
+            }
+            said = note(&picks, format, choices.max_edge.is_some());
+        }
+        Self {
+            paths,
+            estimate,
+            note: said,
+        }
+    }
+}
+
+fn is_library(paths: &[String]) -> bool {
+    matches!(paths, [path] if path.is_empty())
 }
 
 /// 能存成的格式：原来的、宿主自己写的、插件写的。
@@ -102,39 +138,32 @@ impl ExportView {
         if model.take.export.dialog.is_some() {
             return Self::default();
         }
-        scope(model).map_or_else(Self::default, |paths| Self::of(model, &paths))
+        if !shows_card(model) {
+            return Self::default();
+        }
+        Self::of(model, super::chosen_key(model), || chosen_paths(model))
     }
 
     /// 对话框里的那一张。
     pub(in crate::shell) fn dialog(model: &ShellViewModel) -> Option<Self> {
         let paths = model.take.export.dialog.as_ref()?;
-        Some(Self::of(model, paths))
+        let key = ScopeKey::of(model, Some(paths.into()));
+        Some(Self::of(model, key, || paths.clone()))
     }
 
-    fn of(model: &ShellViewModel, paths: &[String]) -> Self {
-        let library = matches!(paths, [path] if path.is_empty());
+    fn of(model: &ShellViewModel, key: ScopeKey<'_>, paths: impl FnOnce() -> Vec<String>) -> Self {
         let choices = &model.settings.export;
         let format = chosen_format(model);
-        let picks = if library {
-            Vec::new()
-        } else {
-            picks(model, paths)
-        };
-        let bytes = (!library)
-            .then(|| {
-                estimate::bytes(
-                    &picks,
-                    format.id.as_deref(),
-                    choices.max_edge,
-                    choices.quality,
-                )
-            })
-            .flatten();
+        let options = format!("{format:?} {:?} {}", choices.max_edge, choices.quality);
+        let summary = &model.take.summary;
+        let summary = summary.get(key, options, || Summary::of(model, paths(), &format));
+        let paths = &summary.paths;
+        let library = is_library(paths);
         let state = &model.take.export;
         let done = state
             .done
             .as_ref()
-            .filter(|done| done.paths == paths && state.running.is_none());
+            .filter(|done| done.paths == *paths && state.running.is_none());
         let (done_text, trouble) = done.map(outcome).unwrap_or_default();
         Self {
             shown: true,
@@ -143,7 +172,7 @@ impl ExportView {
             } else {
                 format!("导出 {} 项", paths.len())
             },
-            note: note(&picks, &format, choices.max_edge.is_some()),
+            note: summary.note.clone(),
             // 照原来的格式只改大小时，JPEG 也要重新压一遍，不过不拿它来问。
             asks_quality: format.quality,
             format: format.label,
@@ -157,10 +186,13 @@ impl ExportView {
             archive: choices.archive && choices.place.is_some(),
             naming: choices.naming,
             names: !library,
+            limits: match (library, choices.metadata) {
+                (false, _) => String::new(),
+                (true, true) => "带上标签、评分、备注和来源，没有分组和历史，不能当备份用".into(),
+                (true, false) => "只有文件，没有标签、分组和历史，不能当备份用".into(),
+            },
             metadata: choices.metadata,
-            estimate: bytes.map_or_else(String::new, |bytes| {
-                format!("约 {}", format_original_size(Some(bytes as f64)))
-            }),
+            estimate: summary.estimate.clone(),
             running: progress(model),
             done: done_text,
             trouble,
@@ -174,6 +206,10 @@ fn written(done: &Done) -> Option<&TakeResponse> {
         .as_ref()
         .ok()
         .filter(|response| response.output.is_some() && !response.files.is_empty())
+}
+
+fn file_name(place: &str) -> &str {
+    place.rsplit(['/', '\\']).next().unwrap_or(place)
 }
 
 /// 路径只写最后两段，太长读不完。
@@ -233,6 +269,15 @@ fn outcome(done: &Done) -> (String, Vec<String>) {
             format_original_size(Some(response.bytes as f64))
         ),
     };
+    if let Some((wanted, made)) = done
+        .archive
+        .as_deref()
+        .zip(response.output.as_deref())
+        .map(|(wanted, made)| (file_name(wanted), file_name(made)))
+        .filter(|(wanted, made)| wanted != made)
+    {
+        text.push_str(&format!("。原来的「{wanted}」没动，这次存成「{made}」"));
+    }
     // 动图只留第一帧这一类，说一句就够了。
     let noted = response
         .files
@@ -261,7 +306,7 @@ fn outcome(done: &Done) -> (String, Vec<String>) {
 /// 正在导的进度，从任务快照里取。
 fn progress(model: &ShellViewModel) -> Option<ProgressView> {
     let running = model.take.export.running.as_ref()?;
-    let task = task(model, "export");
+    let task = task(model, &running.task_id());
     let text = if running.cancelling {
         "正在取消".into()
     } else {
@@ -276,10 +321,9 @@ fn progress(model: &ShellViewModel) -> Option<ProgressView> {
 
 type Task = crate::backend::services::repository::TaskProgressSnapshot;
 
-fn task<'a>(model: &'a ShellViewModel, phase: &str) -> Option<&'a Task> {
-    model.task_progress.iter().find(|task| {
-        task.protocol_id == PROTOCOL_ENTRY_TAKE && task.phase.as_deref() == Some(phase)
-    })
+/// 这一次的任务。按编号认，上一次的快照还留着也不会看错。
+fn task<'a>(model: &'a ShellViewModel, id: &str) -> Option<&'a Task> {
+    model.task_progress.iter().find(|task| task.task_id == id)
 }
 
 /// 「正在导出 3/10，晨雾山谷.png」。
@@ -299,10 +343,12 @@ fn task_text(what: &str, task: Option<&Task>) -> String {
 
 /// 正在备要交出去的文件时写什么。没有在备、或者一下子就好用不着说的，为空。
 pub(in crate::shell) fn preparing_text(model: &ShellViewModel) -> String {
-    if model.take.preparing.is_none() {
+    let Some(work) = &model.take.preparing else {
         return String::new();
-    }
-    task(model, "stage").map_or_else(String::new, |task| task_text("正在备文件", Some(task)))
+    };
+    task(model, &task_id(work.ticket))
+        .filter(|task| task.phase.is_some())
+        .map_or_else(String::new, |task| task_text("正在备文件", Some(task)))
 }
 
 #[cfg(test)]

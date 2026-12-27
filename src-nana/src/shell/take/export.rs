@@ -52,12 +52,21 @@ pub(super) struct Running {
     ticket: u64,
     pub(super) paths: Vec<String>,
     pub(super) cancelling: bool,
+    /// 打包成 ZIP 时要存的位置。
+    archive: Option<String>,
+}
+
+impl Running {
+    pub(super) fn task_id(&self) -> String {
+        super::task_id(self.ticket)
+    }
 }
 
 /// 上一次导完的结果，对着同一批东西时才显示。
 #[derive(Clone, Debug)]
 pub(super) struct Done {
     pub(super) paths: Vec<String>,
+    pub(super) archive: Option<String>,
     pub(super) result: Result<TakeResponse, String>,
 }
 
@@ -71,14 +80,6 @@ pub struct ExportState {
     run_after_place: bool,
 }
 
-impl ExportState {
-    pub(super) fn note_cancel_missed(&mut self) {
-        if let Some(running) = &mut self.running {
-            running.cancelling = false;
-        }
-    }
-}
-
 /// 整个资源库。
 fn library() -> Vec<String> {
     vec![String::new()]
@@ -89,10 +90,14 @@ pub(super) fn scope(model: &ShellViewModel) -> Option<Vec<String>> {
     if let Some(paths) = &model.take.export.dialog {
         return Some(paths.clone());
     }
-    let shown = !FileContext::from_model(model).trash
+    shows_card(model).then(|| chosen_paths(model))
+}
+
+/// 选了几项时详情里有那张卡片。
+pub(super) fn shows_card(model: &ShellViewModel) -> bool {
+    !FileContext::from_model(model).trash
         && !super::super::files_view::previewing(model)
-        && model.files.selected_paths().len() > 1;
-    shown.then(|| chosen_paths(model))
+        && model.files.selected_paths().len() > 1
 }
 
 pub(super) fn reduce(model: &mut ShellViewModel, message: ExportMessage) {
@@ -124,8 +129,8 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ExportMessage) {
         ExportMessage::Cancel => match &mut model.take.export.running {
             Some(running) if !running.cancelling => {
                 running.cancelling = true;
-                let phase = "export";
-                model.take.effects.push(TakeEffect::Cancel { phase });
+                let ticket = running.ticket;
+                model.take.effects.push(TakeEffect::Cancel { ticket });
             }
             _ => eprintln!("Nana 没有可以取消的导出"),
         },
@@ -209,11 +214,13 @@ pub(super) fn convert(model: &ShellViewModel) -> Option<TakeConvert> {
     if format.id.is_none() && choices.max_edge.is_none() {
         return None;
     }
+    // 藏着的画质不起作用：照原来的格式时没有地方看、也没有地方改它。
+    let quality = format.quality.then_some(choices.quality);
     Some(TakeConvert {
         format: format.id,
         plugin_id: format.plugin_id,
         max_edge: choices.max_edge,
-        quality: Some(choices.quality),
+        quality,
     })
 }
 
@@ -245,6 +252,7 @@ fn run(model: &mut ShellViewModel) {
         items(&picks(model, &paths))
     };
     let (naming, metadata) = (choices.naming, choices.metadata);
+    let archive = choices.archive.then(|| path.clone());
     let target = if choices.archive {
         TakeTarget::Archive {
             path,
@@ -272,6 +280,7 @@ fn run(model: &mut ShellViewModel) {
         ticket,
         paths,
         cancelling: false,
+        archive,
     });
     model
         .take
@@ -289,13 +298,18 @@ fn finish(model: &mut ShellViewModel, ticket: u64, result: Result<TakeResponse, 
         return;
     };
     let result = match result {
-        Err(error) if cancelled(&error) => Err("取消了，已经写好的留着".to_string()),
+        Err(error) if cancelled(&error) => Err(match running.archive {
+            Some(_) => "取消了，没写完的压缩包已经删掉",
+            None => "取消了，已经写好的留着",
+        }
+        .to_string()),
         Err(error) => Err(format!("没导出成：{error}")),
         done => done,
     };
     let trouble = match &result {
         Ok(response) => {
-            for failed in &response.failed {
+            // 后端已经逐个记过。
+            for failed in response.failed.iter().take(super::export_view::MOST_LINES) {
                 eprintln!("Nana 没能导出 {}：{}", failed.path, failed.reason);
             }
             (!response.failed.is_empty())
@@ -308,6 +322,7 @@ fn finish(model: &mut ShellViewModel, ticket: u64, result: Result<TakeResponse, 
     };
     model.take.export.done = Some(Done {
         paths: running.paths.clone(),
+        archive: running.archive,
         result,
     });
     // 已经不在看那一批了，没成的写在状态区。

@@ -4,6 +4,8 @@
 //! 写一种，按 文字、画面、文件 的先后取第一种，所以有画面时不带文字，有文件又没有画面时只带文件。
 
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use nana_ui_core::{DataTransfer, TransferError};
 
@@ -14,29 +16,68 @@ pub struct ClipboardOffer {
     pub files: Vec<String>,
     /// 单张图另做的 PNG 放在哪。
     pub picture: Option<String>,
-    /// 网址或者路径，一行一个。
+    /// 网址或者路径，一行一个。空着时写文件的路径。
     pub text: String,
 }
 
 /// 平台能不能几种格式一起写。
 const TOGETHER: bool = cfg!(not(all(unix, not(target_os = "macos"))));
 
-/// 写进剪贴板。画面太大放不下时只给文件，不让整次复制失败。在任务线程里调，读文件不占界面。
-pub fn write(offer: &ClipboardOffer) -> Result<(), String> {
-    let transfer = transfer(offer, TOGETHER)?;
-    let clipboard = nana_ui::native_shared_clipboard();
-    nana_ui_platform::write_shared_clipboard_transfer(&clipboard, &transfer)
-        .map_err(|error| format!("系统剪贴板写不进去：{error:?}"))
+/// 复制的先后。准备要一会儿，写之前核对自己还是不是最后一次。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Turn(u64);
+
+static LATEST: AtomicU64 = AtomicU64::new(0);
+/// 系统剪贴板一次只能一个人开着，自己的几个线程先排好队。
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// 又要复制一次，前面还没写进去的都不用写了。
+pub fn claim() -> Turn {
+    Turn(LATEST.fetch_add(1, Ordering::AcqRel) + 1)
 }
 
-fn transfer(offer: &ClipboardOffer, together: bool) -> Result<DataTransfer, String> {
+/// 轮到这一次时写。后面又复制了别的就不写，返回 `None`。
+pub fn in_turn<T>(turn: Turn, write: impl FnOnce() -> T) -> Option<T> {
+    let _writing = WRITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if LATEST.load(Ordering::Acquire) != turn.0 {
+        eprintln!("Nana 后面又复制了别的，这一次不写剪贴板了");
+        return None;
+    }
+    Some(write())
+}
+
+/// 写进剪贴板，返回已经不在、没带上的文件。画面太大放不下时只给文件，不让整次复制失败。
+/// 在任务线程里调，读文件不占界面。
+pub fn write(turn: Turn, offer: &ClipboardOffer) -> Result<Vec<String>, String> {
+    let (transfer, lost) = transfer(offer, TOGETHER)?;
+    let written = in_turn(turn, || {
+        let clipboard = nana_ui::native_shared_clipboard();
+        nana_ui_platform::write_shared_clipboard_transfer(&clipboard, &transfer)
+            .map_err(|error| format!("系统剪贴板写不进去：{error:?}"))
+    });
+    match written {
+        Some(result) => result.map(|()| lost),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// 还在的，和已经不在的。
+pub fn present(files: &[String]) -> (Vec<String>, Vec<String>) {
+    let here = |file: &String| std::path::Path::new(file).exists();
+    files.iter().cloned().partition(here)
+}
+
+fn transfer(offer: &ClipboardOffer, together: bool) -> Result<(DataTransfer, Vec<String>), String> {
     let mut transfer = DataTransfer::external();
     let mut others = false;
-    if !offer.files.is_empty() {
-        let files = offer.files.iter().map(PathBuf::from).collect::<Vec<_>>();
-        if let Some(lost) = files.iter().find(|file| !file.exists()) {
-            return Err(format!("文件不在了：{}", lost.display()));
-        }
+    let (files, lost) = present(&offer.files);
+    if files.is_empty() && offer.picture.is_none() && !lost.is_empty() {
+        return Err(format!("文件不在了：{}", lost[0]));
+    }
+    if !files.is_empty() {
+        let files = files.iter().map(PathBuf::from).collect::<Vec<_>>();
         transfer.set_file_paths(&files).map_err(reason)?;
         others = true;
     }
@@ -48,15 +89,19 @@ fn transfer(offer: &ClipboardOffer, together: bool) -> Result<DataTransfer, Stri
             Err(error) => return Err(reason(error)),
         }
     }
-    if !offer.text.is_empty() && (together || !others) {
-        match transfer.set_text(offer.text.clone()) {
+    let text = match offer.text.is_empty() {
+        true => files.join("\n"),
+        false => offer.text.clone(),
+    };
+    if !text.is_empty() && (together || !others) {
+        match transfer.set_text(text) {
             Ok(()) => others = true,
             Err(error) if others => eprintln!("Nana 文字放不进剪贴板，只给文件：{error}"),
             Err(error) => return Err(reason(error)),
         }
     }
     if others {
-        Ok(transfer)
+        Ok((transfer, lost))
     } else {
         Err("没有可以复制的东西".into())
     }
@@ -89,14 +134,41 @@ mod tests {
             picture: Some(picture.display().to_string()),
             text: "https://example.com/a".into(),
         };
-        let all = transfer(&offer, true).unwrap();
+        let (all, lost) = transfer(&offer, true).unwrap();
+        assert!(lost.is_empty());
         assert_eq!(all.read_file_paths().unwrap().unwrap(), [picture]);
         assert_eq!(all.read_png().unwrap().unwrap().as_ref(), b"png");
         assert_eq!(
             all.read_text().unwrap().as_deref(),
             Some("https://example.com/a")
         );
-        assert_eq!(transfer(&offer, false).unwrap().eager_text(), None);
+        assert_eq!(transfer(&offer, false).unwrap().0.eager_text(), None);
+    }
+
+    /// 有几个已经不在时，剩下的照样复制，说得出少了哪个。
+    #[test]
+    fn files_that_are_gone_do_not_stop_the_rest() {
+        let here = place("还在.txt");
+        std::fs::write(&here, b"a").unwrap();
+        let gone = place("不在.txt").display().to_string();
+        let offer = ClipboardOffer {
+            files: vec![gone.clone(), here.display().to_string()],
+            ..Default::default()
+        };
+        let (transfer, lost) = transfer(&offer, true).unwrap();
+        assert_eq!(lost, [gone]);
+        assert_eq!(transfer.read_file_paths().unwrap().unwrap(), [here.clone()]);
+        let text = transfer.read_text().unwrap();
+        assert_eq!(text, Some(here.display().to_string()), "路径也只写还在的");
+    }
+
+    /// 先复制的准备得慢，轮到它时已经有后一次了，不写。
+    #[test]
+    fn only_the_latest_copy_is_written() {
+        let slow = claim();
+        let quick = claim();
+        assert_eq!(in_turn(quick, || "后一次"), Some("后一次"));
+        assert_eq!(in_turn(slow, || "前一次"), None);
     }
 
     #[test]
@@ -112,7 +184,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            transfer(&text, false).unwrap().eager_text(),
+            transfer(&text, false).unwrap().0.eager_text(),
             Some("C:\\a.png")
         );
     }

@@ -57,7 +57,7 @@ fn running(model: &mut ShellViewModel) -> (u64, TakeRequest) {
 
 fn offer(model: &mut ShellViewModel) -> ClipboardOffer {
     match only(model) {
-        TakeEffect::Clipboard(offer) => offer,
+        TakeEffect::Clipboard { offer, .. } => offer,
         other => panic!("应该写剪贴板：{other:?}"),
     }
 }
@@ -103,12 +103,12 @@ fn several_local_files_go_straight_to_the_clipboard() {
     send(&mut model, TakeMessage::Copy);
     let offer = offer(&mut model);
     assert_eq!(offer.files, [at(VIDEO), at(PLANT), at(PERSON)]);
-    assert_eq!(offer.text, offer.files.join("\n"), "没有网址就写路径");
+    assert!(offer.text.is_empty(), "没有网址时写的那一刻再填路径");
     assert_eq!(offer.picture, None);
 
     send(&mut model, TakeMessage::CopyPaths);
     let paths = self::offer(&mut model);
-    assert!(paths.files.is_empty() && paths.text == offer.text);
+    assert!(paths.files.is_empty() && paths.text == offer.files.join("\n"));
 }
 
 /// 单张图等画面做好了再写；有网址时文字是网址。
@@ -143,12 +143,13 @@ fn stale_and_cancelled_files_are_dropped() {
     send(&mut model, TakeMessage::Copy);
     let effects = model.take.take_effects();
     let [
-        TakeEffect::Cancel { phase: "stage" },
+        TakeEffect::Cancel { ticket: stopped },
         TakeEffect::Prepare { ticket: second, .. },
     ] = effects.as_slice()
     else {
         panic!("先取消前一次再备：{effects:?}");
     };
+    assert_eq!(*stopped, first);
     let second = *second;
     let done = |ticket| TakeMessage::Prepared {
         ticket,
@@ -157,7 +158,7 @@ fn stale_and_cancelled_files_are_dropped() {
     send(&mut model, done(first));
     assert!(model.take.take_effects().is_empty(), "前一次的不要了");
     send(&mut model, TakeMessage::CancelPrepare);
-    assert_eq!(only(&mut model), TakeEffect::Cancel { phase: "stage" });
+    assert_eq!(only(&mut model), TakeEffect::Cancel { ticket: second });
     send(&mut model, done(second));
     assert!(model.take.take_effects().is_empty(), "取消了的也不要");
     assert!(model.status.failure().is_none());
@@ -194,7 +195,7 @@ fn online_entries_without_a_download_are_refused() {
     send(&mut model, TakeMessage::Copy);
     assert!(model.take.take_effects().is_empty());
     assert!(
-        trouble(&model).contains("不在这台电脑上"),
+        trouble(&model).contains("都不在这台电脑上"),
         "{}",
         trouble(&model)
     );
@@ -223,23 +224,192 @@ fn waiting_for_a_download_is_shown_and_can_be_stopped() {
     let mut model = crate::shell::acceptance_scene("take-preparing");
     assert_eq!(preparing_text(&model), "正在备文件，晴天.mp3");
     send(&mut model, TakeMessage::CancelPrepare);
-    assert_eq!(only(&mut model), TakeEffect::Cancel { phase: "stage" });
+    assert!(matches!(only(&mut model), TakeEffect::Cancel { .. }));
     assert_eq!(preparing_text(&model), "");
 }
 
-/// 备文件时松了手，再拖一次用备好的那份，不再下载。
+/// 前一次复制的画面还在备，又复制了别的：前一次马上作废，两次的先后也记着，写的时候再核对。
+#[test]
+fn a_direct_copy_replaces_one_still_being_prepared() {
+    let mut model = chosen();
+    let several = model.files.selected_paths().to_vec();
+    select(&mut model, PLANT);
+    send(&mut model, TakeMessage::Copy);
+    let (first, _) = prepare(&mut model);
+    model.files.set_selected_paths(several);
+    for message in [TakeMessage::Copy, TakeMessage::CopyPaths] {
+        send(&mut model, message.clone());
+        let effects = model.take.take_effects();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [TakeEffect::Cancel { ticket }, TakeEffect::Clipboard { .. }] if *ticket == first
+            ) || matches!(message, TakeMessage::CopyPaths) && effects.len() == 1,
+            "{effects:?}"
+        );
+    }
+    let mut response = staged(&["C:\\a.png"]);
+    response.picture = Some("C:\\暂存\\1.png".into());
+    let result = Ok(response);
+    let late = TakeMessage::Prepared {
+        ticket: first,
+        result,
+    };
+    send(&mut model, late);
+    assert!(model.take.take_effects().is_empty(), "迟到的不盖掉后一次");
+}
+
+/// 备文件时松了手，再拖一次用备好的那份，不再下载；换了库、原件变了或者清掉了就重新备。
 #[test]
 fn files_prepared_for_a_drag_are_kept_for_the_next_one() {
-    let file = std::env::temp_dir().join(format!("momobako-take-kept-{}.zip", std::process::id()));
-    std::fs::write(&file, b"kept").unwrap();
-    let place = file.display().to_string();
+    let folder = std::env::temp_dir().join(format!("momobako-take-kept-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (pack, taken) = (folder.join("a.zip"), folder.join("1.png"));
+    std::fs::write(&pack, b"pack").unwrap();
+    std::fs::write(&taken, b"taken").unwrap();
+    let place = taken.display().to_string();
     let mut model = chosen();
-    model.take.kept = Some((vec![PLANT.into()], vec![place.clone()]));
-    hand(&mut model, &[PLANT.into()], Exit::Drag);
-    assert_eq!(dragged(&mut model), [place]);
-    std::fs::remove_file(&file).unwrap();
-    hand(&mut model, &[PLANT.into()], Exit::Drag);
-    assert_eq!(dragged(&mut model), [at(PLANT)], "清掉了就重新找");
+    let row = model.files.rows.iter_mut().find(|row| row.path == PLANT);
+    row.unwrap().local_absolute_path = Some(pack.display().to_string());
+    // 包里的一项，原件是那个包。
+    let mut inside = model.files.rows[0].clone();
+    inside.path = format!("{PLANT}//1.png");
+    model.files.rows.push(inside);
+    let paths = [format!("{PLANT}//1.png")];
+    let drag = |model: &mut ShellViewModel| {
+        hand(model, &paths, Exit::Drag);
+        match model.take.take_effects().pop() {
+            Some(TakeEffect::Prepare { ticket, .. }) => Some(ticket),
+            None => None,
+            other => panic!("{other:?}"),
+        }
+    };
+    let done = |model: &mut ShellViewModel, ticket| {
+        let result = Ok(staged(&[&place]));
+        send(model, TakeMessage::Prepared { ticket, result });
+        assert_eq!(dragged(model), [place.clone()]);
+    };
+    let ticket = drag(&mut model).expect("先备一次");
+    done(&mut model, ticket);
+    assert_eq!(drag(&mut model), None, "接着用备好的");
+    assert_eq!(dragged(&mut model), [place.clone()]);
+
+    std::fs::write(&pack, b"another pack").unwrap();
+    let ticket = drag(&mut model).expect("包变了要重新备");
+    done(&mut model, ticket);
+    model.take.forget_kept();
+    let ticket = drag(&mut model).expect("换过库要重新备");
+    done(&mut model, ticket);
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(drag(&mut model).is_some(), "清掉了就重新备");
+}
+
+/// 几项里只有一个取不到时，别的照样备，取不到的交给后端说明。
+#[test]
+fn one_unreachable_entry_does_not_stop_the_rest() {
+    let mut model = online();
+    let row = model.files.rows.iter_mut().find(|row| row.path == PLANT);
+    row.unwrap().local_absolute_path = Some("C:\\缓存\\1.png".into());
+    send(&mut model, TakeMessage::Copy);
+    let (_, request) = prepare(&mut model);
+    assert_eq!(request.items.len(), 3);
+}
+
+/// 从压缩包里取出来的一份交给别的软件时，说一声改了不会存回来；已经不在的文件也说。
+#[test]
+fn temporary_copies_and_missing_files_are_mentioned() {
+    let mut model = chosen();
+    hand(&mut model, &["包.zip//a.txt".into()], Exit::Open(None));
+    let (ticket, _) = prepare(&mut model);
+    let result = Ok(staged(&["C:\\暂存\\a.txt"]));
+    send(&mut model, TakeMessage::Prepared { ticket, result });
+    assert!(trouble(&model).contains("不会存回资源库"));
+    let delivered = |lost: &[&str]| TakeMessage::Delivered {
+        what: "没复制成",
+        result: Ok(lost.iter().map(|file| (*file).to_string()).collect()),
+    };
+    send(&mut model, delivered(&["C:\\库\\b.png", "C:\\库\\c.png"]));
+    assert_eq!(trouble(&model), "「b.png」等 2 个文件不在了，没有带上");
+}
+
+/// 十万个全选：各处要用的都算得出来，选择没变时详情接着用上一次的，不重算。
+#[test]
+fn a_hundred_thousand_chosen_files_stay_quick() {
+    const MANY: usize = 100_000;
+    let mut model = chosen();
+    let sample = model.files.rows.iter().find(|row| row.path == PLANT);
+    let sample = sample.unwrap().clone();
+    let rows = (0..MANY).map(|at| {
+        let mut row = sample.clone();
+        row.path = format!("{at}.png");
+        row
+    });
+    model.files.rows = rows.collect();
+    let paths = model.files.rows.iter().rev().map(|row| row.path.clone());
+    model.files.set_selected_paths(paths.collect());
+    // 按平方算要几十秒；线性的调试版也就一两秒。
+    let started = std::time::Instant::now();
+    assert!(can_take(&model));
+    let chosen = chosen_paths(&model);
+    assert!(chosen.len() == MANY && chosen[1] == "1.png", "按列表的先后");
+    assert_eq!(picks(&model, &chosen).len(), MANY);
+    let view = ExportView::card(&model);
+    assert_eq!(view.button, format!("导出 {MANY} 项"));
+    assert_eq!(open_label(&model), "用 Photoshop 打开");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+
+    let kind = |model: &ShellViewModel| {
+        let again = || panic!("选择没变，不该重算");
+        model.take.kind.get(chosen_key(model), String::new(), again)
+    };
+    assert_eq!(*kind(&model), "png");
+    assert_eq!(ExportView::card(&model), view);
+    // 列表或选择变了才重算。
+    model.files.rows[0].size_bytes += 100_000_000;
+    assert_ne!(ExportView::card(&model).estimate, "");
+    model
+        .files
+        .set_selected_paths(vec!["1.png".into(), "2.png".into()]);
+    assert_eq!(ExportView::card(&model).button, "导出 2 项");
+}
+
+/// 藏着的画质不起作用；压缩包的结果说清楚存成了哪个、取消了还剩什么。
+#[test]
+fn hidden_quality_and_archive_results_are_told_as_they_are() {
+    let mut model = chosen();
+    let original = ExportMessage::Format {
+        format: None,
+        plugin_id: None,
+    };
+    export(&mut model, original);
+    model.settings.export.place = Some("D:\\交付.zip".into());
+    model.settings.export.archive = true;
+    export(&mut model, ExportMessage::Run);
+    let (ticket, request) = running(&mut model);
+    let convert = request.convert.expect("还是要改大小");
+    assert_eq!((convert.format, convert.quality), (None, None));
+    let cancelled = Err(CANCELLED.to_string());
+    export(
+        &mut model,
+        ExportMessage::Finished {
+            ticket,
+            result: cancelled,
+        },
+    );
+    let view = ExportView::card(&model);
+    assert_eq!(view.trouble, ["取消了，没写完的压缩包已经删掉"]);
+
+    export(&mut model, ExportMessage::Run);
+    let (ticket, _) = running(&mut model);
+    let mut response = staged(&["a.png"]);
+    response.output = Some("D:\\交付 (2).zip".into());
+    let result = Ok(response);
+    export(&mut model, ExportMessage::Finished { ticket, result });
+    let done = ExportView::card(&model).done;
+    assert!(
+        done.ends_with("原来的「交付.zip」没动，这次存成「交付 (2).zip」"),
+        "{done}"
+    );
 }
 
 /// 几种文件混着选：各用各自平时的软件，同一个软件一次交过去。
@@ -370,15 +540,9 @@ fn an_export_runs_once_reports_and_can_be_cancelled() {
     export(&mut model, ExportMessage::Run);
     assert!(model.take.take_effects().is_empty(), "同时只有一次");
     export(&mut model, ExportMessage::Cancel);
-    assert_eq!(only(&mut model), TakeEffect::Cancel { phase: "export" });
+    assert_eq!(only(&mut model), TakeEffect::Cancel { ticket });
     export(&mut model, ExportMessage::Cancel);
     assert!(model.take.take_effects().is_empty(), "正在取消");
-    model.take.note_cancel_missed("export");
-    let view = ExportView::card(&model);
-    assert!(
-        view.running.is_some_and(|run| !run.cancelling),
-        "落空了能再点"
-    );
     let finished = |ticket, result| ExportMessage::Finished { ticket, result };
     export(&mut model, finished(ticket + 9, Err("别的".into())));
     assert!(ExportView::card(&model).running.is_some(), "不认识的号不算");
@@ -435,6 +599,10 @@ fn a_library_export_outlives_its_dialog() {
     let view = ExportView::dialog(&model).expect("对话框开着");
     assert_eq!(view.button, "导出整个资源库");
     assert!(!view.names, "整库照原来的名字");
+    assert!(view.limits.contains("没有标签、分组和历史"));
+    export(&mut model, ExportMessage::Metadata(true));
+    let limits = ExportView::dialog(&model).expect("对话框开着").limits;
+    assert!(limits.starts_with("带上标签") && limits.contains("不能当备份用"));
     assert!(!ExportView::card(&model).shown, "同一时间只有一处能改");
     export(&mut model, ExportMessage::Run);
     let (_, request) = running(&mut model);

@@ -180,7 +180,8 @@ mod tests {
                 row("a.mp3", Some(("甲", 1, 2))),
                 row("x.png", None),
                 row("b.mp3", Some(("甲", 2, 2))),
-            ],
+            ]
+            .into(),
             ..FilesState::default()
         };
         state.select_visible(&ctx, "a.mp3", SelectionMode::Replace);
@@ -206,7 +207,8 @@ mod tests {
             rows: vec![
                 row("a.mp3", Some(("甲", 1, 2))),
                 row("b.mp3", Some(("甲", 2, 2))),
-            ],
+            ]
+            .into(),
             category_rows: vec![row("a.mp3", None)].into(),
             ..FilesState::default()
         };
@@ -224,7 +226,8 @@ mod tests {
                 row("x.png", None),
                 row("b.mp3", Some(("甲", 2, 2))),
                 row("y.png", None),
-            ],
+            ]
+            .into(),
             ..FilesState::default()
         };
         state.select_visible(&ctx, "x.png", SelectionMode::Replace);
@@ -242,7 +245,8 @@ mod tests {
             rows: vec![
                 row("a.mp3", Some(("甲", 1, 3))),
                 row("b.mp3", Some(("甲", 2, 3))),
-            ],
+            ]
+            .into(),
             ..FilesState::default()
         };
         state.select_visible(&ctx, "a.mp3", SelectionMode::Replace);

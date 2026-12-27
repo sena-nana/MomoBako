@@ -316,6 +316,7 @@ impl ShellViewModel {
     ) {
         if &self.workspace.active_repo_id != active_before {
             self.reset_repository_content();
+            self.take.forget_kept();
         }
         let startup = &self.workspace.startup;
         if startup_before == StartupStatus::Loading && startup.mode == StartupMode::Switch {

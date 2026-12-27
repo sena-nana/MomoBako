@@ -66,7 +66,8 @@ fn listed() -> FilesState {
         row("assets", "directory", None),
         row("cover.png", "file", Some("png")),
         row("notes/page.pdf", "file", Some("pdf")),
-    ];
+    ]
+    .into();
     state
 }
 
@@ -138,7 +139,7 @@ fn preview_back_keeps_the_directory_and_the_selected_file() {
     });
     model.workspace.active_repo_id = Some("repo".into());
     model.files.current_path = "photos".into();
-    model.files.rows = vec![row("cover.png", "file", Some("png"))];
+    model.files.rows = vec![row("cover.png", "file", Some("png"))].into();
     model.reduce(ShellMessage::Files(FilesMessage::OpenRow(
         "cover.png".into(),
     )));
@@ -360,7 +361,8 @@ fn double_clicking_a_trash_file_stays_on_the_list() {
     model.files.rows = vec![
         row("assets", "directory", None),
         row("cover.png", "file", Some("png")),
-    ];
+    ]
+    .into();
     model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(
         "cover.png".into(),
     )));
@@ -390,7 +392,7 @@ fn double_clicking_a_trash_file_stays_on_the_list() {
 
     let mut fresh = library();
     fresh.workspace.panel = WorkspacePanel::Trash;
-    fresh.files.rows = vec![row("cover.png", "file", Some("png"))];
+    fresh.files.rows = vec![row("cover.png", "file", Some("png"))].into();
     fresh.reduce(ShellMessage::Files(FilesMessage::OpenRow(
         "cover.png".into(),
     )));

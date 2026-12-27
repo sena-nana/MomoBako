@@ -25,7 +25,8 @@ fn copy_reselects_by_source_name_in_the_target_directory() {
     here.rows = vec![
         row("albums/keep.png", "keep.png", "file"),
         row("albums/cover.png", "cover.png", "file"),
-    ];
+    ]
+    .into();
     here.selected = vec!["albums/cover.png".into()];
     here.primary = Some("albums/cover.png".into());
     assert!(reduce_open(&mut here, &ctx, FileDialog::Copy));
@@ -65,7 +66,8 @@ fn copy_reselects_by_source_name_in_the_target_directory() {
     away.rows = vec![
         row("keep.png", "keep.png", "file"),
         row("cover.png", "cover.png", "file"),
-    ];
+    ]
+    .into();
     away.selected = vec!["cover.png".into(), "keep.png".into()];
     away.primary = Some("cover.png".into());
     away.anchor = Some("cover.png".into());
@@ -110,7 +112,7 @@ fn copy_reselects_by_source_name_in_the_target_directory() {
     assert_eq!(away.anchor.as_deref(), Some("albums/cover.png"));
 
     let mut blank = FilesState::default();
-    blank.rows = vec![row("keep.png", "keep.png", "file")];
+    blank.rows = vec![row("keep.png", "keep.png", "file")].into();
     blank.selected = vec!["keep.png".into()];
     blank.primary = Some("keep.png".into());
     assert!(reduce_open(&mut blank, &ctx, FileDialog::Copy));
@@ -150,7 +152,7 @@ fn copy_reselects_by_source_name_in_the_target_directory() {
     );
 
     let mut failed = FilesState::default();
-    failed.rows = vec![row("cover.png", "cover.png", "file")];
+    failed.rows = vec![row("cover.png", "cover.png", "file")].into();
     failed.selected = vec!["cover.png".into()];
     failed.primary = Some("cover.png".into());
     assert!(reduce_open(&mut failed, &ctx, FileDialog::Copy));

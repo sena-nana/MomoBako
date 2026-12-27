@@ -636,7 +636,7 @@ impl FilesState {
         let typed = created_name.unwrap_or_default();
         let mut incoming: Vec<FileRow> = snapshot.entries.iter().map(FileRow::from_entry).collect();
         self.carry_thumbnails(&mut incoming);
-        self.rows = incoming;
+        self.rows = incoming.into();
         self.prune_decode_requests();
         self.current_path = normalize_path(&snapshot.current_path);
         self.total_entries = snapshot.total_entries;

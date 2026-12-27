@@ -17,7 +17,7 @@ use super::style::{self, ButtonLook};
 use super::toolbar::ItemChecked;
 use super::words::{self, Words};
 use crate::backend::services::repository::TakeNaming;
-use crate::theme_map::tiers;
+use crate::theme_map::tiers::{self, Edge};
 
 const EDGES: [Option<u32>; 6] = [
     None,
@@ -113,6 +113,16 @@ pub(in crate::shell) fn estimate(view: Signal<ExportView>) -> AnyView {
         .into_any()
 }
 
+/// 整库导出时说它少了什么，别的时候不占位。
+pub(in crate::shell) fn limits(view: Signal<ExportView>) -> AnyView {
+    widget(small(SemanticColorRole::Muted))
+        .prop::<String, HiddenWhenEmpty<fields::text::value>>(move || {
+            view.with(|view| view.limits.clone())
+        })
+        .key("take-export-limits")
+        .into_any()
+}
+
 /// 那句话。
 pub(in crate::shell) fn sentence(view: Signal<ExportView>) -> AnyView {
     let look = Words::CARD;
@@ -171,7 +181,10 @@ pub(in crate::shell) fn sentence(view: Signal<ExportView>) -> AnyView {
             .trigger(name)
             .bare_trigger(true)
             .width(MENU)
-            .trigger_style(words::trigger_style());
+            .trigger_style(match after {
+                "" => words::trigger_style(),
+                _ => words::spaced_trigger_style(&[Edge::Left]),
+            });
         menu.popover.alignment = PopoverAlignment::Start;
         let shown = move || view.with(shown);
         [
@@ -180,12 +193,16 @@ pub(in crate::shell) fn sentence(view: Signal<ExportView>) -> AnyView {
                 .visible(shown)
                 .into_any(),
             // 逗号跟着前面的词，不单独折到下一行开头。
-            widget(Stack::row(0.0).align(AlignSpec::Center))
+            widget(Stack::row(0.0))
                 .visible(shown)
-                .children((
-                    widget(menu).trigger(word(label)).children(items).key(key),
-                    widget(look.plain(after)),
-                ))
+                .children((style::tight(
+                    widget(menu)
+                        .trigger(word(label))
+                        .children(items)
+                        .key(key)
+                        .into_any(),
+                    widget(look.plain(after)).into_any(),
+                ),))
                 .into_any(),
         ]
     };

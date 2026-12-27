@@ -53,13 +53,16 @@ pub fn apps_for(extension: &str) -> Result<Vec<AppEntry>, String> {
 }
 
 /// 用编号指的那个程序打开这些文件。系统默认的不归这里管。
-pub fn open(app: &str, extension: &str, files: &[String]) -> Result<(), String> {
-    if let Some(lost) = files
-        .iter()
-        .find(|file| !std::path::Path::new(file).exists())
-    {
+pub fn open(app: &str, extension: &str, files: &[String]) -> Result<Vec<String>, String> {
+    let (files, lost) = crate::clipboard::present(files);
+    if files.is_empty() {
+        let lost = lost.first().map_or("", String::as_str);
         return Err(format!("文件不在了：{lost}"));
     }
+    open_present(app, extension, &files).map(|()| lost)
+}
+
+fn open_present(app: &str, extension: &str, files: &[String]) -> Result<(), String> {
     if let Some(program) = app.strip_prefix(PROGRAM) {
         return run(program, files);
     }

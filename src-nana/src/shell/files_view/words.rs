@@ -90,10 +90,15 @@ pub(in crate::shell) fn row() -> Stack {
 
 /// 触发器不加自己的底和边，左右和旁边的字隔开一点；悬停时垫一点底。
 pub(in crate::shell) fn trigger_style() -> NodeStyle {
+    spaced_trigger_style(&Edge::X)
+}
+
+/// 同上，只在说到的几边和旁边的字隔开；挨着标点的那边不用。
+pub(in crate::shell) fn spaced_trigger_style(apart: &[Edge]) -> NodeStyle {
     let mut look = toolbar::trigger_style();
     let layout = Arc::make_mut(&mut look.layout);
     tiers::height(layout, style::Height::Control(ControlSize::Medium));
     tiers::no_padding(layout);
-    tiers::margin(layout, &Edge::X, SpacingStep::Xxs);
+    tiers::margin(layout, apart, SpacingStep::Xxs);
     look
 }

@@ -40,6 +40,8 @@ pub fn copy_text(text: &str) -> bool {
     #[cfg(not(test))]
     {
         let clipboard = nana_ui::native_shared_clipboard();
+        // 前面还在准备的复制作废。这里在窗口线程上，不等别的线程写完：系统可能正要这个线程应答。
+        crate::clipboard::claim();
         match nana_ui_platform::write_shared_clipboard(&clipboard, text) {
             Ok(()) => true,
             Err(error) => {

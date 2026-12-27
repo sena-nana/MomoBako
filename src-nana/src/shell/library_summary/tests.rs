@@ -50,7 +50,8 @@ fn cards_carry_the_summary_while_the_plugin_is_on() {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
     model.files.rows = vec![track(
         json!({ "rjCode": "RJ01234567", "listeningStatus": "listening" }),
-    )];
+    )]
+    .into();
     model.admin.plugins = vec![asmr_plugin()];
     // 列表是虚拟的：排一次版以后才按视口建出卡片。
     let shown = |model: &ShellViewModel| {

@@ -185,7 +185,7 @@ fn alias_locations_follow_the_list_entry_not_the_latest_directory_page() {
     ];
     model.inspect.target_path = Some("cover.png".into());
     model.files.rows.clear();
-    model.files.virtual_rows = vec![entry];
+    model.files.virtual_rows = vec![entry].into();
     model.workspace.panel = super::super::workspace::WorkspacePanel::SmartFolder;
 
     let row = super::target_row(&model);

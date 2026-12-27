@@ -1,6 +1,6 @@
 //! 带版本的文件行。
 //!
-//! 库类型视图一次放进全部文件，几万行时每次写投影都从头比一遍太慢。这里记下行变过没有：
+//! 一个文件夹、一次查询或库类型视图里可能有几万行，每次写投影都从头比一遍太慢。这里记下行变过没有：
 //! 随便改（`DerefMut`）就换一个新版本，读的一方整份重算；用 [`RowList::edit_where`] 只改几行时版本不变，
 //! 改过的下标记在 `edits`，读的一方只重算这几行。版本号全程序不重复，两份列表不会认混。
 
@@ -38,6 +38,21 @@ impl From<Vec<FileRow>> for RowList {
     }
 }
 
+impl FromIterator<FileRow> for RowList {
+    fn from_iter<T: IntoIterator<Item = FileRow>>(rows: T) -> Self {
+        rows.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+impl IntoIterator for RowList {
+    type Item = FileRow;
+    type IntoIter = std::vec::IntoIter<FileRow>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.into_iter()
+    }
+}
+
 impl Deref for RowList {
     type Target = Vec<FileRow>;
 
@@ -61,6 +76,25 @@ impl<'a> IntoIterator for &'a RowList {
     fn into_iter(self) -> Self::IntoIter {
         self.rows.iter()
     }
+}
+
+impl<'a> IntoIterator for &'a mut RowList {
+    type Item = &'a mut FileRow;
+    type IntoIter = std::slice::IterMut<'a, FileRow>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+/// 现在画出来的那些行的版本，见 `FilesState::listed_version`。
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::shell) struct ListedVersion {
+    pub(super) rows: u64,
+    pub(super) edits: usize,
+    pub(super) hidden: bool,
+    /// 视图只列一部分时，是哪个视图照第几份查询结果定的。
+    pub(super) view: Option<(String, u64)>,
 }
 
 impl RowList {
