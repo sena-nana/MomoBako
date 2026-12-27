@@ -601,20 +601,47 @@ fn an_unreadable_book_is_set_aside() {
     fixture.pair();
 }
 
+/// 放一个读不出来的名单在那里，返回挪开的那份好的。
+fn block_book(fixture: &Fixture) -> (PathBuf, PathBuf) {
+    let file = fixture.root.join("external-clients.dat");
+    let away = fixture.root.join("away");
+    fs::rename(&file, &away).expect("move");
+    fs::create_dir(&file).expect("something that cannot be read");
+    (file, away)
+}
+
 /// 暂时读不到（占着、解不开）不算坏：不挪走，说清楚，好了接着用。
 #[test]
 fn a_book_that_cannot_be_read_for_now_is_left_alone() {
     let fixture = Fixture::new("external-sealed");
     let key = fixture.pair();
-    let file = fixture.root.join("external-clients.dat");
-    let away = fixture.root.join("away");
-    fs::rename(&file, &away).expect("move");
-    fs::create_dir(&file).expect("something that cannot be read");
+    let (file, away) = block_book(&fixture);
     assert_eq!(fixture.send(Sent::new(&key, LIST)).code(), "notReady");
-    assert!(fixture.api().clients().is_err());
+    let shown = fixture.api().clients().expect("clients");
+    assert!(shown.unreadable && shown.clients.is_empty());
     fs::remove_dir(&file).expect("still there");
     fs::rename(&away, &file).expect("move back");
     assert_eq!(fixture.status(&key), 200);
+    assert!(!fixture.api().clients().expect("clients").unreadable);
+}
+
+/// 一直读不出来的，用户看过说明再连新的，就把它留底、从空名单开始。
+#[test]
+fn an_unreadable_book_is_replaced_once_the_user_knows() {
+    let fixture = Fixture::new("external-start-over");
+    let key = fixture.pair();
+    let (file, _) = block_book(&fixture);
+    // 界面还没说过的，头一次只说，不动它。
+    let told = fixture.api().begin_pairing().expect("told");
+    assert!(told.unreadable && told.code.is_none());
+    assert!(file.is_dir());
+    let started = fixture.api().begin_pairing().expect("started over");
+    assert!(!started.unreadable && started.code.is_some());
+    let kept = fs::read_dir(&fixture.root).expect("root").flatten();
+    let mut kept = kept.filter(|one| one.path().extension() == Some("unreadable".as_ref()));
+    assert!(kept.next().is_some_and(|one| one.path().is_dir()));
+    assert_eq!(fixture.status(&key), 401);
+    fixture.pair();
 }
 
 /// 更新的版本写的范围这里不认识：只忽略那一项，改写名单时也不丢。

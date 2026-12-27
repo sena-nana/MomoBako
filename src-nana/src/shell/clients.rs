@@ -122,8 +122,22 @@ impl ClientsState {
         }
     }
 
+    /// 标题下面那句话：连不了新的、名单读不出来时说原因，平时说谁能连。
+    pub(crate) fn says(&self) -> &'static str {
+        const UNREADABLE: &str =
+            "名单读不出来，多半换过电脑或账号。连新的就从空名单开始，以前连的要重连。";
+        self.blocked().unwrap_or(if self.snapshot.unreadable {
+            UNREADABLE
+        } else {
+            "只有这台电脑上的程序能连，断开不影响收过的东西。"
+        })
+    }
+
     /// 设置页那一行的说明：旧扩展要更新时先说这个，否则说谁连着。
     pub(crate) fn summary(&self) -> String {
+        if self.snapshot.unreadable {
+            return "连着的程序的名单读不出来，以前连着的要重新连一次。".into();
+        }
         if self.snapshot.extension_outdated {
             return "连接方式换了，浏览器扩展更新以后要重新连一次。".into();
         }

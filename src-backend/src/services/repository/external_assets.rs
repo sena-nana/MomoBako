@@ -14,17 +14,35 @@ fn log_external_assets(action: &str, message: &str, context: serde_json::Value) 
 
 /// 一次最多收几件。
 pub(super) const MAX_EXTERNAL_ITEMS: usize = 100;
-/// 一件最大多少字节。
-const MAX_EXTERNAL_ASSET_BYTES: u64 = 512 * 1024 * 1024;
+/// 下载放在服务目录的这个文件夹里，一次请求一个子文件夹。
+const STAGING_DIR: &str = "external-imports";
 
-/// 先把每一件下载到临时目录，再经 `admit` 放行一起入库。
+/// 收不收由来请求的那一头说了算。
+pub(crate) trait ExternalGate {
+    /// 入库的凭据，留到入库结束。
+    type Permit;
+    /// 下载途中问的：还要不要接着下。
+    fn wanted(&self) -> Result<(), ExternalRequestError>;
+    /// 下载完问一次：拿到写锁、确认还能收才放行。
+    fn admit(&self) -> Result<Self::Permit, ExternalRequestError>;
+}
+
+/// 清掉以前留下的下载：程序在下载途中被结束时没有机会删。只能在没有下载时调用。
+pub(super) fn clear_external_staging(root: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(root.join(STAGING_DIR)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// 先把每一件下载到临时目录，再经 `gate` 放行一起入库。
 ///
-/// 下载可能很久，写锁由 `admit` 在下载完以后才拿；它不放行时下载好的全部作废。
-pub(super) fn add_external_assets<Permit>(
+/// 下载可能很久，写锁由 `gate` 在下载完以后才拿；它不放行时下载好的全部作废。
+pub(super) fn add_external_assets<Gate: ExternalGate>(
     state: &RepositoryState,
     request_id: String,
     request: ExternalAddAssetRequest,
-    admit: impl FnOnce() -> Result<Permit, ExternalRequestError>,
+    gate: &Gate,
 ) -> ExternalAddAssetResponse {
     let total = request.items.len();
     let mut imported = Vec::new();
@@ -84,6 +102,8 @@ pub(super) fn add_external_assets<Permit>(
 
     let mut staged_assets = Vec::<PlannedExternalAsset>::new();
     let mut planned_targets = HashSet::<String>::new();
+    let wanted = || gate.wanted();
+    let mut download = ExternalDownload::new(DownloadLimits::default(), &wanted);
 
     for (item_index, item) in request.items.iter().enumerate() {
         let staged = stage_external_asset_item(
@@ -91,7 +111,7 @@ pub(super) fn add_external_assets<Permit>(
             item,
             &context,
             &mut planned_targets,
-            MAX_EXTERNAL_ASSET_BYTES,
+            &mut download,
         );
         match staged {
             Ok(staged) => staged_assets.push(staged),
@@ -102,7 +122,7 @@ pub(super) fn add_external_assets<Permit>(
     let permit = if staged_assets.is_empty() {
         None
     } else {
-        match admit() {
+        match gate.admit() {
             Ok(permit) => Some(permit),
             Err(error) => {
                 failed.extend(staged_assets.drain(..).map(|asset| {
@@ -118,7 +138,15 @@ pub(super) fn add_external_assets<Permit>(
             }
         }
     };
-    if permit.is_some() {
+    // 下载期间那个文件夹里可能多了同名的，只剔掉重名的几件，别的照收。
+    staged_assets.retain(|asset| {
+        let free = asset.name_is_free(&context);
+        if !free {
+            failed.push(asset.duplicate());
+        }
+        free
+    });
+    if permit.is_some() && !staged_assets.is_empty() {
         let source_paths = staged_assets
             .iter()
             .map(|asset| asset.source_path.clone())
@@ -287,9 +315,17 @@ fn external_asset_import_context(
         }
     };
 
+    if reaches_internal_dir(&repo_root, &target_dir) {
+        return Err(ExternalRequestError {
+            code: "invalidTargetPath",
+            message: "internal repository directory is reserved".to_string(),
+            retryable: false,
+        });
+    }
+
     let staging_root = state
         .root
-        .join("external-imports")
+        .join(STAGING_DIR)
         .join(sanitize_external_component(request_id));
     fs::create_dir_all(&staging_root)
         .map_err(io_error)

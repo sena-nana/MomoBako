@@ -2,6 +2,7 @@
 
 use crate::services::repository::test_support::{
     create_local_repository_record_for_external_tests, create_test_state, serve_test_http_body,
+    OpenGate,
 };
 use crate::services::repository::{
     ExternalAddAssetClient, ExternalAddAssetItem, ExternalAddAssetRequest,
@@ -34,7 +35,7 @@ fn add_external_assets_imports_remote_url_and_metadata() {
                 )])),
             }],
         },
-        || Ok(()),
+        &OpenGate::new(),
     );
 
     assert_eq!(response.status, "success", "{:?}", response.failed);
@@ -88,7 +89,7 @@ fn add_external_assets_reports_partial_and_duplicate_failures() {
                 },
             ],
         },
-        || Ok(()),
+        &OpenGate::new(),
     );
 
     assert_eq!(response.status, "partial");
@@ -123,10 +124,49 @@ fn add_external_assets_rejects_invalid_target_path() {
                 metadata: None,
             }],
         },
-        || Ok(()),
+        &OpenGate::new(),
     );
 
     assert_eq!(response.status, "failed");
     assert_eq!(response.failed[0].code, "invalidTargetPath");
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
+/// 下载期间那个文件夹里多了同名的：只剔掉那一件，别的照收，也不盖掉已有的。
+#[test]
+fn a_name_taken_while_downloading_fails_alone() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("external-taken-name");
+    let repo_id = create_local_repository_record_for_external_tests(&state, &repo_root);
+    let item = |name: &str| ExternalAddAssetItem {
+        kind: "remoteUrl".to_string(),
+        url: Some(serve_test_http_body(b"downloaded")),
+        filename: Some(name.to_string()),
+        headers: None,
+        metadata: None,
+    };
+    let gate = OpenGate {
+        before_import: || fs::write(repo_root.join("b.txt"), "mine").expect("write"),
+    };
+    let response = state.add_external_assets(
+        "request-external-taken".to_string(),
+        ExternalAddAssetRequest {
+            repo_id,
+            parent_path: None,
+            client: None,
+            items: vec![item("a.txt"), item("b.txt"), item("c.txt")],
+        },
+        &gate,
+    );
+    let imported = response.imported.iter().map(|one| one.path.as_str());
+    assert_eq!(imported.collect::<Vec<_>>(), ["a.txt", "c.txt"]);
+    assert_eq!(response.failed.len(), 1);
+    assert_eq!(
+        (response.failed[0].item_index, &*response.failed[0].code),
+        (1, "duplicateTarget")
+    );
+    assert_eq!(
+        fs::read(repo_root.join("b.txt")).expect("still there"),
+        b"mine"
+    );
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }

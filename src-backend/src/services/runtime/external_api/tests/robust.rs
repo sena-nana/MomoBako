@@ -3,6 +3,7 @@
 use super::super::http::MAX_BODY;
 use super::super::listen::{ACCEPT_FAULTS, MAX_CONNECTIONS};
 use super::*;
+use crate::services::repository::ExternalGate;
 use std::sync::mpsc;
 use std::thread;
 
@@ -196,4 +197,105 @@ fn a_client_disconnected_while_downloading_adds_nothing() {
             assert_eq!(reply["imported"][0]["path"], filename);
         }
     }
+}
+
+/// 门面放掉（退出程序）时，还在下载的停下，什么也不入库。
+#[test]
+fn closing_stops_a_download_under_way() {
+    let mut fixture = Fixture::new("external-closing");
+    let key = fixture.pair();
+    let shared = fixture.api().shared.clone();
+    let book = shared.book.read().expect("book");
+    let body = b"{}";
+    let call = routes::Call {
+        shared: &shared,
+        client: book.clients.first(),
+        scopes: &[Scope::Collect],
+        body,
+    };
+    assert_eq!(book.clients[0].client_id, key.id());
+    assert!(call.wanted().is_ok());
+    fixture.api = None;
+    assert_eq!(call.wanted().expect_err("closing").code, "notReady");
+    assert!(call.admit().is_err());
+}
+
+/// 收东西的请求有自己的名额，满了马上说，别的请求不受影响。
+#[test]
+fn downloads_cannot_take_every_connection() {
+    let fixture = Fixture::new("external-busy");
+    let key = fixture.pair();
+    let all = u32::try_from(MAX_COLLECTING).expect("count");
+    let taken = fixture.api().shared.collecting.try_acquire_many(all);
+    let taken = taken.expect("all of them");
+    let body = json!({ "repoId": fixture.repo_id, "items": [] }).to_string();
+    let send = || {
+        fixture.send(Sent {
+            body: body.clone(),
+            ..Sent::new(&key, ADD)
+        })
+    };
+    let refused = send();
+    assert_eq!((refused.status, refused.code().as_str()), (503, "busy"));
+    assert_eq!(fixture.status(&key), 200);
+    drop(taken);
+    assert_eq!(send().status, 422);
+}
+
+/// 另一个窗口里断开，要等这边正在入库的那一批结束。
+#[test]
+fn disconnecting_elsewhere_waits_for_the_import() {
+    let fixture = Fixture::new("external-elsewhere");
+    let key = fixture.pair();
+    let other = fixture.start();
+    let importing = fixture.api().shared.importing().expect("lock");
+    let (done, on_done) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            other.disconnect(&key.id()).expect("disconnect");
+            done.send(()).expect("done");
+        });
+        assert!(on_done.recv_timeout(Duration::from_millis(300)).is_err());
+        drop(importing);
+        on_done
+            .recv_timeout(Duration::from_secs(5))
+            .expect("goes on once the import is over");
+    });
+    assert_eq!(fixture.status(&key), 401);
+}
+
+/// 以前被中途结束的下载，下次抢到服务权时清掉。
+#[test]
+fn leftover_downloads_are_cleared_on_start() {
+    let mut fixture = Fixture::new("external-leftover");
+    let leftover = fixture
+        .state
+        .root_path()
+        .join("external-imports/external-1");
+    fs::create_dir_all(&leftover).expect("leftover");
+    fs::write(leftover.join("half.bin"), "half").expect("half");
+    // 别的窗口在管时不动：那边可能正在下载。
+    let second = fixture.start();
+    assert!(second.port().is_none());
+    assert!(leftover.exists());
+    drop(second);
+    fixture.restart();
+    assert!(!leftover.exists());
+}
+
+/// 一开始连线程都起不来的，之后看状态时再起，不用重启程序。
+#[test]
+fn a_service_thread_that_did_not_start_is_tried_again() {
+    let mut fixture = Fixture::new("external-thread");
+    let key = fixture.pair();
+    fixture.api = None;
+    let api = ExternalApi::idle(&fixture.root, fixture.state.clone(), Arc::default());
+    let api = api.expect("API");
+    api.shared.thread_faults.store(1, Ordering::Release);
+    api.launch(0..=0);
+    let shown = api.clients().expect("clients");
+    assert_eq!(shown.service, ExternalService::Unavailable);
+    wait_for_port(&api);
+    fixture.api = Some(api);
+    assert_eq!(fixture.status(&key), 200);
 }

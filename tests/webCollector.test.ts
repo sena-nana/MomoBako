@@ -56,12 +56,17 @@ describe("web collector client", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  /** 在 `port` 上听着的程序，`sign` 决定它签不签得出回答。 */
-  function listen(port: number, sign: (nonce: string, status: number, body: string) => Promise<string>, status = 200) {
+  /** 在 `port` 上听着的程序，`sign` 决定它签不签得出回答，`refusal` 是不成时的编号。 */
+  function listen(
+    port: number,
+    sign: (nonce: string, status: number, body: string) => Promise<string>,
+    status = 200,
+    refusal = "unauthorized",
+  ) {
     vi.stubGlobal("fetch", async (url: string, init: { body: string; headers: Record<string, string> }) => {
       if (new URL(url).port !== String(port)) throw new TypeError("refused");
       bodies.push(init.body);
-      const body = JSON.stringify(status === 401 ? { code: "unauthorized" } : { summary: { imported: 1, failed: 0 } });
+      const body = JSON.stringify(status >= 400 ? { code: refusal } : { summary: { imported: 1, failed: 0 } });
       const signature = await sign(init.headers["X-Momo-Nonce"], status, body);
       return new Response(body, { status, headers: { "X-Momo-Signature": signature } });
     });
@@ -130,6 +135,11 @@ describe("web collector client", () => {
       );
       await expect(client.collect([{ url: "https://example.com/a.png" }])).rejects.toThrow(said);
     }
+  });
+
+  it("says MomoBako is busy instead of showing the code", async () => {
+    listen(47630, genuine(47630), 503, "busy");
+    await expect(client.collect([{ url: "https://example.com/a.png" }])).rejects.toThrow("等一会儿再试");
   });
 
   it("says the code can be used again when pairing got no answer", async () => {

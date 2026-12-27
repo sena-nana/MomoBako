@@ -2,7 +2,7 @@
 //!
 //! 照 office-convert 设置页：展开时调用 `officeConvert.getRuntimeStatus`，页头是
 //! 「Office Convert / 运行状态与缓存」。状态对象回来以后才按真实字段画转换器、守护进程和最近自检；
-//! 还没有结果时只写空说明，不编进程、端口、缓存条数或时间。自检、关闭守护进程和按资源库清缓存
+//! 还没有结果时只写空说明，不编进程、缓存条数或时间。自检、关闭守护进程和按资源库清缓存
 //! 分别调用已有的插件方法，失败把插件交回的原因写在页上并记日志。转换器模式和自动下载仍由下方通用字段保存。
 
 use std::sync::Arc;
@@ -633,7 +633,7 @@ fn text_of(value: Option<&Value>) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// 数字 0 和空字符串都算没有值，端口和 PID 因此写成「未分配 / 未上报」。
+/// 数字 0 和空字符串都算没有值，PID 因此写成「未上报」。
 fn truthy_token(value: Option<&Value>) -> Option<String> {
     let value = value?;
     match value {

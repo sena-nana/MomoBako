@@ -49,8 +49,10 @@ pub(crate) struct ClientSignals {
     /// 正开着的配对码，没有时是空的。
     code: Signal<String>,
     copied: Signal<bool>,
-    /// 连不了新的时为什么。
-    blocked: Signal<Option<&'static str>>,
+    /// 标题下面那句话。
+    says: Signal<&'static str>,
+    /// 这个窗口现在能不能连新的。
+    can_pair: Signal<bool>,
     rows: Store<Vec<ClientRow>>,
 }
 
@@ -63,7 +65,8 @@ impl ClientSignals {
         Self {
             code: signal(code(model)),
             copied: signal(model.clients.copied()),
-            blocked: signal(model.clients.blocked()),
+            says: signal(model.clients.says()),
+            can_pair: signal(model.clients.blocked().is_none()),
             rows: store(rows(model)),
         }
     }
@@ -71,7 +74,9 @@ impl ClientSignals {
     pub(crate) fn write(&self, model: &ShellViewModel) {
         self.code.try_set_if_changed(code(model));
         self.copied.try_set_if_changed(model.clients.copied());
-        self.blocked.try_set_if_changed(model.clients.blocked());
+        self.says.try_set_if_changed(model.clients.says());
+        self.can_pair
+            .try_set_if_changed(model.clients.blocked().is_none());
         sync_rows(self.rows, row_id, rows(model));
     }
 }
@@ -104,7 +109,7 @@ pub(super) fn view(signals: ClientSignals) -> AnyView {
         .with_layout(|layout| layout.max_width = Some(LengthSpec::Px(CONTENT_WIDTH + 16.0))),
     )
     .children((
-        header(signals.blocked),
+        header(signals.says, signals.can_pair),
         code_card(signals.code, signals.copied),
         list,
     ))
@@ -113,8 +118,8 @@ pub(super) fn view(signals: ClientSignals) -> AnyView {
     home_page(home_scroll("workspace-page-scroll-Clients", content))
 }
 
-/// 标题和一句话，「连一个新的」写在话的末尾。连不了新的时，这句话说原因。
-fn header(blocked: Signal<Option<&'static str>>) -> AnyView {
+/// 标题和一句话，「连一个新的」写在话的末尾，连不了新的时不给它。
+fn header(says: Signal<&'static str>, can_pair: Signal<bool>) -> AnyView {
     let title = style::text(
         "连着的程序",
         TITLE_SIZE,
@@ -124,17 +129,12 @@ fn header(blocked: Signal<Option<&'static str>>) -> AnyView {
     );
     let line = widget(Stack::row(0.0).wrap(true).align(AlignSpec::Center)).children((
         widget(muted("", 14.0))
-            .prop::<String, fields::text::value>(move || {
-                blocked
-                    .get()
-                    .unwrap_or("只有这台电脑上的程序能连，断开不影响收过的东西。")
-                    .into()
-            })
+            .prop::<String, fields::text::value>(move || says.get().into())
             .key("clients-says"),
         style::word_action(
             "clients-pair",
             "连一个新的",
-            move || blocked.get().is_none().then_some(true),
+            move || can_pair.get().then_some(true),
             || Some(clients_message(ClientsMessage::BeginPairing)),
         ),
     ));

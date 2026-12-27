@@ -5,12 +5,13 @@
 use super::clients::{Scope, StoredClient};
 use super::{Shared, API_VERSION};
 use crate::services::repository::{
-    backend_summary_supports_local_write_access, ExternalAddAssetRequest, ExternalRequestError,
-    RepositorySummary,
+    backend_summary_supports_local_write_access, ExternalAddAssetRequest, ExternalGate,
+    ExternalRequestError, RepositorySummary,
 };
 use serde::Serialize;
+use std::fs::File;
 use std::path::Path;
-use std::sync::{MutexGuard, PoisonError};
+use std::sync::MutexGuard;
 
 /// 所有接口都用这个方法：浏览器不给扩展发的 GET 带来源，用 GET 就没法核对钥匙是不是原来那个扩展在用。
 pub(crate) const METHOD: &str = "POST";
@@ -189,39 +190,52 @@ fn add_assets_template() -> serde_json::Value {
     })
 }
 
-/// 下载完、要入库了：拿到写锁，再看一眼这个程序还连着没有。
-///
-/// 下载可能很久，中间可能断开了。断开要拿 `importing`，所以凭据还在时断不开，断开以后也拿不到凭据。
-fn admit<'a>(
-    call: &Call<'a>,
-) -> Result<(MutexGuard<'a, ()>, MutexGuard<'a, ()>), ExternalRequestError> {
-    let not_ready = |message| ExternalRequestError {
+/// 收东西的一次请求：发起的程序断开、服务停了就不再下载，也不入库。
+impl<'a> ExternalGate for Call<'a> {
+    type Permit = (MutexGuard<'a, ()>, File);
+
+    fn wanted(&self) -> Result<(), ExternalRequestError> {
+        if self.shared.stopped() {
+            return Err(ExternalRequestError {
+                code: "notReady",
+                message: "MomoBako is closing".to_string(),
+                retryable: true,
+            });
+        }
+        let Some(client) = self.client else {
+            return Ok(());
+        };
+        let book = self.shared.book.read().map_err(not_ready)?;
+        let connected = |one: &StoredClient| one.client_id == client.client_id;
+        if book.clients.iter().any(connected) {
+            return Ok(());
+        }
+        Err(ExternalRequestError {
+            code: "clientDisconnected",
+            message: "disconnected while downloading".to_string(),
+            retryable: false,
+        })
+    }
+
+    /// 下载可能很久，中间可能断开了。断开要拿入库锁，所以凭据还在时断不开，断开以后也拿不到凭据。
+    fn admit(&self) -> Result<Self::Permit, ExternalRequestError> {
+        let writing = self
+            .shared
+            .write_lock
+            .lock()
+            .map_err(|_| not_ready("repository write lock poisoned".to_string()))?;
+        let importing = self.shared.importing().map_err(not_ready)?;
+        self.wanted()?;
+        Ok((writing, importing))
+    }
+}
+
+fn not_ready(message: String) -> ExternalRequestError {
+    ExternalRequestError {
         code: "notReady",
         message,
         retryable: true,
-    };
-    let writing = call
-        .shared
-        .write_lock
-        .lock()
-        .map_err(|_| not_ready("repository write lock poisoned".to_string()))?;
-    let importing = call
-        .shared
-        .importing
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some(client) = call.client {
-        let book = call.shared.book.read().map_err(not_ready)?;
-        let connected = |one: &StoredClient| one.client_id == client.client_id;
-        if !book.clients.iter().any(connected) {
-            return Err(ExternalRequestError {
-                code: "clientDisconnected",
-                message: "disconnected while downloading".to_string(),
-                retryable: false,
-            });
-        }
     }
-    Ok((writing, importing))
 }
 
 fn add_assets(call: &Call<'_>) -> Answer {
@@ -236,6 +250,15 @@ fn add_assets(call: &Call<'_>) -> Answer {
             )
         }
     };
+    // 下载可能很久，不能让它们把连接名额占满。
+    let Ok(_collecting) = call.shared.collecting.try_acquire() else {
+        super::log(
+            "assetsAddBusy",
+            "同时在收的太多，这一次没有接。",
+            serde_json::json!({ "limit": super::MAX_COLLECTING }),
+        );
+        return Answer::error(503, "busy", "too many downloads are under way", true);
+    };
     let request_id = match super::signing::nonce() {
         Ok(nonce) => format!("external-{}-{}", super::now_unix_millis(), &nonce[..16]),
         Err(error) => return Answer::error(503, "notReady", &error, true),
@@ -243,7 +266,7 @@ fn add_assets(call: &Call<'_>) -> Answer {
     let response = call
         .shared
         .repository_state
-        .add_external_assets(request_id, payload, || admit(call));
+        .add_external_assets(request_id, payload, call);
     if !response.failed.is_empty() {
         super::log(
             "assetsAddFailed",

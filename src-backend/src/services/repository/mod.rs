@@ -39,6 +39,7 @@ mod discovery;
 pub mod eagle_import;
 mod export;
 mod external_assets;
+mod external_download;
 mod facade;
 mod field_values;
 mod file_transfer;
@@ -106,6 +107,8 @@ use self::conditions::*;
 pub use self::contracts::*;
 use self::discovery::*;
 use self::export::*;
+pub(crate) use self::external_assets::ExternalGate;
+use self::external_download::*;
 pub use self::field_values::date_bucket;
 use self::file_transfer::*;
 pub(crate) use self::file_transfer::{

@@ -1,4 +1,4 @@
-//! 「连着的程序」的对照场景：开着配对码、下面两个程序；和一个都没有。名单是手写的后端应答，时间按固定的「现在」。
+//! 「连着的程序」的对照场景：开着配对码、下面三个程序；名单读不出来；和一个都没有。名单是手写的后端应答，时间按固定的「现在」。
 
 use crate::backend::services::runtime::{
     ExternalClient, ExternalClientsSnapshot, ExternalCollection, ExternalScope, ExternalService,
@@ -27,6 +27,12 @@ pub(super) const SCENES: &[Scene] = &[
         let mut model = page(connected());
         model.reduce(clients_message(ClientsMessage::CopyCode));
         model
+    }),
+    ("clients-unreadable", || {
+        page(ExternalClientsSnapshot {
+            unreadable: true,
+            ..ExternalClientsSnapshot::default()
+        })
     }),
     ("clients-empty", || page(ExternalClientsSnapshot::default())),
 ];
@@ -63,7 +69,7 @@ fn connected() -> ExternalClientsSnapshot {
             code: "momo-7KQ2-9XDF-M4RW-C8TB-H3NV-6YPA-2J".into(),
             expires_at: "2026-12-23T12:10:00Z".into(),
         }),
-        extension_outdated: false,
+        ..ExternalClientsSnapshot::default()
     }
 }
 

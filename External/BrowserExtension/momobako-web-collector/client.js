@@ -148,6 +148,9 @@ function checkAddress({ url }) {
 /** 收集失败的原因，后端给的是编号，这里说成话。 */
 const REASONS = {
   assetTooLarge: "文件超过 512 MB",
+  batchTooLarge: "这一批加起来超过 2 GB",
+  busy: "MomoBako 正在收别的，等一会儿再试",
+  downloadTimeout: "下载太久，停下了",
   downloadFailed: "文件下载不下来",
   duplicateTarget: "那个文件夹里已经有同名的了",
   invalidTargetPath: "找不到选的文件夹",
@@ -170,7 +173,9 @@ export async function collect(items) {
     items,
   });
   const result = reply.json;
-  if (!result?.summary) throw new MomoError(`没收进来：${result?.message ?? reply.status}`);
+  if (!result?.summary) {
+    throw new MomoError(`没收进来：${REASONS[result?.code] ?? result?.message ?? reply.status}。`);
+  }
   const { imported, failed } = result.summary;
   if (!imported) {
     const { code, message } = result.failed?.[0] ?? {};

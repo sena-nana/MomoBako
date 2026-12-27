@@ -17,7 +17,7 @@ use tokio::time::{interval, sleep, sleep_until};
 
 const SERVE_LOCK_FILE: &str = "external-api.lock";
 /// 没抢到服务权或端口时隔多久再试。
-const RETRY: Duration = Duration::from_secs(3);
+pub(super) const RETRY: Duration = Duration::from_secs(3);
 /// 多久看一次码有没有过期。
 const TICK: Duration = Duration::from_millis(500);
 /// 同时最多伺候几条连接。满了以后新的排队，不丢。
@@ -34,25 +34,45 @@ struct Listening {
     _claim: File,
 }
 
-/// 先抢一次服务权和端口，再起服务线程：正常启动时，返回以后端口就已经定了。
-pub(super) fn spawn(shared: Arc<Shared>, gone: watch::Receiver<()>, ports: RangeInclusive<u16>) {
+/// 先抢一次服务权和端口，再起服务线程：正常启动时，返回以后端口就已经定了。线程起不来时放掉它们，返回 `false`。
+pub(super) fn spawn(shared: Arc<Shared>, ports: RangeInclusive<u16>) -> bool {
     let mut claimer = Claimer {
         shared: shared.clone(),
         ports,
         reported: None,
+        cleared: false,
     };
     let first = claimer.claim();
-    let started = thread::Builder::new()
-        .name("external-api".to_string())
-        .spawn(move || run(claimer, first, gone));
-    if let Err(error) = started {
+    let gone = shared.gone.clone();
+    let started = start_thread(&shared, move || run(claimer, first, gone));
+    if let Err(error) = &started {
         shared.set_serving(Serving::Unavailable);
         log(
             "threadNotStarted",
-            "外部接口的线程起不来，这次运行里外部程序连不上。",
+            "外部接口的线程起不来，外部程序暂时连不上，过一会儿再试。",
             serde_json::json!({ "error": error.to_string() }),
         );
     }
+    started.is_ok()
+}
+
+fn start_thread(shared: &Shared, work: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    #[cfg(test)]
+    if shared
+        .thread_faults
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+            left.checked_sub(1)
+        })
+        .is_ok()
+    {
+        return Err(io::Error::other("injected"));
+    }
+    #[cfg(not(test))]
+    let _ = shared;
+    thread::Builder::new()
+        .name("external-api".to_string())
+        .spawn(work)
+        .map(drop)
 }
 
 /// 服务线程。异步环境起不来或者里面崩了，歇一会儿整个重来。
@@ -138,11 +158,24 @@ struct Claimer {
     shared: Arc<Shared>,
     ports: RangeInclusive<u16>,
     reported: Option<String>,
+    /// 以前留下的下载清过了。
+    cleared: bool,
 }
 
 impl Claimer {
     fn claim(&mut self) -> Option<Listening> {
         let claimed = claim(&self.shared, &self.ports);
+        if matches!(claimed, Ok(Some(_))) && !self.cleared {
+            // 只在头一次抢到时清：以后重抢，自己可能还有下载没停。
+            self.cleared = true;
+            if let Err(error) = self.shared.repository_state.clear_external_staging() {
+                log(
+                    "stagingNotCleared",
+                    "以前没收完的下载清不掉。",
+                    serde_json::json!({ "error": error }),
+                );
+            }
+        }
         self.shared.set_serving(match &claimed {
             Ok(Some(Listening { port, .. })) => Serving::On {
                 port: *port,

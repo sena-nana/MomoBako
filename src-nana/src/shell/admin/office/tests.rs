@@ -206,13 +206,6 @@ fn status_rows_use_the_payload_and_missing_fields_use_fallbacks() {
     assert_eq!(
         sparse
             .iter()
-            .find(|(name, _)| name == "Helper 端口")
-            .map(|(_, value)| value.as_str()),
-        Some("未分配")
-    );
-    assert_eq!(
-        sparse
-            .iter()
             .find(|(name, _)| name == "最近自检")
             .map(|(_, value)| value.as_str()),
         Some("暂无记录")

@@ -461,6 +461,25 @@ pub(super) struct PlannedExternalAsset {
     pub(super) metadata: Option<BTreeMap<String, serde_json::Value>>,
 }
 
+impl PlannedExternalAsset {
+    /// 目标文件夹里还没有同名的。悬空的链接也占着名字。
+    pub(super) fn name_is_free(&self, context: &ExternalAssetImportContext) -> bool {
+        Path::new(&self.source_path)
+            .file_name()
+            .is_some_and(|name| fs::symlink_metadata(context.target_dir.join(name)).is_err())
+    }
+
+    pub(super) fn duplicate(&self) -> ExternalAddAssetFailure {
+        external_failure(
+            self.item_index,
+            "duplicateTarget",
+            format!("entry already exists: {}", self.target_path),
+            false,
+            None,
+        )
+    }
+}
+
 pub(super) fn external_item_filename(
     item: &ExternalAddAssetItem,
     item_index: usize,
@@ -505,12 +524,13 @@ pub(super) fn percent_decode_filename(value: &str) -> String {
     String::from_utf8_lossy(&output).to_string()
 }
 
+/// 核对一件并下载到临时目录。没成的不留下载到一半的文件。
 pub(super) fn stage_external_asset_item(
     item_index: usize,
     item: &ExternalAddAssetItem,
     context: &ExternalAssetImportContext,
     planned_targets: &mut HashSet<String>,
-    limit: u64,
+    download: &mut ExternalDownload<'_>,
 ) -> Result<PlannedExternalAsset, ExternalAddAssetFailure> {
     if item.kind != "remoteUrl" {
         return Err(external_failure(
@@ -559,7 +579,8 @@ pub(super) fn stage_external_asset_item(
     }
 
     let staged_path = context.staging_root.join(&filename);
-    download_remote_asset(url, item.headers.as_ref(), &staged_path, limit).map_err(|error| {
+    let downloaded = download.fetch(url, item.headers.as_ref(), &staged_path);
+    downloaded.map_err(|error| {
         external_failure(
             item_index,
             error.code,
@@ -594,67 +615,4 @@ pub(super) fn sanitize_external_component(value: &str) -> String {
     } else {
         trimmed.to_string()
     }
-}
-
-/// 下载到 `output_path`，最多 `limit` 字节：写明超了的不下，没写明的下到超出为止。
-pub(super) fn download_remote_asset(
-    url: &str,
-    headers: Option<&BTreeMap<String, String>>,
-    output_path: &Path,
-    limit: u64,
-) -> Result<(), ExternalRequestError> {
-    let failed = |message: String| ExternalRequestError {
-        code: "downloadFailed",
-        message,
-        retryable: true,
-    };
-    let too_large = || ExternalRequestError {
-        code: "assetTooLarge",
-        message: format!("file is larger than {limit} bytes"),
-        retryable: false,
-    };
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("MomoBakoExternalImport/1")
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|error| failed(format!("download client error: {error}")))?;
-    let mut request = client.get(url);
-    if let Some(headers) = headers {
-        for (name, value) in headers {
-            if is_safe_external_header_name(name) && !value.contains(['\r', '\n']) {
-                request = request.header(name, value);
-            }
-        }
-    }
-    let response = request
-        .send()
-        .map_err(|error| failed(format!("download request failed: {error}")))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(failed(format!("download returned HTTP {status}")));
-    }
-    if response.content_length().is_some_and(|size| size > limit) {
-        return Err(too_large());
-    }
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(io_error)
-            .map_err(failed)?;
-    }
-    let mut file = File::create(output_path)
-        .map_err(io_error)
-        .map_err(failed)?;
-    let size = std::io::copy(&mut response.take(limit + 1), &mut file)
-        .map_err(|error| failed(format!("download body error: {error}")))?;
-    if size > limit {
-        return Err(too_large());
-    }
-    Ok(())
-}
-
-pub(super) fn is_safe_external_header_name(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-'))
 }

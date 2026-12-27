@@ -20,12 +20,13 @@ use self::signing::{Key, SignedParts};
 use crate::services::host_events::HostEvent;
 use crate::services::repository::RepositoryState;
 use serde::Serialize;
+use std::fs::File;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Instant, SystemTime};
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 
 pub use self::clients::{
     ExternalClient, ExternalClientsSnapshot, ExternalCollection, ExternalService, PairingCode,
@@ -37,6 +38,10 @@ pub(crate) const LOOPBACK_HOST: &str = "127.0.0.1";
 pub(crate) const EXTERNAL_PORTS: RangeInclusive<u16> = 47630..=47639;
 const API_VERSION: &str = "1";
 const BASE_PATH: &str = "/external/v1";
+/// 入库和断开互相等的锁。共用一个服务目录的 MomoBako 可以在别的窗口里断开，所以要跨进程。
+const IMPORT_LOCK_FILE: &str = "external-import.lock";
+/// 同时最多有几个请求在收东西。连接名额比它多，配对和别的请求总还接得进来。
+const MAX_COLLECTING: usize = 16;
 /// 以前每次启动写的连接文件，里面有令牌。现在不用了，见到就删。
 const LEGACY_CONNECTION_FILE: &str = "external-api.json";
 
@@ -55,6 +60,10 @@ pub(crate) struct ExternalApi {
     shared: Arc<Shared>,
     /// 放掉它，服务线程就停下。
     _alive: watch::Sender<()>,
+    /// 服务线程没起来时，上次试的时刻和要用的端口。
+    not_started: Mutex<Option<(Instant, RangeInclusive<u16>)>>,
+    /// 界面已经知道名单读不出来了。知道以后再出码，才从空名单开始。
+    told_unreadable: AtomicBool,
 }
 
 /// 这个进程在不在听端口。
@@ -77,13 +86,17 @@ struct Shared {
     write_lock: Arc<Mutex<()>>,
     book: ClientBook,
     serving: Mutex<Serving>,
-    /// 入库期间占着。断开也要拿它，所以断开返回以后，那个程序的东西不会再进库。
-    importing: Mutex<()>,
+    collecting: Semaphore,
+    /// 门面放掉以后收得到。
+    gone: watch::Receiver<()>,
     /// 这个进程出的码还开着。
     code_open: AtomicBool,
     /// 内置调试页的钥匙，只在这个进程的内存里。
     playground: Key,
     nonces: Mutex<signing::NonceLog>,
+    /// 测试里让接下来这么多次起线程出错。
+    #[cfg(test)]
+    thread_faults: std::sync::atomic::AtomicUsize,
     /// 测试里让接下来这么多次接连接出错。
     #[cfg(test)]
     accept_faults: std::sync::atomic::AtomicUsize,
@@ -97,6 +110,7 @@ impl Shared {
         root: &Path,
         repository_state: Arc<RepositoryState>,
         write_lock: Arc<Mutex<()>>,
+        gone: watch::Receiver<()>,
     ) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
             root: root.to_path_buf(),
@@ -104,10 +118,13 @@ impl Shared {
             write_lock,
             book: ClientBook::new(root),
             serving: Mutex::new(Serving::Unavailable),
-            importing: Mutex::default(),
+            collecting: Semaphore::new(MAX_COLLECTING),
+            gone,
             code_open: AtomicBool::default(),
             playground: Key::random()?,
             nonces: Mutex::default(),
+            #[cfg(test)]
+            thread_faults: Default::default(),
             #[cfg(test)]
             accept_faults: Default::default(),
             #[cfg(test)]
@@ -120,6 +137,22 @@ impl Shared {
         return now_unix_millis() + self.clock_shift.load(Ordering::Acquire);
         #[cfg(not(test))]
         now_unix_millis()
+    }
+
+    /// 门面放掉了，服务正在停下。
+    fn stopped(&self) -> bool {
+        self.gone.has_changed().is_err()
+    }
+
+    /// 入库期间占着，句柄放掉时松开。断开也要拿它，所以断开返回以后，那个程序的东西不会再进库。
+    fn importing(&self) -> Result<File, String> {
+        File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.root.join(IMPORT_LOCK_FILE))
+            .and_then(|file| file.lock().map(|()| file))
+            .map_err(|error| format!("入库的锁拿不到：{error}"))
     }
 
     fn serving(&self) -> Serving {
@@ -152,7 +185,7 @@ impl Shared {
 }
 
 impl ExternalApi {
-    /// 启动服务。端口拿不到、线程起不来都不拦着程序启动，状态里看得到；端口每隔几秒再试。
+    /// 启动服务。端口拿不到、线程起不来都不拦着程序启动，状态里看得到，以后会再试。
     pub(crate) fn start(
         root: &Path,
         repository_state: Arc<RepositoryState>,
@@ -161,8 +194,31 @@ impl ExternalApi {
     ) -> Result<Self, String> {
         let api = Self::idle(root, repository_state, write_lock)?;
         api.retire_legacy_file();
-        listen::spawn(api.shared.clone(), api._alive.subscribe(), ports);
+        api.launch(ports);
         Ok(api)
+    }
+
+    /// 起服务线程。起不来就记下，下次有人看状态或要连新的时再试（[`Self::serving`]）。
+    fn launch(&self, ports: RangeInclusive<u16>) {
+        if !listen::spawn(self.shared.clone(), ports.clone()) {
+            *self
+                .not_started
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), ports));
+        }
+    }
+
+    /// 服务在不在。线程还没起来、离上次又有一会儿了，先再起一次。
+    fn serving(&self) -> Serving {
+        let due = self
+            .not_started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_if(|(tried, _)| tried.elapsed() >= listen::RETRY);
+        if let Some((_, ports)) = due {
+            self.launch(ports);
+        }
+        self.shared.serving()
     }
 
     /// 只有名单、不听端口的一份。
@@ -171,9 +227,12 @@ impl ExternalApi {
         repository_state: Arc<RepositoryState>,
         write_lock: Arc<Mutex<()>>,
     ) -> Result<Self, String> {
+        let (alive, gone) = watch::channel(());
         Ok(Self {
-            shared: Shared::new(root, repository_state, write_lock)?,
-            _alive: watch::Sender::new(()),
+            shared: Shared::new(root, repository_state, write_lock, gone)?,
+            _alive: alive,
+            not_started: Mutex::default(),
+            told_unreadable: AtomicBool::default(),
         })
     }
 
@@ -206,7 +265,7 @@ impl ExternalApi {
     }
 
     pub(crate) fn port(&self) -> Option<u16> {
-        match self.shared.serving() {
+        match self.serving() {
             Serving::On { port, .. } => Some(port),
             Serving::OtherInstance | Serving::Unavailable => None,
         }
@@ -225,12 +284,14 @@ impl ExternalApi {
 
     /// 谁配过、正开着的码、服务在不在。这个进程没在听时不给码。
     pub(crate) fn clients(&self) -> Result<ExternalClientsSnapshot, String> {
-        let service = match self.shared.serving() {
+        let service = match self.serving() {
             Serving::On { .. } => ExternalService::Listening,
             Serving::OtherInstance => ExternalService::OtherInstance,
             Serving::Unavailable => ExternalService::Unavailable,
         };
         let mut snapshot = self.shared.book.snapshot()?;
+        self.told_unreadable
+            .store(snapshot.unreadable, Ordering::Release);
         snapshot.service = service;
         if service != ExternalService::Listening {
             snapshot.code = None;
@@ -239,11 +300,21 @@ impl ExternalApi {
     }
 
     /// 出一串新码，原来没用掉的那串作废。
+    ///
+    /// 名单读不出来时要从空名单开始，以前连着的都得重连。界面还没说过这件事的，这一次只把它说出来，不出码。
     pub(crate) fn begin_pairing(&self) -> Result<ExternalClientsSnapshot, String> {
-        match self.shared.serving() {
+        match self.serving() {
             Serving::On { .. } => {}
             Serving::OtherInstance => return Err("另一个 MomoBako 在管，到那个窗口里连".into()),
             Serving::Unavailable => return Err("端口都用不了，现在连不上新的".into()),
+        }
+        if self.told_unreadable.load(Ordering::Acquire) {
+            self.shared.book.start_over()?;
+        } else {
+            let now = self.clients()?;
+            if now.unreadable {
+                return Ok(now);
+            }
         }
         self.shared.book.open_code()?;
         self.shared.code_open.store(true, Ordering::Release);
@@ -253,11 +324,7 @@ impl ExternalApi {
     /// 断开一个程序：它的钥匙从此不认。
     pub(crate) fn disconnect(&self, client_id: &str) -> Result<ExternalClientsSnapshot, String> {
         {
-            let _importing = self
-                .shared
-                .importing
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let _importing = self.shared.importing()?;
             self.shared.book.disconnect(client_id)?;
         }
         self.clients()

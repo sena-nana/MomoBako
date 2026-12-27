@@ -126,7 +126,26 @@ pub(super) fn resolve_repository_relative_path(
             path.push(part);
         }
     }
+    // Windows 给长名字另起的短名（`MOMO~1`）里都有波浪号，只有它们要看真实路径。
+    if normalized.contains('~') && reaches_internal_dir(repo_root, &path) {
+        return Err("internal repository directory is reserved".to_string());
+    }
     Ok(path)
+}
+
+/// 解析链接和短名以后，`path` 是不是落在库里宿主自己的文件夹里。还不存在的部分按写的算。
+pub(super) fn reaches_internal_dir(repo_root: &Path, path: &Path) -> bool {
+    let real = |path: &Path| path.ancestors().find_map(|one| fs::canonicalize(one).ok());
+    let Some(target) = real(path) else {
+        return false;
+    };
+    let inside = match real(repo_root) {
+        Some(root) => target.strip_prefix(&root).unwrap_or(&target),
+        None => &target,
+    };
+    inside
+        .components()
+        .any(|part| is_internal_repository_dir(&part.as_os_str().to_string_lossy()))
 }
 
 pub(super) fn resolve_trash_relative_path(

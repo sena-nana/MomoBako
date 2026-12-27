@@ -217,3 +217,22 @@ fn the_page_says_why_nothing_new_can_connect() {
         );
     }
 }
+
+/// 名单读不出来时说清楚后果，照样能连新的。
+#[test]
+fn an_unreadable_list_is_explained_and_can_be_started_over() {
+    let mut model = ShellViewModel::default();
+    let usual = model.clients.says();
+    model.clients.reload();
+    loaded(
+        &mut model,
+        ExternalClientsSnapshot {
+            unreadable: true,
+            ..Default::default()
+        },
+    );
+    assert!(model.clients.blocked().is_none());
+    assert_ne!(model.clients.says(), usual);
+    assert!(model.clients.says().contains("重连"));
+    assert!(model.clients.summary().contains("读不出来"));
+}

@@ -80,6 +80,8 @@ pub struct PairingCode {
 pub struct ExternalClientsSnapshot {
     pub service: ExternalService,
     pub clients: Vec<ExternalClient>,
+    /// 名单在，但读不出来：换过电脑或账号，或者文件坏了。这时 `clients` 是空的，再配对会从空名单开始。
+    pub unreadable: bool,
     pub code: Option<PairingCode>,
     /// 从旧版本升级上来，还没有扩展用新的方式连过。
     pub extension_outdated: bool,
@@ -206,7 +208,7 @@ impl ClientBook {
     }
 
     /// 内容坏了的文件挪到旁边，从空的开始：钥匙没了只需要重新配对，不能让整个接口停摆。
-    /// 暂时读不到、解不开的不动它，报错等下次。
+    /// 读不到、解不开的不动它，报错：可能只是暂时的。一直这样时由用户决定从头开始（[`Self::start_over`]）。
     fn load(&self) -> Result<Book, String> {
         let parsed = protect::read(&self.path).and_then(|bytes| {
             serde_json::from_slice::<Book>(&bytes)
@@ -216,25 +218,38 @@ impl ClientBook {
             Ok(book) => book,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Book::default(),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                let aside = self.aside();
-                log(
-                    "clientBookUnreadable",
-                    "外部程序的名单解不开，已挪到旁边；要用的程序得重新配对。",
-                    serde_json::json!({ "movedTo": aside.to_string_lossy(), "error": error.to_string() }),
-                );
-                fs::rename(&self.path, &aside)
-                    .map_err(|error| format!("外部程序名单挪不走：{error}"))?;
+                self.set_aside(&error.to_string())?;
                 Book::default()
             }
             Err(error) => {
                 return Err(format!(
-                    "连着的程序的名单暂时读不出来（{}）：{error}",
+                    "连着的程序的名单读不出来（{}）：{error}",
                     self.path.display()
                 ))
             }
         };
         book.drop_stale_code(now_unix_millis());
         Ok(book)
+    }
+
+    /// 把读不出来的名单挪到旁边留着，之后从空名单开始。
+    fn set_aside(&self, reason: &str) -> Result<(), String> {
+        let aside = self.aside();
+        log(
+            "clientBookUnreadable",
+            "外部程序的名单解不开，已挪到旁边；要用的程序得重新配对。",
+            serde_json::json!({ "movedTo": aside.to_string_lossy(), "error": reason }),
+        );
+        fs::rename(&self.path, &aside).map_err(|error| format!("外部程序名单挪不走：{error}"))
+    }
+
+    /// 名单还是读不出来就留底、从头开始；这会儿又读得出来了就什么都不做。
+    pub(super) fn start_over(&self) -> Result<(), String> {
+        let _lock = self.locked()?;
+        match self.load() {
+            Ok(_) => Ok(()),
+            Err(error) => self.set_aside(&error),
+        }
     }
 
     /// 坏名单挪去哪：带上时刻，不盖掉上一份。
@@ -265,8 +280,25 @@ impl ClientBook {
         Ok(result)
     }
 
+    /// 给界面看的名单。名单读不出来不算出错，由界面说清楚、给出路。
     pub(super) fn snapshot(&self) -> Result<ExternalClientsSnapshot, String> {
-        let book = self.read()?;
+        let lock = self.locked()?;
+        let loaded = self.load();
+        drop(lock);
+        let book = match loaded {
+            Ok(book) => book,
+            Err(error) => {
+                log(
+                    "clientBookNotRead",
+                    "外部程序的名单读不出来。",
+                    serde_json::json!({ "error": error }),
+                );
+                return Ok(ExternalClientsSnapshot {
+                    unreadable: true,
+                    ..ExternalClientsSnapshot::default()
+                });
+            }
+        };
         let code = book.open_code().zip(book.code.as_ref());
         Ok(ExternalClientsSnapshot {
             service: ExternalService::default(),
@@ -274,6 +306,7 @@ impl ClientBook {
                 code: key.code(),
                 expires_at: rfc3339(code.expires_at_ms),
             }),
+            unreadable: false,
             extension_outdated: book.extension_outdated,
             clients: book
                 .clients
