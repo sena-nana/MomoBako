@@ -288,6 +288,21 @@ fn keeps_headers(from: &Url, to: &Url) -> bool {
     from.host_str() == to.host_str() && (same || secured)
 }
 
+/// 在网页 `page` 上看到的 `url`，告诉网站是从哪来的：同一个网站说完整的网址，别的网站只说是哪个网站，从 https 到
+/// http 什么也不说。和浏览器平时的做法一样。
+pub(super) fn referrer(page: &str, url: &str) -> Option<String> {
+    let page = Url::parse(page).ok()?;
+    let url = Url::parse(url.trim()).ok()?;
+    let is_web = |url: &Url| matches!(url.scheme(), "http" | "https");
+    if !is_web(&page) || !is_web(&url) || (page.scheme(), url.scheme()) == ("https", "http") {
+        return None;
+    }
+    match page.origin() == url.origin() {
+        true => Some(origin::plain_address(page.as_str())),
+        false => Some(format!("{}/", page.origin().ascii_serialization())),
+    }
+}
+
 pub(super) fn is_web_address(url: &str) -> bool {
     let start = url.get(..8).unwrap_or(url).to_ascii_lowercase();
     start.starts_with("http://") || start.starts_with("https://")
@@ -363,6 +378,26 @@ fn file_name(asked: &str, landed: &Url, kind: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_learns_only_what_a_browser_would_tell() {
+        let page = "https://me:pw@a.test/album?id=1#2";
+        for (url, told) in [
+            ("https://a.test/1.png", Some("https://a.test/album?id=1")),
+            (
+                "https://a.test:443/1.png",
+                Some("https://a.test/album?id=1"),
+            ),
+            ("https://img.a.test/1.png", Some("https://a.test/")),
+            ("https://a.test:8443/1.png", Some("https://a.test/")),
+            ("http://a.test/1.png", None),
+        ] {
+            assert_eq!(referrer(page, url).as_deref(), told, "{url}");
+        }
+        let upgraded = referrer("http://a.test:8080/x", "https://a.test/1.png");
+        assert_eq!(upgraded.as_deref(), Some("http://a.test:8080/"));
+        assert_eq!(referrer("file:///a.html", "https://a.test/"), None);
+    }
 
     #[test]
     fn a_download_is_named_after_its_address_or_type() {

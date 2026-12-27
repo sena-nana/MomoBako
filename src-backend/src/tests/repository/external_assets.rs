@@ -146,7 +146,12 @@ fn a_name_taken_while_downloading_gets_a_number() {
         page_url: Some("http://127.0.0.1/gallery".to_string()),
         frame_url: None,
         headers: None,
-        metadata: None,
+        metadata: (name == "d.txt").then(|| {
+            BTreeMap::from([
+                ("originTitle".to_string(), serde_json::json!("相册")),
+                ("author".to_string(), serde_json::json!("别人")),
+            ])
+        }),
     };
     let gate = OpenGate {
         before_import: || fs::write(repo_root.join("b.txt"), "mine").expect("write"),
@@ -154,7 +159,7 @@ fn a_name_taken_while_downloading_gets_a_number() {
     let response = state.add_external_assets(
         "request-external-taken".to_string(),
         ExternalAddAssetRequest {
-            repo_id,
+            repo_id: repo_id.clone(),
             parent_path: None,
             request_id: None,
             items: vec![item("a.txt"), item("b.txt"), item("d.txt")],
@@ -166,6 +171,18 @@ fn a_name_taken_while_downloading_gets_a_number() {
         imported.collect::<Vec<_>>(),
         ["a.txt", "b (2).txt", "a.txt"]
     );
+    let kept = &response.imported[2];
+    let detail = state.load_asset_detail(&repo_id, kept.asset_id.as_deref().expect("asset"));
+    let detail = detail.expect("detail").metadata;
+    let value = |key: &str| {
+        detail
+            .iter()
+            .find(|one| one.key == key)
+            .map(|one| &one.value)
+    };
+    // 已有的那件只补来历，别的程序带来的其他字段不写上去。
+    assert_eq!(value("originTitle"), Some(&serde_json::json!("相册")));
+    assert_eq!(value("author"), None);
     let known = response.imported.iter().map(|one| one.duplicate);
     assert_eq!(known.collect::<Vec<_>>(), [false, false, true]);
     assert_eq!(response.failed.len(), 0);

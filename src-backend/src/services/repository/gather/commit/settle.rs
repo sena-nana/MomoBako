@@ -157,7 +157,12 @@ impl Commit<'_> {
                 );
             }
         }
-        for merge in self.merges.drain(..) {
+        // 库里已有的那件不归别的程序管，它们只能补来历和标签。
+        let only_origin = plan.collector.origin.is_other_program();
+        for mut merge in self.merges.drain(..) {
+            if only_origin {
+                merge.metadata.retain(|key, _| origin::is_origin(key));
+            }
             let existing = match merge.into {
                 Target::Library(existing) => existing,
                 Target::Earlier(at) => {

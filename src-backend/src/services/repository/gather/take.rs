@@ -192,7 +192,7 @@ impl<'t> Taker<'t> {
         web_mark::mark_from_internet(&target);
         let name = wanted.name.take().unwrap_or(received.name);
         let source = wanted.metadata.entry(origin::SOURCE_URL.to_string());
-        source.or_insert_with(|| serde_json::json!(request.url));
+        source.or_insert_with(|| serde_json::json!(origin::plain_address(request.url)));
         let file = StagedFile {
             path: String::new(),
             size: received.size,
