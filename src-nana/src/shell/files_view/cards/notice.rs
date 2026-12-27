@@ -3,9 +3,7 @@
 //! 它们和素材卡片走同一套排法，所以放在哪、多宽都跟着展示方式；不能选中，不能拖，右键没有菜单。
 
 use nana_ui::runtime::view::{AnyView, IntoView, StorePath, fields, widget};
-use nana_ui::runtime::{
-    Activate, AlignSpec, JustifySpec, LengthSpec, RadiusTier, SemanticColorRole, Stack,
-};
+use nana_ui::runtime::{AlignSpec, JustifySpec, LengthSpec, RadiusTier, SemanticColorRole, Stack};
 use nana_ui_core::{BorderStyle, SemanticColorMix, SpacingStep, TextWeight};
 
 use super::super::super::ShellViewModel;

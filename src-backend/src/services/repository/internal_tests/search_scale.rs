@@ -1,7 +1,7 @@
 //! 十万件素材的假库：量改一个条件要多久。很慢，平时不跑：
 //! `cargo test --release -p momobako-backend --lib search_scale -- --ignored --nocapture`。
 
-use super::super::asset_store::{self, AssetRow, OnExisting};
+use super::super::asset_store::{self, AssetRow};
 use super::super::query::search_assets;
 use super::*;
 use std::time::{Duration, Instant};
@@ -61,7 +61,6 @@ fn fill(connection: &mut Connection, repo_id: &str) {
                 local_absolute_path: None,
             },
             now,
-            OnExisting::Fail,
         )
         .expect("asset");
         let color = |seed: usize| format!("#{:06x}", seed * 2_654_435 % 0xff_ffff);

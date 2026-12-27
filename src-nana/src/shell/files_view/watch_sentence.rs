@@ -7,8 +7,8 @@ use nana_ui::runtime::view::{
     AnyView, IntoView, Signal, computed, css, each, fields, signal, untrack, when, widget,
 };
 use nana_ui::runtime::{
-    ActionMenu, ActionMenuItem, Activate, LengthSpec, NodeStyle, Popover, PopoverAlignment,
-    PopoverToggled, SemanticColorRole, TextChanged, TextInput, TextSubmitted,
+    ActionMenu, ActionMenuItem, Activate, AlignSpec, LengthSpec, NodeStyle, Popover,
+    PopoverAlignment, PopoverToggled, SemanticColorRole, TextChanged, TextInput, TextSubmitted,
 };
 use nana_ui_core::{SpacingStep, TextWeight};
 
@@ -106,7 +106,7 @@ pub(super) fn words(signals: WatchSignals) -> AnyView {
         move || view.with(|view| view.folder_tags.clone()),
         signals,
     );
-    let folder = widget(style::row(SpacingStep::Xs))
+    let folder = widget(style::row(SpacingStep::Xs).align(AlignSpec::Center))
         .visible(move || view.with(View::tags_told))
         .children((
             widget(style::sentence("收进这里的都加上标签")),
@@ -167,25 +167,29 @@ fn rule(id: String, signals: WatchSignals) -> AnyView {
         read(|rule| rule.tags.join("、")),
         signals,
     );
-    widget(style::row(SpacingStep::Xs).wrap(true))
-        .children((
-            source_word(id, signals),
-            widget(style::sentence(""))
-                .prop::<String, fields::text::value>(move || {
-                    if paused() {
-                        "先不收了；再盯着时，加上标签"
-                    } else {
-                        "里有新文件就收进来，加上标签"
-                    }
-                    .into()
-                })
-                .key(format!("watch-says-{key}")),
-            tags,
-            widget(style::sentence("，原文件")),
-            fate,
-            widget(style::sentence("。")),
-        ))
-        .into_any()
+    widget(
+        style::row(SpacingStep::Xs)
+            .wrap(true)
+            .align(AlignSpec::Center),
+    )
+    .children((
+        source_word(id, signals),
+        widget(style::sentence(""))
+            .prop::<String, fields::text::value>(move || {
+                if paused() {
+                    "先不收了；再盯着时，加上标签"
+                } else {
+                    "里有新文件就收进来，加上标签"
+                }
+                .into()
+            })
+            .key(format!("watch-says-{key}")),
+        tags,
+        widget(style::sentence("，原文件")),
+        fate,
+        widget(style::sentence("。")),
+    ))
+    .into_any()
 }
 
 /// 盯着的文件夹，只写最后两级；点开看全路径、盯得怎么样，换地方、停下。

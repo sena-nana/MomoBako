@@ -167,7 +167,7 @@ impl GatherState {
         known.filter_map(|known| known.thumbnail_path.clone())
     }
 
-    #[cfg(any(test, feature = "acceptance"))]
+    #[cfg(test)]
     pub(crate) fn show(&mut self, outcome: Option<Outcome>) {
         self.outcome = outcome;
     }

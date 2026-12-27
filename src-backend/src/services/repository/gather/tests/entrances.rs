@@ -1,10 +1,12 @@
 //! 完成标准：每一种入口收进来的结果一样，每一种都能撤。
 
 use super::*;
+use crate::services::mutsuki_host::archive_reader_tests::archive_host;
 
 const PICTURE: &str = "同一张图";
 /// 只有这几样写着是从哪来的、什么时候来的，各个入口不一样；别的都要一样。
-const OWN: [&str; 6] = [
+const OWN: [&str; 7] = [
+    "extractedFrom",
     "addedToLibraryAt",
     "collectedBy",
     "collectedAt",
@@ -44,15 +46,6 @@ fn kept(yard: &Yard) -> Kept {
         metadata,
         items: listed[0].total,
     }
-}
-
-fn zip_with(path: &Path, name: &str, content: &str) {
-    let mut archive = zip::ZipWriter::new(File::create(path).expect("zip"));
-    archive
-        .start_file(name, zip::write::SimpleFileOptions::default())
-        .expect("entry");
-    archive.write_all(content.as_bytes()).expect("content");
-    archive.finish().expect("finish");
 }
 
 /// 从界面来的一件，走同一个请求。
@@ -114,10 +107,10 @@ fn every_entrance_gives_the_same_result_and_can_be_undone() {
             ask(yard, GatherMethod::Screenshot, bytes(yard), Some("新.png"));
         }),
         ("压缩包", |yard| {
-            let path = yard.outside.join("包.zip");
-            zip_with(&path, "新.png", PICTURE);
+            let _host = archive_host("entrance-host");
+            yard.file("包.pak", &format!("新.png|{PICTURE}"));
             let source = GatherSource::Archive {
-                path: path.to_string_lossy().into_owned(),
+                path: yard.outside.join("包.pak").to_string_lossy().into_owned(),
                 entries: Vec::new(),
             };
             ask(yard, GatherMethod::Archive, source, None);
@@ -143,7 +136,10 @@ fn every_entrance_gives_the_same_result_and_can_be_undone() {
         }
         assert!(yard.staging_is_empty(), "{name}留下了暂存");
         yard.bench.assert_consistent(name);
-        assert_eq!(yard.bench.undo().failures, [], "{name}撤不了");
+        // 盯着的文件夹自己收的不归 Ctrl+Z，从「最近做过的事」里撤。
+        let (state, repo_id) = (&yard.bench.state, &yard.bench.repo_id);
+        let undone = undo_operation(state, repo_id, &yard.bench.list()[0].operation_id);
+        assert_eq!(undone.failures, [], "{name}撤不了");
         assert_eq!(yard.bench.files(), before, "{name}撤了没还原");
         yard.bench.assert_consistent(name);
     }

@@ -8,7 +8,7 @@
 mod archive_names;
 mod archive_reader;
 #[cfg(test)]
-mod archive_reader_tests;
+pub(crate) mod archive_reader_tests;
 mod asset_reader;
 #[cfg(test)]
 mod asset_reader_tests;

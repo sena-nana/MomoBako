@@ -121,12 +121,18 @@
 - The lookup is the built-in task `momobako.metadata.lookup`. It holds no write lock while asking and takes it once per file to store. Unlike the other tasks it publishes progress while it runs, through the report callback the task runtime gives the executor.
 - Contracts: [API 设计](./api-design.md), `assets:lookupMetadata` and Plugin API. Desktop: `src-nana/src/shell/lookup.rs` (state and reducer), `shell/files_view/lookup.rs` (view), `dispatch/lookup.rs` (service calls).
 
+### Gathering
+
+- Everything that enters a library goes through `src-backend/src/services/repository/gather.rs` and its submodules: `take` (bring one source to staging), `net` (downloads and address checks), `page` (addresses in a dropped HTML fragment), `duplicates`, `naming`, `rules` (tags a folder gives), `commit` (put everything in place under the write lock), `origin` (what is written about where it came from), `staging` (the folder, its lock and the plan) and `watch` (folders outside the library). Eagle import, archives, downloads into a library and copies inside a library build a `Job` for the same pipeline; none of them writes files itself.
+- Taking holds no lock and leaves nothing behind when it is cancelled. Committing writes the plan first and then renames; it can be run again from any point, which is how a crash is finished on the next start.
+- Contracts: [API 设计](./api-design.md), Gather API. Desktop: `src-nana/src/shell/gather.rs` (what was offered, what came back), `shell/watch.rs` (rules of a folder), `dispatch/gather.rs` and `dispatch/watch.rs` (service calls), `screenshot.rs` and `global_keys.rs` (Windows only; elsewhere they say so).
+
 ### Cooperative cancellation for long tasks
 
 - MomoBako's built-in long-task runner uses the Host-owned `NativeRunner` cancellation probe. Repository code only sees a read-only domain cancellation interface; no cancellation handle or registry is added to the wire schema.
 - "Cancellation requested" means the probe is set. The worker may still be waiting for a repository write lock, finishing the current atomic batch item, synchronizing the watcher/index, or returning from an external plugin call.
 - "Worker finalizing" is non-terminal. Core publishes the cancelled terminal state only after the worker has stopped and discards any result or progress events produced after cancellation was requested. The exception is `momobako.metadata.lookup`: a cancelled lookup completes with its normal result, marked `cancelled`, because what it found is already stored and the desktop has to show it.
-- Batch operations use one item as the atomic boundary. Completed items remain on disk and in the index, while unstarted items have no side effects. File copies and archive extraction write to temporary siblings and publish with a rename only after the complete file is written.
+- Batch operations use one item as the atomic boundary. Completed items remain on disk and in the index, while unstarted items have no side effects. Collecting files is one unit: nothing is in the library until all of it has been taken, and what was taken is renamed into place.
 - Native filesystem loops check cancellation between items and I/O chunks. External plugin calls cannot be interrupted in-process; cancellation is observed as soon as the call returns, after any required repository consistency cleanup.
 - Hosts request cancellation through `TaskService::cancel` and wait for the real terminal outcome. The Nana task popover shows a cancel button on every task whose snapshot is `cancellable`.
 

@@ -77,10 +77,7 @@ pub use navigate::{MoveStep, NavigationKey};
 pub(super) use operation::{FileOperation, ReadProgress};
 pub use organize::{OrganizeEffect, OrganizeMessage};
 pub use reduce::FilesLayer;
-pub(super) use reduce::{
-    follow_selection, leave_preview, note_detail, note_saved, queue_snapshot_after_file_change,
-    reduce,
-};
+pub(super) use reduce::{follow_selection, leave_preview, note_detail, note_saved, reduce};
 pub use rename_batch::{RenameMessage, RenameOutcome};
 pub(super) use row_list::RowList;
 pub use sort::{FileSort, SortField};

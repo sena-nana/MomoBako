@@ -41,6 +41,11 @@ fn library(label: &str, packs: &[(&str, &str)]) -> Library {
     Library::with_plugin(label, &reader(), &files)
 }
 
+/// 给别处的测试用：这个线程上装一个认得 `.pak` 的压缩包插件，放下就没了。
+pub(crate) fn archive_host(label: &str) -> impl Sized {
+    library(label, &[])
+}
+
 impl Library {
     fn browser(&self) -> FileBrowserService {
         FileBrowserService::new(self.fixture.runtime.clone())

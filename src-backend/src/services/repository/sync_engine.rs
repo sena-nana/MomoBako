@@ -568,7 +568,6 @@ pub(super) fn upsert_discovered_asset(
             local_absolute_path,
         },
         now,
-        asset_store::OnExisting::Fail,
     )?;
     if !file.is_virtual && !skip_hardlink_candidate {
         record_hardlink_candidate_for_new_asset(

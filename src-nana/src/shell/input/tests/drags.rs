@@ -688,6 +688,7 @@ fn html_and_host_drops_import_move_or_attach() {
     );
     assert_eq!(
         model.gather.take_paths(),
-        Some((None, vec!["D:\\other\\c.png".into()]))
+        Some((Some("photos".into()), vec!["D:\\other\\c.png".into()])),
+        "停在哪个文件夹上就收进哪个"
     );
 }

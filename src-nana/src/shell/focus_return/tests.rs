@@ -167,7 +167,7 @@ fn an_import_dialog_returns_focus_to_the_import_button() {
     );
 
     press_on(&mut harness, "添加", "Enter");
-    for _ in 0..3 {
+    for _ in 0..4 {
         harness.press_key("ArrowDown");
     }
     assert_eq!(harness.focused_label().as_deref(), Some("从文件夹导入"));
