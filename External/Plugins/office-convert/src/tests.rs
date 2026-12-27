@@ -315,7 +315,7 @@ fn resolve_preview_source_path_falls_back_to_repo_relative_entry_path() {
         resolve_preview_source_path(&runtime, &payload).expect("source path should resolve"),
         SourceFile {
             path: source_path,
-            root: Some(repo_root),
+            root: repo_root,
         }
     );
 }
@@ -856,7 +856,7 @@ fn conversions_share_one_helper_over_its_pipes() {
     };
     let source = |name: &str| SourceFile {
         path: workspace.path(name),
-        root: None,
+        root: workspace.path("repo"),
     };
     let converter = SelectedConverter {
         kind: ConverterKind::LibreOfficeSystem,
@@ -881,15 +881,28 @@ fn conversions_share_one_helper_over_its_pipes() {
     assert_eq!(status["sofficePid"], 7);
     assert!(status.get("port").is_none());
 
-    let stuck = helper_convert(
-        &runtime,
-        &binary,
-        &converter.executable_path,
-        &source("slow.docx"),
-        &office_temp_dir(&runtime),
-        Duration::from_millis(300),
-    );
-    assert!(stuck.is_err());
+    let ask = |name: &str, limit: u64| {
+        helper_convert(
+            &runtime,
+            &binary,
+            &converter.executable_path,
+            &source(name),
+            &office_temp_dir(&runtime),
+            Duration::from_millis(limit),
+        )
+    };
+    // 一份卡住时，看状态和下一份都不跟着卡，也不会把正在干活的辅助进程结束掉。
+    thread::scope(|scope| {
+        let stuck = scope.spawn(|| ask("slow.docx", 1500));
+        thread::sleep(Duration::from_millis(500));
+        let status = current_libreoffice_daemon_status(&runtime).expect("status should resolve");
+        assert_eq!(status["busy"], true);
+        assert_eq!(status["running"], true);
+        let next = ask("demo.docx", 300).expect_err("its turn does not come in time");
+        assert!(next.contains("还在转换"), "{next}");
+        assert!(!stuck.is_finished());
+        assert!(stuck.join().expect("no panic").is_err());
+    });
     convert("demo.docx").expect("a stuck helper should be replaced");
     assert_eq!(starts(), 2);
 

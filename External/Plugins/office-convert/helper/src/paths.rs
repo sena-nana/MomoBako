@@ -3,28 +3,30 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-/// 源文件必须是这台电脑上真实存在的绝对路径；在网络共享上时，必须在 `root`（文档所在的资源库）里。
+/// 源文件必须是 `root`（文档所在的资源库）里真实存在的文件，写成绝对路径。
 ///
-/// 算法：先只看写法，写着别的共享就停下，不去访问它；再解析成真实路径核对一次，链接和映射的盘符也算在内。
-pub fn check_source(path: &Path, root: Option<&Path>) -> Result<(), String> {
+/// 算法：先只看写法，写着别的网络共享就停下，不去访问它；再解析成真实路径核对一次，映射的盘符也算在内。库里的链接
+/// 指到本机别处的照样算库里的，指到别的共享的不算。
+pub fn check_source(path: &Path, root: &Path) -> Result<(), String> {
     let shown = path.display();
     if !path.is_absolute() || has_parent(path) {
         return Err(format!("源文件不是完整的绝对路径：{shown}"));
     }
-    if is_remote(path) && !root.is_some_and(|root| written_under(path, root)) {
-        return Err(format!("源文件不在这个资源库里：{shown}"));
+    let outside = || format!("源文件不在这个资源库里：{shown}");
+    let written = path.starts_with(root) || (cfg!(windows) && written_under(path, root));
+    if is_remote(path) && !written {
+        return Err(outside());
     }
     let real = fs::canonicalize(path).map_err(|error| format!("源文件打不开：{shown}：{error}"))?;
     if !real.is_file() {
         return Err(format!("源文件不是文件：{shown}"));
     }
-    if is_remote(&real) {
-        let root = root.and_then(|root| fs::canonicalize(root).ok());
-        if !root.is_some_and(|root| real.starts_with(root)) {
-            return Err(format!("源文件不在这个资源库里：{shown}"));
-        }
+    let real_root =
+        fs::canonicalize(root).map_err(|error| format!("资源库打不开：{shown}：{error}"))?;
+    if real.starts_with(real_root) || (written && !is_remote(&real)) {
+        return Ok(());
     }
-    Ok(())
+    Err(outside())
 }
 
 /// PDF 要写到的位置：`output_dir` 解析后必须在 `root` 里面，目标文件不能已经存在。
@@ -130,13 +132,26 @@ mod tests {
     }
 
     #[test]
-    fn sources_must_be_absolute_existing_files() {
+    fn sources_must_be_existing_files_in_the_library() {
         let root = workspace("source");
-        assert!(check_source(&root.join("a.docx"), None).is_ok());
-        assert!(check_source(Path::new("a.docx"), None).is_err());
-        assert!(check_source(&root.join("out/../a.docx"), None).is_err());
-        assert!(check_source(&root.join("missing.docx"), None).is_err());
-        assert!(check_source(&root.join("out"), None).is_err());
+        fs::write(root.join("elsewhere/b.docx"), "b").unwrap();
+        let library = root.join("out");
+        fs::write(library.join("a.docx"), "a").unwrap();
+        let check = |path: &Path| check_source(path, &library);
+        assert!(check(&library.join("a.docx")).is_ok());
+        assert!(check(Path::new("a.docx")).is_err());
+        assert!(check(&library.join("one/../a.docx")).is_err());
+        assert!(check(&library.join("missing.docx")).is_err());
+        assert!(check(&library.join("one")).is_err());
+        assert!(check(&root.join("a.docx")).is_err());
+        assert!(check(&root.join("elsewhere/b.docx")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("elsewhere"), library.join("link")).unwrap();
+            assert!(check(&library.join("link/b.docx")).is_ok());
+            std::os::unix::fs::symlink(&library, root.join("other-name")).unwrap();
+            assert!(check(&root.join("other-name/a.docx")).is_ok());
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

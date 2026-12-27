@@ -6,7 +6,7 @@
 
 use std::io::{self, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout};
-use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Instant;
 
 use office_convert_helper::{read_line, HelperReply, HelperRequest, Line};
@@ -33,6 +33,8 @@ pub(super) struct HelperProcess {
 /// 辅助进程的现状。
 #[derive(Debug, Default)]
 pub(super) struct HelperRuntimeStatus {
+    /// 正在转换别的文档，这时没有别的现状可问。
+    pub(super) busy: bool,
     pub(super) pid: Option<u32>,
     /// 没有启动，或者没有回答时为空。
     pub(super) health: Option<HelperReply>,
@@ -40,6 +42,18 @@ pub(super) struct HelperRuntimeStatus {
 
 fn current_helper() -> MutexGuard<'static, Option<HelperProcess>> {
     HELPER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 等到 `deadline` 为止。前一次转换还没完时返回空。
+fn helper_before(deadline: Instant) -> Option<MutexGuard<'static, Option<HelperProcess>>> {
+    loop {
+        match HELPER.try_lock() {
+            Ok(current) => return Some(current),
+            Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return None,
+            Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(50)),
+        }
+    }
 }
 
 impl HelperProcess {
@@ -159,7 +173,9 @@ pub(super) fn helper_convert(
     limit: Duration,
 ) -> Result<(u32, Option<String>), String> {
     let deadline = Instant::now() + limit;
-    let mut current = current_helper();
+    // 轮到自己时总要剩下一段够用的时间，不然会把好好的辅助进程当成没回答结束掉。
+    let mut current = helper_before(deadline.checked_sub(HELPER_SHORT_LIMIT).unwrap_or(deadline))
+        .ok_or("前面的文档还在转换，过一会儿再试。")?;
     let data_dir = libreoffice_helper_dir(runtime);
     let usable = current.as_mut().is_some_and(|helper| {
         helper.executable_path == executable_path
@@ -200,9 +216,14 @@ pub(super) fn helper_convert(
     }
 }
 
-/// 看一眼现状，不启动辅助进程。没有回答的结束掉，下次转换重新启动。
+/// 看一眼现状，不启动辅助进程，也不等正在转换的。没有回答的结束掉，下次转换重新启动。
 pub(super) fn helper_runtime_status(runtime: &RuntimeContext) -> HelperRuntimeStatus {
-    let mut current = current_helper();
+    let Some(mut current) = helper_before(Instant::now()) else {
+        return HelperRuntimeStatus {
+            busy: true,
+            ..HelperRuntimeStatus::default()
+        };
+    };
     if !current.as_mut().is_some_and(HelperProcess::is_running) {
         *current = None;
     }
@@ -212,6 +233,7 @@ pub(super) fn helper_runtime_status(runtime: &RuntimeContext) -> HelperRuntimeSt
     let pid = helper.child.id();
     match helper.ask(&HelperRequest::Health, HELPER_SHORT_LIMIT) {
         Ok(reply) => HelperRuntimeStatus {
+            busy: false,
             pid: Some(pid),
             health: Some(reply),
         },

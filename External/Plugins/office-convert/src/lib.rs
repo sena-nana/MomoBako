@@ -104,11 +104,11 @@ struct EnsurePreviewPdfPayload {
     source_size_bytes: Option<i64>,
 }
 
-/// 要转换的文档和它所在的资源库。库在网络共享上时，文档也只能在那个库里。
+/// 要转换的文档和它所在的资源库，文档只能在那个库里。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SourceFile {
     path: PathBuf,
-    root: Option<PathBuf>,
+    root: PathBuf,
 }
 
 #[derive(Debug, Deserialize, Default)]

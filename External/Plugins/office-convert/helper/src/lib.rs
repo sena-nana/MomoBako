@@ -22,8 +22,8 @@ pub enum HelperRequest {
     /// 把一份文档转成 PDF，写进 `output_dir`。
     Convert {
         source_path: PathBuf,
-        /// 源文件所在的资源库；源文件在网络共享上时，必须在它里面。
-        source_root: Option<PathBuf>,
+        /// 源文件必须在它里面：文档所在的资源库，自检时是样本目录。
+        source_root: PathBuf,
         output_dir: PathBuf,
         /// 这次转换最多用多少毫秒，到时间就停下。
         limit_ms: u64,
@@ -129,13 +129,13 @@ mod tests {
     #[test]
     fn requests_keep_their_wire_shape() {
         let request: HelperRequest = serde_json::from_str(
-            r#"{"op":"convert","sourcePath":"/a.docx","outputDir":"/out","limitMs":5}"#,
+            r#"{"op":"convert","sourcePath":"/repo/a.docx","sourceRoot":"/repo","outputDir":"/out","limitMs":5}"#,
         )
         .unwrap();
         assert!(matches!(
             request,
-            HelperRequest::Convert { source_root: None, ref output_dir, .. }
-                if output_dir == &PathBuf::from("/out")
+            HelperRequest::Convert { ref source_root, ref output_dir, .. }
+                if source_root == &PathBuf::from("/repo") && output_dir == &PathBuf::from("/out")
         ));
         assert_eq!(
             serde_json::to_string(&HelperRequest::Health).unwrap(),

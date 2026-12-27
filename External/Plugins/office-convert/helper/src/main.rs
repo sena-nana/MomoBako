@@ -164,7 +164,7 @@ fn serve(args: &Args, mut office: Office, requests: &Receiver<Line>) -> Result<(
                 args,
                 &mut office,
                 &source_path,
-                source_root.as_deref(),
+                &source_root,
                 &output_dir,
                 Duration::from_millis(limit_ms),
             )
@@ -182,7 +182,7 @@ fn convert(
     args: &Args,
     office: &mut Office,
     source: &Path,
-    source_root: Option<&Path>,
+    source_root: &Path,
     output_dir: &Path,
     limit: Duration,
 ) -> Result<HelperReply, String> {

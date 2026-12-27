@@ -7,7 +7,7 @@ pub(super) fn ensure_preview_pdf(
     payload: EnsurePreviewPdfPayload,
 ) -> Result<serde_json::Value, String> {
     let source = resolve_preview_source_path(runtime, &payload)?;
-    office_convert_helper::paths::check_source(&source.path, source.root.as_deref())?;
+    office_convert_helper::paths::check_source(&source.path, &source.root)?;
     let source_path = &source.path;
     let extension = payload.extension.trim().to_ascii_lowercase();
     let source_metadata = fs::metadata(source_path).map_err(io_error)?;
@@ -68,7 +68,7 @@ pub(super) fn resolve_preview_source_path(
     runtime: &RuntimeContext,
     payload: &EnsurePreviewPdfPayload,
 ) -> Result<SourceFile, String> {
-    let root = repository_root_for_id(runtime, &payload.repo_id);
+    let root = repository_root_for_id(runtime, &payload.repo_id)?;
     if let Some(source_path) = payload
         .source_path
         .as_deref()
@@ -77,14 +77,13 @@ pub(super) fn resolve_preview_source_path(
     {
         return Ok(SourceFile {
             path: PathBuf::from(source_path),
-            root: root.ok(),
+            root,
         });
     }
-    let repo_root = root?;
     let normalized_entry_path = normalize_repository_entry_path(&payload.entry_path)?;
     Ok(SourceFile {
-        path: repo_root.join(normalized_entry_path),
-        root: Some(repo_root),
+        path: root.join(normalized_entry_path),
+        root,
     })
 }
 
@@ -144,7 +143,7 @@ pub(super) fn run_runtime_self_check(
     let converter = select_converter(runtime, OfficeFamily::Word)?;
     let source = SourceFile {
         path: source_path.clone(),
-        root: None,
+        root: sample_dir.clone(),
     };
     let started_at = OffsetDateTime::now_utc()
         .format(&Rfc3339)

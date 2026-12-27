@@ -139,9 +139,10 @@ pub(super) fn current_libreoffice_daemon_status(
     let helper = helper_runtime_status(runtime);
     let health = helper.health.as_ref();
     let live = serde_json::json!({
-        "running": helper.pid.is_some(),
+        "running": helper.busy || helper.pid.is_some(),
+        "busy": helper.busy,
         "pid": helper.pid,
-        "healthy": health.is_some_and(|health| health.ok),
+        "healthy": helper.busy || health.is_some_and(|health| health.ok),
         "helperType": helper_type_label(runtime),
         "control": { "health": "stdio", "convert": "stdio", "shutdown": "plugin-call" },
         "sofficeReady": health.map(|health| health.soffice_pid.is_some()),
@@ -152,7 +153,7 @@ pub(super) fn current_libreoffice_daemon_status(
     });
     if let (Some(status), serde_json::Value::Object(live)) = (status.as_object_mut(), live) {
         status.extend(live);
-        if helper.pid.is_none() {
+        if !helper.busy && helper.pid.is_none() {
             // 没有转换时不留辅助进程，这不是故障；上次转换失败的原因要留着。
             status
                 .entry("error")

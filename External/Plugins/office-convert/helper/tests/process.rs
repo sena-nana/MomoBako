@@ -94,6 +94,7 @@ impl Helper {
         json!({
             "op": "convert",
             "sourcePath": self.root.join(source),
+            "sourceRoot": self.root,
             "outputDir": self.root.join(output),
             "limitMs": limit,
         })
@@ -129,6 +130,10 @@ fn it_converts_into_the_plugin_directory_only() {
     assert_eq!(done["ok"], true, "{done}");
     assert_eq!(done["conversionMode"], "cli-fallback");
     assert!(helper.root.join("out/one/a.pdf").is_file());
+
+    let mut outside = helper.request("a.docx", "out/one", 5000);
+    outside["sourceRoot"] = json!(helper.root.join("elsewhere"));
+    assert_eq!(helper.ask(outside)["ok"], false);
 
     // 目录在外面、就是根目录、结果已经存在、源文件不在，都不转。
     for (source, output) in [
