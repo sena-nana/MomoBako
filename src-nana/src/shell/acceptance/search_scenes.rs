@@ -142,6 +142,7 @@ fn answer_view(
         SidebarMessage::SidebarSmartFolderQueried {
             repo_id: REPO_ID.into(),
             smart_folder_id: view_id,
+            seq: model.sidebar.query_seq(),
             result: Ok(SmartFolderResult {
                 name: String::new(),
                 query: Default::default(),
@@ -177,6 +178,7 @@ fn search_everywhere(
         Some(generation) => model.reduce(ShellMessage::Inspect(InspectMessage::SearchFinished {
             generation,
             result: result.map(|rows| SearchPage {
+                seed: None,
                 total: rows.len(),
                 rows,
                 kind: None,

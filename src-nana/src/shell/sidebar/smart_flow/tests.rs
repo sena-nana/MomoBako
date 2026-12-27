@@ -135,6 +135,7 @@ fn queried(model: &mut ShellViewModel, id: &str, result: SmartFolderResult) {
         SidebarMessage::SidebarSmartFolderQueried {
             repo_id: REPO.into(),
             smart_folder_id: id.into(),
+            seq: model.sidebar.query_seq(),
             result: Ok(result),
         },
     ));

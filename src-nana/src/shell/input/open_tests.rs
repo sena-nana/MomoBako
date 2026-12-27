@@ -100,6 +100,34 @@ fn opening_a_virtual_file_uses_its_local_path_and_skips_when_there_is_none() {
     );
 }
 
+/// 列表里内容还没读到的在线条目，看详情里有没有本机文件，不当成没有。
+#[test]
+fn an_unread_online_entry_uses_the_local_path_of_its_detail() {
+    let (path, cache) = ("songs/晴天.mp3", "D:\\cache\\晴天.mp3");
+    let full = virtual_row(path, Some(cache.into()));
+    let mut blank = virtual_row(path, None);
+    blank.content = crate::shell::files::RowContent::Blank {
+        aspect: None,
+        pictured: false,
+    };
+    let mut model = source_repo();
+    model.files.rows = vec![blank].into();
+    model.inspect.target_path = Some(path.into());
+    assert_eq!(super::resolve_entry_absolute(&model, path), "");
+    let mut detail = crate::shell::acceptance::asset_detail(&full);
+    detail.summary.local_absolute_path = Some(cache.into());
+    model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail)));
+    assert_eq!(super::resolve_entry_absolute(&model, path), cache);
+    let mut read = virtual_row(path, None);
+    read.tags = vec!["读过".into()];
+    model.files.rows = vec![read].into();
+    assert_eq!(
+        super::resolve_entry_absolute(&model, path),
+        "",
+        "读过的照列表"
+    );
+}
+
 fn send(model: &mut ShellViewModel, message: InputMessage) {
     model.reduce(ShellMessage::Input(message));
 }

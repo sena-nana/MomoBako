@@ -10,7 +10,7 @@ use super::super::ShellViewModel;
 use super::super::field_labels::{field_label, field_text, present_value};
 use super::super::player::yield_files;
 use super::reduce::queue_snapshot_after_file_change;
-use super::{FileContext, FileDialog, FileRow, FilesEffect, FilesState};
+use super::{FileContext, FileDialog, FileRow, FilesEffect, FilesState, RowContent};
 use crate::backend::services::repository::{entry_name_problem, is_forbidden_name_char};
 
 /// 「原名」的写法。
@@ -51,6 +51,8 @@ struct Source {
     name: String,
     /// 元数据字段，按键和中文名都能找。
     fields: BTreeMap<String, String>,
+    /// 内容还没读到，不知道有哪些字段。
+    unread: bool,
 }
 
 /// 一个文件会改成什么。`problem` 不空时不能提交。
@@ -118,8 +120,12 @@ impl FilesState {
         };
         self.rename_batch.error.clear();
         self.begin(None);
-        self.effects
-            .push(FilesEffect::RenameBatch { repo_id, items });
+        let expected = self.expected_of(items.iter().map(|(path, _)| path));
+        self.effects.push(FilesEffect::RenameBatch {
+            repo_id,
+            items,
+            expected,
+        });
         true
     }
 
@@ -176,11 +182,16 @@ impl Source {
             path: row.path.clone(),
             name: row.name.clone(),
             fields,
+            unread: row.content != RowContent::Ready,
         }
     }
 }
 
 impl RenameBatch {
+    pub(super) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.sources.iter().map(|source| source.path.as_str())
+    }
+
     /// 打开对话框时还没读到内容的，读到以后补上字段。
     pub(super) fn refill(&mut self, rows: &[FileRow]) {
         let read = rows
@@ -190,6 +201,7 @@ impl RenameBatch {
         for source in &mut self.sources {
             if let Some(row) = read.get(source.path.as_str()) {
                 source.fields = Source::of(row).fields;
+                source.unread = false;
             }
         }
     }
@@ -272,10 +284,11 @@ impl RenameBatch {
                 let width = token.len();
                 built.push_str(&format!("{:0width$}", start + index));
             } else {
-                let value = source
-                    .fields
-                    .get(token)
-                    .ok_or_else(|| format!("没有“{token}”"))?;
+                let value = source.fields.get(token).filter(|_| !source.unread);
+                let value = value.ok_or_else(|| match source.unread {
+                    true => "还没读到这个文件的信息".to_string(),
+                    false => format!("没有“{token}”"),
+                })?;
                 built.push_str(&value.replace(is_forbidden_name_char, "-"));
             }
             rest = &rest[close + 1..];

@@ -166,6 +166,9 @@ impl FilesState {
             }
         } else {
             self.carry_thumbnails(&mut incoming);
+            if self.library_rows == super::LibraryRows::Off {
+                self.follow_moved(&incoming);
+            }
             self.rows = incoming.into();
             self.virtual_rows.clear();
             self.prune_decode_requests();

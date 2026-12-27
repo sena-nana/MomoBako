@@ -150,6 +150,17 @@ impl RowList {
         }
     }
 
+    /// 改了符合的行的标签、元数据这些内容，别的行不变。
+    pub(super) fn edit_content(
+        &mut self,
+        matches: impl Fn(&FileRow) -> bool,
+        edit: impl FnMut(&mut FileRow),
+    ) {
+        if self.edit_where(matches, edit) > 0 {
+            self.facts = next_version();
+        }
+    }
+
     /// 只改符合的行，返回改了几行。给补缩略图这类只动缩略图、宽高和元数据的改动用，动了别的要整份重算。
     pub(in crate::shell) fn edit_where(
         &mut self,

@@ -113,6 +113,7 @@ mod found_sort;
 pub(in crate::shell) use filter_view::reveal;
 mod gap;
 mod popover;
+mod requery;
 mod smart;
 mod smart_flow;
 
@@ -224,6 +225,7 @@ pub enum SidebarMessage {
     SidebarSmartFolderQueried {
         repo_id: String,
         smart_folder_id: String,
+        seq: u64,
         result: Result<SmartFolderResult, String>,
     },
     SidebarPlaylistsLoaded {
@@ -251,12 +253,14 @@ pub enum SidebarEffect {
     QuerySmartFolder {
         repo_id: String,
         smart_folder_id: String,
+        seq: u64,
         seed: Option<u64>,
     },
     /// 按没有保存的条件查网格，条件在 `SidebarState::filter_view` 里。
     QueryFilter {
         repo_id: String,
         view_id: String,
+        seq: u64,
         seed: Option<u64>,
     },
     CreateSmartFolder(SmartFolderMutationRequest),
@@ -330,10 +334,9 @@ pub struct SidebarState {
     pub(super) filter: Option<filter_view::FilterView>,
     filter_seq: u64,
     pub smart_loading: bool,
-    /// 在途的是写入以后的重查：列表留在原处，结果回来也不清选择。
-    smart_quiet: bool,
-    /// 有查询在途时又改过素材，那次回来以后再静默查一次。
-    smart_again: bool,
+    /// 最近一次发出的查询的号，见 `sidebar/requery.rs`。
+    query_seq: u64,
+    requery: requery::Requery,
     pub smart_error: String,
     pub smart_draft: SmartFolderDraft,
     smart_saving: smart::ConditionSaving,
@@ -404,8 +407,8 @@ impl Default for SidebarState {
             filter: None,
             filter_seq: 0,
             smart_loading: false,
-            smart_quiet: false,
-            smart_again: false,
+            query_seq: 0,
+            requery: requery::Requery::default(),
             smart_error: String::new(),
             smart_draft: SmartFolderDraft::default(),
             smart_saving: smart::ConditionSaving::default(),
@@ -686,36 +689,6 @@ impl SidebarState {
         if let Some(repo_id) = self.bound_repo_id.clone() {
             self.query_active(&repo_id);
         }
-    }
-
-    /// 在智能文件夹或筛选结果里改过素材以后重查：列表不换成读取中，选择和说明都留着。
-    ///
-    /// 结果里分不出是哪一次查的，所以同时只查一次：还有查询在途时先记着，那次回来再查。
-    pub(in crate::shell) fn requery_quietly(&mut self) {
-        if self.smart_loading || self.smart_quiet {
-            self.smart_again = true;
-            return;
-        }
-        if let Some(repo_id) = self.bound_repo_id.clone() {
-            let seed = self.shown_result().and_then(|shown| shown.seed);
-            self.query_with(&repo_id, seed);
-        }
-        self.smart_quiet = std::mem::take(&mut self.smart_loading);
-    }
-
-    /// 静默重查的结果回来了：又改过或者没查到时不用它，列表留着原来的。返回这份结果用不用。
-    fn settle_quiet(&mut self, error: Option<&String>) -> bool {
-        self.smart_quiet = false;
-        if self.smart_again {
-            self.smart_again = false;
-            self.requery_quietly();
-            return false;
-        }
-        if let Some(error) = error {
-            eprintln!("Nana 重查智能文件夹失败，列表留着原来的：{error}");
-            self.smart_error.clone_from(error);
-        }
-        error.is_none()
     }
 
     /// 移走或删掉可见文件夹以后另读一次目录树。

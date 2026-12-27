@@ -63,6 +63,8 @@ pub enum LaunchMessage {
         path: String,
         result: Result<Arc<WorkFile>, String>,
         editors: Vec<Editor>,
+        /// 请求里说了没读到内容时，读回来的那一件。
+        content: Option<Result<Box<FileRow>, String>>,
     },
     Retry,
     /// 页面上看第几张截图。
@@ -127,6 +129,8 @@ pub(crate) enum LaunchEffect {
         repo_id: String,
         path: String,
         retry: bool,
+        /// 列表里还没有它的内容：先按编号读回来，才知道选过哪个启动项。
+        unread: Option<UnreadEntry>,
     },
     /// 解一张图。`edge` 有值时缩到这么大、编成 data URL，没有时给全屏用。
     Picture {
@@ -149,6 +153,13 @@ pub(crate) enum LaunchEffect {
         repo_id: String,
         path: String,
     },
+}
+
+/// 还没读到内容的一件，和正在看的文件夹。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct UnreadEntry {
+    pub(crate) folder: String,
+    pub(crate) asset_id: String,
 }
 
 #[derive(Clone, Debug)]
@@ -181,7 +192,8 @@ struct Direct {
     repo_id: String,
     path: String,
     declared: Declared,
-    entry: Option<String>,
+    /// 记着的启动项；内容没读到时是原因。
+    entry: Result<Option<String>, String>,
 }
 
 /// 这一页的状态。
@@ -237,6 +249,7 @@ impl LaunchState {
             repo_id: self.repo_id.clone(),
             path: self.path.clone(),
             retry,
+            unread: None,
         });
         self.opening = Some(Opening::Asked(ask));
     }
@@ -495,8 +508,12 @@ pub(super) fn open_directly(model: &mut ShellViewModel, repo_id: &str, path: &st
         return false;
     };
     let declared = Declared::of(model, kind);
-    let entry = row.metadata.get(ENTRY).and_then(Value::as_str);
-    let entry = entry.map(str::to_string);
+    let entry = chosen_entry(row);
+    let unread = row.asset_id.clone().filter(|_| row.blank());
+    let unread = unread.map(|asset_id| UnreadEntry {
+        folder: model.files.found_folder().to_string(),
+        asset_id,
+    });
     let state = &mut model.launch;
     let ask = state.next();
     state.direct = Some(Direct {
@@ -504,15 +521,22 @@ pub(super) fn open_directly(model: &mut ShellViewModel, repo_id: &str, path: &st
         repo_id: repo_id.into(),
         path: path.into(),
         declared,
-        entry,
+        entry: Ok(entry),
     });
     state.effects.push_back(LaunchEffect::Open {
         ask,
         repo_id: repo_id.into(),
         path: path.into(),
         retry: false,
+        unread,
     });
     true
+}
+
+/// 素材上记着的启动项。
+fn chosen_entry(row: &FileRow) -> Option<String> {
+    let entry = row.metadata.get(ENTRY).and_then(Value::as_str);
+    entry.map(str::to_string)
 }
 
 /// 按下主按钮。还没打开好时先不动，免得启动错了文件。
@@ -549,7 +573,13 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: LaunchMessage) {
             path,
             result,
             editors,
-        } => opened(model, ask, &path, result, editors),
+            content,
+        } => {
+            if let Some(content) = content {
+                note_content(state, ask, content);
+            }
+            opened(model, ask, &path, result, editors);
+        }
         LaunchMessage::Retry => {
             if matches!(state.opening, Some(Opening::Failed(_))) {
                 state.ask(true);
@@ -632,6 +662,14 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: LaunchMessage) {
     }
 }
 
+/// 等着启动的那件的内容读回来了，按它记着的启动项启动。没读到时不猜，免得启动错了文件。
+fn note_content(state: &mut LaunchState, ask: u64, content: Result<Box<FileRow>, String>) {
+    let Some(direct) = state.direct.as_mut().filter(|direct| direct.ask == ask) else {
+        return;
+    };
+    direct.entry = content.map(|row| chosen_entry(&row));
+}
+
 fn opened(
     model: &mut ShellViewModel,
     ask: u64,
@@ -648,6 +686,15 @@ fn opened(
             eprintln!("Nana 已经换了资源库，不启动 {path}");
             return;
         }
+        let entry = match direct.entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                eprintln!("Nana 没读到 {path} 的信息，不启动：{error}");
+                let message = format!("没读到这件素材的信息，没有启动：{error}");
+                model.status.fail(FailureSource::Host, message);
+                return;
+            }
+        };
         let state = &mut model.launch;
         let work = result
             .inspect_err(|error| eprintln!("Nana 没看出 {path} 里有什么，启动它自己：{error}"))
@@ -659,7 +706,7 @@ fn opened(
             folder.as_deref(),
             work.as_ref().map(|work| &work.info),
             &state.editors,
-            direct.entry.as_deref(),
+            entry.as_deref(),
         );
         queue(
             model,

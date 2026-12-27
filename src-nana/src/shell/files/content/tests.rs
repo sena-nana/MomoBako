@@ -1,6 +1,6 @@
 //! 查询结果的内容按需读：先读露出来的，补上以后行不动；翻页中途删了、改了、换了版本；选择认素材不认路径。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use nana_ui::runtime::StableNodeId;
 
@@ -80,7 +80,7 @@ pub(in crate::shell) fn showing(list: EntryList) -> ShellViewModel {
     model
 }
 
-fn answer(model: &mut ShellViewModel, list: EntryList) {
+pub(in crate::shell) fn answer(model: &mut ShellViewModel, list: EntryList) {
     let result = SmartFolderResult {
         name: "参考".into(),
         query: Default::default(),
@@ -90,17 +90,18 @@ fn answer(model: &mut ShellViewModel, list: EntryList) {
     let message = SidebarMessage::SidebarSmartFolderQueried {
         repo_id: repo(model),
         smart_folder_id: "参考".into(),
+        seq: model.sidebar.query_seq(),
         result: Ok(result),
     };
     model.reduce(ShellMessage::Sidebar(message));
 }
 
-fn repo(model: &ShellViewModel) -> String {
+pub(in crate::shell) fn repo(model: &ShellViewModel) -> String {
     model.workspace.active_repo_id.clone().expect("仓库")
 }
 
 /// 这几张卡片露出来，等到该读的时候。
-fn mount(model: &mut ShellViewModel, range: std::ops::Range<usize>) {
+pub(in crate::shell) fn mount(model: &mut ShellViewModel, range: std::ops::Range<usize>) {
     let cards = range.map(|index| format!("图/{index}.png")).collect();
     model.files.note_mounted_cards(cards);
     let (repo, now) = (repo(model), model.files.prefetch_clock + CONTENT_IDLE_MS);
@@ -119,7 +120,7 @@ pub(in crate::shell) fn asked(model: &mut ShellViewModel) -> Option<Vec<String>>
     first
 }
 
-fn deliver(model: &mut ShellViewModel, page: ContentPage) {
+pub(in crate::shell) fn deliver(model: &mut ShellViewModel, page: ContentPage) {
     let message = FilesMessage::ContentLoaded {
         repo_id: repo(model),
         result: Ok(page),
@@ -136,7 +137,7 @@ pub(in crate::shell) fn page(ids: &[String], revision: &str) -> ContentPage {
 }
 
 /// 静默重查了几次，带的什么种子。
-fn requeried(model: &mut ShellViewModel) -> Vec<Option<u64>> {
+pub(in crate::shell) fn requeried(model: &mut ShellViewModel) -> Vec<Option<u64>> {
     let effects = model.sidebar.take_effects().into_iter();
     effects
         .filter_map(|effect| match effect {
@@ -248,11 +249,14 @@ fn content_read_before_an_edit_is_dropped() {
     let mut model = showing(list(300, 0, "v1"));
     mount(&mut model, 0..20);
     let ids = asked(&mut model).expect("内容");
-    let edited = &mut model.files.virtual_rows[0];
-    edited.tags = vec!["刚加的".into()];
+    let (hit, tags) = (|id: &str| id == "a0", vec!["刚加的".to_string()]);
+    model
+        .files
+        .edit_assets(hit, |row| row.tags.clone_from(&tags));
     deliver(&mut model, page(&ids, "v1"));
     assert_eq!(model.files.virtual_rows[0].tags, ["刚加的"]);
-    assert!(asked(&mut model).is_some(), "再读一次");
+    assert_eq!(model.files.virtual_rows[1].tags, ["标签1"], "别的照用");
+    assert_eq!(asked(&mut model), Some(vec!["a0".into()]), "只再读改过的");
 }
 
 /// 静默重查以后，选着的改了名就跟过去；原来的路径上换成别的文件时不算选着。
@@ -268,49 +272,6 @@ fn the_selection_follows_the_asset_not_the_path() {
     answer(&mut model, moved);
     assert_eq!(model.files.selected, ["图/改过名.png", "图/3.png"]);
     assert_eq!(model.files.primary.as_deref(), Some("图/改过名.png"));
-}
-
-/// 全选以后内容一批批读完；动文件时每一个都带着编号，不用等内容。
-#[test]
-fn everything_selected_is_read_in_batches() {
-    let mut model = showing(list(2_500, 0, "v1"));
-    model.reduce(ShellMessage::Files(FilesMessage::SelectAll));
-    assert_eq!(model.files.selected.len(), 2_500);
-    let ctx = FileContext::from_model(&model);
-    let expected = model.files.expected_of(&ctx, &model.files.selected);
-    assert_eq!(expected.len(), 2_500);
-    assert_eq!(expected[9].asset_id, "a9");
-    let mut read = HashSet::new();
-    let mut batches = 0;
-    while let Some(ids) = asked(&mut model) {
-        assert!(ids.len() <= SELECTED_PAGE);
-        read.extend(ids.iter().cloned());
-        deliver(&mut model, page(&ids, "v1"));
-        batches += 1;
-        assert!(batches < 9, "读完就停");
-    }
-    assert_eq!(read.len(), 2_500);
-    assert_eq!(model.files.content.unread, 0);
-}
-
-/// 读不回来的不在同一份结果里反复试；代表整个文件夹的按文件夹的路径核对。
-#[test]
-fn a_failed_read_is_not_repeated() {
-    let mut found = list(300, 0, "v1");
-    found.rows[0].work_folder = Some("图".into());
-    let mut model = showing(found);
-    let ctx = FileContext::from_model(&model);
-    let whole = model.files.expected_of(&ctx, &["图".to_string()]);
-    assert_eq!((whole[0].path.as_str(), whole.len()), ("图", 1));
-    mount(&mut model, 0..20);
-    asked(&mut model).expect("内容");
-    let message = FilesMessage::ContentLoaded {
-        repo_id: repo(&model),
-        result: Err("断了".into()),
-    };
-    model.reduce(ShellMessage::Files(message));
-    assert_eq!(asked(&mut model), None);
-    assert!(model.files.virtual_rows[0].blank());
 }
 
 /// 内容补上时只写变了的那几张：卡片节点不换、位置不动，画出来和重新挂载的一样。

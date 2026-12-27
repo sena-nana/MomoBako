@@ -13,9 +13,12 @@ use super::super::library_views::LibraryViewMessage;
 use super::super::player::PlayerMessage;
 use super::super::player::yield_files;
 use super::super::sidebar::{GapMessage, SidebarMessage};
+use super::super::status::FailureSource;
 use super::super::workspace::{WorkspaceEffect, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
-use super::{FileContext, FileDialog, FilesEffect, FilesMessage, FilesState, SelectionMode};
+use super::{
+    FileContext, FileDialog, FileRow, FilesEffect, FilesMessage, FilesState, SelectionMode,
+};
 use crate::backend::services::repository::AssetDetail;
 
 /// 文件页里 Escape 能关掉的一层。
@@ -204,20 +207,15 @@ impl FilesState {
         detail: &crate::backend::services::repository::AssetDetail,
     ) {
         let asset_id = detail.summary.asset_id.as_str();
-        for row in self
-            .rows
-            .iter_mut()
-            .chain(self.virtual_rows.iter_mut())
-            .chain(self.category_rows.iter_mut())
-            .filter(|row| row.asset_id.as_deref() == Some(asset_id))
-        {
+        let edit = |row: &mut FileRow| {
             row.metadata = detail
                 .metadata
                 .iter()
                 .map(|entry| (entry.key.clone(), entry.value.clone()))
                 .collect();
             row.tags = detail.summary.tags.clone();
-        }
+        };
+        self.edit_assets(|id| id == asset_id, edit);
     }
 
     /// Escape 关掉文件页最上面的一层，顺序见 [`Self::escape_layer`]。没有可关的返回 false，交给壳层继续处理。
@@ -392,9 +390,14 @@ pub(in crate::shell) fn reduce(
             true => Err("已经换了资源库".to_string()),
             false => result,
         };
-        if model.files.note_content(result) {
+        let news = model.files.note_content(result);
+        if news.requery {
             model.sidebar.requery_quietly();
         }
+        if let Some(failure) = news.failure {
+            model.status.fail(FailureSource::Files, failure);
+        }
+        super::organize::note_read(model);
         // 正在看的那一行可能这时才有内容。没保存的改动不动。
         if let Some(path) = model.inspect.open_path().map(str::to_string) {
             super::super::inspect_view::seed_preview_facts(model, &path);

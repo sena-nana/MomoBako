@@ -165,6 +165,9 @@ pub struct SearchRequest {
     /// 最多给几个，空着时全给。`query.limit` 是每个资源库最多算几个。
     #[serde(default)]
     pub limit: Option<usize>,
+    /// 随机排接着往后翻时，传回上一段给的种子，次序才不变。
+    #[serde(default)]
+    pub seed: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

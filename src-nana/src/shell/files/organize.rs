@@ -15,7 +15,7 @@ use super::super::field_labels::present_value;
 use super::super::input::repository_is_filesystem;
 use super::super::player::yield_files;
 use super::reduce::queue_snapshot_after_file_change;
-use super::{FileContext, FileDialog, FilesEffect, FilesState};
+use super::{FileContext, FileDialog, FileRow, FilesEffect, FilesState};
 use crate::backend::services::repository::{
     OrganizeConfirmedItem, OrganizePlanAction, OrganizePlanRequest, OrganizePlanStatus,
     OrganizePlanSummary, OrganizePreviewItem, OrganizePreviewRequest, OrganizePreviewStatus,
@@ -138,6 +138,8 @@ pub struct OrganizeState {
     pub(in crate::shell) error: String,
     pub(in crate::shell) notice: Option<OrganizeNotice>,
     paths: Vec<String>,
+    /// 打开时有文件还没读到内容，模板要等读到再挑一次。
+    unread: bool,
     names: FieldNames,
     items: Vec<OrganizePreviewItem>,
     /// 算出 `items` 的模板（字段 key 写法），移动时原样交回去。
@@ -158,6 +160,10 @@ pub struct OrganizeState {
 }
 
 impl OrganizeState {
+    pub(super) fn paths(&self) -> &[String] {
+        &self.paths
+    }
+
     /// 选中了几个文件。
     pub(in crate::shell) fn total(&self) -> usize {
         self.paths.len()
@@ -273,6 +279,7 @@ impl FilesState {
     }
 
     fn request_organize_preview(&mut self, repo_id: &str) {
+        let expected = self.expected_of(&self.organize.paths);
         let state = &mut self.organize;
         state.seq += 1;
         state.previewed = None;
@@ -290,7 +297,7 @@ impl FilesState {
                         repo_id: repo_id.to_string(),
                         paths: state.paths.clone(),
                         template,
-                        expected: Vec::new(),
+                        expected,
                     },
                 })),
             Err(error) => state.error = error,
@@ -426,16 +433,8 @@ impl FilesState {
     }
 }
 
-/// 打开对话框：记下选中的文件，按它们的类型选好第一个模板，马上算一次。
-fn open(model: &mut ShellViewModel, ctx: &FileContext) {
-    if !model.files.can_organize(model) || model.files.dialog != FileDialog::Closed {
-        eprintln!("Nana 当前选择不能按模板整理");
-        return;
-    }
-    let Some(repo_id) = ctx.repo_id.clone() else {
-        return;
-    };
-    let rows = model.files.batch_rows(ctx);
+/// 这些文件能用的模板，和字段的中文名。
+fn offers(model: &ShellViewModel, rows: &[&FileRow]) -> (Vec<OrganizeTemplate>, FieldNames) {
     let facts = rows
         .iter()
         .map(|row| FileFacts {
@@ -451,7 +450,53 @@ fn open(model: &mut ShellViewModel, ctx: &FileContext) {
                 .collect(),
         })
         .collect::<Vec<_>>();
-    let (templates, names) = templates_for(&model.admin.plugins, &facts);
+    templates_for(&model.admin.plugins, &facts)
+}
+
+/// 打开时还没读到内容的都读到了：按字段重新挑模板。用户没换过模板时跟着换成新的第一个。
+pub(super) fn note_read(model: &mut ShellViewModel) {
+    if !model.files.organize.unread || model.files.dialog != FileDialog::Organize {
+        return;
+    }
+    let ctx = FileContext::from_model(model);
+    let files = &model.files;
+    let sources = files.organize.paths.iter().map(String::as_str);
+    let sources = sources.collect::<BTreeSet<_>>();
+    let mut rows = files.listed_rows(&ctx);
+    rows.retain(|row| sources.contains(row.path.as_str()));
+    if rows.iter().any(|row| files.awaits_content(row)) {
+        return;
+    }
+    let (templates, names) = offers(model, &rows);
+    let state = &mut model.files.organize;
+    state.unread = false;
+    let opened = state.templates.first();
+    let untouched = opened.is_some_and(|first| first.value == state.selected);
+    let first = templates.first().filter(|_| untouched);
+    let changed = first.map(|first| (first.value.clone(), names.display(&first.template)));
+    state.templates = templates;
+    state.names = names;
+    if let Some((value, pattern)) = changed.filter(|(value, _)| *value != state.selected) {
+        (state.selected, state.pattern) = (value, pattern);
+        if let Some(repo_id) = &ctx.repo_id {
+            model.files.request_organize_preview(repo_id);
+        }
+    }
+}
+
+/// 打开对话框：记下选中的文件，按它们的类型选好第一个模板，马上算一次。
+fn open(model: &mut ShellViewModel, ctx: &FileContext) {
+    if !model.files.can_organize(model) || model.files.dialog != FileDialog::Closed {
+        eprintln!("Nana 当前选择不能按模板整理");
+        return;
+    }
+    let Some(repo_id) = ctx.repo_id.clone() else {
+        return;
+    };
+    let files = &model.files;
+    let rows = files.batch_rows(ctx);
+    let unread = rows.iter().any(|row| files.awaits_content(row));
+    let (templates, names) = offers(model, &rows);
     let paths = rows.iter().map(|row| row.path.clone()).collect::<Vec<_>>();
     let files = &mut model.files;
     files.close_entry_menu();
@@ -463,6 +508,7 @@ fn open(model: &mut ShellViewModel, ctx: &FileContext) {
         .unwrap_or_default();
     files.organize.templates = templates;
     files.organize.names = names;
+    files.organize.unread = unread;
     files.organize.paths = paths;
     files.dialog = FileDialog::Organize;
     files.request_organize_preview(&repo_id);

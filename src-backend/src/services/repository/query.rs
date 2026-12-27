@@ -335,6 +335,7 @@ pub(super) fn search_assets(
         unread: Vec::new(),
         total: 0,
         kind: None,
+        seed: request.seed,
         results: Vec::new(),
     };
     if query.is_empty() {
@@ -352,7 +353,9 @@ pub(super) fn search_assets(
         }
         let connection =
             state.open_repository_connection(repo_id, &repo.summary.path, &repo.backend_record)?;
-        let list = entry_list::list_entries(&connection, &repo.summary, &assets, &query, None)?;
+        let list =
+            entry_list::list_entries(&connection, &repo.summary, &assets, &query, response.seed)?;
+        response.seed = list.seed;
         drop(connection);
         response.total += list.total;
         let kind_of = |row: &EntryRow| row.kind.map(|kind| list.kinds[kind].clone());

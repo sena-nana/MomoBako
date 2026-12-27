@@ -1,17 +1,15 @@
 //! 批量重命名的服务调用。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::services::repository::{ExpectedEntry, FileBatchRenameRequest, FileRenameItem};
-use crate::dispatch::task_guard::spawn_service;
-use crate::shell::{FilesMessage, RenameMessage, RenameOutcome, ShellMessage};
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
+use crate::shell::{FilesMessage, RenameMessage, RenameOutcome};
 
 use super::files_message;
 
 pub(super) fn dispatch_rename_batch(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     items: Vec<(String, String)>,
     expected: Vec<ExpectedEntry>,

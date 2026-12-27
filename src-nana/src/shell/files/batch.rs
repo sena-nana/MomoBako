@@ -318,20 +318,14 @@ impl FilesState {
         {
             self.batch.group_draft = None;
         }
-        for row in self
-            .rows
-            .iter_mut()
-            .chain(self.virtual_rows.iter_mut())
-            .chain(self.category_rows.iter_mut())
-        {
-            let hit = row
-                .asset_id
-                .as_deref()
-                .is_some_and(|asset_id| changed.contains(asset_id));
-            // 没读到内容的行不知道原来有哪些标签，不写半截的，等读到。
-            if let (true, Some(change)) = (hit && !row.blank(), &pending) {
-                change.apply(row);
-            }
+        if let Some(change) = &pending {
+            let edit = |row: &mut FileRow| {
+                // 没读到内容的行不知道原来有哪些标签，不写半截的，等读到。
+                if !row.blank() {
+                    change.apply(row);
+                }
+            };
+            self.edit_assets(|id| changed.contains(id), edit);
         }
         let mut note = match (changed.len(), &pending) {
             (0, Some(BatchChange::ReadCandidates)) => "没有读到新的信息".to_string(),

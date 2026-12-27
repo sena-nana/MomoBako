@@ -143,6 +143,7 @@ fn rename_selects_the_snapshot_entry_with_the_new_name() {
         repo_id: "repo".into(),
         path: "photos".into(),
         new_name: "albums".into(),
+        expected: Vec::new(),
     });
     sidebar.reduce(
         &ctx,

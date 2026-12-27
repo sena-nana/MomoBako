@@ -21,8 +21,8 @@
 //! 框选手势、修饰键、系统对话框、拖放手势和缩略图解码不在这里完成。
 
 use crate::backend::services::repository::{
-    AssetGroup, AssetSummary, EagleLibraryImportSummary, FileBrowserEntry, FileBrowserSnapshot,
-    FileTreeNode, OperationRequest, WorkFolder,
+    AssetGroup, AssetSummary, EagleLibraryImportSummary, ExpectedEntry, FileBrowserEntry,
+    FileBrowserSnapshot, FileTreeNode, OperationRequest, WorkFolder,
 };
 
 use super::repo_operation::OperationRequests;
@@ -36,6 +36,7 @@ mod display;
 mod ensure;
 mod grouping;
 mod hardlink;
+mod held;
 mod kind_view;
 mod library_rows;
 mod manual_group;
@@ -408,11 +409,13 @@ pub enum FilesEffect {
         repo_id: String,
         path: String,
         new_name: String,
+        expected: Vec<ExpectedEntry>,
     },
     /// 路径和新名字。
     RenameBatch {
         repo_id: String,
         items: Vec<(String, String)>,
+        expected: Vec<ExpectedEntry>,
     },
     /// 撤销或重做一件事。`moves_files` 是会不会动到文件，只改元数据的不用播放器放开。
     ApplyOperation {
@@ -424,11 +427,13 @@ pub enum FilesEffect {
         repo_id: String,
         sources: Vec<String>,
         parent: Option<String>,
+        expected: Vec<ExpectedEntry>,
     },
     Move {
         repo_id: String,
         sources: Vec<String>,
         parent: String,
+        expected: Vec<ExpectedEntry>,
     },
     ImportEagle {
         repo_id: String,
@@ -440,6 +445,7 @@ pub enum FilesEffect {
         repo_id: String,
         paths: Vec<String>,
         mode: Option<String>,
+        expected: Vec<ExpectedEntry>,
     },
     MutateTrash {
         repo_id: String,
@@ -729,6 +735,8 @@ pub struct FilesState {
     pub(super) selected: Vec<String>,
     pub(super) primary: Option<String>,
     pub(super) anchor: Option<String>,
+    /// 选着的和对话框里的各是哪一件，见 `shell/files/held.rs`。
+    held: held::HeldEntries,
     /// 预览页开着，只选了它这一个文件，不带上同组的：删除和改名只管正在看的。
     previewing_alone: bool,
     /// 彻底删除在等第二次确认时的选择。选择变了就作废。
@@ -891,16 +899,23 @@ impl FilesState {
     }
 
     /// 当前列表里这条的虚拟标记和本机绝对路径。不在列表里时是 `None`。
-    pub(crate) fn host_facts(
-        &self,
-        ctx: &FileContext,
-        path: &str,
-    ) -> Option<(bool, Option<String>)> {
-        self.listed_rows(ctx)
-            .into_iter()
-            .find(|row| row.path == path)
-            .map(|row| (row.is_virtual, row.local_absolute_path.clone()))
+    pub(crate) fn host_facts(&self, ctx: &FileContext, path: &str) -> Option<HostFacts> {
+        let mut rows = self.listed_rows(ctx).into_iter();
+        let row = rows.find(|row| row.path == path)?;
+        Some(HostFacts {
+            is_virtual: row.is_virtual,
+            local: row.local_absolute_path.clone(),
+            unread: row.blank(),
+        })
     }
+}
+
+/// 列表里一个条目打开、定位时要知道的。
+pub(crate) struct HostFacts {
+    pub(crate) is_virtual: bool,
+    pub(crate) local: Option<String>,
+    /// 内容还没读到，`local` 空着不等于没有。
+    pub(crate) unread: bool,
 }
 
 /// 规整仓库相对路径：去空白、反斜杠转正斜杠、去掉首尾斜杠。

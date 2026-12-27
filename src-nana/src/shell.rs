@@ -107,13 +107,13 @@ mod workspace;
 pub(crate) mod workspace_refresh;
 pub(crate) use commands::{Command, KeyCombo, global_keys_wanted, note_global_keys, run_command};
 pub use conditions::editor::EditorMessage;
+pub(crate) use files::ProtocolFolderTree;
 pub(crate) use files::local_time::clock;
 pub use files::{
     BatchChange, BatchMessage, BatchOutcome, ContentPage, DisplayMode, EnsuredThumbnail, FileRow,
     FilesEffect, FilesMessage, HardlinkPrompt, OrganizeEffect, OrganizeMessage, RenameMessage,
     RenameOutcome, VirtualQuery, display_mode_path,
 };
-pub(crate) use files::{FileContext, ProtocolFolderTree};
 pub(crate) use inspect::NativeLoad;
 pub(crate) use inspect::awaiting_stream_frame;
 pub(crate) use inspect::native_preview::load as load_native_preview;
@@ -641,6 +641,9 @@ impl ShellViewModel {
         media_page::settle(self);
         archive_page::settle(self);
         files::replaced::settle(self);
+        // 刚选中的、对话框刚拿起的，记下各是哪一件（`shell/files/held.rs`）。
+        let context = files::FileContext::from_model(self);
+        self.files.settle_held(&context);
         // 查询结果里正在看的和选中的，没有内容就去读（`shell/files/content.rs`）。
         let looking = self.inspect.open_path().map(str::to_string);
         self.files
@@ -696,6 +699,7 @@ impl ShellViewModel {
                 repo_id,
                 path,
                 new_name: name,
+                expected: Vec::new(),
             },
             sidebar::FolderMutation::Delete {
                 repo_id,
@@ -705,6 +709,7 @@ impl ShellViewModel {
                 repo_id,
                 paths: vec![path],
                 mode: Some(mode.as_str().into()),
+                expected: Vec::new(),
             },
         };
         self.files.enqueue(effect);

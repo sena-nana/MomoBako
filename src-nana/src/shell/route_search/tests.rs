@@ -44,6 +44,7 @@ fn finish_search(harness: &mut ShellHarness, rows: Vec<SearchRow>) {
     harness.apply(ShellMessage::Inspect(InspectMessage::SearchFinished {
         generation,
         result: Ok(SearchPage {
+            seed: None,
             total: rows.len(),
             rows,
             kind: None,

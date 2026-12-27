@@ -5,19 +5,19 @@
 //! - 要内容的依次是：挂着的卡片和它折着的成员、挂着的前后各一段、正在看的前后几个、选中的。同时只有一批在途，
 //!   回来以后再挑下一批。翻过去没停下的不读。
 //! - 重查以后同一个素材先沿用原来的内容，标成旧的（[`RowContent::Stale`]），露出来时再读一次。
-//! - 在途时行被改过（打分、换了结果），回来的可能是改之前的，丢掉重读。
-//! - 要的没有回来就是文件不在了，当场去掉。回来的版本和清单的不一样，次序和成员可能变了，请调用方静默重查一次。
+//! - 在途时换了结果的，回来的整批丢掉；只改过几行（打分、加标签）的，那几行丢掉，都重读。
+//! - 没读成的隔一会儿再读，[`RETRIES`] 次都不成就放下，这一份结果里不再试，请调用方写进状态区。
+//! - 全选时只补前 [`SELECTED_READ`] 个。对话框要用全部字段的（批量重命名、按模板整理）自己把来源交过来读。
+//! - 要的没有回来就是文件不在了，当场去掉。回来的版本和清单的不一样，次序和成员可能变了。
+//!   这两样都请调用方静默重查，同一个版本只请一次。
 //! - 进度另有版本，只在条件或排序用到进度时才看。正在放、正在看的时候不为它重查，免得文件自己从眼前挪走，停下以后再查。
-//! - 按路径动手的请求带上列出来时各是哪一件（[`FilesState::expected_of`]），路径换成别的文件时后端不动它。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
-use super::{FileContext, FileRow, FilesEffect, FilesState};
-use crate::backend::services::repository::{
-    EntryList, EntryRow, ExpectedEntry, WorkFolder, format_size_label,
-};
+use super::{FileContext, FileDialog, FileRow, FilesEffect, FilesState};
+use crate::backend::services::repository::{EntryList, EntryRow, WorkFolder, format_size_label};
 
 /// 挂着的卡片变了以后等这么久再读，滚动中不一格一格地读。
 const CONTENT_IDLE_MS: u64 = 80;
@@ -27,8 +27,14 @@ const AHEAD: usize = 100;
 const BESIDE: usize = 12;
 /// 一批最多读几个。
 const PAGE: usize = 400;
-/// 只剩选中的没读时一批最多读几个。
-const SELECTED_PAGE: usize = 1_000;
+/// 选中的只补前几个：右侧的共同标签、评分用不着把全选的十万件都读回来。
+const SELECTED_READ: usize = 400;
+/// 给对话框读全部来源时一批最多几个。
+const DIALOG_PAGE: usize = 1_000;
+/// 没读成的过多久再读，每次多等一倍的这么久。
+const RETRY_MS: u64 = 1_000;
+/// 没读成的再读几次。
+const RETRIES: u64 = 2;
 
 /// 一行的内容读到哪了。
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -193,7 +199,7 @@ pub(super) struct ContentQueue {
     /// 用到的进度变过了，等不在放也不在看的时候重查。
     progress_moved: bool,
     /// 为哪个版本请过静默重查，同一个版本只请一次。
-    asked_again: Option<String>,
+    asked_again: Option<Option<String>>,
     /// 还有几行没有内容，或者内容是旧的。
     unread: usize,
     /// 挂着的卡片，和它变过几次。
@@ -203,7 +209,9 @@ pub(super) struct ContentQueue {
     /// 正在看的那一个。
     focus: Option<String>,
     in_flight: Option<InFlight>,
-    /// 没读回来的，这一份结果里不再试。
+    /// 连着几次没读成。
+    tries: u64,
+    /// 试过几次都没读回来的，这一份结果里不再试。
     failed: HashSet<String>,
     /// 上次挑的时候是什么样，没变就不用再挑一遍。
     settled: Option<Settled>,
@@ -214,6 +222,17 @@ struct InFlight {
     /// 请求时行的版本。
     version: u64,
     ids: Vec<String>,
+    /// 在途时改过的，回来的可能是改之前的，不用。
+    edited: HashSet<String>,
+}
+
+/// 一批内容回来以后要调用方做的。
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(super) struct ContentNews {
+    /// 次序和成员可能变了，该静默重查。
+    pub(super) requery: bool,
+    /// 试过几次都没读成，写进状态区的话。
+    pub(super) failure: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -222,6 +241,7 @@ struct Settled {
     mounted: u64,
     focus: Option<String>,
     selected: Vec<String>,
+    dialog: FileDialog,
 }
 
 fn by_asset(rows: Vec<FileRow>) -> HashMap<String, FileRow> {
@@ -264,41 +284,6 @@ impl FilesState {
         self.prune_found();
     }
 
-    /// 选着的认素材不认路径：改了名的跟过去，原来的路径上换成别的文件时不算选着。
-    fn follow_moved(&mut self, incoming: &[FileRow]) {
-        if self.selected.is_empty() && self.primary.is_none() {
-            return;
-        }
-        let id_of = |row: &FileRow| Some((row.path.clone(), row.asset_id.clone()?));
-        let chosen = self.selected.iter().chain(&self.primary);
-        let chosen = chosen.map(String::as_str).collect::<HashSet<_>>();
-        let known = self.virtual_rows.iter();
-        let known = known
-            .filter(|row| chosen.contains(row.path.as_str()))
-            .filter_map(id_of)
-            .collect::<HashMap<_, _>>();
-        if known.is_empty() {
-            return;
-        }
-        let ids = known.values().map(String::as_str).collect::<HashSet<_>>();
-        let now = incoming
-            .iter()
-            .filter_map(|row| Some((row.asset_id.as_deref()?, row.path.as_str())))
-            .filter(|(id, _)| ids.contains(id))
-            .collect::<HashMap<_, _>>();
-        // 从结果里没有了的留着原来的路径会认到别的文件上，直接去掉。
-        let place = |path: &String| match known.get(path) {
-            Some(id) => now.get(id.as_str()).map(|path| path.to_string()),
-            None => Some(path.clone()),
-        };
-        let selected = self.selected.iter().filter_map(place).collect();
-        let primary = self.primary.as_ref().and_then(place);
-        let anchor = self.anchor.as_ref().and_then(place);
-        self.selected = selected;
-        self.primary = primary.or_else(|| self.selected.first().cloned());
-        self.anchor = anchor;
-    }
-
     /// 按现在的结果修剪选择。
     fn prune_found(&mut self) {
         let rows = std::mem::take(&mut self.virtual_rows);
@@ -314,8 +299,10 @@ impl FilesState {
         }
         content.mounted = mounted;
         content.mounted_seq += 1;
-        if content.unread > 0 && content.due_ms.is_none() {
-            content.due_ms = Some(self.prefetch_clock.saturating_add(CONTENT_IDLE_MS));
+        if content.unread > 0 {
+            // 每变一次重新等；没读成在等着重试的不提前。
+            let idle = self.prefetch_clock.saturating_add(CONTENT_IDLE_MS);
+            content.due_ms = Some(content.due_ms.map_or(idle, |due| due.max(idle)));
         }
     }
 
@@ -360,6 +347,7 @@ impl FilesState {
                 && settled.mounted == self.content.mounted_seq
                 && settled.focus == self.content.focus
                 && settled.selected == self.selected
+                && settled.dialog == self.dialog
         });
         if settled {
             return;
@@ -371,12 +359,14 @@ impl FilesState {
                 mounted: self.content.mounted_seq,
                 focus: self.content.focus.clone(),
                 selected: self.selected.clone(),
+                dialog: self.dialog,
             });
             return;
         }
         self.content.in_flight = Some(InFlight {
             version,
             ids: ids.clone(),
+            edited: HashSet::new(),
         });
         self.effects.push(FilesEffect::LoadContent {
             repo_id: repo_id.to_string(),
@@ -385,7 +375,7 @@ impl FilesState {
         });
     }
 
-    /// 现在要内容的素材，先看得到的，再是前后的，最后是选中的。
+    /// 现在要内容的素材，先看得到的，再是前后的，然后是对话框要的，最后是选中的。
     fn wanted_content(&self) -> Vec<String> {
         let content = &self.content;
         let rows = self
@@ -394,6 +384,8 @@ impl FilesState {
             .filter(|row| self.in_view(row))
             .collect::<Vec<_>>();
         let selected = self.selected.iter().collect::<HashSet<_>>();
+        let sources = self.dialog_reads();
+        let mut needed = Vec::new();
         let mut groups = HashSet::new();
         let (mut shown, mut focus, mut chosen) = (Vec::new(), None, Vec::new());
         for (index, row) in rows.iter().enumerate() {
@@ -404,7 +396,10 @@ impl FilesState {
             if content.focus.as_ref() == Some(&row.path) {
                 focus = Some(index);
             }
-            if selected.contains(&row.path) {
+            if sources.contains(row.path.as_str()) {
+                needed.push(index);
+            }
+            if chosen.len() < SELECTED_READ && selected.contains(&row.path) {
                 chosen.push(index);
             }
         }
@@ -438,38 +433,89 @@ impl FilesState {
         if !ids.is_empty() {
             return ids;
         }
-        let chosen = chosen.into_iter().filter_map(wanted);
-        chosen.take(SELECTED_PAGE).collect()
+        let rest = needed.into_iter().chain(chosen).filter_map(wanted);
+        rest.take(DIALOG_PAGE).collect()
     }
 
-    /// 一批内容回来了。返回真时次序和成员可能变了，该静默重查。
-    pub(super) fn note_content(&mut self, result: Result<ContentPage, String>) -> bool {
+    /// 打开着的对话框要用哪些文件的字段。
+    fn dialog_reads(&self) -> HashSet<&str> {
+        match self.dialog {
+            FileDialog::RenameBatch => self.rename_batch.paths().collect(),
+            FileDialog::Organize => self.organize.paths().iter().map(String::as_str).collect(),
+            _ => HashSet::new(),
+        }
+    }
+
+    /// 这一行的内容还没到，读到以后会变。
+    pub(super) fn awaits_content(&self, row: &FileRow) -> bool {
+        let failed = |id: &String| self.content.failed.contains(id);
+        row.content != RowContent::Ready && !row.asset_id.as_ref().is_none_or(failed)
+    }
+
+    /// 改这些素材的行，三份列表里都改。正在读它们的内容时，回来的不用，再读一次。
+    pub(super) fn edit_assets(
+        &mut self,
+        hit: impl Fn(&str) -> bool,
+        mut edit: impl FnMut(&mut FileRow),
+    ) {
+        for rows in [
+            &mut self.rows,
+            &mut self.virtual_rows,
+            &mut self.category_rows,
+        ] {
+            rows.edit_content(|row| row.asset_id.as_deref().is_some_and(&hit), &mut edit);
+        }
+        self.note_edited(hit);
+    }
+
+    /// 在途的内容里有这些素材：回来的可能是改之前的。
+    fn note_edited(&mut self, hit: impl Fn(&str) -> bool) {
+        if let Some(reading) = &mut self.content.in_flight {
+            let edited = reading.ids.iter().filter(|id| hit(id));
+            reading.edited.extend(edited.cloned());
+        }
+    }
+
+    /// 一个素材的进度变了。取用的说明用不着进度，不跟着重算。
+    pub(in crate::shell) fn edit_progress(
+        &mut self,
+        asset_id: &str,
+        edit: impl FnMut(&mut FileRow),
+    ) {
+        self.edit_listed_rows(|row| row.asset_id.as_deref() == Some(asset_id), edit);
+        self.note_edited(|id| id == asset_id);
+    }
+
+    /// 一批内容回来了。
+    pub(super) fn note_content(&mut self, result: Result<ContentPage, String>) -> ContentNews {
         let Some(asked) = self.content.in_flight.take() else {
             eprintln!("Nana 没有在等的条目内容，丢掉");
-            return false;
+            return ContentNews::default();
         };
         self.content.settled = None;
+        let current = self.virtual_rows.version() == asked.version;
         let page = match result {
             Ok(page) => page,
-            Err(error) => {
-                eprintln!("Nana 读取条目内容失败：{error}");
-                self.content.failed.extend(asked.ids);
-                return false;
-            }
+            Err(error) => return self.content_failed(asked, current, &error),
         };
-        if self.virtual_rows.version() != asked.version {
-            return false;
+        self.content.tries = 0;
+        if !current {
+            return ContentNews::default();
         }
         let mut rows = page.rows;
+        rows.retain(|row| {
+            let id = row.asset_id.as_ref();
+            id.is_some_and(|id| !asked.edited.contains(id))
+        });
         self.carry_thumbnails(&mut rows);
-        if self.dialog == super::FileDialog::RenameBatch {
+        if self.dialog == FileDialog::RenameBatch {
             self.rename_batch.refill(&rows);
         }
         let mut found = by_asset(rows);
         let gone = asked
             .ids
             .iter()
-            .filter(|id| !found.contains_key(*id))
+            .filter(|id| !found.contains_key(*id) && !asked.edited.contains(*id))
             .cloned()
             .collect::<HashSet<_>>();
         self.virtual_rows.fill(&mut found);
@@ -481,18 +527,42 @@ impl FilesState {
         }
         self.content.unread = count_unread(&self.virtual_rows);
         self.ensure.mark_rows_changed();
-        // 清单没有版本、现在有了，也要重查：列的时候索引还没赶上。
         let content = &mut self.content;
         content.progress_moved |= content.progress_revision.is_some()
             && page.progress_revision.is_some()
             && page.progress_revision != content.progress_revision;
-        let moved = page.revision.is_some()
-            && page.revision != self.content.revision
-            && page.revision != self.content.asked_again;
-        if moved {
-            self.content.asked_again = page.revision;
+        // 清单没有版本、现在有了，也要重查：列的时候索引还没赶上。
+        let moved = page.revision.is_some() && page.revision != content.revision;
+        let requery =
+            (moved || !gone.is_empty()) && content.asked_again.as_ref() != Some(&page.revision);
+        if requery {
+            content.asked_again = Some(page.revision);
         }
-        moved || !gone.is_empty()
+        ContentNews {
+            requery,
+            failure: None,
+        }
+    }
+
+    /// 没读成：隔一会儿再读。行没换过、试够了次数的放下，读后面的。
+    fn content_failed(&mut self, asked: InFlight, current: bool, error: &str) -> ContentNews {
+        eprintln!("Nana 读取 {} 个条目的内容失败：{error}", asked.ids.len());
+        let content = &mut self.content;
+        if current {
+            content.tries += 1;
+        }
+        if content.tries <= RETRIES {
+            let wait = RETRY_MS * content.tries.max(1);
+            content.due_ms = Some(self.prefetch_clock.saturating_add(wait));
+            return ContentNews::default();
+        }
+        content.tries = 0;
+        let count = asked.ids.len();
+        content.failed.extend(asked.ids);
+        ContentNews {
+            requery: false,
+            failure: Some(format!("{count} 个文件的信息没有读出来：{error}")),
+        }
     }
 
     /// 用到的进度变过、现在也不在放不在看：该重查一次。只答应一次。
@@ -511,28 +581,6 @@ impl FilesState {
     pub(in crate::shell) fn found_folder(&self) -> &str {
         &self.content.folder
     }
-
-    /// 这些路径在列表上各是哪一件素材。文件夹、列表里没有的不写，后端就不核对它们。
-    pub(crate) fn expected_of<'a>(
-        &self,
-        ctx: &FileContext,
-        paths: impl IntoIterator<Item = &'a String>,
-    ) -> Vec<ExpectedEntry> {
-        let paths = paths.into_iter().map(String::as_str);
-        let paths = paths.collect::<HashSet<_>>();
-        let expected = |row: &&FileRow| {
-            let whole = row.work_folder.as_ref().map(|folder| folder.path.as_str());
-            let path = [whole, Some(row.path.as_str())].into_iter().flatten();
-            let path = path.into_iter().find(|path| paths.contains(path))?;
-            Some(ExpectedEntry {
-                path: path.to_string(),
-                asset_id: row.asset_id.clone()?,
-            })
-        };
-        let rows = self.listed_rows(ctx);
-        let files = rows.iter().filter(|row| row.kind == "file");
-        files.filter_map(expected).collect()
-    }
 }
 
 fn count_unread(rows: &[FileRow]) -> usize {
@@ -542,5 +590,9 @@ fn count_unread(rows: &[FileRow]) -> usize {
 
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod held_tests;
+#[cfg(test)]
+mod read_tests;
 #[cfg(test)]
 pub(in crate::shell) mod tests;

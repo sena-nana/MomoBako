@@ -38,6 +38,8 @@ pub struct SearchPage {
     pub total: usize,
     /// 全部命中都是同一种类型时是哪种。
     pub kind: Option<String>,
+    /// 随机排用的种子。
+    pub seed: Option<u64>,
 }
 
 /// 命中里还没取回来的那些。
@@ -46,6 +48,8 @@ pub(in crate::shell) struct RestHits {
     pub count: usize,
     /// 连同没取回来的，都是哪一种类型。
     pub kind: Option<String>,
+    /// 随机排用的种子，取下一段时传回去。
+    seed: Option<u64>,
     /// 下一段正在取。
     asking: bool,
 }
@@ -247,10 +251,12 @@ impl InspectState {
         if rest.count == 0 || std::mem::replace(&mut rest.asking, true) {
             return;
         }
+        let seed = rest.seed;
         self.search_generation += 1;
         self.effects.push(InspectEffect::Search {
             generation: self.search_generation,
             request: SearchRequest {
+                seed,
                 offset: self.results.len(),
                 limit: Some(HIT_BATCH),
                 ..self.search_request(active_repo)
@@ -306,6 +312,7 @@ impl InspectState {
                 self.search_ui.rest = RestHits {
                     count: if empty { 0 } else { count },
                     kind: page.kind,
+                    seed: page.seed,
                     asking: false,
                 };
                 self.searched = true;

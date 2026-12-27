@@ -778,6 +778,50 @@ fn folder_scope_keeps_case_and_hits_carry_covers() {
     fs::remove_dir_all(root).expect("cleanup");
 }
 
+/// 随机排的搜索带着上一段给的种子往后翻，几段接起来不重不漏；别的排法没有种子。
+#[test]
+fn random_search_pages_follow_one_seed() {
+    let (state, root, repo_root, _) = create_test_state("search-random-pages");
+    for library in ["lib-one", "lib-two"] {
+        let folder = repo_root.join(library);
+        fs::create_dir_all(&folder).unwrap();
+        for index in 0..20 {
+            fs::write(folder.join(format!("山{index}.txt")), library).unwrap();
+        }
+        create_repository_for_path(&state, &folder);
+    }
+    let page = |field: &str, offset, seed| {
+        let mut query = EntryQuery::of(Condition::field("asset.name", "contains", "山"));
+        query.sort = vec![SearchSort {
+            field: field.into(),
+            direction: "asc".into(),
+        }];
+        let request = SearchRequest {
+            query,
+            offset,
+            limit: Some(8),
+            seed,
+            ..SearchRequest::default()
+        };
+        state.search_assets(request).unwrap()
+    };
+    let first = page("random", 0, None);
+    let seed = first.seed.expect("随机排有种子");
+    let mut seen = HashSet::new();
+    let mut found = first.results;
+    for offset in [8, 16, 24, 32] {
+        let next = page("random", offset, Some(seed));
+        assert_eq!(next.seed, Some(seed));
+        found.extend(next.results);
+    }
+    assert_eq!(found.len(), 40);
+    assert!(found
+        .into_iter()
+        .all(|hit| seen.insert((hit.repo_id, hit.path))));
+    assert_eq!(page("asset.name", 0, None).seed, None);
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// 跨资源库搜索按段给，总数照全部算。
 #[test]
 fn a_search_over_all_libraries_is_paged() {

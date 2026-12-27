@@ -31,6 +31,7 @@ fn touched(effect: &FilesEffect) -> Option<(&str, Touched, Vec<(String, String)>
             repo_id,
             path,
             new_name,
+            ..
         } => {
             let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
             let moved = vec![(path.clone(), join(parent, new_name))];
@@ -40,6 +41,7 @@ fn touched(effect: &FilesEffect) -> Option<(&str, Touched, Vec<(String, String)>
             repo_id,
             sources,
             parent,
+            ..
         } => {
             let moved = sources
                 .iter()

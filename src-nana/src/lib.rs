@@ -255,6 +255,8 @@ impl ApplicationState for MomoBakoApplication {
         window_host::prepare_motion(&mut self.shell, self.view.as_mut(), window, step);
         // 空闲预取在准备帧里排下解码请求（`drive_prefetch`）：这一帧就交出去，不等下一条消息来了才解码。
         dispatch::files::effects(self, context);
+        // 隔够了的静默重查也在准备帧里排下。
+        dispatch::sidebar::effects(self, context);
         dispatch::motion::effects(self, context);
         dispatch::clients::effects(self, context);
         if let Some(message) = shell::load_more_if_sentinel_near(&mut self.shell, &window.document)
@@ -456,6 +458,8 @@ impl ApplicationState for MomoBakoApplication {
         }
         window_host::run_timers(&mut self.shell, timer_ms);
         dispatch::files::effects(self, context);
+        // 隔够了的静默重查也在准备帧里排下。
+        dispatch::sidebar::effects(self, context);
         dispatch::motion::effects(self, context);
         dispatch::clients::effects(self, context);
         if self.shell.revision != revision

@@ -80,7 +80,7 @@ fn renamed_files_keep_the_selection_and_can_be_undone() {
     send(&mut model, RenameMessage::SetPattern("新-{原名}".into()));
     model.reduce(ShellMessage::Files(FilesMessage::SubmitDialog));
     let effects = model.files.take_effects();
-    let [FilesEffect::RenameBatch { repo_id, items }] = effects.as_slice() else {
+    let [FilesEffect::RenameBatch { repo_id, items, .. }] = effects.as_slice() else {
         panic!("应当只排一次批量重命名：{effects:?}");
     };
     assert_eq!(items.len(), 4);

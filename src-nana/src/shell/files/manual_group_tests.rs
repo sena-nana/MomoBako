@@ -266,12 +266,15 @@ fn a_smart_folder_is_queried_again() {
     assert!(model.sidebar.take_effects().is_empty(), "同时只查一次");
     answer(&mut model, Ok(Vec::new()));
     assert_eq!(model.files.listed_rows(&ctx).len(), rows.len());
+    assert!(model.sidebar.take_effects().is_empty(), "刚查过");
+    model.sidebar.tick_requery(1_000);
     assert_eq!(model.sidebar.take_effects().len(), 1);
     answer(&mut model, Ok(rows.clone()));
     assert_eq!(model.files.selected, selected);
     assert!(model.files.batch_note().1);
 
     model.sidebar.requery_quietly();
+    model.sidebar.tick_requery(1_000);
     answer(&mut model, Err("断了".into()));
     assert_eq!(
         model.files.listed_rows(&ctx).len(),
@@ -302,6 +305,7 @@ fn answer(model: &mut ShellViewModel, rows: Result<Vec<FileRow>, String>) {
         SidebarMessage::SidebarSmartFolderQueried {
             repo_id,
             smart_folder_id: "参考".into(),
+            seq: model.sidebar.query_seq(),
             result,
         },
     ));

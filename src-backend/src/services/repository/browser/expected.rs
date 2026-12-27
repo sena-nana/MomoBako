@@ -35,7 +35,10 @@ pub(in super::super) fn changed_paths(
     Ok(changed)
 }
 
-/// 有一件变了就整批都不动，报错里列出是哪几件。
+/// 报错里最多写出几个，十万件一起变了也看得完。
+const NAMED: usize = 5;
+
+/// 有一件变了就整批都不动，报错里写出前几个和总数。
 pub(in super::super) fn ensure_unchanged(
     state: &RepositoryState,
     repo_id: &str,
@@ -56,11 +59,12 @@ pub(in super::super) fn ensure_unchanged(
         "repository.files",
         "entriesChanged",
         "选中的文件在列出来以后变了，这次一个也没有动。",
-        serde_json::json!({ "repoId": repo_id, "paths": changed })
+        serde_json::json!({ "repoId": repo_id, "count": changed.len(), "paths": changed[..changed.len().min(NAMED)] })
     );
+    let named = changed[..changed.len().min(NAMED)].join("、");
+    let more = if changed.len() > NAMED { " 等" } else { "" };
     Err(format!(
-        "有 {} 项已经变了（改了名、移走了或者删掉了），这次一个也没有动：{}",
-        changed.len(),
-        changed.join("、")
+        "有 {} 项已经变了（改了名、移走了或者删掉了），这次一个也没有动：{named}{more}",
+        changed.len()
     ))
 }

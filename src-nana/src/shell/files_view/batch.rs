@@ -37,6 +37,8 @@ struct BatchView {
     /// 共同的评分，不一致时是 0 颗亮着，标题写「不一致」。
     rating: Option<i64>,
     tags: Vec<TagCount>,
+    /// 标签是照其中几个数的：还没读到内容的不算。
+    known: usize,
     options: Vec<String>,
     busy: bool,
     note: String,
@@ -56,6 +58,8 @@ impl BatchView {
         if rows.is_empty() {
             return Self::default();
         }
+        // 全选几万件时只读了前几百件，标签照读到的数。
+        let known = rows.iter().filter(|row| !row.blank()).count();
         let mut tags = tag_counts(&rows);
         let keyword = files.batch.tag_draft.trim().to_lowercase();
         // 候选要扫整个资源库的标签，开始输入才算。
@@ -68,7 +72,7 @@ impl BatchView {
                     tag.to_lowercase().contains(&keyword)
                         && !tags
                             .iter()
-                            .any(|(used, count)| used == tag && *count == rows.len())
+                            .any(|(used, count)| used == tag && *count == known)
                 })
                 .take(MAX_OPTIONS)
                 .collect()
@@ -77,6 +81,7 @@ impl BatchView {
         let (note, can_undo) = files.batch_note();
         Self {
             editable: rows.len(),
+            known,
             skipped: files.selected.len().saturating_sub(rows.len()),
             rating: common_rating(&rows),
             tags,
@@ -169,7 +174,7 @@ pub(super) fn batch_panel(signals: BatchSignals) -> AnyView {
             view.with(|view| {
                 view.tags
                     .iter()
-                    .map(|tag| (tag.clone(), view.editable))
+                    .map(|tag| (tag.clone(), view.known))
                     .collect::<Vec<_>>()
             })
         }),

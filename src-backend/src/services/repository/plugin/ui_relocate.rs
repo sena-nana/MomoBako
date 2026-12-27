@@ -40,7 +40,7 @@ pub(super) fn move_asset(
             repo_id: repo_id.to_string(),
             source_paths: vec![summary.path.clone()],
             parent_path: directory,
-            expected: Vec::new(),
+            expected: vec![expected(&summary)],
         },
         &NeverCancelled,
     )?;
@@ -87,7 +87,12 @@ pub(super) fn rename_assets(
             .map(|item| item.and_then(|_| Err("没有要改的文件".to_string())))
             .collect();
     }
-    let response = browser::rename_into(operation, &requested);
+    let known = planned.iter().flatten();
+    let known = known
+        .map(|(summary, _)| expected(summary))
+        .collect::<Vec<_>>();
+    let response = browser::ensure_unchanged(state, repo_id, &known)
+        .and_then(|()| browser::rename_into(operation, &requested));
     planned
         .into_iter()
         .map(|item| {
@@ -109,6 +114,14 @@ pub(super) fn rename_assets(
             }))
         })
         .collect()
+}
+
+/// 动手时还得是这一件。
+fn expected(summary: &AssetSummary) -> ExpectedEntry {
+    ExpectedEntry {
+        path: summary.path.clone(),
+        asset_id: summary.asset_id.clone(),
+    }
 }
 
 /// 用户确认时看到的旧值和现在一样，才交出新值。

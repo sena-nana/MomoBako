@@ -75,18 +75,19 @@ fn toggle_kind(kind: &str) -> ShellMessage {
 }
 
 /// 排下的按条件查询。
-fn queried(model: &mut ShellViewModel) -> Option<String> {
+fn queried(model: &mut ShellViewModel) -> Option<(u64, String)> {
     let effects = model.sidebar.take_effects();
     effects.into_iter().rev().find_map(|effect| match effect {
-        SidebarEffect::QueryFilter { view_id, .. } => Some(view_id),
+        SidebarEffect::QueryFilter { view_id, seq, .. } => Some((seq, view_id)),
         _ => None,
     })
 }
 
-fn answer(id: String, rows: Vec<FileRow>, query: EntryQuery) -> ShellMessage {
+fn answer((seq, id): (u64, String), rows: Vec<FileRow>, query: EntryQuery) -> ShellMessage {
     ShellMessage::Sidebar(SidebarMessage::SidebarSmartFolderQueried {
         repo_id: REPO.into(),
         smart_folder_id: id,
+        seq,
         result: Ok(SmartFolderResult {
             name: String::new(),
             query,
@@ -214,7 +215,8 @@ fn a_smart_folder_with_one_kind_uses_its_views_too() {
         model.workspace.panel = WorkspacePanel::SmartFolder;
         model.sidebar.active_smart_folder_id = Some("s".into());
         let rows = episodes(model);
-        model.reduce(answer("s".into(), rows, filter));
+        let asked = (model.sidebar.query_seq(), "s".into());
+        model.reduce(answer(asked, rows, filter));
         current(model)
     };
     assert_eq!(open(&mut model, only_anime()).as_deref(), Some(SERIES));
@@ -323,6 +325,7 @@ fn a_failed_query_is_not_shown_as_an_empty_one() {
         SidebarMessage::SidebarSmartFolderQueried {
             repo_id: REPO.into(),
             smart_folder_id: id,
+            seq: model.sidebar.query_seq(),
             result: Err("磁盘忙".into()),
         },
     ));

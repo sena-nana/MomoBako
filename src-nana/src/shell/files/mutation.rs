@@ -41,6 +41,7 @@ impl FilesState {
                 .runs(&[PROTOCOL_ENTRY_MOVE]),
         ));
         self.effects.push(FilesEffect::Move {
+            expected: self.expected_of(&sources),
             repo_id,
             sources,
             parent,
@@ -293,6 +294,7 @@ impl FilesState {
         self.begin(None);
         self.note_rename_name(&name);
         self.effects.push(FilesEffect::Rename {
+            expected: self.expected_of([&path]),
             repo_id,
             path,
             new_name: name,
@@ -320,6 +322,7 @@ impl FilesState {
                 .runs(&[PROTOCOL_ENTRY_COPY]),
         ));
         self.effects.push(FilesEffect::Copy {
+            expected: self.expected_of(&sources),
             repo_id,
             sources,
             parent,
@@ -452,7 +455,13 @@ impl FilesState {
         if paths.len() > 1 {
             self.multi_delete_paths = Some(paths.clone());
         }
+        // 回收站里的已经不在原处，没有可以核对的。
+        let expected = match ctx.trash {
+            true => Vec::new(),
+            false => self.expected_of(&paths),
+        };
         self.effects.push(FilesEffect::Delete {
+            expected,
             repo_id,
             paths,
             mode,
@@ -545,6 +554,7 @@ impl FilesState {
         let typed = created_name.unwrap_or_default();
         let mut incoming: Vec<FileRow> = snapshot.entries.iter().map(FileRow::from_entry).collect();
         self.carry_thumbnails(&mut incoming);
+        self.follow_moved(&incoming);
         self.rows = incoming.into();
         self.prune_decode_requests();
         self.current_path = normalize_path(&snapshot.current_path);

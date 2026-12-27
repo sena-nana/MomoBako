@@ -194,9 +194,10 @@ pub(in super::super) fn reduce(model: &mut super::super::ShellViewModel, message
         SidebarMessage::SidebarSmartFolderQueried {
             repo_id,
             smart_folder_id,
+            seq,
             result,
         } => {
-            model.apply_smart_query(&repo_id, &smart_folder_id, result);
+            model.apply_smart_query(&repo_id, &smart_folder_id, seq, result);
         }
         SidebarMessage::SidebarPlaylistsLoaded {
             repo_id,

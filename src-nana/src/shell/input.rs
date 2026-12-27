@@ -38,7 +38,7 @@ pub(super) fn repository_absolute(root: &str, relative: &str) -> String {
 ///
 /// 有去掉空白后的本机路径就用它。否则虚拟条目，或当前仓库不是本地文件系统时，返回空串：
 /// 不把仓库根拼到虚拟路径上，打开和定位都不发出。列表、播放集、播放队列和已经读回的素材详情
-/// 按这个顺序认这条；都没有，而且仓库是本地文件系统时，才拼仓库根。
+/// 按这个顺序认这条，列表里内容还没读到的跳过；都没有，而且仓库是本地文件系统时，才拼仓库根。
 pub(crate) fn resolve_entry_absolute(model: &super::ShellViewModel, path: &str) -> String {
     // 压缩包里的东西在磁盘上就是那个包。
     let path = super::archive_page::outer(path);
@@ -76,10 +76,13 @@ struct EntryHostFacts {
 /// 列表优先，然后是点开的播放集、播放队列，最后是已经读回的素材详情。
 fn entry_host_facts(model: &super::ShellViewModel, path: &str) -> EntryHostFacts {
     let ctx = super::files::FileContext::from_model(model);
-    if let Some((virtual_entry, local)) = model.files.host_facts(&ctx, path) {
+    let listed = model.files.host_facts(&ctx, path);
+    if let Some(row) = &listed
+        && !row.unread
+    {
         return EntryHostFacts {
-            virtual_entry,
-            local,
+            virtual_entry: row.is_virtual,
+            local: row.local.clone(),
         };
     }
     if let Some(item) = model
@@ -106,7 +109,7 @@ fn entry_host_facts(model: &super::ShellViewModel, path: &str) -> EntryHostFacts
         };
     }
     EntryHostFacts {
-        virtual_entry: false,
+        virtual_entry: listed.is_some_and(|row| row.is_virtual),
         local: None,
     }
 }

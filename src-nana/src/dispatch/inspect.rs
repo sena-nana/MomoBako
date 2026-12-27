@@ -518,6 +518,7 @@ fn dispatch_search(
                 let result = query.search_assets(request).map(|response| SearchPage {
                     total: response.total,
                     kind: response.kind,
+                    seed: response.seed,
                     rows: response
                         .results
                         .into_iter()

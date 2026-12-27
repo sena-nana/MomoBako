@@ -275,6 +275,7 @@ mod tests {
         let mut model = scene("search-results");
         let row = model.inspect.results[0].clone();
         let page = |from: usize| SearchPage {
+            seed: Some(9),
             rows: (from..450.min(from + HIT_BATCH))
                 .map(|index| SearchRow {
                     asset_id: format!("asset-{index}"),
@@ -291,7 +292,11 @@ mod tests {
                 InspectEffect::Search {
                     generation,
                     request,
-                } => Some((generation, request.offset, request.limit)),
+                } => {
+                    let seed = (request.offset > 0).then_some(9);
+                    assert_eq!(request.seed, seed, "接着上一段的种子取");
+                    Some((generation, request.offset, request.limit))
+                }
                 _ => None,
             });
             asked.next()

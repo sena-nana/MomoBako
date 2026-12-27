@@ -18,6 +18,9 @@ use crate::backend::services::repository::{
 /// 一次读多少件的内容。
 const BATCH: usize = 500;
 
+/// 数大小没数成时再数几次。
+const RETRIES: usize = 2;
+
 /// 交出去以前要现算下载办法的在线条目。
 #[derive(Clone, Debug)]
 pub(crate) struct OnlineLookup {
@@ -50,10 +53,12 @@ impl OnlineLookup {
         })
     }
 
-    /// 读内容，给请求补上下载办法。读不到的照样交给后端，由它逐个说明为什么取不到。
+    /// 读内容，给请求补上下载办法。读不到的照样交给后端，由它逐个说明为什么取不到。`stopped` 说已经取消时
+    /// 不再读后面的。
     pub(crate) fn fill(
         &self,
         request: &mut TakeRequest,
+        stopped: impl Fn() -> bool,
         load: impl Fn(Vec<String>) -> Result<Vec<FileRow>, String>,
     ) {
         let mut items = request
@@ -66,6 +71,10 @@ impl OnlineLookup {
             .collect::<HashMap<_, _>>();
         let ids = items.keys().cloned().collect::<Vec<_>>();
         for batch in ids.chunks(BATCH) {
+            if stopped() {
+                eprintln!("Nana 已经取消，不再读在线条目怎么下载");
+                return;
+            }
             let rows = match load(batch.to_vec()) {
                 Ok(rows) => rows,
                 Err(error) => {
@@ -89,6 +98,9 @@ pub(super) struct Counted {
     paths: Vec<String>,
     generation: u64,
     summary: Option<GroupsSummary>,
+    /// 失败过几次，和是不是等着再数一次。
+    failures: usize,
+    again: bool,
 }
 
 impl Counted {
@@ -117,7 +129,10 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
     let Some(Scope::Paths(paths)) = export::scope(model) else {
         return;
     };
-    if model.take.counted.paths == paths {
+    let counted = &model.take.counted;
+    let same = counted.paths == paths;
+    let failures = if same { counted.failures } else { 0 };
+    if same && !counted.again {
         return;
     }
     let chosen = paths.iter().map(String::as_str).collect::<HashSet<_>>();
@@ -142,6 +157,8 @@ pub(in crate::shell) fn settle(model: &mut ShellViewModel) {
         paths,
         generation: counted.generation + 1,
         summary: None,
+        failures,
+        again: false,
     };
     let generation = counted.generation;
     model.take.effects.push(TakeEffect::Count {
@@ -162,6 +179,13 @@ pub(super) fn counted(
     }
     match result {
         Ok(summary) => counted.summary = Some(summary),
-        Err(error) => eprintln!("Nana 数选中的文件失败，不写大概多大：{error}"),
+        Err(error) => {
+            counted.failures += 1;
+            counted.again = counted.failures <= RETRIES;
+            eprintln!(
+                "Nana 第 {} 次数选中的文件失败，先不写大概多大：{error}",
+                counted.failures
+            );
+        }
     }
 }

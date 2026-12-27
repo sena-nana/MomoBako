@@ -218,17 +218,22 @@ impl ShellViewModel {
         }
     }
 
-    /// 查询结果：仓库或正在看的文件夹已经换了的不写；写下摘要，把行交给文件列表。
+    /// 查询结果：不是最近一次查的（`seq`）、仓库或正在看的文件夹已经换了的不写；写下摘要，把行交给文件列表。
     /// 还停在智能文件夹面板时清掉选择，写入以后的重查除外。失败不把文件列换成错误，原因留在侧栏状态区。
     pub(crate) fn apply_smart_query(
         &mut self,
         repo_id: &str,
         smart_folder_id: &str,
+        seq: u64,
         result: Result<SmartFolderResult, String>,
     ) {
+        if seq != self.sidebar.query_seq() {
+            eprintln!("Nana 又查过一次了，先发出的那次不用：{smart_folder_id}");
+            return;
+        }
         let expected = self.sidebar.bound_repo_id() == Some(repo_id)
             && self.sidebar.active_smart_folder_id.as_deref() == Some(smart_folder_id);
-        let quiet = expected && self.sidebar.smart_quiet;
+        let quiet = expected && self.sidebar.requerying();
         if quiet && !self.sidebar.settle_quiet(result.as_ref().err()) {
             return;
         }
@@ -247,7 +252,7 @@ impl ShellViewModel {
                 self.files.drop_smart_selection();
             }
             // 平常的查询在途时改过素材，这份结果可能是改之前的。
-            if std::mem::take(&mut self.sidebar.smart_again) {
+            if self.sidebar.take_again() {
                 self.sidebar.requery_quietly();
             }
         }

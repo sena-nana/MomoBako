@@ -1,12 +1,10 @@
 //! Mutsuki 协议和硬链接副作用。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::services::repository::{
     FileBrowserSnapshot, HardlinkConfirmRequest, TrashMutationRequest,
 };
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::{FilesMessage, HardlinkPrompt, ProtocolFolderTree, ShellMessage};
 
 use super::{files_message, snapshot_message};
@@ -15,7 +13,7 @@ use super::{files_message, snapshot_message};
 /// 成功后再读硬链接候选）。`sidebar_tree` 为真时从结果的目录快照取出文件夹树，没有树就不编。
 pub(super) fn dispatch_protocol(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     what: &str,
     hardlinks: bool,
@@ -34,7 +32,7 @@ pub(super) fn dispatch_protocol(
 
 pub(super) fn dispatch_trash(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     action: String,
     paths: Vec<String>,
@@ -92,7 +90,7 @@ pub(super) enum HardlinkRead {
 /// 拉取硬链接候选，结果按 `read` 交回，带着请求时候选列表的版本 `epoch`。
 pub(super) fn dispatch_hardlinks(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     read: HardlinkRead,
     epoch: u64,
@@ -140,7 +138,7 @@ fn hardlinks_message(
 
 pub(super) fn dispatch_confirm_hardlink(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     candidate_id: String,
 ) {
@@ -176,7 +174,7 @@ pub(super) fn dispatch_confirm_hardlink(
 /// 把整页换成错误页。
 pub(super) fn dispatch_asset(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     asset_id: String,
     ask: u64,

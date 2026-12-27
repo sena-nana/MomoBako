@@ -347,6 +347,7 @@ fn renaming_the_playing_file_lets_go_of_it_first() {
         repo_id: "repo".into(),
         paths: vec![path.into()],
         mode: None,
+        expected: Vec::new(),
     };
     model.files.enqueue(delete("歌/a.wav2"));
     tick_reduce(&mut model);
@@ -357,6 +358,7 @@ fn renaming_the_playing_file_lets_go_of_it_first() {
         repo_id: "repo".into(),
         path: "歌".into(),
         new_name: "音乐".into(),
+        expected: Vec::new(),
     });
     tick_reduce(&mut model);
     assert_eq!(model.player.session.status, "paused");

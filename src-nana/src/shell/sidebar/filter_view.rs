@@ -62,20 +62,21 @@ impl SidebarState {
             return;
         };
         self.smart_loading = true;
-        self.smart_quiet = false;
-        self.smart_again = false;
         self.smart_error.clear();
+        let seq = self.next_query();
         let repo_id = repo_id.to_string();
         self.effects.push(if self.filter_view().is_some() {
             SidebarEffect::QueryFilter {
                 repo_id,
                 view_id: id,
+                seq,
                 seed,
             }
         } else {
             SidebarEffect::QuerySmartFolder {
                 repo_id,
                 smart_folder_id: id,
+                seq,
                 seed,
             }
         });

@@ -71,12 +71,58 @@ fn unread_online_entries_are_looked_up_before_they_are_taken() {
         urgent: false,
     };
     let read = std::cell::RefCell::new(0);
-    online.fill(&mut request, |ids| {
-        *read.borrow_mut() += ids.len();
-        Ok(ids.iter().map(|id| content(id)).collect())
-    });
+    online.fill(
+        &mut request,
+        || false,
+        |ids| {
+            *read.borrow_mut() += ids.len();
+            Ok(ids.iter().map(|id| content(id)).collect())
+        },
+    );
     assert_eq!(*read.borrow(), 300);
     assert!(request.items.iter().all(|item| item.asset_id.is_some()));
-    online.fill(&mut request, |_| Err("断了".into()));
+    online.fill(&mut request, || false, |_| Err("断了".into()));
     assert_eq!(request.items.len(), 300);
+}
+
+/// 没数成再数两次，还不成就放下；换了选择重新算。
+#[test]
+fn a_failed_count_is_tried_again() {
+    let mut model = everything(false);
+    model.settings.export.format = Some("jpeg".into());
+    let fail = |model: &mut ShellViewModel| {
+        let mut asks = 0;
+        loop {
+            settle(model);
+            let Some(TakeEffect::Count { generation, .. }) = model.take.take_effects().pop() else {
+                return asks;
+            };
+            asks += 1;
+            let result = Err("断了".to_string());
+            reduce(model, TakeMessage::Counted { generation, result });
+        }
+    };
+    assert_eq!(fail(&mut model), 3);
+    assert_eq!(fail(&mut model), 0, "放下了");
+    model.files.selected.pop();
+    assert_eq!(fail(&mut model), 3);
+}
+
+/// 取消以后不再读后面的。
+#[test]
+fn cancelling_stops_the_online_lookup() {
+    let mut model = everything(true);
+    model.files.selected.truncate(1);
+    let picks = picks(&model, model.files.selected_paths());
+    let online = OnlineLookup::of(&model, &picks).expect("要现取");
+    let mut request = TakeRequest {
+        repo_id: "repo".into(),
+        items: items(&picks),
+        groups: None,
+        convert: None,
+        picture: false,
+        target: TakeTarget::Staging,
+        urgent: false,
+    };
+    online.fill(&mut request, || true, |_| panic!("取消了还在读"));
 }

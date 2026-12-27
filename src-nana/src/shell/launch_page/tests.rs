@@ -5,7 +5,7 @@ use serde_json::json;
 use super::*;
 use crate::host_bridge::{perform, take_launched};
 use crate::shell::acceptance::launch_scenes::{
-    GAME, PROJECT, SETUP, answer_launch, game, project, software,
+    GAME, PROJECT, SETUP, answer_launch, game, project, software, work,
 };
 use crate::shell::image_view::{ImageViewMessage, image_message};
 use crate::shell::view_harness::ShellHarness;
@@ -175,6 +175,55 @@ fn the_pages_say_what_the_boards_say() {
             "潮位曲线改成平滑的",
         ],
     );
+}
+
+/// 列表里还没有它的内容时先取回来，照它记着的启动项启动；没取到就说出来，不猜一个启动。
+#[test]
+fn an_unread_entry_is_read_before_it_is_launched() {
+    let config = "Config.exe";
+    for read in [true, false] {
+        take_launched(None);
+        let mut model = game(Vec::new());
+        let repo_id = model.launch.repo_id.clone();
+        model.inspect = Default::default();
+        let context = FileContext::from_model(&model);
+        let row = model.files.listed_rows(&context).into_iter();
+        let mut full = row.clone().find(|row| row.path == GAME).unwrap().clone();
+        full.asset_id = Some("game".into());
+        let mut blank = full.clone();
+        full.metadata.insert(ENTRY.into(), json!(config));
+        blank.metadata.clear();
+        blank.content = crate::shell::files::RowContent::Blank {
+            aspect: None,
+            pictured: false,
+        };
+        model.files.rows = vec![blank].into();
+        assert!(open_directly(&mut model, &repo_id, GAME));
+        let Some(LaunchEffect::Open { ask, unread, .. }) = model.launch.take_effects().pop() else {
+            panic!("没有去看里面有什么");
+        };
+        assert_eq!(unread.expect("要先读内容").asset_id, "game");
+        let content = match read {
+            true => Ok(Box::new(full)),
+            false => Err("断了".to_string()),
+        };
+        let opened = LaunchMessage::Opened {
+            ask,
+            path: GAME.into(),
+            result: Ok(Arc::new(work(GAME))),
+            editors: Vec::new(),
+            content: Some(content),
+        };
+        send(&mut model, opened);
+        let requests = launched(&mut model);
+        assert_eq!(requests.len(), usize::from(read));
+        assert_eq!(model.status.failure().is_some(), !read);
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.program.ends_with(config))
+        );
+    }
 }
 
 /// 点了「打开」、还在等插件回答时换了资源库：另一个库里同名的程序不能启动。

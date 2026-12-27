@@ -350,6 +350,8 @@ pub struct SearchResponse {
     pub total: usize,
     /// 全部结果都是同一种类型时是哪种。
     pub kind: Option<String>,
+    /// 随机排用的种子，别的排法没有。
+    pub seed: Option<u64>,
     pub results: Vec<SearchHit>,
 }
 

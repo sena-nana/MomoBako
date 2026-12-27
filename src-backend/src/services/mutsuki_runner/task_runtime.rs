@@ -214,6 +214,11 @@ pub struct ReservedTask {
 }
 
 impl ReservedTask {
+    /// 占下以后有没有取消过。提交以前还要做别的事时看着它，取消了就不用接着做。
+    pub fn cancelled(&self) -> bool {
+        self.cancellation.is_cancelled()
+    }
+
     /// 提交并等到结束，和 [`MomoTaskRuntime::run`] 一样。
     pub fn run<P: TaskProtocol>(
         self,

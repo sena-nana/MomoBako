@@ -16,6 +16,7 @@ use crate::backend::services::repository::{AssetProgress, ProgressRecordRequest}
 
 use super::ShellViewModel;
 use super::continue_list::ProgressEffect;
+use super::files::FileRow;
 use super::inspect::{PreviewKind, support::classify};
 use super::player::{ClockStep, PlayerMessage, PlayerState};
 
@@ -256,16 +257,8 @@ pub(super) fn land(
         model.inspect.progress = progress.cloned();
     }
     model.group_list.note_progress(asset_id, progress);
-    let files = &mut model.files;
-    for row in files
-        .rows
-        .iter_mut()
-        .chain(files.virtual_rows.iter_mut())
-        .chain(files.category_rows.iter_mut())
-        .filter(|row| row.asset_id.as_deref() == Some(asset_id))
-    {
-        overlay(&mut row.metadata, progress);
-    }
+    let edit = |row: &mut FileRow| overlay(&mut row.metadata, progress);
+    model.files.edit_progress(asset_id, edit);
 }
 
 /// 把进度叠到一行的元数据上，键和后端叠的一样。清掉进度时把这几个键和旧的收听进度一起去掉。

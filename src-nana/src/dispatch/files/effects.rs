@@ -1,14 +1,12 @@
 //! 文件浏览相关的缩略图、浏览和条目操作副作用。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::app::repository::RepositoryInteractionService;
 use crate::backend::services::repository::{
     ArchiveBrowseRequest, EntryPageRequest, FileBrowserRequest, FileCreateRequest,
     FileRenameRequest, ThumbnailRequest,
 };
-use crate::dispatch::task_guard::{settle, spawn, spawn_service};
+use crate::dispatch::task_guard::{TaskHost, settle, spawn, spawn_service};
 use crate::shell::archive_page::{ArchiveMessage, Asked, archive_message, is_inside, query_for};
 use crate::shell::{
     CompletionMessage, ContentPage, EnsuredThumbnail, FileRow, FilesMessage, ShellMessage,
@@ -20,7 +18,7 @@ use super::{files_message, snapshot_message};
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_thumbnail(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
     kind: String,
@@ -95,7 +93,7 @@ pub(in crate::dispatch) fn load_content(
 /// 查询结果里露出来的、选中的条目，内容读回来交给 `ContentLoaded`。
 pub(super) fn dispatch_content(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     folder: String,
     asset_ids: Vec<String>,
@@ -123,7 +121,7 @@ pub(super) fn dispatch_content(
 /// 成功和失败都交回 `ThumbnailEnsured`：队列等它回来才排下一条，服务没起来、任务排不进去或者 panic 也照样交回失败。
 pub(super) fn dispatch_ensure(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
     source_url: Option<String>,
@@ -177,7 +175,7 @@ fn ensured_message(
 /// 失败也交回，按钮才能从「保存中」恢复。
 pub(super) fn dispatch_save_cover(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
     source_url: String,
@@ -247,10 +245,7 @@ fn thumbnail_request(
 
 /// 解码缩略图。每个文件单独接住 panic（图片解码器出错只丢这一张），解不出的记日志；整个任务排不进去时交回空的一批，
 /// 这些行留着类型图标。
-pub(super) fn dispatch_thumbnails(
-    context: &RuntimeProgramContext<ShellMessage>,
-    paths: Vec<String>,
-) {
+pub(super) fn dispatch_thumbnails(context: &impl TaskHost, paths: Vec<String>) {
     spawn(
         context,
         "缩略图解码",
@@ -274,7 +269,7 @@ pub(super) fn dispatch_thumbnails(
 
 pub(super) fn dispatch_browse(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
     trash: bool,
@@ -319,7 +314,7 @@ pub(super) fn dispatch_browse(
 /// 压缩包里的一层。请插件列目录要一会儿，边打字边找时先发的会后到，结果带着当时找的字。
 fn dispatch_archive(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
     offset: usize,
@@ -362,7 +357,7 @@ fn dispatch_archive(
 /// 下一页只为生成缩略图。结果走 `VirtualThumbnailPage`，不进会改列表的 `FileBrowserLoaded`。
 pub(super) fn dispatch_virtual_page(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     path: String,
     trash: bool,
@@ -428,7 +423,7 @@ pub(super) fn dispatch_virtual_page(
 
 pub(super) fn dispatch_create(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     parent: Option<String>,
     name: String,
@@ -466,7 +461,7 @@ pub(super) fn dispatch_create(
 
 pub(super) fn dispatch_rename(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     request: FileRenameRequest,
 ) {
     let result_repo = request.repo_id.clone();

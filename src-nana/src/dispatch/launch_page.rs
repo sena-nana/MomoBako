@@ -6,10 +6,25 @@ use nana_ui::RuntimeProgramContext;
 
 use super::inspect::load_preview_pixels;
 use crate::MomoBakoApplication;
+use crate::backend::app::repository::RepositoryInteractionService;
 use crate::backend::services::repository::FileReadRequest;
+use crate::dispatch::files::load_content;
 use crate::dispatch::task_guard::spawn_service;
-use crate::shell::launch_page::{LaunchEffect, LaunchMessage, launch_message, readme_text};
-use crate::shell::{PreviewPixels, ShellMessage, rgba_png_data_url};
+use crate::shell::launch_page::{
+    LaunchEffect, LaunchMessage, UnreadEntry, launch_message, readme_text,
+};
+use crate::shell::{FileRow, PreviewPixels, ShellMessage, rgba_png_data_url};
+
+/// 读列表里还没有内容的那一件。
+fn read_entry(
+    interaction: &RepositoryInteractionService,
+    repo_id: &str,
+    entry: UnreadEntry,
+) -> Result<Box<FileRow>, String> {
+    let page = load_content(interaction, repo_id, &entry.folder, vec![entry.asset_id])?;
+    let row = page.rows.into_iter().next();
+    row.map(Box::new).ok_or_else(|| "它已经不在资源库里".into())
+}
 
 /// 执行归约留下的请求。
 pub(crate) fn effects(
@@ -23,14 +38,16 @@ pub(crate) fn effects(
                 repo_id,
                 path,
                 retry,
+                unread,
             } => {
                 let name = path.clone();
-                let done = move |(result, editors)| {
+                let done = move |(result, editors, content)| {
                     launch_message(LaunchMessage::Opened {
                         ask,
                         path: name.clone(),
                         result,
                         editors,
+                        content,
                     })
                 };
                 let failed = done.clone();
@@ -38,12 +55,15 @@ pub(crate) fn effects(
                     app.services.as_ref(),
                     context,
                     "看里面有什么",
-                    move |error| failed((Err(error), crate::editors::installed())),
+                    move |error| failed((Err(error), crate::editors::installed(), None)),
                     |services| {
                         let query = services.repository_query.clone();
+                        let interaction = services.repository_interaction.clone();
                         move || {
+                            let content =
+                                unread.map(|entry| read_entry(&interaction, &repo_id, entry));
                             let work = query.open_work(FileReadRequest { repo_id, path }, retry);
-                            done((work.map(Arc::new), crate::editors::installed()))
+                            done((work.map(Arc::new), crate::editors::installed(), content))
                         }
                     },
                 );

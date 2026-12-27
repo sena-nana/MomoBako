@@ -513,6 +513,7 @@ fn changing_the_file_lets_go_of_it_first() {
         repo_id: repo_id.clone(),
         path: path.into(),
         new_name: name.into(),
+        expected: Vec::new(),
     };
     // 不占文件：照放，名字跟着换。
     send(&mut model, MotionMessage::Scrub(1));

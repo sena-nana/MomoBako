@@ -221,6 +221,7 @@ fn answer(effect: LaunchEffect, broken: bool) -> LaunchMessage {
             },
             path,
             editors: vec![editor("vscode", "VS Code"), editor("zed", "Zed")],
+            content: None,
         },
         LaunchEffect::Picture {
             ask, path, edge, ..
@@ -282,7 +283,7 @@ fn document(title: &str, path: &str, count: Option<usize>) -> WorkDocument {
 }
 
 /// 插件会交出来的内容。
-fn work(path: &str) -> WorkFile {
+pub(in crate::shell) fn work(path: &str) -> WorkFile {
     let folder = path.rsplit_once('/').map(|(folder, _)| folder.to_string());
     let info = match path {
         GAME => WorkInfo {

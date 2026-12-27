@@ -1,8 +1,6 @@
 //! 把侧栏副作用交给已有的仓库树、智能文件夹、播放集和附加协议。任务都经 `task_guard` 派发：服务没起来、任务排不
 //! 进去或任务 panic 时把错误写回侧栏，刷新和对话框不会停在进行中。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::app::repository::RepositoryInteractionService;
 use crate::backend::services::mutsuki_runner::{RepositoryAttach, RepositoryCreate};
@@ -10,17 +8,14 @@ use crate::backend::services::repository::{
     EntryList, EntryQuery, FileBrowserRequest, RecentAccessHistoryClearRequest,
     RepositoryFolderRequest, SmartFolderUpdateRequest,
 };
-use crate::dispatch::task_guard::spawn_service;
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
 use crate::shell::{
     ShellMessage, SidebarEffect, SidebarMessage, SidebarSmartFolder, SidebarTree,
     SmartFolderChange, SmartFolderOutcome, SmartFolderResult, VirtualQuery,
 };
 
 /// 执行侧栏归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.sidebar.take_effects() {
         match effect {
             SidebarEffect::LoadTree { repo_id } => dispatch_tree(app, context, repo_id),
@@ -30,9 +25,10 @@ pub(crate) fn effects(
             SidebarEffect::QuerySmartFolder {
                 repo_id,
                 smart_folder_id,
+                seq,
                 seed,
             } => {
-                let id = smart_folder_id.clone();
+                let id = (smart_folder_id.clone(), seq);
                 dispatch_smart_query(app, context, repo_id, id, move |interaction, repo_id| {
                     let found = interaction.list_smart_folder(repo_id, smart_folder_id, seed)?;
                     Ok(Found {
@@ -46,6 +42,7 @@ pub(crate) fn effects(
             SidebarEffect::QueryFilter {
                 repo_id,
                 view_id,
+                seq,
                 seed,
             } => {
                 let Some(view) = app.shell.sidebar.filter_view() else {
@@ -57,7 +54,7 @@ pub(crate) fn effects(
                     app,
                     context,
                     repo_id,
-                    view_id,
+                    (view_id, seq),
                     move |interaction, repo_id| {
                         let found = interaction.list_entries(repo_id, query, seed)?;
                         Ok(Found {
@@ -161,11 +158,7 @@ pub(crate) fn effects(
 }
 
 /// 清空最近使用。失败时把错误写回侧栏，不假装已经清空。
-fn dispatch_clear_recent(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    repo_id: String,
-) {
+fn dispatch_clear_recent(app: &MomoBakoApplication, context: &impl TaskHost, repo_id: String) {
     let failed_repo = repo_id.clone();
     let failed = move |error| {
         sidebar_message(SidebarMessage::RecentCleared {
@@ -192,11 +185,7 @@ fn dispatch_clear_recent(
     );
 }
 
-fn dispatch_tree(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    repo_id: String,
-) {
+fn dispatch_tree(app: &MomoBakoApplication, context: &impl TaskHost, repo_id: String) {
     let failed_repo = repo_id.clone();
     let failed = move |error| {
         sidebar_message(SidebarMessage::SidebarTreeLoaded {
@@ -221,11 +210,7 @@ fn dispatch_tree(
     );
 }
 
-fn dispatch_smart_folders(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    repo_id: String,
-) {
+fn dispatch_smart_folders(app: &MomoBakoApplication, context: &impl TaskHost, repo_id: String) {
     let failed_repo = repo_id.clone();
     let failed = move |error| {
         sidebar_message(SidebarMessage::SidebarSmartFoldersLoaded {
@@ -258,7 +243,7 @@ fn dispatch_smart_folders(
 /// 那句话里改的条件存回智能文件夹，不经过对话框。
 fn dispatch_save_query(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     request: SmartFolderUpdateRequest,
 ) {
     let (repo_id, smart_folder_id) = (request.repo_id.clone(), request.smart_folder_id.clone());
@@ -294,7 +279,7 @@ fn dispatch_save_query(
 /// `SmartFolderSaved`，归约据此打开新建的、重查或退出被删的（`shell/sidebar/smart_flow.rs`）。
 fn dispatch_save_smart(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     what: &str,
     repo_id: String,
     save: impl FnOnce(
@@ -332,7 +317,7 @@ fn dispatch_save_smart(
 
 fn dispatch_delete_playlist(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     playlist_id: String,
 ) {
@@ -362,7 +347,7 @@ fn dispatch_delete_playlist(
 /// 失败时按失败写回，对话框不会停在处理中。
 fn dispatch_create_playlist(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     name: String,
     player_type_id: String,
@@ -401,7 +386,7 @@ fn dispatch_create_playlist(
 
 fn dispatch_create_backend(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     name: String,
     path: String,
     plugin_id: String,
@@ -462,12 +447,12 @@ fn with_first_page(
     found
 }
 
-/// 查智能文件夹或者没保存的条件，结果都按 `smart_folder_id` 认。
+/// 查智能文件夹或者没保存的条件，结果按编号和第几次查认。
 fn dispatch_smart_query(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
-    smart_folder_id: String,
+    (smart_folder_id, seq): (String, u64),
     query: impl FnOnce(&RepositoryInteractionService, String) -> Result<Found, String> + Send + 'static,
 ) {
     let (failed_repo, failed_id) = (repo_id.clone(), smart_folder_id.clone());
@@ -475,6 +460,7 @@ fn dispatch_smart_query(
         sidebar_message(SidebarMessage::SidebarSmartFolderQueried {
             repo_id: failed_repo.clone(),
             smart_folder_id: failed_id.clone(),
+            seq,
             result: Err(error),
         })
     };
@@ -495,6 +481,7 @@ fn dispatch_smart_query(
                 sidebar_message(SidebarMessage::SidebarSmartFolderQueried {
                     repo_id,
                     smart_folder_id,
+                    seq,
                     result,
                 })
             }
@@ -502,11 +489,7 @@ fn dispatch_smart_query(
     );
 }
 
-fn dispatch_playlists(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    repo_id: String,
-) {
+fn dispatch_playlists(app: &MomoBakoApplication, context: &impl TaskHost, repo_id: String) {
     let failed_repo = repo_id.clone();
     let failed = move |error| {
         sidebar_message(SidebarMessage::SidebarPlaylistsLoaded {
@@ -532,7 +515,7 @@ fn dispatch_playlists(
 
 fn dispatch_playlist_detail(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     playlist_id: String,
 ) {
@@ -602,7 +585,7 @@ fn browse_request(
 
 pub(crate) fn dispatch_browse_request(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     request: FileBrowserRequest,
 ) {
     let failed = |error| ShellMessage::FileBrowserLoaded(Err(error));
@@ -618,11 +601,7 @@ pub(crate) fn dispatch_browse_request(
     );
 }
 
-fn dispatch_attach(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    path: String,
-) {
+fn dispatch_attach(app: &MomoBakoApplication, context: &impl TaskHost, path: String) {
     let failed = |error| sidebar_message(SidebarMessage::RepositoryAttachFinished(Err(error)));
     spawn_service(
         app.services.as_ref(),

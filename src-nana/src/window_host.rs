@@ -173,13 +173,14 @@ pub(crate) fn pass_timer_time(shell: &mut ShellViewModel, step_ms: u64) {
     shell.inspect.pass_time(step_ms);
     shell.files.tick_prefetch(step_ms);
     shell.sidebar.tick_hover(step_ms);
+    shell.sidebar.pass_requery_time(step_ms);
     shell.operation.pass_time(step_ms);
     shell.motion.pass_time(step_ms);
     pass_image_view(shell, step_ms);
 }
 
 /// 最早到期的计时器离现在还有多少毫秒，没有在等的计时器时为 `None`：搜索和元数据保存的延时、缩略图和
-/// 下一页的空闲预取、仓库操作行的爬升和收起、拖放停在文件夹上的展开、动图的下一帧、连不了新程序时名单的
+/// 下一页的空闲预取、仓库操作行的爬升和收起、拖放停在文件夹上的展开、查询结果的静默重查、动图的下一帧、连不了新程序时名单的
 /// 重读。宿主据此要 NanaUI 到点叫醒。
 pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
     [
@@ -187,6 +188,7 @@ pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
         shell.files.prefetch_due_in(),
         shell.operation.due_in(),
         shell.sidebar.hover_due_in(),
+        shell.sidebar.requery_due_in(),
         crate::shell::image_view::due_in(shell),
         shell.motion.due_in(),
         clients_open(shell)
@@ -199,11 +201,12 @@ pub(crate) fn next_timer_in_ms(shell: &ShellViewModel) -> Option<u64> {
 }
 
 /// 计时器（检视的延时除外，见 `poll_timers`）拨 `step_ms` 并触发到点的：空闲预取排下解码和下一页读取，
-/// 外部拖放停满时展开文件夹，仓库操作行爬升或收起时任务弹层和「任务」计数跟着整体同步，进度条的宽度过渡到
+/// 外部拖放停满时展开文件夹，该重查的查询结果重查，仓库操作行爬升或收起时任务弹层和「任务」计数跟着整体同步，进度条的宽度过渡到
 /// 新值。
 pub(crate) fn run_timers(shell: &mut ShellViewModel, step_ms: u64) {
     drive_prefetch(shell, step_ms);
     shell.sidebar.tick_hover(step_ms);
+    shell.sidebar.tick_requery(step_ms);
     crate::shell::tick_external_folder_hover(shell);
     pass_image_view(shell, step_ms);
     crate::shell::motion::tick(shell, step_ms);

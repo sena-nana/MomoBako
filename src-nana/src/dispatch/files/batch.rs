@@ -1,21 +1,19 @@
 //! 批量编辑元数据的服务调用。
 
-use nana_ui::RuntimeProgramContext;
-
 use crate::MomoBakoApplication;
 use crate::backend::app::RepositoryQueryService;
 use crate::backend::services::repository::{
     ManualGroupChange, MetadataAssetPatch, MetadataBatchRequest, MetadataBatchResponse,
     MetadataCandidatesRequest,
 };
-use crate::dispatch::task_guard::spawn_service;
-use crate::shell::{BatchChange, BatchMessage, BatchOutcome, FilesMessage, ShellMessage};
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
+use crate::shell::{BatchChange, BatchMessage, BatchOutcome, FilesMessage};
 
 use super::files_message;
 
 pub(super) fn dispatch_batch(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     asset_ids: Vec<String>,
     change: BatchChange,
@@ -63,7 +61,7 @@ pub(super) fn dispatch_batch(
 /// 在任务线程里调用，结果交回批量编辑面板。
 fn run(
     app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     repo_id: String,
     call: impl FnOnce(&RepositoryQueryService) -> Result<MetadataBatchResponse, String> + Send + 'static,
 ) {

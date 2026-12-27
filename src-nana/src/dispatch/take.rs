@@ -7,7 +7,7 @@ use crate::backend::services::mutsuki_runner::EntryTake;
 use crate::backend::services::repository::{TakeRequest, TakeResponse};
 use crate::clipboard::{ClipboardOffer, Turn, Written};
 use crate::dispatch::files::load_content;
-use crate::dispatch::task_guard::{spawn, spawn_service};
+use crate::dispatch::task_guard::{TaskHost, spawn, spawn_service};
 use crate::shell::ShellMessage;
 use crate::shell::take::{
     CopiedGroups, Exit, ExportMessage, OnlineLookup, OpenMessage, TakeEffect, TakeMessage, task_id,
@@ -162,7 +162,7 @@ fn copy(turn: Turn, response: TakeResponse, only_paths: bool) -> Result<CopiedGr
 /// 复制一段文字，和复制文件排同一条队。没写成时把原因交给 `failed`，由要复制的那一处自己显示。
 pub(super) fn copy_text(
     app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
+    context: &impl TaskHost,
     text: String,
     failed: impl Fn(String) -> ShellMessage + Clone + Send + 'static,
 ) {
@@ -216,10 +216,14 @@ fn run(
             };
             if let Some(online) = online {
                 let repo_id = request.repo_id.clone();
-                online.fill(&mut request, |asset_ids| {
-                    let page = load_content(&interaction, &repo_id, &online.folder, asset_ids);
-                    page.map(|page| page.rows)
-                });
+                online.fill(
+                    &mut request,
+                    || task.cancelled(),
+                    |asset_ids| {
+                        let page = load_content(&interaction, &repo_id, &online.folder, asset_ids);
+                        page.map(|page| page.rows)
+                    },
+                );
             }
             task.submit::<EntryTake>(request, move |result| {
                 let result = result.map(|output| output.result);

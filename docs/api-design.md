@@ -319,7 +319,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
 - `POST /repositories/{repoId}/playlists/{playlistId}:items`
   - Appends asset IDs to the end of the playlist, deduplicated within the same playlist.
 - `POST /repositories/{repoId}/playlists/{playlistId}:itemsByPaths`
-  - Request body includes repository-relative `paths[]`.
+  - Request body includes repository-relative `paths[]` and optional `expected` (see Acting on a list).
   - File paths resolve to a single indexed asset.
   - Directory paths recursively expand to all playable files under that directory using current repository indexes, then append them to the playlist with the same deduplication rules as `:items`.
   - Supports mixed file and directory paths in one request.
@@ -578,7 +578,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 ## Search API
 
 - `POST /search`
-  - Request shape: `{ repoId?, query: EntryQuery, offset?, limit? }`. `offset` and `limit` cut a window out of the results of all repositories put one after another; `query.limit` still applies to each repository. Without `repoId` every repository is searched. A query without conditions, sort and limit returns nothing.
+  - Request shape: `{ repoId?, query: EntryQuery, offset?, limit?, seed? }`. `offset` and `limit` cut a window out of the results of all repositories put one after another; `query.limit` still applies to each repository. Without `repoId` every repository is searched. A query without conditions, sort and limit returns nothing. A `random` sort answers with the `seed` it used (null for any other sort); send it back with the next `offset`, so that the windows of one search neither repeat nor skip entries.
   - Response: `{ unread: string[], total, kind?, results }`. `total` counts all results, not only the window, and `kind` is their kind when they all share one. Sorting and `limit` apply to each repository.
   - `sort.field` accepts `name`, `path`, `extension`, `sizeBytes`, `modifiedAt`, `asset.addedAt`, `rating`, `random`, or `metadata.<key>` such as `metadata.width`. File lists accept the same fields.
   - Search results may include the same virtual-entry fields used by file browser and playlists:
@@ -681,8 +681,8 @@ A result may hold a hundred thousand files, so listing and reading are two calls
   - While revisions are null the caller relies on the change notifications of the host (sync, edits, file operations) and lists again after one, as it does for a directory.
   - A `progressRevision` that differs matters only to a list that has one. Never list again for it while something from the repository is playing or being previewed: a file whose progress is moving would jump away under the user. List again once after that ends.
 - **Acting on a list.** A path in a list may meanwhile belong to another file. Requests that change or take files therefore accept what the list said, and the host compares before it touches anything.
-  - `expected: [{ path, assetId }]` on copy, move, rename, `files:batchRename`, `preview_organize`, actions `:run` and the `batch` form of the delete task; `assetId` on each item of a take request. Leave out what has no asset, such as a directory. For an entry that stands for a folder, `path` is `workFolder` and `assetId` that of its lead file.
-  - When any path no longer belongs to its asset, the whole request is rejected with nothing changed, and the error lists every such path. Two calls report it per file instead: `preview_organize` as `conflict`, a take in `failed`, and the others go on.
+  - `expected: [{ path, assetId }]` on copy, move, rename, `files:batchRename`, `preview_organize`, actions `:run`, playlists `:itemsByPaths` and the `batch` form of the delete task; `assetId` on each item of a take request. Leave out what has no asset, such as a directory. For an entry that stands for a folder, `path` is `workFolder` and `assetId` that of its lead file.
+  - When any path no longer belongs to its asset, the whole request is rejected with nothing changed, and the error names the first five such paths and how many there are. Two calls report it per file instead: `preview_organize` as `conflict`, a take in `failed`, and the others go on.
   - A path without an expectation is not compared, which is right for a path the user typed or a file just listed from its directory. Reading, thumbnails, access records and progress change no file and are not compared.
 - **What is done on the list alone, without reading entries**
   - Selecting all is the ids of `rows`, kept as "all except these" when the result is large; ranges, folding groups, jumping to a file, previous and next, and the play order all work on `rows`. Totals of a selection are sums of `sizeBytes`, counts by kind come from `kind`. Sizes in pixels, needed to estimate an export, come from `summarize_groups` with `assetIds`. Actions take ids or paths, both are in the row; an entry that stands for a folder acts on `workFolder`.

@@ -4,8 +4,6 @@
 //! 不用协议 JSON 改写本地行。复制、移动、删除的协议 JSON 若带文件夹树，只把树交给侧栏。
 //! 任务都经 `task_guard` 派发：服务没起来、任务排不进去或任务 panic 时把错误写回状态，按钮不会停在进行中。
 
-use nana_ui::RuntimeProgramContext;
-
 mod batch;
 mod effects;
 mod organize;
@@ -22,20 +20,12 @@ use crate::backend::services::repository::{
     EagleLibraryImportRequest, EntryDeleteRequest, FileCopyRequest, FileMoveRequest,
     FileRenameRequest,
 };
-use crate::dispatch::task_guard::spawn_service;
-use crate::shell::{
-    FileContext, FilesEffect, FilesMessage, OrganizeEffect, ShellMessage, display_mode_path,
-};
+use crate::dispatch::task_guard::{TaskHost, spawn_service};
+use crate::shell::{FilesEffect, FilesMessage, ShellMessage, display_mode_path};
 
 /// 执行文件归约留下的请求。
-pub(crate) fn effects(
-    app: &mut MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-) {
-    let ctx = FileContext::from_model(&app.shell);
+pub(crate) fn effects(app: &mut MomoBakoApplication, context: &impl TaskHost) {
     for effect in app.shell.files.take_effects() {
-        // 按路径动手的都带上列表上各是哪一件，后端先核对再动。
-        let files = &app.shell.files;
         match effect {
             FilesEffect::Browse {
                 repo_id,
@@ -74,8 +64,8 @@ pub(crate) fn effects(
                 repo_id,
                 path,
                 new_name,
+                expected,
             } => {
-                let expected = files.expected_of(&ctx, [&path]);
                 let request = FileRenameRequest {
                     repo_id,
                     path,
@@ -84,27 +74,24 @@ pub(crate) fn effects(
                 };
                 effects::dispatch_rename(app, context, request)
             }
-            FilesEffect::RenameBatch { repo_id, items } => {
-                let expected = files.expected_of(&ctx, items.iter().map(|(path, _)| path));
-                rename::dispatch_rename_batch(app, context, repo_id, items, expected)
-            }
+            FilesEffect::RenameBatch {
+                repo_id,
+                items,
+                expected,
+            } => rename::dispatch_rename_batch(app, context, repo_id, items, expected),
             FilesEffect::ApplyOperation { request, .. } => {
                 super::operations::apply(app, context, request)
             }
-            FilesEffect::Organize(mut effect) => {
-                if let OrganizeEffect::Preview { request, .. } = &mut effect {
-                    request.expected = files.expected_of(&ctx, &request.paths);
-                }
-                organize::dispatch(app, context, effect)
-            }
+            FilesEffect::Organize(effect) => organize::dispatch(app, context, effect),
             FilesEffect::Copy {
                 repo_id,
                 sources,
                 parent,
+                expected,
             } => {
                 let repo = repo_id.clone();
                 let request = FileCopyRequest {
-                    expected: files.expected_of(&ctx, &sources),
+                    expected,
                     repo_id,
                     source_paths: sources,
                     parent_path: parent,
@@ -128,10 +115,11 @@ pub(crate) fn effects(
                 repo_id,
                 sources,
                 parent,
+                expected,
             } => {
                 let repo = repo_id.clone();
                 let request = FileMoveRequest {
-                    expected: files.expected_of(&ctx, &sources),
+                    expected,
                     repo_id,
                     source_paths: sources,
                     parent_path: parent,
@@ -192,13 +180,9 @@ pub(crate) fn effects(
                 repo_id,
                 paths,
                 mode,
+                expected,
             } => {
                 let repo = repo_id.clone();
-                // 回收站里的已经不在原处，没有可以核对的。
-                let expected = match ctx.trash {
-                    true => Vec::new(),
-                    false => files.expected_of(&ctx, &paths),
-                };
                 protocol::dispatch_protocol(
                     app,
                     context,
