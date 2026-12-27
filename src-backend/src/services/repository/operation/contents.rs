@@ -37,29 +37,46 @@ pub(super) fn remove_bare_folder(folder: &Path) -> std::io::Result<()> {
     fs::remove_dir(folder)
 }
 
-/// 现在里面有什么。指到别处的链接不跟进去。
-pub(super) fn contents_of(folder: &Path) -> Result<Contents, String> {
-    fn walk(folder: &Path, prefix: &str, found: &mut Contents) -> std::io::Result<()> {
-        for entry in fs::read_dir(folder)? {
-            let entry = entry?;
+/// 现在里面有什么。指到别处的链接不跟进去；读不了的文件夹只记它自己，里面的不看。
+pub(super) fn contents_of(folder: &Path) -> Contents {
+    contents_read_by(folder, &|folder| fs::read_dir(folder)?.collect())
+}
+
+/// 列一个文件夹里的东西。
+type ReadFolder<'a> = &'a dyn Fn(&Path) -> std::io::Result<Vec<fs::DirEntry>>;
+
+fn contents_read_by(folder: &Path, read: ReadFolder<'_>) -> Contents {
+    fn walk(folder: &Path, prefix: &str, read: ReadFolder<'_>, found: &mut Contents) {
+        let entries = read(folder).unwrap_or_else(|error| {
+            crate::app_log!(
+                "warn",
+                "repository.operation",
+                "folderUnreadable",
+                "有一个文件夹读不了，只记下它自己。",
+                serde_json::json!({
+                    "path": folder.to_string_lossy(), "error": error.to_string(),
+                })
+            );
+            Vec::new()
+        });
+        for entry in entries {
             let name = entry.file_name().to_string_lossy().to_string();
             if is_system_file(&name) {
                 continue;
             }
             let path = join_relative_path(prefix, &name);
-            if entry.file_type()?.is_dir() {
-                walk(&entry.path(), &path, found)?;
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                walk(&entry.path(), &path, read, found);
                 found.insert(path, None);
             } else {
                 // 断掉的链接读不出来，记成空的，前后一样就算没变。
                 found.insert(path, Some(file_stamp(&entry.path()).unwrap_or_default()));
             }
         }
-        Ok(())
     }
     let mut found = Contents::new();
-    walk(folder, "", &mut found).map_err(io_error)?;
-    Ok(found)
+    walk(folder, "", read, &mut found);
+    found
 }
 
 pub(super) fn save_contents(
@@ -111,7 +128,19 @@ pub(super) fn split_changed_folders(
     tx: &Transaction<'_>,
     items: &mut Vec<Item>,
 ) -> Result<(), String> {
-    for index in 0..items.len() {
+    // 每一项现在在哪。从回收站一起放回的，文件夹里可能还有以前单独删掉的另外几项，不算后来放进去的。
+    let places = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.is_entry() && item.state == ItemState::Done)
+        .filter_map(|(index, item)| {
+            let path = item.after.as_ref()?.library_path()?;
+            Some((path.to_string(), index))
+        })
+        .collect::<BTreeMap<_, _>>();
+    // 里面的几项都排在文件夹后面，从后往前算，外层的才用得上里层的。
+    let mut expected = HashMap::<usize, Contents>::new();
+    for index in (0..items.len()).rev() {
         let origin = items[index].position.to_string();
         let mut folder = items[index].clone();
         if folder.what != What::Folder || folder.state != ItemState::Done {
@@ -128,14 +157,29 @@ pub(super) fn split_changed_folders(
             // 整个被移走或删掉了，退的时候会说明，不拆。
             continue;
         }
-        let now = contents_of(&site.absolute(&place))?;
-        if now == recorded {
-            continue;
+        let mut whole = recorded.clone();
+        let (from, to) = folders::below(path);
+        for (inner, index) in places.range(from..to) {
+            let relative = inner[path.len() + 1..].to_string();
+            for (deeper, stamp) in expected.get(index).into_iter().flatten() {
+                whole.insert(join_relative_path(&relative, deeper), stamp.clone());
+            }
+            let stamp = match &items[*index].after {
+                Some(Place::Path { stamp, .. }) => stamp.clone(),
+                _ => None,
+            };
+            whole.insert(relative, stamp);
         }
+        let now = contents_of(&site.absolute(&place));
+        let same = now == whole;
         let added = now
             .iter()
-            .filter(|(path, stamp)| stamp.is_some() && !recorded.contains_key(*path))
+            .filter(|(path, stamp)| stamp.is_some() && !whole.contains_key(*path))
             .count();
+        expected.insert(index, whole);
+        if same {
+            continue;
+        }
         let mut inside = Vec::with_capacity(recorded.len());
         for (relative, stamp) in recorded {
             let path = join_relative_path(path, &relative);
@@ -172,4 +216,33 @@ pub(super) fn split_changed_folders(
         items.append(&mut inside);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 读不了的子文件夹只记它自己，别的照记；最外层读不了是空的。
+    #[test]
+    fn an_unreadable_folder_is_recorded_without_its_contents() {
+        let root = test_support::unique_temp_dir("operation-contents");
+        fs::create_dir_all(root.join("锁着/里")).expect("folder");
+        fs::write(root.join("锁着/看不到.txt"), "一").expect("file");
+        fs::write(root.join("看得到.txt"), "二").expect("file");
+        let locked = |name: &'static str| {
+            move |folder: &Path| {
+                if folder.ends_with(name) {
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                fs::read_dir(folder)?.collect()
+            }
+        };
+        let contents = contents_read_by(&root, &locked("锁着"));
+        assert_eq!(contents.keys().collect::<Vec<_>>(), ["看得到.txt", "锁着"]);
+        assert_eq!(contents["锁着"], None);
+        assert!(contents["看得到.txt"].is_some());
+        assert_eq!(contents_of(&root).len(), 4);
+        assert!(contents_of(&root.join("没有")).is_empty());
+        fs::remove_dir_all(root).expect("cleanup");
+    }
 }

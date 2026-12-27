@@ -302,9 +302,6 @@ impl<'a> Operation<'a> {
                 true => String::new(),
                 false => self.trashed_asset(known, original)?,
             };
-            if let Some(parent) = self.site.root.join(original).parent() {
-                fs::create_dir_all(parent).map_err(io_error)?;
-            }
             steps.push(Item::new(
                 what,
                 target,

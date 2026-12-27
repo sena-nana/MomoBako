@@ -214,8 +214,7 @@ impl<'a> Site<'a> {
         folder_id: Option<&str>,
         original: &str,
     ) -> Result<String, String> {
-        folders::home_now(connection, self.repo_id(), &self.root, folder_id, original)
-            .map_err(db_error)
+        folders::home_now(connection, self.repo_id(), folder_id, original).map_err(db_error)
     }
 
     /// 路上的文件夹可能被换成指到别处的链接。
@@ -281,7 +280,8 @@ impl<'a> Site<'a> {
                 mark_file_asset_deleted(tx, repo_id, path).map_err(db_error)?;
             }
             (What::Folder, Place::Path { path: from, .. }, Place::Path { path: to, .. }) => {
-                rename_directory_asset_records(tx, repo_id, from, to).map_err(db_error)?;
+                rename_directory_asset_records(tx, repo_id, &self.root, from, to)
+                    .map_err(db_error)?;
                 write_folder_record(tx, repo_id, &self.root, to)?;
             }
             (What::Folder, Place::Path { path, .. }, _) => {
@@ -292,6 +292,22 @@ impl<'a> Site<'a> {
             _ => {}
         }
         self.note_in_trash(item, from, to)
+    }
+
+    /// 从回收站放回的文件夹落了地才有编号，原来的编号也可能已经给了后来的同名文件夹：记下现在的，再动它时
+    /// 靠它认是不是同一个。
+    pub(super) fn note_returned_folder(
+        &self,
+        tx: &Transaction<'_>,
+        item: &mut Item,
+        from: &Place,
+        to: &Place,
+    ) -> Result<(), String> {
+        if let (What::Folder, Place::Trash { .. }, Place::Path { path, .. }) = (item.what, from, to)
+        {
+            item.target = self.target_at(tx, path, true)?;
+        }
+        Ok(())
     }
 
     fn record_file(
