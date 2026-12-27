@@ -59,11 +59,13 @@ pub(super) fn restore_revision(
             .map_err(db_error)?
             .filter(|revision| revision.asset_id == asset_id)
             .ok_or_else(|| format!("revision not found for asset {asset_id}: {revision_id}"))?;
+        let origins = load_revision_origins(tx, &revision_id).map_err(db_error)?;
         apply_revision_state(
             tx,
             &repo_id,
             &asset_id,
             &revision.after,
+            &origins.after,
             "metadata.restored",
             "restore",
         )

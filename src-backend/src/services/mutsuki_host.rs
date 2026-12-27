@@ -25,6 +25,8 @@ mod page_reader;
 #[cfg(test)]
 mod page_reader_tests;
 mod process;
+#[cfg(test)]
+mod reread_tests;
 mod restart;
 mod tables;
 #[cfg(test)]

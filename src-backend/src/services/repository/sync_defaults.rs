@@ -8,14 +8,40 @@ use super::*;
 use crate::services::logging::write_log;
 use crate::services::plugin_error::{ends_process, is_host_error, is_permission_denied};
 
-/// 为全量或增量同步发现的文件构造安全批量输入并调用 Parser。
+/// 插件给的一项默认值，和给它的插件。
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FilledField {
+    pub(super) value: serde_json::Value,
+    pub(super) by: String,
+}
+
+/// 几个插件合起来给一个文件的默认值。`answered` 是读过它的插件，什么字段都没有的也算。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct FileDefaults {
+    pub(super) fields: BTreeMap<String, FilledField>,
+    pub(super) answered: std::collections::BTreeSet<String>,
+}
+
+impl FileDefaults {
+    /// 并入一个插件的答复，同一个字段后问的说了算。
+    pub(super) fn add(&mut self, by: &str, defaults: BTreeMap<String, serde_json::Value>) {
+        self.answered.insert(by.to_string());
+        self.fields.extend(defaults.into_iter().map(|(key, value)| {
+            let by = by.to_string();
+            (key, FilledField { value, by })
+        }));
+    }
+}
+
+/// 为全量或增量同步发现的文件构造安全批量输入并调用 Parser。要重读的文件（`plan`）当成第一次见到来问。
 pub(super) fn metadata_defaults_for_files(
     service_root: &Path,
     files: &[DiscoveredFile],
     existing_metadata_by_path: &BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     source_metadata_keys: &[String],
+    plan: &RereadPlan,
     cancellation: &dyn CancellationCheck,
-) -> Result<BTreeMap<String, BTreeMap<String, serde_json::Value>>, String> {
+) -> Result<BTreeMap<String, FileDefaults>, String> {
     let entries = files
         .iter()
         .map(|file| MetadataDefaultsBatchEntry {
@@ -35,6 +61,7 @@ pub(super) fn metadata_defaults_for_files(
                 source_metadata_keys,
             ),
             metadata: existing_metadata_by_path.get(&file.relative_path).cloned(),
+            reread: plan.reread(&file.relative_path).cloned(),
         })
         .collect::<Vec<_>>();
     metadata_defaults_for_entries(service_root, entries, cancellation)
@@ -46,7 +73,7 @@ pub(super) fn metadata_defaults_for_file_system_entries(
     entries: &[FileSystemEntry],
     existing_metadata_by_path: &BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     source_metadata_keys: &[String],
-) -> Result<BTreeMap<String, BTreeMap<String, serde_json::Value>>, String> {
+) -> Result<BTreeMap<String, FileDefaults>, String> {
     let entries = entries
         .iter()
         .map(|entry| MetadataDefaultsBatchEntry {
@@ -67,6 +94,7 @@ pub(super) fn metadata_defaults_for_file_system_entries(
                 source_metadata_keys,
             ),
             metadata: existing_metadata_by_path.get(&entry.path).cloned(),
+            reread: None,
         })
         .collect::<Vec<_>>();
     metadata_defaults_for_entries(service_root, entries, &NeverCancelled)
@@ -90,9 +118,14 @@ pub(super) fn defaults_of_file(
         provider_item_id: None,
         source_metadata: None,
         metadata: None,
+        reread: None,
     };
     let mut filled = metadata_defaults_for_entries(service_root, vec![entry], &NeverCancelled)?;
-    Ok(filled.remove(path).unwrap_or_default())
+    let fields = filled.remove(path).unwrap_or_default().fields;
+    Ok(fields
+        .into_iter()
+        .map(|(key, filled)| (key, filled.value))
+        .collect())
 }
 
 /// 一次交给插件多少个文件。插件可能要逐个打开文件，整个库一次交过去会超过单次调用的时限。
@@ -135,7 +168,7 @@ fn metadata_defaults_for_entries(
     service_root: &Path,
     entries: Vec<MetadataDefaultsBatchEntry>,
     cancellation: &dyn CancellationCheck,
-) -> Result<BTreeMap<String, BTreeMap<String, serde_json::Value>>, String> {
+) -> Result<BTreeMap<String, FileDefaults>, String> {
     if entries.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -144,7 +177,8 @@ fn metadata_defaults_for_entries(
     let mut defaults_by_path = BTreeMap::new();
     for (plugin_id, action) in registry.metadata_default_providers() {
         let ask = |batch: &[&MetadataDefaultsBatchEntry]| {
-            let payload = serde_json::json!({ "entries": batch });
+            let entries = batch.iter().map(|entry| entry.asked_by(&plugin_id));
+            let payload = serde_json::json!({ "entries": entries.collect::<Vec<_>>() });
             // 上一个文件弄崩了插件时等它重新启动，不能算到下一个文件头上。
             let response = wait_out_backoff(|| registry.call(&plugin_id, &action, payload.clone()));
             let answer = response.and_then(|response| {
@@ -180,6 +214,7 @@ fn metadata_defaults_for_entries(
         }
         let broken = |entry: &_| remember_broken_file(&plugin_id, entry);
         ask_in_batches(
+            &plugin_id,
             &entries,
             ask,
             worn_out,
@@ -197,12 +232,13 @@ fn metadata_defaults_for_entries(
 /// 进程结束的就是那个文件。出错以后 `worn_out` 说够了就停，剩下的等下次同步。宿主自己拒绝的（没有权限、
 /// 已经放弃重启）和文件无关，直接停；一批里没有一个答得上来的，是插件自己不行，也停。
 fn ask_in_batches(
+    plugin_id: &str,
     entries: &[&MetadataDefaultsBatchEntry],
     ask: impl Fn(&[&MetadataDefaultsBatchEntry]) -> Result<MetadataDefaultsBatchResponse, String>,
     worn_out: impl Fn() -> bool,
     broken: impl Fn(&MetadataDefaultsBatchEntry),
     cancellation: &dyn CancellationCheck,
-    defaults_by_path: &mut BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+    defaults_by_path: &mut BTreeMap<String, FileDefaults>,
 ) -> Result<(), String> {
     let refused = |error: &str| is_host_error(error) && !ends_process(error);
     let mut merge = |batch: &[&MetadataDefaultsBatchEntry],
@@ -212,7 +248,7 @@ fn ask_in_batches(
                 defaults_by_path
                     .entry(entry.path.clone())
                     .or_default()
-                    .extend(defaults);
+                    .add(plugin_id, defaults);
             }
         }
     };
@@ -249,6 +285,21 @@ fn ask_in_batches(
         }
     }
     Ok(())
+}
+
+impl MetadataDefaultsBatchEntry {
+    /// 交给 `plugin_id` 的样子。要它重读的不带现有元数据，不然它看见自己以前填的会跳过。
+    fn asked_by(&self, plugin_id: &str) -> serde_json::Value {
+        let mut entry = serde_json::json!(self);
+        let reread = self.reread.as_ref();
+        if let Some(fields) = entry
+            .as_object_mut()
+            .filter(|_| reread.is_some_and(|reread| reread.asks(plugin_id)))
+        {
+            fields.remove("metadata");
+        }
+        entry
+    }
 }
 
 fn broken_file_key(plugin_id: &str, entry: &MetadataDefaultsBatchEntry) -> Option<BrokenFile> {
@@ -335,6 +386,7 @@ mod tests {
             provider_item_id: None,
             source_metadata: None,
             metadata: None,
+            reread: None,
         }
     }
 
@@ -346,6 +398,7 @@ mod tests {
         let broken = std::cell::RefCell::new(Vec::new());
         let mut found = BTreeMap::new();
         ask_in_batches(
+            "插件",
             &entries,
             |batch| {
                 asked.set(asked.get() + 1);

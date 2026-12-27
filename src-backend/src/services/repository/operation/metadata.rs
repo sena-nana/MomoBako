@@ -12,6 +12,12 @@ struct Changed {
     after: Option<serde_json::Value>,
 }
 
+/// 一件事改过的字段，和做之前、做之后每一项是谁填的。
+struct Changes {
+    fields: Vec<Changed>,
+    origins: RevisionOrigins,
+}
+
 /// 最近一次修订的次序，用来认出随后一次改动写下了哪几条。
 pub(super) fn latest_revision_mark(tx: &Transaction<'_>) -> Result<i64, String> {
     tx.query_row("SELECT COALESCE(MAX(rowid), 0) FROM revisions", [], |row| {
@@ -47,23 +53,26 @@ pub(in super::super) fn latest_revision(
     Ok(revisions_since(tx, asset_id, 0)?.map(|(_, last)| last))
 }
 
-fn load_changes(tx: &Transaction<'_>, item: &Item) -> Result<Vec<Changed>, String> {
+fn load_changes(tx: &Transaction<'_>, item: &Item) -> Result<Changes, String> {
     let snapshot = |place: &Option<Place>| {
         let Some(Place::Revision { id }) = place else {
             return Err("操作记录里少了修订号".to_string());
         };
-        load_revision_by_id(tx, id)
+        let revision = load_revision_by_id(tx, id)
             .map_err(db_error)?
-            .ok_or_else(|| "当时的修改历史已经不在了".to_string())
+            .ok_or_else(|| "当时的修改历史已经不在了".to_string())?;
+        let origins = load_revision_origins(tx, id).map_err(db_error)?;
+        Ok((revision, origins))
     };
-    let first = snapshot(&item.before)?.before;
-    let last = snapshot(&item.after)?.after;
+    let (first, first_origins) = snapshot(&item.before)?;
+    let (last, last_origins) = snapshot(&item.after)?;
+    let (first, last) = (first.before, last.after);
     let keys = [&first, &last]
         .into_iter()
         .filter_map(serde_json::Value::as_object)
         .flat_map(|fields| fields.keys())
         .collect::<std::collections::BTreeSet<_>>();
-    Ok(keys
+    let fields = keys
         .into_iter()
         .filter(|key| first.get(key) != last.get(key))
         .map(|key| Changed {
@@ -71,7 +80,14 @@ fn load_changes(tx: &Transaction<'_>, item: &Item) -> Result<Vec<Changed>, Strin
             before: first.get(key).cloned(),
             after: last.get(key).cloned(),
         })
-        .collect())
+        .collect();
+    Ok(Changes {
+        fields,
+        origins: RevisionOrigins {
+            before: first_origins.before,
+            after: last_origins.after,
+        },
+    })
 }
 
 /// 把一个素材的元数据恢复成做之前（退回）或做之后（重做）的样子，同一个事务里记下这一项的新状态。
@@ -102,7 +118,12 @@ pub(super) fn restore(
             }
             let mut fields = load_metadata_map_from_transaction(tx, asset_id).map_err(db_error)?;
             let mut touched = false;
-            for change in load_changes(tx, item)? {
+            let changes = load_changes(tx, item)?;
+            let origins = match direction {
+                Direction::Forward => changes.origins.after,
+                Direction::Back => changes.origins.before,
+            };
+            for change in changes.fields {
                 let (expected, wanted) = match direction {
                     Direction::Forward => (change.before, change.after),
                     Direction::Back => (change.after, change.before),
@@ -122,8 +143,16 @@ pub(super) fn restore(
             }
             if touched {
                 let target = serde_json::json!(fields);
-                apply_revision_state(tx, site.repo_id(), asset_id, &target, operation, source)
-                    .map_err(db_error)?;
+                apply_revision_state(
+                    tx,
+                    site.repo_id(),
+                    asset_id,
+                    &target,
+                    &origins,
+                    operation,
+                    source,
+                )
+                .map_err(db_error)?;
             }
             save_item(tx, item).map_err(db_error)
         },

@@ -410,6 +410,9 @@ CREATE TABLE IF NOT EXISTS metadata (
   value_json TEXT NOT NULL,
   version INTEGER NOT NULL DEFAULT 1,
   updated_at TEXT NOT NULL,
+  -- 填这一项的插件，空着是用户填的或者说不清；stale 是文件变了、还没等到那个插件重读。
+  filled_by TEXT,
+  stale INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(asset_id, key),
   FOREIGN KEY(asset_id) REFERENCES assets(asset_id)
 );
@@ -486,6 +489,8 @@ CREATE TABLE IF NOT EXISTS revisions (
   before_json TEXT,
   after_json TEXT,
   source TEXT NOT NULL,
+  -- 改之前和改之后每一项是谁填的。
+  filled_by_json TEXT,
   FOREIGN KEY(repo_id) REFERENCES repositories(repo_id),
   FOREIGN KEY(asset_id) REFERENCES assets(asset_id)
 );

@@ -191,7 +191,7 @@ pub(in super::super) fn mirror_netease_entries_to_assets(
     entries: &[FileSystemEntry],
     synced_at: &str,
     source_metadata_keys: &[String],
-    plugin_defaults_by_path: &BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+    plugin_defaults_by_path: &BTreeMap<String, FileDefaults>,
 ) -> Result<(), rusqlite::Error> {
     for entry in entries {
         if !matches!(entry.kind, FileSystemEntryKind::File) {
@@ -243,6 +243,7 @@ pub(in super::super) fn mirror_netease_entries_to_assets(
         sync_mirrored_source_metadata(
             tx,
             &asset_id,
+            NETEASE_CLOUD_MUSIC_PLUGIN_ID,
             entry.source_payload.as_ref(),
             source_metadata_keys,
         )?;

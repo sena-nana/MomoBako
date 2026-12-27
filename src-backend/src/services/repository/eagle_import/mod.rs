@@ -581,6 +581,7 @@ fn write_asset_records(
             None
         };
         let metadata_entries = seed_asset_metadata_entries(asset);
+        let origins = seeded_origins(&metadata_entries);
 
         for membership in existing_memberships {
             let member_path =
@@ -627,7 +628,13 @@ fn write_asset_records(
                 &asset_id,
                 metadata_entries
                     .iter()
-                    .map(|(key, value)| (key, value, now)),
+                    .map(|(key, value)| asset_store::MetadataRow {
+                        key,
+                        value,
+                        at: now,
+                        filled_by: origins.get(key).map(String::as_str),
+                        stale: false,
+                    }),
             )
             .map_err(db_error)?;
             asset_store::replace_tags(tx, &asset_id, &asset.tags).map_err(db_error)?;
@@ -651,9 +658,10 @@ fn write_asset_records(
             tx.execute(
                 r#"
                 INSERT OR REPLACE INTO revisions (
-                  revision_id, repo_id, asset_id, timestamp, operation, before_json, after_json, source
+                  revision_id, repo_id, asset_id, timestamp, operation, before_json, after_json, source,
+                  filled_by_json
                 )
-                VALUES (?1, ?2, ?3, ?4, 'metadata.seeded', '{}', ?5, ?6)
+                VALUES (?1, ?2, ?3, ?4, 'metadata.seeded', '{}', ?5, ?6, ?7)
                 "#,
                 params![
                     format!("rev-{asset_id}"),
@@ -661,7 +669,8 @@ fn write_asset_records(
                     asset_id,
                     now,
                     serde_json::to_string(&metadata_entries).map_err(json_error)?,
-                    EAGLE_IMPORTER_PLUGIN_SOURCE
+                    EAGLE_IMPORTER_PLUGIN_SOURCE,
+                    origins_json(Origins::new(), origins.clone()).map_err(db_error)?
                 ],
             )
             .map_err(db_error)?;
@@ -786,6 +795,18 @@ fn seed_asset_metadata_entries(asset: &AssetPlan) -> BTreeMap<String, serde_json
         );
     }
     metadata_entries
+}
+
+/// Eagle 记下的这几项说的是文件本身，文件内容变了要跟着换；标题、备注、标签和链接是用户的。
+const EAGLE_FILE_FACTS: [&str; 5] = ["width", "height", "originalSizeBytes", "color", "palette"];
+
+/// 导入的元数据里哪些记成 Eagle 填的。
+fn seeded_origins(entries: &BTreeMap<String, serde_json::Value>) -> Origins {
+    EAGLE_FILE_FACTS
+        .iter()
+        .filter(|key| entries.contains_key(**key))
+        .map(|key| (key.to_string(), EAGLE_IMPORTER_PLUGIN_SOURCE.to_string()))
+        .collect()
 }
 
 /// 追加回收站 manifest。
@@ -929,4 +950,20 @@ fn hardlink_group_id_for_asset(repo_id: &str, content_hash: &str, size_bytes: i6
             size_bytes.to_string().as_bytes(),
         ])
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 说文件本身的几项记成 Eagle 填的，用户在 Eagle 里写的没有来源。
+    #[test]
+    fn only_file_facts_carry_the_importer() {
+        let entries = ["title", "comment", "tagGroups", "link", "width", "palette"]
+            .map(|key| (key.to_string(), serde_json::Value::Null))
+            .into();
+        let importer = EAGLE_IMPORTER_PLUGIN_SOURCE.to_string();
+        let expected = ["width", "palette"].map(|key| (key.to_string(), importer.clone()));
+        assert_eq!(seeded_origins(&entries), expected.into());
+    }
 }

@@ -96,6 +96,9 @@ pub struct DefaultsEntry {
 ///
 /// 每次同步都会把全部文件再交来一遍，`wanted` 说这个文件还要不要读：不认得的扩展名和已经读过的
 /// 不打开，否则每次同步都要把整个库读一遍。读不出来或 panic 的文件只记日志，不影响别的文件和这次同步。
+///
+/// 读过但什么字段都没有的也交回一个空的：文件内容变了时，宿主靠它知道以前的字段没有了；不在答复里的
+/// 算没读到，旧值留着，下次再问。
 pub fn defaults_batch(
     request: PluginCallEnvelope,
     wanted: impl Fn(&DefaultsEntry) -> bool,
@@ -137,7 +140,6 @@ fn defaults_within(
         let fields = catch_unwind(AssertUnwindSafe(|| read(&entry, file)))
             .unwrap_or_else(|_| Err("文件内容异常，解析中断".to_string()));
         match fields {
-            Ok(fields) if fields.is_empty() => {}
             Ok(fields) => {
                 defaults.insert(entry.path, fields);
             }
@@ -232,7 +234,7 @@ mod tests {
         assert_eq!(answer["errorsByPath"].as_object().map(Map::len), Some(2));
     }
 
-    /// 不要的文件不打开，在线条目跳过，坏文件不影响别的。
+    /// 不要的文件不打开，在线条目跳过，坏文件不影响别的。读过却没有字段的交回空的，和没读到分得开。
     #[test]
     fn defaults_read_only_the_wanted_files() {
         let mut request = batch_request(std::iter::empty());
@@ -242,6 +244,8 @@ mod tests {
             { "path": "read", "absolutePath": "read", "metadata": { "width": 1 } },
             { "path": "online", "absolutePath": null },
             { "path": "panic", "absolutePath": "panic" },
+            { "path": "bad", "absolutePath": "bad" },
+            { "path": "empty", "absolutePath": "empty" },
         ] });
         let answer = defaults_batch(
             request,
@@ -249,12 +253,14 @@ mod tests {
             |path| match path.to_str() {
                 Some("new") => Ok(Map::from_iter([("width".to_string(), json!(2))])),
                 Some("panic") => panic!("解码库崩了"),
+                Some("bad") => Err("坏文件".into()),
+                Some("empty") => Ok(Map::new()),
                 other => panic!("不该打开 {other:?}"),
             },
         );
         assert_eq!(
             answer.expect("整批有结果"),
-            json!({ "defaultsByPath": { "new": { "width": 2 } } })
+            json!({ "defaultsByPath": { "new": { "width": 2 }, "empty": {} } })
         );
     }
 

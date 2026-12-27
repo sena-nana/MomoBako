@@ -136,6 +136,8 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 
 带 `action` 的 `parser` 和 `metadataDefaults` 会收到文件路径，必须声明 `readRepository`（或范围更大的 `filesystem:read`）。没有声明的，宿主不调用它，插件列表和读取结果里会写明原因。
 
+`metadata.defaults.batch` 的答复里，读过却没有字段的文件交回空对象 `{}`，没读到的（超时、读不出来）不写。宿主记着每一项是哪个插件填的，文件内容变了会不带 `metadata` 再问一遍：交回空对象时以前填的字段会去掉，没写的留着旧值，下次同步接着问。Rust SDK 的 `defaults_batch` 已经这样做。
+
 ### 图片解码
 
 `contributes.imageDecoder: { action, extensions[] }`。缩略图、主色和全屏预览都会用它。只收 `process` 插件，要声明 `readRepository`；宿主自己会解的格式不能接管。

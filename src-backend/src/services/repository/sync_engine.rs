@@ -251,7 +251,8 @@ fn discovered_file_absolute_path(file: &DiscoveredFile) -> Result<&Path, rusqlit
         .ok_or_else(|| sync_sql_error("missing absolute path for non-virtual file"))
 }
 
-fn discovered_file_content_hash(
+/// 文件的内容哈希。大小和修改时间都和 `existing_record` 一样时用它记着的。
+pub(super) fn discovered_file_content_hash(
     file: &DiscoveredFile,
     existing_record: Option<&ExistingAssetRecord>,
 ) -> Result<String, rusqlite::Error> {
@@ -449,7 +450,7 @@ pub(super) fn upsert_discovered_asset(
     file: &DiscoveredFile,
     existing_record: Option<ExistingAssetRecord>,
     skip_hardlink_candidate: bool,
-    plugin_defaults: Option<&BTreeMap<String, serde_json::Value>>,
+    update: FileUpdate<'_>,
     source_metadata_keys: &[String],
     now: &str,
     event_origin: &str,
@@ -458,8 +459,10 @@ pub(super) fn upsert_discovered_asset(
     let status = file.status.as_deref().unwrap_or("synced");
     let source_payload = merged_discovered_source_payload(file, existing_record.as_ref());
     let thumbnail_path = file.thumbnail_local_absolute_path.clone().or_else(|| {
+        // 内容变了，按旧内容画的那张不能再用。
         existing_record
             .as_ref()
+            .filter(|_| !update.changed())
             .and_then(|record| record.thumbnail_path.clone())
     });
     let local_absolute_path = file.local_absolute_path.as_deref();
@@ -469,7 +472,10 @@ pub(super) fn upsert_discovered_asset(
     if let Some(existing_record) = existing_record {
         let asset_id = existing_record.asset_id.clone();
         let asset_created_at = existing_record.created_at.clone();
-        let content_hash = discovered_file_content_hash(file, Some(&existing_record))?;
+        let content_hash = match update.hash {
+            Some(hash) => hash.to_string(),
+            None => discovered_file_content_hash(file, Some(&existing_record))?,
+        };
         asset_store::update_scanned_asset(
             tx,
             &asset_store::AssetRow {
@@ -500,6 +506,21 @@ pub(super) fn upsert_discovered_asset(
                 &content_hash,
             )?;
         }
+        let palette = update.palette(file);
+        let rereading = update
+            .reread
+            .map(|_| {
+                Rereading::begin(
+                    tx,
+                    &repo.summary.repo_id,
+                    &asset_id,
+                    &repo.backend_record.plugin_id,
+                    &update,
+                    &palette,
+                    now,
+                )
+            })
+            .transpose()?;
         ensure_default_metadata(
             tx,
             &asset_id,
@@ -508,13 +529,14 @@ pub(super) fn upsert_discovered_asset(
             &file.extension,
             &asset_created_at,
             file.created_at.as_deref(),
-            &[],
-            plugin_defaults,
+            &palette,
+            update.answer,
             false,
         )?;
         sync_mirrored_source_metadata(
             tx,
             &asset_id,
+            &repo.backend_record.plugin_id,
             source_payload.as_ref(),
             source_metadata_keys,
         )?;
@@ -529,6 +551,17 @@ pub(super) fn upsert_discovered_asset(
             thumbnail_path.as_deref(),
             source_manages_thumbnail,
         )?;
+        if let Some(rereading) = rereading {
+            if update.changed() && !source_manages_thumbnail {
+                drop_generated_thumbnail(
+                    tx,
+                    &repo.summary.repo_id,
+                    &asset_id,
+                    &file.relative_path,
+                )?;
+            }
+            rereading.finish(tx, now)?;
+        }
         insert_event(
             tx,
             &repo.summary,
@@ -594,9 +627,15 @@ pub(super) fn upsert_discovered_asset(
         now,
         file.created_at.as_deref(),
         &palette,
-        plugin_defaults,
+        update.answer,
     )?;
-    sync_mirrored_source_metadata(tx, &asset_id, source_payload.as_ref(), source_metadata_keys)?;
+    sync_mirrored_source_metadata(
+        tx,
+        &asset_id,
+        &repo.backend_record.plugin_id,
+        source_payload.as_ref(),
+        source_metadata_keys,
+    )?;
     if let Some(tags) = &file.tags {
         asset_store::replace_tags(tx, &asset_id, tags)?;
     }
@@ -691,11 +730,13 @@ pub(super) fn sync_repository_files(
     );
     let source_metadata_keys =
         source_metadata_mirror_keys(service_root, &repo.backend_record.plugin_id);
+    let reread = RereadPlan::make(service_root, tx, &files, &existing_by_path, cancellation)?;
     let plugin_defaults_by_path = metadata_defaults_for_files(
         service_root,
         &files,
         &existing_metadata_by_path,
         &source_metadata_keys,
+        &reread,
         cancellation,
     )
     .map_err(|error| {
@@ -753,7 +794,7 @@ pub(super) fn sync_repository_files(
             file,
             existing_by_path.remove(&file.relative_path),
             skip_hardlink_candidate_paths.contains(&file.relative_path),
-            plugin_defaults_by_path.get(&file.relative_path),
+            reread.update_of(&file.relative_path, &plugin_defaults_by_path),
             &source_metadata_keys,
             &now,
             "scan",
@@ -821,7 +862,7 @@ pub(super) fn sync_repository_files(
     })
 }
 
-fn cancellation_sql_error(error: String) -> rusqlite::Error {
+pub(super) fn cancellation_sql_error(error: String) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
         std::io::ErrorKind::Interrupted,
         error,

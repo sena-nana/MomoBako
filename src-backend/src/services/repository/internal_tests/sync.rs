@@ -524,6 +524,7 @@ fn sync_mirrored_source_metadata_uses_plugin_manifest_rules_without_touching_use
     sync_mirrored_source_metadata(
         &tx,
         &asset_id,
+        &repo.backend_record.plugin_id,
         Some(&serde_json::json!({
             "provider": "netease-cloud-music",
             "accountId": "123456",
@@ -627,10 +628,13 @@ fn netease_page_asset_hydration_applies_parser_defaults_without_overwriting_user
     };
     let parser_defaults = BTreeMap::from([(
         path.to_string(),
-        BTreeMap::from([
-            ("title".to_string(), serde_json::json!("第一页")),
-            ("artist".to_string(), serde_json::json!("歌手 A")),
-        ]),
+        defaults_by(
+            "momobako.parser.netease",
+            BTreeMap::from([
+                ("title".to_string(), serde_json::json!("第一页")),
+                ("artist".to_string(), serde_json::json!("歌手 A")),
+            ]),
+        ),
     )]);
     let source_keys = vec!["songId".to_string(), "songName".to_string()];
 

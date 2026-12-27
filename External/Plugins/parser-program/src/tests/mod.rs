@@ -93,7 +93,13 @@ impl Library {
             payload: json!({ "entries": entries }),
             runtime: Default::default(),
         });
-        answer.expect("batch")["defaultsByPath"].clone()
+        let mut answer = answer.expect("batch")["defaultsByPath"].take();
+        // 不是主文件的读过也没有字段，交回来是空的，测试只看有字段的。
+        answer
+            .as_object_mut()
+            .expect("fields")
+            .retain(|_, fields| fields != &json!({}));
+        answer
     }
 
     /// 把全部文件一次交过去。

@@ -241,18 +241,53 @@ fn pack(line: &str, method: &str, asked: &mut std::collections::HashSet<String>)
     Ok(format!("{{\"files\":[{}]}}", replies.join(",")))
 }
 
-/// 默认元数据：一批里有名字带 `crash` 的就退出，名字带「拼图」的说有哪几张图能拼，别的都填上歌手。
+/// 默认元数据：一批里有名字带 `crash` 的就退出，名字带「拼图」的说有哪几张图能拼，`.gif` 和 `.facts` 看内容，
+/// 别的都填上歌手。
 fn defaults(line: &str) -> String {
-    let paths = line.split("\"path\":\"").skip(1);
-    let paths = paths.map(|rest| rest.split('"').next().unwrap()).collect::<Vec<_>>();
-    if paths.iter().any(|path| path.contains("crash")) {
+    let mut filled = Vec::new();
+    for entry in line.split("\"absolutePath\":").skip(1) {
+        let entry = format!("\"absolutePath\":{entry}");
+        let path = value(&entry, "path").unwrap();
+        if path.contains("crash") {
+            std::process::exit(6);
+        }
+        let fields = if path.ends_with(".gif") || path.ends_with(".facts") {
+            facts(&entry)
+        } else if path.contains("拼图") {
+            Some("\"previewEntries\":[\"图/1.png\",\"坏.png\",\"图/2.png\"]".into())
+        } else {
+            Some("\"artist\":\"插件填的\"".into())
+        };
+        filled.extend(fields.map(|fields| format!("\"{path}\":{{{fields}}}")));
+    }
+    format!("{{\"defaultsByPath\":{{{}}}}}", filled.join(","))
+}
+
+/// 看内容的默认元数据，读过的（已经有 `format`）不再读，每读一次在同目录的 `calls` 里记一行。
+///
+/// `.gif` 报帧数。`.facts` 每行一个 `字段=文字`，写着 `crash` 就退出。旁边有个叫 `hold` 的文件时当成没读到。
+fn facts(entry: &str) -> Option<String> {
+    if entry.contains("\"format\":") {
+        return None;
+    }
+    let source = value(entry, "absolutePath").unwrap().replace("\\\\", "\\");
+    let source = std::path::Path::new(&source);
+    note_call(source, &source.file_name().unwrap().to_string_lossy());
+    if source.with_file_name("hold").exists() {
+        return None;
+    }
+    let bytes = std::fs::read(source).unwrap();
+    if source.extension().is_some_and(|extension| extension == "gif") {
+        let frames = bytes.windows(3).filter(|at| *at == [0x21, 0xF9, 0x04]).count();
+        return Some(format!("\"format\":\"GIF\",\"frameCount\":{frames}"));
+    }
+    let text = String::from_utf8(bytes).unwrap();
+    if text.trim() == "crash" {
         std::process::exit(6);
     }
-    let filled = paths.iter().map(|path| match path.contains("拼图") {
-        true => format!("\"{path}\":{{\"previewEntries\":[\"图/1.png\",\"坏.png\",\"图/2.png\"]}}"),
-        false => format!("\"{path}\":{{\"artist\":\"插件填的\"}}"),
-    });
-    format!("{{\"defaultsByPath\":{{{}}}}}", filled.collect::<Vec<_>>().join(","))
+    let fields = text.lines().filter_map(|line| line.split_once('='));
+    let fields = fields.map(|(key, value)| format!("\"{key}\":\"{value}\""));
+    Some(fields.collect::<Vec<_>>().join(","))
 }
 
 fn main() {

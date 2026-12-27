@@ -120,6 +120,12 @@ impl InspectState {
         true
     }
 
+    /// 打开着的图内容换了：画面放掉，按新的重新读。
+    pub(in super::super) fn reload_image(&mut self, repo_id: &str, path: &str) {
+        self.drop_frame();
+        self.start_preview(repo_id, path, PreviewKind::Image);
+    }
+
     pub(super) fn start_preview(&mut self, repo_id: &str, path: &str, kind: PreviewKind) {
         self.loading = false;
         match kind {

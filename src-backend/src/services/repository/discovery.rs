@@ -143,6 +143,9 @@ pub(super) struct MetadataDefaultsBatchEntry {
     pub(super) source_metadata: Option<BTreeMap<String, serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) metadata: Option<BTreeMap<String, serde_json::Value>>,
+    /// 文件内容变过或者上次没读到，要重读。
+    #[serde(skip)]
+    pub(super) reread: Option<Reread>,
 }
 
 #[derive(Debug, Deserialize)]

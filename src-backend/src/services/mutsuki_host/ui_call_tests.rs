@@ -18,7 +18,7 @@ use crate::services::repository::{
 use crate::services::runtime::external_api::build_external_connection_status;
 use crate::services::runtime::watcher::RepositoryWatcher;
 
-const PLUGIN_ID: &str = "user.ui-sample";
+pub(super) const PLUGIN_ID: &str = "user.ui-sample";
 
 pub(super) struct Fixture {
     pub(super) runtime: RepositoryRuntime,
@@ -208,12 +208,13 @@ fn write_package(path: &Path, manifest: &Value) {
     let runner = fs::read(test_plugin::executable()).unwrap();
     let digest = format!("sha256:{}", hex::encode(Sha256::digest(&runner)));
     let source = include_str!("../../../../External/Plugins/service-archive-preview/plugin.toml");
+    let plugin_id = manifest["pluginId"].as_str().unwrap();
     let guest = plugin_permissions::tests::single_line_tables(source)
-        .replace("momobako.service.archive-preview", PLUGIN_ID)
+        .replace("momobako.service.archive-preview", plugin_id)
         .replace("momobako_service_archive_preview_runner.exe", "runner")
         .replace("sha256:build", &digest);
     let envelope = json!({
-        "formatVersion": 2, "pluginId": PLUGIN_ID, "version": "0.1.0",
+        "formatVersion": 2, "pluginId": plugin_id, "version": "0.1.0",
         "targetTriple": env!("MOMO_TARGET_TRIPLE"), "deployment": "process",
         "productManifest": "manifest.json", "runtimeManifest": "plugin.toml",
         "artifacts": [

@@ -3,15 +3,17 @@
 //! 数帧不解画面，但 GIF 要从头走到尾。同步一次交来几十个文件，宿主单次调用限 30 秒，所以每个文件、每次调用读
 //! 多少字节都有上限，每次调用花多久也有。文件自己太大的记一笔 [`UNCOUNTED`]，以后不再读；
 //! 这次份额用完没数完的留空，下次同步再数。
+//! 一次数不完的排到下次的最后面（[`unfinished_last`]），不会每次都挡在别的文件前面。
 //! 尺寸和 EXIF 另算，不受影响。
 
 use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use momobako_mutsuki_plugin_sdk::candidates::put_number;
+use momobako_mutsuki_plugin_sdk::{candidates::put_number, PluginCallEnvelope};
 use serde_json::{Map, Value};
 
 /// 太大、没有数帧的文件写这个字段。用户手动「读取」时照样数。
@@ -20,6 +22,46 @@ pub(crate) const UNCOUNTED: &str = "framesUncounted";
 const FILE_BYTES: u64 = 64 * 1024 * 1024;
 const CALL_BYTES: u64 = 256 * 1024 * 1024;
 const CALL_TIME: Duration = Duration::from_secs(8);
+
+/// 最多记住这么多个没数完的文件，多了忘掉最早的。
+const UNFINISHED_LIMIT: usize = 1024;
+
+/// 上次数到一半就停了的文件，先没数完的在前。插件重启以后清空。
+static UNFINISHED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn unfinished() -> MutexGuard<'static, Vec<PathBuf>> {
+    UNFINISHED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 记下这个文件数完了没有。又没数完的重新排到最后。
+fn note_counted(path: &Path, finished: bool) {
+    let mut files = unfinished();
+    files.retain(|known| known != path);
+    if !finished {
+        if files.len() >= UNFINISHED_LIMIT {
+            files.remove(0);
+        }
+        files.push(path.to_path_buf());
+    }
+}
+
+/// 上次没数完的挪到这一批的最后，几个之间先没数完的在前：轮着来，一个数不完的大文件不会一直占着份额。
+pub(crate) fn unfinished_last(mut request: PluginCallEnvelope) -> PluginCallEnvelope {
+    let files = unfinished();
+    if files.is_empty() {
+        return request;
+    }
+    if let Some(entries) = request.payload["entries"].as_array_mut() {
+        entries.sort_by_cached_key(|entry| {
+            let path = Path::new(entry["absolutePath"].as_str().unwrap_or_default());
+            files
+                .iter()
+                .position(|known| known == path)
+                .map_or(0, |at| at + 1)
+        });
+    }
+    request
+}
 
 /// 一次调用里还能读多少。
 pub(crate) struct Counting {
@@ -128,7 +170,9 @@ pub(crate) fn motion_fields(path: &Path, counting: &Counting, fields: &mut Map<S
         read: 0,
         stop: None,
     });
-    match momobako_motion::read(&mut file) {
+    let motion = momobako_motion::read(&mut file);
+    note_counted(path, !matches!(file.get_ref().stop, Some(Stop::Call)));
+    match motion {
         Ok(motion) => {
             // 扩展名写成 png 的 JPEG 这类认不出帧，也不会动。
             let frames = motion.as_ref().map_or(1, |motion| motion.frames.len());

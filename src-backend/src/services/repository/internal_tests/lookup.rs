@@ -462,10 +462,10 @@ fn a_title_recognised_on_import_can_be_asked_for() {
         &now_rfc3339(),
         None,
         &[],
-        Some(&BTreeMap::from([(
-            "title".to_string(),
-            serde_json::json!("夜航"),
-        )])),
+        Some(&defaults_by(
+            "parser",
+            BTreeMap::from([("title".to_string(), serde_json::json!("夜航"))]),
+        )),
         true,
     )
     .expect("defaults");

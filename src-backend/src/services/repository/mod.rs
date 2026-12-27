@@ -50,6 +50,7 @@ mod importing;
 mod internal_tests;
 mod lookup;
 mod management;
+mod metadata_origin;
 mod operation;
 mod organize;
 mod pathing;
@@ -76,6 +77,7 @@ mod sync_hardlink;
 mod sync_incremental;
 mod sync_metadata;
 mod sync_moves;
+mod sync_reread;
 #[cfg(test)]
 mod test_plugin;
 pub(crate) mod test_support;
@@ -115,6 +117,7 @@ use self::filesystem_backend::*;
 use self::folders::*;
 pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider};
 pub(crate) use self::lookup::{Lookup, PluginLookupHost};
+use self::metadata_origin::*;
 use self::operation::{Expected, Operation, Origin};
 use self::pathing::*;
 #[cfg(test)]
@@ -164,6 +167,7 @@ use self::sync_incremental::{
 };
 use self::sync_metadata::*;
 use self::sync_moves::*;
+use self::sync_reread::*;
 #[cfg(test)]
 pub(crate) use self::test_plugin::{
     call_local_filesystem, disable_local_filesystem_adapter, enable_local_filesystem_adapter,

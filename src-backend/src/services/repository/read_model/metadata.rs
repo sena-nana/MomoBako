@@ -19,7 +19,7 @@ pub(in super::super) fn update_metadata_for_asset_in_transaction(
     };
     let now = now_rfc3339();
     for target_asset_id in target_asset_ids {
-        let before_map = load_metadata_map_from_transaction(tx, &target_asset_id)?;
+        let before = MetadataState::load(tx, &target_asset_id)?;
         for (key, value) in metadata {
             // 代表哪个文件夹要看文件在哪，不写给别名。
             if key == whole_folder::FOLDER_LEVELS_KEY && target_asset_id != asset_id {
@@ -30,30 +30,17 @@ pub(in super::super) fn update_metadata_for_asset_in_transaction(
         if sync_tags {
             asset_store::replace_tags(tx, &target_asset_id, &synced_tags)?;
         }
-        let target_version = asset_store::bump_asset_version(tx, &target_asset_id, &now)?;
-        let after_map = load_metadata_map_from_transaction(tx, &target_asset_id)?;
-        let revision_id = format!("rev-{}-{}", target_asset_id, target_version);
-        tx.execute(
-            r#"
-            INSERT INTO revisions (
-              revision_id, repo_id, asset_id, timestamp, operation, before_json, after_json, source
-            )
-            VALUES (?1, ?2, ?3, ?4, 'metadata.updated', ?5, ?6, ?7)
-            "#,
-            params![
-                revision_id,
-                repo_id,
-                target_asset_id,
-                now,
-                serde_json::to_string(&before_map).map_err(|error| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(error))
-                })?,
-                serde_json::to_string(&after_map).map_err(|error| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(error))
-                })?,
-                source
-            ],
-        )?;
+        let version = asset_store::bump_asset_version(tx, &target_asset_id, &now)?;
+        let revision = NewRevision {
+            repo_id,
+            asset_id: &target_asset_id,
+            version,
+            at: &now,
+            operation: "metadata.updated",
+            source,
+        };
+        let after = MetadataState::load(tx, &target_asset_id)?;
+        record_revision(tx, &revision, before, after)?;
     }
     Ok(())
 }
