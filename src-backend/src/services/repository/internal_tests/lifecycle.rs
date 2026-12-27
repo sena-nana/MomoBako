@@ -432,7 +432,7 @@ fn delete_repository_delete_metadata_removes_managed_state_dir_for_uri_repo() {
         Path::new("netease-cloud-music://account/456"),
         &seed,
         &backend,
-        None,
+        Arrival::Created,
     )
     .expect("registry entry should be stored");
     let managed_state_dir =

@@ -89,11 +89,10 @@ impl Opening {
             return Err(error.clone());
         }
 
-        let used = found.filter(|_| importing);
         // 元数据文件丢了就看数据库，里面的标签和记录都按那个编号存。
-        let recorded_id = match found {
-            Some(metadata) => Some(metadata.repo_id.clone()),
-            None => recorded_repository_id(&metadata_dir.join(REPO_DB_FILE_NAME)),
+        let (recorded_id, recorded_name) = match found {
+            Some(metadata) => (Some(metadata.repo_id.clone()), metadata.name.clone()),
+            None => recorded_identity(&metadata_dir.join(REPO_DB_FILE_NAME)).unzip(),
         };
         // 导入照文件夹里写着的编号来，请求里的不用；新建只认请求。
         let repo_id = match (importing, &recorded_id, &request.repo_id) {
@@ -106,6 +105,7 @@ impl Opening {
                 asked.clone()
             }
             _ => new_repository_id(
+                &state.root,
                 &open_registry_connection(&state.registry_path)?,
                 &request.name,
                 &request.path,
@@ -113,20 +113,30 @@ impl Opening {
                 recorded_id.as_deref(),
             )?,
         };
-        let name = used
-            .and_then(|metadata| metadata.name.as_deref())
-            .map(str::trim)
+        // 元数据文件丢了，名字、来源和配置照登记表里它自己那一条，不能按路径重新猜。
+        let registered = match importing && found.is_none() {
+            true => state.load_repository_records()?.into_iter().find(|record| {
+                record.summary.repo_id == repo_id
+                    && same_place(Path::new(&record.summary.path), &repo_root)
+            }),
+            false => None,
+        };
+        let name = registered
+            .as_ref()
+            .map(|record| record.summary.name.clone())
+            .or(recorded_name.filter(|_| importing))
+            .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty())
-            .unwrap_or(&request.name)
-            .to_string();
+            .unwrap_or_else(|| request.name.clone());
+        let backend = registered
+            .map(|record| record.backend_record)
+            .or_else(|| recorded.clone().filter(|_| importing))
+            .unwrap_or_else(|| requested.clone());
         Ok(Self {
             repo_root,
             repo_id,
             name,
-            backend: recorded
-                .clone()
-                .filter(|_| importing)
-                .unwrap_or_else(|| requested.clone()),
+            backend,
             requested,
             metadata,
             importing,
@@ -135,10 +145,11 @@ impl Opening {
         })
     }
 
-    /// 导入时文件夹里带着的元数据，新建的没有。
-    pub fn folder(&self) -> Option<&RepositoryMetadataFileImport> {
-        let metadata = self.metadata.as_ref().ok().and_then(Option::as_ref);
-        metadata.filter(|_| self.importing)
+    pub fn arrival(&self) -> Arrival<'_> {
+        match self.importing {
+            true => Arrival::Imported(self.metadata.as_ref().ok().and_then(Option::as_ref)),
+            false => Arrival::Created,
+        }
     }
 
     /// 问 `permit` 让不让；宿主自己打开的没有 `permit`，不查。
@@ -191,16 +202,16 @@ fn metadata_dir(repo_root: &Path) -> PathBuf {
     }
 }
 
-/// 资源库的数据库里写着的编号。没有数据库、读不出来或者不止一个时为空。
-fn recorded_repository_id(database: &Path) -> Option<String> {
+/// 资源库的数据库里写着的编号和名字。没有数据库、读不出来或者不止一个时为空。
+fn recorded_identity(database: &Path) -> Option<(String, String)> {
     if !database.is_file() {
         return None;
     }
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
     let ids = Connection::open_with_flags(database, flags).and_then(|connection| {
         connection
-            .prepare("SELECT repo_id FROM repositories LIMIT 2")?
-            .query_map([], |row| row.get::<_, String>(0))?
+            .prepare("SELECT repo_id, name FROM repositories LIMIT 2")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<Vec<_>, _>>()
     });
     match ids {

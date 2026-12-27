@@ -128,6 +128,21 @@ fn an_old_library_with_the_same_id_never_replaces_a_missing_one() {
     assert_eq!(attach(&state, &again), Ok("d".to_string()));
     assert_eq!(place(&state, "d"), again);
 
+    // 第二个的元数据文件丢了，也写明怎么办；第一个看不到时不说重定向。
+    let lost = metadata_path(&pictures);
+    let kept = fs::read_to_string(&lost).unwrap();
+    fs::remove_file(&lost).unwrap();
+    for hidden in [false, true] {
+        if hidden {
+            fs::rename(&again, root.join("看不到")).unwrap();
+        }
+        let error = attach(&state, &pictures).unwrap_err();
+        assert!(error.contains("只能先只删除记录再添加"), "{error}");
+        assert_eq!(place(&state, "d"), again);
+        assert!(!lost.exists());
+    }
+    fs::write(&lost, kept).unwrap();
+
     // 照提示只删除第一个的记录，第二个就能打开。
     remove(&state, "d", RepositoryDeleteMode::RecordOnly).unwrap();
     assert_eq!(attach(&state, &pictures), Ok("d".to_string()));
@@ -161,6 +176,10 @@ fn importing_restores_a_missing_metadata_file() {
     assert_eq!(attach(&state, &folder), Ok("d".to_string()));
     let written = fs::read_to_string(metadata_path(&folder)).unwrap();
     assert!(written.contains("\"repoId\": \"d\""), "{written}");
+    // 名字也照数据库里的，不用文件夹名。
+    assert!(written.contains("\"name\": \"旧的\""), "{written}");
+    let name = state.load_repository_record("d").unwrap().summary.name;
+    assert_eq!(name, "旧的");
 
     // 数据库也没有的重新起一个，同样写上。
     let bare = root.join("bare");
@@ -202,5 +221,97 @@ fn deleting_metadata_keeps_another_library() {
     fs::remove_dir_all(legacy_repository_meta_dir(&folder)).unwrap();
     remove(&state, &repo_id, RepositoryDeleteMode::DeleteMetadata).unwrap();
     assert!(!repository_meta_dir(&folder).exists() && folder.is_dir());
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// 网易云的缓存文件夹丢了元数据文件，再打开还是网易云资源库，名字和配置不变。
+#[test]
+fn a_registered_library_keeps_its_source_when_the_metadata_file_is_lost() {
+    let (state, root, _, _) = create_test_state("registration-lost-source");
+    install_local_filesystem_test_plugin(&state);
+    let cache = root.join("网易云缓存");
+    fs::create_dir_all(&cache).unwrap();
+    let config = serde_json::json!({ "accountId": "1", "localCachePath": cache });
+    let repo_id = create_netease_repository_without_initial_sync(&state, &cache, config.clone());
+    fs::remove_file(metadata_path(&cache)).unwrap();
+    assert_eq!(attach(&state, &cache), Ok(repo_id.clone()));
+    let record = state.load_repository_record(&repo_id).unwrap();
+    assert_eq!(record.summary.name, "Netease Test Repo");
+    assert_eq!(
+        record.backend_record.plugin_id,
+        NETEASE_CLOUD_MUSIC_PLUGIN_ID
+    );
+    assert_eq!(record.backend_record.config, config);
+    let written = read_repository_metadata(&repository_meta_dir(&cache)).unwrap();
+    let written = written.expect("补写了");
+    assert_eq!(written.name.as_deref(), Some("Netease Test Repo"));
+    assert_eq!(
+        written.backend_plugin_id.as_deref(),
+        Some(NETEASE_CLOUD_MUSIC_PLUGIN_ID)
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// 记录放在服务目录里的来源资源库（Eagle 这样的）：中文路径的只删除记录再加回来，标签和评分还在；别的位置不接。
+///
+/// 测试里只有本机文件系统插件有适配器，让它不提供本机根目录，就和这类来源走一样的路。
+#[test]
+fn a_source_library_finds_its_old_records_again() {
+    let (state, root, _, _) = create_test_state("registration-source-state");
+    install_local_filesystem_test_plugin(&state);
+    write_test_plugin_archive_with_manifest(
+        &runtime_plugins_dir(&state.root).join("local-filesystem.momoplug"),
+        test_plugin_manifest_json(
+            LOCAL_FILESYSTEM_PLUGIN_ID,
+            "Managed",
+            serde_json::json!({
+                "kind": "filesystem",
+                "category": "source",
+                "type": { "layer": "source", "kind": "filesystem" },
+                "capabilities": ["browse", "read", "write", "sync"],
+                "permissions": ["filesystem:read", "filesystem:write"],
+                "runtime": "manifest-only"
+            }),
+        ),
+    );
+    let open = |repo_id: Option<String>, folder: &Path| {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("a.txt"), "a").unwrap();
+        let request = RepositoryMutationRequest {
+            repo_id,
+            name: "素材".to_string(),
+            path: folder.to_string_lossy().to_string(),
+            backend_plugin_id: Some(LOCAL_FILESYSTEM_PLUGIN_ID.to_string()),
+            backend_config: None,
+            skip_initial_sync: false,
+        };
+        state.create_repository(request).unwrap().repository.repo_id
+    };
+    let (first, second) = (root.join("素材.library"), root.join("图片.library"));
+    let old_id = slugify_repo_id("素材", &first.to_string_lossy());
+    assert_eq!(old_id, slugify_repo_id("素材", &second.to_string_lossy()));
+    assert_eq!(open(Some(old_id.clone()), &first), old_id);
+    assert!(!repository_meta_dir(&first).exists(), "记录在服务目录里");
+    let connection = || {
+        let repo = state.load_repository_record(&old_id).unwrap();
+        state
+            .open_repository_connection(&old_id, &repo.summary.path, &repo.backend_record)
+            .unwrap()
+    };
+    let asset = asset_id_for_test_path(&state, &old_id, "a.txt");
+    for (key, value) in [
+        ("tags", serde_json::json!(["喜欢"])),
+        ("rating", serde_json::json!(5)),
+    ] {
+        put_test_metadata(&connection(), &asset, key, &value).unwrap();
+    }
+
+    remove(&state, &old_id, RepositoryDeleteMode::RecordOnly).unwrap();
+    let other = open(None, &second);
+    assert_ne!(other, old_id, "别的位置的记录不接");
+    assert_eq!(open(None, &first), old_id);
+    let metadata = metadata_for_asset_path(&state, &old_id, "a.txt");
+    assert_eq!(metadata["tags"], serde_json::json!(["喜欢"]));
+    assert_eq!(metadata["rating"], serde_json::json!(5));
     fs::remove_dir_all(root).unwrap();
 }

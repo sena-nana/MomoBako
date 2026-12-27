@@ -63,8 +63,12 @@ pub(in super::super) fn repository_id_key(repo_id: &str) -> String {
 /// 没有指定编号时起一个：名字和路径里的字母数字。
 ///
 /// 有别的文字的（会被丢掉，`D:\\音乐` 和 `D:\\图片` 就一样了）、太长的、和登记着的撞上的，接上路径的指纹。原来的资源库现在
-/// 看不到也算撞上。`known` 是文件夹里已经带着的编号：和以前的规则起的一样就还用它，里面的标签和记录才对得上。
+/// 看不到也算撞上。
+///
+/// 以前的规则起的编号，已经有记录按它存着、又没有被占的，照旧用，标签和评分才对得上。记录在文件夹里的由 `known` 告诉；
+/// 来源资源库的在服务目录的状态文件夹里，认它写着的位置，写着别的位置的不接。
 pub(in super::super) fn new_repository_id(
+    service_root: &Path,
     registry: &Connection,
     name: &str,
     path: &str,
@@ -72,10 +76,17 @@ pub(in super::super) fn new_repository_id(
     known: Option<&str>,
 ) -> Result<String, String> {
     let slug = slugify_repo_id(name, path);
-    let plain = slug.len() <= LONGEST_SLUG
-        && check_repository_id(&slug).is_ok()
-        && (known == Some(&slug) || (name.is_ascii() && path.is_ascii()));
-    let mut free = plain;
+    let mut free = match known == Some(&slug) {
+        true => Some(true),
+        false => state_kept_for(service_root, &slug, repo_root),
+    }
+    .map(|own| own && check_recorded_id(&slug).is_ok())
+    .unwrap_or_else(|| {
+        name.is_ascii()
+            && path.is_ascii()
+            && slug.len() <= LONGEST_SLUG
+            && check_repository_id(&slug).is_ok()
+    });
     for (id, _, registered) in registered_places(registry)? {
         if repository_id_key(&id) != slug {
             continue;
@@ -90,6 +101,35 @@ pub(in super::super) fn new_repository_id(
         true => slug,
         false => fingerprinted_repository_id(name, path),
     })
+}
+
+/// 状态文件夹里留着的 `slug` 是不是这个位置的。没有留下、看不出是哪里的为空。
+fn state_kept_for(service_root: &Path, slug: &str, repo_root: &Path) -> Option<bool> {
+    let folder = match slug.is_empty() {
+        true => return None,
+        false => repository_state_storage_dir(service_root, slug),
+    };
+    // 状态文件夹不对的已经记了日志，换一个编号就不用它。
+    let Ok(folder) = folder else {
+        return Some(false);
+    };
+    match read_repository_metadata(&folder.join(REPO_META_DIR)) {
+        Ok(metadata) => {
+            let metadata = metadata?;
+            let place = metadata.root_path?;
+            Some(metadata.repo_id == slug && same_place(Path::new(&place), repo_root))
+        }
+        Err(error) => {
+            crate::app_log!(
+                "warn",
+                "repository.storage",
+                "stateMetadataUnreadable",
+                "状态文件夹里的元数据读不出来，不知道是哪个资源库的。",
+                serde_json::json!({ "path": folder.to_string_lossy(), "error": error })
+            );
+            None
+        }
+    }
 }
 
 /// 登记表里每个资源库的编号、名字和位置。
@@ -263,7 +303,15 @@ mod tests {
         let registry = Connection::open_in_memory().unwrap();
         registry.execute_batch(REGISTRY_SCHEMA_SQL).unwrap();
         let new_repository_id = |name: &str, path: &str, known: Option<&str>| {
-            new_repository_id(&registry, name, path, Path::new(path), known).unwrap()
+            new_repository_id(
+                Path::new("/没有"),
+                &registry,
+                name,
+                path,
+                Path::new(path),
+                known,
+            )
+            .unwrap()
         };
         let long = "/very/long".repeat(100);
         for (name, path) in [

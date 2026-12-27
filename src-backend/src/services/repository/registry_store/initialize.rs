@@ -128,17 +128,23 @@ pub(in super::super) fn repository_identity_record_is_current(
         .map(|value| value.unwrap_or(false))
 }
 
+/// 要登记的资源库是怎么来的，决定编号撞上时怎么认、怎么说。
+#[derive(Clone, Copy)]
+pub(in super::super) enum Arrival<'a> {
+    Created,
+    /// 编号来自文件夹。里面是它带着的元数据文件，丢了时为空。
+    Imported(Option<&'a RepositoryMetadataFileImport>),
+}
+
 /// 登记一个资源库。已经登记过的只更新它自己那一行，不会动到别的资源库。
-///
-/// `folder` 是导入时文件夹里带着的元数据，编号照它来；新建的没有。
 pub(in super::super) fn register_repository(
     registry: &Connection,
     repo_root: &Path,
     seed: &RepositorySeed<'_>,
     backend: &RepositoryBackendRecord,
-    folder: Option<&RepositoryMetadataFileImport>,
+    arrival: Arrival<'_>,
 ) -> Result<(), String> {
-    refuse_registered_elsewhere(registry, seed.repo_id, repo_root, folder)?;
+    refuse_registered_elsewhere(registry, seed.repo_id, repo_root, arrival)?;
     registry
         .execute(
             r#"
@@ -205,14 +211,14 @@ pub(in super::super) fn read_repository_metadata(
 
 /// 编号或位置已经登记给别的资源库时报错。
 ///
-/// 同一个编号、同一个位置是重新打开，照常更新。编号一样、原来的本机文件夹看不到了，只有 `folder` 认得出就是那个资源库才
-/// 当成搬了家，更新位置：以前的版本会给不同的资源库起一样的编号，盘没插上时也看不到，不能只凭编号顶掉。新建的没有
-/// `folder`，不算搬家。编号不分大小写，有的系统上它们是同一个状态文件夹。
+/// 同一个编号、同一个位置是重新打开，照常更新。编号一样、原来的本机文件夹看不到了，只有文件夹带着的元数据认得出就是那个资源库才
+/// 当成搬了家，更新位置：以前的版本会给不同的资源库起一样的编号，盘没插上时也看不到，不能只凭编号顶掉。新建的和
+/// 元数据文件丢了的不算搬家。编号不分大小写，有的系统上它们是同一个状态文件夹。
 pub(in super::super) fn refuse_registered_elsewhere(
     registry: &Connection,
     repo_id: &str,
     repo_root: &Path,
-    folder: Option<&RepositoryMetadataFileImport>,
+    arrival: Arrival<'_>,
 ) -> Result<(), String> {
     for (id, name, path) in registered_places(registry)? {
         let place = Path::new(&path);
@@ -225,9 +231,11 @@ pub(in super::super) fn refuse_registered_elsewhere(
             format!("路径已登记给资源库「{name}」：{path}。要换一个编号先移除那条登记")
         } else if repository_id_key(&id) != repository_id_key(repo_id) {
             continue;
-        } else if let Some(folder) = folder {
-            if id == repo_id && gone && same_library(registry, &id, place, folder)? {
-                continue;
+        } else if let Arrival::Imported(folder) = arrival {
+            if let Some(folder) = folder {
+                if id == repo_id && gone && same_library(registry, &id, place, folder)? {
+                    continue;
+                }
             }
             let taken =
                 format!("这个文件夹的资源库编号「{repo_id}」已登记给「{name}」，它在 {path}");
@@ -235,6 +243,10 @@ pub(in super::super) fn refuse_registered_elsewhere(
                  用，把这个文件夹里的 .momo 挪到别处再添加，它会当成新的资源库，标签和评分不会带过来"
                 .replace("{name}", &name);
             match gone {
+                // 重定向也要靠元数据文件认。
+                _ if folder.is_none() => format!(
+                    "{taken}。这个文件夹的元数据文件丢了，认不出是不是它，也不能重定向过来，只能先只删除记录再添加。{both}"
+                ),
                 true => format!(
                     "{taken}，现在看不到那里，也认不准这个文件夹是不是它。是它搬过来的，打开「{name}」用「重定向」选这个\
                      文件夹。不是的话，{both}"

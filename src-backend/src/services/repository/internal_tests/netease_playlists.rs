@@ -31,7 +31,7 @@ fn find_existing_repository_for_backend_matches_netease_account_id() {
         Path::new("netease-cloud-music://account/123"),
         &seed,
         &backend,
-        None,
+        Arrival::Created,
     )
     .expect("registry entry should be stored");
 
@@ -78,7 +78,7 @@ fn find_existing_repository_for_backend_matches_numeric_netease_account_id() {
         Path::new("netease-cloud-music://account/123"),
         &seed,
         &backend,
-        None,
+        Arrival::Created,
     )
     .expect("registry entry should be stored");
 
@@ -141,8 +141,14 @@ fn list_repositories_reports_netease_local_cache_statuses() {
             root_path: "",
             status: "ready",
         };
-        register_repository(&registry, Path::new(&path), &seed, &backend, None)
-            .expect("registry entry should be stored");
+        register_repository(
+            &registry,
+            Path::new(&path),
+            &seed,
+            &backend,
+            Arrival::Created,
+        )
+        .expect("registry entry should be stored");
     }
 
     let repositories = state.list_repositories().expect("repositories should list");
@@ -221,7 +227,7 @@ fn configure_netease_repository_cache_updates_registry_metadata_and_moves_state(
         Path::new("netease-cloud-music://account/123"),
         &seed,
         &backend,
-        None,
+        Arrival::Created,
     )
     .expect("registry entry should be stored");
     let old_meta_dir = repository_state_storage_dir(&service_root, "netease-one")

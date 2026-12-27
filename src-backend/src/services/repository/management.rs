@@ -90,7 +90,7 @@ fn open_repository(
     }
     let repo_root = &opening.repo_root;
     let registry = open_registry_connection(&state.registry_path)?;
-    refuse_registered_elsewhere(&registry, &opening.repo_id, repo_root, opening.folder())?;
+    refuse_registered_elsewhere(&registry, &opening.repo_id, repo_root, opening.arrival())?;
     let seed = RepositorySeed {
         repo_id: &opening.repo_id,
         name: &opening.name,
@@ -142,7 +142,7 @@ fn open_repository(
         repo_root,
         &seed,
         &opening.backend,
-        opening.folder(),
+        opening.arrival(),
     )?;
     gather::libraries_changed(state);
     if opening.importing || !opening.skip_initial_sync {
