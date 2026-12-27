@@ -314,7 +314,7 @@ fn masonry(faces: &[Arc<CardFace>], width: f32, scale: f32) -> (GroupShape, Grou
     let (count, column_width) = masonry_columns(width, scale);
     let heights = faces
         .iter()
-        .map(|face| board_lines::masonry_box(face.ratio(), column_width).height + GAP)
+        .map(|face| board_lines::masonry_card(face, column_width).height + GAP)
         .collect::<Vec<_>>();
     let mut group = GroupLines::default();
     for column in shortest_columns(&heights, count) {
@@ -327,7 +327,7 @@ fn masonry(faces: &[Arc<CardFace>], width: f32, scale: f32) -> (GroupShape, Grou
                     let face = &faces[index];
                     CardLine::new(vec![cell(
                         face,
-                        board_lines::masonry_box(face.ratio(), column_width),
+                        board_lines::masonry_card(face, column_width),
                     )])
                 })
                 .collect(),

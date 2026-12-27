@@ -3,8 +3,8 @@
 //! 右键菜单、添加菜单、命令面板、快捷键和快捷键页都读这一张表，名字和按键只写在这里。新命令加一行，
 //! 再在 `commands.rs` 的 [`Command::messages`] 里写什么时候可用、做什么。
 //!
-//! 编号存在设置文件里（`settings.rs` 的 `shortcuts`），定了就不改。以后系统全局的按键（程序不在前台时
-//! 截屏）在 [`Scope`] 里加一档，登记给系统的那一方从表里取这一档的按键。
+//! 编号存在设置文件里（`settings.rs` 的 `shortcuts`），定了就不改。[`Scope::Global`] 的按键程序不在前台时
+//! 也管用，由 `global_keys.rs` 登记给系统。
 
 /// 快捷键页的分栏，也是命令面板里写的分类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +33,8 @@ impl Section {
 /// 焦点在哪时按键管用。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
+    /// 登记给系统，在别的软件里也能用。
+    Global,
     /// 焦点在输入框里也能用。
     Typing,
     /// 焦点不在输入框里就能用。
@@ -95,6 +97,9 @@ const fn palette_only(command: Command, id: &'static str, label: &'static str) -
 /// 一条命令。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    Paste,
+    Shoot,
+    AddFiles,
     CreateFile,
     CreateFolder,
     Undo,
@@ -136,7 +141,34 @@ pub enum Command {
 }
 
 /// 整张表。先后就是快捷键页每一栏和命令面板里的先后。
-pub(crate) const TABLE: [Entry; 38] = [
+pub(crate) const TABLE: [Entry; 41] = [
+    entry(
+        Command::Paste,
+        "gather.paste",
+        "粘贴进来",
+        Section::Gather,
+        &["Ctrl+V"],
+        Scope::App,
+    )
+    .known_as("从剪贴板收 粘贴图片 粘贴文件"),
+    entry(
+        Command::Shoot,
+        "gather.screenshot",
+        "截一块屏幕",
+        Section::Gather,
+        &["Alt+Shift+S"],
+        Scope::Global,
+    )
+    .known_as("截屏 截图"),
+    entry(
+        Command::AddFiles,
+        "gather.files",
+        "添加文件",
+        Section::Gather,
+        &["Ctrl+O"],
+        Scope::App,
+    )
+    .known_as("打开 导入文件"),
     entry(
         Command::CreateFile,
         "file.create",

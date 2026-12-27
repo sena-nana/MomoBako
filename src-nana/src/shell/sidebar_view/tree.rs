@@ -18,7 +18,6 @@ use nana_ui::Icon;
 use nana_ui::icons_tabler::{
     CARET_DOWN, CARET_RIGHT, FOLDER, FOLDER_OPEN, FOLDER_PLUS, PENCIL, PLUS, TRASH,
 };
-use nana_ui::runtime::FileDropEvent;
 use nana_ui::runtime::view::css;
 use nana_ui::runtime::view::node_ref;
 use nana_ui::runtime::view::{AnyView, IntoView, signal, widget};
@@ -27,6 +26,7 @@ use nana_ui::runtime::{
     Activate, AlignSpec, IconButton, LengthSpec, ListItem, NodeStyle, SecondaryPress,
     SemanticColorRole, SemanticPaint, Stack,
 };
+use nana_ui::runtime::{DragDropEvent, FileDropEvent};
 use nana_ui_core::{ControlSize, SemanticColorMix, SpacingRole, SpacingStep, TextWeight};
 
 use crate::theme_map::tiers::{self, Edge, Height, Square};
@@ -189,6 +189,11 @@ fn folder_row(item: FolderItem) -> AnyView {
     .key(folder_row_key(&path))
     .node_ref(target)
     .on_cx(|_, event: &FileDropEvent, cx| cx.dispatch_program_all(sidebar_file_drag(event)))
+    .on_cx(|_, event: &DragDropEvent, cx| {
+        if let Some(message) = crate::shell::input::data_drop_message(event) {
+            cx.dispatch_program_all(message);
+        }
+    })
     .on_cx(move |_, _: &Activate, cx| {
         cx.dispatch_program_all(sidebar_message(SidebarMessage::OpenFolder(
             open_path.clone(),

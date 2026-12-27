@@ -435,10 +435,10 @@ fn html_and_host_drops_import_move_or_attach() {
             repo_root: "C:\\repo".into(),
         },
     );
-    assert!(matches!(
-        model.files.take_effects().pop(),
-        Some(FilesEffect::Import { parent, sources, .. }) if parent.as_deref() == Some("albums") && sources == ["D:\\other\\b.png"]
-    ));
+    assert_eq!(
+        model.gather.take_paths(),
+        Some((Some("albums".into()), vec!["D:\\other\\b.png".into()]))
+    );
 
     model.workspace.panel = WorkspacePanel::Trash;
     send(
@@ -490,10 +490,10 @@ fn html_and_host_drops_import_move_or_attach() {
             paths: vec!["D:\\other\\a.png".into()],
         },
     );
-    assert!(matches!(
-        model.files.take_effects().pop(),
-        Some(FilesEffect::Import { parent, sources, .. }) if parent.as_deref() == Some("albums") && sources == ["D:\\other\\a.png"]
-    ));
+    assert_eq!(
+        model.gather.take_paths(),
+        Some((Some("albums".into()), vec!["D:\\other\\a.png".into()]))
+    );
 
     send(
         &mut model,
@@ -686,7 +686,8 @@ fn html_and_host_drops_import_move_or_attach() {
             repo_root: "C:\\repo".into(),
         },
     );
-    assert!(
-        matches!(model.files.take_effects().pop(), Some(FilesEffect::Import { sources, .. }) if sources == ["D:\\other\\c.png"])
+    assert_eq!(
+        model.gather.take_paths(),
+        Some((None, vec!["D:\\other\\c.png".into()]))
     );
 }

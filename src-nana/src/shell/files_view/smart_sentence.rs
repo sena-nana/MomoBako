@@ -320,29 +320,31 @@ fn trigger_style() -> NodeStyle {
     look
 }
 
-/// 能点的词：粗体，下面一条细线；正在改时浅蓝底、线换成强调色。
+/// 能点的词那一格：下面一条细线；正在改时浅蓝底、线换成强调色。
+pub(super) fn word_look(on: bool) -> NodeStyle {
+    let mut look = style::underlined()
+        .with_layout(|layout| {
+            tiers::height(layout, style::Height::Control(ControlSize::Medium));
+            tiers::padding(layout, &Edge::X, SpacingStep::Xxs);
+        })
+        .node_style();
+    look.set_background(on.then_some(SemanticColorRole::AccentSoft));
+    look.set_border(Some(if on {
+        SemanticColorRole::Accent
+    } else {
+        SemanticColorRole::BorderStrong
+    }));
+    let layout = Arc::make_mut(&mut look.layout);
+    tiers::border_side(layout, Edge::Bottom, if on { 2 } else { 1 });
+    look
+}
+
+/// 能点的词，粗体。
 fn word(
     label: impl Fn() -> String + Send + Clone + 'static,
     on: impl Fn() -> bool + Send + Clone + 'static,
 ) -> AnyView {
-    let look = move || {
-        let on = on();
-        let mut look = style::underlined()
-            .with_layout(|layout| {
-                tiers::height(layout, style::Height::Control(ControlSize::Medium));
-                tiers::padding(layout, &Edge::X, SpacingStep::Xxs);
-            })
-            .node_style();
-        look.set_background(on.then_some(SemanticColorRole::AccentSoft));
-        look.set_border(Some(if on {
-            SemanticColorRole::Accent
-        } else {
-            SemanticColorRole::BorderStrong
-        }));
-        let layout = Arc::make_mut(&mut look.layout);
-        tiers::border_side(layout, Edge::Bottom, if on { 2 } else { 1 });
-        look
-    };
+    let look = move || word_look(on());
     let text = style::text(
         untrack(&label),
         SIZE,

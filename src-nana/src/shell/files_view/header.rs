@@ -2,6 +2,7 @@
 //!
 //! 排序和布局是句子里的两个词，点了展开菜单；上级目录、清空记录、还原和清空回收站也写在这一句里。
 //! 按条件看时标题照条件写，后面能把条件存成智能文件夹；
+//! 刚收进来的一批、盯着哪个文件夹也接在这一句里（`watch_sentence.rs`）；
 //! 打开智能文件夹时标题下先是它收什么（`smart_sentence.rs`）。库类型视图的标签和标题排在同一行。放不下时整句换行。
 //!
 //! 常驻：只建一次，按字段绑定；上级目录是带键的 `each`。
@@ -14,13 +15,16 @@ use nana_ui_core::{ControlSize, SpacingStep, TextWeight};
 
 use super::super::archive_page::{self, ArchiveMessage, Step, archive_message};
 use super::super::files::{FileContext, FilesMessage};
+use super::super::gather::{GatherMessage, Outcome, gather_message};
 use super::super::library_views::{ViewBody, words};
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::super::{InspectMessage, ShellMessage, ShellViewModel, kind_view};
+use super::cards::{known_in_sentence, sentence_choices};
 use super::library_tabs::{self, TabSignals};
 use super::smart_sentence::{self, SmartSignals};
 use super::style;
 use super::toolbar::{self, ArrangeSignals};
+use super::watch_sentence::{self, WatchSignals};
 use super::{file_message, round};
 use crate::theme_map::tiers::{self, Edge};
 
@@ -51,6 +55,12 @@ struct Sentence {
     packed: bool,
     /// 停在密码页，只留「返回」。
     locked: bool,
+    /// 刚收进来的一批，接在后面说，没有时为空串。
+    gathered: String,
+    /// 「库里有了」不在网格里写，动作接在这句后面。
+    known: bool,
+    /// 刚收进来的能撤。
+    undoable: bool,
 }
 
 /// 头部的常驻信号。
@@ -63,6 +73,7 @@ pub(super) struct HeaderSignals {
     arrange: ArrangeSignals,
     tabs: TabSignals,
     smart: SmartSignals,
+    watch: WatchSignals,
 }
 
 impl HeaderSignals {
@@ -76,6 +87,7 @@ impl HeaderSignals {
             arrange: ArrangeSignals::new(model, &ctx),
             tabs: TabSignals::new(model),
             smart: SmartSignals::new(model),
+            watch: WatchSignals::new(model),
         }
     }
 
@@ -88,11 +100,18 @@ impl HeaderSignals {
         self.arrange.write(model, &ctx);
         self.tabs.write(model);
         self.smart.write(model);
+        self.watch.write(model);
     }
 }
 
 fn sentence(model: &ShellViewModel, ctx: &FileContext) -> Sentence {
+    let plain = !ctx.is_virtual() && !ctx.trash && archive_page::inside(model).is_none();
+    let gathered = model.gather.outcome_in(&model.files.current_path);
+    let gathered = gathered.filter(|_| plain);
     Sentence {
+        gathered: gathered.map(Outcome::sentence).unwrap_or_default(),
+        known: known_in_sentence(model),
+        undoable: gathered.is_some_and(|outcome| outcome.operation_id.is_some()),
         title: title(model, ctx),
         count: count(model, ctx),
         sorted: toolbar::sortable(model, ctx),
@@ -249,6 +268,7 @@ fn library_text(model: &ShellViewModel) -> Option<String> {
 /// 标题和句子。
 pub(super) fn header(signals: HeaderSignals) -> AnyView {
     let sentence = signals.sentence;
+    let watch = signals.watch;
     let read = move |pick: fn(&Sentence) -> String| move || sentence.with(pick);
     let mut title =
         style::page_title(sentence.with_untracked(|view| view.title.clone())).truncating();
@@ -334,13 +354,31 @@ pub(super) fn header(signals: HeaderSignals) -> AnyView {
         ),
         toolbar::place_actions(signals.arrange),
         widget(style::sentence("。"))
-            .visible(move || sentence.with(|view| view.savable))
+            .visible(move || {
+                let more = sentence.with(|view| view.savable || !view.gathered.is_empty());
+                more || watch.told()
+            })
             .key("file-sentence-end"),
         style::word_action(
             "file-save-search",
             "存成智能文件夹",
             move || sentence.with(|view| view.savable.then_some(true)),
             || Some(ShellMessage::Inspect(InspectMessage::SaveAsSmartFolder)),
+        ),
+        watch_sentence::words(watch),
+        (
+            widget(style::sentence(""))
+                .prop::<String, HiddenWhenEmpty<fields::text::value>>(read(|view| {
+                    view.gathered.clone()
+                }))
+                .key("file-gathered"),
+            sentence_choices(move || sentence.with(|view| view.known)),
+            style::word_action(
+                "file-gathered-undo",
+                "撤销",
+                move || sentence.with(|view| view.undoable.then_some(true)),
+                || Some(gather_message(GatherMessage::Undo)),
+            ),
         ),
     ))
     .key("file-toolbar");

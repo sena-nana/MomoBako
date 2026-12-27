@@ -10,9 +10,9 @@
 //! `failed` 写进系统日志（插件不另写，换成不写日志的来源插件也一样），提示里写明去「日志」看原因。
 //! 收尾的刷新不清这条提示（`RefreshRun::keeps_status`），用户开始下一个操作时照常清掉；全部成功时不提示。
 //!
-//! 同名跳过：去处里已有的同名文件都保留原文件。下载到本地时插件不覆盖目录里已有的文件，结果的 `skippedEntries` 列出
-//! 保留了哪些（插件原来直接覆盖，也没有提示）；下载到其他资源库时，下载回来的文件按 `skipExisting` 导入目标
-//! 资源库（`dispatch/download.rs`），目标里已有同名文件的不导入、其余照常导入，不因为一个同名就整批失败。两种都
+//! 去处里已经有的：去处里已有的同名文件都保留原文件。下载到本地时插件不覆盖目录里已有的文件，结果的 `skippedEntries` 列出
+//! 保留了哪些；下载到其他资源库时，下载回来的文件收进目标资源库（`dispatch/download.rs`），那边已经有一样的不再收，
+//! 其余照常收，不因为一个重复就整批失败。两种都
 //! 把条数写进状态区（只有跳过时是提醒）、路径写进日志。
 //!
 //! 什么也没下到：插件报告的是一批（结果里有 `completed` 数组）却一项也没有、也没有交回文件时，状态区用警告色提醒
@@ -23,7 +23,7 @@
 use serde_json::{Value, json};
 
 use crate::backend::services::repository::{
-    FileImportResponse, SystemLogLocationInput, SystemLogWriteRequest,
+    GatherResponse, SystemLogLocationInput, SystemLogWriteRequest,
 };
 
 use super::super::ShellViewModel;
@@ -34,7 +34,7 @@ use super::AdminEffect;
 use super::source_target::TargetCandidate;
 
 /// 来源下载的结果：插件交回的载荷（失败的条目在 `failed` 里，下载到本地时保留的同名文件在 `skippedEntries` 里），
-/// 以及导入目标资源库时因为目标里已有同名文件而跳过的条目（目标资源库里的相对路径；下载到本地时为空）。
+/// 以及目标资源库里本来就有、没有再收的（它们在目标资源库里的相对路径；下载到本地时为空）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DownloadOutcome {
     pub payload: Value,
@@ -50,11 +50,12 @@ impl DownloadOutcome {
         }
     }
 
-    /// 插件交回的载荷，加上导入目标资源库时跳过的同名条目。
-    pub(crate) fn imported(payload: Value, import: &FileImportResponse) -> Self {
+    /// 插件交回的载荷，加上目标资源库里本来就有、没有再收的。
+    pub(crate) fn imported(payload: Value, gathered: &GatherResponse) -> Self {
+        let known = gathered.duplicates.iter();
         Self {
             payload,
-            skipped: import.skipped_entries.clone(),
+            skipped: known.map(|known| known.path.clone()).collect(),
         }
     }
 }
@@ -95,7 +96,7 @@ impl DownloadRun {
         // 下载到其他资源库时宿主把文件导入目标资源库、再同步它，这两个任务都是这一行表示的下载。
         let operation = model.operation.start(
             OperationStart::new(progress.label.clone(), progress.preparing(), 10.0).runs(&[
-                crate::backend::services::mutsuki_runner::PROTOCOL_ENTRY_IMPORT,
+                crate::backend::services::mutsuki_runner::PROTOCOL_GATHER,
                 crate::backend::services::mutsuki_runner::PROTOCOL_REPOSITORY_SYNC,
             ]),
         );
@@ -233,7 +234,7 @@ fn notice(run: &DownloadRun, outcome: &DownloadOutcome, failed: &[FailedItem]) -
 }
 
 /// 去处里已有、保留了原文件的同名文件：下载到本地时是插件没有覆盖的（结果的 `skippedEntries` 和
-/// `completed[].skippedEntries`），下载到其他资源库时是导入时跳过的（导入结果的 `skippedEntries`）。交回状态区里的
+/// `completed[].skippedEntries`），下载到其他资源库时是目标里本来就有的。交回状态区里的
 /// 半句话和一条警告日志；没有时为空。
 fn kept_notice(
     run: &DownloadRun,
@@ -256,7 +257,7 @@ fn kept_notice(
         }
         DownloadDestination::Repository(target) => {
             let kept = format!(
-                "目标资源库「{}」已有 {} 个同名文件，保留原文件、没有导入",
+                "目标资源库「{}」里已经有 {} 个，没有再收",
                 target.name,
                 outcome.skipped.len()
             );

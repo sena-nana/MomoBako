@@ -5,10 +5,10 @@ use std::io::{Cursor, Write};
 use std::path::Path;
 
 use super::{FIXTURES, Library, library_kind, names};
-use crate::backend::services::mutsuki_runner::ArchiveExtract;
+use crate::backend::services::mutsuki_runner::EntryGather;
 use crate::backend::services::repository::{
-    ArchiveBrowseRequest, ArchiveBrowseResponse, ArchiveExtractRequest, ArchiveUnlockRequest,
-    Condition, EntryScope, FacetRequest, FileReadRequest, GroupRequest,
+    ArchiveBrowseRequest, ArchiveBrowseResponse, ArchiveUnlockRequest, Condition, EntryScope,
+    FacetRequest, FileReadRequest, GatherMethod, GatherRequest, GatherSource, GroupRequest,
 };
 
 const FOLDER: &str = "压缩包";
@@ -220,15 +220,19 @@ pub(super) fn check(library: &Library) {
     let taken = library
         .services
         .tasks
-        .run::<ArchiveExtract>(ArchiveExtractRequest {
+        .run::<EntryGather>(GatherRequest {
             repo_id: repo_id.clone(),
-            archive_path: PACK.into(),
-            entries: vec!["贴图/红.png".into()],
-            target_path: "取出来的".into(),
+            parent_path: Some("取出来的".into()),
+            method: GatherMethod::Archive,
+            on_duplicate: Default::default(),
+            items: vec![crate::shell::gather::item(GatherSource::Archive {
+                path: PACK.into(),
+                entries: vec!["贴图/红.png".into()],
+            })],
         })
         .expect("取出来")
         .result;
-    assert_eq!(taken.paths, ["取出来的/红.png"]);
+    assert_eq!(taken.collected[0].path, "取出来的/红.png");
     assert!(taken.failed.is_empty());
     let out = library.entries("取出来的");
     let red = &out["取出来的/红.png"];

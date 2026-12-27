@@ -24,11 +24,13 @@ use super::super::commands::{Command, key_text};
 use super::super::files::{
     DisplayMode, FileContext, FileDialog, FileSort, FilesMessage, SortField, ThumbnailScale,
 };
+use super::super::gather::{GatherMessage, gather_message};
 use super::super::kind_view::{ViewItem, ViewMenu};
 use super::super::library_fields::library_fields;
 use super::super::library_views::ViewBody;
 use super::super::sidebar::SidebarMessage;
 use super::super::view_part_primary::RouteKey;
+use super::super::watch::{Editing, WatchMessage, watch_message};
 use super::super::workspace::{LibraryCategory, WorkspacePanel};
 use super::super::{ShellMessage, ShellViewModel};
 use super::file_message;
@@ -56,8 +58,12 @@ struct ClearRecent {
     clearing: bool,
 }
 
-/// 添加菜单里的两条命令。
-const CREATE: [Command; 2] = [Command::CreateFile, Command::CreateFolder];
+/// 添加菜单里的几条命令。
+const CREATE: [Command; 3] = [
+    Command::CreateFile,
+    Command::CreateFolder,
+    Command::AddFiles,
+];
 
 /// 「添加」菜单能不能用、开没开着。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -120,7 +126,7 @@ impl ArrangeSignals {
 pub(in crate::shell) struct AddSignals {
     tools: Signal<Option<CreateTools>>,
     /// 新建文件和新建文件夹现在的按键。
-    keys: Signal<[String; 2]>,
+    keys: Signal<[String; 3]>,
 }
 
 impl AddSignals {
@@ -140,7 +146,7 @@ impl AddSignals {
 }
 
 /// 命令表里这两条现在的按键。
-fn create_keys(model: &ShellViewModel) -> [String; 2] {
+fn create_keys(model: &ShellViewModel) -> [String; 3] {
     CREATE.map(|command| key_text(&model.settings, command))
 }
 
@@ -535,17 +541,24 @@ pub(in crate::shell) fn add_menu(signals: AddSignals) -> AnyView {
         )
         .children((
             menu_item(
+                ActionMenuItem::new(CREATE[2].entry().label),
+                "file-add-files",
+                tools,
+                || gather_message(GatherMessage::PickFiles),
+            )
+            .prop::<Option<Arc<str>>, MenuHint>(move || hint(2)),
+            menu_item(
                 ActionMenuItem::new(CREATE[0].entry().label).leading(FILE_PLUS),
                 "file-create-file",
                 tools,
-                FilesMessage::OpenDialog(FileDialog::CreateFile),
+                || file_message(FilesMessage::OpenDialog(FileDialog::CreateFile)),
             )
             .prop::<Option<Arc<str>>, MenuHint>(move || hint(0)),
             menu_item(
                 ActionMenuItem::new(CREATE[1].entry().label).leading(FOLDER_PLUS),
                 "file-create-folder",
                 tools,
-                FilesMessage::CreateFolderHere,
+                || file_message(FilesMessage::CreateFolderHere),
             )
             .prop::<Option<Arc<str>>, MenuHint>(move || hint(1)),
             widget(Divider::horizontal()),
@@ -553,22 +566,35 @@ pub(in crate::shell) fn add_menu(signals: AddSignals) -> AnyView {
                 ActionMenuItem::new("从文件夹导入"),
                 "file-import-folder",
                 tools,
-                FilesMessage::OpenDialog(FileDialog::Import),
+                || file_message(FilesMessage::OpenDialog(FileDialog::Import)),
             ),
             menu_item(
                 ActionMenuItem::new("从 ZIP 导入"),
                 "file-import-zip",
                 tools,
-                FilesMessage::OpenDialog(FileDialog::ImportArchive),
+                || file_message(FilesMessage::OpenDialog(FileDialog::ImportArchive)),
             ),
             menu_item(
                 ActionMenuItem::new("从 Eagle 导入").keep_open(true),
                 "file-import-eagle",
                 tools,
-                FilesMessage::ToggleEagleImport,
+                || file_message(FilesMessage::ToggleEagleImport),
             ),
             eagle_item(tools, "复制导入", "file-import-eagle-copy", "copy"),
             eagle_item(tools, "剪切导入", "file-import-eagle-move", "move"),
+            widget(Divider::horizontal()),
+            menu_item(
+                ActionMenuItem::new("盯着一个文件夹"),
+                "file-watch-folder",
+                tools,
+                || watch_message(WatchMessage::Pick(None)),
+            ),
+            menu_item(
+                ActionMenuItem::new("收进来就加标签"),
+                "file-folder-tags",
+                tools,
+                || watch_message(WatchMessage::Edit(Editing::FolderTags)),
+            ),
         ))
         .key("file-add")
         .on_cx(|_, toggled: &PopoverToggled, cx| {
@@ -650,7 +676,7 @@ fn menu_item(
     item: ActionMenuItem,
     key: &'static str,
     tools: Signal<Option<CreateTools>>,
-    message: FilesMessage,
+    message: impl Fn() -> ShellMessage + Send + 'static,
 ) -> El<ActionMenuItem> {
     widget(item)
         .prop::<bool, fields::action_menu_item::disabled>(move || {
@@ -659,7 +685,7 @@ fn menu_item(
         .key(key)
         .on_cx(move |_, _: &Activate, cx| {
             if tools.with_untracked(|tools| !tools.unwrap_or_default().mutating) {
-                cx.dispatch_program_all(file_message(message.clone()));
+                cx.dispatch_program_all(message());
             }
         })
 }
@@ -675,7 +701,7 @@ fn eagle_item(
         ActionMenuItem::new(label).leading(CORNER_DOWN_RIGHT),
         key,
         tools,
-        FilesMessage::OpenEagle(mode.into()),
+        move || file_message(FilesMessage::OpenEagle(mode.into())),
     )
     .visible(move || tools.with(|tools| tools.unwrap_or_default().eagle_open))
     .into_any()

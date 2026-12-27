@@ -86,7 +86,7 @@ pub(super) use row_list::RowList;
 pub use sort::{FileSort, SortField};
 
 /// 列表行。合并键是 `kind:path`，避免同名文件和文件夹互相覆盖。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FileRow {
     pub path: String,
     pub name: String,
@@ -434,16 +434,6 @@ pub enum FilesEffect {
         repo_id: String,
         sources: Vec<String>,
         parent: String,
-    },
-    Import {
-        repo_id: String,
-        parent: Option<String>,
-        sources: Vec<String>,
-    },
-    ImportArchive {
-        repo_id: String,
-        parent: Option<String>,
-        archive_path: String,
     },
     ImportEagle {
         repo_id: String,
@@ -948,6 +938,11 @@ impl FilesState {
 }
 
 /// 变更请求里的父目录：根目录写成 `None`。
+/// 正看着的文件夹，最外层是空的。
+pub(super) fn here(model: &super::ShellViewModel) -> Option<String> {
+    parent_path(&model.files.current_path)
+}
+
 fn parent_path(path: &str) -> Option<String> {
     let path = normalize_path(path);
     if path.is_empty() { None } else { Some(path) }

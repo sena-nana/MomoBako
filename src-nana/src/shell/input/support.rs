@@ -28,6 +28,9 @@ pub const DIALOG_EAGLE_LIBRARY_ID: u64 = 9;
 pub const DIALOG_IMPORT_FOLDER_ID: u64 = 10;
 /// 实况「从 ZIP 导入」。
 pub const DIALOG_IMPORT_ARCHIVE_ID: u64 = 11;
+/// 「添加文件」的请求编号。
+pub const DIALOG_IMPORT_FILES_ID: u64 = 14;
+pub const DIALOG_WATCH_ID: u64 = 15;
 
 /// 关闭按钮在三种设置下的决定。脏编辑只拦截真正退出。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -330,6 +333,17 @@ pub fn eagle_library_folder_request() -> FileDialogRequest {
 pub fn import_folder_request() -> FileDialogRequest {
     FileDialogRequest::new(DIALOG_IMPORT_FOLDER_ID, FileDialogKind::PickFolder)
         .title("选择导入文件夹")
+}
+
+/// 选择要盯着的文件夹。只构造请求，不打开系统对话框。
+pub fn watch_folder_request() -> FileDialogRequest {
+    FileDialogRequest::new(DIALOG_WATCH_ID, FileDialogKind::PickFolder).title("选择要盯着的文件夹")
+}
+
+/// 选择要收进来的几个文件。只构造请求，不打开系统对话框。
+pub fn import_files_request() -> FileDialogRequest {
+    FileDialogRequest::new(DIALOG_IMPORT_FILES_ID, FileDialogKind::OpenFiles)
+        .title("选择要收进来的文件")
 }
 
 /// 选择一个 ZIP 压缩包。只构造请求，不打开系统对话框。

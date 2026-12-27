@@ -69,6 +69,25 @@ pub fn read_clipboard_text() -> Option<String> {
     }
 }
 
+/// 读取剪贴板里的全部内容：文件、图片、网页片段、文字。测试里只有进程内记录的文字。失败记日志并返回空。
+pub fn read_clipboard() -> Option<nana_ui_core::DataTransfer> {
+    #[cfg(test)]
+    {
+        read_clipboard_text().map(nana_ui_core::DataTransfer::from_text)
+    }
+    #[cfg(not(test))]
+    {
+        match nana_ui_platform::read_shared_clipboard_transfer(&nana_ui::native_shared_clipboard())
+        {
+            Ok(transfer) => transfer,
+            Err(error) => {
+                eprintln!("Nana 读取剪贴板失败：{error:?}");
+                None
+            }
+        }
+    }
+}
+
 /// 执行已经记下的打开、拖出和托盘请求。队列每次都清空：宿主是它唯一的消费方。
 pub fn perform(
     shell: &mut ShellViewModel,

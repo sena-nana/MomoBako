@@ -50,10 +50,10 @@ fn sidebar_folder_drop_moves_imports_and_opens() {
     drag_file(&mut window, &mut input, FileDragKind::Drop, "D:\\other\\c.png", folder);
     crate::shell::note_routed_input(&mut model, &window.document, &file_drag(FileDragKind::Drop, "D:\\other\\c.png", folder));
     reduce_queued(&mut model, &mut window);
-    let effects = model.files.take_effects();
-    assert!(
-        effects.iter().any(|effect| matches!(effect, FilesEffect::Import { parent, sources, .. } if parent.as_deref() == Some("photos") && sources == &["D:\\other\\c.png".to_string()])),
-        "外部文件放到侧栏文件夹上应该导入到那里：{effects:?}"
+    assert_eq!(
+        model.gather.take_paths(),
+        Some((Some("photos".into()), vec!["D:\\other\\c.png".into()])),
+        "外部文件放到侧栏文件夹上应该收到那里"
     );
 
     fn drag_file(window: &mut nana_ui::ApplicationWindow, input: &mut nana_ui::HeadlessInput, kind: FileDragKind, path: &str, point: (f32, f32)) {

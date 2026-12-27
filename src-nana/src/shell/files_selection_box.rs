@@ -116,7 +116,11 @@ fn placed(gesture: &LiveGesture, list: Option<LayoutBox>) -> SelectionBox {
 ///
 /// 定位框整块参与命中，按在空白处的拖动落到它这里，就是框选；它也是条目拖放目标，
 /// 条目放在空白处就是放进当前目录。
-pub(crate) fn overlay(list: AnyView, selection: Signal<SelectionBox>) -> AnyView {
+pub(crate) fn overlay(
+    list: AnyView,
+    selection: Signal<SelectionBox>,
+    tip: Signal<super::files_view::DropTip>,
+) -> AnyView {
     let frame_ref = node_ref();
     register_entry(
         frame_ref,
@@ -140,7 +144,7 @@ pub(crate) fn overlay(list: AnyView, selection: Signal<SelectionBox>) -> AnyView
         });
     widget(frame)
         .node_ref(frame_ref)
-        .children((list, rectangle(selection)))
+        .children((list, rectangle(selection), super::files_view::drop_tip(tip)))
         .key("file-list-frame")
         .on_cx(move |_, event: &PointerDragged, cx| {
             cx.dispatch_program_all(ShellMessage::Input(InputMessage::PointerDrag(DragSample {

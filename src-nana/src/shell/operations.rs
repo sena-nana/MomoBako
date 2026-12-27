@@ -17,7 +17,7 @@ use crate::backend::services::repository::{
 use super::files::FileContext;
 use super::player::yield_files;
 use super::status::FailureSource;
-use super::{ShellMessage, ShellViewModel, WorkspacePanel, files, plugin_ui};
+use super::{ShellMessage, ShellViewModel, WorkspacePanel, files, gather, plugin_ui};
 
 pub(crate) mod view;
 
@@ -30,6 +30,8 @@ pub enum OperationMessage {
     Redo,
     /// 撤列表里的这一件。
     UndoOne(String),
+    /// 撤刚收进来的那一批，不用在列表里。
+    UndoGathered(String),
     /// 后端说接下来是哪一件，没有时为空。
     Found {
         repo_id: String,
@@ -189,6 +191,9 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: OperationMessage) {
             let moves_files = entry.kind != OperationKind::Metadata;
             begin(model, OperationAction::Undo, operation_id, moves_files);
         }
+        OperationMessage::UndoGathered(operation_id) => {
+            begin(model, OperationAction::Undo, operation_id, true);
+        }
         OperationMessage::Found {
             repo_id,
             action,
@@ -332,6 +337,9 @@ fn applied(
     model.files.finish_operation(result.is_ok(), &moved);
     if request.action == OperationAction::Undo {
         files::undone(model, operation_id, &result);
+        if result.is_ok() {
+            gather::undone(model, operation_id);
+        }
     }
     refresh(model, repo_id, &result);
     report(model, &request, result);
@@ -356,6 +364,12 @@ fn refresh(model: &mut ShellViewModel, repo_id: &str, result: &Result<OperationO
             .inspect
             .queue_refresh_asset(repo_id.to_string(), asset_id);
     }
+    let files_changed = !result.as_ref().is_ok_and(|outcome| !outcome.files_changed);
+    reread(model, repo_id, files_changed);
+}
+
+/// 资源库里多了、少了、改了东西：重读看着的目录和摘要，动了文件的连文件夹树一起。
+pub(super) fn reread(model: &mut ShellViewModel, repo_id: &str, files_changed: bool) {
     model.reload_after_mutation(repo_id);
     let ctx = FileContext::from_model(model);
     if ctx.trash {
@@ -366,7 +380,7 @@ fn refresh(model: &mut ShellViewModel, repo_id: &str, result: &Result<OperationO
         // 智能文件夹和筛选结果是查出来的，摘要重读不会带回新的。
         model.sidebar.requery_quietly();
     }
-    if !result.as_ref().is_ok_and(|outcome| !outcome.files_changed) {
+    if files_changed {
         model.sidebar.reload_folder_tree(repo_id);
     }
     // 分组字段可能变了，不等摘要回来就重读同组。

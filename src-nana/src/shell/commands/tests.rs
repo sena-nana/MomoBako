@@ -223,3 +223,15 @@ fn listed_commands_are_available_and_unique() {
     assert!(listed(Command::Undo), "有没有可撤的由操作记录说");
     assert!(listed(Command::SelectAll));
 }
+
+/// Ctrl+O 选文件，Ctrl+V 收剪贴板；在输入框里 Ctrl+V 是粘贴字，回收站里两个都不收。
+#[test]
+fn collecting_keys_work_only_where_things_can_be_collected() {
+    let model = list_page().model;
+    assert!(Command::AddFiles.messages(&model).is_some());
+    assert!(Command::Paste.messages(&model).is_some());
+    let mut trash = list_page().model;
+    trash.reduce(ShellMessage::SetWorkspacePanel(WorkspacePanel::Trash));
+    assert!(Command::AddFiles.messages(&trash).is_none());
+    assert!(Command::Paste.messages(&trash).is_none());
+}

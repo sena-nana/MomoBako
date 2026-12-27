@@ -338,6 +338,7 @@ impl ShellViewModel {
         self.library.clear();
         self.continues.clear();
         self.operations.clear();
+        self.gather.clear();
         self.inspect.clear();
         self.detail_asks.void();
         self.inspect.reset_search();
