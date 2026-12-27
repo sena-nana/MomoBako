@@ -359,6 +359,94 @@ fn every_folder_of_an_eagle_item_gets_its_information() {
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 
+/// 改一条路径上一个字段的值，不经过程序，来源清空：摆成以前的版本留下的样子。值空着就是没有这一项。
+fn set_field(repo_root: &std::path::Path, path: &str, key: &str, value: Option<&str>) {
+    let connection =
+        rusqlite::Connection::open(repo_root.join(".momo/metadata.db")).expect("database");
+    let asset = "asset_id = (SELECT asset_id FROM assets WHERE path = ?1)";
+    match value {
+        Some(value) => connection.execute(
+            &format!(
+                "UPDATE metadata SET value_json = ?3, filled_by = NULL WHERE {asset} AND key = ?2"
+            ),
+            [path, key, value],
+        ),
+        None => connection.execute(
+            &format!("DELETE FROM metadata WHERE {asset} AND key = ?2"),
+            [path, key],
+        ),
+    }
+    .expect("field");
+}
+
+/// 以前的版本没导进颜色、宽高和评分：再导一次就补上，放在两处的都补，用户评过的不动，不多收文件；撤销又回到 0。
+#[test]
+fn importing_again_completes_what_an_older_version_left_out() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("eagle-import-again");
+    let repo_id = create_local_repository_record_for_external_tests(&state, &repo_root);
+    let import = || {
+        let request = EagleLibraryImportRequest {
+            repo_id: repo_id.clone(),
+            parent_path: None,
+            library_path: sample_library().to_string_lossy().to_string(),
+            mode: "copy".to_string(),
+        };
+        import_eagle_library(&gather_on(&state), request).expect("import")
+    };
+    import();
+    let files = || {
+        let files = walk(&repo_root).into_iter();
+        let files = files.filter(|path| !path.starts_with(repo_root.join(".momo")));
+        files.collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = files();
+    let docs = paths(&repo_root, "doc");
+    let picture = paths(&repo_root, "png")
+        .into_iter()
+        .find(|path| path.ends_with("未标题-1.png") && !path.starts_with(".momo"))
+        .expect("picture");
+    for path in docs.iter().chain([&picture]) {
+        for key in ["width", "height", "color", "palette"] {
+            set_field(&repo_root, path, key, None);
+        }
+        set_field(&repo_root, path, "rating", Some("0"));
+    }
+    set_field(&repo_root, &picture, "rating", Some("3"));
+
+    let field = |path: &str, key: &str| {
+        let found = described(&repo_root, path);
+        let found = found.into_iter().find(|(known, ..)| known == key);
+        found.map(|(_, value, by)| (value, by))
+    };
+    import();
+    let importer = Some("eagle-importer".to_string());
+    for path in &docs {
+        assert_eq!(field(path, "rating"), Some(("4".into(), None)), "{path}");
+        assert_eq!(
+            field(path, "width"),
+            Some(("4962".into(), importer.clone()))
+        );
+        let color = Some((r##""#FBFBFB""##.into(), importer.clone()));
+        assert_eq!(field(path, "color"), color);
+    }
+    assert_eq!(field(&picture, "rating"), Some(("3".into(), None)));
+    assert_eq!(field(&picture, "height"), Some(("1080".into(), importer)));
+    assert_eq!(files(), before);
+
+    let undo = OperationRequest {
+        repo_id: repo_id.clone(),
+        action: OperationAction::Undo,
+        operation_id: None,
+    };
+    let undone = state.apply_operation(undo, &NeverCancelled, &mut |_| Ok(()));
+    assert!(undone.expect("undo").failures.is_empty());
+    for path in &docs {
+        assert_eq!(field(path, "rating"), Some(("0".into(), None)));
+        assert_eq!(field(path, "width"), None);
+    }
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
 /// 库里已经有同一件：空着的宽高记成 Eagle 填的，备注算用户的，已有的标题不换；撤销又都空着。
 #[test]
 fn facts_added_to_an_existing_asset_belong_to_the_importer() {
@@ -395,6 +483,7 @@ fn facts_added_to_an_existing_asset_belong_to_the_importer() {
         Some((r#""原来的.png""#, Some("momobako.filename")))
     );
     assert_eq!(value("comment"), Some((r#""用于受保护目录回归""#, None)));
+    assert_eq!(value("rating"), Some(("5", None)));
     let request = OperationRequest {
         repo_id,
         action: OperationAction::Undo,
