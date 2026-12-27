@@ -111,6 +111,7 @@ pub(in super::super) fn scan_rows(
         visit(Scanned::Hit(
             row.get_ref(1)?.as_blob()?,
             ListRow {
+                doc: Some(doc),
                 asset_id: row.get(2)?,
                 path: row.get(3)?,
                 name: row.get(4)?,

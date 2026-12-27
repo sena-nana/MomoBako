@@ -29,6 +29,8 @@ impl SortValue {
 
 /// 一件素材列出来要用的内容，排序也从这里取。
 pub(in super::super) struct ListRow {
+    /// 在搜索索引里的编号，逐条看出来的没有。
+    pub(in super::super) doc: Option<i64>,
     pub(in super::super) asset_id: String,
     pub(in super::super) path: String,
     /// 和路径最后一段一样时没有。
@@ -59,6 +61,7 @@ impl ListRow {
             .as_ref()
             .filter(|at| time_value(at).is_some());
         Self {
+            doc: None,
             asset_id: asset.asset_id.clone(),
             path: asset.path.clone(),
             name: (!own_name).then(|| asset.filename.clone()),
@@ -115,6 +118,10 @@ impl SortableEntry for ListRow {
 
     fn asset_id(&self) -> Option<&str> {
         Some(&self.asset_id)
+    }
+
+    fn doc(&self) -> Option<i64> {
+        self.doc
     }
 
     fn stored(&self, key: &str) -> Option<Option<MetadataValue>> {

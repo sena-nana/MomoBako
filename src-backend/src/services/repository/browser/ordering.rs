@@ -7,16 +7,21 @@ use std::cmp::{Ordering, Reverse};
 
 use super::*;
 use crate::services::repository::asset_group::natural_cmp;
+use crate::services::repository::conditions::{field_type, FieldType};
 use crate::services::repository::progress::{
     is_progress_key, load_stored_progress, overlay_progress, related_metadata_keys, PROGRESS_KEYS,
     RESTARTED,
 };
 
+mod ranks;
+
+use ranks::Ranks;
+
 /// 一次按编号查多少件。
 const ID_BATCH: usize = 500;
 
 /// 不超过这么多件时，排序用的值按编号读，比翻整个库的那一项快。
-const FEW: usize = 2_000;
+const FEW: usize = if cfg!(test) { 3 } else { 2_000 };
 
 /// 能排的字段。
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -121,6 +126,15 @@ impl DirectorySorts {
         let mut sorts = Self::parse(sorts, |key| {
             if items.iter().all(|item| item.stored(key).is_some()) {
                 return Ok(MetadataValues::default());
+            }
+            let indexed = is_plain(key) && field_type(key) == Some(FieldType::Open);
+            if items.len() > FEW && indexed {
+                if let Some(ranks) = Ranks::load(connection, repo_id, key, items)? {
+                    return Ok(MetadataValues {
+                        ranks: Some(ranks),
+                        ..MetadataValues::default()
+                    });
+                }
             }
             let few = (items.len() <= FEW).then(|| {
                 let ids = items.iter().filter_map(|item| item.asset_id());
@@ -236,11 +250,19 @@ enum FieldValue<'a> {
     Size(i64),
     Shuffled(u64),
     Metadata(Cow<'a, MetadataValue>),
+    /// 这个值在各行里的名次，见 [`ranks`]。
+    Ranked(u64),
 }
 
 impl<'a> FieldKey<'a> {
     fn of<T: SortableEntry>(entry: &T, sort: &DirectorySort, values: &'a MetadataValues) -> Self {
         let value = match &sort.field {
+            SortField::Metadata(_) if values.ranks.is_some() => {
+                let ranks = values.ranks.as_ref();
+                ranks
+                    .and_then(|ranks| ranks.of(entry))
+                    .map(FieldValue::Ranked)
+            }
             SortField::Name => Some(FieldValue::Name(NameKey::new(entry.name()))),
             SortField::Path => Some(FieldValue::Name(NameKey::new(entry.path()))),
             SortField::Random(seed) => Some(FieldValue::Shuffled(shuffled(*seed, entry.path()))),
@@ -269,7 +291,7 @@ impl FieldKey<'_> {
         let (rank, bits) = match &self.value {
             None => return Some((u8::MAX, 0)),
             Some(FieldValue::Time(value) | FieldValue::Size(value)) => (0, integer(*value)),
-            Some(FieldValue::Shuffled(value)) => (0, *value),
+            Some(FieldValue::Shuffled(value) | FieldValue::Ranked(value)) => (0, *value),
             Some(FieldValue::Metadata(value)) => match value.as_ref() {
                 // 和 `total_cmp` 一样：负数各位取反，正数只翻符号位。
                 MetadataValue::Number(value) => {
@@ -366,6 +388,13 @@ impl Ord for MetadataValue {
 pub(super) struct MetadataValues {
     by_path: BTreeMap<String, MetadataValue>,
     by_asset: HashMap<String, MetadataValue>,
+    /// 有它时只看它。
+    ranks: Option<Ranks>,
+}
+
+/// 和别的键、和进度都没关系，元数据表里一行就是一个值。
+fn is_plain(key: &str) -> bool {
+    related_metadata_keys(key).is_empty() && !PROGRESS_KEYS.contains(&key)
 }
 
 impl MetadataValues {
@@ -376,8 +405,7 @@ impl MetadataValues {
         key: &str,
         only: Option<&[String]>,
     ) -> Result<Self, rusqlite::Error> {
-        let plain = related_metadata_keys(key).is_empty() && !PROGRESS_KEYS.contains(&key);
-        if only.is_some() || !plain {
+        if only.is_some() || !is_plain(key) {
             return Self::load(connection, repo_id, key, only);
         }
         let mut values = Self::default();
@@ -498,6 +526,11 @@ pub(in super::super) trait SortableEntry {
     fn extension(&self) -> Option<&str>;
     /// 素材 id。普通目录的条目这时还没有对上素材，按路径找元数据。
     fn asset_id(&self) -> Option<&str>;
+
+    /// 在搜索索引里的编号。
+    fn doc(&self) -> Option<i64> {
+        None
+    }
 
     /// 自己就带着的元数据值，里面的 `None` 是没有填；外面的 `None` 是要另外读。
     fn stored(&self, _key: &str) -> Option<Option<MetadataValue>> {

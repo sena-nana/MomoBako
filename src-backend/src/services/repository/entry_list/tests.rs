@@ -218,6 +218,23 @@ fn a_list_matches_the_whole_rows() {
 #[test]
 fn a_list_is_sorted_like_the_whole_rows() {
     let fixture = fixture("list-sorted");
+    // 索引的取值表推得出来和推不出来的各种写法。
+    let long = |end: &str| json!("长".repeat(300) + end);
+    for (path, mood) in [
+        ("集/10.png", json!(" Calm ")),
+        ("集/2.png", json!("calm")),
+        ("集/02.png", json!(["b", "a"])),
+        ("集/A1.jpg", json!("10")),
+        ("集/a1.jpg", json!(9)),
+        ("集/a01.jpg", json!("2026-03-04")),
+        ("集/a-1.txt", long("乙")),
+        ("集/a.txt", long("甲")),
+        ("游戏/数据/深/另.exe", json!({ "深": 1 })),
+        ("海报/秋.png", json!([" ", "Zeal"])),
+    ] {
+        let id = fixture.id(path);
+        asset_store::put_metadata(&fixture.connection, &id, "mood", &mood, NOW).expect("mood");
+    }
     for field in [
         "name",
         "path",
@@ -227,6 +244,9 @@ fn a_list_is_sorted_like_the_whole_rows() {
         "asset.addedAt",
         "rating",
         "metadata.no",
+        "metadata.mood",
+        "metadata.series",
+        "metadata.manualGroup",
         "metadata.lastOpenedAt",
     ] {
         for direction in ["asc", "desc"] {
@@ -257,6 +277,21 @@ fn a_list_is_sorted_like_the_whole_rows() {
             },
         );
     }
+    // 还没补上索引的几件按编号读。
+    fixture.connection.execute_batch("BEGIN").expect("begin");
+    let id = fixture.id("集/2.png");
+    asset_store::put_metadata(&fixture.connection, &id, "mood", &json!("zz"), NOW).expect("mood");
+    for direction in ["asc", "desc"] {
+        let sort = [sorted("metadata.mood", direction), sorted("name", "asc")].concat();
+        assert_same(
+            &fixture,
+            &EntryQuery {
+                sort,
+                ..EntryQuery::default()
+            },
+        );
+    }
+    fixture.connection.execute_batch("COMMIT").expect("commit");
     let both = [sorted("rating", "desc"), sorted("name", "desc")].concat();
     assert_same(
         &fixture,

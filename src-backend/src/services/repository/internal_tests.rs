@@ -25,6 +25,7 @@ mod lookup;
 mod metadata;
 mod moved_files;
 mod netease_playlists;
+mod open_scale;
 pub(super) mod operation;
 mod operation_changes;
 mod operation_places;

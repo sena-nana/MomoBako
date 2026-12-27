@@ -7,7 +7,7 @@ use super::*;
 use crate::services::repository::test_support::install_library_kind_plugin;
 use std::time::{Duration, Instant};
 
-const ASSETS: usize = 100_000;
+pub(super) const ASSETS: usize = 100_000;
 /// 首屏取多少条内容。
 const FIRST_SCREEN: usize = 100;
 /// 改一个条件多久内首屏要出来。
@@ -28,6 +28,72 @@ const TAGS: [&str; 12] = [
     "客户甲",
 ];
 
+const KINDS: [(&str, &str); 4] = [
+    ("jpg", "image"),
+    ("png", "image"),
+    ("flac", "audio"),
+    ("pdf", "book"),
+];
+
+/// 第几件放在哪。
+pub(super) fn sample_path(index: usize) -> String {
+    let (extension, _) = KINDS[index % 4];
+    let filename = format!("素材 {index:06} {}.{extension}", TAGS[index * 7 % 12]);
+    format!("项目{:03}/第{}批/{filename}", index % 200, index % 7)
+}
+
+/// 给第几件写上元数据和标签。
+pub(super) fn describe(tx: &Connection, asset_id: &str, index: usize) {
+    let now = "2026-12-01T00:00:00Z";
+    let (_, kind) = KINDS[index % 4];
+    let day = index % 28 + 1;
+    let month = index / 28 % 12 + 1;
+    let color = |seed: usize| format!("#{:06x}", seed * 2_654_435 % 0xff_ffff);
+    let tags = [TAGS[index % 12], TAGS[index * 5 % 11]].map(str::to_string);
+    for (key, value) in [
+        ("width", serde_json::json!(600 + index % 4000)),
+        ("height", serde_json::json!(600 + index * 3 % 3000)),
+        ("rating", serde_json::json!(index % 6)),
+        ("mediaType", serde_json::json!(kind)),
+        ("color", serde_json::json!(color(index))),
+        (
+            "palette",
+            serde_json::json!([
+                color(index + 1),
+                color(index + 2),
+                color(index + 3),
+                color(index + 4)
+            ]),
+        ),
+        (
+            "addedToLibraryAt",
+            serde_json::json!(format!("2026-{month:02}-{day:02}T09:00:00Z")),
+        ),
+        (
+            "note",
+            serde_json::json!(format!("第 {index} 件，夏日企划用过的参考，来自客户甲")),
+        ),
+        ("artist", serde_json::json!(format!("作者{}", index % 500))),
+        (
+            "sourceUrl",
+            serde_json::json!(format!("https://example.com/works/{index}")),
+        ),
+        ("tagGroups", serde_json::json!({ "tags": tags })),
+    ] {
+        asset_store::put_metadata(tx, asset_id, key, &value, now).expect("metadata");
+    }
+    if kind == "audio" {
+        let track = index / 4;
+        for (key, value) in [
+            ("album", serde_json::json!(format!("专辑 {}", track / 12))),
+            ("trackNumber", serde_json::json!(track % 12 + 1)),
+        ] {
+            asset_store::put_metadata(tx, asset_id, key, &value, now).expect("album");
+        }
+    }
+    asset_store::replace_tags(tx, asset_id, &tags).expect("tags");
+}
+
 /// 造一个库。每件素材有尺寸、评分、色板、标签、说明等十来项元数据，和真实导入后的差不多；
 /// 歌每十二首一张专辑，除了书都有缩略图，用的是同一张。
 fn fill(connection: &mut Connection, repo_id: &str, thumbnail: &str) {
@@ -35,14 +101,9 @@ fn fill(connection: &mut Connection, repo_id: &str, thumbnail: &str) {
     let now = "2026-12-01T00:00:00Z";
     for index in 0..ASSETS {
         let asset_id = format!("asset-{index:06}");
-        let (extension, kind) = [
-            ("jpg", "image"),
-            ("png", "image"),
-            ("flac", "audio"),
-            ("pdf", "book"),
-        ][index % 4];
-        let filename = format!("素材 {index:06} {}.{extension}", TAGS[index * 7 % 12]);
-        let path = format!("项目{:03}/第{}批/{filename}", index % 200, index % 7);
+        let (extension, kind) = KINDS[index % 4];
+        let path = sample_path(index);
+        let filename = path.rsplit('/').next().unwrap_or(&path);
         let day = index % 28 + 1;
         let month = index / 28 % 12 + 1;
         asset_store::insert_asset(
@@ -51,7 +112,7 @@ fn fill(connection: &mut Connection, repo_id: &str, thumbnail: &str) {
                 asset_id: &asset_id,
                 repo_id,
                 path: &path,
-                filename: &filename,
+                filename,
                 extension,
                 size_bytes: (index as i64 * 7919) % 50_000_000,
                 modified_at: &format!("2026-{month:02}-{day:02}T08:00:00Z"),
@@ -67,50 +128,7 @@ fn fill(connection: &mut Connection, repo_id: &str, thumbnail: &str) {
             now,
         )
         .expect("asset");
-        let color = |seed: usize| format!("#{:06x}", seed * 2_654_435 % 0xff_ffff);
-        let tags = [TAGS[index % 12], TAGS[index * 5 % 11]].map(str::to_string);
-        for (key, value) in [
-            ("width", serde_json::json!(600 + index % 4000)),
-            ("height", serde_json::json!(600 + index * 3 % 3000)),
-            ("rating", serde_json::json!(index % 6)),
-            ("mediaType", serde_json::json!(kind)),
-            ("color", serde_json::json!(color(index))),
-            (
-                "palette",
-                serde_json::json!([
-                    color(index + 1),
-                    color(index + 2),
-                    color(index + 3),
-                    color(index + 4)
-                ]),
-            ),
-            (
-                "addedToLibraryAt",
-                serde_json::json!(format!("2026-{month:02}-{day:02}T09:00:00Z")),
-            ),
-            (
-                "note",
-                serde_json::json!(format!("第 {index} 件，夏日企划用过的参考，来自客户甲")),
-            ),
-            ("artist", serde_json::json!(format!("作者{}", index % 500))),
-            (
-                "sourceUrl",
-                serde_json::json!(format!("https://example.com/works/{index}")),
-            ),
-            ("tagGroups", serde_json::json!({ "tags": tags })),
-        ] {
-            asset_store::put_metadata(&tx, &asset_id, key, &value, now).expect("metadata");
-        }
-        if kind == "audio" {
-            let track = index / 4;
-            for (key, value) in [
-                ("album", serde_json::json!(format!("专辑 {}", track / 12))),
-                ("trackNumber", serde_json::json!(track % 12 + 1)),
-            ] {
-                asset_store::put_metadata(&tx, &asset_id, key, &value, now).expect("album");
-            }
-        }
-        asset_store::replace_tags(&tx, &asset_id, &tags).expect("tags");
+        describe(&tx, &asset_id, index);
     }
     tx.commit().expect("commit");
 }
@@ -202,6 +220,16 @@ fn changing_one_condition_answers_within_the_target() {
     }
     println!("建完索引 {:?}", started.elapsed());
     println!("索引占 {} MB", index_megabytes(&connection));
+    // 改一件，到下一次查询补好索引。
+    let started = Instant::now();
+    for index in 0..200 {
+        let id = format!("asset-{index:06}");
+        let artist = serde_json::json!(format!("作者{}", index % 500));
+        asset_store::put_metadata(&connection, &id, "artist", &artist, "2026-12-02T00:00:00Z")
+            .expect("artist");
+        super::super::search_index::catch_up(&connection, &repo_id, &kinds).expect("catch up");
+    }
+    println!("改一件并补上索引 {:?}", started.elapsed() / 200);
     // 命中很多时，时间花在查索引还是花在读命中的内容。
     let landscape = Condition::field("media.shape", "is", serde_json::json!(["landscape"]));
     let summary = &repo.summary;
@@ -376,7 +404,7 @@ fn changing_one_condition_answers_within_the_target() {
                 .map(|group| (&group.key, group.count, group.position, &group.missing));
             assert_eq!(group, expected, "{name}");
         }
-        // 按文字的元数据排要另读那一项的十万个值，还超，先只量不拦。
+        // 按文字的元数据排还比目标多一点，只量不拦。
         let text = query
             .sort
             .iter()

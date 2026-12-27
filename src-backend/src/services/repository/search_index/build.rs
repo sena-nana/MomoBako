@@ -335,6 +335,9 @@ impl Writer<'_> {
                 .map(|value| value.key)
                 .collect::<Vec<_>>();
             self.field(doc, field, &values, &terms)?;
+            if !order::is_plain(&terms, subject.metadata.get(field)) {
+                self.term(doc, &order::odd_field(field), "")?;
+            }
         }
         self.colors(doc, subject)
     }

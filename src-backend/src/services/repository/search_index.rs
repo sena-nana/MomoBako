@@ -9,6 +9,7 @@ use super::*;
 mod build;
 mod docs;
 mod lookup;
+mod order;
 mod rows;
 #[cfg(test)]
 pub(super) mod tests;
@@ -16,11 +17,12 @@ mod worker;
 
 pub(super) use build::{catch_up, log_failure, revisions, Revisions};
 pub(super) use lookup::{candidates, narrow_list};
+pub(super) use order::field_order;
 pub(super) use rows::{scan_rows, Scanned};
 pub(super) use worker::pause;
 
 /// 索引写法的版本，改了取值或存法就加一，旧的会自动重建。
-const INDEX_FORMAT: u32 = 3;
+const INDEX_FORMAT: u32 = 4;
 /// 存进索引的取值最多几个字；更长的只存开头，查的时候算「可能」。
 const TERM_LIMIT: usize = 256;
 
