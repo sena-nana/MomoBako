@@ -4,7 +4,7 @@
 use nana_ui::runtime::{Chip, Entity, StableNodeId};
 use nana_ui_core::SemanticColorRole;
 
-use crate::shell::inspect::{InspectMessage, SearchRow};
+use crate::shell::inspect::{InspectMessage, SearchPage, SearchRow};
 use crate::shell::view_harness::ShellHarness;
 use crate::shell::{FinderMessage, InspectEffect, ShellMessage, ShellViewModel, ThumbnailFrame};
 
@@ -43,7 +43,11 @@ fn finish_search(harness: &mut ShellHarness, rows: Vec<SearchRow>) {
         .expect("没有搜索请求");
     harness.apply(ShellMessage::Inspect(InspectMessage::SearchFinished {
         generation,
-        result: Ok(rows),
+        result: Ok(SearchPage {
+            total: rows.len(),
+            rows,
+            kind: None,
+        }),
     }));
     harness.flush();
 }

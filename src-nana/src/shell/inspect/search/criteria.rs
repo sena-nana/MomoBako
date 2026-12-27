@@ -46,6 +46,7 @@ impl Criteria {
                 sort: self.sort.clone(),
                 ..EntryQuery::of(Condition::all(within.into_iter().chain(self.items.clone())))
             },
+            ..SearchRequest::default()
         }
     }
 

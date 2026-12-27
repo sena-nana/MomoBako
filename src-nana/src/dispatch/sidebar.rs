@@ -7,12 +7,12 @@ use crate::MomoBakoApplication;
 use crate::backend::app::repository::RepositoryInteractionService;
 use crate::backend::services::mutsuki_runner::{RepositoryAttach, RepositoryCreate};
 use crate::backend::services::repository::{
-    EntryQuery, FileBrowserEntry, FileBrowserRequest, RecentAccessHistoryClearRequest,
+    EntryList, EntryQuery, FileBrowserRequest, RecentAccessHistoryClearRequest,
     RepositoryFolderRequest, SmartFolderUpdateRequest,
 };
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::{
-    FileRow, ShellMessage, SidebarEffect, SidebarMessage, SidebarSmartFolder, SidebarTree,
+    ShellMessage, SidebarEffect, SidebarMessage, SidebarSmartFolder, SidebarTree,
     SmartFolderChange, SmartFolderOutcome, SmartFolderResult, VirtualQuery,
 };
 
@@ -30,19 +30,24 @@ pub(crate) fn effects(
             SidebarEffect::QuerySmartFolder {
                 repo_id,
                 smart_folder_id,
+                seed,
             } => {
                 let id = smart_folder_id.clone();
                 dispatch_smart_query(app, context, repo_id, id, move |interaction, repo_id| {
-                    let found = interaction.query_smart_folder(repo_id, smart_folder_id)?;
+                    let found = interaction.list_smart_folder(repo_id, smart_folder_id, seed)?;
                     Ok(Found {
                         name: found.smart_folder.name,
                         query: found.query,
                         unread: found.unread,
-                        entries: found.results,
+                        list: found.list,
                     })
                 });
             }
-            SidebarEffect::QueryFilter { repo_id, view_id } => {
+            SidebarEffect::QueryFilter {
+                repo_id,
+                view_id,
+                seed,
+            } => {
                 let Some(view) = app.shell.sidebar.filter_view() else {
                     eprintln!("Nana 筛选条件已经换掉，不查：{view_id}");
                     continue;
@@ -54,12 +59,12 @@ pub(crate) fn effects(
                     repo_id,
                     view_id,
                     move |interaction, repo_id| {
-                        let found = interaction.query_entries(repo_id, query)?;
+                        let found = interaction.list_entries(repo_id, query, seed)?;
                         Ok(Found {
                             name: String::new(),
                             query: found.query,
                             unread: found.unread,
-                            entries: found.results,
+                            list: found.list,
                         })
                     },
                 );
@@ -428,12 +433,33 @@ fn dispatch_create_backend(
     );
 }
 
-/// 查回来的名字、连同父级一起的条件、认不出来的条件和条目。
+/// 随清单一起取内容的条数：够铺满第一屏，列表按前 200 条决定多出哪几列。
+const FIRST_PAGE: usize = 200;
+
+/// 查回来的名字、连同父级一起的条件、认不出来的条件和结果清单。
 struct Found {
     name: String,
     query: EntryQuery,
     unread: Vec<String>,
-    entries: Vec<FileBrowserEntry>,
+    list: EntryList,
+}
+
+/// 清单铺成行，带上开头一批的内容。内容没读到时先空着，露出来的会再读一次。
+fn with_first_page(
+    interaction: &RepositoryInteractionService,
+    repo_id: &str,
+    list: EntryList,
+) -> VirtualQuery {
+    let mut found = VirtualQuery::of(list);
+    let asked = found.first_page(FIRST_PAGE);
+    if asked.is_empty() {
+        return found;
+    }
+    match super::files::load_content(interaction, repo_id, &found.folder, asked.clone()) {
+        Ok(page) => found.fill(&asked, page.rows),
+        Err(error) => eprintln!("Nana 读取查询结果开头的内容失败：{error}"),
+    }
+    found
 }
 
 /// 查智能文件夹或者没保存的条件，结果都按 `smart_folder_id` 认。
@@ -464,10 +490,7 @@ fn dispatch_smart_query(
                     name: found.name,
                     query: found.query,
                     unread: found.unread,
-                    found: VirtualQuery {
-                        count: found.entries.len(),
-                        rows: found.entries.iter().map(FileRow::from_entry).collect(),
-                    },
+                    found: with_first_page(&interaction, &repo_id, found.list),
                 });
                 sidebar_message(SidebarMessage::SidebarSmartFolderQueried {
                     repo_id,

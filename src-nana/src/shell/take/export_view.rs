@@ -103,7 +103,15 @@ fn described(
     let choices = &model.settings.export;
     let picks = descriptions(model, paths);
     let id = format.id.as_deref();
-    let bytes = estimate::bytes(&picks, id, choices.max_edge, choices.quality);
+    let (max_edge, quality) = (choices.max_edge, choices.quality);
+    // 有没读到内容的就不知道宽高，照后端数出来的估；还没数好时先不写。
+    let resized = id.is_some() || max_edge.is_some();
+    let bytes = if resized && picks.iter().any(|pick| pick.unread) {
+        let counted = model.take.counted.of(paths);
+        counted.and_then(|counted| estimate::shapes(&counted.shapes, id, max_edge, quality))
+    } else {
+        estimate::bytes(&picks, id, max_edge, quality)
+    };
     (bytes, note(&picks, format, choices.max_edge.is_some()))
 }
 
@@ -190,7 +198,12 @@ impl ExportView {
     fn of(model: &ShellViewModel, key: ScopeKey<'_>, scope: impl FnOnce() -> Scope) -> Self {
         let choices = &model.settings.export;
         let format = chosen_format(model);
-        let options = format!("{format:?} {:?} {}", choices.max_edge, choices.quality);
+        let options = format!(
+            "{format:?} {:?} {} {:?}",
+            choices.max_edge,
+            choices.quality,
+            model.take.counted.stamp()
+        );
         let summary = &model.take.summary;
         let summary = summary.get(key, options, || Summary::of(model, scope(), &format));
         let library = summary.scope.is_library();

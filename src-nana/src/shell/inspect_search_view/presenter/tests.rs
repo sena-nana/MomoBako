@@ -59,6 +59,7 @@ fn file(path: &str, metadata: BTreeMap<String, Value>) -> FileRow {
         asset_kind: None,
         asset_group: None,
         protected_tip: String::new(),
+        content: Default::default(),
         path: path.into(),
         name: path.into(),
         kind: "file".into(),

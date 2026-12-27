@@ -12,7 +12,7 @@ impl FilesState {
     pub(super) fn note_replaced(&mut self, incoming: &[FileRow]) {
         let known: HashMap<&str, (i64, &str)> = self
             .each_listed_row()
-            .filter(|row| row.kind == "file" && !row.modified_at.is_empty())
+            .filter(|row| row.kind == "file" && !row.modified_at.is_empty() && !row.blank())
             .map(|row| {
                 (
                     row.path.as_str(),
@@ -22,6 +22,7 @@ impl FilesState {
             .collect();
         let replaced: Vec<String> = incoming
             .iter()
+            .filter(|row| !row.blank())
             .filter(|row| {
                 known
                     .get(row.path.as_str())

@@ -75,6 +75,7 @@ pub(crate) fn row(path: &str, metadata: &Meta) -> FileRow {
         source_payload: None,
         metadata: metadata.clone(),
         protected_tip: String::new(),
+        content: Default::default(),
     }
 }
 

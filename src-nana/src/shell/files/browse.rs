@@ -6,7 +6,8 @@
 use crate::backend::services::repository::FileBrowserSnapshot;
 
 use super::{
-    FileContext, FileRow, FilesEffect, FilesState, ReadProgress, directory_path, normalize_path,
+    FileContext, FileRow, FilesEffect, FilesState, ReadProgress, VirtualQuery, directory_path,
+    normalize_path,
 };
 
 /// 首屏分页，对应 `FILE_BROWSER_INITIAL_PAGE_SIZE`。
@@ -284,13 +285,13 @@ impl FilesState {
         true
     }
 
-    pub(in crate::shell) fn set_virtual_rows(&mut self, mut rows: Vec<FileRow>) {
-        self.carry_thumbnails(&mut rows);
-        self.virtual_rows = rows.into();
-        self.virtual_seq += 1;
-        self.prune_decode_requests();
-        let rows = self.virtual_rows.clone();
-        self.prune_against(&rows);
+    /// 换上内容已经齐全的行。
+    pub(in crate::shell) fn set_virtual_rows(&mut self, rows: Vec<FileRow>) {
+        self.set_found(VirtualQuery {
+            count: rows.len(),
+            rows,
+            ..VirtualQuery::default()
+        });
     }
 
     /// 读一个目录的首页，替换进行中的浏览并清掉错误。`keep_selection` 时选择留着、读完按新列表修剪；

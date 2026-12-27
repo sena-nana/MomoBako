@@ -29,7 +29,9 @@ use nana_ui_core::{Icon, SemanticColorMix, SpacingStep, TextWeight};
 
 use super::super::ShellMessage;
 use super::super::field_labels::field_text;
-use super::super::files::{DisplayMode, FileRow, FilesMessage, SortField, hardlink_label};
+use super::super::files::{
+    DisplayMode, FileRow, FilesMessage, RowContent, SortField, hardlink_label,
+};
 use super::super::input::{DragSample, InputMessage};
 use super::super::media_formats;
 use super::super::pointer_gesture::{ENTRY_DRAG_PX, EntryKind, EntryNode, register_entry};
@@ -168,7 +170,13 @@ impl PreviewLook {
             slot,
             texture,
             icon,
-            aspect: aspect(row.pixel_width, row.pixel_height),
+            // 清单里带着比例，内容读到以后卡片不变形。
+            aspect: match row.content {
+                RowContent::Blank {
+                    aspect: Some(bits), ..
+                } => super::super::thumbs::clamp_aspect(f32::from_bits(bits)),
+                _ => aspect(row.pixel_width, row.pixel_height),
+            },
         }
     }
 
@@ -220,6 +228,8 @@ pub(super) struct CardFace {
     pub tile: Option<TileFace>,
     /// 不是素材，是一句说明；是素材时没有。
     pub notice: Option<Notice>,
+    /// 内容还没读到，但是知道有缩略图。
+    pub pictured: bool,
 }
 
 impl CardFace {
@@ -256,7 +266,11 @@ impl CardFace {
             hardlink: hardlink_label(row.hardlink_state.as_deref()),
             kind_label,
             size,
-            modified: super::super::files::local_time::format_or(&row.modified_at, "未记录"),
+            // 内容还没读到时空着，不能说没有记录。
+            modified: match row.blank() {
+                true => String::new(),
+                false => super::super::files::local_time::format_or(&row.modified_at, "未记录"),
+            },
             library: String::new(),
             badge: String::new(),
             fields: Vec::new(),
@@ -267,6 +281,7 @@ impl CardFace {
             tools: CardTools::default(),
             tile: None,
             notice: None,
+            pictured: matches!(row.content, RowContent::Blank { pictured: true, .. }),
         }
     }
 
@@ -342,6 +357,7 @@ impl CardFace {
     pub(super) fn pictureless(&self) -> bool {
         self.tile.is_none()
             && self.preview.slot.is_none()
+            && !self.pictured
             && [PHOTO, VIDEO]
                 .iter()
                 .all(|icon| icon.as_ptr() != self.type_icon.as_ptr())
@@ -653,6 +669,7 @@ fn placeholder(cell: &CardCell) -> CardView {
         library: String::new(),
         badge: String::new(),
         notice: None,
+        pictured: false,
         fields: Vec::new(),
         preview: PreviewLook::default(),
         type_icon: FILE,

@@ -251,11 +251,13 @@ pub enum SidebarEffect {
     QuerySmartFolder {
         repo_id: String,
         smart_folder_id: String,
+        seed: Option<u64>,
     },
     /// 按没有保存的条件查网格，条件在 `SidebarState::filter_view` 里。
     QueryFilter {
         repo_id: String,
         view_id: String,
+        seed: Option<u64>,
     },
     CreateSmartFolder(SmartFolderMutationRequest),
     LoadPlaylists {
@@ -694,7 +696,10 @@ impl SidebarState {
             self.smart_again = true;
             return;
         }
-        self.query_active_smart_folder();
+        if let Some(repo_id) = self.bound_repo_id.clone() {
+            let seed = self.shown_result().and_then(|shown| shown.seed);
+            self.query_with(&repo_id, seed);
+        }
         self.smart_quiet = std::mem::take(&mut self.smart_loading);
     }
 

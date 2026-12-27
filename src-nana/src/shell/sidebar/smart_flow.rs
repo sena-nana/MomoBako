@@ -56,6 +56,8 @@ pub struct SmartResultSummary {
     pub count: usize,
     pub query: EntryQuery,
     pub unread: Vec<String>,
+    /// 随机排用的种子。
+    pub seed: Option<u64>,
 }
 
 impl SmartResultSummary {
@@ -67,6 +69,7 @@ impl SmartResultSummary {
             count: result.found.count,
             query: result.query.clone(),
             unread: result.unread.clone(),
+            seed: result.found.seed,
         }
     }
 
@@ -239,7 +242,7 @@ impl ShellViewModel {
             .note_smart_query(repo_id, smart_folder_id, summary)
         {
             self.files
-                .set_virtual_rows(result.map(|result| result.found.rows).unwrap_or_default());
+                .set_found(result.map(|result| result.found).unwrap_or_default());
             if succeeded && !quiet && self.workspace.panel == WorkspacePanel::SmartFolder {
                 self.files.drop_smart_selection();
             }

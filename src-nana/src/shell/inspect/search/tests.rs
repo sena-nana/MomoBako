@@ -17,7 +17,7 @@ use super::super::super::files_view::previewing;
 use super::super::super::workspace::{LibraryCategory, WorkspacePanel, WorkspaceRepository};
 use super::super::super::{FilesEffect, ShellMessage, ShellPage, ShellViewModel};
 use super::super::{InspectEffect, InspectMessage, InspectState};
-use super::SearchRow;
+use super::{SearchPage, SearchRow};
 
 mod criteria;
 mod navigation;

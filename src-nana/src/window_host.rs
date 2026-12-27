@@ -108,6 +108,8 @@ pub(crate) fn prepare_motion(
         .and_then(|view| view.mounted_thumbnails(&window.document))
     {
         shell.files.note_mounted_thumbnails(mounted);
+        let cards = crate::shell::mounted_entries(&window.document);
+        shell.files.note_mounted_cards(cards);
     }
     shell
         .fills
@@ -235,8 +237,10 @@ fn drive_prefetch(shell: &mut ShellViewModel, step_ms: u64) {
     shell.files.poll_thumbnail_prefetch(now, &paths);
     // 来源目录的下一页：到点就读，只生成缩略图，不画进列表。
     shell.files.poll_virtual_page_prefetch(now);
-    // 整理的新位置停下输入以后重算预览。
     let repo_id = shell.workspace.active_repo_id.clone();
+    // 查询结果里露出来的条目，停一下就读内容。
+    shell.files.poll_content(repo_id.as_deref(), now);
+    // 整理的新位置停下输入以后重算预览。
     shell.files.poll_organize_preview(repo_id.as_deref(), now);
 }
 

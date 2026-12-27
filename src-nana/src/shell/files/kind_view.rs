@@ -49,7 +49,7 @@ impl FilesState {
     }
 
     /// 正在用哪个视图、照第几份查询结果定的列哪些。
-    pub(super) fn view_version(&self) -> Option<(String, u64)> {
+    pub(in crate::shell) fn view_version(&self) -> Option<(String, u64)> {
         let view = self.view.as_ref()?;
         Some((view.key.clone(), view.rows_seq))
     }

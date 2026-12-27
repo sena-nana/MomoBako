@@ -51,8 +51,13 @@ impl SidebarState {
         self.query_active(&repo_id);
     }
 
-    /// 查正在看的智能文件夹或条件。
+    /// 查正在看的智能文件夹或条件。随机排时重新洗一遍。
     pub(super) fn query_active(&mut self, repo_id: &str) {
+        self.query_with(repo_id, None);
+    }
+
+    /// `seed` 是正在看的这份结果随机排用的种子，传回去次序不变。
+    pub(super) fn query_with(&mut self, repo_id: &str, seed: Option<u64>) {
         let Some(id) = self.active_smart_folder_id.clone() else {
             return;
         };
@@ -65,11 +70,13 @@ impl SidebarState {
             SidebarEffect::QueryFilter {
                 repo_id,
                 view_id: id,
+                seed,
             }
         } else {
             SidebarEffect::QuerySmartFolder {
                 repo_id,
                 smart_folder_id: id,
+                seed,
             }
         });
     }

@@ -58,7 +58,7 @@ fn search_criteria_follow_the_filter_rules() {
         None,
         InspectMessage::SearchFinished {
             generation: 3,
-            result: Ok(Vec::new()),
+            result: Ok(SearchPage::default()),
         },
     );
     assert_eq!(state.results.len(), 1, "过期结果不覆盖");
@@ -103,7 +103,7 @@ fn search_criteria_follow_the_filter_rules() {
 /// 跑完的带条件搜索哪怕没有命中也记为已搜索；清空条件、筛选缺仓库或切换资源库后回到等条件。
 #[test]
 fn finished_search_without_hits_is_not_waiting_for_criteria() {
-    let finish = |state: &mut InspectState, result: Result<Vec<SearchRow>, String>| {
+    let finish = |state: &mut InspectState, result: Result<SearchPage, String>| {
         let generation = state.search_generation;
         state.reduce(
             Some("repo"),
@@ -116,7 +116,7 @@ fn finished_search_without_hits_is_not_waiting_for_criteria() {
     state.criteria.items = vec![words("不存在的文件")];
     state.reduce(Some("repo"), InspectMessage::RunSearch);
     assert!(state.searching && !state.searched, "请求还没返回");
-    finish(&mut state, Ok(Vec::new()));
+    finish(&mut state, Ok(SearchPage::default()));
     assert!(state.searched && state.results.is_empty(), "跑完没有命中");
 
     state.reduce(Some("repo"), InspectMessage::RunSearch);
@@ -132,7 +132,7 @@ fn finished_search_without_hits_is_not_waiting_for_criteria() {
 
     state.criteria.items = vec![words("封面")];
     state.reduce(Some("repo"), InspectMessage::RunSearch);
-    finish(&mut state, Ok(Vec::new()));
+    finish(&mut state, Ok(SearchPage::default()));
     state.reduce(
         None,
         InspectMessage::ToggleValue {
@@ -143,7 +143,7 @@ fn finished_search_without_hits_is_not_waiting_for_criteria() {
     assert!(!state.searched, "筛选缺活动仓库时没有发请求");
 
     state.reduce(Some("repo"), InspectMessage::RunSearch);
-    finish(&mut state, Ok(Vec::new()));
+    finish(&mut state, Ok(SearchPage::default()));
     assert!(state.searched);
     state.reset_search();
     assert!(!state.searched, "切换资源库清空搜索");

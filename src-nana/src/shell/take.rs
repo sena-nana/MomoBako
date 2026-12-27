@@ -12,6 +12,7 @@
 //! - `take/overview.rs`：选中的合起来看，记着上一次算的；
 //! - `take/export.rs`：导出那张卡片的归约，`take/export_view.rs` 是它写什么；
 //! - `take/estimate.rs`：导出以后大概多大；
+//! - `take/unread.rs`：选中的里面还没读到内容的怎么估、怎么取；
 //! - `take/open_with.rs`：平时用什么打开。
 
 use std::borrow::Cow;
@@ -24,7 +25,8 @@ use super::status::FailureSource;
 use super::{ShellMessage, ShellViewModel};
 use crate::backend::services::repository::CANCELLED;
 use crate::backend::services::repository::{
-    ChosenGroups, TakeFailure, TakeItem, TakeRequest, TakeResponse, TakeTarget,
+    ChosenGroups, GroupsSummary, GroupsSummaryRequest, TakeFailure, TakeItem, TakeRequest,
+    TakeResponse, TakeTarget,
 };
 use crate::clipboard::{self, ClipboardOffer, Turn, Written};
 use crate::open_with::SYSTEM_DEFAULT;
@@ -36,6 +38,7 @@ mod open_with;
 mod overview;
 mod picks;
 mod scope;
+mod unread;
 
 pub(crate) use export::ExportMessage;
 pub(super) use export::{ExportState, close as close_export};
@@ -45,6 +48,8 @@ pub(super) use open_with::{AppRow, OpenState, OpenView, open_label};
 use overview::{Memo, ScopeKey};
 use picks::{Pick, picks};
 use scope::Scope;
+pub(crate) use unread::OnlineLookup;
+pub(super) use unread::settle as settle_counts;
 
 /// 用系统默认的软件一次最多打开几个。再多多半是点错了，会一下子弹出一屏窗口。
 const MOST_WINDOWS: usize = 15;
@@ -77,6 +82,11 @@ pub enum TakeMessage {
     Delivered {
         what: &'static str,
         result: Result<Written, String>,
+    },
+    /// 选中的数好了。
+    Counted {
+        generation: u64,
+        result: Result<GroupsSummary, String>,
     },
     Export(ExportMessage),
     OpenWith(OpenMessage),
@@ -114,7 +124,11 @@ impl Exit {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum TakeEffect {
     /// 请后端备文件。
-    Prepare { ticket: u64, request: TakeRequest },
+    Prepare {
+        ticket: u64,
+        request: TakeRequest,
+        online: Option<OnlineLookup>,
+    },
     /// 找到整组的文件，写进剪贴板。`only_paths` 时只写它们在哪。
     CopyGroups {
         ticket: u64,
@@ -123,7 +137,16 @@ pub(crate) enum TakeEffect {
         only_paths: bool,
     },
     /// 导出。
-    Export { ticket: u64, request: TakeRequest },
+    Export {
+        ticket: u64,
+        request: TakeRequest,
+        online: Option<OnlineLookup>,
+    },
+    /// 数选中的一共有多少，估导出以后多大。
+    Count {
+        generation: u64,
+        request: GroupsSummaryRequest,
+    },
     /// 取消这个号的备文件或导出，还在排队的也算。
     Cancel { ticket: u64 },
     /// `turn` 不是最后一次复制的就不写了。
@@ -178,6 +201,7 @@ pub struct TakeState {
     /// 上一次为拖出备好的。松手太早没拖成时，再拖一次不用重备。
     kept: Option<Kept>,
     summary: Memo<export_view::Summary>,
+    counted: unread::Counted,
     /// 选中的都是同一种文件时的扩展名，混着时为空。
     kind: Memo<String>,
     pub(super) export: ExportState,
@@ -324,6 +348,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: TakeMessage) {
             }
             Err(error) => fail(model, what, &error),
         },
+        TakeMessage::Counted { generation, result } => unread::counted(model, generation, result),
         TakeMessage::Export(message) => export::reduce(model, message),
         TakeMessage::OpenWith(message) => open_with::reduce(model, message),
     }
@@ -347,7 +372,11 @@ pub(super) fn hand_groups(model: &mut ShellViewModel, groups: &Arc<ChosenGroups>
         Exit::Clipboard => copy_groups(model, groups, false),
         Exit::Drag => {
             if let Some((ticket, _, request)) = prepare_groups(model, groups, exit) {
-                let effect = TakeEffect::Prepare { ticket, request };
+                let effect = TakeEffect::Prepare {
+                    ticket,
+                    request,
+                    online: None,
+                };
                 model.take.effects.push(effect);
             }
         }
@@ -454,6 +483,7 @@ pub(super) fn hand(model: &mut ShellViewModel, paths: &[String], exit: Exit) {
         return;
     }
     let ticket = model.take.ticket();
+    let online = OnlineLookup::of(model, &picks);
     let request = TakeRequest {
         repo_id,
         items: items(&picks),
@@ -471,10 +501,11 @@ pub(super) fn hand(model: &mut ShellViewModel, paths: &[String], exit: Exit) {
         repo_id: request.repo_id.clone(),
         stamps,
     });
-    model
-        .take
-        .effects
-        .push(TakeEffect::Prepare { ticket, request });
+    model.take.effects.push(TakeEffect::Prepare {
+        ticket,
+        request,
+        online,
+    });
 }
 
 /// 要另备的那几项现在是什么样，本机上直接有的不用记。同一个包只问一次磁盘。
@@ -507,6 +538,7 @@ fn items(picks: &[Pick]) -> Vec<TakeItem> {
     let item = |pick: &Pick| TakeItem {
         path: pick.path.clone(),
         download: pick.download.clone(),
+        asset_id: pick.asset_id.clone(),
     };
     picks.iter().map(item).collect()
 }
@@ -749,3 +781,5 @@ pub(super) fn message(message: TakeMessage) -> ShellMessage {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unread_tests;

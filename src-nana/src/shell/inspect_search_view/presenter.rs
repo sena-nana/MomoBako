@@ -215,7 +215,8 @@ pub(crate) fn summary(model: &ShellViewModel) -> String {
 /// 结果区的标题：跑完以后写数量。全是同一种类型时用它声明的量词：`2 首`。
 pub(crate) fn result_title(model: &ShellViewModel) -> String {
     let inspect = &model.inspect;
-    let count = inspect.results.len();
+    let rest = &inspect.search_ui.rest;
+    let count = inspect.results.len() + rest.count;
     if count == 0 && !inspect.searched {
         return "搜索结果".into();
     }
@@ -225,7 +226,9 @@ pub(crate) fn result_title(model: &ShellViewModel) -> String {
         .and_then(|row| row.asset_kind.as_deref())
         .filter(|kind| {
             let mut rows = inspect.results.iter();
-            rows.all(|row| row.asset_kind.as_deref() == Some(kind))
+            // 没取回来的只有后端知道是哪种。
+            (rest.count == 0 || rest.kind.as_deref() == Some(kind))
+                && rows.all(|row| row.asset_kind.as_deref() == Some(kind))
         });
     let mut kinds = inspect.search_ui.filter.kinds.iter();
     match kinds.find(|known| Some(known.id.as_str()) == kind) {

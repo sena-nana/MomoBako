@@ -238,6 +238,7 @@ fn file_row() -> crate::shell::FileRow {
         asset_group: None,
         size_bytes: 0,
         protected_tip: String::new(),
+        content: Default::default(),
         path: PATH.into(),
         name: "track.wav".into(),
         kind: "file".into(),

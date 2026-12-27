@@ -459,6 +459,10 @@ pub(in crate::shell) fn row_tags(row: &FileRow) -> Vec<String> {
 
 /// 这些行共同的评分；不一致或有一行读不到时为 `None`。
 pub(in crate::shell) fn common_rating(rows: &[&FileRow]) -> Option<i64> {
+    // 还没读到内容的不知道打了几分。
+    if rows.iter().any(|row| row.blank()) {
+        return None;
+    }
     let mut ratings = rows.iter().map(|row| map_rating(&row.metadata));
     let first = ratings.next()??;
     ratings.all(|rating| rating == Some(first)).then_some(first)

@@ -37,6 +37,12 @@ impl Summaries {
         Self(summaries)
     }
 
+    /// 这一类有没有摘要。内容还没读到时先给它留一行，读到以后卡片不变高。
+    pub(super) fn declares(&self, row: &FileRow) -> bool {
+        let kind = row.asset_kind.as_ref();
+        kind.is_some_and(|kind| self.0.contains_key(kind))
+    }
+
     /// 一个文件的摘要，填了的字段用「 · 」连起来；它的类型没有声明时是空串。
     ///
     /// 收听状态按播放进度换算，没放过的用用户自己标的。

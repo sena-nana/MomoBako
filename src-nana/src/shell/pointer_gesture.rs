@@ -23,7 +23,9 @@ pub(crate) use routed::{note_routed_input, tick_external_folder_hover};
 pub(crate) use targets::cards;
 #[cfg(test)]
 pub(crate) use targets::cards as mounted_cards;
-pub(crate) use targets::{EntryKind, EntryNode, register as register_entry};
+pub(crate) use targets::{
+    EntryKind, EntryNode, entries as mounted_entries, register as register_entry,
+};
 
 /// 结算这一帧的拖动。返回 true 表示手势还没收尾：这一帧调用方只同步热字段、不做结构同步，
 /// 免得抓着指针的节点被换掉。

@@ -6,10 +6,11 @@ use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::EntryTake;
 use crate::backend::services::repository::{TakeRequest, TakeResponse};
 use crate::clipboard::{ClipboardOffer, Turn, Written};
+use crate::dispatch::files::load_content;
 use crate::dispatch::task_guard::{spawn, spawn_service};
 use crate::shell::ShellMessage;
 use crate::shell::take::{
-    CopiedGroups, Exit, ExportMessage, OpenMessage, TakeEffect, TakeMessage, task_id,
+    CopiedGroups, Exit, ExportMessage, OnlineLookup, OpenMessage, TakeEffect, TakeMessage, task_id,
 };
 
 /// 执行取用归约留下的请求。
@@ -19,10 +20,20 @@ pub(crate) fn effects(
 ) {
     for effect in app.shell.take.take_effects() {
         match effect {
-            TakeEffect::Prepare { ticket, request } => {
-                run(app, context, "备文件", ticket, request, move |result| {
-                    TakeMessage::Prepared { ticket, result }
-                });
+            TakeEffect::Prepare {
+                ticket,
+                request,
+                online,
+            } => {
+                run(
+                    app,
+                    context,
+                    "备文件",
+                    ticket,
+                    request,
+                    online,
+                    move |result| TakeMessage::Prepared { ticket, result },
+                );
             }
             TakeEffect::CopyGroups {
                 ticket,
@@ -30,15 +41,50 @@ pub(crate) fn effects(
                 request,
                 only_paths,
             } => {
-                run(app, context, "复制", ticket, request, move |result| {
-                    let result = result.and_then(|response| copy(turn, response, only_paths));
-                    TakeMessage::Copied { ticket, result }
-                });
+                run(
+                    app,
+                    context,
+                    "复制",
+                    ticket,
+                    request,
+                    None,
+                    move |result| {
+                        let result = result.and_then(|response| copy(turn, response, only_paths));
+                        TakeMessage::Copied { ticket, result }
+                    },
+                );
             }
-            TakeEffect::Export { ticket, request } => {
-                run(app, context, "导出", ticket, request, move |result| {
-                    TakeMessage::Export(ExportMessage::Finished { ticket, result })
-                });
+            TakeEffect::Count {
+                generation,
+                request,
+            } => {
+                let done =
+                    move |result| ShellMessage::Take(TakeMessage::Counted { generation, result });
+                spawn_service(
+                    app.services.as_ref(),
+                    context,
+                    "数选中的文件",
+                    move |error| done(Err(error)),
+                    |services| {
+                        let query = services.repository_query.clone();
+                        move || done(query.summarize_groups(request))
+                    },
+                );
+            }
+            TakeEffect::Export {
+                ticket,
+                request,
+                online,
+            } => {
+                run(
+                    app,
+                    context,
+                    "导出",
+                    ticket,
+                    request,
+                    online,
+                    move |result| TakeMessage::Export(ExportMessage::Finished { ticket, result }),
+                );
             }
             TakeEffect::Cancel { ticket } => cancel(app, ticket),
             TakeEffect::Clipboard { turn, offer } => {
@@ -143,13 +189,15 @@ pub(super) fn copy_text(
     );
 }
 
-/// 交给后端做。任务线程只管交进去，不守着等：结果由后端做完时送回来。
+/// 交给后端做。任务线程只管交进去，不守着等：结果由后端做完时送回来。`online` 是还不知道怎么下载的在线条目，先补上。
+#[allow(clippy::too_many_arguments)]
 fn run(
     app: &MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
     what: &str,
     ticket: u64,
-    request: TakeRequest,
+    mut request: TakeRequest,
+    online: Option<OnlineLookup>,
     done: impl Fn(Result<TakeResponse, String>) -> TakeMessage + Clone + Send + 'static,
 ) {
     let failed = {
@@ -160,11 +208,19 @@ fn run(
         // 当场占好编号，任务线程还没轮到它时也能取消。
         let reserved = services.tasks.reserve(task_id(ticket));
         let host = context.clone();
+        let interaction = services.repository_interaction.clone();
         move || {
             let task = match reserved {
                 Ok(task) => task,
                 Err(error) => return ShellMessage::Take(done(Err(error))),
             };
+            if let Some(online) = online {
+                let repo_id = request.repo_id.clone();
+                online.fill(&mut request, |asset_ids| {
+                    let page = load_content(&interaction, &repo_id, &online.folder, asset_ids);
+                    page.map(|page| page.rows)
+                });
+            }
             task.submit::<EntryTake>(request, move |result| {
                 let result = result.map(|output| output.result);
                 host.dispatch(ShellMessage::Take(done(result)));

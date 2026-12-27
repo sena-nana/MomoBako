@@ -181,6 +181,19 @@ impl Source {
 }
 
 impl RenameBatch {
+    /// 打开对话框时还没读到内容的，读到以后补上字段。
+    pub(super) fn refill(&mut self, rows: &[FileRow]) {
+        let read = rows
+            .iter()
+            .map(|row| (row.path.as_str(), row))
+            .collect::<HashMap<_, _>>();
+        for source in &mut self.sources {
+            if let Some(row) = read.get(source.path.as_str()) {
+                source.fields = Source::of(row).fields;
+            }
+        }
+    }
+
     /// 每个选中的文件都填了的字段的中文名，供对话框插入。没有中文名的键和不成一行字的不列。
     pub(in crate::shell) fn shared_fields(&self) -> Vec<String> {
         let Some((first, rest)) = self.sources.split_first() else {

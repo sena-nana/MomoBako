@@ -17,7 +17,11 @@ pub fn content_aspect(width: u32, height: u32) -> f32 {
     if width == 0 || height == 0 {
         return 1.0;
     }
-    let ratio = width as f32 / height as f32;
+    clamp_aspect(width as f32 / height as f32)
+}
+
+/// 不像话的比例按正方形，别的夹到 0.55–2.4。
+pub fn clamp_aspect(ratio: f32) -> f32 {
     if !ratio.is_finite() || ratio <= 0.0 {
         1.0
     } else {

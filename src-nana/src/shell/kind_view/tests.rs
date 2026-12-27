@@ -94,6 +94,7 @@ fn answer(id: String, rows: Vec<FileRow>, query: EntryQuery) -> ShellMessage {
             found: VirtualQuery {
                 count: rows.len(),
                 rows,
+                ..VirtualQuery::default()
             },
         }),
     })

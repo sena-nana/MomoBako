@@ -2,7 +2,7 @@
 //!
 //! 也管打开搜索命中。挑取值、改评分、库类型快捷方式和清除都会切到搜索面板并重新查询。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 
@@ -29,6 +29,26 @@ pub(crate) use facets::{FacetState, FilterScope, load as load_facets};
 
 /// 结果列表一批显示多少条。
 pub(crate) const HIT_BATCH: usize = 200;
+
+/// 一次取回来的一段命中。
+#[derive(Clone, Debug, Default)]
+pub struct SearchPage {
+    pub rows: Vec<SearchRow>,
+    /// 一共命中几条，不只这一段。
+    pub total: usize,
+    /// 全部命中都是同一种类型时是哪种。
+    pub kind: Option<String>,
+}
+
+/// 命中里还没取回来的那些。
+#[derive(Clone, Debug, Default)]
+pub(in crate::shell) struct RestHits {
+    pub count: usize,
+    /// 连同没取回来的，都是哪一种类型。
+    pub kind: Option<String>,
+    /// 下一段正在取。
+    asking: bool,
+}
 
 /// 一条搜索命中。标签和元数据用于结果芯片、筛选候选和库类型快捷方式。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -88,8 +108,8 @@ pub struct SearchUi {
     opened_hit: bool,
     /// 眼前是从结果里打开的一条命中，条件还留着；去了别的页面就不留。
     at_hit: bool,
-    /// 结果列表在第一批之外多显示了几批。
-    extra_batches: usize,
+    /// 命中里还没取回来的。
+    pub(in crate::shell) rest: RestHits,
     /// 摘要所属的仓库。和活动仓库不同时不参与候选。
     pub facets_repo: Option<String>,
     pub facets: Vec<AssetFacet>,
@@ -147,7 +167,7 @@ impl InspectState {
                 self.search_ui.filter.note_loaded(generation, result)
             }
             InspectMessage::RetryFacets => self.search_ui.filter.retry(),
-            InspectMessage::ShowMoreHits => self.search_ui.extra_batches += 1,
+            InspectMessage::ShowMoreHits => self.fetch_more_hits(active_repo),
             InspectMessage::SetMinimumRating(value) => {
                 self.criteria.set_rating(value);
                 self.search_again(active_repo);
@@ -196,7 +216,7 @@ impl InspectState {
     fn run_search(&mut self, active_repo: Option<&str>) {
         self.search_generation += 1;
         let generation = self.search_generation;
-        self.search_ui.extra_batches = 0;
+        self.search_ui.rest = RestHits::default();
         self.search_ui.everywhere &= self.criteria.only_words();
         let stranded = active_repo.is_none() && !self.criteria.only_words();
         if stranded {
@@ -214,7 +234,27 @@ impl InspectState {
         self.search_error.clear();
         self.effects.push(InspectEffect::Search {
             generation,
-            request: self.search_request(active_repo),
+            request: SearchRequest {
+                limit: Some(HIT_BATCH),
+                ..self.search_request(active_repo)
+            },
+        });
+    }
+
+    /// 接着取下一段命中。取的时候列表照旧，回来以后接在后面。
+    fn fetch_more_hits(&mut self, active_repo: Option<&str>) {
+        let rest = &mut self.search_ui.rest;
+        if rest.count == 0 || std::mem::replace(&mut rest.asking, true) {
+            return;
+        }
+        self.search_generation += 1;
+        self.effects.push(InspectEffect::Search {
+            generation: self.search_generation,
+            request: SearchRequest {
+                offset: self.results.len(),
+                limit: Some(HIT_BATCH),
+                ..self.search_request(active_repo)
+            },
         });
     }
 
@@ -239,22 +279,35 @@ impl InspectState {
         !self.criteria.is_empty()
     }
 
-    /// 结果列表画出来的几条。结果可能有几千条，分批显示。
-    pub(in crate::shell) fn shown_hits(&self) -> &[SearchRow] {
-        let shown = HIT_BATCH * (self.search_ui.extra_batches + 1);
-        &self.results[..self.results.len().min(shown)]
-    }
-
     /// 只接受最近一次请求的结果。成功时哪怕一条都没有也算跑完；失败时保留上一批结果并写出错误。
-    fn note_search(&mut self, generation: u64, result: Result<Vec<SearchRow>, String>) {
+    fn note_search(&mut self, generation: u64, result: Result<SearchPage, String>) {
         if generation != self.search_generation {
             eprintln!("Nana 忽略过期的搜索结果");
             return;
         }
         self.searching = false;
+        let more = std::mem::take(&mut self.search_ui.rest.asking);
         match result {
-            Ok(rows) => {
-                self.results = rows;
+            Ok(page) => {
+                if !more {
+                    self.results.clear();
+                }
+                // 取这一段以前又删过或加过文件时会重一两条。
+                let known = self.results.iter();
+                let known = known
+                    .map(|row| (row.repo_id.clone(), row.path.clone()))
+                    .collect::<HashSet<_>>();
+                let empty = page.rows.is_empty();
+                let fresh = page.rows.into_iter();
+                self.results.extend(
+                    fresh.filter(|row| !known.contains(&(row.repo_id.clone(), row.path.clone()))),
+                );
+                let count = page.total.saturating_sub(self.results.len());
+                self.search_ui.rest = RestHits {
+                    count: if empty { 0 } else { count },
+                    kind: page.kind,
+                    asking: false,
+                };
                 self.searched = true;
                 self.search_error.clear();
             }
@@ -288,6 +341,7 @@ impl InspectState {
     fn forget_conditions(&mut self) {
         self.search_generation += 1;
         self.search_ui.everywhere = false;
+        self.search_ui.rest = RestHits::default();
         self.results.clear();
         self.criteria = Criteria::default();
         self.searching = false;

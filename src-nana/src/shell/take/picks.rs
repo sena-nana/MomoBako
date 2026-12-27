@@ -8,7 +8,7 @@ use super::super::entry_actions::{FilePluginDispatch, SourceContext, actions_for
 use super::super::files::{FileContext, FileRow};
 use super::super::input::{Filesystem, resolve_entry_absolute};
 use super::super::media_formats;
-use crate::backend::services::repository::TakeDownload;
+use crate::backend::services::repository::{PluginManifest, TakeDownload};
 use crate::host_api::openable_url;
 
 /// 一项要取的东西。
@@ -35,6 +35,9 @@ pub(in crate::shell) struct Pick {
     pub download: Option<TakeDownload>,
     pub url: Option<String>,
     pub(super) online: bool,
+    pub(super) asset_id: Option<String>,
+    /// 内容还没读到，宽高和下载办法都不知道。
+    pub(super) unread: bool,
 }
 
 impl Pick {
@@ -44,7 +47,7 @@ impl Pick {
 
     /// 本机上没有，也没有办法取下来。
     pub(super) fn unreachable(&self) -> bool {
-        self.online && self.local.is_none() && self.download.is_none()
+        self.online && self.local.is_none() && self.download.is_none() && !self.unread
     }
 }
 
@@ -59,7 +62,7 @@ pub(in crate::shell) fn picks(model: &ShellViewModel, paths: &[String]) -> Vec<P
             let mut pick = described(row);
             places.locate(&mut pick, Some(row));
             if pick.local.is_none() {
-                pick.download = download_of(model, row, &context);
+                pick.download = download_of(&model.admin.plugins, row, &context);
             }
             pick
         }
@@ -169,6 +172,8 @@ fn described(row: &FileRow) -> Pick {
             .filter(|bytes| *bytes > 0),
         modified: row.modified_at.clone(),
         pixels: (row.pixel_width, row.pixel_height),
+        asset_id: row.asset_id.clone(),
+        unread: row.blank(),
         url: row
             .metadata
             .get("sourceUrl")
@@ -181,12 +186,12 @@ fn described(row: &FileRow) -> Pick {
 }
 
 /// 来源插件声明的「下载到本地」，现在能用的那一个。
-fn download_of(
-    model: &ShellViewModel,
+pub(super) fn download_of(
+    plugins: &[PluginManifest],
     row: &FileRow,
     context: &SourceContext,
 ) -> Option<TakeDownload> {
-    actions_for(&model.admin.plugins, row, context)
+    actions_for(plugins, row, context)
         .into_iter()
         .filter(|action| action.unavailable.is_none())
         .find_map(|action| match action.dispatch {

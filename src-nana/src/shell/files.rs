@@ -30,6 +30,7 @@ use super::workspace::{LibraryCategory, WorkspacePanel};
 
 pub(super) mod batch;
 mod browse;
+mod content;
 mod covers;
 mod display;
 mod ensure;
@@ -60,6 +61,9 @@ use operation::FilesOperation;
 
 pub use batch::{BatchChange, BatchMessage, BatchOutcome};
 pub(super) use batch::{NotePlace, undone, write_fields};
+#[cfg(test)]
+pub(super) use content::tests as content_tests;
+pub use content::{ContentPage, RowContent, VirtualQuery};
 pub use display::{DisplayMode, ThumbnailScale, display_mode_path};
 pub use ensure::EnsuredThumbnail;
 pub(in crate::shell) use grouping::{Folded, fold};
@@ -126,6 +130,8 @@ pub struct FileRow {
     pub metadata: std::collections::BTreeMap<String, serde_json::Value>,
     /// 从 Eagle 迁来的带密码文件夹的提示。空字符串表示没有保护。
     pub protected_tip: String,
+    /// 查询结果里的行内容是后取的，见 `files/content.rs`；别处的一直是读全的。
+    pub content: RowContent,
 }
 
 /// 右键菜单锚点。坐标来自次级按键。
@@ -191,6 +197,7 @@ impl FileRow {
             source_payload: entry.source_payload.clone(),
             metadata: entry.metadata.clone(),
             protected_tip: protected_tip(entry),
+            content: RowContent::Ready,
         }
     }
 
@@ -281,13 +288,6 @@ fn metadata_u32(
     }
 }
 
-/// 智能文件夹查询交给文件列表的只读行。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VirtualQuery {
-    pub count: usize,
-    pub rows: Vec<FileRow>,
-}
-
 /// 点击行时的选择方式，由点下去时按着的修饰键决定（`input::HeldModifiers`）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SelectionMode {
@@ -337,7 +337,7 @@ pub struct FileContext {
 }
 
 impl FileContext {
-    pub(super) fn from_model(model: &super::ShellViewModel) -> Self {
+    pub(crate) fn from_model(model: &super::ShellViewModel) -> Self {
         let repository = model.workspace.active_repository();
         Self {
             repo_id: model.workspace.active_repo_id.clone(),
@@ -468,6 +468,12 @@ pub enum FilesEffect {
     LoadAsset {
         repo_id: String,
         asset_id: String,
+    },
+    /// 按编号读查询结果里条目的内容，见 `shell/files/content.rs`。
+    LoadContent {
+        repo_id: String,
+        folder: String,
+        asset_ids: Vec<String>,
     },
     /// 给一批素材加减标签或设评分。
     BatchMetadata {
@@ -649,6 +655,11 @@ pub enum FilesMessage {
         repo_id: String,
         result: Result<String, String>,
     },
+    /// 查询结果的一批内容。`repo_id` 是请求时的资源库。
+    ContentLoaded {
+        repo_id: String,
+        result: Result<ContentPage, String>,
+    },
     NoteError(String),
     /// 缩略图已经写入。路径是缓存文件，用来重新解码纹理。
     ThumbnailSaved {
@@ -682,6 +693,8 @@ pub struct FilesState {
     pub(super) virtual_rows: RowList,
     /// `virtual_rows` 是第几份查询结果。
     virtual_seq: u64,
+    /// `virtual_rows` 的内容读到哪了。
+    content: content::ContentQueue,
     /// 分类视图正在显示的素材。从仓库摘要筛出来，当前目录的 `rows` 留着，回到「全部」不用再读。
     pub(super) category_rows: RowList,
     /// 库类型视图开着时，`category_rows` 是它的行，见 `files/library_rows.rs`。
