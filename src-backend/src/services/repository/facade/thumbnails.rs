@@ -7,6 +7,25 @@ use crate::services::repository::progress::overlay_asset_progress;
 impl RepositoryState {
     /// 归插件解的图、书的封面、字体的样张、模型的样子和压缩包的拼图，在取写锁以前先准备好画面。已经有缩略图、不归插件解或不是要生成的，什么都不做。
     pub(crate) fn prepare_thumbnail(&self, request: &ThumbnailRequest) -> PreparedThumbnail {
+        let path = self.resolve_file_path(FileReadRequest {
+            repo_id: request.repo_id.clone(),
+            path: request.path.clone(),
+        });
+        let mut prepared = PreparedThumbnail {
+            source: path.as_deref().ok().and_then(source_mark),
+            ..PreparedThumbnail::default()
+        };
+        prepared.drawn = self.draw_with_plugin(request, path, &mut prepared.existing);
+        prepared
+    }
+
+    /// 让插件画。已经有缩略图所以不画的，记在 `existing`。
+    fn draw_with_plugin(
+        &self,
+        request: &ThumbnailRequest,
+        path: Result<PathBuf, String>,
+        existing: &mut bool,
+    ) -> DrawnThumbnail {
         let refresh = match request.action.as_deref() {
             None | Some("ensure") => false,
             Some("refresh") => true,
@@ -25,16 +44,13 @@ impl RepositoryState {
         if !decoded && preview_media_type_for_extension(extension).starts_with("image/") {
             return None;
         }
-        if !refresh && self.has_thumbnail(request).unwrap_or(false) {
+        *existing = !refresh && self.has_thumbnail(request).unwrap_or(false);
+        if *existing {
             return None;
         }
         if !decoded {
             return self.draw_work(request, refresh);
         }
-        let path = self.resolve_file_path(FileReadRequest {
-            repo_id: request.repo_id.clone(),
-            path: request.path.clone(),
-        });
         if archive {
             // 包里没有图的不拼，界面照元数据写装箱单。
             let metadata = self.metadata_of_file(request).unwrap_or_default();
@@ -142,16 +158,19 @@ impl RepositoryState {
     /// 测试里一步做完；产品里先准备、再取锁写入。
     #[cfg(test)]
     pub fn ensure_thumbnail(&self, request: ThumbnailRequest) -> Result<ThumbnailResponse, String> {
-        let prepared = self.prepare_thumbnail(&request);
-        self.store_thumbnail(request, prepared)
+        draw_until_current(
+            || Ok(self.prepare_thumbnail(&request)),
+            |prepared| self.store_thumbnail(&request, prepared),
+        )
     }
 
-    /// 生成、保存、清除或恢复缩略图，结果写进资源库。`prepared` 来自 [`Self::prepare_thumbnail`]。
+    /// 生成、保存、清除或恢复缩略图，结果写进资源库。`prepared` 来自 [`Self::prepare_thumbnail`]，准备好以后文件又
+    /// 变了、或者当时有的缩略图已经被同步去掉时什么都不写，交回空，要重新准备（[`draw_until_current`]）。
     pub(crate) fn store_thumbnail(
         &self,
-        request: ThumbnailRequest,
+        request: &ThumbnailRequest,
         prepared: PreparedThumbnail,
-    ) -> Result<ThumbnailResponse, String> {
+    ) -> Result<Option<ThumbnailResponse>, String> {
         self.ensure_initialized()?;
         let repo = self.load_repository_record(&request.repo_id)?;
         let entry_path = normalize_entry_path(&request.path)?;
@@ -192,7 +211,7 @@ impl RepositoryState {
                     .unwrap_or((None, false))
                 }
                 "save" => {
-                    let bytes = thumbnail_bytes_from_request(&request)?;
+                    let bytes = thumbnail_bytes_from_request(request)?;
                     let thumbnail_path = save_custom_thumbnail_bytes(
                         &thumbnail_root,
                         &repo,
@@ -219,15 +238,15 @@ impl RepositoryState {
                 value => return Err(format!("unsupported thumbnail action: {value}")),
             };
 
-            return Ok(ThumbnailResponse {
-                repo_id: request.repo_id,
+            return Ok(Some(ThumbnailResponse {
+                repo_id: request.repo_id.clone(),
                 path: entry_path,
                 asset_id: String::new(),
                 kind: kind.to_string(),
                 thumbnail_path: response.0,
                 thumbnail_custom: response.1,
                 metadata: None,
-            });
+            }));
         }
 
         let asset = connection
@@ -282,11 +301,14 @@ impl RepositoryState {
             thumbnail_local_absolute_path: None,
             known_hash: None,
         };
+        let existing = prepared.existing;
+        let outdated = prepared.drawn.is_some()
+            && prepared.source != file.absolute_path.as_deref().and_then(source_mark);
         let metadata = load_metadata_map(&connection, &asset_id).map_err(db_error)?;
         let (cover_path, cover_name) =
             AssetKinds::load(self).cover_folder(&file.extension, &metadata);
         let source = ThumbnailSource {
-            prepared,
+            prepared: prepared.drawn,
             paged: has_page_count(&metadata),
             collage: !collage_entries(&metadata).is_empty(),
             climb: cover_climb(&entry_path, cover_path.as_deref(), cover_name.as_deref()),
@@ -303,6 +325,10 @@ impl RepositoryState {
             existing_record,
         )?
         .filter(|record| record.custom);
+        let gone = existing && custom_record.is_none() && existing_thumbnail_path.is_none();
+        if outdated || (action == "ensure" && gone) {
+            return Ok(None);
+        }
         let (thumbnail_path, thumbnail_custom) = match action {
             "ensure" => {
                 if let Some(record) = custom_record {
@@ -339,7 +365,7 @@ impl RepositoryState {
                 }
             }
             "save" => {
-                let bytes = thumbnail_bytes_from_request(&request)?;
+                let bytes = thumbnail_bytes_from_request(request)?;
                 let thumbnail_path =
                     save_custom_thumbnail_bytes(&thumbnail_root, &repo, &entry_path, kind, &bytes)?;
                 upsert_entry_thumbnail_record(
@@ -379,14 +405,14 @@ impl RepositoryState {
         let mut metadata = load_metadata_map(&connection, &asset_id).map_err(db_error)?;
         overlay_asset_progress(&connection, &asset_id, &mut metadata).map_err(db_error)?;
 
-        Ok(ThumbnailResponse {
-            repo_id: request.repo_id,
+        Ok(Some(ThumbnailResponse {
+            repo_id: request.repo_id.clone(),
             path: entry_path,
             asset_id,
             kind: kind.to_string(),
             thumbnail_path,
             thumbnail_custom,
             metadata: Some(metadata),
-        })
+        }))
     }
 }

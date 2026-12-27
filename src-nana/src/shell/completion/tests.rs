@@ -307,7 +307,8 @@ fn candidates_are_locked_while_a_conflict_waits() {
     model.reduce(ShellMessage::Inspect(comment));
     model.reduce(ShellMessage::Inspect(InspectMessage::SaveMetadata));
     model.inspect.take_effects();
-    let server = detail("voice.mp3", &files[0].1, 3);
+    let elsewhere = [stored[0].clone(), ("comment", json!("别处写的"))];
+    let server = detail("voice.mp3", &audio(None, &elsewhere), 3);
     model.reduce(ShellMessage::Inspect(InspectMessage::MetadataSaved(Ok((
         "conflict".into(),
         server,

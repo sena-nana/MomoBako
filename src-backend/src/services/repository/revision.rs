@@ -65,7 +65,7 @@ pub(super) fn restore_revision(
             &repo_id,
             &asset_id,
             &revision.after,
-            &origins.after,
+            origins.as_ref().map(|origins| &origins.after),
             "metadata.restored",
             "restore",
         )

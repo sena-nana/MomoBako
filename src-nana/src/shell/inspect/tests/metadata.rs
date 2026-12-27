@@ -430,6 +430,80 @@ fn conflict_keeps_the_draft_until_the_server_version_is_adopted() {
     assert!(state.conflict.is_empty());
 }
 
+/// 写备注的时候同步重读了文件：两边改的不是同一项，并起来照新的版本号重新保存，不问用户。
+#[test]
+fn a_reread_while_typing_does_not_become_a_conflict() {
+    let detail = |version, artist: &str| {
+        let fields = vec![meta("comment", json!("旧")), meta("artist", json!(artist))];
+        asset("pics/a.png", "png", version, false, fields)
+    };
+    let saved = |outcome: &str, detail| InspectMessage::MetadataSaved(Ok((outcome.into(), detail)));
+    let mut state = InspectState::default();
+    state.note_detail(&detail(3, "甲"));
+    state.reduce(Some("repo"), InspectMessage::SetComment("新备注".into()));
+    state.reduce(Some("repo"), InspectMessage::SaveMetadata);
+    state.take_effects();
+    state.reduce(Some("repo"), saved("conflict", detail(4, "乙")));
+    assert!(state.conflict.is_empty());
+    assert_eq!(state.draft.custom.get("artist"), Some(&json!("乙")));
+    let effects = state.take_effects();
+    let [
+        InspectEffect::SaveMetadata {
+            expected_version: 4,
+            metadata,
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("没有照新的版本号重新保存：{effects:?}");
+    };
+    assert_eq!(metadata, &[("comment".to_string(), json!("新备注"))].into());
+
+    // 还没发出去时刷新读回来的也一样，草稿留着，版本号换新，以后存就不会撞。
+    let mut state = InspectState::default();
+    state.note_detail(&detail(3, "甲"));
+    state.reduce(Some("repo"), InspectMessage::SetComment("新备注".into()));
+    state.note_refreshed_detail(&detail(4, "乙"), Some("asset"));
+    assert_eq!(
+        (state.draft.comment.as_str(), state.expected_version),
+        ("新备注", 4)
+    );
+    assert_eq!(state.draft.custom.get("artist"), Some(&json!("乙")));
+    assert!(state.dirty());
+    // 比手上旧的不用。
+    state.note_refreshed_detail(&detail(3, "甲"), Some("asset"));
+    assert_eq!(state.expected_version, 4);
+}
+
+/// 换到别的文件以后，上一个文件的保存撞了版本：能并就重新发，备注不丢。
+#[test]
+fn a_note_saved_on_leaving_is_sent_again_after_a_reread() {
+    let mut state = InspectState::default();
+    state.note_detail(&asset("pics/a.png", "png", 3, false, Vec::new()));
+    state.reduce(Some("repo"), InspectMessage::SetComment("给 a".into()));
+    state.reduce(Some("repo"), InspectMessage::SaveMetadata);
+    let mut other = asset("pics/b.png", "png", 5, false, Vec::new());
+    other.summary.asset_id = "b".into();
+    state.note_detail(&other);
+    state.take_effects();
+    let server = asset(
+        "pics/a.png",
+        "png",
+        9,
+        false,
+        vec![meta("artist", json!("乙"))],
+    );
+    state.reduce(
+        Some("repo"),
+        InspectMessage::MetadataSaved(Ok(("conflict".into(), server))),
+    );
+    assert!(
+        matches!(state.take_effects().as_slice(), [InspectEffect::SaveMetadata { asset_id, expected_version: 9, metadata, .. }] if asset_id == "asset" && metadata.len() == 1 && metadata["comment"] == json!("给 a"))
+    );
+    assert!(state.error.is_empty());
+    assert_eq!(state.expected_version, 5);
+}
+
 #[test]
 fn successful_save_on_the_same_path_does_not_restart_preview() {
     let mut state = InspectState::default();

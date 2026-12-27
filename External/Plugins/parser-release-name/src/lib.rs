@@ -58,6 +58,9 @@ struct Entry {
     /// 素材现有的元数据，新文件没有。
     #[serde(default)]
     metadata: Option<Map<String, Value>>,
+    /// 内容变了、要重新认的文件才有。
+    #[serde(default)]
+    reread: Option<Map<String, Value>>,
 }
 
 fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
@@ -67,16 +70,23 @@ fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
     }
 }
 
-/// 一批文件各自要填的字段，两边都不像的不在里面。
+/// 一批文件各自要填的字段，两边都不像的不在里面。只看路径，没有读不了的。
 fn defaults_batch(payload: Value) -> Result<Value, String> {
     let payload: Payload = serde_json::from_value(payload).map_err(|error| error.to_string())?;
     let defaults: BTreeMap<_, _> = payload
         .entries
         .into_iter()
+        .map(|mut entry| {
+            // 要重新认的当成第一次见到。
+            if entry.reread.is_some() {
+                entry.metadata = None;
+            }
+            entry
+        })
         .filter(wanted)
         .filter_map(|entry| fields(&entry).map(|fields| (entry.path, fields)))
         .collect();
-    Ok(json!({ "defaultsByPath": defaults }))
+    Ok(json!({ "defaultsByPath": defaults, "unreadPaths": [] }))
 }
 
 /// 番剧优先，它的规则更严。

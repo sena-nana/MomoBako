@@ -15,7 +15,9 @@ struct Changed {
 /// 一件事改过的字段，和做之前、做之后每一项是谁填的。
 struct Changes {
     fields: Vec<Changed>,
-    origins: RevisionOrigins,
+    /// 以前的修订没有记，为空。
+    before: Option<Origins>,
+    after: Option<Origins>,
 }
 
 /// 最近一次修订的次序，用来认出随后一次改动写下了哪几条。
@@ -83,10 +85,8 @@ fn load_changes(tx: &Transaction<'_>, item: &Item) -> Result<Changes, String> {
         .collect();
     Ok(Changes {
         fields,
-        origins: RevisionOrigins {
-            before: first_origins.before,
-            after: last_origins.after,
-        },
+        before: first_origins.map(|origins| origins.before),
+        after: last_origins.map(|origins| origins.after),
     })
 }
 
@@ -116,13 +116,18 @@ pub(super) fn restore(
             {
                 return Err("素材已经不在资源库里".to_string());
             }
-            let mut fields = load_metadata_map_from_transaction(tx, asset_id).map_err(db_error)?;
+            // 没动的字段来源照旧，换回来的用当时的。
+            let MetadataState {
+                values: mut fields,
+                mut origins,
+            } = MetadataState::load(tx, asset_id).map_err(db_error)?;
             let mut touched = false;
             let changes = load_changes(tx, item)?;
-            let origins = match direction {
-                Direction::Forward => changes.origins.after,
-                Direction::Back => changes.origins.before,
-            };
+            let recorded = match direction {
+                Direction::Forward => changes.after,
+                Direction::Back => changes.before,
+            }
+            .unwrap_or_default();
             for change in changes.fields {
                 let (expected, wanted) = match direction {
                     Direction::Forward => (change.before, change.after),
@@ -136,6 +141,10 @@ pub(super) fn restore(
                     return Err("后来又改过，没有动它".to_string());
                 }
                 touched = true;
+                match recorded.get(&change.key) {
+                    Some(by) => origins.insert(change.key.clone(), by.clone()),
+                    None => origins.remove(&change.key),
+                };
                 match wanted {
                     Some(value) => fields.insert(change.key, value),
                     None => fields.remove(&change.key),
@@ -148,7 +157,7 @@ pub(super) fn restore(
                     site.repo_id(),
                     asset_id,
                     &target,
-                    &origins,
+                    Some(&origins),
                     operation,
                     source,
                 )

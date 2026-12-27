@@ -245,6 +245,8 @@ fn pack(line: &str, method: &str, asked: &mut std::collections::HashSet<String>)
 /// 别的都填上歌手。
 fn defaults(line: &str) -> String {
     let mut filled = Vec::new();
+    let mut unread = Vec::new();
+    let mut old = false;
     for entry in line.split("\"absolutePath\":").skip(1) {
         let entry = format!("\"absolutePath\":{entry}");
         let path = value(&entry, "path").unwrap();
@@ -252,6 +254,12 @@ fn defaults(line: &str) -> String {
             std::process::exit(6);
         }
         let fields = if path.ends_with(".gif") || path.ends_with(".facts") {
+            let source = value(&entry, "absolutePath").unwrap().replace("\\\\", "\\");
+            let beside = |name: &str| std::path::Path::new(&source).with_file_name(name).exists();
+            if beside("hold") {
+                unread.push(format!("\"{path}\""));
+            }
+            old |= beside("old");
             facts(&entry)
         } else if path.contains("拼图") {
             Some("\"previewEntries\":[\"图/1.png\",\"坏.png\",\"图/2.png\"]".into())
@@ -260,14 +268,20 @@ fn defaults(line: &str) -> String {
         };
         filled.extend(fields.map(|fields| format!("\"{path}\":{{{fields}}}")));
     }
-    format!("{{\"defaultsByPath\":{{{}}}}}", filled.join(","))
+    let filled = filled.join(",");
+    if old {
+        return format!("{{\"defaultsByPath\":{{{filled}}}}}");
+    }
+    let unread = unread.join(",");
+    format!("{{\"defaultsByPath\":{{{filled}}},\"unreadPaths\":[{unread}]}}")
 }
 
 /// 看内容的默认元数据，读过的（已经有 `format`）不再读，每读一次在同目录的 `calls` 里记一行。
 ///
-/// `.gif` 报帧数。`.facts` 每行一个 `字段=文字`，写着 `crash` 就退出。旁边有个叫 `hold` 的文件时当成没读到。
+/// `.gif` 报帧数。`.facts` 每行一个 `字段=文字`，写着 `crash` 就退出。旁边有个叫 `hold` 的文件时说
+/// 没读到，还有个叫 `old` 的就像以前的插件那样不说。内容是 `broken` 的读过了，没有字段。
 fn facts(entry: &str) -> Option<String> {
-    if entry.contains("\"format\":") {
+    if entry.contains("\"format\":") && !entry.contains("\"reread\":") {
         return None;
     }
     let source = value(entry, "absolutePath").unwrap().replace("\\\\", "\\");
@@ -284,6 +298,9 @@ fn facts(entry: &str) -> Option<String> {
     let text = String::from_utf8(bytes).unwrap();
     if text.trim() == "crash" {
         std::process::exit(6);
+    }
+    if text.trim() == "broken" {
+        return None;
     }
     let fields = text.lines().filter_map(|line| line.split_once('='));
     let fields = fields.map(|(key, value)| format!("\"{key}\":\"{value}\""));

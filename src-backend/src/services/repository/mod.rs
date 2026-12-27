@@ -114,6 +114,8 @@ pub(crate) use self::file_transfer::{
 };
 use self::filesystem_backend::*;
 use self::folders::*;
+#[cfg(test)]
+pub(crate) use self::gather::look_at_watched;
 pub(crate) use self::gather::{read_dropped_page, read_dropped_text, start_watching, Gather};
 pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider};
 pub(crate) use self::lookup::{Lookup, PluginLookupHost};
@@ -173,9 +175,9 @@ pub(crate) use self::test_plugin::{
     call_local_filesystem, disable_local_filesystem_adapter, enable_local_filesystem_adapter,
     local_filesystem_adapter_enabled,
 };
-pub(crate) use self::thumbnail::file_sha256;
 pub use self::thumbnail::preview_media_type_for_extension;
 use self::thumbnail::*;
+pub(crate) use self::thumbnail::{draw_until_current, file_sha256};
 use self::thumbnail_size::*;
 use self::trash::*;
 use self::utils::*;

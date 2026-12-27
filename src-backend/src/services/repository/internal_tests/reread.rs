@@ -78,6 +78,68 @@ fn edits_clear_the_origin_and_undo_brings_it_back() {
     fs::remove_dir_all(root).expect("cleanup");
 }
 
+/// 值没变、只是填它的人不同，恢复到那次修订时来源也跟着回去；没有记过来源的旧修订不动现在的。
+#[test]
+fn restoring_a_revision_restores_who_filled_equal_values() {
+    let (state, root, repo_id, id) = parsed("origin-restore");
+    let restore = |revision_id: &str| {
+        let restored = state.restore_revision(RevisionRestoreRequest {
+            repo_id: repo_id.clone(),
+            asset_id: id.clone(),
+            revision_id: revision_id.to_string(),
+        });
+        restored.expect("restore");
+        origin(&state, &repo_id, &id, "artist")
+    };
+    let latest = || {
+        let detail = state.load_asset_detail(&repo_id, &id).expect("detail");
+        detail.revisions[0].revision_id.clone()
+    };
+    edit(&state, &repo_id, &id, "rating", json!(3));
+    let by_parser = latest();
+    edit(&state, &repo_id, &id, "artist", json!("乙"));
+    edit(&state, &repo_id, &id, "artist", json!("甲"));
+    let by_user = latest();
+    assert_eq!(origin(&state, &repo_id, &id, "artist"), (None, false));
+    assert_eq!(restore(&by_parser), parser(true));
+    assert_eq!(restore(&by_user), (None, false));
+    assert_eq!(restore(&by_parser), parser(true));
+    open(&state, &repo_id)
+        .execute(
+            "UPDATE revisions SET filled_by_json = NULL WHERE revision_id = ?1",
+            [&by_user],
+        )
+        .expect("old revision");
+    assert_eq!(restore(&by_user), parser(true));
+    drop(state);
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 旧库补上来源一列时，只有从没动过的文件名标题认成宿主种的。
+#[test]
+fn only_untouched_file_name_titles_are_claimed() {
+    let files = ["新.txt", "写回.txt", "别的.txt"].map(|name| (name, json!({})));
+    let (state, root, repo_id, ids) = library("origin-titles", &files);
+    // 改过又撤销：版本回到第一版，文字也是文件名。
+    edit(&state, &repo_id, &ids["写回.txt"], "title", json!("我的"));
+    undo(&state, &repo_id);
+    let connection = open(&state, &repo_id);
+    connection
+        .execute_batch(
+            "UPDATE metadata SET filled_by = NULL;
+             UPDATE metadata SET value_json = '\"起过的\"' WHERE key = 'title' AND asset_id =
+               (SELECT asset_id FROM assets WHERE path = '别的.txt');",
+        )
+        .expect("old library");
+    asset_store::claim_seeded_titles(&connection).expect("claim");
+    let title = |name: &str| origin(&state, &repo_id, &ids[name], "title").0;
+    assert_eq!(title("新.txt").as_deref(), Some("momobako.filename"));
+    assert_eq!((title("写回.txt"), title("别的.txt")), (None, None));
+    drop(connection);
+    drop(state);
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
 /// 采纳候选是用户的决定。只空着的字段才会填，填上以后没有来源。
 #[test]
 fn adopted_candidates_belong_to_the_user() {
@@ -124,6 +186,8 @@ fn without_origin_columns(version: i64) {
         ))
         .expect("old layout");
     assert_eq!(origin(&state, &repo_id, &id, "artist"), (None, false));
+    let seeded = (Some("momobako.filename".to_string()), false);
+    assert_eq!(origin(&state, &repo_id, &id, "title"), seeded);
     let folder = state.load_repository_record(&repo_id).expect("record");
     fs::write(Path::new(&folder.summary.path).join("a.txt"), "换了内容").expect("file");
     state

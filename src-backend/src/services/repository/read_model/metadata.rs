@@ -39,10 +39,14 @@ pub(in super::super) fn write_metadata_for_asset_in_transaction(
             if key == whole_folder::FOLDER_LEVELS_KEY && target_asset_id != asset_id {
                 continue;
             }
+            // 文件名不盖插件已经读出来的标题。
+            let seeded = origins.get(key).is_some_and(|by| by == FILENAME_ORIGIN);
+            let known = before.origins.get(key).filter(|_| seeded);
+            if known.is_some_and(|by| by != FILENAME_ORIGIN) {
+                continue;
+            }
             match origins.get(key) {
-                Some(by) => {
-                    asset_store::fill_metadata(tx, &target_asset_id, key, value, by, &now)?
-                }
+                Some(by) => asset_store::fill_metadata(tx, &target_asset_id, key, value, by, &now)?,
                 None => asset_store::put_metadata(tx, &target_asset_id, key, value, &now)?,
             }
         }

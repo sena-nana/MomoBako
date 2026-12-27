@@ -70,6 +70,21 @@ fn eagle_import_copies_the_sample_library_into_the_repository() {
         !response.snapshot.entries.is_empty(),
         "导入结果要带上目录快照"
     );
+    // 说文件本身的几项记成 Eagle 填的，用户在 Eagle 里写的没有来源。
+    let filled = |key: &str| {
+        rusqlite::Connection::open(repo_root.join(".momo/metadata.db"))
+            .and_then(|connection| {
+                connection
+                    .prepare("SELECT DISTINCT filled_by FROM metadata WHERE key = ?1")?
+                    .query_map([key], |row| row.get::<_, Option<String>>(0))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .expect("origins")
+    };
+    let importer = Some("eagle-importer".to_string());
+    assert!(filled("width").contains(&importer));
+    assert!(!filled("comment").contains(&importer));
+    assert_eq!(filled("tagGroups"), [None]);
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 

@@ -12,10 +12,11 @@ use serde_json::{json, Value};
 
 use super::protocols::*;
 use crate::services::repository::{
-    copy_entries, download_playlist_with_progress_cancellable, import_eagle_library,
-    CancellationCheck, DownloaderPlaylistRequest, EntryDeleteRequest, EntryDeleteResponse,
-    EntryPlaybackProgressEvent, EntryPlaybackRequest, Gather, GatherProgress, Lookup,
-    LookupProgress, MetadataLookupRequest, NeverCancelled, PluginLookupHost, RepositoryState,
+    copy_entries, download_playlist_with_progress_cancellable, draw_until_current,
+    import_eagle_library, CancellationCheck, DownloaderPlaylistRequest, EntryDeleteRequest,
+    EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest, Gather, GatherProgress,
+    Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled, PluginLookupHost,
+    RepositoryState,
 };
 use crate::services::runtime::{sync_watched_paths, RepositoryRuntime};
 
@@ -166,8 +167,10 @@ impl<'a> RepositoryTaskExecutor<'a> {
                 task,
                 events,
                 decode_request(task).and_then(|request| {
-                    let prepared = self.runtime.repository_state.prepare_thumbnail(&request);
-                    self.write(|state| state.store_thumbnail(request, prepared))
+                    draw_until_current(
+                        || Ok(self.runtime.repository_state.prepare_thumbnail(&request)),
+                        |prepared| self.write(|state| state.store_thumbnail(&request, prepared)),
+                    )
                 }),
             ),
             PROTOCOL_PLAYBACK_PREPARE => self.prepare_playback(task, events),

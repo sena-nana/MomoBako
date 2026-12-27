@@ -82,6 +82,17 @@ impl From<String> for Failure {
     }
 }
 
+/// 测试里在 `at` 这一刻把盯着的文件夹都看一遍，不等真的过那么久。
+#[cfg(test)]
+pub(crate) fn look_at_watched(state: &RepositoryState, at: std::time::Instant) {
+    let look = self::watch::Look {
+        everything: true,
+        ..Default::default()
+    };
+    let passed = state.watching.pass(state, &|work| work(), at, &look);
+    passed.expect("pass");
+}
+
 /// 要收的一件，宿主自己的说法。界面来的请求由 [`GatherItem`] 换成它。
 #[derive(Debug, Clone)]
 pub(super) struct Wanted {

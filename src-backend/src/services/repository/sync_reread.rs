@@ -1,13 +1,15 @@
 //! 文件内容变了以后，把插件填的字段重读一遍；用户填的不动。
 //!
 //! 算法：
-//! 1. 问插件以前先认出哪些文件要重读（[`RereadPlan`]）。大小和修改时间都没变的不看；变了的算一次内容哈希，
+//! 1. 问插件以前先认出哪些文件要重读（[`RereadPlan`]）。大小和修改时间都没变的不看（刚收进来的带着算好的哈希，照样比）；变了的算一次内容哈希，
 //!    真的不同才算换了内容，只碰过时间的不算。上次没等到答复的（`metadata.stale`）也在内，它们有部分索引，
 //!    不用翻整张表。
-//! 2. 要重读的文件当成第一次见到来问插件，不告诉它现有的元数据。
-//! 3. 写素材的同一个事务里结算（[`settle`]）：答复里有的换上新值，答过却没有的删掉，填它的插件没答上来的
-//!    留着旧值、记成等着重读，下次同步再问那个插件。
-//! 4. 有实际变化才给素材升版本、写一条修订（[`Rereading::finish`]）。不进操作记录，搜索索引由触发器跟上。
+//! 2. 要重读的文件当成第一次见到来问插件，它自己以前填的单独放着，用户和别的插件填的照样告诉它。
+//! 3. 写素材的同一个事务里结算（[`settle`]）：答复里有的换上新值；读过却没有的删掉（不是这种文件、文件坏了也算
+//!    读过）；说这次没读成的、整个没答上来的留着旧值、记成等着重读，下次同步再问那个插件。
+//!    以前的插件漏掉一个文件不说原因，旧值留着但不再问，不然每次同步都要重开一遍。
+//! 4. 有实际变化才给素材升版本、写一条修订（[`Rereading::finish`]），连着几次重读并成一条。不进操作记录，
+//!    搜索索引由触发器跟上。
 
 use std::collections::BTreeSet;
 
@@ -36,6 +38,8 @@ impl Reread {
 #[derive(Default)]
 pub(super) struct RereadPlan {
     files: BTreeMap<String, Reread>,
+    /// 这些文件上每个字段是谁填的。
+    origins: BTreeMap<String, Origins>,
     /// 为了比内容已经算过的哈希，写素材时接着用，不算第二遍。
     hashes: BTreeMap<String, String>,
     /// 现在能给默认值的插件。填过字段、后来卸掉或停用的不在里面。
@@ -60,7 +64,9 @@ impl RereadPlan {
             let resized = record.size_bytes != file.size_bytes;
             let touched = resized || record.modified_at != file.modified_at;
             let mut changed = false;
-            if touched && !file.is_virtual {
+            // 刚写进来的带着算好的哈希，大小和时间碰巧一样也比得出来。
+            let told = file.known_hash.is_some() && file.known_hash != record.hash;
+            if (touched || told) && !file.is_virtual {
                 cancellation.checkpoint().map_err(cancellation_sql_error)?;
                 let hash = discovered_file_content_hash(file, None)?;
                 // 旧记录没有内容哈希时，只有大小不同才说得准。
@@ -76,6 +82,8 @@ impl RereadPlan {
                 owed.remove(&record.asset_id).map(Reread::Owed)
             };
             if let Some(reread) = reread {
+                let origins = load_origins(tx, &record.asset_id)?;
+                plan.origins.insert(file.relative_path.clone(), origins);
                 plan.files.insert(file.relative_path.clone(), reread);
             }
         }
@@ -92,6 +100,11 @@ impl RereadPlan {
     /// 这条路径要不要重读。
     pub(super) fn reread(&self, path: &str) -> Option<&Reread> {
         self.files.get(path)
+    }
+
+    /// 要重读的文件上每个字段是谁填的，不用重读的是空的。
+    pub(super) fn origins(&self, path: &str) -> Origins {
+        self.origins.get(path).cloned().unwrap_or_default()
     }
 
     /// 写这个文件的素材时要用的：插件的答复、算好的哈希、怎么重读。
@@ -193,6 +206,9 @@ impl<'a> Rereading<'a> {
             operation: "metadata.reread",
             source: "sync",
         };
+        if extend_last_revision(tx, &revision, &after)? {
+            return Ok(());
+        }
         record_revision(tx, &revision, self.before, after)
     }
 }
@@ -200,7 +216,7 @@ impl<'a> Rereading<'a> {
 /// 按答复处理一个素材等着重读的字段。新出现的字段由后面的默认值补上。
 ///
 /// 填它的插件答过：有新值就换，没有就删。填它的插件没答上来就不动，哪怕别的插件给了同名的值，不然它答上来时
-/// 已经轮不到它。填它的插件已经不在了的，内容变了而且别的插件读过才照样处理；内容没变时旧值没有错，留着。
+/// 已经轮不到它。填它的插件已经不在了的，内容变了而且别的插件读出了东西才照样处理；内容没变时旧值没有错，留着。
 fn settle(
     tx: &Transaction<'_>,
     asset_id: &str,
@@ -215,9 +231,13 @@ fn settle(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut answer = update.answer.cloned().unwrap_or_default();
-    let read = update.changed() && !answer.answered.is_empty();
     if update.reread.is_some_and(|reread| reread.asks(HOST_ORIGIN)) {
-        answer.answered.insert(HOST_ORIGIN.to_string());
+        // 画面解不开时主色和色板留着旧的，内容不变就不再试。
+        if palette.is_empty() {
+            answer.silent.insert(HOST_ORIGIN.to_string());
+        } else {
+            answer.answered.insert(HOST_ORIGIN.to_string());
+        }
         if let Some(primary) = palette.first() {
             for (key, value) in [
                 ("color", serde_json::json!(primary)),
@@ -229,9 +249,14 @@ fn settle(
             }
         }
     }
+    let read = update.changed() && !answer.fields.is_empty();
     let mut kept = Vec::new();
     for (key, owner) in stale {
         let owner = owner.unwrap_or_default();
+        if answer.silent.contains(&owner) {
+            asset_store::keep_stale_metadata(tx, asset_id, &key)?;
+            continue;
+        }
         let known = owner == HOST_ORIGIN || update.providers.contains(&owner);
         let settled = answer.answered.contains(&owner) || (!known && read);
         match answer.fields.get(&key) {
@@ -244,7 +269,8 @@ fn settle(
             None => asset_store::remove_metadata(tx, asset_id, &key)?,
         }
     }
-    if !kept.is_empty() {
+    // 还欠着的以后每次同步都会再问，只在内容刚变的这次提醒。
+    if update.changed() && !kept.is_empty() {
         crate::app_log!(
             "warn",
             "repository.sync",

@@ -79,7 +79,7 @@ fn drafts_are_numbered_and_known_files_are_not_read_again() {
     let draft = |number: u32| json!({ "draftTitle": "海报", "draftNumber": number });
     assert_eq!(read[0], draft(1));
     assert_eq!(read[2], draft(3));
-    assert_eq!((&read[3], &read[4]), (&json!({}), &json!({})));
+    assert_eq!((&read[3], &read[4]), (&Value::Null, &Value::Null));
     assert_eq!(read[5], json!({ "draftTitle": "坏的", "draftNumber": 3 }));
 }
 

@@ -133,6 +133,7 @@ impl InspectState {
         self.in_flight = Some(SaveInFlight {
             asset_id: asset_id.clone(),
             sent: self.draft.clone(),
+            baseline: self.baseline.clone(),
             // 退回去的那一步改没改标签事先不知道，按改了算，摘要跟着重读。
             tags_written: true,
         });

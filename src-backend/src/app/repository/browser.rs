@@ -1,11 +1,11 @@
 //! File-browser orchestration for repository entries and trash operations.
 
 use crate::services::repository::{
-    is_archive_path, read_dropped_page, read_dropped_text, DroppedPage, FileBatchRenameRequest,
-    FileBatchRenameResponse, FileBrowserRequest, FileBrowserSnapshot, FileCreateRequest,
-    FileRenameRequest, FolderTagsRequest, OperationAction, OperationSummary, OrganizePlanSummary,
-    OrganizePreviewRequest, OrganizePreviewResponse, RepositoryTreeSnapshot, ThumbnailRequest,
-    ThumbnailResponse, TrashMutationRequest, WatchRule, WatchRuleRequest,
+    draw_until_current, is_archive_path, read_dropped_page, read_dropped_text, DroppedPage,
+    FileBatchRenameRequest, FileBatchRenameResponse, FileBrowserRequest, FileBrowserSnapshot,
+    FileCreateRequest, FileRenameRequest, FolderTagsRequest, OperationAction, OperationSummary,
+    OrganizePlanSummary, OrganizePreviewRequest, OrganizePreviewResponse, RepositoryTreeSnapshot,
+    ThumbnailRequest, ThumbnailResponse, TrashMutationRequest, WatchRule, WatchRuleRequest,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -146,10 +146,15 @@ impl FileBrowserService {
         if is_archive_path(&request.path) {
             return self.archive_thumbnail(request);
         }
-        let prepared = self
-            .runtime
-            .read(|state| Ok(state.prepare_thumbnail(&request)))?;
-        self.runtime
-            .write(move |state| state.store_thumbnail(request, prepared))
+        draw_until_current(
+            || {
+                self.runtime
+                    .read(|state| Ok(state.prepare_thumbnail(&request)))
+            },
+            |prepared| {
+                self.runtime
+                    .write(|state| state.store_thumbnail(&request, prepared))
+            },
+        )
     }
 }

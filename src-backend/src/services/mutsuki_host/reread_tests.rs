@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use image::codecs::gif::GifEncoder;
 use serde_json::json;
@@ -12,8 +12,9 @@ use super::image_decoder_tests::{picture, Library};
 use super::ui_call_tests::{manifest, PLUGIN_ID};
 use super::*;
 use crate::services::repository::{
-    AssetDetail, FileCopyRequest, FileRenameRequest, MetadataUpdateRequest, NeverCancelled,
-    OperationAction, OperationRequest, SyncRequest, ThumbnailRequest,
+    copy_entries, look_at_watched, test_support, AssetDetail, FileCopyRequest, FileRenameRequest,
+    MetadataUpdateRequest, NeverCancelled, OperationAction, OperationRequest, SyncRequest,
+    ThumbnailRequest, WatchRuleRequest,
 };
 
 /// 读内容的假插件和一个文件，已经同步过一次。
@@ -184,7 +185,12 @@ fn changed_content_is_read_again_and_edits_stay() {
         assert_eq!(fields["year"], by_plugin(json!("2000")));
         assert_eq!(fields["genre"], (json!("我的"), None));
         assert!(!fields.contains_key("album"), "新内容没有的字段要消失");
-        assert_eq!(fields["title"], (json!("a.facts"), None), "标题回到文件名");
+        let seeded = Some("momobako.filename".to_string());
+        assert_eq!(
+            fields["title"],
+            (json!("a.facts"), seeded),
+            "标题回到文件名"
+        );
         assert!(library.waiting().is_empty());
         let detail = library.detail("a.facts");
         assert_eq!(detail.summary.version, version + 1);
@@ -205,6 +211,58 @@ fn changed_content_is_read_again_and_edits_stay() {
     }
 }
 
+/// 收过以后又长大的换掉库里那件：编号不变，自动信息按新内容重读，用户改过的留着；撤销换回旧内容也重读。
+#[test]
+fn a_watched_file_that_grew_is_read_again_and_so_is_its_undo() {
+    let library = library("reread-grown", "别的.facts", b"format=x");
+    let outside = library.folder.parent().expect("上一层").join("盯着");
+    fs::create_dir_all(&outside).expect("文件夹");
+    let original = outside.join("a.facts");
+    let state = &library.fixture.runtime.repository_state;
+    state
+        .save_watch_rule(WatchRuleRequest {
+            repo_id: library.fixture.repo_id.clone(),
+            source_path: outside.to_string_lossy().into_owned(),
+            ..WatchRuleRequest::default()
+        })
+        .expect("盯着");
+    // 定规则以前就在的不收。
+    fs::write(&original, BEFORE).expect("来源");
+    let start = Instant::now();
+    let look = |seconds| look_at_watched(state, start + Duration::from_secs(seconds));
+    look(0);
+    look(2);
+    let first = library.detail("a.facts").summary.asset_id;
+    assert_eq!(library.fields("a.facts")["artist"], by_plugin(json!("甲")));
+    library.edit("a.facts", "genre", json!("我的"));
+
+    fs::write(&original, format!("{BEFORE}\nartist=乙\nyear=2000")).expect("长大");
+    look(10);
+    look(60);
+    let fields = library.fields("a.facts");
+    assert_eq!(library.detail("a.facts").summary.asset_id, first);
+    assert_eq!(fields["artist"], by_plugin(json!("乙")));
+    assert_eq!(fields["year"], by_plugin(json!("2000")));
+    assert_eq!(fields["genre"], (json!("我的"), None));
+    assert!(library.waiting().is_empty());
+
+    // 盯着收的不归 Ctrl+Z 管，从操作记录里撤。
+    let repo_id = library.fixture.repo_id.clone();
+    let collected = state.list_operations(&repo_id).expect("操作记录").remove(0);
+    let undo = OperationRequest {
+        repo_id,
+        action: OperationAction::Undo,
+        operation_id: Some(collected.operation_id),
+    };
+    let undone = state.apply_operation(undo, &NeverCancelled, &mut |_| Ok(()));
+    assert!(undone.expect("撤销").failures.is_empty());
+    let fields = library.fields("a.facts");
+    assert_eq!(library.detail("a.facts").summary.asset_id, first);
+    assert_eq!(fields["artist"], by_plugin(json!("甲")));
+    assert!(!fields.contains_key("year"));
+    assert_eq!(fields["genre"], (json!("我的"), None));
+}
+
 /// 复制出来的是新素材，从头读；改名和移动还是原来的素材，来源跟着走。
 #[test]
 fn copies_are_read_afresh_and_moves_keep_who_filled_them() {
@@ -217,17 +275,13 @@ fn copies_are_read_afresh_and_moves_keep_who_filled_them() {
     library.sync();
     let state = &library.fixture.runtime.repository_state;
     let repo_id = library.fixture.repo_id.clone();
-    state
-        .copy_entries_cancellable(
-            FileCopyRequest {
-                repo_id: repo_id.clone(),
-                source_paths: vec!["a.facts".to_string()],
-                parent_path: Some("别处".to_string()),
-                mode: Some("copy".to_string()),
-            },
-            &NeverCancelled,
-        )
-        .expect("复制");
+    let copy = FileCopyRequest {
+        repo_id: repo_id.clone(),
+        source_paths: vec!["a.facts".to_string()],
+        parent_path: Some("别处".to_string()),
+        mode: Some("copy".to_string()),
+    };
+    copy_entries(&test_support::gather_on(state), copy).expect("复制");
     library.sync();
     assert_eq!(
         library.fields("别处/a.facts")["genre"],
@@ -286,6 +340,84 @@ fn an_unanswered_file_keeps_its_old_values() {
     let fields = library.fields("a.facts");
     assert_eq!(fields["artist"], by_plugin(json!("乙")));
     assert!(!fields.contains_key("album"));
+    assert!(library.waiting().is_empty());
+}
+
+/// 用户把标题写成文件名或者清空，就是要它这样：改别的字段再撤销、文件换内容，插件都不能盖掉。
+#[test]
+fn a_title_the_user_chose_is_never_replaced() {
+    for (at, title) in ["a.facts", "a", ""].into_iter().enumerate() {
+        let library = library(&format!("reread-title-{at}"), "a.facts", BEFORE.as_bytes());
+        library.edit("a.facts", "title", json!(title));
+        library.edit("a.facts", "artist", json!("丙"));
+        library.undo();
+        library.sync();
+        assert_eq!(library.fields("a.facts")["artist"], by_plugin(json!("甲")));
+        assert_eq!(library.fields("a.facts")["title"], (json!(title), None));
+        library.rewrite("a.facts", "format=新\ntitle=新歌".as_bytes(), 60);
+        library.sync();
+        assert_eq!(library.fields("a.facts")["title"], (json!(title), None));
+        // 改标题那一步也撤掉，标题又归插件管。
+        library.undo();
+        library.sync();
+        assert_eq!(library.fields("a.facts")["title"], by_plugin(json!("新歌")));
+    }
+}
+
+/// 新内容没有标题时回到文件名，再换成有标题的又跟着换。连着几次重读只有一条修订。
+#[test]
+fn rereads_in_a_row_are_one_revision() {
+    let library = library("reread-merged", "a.facts", BEFORE.as_bytes());
+    for (at, content) in [AFTER, "format=再新\ntitle=新歌"].into_iter().enumerate() {
+        library.rewrite("a.facts", content.as_bytes(), 60 * (at as u64 + 1));
+        library.sync();
+    }
+    assert_eq!(library.fields("a.facts")["title"], by_plugin(json!("新歌")));
+    let detail = library.detail("a.facts");
+    let rereads = detail.revisions.iter();
+    let rereads = rereads.filter(|revision| revision.operation == "metadata.reread");
+    let rereads = rereads.collect::<Vec<_>>();
+    assert_eq!(rereads.len(), 1);
+    assert_eq!(rereads[0].before["title"], "歌");
+    assert_eq!(rereads[0].after["title"], "新歌");
+}
+
+/// 新内容坏了，读过没有字段：以前填的去掉，以后每次同步都不再问。
+#[test]
+fn a_broken_file_loses_its_fields_once() {
+    let library = library("reread-broken", "a.facts", BEFORE.as_bytes());
+    library.rewrite("a.facts", b"broken", 60);
+    library.sync();
+    let fields = library.fields("a.facts");
+    assert!(!fields.contains_key("artist") && !fields.contains_key("format"));
+    assert!(library.waiting().is_empty());
+}
+
+/// 以前的插件漏掉一个文件不说原因：旧值留着，不再问。
+#[test]
+fn an_old_plugin_that_skips_a_file_is_not_asked_again() {
+    let library = library("reread-old", "a.facts", BEFORE.as_bytes());
+    let before = library.fields("a.facts");
+    for name in ["hold", "old"] {
+        fs::write(library.folder.join(name), "").expect("标记");
+    }
+    library.rewrite("a.facts", AFTER.as_bytes(), 60);
+    for _ in 0..3 {
+        library.sync();
+    }
+    assert_eq!(library.fields("a.facts"), before);
+    assert!(library.waiting().is_empty());
+    assert_eq!(library.calls().len(), 2);
+}
+
+/// 新内容解不开画面时，主色和色板留着旧的。
+#[test]
+fn colours_stay_when_the_picture_cannot_be_decoded() {
+    let library = library("reread-colours", "a.gif", &gif(&[[230, 20, 20]]));
+    let palette = library.fields("a.gif")["palette"].clone();
+    library.rewrite("a.gif", b"GIF89a", 60);
+    library.sync();
+    assert_eq!(library.fields("a.gif")["palette"], palette);
     assert!(library.waiting().is_empty());
 }
 

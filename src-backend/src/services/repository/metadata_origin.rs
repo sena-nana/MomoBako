@@ -8,6 +8,14 @@ use super::*;
 /// 宿主自己从画面里取的：主色、色板和缩略图色板。
 pub(super) const HOST_ORIGIN: &str = "momobako.host";
 
+/// 入库时种的文件名标题。插件认出真正的标题时只换掉它；用户自己写成文件名或清空的没有来源，不换。
+pub(super) const FILENAME_ORIGIN: &str = "momobako.filename";
+
+/// 这一项的来源会不会重读：缩略图色板跟着缩略图走，文件名标题本来就等着被换掉。
+pub(super) fn can_be_reread(key: &str, filled_by: Option<&str>) -> bool {
+    key != THUMBNAIL_PALETTE && filled_by.is_some_and(|by| by != FILENAME_ORIGIN)
+}
+
 /// 缩略图的色板跟着缩略图走，不归重读管。
 pub(super) const THUMBNAIL_PALETTE: &str = "thumbnailPalette";
 
@@ -22,17 +30,23 @@ pub(super) struct MetadataState {
 
 impl MetadataState {
     pub(super) fn load(tx: &Transaction<'_>, asset_id: &str) -> Result<Self, rusqlite::Error> {
-        let origins = tx
-            .prepare_cached(
-                "SELECT key, filled_by FROM metadata WHERE asset_id = ?1 AND filled_by IS NOT NULL",
-            )?
-            .query_map([asset_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_, _>>()?;
         Ok(Self {
             values: load_metadata_map_from_transaction(tx, asset_id)?,
-            origins,
+            origins: load_origins(tx, asset_id)?,
         })
     }
+}
+
+/// 一个素材每个字段是谁填的。
+pub(super) fn load_origins(
+    tx: &Transaction<'_>,
+    asset_id: &str,
+) -> Result<Origins, rusqlite::Error> {
+    tx.prepare_cached(
+        "SELECT key, filled_by FROM metadata WHERE asset_id = ?1 AND filled_by IS NOT NULL",
+    )?
+    .query_map([asset_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+    .collect()
 }
 
 /// 修订里存的前后两份来源。
@@ -52,6 +66,12 @@ pub(super) struct NewRevision<'a> {
     pub(super) source: &'a str,
 }
 
+/// 修订里存的一份元数据。
+fn values_json(values: &BTreeMap<String, serde_json::Value>) -> Result<String, rusqlite::Error> {
+    serde_json::to_string(values)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+}
+
 /// 写一条修订：改之前是什么样，改之后是什么样。
 pub(super) fn record_revision(
     tx: &Transaction<'_>,
@@ -59,10 +79,6 @@ pub(super) fn record_revision(
     before: MetadataState,
     after: MetadataState,
 ) -> Result<(), rusqlite::Error> {
-    let json = |values: &BTreeMap<String, serde_json::Value>| {
-        serde_json::to_string(values)
-            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
-    };
     tx.prepare_cached(
         r#"
         INSERT INTO revisions (
@@ -78,41 +94,65 @@ pub(super) fn record_revision(
         revision.asset_id,
         revision.at,
         revision.operation,
-        json(&before.values)?,
-        json(&after.values)?,
+        values_json(&before.values)?,
+        values_json(&after.values)?,
         revision.source,
         origins_json(before.origins, after.origins)?,
     ])?;
     Ok(())
 }
 
-/// 修订的来源一栏。两边都没有时留空。
-pub(super) fn origins_json(
-    before: Origins,
-    after: Origins,
-) -> Result<Option<String>, rusqlite::Error> {
-    if before.is_empty() && after.is_empty() {
-        return Ok(None);
-    }
+/// 素材最近一条修订也是同一种自动改动时并进去，只换掉它改之后的样子，不多写一条。返回有没有并成。
+pub(super) fn extend_last_revision(
+    tx: &Transaction<'_>,
+    revision: &NewRevision<'_>,
+    after: &MetadataState,
+) -> Result<bool, rusqlite::Error> {
+    let last = tx
+        .prepare_cached(
+            "SELECT revision_id, operation FROM revisions WHERE asset_id = ?1
+             ORDER BY rowid DESC LIMIT 1",
+        )?
+        .query_row([revision.asset_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .optional()?;
+    let Some((last, _)) = last.filter(|(_, operation)| operation == revision.operation) else {
+        return Ok(false);
+    };
+    let before = load_revision_origins(tx, &last)?.unwrap_or_default().before;
+    tx.prepare_cached(
+        "UPDATE revisions SET after_json = ?2, timestamp = ?3, filled_by_json = ?4
+         WHERE revision_id = ?1",
+    )?
+    .execute(params![
+        last,
+        values_json(&after.values)?,
+        revision.at,
+        origins_json(before, after.origins.clone())?,
+    ])?;
+    Ok(true)
+}
+
+/// 修订的来源一栏。两边都没有时也写，空着的一栏只表示以前没有记。
+pub(super) fn origins_json(before: Origins, after: Origins) -> Result<String, rusqlite::Error> {
     serde_json::to_string(&RevisionOrigins { before, after })
-        .map(Some)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
 }
 
-/// 一条修订记下的来源。以前的修订没有这一栏，都当成说不清。
+/// 一条修订记下的来源。以前的修订没有这一栏，交回空。
 pub(super) fn load_revision_origins(
     connection: &Connection,
     revision_id: &str,
-) -> Result<RevisionOrigins, rusqlite::Error> {
+) -> Result<Option<RevisionOrigins>, rusqlite::Error> {
     let stored = connection
         .prepare_cached("SELECT filled_by_json FROM revisions WHERE revision_id = ?1")?
         .query_row([revision_id], |row| row.get::<_, Option<String>>(0))
         .optional()?
         .flatten();
-    let Some(stored) = stored else {
-        return Ok(RevisionOrigins::default());
-    };
-    serde_json::from_str(&stored)
+    stored
+        .map(|stored| serde_json::from_str(&stored))
+        .transpose()
         .map_err(|error| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(error)))
 }
 
@@ -128,7 +168,8 @@ pub(super) fn has_origin_columns(connection: &Connection) -> Result<bool, rusqli
         .query_row([], |row| row.get(0))
 }
 
-/// 给旧库补上来源这几列，已经有的不动。以前的值都是说不清，当成用户填的。
+/// 给旧库补上来源这几列，已经有的不动。以前的值都是说不清，当成用户填的；
+/// 只有查得出从没动过的文件名标题认成宿主种的。
 pub(super) fn add_origin_columns(connection: &Connection) -> Result<(), rusqlite::Error> {
     for (table, column, definition) in [
         ("metadata", "filled_by", "TEXT"),
@@ -143,6 +184,9 @@ pub(super) fn add_origin_columns(connection: &Connection) -> Result<(), rusqlite
                 &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
                 [],
             )?;
+            if column == "filled_by" {
+                asset_store::claim_seeded_titles(connection)?;
+            }
         }
     }
     // 等着重读的平时一条也没有，只给它们建索引，同步时不用翻整张表。

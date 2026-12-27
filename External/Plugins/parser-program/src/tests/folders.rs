@@ -198,6 +198,23 @@ fn what_the_user_has_is_kept() {
     assert_eq!(library.fields("Foo/Foo.exe")["folderLevels"], 1);
 }
 
+/// 内容变了的主文件重读：还是它代表整个文件夹；用户恢复成普通文件夹的不再合起来，只当它自己。
+#[test]
+fn a_changed_main_file_respects_what_the_user_chose() {
+    let library = Library::new("reread");
+    portable(&library, "Foo");
+    library.put("Foo/Foo.exe", program("Foo", "V", "3.0"));
+    let filled = json!({ "folderLevels": 1, "title": "Foo", "version": "2.0" });
+    let whole = library.sync_changed(&[("Foo/Foo.exe", json!({ "rating": 0 }), Some(filled))]);
+    assert_eq!(whole["Foo/Foo.exe"]["folderLevels"], 1);
+    assert_eq!(whole["Foo/Foo.exe"]["version"], "3.0");
+    let filled = json!({ "title": "Foo", "version": "2.0" });
+    let plain =
+        library.sync_changed(&[("Foo/Foo.exe", json!({ "folderLevels": -1 }), Some(filled))]);
+    assert_eq!(plain["Foo/Foo.exe"]["folderLevels"], Value::Null);
+    assert_eq!(plain["Foo/Foo.exe"]["version"], "3.0");
+}
+
 /// 记着的答案在文件夹变了以后作废。
 #[test]
 fn a_changed_folder_is_looked_at_again() {

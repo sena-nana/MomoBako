@@ -4,15 +4,59 @@ use super::*;
 use crate::services::mutsuki_host::{self, ReaderKind};
 use crate::services::{audio_tags, external_tools, image_codec, media_probe};
 
-/// 解码插件解出的缩略图画面，或者解不开的原因；不归插件解的为空。
+/// 插件画出的缩略图画面，或者画不出的原因；不归插件画的为空。
+pub(super) type DrawnThumbnail = Option<Result<image::DynamicImage, String>>;
+
+/// 取写锁以前准备好的缩略图。等插件可能要几十秒，不能占着资源库的写锁等
+/// （`RepositoryState::prepare_thumbnail`）。
 ///
-/// 等插件可能要几十秒，不能占着资源库的写锁等，所以在取锁以前解好（`RepositoryState::prepare_thumbnail`）。
-pub(crate) type PreparedThumbnail = Option<Result<image::DynamicImage, String>>;
+/// 准备的时候文件可能换了内容，所以记着动手以前看到的大小和修改时间，写的时候对不上就不用。
+#[derive(Default)]
+pub(crate) struct PreparedThumbnail {
+    pub(super) drawn: DrawnThumbnail,
+    pub(super) source: Option<SourceMark>,
+    /// 因为已经有缩略图才没有画。
+    pub(super) existing: bool,
+}
+
+/// 源文件的大小和修改时间。
+pub(super) type SourceMark = (u64, Option<std::time::SystemTime>);
+
+/// 看一眼源文件，看不到时为空。
+pub(super) fn source_mark(path: &Path) -> Option<SourceMark> {
+    let info = fs::metadata(path).ok()?;
+    Some((info.len(), info.modified().ok()))
+}
+
+/// 准备缩略图再写进去，准备好以后文件又变了就重来，一直在变就算了，下次要的时候再画。
+///
+/// `store` 交回空表示准备好的已经不能用。
+pub(crate) fn draw_until_current(
+    prepare: impl Fn() -> Result<PreparedThumbnail, String>,
+    store: impl Fn(PreparedThumbnail) -> Result<Option<ThumbnailResponse>, String>,
+) -> Result<ThumbnailResponse, String> {
+    for _ in 0..MAX_DRAWS {
+        if let Some(response) = store(prepare()?)? {
+            return Ok(response);
+        }
+    }
+    crate::app_log!(
+        "warn",
+        "thumbnail",
+        "sourceKeepsChanging",
+        "画缩略图的时候文件一直在变，这次没有画成。",
+        serde_json::json!({ "draws": MAX_DRAWS })
+    );
+    Err("文件一直在变，缩略图没有画成".to_string())
+}
+
+/// 一次请求最多画几遍。
+const MAX_DRAWS: usize = 3;
 
 /// 生成缩略图时除了源文件还要用到的。
 #[derive(Default)]
 pub(super) struct ThumbnailSource {
-    pub prepared: PreparedThumbnail,
+    pub prepared: DrawnThumbnail,
     /// 元数据里有页数：普通压缩包这时才当书读，封面是第一页。
     pub paged: bool,
     /// 音频找封面能往上看几层文件夹，见 [`cover_climb`]。

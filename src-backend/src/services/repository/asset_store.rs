@@ -461,7 +461,8 @@ pub(super) fn replace_metadata<'a>(
     Ok(())
 }
 
-/// 文件内容变了：插件填过的都等着重读，来源镜像 `mirror` 每次同步自己会重写，缩略图色板跟着缩略图走。
+/// 文件内容变了：插件填过的都等着重读。来源镜像 `mirror` 每次同步自己会重写，文件名标题和缩略图色板不归重读管
+/// （[`can_be_reread`]）。
 pub(super) fn mark_metadata_stale(
     connection: &Connection,
     asset_id: &str,
@@ -471,10 +472,47 @@ pub(super) fn mark_metadata_stale(
         .prepare_cached(
             r#"
             UPDATE metadata SET stale = 1
-            WHERE asset_id = ?1 AND filled_by IS NOT NULL AND filled_by != ?2 AND key != ?3
+            WHERE asset_id = ?1 AND filled_by IS NOT NULL AND filled_by NOT IN (?2, ?3)
+              AND key != ?4
             "#,
         )?
-        .execute([asset_id, mirror, THUMBNAIL_PALETTE])?;
+        .execute([asset_id, mirror, FILENAME_ORIGIN, THUMBNAIL_PALETTE])?;
+    Ok(())
+}
+
+/// 这一项不用再等重读，值留着。
+pub(super) fn keep_stale_metadata(
+    connection: &Connection,
+    asset_id: &str,
+    key: &str,
+) -> Result<(), rusqlite::Error> {
+    connection
+        .prepare_cached("UPDATE metadata SET stale = 0 WHERE asset_id = ?1 AND key = ?2")?
+        .execute([asset_id, key])?;
+    Ok(())
+}
+
+/// 刚加上来源一列的旧库：把从没动过的文件名标题认成宿主种的，插件以后读出标题才换得掉。
+///
+/// 三样都对得上才认：还是第一版、就是现在的文件名、没有一条修订改过标题。撤销和恢复会把版本退回第一版，
+/// 但都留着修订。对不上的一律当成用户的。
+pub(super) fn claim_seeded_titles(connection: &Connection) -> Result<(), rusqlite::Error> {
+    connection.execute(
+        r#"
+        UPDATE metadata SET filled_by = ?1
+        WHERE key = 'title' AND version = 1 AND filled_by IS NULL
+          AND CASE WHEN json_valid(value_json) THEN json_extract(value_json, '$') END =
+              (SELECT filename FROM assets WHERE assets.asset_id = metadata.asset_id)
+          AND NOT EXISTS (
+            SELECT 1 FROM revisions
+            WHERE revisions.asset_id = metadata.asset_id
+              AND CASE WHEN json_valid(before_json) THEN json_extract(before_json, '$.title') END
+                  IS NOT
+                  CASE WHEN json_valid(after_json) THEN json_extract(after_json, '$.title') END
+          )
+        "#,
+        [FILENAME_ORIGIN],
+    )?;
     Ok(())
 }
 

@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use momobako_mutsuki_plugin_sdk::{
-    candidates::{defaults_batch_with_entry, put_number, DefaultsEntry},
+    candidates::{defaults_batch_with_entry, put_number, read_once, DefaultsEntry},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
 };
 use serde::Deserialize;
@@ -51,7 +51,7 @@ struct ExtractRequest {
 pub fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
     match request.method.as_str() {
         "metadata.defaults.batch" => defaults_batch_with_entry(request, wanted, |entry, path| {
-            fields(&entry.path, &entry.extension, path)
+            read_once(path, || fields(&entry.path, &entry.extension, path))
         }),
         "book.list" => {
             let request: ListRequest = parse(request.payload)?;

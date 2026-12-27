@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::SystemTime;
 
 use momobako_mutsuki_plugin_sdk::{
-    candidates::{defaults_batch_with_entry, DefaultsEntry},
+    candidates::{defaults_batch_with_entry, read_once, DefaultsEntry},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
 };
 use serde::Deserialize;
@@ -102,9 +102,9 @@ thread_local! {
 
 pub fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
     match request.method.as_str() {
-        "metadata.defaults.batch" => {
-            defaults_batch_with_entry(request, wanted, |entry, path| fields(&entry.path, path))
-        }
+        "metadata.defaults.batch" => defaults_batch_with_entry(request, wanted, |entry, path| {
+            read_once(path, || fields(&entry.path, path))
+        }),
         "text.file" => save_file(payload(request)?),
         _ => {
             let method = request.method.clone();

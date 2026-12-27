@@ -115,7 +115,8 @@ pub fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
     let work = match request.method.as_str() {
         "metadata.defaults.batch" => {
             return defaults_batch_with_entry(request, wanted, |entry, path| {
-                let format = Format::of(&entry.extension).ok_or("不认得这种模型")?;
+                let format =
+                    Format::of(&entry.extension).ok_or_else(|| "不认得这种模型".to_string())?;
                 meta::read(format, path)
             });
         }

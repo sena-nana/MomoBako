@@ -344,8 +344,6 @@ fn defaults_come_from_the_name_and_the_info_file() {
                 "readingDirection": "rtl", "pageCount": 4,
             },
             "潮汐邮局/第3话.zip": { "title": "潮汐邮局", "chapterNumber": 3, "pageCount": 4 },
-            // 读过，不是漫画。
-            "潮汐邮局/第4话.zip": {},
         })
     );
 }

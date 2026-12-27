@@ -72,20 +72,33 @@ impl Library {
 
     /// 同步一批文件，每个带上它现有的元数据。
     fn sync_with(&self, files: &[(&str, Value)]) -> Value {
+        let files: Vec<_> = files
+            .iter()
+            .map(|(name, metadata)| (*name, metadata.clone(), None))
+            .collect();
+        self.sync_changed(&files)
+    }
+
+    /// 同上，第三项是内容变了的文件上这个插件以前填的。
+    fn sync_changed(&self, files: &[(&str, Value, Option<Value>)]) -> Value {
         let entries: Vec<_> = files
             .iter()
-            .map(|(name, metadata)| {
+            .map(|(name, metadata, reread)| {
                 let extension = name
                     .rsplit('/')
                     .next()
                     .and_then(|name| name.rsplit_once('.'));
-                json!({
+                let mut entry = json!({
                     "path": name,
                     "absolutePath": self.0.join(name),
                     "extension": extension.map_or("", |(_, end)| end).to_lowercase(),
                     "kind": "file",
                     "metadata": metadata,
-                })
+                });
+                if let Some(filled) = reread {
+                    entry["reread"] = filled.clone();
+                }
+                entry
             })
             .collect();
         let answer = handle_call(PluginCallEnvelope {
@@ -93,13 +106,7 @@ impl Library {
             payload: json!({ "entries": entries }),
             runtime: Default::default(),
         });
-        let mut answer = answer.expect("batch")["defaultsByPath"].take();
-        // 不是主文件的读过也没有字段，交回来是空的，测试只看有字段的。
-        answer
-            .as_object_mut()
-            .expect("fields")
-            .retain(|_, fields| fields != &json!({}));
-        answer
+        answer.expect("batch")["defaultsByPath"].clone()
     }
 
     /// 把全部文件一次交过去。

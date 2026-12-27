@@ -5,7 +5,9 @@ use serde_json::json;
 use super::ui_call_tests::{manifest, Fixture};
 use super::*;
 use crate::app::repository::RepositoryQueryService;
-use crate::services::repository::{FileReadRequest, SyncRequest, ThumbnailRequest};
+use crate::services::repository::{
+    draw_until_current, FileReadRequest, SyncRequest, ThumbnailRequest,
+};
 
 /// 声明了图片解码的假插件清单。
 fn decoder(extensions: &[&str]) -> Value {
@@ -147,6 +149,62 @@ impl Library {
             .and_then(|metadata| metadata.get("thumbnailPalette").cloned())
             .unwrap_or_default()
     }
+}
+
+/// 画好以后、写进去以前文件换了内容，或者当时有的缩略图已经被同步去掉：画好的不用，重新来。
+#[test]
+fn a_thumbnail_of_older_content_is_not_stored() {
+    let library = Library::new("decoder-late", &[("a.arq", &picture())]);
+    let state = &library.fixture.runtime.repository_state;
+    let request = ThumbnailRequest {
+        repo_id: library.fixture.repo_id.clone(),
+        path: "a.arq".to_string(),
+        action: Some("ensure".to_string()),
+        source_path: None,
+        source_url: None,
+        image_bytes: None,
+        media_type: None,
+    };
+    let rewrite = |extra: usize| {
+        let mut bytes = picture();
+        bytes.resize(bytes.len() + extra, 0);
+        fs::write(library.folder.join("a.arq"), bytes).unwrap();
+        state
+            .sync_repository(SyncRequest {
+                repo_id: library.fixture.repo_id.clone(),
+            })
+            .unwrap();
+    };
+    let old = state.prepare_thumbnail(&request);
+    rewrite(1);
+    assert!(state.store_thumbnail(&request, old).unwrap().is_none());
+
+    assert!(library.thumbnail("a.arq", "ensure").unwrap().is_some());
+    let existing = state.prepare_thumbnail(&request);
+    rewrite(2);
+    assert!(state.store_thumbnail(&request, existing).unwrap().is_none());
+
+    // 画的时候变了一次，重来就画成；一直在变的画几遍就停。
+    let draws = std::cell::Cell::new(0);
+    let draw = |changes: usize| {
+        draws.set(0);
+        draw_until_current(
+            || {
+                let prepared = state.prepare_thumbnail(&request);
+                draws.set(draws.get() + 1);
+                if draws.get() <= changes {
+                    rewrite(changes * 10 + draws.get());
+                }
+                Ok(prepared)
+            },
+            |prepared| state.store_thumbnail(&request, prepared),
+        )
+    };
+    assert!(draw(1).unwrap().thumbnail_path.is_some());
+    assert_eq!(draws.get(), 2);
+    rewrite(3);
+    assert!(draw(9).is_err());
+    assert_eq!(draws.get(), 3);
 }
 
 /// 让插件退出的文件只送一次；别的文件照常解。文件改过以后再试。

@@ -26,6 +26,7 @@ impl InspectState {
         self.in_flight = Some(SaveInFlight {
             asset_id: asset_id.clone(),
             sent: self.draft.clone(),
+            baseline: self.baseline.clone(),
             tags_written: metadata.contains_key("tagGroups"),
         });
         self.effects.push(InspectEffect::SaveMetadata {
@@ -173,10 +174,11 @@ impl InspectState {
     }
 
     /// 保存结果。结果按 `in_flight` 认素材：
-    /// - 是正在看的素材：成功时换上服务器的版本和元数据，发出以后才写进草稿的改动留着并接着保存；冲突时留住草稿、
-    ///   给「采用服务器版本」。
-    /// - 换选前写出去的上一个素材：不动当前素材的草稿、冲突和预览，当前素材等着写的补丁接着保存；
-    ///   上一个素材的冲突写进 `error`，由状态区报出来。
+    /// - 是正在看的素材：成功时换上服务器的版本和元数据，发出以后才写进草稿的改动留着并接着保存。
+    /// - 换选前写出去的上一个素材：不动当前素材的草稿、冲突和预览，当前素材等着写的补丁接着保存。
+    ///
+    /// 冲突是保存期间别处也写过这个素材，常见的是同步重读了文件。两边改的不是同一项时并起来重新保存；
+    /// 同一项两边都改过才算真的冲突：正在看的留住草稿、给「采用服务器版本」，上一个素材的写进 `error`，由状态区报出来。
     pub(super) fn note_metadata_result(&mut self, outcome: &str, detail: AssetDetail) {
         self.saving = false;
         let asset_id = detail.summary.asset_id.clone();
@@ -190,6 +192,9 @@ impl InspectState {
         }
         if self.asset_id.as_deref() != Some(asset_id.as_str()) {
             eprintln!("Nana 收到别的素材的元数据保存结果：{asset_id}（{outcome}）");
+            if outcome == "conflict" && self.resend_merged(flight, &detail) {
+                return;
+            }
             self.save_pending();
             if outcome == "conflict" {
                 self.error = format!("「{}」版本冲突，修改没有写入", detail.summary.filename);
@@ -197,6 +202,11 @@ impl InspectState {
             return;
         }
         if outcome == "conflict" {
+            if self.merge_server(&detail) {
+                eprintln!("Nana 元数据版本变了，改的不是同一项，并起来重新保存：{asset_id}");
+                self.save_pending();
+                return;
+            }
             eprintln!("Nana 元数据版本冲突：{asset_id}");
             self.conflict = "版本冲突，未写入".into();
             self.conflict_detail = Some(detail);
@@ -216,6 +226,50 @@ impl InspectState {
         self.conflict_detail = None;
         self.error.clear();
         self.save_pending();
+    }
+
+    /// 把别处写进来的改动并进正在编辑的草稿，换上新的版本号。同一项两边都改过时什么都不动，返回假。
+    pub(super) fn merge_server(&mut self, detail: &AssetDetail) -> bool {
+        let server = MetadataDraft::from_detail(detail);
+        if self.draft.collides(&self.baseline, &server) {
+            return false;
+        }
+        self.draft = self.draft.rebase(&self.baseline, &server);
+        self.baseline = server;
+        self.expected_version = detail.summary.version;
+        self.history.note(detail);
+        true
+    }
+
+    /// 换选前写出去的素材撞了版本：能并就照新的版本号重新发，返回发没发。
+    fn resend_merged(&mut self, flight: Option<SaveInFlight>, detail: &AssetDetail) -> bool {
+        let Some(flight) = flight else {
+            return false;
+        };
+        let server = MetadataDraft::from_detail(detail);
+        if flight.sent.collides(&flight.baseline, &server) {
+            return false;
+        }
+        let sent = flight.sent.rebase(&flight.baseline, &server);
+        let metadata = sent.to_metadata_map(&server);
+        if metadata.is_empty() {
+            self.save_pending();
+            return true;
+        }
+        self.saving = true;
+        self.in_flight = Some(SaveInFlight {
+            asset_id: flight.asset_id.clone(),
+            sent,
+            baseline: server,
+            tags_written: metadata.contains_key("tagGroups"),
+        });
+        self.effects.push(InspectEffect::SaveMetadata {
+            repo_id: detail.summary.repo_id.clone(),
+            asset_id: flight.asset_id,
+            expected_version: detail.summary.version,
+            metadata,
+        });
+        true
     }
 
     /// 保存失败。失败的是换选前的上一个素材时，当前素材等着写的补丁照常写出去；失败的是当前素材时
@@ -299,6 +353,21 @@ impl MetadataDraft {
             }
         }
         metadata
+    }
+
+    /// 从同一份 `base` 改起，有没有哪一项这里和 `server` 都改了，而且改得不一样。
+    pub(super) fn collides(&self, base: &MetadataDraft, server: &MetadataDraft) -> bool {
+        fn both<T: PartialEq>(now: T, base: T, server: T) -> bool {
+            now != base && server != base && now != server
+        }
+        both(self.rating, base.rating, server.rating)
+            || both(&self.comment, &base.comment, &server.comment)
+            || both(&self.link, &base.link, &server.link)
+            || both(&self.tags, &base.tags, &server.tags)
+            || self
+                .custom
+                .iter()
+                .any(|(key, value)| both(Some(value), base.custom.get(key), server.custom.get(key)))
     }
 
     /// 保存成功以后的新草稿：以服务器读回的 `server` 为底，只留下发出（`sent`）以后草稿里又改过的字段。
