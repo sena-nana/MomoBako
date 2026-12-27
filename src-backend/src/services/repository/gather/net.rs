@@ -359,34 +359,57 @@ fn is_safe_header(name: &str, value: &str) -> bool {
         && !value.contains(['\r', '\n'])
 }
 
-/// 按原来的网址起名；没有扩展名时看跳转后的，再不行按内容的类型补一个。
+/// 认得的类型各能用哪些扩展名，第一个是要补的那个。
+const KINDS: [(&str, &[&str]); 20] = [
+    ("image/jpeg", &["jpg", "jpeg", "jpe", "jfif"]),
+    ("image/png", &["png", "apng"]),
+    ("image/apng", &["png", "apng"]),
+    ("image/gif", &["gif"]),
+    ("image/webp", &["webp"]),
+    ("image/avif", &["avif", "avifs"]),
+    ("image/heic", &["heic", "heif"]),
+    ("image/jxl", &["jxl"]),
+    ("image/svg+xml", &["svg", "svgz"]),
+    ("image/bmp", &["bmp", "dib"]),
+    ("image/tiff", &["tiff", "tif", "dng"]),
+    ("video/mp4", &["mp4", "m4v"]),
+    ("video/webm", &["webm"]),
+    ("video/quicktime", &["mov", "qt"]),
+    ("audio/mpeg", &["mp3", "mp2", "mpga"]),
+    ("audio/flac", &["flac"]),
+    ("audio/ogg", &["ogg", "oga", "opus"]),
+    ("audio/wav", &["wav"]),
+    ("application/pdf", &["pdf"]),
+    (
+        "application/zip",
+        &[
+            "zip", "cbz", "epub", "docx", "xlsx", "pptx", "jar", "apk", "3mf",
+        ],
+    ),
+];
+
+/// 按原来的网址起名，没有扩展名时看跳转后的。扩展名和认得的类型对不上（`get.php` 给的是一张图）、或者没有时，
+/// 在后面补上对的那个。网站没说类型、说的不认得时照名字的来。
 fn file_name(asked: &str, landed: &Url, kind: &str) -> String {
     let has_extension = |name: &String| Path::new(name).extension().is_some();
     let asked = naming::name_from_url(asked);
     let landed = naming::name_from_url(landed.as_str());
-    if let Some(name) = [&asked, &landed]
-        .into_iter()
-        .flatten()
+    let named = [&asked, &landed].into_iter().flatten();
+    let name = named
+        .clone()
         .find(|name| has_extension(name))
-    {
-        return name.clone();
+        .or(named.clone().next())
+        .map_or("网上的文件", String::as_str);
+    let extension = Path::new(name)
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match KINDS.iter().find(|(known, _)| *known == kind) {
+        Some((_, fitting)) if !fitting.contains(&extension.as_str()) => {
+            format!("{name}.{}", fitting[0])
+        }
+        _ => name.to_string(),
     }
-    let name = asked.or(landed).unwrap_or_else(|| "网上的文件".to_string());
-    let extension = match kind {
-        "image/jpeg" => ".jpg",
-        "image/png" => ".png",
-        "image/gif" => ".gif",
-        "image/webp" => ".webp",
-        "image/avif" => ".avif",
-        "image/svg+xml" => ".svg",
-        "image/bmp" => ".bmp",
-        "video/mp4" => ".mp4",
-        "video/webm" => ".webm",
-        "audio/mpeg" => ".mp3",
-        "application/pdf" => ".pdf",
-        _ => "",
-    };
-    format!("{name}{extension}")
 }
 
 #[cfg(test)]
@@ -464,7 +487,11 @@ mod tests {
         let landed = Url::parse("https://cdn.test/x/photo.webp?w=1").expect("url");
         let name = |asked: &str, kind: &str| file_name(asked, &landed, kind);
         assert_eq!(name("https://a.test/%E7%8C%AB.png?x=1", ""), "猫.png");
-        assert_eq!(name("https://a.test/image", "image/png"), "photo.webp");
+        assert_eq!(name("https://a.test/image", "image/webp"), "photo.webp");
+        assert_eq!(name("https://a.test/get.php", "image/png"), "get.php.png");
+        assert_eq!(name("https://a.test/a.JPEG", "image/jpeg"), "a.JPEG");
+        assert_eq!(name("https://a.test/a.jpg", "image/webp"), "a.jpg.webp");
+        assert_eq!(name("https://a.test/a.bin", "application/x"), "a.bin");
         let plain = Url::parse("https://a.test/image").expect("url");
         assert_eq!(
             file_name("https://a.test/image", &plain, "image/png"),
