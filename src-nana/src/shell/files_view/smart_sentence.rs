@@ -311,7 +311,7 @@ fn condition(id: &str, path: Path, signals: SmartSignals) -> AnyView {
 }
 
 /// 触发器不加自己的底和边，左右和旁边的字隔开一点；悬停时垫一点底。
-fn trigger_style() -> NodeStyle {
+pub(super) fn trigger_style() -> NodeStyle {
     let mut look = toolbar::trigger_style();
     let layout = Arc::make_mut(&mut look.layout);
     tiers::height(layout, style::Height::Control(ControlSize::Medium));
