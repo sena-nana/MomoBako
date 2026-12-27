@@ -578,7 +578,7 @@ impl OverlaySession for MenuPresence {
     }
 }
 
-/// 菜单宽：至少 180，按这一层所有可能露出来的文案撑开（确认句、写原因的小字、分组后面的 ›），待确认时
+/// 菜单宽：至少 180，按这一层所有可能露出来的文案撑开（确认句、写原因的小字、分组后面的 ›、按键），待确认时
 /// 宽度不跳。中文按字号算，其余按半个字号多一点。子菜单按自己的条目另算。
 fn menu_width(entries: &[MenuEntry]) -> f32 {
     fn text(label: &str, size: f32) -> f32 {
@@ -605,7 +605,12 @@ fn menu_width(entries: &[MenuEntry]) -> f32 {
                 0.0
             };
             let mark = if entry.children.is_empty() { 0.0 } else { 20.0 };
-            24.0 + icon + label + mark
+            let key = if entry.key.is_empty() {
+                0.0
+            } else {
+                16.0 + text(&entry.key, 12.0)
+            };
+            24.0 + icon + label + mark + key
         })
         .fold(0.0_f32, f32::max);
     (widest + 12.0).max(MENU_MIN_WIDTH)

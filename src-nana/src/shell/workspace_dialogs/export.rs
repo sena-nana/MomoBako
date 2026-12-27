@@ -14,6 +14,7 @@ use crate::shell::files_view::take_card::{estimate, outcome, progress, sentence}
 use crate::shell::take::{ExportMessage, ExportView, TakeMessage, message};
 use crate::shell::view_part_overlay::dialog::{DialogFrame, action_button, footer};
 use crate::shell::view_part_overlay::session::Projected;
+use crate::theme_map::tiers::{self, Edge};
 
 /// 导出对话框。没开时为 `None`。
 pub(crate) fn export_dialog(model: &ShellViewModel) -> Option<AnyView> {
@@ -24,7 +25,9 @@ pub(crate) fn export_dialog(model: &ShellViewModel) -> Option<AnyView> {
     let body = widget(
         Stack::column(0.0)
             .gap_step(SpacingStep::Xl)
-            .width(LengthSpec::Fill),
+            .width(LengthSpec::Fill)
+            // 折行以后最后一行词下面的细线贴着正文区底边，留一点才不被裁掉。
+            .with_layout(|layout| tiers::padding(layout, &[Edge::Bottom], SpacingStep::Xxs)),
     )
     .children((sentence(view), progress(view), outcome(view)));
     let buttons = vec![
