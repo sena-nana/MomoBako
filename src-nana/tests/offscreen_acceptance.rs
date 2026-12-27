@@ -857,7 +857,7 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
         "lookup-batch-done" => &["在 MusicBrainz 查信息", "选了 12 项"],
         // 1200 宽的窗口里列表放不下「专辑」列，让给大小和修改时间。
         "files-list-music" => &["艺术家", "山谷合唱团", "修改时间"],
-        "files-history" => &["撤销元数据修改", "重做元数据修改"],
+        "files-history" => &["撤销", "重做", "更多信息"],
         // 侧栏点回收站。夹具摘要里回收站是 0，目录读回来是空列表，不编已删除文件。
         "trash" => &["回收站", "还原所有项目", "清空回收站"],
         // 侧栏点未分类。摘要里只有根目录的 cover.png 对得上，不编别的文件。
