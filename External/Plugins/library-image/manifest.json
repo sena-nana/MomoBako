@@ -36,7 +36,7 @@
       "label": "图片",
       "unit": "张",
       "match": [
-        { "extensions": ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg", "ico", "raw", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf"] }
+        { "extensions": ["jpg", "jpeg", "png", "apng", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg", "ico", "raw", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf"] }
       ],
       "fields": [
         "title",
@@ -47,6 +47,8 @@
         "width",
         "height",
         "orientation",
+        "frameCount",
+        "durationMs",
         "color",
         "palette",
         "perceptualHash",
@@ -64,6 +66,8 @@
         "shotAt",
         "width",
         "height",
+        "frameCount",
+        "durationMs",
         "originalSizeBytes"
       ],
       "views": [

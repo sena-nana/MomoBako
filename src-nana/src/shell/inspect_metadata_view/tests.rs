@@ -51,6 +51,20 @@ fn custom_rows_skip_reserved_and_seeded_keys() {
     assert_eq!(shown(&["workTitle"]), ["artist"]);
 }
 
+/// 动图放一遍多久在文件信息里说过了，不再列「时长」；音频和视频照列。
+#[test]
+fn a_moving_picture_has_no_length_row() {
+    let mut metadata = BTreeMap::from([("durationMs".to_string(), Value::from(2_880))]);
+    let keys = |metadata: &BTreeMap<String, Value>| {
+        let rows = custom_fields(metadata, &BTreeSet::new());
+        rows.into_iter().map(|(key, _)| key).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&metadata), ["durationMs"]);
+    metadata.insert("frameCount".into(), Value::from(36));
+    metadata.insert("framesUncounted".into(), Value::from(true));
+    assert!(keys(&metadata).is_empty());
+}
+
 /// F7：标签菜单先列仓库的标签分组（去掉草稿里已有的，空了的分组不列，不按输入过滤），再列整个资源库用过的标签：
 /// 仓库摘要里每项素材的标签，不只是当前目录读到的那几行，按 zh-CN 排序、按输入过滤。菜单收着时不算候选。
 #[test]

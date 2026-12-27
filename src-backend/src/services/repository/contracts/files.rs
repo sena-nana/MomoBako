@@ -316,6 +316,9 @@ pub(in super::super) struct TrashManifest {
 pub(in super::super) struct TrashManifestEntry {
     pub(in super::super) original_path: String,
     pub(in super::super) trash_path: String,
+    /// 当时所在文件夹的编号，放回时跟着它走。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in super::super) folder_id: Option<String>,
     pub(in super::super) deleted_at: String,
     pub(in super::super) kind: String,
 }

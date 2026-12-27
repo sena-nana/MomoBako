@@ -8,12 +8,16 @@ use crate::shell::view_harness::ShellHarness;
 use crate::shell::{PreviewPixels, ShellPage};
 
 /// 打开 `path`，图片读回来是 `size`。
-fn open(model: &mut ShellViewModel, path: &str, size: (u32, u32)) {
+pub(in crate::shell) fn open(model: &mut ShellViewModel, path: &str, size: (u32, u32)) {
     model.reduce(ShellMessage::Files(FilesMessage::OpenRow(path.into())));
     loaded(model, path, size);
 }
 
-fn loaded(model: &mut ShellViewModel, path: &str, (width, height): (u32, u32)) {
+pub(in crate::shell) fn loaded(
+    model: &mut ShellViewModel,
+    path: &str,
+    (width, height): (u32, u32),
+) {
     model.reduce(ShellMessage::AssetDetailLoaded(Ok(detail(
         path,
         &BTreeMap::new(),
@@ -39,7 +43,7 @@ fn loaded(model: &mut ShellViewModel, path: &str, (width, height): (u32, u32)) {
     model.inspect.preview_token = None;
 }
 
-fn scene() -> ShellViewModel {
+pub(in crate::shell) fn scene() -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
     let metadata = BTreeMap::new();
     model.files.rows = ["一.png", "二.png", "三.mp3", "四.png"]
@@ -55,7 +59,7 @@ fn send(model: &mut ShellViewModel, message: ImageViewMessage) {
     model.reduce(image_message(message));
 }
 
-fn sized(model: &mut ShellViewModel, full: bool) {
+pub(in crate::shell) fn sized(model: &mut ShellViewModel, full: bool) {
     let stage = ImageViewMessage::StageSized {
         full,
         width: 632.0,

@@ -389,6 +389,7 @@ pub(super) fn preview_file_token(
 pub fn preview_media_type_for_extension(extension: &str) -> &'static str {
     match extension {
         "png" => "image/png",
+        "apng" => "image/apng",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",

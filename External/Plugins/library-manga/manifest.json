@@ -47,7 +47,7 @@
       "unit": "本",
       "match": [
         { "extensions": ["cbz", "cbr", "cb7", "cbt"] },
-        { "extensions": ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg", "ico", "raw", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "gz", "bz2", "xz", "zst", "pdf", "epub"], "fields": ["chapterNumber", "chapterTitle", "readingDirection"] },
+        { "extensions": ["jpg", "jpeg", "png", "apng", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg", "ico", "raw", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "gz", "bz2", "xz", "zst", "pdf", "epub"], "fields": ["chapterNumber", "chapterTitle", "readingDirection"] },
         { "extensions": ["zip", "7z", "rar", "tar"], "fields": ["pageCount", "volumeNumber", "chapterNumber", "chapterTitle", "readingDirection"] }
       ],
       "group": { "label": "漫画", "by": ["title"], "title": "title", "subtitle": "author", "memberTitle": "chapterTitle", "order": ["volumeNumber", "chapterNumber"], "unit": ["卷", "话"] },

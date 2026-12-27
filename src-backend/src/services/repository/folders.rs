@@ -81,12 +81,15 @@ pub(super) fn forget_directory_tree(
 
 /// 整个文件夹从 `source` 到了 `target`：编号、里面各级文件夹的编号和自定义封面跟过去。
 ///
+/// `source` 以前删掉过、又新建了同名的时，跟着旧的那个进了回收站的不动，见 [`TrashedPlaces::went_with`]。
+///
 /// 改名的两半分两批报来时，旧的那半已经标成不见了，照样认：用这条路径最近的编号，里面的取同一批标的。
 pub(super) fn relocate_folder(
     connection: &Connection,
     repo_id: &str,
     source: &str,
     target: &str,
+    trashed: &TrashedPlaces,
 ) -> Result<(), rusqlite::Error> {
     if source == target {
         return Ok(());
@@ -123,6 +126,26 @@ pub(super) fn relocate_folder(
             "UPDATE folder_ids SET path = ?2, last_seen_at = ?3, missing_since = NULL WHERE folder_id = ?1",
             [&folder_id, &path, &now],
         )?;
+    }
+    // 里面以前删掉的文件夹也跟着改路径，和删掉的素材记录一样，放回来时还认得。
+    let missing = connection
+        .prepare_cached(
+            r#"
+            SELECT folder_id, path FROM folder_ids
+            WHERE repo_id = ?1 AND missing_since IS NOT NULL AND path >= ?2 AND path < ?3
+            "#,
+        )?
+        .query_map([repo_id, &from, &to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (folder_id, path) in missing {
+        if !trashed.went_with(&path, source) {
+            connection.execute(
+                "UPDATE folder_ids SET path = ?2 WHERE folder_id = ?1",
+                [folder_id, format!("{target}{}", &path[source.len()..])],
+            )?;
+        }
     }
     connection.execute(
         r#"
@@ -187,6 +210,53 @@ pub(super) fn folder_id_at(
         )?
         .query_row([repo_id, path], |row| row.get(0))
         .optional()
+}
+
+/// 编号记着的文件夹路径。它现在不在也算：里面删掉的东西和它自己都往这里放回，才不会分开。
+pub(super) struct RecordedFolder {
+    pub(super) path: String,
+    pub(super) missing: bool,
+}
+
+/// 全部编号和记着的路径，一次读出来，成批算位置时用。
+pub(super) fn recorded_folders(
+    connection: &Connection,
+    repo_id: &str,
+) -> Result<HashMap<String, RecordedFolder>, rusqlite::Error> {
+    connection
+        .prepare_cached(
+            "SELECT folder_id, path, missing_since IS NOT NULL FROM folder_ids WHERE repo_id = ?1",
+        )?
+        .query_map([repo_id], |row| {
+            let (path, missing) = (row.get(1)?, row.get(2)?);
+            Ok((row.get(0)?, RecordedFolder { path, missing }))
+        })?
+        .collect()
+}
+
+/// 从 `original` 删掉的东西现在该放回哪里：`folder` 是当时所在的文件夹现在记着的路径，没有记过编号的是原路径。
+pub(super) fn home_in(folder: Option<&str>, original: &str) -> String {
+    match folder {
+        Some(folder) => join_relative_path(folder, operation::entry_name(original)),
+        None => original.to_string(),
+    }
+}
+
+/// 只算一项时用的 [`home_in`]，按文件夹编号查。
+pub(super) fn home_now(
+    connection: &Connection,
+    repo_id: &str,
+    folder_id: Option<&str>,
+    original: &str,
+) -> Result<String, rusqlite::Error> {
+    let folder = match folder_id {
+        Some(folder_id) => connection
+            .prepare_cached("SELECT path FROM folder_ids WHERE repo_id = ?1 AND folder_id = ?2")?
+            .query_row([repo_id, folder_id], |row| row.get::<_, String>(0))
+            .optional()?,
+        None => None,
+    };
+    Ok(home_in(folder.as_deref(), original))
 }
 
 /// 让编号和 `directories` 对上：没见过的给编号，不见了的记下时间。

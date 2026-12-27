@@ -25,6 +25,105 @@ pub(super) fn save_trash_manifest(
     fs::write(repository_trash_manifest_path(repo_root), manifest_json).map_err(io_error)
 }
 
+/// 回收站清单，原来的位置换成现在该放回的位置：当时的文件夹改了名、挪了位置就跟过去。
+pub(super) fn load_trash_manifest_now(
+    connection: &Connection,
+    repo_id: &str,
+    repo_root: &Path,
+) -> Result<TrashManifest, String> {
+    let mut manifest = load_trash_manifest(repo_root)?;
+    let folders = folders::recorded_folders(connection, repo_id).map_err(db_error)?;
+    follow_folders(&mut manifest, &folders);
+    Ok(manifest)
+}
+
+fn follow_folders(
+    manifest: &mut TrashManifest,
+    folders: &HashMap<String, folders::RecordedFolder>,
+) {
+    for entry in &mut manifest.entries {
+        let folder = entry.folder_id.as_ref().and_then(|id| folders.get(id));
+        let folder = folder.map(|folder| folder.path.as_str());
+        entry.original_path = folders::home_in(folder, &entry.original_path);
+    }
+}
+
+/// 回收站里的东西各是从哪里、哪一次删的。
+///
+/// 删掉整个文件夹以后又新建一个同名的，两边的旧记录路径看上去一样。新的改名时，跟着旧的进了回收站的要
+/// 留在原处，等旧的放回来接上。
+#[derive(Default)]
+pub(super) struct TrashedPlaces {
+    trash_root: PathBuf,
+    /// 该放回的位置 → 从那里删掉的，带着是第几次删的。
+    entries: HashMap<String, Vec<(usize, TrashManifestEntry)>>,
+    folders: HashMap<String, folders::RecordedFolder>,
+}
+
+impl TrashedPlaces {
+    pub(super) fn load(
+        connection: &Connection,
+        repo_id: &str,
+        repo_root: &Path,
+    ) -> Result<Self, rusqlite::Error> {
+        let mut manifest = load_trash_manifest(repo_root).unwrap_or_else(|error| {
+            // 清单坏了也要能改名，只是分不出哪些跟着旧文件夹走了。
+            crate::app_log!(
+                "error",
+                "repository.trash",
+                "readManifestFailed",
+                "回收站清单读不出来，改名时分不出旧记录是哪一次删的。",
+                serde_json::json!({ "repoId": repo_id, "error": error })
+            );
+            TrashManifest::default()
+        });
+        if manifest.entries.is_empty() {
+            return Ok(Self::default());
+        }
+        let folders = folders::recorded_folders(connection, repo_id)?;
+        follow_folders(&mut manifest, &folders);
+        let mut entries = HashMap::<String, Vec<_>>::new();
+        for (order, entry) in manifest.entries.into_iter().enumerate() {
+            let there = entries.entry(entry.original_path.clone()).or_default();
+            there.push((order, entry));
+        }
+        Ok(Self {
+            trash_root: repository_trash_dir(repo_root),
+            entries,
+            folders,
+        })
+    }
+
+    /// 停在 `path` 上的已删除的记录，是不是跟着 `folder`（或它的上级）整个进了回收站的。
+    ///
+    /// 算法：从 `path` 往上每一级找从那里删掉的，回收站里真有这一样东西的才算，几次都有的认最近一次。那一次
+    /// 删的是 `folder` 或它的上级，就是；删的是里面的某一样，就看那一样当时所在的文件夹后来有没有跟着进去。
+    pub(super) fn went_with(&self, path: &str, folder: &str) -> bool {
+        let levels =
+            std::iter::successors(Some(path), |path| path.rfind('/').map(|end| &path[..end]));
+        let last = levels
+            .filter_map(|home| Some((home, self.entries.get(home)?)))
+            .flat_map(|(home, entries)| entries.iter().map(move |entry| (home, entry)))
+            .filter(|(home, (_, entry))| {
+                let inside = relative_suffix(path, home).unwrap_or_default();
+                operation::occupied(
+                    &self
+                        .trash_root
+                        .join(join_relative_path(&entry.trash_path, &inside)),
+                )
+            })
+            .max_by_key(|(_, (order, _))| *order);
+        let Some((home, (_, entry))) = last else {
+            return false;
+        };
+        if trash_path_matches_or_descends(folder, home) {
+            return true;
+        }
+        let parent = entry.folder_id.as_ref().and_then(|id| self.folders.get(id));
+        parent.is_some_and(|parent| parent.missing && self.went_with(&parent.path, folder))
+    }
+}
+
 pub(super) fn trash_path_matches_or_descends(path: &str, ancestor: &str) -> bool {
     path == ancestor || path.starts_with(&format!("{ancestor}/"))
 }
@@ -117,15 +216,17 @@ pub(super) fn clear_merged_folders(repo_root: &Path, plan: &RestorePlan) -> Resu
     drop_missing_manifest_entries(repo_root)
 }
 
-/// 要放回去的每一项。给了 `only` 就只放那一项，它可以是删掉的文件夹里面的。
+/// 要放回去的每一项。原来的文件夹改了名、挪了位置的，放到它现在的位置。给了 `only` 就只放那一项，它可以是删掉的文件夹里面的。
 ///
 /// 原来的位置已经有同名文件夹时合并进去：把它拆成里面的一项一项。有一个文件的位置被占就整批不动。
 pub(super) fn trash_restore_plan(
+    connection: &Connection,
+    repo_id: &str,
     repo_root: &Path,
     only: Option<&str>,
 ) -> Result<RestorePlan, String> {
     let trash_root = repository_trash_dir(repo_root);
-    let manifest = load_trash_manifest(repo_root)?;
+    let manifest = load_trash_manifest_now(connection, repo_id, repo_root)?;
     let mut wanted = match only {
         Some(trash_path) => {
             if !resolve_trash_relative_path(&trash_root, trash_path)?.exists() {
@@ -160,6 +261,8 @@ pub(super) fn trash_restore_plan(
     for (trash_path, original) in wanted {
         plan_restore(repo_root, &trash_root, trash_path, original, &mut plan)?;
     }
+    // 先放外层的文件夹，再放以前从它里面单独删掉的；反过来外层的位置就被占了。
+    plan.moves.sort_by(|(_, left), (_, right)| left.cmp(right));
     Ok(plan)
 }
 

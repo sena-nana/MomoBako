@@ -76,7 +76,9 @@ pub use self::design_reader::{
 };
 pub(crate) use self::exporter::{plugin_exporter, write_with_plugin};
 pub(crate) use self::image_decoder::retry_image_decode;
-pub use self::image_decoder::{decode_image_with_plugin, plugin_decodes, PluginImage};
+pub use self::image_decoder::{
+    decode_image_with_plugin, open_animation, plugin_decodes, PluginImage, HOST_ANIMATED,
+};
 pub(crate) use self::page_reader::{book_cover, decode_page as decode_picture};
 pub use self::page_reader::{
     list_book_pages, plugin_reads_pages, read_book_pages, retry_book, BookPage, BookPages,

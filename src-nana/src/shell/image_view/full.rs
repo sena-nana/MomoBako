@@ -24,6 +24,7 @@ use crate::shell::inspect_view::image_stage::{
     ImageSignals, edges, neighbors, position, stage, zoom_controls,
 };
 use crate::shell::inspect_view::{PreviewSnapshot, picture, preview_name};
+use crate::shell::motion::{full_controls, full_narrow};
 use crate::shell::view_part_overlay::session::{OverlaySession, register};
 use crate::theme_map::tiers::{self, Edge};
 
@@ -91,7 +92,11 @@ pub(crate) fn image_full(model: &ShellViewModel) -> Option<AnyView> {
         exit,
         focused: false,
     });
-    Some(full_view(signals, exit))
+    let live = FullSignals {
+        image: signals.image.live(),
+        ..signals
+    };
+    Some(full_view(live, exit))
 }
 
 #[derive(Clone, Copy)]
@@ -263,8 +268,23 @@ pub(in crate::shell) fn exit_pill(exit: NodeRef) -> AnyView {
     .into_any()
 }
 
-/// 底部中间：上面缩放，下面前后素材。
+/// 底部中间：动图的播放和缩放一行，下面前后素材。
 fn tools(image: ImageSignals) -> AnyView {
+    let narrow = move || {
+        image
+            .look
+            .with(|look| full_narrow(image.motion.with(Option::is_some), look))
+    };
+    let line = widget(
+        Stack::row(0.0)
+            .align(AlignSpec::Center)
+            .grow(0.0)
+            .shrink(0.0),
+    )
+    .children((
+        full_controls(image.motion, image.look),
+        zoom_controls(image.look, narrow),
+    ));
     let bar = widget(
         Stack::column(0.0)
             .hittable()
@@ -284,7 +304,7 @@ fn tools(image: ImageSignals) -> AnyView {
             }),
     )
     .children((
-        zoom_controls(image.look),
+        line,
         widget(Stack::row(0.0).with_layout(|layout| {
             // 当前那一格的描边在格子外面，四周给它留出来。
             tiers::padding(layout, &Edge::ALL, SpacingStep::Xs);

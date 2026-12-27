@@ -320,7 +320,7 @@ fn over_white(image: DynamicImage) -> DynamicImage {
         return image;
     }
     let mut rgba = image.into_rgba8();
-    image_codec::lay_on(&mut rgba, 255);
+    image_codec::Backdrop::WHITE.lay(&mut rgba);
     DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(rgba).into_rgb8())
 }
 

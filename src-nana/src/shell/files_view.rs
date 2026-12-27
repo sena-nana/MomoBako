@@ -19,6 +19,7 @@ use super::hot::HotSignals;
 use super::inspect_metadata_view::MetadataSignals;
 use super::inspect_view::PreviewSignals;
 use super::media_formats::{is_audio, is_video};
+use super::motion::CardMotion;
 use super::player_view::bar::{BarSignals, player_bar};
 use super::plugin_ui::{self, GridContext, SurfaceView, UiPlace};
 use super::view_part_primary::RouteKey;
@@ -328,6 +329,7 @@ fn browser_card(signals: ColumnSignals, hot: HotSignals) -> AnyView {
 /// 卡片里的内容：插件的视图，画不出来或没有时是素材网格。
 fn content(signals: ColumnSignals, hot: HotSignals) -> AnyView {
     let list = signals.list;
+    provide(CardMotion(hot.motion_card));
     provide(GridContext::new(move || grid::body(list, hot)));
     plugin_ui::surface(signals.view, true, "file-kind-view", None, move || {
         grid::body(list, hot)

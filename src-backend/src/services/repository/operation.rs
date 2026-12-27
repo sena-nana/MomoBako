@@ -2,7 +2,7 @@
 //!
 //! - `store`：`operations`、`operation_items` 两张表；
 //! - `arrange`：把一批移动排成先后不打架的步骤；
-//! - `contents`：收进来的文件夹里当时有什么，后来变过的怎么只收一部分；
+//! - `contents`：放进来的文件夹里当时有什么，后来变过的怎么只收一部分；
 //! - `place`：东西现在在哪、怎么搬、搬完怎么记进资源库；
 //! - `run`：照步骤做、退回、断掉以后接着做；
 //! - `metadata`：元数据的恢复；
@@ -64,7 +64,10 @@ pub(super) use self::summary::{list_operations, peek_operation};
 pub(super) use self::undo::{apply_operation, carry_on, load_asset_availability, progress};
 pub(super) use self::upgrade::convert_organize_plans;
 
-use self::contents::{contents_of, load_contents, save_contents, split_changed_folders, Contents};
+use self::contents::{
+    contents_of, is_system_file, load_contents, remove_bare_folder, save_contents,
+    split_changed_folders, Contents,
+};
 use self::disk::{flush_folders, occupied_as_spelled, rename_without_replacing, same_content};
 use self::handle::counted;
 use self::lock::{is_alive, AliveMark, OperationLock};
@@ -72,8 +75,8 @@ use self::place::{write_folder_record, Site, Whereabouts};
 pub(super) use self::run::Direction;
 use self::run::{note_added, set_durable, Runner};
 use self::store::{
-    delete_operation, insert_header, insert_item, load_header, load_unsettled_items,
-    next_undone_sequence, prune, save_header, save_item, visit_items, Stamp,
+    assets_put_in_trash, delete_operation, insert_header, insert_item, load_header,
+    load_unsettled_items, next_undone_sequence, prune, save_header, save_item, visit_items, Stamp,
 };
 
 /// 目标位置被占时的说法，预览和执行共用。

@@ -1,0 +1,9 @@
+[package]
+name = "momobako-motion"
+version = "0.1.0"
+description = "动图的帧表：只看 GIF、PNG、WebP 的文件结构，不解像素。"
+edition = "2021"
+publish = false
+
+[lib]
+name = "momobako_motion"

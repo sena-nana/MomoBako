@@ -330,12 +330,15 @@ fn history_steps(head: Signal<HeadView>) -> AnyView {
 }
 
 /// 自定义行：键和值的文字。编辑器自己画的、后端种下的，以及插件信息块已经画出来的（`drawn`）不重复列，没填的不列。
+/// 动图放一遍多久在文件信息里说过了，也不列。
 fn custom_fields(
     metadata: &BTreeMap<String, Value>,
     drawn: &BTreeSet<&str>,
 ) -> Vec<(String, String)> {
+    let moving = super::motion::frame_count(metadata).is_some_and(|count| count > 1);
     metadata
         .iter()
+        .filter(|(key, _)| !(moving && *key == "durationMs"))
         .filter(|(key, _)| {
             !super::inspect::is_reserved_metadata(key) && !drawn.contains(key.as_str())
         })

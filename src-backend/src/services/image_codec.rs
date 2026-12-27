@@ -11,13 +11,19 @@ use std::sync::OnceLock;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader};
 
+mod animation;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use animation::samples;
+pub(crate) use animation::shrink;
+pub use animation::{AnimationFrame, AnimationInfo, FileFrames, FrameReader, FrameStep};
 
 /// 宿主自己能解码的图片扩展名（小写）。别的（HEIC、AVIF、相机 RAW）交给解码插件，见 `mutsuki_host` 的
 /// `image_decoder`。
 pub const IMAGE_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "ico", "svg",
+    "png", "apng", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "ico", "svg",
 ];
 
 /// 认格式要看的开头字节数。SVG 前面可以有声明、注释和 DOCTYPE，所以看得长一点。
@@ -189,30 +195,49 @@ pub fn flatten(image: DynamicImage) -> DynamicImage {
 /// 给直通 alpha 的 RGBA 像素垫上底色，垫完全部不透明。
 ///
 /// 缩略图存成 JPEG，直接丢掉透明通道会露出透明像素里藏着的颜色（多半是黑的），黑线条的图标整个变黑块；
-/// 全屏看图固定是深底，同样看不见黑线条。底色按内容选：先算不透明部分的平均亮度，偏浅的垫深色，其余垫浅色。
+/// 全屏看图固定是深底，同样看不见黑线条。
 pub fn lay_on_backdrop(rgba: &mut [u8]) {
-    let (mut light, mut weight) = (0_u64, 0_u64);
-    for pixel in rgba.chunks_exact(4) {
-        let [red, green, blue, alpha] = [pixel[0], pixel[1], pixel[2], pixel[3]].map(u64::from);
-        light += (299 * red + 587 * green + 114 * blue) / 1000 * alpha;
-        weight += alpha;
-    }
-    let backdrop = if weight > 0 && light / weight > BRIGHT_CONTENT {
-        DARK_BACKDROP
-    } else {
-        LIGHT_BACKDROP
-    };
-    lay_on(rgba, backdrop);
+    Backdrop::of(rgba).unwrap_or_default().lay(rgba);
 }
 
-/// 给直通 alpha 的 RGBA 像素垫上这个灰度的底色，垫完全部不透明。
-pub fn lay_on(rgba: &mut [u8], backdrop: u8) {
-    for pixel in rgba.chunks_exact_mut(4).filter(|pixel| pixel[3] < 255) {
-        let alpha = u32::from(pixel[3]);
-        for channel in &mut pixel[..3] {
-            let over = u32::from(*channel) * alpha + u32::from(backdrop) * (255 - alpha);
-            *channel = ((over + 127) / 255) as u8;
+/// 垫在透明图底下的灰度。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Backdrop(u8);
+
+impl Default for Backdrop {
+    fn default() -> Self {
+        Self(LIGHT_BACKDROP)
+    }
+}
+
+impl Backdrop {
+    /// 白底。导出成不带透明的格式时用。
+    pub(crate) const WHITE: Self = Self(255);
+
+    /// 按内容选：先算不透明部分的平均亮度，偏浅的垫深色，其余垫浅色。全透明时没有内容可看，为空。
+    pub(crate) fn of(rgba: &[u8]) -> Option<Self> {
+        let (mut light, mut weight) = (0_u64, 0_u64);
+        for pixel in rgba.chunks_exact(4) {
+            let [red, green, blue, alpha] = [pixel[0], pixel[1], pixel[2], pixel[3]].map(u64::from);
+            light += (299 * red + 587 * green + 114 * blue) / 1000 * alpha;
+            weight += alpha;
         }
-        pixel[3] = 255;
+        let bright = light.checked_div(weight)? > BRIGHT_CONTENT;
+        Some(Self(if bright {
+            DARK_BACKDROP
+        } else {
+            LIGHT_BACKDROP
+        }))
+    }
+
+    pub(crate) fn lay(self, rgba: &mut [u8]) {
+        for pixel in rgba.chunks_exact_mut(4).filter(|pixel| pixel[3] < 255) {
+            let alpha = u32::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                let over = u32::from(*channel) * alpha + u32::from(self.0) * (255 - alpha);
+                *channel = ((over + 127) / 255) as u8;
+            }
+            pixel[3] = 255;
+        }
     }
 }

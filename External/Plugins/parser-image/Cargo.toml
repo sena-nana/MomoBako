@@ -9,5 +9,6 @@ crate-type = ["cdylib"]
 [dependencies]
 momobako_mutsuki_plugin_sdk = { path = "../_sdk/mutsuki-rust" }
 serde_json = "1"
+momobako-motion = { path = "../../../src-motion" }
 imagesize = "0.15"
 kamadak-exif = "0.6"

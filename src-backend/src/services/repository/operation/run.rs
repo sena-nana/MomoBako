@@ -16,6 +16,9 @@ pub(in super::super) enum Direction {
 /// 报进度的回调：做到第几步、一共几步。
 pub(in super::super) type Emit<'a> = &'a mut dyn FnMut(usize, usize) -> Result<(), String>;
 
+/// 移了却没能记下时的说法。
+const UNRECORDED: &str = "文件移了，但没能记进资源库，下次打开时会补记";
+
 /// 执行一件事里的几步要用的东西。
 pub(super) struct Runner<'a, 'b> {
     pub site: &'a Site<'b>,
@@ -243,7 +246,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         };
         let relative = place.library_path().unwrap_or_default();
         self.mark(index, ItemState::Moving, None)?;
-        match fs::remove_dir(self.site.absolute(place)) {
+        match remove_bare_folder(&self.site.absolute(place)) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("文件夹「{relative}」去不掉：{error}")),
@@ -297,15 +300,30 @@ impl<'a, 'b> Runner<'a, 'b> {
         if item.state != ItemState::Done
             && self.site.whereabouts(self.connection, &item, &from, &to)? == Whereabouts::Arrived
         {
-            return self.record(index, direction);
+            let Err(error) = self.record(index, direction) else {
+                return Ok(());
+            };
+            // 文件已经到了，不能算没做成：留着「在做」，下次再补记。
+            log_operation(
+                "error",
+                "settleFailed",
+                "上次断在移动以后，还是没能记进资源库，下次再补记。",
+                self.site.repo_id(),
+                serde_json::json!({ "from": from, "to": to, "error": error }),
+            );
+            return self.mark(index, started, Some(UNRECORDED.to_string()));
         }
         self.site.check_unchanged(self.connection, &item, &from)?;
+        if direction == Direction::Forward {
+            self.note_put_back(index, &from)?;
+        }
+        let (_, to) = ends(&self.items[index], direction)?;
         let to = self.settle_target(index, direction, to)?;
         self.mark(index, started, None)?;
         #[cfg(test)]
         test_support::operation_crash_point("recorded");
         if self.site.is_local() {
-            self.prepare_parent(&to, direction)?;
+            self.prepare_parent(&from, &to, direction)?;
         }
         self.site.relocate(&from, &to)?;
         if self.reuses_places && self.site.is_local() {
@@ -331,30 +349,54 @@ impl<'a, 'b> Runner<'a, 'b> {
                     "from": from, "to": to, "error": error, "revert": revert,
                 }),
             );
-            self.items[index].error =
-                Some("文件移了，但没能记进资源库，下次打开时会补记".to_string());
+            self.items[index].error = Some(UNRECORDED.to_string());
             return Ok(());
         }
         Err(format!("没能记进资源库，文件已放回原处：{error}"))
     }
 
-    /// 核对终点是空的。进回收站的每次都另定一个没用过的位置。
+    /// 从回收站放回以前记下它现在的样子，和收进来的一样：撤的时候只收没变过的。动手前记，断在半路也有。
+    fn note_put_back(&mut self, index: usize, from: &Place) -> Result<(), String> {
+        let item = &mut self.items[index];
+        if !matches!(from, Place::Trash { .. }) {
+            return Ok(());
+        }
+        if item.what == What::Folder && load_contents(self.connection, item)?.is_none() {
+            let contents = contents_of(&self.site.absolute(from));
+            save_contents(self.connection, item, &contents)?;
+        }
+        if let Some(Place::Path { stamp, .. }) = &mut item.after {
+            if stamp.is_none() {
+                *stamp = self.site.stamp_of(item.what, from);
+            }
+        }
+        Ok(())
+    }
+
+    /// 核对终点是空的。进回收站的每次都另定一个没用过的位置；从回收站出来的，原来的文件夹改了名、挪了位置
+    /// 就跟过去。
     fn settle_target(
         &mut self,
         index: usize,
         direction: Direction,
-        to: Place,
+        mut to: Place,
     ) -> Result<Place, String> {
+        let item = &mut self.items[index];
+        let (from, _) = ends(item, direction)?;
+        let end = |item: &mut Item, place: &Place| match direction {
+            Direction::Forward => item.after = Some(place.clone()),
+            Direction::Back => item.before = Some(place.clone()),
+        };
         if let Place::Trash { .. } = to {
-            let item = &mut self.items[index];
-            let (from, _) = ends(item, direction)?;
-            let place = self.site.free_trash_place(item, &from)?;
-            let end = match direction {
-                Direction::Forward => &mut item.after,
-                Direction::Back => &mut item.before,
-            };
-            *end = Some(place.clone());
+            let place = self.site.free_trash_place(self.connection, item, &from)?;
+            end(item, &place);
             return Ok(place);
+        }
+        if let (Place::Trash { folder_id, .. }, Place::Path { path, .. }) = (&from, &mut to) {
+            *path = self
+                .site
+                .home_now(self.connection, folder_id.as_deref(), path)?;
+            end(item, &to);
         }
         if self.site.holds(&to) {
             return Err(match direction {
@@ -367,14 +409,22 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// 终点的上级文件夹可能已经被删了。往前做时要用的文件夹都单独登记过，不在就是真的没了。
-    fn prepare_parent(&mut self, to: &Place, direction: Direction) -> Result<(), String> {
+    fn prepare_parent(
+        &mut self,
+        from: &Place,
+        to: &Place,
+        direction: Direction,
+    ) -> Result<(), String> {
+        let returns = matches!(from, Place::Trash { .. })
+            || direction == Direction::Back
+            || self.failed == ItemState::Undone;
         let absolute = self.site.absolute(to);
         let Some(parent) = absolute.parent().filter(|parent| !parent.exists()) else {
             return Ok(());
         };
         match to {
             Place::Trash { .. } => fs::create_dir_all(parent).map_err(io_error),
-            _ if direction == Direction::Back || self.failed == ItemState::Undone => {
+            _ if returns => {
                 fs::create_dir_all(parent).map_err(io_error)?;
                 let folder = parent_relative_path(to.library_path().unwrap_or_default());
                 self.write_folder(&folder)
@@ -394,6 +444,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         item.error = None;
         let tx = self.connection.transaction().map_err(db_error)?;
         self.site.record(&tx, &item, &from, &to)?;
+        self.site.note_returned_folder(&tx, &mut item, &from, &to)?;
         save_item(&tx, &item).map_err(db_error)?;
         tx.commit().map_err(db_error)?;
         self.items[index] = item;
@@ -515,7 +566,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(None)
     }
 
-    /// 删掉这件事新建、现在空着的文件夹，从最里层删起。系统只肯删空的，里面有别的东西就留着。
+    /// 删掉这件事新建、现在空着的文件夹，从最里层删起。里面只剩系统自己写的文件也算空的，有别的东西就留着。
     fn remove_empty_folders(&mut self) -> Result<(), String> {
         for index in (0..self.items.len()).rev() {
             let item = self.items[index].clone();
@@ -524,7 +575,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             };
             match item.state {
                 ItemState::Done | ItemState::Moving | ItemState::Undoing => {
-                    match fs::remove_dir(self.site.absolute(place)) {
+                    match remove_bare_folder(&self.site.absolute(place)) {
                         Ok(()) => {}
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                         // 不是空的，留着。
@@ -575,13 +626,13 @@ pub(super) fn note_added(
         let contents = match placed {
             Some(placed) => placed,
             None => {
-                let mut contents = contents_of(&absolute)?;
+                let mut contents = contents_of(&absolute);
                 // 断电以前报过一部分的，那些以当时的为准。
                 contents.extend(load_contents(connection, item)?.unwrap_or_default());
                 contents
             }
         };
-        save_contents(connection, item, Some(&contents))?;
+        save_contents(connection, item, &contents)?;
     } else if stamp.is_none() {
         item.after = Some(Place::Path {
             stamp: Some(file_stamp(&absolute)?),

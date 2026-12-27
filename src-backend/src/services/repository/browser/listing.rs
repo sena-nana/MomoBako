@@ -462,7 +462,14 @@ pub(in super::super) fn load_file_browser(
             load_entry_thumbnail_map(&connection, &request.repo_id).map_err(db_error)?,
         )?;
         let entries = if repository_supports_local_root_access(&repo) {
-            list_trash_directory_entries(&repo_root, &current_path, &asset_map, &thumbnail_map)?
+            list_trash_directory_entries(
+                &connection,
+                &request.repo_id,
+                &repo_root,
+                &current_path,
+                &asset_map,
+                &thumbnail_map,
+            )?
         } else {
             let source_entries =
                 load_source_trash_entries(&connection, &request.repo_id).map_err(db_error)?;

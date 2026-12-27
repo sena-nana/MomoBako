@@ -6,7 +6,9 @@
 //! 图片按 [`StageLook::area`] 绝对定位在裁掉溢出的舞台里，放大只换尺寸和位置，不重新解码。滚轮、双击和
 //! 小地图上的点按在 `image_view/input.rs` 里按节点的键认，拖动在这里接。
 
-use nana_ui::icons_tabler::{CHEVRON_LEFT, CHEVRON_RIGHT, MINUS, PLUS};
+use nana_ui::icons_tabler::{
+    ASPECT_RATIO, CHEVRON_LEFT, CHEVRON_RIGHT, MINUS, PLUS, RELATION_ONE_TO_ONE,
+};
 use nana_ui::runtime::view::{
     AnyView, El, IntoView, Signal, computed, dynamic, fields, signal, untrack, when, widget,
 };
@@ -25,11 +27,13 @@ use super::super::field_bind::StyleField;
 use super::super::files_view::style::{self as files_style, ButtonLook};
 use super::super::files_view::{ItemChecked, thumbnail_box};
 use super::super::group_list::GroupSignals;
+use super::super::hot;
 use super::super::image_view::{
     Badge, CELL_GAP_STEP, CELL_WIDTH, ImageViewMessage, MAP, Neighbor, PAGE_INSET, PEEK, STAGE,
-    SURFACE, StageLook, StripView, image_message, showing_image,
+    SURFACE, StageLook, StripView, controls_visible, image_message, showing_image,
 };
 use super::super::launch_page::{LaunchMessage, launch_message};
+use super::super::motion::{MotionLook, on_picture};
 use super::super::plugin_ui::UiPlace;
 use super::super::{ShellMessage, ShellViewModel, files::FilesMessage};
 use crate::theme_map::tiers::{self, Edge};
@@ -69,6 +73,10 @@ pub(in crate::shell) struct ImageSignals {
     pub image: Signal<bool>,
     /// 设计稿铺开的画板。
     pub boards: Signal<BoardsView>,
+    /// 动图放到第几帧；不是动图时没有。
+    pub motion: Signal<Option<MotionLook>>,
+    /// 动图的控制露着。
+    pub controls: Signal<bool>,
 }
 
 impl ImageSignals {
@@ -79,7 +87,17 @@ impl ImageSignals {
             strip: signal(StripView::of(model)),
             image: signal(on_stage(model, full)),
             boards: signal(BoardsView::project(model)),
+            motion: signal(model.motion.look()),
+            controls: signal(controls_visible(model)),
         }
+    }
+
+    /// 挂载时换上逐帧更新的帧号：动图换帧时不整体同步，只写热信号。
+    pub(in crate::shell) fn live(mut self) -> Self {
+        if let Some(motion) = hot::current(|hot| hot.motion) {
+            self.motion = motion;
+        }
+        self
     }
 
     pub(in crate::shell) fn write(&self, model: &ShellViewModel, full: bool) {
@@ -87,6 +105,8 @@ impl ImageSignals {
         self.strip.try_set_if_changed(StripView::of(model));
         self.image.try_set_if_changed(on_stage(model, full));
         self.boards.try_set_if_changed(BoardsView::project(model));
+        self.motion.try_set_if_changed(model.motion.look());
+        self.controls.try_set_if_changed(controls_visible(model));
     }
 }
 
@@ -117,8 +137,10 @@ pub(in crate::shell) fn stage(signals: ImageSignals, full: bool, picture: Pictur
     .on_cx(drag(|dx, dy| {
         Some(image_message(ImageViewMessage::Pan { dx, dy }))
     }));
+    // 全屏时动图的控制在底部的浮条里。
+    let controls = (!full).then(|| on_picture(signals.motion, look, signals.controls));
     widget(fill())
-        .children((surface, minimap(look, picture)))
+        .children((surface, controls, minimap(look, picture)))
         .key(STAGE)
         .on_cx(move |_, event: &SizeChanged, cx| {
             cx.dispatch_program_all(image_message(ImageViewMessage::StageSized {
@@ -611,8 +633,21 @@ pub(in crate::shell) fn position(strip: Signal<StripView>) -> AnyView {
         .into_any()
 }
 
-/// 全屏时的缩小、百分比、放大，和「适合窗口」「原始大小」。
-pub(in crate::shell) fn zoom_controls(look: Signal<StageLook>) -> AnyView {
+/// 浮条里隔开两组控件的短竖线。
+pub(in crate::shell) fn rule() -> AnyView {
+    widget(
+        files_style::fixed(Stack::column(0.0), tiers::hairline_px(), 18.0)
+            .surface(SemanticColorRole::BorderSoft)
+            .with_layout(|layout| tiers::margin(layout, &Edge::X, SpacingStep::Md)),
+    )
+    .into_any()
+}
+
+/// 全屏时的缩小、百分比、放大，和「适合窗口」「原始大小」。`narrow` 时后两个只剩图标。
+pub(in crate::shell) fn zoom_controls(
+    look: Signal<StageLook>,
+    narrow: impl Fn() -> bool + Copy + Send + 'static,
+) -> AnyView {
     let step = |icon, label: &'static str, enlarge: bool, key: &'static str| {
         let disabled = move || {
             look.with(|look| {
@@ -664,11 +699,6 @@ pub(in crate::shell) fn zoom_controls(look: Signal<StageLook>) -> AnyView {
             .shrink(0.0),
     )
     .children((percent,));
-    let rule = widget(
-        files_style::fixed(Stack::column(0.0), tiers::hairline_px(), 18.0)
-            .surface(SemanticColorRole::BorderSoft)
-            .with_layout(|layout| tiers::margin(layout, &Edge::X, SpacingStep::Md)),
-    );
     widget(
         files_style::row(SpacingStep::Xs)
             .align(AlignSpec::Center)
@@ -679,34 +709,45 @@ pub(in crate::shell) fn zoom_controls(look: Signal<StageLook>) -> AnyView {
         step(MINUS, "缩小", false, "image-shrink"),
         percent,
         step(PLUS, "放大", true, "image-enlarge"),
-        rule,
-        size_button(
-            look,
-            "适合窗口",
-            |look| look.fits,
-            ImageViewMessage::Fit,
-            "image-fit",
-        ),
-        size_button(
-            look,
-            "原始大小",
-            |look| look.actual,
-            ImageViewMessage::Actual,
-            "image-actual",
-        ),
+        rule(),
+        size_button(look, narrow, &FIT),
+        size_button(look, narrow, &ACTUAL),
     ))
     .key("image-zoom")
     .into_any()
 }
 
-/// 「适合窗口」「原始大小」：现在用的那个铺弱强调底。
-fn size_button(
-    look: Signal<StageLook>,
+/// 换一种大小的按钮。
+struct SizeChoice {
     label: &'static str,
+    icon: nana_ui::Icon,
     chosen: fn(&StageLook) -> bool,
     message: ImageViewMessage,
     key: &'static str,
+}
+
+const FIT: SizeChoice = SizeChoice {
+    label: "适合窗口",
+    icon: ASPECT_RATIO,
+    chosen: |look| look.fits,
+    message: ImageViewMessage::Fit,
+    key: "image-fit",
+};
+const ACTUAL: SizeChoice = SizeChoice {
+    label: "原始大小",
+    icon: RELATION_ONE_TO_ONE,
+    chosen: |look| look.actual,
+    message: ImageViewMessage::Actual,
+    key: "image-actual",
+};
+
+/// 「适合窗口」「原始大小」：现在用的那个铺弱强调底。`narrow` 时换成图标，名字写在悬停提示里。
+fn size_button(
+    look: Signal<StageLook>,
+    narrow: impl Fn() -> bool + Copy + Send + 'static,
+    choice: &'static SizeChoice,
 ) -> AnyView {
+    let chosen = choice.chosen;
     let button = move |chosen: bool| {
         let look = if chosen {
             ButtonLook {
@@ -722,13 +763,29 @@ fn size_button(
                 ..ButtonLook::TOOLBAR
             }
         };
-        files_style::styled_button(label, None, look)
+        files_style::styled_button(choice.label, None, look)
     };
-    widget(button(look.with_untracked(chosen)))
-        .prop::<NodeStyle, StyleField>(move || button(look.with(chosen)).style)
-        .key(key)
-        .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(image_message(message)))
-        .into_any()
+    let narrow = computed(narrow);
+    when(
+        move || narrow.get(),
+        move || {
+            widget(
+                IconButton::new(choice.icon, choice.label)
+                    .size(ControlSize::Medium)
+                    .with_tooltip(choice.label),
+            )
+            .prop::<bool, fields::icon_button::selected>(move || look.with(chosen))
+            .key(format!("{}-icon", choice.key))
+            .on_cx(|_, _: &Activate, cx| cx.dispatch_program_all(image_message(choice.message)))
+        },
+    )
+    .otherwise(move || {
+        widget(button(look.with_untracked(chosen)))
+            .prop::<NodeStyle, StyleField>(move || button(look.with(chosen)).style)
+            .key(choice.key)
+            .on_cx(|_, _: &Activate, cx| cx.dispatch_program_all(image_message(choice.message)))
+    })
+    .into_any()
 }
 
 /// 全屏时一格一格的缩略图。

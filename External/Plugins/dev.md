@@ -145,6 +145,11 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 
 解不开的文件十分钟内不会再送，除非文件改了或用户刷新缩略图；让插件进程退出或超时的一直不送。十分钟内失败六次插件会停用，所以用 C 库解码时最好像 `decoder-image` 那样每张图另起一个子进程。
 
+插件能读会动的图时再写 `frames: { action, extensions[] }`，`extensions` 是上面那些扩展名里可能会动的；不写就只显示一帧。宿主自己逐帧读 GIF、APNG（`.png` 和 `.apng`）和动态 WebP，不用声明。透明的画面照原样交回，底色由宿主按整段定一次。
+
+- 收到 `{ absolutePath, first, count, maxEdge, outputPath }`，把从 `first`（从 0 数）起最多 `count` 帧合成好、缩小，写成一个会动的图（建议 APNG），只有一帧时写普通图片
+- 交回 `{ frameCount, delaysMs[], loopCount?, width?, height? }`：总帧数（1 是不会动）、写出来的每一帧停多少毫秒、放几遍（0 或不写是一直循环）和缩小前的宽高
+
 ### 导出格式
 
 `contributes.exporter: { action, extensions[], formats: [{ id, label, extension, quality? }] }`。导出时「存成」里会多出这些格式。只收 `process` 插件，要声明 `readRepository`；PNG、JPEG、WebP、BMP 由宿主自己写，不能占用。照 `decoder-image` 的 TIFF 写。

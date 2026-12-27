@@ -19,9 +19,10 @@ use nana_ui::{
     HostTexture, HostTextureAlphaMode, HostTextureRegistry, RuntimeProgramContext,
 };
 
+use crate::MomoBakoApplication;
+use crate::frame_host::{self, HostFrame};
 use crate::shell::{ShellMessage, ShellViewModel, ThumbnailFrame, thumbnail_slot};
 use crate::thumbnail_cache::{THUMBNAIL_CAPACITY, ThumbnailCache};
-use crate::{MomoBakoApplication, NativePreviewGpu};
 
 /// 等下一帧上传的缩略图像素。
 pub(crate) struct PendingThumb {
@@ -221,92 +222,48 @@ pub(crate) fn upload_texture(
     Ok(HostTexture::new(&texture))
 }
 
-/// 文件预览的图片或视频画面。预览框这一帧不从 `file-preview` 槽取画面（预览页藏着、预览的是幻灯片
+/// 文件预览的图片、动图或视频画面。预览框这一帧不从 `file-preview` 槽取画面（预览页藏着、预览的是幻灯片
 /// 当前项、PDF 和模型页图），或者没有令牌和像素时不上传，已经上传的卸掉。画面换了（令牌或尺寸不同）才
-/// 上传，同一张画面不再登记。视频连续换帧时尺寸不变，直接写进已经登记的纹理，不每帧新建一张。
+/// 上传，同一张画面不再登记。视频和动图连续换帧时尺寸不变，直接写进已经登记的纹理（`frame_host.rs`）。
 /// 画面实际显示的设备像素尺寸顺带告诉流式播放会话，之后按这个尺寸解。
 pub(crate) fn publish_preview(
     app: &mut MomoBakoApplication,
     window: &mut ApplicationWindow,
     context: &RuntimeProgramContext<ShellMessage>,
 ) {
-    let wanted = crate::shell::wants_preview_texture(&app.shell);
-    let (true, Some(token), Some(pixels)) = (
-        wanted,
-        app.shell.inspect.preview_token.clone(),
-        app.shell.inspect.preview_pixels.as_ref(),
-    ) else {
-        app.preview_gpu = None;
-        window.textures.remove("file-preview");
-        return;
+    let shell = &app.shell;
+    let still = || {
+        let pixels = shell.inspect.preview_pixels.as_ref()?;
+        Some(HostFrame {
+            token: shell.inspect.preview_token.clone()?,
+            width: pixels.width,
+            height: pixels.height,
+            rgba: &pixels.rgba,
+        })
     };
-    if let (Some(stream), Some([width, height])) = (
-        app.shell.player.video_stream(),
-        window.textures.painted_extent("file-preview"),
-    ) {
+    // 动图放着时画它这一帧，静态的那张只管布局。
+    let moving = shell.motion.picture().map(|(frame, token)| HostFrame {
+        token,
+        width: frame.width,
+        height: frame.height,
+        rgba: &frame.rgba,
+    });
+    let frame = crate::shell::wants_preview_texture(shell)
+        .then(|| moving.or_else(still))
+        .flatten();
+    if frame.is_some()
+        && let (Some(stream), Some([width, height])) = (
+            shell.player.video_stream(),
+            window.textures.painted_extent("file-preview"),
+        )
+    {
         stream.set_view(width, height);
     }
-    let same_size = app
-        .preview_gpu
-        .as_mut()
-        .filter(|preview| preview.width == pixels.width && preview.height == pixels.height);
-    if let Some(preview) = same_size {
-        if preview.token == token {
-            return;
-        }
-        if let Err(error) = context.gpu().write_texture(
-            &preview.texture,
-            GpuTextureRegion::full(pixels.width, pixels.height),
-            &premultiplied(&pixels.rgba),
-            pixels.width.saturating_mul(4),
-        ) {
-            eprintln!("Nana 文件预览纹理更新失败：{error}");
-            return;
-        }
-        window.textures.invalidate("file-preview");
-        preview.token = token;
-        return;
-    }
-    let Ok(texture) = context.gpu().create_texture(&GpuTextureDescriptor {
-        label: Some("momobako file preview"),
-        width: pixels.width,
-        height: pixels.height,
-        format: GpuTextureFormat::RGBA8_UNORM_SRGB,
-        usage: GpuTextureUsages::SAMPLED | GpuTextureUsages::COPY_DST,
-    }) else {
-        eprintln!(
-            "Nana 文件预览纹理创建失败：{}x{}",
-            pixels.width, pixels.height
-        );
-        return;
-    };
-    let rgba = premultiplied(&pixels.rgba);
-    if let Err(error) = context.gpu().write_texture(
-        &texture,
-        GpuTextureRegion::full(pixels.width, pixels.height),
-        &rgba,
-        pixels.width.saturating_mul(4),
-    ) {
-        eprintln!("Nana 文件预览纹理上传失败：{error}");
-        return;
-    }
-    window.textures.register(
-        "file-preview",
-        HostTexture::new(&texture),
-        pixels.width,
-        pixels.height,
-        HostTextureAlphaMode::Premultiplied,
-    );
-    app.preview_gpu = Some(NativePreviewGpu {
-        token,
-        width: pixels.width,
-        height: pixels.height,
-        texture,
-    });
+    frame_host::publish("file-preview", &mut app.preview_gpu, frame, window, context);
 }
 
 /// 要上传的预览像素：全不透明（照片、视频帧）原样上传，有半透明的复制一份预乘过的。
-fn premultiplied(rgba: &[u8]) -> Cow<'_, [u8]> {
+pub(crate) fn premultiplied(rgba: &[u8]) -> Cow<'_, [u8]> {
     if rgba.chunks_exact(4).all(|pixel| pixel[3] == 255) {
         return Cow::Borrowed(rgba);
     }

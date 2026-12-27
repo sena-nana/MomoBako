@@ -17,7 +17,7 @@ use nana_ui_core::{OverflowSpec, PositionSpec};
 
 use super::WatchSignals;
 use super::tracks::{self, TracksView};
-use crate::shell::field_bind::StyleField;
+use crate::shell::field_bind::{ButtonTooltip, StyleField};
 use crate::shell::files_view::bind::fill_container;
 use crate::shell::group_list::{GroupMessage, group_message};
 use crate::shell::image_view::{BACKDROP, controls_visible, cover, dark_colors};
@@ -162,6 +162,7 @@ fn controls_band(
     let mut toggle_button = widget(tool(icon, label))
         .prop::<Icon, fields::icon_button::icon>(move || look().0)
         .prop::<Arc<str>, fields::icon_button::label>(move || Arc::from(look().1))
+        .prop::<Arc<str>, ButtonTooltip>(move || Arc::from(look().1))
         .prop::<bool, fields::icon_button::disabled>(move || blocked(track))
         .key("watch-play")
         .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(toggle(track, bar)));
@@ -173,6 +174,7 @@ fn controls_band(
     let next_button = widget(tool(icons::SKIP_FORWARD, &untrack(next_label)))
         .visible(move || next().is_some())
         .prop::<Arc<str>, fields::icon_button::label>(move || Arc::from(next_label()))
+        .prop::<Arc<str>, ButtonTooltip>(move || Arc::from(next_label()))
         .key("watch-next")
         .on_cx(move |_, _: &Activate, cx| {
             if let Some((asset_id, _)) = untrack(next) {
@@ -196,6 +198,7 @@ fn controls_band(
     };
     let fit = widget(tool(ASPECT_RATIO, untrack(fit_label)))
         .prop::<Arc<str>, fields::icon_button::label>(move || Arc::from(fit_label()))
+        .prop::<Arc<str>, ButtonTooltip>(move || Arc::from(fit_label()))
         .key("watch-fit")
         .on_cx(move |_, _: &Activate, cx| {
             cx.dispatch_program_all(ShellMessage::Player(PlayerMessage::SetObjectFit {

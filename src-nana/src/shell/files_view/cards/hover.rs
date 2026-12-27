@@ -1,5 +1,5 @@
-//! 叠在卡片图上的东西：平时只有视频的时长和音频的播放按钮；指针移到卡片上时把图压暗，
-//! 露出评分、「加标签」和「更多」，不用先选中再去右边找。
+//! 叠在卡片图上的东西：平时只有视频的时长、「动图」和音频的播放按钮；指针移到卡片上时动图开始放，
+//! 把图压暗，露出评分、「加标签」和「更多」，不用先选中再去右边找。
 //!
 //! 悬停的一层等指针移上来才建，几千张卡片平时不多出节点。键盘不走这一层：选中以后右边的详情里有同样的操作，
 //! 菜单键打开右键菜单。
@@ -17,8 +17,10 @@ use nana_ui_core::{ControlSize, Icon, PointerEventsSpec, SpacingStep, SquareSize
 use super::super::super::files::{BatchMessage, FileRow, FilesMessage};
 use super::super::super::inspect::support::map_rating;
 use super::super::super::inspect_metadata_view::{StarLook, stars};
+use super::super::super::motion::{self, Formats, MotionMessage};
 use super::super::{file_message, grid, style};
 use super::{CardCell, CardFace, CardItem, CardView, GroupFace, view_key};
+use crate::shell::ShellMessage;
 use crate::shell::sidebar_view::parts::icon_button_style;
 use crate::theme_map::tiers::{self, Square};
 
@@ -38,8 +40,10 @@ pub(in crate::shell::files_view) struct CardTools {
     /// 能不能打分和加标签：资源库里单个的本地文件。
     pub editable: bool,
     pub rating: i64,
-    /// 视频和音频的时长，没有时为空。
+    /// 视频和音频的时长，动图写「动图」，没有时为空。
     pub length: String,
+    /// 指针移上去试着放动图。
+    pub moving: bool,
     /// 在回收站里，只剩「更多」。
     pub trash: bool,
 }
@@ -51,6 +55,7 @@ impl CardFace {
         row: &FileRow,
         grouped: bool,
         trash: bool,
+        formats: &Formats,
     ) -> Self {
         self.tools = CardTools {
             editable: row.kind == "file"
@@ -64,6 +69,7 @@ impl CardFace {
             } else {
                 GroupFace::length(row)
             },
+            moving: !grouped && !trash && formats.plays(row),
             trash,
         };
         self
@@ -106,7 +112,9 @@ pub(super) fn layers(
     let width = cell.geometry.preview_width;
     let plays = current.face.plays();
     let mut layers = Vec::new();
-    if current.face.type_icon.as_ptr() == VIDEO.as_ptr() {
+    if current.face.tools.moving {
+        layers.extend(motion_layers(cell, item, RadiusTier::Md, hover));
+    } else if current.face.type_icon.as_ptr() == VIDEO.as_ptr() {
         layers.push(length_chip(cell, item, hover));
     }
     let tools = {
@@ -125,7 +133,34 @@ pub(super) fn layers(
     layers
 }
 
-/// 视频的时长，悬停时让给圆钮。
+/// 指针停在动图上时盖住封面的那一层，和平时右下角的「动图」。
+pub(super) fn motion_layers(
+    cell: &CardCell,
+    item: CardItem,
+    radius: RadiusTier,
+    hover: Hover,
+) -> [AnyView; 2] {
+    let aspect = move || {
+        item.try_with(|card| card.face.preview.aspect)
+            .unwrap_or_default()
+    };
+    let size = (cell.geometry.preview_width, cell.geometry.preview_height);
+    let picture = motion::card_layer(cell.path.clone(), size, radius, aspect, hover);
+    [picture, length_chip(cell, item, hover)]
+}
+
+/// 指针移到或离开卡片时告诉动图。卡片上没有会动的那一层（列表、横条）时移上去不说，免得白解。
+pub(super) fn hover_motion(path: &str, item: CardItem, on: bool) -> Option<ShellMessage> {
+    let moving = untrack(|| item.try_with(|card| card.face.tools.moving)).unwrap_or(false);
+    moving.then(|| {
+        motion::motion_message(MotionMessage::Hover {
+            path: path.to_string(),
+            on,
+        })
+    })
+}
+
+/// 视频的时长或者「动图」，悬停时让给圆钮。
 fn length_chip(cell: &CardCell, item: CardItem, hover: Hover) -> AnyView {
     let length = move || {
         item.try_with(|card| card.face.tools.length.clone())

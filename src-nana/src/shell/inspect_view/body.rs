@@ -406,5 +406,14 @@ pub(crate) fn wants_preview_texture(model: &ShellViewModel) -> bool {
     }
 }
 
+/// 预览的是宿主自己画的一张图片，已经解出来了。
+pub(in crate::shell) fn draws_image(model: &ShellViewModel) -> bool {
+    matches!(model.inspect.body, PreviewBody::Image)
+        && matches!(
+            resolve(model).0,
+            ContentRef::ImageTexture | ContentRef::ImagePixels(_)
+        )
+}
+
 #[cfg(test)]
 mod tests;

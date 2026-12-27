@@ -1,6 +1,6 @@
 //! 测试用的假进程插件，只用标准库，由 `test_plugin.rs` 在测试时现编。
 //!
-//! 图片解码（`image.decode`）按文件名决定行为，取页（`book.list`、`book.extract`）和文字书（`text.*`）按书的内容，字体和模型（`asset.*`）、设计稿和作品（`design.*`、`work.*`）和压缩包（`pack.*`）按文件的内容，别的按请求里的 `mode`；请求有 `log` 时先把 `tag` 追加到那个文件，
+//! 图片解码（`image.decode`）按文件名决定行为，逐帧读取（`image.frames`）交回同目录里备好的，取页（`book.list`、`book.extract`）和文字书（`text.*`）按书的内容，字体和模型（`asset.*`）、设计稿和作品（`design.*`、`work.*`）和压缩包（`pack.*`）按文件的内容，别的按请求里的 `mode`；请求有 `log` 时先把 `tag` 追加到那个文件，
 //! 测试靠它核对调用有没有被重放。
 
 use std::io::{BufRead, Write};
@@ -29,6 +29,18 @@ fn decode(line: &str) -> &'static str {
         std::fs::copy(source, path("outputPath")).unwrap();
     }
     r#"{"width":4000,"height":3000}"#
+}
+
+/// 逐帧读取：源文件里写着总帧数，把同目录里名叫「第一帧-帧数」的文件当成这一批交回，每帧 40 毫秒。
+fn frames(line: &str) -> String {
+    let path = |key| value(line, key).unwrap().replace("\\\\", "\\");
+    let source = path("absolutePath");
+    let source = std::path::Path::new(&source);
+    let batch = format!("{}-{}", value(line, "first").unwrap(), value(line, "count").unwrap());
+    note_call(source, &batch);
+    let total = std::fs::read_to_string(source).unwrap();
+    let _ = std::fs::copy(source.with_file_name(batch), path("outputPath"));
+    format!("{{\"frameCount\":{total},\"loopCount\":2,\"width\":4000,\"height\":2000,\"delaysMs\":[40,0,40,40]}}")
 }
 
 /// 在源文件同目录的 `calls` 里记一行。
@@ -302,6 +314,10 @@ fn main() {
         }
         if value(&line, "method") == Some("online.get") {
             reply(format!("\"ok\":true,\"output\":{}", download(&line)));
+            continue;
+        }
+        if value(&line, "method") == Some("image.frames") {
+            reply(format!("\"ok\":true,\"output\":{}", frames(&line)));
             continue;
         }
         if value(&line, "method") == Some("metadata.defaults.batch") {

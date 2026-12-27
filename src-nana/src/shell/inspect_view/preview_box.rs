@@ -23,6 +23,7 @@ pub(super) fn preview_box(
     height: Signal<Option<f32>>,
     image: ImageSignals,
 ) -> AnyView {
+    let image = image.live();
     provide(PreviewContext(Rc::new(move |host: HostBody| {
         host_view(content, Some(host), image)
     })));

@@ -26,7 +26,7 @@ mod preview_paint;
 pub(crate) use preview_paint::circle_path;
 
 pub(crate) use body::wants_preview_texture;
-pub(in crate::shell) use body::{PreviewSnapshot, picture, video_picture};
+pub(in crate::shell) use body::{PreviewSnapshot, draws_image, picture, video_picture};
 pub(in crate::shell) use frame::{
     HeadView, STACK_BREAKPOINT, file_actions, list_fact_row, preview_folder, preview_name,
     preview_title, swatch_strip,

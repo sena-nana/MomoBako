@@ -18,13 +18,13 @@ pub(super) fn asset_id_at(
 }
 
 /// 让位以后的记录停在哪条路径上。
-pub(super) fn displaced_path(asset_id: &str, path: &str) -> String {
+fn displaced_path(asset_id: &str, path: &str) -> String {
     format!("{DISPLACED_PREFIX}{asset_id}/{path}")
 }
 
 /// 文件要搬进 `target_path`：那里可能还留着以前删掉的文件的记录，路径不能重复，先把旧记录挪开。
 /// 旧记录不删，标签和历史还在，等位置空出来再放回去（见 [`restore_displaced_record`]）。
-fn displace_record_at(
+pub(super) fn displace_record_at(
     tx: &Transaction<'_>,
     repo_id: &str,
     target_path: &str,
@@ -141,27 +141,38 @@ pub(super) fn rename_file_asset_record(
     Ok(())
 }
 
+/// 整个文件夹改了名或换了位置：里面的素材记录都跟过去，以前从里面删掉的也是。`source_path` 以前删掉过、
+/// 又新建了同名的时，跟着旧的那个进了回收站的记录留在原处，放回来还接得上。
 pub(super) fn rename_directory_asset_records(
     tx: &Transaction<'_>,
     repo_id: &str,
+    repo_root: &Path,
     source_path: &str,
     target_path: &str,
 ) -> Result<(), rusqlite::Error> {
     let mut stmt = tx.prepare(
         r#"
-        SELECT asset_id, path
+        SELECT asset_id, path, status = 'deleted'
         FROM assets
         WHERE repo_id = ?1 AND (path = ?2 OR path LIKE ?3)
         "#,
     )?;
+    let trashed = TrashedPlaces::load(tx, repo_id, repo_root)?;
     let prefix = format!("{source_path}/%");
     let rows = stmt.query_map(params![repo_id, source_path, prefix], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, bool>(2)?,
+        ))
     })?;
     let assets = rows.collect::<Result<Vec<_>, _>>()?;
     let now = now_rfc3339();
 
-    for (asset_id, old_path) in assets {
+    for (asset_id, old_path, deleted) in assets {
+        if deleted && trashed.went_with(&old_path, source_path) {
+            continue;
+        }
         let suffix = old_path.strip_prefix(source_path).unwrap_or("");
         let new_path = format!("{target_path}{suffix}");
         let filename = Path::new(&new_path)
@@ -196,9 +207,12 @@ pub(super) fn rename_directory_asset_records(
             "#,
             params![repo_id, asset_id, new_path, now],
         )?;
+        if new_path != old_path {
+            restore_displaced_record(tx, repo_id, &old_path)?;
+        }
     }
 
-    folders::relocate_folder(tx, repo_id, source_path, target_path)
+    folders::relocate_folder(tx, repo_id, source_path, target_path, &trashed)
 }
 
 /// 去掉一层文件夹时，里面每一项从哪到哪。上一级有一个同名的就都不动。

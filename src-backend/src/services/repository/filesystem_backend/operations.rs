@@ -89,6 +89,8 @@ pub(super) fn is_unsupported_filesystem_backend_method(error: &str) -> bool {
 }
 
 pub(in super::super) fn list_trash_directory_entries(
+    connection: &Connection,
+    repo_id: &str,
     repo_root: &Path,
     current_path: &str,
     asset_map: &BTreeMap<String, AssetPathRecord>,
@@ -96,7 +98,7 @@ pub(in super::super) fn list_trash_directory_entries(
 ) -> Result<Vec<FileBrowserEntry>, String> {
     let trash_root = repository_trash_dir(repo_root);
     fs::create_dir_all(&trash_root).map_err(io_error)?;
-    let manifest = load_trash_manifest(repo_root)?;
+    let manifest = load_trash_manifest_now(connection, repo_id, repo_root)?;
     let current_dir = resolve_trash_relative_path(&trash_root, current_path)?;
     if !current_dir.exists() || !current_dir.is_dir() {
         return Err(format!("trash directory not found: {current_path}"));
