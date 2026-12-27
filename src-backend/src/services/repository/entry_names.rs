@@ -9,6 +9,21 @@ use super::*;
 /// 换过的名字最多这么多字节，比各系统的上限小一点，留给改名用。
 const MAX_CLEAN_BYTES: usize = 200;
 
+/// 各系统上一个名字最多多长：Windows 和 macOS 按 UTF-16 单元算，别的系统按字节算。
+const LONGEST_NAME: usize = 255;
+
+/// 名字太长的原因。`bytes` 是这个系统按字节算。
+fn length_problem(name: &str, bytes: bool) -> Option<String> {
+    let length = match bytes {
+        true => name.len(),
+        false => name.encode_utf16().count(),
+    };
+    (length > LONGEST_NAME).then(|| match bytes {
+        true => format!("名称太长，最多 {LONGEST_NAME} 个字节，一个汉字占 3 个。"),
+        false => format!("名称太长，最多 {LONGEST_NAME} 个字。"),
+    })
+}
+
 /// 名字里不能有的字符：路径分隔符、Windows 不收的和控制字符。
 pub fn is_forbidden_name_char(ch: char) -> bool {
     matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control()
@@ -28,7 +43,7 @@ pub fn is_reserved_device_name(name: &str) -> bool {
     })
 }
 
-/// 这个名字为什么有的系统存不下；都存得下时为空。
+/// 这个名字为什么有的系统存不下；都存得下时为空。只有长度按现在的系统看：别处更短的上限会让平常的长名字也用不了。
 pub fn entry_name_problem(name: &str) -> Option<String> {
     if let Some(ch) = name.chars().find(|ch| is_forbidden_name_char(*ch)) {
         return Some(match ch.is_control() {
@@ -39,8 +54,10 @@ pub fn entry_name_problem(name: &str) -> Option<String> {
     if name.ends_with(['.', ' ']) {
         return Some("名称不能以点或空格结尾。".to_string());
     }
-    is_reserved_device_name(name)
-        .then(|| format!("「{name}」是 Windows 留给设备的名称，请换个名字。"))
+    if is_reserved_device_name(name) {
+        return Some(format!("「{name}」是 Windows 留给设备的名称，请换个名字。"));
+    }
+    length_problem(name, !cfg!(any(windows, target_os = "macos")))
 }
 
 /// 名字换成哪个系统都收的：不能用的字符换成下划线，去掉末尾的点和空格，保留名和资源库自己的文件夹名前面加
@@ -62,10 +79,20 @@ pub(crate) fn clean_entry_name(name: &str) -> String {
     while !stem.is_char_boundary(room) {
         room -= 1;
     }
+    // 截短以后末尾可能又露出点和空格。
+    let cut = &stem[..room];
+    let stem = match room < stem.len() {
+        true => cut.trim_end_matches(['.', ' ']),
+        false => cut,
+    };
+    let name = match stem.is_empty() {
+        true => "",
+        false => name,
+    };
     let taken =
         name.is_empty() || is_reserved_device_name(name) || is_internal_repository_dir(name);
     let mark = if taken { "_" } else { "" };
-    format!("{mark}{}{end}", &stem[..room])
+    format!("{mark}{stem}{end}")
 }
 
 /// 比较两个名字是不是同一个文件用的写法。`folds` 是这个系统不分大小写、也不认末尾的点和空格。
@@ -154,10 +181,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_name_too_long_for_this_system_is_said_before_writing_it() {
+        let han = "长".repeat(86);
+        assert!(length_problem(&han, true).is_some_and(|why| why.contains("字节")));
+        assert_eq!(length_problem(&han, false), None);
+        assert_eq!(length_problem(&"a".repeat(255), true), None);
+        for bytes in [true, false] {
+            assert!(length_problem(&"a".repeat(256), bytes).is_some());
+        }
+        let error = validate_listed_entry_name(&"a".repeat(256)).expect_err("too long");
+        assert!(error.contains("太长"), "{error}");
+    }
+
     /// 换过的名字自己要过得了上面那一关，换两次和换一次一样。
     #[test]
     fn a_cleaned_name_is_always_accepted() {
         let long = format!("{}.png", "长".repeat(200));
+        let spaced = format!("{} {}", "a".repeat(199), "b".repeat(50));
+        let dotted = format!("{}. {}.png", "a".repeat(194), "b".repeat(50));
+        let dots = format!("{}x.png", ".".repeat(300));
         for (name, cleaned) in [
             ("C:evil.txt", "C_evil.txt"),
             ("photo.jpg:large", "photo.jpg_large"),
@@ -169,6 +212,9 @@ mod tests {
             (".momo", "_.momo"),
             ("好 名字.png", "好 名字.png"),
             (&long, &format!("{}.png", "长".repeat(65))),
+            (&spaced, &"a".repeat(199)),
+            (&dotted, &format!("{}.png", "a".repeat(194))),
+            (&dots, "_.png"),
         ] {
             assert_eq!(clean_entry_name(name), cleaned);
             assert_eq!(validate_listed_entry_name(cleaned).as_deref(), Ok(cleaned));

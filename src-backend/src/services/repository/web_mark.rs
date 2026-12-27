@@ -4,6 +4,7 @@
 //! 退回复制时要自己带过去。读写都是平常的文件操作，别的系统上冒号只是名字里的一个字，正好拿来测。
 
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const STREAM: &str = ":Zone.Identifier";
 /// 只说是从互联网来的，不写网址：网址里可能有登录用的东西。
@@ -21,11 +22,21 @@ fn write_mark(file: &Path) -> std::io::Result<()> {
     fs::write(stream_of(file), FROM_INTERNET)
 }
 
+/// 磁盘格式存不了数据流（FAT、exFAT、有些网络盘）时 Windows 给的编号：不支持、参数不对、名字不对。
+fn unsupported(code: Option<i32>) -> bool {
+    matches!(code, Some(50 | 87 | 123))
+}
+
+/// 读不到标记是不是因为本来就没有：没写过，或者那种磁盘上不会有。
+fn has_no_mark(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound || unsupported(error.raw_os_error())
+}
+
 /// 把 `from` 的标记原样带给 `to`，没有标记就不动。
 fn copy_mark(from: &Path, to: &Path) -> std::io::Result<()> {
     let mark = match File::open(stream_of(from)) {
         Ok(mark) => mark,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if has_no_mark(&error) => return Ok(()),
         Err(error) => return Err(error),
     };
     let mut bytes = Vec::new();
@@ -48,7 +59,12 @@ pub(super) fn carry_web_mark(from: &Path, to: &Path) {
 }
 
 fn report(action: &str, file: &Path, result: std::io::Result<()>) {
+    // 存不了标记的磁盘每个文件都一样，开着期间只记一次。
+    static TOLD: AtomicBool = AtomicBool::new(false);
     if let Err(error) = result {
+        if unsupported(error.raw_os_error()) && TOLD.swap(true, Ordering::Relaxed) {
+            return;
+        }
         crate::app_log!(
             "warn",
             "repository.files",
@@ -75,5 +91,13 @@ mod tests {
         let mark = fs::read_to_string(root.join("图.png:Zone.Identifier")).expect("mark");
         assert_eq!(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn a_disk_without_marks_is_not_an_error() {
+        for code in [50, 87, 123] {
+            assert!(has_no_mark(&std::io::Error::from_raw_os_error(code)));
+        }
+        assert!(!has_no_mark(&std::io::Error::from_raw_os_error(5)));
     }
 }
