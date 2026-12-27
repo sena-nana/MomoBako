@@ -214,6 +214,7 @@ fn deleting_one_leaves_the_other_alone() {
             let pair = Pair::new("same-id-delete");
             describe(&pair.state, &pair.ids[kept], "留下", 4);
             let deleted = pair.state.delete_repository(RepositoryDeleteRequest {
+                library: test_support::library_stamp(&pair.state, &pair.ids[gone]),
                 repo_id: pair.ids[gone].clone(),
                 mode,
             });
@@ -289,9 +290,9 @@ fn an_older_registry_keeps_its_ids() {
     assert_eq!(attach(state, &pair.folders[1]), pair.ids[1], "再加还是那个");
 }
 
-/// 登记的位置上换成了写着别的编号的资源库：照文件夹里写着的读，本机编号不变，看到的是现在这个的内容。
+/// 登记的位置上换成了写着别的编号的资源库：它有自己的本机编号，看到的是它自己的内容，另一个同编号的不受影响。
 #[test]
-fn a_swapped_folder_is_read_by_its_own_id() {
+fn a_swapped_folder_gets_its_own_entry() {
     let pair = Pair::new("same-id-swapped");
     let (state, [first, second]) = (&pair.state, &pair.ids);
     let other = RepositoryState::from_root(pair.root.join("另一台电脑"));
@@ -305,7 +306,91 @@ fn a_swapped_folder_is_read_by_its_own_id() {
 
     fs::remove_dir_all(&pair.folders[0]).unwrap();
     fs::rename(&newcomer, &pair.folders[0]).unwrap();
-    assert_eq!(described(state, first), is("新来的", 2));
+    let listed = state.list_repositories().unwrap();
+    let here = listed
+        .iter()
+        .find(|one| Path::new(&one.path) == pair.folders[0])
+        .expect("换上来的");
+    assert!(here.repo_id != *first && here.repo_id != *second);
+    assert!(listed.iter().all(|one| one.repo_id != *first));
+    assert_eq!(described(state, &here.repo_id), is("新来的", 2));
     assert_eq!(described(state, second), is("原有", 3));
     assert_eq!(written_ids(&pair.folders[0]), BTreeSet::from([written]));
+}
+
+fn paint(folder: &Path, color: [u8; 3]) {
+    let image = image::RgbImage::from_pixel(8, 8, image::Rgb(color));
+    image.save(folder.join(COVER)).unwrap();
+}
+
+/// 缩略图中间那一点的颜色，压缩过，只看哪个分量最大。
+fn strongest(thumbnail: &Path) -> usize {
+    let bytes = fs::read(thumbnail).unwrap();
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    let pixel = image.get_pixel(image.width() / 2, image.height() / 2).0;
+    (0..3).max_by_key(|index| pixel[*index]).unwrap()
+}
+
+/// 素材编号一样、图不一样：各出各的缩略图，一边换图重做，另一边的不变。
+#[test]
+fn thumbnails_of_one_asset_id_stay_apart() {
+    let pair = Pair::new("same-id-thumbnails");
+    let (state, [first, second]) = (&pair.state, &pair.ids);
+    let sync = |repo_id: &str| {
+        let repo_id = repo_id.to_string();
+        state.sync_repository(SyncRequest { repo_id }).unwrap();
+    };
+    paint(&pair.folders[0], [220, 0, 0]);
+    paint(&pair.folders[1], [0, 220, 0]);
+    sync(first);
+    sync(second);
+    assert_eq!(
+        asset_id_for_test_path(state, first, COVER),
+        asset_id_for_test_path(state, second, COVER)
+    );
+    let covers = [thumbnail(state, first), thumbnail(state, second)];
+    assert_eq!(covers.each_ref().map(|cover| strongest(cover)), [0, 1]);
+
+    let kept = fs::read(&covers[1]).unwrap();
+    paint(&pair.folders[0], [0, 0, 220]);
+    // 修改时间只到秒的文件系统上也看得出变了。
+    let later = std::time::SystemTime::now() + Duration::from_secs(5);
+    let file = fs::File::options()
+        .write(true)
+        .open(pair.folders[0].join(COVER));
+    file.unwrap().set_modified(later).unwrap();
+    sync(first);
+    assert_eq!(strongest(&thumbnail(state, first)), 2);
+    assert_eq!(thumbnail(state, second), covers[1]);
+    assert_eq!(fs::read(&covers[1]).unwrap(), kept);
+}
+
+/// 两边都改了同一件的名字，撤销和重做只动自己的文件和记录，另一边的撤销队伍也还在。
+#[test]
+fn undoing_in_one_leaves_the_files_of_the_other() {
+    let pair = Pair::new("same-id-undo");
+    let (state, [first, second]) = (&pair.state, &pair.ids);
+    let renamed = "图/改了名.png";
+    for repo_id in [first, second] {
+        let request = FileRenameRequest {
+            repo_id: repo_id.clone(),
+            path: COVER.to_string(),
+            new_name: "改了名.png".to_string(),
+            expected: Vec::new(),
+        };
+        state.rename_entry(request).unwrap();
+    }
+    let has = |index: usize| {
+        let folder = &pair.folders[index];
+        [folder.join(COVER).is_file(), folder.join(renamed).is_file()]
+    };
+    assert_eq!([has(0), has(1)], [[false, true], [false, true]]);
+    undo(state, second);
+    assert_eq!([has(0), has(1)], [[false, true], [true, false]]);
+    assert_eq!(described(state, second), is("原有", 3));
+    let left = metadata_for_asset_path(state, first, renamed);
+    assert_eq!(left["rating"], serde_json::json!(3));
+    undo(state, first);
+    redo(state, second);
+    assert_eq!([has(0), has(1)], [[true, false], [false, true]]);
 }

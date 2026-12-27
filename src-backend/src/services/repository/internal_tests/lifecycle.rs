@@ -360,6 +360,7 @@ fn delete_repository_record_only_removes_registry_and_keeps_disk_data() {
         .delete_repository(RepositoryDeleteRequest {
             repo_id: repo_id.clone(),
             mode: RepositoryDeleteMode::RecordOnly,
+            library: None,
         })
         .expect("repository should delete");
 
@@ -387,6 +388,7 @@ fn delete_repository_delete_metadata_removes_local_metadata_dirs() {
 
     state
         .delete_repository(RepositoryDeleteRequest {
+            library: test_support::library_stamp(&state, &repo_id),
             repo_id: repo_id.clone(),
             mode: RepositoryDeleteMode::DeleteMetadata,
         })
@@ -443,9 +445,15 @@ fn delete_repository_delete_metadata_removes_managed_state_dir_for_uri_repo() {
         .expect("managed metadata indexes should be created");
     fs::write(metadata_dir.join("indexes").join("legacy.json"), "{}")
         .expect("managed metadata file should be written");
+    fs::write(
+        metadata_dir.join(REPO_METADATA_FILE_NAME),
+        r#"{ "repoId": "netease-delete-metadata", "createdAt": "2026-07-03T00:00:00Z" }"#,
+    )
+    .expect("managed metadata should be written");
 
     state
         .delete_repository(RepositoryDeleteRequest {
+            library: test_support::library_stamp(&state, "netease-delete-metadata"),
             repo_id: "netease-delete-metadata".to_string(),
             mode: RepositoryDeleteMode::DeleteMetadata,
         })
@@ -472,6 +480,7 @@ fn delete_repository_delete_folder_removes_repository_root_and_managed_state() {
 
     state
         .delete_repository(RepositoryDeleteRequest {
+            library: test_support::library_stamp(&state, &repo_id),
             repo_id: repo_id.clone(),
             mode: RepositoryDeleteMode::DeleteFolder,
         })
@@ -495,6 +504,7 @@ fn delete_repository_delete_folder_rejects_missing_repository_path() {
 
     let error = state
         .delete_repository(RepositoryDeleteRequest {
+            library: test_support::library_stamp(&state, &repo_id),
             repo_id: repo_id.clone(),
             mode: RepositoryDeleteMode::DeleteFolder,
         })
@@ -527,6 +537,7 @@ fn delete_repository_delete_folder_removes_netease_cache_root() {
 
     state
         .delete_repository(RepositoryDeleteRequest {
+            library: test_support::library_stamp(&state, &repo_id),
             repo_id: repo_id.clone(),
             mode: RepositoryDeleteMode::DeleteFolder,
         })
@@ -682,6 +693,7 @@ fn register_old_repository(state: &RepositoryState, repo_root: &Path, repo_id: &
 
 fn delete_folder(state: &RepositoryState, repo_id: &str) -> Result<(), String> {
     state.delete_repository(RepositoryDeleteRequest {
+        library: test_support::library_stamp(state, repo_id),
         repo_id: repo_id.to_string(),
         mode: RepositoryDeleteMode::DeleteFolder,
     })
@@ -718,6 +730,7 @@ fn an_unsafe_repository_id_is_never_registered() {
         let left = read_repository_metadata(&meta).unwrap().unwrap();
         assert_eq!(left.repo_id.as_str(), id);
         let removed = state.delete_repository(RepositoryDeleteRequest {
+            library: test_support::library_stamp(&state, &repo_id),
             repo_id,
             mode: RepositoryDeleteMode::DeleteMetadata,
         });
@@ -848,6 +861,7 @@ fn registering_never_takes_over_another_library() {
     assert_eq!(PathBuf::from(registered()), repo_root);
     state
         .delete_repository(RepositoryDeleteRequest {
+            library: test_support::library_stamp(&state, &copied),
             repo_id: copied,
             mode: RepositoryDeleteMode::DeleteFolder,
         })

@@ -37,6 +37,7 @@ mod plugins;
 mod progress;
 mod registration;
 mod registry_storage;
+mod replaced_libraries;
 mod reread;
 mod revision;
 mod same_library_id;

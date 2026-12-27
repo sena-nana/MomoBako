@@ -17,9 +17,15 @@ fn remove(
     repo_id: &str,
     mode: RepositoryDeleteMode,
 ) -> Result<(), String> {
+    // 只移除登记不用写明是哪一个。
+    let library = match mode {
+        RepositoryDeleteMode::RecordOnly => None,
+        _ => test_support::library_stamp(state, repo_id),
+    };
     state.delete_repository(RepositoryDeleteRequest {
         repo_id: repo_id.to_string(),
         mode,
+        library,
     })
 }
 
@@ -194,31 +200,46 @@ fn importing_restores_a_missing_metadata_file() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// 登记的位置上换成了别的资源库，只删 `.momo` 也不删。
+/// 登记的位置上换成了别的资源库，只删 `.momo` 也不删，读过登记以后也一样。
 #[test]
 fn deleting_metadata_keeps_another_library() {
     let (state, root, _, _) = create_test_state("registration-delete-metadata");
     install_local_filesystem_test_plugin(&state);
     let folder = root.join("one");
     let repo_id = attach(&state, &folder).unwrap();
-    fs::remove_dir_all(&folder).unwrap();
-    old_library(&state, &folder, "other");
-    let error = remove(&state, &repo_id, RepositoryDeleteMode::DeleteMetadata).unwrap_err();
-    assert!(error.contains("认不出"), "{error}");
-    assert!(metadata_path(&folder).is_file());
-    assert!(state.load_repository_record(&repo_id).is_ok());
+    let confirmed = test_support::library_stamp(&state, &repo_id);
+    assert!(confirmed.is_some());
+    let delete = || {
+        state.delete_repository(RepositoryDeleteRequest {
+            repo_id: repo_id.clone(),
+            mode: RepositoryDeleteMode::DeleteMetadata,
+            library: confirmed.clone(),
+        })
+    };
+    let (ours, other) = (root.join("ours"), root.join("other"));
+    old_library(&state, &other, "other");
+    let meta = repository_meta_dir(&folder);
+    fs::rename(&meta, &ours).unwrap();
+    fs::rename(repository_meta_dir(&other), &meta).unwrap();
+    for _ in 0..2 {
+        let error = delete().unwrap_err();
+        assert!(error.contains("认不出"), "{error}");
+        assert!(metadata_path(&folder).is_file());
+        // 读过一次登记，位置上现在是换上来的那个，请求里的还是原来那个。
+        let listed = state.list_repositories().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_ne!(listed[0].repo_id, repo_id);
+    }
 
-    // 旧名字的那个写着别的编号时也不删。
-    let aside = root.join("aside");
-    fs::rename(repository_meta_dir(&folder), &aside).unwrap();
-    old_library(&state, &folder, &repo_id);
-    fs::rename(&aside, legacy_repository_meta_dir(&folder)).unwrap();
-    // 读过一次登记，照文件夹里现在写着的认。
-    state.load_repository_record(&repo_id).unwrap();
-    assert!(remove(&state, &repo_id, RepositoryDeleteMode::DeleteMetadata).is_err());
-    fs::remove_dir_all(legacy_repository_meta_dir(&folder)).unwrap();
-    remove(&state, &repo_id, RepositoryDeleteMode::DeleteMetadata).unwrap();
-    assert!(!repository_meta_dir(&folder).exists() && folder.is_dir());
+    // 旧名字的那个写着别的资源库时也不删。
+    let legacy = legacy_repository_meta_dir(&folder);
+    fs::rename(&meta, &legacy).unwrap();
+    fs::rename(&ours, &meta).unwrap();
+    assert!(state.load_repository_record(&repo_id).is_ok(), "回来了");
+    assert!(delete().is_err());
+    fs::remove_dir_all(&legacy).unwrap();
+    delete().unwrap();
+    assert!(!meta.exists() && folder.is_dir());
     fs::remove_dir_all(root).unwrap();
 }
 

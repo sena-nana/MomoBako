@@ -188,8 +188,9 @@ impl Watching {
     ) -> Result<Passed, String> {
         let began = Instant::now();
         let ledger = Ledger::open(state)?;
-        let rules = ledger.rules()?;
+        // 读登记时会认出哪些资源库换了，之后再读规则。
         let libraries = Libraries::load(state)?;
+        let rules = ledger.rules_in_place()?;
         // 收的时候不拿着，不然界面问一句「怎么样了」要等到收完。
         let mut posts = std::mem::take(&mut *self.lock_now());
         // 删掉的、停了的放开锁。

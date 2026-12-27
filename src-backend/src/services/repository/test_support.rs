@@ -257,7 +257,7 @@ pub(crate) fn create_local_repository_record_for_external_tests(
         root_path: repo_root.to_string_lossy().to_string(),
         backend_plugin_id: LOCAL_FILESYSTEM_PLUGIN_ID.to_string(),
         backend_config: serde_json::json!({}),
-        created_at: now.clone(),
+        created_at: Some(now.clone()),
         schema_version: REPO_SCHEMA_VERSION,
     };
     fs::write(
@@ -738,10 +738,39 @@ pub(crate) fn locked_without_hashing(
 
 #[cfg(test)]
 thread_local! {
+    static TEST_DISKS: std::cell::RefCell<Vec<(PathBuf, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) };
     static OTHER_VOLUME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     static RENAME_ASIDE_REPORTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PUT_BACK_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BUSY: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 列表里这个资源库是哪一个，删除时带上的。
+#[cfg(test)]
+pub(super) fn library_stamp(state: &RepositoryState, repo_id: &str) -> Option<LibraryStamp> {
+    let record = state.load_repository_record(repo_id);
+    record.ok().and_then(|record| record.summary.library)
+}
+
+/// 现在插着的盘：挂在哪个文件夹、标识是什么，标识空着是认不出的盘。没挂在它们下面的都在一块固定的盘上。
+#[cfg(test)]
+pub(super) fn set_test_disks(disks: &[(&Path, &'static str)]) {
+    let disks = disks
+        .iter()
+        .map(|(root, id)| (canonicalize_local_path(root).unwrap(), *id));
+    TEST_DISKS.with(|cell| *cell.borrow_mut() = disks.collect());
+}
+
+/// 测试里不问系统，不然认不认得出要看在什么盘上跑。
+#[cfg(test)]
+pub(super) fn test_volume(folder: &Path) -> Option<Volume> {
+    let folder = canonicalize_local_path(folder).ok()?;
+    let disks = TEST_DISKS.with(|cell| cell.borrow().clone());
+    let disk = disks.into_iter().find(|(root, _)| folder.starts_with(root));
+    let root = folder.ancestors().last().unwrap_or(&folder).to_path_buf();
+    let (root, id) = disk.unwrap_or((root, "fixed"));
+    let id = id.to_string();
+    (!id.is_empty()).then_some(Volume { id, root })
 }
 
 /// 这个文件夹当成另一个挂载点：盘号不同，也看不出它通到哪。

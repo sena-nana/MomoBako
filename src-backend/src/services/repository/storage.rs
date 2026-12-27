@@ -192,7 +192,7 @@ impl RepositoryState {
         if condition.needs_rebuild()
             || !repository_identity_record_is_current(connection, repo).map_err(db_error)?
         {
-            ensure_repository_identity_record(connection, repo)?;
+            ensure_repository_identity_record(connection, repo, storage_paths)?;
         }
         if !condition.needs_rebuild() {
             return Ok(());
@@ -218,7 +218,7 @@ impl RepositoryState {
                 Path::new(&repo.summary.path),
                 &repo.backend_record.plugin_id,
                 &repo.backend_record.config,
-                None,
+                kept_created_at(&storage_paths.metadata_dir, &repo.library.id, &repo.known),
             )?;
         }
         Ok(())

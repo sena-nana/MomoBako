@@ -126,10 +126,12 @@ fn state_kept_for(service_root: &Path, slug: &str, repo_root: &Path) -> Option<b
     }
 }
 
-/// 登记着的本机编号，写成比较用的样子。
+/// 登记着的本机编号，位置上换成了别的资源库、收着的也算，写成比较用的样子。
 fn registered_ids(registry: &Connection) -> Result<HashSet<String>, String> {
     registry
-        .prepare("SELECT repo_id FROM repositories")
+        .prepare(
+            "SELECT repo_id FROM repositories UNION SELECT repo_id FROM displaced_repositories",
+        )
         .and_then(|mut query| {
             query
                 .query_map([], |row| Ok(repository_id_key(&row.get::<_, String>(0)?)))?

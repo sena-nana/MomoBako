@@ -1,0 +1,496 @@
+//! 同一个位置上换成了别的资源库：登记认的是哪一个资源库，不是哪条路径。删除、来源、搬家和同步到一半的都在这里；
+//! 监视规则的在 `gather/tests/watch_replaced.rs`。
+
+use super::*;
+use crate::services::plugin_permissions::{LibraryOwner, LibraryOwners};
+
+struct Drives {
+    state: RepositoryState,
+    root: PathBuf,
+}
+
+impl Drop for Drives {
+    fn drop(&mut self) {
+        test_support::set_test_disks(&[]);
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Drives {
+    fn new(label: &str) -> Self {
+        let (state, root, _, _) = create_test_state(label);
+        install_local_filesystem_test_plugin(&state);
+        Self { state, root }
+    }
+
+    /// 别处建好的资源库，里面有一个写着 `content` 的文件。
+    fn library(&self, name: &str, id: &str, content: &str) -> PathBuf {
+        let folder = self.root.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.txt"), content).unwrap();
+        let backend = RepositoryBackendRecord {
+            plugin_id: LOCAL_FILESYSTEM_PLUGIN_ID.to_string(),
+            config: serde_json::json!({}),
+        };
+        let seed = RepositorySeed {
+            repo_id: id,
+            library_id: &LibraryId::written(id),
+            name,
+            root_path: "",
+            status: "ready",
+        };
+        initialize_repository_directory(&self.state.root, &folder, &seed, &backend).unwrap();
+        // 下一个的创建时间不会一样。
+        std::thread::sleep(Duration::from_millis(2));
+        folder
+    }
+
+    fn attach(&self, folder: &Path) -> RepositorySummary {
+        let path = folder.to_string_lossy().to_string();
+        let request = RepositoryFolderRequest { path };
+        let opened = self.state.attach_repository_folder(request);
+        opened.unwrap().repository
+    }
+
+    fn listed(&self) -> Vec<(String, PathBuf)> {
+        let listed = self.state.list_repositories().unwrap().into_iter();
+        listed
+            .map(|one| (one.repo_id, PathBuf::from(one.path)))
+            .collect()
+    }
+
+    fn delete(
+        &self,
+        confirmed: &RepositorySummary,
+        mode: RepositoryDeleteMode,
+    ) -> Result<(), String> {
+        self.state.delete_repository(RepositoryDeleteRequest {
+            repo_id: confirmed.repo_id.clone(),
+            mode,
+            library: confirmed.library.clone(),
+        })
+    }
+
+    fn displaced(&self) -> i64 {
+        let registry = Connection::open(&self.state.registry_path).unwrap();
+        let count = "SELECT COUNT(*) FROM displaced_repositories";
+        registry.query_row(count, [], |row| row.get(0)).unwrap()
+    }
+}
+
+fn swap(place: &Path, aside: &Path, newcomer: &Path) {
+    fs::rename(place, aside).unwrap();
+    fs::rename(newcomer, place).unwrap();
+}
+
+fn metadata_file(folder: &Path) -> PathBuf {
+    repository_meta_dir(folder).join(REPO_METADATA_FILE_NAME)
+}
+
+fn edit_metadata(folder: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+    let raw = fs::read_to_string(metadata_file(folder)).unwrap();
+    let mut metadata = serde_json::from_str(&raw).unwrap();
+    edit(&mut metadata);
+    fs::write(metadata_file(folder), metadata.to_string()).unwrap();
+}
+
+const EVERY_KIND: [RepositoryDeleteMode; 2] = [
+    RepositoryDeleteMode::DeleteMetadata,
+    RepositoryDeleteMode::DeleteFolder,
+];
+
+/// 确认框里是 A，位置上已经换成了 B：编号一不一样、中间读没读过登记，都不删 B。
+#[test]
+fn deleting_a_replaced_library_never_touches_the_newcomer() {
+    for (other_id, read_first) in [("b", true), ("b", false), ("a", true), ("a", false)] {
+        let drives = Drives::new("replaced-delete");
+        let place = drives.library("库", "a", "甲");
+        let confirmed = drives.attach(&place);
+        let newcomer = drives.library("新来的", other_id, "乙");
+        let before = fs::read_to_string(metadata_file(&newcomer)).unwrap();
+        swap(&place, &drives.root.join("挪开"), &newcomer);
+        if read_first {
+            let listed = drives.listed();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_eq!(listed[0].1, place);
+            assert_ne!(listed[0].0, confirmed.repo_id, "换上来的有自己的编号");
+        }
+        for mode in EVERY_KIND {
+            let error = drives.delete(&confirmed, mode).unwrap_err();
+            assert!(error.contains("没有删除"), "{error}");
+            assert_eq!(fs::read_to_string(place.join("a.txt")).unwrap(), "乙");
+            assert_eq!(fs::read_to_string(metadata_file(&place)).unwrap(), before);
+        }
+        // 换上来的自己能删。
+        let now = drives.state.list_repositories().unwrap().remove(0);
+        drives
+            .delete(&now, RepositoryDeleteMode::DeleteFolder)
+            .unwrap();
+        assert!(!place.exists());
+    }
+}
+
+/// 没写明是哪一个的、写着别的的都拒绝，登记和文件夹都不动；只移除登记不用写。
+#[test]
+fn a_delete_request_must_say_which_library() {
+    let drives = Drives::new("replaced-delete-stamp");
+    let place = drives.library("库", "a", "甲");
+    let confirmed = drives.attach(&place);
+    let stamp = confirmed.library.clone().unwrap();
+    let wrong = |library_id: &str, created_at: &str| {
+        Some(LibraryStamp {
+            library_id: library_id.to_string(),
+            created_at: created_at.to_string(),
+        })
+    };
+    for library in [
+        None,
+        wrong(&stamp.library_id, ""),
+        wrong(&stamp.library_id, "2020-01-01T00:00:00Z"),
+        wrong("b", &stamp.created_at),
+    ] {
+        let mut request = confirmed.clone();
+        request.library = library;
+        for mode in EVERY_KIND {
+            assert!(drives.delete(&request, mode).is_err());
+        }
+        assert!(metadata_file(&place).is_file());
+        assert_eq!(drives.listed().len(), 1);
+    }
+    let mut request = confirmed;
+    request.library = None;
+    drives
+        .delete(&request, RepositoryDeleteMode::RecordOnly)
+        .unwrap();
+    assert!(drives.listed().is_empty() && metadata_file(&place).is_file());
+}
+
+/// 两个 U 盘轮流插在同一个位置：各用各的登记，列表里只有现在在那里的，换几次都认得回来。
+#[test]
+fn libraries_taking_turns_at_one_place_keep_their_own_entries() {
+    for other_id in ["b", "a"] {
+        let drives = Drives::new("replaced-turns");
+        let place = drives.library("盘", "a", "甲");
+        let first = drives.attach(&place).repo_id;
+        let aside = drives.root.join("抽屉");
+        let newcomer = drives.library("另一个盘", other_id, "乙");
+        swap(&place, &aside, &newcomer);
+        let second = drives.listed()[0].0.clone();
+        assert_ne!(first, second);
+        let error = drives.state.load_snapshot(&first).unwrap_err();
+        assert!(error.contains("那里现在是另一个资源库"), "{error}");
+        let new_library = RepositoryMutationRequest {
+            repo_id: Some(first.clone()),
+            name: "占它编号的".to_string(),
+            path: drives.root.join("c").to_string_lossy().to_string(),
+            backend_plugin_id: None,
+            backend_config: None,
+            skip_initial_sync: true,
+        };
+        assert!(drives.state.create_repository(new_library).is_err());
+
+        let shelf = drives.root.join("架子");
+        for _ in 0..2 {
+            swap(&place, &shelf, &aside);
+            assert_eq!(drives.listed(), [(first.clone(), place.clone())]);
+            assert!(drives.state.load_snapshot(&first).is_ok());
+            swap(&place, &aside, &shelf);
+            // 直接用编号来问也认得出，不用先读列表。
+            assert!(drives.state.load_snapshot(&second).is_ok());
+            assert_eq!(drives.listed(), [(second.clone(), place.clone())]);
+        }
+        assert_eq!(drives.displaced(), 1);
+
+        // 换了位置加回来的，还是原来那一条。
+        assert_eq!(drives.attach(&aside).repo_id, first);
+        assert_eq!(drives.displaced(), 0);
+        assert_eq!(drives.listed().len(), 2);
+    }
+}
+
+/// 换上来的登记移除以后，原来那个回到原处也接得上。
+#[test]
+fn a_library_returns_after_the_newcomer_was_removed() {
+    let drives = Drives::new("replaced-returns");
+    let place = drives.library("盘", "a", "甲");
+    let first = drives.attach(&place).repo_id;
+    let aside = drives.root.join("抽屉");
+    let newcomer = drives.library("另一个盘", "b", "乙");
+    swap(&place, &aside, &newcomer);
+    let now = drives.state.list_repositories().unwrap().remove(0);
+    drives
+        .delete(&now, RepositoryDeleteMode::RecordOnly)
+        .unwrap();
+    assert!(drives.listed().is_empty());
+    fs::remove_dir_all(&place).unwrap();
+    fs::rename(&aside, &place).unwrap();
+    assert_eq!(drives.listed(), [(first, place)]);
+}
+
+/// 换上来的照它自己的来源打开；谁能用它的插件权限也照它自己的来源，不沿用原来那个的。
+#[test]
+fn a_newcomer_uses_its_own_source() {
+    let drives = Drives::new("replaced-source");
+    let place = drives.library("盘", "a", "甲");
+    let first = drives.attach(&place).repo_id;
+    assert_eq!(drives.state.of_library(&first), Ok(LibraryOwner::Local));
+    let newcomer = drives.library("网易云", "b", "乙");
+    edit_metadata(&newcomer, |metadata| {
+        metadata["backendPluginId"] = serde_json::json!(NETEASE_CLOUD_MUSIC_PLUGIN_ID);
+        metadata["backendConfig"] = serde_json::json!({ "accountId": "7" });
+    });
+    let aside = drives.root.join("抽屉");
+    swap(&place, &aside, &newcomer);
+    assert!(drives.state.of_library(&first).is_err());
+    let second = drives.listed()[0].0.clone();
+    let owner = LibraryOwner::Plugin(NETEASE_CLOUD_MUSIC_PLUGIN_ID.to_string());
+    assert_eq!(drives.state.of_library(&second), Ok(owner));
+    let record = drives.state.load_repository_record(&second).unwrap();
+    assert_eq!(record.backend_record.config["accountId"], "7");
+    assert_eq!(record.summary.name, "网易云");
+
+    // 原来的回来，还是原来的来源。
+    swap(&place, &drives.root.join("架子"), &aside);
+    assert_eq!(drives.state.of_library(&first), Ok(LibraryOwner::Local));
+}
+
+/// `repository.json` 丢了、写到一半、没有创建时间、被别的电脑补写成新的时间：都还是它，不当成换了。
+#[test]
+fn a_rewritten_metadata_file_is_not_another_library() {
+    let drives = Drives::new("replaced-not");
+    let place = drives.library("库", "a", "甲");
+    let first = drives.attach(&place);
+    let created = first.library.clone().unwrap().created_at;
+    let whole = fs::read_to_string(metadata_file(&place)).unwrap();
+    let written = || {
+        let metadata = read_repository_metadata(&repository_meta_dir(&place));
+        metadata.unwrap().unwrap().created_at
+    };
+    let still = |case: &str| {
+        let listed = drives.state.list_repositories().unwrap();
+        assert_eq!(listed.len(), 1, "{case}");
+        assert_eq!(listed[0].repo_id, first.repo_id, "{case}");
+        assert_eq!(listed[0].library, first.library, "{case}");
+        assert_eq!(drives.displaced(), 0, "{case}");
+    };
+
+    fs::write(metadata_file(&place), &whole[..whole.len() / 2]).unwrap();
+    still("写到一半");
+    fs::write(metadata_file(&place), "").unwrap();
+    still("空的");
+    fs::remove_file(metadata_file(&place)).unwrap();
+    still("丢了");
+    assert_eq!(written(), Some(created.clone()), "补写的是原来的时间");
+    edit_metadata(&place, |metadata| {
+        metadata.as_object_mut().unwrap().remove("createdAt");
+    });
+    still("没有创建时间");
+    edit_metadata(&place, |metadata| {
+        metadata["createdAt"] = serde_json::json!("2031-01-01T00:00:00Z");
+    });
+    still("别的电脑补写过");
+    drives.state.load_snapshot(&first.repo_id).unwrap();
+
+    // 连数据库一起没了，在这台电脑上重建出来的还是它。
+    fs::write(metadata_file(&place), &whole).unwrap();
+    fs::remove_dir_all(repository_meta_dir(&place)).unwrap();
+    still("重建");
+    assert_eq!(written(), Some(created));
+    drives
+        .delete(&first, RepositoryDeleteMode::DeleteMetadata)
+        .unwrap();
+}
+
+/// 登记表和元数据都没有创建时间的旧库：补写不拿现在的时间顶。
+#[test]
+fn an_undated_library_is_not_given_a_new_date() {
+    let drives = Drives::new("replaced-undated");
+    let place = drives.library("库", "a", "甲");
+    edit_metadata(&place, |metadata| {
+        let metadata = metadata.as_object_mut().unwrap();
+        metadata.remove("createdAt");
+        metadata.remove("rootPath");
+    });
+    let database = repository_meta_dir(&place).join(REPO_DB_FILE_NAME);
+    let recorded = recorded_libraries(&database).unwrap().remove(0).created_at;
+    let first = drives.attach(&place);
+    let metadata = read_repository_metadata(&repository_meta_dir(&place));
+    assert_eq!(metadata.unwrap().unwrap().created_at, Some(recorded));
+    assert_eq!(drives.listed(), [(first.repo_id, place)]);
+}
+
+/// 同步盘先送到新的 `repository.json`，`metadata.db` 还是原来的：打得开，不把两个库的记录混在一起；数据库也到了再换。
+#[test]
+fn a_metadata_file_arriving_before_its_database_still_opens() {
+    let drives = Drives::new("replaced-half-synced");
+    let place = drives.library("库", "a", "甲");
+    let first = drives.attach(&place).repo_id;
+    let newcomer = drives.library("新来的", "b", "乙");
+    fs::copy(metadata_file(&newcomer), metadata_file(&place)).unwrap();
+    assert_eq!(drives.listed(), [(first.clone(), place.clone())]);
+    assert!(drives.state.load_snapshot(&first).is_ok());
+    let database = |folder: &Path| repository_meta_dir(folder).join(REPO_DB_FILE_NAME);
+    let rows = recorded_libraries(&database(&place)).unwrap();
+    assert_eq!(rows.len(), 1, "没有往原来的数据库里写新来的");
+
+    // 这时第一次加进来的也打得开。
+    let other = RepositoryState::from_root(drives.root.join("另一台电脑"));
+    install_local_filesystem_test_plugin(&other);
+    let path = place.to_string_lossy().to_string();
+    let opened = other.attach_repository_folder(RepositoryFolderRequest { path });
+    let there = opened.unwrap().repository.repo_id;
+    assert!(other.load_snapshot(&there).is_ok());
+
+    for suffix in ["", "-wal", "-shm"] {
+        let name = format!("{REPO_DB_FILE_NAME}{suffix}");
+        let _ = fs::remove_file(repository_meta_dir(&place).join(name));
+    }
+    fs::copy(database(&newcomer), database(&place)).unwrap();
+    let now = drives.listed();
+    assert_eq!(now.len(), 1);
+    assert_ne!(now[0].0, first);
+    assert!(drives.state.load_snapshot(&now[0].0).is_ok());
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        match entry.file_type().unwrap().is_dir() {
+            true => copy_folder(&entry.path(), &target),
+            false => drop(fs::copy(entry.path(), target).unwrap()),
+        }
+    }
+}
+
+/// 复制了 U 盘上的资源库，拔掉 U 盘再加副本：盘看不到就不是搬家，不顶掉 U 盘上那个，插回来还是它。
+#[test]
+fn a_copy_never_replaces_the_library_on_an_unplugged_drive() {
+    // 拔掉以后，原来挂载的地方是什么样子。
+    type Unplugged = fn(&Path);
+    let cases: [(&str, Unplugged); 4] = [
+        ("挂载目录整个没了", |_| {}),
+        ("挂载目录还在、是空的", |mount| {
+            fs::create_dir(mount).unwrap()
+        }),
+        ("插上了别的盘", |mount| {
+            fs::create_dir(mount).unwrap();
+            test_support::set_test_disks(&[(mount, "别的盘")]);
+        }),
+        ("读取报错", |mount| {
+            fs::write(mount, "不是文件夹").unwrap()
+        }),
+    ];
+    for (case, unplugged) in cases {
+        let drives = Drives::new("replaced-unplugged");
+        let mount = drives.root.join("U盘");
+        fs::create_dir_all(&mount).unwrap();
+        test_support::set_test_disks(&[(&mount, "U盘")]);
+        let place = drives.library("U盘/素材", "a", "甲");
+        let first = drives.attach(&place).repo_id;
+        let copy = drives.root.join("副本");
+        copy_folder(&place, &copy);
+
+        let pulled = drives.root.join("拔下来的");
+        fs::rename(&mount, &pulled).unwrap();
+        test_support::set_test_disks(&[]);
+        unplugged(&mount);
+        let second = drives.attach(&copy).repo_id;
+        assert_ne!(first, second, "{case}");
+        let registered = drives
+            .listed()
+            .into_iter()
+            .collect::<BTreeMap<String, PathBuf>>();
+        assert_eq!(registered[&first], place, "{case}");
+        assert_eq!(registered[&second], copy, "{case}");
+
+        match mount.is_dir() {
+            true => fs::remove_dir_all(&mount).unwrap(),
+            false => drop(fs::remove_file(&mount)),
+        }
+        fs::rename(&pulled, &mount).unwrap();
+        test_support::set_test_disks(&[(&mount, "U盘")]);
+        assert!(drives.state.load_snapshot(&first).is_ok(), "{case}");
+        assert_eq!(drives.listed().len(), 2, "{case}");
+    }
+}
+
+/// 盘认不出标识（有些网络盘）时，文件夹没了也不敢说是搬家。
+#[test]
+fn a_move_on_an_unrecognized_drive_joins_as_another_library() {
+    let drives = Drives::new("replaced-unknown-drive");
+    let mount = drives.root.join("网络盘");
+    fs::create_dir_all(&mount).unwrap();
+    test_support::set_test_disks(&[(&mount, "")]);
+    let place = drives.library("网络盘/素材", "a", "甲");
+    let first = drives.attach(&place).repo_id;
+    let away = mount.join("改了名");
+    fs::rename(&place, &away).unwrap();
+    assert_ne!(drives.attach(&away).repo_id, first);
+    assert_eq!(drives.listed().len(), 2);
+}
+
+/// 盘还在、只是文件夹没了的才是搬家：在盘上挪了地方、挪到别的盘、盘换了盘符。
+#[test]
+fn a_library_that_really_moved_keeps_its_entry() {
+    let drives = Drives::new("replaced-moved");
+    let mount = drives.root.join("U盘");
+    fs::create_dir_all(&mount).unwrap();
+    test_support::set_test_disks(&[(&mount, "U盘")]);
+    let place = drives.library("U盘/素材/里面", "a", "甲");
+    let first = drives.attach(&place).repo_id;
+
+    let renamed = mount.join("改了名");
+    fs::rename(&place, &renamed).unwrap();
+    fs::remove_dir(mount.join("素材")).unwrap();
+    assert_eq!(drives.attach(&renamed).repo_id, first);
+
+    let elsewhere = drives.root.join("别的盘上");
+    fs::rename(&renamed, &elsewhere).unwrap();
+    assert_eq!(drives.attach(&elsewhere).repo_id, first);
+    fs::rename(&elsewhere, &renamed).unwrap();
+    assert_eq!(drives.attach(&renamed).repo_id, first);
+
+    let remounted = drives.root.join("换了盘符");
+    fs::rename(&mount, &remounted).unwrap();
+    test_support::set_test_disks(&[(&remounted, "U盘")]);
+    // 同一块盘上的副本不是它，原来那个文件夹还在盘上。
+    let copy = remounted.join("副本");
+    copy_folder(&remounted.join("改了名"), &copy);
+    let second = drives.attach(&copy).repo_id;
+    assert_ne!(second, first);
+    drives
+        .state
+        .delete_repository(RepositoryDeleteRequest {
+            repo_id: second,
+            mode: RepositoryDeleteMode::RecordOnly,
+            library: None,
+        })
+        .unwrap();
+    assert_eq!(
+        drives.attach(&remounted.join("改了名")).repo_id,
+        first,
+        "就是原来那个文件夹"
+    );
+    assert_eq!(drives.listed().len(), 1);
+}
+
+/// 重定向认的也是哪一个资源库：编号一样、创建时间不一样的不行。
+#[test]
+fn relocating_needs_the_same_library() {
+    let drives = Drives::new("replaced-relocate");
+    let place = drives.library("库", "a", "甲");
+    let first = drives.attach(&place).repo_id;
+    let other = drives.library("同编号的", "a", "乙");
+    let relocate = |path: &Path| {
+        let path = path.to_string_lossy().to_string();
+        let repo_id = first.clone();
+        let request = RepositoryRelocateRequest { repo_id, path };
+        drives.state.relocate_repository(request)
+    };
+    assert!(relocate(&other).unwrap_err().contains("different"));
+    let away = drives.root.join("搬走");
+    fs::rename(&place, &away).unwrap();
+    assert_eq!(relocate(&away).unwrap().repository.repo_id, first);
+}

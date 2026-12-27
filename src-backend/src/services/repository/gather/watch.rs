@@ -93,14 +93,21 @@ impl Ledger {
     }
 
     fn rules(&self) -> Result<Vec<Rule>, String> {
+        self.rules_where("1")
+    }
+
+    /// 现在能用的：资源库的位置上换成了别的资源库时，它的规则留着不用。
+    fn rules_in_place(&self) -> Result<Vec<Rule>, String> {
+        self.rules_where("repo_id NOT IN (SELECT repo_id FROM displaced_repositories)")
+    }
+
+    fn rules_where(&self, condition: &str) -> Result<Vec<Rule>, String> {
         let rows = self
             .0
-            .prepare(
-                r#"
-                SELECT rule_id, repo_id, folder_id, source_path, tags_json, move_original, paused
-                FROM watch_rules ORDER BY created_at, rule_id
-                "#,
-            )
+            .prepare(&format!(
+                "SELECT rule_id, repo_id, folder_id, source_path, tags_json, move_original, paused
+                 FROM watch_rules WHERE {condition} ORDER BY created_at, rule_id"
+            ))
             .and_then(|mut statement| {
                 statement
                     .query_map([], |row| {
@@ -412,7 +419,7 @@ pub(in super::super) fn save_watch_rule(
         return Err("找不到要盯着的文件夹".to_string());
     }
     let mut ledger = Ledger::open(state)?;
-    let rules = ledger.rules()?;
+    let rules = ledger.rules_in_place()?;
     let old = match &request.rule_id {
         Some(id) => Some(
             rules

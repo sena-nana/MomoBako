@@ -23,12 +23,19 @@ pub(in super::super) fn migrate_registry_schema(
             [],
         )?;
     }
-    // 资源库自己的创建时间，来自它文件夹里的元数据；认它是不是搬了家。以前登记的先空着，同步时补上。
-    if !columns.iter().any(|column| column == "library_created_at") {
-        registry.execute(
-            "ALTER TABLE repositories ADD COLUMN library_created_at TEXT",
-            [],
-        )?;
+    // 资源库自己的创建时间（两份元数据各一个）和所在的盘，认是不是它、搬没搬家用。以前登记的先空着，读到时补上。
+    for column in [
+        "library_created_at",
+        "library_db_created_at",
+        "library_volume",
+        "library_volume_path",
+    ] {
+        if !columns.iter().any(|known| known == column) {
+            registry.execute(
+                &format!("ALTER TABLE repositories ADD COLUMN {column} TEXT"),
+                [],
+            )?;
+        }
     }
     // 文件夹里写着的库内编号。以前登记的两个编号是同一个。
     if !columns.iter().any(|column| column == "library_id") {
@@ -54,7 +61,7 @@ pub(in super::super) fn migrate_netease_repository_records(
         .prepare(
             r#"
             SELECT repo_id, name, path, backend_config_json, created_at,
-              COALESCE(library_id, repo_id)
+              COALESCE(library_id, repo_id), library_created_at, library_db_created_at
             FROM repositories
             WHERE backend_plugin_id = ?1
             "#,
@@ -69,6 +76,11 @@ pub(in super::super) fn migrate_netease_repository_records(
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, LibraryId>(5)?,
+                KnownLibrary {
+                    created_at: row.get(6)?,
+                    db_created_at: row.get(7)?,
+                    ..KnownLibrary::default()
+                },
             ))
         })
         .map_err(db_error)?
@@ -76,7 +88,7 @@ pub(in super::super) fn migrate_netease_repository_records(
         .map_err(db_error)?;
     drop(stmt);
 
-    for (repo_id, name, path, config_json, created_at, library_id) in rows {
+    for (repo_id, name, path, config_json, created_at, library_id, known) in rows {
         let mut config = parse_backend_config_json(&config_json).map_err(json_error)?;
         let has_legacy_cookie = ["cookie", "accountCookie"].iter().any(|key| {
             config
@@ -140,19 +152,30 @@ pub(in super::super) fn migrate_netease_repository_records(
             NETEASE_CLOUD_MUSIC_PLUGIN_ID,
         )
         .and_then(|storage| {
-            // 文件夹里已经写着的编号不动。
-            let written = read_repository_metadata(&storage.metadata_dir)
-                .ok()
-                .flatten();
-            let library_id = written.map_or(library_id, |metadata| metadata.repo_id);
+            // 换成了别的资源库、读不懂的不动，读登记时再认。
+            let metadata_dir = &storage.metadata_dir;
+            let readable = read_repository_metadata(metadata_dir)?;
+            let ours = match readable {
+                Some(metadata) => metadata.repo_id == library_id,
+                None => true,
+            };
+            if !ours
+                || matches!(
+                    find_library(metadata_dir, &library_id, &known),
+                    Found::Another(_)
+                )
+            {
+                return Ok(());
+            }
             write_repository_metadata(
-                &storage.metadata_dir,
+                metadata_dir,
                 &library_id,
                 &name,
                 Path::new(&path),
                 NETEASE_CLOUD_MUSIC_PLUGIN_ID,
                 &config,
-                Some(created_at),
+                // 哪里都没有写过的，用这台电脑登记它的时间，重启几次都一样。
+                kept_created_at(metadata_dir, &library_id, &known).or(Some(created_at)),
             )
         });
         if let Err(error) = written {

@@ -5,7 +5,8 @@ use super::*;
 /// [`read_record`] 要的列。
 const RECORD_COLUMNS: &str =
     "repo_id, name, path, backend_plugin_id, backend_config_json, status, updated_at,
-    COALESCE(library_id, repo_id)";
+    COALESCE(library_id, repo_id), library_created_at, library_db_created_at, library_volume,
+    library_volume_path";
 
 /// 读一条登记。
 fn read_record(
@@ -20,10 +21,16 @@ fn read_record(
     let config_json: String = row.get(4)?;
     let config = parse_backend_config_json(&config_json).map_err(to_from_sql_error)?;
     let repo_id: String = row.get(0)?;
+    let library_id: LibraryId = row.get(7)?;
+    let known = KnownLibrary {
+        created_at: row.get(8)?,
+        db_created_at: row.get(9)?,
+        volume: row.get(10)?,
+        volume_path: row.get(11)?,
+    };
     Ok(RepositoryRecord {
-        library: LibraryKey::new(row.get(7)?, &repo_id),
         summary: RepositorySummary {
-            repo_id,
+            repo_id: repo_id.clone(),
             name: row.get(1)?,
             backend,
             status,
@@ -32,9 +39,30 @@ fn read_record(
             local_cache: repository_local_cache_status(&path, &plugin_id),
             authentication: repository_authentication_status(plugins, &plugin_id, &config),
             path,
+            library: known.stamp(&library_id),
         },
+        library: LibraryKey::new(library_id, &repo_id),
+        known,
         backend_record: RepositoryBackendRecord { plugin_id, config },
     })
+}
+
+/// 读整张登记表，`table` 是 `repositories` 或 `displaced_repositories`。
+pub(in super::super) fn read_records(
+    plugins: &PluginCatalog,
+    registry: &Connection,
+    table: &str,
+) -> Result<Vec<RepositoryRecord>, String> {
+    registry
+        .prepare(&format!(
+            "SELECT {RECORD_COLUMNS} FROM {table} ORDER BY name COLLATE NOCASE"
+        ))
+        .and_then(|mut query| {
+            query
+                .query_map([], |row| read_record(plugins, row))?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(db_error)
 }
 
 impl RepositoryState {
@@ -102,49 +130,60 @@ impl RepositoryState {
         repo_id: &str,
     ) -> Result<RepositoryRecord, String> {
         let registry = open_registry_connection(&self.registry_path)?;
-        let mut repo = self.registered_repository(&registry, repo_id)?;
-        adopt_written_library(&self.root, &registry, &mut repo);
-        Ok(repo)
+        let read = || self.record_in(&registry, "repositories", repo_id);
+        if let Some(mut repo) = read()? {
+            match repo.found(&self.root) {
+                None | Some(Found::Same) => {
+                    repo.learn(&self.root, &registry);
+                    return Ok(repo);
+                }
+                Some(Found::Unknown) => return Ok(repo),
+                Some(Found::Another(_)) => {}
+            }
+        }
+        // 位置上换了资源库，或者它挪开以后可能已经回来了：照现在的重新认一遍。
+        records_in_place(self)?
+            .into_iter()
+            .find(|repo| repo.summary.repo_id == repo_id)
+            .ok_or_else(|| not_in_place(&registry, repo_id))
     }
 
-    /// 照登记表里记着的读，不看文件夹里现在写着什么。删除以前核对用。
+    /// 照登记表里记着的读，不看文件夹里现在写着什么，挪开了的也算。删除以前核对用。
     pub(in super::super) fn registered_repository(
         &self,
         registry: &Connection,
         repo_id: &str,
     ) -> Result<RepositoryRecord, String> {
+        for table in ["repositories", "displaced_repositories"] {
+            if let Some(repo) = self.record_in(registry, table, repo_id)? {
+                return Ok(repo);
+            }
+        }
+        Err(format!("repository not found: {repo_id}"))
+    }
+
+    fn record_in(
+        &self,
+        registry: &Connection,
+        table: &str,
+        repo_id: &str,
+    ) -> Result<Option<RepositoryRecord>, String> {
         let plugins = plugin_catalog(&self.root);
         registry
             .query_row(
-                &format!("SELECT {RECORD_COLUMNS} FROM repositories WHERE repo_id = ?1"),
+                &format!("SELECT {RECORD_COLUMNS} FROM {table} WHERE repo_id = ?1"),
                 [repo_id],
                 |row| read_record(&plugins, row),
             )
             .optional()
-            .map_err(db_error)?
-            .ok_or_else(|| format!("repository not found: {repo_id}"))
+            .map_err(db_error)
     }
 
     pub(in super::super) fn load_repository_records(
         &self,
     ) -> Result<Vec<RepositoryRecord>, String> {
         self.ensure_initialized()?;
-        let registry = open_registry_connection(&self.registry_path)?;
-        let plugins = plugin_catalog(&self.root);
-        let mut records = registry
-            .prepare(&format!(
-                "SELECT {RECORD_COLUMNS} FROM repositories ORDER BY name COLLATE NOCASE"
-            ))
-            .and_then(|mut query| {
-                query
-                    .query_map([], |row| read_record(&plugins, row))?
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .map_err(db_error)?;
-        for repo in &mut records {
-            adopt_written_library(&self.root, &registry, repo);
-        }
-        Ok(records)
+        records_in_place(self)
     }
 
     pub(in super::super) fn find_existing_repository_for_backend(

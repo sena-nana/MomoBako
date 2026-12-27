@@ -112,25 +112,27 @@ impl Opening {
             Some(metadata) => (Some(metadata.repo_id.clone()), metadata.name.clone()),
             None => recorded_identity(&metadata_dir.join(REPO_DB_FILE_NAME)).unzip(),
         };
-        let registry = open_registry_connection(&state.registry_path)?;
+        // 先照现在的认一遍，再连挪开了的一起找。
         let records = state.load_repository_records()?;
+        let registry = open_registry_connection(&state.registry_path)?;
+        let registered = Registered::load(&state.root, &registry)?;
         let place = records
             .iter()
             .find(|record| same_place(Path::new(&record.summary.path), &repo_root));
-        let place = match (place, importing.then_some(found).flatten()) {
-            (Some(known), _) => Place::Known(Box::new(known.clone())),
-            (None, Some(folder)) => match moved_from(&registry, &records, folder)? {
-                Some(moved) => Place::Moved(Box::new(moved.clone())),
-                None => Place::New,
-            },
-            (None, None) => Place::New,
+        let place = match place {
+            Some(known) => Place::Known(Box::new(known.clone())),
+            None => importing
+                .then(|| WrittenLibrary::read(&metadata_dir))
+                .flatten()
+                .and_then(|written| Some(registered.find(&written, &repo_root)?.clone()))
+                .map_or(Place::New, |moved| Place::Moved(Box::new(moved))),
         };
         let repo_id = match (&place, &request.repo_id) {
             (Place::Known(record) | Place::Moved(record), _) => record.summary.repo_id.clone(),
             // 导入时请求里的编号不用。
             (Place::New, Some(asked)) if !importing => {
                 check_repository_id(asked)?;
-                refuse_taken_id(&records, asked)?;
+                refuse_taken_id(&registered, asked)?;
                 asked.clone()
             }
             (Place::New, _) => new_repository_id(
@@ -204,10 +206,12 @@ pub(super) fn owner_of(plugin_id: String) -> LibraryOwner {
 }
 
 /// 请求里写明的编号已经登记给别的资源库时报错。
-fn refuse_taken_id(records: &[RepositoryRecord], asked: &str) -> Result<(), String> {
+fn refuse_taken_id(registered: &Registered, asked: &str) -> Result<(), String> {
     let key = repository_id_key(asked);
-    let taken = records
+    let taken = registered
+        .here
         .iter()
+        .chain(&registered.displaced)
         .find(|record| repository_id_key(&record.summary.repo_id) == key);
     let Some(taken) = taken.map(|record| &record.summary) else {
         return Ok(());
@@ -226,7 +230,7 @@ fn refuse_taken_id(records: &[RepositoryRecord], asked: &str) -> Result<(), Stri
 }
 
 /// 元数据在哪。`.momo` 不在时用旧名字的，导入时会把它改名成 `.momo`。
-fn metadata_dir(repo_root: &Path) -> PathBuf {
+pub(super) fn metadata_dir(repo_root: &Path) -> PathBuf {
     let current = repository_meta_dir(repo_root);
     match current.exists() {
         true => current,
@@ -239,15 +243,8 @@ fn recorded_identity(database: &Path) -> Option<(LibraryId, String)> {
     if !database.is_file() {
         return None;
     }
-    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
-    let ids = Connection::open_with_flags(database, flags).and_then(|connection| {
-        connection
-            .prepare("SELECT repo_id, name FROM repositories LIMIT 2")?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<Vec<_>, _>>()
-    });
-    match ids {
-        Ok(mut ids) if ids.len() == 1 => ids.pop(),
+    match recorded_libraries(database) {
+        Ok(mut rows) if rows.len() == 1 => rows.pop().map(|row| (row.id, row.name)),
         other => {
             crate::app_log!(
                 "warn",

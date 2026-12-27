@@ -39,7 +39,7 @@ pub(super) struct Listener {
 
 impl Watching {
     /// 规则或资源库变了，马上从头看一遍。
-    pub(super) fn look_again(&self) {
+    pub(in super::super::super) fn look_again(&self) {
         let listener = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(listener) = listener.as_ref() {
             // 收的那头没了是程序正在退出。

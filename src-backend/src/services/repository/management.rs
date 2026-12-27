@@ -130,7 +130,7 @@ fn open_repository(
                 repo_root,
                 &backend.plugin_id,
                 &backend.config,
-                None,
+                kept_created_at(&metadata_dir, &opening.library_id, &KnownLibrary::default()),
             )?;
             log_repository_management(
                 "warn",
@@ -147,8 +147,11 @@ fn open_repository(
         initialize_repository_directory(&state.root, repo_root, &seed, &opening.backend)?;
     }
 
-    let entry = match opening.place {
-        Place::Moved(_) => Entry::Moved,
+    let entry = match &opening.place {
+        Place::Moved(record) => {
+            bring_back(&registry, record, repo_root)?;
+            Entry::Moved
+        }
         _ => Entry::New,
     };
     register_repository(&registry, repo_root, &seed, &opening.backend, entry)?;
@@ -263,7 +266,13 @@ pub(super) fn relocate_repository(
     let raw = fs::read_to_string(&metadata_path).map_err(io_error)?;
     let metadata =
         serde_json::from_str::<RepositoryMetadataFileImport>(&raw).map_err(json_error)?;
-    if metadata.repo_id != repo.library.id {
+    let metadata_dir = repository_meta_dir(&repo_root);
+    if metadata.repo_id != repo.library.id
+        || matches!(
+            find_library(&metadata_dir, &repo.library.id, &repo.known),
+            Found::Another(_)
+        )
+    {
         return Err("selected folder belongs to a different repository".to_string());
     }
     refuse_place_of_another(state, &repo, &repo_root)?;
@@ -280,7 +289,8 @@ pub(super) fn relocate_repository(
         .execute(
             r#"
                 UPDATE repositories
-                SET path = ?2, status = 'ready', updated_at = ?3
+                SET path = ?2, status = 'ready', updated_at = ?3, library_volume = NULL,
+                  library_volume_path = NULL
                 WHERE repo_id = ?1
                 "#,
             params![
@@ -290,7 +300,6 @@ pub(super) fn relocate_repository(
             ],
         )
         .map_err(db_error)?;
-    remember_library(&registry, &request.repo_id, &repo.library.id, &repo_root)?;
     gather::libraries_changed(state);
 
     sync_repository(
@@ -365,7 +374,11 @@ pub(super) fn update_repository_backend_config(
                 .clone()
                 .unwrap_or_else(|| repo.backend_record.plugin_id.clone()),
             backend_config: next_backend_config.clone(),
-            created_at: metadata.created_at.clone().unwrap_or_else(now_rfc3339),
+            created_at: kept_created_at(
+                &repository_meta_dir(&repo_root),
+                &repo.library.id,
+                &repo.known,
+            ),
             schema_version: metadata.schema_version.unwrap_or(REPO_SCHEMA_VERSION),
         };
         let metadata_json = serde_json::to_string_pretty(&rewritten).map_err(json_error)?;
@@ -443,6 +456,10 @@ pub(super) fn configure_netease_repository_cache(
         .ok()
         .flatten();
     let library_id = written.map_or_else(|| repo.library.id.clone(), |metadata| metadata.repo_id);
+    let known = match library_id == repo.library.id {
+        true => repo.known.clone(),
+        false => KnownLibrary::default(),
+    };
 
     let old_state_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id)?;
     let old_metadata_dir = old_state_dir.join(REPO_META_DIR);
@@ -475,7 +492,7 @@ pub(super) fn configure_netease_repository_cache(
         &cache_root,
         &repo.backend_record.plugin_id,
         &backend_config,
-        None,
+        kept_created_at(&storage_paths.metadata_dir, &library_id, &known),
     )?;
 
     let registry = open_registry_connection(&state.registry_path)?;
@@ -483,7 +500,9 @@ pub(super) fn configure_netease_repository_cache(
         .execute(
             r#"
                 UPDATE repositories
-                SET path = ?2, backend_config_json = ?3, status = 'ready', updated_at = ?4
+                SET path = ?2, backend_config_json = ?3, status = 'ready', updated_at = ?4,
+                  library_id = ?5, library_created_at = NULL, library_db_created_at = NULL,
+                  library_volume = NULL, library_volume_path = NULL
                 WHERE repo_id = ?1
                 "#,
             params![
@@ -491,6 +510,7 @@ pub(super) fn configure_netease_repository_cache(
                 cache_root.to_string_lossy().to_string(),
                 backend_config.to_string(),
                 now_rfc3339(),
+                library_id,
             ],
         )
         .map_err(db_error)?;
@@ -593,11 +613,6 @@ fn sync_whole_repository(
     cancellation.checkpoint()?;
     tx.commit().map_err(db_error)?;
     let registry = open_registry_connection(&state.registry_path)?;
-    remember_library(
-        &registry,
-        repo_id,
-        &repo.library.id,
-        Path::new(&repo.summary.path),
-    )?;
+    remember_library(&state.root, &registry, &repo)?;
     Ok(scan)
 }

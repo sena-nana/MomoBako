@@ -23,6 +23,23 @@ CREATE TABLE IF NOT EXISTS repositories (
   updated_at TEXT NOT NULL
 );
 
+-- 原来的位置上现在是别的资源库，登记先收在这里，列和 `repositories` 一样，回来了再接上。
+CREATE TABLE IF NOT EXISTS displaced_repositories (
+  repo_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  path TEXT NOT NULL,
+  backend_plugin_id TEXT NOT NULL,
+  backend_config_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  library_id TEXT,
+  library_created_at TEXT,
+  library_db_created_at TEXT,
+  library_volume TEXT,
+  library_volume_path TEXT
+);
+
 CREATE TABLE IF NOT EXISTS schema_version (
   component TEXT PRIMARY KEY,
   version INTEGER NOT NULL

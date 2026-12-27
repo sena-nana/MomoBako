@@ -152,6 +152,7 @@ fn a_library_that_appears_around_a_rule_stops_it() {
     let gone = RepositoryDeleteRequest {
         repo_id: nested.repo_id,
         mode: RepositoryDeleteMode::RecordOnly,
+        library: None,
     };
     state.delete_repository(gone).expect("forget");
     post.write("里面/别人的.png", "别人的");

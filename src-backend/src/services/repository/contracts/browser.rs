@@ -272,7 +272,9 @@ pub(in super::super) struct RepositoryMetadataFile {
     pub(in super::super) root_path: String,
     pub(in super::super) backend_plugin_id: String,
     pub(in super::super) backend_config: serde_json::Value,
-    pub(in super::super) created_at: String,
+    /// 没有的不写，不拿现在的时间顶：别的电脑会认成换了资源库。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in super::super) created_at: Option<String>,
     pub(in super::super) schema_version: i64,
 }
 
@@ -344,6 +346,9 @@ pub enum RepositoryDeleteMode {
 pub struct RepositoryDeleteRequest {
     pub repo_id: String,
     pub mode: RepositoryDeleteMode,
+    /// 确认的时候是哪一个资源库（`RepositorySummary.library`）。只移除登记以外的都要带。
+    #[serde(default)]
+    pub library: Option<LibraryStamp>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

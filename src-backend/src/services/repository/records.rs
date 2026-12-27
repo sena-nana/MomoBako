@@ -22,6 +22,8 @@ pub(super) struct RepositoryBackendRecord {
 pub(super) struct RepositoryRecord {
     /// 读写它的 `metadata.db` 时带着，里面有库内编号；`summary.repo_id` 是本机编号。
     pub(super) library: LibraryKey,
+    /// 登记表记着的创建时间和所在的盘，认它还是不是它用。
+    pub(super) known: KnownLibrary,
     pub(super) summary: RepositorySummary,
     pub(super) backend_record: RepositoryBackendRecord,
 }

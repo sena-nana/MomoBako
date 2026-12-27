@@ -237,7 +237,11 @@ pub(in super::super) fn rewrite_repository_metadata_if_needed(
             .backend_config
             .clone()
             .unwrap_or_else(|| serde_json::json!({})),
-        created_at: metadata.created_at.clone().unwrap_or_else(now_rfc3339),
+        created_at: kept_created_at(
+            metadata_path.parent().unwrap_or(repo_root),
+            &metadata.repo_id,
+            &KnownLibrary::default(),
+        ),
         schema_version: metadata.schema_version.unwrap_or(REPO_SCHEMA_VERSION),
     };
     let metadata_json = serde_json::to_string_pretty(&rewritten).map_err(json_error)?;

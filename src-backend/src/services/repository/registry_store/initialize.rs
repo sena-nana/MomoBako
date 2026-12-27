@@ -31,26 +31,23 @@ pub(in super::super) fn initialize_repository_directory(
     hide_repository_meta_dir(&meta_dir);
 
     let now = now_rfc3339();
-    // 盖在一个已有的资源库上时，创建时间留着，认搬家要用。
-    let created_at = read_repository_metadata(&meta_dir)
-        .ok()
-        .flatten()
-        .filter(|metadata| metadata.repo_id == *seed.library_id)
-        .and_then(|metadata| metadata.created_at);
+    // 盖在一个已有的资源库上时，创建时间留着，认它要用。真是新建的两份元数据写一样的时间。
+    let created_at = kept_created_at(&meta_dir, seed.library_id, &KnownLibrary::default())
+        .unwrap_or_else(|| now.clone());
     let metadata = RepositoryMetadataFile {
         repo_id: seed.library_id.clone(),
         name: seed.name.to_string(),
         root_path: repo_root.to_string_lossy().to_string(),
         backend_plugin_id: backend.plugin_id.clone(),
         backend_config: backend.config.clone(),
-        created_at: created_at.unwrap_or_else(|| now.clone()),
+        created_at: Some(created_at.clone()),
         schema_version: REPO_SCHEMA_VERSION,
     };
     let metadata_json = serde_json::to_string_pretty(&metadata).map_err(json_error)?;
     fs::write(meta_dir.join(REPO_METADATA_FILE_NAME), metadata_json).map_err(io_error)?;
 
     let connection = open_repository_database_connection(&storage_paths.database_path)?;
-    seed_repository_data(&connection, seed, &now)?;
+    seed_repository_data(&connection, seed, &created_at)?;
 
     Ok(())
 }
@@ -58,38 +55,49 @@ pub(in super::super) fn initialize_repository_directory(
 pub(in super::super) fn seed_repository_data(
     connection: &Connection,
     seed: &RepositorySeed<'_>,
-    now: &str,
+    created_at: &str,
 ) -> Result<(), String> {
-    connection
-        .execute(
-            r#"
-            INSERT OR REPLACE INTO repositories (repo_id, name, root_path, schema_version, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-            "#,
-            params![
-                seed.library_id,
-                seed.name,
-                seed.root_path,
-                REPO_SCHEMA_VERSION,
-                now,
-                now
-            ],
-        )
-        .map_err(db_error)?;
-
-    Ok(())
+    write_identity_record(
+        connection,
+        seed.library_id,
+        seed.name,
+        seed.root_path,
+        created_at,
+    )
 }
 
-pub(in super::super) fn ensure_repository_identity_record(
+/// 写下这个库的身份记录。已经有的只改名字、位置和版本，创建时间留着。
+///
+/// 位置不能重复。同步盘先送到 `repository.json` 时，这个数据库还是原来那个资源库的，它那一行占着这个位置：让出位置，
+/// 行和里面的记录都不动。
+fn write_identity_record(
     connection: &Connection,
-    repo: &RepositoryRecord,
+    library_id: &LibraryId,
+    name: &str,
+    root_path: &str,
+    created_at: &str,
 ) -> Result<(), String> {
-    let now = now_rfc3339();
+    let moved = connection
+        .execute(
+            "UPDATE repositories SET root_path = repo_id || char(10) || root_path
+             WHERE root_path = ?2 AND repo_id != ?1",
+            params![library_id, root_path],
+        )
+        .map_err(db_error)?;
+    if moved > 0 {
+        crate::app_log!(
+            "warn",
+            "repository.storage",
+            "identityPlaceTaken",
+            "数据库里这个位置记给了别的编号，让出来给现在这个资源库。",
+            serde_json::json!({ "libraryId": library_id.as_str(), "path": root_path })
+        );
+    }
     connection
         .execute(
             r#"
             INSERT INTO repositories (repo_id, name, root_path, schema_version, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             ON CONFLICT(repo_id)
             DO UPDATE SET
               name = excluded.name,
@@ -98,15 +106,33 @@ pub(in super::super) fn ensure_repository_identity_record(
               updated_at = excluded.updated_at
             "#,
             params![
-                repo.library.id,
-                repo.summary.name,
-                repo.summary.path,
+                library_id,
+                name,
+                root_path,
                 REPO_SCHEMA_VERSION,
-                now
+                created_at,
+                now_rfc3339()
             ],
         )
         .map_err(db_error)?;
     Ok(())
+}
+
+pub(in super::super) fn ensure_repository_identity_record(
+    connection: &Connection,
+    repo: &RepositoryRecord,
+    storage: &RepositoryStoragePaths,
+) -> Result<(), String> {
+    // 重建时照原来的创建时间写，不然下次会认成换了资源库。
+    let metadata_dir = storage.metadata_dir.as_path();
+    let created_at = kept_created_at(metadata_dir, &repo.library.id, &repo.known);
+    write_identity_record(
+        connection,
+        &repo.library.id,
+        &repo.summary.name,
+        &repo.summary.path,
+        &created_at.unwrap_or_else(now_rfc3339),
+    )
 }
 
 pub(in super::super) fn repository_identity_record_is_current(
@@ -165,7 +191,7 @@ pub(in super::super) fn register_repository(
             r#"
             UPDATE repositories SET
               name = ?2, path = ?3, backend_plugin_id = ?4, backend_config_json = ?5, status = ?6,
-              updated_at = ?7, library_id = ?8
+              updated_at = ?7, library_id = ?8, library_volume = NULL, library_volume_path = NULL
             WHERE repo_id = ?1
             "#
         }
@@ -184,32 +210,42 @@ pub(in super::super) fn register_repository(
                 seed.library_id
             ],
         )
-        .map_err(db_error)?;
-    remember_library(registry, seed.repo_id, seed.library_id, repo_root)
+        .map(|_| ())
+        .map_err(db_error)
 }
 
-/// 记下资源库自己的创建时间，以后认搬家用。文件夹里没有它的元数据时不记。
+/// 记下资源库自己的创建时间和所在的盘，以后认它用。记过的创建时间不改。交回记下的。
 pub(in super::super) fn remember_library(
+    service_root: &Path,
     registry: &Connection,
-    repo_id: &str,
-    library_id: &LibraryId,
-    repo_root: &Path,
-) -> Result<(), String> {
-    let created_at = read_repository_metadata(&repository_meta_dir(repo_root))
-        .ok()
-        .flatten()
-        .filter(|metadata| metadata.repo_id == *library_id)
-        .and_then(|metadata| metadata.created_at);
-    if let Some(created_at) = created_at {
+    repo: &RepositoryRecord,
+) -> Result<KnownLibrary, String> {
+    let (repo_id, root) = (&repo.summary.repo_id, Path::new(&repo.summary.path));
+    let plugin_id = &repo.backend_record.plugin_id;
+    let storage = resolve_repository_storage_paths(service_root, repo_id, root, plugin_id)?;
+    let known = repo
+        .known
+        .learned(&repo.library.id, &storage.metadata_dir, root);
+    if known != repo.known {
+        // 只记还是它的：读到现在，这条登记可能已经指到别处了。
         registry
             .execute(
-                "UPDATE repositories SET library_created_at = ?2
-                 WHERE repo_id = ?1 AND library_created_at IS NOT ?2",
-                params![repo_id, created_at],
+                "UPDATE repositories SET library_created_at = COALESCE(library_created_at, ?3),
+                   library_db_created_at = COALESCE(library_db_created_at, ?4),
+                   library_volume = ?5, library_volume_path = ?6
+                 WHERE repo_id = ?1 AND path = ?2",
+                params![
+                    repo_id,
+                    repo.summary.path,
+                    known.created_at,
+                    known.db_created_at,
+                    known.volume,
+                    known.volume_path
+                ],
             )
             .map_err(db_error)?;
     }
-    Ok(())
+    Ok(known)
 }
 
 /// `.momo` 里的元数据文件。没有是 `None`；读不懂的报错，不当成没有。
@@ -222,56 +258,6 @@ pub(in super::super) fn read_repository_metadata(
     }
     let raw = fs::read_to_string(path).map_err(io_error)?;
     serde_json::from_str(&raw).map(Some).map_err(json_error)
-}
-
-/// 编号来自文件夹的资源库是不是登记着的哪一个搬来的，是就给出那一个。
-///
-/// 库内编号一样、原来的本机文件夹看不到了还不够：以前的版本会给不同的资源库起一样的编号，盘没插上时也看不到。要文件夹带着的
-/// 元数据认得出就是那个资源库。合得上的不止一个（复制出来的几份都不在了）认不准，当成没搬。
-pub(in super::super) fn moved_from<'a>(
-    registry: &Connection,
-    records: &'a [RepositoryRecord],
-    folder: &RepositoryMetadataFileImport,
-) -> Result<Option<&'a RepositoryRecord>, String> {
-    let mut found = None;
-    for record in records {
-        let place = Path::new(&record.summary.path);
-        let gone = place.is_absolute() && matches!(place.try_exists(), Ok(false));
-        if record.library.id != folder.repo_id
-            || !gone
-            || !same_library(registry, &record.summary.repo_id, place, folder)?
-        {
-            continue;
-        }
-        if found.replace(record).is_some() {
-            return Ok(None);
-        }
-    }
-    Ok(found)
-}
-
-/// 文件夹里带着的元数据说的是不是登记着的这个资源库，库内编号已经一样。
-///
-/// 比创建时间：每个资源库建的时候写进元数据，搬家和复制都不变。登记时还没记过创建时间的，看元数据写着的位置是不是
-/// 登记的那里。两样都没有就当成不是。
-fn same_library(
-    registry: &Connection,
-    repo_id: &str,
-    registered: &Path,
-    folder: &RepositoryMetadataFileImport,
-) -> Result<bool, String> {
-    let created_at = registry
-        .query_row(
-            "SELECT library_created_at FROM repositories WHERE repo_id = ?1",
-            [repo_id],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .map_err(db_error)?;
-    if let (Some(known), Some(written)) = (&created_at, &folder.created_at) {
-        return Ok(known == written);
-    }
-    let written = folder.root_path.as_deref().map(Path::new);
-    Ok(created_at.is_none() && written.is_some_and(|path| same_place(path, registered)))
 }
 
 /// 只读解析资源库元数据目录与数据库路径，不触发迁移或建目录。
@@ -357,7 +343,7 @@ pub(in super::super) fn write_repository_metadata(
         root_path: repo_root.to_string_lossy().to_string(),
         backend_plugin_id: backend_plugin_id.to_string(),
         backend_config: backend_config.clone(),
-        created_at: created_at.unwrap_or_else(now_rfc3339),
+        created_at,
         schema_version: REPO_SCHEMA_VERSION,
     };
     let metadata_json = serde_json::to_string_pretty(&metadata).map_err(json_error)?;

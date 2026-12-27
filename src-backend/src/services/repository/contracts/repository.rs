@@ -59,6 +59,17 @@ pub struct RepositorySummary {
     pub local_cache: Option<RepositoryLocalCacheStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authentication: Option<RepositoryAuthenticationStatus>,
+    /// 是哪一个资源库，删除时原样带回来核对。文件夹里从来没有写过创建时间时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<LibraryStamp>,
+}
+
+/// 是哪一个资源库：文件夹里写着的编号和创建时间。只用来核对，请求里认资源库还是用 `repoId`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryStamp {
+    pub library_id: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

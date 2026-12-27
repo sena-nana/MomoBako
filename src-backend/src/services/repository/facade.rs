@@ -10,6 +10,8 @@ mod registry;
 mod thumbnails;
 mod works;
 
+pub(super) use registry::read_records;
+
 pub(crate) use thumbnails::CoverFrom;
 
 impl RepositoryState {
