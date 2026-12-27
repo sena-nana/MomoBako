@@ -3,10 +3,10 @@
 //! 字段值来自文件标签，什么字符都可能有。值里的分隔符当普通字符换掉，所以值再怎么写也多不出一层文件夹，
 //! 更出不了资源库。
 
+use super::{is_forbidden_name_char, is_reserved_device_name};
+
 /// 一段名字最多多少字节。常见文件系统的上限是 255，留出改名时加后缀的余地。
 const MAX_NAME_BYTES: usize = 240;
-/// Windows 不让用的文件名，加了扩展名也不行。
-const RESERVED: &[&str] = &["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
 
 /// 模板里的一小段：照抄的文字，或者一个字段。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,8 +148,8 @@ fn push_part(segments: &mut [Vec<Part>], part: Part) {
 fn clean(text: &str) -> String {
     text.chars()
         .map(|ch| match ch {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             ch if ch.is_control() => ' ',
+            ch if is_forbidden_name_char(ch) => '_',
             ch => ch,
         })
         .collect()
@@ -165,7 +165,7 @@ fn finish_name(name: &str, extension: Option<&str>) -> Option<String> {
     let suffix = extension.map(|item| format!(".{item}")).unwrap_or_default();
     let mut name = trim_name(name).to_string();
     let stem_length = name.find('.').unwrap_or(name.len());
-    if is_reserved(name[..stem_length].trim_end()) {
+    if is_reserved_device_name(&name) {
         name.insert(stem_length, '_');
     }
     let mut end = name
@@ -176,19 +176,6 @@ fn finish_name(name: &str, extension: Option<&str>) -> Option<String> {
     }
     let name = trim_name(&name[..end]);
     (!name.is_empty()).then(|| format!("{name}{suffix}"))
-}
-
-fn is_reserved(stem: &str) -> bool {
-    let stem = stem.to_uppercase();
-    RESERVED.contains(&stem.as_str())
-        || ["COM", "LPT"].iter().any(|prefix| {
-            stem.strip_prefix(prefix).is_some_and(|rest| {
-                matches!(
-                    rest,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-        })
 }
 
 /// 序号补到两位：`3`、`3/12` 都写成 `03`，`1.5` 写成 `01.5`，不是数字开头的照旧。

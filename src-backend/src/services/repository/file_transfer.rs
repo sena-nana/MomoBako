@@ -51,10 +51,10 @@ pub(super) fn ensure_repository_supports_local_write_access(
     }
 }
 
-pub(super) fn resolve_file_copy_target(
+pub(super) fn resolve_file_copy_target<Source>(
     repo_root: &Path,
     parent_path: Option<&str>,
-    source_paths: &[String],
+    source_paths: &[Source],
 ) -> Result<(String, PathBuf), String> {
     let parent_path = normalize_directory_path(parent_path.unwrap_or_default())?;
     let target_dir = resolve_repository_relative_path(repo_root, &parent_path)?;
@@ -83,6 +83,36 @@ pub(super) struct FileMovePlanEntry {
     pub(super) is_directory: bool,
 }
 
+/// 要收进来的一个文件或文件夹。
+#[derive(Debug, Clone)]
+pub(super) struct ImportSource {
+    pub(super) path: String,
+    /// 进库以后叫什么。没写就是原来的名字；下载的暂存文件按编号命名，要写。
+    pub(super) name: Option<String>,
+}
+
+impl ImportSource {
+    pub(super) fn named_as_is(paths: Vec<String>) -> Vec<Self> {
+        let source = |path| Self { path, name: None };
+        paths.into_iter().map(source).collect()
+    }
+}
+
+/// 同一批里已经定下的目标名字。名字按这个系统的规则比，只差大小写的在 Windows 和 macOS 上算重名。
+#[derive(Default)]
+pub(super) struct PlannedNames(HashSet<String>);
+
+impl PlannedNames {
+    /// 占下一个名字，已经有了返回 `false`。
+    pub(super) fn claim(&mut self, name: &str) -> bool {
+        self.0.insert(entry_name_key(name, NAMES_FOLD))
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.0.contains(&entry_name_key(name, NAMES_FOLD))
+    }
+}
+
 /// 外部导入的计划：要复制的条目，以及 `skip_existing` 时因为目标已有同名条目跳过的（目标资源库里的相对路径）。
 #[derive(Debug, Clone)]
 pub(super) struct ExternalImportPlan {
@@ -93,19 +123,19 @@ pub(super) struct ExternalImportPlan {
 /// 核对外部导入的源和目标：源要存在、名字合法、不能把资源库或上级目录导进自己。目标文件夹里已有同名条目（或
 /// 同一批里名字重复）时，`skip_existing` 为假整批拒绝（一个都不复制），为真跳过它、记下目标里的相对路径。
 pub(super) fn validate_external_import_entries(
-    source_paths: &[String],
+    sources: &[ImportSource],
     repo_root: &Path,
     target_dir: &Path,
     skip_existing: bool,
 ) -> Result<ExternalImportPlan, String> {
     let repo_canonical = repo_root.canonicalize().map_err(io_error)?;
     let target_canonical_parent = target_dir.canonicalize().map_err(io_error)?;
-    let mut planned_targets = Vec::<PathBuf>::new();
-    let mut plan = Vec::with_capacity(source_paths.len());
+    let mut planned_names = PlannedNames::default();
+    let mut plan = Vec::with_capacity(sources.len());
     let mut skipped = Vec::new();
 
-    for source_path in source_paths {
-        let source = PathBuf::from(source_path);
+    for wanted in sources {
+        let source = PathBuf::from(&wanted.path);
         if !source.exists() {
             return Err(format!(
                 "source path does not exist: {}",
@@ -113,9 +143,15 @@ pub(super) fn validate_external_import_entries(
             ));
         }
 
-        let name = source
-            .file_name()
-            .map(|value| value.to_string_lossy().to_string())
+        let own_name = || {
+            source
+                .file_name()
+                .map(|value| value.to_string_lossy().to_string())
+        };
+        let name = wanted
+            .name
+            .clone()
+            .or_else(own_name)
             .ok_or_else(|| format!("invalid source path: {}", source.to_string_lossy()))?;
         let name = validate_new_entry_name(&name)?;
         let target = target_dir.join(&name);
@@ -124,7 +160,7 @@ pub(super) fn validate_external_import_entries(
             .map_err(path_error)?
             .to_string_lossy()
             .replace('\\', "/");
-        if target.exists() || planned_targets.iter().any(|planned| planned == &target) {
+        if target.exists() || planned_names.has(&name) {
             if skip_existing {
                 skipped.push(target_relative_path);
                 continue;
@@ -161,7 +197,7 @@ pub(super) fn validate_external_import_entries(
                 source.to_string_lossy()
             ));
         }
-        planned_targets.push(target);
+        planned_names.claim(&name);
     }
 
     Ok(ExternalImportPlan {
@@ -176,7 +212,7 @@ pub(super) fn validate_repository_copy_entries(
     target_dir: &Path,
 ) -> Result<Vec<FileImportPlanEntry>, String> {
     let target_canonical_parent = target_dir.canonicalize().map_err(io_error)?;
-    let mut planned_targets = Vec::<PathBuf>::new();
+    let mut planned_names = PlannedNames::default();
     let mut plan = Vec::with_capacity(source_paths.len());
 
     for source_path in source_paths {
@@ -203,7 +239,7 @@ pub(super) fn validate_repository_copy_entries(
             .map_err(path_error)?
             .to_string_lossy()
             .replace('\\', "/");
-        if target.exists() || planned_targets.iter().any(|planned| planned == &target) {
+        if target.exists() || planned_names.has(&name) {
             return Err(format!("entry already exists: {name}"));
         }
 
@@ -229,7 +265,7 @@ pub(super) fn validate_repository_copy_entries(
         } else {
             return Err(format!("unsupported source path type: {source_relative}"));
         }
-        planned_targets.push(target);
+        planned_names.claim(&name);
     }
 
     Ok(plan)
@@ -241,7 +277,7 @@ pub(super) fn validate_repository_move_entries(
     target_dir: &Path,
 ) -> Result<Vec<FileMovePlanEntry>, String> {
     let target_canonical_parent = target_dir.canonicalize().map_err(io_error)?;
-    let mut planned_targets = Vec::<PathBuf>::new();
+    let mut planned_names = PlannedNames::default();
     let mut plan = Vec::with_capacity(source_paths.len());
 
     for source_path in source_paths {
@@ -270,7 +306,7 @@ pub(super) fn validate_repository_move_entries(
             .map_err(path_error)?
             .to_string_lossy()
             .replace('\\', "/");
-        if target.exists() || planned_targets.iter().any(|planned| planned == &target) {
+        if target.exists() || planned_names.has(&name) {
             return Err(format!("entry already exists: {target_name}"));
         }
 
@@ -282,7 +318,7 @@ pub(super) fn validate_repository_move_entries(
             return Err(format!("unsupported source path type: {source_relative}"));
         }
 
-        planned_targets.push(target);
+        planned_names.claim(&target_name);
         plan.push(FileMovePlanEntry {
             source_relative_path: source_relative,
             target_relative_path,
@@ -424,18 +460,6 @@ pub(super) fn external_import_error_code(error: &str) -> &'static str {
     }
 }
 
-pub(super) fn external_metadata_source(client: Option<&ExternalAddAssetClient>) -> String {
-    let Some(client) = client else {
-        return "external".to_string();
-    };
-    client
-        .id
-        .as_deref()
-        .or(client.name.as_deref())
-        .map(|value| format!("external:{value}"))
-        .unwrap_or_else(|| "external".to_string())
-}
-
 /// 外部导入整批做不了的原因。
 #[derive(Debug)]
 pub(crate) struct ExternalRequestError {
@@ -454,7 +478,10 @@ pub(super) struct ExternalAssetImportContext {
 #[derive(Debug)]
 pub(super) struct PlannedExternalAsset {
     pub(super) item_index: usize,
-    pub(super) source_path: String,
+    /// 暂存的文件，按编号命名。
+    pub(super) staged_path: PathBuf,
+    /// 进库以后的名字。
+    pub(super) name: String,
     pub(super) target_path: String,
     pub(super) metadata: Option<BTreeMap<String, serde_json::Value>>,
 }
@@ -462,9 +489,7 @@ pub(super) struct PlannedExternalAsset {
 impl PlannedExternalAsset {
     /// 目标文件夹里还没有同名的。悬空的链接也占着名字。
     pub(super) fn name_is_free(&self, context: &ExternalAssetImportContext) -> bool {
-        Path::new(&self.source_path)
-            .file_name()
-            .is_some_and(|name| fs::symlink_metadata(context.target_dir.join(name)).is_err())
+        fs::symlink_metadata(context.target_dir.join(&self.name)).is_err()
     }
 
     pub(super) fn duplicate(&self) -> ExternalAddAssetFailure {
@@ -478,6 +503,7 @@ impl PlannedExternalAsset {
     }
 }
 
+/// 收进来叫什么。写明了的不合规就拒绝，从网址里取的换成能用的。
 pub(super) fn external_item_filename(
     item: &ExternalAddAssetItem,
     item_index: usize,
@@ -488,7 +514,7 @@ pub(super) fn external_item_filename(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        return validate_new_entry_name(filename);
+        return validate_listed_entry_name(filename);
     }
     if let Some(url) = item.url.as_deref() {
         let url_path = url.split(['?', '#']).next().unwrap_or(url);
@@ -498,23 +524,29 @@ pub(super) fn external_item_filename(
             .map(percent_decode_filename)
             .filter(|value| !value.trim().is_empty())
         {
-            return validate_new_entry_name(&candidate);
+            let name = clean_entry_name(&candidate);
+            let mark = if is_unlisted_name(&name) { "_" } else { "" };
+            return validate_listed_entry_name(&format!("{mark}{name}"));
         }
     }
-    validate_new_entry_name(&format!("external-asset-{item_index}.bin"))
+    Ok(format!("external-asset-{item_index}.bin"))
 }
 
+/// 解开 `%E5` 这样的写法。按字节看，百分号后面跟着别的文字也不会从字的中间切开。
 pub(super) fn percent_decode_filename(value: &str) -> String {
     let bytes = value.as_bytes();
+    let digit = |at: usize| {
+        let digit = char::from(*bytes.get(at)?).to_digit(16)?;
+        u8::try_from(digit).ok()
+    };
     let mut output = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let Ok(hex) = u8::from_str_radix(&value[index + 1..index + 3], 16) {
-                output.push(hex);
-                index += 3;
-                continue;
-            }
+        let escaped = digit(index + 1).zip(digit(index + 2));
+        if let (b'%', Some((high, low))) = (bytes[index], escaped) {
+            output.push(high * 16 + low);
+            index += 3;
+            continue;
         }
         output.push(bytes[index]);
         index += 1;
@@ -527,7 +559,7 @@ pub(super) fn stage_external_asset_item(
     item_index: usize,
     item: &ExternalAddAssetItem,
     context: &ExternalAssetImportContext,
-    planned_targets: &mut HashSet<String>,
+    planned_names: &mut PlannedNames,
     download: &mut ExternalDownload<'_>,
 ) -> Result<PlannedExternalAsset, ExternalAddAssetFailure> {
     if item.kind != "remoteUrl" {
@@ -566,7 +598,7 @@ pub(super) fn stage_external_asset_item(
     let filename = external_item_filename(item, item_index)
         .map_err(|error| external_failure(item_index, "invalidInput", error, false, None))?;
     let target_path = join_relative_path(&context.parent_path, &filename);
-    if context.target_dir.join(&filename).exists() || !planned_targets.insert(target_path.clone()) {
+    if context.target_dir.join(&filename).exists() || !planned_names.claim(&filename) {
         return Err(external_failure(
             item_index,
             "duplicateTarget",
@@ -576,7 +608,8 @@ pub(super) fn stage_external_asset_item(
         ));
     }
 
-    let staged_path = context.staging_root.join(&filename);
+    // 按编号存：名字由网址或外部程序定，不能让它决定写到哪，同一批里也不会互相盖掉。
+    let staged_path = context.staging_root.join(item_index.to_string());
     let downloaded = download.fetch(url, item.headers.as_ref(), &staged_path);
     downloaded.map_err(|error| {
         external_failure(
@@ -588,29 +621,13 @@ pub(super) fn stage_external_asset_item(
         )
     })?;
 
+    web_mark::mark_from_internet(&staged_path);
+
     Ok(PlannedExternalAsset {
         item_index,
-        source_path: staged_path.to_string_lossy().to_string(),
+        staged_path,
+        name: filename,
         target_path,
         metadata: item.metadata.clone(),
     })
-}
-
-pub(super) fn sanitize_external_component(value: &str) -> String {
-    let sanitized = value
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>();
-    let trimmed = sanitized.trim_matches('-');
-    if trimmed.is_empty() {
-        "request".to_string()
-    } else {
-        trimmed.to_string()
-    }
 }

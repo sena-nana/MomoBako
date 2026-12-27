@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const EXTENSION = "../External/BrowserExtension/momobako-web-collector";
 const protocol = await import(`${EXTENSION}/protocol.js`);
 const client = await import(`${EXTENSION}/client.js`);
+const collecting = await import(`${EXTENSION}/collecting.js`);
 const vectors = JSON.parse(readFileSync(resolve("tests/fixtures/external-api-signing.json"), "utf-8"));
 
 describe("web collector protocol", () => {
@@ -39,16 +40,23 @@ describe("web collector protocol", () => {
 describe("web collector client", () => {
   let stored: Record<string, unknown>;
   let bodies: string[];
+  let alarms: Set<string>;
 
   beforeEach(() => {
     stored = { connection: { key: vectors.lastingKey, port: 47630 }, repoId: "repo" };
     bodies = [];
+    alarms = new Set();
     vi.stubGlobal("chrome", {
+      alarms: {
+        create: async (name: string) => void alarms.add(name),
+        clear: async (name: string) => alarms.delete(name),
+      },
       runtime: { getManifest: () => ({ name: "MomoBako", version: "0" }) },
       storage: {
         local: {
-          get: async (keys: string | string[]) =>
-            Object.fromEntries([keys].flat().map((name) => [name, stored[name]])),
+          get: async (keys: string | string[] | null) =>
+            Object.fromEntries((keys === null ? Object.keys(stored) : [keys].flat()).map((name) => [name, stored[name]])),
+          remove: async (name: string) => void delete stored[name],
           set: async (values: object) => void Object.assign(stored, values),
         },
       },
@@ -66,7 +74,8 @@ describe("web collector client", () => {
     vi.stubGlobal("fetch", async (url: string, init: { body: string; headers: Record<string, string> }) => {
       if (new URL(url).port !== String(port)) throw new TypeError("refused");
       bodies.push(init.body);
-      const body = JSON.stringify(status >= 400 ? { code: refusal } : { summary: { imported: 1, failed: 0 } });
+      const done = { status: "success", summary: { imported: 1, failed: 0 } };
+      const body = JSON.stringify(status >= 400 ? { code: refusal } : done);
       const signature = await sign(init.headers["X-Momo-Nonce"], status, body);
       return new Response(body, { status, headers: { "X-Momo-Signature": signature } });
     });
@@ -82,7 +91,8 @@ describe("web collector client", () => {
 
   it("follows MomoBako to another port and remembers it", async () => {
     listen(47633, genuine(47633));
-    expect(await client.collect([{ url: "https://example.com/a.png" }])).toBe("收了 1 项。");
+    await collecting.collect([{ url: "https://example.com/a.png" }]);
+    expect(stored.lastResult).toBe("收了 1 项。");
     expect(stored.connection).toEqual({ key: vectors.lastingKey, port: 47633 });
   });
 
@@ -90,8 +100,10 @@ describe("web collector client", () => {
     for (const sign of [async () => "0".repeat(64), genuine(47631)]) {
       bodies = [];
       listen(47630, sign);
-      await expect(client.collect([{ url: "https://example.com/secret.png" }])).rejects.toThrow("没找到");
+      await collecting.collect([{ url: "https://example.com/secret.png" }]);
+      expect(stored.lastResult).toContain("没找到");
       expect(bodies).toEqual(["{}"]);
+      stored = { connection: stored.connection, repoId: "repo" };
     }
   });
 
@@ -100,7 +112,7 @@ describe("web collector client", () => {
     await expect(client.listRepositories()).rejects.toMatchObject({ reconnect: true });
     expect(stored.connection).toBeTruthy();
     stored.connection = undefined;
-    await expect(client.collect([])).rejects.toMatchObject({ reconnect: true });
+    await expect(client.prepare([])).rejects.toMatchObject({ reconnect: true });
   });
 
   it("does not try a mistyped code", async () => {
@@ -120,7 +132,8 @@ describe("web collector client", () => {
   it("stops an address MomoBako cannot download before asking it", async () => {
     listen(47630, genuine(47630));
     for (const url of ["data:image/png;base64,AA", "blob:https://example.com/1", "file:///a.png"]) {
-      await expect(client.collect([{ url }])).rejects.toThrow("没有网址");
+      await collecting.collect([{ url }]);
+      expect(stored.lastResult).toContain("没有网址");
     }
     expect(bodies).toEqual([]);
   });
@@ -133,13 +146,83 @@ describe("web collector client", () => {
       vi.stubGlobal("fetch", (url: string, init: never) =>
         url.endsWith("assets:add") ? Promise.resolve(new Response("{}", { status })) : answer(url, init),
       );
-      await expect(client.collect([{ url: "https://example.com/a.png" }])).rejects.toThrow(said);
+      await collecting.collect([{ url: "https://example.com/a.png" }]);
+      expect(stored.lastResult).toContain(said);
     }
   });
 
   it("says MomoBako is busy instead of showing the code", async () => {
     listen(47630, genuine(47630), 503, "busy");
-    await expect(client.collect([{ url: "https://example.com/a.png" }])).rejects.toThrow("等一会儿再试");
+    // 健康检查也用同一个状态答，签名对就算找到了。
+    await collecting.collect([{ url: "https://example.com/a.png" }]);
+    expect(stored.lastResult).toContain("等一会儿再试");
+  });
+
+  it("sends the user to the settings when MomoBako cannot read its list", async () => {
+    listen(47630, async () => "", 503, "clientsUnreadable");
+    await expect(client.listRepositories()).rejects.toThrow("名单读不出来，去设置里看");
+    await expect(client.pair(vectors.code)).rejects.toThrow("名单读不出来，去设置里看");
+  });
+
+  describe("while a collection is under way", () => {
+    /** 一个会答的 MomoBako，`answers` 按次序答登记和查询。空的一格是没回话。 */
+    function momobako(answers: (object | null)[]) {
+      const asked: { route: string; requestId: string }[] = [];
+      vi.stubGlobal("fetch", async (url: string, init: { body: string; headers: Record<string, string> }) => {
+        const { port, pathname } = new URL(url);
+        if (port !== "47630") throw new TypeError("refused");
+        const route = pathname.split("/").pop()!;
+        let answer: object | null = {};
+        if (route !== "health") {
+          asked.push({ route, requestId: JSON.parse(init.body).requestId });
+          answer = answers.shift() ?? null;
+        }
+        if (!answer) throw new DOMException("timed out", "TimeoutError");
+        const status = "code" in answer ? 404 : 200;
+        const body = JSON.stringify(answer);
+        const signature = await genuine(47630)(init.headers["X-Momo-Nonce"], status, body);
+        return new Response(body, { status, headers: { "X-Momo-Signature": signature } });
+      });
+      return asked;
+    }
+    const running = { status: "running" };
+    const done = { status: "success", summary: { imported: 1, failed: 0 } };
+    const waiting = () => Object.keys(stored).filter((key) => key.startsWith("collecting:"));
+
+    it("says so at once and asks until it is over", async () => {
+      const asked = momobako([running, running, done]);
+      const collected = collecting.collect([{ url: "https://example.com/a.png" }]);
+      await vi.waitFor(() => expect(asked).toHaveLength(1));
+      expect(stored.lastResult).toBe("正在收…");
+      expect(alarms.size).toBe(1);
+      await collected;
+      expect(asked.map(({ route }) => route)).toEqual(["assets:add", "assets:result", "assets:result"]);
+      expect(new Set(asked.map(({ requestId }) => requestId)).size).toBe(1);
+      expect(stored.lastResult).toBe("收了 1 项。");
+      expect([waiting(), alarms.size]).toEqual([[], 0]);
+    });
+
+    it("sends the same number again when the answer got lost, and goes on after waking up", async () => {
+      const asked = momobako([null, running, null, done]);
+      await collecting.collect([{ url: "https://example.com/a.png" }]);
+      expect(stored.lastResult).toContain("正在收");
+      expect([waiting().length, alarms.size]).toEqual([1, 1]);
+      // 后台被结束又被闹钟叫醒。
+      await collecting.follow();
+      expect(waiting()).toHaveLength(1);
+      await collecting.follow();
+      expect(asked.map(({ route }) => route)).toEqual(["assets:add", "assets:add", "assets:result", "assets:result"]);
+      expect(new Set(asked.map(({ requestId }) => requestId)).size).toBe(1);
+      expect(stored.lastResult).toBe("收了 1 项。");
+    });
+
+    it("does not call it a failure when MomoBako forgot", async () => {
+      stored["collecting:one"] = { requestId: "one", startedAt: Date.now(), sent: true };
+      momobako([{ code: "requestNotFound" }]);
+      await collecting.follow();
+      expect(stored.lastResult).toContain("不知道收没收成");
+      expect(waiting()).toEqual([]);
+    });
   });
 
   it("says the code can be used again when pairing got no answer", async () => {

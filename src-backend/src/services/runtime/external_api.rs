@@ -1,21 +1,25 @@
 //! 外部程序接口：本机回环上的一个小 HTTP 服务，浏览器扩展等配过对的程序从这里往库里收东西。
 //!
 //! 配对一次以后不用再管：端口固定在一小段里，钥匙存在服务目录（`clients.rs`），每个请求和回答都带签名
-//! （`signing.rs`），能调什么由一张路由表说了算（`routes.rs`）。抢端口和接连接在 `listen.rs`，HTTP 的收发和各种上限
-//! 在 `http.rs`，核对来源、钥匙和签名在 `server.rs`。
+//! （`signing.rs`），能调什么由一张路由表说了算（`routes.rs`），下载和入库另起线程做
+//! （`collecting.rs`）。抢端口和接连接在 `listen.rs`，HTTP 的收发和各种上限在 `http.rs`，核对来源、钥匙和签名在 `server.rs`。
 //! 合同见 `docs/api-design.md` 的 External Asset API。
 
 mod clients;
+mod collecting;
 mod http;
 mod listen;
 mod protect;
+mod quiet;
 pub(crate) mod routes;
 mod server;
 mod signing;
 #[cfg(test)]
 mod tests;
 
-use self::clients::ClientBook;
+use self::clients::{ClientBook, StoredClient};
+use self::collecting::Collections;
+use self::quiet::{excerpt, Quiet};
 use self::signing::{Key, SignedParts};
 use crate::services::host_events::HostEvent;
 use crate::services::repository::RepositoryState;
@@ -86,7 +90,9 @@ struct Shared {
     write_lock: Arc<Mutex<()>>,
     book: ClientBook,
     serving: Mutex<Serving>,
-    collecting: Semaphore,
+    collecting: Arc<Semaphore>,
+    collections: Collections,
+    quiet: Quiet,
     /// 门面放掉以后收得到。
     gone: watch::Receiver<()>,
     /// 这个进程出的码还开着。
@@ -118,7 +124,9 @@ impl Shared {
             write_lock,
             book: ClientBook::new(root),
             serving: Mutex::new(Serving::Unavailable),
-            collecting: Semaphore::new(MAX_COLLECTING),
+            collecting: Arc::new(Semaphore::new(MAX_COLLECTING)),
+            collections: Collections::default(),
+            quiet: Quiet::default(),
             gone,
             code_open: AtomicBool::default(),
             playground: Key::random()?,
@@ -169,6 +177,19 @@ impl Shared {
         }
     }
 
+    /// 记下一个程序用过一次、收进来几件，有新内容就告诉界面。
+    fn note_use(&self, client: &StoredClient, collected: usize) {
+        match self.book.note_use(client, collected) {
+            Ok(true) => self.announce(),
+            Ok(false) => {}
+            Err(error) => log(
+                "useNotRecorded",
+                "外部程序的使用时间没有记下来。",
+                serde_json::json!({ "clientId": client.client_id, "error": error }),
+            ),
+        }
+    }
+
     /// 告诉界面名单、配对码或服务状态变了。
     fn announce(&self) {
         if let Err(error) = self
@@ -198,7 +219,7 @@ impl ExternalApi {
         Ok(api)
     }
 
-    /// 起服务线程。起不来就记下，下次有人看状态或要连新的时再试（[`Self::serving`]）。
+    /// 起服务线程。起不来就记下，由 [`Self::tend`] 再试。
     fn launch(&self, ports: RangeInclusive<u16>) {
         if !listen::spawn(self.shared.clone(), ports.clone()) {
             *self
@@ -208,8 +229,8 @@ impl ExternalApi {
         }
     }
 
-    /// 服务在不在。线程还没起来、离上次又有一会儿了，先再起一次。
-    fn serving(&self) -> Serving {
+    /// 服务线程没起来、离上次又有一会儿了，就再起一次。由一直在的监听线程隔一会儿叫一次，不靠界面来看。
+    pub(crate) fn tend(&self) {
         let due = self
             .not_started
             .lock()
@@ -218,6 +239,9 @@ impl ExternalApi {
         if let Some((_, ports)) = due {
             self.launch(ports);
         }
+    }
+
+    fn serving(&self) -> Serving {
         self.shared.serving()
     }
 

@@ -1,5 +1,6 @@
 //! 不讲理的对方和出错的系统：声明超大长度、慢慢发、占满连接、接连接出错、钟被拨动、下载途中断开。
 
+use super::super::collecting::Collecting;
 use super::super::http::MAX_BODY;
 use super::super::listen::{ACCEPT_FAULTS, MAX_CONNECTIONS};
 use super::*;
@@ -157,17 +158,17 @@ fn stalling_download() -> (String, mpsc::Receiver<()>, mpsc::Sender<()>) {
     (url, on_start, go)
 }
 
-fn collect(fixture: &Fixture, key: &Key, url: &str, filename: &str) -> Value {
-    let body = json!({
-        "repoId": fixture.repo_id,
-        "items": [{ "kind": "remoteUrl", "url": url, "filename": filename }],
+/// 登记一次，返回编号。
+fn begin(fixture: &Fixture, key: &Key, url: &str, filename: &str) -> String {
+    let reply = fixture.send(Sent {
+        body: fixture.wanted(None, url, filename),
+        ..Sent::new(key, ADD)
     });
-    fixture
-        .send(Sent {
-            body: body.to_string(),
-            ..Sent::new(key, ADD)
-        })
-        .json()
+    assert_eq!(
+        (reply.status, &reply.json()["status"]),
+        (202, &json!("running"))
+    );
+    reply.json()["requestId"].as_str().expect("id").to_string()
 }
 
 /// 下载时不占写锁；下载到一半断开的，下载完也不入库。
@@ -178,7 +179,11 @@ fn a_client_disconnected_while_downloading_adds_nothing() {
     for (filename, disconnect) in [("kept.txt", false), ("gone.txt", true)] {
         let (url, started, go) = stalling_download();
         let reply = thread::scope(|scope| {
-            let sent = scope.spawn(|| collect(&fixture, &key, &url, filename));
+            let sent = scope.spawn(|| {
+                let id = begin(&fixture, &key, &url, filename);
+                let done = || fixture.outcome(&id);
+                wait_until(done)
+            });
             started
                 .recv_timeout(Duration::from_secs(5))
                 .expect("download started");
@@ -206,18 +211,13 @@ fn closing_stops_a_download_under_way() {
     let key = fixture.pair();
     let shared = fixture.api().shared.clone();
     let book = shared.book.read().expect("book");
-    let body = b"{}";
-    let call = routes::Call {
-        shared: &shared,
-        client: book.clients.first(),
-        scopes: &[Scope::Collect],
-        body,
-    };
     assert_eq!(book.clients[0].client_id, key.id());
-    assert!(call.wanted().is_ok());
+    let work = Collecting::new(&shared, book.clients.first()).expect("room");
+    let gate = &&work;
+    assert!(gate.wanted().is_ok());
     fixture.api = None;
-    assert_eq!(call.wanted().expect_err("closing").code, "notReady");
-    assert!(call.admit().is_err());
+    assert_eq!(gate.wanted().expect_err("closing").code, "notReady");
+    assert!(gate.admit().is_err());
 }
 
 /// 收东西的请求有自己的名额，满了马上说，别的请求不受影响。
@@ -226,7 +226,8 @@ fn downloads_cannot_take_every_connection() {
     let fixture = Fixture::new("external-busy");
     let key = fixture.pair();
     let all = u32::try_from(MAX_COLLECTING).expect("count");
-    let taken = fixture.api().shared.collecting.try_acquire_many(all);
+    let collecting = fixture.api().shared.collecting.clone();
+    let taken = collecting.try_acquire_many(all);
     let taken = taken.expect("all of them");
     let body = json!({ "repoId": fixture.repo_id, "items": [] }).to_string();
     let send = || {
@@ -239,7 +240,7 @@ fn downloads_cannot_take_every_connection() {
     assert_eq!((refused.status, refused.code().as_str()), (503, "busy"));
     assert_eq!(fixture.status(&key), 200);
     drop(taken);
-    assert_eq!(send().status, 422);
+    assert_eq!(send().status, 202);
 }
 
 /// 另一个窗口里断开，要等这边正在入库的那一批结束。
@@ -283,7 +284,7 @@ fn leftover_downloads_are_cleared_on_start() {
     assert!(!leftover.exists());
 }
 
-/// 一开始连线程都起不来的，之后看状态时再起，不用重启程序。
+/// 一开始连线程都起不来的，由常驻的线程隔一会儿再起，不用重启程序，也不用谁来看状态。
 #[test]
 fn a_service_thread_that_did_not_start_is_tried_again() {
     let mut fixture = Fixture::new("external-thread");
@@ -295,7 +296,14 @@ fn a_service_thread_that_did_not_start_is_tried_again() {
     api.launch(0..=0);
     let shown = api.clients().expect("clients");
     assert_eq!(shown.service, ExternalService::Unavailable);
-    wait_for_port(&api);
+    api.tend();
+    assert!(api.port().is_none(), "刚试过的先等一会儿");
+    let started = Instant::now();
+    while api.port().is_none() {
+        assert!(started.elapsed() < Duration::from_secs(15), "no port");
+        thread::sleep(Duration::from_millis(100));
+        api.tend();
+    }
     fixture.api = Some(api);
     assert_eq!(fixture.status(&key), 200);
 }

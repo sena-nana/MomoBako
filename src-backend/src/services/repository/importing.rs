@@ -155,6 +155,7 @@ fn plan_archive_import(
     let mut archive =
         zip::ZipArchive::new(file).map_err(|error| format!("invalid zip archive: {error}"))?;
     let mut planned = BTreeMap::<String, ArchivePlanEntry>::new();
+    let mut taken = HashMap::<String, String>::new();
 
     for index in 0..archive.len() {
         let entry = archive
@@ -168,6 +169,10 @@ fn plan_archive_import(
         if normalized.is_empty() {
             continue;
         }
+        let normalized = match entry.is_dir() {
+            true => normalized,
+            false => unique_archive_path(normalized, &archive_name, &mut taken),
+        };
         register_archive_plan_entry(
             &mut planned,
             parent_path,
@@ -238,27 +243,57 @@ fn register_archive_plan_entry(
     Ok(())
 }
 
+/// 包里写的路径变成库里的相对路径。绝对路径和往上跳的整包拒绝，有的系统存不下的名字换成能用的。
+///
+/// 自己按分隔符拆，不用系统的路径规则：同一个包在哪个系统上收进来都一样。
 fn normalize_archive_entry_path(path: &str) -> Result<String, String> {
     let replaced = path.replace('\\', "/");
-    let candidate = Path::new(&replaced);
+    let drive = matches!(replaced.split('/').next(), Some(first)
+        if first.len() == 2 && first.ends_with(':'));
+    if replaced.starts_with('/') || drive {
+        return Err("zip entry path cannot be absolute".to_string());
+    }
     let mut parts = Vec::new();
-    for component in candidate.components() {
-        match component {
-            Component::Normal(value) => {
-                let part = value.to_string_lossy().trim().to_string();
-                if part.is_empty() {
-                    continue;
-                }
-                parts.push(validate_new_entry_name(&part)?);
+    for part in replaced.split('/').map(str::trim) {
+        match part {
+            "" | "." => {}
+            ".." => return Err("zip entry path cannot contain ..".to_string()),
+            part if is_internal_repository_dir(part) => {
+                return Err("internal repository directory is reserved".to_string());
             }
-            Component::CurDir => {}
-            Component::ParentDir => return Err("zip entry path cannot contain ..".to_string()),
-            Component::RootDir | Component::Prefix(_) => {
-                return Err("zip entry path cannot be absolute".to_string());
-            }
+            part if entry_name_problem(part).is_some() => parts.push(clean_entry_name(part)),
+            part => parts.push(part.to_string()),
         }
     }
     Ok(parts.join("/"))
+}
+
+/// 换过名字以后和包里别的文件重名的，编上号，不让一个盖掉另一个。`taken` 是定下的路径和它在包里的写法。
+fn unique_archive_path(
+    path: String,
+    archive_name: &str,
+    taken: &mut HashMap<String, String>,
+) -> String {
+    let (stem, end) = match path.rfind('.') {
+        Some(at) if at > path.rfind('/').map_or(0, |slash| slash + 1) => path.split_at(at),
+        _ => (path.as_str(), ""),
+    };
+    let mut unique = path.clone();
+    let mut number = 2;
+    loop {
+        let key = entry_name_key(&unique, NAMES_FOLD);
+        match taken.get(&key) {
+            Some(other) if other != archive_name => {
+                unique = format!("{stem} ({number}){end}");
+                number += 1;
+            }
+            Some(_) => return unique,
+            None => {
+                taken.insert(key, archive_name.to_string());
+                return unique;
+            }
+        }
+    }
 }
 
 fn archive_directory_ancestors(path: &str) -> Vec<String> {

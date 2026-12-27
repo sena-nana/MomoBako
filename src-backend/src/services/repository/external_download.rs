@@ -1,6 +1,7 @@
-//! 替外部程序下载：大小、时间都有上限，途中随时能停。
+//! 替外部程序下载：大小、时间都有上限，途中随时能停；连哪里、带什么头，每一步跳转都重新核对。
 
 use super::*;
+use reqwest::{blocking::Response, header, redirect, Url};
 use std::time::Instant;
 
 /// 一件最大多少字节。
@@ -14,6 +15,17 @@ const BATCH_LIMIT: Duration = Duration::from_secs(60 * 60);
 /// 途中隔多久问一次还要不要。问一次要读名单，不能每块都问。
 const ASK_EVERY: Duration = Duration::from_secs(1);
 const CHUNK_BYTES: usize = 64 * 1024;
+/// 最多跟着跳几次。
+const MAX_REDIRECTS: usize = 10;
+/// 外部程序能替自己带上的头，别的不理。不收 `Accept-Encoding`：文件按收到的样子存，压缩过的存下来打不开。
+const PASSED_HEADERS: [&str; 6] = [
+    "referer",
+    "user-agent",
+    "cookie",
+    "authorization",
+    "accept",
+    "accept-language",
+];
 
 /// 下载的各种上限。
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +35,7 @@ pub(super) struct DownloadLimits {
     pub(super) stall: Duration,
     pub(super) total: Duration,
     pub(super) ask_every: Duration,
+    pub(super) addresses: AddressRules,
 }
 
 impl Default for DownloadLimits {
@@ -33,6 +46,7 @@ impl Default for DownloadLimits {
             stall: STALL_LIMIT,
             total: BATCH_LIMIT,
             ask_every: ASK_EVERY,
+            addresses: AddressRules::default(),
         }
     }
 }
@@ -54,6 +68,37 @@ fn failed(message: String) -> ExternalRequestError {
         message,
         retryable: true,
     }
+}
+
+fn invalid(message: String) -> ExternalRequestError {
+    ExternalRequestError {
+        code: "invalidInput",
+        message,
+        retryable: false,
+    }
+}
+
+/// 外部程序要带的头里能带的那些。写不成头的漏掉。
+fn passed_headers(wanted: Option<&BTreeMap<String, String>>) -> header::HeaderMap {
+    let mut headers = header::HeaderMap::new();
+    for (name, value) in wanted.into_iter().flatten() {
+        let name = name.to_ascii_lowercase();
+        let name = PASSED_HEADERS.into_iter().find(|passed| *passed == name);
+        let value = header::HeaderValue::from_str(value).ok();
+        if let Some((name, value)) = name.zip(value) {
+            headers.insert(name, value);
+        }
+    }
+    headers
+}
+
+/// 跳到 `to` 以后还能不能带着原来的头：同一个主机和端口才行，只多放行从 http 换到 https。
+fn keeps_headers(from: &Url, to: &Url) -> bool {
+    let place = |url: &Url| (url.scheme().to_string(), url.port_or_known_default());
+    let same = place(from) == place(to);
+    let secured = place(from) == ("http".to_string(), Some(80))
+        && place(to) == ("https".to_string(), Some(443));
+    from.host_str() == to.host_str() && (same || secured)
 }
 
 impl<'a> ExternalDownload<'a> {
@@ -106,22 +151,7 @@ impl<'a> ExternalDownload<'a> {
         headers: Option<&BTreeMap<String, String>>,
         output: &Path,
     ) -> Result<u64, ExternalRequestError> {
-        self.check_time()?;
-        // 阻塞客户端的时限管建立连接到收到回答，之后管每一次读，正好是「多久没动静」。
-        let client = reqwest::blocking::Client::builder()
-            .user_agent("MomoBakoExternalImport/1")
-            .timeout(self.limits.stall)
-            .build()
-            .map_err(|error| failed(format!("download client error: {error}")))?;
-        let mut request = client.get(url);
-        for (name, value) in headers.into_iter().flatten() {
-            if is_safe_external_header_name(name) && !value.contains(['\r', '\n']) {
-                request = request.header(name, value);
-            }
-        }
-        let mut response = request
-            .send()
-            .map_err(|error| failed(format!("download request failed: {error}")))?;
+        let mut response = self.open(url, headers)?;
         let status = response.status();
         if !status.is_success() {
             return Err(failed(format!("download returned HTTP {status}")));
@@ -155,6 +185,74 @@ impl<'a> ExternalDownload<'a> {
                 self.asked = Instant::now();
             }
         }
+    }
+
+    /// 发请求，自己跟着跳转走，直到不再跳。
+    ///
+    /// 不让 HTTP 库去跳：它跳的时候不问地址。每一步先解析、核对，再只连核对过的地址；到过公网以后不再进局域网。
+    fn open(
+        &self,
+        url: &str,
+        headers: Option<&BTreeMap<String, String>>,
+    ) -> Result<Response, ExternalRequestError> {
+        let mut url = Url::parse(url).map_err(|error| invalid(format!("invalid url: {error}")))?;
+        let mut headers = passed_headers(headers);
+        let mut from_public = false;
+        for _ in 0..=MAX_REDIRECTS {
+            self.check_time()?;
+            let response = self.request(&url, &headers, &mut from_public)?;
+            let status = response.status();
+            let moved = matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308);
+            let Some(location) = response.headers().get(header::LOCATION).filter(|_| moved) else {
+                return Ok(response);
+            };
+            let next = location
+                .to_str()
+                .ok()
+                .and_then(|location| url.join(location).ok())
+                .ok_or_else(|| failed(format!("HTTP {status} leads to an invalid url")))?;
+            if !keeps_headers(&url, &next) {
+                headers.clear();
+            }
+            url = next;
+        }
+        Err(failed(format!("more than {MAX_REDIRECTS} redirects")))
+    }
+
+    /// 核对地址，发一次请求，不跟跳转。
+    fn request(
+        &self,
+        url: &Url,
+        headers: &header::HeaderMap,
+        from_public: &mut bool,
+    ) -> Result<Response, ExternalRequestError> {
+        let host = url
+            .host_str()
+            .filter(|_| matches!(url.scheme(), "http" | "https"))
+            .ok_or_else(|| invalid("remoteUrl only supports http and https URLs".to_string()))?;
+        let port = url.port_or_known_default().unwrap_or_default();
+        let found = resolve(host, port, self.limits.stall)?;
+        let route = self.limits.addresses.route(&found, *from_public)?;
+        *from_public |= !route.private;
+        // 阻塞客户端的时限管建立连接到收到回答，之后管每一次读，正好是「多久没动静」。
+        let mut client = reqwest::blocking::Client::builder()
+            .user_agent("MomoBakoExternalImport/1")
+            .timeout(self.limits.stall)
+            .redirect(redirect::Policy::none())
+            // 只连刚才核对过的地址。没有地址的直连不通，只能走代理。
+            .resolve_to_addrs(host, &route.addresses);
+        if route.private {
+            // 局域网的地址不交给代理：代理在哪、它替我们连到哪都不知道。
+            client = client.no_proxy();
+        }
+        client
+            .build()
+            .map_err(|error| failed(format!("download client error: {error}")))?
+            .get(url.clone())
+            .headers(headers.clone())
+            .send()
+            // 网址里可能有登录用的东西，不写进原因。
+            .map_err(|error| failed(format!("download request failed: {}", error.without_url())))
     }
 
     fn check_size(&self, size: u64) -> Result<(), ExternalRequestError> {
@@ -193,11 +291,4 @@ impl<'a> ExternalDownload<'a> {
             retryable: true,
         })
     }
-}
-
-pub(super) fn is_safe_external_header_name(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-'))
 }

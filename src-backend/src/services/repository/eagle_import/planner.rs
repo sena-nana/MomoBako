@@ -12,11 +12,6 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use time::PrimitiveDateTime;
 
-const WINDOWS_RESERVED_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
-
 const EAGLE_CREATED_TIME_METADATA_KEYS: &[(&str, &str)] = &[
     ("btime", "fileCreatedAt"),
     ("createdAt", "fileCreatedAt"),
@@ -834,15 +829,13 @@ pub(super) fn prefix_relative_path(parent_path: &str, path: &str) -> String {
     }
 }
 
+/// 不能用在文件名里的字符换成下划线。
+fn replace_forbidden(value: &str) -> String {
+    value.replace(is_forbidden_name_char, "_")
+}
+
 fn sanitize_segment(value: &str, fallback: &str) -> String {
-    let mut sanitized = value
-        .chars()
-        .map(|ch| match ch {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            ch if ch.is_control() => '_',
-            _ => ch,
-        })
-        .collect::<String>()
+    let mut sanitized = replace_forbidden(value)
         .trim()
         .trim_end_matches('.')
         .to_string();
@@ -850,9 +843,7 @@ fn sanitize_segment(value: &str, fallback: &str) -> String {
     if sanitized.is_empty() {
         sanitized = fallback.to_string();
     }
-    if is_internal_repository_dir(&sanitized)
-        || WINDOWS_RESERVED_NAMES.contains(&sanitized.to_ascii_uppercase().as_str())
-    {
+    if is_internal_repository_dir(&sanitized) || is_reserved_device_name(&sanitized) {
         sanitized = format!("_{sanitized}");
     }
     sanitized
@@ -873,23 +864,7 @@ fn sanitize_filename(filename: &str, fallback: &str) -> String {
     let suffix = source
         .extension()
         .and_then(|value| value.to_str())
-        .map(|value| {
-            format!(
-                ".{}",
-                value
-                    .chars()
-                    .map(|ch| {
-                        if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-                            || ch.is_control()
-                        {
-                            '_'
-                        } else {
-                            ch
-                        }
-                    })
-                    .collect::<String>()
-            )
-        })
+        .map(|value| format!(".{}", replace_forbidden(value)))
         .filter(|value| value != ".")
         .or_else(|| {
             Path::new(fallback)

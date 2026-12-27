@@ -1,6 +1,6 @@
-// 右键菜单：把图片或链接收进 MomoBako，结果留给弹窗显示。
+// 右键菜单：把图片或链接收进 MomoBako，进展和结果留给弹窗显示。
 
-import { collect } from "./client.js";
+import { collect, resume } from "./collecting.js";
 
 // 钥匙只给扩展自己的页面读。
 chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
@@ -16,33 +16,18 @@ chrome.runtime.onInstalled.addListener(async () => {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const url = info.menuItemId === "link" ? info.linkUrl : info.srcUrl;
   if (!url) return;
-  await chrome.storage.local.set({ lastResult: await collectUrl(url, info, tab) });
+  // 文件名由 MomoBako 从网址里取，它会换掉存不下的字。
+  await collect([
+    {
+      kind: "remoteUrl",
+      url,
+      metadata: {
+        sourceUrl: url,
+        originTitle: tab?.title ?? "",
+        originReferrer: info.pageUrl ?? tab?.url ?? "",
+      },
+    },
+  ]);
 });
 
-async function collectUrl(url, info, tab) {
-  try {
-    return await collect([
-      {
-        kind: "remoteUrl",
-        url,
-        filename: filenameFromUrl(url),
-        metadata: {
-          sourceUrl: url,
-          originTitle: tab?.title ?? "",
-          originReferrer: info.pageUrl ?? tab?.url ?? "",
-        },
-      },
-    ]);
-  } catch (error) {
-    console.warn("MomoBako 收集失败", error);
-    return error.message;
-  }
-}
-
-function filenameFromUrl(url) {
-  try {
-    return decodeURIComponent(new URL(url).pathname.split("/").filter(Boolean).pop() ?? "") || undefined;
-  } catch {
-    return undefined;
-  }
-}
+resume();

@@ -104,12 +104,12 @@ fn want(action: &RawAction, writable: &CandidateFields) -> Result<Wanted, Plugin
         }
         "entry.rename" => {
             let name = text("name")?;
-            if name.is_empty()
-                || matches!(name, "." | "..")
-                || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-                || name.contains(char::is_control)
-            {
+            // 扩展名由宿主接回去，这里只看插件写的这一段。
+            if name.is_empty() || matches!(name, "." | "..") {
                 return Err(invalid(format!("不能用作文件名：{name}")));
+            }
+            if let Some(problem) = entry_name_problem(&format!("{name}.x")) {
+                return Err(invalid(format!("不能用作文件名：{name}。{problem}")));
             }
             Ok(Wanted::Rename(name.to_string()))
         }

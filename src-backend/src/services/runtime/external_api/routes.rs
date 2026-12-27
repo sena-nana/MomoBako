@@ -3,15 +3,14 @@
 //! 文档和测试都从这张表来（`default_api_definitions`），加一条接口只改这里和合同文档。
 
 use super::clients::{Scope, StoredClient};
+use super::collecting::{self, Collection, NotStarted};
 use super::{Shared, API_VERSION};
 use crate::services::repository::{
-    backend_summary_supports_local_write_access, ExternalAddAssetRequest, ExternalGate,
-    ExternalRequestError, RepositorySummary,
+    backend_summary_supports_local_write_access, ExternalAddAssetRequest, RepositorySummary,
 };
-use serde::Serialize;
-use std::fs::File;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::MutexGuard;
+use std::sync::Arc;
 
 /// 所有接口都用这个方法：浏览器不给扩展发的 GET 带来源，用 GET 就没法核对钥匙是不是原来那个扩展在用。
 pub(crate) const METHOD: &str = "POST";
@@ -30,18 +29,17 @@ pub(crate) struct Route {
 
 /// 一次核对过的调用。
 pub(super) struct Call<'a> {
-    pub(super) shared: &'a Shared,
+    pub(super) shared: &'a Arc<Shared>,
     /// 内置调试页没有对应的程序。
     pub(super) client: Option<&'a StoredClient>,
     pub(super) scopes: &'a [Scope],
     pub(super) body: &'a [u8],
 }
 
-/// 要发回去的状态和正文，以及这次收进来几件。
+/// 要发回去的状态和正文。
 pub(super) struct Answer {
     pub(super) status: u16,
     pub(super) body: Vec<u8>,
-    pub(super) collected: usize,
 }
 
 #[derive(Serialize)]
@@ -55,21 +53,12 @@ struct ErrorBody<'a> {
 impl Answer {
     pub(super) fn json(status: u16, payload: &impl Serialize) -> Self {
         match serde_json::to_vec(payload) {
-            Ok(body) => Self {
-                status,
-                body,
-                collected: 0,
-            },
+            Ok(body) => Self { status, body },
             Err(error) => Self::error(500, "internalError", &error.to_string(), false),
         }
     }
 
     pub(super) fn error(status: u16, code: &str, message: &str, retryable: bool) -> Self {
-        let body = ErrorBody {
-            code,
-            message,
-            retryable,
-        };
         if status >= 500 {
             super::log(
                 "requestFailed",
@@ -77,10 +66,19 @@ impl Answer {
                 serde_json::json!({ "status": status, "code": code, "message": message }),
             );
         }
+        Self::refusal(status, code, message, retryable)
+    }
+
+    /// 只回答，不记日志。没核对过的人也能引出来的回答用它，日志由调用处限着记。
+    pub(super) fn refusal(status: u16, code: &str, message: &str, retryable: bool) -> Self {
+        let body = ErrorBody {
+            code,
+            message,
+            retryable,
+        };
         Self {
             status,
             body: serde_json::to_vec(&body).unwrap_or_default(),
-            collected: 0,
         }
     }
 }
@@ -106,9 +104,17 @@ pub(crate) const ROUTES: &[Route] = &[
         name: "assets.add",
         path: "/external/v1/assets:add",
         scope: Some(Scope::Collect),
-        summary: "从远程 URL 添加素材到仓库。",
+        summary: "开始从远程 URL 添加素材到仓库，马上返回编号。",
         template: Some(add_assets_template),
         run: add_assets,
+    },
+    Route {
+        name: "assets.result",
+        path: "/external/v1/assets:result",
+        scope: Some(Scope::Collect),
+        summary: "问一次添加收完没有、收成了什么。",
+        template: Some(result_template),
+        run: collection_result,
     },
 ];
 
@@ -176,11 +182,6 @@ fn add_assets_template() -> serde_json::Value {
     serde_json::json!({
         "repoId": "",
         "parentPath": "",
-        "client": {
-            "id": "momobako.api-playground",
-            "name": "API Playground",
-            "version": "0.1.0"
-        },
         "items": [{
             "kind": "remoteUrl",
             "url": "https://example.com/image.png",
@@ -190,104 +191,83 @@ fn add_assets_template() -> serde_json::Value {
     })
 }
 
-/// 收东西的一次请求：发起的程序断开、服务停了就不再下载，也不入库。
-impl<'a> ExternalGate for Call<'a> {
-    type Permit = (MutexGuard<'a, ()>, File);
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Running<'a> {
+    request_id: &'a str,
+    status: &'static str,
+}
 
-    fn wanted(&self) -> Result<(), ExternalRequestError> {
-        if self.shared.stopped() {
-            return Err(ExternalRequestError {
-                code: "notReady",
-                message: "MomoBako is closing".to_string(),
-                retryable: true,
-            });
-        }
-        let Some(client) = self.client else {
-            return Ok(());
-        };
-        let book = self.shared.book.read().map_err(not_ready)?;
-        let connected = |one: &StoredClient| one.client_id == client.client_id;
-        if book.clients.iter().any(connected) {
-            return Ok(());
-        }
-        Err(ExternalRequestError {
-            code: "clientDisconnected",
-            message: "disconnected while downloading".to_string(),
-            retryable: false,
-        })
-    }
-
-    /// 下载可能很久，中间可能断开了。断开要拿入库锁，所以凭据还在时断不开，断开以后也拿不到凭据。
-    fn admit(&self) -> Result<Self::Permit, ExternalRequestError> {
-        let writing = self
-            .shared
-            .write_lock
-            .lock()
-            .map_err(|_| not_ready("repository write lock poisoned".to_string()))?;
-        let importing = self.shared.importing().map_err(not_ready)?;
-        self.wanted()?;
-        Ok((writing, importing))
+/// 一次收集现在怎样，两个接口回得一样。
+fn progress(id: &str, collection: &Collection) -> Answer {
+    match collection {
+        Collection::Running => Answer::json(
+            202,
+            &Running {
+                request_id: id,
+                status: "running",
+            },
+        ),
+        Collection::Done(response) => Answer::json(200, response.as_ref()),
     }
 }
 
-fn not_ready(message: String) -> ExternalRequestError {
-    ExternalRequestError {
-        code: "notReady",
-        message,
-        retryable: true,
-    }
+fn invalid(message: &str) -> Answer {
+    Answer::error(400, "invalidInput", message, false)
 }
 
+/// 登记一次收集，不等下载。
 fn add_assets(call: &Call<'_>) -> Answer {
-    let payload = match serde_json::from_slice::<ExternalAddAssetRequest>(call.body) {
+    let mut payload = match serde_json::from_slice::<ExternalAddAssetRequest>(call.body) {
         Ok(payload) => payload,
-        Err(error) => {
-            return Answer::error(
-                400,
-                "invalidInput",
-                &format!("invalid JSON: {error}"),
-                false,
-            )
+        Err(error) => return invalid(&format!("invalid JSON: {error}")),
+    };
+    let id = match payload.request_id.take() {
+        Some(id) if collecting::is_request_id(&id) => id,
+        Some(_) => return invalid("requestId needs 8 to 64 letters, digits or hyphens"),
+        None => match super::signing::nonce() {
+            Ok(nonce) => format!("external-{}-{}", super::now_unix_millis(), &nonce[..16]),
+            Err(error) => return Answer::error(503, "notReady", &error, true),
+        },
+    };
+    match collecting::start(call.shared, call.client, id.clone(), payload) {
+        Ok(collection) => progress(&id, &collection),
+        Err(NotStarted::Busy) => {
+            super::log(
+                "assetsAddBusy",
+                "同时在收的太多，这一次没有接。",
+                serde_json::json!({ "limit": super::MAX_COLLECTING }),
+            );
+            Answer::error(503, "busy", "too many downloads are under way", true)
         }
-    };
-    // 下载可能很久，不能让它们把连接名额占满。
-    let Ok(_collecting) = call.shared.collecting.try_acquire() else {
-        super::log(
-            "assetsAddBusy",
-            "同时在收的太多，这一次没有接。",
-            serde_json::json!({ "limit": super::MAX_COLLECTING }),
-        );
-        return Answer::error(503, "busy", "too many downloads are under way", true);
-    };
-    let request_id = match super::signing::nonce() {
-        Ok(nonce) => format!("external-{}-{}", super::now_unix_millis(), &nonce[..16]),
-        Err(error) => return Answer::error(503, "notReady", &error, true),
-    };
-    let response = call
-        .shared
-        .repository_state
-        .add_external_assets(request_id, payload, call);
-    if !response.failed.is_empty() {
-        super::log(
-            "assetsAddFailed",
-            "外部程序添加资源存在失败项。",
-            serde_json::json!({
-                "requestId": response.request_id,
-                "clientId": call.client.map(|client| client.client_id.as_str()),
-                "status": response.status,
-                "total": response.summary.total,
-                "imported": response.imported.len(),
-                "failed": response.failed.len(),
-            }),
-        );
+        Err(NotStarted::Thread(error)) => Answer::error(503, "notReady", &error, true),
     }
-    let status = if response.status == "failed" {
-        422
-    } else {
-        200
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResultRequest {
+    request_id: String,
+}
+
+fn result_template() -> serde_json::Value {
+    serde_json::json!({ "requestId": "" })
+}
+
+/// 问一次收集怎样了。
+fn collection_result(call: &Call<'_>) -> Answer {
+    let request = match serde_json::from_slice::<ResultRequest>(call.body) {
+        Ok(request) => request,
+        Err(error) => return invalid(&format!("invalid JSON: {error}")),
     };
-    Answer {
-        collected: response.imported.len(),
-        ..Answer::json(status, &response)
+    let id = request.request_id;
+    match call.shared.collections.find(call.client, &id) {
+        Some(collection) => progress(&id, &collection),
+        None => Answer::error(
+            404,
+            "requestNotFound",
+            "no such collection, or its result is no longer kept",
+            false,
+        ),
     }
 }

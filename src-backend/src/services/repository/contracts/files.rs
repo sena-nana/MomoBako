@@ -123,14 +123,6 @@ pub struct EagleLibraryImportResponse {
     pub warnings: Vec<EagleLibraryImportWarning>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalAddAssetClient {
-    pub id: Option<String>,
-    pub name: Option<String>,
-    pub version: Option<String>,
-}
-
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalAddAssetItem {
@@ -144,9 +136,10 @@ pub struct ExternalAddAssetItem {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalAddAssetRequest {
+    /// 外部程序自己起的编号，重复提交时认得出是同一次。
+    pub request_id: Option<String>,
     pub repo_id: String,
     pub parent_path: Option<String>,
-    pub client: Option<ExternalAddAssetClient>,
     pub items: Vec<ExternalAddAssetItem>,
 }
 

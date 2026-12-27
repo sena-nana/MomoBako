@@ -131,7 +131,13 @@ pub(in super::super) fn import_entries_cancellable(
         OperationKind::Import,
         |count| format!("收进来 {count} 项"),
     )?;
-    let response = import_into(&mut operation, request, cancellation)?;
+    let response = import_into(
+        &mut operation,
+        request.parent_path.as_deref(),
+        &ImportSource::named_as_is(request.source_paths),
+        request.skip_existing,
+        cancellation,
+    )?;
     operation.finish(None)?;
     Ok(response)
 }
@@ -139,44 +145,38 @@ pub(in super::super) fn import_entries_cancellable(
 /// 导入，记在调用方开的那件事上。
 pub(in super::super) fn import_into(
     operation: &mut Operation<'_>,
-    request: FileImportRequest,
+    parent_path: Option<&str>,
+    sources: &[ImportSource],
+    skip_existing: bool,
     cancellation: &dyn CancellationCheck,
 ) -> Result<FileImportResponse, String> {
     cancellation.checkpoint()?;
     let state = operation.state();
     let repo = operation.repo().clone();
+    let repo_id = &repo.summary.repo_id;
     ensure_repository_supports_local_write_access(&repo, "importing files")?;
 
     let repo_root = PathBuf::from(&repo.summary.path);
-    let (parent_path, target_dir) = resolve_file_copy_target(
-        &repo_root,
-        request.parent_path.as_deref(),
-        &request.source_paths,
-    )?;
+    let (parent_path, target_dir) = resolve_file_copy_target(&repo_root, parent_path, sources)?;
 
     let ExternalImportPlan {
         entries: import_plan,
         skipped,
-    } = validate_external_import_entries(
-        &request.source_paths,
-        &repo_root,
-        &target_dir,
-        request.skip_existing,
-    )?;
+    } = validate_external_import_entries(sources, &repo_root, &target_dir, skip_existing)?;
     let include_tree = import_plan.iter().any(|entry| entry.is_directory);
     operation.expect(&expected_targets(&import_plan))?;
     let outcomes = match copy_external_entries_parallel(import_plan, true, cancellation) {
         Ok(outcomes) => outcomes,
         Err(error) => {
             state.sync_repository(SyncRequest {
-                repo_id: request.repo_id.clone(),
+                repo_id: repo_id.clone(),
             })?;
             operation.settle()?;
             return Err(error);
         }
     };
     let snapshot =
-        state.finish_file_copy_operation(&request.repo_id, parent_path, include_tree, outcomes)?;
+        state.finish_file_copy_operation(repo_id, parent_path, include_tree, outcomes)?;
     operation.settle()?;
     cancellation.checkpoint()?;
     Ok(FileImportResponse {

@@ -7,15 +7,23 @@ export const PORTS = Array.from({ length: 10 }, (_, index) => 47630 + index);
 const TIMEOUT_MS = 2000;
 /** 配对要写盘，等久一点。没等到也不要紧，同一串码可以再来一次。 */
 const PAIR_TIMEOUT_MS = 10000;
+/** 每个接口都马上回答，收东西也只是登记，过后再问结果。 */
+const CALL_TIMEOUT_MS = 10000;
 const BASE = "/external/v1/";
 
-/** 给人看的失败。`reconnect` 是要重新贴一次码。 */
+/** 给人看的失败。`reconnect` 是要重新贴一次码，`away` 是这会儿没问到、过会儿再问可能就好了。 */
 export class MomoError extends Error {
-  constructor(message, { reconnect = false } = {}) {
+  constructor(message, { reconnect = false, away = false } = {}) {
     super(message);
     this.reconnect = reconnect;
+    this.away = away;
   }
 }
+
+/** MomoBako 开着，但它自己的名单读不出来，重新连也没用。 */
+const unreadable = () => new MomoError("MomoBako 的名单读不出来，去设置里看。", { away: true });
+const notFound = () => new MomoError("没找到 MomoBako，先把它打开。", { away: true });
+const isUnreadable = ({ status, json }) => status === 503 && json?.code === "clientsUnreadable";
 
 /** 没有签名的回答说明不了对面是谁，但 MomoBako 在认出钥匙之前也会这样拒绝，把可能的原因说清楚。 */
 function unsigned({ status, json }) {
@@ -24,6 +32,7 @@ function unsigned({ status, json }) {
     return new MomoError("MomoBako 那边已经断开了，重新连一次。", { reconnect: true });
   }
   if (status === 408) return new MomoError("发得太慢，MomoBako 没有等到，再试一次。");
+  if (isUnreadable({ status, json })) return unreadable();
   return new MomoError(`回答没有 MomoBako 的签名，没有采用（${status}）。`);
 }
 
@@ -40,7 +49,7 @@ async function exchange(key, port, route, payload, timeout = TIMEOUT_MS) {
     cache: "no-store",
     credentials: "omit",
     redirect: "error",
-    signal: timeout ? AbortSignal.timeout(timeout) : undefined,
+    signal: AbortSignal.timeout(timeout),
   });
   const answer = await response.arrayBuffer();
   const signature = response.headers.get("X-Momo-Signature");
@@ -59,17 +68,19 @@ async function findServer(key, route, payload, { lastPort, timeout } = {}) {
   const ports = [...new Set([lastPort, ...PORTS])].filter((port) => PORTS.includes(port));
   let refused = false;
   let silent = false;
+  let sealed = false;
   for (const port of ports) {
     try {
       const reply = await exchange(key, port, route, payload, timeout);
       if (reply.genuine) return { port, reply };
       refused ||= reply.status === 401 && reply.json?.code === "unauthorized";
+      sealed ||= isUnreadable(reply);
     } catch (error) {
       // 端口上没有程序，或者不回话，接着试下一个。
       silent ||= error?.name === "TimeoutError";
     }
   }
-  return { refused, silent };
+  return { refused, silent, sealed };
 }
 
 export async function getConnection() {
@@ -87,12 +98,13 @@ function browserName() {
 export async function pair(code) {
   const codeKey = await keyFromCode(code);
   if (!codeKey) throw new MomoError("这串码不完整或者抄错了，回 MomoBako 再复制一次。");
-  const { port, reply, refused, silent } = await findServer(
+  const { port, reply, refused, silent, sealed } = await findServer(
     codeKey,
     "pair",
     { app: browserName() },
     { timeout: PAIR_TIMEOUT_MS },
   );
+  if (!reply && sealed) throw unreadable();
   if (!reply) {
     throw new MomoError(
       refused
@@ -111,17 +123,22 @@ export async function pair(code) {
 async function call(route, payload) {
   const connection = await getConnection();
   if (!connection) throw new MomoError("还没连上 MomoBako。", { reconnect: true });
-  const { port, refused } = await findServer(connection.key, "health", {}, { lastPort: connection.port });
+  const { port, refused, sealed } = await findServer(connection.key, "health", {}, { lastPort: connection.port });
   if (!port) {
-    throw refused
-      ? new MomoError("MomoBako 那边已经断开了，重新连一次。", { reconnect: true })
-      : new MomoError("没找到 MomoBako，先把它打开。");
+    if (refused) throw new MomoError("MomoBako 那边已经断开了，重新连一次。", { reconnect: true });
+    throw sealed ? unreadable() : notFound();
   }
   if (port !== connection.port) {
     await chrome.storage.local.set({ connection: { ...connection, port } });
   }
-  // 收东西要等 MomoBako 把文件下载完，不设时限。
-  const reply = await exchange(connection.key, port, route, payload, 0);
+  let reply;
+  try {
+    reply = await exchange(connection.key, port, route, payload, CALL_TIMEOUT_MS);
+  } catch (error) {
+    // 发出去了没等到回答：可能已经收下了，再问一次才知道。
+    console.warn("MomoBako 没有回答", error);
+    throw new MomoError("MomoBako 没有回话，过会儿再试。", { away: true });
+  }
   if (!reply.genuine) throw unsigned(reply);
   return reply;
 }
@@ -152,6 +169,7 @@ const REASONS = {
   busy: "MomoBako 正在收别的，等一会儿再试",
   downloadTimeout: "下载太久，停下了",
   downloadFailed: "文件下载不下来",
+  addressRefused: "这个网址指向本机或内网，MomoBako 不去下载",
   duplicateTarget: "那个文件夹里已经有同名的了",
   invalidTargetPath: "找不到选的文件夹",
   repoNotFound: "选的资源库不在了",
@@ -159,27 +177,42 @@ const REASONS = {
   clientDisconnected: "MomoBako 那边断开了",
 };
 
-/** 把几样东西收进选好的资源库，返回一句结果。 */
-export async function collect(items) {
+/** 开始收几样东西，返回这次的编号，之后拿它去问结果（`collecting.js`）。`requestId` 相同的只会收一次。 */
+export async function begin(requestId, { repoId, parentPath, items }) {
+  const reply = await call("assets:add", { requestId, repoId, parentPath, items });
+  if (!reply.ok) throw refusal(reply);
+  return reply.json;
+}
+
+/** 问一次收得怎样了。 */
+export async function result(requestId) {
+  const reply = await call("assets:result", { requestId });
+  if (!reply.ok) throw refusal(reply);
+  return reply.json;
+}
+
+function refusal({ status, json }) {
+  if (json?.code === "requestNotFound") {
+    return new MomoError("MomoBako 重新打开过，不知道收没收成，去库里看看。");
+  }
+  return new MomoError(`没收进来：${REASONS[json?.code] ?? json?.message ?? status}。`);
+}
+
+/** 把要收的东西配上选好的库和文件夹，收不了的先说。 */
+export async function prepare(items) {
   items.forEach(checkAddress);
   const { repoId, parentPath } = await chrome.storage.local.get(["repoId", "parentPath"]);
-  // 还没连上时先说没连上，连上了再说没选资源库。
-  if (!repoId && (await getConnection())) throw new MomoError("先点扩展图标，选要收进哪个资源库。");
-  const { name, version } = chrome.runtime.getManifest();
-  const reply = await call("assets:add", {
-    repoId,
-    parentPath: parentPath ?? "",
-    client: { id: "momobako.external-browser-client", name, version },
-    items,
-  });
-  const result = reply.json;
-  if (!result?.summary) {
-    throw new MomoError(`没收进来：${REASONS[result?.code] ?? result?.message ?? reply.status}。`);
-  }
-  const { imported, failed } = result.summary;
+  if (!(await getConnection())) throw new MomoError("还没连上 MomoBako。", { reconnect: true });
+  if (!repoId) throw new MomoError("先点扩展图标，选要收进哪个资源库。");
+  return { repoId, parentPath: parentPath ?? "", items };
+}
+
+/** 收完以后说一句结果。 */
+export function describe(done) {
+  const { imported, failed } = done.summary;
   if (!imported) {
-    const { code, message } = result.failed?.[0] ?? {};
-    throw new MomoError(`没收进来：${REASONS[code] ?? message ?? "原因不明"}。`);
+    const { code, message } = done.failed?.[0] ?? {};
+    return `没收进来：${REASONS[code] ?? message ?? "原因不明"}。`;
   }
   return failed ? `收了 ${imported} 项，${failed} 项没收进来。` : `收了 ${imported} 项。`;
 }

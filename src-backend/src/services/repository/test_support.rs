@@ -650,6 +650,13 @@ impl OpenGate {
 impl<F: Fn()> crate::services::repository::ExternalGate for OpenGate<F> {
     type Permit = ();
 
+    fn collector(&self) -> crate::services::repository::ExternalCollector {
+        crate::services::repository::ExternalCollector {
+            app: "Test".to_string(),
+            browser_extension: true,
+        }
+    }
+
     fn wanted(&self) -> Result<(), crate::services::repository::ExternalRequestError> {
         Ok(())
     }

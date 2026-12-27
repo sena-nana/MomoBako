@@ -9,6 +9,9 @@ const LIMITS: DownloadLimits = DownloadLimits {
     stall: Duration::from_secs(5),
     total: Duration::from_secs(5),
     ask_every: Duration::ZERO,
+    addresses: AddressRules {
+        loopback_is_private: true,
+    },
 };
 
 fn wanted() -> Result<(), ExternalRequestError> {
@@ -103,6 +106,170 @@ fn a_slow_download_goes_on_until_it_stalls_or_is_not_wanted() {
         .expect_err("not wanted");
     assert_eq!(error.code, "clientDisconnected");
     assert!(!target.exists());
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 只答一次的下载源，把收到的请求头交回来。
+fn answering(answer: String) -> (String, std::sync::mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/a", listener.local_addr().expect("address"));
+    let (send, heads) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut head = [0_u8; 4096];
+        let read = stream.read(&mut head).unwrap_or_default();
+        let _ = send.send(String::from_utf8_lossy(&head[..read]).to_lowercase());
+        let _ = stream.write_all(answer.as_bytes());
+    });
+    (url, heads)
+}
+
+fn moved_to(url: &str) -> String {
+    format!(
+        "HTTP/1.1 302 Found\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+}
+
+/// 只带名单上的头；跳到别的主机或端口，一个也不带过去。
+#[test]
+fn only_known_headers_are_sent_and_none_follow_to_another_host() {
+    let root = test_support::unique_temp_dir("external-headers");
+    fs::create_dir_all(&root).expect("root");
+    let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+    let (second, second_head) = answering(ok.to_string());
+    let (first, first_head) = answering(moved_to(&second));
+    let headers = BTreeMap::from(
+        [
+            ("Referer", "https://example.test/page"),
+            ("Cookie", "a=1"),
+            ("Authorization", "Bearer secret"),
+            ("Accept-Encoding", "gzip"),
+            ("X-Forwarded-For", "127.0.0.1"),
+            ("Host", "elsewhere"),
+        ]
+        .map(|(name, value)| (name.to_string(), value.to_string())),
+    );
+    ExternalDownload::new(LIMITS, &wanted)
+        .fetch(&first, Some(&headers), &root.join("0"))
+        .expect("followed");
+    let first = first_head.recv().expect("first head");
+    for sent in ["referer: https", "cookie: a=1", "authorization: bearer"] {
+        assert!(first.contains(sent), "{sent}: {first}");
+    }
+    let second = second_head.recv().expect("second head");
+    for kept_back in ["gzip", "x-forwarded-for", "elsewhere"] {
+        assert!(!first.contains(kept_back), "{kept_back}: {first}");
+    }
+    for kept_back in ["referer", "cookie", "authorization"] {
+        assert!(!second.contains(kept_back), "{kept_back}: {second}");
+    }
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 头一步过了，跳转到不该去的地方照样拦下；一直跳的到头为止。
+#[test]
+fn every_redirect_is_checked_again() {
+    let root = test_support::unique_temp_dir("external-redirect");
+    fs::create_dir_all(&root).expect("root");
+    let target = root.join("0");
+    let fetch = |limits, url: &str| {
+        ExternalDownload::new(limits, &wanted)
+            .fetch(url, None, &target)
+            .expect_err("refused")
+            .code
+    };
+    for refused in [
+        "http://169.254.169.254/latest",
+        "http://[::]/",
+        "http://0.0.0.0/",
+    ] {
+        let (url, _head) = answering(moved_to(refused));
+        assert_eq!(fetch(LIMITS, &url), "addressRefused", "{refused}");
+    }
+    let (url, _head) = answering(moved_to("file:///etc/passwd"));
+    assert_eq!(fetch(LIMITS, &url), "invalidInput");
+    // 正式的规矩：本机的地址怎么写都不连。
+    let strict = DownloadLimits {
+        addresses: AddressRules {
+            loopback_is_private: false,
+        },
+        ..LIMITS
+    };
+    for url in [
+        "http://127.0.0.1:9/a",
+        "http://localhost:9/a",
+        "http://0x7f.1/",
+        "http://[::ffff:127.0.0.1]/",
+    ] {
+        assert_eq!(fetch(strict, url), "addressRefused", "{url}");
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let around = format!("http://{}/", listener.local_addr().expect("address"));
+    let answer = moved_to(&around);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("stream");
+            let _ = stream.read(&mut [0_u8; 1024]);
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    assert_eq!(fetch(LIMITS, &around), "downloadFailed");
+    assert!(!target.exists());
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 名字由网址定的换成能用的，写明的不合规就说清；暂存只按编号，名字管不到写在哪。
+#[test]
+fn a_downloaded_name_cannot_leave_the_staging_folder() {
+    let named = |url: &str, filename: Option<&str>| {
+        let item = serde_json::json!({ "kind": "remoteUrl", "url": url, "filename": filename });
+        external_item_filename(&serde_json::from_value(item).expect("item"), 3)
+    };
+    for (url, name) in [
+        ("https://e.test/a/photo.jpg:large?x=1", "photo.jpg_large"),
+        ("https://e.test/C%3Aevil.txt", "C_evil.txt"),
+        ("https://e.test/..%2F..%2Fpasswd", ".._.._passwd"),
+        ("https://e.test/%a中.png", "%a中.png"),
+        ("https://e.test/%E5%9B%BE.png%", "图.png%"),
+        ("https://e.test/.git", "_.git"),
+        ("https://e.test/nul", "_nul"),
+    ] {
+        assert_eq!(named(url, None).as_deref(), Ok(name), "{url}");
+    }
+    for filename in ["C:evil.txt", "a:b", "nul.txt", "a.", ".momo", "a/b"] {
+        assert!(
+            named("https://e.test/a", Some(filename)).is_err(),
+            "{filename}"
+        );
+    }
+
+    let root = test_support::unique_temp_dir("external-staged");
+    let context = ExternalAssetImportContext {
+        parent_path: String::new(),
+        target_dir: root.join("library"),
+        staging_root: root.join("staging"),
+    };
+    let mut download = ExternalDownload::new(LIMITS, &wanted);
+    let mut names = PlannedNames::default();
+    let mut stage = |index: usize, filename: &'static str| {
+        let url = serve_test_http_body(filename.as_bytes());
+        let item = serde_json::json!({ "kind": "remoteUrl", "url": url, "filename": filename });
+        let item = serde_json::from_value(item).expect("item");
+        stage_external_asset_item(index, &item, &context, &mut names, &mut download)
+    };
+    let staged = [stage(0, "A.txt"), stage(1, "图.txt")].map(|one| one.expect("staged"));
+    for (index, asset) in staged.iter().enumerate() {
+        assert_eq!(
+            asset.staged_path,
+            root.join("staging").join(index.to_string())
+        );
+        assert_eq!(
+            fs::read(&asset.staged_path).expect("file"),
+            asset.name.as_bytes()
+        );
+    }
+    // 只差大小写的在不分大小写的系统上先算重名。
+    assert_eq!(stage(2, "a.txt").is_err(), NAMES_FOLD);
     fs::remove_dir_all(root).expect("cleanup");
 }
 

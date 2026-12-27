@@ -10,7 +10,7 @@ use crate::services::mutsuki_host;
 use crate::services::repository::RepositoryState;
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 pub use external_api::{
@@ -35,24 +35,30 @@ impl RepositoryRuntime {
         let write_lock = Arc::new(Mutex::new(()));
         repository_state.ensure_initialized()?;
         repository_state.shutdown_runtime_helpers()?;
-        let structure_refresh_tx =
-            start_structure_refresh_worker(repository_state.clone(), write_lock.clone())?;
+        let tended_api = Arc::new(OnceLock::new());
+        let structure_refresh_tx = start_structure_refresh_worker(
+            repository_state.clone(),
+            write_lock.clone(),
+            tended_api.clone(),
+        )?;
         repository_state.set_structure_refresh_sender(structure_refresh_tx)?;
 
         let watcher_handle =
             RepositoryWatcher::start(repository_state.clone(), write_lock.clone())?;
-        let external_api = external_api::ExternalApi::start(
+        let external_api = Arc::new(external_api::ExternalApi::start(
             &root,
             repository_state.clone(),
             write_lock.clone(),
             external_api::EXTERNAL_PORTS,
-        )?;
+        )?);
+        // 只有这里放一次，不会放不进去。
+        let _ = tended_api.set(Arc::downgrade(&external_api));
 
         Ok(Self {
             repository_state,
             watcher_handle,
             write_lock,
-            external_api: Arc::new(external_api),
+            external_api,
         })
     }
 

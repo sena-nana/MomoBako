@@ -2,8 +2,20 @@
 
 use super::*;
 
-/// 浏览器扩展报上来的编号。
-const BROWSER_CLIENT_ID: &str = "momobako.external-browser-client";
+/// 是谁收的，由 `gate` 说。按核对过的钥匙说，请求里自己报的不算。
+#[derive(Clone, Debug)]
+pub(crate) struct ExternalCollector {
+    /// 配对时报的程序名，记操作和元数据来源时写它。
+    pub(crate) app: String,
+    pub(crate) browser_extension: bool,
+}
+
+impl ExternalCollector {
+    /// 写进元数据的来源。
+    fn metadata_source(&self) -> String {
+        format!("external:{}", self.app)
+    }
+}
 
 fn log_external_assets(action: &str, message: &str, context: serde_json::Value) {
     crate::app_log!(
@@ -24,6 +36,7 @@ const STAGING_DIR: &str = "external-imports";
 pub(crate) trait ExternalGate {
     /// 入库的凭据，留到入库结束。
     type Permit;
+    fn collector(&self) -> ExternalCollector;
     /// 下载途中问的：还要不要接着下。
     fn wanted(&self) -> Result<(), ExternalRequestError>;
     /// 下载完问一次：拿到写锁、确认还能收才放行。
@@ -47,6 +60,7 @@ pub(super) fn add_external_assets<Gate: ExternalGate>(
     request: ExternalAddAssetRequest,
     gate: &Gate,
 ) -> ExternalAddAssetResponse {
+    let collector = &gate.collector();
     let total = request.items.len();
     let mut imported = Vec::new();
     let mut failed = Vec::new();
@@ -104,7 +118,7 @@ pub(super) fn add_external_assets<Gate: ExternalGate>(
     };
 
     let mut staged_assets = Vec::<PlannedExternalAsset>::new();
-    let mut planned_targets = HashSet::<String>::new();
+    let mut planned_names = PlannedNames::default();
     let wanted = || gate.wanted();
     let mut download = ExternalDownload::new(DownloadLimits::default(), &wanted);
 
@@ -113,7 +127,7 @@ pub(super) fn add_external_assets<Gate: ExternalGate>(
             item_index,
             item,
             &context,
-            &mut planned_targets,
+            &mut planned_names,
             &mut download,
         );
         match staged {
@@ -150,9 +164,12 @@ pub(super) fn add_external_assets<Gate: ExternalGate>(
         free
     });
     if permit.is_some() && !staged_assets.is_empty() {
-        let source_paths = staged_assets
+        let sources = staged_assets
             .iter()
-            .map(|asset| asset.source_path.clone())
+            .map(|asset| ImportSource {
+                path: asset.staged_path.to_string_lossy().to_string(),
+                name: Some(asset.name.clone()),
+            })
             .collect::<Vec<_>>();
         let metadata_by_target_path = staged_assets
             .iter()
@@ -163,23 +180,15 @@ pub(super) fn add_external_assets<Gate: ExternalGate>(
                     .map(|metadata| (asset.target_path.clone(), metadata.clone()))
             })
             .collect::<BTreeMap<_, _>>();
-        let import_result = import_external_files(
-            state,
-            &request,
-            FileImportRequest {
-                repo_id: request.repo_id.clone(),
-                parent_path: Some(context.parent_path.clone()),
-                source_paths,
-                skip_existing: false,
-            },
-        );
+        let import_result =
+            import_external_files(state, &request, collector, &context.parent_path, &sources);
         match import_result {
             Ok(()) => {
                 if let Err(error) = apply_external_asset_metadata(
                     state,
                     &request.repo_id,
                     &metadata_by_target_path,
-                    request.client.as_ref(),
+                    collector,
                 ) {
                     failed.extend(staged_assets.iter().map(|asset| {
                         external_failure(
@@ -257,18 +266,13 @@ pub(super) fn add_external_assets<Gate: ExternalGate>(
 fn import_external_files(
     state: &RepositoryState,
     request: &ExternalAddAssetRequest,
-    files: FileImportRequest,
+    collector: &ExternalCollector,
+    parent_path: &str,
+    sources: &[ImportSource],
 ) -> Result<(), String> {
-    let client = request.client.as_ref();
-    let id = client.and_then(|client| client.id.as_deref());
-    let name = client
-        .and_then(|client| client.name.as_deref())
-        .or(id)
-        .unwrap_or("别的程序")
-        .to_string();
-    let (origin, who) = match id {
-        Some(BROWSER_CLIENT_ID) => (Origin::extension(), "浏览器扩展".to_string()),
-        _ => (Origin::app(&name), name),
+    let (origin, who) = match collector.browser_extension {
+        true => (Origin::extension(), "浏览器扩展".to_string()),
+        false => (Origin::app(&collector.app), collector.app.clone()),
     };
     let mut operation = Operation::begin(
         state,
@@ -277,7 +281,13 @@ fn import_external_files(
         OperationKind::Import,
         move |count| format!("{who}收进来 {count} 项"),
     )?;
-    browser::import_into(&mut operation, files, &NeverCancelled)?;
+    browser::import_into(
+        &mut operation,
+        Some(parent_path),
+        sources,
+        false,
+        &NeverCancelled,
+    )?;
     operation.finish(source_site(request)).map(|_| ())
 }
 
@@ -388,7 +398,8 @@ fn external_asset_import_context(
     let staging_root = state
         .root
         .join(STAGING_DIR)
-        .join(sanitize_external_component(request_id));
+        // 编号是外部程序起的，不拿来当文件夹名。
+        .join(&operation::unique_suffix(request_id)[..16]);
     fs::create_dir_all(&staging_root)
         .map_err(io_error)
         .map_err(|error| ExternalRequestError {
@@ -408,7 +419,7 @@ fn apply_external_asset_metadata(
     state: &RepositoryState,
     repo_id: &str,
     metadata_by_path: &BTreeMap<String, BTreeMap<String, serde_json::Value>>,
-    client: Option<&ExternalAddAssetClient>,
+    collector: &ExternalCollector,
 ) -> Result<(), String> {
     if metadata_by_path.is_empty() {
         return Ok(());
@@ -420,7 +431,7 @@ fn apply_external_asset_metadata(
         &repo.backend_record,
     )?;
     let tx = connection.transaction().map_err(db_error)?;
-    let source = external_metadata_source(client);
+    let source = collector.metadata_source();
     for (path, metadata) in metadata_by_path {
         let asset_id = tx
             .query_row(

@@ -14,6 +14,8 @@ use time::OffsetDateTime;
 
 const BOOK_FILE: &str = "external-clients.dat";
 const LOCK_FILE: &str = "external-clients.lock";
+/// 程序报的名字最多几个字。
+pub(super) const MAX_APP_NAME: usize = 40;
 /// 码多久没用上就作废。
 pub(super) const CODE_LIFETIME_MS: i64 = 10 * 60 * 1000;
 /// 「上次使用」最多隔这么久记一次，免得每个请求都写盘。
@@ -93,7 +95,7 @@ pub struct ExternalClientsSnapshot {
 pub(super) struct StoredClient {
     pub(super) client_id: String,
     key: String,
-    app: String,
+    pub(super) app: String,
     /// 配对时扩展的来源，本机程序没有。
     pub(super) origin: Option<String>,
     /// 照原样存着：更新的版本写的、这里还不认识的范围不算数，但也不丢。

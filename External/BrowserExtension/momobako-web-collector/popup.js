@@ -58,4 +58,9 @@ at("parentPath").addEventListener("change", (event) =>
   chrome.storage.local.set({ parentPath: event.target.value.trim() }),
 );
 
+// 开着弹窗时进展跟着变。没连上时那一行要说怎么连，不盖掉。
+chrome.storage.onChanged.addListener(({ lastResult }) => {
+  if (lastResult?.newValue && !at("connected").hidden) say(lastResult.newValue);
+});
+
 await open();

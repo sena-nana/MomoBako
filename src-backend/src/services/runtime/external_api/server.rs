@@ -1,14 +1,14 @@
 //! 核对 `Host`、来源、钥匙、签名、时间和随机数，再按路由表交出去。
 
-use super::clients::{Scope, StoredClient};
+use super::clients::{Scope, StoredClient, MAX_APP_NAME};
 use super::http::Request;
 use super::routes::{allowed, Answer, Call, METHOD, ROUTES};
 use super::signing::{self, Key, SignedParts, TIME_WINDOW_MS};
-use super::{log, Serving, Shared, LOOPBACK_HOST};
+use super::{excerpt, Serving, Shared, LOOPBACK_HOST};
 use hyper::HeaderMap;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
-const MAX_APP_NAME: usize = 40;
 const PAIR_PATH: &str = "/external/v1/pair";
 
 /// 请求从哪来。
@@ -96,7 +96,7 @@ fn holder(shared: &Shared, key_id: &str) -> Result<Option<(Holder, Key)>, String
 
 /// 核对并执行一个请求。钥匙对得上时一并交回，用来给回答签名；对不上的回答不签名。
 pub(super) fn answer(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     port: u16,
     request: &Request,
     origin: &Origin,
@@ -128,7 +128,17 @@ pub(super) fn answer(
         Ok(found) => found
             .filter(|(holder, _)| pairing == matches!(holder, Holder::Code))
             .filter(|(_, key)| key.verifies(&parts, signature)),
-        Err(error) => return (Answer::error(503, "notReady", &error, true), None),
+        Err(error) => {
+            // 谁都能引出来，限着记。
+            shared.quiet.unreadable.log(
+                "clientBookNotRead",
+                "外部程序的名单读不出来，它们的请求都没有接。",
+                serde_json::json!({ "error": error }),
+            );
+            let message = "the list of paired clients cannot be read";
+            let answer = Answer::refusal(503, "clientsUnreadable", message, true);
+            return (answer, None);
+        }
     };
     let Some((holder, key)) = found else {
         return (
@@ -182,10 +192,13 @@ fn checked(
     }
     if let Holder::Client(client) = holder {
         if client.origin.as_deref() != origin.extension() {
-            log(
+            shared.quiet.mismatched.log(
                 "originMismatch",
                 "一把外部程序的钥匙从别的来源用了，已拒绝。",
-                serde_json::json!({ "clientId": client.client_id, "origin": origin.extension() }),
+                serde_json::json!({
+                    "clientId": client.client_id,
+                    "origin": origin.extension().map(excerpt),
+                }),
             );
             return refuse("originMismatch", "key belongs to another origin");
         }
@@ -240,7 +253,7 @@ fn pair(shared: &Shared, code: &Key, nonce: &str, origin: Option<&str>, body: &[
 
 /// 按路由表找到接口，看范围够不够，执行，记下用过。
 fn call(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     client: Option<&StoredClient>,
     scopes: &[Scope],
     method: &str,
@@ -268,15 +281,7 @@ fn call(
         body,
     });
     if let Some(client) = client {
-        match shared.book.note_use(client, answer.collected) {
-            Ok(true) => shared.announce(),
-            Ok(false) => {}
-            Err(error) => log(
-                "useNotRecorded",
-                "外部程序的使用时间没有记下来。",
-                serde_json::json!({ "clientId": client.client_id, "error": error }),
-            ),
-        }
+        shared.note_use(client, 0);
     }
     answer
 }

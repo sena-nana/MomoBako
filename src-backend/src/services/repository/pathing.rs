@@ -98,6 +98,7 @@ pub(super) fn normalize_relative_path(path: &str, allow_empty: bool) -> Result<S
         if is_internal_repository_dir(part) {
             return Err("internal repository directory is reserved".to_string());
         }
+        check_path_part(part)?;
         parts.push(part);
     }
 
@@ -187,6 +188,7 @@ pub(super) fn normalize_trash_relative_path(
         if part == ".." {
             return Err("path cannot escape trash root".to_string());
         }
+        check_path_part(part)?;
         parts.push(part);
     }
 

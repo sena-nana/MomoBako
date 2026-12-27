@@ -2,7 +2,7 @@
 
 use super::routes::{Answer, METHOD};
 use super::server::{self, header, is_local_host, Origin};
-use super::{log, signing, Shared};
+use super::{excerpt, log, signing, Shared};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{HeaderName, HeaderValue};
@@ -94,10 +94,11 @@ async fn handle(
     let (head, body) = request.into_parts();
     let origin = Origin::of(&head.headers);
     if !is_local_host(&head.headers, port) || matches!(origin, Origin::Refused) {
-        log(
+        let shown = |name| header(&head.headers, name).map(excerpt);
+        shared.quiet.refused.log(
             "originRefused",
             "拒绝了一个不是本机程序发来的请求。",
-            serde_json::json!({ "host": header(&head.headers, "Host"), "origin": header(&head.headers, "Origin") }),
+            serde_json::json!({ "host": shown("Host"), "origin": shown("Origin") }),
         );
         let answer = Answer::error(403, "forbidden", "host or origin not allowed", false);
         return reply(answer, None, None);
@@ -165,7 +166,6 @@ fn preflight(headers: &HeaderMap, origin: &Origin) -> Reply {
     let answer = Answer {
         status: 204,
         body: Vec::new(),
-        collected: 0,
     };
     let mut reply = reply(answer, Some(origin), None);
     let mut allow = |name, value| {

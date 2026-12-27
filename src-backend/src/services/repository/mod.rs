@@ -10,7 +10,7 @@ use std::{
     fs::{self, File, OpenOptions},
     hash::{Hash, Hasher},
     io::{Read, Write},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex, OnceLock},
     thread,
@@ -37,7 +37,9 @@ mod conditions;
 mod contracts;
 mod discovery;
 pub mod eagle_import;
+mod entry_names;
 mod export;
+mod external_address;
 mod external_assets;
 mod external_download;
 mod facade;
@@ -84,6 +86,7 @@ mod thumbnail;
 mod thumbnail_size;
 mod trash;
 mod utils;
+mod web_mark;
 mod whole_folder;
 
 pub use self::api_design::external_api_definitions;
@@ -107,8 +110,12 @@ pub use self::conditions::parse_query;
 use self::conditions::*;
 pub use self::contracts::*;
 use self::discovery::*;
+pub(crate) use self::entry_names::clean_entry_name;
+use self::entry_names::*;
+pub use self::entry_names::{entry_name_problem, is_forbidden_name_char, is_reserved_device_name};
 use self::export::*;
-pub(crate) use self::external_assets::ExternalGate;
+use self::external_address::*;
+pub(crate) use self::external_assets::{ExternalCollector, ExternalGate};
 use self::external_download::*;
 pub use self::field_values::date_bucket;
 use self::file_transfer::*;

@@ -397,6 +397,7 @@ fn copy_file_atomically(
 ) -> Result<(), String> {
     let mut input = File::open(source).map_err(io_error)?;
     publish_reader_atomically(&mut input, target, cancellation, |temporary| {
+        web_mark::carry_web_mark(source, temporary);
         fs::set_permissions(
             temporary,
             fs::metadata(source).map_err(io_error)?.permissions(),
@@ -504,32 +505,6 @@ pub(super) fn replace_file_with_hardlink(
             Err(format!("hardlink failed: {error}"))
         }
     }
-}
-
-pub(super) fn validate_new_entry_name(name: &str) -> Result<String, String> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err("name cannot be empty".to_string());
-    }
-    if trimmed.contains(['/', '\\']) {
-        return Err("name cannot contain path separators".to_string());
-    }
-    if trimmed == "." || trimmed == ".." {
-        return Err("invalid entry name".to_string());
-    }
-    if is_internal_repository_dir(trimmed) {
-        return Err("internal repository directory is reserved".to_string());
-    }
-    Ok(trimmed.to_string())
-}
-
-/// 新建和改名时用户起的名字。不收的名字起了就从库里消失，在这里就说清楚；复制、移动和还原照样放行。
-pub(super) fn validate_listed_entry_name(name: &str) -> Result<String, String> {
-    let name = validate_new_entry_name(name)?;
-    if is_unlisted_name(&name) {
-        return Err(format!("「{name}」不收进资源库，请换个名字。"));
-    }
-    Ok(name)
 }
 
 pub(super) fn parent_relative_path(path: &str) -> String {

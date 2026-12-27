@@ -3,7 +3,7 @@
   "name": "MomoBako 收集",
   "version": "0.2.0",
   "description": "把网页上的图片和链接收进 MomoBako。",
-  "permissions": ["contextMenus", "storage"],
+  "permissions": ["alarms", "contextMenus", "storage"],
   "host_permissions": ["http://127.0.0.1/*"],
   "background": {
     "service_worker": "service-worker.js",

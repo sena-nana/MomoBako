@@ -4,9 +4,7 @@ use crate::services::repository::test_support::{
     create_local_repository_record_for_external_tests, create_test_state, serve_test_http_body,
     OpenGate,
 };
-use crate::services::repository::{
-    ExternalAddAssetClient, ExternalAddAssetItem, ExternalAddAssetRequest,
-};
+use crate::services::repository::{ExternalAddAssetItem, ExternalAddAssetRequest};
 use std::{collections::BTreeMap, fs};
 
 #[test]
@@ -19,11 +17,7 @@ fn add_external_assets_imports_remote_url_and_metadata() {
         ExternalAddAssetRequest {
             repo_id: repo_id.clone(),
             parent_path: None,
-            client: Some(ExternalAddAssetClient {
-                id: Some("test-client".to_string()),
-                name: None,
-                version: Some("1".to_string()),
-            }),
+            request_id: None,
             items: vec![ExternalAddAssetItem {
                 kind: "remoteUrl".to_string(),
                 url: Some(url),
@@ -64,7 +58,7 @@ fn add_external_assets_reports_partial_and_duplicate_failures() {
         ExternalAddAssetRequest {
             repo_id,
             parent_path: None,
-            client: None,
+            request_id: None,
             items: vec![
                 ExternalAddAssetItem {
                     kind: "remoteUrl".to_string(),
@@ -115,7 +109,7 @@ fn add_external_assets_rejects_invalid_target_path() {
         ExternalAddAssetRequest {
             repo_id,
             parent_path: Some("missing".to_string()),
-            client: None,
+            request_id: None,
             items: vec![ExternalAddAssetItem {
                 kind: "remoteUrl".to_string(),
                 url: Some("https://example.test/asset.txt".to_string()),
@@ -152,7 +146,7 @@ fn a_name_taken_while_downloading_fails_alone() {
         ExternalAddAssetRequest {
             repo_id,
             parent_path: None,
-            client: None,
+            request_id: None,
             items: vec![item("a.txt"), item("b.txt"), item("c.txt")],
         },
         &gate,

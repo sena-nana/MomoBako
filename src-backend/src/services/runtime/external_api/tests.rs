@@ -11,12 +11,14 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
+mod collect;
 mod robust;
 
 const EXTENSION: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 const HEALTH: &str = "/external/v1/health";
 const LIST: &str = "/external/v1/repositories:list";
 const ADD: &str = "/external/v1/assets:add";
+const RESULT: &str = "/external/v1/assets:result";
 const PAIR: &str = "/external/v1/pair";
 
 struct Fixture {
@@ -175,6 +177,34 @@ impl Fixture {
         raw(port, &format!("{head}\r\n{}", sent.body))
     }
 
+    /// 收一件东西的请求正文。
+    fn wanted(&self, id: Option<&str>, url: &str, filename: &str) -> String {
+        json!({
+            "requestId": id,
+            "repoId": self.repo_id,
+            "client": { "id": "someone-else", "name": "自称".repeat(500) },
+            "items": [{
+                "kind": "remoteUrl",
+                "url": url,
+                "filename": filename,
+                "metadata": { "sourceUrl": url },
+            }],
+        })
+        .to_string()
+    }
+
+    /// 界面问不到时直接看登记处：断开以后钥匙不能再问。
+    fn outcome(&self, id: &str) -> Option<Value> {
+        self.api().shared.collections.outcome(id)
+    }
+
+    fn ask(&self, key: &Key, id: &str) -> Reply {
+        self.send(Sent {
+            body: json!({ "requestId": id }).to_string(),
+            ..Sent::new(key, RESULT)
+        })
+    }
+
     fn status(&self, key: &Key) -> u16 {
         self.send(Sent::new(key, LIST)).status
     }
@@ -184,6 +214,17 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.api = None;
         let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn wait_until<T>(mut ready: impl FnMut() -> Option<T>) -> T {
+    let started = Instant::now();
+    loop {
+        if let Some(found) = ready() {
+            return found;
+        }
+        assert!(started.elapsed() < Duration::from_secs(15), "not in time");
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -616,7 +657,10 @@ fn a_book_that_cannot_be_read_for_now_is_left_alone() {
     let fixture = Fixture::new("external-sealed");
     let key = fixture.pair();
     let (file, away) = block_book(&fixture);
-    assert_eq!(fixture.send(Sent::new(&key, LIST)).code(), "notReady");
+    assert_eq!(
+        fixture.send(Sent::new(&key, LIST)).code(),
+        "clientsUnreadable"
+    );
     let shown = fixture.api().clients().expect("clients");
     assert!(shown.unreadable && shown.clients.is_empty());
     fs::remove_dir(&file).expect("still there");
