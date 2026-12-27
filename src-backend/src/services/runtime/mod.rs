@@ -7,7 +7,7 @@ pub(crate) mod watcher;
 
 use crate::services::host_events::HostEventSink;
 use crate::services::mutsuki_host;
-use crate::services::repository::RepositoryState;
+use crate::services::repository::{clear_staging, RepositoryState};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -36,6 +36,7 @@ impl RepositoryRuntime {
         let write_lock = Arc::new(Mutex::new(()));
         repository_state.ensure_initialized()?;
         repository_state.shutdown_runtime_helpers()?;
+        clear_staging(&root);
         let structure_refresh_tx =
             start_structure_refresh_worker(repository_state.clone(), write_lock.clone())?;
         repository_state.set_structure_refresh_sender(structure_refresh_tx)?;

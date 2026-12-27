@@ -3754,6 +3754,7 @@ dependencies = [
  "image",
  "libc",
  "lofty",
+ "moxcms",
  "mutsuki-plugin-api",
  "mutsuki-plugin-host",
  "mutsuki-runtime-contracts",
@@ -3769,6 +3770,7 @@ dependencies = [
  "tiny_http",
  "tokio",
  "toml 0.8.2",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

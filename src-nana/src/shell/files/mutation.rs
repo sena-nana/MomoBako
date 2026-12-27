@@ -236,7 +236,6 @@ impl FilesState {
 
     /// 验收页打开复制对话框。不改首页入口。
     pub(in crate::shell) fn present_copy(&mut self, target: &str) {
-        self.export.open = false;
         self.dialog = FileDialog::Copy;
         self.target_draft = target.to_string();
     }

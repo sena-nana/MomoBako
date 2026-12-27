@@ -9,7 +9,6 @@
 //! - `shell/files/navigate.rs`：键盘移动选择、全选、取消选择和要先确认的删除；
 //! - `shell/files/mutation.rs`：变更守卫、对话框提交和变更结果；
 //! - `shell/files/hardlink.rs`：硬链接候选的读取、确认和跳过；
-//! - `shell/files/export.rs`：资源库导出对话框；
 //! - `shell/files/thumbnail.rs`：缩略图的空闲预取、尺寸写回和自定义缩略图；
 //! - `shell/files/covers.rs`：搜索结果行的封面；
 //! - `shell/files/ensure.rs`：浏览时逐条请后端生成还没有的缩略图；
@@ -34,7 +33,6 @@ mod browse;
 mod covers;
 mod display;
 mod ensure;
-mod export;
 mod grouping;
 mod hardlink;
 mod kind_view;
@@ -57,7 +55,6 @@ mod whole_folder;
 pub(crate) mod local_time;
 
 use browse::{BrowsePending, ImportFollowup};
-use export::ExportDraft;
 use operation::FilesOperation;
 
 pub use batch::{BatchChange, BatchMessage, BatchOutcome};
@@ -528,22 +525,6 @@ pub enum FilesEffect {
         source_path: Option<String>,
         image_bytes: Option<Vec<u8>>,
     },
-    /// 压缩包导出。调用前必须已有真实输出路径。
-    ExportArchive {
-        repo_id: String,
-        format: String,
-        output_path: String,
-        compression: String,
-        encrypt: bool,
-        password: String,
-    },
-    /// Git 导出。远端、分支和说明来自对话框，空值在调度时省略。
-    ExportGit {
-        repo_id: String,
-        remote: String,
-        branch: String,
-        message: String,
-    },
     /// 写入系统剪贴板，例如元数据里的来源链接。
     CopyText(String),
 }
@@ -636,16 +617,6 @@ pub enum FilesMessage {
     DraftChanged(String),
     CloseDialog,
     SubmitDialog,
-    SetExportField {
-        field: String,
-        value: String,
-    },
-    CloseExport,
-    SubmitExport,
-    /// 排队保存对话框，让用户选出压缩包输出路径。
-    ChooseExportOutput,
-    /// 导出协议返回。成功文案来自宿主，失败是真实错误。
-    ExportFinished(Result<String, String>),
     DeleteSelected,
     RestoreSelected,
     RestoreAll,
@@ -769,8 +740,6 @@ pub struct FilesState {
     /// 右侧详情收起了。和展示方式一起存。
     pub(super) detail_hidden: bool,
     pub(super) dialog: FileDialog,
-    /// 导出对话框。默认关闭，首页不提供入口。
-    pub(super) export: ExportDraft,
     /// 对任务弹层「仓库操作」行的请求，归约结束时交给壳层的槽位。
     pub(super) operation: OperationRequests,
     operation_kind: Option<FilesOperation>,

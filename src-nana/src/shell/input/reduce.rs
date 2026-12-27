@@ -11,12 +11,13 @@ use crate::shell::launch_page;
 use super::support::{
     DIALOG_ATTACH_ID, DIALOG_DOWNLOAD_ID, DIALOG_EAGLE_LIBRARY_ID, DIALOG_EXPORT_ID,
     DIALOG_IMPORT_ARCHIVE_ID, DIALOG_IMPORT_FOLDER_ID, DIALOG_PLUGIN_ID, DIALOG_RELOCATE_ID,
-    DIALOG_REPOSITORY_EXPORT_ID, DIALOG_SOURCE_CACHE_ID, DIALOG_THUMBNAIL_ID,
-    EXTERNAL_DRAG_SWITCH_DISTANCE, absolute_drag_paths, can_drag_entries, dropped_source_paths,
+    DIALOG_SOURCE_CACHE_ID, DIALOG_TAKE_ARCHIVE_ID, DIALOG_TAKE_FOLDER_ID, DIALOG_TAKE_PROGRAM_ID,
+    DIALOG_THUMBNAIL_ID, EXTERNAL_DRAG_SWITCH_DISTANCE, can_drag_entries, dropped_source_paths,
     filter_external_import_paths, internal_drag_distance, normalize_move_paths,
     resolve_drop_target, should_delegate_to_external_drag,
 };
-use super::{HostDragPhase, InputMessage, InputState, InternalSession};
+use super::{HostDragPhase, InputMessage, InternalSession};
+use crate::shell::take::{self, Exit, ExportMessage, OpenMessage, TakeMessage};
 use crate::shell::{ShellMessage, ShellViewModel, WorkspacePanel};
 
 /// 为缺失资源库排队文件夹选择。没有活动仓库或正在处理时只记日志，不改页内路径框。
@@ -68,7 +69,6 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: InputMessage) {
             trash,
             smart_folder,
             backend_kind,
-            repo_root,
             hover_folder,
             over_browser,
         } => begin_drag(
@@ -81,7 +81,6 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: InputMessage) {
             trash,
             smart_folder,
             &backend_kind,
-            &repo_root,
             hover_folder,
             over_browser,
         ),
@@ -216,14 +215,6 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: InputMessage) {
         } => open_entry(model, has_repo, &absolute_path, &path),
         InputMessage::RevealEntry { absolute_path } => reveal_entry(model, &absolute_path),
         InputMessage::OpenExternalUrl { url } => open_url(model, &url),
-        InputMessage::StartExternalDrag {
-            paths,
-            trash,
-            backend_kind,
-            repo_root,
-        } => {
-            start_external_drag(&mut model.input, &paths, trash, &backend_kind, &repo_root);
-        }
         InputMessage::ConfirmCloseAnswer(accept) => model.input.answer_close(accept),
         InputMessage::FileDialogCompleted {
             request_id,
@@ -275,11 +266,10 @@ fn begin_drag(
     trash: bool,
     smart_folder: bool,
     backend_kind: &str,
-    repo_root: &str,
     hover_folder: Option<String>,
     over_browser: bool,
 ) {
-    if !can_drag_entries(writable, trash, smart_folder, backend_kind) {
+    if trash {
         return;
     }
     let drag_paths = if selected.iter().any(|item| item == path) {
@@ -304,13 +294,17 @@ fn begin_drag(
         last_y: y,
         paths: drag_paths,
         delegated: false,
-        repo_root: repo_root.to_string(),
-        backend_kind: backend_kind.to_string(),
+        movable: can_drag_entries(writable, trash, smart_folder, backend_kind),
     });
     store_hover(model, hover_folder, over_browser);
 }
 
 fn store_hover(model: &mut ShellViewModel, hover_folder: Option<String>, over_browser: bool) {
+    // 改不了的资源库和智能文件夹里的只能拖出去，库里没有能放的地方。
+    let session = model.input.session.as_ref();
+    if !session.is_some_and(|session| session.movable) {
+        return;
+    }
     let current = model.files.current_path.clone();
     let next = resolve_drop_target(hover_folder.as_deref(), over_browser, &current);
     if model.input.hover_folder != next {
@@ -361,19 +355,8 @@ fn delegate(model: &mut ShellViewModel, session: &InternalSession) {
     if let Some(active) = model.input.session.as_mut() {
         active.delegated = true;
     }
-    let paths = session.paths.clone();
-    let repo_root = session.repo_root.clone();
-    let backend_kind = session.backend_kind.clone();
     model.input.finish_internal();
-    if paths.iter().any(|path| archive_page::is_inside(path)) {
-        archive_page::hand_out(model, paths, true);
-        return;
-    }
-    // 代表整个文件夹的，拖出去的也是整个文件夹。
-    let paths = model
-        .files
-        .disk_paths(&FileContext::from_model(model), &paths);
-    start_external_drag(&mut model.input, &paths, false, &backend_kind, &repo_root);
+    take::hand(model, &session.paths, Exit::Drag);
 }
 
 fn drag_end(
@@ -386,7 +369,7 @@ fn drag_end(
         model.input.finish_internal();
         return;
     };
-    if session.delegated {
+    if session.delegated || !session.movable {
         model.input.finish_internal();
         return;
     }
@@ -741,14 +724,18 @@ fn box_select(model: &mut ShellViewModel, paths: &[String], append: bool) {
 /// 记一次访问，再交给系统程序打开。两件事并行：访问记录在任务里写，回来再改
 /// 「最近使用」；记录失败只记日志，不挡住打开：访问记录是附带的账。
 fn open_entry(model: &mut ShellViewModel, has_repo: bool, absolute_path: &str, path: &str) {
-    if !has_repo || absolute_path.trim().is_empty() {
-        if has_repo && !path.trim().is_empty() && absolute_path.trim().is_empty() {
-            eprintln!("Nana 这条没有可打开的本地文件：{path}");
+    if !has_repo {
+        return;
+    }
+    if absolute_path.trim().is_empty() {
+        // 在线的先下载下来再打开。
+        if !path.trim().is_empty() {
+            take::hand(model, &[path.to_string()], Exit::Open(None));
         }
         return;
     }
     if archive_page::is_inside(path) {
-        archive_page::hand_out(model, vec![path.to_string()], false);
+        take::hand(model, &[path.to_string()], Exit::Open(None));
         return;
     }
     let repo_id = model.workspace.active_repo_id.clone();
@@ -758,7 +745,7 @@ fn open_entry(model: &mut ShellViewModel, has_repo: bool, absolute_path: &str, p
     {
         return;
     }
-    model.input.remember_external(absolute_path, false);
+    take::open_files(model, None, vec![absolute_path.to_string()]);
     match repo_id {
         Some(repo_id) => model.request_entry_access(&repo_id, path),
         None => eprintln!("Nana 打开条目时没有活动资源库，不记访问：{path}"),
@@ -786,24 +773,18 @@ fn open_url(model: &mut ShellViewModel, url: &str) {
     model.input.remember_external(url, false);
 }
 
-/// 回收站、非 filesystem 或没有绝对路径时直接失败，不记请求。其余只排队 `DragOut`。
-fn start_external_drag(
-    input: &mut InputState,
-    paths: &[String],
-    trash: bool,
-    backend_kind: &str,
-    repo_root: &str,
-) {
-    if trash || backend_kind != "filesystem" {
-        input.external_drag_result = Some(false);
-        return;
+/// 取用问的对话框答了什么。不是取用的为 `None`。
+fn take_answer(request_id: u64, path: Option<String>) -> Option<TakeMessage> {
+    match request_id {
+        DIALOG_TAKE_FOLDER_ID | DIALOG_TAKE_ARCHIVE_ID => {
+            Some(TakeMessage::Export(ExportMessage::Placed {
+                path,
+                archive: request_id == DIALOG_TAKE_ARCHIVE_ID,
+            }))
+        }
+        DIALOG_TAKE_PROGRAM_ID => Some(TakeMessage::OpenWith(OpenMessage::Found(path))),
+        _ => None,
     }
-    let absolute = absolute_drag_paths(paths, repo_root);
-    if absolute.is_empty() {
-        input.external_drag_result = Some(false);
-        return;
-    }
-    input.drag_out(absolute);
 }
 
 fn complete_dialog(
@@ -837,10 +818,12 @@ fn complete_dialog(
         } else if request_id == DIALOG_EAGLE_LIBRARY_ID {
             model.input.take_eagle_dialog_followup();
             eprintln!("Nana EagleLibrary 目录选择失败：{error}");
-        } else if request_id == DIALOG_REPOSITORY_EXPORT_ID {
-            eprintln!("Nana 资源库导出路径选择失败：{error}");
-            model.files.export.notice.clear();
-            model.files.export.error = format!("导出路径选择失败：{error}");
+        } else if let Some(cancelled) = take_answer(request_id, None) {
+            model.status.fail(
+                crate::shell::status::FailureSource::Host,
+                format!("选择失败：{error}"),
+            );
+            model.reduce(take::message(cancelled));
         } else if request_id == DIALOG_IMPORT_FOLDER_ID || request_id == DIALOG_IMPORT_ARCHIVE_ID {
             eprintln!("Nana 导入路径选择失败：{error}");
             crate::shell::admin::drop_tool_file_import(model);
@@ -912,13 +895,8 @@ fn complete_dialog(
         }
         return;
     }
-    if request_id == DIALOG_REPOSITORY_EXPORT_ID {
-        let Some(path) = path else {
-            eprintln!("Nana 取消资源库导出路径选择");
-            return;
-        };
-        model.files.set_export_field("output", path);
-        model.files.export.error.clear();
+    if let Some(answer) = take_answer(request_id, path.clone()) {
+        model.reduce(take::message(answer));
         return;
     }
     if request_id == DIALOG_IMPORT_FOLDER_ID || request_id == DIALOG_IMPORT_ARCHIVE_ID {

@@ -1,13 +1,11 @@
-//! 看压缩包要做的事：试密码、把东西取出来放进资源库、取到临时目录里交给别的程序。
+//! 看压缩包要做的事：试密码、把东西取出来放进资源库。
 //! 列目录和文件列表是同一条读取，在 `dispatch/files/effects.rs`。
 
 use nana_ui::RuntimeProgramContext;
 
 use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::ArchiveExtract;
-use crate::backend::services::repository::{
-    ArchiveExtractRequest, ArchiveUnlockRequest, FileReadRequest,
-};
+use crate::backend::services::repository::{ArchiveExtractRequest, ArchiveUnlockRequest};
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::ShellMessage;
 use crate::shell::archive_page::{ArchiveEffect, ArchiveMessage, archive_message};
@@ -89,31 +87,6 @@ pub(crate) fn effects(
                                 target_path: target,
                             });
                             done(taken.map(|output| output.result))
-                        }
-                    },
-                );
-            }
-            ArchiveEffect::HandOut {
-                repo_id,
-                paths,
-                drag,
-            } => {
-                let done = move |result| archive_message(ArchiveMessage::Ready { drag, result });
-                spawn_service(
-                    app.services.as_ref(),
-                    context,
-                    "把压缩包里的文件交给别的程序",
-                    move |error| done(Err(error)),
-                    |services| {
-                        let query = services.repository_query.clone();
-                        move || {
-                            let files = paths.into_iter().map(|path| {
-                                let repo_id = repo_id.clone();
-                                query.resolve_file_path(FileReadRequest { repo_id, path })
-                            });
-                            let files = files
-                                .map(|file| file.map(|file| file.to_string_lossy().into_owned()));
-                            done(files.collect())
                         }
                     },
                 );

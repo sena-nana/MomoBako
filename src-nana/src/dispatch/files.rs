@@ -325,39 +325,6 @@ pub(crate) fn effects(
                     image_bytes,
                 );
             }
-            FilesEffect::ExportArchive {
-                repo_id,
-                format,
-                output_path,
-                compression,
-                encrypt,
-                password,
-            } => {
-                protocol::dispatch_export(
-                    app,
-                    context,
-                    protocol::archive_export(
-                        repo_id,
-                        format,
-                        output_path,
-                        compression,
-                        encrypt,
-                        password,
-                    ),
-                );
-            }
-            FilesEffect::ExportGit {
-                repo_id,
-                remote,
-                branch,
-                message,
-            } => {
-                protocol::dispatch_export(
-                    app,
-                    context,
-                    protocol::git_export(repo_id, remote, branch, message),
-                );
-            }
             FilesEffect::CopyText(text) => {
                 if !crate::host_bridge::copy_text(&text) {
                     eprintln!("Nana 复制到系统剪贴板失败");

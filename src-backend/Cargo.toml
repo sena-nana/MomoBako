@@ -12,6 +12,7 @@ time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 notify = "8.2"
 tiny_http = "0.12"
 image = "0.25"
+moxcms = "0.8"
 lofty = "0.22"
 ffmpeg-sidecar = "2.5.2"
 sha2 = "0.11"
@@ -28,6 +29,9 @@ toml = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [build-dependencies]
 

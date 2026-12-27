@@ -507,8 +507,12 @@ fn download_folder_calls_plugin_only_after_a_directory_is_chosen() {
 #[test]
 fn custom_thumbnail_dialog_is_id_six_and_writes_or_clears() {
     assert_eq!(DIALOG_THUMBNAIL_ID, 6);
-    assert_ne!(DIALOG_REPOSITORY_EXPORT_ID, DIALOG_EXPORT_ID);
-    assert_ne!(DIALOG_REPOSITORY_EXPORT_ID, DIALOG_THUMBNAIL_ID);
+    let take = [
+        DIALOG_TAKE_FOLDER_ID,
+        DIALOG_TAKE_ARCHIVE_ID,
+        DIALOG_TAKE_PROGRAM_ID,
+    ];
+    assert!(!take.contains(&DIALOG_THUMBNAIL_ID) && !take.contains(&DIALOG_EXPORT_ID));
     assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_EXPORT_ID);
     assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_PLUGIN_ID);
     assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_RELOCATE_ID);

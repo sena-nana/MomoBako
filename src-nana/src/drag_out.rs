@@ -9,8 +9,17 @@ use std::cell::RefCell;
 use crate::shell::ShellViewModel;
 use crate::shell::status::FailureSource;
 
+/// 系统拖放怎么结束的。
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+enum Outcome {
+    Dragged,
+    /// 备文件要一会儿，备好时鼠标已经松开了。这时开始拖放会黏在指针上。
+    Released,
+}
+
 thread_local! {
-    static RESULT: RefCell<Option<Result<(), String>>> = const { RefCell::new(None) };
+    static RESULT: RefCell<Option<Result<Outcome, String>>> = const { RefCell::new(None) };
 }
 
 /// 把上一次系统拖放的结果写回壳层。失败写进状态区；拖出开始时状态区已经清掉了上一次失败，成功不用再清。
@@ -19,13 +28,18 @@ pub fn apply_result(shell: &mut ShellViewModel) {
         return;
     };
     match result {
-        Ok(()) => shell.input.external_drag_result = Some(true),
+        Ok(Outcome::Dragged) => {}
+        Ok(Outcome::Released) => {
+            eprintln!("Nana 文件备好以前鼠标已经松开，没有开始拖出");
+            shell
+                .status
+                .warn(FailureSource::Host, "文件备好了，再拖一次就能拖出去");
+        }
         Err(error) => {
             eprintln!("Nana 文件拖出失败：{error}");
             shell
                 .status
                 .fail(FailureSource::Host, format!("拖出失败：{error}"));
-            shell.input.external_drag_result = Some(false);
         }
     }
     shell.mark_surface_dirty();
@@ -53,6 +67,17 @@ fn file_list(paths: &[String]) -> Result<Vec<std::path::PathBuf>, String> {
     Ok(paths.iter().map(std::path::PathBuf::from).collect())
 }
 
+/// 鼠标还按着。左右键对调时系统报的是物理按键，两个都看。
+#[cfg(windows)]
+fn button_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    [VK_LBUTTON, VK_RBUTTON].into_iter().any(|key| {
+        // SAFETY: 只读按键状态，没有指针参数。
+        let state = unsafe { GetAsyncKeyState(i32::from(key.0)) };
+        state < 0
+    })
+}
+
 #[cfg(windows)]
 fn queue_windows(
     window: &nana_ui::WindowHandle,
@@ -62,6 +87,11 @@ fn queue_windows(
 
     let redraw = window.clone();
     let mut request = window.with_native_handle(move |handle| {
+        if !button_held() {
+            RESULT.with(|slot| *slot.borrow_mut() = Some(Ok(Outcome::Released)));
+            let _ = redraw.request_redraw();
+            return;
+        }
         let result = drag::start_drag(
             &handle,
             drag::DragItem::Files(files),
@@ -74,6 +104,7 @@ fn queue_windows(
                 ..drag::Options::default()
             },
         )
+        .map(|_| Outcome::Dragged)
         .map_err(|error| error.to_string());
         RESULT.with(|slot| *slot.borrow_mut() = Some(result));
         let _ = redraw.request_redraw();
@@ -101,7 +132,7 @@ mod tests {
         assert_eq!(file_list(&["C:\\a.png".into()]).unwrap().len(), 1);
     }
 
-    /// 失败写进状态区；成功只记结果，上一次失败由下一次拖出开始时清掉。
+    /// 失败和松手太早写进状态区，拖完了不用说。
     #[test]
     fn apply_result_records_failures_in_the_status_area() {
         RESULT.with(|slot| *slot.borrow_mut() = Some(Err("OLE".into())));
@@ -112,18 +143,13 @@ mod tests {
             (failure.source, failure.message.as_str()),
             (FailureSource::Host, "拖出失败：OLE")
         );
-        assert_eq!(shell.input.external_drag_result, Some(false));
-        RESULT.with(|slot| *slot.borrow_mut() = Some(Ok(())));
+        shell.status.resolve(FailureSource::Host);
+        RESULT.with(|slot| *slot.borrow_mut() = Some(Ok(Outcome::Dragged)));
         apply_result(&mut shell);
-        assert_eq!(shell.input.external_drag_result, Some(true));
-        shell.reduce(crate::shell::ShellMessage::Input(
-            crate::shell::input::InputMessage::StartExternalDrag {
-                paths: vec!["C:\\repo\\a.png".into()],
-                trash: false,
-                backend_kind: "filesystem".into(),
-                repo_root: "C:\\repo".into(),
-            },
-        ));
-        assert!(shell.status.failure().is_none(), "拖出开始时清掉上一次失败");
+        assert!(shell.status.failure().is_none());
+        RESULT.with(|slot| *slot.borrow_mut() = Some(Ok(Outcome::Released)));
+        apply_result(&mut shell);
+        let warning = shell.status.failure().expect("松手太早要说一声");
+        assert!(warning.message.contains("再拖一次"));
     }
 }

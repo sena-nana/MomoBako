@@ -22,7 +22,7 @@ use crate::shell::ShellMessage;
 pub(crate) type Choices = Vec<(String, String)>;
 
 /// 一个字段：小号 `FormField`，标签在上，`control` 在下，占满宽度。标签也是字段的读屏名。
-pub(crate) fn form_field(label: &'static str, key: &str, control: impl IntoView) -> AnyView {
+fn form_field(label: &'static str, key: &str, control: impl IntoView) -> AnyView {
     widget(FormField::new(label).size(ControlSize::Small))
         .key(format!("{key}-field"))
         .control(control)

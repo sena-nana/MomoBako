@@ -52,6 +52,7 @@ use super::files::{BranchSource, FilesMessage};
 use super::input::InputMessage;
 use super::player::PlayerMessage;
 use super::sidebar::GapMessage;
+use super::take::{self, TakeMessage};
 use super::view_part_overlay::session::{OverlaySession, register};
 use super::{ShellMessage, ShellViewModel, SidebarMessage};
 
@@ -114,6 +115,8 @@ pub(crate) enum MenuAction {
     Input(InputMessage),
     Admin(AdminMessage),
     Archive(ArchiveMessage),
+    /// 复制、用什么打开和导出。
+    Take(TakeMessage),
     /// 切换播放列表成员。
     Membership {
         playlist_id: String,
@@ -139,6 +142,7 @@ impl MenuAction {
             Self::Input(message) => ShellMessage::Input(message),
             Self::Admin(message) => ShellMessage::Admin(message),
             Self::Archive(message) => archive_message(message),
+            Self::Take(message) => take::message(message),
             Self::Membership {
                 playlist_id,
                 kind,

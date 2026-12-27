@@ -124,6 +124,7 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 - `toolPages[]`：把宿主内置的工具页（文件导入、Eagle 导入、API Playground）放到拓展页上。插件不能自带页面，宿主没有的 `toolPageId` 只画页头和说明
 - `playlistPlayers[]`：登记播放集的播放类型，宿主用自己的解码器播放
 - `imageDecoder`：让宿主能看自己解不开的图片格式，见下面的「图片解码」
+- `exporter`：让导出多几种格式，见下面的「导出格式」
 - `pageReader`：让宿主能一页一页读漫画这类书，见下面的「取页」
 - `libraryKind`、`libraryExtension`：素材类型的判定规则、字段、视图、整理模板和筛选栏快捷方式。`libraryKind.match[]` 决定哪些素材归这个类型，见 API 设计的 Asset API
   - 整理模板写在 `libraryKind.organizeTemplates[]`，每项是 `id`、`label`、`template`，例如 `音乐/{artist}/{year} {album}/{trackNumber} {title}`。占位符写字段 key（界面显示中文名），日期可以写 `{shotAt:year}`、`{shotAt:month}`，`{name}` 是原来的文件名。不用写扩展名。模板只是文字，移动、冲突检查和退回都由宿主做
@@ -143,6 +144,14 @@ External/Plugins/.packages/<plugin-slug>-<version>-<目标三元组或 any>.momo
 宿主传 `{ absolutePath, maxEdge, outputPath }`。插件把图解出来、摆正、缩到最长边不超过 `maxEdge`（不放大），写到 `outputPath`（建议 PNG，文件名没有扩展名），交回缩小前的 `{ width, height }`。临时文件由宿主删。解不开就返回一句用户看得懂的原因。
 
 解不开的文件十分钟内不会再送，除非文件改了或用户刷新缩略图；让插件进程退出或超时的一直不送。十分钟内失败六次插件会停用，所以用 C 库解码时最好像 `decoder-image` 那样每张图另起一个子进程。
+
+### 导出格式
+
+`contributes.exporter: { action, extensions[], formats: [{ id, label, extension, quality? }] }`。导出时「存成」里会多出这些格式。只收 `process` 插件，要声明 `readRepository`；PNG、JPEG、WebP、BMP 由宿主自己写，不能占用。照 `decoder-image` 的 TIFF 写。
+
+- `extensions` 是插件读得懂的源文件。写了 `png` 时，宿主自己能打开的图片都先摆正、缩好、转成 PNG 再交过来，插件不用管方向和大小；别的文件原样交
+- 动作收到 `{ absolutePath, format, quality?, outputPath }`，把结果写到 `outputPath`（没有扩展名，最大 1 GB）。`quality` 只在这种格式写了 `quality: true` 时给，1 到 100
+- 写不成就返回一句用户看得懂的原因；单次最多 30 秒
 
 ### 取页
 

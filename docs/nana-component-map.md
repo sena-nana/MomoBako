@@ -94,6 +94,6 @@
 ## 没有现成组件的部分
 
 - 视频画面、PDF 页面和 3D 模型。视频帧解码后放进宿主纹理槽 `file-preview`，由 `Video` 显示；PDF 页和内置预览里的模型软件光栅成 RGBA 帧，预览框把帧编码成 PNG 画出来（`src-nana/src/shell/inspect_view/page.rs`）。3D 模型页用 `nana-ui-viewport3d` 的渲染器画到宿主纹理槽 `model-view`，由 `GpuTextureView` 显示（`src-nana/src/model_host.rs`）；线框是宿主把三角形换成细边画的，尺寸线是盖在上面的自绘。Office 文本和 FBX、BLEND 文件头由内置预览读出（`src-nana/src/shell/inspect/native_preview.rs`）。
-- 系统托盘、拖出、窗口几何和系统媒体传输控件。托盘用 NanaUI 的 `install_tray`（`tray.rs`）；拖出和媒体控件由宿主用 `drag`、`windows` crate 实现（`drag_out.rs`、`system_media.rs`）；窗口几何用 NanaUI 自带的 `persist_key` 持久化（`window_state.rs` 只给描述符和存储）。系统文件对话框和文件拖入用 Nana 平台的 `WindowCommand::OpenFileDialog` 和 `FileDropEvent`。测试只断言排出的请求和命令，真效果记在 `nana-device-matrix.md`。
+- 系统托盘、拖出、窗口几何和系统媒体传输控件。托盘用 NanaUI 的 `install_tray`（`tray.rs`）；取用（复制、拖出、用什么打开、导出）的描述、状态和归约在 `shell/take.rs`，要交出去的本机文件都由它给；剪贴板内容由 `clipboard.rs` 拼成文件列表、PNG 和文字，系统登记的软件由 `open_with.rs` 读（Windows 用 `SHAssocEnumHandlers`，别的平台只有系统默认的）。拖出和媒体控件由宿主用 `drag`、`windows` crate 实现（`drag_out.rs`、`system_media.rs`）；窗口几何用 NanaUI 自带的 `persist_key` 持久化（`window_state.rs` 只给描述符和存储）。系统文件对话框和文件拖入用 Nana 平台的 `WindowCommand::OpenFileDialog` 和 `FileDropEvent`。测试只断言排出的请求和命令，真效果记在 `nana-device-matrix.md`。
 - 全局快捷键（程序不在前台时也管用）：没有实现；命令表的 `Scope`（`src-nana/src/shell/commands/table.rs`）留了加这一档的位置。
 - 代码高亮：没开 `syntax-highlighting`。文本预览和 Vue `text-preview` 一样显示等宽原文，不着色。

@@ -56,13 +56,6 @@ impl RepositoryState {
         management::configure_netease_repository_cache(self, request)
     }
 
-    pub fn export_repository(
-        &self,
-        request: RepositoryExportRequest,
-    ) -> Result<RepositoryExportResponse, String> {
-        management::export_repository(self, request)
-    }
-
     pub fn load_snapshot(&self, repo_id: &str) -> Result<RepositorySnapshot, String> {
         query::load_snapshot(self, repo_id)
     }

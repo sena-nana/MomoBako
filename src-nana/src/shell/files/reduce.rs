@@ -20,7 +20,6 @@ use crate::backend::services::repository::AssetDetail;
 /// 文件页里 Escape 能关掉的一层。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilesLayer {
-    Export,
     Hardlink,
     Dialog,
 }
@@ -111,11 +110,6 @@ impl FilesState {
             FilesMessage::SubmitDialog => {
                 self.submit_dialog(ctx);
             }
-            FilesMessage::SetExportField { field, value } => self.set_export_field(&field, value),
-            FilesMessage::CloseExport => self.close_export(),
-            FilesMessage::SubmitExport => self.submit_export(ctx),
-            FilesMessage::ChooseExportOutput => {}
-            FilesMessage::ExportFinished(result) => self.note_export(result),
             FilesMessage::DeleteSelected => {
                 self.delete_selected(ctx);
             }
@@ -188,13 +182,11 @@ impl FilesState {
         }
     }
 
-    /// Escape 现在能关掉文件页的哪一层：导出对话框、硬链接确认、文件对话框（右键菜单开着时 Escape 由
-    /// 框架交给菜单）。导出中、变更进行中的对话框和处理中的硬链接确认（含确认以后等候选重读）不关，
+    /// Escape 现在能关掉文件页的哪一层：硬链接确认、文件对话框（右键菜单开着时 Escape 由
+    /// 框架交给菜单）。变更进行中的对话框和处理中的硬链接确认（含确认以后等候选重读）不关，
     /// 没有可关的为 `None`。
     pub(crate) fn escape_layer(&self) -> Option<FilesLayer> {
-        if self.export.open && !self.export.busy {
-            Some(FilesLayer::Export)
-        } else if self.dialog == FileDialog::Hardlink {
+        if self.dialog == FileDialog::Hardlink {
             (!self.hardlink_busy()).then_some(FilesLayer::Hardlink)
         } else if self.dialog != FileDialog::Closed && !self.mutating {
             Some(FilesLayer::Dialog)
@@ -228,10 +220,6 @@ impl FilesState {
     /// Escape 关掉文件页最上面的一层，顺序见 [`Self::escape_layer`]。没有可关的返回 false，交给壳层继续处理。
     pub(crate) fn dismiss_overlay(&mut self) -> bool {
         match self.escape_layer() {
-            Some(FilesLayer::Export) => {
-                self.close_export();
-                true
-            }
             Some(FilesLayer::Hardlink) => self.skip_hardlink(),
             Some(FilesLayer::Dialog) => self.close_dialog(),
             None => false,
@@ -415,30 +403,6 @@ pub(in crate::shell) fn reduce(
     if let FilesMessage::HostDrop(event) = &message {
         let flags = input::file_drop_flags(model);
         return Some(input::file_drop_message(&flags, event));
-    }
-    // 压缩包导出还没有保存位置时，先弹系统保存对话框，不把空路径交给导出协议。
-    let export = &model.files.export;
-    let archive_without_path =
-        export.target != "git" && export.output_path.trim().is_empty() && !export.busy;
-    let message = if matches!(message, FilesMessage::SubmitExport) && archive_without_path {
-        FilesMessage::ChooseExportOutput
-    } else {
-        message
-    };
-    if matches!(message, FilesMessage::ChooseExportOutput) {
-        let extension = model.files.export.format.trim().to_string();
-        let file_name = model.workspace.active_repository().and_then(|repository| {
-            let name = repository.name.trim();
-            if name.is_empty() || extension.is_empty() {
-                None
-            } else {
-                Some(format!("{name}.{extension}"))
-            }
-        });
-        model
-            .input
-            .queue_repository_export_dialog(file_name, extension);
-        return None;
     }
     match &message {
         FilesMessage::ToggleTagMenu => {

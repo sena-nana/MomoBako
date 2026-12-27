@@ -6,8 +6,8 @@ use super::super::{
 };
 use super::support::{
     CloseDecision, DIALOG_ATTACH_ID, DIALOG_DOWNLOAD_ID, DIALOG_EXPORT_ID, DIALOG_PLUGIN_ID,
-    DIALOG_RELOCATE_ID, DIALOG_REPOSITORY_EXPORT_ID, DIALOG_THUMBNAIL_ID,
-    EXTERNAL_DRAG_SWITCH_DISTANCE, absolute_drag_paths, can_drag_entries, decide_close,
+    DIALOG_RELOCATE_ID, DIALOG_TAKE_ARCHIVE_ID, DIALOG_TAKE_FOLDER_ID, DIALOG_TAKE_PROGRAM_ID,
+    DIALOG_THUMBNAIL_ID, EXTERNAL_DRAG_SWITCH_DISTANCE, can_drag_entries, decide_close,
     filter_external_import_paths, internal_drag_distance, join_repository_path,
     normalize_filesystem_path, normalize_move_paths, normalize_workspace_path, resolve_drop_target,
     should_delegate_to_external_drag, workspace_parent_path,
@@ -34,6 +34,17 @@ fn ready(repo: &str) -> ShellViewModel {
     model
 }
 
+/// 本机上的资源库，文件的绝对路径拼得出来。
+fn on_disk() -> ShellViewModel {
+    let mut model = ready("repo");
+    model.workspace.repositories.push(WorkspaceRepository {
+        path: "C:\\repo".into(),
+        status: "ready".into(),
+        ..missing_repository("repo")
+    });
+    model
+}
+
 fn begin(path: &str, selected: &[&str], x: f32) -> InputMessage {
     InputMessage::BeginEntryDrag {
         path: path.into(),
@@ -44,7 +55,6 @@ fn begin(path: &str, selected: &[&str], x: f32) -> InputMessage {
         trash: false,
         smart_folder: false,
         backend_kind: "filesystem".into(),
-        repo_root: "C:\\repo".into(),
         hover_folder: None,
         over_browser: true,
     }

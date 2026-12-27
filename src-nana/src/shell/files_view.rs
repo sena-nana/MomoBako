@@ -32,9 +32,12 @@ mod groups;
 mod header;
 mod library_tabs;
 mod lookup;
+mod open_line;
 pub(super) mod style;
+pub(super) mod take_card;
 mod timeline;
 mod toolbar;
+mod words;
 pub(in crate::shell) use grid::menu_spot;
 #[cfg(test)]
 pub(crate) use grid::reset_row_click_state;

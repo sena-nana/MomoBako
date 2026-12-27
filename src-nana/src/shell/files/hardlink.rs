@@ -66,7 +66,6 @@ impl FilesState {
 
     /// 验收页打开硬链接确认。路径来自调用方，不编造哈希。
     pub(in crate::shell) fn present_hardlink(&mut self, prompt: HardlinkPrompt) {
-        self.export.open = false;
         self.dialog = FileDialog::Hardlink;
         self.skipped_hardlinks.clear();
         self.hardlinks = vec![prompt];

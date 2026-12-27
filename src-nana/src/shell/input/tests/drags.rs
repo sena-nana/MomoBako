@@ -83,11 +83,6 @@ fn drag_geometry_filters_paths_and_self_drops() {
         ),
         vec!["D:\\other\\b.png".to_string()]
     );
-    assert!(absolute_drag_paths(&[" ".into()], "").is_empty());
-    assert_eq!(
-        absolute_drag_paths(&["a.png".into()], "C:\\repo"),
-        vec!["C:\\repo\\a.png".to_string()]
-    );
     assert!(!can_drag_entries(true, true, false, "filesystem"));
     assert!(!can_drag_entries(true, false, false, "webdav"));
     assert!(can_drag_entries(true, false, false, "filesystem"));
@@ -129,7 +124,6 @@ fn internal_drag_selects_moves_and_delegates_outside_the_window() {
         },
     );
     assert_eq!(model.input.hover_folder.as_deref(), Some("albums"));
-    assert!(model.input.external_drag_result.is_none());
     send(
         &mut model,
         InputMessage::EntryDragEnd {
@@ -169,7 +163,7 @@ fn internal_drag_selects_moves_and_delegates_outside_the_window() {
     );
     assert!(model.files.take_effects().is_empty());
 
-    let mut model = ready("repo");
+    let mut model = on_disk();
     send(&mut model, begin("a.png", &["a.png"], 0.0));
     send(
         &mut model,
@@ -182,7 +176,6 @@ fn internal_drag_selects_moves_and_delegates_outside_the_window() {
             over_browser: false,
         },
     );
-    assert_eq!(model.input.external_drag_result, None);
     assert!(model.status.failure().is_none());
     assert!(
         matches!(model.input.host_requests.last(), Some(HostRequest::Input(HostInputRequest::DragOut { paths })) if paths == &["C:\\repo\\a.png".to_string()])
@@ -201,42 +194,38 @@ fn internal_drag_selects_moves_and_delegates_outside_the_window() {
 
 #[test]
 fn refused_drags_pointer_leave_and_delegated_end_do_not_move() {
-    let mut model = ready("repo");
-    send(
-        &mut model,
-        InputMessage::BeginEntryDrag {
-            path: "a.png".into(),
-            selected: vec!["a.png".into()],
-            x: 0.0,
-            y: 0.0,
-            writable: false,
-            trash: false,
-            smart_folder: false,
-            backend_kind: "filesystem".into(),
-            repo_root: "C:\\repo".into(),
-            hover_folder: None,
-            over_browser: true,
-        },
-    );
-    assert!(model.input.session.is_none());
-    send(
-        &mut model,
-        InputMessage::BeginEntryDrag {
-            path: "a.png".into(),
-            selected: vec!["a.png".into()],
-            x: 0.0,
-            y: 0.0,
-            writable: true,
-            trash: false,
-            smart_folder: true,
-            backend_kind: "filesystem".into(),
-            repo_root: "C:\\repo".into(),
-            hover_folder: None,
-            over_browser: true,
-        },
-    );
-    assert!(model.input.session.is_none());
+    // 只读的资源库和智能文件夹里的能拖出去，在库里放不下来。
+    for (writable, smart_folder) in [(false, false), (true, true)] {
+        let mut model = on_disk();
+        send(
+            &mut model,
+            InputMessage::BeginEntryDrag {
+                path: "a.png".into(),
+                selected: vec!["a.png".into()],
+                x: 0.0,
+                y: 0.0,
+                writable,
+                trash: false,
+                smart_folder,
+                backend_kind: "filesystem".into(),
+                hover_folder: Some("albums".into()),
+                over_browser: true,
+            },
+        );
+        assert_eq!(model.input.hover_folder, None);
+        send(
+            &mut model,
+            InputMessage::EntryDragEnd {
+                hover_folder: Some("albums".into()),
+                over_browser: false,
+                has_pointer: true,
+            },
+        );
+        assert!(model.files.take_effects().is_empty() && !model.input.internal_active);
+        assert!(model.input.host_requests.is_empty());
+    }
 
+    let mut model = on_disk();
     send(&mut model, begin("a.png", &["a.png"], 0.0));
     send(
         &mut model,
@@ -248,7 +237,6 @@ fn refused_drags_pointer_leave_and_delegated_end_do_not_move() {
         InputMessage::WindowPointerLeave { x: 72.0, y: 0.0 },
     );
     assert!(model.input.session.is_none());
-    assert_eq!(model.input.external_drag_result, None);
     assert!(matches!(
         model.input.host_requests.last(),
         Some(HostRequest::Input(HostInputRequest::DragOut { .. }))
@@ -287,8 +275,7 @@ fn refused_drags_pointer_leave_and_delegated_end_do_not_move() {
         last_y: 0.0,
         paths: vec!["a.png".into()],
         delegated: true,
-        repo_root: "C:\\repo".into(),
-        backend_kind: "filesystem".into(),
+        movable: true,
     });
     model.input.internal_active = true;
     model.input.dragged_paths = vec!["a.png".into()];

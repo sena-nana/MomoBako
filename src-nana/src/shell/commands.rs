@@ -37,6 +37,7 @@ use super::image_view;
 use super::inspect::search::finder::FinderMessage;
 use super::library_views::LibraryViewMessage;
 use super::sidebar::{ShortcutId, SidebarMessage, parent_path};
+use super::take::{self, ExportMessage, TakeMessage};
 use super::view_part_overlay::OverlayKey;
 use super::workspace::{MainRegion, StartupStatus, WorkspacePanel};
 use super::{InspectMessage, ShellMessage, ShellPage, ShellViewModel, escape_layer};
@@ -123,6 +124,7 @@ impl Command {
         let dialog = |allowed: bool, dialog| {
             (browsing && allowed).then(|| file(FilesMessage::OpenDialog(dialog)))
         };
+        let taking = |message| take::can_take(model).then(|| vec![ShellMessage::Take(message)]);
         match self {
             Self::Search => command(CommandMessage::FocusSearch),
             Self::Filter => Some(vec![ShellMessage::Finder(FinderMessage::OpenMore)]),
@@ -173,6 +175,14 @@ impl Command {
                 .flatten()
                 .map(|path| file(FilesMessage::OpenRow(path))),
             Self::Rename => dialog(files.can_rename(&ctx), FileDialog::Rename),
+            Self::Copy => taking(TakeMessage::Copy),
+            Self::CopyPaths => taking(TakeMessage::CopyPaths),
+            Self::OpenUsual => taking(TakeMessage::OpenUsual),
+            Self::Export => taking(TakeMessage::Export(ExportMessage::OpenSelected)),
+            Self::ExportLibrary => {
+                let export = TakeMessage::Export(ExportMessage::OpenLibrary);
+                Some(vec![ShellMessage::Take(export)])
+            }
             Self::CopyTo => dialog(files.can_transfer(&ctx), FileDialog::Copy),
             Self::Delete => {
                 (browsing && files.can_delete(&ctx)).then(|| file(FilesMessage::RequestDelete))
@@ -198,7 +208,7 @@ impl Command {
 }
 
 /// 正在看文件列表：文件、回收站或智能文件夹面板，而且没有打开预览页。
-fn browsing(model: &ShellViewModel) -> bool {
+pub(super) fn browsing(model: &ShellViewModel) -> bool {
     matches!(
         model.workspace.panel,
         WorkspacePanel::Files | WorkspacePanel::Trash | WorkspacePanel::SmartFolder

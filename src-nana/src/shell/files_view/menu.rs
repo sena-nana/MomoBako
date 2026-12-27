@@ -6,13 +6,13 @@
 //! 点两次才出现的确认文字：禁用的按钮点不了，那样原因永远显示不出来）。
 
 use nana_ui::icons_tabler::{
-    CIRCLES_RELATION, CLIPBOARD, EYE, FILES, FOLDER, FOLDER_OPEN, FOLDER_SYMLINK, PENCIL, PHOTO,
-    PHOTO_OFF, PHOTO_PLUS, REFRESH, ROTATE, TRASH, UPLOAD,
+    APP_WINDOW, CIRCLES_RELATION, CLIPBOARD, COPY, DOWNLOAD, EYE, FILES, FOLDER, FOLDER_OPEN,
+    FOLDER_SYMLINK, PENCIL, PHOTO, PHOTO_OFF, PHOTO_PLUS, REFRESH, ROTATE, TRASH, UPLOAD,
 };
 use nana_ui::runtime::view::{AnyView, signal};
 
 use super::super::admin::AdminMessage;
-use super::super::admin::source_target::{self, RepositoryDownload};
+use super::super::admin::source_target::RepositoryDownload;
 use super::super::archive_page::{self, ArchiveMessage};
 use super::super::commands::Command;
 use super::super::context_menu::{MenuAction, MenuChrome, MenuEntry, MenuView, context_menu};
@@ -21,6 +21,7 @@ use super::super::files::{
     BatchMessage, FileContext, FileDialog, FileRow, FilesMessage, GroupOffer, OrganizeMessage,
 };
 use super::super::input::InputMessage;
+use super::super::take::{self, ExportMessage, TakeMessage};
 use super::super::view_part_overlay::session::Projected;
 use super::super::workspace::WorkspacePanel;
 use super::super::{ShellMessage, ShellViewModel};
@@ -152,6 +153,7 @@ fn packed_entries(
                 .message(open),
         ]
     };
+    entries.extend(take_entries(model));
     entries.push(
         MenuEntry::new("take", "取出来", Some(UPLOAD))
             .disabled(!archive_page::can_take(model))
@@ -159,6 +161,40 @@ fn packed_entries(
     );
     entries.push(MenuEntry::new("reveal", "定位", Some(FOLDER_OPEN)).message(reveal));
     entries
+}
+
+/// 怎么拿出去：换个软件打开、复制和导出，对选中的全部生效。
+fn take_entries(model: &ShellViewModel) -> [MenuEntry; 4] {
+    let entry = |id, command, icon, message| {
+        MenuEntry::command(id, command, model, icon)
+            .disabled(!take::can_take(model))
+            .message(MenuAction::Take(message))
+    };
+    let mut open = entry(
+        "take-open",
+        Command::OpenUsual,
+        Some(APP_WINDOW),
+        TakeMessage::OpenUsual,
+    );
+    open.label = take::open_label(model);
+    let mut export = entry(
+        "take-export",
+        Command::Export,
+        Some(DOWNLOAD),
+        TakeMessage::Export(ExportMessage::OpenSelected),
+    );
+    export.label.push_str("...");
+    [
+        open,
+        entry("take-copy", Command::Copy, Some(COPY), TakeMessage::Copy),
+        entry(
+            "take-copy-paths",
+            Command::CopyPaths,
+            Some(CLIPBOARD),
+            TakeMessage::CopyPaths,
+        ),
+        export,
+    ]
 }
 
 /// 文件右键菜单的条目、顺序和禁用规则。
@@ -201,6 +237,7 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
                 .message(open),
             MenuEntry::new("reveal", "定位", Some(FOLDER_OPEN)).message(reveal),
         ];
+        entries.extend(take_entries(model));
         entries.extend(leave);
         return entries;
     }
@@ -229,6 +266,9 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
             .disabled(trash)
             .message(reveal),
     );
+    if !trash {
+        entries.extend(take_entries(model));
+    }
     entries.push(
         MenuEntry::command("copy-target", Command::CopyTo, model, Some(FILES))
             .disabled(trash || mutating)
@@ -252,11 +292,7 @@ fn menu_entries(model: &ShellViewModel, row: &FileRow) -> Vec<MenuEntry> {
         }
     }
     if !trash {
-        let context = SourceContext {
-            managed_cache_root: repository.and_then(|item| item.cache_path.clone()),
-            source_unavailable: repository.is_some_and(|item| item.source_unavailable()),
-            has_target_repository: source_target::has_target_repository(&model.workspace),
-        };
+        let context = SourceContext::of(model);
         let actions = entry_actions::actions_for(&model.admin.plugins, row, &context);
         entries.extend(
             actions

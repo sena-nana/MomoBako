@@ -107,49 +107,6 @@ fn box_selection_open_reveal_and_external_drag_follow_their_guards() {
     assert!(model.status.failure().is_none());
     assert_eq!(model.input.host_requests.len(), 3);
 
-    send(
-        &mut model,
-        InputMessage::StartExternalDrag {
-            paths: vec!["a.png".into()],
-            trash: true,
-            backend_kind: "filesystem".into(),
-            repo_root: "C:\\repo".into(),
-        },
-    );
-    assert_eq!(model.input.external_drag_result, Some(false));
-    assert_eq!(model.input.host_requests.len(), 3);
-    send(
-        &mut model,
-        InputMessage::StartExternalDrag {
-            paths: vec!["a.png".into()],
-            trash: false,
-            backend_kind: "webdav".into(),
-            repo_root: "C:\\repo".into(),
-        },
-    );
-    send(
-        &mut model,
-        InputMessage::StartExternalDrag {
-            paths: vec![" ".into()],
-            trash: false,
-            backend_kind: "filesystem".into(),
-            repo_root: "C:\\repo".into(),
-        },
-    );
-    assert_eq!(model.input.host_requests.len(), 3);
-    model.status.fail(FailureSource::Host, "拖出失败：上一次");
-    send(
-        &mut model,
-        InputMessage::StartExternalDrag {
-            paths: vec!["a.png".into()],
-            trash: false,
-            backend_kind: "filesystem".into(),
-            repo_root: "C:\\repo".into(),
-        },
-    );
-    assert!(model.status.failure().is_none(), "拖出开始时清掉上一次失败");
-    assert_eq!(model.input.external_drag_result, None);
-
     model.input.external_active = true;
     model.input.dragging_files = true;
     model.input.dragging_repository_folder = true;

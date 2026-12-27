@@ -58,7 +58,9 @@ pub fn looks_like_svg(bytes: &[u8]) -> bool {
 pub fn decode_bytes(bytes: &[u8]) -> Result<DynamicImage, String> {
     guarded(|| {
         let bytes = icon_png(bytes).unwrap_or(bytes);
-        decode_raster(ImageReader::new(std::io::Cursor::new(bytes)))
+        let reader = ImageReader::new(std::io::Cursor::new(bytes));
+        decode_raster(reader, image::Limits::default())
+            .map(|picture| picture.image)
             .map_err(|error| error.to_string())
     })
 }
@@ -93,24 +95,38 @@ fn icon_png(bytes: &[u8]) -> Option<&[u8]> {
 /// 解码库遇到写坏的文件可能直接 panic，当成解不开：同步会逐张取主色，不能让一张坏图中断整次同步。
 ///
 /// 只接得住 Rust 接口里的 panic。隔着 C 接口的解码库（例如 rav1d）panic 会直接结束进程，不能接在这里，要放进解码插件。
-fn guarded(decode: impl FnOnce() -> Result<DynamicImage, String>) -> Result<DynamicImage, String> {
+fn guarded<T>(decode: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode))
         .unwrap_or_else(|_| Err("图片内容异常，解码中断".to_string()))
 }
 
 /// 解码一个图片文件并摆正。SVG 画到最长边 `svg_edge`。
 pub fn decode_file(path: &Path, svg_edge: u32) -> Result<DynamicImage, String> {
-    guarded(|| open_and_decode(path, svg_edge))
+    let limits = image::Limits::default();
+    guarded(|| open_and_decode(path, svg_edge, limits)).map(|picture| picture.image)
 }
 
-fn open_and_decode(path: &Path, svg_edge: u32) -> Result<DynamicImage, String> {
+/// 摆正的图和它带的色彩配置。
+pub struct Picture {
+    pub image: DynamicImage,
+    pub icc_profile: Option<Vec<u8>>,
+}
+
+/// 照原来的大小解码，给导出用：上限放到 `max_alloc` 字节，色彩配置一起交回。
+pub fn decode_original(path: &Path, svg_edge: u32, max_alloc: u64) -> Result<Picture, String> {
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(max_alloc);
+    guarded(|| open_and_decode(path, svg_edge, limits))
+}
+
+fn open_and_decode(path: &Path, svg_edge: u32, limits: image::Limits) -> Result<Picture, String> {
     let file = File::open(path).map_err(|error| error.to_string())?;
     let size = file.metadata().map_err(|error| error.to_string())?.len();
     let mut reader = BufReader::with_capacity(HEAD, file);
     let head = reader.fill_buf().map_err(|error| error.to_string())?;
     let svg = looks_like_svg(head);
     if !svg && !head.starts_with(&[0, 0, 1, 0]) {
-        return decode_raster(ImageReader::new(reader)).map_err(|error| error.to_string());
+        return decode_raster(ImageReader::new(reader), limits).map_err(|error| error.to_string());
     }
     if size > MAX_WHOLE_FILE {
         return Err(format!("文件太大：{size} 字节"));
@@ -119,18 +135,27 @@ fn open_and_decode(path: &Path, svg_edge: u32) -> Result<DynamicImage, String> {
     reader
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    if !svg {
-        return decode_bytes(&bytes);
-    }
-    let rasterize = SVG_RASTERIZER
-        .get()
-        .ok_or_else(|| "宿主没有提供 SVG 的画法".to_string())?;
-    rasterize(&bytes, svg_edge)
+    let image = if svg {
+        let rasterize = SVG_RASTERIZER
+            .get()
+            .ok_or_else(|| "宿主没有提供 SVG 的画法".to_string())?;
+        rasterize(&bytes, svg_edge)?
+    } else {
+        decode_bytes(&bytes)?
+    };
+    Ok(Picture {
+        image,
+        icc_profile: None,
+    })
 }
 
 /// 用 `image` 解码并按 EXIF 方向摆正。照片的方向写在 EXIF 里，直接解码会横躺或倒置；EXIF 读不出时
 /// 照原样，不让整张图失败。
-fn decode_raster<R: BufRead + Seek>(reader: ImageReader<R>) -> image::ImageResult<DynamicImage> {
+fn decode_raster<R: BufRead + Seek>(
+    mut reader: ImageReader<R>,
+    mut limits: image::Limits,
+) -> image::ImageResult<Picture> {
+    reader.limits(limits.clone());
     let mut decoder = reader.with_guessed_format()?.into_decoder()?;
     let orientation = decoder.orientation().unwrap_or_else(|error| {
         crate::app_log!(
@@ -142,11 +167,13 @@ fn decode_raster<R: BufRead + Seek>(reader: ImageReader<R>) -> image::ImageResul
         );
         Orientation::NoTransforms
     });
-    // 和 `image::open` 一样先按默认上限预留解码缓冲，过大的图报上限错误，不硬分配。
-    image::Limits::default().reserve(decoder.total_bytes())?;
+    // 坏的色彩配置不碍事，当成没有。
+    let icc_profile = decoder.icc_profile().unwrap_or_default();
+    // 和 `image::open` 一样先按上限预留解码缓冲，过大的图报上限错误，不硬分配。
+    limits.reserve(decoder.total_bytes())?;
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
-    Ok(image)
+    Ok(Picture { image, icc_profile })
 }
 
 /// 把透明图垫上底色，交回不透明的图；本来就没有透明通道的原样交回。
@@ -175,6 +202,11 @@ pub fn lay_on_backdrop(rgba: &mut [u8]) {
     } else {
         LIGHT_BACKDROP
     };
+    lay_on(rgba, backdrop);
+}
+
+/// 给直通 alpha 的 RGBA 像素垫上这个灰度的底色，垫完全部不透明。
+pub fn lay_on(rgba: &mut [u8], backdrop: u8) {
     for pixel in rgba.chunks_exact_mut(4).filter(|pixel| pixel[3] < 255) {
         let alpha = u32::from(pixel[3]);
         for channel in &mut pixel[..3] {

@@ -84,6 +84,7 @@ pub(super) mod library_scenes;
 mod lookup_scenes;
 mod model_scenes;
 pub(super) mod studio_wall_scene;
+mod take_scenes;
 #[cfg(test)]
 pub(super) use model_scenes::answer_models;
 mod player_scenes;
@@ -136,6 +137,7 @@ fn all() -> impl Iterator<Item = Scene> {
         files_scenes::organize_scenes::SCENES,
         library_scenes::SCENES,
         lookup_scenes::SCENES,
+        take_scenes::SCENES,
         player_scenes::SCENES,
         group_scenes::SCENES,
         image_scenes::SCENES,

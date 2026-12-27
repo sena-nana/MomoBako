@@ -223,3 +223,21 @@ fn listed_commands_are_available_and_unique() {
     assert!(!listed(Command::Undo));
     assert!(listed(Command::SelectAll));
 }
+
+/// 拿出去的几条走同一份取用描述；没有选择时不触发，整库导出只在面板里。
+#[test]
+fn the_taking_shortcuts_follow_the_selection() {
+    let mut harness = list_page();
+    assert_eq!(harness.shortcut("c", CONTROL), 0, "没有选择");
+    harness.shortcut("a", CONTROL);
+    harness.model.take.take_effects();
+    let copied = harness.shortcut("c", CONTROL);
+    assert!(copied > 0 && !harness.model.take.take_effects().is_empty());
+    harness.shortcut("e", CONTROL);
+    assert!(harness.model.take.export.dialog.is_some());
+    assert_eq!(harness.shortcut("c", CONTROL), 0, "对话框开着不触发");
+    harness.shortcut("Escape", PLAIN);
+    assert!(harness.model.take.export.dialog.is_none());
+    let library = Command::ExportLibrary;
+    assert!(library.entry().keys.is_empty() && library.messages(&harness.model).is_some());
+}

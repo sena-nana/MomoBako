@@ -58,7 +58,6 @@ pub(super) const SCENES: &[Scene] = &[
     ("import-eagle-dialog", import_eagle_dialog_scene),
     ("import-eagle-move-dialog", import_eagle_move_dialog_scene),
     ("hardlink-dialog", hardlink_dialog_scene),
-    ("export-dialog", export_dialog_scene),
     ("files-list-mode", || mode_scene(DisplayMode::List)),
     ("files-list-music", music_list_scene),
     ("files-adaptive", || mode_scene(DisplayMode::Adaptive)),
@@ -389,13 +388,6 @@ fn hardlink_dialog_scene() -> ShellViewModel {
     model
 }
 
-/// 导出对话框本身。首页没有入口，场景直接挂导出对话框。
-fn export_dialog_scene() -> ShellViewModel {
-    let mut model = files_base_scene();
-    model.files.present_export();
-    model
-}
-
 fn mode_scene(mode: DisplayMode) -> ShellViewModel {
     let mut model = files_base_scene();
     model.files.display_mode = mode;
@@ -479,7 +471,6 @@ fn file_operation_progress_scene() -> ShellViewModel {
         trash: false,
         smart_folder: false,
         backend_kind: "filesystem".into(),
-        repo_root: REPO_PATH.into(),
         hover_folder: None,
         over_browser: true,
     }));
@@ -627,7 +618,7 @@ fn select_entry(model: &mut ShellViewModel, path: &str) {
 }
 
 /// 文件选中后读到的素材详情：摘要和元数据。
-fn note_selection(model: &mut ShellViewModel, path: &str) {
+pub(super) fn note_selection(model: &mut ShellViewModel, path: &str) {
     let Some(row) = model
         .files
         .rows

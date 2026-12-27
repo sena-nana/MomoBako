@@ -13,7 +13,8 @@ use super::{
     SidebarMessage, WindowAction, admin, archive_page, commands, completion, conditions,
     continue_list, design_page, files, files_view, font_page, group_list, host_events, image_view,
     input, inspect, inspect_view, launch_page, library_views, lookup, model_page, player,
-    plugin_ui, read_page, search_collate, sidebar, status, tree_sync, waveform, workspace_refresh,
+    plugin_ui, read_page, search_collate, sidebar, status, take, tree_sync, waveform,
+    workspace_refresh,
 };
 
 /// 派发一条壳层消息和它引出的后续消息。
@@ -79,6 +80,7 @@ fn step(model: &mut ShellViewModel, message: ShellMessage) -> Option<ShellMessag
         ShellMessage::Continue(message) => continue_list::reduce(model, message),
         ShellMessage::Completion(message) => completion::reduce(model, message),
         ShellMessage::Lookup(message) => lookup::reduce(model, message),
+        ShellMessage::Take(message) => take::reduce(model, message),
         ShellMessage::Host(message) => host_events::reduce(model, message),
         ShellMessage::TreeSync(message) => tree_sync::reduce(model, message),
         ShellMessage::SilentWorkspace(message) => {

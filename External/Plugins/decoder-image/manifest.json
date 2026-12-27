@@ -4,9 +4,10 @@
   "version": "0.1.0",
   "kind": "service",
   "category": "service",
-  "description": "打开 HEIC、AVIF 和相机 RAW。RAW 显示相机写在文件里的预览图，不处理传感器数据。",
+  "description": "打开 HEIC、AVIF 和相机 RAW。RAW 显示相机写在文件里的预览图，不处理传感器数据。导出时能存成 TIFF。",
   "capabilities": [
-    "image-decoder"
+    "image-decoder",
+    "exporter"
   ],
   "enabled": true,
   "sdk": "backend",
@@ -39,6 +40,11 @@
         "rw2",
         "raf"
       ]
+    },
+    "exporter": {
+      "action": "image.encode",
+      "extensions": ["png"],
+      "formats": [{ "id": "tiff", "label": "TIFF", "extension": "tif" }]
     }
   },
   "compat": {

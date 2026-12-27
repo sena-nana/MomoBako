@@ -17,6 +17,9 @@ mod defaults_tests;
 mod design_reader;
 #[cfg(test)]
 mod design_reader_tests;
+mod exporter;
+#[cfg(test)]
+mod exporter_tests;
 mod file_call;
 mod image_decoder;
 #[cfg(test)]
@@ -71,6 +74,7 @@ pub use self::design_reader::{
     draw_design, open_design, plugin_opens_design, retry_design, DesignBoard, DesignFile,
     DesignFont, DesignLayer, DesignLink, DesignPart, DesignPicture, FoundFont,
 };
+pub(crate) use self::exporter::{plugin_exporter, write_with_plugin};
 pub(crate) use self::image_decoder::retry_image_decode;
 pub use self::image_decoder::{decode_image_with_plugin, plugin_decodes, PluginImage};
 pub(crate) use self::page_reader::{book_cover, decode_page as decode_picture};

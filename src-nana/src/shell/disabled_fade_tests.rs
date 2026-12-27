@@ -153,9 +153,9 @@ fn busy_close_buttons_mix_their_ink_over_their_card() {
     let close = harness.node("关闭添加资源库");
     assert_mixed_over_surface(&harness, close, "关闭添加资源库");
 
-    let mut harness = ShellHarness::mount(scene("export-dialog"));
+    let mut harness = ShellHarness::mount(scene("copy-dialog"));
     let close = dialog_close(&harness);
-    assert!(!disabled(&harness, close), "没在导出时关闭位能点");
+    assert!(!disabled(&harness, close), "没在忙时关闭位能点");
     let resting = harness
         .document()
         .context()
@@ -167,7 +167,7 @@ fn busy_close_buttons_mix_their_ink_over_their_card() {
         Some(SemanticColorRole::Faint),
         "关闭位平时是弱色叉号，不被种类配色换成次要文字色"
     );
-    harness.model.files.export.busy = true;
+    harness.model.files.mutating = true;
     harness.model.mark_surface_dirty();
     harness.sync();
     harness.flush();

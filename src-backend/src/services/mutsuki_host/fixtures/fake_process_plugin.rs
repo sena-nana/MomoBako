@@ -229,6 +229,31 @@ fn pack(line: &str, method: &str, asked: &mut std::collections::HashSet<String>)
     Ok(format!("{{\"files\":[{}]}}", replies.join(",")))
 }
 
+/// 假的导出格式：开头写上格式和画质，后面是收到的文件。内容是「坏的」时写不成。
+fn export(line: &str) -> Result<(), String> {
+    let place = |key: &str| value(line, key).unwrap().replace("\\\\", "\\");
+    let source = std::fs::read(place("absolutePath")).unwrap();
+    if source == "坏的".as_bytes() {
+        return Err("这个文件写不成".into());
+    }
+    let mut bytes = format!("{} {}\n", value(line, "format").unwrap(), value(line, "quality").unwrap_or("-")).into_bytes();
+    bytes.extend(source);
+    std::fs::write(place("outputPath"), bytes).unwrap();
+    Ok(())
+}
+
+/// 假的下载：在给的文件夹里写一个文件。名字带「外面」时报一个不在那里的文件。
+fn download(line: &str) -> String {
+    let folder = value(line, "path").unwrap().replace("\\\\", "\\");
+    let place = std::path::Path::new(&folder).join("歌.mp3");
+    std::fs::write(&place, "下载的").unwrap();
+    let place = match value(line, "name") {
+        Some("外面") => std::env::current_exe().unwrap(),
+        _ => place,
+    };
+    format!("{{\"completed\":[{{\"paths\":[\"{}\"]}}]}}", place.to_str().unwrap().replace('\\', "\\\\"))
+}
+
 /// 默认元数据：一批里有名字带 `crash` 的就退出，名字带「拼图」的说有哪几张图能拼，别的都填上歌手。
 fn defaults(line: &str) -> String {
     let paths = line.split("\"path\":\"").skip(1);
@@ -266,6 +291,17 @@ fn main() {
         };
         if value(&line, "method") == Some("image.decode") {
             reply(format!("\"ok\":true,\"output\":{}", decode(&line)));
+            continue;
+        }
+        if value(&line, "method") == Some("export.write") {
+            reply(match export(&line) {
+                Ok(()) => "\"ok\":true,\"output\":{}".into(),
+                Err(error) => format!("\"ok\":false,\"error\":\"{error}\""),
+            });
+            continue;
+        }
+        if value(&line, "method") == Some("online.get") {
+            reply(format!("\"ok\":true,\"output\":{}", download(&line)));
             continue;
         }
         if value(&line, "method") == Some("metadata.defaults.batch") {

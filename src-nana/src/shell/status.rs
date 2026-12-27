@@ -168,7 +168,7 @@ impl StatusState {
 /// 一个操作。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Activity {
-    busy: [bool; 11],
+    busy: [bool; 10],
     /// 正在看的文件：换成别的文件算开始一个操作。
     selection: Option<String>,
 }
@@ -189,10 +189,9 @@ impl Activity {
                 model.files.loading && !follow_up_directory,
                 model.files.mutating,
                 model.tree_sync.running(),
-                // 保存元数据、搜索、导出。
+                // 保存元数据、搜索。
                 model.inspect.saving(),
                 model.inspect.searching,
-                model.files.export.busy,
                 // 智能文件夹的增改删。
                 model.sidebar.smart_draft.busy,
                 // 插件操作、执行仓库动作。结构更新后台重读动作列表不算：
@@ -218,7 +217,8 @@ impl Activity {
     }
 }
 
-/// 不靠忙碌标志、由消息本身表示的操作开始：打开、定位、拖出，选仓库、重试启动和打开智能文件夹。打开、定位和拖出先过守卫（有仓库、有路径、能拖出），守卫拦下的请求不清。
+/// 不靠忙碌标志、由消息本身表示的操作开始：打开、定位，选仓库、重试启动和打开智能文件夹。打开和定位先过守卫（有仓库、有路径），守卫拦下的请求不清；取用
+/// 在真的开始时自己清（`take::hand`）。
 /// 刷新文件夹树看忙碌标志（[`Activity`]），被拦下的点击不清。
 pub(super) fn starts_operation(message: &ShellMessage) -> bool {
     let filled = |text: &str| !text.trim().is_empty();
@@ -230,12 +230,6 @@ pub(super) fn starts_operation(message: &ShellMessage) -> bool {
         }) => *has_repo && filled(absolute_path),
         ShellMessage::Input(InputMessage::RevealEntry { absolute_path }) => filled(absolute_path),
         ShellMessage::Input(InputMessage::OpenExternalUrl { url }) => filled(url),
-        ShellMessage::Input(InputMessage::StartExternalDrag {
-            paths,
-            trash,
-            backend_kind,
-            ..
-        }) => !*trash && backend_kind == "filesystem" && paths.iter().any(|path| filled(path)),
         ShellMessage::SelectWorkspaceRepository(_)
         | ShellMessage::StartupRetry
         | ShellMessage::Sidebar(SidebarMessage::OpenSmartFolder(_)) => true,

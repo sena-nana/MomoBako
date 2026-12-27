@@ -1,0 +1,342 @@
+//! 导出那张卡片写什么：一句话里的几个词、按钮、大概多大、转不了的提醒、进度和结果。
+
+use super::super::ShellViewModel;
+use super::super::inspect_library::format_original_size;
+use super::super::media_formats;
+use super::export::{Done, scope};
+use super::{Pick, estimate, leaf, picks};
+use crate::backend::services::mutsuki_runner::PROTOCOL_ENTRY_TAKE;
+use crate::backend::services::repository::{TakeNaming, TakeResponse, export_formats};
+
+/// 没导成的最多列几个，其余只写数目。
+const MOST_LINES: usize = 5;
+
+/// 「存成」里的一项。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(in crate::shell) struct FormatChoice {
+    /// 没有时照原来的格式。
+    pub id: Option<String>,
+    pub plugin_id: Option<String>,
+    pub label: String,
+    /// 问不问画质。
+    pub quality: bool,
+}
+
+/// 正在导的进度。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::shell) struct ProgressView {
+    pub text: String,
+    pub percent: Option<f32>,
+    pub cancelling: bool,
+}
+
+/// 这张卡片的投影。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::shell) struct ExportView {
+    pub shown: bool,
+    /// 「导出 3 项」。
+    pub button: String,
+    pub format: String,
+    pub formats: Vec<FormatChoice>,
+    pub max_edge: Option<u32>,
+    pub quality: u8,
+    /// 这种格式问不问画质。
+    pub asks_quality: bool,
+    pub place: String,
+    pub archive: bool,
+    pub naming: TakeNaming,
+    /// 整库导出不编号。
+    pub names: bool,
+    pub metadata: bool,
+    pub estimate: String,
+    pub note: String,
+    pub running: Option<ProgressView>,
+    /// 上一次导完了怎么样。
+    pub done: String,
+    pub trouble: Vec<String>,
+    /// 有导出来的东西可以看。
+    pub output: bool,
+}
+
+/// 能存成的格式：原来的、宿主自己写的、插件写的。
+fn formats(model: &ShellViewModel) -> Vec<FormatChoice> {
+    let host = |id: &str, label: &str, quality| FormatChoice {
+        id: Some(id.into()),
+        plugin_id: None,
+        label: label.into(),
+        quality,
+    };
+    let mut formats = vec![
+        FormatChoice {
+            label: "原来的格式".into(),
+            ..FormatChoice::default()
+        },
+        host("jpeg", "JPEG", true),
+        host("png", "PNG", false),
+        host("webp", "WebP", false),
+        host("bmp", "BMP", false),
+    ];
+    let written = export_formats(&model.admin.plugins);
+    formats.extend(written.into_iter().map(|format| FormatChoice {
+        id: Some(format.id),
+        plugin_id: Some(format.plugin_id),
+        label: format.label,
+        quality: format.quality,
+    }));
+    formats
+}
+
+/// 上次选的格式。写它的插件停了或卸了，就照原来的格式。
+pub(super) fn chosen_format(model: &ShellViewModel) -> FormatChoice {
+    let choices = &model.settings.export;
+    let mut formats = formats(model);
+    let found = formats
+        .iter()
+        .position(|format| format.id == choices.format && format.plugin_id == choices.plugin_id);
+    formats.swap_remove(found.unwrap_or(0))
+}
+
+impl ExportView {
+    /// 详情里的那一张。对话框开着时详情里的不动。
+    pub(in crate::shell) fn card(model: &ShellViewModel) -> Self {
+        if model.take.export.dialog.is_some() {
+            return Self::default();
+        }
+        scope(model).map_or_else(Self::default, |paths| Self::of(model, &paths))
+    }
+
+    /// 对话框里的那一张。
+    pub(in crate::shell) fn dialog(model: &ShellViewModel) -> Option<Self> {
+        let paths = model.take.export.dialog.as_ref()?;
+        Some(Self::of(model, paths))
+    }
+
+    fn of(model: &ShellViewModel, paths: &[String]) -> Self {
+        let library = matches!(paths, [path] if path.is_empty());
+        let choices = &model.settings.export;
+        let format = chosen_format(model);
+        let picks = if library {
+            Vec::new()
+        } else {
+            picks(model, paths)
+        };
+        let bytes = (!library)
+            .then(|| {
+                estimate::bytes(
+                    &picks,
+                    format.id.as_deref(),
+                    choices.max_edge,
+                    choices.quality,
+                )
+            })
+            .flatten();
+        let state = &model.take.export;
+        let done = state
+            .done
+            .as_ref()
+            .filter(|done| done.paths == paths && state.running.is_none());
+        let (done_text, trouble) = done.map(outcome).unwrap_or_default();
+        Self {
+            shown: true,
+            button: if library {
+                "导出整个资源库".into()
+            } else {
+                format!("导出 {} 项", paths.len())
+            },
+            note: note(&picks, &format, choices.max_edge.is_some()),
+            // 照原来的格式只改大小时，JPEG 也要重新压一遍，不过不拿它来问。
+            asks_quality: format.quality,
+            format: format.label,
+            formats: formats(model),
+            max_edge: choices.max_edge,
+            quality: choices.quality,
+            place: choices
+                .place
+                .as_deref()
+                .map_or_else(|| "选个文件夹".into(), short_place),
+            archive: choices.archive && choices.place.is_some(),
+            naming: choices.naming,
+            names: !library,
+            metadata: choices.metadata,
+            estimate: bytes.map_or_else(String::new, |bytes| {
+                format!("约 {}", format_original_size(Some(bytes as f64)))
+            }),
+            running: progress(model),
+            done: done_text,
+            trouble,
+            output: done.is_some_and(|done| written(done).is_some()),
+        }
+    }
+}
+
+fn written(done: &Done) -> Option<&TakeResponse> {
+    done.result
+        .as_ref()
+        .ok()
+        .filter(|response| response.output.is_some() && !response.files.is_empty())
+}
+
+/// 路径只写最后两段，太长读不完。
+fn short_place(place: &str) -> String {
+    let mark = if place.contains('\\') { '\\' } else { '/' };
+    let parts = place
+        .split(['\\', '/'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    match parts.as_slice() {
+        [] => place.to_string(),
+        [one] => (*one).to_string(),
+        [.., parent, last] => format!("{parent}{mark}{last}"),
+    }
+}
+
+/// 转不了格式的先说清楚：照原样复制过去。
+fn note(picks: &[Pick], format: &FormatChoice, resize: bool) -> String {
+    if format.id.is_none() && !resize {
+        return String::new();
+    }
+    let cannot = if format.id.is_some() {
+        format!("转不成 {}", format.label)
+    } else {
+        "改不了大小".into()
+    };
+    let others = picks
+        .iter()
+        .filter(|pick| !pick.folder && !pick.is_picture())
+        .collect::<Vec<_>>();
+    match others.as_slice() {
+        [] => String::new(),
+        [one] => {
+            let kind = if media_formats::is_video(&one.extension) {
+                "视频"
+            } else if media_formats::is_sound(&one.extension) {
+                "音频"
+            } else {
+                return format!("「{}」不是图片，{cannot}，会照原样复制过去", one.name);
+            };
+            format!("「{}」是{kind}，{cannot}，会照原样复制过去", one.name)
+        }
+        many => format!("有 {} 个不是图片，{cannot}，会照原样复制过去", many.len()),
+    }
+}
+
+/// 导完以后的一句，和没导成的几行。
+fn outcome(done: &Done) -> (String, Vec<String>) {
+    let response = match &done.result {
+        Ok(response) => response,
+        Err(error) => return (String::new(), vec![error.clone()]),
+    };
+    let mut text = match response.files.len() {
+        0 => String::new(),
+        count => format!(
+            "导出了 {count} 个，{}",
+            format_original_size(Some(response.bytes as f64))
+        ),
+    };
+    // 动图只留第一帧这一类，说一句就够了。
+    let noted = response
+        .files
+        .iter()
+        .filter_map(|file| Some((leaf(&file.source), file.note.as_deref()?)))
+        .collect::<Vec<_>>();
+    match noted.as_slice() {
+        [] => {}
+        [(name, said)] => text.push_str(&format!("。「{name}」{said}")),
+        [(name, said), ..] => {
+            text.push_str(&format!("。{} 个有变化，「{name}」{said}", noted.len()));
+        }
+    }
+    let failed = &response.failed;
+    let mut trouble = failed
+        .iter()
+        .take(MOST_LINES)
+        .map(|failed| format!("「{}」没导出来：{}", leaf(&failed.path), failed.reason))
+        .collect::<Vec<_>>();
+    if failed.len() > MOST_LINES {
+        trouble.push(format!("还有 {} 个没导出来", failed.len() - MOST_LINES));
+    }
+    (text, trouble)
+}
+
+/// 正在导的进度，从任务快照里取。
+fn progress(model: &ShellViewModel) -> Option<ProgressView> {
+    let running = model.take.export.running.as_ref()?;
+    let task = task(model, "export");
+    let text = if running.cancelling {
+        "正在取消".into()
+    } else {
+        task_text("正在导出", task)
+    };
+    Some(ProgressView {
+        text,
+        percent: task.and_then(|task| task.percent),
+        cancelling: running.cancelling,
+    })
+}
+
+type Task = crate::backend::services::repository::TaskProgressSnapshot;
+
+fn task<'a>(model: &'a ShellViewModel, phase: &str) -> Option<&'a Task> {
+    model.task_progress.iter().find(|task| {
+        task.protocol_id == PROTOCOL_ENTRY_TAKE && task.phase.as_deref() == Some(phase)
+    })
+}
+
+/// 「正在导出 3/10，晨雾山谷.png」。
+fn task_text(what: &str, task: Option<&Task>) -> String {
+    let Some(task) = task else {
+        return what.to_string();
+    };
+    let mut text = what.to_string();
+    if let Some((current, total)) = task.current.zip(task.total).filter(|(_, total)| *total > 1) {
+        text.push_str(&format!(" {}/{total}", (current + 1).min(total)));
+    }
+    if let Some(label) = task.label.as_deref().filter(|label| !label.is_empty()) {
+        text.push_str(&format!("，{label}"));
+    }
+    text
+}
+
+/// 正在备要交出去的文件时写什么。没有在备、或者一下子就好用不着说的，为空。
+pub(in crate::shell) fn preparing_text(model: &ShellViewModel) -> String {
+    if model.take.preparing.is_none() {
+        return String::new();
+    }
+    task(model, "stage").map_or_else(String::new, |task| task_text("正在备文件", Some(task)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_show_their_last_two_parts() {
+        assert_eq!(short_place("C:\\Users\\我\\桌面\\交付"), "桌面\\交付");
+        assert_eq!(short_place("/home/a/b.zip"), "a/b.zip");
+        assert_eq!(short_place("D:\\"), "D:");
+    }
+
+    #[test]
+    fn what_cannot_be_converted_is_said_first() {
+        let jpeg = FormatChoice {
+            id: Some("jpeg".into()),
+            label: "JPEG".into(),
+            ..FormatChoice::default()
+        };
+        let pick = |name: &str, extension: &str| Pick {
+            name: name.into(),
+            extension: extension.into(),
+            ..Pick::default()
+        };
+        let video = pick("晨雾山谷", "mp4");
+        assert_eq!(
+            note(&[video.clone(), pick("人物", "png")], &jpeg, false),
+            "「晨雾山谷」是视频，转不成 JPEG，会照原样复制过去"
+        );
+        assert_eq!(
+            note(&[video.clone(), pick("说明", "txt")], &jpeg, false),
+            "有 2 个不是图片，转不成 JPEG，会照原样复制过去"
+        );
+        assert_eq!(note(&[video], &FormatChoice::default(), false), "");
+    }
+}

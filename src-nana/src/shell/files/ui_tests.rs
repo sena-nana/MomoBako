@@ -351,28 +351,6 @@ fn tag_draft_submits_through_the_inspect_draft() {
     assert_eq!(model.inspect.draft_tags().len(), 1, "空标签不加");
 }
 
-#[test]
-fn archive_export_without_a_path_asks_for_one_first() {
-    let mut model = library();
-    model.files.present_export();
-    model.reduce(ShellMessage::Files(FilesMessage::SubmitExport));
-    assert!(
-        model
-            .files
-            .take_effects()
-            .iter()
-            .all(|effect| !matches!(effect, FilesEffect::ExportArchive { .. }))
-    );
-    let commands = model.input.take_platform_commands(WindowId(1), false);
-    assert!(
-        commands
-            .iter()
-            .any(|command| matches!(command, WindowCommand::OpenFileDialog { .. })),
-        "没有保存位置时先弹系统保存对话框：{commands:?}"
-    );
-    assert!(model.files.export.error.is_empty());
-}
-
 /// 回收站里双击文件留在列表：预览页不换上，
 /// 已经单击选中的那一条不再读一次详情。双击文件夹仍按回收站位置进入目录。
 #[test]

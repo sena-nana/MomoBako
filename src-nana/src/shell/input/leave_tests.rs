@@ -35,7 +35,6 @@ fn begin() -> InputMessage {
         trash: false,
         smart_folder: false,
         backend_kind: "filesystem".into(),
-        repo_root: "C:\\repo".into(),
         hover_folder: None,
         over_browser: true,
     }

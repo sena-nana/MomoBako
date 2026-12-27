@@ -11,7 +11,6 @@ use std::{
     hash::{Hash, Hasher},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
-    process::Command,
     sync::{Arc, Mutex, OnceLock},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -75,6 +74,7 @@ mod sync_hardlink;
 mod sync_incremental;
 mod sync_metadata;
 mod sync_moves;
+mod take;
 #[cfg(test)]
 mod test_plugin;
 pub(crate) mod test_support;
@@ -121,6 +121,7 @@ pub(crate) use self::playback::download_playlist_with_progress_cancellable;
 pub(crate) use self::plugin::extract_zip_plugin;
 pub(crate) use self::plugin::plugin_data_dir;
 pub(crate) use self::plugin::runtime_plugins_dir;
+pub(crate) use self::plugin::ExporterContribution;
 use self::plugin::{
     apply_plugin_settings, broken_plugin_manifest, ensure_plugin_data_dir,
     ensure_repository_backend_runtime_available, is_source_plugin, load_plugin_config_values,
@@ -129,9 +130,10 @@ use self::plugin::{
     resolve_plugin_manifest_dependencies, shutdown_helper_state_dir,
 };
 pub(crate) use self::plugin::{
-    archive_reader_of, asset_reader_of, design_reader_of, image_decoder_of, page_reader_of,
-    text_reader_of, work_reader_of,
+    archive_reader_of, asset_reader_of, design_reader_of, exporter_of, image_decoder_of,
+    page_reader_of, text_reader_of, work_reader_of,
 };
+pub use self::plugin::{export_formats, ExportFormat};
 #[cfg(test)]
 use self::plugin::{is_repository_backend_plugin, parse_plugin_manifest};
 pub use self::plugin::{PLUGIN_UI_CALL_TIMEOUT, PLUGIN_UI_REQUEST_LIMIT};
@@ -162,6 +164,7 @@ use self::sync_incremental::{
 };
 use self::sync_metadata::*;
 use self::sync_moves::*;
+pub(crate) use self::take::{clear_staging, free_bytes, Take};
 #[cfg(test)]
 pub(crate) use self::test_plugin::{
     call_local_filesystem, disable_local_filesystem_adapter, enable_local_filesystem_adapter,

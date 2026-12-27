@@ -51,7 +51,7 @@
 - Current repository-management implementation follows the backend MVVM split above:
   - repository-management orchestration lives in the dedicated application service
   - repository query, file-browser, playback/preview, plugin/cache, playlist/smart-folder/revision/action flows are routed through application services before entering the repository runtime
-  - create/import/attach/delete/relocate/backend-config/cache-config/export/sync logic lives in the repository-management service module
+  - create/import/attach/delete/relocate/backend-config/cache-config/sync logic lives in the repository-management service module
   - snapshot/search/playback/file-browser logic lives in dedicated `services/repository/*` modules
   - repository-domain regression tests live in `src-backend/src/tests/repository/*` and `src-backend/src/services/repository/internal_tests.rs`; external asset import and playback preparation run from the centralized test tree
 
@@ -97,17 +97,20 @@
 - `DELETE /repositories/{repoId}`
   - Remove a repository from registry without deleting user files.
   - Also clears application-managed state for that `repoId` when it lives under MomoBako's service storage.
-- `POST /repositories/{repoId}:export`
-  - Export repository to an archive or upload it to Git
-  - Request:
-    - `repoId`
-    - `target`: `archive` | `git`
-    - `archive.format`: `zip` | `7z` | `tar`
-    - `archive.outputPath`
-    - `archive.compression`: `none` | `fast` | `balanced` | `maximum`
-    - `archive.encrypt` and optional `archive.password`
-    - `git.remote`, `git.branch`, `git.message`
-  - Response includes repository summary, target, output path or Git target, and result message
+- `POST /repositories/{repoId}/entries:take`
+  - The one way things leave the library: copy, drag out, open with a program and export all describe what they want here. Task `momobako.entry.take`; it holds no write lock and never changes the library.
+  - Request: `{ repoId, items: [{ path, download? }], convert?, picture?, target }`
+    - `items` keep their order. `path` is relative to the library; a folder means everything below it, `archive.zip//inner` a file inside an archive, and an empty `path` the whole library (`.momo` is never included).
+    - `download: { pluginId, method, payload }` is the Source's own download action for an online entry. It is called with `destination: { kind: "localFolder", path }` pointing at a temporary folder, only when the entry has no local file, and the reported `paths` / `completed[].paths` are used.
+    - `convert: { format?, pluginId?, maxEdge?, quality? }`. `format` is `png`, `jpeg`, `webp`, `bmp`, or with `pluginId` a format of that plugin's `contributes.exporter`. Without `format` a picture keeps its own format and only `maxEdge` applies. Pictures are never enlarged. `quality` (1-100, default 85) applies to JPEG and to plugin formats that ask for it; WebP is written lossless.
+    - `picture: true` additionally writes the only item as an sRGB PNG (longer edge at most 8192) for the clipboard.
+    - `target` is one of `{ kind: "staging" }`, `{ kind: "folder", path, naming, metadata }`, `{ kind: "archive", path, naming, metadata }`. `naming` is `original`, `numbered` (`01.jpg`) or `numberedOriginal` (`01 name.jpg`) and numbers the chosen items, not the files inside a chosen folder. `metadata: true` adds `素材信息.json` with each file's tags, rating, note and source.
+  - Response: `{ output?, files: [{ source, path, converted, note? }], failed: [{ path, reason }], bytes, picture? }`. `output` is the folder or ZIP that was written. A folder or archive target counts one entry per file; `staging` one per item, and an item that needs no work is answered with its own place on disk instead of a copy.
+  - Progress: `{ phase, label, current, total, percent? }`. `phase` is `stage` or `export`, `label` the file being worked on; `percent` is left out when there is only one file.
+  - Conversion turns pictures upright by EXIF, lays transparent ones on white for JPEG, takes the first frame of an animation (with a `note`), and keeps an embedded RGB or grey ICC profile where the format can carry one (BMP and the clipboard picture are converted to sRGB). A picture already in the wanted format and size is copied byte for byte. Files that are no pictures are copied unchanged with a `note`. One file that fails does not stop the others.
+  - Nothing is ever overwritten: a taken name gets ` (2)`, also inside the ZIP and for the ZIP itself. Names are made safe for Windows (`<>:"/\|?*`, control characters, reserved device names, trailing dots and spaces, length); links that lead out of the library are reported as failed.
+  - The destination must be an absolute path outside the library. Free space is checked first, and a full disk ends the task with an error that says how much is missing. Cancelling removes the unfinished file (for a ZIP the whole ZIP) and keeps finished files in a folder.
+  - Staged files live in `take/` of the service root. They stay for the program that receives them, are deleted after a day at startup, and the oldest go first when they exceed 4 GB; one request may not stage more than that.
 - `POST /repositories/{repoId}:sync`
   - Trigger incremental scan and emit filesystem events
   - Response keeps the existing `SyncResult` counters: `scannedFiles`, `createdAssets`, `updatedAssets`, `deletedAssets`, `createdEvents`, plus `hardlinkCandidates`
@@ -613,6 +616,11 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
     - The ordinary 30 second call limit applies. The host remembers a file that failed and its reason, and does not send it again at that `maxEdge` for 10 minutes, unless the file changes, the user refreshes its thumbnail, or plugins are reloaded. A file that ended or timed out the process, or got an unreadable response, is not sent again at any size and does not expire, so one bad file cannot use up the plugin's restarts.
     - Palettes of plugin-decoded images are taken from the generated thumbnail (`thumbnailPalette`), not during sync.
     - The bundled `momobako.decoder.image` covers HEIC, HEIF, AVIF and camera RAW (the preview JPEG embedded in the RAW file, not a development of the sensor data).
+  - Process plugins may declare `contributes.exporter: { action, extensions[], formats: [{ id, label, extension, quality? }] }` to write formats the host cannot. PNG, JPEG, WebP and BMP are the host's own.
+    - The rules of `imageDecoder` apply: `runtime: "process"` only, `readRepository` required, a broken declaration is not used and its reason is logged and shown. `id` and `extension` are lower-case letters and digits, `id` is unique in the plugin and may not be one of the host's (`png`, `jpeg`, `jpg`, `webp`, `bmp`).
+    - `extensions` are the files the plugin can read. When `png` is among them the host hands every picture it can open itself as an upright PNG, already shrunk, with its ICC profile; other files are handed as they are and only when their extension is listed.
+    - Input of `action`: `{ absolutePath, format, quality?, outputPath }`. `quality` is sent when the format declares `quality: true`. The plugin writes the result to `outputPath`, a host-owned temporary file without an extension of at most 1 GB. The output value is ignored; a failure is an error the user can read. The ordinary 30 second limit applies.
+    - The bundled `momobako.decoder.image` writes TIFF this way.
   - Process plugins may declare `contributes.pageReader: { listAction, extractAction, extensions[], archives[]? }` to open books made of pictures, one picture a page. The reading page, prefetching and covers all go through it.
     - The rules of `imageDecoder` apply: `runtime: "process"` only, `readRepository` required, a broken declaration is not used and its reason is logged and shown, and a bundled plugin wins over others.
     - `extensions` are always read as books (`cbz`). `archives` are ordinary containers (`zip`): one is a book only when its metadata has a `pageCount` above 0, which the plugin's own `metadataDefaults` fills when it recognises one. Other archives open as folders (`archiveReader`).
@@ -702,7 +710,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
   - `dependencyStatus` resolves manifest `requires` and `optional` against current runtime-discovered plugins, including legacy plugin IDs. Missing or disabled required dependencies mark the plugin unavailable/disabled with `disableReason`; missing or disabled optional dependencies keep the plugin usable but set `degraded` with `degradationReason`.
   - `permissions` are enforced by the host: a call or host task that needs a permission the manifest does not declare is refused before it runs (see [插件权限](#插件权限)). What the host cannot control is listed there too.
     - A parser (`contributes.parser.action` or `contributes.metadataDefaults.action`) must declare `readRepository` (or the wider `filesystem:read`). Without it the host does not call the parser, so it never receives a file path: the reason is logged, reported for the files only that parser can read, and shown as the plugin's `degradationReason`.
-    - An image decoder (`contributes.imageDecoder`), a page reader (`contributes.pageReader`), a text reader (`contributes.textReader`), a font reader (`contributes.fontReader`), a model reader (`contributes.modelReader`), an archive reader (`contributes.archiveReader`), a design reader (`contributes.designReader`) and a work reader (`contributes.workReader`) must declare the same permission, for the same reason.
+    - An image decoder (`contributes.imageDecoder`), a page reader (`contributes.pageReader`), a text reader (`contributes.textReader`), a font reader (`contributes.fontReader`), a model reader (`contributes.modelReader`), an archive reader (`contributes.archiveReader`), a design reader (`contributes.designReader`), a work reader (`contributes.workReader`) and an exporter (`contributes.exporter`) must declare the same permission, for the same reason.
     - This limits what the host hands over. A plugin runs as its own process and can still read and write the disk or use the network by itself; the host cannot stop that, so only install plugins you trust.
   - Backend plugins that answer plugin UI calls declare `contributes.uiHandler` (see [插件界面调用](#插件界面调用)); it is independent of `contributes.ui`.
   - Backend plugin IDs are normalized to the `momobako.*` namespace; legacy `builtin.*` IDs remain accepted when reading existing repositories

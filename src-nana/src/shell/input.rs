@@ -133,6 +133,17 @@ pub enum HostDragPhase {
     Drop,
 }
 
+/// 取用要问的：导出到哪，用哪个软件打开。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TakeDialog {
+    Folder,
+    /// 写成一个压缩包，`name` 是默认的文件名。
+    Archive {
+        name: String,
+    },
+    Program,
+}
+
 /// 归约后要交给平台窗口的命令。窗口编号在 `update` 里补上。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PendingHostCommand {
@@ -149,10 +160,7 @@ pub enum PendingHostCommand {
         plugin_name: String,
     },
     OpenEagleLibraryDialog,
-    OpenRepositoryExportDialog {
-        file_name: Option<String>,
-        extension: String,
-    },
+    OpenTakeDialog(TakeDialog),
     OpenImportFolderDialog,
     OpenImportArchiveDialog,
     /// 主窗口进入或退出全屏。
@@ -171,7 +179,6 @@ pub enum InputMessage {
         trash: bool,
         smart_folder: bool,
         backend_kind: String,
-        repo_root: String,
         hover_folder: Option<String>,
         over_browser: bool,
     },
@@ -266,12 +273,6 @@ pub enum InputMessage {
     OpenExternalUrl {
         url: String,
     },
-    StartExternalDrag {
-        paths: Vec<String>,
-        trash: bool,
-        backend_kind: String,
-        repo_root: String,
-    },
     ConfirmCloseAnswer(bool),
     FileDialogCompleted {
         request_id: u64,
@@ -311,8 +312,8 @@ struct InternalSession {
     last_y: f32,
     paths: Vec<String>,
     delegated: bool,
-    repo_root: String,
-    backend_kind: String,
+    /// 能移到资源库里别的文件夹。不能的只能拖出去。
+    movable: bool,
 }
 
 /// 最近一次指针或按键事件按着的修饰键。运行时路由完输入以后由宿主记下（文档不保留修饰键），
@@ -396,7 +397,6 @@ pub struct InputState {
     pub pending_attach: bool,
     pub pending_close: bool,
     pub host_requests: Vec<HostRequest>,
-    pub external_drag_result: Option<bool>,
     pub sidebar_dragging: bool,
     pub sidebar_resize_dirty: bool,
     pub live_gesture: Option<LiveGesture>,
@@ -540,17 +540,10 @@ impl InputState {
             .push(PendingHostCommand::OpenImportArchiveDialog);
     }
 
-    /// 排队资源库压缩包的保存对话框。取消时不调用导出协议。
-    pub(crate) fn queue_repository_export_dialog(
-        &mut self,
-        file_name: Option<String>,
-        extension: String,
-    ) {
+    /// 排队取用的对话框，结果回到 `take`。
+    pub(crate) fn queue_take_dialog(&mut self, dialog: TakeDialog) {
         self.host_commands
-            .push(PendingHostCommand::OpenRepositoryExportDialog {
-                file_name,
-                extension,
-            });
+            .push(PendingHostCommand::OpenTakeDialog(dialog));
     }
 
     /// 把排队命令换成当前窗口的平台命令。
@@ -602,12 +595,9 @@ impl InputState {
                     id,
                     request: support::eagle_library_folder_request(),
                 }),
-                PendingHostCommand::OpenRepositoryExportDialog {
-                    file_name,
-                    extension,
-                } => Some(WindowCommand::OpenFileDialog {
+                PendingHostCommand::OpenTakeDialog(dialog) => Some(WindowCommand::OpenFileDialog {
                     id,
-                    request: support::repository_export_save_request(file_name, &extension),
+                    request: support::take_request(dialog),
                 }),
                 PendingHostCommand::OpenImportFolderDialog => Some(WindowCommand::OpenFileDialog {
                     id,
@@ -650,7 +640,6 @@ impl InputState {
 
     /// 把本机上的这些文件拖给别的程序。
     pub(super) fn drag_out(&mut self, paths: Vec<String>) {
-        self.external_drag_result = None;
         self.host_requests
             .push(HostRequest::Input(HostInputRequest::DragOut { paths }));
     }

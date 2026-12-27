@@ -182,10 +182,9 @@ fn begin_entry_drag(
     let trash = model.workspace.panel == WorkspacePanel::Trash;
     let smart_folder = model.workspace.panel == WorkspacePanel::SmartFolder;
     let backend_kind = repository.map(drag_backend_kind).unwrap_or_default();
-    let repo_root = repository.map(|item| item.path.clone()).unwrap_or_default();
     if !writable || trash || smart_folder || backend_kind != "filesystem" {
         eprintln!(
-            "Nana 实况拖动被拒绝：writable={writable} trash={trash} smart={smart_folder} kind={backend_kind}"
+            "Nana 这里的东西只能拖出去，不能移动：writable={writable} trash={trash} smart={smart_folder} kind={backend_kind}"
         );
     }
     let selected = model.files.selected_paths().to_vec();
@@ -198,7 +197,6 @@ fn begin_entry_drag(
         trash,
         smart_folder,
         backend_kind,
-        repo_root,
         hover_folder,
         over_browser,
     }));

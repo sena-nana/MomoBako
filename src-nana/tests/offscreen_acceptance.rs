@@ -813,6 +813,13 @@ fn scene_labels(scene_id: &str, page: &ShellPage) -> &'static [&'static str] {
             "批量改名",
         ],
         "files-manual-group" => &["组 · 3 项", "拆开这一组"],
+        "live-take" => &["复制", "用平时的软件打开", "合成一组", "导出 3 项"],
+        "take-exporting" => &["正在导出 2/3，植物速写.png", "取消"],
+        "take-exported" => &["看看导出来的", "导出 3 项"],
+        "take-preparing" => &["正在备文件，晴天.mp3", "取消"],
+        "live-open-with" => &["用 Photoshop 打开", "找别的软件", "只用这一次"],
+        "export-dialog" => &["导出 1 项", "关闭"],
+        "export-library" => &["导出整个资源库"],
         "lookup-idle" => &[
             "在 MusicBrainz 查信息",
             "会发送标题、艺术家和专辑，不发送文件名和路径。",
