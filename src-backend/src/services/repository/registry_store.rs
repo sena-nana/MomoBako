@@ -6,12 +6,14 @@ mod backend;
 mod initialize;
 mod migration;
 mod netease_cache;
+mod repository_id;
 mod upgrade;
 
 pub(super) use backend::*;
 pub(super) use initialize::*;
 pub(super) use migration::*;
 pub(super) use netease_cache::*;
+pub(super) use repository_id::*;
 pub(super) use upgrade::*;
 
 pub(super) fn infer_repository_name(repo_root: &Path) -> String {

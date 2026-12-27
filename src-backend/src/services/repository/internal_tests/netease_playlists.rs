@@ -221,8 +221,9 @@ fn configure_netease_repository_cache_updates_registry_metadata_and_moves_state(
         &backend,
     )
     .expect("registry entry should be stored");
-    let old_meta_dir =
-        repository_state_storage_dir(&service_root, "netease-one").join(REPO_META_DIR);
+    let old_meta_dir = repository_state_storage_dir(&service_root, "netease-one")
+        .unwrap()
+        .join(REPO_META_DIR);
     fs::create_dir_all(old_meta_dir.join("indexes")).expect("old index dir should be created");
     fs::write(old_meta_dir.join("indexes").join("legacy.json"), "{}")
         .expect("old index should be written");

@@ -2,7 +2,12 @@
 
 use super::*;
 
-fn log_repository_management(level: &str, action: &str, message: &str, context: serde_json::Value) {
+pub(super) fn log_repository_management(
+    level: &str,
+    action: &str,
+    message: &str,
+    context: serde_json::Value,
+) {
     crate::app_log!(level, "repository.management", action, message, context);
 }
 
@@ -39,7 +44,8 @@ pub(super) fn create_repository(
     }
     let repo_id = request
         .repo_id
-        .unwrap_or_else(|| slugify_repo_id(&request.name, &request.path));
+        .unwrap_or_else(|| new_repository_id(&request.name, &request.path));
+    check_repository_id(&repo_id)?;
     let repo_root =
         normalize_repository_root_for_backend(&state.root, &request.path, &backend, false)?;
     let seed = RepositorySeed {
@@ -124,6 +130,8 @@ pub(super) fn import_repository(
         let raw = fs::read_to_string(&metadata_path).map_err(io_error)?;
         let metadata =
             serde_json::from_str::<RepositoryMetadataFileImport>(&raw).map_err(json_error)?;
+        // 编号是文件夹里带来的，要在写任何东西以前核对。
+        check_repository_id(&metadata.repo_id)?;
         rewrite_repository_metadata_if_needed(
             &state.root,
             &metadata_path,
@@ -138,7 +146,7 @@ pub(super) fn import_repository(
     let repo_id = imported_metadata
         .as_ref()
         .map(|metadata| metadata.repo_id.clone())
-        .unwrap_or_else(|| slugify_repo_id(&request.name, &request.path));
+        .unwrap_or_else(|| new_repository_id(&request.name, &request.path));
     let repo_name = imported_metadata
         .as_ref()
         .and_then(|metadata| metadata.name.as_ref())
@@ -238,127 +246,6 @@ pub(super) fn attach_repository_folder(
     } else {
         create_repository(state, mutation)
     }
-}
-
-pub(super) fn delete_repository(
-    state: &RepositoryState,
-    request: RepositoryDeleteRequest,
-) -> Result<(), String> {
-    state.ensure_initialized()?;
-    log_repository_management(
-        "info",
-        "deleteStart",
-        "开始删除资源库。",
-        serde_json::json!({
-            "repoId": request.repo_id.as_str(),
-            "mode": format!("{:?}", request.mode),
-        }),
-    );
-    let repo = state.load_repository_record(&request.repo_id)?;
-    delete_repository_files(state, &repo, request.mode)?;
-    let registry = open_registry_connection(&state.registry_path)?;
-    registry
-        .execute(
-            "DELETE FROM repositories WHERE repo_id = ?1",
-            [&request.repo_id],
-        )
-        .map_err(db_error)?;
-    gather::forget_library(state, &request.repo_id)?;
-    log_repository_management(
-        "info",
-        "deleteSuccess",
-        "资源库删除完成。",
-        serde_json::json!({
-            "repoId": repo.summary.repo_id.as_str(),
-            "path": repo.summary.path.as_str(),
-        }),
-    );
-    Ok(())
-}
-
-fn delete_repository_files(
-    state: &RepositoryState,
-    repo: &RepositoryRecord,
-    mode: RepositoryDeleteMode,
-) -> Result<(), String> {
-    match mode {
-        RepositoryDeleteMode::RecordOnly => Ok(()),
-        RepositoryDeleteMode::DeleteMetadata => delete_repository_metadata(state, repo),
-        RepositoryDeleteMode::DeleteFolder => delete_repository_folder(state, repo),
-    }
-}
-
-fn delete_repository_metadata(
-    state: &RepositoryState,
-    repo: &RepositoryRecord,
-) -> Result<(), String> {
-    let repo_root = PathBuf::from(&repo.summary.path);
-    // 做完以前不让后台再打开库，不然会删到一半失败。
-    let _root_paused = search_index::pause(&repo_root)?;
-    let managed_repo_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id);
-    let _managed_paused = search_index::pause(&managed_repo_dir)?;
-    if backend_uses_repository_root_metadata(
-        &state.root,
-        &repo_root,
-        &repo.backend_record.plugin_id,
-    ) {
-        if !repo_root.is_dir() {
-            return Err("repository metadata directory is unavailable because the repository folder is missing".to_string());
-        }
-        remove_directory_if_exists(&repository_meta_dir(&repo_root))?;
-        remove_directory_if_exists(&legacy_repository_meta_dir(&repo_root))?;
-        return Ok(());
-    }
-
-    let managed_metadata_dir = managed_repo_dir.join(REPO_META_DIR);
-    remove_directory_if_exists(&managed_metadata_dir)?;
-    remove_empty_directory_chain(
-        &managed_repo_dir,
-        &repository_state_storage_root(&state.root),
-    )?;
-    Ok(())
-}
-
-fn delete_repository_folder(
-    state: &RepositoryState,
-    repo: &RepositoryRecord,
-) -> Result<(), String> {
-    let repo_root = PathBuf::from(&repo.summary.path);
-    if !repo_root.is_dir() {
-        return Err("repository folder is not available for deletion".to_string());
-    }
-    let storage_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id);
-    // 做完以前不让后台再打开库，不然会删到一半失败。
-    let _root_paused = search_index::pause(&repo_root)?;
-    let _storage_paused = search_index::pause(&storage_dir)?;
-    fs::remove_dir_all(&repo_root).map_err(io_error)?;
-    remove_directory_if_exists(&storage_dir)?;
-    Ok(())
-}
-
-fn remove_directory_if_exists(path: &Path) -> Result<(), String> {
-    if path.exists() {
-        fs::remove_dir_all(path).map_err(io_error)?;
-    }
-    Ok(())
-}
-
-fn remove_empty_directory_chain(path: &Path, stop_at: &Path) -> Result<(), String> {
-    let mut current = path.to_path_buf();
-    while current != stop_at && current.starts_with(stop_at) {
-        if current.exists() {
-            let is_empty = fs::read_dir(&current).map_err(io_error)?.next().is_none();
-            if !is_empty {
-                break;
-            }
-            fs::remove_dir(&current).map_err(io_error)?;
-        }
-        let Some(parent) = current.parent() else {
-            break;
-        };
-        current = parent.to_path_buf();
-    }
-    Ok(())
 }
 
 pub(super) fn relocate_repository(
@@ -573,7 +460,7 @@ pub(super) fn configure_netease_repository_cache(
     )?;
     hide_repository_meta_dir(&storage_paths.metadata_dir);
 
-    let old_state_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id);
+    let old_state_dir = repository_state_storage_dir(&state.root, &repo.summary.repo_id)?;
     let old_metadata_dir = old_state_dir.join(REPO_META_DIR);
     let mut migration = NeteaseRepositoryCacheMigrationSummary::empty();
     if old_metadata_dir.exists() && old_metadata_dir != storage_paths.metadata_dir {

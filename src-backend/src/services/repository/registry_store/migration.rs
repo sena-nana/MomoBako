@@ -118,21 +118,25 @@ pub(in super::super) fn migrate_netease_repository_records(
             }
         }
 
-        let storage = ensure_repository_storage_paths(
+        // 一个资源库的文件夹有问题，不能让别的资源库也打不开。
+        let written = ensure_repository_storage_paths(
             service_root,
             &repo_id,
             Path::new(&path),
             NETEASE_CLOUD_MUSIC_PLUGIN_ID,
-        )?;
-        if let Err(error) = write_repository_metadata(
-            &storage.metadata_dir,
-            &repo_id,
-            &name,
-            Path::new(&path),
-            NETEASE_CLOUD_MUSIC_PLUGIN_ID,
-            &config,
-            Some(created_at),
-        ) {
+        )
+        .and_then(|storage| {
+            write_repository_metadata(
+                &storage.metadata_dir,
+                &repo_id,
+                &name,
+                Path::new(&path),
+                NETEASE_CLOUD_MUSIC_PLUGIN_ID,
+                &config,
+                Some(created_at),
+            )
+        });
+        if let Err(error) = written {
             crate::app_log!(
                 "warn",
                 "repository.migration",

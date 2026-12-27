@@ -33,6 +33,7 @@ mod cancellation;
 mod candidates;
 mod conditions;
 mod contracts;
+mod deletion;
 mod discovery;
 pub mod eagle_import;
 mod entry_names;

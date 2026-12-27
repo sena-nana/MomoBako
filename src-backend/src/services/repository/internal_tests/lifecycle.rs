@@ -350,7 +350,7 @@ fn delete_repository_record_only_removes_registry_and_keeps_disk_data() {
     let (state, root, repo_root, _thumbnail_root) = create_test_state("delete-repo-record-only");
     let repo_id = create_repository_for_path(&state, &repo_root);
     let metadata_dir = repo_root.join(REPO_META_DIR);
-    let managed_state_dir = repository_state_storage_dir(&state.root, &repo_id);
+    let managed_state_dir = repository_state_storage_dir(&state.root, &repo_id).unwrap();
     fs::create_dir_all(managed_state_dir.join("cache"))
         .expect("managed state dir should be created");
     fs::write(managed_state_dir.join("cache/index.json"), "{}")
@@ -434,7 +434,8 @@ fn delete_repository_delete_metadata_removes_managed_state_dir_for_uri_repo() {
         &backend,
     )
     .expect("registry entry should be stored");
-    let managed_state_dir = repository_state_storage_dir(&service_root, "netease-delete-metadata");
+    let managed_state_dir =
+        repository_state_storage_dir(&service_root, "netease-delete-metadata").unwrap();
     let metadata_dir = managed_state_dir.join(REPO_META_DIR);
     fs::create_dir_all(metadata_dir.join("indexes"))
         .expect("managed metadata indexes should be created");
@@ -461,7 +462,7 @@ fn delete_repository_delete_metadata_removes_managed_state_dir_for_uri_repo() {
 fn delete_repository_delete_folder_removes_repository_root_and_managed_state() {
     let (state, root, repo_root, _thumbnail_root) = create_test_state("delete-repo-folder");
     let repo_id = create_repository_for_path(&state, &repo_root);
-    let managed_state_dir = repository_state_storage_dir(&state.root, &repo_id);
+    let managed_state_dir = repository_state_storage_dir(&state.root, &repo_id).unwrap();
     fs::create_dir_all(managed_state_dir.join("cache"))
         .expect("managed state dir should be created");
     fs::write(managed_state_dir.join("cache/index.json"), "{}")
@@ -652,4 +653,136 @@ fn clear_recent_access_history_resets_all_last_accessed_at() {
     assert_eq!(remaining_recent_count, 0);
     drop(connection);
     fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
+/// 按请求以外的办法登记一个编号不合规的资源库，像以前的版本留下的。
+fn register_old_repository(state: &RepositoryState, repo_root: &Path, repo_id: &str) {
+    install_local_filesystem_test_plugin(state);
+    fs::create_dir_all(repo_root).unwrap();
+    let backend = RepositoryBackendRecord {
+        plugin_id: LOCAL_FILESYSTEM_PLUGIN_ID.to_string(),
+        config: serde_json::json!({}),
+    };
+    let seed = RepositorySeed {
+        repo_id,
+        name: "旧的",
+        root_path: "",
+        status: "ready",
+    };
+    initialize_repository_directory(&state.root, repo_root, &seed, &backend).unwrap();
+    let registry = Connection::open(&state.registry_path).unwrap();
+    registry
+        .execute(
+            "INSERT INTO repositories VALUES (?1, '旧的', ?2, ?3, '{}', 'ready', ?4, ?4)",
+            params![
+                repo_id,
+                repo_root.to_string_lossy(),
+                LOCAL_FILESYSTEM_PLUGIN_ID,
+                now_rfc3339()
+            ],
+        )
+        .unwrap();
+}
+
+fn delete_folder(state: &RepositoryState, repo_id: &str) -> Result<(), String> {
+    state.delete_repository(RepositoryDeleteRequest {
+        repo_id: repo_id.to_string(),
+        mode: RepositoryDeleteMode::DeleteFolder,
+    })
+}
+
+/// 文件夹里带来的编号、请求里的编号都要合规才登记，不合规的什么也不写。
+#[test]
+fn an_unsafe_repository_id_is_never_registered() {
+    let (state, root, repo_root, _) = create_test_state("unsafe-repo-id");
+    install_local_filesystem_test_plugin(&state);
+    let request = |repo_id: Option<&str>| RepositoryMutationRequest {
+        repo_id: repo_id.map(str::to_string),
+        name: "库".to_string(),
+        path: repo_root.to_string_lossy().to_string(),
+        backend_plugin_id: None,
+        backend_config: None,
+        skip_initial_sync: true,
+    };
+    for id in ["..", "../x", "a/b", "a\\b", "C:x", "con", "a.", ""] {
+        assert!(state.create_repository(request(Some(id))).is_err(), "{id}");
+        assert!(!repository_meta_dir(&repo_root).exists(), "{id}");
+    }
+    let meta = repository_meta_dir(&repo_root);
+    fs::create_dir_all(&meta).unwrap();
+    for id in ["..", "a/../../b", "x\\y", "/etc"] {
+        let written = serde_json::json!({ "repoId": id, "rootPath": "/elsewhere" }).to_string();
+        fs::write(meta.join(REPO_METADATA_FILE_NAME), &written).unwrap();
+        assert!(state.import_repository(request(None)).is_err(), "{id}");
+        let folder = RepositoryFolderRequest {
+            path: repo_root.to_string_lossy().to_string(),
+        };
+        assert!(state.attach_repository_folder(folder).is_err(), "{id}");
+        let left = fs::read_to_string(meta.join(REPO_METADATA_FILE_NAME)).unwrap();
+        assert_eq!(left, written, "{id}");
+    }
+    assert!(state.list_repositories().unwrap().is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// 以前登记的编号不合规时，库照样打得开；连文件夹删也只删它自己的。
+#[test]
+fn an_old_unsafe_id_still_opens_and_deletes_only_its_own() {
+    let (state, root, repo_root, _) = create_test_state("old-unsafe-id");
+    let precious = state.root.join("precious");
+    for (index, id) in ["..", ".", "../precious", "", "a/../.."].iter().enumerate() {
+        fs::create_dir_all(&precious).unwrap();
+        fs::write(precious.join("keep"), "x").unwrap();
+        let folder = repo_root.join(format!("库{index}"));
+        register_old_repository(&state, &folder, id);
+        let repo = state.load_repository_record(id).unwrap();
+        state
+            .open_repository_connection(id, &repo.summary.path, &repo.backend_record)
+            .expect("打得开");
+        let own = repository_state_storage_dir(&state.root, id).unwrap();
+        fs::create_dir_all(&own).unwrap();
+        delete_folder(&state, id).unwrap();
+        assert!(!folder.exists() && !own.exists(), "{id:?}");
+        assert!(precious.join("keep").is_file(), "{id:?}");
+        assert!(state.registry_path.is_file(), "{id:?}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// 不是资源库文件夹的、里面还有别的资源库的、状态文件夹是链接的，都一处也不删。
+#[test]
+fn deleting_a_folder_checks_everything_first() {
+    let (state, root, repo_root, _) = create_test_state("delete-checks");
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    fs::write(repo_root.join("a.txt"), "a").unwrap();
+    let refuse = |why: &str| {
+        let error = delete_folder(&state, &repo_id).expect_err(why);
+        assert!(error.contains(why), "{error}");
+        assert!(repo_root.join("a.txt").is_file());
+        assert!(state.load_repository_record(&repo_id).is_ok());
+    };
+    register_old_repository(&state, &repo_root.join("里面"), "inner");
+    refuse("别的资源库");
+    delete_folder(&state, "inner").unwrap();
+
+    let metadata = repository_meta_dir(&repo_root).join(REPO_METADATA_FILE_NAME);
+    let written = fs::read_to_string(&metadata).unwrap();
+    fs::write(&metadata, written.replace(&repo_id, "somebody-else")).unwrap();
+    refuse("认不出");
+    fs::write(&metadata, written).unwrap();
+
+    #[cfg(unix)]
+    {
+        let away = root.join("away");
+        fs::create_dir_all(&away).unwrap();
+        let link = repository_state_storage_root(&state.root).join(&repo_id);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&away, &link).unwrap();
+        refuse("链接");
+        fs::remove_file(link).unwrap();
+        assert!(away.is_dir());
+    }
+    delete_folder(&state, &repo_id).unwrap();
+    assert!(!repo_root.exists());
+    fs::remove_dir_all(root).unwrap();
 }

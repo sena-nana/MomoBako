@@ -134,6 +134,7 @@ pub(in super::super) fn upsert_registry_entry(
     seed: &RepositorySeed<'_>,
     backend: &RepositoryBackendRecord,
 ) -> Result<(), String> {
+    check_repository_id(seed.repo_id)?;
     let now = now_rfc3339();
     registry
         .execute(
@@ -158,34 +159,23 @@ pub(in super::super) fn upsert_registry_entry(
     Ok(())
 }
 
-pub(in super::super) fn repository_state_storage_root(service_root: &Path) -> PathBuf {
-    service_root.join("repositories")
-}
-
-pub(in super::super) fn repository_state_storage_dir(
-    service_root: &Path,
-    repo_id: &str,
-) -> PathBuf {
-    repository_state_storage_root(service_root).join(repo_id)
-}
-
 /// 只读解析资源库元数据目录与数据库路径，不触发迁移或建目录。
 pub(in super::super) fn resolve_repository_storage_paths(
     service_root: &Path,
     repo_id: &str,
     repo_root: &Path,
     backend_plugin_id: &str,
-) -> RepositoryStoragePaths {
+) -> Result<RepositoryStoragePaths, String> {
     let metadata_dir =
         if backend_uses_repository_root_metadata(service_root, repo_root, backend_plugin_id) {
             repository_meta_dir(repo_root)
         } else {
-            repository_state_storage_dir(service_root, repo_id).join(REPO_META_DIR)
+            repository_state_storage_dir(service_root, repo_id)?.join(REPO_META_DIR)
         };
-    RepositoryStoragePaths {
+    Ok(RepositoryStoragePaths {
         database_path: metadata_dir.join(REPO_DB_FILE_NAME),
         metadata_dir,
-    }
+    })
 }
 
 pub(in super::super) fn ensure_repository_storage_paths(
@@ -204,7 +194,7 @@ pub(in super::super) fn ensure_repository_storage_paths(
             }
             metadata_dir
         } else {
-            let service_repo_dir = repository_state_storage_dir(service_root, repo_id);
+            let service_repo_dir = repository_state_storage_dir(service_root, repo_id)?;
             fs::create_dir_all(&service_repo_dir).map_err(io_error)?;
             let metadata_dir = service_repo_dir.join(REPO_META_DIR);
             ensure_repository_metadata_dirs(&metadata_dir)?;

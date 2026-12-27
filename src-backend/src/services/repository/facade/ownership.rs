@@ -18,7 +18,7 @@ impl LibraryOwners for RepositoryState {
             normalize_repository_root_for_backend(&self.root, &request.path, &backend, false)?;
         let mut owners = vec![owner(backend.plugin_id)];
         let id = request.repo_id.clone();
-        let mut ids = vec![id.unwrap_or_else(|| slugify_repo_id(&request.name, &request.path))];
+        let mut ids = vec![id.unwrap_or_else(|| new_repository_id(&request.name, &request.path))];
         for folder in [
             repository_meta_dir(&root),
             legacy_repository_meta_dir(&root),

@@ -157,6 +157,8 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
 - `POST /repositories`
   - Create a new repository or import an existing folder with `.momo`
   - Request fields include `name`, `path`, optional `repoId`, optional `backendPluginId`, optional `backendConfig`, and optional `skipInitialSync`.
+  - 资源库编号会当文件夹名用，只收字母、数字、`-`、`_`、`.`，字母或数字开头，不以点结尾，不是 Windows 的设备名，最多 255 个。请求里的、来源插件起的、导入和挂载时文件夹元数据里带的都按这条核对，不合规的拒绝，什么也不写。没有写编号时按名字和路径起，留不下字母数字或太长的加上指纹
+  - 以前没有核对过，登记表里可能有不合规的编号。这样的资源库照样能打开和删除：还是单独一段文件夹名的照旧用；带分隔符、盘符、`..` 之类会指到别处的，状态文件夹改用 `repositories/_<编号的 SHA-256>`，来源资源库的索引在那里重建。它以前指着的地方不读也不删，要找回写在那里的标签和评分只能手工搬
   - 创建 Eagle Library 挂载仓库时，宿主显式传 `backendPluginId: "momobako.source.eagle-library"`，`path` 直接指向 Eagle `.library` 目录；该流程不走通用本地文件夹后端推断。
   - `skipInitialSync: true` creates the repository metadata and registry entry without running an inline first sync. This is intended for account-backed or slow virtual sources such as 网易云音乐 so the desktop login flow can finish first and trigger sync in the background.
   - Creating a 网易云 repository uses the selected local cache directory as `path`; `backendConfig` keeps account credentials and defaults, and stores a non-secret `sourceUri: "netease-cloud-music://account/{accountId}"` for provenance.
@@ -167,6 +169,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - `mode: "recordOnly"` only removes the registry entry and keeps the repository folder, `.momo`, and any app-managed state.
   - `mode: "deleteMetadata"` removes the registry entry and deletes the repository metadata directory. Local-root repositories delete `.momo` and legacy `.meta`; managed repositories delete the service-side metadata directory for that repo.
   - `mode: "deleteFolder"` removes the registry entry and recursively deletes the repository folder. Any extra app-managed state directory for the repo is also removed.
+  - 连文件夹删以前先全部核对，有一处不对就一处也不删，登记也留着：文件夹里 `.momo/repository.json` 写的要是这个资源库，文件夹本身不是链接；不能是整个磁盘，不能包住用户主目录或别的资源库，不能和服务目录互相包含。服务目录里的状态文件夹必须是 `repositories/` 下面的一层，而且不是链接
   - The last two modes first stop the background search indexing of that repository. If it does not stop within 15 seconds the call fails and nothing is deleted.
 - `POST /repositories/{repoId}:relocate`
   - Repair a missing local filesystem repository by pointing the existing `repoId` at a new local folder.

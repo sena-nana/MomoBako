@@ -33,7 +33,7 @@ impl RepositoryState {
     }
 
     pub fn delete_repository(&self, request: RepositoryDeleteRequest) -> Result<(), String> {
-        management::delete_repository(self, request)
+        deletion::delete_repository(self, request)
     }
 
     pub fn relocate_repository(
