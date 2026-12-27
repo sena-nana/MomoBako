@@ -859,3 +859,63 @@ fn broken_plugin_archives_do_not_hide_other_runtime_plugins() {
     assert!(matches!(broken.status.as_str(), "error" | "disabled"));
     assert!(broken.description.contains("Failed to read plugin archive"));
 }
+
+/// 一个编号只认一个插件：用户装的不能用官方前缀，旧编号不能指着别的插件，也不能两个插件都要。
+#[test]
+fn an_id_belongs_to_one_plugin() {
+    let workspace = TestWorkspace::new("plugin-id-owner");
+    let service_root = workspace.path("service");
+    let state = RepositoryState::from_root(service_root.clone());
+    install_local_filesystem_test_plugin(&state);
+    let package = |name: &str, id: &str, aliases: &[&str]| {
+        let path = workspace.path(name).with_extension("momoplug");
+        let overrides = serde_json::json!({ "legacyPluginIds": aliases });
+        write_test_v2_plugin_archive_with(&path, id, overrides);
+        path
+    };
+    let install = |package: &Path| {
+        state.install_plugin_from_archive(PluginInstallRequest {
+            package_path: package.to_string_lossy().to_string(),
+        })
+    };
+    let refused = [
+        ("reserved", "momobako.mine", vec![]),
+        ("case", "Momobako.mine", vec![]),
+        ("builtin", "builtin.mine", vec![]),
+        ("alias", "user.a", vec!["momobako.gone.source"]),
+        ("old", "user.b", vec!["builtin.local-filesystem"]),
+    ];
+    for (name, id, aliases) in refused {
+        let error = install(&package(name, id, &aliases)).expect_err(name);
+        assert!(error.contains("留给官方插件"), "{error}");
+    }
+    install(&package("first", "user.first", &["old.first"])).unwrap();
+    for (name, id, aliases) in [
+        ("same-id", "old.first", vec![]),
+        ("same-alias", "user.c", vec!["old.first"]),
+        ("other-id", "user.d", vec!["user.first"]),
+    ] {
+        assert!(install(&package(name, id, &aliases)).is_err(), "{name}");
+    }
+    let normalized = |id: &str| plugin_catalog(&service_root).normalize_plugin_id(id);
+    assert_eq!(normalized("old.first"), "user.first");
+
+    // 不经安装直接放进来的：官方前缀的读不进来，抢旧编号的谁也不给，编号总是认它自己的插件。
+    let user = runtime_plugins_dir(&service_root).join("user");
+    for (name, id, aliases) in [
+        ("x", "user.x", vec!["old.first", "user.first"]),
+        ("y", LOCAL_FILESYSTEM_PLUGIN_ID, vec![]),
+    ] {
+        fs::copy(
+            package(name, id, &aliases),
+            user.join(name).with_extension("momoplug"),
+        )
+        .unwrap();
+    }
+    assert_eq!(normalized("old.first"), "old.first");
+    assert_eq!(normalized("user.first"), "user.first");
+    let catalog = plugin_catalog(&service_root);
+    let local = catalog.manifest(LEGACY_LOCAL_FILESYSTEM_PLUGIN_ID).unwrap();
+    assert_eq!(local.plugin_id, LOCAL_FILESYSTEM_PLUGIN_ID);
+    assert_ne!(local.provenance.as_deref(), Some("user-installed"));
+}

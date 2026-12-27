@@ -140,7 +140,7 @@ pub(crate) use self::plugin::plugin_data_dir;
 pub(crate) use self::plugin::runtime_plugins_dir;
 pub(crate) use self::plugin::ExporterContribution;
 use self::plugin::{
-    apply_plugin_settings, broken_plugin_manifest, ensure_plugin_data_dir,
+    apply_plugin_settings, broken_plugin_manifest, drop_contested_aliases, ensure_plugin_data_dir,
     ensure_repository_backend_runtime_available, is_source_plugin, load_plugin_config_values,
     load_plugin_settings, migrate_builtin_plugin_data_dirs, parse_plugin_manifest_with_source,
     parser_block_reason, plugin_legacy_ids, plugins_told_at_start,

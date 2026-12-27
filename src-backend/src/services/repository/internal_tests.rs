@@ -82,15 +82,19 @@ fn write_test_plugin_archive(path: &Path, plugin_id: &str) {
 }
 
 fn write_test_v2_plugin_archive(path: &Path, plugin_id: &str, claimed_source: &str) {
+    write_test_v2_plugin_archive_with(
+        path,
+        plugin_id,
+        serde_json::json!({ "source": claimed_source }),
+    );
+}
+
+fn write_test_v2_plugin_archive_with(path: &Path, plugin_id: &str, overrides: serde_json::Value) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("plugin archive parent should be created");
     }
     let root_dir = format!("{}-0.1.0", slugify_ascii_component(plugin_id));
-    let manifest = test_plugin_manifest_json(
-        plugin_id,
-        "Sample Metadata",
-        serde_json::json!({ "source": claimed_source }),
-    );
+    let manifest = test_plugin_manifest_json(plugin_id, "Sample Metadata", overrides);
     let envelope = serde_json::json!({
         "formatVersion": 2,
         "pluginId": plugin_id,

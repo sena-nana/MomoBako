@@ -54,7 +54,8 @@ pub(super) struct PluginSettingsEntry {
 impl PluginCatalog {
     pub(super) fn load(service_root: &Path) -> Self {
         let settings = load_plugin_settings(service_root).unwrap_or_default();
-        let manifests = load_runtime_plugin_manifests(service_root);
+        let mut manifests = load_runtime_plugin_manifests(service_root);
+        drop_contested_aliases(&mut manifests);
         let mut registrations = BTreeMap::new();
         let mut legacy_ids = BTreeMap::new();
         for discovered in manifests {
