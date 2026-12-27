@@ -787,6 +787,8 @@ mod frame_timing_tests;
 #[cfg(test)]
 mod operation_row_tests;
 #[cfg(test)]
+mod search_flow_tests;
+#[cfg(test)]
 mod startup_log_tests;
 #[cfg(test)]
 mod tests;
