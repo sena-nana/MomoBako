@@ -26,7 +26,7 @@ fn find_existing_repository_for_backend_matches_netease_account_id() {
         root_path: "",
         status: "ready",
     };
-    upsert_registry_entry(
+    register_repository(
         &registry,
         Path::new("netease-cloud-music://account/123"),
         &seed,
@@ -72,7 +72,7 @@ fn find_existing_repository_for_backend_matches_numeric_netease_account_id() {
         root_path: "",
         status: "ready",
     };
-    upsert_registry_entry(
+    register_repository(
         &registry,
         Path::new("netease-cloud-music://account/123"),
         &seed,
@@ -139,7 +139,7 @@ fn list_repositories_reports_netease_local_cache_statuses() {
             root_path: "",
             status: "ready",
         };
-        upsert_registry_entry(&registry, Path::new(&path), &seed, &backend)
+        register_repository(&registry, Path::new(&path), &seed, &backend)
             .expect("registry entry should be stored");
     }
 
@@ -214,7 +214,7 @@ fn configure_netease_repository_cache_updates_registry_metadata_and_moves_state(
         root_path: "",
         status: "ready",
     };
-    upsert_registry_entry(
+    register_repository(
         &registry,
         Path::new("netease-cloud-music://account/123"),
         &seed,

@@ -159,6 +159,8 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - Request fields include `name`, `path`, optional `repoId`, optional `backendPluginId`, optional `backendConfig`, and optional `skipInitialSync`.
   - 资源库编号会当文件夹名用，只收字母、数字、`-`、`_`、`.`，字母或数字开头，不以点结尾，不是 Windows 的设备名，最多 255 个。请求里的、来源插件起的、导入和挂载时文件夹元数据里带的都按这条核对，不合规的拒绝，什么也不写。没有写编号时按名字和路径起，留不下字母数字或太长的加上指纹
   - 以前没有核对过，登记表里可能有不合规的编号。这样的资源库照样能打开和删除：还是单独一段文件夹名的照旧用；带分隔符、盘符、`..` 之类会指到别处的，状态文件夹改用 `repositories/_<编号的 SHA-256>`，来源资源库的索引在那里重建。它以前指着的地方不读也不删，要找回写在那里的标签和评分只能手工搬
+  - 导入和挂载用文件夹元数据里的编号，请求里的 `repoId` 不用；元数据里没有才按名字和路径起。新建用请求里的
+  - 登记只新增一行，或更新自己那一行。编号和路径都一样是重新打开；编号一样、登记着的本机文件夹已经不在，按搬了家更新路径。别的情况报错，什么也不写：路径已登记给别的资源库的报「路径已登记给资源库「…」」，编号已登记、原来的位置还在的（多半是复制出来的文件夹）报「资源库编号「…」已登记给「…」」。编号比较不分大小写，路径按真实位置比
   - 创建 Eagle Library 挂载仓库时，宿主显式传 `backendPluginId: "momobako.source.eagle-library"`，`path` 直接指向 Eagle `.library` 目录；该流程不走通用本地文件夹后端推断。
   - `skipInitialSync: true` creates the repository metadata and registry entry without running an inline first sync. This is intended for account-backed or slow virtual sources such as 网易云音乐 so the desktop login flow can finish first and trigger sync in the background.
   - Creating a 网易云 repository uses the selected local cache directory as `path`; `backendConfig` keeps account credentials and defaults, and stores a non-secret `sourceUri: "netease-cloud-music://account/{accountId}"` for provenance.
@@ -1018,7 +1020,7 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 | 任务 | 能写谁的 |
 | --- | --- |
 | `playback.prepare`、`thumbnail.request`、`repository.sync`、`repository.relocate`、`entry.gather`、`eagle.import`、`entry.copy`、`entry.move`、`entry.delete` | `repoId` 是本机资源库（`momobako.local-filesystem`），或自己这个来源插件的资源库 |
-| `repository.create`、`repository.import`、`repository.attach` | 打开这个位置会用到的来源插件是本机文件系统或自己：写明的 `backendPluginId`、没写时按路径推出来的、文件夹里 `.momo` 的元数据写着的，三处都看。`repoId`（请求或元数据里的）已经登记时，那个资源库也要合上一行 |
+| `repository.create`、`repository.import`、`repository.attach` | 打开这个位置会用到的来源插件是本机文件系统或自己：写明的 `backendPluginId`、没写时按路径推出来的、文件夹里 `.momo` 的元数据写着的，三处都看。登记时用的编号、元数据里的编号或这个路径已经登记给一个资源库时，那个资源库也要合上一行。检查和执行用同一份算好的编号、路径和来源；`xxx://` 的地址先认来源，不当成本机文件夹 |
 | `playlist.download` | `sourceRepositoryId` 只能是自己的来源资源库 |
 | `entry.take` | `items[].download.pluginId` 只能是自己。没有下载的只读本机已有的文件，不用凭据，资源库不限 |
 | `repository.action.run` | 只改宿主数据库里的元数据，不调来源插件，资源库不限 |

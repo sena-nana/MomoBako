@@ -34,6 +34,11 @@ pub(in super::super) fn check_repository_id(repo_id: &str) -> Result<(), String>
     ))
 }
 
+/// 比较编号用的写法，不分大小写。
+pub(in super::super) fn repository_id_key(repo_id: &str) -> String {
+    repo_id.to_lowercase()
+}
+
 /// 没有指定编号时起一个。名字和路径里留不下字母数字，或者太长的，用路径的指纹补。
 pub(in super::super) fn new_repository_id(name: &str, path: &str) -> String {
     let slug = slugify_repo_id(name, path);

@@ -51,6 +51,7 @@ mod internal_tests;
 mod lookup;
 mod management;
 mod metadata_origin;
+mod opening;
 mod operation;
 mod organize;
 mod pathing;

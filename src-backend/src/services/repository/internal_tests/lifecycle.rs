@@ -427,7 +427,7 @@ fn delete_repository_delete_metadata_removes_managed_state_dir_for_uri_repo() {
         root_path: "",
         status: "ready",
     };
-    upsert_registry_entry(
+    register_repository(
         &registry,
         Path::new("netease-cloud-music://account/456"),
         &seed,
@@ -784,5 +784,69 @@ fn deleting_a_folder_checks_everything_first() {
     }
     delete_folder(&state, &repo_id).unwrap();
     assert!(!repo_root.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn opening(repo_id: Option<&str>, folder: &Path) -> RepositoryMutationRequest {
+    RepositoryMutationRequest {
+        repo_id: repo_id.map(str::to_string),
+        name: "库".to_string(),
+        path: folder.to_string_lossy().to_string(),
+        backend_plugin_id: None,
+        backend_config: None,
+        skip_initial_sync: true,
+    }
+}
+
+/// 一个编号一条登记、一个位置一条登记：撞上别人的报错，别人的登记和文件都不动。
+#[test]
+fn registering_never_takes_over_another_library() {
+    let (state, root, repo_root, _) = create_test_state("register-conflict");
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let written = || {
+        let path = repository_meta_dir(&repo_root).join(REPO_METADATA_FILE_NAME);
+        fs::read_to_string(path).unwrap()
+    };
+    let before = written();
+    let around = repo_root.join("..").join("repo");
+    for place in [&repo_root, &around] {
+        let error = state.create_repository(opening(Some("other"), place));
+        let error = error.expect_err("路径已经登记");
+        assert!(error.contains("路径已登记"), "{error}");
+    }
+    assert_eq!(written(), before);
+
+    let elsewhere = root.join("elsewhere");
+    for id in [repo_id.clone(), repo_id.to_uppercase()] {
+        let error = state.create_repository(opening(Some(&id), &elsewhere));
+        assert!(error.expect_err("编号已经登记").contains("已登记给"));
+    }
+    assert!(!repository_meta_dir(&elsewhere).exists());
+
+    // 重新打开自己的：还是那一条，请求里写别的编号也不用。
+    let again = state.import_repository(opening(Some("other"), &repo_root));
+    assert_eq!(again.unwrap().repository.repo_id, repo_id);
+    assert_eq!(state.list_repositories().unwrap().len(), 1);
+
+    // 复制出来的不能顶掉原来的；原来的不在了就是搬了家。
+    let copy = root.join("copy");
+    fs::create_dir_all(repository_meta_dir(&copy)).unwrap();
+    fs::write(
+        repository_meta_dir(&copy).join(REPO_METADATA_FILE_NAME),
+        &before,
+    )
+    .unwrap();
+    let attach = |folder: &Path| {
+        let path = folder.to_string_lossy().to_string();
+        state.attach_repository_folder(RepositoryFolderRequest { path })
+    };
+    assert!(attach(&copy).is_err());
+    let registered = || state.load_repository_record(&repo_id).unwrap().summary.path;
+    assert_eq!(PathBuf::from(registered()), repo_root);
+    fs::remove_dir_all(&copy).unwrap();
+    fs::rename(&repo_root, &copy).unwrap();
+    attach(&copy).unwrap();
+    assert_eq!(PathBuf::from(registered()), copy);
+    assert_eq!(state.list_repositories().unwrap().len(), 1);
     fs::remove_dir_all(root).unwrap();
 }

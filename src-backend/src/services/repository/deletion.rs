@@ -144,30 +144,22 @@ impl Kept {
         if root.parent().is_none() {
             return Some("这是整个磁盘");
         }
-        if self.home.as_deref().is_some_and(|home| holds(root, home)) {
+        if self
+            .home
+            .as_deref()
+            .is_some_and(|home| place_holds(root, home))
+        {
             return Some("用户主目录在里面");
         }
-        if holds(root, &self.service) || holds(&self.service, root) {
+        if place_holds(root, &self.service) || place_holds(&self.service, root) {
             return Some("它和这个程序自己的数据在一起");
         }
-        let library = self.libraries.iter().any(|library| holds(root, library));
+        let library = self
+            .libraries
+            .iter()
+            .any(|library| place_holds(root, library));
         library.then_some("里面还有别的资源库")
     }
-}
-
-/// `inner` 是不是就是 `outer` 或者在它里面。不分大小写的系统上按那样比。
-fn holds(outer: &Path, inner: &Path) -> bool {
-    let key = |path: &Path| {
-        path.components()
-            .map(|part| entry_name_key(&part.as_os_str().to_string_lossy(), NAMES_FOLD))
-            .collect::<Vec<_>>()
-    };
-    key(inner).starts_with(&key(outer))
-}
-
-/// 不在的和来源的网址原样交回。
-fn real_path(path: &Path) -> PathBuf {
-    canonicalize_local_path(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// 文件夹里的元数据写的是不是这个资源库。

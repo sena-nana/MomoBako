@@ -128,21 +128,29 @@ pub(in super::super) fn repository_identity_record_is_current(
         .map(|value| value.unwrap_or(false))
 }
 
-pub(in super::super) fn upsert_registry_entry(
+/// 登记一个资源库。已经登记过的只更新它自己那一行，不会动到别的资源库。
+pub(in super::super) fn register_repository(
     registry: &Connection,
     repo_root: &Path,
     seed: &RepositorySeed<'_>,
     backend: &RepositoryBackendRecord,
 ) -> Result<(), String> {
     check_repository_id(seed.repo_id)?;
-    let now = now_rfc3339();
+    refuse_registered_elsewhere(registry, seed.repo_id, repo_root)?;
     registry
         .execute(
             r#"
-            INSERT OR REPLACE INTO repositories (
+            INSERT INTO repositories (
               repo_id, name, path, backend_plugin_id, backend_config_json, status, created_at, updated_at
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+            ON CONFLICT(repo_id) DO UPDATE SET
+              name = excluded.name,
+              path = excluded.path,
+              backend_plugin_id = excluded.backend_plugin_id,
+              backend_config_json = excluded.backend_config_json,
+              status = excluded.status,
+              updated_at = excluded.updated_at
             "#,
             params![
                 seed.repo_id,
@@ -151,11 +159,63 @@ pub(in super::super) fn upsert_registry_entry(
                 backend.plugin_id,
                 backend.config.to_string(),
                 seed.status,
-                now,
-                now
+                now_rfc3339()
             ],
         )
         .map_err(db_error)?;
+    Ok(())
+}
+
+/// 编号或位置已经登记给别的资源库时报错。
+///
+/// 同一个编号、同一个位置是重新打开，照常更新。编号一样、原来的本机文件夹已经不在的是搬了家，更新位置；原来的还在，
+/// 说明这一份是复制出来的，两份不能共用一条登记。编号不分大小写，有的系统上它们是同一个状态文件夹。
+pub(in super::super) fn refuse_registered_elsewhere(
+    registry: &Connection,
+    repo_id: &str,
+    repo_root: &Path,
+) -> Result<(), String> {
+    let mut rows = registry
+        .prepare("SELECT repo_id, name, path FROM repositories")
+        .map_err(db_error)?;
+    let rows = rows
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(db_error)?;
+    for row in rows {
+        let (id, name, path) = row.map_err(db_error)?;
+        let place = Path::new(&path);
+        let same_path = same_place(place, repo_root);
+        let moved = || place.is_absolute() && matches!(place.try_exists(), Ok(false));
+        if id == repo_id && (same_path || moved()) {
+            continue;
+        }
+        let error = if same_path {
+            format!("路径已登记给资源库「{name}」：{path}。要换一个编号先移除那条登记")
+        } else if repository_id_key(&id) == repository_id_key(repo_id) {
+            format!("资源库编号「{repo_id}」已登记给「{name}」，它在 {path}")
+        } else {
+            continue;
+        };
+        crate::app_log!(
+            "warn",
+            "repository.management",
+            "registerRefused",
+            "编号或路径已经登记给别的资源库，没有登记。",
+            serde_json::json!({
+                "repoId": repo_id,
+                "path": repo_root.to_string_lossy(),
+                "registeredRepoId": id,
+                "registeredPath": path,
+            })
+        );
+        return Err(error);
+    }
     Ok(())
 }
 

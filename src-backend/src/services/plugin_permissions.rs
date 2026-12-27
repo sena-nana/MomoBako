@@ -13,8 +13,8 @@ use serde_json::Value;
 
 use crate::services::mutsuki_runner::{
     EagleImport, EntryCopy, EntryDelete, EntryGather, EntryMove, EntryTake, PlaybackPrepare,
-    PlaylistDownload, RepositoryAttach, RepositoryCreate, RepositoryRelocate, RepositorySync,
-    TaskProtocol, ThumbnailRequestTask, PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY,
+    PlaylistDownload, RepositoryAttach, RepositoryCreate, RepositoryImport, RepositoryRelocate,
+    RepositorySync, TaskProtocol, ThumbnailRequestTask, PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY,
     PROTOCOL_ENTRY_DELETE, PROTOCOL_ENTRY_MOVE, PROTOCOL_ENTRY_TAKE, PROTOCOL_GATHER,
     PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_PLAYLIST_DOWNLOAD, PROTOCOL_REPOSITORY_ACTION_RUN,
     PROTOCOL_REPOSITORY_ATTACH, PROTOCOL_REPOSITORY_CREATE, PROTOCOL_REPOSITORY_IMPORT,
@@ -336,9 +336,15 @@ pub(crate) enum LibraryOwner {
 pub(crate) trait LibraryOwners: Send + Sync {
     /// 登记过的资源库。
     fn of_library(&self, repo_id: &str) -> Result<LibraryOwner, String>;
-    /// 新建或导入时会用到的全部来源插件。
-    fn of_opening(&self, request: &RepositoryMutationRequest) -> Result<Vec<LibraryOwner>, String>;
-    /// 把一个本机文件夹挂载成资源库时会用到的全部来源插件。
+    /// 新建时会用到的全部来源插件。
+    fn of_creating(&self, request: &RepositoryMutationRequest)
+        -> Result<Vec<LibraryOwner>, String>;
+    /// 导入时会用到的全部来源插件，和执行时一样照文件夹里的元数据来。
+    fn of_importing(
+        &self,
+        request: &RepositoryMutationRequest,
+    ) -> Result<Vec<LibraryOwner>, String>;
+    /// 挂载一个位置时会用到的全部来源插件。
     fn of_folder(&self, request: &RepositoryFolderRequest) -> Result<Vec<LibraryOwner>, String>;
 }
 
@@ -413,10 +419,13 @@ impl PermissionedTaskGateway {
                 EntryDeleteRequest::Single(request) => request.repo_id,
                 EntryDeleteRequest::Batch { repo_id, .. } => repo_id,
             },
-            PROTOCOL_REPOSITORY_CREATE | PROTOCOL_REPOSITORY_IMPORT => {
-                // 新建和导入的请求结构是同一个。
+            PROTOCOL_REPOSITORY_CREATE => {
                 let request = request::<RepositoryCreate>(task)?;
-                return self.check_owners(&self.owners.of_opening(&request)?);
+                return self.check_owners(&self.owners.of_creating(&request)?);
+            }
+            PROTOCOL_REPOSITORY_IMPORT => {
+                let request = request::<RepositoryImport>(task)?;
+                return self.check_owners(&self.owners.of_importing(&request)?);
             }
             PROTOCOL_REPOSITORY_ATTACH => {
                 let request = request::<RepositoryAttach>(task)?;

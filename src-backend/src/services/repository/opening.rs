@@ -1,0 +1,159 @@
+//! 打开一个位置当资源库：新建、导入和挂载动手以前，先把根目录、编号、来源插件都算出来。
+//!
+//! 提交时查归属和真正执行用的是同一份 [`Opening`]，不会一边看这个编号、另一边登记那个编号。这里只读不写。
+
+use super::*;
+use crate::services::plugin_permissions::LibraryOwner;
+
+pub(super) struct Opening {
+    pub repo_root: PathBuf,
+    pub repo_id: String,
+    pub name: String,
+    pub backend: RepositoryBackendRecord,
+    /// 请求要的来源；导入时文件夹里写着别的就用别的，见 `backend`。
+    pub requested: RepositoryBackendRecord,
+    /// 文件夹里的元数据。导入照它来，读不懂就不导入；新建不看，会盖掉它。
+    pub metadata: Result<Option<RepositoryMetadataFileImport>, String>,
+    pub importing: bool,
+    pub skip_initial_sync: bool,
+    /// 元数据里写着的来源。
+    recorded: Option<RepositoryBackendRecord>,
+}
+
+impl Opening {
+    pub fn creating(
+        state: &RepositoryState,
+        request: &RepositoryMutationRequest,
+    ) -> Result<Self, String> {
+        Self::resolve(state, request, false)
+    }
+
+    pub fn importing(
+        state: &RepositoryState,
+        request: &RepositoryMutationRequest,
+    ) -> Result<Self, String> {
+        Self::resolve(state, request, true)
+    }
+
+    /// 挂载：文件夹里有元数据就是导入，没有就是新建。先认来源再规范路径，`xxx://` 的地址不是本机文件夹。
+    pub fn attaching(
+        state: &RepositoryState,
+        request: &RepositoryFolderRequest,
+    ) -> Result<Self, String> {
+        let path = request.path.trim();
+        if path.is_empty() {
+            return Err("repository path cannot be empty".to_string());
+        }
+        let mut opened = RepositoryMutationRequest {
+            repo_id: None,
+            name: String::new(),
+            path: path.to_string(),
+            backend_plugin_id: None,
+            backend_config: None,
+            skip_initial_sync: false,
+        };
+        let backend = parse_backend_request(&state.root, &opened)?;
+        let root = normalize_repository_root_for_backend(&state.root, path, &backend, true)?;
+        opened.name = infer_repository_name(&root);
+        opened.backend_plugin_id = Some(backend.plugin_id);
+        opened.backend_config = Some(backend.config);
+        Self::resolve(state, &opened, metadata_file(&root).exists())
+    }
+
+    fn resolve(
+        state: &RepositoryState,
+        request: &RepositoryMutationRequest,
+        importing: bool,
+    ) -> Result<Self, String> {
+        state.ensure_initialized()?;
+        let requested = parse_backend_request(&state.root, request)?;
+        let repo_root = normalize_repository_root_for_backend(
+            &state.root,
+            &request.path,
+            &requested,
+            importing,
+        )?;
+        let metadata = read_metadata(&metadata_file(&repo_root));
+        let found = metadata.as_ref().ok().and_then(Option::as_ref);
+        let recorded =
+            found.and_then(|metadata| import_backend_record(&state.root, metadata, &repo_root));
+        if let (true, Err(error)) = (importing, &metadata) {
+            return Err(error.clone());
+        }
+
+        let used = found.filter(|_| importing);
+        // 导入照文件夹里写着的编号来，请求里的不用；新建只认请求。
+        let chosen = match importing {
+            true => used.map(|metadata| metadata.repo_id.clone()),
+            false => request.repo_id.clone(),
+        };
+        let repo_id = chosen.unwrap_or_else(|| new_repository_id(&request.name, &request.path));
+        check_repository_id(&repo_id)?;
+        let name = used
+            .and_then(|metadata| metadata.name.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&request.name)
+            .to_string();
+        Ok(Self {
+            repo_root,
+            repo_id,
+            name,
+            backend: recorded
+                .clone()
+                .filter(|_| importing)
+                .unwrap_or_else(|| requested.clone()),
+            requested,
+            metadata,
+            importing,
+            skip_initial_sync: request.skip_initial_sync,
+            recorded,
+        })
+    }
+
+    /// 打开它会用到哪些来源插件：请求和元数据写着的，还有同一个编号或同一个位置已经登记的资源库归谁。
+    pub fn owners(&self, state: &RepositoryState) -> Result<Vec<LibraryOwner>, String> {
+        let metadata = self.metadata.as_ref().map_err(String::clone)?;
+        let mut ids = vec![repository_id_key(&self.repo_id)];
+        ids.extend(metadata.iter().map(|one| repository_id_key(&one.repo_id)));
+        let registered = state.load_repository_records()?.into_iter();
+        let registered = registered.filter(|record| {
+            ids.contains(&repository_id_key(&record.summary.repo_id))
+                || same_place(Path::new(&record.summary.path), &self.repo_root)
+        });
+        let sources = [Some(&self.requested), self.recorded.as_ref()];
+        Ok(sources
+            .into_iter()
+            .flatten()
+            .map(|backend| backend.plugin_id.clone())
+            .chain(registered.map(|record| record.backend_record.plugin_id))
+            .map(owner_of)
+            .collect())
+    }
+}
+
+/// 本机文件系统由宿主自己提供，没有凭据，单独认出来。
+pub(super) fn owner_of(plugin_id: String) -> LibraryOwner {
+    match plugin_id == LOCAL_FILESYSTEM_PLUGIN_ID {
+        true => LibraryOwner::Local,
+        false => LibraryOwner::Plugin(plugin_id),
+    }
+}
+
+/// 元数据文件在哪。`.momo` 不在时用旧名字的，导入时会把它改名成 `.momo`。
+fn metadata_file(repo_root: &Path) -> PathBuf {
+    let current = repository_meta_dir(repo_root);
+    match current.exists() {
+        true => current.join(REPO_METADATA_FILE_NAME),
+        false => legacy_repository_meta_dir(repo_root).join(REPO_METADATA_FILE_NAME),
+    }
+}
+
+/// 没有是 `None`；读不懂的报错，不当成没有。
+fn read_metadata(path: &Path) -> Result<Option<RepositoryMetadataFileImport>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(path).map_err(io_error)?;
+    serde_json::from_str(&raw).map(Some).map_err(json_error)
+}

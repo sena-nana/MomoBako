@@ -163,7 +163,7 @@ fn library_owners_come_from_the_registry_the_request_and_the_folder() {
             .unwrap();
     };
     let open = |repo_id: Option<&str>, folder: &Path| {
-        state.of_opening(&RepositoryMutationRequest {
+        state.of_creating(&RepositoryMutationRequest {
             repo_id: repo_id.map(str::to_string),
             name: "新的".to_string(),
             path: folder.to_string_lossy().to_string(),
@@ -189,7 +189,34 @@ fn library_owners_come_from_the_registry_the_request_and_the_folder() {
     register(NETEASE_CLOUD_MUSIC_PLUGIN_ID);
     assert_eq!(state.of_library(&repo_id), Ok(other()));
     assert!(uses(open(Some(&repo_id), &empty)));
+    assert!(uses(open(Some(&repo_id.to_uppercase()), &empty)));
     assert!(uses(attach(&repo_root)), "元数据里的编号也算");
+    assert!(uses(open(Some("another"), &repo_root)), "路径已经登记");
+    // 导入照元数据里的编号，请求里写什么都不影响。
+    let import = |repo_id: Option<&str>, folder: &Path| {
+        state.of_importing(&RepositoryMutationRequest {
+            repo_id: repo_id.map(str::to_string),
+            name: "新的".to_string(),
+            path: folder.to_string_lossy().to_string(),
+            backend_plugin_id: None,
+            backend_config: None,
+            skip_initial_sync: false,
+        })
+    };
+    assert!(!uses(import(Some(&repo_id), &empty)));
+    let copy = root.join("copy");
+    fs::create_dir_all(repository_meta_dir(&copy)).unwrap();
+    let file = |root: &Path| repository_meta_dir(root).join(REPO_METADATA_FILE_NAME);
+    fs::copy(file(&repo_root), file(&copy)).unwrap();
+    assert!(uses(import(Some("mine"), &copy)));
+    // 来源的地址不当成本机文件夹去找，先认来源；测试里的来源插件没有运行时，和执行时报一样的错。
+    let address = RepositoryFolderRequest {
+        path: "netease-cloud-music://account/1".to_string(),
+    };
+    let refused = state.of_folder(&address).unwrap_err();
+    assert!(refused.contains("backend plugin id"), "{refused}");
+    let executed = state.attach_repository_folder(address).map(|_| ());
+    assert_eq!(executed.unwrap_err(), refused);
     register(LOCAL_FILESYSTEM_PLUGIN_ID);
     assert!(!uses(attach(&repo_root)));
 

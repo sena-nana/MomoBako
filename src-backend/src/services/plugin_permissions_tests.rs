@@ -281,7 +281,16 @@ impl LibraryOwners for Shelf {
         of(repo_id)
     }
     /// 路径里写着会用到谁的，几个之间用逗号隔开。
-    fn of_opening(&self, request: &RepositoryMutationRequest) -> Result<Vec<LibraryOwner>, String> {
+    fn of_creating(
+        &self,
+        request: &RepositoryMutationRequest,
+    ) -> Result<Vec<LibraryOwner>, String> {
+        request.path.split(',').map(of).collect()
+    }
+    fn of_importing(
+        &self,
+        request: &RepositoryMutationRequest,
+    ) -> Result<Vec<LibraryOwner>, String> {
         request.path.split(',').map(of).collect()
     }
     fn of_folder(&self, request: &RepositoryFolderRequest) -> Result<Vec<LibraryOwner>, String> {
