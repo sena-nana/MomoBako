@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{DownloadServices, run};
 use crate::backend::services::repository::{
-    FileImportRequest, FileImportResponse, PluginCallRequest, SystemLogWriteRequest,
+    GatherRequest, GatherResponse, PluginCallRequest, SystemLogWriteRequest,
 };
 use crate::dispatch::download::staging::tests::Scratch;
 use crate::shell::ShellMessage;
@@ -28,11 +28,11 @@ const FOLDER: &str = "夜曲";
 /// 假的领域服务：插件按 `plugin` 写暂存文件、交回结果；导入、建文件夹、同步交回给定的结果；请求和日志都记下来。
 struct FakeServices {
     plugin: Box<dyn Fn(&Path) -> Result<Value, String>>,
-    import_result: Result<FileImportResponse, String>,
+    import_result: Result<GatherResponse, String>,
     folder_result: Result<(), String>,
     calls: RefCell<Vec<PluginCallRequest>>,
     folders: RefCell<Vec<(Option<String>, String)>>,
-    imports: RefCell<Vec<FileImportRequest>>,
+    imports: RefCell<Vec<GatherRequest>>,
     syncs: RefCell<Vec<String>>,
     logs: RefCell<Vec<SystemLogWriteRequest>>,
 }
@@ -88,7 +88,7 @@ impl DownloadServices for FakeServices {
         self.folder_result.clone()
     }
 
-    fn import(&self, request: FileImportRequest) -> Result<FileImportResponse, String> {
+    fn import(&self, request: GatherRequest) -> Result<GatherResponse, String> {
         self.imports.borrow_mut().push(request);
         self.import_result.clone()
     }
@@ -128,8 +128,8 @@ fn target(run: &DownloadRun, scratch: &Scratch) -> TargetCandidate {
     }
 }
 
-/// 导入完成（跳过一个已有的同名文件）以后清掉这次暂存的文件和目录：别的下载留下的、旧的暂存文件、暂存目录以外的
-/// 文件（插件报告了也不删）都还在，后者记一条警告。导入带 `skipExisting`、导入到歌单文件夹（先建），再同步；界面
+/// 收完（有一个目标里已经有）以后清掉这次暂存的文件和目录：别的下载留下的、旧的暂存文件、暂存目录以外的
+/// 文件（插件报告了也不删）都还在，后者记一条警告。收进歌单文件夹（先建），再同步；界面
 /// 照常报跳过的条数。
 #[test]
 fn a_finished_import_clears_only_what_this_download_staged() {
@@ -196,14 +196,10 @@ fn a_finished_import_clears_only_what_this_download_staged() {
     );
     let imports = services.imports.borrow();
     assert_eq!(
-        (
-            imports.len(),
-            imports[0].skip_existing,
-            imports[0].parent_path.as_deref()
-        ),
-        (1, true, Some(FOLDER))
+        (imports.len(), imports[0].parent_path.as_deref()),
+        (1, Some(FOLDER))
     );
-    assert_eq!(imports[0].source_paths.len(), 4);
+    assert_eq!(imports[0].items.len(), 4);
     assert_eq!(*services.syncs.borrow(), ["third-repo"]);
     assert_eq!(
         services.log_actions(),
@@ -222,8 +218,7 @@ fn a_finished_import_clears_only_what_this_download_staged() {
         run: run_info,
         result,
     }));
-    let message =
-        "下载歌单「夜曲」：目标资源库「第三资源库」已有 1 个同名文件，保留原文件、没有导入。";
+    let message = "下载歌单「夜曲」：目标资源库「第三资源库」里已经有 1 个，没有再收。";
     assert_eq!(
         StatusLine::project(&model),
         StatusLine::Warning(message.into())

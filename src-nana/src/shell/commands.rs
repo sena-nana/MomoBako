@@ -20,7 +20,9 @@ mod keys;
 pub(crate) mod keys_page;
 mod table;
 
-pub(crate) use bindings::{cancel_capture, escape_cancels, key_text, report_problems};
+pub(crate) use bindings::{
+    cancel_capture, escape_cancels, global_keys_wanted, key_text, note_global_keys, report_problems,
+};
 pub use keys::KeyCombo;
 pub use table::Command;
 pub(crate) use table::TABLE;
@@ -33,6 +35,7 @@ use super::files::{
     DisplayMode, FileContext, FileDialog, FilesMessage, MoveStep, NavigationKey, ThumbnailScale,
 };
 use super::files_view::{GROUP_CARD, preview_on_screen};
+use super::gather::{self, GatherMessage, gather_message};
 use super::image_view;
 use super::inspect::search::finder::FinderMessage;
 use super::library_views::LibraryViewMessage;
@@ -55,6 +58,8 @@ pub struct CommandState {
     pub(crate) search_blur: u64,
     /// 正在换哪条命令的按键。离开快捷键页就不算数，读它走 [`bindings::capturing`]。
     capture: Option<Capture>,
+    /// 没登记给系统的全局按键和原因。
+    global_troubles: Vec<(Command, String)>,
 }
 
 /// 命令自己的消息。别的命令直接发各域已有的消息。
@@ -66,12 +71,20 @@ pub enum CommandMessage {
     FocusSearch,
     /// 打开快捷键页。
     OpenKeys,
+    /// 在别的软件里按了全局按键。
+    Run(Command),
     /// 点了一条命令的按键，等着按新的。
     CaptureKey(Command),
     /// 等着的时候按下了一个键。
     KeyPressed(KeyCombo),
     /// 改过的按键全部恢复原样。
     RestoreKeys,
+}
+
+/// 程序不在前台时按下全局按键要发的消息。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn run_command(command: Command) -> ShellMessage {
+    ShellMessage::Command(CommandMessage::Run(command))
 }
 
 impl Command {
@@ -113,6 +126,7 @@ impl Command {
         let ctx = FileContext::from_model(model);
         let browsing = browsing(model);
         let file = |message| vec![ShellMessage::Files(message)];
+        let collect = |message| vec![gather_message(message)];
         let sidebar = |message| vec![ShellMessage::Sidebar(message)];
         let shortcut = |id| Some(sidebar(SidebarMessage::SelectShortcut(id)));
         let operation = |message| {
@@ -163,6 +177,13 @@ impl Command {
             Self::ShowGrid => display(DisplayMode::Grid),
             Self::ShowList => display(DisplayMode::List),
             Self::Refresh => Some(sidebar(SidebarMessage::RefreshFolderTree)),
+            Self::Paste => {
+                (browsing && gather::can_collect(model)).then(|| collect(GatherMessage::Paste))
+            }
+            Self::Shoot => gather::can_shoot(model).then(|| collect(GatherMessage::Shoot)),
+            Self::AddFiles => {
+                (browsing && gather::can_collect(model)).then(|| collect(GatherMessage::PickFiles))
+            }
             Self::CreateFile => dialog(files.can_create(&ctx), FileDialog::CreateFile),
             Self::CreateFolder => {
                 (browsing && files.can_create(&ctx)).then(|| file(FilesMessage::CreateFolderHere))
@@ -297,7 +318,8 @@ pub(crate) fn shortcut_messages(
     }
     let on_card = combo.is_enter() && place == FocusPlace::Card;
     if (consumed && !on_card)
-        || (typing && !(scope == Scope::Typing && combo.safe_while_typing()))
+        || (typing
+            && !(matches!(scope, Scope::Typing | Scope::Global) && combo.safe_while_typing()))
         || (scope == Scope::List && place == FocusPlace::Elsewhere)
     {
         return Vec::new();
@@ -407,6 +429,15 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: CommandMessage) {
         CommandMessage::OpenKeys => {
             cancel_capture(model);
             model.page = ShellPage::Keys;
+        }
+        CommandMessage::Run(command) => {
+            let Some(messages) = command.messages(model) else {
+                eprintln!("Nana 现在用不了「{}」", command.entry().label);
+                return;
+            };
+            for message in messages {
+                model.reduce(message);
+            }
         }
         CommandMessage::CaptureKey(command) => bindings::begin_capture(model, command),
         CommandMessage::KeyPressed(combo) => bindings::take_key(model, combo),

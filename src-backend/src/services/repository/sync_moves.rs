@@ -172,8 +172,8 @@ impl ArrivedHashes {
         self.0
             .entry(file.relative_path.clone())
             .or_insert_with(|| {
-                let path = file.absolute_path.as_deref()?;
-                file_sha256_hash(path)
+                file.absolute_path.as_ref()?;
+                file.content_hash()
                     .inspect_err(|error| {
                         crate::app_log!(
                             "warn",

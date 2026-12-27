@@ -80,6 +80,7 @@ pub(crate) fn after_update(
     app: &mut MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
 ) {
+    crate::global_keys::sync(app, context);
     let window = context.window();
     let tray_ready = app.host.tray_installed;
     let tray_error = app.host.tray_error.clone();

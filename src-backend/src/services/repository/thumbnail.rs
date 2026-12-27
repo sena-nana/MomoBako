@@ -462,17 +462,38 @@ pub(super) fn file_sha256_hash(path: &Path) -> Result<String, String> {
 
 /// 文件内容的 SHA-256，小写十六进制。
 pub(crate) fn file_sha256(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(io_error)?;
+    file_start_sha256(path, u64::MAX, &NeverCancelled).map(|(_, hash)| hash)
+}
+
+/// 同 [`file_sha256`]，读每一块以前都看一眼要不要停。
+pub(super) fn file_sha256_until(
+    path: &Path,
+    stop: &dyn CancellationCheck,
+) -> Result<String, String> {
+    file_start_sha256(path, u64::MAX, stop).map(|(_, hash)| hash)
+}
+
+/// 只算开头最多 `limit` 字节的，交回真的读了多少。读每一块以前都看一眼要不要停。
+pub(super) fn file_start_sha256(
+    path: &Path,
+    limit: u64,
+    stop: &dyn CancellationCheck,
+) -> Result<(u64, String), String> {
+    #[cfg(test)]
+    test_support::note_file_hashed();
+    let mut file = File::open(path).map_err(io_error)?.take(limit);
     let mut hash = Sha256::new();
+    let mut size = 0;
     let mut buffer = [0_u8; 64 * 1024];
     loop {
+        stop.checkpoint()?;
         let read = file.read(&mut buffer).map_err(io_error)?;
         if read == 0 {
-            break;
+            return Ok((size, hex::encode(hash.finalize())));
         }
         hash.update(&buffer[..read]);
+        size += read as u64;
     }
-    Ok(hex::encode(hash.finalize()))
 }
 
 pub(super) fn file_content_hash_and_size(path: &Path) -> Result<Option<(String, i64)>, String> {

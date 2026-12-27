@@ -65,9 +65,7 @@ pub(in super::super) struct Operation<'a> {
     edited: HashMap<String, usize>,
     /// 往第几项的文件夹里放好了哪些，还没核对。
     placed: HashMap<usize, Contents>,
-    /// 让出过恢复锁的，一直拿着自己的锁。先于恢复锁放下。
-    alive: Option<AliveMark>,
-    lock: Option<OperationLock>,
+    _lock: OperationLock,
     closed: bool,
 }
 
@@ -109,8 +107,7 @@ impl<'a> Operation<'a> {
             added: HashMap::new(),
             edited: HashMap::new(),
             placed: HashMap::new(),
-            alive: None,
-            lock: Some(lock),
+            _lock: lock,
             closed: false,
         })
     }
@@ -394,13 +391,23 @@ impl<'a> Operation<'a> {
         self.register(items).map(|_| ())
     }
 
+    /// 说好要写的一处没写成，那里现在是别人放的东西：划掉，撤销时不碰它。
+    pub(in super::super) fn withdraw(&mut self, path: &str) -> Result<(), String> {
+        let Some(index) = self.added.remove(path) else {
+            return Ok(());
+        };
+        let item = &mut self.items[index];
+        item.state = ItemState::Skipped;
+        save_item(&self.connection, item).map_err(db_error)
+    }
+
     /// 这条路径是说好要写的第几项：它自己，或者它在里面的那个文件夹。
     fn added_at(&self, path: &str) -> Option<usize> {
         std::iter::successors(Some(path), |path| path.rfind('/').map(|end| &path[..end]))
             .find_map(|path| self.added.get(path).copied())
     }
 
-    /// 一个文件写好了：当场记下大小和修改时间，之后用户再改，撤的时候认得出来。
+    /// 一样东西放好了：当场记下大小和修改时间，之后用户再改，撤的时候认得出来。文件夹连里面的一起记。
     ///
     /// 放在这次新添的文件夹里的，攒到个数翻倍才写一次库，一万个文件也只写十几次；中间断了，没写进去的
     /// 按打开时的样子补。
@@ -408,16 +415,19 @@ impl<'a> Operation<'a> {
         let Some(index) = self.added_at(path) else {
             return Ok(());
         };
-        let stamp = Some(file_stamp(&self.site.root.join(path))?);
+        let absolute = self.site.root.join(path);
+        let is_folder = absolute.is_dir();
         let item = &mut self.items[index];
         let folder = item.home().unwrap_or_default();
         let relative = relative_suffix(path, folder).unwrap_or_default();
         if !relative.is_empty() && is_system_file(entry_name(&relative)) {
             return Ok(());
         }
-        if relative.is_empty() {
-            let path = path.to_string();
-            item.after = Some(Place::Path { path, stamp });
+        if relative.is_empty() && !is_folder {
+            item.after = Some(Place::Path {
+                path: path.to_string(),
+                stamp: Some(file_stamp(&absolute)?),
+            });
             return save_item(&self.connection, item).map_err(db_error);
         }
         let contents = self.placed.entry(index).or_default();
@@ -426,7 +436,16 @@ impl<'a> Operation<'a> {
         for (end, _) in relative.match_indices('/') {
             contents.insert(relative[..end].to_string(), None);
         }
-        contents.insert(relative, stamp);
+        if is_folder {
+            let inside = contents_of(&absolute).into_iter();
+            contents
+                .extend(inside.map(|(name, stamp)| (join_relative_path(&relative, &name), stamp)));
+            if !relative.is_empty() {
+                contents.insert(relative, None);
+            }
+        } else {
+            contents.insert(relative, Some(file_stamp(&absolute)?));
+        }
         if contents.len().leading_zeros() < before.leading_zeros() {
             save_contents(&self.connection, item, contents)?;
         }
@@ -552,36 +571,6 @@ impl<'a> Operation<'a> {
         Ok(())
     }
 
-    /// 要放开写锁一会儿时先放开恢复锁。这期间别的事、别的进程都可以做，这一件不会被当成断掉的。
-    pub(in super::super) fn pause(&mut self) {
-        if self.alive.is_none() {
-            let operation_id = &self.header.operation_id;
-            match AliveMark::hold(self.site.service_root, &self.site.repo, operation_id) {
-                Ok(mark) => self.alive = Some(mark),
-                Err(error) => {
-                    // 让不出来就一直占着，别的事等一等，总比被当成断掉的强。
-                    log_operation(
-                        "warn",
-                        "pauseFailed",
-                        "没能记下这件事还在做，不让出恢复锁。",
-                        &self.header.repo_id,
-                        serde_json::json!({ "operationId": operation_id, "error": error }),
-                    );
-                    return;
-                }
-            }
-        }
-        self.lock = None;
-    }
-
-    /// 重新拿到写锁以后接着做。
-    pub(in super::super) fn resume(&mut self) -> Result<(), String> {
-        if self.lock.is_none() {
-            self.lock = Some(OperationLock::acquire(self.state, &self.site.repo)?);
-        }
-        Ok(())
-    }
-
     /// 停在半路，留着以后接着做或退回。只有整理计划这样停，要问用户。
     pub(in super::super) fn leave_unfinished(mut self) {
         self.closed = true;
@@ -602,7 +591,6 @@ impl<'a> Operation<'a> {
         if !self.recorded {
             return Ok(None);
         }
-        self.resume()?;
         self.settle()?;
         for item in &mut self.items {
             // 取消了、没轮到的。

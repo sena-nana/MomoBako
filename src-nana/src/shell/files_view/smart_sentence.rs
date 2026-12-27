@@ -312,37 +312,44 @@ fn condition(id: &str, path: Path, signals: SmartSignals) -> AnyView {
 
 /// 触发器不加自己的底和边，左右和旁边的字隔开一点；悬停时垫一点底。
 fn trigger_style() -> NodeStyle {
+    spaced_trigger_style(&Edge::X)
+}
+
+/// 同上，只在说到的几边和旁边的字隔开；挨着标点的那边不用。
+pub(super) fn spaced_trigger_style(apart: &[Edge]) -> NodeStyle {
     let mut look = toolbar::trigger_style();
     let layout = Arc::make_mut(&mut look.layout);
     tiers::height(layout, style::Height::Control(ControlSize::Medium));
     tiers::no_padding(layout);
-    tiers::margin(layout, &Edge::X, SpacingStep::Xxs);
+    tiers::margin(layout, apart, SpacingStep::Xxs);
     look
 }
 
-/// 能点的词：粗体，下面一条细线；正在改时浅蓝底、线换成强调色。
+/// 能点的词那一格：下面一条细线；正在改时浅蓝底、线换成强调色。
+pub(super) fn word_look(on: bool) -> NodeStyle {
+    let mut look = style::underlined()
+        .with_layout(|layout| {
+            tiers::height(layout, style::Height::Control(ControlSize::Medium));
+            tiers::padding(layout, &Edge::X, SpacingStep::Xxs);
+        })
+        .node_style();
+    look.set_background(on.then_some(SemanticColorRole::AccentSoft));
+    look.set_border(Some(if on {
+        SemanticColorRole::Accent
+    } else {
+        SemanticColorRole::BorderStrong
+    }));
+    let layout = Arc::make_mut(&mut look.layout);
+    tiers::border_side(layout, Edge::Bottom, if on { 2 } else { 1 });
+    look
+}
+
+/// 能点的词，粗体。
 fn word(
     label: impl Fn() -> String + Send + Clone + 'static,
     on: impl Fn() -> bool + Send + Clone + 'static,
 ) -> AnyView {
-    let look = move || {
-        let on = on();
-        let mut look = style::underlined()
-            .with_layout(|layout| {
-                tiers::height(layout, style::Height::Control(ControlSize::Medium));
-                tiers::padding(layout, &Edge::X, SpacingStep::Xxs);
-            })
-            .node_style();
-        look.set_background(on.then_some(SemanticColorRole::AccentSoft));
-        look.set_border(Some(if on {
-            SemanticColorRole::Accent
-        } else {
-            SemanticColorRole::BorderStrong
-        }));
-        let layout = Arc::make_mut(&mut look.layout);
-        tiers::border_side(layout, Edge::Bottom, if on { 2 } else { 1 });
-        look
-    };
+    let look = move || word_look(on());
     let text = style::text(
         untrack(&label),
         SIZE,

@@ -270,7 +270,7 @@ pub(super) fn discovered_file_content_hash(
         }
     }
 
-    file_sha256_hash(discovered_file_absolute_path(file)?).map_err(sync_sql_error)
+    file.content_hash().map_err(sync_sql_error)
 }
 
 fn merged_discovered_source_payload(
@@ -601,7 +601,6 @@ pub(super) fn upsert_discovered_asset(
             local_absolute_path,
         },
         now,
-        asset_store::OnExisting::Fail,
     )?;
     if !file.is_virtual && !skip_hardlink_candidate {
         record_hardlink_candidate_for_new_asset(

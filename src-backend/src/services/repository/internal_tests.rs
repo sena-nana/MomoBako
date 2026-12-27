@@ -22,7 +22,7 @@ mod lookup;
 mod metadata;
 mod moved_files;
 mod netease_playlists;
-mod operation;
+pub(super) mod operation;
 mod operation_changes;
 mod operation_places;
 mod operation_recovery;
@@ -760,7 +760,7 @@ fn write_test_palette_image(path: &Path) {
         .expect("test palette image should be saved");
 }
 
-fn metadata_for_asset_path(
+pub(super) fn metadata_for_asset_path(
     state: &RepositoryState,
     repo_id: &str,
     path: &str,

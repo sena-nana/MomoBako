@@ -46,6 +46,8 @@ pub(in crate::shell::files_view) struct CardTools {
     pub moving: bool,
     /// 在回收站里，只剩「更多」。
     pub trash: bool,
+    /// 刚收进来的。
+    pub fresh: bool,
 }
 
 impl CardFace {
@@ -56,6 +58,7 @@ impl CardFace {
         grouped: bool,
         trash: bool,
         formats: &Formats,
+        fresh: bool,
     ) -> Self {
         self.tools = CardTools {
             editable: row.kind == "file"
@@ -71,6 +74,7 @@ impl CardFace {
             },
             moving: !grouped && !trash && formats.plays(row),
             trash,
+            fresh,
         };
         self
     }
@@ -127,6 +131,7 @@ pub(super) fn layers(
         .into_any()
     };
     layers.push(tools);
+    layers.push(fresh_chip(item, hover));
     if plays {
         layers.push(play_button(cell));
     }
@@ -158,6 +163,33 @@ pub(super) fn hover_motion(path: &str, item: CardItem, on: bool) -> Option<Shell
             on,
         })
     })
+}
+
+/// 左上角的「刚收进来」，悬停时让给别的。
+fn fresh_chip(item: CardItem, hover: Hover) -> AnyView {
+    let fresh = move || {
+        !hover.get()
+            && item
+                .try_with(|card| card.face.tools.fresh)
+                .unwrap_or_default()
+    };
+    when(fresh, || {
+        let chip = tiers::pad_xy(Stack::row(0.0), SpacingStep::Sm, SpacingStep::Xxs)
+            .radius(RadiusTier::Full)
+            .with_layout(|layout| {
+                layout.paint_colors.background = Some(crate::theme_map::MEDIA_CHIP);
+                layout.pointer_events = Some(PointerEventsSpec::None);
+            });
+        let text = style::text(
+            "刚收进来",
+            12.0,
+            TextWeight::Medium,
+            SemanticColorRole::OnMedia,
+            12.0 * style::LINE_BODY,
+        );
+        widget(corner(chip, true, false)).children((widget(text.nowrap(true)),))
+    })
+    .into_any()
 }
 
 /// 视频的时长或者「动图」，悬停时让给圆钮。

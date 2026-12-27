@@ -3,11 +3,25 @@
 use super::*;
 use crate::services::repository::progress::{overlay_progress_maps, related_metadata_keys};
 
+/// 用户改了元数据：写进去，记一条修订。
 pub(in super::super) fn update_metadata_for_asset_in_transaction(
     tx: &Transaction<'_>,
     repo_id: &str,
     asset_id: &str,
     metadata: &BTreeMap<String, serde_json::Value>,
+    source: &str,
+) -> Result<(), rusqlite::Error> {
+    let origins = Origins::new();
+    write_metadata_for_asset_in_transaction(tx, repo_id, asset_id, metadata, &origins, source)
+}
+
+/// 同上，`origins` 里的字段记成是谁填的，不算用户的。
+pub(in super::super) fn write_metadata_for_asset_in_transaction(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    asset_id: &str,
+    metadata: &BTreeMap<String, serde_json::Value>,
+    origins: &Origins,
     source: &str,
 ) -> Result<(), rusqlite::Error> {
     let target_asset_ids = load_alias_member_asset_ids(tx, repo_id, asset_id)?;
@@ -25,7 +39,12 @@ pub(in super::super) fn update_metadata_for_asset_in_transaction(
             if key == whole_folder::FOLDER_LEVELS_KEY && target_asset_id != asset_id {
                 continue;
             }
-            asset_store::put_metadata(tx, &target_asset_id, key, value, &now)?;
+            match origins.get(key) {
+                Some(by) => {
+                    asset_store::fill_metadata(tx, &target_asset_id, key, value, by, &now)?
+                }
+                None => asset_store::put_metadata(tx, &target_asset_id, key, value, &now)?,
+            }
         }
         if sync_tags {
             asset_store::replace_tags(tx, &target_asset_id, &synced_tags)?;

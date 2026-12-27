@@ -27,6 +27,10 @@ fn combo(text: &str) -> KeyCombo {
     KeyCombo::parse(text).unwrap_or_else(|| panic!("读不懂 {text}"))
 }
 
+fn send(model: &mut ShellViewModel, message: CommandMessage) {
+    model.reduce(ShellMessage::Command(message));
+}
+
 /// 表里的枚举值有没有漏登记，编译器看不出来：最后一个枚举值的序号加一就是命令的个数。
 #[test]
 fn every_command_has_one_row() {
@@ -341,9 +345,6 @@ fn pressing_another_key_button_only_moves_the_wait() {
 #[test]
 fn unreadable_keys_fall_back_and_stay_written() {
     let mut model = crate::shell::acceptance_scene("files-list-mode");
-    let send = |model: &mut ShellViewModel, message| {
-        model.reduce(ShellMessage::Command(message));
-    };
     let shortcuts = &mut model.settings.shortcuts;
     shortcuts.insert("file.rename".into(), vec!["Hyper+R".into()]);
     shortcuts.insert("view.detail".into(), Vec::new());
@@ -412,4 +413,55 @@ fn combos_name_the_key_not_the_character() {
         let read = KeyCombo::of(&input).map(|combo| combo.to_string());
         assert_eq!(read.as_deref(), Some(written), "{physical} 打出 {logical}");
     }
+}
+
+/// 登记给系统的键按虚拟键码说；光按会抢走别的软件的键不收。
+#[test]
+fn global_keys_need_a_modifier_and_a_known_key() {
+    let code = |text: &str| combo(text).system_key().map(|(_, code)| code);
+    for (text, expected) in [
+        ("Alt+Shift+S", 0x53),
+        ("Ctrl+1", 0x31),
+        ("Ctrl+F1", 0x70),
+        ("Ctrl+F24", 0x87),
+        ("Alt+PrintScreen", 0x2c),
+        ("Ctrl+-", 0xbd),
+    ] {
+        assert_eq!(code(text), Some(expected), "{text}");
+        assert_eq!(combo(text).global_refusal(), None, "{text}");
+    }
+    let (held, _) = combo("Alt+Shift+S").system_key().expect("held");
+    assert_eq!((held.ctrl, held.alt, held.shift), (false, true, true));
+    assert_eq!(combo("PrintScreen").global_refusal(), None);
+    assert!(combo("F5").global_refusal().is_some(), "别的软件也用 F5");
+    assert!(combo("Ctrl+ф").global_refusal().is_some());
+}
+
+/// 换全局键时光按 F5 不收；登记不上的原因写在那一行，换好了就没有。
+#[test]
+fn the_keys_page_tells_why_a_global_key_does_not_work() {
+    let mut model = crate::shell::acceptance_scene("files-list-mode");
+    send(&mut model, CommandMessage::OpenKeys);
+    send(&mut model, CommandMessage::CaptureKey(Command::Shoot));
+    send(&mut model, CommandMessage::KeyPressed(combo("F5")));
+    let trouble = capturing(&model).and_then(|capture| capture.trouble.clone());
+    assert!(matches!(trouble, Some(Trouble::Refused(_))), "{trouble:?}");
+    send(&mut model, CommandMessage::KeyPressed(combo("Ctrl+Alt+S")));
+    assert_eq!(key_text(&model.settings, Command::Shoot), "Ctrl+Alt+S");
+
+    let told = |model: &ShellViewModel| bindings::global_trouble(model, Command::Shoot);
+    if !crate::screenshot::SUPPORTED {
+        assert_eq!(told(&model), crate::screenshot::UNSUPPORTED);
+        assert!(global_keys_wanted(&model).is_empty());
+        assert!(Command::Shoot.messages(&model).is_none(), "面板里不列");
+        return;
+    }
+    assert_eq!(
+        global_keys_wanted(&model),
+        [(Command::Shoot, combo("Ctrl+Alt+S"))]
+    );
+    note_global_keys(&mut model, vec![(Command::Shoot, "被占着".into())]);
+    assert_eq!(told(&model), "被占着");
+    send(&mut model, CommandMessage::CaptureKey(Command::Shoot));
+    assert!(global_keys_wanted(&model).is_empty(), "换键时先还给系统");
 }

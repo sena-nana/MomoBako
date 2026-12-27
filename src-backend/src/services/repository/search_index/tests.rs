@@ -1,6 +1,6 @@
 //! 用索引和不用索引结果必须一样；一路增量更新和从头重建的内容必须一样。
 
-use super::super::asset_store::{self, AssetRow, OnExisting};
+use super::super::asset_store::{self, AssetRow};
 use super::super::conditions::{field_type, FieldType, HOST_FIELDS};
 use super::super::test_support::{create_repository_without_initial_sync, create_test_state};
 use super::*;
@@ -150,7 +150,6 @@ impl Fixture {
                 local_absolute_path: None,
             },
             NOW,
-            OnExisting::Fail,
         )
         .expect("asset");
         for (key, value) in metadata.as_object().expect("metadata") {

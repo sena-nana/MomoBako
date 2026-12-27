@@ -4,10 +4,9 @@
 //! 有一条规则认不出来就整个跳过并写进导入报告，不悄悄少一个条件：那样会列出不该列的东西。
 
 use super::super::*;
-use super::planner::{
-    normalize_non_empty_string, normalize_text_values, prefix_relative_path, warning,
-    SmartFolderPlan,
-};
+use super::fields::{normalize_non_empty_string, normalize_text_values};
+use super::plan::{warning, SmartFolderPlan};
+use super::planner::prefix_relative_path;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 

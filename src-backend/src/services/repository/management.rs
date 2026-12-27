@@ -52,6 +52,7 @@ pub(super) fn create_repository(
 
     let registry = open_registry_connection(&state.registry_path)?;
     upsert_registry_entry(&registry, &repo_root, &seed, &backend)?;
+    gather::libraries_changed(state);
     if !request.skip_initial_sync {
         sync_repository(
             state,
@@ -164,6 +165,7 @@ pub(super) fn import_repository(
 
     let registry = open_registry_connection(&state.registry_path)?;
     upsert_registry_entry(&registry, &repo_root, &seed, &backend)?;
+    gather::libraries_changed(state);
     sync_repository(
         state,
         SyncRequest {
@@ -261,6 +263,7 @@ pub(super) fn delete_repository(
             [&request.repo_id],
         )
         .map_err(db_error)?;
+    gather::forget_library(state, &request.repo_id)?;
     log_repository_management(
         "info",
         "deleteSuccess",
@@ -423,6 +426,7 @@ pub(super) fn relocate_repository(
             ],
         )
         .map_err(db_error)?;
+    gather::libraries_changed(state);
 
     sync_repository(
         state,
@@ -766,6 +770,7 @@ pub(super) fn sync_repository_changed_paths(
     state: &RepositoryState,
     repo_id: &str,
     changed_paths: &std::collections::BTreeSet<String>,
+    settled: &HashMap<String, KnownContent>,
 ) -> Result<SyncResult, String> {
     state.ensure_initialized()?;
     let repo = state.load_repository_record(repo_id)?;
@@ -776,8 +781,9 @@ pub(super) fn sync_repository_changed_paths(
     )?;
     let tx = connection.transaction().map_err(db_error)?;
 
-    let sync = sync_repository_changed_paths_incremental(&state.root, &tx, &repo, changed_paths)
-        .map_err(db_error)?;
+    let sync =
+        sync_repository_changed_paths_incremental(&state.root, &tx, &repo, changed_paths, settled)
+            .map_err(db_error)?;
     tx.commit().map_err(db_error)?;
     Ok(sync)
 }

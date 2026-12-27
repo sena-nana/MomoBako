@@ -9,17 +9,16 @@ fn copy_entries_records_linked_hardlink_member() {
     fs::write(repo_root.join("source.txt"), b"copy me").expect("source file should be written");
     let repo_id = create_repository_for_path(&state, &repo_root);
 
-    state
-        .copy_entries_cancellable(
-            FileCopyRequest {
-                repo_id: repo_id.clone(),
-                source_paths: vec!["source.txt".to_string()],
-                parent_path: Some("Copies".to_string()),
-                mode: None,
-            },
-            &NeverCancelled,
-        )
-        .expect("copy should complete");
+    copy_entries(
+        &test_support::gather_on(&state),
+        FileCopyRequest {
+            repo_id: repo_id.clone(),
+            source_paths: vec!["source.txt".to_string()],
+            parent_path: Some("Copies".to_string()),
+            mode: None,
+        },
+    )
+    .expect("copy should complete");
 
     let snapshot = state
         .load_file_browser(FileBrowserRequest {
@@ -71,17 +70,16 @@ fn copy_entries_rejects_same_directory_target() {
     fs::write(repo_root.join("source.txt"), b"copy me").expect("source file should be written");
     let repo_id = create_repository_for_path(&state, &repo_root);
 
-    let error = state
-        .copy_entries_cancellable(
-            FileCopyRequest {
-                repo_id,
-                source_paths: vec!["source.txt".to_string()],
-                parent_path: Some("".to_string()),
-                mode: None,
-            },
-            &NeverCancelled,
-        )
-        .expect_err("same-directory copy should fail");
+    let error = copy_entries(
+        &test_support::gather_on(&state),
+        FileCopyRequest {
+            repo_id,
+            source_paths: vec!["source.txt".to_string()],
+            parent_path: Some("".to_string()),
+            mode: None,
+        },
+    )
+    .expect_err("same-directory copy should fail");
     assert!(error.contains("不能复制到原目录"));
 
     fs::remove_dir_all(root).expect("test temp root should be removed");
@@ -184,17 +182,16 @@ fn copy_entries_copy_mode_records_fallback_without_candidate() {
     fs::write(repo_root.join("source.txt"), b"copy me").expect("source file should be written");
     let repo_id = create_repository_for_path(&state, &repo_root);
 
-    state
-        .copy_entries_cancellable(
-            FileCopyRequest {
-                repo_id: repo_id.clone(),
-                source_paths: vec!["source.txt".to_string()],
-                parent_path: Some("Copies".to_string()),
-                mode: Some("copy".to_string()),
-            },
-            &NeverCancelled,
-        )
-        .expect("copy should complete");
+    copy_entries(
+        &test_support::gather_on(&state),
+        FileCopyRequest {
+            repo_id: repo_id.clone(),
+            source_paths: vec!["source.txt".to_string()],
+            parent_path: Some("Copies".to_string()),
+            mode: Some("copy".to_string()),
+        },
+    )
+    .expect("copy should complete");
 
     let snapshot = state
         .load_file_browser(FileBrowserRequest {

@@ -10,7 +10,7 @@ use std::{
     fs::{self, File, OpenOptions},
     hash::{Hash, Hasher},
     io::{Read, Write},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex, OnceLock},
     thread,
@@ -23,7 +23,6 @@ use crate::services::child_process;
 mod action;
 mod api_design;
 mod archive_collage;
-mod archive_extract;
 mod asset_group;
 mod asset_kind;
 mod asset_mutation;
@@ -44,8 +43,8 @@ mod field_values;
 mod file_transfer;
 mod filesystem_backend;
 mod folders;
+mod gather;
 mod grouping;
-mod importing;
 #[cfg(test)]
 mod internal_tests;
 mod lookup;
@@ -89,7 +88,6 @@ mod whole_folder;
 
 use self::api_design::*;
 use self::archive_collage::*;
-pub(crate) use self::archive_extract::Extraction;
 use self::asset_group::*;
 use self::asset_kind::*;
 use self::asset_mutation::*;
@@ -97,7 +95,7 @@ use self::atomic_io::*;
 pub use self::browser::is_archive_path;
 use self::browser::locate;
 pub(crate) use self::browser::{
-    archive_file, archive_thumbnail, browse_archive, outer_archive, unlock_archive,
+    archive_file, archive_thumbnail, browse_archive, copy_entries, outer_archive, unlock_archive,
 };
 pub(crate) use self::cancellation::{CancellationCheck, NeverCancelled};
 pub(crate) use self::candidates::ParsedCandidates;
@@ -107,6 +105,7 @@ pub use self::conditions::parse_query;
 use self::conditions::*;
 pub use self::contracts::*;
 use self::discovery::*;
+pub(crate) use self::eagle_import::import_eagle_library;
 use self::export::*;
 pub use self::field_values::date_bucket;
 use self::file_transfer::*;
@@ -115,6 +114,7 @@ pub(crate) use self::file_transfer::{
 };
 use self::filesystem_backend::*;
 use self::folders::*;
+pub(crate) use self::gather::{read_dropped_page, read_dropped_text, start_watching, Gather};
 pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider};
 pub(crate) use self::lookup::{Lookup, PluginLookupHost};
 use self::metadata_origin::*;

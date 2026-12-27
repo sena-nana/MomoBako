@@ -1,8 +1,8 @@
 //! 内建长任务运行中取消的跨领域验收测试。
 
 use super::{
-    operations::RepositoryTaskExecutor, PROTOCOL_ARCHIVE_IMPORT, PROTOCOL_EAGLE_IMPORT,
-    PROTOCOL_ENTRY_COPY, PROTOCOL_ENTRY_DELETE, PROTOCOL_ENTRY_MOVE, PROTOCOL_PLAYLIST_DOWNLOAD,
+    operations::RepositoryTaskExecutor, PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY,
+    PROTOCOL_ENTRY_DELETE, PROTOCOL_ENTRY_MOVE, PROTOCOL_GATHER, PROTOCOL_PLAYLIST_DOWNLOAD,
 };
 use crate::services::{
     repository::{
@@ -22,8 +22,7 @@ use mutsuki_runtime_contracts::{DomainEvent, RunnerResult, RuntimeError, Task};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
-    fs::{self, File},
-    io::Write,
+    fs::{self},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -280,22 +279,6 @@ fn contains_partial_file(root: &Path) -> bool {
     })
 }
 
-fn write_large_zip(path: &Path) {
-    let file = File::create(path).expect("test archive should be created");
-    let mut archive = zip::ZipWriter::new(file);
-    archive
-        .start_file(
-            "large.bin",
-            zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored),
-        )
-        .expect("archive entry should start");
-    archive
-        .write_all(&vec![7_u8; 2 * 1024 * 1024])
-        .expect("archive entry should be written");
-    archive.finish().expect("test archive should finish");
-}
-
 #[test]
 fn cancellation_while_waiting_for_repository_write_lock_has_no_side_effect() {
     let fixture = RuntimeFixture::new("issue-11-write-lock");
@@ -467,20 +450,22 @@ fn cancellation_during_download_suppresses_later_progress_and_result() {
 }
 
 #[test]
-fn cancellation_during_archive_import_removes_partial_file_and_index_entry() {
-    let fixture = RuntimeFixture::new("issue-11-archive");
-    let archive_path = fixture.root.join("large.zip");
-    write_large_zip(&archive_path);
-    let target_root = fixture.repo_root.clone();
-    let cancellation = CancellationGate::when(move || contains_partial_file(&target_root));
+fn cancellation_while_gathering_leaves_no_staging_and_no_index_entry() {
+    let fixture = RuntimeFixture::new("issue-11-gather");
+    let source = fixture.root.join("large.bin");
+    fs::write(&source, vec![7_u8; 8 * 1024 * 1024]).expect("source should be written");
+    let staging = fixture.repo_root.join(".momo/gather");
+    let started = staging.clone();
+    let cancellation = CancellationGate::when(move || started.exists());
     let worker = spawn_executor(
         fixture.runtime().clone(),
         cancellation.clone(),
-        PROTOCOL_ARCHIVE_IMPORT,
+        PROTOCOL_GATHER,
         json!({
             "repoId": fixture.repo_id,
             "parentPath": "",
-            "archivePath": archive_path
+            "method": "picker",
+            "items": [{ "source": { "kind": "path", "path": source } }]
         }),
     );
 
@@ -490,15 +475,18 @@ fn cancellation_during_archive_import_removes_partial_file_and_index_entry() {
     let events = assert_cancelled_without_result(worker.join().expect("worker should exit"));
     assert!(events.is_empty());
     assert!(!fixture.repo_root.join("large.bin").exists());
+    let left = fs::read_dir(&staging).expect("staging folder").count();
+    assert_eq!(left, 0);
     fixture.assert_consistent(&[]);
 }
 
 #[test]
-fn cancellation_before_eagle_importer_call_preserves_watcher_and_index() {
+fn cancellation_during_eagle_import_leaves_nothing() {
     let fixture = RuntimeFixture::new("issue-11-eagle");
-    let library_path = fixture.root.join("Example.library");
-    fs::create_dir_all(&library_path).expect("Eagle library fixture should be created");
-    let cancellation = CancellationGate::after_checkpoints(4);
+    let library_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../External/EagleLibraryRichSample.library");
+    let staging = fixture.repo_root.join(".momo/gather");
+    let cancellation = CancellationGate::when(move || staging.exists());
     let worker = spawn_executor(
         fixture.runtime().clone(),
         cancellation.clone(),
@@ -520,7 +508,7 @@ fn cancellation_before_eagle_importer_call_preserves_watcher_and_index() {
 }
 
 #[test]
-fn cancellation_during_copy_removes_atomic_temporary_file() {
+fn cancellation_during_copy_leaves_nothing() {
     let fixture = RuntimeFixture::new("issue-11-copy");
     fs::create_dir_all(fixture.repo_root.join("Copies"))
         .expect("copy target directory should be created");
@@ -531,8 +519,8 @@ fn cancellation_during_copy_removes_atomic_temporary_file() {
     .expect("copy source should be written");
     fixture.sync();
 
-    let target_root = fixture.repo_root.join("Copies");
-    let cancellation = CancellationGate::when(move || contains_partial_file(&target_root));
+    let staging = fixture.repo_root.join(".momo/gather");
+    let cancellation = CancellationGate::when(move || staging.exists());
     let worker = spawn_executor(
         fixture.runtime().clone(),
         cancellation.clone(),

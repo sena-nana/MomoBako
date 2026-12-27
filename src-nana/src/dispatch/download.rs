@@ -2,7 +2,7 @@
 //!
 //! 给这次下载新建一个暂存目录（`dispatch/download/staging.rs`），写进载荷的 `destination.stagingPath` 再调用插件；把下载回来
 //! 的文件（`paths` 和 `completed[].paths`）导入目标资源库，下载歌单时导入以歌单命名的文件夹，目标里还没有这个文件夹
-//! 就先建，不让导入报「directory not found」。导入带 `skipExisting`：目标里已有同名文件的保留原文件、不导入，
+//! 就先建，不让导入报「directory not found」。目标里已经有一样的不再收，名字被占了的加序号，
 //! 其余照常导入，不因为一个同名就整批失败。导入完成（包括跳过）以后清掉这次暂存的文件，再同步目标资源库；
 //! 导入失败时暂存的文件留着，位置写进系统日志。哪一步失败都把原因交回，不留在进行中。
 
@@ -15,16 +15,17 @@ use serde_json::{Value, json};
 
 use crate::MomoBakoApplication;
 use crate::backend::app::{FileBrowserService, PluginService, SystemService, TaskService};
-use crate::backend::services::mutsuki_runner::{EntryImport, RepositorySync};
+use crate::backend::services::mutsuki_runner::{EntryGather, RepositorySync};
 use crate::backend::services::repository::{
-    FileCreateRequest, FileImportRequest, FileImportResponse, PluginCallRequest, SyncRequest,
-    SystemLogLocationInput, SystemLogWriteRequest,
+    DuplicateChoice, FileCreateRequest, GatherMethod, GatherRequest, GatherResponse,
+    PluginCallRequest, SyncRequest, SystemLogLocationInput, SystemLogWriteRequest,
 };
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::ShellMessage;
 use crate::shell::admin::AdminMessage;
 use crate::shell::admin::source_download::{DownloadOutcome, DownloadRun};
 use crate::shell::admin::source_target::{TargetCandidate, result_paths};
+use crate::shell::gather::path_items;
 use staging::{Cleanup, StagingDir, staging_root};
 
 /// 下载到其他资源库要用的领域服务。产品里是 `NativeServices` 的 ViewModel（[`LiveServices`]），测试里换成假的。
@@ -39,7 +40,7 @@ pub(crate) trait DownloadServices {
         name: &str,
     ) -> Result<(), String>;
     /// 把文件导入目标资源库，交回导入结果。
-    fn import(&self, request: FileImportRequest) -> Result<FileImportResponse, String>;
+    fn import(&self, request: GatherRequest) -> Result<GatherResponse, String>;
     /// 同步目标资源库。
     fn sync(&self, repo_id: &str) -> Result<(), String>;
     /// 写一条系统日志。写不进去时自己记标准错误。
@@ -148,7 +149,7 @@ pub(crate) fn run(
     let outcome = DownloadOutcome::imported(response, &imported);
     if !outcome.skipped.is_empty() {
         eprintln!(
-            "Nana 目标资源库已有同名文件，跳过 {} 个：{}",
+            "Nana 目标资源库里已经有 {} 个，没有再收：{}",
             outcome.skipped.len(),
             target.repo_id
         );
@@ -161,13 +162,13 @@ pub(crate) fn run(
     Ok(outcome)
 }
 
-/// 把下载回来的文件导入目标资源库：下载歌单时先确保以歌单命名的文件夹在，再带 `skipExisting` 导入。
+/// 把下载回来的文件导入目标资源库：下载歌单时先确保以歌单命名的文件夹在，再收进去。
 fn import(
     services: &impl DownloadServices,
     target: &TargetCandidate,
     paths: &[String],
     parent_path: Option<String>,
-) -> Result<FileImportResponse, String> {
+) -> Result<GatherResponse, String> {
     if let Some(folder) = parent_path.as_deref() {
         // `parentPath` 是相对资源库根的完整路径；逐级创建，避免把 `a/b` 当作单个目录名
         // 传给根目录。后端 create_directory 要求父目录已经存在。
@@ -190,13 +191,21 @@ fn import(
             current_path = path;
         }
     }
-    let request = FileImportRequest {
+    let request = GatherRequest {
         repo_id: target.repo_id.clone(),
         parent_path,
-        source_paths: paths.to_vec(),
-        skip_existing: true,
+        method: GatherMethod::Download,
+        on_duplicate: DuplicateChoice::default(),
+        items: path_items(paths.iter().cloned()),
     };
-    services.import(request).map_err(|error| {
+    let gathered = services.import(request).and_then(|response| {
+        // 有一件没收成就算没成：暂存清掉以后就找不回它了。
+        match response.failed.first() {
+            Some(first) => Err(format!("「{}」没收进来：{}", first.name, first.reason)),
+            None => Ok(response),
+        }
+    });
+    gathered.map_err(|error| {
         eprintln!(
             "Nana 下载的文件导入目标资源库失败：{}：{error}",
             target.repo_id
@@ -362,9 +371,9 @@ impl DownloadServices for LiveServices {
         self.browser.create_directory(request).map(|_| ())
     }
 
-    fn import(&self, request: FileImportRequest) -> Result<FileImportResponse, String> {
+    fn import(&self, request: GatherRequest) -> Result<GatherResponse, String> {
         self.tasks
-            .run::<EntryImport>(request)
+            .run::<EntryGather>(request)
             .map(|output| output.result)
     }
 

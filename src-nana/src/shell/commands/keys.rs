@@ -89,6 +89,43 @@ fn key_name(input: &KeyInput) -> &str {
     }
 }
 
+/// 字母、数字和 F1 这一排以外的键在 Windows 上的虚拟键码。
+const VIRTUAL_KEYS: [(&str, u32); 24] = [
+    ("Space", 0x20),
+    ("PageUp", 0x21),
+    ("PageDown", 0x22),
+    ("End", 0x23),
+    ("Home", 0x24),
+    ("Left", 0x25),
+    ("Up", 0x26),
+    ("Right", 0x27),
+    ("Down", 0x28),
+    ("PrintScreen", 0x2c),
+    ("Insert", 0x2d),
+    ("Delete", 0x2e),
+    ("Pause", 0x13),
+    (";", 0xba),
+    ("=", 0xbb),
+    (",", 0xbc),
+    ("-", 0xbd),
+    (".", 0xbe),
+    ("/", 0xbf),
+    ("`", 0xc0),
+    ("[", 0xdb),
+    ("\\", 0xdc),
+    ("]", 0xdd),
+    ("'", 0xde),
+];
+
+/// 按着哪些修饰键。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct Held {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
 /// 一个按键组合。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyCombo {
@@ -151,6 +188,41 @@ impl KeyCombo {
             Some(format!("{self} 用来移动选择，要配上 Ctrl 或 Alt"))
         } else if self.key == "Space" || self.key.chars().count() == 1 {
             Some(format!("光按 {self} 和打字分不开，要配上 Ctrl 或 Alt"))
+        } else {
+            None
+        }
+    }
+
+    /// 登记给系统时用的修饰键和虚拟键码。系统不认的键为 `None`。
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn system_key(&self) -> Option<(Held, u32)> {
+        let mut chars = self.key.chars();
+        let single = chars.next().filter(|_| chars.next().is_none());
+        let function = self.key.strip_prefix('F').and_then(|number| {
+            let number = number.parse::<u32>().ok()?;
+            (1..=24).contains(&number).then_some(0x6f + number)
+        });
+        let named = VIRTUAL_KEYS.iter().find(|(name, _)| *name == self.key);
+        let key = match single {
+            Some(letter) if letter.is_ascii_uppercase() || letter.is_ascii_digit() => letter as u32,
+            _ => named.map(|(_, code)| *code).or(function)?,
+        };
+        let held = Held {
+            ctrl: self.ctrl,
+            alt: self.alt,
+            shift: self.shift,
+        };
+        Some((held, key))
+    }
+
+    /// 不能登记给系统的原因：别的软件里也会按到的键不能抢。
+    pub(crate) fn global_refusal(&self) -> Option<String> {
+        if self.system_key().is_none() {
+            Some(format!("{self} 在别的软件里用不了，换一个"))
+        } else if self.key != "PrintScreen" && !self.ctrl && !self.alt {
+            Some(format!(
+                "光按 {self} 会抢走别的软件的键，要配上 Ctrl 或 Alt"
+            ))
         } else {
             None
         }

@@ -15,9 +15,7 @@ use super::inspect::search::finder::FinderMessage;
 use super::inspect::{self, PreviewKind};
 use super::workspace::{LibraryCategory, WorkspacePanel};
 use super::{ShellMessage, ShellViewModel, read_page, reduce};
-use crate::backend::services::repository::{
-    ArchiveBrowseResponse, ArchiveExtractResponse, ArchiveLockState,
-};
+use crate::backend::services::repository::{ArchiveBrowseResponse, ArchiveLockState};
 
 mod aside;
 mod entry;
@@ -30,7 +28,7 @@ pub(super) use entry::{enter, pack_row, show_entry, steps_up};
 pub(super) use lock::{LockSignals, lock_page};
 pub(super) use place::{Step, steps};
 pub(crate) use place::{is_inside, outer, whereabouts};
-pub(super) use take::{TakeSignals, can_take, hand_out, set_place, take_section, take_to};
+pub(super) use take::{TakeSignals, can_take, hand_out, set_place, settled, take_section, take_to};
 
 /// 密码。调试输出里不写它。
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -73,11 +71,6 @@ pub enum ArchiveMessage {
     Take,
     /// 改放在哪个文件夹。
     ChoosePlace,
-    Taken {
-        repo_id: String,
-        archive_path: String,
-        result: Result<ArchiveExtractResponse, String>,
-    },
     /// 看看取出来的东西。
     ShowTaken,
     /// 取到临时目录里了，交给别的程序或者拖出去。
@@ -100,13 +93,6 @@ pub(crate) enum ArchiveEffect {
         repo_id: String,
         archive_path: String,
         password: Secret,
-    },
-    Take {
-        repo_id: String,
-        archive_path: String,
-        /// 包里的位置；空的是整个包。
-        entries: Vec<String>,
-        target: String,
     },
     HandOut {
         repo_id: String,
@@ -304,11 +290,6 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ArchiveMessage) {
         } => unlocked(model, &archive_path, result),
         ArchiveMessage::Take => take::take(model),
         ArchiveMessage::ChoosePlace => take::choose_place(model),
-        ArchiveMessage::Taken {
-            repo_id,
-            archive_path,
-            result,
-        } => take::taken(model, &repo_id, &archive_path, result),
         ArchiveMessage::ShowTaken => take::show_taken(model),
         ArchiveMessage::Ready { drag, result } => take::ready(model, drag, result),
         ArchiveMessage::Left(Ok(())) => {}

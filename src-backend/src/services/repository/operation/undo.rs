@@ -82,9 +82,6 @@ pub(in super::super) fn apply_operation(
     let Some(mut header) = header else {
         return Ok(outcome);
     };
-    if is_alive(&state.root, &repo, &header.operation_id)? {
-        return Err("这件事还没做完，等它做完再撤".to_string());
-    }
     let mut items = load_items(&connection, &header.operation_id)?;
     let direction = match request.action {
         OperationAction::Undo if header.state == OperationState::Undone => {

@@ -141,12 +141,12 @@ fn enter_on_import_opens_the_native_menu_and_arrows_walk_it() {
     assert_eq!(press_on(&mut harness, "添加", "Enter"), ["import-opened"]);
     assert!(harness.model.files.import_open, "Enter 打开添加菜单");
     press(&mut harness, "ArrowDown");
-    assert_eq!(focused(&harness).as_deref(), Some("新建文件"));
+    assert_eq!(focused(&harness).as_deref(), Some("添加文件"));
     press(&mut harness, "ArrowUp");
     assert_eq!(
         focused(&harness).as_deref(),
-        Some("从 Eagle 导入"),
-        "Eagle 的两项藏着，往上越过首项落在「从 Eagle 导入」"
+        Some("收进来就加标签"),
+        "往上越过首项落在末项"
     );
     harness.press_escape();
     assert!(!harness.model.files.import_open);

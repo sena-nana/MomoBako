@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 
 use nana_ui::runtime::view::{AnyView, IntoView, fields, untrack, widget};
 use nana_ui::runtime::{
-    Activate, Gradient, LayoutBox, LengthSpec, PaintContext, Painter, RadiusTier,
+    Activate, AlignSpec, Gradient, LayoutBox, LengthSpec, PaintContext, Painter, RadiusTier,
     SemanticColorRole, Stack, Text, TextHorizontalAlignment,
 };
 use nana_ui_core::{
@@ -362,6 +362,24 @@ pub(crate) fn word_button(label: impl Into<String>) -> nana_ui::runtime::Button 
     );
     button.style.painter = Some(Underline.into());
     button
+}
+
+/// 句号。右半边本来就空着，后面那句紧接着写，不再隔一档。
+pub(crate) fn full_stop() -> Text {
+    let mut mark = sentence("。");
+    tiers::margin_by(
+        std::sync::Arc::make_mut(&mut mark.style.layout),
+        &[Edge::Right],
+        tiers::space_out_expr(SpacingStep::Xs),
+    );
+    mark
+}
+
+/// 句子里的一个词和紧跟着的标点，中间不留空隙，折行时也不分开。
+pub(crate) fn tight(word: AnyView, mark: AnyView) -> AnyView {
+    widget(Stack::row(0.0).align(AlignSpec::Center))
+        .children((word, mark))
+        .into_any()
 }
 
 /// 按钮下面的一条细线。按钮的边只会画成一整圈，所以线自己画。

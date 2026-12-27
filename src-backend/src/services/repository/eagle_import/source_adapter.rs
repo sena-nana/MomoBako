@@ -3,11 +3,12 @@
 //! 该模块把 Eagle `.library` 解析为 source 插件可直接消费的只读快照，
 //! 复用现有 Eagle 导入阶段的字段映射与仓库对象转换逻辑。
 
-pub use super::planner::unread_eagle_smart_folders;
-use super::planner::{
-    build_conversion_plan, flatten_folder_nodes, AssetPlan, FolderNode, RepositoryActionPlan,
+use super::plan::{
+    flatten_folder_nodes, AssetMembership, AssetPlan, FolderNode, RepositoryActionPlan,
     RepositoryShortcutPlan, SmartFolderPlan, TagGroupPlan,
 };
+use super::planner::build_conversion_plan;
+pub use super::planner::unread_eagle_smart_folders;
 use super::*;
 use std::collections::BTreeMap;
 
@@ -397,7 +398,7 @@ fn asset_modified_at(asset: &AssetPlan, metadata: &fs::Metadata) -> Result<Strin
 
 fn asset_source_payload(
     asset: &AssetPlan,
-    membership: &super::planner::AssetMembership,
+    membership: &AssetMembership,
     thumbnail_path: Option<&str>,
 ) -> serde_json::Value {
     serde_json::json!({

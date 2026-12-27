@@ -18,12 +18,13 @@ use super::super::ShellViewModel;
 use super::super::files::{
     DisplayMode, FileContext, FileRow, FilesState, Folded, LibraryRows, SortField, fold,
 };
+use super::super::gather::GatherState;
 use super::super::library_badge::Badges;
 use super::super::library_fields::library_fields;
 use super::super::library_summary::Summaries;
 use super::super::motion::Formats;
 use super::super::plugin_ui::{PluginUis, Preferences};
-use super::cards::{CardFace, CardView, Cards, card_key};
+use super::cards::{CardFace, CardView, Cards, Notice, card_key};
 use super::columns::{self, HeaderLook};
 use super::virtual_rows::{self, GroupLines, GroupShape, Packing};
 use crate::theme_map::tiers;
@@ -72,6 +73,8 @@ struct Listing {
     timeline: bool,
     drop_folder: Option<String>,
     plugins: u64,
+    /// 标着「刚收进来」的是哪一批。
+    fresh: Option<String>,
 }
 
 impl Listing {
@@ -94,6 +97,7 @@ impl Listing {
             timeline: super::timeline::showing(model),
             drop_folder: drop_folder.map(str::to_string),
             plugins: plugins.finish(),
+            fresh: model.gather.fresh_batch(),
         })
     }
 }
@@ -200,6 +204,19 @@ impl BoardSignals {
                 }
             })
             .collect::<Vec<_>>();
+        // 「放在这里」和「库里有了」排在素材前面。
+        let notice = Notice::face(model).map(|face| {
+            let same = cache
+                .cards
+                .iter()
+                .find(|card| card.face.notice == face.notice && card.face.preview == face.preview);
+            CardView {
+                face: same.map_or_else(|| Arc::new(face), |card| card.face.clone()),
+                selected: false,
+                drop_target: false,
+            }
+        });
+        let cards = notice.into_iter().chain(cards).collect();
         cache.faces = faces;
         self.write_cards(cache, cards);
         let virtual_view = ctx.is_virtual();
@@ -365,6 +382,7 @@ struct FaceMaker<'a> {
     fields: &'a [String],
     uis: &'a PluginUis,
     chosen: &'a Preferences,
+    gather: &'a GatherState,
 }
 
 impl<'a> FaceMaker<'a> {
@@ -378,6 +396,7 @@ impl<'a> FaceMaker<'a> {
             fields,
             uis: &model.admin.plugin_uis,
             chosen: &model.player.preferences,
+            gather: &model.gather,
         }
     }
 
@@ -388,9 +407,19 @@ impl<'a> FaceMaker<'a> {
             .with_badge(self.badges.line(row))
             .with_fields(row, self.fields)
             .with_group(card)
-            .with_tools(row, card.grouped(), self.trash, &self.formats)
+            .with_tools(
+                row,
+                card.grouped(),
+                self.trash,
+                &self.formats,
+                self.fresh(row),
+            )
             .with_tile(row, self.uis, self.chosen)
             .with_collected(virtual_rows::collected_day(row, self.mode))
+    }
+
+    fn fresh(&self, row: &FileRow) -> bool {
+        !self.trash && self.gather.is_fresh(&row.path)
     }
 
     /// 卡片读到的字段的指纹。像素按缓冲区地址和长度认：缩略图像素整份替换，不原地改。
@@ -421,7 +450,7 @@ impl<'a> FaceMaker<'a> {
             key.hash(&mut hasher);
             row.metadata.get(key).hash(&mut hasher);
         }
-        self.trash.hash(&mut hasher);
+        (self.trash, self.fresh(row)).hash(&mut hasher);
         self.formats.plays(row).hash(&mut hasher);
         for key in ["rating", "durationMs", "frameCount"] {
             row.metadata.get(key).hash(&mut hasher);

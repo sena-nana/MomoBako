@@ -18,7 +18,7 @@ use nana_ui_core::{
 use super::super::field_bind::StyleField;
 use super::super::files_view::style;
 use super::super::{ShellMessage, ShellViewModel};
-use super::table::{Command, Entry, Section, TABLE};
+use super::table::{Command, Entry, Scope, Section, TABLE};
 use super::{CommandMessage, bindings};
 use crate::theme_map::tiers;
 
@@ -79,7 +79,10 @@ fn project(model: &ShellViewModel) -> Vec<Row> {
             Row {
                 key,
                 capturing: capture.is_some(),
-                trouble: trouble.map(bindings::Trouble::text).unwrap_or_default(),
+                trouble: trouble.map_or_else(
+                    || bindings::global_trouble(model, command),
+                    bindings::Trouble::text,
+                ),
             }
         })
         .collect()
@@ -190,6 +193,10 @@ fn row(index: usize, entry: &'static Entry, rows: Signal<Vec<Row>>) -> AnyView {
     let look = move || key_button(rows.with(|rows| read(rows).capturing)).style;
     let trouble = move || rows.with(|rows| read(rows).trouble);
     let command = entry.command;
+    let label = match entry.scope {
+        Scope::Global => format!("{}，在别的软件里也能用", entry.label),
+        _ => entry.label.to_string(),
+    };
     let words = widget(Stack::column(0.0).with_layout(|layout| {
         layout.flex_grow = Some(1.0);
         layout.flex_shrink = Some(1.0);
@@ -197,7 +204,7 @@ fn row(index: usize, entry: &'static Entry, rows: Signal<Vec<Row>>) -> AnyView {
         layout.min_width = Some(LengthSpec::Px(0.0));
     }))
     .children((
-        widget(line(entry.label, SemanticColorRole::Text)),
+        widget(line(label, SemanticColorRole::Text)),
         widget(style::wrapping(line("", SemanticColorRole::Danger)))
             .visible(move || !trouble().is_empty())
             .prop::<String, fields::text::value>(trouble)
@@ -220,7 +227,7 @@ fn row(index: usize, entry: &'static Entry, rows: Signal<Vec<Row>>) -> AnyView {
     .into_any()
 }
 
-fn line(text: &'static str, role: SemanticColorRole) -> Text {
+fn line(text: impl Into<String>, role: SemanticColorRole) -> Text {
     style::text(text, 13.0, TextWeight::Regular, role, 19.0)
 }
 

@@ -83,7 +83,7 @@ fn an_interrupted_undo_is_finished() {
     assert!(crashed >= 15, "只断了 {crashed} 次");
 }
 
-/// 收到一半断了：写完的留下并能撤，没写的划掉；断以前别的事照常，不会把它当成断掉的。
+/// 收到一半断了：写完的留下并能撤，没写的划掉。
 #[test]
 fn an_interrupted_import_keeps_what_was_written() {
     let bench = Bench::new("operation-import-crash");
@@ -103,20 +103,6 @@ fn an_interrupted_import_keeps_what_was_written() {
         fs::write(bench.folder.join("别处/一.png"), "一").expect("write");
         operation
     };
-    let mut paused = begin();
-    paused.pause();
-    bench.rename("图/a.png", "新名.png").expect("rename");
-    assert_eq!(bench.list().len(), 1, "正在做的不列");
-    paused.resume().expect("resume");
-    paused.settle().expect("settle");
-    let paused = paused.finish(None).expect("finish").expect("recorded");
-    assert_eq!(
-        undo_operation(&bench.state, &bench.repo_id, &paused).changed,
-        1
-    );
-    bench.undo();
-    assert_eq!(bench.files(), before);
-
     assert!(crashes(|| {
         let _operation = begin();
         panic!("断电");
@@ -306,53 +292,4 @@ fn a_move_that_could_not_be_recorded_is_settled_next_time() {
         assert_eq!(bench.files()["图/a.png"], "图/a.png");
         bench.assert_consistent("退回以后");
     }
-}
-
-/// 让出恢复锁的时候，这件事自己的锁一直拿着，别的进程看得出它还在做；进程没了，锁也就没了。
-#[test]
-fn a_paused_operation_is_seen_as_alive_from_outside() {
-    let bench = Bench::new("operation-alive");
-    let mut operation = Operation::begin(
-        &bench.state,
-        &bench.repo_id,
-        bench.state.desktop_origin(),
-        OperationKind::Import,
-        |count| format!("收进来 {count} 项"),
-    )
-    .expect("begin");
-    operation
-        .expect(&[Expected::file("别处/一.png")])
-        .expect("expect");
-    fs::write(bench.folder.join("别处/一.png"), "一").expect("write");
-    operation.pause();
-    let connection = open(&bench.state, &bench.repo_id);
-    let database = PathBuf::from(connection.path().expect("path"));
-    let mark = database.with_file_name(format!("{}.lock", operation.id()));
-    let outside = File::open(&mark).expect("标记在库旁边");
-    assert!(outside.try_lock().is_err(), "别的进程拿不到");
-    let state = || {
-        connection
-            .query_row("SELECT state FROM operations", [], |row| {
-                row.get::<_, String>(0)
-            })
-            .expect("state")
-    };
-    let recover = || {
-        bench
-            .state
-            .recover_operations(&bench.repo_id)
-            .expect("recover")
-    };
-    recover();
-    assert_eq!(state(), "running");
-
-    assert!(crashes(move || {
-        let _operation = operation;
-        panic!("断电");
-    }));
-    // 真断电时文件还在，只是没有人拿着。
-    File::create(&mark).expect("留下的空文件");
-    recover();
-    assert_eq!(state(), "done");
-    assert!(!mark.exists());
 }

@@ -8,7 +8,7 @@ use crate::settings::ApplicationSettings;
 use super::super::admin::settings_changed;
 use super::super::{ShellPage, ShellViewModel};
 use super::keys::KeyCombo;
-use super::table::{Command, TABLE};
+use super::table::{Command, Scope, TABLE};
 
 /// 正在等新按键的一条命令。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +99,38 @@ pub(crate) fn key_text(settings: &ApplicationSettings, command: Command) -> Stri
         .unwrap_or_default()
 }
 
+/// 现在要登记给系统的命令和按键。正在换键时都不登记，按下的键才到得了这一页。
+pub(crate) fn global_keys_wanted(model: &ShellViewModel) -> Vec<(Command, KeyCombo)> {
+    if capturing(model).is_some() || !crate::screenshot::SUPPORTED {
+        return Vec::new();
+    }
+    bindings(&model.settings)
+        .into_iter()
+        .filter(|(command, _)| command.entry().scope == Scope::Global)
+        .filter_map(|(command, keys)| Some((command, keys.into_iter().next()?)))
+        .collect()
+}
+
+/// 记下没登记上的和原因，写在快捷键页那一行。
+pub(crate) fn note_global_keys(model: &mut ShellViewModel, troubles: Vec<(Command, String)>) {
+    if !troubles.is_empty() || !model.commands.global_troubles.is_empty() {
+        model.commands.global_troubles = troubles;
+        model.mark_surface_dirty();
+    }
+}
+
+/// 在别的软件里按了用不了的原因；没有时为空串。
+pub(super) fn global_trouble(model: &ShellViewModel, command: Command) -> String {
+    if command == Command::Shoot && !crate::screenshot::SUPPORTED {
+        return crate::screenshot::UNSUPPORTED.into();
+    }
+    let mut troubles = model.commands.global_troubles.iter();
+    let found = troubles.find(|(found, _)| *found == command);
+    found
+        .map(|(_, trouble)| trouble.clone())
+        .unwrap_or_default()
+}
+
 /// 改过几条命令的按键。
 pub(super) fn changed(settings: &ApplicationSettings) -> usize {
     let differs = |entry: &&super::table::Entry| {
@@ -175,7 +207,10 @@ pub(super) fn take_key(model: &mut ShellViewModel, combo: KeyCombo) {
         return;
     };
     let holder = command_for(&model.settings, &combo).filter(|holder| *holder != capture.command);
-    let trouble = if let Some(reason) = combo.refusal() {
+    let global = capture.command.entry().scope == Scope::Global;
+    let refusal = combo.refusal();
+    let refusal = refusal.or_else(|| combo.global_refusal().filter(|_| global));
+    let trouble = if let Some(reason) = refusal {
         Some(Trouble::Refused(reason))
     } else {
         holder

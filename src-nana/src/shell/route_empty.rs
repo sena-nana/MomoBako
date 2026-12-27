@@ -18,7 +18,7 @@ use nana_ui::runtime::{
 };
 
 use super::ShellViewModel;
-use super::input::{FileDropFlags, accept_file_drops, file_drop_flags, file_drop_message};
+use super::input::{FileDropFlags, accept_drops, file_drop_flags, file_drop_message};
 
 /// 空库页要显示的东西，以及拖放消息要带的仓库条件。
 #[derive(Clone, Debug, PartialEq)]
@@ -95,7 +95,8 @@ fn panel(view: Signal<EmptyView>) -> AnyView {
         error,
     );
     let drop = node_ref();
-    accept_file_drops(drop);
+    let folder = nana_ui_core::DropAccepts::files();
+    accept_drops(drop, folder.effect(nana_ui_core::DropEffect::Copy));
     widget(super::startup_view::fill_section())
         .node_ref(drop)
         .on_cx(move |_, event: &FileDropEvent, cx| {

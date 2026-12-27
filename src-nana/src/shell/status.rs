@@ -58,6 +58,8 @@ pub enum FailureSource {
     Files,
     /// 撤销和重做：没有可撤的、现在不能撤，或者有几项没退回。
     Operation,
+    /// 把东西收进资源库。
+    Gather,
     /// 播放集和条目的读写、播放器类型。
     Playlist,
     /// 播放控制和播放集成员。
