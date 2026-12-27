@@ -446,6 +446,7 @@ fn repository_switcher_adds_rows_without_rebuilding_the_rest() {
             cache_status: String::new(),
             cache_path: None,
             login_expired: false,
+            library: None,
             logged_out: false,
         });
     changed(&mut harness);

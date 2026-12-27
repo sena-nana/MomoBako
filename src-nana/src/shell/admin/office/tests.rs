@@ -25,6 +25,7 @@ fn repo(id: &str, name: &str) -> RepositorySummary {
         asset_count: 0,
         updated_at: "2026-10-08T08:00:00Z".into(),
         local_cache: None,
+        library: None,
         authentication: None,
     }
 }

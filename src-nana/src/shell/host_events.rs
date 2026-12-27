@@ -83,6 +83,14 @@ fn refresh_structure(model: &mut ShellViewModel, repo_id: &str, reason: &str) {
         return;
     }
     if model.workspace.active_repo_id.as_deref() != Some(repo_id) {
+        let mut listed = model.workspace.repositories.iter();
+        if !listed.any(|repository| repository.repo_id == repo_id) {
+            // 列表里没有的：某个位置上换成了别的资源库，列表照现在的重读。
+            model
+                .workspace
+                .effects
+                .push(WorkspaceEffect::RefreshRepositoriesSilent);
+        }
         eprintln!("Nana 忽略其他仓库的结构更新：{repo_id}");
         return;
     }
@@ -191,6 +199,7 @@ mod tests {
             cache_status: String::new(),
             cache_path: None,
             login_expired: false,
+            library: None,
             logged_out: false,
         }
     }
@@ -317,6 +326,9 @@ mod tests {
         assert!(loading.workspace.effects.is_empty());
 
         let mut other = ready(WorkspacePanel::Files);
+        let mut listed = other.workspace.repositories[0].clone();
+        listed.repo_id = "other".into();
+        other.workspace.repositories.push(listed);
         send(
             &mut other,
             HostMessage::StructureUpdated {

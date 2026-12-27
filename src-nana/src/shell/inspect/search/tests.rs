@@ -52,6 +52,7 @@ fn repository(repo_id: &str, writable: bool) -> WorkspaceRepository {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     }
 }
@@ -150,6 +151,7 @@ fn snapshot(repo_id: &str, assets: &[(&str, &str, &[&str])]) -> RepositorySnapsh
         asset_count: assets.len() as i64,
         updated_at: String::new(),
         local_cache: None,
+        library: None,
         authentication: None,
     };
     RepositorySnapshot {

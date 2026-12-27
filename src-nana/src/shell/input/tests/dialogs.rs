@@ -612,6 +612,7 @@ fn live_import_picker_submits_only_a_chosen_path() {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     }];
     model.reduce(ShellMessage::Files(FilesMessage::OpenDialog(

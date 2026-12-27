@@ -41,6 +41,7 @@ pub(super) fn summary(repo_id: &str, status: &str) -> RepositorySummary {
         asset_count: 0,
         updated_at: String::new(),
         local_cache: None,
+        library: None,
         authentication: None,
     }
 }

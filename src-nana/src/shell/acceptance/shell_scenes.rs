@@ -182,6 +182,7 @@ fn legacy_netease_without_cache() -> RepositorySummary {
             path: None,
             status: "unconfigured".into(),
         }),
+        library: None,
         authentication: None,
     }
 }

@@ -135,6 +135,7 @@ fn preview_back_keeps_the_directory_and_the_selected_file() {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model.workspace.active_repo_id = Some("repo".into());
@@ -332,6 +333,7 @@ fn library() -> ShellViewModel {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     });
     model

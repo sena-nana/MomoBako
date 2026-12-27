@@ -79,6 +79,7 @@ fn summary() -> RepositorySummary {
         asset_count: 3,
         updated_at: String::new(),
         local_cache: None,
+        library: None,
         authentication: None,
     }
 }

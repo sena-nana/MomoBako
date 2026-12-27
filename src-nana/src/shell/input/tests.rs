@@ -72,6 +72,7 @@ fn missing_repository(id: &str) -> WorkspaceRepository {
         cache_status: String::new(),
         cache_path: None,
         login_expired: false,
+        library: None,
         logged_out: false,
     }
 }
