@@ -33,6 +33,7 @@ impl Shelf {
         let request = GroupsSummaryRequest {
             repo_id: self.repo_id.clone(),
             groups,
+            ..GroupsSummaryRequest::default()
         };
         self.state.summarize_groups(request).unwrap()
     }
@@ -207,4 +208,36 @@ fn whole_folder_works_keep_their_folders() {
     assert_eq!(names(&windows), ["Night", "Night (2)"]);
     let deep = |folder: &str| windows.join(folder).join("data/a.png").is_file();
     assert!(deep("Night") != deep("Night (2)"));
+}
+
+/// 单独选的按编号数，和组里重复的只数一次；代表整个文件夹的按里面的文件数。
+#[test]
+fn chosen_files_are_counted_with_the_groups() {
+    let shelf = albums("take-count-ids");
+    let list = shelf
+        .state
+        .list_entries(&shelf.repo_id, EntryQuery::default(), None)
+        .unwrap()
+        .list;
+    let id = |path: &str| {
+        let row = list.rows.iter().find(|row| row.path == path).unwrap();
+        row.asset_id.clone()
+    };
+    shelf.describe("别的.txt", serde_json::json!({ "width": 30, "height": 20 }));
+    let count = |groups, paths: &[&str]| {
+        let request = GroupsSummaryRequest {
+            repo_id: shelf.repo_id.clone(),
+            groups,
+            asset_ids: paths.iter().map(|path| id(path)).collect(),
+            folder: String::new(),
+        };
+        shelf.state.summarize_groups(request).unwrap()
+    };
+    let alone = count(ChosenGroups::default(), &["别的.txt", "旧/三.mp3"]);
+    assert_eq!((alone.files, alone.bytes), (2, 9));
+    let text = alone.shapes.iter().find(|shape| shape.extension == "txt");
+    let text = text.unwrap();
+    assert_eq!((text.width, text.height, text.bytes), (30, 20, 5));
+    let both = count(chosen("album", &["夜航"]), &["下载/一.mp3", "别的.txt"]);
+    assert_eq!((both.files, both.bytes), (4, 11));
 }

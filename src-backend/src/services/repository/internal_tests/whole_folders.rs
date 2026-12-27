@@ -54,10 +54,7 @@ fn everything(
         "within",
         folder.unwrap_or_default(),
     ));
-    state
-        .query_entries(repo_id, query)
-        .expect("entries should load")
-        .results
+    listed_entries(state, repo_id, query)
 }
 
 /// 建一个库：`games/Night` 里有主程序和数据，`games/Day.exe` 是单个文件。
@@ -162,6 +159,7 @@ fn a_whole_folder_is_one_entry_until_you_step_in() {
         let request = SearchRequest {
             repo_id: Some(repo_id.clone()),
             query: EntryQuery::of(Condition::field("asset.text", "contains", query)),
+            ..SearchRequest::default()
         };
         let found = state.search_assets(request).unwrap();
         found
@@ -291,6 +289,7 @@ fn a_main_file_that_leaves_its_folder_is_plain_again() {
             repo_id: repo_id.clone(),
             source_paths: vec![source.to_string()],
             parent_path: target.to_string(),
+            expected: Vec::new(),
         };
         state
             .move_entries_cancellable(request, &NeverCancelled)

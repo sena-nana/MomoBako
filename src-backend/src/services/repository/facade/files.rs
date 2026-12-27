@@ -120,6 +120,15 @@ impl RepositoryState {
         )
     }
 
+    /// 要动的文件和调用方看到的还是不是同一件，见 `browser/expected.rs`。
+    pub(crate) fn ensure_unchanged(
+        &self,
+        repo_id: &str,
+        expected: &[ExpectedEntry],
+    ) -> Result<(), String> {
+        browser::ensure_unchanged(self, repo_id, expected)
+    }
+
     /// 删除一批，算一件事。
     pub(crate) fn delete_entries(
         &self,

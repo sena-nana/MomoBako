@@ -142,21 +142,27 @@ pub(super) fn put_info(
     Ok(())
 }
 
+/// 还没重新索引的，连同只有进度变了的。
 fn pending_count(connection: &Connection) -> Result<usize, rusqlite::Error> {
+    Ok(queued(connection, "asset_index_queue")? + queued(connection, "asset_progress_queue")?)
+}
+
+fn queued(connection: &Connection, queue: &str) -> Result<usize, rusqlite::Error> {
     connection
-        .prepare_cached("SELECT COUNT(*) FROM asset_index_queue")?
+        .prepare_cached(&format!("SELECT COUNT(*) FROM {queue}"))?
         .query_row([], |row| row.get::<_, i64>(0))
         .map(|count| usize::try_from(count).unwrap_or_default())
 }
 
-fn stale_count(connection: &Connection) -> Result<i64, rusqlite::Error> {
-    Ok(info(connection, "stale")?
+/// 记在 `asset_index_info` 里的一个数。
+fn counted(connection: &Connection, key: &str) -> Result<i64, rusqlite::Error> {
+    Ok(info(connection, key)?
         .and_then(|count| count.parse().ok())
         .unwrap_or_default())
 }
 
 fn too_stale(connection: &Connection) -> Result<bool, rusqlite::Error> {
-    let stale = stale_count(connection)?;
+    let stale = counted(connection, "stale")?;
     if stale <= STALE_FLOOR {
         return Ok(false);
     }
@@ -191,26 +197,36 @@ pub(super) fn reset(tx: &Connection, kinds: &AssetKinds) -> Result<(), rusqlite:
     put_info(tx, "signature", &signature(kinds))
 }
 
-/// 资源库内容的版本：索引里管的东西变了它就变。索引没建好、还有没补上的时候说不准，返回 `None`。
+/// 资源库现在是哪一版。说不准的是 `None`。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in super::super) struct Revisions {
+    /// 进度以外的内容。
+    pub(in super::super) content: Option<String>,
+    /// 播放和阅读进度。
+    pub(in super::super) progress: Option<String>,
+}
+
+/// 索引里管的东西变了版本就变。索引没建好、还有没补上的时候说不准。
 ///
-/// 改过的素材会换一个更大的编号，删掉的会让件数变少，整个重建会换开始的时间，三样合起来就不会重复。
-pub(in super::super) fn revision(
+/// 每补一批就加上补了几件，内容和进度分开数；整个重建会从头数，但开始的时间换了，合起来不会重复。
+pub(in super::super) fn revisions(
     connection: &Connection,
     kinds: &AssetKinds,
-) -> Result<Option<String>, rusqlite::Error> {
-    if !is_current(connection, kinds)? || pending_count(connection)? > 0 {
-        return Ok(None);
+) -> Result<Revisions, rusqlite::Error> {
+    if !is_current(connection, kinds)? {
+        return Ok(Revisions::default());
     }
-    let last = connection
-        .prepare_cached("SELECT seq FROM sqlite_sequence WHERE name = 'asset_index'")?
-        .query_row([], |row| row.get::<_, i64>(0))
-        .optional()?
-        .unwrap_or_default();
-    let live = connection.query_row("SELECT COUNT(*) FROM asset_index", [], |row| {
-        row.get::<_, i64>(0)
-    })?;
     let built = info(connection, "built")?.unwrap_or_default();
-    Ok(Some(format!("{built}-{last}-{live}")))
+    let revision = |queue: &str, key: &str| -> Result<Option<String>, rusqlite::Error> {
+        if queued(connection, queue)? > 0 {
+            return Ok(None);
+        }
+        Ok(Some(format!("{built}-{}", counted(connection, key)?)))
+    };
+    Ok(Revisions {
+        content: revision("asset_index_queue", "content")?,
+        progress: revision("asset_progress_queue", "progress")?,
+    })
 }
 
 /// 从队列里取一批补上，返回取了几件。
@@ -224,7 +240,7 @@ pub(super) fn index_batch(
     limit: usize,
 ) -> Result<usize, rusqlite::Error> {
     let ids = tx
-        .prepare_cached("SELECT asset_id FROM asset_index_queue LIMIT ?1")?
+        .prepare_cached(&format!("{PENDING_SQL} LIMIT ?1"))?
         .query_map([limit as i64], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     if ids.is_empty() {
@@ -261,12 +277,19 @@ pub(super) fn index_batch(
             dimensions: kinds.dimensions(kind.as_deref()),
         })?;
     }
-    for id in &ids {
-        tx.prepare_cached("DELETE FROM asset_index_queue WHERE asset_id = ?1")?
-            .execute([id])?;
-    }
-    if stale > 0 {
-        put_info(tx, "stale", &(stale_count(tx)? + stale).to_string())?;
+    let unqueue = |queue: &str| -> Result<i64, rusqlite::Error> {
+        let mut statement =
+            tx.prepare_cached(&format!("DELETE FROM {queue} WHERE asset_id = ?1"))?;
+        let removed = ids.iter().map(|id| statement.execute([id]));
+        Ok(removed.sum::<Result<usize, _>>()? as i64)
+    };
+    let changes = [
+        ("content", unqueue("asset_index_queue")?),
+        ("progress", unqueue("asset_progress_queue")?),
+        ("stale", stale),
+    ];
+    for (key, count) in changes.into_iter().filter(|(_, count)| *count > 0) {
+        put_info(tx, key, &(counted(tx, key)? + count).to_string())?;
     }
     Ok(ids.len())
 }

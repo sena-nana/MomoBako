@@ -84,6 +84,7 @@ fn online(path: &str, name: &str) -> TakeItem {
             method: "online.get".to_string(),
             payload: json!({ "name": name }),
         }),
+        asset_id: None,
     }
 }
 
@@ -118,6 +119,7 @@ fn item(path: &str) -> TakeItem {
     TakeItem {
         path: path.to_string(),
         download: None,
+        asset_id: None,
     }
 }
 

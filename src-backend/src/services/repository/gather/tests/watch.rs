@@ -259,6 +259,7 @@ fn a_rule_follows_its_folder_and_refuses_overlaps() {
         repo_id: bench.repo_id.clone(),
         path: "图".to_string(),
         new_name: "新图".to_string(),
+        expected: Vec::new(),
     };
     bench.state.rename_entry(renamed).expect("rename");
     post.write("再来.png", "二");

@@ -115,12 +115,16 @@ impl<'a> Finder<'a> {
             }
             false => None,
         };
+        let changed = self.changed(items)?;
         // 磁盘上直接有的先找好，剩下的一起问库。
         let mut steps = Vec::with_capacity(items.len());
         for item in items {
             self.cancellation.checkpoint()?;
             show(&item.path);
-            steps.push(self.on_disk(&item.path, library.as_deref()));
+            steps.push(match changed.contains(&item.path) {
+                true => Err("它已经变了（改了名、移走了或者删掉了），没有带上".to_string()),
+                false => self.on_disk(&item.path, library.as_deref()),
+            });
         }
         let asked = steps.iter().filter_map(|step| match step {
             Ok(Step::Ask(path)) => Some(path.as_str()),
@@ -146,6 +150,23 @@ impl<'a> Finder<'a> {
             }
         }
         Ok(found)
+    }
+
+    /// 这些路径上已经不是调用方看到的那一件的。
+    fn changed(&self, items: &[TakeItem]) -> Result<HashSet<String>, String> {
+        let expected = items.iter().filter_map(|item| {
+            Some(ExpectedEntry {
+                path: item.path.clone(),
+                asset_id: item.asset_id.clone()?,
+            })
+        });
+        let expected = expected.collect::<Vec<_>>();
+        if expected.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let changed =
+            browser::changed_paths(self.connection()?, &self.repo.summary.repo_id, &expected)?;
+        Ok(changed.into_iter().collect())
     }
 
     /// 压缩包里的和资源库文件夹里的。都不是时要问库。

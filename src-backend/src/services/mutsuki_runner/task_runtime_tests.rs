@@ -427,6 +427,7 @@ fn submitted_takes_hand_their_results_back() {
         items: vec![TakeItem {
             path: path.into(),
             download: None,
+            asset_id: None,
         }],
         convert: None,
         groups: None,
@@ -480,6 +481,7 @@ fn staging_skips_the_background_queue_and_queued_exports_can_be_cancelled() {
         items: vec![TakeItem {
             path: "a.txt".into(),
             download: None,
+            asset_id: None,
         }],
         convert: None,
         groups: None,

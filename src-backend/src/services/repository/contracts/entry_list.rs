@@ -10,8 +10,12 @@ fn is_false(flag: &bool) -> bool {
 #[derive(Debug, Serialize, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryList {
-    /// 列的时候资源库内容的版本；索引还没跟上、说不准时为空。
+    /// 列的时候资源库内容的版本，不算播放和阅读进度；索引还没跟上、说不准时为空。
     pub revision: Option<String>,
+    /// 条件或排序用到进度时，列的时候进度的版本；用不到或者说不准时为空。
+    pub progress_revision: Option<String>,
+    /// 随机排用的种子，重列时原样传回，次序才不变。没有随机排时为空。
+    pub seed: Option<u64>,
     /// 正在看的文件夹，空的是整个库。取内容时原样交回。
     pub folder: String,
     pub total: usize,
@@ -20,6 +24,25 @@ pub struct EntryList {
     /// 结果里不止一个成员的组，按第一次出现的先后。
     pub groups: Vec<EntryListGroup>,
     pub rows: Vec<EntryRow>,
+}
+
+impl EntryList {
+    /// 一行的组，拼成条目内容里的写法。
+    pub fn group_of(&self, row: &EntryRow) -> Option<AssetGroup> {
+        let place = row.group?;
+        let group = self.groups.get(place.index)?;
+        Some(AssetGroup {
+            key: group.key.clone(),
+            label: group.label.clone(),
+            title: group.title.clone(),
+            subtitle: group.subtitle.clone(),
+            count: group.count,
+            position: place.position,
+            unit: group.unit.clone(),
+            noun: group.noun.clone(),
+            missing: group.missing.clone(),
+        })
+    }
 }
 
 /// 清单里的一行，只有认出它、选中它和排版要的。
@@ -93,7 +116,11 @@ pub struct EntryPageRequest {
 #[serde(rename_all = "camelCase")]
 pub struct EntryPage {
     pub repo_id: String,
+    /// 请求里的 `folder`。
+    pub folder: String,
     /// 现在的版本，和清单的不一样时次序和成员可能变了，该重新列一次。
     pub revision: Option<String>,
+    /// 现在进度的版本，清单里有时才用得着比。
+    pub progress_revision: Option<String>,
     pub entries: Vec<FileBrowserEntry>,
 }

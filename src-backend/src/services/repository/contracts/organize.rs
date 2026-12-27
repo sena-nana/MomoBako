@@ -10,6 +10,8 @@ pub struct OrganizePreviewRequest {
     pub paths: Vec<String>,
     /// 新位置的模板，占位符写字段的键，例如 `音乐/{artist}/{title}`。
     pub template: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 /// 预览里一个文件的去向。

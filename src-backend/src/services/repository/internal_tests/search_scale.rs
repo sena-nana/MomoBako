@@ -179,6 +179,7 @@ fn changing_one_condition_answers_within_the_target() {
             SearchRequest {
                 repo_id: Some(repo_id.clone()),
                 query: EntryQuery::of(condition.clone()),
+                ..SearchRequest::default()
             },
         )
         .expect("search")
@@ -221,16 +222,6 @@ fn changing_one_condition_answers_within_the_target() {
         super::super::read_model::load_repository_metadata(&connection, &repo_id, None, Some(&only))
             .expect("metadata")
             .len()
-    });
-    step("横的：读、判断、排序一共", &|| {
-        select_assets(
-            &connection,
-            summary,
-            &kinds,
-            &EntryQuery::of(landscape.clone()),
-        )
-        .expect("selected")
-        .len()
     });
     drop(connection);
 
@@ -293,6 +284,10 @@ fn changing_one_condition_answers_within_the_target() {
             ..EntryQuery::default()
         }
     };
+    let within = |field: &str, value: serde_json::Value, sort: &str| EntryQuery {
+        sort: sorted(sort).sort,
+        ..EntryQuery::of(Condition::field(field, "is", value))
+    };
     let queries = cases
         .into_iter()
         .map(|(name, condition)| (name, EntryQuery::of(condition)))
@@ -301,21 +296,47 @@ fn changing_one_condition_answers_within_the_target() {
             ("整个库按修改时间", sorted("modifiedAt")),
             ("整个库按评分", sorted("rating")),
             ("整个库按收集时间", sorted("asset.addedAt")),
+            ("整个库按作者", sorted("metadata.artist")),
+            (
+                "一位作者再按收集时间",
+                within("artist", serde_json::json!(["作者42"]), "asset.addedAt"),
+            ),
+            (
+                "一位作者再按来源",
+                within(
+                    "artist",
+                    serde_json::json!(["作者42"]),
+                    "metadata.sourceUrl",
+                ),
+            ),
+            (
+                "四星以上再按修改时间",
+                EntryQuery {
+                    sort: sorted("modifiedAt").sort,
+                    ..EntryQuery::of(Condition::field("rating", "gte", serde_json::json!(4)))
+                },
+            ),
+            (
+                "海报再按作者",
+                within("tags", serde_json::json!(["海报"]), "metadata.artist"),
+            ),
         ]);
     let mut slow = Vec::new();
     for (name, query) in queries {
-        let timed = |run: &dyn Fn() -> usize| {
+        let timed = |run: &dyn Fn() -> EntryList| {
             (0..3)
                 .map(|_| {
                     let started = Instant::now();
-                    (run(), started.elapsed())
+                    // 清单交给界面以后还留着，放掉它的时间不算。
+                    let list = run();
+                    (list.total, started.elapsed())
                 })
                 .min_by_key(|(_, elapsed)| *elapsed)
                 .expect("three runs")
         };
         let list = || {
             state
-                .list_entries(&repo_id, query.clone())
+                .list_entries(&repo_id, query.clone(), None)
                 .expect("list")
                 .list
         };
@@ -329,17 +350,16 @@ fn changing_one_condition_answers_within_the_target() {
                 .map(|row| row.asset_id.clone())
                 .collect(),
         };
-        let (count, listed) = timed(&|| list().total);
+        let (count, listed) = timed(&list);
         let (_, shown) = timed(&|| {
-            let page = first_screen(&list());
-            state.load_entries(page).expect("page").entries.len()
+            let list = list();
+            let page = state.load_entries(first_screen(&list)).expect("page");
+            assert_eq!(page.entries.len(), list.total.min(FIRST_SCREEN));
+            list
         });
         // 整行的旧查法太慢，只跑一次。
         let started = Instant::now();
-        let old = state
-            .query_entries(&repo_id, query.clone())
-            .expect("entries")
-            .results;
+        let old = whole_rows(&state, &repo_id, &query);
         let whole = started.elapsed();
         println!("{name}：{count} 件，清单 {listed:?}，到首屏 {shown:?}，整行 {whole:?}");
         let list = list();
@@ -356,8 +376,12 @@ fn changing_one_condition_answers_within_the_target() {
                 .map(|group| (&group.key, group.count, group.position, &group.missing));
             assert_eq!(group, expected, "{name}");
         }
-        // 整个库再换次序要多读一个键或多算十万个时间，还超，先只量不拦。
-        if query.sort.is_empty() && shown > TARGET {
+        // 按文字的元数据排要另读那一项的十万个值，还超，先只量不拦。
+        let text = query
+            .sort
+            .iter()
+            .any(|sort| sort.field == "metadata.artist");
+        if !text && shown > TARGET {
             slow.push(name);
         }
     }
@@ -393,6 +417,7 @@ fn changing_one_condition_answers_within_the_target() {
                 }],
                 ..ChosenGroups::default()
             },
+            ..GroupsSummaryRequest::default()
         })
         .expect("members");
     println!("一组的成员：{} 件，{:?}", chosen.files, started.elapsed());

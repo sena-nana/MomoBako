@@ -10,7 +10,8 @@ pub(super) fn system_time_to_rfc3339(value: SystemTime) -> Result<String, time::
     datetime.format(&Rfc3339)
 }
 
-pub(super) fn format_size_label(size_bytes: i64) -> String {
+/// 列表里的大小文案。
+pub fn format_size_label(size_bytes: i64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;

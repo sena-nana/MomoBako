@@ -126,21 +126,23 @@ fn mixed_folder_gets_a_kind_per_asset_and_filters_by_it() {
             inherits: true,
         })
         .expect("smart folder should be created");
-    let results = state
-        .query_smart_folder(&repo_id, "smart-anime")
+    let list = state
+        .list_smart_folder(&repo_id, "smart-anime", None)
         .expect("smart folder should query")
-        .results;
+        .list;
+    let results = read_list(&state, &repo_id, &list);
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].asset_kind.as_deref(), Some("anime"));
 
     let queried = state
-        .query_entries(
+        .list_entries(
             &repo_id,
             EntryQuery::of(Condition::field("asset.kind", "is", "anime")),
+            None,
         )
         .expect("unsaved filter should query");
-    assert_eq!(queried.results[0].path, "episode.mkv");
-    assert_eq!(queried.results.len(), 1);
+    assert_eq!(queried.list.rows[0].path, "episode.mkv");
+    assert_eq!(queried.list.total, 1);
     assert!(queried.unread.is_empty());
 
     // 用户写明的类型优先于规则，下一次读取就生效。
@@ -284,14 +286,8 @@ fn gaps_are_counted_over_the_whole_library() {
         (group.count, group.missing)
     };
     let query = EntryQuery::of(Condition::field("asset.extension", "is", "mkv"));
-    let narrowed = state
-        .query_entries(&repo_id, query)
-        .expect("filter should query");
-    assert_eq!(
-        gaps(narrowed.results),
-        (4, vec![5]),
-        "总数按列表，缺号按全库"
-    );
+    let narrowed = listed_entries(&state, &repo_id, query);
+    assert_eq!(gaps(narrowed), (4, vec![5]), "总数按列表，缺号按全库");
 
     let directory = |limit| {
         state

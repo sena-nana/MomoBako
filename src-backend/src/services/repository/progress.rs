@@ -64,6 +64,11 @@ pub(super) fn related_metadata_keys(key: &str) -> &'static [&'static str] {
     }
 }
 
+/// 这个元数据字段跟着播放和阅读进度变。
+pub(super) fn is_progress_key(key: &str) -> bool {
+    PROGRESS_KEYS.contains(&key) || LEGACY_KEYS.contains(&key)
+}
+
 /// 记下一次播放或阅读的位置。
 pub(super) fn record_progress(
     state: &RepositoryState,

@@ -3,7 +3,8 @@
 use super::lookup::Narrowed;
 use super::*;
 use crate::services::repository::asset_group::GroupSeed;
-use crate::services::repository::entry_list::ListRow;
+use crate::services::repository::entry_list::{ListRow, SortValue};
+use rusqlite::types::{Value, ValueRef};
 
 /// 写一件素材的行。
 pub(super) fn write_row(tx: &Connection, doc: i64, row: &ListRow) -> Result<(), rusqlite::Error> {
@@ -15,8 +16,9 @@ pub(super) fn write_row(tx: &Connection, doc: i64, row: &ListRow) -> Result<(), 
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     tx.prepare_cached(
         "INSERT INTO asset_rows (sort_key, doc, asset_id, path, name, extension, kind, size_bytes,
-                                 modified_at, collected_at, aspect, progress, online, group_seed)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                                 modified_ns, collected_at, aspect, progress, online, group_seed,
+                                 added, rating)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
     )?
     .execute(params![
         row.sort_key(),
@@ -27,14 +29,35 @@ pub(super) fn write_row(tx: &Connection, doc: i64, row: &ListRow) -> Result<(), 
         row.extension,
         row.kind.as_deref(),
         row.size_bytes,
-        row.modified_at,
+        row.modified_ns,
         row.collected_at,
         row.aspect,
         row.progress,
         row.online,
         seed,
+        stored(row.added),
+        stored(row.rating),
     ])?;
     Ok(())
+}
+
+/// 整数是时间，小数是数字，空文字是放不进来的。
+fn stored(value: SortValue) -> Value {
+    match value {
+        SortValue::Empty => Value::Null,
+        SortValue::Number(number) => Value::Real(number),
+        SortValue::Time(time) => Value::Integer(time),
+        SortValue::Elsewhere => Value::Text(String::new()),
+    }
+}
+
+fn sort_value(stored: ValueRef<'_>) -> SortValue {
+    match stored {
+        ValueRef::Null => SortValue::Empty,
+        ValueRef::Real(number) => SortValue::Number(number),
+        ValueRef::Integer(time) => SortValue::Time(time),
+        ValueRef::Text(_) | ValueRef::Blob(_) => SortValue::Elsewhere,
+    }
 }
 
 /// 扫出来的一行。
@@ -54,8 +77,8 @@ pub(in super::super) fn scan_rows(
 ) -> Result<(), rusqlite::Error> {
     let numbered = kinds.numbers_groups();
     let mut statement = connection.prepare_cached(
-        "SELECT doc, sort_key, asset_id, path, name, extension, kind, size_bytes, modified_at,
-                collected_at, aspect, progress, online, group_seed
+        "SELECT doc, sort_key, asset_id, path, name, extension, kind, size_bytes, modified_ns,
+                collected_at, aspect, progress, online, group_seed, added, rating
          FROM asset_rows ORDER BY sort_key, doc",
     )?;
     let mut rows = statement.query([])?;
@@ -94,13 +117,15 @@ pub(in super::super) fn scan_rows(
                 extension: row.get(5)?,
                 kind,
                 size_bytes: row.get(7)?,
-                modified_at: row.get(8)?,
+                modified_ns: row.get(8)?,
                 collected_at: row.get(9)?,
                 aspect: row.get(10)?,
                 progress: row.get(11)?,
                 online: row.get(12)?,
                 work_folder: None,
                 seed,
+                added: sort_value(row.get_ref(14)?),
+                rating: sort_value(row.get_ref(15)?),
             },
         ));
     }

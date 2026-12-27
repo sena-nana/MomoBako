@@ -1,6 +1,5 @@
 //! 按条件挑素材：搜索、智能文件夹、分面、分组和范围列表都从这里取。
 
-use super::super::browser::{sort_selected, DirectorySorts};
 use super::super::field_values::split_field;
 use super::super::progress::{load_stored_progress, StoredProgress};
 use super::super::search_index;
@@ -118,27 +117,6 @@ impl Candidates {
     }
 }
 
-/// 执行一次查询：挑出来，排好。条数由调用方在成组以后再截，成组的数量才是全部的。
-pub(in super::super) fn select_assets(
-    connection: &Connection,
-    repo: &RepositorySummary,
-    kinds: &Arc<AssetKinds>,
-    query: &EntryQuery,
-) -> Result<Vec<Selected>, String> {
-    let sorts = DirectorySorts::load(connection, &repo.repo_id, &query.sort)?;
-    let mut selected = Candidates::load(
-        connection,
-        repo,
-        kinds,
-        &query.condition,
-        Wanted::Everything,
-    )
-    .map_err(db_error)?
-    .matching(&query.condition);
-    sort_selected(&mut selected, &sorts);
-    Ok(selected)
-}
-
 /// 条件里有没有哪个叶子的字段满足 `test`。
 fn uses(condition: &Condition, test: impl Fn(&str) -> bool) -> bool {
     let mut found = false;
@@ -232,31 +210,6 @@ impl From<Selected> for FileBrowserEntry {
             asset_kind: item.kind,
             metadata: item.metadata,
             ..Self::from(item.asset)
-        }
-    }
-}
-
-impl Selected {
-    pub(in super::super) fn into_hit(self, repo: &RepositorySummary) -> SearchHit {
-        let asset = self.asset;
-        SearchHit {
-            repo_id: repo.repo_id.clone(),
-            repo_name: repo.name.clone(),
-            asset_id: asset.asset_id,
-            asset_kind: self.kind,
-            asset_group: None,
-            work_folder: asset.work_folder,
-            path: asset.path,
-            filename: asset.filename,
-            status: asset.status,
-            tags: asset.tags,
-            metadata: self.metadata,
-            is_virtual: asset.is_virtual,
-            provider_id: asset.provider_id,
-            provider_item_id: asset.provider_item_id,
-            source_payload: asset.source_payload,
-            local_absolute_path: asset.local_absolute_path,
-            thumbnail_path: asset.thumbnail_path,
         }
     }
 }

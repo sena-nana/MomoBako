@@ -280,6 +280,7 @@ fn copies_are_read_afresh_and_moves_keep_who_filled_them() {
         source_paths: vec!["a.facts".to_string()],
         parent_path: Some("别处".to_string()),
         mode: Some("copy".to_string()),
+        expected: Vec::new(),
     };
     copy_entries(&test_support::gather_on(state), copy).expect("复制");
     library.sync();
@@ -293,6 +294,7 @@ fn copies_are_read_afresh_and_moves_keep_who_filled_them() {
             repo_id: repo_id.clone(),
             path: "a.facts".to_string(),
             new_name: "b.facts".to_string(),
+            expected: Vec::new(),
         })
         .expect("改名");
     assert_eq!(library.fields("b.facts"), fields);

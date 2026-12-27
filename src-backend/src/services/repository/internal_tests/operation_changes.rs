@@ -338,6 +338,7 @@ fn a_cancelled_redo_of_an_organize_plan_can_be_undone() {
             repo_id: bench.repo_id.clone(),
             paths,
             template: "整理/{name}".to_string(),
+            expected: Vec::new(),
         })
         .expect("preview")
         .items;

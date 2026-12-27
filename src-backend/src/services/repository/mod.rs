@@ -193,5 +193,6 @@ use self::thumbnail::*;
 pub(crate) use self::thumbnail::{draw_until_current, file_sha256};
 use self::thumbnail_size::*;
 use self::trash::*;
+pub use self::utils::format_size_label;
 use self::utils::*;
 use self::whole_folder::*;

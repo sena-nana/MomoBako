@@ -66,7 +66,7 @@ pub(super) fn narrowed(
     after_leaves();
     let mut ids = lookup.asset_ids(&docs)?;
     // 排着队还没索引到的不知道命不命中，都带上。
-    let mut pending = connection.prepare_cached("SELECT asset_id FROM asset_index_queue")?;
+    let mut pending = connection.prepare_cached(PENDING_SQL)?;
     let pending = pending
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<HashSet<_>, _>>()?;
@@ -119,11 +119,11 @@ pub(in super::super) fn narrow_list<'a>(
         live.clone()
     };
     let mut apart = lookup.docs(
-        "SELECT i.doc FROM asset_index_queue q JOIN asset_index i USING (asset_id)",
+        &format!("SELECT doc FROM asset_index WHERE asset_id IN ({PENDING_SQL})"),
         [],
     )?;
     let mut doubtful = connection
-        .prepare_cached("SELECT asset_id FROM asset_index_queue")?
+        .prepare_cached(PENDING_SQL)?
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<HashSet<_>, _>>()?;
     let mut doc_of =

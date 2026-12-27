@@ -213,6 +213,8 @@ pub enum EntryDeleteRequest {
         repo_id: String,
         paths: Vec<String>,
         mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        expected: Vec<ExpectedEntry>,
     },
 }
 

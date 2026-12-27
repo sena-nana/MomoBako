@@ -61,6 +61,7 @@ impl Shelf {
         let items = paths.iter().map(|path| TakeItem {
             path: path.to_string(),
             download: None,
+            asset_id: None,
         });
         TakeRequest {
             repo_id: self.repo_id.clone(),
@@ -789,4 +790,39 @@ fn entries_kept_elsewhere_are_all_accounted_for() {
         matches!(failed[..], [("云/c.txt", gone), ("云/d.txt", _)] if gone.contains("原件不在了")),
         "{failed:?}"
     );
+}
+
+/// 路径上已经换成别的文件的不带上，说明原因；别的照常。
+#[test]
+fn a_file_that_became_another_one_is_left_out() {
+    let shelf = Shelf::new("take-changed", &[("a.txt", b"old"), ("c.txt", b"same")]);
+    let sync = || {
+        let repo_id = shelf.repo_id.clone();
+        shelf
+            .state
+            .sync_repository(SyncRequest { repo_id })
+            .unwrap();
+    };
+    sync();
+    let ids = shelf
+        .state
+        .asset_ids_at(&shelf.repo_id, &["a.txt".into(), "c.txt".into()])
+        .unwrap();
+    let renamed = FileRenameRequest {
+        repo_id: shelf.repo_id.clone(),
+        path: "a.txt".into(),
+        new_name: "b.txt".into(),
+        expected: Vec::new(),
+    };
+    shelf.state.rename_entry(renamed).unwrap();
+    fs::write(shelf.library.join("a.txt"), b"another").unwrap();
+    sync();
+    let mut request = shelf.request(&["a.txt", "c.txt"], shelf.folder());
+    for item in &mut request.items {
+        item.asset_id = ids.get(&item.path).cloned();
+    }
+    let response = shelf.run(request).unwrap();
+    assert_eq!(response.files.len(), 1);
+    assert_eq!(response.failed[0].path, "a.txt");
+    assert!(response.failed[0].reason.contains("已经变了"));
 }

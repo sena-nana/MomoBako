@@ -3,6 +3,7 @@
 use super::disk::DiskIndex;
 use super::template::{pad_number, Template};
 use super::*;
+use crate::services::repository::browser::changed_paths;
 use crate::services::repository::field_values::field_values;
 use crate::services::repository::operation::{file_stamp, folded, SOURCE_GONE, TARGET_TAKEN};
 
@@ -14,7 +15,13 @@ pub(in super::super) fn preview_organize(
     let (repo, connection) = open_organizable(state, &request.repo_id)?;
     let template = Template::parse(&request.template)?;
     let kinds = AssetKinds::load(state);
-    let items = preview_items(&repo, &connection, &template, &request.paths, &kinds)?;
+    let mut items = preview_items(&repo, &connection, &template, &request.paths, &kinds)?;
+    let changed = changed_paths(&connection, &request.repo_id, &request.expected)?;
+    for item in &mut items {
+        if changed.contains(&item.path) {
+            conflict(item, "这个文件已经变了，重新选一次".to_string());
+        }
+    }
     Ok(OrganizePreviewResponse {
         repo_id: request.repo_id,
         items,

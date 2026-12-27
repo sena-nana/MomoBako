@@ -46,6 +46,7 @@ pub(super) fn parcels(
                 Some(folder) => folder.path,
                 None => item.asset.path,
             },
+            asset_id: None,
             download: None,
         });
         parcels.push(Parcel {

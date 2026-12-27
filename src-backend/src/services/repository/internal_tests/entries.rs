@@ -16,6 +16,7 @@ fn copy_entries_records_linked_hardlink_member() {
             source_paths: vec!["source.txt".to_string()],
             parent_path: Some("Copies".to_string()),
             mode: None,
+            expected: Vec::new(),
         },
     )
     .expect("copy should complete");
@@ -77,6 +78,7 @@ fn copy_entries_rejects_same_directory_target() {
             source_paths: vec!["source.txt".to_string()],
             parent_path: Some("".to_string()),
             mode: None,
+            expected: Vec::new(),
         },
     )
     .expect_err("same-directory copy should fail");
@@ -103,6 +105,7 @@ fn move_entries_updates_filesystem_and_asset_paths() {
                 repo_id: repo_id.clone(),
                 source_paths: vec!["note.txt".to_string()],
                 parent_path: "Archive".to_string(),
+                expected: Vec::new(),
             },
             &NeverCancelled,
         )
@@ -138,6 +141,7 @@ fn move_entries_reject_same_directory_target() {
                 repo_id,
                 source_paths: vec!["source.txt".to_string()],
                 parent_path: String::new(),
+                expected: Vec::new(),
             },
             &NeverCancelled,
         )
@@ -166,6 +170,7 @@ fn move_entries_reject_folder_cycle_nesting() {
                 repo_id,
                 source_paths: vec!["Scenes".to_string()],
                 parent_path: "Scenes/Act1".to_string(),
+                expected: Vec::new(),
             },
             &NeverCancelled,
         )
@@ -189,6 +194,7 @@ fn copy_entries_copy_mode_records_fallback_without_candidate() {
             source_paths: vec!["source.txt".to_string()],
             parent_path: Some("Copies".to_string()),
             mode: Some("copy".to_string()),
+            expected: Vec::new(),
         },
     )
     .expect("copy should complete");
@@ -624,6 +630,7 @@ fn batch_rename_swaps_names_and_never_overwrites() {
                     new_name: new_name.to_string(),
                 })
                 .collect(),
+            expected: Vec::new(),
         })
     };
     let asset = |path: &str| {

@@ -65,6 +65,7 @@ impl Library {
                 repo_id: self.repo_id.clone(),
                 paths: paths.iter().map(|path| path.to_string()).collect(),
                 template: template.to_string(),
+                expected: Vec::new(),
             })
             .expect("preview")
             .items

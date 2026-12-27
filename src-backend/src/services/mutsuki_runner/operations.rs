@@ -193,16 +193,21 @@ impl<'a> RepositoryTaskExecutor<'a> {
         state: &RepositoryState,
         request: EntryDeleteRequest,
     ) -> Result<EntryDeleteResponse, String> {
-        let (repo_id, paths, mode) = match request {
-            EntryDeleteRequest::Single(request) => {
-                (request.repo_id, vec![request.path], request.mode)
-            }
+        let (repo_id, paths, mode, expected) = match request {
+            EntryDeleteRequest::Single(request) => (
+                request.repo_id,
+                vec![request.path],
+                request.mode,
+                Vec::new(),
+            ),
             EntryDeleteRequest::Batch {
                 repo_id,
                 paths,
                 mode,
-            } => (repo_id, paths, mode),
+                expected,
+            } => (repo_id, paths, mode, expected),
         };
+        state.ensure_unchanged(&repo_id, &expected)?;
         let snapshot =
             state.delete_entries(&repo_id, &paths, mode.as_deref(), self.cancellation)?;
         self.cancellation.checkpoint()?;

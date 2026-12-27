@@ -64,7 +64,14 @@ fn fixture(label: &str) -> Fixture {
 }
 
 fn listed(fixture: &Fixture, query: &EntryQuery) -> EntryList {
-    list_entries(&fixture.connection, &fixture.repo, &fixture.kinds, query).expect("list")
+    list_entries(
+        &fixture.connection,
+        &fixture.repo,
+        &fixture.kinds,
+        query,
+        None,
+    )
+    .expect("list")
 }
 
 /// 旧的整行查法：读出全部内容再判断、排序、成组、截断。
@@ -236,6 +243,20 @@ fn a_list_is_sorted_like_the_whole_rows() {
             }
         }
     }
+    // 评分里混进文字时，存在行里的不够用，要读元数据。
+    let id = fixture.id("集/a1.jpg");
+    asset_store::put_metadata(&fixture.connection, &id, "rating", &json!("很好"), NOW)
+        .expect("odd rating");
+    for direction in ["asc", "desc"] {
+        let sort = sorted("rating", direction);
+        assert_same(
+            &fixture,
+            &EntryQuery {
+                sort,
+                ..EntryQuery::default()
+            },
+        );
+    }
     let both = [sorted("rating", "desc"), sorted("name", "desc")].concat();
     assert_same(
         &fixture,
@@ -278,7 +299,7 @@ fn a_list_survives_a_broken_index() {
     fs::remove_dir_all(&fixture.root).ok();
 }
 
-/// 改内容、改标签、改进度、删除、换类型清单，版本都会变；什么都没动时不变。
+/// 改内容、改标签、删除、换类型清单，版本都会变；什么都没动时不变。
 #[test]
 fn the_revision_follows_every_change() {
     let mut fixture = fixture("list-revision");
@@ -286,17 +307,13 @@ fn the_revision_follows_every_change() {
     let revision = |fixture: &Fixture| listed(fixture, &query).revision.expect("revision");
     let mut last = revision(&fixture);
     assert_eq!(revision(&fixture), last);
-    let changes: [(&str, &dyn Fn(&Connection)); 5] = [
+    let changes: [(&str, &dyn Fn(&Connection)); 4] = [
         ("元数据", &|connection| {
             let id = "id-集/2.png";
             asset_store::put_metadata(connection, id, "rating", &json!(2), NOW).expect("rate");
         }),
         ("标签", &|connection| {
             asset_store::replace_tags(connection, "id-集/2.png", &[]).expect("tags");
-        }),
-        ("进度", &|connection| {
-            let sql = "UPDATE asset_progress SET percent = 60";
-            connection.execute(sql, []).expect("progress");
         }),
         ("删除", &|connection| {
             asset_store::mark_asset_deleted(connection, "id-集/2.png", NOW).expect("delete");
@@ -319,6 +336,123 @@ fn the_revision_follows_every_change() {
     let image = json!({ "id": "picture", "match": [{ "extensions": ["png"] }] });
     fixture.kinds = Arc::new(AssetKinds::declared_by([("picture", &image)].into_iter()));
     assert_ne!(revision(&fixture), last, "类型清单");
+    fs::remove_dir_all(&fixture.root).ok();
+}
+
+/// 播放中几秒记一次进度：内容的版本不变，用到进度的条件和排序另有版本；带着种子重列，随机的次序也不变。
+#[test]
+fn progress_does_not_count_as_a_content_change() {
+    let fixture = fixture("list-progress");
+    let query = |condition: Condition, sort: Vec<SearchSort>| EntryQuery {
+        sort,
+        ..EntryQuery::of(condition)
+    };
+    let plain = query(Condition::default(), sorted("random", "asc"));
+    let following = [
+        query(
+            Condition::field("progress.percent", "gte", json!(10)),
+            Vec::new(),
+        ),
+        query(
+            Condition::none([Condition::field("listeningStatus", "present", json!(null))]),
+            Vec::new(),
+        ),
+        query(
+            Condition::default(),
+            sorted("metadata.lastOpenedAt", "desc"),
+        ),
+    ];
+    let before = listed(&fixture, &plain);
+    assert_eq!(before.progress_revision, None);
+    let watched = following.each_ref().map(|query| listed(&fixture, query));
+    for percent in [50, 60] {
+        fixture
+            .connection
+            .execute("UPDATE asset_progress SET percent = ?1", [percent])
+            .expect("progress");
+        let again = list_entries(
+            &fixture.connection,
+            &fixture.repo,
+            &fixture.kinds,
+            &plain,
+            before.seed,
+        )
+        .expect("list");
+        assert_eq!(again.revision, before.revision);
+        assert_eq!(again.seed, before.seed);
+        let ids = |list: &EntryList| {
+            let rows = list.rows.iter();
+            rows.map(|row| row.asset_id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&again), ids(&before));
+        for (query, last) in following.iter().zip(&watched) {
+            let now = listed(&fixture, query);
+            assert_eq!(now.revision, last.revision, "{query:?}");
+            assert!(now.progress_revision.is_some());
+            assert_ne!(now.progress_revision, last.progress_revision, "{query:?}");
+        }
+    }
+    // 进度和内容一起变了的，内容的版本照常变。
+    fixture
+        .connection
+        .execute_batch(
+            "UPDATE asset_progress SET percent = 70;
+             UPDATE metadata SET value_json = '1' WHERE key = 'rating'",
+        )
+        .expect("both");
+    assert_ne!(listed(&fixture, &plain).revision, before.revision);
+    assert_same(&fixture, &following[0]);
+    fs::remove_dir_all(&fixture.root).ok();
+}
+
+/// 在线条目照样列出来，标明没有本地文件。
+#[test]
+fn online_entries_are_listed_like_the_whole_rows() {
+    let fixture = fixture("list-online");
+    fixture
+        .connection
+        .execute_batch(
+            "UPDATE assets SET is_virtual = 1, provider_id = 'p', provider_item_id = path
+             WHERE path LIKE '集/%'",
+        )
+        .expect("online");
+    for query in [
+        EntryQuery::default(),
+        EntryQuery {
+            sort: sorted("rating", "desc"),
+            ..EntryQuery::of(Condition::field("tags", "is", json!("海报")))
+        },
+    ] {
+        assert_same(&fixture, &query);
+        let entries = whole_rows(&fixture, &query);
+        let online = entries.iter().map(|entry| entry.is_virtual);
+        let rows = listed(&fixture, &query).rows;
+        assert!(rows.iter().map(|row| row.online).eq(online));
+        assert!(rows.iter().any(|row| row.online));
+    }
+    fs::remove_dir_all(&fixture.root).ok();
+}
+
+/// 别人占着写锁，索引补不进去：改过的逐条看，结果不变，只是说不出版本。
+#[test]
+fn a_list_is_right_while_the_index_cannot_be_written() {
+    let fixture = fixture("list-locked");
+    let query = EntryQuery {
+        sort: sorted("rating", "desc"),
+        ..EntryQuery::of(Condition::field("rating", "gte", json!(4)))
+    };
+    assert!(listed(&fixture, &query).revision.is_some());
+    let id = fixture.id("集/2.png");
+    asset_store::put_metadata(&fixture.connection, &id, "rating", &json!(5), NOW).expect("rate");
+    let path = fixture.connection.path().expect("path").to_string();
+    let other = Connection::open(path).expect("another connection");
+    other.execute_batch("BEGIN IMMEDIATE").expect("lock");
+    assert_same(&fixture, &query);
+    let list = listed(&fixture, &query);
+    assert!(list.rows.iter().any(|row| row.asset_id == id));
+    assert_eq!(list.revision, None);
+    other.execute_batch("ROLLBACK").expect("unlock");
+    assert!(listed(&fixture, &query).revision.is_some());
     fs::remove_dir_all(&fixture.root).ok();
 }
 

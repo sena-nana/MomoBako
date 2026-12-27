@@ -183,7 +183,6 @@ macro_rules! groupable {
 }
 
 groupable!(FileBrowserEntry);
-groupable!(SearchHit);
 
 /// 组的一个成员：路径和它的组内信息。
 type Member = (String, Seed);

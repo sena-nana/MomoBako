@@ -222,6 +222,7 @@ fn version_control_and_dependency_folders_stay_out_of_the_library() {
         repo_id: repo_id.clone(),
         path: "app".into(),
         new_name: "Node_Modules".into(),
+        expected: Vec::new(),
     });
     assert!(renamed.is_err_and(|error| error.contains("不收进资源库")));
     let dissolve = || {

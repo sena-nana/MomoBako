@@ -147,6 +147,15 @@ pub struct ExternalAddAssetResponse {
     pub summary: ExternalAddAssetSummary,
 }
 
+/// 请求里的一条路径，调用方以为它是哪一件。动手以前核对，对不上就不动，见 `docs/api-design.md` 的「Acting on a list」。
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedEntry {
+    /// 和请求里写的一样；代表整个文件夹的是那个文件夹。
+    pub path: String,
+    pub asset_id: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileCopyRequest {
@@ -154,6 +163,8 @@ pub struct FileCopyRequest {
     pub source_paths: Vec<String>,
     pub parent_path: Option<String>,
     pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -199,6 +210,8 @@ pub struct FileRenameRequest {
     pub repo_id: String,
     pub path: String,
     pub new_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 /// 批量重命名：每个文件各给一个新名字，留在原来的目录。
@@ -207,6 +220,8 @@ pub struct FileRenameRequest {
 pub struct FileBatchRenameRequest {
     pub repo_id: String,
     pub items: Vec<FileRenameItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,6 +262,8 @@ pub struct FileMoveRequest {
     pub repo_id: String,
     pub source_paths: Vec<String>,
     pub parent_path: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

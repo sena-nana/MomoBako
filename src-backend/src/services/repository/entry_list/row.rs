@@ -1,9 +1,31 @@
 //! 清单里一行的来历：素材自己的几项，搜索索引照它存，逐条看的素材也照它算，两边才对得上。
 
 use super::super::asset_group::{natural_key, GroupSeed};
-use super::super::browser::SortableEntry;
+use super::super::browser::{time_ns, MetadataValue, SortableEntry};
 use super::super::conditions::{time_value, Subject};
 use super::super::*;
+
+/// 排序常用的一项元数据，存在行里，不用再读元数据表。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in super::super) enum SortValue {
+    Empty,
+    Number(f64),
+    /// 从 1970 年起的纳秒数。
+    Time(i64),
+    /// 文字之类放不进来的，排序时去读元数据。
+    Elsewhere,
+}
+
+impl SortValue {
+    fn of(value: Option<&serde_json::Value>) -> Self {
+        match value.and_then(MetadataValue::of) {
+            None => Self::Empty,
+            Some(MetadataValue::Number(number)) => Self::Number(number),
+            Some(MetadataValue::Time(time)) => Self::Time(time),
+            Some(MetadataValue::Text(_)) => Self::Elsewhere,
+        }
+    }
+}
 
 /// 一件素材列出来要用的内容，排序也从这里取。
 pub(in super::super) struct ListRow {
@@ -14,9 +36,13 @@ pub(in super::super) struct ListRow {
     pub(in super::super) extension: String,
     pub(in super::super) kind: Option<Arc<str>>,
     pub(in super::super) size_bytes: i64,
-    pub(in super::super) modified_at: String,
-    /// 收集时间，和修改时间一样时没有。
-    pub(in super::super) collected_at: Option<String>,
+    /// 修改时间，从 1970 年起的纳秒数；读不懂时没有。
+    pub(in super::super) modified_ns: Option<i64>,
+    /// 收集时间，没有或者读不懂时是修改时间。
+    pub(in super::super) collected_at: String,
+    /// 收集时间那一项自己的值，排序用。
+    pub(in super::super) added: SortValue,
+    pub(in super::super) rating: SortValue,
     pub(in super::super) aspect: Option<f64>,
     pub(in super::super) progress: Option<f64>,
     pub(in super::super) online: bool,
@@ -31,7 +57,7 @@ impl ListRow {
         let collected = asset
             .added_to_library_at
             .as_ref()
-            .filter(|at| **at != asset.modified_at && time_value(at).is_some());
+            .filter(|at| time_value(at).is_some());
         Self {
             asset_id: asset.asset_id.clone(),
             path: asset.path.clone(),
@@ -39,8 +65,10 @@ impl ListRow {
             extension: asset.extension.clone(),
             kind: subject.kind.map(Arc::from),
             size_bytes: asset.size_bytes,
-            modified_at: asset.modified_at.clone(),
-            collected_at: collected.cloned(),
+            modified_ns: time_ns(&asset.modified_at),
+            collected_at: collected.unwrap_or(&asset.modified_at).clone(),
+            added: SortValue::of(subject.metadata.get("addedToLibraryAt")),
+            rating: SortValue::of(subject.metadata.get("rating")),
             aspect: subject.ratio(),
             progress: subject
                 .metadata
@@ -73,8 +101,8 @@ impl SortableEntry for ListRow {
         &self.path
     }
 
-    fn modified_at(&self) -> Option<&str> {
-        Some(&self.modified_at)
+    fn modified_ns(&self) -> Option<i64> {
+        self.modified_ns
     }
 
     fn size_bytes(&self) -> Option<i64> {
@@ -87,6 +115,20 @@ impl SortableEntry for ListRow {
 
     fn asset_id(&self) -> Option<&str> {
         Some(&self.asset_id)
+    }
+
+    fn stored(&self, key: &str) -> Option<Option<MetadataValue>> {
+        let value = match key {
+            "addedToLibraryAt" => self.added,
+            "rating" => self.rating,
+            _ => return None,
+        };
+        match value {
+            SortValue::Empty => Some(None),
+            SortValue::Number(number) => Some(Some(MetadataValue::Number(number))),
+            SortValue::Time(time) => Some(Some(MetadataValue::Time(time))),
+            SortValue::Elsewhere => None,
+        }
     }
 }
 

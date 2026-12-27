@@ -49,7 +49,7 @@ fn load(state: &RepositoryState, repo_id: &str, folder: &str, ids: &[&String]) -
 fn a_list_and_its_pages_add_up_to_the_whole_rows() {
     let (state, root, repo_id, connection) = library("list-pages");
     let all = state
-        .list_entries(&repo_id, EntryQuery::default())
+        .list_entries(&repo_id, EntryQuery::default(), None)
         .unwrap()
         .list;
     let id_of = |path: &str| {
@@ -62,8 +62,11 @@ fn a_list_and_its_pages_add_up_to_the_whole_rows() {
     let inside = Condition::field("asset.folder", "within", "games/Night");
     for condition in [Condition::default(), inside.clone()] {
         let query = EntryQuery::of(condition);
-        let list = state.list_entries(&repo_id, query.clone()).unwrap().list;
-        let old = state.query_entries(&repo_id, query).unwrap().results;
+        let list = state
+            .list_entries(&repo_id, query.clone(), None)
+            .unwrap()
+            .list;
+        let old = whole_rows(&state, &repo_id, &query);
         // 一页两条地取回来，接起来就是全部。
         let ids = list
             .rows
@@ -92,7 +95,7 @@ fn a_list_and_its_pages_add_up_to_the_whole_rows() {
     // 放在哪看整个文件夹：`games/Night` 不在最外层，三首歌和说明在。
     let outermost = Condition::field("asset.folder", "empty", serde_json::Value::Null);
     let list = state
-        .list_entries(&repo_id, EntryQuery::of(outermost))
+        .list_entries(&repo_id, EntryQuery::of(outermost), None)
         .unwrap()
         .list;
     assert_eq!(list.total, 4);
@@ -107,9 +110,9 @@ fn a_list_and_its_pages_add_up_to_the_whole_rows() {
             inherits: true,
         })
         .unwrap();
-    let saved = state.list_smart_folder(&repo_id, "inside").unwrap();
+    let saved = state.list_smart_folder(&repo_id, "inside", None).unwrap();
     let unsaved = state
-        .list_entries(&repo_id, EntryQuery::of(inside))
+        .list_entries(&repo_id, EntryQuery::of(inside), None)
         .unwrap();
     assert_eq!(saved.list, unsaved.list);
     assert_eq!(saved.list.folder, "games/Night");
@@ -123,7 +126,7 @@ fn a_change_while_paging_is_noticed() {
     let (state, root, repo_id, connection) = library("list-changed");
     let mp3 = || {
         let query = EntryQuery::of(Condition::field("asset.extension", "is", "mp3"));
-        state.list_entries(&repo_id, query).unwrap().list
+        state.list_entries(&repo_id, query, None).unwrap().list
     };
     let paths = |list: &EntryList| {
         let paths = list.rows.iter().map(|row| row.path.clone());
@@ -166,7 +169,7 @@ fn pictures_are_known_before_the_page_is_read() {
     image::RgbImage::new(30, 20).save(&picture).unwrap();
     let list = || {
         let list = state
-            .list_entries(&repo_id, EntryQuery::default())
+            .list_entries(&repo_id, EntryQuery::default(), None)
             .unwrap()
             .list;
         let rows = list.rows.into_iter();

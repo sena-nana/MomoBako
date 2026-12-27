@@ -67,6 +67,7 @@ fn folders_with_similar_names_do_not_affect_each_other() {
                     repo_id: library.repo_id.clone(),
                     path: folder.to_string(),
                     new_name: "新名字".to_string(),
+                    expected: Vec::new(),
                 };
                 library.state.rename_entry(request).expect("rename");
             },
@@ -80,6 +81,7 @@ fn folders_with_similar_names_do_not_affect_each_other() {
                     repo_id: library.repo_id.clone(),
                     source_paths: vec![folder.to_string()],
                     parent_path: "别处".to_string(),
+                    expected: Vec::new(),
                 };
                 library
                     .state
@@ -208,6 +210,7 @@ fn many_moved_folders_read_the_trash_once() {
             repo_id: library.repo_id.clone(),
             path: from.to_string(),
             new_name: to.to_string(),
+            expected: Vec::new(),
         };
         take_trashed_places_reads();
         library.state.rename_entry(request).expect("rename");

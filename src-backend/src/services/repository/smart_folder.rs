@@ -231,11 +231,12 @@ pub(super) fn list_smart_folder(
     state: &RepositoryState,
     repo_id: &str,
     smart_folder_id: &str,
+    seed: Option<u64>,
 ) -> Result<SmartFolderListSnapshot, String> {
     let (repo, connection) = open_repository(state, repo_id)?;
     let (smart_folder, query) = smart_folder_query(&connection, repo_id, smart_folder_id)?;
-    let list =
-        entry_list::list_entries(&connection, &repo.summary, &AssetKinds::load(state), &query)?;
+    let kinds = AssetKinds::load(state);
+    let list = entry_list::list_entries(&connection, &repo.summary, &kinds, &query, seed)?;
     Ok(SmartFolderListSnapshot {
         repo_id: repo_id.to_string(),
         smart_folder,
@@ -250,95 +251,15 @@ pub(super) fn list_entries(
     state: &RepositoryState,
     repo_id: &str,
     query: EntryQuery,
+    seed: Option<u64>,
 ) -> Result<FilteredListSnapshot, String> {
     let (repo, connection) = open_repository(state, repo_id)?;
-    let list =
-        entry_list::list_entries(&connection, &repo.summary, &AssetKinds::load(state), &query)?;
+    let kinds = AssetKinds::load(state);
+    let list = entry_list::list_entries(&connection, &repo.summary, &kinds, &query, seed)?;
     Ok(FilteredListSnapshot {
         repo_id: repo_id.to_string(),
         unread: unread_conditions(&query.condition),
         query,
         list,
     })
-}
-
-pub(super) fn query_smart_folder(
-    state: &RepositoryState,
-    repo_id: &str,
-    smart_folder_id: &str,
-) -> Result<SmartFolderResultSnapshot, String> {
-    let (repo, connection) = open_repository(state, repo_id)?;
-    let (smart_folder, query) = smart_folder_query(&connection, repo_id, smart_folder_id)?;
-    let results = queried_entries(state, &repo, &connection, &query)?;
-    Ok(SmartFolderResultSnapshot {
-        repo_id: repo_id.to_string(),
-        smart_folder,
-        unread: unread_conditions(&query.condition),
-        query,
-        results,
-    })
-}
-
-/// 按没有保存的条件查条目，和打开一个写着同样条件的智能文件夹结果一样。
-pub(super) fn query_entries(
-    state: &RepositoryState,
-    repo_id: &str,
-    query: EntryQuery,
-) -> Result<FilteredEntriesSnapshot, String> {
-    let (repo, connection) = open_repository(state, repo_id)?;
-    let results = queried_entries(state, &repo, &connection, &query)?;
-    Ok(FilteredEntriesSnapshot {
-        repo_id: repo_id.to_string(),
-        unread: unread_conditions(&query.condition),
-        query,
-        results,
-    })
-}
-
-/// 执行查询并补齐文件条目：别名、缩略图、硬链接状态和成组信息。
-fn queried_entries(
-    state: &RepositoryState,
-    repo: &RepositoryRecord,
-    connection: &Connection,
-    query: &EntryQuery,
-) -> Result<Vec<FileBrowserEntry>, String> {
-    let repo_id = &repo.summary.repo_id;
-    let kinds = AssetKinds::load(state);
-    let thumbnail_root = state.repository_thumbnail_root(repo)?;
-    let selected = select_assets(connection, &repo.summary, &kinds, query)?;
-    let asset_ids = selected
-        .iter()
-        .map(|item| item.asset.asset_id.clone())
-        .collect::<Vec<_>>();
-    let mut aliases =
-        load_alias_paths_for_assets(connection, repo_id, &asset_ids).map_err(db_error)?;
-    let mut entries = selected
-        .into_iter()
-        .map(FileBrowserEntry::from)
-        .collect::<Vec<_>>();
-    for (entry, asset_id) in entries.iter_mut().zip(&asset_ids) {
-        entry.alias_paths = aliases.remove(asset_id).unwrap_or_default();
-        if let Some(stored) = entry.thumbnail_path.clone() {
-            let found = normalize_asset_thumbnail_path(
-                connection,
-                repo,
-                &thumbnail_root,
-                asset_id,
-                &entry.path,
-                Some(stored),
-            )?;
-            if found.is_some() {
-                entry.thumbnail_path = found;
-            }
-        }
-    }
-    kinds.attach_groups(&mut entries);
-    kinds
-        .attach_library_gaps(connection, repo_id, &mut entries)
-        .map_err(db_error)?;
-    if let Some(limit) = query.limit.filter(|limit| *limit > 0) {
-        entries.truncate(limit);
-    }
-    attach_thumbnail_sizes(&mut entries);
-    Ok(entries)
 }
