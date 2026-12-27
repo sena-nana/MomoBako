@@ -21,6 +21,8 @@ pub(super) struct FileDefaults {
     pub(super) fields: BTreeMap<String, FilledField>,
     /// 读过它的插件。要重读的文件上，读过却什么字段都没有的也算。
     pub(super) answered: BTreeSet<String>,
+    /// 读出一部分、下次还要再读一遍的插件：给了的先填上，没给的旧值留着。
+    pub(super) partial: BTreeSet<String>,
     /// 要重读却没说读没读过的插件：旧值留着，也不再问。
     pub(super) silent: BTreeSet<String>,
 }
@@ -29,6 +31,16 @@ impl FileDefaults {
     /// 并入一个插件的答复，同一个字段后问的说了算。
     pub(super) fn add(&mut self, by: &str, defaults: BTreeMap<String, serde_json::Value>) {
         self.answered.insert(by.to_string());
+        self.fill(by, defaults);
+    }
+
+    /// 并入一个插件读出的一部分，它下次还要再读。
+    pub(super) fn add_part(&mut self, by: &str, defaults: BTreeMap<String, serde_json::Value>) {
+        self.partial.insert(by.to_string());
+        self.fill(by, defaults);
+    }
+
+    fn fill(&mut self, by: &str, defaults: BTreeMap<String, serde_json::Value>) {
         self.fields.extend(defaults.into_iter().map(|(key, value)| {
             let by = by.to_string();
             (key, FilledField { value, by })
@@ -263,6 +275,7 @@ fn ask_in_batches(
             }
             let file = defaults_by_path.entry(entry.path.clone()).or_default();
             match defaults {
+                Some(defaults) if later == Some(true) => file.add_part(plugin_id, defaults),
                 Some(defaults) => file.add(plugin_id, defaults),
                 None if later == Some(false) => file.add(plugin_id, BTreeMap::new()),
                 None => {

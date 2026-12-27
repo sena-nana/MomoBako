@@ -196,6 +196,8 @@ struct Merge {
     into: Target,
     metadata: BTreeMap<String, serde_json::Value>,
     tags: Vec<String>,
+    /// 哪些字段不是用户的，是谁填的。
+    origins: Origins,
     replaced: bool,
 }
 
@@ -309,6 +311,7 @@ impl Commit<'_> {
                             into: Target::Library(existing),
                             metadata: parcel.metadata.clone(),
                             tags: parcel.tags.clone(),
+                            origins: parcel.origins.clone(),
                             replaced: false,
                         }));
                     }
@@ -352,6 +355,7 @@ impl Commit<'_> {
                         into,
                         metadata: parcel.metadata.clone(),
                         tags: parcel.tags.clone(),
+                        origins: parcel.origins.clone(),
                         replaced: false,
                     };
                     if choice == DuplicateChoice::Replace {
@@ -397,6 +401,7 @@ impl Commit<'_> {
             }),
             metadata: BTreeMap::new(),
             tags: Vec::new(),
+            origins: Origins::new(),
             replaced: false,
         };
         if choice == DuplicateChoice::Replace {

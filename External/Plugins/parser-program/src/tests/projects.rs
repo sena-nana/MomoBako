@@ -362,3 +362,40 @@ fn a_game_engine_project_may_be_mostly_pictures() {
     let (_, fields) = library.only();
     assert_eq!(fields["title"], "灯塔", "{fields}");
 }
+
+/// 旁边的文件没有权限读：和没有它一样，别的照样填，不用每次同步都再问。
+#[cfg(unix)]
+#[test]
+fn a_side_file_that_may_not_be_read_counts_as_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let library = Library::new("denied-readme");
+    library.put("code/Cargo.toml", "[package]\nname='kit'\n");
+    library.put("code/src/main.rs", "fn main() {}\n");
+    let readme = library.put("code/README.md", "# 说明\n\n一个小工具\n");
+    std::fs::set_permissions(&readme, std::fs::Permissions::from_mode(0)).expect("权限");
+    if std::fs::read(&readme).is_ok() {
+        eprintln!("skipped: this user can read everything");
+        return;
+    }
+    let answer = library.answer(&[("code/Cargo.toml", json!({}), None)]);
+    let fields = &answer["defaultsByPath"]["code/Cargo.toml"];
+    assert_eq!(
+        (&fields["title"], &fields["folderLevels"]),
+        (&json!("kit"), &json!(1))
+    );
+    assert_eq!(answer["unreadPaths"], json!([]));
+}
+
+/// 旁边的断开了：读出的先填上，下次同步再读一遍。绕着自己转的链接打不开，也不是没有权限。
+#[cfg(unix)]
+#[test]
+fn a_side_file_that_broke_off_is_read_again_later() {
+    let library = Library::new("lost-side");
+    library.put("code/src/main.rs", "fn main() {}\n");
+    let manifest = library.put("code/Cargo.toml", "[package]\nname='kit'\n");
+    let around = manifest.with_file_name("ProjectSettings");
+    std::os::unix::fs::symlink(&around, &around).expect("链接");
+    let answer = library.answer(&[("code/Cargo.toml", json!({}), None)]);
+    assert_eq!(answer["defaultsByPath"]["code/Cargo.toml"]["title"], "kit");
+    assert_eq!(answer["unreadPaths"], json!(["code/Cargo.toml"]));
+}

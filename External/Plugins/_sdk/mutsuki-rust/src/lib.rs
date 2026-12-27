@@ -34,6 +34,7 @@ static EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 pub mod candidates;
 pub mod disk;
+mod owed;
 pub mod paths;
 pub mod process;
 pub mod season;
@@ -222,6 +223,7 @@ impl Runner for MomoPluginRunner {
                     .unwrap_or(task.protocol_id.as_str())
                     .to_string();
                 PENDING_EVENTS.with(|events| events.borrow_mut().clear());
+                disk::forget();
                 let response = (self.handler)(PluginCallEnvelope {
                     method,
                     payload: task.payload.as_value().clone(),

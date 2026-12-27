@@ -9,6 +9,7 @@ const COLLECTED_BY: &str = "collectedBy";
 const COLLECTED_AT: &str = "collectedAt";
 pub(super) const EXTRACTED_FROM: &str = "extractedFrom";
 const TAGS: &str = "tagGroups";
+const RATING: &str = "rating";
 
 /// 从哪来的，别的程序也能补到已有的素材上。
 const BROUGHT: [&str; 3] = [SOURCE_URL, PAGE_URL, "originTitle"];
@@ -63,13 +64,15 @@ pub(super) fn for_new(
 }
 
 /// 并到库里已有的那件上：标签补上没有的，来历只填空着的；它已经记着别的网址时，新网址排在后面。
-/// 怎么收的、什么时候收的是它自己的事，不改。
+/// 怎么收的、什么时候收的是它自己的事，不改。评分是 0 就是没评过，也算空着：入库时种的就是 0，用户清成 0 的分不出来。
 pub(super) fn for_existing(current: &Metadata, incoming: &Metadata, tags: &[String]) -> Metadata {
     let mut patch = Metadata::new();
     for (key, value) in incoming.iter().filter(|(key, _)| *key != TAGS) {
-        if is_vacant(current.get(key)) {
+        let known = current.get(key);
+        let unrated = key == RATING && known.and_then(serde_json::Value::as_f64) == Some(0.0);
+        if is_vacant(known) || (unrated && known != Some(value)) {
             patch.insert(key.clone(), value.clone());
-        } else if key == SOURCE_URL && current.get(key) != Some(value) {
+        } else if key == SOURCE_URL && known != Some(value) {
             let mut urls = list(current.get(MORE_SOURCE_URLS));
             if !urls.contains(value) {
                 urls.push(value.clone());

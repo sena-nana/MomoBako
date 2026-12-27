@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use momobako_mutsuki_plugin_sdk::disk;
 use serde::Serialize;
 
 use super::pack;
@@ -50,7 +51,7 @@ impl Repository {
     /// 子模块和附加工作区的 `.git` 是一个文件，写着真正的位置。
     fn open(root: &Path) -> Option<Self> {
         let place = root.join(".git");
-        let own = if place.is_dir() {
+        let own = if disk::is_dir(&place) {
             place
         } else {
             let to = line(&place)?;
@@ -107,7 +108,7 @@ impl Repository {
     fn commit(&self, id: &str) -> Result<Vec<u8>, String> {
         for store in self.stores() {
             let loose = store.join(&id[..2]).join(&id[2..]);
-            if loose.is_file() {
+            if disk::is_file(&loose) {
                 let packed = small_file(&loose, MAX_OBJECT)?;
                 let plain = read_capped(flate2::read::ZlibDecoder::new(&packed[..]), MAX_OBJECT)?;
                 let head = plain

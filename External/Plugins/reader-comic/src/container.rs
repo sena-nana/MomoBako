@@ -2,6 +2,8 @@
 //!
 //! 按文件头认格式，扩展名写错的也打得开：把 RAR 改名成 `.cbz` 很常见。整包一起压的 7z 和 RAR 只能从头往后解，
 //! 所以要读的几个文件一次说清，一趟读完；ZIP 可以直接跳过去。
+//!
+//! RAR 的库只收路径，自己打开文件，读到一半断开 SDK 的 `disk` 记不到；只靠出错以后再看一眼文件读不读得动来分。
 
 use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 use std::collections::BTreeSet;
@@ -257,7 +259,9 @@ fn zip_items(path: &Path) -> Result<Vec<Item>, String> {
 
 /// 7z 的编号是它自己清单里的，目录也占编号。
 fn seven_items(path: &Path) -> Result<Vec<Item>, String> {
-    let archive = sevenz_rust2::Archive::open(path).map_err(|error| seven_reason(&error))?;
+    let password = sevenz_rust2::Password::empty();
+    let archive = sevenz_rust2::Archive::read(&mut open_file(path)?, &password)
+        .map_err(|error| seven_reason(&error))?;
     let items = archive.files.iter().map(|file| Item {
         name: if file.is_directory() {
             String::new()
