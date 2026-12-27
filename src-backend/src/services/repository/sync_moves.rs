@@ -103,6 +103,7 @@ pub(super) fn adopt_moved_files(
     }
     // 从里到外：里层可能单独去了别处，先搬走才不会被外层带跑。
     for (source, target) in folders.iter().rev() {
+        carry_deleted_records(tx, repo_id, source, target, &found, existing)?;
         folders::relocate_folder(tx, repo_id, source, target)?;
     }
     crate::app_log!(
@@ -119,6 +120,41 @@ pub(super) fn adopt_moved_files(
                 .collect::<Vec<_>>(),
         })
     );
+    Ok(())
+}
+
+/// 整个文件夹搬走时，里面以前删掉的素材记录也改到新位置，和在程序里改名一样：从回收站放回来时还认得。
+/// 新位置上已经有文件或别的记录的不动。
+fn carry_deleted_records(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    source: &str,
+    target: &str,
+    found: &HashSet<&str>,
+    existing: &mut Existing,
+) -> Result<(), rusqlite::Error> {
+    let (from, to) = folders::below(source);
+    let deleted = tx
+        .prepare_cached(
+            r#"
+            SELECT asset_id, path FROM assets
+            WHERE repo_id = ?1 AND path >= ?2 AND path < ?3 AND status = 'deleted'
+            "#,
+        )?
+        .query_map([repo_id, &from, &to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (asset_id, old) in deleted {
+        let path = format!("{target}{}", &old[source.len()..]);
+        if found.contains(path.as_str()) || asset_id_at(tx, repo_id, &path)?.is_some() {
+            continue;
+        }
+        asset_store::park_asset(tx, &asset_id, &path)?;
+        if let Some(record) = existing.remove(&old) {
+            existing.insert(path, record);
+        }
+    }
     Ok(())
 }
 

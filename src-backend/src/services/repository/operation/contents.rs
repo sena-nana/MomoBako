@@ -1,6 +1,6 @@
-//! 收进来的整个文件夹里当时有什么。
+//! 收进来、复制来、从回收站放回的整个文件夹里当时有什么。
 //!
-//! 撤「收进来」「复制」要收走整个文件夹，可是用户后来可能往里放了别的、改过里面的文件。收完时把里面的文件和
+//! 撤这几种事要收走整个文件夹，可是用户后来可能往里放了别的、改过里面的文件。收完时把里面的文件和
 //! 大小、修改时间记下来，撤之前比一遍：一点没变就整个移进回收站；变过就把这一项拆成里面的一个个文件，
 //! 照平常的规矩只收没变过的，留下的说明原因，搬空了的文件夹再收。
 
@@ -12,13 +12,38 @@ pub(super) type Contents = BTreeMap<String, Option<Stamp>>;
 /// 系统自己写进文件夹的，不算用户放的。
 const SYSTEM_FILES: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
 
+pub(super) fn is_system_file(name: &str) -> bool {
+    SYSTEM_FILES.contains(&name)
+}
+
+/// 去掉一个空文件夹。只剩系统自己写的那几个文件也算空的，一起去掉；有别的东西就一样也不动，报错。
+pub(super) fn remove_bare_folder(folder: &Path) -> std::io::Result<()> {
+    // 换成了指到别处的链接时，不能去动那边的东西。
+    if !fs::symlink_metadata(folder)?.is_dir() {
+        return Err(std::io::ErrorKind::NotADirectory.into());
+    }
+    let mut leftovers = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let system = is_system_file(&entry.file_name().to_string_lossy());
+        if !system || entry.file_type()?.is_dir() {
+            return Err(std::io::ErrorKind::DirectoryNotEmpty.into());
+        }
+        leftovers.push(entry.path());
+    }
+    for leftover in leftovers {
+        fs::remove_file(leftover)?;
+    }
+    fs::remove_dir(folder)
+}
+
 /// 现在里面有什么。指到别处的链接不跟进去。
 pub(super) fn contents_of(folder: &Path) -> Result<Contents, String> {
     fn walk(folder: &Path, prefix: &str, found: &mut Contents) -> std::io::Result<()> {
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().to_string();
-            if SYSTEM_FILES.contains(&name.as_str()) {
+            if is_system_file(&name) {
                 continue;
             }
             let path = join_relative_path(prefix, &name);
@@ -40,12 +65,14 @@ pub(super) fn contents_of(folder: &Path) -> Result<Contents, String> {
 pub(super) fn save_contents(
     connection: &Connection,
     item: &Item,
-    contents: Option<&Contents>,
+    contents: &Contents,
 ) -> Result<(), String> {
-    let text = contents
-        .map(serde_json::to_string)
-        .transpose()
-        .map_err(json_error)?;
+    let text = serde_json::to_string(contents).map_err(json_error)?;
+    write_contents(connection, item, &text).map_err(db_error)
+}
+
+/// 整个文件夹存里面有什么；拆开以后，它和拆出来的每一项都存它是第几项，数几项时认得是同一项。
+fn write_contents(connection: &Connection, item: &Item, text: &str) -> Result<(), rusqlite::Error> {
     connection
         .prepare_cached(
             "UPDATE operation_items SET contents_json = ?3
@@ -55,7 +82,6 @@ pub(super) fn save_contents(
             statement.execute(params![item.operation_id, item.position, text])
         })
         .map(|_| ())
-        .map_err(db_error)
 }
 
 pub(super) fn load_contents(
@@ -86,6 +112,7 @@ pub(super) fn split_changed_folders(
     items: &mut Vec<Item>,
 ) -> Result<(), String> {
     for index in 0..items.len() {
+        let origin = items[index].position.to_string();
         let mut folder = items[index].clone();
         if folder.what != What::Folder || folder.state != ItemState::Done {
             continue;
@@ -120,13 +147,15 @@ pub(super) fn split_changed_folders(
             item.operation_id = folder.operation_id.clone();
             item.position = (items.len() + inside.len()) as i64;
             item.state = ItemState::Done;
-            insert_item(tx, &item).map_err(db_error)?;
+            insert_item(tx, &item)
+                .and_then(|()| write_contents(tx, &item, &origin))
+                .map_err(db_error)?;
             inside.push(item);
         }
         log_operation(
             "info",
             "folderSplit",
-            "收进来的文件夹后来变过，只收回没变的。",
+            "放进来的文件夹后来变过，只收回没变的。",
             site.repo_id(),
             serde_json::json!({
                 "operationId": folder.operation_id, "path": path,
@@ -138,7 +167,7 @@ pub(super) fn split_changed_folders(
         folder.before = None;
         folder.error = (added > 0).then(|| format!("后来放进去的 {added} 项留着没有动"));
         save_item(tx, &folder).map_err(db_error)?;
-        save_contents(tx, &folder, None)?;
+        write_contents(tx, &folder, &origin).map_err(db_error)?;
         items[index] = folder;
         items.append(&mut inside);
     }

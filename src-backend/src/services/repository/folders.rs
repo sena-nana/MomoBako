@@ -124,6 +124,14 @@ pub(super) fn relocate_folder(
             [&folder_id, &path, &now],
         )?;
     }
+    // 里面以前删掉的文件夹也跟着改路径，和删掉的素材记录一样，放回来时还认得。
+    connection.execute(
+        r#"
+        UPDATE folder_ids SET path = ?5 || substr(path, length(?2) + 1)
+        WHERE repo_id = ?1 AND missing_since IS NOT NULL AND path >= ?3 AND path < ?4
+        "#,
+        [repo_id, source, &from, &to, target],
+    )?;
     connection.execute(
         r#"
         UPDATE OR REPLACE entry_thumbnails
@@ -187,6 +195,34 @@ pub(super) fn folder_id_at(
         )?
         .query_row([repo_id, path], |row| row.get(0))
         .optional()
+}
+
+/// 从 `original` 删掉的东西现在该放回哪里。当时所在的文件夹（`folder_id`）改了名、挪了位置就跟过去；
+/// 它已经不在了，或者没有记过编号，还是原来的路径。
+pub(super) fn home_now(
+    connection: &Connection,
+    repo_id: &str,
+    repo_root: &Path,
+    folder_id: Option<&str>,
+    original: &str,
+) -> Result<String, rusqlite::Error> {
+    let Some(folder_id) = folder_id else {
+        return Ok(original.to_string());
+    };
+    let folder = connection
+        .prepare_cached(
+            r#"
+            SELECT path FROM folder_ids
+            WHERE repo_id = ?1 AND folder_id = ?2 AND missing_since IS NULL
+            "#,
+        )?
+        .query_row([repo_id, folder_id], |row| row.get::<_, String>(0))
+        .optional()?
+        .filter(|folder| repo_root.join(folder).is_dir());
+    Ok(match folder {
+        Some(folder) => join_relative_path(&folder, operation::entry_name(original)),
+        None => original.to_string(),
+    })
 }
 
 /// 让编号和 `directories` 对上：没见过的给编号，不见了的记下时间。

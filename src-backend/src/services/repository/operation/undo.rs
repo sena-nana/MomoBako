@@ -226,6 +226,7 @@ fn run_stored(
     emit: run::Emit<'_>,
 ) -> Result<(), String> {
     let site = Site::new(&state.root, repo)?;
+    let order = header.undone_sequence;
     let done = replay(
         &site,
         connection,
@@ -236,10 +237,12 @@ fn run_stored(
         emit,
     );
     // 整理计划停在半路要问用户，状态原样留着；别的停在哪算哪，没退的以后还能在列表里撤。
+    // 没轮到的不用同步，收尾会把它们改成撤着的，先看。
+    let changed = needs_sync(&site, items);
     if done.is_ok() || header.kind != OperationKind::Organize {
-        conclude(connection, header, items, direction)?;
+        conclude(connection, header, items, direction, order)?;
     }
-    if needs_sync(&site, items) {
+    if changed {
         state.sync_repository(SyncRequest {
             repo_id: header.repo_id.clone(),
         })?;
@@ -298,19 +301,21 @@ fn landed(direction: Direction) -> ItemState {
     }
 }
 
-/// 走完以后这件事算什么状态，在撤销、重做的次序里排在哪。
+/// 走完以后这件事算什么状态，在撤销、重做的次序里排在哪。`order` 是重做以前排在哪：一项也没重做成时排回去，
+/// 等挡着的让开还能再重做。
 pub(super) fn conclude(
     connection: &Connection,
     header: &mut Header,
-    items: &[Item],
+    items: &mut [Item],
     direction: Direction,
+    order: Option<i64>,
 ) -> Result<(), String> {
     // 重做取消时没轮到的还是撤着的。
     if direction == Direction::Forward {
-        for item in items.iter().filter(|item| item.state == ItemState::Pending) {
-            let mut item = item.clone();
+        let waiting = items.iter_mut();
+        for item in waiting.filter(|item| item.state == ItemState::Pending) {
             item.state = ItemState::Undone;
-            save_item(connection, &item).map_err(db_error)?;
+            save_item(connection, item).map_err(db_error)?;
         }
     }
     if items.iter().any(Item::is_stuck) {
@@ -332,7 +337,8 @@ pub(super) fn conclude(
     header.undone_sequence = match direction {
         Direction::Forward if left => None,
         Direction::Back if undone => Some(next_undone_sequence(connection)?),
-        _ => Some(0),
+        Direction::Forward => order.or(Some(0)),
+        Direction::Back => Some(0),
     };
     if direction == Direction::Forward && !left && !undone {
         // 断在登记以后，一项也没做成，不用留着。

@@ -81,7 +81,7 @@ pub(in super::super) fn ensure_repository_schema(
     refuse_newer_database(connection)?;
     configure_repository_connection(connection)?;
     if !repository_schema_needs_migration(connection)? {
-        super::super::search_index::repair_tables(connection);
+        repair_current_schema(connection);
         return Ok(false);
     }
     let version = repository_schema_version(connection)?;
@@ -105,6 +105,58 @@ pub(in super::super) fn ensure_repository_schema(
         error => failed("migrate", error.into()),
     })?;
     Ok(false)
+}
+
+/// 版本已经是当前的库缺了什么就补上：开发中的同一个版本先后加过东西，版本号没有变。
+/// 补不上只记日志，库照样能打开。
+fn repair_current_schema(connection: &Connection) {
+    let outcome = match add_contents_column(connection) {
+        Ok(false) => None,
+        Ok(true) => Some(("info", "操作记录缺了一列，已经补上。", None)),
+        Err(error) => Some((
+            "error",
+            "操作记录缺的一列没能补上。",
+            Some(error.to_string()),
+        )),
+    };
+    if let Some((level, message, error)) = outcome {
+        crate::app_log!(
+            level,
+            "repository.storage",
+            "repairOperationItems",
+            message,
+            serde_json::json!({ "path": connection.path(), "error": error })
+        );
+    }
+    super::super::search_index::repair_tables(connection);
+}
+
+/// 给 `operation_items` 补 `contents_json`，返回这次有没有真的补。
+fn add_contents_column(connection: &Connection) -> Result<bool, rusqlite::Error> {
+    let missing = |connection: &Connection| {
+        connection
+            .prepare_cached(
+                "SELECT NOT EXISTS (
+                   SELECT 1 FROM pragma_table_info('operation_items') WHERE name = 'contents_json'
+                 )",
+            )?
+            .query_row([], |row| row.get::<_, bool>(0))
+    };
+    if !missing(connection)? {
+        return Ok(false);
+    }
+    let transaction =
+        Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+    // 等锁的时候别的线程可能补好了。
+    let needed = missing(&transaction)?;
+    if needed {
+        transaction.execute(
+            "ALTER TABLE operation_items ADD COLUMN contents_json TEXT",
+            [],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(needed)
 }
 
 /// 在写事务里升级，返回这次有没有真的动手。拿到写锁以后再看一次版本：别的连接可能刚升完。

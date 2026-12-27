@@ -17,6 +17,7 @@ mod moved_files;
 mod netease_playlists;
 mod operation;
 mod operation_changes;
+mod operation_places;
 mod operation_recovery;
 mod operation_scale;
 mod organize;

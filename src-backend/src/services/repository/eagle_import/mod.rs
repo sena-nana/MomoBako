@@ -799,6 +799,7 @@ fn append_trash_manifest(repo_root: &Path, assets: &[AssetPlan], now: &str) -> R
         manifest.entries.push(TrashManifestEntry {
             original_path: primary.target_relative_path.clone(),
             trash_path: primary.target_relative_path.clone(),
+            folder_id: None,
             deleted_at: now.to_string(),
             kind: "file".to_string(),
         });

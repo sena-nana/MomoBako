@@ -117,15 +117,27 @@ pub(super) fn clear_merged_folders(repo_root: &Path, plan: &RestorePlan) -> Resu
     drop_missing_manifest_entries(repo_root)
 }
 
-/// 要放回去的每一项。给了 `only` 就只放那一项，它可以是删掉的文件夹里面的。
+/// 要放回去的每一项。原来的文件夹改了名、挪了位置的，放到它现在的位置。给了 `only` 就只放那一项，它可以是删掉的文件夹里面的。
 ///
 /// 原来的位置已经有同名文件夹时合并进去：把它拆成里面的一项一项。有一个文件的位置被占就整批不动。
 pub(super) fn trash_restore_plan(
+    connection: &Connection,
+    repo_id: &str,
     repo_root: &Path,
     only: Option<&str>,
 ) -> Result<RestorePlan, String> {
     let trash_root = repository_trash_dir(repo_root);
-    let manifest = load_trash_manifest(repo_root)?;
+    let mut manifest = load_trash_manifest(repo_root)?;
+    for entry in &mut manifest.entries {
+        entry.original_path = folders::home_now(
+            connection,
+            repo_id,
+            repo_root,
+            entry.folder_id.as_deref(),
+            &entry.original_path,
+        )
+        .map_err(db_error)?;
+    }
     let mut wanted = match only {
         Some(trash_path) => {
             if !resolve_trash_relative_path(&trash_root, trash_path)?.exists() {

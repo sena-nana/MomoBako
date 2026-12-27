@@ -1,7 +1,8 @@
 //! 数动图有几帧，和同步时最多为它读多少。
 //!
 //! 数帧不解画面，但 GIF 要从头走到尾。同步一次交来几十个文件，宿主单次调用限 30 秒，所以每个文件、每次调用读
-//! 多少字节都有上限，每次调用花多久也有。单个太大的记一笔 [`UNCOUNTED`]，以后不再读；轮不到的留空，下次同步接着数。
+//! 多少字节都有上限，每次调用花多久也有。文件自己太大的记一笔 [`UNCOUNTED`]，以后不再读；
+//! 这次份额用完没数完的留空，下次同步再数。
 //! 尺寸和 EXIF 另算，不受影响。
 
 use std::cell::Cell;
@@ -15,7 +16,7 @@ use serde_json::{Map, Value};
 
 /// 太大、没有数帧的文件写这个字段。用户手动「读取」时照样数。
 pub(crate) const UNCOUNTED: &str = "framesUncounted";
-/// 同步时一个文件、一次调用最多读这么多，一次调用最多花这么久。只有头几 KB 的静态 PNG、WebP 几乎不占。
+/// 同步时一个文件、一次调用最多读这么多，一次调用从头一次数帧算起最多花这么久。只有头几 KB 的静态 PNG、WebP 几乎不占。
 const FILE_BYTES: u64 = 64 * 1024 * 1024;
 const CALL_BYTES: u64 = 256 * 1024 * 1024;
 const CALL_TIME: Duration = Duration::from_secs(8);
@@ -24,9 +25,9 @@ const CALL_TIME: Duration = Duration::from_secs(8);
 pub(crate) struct Counting {
     each: u64,
     left: Cell<u64>,
-    until: Option<Instant>,
-    /// 还没有数过文件。
-    fresh: Cell<bool>,
+    time: Option<Duration>,
+    /// 数到什么时候为止，头一次数帧时定下。读 EXIF 花的时间不算在里面。
+    until: Cell<Option<Instant>>,
     spent: Cell<bool>,
 }
 
@@ -36,8 +37,8 @@ impl Counting {
         Self {
             each,
             left: Cell::new(total),
-            until: time.map(|time| Instant::now() + time),
-            fresh: Cell::new(true),
+            time,
+            until: Cell::new(None),
             spent: Cell::new(false),
         }
     }
@@ -57,7 +58,7 @@ impl Counting {
 }
 
 /// 读到一半为什么停下。
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum Stop {
     /// 这个文件太大。
     File,
@@ -86,7 +87,10 @@ impl Read for Metered<'_> {
         if self.read >= counting.each {
             return Err(self.stopped(Stop::File));
         }
-        let late = counting.until.is_some_and(|until| Instant::now() >= until);
+        let late = counting
+            .until
+            .get()
+            .is_some_and(|until| Instant::now() >= until);
         if late || counting.left.get() == 0 {
             return Err(self.stopped(Stop::Call));
         }
@@ -114,7 +118,10 @@ pub(crate) fn motion_fields(path: &Path, counting: &Counting, fields: &mut Map<S
         Ok(file) => file,
         Err(error) => return eprintln!("image parser cannot count the frames: {error}"),
     };
-    let fresh = counting.fresh.replace(false);
+    if counting.until.get().is_none() {
+        let until = counting.time.map(|time| Instant::now() + time);
+        counting.until.set(until);
+    }
     let mut file = BufReader::new(Metered {
         file,
         counting,
@@ -131,13 +138,11 @@ pub(crate) fn motion_fields(path: &Path, counting: &Counting, fields: &mut Map<S
             }
         }
         Err(error) => match file.get_ref().stop {
-            // 一上来就把整次的份额用完，下次也读不完。
-            Some(stop) if stop == Stop::File || fresh => {
+            Some(Stop::File) => {
                 eprintln!("image parser leaves the frames of a large picture uncounted");
                 fields.insert(UNCOUNTED.into(), true.into());
-                counting.spent.set(stop == Stop::Call);
             }
-            Some(_) => {
+            Some(Stop::Call) => {
                 eprintln!("image parser counts the remaining frames at the next sync");
                 counting.spent.set(true);
             }
