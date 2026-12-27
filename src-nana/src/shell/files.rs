@@ -30,7 +30,7 @@ use super::workspace::{LibraryCategory, WorkspacePanel};
 
 pub(super) mod batch;
 mod browse;
-mod content;
+pub(in crate::shell) mod content;
 mod covers;
 mod display;
 mod ensure;

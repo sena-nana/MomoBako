@@ -173,18 +173,78 @@ fn sent(model: &mut ShellViewModel) -> Vec<u64> {
 }
 
 fn reply(model: &mut ShellViewModel, seq: u64, count: usize) {
+    let result = SmartFolderResult {
+        name: "参考".into(),
+        query: Default::default(),
+        unread: Vec::new(),
+        found: VirtualQuery::of(list(count, 0, "v1")),
+    };
+    settle(model, seq, Ok(result));
+}
+
+fn settle(model: &mut ShellViewModel, seq: u64, result: Result<SmartFolderResult, String>) {
     let message = SidebarMessage::SidebarSmartFolderQueried {
         repo_id: repo(model),
         smart_folder_id: "参考".into(),
         seq,
-        result: Ok(SmartFolderResult {
-            name: "参考".into(),
-            query: Default::default(),
-            unread: Vec::new(),
-            found: VirtualQuery::of(list(count, 0, "v1")),
-        }),
+        result,
     };
     model.reduce(ShellMessage::Sidebar(message));
+}
+
+/// 重查没查成：隔得一次比一次久再试两次，都不成才说，不再自己试；下一次来请重新算次数。
+#[test]
+fn a_failed_quiet_query_is_tried_again_a_few_times() {
+    let mut model = showing(list(300, 0, "v1"));
+    let busy = |model: &mut ShellViewModel| {
+        let asked = sent(model);
+        assert_eq!(asked.len(), 1, "同时只查一次");
+        settle(model, asked[0], Err("数据库忙".into()));
+    };
+    for _ in 0..2 {
+        // 读内容时发现版本变了，这个版本只来请这一次。
+        model.sidebar.requery_quietly();
+        for wait in [1_000, 2_000] {
+            busy(&mut model);
+            assert_eq!(model.sidebar.smart_error, "", "还在试，先不说");
+            assert_eq!(model.sidebar.requery_due_in(), Some(wait));
+            model.sidebar.tick_requery(wait - 1);
+            assert!(sent(&mut model).is_empty(), "没到时候");
+            model.sidebar.tick_requery(1);
+        }
+        busy(&mut model);
+        assert_eq!(model.sidebar.smart_error, "数据库忙");
+        assert_eq!(model.sidebar.requery_due_in(), None);
+        model.sidebar.tick_requery(60_000);
+        assert!(sent(&mut model).is_empty(), "试够了");
+        assert_eq!(model.files.virtual_rows.len(), 300, "列表留着原来的");
+    }
+    model.sidebar.requery_quietly();
+    busy(&mut model);
+    model.sidebar.tick_requery(1_000);
+    let again = sent(&mut model)[0];
+    reply(&mut model, again, 9);
+    assert_eq!(model.files.virtual_rows.len(), 9, "再试成了就换上");
+    assert_eq!(model.sidebar.smart_error, "");
+    assert_eq!(model.sidebar.requery_due_in(), None);
+}
+
+/// 一直没查成、又不停有人来请：还是隔够了才发一次，请的人多不会查得更勤。
+#[test]
+fn failing_queries_do_not_pile_up() {
+    let mut model = showing(list(300, 0, "v1"));
+    model.sidebar.requery_quietly();
+    let mut asks = 0;
+    for _ in 0..100 {
+        for seq in sent(&mut model) {
+            asks += 1;
+            model.sidebar.requery_quietly();
+            settle(&mut model, seq, Err("数据库忙".into()));
+        }
+        model.sidebar.requery_quietly();
+        model.sidebar.tick_requery(100);
+    }
+    assert!((8..=11).contains(&asks), "十秒里发了 {asks} 次");
 }
 
 /// 静默重查还在途时改了条件：那次回来的不用，新的一次照常换上、清掉选择。

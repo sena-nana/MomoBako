@@ -3,9 +3,13 @@
 //! 改素材、同步、内容版本变了都会来请，十万件的库查一次要一两百毫秒，还要重铺一遍。所以同时只查一次，两次之间
 //! 至少隔 [`REQUERY_GAP_MS`]，中间来请的并成一次。
 //!
+//! 没查成的隔一会儿再查，和读内容一样最多再试 [`RETRIES`] 次、一次比一次等得久，都不成才写进状态区。同一个内容版本
+//! 只来请一次重查，不再试的话列表会一直停在旧次序。
+//!
 //! 每次查询有自己的号（[`SidebarState::query_seq`]），条件、排序换过以后，先发出的那次回来不算。
 
 use super::SidebarState;
+use crate::shell::files::content::{RETRIES, RETRY_MS};
 
 /// 两次静默重查之间至少隔这么久。
 pub(super) const REQUERY_GAP_MS: u64 = 1_000;
@@ -20,6 +24,8 @@ pub(super) struct Requery {
     clock_ms: u64,
     last_ms: Option<u64>,
     due_ms: Option<u64>,
+    /// 连着几次没查成。
+    tries: u64,
 }
 
 impl SidebarState {
@@ -32,6 +38,7 @@ impl SidebarState {
     pub(super) fn next_query(&mut self) -> u64 {
         let requery = &mut self.requery;
         (requery.quiet, requery.again, requery.due_ms) = (false, false, None);
+        requery.tries = 0;
         self.query_seq += 1;
         self.query_seq
     }
@@ -56,7 +63,9 @@ impl SidebarState {
             return;
         };
         let seed = self.shown_result().and_then(|shown| shown.seed);
+        let tries = self.requery.tries;
         self.query_with(&repo_id, seed);
+        self.requery.tries = tries;
         self.requery.quiet = std::mem::take(&mut self.smart_loading);
         self.requery.last_ms = Some(self.requery.clock_ms);
     }
@@ -90,17 +99,32 @@ impl SidebarState {
         std::mem::take(&mut self.requery.again)
     }
 
-    /// 静默重查的结果回来了：又改过或者没查到时不用它，列表留着原来的。返回这份结果用不用。
+    /// 静默重查的结果回来了：又改过或者没查到时不用它，列表留着原来的。没查到的过一会儿再查，
+    /// 试够了次数才写进状态区。返回这份结果用不用。
     pub(super) fn settle_quiet(&mut self, error: Option<&String>) -> bool {
-        self.requery.quiet = false;
+        let requery = &mut self.requery;
+        requery.quiet = false;
+        let Some(error) = error else {
+            requery.tries = 0;
+            if self.take_again() {
+                self.requery_quietly();
+                return false;
+            }
+            return true;
+        };
+        requery.tries += 1;
+        let tries = requery.tries;
+        eprintln!("Nana 第 {tries} 次重查智能文件夹失败，列表留着原来的：{error}");
+        if tries > RETRIES {
+            requery.tries = 0;
+            self.smart_error.clone_from(error);
+        } else {
+            requery.due_ms = Some(requery.clock_ms + RETRY_MS * tries);
+        }
+        // 在途时又来请过的是新的一次，不用等那么久。
         if self.take_again() {
             self.requery_quietly();
-            return false;
         }
-        if let Some(error) = error {
-            eprintln!("Nana 重查智能文件夹失败，列表留着原来的：{error}");
-            self.smart_error.clone_from(error);
-        }
-        error.is_none()
+        false
     }
 }

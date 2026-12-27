@@ -32,9 +32,9 @@ const SELECTED_READ: usize = 400;
 /// 给对话框读全部来源时一批最多几个。
 const DIALOG_PAGE: usize = 1_000;
 /// 没读成的过多久再读，每次多等一倍的这么久。
-const RETRY_MS: u64 = 1_000;
+pub(in crate::shell) const RETRY_MS: u64 = 1_000;
 /// 没读成的再读几次。
-const RETRIES: u64 = 2;
+pub(in crate::shell) const RETRIES: u64 = 2;
 
 /// 一行的内容读到哪了。
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
