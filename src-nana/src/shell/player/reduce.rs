@@ -176,7 +176,13 @@ fn reduce_player(model: &mut ShellViewModel, message: PlayerMessage) {
                 model.workspace.active_repo_id.as_deref(),
             );
         }
-        PlayerMessage::MembershipSaved(result) => {
+        PlayerMessage::MembershipSaved { repo_id, result } => {
+            // 换资源库以前发出去的：两个资源库的素材和播放集编号可能一样，不能写进现在这份。没写成的照样报。
+            let left = model.workspace.active_repo_id.as_deref() != Some(repo_id.as_str());
+            if left && result.is_ok() {
+                eprintln!("Nana 播放集成员的结果回来时已经换了资源库：{repo_id}");
+                return;
+            }
             let saved = result.is_ok();
             let changed = model.player.note_membership_saved(result);
             if saved {

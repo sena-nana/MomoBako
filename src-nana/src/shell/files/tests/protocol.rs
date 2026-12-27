@@ -377,6 +377,7 @@ fn custom_thumbnail_result_updates_the_row_and_decodes_the_file() {
     state.reduce(
         &writable(),
         FilesMessage::ThumbnailSaved {
+            repo_id: "repo".into(),
             path: "a.png".into(),
             thumbnail_path: Some("thumbs/a.png".into()),
             custom: true,
@@ -396,6 +397,7 @@ fn custom_thumbnail_result_updates_the_row_and_decodes_the_file() {
     state.reduce(
         &writable(),
         FilesMessage::ThumbnailSaved {
+            repo_id: "repo".into(),
             path: "a.png".into(),
             thumbnail_path: None,
             custom: false,

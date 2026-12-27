@@ -246,6 +246,11 @@ fn refresh(
     if done.is_empty() {
         return;
     }
+    // 两个资源库里可能有路径和编号都一样的文件，别动现在这个的。换回去时会重新读。
+    if model.workspace.active_repo_id.as_deref() != Some(repo_id) {
+        eprintln!("Nana 插件改动做完时已经换了资源库，不重读：{repo_id}");
+        return;
+    }
     let ends = done
         .iter()
         .map(|done| (done.action.asset_id.as_str(), done))

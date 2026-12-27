@@ -41,6 +41,7 @@ pub(crate) use context_menu::{
 };
 pub(crate) use files_view::load_more_if_sentinel_near;
 pub(crate) use input::pointer_leave_message;
+mod asset_key;
 pub(crate) mod completion;
 mod detail_asks;
 pub(crate) mod group_list;
@@ -781,6 +782,8 @@ mod escape_tests;
 mod frame_timing_tests;
 #[cfg(test)]
 mod operation_row_tests;
+#[cfg(test)]
+mod same_asset_tests;
 #[cfg(test)]
 mod startup_log_tests;
 #[cfg(test)]

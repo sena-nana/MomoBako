@@ -736,6 +736,7 @@ fn page(path: &str, filename: &str, extension: &str) -> PlaylistDetail {
 /// 单击选中一条 ASMR 文件，插件用验收底子里的资源库扩展。详情还没回来。
 fn asmr_card(path: &str, metadata: BTreeMap<String, serde_json::Value>) -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
+    model.workspace.active_repo_id = Some("repo".into());
     model.files.rows = vec![FileRow::from_entry(&entry_with(path, metadata))].into();
     model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     model

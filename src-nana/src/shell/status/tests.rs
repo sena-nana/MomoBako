@@ -99,9 +99,10 @@ fn each_domain_writes_the_failure_it_cannot_show_in_place() {
         "后记的顶替先记的"
     );
 
-    model.reduce(ShellMessage::Player(PlayerMessage::MembershipSaved(Err(
-        "写入失败".into(),
-    ))));
+    model.reduce(ShellMessage::Player(PlayerMessage::MembershipSaved {
+        repo_id: "repo".into(),
+        result: Err("写入失败".into()),
+    }));
     assert_eq!(
         failure(&model),
         Some((FailureSource::Player, "更新播放集成员失败：写入失败".into()))

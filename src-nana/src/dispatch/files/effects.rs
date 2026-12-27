@@ -65,6 +65,7 @@ pub(super) fn dispatch_thumbnail(
                 saved
             };
             files_message(FilesMessage::ThumbnailSaved {
+                repo_id,
                 path,
                 thumbnail_path: saved.thumbnail_path,
                 custom: saved.thumbnail_custom,

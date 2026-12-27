@@ -663,8 +663,9 @@ pub enum FilesMessage {
         result: Result<ContentPage, String>,
     },
     NoteError(String),
-    /// 缩略图已经写入。路径是缓存文件，用来重新解码纹理。
+    /// 缩略图已经写入。路径是缓存文件，用来重新解码纹理。`repo_id` 是请求时的仓库。
     ThumbnailSaved {
+        repo_id: String,
         path: String,
         thumbnail_path: Option<String>,
         custom: bool,

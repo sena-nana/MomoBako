@@ -341,6 +341,12 @@ fn the_form_belongs_to_the_file() {
     let sent = calls(&mut model);
     assert_eq!(sent[0].0, ASMR_ONE);
     assert_eq!(sent[0].2, json!({ "id": "RJ07654321" }));
+
+    // 换到另一个资源库里路径一样的文件，也从头填。
+    send(&mut model, CompletionMessage::SetId("RJ1".into()));
+    assert_eq!(view(&model).id, "RJ1");
+    model.workspace.active_repo_id = Some("另一个".into());
+    assert_eq!(view(&model).id, "RJ07654321");
 }
 
 /// 候选对象的三种写法（`fields`、`metadata`、平铺）都读得出；插件结果没有 `candidate` 时整个结果就是候选。

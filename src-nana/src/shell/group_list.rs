@@ -6,6 +6,7 @@
 //! - `shell/group_list/projection.rs`：每一行写什么、听过几轨、缺哪几集；
 //! - `shell/group_list/view.rs`：列表的画法。
 
+use super::asset_key::AssetKey;
 use super::files::FilesMessage;
 use super::player::{GroupTrack, PlayerEffect};
 use super::{ShellMessage, ShellPage, ShellViewModel, files_view, inspect_view};
@@ -166,8 +167,9 @@ pub(super) enum GroupRead<'a> {
 pub(super) fn members_of_current(model: &ShellViewModel) -> GroupRead<'_> {
     let state = &model.group_list;
     let current = model.inspect.current_asset_id();
-    let asked = state.asked.as_ref().map(|target| target.asset_id.as_str());
-    if asked.is_none() || asked != current || state.stale || state.loading {
+    let asked = state.asked.as_ref();
+    let asked = asked.map(|target| AssetKey::new(&target.repo_id, &target.asset_id));
+    if asked.is_none() || asked != model.inspect.current_asset() || state.stale || state.loading {
         return GroupRead::Waiting;
     }
     if state.failed {
@@ -349,23 +351,18 @@ pub(super) fn note_thumbnails(model: &mut ShellViewModel, message: &FilesMessage
             repo_id,
             path,
             result: Ok(ensured),
-        } if ensured.thumbnail_path.is_some() => (Some(repo_id), path, &ensured.thumbnail_path),
+        } if ensured.thumbnail_path.is_some() => (repo_id, path, &ensured.thumbnail_path),
         FilesMessage::ThumbnailSaved {
+            repo_id,
             path,
             thumbnail_path,
             ..
-        } => (
-            model.workspace.active_repo_id.as_ref(),
-            path,
-            thumbnail_path,
-        ),
+        } => (repo_id, path, thumbnail_path),
         _ => return,
     };
-    if let Some(repo_id) = repo_id.cloned() {
-        let state = &mut model.group_list;
-        state.note_thumbnail(&repo_id, path, thumbnail.as_deref());
-        super::beside::note_cover(model, &repo_id, path, thumbnail.as_deref());
-    }
+    let state = &mut model.group_list;
+    state.note_thumbnail(repo_id, path, thumbnail.as_deref());
+    super::beside::note_cover(model, repo_id, path, thumbnail.as_deref());
 }
 
 /// 列出来的本地成员里还没有缩略图的：路径和扩展名。

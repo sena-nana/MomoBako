@@ -282,6 +282,7 @@ fn refreshing_a_thumbnail_asks_the_backend_to_regenerate_it() {
 
     let cached = "C:/acceptance/.momo/thumbnails/cover.jpg".to_string();
     harness.apply(ShellMessage::Files(FilesMessage::ThumbnailSaved {
+        repo_id,
         path: "cover.png".into(),
         thumbnail_path: Some(cached.clone()),
         custom: false,
