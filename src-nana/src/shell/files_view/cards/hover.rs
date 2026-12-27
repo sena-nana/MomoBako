@@ -149,7 +149,7 @@ pub(super) fn motion_layers(
     [picture, length_chip(cell, item, hover)]
 }
 
-/// 指针移到或离开卡片时告诉动图。卡片上没有会动的那一层（列表、横条）时不说，免得白解。
+/// 指针移到或离开卡片时告诉动图。卡片上没有会动的那一层（列表、横条）时移上去不说，免得白解。
 pub(super) fn hover_motion(path: &str, item: CardItem, on: bool) -> Option<ShellMessage> {
     let moving = untrack(|| item.try_with(|card| card.face.tools.moving)).unwrap_or(false);
     moving.then(|| {

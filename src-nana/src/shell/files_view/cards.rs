@@ -501,7 +501,9 @@ pub(super) fn card(cell: &CardCell, mode: DisplayMode, cards: Cards) -> AnyView 
     widget(frame)
         .on_cx(move |_, event: &PointerHoverChanged, cx| {
             hover.try_set_if_changed(event.hovered);
-            let message = layered.then(|| hover::hover_motion(&path, item, event.hovered));
+            // 离开时不管现在怎么摆都说一声：可能是换摆法以前开始放的。
+            let told = layered || !event.hovered;
+            let message = told.then(|| hover::hover_motion(&path, item, event.hovered));
             if let Some(message) = message.flatten() {
                 cx.dispatch_program_all(message);
             }

@@ -470,10 +470,15 @@ mod tests {
             assert_eq!(later["width"], 6);
             assert!(counting.spent());
         }
-        // 头一个就把时间用完的，下次也读不完，记一笔。
+        // 时间到了和文件大小无关，头一个也只留到下次，不记「太大」。
         let slow = Counting::new(1000, 1000, Some(std::time::Duration::ZERO));
-        assert_eq!(read(&slow)[UNCOUNTED], true);
-        assert!(!read(&slow).contains_key(UNCOUNTED), "后面的留到下次");
+        let left = read(&slow);
+        assert!(!left.contains_key("frameCount") && !left.contains_key(UNCOUNTED));
+        // 数帧以前花掉的时间不算。
+        let time = std::time::Duration::from_millis(500);
+        let waited = Counting::new(1000, 1000, Some(time));
+        std::thread::sleep(time);
+        assert_eq!(read(&waited)["frameCount"], 3);
         let _ = std::fs::remove_dir_all(root);
     }
 
