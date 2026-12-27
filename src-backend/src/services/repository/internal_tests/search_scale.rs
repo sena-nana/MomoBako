@@ -379,6 +379,26 @@ fn changing_one_condition_answers_within_the_target() {
         facets.facets.len(),
         started.elapsed()
     );
+    // 取用整组以前先找成员：两百件里挑，不读整个库。
+    let started = Instant::now();
+    let chosen = state
+        .summarize_groups(GroupsSummaryRequest {
+            repo_id: repo_id.clone(),
+            groups: ChosenGroups {
+                group_by: vec!["artist".into()],
+                group_ids: vec![r#"["作者42"]"#.into()],
+                sort: vec![SearchSort {
+                    field: "metadata.rating".into(),
+                    direction: "asc".into(),
+                }],
+                ..ChosenGroups::default()
+            },
+        })
+        .expect("members");
+    println!("一组的成员：{} 件，{:?}", chosen.files, started.elapsed());
+    if started.elapsed() > TARGET {
+        slow.push("一组的成员");
+    }
     fs::remove_dir_all(root).ok();
     assert!(slow.is_empty(), "超过 {TARGET:?}：{slow:?}");
 }

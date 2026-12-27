@@ -3,11 +3,35 @@
 use super::*;
 use crate::services::repository::progress::{overlay_progress_maps, related_metadata_keys};
 
+/// 用户改了元数据：写进去，记一条修订。值没变的来源也不变。
 pub(in super::super) fn update_metadata_for_asset_in_transaction(
     tx: &Transaction<'_>,
     repo_id: &str,
     asset_id: &str,
     metadata: &BTreeMap<String, serde_json::Value>,
+    source: &str,
+) -> Result<(), rusqlite::Error> {
+    write_in_transaction(tx, repo_id, asset_id, metadata, None, source)
+}
+
+/// 收进来时带着的元数据：`origins` 里的字段记成是谁填的，别的都是用户的，插件先填过一样的也算用户的。
+pub(in super::super) fn write_metadata_for_asset_in_transaction(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    asset_id: &str,
+    metadata: &BTreeMap<String, serde_json::Value>,
+    origins: &Origins,
+    source: &str,
+) -> Result<(), rusqlite::Error> {
+    write_in_transaction(tx, repo_id, asset_id, metadata, Some(origins), source)
+}
+
+fn write_in_transaction(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    asset_id: &str,
+    metadata: &BTreeMap<String, serde_json::Value>,
+    origins: Option<&Origins>,
     source: &str,
 ) -> Result<(), rusqlite::Error> {
     let target_asset_ids = load_alias_member_asset_ids(tx, repo_id, asset_id)?;
@@ -19,41 +43,41 @@ pub(in super::super) fn update_metadata_for_asset_in_transaction(
     };
     let now = now_rfc3339();
     for target_asset_id in target_asset_ids {
-        let before_map = load_metadata_map_from_transaction(tx, &target_asset_id)?;
+        let before = MetadataState::load(tx, &target_asset_id)?;
         for (key, value) in metadata {
             // 代表哪个文件夹要看文件在哪，不写给别名。
             if key == whole_folder::FOLDER_LEVELS_KEY && target_asset_id != asset_id {
                 continue;
             }
-            asset_store::put_metadata(tx, &target_asset_id, key, value, &now)?;
+            let Some(origins) = origins else {
+                asset_store::put_metadata(tx, &target_asset_id, key, value, &now)?;
+                continue;
+            };
+            let by = origins.get(key).map(String::as_str);
+            // 拿文件名顶上的标题不盖插件已经读出来的；用户起的名字照样盖。
+            let known = before
+                .origins
+                .get(key)
+                .filter(|_| by == Some(FILENAME_ORIGIN));
+            if known.is_some_and(|by| by != FILENAME_ORIGIN) {
+                continue;
+            }
+            asset_store::fill_metadata(tx, &target_asset_id, key, value, by, &now)?;
         }
         if sync_tags {
             asset_store::replace_tags(tx, &target_asset_id, &synced_tags)?;
         }
-        let target_version = asset_store::bump_asset_version(tx, &target_asset_id, &now)?;
-        let after_map = load_metadata_map_from_transaction(tx, &target_asset_id)?;
-        let revision_id = format!("rev-{}-{}", target_asset_id, target_version);
-        tx.execute(
-            r#"
-            INSERT INTO revisions (
-              revision_id, repo_id, asset_id, timestamp, operation, before_json, after_json, source
-            )
-            VALUES (?1, ?2, ?3, ?4, 'metadata.updated', ?5, ?6, ?7)
-            "#,
-            params![
-                revision_id,
-                repo_id,
-                target_asset_id,
-                now,
-                serde_json::to_string(&before_map).map_err(|error| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(error))
-                })?,
-                serde_json::to_string(&after_map).map_err(|error| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(error))
-                })?,
-                source
-            ],
-        )?;
+        let version = asset_store::bump_asset_version(tx, &target_asset_id, &now)?;
+        let revision = NewRevision {
+            repo_id,
+            asset_id: &target_asset_id,
+            version,
+            at: &now,
+            operation: "metadata.updated",
+            source,
+        };
+        let after = MetadataState::load(tx, &target_asset_id)?;
+        record_revision(tx, &revision, before, after)?;
     }
     Ok(())
 }

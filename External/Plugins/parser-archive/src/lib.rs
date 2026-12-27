@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use momobako_mutsuki_plugin_sdk::{
-    candidates::{candidates_batch, defaults_batch_with_entry, DefaultsEntry},
+    candidates::{candidates_batch, defaults_batch_with_entry, read_once, DefaultsEntry, Unread},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
 };
 use serde::Deserialize;
@@ -93,7 +93,7 @@ pub fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
         "metadata.defaults.batch" => {
             let deadline = Instant::now() + INFLATE_BUDGET;
             defaults_batch_with_entry(small_first(request), wanted, |_, path| {
-                default_fields(path, deadline)
+                read_once(path, || default_fields(path, deadline))
             })
         }
         "archive.list" => {
@@ -207,7 +207,7 @@ fn wanted(entry: &DefaultsEntry) -> bool {
 }
 
 /// 一个文件的默认信息。分卷的都写上是哪一套的第几卷，读得出目录时第一卷再写上里面有什么。
-fn default_fields(path: &Path, deadline: Instant) -> Result<Map<String, Value>, String> {
+fn default_fields(path: &Path, deadline: Instant) -> Result<Map<String, Value>, Unread> {
     let set = volumes::volumes_of(path);
     let mut fields = Map::new();
     let mut first = true;
@@ -229,15 +229,23 @@ fn default_fields(path: &Path, deadline: Instant) -> Result<Map<String, Value>, 
         }
         // 文件名没加密的，里面有什么还是说得出来。
         Err(Refusal::Password { .. }) => {
-            let container = Container::peek(path, &Ticket::until(deadline))?;
+            let container = Container::peek(path, &Ticket::until(deadline)).map_err(unread)?;
             fields.extend(fields::defaults(&container));
         }
-        Err(Refusal::Failed(reason)) if set.is_some() => {
+        Err(Refusal::Failed(reason)) if set.is_some() && reason != job::OUT_OF_TIME => {
             eprintln!("{} 的目录读不出来：{reason}", path.display());
         }
-        Err(Refusal::Failed(reason)) => return Err(reason),
+        Err(Refusal::Failed(reason)) => return Err(unread(reason)),
     }
     Ok(fields)
+}
+
+/// 这一批的时间用完了的下次再读，别的是包坏了。
+fn unread(reason: String) -> Unread {
+    match reason.as_str() {
+        job::OUT_OF_TIME => Unread::Later(reason),
+        _ => Unread::Broken(reason),
+    }
 }
 
 fn candidate_fields(path: &Path, deadline: Instant) -> Result<Map<String, Value>, String> {

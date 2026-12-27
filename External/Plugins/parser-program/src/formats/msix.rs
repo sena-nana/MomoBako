@@ -1,9 +1,9 @@
 //! MSIX 和 APPX：ZIP 里的 `AppxManifest.xml` 写着名字、版本、架构和图标。
 
 use std::borrow::Cow;
-use std::fs::File;
 use std::path::Path;
 
+use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 use roxmltree::{Document, Node};
 use zip::ZipArchive;
 
@@ -16,12 +16,12 @@ const MAX_PICTURE: u64 = 16 * 1024 * 1024;
 /// 目录太大的 ZIP 光读目录就要占很多内存。
 const MAX_ENTRIES: usize = 300_000;
 
-pub type Zip = ZipArchive<File>;
+pub type Zip = ZipArchive<DiskFile>;
 
 pub fn open_zip(path: &Path) -> Result<Zip, String> {
     Source::open(path)?;
     let file =
-        File::open(path).map_err(|error| format!("{}（{error}）", crate::source::UNREADABLE))?;
+        disk::open(path).map_err(|error| format!("{}（{error}）", crate::source::UNREADABLE))?;
     let zip = ZipArchive::new(file).map_err(|error| format!("不是完整的安装包（{error}）"))?;
     if zip.len() > MAX_ENTRIES {
         return Err("里面的文件太多".into());

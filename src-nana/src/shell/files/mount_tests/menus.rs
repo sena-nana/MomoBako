@@ -33,19 +33,6 @@ fn dialog_inputs_keep_their_key_paths_while_typing() {
         "assets".into(),
     )));
     assert_eq!(input_paths(&model), before);
-
-    let mut model = scene("export-dialog");
-    model.reduce(ShellMessage::Files(FilesMessage::SetExportField {
-        field: "encrypt".into(),
-        value: "1".into(),
-    }));
-    let before = input_paths(&model);
-    assert!(has_input(&before, "export-password"), "{before:?}");
-    model.reduce(ShellMessage::Files(FilesMessage::SetExportField {
-        field: "password".into(),
-        value: "p".into(),
-    }));
-    assert_eq!(input_paths(&model), before);
 }
 
 #[test]

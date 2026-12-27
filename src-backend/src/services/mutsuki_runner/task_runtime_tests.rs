@@ -1,10 +1,13 @@
 //! Momo task runtime 的有界队列、终态与 ABI 回归测试。
 
 use super::*;
-use crate::services::mutsuki_runner::protocols::{PROTOCOL_ENTRY_DELETE, PROTOCOL_REPOSITORY_SYNC};
+use crate::services::mutsuki_runner::protocols::{
+    EntryTake, PROTOCOL_ENTRY_DELETE, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_REPOSITORY_SYNC,
+    PROTOCOL_THUMBNAIL_REQUEST,
+};
 use crate::services::repository::{
     test_support::{create_repository_without_initial_sync, create_test_state},
-    SyncRequest,
+    SyncRequest, TakeItem, TakeNaming, TakeRequest, TakeTarget,
 };
 use crate::services::runtime::{external_api::ExternalApi, watcher::RepositoryWatcher};
 use mutsuki_plugin_api::PluginHostContext;
@@ -174,7 +177,7 @@ fn mixed_batch_capacity_failure_enqueues_nothing() {
         PROTOCOL_THUMBNAIL_REQUEST,
         serde_json::json!({}),
     )];
-    tasks.extend((0..=BACKGROUND_QUEUE_LIMIT).map(|index| {
+    tasks.extend((0..=Lane::Background.queue_limit()).map(|index| {
         Task::new(
             format!("background-task-{index}"),
             PROTOCOL_REPOSITORY_SYNC,
@@ -366,4 +369,157 @@ fn awaited_task_failure_returns_the_domain_message() {
     );
     assert!(!error.contains("[protocol."), "不该带路由：{error}");
     assert!(!error.contains("String("), "不该带证据的调试格式：{error}");
+}
+
+/// 只找文件的不进备文件的队；要备的里面复制和拖出、打开各有各的 worker，慢的复制挡不住后面的，也都不占交互 worker。
+#[test]
+fn a_slow_copy_does_not_hold_up_drags_and_opens() {
+    let lane = |mut payload: Value| {
+        payload["target"] = serde_json::json!({ "kind": "staging" });
+        Lane::of(EntryTake::ID, &payload)
+    };
+    let groups =
+        serde_json::json!({ "items": [], "groups": { "groupBy": ["album"], "groupIds": [] } });
+    assert_eq!(lane(groups.clone()), Lane::Locating);
+    let mut dragged = groups;
+    dragged["urgent"] = true.into();
+    assert_eq!(lane(dragged), Lane::Locating);
+    let local =
+        serde_json::json!({ "items": [{ "path": "a.txt", "download": null }], "convert": null });
+    assert_eq!(lane(local), Lane::Locating);
+
+    let download = serde_json::json!({ "pluginId": "p", "method": "m", "payload": {} });
+    for (mut written, what) in [
+        (
+            serde_json::json!({ "items": [{ "path": "a.zip//b.txt" }] }),
+            "压缩包里的",
+        ),
+        (
+            serde_json::json!({ "items": [{ "path": "歌", "download": download }] }),
+            "在线的",
+        ),
+        (
+            serde_json::json!({ "items": [{ "path": "a.png" }], "picture": true }),
+            "另做画面的",
+        ),
+        (
+            serde_json::json!({ "items": [{ "path": "a.png" }], "convert": { "format": "png" } }),
+            "转格式的",
+        ),
+    ] {
+        assert_eq!(lane(written.clone()), Lane::Copying, "{what}");
+        written["urgent"] = true.into();
+        assert_eq!(lane(written), Lane::Handing, "{what}");
+    }
+    let folder = serde_json::json!({ "target": { "kind": "folder" }, "urgent": true });
+    assert_eq!(Lane::of(EntryTake::ID, &folder), Lane::Background);
+    assert_eq!((Lane::Copying.workers(), Lane::Handing.workers()), (1, 1));
+}
+
+/// 提交了就走的，结果在做完时交回来，没成的和取消了的也交。
+#[test]
+fn submitted_takes_hand_their_results_back() {
+    let fixture = RuntimeFixture::new("take-submit");
+    fs::write(fixture.repo_root.join("a.txt"), b"a").unwrap();
+    let runtime = MomoTaskRuntime::new(fixture.runtime.clone());
+    let request = |path: &str| TakeRequest {
+        repo_id: fixture.repo_id.clone(),
+        items: vec![TakeItem {
+            path: path.into(),
+            download: None,
+        }],
+        convert: None,
+        groups: None,
+        picture: false,
+        target: TakeTarget::Staging,
+        urgent: false,
+    };
+    let (sender, results) = std::sync::mpsc::channel();
+    let submit = |id: &str, path: &str| {
+        let (sender, id) = (sender.clone(), id.to_string());
+        let reserved = runtime.reserve(id.clone()).unwrap();
+        reserved.submit::<EntryTake>(request(path), move |result| {
+            sender
+                .send((id, result.map(|done| done.result.files.len())))
+                .unwrap();
+        });
+    };
+    let next = || results.recv_timeout(TEST_TIMEOUT).unwrap();
+    submit("take.1", "a.txt");
+    assert_eq!(next(), ("take.1".to_string(), Ok(1)));
+    // 编号在交结果以前就收回了，没成的也一样交回来。
+    submit("take.1", "没有.txt");
+    assert!(next().1.is_err());
+
+    let reserved = runtime.reserve("take.2".into()).unwrap();
+    assert!(runtime.cancel("take.2"));
+    let cancelled = sender.clone();
+    reserved.submit::<EntryTake>(request("a.txt"), move |result| {
+        let result = result.map(|done| done.result.files.len());
+        cancelled.send(("take.2".to_string(), result)).unwrap();
+    });
+    assert_eq!(next(), ("take.2".to_string(), Err(CANCELLED.to_string())));
+    assert!(runtime.active_task_ids().is_empty());
+}
+
+/// 后台通道占满时：备给剪贴板的不跟它们排队，马上有结果；排着队的导出可以按编号取消，不等前面的。
+#[test]
+fn staging_skips_the_background_queue_and_queued_exports_can_be_cancelled() {
+    let fixture = RuntimeFixture::new("take-lanes");
+    fs::write(fixture.repo_root.join("a.txt"), b"a").unwrap();
+    let runtime = MomoTaskRuntime::new(fixture.runtime.clone());
+    let held = fixture.runtime.write_lock.lock().unwrap();
+    for index in 0..Lane::Background.workers() {
+        let id = format!("blocker-{index}");
+        let request = repository_sync_request(&fixture.repo_id, &id, &id);
+        runtime.submit_batch(request.batch).unwrap();
+    }
+    let out = fixture.root.join("交付");
+    let request = |target| TakeRequest {
+        repo_id: fixture.repo_id.clone(),
+        items: vec![TakeItem {
+            path: "a.txt".into(),
+            download: None,
+        }],
+        convert: None,
+        groups: None,
+        picture: false,
+        target,
+        urgent: false,
+    };
+    let staged = runtime.run::<EntryTake>(request(TakeTarget::Staging));
+    assert_eq!(staged.unwrap().result.files.len(), 1);
+
+    let reserved = runtime.reserve("take.1".into()).unwrap();
+    assert!(runtime.reserve("take.1".into()).is_err(), "编号正在用");
+    let export = request(TakeTarget::Folder {
+        path: out.display().to_string(),
+        naming: TakeNaming::Original,
+        metadata: false,
+    });
+    let again = export.clone();
+    let waiting = thread::spawn(move || reserved.run::<EntryTake>(export));
+    let queued = || {
+        let snapshots = runtime.progress_snapshots();
+        snapshots
+            .iter()
+            .any(|one| one.task_id == "take.1" && one.status == "queued")
+    };
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    while !queued() {
+        assert!(Instant::now() < deadline, "导出没有排上队");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(runtime.cancel("take.1"));
+    let error = waiting.join().unwrap().err().unwrap();
+    assert!(error.contains(CANCELLED), "{error}");
+    assert!(!runtime.cancel("take.1"), "已经结束了");
+
+    // 占好了还没提交就取消：提交时直接算取消。
+    let reserved = runtime.reserve("take.2".into()).unwrap();
+    assert!(runtime.cancel("take.2"));
+    assert!(reserved.run::<EntryTake>(again).is_err());
+    drop(runtime.reserve("take.2".into()).unwrap());
+    drop(held);
+    assert!(!out.exists());
 }

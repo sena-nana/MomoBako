@@ -1,42 +1,20 @@
 //! 同步时填的资料：数出来的情况换成元数据字段。
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::{Instant, SystemTime};
+use std::path::Path;
+use std::time::Instant;
 
-use momobako_mutsuki_plugin_sdk::candidates::{put_list, put_number, put_text};
+use momobako_mutsuki_plugin_sdk::candidates::{put_list, put_number, put_text, read_once, Unread};
 use serde_json::{json, Map, Value};
 
 use crate::model::{Facts, Up};
 use crate::{fbx, gltf, obj, ply, stl, threemf, Format};
 
-/// 文件读不出来时说的，`files.rs` 用的也是这几个字开头。
-const UNREADABLE: &str = "读不出文件";
 /// 为了量大小去读几何的文件最多这么大，再大的不写大小。
 const MAX_MEASURED_BYTES: u64 = 64 * 1024 * 1024;
 
-/// 读一份文件的资料。读不了的记住原因，文件没变时不再读：每次同步都会再问一遍，大文件读一遍要好几秒。
-/// 插件重启后会再试一次。
-pub fn read(format: Format, path: &Path) -> Result<Map<String, Value>, String> {
-    type Refused = HashMap<(PathBuf, u64, Option<SystemTime>), String>;
-    static REFUSED: LazyLock<Mutex<Refused>> = LazyLock::new(Mutex::default);
-    let info = std::fs::metadata(path).map_err(|error| format!("{UNREADABLE}（{error}）"))?;
-    let key = (path.to_path_buf(), info.len(), info.modified().ok());
-    let refused = || REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(reason) = refused().get(&key) {
-        return Err(reason.clone());
-    }
-    let read = read_file(format, path);
-    // 被别的程序占着、没有权限这些过一会儿就好，不记。
-    if let Some(reason) = read
-        .as_ref()
-        .err()
-        .filter(|reason| !reason.starts_with(UNREADABLE))
-    {
-        refused().insert(key, reason.clone());
-    }
-    read
+/// 读一份文件的资料，坏的不反复读：大文件读一遍要好几秒。
+pub fn read(format: Format, path: &Path) -> Result<Map<String, Value>, Unread> {
+    read_once(path, || read_file(format, path))
 }
 
 /// 能只读头的只读头。

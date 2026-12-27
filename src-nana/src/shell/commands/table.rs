@@ -10,6 +10,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Section {
     Gather,
+    Take,
     Arrange,
     Go,
     Look,
@@ -17,12 +18,16 @@ pub(crate) enum Section {
 
 impl Section {
     /// 快捷键页从左到右的三列，每列从上到下是哪几栏。
-    pub(crate) const COLUMNS: [&'static [Self]; 3] =
-        [&[Self::Gather], &[Self::Arrange, Self::Go], &[Self::Look]];
+    pub(crate) const COLUMNS: [&'static [Self]; 3] = [
+        &[Self::Gather, Self::Take],
+        &[Self::Arrange, Self::Go],
+        &[Self::Look],
+    ];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Gather => "收进来",
+            Self::Take => "拿出去",
             Self::Arrange => "整理",
             Self::Go => "去哪里",
             Self::Look => "怎么看",
@@ -102,6 +107,11 @@ pub enum Command {
     AddFiles,
     CreateFile,
     CreateFolder,
+    Copy,
+    CopyPaths,
+    OpenUsual,
+    Export,
+    ExportLibrary,
     Undo,
     Redo,
     SelectAll,
@@ -141,7 +151,7 @@ pub enum Command {
 }
 
 /// 整张表。先后就是快捷键页每一栏和命令面板里的先后。
-pub(crate) const TABLE: [Entry; 41] = [
+pub(crate) const TABLE: [Entry; 46] = [
     entry(
         Command::Paste,
         "gather.paste",
@@ -187,6 +197,46 @@ pub(crate) const TABLE: [Entry; 41] = [
         Scope::App,
     )
     .known_as("新建目录 创建文件夹"),
+    entry(
+        Command::Copy,
+        "take.copy",
+        "复制",
+        Section::Take,
+        &["Ctrl+C"],
+        Scope::List,
+    ),
+    entry(
+        Command::CopyPaths,
+        "take.copy-paths",
+        "复制文件路径",
+        Section::Take,
+        &["Ctrl+Shift+C"],
+        Scope::List,
+    ),
+    entry(
+        Command::OpenUsual,
+        "take.open",
+        "用上次的软件打开",
+        Section::Take,
+        &["Ctrl+Enter"],
+        Scope::List,
+    )
+    .known_as("外部打开 默认软件"),
+    entry(
+        Command::Export,
+        "take.export",
+        "导出",
+        Section::Take,
+        &["Ctrl+E"],
+        Scope::List,
+    )
+    .known_as("转格式 另存为"),
+    palette_only(
+        Command::ExportLibrary,
+        "take.export-library",
+        "导出整个资源库",
+    )
+    .known_as("打包"),
     entry(
         Command::Undo,
         "edit.undo",

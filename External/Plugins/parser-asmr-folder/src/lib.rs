@@ -46,6 +46,9 @@ struct Entry {
     /// 素材现有的元数据，新文件没有。
     #[serde(default)]
     metadata: Option<Map<String, Value>>,
+    /// 内容变了、要重新认的文件才有。
+    #[serde(default)]
+    reread: Option<Map<String, Value>>,
 }
 
 fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
@@ -55,7 +58,7 @@ fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
     }
 }
 
-/// 一批文件各自要填的字段，不在作品里的不出现。同一个作品文件夹一批里只看一次。
+/// 一批文件各自要填的字段，不在作品里的不出现；只看文件夹里的名字，没有读不了的。同一个作品文件夹一批里只看一次。
 fn defaults_batch(payload: Value) -> Result<Value, String> {
     let payload: Payload = serde_json::from_value(payload).map_err(|error| error.to_string())?;
     let mut works = HashMap::new();
@@ -63,9 +66,16 @@ fn defaults_batch(payload: Value) -> Result<Value, String> {
         .entries
         .into_iter()
         .filter(|entry| entry.kind == "file")
+        .map(|mut entry| {
+            // 要重新认的当成第一次见到。
+            if entry.reread.is_some() {
+                entry.metadata = None;
+            }
+            entry
+        })
         .filter_map(|entry| fields(&entry, &mut works).map(|fields| (entry.path, fields)))
         .collect();
-    Ok(json!({ "defaultsByPath": defaults }))
+    Ok(json!({ "defaultsByPath": defaults, "unreadPaths": [] }))
 }
 
 /// 一个文件要填的字段。认过的只再看有没有新放进来的歌词。

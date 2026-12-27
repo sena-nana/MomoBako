@@ -13,6 +13,7 @@ use crate::shell::files::{FileDialog, FilesEffect, FilesMessage};
 use crate::shell::host_events::HostMessage;
 use crate::shell::input::InputMessage;
 use crate::shell::player::PlayerMessage;
+use crate::shell::take::{ExportMessage, TakeMessage};
 use crate::shell::view_harness::ShellHarness;
 use crate::shell::{
     AdminMessage, GapMessage, InspectMessage, ShellMessage, ShellPage, ShellViewModel,
@@ -211,8 +212,14 @@ pub(super) fn cases() -> Vec<Case> {
             name: "export-dialog",
             model: || scene("export-dialog"),
             key: OverlayKey::ExportDialog,
-            closes: |message| matches!(message, ShellMessage::Files(FilesMessage::CloseExport)),
-            busy: Some(|model| model.files.export.busy = true),
+            closes: |message| {
+                matches!(
+                    message,
+                    ShellMessage::Take(TakeMessage::Export(ExportMessage::Close))
+                )
+            },
+            // 导着也能关，关了接着导。
+            busy: None,
             close_button: true,
         },
         Case {
@@ -438,28 +445,25 @@ fn dialog_state_changes_patch_the_bound_fields_in_place() {
     assert_eq!(subtree(&harness, root), before, "出错不该换节点");
     harness.assert_same_as_fresh_mount();
 
-    // 导出：切到 Git 显示远端、分支和提交信息，压缩包字段藏起；导出中主按钮写「处理中」。
+    // 导出：换了格式、开始导，都改在原来的节点上。
     let mut harness = ShellHarness::mount(scene("export-dialog"));
     let root = harness.content_roots().0.expect("对话框");
     let before = subtree(&harness, root);
-    assert!(harness.find("远端").is_none());
-    harness.apply(ShellMessage::Files(FilesMessage::SetExportField {
-        field: "target".into(),
-        value: "git".into(),
+    assert!(harness.find("85").is_some(), "JPEG 问画质");
+    let export = |message| ShellMessage::Take(TakeMessage::Export(message));
+    harness.apply(export(ExportMessage::Format {
+        format: Some("png".into()),
+        plugin_id: None,
     }));
     harness.flush();
-    assert!(harness.find("远端").is_some(), "切到 Git 后应该有远端");
-    assert!(
-        harness.find("格式").is_none(),
-        "切到 Git 后压缩包字段应该藏起"
-    );
-    harness.model.files.export.busy = true;
-    changed(&mut harness);
-    assert!(harness.find("处理中").is_some(), "导出中主按钮应该写处理中");
+    assert!(harness.find("85").is_none(), "PNG 不问画质");
+    harness.apply(export(ExportMessage::Run));
+    harness.flush();
+    assert!(harness.find("正在导出").is_some());
     assert_eq!(
         subtree(&harness, root),
         before,
-        "切换分段和导出中都不该换节点"
+        "换格式和导出中都不该换节点"
     );
     harness.assert_same_as_fresh_mount();
 

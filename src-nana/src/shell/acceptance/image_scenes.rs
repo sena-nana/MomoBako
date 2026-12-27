@@ -81,7 +81,7 @@ fn image(messages: &[ImageViewMessage]) -> ShellViewModel {
         "海报草稿.png",
         "说明.md",
     ]));
-    model.files.rows = rows;
+    model.files.rows = rows.into();
     let (repo_id, path) = take_effect(&mut model, |effect| match effect {
         InspectEffect::LoadImage { repo_id, path } => Some((repo_id, path)),
         _ => None,

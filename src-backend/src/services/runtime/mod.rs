@@ -7,7 +7,9 @@ pub(crate) mod watcher;
 
 use crate::services::host_events::HostEventSink;
 use crate::services::mutsuki_host;
-use crate::services::repository::{start_watching, RepositoryState};
+use crate::services::repository::{
+    clear_secret_staging, clear_staging, start_watching, RepositoryState,
+};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
@@ -35,6 +37,7 @@ impl RepositoryRuntime {
         let write_lock = Arc::new(Mutex::new(()));
         repository_state.ensure_initialized()?;
         repository_state.shutdown_runtime_helpers()?;
+        clear_staging(&root);
         let tended_api = Arc::new(OnceLock::new());
         let structure_refresh_tx = start_structure_refresh_worker(
             repository_state.clone(),
@@ -108,6 +111,7 @@ impl RepositoryRuntime {
         self.repository_state.stop_watching();
         // 加密包解开的内容不留在磁盘上。
         crate::services::mutsuki_host::close_all_archives();
+        clear_secret_staging(&self.service_root());
         let _ = self
             .repository_state
             .shutdown_runtime_helpers()

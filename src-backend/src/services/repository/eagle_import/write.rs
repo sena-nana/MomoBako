@@ -4,7 +4,7 @@
 use super::super::*;
 use super::plan::*;
 
-const EAGLE_IMPORTER_PLUGIN_SOURCE: &str = "eagle-importer";
+pub(super) const EAGLE_IMPORTER_PLUGIN_SOURCE: &str = "eagle-importer";
 
 /// 把导入计划的保护目录信息写入仓库。
 pub(super) fn write_folder_metadata_records(

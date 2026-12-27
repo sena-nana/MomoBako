@@ -2,9 +2,10 @@
 //!
 //! 中日韩字体常有几十兆，映射以后只有真正读到的那几张表会从磁盘进来，同步几百款也不慢。
 
-use std::{fs::File, ops::Deref, path::Path};
+use std::{ops::Deref, path::Path};
 
 use memmap2::Mmap;
+use momobako_mutsuki_plugin_sdk::disk;
 use ttf_parser::Face;
 
 use crate::charset::{u16_at, u32_at};
@@ -38,7 +39,7 @@ impl Deref for FontFile {
 impl FontFile {
     pub fn open(path: &Path) -> Result<Self, String> {
         let unreadable = |error| format!("读不出文件（{error}）");
-        let file = File::open(path).map_err(unreadable)?;
+        let file = disk::open(path).map_err(unreadable)?;
         let size = file.metadata().map_err(unreadable)?.len();
         if size > MAX_FONT_BYTES {
             return Err("字体文件太大".into());
@@ -48,7 +49,7 @@ impl FontFile {
         }
         // SAFETY: 映射只在这次调用里用，只当字节读。读的时候文件被别的程序截短会弄崩这个进程，
         // 和坏文件弄崩它一样，由宿主重新拉起。
-        let mapped = unsafe { Mmap::map(&file) }.map_err(unreadable)?;
+        let mapped = unsafe { Mmap::map(file.as_file()) }.map_err(unreadable)?;
         let bytes = match &mapped[..4] {
             b"wOFF" => Bytes::Unpacked(unpack_woff(&mapped)?),
             b"wOF2" => Bytes::Unpacked(unpack_woff2(&mapped)?),

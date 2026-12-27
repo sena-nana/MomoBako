@@ -221,9 +221,20 @@ pub fn work_of(path: &str, absolute: &Path) -> Option<(PathBuf, Found)> {
     None
 }
 
+/// 已经是主文件的内容变了：里面后来加了更像主文件的，也还是它，不然标签、评分都留在换下来的那个上面。
+fn kept_lead(root: &Path, found: &Found, absolute: &Path) -> Option<Found> {
+    memory().leads.get(root).filter(|lead| *lead == absolute)?;
+    let inside = absolute.strip_prefix(root).ok()?;
+    let lead = inside.iter().map(|part| part.to_str());
+    let lead = lead.collect::<Option<Vec<_>>>()?.join("/");
+    Some(Found::new(found.kind, lead, found.engine))
+}
+
 /// 主文件要写的字段；不是主文件的什么都不写。
 pub fn fields(root: &Path, found: &Found, absolute: &Path) -> Map<String, Value> {
     let look = Look::new(root);
+    let kept = kept_lead(root, found, absolute);
+    let found = kept.as_ref().unwrap_or(found);
     if look.path(&found.lead) != absolute || settled(root, absolute) {
         return Map::new();
     }

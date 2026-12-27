@@ -4,11 +4,11 @@
 //! `kf8.rs`。有的文件两代都带，读新的。索引记录的读法在 `index.rs`，压缩在 `unpack.rs`。照公开的格式说明写的。
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
+use momobako_mutsuki_plugin_sdk::disk;
 
 use crate::css::Sheet;
 use crate::markup::{self, Source};
@@ -92,7 +92,7 @@ pub fn file(path: &Path, name: &str) -> Result<Vec<u8>, String> {
 
 /// 只读一条记录：插图多的书有几百 MB，不为一张图把整本读一遍。
 fn one_record(path: &Path, record: usize) -> std::io::Result<Option<Vec<u8>>> {
-    let mut file = File::open(path)?;
+    let mut file = disk::open(path)?;
     let size = file.metadata()?.len();
     let mut head = [0; 78];
     file.read_exact(&mut head)?;
@@ -117,7 +117,7 @@ impl Database {
         if size.is_ok_and(|size| size > crate::MAX_BOOK_BYTES) {
             return Err("文件太大".into());
         }
-        let bytes = std::fs::read(path).map_err(|error| format!("读不出文件（{error}）"))?;
+        let bytes = disk::read(path).map_err(|error| format!("读不出文件（{error}）"))?;
         Self::parse(bytes).ok_or_else(|| "不是能识别的 MOBI 文件".into())
     }
 

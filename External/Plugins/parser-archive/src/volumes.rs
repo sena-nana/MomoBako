@@ -3,8 +3,9 @@
 //! 认四种写法：`包.7z.001`、`包.part1.rar`、`包.rar` 加 `包.r00`、`包.zip` 加 `包.z01`。RAR 由它自己的库接下一卷，
 //! 别的在这里接。
 
+use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 use std::cmp::Ordering;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -134,7 +135,7 @@ pub fn volumes_of(path: &Path) -> Option<VolumeSet> {
 
 /// 几卷接成的一个文件。`tail` 是接在最后的一段内存，改写过的 ZIP 目录放在这里。
 pub struct Joined {
-    parts: Vec<(File, u64)>,
+    parts: Vec<(DiskFile, u64)>,
     tail: Vec<u8>,
     starts: Vec<u64>,
     length: u64,
@@ -145,7 +146,7 @@ impl Joined {
     pub fn open(paths: &[PathBuf]) -> io::Result<Self> {
         let mut parts = Vec::new();
         for path in paths {
-            let file = File::open(path)?;
+            let file = disk::open(path)?;
             let length = file.metadata()?.len();
             parts.push((file, length));
         }

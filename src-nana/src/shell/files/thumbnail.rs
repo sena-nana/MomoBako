@@ -272,10 +272,23 @@ impl FilesState {
     /// 换上新列表时，同一个缩略图文件已经有纹理的行接着用它：重读目录、或分类视图按摘要重筛，都不让卡片闪回类型图标，
     /// 也不重新解码（缩略图文件没变）。新条目的元数据没给宽高时沿用解码出的原始宽高。
     /// 已经能画的图从目录、智能文件夹和分类视图三份里认。
-    pub(in crate::shell) fn carry_thumbnails(&self, incoming: &mut [FileRow]) {
+    /// 内容换了的文件不沿用，按新的重新解码。
+    pub(in crate::shell) fn carry_thumbnails(&mut self, incoming: &mut [FileRow]) {
+        self.note_replaced(incoming);
+        if !self.replaced.is_empty() {
+            for row in incoming
+                .iter()
+                .filter(|row| self.replaced.contains(&row.path))
+            {
+                if let Some(path) = thumbnail_file(row) {
+                    self.decode_requested.remove(path);
+                }
+            }
+            self.schedule_thumbnail_prefetch(true, self.prefetch_clock);
+        }
         let ready: HashMap<&str, (u32, u32)> = self
             .each_listed_row()
-            .filter(|row| row.texture_ready)
+            .filter(|row| row.texture_ready && !self.replaced.contains(&row.path))
             .filter_map(|row| {
                 thumbnail_file(row).map(|path| (path, (row.pixel_width, row.pixel_height)))
             })
@@ -320,17 +333,14 @@ impl FilesState {
         matches: impl Fn(&FileRow) -> bool,
         mut edit: impl FnMut(&mut FileRow),
     ) -> usize {
-        let mut edited = 0;
-        for row in self
-            .rows
-            .iter_mut()
-            .chain(self.virtual_rows.iter_mut())
-            .filter(|row| matches(row))
-        {
-            edit(row);
-            edited += 1;
-        }
-        edited + self.category_rows.edit_where(matches, edit)
+        [
+            &mut self.rows,
+            &mut self.virtual_rows,
+            &mut self.category_rows,
+        ]
+        .into_iter()
+        .map(|rows| rows.edit_where(&matches, &mut edit))
+        .sum()
     }
 }
 

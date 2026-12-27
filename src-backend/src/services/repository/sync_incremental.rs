@@ -74,11 +74,13 @@ pub(super) fn sync_repository_changed_paths(
     let existing_metadata_by_path = load_metadata_by_path(tx, &existing_by_path)?;
     let source_metadata_keys =
         source_metadata_mirror_keys(service_root, &repo.backend_record.plugin_id);
+    let reread = RereadPlan::make(service_root, tx, &files, &existing_by_path, &NeverCancelled)?;
     let plugin_defaults_by_path = metadata_defaults_for_files(
         service_root,
         &files,
         &existing_metadata_by_path,
         &source_metadata_keys,
+        &reread,
         &NeverCancelled,
     )
     .map_err(sync_sql_error)?;
@@ -96,7 +98,7 @@ pub(super) fn sync_repository_changed_paths(
             file,
             existing_by_path.remove(&file.relative_path),
             settled.contains_key(&file.relative_path),
-            plugin_defaults_by_path.get(&file.relative_path),
+            reread.update_of(&file.relative_path, &plugin_defaults_by_path),
             &source_metadata_keys,
             &now,
             "watcher",

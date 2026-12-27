@@ -1,10 +1,10 @@
 //! 打成 zip 的几种：Sketch、XD、Figma、Procreate、Krita、OpenRaster。取文件都有大小上限。
 
 use std::borrow::Cow;
-use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
+use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 use serde_json::Value;
 use zip::result::ZipError;
 use zip::ZipArchive;
@@ -17,12 +17,12 @@ pub const MAX_PICTURE: u64 = 256 * 1024 * 1024;
 pub const MAX_TEXT: u64 = 64 * 1024 * 1024;
 
 pub struct Package {
-    archive: ZipArchive<BufReader<File>>,
+    archive: ZipArchive<BufReader<DiskFile>>,
 }
 
 impl Package {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let file = File::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
+        let file = disk::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
         let archive = ZipArchive::new(BufReader::new(file))
             .map_err(|error| format!("不是能识别的文件，或者已经损坏（{error}）"))?;
         if archive.len() > MAX_FILES {

@@ -159,6 +159,7 @@ fn wanted_for(index: usize, asset: &AssetPlan, moving: bool) -> Result<Wanted, S
     Ok(Wanted {
         name: Some(asset.filename.clone()),
         metadata: metadata_for(asset),
+        origins: origins_for(asset),
         tags: asset.tags.clone(),
         companions: places.collect(),
         trashed: asset.is_deleted,
@@ -356,4 +357,25 @@ fn metadata_for(asset: &AssetPlan) -> BTreeMap<String, serde_json::Value> {
         metadata_entries.insert(key.clone(), value.clone());
     }
     metadata_entries
+}
+
+/// Eagle 记下的这几项说的是文件本身，文件内容变了要跟着换；标题、备注、标签和链接是用户的。
+const EAGLE_FILE_FACTS: [&str; 5] = ["width", "height", "originalSizeBytes", "color", "palette"];
+
+/// 这些信息里哪些记成 Eagle 填的。Eagle 里的名字一律是用户的，和文件名一样也是；
+/// 没有名字的才拿文件名顶上，和直接入库的一样等插件认出真正的标题。
+fn origins_for(asset: &AssetPlan) -> Origins {
+    let mut origins = EAGLE_FILE_FACTS
+        .iter()
+        .map(|key| {
+            (
+                key.to_string(),
+                write::EAGLE_IMPORTER_PLUGIN_SOURCE.to_string(),
+            )
+        })
+        .collect::<Origins>();
+    if !asset.named {
+        origins.insert("title".to_string(), FILENAME_ORIGIN.to_string());
+    }
+    origins
 }

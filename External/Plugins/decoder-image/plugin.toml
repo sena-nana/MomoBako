@@ -12,10 +12,12 @@ sha256 = "sha256:build"
 [provides]
 protocols = [
   { protocol_id = "momobako.image.decode", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.image.encode", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
 ]
-protocol_classes = { "momobako.image.decode" = "effect" }
+protocol_classes = { "momobako.image.decode" = "effect", "momobako.image.encode" = "effect" }
 handler_bindings = [
   { binding_id = "binding:momobako.decoder.image:momobako.image.decode", plugin_id = "momobako.decoder.image", protocol_id = "momobako.image.decode", target_protocol_id = "momobako.image.decode", target_runner_hint = "momobako.decoder.image.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.decoder.image:momobako.image.encode", plugin_id = "momobako.decoder.image", protocol_id = "momobako.image.encode", target_protocol_id = "momobako.image.encode", target_runner_hint = "momobako.decoder.image.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
 ]
 resource_schemas = []
 resource_providers = []
@@ -44,7 +46,7 @@ workflows = []
 runner_id = "momobako.decoder.image.runner"
 plugin_id = "momobako.decoder.image"
 plugin_generation = 1
-accepted_protocol_ids = ["momobako.image.decode"]
+accepted_protocol_ids = ["momobako.image.decode", "momobako.image.encode"]
 purity = "effectful"
 execution_class = "cpu"
 invocation_mode = "sync_exclusive"

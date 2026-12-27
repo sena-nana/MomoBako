@@ -9,7 +9,8 @@ use serde_json::Value;
 
 use crate::backend::services::repository::{
     EntryGroup, Facet, FacetResponse, FacetValue, FileBrowserEntry, FileBrowserSnapshot,
-    GroupFieldValue, GroupRequest, GroupResponse, GroupSelection, date_bucket,
+    GroupFieldValue, GroupRequest, GroupResponse, GroupSelection, GroupShape, GroupsSummary,
+    GroupsSummaryRequest, date_bucket,
 };
 
 use super::super::files::DisplayMode;
@@ -26,6 +27,7 @@ pub(super) const SCENES: &[Scene] = &[
         model
     }),
     ("library-album-open", || albums_scene(Some("夜航"))),
+    ("library-albums-chosen", chosen_scene),
     ("library-timeline", timeline_scene),
     ("library-failed", || failed_scene(albums_scene(None), true)),
     ("library-partial", || failed_scene(timeline_scene(), false)),
@@ -74,6 +76,22 @@ fn albums_scene(open: Option<&str>) -> ShellViewModel {
                 select_all: false,
             },
             None => LibraryViewMessage::SelectGroup("夜航".into()),
+        },
+    );
+    settle(&mut model);
+    model
+}
+
+/// 选着两张专辑，正要整组拿出去。
+fn chosen_scene() -> ShellViewModel {
+    let songs = music();
+    let mut model = albums_scene(None);
+    send(
+        &mut model,
+        &songs,
+        LibraryViewMessage::MoveToGroup {
+            group_id: "山谷来信".into(),
+            extend: true,
         },
     );
     settle(&mut model);
@@ -162,6 +180,13 @@ pub(in crate::shell) fn reply(
             generation,
             result: Ok(groups(entries, &request)),
         },
+        LibraryViewEffect::Summarize {
+            generation,
+            request,
+        } => LibraryViewMessage::Summarized {
+            generation,
+            result: Ok(summary(entries, &request)),
+        },
         LibraryViewEffect::Entries {
             generation,
             purpose,
@@ -219,6 +244,26 @@ fn group_value(entry: &FileBrowserEntry, field: &str) -> Option<String> {
     match field.split_once(':') {
         Some((key, bucket)) => date_bucket(&text(entry, key)?, bucket),
         None => text(entry, field),
+    }
+}
+
+fn summary(entries: &[FileBrowserEntry], request: &GroupsSummaryRequest) -> GroupsSummary {
+    let groups = &request.groups;
+    let chosen = entries.iter().filter(|entry| {
+        group_value(entry, &groups.group_by[0]).is_some_and(|id| groups.group_ids.contains(&id))
+    });
+    let shapes = chosen
+        .map(|entry| GroupShape {
+            extension: entry.extension.clone().unwrap_or_default(),
+            files: 1,
+            bytes: entry.size_bytes.unwrap_or(0).unsigned_abs(),
+            ..GroupShape::default()
+        })
+        .collect::<Vec<_>>();
+    GroupsSummary {
+        files: shapes.len(),
+        bytes: shapes.iter().map(|shape| shape.bytes).sum(),
+        shapes,
     }
 }
 

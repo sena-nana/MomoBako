@@ -7,7 +7,9 @@ use super::browser::{sort_selected, DirectorySorts};
 use super::field_values::*;
 use super::*;
 
+mod members;
 mod profile;
+pub(super) use members::{load_members, summarize};
 pub(super) use profile::load_field_profile;
 
 /// 准备好的范围：打开的库、条件和启用的类型。
@@ -341,6 +343,12 @@ fn common_value(items: &[&Selected], field: &str) -> Option<GroupFieldValue> {
     })
 }
 
+/// 组名：指定字段里最常见的值，没有时是第一个分组字段的。
+fn group_label(tally: &Tally, items: &[&Selected], title: Option<&str>) -> String {
+    let title = title.and_then(|field| common_value(items, field));
+    title.map_or_else(|| tally.label(), |title| title.value)
+}
+
 fn finish_group(
     group_id: String,
     draft: GroupDraft<'_>,
@@ -351,7 +359,6 @@ fn finish_group(
         .iter()
         .filter_map(|field| Some((field.clone(), common_value(&draft.items, field)?)))
         .collect();
-    let title = title.and_then(|field| common_value(&draft.items, field));
     let extensions = draft
         .items
         .iter()
@@ -364,7 +371,7 @@ fn finish_group(
         .min_by_key(|item| (item.asset.thumbnail_path.is_none(), &item.asset.path));
     EntryGroup {
         group_id,
-        label: title.map_or_else(|| draft.label.label(), |title| title.value),
+        label: group_label(&draft.label, &draft.items, title),
         count: draft.items.len(),
         total_duration_ms: draft
             .items
@@ -444,22 +451,23 @@ pub(super) fn browse_scope(
         .iter()
         .flat_map(|(fields, _)| fields.iter().map(String::as_str))
         .collect::<Vec<_>>();
-    let mut items = context.matching(&fields)?;
-    if let Some((group_by, group_id)) = &group {
-        items.retain(|item| {
-            let keys = group_keys(item, group_by);
-            match group_id {
-                Some(wanted) => keys.iter().any(|(key, _)| key == wanted),
-                None => keys.is_empty(),
-            }
-        });
-    }
-    let sorts = DirectorySorts::load(
-        &context.connection,
-        &context.repo.summary.repo_id,
-        &request.sort,
-    )?;
-    sort_selected(&mut items, &sorts);
+    let items = if let Some((group_by, Some(group_id))) = &group {
+        let mut items = context.grouped(group_by, &[group_id], &[])?;
+        context.sort(&mut items, &request.sort)?;
+        items
+    } else {
+        let mut items = context.matching(&fields)?;
+        if let Some((group_by, None)) = &group {
+            items.retain(|item| group_keys(item, group_by).is_empty());
+        }
+        let sorts = DirectorySorts::load(
+            &context.connection,
+            &context.repo.summary.repo_id,
+            &request.sort,
+        )?;
+        sort_selected(&mut items, &sorts);
+        items
+    };
     let mut entries = items
         .into_iter()
         .map(FileBrowserEntry::from)

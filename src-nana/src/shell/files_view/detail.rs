@@ -35,7 +35,9 @@ use super::bind::{StyleField, fill_container};
 use super::cards::PreviewLook;
 use super::group_detail::{self, GroupDetailView};
 use super::lookup::{LookupSignals, lookup_panel};
+use super::open_line::{OpenLineSignals, open_line};
 use super::style;
+use super::take_card::{TakeCardSignals, export_card};
 use crate::theme_map::tiers;
 use nana_ui_core::{SpacingStep, TextWeight};
 
@@ -63,6 +65,8 @@ enum DetailKind {
     Pack { key: String },
     /// 封面视图里选中的一组。
     LibraryGroup,
+    /// 封面视图里选中的几组。
+    LibraryGroups,
     /// 没有选择，或者预览页打开着：详情不建，元数据编辑区只在预览页里有一份。
     Idle,
 }
@@ -134,6 +138,8 @@ pub(super) struct DetailSignals {
     library_group: Signal<GroupDetailView>,
     batch: BatchSignals,
     lookup: LookupSignals,
+    open_line: OpenLineSignals,
+    export: TakeCardSignals,
     volumes: VolumeSignals,
 }
 
@@ -156,6 +162,8 @@ impl DetailSignals {
             library_group: group_detail::view_signal(model),
             batch: BatchSignals::new(model),
             lookup: LookupSignals::new(model),
+            open_line: OpenLineSignals::new(model),
+            export: TakeCardSignals::new(model),
             volumes: VolumeSignals::new(model),
         }
     }
@@ -178,6 +186,8 @@ impl DetailSignals {
         }
         self.batch.write(model);
         self.lookup.write(model);
+        self.open_line.write(model);
+        self.export.write(model);
         self.volumes.write(model);
         self.key.try_set_if_changed(projected.key);
     }
@@ -266,14 +276,15 @@ impl Projection {
                 .sum::<u64>();
             self.summary = SummaryView {
                 title: format!("选了 {} 项", chosen.len()),
-                subline: if bytes > 0 {
-                    format!(
-                        "共 {}，按 Esc 取消",
-                        format_original_size(Some(bytes as f64))
-                    )
-                } else {
-                    "按 Esc 取消".into()
-                },
+                // 回收站里的拖不出去，不说后半句。
+                subline: [
+                    (bytes > 0).then(|| format!("共 {}", format_original_size(Some(bytes as f64)))),
+                    (!ctx.trash).then(|| "直接拖到别的软件里也行".to_string()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("，"),
             };
             self.stack = chosen
                 .iter()
@@ -314,6 +325,25 @@ impl Projection {
             self.key = DetailKey {
                 kind: DetailKind::Pack { key: row.key() },
                 scroll: format!("pack-{}", row.key()),
+            };
+            return;
+        }
+        let chosen = model.library_views.chosen_groups();
+        if let Some(groups) = chosen.filter(|groups| groups.group_ids.len() > 1) {
+            self.summary = SummaryView {
+                title: format!("选了 {}", model.library_views.name_of(groups)),
+                subline: model.library_views.summary_of(groups).map_or_else(
+                    String::new,
+                    |summary| {
+                        let bytes = format_original_size(Some(summary.bytes as f64));
+                        format!("共 {} 个文件，{bytes}", summary.files)
+                    },
+                ),
+            };
+            self.stack = super::groups::chosen_covers(model, hero::STACKED);
+            self.key = DetailKey {
+                kind: DetailKind::LibraryGroups,
+                scroll: format!("library-groups-{}", groups.group_ids.len()),
             };
             return;
         }
@@ -490,7 +520,25 @@ fn scroller(key: &DetailKey, signals: DetailSignals, metadata: MetadataSignals) 
             };
             entry_card(signals, entry, card, metadata)
         }
-        DetailKind::LibraryGroup => group_detail::group_card(signals.library_group),
+        DetailKind::LibraryGroup => card(
+            vec![
+                group_detail::group_card(signals.library_group),
+                actions::take_list(signals.actions),
+                actions::preparing_line(signals.actions),
+                export_card(signals.export),
+            ],
+            "file-detail-library-group",
+        ),
+        DetailKind::LibraryGroups => card(
+            vec![
+                hero::stack(signals.stack),
+                summary_section(signals.summary),
+                actions::take_list(signals.actions),
+                actions::preparing_line(signals.actions),
+                export_card(signals.export),
+            ],
+            "file-detail-library-groups",
+        ),
     };
     let content = tiers::pad_xy(
         style::column(SpacingStep::Xxl)
@@ -533,18 +581,25 @@ fn section(
         .into_any()
 }
 
+/// 选了几项、几组时的标题和下面一行。
+fn summary_section(summary: Signal<SummaryView>) -> AnyView {
+    section(
+        move || summary.with(|view| view.title.clone()),
+        move || summary.with(|view| view.subline.clone()),
+        "file-detail-multi",
+    )
+}
+
 /// 选了几项：叠成一摞的图、项数和总大小、批量编辑，再是一列动作。
 fn multi_card(signals: DetailSignals, metadata: MetadataSignals) -> AnyView {
-    let summary = signals.summary;
     card(
         vec![
             hero::stack(signals.stack),
-            section(
-                move || summary.with(|view| view.title.clone()),
-                move || summary.with(|view| view.subline.clone()),
-                "file-detail-multi",
-            ),
+            summary_section(signals.summary),
             batch_panel(signals.batch),
+            actions::take_list(signals.actions),
+            actions::preparing_line(signals.actions),
+            export_card(signals.export),
             action_list(signals.actions),
             take_section(metadata.take()),
             lookup_panel(signals.lookup),
@@ -576,6 +631,7 @@ fn entry_card(signals: DetailSignals, key: &str, kind: Card, metadata: MetadataS
         fact("file-detail-hardlink", |view| &view.hardlink).into_any(),
         fact("file-detail-protected", |view| &view.protected).into_any(),
     ];
+    facts.push(open_line(signals.open_line));
     if editable {
         facts.push(metadata_link(metadata));
     }
@@ -603,6 +659,9 @@ fn entry_card(signals: DetailSignals, key: &str, kind: Card, metadata: MetadataS
             .key("file-detail-stats")
             .into_any(),
     );
+    if kind != Card::Trash {
+        parts.push(actions::preparing_line(signals.actions));
+    }
     parts.push(plugin_block_list(signals.blocks, "file-detail-plugin"));
     if kind == Card::Pack {
         parts.push(volume_list(signals.volumes));

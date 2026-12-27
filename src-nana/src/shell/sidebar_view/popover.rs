@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use nana_ui::icons_tabler::{ALERT_CIRCLE, CHECK, PLUS, SELECTOR, TRASH, X};
+use nana_ui::icons_tabler::{ALERT_CIRCLE, CHECK, DOWNLOAD, PLUS, SELECTOR, TRASH, X};
 use nana_ui::runtime::view::{
     AnyView, FieldWrite, IntoProp, IntoView, NodeRef, Signal, callout, computed, each, fields,
     signal, status_badge, widget,
@@ -27,6 +27,7 @@ use nana_ui_core::{ControlSize, SpacingStep, SquareSize, TextWeight};
 
 use super::super::menu_focus::MENU_KEYS;
 use super::super::sidebar::{BackendOption, GapMessage, PopoverMode, backend_options};
+use super::super::take::{self, ExportMessage, TakeMessage};
 use super::super::view_part_overlay::OverlayKey;
 use super::super::view_part_overlay::dialog::{DimmedDisabled, action, text_field, wrapping_text};
 use super::super::view_part_overlay::session::{Draft, Projected};
@@ -235,8 +236,8 @@ pub(crate) struct RepositoryRow {
 pub(crate) struct SwitcherView {
     pub rows: Vec<RepositoryRow>,
     pub submitting: bool,
-    /// 有当前资源库时才能删除。
-    pub can_delete: bool,
+    /// 有当前资源库时才能导出和删除。
+    pub has_active: bool,
     pub error: String,
 }
 
@@ -261,7 +262,7 @@ impl SwitcherView {
                 })
                 .collect(),
             submitting,
-            can_delete: active_id.is_some(),
+            has_active: active_id.is_some(),
             error: model.sidebar.popover_error.clone(),
         })
     }
@@ -293,11 +294,19 @@ fn switcher(model: &ShellViewModel) -> AnyView {
             || sidebar_message(SidebarMessage::ShowRepositoryAddMenu),
         ),
         menu_item(
+            Some(DOWNLOAD),
+            "导出当前资源库",
+            "repository-export",
+            false,
+            move || view.with(|view| view.submitting || !view.has_active),
+            || take::message(TakeMessage::Export(ExportMessage::OpenLibrary)),
+        ),
+        menu_item(
             Some(TRASH),
             "删除当前资源库",
             "repository-delete",
             true,
-            move || view.with(|view| view.submitting || !view.can_delete),
+            move || view.with(|view| view.submitting || !view.has_active),
             || sidebar_message(SidebarMessage::DeleteRepositoryFromSwitcher),
         ),
     ))

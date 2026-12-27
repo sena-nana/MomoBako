@@ -114,8 +114,15 @@ impl Commit<'_> {
                     &source,
                     &collected_at,
                 );
-                update_metadata_for_asset_in_transaction(&tx, &repo_id, asset_id, &patch, &source)
-                    .map_err(db_error)?;
+                write_metadata_for_asset_in_transaction(
+                    &tx,
+                    &repo_id,
+                    asset_id,
+                    &patch,
+                    &parcel.origins,
+                    &source,
+                )
+                .map_err(db_error)?;
             }
         }
         tx.commit().map_err(db_error)

@@ -11,7 +11,6 @@ use std::{
     hash::{Hash, Hasher},
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::Command,
     sync::{Arc, Mutex, OnceLock},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -51,6 +50,7 @@ mod grouping;
 mod internal_tests;
 mod lookup;
 mod management;
+mod metadata_origin;
 mod operation;
 mod organize;
 mod pathing;
@@ -77,6 +77,8 @@ mod sync_hardlink;
 mod sync_incremental;
 mod sync_metadata;
 mod sync_moves;
+mod sync_reread;
+mod take;
 #[cfg(test)]
 mod test_plugin;
 pub(crate) mod test_support;
@@ -99,6 +101,7 @@ use self::browser::locate;
 pub(crate) use self::browser::{
     archive_file, archive_thumbnail, browse_archive, copy_entries, outer_archive, unlock_archive,
 };
+pub use self::cancellation::CANCELLED;
 pub(crate) use self::cancellation::{CancellationCheck, NeverCancelled};
 pub(crate) use self::candidates::ParsedCandidates;
 use self::candidates::*;
@@ -120,9 +123,12 @@ pub(crate) use self::file_transfer::{
 };
 use self::filesystem_backend::*;
 use self::folders::*;
+#[cfg(test)]
+pub(crate) use self::gather::look_at_watched;
 pub(crate) use self::gather::{read_dropped_page, read_dropped_text, start_watching, Gather};
 pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider};
 pub(crate) use self::lookup::{Lookup, PluginLookupHost};
+use self::metadata_origin::*;
 use self::operation::{Expected, Operation, Origin};
 use self::pathing::*;
 #[cfg(test)]
@@ -131,6 +137,7 @@ pub(crate) use self::playback::download_playlist_with_progress_cancellable;
 pub(crate) use self::plugin::extract_zip_plugin;
 pub(crate) use self::plugin::plugin_data_dir;
 pub(crate) use self::plugin::runtime_plugins_dir;
+pub(crate) use self::plugin::ExporterContribution;
 use self::plugin::{
     apply_plugin_settings, broken_plugin_manifest, ensure_plugin_data_dir,
     ensure_repository_backend_runtime_available, is_source_plugin, load_plugin_config_values,
@@ -140,9 +147,10 @@ use self::plugin::{
     shutdown_helper_state_dir,
 };
 pub(crate) use self::plugin::{
-    archive_reader_of, asset_reader_of, design_reader_of, image_decoder_of, page_reader_of,
-    text_reader_of, work_reader_of,
+    archive_reader_of, asset_reader_of, design_reader_of, exporter_of, image_decoder_of,
+    page_reader_of, text_reader_of, work_reader_of,
 };
+pub use self::plugin::{export_formats, ExportFormat};
 #[cfg(test)]
 use self::plugin::{is_repository_backend_plugin, parse_plugin_manifest};
 pub use self::plugin::{PLUGIN_UI_CALL_TIMEOUT, PLUGIN_UI_REQUEST_LIMIT};
@@ -173,14 +181,16 @@ use self::sync_incremental::{
 };
 use self::sync_metadata::*;
 use self::sync_moves::*;
+use self::sync_reread::*;
+pub(crate) use self::take::{clear_secret_staging, clear_staging, free_bytes, Take};
 #[cfg(test)]
 pub(crate) use self::test_plugin::{
     call_local_filesystem, disable_local_filesystem_adapter, enable_local_filesystem_adapter,
     local_filesystem_adapter_enabled,
 };
-pub(crate) use self::thumbnail::file_sha256;
 pub use self::thumbnail::preview_media_type_for_extension;
 use self::thumbnail::*;
+pub(crate) use self::thumbnail::{draw_until_current, file_sha256};
 use self::thumbnail_size::*;
 use self::trash::*;
 use self::utils::*;

@@ -1,13 +1,10 @@
-//! Mutsuki 协议、硬链接和资源库导出副作用。
+//! Mutsuki 协议和硬链接副作用。
 
 use nana_ui::RuntimeProgramContext;
 
 use crate::MomoBakoApplication;
-use crate::backend::services::mutsuki_runner::RepositoryExport;
 use crate::backend::services::repository::{
-    FileBrowserSnapshot, HardlinkConfirmRequest, RepositoryArchiveExportOptions,
-    RepositoryExportRequest, RepositoryExportResponse, RepositoryGitExportOptions,
-    TrashMutationRequest,
+    FileBrowserSnapshot, HardlinkConfirmRequest, TrashMutationRequest,
 };
 use crate::dispatch::task_guard::spawn_service;
 use crate::shell::{FilesMessage, HardlinkPrompt, ProtocolFolderTree, ShellMessage};
@@ -234,86 +231,4 @@ pub(crate) fn protocol_folder_tree(snapshot: &FileBrowserSnapshot) -> Option<Pro
         trash: snapshot.special_location.as_deref() == Some("trash"),
         nodes,
     })
-}
-
-/// 用对话框里的格式、路径和压缩选项组压缩包导出请求。
-pub(super) fn archive_export(
-    repo_id: String,
-    format: String,
-    output_path: String,
-    compression: String,
-    encrypt: bool,
-    password: String,
-) -> RepositoryExportRequest {
-    let password = password.trim().to_string();
-    RepositoryExportRequest {
-        repo_id,
-        target: "archive".into(),
-        archive: Some(RepositoryArchiveExportOptions {
-            format,
-            output_path,
-            compression,
-            encrypt,
-            password: (!password.is_empty()).then_some(password),
-        }),
-        git: None,
-    }
-}
-
-/// 用对话框里的远端、分支和提交说明组 Git 导出请求。空白字段省略。
-pub(super) fn git_export(
-    repo_id: String,
-    remote: String,
-    branch: String,
-    message: String,
-) -> RepositoryExportRequest {
-    RepositoryExportRequest {
-        repo_id,
-        target: "git".into(),
-        archive: None,
-        git: Some(RepositoryGitExportOptions {
-            remote: filled(remote),
-            branch: filled(branch),
-            message: filled(message),
-        }),
-    }
-}
-
-fn filled(value: String) -> Option<String> {
-    let value = value.trim().to_string();
-    (!value.is_empty()).then_some(value)
-}
-
-/// 调用 `momobako.repository.export`。成功把宿主 message 写回对话框，失败写真实错误。
-pub(super) fn dispatch_export(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    request: RepositoryExportRequest,
-) {
-    let failed = |error| files_message(FilesMessage::ExportFinished(Err(error)));
-    spawn_service(
-        app.services.as_ref(),
-        context,
-        "资源库导出",
-        failed,
-        |services| {
-            let tasks = services.tasks.clone();
-            move || {
-                let result = tasks
-                    .run::<RepositoryExport>(request)
-                    .map(|output| export_notice(&output.result));
-                files_message(FilesMessage::ExportFinished(result))
-            }
-        },
-    );
-}
-
-/// 导出结果的说明。说明是空的时记日志，写「导出已返回，但没有结果说明。」，不编造成功。
-fn export_notice(response: &RepositoryExportResponse) -> String {
-    let message = response.message.trim();
-    if message.is_empty() {
-        eprintln!("Nana 导出返回没有说明：{response:?}");
-        return "导出已返回，但没有结果说明。".into();
-    }
-    message.to_string()
 }

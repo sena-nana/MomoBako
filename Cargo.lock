@@ -3749,6 +3749,7 @@ dependencies = [
  "libc",
  "lofty",
  "momobako-motion",
+ "moxcms",
  "mutsuki-plugin-api",
  "mutsuki-plugin-host",
  "mutsuki-runtime-contracts",

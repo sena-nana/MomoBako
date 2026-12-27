@@ -259,6 +259,7 @@ impl<'t> Taker<'t> {
             is_folder,
             files,
             metadata: wanted.metadata,
+            origins: wanted.origins,
             tags: wanted.tags,
             companions,
             compare: !wanted.trashed,

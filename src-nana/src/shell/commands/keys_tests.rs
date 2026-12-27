@@ -187,11 +187,15 @@ fn typing_keys_are_refused_and_escape_gives_up() {
 
     harness.shortcut("Enter", PLAIN);
     assert!(capturing(&harness.model).is_some(), "回车点开");
-    harness.shortcut("Enter", CONTROL);
+    let both = InputModifiers {
+        shift: true,
+        ..CONTROL
+    };
+    harness.shortcut("Enter", both);
     assert!(capturing(&harness.model).is_none());
     assert_eq!(
         key_text(&harness.model.settings, Command::CopyTo),
-        "Ctrl+Enter"
+        "Ctrl+Shift+Enter"
     );
 }
 

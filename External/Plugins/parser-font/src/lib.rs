@@ -11,7 +11,8 @@ use std::{
 
 use momobako_mutsuki_plugin_sdk::{
     candidates::{
-        candidates_batch, defaults_batch_with_entry, put_list, put_number, put_text, DefaultsEntry,
+        candidates_batch, defaults_batch_with_entry, put_list, put_number, put_text, read_once,
+        DefaultsEntry,
     },
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
 };
@@ -69,7 +70,7 @@ pub fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
     match request.method.as_str() {
         "metadata.candidates.batch" => candidates_batch(request, SOURCE, |path| fields(path, path)),
         "metadata.defaults.batch" => defaults_batch_with_entry(request, wanted, |entry, path| {
-            fields(Path::new(&entry.path), path)
+            read_once(path, || fields(Path::new(&entry.path), path))
         }),
         "font.open" | "font.thumbnail" => {
             let method = request.method;

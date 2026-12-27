@@ -191,7 +191,7 @@ pub(in super::super) fn mirror_netease_entries_to_assets(
     entries: &[FileSystemEntry],
     synced_at: &str,
     source_metadata_keys: &[String],
-    plugin_defaults_by_path: &BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+    plugin_defaults_by_path: &BTreeMap<String, FileDefaults>,
 ) -> Result<(), rusqlite::Error> {
     for entry in entries {
         if !matches!(entry.kind, FileSystemEntryKind::File) {
@@ -243,6 +243,7 @@ pub(in super::super) fn mirror_netease_entries_to_assets(
         sync_mirrored_source_metadata(
             tx,
             &asset_id,
+            NETEASE_CLOUD_MUSIC_PLUGIN_ID,
             entry.source_payload.as_ref(),
             source_metadata_keys,
         )?;
@@ -330,7 +331,7 @@ pub(super) fn load_netease_directory_page(
         .map(|entry| asset_id_for_path(&repo.summary.repo_id, &entry.path))
         .collect::<Vec<_>>();
     let existing_metadata_by_asset_id =
-        load_metadata_maps_for_assets(connection, &page_asset_ids).map_err(db_error)?;
+        load_known_metadata(connection, &page_asset_ids).map_err(db_error)?;
     let existing_metadata_by_path = page
         .entries
         .iter()
@@ -440,7 +441,7 @@ pub(in super::super) fn load_file_browser(
         .map(DirectorySort::parse)
         .transpose()?;
     let sort_values = match &sort {
-        Some(sort) => sort.load_values(&connection, &request.repo_id)?,
+        Some(sort) => sort.load_values(&connection, &request.repo_id, None)?,
         None => MetadataValues::default(),
     };
     let mut applied_sort = request.sort.clone();

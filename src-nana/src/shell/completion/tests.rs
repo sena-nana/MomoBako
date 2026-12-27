@@ -307,7 +307,8 @@ fn candidates_are_locked_while_a_conflict_waits() {
     model.reduce(ShellMessage::Inspect(comment));
     model.reduce(ShellMessage::Inspect(InspectMessage::SaveMetadata));
     model.inspect.take_effects();
-    let server = detail("voice.mp3", &files[0].1, 3);
+    let elsewhere = [stored[0].clone(), ("comment", json!("别处写的"))];
+    let server = detail("voice.mp3", &audio(None, &elsewhere), 3);
     model.reduce(ShellMessage::Inspect(InspectMessage::MetadataSaved(Ok((
         "conflict".into(),
         server,
@@ -364,7 +365,7 @@ fn candidate_shapes_follow_the_protocol() {
 /// 单击选中，详情还没回来。
 fn click_card(path: &str, metadata: &Meta) -> ShellViewModel {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
-    model.files.rows = vec![row(path, metadata)];
+    model.files.rows = vec![row(path, metadata)].into();
     model.reduce(ShellMessage::Files(FilesMessage::ActivateRow(path.into())));
     model
 }

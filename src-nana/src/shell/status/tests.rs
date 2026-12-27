@@ -392,18 +392,6 @@ fn starts_follow_their_guards() {
     assert!(starts(InputMessage::RevealEntry {
         absolute_path: "C:\\a.png".into()
     }));
-    let drag = |trash: bool, backend: &str| InputMessage::StartExternalDrag {
-        paths: vec!["a.png".into()],
-        trash,
-        backend_kind: backend.into(),
-        repo_root: "C:\\repo".into(),
-    };
-    assert!(
-        !starts(drag(true, "filesystem")),
-        "回收站里不能拖出，不算开始"
-    );
-    assert!(!starts(drag(false, "webdav")), "不是本地文件系统，不算开始");
-    assert!(starts(drag(false, "filesystem")));
     assert!(
         !super::starts_operation(&ShellMessage::Sidebar(SidebarMessage::RefreshFolderTree)),
         "刷新文件夹树看忙碌标志"

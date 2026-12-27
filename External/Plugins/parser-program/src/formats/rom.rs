@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 
 use encoding_rs::SHIFT_JIS;
 use image::{Rgba, RgbaImage};
+use momobako_mutsuki_plugin_sdk::disk;
 use regex::Regex;
 
 use super::disc;
@@ -43,7 +44,7 @@ pub fn read(path: &Path, extension: &str, stem: &str, icon: bool) -> Result<Fact
         Ok(facts) => facts,
         // 普通的光盘镜像是压缩包，不归这里。
         Err(error) if extension == "iso" => return Err(error),
-        Err(error) if error.starts_with(crate::source::UNREADABLE) => return Err(error),
+        Err(error) if disk::is_lost(path) => return Err(error),
         Err(error) => {
             eprintln!("only the name of {} is used: {error}", path.display());
             Facts::default()

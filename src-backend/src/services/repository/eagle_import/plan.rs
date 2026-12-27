@@ -30,6 +30,8 @@ pub(super) struct AssetPlan {
     pub(super) source_thumbnail: Option<PathBuf>,
     pub(super) memberships: Vec<AssetMembership>,
     pub(super) display_title: String,
+    /// 标题是 Eagle 里的名字，算用户的；为假时那边没有名字，拿文件名顶上。
+    pub(super) named: bool,
     pub(super) extension: String,
     pub(super) tags: Vec<String>,
     pub(super) note: Option<String>,

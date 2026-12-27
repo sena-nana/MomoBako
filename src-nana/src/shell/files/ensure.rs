@@ -64,6 +64,11 @@ impl EnsureQueue {
         self.dirty = true;
     }
 
+    /// 这个文件的内容换了，可以再排一次。
+    pub(super) fn forget(&mut self, path: &str) {
+        self.seen.remove(path);
+    }
+
     /// 预取的下一页：记下来，下一次收尾再排。已经记过的路径不重复记。
     pub(in crate::shell::files) fn offer_unlisted(&mut self, rows: Vec<FileRow>) {
         let mut added = false;
@@ -184,6 +189,14 @@ impl FilesState {
                 )
             },
         );
+        // 内容换过的文件重画以后还是同一个缓存路径，别处（详情卡、播放条）还挂着它时不会再报一次挂载。
+        if self
+            .mounted_thumbnails
+            .as_ref()
+            .is_some_and(|mounted| mounted.contains(&thumbnail_path))
+        {
+            self.request_decode(vec![thumbnail_path]);
+        }
     }
 
     /// 下一条：主选中的优先，再按智能文件夹的行、目录的行、分类视图的行从上往下。

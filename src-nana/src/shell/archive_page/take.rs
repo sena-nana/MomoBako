@@ -1,4 +1,4 @@
-//! 把包里的东西取出来：放进资源库的文件夹，拖到左边的文件夹，或者交给别的程序。
+//! 把包里的东西取出来：放进资源库的文件夹，或者拖到左边的文件夹。交给别的程序归 `shell/take.rs`。
 //!
 //! 取的是选中的那几个；没选时，正在看的那一个；都没有时整个包。放在哪默认是包所在的文件夹，整个包另建一个和包
 //! 同名的文件夹，免得散在外面。改过放在哪以后，看着这个包的时候一直用改过的。
@@ -14,7 +14,7 @@ use super::super::files_view::{self, style};
 use super::super::gather;
 use super::super::status::FailureSource;
 use super::super::{ShellMessage, ShellViewModel};
-use super::{ArchiveEffect, ArchiveMessage, Taken, archive_message, inside, locked, place};
+use super::{ArchiveMessage, Taken, archive_message, inside, locked, place};
 use crate::backend::services::repository::{
     GatherMethod, GatherRequest, GatherResponse, GatherSource,
 };
@@ -214,37 +214,6 @@ pub(super) fn show_taken(model: &mut ShellViewModel) {
         .map(|taken| taken.folder.clone())
     {
         model.apply_open_folder(folder);
-    }
-}
-
-/// 交给别的程序打开（`drag` 时拖出去）：先请后端取到临时目录。
-pub(in crate::shell) fn hand_out(model: &mut ShellViewModel, paths: Vec<String>, drag: bool) {
-    let Some(repo_id) = model.workspace.active_repo_id.clone() else {
-        eprintln!("Nana 交给别的程序时没有资源库");
-        return;
-    };
-    model.archives.effects.push(ArchiveEffect::HandOut {
-        repo_id,
-        paths,
-        drag,
-    });
-}
-
-pub(super) fn ready(model: &mut ShellViewModel, drag: bool, result: Result<Vec<String>, String>) {
-    match result {
-        Ok(files) if drag => model.input.drag_out(files),
-        Ok(files) => {
-            for file in files {
-                model.input.remember_external(&file, false);
-            }
-        }
-        Err(error) => {
-            eprintln!("Nana 没能把压缩包里的文件交出去：{error}");
-            model.status.fail(
-                FailureSource::Host,
-                format!("没能从压缩包里取出来：{error}"),
-            );
-        }
     }
 }
 

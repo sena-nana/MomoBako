@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use momobako_mutsuki_plugin_sdk::disk;
 use momobako_mutsuki_plugin_sdk::{
-    candidates::{defaults_batch_with_entry, DefaultsEntry},
+    candidates::{defaults_batch_with_entry, read_once, DefaultsEntry},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
 };
 use serde::Deserialize;
@@ -102,9 +103,9 @@ thread_local! {
 
 pub fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
     match request.method.as_str() {
-        "metadata.defaults.batch" => {
-            defaults_batch_with_entry(request, wanted, |entry, path| fields(&entry.path, path))
-        }
+        "metadata.defaults.batch" => defaults_batch_with_entry(request, wanted, |entry, path| {
+            read_once(path, || fields(&entry.path, path))
+        }),
         "text.file" => save_file(payload(request)?),
         _ => {
             let method = request.method.clone();
@@ -209,7 +210,7 @@ fn read_whole(path: &Path) -> Result<Vec<u8>, String> {
     if size.is_ok_and(|size| size > MAX_BOOK_BYTES) {
         return Err("文件太大".into());
     }
-    std::fs::read(path).map_err(|error| format!("读不出文件（{error}）"))
+    disk::read(path).map_err(|error| format!("读不出文件（{error}）"))
 }
 
 /// 有页数或字数就是读过了：每次同步都会把全部文件再交来一遍。

@@ -39,6 +39,8 @@ pub(super) struct Parcel {
     pub(super) is_folder: bool,
     pub(super) files: Vec<StagedFile>,
     pub(super) metadata: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub(super) origins: Origins,
     pub(super) tags: Vec<String>,
     pub(super) companions: Vec<Companion>,
     /// 和不和库里的比。

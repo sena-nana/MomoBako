@@ -90,8 +90,9 @@ fn enter_on_the_repository_header_opens_the_native_popover() {
         Some("添加资源库"),
         "上下键在项之间走"
     );
-    press(&mut harness, "ArrowDown");
-    press(&mut harness, "ArrowDown");
+    for _ in ["导出当前资源库", "删除当前资源库", "越过末项"] {
+        press(&mut harness, "ArrowDown");
+    }
     assert_eq!(
         focused(&harness).as_deref(),
         Some("切换资源库 默认资源库"),
@@ -175,8 +176,9 @@ fn the_menu_key_on_a_card_opens_its_menu_onto_the_first_item() {
         Some("删到回收站"),
         "越过首项到末项"
     );
-    press(&mut harness, "ArrowUp");
-    press(&mut harness, "ArrowUp");
+    for _ in ["改名", "复制到", "导出", "复制文件路径", "复制", "缩略图"] {
+        press(&mut harness, "ArrowUp");
+    }
     assert_eq!(focused(&harness).as_deref(), Some("缩略图"), "分组也是一项");
     assert_eq!(
         harness.model.files.menu_branch.open(),
@@ -184,7 +186,7 @@ fn the_menu_key_on_a_card_opens_its_menu_onto_the_first_item() {
         "焦点走到分组上子菜单就展开"
     );
     press(&mut harness, "ArrowUp");
-    assert_eq!(focused(&harness).as_deref(), Some("复制到"));
+    assert_eq!(focused(&harness).as_deref(), Some("用默认软件打开"));
     harness.press_escape();
     assert!(harness.model.files.entry_menu.is_none());
     assert_eq!(

@@ -475,7 +475,12 @@ fn download_folder_calls_plugin_only_after_a_directory_is_chosen() {
 #[test]
 fn custom_thumbnail_dialog_is_id_six_and_writes_or_clears() {
     assert_eq!(DIALOG_THUMBNAIL_ID, 6);
-    assert_ne!(DIALOG_REPOSITORY_EXPORT_ID, DIALOG_THUMBNAIL_ID);
+    let take = [
+        DIALOG_TAKE_FOLDER_ID,
+        DIALOG_TAKE_ARCHIVE_ID,
+        DIALOG_TAKE_PROGRAM_ID,
+    ];
+    assert!(!take.contains(&DIALOG_THUMBNAIL_ID));
     assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_PLUGIN_ID);
     assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_RELOCATE_ID);
     assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_ATTACH_ID);
@@ -532,7 +537,7 @@ fn custom_thumbnail_dialog_is_id_six_and_writes_or_clears() {
             if action == "save" && source_path.as_deref() == Some("C:\\cover.png") && image_bytes.is_none() && path == "a.png"
     ));
 
-    crate::host_bridge::copy_text("C:\\clip.jpg");
+    crate::host_bridge::put_text("C:\\clip.jpg");
     send(
         &mut model,
         InputMessage::PasteThumbnail {
@@ -546,7 +551,7 @@ fn custom_thumbnail_dialog_is_id_six_and_writes_or_clears() {
         [FilesEffect::MutateThumbnail { action, source_path, .. }] if action == "save" && source_path.as_deref() == Some("C:\\clip.jpg")
     ));
 
-    crate::host_bridge::copy_text("data:image/png;base64,AQID");
+    crate::host_bridge::put_text("data:image/png;base64,AQID");
     send(
         &mut model,
         InputMessage::PasteThumbnail {
@@ -561,7 +566,7 @@ fn custom_thumbnail_dialog_is_id_six_and_writes_or_clears() {
             if action == "save" && source_path.is_none() && image_bytes.as_deref() == Some(&[1, 2, 3][..])
     ));
 
-    crate::host_bridge::copy_text("notes.txt");
+    crate::host_bridge::put_text("notes.txt");
     send(
         &mut model,
         InputMessage::PasteThumbnail {

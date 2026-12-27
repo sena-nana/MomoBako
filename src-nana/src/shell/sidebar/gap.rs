@@ -249,7 +249,9 @@ pub enum EscapeLayer {
     /// 提交中的仓库弹层。仓库弹层平时由 NanaUI 的 `Popover` 自己收 Escape；提交中它不收，Escape 停在
     /// 这一层（不关它），不越过它去关后面藏着的层。
     RepositoryPopover,
-    /// 文件页的浮层：导出对话框 → 硬链接确认 → 文件对话框，文件操作进行中不关。右键菜单开着时
+    /// 导出对话框。关掉它不影响正在导的。
+    Export,
+    /// 文件页的浮层：硬链接确认 → 文件对话框，文件操作进行中不关。右键菜单开着时
     /// Escape 由框架交给菜单，不在这里。
     Files(super::super::files::FilesLayer),
     /// 正在改的一条条件，见 `conditions/editor.rs`。
@@ -281,6 +283,8 @@ pub fn escape_layer(model: &super::super::ShellViewModel) -> Option<EscapeLayer>
         EscapeLayer::DownloadTarget
     } else if sidebar.popover != super::PopoverMode::Closed && sidebar.submitting {
         EscapeLayer::RepositoryPopover
+    } else if model.take.export.dialog.is_some() {
+        EscapeLayer::Export
     } else if let Some(layer) = model.files.escape_layer() {
         EscapeLayer::Files(layer)
     } else if model.conditions.editing.is_some() {
@@ -316,6 +320,7 @@ pub fn dismiss_top(model: &mut super::super::ShellViewModel) -> bool {
         EscapeLayer::PlaylistDialog => model.close_playlist_dialog(),
         EscapeLayer::DownloadTarget => super::super::admin::source_target::cancel(model),
         EscapeLayer::RepositoryPopover => {}
+        EscapeLayer::Export => super::super::take::close_export(model),
         EscapeLayer::Files(_) => return model.files.dismiss_overlay(),
         EscapeLayer::Condition => model.conditions.editing = None,
         EscapeLayer::ImageFull => super::super::image_view::leave_full(model),

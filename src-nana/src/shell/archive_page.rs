@@ -28,7 +28,7 @@ pub(super) use entry::{enter, pack_row, show_entry, steps_up};
 pub(super) use lock::{LockSignals, lock_page};
 pub(super) use place::{Step, steps};
 pub(crate) use place::{is_inside, outer, whereabouts};
-pub(super) use take::{TakeSignals, can_take, hand_out, set_place, settled, take_section, take_to};
+pub(super) use take::{TakeSignals, can_take, set_place, settled, take_section, take_to};
 
 /// 密码。调试输出里不写它。
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -73,11 +73,6 @@ pub enum ArchiveMessage {
     ChoosePlace,
     /// 看看取出来的东西。
     ShowTaken,
-    /// 取到临时目录里了，交给别的程序或者拖出去。
-    Ready {
-        drag: bool,
-        result: Result<Vec<String>, String>,
-    },
     /// 离开以后有密码的包关了没有。
     Left(Result<(), String>),
 }
@@ -93,11 +88,6 @@ pub(crate) enum ArchiveEffect {
         repo_id: String,
         archive_path: String,
         password: Secret,
-    },
-    HandOut {
-        repo_id: String,
-        paths: Vec<String>,
-        drag: bool,
     },
     /// 离开包了，有密码的关掉。
     Leave,
@@ -291,7 +281,6 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: ArchiveMessage) {
         ArchiveMessage::Take => take::take(model),
         ArchiveMessage::ChoosePlace => take::choose_place(model),
         ArchiveMessage::ShowTaken => take::show_taken(model),
-        ArchiveMessage::Ready { drag, result } => take::ready(model, drag, result),
         ArchiveMessage::Left(Ok(())) => {}
         ArchiveMessage::Left(Err(error)) => eprintln!("Nana 关不了有密码的压缩包：{error}"),
     }

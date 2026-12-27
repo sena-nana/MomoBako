@@ -1,4 +1,4 @@
-//! 一代插件里替宿主打开文件的各张表：图片、书、字体、模型、压缩包、设计稿和作品，跟着插件一起换。
+//! 一代插件里替宿主打开文件的各张表：图片、书、字体、模型、压缩包、设计稿、作品和导出格式，跟着插件一起换。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::archive_reader::ArchiveReaderTable;
 use super::asset_reader::{AssetReaderTable, ReaderKind};
 use super::design_reader::DesignReaderTable;
+use super::exporter::ExporterTable;
 use super::image_decoder::DecoderTable;
 use super::page_reader::PageReaderTable;
 use super::text_reader::TextReaderTable;
@@ -22,6 +23,7 @@ pub(super) struct ReaderTables {
     archives: Arc<ArchiveReaderTable>,
     designs: Arc<DesignReaderTable>,
     works: Arc<WorkReaderTable>,
+    exporters: Arc<ExporterTable>,
 }
 
 impl ReaderTables {
@@ -37,6 +39,7 @@ impl ReaderTables {
             archives: Arc::new(ArchiveReaderTable::new(service_root, specs)),
             designs: Arc::new(DesignReaderTable::new(service_root, specs)),
             works: Arc::new(WorkReaderTable::new(service_root, specs)),
+            exporters: Arc::new(ExporterTable::new(specs)),
         }
     }
 
@@ -77,6 +80,10 @@ impl ReaderTables {
 
     pub(super) fn designs(&self) -> Arc<DesignReaderTable> {
         self.designs.clone()
+    }
+
+    pub(super) fn exporters(&self) -> Arc<ExporterTable> {
+        self.exporters.clone()
     }
 
     pub(super) fn works(&self) -> Arc<WorkReaderTable> {

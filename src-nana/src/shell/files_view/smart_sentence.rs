@@ -5,16 +5,14 @@
 //!
 //! 词按它在句子里的位置做键，字按信号绑定：改一条条件的值，词和开着的浮层都不重建。
 
-use std::sync::Arc;
-
 use nana_ui::runtime::view::{
-    AnyView, IntoView, Signal, css, each, fields as node_fields, signal, untrack, widget,
+    AnyView, IntoView, Signal, css, each, fields as node_fields, signal, widget,
 };
 use nana_ui::runtime::{
-    ActionMenu, ActionMenuItem, Activate, AlignSpec, LengthSpec, NodeStyle, PopoverAlignment,
-    RadiusTier, SemanticColorRole, Stack, Text,
+    ActionMenu, ActionMenuItem, Activate, LengthSpec, PopoverAlignment, RadiusTier,
+    SemanticColorRole,
 };
-use nana_ui_core::{ControlSize, SpacingStep, TextWeight};
+use nana_ui_core::SpacingStep;
 
 use super::super::admin::style::key_part;
 use super::super::conditions::editor::{self, EditorMessage, Place};
@@ -23,17 +21,14 @@ use super::super::conditions::fields::{self, FieldOption};
 use super::super::conditions::sentence::{Piece, pieces};
 use super::super::conditions::words::Words;
 use super::super::conditions::{Path, editor_view};
-use super::super::field_bind::StyleField;
 use super::super::sidebar::{SidebarMessage, SidebarSmartFolder};
 use super::super::workspace::WorkspacePanel;
 use super::super::{ShellMessage, ShellViewModel};
 use super::style;
-use super::toolbar;
+use super::words::{self, row, trigger_style};
 use crate::theme_map::tiers::{self, Edge};
 
-/// 这段话 16px，行高 32px，词和词之间看得清。主题没有这一档，照写像素。
-const SIZE: f32 = 16.0;
-const LINE: f32 = 32.0;
+const LOOK: words::Words = words::Words::PAGE;
 /// 最宽这么多，再宽一行太长不好读。
 const WIDTH: f32 = 900.0;
 
@@ -185,13 +180,13 @@ pub(super) fn smart_sentence(signals: SmartSignals) -> AnyView {
         .trigger_style(trigger_style());
     add.popover.alignment = PopoverAlignment::Start;
     let add = widget(add)
-        .trigger(word(|| "再加一条".into(), || false))
+        .trigger(LOOK.word(|| "再加一条".into(), || false))
         .children((fields,))
         .key("smart-add");
     let inherit = widget(row())
         .visible(move || inherit.with(Option::is_some))
         .children((
-            widget(plain("")).prop::<String, node_fields::text::value>(move || {
+            widget(LOOK.plain("")).prop::<String, node_fields::text::value>(move || {
                 inherit.with(|view| {
                     view.as_ref()
                         .map(|view| view.text.clone())
@@ -216,32 +211,20 @@ pub(super) fn smart_sentence(signals: SmartSignals) -> AnyView {
                     }))
                 },
             ),
-            widget(plain("。")),
+            widget(LOOK.plain("。")),
         ))
         .key("smart-inherit-row");
     widget(row().with_layout(|layout| layout.max_width = Some(LengthSpec::Px(WIDTH))))
         .visible(move || id.with(Option::is_some))
-        .children((said, widget(plain("，")), add, widget(plain("。")), inherit))
+        .children((
+            said,
+            widget(LOOK.plain("，")),
+            add,
+            widget(LOOK.plain("。")),
+            inherit,
+        ))
         .key("smart-sentence")
         .into_any()
-}
-
-fn row() -> Stack {
-    Stack::row(0.0)
-        .wrap(true)
-        .align(AlignSpec::Center)
-        .min_width(LengthSpec::Px(0.0))
-}
-
-fn plain(text: impl Into<String>) -> Text {
-    style::text(
-        text.into(),
-        SIZE,
-        TextWeight::Regular,
-        SemanticColorRole::Muted,
-        LINE,
-    )
-    .nowrap(true)
 }
 
 /// 去掉字只留骨架，值变了键不变。
@@ -267,7 +250,7 @@ fn label_at<'a>(piece: &'a Piece, at: &Path) -> Option<&'a String> {
 
 fn render(id: &str, piece: Piece, signals: SmartSignals) -> AnyView {
     match piece {
-        Piece::Text(text) => widget(plain(text)).into_any(),
+        Piece::Text(text) => widget(LOOK.plain(text)).into_any(),
         Piece::Group(inner) => {
             let inner = inner.into_iter().map(|piece| render(id, piece, signals));
             let ground = row()
@@ -305,63 +288,9 @@ fn condition(id: &str, path: Path, signals: SmartSignals) -> AnyView {
         label.clone(),
         (place, path),
         editor,
-        word(label, on),
+        LOOK.word(label, on),
         trigger_style(),
     )
-}
-
-/// 触发器不加自己的底和边，左右和旁边的字隔开一点；悬停时垫一点底。
-fn trigger_style() -> NodeStyle {
-    spaced_trigger_style(&Edge::X)
-}
-
-/// 同上，只在说到的几边和旁边的字隔开；挨着标点的那边不用。
-pub(super) fn spaced_trigger_style(apart: &[Edge]) -> NodeStyle {
-    let mut look = toolbar::trigger_style();
-    let layout = Arc::make_mut(&mut look.layout);
-    tiers::height(layout, style::Height::Control(ControlSize::Medium));
-    tiers::no_padding(layout);
-    tiers::margin(layout, apart, SpacingStep::Xxs);
-    look
-}
-
-/// 能点的词那一格：下面一条细线；正在改时浅蓝底、线换成强调色。
-pub(super) fn word_look(on: bool) -> NodeStyle {
-    let mut look = style::underlined()
-        .with_layout(|layout| {
-            tiers::height(layout, style::Height::Control(ControlSize::Medium));
-            tiers::padding(layout, &Edge::X, SpacingStep::Xxs);
-        })
-        .node_style();
-    look.set_background(on.then_some(SemanticColorRole::AccentSoft));
-    look.set_border(Some(if on {
-        SemanticColorRole::Accent
-    } else {
-        SemanticColorRole::BorderStrong
-    }));
-    let layout = Arc::make_mut(&mut look.layout);
-    tiers::border_side(layout, Edge::Bottom, if on { 2 } else { 1 });
-    look
-}
-
-/// 能点的词，粗体。
-fn word(
-    label: impl Fn() -> String + Send + Clone + 'static,
-    on: impl Fn() -> bool + Send + Clone + 'static,
-) -> AnyView {
-    let look = move || word_look(on());
-    let text = style::text(
-        untrack(&label),
-        SIZE,
-        TextWeight::Bold,
-        SemanticColorRole::Text,
-        LINE - 6.0,
-    )
-    .nowrap(true);
-    widget(Stack::row(0.0).style(untrack(&look)))
-        .prop::<NodeStyle, StyleField>(look)
-        .children((widget(text).prop::<String, node_fields::text::value>(label),))
-        .into_any()
 }
 
 #[cfg(test)]

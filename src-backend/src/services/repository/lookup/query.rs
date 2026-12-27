@@ -25,6 +25,7 @@ pub(super) fn build_query(
         .map_err(db_error)?
         .ok_or_else(|| format!("asset not found: {asset_id}"))?;
     let entries = load_metadata_entries(&tx, asset_id).map_err(db_error)?;
+    let origins = load_origins(&tx, asset_id).map_err(db_error)?;
     let metadata = entries
         .iter()
         .map(|entry| (entry.key.clone(), entry.value.clone()))
@@ -37,7 +38,8 @@ pub(super) fn build_query(
         keys.iter()
             .filter_map(|key| {
                 let entry = entries.iter().find(|entry| &entry.key == key)?;
-                let value = sendable(entry, &summary)?;
+                let filled_by = origins.get(key).map(String::as_str);
+                let value = sendable(entry, filled_by, &summary)?;
                 Some((key.clone(), value))
             })
             .collect::<BTreeMap<_, _>>()
@@ -60,10 +62,14 @@ pub(super) fn build_query(
 ///
 /// 导入时标题种成了文件名，所以：
 /// - 任何字段的文字等于完整文件名或相对路径，都不交；
-/// - 标题还是第一版就是导入时种下的，不交，也不看它等不等于现在的文件名：文件改过名，种下的旧文件名不会跟着变。
-///   元数据每写一次版本加一，有人写过或采纳过的才算标题；
-/// - 带着这个文件的扩展名的标题是文件名（撤销编辑会把种下的写回来），不交。
-fn sendable(entry: &MetadataEntry, summary: &AssetSummary) -> Option<serde_json::Value> {
+/// - 来源记着是文件名（[`FILENAME_ORIGIN`]）的标题不交，不看它等不等于现在的文件名：文件改过名，种下的旧文件名不会
+///   跟着变；
+/// - 带着这个文件的扩展名的标题也是文件名，不交：旧库里没记来源的、用户自己抄了一遍的。
+fn sendable(
+    entry: &MetadataEntry,
+    filled_by: Option<&str>,
+    summary: &AssetSummary,
+) -> Option<serde_json::Value> {
     let text = match &entry.value {
         serde_json::Value::Number(number) => return Some(number.clone().into()),
         serde_json::Value::String(text) => text.trim().to_string(),
@@ -79,7 +85,7 @@ fn sendable(entry: &MetadataEntry, summary: &AssetSummary) -> Option<serde_json:
     let filename = summary.filename.trim();
     let extension = summary.extension.trim_start_matches('.').to_lowercase();
     let seeded = entry.key == "title"
-        && (entry.version <= 1
+        && (filled_by == Some(FILENAME_ORIGIN)
             || (!extension.is_empty() && text.to_lowercase().ends_with(&format!(".{extension}"))));
     if text.is_empty() || text == filename || text == summary.path || seeded {
         return None;

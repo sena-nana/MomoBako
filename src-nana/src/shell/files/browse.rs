@@ -154,7 +154,7 @@ impl FilesState {
         let mut incoming: Vec<FileRow> = snapshot.entries.iter().map(FileRow::from_entry).collect();
         if append {
             let before = self.rows.len();
-            self.rows = merge_rows(&self.rows, &incoming);
+            self.rows = merge_rows(&self.rows, &incoming).into();
             if self.rows.len() > before {
                 self.scroll_page_armed = false;
             } else {
@@ -165,7 +165,7 @@ impl FilesState {
             }
         } else {
             self.carry_thumbnails(&mut incoming);
-            self.rows = incoming;
+            self.rows = incoming.into();
             self.virtual_rows.clear();
             self.prune_decode_requests();
             self.scroll_page_armed = false;
@@ -286,7 +286,7 @@ impl FilesState {
 
     pub(in crate::shell) fn set_virtual_rows(&mut self, mut rows: Vec<FileRow>) {
         self.carry_thumbnails(&mut rows);
-        self.virtual_rows = rows;
+        self.virtual_rows = rows.into();
         self.virtual_seq += 1;
         self.prune_decode_requests();
         let rows = self.virtual_rows.clone();
@@ -394,9 +394,8 @@ impl FilesState {
     /// 移动成功以后改选。
     ///
     /// 目标就是正在看的目录时，记下源文件名，等这次重读的快照对上再选同名条目。
-    /// 目标是别的目录时，选择立刻换成当前列表里第一个没被移走的条目：先按列表顺序找文件夹，
-    /// 再找文件；一个不剩就清空。单击只选中的那一条被移走时，
-    /// 只选中跟着新的文件走，新的是文件夹就清掉，不因此打开预览。
+    /// 目标是别的目录时，选择立刻换成当前列表里第一个没被移走的文件；没有文件就清空，不去选一个用户没点过的
+    /// 文件夹。单击只选中的那一条被移走时，只选中跟着新的文件走。
     pub(super) fn prepare_move_selection(&mut self, sources: &[String], parent: &str) {
         let parent = normalize_path(parent);
         if parent == normalize_path(&self.current_path) {
@@ -419,12 +418,7 @@ impl FilesState {
         let next = self
             .rows
             .iter()
-            .find(|row| row.kind == "directory" && !moved.contains(row.path.as_str()))
-            .or_else(|| {
-                self.rows
-                    .iter()
-                    .find(|row| row.kind != "directory" && !moved.contains(row.path.as_str()))
-            })
+            .find(|row| row.kind != "directory" && !moved.contains(row.path.as_str()))
             .map(|row| row.path.clone());
         let previous_primary = self.primary.clone();
         match &next {
@@ -444,12 +438,7 @@ impl FilesState {
             .as_ref()
             .is_some_and(|path| moved.contains(path.as_str()))
         {
-            let stayed = next.filter(|path| {
-                self.rows
-                    .iter()
-                    .any(|row| row.path == *path && row.kind != "directory")
-            });
-            self.select_only = stayed;
+            self.select_only = next;
         }
         self.clear_rename_if_needed(previous_primary);
     }

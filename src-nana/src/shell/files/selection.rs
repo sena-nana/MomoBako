@@ -156,6 +156,11 @@ impl FilesState {
         if !self.selected.iter().any(|item| item == path) {
             self.activate_row(ctx, path, SelectionMode::Replace);
         }
+        self.place_entry_menu(path, x, y);
+    }
+
+    /// 菜单开在这里。封面视图里 `path` 是组的标识。
+    pub(super) fn place_entry_menu(&mut self, path: &str, x: f32, y: f32) {
         self.menu_branch = MenuBranch::default();
         self.menu_pending = None;
         self.entry_menu = Some(EntryMenu {

@@ -75,7 +75,7 @@ pub(crate) enum OverlayKey {
     EntryMenu,
     /// 「继续」里一行的右键菜单。
     ContinueMenu,
-    /// 导出资源库。
+    /// 导出选中的或者整个资源库。
     ExportDialog,
     /// 文件页的对话框：重命名、新建、复制、移动、导入和硬链接确认。
     FileDialog,
@@ -117,7 +117,7 @@ impl OverlayKey {
             Self::EntryMenu
         } else if model.continues.menu.is_some() {
             Self::ContinueMenu
-        } else if model.files.export.open {
+        } else if model.take.export.dialog.is_some() {
             Self::ExportDialog
         } else if model.files.dialog != super::files::FileDialog::Closed {
             Self::FileDialog
@@ -201,12 +201,7 @@ fn entry_menu_structure(model: &ShellViewModel) -> String {
     let Some(menu) = model.files.entry_menu.as_ref() else {
         return String::new();
     };
-    let ctx = super::files::FileContext::from_model(model);
-    let present = model
-        .files
-        .listed_rows(&ctx)
-        .iter()
-        .any(|row| row.path == menu.path);
+    let present = super::files_view::entry_menu_card_key(model).is_some();
     format!("{}@{},{}:{present}", menu.path, menu.x, menu.y)
 }
 

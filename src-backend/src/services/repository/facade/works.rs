@@ -51,7 +51,7 @@ impl RepositoryState {
     }
 
     /// 看软件、游戏和项目的插件画的缩略图。没有插件管这一类，或者没什么可画时为空。
-    pub(super) fn draw_work(&self, request: &ThumbnailRequest, refresh: bool) -> PreparedThumbnail {
+    pub(super) fn draw_work(&self, request: &ThumbnailRequest, refresh: bool) -> DrawnThumbnail {
         let request = FileReadRequest {
             repo_id: request.repo_id.clone(),
             path: request.path.clone(),

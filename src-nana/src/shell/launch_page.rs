@@ -601,9 +601,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: LaunchMessage) {
             });
         }
         LaunchMessage::Copy(text) => {
-            if !crate::host_bridge::copy_text(&text) {
-                model.status.fail(FailureSource::Host, "没有复制成功");
-            }
+            super::take::copy_text(model, text);
         }
         LaunchMessage::Start => start(model),
         LaunchMessage::Entry(entry) => write(model, ENTRY, entry),

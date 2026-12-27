@@ -33,9 +33,12 @@ mod groups;
 mod header;
 mod library_tabs;
 mod lookup;
+mod open_line;
 pub(super) mod style;
+pub(super) mod take_card;
 mod timeline;
 mod toolbar;
+mod words;
 pub(crate) use drop_tip::{DropTip, view as drop_tip};
 pub(in crate::shell) use grid::menu_spot;
 #[cfg(test)]
@@ -64,7 +67,7 @@ pub(crate) mod menu;
 #[cfg(any(test, feature = "acceptance"))]
 pub(crate) use menu::EntryMenuView;
 #[cfg(test)]
-pub(crate) use menu::open_and_reveal_targets;
+pub(crate) use menu::{group_menu, open_and_reveal_targets};
 pub(super) use toolbar::{AddSignals, ItemChecked, add_menu, trigger_style, word_trigger};
 pub(super) use virtual_rows::collected_day;
 
@@ -103,6 +106,10 @@ pub(super) fn entry_menu(model: &ShellViewModel) -> Option<AnyView> {
 /// 右键菜单所属的文件条目卡片的键；菜单没开或条目已经不在列表里时为 `None`。
 pub(super) fn entry_menu_card_key(model: &ShellViewModel) -> Option<String> {
     let path = &model.files.entry_menu.as_ref()?.path;
+    if model.library_views.shows_groups() {
+        let there = model.library_views.is_chosen(path);
+        return there.then(|| groups::card_key(path));
+    }
     let ctx = super::files::FileContext::from_model(model);
     let row = model
         .files

@@ -17,7 +17,7 @@ use super::super::bind::DraftField;
 use super::super::cards::{GroupFace, preview_box, view_key};
 use super::super::lookup::{LookupSignals, lookup_panel};
 use super::super::{file_message, style};
-use super::actions::{ActionSignals, action_list};
+use super::actions::{ActionSignals, action_list, preparing_line, take_list};
 use super::{PreviewLook, SummaryView, card, section};
 
 /// 成员列表的一行。
@@ -204,6 +204,8 @@ pub(super) fn group_card(
             head,
             list,
             batch_panel(batch),
+            take_list(actions),
+            preparing_line(actions),
             action_list(actions),
             lookup_panel(lookup),
         ],

@@ -37,6 +37,7 @@ pub(crate) mod progress;
 pub(crate) mod read_page;
 pub(crate) mod sidebar;
 pub(crate) mod sync;
+pub(crate) mod take;
 pub(crate) mod task_guard;
 pub(crate) mod watch;
 pub(crate) mod waveform;
@@ -72,4 +73,5 @@ pub(crate) fn after_reduce(
     progress::effects(app, context);
     clients::effects(app, context);
     lookup::effects(app, context);
+    take::effects(app, context);
 }

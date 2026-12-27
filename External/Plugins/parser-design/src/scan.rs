@@ -1,10 +1,10 @@
 //! 在不认得结构的文件里找认得的东西：Affinity 末尾的 PNG，InDesign 和 Illustrator 的 XMP 说明。
 
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use memchr::memmem::Finder;
+use momobako_mutsuki_plugin_sdk::disk;
 
 /// 一次读这么多来找。
 const WINDOW: usize = 4 * 1024 * 1024;
@@ -19,7 +19,7 @@ fn failed(error: std::io::Error) -> String {
 
 /// 一串字节在文件里出现的位置。
 pub fn find(path: &Path, needle: &[u8]) -> Result<Vec<u64>, String> {
-    let mut file = File::open(path).map_err(failed)?;
+    let mut file = disk::open(path).map_err(failed)?;
     let finder = Finder::new(needle);
     let mut found = Vec::new();
     let mut window = Vec::with_capacity(WINDOW + needle.len());
@@ -43,7 +43,7 @@ pub fn find(path: &Path, needle: &[u8]) -> Result<Vec<u64>, String> {
 
 /// 文件从 `start` 起的一段，最多 `most` 个字节。
 pub fn read(path: &Path, start: u64, most: u64) -> Result<Vec<u8>, String> {
-    let mut file = File::open(path).map_err(failed)?;
+    let mut file = disk::open(path).map_err(failed)?;
     file.seek(SeekFrom::Start(start)).map_err(failed)?;
     let mut bytes = Vec::new();
     file.take(most).read_to_end(&mut bytes).map_err(failed)?;

@@ -391,6 +391,47 @@ fn the_viewer_rests_and_lets_go() {
     assert!(model.motion.viewer.is_none());
 }
 
+/// 正在看的图换了内容：重新读画面和详情；动图换成静态的就不再放，静态的换成动图又放起来。
+#[test]
+fn a_replaced_picture_is_shown_as_it_is_now() {
+    use crate::shell::inspect::InspectEffect;
+    let mut model = viewing(None);
+    // 同步以后列表静默重读回来，这一行的修改时间和帧数都是新的。
+    let replace = |model: &mut ShellViewModel, at: &str, frames: usize| {
+        let mut rows: Vec<_> = model.files.rows.iter().cloned().collect();
+        rows[1].modified_at = at.into();
+        rows[1].metadata.insert("frameCount".into(), json!(frames));
+        model.files.carry_thumbnails(&mut rows);
+        model.files.rows = rows.into_iter().collect();
+        model.inspect.take_effects();
+        sized(model, false);
+        let effects = model.inspect.take_effects();
+        let reads =
+            |wanted: fn(&InspectEffect) -> bool| effects.iter().filter(|e| wanted(e)).count();
+        (
+            reads(
+                |effect| matches!(effect, InspectEffect::LoadImage { path, .. } if path == "二.gif"),
+            ),
+            reads(|effect| matches!(effect, InspectEffect::ReloadAsset { .. })),
+        )
+    };
+    model.files.rows[1].modified_at = "1".into();
+    assert_eq!(replace(&mut model, "1", 3), (0, 0), "没变的不重读");
+    assert!(model.motion.look().is_some());
+
+    assert_eq!(replace(&mut model, "2", 1), (1, 1));
+    assert!(model.motion.viewer.is_none());
+    model.motion.take_opens();
+    loaded(&mut model, "二.gif", (600, 400));
+    sized(&mut model, false);
+    assert!(model.motion.take_opens().is_empty(), "现在是静态图");
+
+    assert_eq!(replace(&mut model, "3", 3), (1, 1));
+    loaded(&mut model, "二.gif", (600, 400));
+    sized(&mut model, false);
+    assert_eq!(model.motion.take_opens().len(), 1, "换成动图又放起来");
+}
+
 /// 静态的格式、记着只有一帧的都不试；打开以后发现不会动的照静态图显示。
 #[test]
 fn still_pictures_are_left_alone() {
@@ -605,7 +646,7 @@ fn controls_fit_the_picture() {
 fn a_card_plays_while_the_pointer_rests_on_it() {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
     let metadata = [("frameCount".to_string(), json!(3))].into();
-    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)];
+    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)].into();
     model.files.has_more = false;
     let formats = Formats::of(&model);
     assert!(formats.plays(&model.files.rows[0]) && known_moving(&model.files.rows[0]));
@@ -644,7 +685,7 @@ fn a_card_plays_while_the_pointer_rests_on_it() {
 fn the_card_layer_follows_the_pointer() {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
     let metadata = [("frameCount".to_string(), json!(3))].into();
-    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)];
+    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)].into();
     model.files.has_more = false;
     let mut harness = ShellHarness::mount_at(model, 1440.0, 900.0);
     let (x, y) = harness.center(harness.keyed("file-row-file:动.gif").expect("卡片"));
@@ -664,7 +705,7 @@ fn the_card_layer_follows_the_pointer() {
 fn a_list_row_does_not_open_the_file() {
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
     let metadata = [("frameCount".to_string(), json!(3))].into();
-    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)];
+    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)].into();
     model.files.has_more = false;
     model.files.display_mode = crate::shell::files::DisplayMode::List;
     let mut harness = ShellHarness::mount_at(model, 1440.0, 900.0);
@@ -682,7 +723,7 @@ fn switching_to_the_list_stops_the_card() {
     use crate::shell::files::{DisplayMode, FilesMessage};
     let mut model = ShellViewModel::for_page(ShellPage::FileList);
     let metadata = [("frameCount".to_string(), json!(3))].into();
-    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)];
+    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)].into();
     model.files.has_more = false;
     let hover = MotionMessage::Hover {
         path: "动.gif".into(),

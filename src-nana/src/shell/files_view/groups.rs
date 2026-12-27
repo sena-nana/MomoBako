@@ -1,7 +1,7 @@
 //! 封面视图：一组一张卡片（专辑、艺术家、相机），或者列表展示方式下一组一行。
 //!
 //! 卡片宽度按列表宽均分，每列至少 [`COLUMN`] 宽；封面是正方形。行走虚拟列表，只建视口附近的。
-//! 单击选中，右侧详情给出播放、打开和编辑；400 毫秒内连点直接打开。封面缩略图取自和组一一对应的
+//! 单击选中，右侧详情给出播放、打开和编辑；400 毫秒内连点直接打开。能多选、拖出去和右键，拿的都是整组。封面缩略图取自和组一一对应的
 //! 代表文件行（见 `library_views/reduce.rs` 的 `show_covers`）。
 
 use std::collections::BTreeMap;
@@ -9,16 +9,17 @@ use std::sync::Arc;
 
 use nana_ui::runtime::view::fields::{self, HiddenWhenEmpty};
 use nana_ui::runtime::view::{
-    AnyView, IntoView, NodeRef, Signal, Store, StoreList, StorePath, each_virtual, signal, untrack,
-    widget,
+    AnyView, IntoView, NodeRef, Signal, Store, StoreList, StorePath, each_virtual, node_ref,
+    signal, untrack, widget,
 };
 use nana_ui::runtime::{
-    Activate, AlignSpec, LengthSpec, ListItem, RadiusTier, SemanticColorRole, Stack,
+    Activate, AlignSpec, LengthSpec, ListItem, RadiusTier, SecondaryPress, SemanticColorRole, Stack,
 };
 use nana_ui_core::{SpacingStep, TextWeight};
 
-use super::super::files::{FileRow, NavigationKey};
+use super::super::files::{FileRow, FilesMessage, NavigationKey};
 use super::super::library_views::{LibraryViewMessage, ViewBody, words};
+use super::super::pointer_gesture::{EntryKind, EntryNode, register_entry};
 use super::super::{ShellMessage, ShellViewModel};
 use super::cards::{self, PreviewLook, preview_box};
 use super::style;
@@ -111,7 +112,6 @@ fn project(model: &ShellViewModel) -> Vec<GroupCard> {
     let (Some(ViewBody::Groups(groups)), Some(view)) = (views.body(), views.view()) else {
         return Vec::new();
     };
-    let selected = views.selected_group().map(|group| &group.group_id);
     groups
         .iter()
         .enumerate()
@@ -123,7 +123,7 @@ fn project(model: &ShellViewModel) -> Vec<GroupCard> {
                 lead,
                 tail,
                 preview: cover(model, index),
-                selected: selected == Some(&group.group_id),
+                selected: views.is_chosen(&group.group_id),
             }
         })
         .collect()
@@ -137,6 +137,17 @@ pub(super) fn cover(model: &ShellViewModel, index: usize) -> PreviewLook {
         .get(index)
         .map(PreviewLook::of)
         .unwrap_or_default()
+}
+
+/// 选着的前几组的封面，详情里叠成一摞。
+pub(super) fn chosen_covers(model: &ShellViewModel, most: usize) -> Vec<PreviewLook> {
+    let views = &model.library_views;
+    let groups = views.groups().iter().enumerate();
+    groups
+        .filter(|(_, group)| views.is_chosen(&group.group_id))
+        .take(most)
+        .map(|(index, _)| cover(model, index))
+        .collect()
 }
 
 /// 一组的代表文件，只为走文件行的缩略图队列。
@@ -226,7 +237,7 @@ pub(in crate::shell) fn next_group(
     model: &ShellViewModel,
     direction: NavigationKey,
 ) -> Option<String> {
-    let current = model.library_views.selected_group();
+    let current = model.library_views.primary_group();
     super::super::files::next_slot(
         &slots(model),
         current.map(|group| group.group_id.as_str()),
@@ -267,6 +278,17 @@ fn line_view(line: &Line, cards: GroupCards) -> AnyView {
     )
     .children(views)
     .into_any()
+}
+
+/// 点了一张组卡片：连点打开，否则选中。
+fn activation(group_id: &str) -> ShellMessage {
+    ShellMessage::LibraryView(match super::grid::second_click(group_id) {
+        Some(group_id) => LibraryViewMessage::OpenGroup {
+            group_id,
+            select_all: false,
+        },
+        None => LibraryViewMessage::SelectGroup(group_id.to_string()),
+    })
 }
 
 /// 一张组卡片。`width` 为 0 时横排成一行。
@@ -330,7 +352,17 @@ fn card(id: &Arc<str>, width: f32, cards: GroupCards) -> AnyView {
     } else {
         style::column(SpacingStep::Md)
     };
-    let activated = id.to_string();
+    let card_ref = node_ref();
+    let group_id = id.to_string();
+    register_entry(
+        card_ref,
+        EntryNode {
+            kind: EntryKind::Card { directory: false },
+            path: group_id.clone(),
+        },
+    );
+    let drag = cards::drag_handler(group_id.clone(), card_ref, activation);
+    let menu_target = group_id.clone();
     let entry = widget(
         ListItem::new(current.label)
             .selected(current.selected)
@@ -346,15 +378,15 @@ fn card(id: &Arc<str>, width: f32, cards: GroupCards) -> AnyView {
             .into_any(),
     )
     .key(card_key(id))
-    .on_cx(move |_, _: &Activate, cx| {
-        let message = match super::grid::second_click(&activated) {
-            Some(group_id) => LibraryViewMessage::OpenGroup {
-                group_id,
-                select_all: false,
-            },
-            None => LibraryViewMessage::SelectGroup(activated.clone()),
-        };
-        cx.dispatch_program_all(ShellMessage::LibraryView(message));
+    .node_ref(card_ref)
+    .on_cx(move |_, _: &Activate, cx| cx.dispatch_program_all(activation(&group_id)))
+    .on_cx(drag)
+    .on_cx(move |_, event: &SecondaryPress, cx| {
+        cx.dispatch_program_all(super::file_message(FilesMessage::OpenEntryMenu {
+            path: menu_target.clone(),
+            x: event.x,
+            y: event.y,
+        }));
     });
     let frame = Stack::column(0.0).grow(0.0).shrink(0.0);
     let frame = if list {

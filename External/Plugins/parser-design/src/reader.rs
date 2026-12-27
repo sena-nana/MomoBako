@@ -1,20 +1,20 @@
 //! 照位置读文件的一小段，不用把几个 G 的文件整个放进内存。
 
-use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::bytes::SHORT;
+use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 
 /// 照位置读文件的一小段。
 pub struct Reader {
-    file: BufReader<File>,
+    file: BufReader<DiskFile>,
     pub length: u64,
 }
 
 impl Reader {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let file = File::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
+        let file = disk::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
         let info = file.metadata();
         let length = info
             .map_err(|error| format!("读不出文件（{error}）"))?

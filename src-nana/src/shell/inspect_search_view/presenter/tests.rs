@@ -258,13 +258,13 @@ fn shortcuts_show_only_when_entries_or_results_belong_to_the_library() {
         library_kind: "asmr".into(),
         plugin_id: "momobako.library.asmr".into(),
     }];
-    model.files.rows = vec![file("cover.png", BTreeMap::new())];
+    model.files.rows = vec![file("cover.png", BTreeMap::new())].into();
     assert!(active_shortcuts(&model).is_empty());
     model.inspect.results = vec![hit("voice.mp3", &[], BTreeMap::new())];
     model.inspect.results[0].asset_kind = Some("asmr".into());
     assert_eq!(active_shortcuts(&model).len(), 1);
     model.inspect.results.clear();
-    model.files.rows = vec![file("voice.mp3", BTreeMap::new())];
+    model.files.rows = vec![file("voice.mp3", BTreeMap::new())].into();
     model.files.rows[0].asset_kind = Some("asmr".into());
     assert_eq!(active_shortcuts(&model).len(), 1);
 }

@@ -6,7 +6,7 @@
 
 mod encoding;
 
-use std::fs::File;
+use std::io::BufReader;
 use std::path::Path;
 
 use lofty::config::ParseOptions;
@@ -14,6 +14,7 @@ use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::mp4::{Mp4Codec, Mp4File};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag, TagType};
+use momobako_mutsuki_plugin_sdk::disk;
 use momobako_mutsuki_plugin_sdk::{
     candidates::{candidates_batch, defaults_batch, put_number, put_text},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
@@ -53,10 +54,18 @@ fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
 
 /// 读一个文件的标签和流信息。按内容认格式，扩展名写错也读得出；没有的字段不写。
 fn read_fields(path: &Path) -> Result<Map<String, Value>, String> {
-    let file = Probe::open(path)
-        .and_then(|probe| probe.guess_file_type().map_err(Into::into))
+    let unknown = |error| format!("不是能识别的音频文件（{error}）");
+    let file = BufReader::new(disk::open(path).map_err(|error| unknown(error.into()))?);
+    // 内容认不出来的看扩展名。
+    let probe = match FileType::from_path(path) {
+        Some(kind) => Probe::with_file_type(file, kind),
+        None => Probe::new(file),
+    };
+    let file = probe
+        .guess_file_type()
+        .map_err(Into::into)
         .and_then(|probe| probe.read())
-        .map_err(|error| format!("不是能识别的音频文件（{error}）"))?;
+        .map_err(unknown)?;
     let mut fields = Map::new();
     if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
         tag_fields(tag, &mut fields);
@@ -117,7 +126,7 @@ fn tag_fields(tag: &Tag, fields: &mut Map<String, Value>) {
 
 /// m4a 里装的是哪种编码：光看容器分不出 AAC 和 ALAC，要看音轨的说明。都不是时写容器名，下次同步不再重读。
 fn mp4_codec(path: &Path) -> Result<&'static str, String> {
-    let mut file = File::open(path).map_err(|error| error.to_string())?;
+    let mut file = disk::open(path).map_err(|error| error.to_string())?;
     let mp4 = Mp4File::read_from(&mut file, ParseOptions::new().read_tags(false))
         .map_err(|error| format!("音轨说明读不出来（{error}）"))?;
     Ok(match mp4.properties().codec() {

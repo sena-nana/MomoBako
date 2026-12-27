@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use momobako_decoder_image::worker::{decode_in_worker, DecodeRequest, Decoded, TIME_LIMIT};
+use momobako_decoder_image::worker::{
+    decode_in_worker, encode_in_worker, DecodeRequest, Decoded, EncodeRequest, TIME_LIMIT,
+};
 
 const HEIC: &[u8] = include_bytes!("fixtures/plain.heic");
 const AVIF: &[u8] = include_bytes!("fixtures/clear.avif");
@@ -76,4 +78,28 @@ fn a_worker_that_takes_too_long_is_stopped() {
     let folder = Folder::new("slow");
     let error = folder.decode("慢.heic", HEIC, Duration::ZERO).unwrap_err();
     assert!(error.contains("还没解完"), "{error}");
+}
+
+/// 宿主备好的 PNG 写成 TIFF，读回来像素不变。
+#[test]
+fn a_picture_is_written_as_tiff() {
+    let folder = Folder::new("tiff");
+    let picture = image::RgbaImage::from_fn(30, 20, |x, y| {
+        image::Rgba([x as u8 * 8, y as u8 * 12, 90, 200])
+    });
+    let source = folder.0.join("图.png");
+    picture.save(&source).unwrap();
+    let mut request = EncodeRequest {
+        absolute_path: source,
+        format: "tiff".into(),
+        output_path: folder.0.join("out"),
+    };
+    let written = encode_in_worker(runner(), &request, TIME_LIMIT).unwrap();
+    assert_eq!((written.width, written.height), (30, 20));
+    let bytes = std::fs::read(&request.output_path).unwrap();
+    let back = image::load_from_memory_with_format(&bytes, image::ImageFormat::Tiff).unwrap();
+    assert_eq!(back.into_rgba8(), picture);
+    request.format = "psd".into();
+    let error = encode_in_worker(runner(), &request, TIME_LIMIT).unwrap_err();
+    assert!(error.contains("psd"));
 }

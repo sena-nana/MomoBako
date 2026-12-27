@@ -1,92 +1,6 @@
-//! 导出归档、导入后改选与移动后改选的测试。
+//! 导入后改选与移动后改选的测试。
 
 use super::*;
-
-#[test]
-fn export_archive_waits_for_a_real_path_and_git_uses_the_draft() {
-    let mut state = FilesState::default();
-    state.present_export();
-    state.reduce(&writable(), FilesMessage::SubmitExport);
-    assert!(state.take_effects().is_empty());
-    assert_eq!(state.export.error, "压缩包导出还没有输出路径。");
-    assert!(!state.export.busy);
-
-    state.reduce(
-        &writable(),
-        FilesMessage::SetExportField {
-            field: "output".into(),
-            value: "D:/out/lib.zip".into(),
-        },
-    );
-    state.reduce(
-        &writable(),
-        FilesMessage::SetExportField {
-            field: "encrypt".into(),
-            value: "1".into(),
-        },
-    );
-    state.reduce(
-        &writable(),
-        FilesMessage::SetExportField {
-            field: "password".into(),
-            value: "secret".into(),
-        },
-    );
-    state.reduce(&writable(), FilesMessage::SubmitExport);
-    assert!(matches!(
-        state.take_effects().as_slice(),
-        [FilesEffect::ExportArchive { repo_id, output_path, format, encrypt, password, .. }]
-            if repo_id == "repo" && output_path == "D:/out/lib.zip" && format == "zip" && *encrypt && password == "secret"
-    ));
-
-    state.reduce(
-        &writable(),
-        FilesMessage::ExportFinished(Err("磁盘已满".into())),
-    );
-    assert_eq!(state.export.error, "磁盘已满");
-    assert!(!state.export.busy);
-
-    state.reduce(
-        &writable(),
-        FilesMessage::SetExportField {
-            field: "target".into(),
-            value: "git".into(),
-        },
-    );
-    state.reduce(
-        &writable(),
-        FilesMessage::SetExportField {
-            field: "remote".into(),
-            value: "origin".into(),
-        },
-    );
-    state.reduce(
-        &writable(),
-        FilesMessage::SetExportField {
-            field: "branch".into(),
-            value: "main".into(),
-        },
-    );
-    state.reduce(
-        &writable(),
-        FilesMessage::SetExportField {
-            field: "message".into(),
-            value: "导出".into(),
-        },
-    );
-    state.reduce(&writable(), FilesMessage::SubmitExport);
-    assert!(matches!(
-        state.take_effects().as_slice(),
-        [FilesEffect::ExportGit { repo_id, remote, branch, message }]
-            if repo_id == "repo" && remote == "origin" && branch == "main" && message == "导出"
-    ));
-    state.reduce(
-        &writable(),
-        FilesMessage::ExportFinished(Ok("资源库已推送".into())),
-    );
-    assert_eq!(state.export.notice, "资源库已推送");
-    assert!(state.export.error.is_empty());
-}
 
 /// 导入 Eagle 时用户已经有选择：完成以后改选父目录下新的直接子项。没有选择或导入失败时不改选。
 #[test]
@@ -102,7 +16,7 @@ fn an_eagle_import_with_a_prior_selection_selects_what_came_in() {
     let import = |selected: bool, result| {
         let mut files = FilesState::default();
         files.current_path = "inbox".into();
-        files.rows = vec![row("inbox/old.png", "old.png", "file")];
+        files.rows = vec![row("inbox/old.png", "old.png", "file")].into();
         if selected {
             files.selected = vec!["inbox/old.png".into()];
             files.primary = Some("inbox/old.png".into());
@@ -123,7 +37,7 @@ fn an_eagle_import_with_a_prior_selection_selects_what_came_in() {
 }
 
 /// 拖放移动：移到别的目录时，选择换成当前列表里第一个没被移走的条目
-/// （文件夹在文件前面）；移进正在看的目录时，重读对上以后按来源文件名改选。失败不改选。
+/// （只选文件，不选文件夹）；移进正在看的目录时，重读对上以后按来源文件名改选。失败不改选。
 #[test]
 fn move_reselects_the_next_entry_or_the_arrived_file() {
     let ctx = writable();
@@ -140,23 +54,17 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
         row("photos", "photos", "directory"),
         row("cover.png", "cover.png", "file"),
         row("page.pdf", "page.pdf", "file"),
-    ];
+    ]
+    .into();
     away.selected = vec!["cover.png".into()];
     away.primary = Some("cover.png".into());
     away.anchor = Some("cover.png".into());
     away.select_only = Some("cover.png".into());
     away.enqueue_move("repo".into(), vec!["cover.png".into()], "albums".into());
     away.reduce(&ctx, finished.clone());
-    assert_eq!(
-        away.primary.as_deref(),
-        Some("photos"),
-        "第一个没被移走的是文件夹"
-    );
-    assert_eq!(away.selected, vec!["photos".to_string()]);
-    assert!(
-        away.select_only.is_none(),
-        "新的主选是文件夹，不再只选中那个文件"
-    );
+    assert_eq!(away.primary.as_deref(), Some("page.pdf"), "不选文件夹");
+    assert_eq!(away.selected, vec!["page.pdf".to_string()]);
+    assert_eq!(away.select_only.as_deref(), Some("page.pdf"));
     assert!(away.apply_browser(
         &snapshot(
             "",
@@ -170,15 +78,16 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
     ));
     assert_eq!(
         away.primary.as_deref(),
-        Some("photos"),
-        "重读以后选择还在这个文件夹上"
+        Some("page.pdf"),
+        "重读以后选择还在这个文件上"
     );
 
     let mut files = FilesState::default();
     files.rows = vec![
         row("cover.png", "cover.png", "file"),
         row("page.pdf", "page.pdf", "file"),
-    ];
+    ]
+    .into();
     files.selected = vec!["cover.png".into()];
     files.primary = Some("cover.png".into());
     files.select_only = Some("cover.png".into());
@@ -192,7 +101,7 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
     );
 
     let mut last = FilesState::default();
-    last.rows = vec![row("cover.png", "cover.png", "file")];
+    last.rows = vec![row("cover.png", "cover.png", "file")].into();
     last.selected = vec!["cover.png".into()];
     last.primary = Some("cover.png".into());
     last.enqueue_move("repo".into(), vec!["cover.png".into()], "albums".into());
@@ -204,7 +113,7 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
 
     let mut here = FilesState::default();
     here.current_path = "albums".into();
-    here.rows = vec![row("albums/note.txt", "note.txt", "file")];
+    here.rows = vec![row("albums/note.txt", "note.txt", "file")].into();
     here.selected = vec!["albums/note.txt".into()];
     here.primary = Some("albums/note.txt".into());
     here.enqueue_move(
@@ -240,7 +149,8 @@ fn move_reselects_the_next_entry_or_the_arrived_file() {
     failed.rows = vec![
         row("cover.png", "cover.png", "file"),
         row("page.pdf", "page.pdf", "file"),
-    ];
+    ]
+    .into();
     failed.selected = vec!["cover.png".into()];
     failed.primary = Some("cover.png".into());
     failed.enqueue_move("repo".into(), vec!["cover.png".into()], "albums".into());

@@ -7,15 +7,15 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use mutsuki_plugin_api::{PluginHostError, PluginResult, PluginTaskGateway};
-use mutsuki_runtime_contracts::{TaskBatch, TaskHandle, TaskOutcome};
+use mutsuki_runtime_contracts::{Task, TaskBatch, TaskHandle, TaskOutcome};
 use serde_json::Value;
 
 use crate::services::mutsuki_runner::{
     PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY, PROTOCOL_ENTRY_DELETE, PROTOCOL_ENTRY_MOVE,
-    PROTOCOL_GATHER, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_PLAYLIST_DOWNLOAD,
+    PROTOCOL_ENTRY_TAKE, PROTOCOL_GATHER, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_PLAYLIST_DOWNLOAD,
     PROTOCOL_REPOSITORY_ACTION_RUN, PROTOCOL_REPOSITORY_ATTACH, PROTOCOL_REPOSITORY_CREATE,
-    PROTOCOL_REPOSITORY_EXPORT, PROTOCOL_REPOSITORY_IMPORT, PROTOCOL_REPOSITORY_RELOCATE,
-    PROTOCOL_REPOSITORY_SYNC, PROTOCOL_THUMBNAIL_REQUEST,
+    PROTOCOL_REPOSITORY_IMPORT, PROTOCOL_REPOSITORY_RELOCATE, PROTOCOL_REPOSITORY_SYNC,
+    PROTOCOL_THUMBNAIL_REQUEST,
 };
 use crate::services::plugin_error::{PluginCallError, PERMISSION_DENIED};
 use crate::services::repository::PluginManifest;
@@ -303,6 +303,7 @@ fn task_requirements(protocol_id: &str) -> Option<&'static [AnyOf]> {
     Some(match protocol_id {
         PROTOCOL_PLAYBACK_PREPARE | PROTOCOL_THUMBNAIL_REQUEST => &[REPOSITORY_READ],
         PROTOCOL_GATHER | PROTOCOL_PLAYLIST_DOWNLOAD => &[NETWORK, FILE_WRITE],
+        PROTOCOL_ENTRY_TAKE => &[REPOSITORY_READ, FILE_WRITE],
         PROTOCOL_EAGLE_IMPORT
         | PROTOCOL_ENTRY_COPY
         | PROTOCOL_ENTRY_DELETE
@@ -310,7 +311,6 @@ fn task_requirements(protocol_id: &str) -> Option<&'static [AnyOf]> {
         | PROTOCOL_REPOSITORY_ACTION_RUN
         | PROTOCOL_REPOSITORY_ATTACH
         | PROTOCOL_REPOSITORY_CREATE
-        | PROTOCOL_REPOSITORY_EXPORT
         | PROTOCOL_REPOSITORY_IMPORT
         | PROTOCOL_REPOSITORY_RELOCATE
         | PROTOCOL_REPOSITORY_SYNC => &[FILE_WRITE],
@@ -318,9 +318,30 @@ fn task_requirements(protocol_id: &str) -> Option<&'static [AnyOf]> {
     })
 }
 
+/// 取用里写着由别的插件下载的那一项。宿主照着描述去调用，放行就等于借了那个插件的权限和凭据。
+fn foreign_download(task: &Task, plugin_id: &str) -> Option<String> {
+    if task.protocol_id != PROTOCOL_ENTRY_TAKE {
+        return None;
+    }
+    let payload = task.payload.to_value();
+    let items = payload.get("items").and_then(Value::as_array)?;
+    let mut downloads = items
+        .iter()
+        .filter_map(|item| item.get("download").filter(|download| !download.is_null()));
+    downloads.find_map(|download| {
+        let other = download.get("pluginId").and_then(Value::as_str);
+        let other = other.unwrap_or_default();
+        (other != plugin_id).then(|| other.to_string())
+    })
+}
+
+/// 一个资源库归哪个插件管，找不到时没有。
+pub(crate) type LibraryOwner = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// 单个进程内插件看到的任务网关：提交前查权限，查询和取消只限本插件提交的任务。
 pub(crate) struct PermissionedTaskGateway {
     plugin_id: String,
+    owner: LibraryOwner,
     permissions: Vec<String>,
     inner: Arc<dyn PluginTaskGateway>,
     owned: Mutex<OwnedTasks>,
@@ -347,13 +368,34 @@ impl OwnedTasks {
 }
 
 impl PermissionedTaskGateway {
-    pub(crate) fn new(manifest: &PluginManifest, inner: Arc<dyn PluginTaskGateway>) -> Self {
+    pub(crate) fn new(
+        manifest: &PluginManifest,
+        inner: Arc<dyn PluginTaskGateway>,
+        owner: LibraryOwner,
+    ) -> Self {
         Self {
+            owner,
             plugin_id: manifest.plugin_id.clone(),
             permissions: manifest.permissions.clone(),
             inner,
             owned: Mutex::new(OwnedTasks::default()),
         }
+    }
+
+    /// 要借别的插件下载时说明借了谁的。歌单的下载由宿主带着那个资源库的凭据去调它的来源插件，和取用一样只准用自己的。
+    fn borrowed_download(&self, task: &Task) -> Option<String> {
+        if let Some(other) = foreign_download(task, &self.plugin_id) {
+            return Some(format!("取用只能用自己的下载动作，不能借 {other} 的"));
+        }
+        if task.protocol_id != PROTOCOL_PLAYLIST_DOWNLOAD {
+            return None;
+        }
+        let payload = task.payload.to_value();
+        let library = payload.get("sourceRepositoryId").and_then(Value::as_str);
+        // 宿主用的时候也这样去掉两头的空白。
+        let library = library.unwrap_or_default().trim();
+        let own = (self.owner)(library).is_some_and(|owner| owner == self.plugin_id);
+        (!own).then(|| format!("歌单只能从自己的资源库下载，不能借「{library}」的"))
     }
 
     fn denied(&self, route: &str, message: String) -> PluginHostError {
@@ -415,6 +457,20 @@ impl PluginTaskGateway for PermissionedTaskGateway {
                     &task.protocol_id,
                 )
                 .map_err(|error| self.denied(ROUTE, error.message))?;
+            }
+            if let Some(reason) = self.borrowed_download(task) {
+                crate::app_log!(
+                    "warn",
+                    "plugin.runtime",
+                    "permissionDenied",
+                    "插件提交的任务要借别的插件下载，宿主拒绝执行。",
+                    serde_json::json!({
+                        "pluginId": self.plugin_id,
+                        "operation": task.protocol_id,
+                        "reason": reason,
+                    })
+                );
+                return Err(self.denied(ROUTE, reason));
             }
         }
         let handles = self.inner.submit_batch(batch)?;

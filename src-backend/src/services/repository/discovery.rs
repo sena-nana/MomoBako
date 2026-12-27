@@ -175,6 +175,12 @@ pub(super) struct MetadataDefaultsBatchEntry {
     pub(super) source_metadata: Option<BTreeMap<String, serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) metadata: Option<BTreeMap<String, serde_json::Value>>,
+    /// 文件内容变过或者上次没读到，要重读。
+    #[serde(skip)]
+    pub(super) reread: Option<Reread>,
+    /// 要重读的文件上每个字段是谁填的。
+    #[serde(skip)]
+    pub(super) origins: Origins,
 }
 
 #[derive(Debug, Deserialize)]
@@ -182,6 +188,9 @@ pub(super) struct MetadataDefaultsBatchEntry {
 pub(super) struct MetadataDefaultsBatchResponse {
     #[serde(default)]
     pub(super) defaults_by_path: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+    /// 这次没读成、下次还要问的文件。以前的插件没有这一项。
+    #[serde(default)]
+    pub(super) unread_paths: Option<std::collections::BTreeSet<String>>,
 }
 
 pub(super) fn slugify_repo_id(name: &str, path: &str) -> String {

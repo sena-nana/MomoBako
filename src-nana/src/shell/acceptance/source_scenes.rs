@@ -85,7 +85,11 @@ fn netease_base(entries: Vec<FileBrowserEntry>, logged_in: bool, login_expired: 
 }
 
 /// 网易云音乐资源库，登录状态照 `logged_in` / `login_expired`；`others` 是列表里别的资源库。
-fn netease(logged_in: bool, login_expired: bool, others: Vec<RepositorySummary>) -> ShellViewModel {
+pub(super) fn netease(
+    logged_in: bool,
+    login_expired: bool,
+    others: Vec<RepositorySummary>,
+) -> ShellViewModel {
     Base {
         others,
         ..netease_base(vec![track()], logged_in, login_expired)
