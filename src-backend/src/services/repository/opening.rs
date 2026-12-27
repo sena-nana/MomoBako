@@ -60,7 +60,11 @@ impl Opening {
         opened.name = infer_repository_name(&root);
         opened.backend_plugin_id = Some(backend.plugin_id);
         opened.backend_config = Some(backend.config);
-        Self::resolve(state, &opened, metadata_file(&root).exists())
+        let metadata_dir = metadata_dir(&root);
+        let importing = [REPO_METADATA_FILE_NAME, REPO_DB_FILE_NAME]
+            .iter()
+            .any(|file| metadata_dir.join(file).exists());
+        Self::resolve(state, &opened, importing)
     }
 
     fn resolve(
@@ -76,7 +80,8 @@ impl Opening {
             &requested,
             importing,
         )?;
-        let metadata = read_metadata(&metadata_file(&repo_root));
+        let metadata_dir = metadata_dir(&repo_root);
+        let metadata = read_repository_metadata(&metadata_dir);
         let found = metadata.as_ref().ok().and_then(Option::as_ref);
         let recorded =
             found.and_then(|metadata| import_backend_record(&state.root, metadata, &repo_root));
@@ -85,13 +90,29 @@ impl Opening {
         }
 
         let used = found.filter(|_| importing);
-        // 导入照文件夹里写着的编号来，请求里的不用；新建只认请求。
-        let chosen = match importing {
-            true => used.map(|metadata| metadata.repo_id.clone()),
-            false => request.repo_id.clone(),
+        // 元数据文件丢了就看数据库，里面的标签和记录都按那个编号存。
+        let recorded_id = match found {
+            Some(metadata) => Some(metadata.repo_id.clone()),
+            None => recorded_repository_id(&metadata_dir.join(REPO_DB_FILE_NAME)),
         };
-        let repo_id = chosen.unwrap_or_else(|| new_repository_id(&request.name, &request.path));
-        check_repository_id(&repo_id)?;
+        // 导入照文件夹里写着的编号来，请求里的不用；新建只认请求。
+        let repo_id = match (importing, &recorded_id, &request.repo_id) {
+            (true, Some(recorded), _) => {
+                check_recorded_id(recorded)?;
+                recorded.clone()
+            }
+            (false, _, Some(asked)) => {
+                check_repository_id(asked)?;
+                asked.clone()
+            }
+            _ => new_repository_id(
+                &open_registry_connection(&state.registry_path)?,
+                &request.name,
+                &request.path,
+                &repo_root,
+                recorded_id.as_deref(),
+            )?,
+        };
         let name = used
             .and_then(|metadata| metadata.name.as_deref())
             .map(str::trim)
@@ -112,6 +133,12 @@ impl Opening {
             skip_initial_sync: request.skip_initial_sync,
             recorded,
         })
+    }
+
+    /// 导入时文件夹里带着的元数据，新建的没有。
+    pub fn folder(&self) -> Option<&RepositoryMetadataFileImport> {
+        let metadata = self.metadata.as_ref().ok().and_then(Option::as_ref);
+        metadata.filter(|_| self.importing)
     }
 
     /// 问 `permit` 让不让；宿主自己打开的没有 `permit`，不查。
@@ -155,20 +182,41 @@ pub(super) fn owner_of(plugin_id: String) -> LibraryOwner {
     }
 }
 
-/// 元数据文件在哪。`.momo` 不在时用旧名字的，导入时会把它改名成 `.momo`。
-fn metadata_file(repo_root: &Path) -> PathBuf {
+/// 元数据在哪。`.momo` 不在时用旧名字的，导入时会把它改名成 `.momo`。
+fn metadata_dir(repo_root: &Path) -> PathBuf {
     let current = repository_meta_dir(repo_root);
     match current.exists() {
-        true => current.join(REPO_METADATA_FILE_NAME),
-        false => legacy_repository_meta_dir(repo_root).join(REPO_METADATA_FILE_NAME),
+        true => current,
+        false => legacy_repository_meta_dir(repo_root),
     }
 }
 
-/// 没有是 `None`；读不懂的报错，不当成没有。
-fn read_metadata(path: &Path) -> Result<Option<RepositoryMetadataFileImport>, String> {
-    if !path.exists() {
-        return Ok(None);
+/// 资源库的数据库里写着的编号。没有数据库、读不出来或者不止一个时为空。
+fn recorded_repository_id(database: &Path) -> Option<String> {
+    if !database.is_file() {
+        return None;
     }
-    let raw = fs::read_to_string(path).map_err(io_error)?;
-    serde_json::from_str(&raw).map(Some).map_err(json_error)
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let ids = Connection::open_with_flags(database, flags).and_then(|connection| {
+        connection
+            .prepare("SELECT repo_id FROM repositories LIMIT 2")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()
+    });
+    match ids {
+        Ok(mut ids) if ids.len() == 1 => ids.pop(),
+        other => {
+            crate::app_log!(
+                "warn",
+                "repository.management",
+                "recordedIdUnknown",
+                "没有元数据文件，数据库里也认不出资源库编号，重新起一个。",
+                serde_json::json!({
+                    "path": database.to_string_lossy(),
+                    "error": other.err().map(|error| error.to_string()),
+                })
+            );
+            None
+        }
+    }
 }

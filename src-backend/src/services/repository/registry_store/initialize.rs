@@ -129,14 +129,16 @@ pub(in super::super) fn repository_identity_record_is_current(
 }
 
 /// 登记一个资源库。已经登记过的只更新它自己那一行，不会动到别的资源库。
+///
+/// `folder` 是导入时文件夹里带着的元数据，编号照它来；新建的没有。
 pub(in super::super) fn register_repository(
     registry: &Connection,
     repo_root: &Path,
     seed: &RepositorySeed<'_>,
     backend: &RepositoryBackendRecord,
+    folder: Option<&RepositoryMetadataFileImport>,
 ) -> Result<(), String> {
-    check_repository_id(seed.repo_id)?;
-    refuse_registered_elsewhere(registry, seed.repo_id, repo_root)?;
+    refuse_registered_elsewhere(registry, seed.repo_id, repo_root, folder)?;
     registry
         .execute(
             r#"
@@ -163,44 +165,84 @@ pub(in super::super) fn register_repository(
             ],
         )
         .map_err(db_error)?;
-    Ok(())
+    remember_library(registry, seed.repo_id, repo_root)
 }
 
-/// 编号或位置已经登记给别的资源库时报错。
-///
-/// 同一个编号、同一个位置是重新打开，照常更新。编号一样、原来的本机文件夹已经不在的是搬了家，更新位置；原来的还在，
-/// 说明这一份是复制出来的，两份不能共用一条登记。编号不分大小写，有的系统上它们是同一个状态文件夹。
-pub(in super::super) fn refuse_registered_elsewhere(
+/// 记下资源库自己的创建时间，以后认搬家用。文件夹里没有它的元数据时不记。
+pub(in super::super) fn remember_library(
     registry: &Connection,
     repo_id: &str,
     repo_root: &Path,
 ) -> Result<(), String> {
-    let mut rows = registry
-        .prepare("SELECT repo_id, name, path FROM repositories")
-        .map_err(db_error)?;
-    let rows = rows
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(db_error)?;
-    for row in rows {
-        let (id, name, path) = row.map_err(db_error)?;
+    let created_at = read_repository_metadata(&repository_meta_dir(repo_root))
+        .ok()
+        .flatten()
+        .filter(|metadata| metadata.repo_id == repo_id)
+        .and_then(|metadata| metadata.created_at);
+    if let Some(created_at) = created_at {
+        registry
+            .execute(
+                "UPDATE repositories SET library_created_at = ?2
+                 WHERE repo_id = ?1 AND library_created_at IS NOT ?2",
+                params![repo_id, created_at],
+            )
+            .map_err(db_error)?;
+    }
+    Ok(())
+}
+
+/// `.momo` 里的元数据文件。没有是 `None`；读不懂的报错，不当成没有。
+pub(in super::super) fn read_repository_metadata(
+    metadata_dir: &Path,
+) -> Result<Option<RepositoryMetadataFileImport>, String> {
+    let path = metadata_dir.join(REPO_METADATA_FILE_NAME);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(path).map_err(io_error)?;
+    serde_json::from_str(&raw).map(Some).map_err(json_error)
+}
+
+/// 编号或位置已经登记给别的资源库时报错。
+///
+/// 同一个编号、同一个位置是重新打开，照常更新。编号一样、原来的本机文件夹看不到了，只有 `folder` 认得出就是那个资源库才
+/// 当成搬了家，更新位置：以前的版本会给不同的资源库起一样的编号，盘没插上时也看不到，不能只凭编号顶掉。新建的没有
+/// `folder`，不算搬家。编号不分大小写，有的系统上它们是同一个状态文件夹。
+pub(in super::super) fn refuse_registered_elsewhere(
+    registry: &Connection,
+    repo_id: &str,
+    repo_root: &Path,
+    folder: Option<&RepositoryMetadataFileImport>,
+) -> Result<(), String> {
+    for (id, name, path) in registered_places(registry)? {
         let place = Path::new(&path);
         let same_path = same_place(place, repo_root);
-        let moved = || place.is_absolute() && matches!(place.try_exists(), Ok(false));
-        if id == repo_id && (same_path || moved()) {
+        let gone = place.is_absolute() && matches!(place.try_exists(), Ok(false));
+        if id == repo_id && same_path {
             continue;
         }
         let error = if same_path {
             format!("路径已登记给资源库「{name}」：{path}。要换一个编号先移除那条登记")
-        } else if repository_id_key(&id) == repository_id_key(repo_id) {
-            format!("资源库编号「{repo_id}」已登记给「{name}」，它在 {path}")
-        } else {
+        } else if repository_id_key(&id) != repository_id_key(repo_id) {
             continue;
+        } else if let Some(folder) = folder {
+            if id == repo_id && gone && same_library(registry, &id, place, folder)? {
+                continue;
+            }
+            let taken =
+                format!("这个文件夹的资源库编号「{repo_id}」已登记给「{name}」，它在 {path}");
+            let both = "两个编号一样，不能同时打开：要用这个，先对「{name}」选「只删除记录」（文件和 .momo 都留着）；要两个都\
+                 用，把这个文件夹里的 .momo 挪到别处再添加，它会当成新的资源库，标签和评分不会带过来"
+                .replace("{name}", &name);
+            match gone {
+                true => format!(
+                    "{taken}，现在看不到那里，也认不准这个文件夹是不是它。是它搬过来的，打开「{name}」用「重定向」选这个\
+                     文件夹。不是的话，{both}"
+                ),
+                false => format!("{taken}。{both}"),
+            }
+        } else {
+            format!("资源库编号「{repo_id}」已登记给「{name}」，它在 {path}")
         };
         crate::app_log!(
             "warn",
@@ -212,11 +254,36 @@ pub(in super::super) fn refuse_registered_elsewhere(
                 "path": repo_root.to_string_lossy(),
                 "registeredRepoId": id,
                 "registeredPath": path,
+                "registeredGone": gone,
             })
         );
         return Err(error);
     }
     Ok(())
+}
+
+/// 文件夹里带着的元数据说的是不是登记着的这个资源库，编号已经一样。
+///
+/// 比创建时间：每个资源库建的时候写进元数据，搬家和复制都不变。登记时还没记过创建时间的，看元数据写着的位置是不是
+/// 登记的那里。两样都没有就当成不是。
+fn same_library(
+    registry: &Connection,
+    repo_id: &str,
+    registered: &Path,
+    folder: &RepositoryMetadataFileImport,
+) -> Result<bool, String> {
+    let created_at = registry
+        .query_row(
+            "SELECT library_created_at FROM repositories WHERE repo_id = ?1",
+            [repo_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .map_err(db_error)?;
+    if let (Some(known), Some(written)) = (&created_at, &folder.created_at) {
+        return Ok(known == written);
+    }
+    let written = folder.root_path.as_deref().map(Path::new);
+    Ok(created_at.is_none() && written.is_some_and(|path| same_place(path, registered)))
 }
 
 /// 只读解析资源库元数据目录与数据库路径，不触发迁移或建目录。
@@ -255,6 +322,18 @@ pub(in super::super) fn ensure_repository_storage_paths(
             metadata_dir
         } else {
             let service_repo_dir = repository_state_storage_dir(service_root, repo_id)?;
+            if !service_repo_dir.exists() && !service_repo_dir.ends_with(repo_id) {
+                crate::app_log!(
+                    "warn",
+                    "repository.storage",
+                    "stateFolderRenamed",
+                    "资源库编号当不了文件夹名，状态文件夹换了名字，索引重新建。",
+                    serde_json::json!({
+                        "repoId": repo_id,
+                        "path": service_repo_dir.to_string_lossy(),
+                    })
+                );
+            }
             fs::create_dir_all(&service_repo_dir).map_err(io_error)?;
             let metadata_dir = service_repo_dir.join(REPO_META_DIR);
             ensure_repository_metadata_dirs(&metadata_dir)?;

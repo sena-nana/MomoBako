@@ -157,10 +157,11 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
 - `POST /repositories`
   - Create a new repository or import an existing folder with `.momo`
   - Request fields include `name`, `path`, optional `repoId`, optional `backendPluginId`, optional `backendConfig`, and optional `skipInitialSync`.
-  - 资源库编号会当文件夹名用，只收字母、数字、`-`、`_`、`.`，字母或数字开头，不以点结尾，不是 Windows 的设备名，最多 255 个。请求里的、来源插件起的、导入和挂载时文件夹元数据里带的都按这条核对，不合规的拒绝，什么也不写。没有写编号时按名字和路径起，留不下字母数字或太长的加上指纹
-  - 以前没有核对过，登记表里可能有不合规的编号。这样的资源库照样能打开和删除：还是单独一段文件夹名的照旧用；带分隔符、盘符、`..` 之类会指到别处的，状态文件夹改用 `repositories/_<编号的 SHA-256>`，来源资源库的索引在那里重建。它以前指着的地方不读也不删，要找回写在那里的标签和评分只能手工搬
-  - 导入和挂载用文件夹元数据里的编号，请求里的 `repoId` 不用；元数据里没有才按名字和路径起。新建用请求里的
-  - 登记只新增一行，或更新自己那一行。编号和路径都一样是重新打开；编号一样、登记着的本机文件夹已经不在，按搬了家更新路径。别的情况报错，什么也不写：路径已登记给别的资源库的报「路径已登记给资源库「…」」，编号已登记、原来的位置还在的（多半是复制出来的文件夹）报「资源库编号「…」已登记给「…」」。编号比较不分大小写，路径按真实位置比
+  - 资源库编号会当文件夹名用，只收字母、数字、`-`、`_`、`.`，字母或数字开头，不以点结尾，不是 Windows 的设备名，最多 255 个。请求里的、来源插件起的都按这条核对，不合规的拒绝，什么也不写。导入和挂载时文件夹里带着的可能是以前的版本起的，放宽到没有路径分隔符和控制字符、不是 `.` 和 `..`、最多 255 个字节。没有写编号时用名字和路径里的字母数字；有别的文字的（中文会被丢掉）、太长的、和登记着的撞上的（那个资源库现在看不看得到都算）接上路径的指纹。已经登记的编号不变；文件夹里已经带着以前规则起的编号，又没有被占的，也照旧用它
+  - 以前没有核对过，登记表里可能有不合规的编号。这样的资源库照样能打开和删除：还是单独一段文件夹名的照旧用，`a:b` 这样的在 `repositories/` 下面真有这个文件夹时也照旧用；带分隔符、盘符、`..` 之类会指到别处的，状态文件夹改用 `repositories/_<编号的 SHA-256>`，来源资源库的索引在那里重建，记日志 `repository.storage / stateFolderRenamed`。它以前指着的地方不读也不删，要找回写在那里的标签和评分只能手工搬
+  - 导入和挂载用文件夹元数据里的编号，请求里的 `repoId` 不用。没有 `repository.json` 时用 `metadata.db` 里写着的编号，也没有才按名字和路径起，导入时把 `repository.json` 补上。挂载时两个文件有一个就算导入。新建用请求里的
+  - 登记只新增一行，或更新自己那一行。编号和路径都一样是重新打开；导入时编号来自文件夹自己的 `repository.json`、和登记着的一样、登记着的本机文件夹看不到了，核对出是同一个资源库才按搬了家更新路径：比元数据里的 `createdAt` 和登记表记下的 `library_created_at`（登记、换位置和同步时从元数据记下），以前登记的没有记过就看元数据里的 `rootPath` 是不是登记的位置。认不准的报错，提示用「重定向」；新建一律不当搬家。别的情况也报错，什么也不写：路径已登记给别的资源库的报「路径已登记给资源库「…」」，编号已登记、原来的位置还在的（多半是复制出来的文件夹）报「资源库编号「…」已登记给「…」」。编号比较不分大小写，路径按真实位置比
+  - 两个文件夹带着一样的编号（以前的版本给中文文件夹起重的，或者整个复制出来的）不能同时打开。`metadata.db` 里每张表和素材编号都按这个编号存，数据库又在文件夹里、可能和别的电脑共用，所以宿主不在本机另起编号，也不改文件夹里的。报错里写明两条路：对登记着的那个选「只删除记录」再添加这一个；或者把这个文件夹的 `.momo` 挪到别处再添加，当成新的资源库
   - 创建 Eagle Library 挂载仓库时，宿主显式传 `backendPluginId: "momobako.source.eagle-library"`，`path` 直接指向 Eagle `.library` 目录；该流程不走通用本地文件夹后端推断。
   - `skipInitialSync: true` creates the repository metadata and registry entry without running an inline first sync. This is intended for account-backed or slow virtual sources such as 网易云音乐 so the desktop login flow can finish first and trigger sync in the background.
   - Creating a 网易云 repository uses the selected local cache directory as `path`; `backendConfig` keeps account credentials and defaults, and stores a non-secret `sourceUri: "netease-cloud-music://account/{accountId}"` for provenance.
@@ -169,10 +170,10 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - Service: `RepositoryManagementService::delete_repository`
   - Request includes `repoId` and `mode`.
   - `mode: "recordOnly"` only removes the registry entry and keeps the repository folder, `.momo`, and any app-managed state.
-  - `mode: "deleteMetadata"` removes the registry entry and deletes the repository metadata directory. Local-root repositories delete `.momo` and legacy `.meta`; managed repositories delete the service-side metadata directory for that repo.
+  - `mode: "deleteMetadata"` removes the registry entry and deletes the repository metadata directory. Local-root repositories delete `.momo` and legacy `.meta`; managed repositories delete the service-side metadata directory for that repo. 本机的先核对：`.momo` 或 `.meta` 里至少一个 `repository.json` 写的是这个资源库，而且没有写着别的编号的，不然不删，登记也留着
   - `mode: "deleteFolder"` removes the registry entry and recursively deletes the repository folder. Any extra app-managed state directory for the repo is also removed.
   - 连文件夹删以前先全部核对，有一处不对就一处也不删，登记也留着：文件夹里 `.momo/repository.json` 写的要是这个资源库，文件夹本身不是链接；不能是整个磁盘，不能包住用户主目录或别的资源库，不能和服务目录互相包含。服务目录里的状态文件夹必须是 `repositories/` 下面的一层，而且不是链接
-  - The last two modes first stop the background search indexing of that repository. If it does not stop within 15 seconds the call fails and nothing is deleted.
+  - The last two modes first stop the background search indexing of that repository, then check the id in the folder again right before deleting. If it does not stop within 15 seconds the call fails and nothing is deleted.
 - `POST /repositories/{repoId}:relocate`
   - Repair a missing local filesystem repository by pointing the existing `repoId` at a new local folder.
   - Request includes `repoId` and `path`.

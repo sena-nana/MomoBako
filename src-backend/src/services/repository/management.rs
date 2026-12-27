@@ -90,7 +90,7 @@ fn open_repository(
     }
     let repo_root = &opening.repo_root;
     let registry = open_registry_connection(&state.registry_path)?;
-    refuse_registered_elsewhere(&registry, &opening.repo_id, repo_root)?;
+    refuse_registered_elsewhere(&registry, &opening.repo_id, repo_root, opening.folder())?;
     let seed = RepositorySeed {
         repo_id: &opening.repo_id,
         name: &opening.name,
@@ -110,13 +110,40 @@ fn open_repository(
         if let Ok(Some(metadata)) = &opening.metadata {
             let path = metadata_dir.join(REPO_METADATA_FILE_NAME);
             rewrite_repository_metadata_if_needed(&state.root, &path, metadata, repo_root, None)?;
+        } else if prepared {
+            // 元数据文件丢了，补一份，不然下次打开还要重建、删除时也认不出来。
+            let backend = &opening.backend;
+            write_repository_metadata(
+                &metadata_dir,
+                &opening.repo_id,
+                &opening.name,
+                repo_root,
+                &backend.plugin_id,
+                &backend.config,
+                None,
+            )?;
+            log_repository_management(
+                "warn",
+                "metadataFileRestored",
+                "导入的文件夹里没有元数据文件，补了一份。",
+                serde_json::json!({
+                    "repoId": opening.repo_id.as_str(),
+                    "path": repo_root.to_string_lossy(),
+                }),
+            );
         }
     }
     if !prepared {
         initialize_repository_directory(&state.root, repo_root, &seed, &opening.backend)?;
     }
 
-    register_repository(&registry, repo_root, &seed, &opening.backend)?;
+    register_repository(
+        &registry,
+        repo_root,
+        &seed,
+        &opening.backend,
+        opening.folder(),
+    )?;
     gather::libraries_changed(state);
     if opening.importing || !opening.skip_initial_sync {
         sync_repository(
@@ -211,6 +238,7 @@ pub(super) fn relocate_repository(
             ],
         )
         .map_err(db_error)?;
+    remember_library(&registry, &request.repo_id, &repo_root)?;
     gather::libraries_changed(state);
 
     sync_repository(
@@ -514,5 +542,7 @@ fn sync_whole_repository(
     .map_err(db_error)?;
     cancellation.checkpoint()?;
     tx.commit().map_err(db_error)?;
+    let registry = open_registry_connection(&state.registry_path)?;
+    remember_library(&registry, repo_id, Path::new(&repo.summary.path))?;
     Ok(scan)
 }

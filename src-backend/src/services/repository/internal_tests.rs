@@ -33,6 +33,7 @@ mod permissions;
 mod plugin_ui_actions;
 mod plugins;
 mod progress;
+mod registration;
 mod registry_storage;
 mod reread;
 mod revision;

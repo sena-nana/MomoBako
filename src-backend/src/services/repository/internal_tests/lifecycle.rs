@@ -432,6 +432,7 @@ fn delete_repository_delete_metadata_removes_managed_state_dir_for_uri_repo() {
         Path::new("netease-cloud-music://account/456"),
         &seed,
         &backend,
+        None,
     )
     .expect("registry entry should be stored");
     let managed_state_dir =
@@ -673,7 +674,8 @@ fn register_old_repository(state: &RepositoryState, repo_root: &Path, repo_id: &
     let registry = Connection::open(&state.registry_path).unwrap();
     registry
         .execute(
-            "INSERT INTO repositories VALUES (?1, '旧的', ?2, ?3, '{}', 'ready', ?4, ?4)",
+            "INSERT INTO repositories (repo_id, name, path, backend_plugin_id, status, created_at, updated_at)
+             VALUES (?1, '旧的', ?2, ?3, 'ready', ?4, ?4)",
             params![
                 repo_id,
                 repo_root.to_string_lossy(),

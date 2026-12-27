@@ -1,0 +1,206 @@
+//! 登记资源库时编号怎么起、怎么认：中文文件夹、没插上的盘、以前撞了编号的库、丢了元数据文件的文件夹。
+
+use super::*;
+
+/// 按文件夹添加，名字从文件夹来，和界面上一样。
+fn attach(state: &RepositoryState, folder: &Path) -> Result<String, String> {
+    fs::create_dir_all(folder).unwrap();
+    state
+        .attach_repository_folder(RepositoryFolderRequest {
+            path: folder.to_string_lossy().to_string(),
+        })
+        .map(|response| response.repository.repo_id)
+}
+
+fn remove(
+    state: &RepositoryState,
+    repo_id: &str,
+    mode: RepositoryDeleteMode,
+) -> Result<(), String> {
+    state.delete_repository(RepositoryDeleteRequest {
+        repo_id: repo_id.to_string(),
+        mode,
+    })
+}
+
+fn place(state: &RepositoryState, repo_id: &str) -> PathBuf {
+    PathBuf::from(state.load_repository_record(repo_id).unwrap().summary.path)
+}
+
+/// 像以前的版本建的：写好 `.momo`，编号是 `repo_id`，没有登记。
+fn old_library(state: &RepositoryState, folder: &Path, repo_id: &str) {
+    fs::create_dir_all(folder).unwrap();
+    let backend = RepositoryBackendRecord {
+        plugin_id: LOCAL_FILESYSTEM_PLUGIN_ID.to_string(),
+        config: serde_json::json!({}),
+    };
+    let seed = RepositorySeed {
+        repo_id,
+        name: "旧的",
+        root_path: "",
+        status: "ready",
+    };
+    initialize_repository_directory(&state.root, folder, &seed, &backend).unwrap();
+}
+
+fn metadata_path(folder: &Path) -> PathBuf {
+    repository_meta_dir(folder).join(REPO_METADATA_FILE_NAME)
+}
+
+/// 两个中文文件夹各有各的编号；第一个现在看不到时加第二个，也不动第一个的登记。
+#[test]
+fn folders_with_other_scripts_do_not_share_an_id() {
+    let (state, root, _, _) = create_test_state("registration-scripts");
+    install_local_filesystem_test_plugin(&state);
+    let (music, pictures) = (root.join("音乐"), root.join("图片"));
+    let first = attach(&state, &music).unwrap();
+    let away = root.join("拔掉的盘");
+    fs::rename(&music, &away).unwrap();
+    let second = attach(&state, &pictures).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(place(&state, &first), music);
+    fs::rename(&away, &music).unwrap();
+    assert_eq!(attach(&state, &music), Ok(first));
+    assert_eq!(state.list_repositories().unwrap().len(), 2);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// 起出来的编号被占了就换一个，占着的那个现在看不看得到都一样。写明编号的新建不换，报错。
+#[test]
+fn a_taken_id_is_never_reused_for_a_new_library() {
+    let (state, root, _, _) = create_test_state("registration-taken");
+    install_local_filesystem_test_plugin(&state);
+    let (one, other) = (root.join("a b"), root.join("a-b"));
+    let first = attach(&state, &one).unwrap();
+    fs::rename(&one, root.join("gone")).unwrap();
+    let second = attach(&state, &other).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(place(&state, &first), one);
+    let asked = RepositoryMutationRequest {
+        repo_id: Some(first.clone()),
+        name: "c".to_string(),
+        path: root.join("c").to_string_lossy().to_string(),
+        backend_plugin_id: None,
+        backend_config: None,
+        skip_initial_sync: true,
+    };
+    assert!(state.create_repository(asked).is_err());
+    assert_eq!(place(&state, &first), one);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// 以前撞了编号的两个库：第一个看不到时，第二个不能顶掉它；真搬了家的照样认得出。
+#[test]
+fn an_old_library_with_the_same_id_never_replaces_a_missing_one() {
+    let (state, root, _, _) = create_test_state("registration-same-old-id");
+    install_local_filesystem_test_plugin(&state);
+    let (music, pictures) = (root.join("音乐"), root.join("图片"));
+    old_library(&state, &music, "d");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    old_library(&state, &pictures, "d");
+    assert_eq!(attach(&state, &music), Ok("d".to_string()));
+    let refuse = |expected: &str| {
+        let error = attach(&state, &pictures).expect_err(expected);
+        assert!(error.contains(expected), "{error}");
+        assert!(error.contains("只删除记录"), "{error}");
+        assert_eq!(place(&state, "d"), music);
+    };
+    refuse("不能同时打开");
+    let away = root.join("搬走的");
+    fs::rename(&music, &away).unwrap();
+    refuse("重定向");
+    // 登记时没记过创建时间的，看元数据写着的位置。
+    let registry = Connection::open(&state.registry_path).unwrap();
+    registry
+        .execute("UPDATE repositories SET library_created_at = NULL", [])
+        .unwrap();
+    refuse("重定向");
+    assert_eq!(attach(&state, &away), Ok("d".to_string()));
+    assert_eq!(place(&state, "d"), away);
+
+    // 记过创建时间的，文件夹在别的电脑上打开过、写着别的位置也认得出。
+    let again = root.join("又搬走的");
+    fs::rename(&away, &again).unwrap();
+    let written = fs::read_to_string(metadata_path(&again)).unwrap();
+    let mut metadata: serde_json::Value = serde_json::from_str(&written).unwrap();
+    metadata["rootPath"] = serde_json::json!("/别的电脑/音乐");
+    fs::write(metadata_path(&again), metadata.to_string()).unwrap();
+    assert_eq!(attach(&state, &again), Ok("d".to_string()));
+    assert_eq!(place(&state, "d"), again);
+
+    // 照提示只删除第一个的记录，第二个就能打开。
+    remove(&state, "d", RepositoryDeleteMode::RecordOnly).unwrap();
+    assert_eq!(attach(&state, &pictures), Ok("d".to_string()));
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// 以前的不合规编号，移除登记以后能重新加回来。
+#[test]
+fn an_old_unsafe_id_can_be_added_back() {
+    let (state, root, _, _) = create_test_state("registration-old-id");
+    install_local_filesystem_test_plugin(&state);
+    for (index, id) in ["音乐", "a:b", "-x", "con"].into_iter().enumerate() {
+        let folder = root.join(format!("old{index}"));
+        old_library(&state, &folder, id);
+        for _ in 0..2 {
+            assert_eq!(attach(&state, &folder), Ok(id.to_string()));
+            remove(&state, id, RepositoryDeleteMode::RecordOnly).unwrap();
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// 有 `.momo` 没有元数据文件的，照数据库里的编号导入，补上文件，素材编号不变。
+#[test]
+fn importing_restores_a_missing_metadata_file() {
+    let (state, root, _, _) = create_test_state("registration-no-metadata");
+    install_local_filesystem_test_plugin(&state);
+    let folder = root.join("音乐");
+    old_library(&state, &folder, "d");
+    fs::remove_file(metadata_path(&folder)).unwrap();
+    assert_eq!(attach(&state, &folder), Ok("d".to_string()));
+    let written = fs::read_to_string(metadata_path(&folder)).unwrap();
+    assert!(written.contains("\"repoId\": \"d\""), "{written}");
+
+    // 数据库也没有的重新起一个，同样写上。
+    let bare = root.join("bare");
+    fs::create_dir_all(repository_meta_dir(&bare)).unwrap();
+    let request = RepositoryMutationRequest {
+        repo_id: None,
+        name: "bare".to_string(),
+        path: bare.to_string_lossy().to_string(),
+        backend_plugin_id: None,
+        backend_config: None,
+        skip_initial_sync: false,
+    };
+    let imported = state.import_repository(request).unwrap().repository.repo_id;
+    let written = fs::read_to_string(metadata_path(&bare)).unwrap();
+    assert!(written.contains(&imported), "{written}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// 登记的位置上换成了别的资源库，只删 `.momo` 也不删。
+#[test]
+fn deleting_metadata_keeps_another_library() {
+    let (state, root, _, _) = create_test_state("registration-delete-metadata");
+    install_local_filesystem_test_plugin(&state);
+    let folder = root.join("one");
+    let repo_id = attach(&state, &folder).unwrap();
+    fs::remove_dir_all(&folder).unwrap();
+    old_library(&state, &folder, "other");
+    let error = remove(&state, &repo_id, RepositoryDeleteMode::DeleteMetadata).unwrap_err();
+    assert!(error.contains("认不出"), "{error}");
+    assert!(metadata_path(&folder).is_file());
+    assert!(state.load_repository_record(&repo_id).is_ok());
+
+    // 旧名字的那个写着别的编号时也不删。
+    let aside = root.join("aside");
+    fs::rename(repository_meta_dir(&folder), &aside).unwrap();
+    old_library(&state, &folder, &repo_id);
+    fs::rename(&aside, legacy_repository_meta_dir(&folder)).unwrap();
+    assert!(remove(&state, &repo_id, RepositoryDeleteMode::DeleteMetadata).is_err());
+    fs::remove_dir_all(legacy_repository_meta_dir(&folder)).unwrap();
+    remove(&state, &repo_id, RepositoryDeleteMode::DeleteMetadata).unwrap();
+    assert!(!repository_meta_dir(&folder).exists() && folder.is_dir());
+    fs::remove_dir_all(root).unwrap();
+}

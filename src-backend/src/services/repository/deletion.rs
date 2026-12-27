@@ -70,8 +70,6 @@ fn delete_repository_metadata(
     repo: &RepositoryRecord,
 ) -> Result<(), String> {
     let repo_root = PathBuf::from(&repo.summary.path);
-    // 做完以前不让后台再打开库，不然会删到一半失败。
-    let _root_paused = search_index::pause(&repo_root)?;
     if backend_uses_repository_root_metadata(
         &state.root,
         &repo_root,
@@ -80,8 +78,32 @@ fn delete_repository_metadata(
         if !repo_root.is_dir() {
             return Err("repository metadata directory is unavailable because the repository folder is missing".to_string());
         }
-        remove_directory_if_exists(&repository_meta_dir(&repo_root))?;
-        remove_directory_if_exists(&legacy_repository_meta_dir(&repo_root))?;
+        let folders = [
+            repository_meta_dir(&repo_root),
+            legacy_repository_meta_dir(&repo_root),
+        ]
+        .into_iter()
+        .filter(|folder| fs::symlink_metadata(folder).is_ok())
+        .collect::<Vec<_>>();
+        // 这个位置上可能换成了别的资源库。至少一个写着这个编号，而且没有写着别的编号的，才删；旧名字那个常常没有元数据文件。
+        let repo_id = &repo.summary.repo_id;
+        let others = |folder: &PathBuf| {
+            let metadata = read_repository_metadata(folder);
+            !matches!(metadata, Ok(None)) && !describes(folder, repo_id)
+        };
+        let check = || match folders.is_empty()
+            || holds_repository(&repo_root, repo_id) && !folders.iter().any(others)
+        {
+            true => Ok(()),
+            false => Err(refused(&repo_root, "里面的 .momo 认不出是这个资源库的")),
+        };
+        check()?;
+        // 做完以前不让后台再打开库，不然会删到一半失败。停的时候可能等了一阵，停好再核对一次。
+        let _root_paused = search_index::pause(&repo_root)?;
+        check()?;
+        for folder in &folders {
+            remove_directory_if_exists(folder)?;
+        }
         return Ok(());
     }
 
@@ -120,6 +142,12 @@ fn delete_repository_folder(
     // 做完以前不让后台再打开库，不然会删到一半失败。
     let _root_paused = search_index::pause(&repo_root)?;
     let _storage_paused = search_index::pause(&storage_dir)?;
+    // 停的时候可能等了一阵，盘会换、文件夹会挪，动手前再认一次。
+    if canonicalize_local_path(&repo_root)? != real_root
+        || !holds_repository(&real_root, &repo.summary.repo_id)
+    {
+        return Err(refused(&repo_root, "认不出是这个资源库的文件夹"));
+    }
     fs::remove_dir_all(&real_root).map_err(io_error)?;
     remove_directory_if_exists(&storage_dir)
 }
@@ -166,9 +194,15 @@ impl Kept {
 fn holds_repository(root: &Path, repo_id: &str) -> bool {
     [repository_meta_dir(root), legacy_repository_meta_dir(root)]
         .iter()
-        .filter_map(|folder| fs::read_to_string(folder.join(REPO_METADATA_FILE_NAME)).ok())
-        .filter_map(|raw| serde_json::from_str::<RepositoryMetadataFileImport>(&raw).ok())
-        .any(|metadata| metadata.repo_id == repo_id)
+        .any(|folder| describes(folder, repo_id))
+}
+
+/// 这个元数据文件夹写的是不是这个资源库。读不出来的不算。
+fn describes(metadata_dir: &Path, repo_id: &str) -> bool {
+    read_repository_metadata(metadata_dir)
+        .ok()
+        .flatten()
+        .is_some_and(|metadata| metadata.repo_id == repo_id)
 }
 
 fn is_link(path: &Path) -> bool {

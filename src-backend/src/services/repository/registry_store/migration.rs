@@ -23,6 +23,13 @@ pub(in super::super) fn migrate_registry_schema(
             [],
         )?;
     }
+    // 资源库自己的创建时间，来自它文件夹里的元数据；认它是不是搬了家。以前登记的先空着，同步时补上。
+    if !columns.iter().any(|column| column == "library_created_at") {
+        registry.execute(
+            "ALTER TABLE repositories ADD COLUMN library_created_at TEXT",
+            [],
+        )?;
+    }
     registry.execute(
         "UPDATE repositories SET backend_plugin_id = ?1 WHERE backend_plugin_id = ?2",
         params![
