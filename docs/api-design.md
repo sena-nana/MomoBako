@@ -356,7 +356,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - Takes the same `FileReadRequest` (`repoId`, repository-relative `path`) as `read_file` and runs the same checks (readable backend, normalized path inside the repository, existing regular file), but returns the absolute local path instead of the bytes.
   - Streaming playback opens the file itself with it, so a long recording is never read into memory. It is read-only and does not record access; the host records access after playback has opened.
 - `POST /repositories/{repoId}/entries:preparePlayback`
-  - Mutsuki protocol `momobako.playback.prepare`.
+  - Mutsuki protocol `momobako.playback.prepare`. A plugin may only submit it for a local repository or for a repository of its own Source (see 任务能用谁的资源库).
   - Request body includes repository-relative `path`.
   - Real local assets reuse the existing local preview preparation path and may return a direct `localPath`.
   - Virtual assets delegate to their repository Source through `contributes.source.media.preparePlaybackMethod`; the Source may return `localPath`, optional `tempFilePath`, optional `expiresAt`, lyrics, and media metadata without exposing provider credentials to the player.
@@ -998,15 +998,27 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 | 元数据查询 | `contributes.provider.lookup.action` 和 `provider.*` | `useProvider` |
 | 界面调用里的素材快照 | `ui.data`、`ui.event` 带素材 | `readMetadata` |
 | 界面调用交回的候选动作 | `metadata.update`、`entry.rename`、`entry.move` | 依次是 `writeCandidates`、`suggestRename`、`suggestMove` |
-| 宿主长任务：准备播放、生成缩略图 | 进程内插件经任务网关提交 | `filesystem:read` 或 `readRepository` 任一 |
-| 宿主长任务：收集 `momobako.entry.gather` | 同上，网址由宿主联网取，不论这次有没有网址都要 | `network` 和 `filesystem:write` |
+| 宿主长任务：准备播放、生成缩略图 | 进程内插件经任务网关提交。资源库要合下面的「任务能用谁的资源库」 | `filesystem:read` 或 `readRepository` 任一 |
+| 宿主长任务：收集 `momobako.entry.gather` | 同上，网址由宿主联网取，不论这次有没有网址都要。资源库要合「任务能用谁的资源库」 | `network` 和 `filesystem:write` |
 | 宿主长任务：下载歌单 `momobako.playlist.download` | 同上，由宿主代为联网和写文件。`sourceRepositoryId` 只能是自己这个来源插件的资源库，写了别的、没写或找不到就整批拒绝 | `network` 和 `filesystem:write` |
 | 宿主长任务：取用 `momobako.entry.take` | 同上。`items[].download` 只能写自己的插件编号，写了别的插件就整批拒绝 | （`filesystem:read` 或 `readRepository` 任一）和 `filesystem:write` |
-| 宿主长任务：其余 `momobako.*` 任务（资源库和条目的增删改、导入、同步） | 同上。一批里有一个不允许就整批拒绝；宿主不认识的协议一律拒绝 | `filesystem:write` |
+| 宿主长任务：其余 `momobako.*` 任务（资源库和条目的增删改、导入、同步） | 同上，资源库要合「任务能用谁的资源库」。一批里有一个不允许就整批拒绝；宿主不认识的协议一律拒绝 | `filesystem:write` |
 | 查询和取消宿主长任务 | 只能操作本插件提交的任务，别的任务返回 `momobako.permission_denied` | 不用声明 |
 | 宿主资源网关（Mutsuki `PluginResourceGateway`） | 宿主没有提供，一律返回 `plugin.capability_unavailable` | 无 |
 | 日志事件 `momobako.plugin.log` | 来源由宿主写，插件不能冒充别的插件；别的事件丢弃 | 不用声明 |
 | 插件自己的数据目录和配置 | 每次调用都带 | 不用声明 |
+
+#### 任务能用谁的资源库
+
+来源资源库的读写由宿主带着它的配置和凭据去调来源插件，所以有权限也不能拿别人的来源资源库提交任务。任务网关在提交时照执行时的请求结构读载荷，有一个任务不合就整批拒绝，记日志 `plugin.runtime / permissionDenied`，`reason` 写明原因；读不懂的载荷和找不到的资源库也拒绝。宿主自己提交的任务（用户在界面里点的）不受影响。
+
+| 任务 | 能写谁的 |
+| --- | --- |
+| `playback.prepare`、`thumbnail.request`、`repository.sync`、`repository.relocate`、`entry.gather`、`eagle.import`、`entry.copy`、`entry.move`、`entry.delete` | `repoId` 是本机资源库（`momobako.local-filesystem`），或自己这个来源插件的资源库 |
+| `repository.create`、`repository.import`、`repository.attach` | 打开这个位置会用到的来源插件是本机文件系统或自己：写明的 `backendPluginId`、没写时按路径推出来的、文件夹里 `.momo` 的元数据写着的，三处都看。`repoId`（请求或元数据里的）已经登记时，那个资源库也要合上一行 |
+| `playlist.download` | `sourceRepositoryId` 只能是自己的来源资源库 |
+| `entry.take` | `items[].download.pluginId` 只能是自己。没有下载的只读本机已有的文件，不用凭据，资源库不限 |
+| `repository.action.run` | 只改宿主数据库里的元数据，不调来源插件，资源库不限 |
 
 `preview:read`、`external-api:*`、`network:localhost`、`process` 没有对应的宿主能力，目前只展示。`readArchive`、`suggestRename`、`suggestMove` 只在表里写到的地方起作用；`manifest-only` 插件不执行，写了也没有东西可拦。
 
