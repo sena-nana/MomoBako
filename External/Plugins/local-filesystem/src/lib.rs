@@ -5,7 +5,9 @@ use std::{
 };
 
 use jwalk::WalkDir;
-use momobako_mutsuki_plugin_sdk::{export_mutsuki_momobako_plugin, PluginCallEnvelope};
+use momobako_mutsuki_plugin_sdk::{
+    export_mutsuki_momobako_plugin, paths::check_path_part, PluginCallEnvelope,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -163,7 +165,7 @@ fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String>
             let parent_path = payload.parent_path.as_deref().unwrap_or_default();
             let name = payload.name.as_deref().ok_or("missing name")?;
             let parent_dir = resolve_relative_path(&payload.repo_root, parent_path)?;
-            let target_dir = parent_dir.join(name);
+            let target_dir = join_name(&parent_dir, name)?;
             if target_dir.exists() {
                 return Err(format!("entry already exists: {name}"));
             }
@@ -174,7 +176,7 @@ fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String>
             let parent_path = payload.parent_path.as_deref().unwrap_or_default();
             let name = payload.name.as_deref().ok_or("missing name")?;
             let parent_dir = resolve_relative_path(&payload.repo_root, parent_path)?;
-            let target_file = parent_dir.join(name);
+            let target_file = join_name(&parent_dir, name)?;
             if target_file.exists() {
                 return Err(format!("entry already exists: {name}"));
             }
@@ -197,10 +199,10 @@ fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String>
             if !source_abs.exists() {
                 return Err(format!("entry not found: {source_path}"));
             }
-            let target_abs = source_abs
+            let parent_abs = source_abs
                 .parent()
-                .ok_or_else(|| "cannot rename repository root".to_string())?
-                .join(new_name);
+                .ok_or_else(|| "cannot rename repository root".to_string())?;
+            let target_abs = join_name(parent_abs, new_name)?;
             if target_abs.exists() {
                 return Err(format!("entry already exists: {new_name}"));
             }
@@ -730,12 +732,17 @@ fn resolve_relative_path(repo_root: &Path, path: &str) -> Result<PathBuf, String
     let relative = path.trim().replace('\\', "/");
     let mut target = repo_root.to_path_buf();
     for part in relative.split('/').filter(|part| !part.is_empty()) {
-        if part == "." || part == ".." {
-            return Err(format!("invalid repository-relative path: {path}"));
-        }
+        check_path_part(part, cfg!(windows))
+            .map_err(|_| format!("invalid repository-relative path: {path}"))?;
         target.push(part);
     }
     Ok(target)
+}
+
+/// 把一个名字接到文件夹后面。名字只能是一段，不能带着路径或盘符。
+fn join_name(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    check_path_part(name, cfg!(windows))?;
+    Ok(parent.join(name))
 }
 
 fn relative_path(repo_root: &Path, path: &Path) -> Result<String, String> {

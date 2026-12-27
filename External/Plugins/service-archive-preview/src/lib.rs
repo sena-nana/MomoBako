@@ -5,7 +5,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use momobako_mutsuki_plugin_sdk::{export_mutsuki_momobako_plugin, PluginCallEnvelope};
+use momobako_mutsuki_plugin_sdk::{
+    export_mutsuki_momobako_plugin, paths::leaves_folder_on_windows, PluginCallEnvelope,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -447,7 +449,7 @@ fn resolve_display_path(context: &ArchiveContext, display_path: &str) -> Result<
         return Ok(current);
     }
     for part in normalized.split('/').filter(|part| !part.is_empty()) {
-        let next = current.join(part);
+        let next = current.join(name_on_disk(part, cfg!(windows)));
         if next.is_file() && is_supported_archive_path(&next) {
             let nested_dir = nested_archive_dir(&next);
             if nested_dir.is_dir() {
@@ -598,10 +600,20 @@ fn normalize_relative_path(path: &str, allow_empty: bool) -> Result<String, Stri
     }
 }
 
+/// 解压时用的名字：Windows 上会指到别处的写法换成平常的名字，别的系统照原样。
+fn name_on_disk(part: &str, windows: bool) -> String {
+    if !windows || !leaves_folder_on_windows(part) {
+        return part.to_string();
+    }
+    let name = part.replace(':', "_");
+    let name = name.trim_end_matches(['.', ' ']);
+    if name.is_empty() { "_" } else { name }.to_string()
+}
+
 fn resolve_output_path(root: &Path, relative_path: &str) -> Result<PathBuf, String> {
     let mut target = root.to_path_buf();
     for part in normalize_relative_path(relative_path, false)?.split('/') {
-        target.push(part);
+        target.push(name_on_disk(part, cfg!(windows)));
     }
     let parent = target.parent().unwrap_or(root);
     fs::create_dir_all(parent).map_err(io_error)?;
@@ -789,6 +801,9 @@ mod tests {
         assert!(normalize_relative_path("../escape.txt", false).is_err());
         assert!(normalize_relative_path("/escape.txt", false).is_err());
         assert!(normalize_relative_path("C:/escape.txt", false).is_err());
+        assert_eq!(name_on_disk("C:evil.txt", true), "C_evil.txt");
+        assert_eq!(name_on_disk("...", true), "_");
+        assert_eq!(name_on_disk("12:30.txt", false), "12:30.txt");
         assert!(normalize_archive_entry_name("../escape.txt").is_err());
         assert!(normalize_archive_entry_name("C:/escape.txt").is_err());
         assert!(normalize_archive_entry_name("/escape.txt").is_err());
