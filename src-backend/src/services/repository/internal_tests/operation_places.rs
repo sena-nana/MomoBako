@@ -115,19 +115,23 @@ fn deleted_things_follow_their_folder() {
     }
 }
 
-/// 原来的文件夹已经没了，按原来的路径建回来；复制来的撤了再重做，也跟着文件夹走。
+/// 原来的文件夹已经没了，按它最后的名字建回来；复制来的撤了再重做，也跟着文件夹走。
 #[test]
 fn a_folder_that_is_gone_is_made_again() {
     let bench = Bench::new("operation-folder-gone");
     bench.delete(&["图/a.png"], None).expect("delete");
     bench.rename("图", "图片").expect("rename");
     bench.delete(&["图片"], None).expect("delete folder");
-    let operations = bench.operations();
-    assert_eq!(bench.back(&operations[0]).failures, []);
-    assert_eq!(bench.files()["图/a.png"], "图/a.png");
-    bench.assert_consistent("放回原路径");
-    assert_eq!(bench.back(&operations[2]).failures, []);
-    assert_eq!(bench.files()["图片/b.png"], "图/b.png");
+    let deletion = bench.operations()[0].clone();
+    assert_eq!(bench.back(&deletion).failures, []);
+    assert_eq!(bench.files()["图片/a.png"], "图/a.png");
+    bench.assert_consistent("单独放回");
+    // 文件夹整个放回时和它并到一起。
+    bench.trash("restoreAll", None).expect("restore");
+    let files = bench.files();
+    for name in ["a.png", "b.png", "内/c.png"] {
+        assert_eq!(files[&format!("图片/{name}")], format!("图/{name}"));
+    }
     bench.assert_consistent("文件夹也放回");
 
     let bench = Bench::new("operation-copy-followed");
@@ -135,16 +139,139 @@ fn a_folder_that_is_gone_is_made_again() {
     let copy = bench.operations()[0].clone();
     assert_eq!(bench.undo().failures, []);
     bench.rename("别处", "他处").expect("rename");
-    let redone = apply(
-        &bench.state,
-        &bench.repo_id,
-        OperationAction::Redo,
-        Some(&copy),
-    )
-    .expect("redo");
+    let action = OperationAction::Redo;
+    let redone = apply(&bench.state, &bench.repo_id, action, Some(&copy)).expect("redo");
     assert_eq!(redone.failures, []);
     assert_eq!(bench.files()["他处/a.png"], "图/a.png");
     assert!(!bench.folder.join("别处").exists());
+}
+
+/// 先删里面的一个，再删文件夹，上级又改了名：全部放回还在一起，撤、重做也不分开。
+#[test]
+fn things_deleted_one_after_another_come_back_together() {
+    let bench = Bench::new("operation-folder-nested");
+    bench.relocate(&["图"], "别处").expect("move");
+    bench.delete(&["别处/图/内/c.png"], None).expect("delete");
+    bench.delete(&["别处/图/内"], None).expect("delete");
+    bench.delete(&["别处/图"], None).expect("delete");
+    bench.rename("别处", "集").expect("rename");
+    let deleted = bench.files();
+    bench.trash("restoreAll", None).expect("restore");
+    let files = bench.files();
+    for name in ["a.png", "b.png", "内/c.png"] {
+        assert_eq!(files[&format!("集/图/{name}")], format!("图/{name}"));
+    }
+    assert!(!bench.folder.join("别处").exists());
+    bench.assert_consistent("全部放回");
+    assert_eq!(bench.asset("图/内/c.png").1, "synced");
+    let undone = bench.undo();
+    assert_eq!((undone.changed, &undone.failures[..]), (3, &[][..]));
+    assert_eq!(bench.files(), deleted);
+    assert_eq!(bench.redo().failures, []);
+    assert_eq!(bench.files(), files);
+    bench.assert_consistent("重做放回");
+}
+
+/// 删了整个文件夹、新建同名的再改名，程序里外都一样：旧的放回来还接得上自己的标签，新的带着自己的走。
+#[test]
+fn a_new_folder_of_the_same_name_leaves_old_records_behind() {
+    for outside in [false, true] {
+        for by_hand in [false, true] {
+            let case = format!("在外面改名：{outside} 手动：{by_hand}");
+            let bench = Bench::new("operation-same-name");
+            let inner = bench.folder_id("图/内");
+            bench.delete(&["图"], None).expect("delete");
+            let deletion = bench.operations()[0].clone();
+            // 新的里面也删过一个，它跟着新的走。
+            bench.put("图/大.txt", &"大".repeat(4096));
+            bench.put("图/新的.txt", "新的");
+            let newer: String =
+                bench.read("SELECT asset_id FROM assets WHERE path = '图/新的.txt'");
+            bench.delete(&["图/新的.txt"], None).expect("delete");
+            if outside {
+                fs::rename(bench.folder.join("图"), bench.folder.join("照片")).expect("rename");
+                bench.sync();
+            } else {
+                bench.rename("图", "照片").expect("rename");
+            }
+            assert_eq!(bench.asset("图/a.png").0, "图/a.png", "{case}");
+            let place = bench.read::<String>(&format!(
+                "SELECT path FROM assets WHERE asset_id = '{newer}'"
+            ));
+            assert_eq!(place, "照片/新的.txt", "{case}");
+            if by_hand {
+                bench.restore("图");
+            } else {
+                assert_eq!(bench.back(&deletion).failures, [], "{case}");
+            }
+            let files = bench.files();
+            assert!(files.contains_key("照片/大.txt"), "{case}");
+            for name in ["图/a.png", "图/b.png", "图/内/c.png"] {
+                assert_eq!(files.get(name).map(String::as_str), Some(name), "{case}");
+                assert_eq!(bench.asset(name), (name.into(), "synced".into()), "{case}");
+            }
+            bench.assert_consistent(&case);
+            assert_eq!(bench.folder_id("图/内"), inner, "{case}");
+            // 编号换过了，再收回去、再放回来也认得是它。
+            let id = match by_hand {
+                true => bench.operations().pop().expect("放回"),
+                false => deletion,
+            };
+            let there_and_back = match by_hand {
+                true => [OperationAction::Undo, OperationAction::Redo],
+                false => [OperationAction::Redo, OperationAction::Undo],
+            };
+            for action in there_and_back {
+                let done = apply(&bench.state, &bench.repo_id, action, Some(&id)).expect(&case);
+                assert_eq!(done.failures, [], "{case}");
+            }
+            assert_eq!(bench.files(), files, "{case}");
+            bench.assert_consistent(&case);
+        }
+    }
+}
+
+/// 回收站里写的「原来的位置」和放回去的地方是同一个，素材也认得。
+#[test]
+fn the_trash_shows_where_things_go_back_to() {
+    let bench = Bench::new("operation-trash-home");
+    bench.delete(&["图/a.png"], None).expect("delete");
+    bench.rename("图", "图片").expect("rename");
+    let request = FileBrowserRequest {
+        repo_id: bench.repo_id.clone(),
+        directory_path: Some("图".to_string()),
+        include_tree: Some(false),
+        special_location: Some("trash".to_string()),
+        offset: None,
+        limit: None,
+        sort: None,
+    };
+    let entries = bench
+        .state
+        .load_file_browser(request)
+        .expect("trash")
+        .entries;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].metadata["originalPath"], "图片/a.png");
+    assert_eq!(entries[0].metadata["title"], "图/a.png");
+    assert_eq!(entries[0].asset_id.as_deref(), Some(bench.id("图/a.png")));
+}
+
+/// 回收站里已经彻底没了的重做不成，不挡住后面能重做的。
+#[test]
+fn a_hopeless_redo_steps_out_of_the_way() {
+    let bench = Bench::new("operation-redo-hopeless");
+    bench.import("别处");
+    bench.rename("图/a.png", "新名.png").expect("rename");
+    bench.undo();
+    bench.undo();
+    bench.trash("empty", None).expect("empty");
+    let hopeless = bench.redo();
+    assert_eq!(hopeless.changed, 0);
+    assert_eq!(reasons(&hopeless), ["已经彻底删掉，回不来"; 3]);
+    let redone = bench.redo();
+    assert_eq!((redone.changed, redone.failures.len()), (1, 0));
+    assert!(bench.files().contains_key("图/新名.png"));
 }
 
 /// 一项也没重做成：没开始就取消的、目标被占的，记录都还在，之后还能重做。

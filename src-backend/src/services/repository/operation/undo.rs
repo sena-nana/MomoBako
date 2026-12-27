@@ -302,7 +302,7 @@ fn landed(direction: Direction) -> ItemState {
 }
 
 /// 走完以后这件事算什么状态，在撤销、重做的次序里排在哪。`order` 是重做以前排在哪：一项也没重做成时排回去，
-/// 等挡着的让开还能再重做。
+/// 等挡着的让开还能再重做；都彻底没了的不排。
 pub(super) fn conclude(
     connection: &Connection,
     header: &mut Header,
@@ -334,8 +334,19 @@ pub(super) fn conclude(
     } else {
         OperationState::Undone
     };
+    // 回收站里已经没了的再试也没有用，排回去只会挡住后面的。
+    let hopeless = [GONE_FOR_GOOD, LEFT_TRASH];
+    let worth_retrying = items.iter().any(|item| {
+        item.state == ItemState::Undone
+            && (own_folders || item.what != What::EmptyFolder)
+            && !item
+                .error
+                .as_deref()
+                .is_some_and(|error| hopeless.contains(&error))
+    });
     header.undone_sequence = match direction {
         Direction::Forward if left => None,
+        Direction::Forward if !worth_retrying => Some(0),
         Direction::Back if undone => Some(next_undone_sequence(connection)?),
         Direction::Forward => order.or(Some(0)),
         Direction::Back => Some(0),

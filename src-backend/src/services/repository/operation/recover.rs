@@ -213,6 +213,7 @@ fn settle_step(tx: &Transaction<'_>, site: &Site<'_>, item: &Item) -> Result<(),
     }
     site.record(tx, item, &from, &to)?;
     let mut item = item.clone();
+    site.note_returned_folder(tx, &mut item, &from, &to)?;
     item.state = settled;
     item.error = None;
     save_item(tx, &item).map_err(db_error)?;

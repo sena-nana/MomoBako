@@ -81,12 +81,15 @@ pub(super) fn forget_directory_tree(
 
 /// 整个文件夹从 `source` 到了 `target`：编号、里面各级文件夹的编号和自定义封面跟过去。
 ///
+/// `source` 以前删掉过、又新建了同名的时，跟着旧的那个进了回收站的不动，见 [`TrashedPlaces::went_with`]。
+///
 /// 改名的两半分两批报来时，旧的那半已经标成不见了，照样认：用这条路径最近的编号，里面的取同一批标的。
 pub(super) fn relocate_folder(
     connection: &Connection,
     repo_id: &str,
     source: &str,
     target: &str,
+    trashed: &mut TrashedPlaces<'_>,
 ) -> Result<(), rusqlite::Error> {
     if source == target {
         return Ok(());
@@ -108,30 +111,69 @@ pub(super) fn relocate_folder(
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    // 里面以前删掉的文件夹也跟着改路径，和删掉的素材记录一样，放回来时还认得。改编号之前先挑好，
+    // 免得拿搬了一半的位置去认。
+    let missing = connection
+        .prepare_cached(
+            r#"
+            SELECT folder_id, path FROM folder_ids
+            WHERE repo_id = ?1 AND missing_since IS NOT NULL AND path >= ?2 AND path < ?3
+            "#,
+        )?
+        .query_map([repo_id, &from, &to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let along = moving.iter().map(|(folder_id, _)| folder_id.as_str());
+    let along = along.collect::<HashSet<_>>();
+    let mut missing_along = Vec::new();
+    for (folder_id, path) in missing {
+        if !along.contains(folder_id.as_str()) && !trashed.went_with(connection, &path, source)? {
+            missing_along.push((folder_id, path));
+        }
+    }
     let now = now_rfc3339();
+    let mut changed = Vec::new();
     for (folder_id, path) in moving {
         let path = format!("{target}{}", &path[source.len()..]);
         // 那里已经有编号的话是新建时给的，搬过来的这个才是用户认得的。
-        connection.execute(
-            r#"
-            UPDATE folder_ids SET missing_since = ?3
-            WHERE repo_id = ?1 AND path = ?2 AND missing_since IS NULL
-            "#,
-            [repo_id, &path, &now],
-        )?;
+        let replaced = connection
+            .prepare_cached(
+                r#"
+                UPDATE folder_ids SET missing_since = ?3
+                WHERE repo_id = ?1 AND path = ?2 AND missing_since IS NULL
+                RETURNING folder_id
+                "#,
+            )?
+            .query_map([repo_id, &path, &now], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        changed.extend(replaced.into_iter().map(|folder_id| {
+            let path = path.clone();
+            (
+                folder_id,
+                RecordedFolder {
+                    path,
+                    missing: true,
+                },
+            )
+        }));
         connection.execute(
             "UPDATE folder_ids SET path = ?2, last_seen_at = ?3, missing_since = NULL WHERE folder_id = ?1",
             [&folder_id, &path, &now],
         )?;
+        let missing = false;
+        changed.push((folder_id, RecordedFolder { path, missing }));
     }
-    // 里面以前删掉的文件夹也跟着改路径，和删掉的素材记录一样，放回来时还认得。
-    connection.execute(
-        r#"
-        UPDATE folder_ids SET path = ?5 || substr(path, length(?2) + 1)
-        WHERE repo_id = ?1 AND missing_since IS NOT NULL AND path >= ?3 AND path < ?4
-        "#,
-        [repo_id, source, &from, &to, target],
-    )?;
+    for (folder_id, path) in missing_along {
+        let path = format!("{target}{}", &path[source.len()..]);
+        connection.execute(
+            "UPDATE folder_ids SET path = ?2 WHERE folder_id = ?1",
+            [&folder_id, &path],
+        )?;
+        let missing = true;
+        changed.push((folder_id, RecordedFolder { path, missing }));
+    }
+    trashed.follow(changed);
     connection.execute(
         r#"
         UPDATE OR REPLACE entry_thumbnails
@@ -197,32 +239,51 @@ pub(super) fn folder_id_at(
         .optional()
 }
 
-/// 从 `original` 删掉的东西现在该放回哪里。当时所在的文件夹（`folder_id`）改了名、挪了位置就跟过去；
-/// 它已经不在了，或者没有记过编号，还是原来的路径。
+/// 编号记着的文件夹路径。它现在不在也算：里面删掉的东西和它自己都往这里放回，才不会分开。
+pub(super) struct RecordedFolder {
+    pub(super) path: String,
+    pub(super) missing: bool,
+}
+
+/// 全部编号和记着的路径，一次读出来，成批算位置时用。
+pub(super) fn recorded_folders(
+    connection: &Connection,
+    repo_id: &str,
+) -> Result<HashMap<String, RecordedFolder>, rusqlite::Error> {
+    connection
+        .prepare_cached(
+            "SELECT folder_id, path, missing_since IS NOT NULL FROM folder_ids WHERE repo_id = ?1",
+        )?
+        .query_map([repo_id], |row| {
+            let (path, missing) = (row.get(1)?, row.get(2)?);
+            Ok((row.get(0)?, RecordedFolder { path, missing }))
+        })?
+        .collect()
+}
+
+/// 从 `original` 删掉的东西现在该放回哪里：`folder` 是当时所在的文件夹现在记着的路径，没有记过编号的是原路径。
+pub(super) fn home_in(folder: Option<&str>, original: &str) -> String {
+    match folder {
+        Some(folder) => join_relative_path(folder, operation::entry_name(original)),
+        None => original.to_string(),
+    }
+}
+
+/// 只算一项时用的 [`home_in`]，按文件夹编号查。
 pub(super) fn home_now(
     connection: &Connection,
     repo_id: &str,
-    repo_root: &Path,
     folder_id: Option<&str>,
     original: &str,
 ) -> Result<String, rusqlite::Error> {
-    let Some(folder_id) = folder_id else {
-        return Ok(original.to_string());
+    let folder = match folder_id {
+        Some(folder_id) => connection
+            .prepare_cached("SELECT path FROM folder_ids WHERE repo_id = ?1 AND folder_id = ?2")?
+            .query_row([repo_id, folder_id], |row| row.get::<_, String>(0))
+            .optional()?,
+        None => None,
     };
-    let folder = connection
-        .prepare_cached(
-            r#"
-            SELECT path FROM folder_ids
-            WHERE repo_id = ?1 AND folder_id = ?2 AND missing_since IS NULL
-            "#,
-        )?
-        .query_row([repo_id, folder_id], |row| row.get::<_, String>(0))
-        .optional()?
-        .filter(|folder| repo_root.join(folder).is_dir());
-    Ok(match folder {
-        Some(folder) => join_relative_path(&folder, operation::entry_name(original)),
-        None => original.to_string(),
-    })
+    Ok(home_in(folder.as_deref(), original))
 }
 
 /// 让编号和 `directories` 对上：没见过的给编号，不见了的记下时间。

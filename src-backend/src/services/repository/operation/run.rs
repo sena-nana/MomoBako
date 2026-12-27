@@ -323,7 +323,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         #[cfg(test)]
         test_support::operation_crash_point("recorded");
         if self.site.is_local() {
-            self.prepare_parent(&to, direction)?;
+            self.prepare_parent(&from, &to, direction)?;
         }
         self.site.relocate(&from, &to)?;
         if self.reuses_places && self.site.is_local() {
@@ -362,17 +362,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             return Ok(());
         }
         if item.what == What::Folder && load_contents(self.connection, item)?.is_none() {
-            match contents_of(&self.site.absolute(from)) {
-                Ok(contents) => save_contents(self.connection, item, &contents)?,
-                // 里面有读不了的也要能放回去，只是撤的时候没有东西可比。
-                Err(error) => log_operation(
-                    "warn",
-                    "contentsUnread",
-                    "放回文件夹以前没能看清里面有什么，撤销时会整个收走。",
-                    self.site.repo_id(),
-                    serde_json::json!({ "path": from, "error": error }),
-                ),
-            }
+            let contents = contents_of(&self.site.absolute(from));
+            save_contents(self.connection, item, &contents)?;
         }
         if let Some(Place::Path { stamp, .. }) = &mut item.after {
             if stamp.is_none() {
@@ -418,14 +409,22 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// 终点的上级文件夹可能已经被删了。往前做时要用的文件夹都单独登记过，不在就是真的没了。
-    fn prepare_parent(&mut self, to: &Place, direction: Direction) -> Result<(), String> {
+    fn prepare_parent(
+        &mut self,
+        from: &Place,
+        to: &Place,
+        direction: Direction,
+    ) -> Result<(), String> {
+        let returns = matches!(from, Place::Trash { .. })
+            || direction == Direction::Back
+            || self.failed == ItemState::Undone;
         let absolute = self.site.absolute(to);
         let Some(parent) = absolute.parent().filter(|parent| !parent.exists()) else {
             return Ok(());
         };
         match to {
             Place::Trash { .. } => fs::create_dir_all(parent).map_err(io_error),
-            _ if direction == Direction::Back || self.failed == ItemState::Undone => {
+            _ if returns => {
                 fs::create_dir_all(parent).map_err(io_error)?;
                 let folder = parent_relative_path(to.library_path().unwrap_or_default());
                 self.write_folder(&folder)
@@ -445,10 +444,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         item.error = None;
         let tx = self.connection.transaction().map_err(db_error)?;
         self.site.record(&tx, &item, &from, &to)?;
-        if let (What::Folder, "", Place::Path { path, .. }) = (item.what, &item.target[..], &to) {
-            // 从回收站放回的文件夹到这时才有编号，撤的时候靠它认是不是同一个。
-            item.target = self.site.target_at(&tx, path, true)?;
-        }
+        self.site.note_returned_folder(&tx, &mut item, &from, &to)?;
         save_item(&tx, &item).map_err(db_error)?;
         tx.commit().map_err(db_error)?;
         self.items[index] = item;
@@ -630,7 +626,7 @@ pub(super) fn note_added(
         let contents = match placed {
             Some(placed) => placed,
             None => {
-                let mut contents = contents_of(&absolute)?;
+                let mut contents = contents_of(&absolute);
                 // 断电以前报过一部分的，那些以当时的为准。
                 contents.extend(load_contents(connection, item)?.unwrap_or_default());
                 contents

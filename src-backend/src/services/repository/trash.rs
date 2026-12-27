@@ -25,6 +25,175 @@ pub(super) fn save_trash_manifest(
     fs::write(repository_trash_manifest_path(repo_root), manifest_json).map_err(io_error)
 }
 
+/// 回收站清单，原来的位置换成现在该放回的位置：当时的文件夹改了名、挪了位置就跟过去。
+pub(super) fn load_trash_manifest_now(
+    connection: &Connection,
+    repo_id: &str,
+    repo_root: &Path,
+) -> Result<TrashManifest, String> {
+    let mut manifest = load_trash_manifest(repo_root)?;
+    let folders = folders::recorded_folders(connection, repo_id).map_err(db_error)?;
+    for entry in &mut manifest.entries {
+        let folder = entry.folder_id.as_ref().and_then(|id| folders.get(id));
+        let folder = folder.map(|folder| folder.path.as_str());
+        entry.original_path = folders::home_in(folder, &entry.original_path);
+    }
+    Ok(manifest)
+}
+
+/// 回收站里的东西各是从哪里、哪一次删的。
+///
+/// 删掉整个文件夹以后又新建一个同名的，两边的旧记录路径看上去一样。新的改名时，跟着旧的进了回收站的要
+/// 留在原处，等旧的放回来接上。
+///
+/// 清单和文件夹编号等真有旧记录要分时才读，一次改名或同步里最多读一遍；搬过的文件夹由
+/// [`TrashedPlaces::follow`] 跟上。
+pub(super) struct TrashedPlaces<'a> {
+    repo_id: &'a str,
+    repo_root: &'a Path,
+    listed: Option<ListedPlaces>,
+}
+
+/// 读出来的清单，按现在该放回的位置排好。
+#[derive(Default)]
+struct ListedPlaces {
+    trash_root: PathBuf,
+    /// 清单里的各项，越靠后删得越晚。
+    entries: Vec<TrashManifestEntry>,
+    /// 该放回的位置 → 从那里删掉的是第几项。
+    by_home: HashMap<String, Vec<usize>>,
+    /// 文件夹编号 → 从它里面删掉的是第几项。
+    by_folder: HashMap<String, Vec<usize>>,
+    folders: HashMap<String, folders::RecordedFolder>,
+}
+
+impl<'a> TrashedPlaces<'a> {
+    pub(super) fn new(repo_id: &'a str, repo_root: &'a Path) -> Self {
+        Self {
+            repo_id,
+            repo_root,
+            listed: None,
+        }
+    }
+
+    /// 停在 `path` 上的已删除的记录，是不是跟着 `folder`（或它的上级）整个进了回收站的。
+    pub(super) fn went_with(
+        &mut self,
+        connection: &Connection,
+        path: &str,
+        folder: &str,
+    ) -> Result<bool, rusqlite::Error> {
+        let listed = match self.listed.take() {
+            Some(listed) => listed,
+            None => ListedPlaces::read(connection, self.repo_id, self.repo_root)?,
+        };
+        Ok(self.listed.insert(listed).went_with(path, folder))
+    }
+
+    /// 这些编号记着的文件夹改过了：从里面删掉的，该放回的位置跟着变。还没读过的不用管，读的时候就是新的。
+    pub(super) fn follow(
+        &mut self,
+        changed: impl IntoIterator<Item = (String, folders::RecordedFolder)>,
+    ) {
+        let Some(listed) = &mut self.listed else {
+            return;
+        };
+        for (folder_id, folder) in changed {
+            listed.follow(folder_id, folder);
+        }
+    }
+}
+
+impl ListedPlaces {
+    fn read(
+        connection: &Connection,
+        repo_id: &str,
+        repo_root: &Path,
+    ) -> Result<Self, rusqlite::Error> {
+        #[cfg(test)]
+        test_support::note_trashed_places_read();
+        let manifest = load_trash_manifest(repo_root).unwrap_or_else(|error| {
+            // 清单坏了也要能改名，只是分不出哪些跟着旧文件夹走了。
+            crate::app_log!(
+                "error",
+                "repository.trash",
+                "readManifestFailed",
+                "回收站清单读不出来，改名时分不出旧记录是哪一次删的。",
+                serde_json::json!({ "repoId": repo_id, "error": error })
+            );
+            TrashManifest::default()
+        });
+        if manifest.entries.is_empty() {
+            return Ok(Self::default());
+        }
+        let mut listed = Self {
+            trash_root: repository_trash_dir(repo_root),
+            entries: manifest.entries,
+            folders: folders::recorded_folders(connection, repo_id)?,
+            ..Self::default()
+        };
+        let homes = listed.entries.iter().map(|entry| listed.home(entry));
+        for (order, home) in homes.collect::<Vec<_>>().into_iter().enumerate() {
+            listed.by_home.entry(home).or_default().push(order);
+            if let Some(folder_id) = &listed.entries[order].folder_id {
+                let inside = listed.by_folder.entry(folder_id.clone()).or_default();
+                inside.push(order);
+            }
+        }
+        Ok(listed)
+    }
+
+    /// 这一项现在该放回哪里。
+    fn home(&self, entry: &TrashManifestEntry) -> String {
+        let folder = entry.folder_id.as_ref().and_then(|id| self.folders.get(id));
+        let folder = folder.map(|folder| folder.path.as_str());
+        folders::home_in(folder, &entry.original_path)
+    }
+
+    fn follow(&mut self, folder_id: String, folder: folders::RecordedFolder) {
+        let inside = self.by_folder.get(&folder_id).cloned().unwrap_or_default();
+        for order in &inside {
+            let home = self.home(&self.entries[*order]);
+            if let Some(there) = self.by_home.get_mut(&home) {
+                there.retain(|other| other != order);
+            }
+        }
+        self.folders.insert(folder_id, folder);
+        for order in inside {
+            let home = self.home(&self.entries[order]);
+            self.by_home.entry(home).or_default().push(order);
+        }
+    }
+
+    /// 算法：从 `path` 往上每一级找从那里删掉的，回收站里真有这一样东西的才算，几次都有的认最近一次。那一次
+    /// 删的是 `folder` 或它的上级，就是；删的是里面的某一样，就看那一样当时所在的文件夹后来有没有跟着进去。
+    fn went_with(&self, path: &str, folder: &str) -> bool {
+        let levels =
+            std::iter::successors(Some(path), |path| path.rfind('/').map(|end| &path[..end]));
+        let last = levels
+            .filter_map(|home| Some((home, relative_suffix(path, home)?, self.by_home.get(home)?)))
+            .flat_map(|(home, inside, orders)| {
+                orders
+                    .iter()
+                    .filter(move |order| {
+                        let there = join_relative_path(&self.entries[**order].trash_path, &inside);
+                        operation::occupied(&self.trash_root.join(there))
+                    })
+                    .map(move |order| (*order, home))
+            })
+            .max_by_key(|(order, _)| *order);
+        let Some((order, home)) = last else {
+            return false;
+        };
+        if trash_path_matches_or_descends(folder, home) {
+            return true;
+        }
+        let parent = self.entries[order].folder_id.as_ref();
+        let parent = parent.and_then(|id| self.folders.get(id));
+        parent.is_some_and(|parent| parent.missing && self.went_with(&parent.path, folder))
+    }
+}
+
 pub(super) fn trash_path_matches_or_descends(path: &str, ancestor: &str) -> bool {
     path == ancestor || path.starts_with(&format!("{ancestor}/"))
 }
@@ -127,17 +296,7 @@ pub(super) fn trash_restore_plan(
     only: Option<&str>,
 ) -> Result<RestorePlan, String> {
     let trash_root = repository_trash_dir(repo_root);
-    let mut manifest = load_trash_manifest(repo_root)?;
-    for entry in &mut manifest.entries {
-        entry.original_path = folders::home_now(
-            connection,
-            repo_id,
-            repo_root,
-            entry.folder_id.as_deref(),
-            &entry.original_path,
-        )
-        .map_err(db_error)?;
-    }
+    let manifest = load_trash_manifest_now(connection, repo_id, repo_root)?;
     let mut wanted = match only {
         Some(trash_path) => {
             if !resolve_trash_relative_path(&trash_root, trash_path)?.exists() {
@@ -172,6 +331,8 @@ pub(super) fn trash_restore_plan(
     for (trash_path, original) in wanted {
         plan_restore(repo_root, &trash_root, trash_path, original, &mut plan)?;
     }
+    // 先放外层的文件夹，再放以前从它里面单独删掉的；反过来外层的位置就被占了。
+    plan.moves.sort_by(|(_, left), (_, right)| left.cmp(right));
     Ok(plan)
 }
 
@@ -210,4 +371,75 @@ fn plan_restore(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 文件夹一个接一个搬走，边搬边跟上的，和每搬一个重新读一遍的一样。
+    #[test]
+    fn following_moves_matches_reading_again() {
+        let root = std::env::temp_dir().join(format!("momobako-places-{}", std::process::id()));
+        let connection = Connection::open_in_memory().expect("库");
+        connection
+            .execute_batch(REPOSITORY_SCHEMA_SQL)
+            .expect("建表");
+        connection
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO folder_ids (folder_id, repo_id, path, last_seen_at, missing_since) VALUES
+                 ('外', 'r', 'a', '1', NULL), ('内', 'r', 'a/in', '1', NULL),
+                 ('旧内', 'r', 'a/in', '1', '2'), ('没了', 'r', 'a/in/gone', '1', '2'),
+                 ('占着', 'r', 'b/in', '1', NULL), ('无关', 'r', 'a_', '1', NULL);",
+            )
+            .expect("编号");
+        let entries = [
+            ("a/x", Some("外")),
+            ("a/in/x", Some("内")),
+            ("a/in/x", Some("旧内")),
+            ("a/in/gone", Some("内")),
+            ("a/in/gone/y", Some("没了")),
+            ("b/in/x", Some("占着")),
+            ("a_/x", Some("无关")),
+            ("a/x", None),
+        ];
+        let entries = entries.iter().enumerate().map(|(order, (path, folder))| {
+            let there = root.join(".momo/trash").join(order.to_string());
+            fs::create_dir_all(there).expect("回收站");
+            TrashManifestEntry {
+                original_path: path.to_string(),
+                trash_path: order.to_string(),
+                folder_id: folder.map(str::to_string),
+                deleted_at: "1".to_string(),
+                kind: "directory".to_string(),
+            }
+        });
+        let entries = entries.collect();
+        save_trash_manifest(&root, &TrashManifest { entries }).expect("清单");
+
+        let state = |listed: &ListedPlaces| {
+            let mut homes = BTreeMap::new();
+            for (home, orders) in &listed.by_home {
+                let mut orders = orders.clone();
+                orders.sort_unstable();
+                if !orders.is_empty() {
+                    homes.insert(home.clone(), orders);
+                }
+            }
+            let folders = listed.folders.iter();
+            let folders =
+                folders.map(|(id, folder)| (id.clone(), (folder.path.clone(), folder.missing)));
+            (homes, folders.collect::<BTreeMap<_, _>>())
+        };
+        let mut places = TrashedPlaces::new("r", &root);
+        places.went_with(&connection, "a/x", "a").expect("先读出来");
+        for (source, target) in [("a/in", "c/in2"), ("a", "b"), ("c/in2", "b/in")] {
+            folders::relocate_folder(&connection, "r", source, target, &mut places).expect("搬");
+            let again = ListedPlaces::read(&connection, "r", &root).expect("重读");
+            let followed = places.listed.as_ref().expect("读过");
+            assert_eq!(state(followed), state(&again), "{source} → {target}");
+        }
+        fs::remove_dir_all(root).expect("cleanup");
+    }
 }

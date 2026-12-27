@@ -96,6 +96,7 @@ pub(super) fn load_cached_directory_entries(
         })
         .collect::<Vec<_>>();
 
+    let (from, to) = folders::below(current_path);
     let mut stmt = connection
         .prepare(
             r#"
@@ -115,14 +116,14 @@ pub(super) fn load_cached_directory_entries(
           AND status != 'deleted'
           AND (
             (?2 = '' AND INSTR(path, '/') = 0)
-            OR (?2 != '' AND path LIKE (?2 || '/%') AND SUBSTR(path, LENGTH(?2) + 2) NOT LIKE '%/%')
+            OR (?2 != '' AND path >= ?3 AND path < ?4 AND INSTR(SUBSTR(path, LENGTH(?3) + 1), '/') = 0)
           )
         ORDER BY filename COLLATE NOCASE
         "#,
         )
         .map_err(db_error)?;
     let file_entries = stmt
-        .query_map(params![repo_id, current_path], |row| {
+        .query_map([repo_id, current_path, &from, &to], |row| {
             Ok(FileSystemEntry {
                 path: row.get(0)?,
                 name: row.get(1)?,
@@ -462,7 +463,14 @@ pub(in super::super) fn load_file_browser(
             load_entry_thumbnail_map(&connection, &request.repo_id).map_err(db_error)?,
         )?;
         let entries = if repository_supports_local_root_access(&repo) {
-            list_trash_directory_entries(&repo_root, &current_path, &asset_map, &thumbnail_map)?
+            list_trash_directory_entries(
+                &connection,
+                &request.repo_id,
+                &repo_root,
+                &current_path,
+                &asset_map,
+                &thumbnail_map,
+            )?
         } else {
             let source_entries =
                 load_source_trash_entries(&connection, &request.repo_id).map_err(db_error)?;
