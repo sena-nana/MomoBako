@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 mod cancellation_tests;
+mod lanes;
 mod operations;
 mod protocols;
 mod task_runtime;

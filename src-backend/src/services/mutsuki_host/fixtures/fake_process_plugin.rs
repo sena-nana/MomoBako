@@ -254,16 +254,47 @@ fn export(line: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 假的下载：在给的文件夹里写一个文件。名字带「外面」时报一个不在那里的文件。
+/// 假的下载：在给的文件夹里写文件。名字是「外面」时报一个不在那里的，「文件夹」和「同名」写成几层，「空」只留
+/// 半截的、什么也不报，「慢」过一会儿才写。
 fn download(line: &str) -> String {
     let folder = value(line, "path").unwrap().replace("\\\\", "\\");
-    let place = std::path::Path::new(&folder).join("歌.mp3");
-    std::fs::write(&place, "下载的").unwrap();
-    let place = match value(line, "name") {
-        Some("外面") => std::env::current_exe().unwrap(),
-        _ => place,
+    let folder = std::path::Path::new(&folder);
+    let write = |name: &str| {
+        let place = folder.join(name);
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        std::fs::write(&place, "下载的").unwrap();
+        place
     };
-    format!("{{\"completed\":[{{\"paths\":[\"{}\"]}}]}}", place.to_str().unwrap().replace('\\', "\\\\"))
+    let places = match value(line, "name") {
+        Some("外面") => {
+            write("歌.mp3");
+            vec![std::env::current_exe().unwrap()]
+        }
+        Some("文件夹") => {
+            write("碟二/半截.part");
+            write("临时/半截.part");
+            vec![write("碟二/歌.mp3"), write("封面.jpg")]
+        }
+        Some("同名") => {
+            let name = folder.file_name().unwrap().to_str().unwrap();
+            vec![write(&format!("{name}/歌.mp3"))]
+        }
+        Some("空") => {
+            write("半截.part");
+            Vec::new()
+        }
+        Some("慢") => {
+            std::fs::write(folder.join("开始了"), "").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            vec![write("歌.mp3")]
+        }
+        _ => vec![write("歌.mp3")],
+    };
+    let places = places.iter().map(|place| {
+        format!("\"{}\"", place.to_str().unwrap().replace('\\', "\\\\"))
+    });
+    let places = places.collect::<Vec<_>>().join(",");
+    format!("{{\"completed\":[{{\"paths\":[{places}]}}]}}")
 }
 
 /// 默认元数据：一批里有名字带 `crash` 的就退出，名字带「拼图」的说有哪几张图能拼，别的都填上歌手。

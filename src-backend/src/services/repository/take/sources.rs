@@ -1,7 +1,7 @@
 //! 要取的东西在本机的哪儿：资源库里的文件和文件夹、压缩包里的、别处的本机文件，和要先下载的在线条目。
 //!
-//! 磁盘上找不到的一起问一次库：文件按路径成批查，文件夹查一段区间，都用得上索引。要下载的先只记下，由写的那边
-//! 一件一件下。
+//! 磁盘上找不到的一起问一次库：文件按路径成批查，文件夹查一段区间，都用得上索引。要下载的先只记下
+//! （[`Fetch`]），由写的那边一件一件下。
 
 use super::*;
 use crate::services::mutsuki_host::OpenArchive;
@@ -19,7 +19,7 @@ pub(super) struct Place {
     pub(super) kind: PlaceKind,
     /// 文件在这个压缩包的临时目录里，拿着它就不会被删；包关掉以后文件跟着没，所以不能直接交给别人。
     pub(super) lent: Option<Arc<OpenArchive>>,
-    bounds: Bounds,
+    pub(super) bounds: Bounds,
 }
 
 pub(super) enum PlaceKind {
@@ -31,7 +31,7 @@ pub(super) enum PlaceKind {
 
 /// 里面的链接最远能指到哪。
 #[derive(Clone)]
-enum Bounds {
+pub(super) enum Bounds {
     /// 资源库里面，除了宿主自己的数据。
     Library(PathBuf),
     /// 选中的这个文件夹里面。
@@ -42,20 +42,6 @@ enum Bounds {
 pub(super) enum Found {
     Here(Place),
     Fetch(Fetch),
-}
-
-/// 本机没有、来源插件能下载的一项。
-pub(super) struct Fetch {
-    pub(super) path: String,
-    download: TakeDownload,
-    /// 库里记的大小，不一定有。
-    pub(super) bytes: u64,
-}
-
-/// 下载好的一项，都在 `folder` 里。
-pub(super) struct Fetched {
-    pub(super) folder: PathBuf,
-    pub(super) places: Vec<Place>,
 }
 
 /// 一个要交出去的文件。
@@ -87,7 +73,7 @@ impl Known {
 }
 
 pub(super) struct Finder<'a> {
-    pub(super) state: &'a RepositoryState,
+    pub(super) state: &'a Arc<RepositoryState>,
     pub(super) repo: &'a RepositoryRecord,
     pub(super) staging: &'a Staging,
     pub(super) cancellation: &'a dyn CancellationCheck,
@@ -96,7 +82,7 @@ pub(super) struct Finder<'a> {
 
 impl<'a> Finder<'a> {
     pub(super) fn new(
-        state: &'a RepositoryState,
+        state: &'a Arc<RepositoryState>,
         repo: &'a RepositoryRecord,
         staging: &'a Staging,
         cancellation: &'a dyn CancellationCheck,
@@ -184,13 +170,9 @@ impl<'a> Finder<'a> {
     }
 
     fn place(&self, source: String, kind: PlaceKind, bounds: Bounds) -> Place {
-        let name = match source.rsplit('/').next() {
-            Some(name) if !name.is_empty() => name.to_string(),
-            _ => self.repo.summary.name.clone(),
-        };
         Place {
+            name: Place::name_of(&source, self.repo),
             source,
-            name,
             kind,
             lent: None,
             bounds,
@@ -227,12 +209,13 @@ impl<'a> Finder<'a> {
         failed: &mut Vec<TakeFailure>,
     ) -> Result<Found, String> {
         let online = !repository_supports_local_read_access(self.repo);
-        let fetch = |path: String, bytes: u64| {
+        let fetch = |path: String, bytes: u64, folder: bool| {
             download.map(|download| {
                 Found::Fetch(Fetch {
                     path,
                     download: download.clone(),
                     bytes,
+                    folder,
                 })
             })
         };
@@ -243,7 +226,7 @@ impl<'a> Finder<'a> {
                     let place = self.place(path, PlaceKind::File(file), Bounds::Itself);
                     Ok(Found::Here(place))
                 }
-                Err(reason) => fetch(path, bytes).ok_or(reason),
+                Err(reason) => fetch(path, bytes, false).ok_or(reason),
             };
         }
         let below = self.below(&path)?;
@@ -259,7 +242,8 @@ impl<'a> Finder<'a> {
             }
         }
         if files.is_empty() || !missing.is_empty() {
-            if let Some(fetch) = fetch(path.clone(), bytes) {
+            let folder = !files.is_empty() || !missing.is_empty();
+            if let Some(fetch) = fetch(path.clone(), bytes, folder) {
                 return Ok(fetch);
             }
         }
@@ -339,55 +323,6 @@ impl<'a> Finder<'a> {
         let rows = rows.map_err(db_error)?.collect::<Result<Vec<_>, _>>();
         rows.map_err(db_error)
     }
-
-    /// 用来源插件自己的下载动作取到暂存目录。
-    pub(super) fn download(&self, fetch: &Fetch) -> Result<Fetched, String> {
-        let Fetch { path, download, .. } = fetch;
-        let folder = self.staging.work_folder()?;
-        let mut payload = download.payload.clone();
-        let target = payload
-            .as_object_mut()
-            .ok_or_else(|| "下载动作的参数不对".to_string())?;
-        target.insert(
-            "destination".to_string(),
-            serde_json::json!({ "kind": "localFolder", "path": folder }),
-        );
-        // 凭据只给管着这个库的插件，别的插件的动作不带资源库。
-        let own = download.plugin_id == self.repo.summary.backend.plugin_id;
-        let reply = self.state.call_plugin(PluginCallRequest {
-            plugin_id: download.plugin_id.clone(),
-            method: download.method.clone(),
-            repository_id: own.then(|| self.repo.summary.repo_id.clone()),
-            payload,
-        })?;
-        let reply = serde_json::to_value(reply).map_err(json_error)?;
-        let mut places = Vec::new();
-        for file in downloaded_paths(&reply) {
-            let file = PathBuf::from(file);
-            // 只收真的写进暂存目录的，插件报别处的文件不交出去。
-            Bounds::Itself.hold(&folder, &file)?;
-            let Some(name) = file
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-            else {
-                continue;
-            };
-            places.push(Place {
-                source: path.to_string(),
-                name,
-                kind: match file.is_dir() {
-                    true => PlaceKind::Folder(file),
-                    false => PlaceKind::File(file),
-                },
-                lent: None,
-                bounds: Bounds::Itself,
-            });
-        }
-        if places.is_empty() {
-            return Err("插件没有交回下载的文件".to_string());
-        }
-        Ok(Fetched { folder, places })
-    }
 }
 
 enum Step {
@@ -398,7 +333,7 @@ enum Step {
 
 impl Bounds {
     /// 顺着链接走到底还在许可的范围里。`folder` 是选中的文件夹。
-    fn hold(&self, folder: &Path, file: &Path) -> Result<(), String> {
+    pub(super) fn hold(&self, folder: &Path, file: &Path) -> Result<(), String> {
         let real = file.canonicalize().map_err(io_error)?;
         match self {
             Self::Library(root) => {
@@ -421,25 +356,15 @@ impl Bounds {
     }
 }
 
-/// 插件报的文件：`paths`，和一批里每首的 `completed[].paths`。结果可能包在 `payload` 里。
-fn downloaded_paths(reply: &serde_json::Value) -> Vec<String> {
-    let reply = reply.get("payload").unwrap_or(reply);
-    let list = |value: &serde_json::Value| {
-        let paths = value.get("paths").and_then(|paths| paths.as_array());
-        let paths = paths.into_iter().flatten();
-        paths
-            .filter_map(|path| path.as_str().map(str::to_string))
-            .collect::<Vec<_>>()
-    };
-    let mut paths = list(reply);
-    let completed = reply.get("completed").and_then(|items| items.as_array());
-    paths.extend(completed.into_iter().flatten().flat_map(list));
-    let mut seen = HashSet::new();
-    paths.retain(|path| seen.insert(path.clone()));
-    paths
-}
-
 impl Place {
+    /// 路径最后一段，整个资源库用资源库的名字。
+    pub(super) fn name_of(path: &str, repo: &RepositoryRecord) -> String {
+        match path.rsplit('/').next() {
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => repo.summary.name.clone(),
+        }
+    }
+
     /// 整个交出去，不进文件夹里看。
     pub(super) fn whole(&self) -> Vec<TakenFile> {
         let file = |source: String, path: &Path| TakenFile {

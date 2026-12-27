@@ -851,7 +851,7 @@ impl FilesState {
         }
     }
 
-    /// [`Self::listed_rows`] 现在是第几版。一样时行没变过，照它算出来的东西接着用。
+    /// [`Self::listed_rows`] 现在是第几版。一样时除了缩略图没变过，用不着缩略图的接着用上次算的。
     pub(super) fn listed_version(&self, ctx: &FileContext) -> ListedVersion {
         let rows = if ctx.smart_folder {
             &self.virtual_rows
@@ -861,8 +861,7 @@ impl FilesState {
             &self.rows
         };
         ListedVersion {
-            rows: rows.version(),
-            edits: rows.edits().len(),
+            facts: rows.facts(),
             hidden: self.library_rows == LibraryRows::Hidden,
             view: ctx.smart_folder.then(|| self.view_version()).flatten(),
         }

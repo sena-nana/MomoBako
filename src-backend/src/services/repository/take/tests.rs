@@ -10,7 +10,7 @@ const RED: Rgb<u8> = Rgb([220, 30, 30]);
 const BLUE: Rgb<u8> = Rgb([30, 30, 220]);
 
 struct Shelf {
-    state: RepositoryState,
+    state: Arc<RepositoryState>,
     root: PathBuf,
     library: PathBuf,
     repo_id: String,
@@ -36,7 +36,7 @@ impl Shelf {
         };
         state.sync_repository(request).unwrap();
         Self {
-            state,
+            state: Arc::new(state),
             root,
             library,
             repo_id,
@@ -698,6 +698,42 @@ fn another_library_is_no_destination_either() {
     let error = shelf.run(shelf.request(&["a.txt"], target)).unwrap_err();
     assert!(error.contains("在资源库「"), "{error}");
     assert!(!other.join("导出").exists());
+}
+
+/// 盯着的文件夹里也不行，暂停着的一样：继续以后会把它们收走。
+#[test]
+fn a_watched_folder_is_no_destination() {
+    let shelf = Shelf::new("take-watched", &[("a.txt", b"one")]);
+    let watched = shelf.root.join("下载");
+    fs::create_dir_all(&watched).unwrap();
+    let rule = |rule_id: Option<String>, paused| WatchRuleRequest {
+        rule_id,
+        repo_id: shelf.repo_id.clone(),
+        source_path: watched.display().to_string(),
+        paused,
+        ..WatchRuleRequest::default()
+    };
+    let export = |path: PathBuf| {
+        let target = TakeTarget::Folder {
+            path: path.display().to_string(),
+            naming: TakeNaming::Original,
+            metadata: false,
+        };
+        shelf.run(shelf.request(&["a.txt"], target))
+    };
+    let id = shelf.state.save_watch_rule(rule(None, false)).unwrap();
+    for paused in [false, true] {
+        let request = rule(Some(id.clone()), paused);
+        shelf.state.save_watch_rule(request).unwrap();
+        for place in [watched.clone(), watched.join("还没有").join("交付")] {
+            let error = export(place).unwrap_err();
+            assert!(error.contains("盯着的文件夹"), "{error}");
+        }
+        assert!(names(&watched).is_empty());
+    }
+    export(shelf.root.join("下载好的")).unwrap();
+    shelf.state.delete_watch_rule(&id).unwrap();
+    export(watched).unwrap();
 }
 
 /// 资源库里记着、磁盘上在别处的：在的带上，没下载的和原件没了的逐个说清楚，不悄悄少。

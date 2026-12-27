@@ -80,11 +80,18 @@ impl Output {
 
 pub(super) struct FolderOutput {
     root: PathBuf,
+    /// 最外层中途没了就算写不进去：暂存删掉以后不能又建出来。
+    fixed: bool,
 }
 
 impl FolderOutput {
     pub(super) fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self { root, fixed: false }
+    }
+
+    /// 写进暂存。
+    pub(super) fn staged(root: PathBuf) -> Self {
+        Self { root, fixed: true }
     }
 
     /// `create_dir` 遇到已有的会失败，正好用来换下一个名字。
@@ -109,9 +116,18 @@ impl FolderOutput {
         copying: &Copying<'_>,
     ) -> Result<String, Halt> {
         let mut source = File::open(file).map_err(read_failure)?;
+        if !self.fixed {
+            fs::create_dir_all(&self.root).map_err(write_failure)?;
+        }
+        // 往下一级一级建，不会顺手把最外层也建出来。
         let mut parent = self.root.clone();
-        parent.extend(folder.split('/').filter(|part| !part.is_empty()));
-        fs::create_dir_all(&parent).map_err(write_failure)?;
+        for part in folder.split('/').filter(|part| !part.is_empty()) {
+            parent.push(part);
+            match fs::create_dir(&parent) {
+                Err(_) if parent.is_dir() => {}
+                made => made.map_err(write_failure)?,
+            }
+        }
         let mut made = None;
         for number in 1.. {
             let name = name.attempt(number);

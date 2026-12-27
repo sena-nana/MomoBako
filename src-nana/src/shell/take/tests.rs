@@ -1,6 +1,6 @@
 //! 取用的归约：各个出口交什么、备文件的先后、打开方式的记忆、导出从选去处到收尾。
 
-use super::super::files::FilesMessage;
+use super::super::files::{FileRow, FilesMessage};
 use super::super::input::{HeldModifiers, InputMessage};
 use super::*;
 use crate::backend::services::repository::{TakeFailure, TakeNaming, TakenFile};
@@ -228,6 +228,45 @@ fn waiting_for_a_download_is_shown_and_can_be_stopped() {
     assert_eq!(preparing_text(&model), "");
 }
 
+/// 还在备的复制等的是粘贴，拖出、打开别的不碍它；打开和拖出后面交了别的就作废，不会过一会儿突然弹出来。
+#[test]
+fn a_waiting_copy_survives_drags_and_opens() {
+    let mut model = chosen();
+    let inside = |name: &str| [format!("包.zip//{name}")];
+    let mut begin = |name: &str, exit| {
+        hand(&mut model, &inside(name), exit);
+        let mut effects = model.take.take_effects().into_iter();
+        let mut stopped = Vec::new();
+        loop {
+            match effects.next() {
+                Some(TakeEffect::Cancel { ticket }) => stopped.push(ticket),
+                Some(TakeEffect::Prepare { ticket, .. }) => return (stopped, ticket),
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    let (none, copy) = begin("a.txt", Exit::Clipboard);
+    assert!(none.is_empty());
+    let (none, drag) = begin("b.txt", Exit::Drag);
+    assert!(none.is_empty(), "复制还等着");
+    let (stopped, open) = begin("c.txt", Exit::Open(None));
+    assert_eq!(stopped, [drag]);
+    let (stopped, again) = begin("d.txt", Exit::Clipboard);
+    assert_eq!(stopped, [copy, open], "新的复制把前面的都顶掉");
+    let done = |ticket| TakeMessage::Prepared {
+        ticket,
+        result: Ok(staged(&["C:\\暂存\\a.txt"])),
+    };
+    for ticket in [copy, drag, open] {
+        send(&mut model, done(ticket));
+    }
+    assert!(model.take.take_effects().is_empty() && model.input.host_requests.is_empty());
+    hand(&mut model, &inside("e.txt"), Exit::Drag);
+    model.take.take_effects();
+    send(&mut model, done(again));
+    assert_eq!(offer(&mut model).files, ["C:\\暂存\\a.txt"]);
+}
+
 /// 前一次复制的画面还在备，又复制了别的：前一次马上作废，两次的先后也记着，写的时候再核对。
 #[test]
 fn a_direct_copy_replaces_one_still_being_prepared() {
@@ -364,7 +403,16 @@ fn a_hundred_thousand_chosen_files_stay_quick() {
     };
     assert_eq!(*kind(&model), "png");
     assert_eq!(ExportView::card(&model), view);
-    // 列表或选择变了才重算。
+    // 缩略图陆续回来不算，图片的宽高变了、列表或选择变了才重算。
+    model
+        .files
+        .note_thumbnail_saved("5.png", Some("C:\\缓存\\5.webp".into()), false);
+    assert!(model.files.rows[5].thumbnail_path.is_some());
+    assert_eq!(*kind(&model), "png");
+    let measured = chosen_key(&model).into_owned();
+    let (path, sized) = ("5.png", |row: &mut FileRow| row.pixel_width += 1);
+    model.files.rows.edit_where(|row| row.path == path, sized);
+    assert!(measured != chosen_key(&model));
     model.files.rows[0].size_bytes += 100_000_000;
     assert_ne!(ExportView::card(&model).estimate, "");
     model

@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use nana_ui_core::{DataTransfer, TransferError};
 
@@ -23,29 +23,62 @@ pub struct ClipboardOffer {
 /// 平台能不能几种格式一起写。
 const TOGETHER: bool = cfg!(not(all(unix, not(target_os = "macos"))));
 
-/// 复制的先后。准备要一会儿，写之前核对自己还是不是最后一次。
+/// 复制的先后。准备要一会儿，写之前核对自己还是不是最后一次，和剪贴板这期间有没有被别的软件换过。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Turn(u64);
+pub struct Turn {
+    number: u64,
+    /// 要复制的时候剪贴板换到第几次了，只有 Windows 问得到。
+    seen: Option<u32>,
+}
 
 static LATEST: AtomicU64 = AtomicU64::new(0);
+/// 自己最后一次写完时剪贴板的序号，0 是还没写过。
+static OWN: AtomicU32 = AtomicU32::new(0);
 /// 系统剪贴板一次只能一个人开着，自己的几个线程先排好队。
 static WRITING: Mutex<()> = Mutex::new(());
 
 /// 又要复制一次，前面还没写进去的都不用写了。
 pub fn claim() -> Turn {
-    Turn(LATEST.fetch_add(1, Ordering::AcqRel) + 1)
+    Turn {
+        number: LATEST.fetch_add(1, Ordering::AcqRel) + 1,
+        seen: changes(),
+    }
 }
 
-/// 轮到这一次时写。后面又复制了别的就不写，返回 `None`。
+/// 剪贴板换过几次了，别的软件写的也算。Linux 和 macOS 上问不到。
+fn changes() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        // SAFETY: 不带参数，只读系统的计数。
+        let number = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+        // 0 是没有权限问。
+        (number != 0).then_some(number)
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// 要复制以后剪贴板里换成了别的软件的东西。`own` 是自己最后写的那一次，不算别人。
+fn taken_over(seen: Option<u32>, now: Option<u32>, own: u32) -> bool {
+    matches!((seen, now), (Some(seen), Some(now)) if now != seen && now != own)
+}
+
+/// 轮到这一次时写。后面又复制了别的（在这里或者在别的软件里）就不写，返回 `None`。
 pub fn in_turn<T>(turn: Turn, write: impl FnOnce() -> T) -> Option<T> {
     let _writing = WRITING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if LATEST.load(Ordering::Acquire) != turn.0 {
+    if LATEST.load(Ordering::Acquire) != turn.number {
         eprintln!("Nana 后面又复制了别的，这一次不写剪贴板了");
         return None;
     }
-    Some(write())
+    if taken_over(turn.seen, changes(), OWN.load(Ordering::Acquire)) {
+        eprintln!("Nana 备好以前在别的软件里复制了东西，不盖掉它");
+        return None;
+    }
+    let written = write();
+    OWN.store(changes().unwrap_or(0), Ordering::Release);
+    Some(written)
 }
 
 /// 写进剪贴板，返回已经不在、没带上的文件。画面太大放不下时只给文件，不让整次复制失败。
@@ -169,6 +202,16 @@ mod tests {
         let quick = claim();
         assert_eq!(in_turn(quick, || "后一次"), Some("后一次"));
         assert_eq!(in_turn(slow, || "前一次"), None);
+    }
+
+    /// 等的时候在别的软件里复制过就不写；自己前一次写的不算，问不到序号的平台照写。
+    #[test]
+    fn another_program_is_not_overwritten() {
+        assert!(!taken_over(Some(7), Some(7), 0));
+        assert!(taken_over(Some(7), Some(8), 0));
+        assert!(!taken_over(Some(7), Some(8), 8));
+        assert!(taken_over(Some(7), Some(9), 8));
+        assert!(!taken_over(None, None, 0));
     }
 
     #[test]

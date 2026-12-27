@@ -146,25 +146,28 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - The one way things leave the library: copy, drag out, open with a program and export all describe what they want here. Task `momobako.entry.take`; it holds no write lock and never changes the library.
   - Request: `{ repoId, items: [{ path, download? }], convert?, picture?, target }`
     - `items` keep their order. `path` is relative to the library; a folder means everything below it, `archive.zip//inner` a file inside an archive, and an empty `path` the whole library (`.momo` is never included).
-    - `download: { pluginId, method, payload }` is the Source's own download action for an online entry. It is called with `destination: { kind: "localFolder", path }` pointing at a temporary folder, only when the entry (or part of the folder) is not on this machine, and the reported `paths` / `completed[].paths` are used.
+    - `download: { pluginId, method, payload }` is the Source's own download action for an online entry. It is called with `destination: { kind: "localFolder", path }` pointing at a temporary folder, only when the entry (or part of the folder) is not on this machine, and the reported `paths` / `completed[].paths` are used. What a failed or empty download left there is deleted at once.
+      - Plugins cannot be told to stop. A cancelled take ends within a moment; the plugin's call runs on by itself and its folder is deleted when it returns. A later download from the same plugin may have to wait for it.
     - `convert: { format?, pluginId?, maxEdge?, quality? }`. `format` is `png`, `jpeg`, `webp`, `bmp`, or with `pluginId` a format of that plugin's `contributes.exporter`. Without `format` a picture keeps its own format and only `maxEdge` applies. Pictures are never enlarged. `quality` (1-100, 85 when left out) applies to JPEG and to plugin formats that ask for it; WebP is written lossless.
     - `picture: true` additionally writes the only item as an sRGB PNG (longer edge at most 8192) for the clipboard.
     - `target` is one of `{ kind: "staging" }`, `{ kind: "folder", path, naming, metadata }`, `{ kind: "archive", path, naming, metadata }`. `naming` is `original`, `numbered` (`01.jpg`) or `numberedOriginal` (`01 name.jpg`) and numbers the chosen items, not the files inside a chosen folder. `metadata: true` adds `素材信息.json` with each file's tags, rating, note and source.
-  - Response: `{ output?, files: [{ source, path, converted, note? }], failed: [{ path, reason }], bytes, picture? }`. `output` is the folder or ZIP that was written. A folder or archive target counts one entry per file; `staging` one per item, and an item that needs no work is answered with its own place on disk instead of a copy. Files inside an archive are always copied for `staging`, because the archive's own temporary files go away with it.
+  - Response: `{ output?, files: [{ source, path, converted, note? }], failed: [{ path, reason }], bytes, picture? }`. `output` is the folder or ZIP that was written. A folder or archive target counts one entry per file; `staging` one per item, and an item that needs no work is answered with its own place on disk instead of a copy. Files inside an archive are always copied for `staging`, because the archive's own temporary files go away with it. A folder inside an archive and an online folder are answered with the one folder that holds everything below it, levels kept.
+    - Two exceptions for `staging`: with `convert` a folder is answered file by file, because each file has its own `converted` and `note`; and an online entry the Source delivers as several files has one entry for each.
     - Nothing is left out silently. An empty folder, an entry that was never downloaded, and one whose original is gone are listed in `failed`, also when they sit inside a chosen folder. Only when nothing at all could be taken does the task fail.
     - If `素材信息.json` cannot be written, the export still finishes and `failed` names that file.
   - Online entries are fetched one at a time, when it is their turn. An export writes and deletes each before fetching the next.
   - Progress: `{ phase, label, current, total, percent? }`. `phase` is `stage` or `export`, `label` the file being worked on; `percent` is left out when there is only one file.
   - Conversion turns pictures upright by EXIF, lays transparent ones on white for JPEG, takes the first frame of an animation (with a `note`), and keeps an embedded RGB or grey ICC profile where the format can carry one (BMP and the clipboard picture are converted to sRGB). A picture already in the wanted format and size is copied byte for byte. Files that are no pictures are copied unchanged with a `note`. One file that fails does not stop the others.
   - Nothing is ever overwritten: a taken name gets ` (2)`, also inside the ZIP and for the ZIP itself. Names are made safe for Windows (`<>:"/\|?*`, control characters, reserved device names, trailing dots and spaces, length); links to files elsewhere in the library are copied, links that lead out of the library, into its own data (`.momo`) or to a folder are reported as failed.
-  - The destination must be an absolute path outside every registered library. Known sizes are checked against the free space of the destination and of the staging disk first, and an error says how much is needed and how much is left. When the disk fills up halfway or the task is cancelled, the unfinished file is removed: a folder keeps the files already written, a ZIP is removed as a whole. The error text says which.
-  - Lanes: `staging` runs in the interactive lane so that a copy never waits for an export; folder and archive targets run in the background lane. A task that is still queued ends as soon as it is cancelled.
+  - The destination must be an absolute path outside every registered library and outside every folder watched by an import rule, paused rules included: what is written there would be collected back into the library. Known sizes are checked against the free space of the destination and of the staging disk first, and an error says how much is needed and how much is left. When the disk fills up halfway or the task is cancelled, the unfinished file is removed: a folder keeps the files already written, a ZIP is removed as a whole. The error text says which.
+  - Lanes: `staging` has a lane of its own with one worker, so that a copy waits neither for an export nor holds up playback and thumbnails; two copies are prepared one after the other. Folder and archive targets run in the background lane. A task that is still queued ends as soon as it is cancelled.
   - Staged files live in `take/` of the service root, one folder per request, made only when something has to be written.
+    - Two running programs share `take/`. A folder holds a system lock (`in-use.lock`) while it is written; the lock file is removed when the files are handed over. A folder another program has locked is never touched. A lock file nobody holds is left from a crash, and the folder is removed at the next startup.
     - An export deletes its folder when it ends. Files handed to the clipboard, a drag or another program stay, because nobody says when they have been read.
     - One request may not stage more than 4 GB; it stops as soon as that is clear, before downloading the rest.
     - A new request that has to write makes room first: older folders go, oldest first, until at most 2 GB are left. Folders in use, folders handed over in the last 10 minutes and the most recent one are never removed for room, so the total can be above that for a while.
     - At startup folders older than a day are removed.
-    - Copies out of a password-protected archive are plain text on disk. They are removed one hour after being handed over, when the program exits, and at startup whatever their age (after a crash).
+    - Copies out of a password-protected archive are plain text on disk. Their folder name ends in `-secret`, so that a half-deleted one is still recognised, and it stays locked until it is gone. They are removed one hour after being handed over (tried again every 5 minutes while another program has them open), when the program exits, and at startup whatever their age (after a crash). Once the program is exiting, takes still running stop and cannot make their folder again.
 - `POST /repositories/{repoId}:sync`
   - Trigger incremental scan and emit filesystem events
   - Response keeps the existing `SyncResult` counters: `scannedFiles`, `createdAssets`, `updatedAssets`, `deletedAssets`, `createdEvents`, plus `hardlinkCandidates`
@@ -924,13 +927,17 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 | 界面调用交回的候选动作 | `metadata.update`、`entry.rename`、`entry.move` | 依次是 `writeCandidates`、`suggestRename`、`suggestMove` |
 | 宿主长任务：准备播放、生成缩略图 | 进程内插件经任务网关提交 | `filesystem:read` 或 `readRepository` 任一 |
 | 宿主长任务：下载歌单 | 同上，由宿主代为联网和写文件 | `network` 和 `filesystem:write` |
-| 宿主长任务：其余 `momobako.*` 任务（资源库和条目的增删改、导入导出、同步） | 同上。一批里有一个不允许就整批拒绝；宿主不认识的协议一律拒绝 | `filesystem:write` |
+| 宿主长任务：收集 `momobako.entry.gather` | 同上，网址由宿主联网取，不论这次有没有网址都要 | `network` 和 `filesystem:write` |
+| 宿主长任务：取用 `momobako.entry.take` | 同上。`items[].download` 只能写自己的插件编号，写了别的插件就整批拒绝 | （`filesystem:read` 或 `readRepository` 任一）和 `filesystem:write` |
+| 宿主长任务：其余 `momobako.*` 任务（资源库和条目的增删改、导入、同步） | 同上。一批里有一个不允许就整批拒绝；宿主不认识的协议一律拒绝 | `filesystem:write` |
 | 查询和取消宿主长任务 | 只能操作本插件提交的任务，别的任务返回 `momobako.permission_denied` | 不用声明 |
 | 宿主资源网关（Mutsuki `PluginResourceGateway`） | 宿主没有提供，一律返回 `plugin.capability_unavailable` | 无 |
 | 日志事件 `momobako.plugin.log` | 来源由宿主写，插件不能冒充别的插件；别的事件丢弃 | 不用声明 |
 | 插件自己的数据目录和配置 | 每次调用都带 | 不用声明 |
 
 `preview:read`、`external-api:*`、`network:localhost`、`process` 没有对应的宿主能力，目前只展示。`readArchive`、`suggestRename`、`suggestMove` 只在表里写到的地方起作用；`manifest-only` 插件不执行，写了也没有东西可拦。
+
+早先的几个任务已经去掉，再提交按不认识的协议拒绝：`momobako.entry.import` 和压缩包取出改用 `momobako.entry.gather`（`files` / `archive` 来源），资源库导出改用 `momobako.entry.take`（空路径是整个资源库）。清单里原来只写了 `filesystem:write` 的插件，改用收集时要补上 `network`。
 
 批量流程遇到没有权限的插件时跳过它，不影响其他插件：同步补默认元数据时略过这个插件，解析器候选把原因记进这些素材的 `failures`。
 

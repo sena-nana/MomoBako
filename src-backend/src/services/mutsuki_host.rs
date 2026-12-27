@@ -381,6 +381,19 @@ fn active_host() -> Result<Arc<MomoPluginRuntime>, String> {
         .ok_or_else(|| "Momo 独立插件 Host 尚未启动。".to_string())
 }
 
+/// 把活交给另一个线程做时包一层：测试只给自己的线程装了宿主，要带过去；产品里什么也不做。
+pub(crate) fn with_this_host<T>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> impl FnOnce() -> T + Send + 'static {
+    #[cfg(test)]
+    let host = TEST_HOST.with(|host| host.borrow().clone());
+    move || {
+        #[cfg(test)]
+        TEST_HOST.with(|slot| *slot.borrow_mut() = host);
+        work()
+    }
+}
+
 pub fn call_plugin(plugin_id: &str, method: &str, payload: Value) -> Result<Value, String> {
     #[cfg(test)]
     if plugin_id == "momobako.local-filesystem"

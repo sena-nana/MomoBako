@@ -5,9 +5,10 @@ use nana_ui::RuntimeProgramContext;
 use crate::MomoBakoApplication;
 use crate::backend::services::mutsuki_runner::EntryTake;
 use crate::backend::services::repository::{TakeRequest, TakeResponse};
+use crate::clipboard::ClipboardOffer;
 use crate::dispatch::task_guard::{spawn, spawn_service};
 use crate::shell::ShellMessage;
-use crate::shell::take::{ExportMessage, OpenMessage, TakeEffect, TakeMessage, task_id};
+use crate::shell::take::{Exit, ExportMessage, OpenMessage, TakeEffect, TakeMessage, task_id};
 
 /// 执行取用归约留下的请求。
 pub(crate) fn effects(
@@ -75,6 +76,37 @@ fn deliver(
     );
 }
 
+/// 复制一段文字，和复制文件排同一条队。没写成时把原因交给 `failed`，由要复制的那一处自己显示。
+pub(super) fn copy_text(
+    app: &mut MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    text: String,
+    failed: impl Fn(String) -> ShellMessage + Clone + Send + 'static,
+) {
+    let turn = app.shell.take.begin(&Exit::Clipboard);
+    let offer = ClipboardOffer {
+        text,
+        ..ClipboardOffer::default()
+    };
+    let refused = failed.clone();
+    spawn(
+        context,
+        "复制",
+        failed,
+        move || match crate::clipboard::write(turn, &offer) {
+            Ok(lost) => ShellMessage::Take(TakeMessage::Delivered {
+                what: "没复制成",
+                result: Ok(lost),
+            }),
+            Err(error) => {
+                eprintln!("Nana 复制到系统剪贴板失败：{error}");
+                refused(error)
+            }
+        },
+    );
+}
+
+/// 交给后端做。任务线程只管交进去，不守着等：结果由后端做完时送回来。
 fn run(
     app: &MomoBakoApplication,
     context: &RuntimeProgramContext<ShellMessage>,
@@ -90,9 +122,17 @@ fn run(
     spawn_service(app.services.as_ref(), context, what, failed, |services| {
         // 当场占好编号，任务线程还没轮到它时也能取消。
         let reserved = services.tasks.reserve(task_id(ticket));
+        let host = context.clone();
         move || {
-            let result = reserved.and_then(|task| task.run::<EntryTake>(request));
-            ShellMessage::Take(done(result.map(|output| output.result)))
+            let task = match reserved {
+                Ok(task) => task,
+                Err(error) => return ShellMessage::Take(done(Err(error))),
+            };
+            task.submit::<EntryTake>(request, move |result| {
+                let result = result.map(|output| output.result);
+                host.dispatch(ShellMessage::Take(done(result)));
+            });
+            ShellMessage::Take(TakeMessage::Queued)
         }
     });
 }

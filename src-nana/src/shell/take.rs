@@ -4,7 +4,8 @@
 //! 导出的去处）。找文件、备文件都在这里：本机上有的直接交；压缩包里的、在线的和要另做画面的，先请后端
 //! （`services/repository/take`）备到暂存文件夹，好了再交。
 //!
-//! 每一次交出去先占一个号（[`TakeState::begin`]），前面还在备的作废；写剪贴板前再核对一次号，先点的不会盖掉后点的。
+//! 每一次交出去先占一个号（[`TakeState::begin`]）。还在备的复制只被新的复制顶掉；还在备的打开和拖出，后面交了别的就
+//! 作废，免得过一会儿突然弹出来。写剪贴板前再核对一次号，先点的不会盖掉后点的。
 //!
 //! - `take/picks.rs`：选中的每一项在哪、有多大、没有本地文件时怎么取；
 //! - `take/overview.rs`：选中的合起来看，记着上一次算的；
@@ -57,7 +58,9 @@ pub enum TakeMessage {
         ticket: u64,
         result: Result<TakeResponse, String>,
     },
-    /// 不等备文件了。
+    /// 后端收下了，结果随后另外到。
+    Queued,
+    /// 不等备文件了：详情里正说着的那一次。
     CancelPrepare,
     /// 交给剪贴板或别的软件的结果。成了的带着已经不在、没交出去的那几个文件。
     Delivered {
@@ -70,7 +73,7 @@ pub enum TakeMessage {
 
 /// 交到哪。导出有自己的去处和选项，不在这里。
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Exit {
+pub(crate) enum Exit {
     Clipboard,
     Drag,
     /// 有编号时用这个软件，没有时各用各的平时用的。
@@ -141,7 +144,8 @@ struct Stamp {
 pub struct TakeState {
     /// 每次备文件和导出一个号，迟到的结果按号丢掉。
     tickets: u64,
-    preparing: Option<Preparing>,
+    /// 还在备的，先来的在前。复制最多一次，打开和拖出合起来最多一次。
+    preparing: Vec<Preparing>,
     /// 上一次为拖出备好的。松手太早没拖成时，再拖一次不用重备。
     kept: Option<Kept>,
     summary: Memo<export_view::Summary>,
@@ -162,17 +166,32 @@ impl TakeState {
         self.kept = None;
     }
 
-    /// 开始新的一次取用：前面还在备的不要了。返回这一次写剪贴板用的号。
-    fn begin(&mut self, exit: &Exit) -> Turn {
-        if let Some(work) = self.preparing.take() {
-            // 后一次顶掉前一次：等的是新要的这些。
-            let ticket = work.ticket;
-            self.effects.push(TakeEffect::Cancel { ticket });
-        }
+    /// 开始新的一次取用，返回这一次写剪贴板用的号。前面还在备的打开和拖出不要了；复制要等的是「粘贴」，
+    /// 只有又复制了别的才不要。
+    pub(crate) fn begin(&mut self, exit: &Exit) -> Turn {
+        let copies = *exit == Exit::Clipboard;
+        let (waiting, stopped) = std::mem::take(&mut self.preparing)
+            .into_iter()
+            .partition(|work| work.exit == Exit::Clipboard && !copies);
+        self.preparing = waiting;
+        let stopped: Vec<Preparing> = stopped;
+        let cancelled = stopped.iter().map(|work| TakeEffect::Cancel {
+            ticket: work.ticket,
+        });
+        self.effects.extend(cancelled);
         match exit {
             Exit::Clipboard => clipboard::claim(),
             _ => Turn::default(),
         }
+    }
+
+    /// 这一次备好了或者不等了。不在备的交回空的。
+    fn stop_preparing(&mut self, ticket: u64) -> Option<Preparing> {
+        let at = self
+            .preparing
+            .iter()
+            .position(|work| work.ticket == ticket)?;
+        Some(self.preparing.remove(at))
     }
 
     fn ticket(&mut self) -> u64 {
@@ -245,10 +264,14 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: TakeMessage) {
         TakeMessage::CopyPaths => copy_paths(model),
         TakeMessage::Prepared { ticket, result } => prepared(model, ticket, result),
         TakeMessage::CancelPrepare => {
-            if let Some(Preparing { ticket, .. }) = model.take.preparing.take() {
+            let shown = export_view::shown_preparing(model).map(|(work, _)| work.ticket);
+            let newest = model.take.preparing.last().map(|work| work.ticket);
+            if let Some(ticket) = shown.or(newest) {
+                model.take.stop_preparing(ticket);
                 model.take.effects.push(TakeEffect::Cancel { ticket });
             }
         }
+        TakeMessage::Queued => {}
         TakeMessage::Delivered { what, result } => match result {
             Ok(lost) => {
                 if let Some(said) = lost_files(&lost) {
@@ -329,7 +352,7 @@ pub(super) fn hand(model: &mut ShellViewModel, paths: &[String], exit: Exit) {
         picture,
         target: TakeTarget::Staging,
     };
-    model.take.preparing = Some(Preparing {
+    model.take.preparing.push(Preparing {
         ticket,
         picks,
         exit,
@@ -378,11 +401,8 @@ fn items(picks: &[Pick]) -> Vec<TakeItem> {
 
 /// 后端备好了。取消了的和被后一次顶掉的不交。
 fn prepared(model: &mut ShellViewModel, ticket: u64, result: Result<TakeResponse, String>) {
-    if model.take.preparing.as_ref().map(|work| work.ticket) != Some(ticket) {
+    let Some(work) = model.take.stop_preparing(ticket) else {
         eprintln!("Nana 这次备文件已经不要了：{ticket}");
-        return;
-    }
-    let Some(work) = model.take.preparing.take() else {
         return;
     };
     let Preparing {
@@ -544,9 +564,14 @@ fn copy_paths(model: &mut ShellViewModel) {
         let said = format!("有 {missing} 个在线的还没有本地路径，没有带上");
         model.status.warn(FailureSource::Host, said);
     }
+    copy_text(model, places.join("\n"));
+}
+
+/// 复制一段文字，和复制文件排同一条队：前面还在备的复制作废。
+pub(super) fn copy_text(model: &mut ShellViewModel, text: String) {
     let turn = model.take.begin(&Exit::Clipboard);
     let offer = ClipboardOffer {
-        text: places.join("\n"),
+        text,
         ..ClipboardOffer::default()
     };
     model

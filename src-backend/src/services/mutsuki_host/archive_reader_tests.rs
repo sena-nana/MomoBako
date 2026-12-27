@@ -390,14 +390,19 @@ fn files_handed_out_outlive_the_archive() {
         });
         done.unwrap().files
     };
-    let [first, second] = &stage("a.pak//图")[..] else {
-        panic!("文件夹里两个文件")
+    let [folder] = &stage("a.pak//图")[..] else {
+        panic!("文件夹只交一项")
     };
+    let folder = std::path::Path::new(&folder.path);
     let secret = std::path::PathBuf::from(&stage("b.pak//x.txt")[0].path);
     close_all_archives();
-    assert_eq!(fs::read_to_string(&first.path).unwrap(), "海边");
-    assert!(second.path.ends_with("2.txt"));
+    assert!(folder.ends_with("图"));
+    let read = |file: &str| fs::read_to_string(folder.join(file)).unwrap();
+    assert_eq!(
+        (read("1.txt"), read("深/2.txt")),
+        ("海边".into(), "山".into())
+    );
     assert_eq!(fs::read_to_string(&secret).unwrap(), "秘密");
     clear_secret_staging(&library.fixture.runtime.service_root());
-    assert!(!secret.exists() && std::path::Path::new(&first.path).exists());
+    assert!(!secret.exists() && folder.is_dir());
 }

@@ -67,11 +67,9 @@ fn dispatch_one(
         AdminEffect::PersistCorners => app.shell.admin.save_corners_file(),
         AdminEffect::SaveSettings => save_settings(app, context),
         AdminEffect::CopyText(text) => {
-            if !crate::host_bridge::copy_text(&text) {
-                eprintln!("Nana 宿主剪贴板写入失败");
-                app.shell.admin.external_message.clear();
-                app.shell.admin.external_error = "复制失败：系统剪贴板写入失败".into();
-            }
+            super::take::copy_text(app, context, text, |error| {
+                admin(AdminMessage::CopyFailed(error))
+            });
         }
         AdminEffect::RequestOpenDialog => app.shell.input.queue_plugin_dialog(),
         AdminEffect::RequestSaveDialog { .. } => app.shell.input.queue_save_dialog(),

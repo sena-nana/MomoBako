@@ -3,11 +3,15 @@
 //! 一个文件夹、一次查询或库类型视图里可能有几万行，每次写投影都从头比一遍太慢。这里记下行变过没有：
 //! 随便改（`DerefMut`）就换一个新版本，读的一方整份重算；用 [`RowList::edit_where`] 只改几行时版本不变，
 //! 改过的下标记在 `edits`，读的一方只重算这几行。版本号全程序不重复，两份列表不会认混。
+//!
+//! 缩略图陆续回来时一直在改行，可是取用的说明、大小这些用不着缩略图。它们看 [`RowList::facts`]：改到了它们用的
+//! 东西才换。
 
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::FileRow;
+use crate::shell::media_formats::is_picture;
 
 static VERSIONS: AtomicU64 = AtomicU64::new(1);
 
@@ -20,6 +24,16 @@ pub(in crate::shell) struct RowList {
     rows: Vec<FileRow>,
     version: u64,
     edits: Vec<usize>,
+    facts: u64,
+}
+
+/// 补缩略图时可能跟着变、又不是缩略图的：图片的宽高（估导出大小用），和来源网址。
+fn facts(row: &FileRow) -> (Option<(u32, u32)>, Option<String>) {
+    let extension = row.extension.as_deref().unwrap_or_default();
+    let extension = extension.trim_start_matches('.').to_lowercase();
+    let pixels = is_picture(&extension).then_some((row.pixel_width, row.pixel_height));
+    let url = row.metadata.get("sourceUrl").and_then(|url| url.as_str());
+    (pixels, url.map(str::to_string))
 }
 
 impl Default for RowList {
@@ -30,10 +44,12 @@ impl Default for RowList {
 
 impl From<Vec<FileRow>> for RowList {
     fn from(rows: Vec<FileRow>) -> Self {
+        let version = next_version();
         Self {
             rows,
-            version: next_version(),
+            version,
             edits: Vec::new(),
+            facts: version,
         }
     }
 }
@@ -64,6 +80,7 @@ impl Deref for RowList {
 impl DerefMut for RowList {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.version = next_version();
+        self.facts = self.version;
         self.edits.clear();
         &mut self.rows
     }
@@ -87,11 +104,10 @@ impl<'a> IntoIterator for &'a mut RowList {
     }
 }
 
-/// 现在画出来的那些行的版本，见 `FilesState::listed_version`。
+/// 现在画出来的那些行是第几版，只换了缩略图的不算，见 `FilesState::listed_version`。
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::shell) struct ListedVersion {
-    pub(super) rows: u64,
-    pub(super) edits: usize,
+    pub(super) facts: u64,
     pub(super) hidden: bool,
     /// 视图只列一部分时，是哪个视图照第几份查询结果定的。
     pub(super) view: Option<(String, u64)>,
@@ -102,12 +118,17 @@ impl RowList {
         self.version
     }
 
+    /// 缩略图以外的内容是第几版。
+    pub(super) fn facts(&self) -> u64 {
+        self.facts
+    }
+
     /// 这个版本里改过的下标，按先后，可能重复。
     pub(in crate::shell) fn edits(&self) -> &[usize] {
         &self.edits
     }
 
-    /// 只改符合的行，返回改了几行。
+    /// 只改符合的行，返回改了几行。给补缩略图这类只动缩略图、宽高和元数据的改动用，动了别的要整份重算。
     pub(in crate::shell) fn edit_where(
         &mut self,
         matches: impl Fn(&FileRow) -> bool,
@@ -119,11 +140,17 @@ impl RowList {
             self.version = next_version();
         }
         let before = self.edits.len();
+        let mut same = true;
         for (index, row) in self.rows.iter_mut().enumerate() {
             if matches(row) {
+                let old = facts(row);
                 edit(row);
+                same &= old == facts(row);
                 self.edits.push(index);
             }
+        }
+        if !same {
+            self.facts = next_version();
         }
         self.edits.len() - before
     }

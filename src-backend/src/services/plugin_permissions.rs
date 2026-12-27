@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use mutsuki_plugin_api::{PluginHostError, PluginResult, PluginTaskGateway};
-use mutsuki_runtime_contracts::{TaskBatch, TaskHandle, TaskOutcome};
+use mutsuki_runtime_contracts::{Task, TaskBatch, TaskHandle, TaskOutcome};
 use serde_json::Value;
 
 use crate::services::mutsuki_runner::{
@@ -318,6 +318,23 @@ fn task_requirements(protocol_id: &str) -> Option<&'static [AnyOf]> {
     })
 }
 
+/// 取用里写着由别的插件下载的那一项。宿主照着描述去调用，放行就等于借了那个插件的权限和凭据。
+fn foreign_download(task: &Task, plugin_id: &str) -> Option<String> {
+    if task.protocol_id != PROTOCOL_ENTRY_TAKE {
+        return None;
+    }
+    let payload = task.payload.to_value();
+    let items = payload.get("items").and_then(Value::as_array)?;
+    let mut downloads = items
+        .iter()
+        .filter_map(|item| item.get("download").filter(|download| !download.is_null()));
+    downloads.find_map(|download| {
+        let other = download.get("pluginId").and_then(Value::as_str);
+        let other = other.unwrap_or_default();
+        (other != plugin_id).then(|| other.to_string())
+    })
+}
+
 /// 单个进程内插件看到的任务网关：提交前查权限，查询和取消只限本插件提交的任务。
 pub(crate) struct PermissionedTaskGateway {
     plugin_id: String,
@@ -415,6 +432,21 @@ impl PluginTaskGateway for PermissionedTaskGateway {
                     &task.protocol_id,
                 )
                 .map_err(|error| self.denied(ROUTE, error.message))?;
+            }
+            if let Some(other) = foreign_download(task, &self.plugin_id) {
+                crate::app_log!(
+                    "warn",
+                    "plugin.runtime",
+                    "permissionDenied",
+                    "插件提交的取用要借别的插件下载，宿主拒绝执行。",
+                    serde_json::json!({
+                        "pluginId": self.plugin_id,
+                        "operation": task.protocol_id,
+                        "downloadPluginId": other,
+                    })
+                );
+                let reason = format!("取用只能用自己的下载动作，不能借 {other} 的");
+                return Err(self.denied(ROUTE, reason));
             }
         }
         let handles = self.inner.submit_batch(batch)?;

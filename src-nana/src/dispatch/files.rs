@@ -270,12 +270,9 @@ pub(crate) fn effects(
                 );
             }
             FilesEffect::CopyText(text) => {
-                if !crate::host_bridge::copy_text(&text) {
-                    eprintln!("Nana 复制到系统剪贴板失败");
-                    app.shell
-                        .files
-                        .note_error("复制失败：系统剪贴板写入失败".into());
-                }
+                super::take::copy_text(app, context, text, |error| {
+                    files_message(FilesMessage::NoteError(format!("复制失败：{error}")))
+                });
             }
         }
     }

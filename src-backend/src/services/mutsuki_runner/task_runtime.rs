@@ -1,12 +1,12 @@
 //! MomoBako 自有的有界任务运行时。
 //!
-//! 交互和后台任务使用独立队列与固定 worker 数，领域操作仍复用 RepositoryTaskExecutor 的
+//! 任务按急不急排在各自的队里、由固定的 worker 做（`lanes.rs`），领域操作仍复用 RepositoryTaskExecutor 的
 //! 写锁、取消检查和错误语义，但不再经过 CoreRuntime、CoreActor 或无界阻塞线程池。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc as std_mpsc, Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::protocols::{TaskOutput, TaskProtocol};
@@ -17,34 +17,28 @@ use mutsuki_runtime_contracts::{
 };
 use serde::Serialize;
 use serde_json::Value;
-use tokio::runtime::Handle;
-use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
+use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::sync::oneshot;
 
+use super::lanes::{Lane, Lanes};
 use super::operations::RepositoryTaskExecutor;
-use super::protocols::{
-    PROTOCOL_ENTRY_TAKE, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_REPOSITORY_ACTION_RUN,
-    PROTOCOL_THUMBNAIL_REQUEST,
-};
 use crate::services::repository::{CancellationCheck, TaskProgressSnapshot, CANCELLED};
 use crate::services::runtime::RepositoryRuntime;
 
-const INTERACTIVE_QUEUE_LIMIT: usize = 32;
-const BACKGROUND_QUEUE_LIMIT: usize = 16;
-const INTERACTIVE_WORKERS: usize = 2;
-const BACKGROUND_WORKERS: usize = 2;
 const OUTCOME_CAPACITY: usize = 256;
 const OUTCOME_RETENTION: Duration = Duration::from_secs(15 * 60);
 
 type TaskResult = Result<(Value, Vec<Value>), String>;
+/// 等着结果的那一头。在交结果的线程里调用，不能久占。
+type Waiter = Box<dyn FnOnce(TaskResult) + Send>;
 
 enum TaskCompletion {
-    /// 有人等着结果，交结果的那一头在 `RuntimeState::waiting` 里。
+    /// 有人等着结果，那一头在 `RuntimeState::waiting` 里。
     Awaited,
     Gateway,
 }
 
-struct TaskRequest {
+pub(super) struct TaskRequest {
     task_id: String,
     protocol_id: String,
     payload: Value,
@@ -55,7 +49,7 @@ struct TaskRequest {
 struct PreparedGatewayTask {
     handle: TaskHandle,
     request: TaskRequest,
-    interactive: bool,
+    lane: Lane,
 }
 
 struct StoredOutcome {
@@ -151,22 +145,21 @@ impl OutcomeStore {
     }
 }
 
-struct RuntimeState {
+pub(super) struct RuntimeState {
     runtime: RepositoryRuntime,
-    interactive_tx: mpsc::Sender<TaskRequest>,
-    background_tx: mpsc::Sender<TaskRequest>,
+    lanes: Lanes,
     next_task_id: AtomicU64,
     cancellations: Mutex<BTreeMap<String, Arc<MomoCancellation>>>,
     /// 还在排队、有人等着的任务。谁先取走谁交结果：开始做的 worker，或者取消。
-    waiting: Mutex<BTreeMap<String, oneshot::Sender<TaskResult>>>,
+    waiting: Mutex<BTreeMap<String, Waiter>>,
     progress: Mutex<BTreeMap<String, TaskProgressSnapshot>>,
     outcomes: Mutex<OutcomeStore>,
 }
 
-/// MomoBako 的双 lane 有界任务运行时。
+/// MomoBako 的多 lane 有界任务运行时。
 #[derive(Clone)]
 pub struct MomoTaskRuntime {
-    state: Arc<RuntimeState>,
+    pub(super) state: Arc<RuntimeState>,
 }
 
 /// 领域操作依赖的轻量取消 token，不暴露上游运行时类型。
@@ -192,11 +185,13 @@ impl CancellationCheck for MomoCancellation {
     }
 }
 
-/// 先占好编号的任务：占下以后、还没提交时就能按编号取消。没提交就放手的，编号跟着收回。
+/// 先占好编号的任务：占下以后、还没提交时就能按编号取消。没提交就放手的，编号跟着收回；提交了的，编号到
+/// 交出结果时收回。
 pub struct ReservedTask {
     runtime: MomoTaskRuntime,
     task_id: String,
     cancellation: Arc<MomoCancellation>,
+    submitted: bool,
 }
 
 impl ReservedTask {
@@ -206,57 +201,135 @@ impl ReservedTask {
         request: P::Request,
     ) -> Result<TaskOutput<P::Response>, String> {
         let payload = serde_json::to_value(request).map_err(|error| error.to_string())?;
-        typed::<P>(
-            self.runtime
-                .execute_value(&self, P::ID.to_string(), payload)?,
-        )
+        typed::<P>(self.wait(P::ID, payload)?)
+    }
+
+    /// 提交了就走，结果交给 `done`，不占着调用的线程等。没提交成的和排队时取消的，当场在这个线程里交给它；
+    /// 别的在做任务的线程里。
+    pub fn submit<P: TaskProtocol>(
+        self,
+        request: P::Request,
+        done: impl FnOnce(Result<TaskOutput<P::Response>, String>) + Send + 'static,
+    ) {
+        let done: Waiter = Box::new(move |result| done(result.and_then(typed::<P>)));
+        match serde_json::to_value(request) {
+            Ok(payload) => self.start(P::ID, payload, done, |lane, request| {
+                lane.try_send(request).map_err(|error| match error {
+                    TrySendError::Full(_) => "前面排着的任务太多了，等一会儿再试".to_string(),
+                    TrySendError::Closed(_) => "任务队列关了".to_string(),
+                })
+            }),
+            Err(error) => done(Err(error.to_string())),
+        }
+    }
+
+    fn wait(self, protocol_id: &str, payload: Value) -> TaskResult {
+        let (result_tx, result_rx) = oneshot::channel();
+        let task_id = self.task_id.clone();
+        let done: Waiter = Box::new(move |result| {
+            if result_tx.send(result).is_err() {
+                crate::app_log!(
+                    "warn",
+                    "momo.taskRuntime",
+                    "resultReceiverDropped",
+                    "Momo 任务结果接收端已关闭。",
+                    serde_json::json!({ "taskId": task_id })
+                );
+            }
+        });
+        self.start(protocol_id, payload, done, |lane, request| {
+            let sent = lane.blocking_send(request);
+            sent.map_err(|error| format!("Momo task lane closed: {error}"))
+        });
+        result_rx
+            .blocking_recv()
+            .unwrap_or_else(|_| Err("Momo task worker dropped its result".to_string()))
+    }
+
+    /// 登记进度和等结果的人，再排队。不管走到哪一步，`done` 都只收到一次结果。
+    fn start(
+        mut self,
+        protocol_id: &str,
+        payload: Value,
+        done: Waiter,
+        send: impl FnOnce(&mpsc::Sender<TaskRequest>, TaskRequest) -> Result<(), String>,
+    ) {
+        let runtime = self.runtime.clone();
+        let (state, task_id) = (&runtime.state, self.task_id.clone());
+        let snapshot = TaskProgressSnapshot {
+            task_id: task_id.clone(),
+            protocol_id: protocol_id.to_string(),
+            status: "queued".into(),
+            phase: None,
+            label: None,
+            current: None,
+            total: None,
+            percent: None,
+            error: None,
+            updated_at: progress_timestamp(),
+        };
+        match state.progress.lock() {
+            Ok(mut progress) => progress.insert(task_id.clone(), snapshot),
+            Err(_) => return done(Err("Momo task progress state poisoned".to_string())),
+        };
+        runtime.waiting().insert(task_id.clone(), done);
+        self.submitted = true;
+        // 占好以后、排队以前就取消了。
+        if self.cancellation.is_cancelled() {
+            runtime.finish_queued(&task_id);
+            return;
+        }
+        let lane = state.lanes.sender(Lane::of(protocol_id, &payload));
+        let request = TaskRequest {
+            task_id: task_id.clone(),
+            protocol_id: protocol_id.to_string(),
+            payload,
+            cancellation: self.cancellation.clone(),
+            completion: TaskCompletion::Awaited,
+        };
+        if let Err(error) = send(lane, request) {
+            runtime.update_progress(&task_id, |snapshot| {
+                snapshot.status = "failed".into();
+                snapshot.error = Some(error.clone());
+                snapshot.updated_at = progress_timestamp();
+            });
+            runtime.deliver(&task_id, Err(error));
+        }
     }
 }
 
 impl Drop for ReservedTask {
     fn drop(&mut self) {
-        self.runtime.remove_task(&self.task_id);
+        if !self.submitted {
+            self.runtime.remove_task(&self.task_id);
+        }
     }
 }
 
 impl MomoTaskRuntime {
-    /// 创建固定 worker 的交互/后台双 lane。
+    /// 创建各条队和它们固定的 worker。
     pub fn new(runtime: RepositoryRuntime) -> Self {
         Self::with_outcome_policy(runtime, OUTCOME_CAPACITY, OUTCOME_RETENTION)
     }
 
-    /// 创建使用指定终态留存策略的双 lane 运行时。
+    /// 创建使用指定终态留存策略的运行时。
     fn with_outcome_policy(
         runtime: RepositoryRuntime,
         outcome_capacity: usize,
         outcome_retention: Duration,
     ) -> Self {
-        let (interactive_tx, interactive_rx) = mpsc::channel(INTERACTIVE_QUEUE_LIMIT);
-        let (background_tx, background_rx) = mpsc::channel(BACKGROUND_QUEUE_LIMIT);
+        let (lanes, ends) = Lanes::open();
         let state = Arc::new(RuntimeState {
             runtime,
-            interactive_tx,
-            background_tx,
+            lanes,
             next_task_id: AtomicU64::new(1),
             cancellations: Mutex::new(BTreeMap::new()),
             waiting: Mutex::new(BTreeMap::new()),
             progress: Mutex::new(BTreeMap::new()),
             outcomes: Mutex::new(OutcomeStore::new(outcome_capacity, outcome_retention)),
         });
-        let task_runtime = Self { state };
-        spawn_lane_workers(
-            Arc::downgrade(&task_runtime.state),
-            interactive_rx,
-            INTERACTIVE_WORKERS,
-            "interactive",
-        );
-        spawn_lane_workers(
-            Arc::downgrade(&task_runtime.state),
-            background_rx,
-            BACKGROUND_WORKERS,
-            "background",
-        );
-        task_runtime
+        ends.serve(&state);
+        Self { state }
     }
 
     /// 把宿主的请求序列化后提交到正确 lane，阻塞到任务结束，交回任务输出和进度事件。
@@ -270,7 +343,7 @@ impl MomoTaskRuntime {
             "momobako.task.{}",
             self.state.next_task_id.fetch_add(1, Ordering::Relaxed)
         );
-        self.execute_value(&self.reserve(task_id)?, protocol_id.to_string(), payload)
+        self.reserve(task_id)?.wait(protocol_id, payload)
     }
 
     /// 用调用方定的编号占一个任务，不等待。同一个编号正用着时不给。
@@ -289,6 +362,7 @@ impl MomoTaskRuntime {
             runtime: self.clone(),
             task_id,
             cancellation,
+            submitted: false,
         })
     }
 
@@ -310,11 +384,8 @@ impl MomoTaskRuntime {
             .and_then(|tasks| tasks.get(task_id).cloned());
         if let Some(cancellation) = cancellation {
             cancellation.cancel();
-            match self.stop_waiting(task_id) {
-                Some(waiting) => self.finish_queued(task_id, waiting),
-                None => {
-                    self.update_progress(task_id, |snapshot| snapshot.status = "cancelling".into())
-                }
+            if !self.finish_queued(task_id) {
+                self.update_progress(task_id, |snapshot| snapshot.status = "cancelling".into())
             }
             true
         } else {
@@ -322,29 +393,32 @@ impl MomoTaskRuntime {
         }
     }
 
-    fn stop_waiting(&self, task_id: &str) -> Option<oneshot::Sender<TaskResult>> {
-        let mut waiting = self
-            .state
-            .waiting
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        waiting.remove(task_id)
+    /// 登记表里只有回调，别处 panic 过也还能用。
+    fn waiting(&self) -> MutexGuard<'_, BTreeMap<String, Waiter>> {
+        let waiting = self.state.waiting.lock();
+        waiting.unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// 还没轮到就取消的：替 worker 交结果。队里的那一条轮到时跳过。
-    fn finish_queued(&self, task_id: &str, waiting: oneshot::Sender<TaskResult>) {
+    /// 还没轮到就取消的：替 worker 交结果，队里的那一条轮到时跳过。已经轮到了的不管，交回假。
+    fn finish_queued(&self, task_id: &str) -> bool {
+        let Some(waiter) = self.waiting().remove(task_id) else {
+            return false;
+        };
         self.update_progress(task_id, |snapshot| {
             snapshot.status = "cancelled".into();
             snapshot.updated_at = progress_timestamp();
         });
-        if waiting.send(Err(cancelled_message())).is_err() {
-            crate::app_log!(
-                "warn",
-                "momo.taskRuntime",
-                "resultReceiverDropped",
-                "Momo 任务结果接收端已关闭。",
-                serde_json::json!({ "taskId": task_id })
-            );
+        self.remove_task(task_id);
+        waiter(Err(cancelled_message()));
+        true
+    }
+
+    /// 交结果给等着的人，编号先收回。已经有别人交过时什么也不做。
+    fn deliver(&self, task_id: &str, result: TaskResult) {
+        let waiter = self.waiting().remove(task_id);
+        if let Some(waiter) = waiter {
+            self.remove_task(task_id);
+            waiter(result);
         }
     }
 
@@ -366,72 +440,7 @@ impl MomoTaskRuntime {
             .unwrap_or_default()
     }
 
-    fn execute_value(
-        &self,
-        reserved: &ReservedTask,
-        protocol_id: String,
-        payload: Value,
-    ) -> TaskResult {
-        let task_id = &reserved.task_id;
-        self.state
-            .progress
-            .lock()
-            .map_err(|_| "Momo task progress state poisoned".to_string())?
-            .insert(
-                task_id.clone(),
-                TaskProgressSnapshot {
-                    task_id: task_id.clone(),
-                    protocol_id: protocol_id.clone(),
-                    status: "queued".into(),
-                    phase: None,
-                    label: None,
-                    current: None,
-                    total: None,
-                    percent: None,
-                    error: None,
-                    updated_at: progress_timestamp(),
-                },
-            );
-        let (result_tx, result_rx) = oneshot::channel();
-        self.state
-            .waiting
-            .lock()
-            .map_err(|_| "Momo task waiting state poisoned".to_string())?
-            .insert(task_id.clone(), result_tx);
-        // 占好以后、排队以前就取消了。
-        if reserved.cancellation.is_cancelled() {
-            if let Some(waiting) = self.stop_waiting(task_id) {
-                self.finish_queued(task_id, waiting);
-            }
-            return Err(cancelled_message());
-        }
-        let sender = match is_interactive(&protocol_id, &payload) {
-            true => &self.state.interactive_tx,
-            false => &self.state.background_tx,
-        };
-        let request = TaskRequest {
-            task_id: task_id.clone(),
-            protocol_id,
-            payload,
-            cancellation: reserved.cancellation.clone(),
-            completion: TaskCompletion::Awaited,
-        };
-        if let Err(error) = sender.blocking_send(request) {
-            let error_message = error.to_string();
-            self.stop_waiting(task_id);
-            self.update_progress(task_id, |snapshot| {
-                snapshot.status = "failed".into();
-                snapshot.error = Some(format!("任务队列关闭：{error_message}"));
-                snapshot.updated_at = progress_timestamp();
-            });
-            return Err(format!("Momo task lane closed: {error_message}"));
-        }
-        result_rx
-            .blocking_recv()
-            .unwrap_or_else(|_| Err("Momo task worker dropped its result".to_string()))
-    }
-
-    fn run_blocking(&self, request: TaskRequest) {
+    pub(super) fn run_blocking(&self, request: TaskRequest) {
         let TaskRequest {
             task_id,
             protocol_id,
@@ -441,7 +450,7 @@ impl MomoTaskRuntime {
         } = request;
         let waiting = match completion {
             TaskCompletion::Gateway => None,
-            TaskCompletion::Awaited => match self.stop_waiting(&task_id) {
+            TaskCompletion::Awaited => match self.waiting().remove(&task_id) {
                 // 排队时就取消了，结果已经交了。
                 None => return,
                 waiting => waiting,
@@ -508,16 +517,9 @@ impl MomoTaskRuntime {
             )
         });
         match waiting {
-            Some(result_sender) => {
-                if result_sender.send(result).is_err() {
-                    crate::app_log!(
-                        "warn",
-                        "momo.taskRuntime",
-                        "resultReceiverDropped",
-                        "Momo 任务结果接收端已关闭。",
-                        serde_json::json!({ "taskId": task_id, "protocolId": protocol_id })
-                    );
-                }
+            Some(waiter) => {
+                self.remove_task(&task_id);
+                waiter(result);
             }
             None => {
                 self.publish_gateway_outcome(&task_id, result, cancelled);
@@ -552,7 +554,7 @@ impl MomoTaskRuntime {
         let cancellation = Arc::new(MomoCancellation::new());
         let payload = task.payload.to_value();
         PreparedGatewayTask {
-            interactive: is_interactive(&handle.protocol_id, &payload),
+            lane: Lane::of(&handle.protocol_id, &payload),
             request: TaskRequest {
                 task_id: handle.task_id.clone(),
                 protocol_id: handle.protocol_id.clone(),
@@ -697,22 +699,12 @@ impl PluginTaskGateway for MomoTaskRuntime {
             .into_iter()
             .map(Self::prepare_gateway_task)
             .collect::<Vec<_>>();
-        let interactive_count = prepared.iter().filter(|task| task.interactive).count();
-        let background_count = prepared.len() - interactive_count;
-
-        // 两条 lane 都预留成功后才注册任务，任一失败时批次保持零入队。
-        let mut interactive_permits = reserve_lane(
-            &self.state.interactive_tx,
-            interactive_count,
-            &batch_id,
-            "interactive",
-        )?;
-        let mut background_permits = reserve_lane(
-            &self.state.background_tx,
-            background_count,
-            &batch_id,
-            "background",
-        )?;
+        // 每条队都占好位置后才注册任务，任一失败时批次保持零入队。
+        let mut permits = Vec::with_capacity(Lane::ALL.len());
+        for lane in Lane::ALL {
+            let count = prepared.iter().filter(|task| task.lane == lane).count();
+            permits.push(self.state.lanes.reserve(lane, count, &batch_id)?);
+        }
 
         {
             let mut outcomes = self.state.outcomes.lock().map_err(|_| {
@@ -754,17 +746,10 @@ impl PluginTaskGateway for MomoTaskRuntime {
 
         let mut handles = Vec::with_capacity(prepared.len());
         for item in prepared {
-            let permit = if item.interactive {
-                interactive_permits
-                    .as_mut()
-                    .and_then(Iterator::next)
-                    .expect("interactive lane reservation count must match prepared tasks")
-            } else {
-                background_permits
-                    .as_mut()
-                    .and_then(Iterator::next)
-                    .expect("background lane reservation count must match prepared tasks")
-            };
+            let permit = permits[item.lane as usize]
+                .as_mut()
+                .and_then(Iterator::next)
+                .expect("lane reservation count must match prepared tasks");
             handles.push(item.handle);
             permit.send(item.request);
         }
@@ -787,35 +772,7 @@ impl PluginTaskGateway for MomoTaskRuntime {
     }
 }
 
-fn reserve_lane<'a>(
-    sender: &'a mpsc::Sender<TaskRequest>,
-    count: usize,
-    batch_id: &str,
-    lane: &str,
-) -> PluginResult<Option<mpsc::PermitIterator<'a, TaskRequest>>> {
-    if count == 0 {
-        return Ok(None);
-    }
-    sender
-        .try_reserve_many(count)
-        .map(Some)
-        .map_err(|error| match error {
-            TrySendError::Full(()) => gateway_error(
-                "plugin.task.queue_full",
-                "plugin.task.submit",
-                format!("batch {batch_id} needs {count} slots in the {lane} lane"),
-                "retry the complete batch after lane capacity becomes available",
-            ),
-            TrySendError::Closed(()) => gateway_error(
-                "plugin.task.queue_closed",
-                "plugin.task.submit",
-                format!("the {lane} lane is closed for batch {batch_id}"),
-                "reload or restart the plugin host before retrying",
-            ),
-        })
-}
-
-fn gateway_error(
+pub(super) fn gateway_error(
     code: &str,
     route: &str,
     detail: impl Into<String>,
@@ -854,84 +811,6 @@ fn runtime_error_is_cancelled(error: &RuntimeError) -> bool {
         .evidence
         .values()
         .any(|value| matches!(value, ScalarValue::String(message) if message.contains(CANCELLED)))
-}
-
-fn spawn_lane_workers(
-    state: Weak<RuntimeState>,
-    receiver: mpsc::Receiver<TaskRequest>,
-    count: usize,
-    lane: &'static str,
-) {
-    let handle = task_runtime_handle();
-    let receiver = Arc::new(AsyncMutex::new(receiver));
-    for worker_id in 0..count {
-        let state = state.clone();
-        let receiver = receiver.clone();
-        handle.spawn(async move {
-            loop {
-                let request = receiver.lock().await.recv().await;
-                let Some(request) = request else { break };
-                let Some(state) = state.upgrade() else { break };
-                let result_runtime = MomoTaskRuntime { state };
-                tokio::task::spawn_blocking(move || {
-                    result_runtime.run_blocking(request);
-                })
-                .await
-                .unwrap_or_else(|error| {
-                    crate::app_log!(
-                        "error",
-                        "momo.taskRuntime",
-                        "workerStopped",
-                        "Momo 任务 worker 异常停止。",
-                        serde_json::json!({ "lane": lane, "workerId": worker_id, "error": error.to_string() })
-                    );
-                });
-            }
-        });
-    }
-}
-
-/// 返回当前 Tokio reactor；同步宿主入口或单元测试没有 reactor 时，复用一个受控后台 runtime。
-fn task_runtime_handle() -> Handle {
-    if let Ok(handle) = Handle::try_current() {
-        return handle;
-    }
-
-    static FALLBACK_HANDLE: OnceLock<Handle> = OnceLock::new();
-    FALLBACK_HANDLE
-        .get_or_init(|| {
-            let (sender, receiver) = std_mpsc::sync_channel(1);
-            std::thread::Builder::new()
-                .name("momo-task-runtime".to_string())
-                .spawn(move || {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .expect("Momo fallback task runtime should start");
-                    sender
-                        .send(runtime.handle().clone())
-                        .expect("Momo fallback task runtime handle should be delivered");
-                    runtime.block_on(std::future::pending::<()>());
-                })
-                .expect("Momo fallback task runtime thread should start");
-            receiver
-                .recv()
-                .expect("Momo fallback task runtime handle should be received")
-        })
-        .clone()
-}
-
-/// 有人等着看的走交互通道。备给剪贴板、拖放和别的软件的也在等；导出可以慢慢来。
-fn is_interactive(protocol_id: &str, payload: &Value) -> bool {
-    match protocol_id {
-        PROTOCOL_REPOSITORY_ACTION_RUN | PROTOCOL_PLAYBACK_PREPARE | PROTOCOL_THUMBNAIL_REQUEST => {
-            true
-        }
-        PROTOCOL_ENTRY_TAKE => {
-            payload.pointer("/target/kind").and_then(Value::as_str) == Some("staging")
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]

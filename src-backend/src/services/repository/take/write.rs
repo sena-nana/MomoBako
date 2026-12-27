@@ -198,7 +198,7 @@ impl Take<'_> {
             Err(reason) => {
                 // 取消时插件报的是它自己的说法。
                 self.cancellation.checkpoint().map_err(Halt::Stop)?;
-                let halt = self.blame_disk(plan.finder.staging.path(), reason);
+                let halt = self.blame_disk(&plan.finder.staging.path(), reason);
                 return self.skip(written, tally, fetch.path.clone(), 1, halt);
             }
         };
@@ -214,6 +214,7 @@ impl Take<'_> {
             .map(|batch| batch.pieces.len())
             .sum::<usize>();
         if count == 0 {
+            staging::remove(&fetched.folder);
             let halt = Halt::Skip("下载回来是空的".to_string());
             return self.skip(written, tally, fetch.path.clone(), 1, halt);
         }
@@ -264,6 +265,16 @@ impl Take<'_> {
                 }
             }
         };
+        // 从压缩包里取出来的文件夹整个交出去，不拆成一个个文件。转了格式的要逐个说清变成了什么，照旧一个个交。
+        let whole = top
+            .as_ref()
+            .filter(|_| plan.handing && plan.converter.is_none())
+            .map(|top| TakenFile {
+                source: place.source.clone(),
+                path: written.output.shown(top),
+                ..TakenFile::default()
+            });
+        let mut any = false;
         for piece in &batch.pieces {
             self.cancellation.checkpoint().map_err(Halt::Stop)?;
             self.show(tally, &piece.source);
@@ -282,13 +293,17 @@ impl Take<'_> {
                     if let Some(inside) = file.inside {
                         written.placed.push((piece.source.clone(), inside));
                     }
-                    written.files.push(file.taken);
+                    any = true;
+                    if whole.is_none() {
+                        written.files.push(file.taken);
+                    }
                     tally.step(1);
                     self.tell(tally);
                 }
                 Err(halt) => self.skip(written, tally, piece.source.clone(), 1, halt)?,
             }
         }
+        written.files.extend(whole.filter(|_| any));
         Ok(())
     }
 
@@ -364,7 +379,7 @@ impl Take<'_> {
             let spare = Scratch(staging.work_file().map_err(Halt::Stop)?);
             let extension = extension_of(&piece.name);
             let done = converter.apply(&piece.file, &extension, &work.0, &spare.0);
-            match done.map_err(|reason| self.blame_disk(staging.path(), reason))? {
+            match done.map_err(|reason| self.blame_disk(&staging.path(), reason))? {
                 Converted::AsIs(said) => note = said,
                 Converted::Written(extension, said) => {
                     note = said;

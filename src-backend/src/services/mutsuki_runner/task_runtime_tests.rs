@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::services::mutsuki_runner::protocols::{
-    EntryTake, PROTOCOL_ENTRY_DELETE, PROTOCOL_REPOSITORY_SYNC,
+    EntryTake, PROTOCOL_ENTRY_DELETE, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_REPOSITORY_SYNC,
+    PROTOCOL_THUMBNAIL_REQUEST,
 };
 use crate::services::repository::{
     test_support::{create_repository_without_initial_sync, create_test_state},
@@ -176,7 +177,7 @@ fn mixed_batch_capacity_failure_enqueues_nothing() {
         PROTOCOL_THUMBNAIL_REQUEST,
         serde_json::json!({}),
     )];
-    tasks.extend((0..=BACKGROUND_QUEUE_LIMIT).map(|index| {
+    tasks.extend((0..=Lane::Background.queue_limit()).map(|index| {
         Task::new(
             format!("background-task-{index}"),
             PROTOCOL_REPOSITORY_SYNC,
@@ -370,14 +371,64 @@ fn awaited_task_failure_returns_the_domain_message() {
     assert!(!error.contains("String("), "不该带证据的调试格式：{error}");
 }
 
-/// 后台通道占满时：备给剪贴板的走交互通道，马上有结果；排着队的导出可以按编号取消，不等前面的。
+/// 备文件自己一条队、一次一份：正在备的和后面排着的都不占交互 worker。提交了就走的，结果在做完时交回来。
+#[test]
+fn staging_has_its_own_lane_and_hands_results_back() {
+    let staging = serde_json::json!({ "target": { "kind": "staging" } });
+    let folder = serde_json::json!({ "target": { "kind": "folder" } });
+    assert_eq!(Lane::of(EntryTake::ID, &staging), Lane::Staging);
+    assert_eq!(Lane::of(EntryTake::ID, &folder), Lane::Background);
+    assert_eq!(Lane::Staging.workers(), 1);
+
+    let fixture = RuntimeFixture::new("take-submit");
+    fs::write(fixture.repo_root.join("a.txt"), b"a").unwrap();
+    let runtime = MomoTaskRuntime::new(fixture.runtime.clone());
+    let request = |path: &str| TakeRequest {
+        repo_id: fixture.repo_id.clone(),
+        items: vec![TakeItem {
+            path: path.into(),
+            download: None,
+        }],
+        convert: None,
+        picture: false,
+        target: TakeTarget::Staging,
+    };
+    let (sender, results) = std::sync::mpsc::channel();
+    let submit = |id: &str, path: &str| {
+        let (sender, id) = (sender.clone(), id.to_string());
+        let reserved = runtime.reserve(id.clone()).unwrap();
+        reserved.submit::<EntryTake>(request(path), move |result| {
+            sender
+                .send((id, result.map(|done| done.result.files.len())))
+                .unwrap();
+        });
+    };
+    let next = || results.recv_timeout(TEST_TIMEOUT).unwrap();
+    submit("take.1", "a.txt");
+    assert_eq!(next(), ("take.1".to_string(), Ok(1)));
+    // 编号在交结果以前就收回了，没成的也一样交回来。
+    submit("take.1", "没有.txt");
+    assert!(next().1.is_err());
+
+    let reserved = runtime.reserve("take.2".into()).unwrap();
+    assert!(runtime.cancel("take.2"));
+    let cancelled = sender.clone();
+    reserved.submit::<EntryTake>(request("a.txt"), move |result| {
+        let result = result.map(|done| done.result.files.len());
+        cancelled.send(("take.2".to_string(), result)).unwrap();
+    });
+    assert_eq!(next(), ("take.2".to_string(), Err(CANCELLED.to_string())));
+    assert!(runtime.active_task_ids().is_empty());
+}
+
+/// 后台通道占满时：备给剪贴板的不跟它们排队，马上有结果；排着队的导出可以按编号取消，不等前面的。
 #[test]
 fn staging_skips_the_background_queue_and_queued_exports_can_be_cancelled() {
     let fixture = RuntimeFixture::new("take-lanes");
     fs::write(fixture.repo_root.join("a.txt"), b"a").unwrap();
     let runtime = MomoTaskRuntime::new(fixture.runtime.clone());
     let held = fixture.runtime.write_lock.lock().unwrap();
-    for index in 0..BACKGROUND_WORKERS {
+    for index in 0..Lane::Background.workers() {
         let id = format!("blocker-{index}");
         let request = repository_sync_request(&fixture.repo_id, &id, &id);
         runtime.submit_batch(request.batch).unwrap();

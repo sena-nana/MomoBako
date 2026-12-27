@@ -5,6 +5,7 @@
 //! 不占写锁。
 //!
 //! - `sources.rs`：找文件；
+//! - `download.rs`：在线的下载回来；
 //! - `names.rs`：交出去叫什么；
 //! - `write.rs`：一件一件写出去；
 //! - `convert.rs`：转格式和改大小；
@@ -18,6 +19,7 @@ use super::*;
 mod convert;
 mod details;
 mod disk;
+mod download;
 mod names;
 mod output;
 mod sources;
@@ -29,9 +31,10 @@ mod write;
 use convert::{is_picture, write_clipboard_picture, Converted, Converter};
 pub(crate) use disk::free_bytes;
 use disk::{ensure_room, size_text};
+use download::Fetch;
 use names::Name;
 use output::{ArchiveOutput, Copying, FolderOutput, Halt, Output};
-use sources::{Fetch, Finder, Found, Piece, Place, PlaceKind};
+use sources::{Finder, Found, Piece, Place, PlaceKind};
 use staging::Staging;
 pub(crate) use staging::{clear_secret_staging, clear_staging};
 use write::{Batch, Export, Tally, Unit};
@@ -39,9 +42,21 @@ use write::{Batch, Export, Tally, Unit};
 /// 失败的一项一项记日志，最多这么多条，再多的只记个数。
 const LOGGED: usize = 20;
 
+/// 取用什么时候停：任务取消了，或者软件正在退出。
+struct Stopping<'a> {
+    asked: &'a dyn CancellationCheck,
+    service_root: PathBuf,
+}
+
+impl CancellationCheck for Stopping<'_> {
+    fn is_cancelled(&self) -> bool {
+        self.asked.is_cancelled() || staging::closed(&self.service_root)
+    }
+}
+
 /// 取用要用到的外部世界，由长任务交进来，测试里换成假的。
 pub(crate) struct Take<'a> {
-    pub(crate) state: &'a RepositoryState,
+    pub(crate) state: &'a Arc<RepositoryState>,
     pub(crate) cancellation: &'a dyn CancellationCheck,
     pub(crate) report: &'a dyn Fn(TakeProgress),
     /// 这个文件夹所在的盘还剩多少字节。
@@ -50,6 +65,18 @@ pub(crate) struct Take<'a> {
 
 impl Take<'_> {
     pub(crate) fn run(&self, request: TakeRequest) -> Result<TakeResponse, String> {
+        let stopping = Stopping {
+            asked: self.cancellation,
+            service_root: self.state.root_path(),
+        };
+        let take = Take {
+            cancellation: &stopping,
+            ..*self
+        };
+        take.go(request)
+    }
+
+    fn go(&self, request: TakeRequest) -> Result<TakeResponse, String> {
         self.cancellation.checkpoint()?;
         self.state.ensure_initialized()?;
         if request.items.is_empty() {
@@ -122,6 +149,7 @@ impl Take<'_> {
     }
 
     /// 目标要是完整的路径，而且不在任何一个资源库里面：放进去会被当成新素材收进来。
+    /// 盯着的文件夹里也一样，暂停的规则继续以后会把这段时间里多出来的也收走。
     fn destination(&self, repo: &RepositoryRecord, path: &str) -> Result<PathBuf, String> {
         let path = PathBuf::from(path.trim());
         let climbs = path
@@ -149,6 +177,12 @@ impl Take<'_> {
                     other.name
                 ),
             });
+        }
+        if let Some(watched) = gather::watching(self.state, &path)? {
+            return Err(format!(
+                "目标在盯着的文件夹「{}」里面，导出的会被自动收进资源库，请选别的文件夹",
+                watched.display()
+            ));
         }
         Ok(path)
     }
@@ -218,10 +252,10 @@ impl Take<'_> {
             });
             let needed = sizes.sum();
             staging.check_size(needed)?;
-            ensure_room(needed, self.free_near(staging.path()))?;
+            ensure_room(needed, self.free_near(&staging.path()))?;
             let mut plan = Export::new(finder, converter, TakeNaming::Original, false);
             plan.handing = true;
-            let output = Output::Folder(FolderOutput::new(staging.work_folder()?));
+            let output = Output::Folder(FolderOutput::staged(staging.work_folder()?));
             response = self.write_units(units, plan, output, &mut failed, &tally, files.len())?;
         }
         files.append(&mut response.files);
@@ -307,7 +341,7 @@ impl Take<'_> {
             Unit::Here(_) => None,
         });
         if let Some(largest) = largest.max() {
-            ensure_room(largest, self.free_near(plan.finder.staging.path()))?;
+            ensure_room(largest, self.free_near(&plan.finder.staging.path()))?;
         }
         // 文件夹到真要写的时候才建。
         fs::create_dir_all(folder).map_err(|error| format!("文件夹建不了：{error}"))?;

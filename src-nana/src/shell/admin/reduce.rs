@@ -288,6 +288,10 @@ pub(crate) fn reduce(model: &mut ShellViewModel, message: AdminMessage) {
             model.admin.external_message.clear();
             model.admin.external_error = format!("导出失败：{error}");
         }
+        AdminMessage::CopyFailed(error) => {
+            model.admin.external_message.clear();
+            model.admin.external_error = format!("复制失败：{error}");
+        }
         AdminMessage::SetAudioPlayer(plugin_id) => model.set_audio_preference(plugin_id),
         AdminMessage::ToggleLogLevel(level) => {
             model.admin.log_levels = support::toggle_value(&model.admin.log_levels, &level);

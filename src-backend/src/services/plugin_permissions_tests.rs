@@ -328,3 +328,29 @@ fn host_tasks_of_others_cannot_be_read_or_cancelled() {
         assert_eq!(result.unwrap_err().error.code, PERMISSION_DENIED);
     }
 }
+
+/// 取用照描述去调下载动作，插件不能借它用别的插件的权限和凭据。
+#[test]
+fn a_take_only_downloads_with_the_plugin_that_asked() {
+    let inner = Arc::new(CountingGateway::default());
+    let permissions = manifest(&["readRepository", "filesystem:write"], json!({}));
+    let gateway = PermissionedTaskGateway::new(&permissions, inner.clone());
+    let submit = |download: Value| {
+        let mut batch = batch(&[("take", PROTOCOL_ENTRY_TAKE)]);
+        let items = json!([{ "path": "a.txt" }, { "path": "b.mp3", "download": download }]);
+        let payload = json!({ "repoId": "r", "items": items, "target": { "kind": "staging" } });
+        batch.tasks[0] = Task::new("take", PROTOCOL_ENTRY_TAKE, payload);
+        gateway.submit_batch(batch)
+    };
+    let from = |plugin_id: &str| json!({ "pluginId": plugin_id, "method": "online.get" });
+    for foreign in [
+        from("user.other"),
+        from(""),
+        json!({ "method": "online.get" }),
+    ] {
+        let error = submit(foreign).expect_err("不能借别的插件下载");
+        assert_eq!(error.error.code, PERMISSION_DENIED);
+    }
+    assert_eq!(inner.0.load(Ordering::SeqCst), 0);
+    assert!(submit(from("user.sample")).is_ok() && submit(Value::Null).is_ok());
+}
