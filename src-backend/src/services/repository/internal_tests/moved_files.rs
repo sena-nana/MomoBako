@@ -3,20 +3,20 @@
 use super::grouping::open;
 use super::*;
 
-struct Library {
-    state: RepositoryState,
+pub(super) struct Library {
+    pub(super) state: RepositoryState,
     root: PathBuf,
-    folder: PathBuf,
-    repo_id: String,
+    pub(super) folder: PathBuf,
+    pub(super) repo_id: String,
 }
 
 /// 内容够大，能按哈希认。
-fn body(seed: u8) -> Vec<u8> {
+pub(super) fn body(seed: u8) -> Vec<u8> {
     vec![seed; 6000]
 }
 
 impl Library {
-    fn new(name: &str, files: &[(&str, Vec<u8>)]) -> Self {
+    pub(super) fn new(name: &str, files: &[(&str, Vec<u8>)]) -> Self {
         let (state, root, folder, _) = create_test_state(name);
         for (path, content) in files {
             let file = folder.join(path);
@@ -32,7 +32,7 @@ impl Library {
         }
     }
 
-    fn sync(&self) {
+    pub(super) fn sync(&self) {
         self.state
             .sync_repository(SyncRequest {
                 repo_id: self.repo_id.clone(),
@@ -40,20 +40,20 @@ impl Library {
             .expect("sync");
     }
 
-    fn sync_paths(&self, paths: &[&str]) {
+    pub(super) fn sync_paths(&self, paths: &[&str]) {
         self.state
             .sync_repository_changed_paths(&self.repo_id, &changed_paths(paths))
             .expect("changed paths");
     }
 
-    fn rename(&self, from: &str, to: &str) {
+    pub(super) fn rename(&self, from: &str, to: &str) {
         let to = self.folder.join(to);
         fs::create_dir_all(to.parent().expect("parent")).expect("folder");
         fs::rename(self.folder.join(from), to).expect("rename");
     }
 
     /// 在用的素材编号。
-    fn asset(&self, path: &str) -> Option<String> {
+    pub(super) fn asset(&self, path: &str) -> Option<String> {
         open(&self.state, &self.repo_id)
             .query_row(
                 "SELECT asset_id FROM assets WHERE path = ?1 AND status != 'deleted'",
@@ -64,12 +64,12 @@ impl Library {
             .expect("asset")
     }
 
-    fn folder_id(&self, path: &str) -> Option<String> {
+    pub(super) fn folder_id(&self, path: &str) -> Option<String> {
         folders::folder_id_at(&open(&self.state, &self.repo_id), &self.repo_id, path)
             .expect("folder id")
     }
 
-    fn finish(self) {
+    pub(super) fn finish(self) {
         fs::remove_dir_all(self.root).expect("cleanup");
     }
 }

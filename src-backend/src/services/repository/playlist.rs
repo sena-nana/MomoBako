@@ -228,14 +228,14 @@ pub(super) fn add_playlist_items_by_paths(
             continue;
         }
 
-        let prefix = format!("{path}/%");
+        let (from, to) = folders::below(&path);
         let mut stmt = connection
             .prepare(
-                "SELECT asset_id FROM assets WHERE repo_id = ?1 AND status != 'deleted' AND path LIKE ?2 ORDER BY path COLLATE NOCASE",
+                "SELECT asset_id FROM assets WHERE repo_id = ?1 AND status != 'deleted' AND path >= ?2 AND path < ?3 ORDER BY path COLLATE NOCASE",
             )
             .map_err(db_error)?;
         let rows = stmt
-            .query_map(params![request.repo_id, prefix], |row| {
+            .query_map([&request.repo_id, &from, &to], |row| {
                 row.get::<_, String>(0)
             })
             .map_err(db_error)?;

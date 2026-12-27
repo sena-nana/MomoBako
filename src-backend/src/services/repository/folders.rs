@@ -89,7 +89,7 @@ pub(super) fn relocate_folder(
     repo_id: &str,
     source: &str,
     target: &str,
-    trashed: &TrashedPlaces,
+    trashed: &mut TrashedPlaces<'_>,
 ) -> Result<(), rusqlite::Error> {
     if source == target {
         return Ok(());
@@ -111,23 +111,8 @@ pub(super) fn relocate_folder(
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let now = now_rfc3339();
-    for (folder_id, path) in moving {
-        let path = format!("{target}{}", &path[source.len()..]);
-        // 那里已经有编号的话是新建时给的，搬过来的这个才是用户认得的。
-        connection.execute(
-            r#"
-            UPDATE folder_ids SET missing_since = ?3
-            WHERE repo_id = ?1 AND path = ?2 AND missing_since IS NULL
-            "#,
-            [repo_id, &path, &now],
-        )?;
-        connection.execute(
-            "UPDATE folder_ids SET path = ?2, last_seen_at = ?3, missing_since = NULL WHERE folder_id = ?1",
-            [&folder_id, &path, &now],
-        )?;
-    }
-    // 里面以前删掉的文件夹也跟着改路径，和删掉的素材记录一样，放回来时还认得。
+    // 里面以前删掉的文件夹也跟着改路径，和删掉的素材记录一样，放回来时还认得。改编号之前先挑好，
+    // 免得拿搬了一半的位置去认。
     let missing = connection
         .prepare_cached(
             r#"
@@ -139,14 +124,56 @@ pub(super) fn relocate_folder(
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let along = moving.iter().map(|(folder_id, _)| folder_id.as_str());
+    let along = along.collect::<HashSet<_>>();
+    let mut missing_along = Vec::new();
     for (folder_id, path) in missing {
-        if !trashed.went_with(&path, source) {
-            connection.execute(
-                "UPDATE folder_ids SET path = ?2 WHERE folder_id = ?1",
-                [folder_id, format!("{target}{}", &path[source.len()..])],
-            )?;
+        if !along.contains(folder_id.as_str()) && !trashed.went_with(connection, &path, source)? {
+            missing_along.push((folder_id, path));
         }
     }
+    let now = now_rfc3339();
+    let mut changed = Vec::new();
+    for (folder_id, path) in moving {
+        let path = format!("{target}{}", &path[source.len()..]);
+        // 那里已经有编号的话是新建时给的，搬过来的这个才是用户认得的。
+        let replaced = connection
+            .prepare_cached(
+                r#"
+                UPDATE folder_ids SET missing_since = ?3
+                WHERE repo_id = ?1 AND path = ?2 AND missing_since IS NULL
+                RETURNING folder_id
+                "#,
+            )?
+            .query_map([repo_id, &path, &now], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        changed.extend(replaced.into_iter().map(|folder_id| {
+            let path = path.clone();
+            (
+                folder_id,
+                RecordedFolder {
+                    path,
+                    missing: true,
+                },
+            )
+        }));
+        connection.execute(
+            "UPDATE folder_ids SET path = ?2, last_seen_at = ?3, missing_since = NULL WHERE folder_id = ?1",
+            [&folder_id, &path, &now],
+        )?;
+        let missing = false;
+        changed.push((folder_id, RecordedFolder { path, missing }));
+    }
+    for (folder_id, path) in missing_along {
+        let path = format!("{target}{}", &path[source.len()..]);
+        connection.execute(
+            "UPDATE folder_ids SET path = ?2 WHERE folder_id = ?1",
+            [&folder_id, &path],
+        )?;
+        let missing = true;
+        changed.push((folder_id, RecordedFolder { path, missing }));
+    }
+    trashed.follow(changed);
     connection.execute(
         r#"
         UPDATE OR REPLACE entry_thumbnails
