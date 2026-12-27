@@ -77,14 +77,16 @@ fn open_repository(
 ) -> Result<RepositoryMutationResponse, String> {
     let same_account = state.find_existing_repository_for_backend(&opening.requested)?;
     let known = match &opening.place {
-        Place::Known(record) if same_account.is_none() => Some(record.summary.clone()),
+        Place::Known(record) if same_account.is_none() => Some(record),
         _ => None,
     };
-    if known.is_some() && (opening.importing || !opening.skip_initial_sync) {
+    // 位置上还认不出是它的不同步，照旧列成没接上。
+    let in_place = known.is_some_and(|record| !record.away);
+    if in_place && (opening.importing || !opening.skip_initial_sync) {
         let repo_id = opening.repo_id.clone();
         sync_repository(state, SyncRequest { repo_id })?;
     }
-    if let Some(repository) = same_account.or(known) {
+    if let Some(repository) = same_account.or(known.map(|record| record.summary.clone())) {
         log_repository_management(
             "info",
             "openAlreadyRegistered",

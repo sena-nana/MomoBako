@@ -35,7 +35,7 @@ pub(super) struct Opening {
     pub backend: RepositoryBackendRecord,
     /// 请求要的来源；导入时文件夹里写着别的就用别的，见 `backend`。
     pub requested: RepositoryBackendRecord,
-    /// 文件夹里的元数据。导入照它来，读不懂就不导入；新建不看，会盖掉它。
+    /// 文件夹里的元数据。读不懂的导入和新建都拒绝，不然会盖掉它写着的编号。
     pub metadata: Result<Option<RepositoryMetadataFileImport>, String>,
     pub importing: bool,
     pub skip_initial_sync: bool,
@@ -105,7 +105,14 @@ impl Opening {
         let found = metadata.as_ref().ok().and_then(Option::as_ref);
         let recorded =
             found.and_then(|metadata| import_backend_record(&state.root, metadata, &repo_root));
-        if let (true, Err(error)) = (importing, &metadata) {
+        if let Err(error) = &metadata {
+            crate::app_log!(
+                "warn",
+                "repository.management",
+                "metadataUnreadable",
+                "文件夹里的元数据文件读不懂，没有登记，也没有改动。",
+                serde_json::json!({ "path": repo_root.to_string_lossy(), "error": error })
+            );
             return Err(error.clone());
         }
 
@@ -121,9 +128,18 @@ impl Opening {
         let place = records
             .iter()
             .find(|record| same_place(Path::new(&record.summary.path), &repo_root));
-        let displaces = place.filter(|record| record.away);
-        let displaces = displaces.map(|record| record.summary.repo_id.clone());
-        let place = match place.filter(|record| !record.away) {
+        // 认不出是登记着的那个：写着别的编号、确实没有数据的才另起，编号一样或读不出来的仍是它，等认得出来。
+        let is_other = |record: &&RepositoryRecord| {
+            record.away
+                && match &written {
+                    Some(id) => *id != record.library.id,
+                    None => has_no_data(&metadata_dir),
+                }
+        };
+        let displaces = place
+            .filter(is_other)
+            .map(|record| record.summary.repo_id.clone());
+        let place = match place.filter(|_| displaces.is_none()) {
             Some(known) => Place::Known(Box::new(known.clone())),
             None => importing
                 .then(|| WrittenLibrary::read(&metadata_dir))

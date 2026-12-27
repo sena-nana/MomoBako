@@ -235,6 +235,13 @@ pub(super) enum Found {
     Unknown,
 }
 
+/// 确定没有资源库的数据，两份文件都不在。
+pub(super) fn has_no_data(metadata_dir: &Path) -> bool {
+    [REPO_METADATA_FILE_NAME, REPO_DB_FILE_NAME]
+        .iter()
+        .all(|file| surely_gone(&metadata_dir.join(file)))
+}
+
 /// 元数据文件夹里现在是不是 `id` 这个资源库。
 pub(super) fn find_library(metadata_dir: &Path, id: &LibraryId, known: &KnownLibrary) -> Found {
     let metadata = read_repository_metadata(metadata_dir);
@@ -246,7 +253,7 @@ pub(super) fn find_library(metadata_dir: &Path, id: &LibraryId, known: &KnownLib
         }
     }
     let database = metadata_dir.join(REPO_DB_FILE_NAME);
-    if surely_gone(&metadata_dir.join(REPO_METADATA_FILE_NAME)) && surely_gone(&database) {
+    if has_no_data(metadata_dir) {
         return Found::Lost;
     }
     let half_written = metadata.is_err();

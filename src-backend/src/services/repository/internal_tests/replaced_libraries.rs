@@ -619,8 +619,38 @@ fn an_unreadable_database_leaves_it_undecided() {
         for mode in EVERY_KIND {
             assert!(drives.delete(&confirmed, mode).is_err());
         }
+        // 再加一次还是它，照旧没接上。
+        let again = drives.attach(&place);
+        assert_eq!(again.repo_id, confirmed.repo_id);
+        assert_eq!(again.status, "missing");
+        assert_eq!(drives.listed(), [(confirmed.repo_id, place.clone())]);
+        assert_eq!(drives.displaced(), 0);
         assert_eq!(contents(&place), untouched);
     }
+}
+
+/// 元数据文件读不懂时，新建和添加已有文件夹报一样的错，不登记，也不盖掉它。
+#[test]
+fn creating_over_unreadable_metadata_is_refused() {
+    let drives = Drives::new("replaced-create-unreadable");
+    let place = drives.library("库", "a", "甲");
+    let whole = fs::read_to_string(metadata_file(&place)).unwrap();
+    fs::write(metadata_file(&place), &whole[..whole.len() / 2]).unwrap();
+    let untouched = contents(&place);
+    let path = place.to_string_lossy().to_string();
+    let created = drives.state.create_repository(RepositoryMutationRequest {
+        repo_id: None,
+        name: "新的".to_string(),
+        path: path.clone(),
+        backend_plugin_id: None,
+        backend_config: None,
+        skip_initial_sync: false,
+    });
+    let attach = RepositoryFolderRequest { path };
+    let attached = drives.state.attach_repository_folder(attach);
+    assert_eq!(created.unwrap_err(), attached.unwrap_err());
+    assert!(drives.listed().is_empty());
+    assert_eq!(contents(&place), untouched);
 }
 
 /// 两份创建时间先后被别的电脑补写过：一份一份跟上，还是它。
