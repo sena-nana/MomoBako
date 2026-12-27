@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use super::files::{FileContext, FileRow};
+use super::files::{DisplayMode, FileContext, FileRow};
 use super::inspect_view::{draws_image, list_fact_row};
 use super::player::yield_files;
 use super::view_part_primary::RouteKey;
@@ -107,6 +107,8 @@ struct Showing {
 #[derive(Clone, Debug)]
 struct Card {
     path: String,
+    /// 指针移上来时列表怎么摆。换了摆法，卡片上可能没有会动的那一层，不接着放。
+    layout: DisplayMode,
     /// 还要停多久才开始。
     wait_ms: u64,
     showing: Option<Showing>,
@@ -300,6 +302,7 @@ pub(super) fn reduce(model: &mut ShellViewModel, message: MotionMessage) {
         MotionMessage::Hover { path, on: true } => {
             motion.card = Some(Card {
                 path,
+                layout: model.files.layout(),
                 wait_ms: HOVER_MS,
                 showing: None,
             });
@@ -363,7 +366,7 @@ fn open_card(model: &mut ShellViewModel) {
     motion.card = Some(card);
 }
 
-/// 归约收尾：看图页换了素材就换一段，离开就放掉；列表不在屏幕上、卡片滚走了也放掉它那一段。
+/// 归约收尾：看图页换了素材就换一段，离开就放掉；列表不在屏幕上、换了摆法、卡片滚走了也放掉它那一段。
 pub(super) fn settle(model: &mut ShellViewModel) {
     let wanted = wanted(model);
     // 变更还没有结果：不占文件的照放，占着的已经放开，也不重新开。
@@ -383,7 +386,9 @@ pub(super) fn settle(model: &mut ShellViewModel) {
         }
     }
     let card = model.motion.card.as_ref();
-    if card.is_some_and(|card| !card_on_screen(model, &card.path)) {
+    if card.is_some_and(|card| {
+        card.layout != model.files.layout() || !card_on_screen(model, &card.path)
+    }) {
         model.motion.card = None;
     }
 }

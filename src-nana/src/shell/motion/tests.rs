@@ -675,3 +675,36 @@ fn a_list_row_does_not_open_the_file() {
     harness.settle(messages);
     assert!(harness.model.motion.card.is_none());
 }
+
+/// 网格里正在放时切到列表就停；列表里移开也照说，不留着放。
+#[test]
+fn switching_to_the_list_stops_the_card() {
+    use crate::shell::files::{DisplayMode, FilesMessage};
+    let mut model = ShellViewModel::for_page(ShellPage::FileList);
+    let metadata = [("frameCount".to_string(), json!(3))].into();
+    model.files.rows = vec![crate::shell::preview_fixture::row("动.gif", &metadata)];
+    model.files.has_more = false;
+    let hover = MotionMessage::Hover {
+        path: "动.gif".into(),
+        on: true,
+    };
+    send(&mut model, hover.clone());
+    tick(&mut model, HOVER_MS);
+    let open = model.motion.take_opens().pop().expect("停够了");
+    assert!(!open.shared.closed());
+    let list = FilesMessage::SetDisplayMode(DisplayMode::List);
+    model.reduce(ShellMessage::Files(list));
+    assert!(model.motion.card.is_none() && open.shared.closed());
+
+    // 不管怎么留下来的，指针从列表那一行移开就放掉。
+    send(&mut model, hover);
+    let mut harness = ShellHarness::mount_at(model, 1440.0, 900.0);
+    let (x, y) = harness.center(harness.keyed("file-row-file:动.gif").expect("一行"));
+    for (x, y, open) in [(x, y, true), (2.0, 2.0, false)] {
+        let still = nana_ui::InputModifiers::default();
+        harness.pointer(nana_ui::PointerPhase::Move, x, y, still);
+        let messages = harness.take_messages();
+        harness.settle(messages);
+        assert_eq!(harness.model.motion.card.is_some(), open);
+    }
+}
