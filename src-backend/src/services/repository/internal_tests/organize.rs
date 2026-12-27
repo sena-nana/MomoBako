@@ -320,7 +320,7 @@ fn everything_follows_the_file_and_comes_back() {
         .execute_batch(&format!(
             "INSERT INTO tags VALUES ('{id}', '夜晚', '夜晚');
              INSERT INTO asset_progress VALUES ('{id}', '{repo_id}', 'playing', 40, 1000, 2500, NULL, '{now}');
-             INSERT INTO revisions VALUES ('rev-1', '{repo_id}', '{id}', '{now}', 'metadata.update', NULL, NULL, 'user');
+             INSERT INTO revisions VALUES ('rev-1', '{repo_id}', '{id}', '{now}', 'metadata.update', NULL, NULL, 'user', NULL);
              INSERT INTO entry_thumbnails VALUES ('{repo_id}', '下载/a.flac', 'file', '/thumb.png', 1, '{now}');
              INSERT INTO hardlink_groups VALUES ('g', '{repo_id}', 'h', 1, '{now}', '{now}');
              INSERT INTO hardlink_members VALUES ('g', '{repo_id}', '{id}', '下载/a.flac', 'linked', '{now}', '{now}');"

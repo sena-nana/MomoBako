@@ -49,6 +49,7 @@ mod grouping;
 mod internal_tests;
 mod lookup;
 mod management;
+mod metadata_origin;
 mod operation;
 mod organize;
 mod pathing;
@@ -75,6 +76,7 @@ mod sync_hardlink;
 mod sync_incremental;
 mod sync_metadata;
 mod sync_moves;
+mod sync_reread;
 mod take;
 #[cfg(test)]
 mod test_plugin;
@@ -120,9 +122,12 @@ pub(crate) use self::file_transfer::{
 };
 use self::filesystem_backend::*;
 use self::folders::*;
+#[cfg(test)]
+pub(crate) use self::gather::look_at_watched;
 pub(crate) use self::gather::{read_dropped_page, read_dropped_text, start_watching, Gather};
 pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider};
 pub(crate) use self::lookup::{Lookup, PluginLookupHost};
+use self::metadata_origin::*;
 use self::operation::{Expected, Operation, Origin};
 use self::pathing::*;
 #[cfg(test)]
@@ -175,15 +180,16 @@ use self::sync_incremental::{
 };
 use self::sync_metadata::*;
 use self::sync_moves::*;
+use self::sync_reread::*;
 pub(crate) use self::take::{clear_secret_staging, clear_staging, free_bytes, Take};
 #[cfg(test)]
 pub(crate) use self::test_plugin::{
     call_local_filesystem, disable_local_filesystem_adapter, enable_local_filesystem_adapter,
     local_filesystem_adapter_enabled,
 };
-pub(crate) use self::thumbnail::file_sha256;
 pub use self::thumbnail::preview_media_type_for_extension;
 use self::thumbnail::*;
+pub(crate) use self::thumbnail::{draw_until_current, file_sha256};
 use self::thumbnail_size::*;
 use self::trash::*;
 use self::utils::*;

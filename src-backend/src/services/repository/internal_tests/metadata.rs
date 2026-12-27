@@ -92,6 +92,7 @@ fn plugin_metadata_defaults_preserve_existing_values() {
             serde_json::json!("Plugin Value"),
         ),
     ]);
+    let plugin_defaults = defaults_by("parser", plugin_defaults);
     ensure_default_metadata(
         &tx,
         &asset_id,

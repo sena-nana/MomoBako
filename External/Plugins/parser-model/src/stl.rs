@@ -1,12 +1,12 @@
 //! STL，文字和二进制两种。只有三角形，没有单位和材质；按打印和 CAD 的习惯当 Z 朝上。
 
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
 use crate::files::{self, MAX_BYTES};
 use crate::math::V3;
 use crate::model::{is_position, Facts, Material, Model, Up, MAX_TRIANGLES, TOO_BIG};
+use momobako_mutsuki_plugin_sdk::disk;
 
 const HEAD: usize = 84;
 const RECORD: usize = 50;
@@ -54,7 +54,7 @@ fn facts(triangles: usize) -> Facts {
 /// 只数数。二进制的读个头就够了。
 pub fn count(path: &Path) -> Result<Facts, String> {
     let failed = |error: std::io::Error| format!("读不出文件（{error}）");
-    let file = File::open(path).map_err(failed)?;
+    let file = disk::open(path).map_err(failed)?;
     let size = file.metadata().map_err(failed)?.len();
     let mut head = Vec::new();
     file.take(HEAD as u64)

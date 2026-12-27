@@ -2,12 +2,12 @@
 //!
 //! 尺寸只看文件头，不解码画面；会动的图再数一遍帧。相机 RAW 只读 TIFF 结构的几种（CR2、NEF、ARW、DNG）。拍摄地点涉及隐私，用户在插件设置里打开后才读。
 
-use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::Path;
 
-use counting::{motion_fields, Counting, UNCOUNTED};
+use counting::{motion_fields, unfinished_last, Counting, UNCOUNTED};
 use exif::{Exif, In, Rational, Reader, Tag, Value as ExifValue};
+use momobako_mutsuki_plugin_sdk::disk;
 use momobako_mutsuki_plugin_sdk::{
     candidates::{candidates_batch, defaults_batch, put_number, put_text},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
@@ -54,7 +54,7 @@ fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
         "metadata.defaults.batch" => {
             let counting = Counting::for_sync();
             defaults_batch(
-                request,
+                unfinished_last(request),
                 |entry| {
                     let extension = entry.extension.to_lowercase();
                     let extension = extension.as_str();
@@ -86,7 +86,9 @@ fn read_fields(
     if has_extension(path, RAW_EXTENSIONS) {
         return raw_fields(path, location);
     }
-    let size = imagesize::size(path).map_err(|error| format!("不是能识别的图片文件（{error}）"))?;
+    let file = disk::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
+    let size = imagesize::reader_size(BufReader::new(file))
+        .map_err(|error| format!("不是能识别的图片文件（{error}）"))?;
     let exif = read_exif(path, limit);
     let (mut width, mut height) = (size.width as u64, size.height as u64);
     if exif.as_ref().is_some_and(|exif| turned(path, exif)) {
@@ -154,7 +156,7 @@ fn has_extension(path: &Path, list: &[&str]) -> bool {
 }
 
 fn read_exif(path: &Path, limit: u64) -> Option<Exif> {
-    let file = File::open(path)
+    let file = disk::open(path)
         .map_err(|error| eprintln!("image parser cannot open file for EXIF: {error}"))
         .ok()?;
     let size = file.metadata().map_or(0, |file| file.len());
@@ -445,6 +447,48 @@ mod tests {
         assert!(found["静"].get("durationMs").is_none());
         assert!(!large.contains_key("frameCount") && large.contains_key("width"));
         assert_eq!(large[UNCOUNTED], true, "太大的记一笔，下次不再读");
+    }
+
+    /// 上次没数完的排到后面，又没数完的再往后排，数完了回到原来的位置。
+    #[test]
+    fn an_unfinished_picture_waits_behind_the_others() {
+        let root = std::env::temp_dir().join(format!("momobako-turns-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let mut gif = b"GIF89a\x06\0\x04\0\0\0\0".to_vec();
+        gif.extend(b"\x2C\0\0\0\0\x06\0\x04\0\0\x02\x02\x44\x51\0".repeat(3));
+        gif.push(0x3B);
+        let files = ["a", "b", "c"].map(|name| root.join(name));
+        for file in &files {
+            std::fs::write(file, &gif).expect("gif");
+        }
+        let order = || {
+            let request = batch_request(files.iter().map(|file| ("", file.as_path())));
+            let request = unfinished_last(request);
+            let entries = request.payload["entries"].as_array().expect("entries");
+            let name = |entry: &Value| {
+                let path = Path::new(entry["absolutePath"].as_str().expect("path"));
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .expect("name")
+                    .to_string()
+            };
+            entries.iter().map(name).collect::<String>()
+        };
+        let count = |file: &Path, bytes: u64| {
+            motion_fields(file, &Counting::new(1000, bytes, None), &mut Map::new());
+        };
+        assert_eq!(order(), "abc");
+        count(&files[0], 10);
+        assert_eq!(order(), "bca");
+        count(&files[1], 10);
+        assert_eq!(order(), "cab");
+        count(&files[0], 10);
+        assert_eq!(order(), "cba");
+        count(&files[1], 10_000);
+        assert_eq!(order(), "bca");
+        count(&files[0], 10_000);
+        assert_eq!(order(), "abc");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// 一次调用数够了就停：已经读的照交，后面的尺寸不受影响，只缺帧数的留到下次。

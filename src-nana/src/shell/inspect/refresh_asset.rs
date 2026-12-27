@@ -2,7 +2,7 @@
 //!
 //! 同一仓库原地刷新时，摘要一到，当前素材还在这份摘要里就重读它，否则改记第一个。
 //! 先清掉详情卡上叠着的元数据，再请求 `getAssetDetail`。
-//! 选中的路径、预览页和播放都不换。编辑器有未保存的改动时不覆盖草稿。
+//! 选中的路径、预览页和播放都不换。编辑器有未保存的改动时不覆盖草稿，只并进别处改的。
 
 use crate::backend::services::repository::{AssetDetail, RepositorySnapshot};
 
@@ -71,7 +71,8 @@ impl InspectState {
     }
 
     /// 读回的就是当前选中或打开的文件、而且没有未保存改动时，编辑器换成服务器上的值。
-    /// 不是这一条，或草稿还脏着，编辑器不动。路径和预览都不改。
+    /// 草稿还脏着时只把别处改的并进来、换上新的版本号，存的时候才不会撞上。不是这一条的编辑器不动。
+    /// 路径和预览都不改。
     pub(in crate::shell) fn note_refreshed_detail(
         &mut self,
         detail: &AssetDetail,
@@ -85,18 +86,21 @@ impl InspectState {
         }
         if self.dirty() {
             eprintln!("Nana 刷新读回的素材详情不覆盖还没保存的编辑：{asset_id}");
+            // 正在保存的等保存的结果，已经报了冲突的等用户选，比手上旧的不用。
+            let settled = !self.saving && self.conflict.is_empty();
+            let newer = detail.summary.version > self.expected_version;
+            if settled && newer && self.asset_id.as_deref() == Some(asset_id) {
+                self.merge_server(detail);
+            }
             return;
         }
-        let draft = super::MetadataDraft::from_detail(detail);
         self.asset_id = Some(asset_id.to_string());
         self.repo_id = Some(detail.summary.repo_id.clone());
-        self.expected_version = detail.summary.version;
         self.progress = detail.progress.clone();
         self.history.note(detail);
         self.virtual_asset = detail.summary.is_virtual;
         self.local_absolute_path = detail.summary.local_absolute_path.clone();
-        self.baseline = draft.clone();
-        self.draft = draft;
+        self.take_detail(detail);
     }
 }
 

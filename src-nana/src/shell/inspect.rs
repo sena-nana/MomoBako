@@ -144,6 +144,10 @@ struct SaveInFlight {
     asset_id: String,
     /// 发出时的草稿。结果回来时，发出以后才写进草稿的改动按它挑出来，留在新草稿里。
     sent: MetadataDraft,
+    /// 发出时草稿从哪份改起。撞了版本时按它看两边改的是不是同一项。
+    baseline: MetadataDraft,
+    /// 发出时的版本号，就是 `baseline` 的。
+    expected_version: i64,
     /// 请求里写了标签组：后端会重排这个素材的索引标签，侧栏计数和标签候选要跟着重读摘要。
     tags_written: bool,
 }

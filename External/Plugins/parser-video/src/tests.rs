@@ -183,7 +183,7 @@ fn reads_every_container_and_reports_broken_files() {
     let answer = handle_call(request).expect("defaults");
     assert_eq!(
         answer,
-        json!({ "defaultsByPath": { "a.mp4": fields("a.mp4") } })
+        json!({ "defaultsByPath": { "a.mp4": fields("a.mp4") }, "unreadPaths": [] })
     );
     let _ = std::fs::remove_dir_all(root);
 }

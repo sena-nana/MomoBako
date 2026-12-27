@@ -44,6 +44,7 @@ fn a_denied_default_provider_does_not_block_sync() {
             &[clip()],
             &BTreeMap::new(),
             &[],
+            &RereadPlan::default(),
             &NeverCancelled,
         )
     };
@@ -99,8 +100,14 @@ fn defaults_stop_before_the_next_batch_when_cancelled() {
         &state,
         &["readRepository", "readMetadata", "writeCandidates"],
     );
-    let stopped =
-        metadata_defaults_for_files(&state.root, &[clip()], &BTreeMap::new(), &[], &Cancelled);
+    let stopped = metadata_defaults_for_files(
+        &state.root,
+        &[clip()],
+        &BTreeMap::new(),
+        &[],
+        &RereadPlan::default(),
+        &Cancelled,
+    );
     assert_eq!(stopped, Err("repository operation cancelled".to_string()));
     let _ = fs::remove_dir_all(root);
 }

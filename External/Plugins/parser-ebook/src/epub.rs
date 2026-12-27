@@ -4,10 +4,10 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
+use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 use roxmltree::{Document, Node};
 use zip::ZipArchive;
 
@@ -30,7 +30,7 @@ const FONT_MANGLING: [&str; 2] = [
 ];
 
 struct Package {
-    book: ZipArchive<BufReader<File>>,
+    book: ZipArchive<BufReader<DiskFile>>,
     /// 被打乱的字体。
     mangled: HashSet<String>,
     left: u64,
@@ -44,7 +44,7 @@ struct Item {
 }
 
 pub fn open(path: &Path) -> Result<TextBook, String> {
-    let file = File::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
+    let file = disk::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
     let book = ZipArchive::new(BufReader::new(file))
         .map_err(|error| format!("不是能识别的 EPUB 文件（{error}）"))?;
     let mut package = Package {
@@ -146,7 +146,7 @@ pub fn open(path: &Path) -> Result<TextBook, String> {
 
 /// 把书里的一个文件原样取出来。
 pub fn file(path: &Path, name: &str) -> Result<Vec<u8>, String> {
-    let file = File::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
+    let file = disk::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
     let mut book = ZipArchive::new(BufReader::new(file))
         .map_err(|error| format!("不是能识别的 EPUB 文件（{error}）"))?;
     let name = find(&book, name).ok_or("书里没有这个文件")?;
@@ -154,7 +154,7 @@ pub fn file(path: &Path, name: &str) -> Result<Vec<u8>, String> {
 }
 
 /// 照名字找条目。有的书大小写写得不一致。
-fn find(book: &ZipArchive<BufReader<File>>, name: &str) -> Option<String> {
+fn find(book: &ZipArchive<BufReader<DiskFile>>, name: &str) -> Option<String> {
     if book.index_for_name(name).is_some() {
         return Some(name.to_string());
     }
@@ -165,7 +165,7 @@ fn find(book: &ZipArchive<BufReader<File>>, name: &str) -> Option<String> {
 }
 
 fn read_entry(
-    book: &mut ZipArchive<BufReader<File>>,
+    book: &mut ZipArchive<BufReader<DiskFile>>,
     name: &str,
     limit: u64,
 ) -> Result<Vec<u8>, String> {

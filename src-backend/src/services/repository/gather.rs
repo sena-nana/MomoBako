@@ -85,6 +85,17 @@ impl From<String> for Failure {
     }
 }
 
+/// 测试里在 `at` 这一刻把盯着的文件夹都看一遍，不等真的过那么久。
+#[cfg(test)]
+pub(crate) fn look_at_watched(state: &RepositoryState, at: std::time::Instant) {
+    let look = self::watch::Look {
+        everything: true,
+        ..Default::default()
+    };
+    let passed = state.watching.pass(state, &|work| work(), at, &look);
+    passed.expect("pass");
+}
+
 /// 要收的一件，宿主自己的说法。界面来的请求由 [`GatherItem`] 换成它。
 #[derive(Debug, Clone)]
 pub(super) struct Wanted {
@@ -95,6 +106,8 @@ pub(super) struct Wanted {
     pub(super) parent: String,
     pub(super) name: Option<String>,
     pub(super) metadata: BTreeMap<String, serde_json::Value>,
+    /// `metadata` 里哪些说的是文件本身、是谁填的，文件内容变了要跟着换。别的都算用户的。
+    pub(super) origins: Origins,
     pub(super) tags: Vec<String>,
     /// 同一份内容另外还要放在哪几处：文件夹和名字。只有 Eagle 的「一件在几个文件夹里」用。
     pub(super) companions: Vec<(String, String)>,
@@ -112,6 +125,7 @@ impl Wanted {
             parent: parent.to_string(),
             name: None,
             metadata: BTreeMap::new(),
+            origins: Origins::new(),
             tags: Vec::new(),
             companions: Vec::new(),
             trashed: false,

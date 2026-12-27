@@ -5,12 +5,12 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Instant;
 
 use base64::Engine as _;
+use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 use serde_json::Value;
 
 use crate::files::{self, Folder, MAX_BYTES};
@@ -48,7 +48,7 @@ impl Document {
     /// 读一份。`whole` 为假时只读 JSON，几百 MB 的 GLB 也是一瞬间。
     pub fn read(path: &Path, whole: bool) -> Result<Self, String> {
         let failed = |error: std::io::Error| format!("读不出文件（{error}）");
-        let mut file = File::open(path).map_err(failed)?;
+        let mut file = disk::open(path).map_err(failed)?;
         let mut head = [0; 4];
         let is_binary = file.read_exact(&mut head).is_ok() && head == *b"glTF";
         let (text, binary) = if is_binary {
@@ -232,7 +232,7 @@ impl Document {
 }
 
 /// 一段一段读 GLB。每段都写着长度，按真正读到的算，写得比文件还长的不会先占内存。
-fn read_chunks(file: &mut File, whole: bool) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
+fn read_chunks(file: &mut DiskFile, whole: bool) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
     let failed = |error: std::io::Error| format!("文件不完整（{error}）");
     let mut word = || {
         let mut bytes = [0; 4];

@@ -311,7 +311,8 @@ pub(super) fn clear_asset_access(
     )
 }
 
-/// 写一项元数据，已经有的版本加一。
+/// 用户改了一项元数据：没有就加，有就换掉并把版本加一，来源清空。
+/// 写的就是原来的值时来源不变：界面会把整张表单一起存回来，没改过的不能算用户填的。
 pub(super) fn put_metadata(
     connection: &Connection,
     asset_id: &str,
@@ -326,6 +327,9 @@ pub(super) fn put_metadata(
             VALUES (?1, ?2, ?3, ?4, 1, ?5)
             ON CONFLICT(asset_id, key)
             DO UPDATE SET
+              filled_by = CASE WHEN metadata.value_json = excluded.value_json
+                          THEN metadata.filled_by END,
+              stale = metadata.stale AND metadata.value_json = excluded.value_json,
               value_type = excluded.value_type,
               value_json = excluded.value_json,
               version = metadata.version + 1,
@@ -342,19 +346,29 @@ pub(super) fn put_metadata(
     Ok(())
 }
 
-/// 种一项默认元数据，已经有的不动。
-pub(super) fn seed_metadata(
+/// 插件或宿主 `by` 自动填一项：原来有就换掉，版本加一，记下是谁填的。`by` 空着是替用户写的，原来是谁填的都清掉。
+pub(super) fn fill_metadata<'a>(
     connection: &Connection,
     asset_id: &str,
     key: &str,
     value: &serde_json::Value,
+    by: impl Into<Option<&'a str>>,
     at: &str,
 ) -> Result<(), rusqlite::Error> {
     connection
         .prepare_cached(
             r#"
-            INSERT OR IGNORE INTO metadata (asset_id, key, value_type, value_json, version, updated_at)
-            VALUES (?1, ?2, ?3, ?4, 1, ?5)
+            INSERT INTO metadata
+              (asset_id, key, value_type, value_json, version, updated_at, filled_by)
+            VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6)
+            ON CONFLICT(asset_id, key)
+            DO UPDATE SET
+              value_type = excluded.value_type,
+              value_json = excluded.value_json,
+              version = metadata.version + 1,
+              updated_at = excluded.updated_at,
+              filled_by = excluded.filled_by,
+              stale = 0
             "#,
         )?
         .execute(params![
@@ -362,9 +376,29 @@ pub(super) fn seed_metadata(
             key,
             infer_value_type(value),
             value.to_string(),
-            at
+            at,
+            by.into()
         ])?;
     Ok(())
+}
+
+/// 种一项默认元数据，已经有的不动。`by` 是填它的插件，宿主给的通用初值没有。
+pub(super) fn seed_metadata(
+    connection: &Connection,
+    asset_id: &str,
+    key: &str,
+    value: &serde_json::Value,
+    by: Option<&str>,
+    at: &str,
+) -> Result<(), rusqlite::Error> {
+    let row = MetadataRow {
+        key,
+        value,
+        at,
+        filled_by: by,
+        stale: false,
+    };
+    insert_new_metadata(connection, asset_id, &row)
 }
 
 /// 写成当前的默认值，原来有什么都换掉，版本从 1 重新算。
@@ -373,22 +407,112 @@ pub(super) fn reset_metadata(
     asset_id: &str,
     key: &str,
     value: &serde_json::Value,
+    by: Option<&str>,
     at: &str,
 ) -> Result<(), rusqlite::Error> {
     remove_metadata(connection, asset_id, key)?;
-    seed_metadata(connection, asset_id, key, value, at)
+    seed_metadata(connection, asset_id, key, value, by, at)
 }
 
-/// 整份换掉元数据，每项带自己的修改时间，版本从 1 重新算。
+/// 元数据的一行，带自己的修改时间和来源。
+pub(super) struct MetadataRow<'a> {
+    pub(super) key: &'a str,
+    pub(super) value: &'a serde_json::Value,
+    pub(super) at: &'a str,
+    pub(super) filled_by: Option<&'a str>,
+    pub(super) stale: bool,
+}
+
+fn insert_new_metadata(
+    connection: &Connection,
+    asset_id: &str,
+    row: &MetadataRow<'_>,
+) -> Result<(), rusqlite::Error> {
+    connection
+        .prepare_cached(
+            r#"
+            INSERT OR IGNORE INTO metadata
+              (asset_id, key, value_type, value_json, version, updated_at, filled_by, stale)
+            VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7)
+            "#,
+        )?
+        .execute(params![
+            asset_id,
+            row.key,
+            infer_value_type(row.value),
+            row.value.to_string(),
+            row.at,
+            row.filled_by,
+            row.stale
+        ])?;
+    Ok(())
+}
+
+/// 整份换掉元数据，版本从 1 重新算。
 pub(super) fn replace_metadata<'a>(
     connection: &Connection,
     asset_id: &str,
-    entries: impl IntoIterator<Item = (&'a String, &'a serde_json::Value, &'a str)>,
+    rows: impl IntoIterator<Item = MetadataRow<'a>>,
 ) -> Result<(), rusqlite::Error> {
     connection.execute("DELETE FROM metadata WHERE asset_id = ?1", [asset_id])?;
-    for (key, value, at) in entries {
-        seed_metadata(connection, asset_id, key, value, at)?;
+    for row in rows {
+        insert_new_metadata(connection, asset_id, &row)?;
     }
+    Ok(())
+}
+
+/// 文件内容变了：插件填过的都等着重读。来源镜像 `mirror` 每次同步自己会重写，文件名标题和缩略图色板不归重读管
+/// （[`can_be_reread`]）。
+pub(super) fn mark_metadata_stale(
+    connection: &Connection,
+    asset_id: &str,
+    mirror: &str,
+) -> Result<(), rusqlite::Error> {
+    connection
+        .prepare_cached(
+            r#"
+            UPDATE metadata SET stale = 1
+            WHERE asset_id = ?1 AND filled_by IS NOT NULL AND filled_by NOT IN (?2, ?3)
+              AND key != ?4
+            "#,
+        )?
+        .execute([asset_id, mirror, FILENAME_ORIGIN, THUMBNAIL_PALETTE])?;
+    Ok(())
+}
+
+/// 这一项不用再等重读，值留着。
+pub(super) fn keep_stale_metadata(
+    connection: &Connection,
+    asset_id: &str,
+    key: &str,
+) -> Result<(), rusqlite::Error> {
+    connection
+        .prepare_cached("UPDATE metadata SET stale = 0 WHERE asset_id = ?1 AND key = ?2")?
+        .execute([asset_id, key])?;
+    Ok(())
+}
+
+/// 刚加上来源一列的旧库：把从没动过的文件名标题认成宿主种的，插件以后读出标题才换得掉。
+///
+/// 三样都对得上才认：还是第一版、就是现在的文件名、没有一条修订改过标题。撤销和恢复会把版本退回第一版，
+/// 但都留着修订。对不上的一律当成用户的。
+pub(super) fn claim_seeded_titles(connection: &Connection) -> Result<(), rusqlite::Error> {
+    connection.execute(
+        r#"
+        UPDATE metadata SET filled_by = ?1
+        WHERE key = 'title' AND version = 1 AND filled_by IS NULL
+          AND CASE WHEN json_valid(value_json) THEN json_extract(value_json, '$') END =
+              (SELECT filename FROM assets WHERE assets.asset_id = metadata.asset_id)
+          AND NOT EXISTS (
+            SELECT 1 FROM revisions
+            WHERE revisions.asset_id = metadata.asset_id
+              AND CASE WHEN json_valid(before_json) THEN json_extract(before_json, '$.title') END
+                  IS NOT
+                  CASE WHEN json_valid(after_json) THEN json_extract(after_json, '$.title') END
+          )
+        "#,
+        [FILENAME_ORIGIN],
+    )?;
     Ok(())
 }
 

@@ -250,6 +250,7 @@ pub(super) fn migrate_repository_schema(connection: &Connection) -> Result<(), r
     if !columns.iter().any(|column| column == "missing_since") {
         connection.execute("ALTER TABLE assets ADD COLUMN missing_since TEXT", [])?;
     }
+    super::super::metadata_origin::add_origin_columns(connection)?;
     connection.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS directories (

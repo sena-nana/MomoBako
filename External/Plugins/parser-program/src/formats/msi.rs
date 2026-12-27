@@ -1,12 +1,12 @@
 //! MSI：复合文档里存着一个小数据库。只读字符串池、属性表、启动条件表、摘要和图标。
 
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::LazyLock;
 
 use cfb::CompoundFile;
 use encoding_rs::Encoding;
+use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 use regex::Regex;
 
 use super::{pe, signature};
@@ -26,7 +26,7 @@ const SUMMARY: &str = "\u{5}SummaryInformation";
 const SIGNATURE: &str = "\u{5}DigitalSignature";
 
 struct Package {
-    file: CompoundFile<File>,
+    file: CompoundFile<DiskFile>,
     /// 流的真名和存着的名字。
     names: Vec<(String, String)>,
     strings: Vec<String>,
@@ -57,7 +57,7 @@ impl Package {
         // 先确认是普通文件。
         Source::open(path)?;
         let bad = |error| format!("不是完整的安装包（{error}）");
-        let file = cfb::open(path).map_err(bad)?;
+        let file = CompoundFile::open(disk::open(path).map_err(bad)?).map_err(bad)?;
         let names = file
             .read_root_storage()
             .filter(cfb::Entry::is_stream)

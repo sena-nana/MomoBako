@@ -45,6 +45,7 @@ mod operation;
 pub(super) mod organize;
 mod reduce;
 pub(super) mod rename_batch;
+pub(super) mod replaced;
 mod row_list;
 mod selection;
 mod sort;
@@ -744,6 +745,8 @@ pub struct FilesState {
     sampled_palettes: std::collections::HashMap<String, Vec<String>>,
     /// 浏览时生成缩略图的队列：排过哪些、在途的是哪条、列表换过没有（`shell/files/ensure.rs`）。
     ensure: ensure::EnsureQueue,
+    /// 换上新列表时大小或修改时间变了的文件，归约收尾时处理（`shell/files/replaced.rs`）。
+    replaced: std::collections::HashSet<String>,
     /// 来源目录下一页的缩略图预取。不画进列表，见 `shell/files/virtual_prefetch.rs`。
     virtual_page: virtual_prefetch::VirtualPagePrefetch,
     pub(super) name_draft: String,

@@ -2,11 +2,11 @@
 //!
 //! 每个通道各开一次文件，几个通道并排往下读，不用把整张图放进内存。
 
-use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use flate2::read::ZlibDecoder;
+use momobako_mutsuki_plugin_sdk::disk::{self, DiskFile};
 
 use crate::bytes::SHORT;
 use crate::compose::from_light;
@@ -31,10 +31,10 @@ pub struct Packed {
 
 enum Source {
     /// 每行一样长。
-    Raw(BufReader<File>),
+    Raw(BufReader<DiskFile>),
     /// 每行从哪里开始，比行数多一个。
-    Rle(BufReader<File>, Vec<u64>),
-    Zip(ZlibDecoder<BufReader<std::io::Take<File>>>, bool),
+    Rle(BufReader<DiskFile>, Vec<u64>),
+    Zip(ZlibDecoder<BufReader<std::io::Take<DiskFile>>>, bool),
 }
 
 pub struct Plane {
@@ -50,7 +50,7 @@ pub struct Plane {
 impl Plane {
     pub fn open(path: &Path, packed: Packed) -> Result<Self, String> {
         let failed = |error: std::io::Error| format!("读不出文件（{error}）");
-        let mut file = File::open(path).map_err(failed)?;
+        let mut file = disk::open(path).map_err(failed)?;
         let row = row_bytes(packed.width, packed.depth);
         let before = u64::from(packed.index) * u64::from(packed.height);
         let source = match packed.compression {

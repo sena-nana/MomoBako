@@ -234,6 +234,11 @@ impl MotionState {
         }
     }
 
+    /// 卡片上的文件换了内容：放掉那一段，指针再移上来按新的放。
+    pub(super) fn drop_card(&mut self, replaced: impl Fn(&str) -> bool) {
+        self.card.take_if(|card| replaced(&card.path));
+    }
+
     fn player(&self) -> Option<&Player> {
         self.viewer.as_ref()?.player.as_ref()
     }

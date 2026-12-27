@@ -3,6 +3,7 @@
 //! 升级失败时事务整个退回，旧库原样留着，并返回 [`DatabaseOpenError::Upgrade`]。打开资源库的一方
 //! 只有看到 [`DatabaseOpenError::is_damaged`] 才能重建，否则标签、评分这些只存在库里的内容就没了。
 
+use super::super::metadata_origin::{add_origin_columns, has_origin_columns};
 use super::migration::{migrate_repository_schema, sqlite_table_exists};
 use super::*;
 
@@ -110,12 +111,12 @@ pub(in super::super) fn ensure_repository_schema(
 /// 版本已经是当前的库缺了什么就补上：开发中的同一个版本先后加过东西，版本号没有变。
 /// 补不上只记日志，库照样能打开。
 fn repair_current_schema(connection: &Connection) {
-    let outcome = match add_contents_column(connection) {
+    let outcome = match add_missing_columns(connection) {
         Ok(false) => None,
-        Ok(true) => Some(("info", "操作记录缺了一列，已经补上。", None)),
+        Ok(true) => Some(("info", "资源库数据库缺了几列，已经补上。", None)),
         Err(error) => Some((
             "error",
-            "操作记录缺的一列没能补上。",
+            "资源库数据库缺的列没能补上。",
             Some(error.to_string()),
         )),
     };
@@ -123,7 +124,7 @@ fn repair_current_schema(connection: &Connection) {
         crate::app_log!(
             level,
             "repository.storage",
-            "repairOperationItems",
+            "repairColumns",
             message,
             serde_json::json!({ "path": connection.path(), "error": error })
         );
@@ -131,32 +132,36 @@ fn repair_current_schema(connection: &Connection) {
     super::super::search_index::repair_tables(connection);
 }
 
-/// 给 `operation_items` 补 `contents_json`，返回这次有没有真的补。
-fn add_contents_column(connection: &Connection) -> Result<bool, rusqlite::Error> {
-    let missing = |connection: &Connection| {
+/// 补上开发中后来加的列：操作记录的 `contents_json`，元数据和修订的来源。返回这次有没有真的补。
+fn add_missing_columns(connection: &Connection) -> Result<bool, rusqlite::Error> {
+    let has_contents = |connection: &Connection| {
         connection
             .prepare_cached(
-                "SELECT NOT EXISTS (
+                "SELECT EXISTS (
                    SELECT 1 FROM pragma_table_info('operation_items') WHERE name = 'contents_json'
                  )",
             )?
             .query_row([], |row| row.get::<_, bool>(0))
     };
-    if !missing(connection)? {
+    if has_contents(connection)? && has_origin_columns(connection)? {
         return Ok(false);
     }
     let transaction =
         Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
-    // 等锁的时候别的线程可能补好了。
-    let needed = missing(&transaction)?;
-    if needed {
+    // 等锁的时候别的线程可能补好了，所以在事务里再看一次。
+    let contents = !has_contents(&transaction)?;
+    if contents {
         transaction.execute(
             "ALTER TABLE operation_items ADD COLUMN contents_json TEXT",
             [],
         )?;
     }
+    let origins = !has_origin_columns(&transaction)?;
+    if origins {
+        add_origin_columns(&transaction)?;
+    }
     transaction.commit()?;
-    Ok(needed)
+    Ok(contents || origins)
 }
 
 /// 在写事务里升级，返回这次有没有真的动手。拿到写锁以后再看一次版本：别的连接可能刚升完。

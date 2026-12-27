@@ -507,3 +507,44 @@ fn source_cover_follows_a_local_ensure_that_wrote_nothing() {
         "空的 save 不卡住后面的文件"
     );
 }
+
+/// 文件内容换了，后端把旧缩略图去掉：排过的也再排一次，重画以后还是同一个缓存文件，纹理要重新解码。
+/// 没变的照样沿用纹理，不再排。
+#[test]
+fn a_replaced_file_gets_a_new_thumbnail() {
+    let at = |path: &str, modified: &str, thumbnail: Option<&str>| {
+        let mut entry = entry(path, "file", thumbnail);
+        entry.modified_at = Some(modified.into());
+        entry
+    };
+    let mut model = browsing(vec![
+        at("a.gif", "1", None),
+        at("b.png", "1", Some("b.jpg")),
+    ]);
+    assert_eq!(ensures(&mut model), ["a.gif"]);
+    model.reduce(ensured("a.gif", Some("a.jpg")));
+    for row in &mut model.files.rows {
+        row.texture_ready = true;
+    }
+    let reload = |model: &mut ShellViewModel, a: FileBrowserEntry| {
+        let entries = vec![a, at("b.png", "1", Some("b.jpg"))];
+        model.reduce(ShellMessage::FileBrowserLoaded(Ok(snapshot(
+            REPO, "", false, entries,
+        ))));
+    };
+    reload(&mut model, at("a.gif", "1", Some("a.jpg")));
+    assert!(row(&model, "a.gif").texture_ready && ensures(&mut model).is_empty());
+
+    reload(&mut model, at("a.gif", "2", None));
+    assert!(!row(&model, "a.gif").texture_ready && row(&model, "b.png").texture_ready);
+    assert_eq!(ensures(&mut model), ["a.gif"]);
+    // 详情卡还挂着同一个缓存文件，不会再报一次挂载。
+    model
+        .files
+        .note_mounted_thumbnails(["a.jpg".to_string()].into());
+    model.reduce(ensured("a.gif", Some("a.jpg")));
+    let decodes = model.files.take_effects().into_iter().any(
+        |effect| matches!(effect, FilesEffect::DecodeThumbnails { paths } if paths == ["a.jpg"]),
+    );
+    assert!(decodes);
+}

@@ -12,6 +12,7 @@ use hayro::hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier, String as
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
+use momobako_mutsuki_plugin_sdk::disk;
 
 use crate::canvas::{Canvas, Deadline, Tile};
 use crate::document::{Board, Document, Font, Kind, Layer, Picture, Rect, Target};
@@ -38,7 +39,7 @@ pub fn load(path: &Path) -> Result<Pdf, String> {
     if size.is_ok_and(|size| size > MAX_BYTES) {
         return Err("文件太大".into());
     }
-    let bytes = std::fs::read(path).map_err(|error| format!("读不出文件（{error}）"))?;
+    let bytes = disk::read(path).map_err(|error| format!("读不出文件（{error}）"))?;
     Pdf::new(bytes).map_err(|error| match error {
         LoadPdfError::Decryption(DecryptionError::PasswordProtected) => {
             "这份文件要密码才能打开".into()
@@ -325,7 +326,7 @@ fn cjk_font() -> Option<(FontData, u32)> {
             (noto.into(), 2),
         ];
         let found = places.into_iter().find_map(|(path, index)| {
-            let bytes = std::fs::read(path).ok()?;
+            let bytes = disk::read(path).ok()?;
             Some((Arc::new(bytes) as FontData, index))
         });
         if found.is_none() {

@@ -2,10 +2,10 @@
 //!
 //! 只读描述信息，不解码画面和声音，也不依赖 ffmpeg。每种容器一个模块，都把结果填进 [`VideoInfo`]。
 
-use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
+use momobako_mutsuki_plugin_sdk::disk;
 use momobako_mutsuki_plugin_sdk::{
     candidates::{candidates_batch, defaults_batch, put_list, put_number, put_text},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
@@ -63,7 +63,7 @@ fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
 
 /// 按文件头认容器，扩展名写错也读得出。
 fn read_fields(path: &Path) -> Result<Map<String, Value>, String> {
-    let file = File::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
+    let file = disk::open(path).map_err(|error| format!("读不出文件（{error}）"))?;
     let mut reader = BufReader::new(file);
     let mut head = Vec::new();
     reader

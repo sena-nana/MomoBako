@@ -332,8 +332,10 @@ fn films_are_filled_once() {
         answer.expect("整批有结果")["defaultsByPath"][name].clone()
     };
     let film = "静港.2019.1080p.mkv";
-    assert_eq!(ask(film, "mkv", json!({ "title": film }))["title"], "静港");
-    assert_eq!(ask(film, "mkv", json!({ "title": "静港" })), Value::Null);
+    assert_eq!(ask(film, "mkv", json!({ "rating": 0 }))["title"], "静港");
+    for title in ["静港", film, ""] {
+        assert_eq!(ask(film, "mkv", json!({ "title": title })), Value::Null);
+    }
     let code = "app.S01E01.1080p.WEB-DL.ts";
     assert_eq!(ask(code, "ts", Value::Null), Value::Null);
 }

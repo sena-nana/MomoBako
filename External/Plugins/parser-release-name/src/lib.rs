@@ -50,14 +50,15 @@ struct Payload {
 struct Entry {
     path: String,
     #[serde(default)]
-    name: String,
-    #[serde(default)]
     extension: String,
     #[serde(default)]
     kind: String,
-    /// 素材现有的元数据，新文件没有。
+    /// 素材现有的元数据，新文件没有。入库时按文件名种的标题不在里面。
     #[serde(default)]
     metadata: Option<Map<String, Value>>,
+    /// 内容变了、要重新认的文件才有。
+    #[serde(default)]
+    reread: Option<Map<String, Value>>,
 }
 
 fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
@@ -67,16 +68,23 @@ fn handle_call(request: PluginCallEnvelope) -> Result<Value, String> {
     }
 }
 
-/// 一批文件各自要填的字段，两边都不像的不在里面。
+/// 一批文件各自要填的字段，两边都不像的不在里面。只看路径，没有读不了的。
 fn defaults_batch(payload: Value) -> Result<Value, String> {
     let payload: Payload = serde_json::from_value(payload).map_err(|error| error.to_string())?;
     let defaults: BTreeMap<_, _> = payload
         .entries
         .into_iter()
+        .map(|mut entry| {
+            // 要重新认的当成第一次见到。
+            if entry.reread.is_some() {
+                entry.metadata = None;
+            }
+            entry
+        })
         .filter(wanted)
         .filter_map(|entry| fields(&entry).map(|fields| (entry.path, fields)))
         .collect();
-    Ok(json!({ "defaultsByPath": defaults }))
+    Ok(json!({ "defaultsByPath": defaults, "unreadPaths": [] }))
 }
 
 /// 番剧优先，它的规则更严。
@@ -88,12 +96,11 @@ fn fields(entry: &Entry) -> Option<Map<String, Value>> {
         return None;
     }
     let fields = film::defaults(&entry.path)?;
-    // 电影可能只有标题可填，没有别的字段说明解析过：标题已经不是文件名就是填过或用户改过。
+    // 电影可能只有标题可填，没有别的字段说明解析过：有标题就是填过或用户改过，清空的也算。
     let titled = entry
         .metadata
         .as_ref()
-        .and_then(|metadata| metadata.get("title")?.as_str())
-        .is_some_and(|title| title != entry.name);
+        .is_some_and(|metadata| metadata.contains_key("title"));
     (fields.contains_key("episodeNumber") || !titled).then_some(fields)
 }
 

@@ -3,13 +3,11 @@
 //! 只读文件，不运行读到的任何程序，也不联网。单个文件在 `formats` 里按格式读，整个文件夹在 `folder` 里认，
 //! 代码项目另在 `project` 里读。打开时交回的内容在 `open.rs`，缩略图在 `thumbnail.rs`。
 
-use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, PoisonError};
 
 use momobako_mutsuki_plugin_sdk::{
-    candidates::{defaults_batch_with_entry, DefaultsEntry},
+    candidates::{defaults_batch_with_entry, read_once, DefaultsEntry, Unread},
     export_mutsuki_momobako_plugin, PluginCallEnvelope,
 };
 use serde::Deserialize;
@@ -28,8 +26,6 @@ mod source;
 mod tests;
 mod text;
 mod thumbnail;
-
-use folder::look::{mark, Mark};
 
 export_mutsuki_momobako_plugin!(
     "momobako.parser.program",
@@ -89,8 +85,10 @@ fn defaults(request: PluginCallEnvelope) -> Result<Value, String> {
     let entries = request.payload.get("entries").and_then(Value::as_array);
     for entry in entries.into_iter().flatten() {
         if let Some(path) = entry.get("absolutePath").and_then(Value::as_str) {
-            let levels = entry
-                .pointer("/metadata/folderLevels")
+            // 内容变了的主文件，层数是这个插件写的，在 `reread` 里。
+            let levels = ["/metadata/folderLevels", "/reread/folderLevels"]
+                .into_iter()
+                .find_map(|place| entry.pointer(place))
                 .and_then(Value::as_i64)
                 // 用户恢复成普通文件夹时宿主写成负数，和 0 一样不再合。
                 .map(|levels| u64::try_from(levels).unwrap_or(0));
@@ -104,7 +102,7 @@ fn filename(entry: &DefaultsEntry) -> &str {
     entry.path.rsplit('/').next().unwrap_or(&entry.path)
 }
 
-/// 有 `folderLevels`（用户写的 0 也算）或者有了标题就是读过了。入库时种下的标题是文件名，那种不算。
+/// 有 `folderLevels`（用户写的 0 也算）或者有了标题就是读过了。标题就是文件名的不算，分不出读没读过。
 fn wanted(entry: &DefaultsEntry) -> bool {
     let name = filename(entry);
     let title = entry.metadata.get("title").and_then(Value::as_str);
@@ -115,9 +113,13 @@ fn wanted(entry: &DefaultsEntry) -> bool {
 }
 
 /// 一个文件要写的字段：整个文件夹的主文件写整件的，里面别的文件什么都不写，不在哪一件里的按单个文件读。
-fn fields(entry: &DefaultsEntry, path: &Path) -> Result<Map<String, Value>, String> {
-    if let Some((root, found)) = folder::work_of(&entry.path, path) {
-        return Ok(folder::fields(&root, &found, path));
+fn fields(entry: &DefaultsEntry, path: &Path) -> Result<Map<String, Value>, Unread> {
+    // 用户恢复成普通文件夹的主文件，重读时也只当它自己。
+    let declined = entry.kept.get("folderLevels").and_then(Value::as_i64);
+    if declined.is_none_or(|levels| levels > 0) {
+        if let Some((root, found)) = folder::work_of(&entry.path, path) {
+            return Ok(folder::fields(&root, &found, path));
+        }
     }
     let name = filename(entry);
     let extension = folder::look::extension(name);
@@ -125,33 +127,9 @@ fn fields(entry: &DefaultsEntry, path: &Path) -> Result<Map<String, Value>, Stri
     if !formats::known(&extension) || entry.metadata.contains_key("platform") {
         return Ok(Map::new());
     }
-    single(path, &extension, folder::look::stem(name))
-}
-
-/// 读一个文件。没有结果的记住原因，文件没变时不再读：每次同步都会再问一遍。插件重启后会再试一次。
-fn single(path: &Path, extension: &str, stem: &str) -> Result<Map<String, Value>, String> {
-    static REFUSED: LazyLock<Mutex<HashMap<PathBuf, (Mark, String)>>> =
-        LazyLock::new(Mutex::default);
-    const MOST: usize = 50_000;
-    let refused = || REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
-    let now = mark(path);
-    if let Some((then, reason)) = refused().get(path) {
-        if *then == now {
-            return Err(reason.clone());
-        }
-    }
-    let read = formats::read(path, extension, stem, false).map(|facts| facts.fields());
-    // 被别的程序占着、没有权限这些过一会儿就好，不记。
-    if let Some(reason) = read
-        .as_ref()
-        .err()
-        .filter(|reason| !reason.starts_with(source::UNREADABLE))
-    {
-        let mut refused = refused();
-        if refused.len() >= MOST {
-            refused.clear();
-        }
-        refused.insert(path.to_path_buf(), (now, reason.clone()));
-    }
-    read
+    // 坏的不反复读。
+    read_once(path, || {
+        let stem = folder::look::stem(name);
+        formats::read(path, &extension, stem, false).map(|facts| facts.fields())
+    })
 }

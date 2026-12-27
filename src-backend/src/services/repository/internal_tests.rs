@@ -6,6 +6,13 @@ use super::*;
 use std::net::TcpListener;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// `plugin` 给一个文件的默认值。
+fn defaults_by(plugin: &str, fields: BTreeMap<String, serde_json::Value>) -> FileDefaults {
+    let mut defaults = FileDefaults::default();
+    defaults.add(plugin, fields);
+    defaults
+}
+
 mod asset_kinds;
 mod entries;
 mod external_downloads;
@@ -27,6 +34,7 @@ mod plugin_ui_actions;
 mod plugins;
 mod progress;
 mod registry_storage;
+mod reread;
 mod revision;
 mod search;
 mod search_scale;
