@@ -171,10 +171,15 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
     - 「原来的文件夹确定不在了」要看到原来那块盘：登记、换位置和同步时记下资源库所在的盘（`library_volume`：Windows 是卷序列号，Linux 是文件系统标识或 UUID，别的系统是盘根的文件编号和建立时间）和盘内路径（`library_volume_path`）。原位置往上还在的那一级就在这块盘上，文件夹却没了，算；新位置在这块盘上、盘内原来的路径也没了或就是这里（换了盘符、挂载点）也算。盘或挂载点看不到、挂载目录空了、网络共享连不上、读取报错、盘认不出标识（网络盘、有些文件系统），都不算，当另一个资源库加入。所以拔掉 U 盘以后加它的副本，不会顶掉 U 盘上那个
     - 认不准的、原来的位置还在的（复制出来的文件夹、以前的版本给不同文件夹起重的编号）、`repository.json` 丢了的，都当另一个资源库加入，不动登记着的，记日志 `repository.management / joinedBesideSameId`。新建一律不当搬家
   - 一条登记认的是「哪一个资源库」，不是「哪条路径」：库内编号加创建时间，两样都合得上才是同一个
-    - 创建时间在两处：`repository.json` 的 `createdAt` 和 `metadata.db` 里 `repositories.created_at`，新建时一样。登记表把两个都记下（`library_created_at`、`library_db_created_at`），记下以后不改；有一个合得上就是同一个。所以 `repository.json` 丢了、别的电脑或以前的版本补写成新的时间，靠 `metadata.db` 还认得出。宿主自己补写时用登记表或 `metadata.db` 里的，都没有就不写 `createdAt`，不拿现在的时间顶
-    - 拿不准就当没换：没有 `repository.json` 也读不出 `metadata.db`、写到一半读不懂、有一边没有创建时间，或者 `repository.json` 写着的编号在 `metadata.db` 里没有（同步盘先送到了其中一个），都照登记着的来，等文件齐了再看
+    - 创建时间在两处：`repository.json` 的 `createdAt` 和 `metadata.db` 里 `repositories.created_at`，新建时一样。登记表把两个都记下（`library_created_at`、`library_db_created_at`），有一个合得上就是同一个。所以 `repository.json` 丢了、别的电脑或以前的版本补写成新的时间，靠 `metadata.db` 还认得出；认出来以后，读列表和同步时把登记里合不上的那一份换成现在的，下次换成 `metadata.db` 重建也认得出。只换成比原来晚的，补写不会写出更早的时间。登记的两份不一样时早的是原来的；文件夹里两份都变成后来记下的那个、原来的一份不剩，是同步盘先后送到了另一个同编号的资源库，当成换了库。宿主自己补写 `repository.json` 用登记表或 `metadata.db` 里的，都没有就不写 `createdAt`；重建 `metadata.db` 先用登记表记着的
+    - 拿不准就当没换：没有 `repository.json` 也读不出 `metadata.db`、写到一半读不懂、有一边没有创建时间，`metadata.db` 在、却读不了（被占用、坏了、读取报错、只送到一半）而编号一样，或者 `repository.json` 写着的编号在 `metadata.db` 里没有（同步盘先送到了其中一个），都算对不出来，不改登记，等文件齐了再看
+    - 没有 `.momo`，或者里面的东西对不出是哪一个：现在的盘就是登记过的 `library_volume`，当它自己的数据丢了或还没送到，照旧接着用、重建。不是那块盘、盘认不出标识（登记时就认不出的也算），当成没接上：状态是 `missing`，用它的请求报错，不打开、不重建、不同步、不收取，什么也不往文件夹里写，也不删。以前的登记没有记过盘，认出是它的时候才补记
+    - 这样的位置再加一次就当另一个资源库加入，原来那条收进 `displaced_repositories`
+    - 自动收取没有人看着，更严：对不出来就不收，等认得出来再收
     - 确定换成了别的资源库时，不改原来那条登记：整行挪进 `displaced_repositories`，本机编号、来源、监视规则和服务目录里的状态文件夹都留着，但不列出、不打开、规则停下不收，用它的 `repoId` 的请求报错。现在在那里的资源库是登记过、认得出的就接回它自己那条，不是就另起本机编号登记，名字和来源照它自己的元数据。不提示，记日志 `repository.storage / libraryReplaced`。列表里同一个位置只有现在真在那里的那个
-    - 挪开的资源库回到原来的位置，读列表时自动接回原来那条；从别的位置加回来，按上面搬家的规则认
+    - 挪开的资源库回到原来的位置，读列表时自动接回原来那条；从别的位置加回来，按上面搬家的规则认。它的监视规则盯着的文件夹，这段时间里有别的启用中的规则也盯上了，接回来的那条停用
+    - 接回、挪开和登记在一个事务里。启动时两张表里有同一个编号的只留还有效的那份，记日志 `repository.storage / duplicateEntryRemoved`
+    - 已知限制：整盘克隆出来的盘，标识、编号和创建时间都一样，分不出是哪一块，当成同一个。两个同编号的资源库被同步盘掺在一起、其中一份元数据又被以前的版本补写过，也可能认成同一个
     - 记录放在服务目录里的来源（Eagle 这样的）文件夹里没有编号，不核对
   - 「重定向」把一条登记指到新位置：新位置要是同一个资源库，而且那个位置没有登记给别的资源库
   - 创建 Eagle Library 挂载仓库时，宿主显式传 `backendPluginId: "momobako.source.eagle-library"`，`path` 直接指向 Eagle `.library` 目录；该流程不走通用本地文件夹后端推断。
@@ -184,7 +189,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
 - `POST /repositories/{repoId}:delete`
   - Service: `RepositoryManagementService::delete_repository`
   - Request includes `repoId`, `mode` and, for the last two modes, `library: { libraryId, createdAt }`.
-  - `library` 是确认框里那个资源库的，照列表里 `RepositorySummary.library` 原样带上。`deleteMetadata` 和 `deleteFolder` 没带的拒绝；带着的和登记的、和文件夹里现在写着的都要合得上，有一个合不上就拒绝，什么也不删，登记也留着。列表里没有 `library`（文件夹里从来没有写过创建时间）的只能移除登记。界面用现有的报错提示，并重读一次列表
+  - `library` 是确认框里那个资源库的，照列表里 `RepositorySummary.library` 原样带上。`deleteMetadata` 和 `deleteFolder` 没带的拒绝；带着的和登记的、和文件夹里现在写着的都要合得上，有一个合不上、对不出来就拒绝，什么也不删，登记也留着；没有 `.momo` 时只有确定是登记过的那块盘，`deleteMetadata` 才算没有要删的、只移除登记。列表里没有 `library`（文件夹里从来没有写过创建时间）的只能移除登记。界面用现有的报错提示，并重读一次列表
   - `mode: "recordOnly"` only removes the registry entry and keeps the repository folder, `.momo`, and any app-managed state.
   - `mode: "deleteMetadata"` removes the registry entry and deletes the repository metadata directory. Local-root repositories delete `.momo` and legacy `.meta`; managed repositories delete the service-side metadata directory for that repo. 本机的先核对：`.momo` 或 `.meta` 里至少一个 `repository.json` 写的是请求里那个资源库（编号和创建时间），而且没有写着别的的，不然不删，登记也留着
   - `mode: "deleteFolder"` removes the registry entry and recursively deletes the repository folder. Any extra app-managed state directory for the repo is also removed.
