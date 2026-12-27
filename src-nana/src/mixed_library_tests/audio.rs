@@ -211,6 +211,7 @@ pub(super) fn check(library: &Library) {
             repo_id: repo_id.clone(),
             playlist_id: made.playlist.expect("播放集").playlist_id,
             paths: playable.iter().map(|path| path.to_string()).collect(),
+            expected: Vec::new(),
         })
         .expect("加进播放集");
     assert_eq!(detail.items.len(), playable.len());

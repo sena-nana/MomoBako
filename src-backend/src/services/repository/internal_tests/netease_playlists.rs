@@ -347,6 +347,7 @@ fn add_playlist_items_by_paths_expands_directories_and_deduplicates_files() {
                     "Albums/Disc 1/track-01.mp3".to_string(),
                     "Singles/track-03.mp3".to_string(),
                 ],
+                expected: Vec::new(),
             })
             .expect("playlist items should be added by paths");
 
@@ -466,6 +467,7 @@ fn add_playlist_items_by_paths_expands_virtual_playlist_folders() {
             repo_id: repo_id.clone(),
             playlist_id: playlist_id.to_string(),
             paths: vec!["创建的歌单/夜跑歌单".to_string()],
+            expected: Vec::new(),
         })
         .expect("virtual playlist folder should expand into playable tracks");
 

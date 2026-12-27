@@ -269,6 +269,11 @@ fn the_group_joins_a_playlist_in_order() {
     };
     assert_eq!(request.playlist_id, "pl");
     assert_eq!(request.paths, ["a/1.mp3", "a/2.mp3", "b/3.mp3"]);
+    // 各带着列表里看到的是哪一件，后端照它核对。
+    let expected = request.expected.iter();
+    let paths = expected.clone().map(|entry| entry.path.as_str());
+    assert!(paths.eq(request.paths.iter().map(String::as_str)));
+    assert!(expected.clone().all(|entry| !entry.asset_id.is_empty()));
 
     for repository in &mut model.workspace.repositories {
         repository.capabilities.clear();

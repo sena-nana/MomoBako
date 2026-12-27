@@ -32,6 +32,9 @@ pub struct PlaylistItemsByPathsAddRequest {
     pub repo_id: String,
     pub playlist_id: String,
     pub paths: Vec<String>,
+    /// 列表里看到的各是哪一件，不再是的整批都不加，见 [`ExpectedEntry`]。
+    #[serde(default)]
+    pub expected: Vec<ExpectedEntry>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

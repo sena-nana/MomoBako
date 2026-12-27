@@ -56,6 +56,7 @@ fn add(
         repo_id: repo_id.to_string(),
         playlist_id,
         paths: paths.clone(),
+        expected: Vec::new(),
     })?;
     for path in &paths {
         if !detail.items.iter().any(|item| item.path == *path) {

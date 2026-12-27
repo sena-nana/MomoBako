@@ -229,10 +229,11 @@ fn membership_follows_kind_extension_and_write_permission() {
             path: "virtual.mp3".into(),
         },
     );
-    assert!(matches!(
-        model.player.take_effects().pop(),
-        Some(PlayerEffect::AddByPaths(_))
-    ));
+    let Some(PlayerEffect::AddByPaths(request)) = model.player.take_effects().pop() else {
+        panic!("应当发出加入播放集的请求");
+    };
+    assert_eq!(request.expected.len(), 1);
+    assert_eq!(request.expected[0].asset_id, "virtual");
     send(
         &mut model,
         PlayerMessage::ToggleMembership {

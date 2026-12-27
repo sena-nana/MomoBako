@@ -200,6 +200,7 @@ pub(super) fn add_playlist_items_by_paths(
     request: PlaylistItemsByPathsAddRequest,
 ) -> Result<PlaylistDetail, String> {
     state.ensure_initialized()?;
+    browser::ensure_unchanged(state, &request.repo_id, &request.expected)?;
     let repo = state.load_repository_record(&request.repo_id)?;
     let connection = state.open_repository_connection(
         &repo.summary.repo_id,

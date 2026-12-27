@@ -122,11 +122,37 @@ fn a_stale_path_moves_nothing() {
         expected: expected(),
     };
     refused("改名", state.rename_entry(request).map(|_| ()));
+    let request = PlaylistItemsByPathsAddRequest {
+        repo_id: repo_id.clone(),
+        playlist_id: "哪张都行".into(),
+        paths: paths(),
+        expected: expected(),
+    };
+    let added = state.add_playlist_items_by_paths(request);
+    refused("加进播放集", added.map(|_| ()));
     refused("删除", state.ensure_unchanged(&repo_id, &expected()));
 
     // 没变的那个照常移动。
     moving(vec!["c.txt".into()], stale.of(&["c.txt"])).unwrap();
     assert_eq!(stale.files(), ["a.txt", "b.txt", "到这/c.txt"]);
+    fs::remove_dir_all(&stale.root).unwrap();
+}
+
+/// 变了很多时只写出前几个和总数。
+#[test]
+fn a_long_refusal_names_only_the_first_few() {
+    let stale = stale("expected-many");
+    let gone = (0..300).map(|index| ExpectedEntry {
+        path: format!("不在{index}.txt"),
+        asset_id: format!("no-{index}"),
+    });
+    let gone = gone.collect::<Vec<_>>();
+    let error = stale.state.ensure_unchanged(&stale.repo_id, &gone);
+    let error = error.unwrap_err();
+    assert!(
+        error.contains("300 项") && error.ends_with("不在4.txt 等"),
+        "{error}"
+    );
     fs::remove_dir_all(&stale.root).unwrap();
 }
 

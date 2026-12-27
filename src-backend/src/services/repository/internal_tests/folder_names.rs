@@ -174,6 +174,7 @@ fn similar_names_are_listed_apart() {
                 repo_id: library.repo_id.clone(),
                 playlist_id: folder.to_string(),
                 paths: vec![folder.to_string()],
+                expected: Vec::new(),
             })
             .expect("add");
         let items = detail.items.into_iter();

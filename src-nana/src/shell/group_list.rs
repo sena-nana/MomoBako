@@ -10,7 +10,8 @@ use super::files::FilesMessage;
 use super::player::{GroupTrack, PlayerEffect};
 use super::{ShellMessage, ShellPage, ShellViewModel, files_view, inspect_view};
 use crate::backend::services::repository::{
-    AssetGroup, AssetGroupMember, AssetGroupMembers, AssetProgress, PlaylistItemsByPathsAddRequest,
+    AssetGroup, AssetGroupMember, AssetGroupMembers, AssetProgress, ExpectedEntry,
+    PlaylistItemsByPathsAddRequest,
 };
 
 mod projection;
@@ -445,16 +446,20 @@ fn add_to(model: &mut ShellViewModel, playlist_id: String) {
         eprintln!("Nana 现在不能把同组素材加进播放集：{playlist_id}");
         return;
     };
-    let paths = listed(members)
-        .into_iter()
-        .map(|member| member.path.clone())
-        .collect();
+    let listed = listed(members);
+    let paths = listed.iter().map(|member| member.path.clone()).collect();
+    let expected = listed.iter().map(|member| ExpectedEntry {
+        path: member.path.clone(),
+        asset_id: member.asset_id.clone(),
+    });
+    let expected = expected.collect();
     model
         .player
         .push_effect(PlayerEffect::AddByPaths(PlaylistItemsByPathsAddRequest {
             repo_id: state.repo_id.clone(),
             playlist_id,
             paths,
+            expected,
         }));
 }
 

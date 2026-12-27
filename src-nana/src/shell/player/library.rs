@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use crate::backend::services::repository::{
-    PlaylistDetail, PlaylistItemsByPathsAddRequest, PlaylistItemsOrderRequest,
+    ExpectedEntry, PlaylistDetail, PlaylistItemsByPathsAddRequest, PlaylistItemsOrderRequest,
     PlaylistMembershipRequest, PlaylistMembershipSnapshot,
 };
 
@@ -119,11 +119,18 @@ impl PlayerState {
             eprintln!("Nana 没有可加入播放列表的路径");
             return;
         }
+        let known = kind == "file" && !asset_id.is_empty();
+        let expected = known.then(|| ExpectedEntry {
+            path: path.to_string(),
+            asset_id: asset_id.to_string(),
+        });
+        let expected = expected.into_iter().collect();
         self.effects
             .push(PlayerEffect::AddByPaths(PlaylistItemsByPathsAddRequest {
                 repo_id: repo_id.to_string(),
                 playlist_id: playlist_id.to_string(),
                 paths: vec![path.to_string()],
+                expected,
             }));
     }
 
