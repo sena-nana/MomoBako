@@ -12,19 +12,20 @@ use crate::backend::services::mutsuki_runner::{
     RepositoryActionRun, RepositoryCreate, RepositorySync,
 };
 use crate::backend::services::repository::{
-    BinaryFileWriteRequest, NeteaseRepositoryCacheConfigureRequest, PlaylistItemsByPathsAddRequest,
+    NeteaseRepositoryCacheConfigureRequest, PlaylistItemsByPathsAddRequest,
     PlaylistMutationRequest, PluginCallRequest, PluginConfigDeleteRequest, PluginConfigSetRequest,
     PluginConfigSnapshot, PluginConfigUpdateRequest, PluginEnabledRequest, PluginInstallRequest,
     PluginManifest, RepositoryActionEnabledRequest, RepositoryActionRunRequest,
     RepositoryBackendConfigUpdateRequest, RepositoryMutationRequest, SyncRequest, SystemLogQuery,
     SystemLogWriteRequest,
 };
-use crate::dispatch::task_guard::{spawn, spawn_service};
+use crate::dispatch::task_guard::spawn_service;
 use crate::services::NativeServices;
 use crate::shell::admin::api::{self, ApiMessage, HttpRequest};
 use crate::shell::admin::source_download::DownloadOutcome;
 use crate::shell::admin::{AdminEffect, AdminMessage, PluginCallOrigin, SourceStep};
 use crate::shell::plugin_ui::PluginUis;
+use crate::shell::status::FailureSource;
 use crate::shell::{CompletionMessage, ShellMessage};
 
 /// 执行管理归约留下的请求。同一次更新里新产生的请求会继续发出去。
@@ -69,12 +70,13 @@ fn dispatch_one(
         AdminEffect::CopyText(text) => {
             if !crate::host_bridge::copy_text(&text) {
                 eprintln!("Nana 宿主剪贴板写入失败");
-                app.shell.admin.external_message.clear();
-                app.shell.admin.external_error = "复制失败：系统剪贴板写入失败".into();
+                app.shell.clients.copy_failed();
+                app.shell
+                    .status
+                    .fail(FailureSource::Settings, "复制失败：系统剪贴板写不进去");
             }
         }
         AdminEffect::RequestOpenDialog => app.shell.input.queue_plugin_dialog(),
-        AdminEffect::RequestSaveDialog { .. } => app.shell.input.queue_save_dialog(),
         AdminEffect::LoadSettingsBundle => {
             load_bundle(app, context);
             if let Some(repo_id) = app.shell.workspace.active_repo_id.clone() {
@@ -155,7 +157,6 @@ fn dispatch_one(
             action_id,
             enabled,
         } => set_action_enabled(app, context, repo_id, action_id, enabled),
-        AdminEffect::WriteFile { path, bytes } => write_file(app, context, path, bytes),
         AdminEffect::CallPlugin {
             plugin_id,
             method,
@@ -316,7 +317,7 @@ fn dispatch_one(
                 },
             );
         }
-        AdminEffect::HttpRequest(request) => http_request(context, request),
+        AdminEffect::HttpRequest(request) => http_request(app, context, request),
     }
 }
 
@@ -517,19 +518,40 @@ fn plugin_result(
     }
 }
 
-/// API Playground 的外部 HTTP 请求在任务线程里同步发出。
-fn http_request(context: &RuntimeProgramContext<ShellMessage>, request: HttpRequest) {
-    let failed = |error| admin(AdminMessage::Api(ApiMessage::HttpFinished(Err(error))));
-    spawn(context, "外部 HTTP 请求", failed, move || {
-        let result = api::http::execute(&request);
-        if let Err(error) = &result {
-            eprintln!(
-                "Nana API Playground HTTP 请求失败：{} {}：{error}",
-                request.method, request.url
-            );
-        }
-        admin(AdminMessage::Api(ApiMessage::HttpFinished(result)))
-    });
+/// API Playground 的外部 HTTP 请求在任务线程里同步发出，要签名的临发之前才签：签名一分钟就过期。
+fn http_request(
+    app: &MomoBakoApplication,
+    context: &RuntimeProgramContext<ShellMessage>,
+    mut request: HttpRequest,
+) {
+    let finished = |result| admin(AdminMessage::Api(ApiMessage::HttpFinished(result)));
+    spawn_service(
+        app.services.as_ref(),
+        context,
+        "外部 HTTP 请求",
+        move |error| finished(Err(error)),
+        |services| {
+            let system = services.system.clone();
+            move || {
+                let signed = if request.signed {
+                    let body = request.body.clone().unwrap_or_default();
+                    system
+                        .sign_external_request(&request.method, &request.url, body.as_bytes())
+                        .map(|headers| request.headers.extend(headers))
+                } else {
+                    Ok(())
+                };
+                let result = signed.and_then(|()| api::http::execute(&request));
+                if let Err(error) = &result {
+                    eprintln!(
+                        "Nana API Playground HTTP 请求失败：{} {}：{error}",
+                        request.method, request.url
+                    );
+                }
+                finished(result)
+            }
+        },
+    );
 }
 
 /// 设置页一次读三份数据：插件、API 设计和外部连接。首屏启动第 4 步等着它，失败（含任务 panic）时
@@ -848,30 +870,6 @@ fn set_action_enabled(
                         .set_repository_action_enabled(request)
                         .map(|response| response.action),
                 )
-            }
-        },
-    );
-}
-
-fn write_file(
-    app: &MomoBakoApplication,
-    context: &RuntimeProgramContext<ShellMessage>,
-    path: String,
-    bytes: Vec<u8>,
-) {
-    let failed = |error| admin(AdminMessage::WriteFinished(Err(error)));
-    spawn_service(
-        app.services.as_ref(),
-        context,
-        "外部连接导出",
-        failed,
-        |services| {
-            let system = services.system.clone();
-            move || {
-                let result = system
-                    .write_binary_file(BinaryFileWriteRequest { path, bytes })
-                    .map(|_| ());
-                admin(AdminMessage::WriteFinished(result))
             }
         },
     );

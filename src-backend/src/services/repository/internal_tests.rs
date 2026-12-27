@@ -15,6 +15,7 @@ fn defaults_by(plugin: &str, fields: BTreeMap<String, serde_json::Value>) -> Fil
 
 mod asset_kinds;
 mod entries;
+mod external_downloads;
 mod folder_names;
 mod grouping;
 mod lifecycle;

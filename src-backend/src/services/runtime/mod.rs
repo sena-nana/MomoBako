@@ -10,13 +10,12 @@ use crate::services::mutsuki_host;
 use crate::services::repository::{start_watching, RepositoryState};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
-pub use external_api::ExternalApiConnectionStatus;
-pub(crate) use external_api::{
-    build_external_connection_status, generate_external_api_token, start_external_api_server,
-    write_external_connection_file,
+pub use external_api::{
+    ExternalApiConnectionStatus, ExternalClient, ExternalClientsSnapshot, ExternalCollection,
+    ExternalService, PairingCode, Scope as ExternalScope,
 };
 pub(crate) use watcher::{start_structure_refresh_worker, sync_watched_paths, RepositoryWatcher};
 
@@ -26,7 +25,7 @@ pub struct RepositoryRuntime {
     pub(crate) repository_state: Arc<RepositoryState>,
     pub(crate) watcher_handle: Arc<Mutex<RepositoryWatcher>>,
     pub(crate) write_lock: Arc<Mutex<()>>,
-    pub(crate) external_connection: ExternalApiConnectionStatus,
+    pub(crate) external_api: Arc<external_api::ExternalApi>,
 }
 
 impl RepositoryRuntime {
@@ -36,30 +35,32 @@ impl RepositoryRuntime {
         let write_lock = Arc::new(Mutex::new(()));
         repository_state.ensure_initialized()?;
         repository_state.shutdown_runtime_helpers()?;
-        let structure_refresh_tx =
-            start_structure_refresh_worker(repository_state.clone(), write_lock.clone())?;
+        let tended_api = Arc::new(OnceLock::new());
+        let structure_refresh_tx = start_structure_refresh_worker(
+            repository_state.clone(),
+            write_lock.clone(),
+            tended_api.clone(),
+        )?;
         repository_state.set_structure_refresh_sender(structure_refresh_tx)?;
 
         let watcher_handle =
             RepositoryWatcher::start(repository_state.clone(), write_lock.clone())?;
         repository_state.clear_old_bytes();
         start_watching(&repository_state, write_lock.clone())?;
-        let external_token = generate_external_api_token()?;
-        let external_addr = start_external_api_server(
+        let external_api = Arc::new(external_api::ExternalApi::start(
+            &root,
             repository_state.clone(),
             write_lock.clone(),
-            external_token.clone(),
-        )?;
-        let started_at = external_api::now_unix_millis().to_string();
-        let external_connection =
-            build_external_connection_status(&root, &external_addr, &external_token, &started_at);
-        write_external_connection_file(&external_connection)?;
+            external_api::EXTERNAL_PORTS,
+        )?);
+        // 只有这里放一次，不会放不进去。
+        let _ = tended_api.set(Arc::downgrade(&external_api));
 
         Ok(Self {
             repository_state,
             watcher_handle,
             write_lock,
-            external_connection,
+            external_api,
         })
     }
 
@@ -73,11 +74,27 @@ impl RepositoryRuntime {
         mutsuki_host::reload_plugins()
     }
 
-    /// Returns the latest external API connection payload, including readiness derived from state init.
-    pub fn external_api_connection_status(&self) -> ExternalApiConnectionStatus {
-        ExternalApiConnectionStatus {
-            ready: self.repository_state.ensure_initialized().is_ok(),
-            ..self.external_connection.clone()
+    /// 插件宿主装好以后调用一次：在后台通知声明了 `contributes.hostStarted` 的插件，不拖慢启动。
+    pub fn notify_plugins_host_started(&self) {
+        let failed = |error: String| {
+            crate::app_log!(
+                "warn",
+                "plugin.startup",
+                "hostStartedNotSent",
+                "没能通知插件宿主已经启动。",
+                serde_json::json!({ "error": error })
+            );
+        };
+        let state = self.repository_state.clone();
+        let started = std::thread::Builder::new()
+            .name("plugin-host-started".into())
+            .spawn(move || {
+                if let Err(error) = state.notify_plugins_host_started() {
+                    failed(error);
+                }
+            });
+        if let Err(error) = started {
+            failed(error.to_string());
         }
     }
 

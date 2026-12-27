@@ -41,6 +41,7 @@ pub(crate) fn open_settings_page(model: &mut ShellViewModel, plugin_id: Option<&
     model.admin.begin_settings_load();
     model.admin.settings_sync.begin_load();
     model.admin.push_effect(AdminEffect::LoadAppSettings);
+    model.clients.reload();
     if let Some(plugin_id) = plugin_id {
         open_route(model, plugin_id);
     }

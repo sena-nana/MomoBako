@@ -151,11 +151,8 @@ fn action(id: &str, status: &str, enabled: bool) -> RepositoryAction {
 fn connection() -> ExternalApiConnectionStatus {
     ExternalApiConnectionStatus {
         base_url: "http://127.0.0.1:9/external/v1".into(),
-        token: "1234567890abcdef".into(),
         version: "1".into(),
-        started_at: "2026-01-01T00:00:00Z".into(),
         ready: true,
-        connection_file_path: "external-api.json".into(),
     }
 }
 

@@ -70,7 +70,6 @@ pub(super) const AUDIO_PLAYER_PLUGIN_ID: &str = "momobako.player.audio";
 pub(super) const LEGACY_AUDIO_PLAYER_PLUGIN_ID: &str = "momobako.preview.media";
 pub(super) const NETEASE_CLOUD_MUSIC_PROVIDER_ID: &str = "netease-cloud-music";
 pub(super) const PLUGIN_SDK_VERSION: &str = "2";
-pub(super) const MAX_PARALLEL_IMPORTS: usize = 4;
 
 pub(super) const REPOSITORY_SCHEMA_SQL: &str = r#"
 PRAGMA foreign_keys = ON;

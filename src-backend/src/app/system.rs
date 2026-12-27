@@ -1,12 +1,12 @@
 //! 宿主调用的系统辅助接口：写入用户选定路径的文件、系统日志和外部 API 连接状态。
 
 use crate::services::logging::{clear_logs, list_logs, write_log};
-use crate::services::repository::{BinaryFileWriteRequest, BinaryFileWriteResponse};
 use crate::services::repository::{
     SystemLogPage, SystemLogQuery, SystemLogRecord, SystemLogWriteRequest,
 };
-use crate::services::runtime::{ExternalApiConnectionStatus, RepositoryRuntime};
-use std::{fs, path::PathBuf};
+use crate::services::runtime::{
+    ExternalApiConnectionStatus, ExternalClientsSnapshot, RepositoryRuntime,
+};
 
 #[derive(Clone)]
 pub struct SystemService {
@@ -18,50 +18,39 @@ impl SystemService {
         Self { runtime }
     }
 
-    /// 把字节写到用户在宿主里选定的路径，失败时记日志并交回原因。
-    pub fn write_binary_file(
-        &self,
-        request: BinaryFileWriteRequest,
-    ) -> Result<BinaryFileWriteResponse, String> {
-        let result = (|| {
-            let output_path = PathBuf::from(&request.path);
-            if let Some(parent) = output_path.parent() {
-                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-            }
-            fs::write(&output_path, &request.bytes).map_err(|error| error.to_string())?;
-            Ok(BinaryFileWriteResponse {
-                path: request.path.clone(),
-                size_bytes: i64::try_from(request.bytes.len())
-                    .map_err(|_| "written file is too large".to_string())?,
-            })
-        })();
-        match &result {
-            Ok(response) => crate::app_log!(
-                "info",
-                "system.file",
-                "writeBinaryFile",
-                "二进制文件写入完成。",
-                serde_json::json!({
-                    "path": response.path.as_str(),
-                    "sizeBytes": response.size_bytes,
-                })
-            ),
-            Err(error) => crate::app_log!(
-                "error",
-                "system.file",
-                "writeBinaryFileFailed",
-                "二进制文件写入失败。",
-                serde_json::json!({ "error": error })
-            ),
-        }
-        result
-    }
-
-    /// 外部 API 的连接信息（地址、令牌、是否就绪），不暴露 Runtime 内部细节。
+    /// 外部接口的地址和是否就绪，不暴露 Runtime 内部细节。
     pub fn get_external_api_connection_status(
         &self,
     ) -> Result<ExternalApiConnectionStatus, String> {
-        Ok(self.runtime.external_api_connection_status())
+        Ok(self.runtime.external_api.status())
+    }
+
+    /// 配过对的外部程序，和正开着的配对码。
+    pub fn external_clients(&self) -> Result<ExternalClientsSnapshot, String> {
+        self.runtime.external_api.clients()
+    }
+
+    /// 出一串新的配对码，之前没用掉的作废。
+    pub fn begin_external_pairing(&self) -> Result<ExternalClientsSnapshot, String> {
+        self.runtime.external_api.begin_pairing()
+    }
+
+    /// 断开一个外部程序，它的钥匙立刻不认。
+    pub fn disconnect_external_client(
+        &self,
+        client_id: &str,
+    ) -> Result<ExternalClientsSnapshot, String> {
+        self.runtime.external_api.disconnect(client_id)
+    }
+
+    /// 给内置调试页对外部接口的一次请求签名，返回要加的请求头。
+    pub fn sign_external_request(
+        &self,
+        method: &str,
+        url: &str,
+        body: &[u8],
+    ) -> Result<Vec<(String, String)>, String> {
+        self.runtime.external_api.sign(method, url, body)
     }
 
     /// 返回系统日志分页结果，供日志中心面板读取。

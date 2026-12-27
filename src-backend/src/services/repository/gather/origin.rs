@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) const SOURCE_URL: &str = "sourceUrl";
-pub(super) const PAGE_URL: &str = "originReferrer";
+pub(in super::super) const PAGE_URL: &str = "originReferrer";
 const MORE_SOURCE_URLS: &str = "moreSourceUrls";
 const COLLECTED_BY: &str = "collectedBy";
 const COLLECTED_AT: &str = "collectedAt";
@@ -92,7 +92,7 @@ fn added_tags<'t>(
 }
 
 /// 全都来自同一个网站时说出是哪个。优先看网页：图片自己的地址常常在别的域名上。
-pub(super) fn common_site<'i>(
+pub(in super::super) fn common_site<'i>(
     mut items: impl Iterator<Item = (&'i Metadata, Option<&'i str>)>,
 ) -> Option<String> {
     let site = |(metadata, address): (&Metadata, Option<&str>)| {

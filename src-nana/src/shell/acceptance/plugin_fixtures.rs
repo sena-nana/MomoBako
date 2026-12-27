@@ -16,7 +16,6 @@ use crate::backend::services::repository::{
 use crate::backend::services::runtime::ExternalApiConnectionStatus;
 
 use super::super::admin::AdminMessage;
-use super::base_scene::NOW;
 
 /// 读仓库自带的插件清单，按目录名排序（Vite `import.meta.glob` 的顺序），改成已启用、
 /// 依赖就绪的内置插件。读不到或解析失败的清单记日志后跳过。
@@ -204,12 +203,8 @@ pub(super) fn api_design() -> ApiDesignSnapshot {
 
 pub(super) fn external_status() -> ExternalApiConnectionStatus {
     ExternalApiConnectionStatus {
-        base_url: "http://127.0.0.1:41595".into(),
-        token: "mock-token".into(),
-        version: "0.1.0".into(),
-        started_at: NOW.into(),
+        base_url: "http://127.0.0.1:47630/external/v1".into(),
+        version: "1".into(),
         ready: true,
-        connection_file_path:
-            "C:/Users/acceptance/AppData/Roaming/com.momobako.desktop/external-api.json".into(),
     }
 }

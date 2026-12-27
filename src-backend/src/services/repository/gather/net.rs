@@ -1,24 +1,30 @@
-//! 从网上取一件：只许 http 和 https，大小和时间有上限，不许连到本机和内网。
+//! 从网上取一件：只许 http 和 https，大小和时间有上限；连哪里、带什么头，每一步跳转都重新核对（[`address`]）。
 //!
-//! 网址来自网页、剪贴板和别的程序，都不可信。域名由这里自己解析，只连核对过的地址，免得检查时是一个地址、
-//! 真正连的时候又换成内网的；每次跳转都从头再查一遍。
+//! 网址来自网页、剪贴板和别的程序，都不可信。
 
-use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
-    time::Instant,
-};
+use std::time::Instant;
 
 use reqwest::{
     blocking::{Client, Response},
-    dns::{Addrs, Name, Resolve, Resolving},
+    header::{self, HeaderMap, HeaderValue},
     redirect, Url,
 };
 
+use super::address::{resolve, AddressRules, AskedFrom};
 use super::*;
 
 const MAX_REDIRECTS: usize = 10;
 const CHUNK_BYTES: usize = 64 * 1024;
 const USER_AGENT: &str = "Mozilla/5.0 (compatible; MomoBako/1)";
+/// 能替来源带上的头，别的不理。不收 `Accept-Encoding`：文件按收到的样子存，压缩过的存下来打不开。
+const PASSED_HEADERS: [&str; 6] = [
+    "referer",
+    "user-agent",
+    "cookie",
+    "authorization",
+    "accept",
+    "accept-language",
+];
 
 /// 下载的各种上限，一次请求里的各件共用总数和总时间。
 #[derive(Clone, Copy, Debug)]
@@ -28,11 +34,8 @@ pub(in super::super) struct DownloadLimits {
     /// 这么久一个字节都没来就当断了。只要还在动，慢一点没关系。
     pub(in super::super) stall: Duration,
     pub(in super::super) total: Duration,
-    pub(super) reach: Reach,
+    pub(in super::super) addresses: AddressRules,
 }
-
-/// 这个地址许不许连。
-type Reach = fn(IpAddr) -> bool;
 
 impl Default for DownloadLimits {
     fn default() -> Self {
@@ -41,8 +44,7 @@ impl Default for DownloadLimits {
             batch_bytes: 2 * 1024 * 1024 * 1024,
             stall: Duration::from_secs(30),
             total: Duration::from_secs(60 * 60),
-            // 测试里的网站都开在本机上；要试拦不拦的测试自己写明 `is_public`。
-            reach: if cfg!(test) { |_| true } else { is_public },
+            addresses: AddressRules::default(),
         }
     }
 }
@@ -50,11 +52,11 @@ impl Default for DownloadLimits {
 pub(super) struct Request<'r> {
     pub(super) url: &'r str,
     pub(super) headers: &'r BTreeMap<String, String>,
-    /// 在哪个网页上看到的。不少网站不带它就不给图。
-    pub(super) referrer: Option<&'r str>,
+    pub(super) from: &'r AskedFrom,
     pub(super) refuse_pages: bool,
 }
 
+#[derive(Debug)]
 pub(super) struct Received {
     pub(super) name: String,
     pub(super) size: u64,
@@ -111,7 +113,7 @@ impl<'d> Download<'d> {
         moved: &dyn Fn(u64, Option<u64>),
     ) -> Result<Received, Failure> {
         self.check_time()?;
-        let mut response = self.open(request)?;
+        let (mut response, landed) = self.open(request)?;
         let kind = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -145,51 +147,93 @@ impl<'d> Download<'d> {
         }
         file.sync_all().map_err(io_error)?;
         Ok(Received {
-            name: file_name(request.url, response.url(), &kind),
+            name: file_name(request.url, &landed, &kind),
             size,
             hash: format!("sha256:{}", hex::encode(hash.finalize())),
         })
     }
 
-    fn open(&self, request: &Request<'_>) -> Result<Response, Failure> {
-        let url = Url::parse(request.url.trim())
+    /// 发请求，自己跟着跳转走，直到不再跳。交回回答和最后停在哪。
+    ///
+    /// 不让 HTTP 库去跳：它跳的时候不问地址。每一步先解析、核对，再只连核对过的地址；到过公网以后不再进局域网，
+    /// 局域网的还要看是在哪个网页上要的。
+    fn open(&self, request: &Request<'_>) -> Result<(Response, Url), Failure> {
+        let mut url = Url::parse(request.url.trim())
             .map_err(|_| Failure::new("invalidInput", "这不是一个网址"))?;
-        let reach = self.limits.reach;
-        check_address(&url, reach)?;
-        // 走系统代理时由代理去连，解析也在代理那边；检查还是先在这里做一遍。
-        let policy = redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() > MAX_REDIRECTS {
-                return attempt.error("跳转太多次");
+        let mut headers = passed_headers(request.headers);
+        let mut from_public = false;
+        for _ in 0..=MAX_REDIRECTS {
+            self.cancellation.checkpoint()?;
+            self.check_time()?;
+            let response = self.send(&url, request.from, &headers, &mut from_public)?;
+            let status = response.status();
+            let moved = matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308);
+            let Some(location) = response.headers().get(header::LOCATION).filter(|_| moved) else {
+                return match status.is_success() {
+                    true => Ok((response, url)),
+                    false => Err(broken(format!("网站没有给：HTTP {}", status.as_u16()))),
+                };
+            };
+            let next = location
+                .to_str()
+                .ok()
+                .and_then(|location| url.join(location).ok())
+                .ok_or_else(|| broken("网站跳转到一个不像网址的地方".to_string()))?;
+            if !keeps_headers(&url, &next) {
+                headers.clear();
             }
-            match check_address(attempt.url(), reach) {
-                Ok(()) => attempt.follow(),
-                Err(failure) => attempt.error(Refused(failure)),
-            }
-        });
-        let client = Client::builder()
+            url = next;
+        }
+        Err(broken("跳转太多次".to_string()))
+    }
+
+    /// 核对地址，发一次请求，不跟跳转。
+    fn send(
+        &self,
+        url: &Url,
+        from: &AskedFrom,
+        headers: &HeaderMap,
+        from_public: &mut bool,
+    ) -> Result<Response, Failure> {
+        let host = url
+            .host_str()
+            .filter(|_| matches!(url.scheme(), "http" | "https"))
+            .ok_or_else(|| Failure::new("invalidInput", "只能收 http 和 https 的网址"))?;
+        let rules = &self.limits.addresses;
+        let port = url.port_or_known_default().unwrap_or_default();
+        let found = resolve(host, port, self.limits.stall)?;
+        let route = rules.route(&found, *from_public)?;
+        *from_public |= !route.private;
+        if route.private {
+            from.may_reach_private(host, rules)?;
+        }
+        if route.addresses.is_empty() {
+            log(
+                "warn",
+                "nameNotResolved",
+                "本机解析不到下载地址的主机名，只能由代理去找，连到哪里这边核对不了。",
+                serde_json::json!({ "host": host }),
+            );
+        }
+        let mut client = Client::builder()
             .user_agent(USER_AGENT)
             // 阻塞客户端的时限管到收到回答为止，之后管每一次读，正好是「多久没动静」。
             .timeout(self.limits.stall)
-            .redirect(policy)
-            .dns_resolver(Arc::new(CheckedResolver(reach)))
+            .redirect(redirect::Policy::none())
+            // 只连刚才核对过的地址。没有地址的直连不通，只能走代理。
+            .resolve_to_addrs(host, &route.addresses);
+        if route.private {
+            // 局域网的地址不交给代理：代理在哪、它替我们连到哪都不知道。
+            client = client.no_proxy();
+        }
+        client
             .build()
-            .map_err(|error| broken(format!("不能下载：{error}")))?;
-        let mut builder = client.get(url);
-        if let Some(referrer) = request.referrer.filter(|page| is_web_address(page)) {
-            builder = builder.header(reqwest::header::REFERER, referrer);
-        }
-        for (name, value) in request.headers {
-            if is_safe_header(name, value) {
-                builder = builder.header(name, value);
-            }
-        }
-        let response = builder.send().map_err(refusal)?;
-        let status = response.status();
-        if status.is_success() {
-            Ok(response)
-        } else {
-            Err(broken(format!("网站没有给：HTTP {}", status.as_u16())))
-        }
+            .map_err(|error| broken(format!("不能下载：{error}")))?
+            .get(url.clone())
+            .headers(headers.clone())
+            .send()
+            // 网址里可能有登录用的东西，不写进原因。
+            .map_err(|error| broken(format!("连不上：{}", error.without_url())))
     }
 
     fn check_size(&self, size: u64) -> Result<(), Failure> {
@@ -222,141 +266,31 @@ fn broken(reason: String) -> Failure {
     Failure::passing("downloadFailed", reason)
 }
 
-/// 检查没过的，裹成能穿过下载库的错误。
-#[derive(Debug)]
-struct Refused(Failure);
-
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0.reason)
-    }
-}
-
-impl std::error::Error for Refused {}
-
-/// 从一层层的错误里找出是不是被这里拦下的。
-fn refusal(error: reqwest::Error) -> Failure {
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
-    while let Some(current) = cause {
-        if let Some(Refused(failure)) = current.downcast_ref::<Refused>() {
-            return failure.clone();
+/// 来源要带的头里能带的那些。写不成头的漏掉。
+fn passed_headers(wanted: &BTreeMap<String, String>) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for (name, value) in wanted {
+        let name = name.to_ascii_lowercase();
+        let name = PASSED_HEADERS.into_iter().find(|passed| *passed == name);
+        if let Some((name, value)) = name.zip(HeaderValue::from_str(value).ok()) {
+            headers.insert(name, value);
         }
-        cause = current.source();
     }
-    broken(format!("连不上：{}", error.without_url()))
+    headers
 }
 
-/// 域名在这里解析，不许去的地址一个都不交出去。
-struct CheckedResolver(Reach);
-
-impl Resolve for CheckedResolver {
-    fn resolve(&self, name: Name) -> Resolving {
-        let reach = self.0;
-        Box::pin(async move {
-            let found = allowed_addresses(name.as_str(), reach)
-                .map_err(|failure| Box::new(Refused(failure)) as Box<_>)?;
-            Ok(Box::new(found.into_iter()) as Addrs)
-        })
-    }
-}
-
-/// 解析一个域名。只要有一个地址不许去就整个不要：正经网站不会一半在内网。
-fn allowed_addresses(host: &str, reach: Reach) -> Result<Vec<SocketAddr>, Failure> {
-    let found = (host, 0)
-        .to_socket_addrs()
-        .map_err(|_| broken(format!("找不到 {host}")))?
-        .collect::<Vec<_>>();
-    if found.is_empty() {
-        return Err(broken(format!("找不到 {host}")));
-    }
-    if found.iter().all(|address| reach(address.ip())) {
-        return Ok(found);
-    }
-    Err(not_allowed())
-}
-
-fn not_allowed() -> Failure {
-    Failure::new("addressNotAllowed", "这个网址指向本机或内网，不能收")
-}
-
-/// 协议和主机都查。写成 IP 的不经过解析，在这里查。
-fn check_address(url: &Url, reach: Reach) -> Result<(), Failure> {
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(Failure::new("invalidInput", "只能收 http 和 https 的网址"));
-    }
-    let host = url
-        .host_str()
-        .ok_or_else(|| Failure::new("invalidInput", "网址里没有域名"))?;
-    let literal = host.trim_start_matches('[').trim_end_matches(']');
-    match literal.parse::<IpAddr>() {
-        Ok(address) if reach(address) => Ok(()),
-        Ok(_) => Err(not_allowed()),
-        Err(_) => allowed_addresses(host, reach).map(|_| ()),
-    }
-}
-
-/// 是不是公网上的地址。
-///
-/// 198.18.0.0/15 是留给测速用的，不拦：不少代理软件给所有域名都解析成这一段，拦了就什么都下载不了。
-pub(super) fn is_public(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => is_public_v4(address),
-        IpAddr::V6(address) => is_public_v6(address),
-    }
-}
-
-fn is_public_v4(address: Ipv4Addr) -> bool {
-    let [a, b, c, _] = address.octets();
-    !(address.is_loopback()
-        || address.is_private()
-        || address.is_link_local()
-        || address.is_multicast()
-        || address.is_broadcast()
-        || address.is_documentation()
-        || a == 0
-        // 运营商内部用的。
-        || (a == 100 && (64..128).contains(&b))
-        || (a, b, c) == (192, 0, 0)
-        || a >= 240)
-}
-
-fn is_public_v6(address: Ipv6Addr) -> bool {
-    let parts = address.segments();
-    // 里面包着一个 IPv4 的，按那个 IPv4 算。
-    let inner = |high: u16, low: u16| {
-        let ([a, b], [c, d]) = (high.to_be_bytes(), low.to_be_bytes());
-        is_public_v4(Ipv4Addr::new(a, b, c, d))
-    };
-    match parts {
-        // ::1、::、::a.b.c.d、::ffff:a.b.c.d、::ffff:0:a.b.c.d
-        [0, 0, 0, 0, 0, 0 | 0xffff, high, low] | [0, 0, 0, 0, 0xffff, 0, high, low] => {
-            inner(high, low)
-        }
-        // NAT64
-        [0x64, 0xff9b, 0, 0, 0, 0, high, low] => inner(high, low),
-        [0x64, 0xff9b, ..] => false,
-        // 6to4
-        [0x2002, high, low, ..] => inner(high, low),
-        // Teredo、文档、丢弃用的
-        [0x2001, 0 | 0xdb8, ..] | [0x100, 0, 0, 0, ..] => false,
-        // 公网单播只有 2000::/3，别的都是本机、内网、组播或没分配的。
-        [first, ..] => first & 0xe000 == 0x2000,
-    }
+/// 跳到 `to` 以后还能不能带着原来的头：同一个主机和端口才行，只多放行从 http 换到 https。
+fn keeps_headers(from: &Url, to: &Url) -> bool {
+    let place = |url: &Url| (url.scheme().to_string(), url.port_or_known_default());
+    let same = place(from) == place(to);
+    let secured = place(from) == ("http".to_string(), Some(80))
+        && place(to) == ("https".to_string(), Some(443));
+    from.host_str() == to.host_str() && (same || secured)
 }
 
 pub(super) fn is_web_address(url: &str) -> bool {
     let start = url.get(..8).unwrap_or(url).to_ascii_lowercase();
     start.starts_with("http://") || start.starts_with("https://")
-}
-
-/// 主机名不许自己写：那样看着是在找这个网站，实际问的是另一个。
-fn is_safe_header(name: &str, value: &str) -> bool {
-    !name.is_empty()
-        && !name.eq_ignore_ascii_case("host")
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && !value.contains(['\r', '\n'])
 }
 
 /// 图片的类型各能用哪些扩展名，第一个是要补的那个。类型说得很死，扩展名不在里面就是写错了。
@@ -429,72 +363,6 @@ fn file_name(asked: &str, landed: &Url, kind: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_public_addresses_are_allowed() {
-        for refused in [
-            "127.0.0.1",
-            "10.1.2.3",
-            "172.16.0.1",
-            "192.168.1.1",
-            "169.254.169.254",
-            "100.64.0.1",
-            "0.0.0.0",
-            "224.0.0.1",
-            "255.255.255.255",
-            "192.0.2.1",
-            "240.0.0.1",
-            "::",
-            "::1",
-            "::ffff:127.0.0.1",
-            "::ffff:192.168.0.1",
-            "::127.0.0.1",
-            "64:ff9b::a00:1",
-            "64:ff9b:1::1",
-            "2002:7f00:1::",
-            "2001:db8::1",
-            "2001::1",
-            "fc00::1",
-            "fe80::1",
-            "ff02::1",
-            "100::1",
-        ] {
-            assert!(!is_public(refused.parse().expect(refused)), "{refused}");
-        }
-        for allowed in [
-            "1.1.1.1",
-            "93.184.216.34",
-            "198.18.0.7",
-            "2606:4700::1111",
-            "::ffff:1.1.1.1",
-            "64:ff9b::101:101",
-            "2002:101:101::",
-        ] {
-            assert!(is_public(allowed.parse().expect(allowed)), "{allowed}");
-        }
-    }
-
-    /// 同一个地址的各种写法，网址解析以后都认得出来。
-    #[test]
-    fn odd_spellings_of_local_addresses_are_refused() {
-        for url in [
-            "http://localhost/a",
-            "http://127.1/a",
-            "http://2130706433/a",
-            "http://0x7f.0.0.1/a",
-            "http://0177.0.0.1/a",
-            "http://[::1]/a",
-            "http://[::ffff:7f00:1]/a",
-            "http://a@127.0.0.1/",
-        ] {
-            let failure = check_address(&Url::parse(url).expect(url), is_public).expect_err(url);
-            assert_eq!(failure.code, "addressNotAllowed", "{url}");
-        }
-        for url in ["file:///etc/passwd", "ftp://1.1.1.1/a", "data:text/plain,a"] {
-            let failure = check_address(&Url::parse(url).expect(url), is_public).expect_err(url);
-            assert_eq!(failure.code, "invalidInput", "{url}");
-        }
-    }
 
     #[test]
     fn a_download_is_named_after_its_address_or_type() {

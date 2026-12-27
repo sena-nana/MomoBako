@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::backend::services::repository::is_forbidden_name_char;
+
 /// 同一进程里新建暂存目录的序号，和时间、进程号一起组成目录名。
 static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
 
@@ -40,14 +42,7 @@ fn safe_component(value: &str) -> String {
     let name: String = value
         .trim()
         .chars()
-        .map(|ch| {
-            if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control()
-            {
-                '_'
-            } else {
-                ch
-            }
-        })
+        .map(|ch| if is_forbidden_name_char(ch) { '_' } else { ch })
         .collect();
     if name.trim_matches('.').is_empty() {
         "repository".into()

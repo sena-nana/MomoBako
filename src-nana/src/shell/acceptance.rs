@@ -66,6 +66,7 @@ pub(super) mod archive_scenes;
 mod base_scene;
 mod book_scenes;
 pub(crate) use book_scenes::answer_pages;
+mod client_scenes;
 mod condition_scenes;
 pub(super) mod continue_scenes;
 mod design_scenes;
@@ -155,6 +156,7 @@ fn all() -> impl Iterator<Item = Scene> {
         facet_scenes::SCENES,
         source_scenes::SCENES,
         continue_scenes::SCENES,
+        client_scenes::SCENES,
         operation_scenes::SCENES,
         gather_scenes::SCENES,
     ]

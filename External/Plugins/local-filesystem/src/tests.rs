@@ -135,6 +135,10 @@ fn recursive_search_keeps_hidden_non_internal_directories() {
         .expect("hidden file should be written");
     fs::write(repo_root.join(".momo").join("skip.jpg"), b"skip")
         .expect("internal file should be written");
+    // 别的写法在 Windows 上指的是同一个文件夹。
+    fs::create_dir_all(repo_root.join(".MOMO.")).expect("meta dir written another way");
+    fs::write(repo_root.join(".MOMO.").join("skip.jpg"), b"skip")
+        .expect("internal file should be written");
 
     let files = collect_files_with_mode(repo_root, FileSearchMode::Recursive)
         .expect("recursive search should succeed");

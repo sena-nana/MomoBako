@@ -101,8 +101,35 @@ fn every_entrance_gives_the_same_result_and_can_be_undone() {
             let source = GatherSource::Url {
                 url,
                 headers: BTreeMap::new(),
+                from_page: true,
             };
-            ask(yard, GatherMethod::WebDrop, source, Some("新.png"));
+            let mut request = yard.request(vec![source]);
+            request.method = GatherMethod::WebDrop;
+            request.items[0].name = Some("新.png".into());
+            // 测试里的网站开在本机，算内网，要说出在哪个网页上。
+            let page = json!("http://127.0.0.1/gallery");
+            request.items[0]
+                .metadata
+                .insert("originReferrer".into(), page);
+            assert_eq!(yard.run(request).failed, []);
+        }),
+        ("外部接口", |yard| {
+            let url = test_support::serve_test_http_body(PICTURE.as_bytes());
+            let request = json!({
+                "repoId": yard.bench.repo_id,
+                "parentPath": "图",
+                "items": [{
+                    "kind": "remoteUrl",
+                    "url": url,
+                    "filename": "新.png",
+                    "pageUrl": "http://127.0.0.1/gallery",
+                }],
+            });
+            let request = serde_json::from_value(request).expect("request");
+            let gate = test_support::OpenGate::new();
+            let state = &yard.bench.state;
+            let response = state.add_external_assets("entrance".into(), request, &gate);
+            assert_eq!(response.status, "success", "{:?}", response.failed);
         }),
         ("粘贴", |yard| {
             ask(yard, GatherMethod::Paste, bytes(yard), Some("新.png"));

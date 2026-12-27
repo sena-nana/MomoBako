@@ -157,41 +157,25 @@ impl RepositoryState {
             .unwrap_or(false)
     }
 
+    /// 把一个事件交给宿主。宿主还没接上时返回原因，由调用方决定怎么记。
+    pub fn emit_host_event(&self, event: HostEvent) -> Result<(), String> {
+        let sink = self
+            .event_sink
+            .lock()
+            .map_err(|_| "event sink lock poisoned".to_string())?
+            .clone();
+        sink.ok_or("event sink not ready")?.emit(event)
+    }
+
     pub fn emit_repository_structure_updated(&self, event: RepositoryStructureUpdatedEvent) {
-        let sink = match self.event_sink.lock() {
-            Ok(slot) => slot.clone(),
-            Err(_) => {
-                crate::app_log!(
-                    "warn",
-                    "repository.structure",
-                    "structureEventLockFailed",
-                    "获取结构更新事件通道失败。",
-                    serde_json::json!({ "repoId": event.repo_id })
-                );
-                return;
-            }
-        };
-        if let Some(sink) = sink {
-            if let Err(error) = sink.emit(HostEvent::RepositoryStructureUpdated(event.clone())) {
-                crate::app_log!(
-                    "warn",
-                    "repository.structure",
-                    "structureEventEmitFailed",
-                    "发送资源库结构更新事件失败。",
-                    serde_json::json!({
-                        "repoId": event.repo_id,
-                        "reason": event.reason,
-                        "error": error,
-                    })
-                );
-            }
-        } else {
+        let (repo_id, reason) = (event.repo_id.clone(), event.reason.clone());
+        if let Err(error) = self.emit_host_event(HostEvent::RepositoryStructureUpdated(event)) {
             crate::app_log!(
                 "warn",
                 "repository.structure",
-                "structureEventHandleUnavailable",
-                "结构更新事件通道未就绪。",
-                serde_json::json!({ "repoId": event.repo_id, "reason": event.reason })
+                "structureEventEmitFailed",
+                "发送资源库结构更新事件失败。",
+                serde_json::json!({ "repoId": repo_id, "reason": reason, "error": error })
             );
         }
     }
@@ -316,9 +300,24 @@ impl RepositoryState {
         if !plugin_root.is_dir() {
             return Ok(());
         }
+        // 清单读不出来就当没有：下面认进程看时间，不会停错。
+        let told = plugins_told_at_start(self).unwrap_or_else(|error| {
+            crate::app_log!(
+                "warn",
+                "runtime.helper",
+                "pluginListNotRead",
+                "插件清单读不出来，辅助进程都由宿主来停。",
+                serde_json::json!({ "error": error })
+            );
+            BTreeSet::new()
+        });
+        let own_care = told
+            .iter()
+            .map(|plugin_id| plugin_data_dir(&self.root, plugin_id))
+            .collect::<BTreeSet<_>>();
         for entry in fs::read_dir(plugin_root).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
-            if !entry.path().is_dir() {
+            if !entry.path().is_dir() || own_care.contains(&entry.path()) {
                 continue;
             }
             shutdown_helper_state_dir(&entry.path())?;

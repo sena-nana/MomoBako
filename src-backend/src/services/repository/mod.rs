@@ -36,6 +36,7 @@ mod conditions;
 mod contracts;
 mod discovery;
 pub mod eagle_import;
+mod entry_names;
 mod export;
 mod external_assets;
 mod facade;
@@ -84,8 +85,10 @@ mod thumbnail;
 mod thumbnail_size;
 mod trash;
 mod utils;
+mod web_mark;
 mod whole_folder;
 
+pub use self::api_design::external_api_definitions;
 use self::api_design::*;
 use self::archive_collage::*;
 use self::asset_group::*;
@@ -106,7 +109,11 @@ use self::conditions::*;
 pub use self::contracts::*;
 use self::discovery::*;
 pub(crate) use self::eagle_import::import_eagle_library;
+pub(crate) use self::entry_names::clean_entry_name;
+use self::entry_names::*;
+pub use self::entry_names::{entry_name_problem, is_forbidden_name_char, is_reserved_device_name};
 use self::export::*;
+pub(crate) use self::external_assets::{ExternalCollector, ExternalGate, ExternalRequestError};
 pub use self::field_values::date_bucket;
 use self::file_transfer::*;
 pub(crate) use self::file_transfer::{
@@ -132,8 +139,9 @@ use self::plugin::{
     apply_plugin_settings, broken_plugin_manifest, ensure_plugin_data_dir,
     ensure_repository_backend_runtime_available, is_source_plugin, load_plugin_config_values,
     load_plugin_settings, migrate_builtin_plugin_data_dirs, parse_plugin_manifest_with_source,
-    parser_block_reason, plugin_legacy_ids, read_plugin_manifest_from_archive,
-    resolve_plugin_manifest_dependencies, shutdown_helper_state_dir,
+    parser_block_reason, plugin_legacy_ids, plugins_told_at_start,
+    read_plugin_manifest_from_archive, resolve_plugin_manifest_dependencies,
+    shutdown_helper_state_dir,
 };
 pub(crate) use self::plugin::{
     archive_reader_of, asset_reader_of, design_reader_of, image_decoder_of, page_reader_of,

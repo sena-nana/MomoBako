@@ -14,33 +14,12 @@ const fn lucide(data: &'static IconData) -> Icon {
     Icon::from_data(data)
 }
 
-/// lucide `copy`（`Copy`）。
-pub(crate) const COPY: Icon = lucide(&COPY_DATA);
-static COPY_DATA: IconData = IconData {
-    name: "lucide-copy",
-    shapes: EMPTY,
-    svg: r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>"#,
-};
 /// lucide `database`（`Database`）。
 pub(crate) const DATABASE: Icon = lucide(&DATABASE_DATA);
 static DATABASE_DATA: IconData = IconData {
     name: "lucide-database",
     shapes: EMPTY,
     svg: r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/></svg>"#,
-};
-/// lucide `download`（`Download`）。
-pub(crate) const DOWNLOAD: Icon = lucide(&DOWNLOAD_DATA);
-static DOWNLOAD_DATA: IconData = IconData {
-    name: "lucide-download",
-    shapes: EMPTY,
-    svg: r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>"#,
-};
-/// lucide `file-braces`（`FileJson`）。
-pub(crate) const FILE_JSON: Icon = lucide(&FILE_JSON_DATA);
-static FILE_JSON_DATA: IconData = IconData {
-    name: "lucide-file-braces",
-    shapes: EMPTY,
-    svg: r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 12a1 1 0 0 0-1 1v1a1 1 0 0 1-1 1 1 1 0 0 1 1 1v1a1 1 0 0 0 1 1"/><path d="M14 18a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1 1 1 0 0 1-1-1v-1a1 1 0 0 0-1-1"/></svg>"#,
 };
 /// lucide `monitor`（`Monitor`）：外观卡的「跟随系统」。
 pub(crate) const MONITOR: Icon = lucide(&MONITOR_DATA);

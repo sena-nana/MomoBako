@@ -88,26 +88,6 @@ fn close_confirmation_and_file_dialogs_do_not_pretend_the_host_finished() {
     acceptance.input.notice = "确认关闭 MomoBako？".into();
     assert!(close_prompt(&acceptance).is_some());
 
-    model.admin.external_message = "正在选择导出位置…".into();
-    send(
-        &mut model,
-        InputMessage::FileDialogCompleted {
-            request_id: DIALOG_EXPORT_ID,
-            paths: Vec::new(),
-            failed: None,
-        },
-    );
-    assert!(model.admin.external_message.is_empty());
-    assert!(model.admin.take_effects().is_empty());
-    send(
-        &mut model,
-        InputMessage::FileDialogCompleted {
-            request_id: DIALOG_EXPORT_ID,
-            paths: Vec::new(),
-            failed: Some("Busy".into()),
-        },
-    );
-    assert_eq!(model.admin.external_error, "导出失败：Busy");
     send(
         &mut model,
         InputMessage::FileDialogCompleted {
@@ -116,25 +96,13 @@ fn close_confirmation_and_file_dialogs_do_not_pretend_the_host_finished() {
             failed: None,
         },
     );
-    model.input.queue_save_dialog();
     model.input.queue_plugin_dialog();
     let commands = model
         .input
         .take_platform_commands(nana_ui_platform::WindowId(1), false);
-    assert_eq!(commands.len(), 2);
+    assert_eq!(commands.len(), 1);
     assert!(matches!(
         &commands[0],
-        nana_ui_platform::host::WindowCommand::OpenFileDialog { request, .. }
-            if request.id == DIALOG_EXPORT_ID
-                && request.title.as_deref() == Some("导出外部 API 连接 JSON")
-                && request.file_name.as_deref() == Some("external-api.json")
-                && request.filters.len() == 1
-                && request.filters[0].name.as_ref() == "JSON"
-                && request.filters[0].extensions.len() == 1
-                && request.filters[0].extensions[0].as_ref() == "json"
-    ));
-    assert!(matches!(
-        &commands[1],
         nana_ui_platform::host::WindowCommand::OpenFileDialog { request, .. }
             if request.id == DIALOG_PLUGIN_ID
                 && request.title.as_deref() == Some("选择 .momoplug 插件包")
@@ -507,9 +475,7 @@ fn download_folder_calls_plugin_only_after_a_directory_is_chosen() {
 #[test]
 fn custom_thumbnail_dialog_is_id_six_and_writes_or_clears() {
     assert_eq!(DIALOG_THUMBNAIL_ID, 6);
-    assert_ne!(DIALOG_REPOSITORY_EXPORT_ID, DIALOG_EXPORT_ID);
     assert_ne!(DIALOG_REPOSITORY_EXPORT_ID, DIALOG_THUMBNAIL_ID);
-    assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_EXPORT_ID);
     assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_PLUGIN_ID);
     assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_RELOCATE_ID);
     assert_ne!(DIALOG_THUMBNAIL_ID, DIALOG_ATTACH_ID);

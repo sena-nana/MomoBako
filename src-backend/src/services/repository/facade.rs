@@ -526,16 +526,4 @@ impl RepositoryState {
     ) -> Result<SyncResult, String> {
         management::sync_repository_changed_paths(self, repo_id, changed_paths, settled)
     }
-
-    pub(super) fn sync_repository_with_candidate_skips(
-        &self,
-        repo_id: &str,
-        skip_hardlink_candidate_paths: &HashSet<String>,
-    ) -> Result<SyncResult, String> {
-        management::sync_repository_with_candidate_skips(
-            self,
-            repo_id,
-            skip_hardlink_candidate_paths,
-        )
-    }
 }

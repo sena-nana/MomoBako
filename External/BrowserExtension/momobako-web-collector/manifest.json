@@ -1,16 +1,16 @@
 {
   "manifest_version": 3,
-  "name": "MomoBako External Asset Client",
-  "version": "0.1.0",
-  "description": "Send page assets to MomoBako through the source-neutral external asset API.",
-  "permissions": ["contextMenus", "storage", "activeTab", "scripting"],
+  "name": "MomoBako 收集",
+  "version": "0.2.0",
+  "description": "把网页上的图片和链接收进 MomoBako。",
+  "permissions": ["alarms", "contextMenus", "storage"],
   "host_permissions": ["http://127.0.0.1/*"],
   "background": {
-    "service_worker": "service-worker.js"
+    "service_worker": "service-worker.js",
+    "type": "module"
   },
   "action": {
     "default_title": "MomoBako",
     "default_popup": "popup.html"
-  },
-  "options_page": "options.html"
+  }
 }
