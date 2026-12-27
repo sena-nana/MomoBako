@@ -439,6 +439,15 @@ fn a_renamed_file_does_not_leak_its_old_name() {
     let host = FakeHost::new(|_| status("notFound"));
     let (response, _) = fixture.run(&host, false, &NeverCancelled);
     assert_eq!(outcomes(&response), [LookupOutcome::MissingFields]);
+    // 只认来源：写过几遍、看不出扩展名也不发。
+    super::grouping::open(&fixture.state, &fixture.repo_id)
+        .execute(
+            "UPDATE metadata SET version = 3, value_json = '\"张三病历\"' WHERE key = 'title'",
+            [],
+        )
+        .expect("重写");
+    let (response, _) = fixture.run(&host, false, &NeverCancelled);
+    assert_eq!(outcomes(&response), [LookupOutcome::MissingFields]);
     // 编辑过又撤销，写回来的还是旧文件名。
     fixture.write(0, "title", serde_json::json!("别的"));
     fixture.write(0, "title", serde_json::json!("张三病历.flac"));

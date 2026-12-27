@@ -308,16 +308,9 @@ pub(super) fn ensure_default_metadata(
     overwrite_existing: bool,
 ) -> Result<(), rusqlite::Error> {
     if let Some(plugin_defaults) = plugin_defaults {
-        // 第一次入库就认出标题的也先种文件名再换掉：联网查询靠标题的版本分辨它是不是导入时的文件名，
-        // 直接写进去的会一直被当成文件名，不能拿去查。
-        let filename_title = serde_json::Value::String(filename.to_string());
         for (key, filled) in &plugin_defaults.fields {
-            let (value, by) = if key == "title" {
-                (&filename_title, Some(FILENAME_ORIGIN))
-            } else {
-                (&filled.value, Some(filled.by.as_str()))
-            };
-            asset_store::seed_metadata(tx, asset_id, key, value, by, added_to_library_at)?;
+            let by = Some(filled.by.as_str());
+            asset_store::seed_metadata(tx, asset_id, key, &filled.value, by, added_to_library_at)?;
         }
         if let Some(title) = plugin_defaults.fields.get("title") {
             fill_seeded_title(tx, asset_id, title, added_to_library_at)?;
@@ -502,7 +495,7 @@ fn fill_seeded_title(
         )?
         .query_row([asset_id, FILENAME_ORIGIN], |row| row.get(0))?;
     if seeded {
-        asset_store::fill_metadata(tx, asset_id, "title", &title.value, &title.by, now)?;
+        asset_store::fill_metadata(tx, asset_id, "title", &title.value, title.by.as_str(), now)?;
     }
     Ok(())
 }

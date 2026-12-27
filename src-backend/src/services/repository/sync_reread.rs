@@ -263,9 +263,14 @@ fn settle(
             // 插件已经不在的没有可等的，不用每次同步都提醒。
             _ if !settled && !known => {}
             _ if !settled => kept.push(key),
-            Some(filled) => {
-                asset_store::fill_metadata(tx, asset_id, &key, &filled.value, &filled.by, now)?
-            }
+            Some(filled) => asset_store::fill_metadata(
+                tx,
+                asset_id,
+                &key,
+                &filled.value,
+                filled.by.as_str(),
+                now,
+            )?,
             None => asset_store::remove_metadata(tx, asset_id, &key)?,
         }
     }

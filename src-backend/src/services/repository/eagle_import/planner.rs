@@ -317,6 +317,7 @@ fn build_asset_plan(
         .and_then(|value| value.to_str())
         .unwrap_or("asset")
         .to_string();
+    let name = asset.get("name").and_then(normalize_non_empty_string);
     Ok(AssetPlan {
         eagle_asset_id: eagle_asset_id.clone(),
         source_info_dir: info_dir.to_path_buf(),
@@ -324,10 +325,8 @@ fn build_asset_plan(
         filename,
         source_thumbnail,
         memberships,
-        display_title: asset
-            .get("name")
-            .and_then(normalize_non_empty_string)
-            .unwrap_or(fallback_title),
+        named: name.is_some(),
+        display_title: name.unwrap_or(fallback_title),
         extension,
         tags: dedupe_preserve_order(
             asset

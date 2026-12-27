@@ -346,13 +346,13 @@ pub(super) fn put_metadata(
     Ok(())
 }
 
-/// 插件或宿主 `by` 自动填一项：原来有就换掉，版本加一，记下是谁填的。
-pub(super) fn fill_metadata(
+/// 插件或宿主 `by` 自动填一项：原来有就换掉，版本加一，记下是谁填的。`by` 空着是替用户写的，原来是谁填的都清掉。
+pub(super) fn fill_metadata<'a>(
     connection: &Connection,
     asset_id: &str,
     key: &str,
     value: &serde_json::Value,
-    by: &str,
+    by: impl Into<Option<&'a str>>,
     at: &str,
 ) -> Result<(), rusqlite::Error> {
     connection
@@ -377,7 +377,7 @@ pub(super) fn fill_metadata(
             infer_value_type(value),
             value.to_string(),
             at,
-            by
+            by.into()
         ])?;
     Ok(())
 }

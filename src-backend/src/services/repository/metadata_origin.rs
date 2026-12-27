@@ -49,6 +49,26 @@ pub(super) fn load_origins(
     .collect()
 }
 
+/// 几个素材现有的元数据，给插件看它们读过没有。宿主按文件名种的标题不算，插件看到的标题都是有人写过或读出来过的。
+pub(super) fn load_known_metadata(
+    connection: &Connection,
+    asset_ids: &[String],
+) -> Result<BTreeMap<String, BTreeMap<String, serde_json::Value>>, rusqlite::Error> {
+    let mut known = load_metadata_maps_for_assets(connection, asset_ids)?;
+    let (among, ids) = among("asset_id", Some(asset_ids));
+    let mut seeded = connection.prepare(&format!(
+        "SELECT asset_id FROM metadata WHERE key = 'title' AND filled_by = ? {among}"
+    ))?;
+    let params = std::iter::once(FILENAME_ORIGIN).chain(ids.as_deref());
+    let mut rows = seeded.query(rusqlite::params_from_iter(params))?;
+    while let Some(row) = rows.next()? {
+        if let Some(metadata) = known.get_mut(&row.get::<_, String>(0)?) {
+            metadata.remove("title");
+        }
+    }
+    Ok(known)
+}
+
 /// 修订里存的前后两份来源。
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct RevisionOrigins {

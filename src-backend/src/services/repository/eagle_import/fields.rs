@@ -181,7 +181,14 @@ pub(super) fn normalize_eagle_palette(value: Option<&Value>) -> Vec<String> {
     colors
 }
 
+/// 一种颜色写成 `#RRGGBB`。Eagle 的色板写的是红绿蓝三个数，也认十六进制的写法。
 fn normalize_hex_color(value: &Value) -> Option<String> {
+    if let Value::Array(channels) = value {
+        let channel = |value: &Value| u8::try_from(value.as_u64()?).ok();
+        let channels = channels.iter().map(channel).collect::<Option<Vec<_>>>()?;
+        let [r, g, b] = <[u8; 3]>::try_from(channels).ok()?;
+        return Some(format!("#{r:02X}{g:02X}{b:02X}"));
+    }
     let mut color = value.as_str()?.trim().trim_start_matches('#').to_string();
     if color.len() == 3 && color.chars().all(|ch| ch.is_ascii_hexdigit()) {
         color = color.chars().flat_map(|ch| [ch, ch]).collect();

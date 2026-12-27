@@ -238,7 +238,7 @@ pub(super) fn load_metadata_by_path(
         .values()
         .map(|record| record.asset_id.clone())
         .collect::<Vec<_>>();
-    let mut by_asset_id = load_metadata_maps_for_assets(tx, &asset_ids)?;
+    let mut by_asset_id = load_known_metadata(tx, &asset_ids)?;
     Ok(existing
         .iter()
         .filter_map(|(path, record)| Some((path.clone(), by_asset_id.remove(&record.asset_id)?)))

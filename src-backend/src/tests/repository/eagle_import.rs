@@ -71,20 +71,80 @@ fn eagle_import_copies_the_sample_library_into_the_repository() {
         "导入结果要带上目录快照"
     );
     // 说文件本身的几项记成 Eagle 填的，用户在 Eagle 里写的没有来源。
-    let filled = |key: &str| {
+    let filled = |key: &str| filled_by(&repo_root, key);
+    let importer = Some("eagle-importer".to_string());
+    for key in ["width", "color", "palette"] {
+        assert!(filled(key).contains(&importer), "{key}");
+    }
+    let values = |key: &str, by: &str| {
         rusqlite::Connection::open(repo_root.join(".momo/metadata.db"))
             .and_then(|connection| {
                 connection
-                    .prepare("SELECT DISTINCT filled_by FROM metadata WHERE key = ?1")?
-                    .query_map([key], |row| row.get::<_, Option<String>>(0))?
+                    .prepare(&format!(
+                        "SELECT value_json FROM metadata WHERE key = ?1 AND filled_by {by} ORDER BY 1"
+                    ))?
+                    .query_map([key], |row| row.get::<_, String>(0))?
                     .collect::<Result<Vec<_>, _>>()
             })
-            .expect("origins")
+            .expect("values")
     };
-    let importer = Some("eagle-importer".to_string());
-    assert!(filled("width").contains(&importer));
+    assert_eq!(
+        values("palette", "= 'eagle-importer'"),
+        [r##"["#64589D"]"##, r##"["#ECE8E8"]"##, r##"["#FBFBFB"]"##]
+    );
     assert!(!filled("comment").contains(&importer));
     assert_eq!(filled("tagGroups"), [None]);
+    // 名字和文件名一样也是用户的。
+    let titles = [r#""未标题-1""#, r#""未标题-2""#, r#""论文 - 副本""#];
+    assert_eq!(values("title", "IS NULL"), titles);
+    fs::remove_dir_all(root).expect("test temp root should be removed");
+}
+
+/// 一个字段在整个资源库里都有哪些来源。
+fn filled_by(repo_root: &std::path::Path, key: &str) -> Vec<Option<String>> {
+    rusqlite::Connection::open(repo_root.join(".momo/metadata.db"))
+        .and_then(|connection| {
+            connection
+                .prepare("SELECT DISTINCT filled_by FROM metadata WHERE key = ?1 ORDER BY 1")?
+                .query_map([key], |row| row.get(0))?
+                .collect()
+        })
+        .expect("origins")
+}
+
+/// Eagle 里没有名字的拿文件名顶上，记成宿主种的，插件以后读出标题换得掉。
+#[test]
+fn eagle_items_without_a_name_get_a_seeded_title() {
+    let (state, root, repo_root, _thumbnail_root) = create_test_state("eagle-import-nameless");
+    let repo_id = create_local_repository_record_for_external_tests(&state, &repo_root);
+    let library = root.join("没名字.library");
+    copy_folder(&sample_library(), &library);
+    let mut stripped = 0;
+    for info in walk(&library.join("images")) {
+        if info.file_name().is_none_or(|name| name != "metadata.json") {
+            continue;
+        }
+        let text = fs::read_to_string(&info).expect("info");
+        let mut value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        if value["name"] == "未标题-1" {
+            value.as_object_mut().expect("object").remove("name");
+            fs::write(&info, value.to_string()).expect("info");
+            stripped += 1;
+        }
+    }
+    assert_eq!(stripped, 1);
+    import_eagle_library(
+        &gather_on(&state),
+        EagleLibraryImportRequest {
+            repo_id,
+            parent_path: None,
+            library_path: library.to_string_lossy().to_string(),
+            mode: "copy".to_string(),
+        },
+    )
+    .expect("import");
+    let seeded = Some("momobako.filename".to_string());
+    assert_eq!(filled_by(&repo_root, "title"), [None, seeded]);
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 

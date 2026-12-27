@@ -115,6 +115,51 @@ fn restoring_a_revision_restores_who_filled_equal_values() {
     fs::remove_dir_all(root).expect("cleanup");
 }
 
+/// 收进来时带着的名字是用户的：插件先填的标题让位，文字正好一样也改算用户的。拿文件名顶上的不盖插件读出来的。
+#[test]
+fn a_collected_name_replaces_the_title_a_parser_filled() {
+    let (state, root, repo_id, id) = parsed("origin-collected");
+    let mut connection = open(&state, &repo_id);
+    let mut collect = |filled: &str, brought: &str, origins: Origins| {
+        let tx = connection.transaction().expect("transaction");
+        let at = now_rfc3339();
+        asset_store::fill_metadata(&tx, &id, "title", &json!(filled), PARSER, &at).expect("fill");
+        let metadata = BTreeMap::from([("title".to_string(), json!(brought))]);
+        write_metadata_for_asset_in_transaction(&tx, &repo_id, &id, &metadata, &origins, "eagle")
+            .expect("collect");
+        tx.commit().expect("commit");
+        let title = metadata_for_asset_path(&state, &repo_id, "a.txt")["title"].clone();
+        (title, origin(&state, &repo_id, &id, "title").0)
+    };
+    for name in ["起的名字", "读出来的"] {
+        let named = collect("读出来的", name, Origins::new());
+        assert_eq!(named, (json!(name), None));
+    }
+    let seeded = Origins::from([("title".to_string(), FILENAME_ORIGIN.to_string())]);
+    let kept = (json!("读出来的"), Some(PARSER.to_string()));
+    assert_eq!(collect("读出来的", "a", seeded), kept);
+    drop(connection);
+    drop(state);
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// 给插件看的元数据里没有按文件名种的标题，用户照着文件名写的有。
+#[test]
+fn plugins_do_not_see_a_seeded_title() {
+    let (state, root, repo_id, id) = parsed("origin-known");
+    let known = || {
+        let known = load_known_metadata(&open(&state, &repo_id), &[id.clone()]).expect("known");
+        known[&id].clone()
+    };
+    assert!(!known().contains_key("title"));
+    assert_eq!(known()["artist"], json!("甲"));
+    edit(&state, &repo_id, &id, "title", json!("别的"));
+    edit(&state, &repo_id, &id, "title", json!("a.txt"));
+    assert_eq!(known()["title"], json!("a.txt"));
+    drop(state);
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
 /// 旧库补上来源一列时，只有从没动过的文件名标题认成宿主种的。
 #[test]
 fn only_untouched_file_name_titles_are_claimed() {

@@ -331,7 +331,7 @@ pub(super) fn load_netease_directory_page(
         .map(|entry| asset_id_for_path(&repo.summary.repo_id, &entry.path))
         .collect::<Vec<_>>();
     let existing_metadata_by_asset_id =
-        load_metadata_maps_for_assets(connection, &page_asset_ids).map_err(db_error)?;
+        load_known_metadata(connection, &page_asset_ids).map_err(db_error)?;
     let existing_metadata_by_path = page
         .entries
         .iter()

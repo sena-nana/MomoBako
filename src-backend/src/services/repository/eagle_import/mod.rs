@@ -362,7 +362,8 @@ fn metadata_for(asset: &AssetPlan) -> BTreeMap<String, serde_json::Value> {
 /// Eagle 记下的这几项说的是文件本身，文件内容变了要跟着换；标题、备注、标签和链接是用户的。
 const EAGLE_FILE_FACTS: [&str; 5] = ["width", "height", "originalSizeBytes", "color", "palette"];
 
-/// 这些信息里哪些记成 Eagle 填的。没另起名字的，标题就是文件名，和直接入库的一样等插件认出真正的标题。
+/// 这些信息里哪些记成 Eagle 填的。Eagle 里的名字一律是用户的，和文件名一样也是；
+/// 没有名字的才拿文件名顶上，和直接入库的一样等插件认出真正的标题。
 fn origins_for(asset: &AssetPlan) -> Origins {
     let mut origins = EAGLE_FILE_FACTS
         .iter()
@@ -373,9 +374,7 @@ fn origins_for(asset: &AssetPlan) -> Origins {
             )
         })
         .collect::<Origins>();
-    let filename = asset.filename.as_str();
-    let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
-    if [filename, stem].contains(&asset.display_title.as_str()) {
+    if !asset.named {
         origins.insert("title".to_string(), FILENAME_ORIGIN.to_string());
     }
     origins
