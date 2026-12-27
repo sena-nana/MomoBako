@@ -6,7 +6,7 @@ use super::ui_call_tests::{manifest, Fixture};
 use super::*;
 use crate::app::repository::RepositoryQueryService;
 use crate::services::repository::{
-    draw_until_current, FileReadRequest, SyncRequest, ThumbnailRequest,
+    draw_until_current, FileReadRequest, NeverCancelled, SyncRequest, ThumbnailRequest,
 };
 
 /// 声明了图片解码的假插件清单。
@@ -175,12 +175,12 @@ fn a_thumbnail_of_older_content_is_not_stored() {
             })
             .unwrap();
     };
-    let old = state.prepare_thumbnail(&request);
+    let old = state.prepare_thumbnail(&request, &NeverCancelled);
     rewrite(1);
     assert!(state.store_thumbnail(&request, old).unwrap().is_none());
 
     assert!(library.thumbnail("a.arq", "ensure").unwrap().is_some());
-    let existing = state.prepare_thumbnail(&request);
+    let existing = state.prepare_thumbnail(&request, &NeverCancelled);
     rewrite(2);
     assert!(state.store_thumbnail(&request, existing).unwrap().is_none());
 
@@ -190,7 +190,7 @@ fn a_thumbnail_of_older_content_is_not_stored() {
         draws.set(0);
         draw_until_current(
             || {
-                let prepared = state.prepare_thumbnail(&request);
+                let prepared = state.prepare_thumbnail(&request, &NeverCancelled);
                 draws.set(draws.get() + 1);
                 if draws.get() <= changes {
                     rewrite(changes * 10 + draws.get());

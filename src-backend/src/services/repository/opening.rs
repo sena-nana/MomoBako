@@ -5,6 +5,9 @@
 use super::*;
 use crate::services::plugin_permissions::LibraryOwner;
 
+/// 看过会用到的来源以后让不让打开，不让时交回原因。
+pub(crate) type Permit<'a> = &'a dyn Fn(&[LibraryOwner]) -> Result<(), String>;
+
 pub(super) struct Opening {
     pub repo_root: PathBuf,
     pub repo_id: String,
@@ -109,6 +112,18 @@ impl Opening {
             skip_initial_sync: request.skip_initial_sync,
             recorded,
         })
+    }
+
+    /// 问 `permit` 让不让；宿主自己打开的没有 `permit`，不查。
+    pub fn permitted(
+        &self,
+        state: &RepositoryState,
+        permit: Option<Permit<'_>>,
+    ) -> Result<(), String> {
+        match permit {
+            Some(permit) => permit(&self.owners(state)?),
+            None => Ok(()),
+        }
     }
 
     /// 打开它会用到哪些来源插件：请求和元数据写着的，还有同一个编号或同一个位置已经登记的资源库归谁。

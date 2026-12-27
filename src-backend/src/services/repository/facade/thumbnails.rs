@@ -4,9 +4,25 @@ use super::*;
 use crate::services::mutsuki_host::{self, ReaderKind};
 use crate::services::repository::progress::overlay_asset_progress;
 
+/// 一张封面的上限。界面在等，比收集短得多。
+const COVER_LIMITS: gather::CoverLimits = gather::CoverLimits {
+    bytes: MAX_REMOTE_THUMBNAIL_BYTES,
+    total: Duration::from_secs(60),
+};
+
 impl RepositoryState {
-    /// 归插件解的图、书的封面、字体的样张、模型的样子和压缩包的拼图，在取写锁以前先准备好画面。已经有缩略图、不归插件解或不是要生成的，什么都不做。
-    pub(crate) fn prepare_thumbnail(&self, request: &ThumbnailRequest) -> PreparedThumbnail {
+    /// 要从网上取的封面，归插件解的图、书的封面、字体的样张、模型的样子和压缩包的拼图，在取写锁以前先准备好画面。已经有缩略图、不归插件解或不是要生成的，什么都不做。
+    pub(crate) fn prepare_thumbnail(
+        &self,
+        request: &ThumbnailRequest,
+        cancellation: &dyn CancellationCheck,
+    ) -> PreparedThumbnail {
+        if let Some(url) = cover_to_download(request) {
+            return PreparedThumbnail {
+                downloaded: Some(self.download_cover(request, url, cancellation)),
+                ..PreparedThumbnail::default()
+            };
+        }
         let path = self.resolve_file_path(FileReadRequest {
             repo_id: request.repo_id.clone(),
             path: request.path.clone(),
@@ -17,6 +33,40 @@ impl RepositoryState {
         };
         prepared.drawn = self.draw_with_plugin(request, path, &mut prepared.existing);
         prepared
+    }
+
+    /// 从网上取一张封面。地址来自元数据和来源，不是用户自己输的，按网页里认出来的那样防着指进内网。
+    fn download_cover(
+        &self,
+        request: &ThumbnailRequest,
+        url: &str,
+        cancellation: &dyn CancellationCheck,
+    ) -> Result<Vec<u8>, String> {
+        // 文件夹和没入库的查不到元数据，当作没有记网页。
+        let page = self
+            .metadata_of_file(request)
+            .ok()
+            .and_then(|metadata| metadata.get(gather::PAGE_URL)?.as_str().map(str::to_string));
+        let from = gather::AskedFrom {
+            browser: true,
+            page,
+            frame: None,
+        };
+        gather::download_bytes(&self.root, url, &from, COVER_LIMITS, cancellation).inspect_err(
+            |error| {
+                crate::app_log!(
+                    "warn",
+                    "thumbnail",
+                    "coverDownloadFailed",
+                    "网上的封面没有取下来。",
+                    serde_json::json!({
+                        "repoId": request.repo_id,
+                        "path": request.path,
+                        "error": error,
+                    })
+                );
+            },
+        )
     }
 
     /// 让插件画。已经有缩略图所以不画的，记在 `existing`。
@@ -159,7 +209,7 @@ impl RepositoryState {
     #[cfg(test)]
     pub fn ensure_thumbnail(&self, request: ThumbnailRequest) -> Result<ThumbnailResponse, String> {
         draw_until_current(
-            || Ok(self.prepare_thumbnail(&request)),
+            || Ok(self.prepare_thumbnail(&request, &NeverCancelled)),
             |prepared| self.store_thumbnail(&request, prepared),
         )
     }
@@ -211,7 +261,7 @@ impl RepositoryState {
                     .unwrap_or((None, false))
                 }
                 "save" => {
-                    let bytes = thumbnail_bytes_from_request(request)?;
+                    let bytes = thumbnail_bytes_from_request(request, prepared.downloaded)?;
                     let thumbnail_path = save_custom_thumbnail_bytes(
                         &thumbnail_root,
                         &repo,
@@ -365,7 +415,7 @@ impl RepositoryState {
                 }
             }
             "save" => {
-                let bytes = thumbnail_bytes_from_request(request)?;
+                let bytes = thumbnail_bytes_from_request(request, prepared.downloaded)?;
                 let thumbnail_path =
                     save_custom_thumbnail_bytes(&thumbnail_root, &repo, &entry_path, kind, &bytes)?;
                 upsert_entry_thumbnail_record(

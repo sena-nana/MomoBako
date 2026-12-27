@@ -2,11 +2,15 @@
 
 use super::*;
 use crate::services::mutsuki_runner::protocols::{
-    EntryTake, PROTOCOL_ENTRY_DELETE, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_REPOSITORY_SYNC,
-    PROTOCOL_THUMBNAIL_REQUEST,
+    EntryTake, PROTOCOL_ENTRY_DELETE, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_REPOSITORY_ATTACH,
+    PROTOCOL_REPOSITORY_SYNC, PROTOCOL_THUMBNAIL_REQUEST,
 };
+use crate::services::plugin_permissions::{tests::manifest, PermissionedTaskGateway};
 use crate::services::repository::{
-    test_support::{create_repository_without_initial_sync, create_test_state},
+    test_support::{
+        create_repository_without_initial_sync, create_test_state,
+        install_unreachable_filesystem_source_plugin,
+    },
     SyncRequest, TakeItem, TakeNaming, TakeRequest, TakeTarget,
 };
 use crate::services::runtime::{external_api::ExternalApi, watcher::RepositoryWatcher};
@@ -19,6 +23,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::thread;
 
+/// 一个别人的来源插件。
+const OTHER_SOURCE: &str = "user.other-source";
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 为 ABI dispatch 测试提供真实 RepositoryRuntime 与 watcher。
@@ -522,4 +528,81 @@ fn staging_skips_the_background_queue_and_queued_exports_can_be_cancelled() {
     drop(runtime.reserve("take.2".into()).unwrap());
     drop(held);
     assert!(!out.exists());
+}
+
+/// 只留下排进来的任务，由测试自己决定什么时候、在哪个线程执行。本机来源的测试替身只在测试线程里有。
+#[derive(Default)]
+struct HeldTasks(Mutex<Vec<(Task, Arc<dyn TaskGuard>)>>);
+
+impl GuardedTasks for HeldTasks {
+    fn submit_guarded(
+        &self,
+        batch: TaskBatch,
+        guard: Arc<dyn TaskGuard>,
+    ) -> PluginResult<Vec<TaskHandle>> {
+        let tasks = batch.tasks.into_iter().map(|task| (task, guard.clone()));
+        self.0.lock().unwrap().extend(tasks);
+        Ok(Vec::new())
+    }
+}
+
+impl PluginTaskGateway for HeldTasks {
+    fn submit_batch(&self, _: TaskBatch) -> PluginResult<Vec<TaskHandle>> {
+        panic!("插件的任务都要带着归属检查")
+    }
+    fn cancel_task(&self, _: &TaskHandle) -> PluginResult<()> {
+        Ok(())
+    }
+    fn task_outcome(&self, _: &TaskHandle) -> PluginResult<Option<TaskOutcome>> {
+        Ok(None)
+    }
+}
+
+/// 排队时文件夹里的元数据被换成别人的来源：插件提交的执行时拒绝，宿主自己提交的不查。
+#[test]
+fn a_folder_changed_while_queued_is_refused_for_plugins_only() {
+    let fixture = RuntimeFixture::new("attach-changed");
+    let state = fixture.runtime.repository_state.clone();
+    install_unreachable_filesystem_source_plugin(&state, OTHER_SOURCE);
+    let runtime = MomoTaskRuntime::new(fixture.runtime.clone());
+    let queue = Arc::new(HeldTasks::default());
+    let gateway = PermissionedTaskGateway::new(
+        &manifest(&["filesystem:write"], serde_json::json!({})),
+        queue.clone(),
+        state.clone(),
+    );
+    let folder = serde_json::json!({ "path": fixture.repo_root.to_string_lossy() });
+    let attach = |id: &str| Task::new(id, PROTOCOL_REPOSITORY_ATTACH, folder.clone());
+    let submit = |id: &str| gateway.submit_batch(TaskBatch::one(id, attach(id)));
+    let run = |task: Task, guard: Option<Arc<dyn TaskGuard>>| {
+        let prepared = MomoTaskRuntime::prepare_gateway_task(task, guard);
+        runtime.run_blocking(prepared.request);
+        let outcome = runtime.task_outcome(&prepared.handle).unwrap();
+        format!("{:?}", outcome.expect("要有结果"))
+    };
+    let run_queued = || {
+        let (task, guard) = queue.0.lock().unwrap().remove(0);
+        run(task, Some(guard))
+    };
+
+    submit("attach-own").unwrap();
+    let own = run_queued();
+    assert!(own.starts_with("Completed"), "{own}");
+
+    submit("attach-changed").expect("提交时还是本机的");
+    let metadata = fixture.repo_root.join(".momo/repository.json");
+    let written = fs::read_to_string(&metadata).unwrap();
+    let mut changed: Value = serde_json::from_str(&written).unwrap();
+    changed["backendPluginId"] = OTHER_SOURCE.into();
+    let changed = changed.to_string();
+    fs::write(&metadata, &changed).unwrap();
+    let refused = run_queued();
+    assert!(refused.contains("只能用本机资源库"), "{refused}");
+    let kept = state.list_repositories().unwrap();
+    assert!(kept.iter().all(|one| one.backend.plugin_id != OTHER_SOURCE));
+    assert_eq!(fs::read_to_string(&metadata).unwrap(), changed);
+    assert!(submit("attach-again").is_err(), "提交时也用同一个判断");
+
+    let host = run(attach("attach-host"), None);
+    assert!(!host.contains("只能用本机资源库"), "{host}");
 }

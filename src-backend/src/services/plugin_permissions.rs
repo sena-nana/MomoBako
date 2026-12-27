@@ -12,13 +12,14 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::services::mutsuki_runner::{
-    EagleImport, EntryCopy, EntryDelete, EntryGather, EntryMove, EntryTake, PlaybackPrepare,
-    PlaylistDownload, RepositoryAttach, RepositoryCreate, RepositoryImport, RepositoryRelocate,
-    RepositorySync, TaskProtocol, ThumbnailRequestTask, PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY,
-    PROTOCOL_ENTRY_DELETE, PROTOCOL_ENTRY_MOVE, PROTOCOL_ENTRY_TAKE, PROTOCOL_GATHER,
-    PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_PLAYLIST_DOWNLOAD, PROTOCOL_REPOSITORY_ACTION_RUN,
-    PROTOCOL_REPOSITORY_ATTACH, PROTOCOL_REPOSITORY_CREATE, PROTOCOL_REPOSITORY_IMPORT,
-    PROTOCOL_REPOSITORY_RELOCATE, PROTOCOL_REPOSITORY_SYNC, PROTOCOL_THUMBNAIL_REQUEST,
+    EagleImport, EntryCopy, EntryDelete, EntryGather, EntryMove, EntryTake, GuardedTasks,
+    PlaybackPrepare, PlaylistDownload, RepositoryAttach, RepositoryCreate, RepositoryImport,
+    RepositoryRelocate, RepositorySync, TaskGuard, TaskProtocol, ThumbnailRequestTask,
+    PROTOCOL_EAGLE_IMPORT, PROTOCOL_ENTRY_COPY, PROTOCOL_ENTRY_DELETE, PROTOCOL_ENTRY_MOVE,
+    PROTOCOL_ENTRY_TAKE, PROTOCOL_GATHER, PROTOCOL_PLAYBACK_PREPARE, PROTOCOL_PLAYLIST_DOWNLOAD,
+    PROTOCOL_REPOSITORY_ACTION_RUN, PROTOCOL_REPOSITORY_ATTACH, PROTOCOL_REPOSITORY_CREATE,
+    PROTOCOL_REPOSITORY_IMPORT, PROTOCOL_REPOSITORY_RELOCATE, PROTOCOL_REPOSITORY_SYNC,
+    PROTOCOL_THUMBNAIL_REQUEST,
 };
 use crate::services::plugin_error::{PluginCallError, PERMISSION_DENIED};
 use crate::services::repository::{
@@ -323,6 +324,23 @@ fn task_requirements(protocol_id: &str) -> Option<&'static [AnyOf]> {
     })
 }
 
+/// 同一个协议里写了什么决定的权限。载荷读不懂时这里不管，[`Borrowing::examine`] 会拒绝。
+fn payload_task_requirements(task: &Task) -> Vec<AnyOf> {
+    let mut required = Vec::new();
+    if task.protocol_id != PROTOCOL_THUMBNAIL_REQUEST {
+        return required;
+    }
+    if let Ok(request) = request::<ThumbnailRequestTask>(task) {
+        if request.action.as_deref() == Some("save") {
+            required.push(FILE_WRITE);
+        }
+        if request.source_url.is_some_and(|url| !url.trim().is_empty()) {
+            required.push(NETWORK);
+        }
+    }
+    required
+}
+
 /// 一个资源库由谁管。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LibraryOwner {
@@ -357,55 +375,46 @@ where
         .map_err(|error| format!("{} 的载荷读不懂：{error}", task.protocol_id))
 }
 
-/// 单个进程内插件看到的任务网关：提交前查权限，查询和取消只限本插件提交的任务。
-pub(crate) struct PermissionedTaskGateway {
+/// 一个插件提交的任务能不能用写着的资源库。提交时查一次，要看文件夹的任务执行时再查一次。
+struct Borrowing {
     plugin_id: String,
     owners: Arc<dyn LibraryOwners>,
-    permissions: Vec<String>,
-    inner: Arc<dyn PluginTaskGateway>,
-    owned: Mutex<OwnedTasks>,
 }
 
-/// 本插件提交过的任务编号，按提交先后淘汰。
-#[derive(Default)]
-struct OwnedTasks {
-    order: std::collections::VecDeque<String>,
-    ids: BTreeSet<String>,
-}
+impl TaskGuard for Borrowing {
+    fn check(&self, task: &Task) -> Result<(), String> {
+        self.noted(task, self.examine(task))
+    }
 
-impl OwnedTasks {
-    fn insert(&mut self, task_id: String) {
-        if self.ids.insert(task_id.clone()) {
-            self.order.push_back(task_id);
-        }
-        if self.order.len() > OWNED_TASK_LIMIT {
-            if let Some(oldest) = self.order.pop_front() {
-                self.ids.remove(&oldest);
-            }
-        }
+    fn check_opening(&self, task: &Task, owners: &[LibraryOwner]) -> Result<(), String> {
+        self.noted(task, self.check_owners(owners))
     }
 }
 
-impl PermissionedTaskGateway {
-    pub(crate) fn new(
-        manifest: &PluginManifest,
-        inner: Arc<dyn PluginTaskGateway>,
-        owners: Arc<dyn LibraryOwners>,
-    ) -> Self {
-        Self {
-            owners,
-            plugin_id: manifest.plugin_id.clone(),
-            permissions: manifest.permissions.clone(),
-            inner,
-            owned: Mutex::new(OwnedTasks::default()),
-        }
+impl Borrowing {
+    /// 拒绝的记进日志，结果原样交回。
+    fn noted(&self, task: &Task, result: Result<(), String>) -> Result<(), String> {
+        result.inspect_err(|reason| {
+            crate::app_log!(
+                "warn",
+                "plugin.runtime",
+                "permissionDenied",
+                "插件提交的任务会用到别人管的资源库，或者看不出用谁的，宿主拒绝执行。",
+                serde_json::json!({
+                    "pluginId": self.plugin_id,
+                    "operation": task.protocol_id,
+                    "taskId": task.task_id,
+                    "reason": reason,
+                })
+            );
+        })
     }
 
     /// 任务会让宿主带着别的来源插件的凭据做事时，交回拒绝的原因。
     ///
     /// 算法：先按协议找出任务写的资源库或插件，再看归谁管。本机的和自己的放行，别人的、找不到的和读不懂的都拒绝。
     /// 没有写在这里的协议也拒绝，新开放一个任务时必须先想清楚它会用到谁的资源库。
-    fn check_borrowing(&self, task: &Task) -> Result<(), String> {
+    fn examine(&self, task: &Task) -> Result<(), String> {
         let library = match task.protocol_id.as_str() {
             PROTOCOL_PLAYBACK_PREPARE => request::<PlaybackPrepare>(task)?.repo_id,
             PROTOCOL_THUMBNAIL_REQUEST => request::<ThumbnailRequestTask>(task)?.repo_id,
@@ -471,6 +480,54 @@ impl PermissionedTaskGateway {
             None => Ok(()),
         }
     }
+}
+
+/// 单个进程内插件看到的任务网关：提交前查权限，查询和取消只限本插件提交的任务。
+pub(crate) struct PermissionedTaskGateway {
+    plugin_id: String,
+    borrowing: Arc<Borrowing>,
+    permissions: Vec<String>,
+    inner: Arc<dyn GuardedTasks>,
+    owned: Mutex<OwnedTasks>,
+}
+
+/// 本插件提交过的任务编号，按提交先后淘汰。
+#[derive(Default)]
+struct OwnedTasks {
+    order: std::collections::VecDeque<String>,
+    ids: BTreeSet<String>,
+}
+
+impl OwnedTasks {
+    fn insert(&mut self, task_id: String) {
+        if self.ids.insert(task_id.clone()) {
+            self.order.push_back(task_id);
+        }
+        if self.order.len() > OWNED_TASK_LIMIT {
+            if let Some(oldest) = self.order.pop_front() {
+                self.ids.remove(&oldest);
+            }
+        }
+    }
+}
+
+impl PermissionedTaskGateway {
+    pub(crate) fn new(
+        manifest: &PluginManifest,
+        inner: Arc<dyn GuardedTasks>,
+        owners: Arc<dyn LibraryOwners>,
+    ) -> Self {
+        Self {
+            borrowing: Arc::new(Borrowing {
+                plugin_id: manifest.plugin_id.clone(),
+                owners,
+            }),
+            plugin_id: manifest.plugin_id.clone(),
+            permissions: manifest.permissions.clone(),
+            inner,
+            owned: Mutex::new(OwnedTasks::default()),
+        }
+    }
 
     fn denied(&self, route: &str, message: String) -> PluginHostError {
         PluginHostError::new(
@@ -523,7 +580,11 @@ impl PluginTaskGateway for PermissionedTaskGateway {
                 );
                 return Err(self.denied(ROUTE, format!("宿主不开放任务 {}", task.protocol_id)));
             };
-            for requirement in requirements {
+            for requirement in requirements
+                .iter()
+                .copied()
+                .chain(payload_task_requirements(task))
+            {
                 require(
                     &self.plugin_id,
                     &self.permissions,
@@ -532,22 +593,11 @@ impl PluginTaskGateway for PermissionedTaskGateway {
                 )
                 .map_err(|error| self.denied(ROUTE, error.message))?;
             }
-            if let Err(reason) = self.check_borrowing(task) {
-                crate::app_log!(
-                    "warn",
-                    "plugin.runtime",
-                    "permissionDenied",
-                    "插件提交的任务会用到别人管的资源库，或者看不出用谁的，宿主拒绝执行。",
-                    serde_json::json!({
-                        "pluginId": self.plugin_id,
-                        "operation": task.protocol_id,
-                        "reason": reason,
-                    })
-                );
-                return Err(self.denied(ROUTE, reason));
-            }
+            self.borrowing
+                .check(task)
+                .map_err(|reason| self.denied(ROUTE, reason))?;
         }
-        let handles = self.inner.submit_batch(batch)?;
+        let handles = self.inner.submit_guarded(batch, self.borrowing.clone())?;
         if let Ok(mut owned) = self.owned.lock() {
             for handle in &handles {
                 owned.insert(handle.task_id.clone());

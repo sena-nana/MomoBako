@@ -15,21 +15,46 @@ impl RepositoryState {
         &self,
         request: RepositoryMutationRequest,
     ) -> Result<RepositoryMutationResponse, String> {
-        management::create_repository(self, request)
+        management::create_repository(self, request, None)
     }
 
     pub fn import_repository(
         &self,
         request: RepositoryMutationRequest,
     ) -> Result<RepositoryMutationResponse, String> {
-        management::import_repository(self, request)
+        management::import_repository(self, request, None)
     }
 
     pub fn attach_repository_folder(
         &self,
         request: RepositoryFolderRequest,
     ) -> Result<RepositoryMutationResponse, String> {
-        management::attach_repository_folder(self, request)
+        management::attach_repository_folder(self, request, None)
+    }
+
+    /// 替插件新建：会用到的来源先给 `permit` 看，不让就什么也不写。下面两个一样。
+    pub(crate) fn create_repository_permitted(
+        &self,
+        request: RepositoryMutationRequest,
+        permit: Option<Permit<'_>>,
+    ) -> Result<RepositoryMutationResponse, String> {
+        management::create_repository(self, request, permit)
+    }
+
+    pub(crate) fn import_repository_permitted(
+        &self,
+        request: RepositoryMutationRequest,
+        permit: Option<Permit<'_>>,
+    ) -> Result<RepositoryMutationResponse, String> {
+        management::import_repository(self, request, permit)
+    }
+
+    pub(crate) fn attach_repository_folder_permitted(
+        &self,
+        request: RepositoryFolderRequest,
+        permit: Option<Permit<'_>>,
+    ) -> Result<RepositoryMutationResponse, String> {
+        management::attach_repository_folder(self, request, permit)
     }
 
     pub fn delete_repository(&self, request: RepositoryDeleteRequest) -> Result<(), String> {

@@ -4,6 +4,7 @@
 //! 写成 [`Job`]；怎么写文件、怎么查重、怎么起名、怎么记来历都在这里，别处不再各写一份。
 //!
 //! - `take`：各种来源取到暂存；网址由 `net` 下载，能连哪里由 `address` 说，压缩包借用浏览压缩包时的读取插件；
+//! - `cover`：不进库、只要内容的一张图，借 `net` 取；
 //! - `staging`：暂存文件夹、它的锁和进库计划；
 //! - `duplicates`：库里有没有一样的；
 //! - `naming`：重名加序号；
@@ -19,6 +20,7 @@ use super::*;
 
 mod address;
 mod commit;
+mod cover;
 mod duplicates;
 mod naming;
 mod net;
@@ -33,6 +35,7 @@ mod watch;
 
 pub(super) use self::address::AskedFrom;
 pub(super) use self::commit::{Collector, Placed, Sentence};
+pub(super) use self::cover::{download_bytes, CoverLimits};
 pub(super) use self::naming::{sanitize_filename, sanitize_segment};
 pub(super) use self::origin::{clean as clean_origin, common_site, PAGE_URL};
 pub(crate) use self::page::{read_dropped_page, read_dropped_text};

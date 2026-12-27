@@ -3,9 +3,10 @@
 use crate::services::repository::{
     draw_until_current, is_archive_path, read_dropped_page, read_dropped_text, DroppedPage,
     FileBatchRenameRequest, FileBatchRenameResponse, FileBrowserRequest, FileBrowserSnapshot,
-    FileCreateRequest, FileRenameRequest, FolderTagsRequest, OperationAction, OperationSummary,
-    OrganizePlanSummary, OrganizePreviewRequest, OrganizePreviewResponse, RepositoryTreeSnapshot,
-    ThumbnailRequest, ThumbnailResponse, TrashMutationRequest, WatchRule, WatchRuleRequest,
+    FileCreateRequest, FileRenameRequest, FolderTagsRequest, NeverCancelled, OperationAction,
+    OperationSummary, OrganizePlanSummary, OrganizePreviewRequest, OrganizePreviewResponse,
+    RepositoryTreeSnapshot, ThumbnailRequest, ThumbnailResponse, TrashMutationRequest, WatchRule,
+    WatchRuleRequest,
 };
 use crate::services::runtime::RepositoryRuntime;
 
@@ -149,7 +150,7 @@ impl FileBrowserService {
         draw_until_current(
             || {
                 self.runtime
-                    .read(|state| Ok(state.prepare_thumbnail(&request)))
+                    .read(|state| Ok(state.prepare_thumbnail(&request, &NeverCancelled)))
             },
             |prepared| {
                 self.runtime

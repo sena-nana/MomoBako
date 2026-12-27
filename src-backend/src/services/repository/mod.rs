@@ -130,6 +130,7 @@ pub(crate) use self::gather::{read_dropped_page, read_dropped_text, start_watchi
 pub use self::lookup::{lookup_provider_serves, lookup_providers, LookupProvider};
 pub(crate) use self::lookup::{Lookup, PluginLookupHost};
 use self::metadata_origin::*;
+pub(crate) use self::opening::Permit;
 use self::operation::{Expected, Operation, Origin};
 use self::pathing::*;
 #[cfg(test)]

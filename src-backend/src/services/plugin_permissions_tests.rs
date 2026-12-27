@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::*;
 
-fn manifest(permissions: &[&str], contributes: Value) -> PluginManifest {
+pub(crate) fn manifest(permissions: &[&str], contributes: Value) -> PluginManifest {
     serde_json::from_value(json!({
         "pluginId": "user.sample",
         "name": "Sample",
@@ -264,6 +264,16 @@ impl PluginTaskGateway for CountingGateway {
     }
 }
 
+impl GuardedTasks for CountingGateway {
+    fn submit_guarded(
+        &self,
+        batch: TaskBatch,
+        _: Arc<dyn TaskGuard>,
+    ) -> PluginResult<Vec<TaskHandle>> {
+        self.submit_batch(batch)
+    }
+}
+
 /// `本机` 是本机资源库，`我的库` 归 `user.sample` 管，`网易云` 归别人。
 struct Shelf;
 
@@ -298,10 +308,7 @@ impl LibraryOwners for Shelf {
     }
 }
 
-fn gateway(
-    manifest: &PluginManifest,
-    inner: Arc<dyn PluginTaskGateway>,
-) -> PermissionedTaskGateway {
+fn gateway(manifest: &PluginManifest, inner: Arc<dyn GuardedTasks>) -> PermissionedTaskGateway {
     PermissionedTaskGateway::new(manifest, inner, Arc::new(Shelf))
 }
 
@@ -518,5 +525,43 @@ fn tasks_only_use_local_libraries_and_the_plugins_own() {
     // 不用凭据的两种不限资源库。
     for protocol in [PROTOCOL_ENTRY_TAKE, PROTOCOL_REPOSITORY_ACTION_RUN] {
         assert!(submit(protocol, payload(protocol, &json!("网易云"))).is_ok());
+    }
+}
+
+/// 存缩略图会写文件，从网上取的还要联网；别的动作照旧只要读。
+#[test]
+fn saving_a_thumbnail_needs_write_and_a_remote_one_network() {
+    let url = json!("https://example.com/a.jpg");
+    let submit = |permissions: &[&str], action: Value, url: &Value| {
+        let mut batch = batch(&[("thumb", PROTOCOL_THUMBNAIL_REQUEST)]);
+        let payload =
+            json!({ "repoId": "本机", "path": "a.txt", "action": action, "sourceUrl": url });
+        batch.tasks[0] = Task::new("thumb", PROTOCOL_THUMBNAIL_REQUEST, payload);
+        gateway(
+            &manifest(permissions, json!({})),
+            Arc::new(CountingGateway::default()),
+        )
+        .submit_batch(batch)
+        .map(|_| ())
+    };
+    let read = &["filesystem:read"][..];
+    let write = &["filesystem:read", "filesystem:write"][..];
+    let online = &["filesystem:read", "network"][..];
+    let all = &["filesystem:read", "filesystem:write", "network"][..];
+    for (permissions, action, url, allowed) in [
+        (read, json!("ensure"), &Value::Null, true),
+        (read, json!(null), &json!(" "), true),
+        (read, json!("save"), &Value::Null, false),
+        (write, json!("save"), &Value::Null, true),
+        (write, json!("save"), &url, false),
+        (online, json!("save"), &url, false),
+        (read, json!("ensure"), &url, false),
+        (all, json!("save"), &url, true),
+    ] {
+        let result = submit(permissions, action.clone(), url);
+        assert_eq!(result.is_ok(), allowed, "{permissions:?} {action} {url}");
+        if let Err(error) = result {
+            assert_eq!(error.error.code, PERMISSION_DENIED);
+        }
     }
 }

@@ -347,6 +347,7 @@ Everything that enters a library goes through one pipeline (`src-backend/src/ser
   - Optional `action`: `ensure`, `refresh`, `save`, `clear`
   - `refresh` regenerates the cached thumbnail from the source file for types that have a generator (local images, video frames, and audio covers embedded in the file or lying beside it as `cover`, `folder`, `front`, `albumart`, `album`, `jacket`, `封面`, `ジャケット` or `<work id>_img_main`; when there is none, also in the folders above it as `contributes.libraryKind.coverFolder` allows, or in the one above a disc folder such as `CD1`) and replaces the cache file only after the new one is written. A type without a generator keeps its existing thumbnail, a failed regeneration keeps the old thumbnail and returns the error, and an entry with a custom thumbnail (file or folder) keeps reporting the custom one
   - `save` accepts local `sourcePath`, remote HTTP(S) `sourceUrl`, or `imageBytes` for custom file/folder thumbnails; `sourceUrl` is downloaded by the backend
+  - 下载封面和收集走同一份（`gather/net.rs`），取写锁以前做，能取消：一张最多 10 MB，总共 60 秒；回答是网页的不要。本机和链路本地的地址不连，每一步跳转都重新核对。封面地址来自元数据和来源，不是用户自己输的，所以局域网的地址只有素材记着的网页（`originReferrer`）也在那个主机上、或者那个网页的地址写的就是内网 IP 时才取；没有记网页的不取
   - `save + sourceUrl` 也能预取来源封面，例如网易云歌曲条目的 `sourcePayload.coverUrl`。删掉的 Vue 宿主这样预取过（当前页优先，下一页在空闲时预热）。Nana 浏览队列在没有本地文件、或本地 `ensure` 交回空时，对这条真实的 http(s) 地址发 `save`，存成自定义缩略图；回收站、空白和不是 http(s) 的地址不预取
   - Image formats are recognized by content, and photos are turned upright by their EXIF orientation before generated or saved thumbnails are scaled
   - Thumbnail cache files live under repository `.momo/thumbnails/` and use sha256 hex filenames
@@ -1004,6 +1005,8 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 | 界面调用里的素材快照 | `ui.data`、`ui.event` 带素材 | `readMetadata` |
 | 界面调用交回的候选动作 | `metadata.update`、`entry.rename`、`entry.move` | 依次是 `writeCandidates`、`suggestRename`、`suggestMove` |
 | 宿主长任务：准备播放、生成缩略图 | 进程内插件经任务网关提交。资源库要合下面的「任务能用谁的资源库」 | `filesystem:read` 或 `readRepository` 任一 |
+| 宿主长任务：存自定义缩略图 | `momobako.thumbnail.request` 的 `action` 是 `save` | 上一行的，加 `filesystem:write` |
+| 宿主长任务：从网上取封面 | `momobako.thumbnail.request` 写了 `sourceUrl` | 上面两行的，加 `network` |
 | 宿主长任务：收集 `momobako.entry.gather` | 同上，网址由宿主联网取，不论这次有没有网址都要。资源库要合「任务能用谁的资源库」 | `network` 和 `filesystem:write` |
 | 宿主长任务：下载歌单 `momobako.playlist.download` | 同上，由宿主代为联网和写文件。`sourceRepositoryId` 只能是自己这个来源插件的资源库，写了别的、没写或找不到就整批拒绝 | `network` 和 `filesystem:write` |
 | 宿主长任务：取用 `momobako.entry.take` | 同上。`items[].download` 只能写自己的插件编号，写了别的插件就整批拒绝 | （`filesystem:read` 或 `readRepository` 任一）和 `filesystem:write` |
@@ -1016,6 +1019,8 @@ Search, smart folders, groups, facets and scope lists all take the same conditio
 #### 任务能用谁的资源库
 
 来源资源库的读写由宿主带着它的配置和凭据去调来源插件，所以有权限也不能拿别人的来源资源库提交任务。任务网关在提交时照执行时的请求结构读载荷，有一个任务不合就整批拒绝，记日志 `plugin.runtime / permissionDenied`，`reason` 写明原因；读不懂的载荷和找不到的资源库也拒绝。宿主自己提交的任务（用户在界面里点的）不受影响。
+
+新建、导入、挂载和换位置要看文件夹里的元数据，排队时可能被改掉，所以轮到执行、拿到写锁以后用同一个判断再查一次，不合的任务失败，日志同上。新建、导入和挂载查的就是接着要登记的那一份编号、路径和来源，查完文件夹再变也不影响这一次。
 
 | 任务 | 能写谁的 |
 | --- | --- |

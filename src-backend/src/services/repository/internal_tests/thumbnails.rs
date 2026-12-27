@@ -283,6 +283,64 @@ fn ensure_thumbnail_writes_cache_under_repository_metadata_dir() {
     fs::remove_dir_all(root).expect("test temp root should be removed");
 }
 
+/// 记下素材是从哪个网页来的。
+fn remember_page(state: &RepositoryState, repo_id: &str, path: &str, page: &str) {
+    let repo = state.load_repository_record(repo_id).unwrap();
+    let connection = state
+        .open_repository_connection(repo_id, &repo.summary.path, &repo.backend_record)
+        .unwrap();
+    let asset_id = asset_id_for_path(repo_id, path);
+    let page = serde_json::json!(page);
+    super::test_support::put_test_metadata(&connection, &asset_id, gather::PAGE_URL, &page)
+        .unwrap();
+}
+
+/// 封面的下载和收集一个规矩：内网只在素材的网页也在那里时才连，有大小上限，能取消，不留暂存。
+#[test]
+fn a_remote_cover_follows_the_download_rules() {
+    struct Stopped;
+    impl CancellationCheck for Stopped {
+        fn is_cancelled(&self) -> bool {
+            true
+        }
+    }
+    let (state, root, repo_root, thumbnail_root) = create_test_state("thumb-remote-rules");
+    fs::write(repo_root.join("track.mp3"), b"fake audio").unwrap();
+    let repo_id = create_repository_for_path(&state, &repo_root);
+    let save = |url: &str, cancellation: &dyn CancellationCheck| {
+        let request = ThumbnailRequest {
+            repo_id: repo_id.clone(),
+            path: "track.mp3".to_string(),
+            action: Some("save".to_string()),
+            source_path: None,
+            source_url: Some(url.to_string()),
+            image_bytes: None,
+            media_type: None,
+        };
+        let prepared = state.prepare_thumbnail(&request, cancellation);
+        prepared.downloaded.expect("要从网上取").expect_err(url)
+    };
+    let local = "http://127.0.0.1:9/a.png";
+    assert!(save(local, &NeverCancelled).contains("内网"));
+    remember_page(&state, &repo_id, "track.mp3", "https://example.com/album");
+    assert!(save(local, &NeverCancelled).contains("内网"));
+    remember_page(&state, &repo_id, "track.mp3", "http://169.254.169.254/x");
+    assert!(save("http://169.254.169.254/a.png", &NeverCancelled).contains("内网"));
+    save("file:///etc/hostname", &NeverCancelled);
+
+    remember_page(&state, &repo_id, "track.mp3", "http://127.0.0.1/album");
+    let big = serve_test_http_body(vec![0; MAX_REMOTE_THUMBNAIL_BYTES as usize + 1]);
+    let error = save(&big, &NeverCancelled);
+    assert!(error.contains("太大"), "{error}");
+    let error = save(local, &Stopped);
+    assert!(error.contains(CANCELLED), "{error}");
+
+    let left = fs::read_dir(state.root.join("gather-bytes")).map_or(0, Iterator::count);
+    assert_eq!(left, 0);
+    assert_eq!(count_files(&thumbnail_root), 0);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn ensure_thumbnail_saves_remote_source_url_as_custom_thumbnail() {
     let (state, root, repo_root, thumbnail_root) = create_test_state("thumb-remote-source");
@@ -293,6 +351,7 @@ fn ensure_thumbnail_saves_remote_source_url_as_custom_thumbnail() {
         .write_to(&mut body, image::ImageFormat::Png)
         .expect("test thumbnail image should encode");
     let source_url = serve_test_http_body(body.into_inner());
+    remember_page(&state, &repo_id, "track.mp3", "http://127.0.0.1/album");
 
     let response = state
         .ensure_thumbnail(ThumbnailRequest {

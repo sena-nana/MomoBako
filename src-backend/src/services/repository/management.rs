@@ -1,6 +1,6 @@
 //! Repository management workflows such as create, import, relocate, export, and sync.
 
-use super::opening::Opening;
+use super::opening::{Opening, Permit};
 use super::*;
 
 pub(super) fn log_repository_management(
@@ -15,6 +15,7 @@ pub(super) fn log_repository_management(
 pub(super) fn create_repository(
     state: &RepositoryState,
     request: RepositoryMutationRequest,
+    permit: Option<Permit<'_>>,
 ) -> Result<RepositoryMutationResponse, String> {
     log_repository_management(
         "info",
@@ -27,12 +28,15 @@ pub(super) fn create_repository(
             "skipInitialSync": request.skip_initial_sync,
         }),
     );
-    open_repository(state, Opening::creating(state, &request)?)
+    let opening = Opening::creating(state, &request)?;
+    opening.permitted(state, permit)?;
+    open_repository(state, opening)
 }
 
 pub(super) fn import_repository(
     state: &RepositoryState,
     request: RepositoryMutationRequest,
+    permit: Option<Permit<'_>>,
 ) -> Result<RepositoryMutationResponse, String> {
     log_repository_management(
         "info",
@@ -44,12 +48,15 @@ pub(super) fn import_repository(
             "backendPluginId": request.backend_plugin_id.as_deref(),
         }),
     );
-    open_repository(state, Opening::importing(state, &request)?)
+    let opening = Opening::importing(state, &request)?;
+    opening.permitted(state, permit)?;
+    open_repository(state, opening)
 }
 
 pub(super) fn attach_repository_folder(
     state: &RepositoryState,
     request: RepositoryFolderRequest,
+    permit: Option<Permit<'_>>,
 ) -> Result<RepositoryMutationResponse, String> {
     log_repository_management(
         "info",
@@ -58,6 +65,7 @@ pub(super) fn attach_repository_folder(
         serde_json::json!({ "path": request.path.as_str() }),
     );
     let opening = Opening::attaching(state, &request)?;
+    opening.permitted(state, permit)?;
     ensure_backend_path_is_attachable(&state.root, &opening.backend, &opening.repo_root)?;
     open_repository(state, opening)
 }

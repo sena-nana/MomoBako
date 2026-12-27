@@ -11,12 +11,14 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
 use super::protocols::*;
+use super::task_runtime::TaskGuard;
+use crate::services::plugin_permissions::LibraryOwner;
 use crate::services::repository::{
     copy_entries, download_playlist_with_progress_cancellable, draw_until_current, free_bytes,
     import_eagle_library, CancellationCheck, DownloaderPlaylistRequest, EntryDeleteRequest,
     EntryDeleteResponse, EntryPlaybackProgressEvent, EntryPlaybackRequest, Gather, GatherProgress,
-    Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled, PluginLookupHost,
-    RepositoryState, Take, TakeProgress, TakeRequest,
+    Lookup, LookupProgress, MetadataLookupRequest, NeverCancelled, Permit, PluginLookupHost,
+    RepositoryMutationResponse, RepositoryState, Take, TakeProgress, TakeRequest,
 };
 use crate::services::runtime::{sync_watched_paths, RepositoryRuntime};
 
@@ -29,6 +31,8 @@ pub(super) struct RepositoryTaskExecutor<'a> {
     cancellation: &'a dyn CancellationCheck,
     /// 任务还在跑的时候就把进度写进快照，任务弹层能看着它走。
     report: &'a dyn Fn(&Value),
+    /// 插件提交的才有，宿主自己的不查。
+    guard: Option<&'a dyn TaskGuard>,
 }
 
 impl<'a> RepositoryTaskExecutor<'a> {
@@ -41,7 +45,35 @@ impl<'a> RepositoryTaskExecutor<'a> {
             runtime,
             cancellation,
             report,
+            guard: None,
         }
+    }
+
+    pub(super) fn guarded(mut self, guard: Option<&'a dyn TaskGuard>) -> Self {
+        self.guard = guard;
+        self
+    }
+
+    /// 新建、导入和挂载。插件提交的在执行时再查一次归属：排队时文件夹里的元数据可能换过了。
+    fn open_library<Request: DeserializeOwned>(
+        &self,
+        task: &Task,
+        open: impl FnOnce(
+            &RepositoryState,
+            Request,
+            Option<Permit<'_>>,
+        ) -> Result<RepositoryMutationResponse, String>,
+    ) -> Result<RepositoryMutationResponse, String> {
+        self.collection_write(|state| {
+            let request = decode_request(task)?;
+            match self.guard {
+                Some(guard) => {
+                    let permit = |owners: &[LibraryOwner]| guard.check_opening(task, owners);
+                    open(state, request, Some(&permit))
+                }
+                None => open(state, request, None),
+            }
+        })
     }
 
     /// 在资源库全局写锁内执行普通领域写操作。
@@ -77,24 +109,25 @@ impl<'a> RepositoryTaskExecutor<'a> {
             PROTOCOL_REPOSITORY_CREATE => finish_operation(
                 task,
                 events,
-                self.collection_write(|state| state.create_repository(decode_request(task)?)),
+                self.open_library(task, RepositoryState::create_repository_permitted),
             ),
             PROTOCOL_REPOSITORY_IMPORT => finish_operation(
                 task,
                 events,
-                self.collection_write(|state| state.import_repository(decode_request(task)?)),
+                self.open_library(task, RepositoryState::import_repository_permitted),
             ),
             PROTOCOL_REPOSITORY_ATTACH => finish_operation(
                 task,
                 events,
-                self.collection_write(|state| {
-                    state.attach_repository_folder(decode_request(task)?)
-                }),
+                self.open_library(task, RepositoryState::attach_repository_folder_permitted),
             ),
             PROTOCOL_REPOSITORY_RELOCATE => finish_operation(
                 task,
                 events,
-                self.collection_write(|state| state.relocate_repository(decode_request(task)?)),
+                self.collection_write(|state| {
+                    self.guard.map_or(Ok(()), |guard| guard.check(task))?;
+                    state.relocate_repository(decode_request(task)?)
+                }),
             ),
             PROTOCOL_REPOSITORY_SYNC => finish_operation(
                 task,
@@ -163,7 +196,10 @@ impl<'a> RepositoryTaskExecutor<'a> {
                 events,
                 decode_request(task).and_then(|request| {
                     draw_until_current(
-                        || Ok(self.runtime.repository_state.prepare_thumbnail(&request)),
+                        || {
+                            let state = &self.runtime.repository_state;
+                            Ok(state.prepare_thumbnail(&request, self.cancellation))
+                        },
                         |prepared| self.write(|state| state.store_thumbnail(&request, prepared)),
                     )
                 }),
