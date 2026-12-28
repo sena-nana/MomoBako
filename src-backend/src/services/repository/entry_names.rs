@@ -129,6 +129,16 @@ pub(super) fn check_path_part(part: &str) -> Result<(), String> {
 
 /// 只核对一个名字不会指到别处，用在已经在盘上的文件上：别的系统存不下的名字在这里照样放行。
 pub(super) fn validate_new_entry_name(name: &str) -> Result<String, String> {
+    let name = one_name(name)?;
+    check_path_part(name)?;
+    if is_internal_repository_dir(name) {
+        return Err("internal repository directory is reserved".to_string());
+    }
+    Ok(name.to_string())
+}
+
+/// 去掉首尾空白，核对它是单独一个名字，不是路径。
+fn one_name(name: &str) -> Result<&str, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err("name cannot be empty".to_string());
@@ -139,19 +149,16 @@ pub(super) fn validate_new_entry_name(name: &str) -> Result<String, String> {
     if trimmed == "." || trimmed == ".." {
         return Err("invalid entry name".to_string());
     }
-    check_path_part(trimmed)?;
-    if is_internal_repository_dir(trimmed) {
-        return Err("internal repository directory is reserved".to_string());
-    }
-    Ok(trimmed.to_string())
+    Ok(trimmed)
 }
 
 /// 新起的名字：用户、插件或外部程序写明的。哪个系统存不下、起了就从库里消失的，在这里就说清楚。
 pub(super) fn validate_listed_entry_name(name: &str) -> Result<String, String> {
-    let name = validate_new_entry_name(name)?;
-    if let Some(problem) = entry_name_problem(&name) {
+    // 先说给用户听得懂的原因；`C:x` 这样的后面那步也会拦，但那是给内部看的话。
+    if let Some(problem) = entry_name_problem(one_name(name)?) {
         return Err(problem);
     }
+    let name = validate_new_entry_name(name)?;
     if is_unlisted_name(&name) {
         return Err(format!("「{name}」不收进资源库，请换个名字。"));
     }
