@@ -2,8 +2,8 @@
 //!
 //! 完整同步过的资源库（`WorkspaceRepository::synced`）打开时直接读上次的内容，首屏出来以后才同步。同步期间状态区
 //! 写「正在同步仓库状态」，别的照常用。做完了只有真有变化才静默重读，走的和监听报来的结构更新是同一条路
-//! （`host_events.rs`），选中、滚动位置、打开着的预览、对话框和草稿都不动；失败写进状态区，并重读一次资源库列表：
-//! 可能是盘拔掉了，或者位置上换成了别的资源库。
+//! （`host_events.rs`），选中、滚动位置、打开着的预览、对话框和草稿都不动；失败写进状态区，也静默重读一次：前面几段可能
+//! 已经写进去了；资源库列表一起重读，可能是盘拔掉了，或者位置上换成了别的资源库。
 //!
 //! 换到别的资源库时取消；同一个资源库又从头同步时不取消，后端把两次并成一次，由新的那次接手，这里的结果作废。
 
@@ -81,10 +81,12 @@ pub(in crate::shell) fn note_finished(
                 FailureSource::Repository,
                 format!("同步资源库失败：{error}"),
             );
-            model
-                .workspace
-                .effects
-                .push(WorkspaceEffect::RefreshRepositoriesSilent);
+            // 同步分段写，失败以前写进去的已经算数，照有变化重读一次；读不出来的只记日志。
+            host_events::refresh_structure(model, &repo_id, "sync-failed");
+            let effects = &mut model.workspace.effects;
+            if !effects.contains(&WorkspaceEffect::RefreshRepositoriesSilent) {
+                effects.push(WorkspaceEffect::RefreshRepositoriesSilent);
+            }
         }
     }
 }

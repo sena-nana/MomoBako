@@ -163,7 +163,7 @@ fn a_refresh_takes_over() {
     assert!(effects(&mut model).is_empty());
 }
 
-/// 失败写进状态区，内容留着，重读一次资源库列表。
+/// 失败写进状态区，内容留着，静默重读一次。
 #[test]
 fn a_failure_is_told_and_the_contents_stay() {
     let (mut model, token) = opened();
@@ -172,10 +172,17 @@ fn a_failure_is_told_and_the_contents_stay() {
         StatusLine::project(&model),
         StatusLine::Failure("同步资源库失败：盘不见了".into())
     );
-    assert_eq!(
-        effects(&mut model),
-        [WorkspaceEffect::RefreshRepositoriesSilent]
-    );
+    // 失败以前写进去的一部分也要看得见。
+    let after = effects(&mut model);
+    let repo_id = ALPHA.to_string();
+    for wanted in [
+        WorkspaceEffect::RefreshRepositoriesSilent,
+        WorkspaceEffect::LoadSnapshotSilent { repo_id },
+    ] {
+        assert_eq!(after.iter().filter(|effect| **effect == wanted).count(), 1);
+    }
+    assert!(!model.files.take_effects().is_empty(), "目录也重读");
+    assert!(!model.files.loading);
     assert_eq!(model.workspace.main_region(), MainRegion::HasRepository);
 }
 
