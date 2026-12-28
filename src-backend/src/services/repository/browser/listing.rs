@@ -421,7 +421,7 @@ pub(in super::super) fn load_file_browser(
         Some(if repository_supports_local_root_access(&repo) {
             cached_tree(&connection, &repo.library, &whole).map_err(db_error)?
         } else {
-            list_backend_tree(&state.root, &repo, &repo_root)?
+            list_backend_tree_now(&state.root, &repo, &repo_root)?
         })
     } else {
         None
@@ -657,7 +657,7 @@ pub(in super::super) fn load_repository_tree(
             .map_err(db_error)?;
         cached_tree(&connection, &repo.library, &whole).map_err(db_error)?
     } else {
-        list_backend_tree(&state.root, &repo, &repo_root)?
+        list_backend_tree_now(&state.root, &repo, &repo_root)?
     };
 
     Ok(RepositoryTreeSnapshot {

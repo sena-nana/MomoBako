@@ -430,6 +430,27 @@ pub fn call_plugin(plugin_id: &str, method: &str, payload: Value) -> Result<Valu
     active_host()?.call(plugin_id, &protocol_id, payload)
 }
 
+/// 插件声明了这个方法没有。进程插件和没加载的看不出来，当作有，由调用自己报错。
+pub(crate) fn plugin_provides(plugin_id: &str, method: &str) -> bool {
+    let protocol_id = format!("momobako.{}", plugin_permissions::normalized_method(method));
+    let Ok(host) = active_host() else {
+        return true;
+    };
+    let Ok(slots) = host.slots.read() else {
+        return true;
+    };
+    match slots.get(plugin_id).and_then(|slot| slot.session.as_ref()) {
+        Some(PluginBackendSession::Abi(session)) => {
+            let provides = &session.manifest().provides;
+            provides
+                .protocols
+                .iter()
+                .any(|protocol| protocol.protocol_id == protocol_id)
+        }
+        _ => true,
+    }
+}
+
 /// 发一次界面调用；来源、素材和权限由 `repository/plugin/ui_call.rs` 查过，这里只管执行。
 pub(crate) fn call_plugin_ui(
     plugin_id: &str,

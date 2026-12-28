@@ -26,6 +26,7 @@ protocols = [
   { protocol_id = "momobako.filesystem.describeRepositoryState", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
   { protocol_id = "momobako.filesystem.writeAssetMetadata", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
   { protocol_id = "momobako.filesystem.writeRepositoryState", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
+  { protocol_id = "momobako.filesystem.writeRepositoryStatePart", version = "1.0.0", input_schema = {}, output_schema = {}, error_schema = {}, codec = "json", compatibility = "compatible" },
 ]
 protocol_classes = {
   "momobako.filesystem.ensureAttachable" = "effect",
@@ -43,6 +44,7 @@ protocol_classes = {
   "momobako.filesystem.describeRepositoryState" = "effect",
   "momobako.filesystem.writeAssetMetadata" = "effect",
   "momobako.filesystem.writeRepositoryState" = "effect",
+  "momobako.filesystem.writeRepositoryStatePart" = "effect",
 }
 handler_bindings = [
   { binding_id = "binding:momobako.source.eagle-library:momobako.filesystem.ensureAttachable", plugin_id = "momobako.source.eagle-library", protocol_id = "momobako.filesystem.ensureAttachable", target_protocol_id = "momobako.filesystem.ensureAttachable", target_runner_hint = "momobako.source.eagle-library.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
@@ -60,6 +62,7 @@ handler_bindings = [
   { binding_id = "binding:momobako.source.eagle-library:momobako.filesystem.describeRepositoryState", plugin_id = "momobako.source.eagle-library", protocol_id = "momobako.filesystem.describeRepositoryState", target_protocol_id = "momobako.filesystem.describeRepositoryState", target_runner_hint = "momobako.source.eagle-library.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
   { binding_id = "binding:momobako.source.eagle-library:momobako.filesystem.writeAssetMetadata", plugin_id = "momobako.source.eagle-library", protocol_id = "momobako.filesystem.writeAssetMetadata", target_protocol_id = "momobako.filesystem.writeAssetMetadata", target_runner_hint = "momobako.source.eagle-library.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
   { binding_id = "binding:momobako.source.eagle-library:momobako.filesystem.writeRepositoryState", plugin_id = "momobako.source.eagle-library", protocol_id = "momobako.filesystem.writeRepositoryState", target_protocol_id = "momobako.filesystem.writeRepositoryState", target_runner_hint = "momobako.source.eagle-library.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
+  { binding_id = "binding:momobako.source.eagle-library:momobako.filesystem.writeRepositoryStatePart", plugin_id = "momobako.source.eagle-library", protocol_id = "momobako.filesystem.writeRepositoryStatePart", target_protocol_id = "momobako.filesystem.writeRepositoryStatePart", target_runner_hint = "momobako.source.eagle-library.runner", pool_id = "default", priority = 0, policy = "single", metadata = {} },
 ]
 resource_schemas = []
 resource_providers = []
@@ -104,6 +107,7 @@ accepted_protocol_ids = [
   "momobako.filesystem.describeRepositoryState",
   "momobako.filesystem.writeAssetMetadata",
   "momobako.filesystem.writeRepositoryState",
+  "momobako.filesystem.writeRepositoryStatePart",
 ]
 purity = "effectful"
 execution_class = "io"

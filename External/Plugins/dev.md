@@ -246,6 +246,21 @@ write_host_log_silently(runtime, "info", "taskStarted", "开始处理任务。",
 
 宿主收下调用结果时把这些事件写进系统日志（`src-backend/src/services/plugin_events.rs`），日志页按插件筛选。
 
+### 大量内容分批交
+
+进程内插件一次调用最多收发 4 MiB，一个列表或表最多 65536 项，最多套 64 层。答复超过时 SDK 交回写明原因的错误。来源插件的列表随资源库变大，要分批交，约定见 `docs/api-design.md` 的「分批交回」。SDK 这样用：
+
+```rust
+let page = Page::of(&request.method, &request.payload)?;
+// 第一次请求才会列；后面的批从留着的那一份里取。没要分批的整份交。
+"filesystem.listFiles" => pages::answer(page, || list_files(&root)),
+```
+
+- `pages::answer` 切批、留着这一份、认游标；`pages::flatten_tree` 把套着的文件夹树变成平的列表。
+- `pages::directory_page` 给 `filesystem.listDirectoryPage` 用，装满一批就停并带 `nextOffset`。
+- `state::entries` 和 `state::gather` 在仓库状态和分批的条目之间转换；`state::collect_part` 收 `filesystem.writeRepositoryStatePart`，收齐才交回整份，插件这时再写文件。
+- 同一份列表的内容要能放在内存里几分钟，不要把凭据放进去。
+
 ## 7. `.momoplug` 包结构
 
 `.momoplug` 物理格式是 zip，但产品、文档、安装器和宿主校验都只接受 `.momoplug` 扩展名。

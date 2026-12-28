@@ -6,7 +6,10 @@ use std::{
 
 use jwalk::WalkDir;
 use momobako_mutsuki_plugin_sdk::{
-    export_mutsuki_momobako_plugin, paths::check_path_part, PluginCallEnvelope,
+    export_mutsuki_momobako_plugin,
+    pages::{self, directory_page, flatten_tree, Page},
+    paths::check_path_part,
+    PluginCallEnvelope,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,13 +65,6 @@ struct FileTreeNode {
     children: Vec<FileTreeNode>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DirectoryPageResult {
-    entries: Vec<FileSystemEntry>,
-    total_entries: usize,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FileSystemPayload {
@@ -117,6 +113,7 @@ export_mutsuki_momobako_plugin!(
 fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String> {
     let file_search_mode =
         file_search_mode_from_config(request.runtime.plugin_config.get(FILE_SEARCH_MODE_KEY));
+    let page = Page::of(&request.method, &request.payload)?;
     let payload: FileSystemPayload =
         serde_json::from_value(request.payload).map_err(|error| error.to_string())?;
     match request.method.as_str() {
@@ -129,37 +126,29 @@ fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String>
             Ok(serde_json::json!({}))
         }
         "filesystem.listFiles" => {
-            let files = collect_files_with_mode(&payload.repo_root, file_search_mode)?;
-            serde_json::to_value(files).map_err(|error| error.to_string())
+            let list = || collect_files_with_mode(&payload.repo_root, file_search_mode);
+            pages::answer(page, list)
         }
         "filesystem.listTree" => {
-            let tree = build_directory_tree(&payload.repo_root)?;
-            serde_json::to_value(tree).map_err(|error| error.to_string())
+            // 整份交时套着，分批时交平的。
+            let flat = page.is_some();
+            pages::answer(page, || {
+                let tree = build_directory_tree(&payload.repo_root)?;
+                Ok(if flat {
+                    flatten_tree(tree, |node| std::mem::take(&mut node.children))
+                } else {
+                    tree
+                })
+            })
         }
-        "filesystem.listDirectory" => {
-            let directory_path = payload.directory_path.as_deref().unwrap_or_default();
-            let current_dir = resolve_relative_path(&payload.repo_root, directory_path)?;
-            if !current_dir.exists() || !current_dir.is_dir() {
-                return Err(format!("directory not found: {directory_path}"));
-            }
-            let entries = local_directory_entries(&payload.repo_root, &current_dir)?;
-            serde_json::to_value(entries).map_err(|error| error.to_string())
-        }
+        "filesystem.listDirectory" => pages::answer(page, || directory_entries(&payload)),
         "filesystem.listDirectoryPage" => {
-            let directory_path = payload.directory_path.as_deref().unwrap_or_default();
-            let current_dir = resolve_relative_path(&payload.repo_root, directory_path)?;
-            if !current_dir.exists() || !current_dir.is_dir() {
-                return Err(format!("directory not found: {directory_path}"));
-            }
-            let entries = local_directory_entries(&payload.repo_root, &current_dir)?;
+            let entries = directory_entries(&payload)?;
             let total_entries = entries.len();
             let offset = payload.offset.unwrap_or(0).min(total_entries);
             let limit = payload.limit.unwrap_or(usize::MAX);
-            let page = DirectoryPageResult {
-                entries: entries.into_iter().skip(offset).take(limit).collect(),
-                total_entries,
-            };
-            serde_json::to_value(page).map_err(|error| error.to_string())
+            let entries = entries.into_iter().skip(offset).take(limit).collect();
+            directory_page(entries, offset, total_entries)
         }
         "filesystem.createDirectory" => {
             let parent_path = payload.parent_path.as_deref().unwrap_or_default();
@@ -255,6 +244,15 @@ fn handle_call(request: PluginCallEnvelope) -> Result<serde_json::Value, String>
         }
         method => Err(format!("unsupported method: {method}")),
     }
+}
+
+fn directory_entries(payload: &FileSystemPayload) -> Result<Vec<FileSystemEntry>, String> {
+    let directory_path = payload.directory_path.as_deref().unwrap_or_default();
+    let current_dir = resolve_relative_path(&payload.repo_root, directory_path)?;
+    if !current_dir.is_dir() {
+        return Err(format!("directory not found: {directory_path}"));
+    }
+    local_directory_entries(&payload.repo_root, &current_dir)
 }
 
 fn ensure_attachable(repo_root: &Path) -> Result<(), String> {

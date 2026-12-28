@@ -2,17 +2,19 @@
 
 use std::collections::BTreeSet;
 
+use momobako_mutsuki_plugin_sdk::pages::{self, directory_page, flatten_tree, Page};
+
 use crate::{
     auth, client,
     models::{
-        DirectoryPageResponse, DiscoveredFile, DiscoveredSong, FileSystemEntry,
-        FileSystemEntryKind, FileTreeNode, PlaylistDetailItem, PlaylistFolder, RepoConfig,
-        RuntimeContext, SongItem, CREATED_CATEGORY_PATH, PROVIDER_ID, SUBSCRIBED_CATEGORY_PATH,
+        DiscoveredFile, DiscoveredSong, FileSystemEntry, FileSystemEntryKind, FileTreeNode,
+        PlaylistDetailItem, PlaylistFolder, RepoConfig, RuntimeContext, SongItem,
+        CREATED_CATEGORY_PATH, PROVIDER_ID, SUBSCRIBED_CATEGORY_PATH,
     },
     util::{join_path, millis_to_rfc3339, normalize_path, now_rfc3339, sanitize_name, unique_name},
 };
 
-pub(crate) fn list_files(runtime: &RuntimeContext) -> Result<serde_json::Value, String> {
+pub(crate) fn list_files(runtime: &RuntimeContext) -> Result<Vec<DiscoveredFile>, String> {
     let files = discover_playlist_folders(runtime)?
         .into_iter()
         .flat_map(|folder| {
@@ -35,11 +37,27 @@ pub(crate) fn list_files(runtime: &RuntimeContext) -> Result<serde_json::Value, 
                 local_absolute_path: None,
             })
         })
-        .collect::<Vec<_>>();
-    serde_json::to_value(files).map_err(|error| error.to_string())
+        .collect();
+    Ok(files)
 }
 
-pub(crate) fn list_tree(runtime: &RuntimeContext) -> Result<serde_json::Value, String> {
+/// 整份交时套着，分批时交平的。
+pub(crate) fn list_tree(
+    runtime: &RuntimeContext,
+    page: Option<Page>,
+) -> Result<serde_json::Value, String> {
+    let flat = page.is_some();
+    pages::answer(page, || {
+        let tree = playlist_tree(runtime)?;
+        Ok(if flat {
+            flatten_tree(tree, |node| std::mem::take(&mut node.children))
+        } else {
+            tree
+        })
+    })
+}
+
+fn playlist_tree(runtime: &RuntimeContext) -> Result<Vec<FileTreeNode>, String> {
     let folders = match discover_playlist_folder_summaries(runtime) {
         Ok((_, _, folders)) => folders,
         Err(_) if auth::current_login_expired(runtime) => Vec::new(),
@@ -59,7 +77,7 @@ pub(crate) fn list_tree(runtime: &RuntimeContext) -> Result<serde_json::Value, S
             subscribed.push(node)
         }
     }
-    serde_json::to_value(vec![
+    Ok(vec![
         FileTreeNode {
             path: CREATED_CATEGORY_PATH.into(),
             label: CREATED_CATEGORY_PATH.into(),
@@ -71,15 +89,6 @@ pub(crate) fn list_tree(runtime: &RuntimeContext) -> Result<serde_json::Value, S
             children: subscribed,
         },
     ])
-    .map_err(|error| error.to_string())
-}
-
-pub(crate) fn list_directory(
-    runtime: &RuntimeContext,
-    directory_path: &str,
-) -> Result<serde_json::Value, String> {
-    serde_json::to_value(list_directory_entries(runtime, directory_path)?)
-        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn list_directory_page(
@@ -91,28 +100,25 @@ pub(crate) fn list_directory_page(
     let normalized = normalize_path(directory_path);
     let Some(limit) = limit.filter(|value| *value > 0) else {
         let entries = list_directory_entries(runtime, directory_path)?;
-        return serde_json::to_value(DirectoryPageResponse {
-            total_entries: entries.len(),
-            entries,
-        })
-        .map_err(|error| error.to_string());
+        let total_entries = entries.len();
+        let entries = entries.into_iter().skip(offset).collect();
+        return directory_page(entries, offset, total_entries);
     };
-    let page = if normalized.is_empty()
+    let (entries, total_entries) = if normalized.is_empty()
         || normalized == CREATED_CATEGORY_PATH
         || normalized == SUBSCRIBED_CATEGORY_PATH
     {
         let entries = list_directory_entries(runtime, directory_path)?;
-        DirectoryPageResponse {
-            total_entries: entries.len(),
-            entries: entries.into_iter().skip(offset).take(limit).collect(),
-        }
+        let total_entries = entries.len();
+        let entries = entries.into_iter().skip(offset).take(limit).collect();
+        (entries, total_entries)
     } else {
         list_playlist_directory_page(runtime, &normalized, offset, limit)?
     };
-    serde_json::to_value(page).map_err(|error| error.to_string())
+    directory_page(entries, offset, total_entries)
 }
 
-fn list_directory_entries(
+pub(crate) fn list_directory_entries(
     runtime: &RuntimeContext,
     directory_path: &str,
 ) -> Result<Vec<FileSystemEntry>, String> {
@@ -152,7 +158,7 @@ fn list_playlist_directory_page(
     folder_path: &str,
     offset: usize,
     limit: usize,
-) -> Result<DirectoryPageResponse, String> {
+) -> Result<(Vec<FileSystemEntry>, usize), String> {
     let (config, cookie, folders) = discover_playlist_folder_summaries(runtime)?;
     let folder = folders
         .into_iter()
@@ -170,10 +176,7 @@ fn list_playlist_directory_page(
         &folder.playlist_name,
         offset..offset.saturating_add(limit),
     )?;
-    Ok(DirectoryPageResponse {
-        total_entries,
-        entries: tracks.iter().map(track_entry).collect(),
-    })
+    Ok((tracks.iter().map(track_entry).collect(), total_entries))
 }
 
 /// 列歌单目录时取不到歌单详情：报错，不当成空歌单（空页会让宿主以为歌单里没有歌）。

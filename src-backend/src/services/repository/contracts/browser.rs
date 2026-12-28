@@ -81,6 +81,7 @@ pub struct FileTreeNode {
     pub label: String,
     #[serde(default)]
     pub file_count: usize,
+    #[serde(default)]
     pub children: Vec<FileTreeNode>,
 }
 

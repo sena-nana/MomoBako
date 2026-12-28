@@ -199,15 +199,8 @@ fn list_directory_page_returns_paginated_entries() {
     fs::write(workspace.root.join("albums").join("b.flac"), b"b").expect("b should be written");
     fs::write(workspace.root.join("albums").join("a.flac"), b"a").expect("a should be written");
 
-    let entries = local_directory_entries(&workspace.root, &workspace.root.join("albums"))
-        .expect("directory entries should load");
-    let total_entries = entries.len();
-    let page = DirectoryPageResult {
-        entries: entries.into_iter().skip(1).take(1).collect(),
-        total_entries,
-    };
-
-    let value = serde_json::to_value(page).expect("page should serialize");
+    let more = serde_json::json!({ "directoryPath": "albums", "offset": 1, "limit": 1 });
+    let value = asked(&workspace, "listDirectoryPage", more).expect("directory page should load");
 
     assert_eq!(value.get("totalEntries"), Some(&serde_json::json!(2)));
     let entries = value
@@ -318,4 +311,122 @@ fn listing_survives_folders_moving_underneath() {
             .iter()
             .all(|(files, tree)| *files == 20 && *tree >= 1));
     });
+}
+
+fn asked(workspace: &TestWorkspace, method: &str, more: Value) -> Result<Value, String> {
+    let mut payload = serde_json::json!({ "repoRoot": workspace.root });
+    for (key, value) in more.as_object().into_iter().flatten() {
+        payload[key] = value.clone();
+    }
+    handle_call(PluginCallEnvelope {
+        method: format!("filesystem.{method}"),
+        payload,
+        runtime: Default::default(),
+    })
+}
+
+/// 一批批取到完。
+fn paged(workspace: &TestWorkspace, method: &str, limit: usize) -> Vec<Vec<Value>> {
+    let mut batches = Vec::new();
+    let mut page = serde_json::json!({ "maxBytes": 2_000_000, "limit": limit });
+    loop {
+        let more = serde_json::json!({ "page": page, "directoryPath": "" });
+        let answer = asked(workspace, method, more).expect("取一批");
+        batches.push(answer["entries"].as_array().expect("有 entries").clone());
+        match answer.get("nextCursor") {
+            Some(cursor) => page["cursor"] = cursor.clone(),
+            None => return batches,
+        }
+    }
+}
+
+fn listed(entries: &[Value], field: &str) -> Vec<String> {
+    let name = |entry: &Value| entry[field].as_str().unwrap_or_default().to_string();
+    entries.iter().map(name).collect()
+}
+
+/// 分批交的合起来和整份交的一样；没写 `page` 的旧式请求照以前整份交。
+#[test]
+fn paged_listings_add_up_to_the_whole_one() {
+    let workspace = TestWorkspace::new("paged");
+    fs::create_dir_all(workspace.root.join("乙/深/更深")).expect("文件夹");
+    fs::create_dir_all(workspace.root.join("甲")).expect("文件夹");
+    for name in ["乙/1.txt", "乙/深/2.txt", "甲/3.txt", "4.txt", "5.txt"] {
+        fs::write(workspace.root.join(name), "x").expect("文件");
+    }
+    for method in ["listFiles", "listDirectory"] {
+        let whole = asked(
+            &workspace,
+            method,
+            serde_json::json!({ "directoryPath": "" }),
+        );
+        let whole = whole.expect("整份");
+        let batches = paged(&workspace, method, 2);
+        assert!(batches.len() > 1, "{method}");
+        assert_eq!(Value::Array(batches.concat()), whole, "{method}");
+    }
+    let whole = asked(&workspace, "listTree", serde_json::json!({})).expect("整份");
+    assert_eq!(listed(whole.as_array().expect("树"), "path"), ["乙", "甲"]);
+    assert_eq!(whole[0]["children"][0]["children"][0]["path"], "乙/深/更深");
+    let flat = paged(&workspace, "listTree", 2).concat();
+    assert_eq!(listed(&flat, "path"), ["乙", "乙/深", "乙/深/更深", "甲"]);
+    assert!(flat
+        .iter()
+        .all(|node| node["children"] == serde_json::json!([])));
+    assert_eq!(flat[0]["fileCount"], 1);
+}
+
+/// 取的途中文件增减、改名都不影响这一份：不重、不漏，和开始时一样。
+#[test]
+fn a_paged_listing_does_not_shift_when_files_come_and_go() {
+    let workspace = TestWorkspace::new("paged-changes");
+    for at in 0..9 {
+        fs::write(workspace.root.join(format!("{at}.txt")), "x").expect("文件");
+    }
+    let page = |cursor: Option<&Value>| {
+        let mut page = serde_json::json!({ "limit": 3 });
+        if let Some(cursor) = cursor {
+            page["cursor"] = cursor.clone();
+        }
+        asked(&workspace, "listFiles", serde_json::json!({ "page": page })).expect("取一批")
+    };
+    let first = page(None);
+    fs::remove_file(workspace.root.join("0.txt")).expect("删");
+    fs::write(workspace.root.join("00.txt"), "x").expect("加");
+    fs::rename(workspace.root.join("8.txt"), workspace.root.join("01.txt")).expect("改名");
+    let second = page(first.get("nextCursor"));
+    let third = page(second.get("nextCursor"));
+    assert!(third.get("nextCursor").is_none());
+    let batches = [first, second, third].map(|answer| answer["entries"].as_array().cloned());
+    let all = batches.into_iter().flatten().flatten().collect::<Vec<_>>();
+    let names = (0..9).map(|at| format!("{at}.txt")).collect::<Vec<_>>();
+    assert_eq!(listed(&all, "relativePath"), names);
+}
+
+/// 一页装不下时少交几条，照实报总数，说清从哪里接着取。
+#[test]
+fn a_directory_page_too_big_for_one_answer_says_where_to_go_on() {
+    let workspace = TestWorkspace::new("big-page");
+    for at in 0..20_050 {
+        fs::write(workspace.root.join(format!("{at:05}")), "").expect("文件");
+    }
+    let mut names = Vec::new();
+    let mut offset = 10;
+    let mut pages = 0;
+    loop {
+        let more = serde_json::json!({ "directoryPath": "", "offset": offset, "limit": 1_000_000 });
+        let page = asked(&workspace, "listDirectoryPage", more).expect("一页");
+        assert_eq!(page["totalEntries"], 20_050);
+        names.extend(listed(page["entries"].as_array().expect("entries"), "name"));
+        pages += 1;
+        match page.get("nextOffset").and_then(Value::as_u64) {
+            Some(next) => offset = next as usize,
+            None => break,
+        }
+    }
+    assert!(pages > 1);
+    let wanted = (10..20_050)
+        .map(|at| format!("{at:05}"))
+        .collect::<Vec<_>>();
+    assert_eq!(names, wanted);
 }
