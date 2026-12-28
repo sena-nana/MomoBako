@@ -276,7 +276,7 @@ fn a_registered_library_keeps_its_source_when_the_metadata_file_is_lost() {
 /// 测试里只有本机文件系统插件有适配器，让它不提供本机根目录，就和这类来源走一样的路。
 #[test]
 fn a_source_library_finds_its_old_records_again() {
-    let (state, root, _, _) = create_test_state("registration-source-state");
+    let (state, root, _, _) = create_test_state("source-state");
     install_local_filesystem_test_plugin(&state);
     write_test_plugin_archive_with_manifest(
         &runtime_plugins_dir(&state.root).join("local-filesystem.momoplug"),
@@ -310,6 +310,9 @@ fn a_source_library_finds_its_old_records_again() {
     let old_id = slugify_repo_id("素材", &first.to_string_lossy());
     assert_eq!(old_id, slugify_repo_id("素材", &second.to_string_lossy()));
     assert_eq!(open(Some(old_id.clone()), &first), old_id);
+    // 以前的版本就用编号当文件夹名，多长都是。
+    let kept = repository_state_storage_root(&state.root).join(&old_id);
+    fs::create_dir_all(&kept).unwrap();
     assert!(!repository_meta_dir(&first).exists(), "记录在服务目录里");
     let connection = || {
         let repo = state.load_repository_record(&old_id).unwrap();

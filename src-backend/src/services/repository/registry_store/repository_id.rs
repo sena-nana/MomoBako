@@ -7,8 +7,13 @@ use super::*;
 
 /// 编号最多这么多字节，各系统一个文件夹名都放得下。
 const LONGEST_ID: usize = 255;
-/// 自己起的编号到这么长就截断，后面接上路径的指纹。
-const LONGEST_SLUG: usize = 120;
+/// 自己起的编号最多这么长，再长就截断，后面接上路径的指纹。编号会当服务目录里的文件夹名，SQLite 在 Windows 上打不开
+/// 超过 260 个字的路径，所以不能由着路径长。
+const LONGEST_SLUG: usize = 48;
+/// 以前截断的长度。那样起的编号已经用着，要认得回来。
+const FORMER_LONGEST_SLUG: usize = 120;
+/// 编号比这长的，它在服务目录里的文件夹改用编号的指纹做名字。自己起的不会到这么长。
+const LONGEST_FOLDER: usize = 80;
 
 /// 新来的编号能不能用。只收一段字母、数字、`-`、`_` 和 `.`，字母或数字开头；所以不会有路径分隔符、盘符和 `..`。
 pub(in super::super) fn check_repository_id(repo_id: &str) -> Result<(), String> {
@@ -58,8 +63,8 @@ pub(in super::super) fn repository_id_key(repo_id: &str) -> String {
 /// 依次是：文件夹里写着的库内编号；名字和路径里的字母数字，有别的文字的（会被丢掉，`D:\\音乐` 和 `D:\\图片` 就一样了）
 /// 和太长的不用；最后是接上路径指纹的。
 ///
-/// 来源资源库的记录在服务目录的状态文件夹里，按以前的规则起的编号存着，认它写着的位置：是这里的照旧用，标签和评分才
-/// 对得上；写着别的位置的不接。
+/// 来源资源库的记录在服务目录的状态文件夹里，按以前的规则起的编号存着（不限长的，或者截得比现在长、接上指纹的），认它
+/// 写着的位置：是这里的照旧用，标签和评分才对得上；写着别的位置的不接。
 pub(in super::super) fn new_repository_id(
     service_root: &Path,
     registry: &Connection,
@@ -86,8 +91,12 @@ pub(in super::super) fn new_repository_id(
     if suits && free(&slug) {
         return Ok(slug);
     }
+    let former = marked_id(name, path, FORMER_LONGEST_SLUG);
+    if state_kept_for(service_root, &former, repo_root) == Some(true) && free(&former) {
+        return Ok(former);
+    }
     // 指纹只看名字和路径：同一个位置移除以后再加，还是原来那个。
-    let marked = fingerprinted_repository_id(name, path);
+    let marked = marked_id(name, path, LONGEST_SLUG);
     let mut id = marked.clone();
     let mut again = 1;
     while !free(&id) {
@@ -140,11 +149,11 @@ fn registered_ids(registry: &Connection) -> Result<HashSet<String>, String> {
         .map_err(db_error)
 }
 
-/// 带着路径指纹的编号，不同的位置不会一样。
-pub(in super::super) fn fingerprinted_repository_id(name: &str, path: &str) -> String {
+/// 带着路径指纹的编号，不同的位置不会一样。前面的字母数字最多留 `longest` 个，只是给人看的。
+fn marked_id(name: &str, path: &str, longest: usize) -> String {
     let slug = slugify_repo_id(name, path);
     let mark = sha256_hex(&[name.as_bytes(), path.as_bytes()]);
-    let kept = safe_prefix(&slug, LONGEST_SLUG).trim_matches('-');
+    let kept = safe_prefix(&slug, longest).trim_matches('-');
     format!("repo-{kept}-{}", safe_prefix(&mark, 16)).replace("--", "-")
 }
 
@@ -154,9 +163,9 @@ pub(in super::super) fn repository_state_storage_root(service_root: &Path) -> Pa
 
 /// 这个资源库在服务目录里的文件夹，一定是 `repositories/` 下面的一层，而且不是链接。
 ///
-/// 以前没有核对过编号，登记表里可能有不合规的。还是单独一段名字的照旧用，别的系统上不能用的名字（`a:b`）以前已经在
-/// 这里建了文件夹的也照旧用；剩下的换成编号的指纹，这样的库照样打得开、删得掉，它以前指着的地方不碰。下划线开头的
-/// 名字新编号起不出来，不会撞上。
+/// 以前没有核对过编号，登记表里可能有不合规的。还是单独一段名字、也不太长（[`LONGEST_FOLDER`]）的照旧用；不是这样，但是
+/// 以前已经在这里建了文件夹的也照旧用。剩下的换成编号的指纹，这样的库照样打得开、删得掉，它以前指着的地方不碰。
+/// 下划线开头的名字新编号起不出来，不会撞上。
 pub(in super::super) fn repository_state_storage_dir(
     service_root: &Path,
     repo_id: &str,
@@ -165,7 +174,7 @@ pub(in super::super) fn repository_state_storage_dir(
     let one_name = !repo_id.is_empty()
         && repo_id.trim() == repo_id
         && !repo_id.starts_with('.')
-        && !is_too_long(repo_id)
+        && repo_id.len() <= LONGEST_FOLDER
         && entry_name_problem(repo_id).is_none()
         || is_own_folder(&root, repo_id);
     let folder = match one_name {
@@ -317,7 +326,16 @@ mod tests {
         ] {
             let id = new_repository_id(name, path, None);
             assert_eq!(check_repository_id(&id), Ok(()), "{id}");
+            // 就是文件夹名，不用再换成指纹的。
+            assert!(id.len() <= LONGEST_FOLDER, "{id}");
         }
+        // 太长的，只在末尾不同也不一样；再起一次还是那个。
+        let ends = ["/甲", "/乙", "/one", "/two"].map(|end| format!("{long}{end}"));
+        let ids = ends
+            .each_ref()
+            .map(|path| new_repository_id("Deep", path, None));
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ends.len());
+        assert_eq!(new_repository_id("Deep", &ends[0], None), ids[0]);
         assert_eq!(
             new_repository_id("Music", "/data/music", None),
             "music--data-music"
@@ -360,6 +378,44 @@ mod tests {
         }
     }
 
+    /// 以前起的长编号，记录还在服务目录里的认得回来，用的还是原来那个文件夹；写着别的位置的不接。
+    #[test]
+    fn a_long_id_from_before_is_found_again() {
+        let service = test_support::unique_temp_dir("long-id");
+        let registry = Connection::open_in_memory().unwrap();
+        registry.execute_batch(REGISTRY_SCHEMA_SQL).unwrap();
+        let place = service.join("素材");
+        fs::create_dir_all(&place).unwrap();
+        let new_id = |path: &str| {
+            new_repository_id(&service, &registry, "Deep", path, &place, None).unwrap()
+        };
+        let plain = "/very/long".repeat(10);
+        let longer = "/very/long".repeat(30);
+        for (path, old) in [
+            (&plain, slugify_repo_id("Deep", &plain)),
+            (&longer, marked_id("Deep", &longer, FORMER_LONGEST_SLUG)),
+        ] {
+            assert!(old.len() > LONGEST_FOLDER);
+            let now = new_id(path);
+            assert!(now.len() <= LONGEST_FOLDER);
+            let folder = repository_state_storage_root(&service).join(&old);
+            assert_ne!(
+                repository_state_storage_dir(&service, &old),
+                Ok(folder.clone())
+            );
+            let meta = folder.join(REPO_META_DIR);
+            fs::create_dir_all(&meta).unwrap();
+            assert_eq!(repository_state_storage_dir(&service, &old), Ok(folder));
+            for (written, expected) in [(&place, &old), (&service, &now)] {
+                let id = LibraryId::written(old.as_str());
+                let config = serde_json::json!({});
+                write_repository_metadata(&meta, &id, "Deep", written, "x", &config, None).unwrap();
+                assert_eq!(&new_id(path), expected);
+            }
+        }
+        fs::remove_dir_all(service).unwrap();
+    }
+
     #[test]
     fn a_state_folder_is_always_one_level_inside() {
         let service = test_support::unique_temp_dir("state-folder");
@@ -379,11 +435,13 @@ mod tests {
             " a",
             "音乐",
             "music",
+            &"a".repeat(255),
         ] {
             let folder = repository_state_storage_dir(&service, id).unwrap();
             assert_eq!(folder.parent(), Some(root.as_path()), "{id:?}");
             let name = folder.file_name().unwrap().to_str().unwrap();
             assert_eq!(entry_name_problem(name), None, "{id:?}");
+            assert!(name.len() <= LONGEST_FOLDER, "{id:?}");
         }
         assert!(root.join("音乐") == repository_state_storage_dir(&service, "音乐").unwrap());
         #[cfg(unix)]
