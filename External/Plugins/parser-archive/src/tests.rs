@@ -498,6 +498,30 @@ fn volumes_are_joined_and_missing_ones_are_named() {
     assert_eq!(fields["splitNumber"], json!(3));
 }
 
+/// 分卷的最后一个先放进来：当时读不出，别的卷补齐以后宿主再问，照样认得出，不被当成坏包记住。
+#[test]
+fn a_volume_that_came_first_is_read_once_the_others_arrive() {
+    let workspace = Workspace::new("archive-volume-first");
+    let parts = split_zip_of(&[("a.bin", &[7; 9_000]), ("b.txt", b"tail")]);
+    let last = workspace.0.join("分.zip");
+    std::fs::write(&last, &parts[2]).expect("last part");
+    let entries = json!([{ "path": "分.zip", "extension": "zip", "absolutePath": last }]);
+    let defaults = || {
+        let asked = json!({ "entries": entries });
+        ask("metadata.defaults.batch", asked).expect("batch")
+    };
+    let nothing = json!({ "defaultsByPath": {}, "unreadPaths": [] });
+    assert_eq!(defaults(), nothing);
+    for (name, part) in [("分.z01", &parts[0]), ("分.z02", &parts[1])] {
+        std::fs::write(workspace.0.join(name), part).expect("part");
+    }
+    let read = defaults();
+    assert_eq!(
+        read["defaultsByPath"]["分.zip"],
+        json!({ "splitSet": "分.zip", "splitNumber": 3 })
+    );
+}
+
 /// 把 ZIP 切成三卷，照分卷的写法改目录：头两卷放内容，最后一卷是剩下的内容和目录。
 fn split_zip_of(files: &[(&str, &[u8])]) -> [Vec<u8>; 3] {
     let mut bytes = zip_of(files, None);
