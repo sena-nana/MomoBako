@@ -211,13 +211,14 @@ fn default_fields(path: &Path, deadline: Instant) -> Result<Map<String, Value>, 
     let set = volumes::volumes_of(path);
     let mut fields = Map::new();
     let mut first = true;
-    if let Some((set, number)) = set
-        .as_ref()
-        .and_then(|set| Some((set, set.number_of(path)?)))
-    {
+    if let Some(set) = &set {
         fields.insert("splitSet".into(), json!(set.set));
-        fields.insert("splitNumber".into(), json!(number));
-        first = number == 1;
+        // 说不准是第几卷的先不写，写错了以后不会再改；旁边补齐时宿主会再问。
+        let number = set.number_of(path);
+        if let Some(number) = number {
+            fields.insert("splitNumber".into(), json!(number));
+        }
+        first = number == Some(1);
     }
     if !first {
         return Ok(fields);

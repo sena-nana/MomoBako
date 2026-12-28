@@ -8,6 +8,8 @@ use std::cmp::Ordering;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use crate::split_zip;
+
 /// 名字里的分卷写法。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
@@ -68,6 +70,8 @@ pub fn volume_name(name: &str) -> Option<VolumeName> {
 pub struct VolumeSet {
     pub set: String,
     pub parts: Vec<(u32, PathBuf)>,
+    /// 最后一卷的编号说不准：只是接着前面数的，中间可能还缺。
+    unsure: bool,
 }
 
 impl VolumeSet {
@@ -79,8 +83,10 @@ impl VolumeSet {
             .collect()
     }
 
+    /// 这个文件是第几卷，说不准的没有。
     pub fn number_of(&self, path: &Path) -> Option<u32> {
-        let found = self.parts.iter().find(|(_, part)| part == path);
+        let sure = self.parts.len() - usize::from(self.unsure);
+        let found = self.parts[..sure].iter().find(|(_, part)| part == path);
         found.map(|(number, _)| *number)
     }
 
@@ -129,17 +135,22 @@ pub fn volumes_of(path: &Path) -> Option<VolumeSet> {
         }
     }
     parts.sort();
+    let mut unsure = false;
     match (style, whole) {
         // 只有 `包.rar` 或 `包.zip` 自己，就是普通的一个包。
         (Style::RarOld | Style::ZipSplit, Some(_)) if parts.is_empty() => return None,
         (Style::RarOld, Some(whole)) => parts.insert(0, (1, whole)),
         (Style::ZipSplit, Some(whole)) => {
-            let last = parts.last().map_or(1, |(number, _)| number + 1);
-            parts.push((last, whole));
+            // 前面有几卷不等于它是第几卷：别的卷可能还没放进来，它自己的结尾写着。
+            let before = parts.last().map_or(0, |(number, _)| *number);
+            let gap = parts.len() < before as usize;
+            let written = split_zip::last_number(&whole).filter(|number| *number > before);
+            unsure = gap || written.is_none();
+            parts.push((written.unwrap_or(before + 1), whole));
         }
         _ => {}
     }
-    Some(VolumeSet { set, parts })
+    Some(VolumeSet { set, parts, unsure })
 }
 
 /// 几卷接成的一个文件。`tail` 是接在最后的一段内存，改写过的 ZIP 目录放在这里。

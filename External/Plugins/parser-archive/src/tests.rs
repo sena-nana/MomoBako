@@ -522,6 +522,44 @@ fn a_volume_that_came_first_is_read_once_the_others_arrive() {
     );
 }
 
+/// 末卷是第几卷看它自己的结尾，不是旁边有几卷：第 2 卷后到，写下的一直是 3。看得出缺卷的、结尾读不到的
+/// 先不写，补齐再写。
+#[test]
+fn the_last_volume_never_gets_a_wrong_number() {
+    let workspace = Workspace::new("archive-volume-number");
+    let files: [(&str, &[u8]); 2] = [("a.bin", &[7; 9_000]), ("b.txt", b"tail")];
+    let parts = split_zip_of(&files);
+    let put = |name: &str, bytes: &[u8]| {
+        let path = workspace.0.join(name);
+        std::fs::write(&path, bytes).expect("part");
+        path
+    };
+    let fields = |path: &Path| json!(default_fields(path, soon()).expect("fields"));
+    let third = json!({ "splitSet": "分.zip", "splitNumber": 3 });
+    let unsure = json!({ "splitSet": "分.zip" });
+
+    let first = put("分.z01", &parts[0]);
+    let last = put("分.zip", &parts[2]);
+    assert_eq!(fields(&last), third);
+    let error = ask("archive.list", json!({ "absolutePath": first })).expect_err("少一卷");
+    assert!(error.contains("少第 2 卷"), "{error}");
+    let second = put("分.z02", &parts[1]);
+    assert_eq!(fields(&last), third);
+    assert_eq!(fields(&first)["entryCount"], json!(2));
+
+    std::fs::remove_file(&first).expect("remove");
+    assert_eq!(fields(&last), unsure, "名字上看得出缺第 1 卷");
+    put("分.z01", &parts[0]);
+    assert_eq!(fields(&last), third);
+
+    // 还没拷完，结尾不在；拷完再问就有了。
+    std::fs::remove_file(second).expect("remove");
+    put("分.zip", &parts[2][..parts[2].len() / 2]);
+    assert_eq!(fields(&last), unsure);
+    put("分.zip", &parts[2]);
+    assert_eq!(fields(&last), third);
+}
+
 /// 把 ZIP 切成三卷，照分卷的写法改目录：头两卷放内容，最后一卷是剩下的内容和目录。
 fn split_zip_of(files: &[(&str, &[u8])]) -> [Vec<u8>; 3] {
     let mut bytes = zip_of(files, None);

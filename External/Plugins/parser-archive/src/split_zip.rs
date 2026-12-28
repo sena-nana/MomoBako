@@ -2,6 +2,9 @@
 //! 之后就能当普通的 ZIP 读。
 
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
+
+use momobako_mutsuki_plugin_sdk::disk;
 
 use crate::directory::{extra_field, invalid, zip_record, ZipRecord};
 use crate::volumes::Joined;
@@ -10,6 +13,8 @@ use crate::volumes::Joined;
 const MAX_DIRECTORY: u64 = 256 * 1024 * 1024;
 /// 结尾记录最长：22 字节加上最长的注释。
 const MAX_END: u64 = 22 + 65_535;
+/// 紧挨在结尾记录前面、说 64 位记录在哪里的那一条有多长。
+const LOCATOR: usize = 20;
 
 /// 目录在哪一卷的哪里，有多长、多少条。
 struct End {
@@ -52,17 +57,43 @@ fn old_position(reader: &BufReader<&mut Joined>, part: usize, offset: u64) -> Op
     reader.get_ref().position(part, offset)
 }
 
+/// 结尾记录从哪里开始。
+fn ending_at(bytes: &[u8]) -> Option<usize> {
+    let at = bytes
+        .windows(4)
+        .rposition(|window| window == b"PK\x05\x06")?;
+    (bytes.len() - at >= 22).then_some(at)
+}
+
+/// 最后一卷自己写着是第几卷，从 1 数；读不到时为空。
+pub fn last_number(path: &Path) -> Option<u32> {
+    let mut file = disk::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(
+        length.saturating_sub(MAX_END + LOCATOR as u64),
+    ))
+    .ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let at = ending_at(&bytes)?;
+    let number = short(&bytes, at + 4);
+    if number < u16::MAX {
+        return Some(u32::from(number) + 1);
+    }
+    // 放不下的写在前面那条里：一共几卷，它自己就是最后一卷。
+    let locator = &bytes[at.checked_sub(LOCATOR)?..at];
+    locator
+        .starts_with(b"PK\x06\x07")
+        .then(|| long(locator, 16))
+}
+
 /// 从文件末尾找结尾记录；大包的真数值写在另一条 64 位记录里。
 fn find_end(joined: &mut Joined) -> io::Result<End> {
     let from = joined.length().saturating_sub(MAX_END);
     joined.seek(SeekFrom::Start(from))?;
     let mut bytes = Vec::new();
     joined.read_to_end(&mut bytes)?;
-    let at = bytes
-        .windows(4)
-        .rposition(|window| window == b"PK\x05\x06")
-        .filter(|at| bytes.len() - at >= 22)
-        .ok_or_else(|| invalid("最后一卷不在，或者已损坏"))?;
+    let at = ending_at(&bytes).ok_or_else(|| invalid("最后一卷不在，或者已损坏"))?;
     let end = &bytes[at..];
     let mut found = End {
         part: usize::from(short(end, 6)),
@@ -70,7 +101,7 @@ fn find_end(joined: &mut Joined) -> io::Result<End> {
         length: u64::from(long(end, 12)),
         parts: usize::from(short(end, 4)) + 1,
     };
-    let locator = at.checked_sub(20).map(|start| &bytes[start..at]);
+    let locator = at.checked_sub(LOCATOR).map(|start| &bytes[start..at]);
     if let Some(locator) = locator.filter(|locator| locator.starts_with(b"PK\x06\x07")) {
         let part = long(locator, 4) as usize;
         let position = joined.position(part, wide(locator, 8));
