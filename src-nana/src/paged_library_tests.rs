@@ -7,7 +7,8 @@
 //!
 //! 会改当前目录、装上进程里唯一的插件宿主，只能单独跑，平时跳过。环境变量：`MOMOBAKO_PAGED_FILES` 本机资源库
 //! 放多少个文件（默认 70000，超过线协议一个列表的 65536 项），`MOMOBAKO_PAGED_DEPTH` 最深的文件夹有几层（默认
-//! 40，整份交回最多三十来层），`MOMOBAKO_PAGED_EAGLE` Eagle 库放多少件（默认 20000，0 是不测）。
+//! 40，整份交回最多三十来层），`MOMOBAKO_PAGED_FIRST` 建库时先放多少个（默认 20000，余下的后加），
+//! `MOMOBAKO_PAGED_EAGLE` Eagle 库放多少件（默认 20000，0 是不测）。
 
 use std::{
     fs,
@@ -145,7 +146,7 @@ fn local(bench: &Bench, folder: &Path) {
     let deep = deep.join("/");
     fs::create_dir_all(folder.join(&deep)).expect("很深的文件夹");
     fs::write(folder.join(&deep).join("底.dat"), "底").expect("写文件");
-    let first = files.min(20_000);
+    let first = files.min(setting("MOMOBAKO_PAGED_FIRST", 20_000));
     write_files(folder, 0..first);
     bench.create("local", folder, None);
     let result = bench.sync("local", "没变化");
@@ -163,6 +164,7 @@ fn local(bench: &Bench, folder: &Path) {
     }
     let result = bench.sync("local", "变 100 件");
     assert_eq!(result.updated_assets, 100);
+    bench.browse("local", "", None);
     let page = bench.browse("local", "第 0 组", None);
     assert_eq!((page.total_entries, page.entries.len()), (1000, 200));
 
