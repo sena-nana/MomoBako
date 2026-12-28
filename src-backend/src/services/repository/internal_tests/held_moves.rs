@@ -448,3 +448,54 @@ fn cancelling_a_joined_repeat_stops_it() {
     assert!(state.held_moves_due().is_empty());
     library.finish();
 }
+
+/// 取消以前监听就攒着变化：放手以后不引出整库同步，碰着留着的搬家的不写，别的照写；用户再同步才认出来。
+#[test]
+fn waiting_changes_do_not_bring_a_cancelled_sync_back() {
+    use crate::services::runtime::start_structure_refresh_worker;
+
+    let library = library("held-waiting");
+    let ids = NAMES.map(|name| library.asset(&format!("旧/{name}")));
+    let folders = ["旧", "旧/里"].map(|path| library.folder_id(path));
+    library.rename("旧", "新");
+    let state = Arc::new(RepositoryState::from_root(library.state.root.clone()));
+    sync_held(&state, &library);
+    let worker = start_structure_refresh_worker(state.clone(), Arc::default(), Arc::default());
+    let worker = worker.expect("worker");
+    fs::write(library.folder.join("别的.png"), body(9)).expect("other");
+    let switch = Switch::default();
+    let locked = |work: &mut dyn FnMut() -> Result<(), String>| {
+        let request = RepositoryStructureRefreshRequest {
+            repo_id: library.repo_id.clone(),
+            reason: "watcher".into(),
+            paths: changed_paths(&["旧", "新", "新/小.txt", "别的.png"]),
+        };
+        worker.send(request).expect("send");
+        // 攒够了时候，只等这次同步放手。
+        std::thread::sleep(Duration::from_millis(700));
+        switch.cancel();
+        work()
+    };
+    let request = SyncRequest {
+        repo_id: library.repo_id.clone(),
+    };
+    let stopped = state.sync_repository_in_steps(request, &locked, &switch);
+    assert_eq!(stopped.unwrap_err(), CANCELLED);
+
+    let started = std::time::Instant::now();
+    while library.asset("别的.png").is_none() && started.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(library.asset("别的.png").is_some());
+    // 再过一阵也没有自己来：整库同步的话就认出搬家了。
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(NAMES.map(|name| library.asset(&format!("旧/{name}"))), ids);
+    assert_eq!(library.folder_id("新"), None);
+    assert_eq!(library.asset("新/小.txt"), None);
+
+    sync_state_while(&state, &library, |_| {});
+    assert_eq!(NAMES.map(|name| library.asset(&format!("新/{name}"))), ids);
+    assert_eq!(["新", "新/里"].map(|path| library.folder_id(path)), folders);
+    drop(worker);
+    library.finish();
+}

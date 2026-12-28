@@ -155,8 +155,8 @@ impl dyn SyncStore + '_ {
     }
 }
 
-/// 整库同步。`wanted_again` 在扫完一遍以后问：又有人要同步的话再来一遍。`held` 进来时是以前留着没写的搬家，
-/// 做完了换成最后一遍还留着的；没做完的保留原来的，再添上这次留下的。
+/// 整库同步。`wanted_again` 在扫完一遍以后问：又有人要同步的话再来一遍。`held` 交回还留着没写的搬家：
+/// 做完了是最后一遍的，没做完是断掉以前留下的那些。
 pub(super) fn sync_repository_files(
     service_root: &Path,
     repo: &RepositoryRecord,
