@@ -7,14 +7,19 @@
 //! 2. 没有字段等着重读（`metadata.stale`）。
 //! 3. 默认元数据补齐过：`assets.defaults_from` 里宿主和每个现有插件都在。它和默认值在同一个事务里写，
 //!    写到一半的、插件没答上来的、插件换了版本的都对不上，只拿这些文件再去问缺的插件。
-//! 4. 同一个文件夹里没有增减过别的文件，见 `sync_neighbours.rs`。
+//! 4. 同一个文件夹里没有增减过别的文件，或者没有插件看旁边，见 `sync_neighbours.rs`。
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use super::*;
 
 /// 宿主自己的默认值种好了。宿主种的东西多了时加版本号，旧素材会再走一遍。
 const HOST_DEFAULTS: &str = "host@1";
+
+/// 看旁边的插件（清单 `metadataDefaults.sameFolder`）的标记都以它结尾。标记里写着，才认得出现在停用着的
+/// 插件；清单改了声明时标记也跟着变，那个插件会拿旧素材重新问一遍。
+const SAME_FOLDER: &str = "+sameFolder";
 
 /// 宿主给每个素材都种的字段，见 [`ensure_default_metadata`]。
 const HOST_DEFAULT_KEYS: [&str; 8] = [
@@ -30,7 +35,7 @@ const HOST_DEFAULT_KEYS: [&str; 8] = [
 
 /// 现在能给默认值的插件，各记成什么。
 pub(super) struct DefaultSources {
-    /// 插件编号到 `编号@版本:方法`。
+    /// 插件编号到 `编号@版本:方法`，看旁边的后面还有 [`SAME_FOLDER`]。
     marks: BTreeMap<String, String>,
     /// 全都给过时那一列的样子，绝大多数素材直接比它。
     complete: String,
@@ -40,10 +45,13 @@ impl DefaultSources {
     pub(super) fn load(service_root: &Path) -> Self {
         let catalog = plugin_catalog(service_root);
         let mark = |(plugin_id, action): (String, String)| {
-            let version = catalog
-                .manifest(&plugin_id)
-                .map_or("", |manifest| manifest.version.as_str());
-            let mark = format!("{plugin_id}@{version}:{action}");
+            let manifest = catalog.manifest(&plugin_id);
+            let version = manifest.map_or("", |manifest| manifest.version.as_str());
+            // 写错类型的读清单时就拒绝了，到不了这里。
+            let beside = manifest
+                .is_some_and(|manifest| defaults_need_same_folder(manifest).unwrap_or_default());
+            let beside = if beside { SAME_FOLDER } else { "" };
+            let mark = format!("{plugin_id}@{version}:{action}{beside}");
             (plugin_id, mark)
         };
         let providers = catalog.metadata_default_providers().into_iter();
@@ -92,6 +100,16 @@ fn marks_in(recorded: Option<&str>) -> BTreeSet<String> {
     recorded
         .and_then(|recorded| serde_json::from_str(recorded).ok())
         .unwrap_or_default()
+}
+
+/// 去掉看旁边的插件的标记。
+fn without_same_folder(recorded: &str) -> Cow<'_, str> {
+    if !recorded.contains(SAME_FOLDER) {
+        return Cow::Borrowed(recorded);
+    }
+    let mut marks = marks_in(Some(recorded));
+    marks.retain(|mark| !mark.ends_with(SAME_FOLDER));
+    Cow::Owned(serde_json::json!(marks).to_string())
 }
 
 /// 同步用的两列和一张表是不是都在。每次打开库都问一次，只看表结构。
@@ -186,7 +204,7 @@ pub(super) struct Known {
     mirror_keys: Vec<String>,
     /// 来源报过、或者用户自己换过（为真）封面的文件。
     covers: HashMap<String, bool>,
-    /// 旁边增减过文件、里面的都要重新问一遍的文件夹，和记号。只有整库同步读。
+    /// 增减过文件、里面的都要拿去再问看旁边的插件的文件夹，和记号。只有整库同步读。
     pub(super) reask: HashMap<String, String>,
 }
 
@@ -210,9 +228,19 @@ impl Known {
         })
     }
 
-    /// 它的文件夹里增减过别的文件，以前的答复都不算数了。
-    pub(super) fn must_reask(&self, file: &DiscoveredFile) -> bool {
-        !file.is_virtual && self.reask.contains_key(folder_of(&file.relative_path))
+    /// 它的 `defaults_from` 里还算数的：文件夹里增减过别的文件的，看旁边的插件以前答的不算了。
+    pub(super) fn standing<'a>(
+        &self,
+        file: &DiscoveredFile,
+        record: &'a ExistingAssetRecord,
+    ) -> Option<Cow<'a, str>> {
+        let recorded = record.defaults_from.as_deref()?;
+        let disturbed = !file.is_virtual && self.reask.contains_key(folder_of(&file.relative_path));
+        Some(if disturbed {
+            without_same_folder(recorded)
+        } else {
+            Cow::Borrowed(recorded)
+        })
     }
 
     /// 这个文件要不要写。`moved` 是刚认出搬了家的。
@@ -228,15 +256,17 @@ impl Known {
         if moved || !self.same_as_recorded(file, record) {
             return Need::Write;
         }
-        let recorded = record.defaults_from.as_deref();
-        if self.owed.contains_key(&record.asset_id) || self.must_reask(file) {
+        if self.owed.contains_key(&record.asset_id) {
             // 欠着答复的照老规矩把插件都问一遍，同名的字段才知道听谁的。
             return Need::Ask(BTreeSet::new());
         }
-        if sources.all_in(recorded) {
+        let standing = self.standing(file, record);
+        let standing = standing.as_deref();
+        // 去掉的可能只是停用着的插件：没有要问的，也得记下它的不算数了，不然启用以后不会补问。
+        if sources.all_in(standing) && standing == record.defaults_from.as_deref() {
             Need::Nothing
         } else {
-            Need::Ask(sources.settled(recorded))
+            Need::Ask(sources.settled(standing))
         }
     }
 

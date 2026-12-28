@@ -617,10 +617,10 @@ impl<'a> SyncRun<'a> {
             let record = known.existing.get(path);
             let answer = answers.get(path);
             let gave = |plugin: &str| answer.is_some_and(|answer| answer.settled.contains(plugin));
-            // 文件变了的、旁边增减过文件的，以前答过的不算数了。
-            let kept = record.filter(|_| settled.is_some() && !known.must_reask(file));
-            let kept = kept.and_then(|record| record.defaults_from.as_deref());
-            let stamp = sources.stamp(kept, gave);
+            // 文件变了的，以前答过的都不算数了。
+            let kept = record.filter(|_| settled.is_some());
+            let kept = kept.and_then(|record| known.standing(file, record));
+            let stamp = sources.stamp(kept.as_deref(), gave);
             let stamp_only = settled.is_some()
                 && record.is_some_and(|record| {
                     let owed = known.owed.get(&record.asset_id);

@@ -8,6 +8,7 @@ import { afterEach, test } from "node:test";
 import { stringify } from "smol-toml";
 import {
   assertDeclaredCompanionArtifacts,
+  readMomoPluginManifest,
   refreshPluginArtifactHashes,
   validatePluginPackage,
   writePluginPackageEnvelope,
@@ -267,4 +268,18 @@ test("requires companion build outputs to be declared by plugin.toml", () => {
     () => assertDeclaredCompanionArtifacts(directory, ["bin/helper.exe", "bin/helper.exe"]),
     /duplicate companion build artifact path/,
   );
+});
+
+test("metadataDefaults.sameFolder must be a boolean", () => {
+  const directory = fixtureDir();
+  const read = (sameFolder: unknown) => {
+    const metadataDefaults = { action: "metadata.defaults.batch", sameFolder };
+    writeMomoManifest(directory, { contributes: { metadataDefaults } });
+    return readMomoPluginManifest(join(directory, "manifest.json"));
+  };
+  assert.equal(read(true).contributes?.metadataDefaults?.sameFolder, true);
+  assert.equal(read(undefined).contributes?.metadataDefaults?.sameFolder, undefined);
+  for (const wrong of ["true", 1, null]) {
+    assert.throws(() => read(wrong), /sameFolder must be true or false/);
+  }
 });

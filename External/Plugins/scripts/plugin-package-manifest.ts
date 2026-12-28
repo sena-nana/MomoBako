@@ -14,6 +14,7 @@ interface MomoPluginManifest {
   };
   contributes?: {
     ui?: { items?: Array<{ id?: unknown; entry?: unknown }> };
+    metadataDefaults?: { action?: string; sameFolder?: boolean };
   };
 }
 
@@ -99,7 +100,12 @@ export function readMomoPluginManifest(path: string): MomoPluginManifest {
   ) {
     throw new Error(`invalid Momo plugin manifest: ${path}`);
   }
-  return value as MomoPluginManifest;
+  const manifest = value as MomoPluginManifest;
+  const sameFolder: unknown = manifest.contributes?.metadataDefaults?.sameFolder;
+  if (sameFolder !== undefined && typeof sameFolder !== "boolean") {
+    throw new Error(`contributes.metadataDefaults.sameFolder must be true or false: ${path}`);
+  }
+  return manifest;
 }
 
 /** 将未知 TOML 值收窄为 Mutsuki PluginToml 核心结构。 */

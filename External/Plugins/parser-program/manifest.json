@@ -37,6 +37,7 @@
     },
     "metadataDefaults": {
       "action": "metadata.defaults.batch",
+      "sameFolder": true,
       "candidateOnly": false,
       "preserveExisting": true
     }
