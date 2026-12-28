@@ -233,6 +233,17 @@ fn new_id() -> String {
     )
 }
 
+/// 请求要分批的交一批，没要的整份交。
+pub fn answer<T: Serialize + Send + 'static>(
+    page: Option<Page>,
+    list: impl FnOnce() -> Result<Vec<T>, String>,
+) -> Result<Value, String> {
+    match page {
+        Some(page) => page.answer(list),
+        None => serde_json::to_value(list()?).map_err(|error| error.to_string()),
+    }
+}
+
 /// 把套着的文件夹树变成平的列表：上级在下级以前，同级的顺序不变。`children` 取走一个节点的下级。
 pub fn flatten_tree<T>(tree: Vec<T>, children: impl Fn(&mut T) -> Vec<T>) -> Vec<T> {
     let mut flat = Vec::new();
