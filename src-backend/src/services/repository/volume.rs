@@ -163,7 +163,12 @@ mod tests {
         let [one, other] = [&root, &folder].map(|folder| ask_system(folder));
         assert_eq!(one, other);
         if let Some(one) = one {
-            assert!(!one.id.is_empty() && folder.canonicalize().unwrap().starts_with(one.root));
+            assert!(!one.id.is_empty());
+            // 记位置时就是这样从真实位置里去掉盘根，剩下的是盘里的位置。
+            let real = canonicalize_local_path(&folder).unwrap();
+            let inside = real.strip_prefix(&one.root).unwrap();
+            assert!(inside.is_relative() && inside.ends_with("里面"));
+            assert_eq!(one.root.join(inside), real);
         }
         assert_eq!(ask_system(&root.join("没有")), None);
         let _ = fs::remove_dir_all(root);

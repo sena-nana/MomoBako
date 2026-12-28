@@ -129,6 +129,7 @@ fn an_old_library_with_the_same_id_never_replaces_a_missing_one() {
     registry
         .execute("UPDATE repositories SET library_created_at = NULL", [])
         .unwrap();
+    drop(registry);
     joins_beside(&music);
     assert_eq!(attach(&state, &away), Ok("d".to_string()));
     assert_eq!(place(&state, "d"), away);
@@ -309,11 +310,12 @@ fn a_source_library_finds_its_old_records_again() {
     let (first, second) = (root.join("素材.library"), root.join("图片.library"));
     let old_id = slugify_repo_id("素材", &first.to_string_lossy());
     assert_eq!(old_id, slugify_repo_id("素材", &second.to_string_lossy()));
-    assert_eq!(open(Some(old_id.clone()), &first), old_id);
     // 以前的版本就用编号当文件夹名，多长都是。
     let kept = repository_state_storage_root(&state.root).join(&old_id);
     fs::create_dir_all(&kept).unwrap();
+    assert_eq!(open(Some(old_id.clone()), &first), old_id);
     assert!(!repository_meta_dir(&first).exists(), "记录在服务目录里");
+    assert!(metadata_path(&kept).is_file());
     let connection = || {
         let repo = state.load_repository_record(&old_id).unwrap();
         state.open_repository_connection(&repo).unwrap()

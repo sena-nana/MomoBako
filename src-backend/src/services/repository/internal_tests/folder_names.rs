@@ -183,6 +183,7 @@ fn similar_names_are_listed_apart() {
             [format!("{folder}/in/two.png"), format!("{folder}/one.png")]
         );
     }
+    drop(connection);
     library.finish();
 }
 

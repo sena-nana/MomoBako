@@ -275,7 +275,7 @@ fn a_rewritten_metadata_file_is_not_another_library() {
         assert_eq!(drives.displaced(), 0, "{case}");
     };
 
-    fs::write(metadata_file(&place), &whole[..whole.len() / 2]).unwrap();
+    fs::write(metadata_file(&place), half(&whole)).unwrap();
     still("写到一半");
     fs::write(metadata_file(&place), "").unwrap();
     still("空的");
@@ -629,13 +629,18 @@ fn an_unreadable_database_leaves_it_undecided() {
     }
 }
 
+/// 写到一半断掉的文件，断在哪个字节都可能。
+fn half(whole: &str) -> &[u8] {
+    &whole.as_bytes()[..whole.len() / 2]
+}
+
 /// 元数据文件读不懂时，新建和添加已有文件夹报一样的错，不登记，也不盖掉它。
 #[test]
 fn creating_over_unreadable_metadata_is_refused() {
     let drives = Drives::new("replaced-create-unreadable");
     let place = drives.library("库", "a", "甲");
     let whole = fs::read_to_string(metadata_file(&place)).unwrap();
-    fs::write(metadata_file(&place), &whole[..whole.len() / 2]).unwrap();
+    fs::write(metadata_file(&place), half(&whole)).unwrap();
     let untouched = contents(&place);
     let path = place.to_string_lossy().to_string();
     let created = drives.state.create_repository(RepositoryMutationRequest {
