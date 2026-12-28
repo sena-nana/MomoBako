@@ -29,6 +29,8 @@ mod mixed_library_tests;
 mod model_host;
 mod model_view;
 mod open_with;
+#[cfg(test)]
+mod paged_library_tests;
 mod plugin_host;
 pub(crate) mod screenshot;
 pub mod shell;
